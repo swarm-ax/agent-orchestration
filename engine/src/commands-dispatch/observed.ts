@@ -181,19 +181,14 @@ function t3(raw: PyObject, assets: YamlMap, catalog: Catalog): PyObject {
   ]);
 }
 
-function observationBinding(
-  args: Args,
-  seen: PyObject,
-): { run: string | undefined; worker: string | undefined } {
+function observationBinding(args: Args, seen: PyObject) {
   const run = text(seen.get("run"));
   const supplied = flagValue(args, "--worker-run");
-  const worker = text(seen.get("worker"));
-  if (
-    (run !== undefined && (!isRunId(run) || (supplied !== undefined && supplied !== run))) ||
-    (run === undefined && supplied === undefined)
-  )
+  if ((run !== undefined && !isRunId(run)) || (supplied !== undefined && !isRunId(supplied)))
     deferNow("observed binding needs Python");
-  return { run, worker: worker === "" ? undefined : worker };
+  const thread = text(seen.get("worker"));
+  const worker = thread === "" ? undefined : thread;
+  return { run, supplied, worker };
 }
 
 function observedSettings(seen: PyObject, worker: string | undefined, firstBinding: boolean) {
@@ -206,7 +201,11 @@ function observedSettings(seen: PyObject, worker: string | undefined, firstBindi
     firstBinding && !omitWorker && executed === undefined
       ? text(seen.get("effort"))
       : required(seen.get("effort"));
-  return { executed, model, effort, omitWorker };
+  const relaxed =
+    omitWorker ||
+    (seen.get("model") ?? null) === null ||
+    ["", "unknown", "unverified"].includes(pyStrip(effort ?? "").toLowerCase());
+  return { executed, model, effort, omitWorker, relaxed };
 }
 
 /** Rewrite a supported observation into equivalent settings for the existing verdict. */
@@ -232,10 +231,14 @@ export function normalizeObserved(
     deferNow("observed settings need Python: raw transcript payload");
   const catalog = readDispatchCatalog(path);
   const seen = harness === "t3" ? t3(raw, assets, catalog) : raw;
-  const { run, worker } = observationBinding(args, seen);
+  const { run, supplied, worker } = observationBinding(args, seen);
   const provider = required(seen.get("provider"));
   const [canonical, pool] = canonicalPool(assets, provider, harness);
-  const { executed, model, effort, omitWorker } = observedSettings(seen, worker, firstBinding);
+  const { executed, model, effort, omitWorker, relaxed } = observedSettings(
+    seen,
+    worker,
+    firstBinding,
+  );
   const tier =
     harness === "t3"
       ? text(seen.get("service_tier"))
@@ -247,15 +250,21 @@ export function normalizeObserved(
     const key = settingsFlags[index];
     if (key !== undefined && value !== undefined) args.flags.set(key, value);
   });
-  return { worker: omitWorker ? undefined : worker, catalog };
-}
-
-export function requireFirstObservedBind(found: Accepted): void {
-  if (found.selectCount !== 0 || !existsSync(found.view.real))
-    deferNow("observed binding needs Python");
+  return { worker: omitWorker ? undefined : worker, catalog, run, supplied, relaxed };
 }
 
 export function exclusiveObservation(args: Args): void {
   if (args.flags.has("--observed") && settingsFlags.some((name) => args.flags.has(name)))
     deferNow("observed settings need Python: exclusive flags");
+}
+
+export function requireBinding(
+  found: Accepted,
+  file: FileObservation | undefined,
+  inferred: boolean,
+): void {
+  if (!existsSync(found.view.real)) deferNow("no active ledger");
+  if (file?.relaxed === true && found.selectCount !== 0) deferNow("observed binding needs Python");
+  if (inferred && file?.run === undefined && found.bound === undefined)
+    deferNow("observed binding needs Python");
 }

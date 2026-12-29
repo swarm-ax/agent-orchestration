@@ -468,20 +468,3 @@ await test("reviewer below-tier effort-restricted offer defers rather than dropp
     reason: "reviewer skip notes need Python",
   });
 });
-await test("compiled reviewer stays deferred for LN-5c", (t) => {
-  const ctx = box(t, ASSETS_ALL);
-  writeFileSync(
-    join(ctx.cwd, "task.launch.yaml"),
-    `role: reviewer
-title: "compiled review"
-repo: .
-brief_inputs: compiled-brief.txt
-implementer: gpt-6-2-sol
-available: [codex:gpt-6-2-sol, claudeAgent:claude-opus-5-5]
-rubric: { size: 1, uncertainty: 1, deps: 0, consequences: 0, verification: 1, coordination: 0 }
-`,
-  );
-  const ts = runLaunch(["task.launch.yaml"], ctx);
-  assert.deepEqual(ts, { status: "defer", reason: "compiled reviewer path filtering" });
-  assert.equal(existsSync(ctx.payload), false);
-});

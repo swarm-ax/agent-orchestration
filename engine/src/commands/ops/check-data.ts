@@ -2,7 +2,7 @@ export { escalationPreferences } from "./check-escalation.ts";
 
 import { isDeepStrictEqual } from "node:util";
 
-import { pyRepr } from "../../core/entry.ts";
+import { preference, pyRepr } from "../../core/entry.ts";
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { PROVIDER_ID } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
@@ -14,6 +14,7 @@ import {
   resolveModel,
 } from "../../reviewer-selection/entry.ts";
 import { handled, type SelectionResult } from "../selection/types.ts";
+import { withoutPython } from "../shared/standalone.ts";
 import { plainFollowups } from "./check-followups.ts";
 import { oneOf, plainPreferences, type Rule } from "./check-prefs.ts";
 
@@ -224,4 +225,10 @@ export function rejected(flag: string, bad: string): SelectionResult {
     `error: ${flag} file ${shown}${bad.endsWith(")") ? "" : " is not readable"}`,
     `error: 1 problem(s); action: fix ${flag} (${expected}) and rerun check`,
   ]);
+}
+
+/** Without Python, configured transfers are the reason a hold has to name. */
+export function transferring(assets: YamlMap): boolean {
+  const transfers = withoutPython() ? preference(assets, "review.repo_transfers") : undefined;
+  return transfers instanceof Map && transfers.size > 0;
 }

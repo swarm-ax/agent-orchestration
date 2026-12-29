@@ -106,3 +106,4 @@ export const flagValue = (parsed: Parsed, name: string): string | undefined => {
   const value = parsed.flags.get(name);
   return typeof value === "string" ? value : undefined;
 };
+export { transfersSet, withoutPython } from "../commands/shared/standalone.ts";

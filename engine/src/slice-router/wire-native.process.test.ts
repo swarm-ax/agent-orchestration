@@ -44,15 +44,27 @@ function assertRefusesWithoutPython(file: string, lead: readonly string[]): void
   withPythonStub((baseEnv, logPath) => {
     const env = { ...baseEnv, AO_ALLOW_PYTHON: "0" };
 
-    const deferred = spawnSync(file, [...lead, "review-round", "--definitely-not-a-flag"], {
+    const invalid = spawnSync(file, [...lead, "review-round", "--definitely-not-a-flag"], {
+      env,
+      encoding: "utf8",
+    });
+    assert.equal(invalid.status, 2, invalid.stderr);
+    assert.ok(
+      invalid.stderr.startsWith("error: invalid arguments for orch review-round\n"),
+      invalid.stderr,
+    );
+    assert.equal(existsSync(logPath), false, "python stub must not run on invalid arguments");
+
+    const deferred = spawnSync(file, [...lead, "review-round", "--ref", "item-1", "--land"], {
       env,
       encoding: "utf8",
     });
     assert.equal(deferred.status, 1, deferred.stderr);
     assert.ok(
       deferred.stderr.startsWith("error: ") &&
-        deferred.stderr.endsWith("\n") &&
-        deferred.stderr.length > "error: \n".length,
+        deferred.stderr.includes(
+          "\naction: this orch review-round call is not ported to the engine;",
+        ),
       deferred.stderr,
     );
     assert.equal(existsSync(logPath), false, "python stub must not run on deferred command");

@@ -12,6 +12,7 @@ import {
 import { isWholeDecimal } from "../../core/yaml-decimals.ts";
 import { effectivePreferences, poolsOf } from "../../host/assets.ts";
 import { flagStamp, localStamp } from "../ledger/clock.ts";
+export { flagStamp };
 import { deferNow } from "../selection/types.ts";
 import { assetsFile, checkoutRoot, fromCwd, readIfPresent } from "./files.ts";
 import { words, type OpsContext } from "./result.ts";

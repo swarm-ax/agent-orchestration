@@ -166,7 +166,7 @@ function outsideScope(row: ad.PyObject) {
   if (skill && (event === "review-round" || event === "self-review" || event === "review-cap"))
     unported();
   if (event === "identity-correction") {
-    if (typeof row.get("row_digest") === "string") unported();
+    if (typeof row.get("row_digest") === "string" && !h.withoutPython()) unported();
     return true;
   }
   return skill || event === "gate" || event === "usage" || event === "quota-sample";
@@ -180,7 +180,7 @@ const linked = (
 const planSha = (value: unknown) => ad.strip(h.named(value) ?? "").toLowerCase();
 function planIndex(aliases: ad.Aliases) {
   const implementations = new Set<string>();
-  const bases = new Set<string>();
+  const bases = new Map<string, string>(); // to the first plan reviewed on it
   function visit(row: ad.PyObject, label: string) {
     const base = planSha(row.get("base"));
     const head = planSha(row.get("head"));
@@ -192,12 +192,14 @@ function planIndex(aliases: ad.Aliases) {
     } else if (label.length === 64 || ad.forgeRef(label) || number.test(label)) return;
     const key = JSON.stringify([ledgerProject(row.get("repo"), aliases), local, base]);
     if (row.get("event") === "implementation") implementations.add(key);
-    else if (row.get("event") === "review-round" && implementations.has(key)) bases.add(base);
+    else if (row.get("event") === "review-round" && implementations.has(key)) {
+      if (!bases.has(base)) bases.set(base, local ?? label);
+    }
   }
   return { visit, bases };
 }
 
-function checkTips(git: Git, root: string, bases?: Set<string>) {
+function checkTips(git: Git, root: string, bases?: Map<string, string>) {
   const reason = "target tip requires network or unported policy";
   const tips = new Set<string>();
   for (const remote of ad.remoteNames(git)) {
@@ -210,7 +212,8 @@ function checkTips(git: Git, root: string, bases?: Set<string>) {
     tips.add(ad.strip(tip.text));
   }
   for (const tip of tips) {
-    if (tips.size === 1 && bases?.has(tip) === true) unported();
+    if (tips.size === 1 && bases?.has(tip) === true)
+      h.defer(h.localPlan("unported review history", bases.get(tip)));
     const policy = ad.policyAtCommit(root, tip, git);
     if (policy.errors.length > 0 || policy.invalidFields.size > 0) h.defer(reason);
     if (ad.policyCompatibility(policy) !== undefined) h.defer(reason);
@@ -287,7 +290,13 @@ function history(
   }
   const base = h.named(a.base)?.toLowerCase();
   const overlaps = base !== undefined && (!io.isCommitSha(base) || plans.bases.has(base));
-  if (plans.bases.size > 0 && (!ref.forge || overlaps)) unported();
+  if (plans.bases.size > 0 && (!ref.forge || overlaps))
+    h.defer(
+      h.localPlan(
+        "unported review history",
+        plans.bases.get(base ?? "") ?? [...plans.bases][0]?.[1],
+      ),
+    );
   const admissionHold = (repo: string, names: io.History) => {
     if (!projects.onlyDisjoint(repo, names)) h.defer("cross-project ref requires Python admission");
     return hold;
@@ -366,7 +375,8 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
     if (
       held !== undefined ||
       latest.bases?.size !== bases?.size ||
-      (latest.bases !== undefined && [...latest.bases].some((base) => bases?.has(base) !== true))
+      (latest.bases !== undefined &&
+        [...latest.bases.keys()].some((base) => bases?.has(base) !== true))
     )
       throw new h.Changed("review inputs changed");
     current = fresh;

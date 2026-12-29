@@ -123,15 +123,212 @@ void test("handback repeated --query and --run-id use last value (parity with or
   );
 });
 
-void test("handback defers on invalid earlier repeated flag and unported flags", (t) => {
+void test("handback defers on invalid earlier repeated flag", (t) => {
   const box = sandbox(t);
   const cases = [
     ["--ref", "item-1", "--query", "bogus", "--query", "summary"],
     ["--ref", "", "--ref", "item-1", "--report", "missing.md"],
     ["--ref", "item-1", "--receipt", "", "--receipt", "r.json", "--report", "missing.md"],
-    ["--ref", "item-1", "--repo", "proj", "--report", "missing.md"],
-    ["--ref", "item-1", "--effective", "p:m@low", "--report", "missing.md"],
-    ["--ref", "item-1", "--candidates", "p:m", "--report", "missing.md"],
+  ];
+  for (const args of cases) {
+    const actual = runLedgerCommand("handback", args, box.paths);
+    assert.equal(
+      actual.status,
+      "defer",
+      `${args.join(" ")}: expected defer, got ${JSON.stringify(actual)}`,
+    );
+  }
+});
+
+void test("handback blank --ref matches orch.py with and without --report", (t) => {
+  compareHandled(t, ["--ref", " "]);
+  compareHandled(t, ["--ref", "   ", "--report", "missing.md", "--design-block"]);
+  compareHandled(t, ["--ref", " ", "--effective", "p:m@low", "--repo", "proj"]);
+});
+
+void test("handback missing report preserves all flags in Python order (parity)", (t) => {
+  const box = sandbox(t);
+  const args = [
+    "--ref",
+    "item-1",
+    "--report",
+    "missing.md",
+    "--receipt",
+    "r.json",
+    "--now",
+    "2026-01-01T00:00:00Z",
+    "--ledger",
+    "l.jsonl",
+    "--catalog",
+    "c.yaml",
+    "--assets",
+    join(box.home, "alt-assets.yaml"),
+    "--candidates",
+    "p:m",
+    "--effective",
+    "p:m@low",
+    "--run-id",
+    "R1",
+    "--repo-dir",
+    box.work,
+    "--repo",
+    "proj",
+    "--expect-pr",
+    "--design-block",
+  ];
+  const actual = runLedgerCommand("handback", args, box.paths);
+  const expected = spawnSync("python3", ["-I", ORCH, "handback", ...args], {
+    cwd: box.work,
+    env: box.env,
+    encoding: "utf8",
+  });
+  assert.equal(actual.status, "handled", JSON.stringify(actual));
+  assert.deepEqual(
+    [actual.exitCode, actual.stdout, actual.stderr],
+    [expected.status, expected.stdout, expected.stderr],
+  );
+});
+
+void test("handback repeated newly ported flags use last value (parity)", (t) => {
+  compareHandled(t, [
+    "--ref",
+    "item-1",
+    "--report",
+    "missing.md",
+    "--repo",
+    "old",
+    "--repo",
+    "proj",
+    "--effective",
+    "bad",
+    "--effective",
+    "p:m@low",
+    "--candidates",
+    "a:b",
+    "--candidates",
+    "p:m",
+    "--catalog",
+    "a.yaml",
+    "--catalog",
+    "b.yaml",
+    "--ledger",
+    "a.jsonl",
+    "--ledger",
+    "b.jsonl",
+    "--now",
+    "2026-01-01T00:00:00Z",
+    "--now",
+    "2026-02-02T00:00:00Z",
+  ]);
+});
+
+void test("handback --repo-dir invalid path matches orch.py", (t) => {
+  const box = sandbox(t);
+  const notADir = join(box.work, "file.txt");
+  writeFileSync(notADir, "hi\n");
+  for (const args of [
+    ["--ref", "item-1", "--query", "errors", "--repo-dir", join(box.work, "missing-dir")],
+    ["--ref", "item-1", "--report", "missing.md", "--repo-dir", notADir, "--design-block"],
+  ]) {
+    const actual = runLedgerCommand("handback", args, box.paths);
+    const expected = spawnSync("python3", ["-I", ORCH, "handback", ...args], {
+      cwd: box.work,
+      env: box.env,
+      encoding: "utf8",
+    });
+    assert.equal(actual.status, "handled", JSON.stringify(actual));
+    assert.deepEqual(
+      [actual.exitCode, actual.stdout, actual.stderr],
+      [expected.status, expected.stdout, expected.stderr],
+    );
+  }
+});
+
+void test("handback validates --effective and preserves non-logging report flags", (t) => {
+  const box = sandbox(t);
+  writeFileSync(join(box.work, "r.md"), "STATUS: DONE\n");
+  writeFileSync(box.paths.assetsPath, "providers:\n  - id: openai\n");
+  const cases = [
+    ["--ref", "item-1", "--report", "r.md", "--effective", "openai:gpt-5@low"],
+    ["--ref", "item-1", "--report", "r.md", "--effective", "bogus"],
+    ["--ref", "item-1", "--report", "r.md", "--run-id", "a b", "--effective", "bogus"],
+    ["--ref", "item-1", "--report", "r.md", "--effective", "bogus", "--design-block"],
+    [
+      "--ref",
+      "item-1",
+      "--report",
+      "r.md",
+      "--candidates",
+      "openai:gpt-5",
+      "--catalog",
+      "c.yaml",
+      "--ledger",
+      "l.jsonl",
+      "--now",
+      "2026-01-01T00:00:00Z",
+      "--assets",
+      box.paths.assetsPath,
+    ],
+  ];
+  for (const args of cases) {
+    const actual = runLedgerCommand("handback", args, box.paths);
+    const expected = spawnSync("python3", ["-I", ORCH, "handback", ...args], {
+      cwd: box.work,
+      env: box.env,
+      encoding: "utf8",
+    });
+    assert.equal(actual.status, "handled", JSON.stringify(actual));
+    assert.deepEqual(
+      [actual.exitCode, actual.stdout, actual.stderr],
+      [expected.status, expected.stdout, expected.stderr],
+    );
+  }
+});
+
+void test("handback --query accepts unused metadata flags (parity)", (t) => {
+  compareHandled(
+    t,
+    [
+      "--ref",
+      "item-1",
+      "--query",
+      "summary",
+      "--effective",
+      "p:m@low",
+      "--candidates",
+      "p:m",
+      "--catalog",
+      "c.yaml",
+      "--now",
+      "2026-01-01T00:00:00Z",
+    ],
+    seedReceipt,
+  );
+});
+
+void test("handback still defers when flags alter resolution, ledger, or intake", (t) => {
+  const box = sandbox(t);
+  writeFileSync(
+    join(box.work, "r.md"),
+    "STATUS: DONE\nPR https://github.com/o/proj/pull/3, head 0123abc\n",
+  );
+  writeFileSync(
+    join(box.work, "receipt.md"),
+    'STATUS: BLOCKED\n```orch-receipt\n{"STATUS":"BLOCKED"}\n```\n',
+  );
+  const cases = [
+    ["--ref", "item-1", "--query", "errors", "--repo", "proj"],
+    ["--ref", "item-1", "--query", "errors", "--repo-dir", box.work],
+    ["--ref", "item-1", "--query", "errors", "--ledger", "alt.jsonl"],
+    ["--ref", "item-1", "--report", "r.md", "--repo-dir", box.work],
+    ["--ref", "item-1", "--report", "r.md", "--repo", "proj"],
+    ["--ref", "item-1", "--report", "r.md", "--expect-pr", "--repo", "proj"],
+    ["--ref", "item-1", "--report", "receipt.md", "--candidates", "p:m"],
+    ["--ref", "item-1", "--report", "missing.md", "--repo-dir", "~/repo"],
+    ["--ref", "item-1", "--report", "missing.md", "--repo-dir", "a/../b"],
+    ["--ref", "item-1", "--report", "missing.md", "--assets", "~/assets.yaml"],
+    ["--ref", "item-1", "--report", "missing.md", "--assets", "a/../assets.yaml"],
+    ["--ref", "item-1", "--report", "-"],
   ];
   for (const args of cases) {
     const actual = runLedgerCommand("handback", args, box.paths);
@@ -169,6 +366,41 @@ void test("handback defers on blank earlier path flags (differential parity with
         "--assets",
         box.paths.assetsPath,
       ],
+      pyExit: 1,
+    },
+    {
+      name: "blank --assets",
+      args: ["--ref", "item-1", "--report", "missing.md", "--assets", " "],
+      pyExit: 1,
+    },
+    {
+      name: "blank --catalog",
+      args: ["--ref", "item-1", "--report", "missing.md", "--catalog", " "],
+      pyExit: 1,
+    },
+    {
+      name: "blank --ledger",
+      args: ["--ref", "item-1", "--report", "missing.md", "--ledger", " "],
+      pyExit: 1,
+    },
+    {
+      name: "blank --repo-dir",
+      args: ["--ref", "item-1", "--report", "missing.md", "--repo-dir", " "],
+      pyExit: 1,
+    },
+    {
+      name: "blank --catalog before valid --catalog",
+      args: ["--ref", "item-1", "--report", "missing.md", "--catalog", " ", "--catalog", "c"],
+      pyExit: 1,
+    },
+    {
+      name: "blank --ref with blank --ledger",
+      args: ["--ref", " ", "--ledger", " "],
+      pyExit: 1,
+    },
+    {
+      name: "equals form blank --ledger",
+      args: ["--ref", "item-1", "--report", "missing.md", "--ledger= "],
       pyExit: 1,
     },
   ];

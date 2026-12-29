@@ -158,7 +158,9 @@ function checkKeyedForms(choice: EngineChoice) {
     const empty = dispatch(command, [...rest, "--idempotency-key="], context);
     assert.equal(empty.status, "defer", `${label} with an empty key`);
     assert.deepEqual(unlocked(), before, `${label} with an empty key`);
-    if (runKeyed(command, argv, dispatch, context) !== undefined) {
+    // Without Python a gate's own defer comes back from the keyed flow: still unanswered.
+    const keyed = runKeyed(command, argv, dispatch, context);
+    if (keyed !== undefined && keyed.status !== "defer") {
       if (!GATES.includes(command)) answered.push(label);
       shas = build();
       before = tree(box);

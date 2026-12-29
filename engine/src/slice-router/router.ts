@@ -59,7 +59,7 @@ const DISPATCHED_COMMANDS: readonly string[] = [
 export const PORTED_COMMANDS: readonly string[] = DISPATCHED_COMMANDS;
 
 /** Release exclusions: ported commands kept on Node until their native compiler gaps clear. */
-export const NODE_SLICES: readonly string[] = ["review-round"];
+export const NODE_SLICES: readonly string[] = [];
 
 export type Env = Readonly<Record<string, string | undefined>>;
 

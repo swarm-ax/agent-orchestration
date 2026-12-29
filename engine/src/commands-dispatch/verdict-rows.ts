@@ -16,7 +16,8 @@ export type Plan = {
   receipt: PyObject;
   settings: ReturnType<typeof verified>;
   run: string;
-  worker?: string;
+  worker?: string | undefined;
+  adopted?: string | undefined;
   harness: string;
   /** The final review this dispatch claims. */
   slot: Slot | undefined;
@@ -27,7 +28,7 @@ export type Plan = {
   /** The reader whose identity comparison produces an advisory and marks both rows. */
   shadow: "cap" | "dispatch" | undefined;
   /** Set when replaying a receipt already bound to this turn. */
-  bound?: BoundGuard;
+  bound?: BoundGuard | undefined;
   /** The `t3` observation advisory for an `unverified` verdict. */
   advisory?: string;
 };
@@ -114,7 +115,7 @@ export function checkRow(plan: Plan): Row {
       ? {
           run_id: run,
           effective: `${provider}:${model}@${effort}`,
-          exact_run: true,
+          ...(plan.bound?.legacy === true ? {} : { exact_run: true }),
           ...(executed === null ? {} : { executed_model: executed }),
         }
       : {}),

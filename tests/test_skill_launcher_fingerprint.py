@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import unittest
 
 from tests import test_skill_launcher as base
@@ -123,8 +124,8 @@ echo '{{"schema":2,"source_hash":"{SOURCE_HASH}"}}'
     def test_without_engine_txt_a_missing_answer_or_node_is_one_action_and_a_clean_cache(self):
         (self.skill / "scripts/engine.txt").unlink()
         cases = {
-            "no answer": ({"ANSWER": "3"}, "no signed engine is available"),
-            "no network": ({"ANSWER": "4"}, "connect to the network"),
+            "no answer": ({"ANSWER": "3"}, "no signed engine is published yet"),
+            "no network": ({"ANSWER": "4"}, "cannot reach GitHub"),
             "old node": ({"NODE_VERSION": "v16.20.2"}, "Node 18+ is required"),
         }
         for name, (env, message) in cases.items():
@@ -257,7 +258,7 @@ echo '{{"schema":2,"source_hash":"{SOURCE_HASH}"}}'
             with self.subTest(name):
                 result = self.run_orch("install", AO_ENGINE_FINGERPRINT="1", **change)
                 self.assertEqual(result.returncode, 1)
-                self.assertIn("rejected", result.stderr)
+                self.assertIn("signed engine verification failed", result.stderr)
                 self.assertEqual(self.lines("log"), [])
                 self.assertFalse(self.cache.exists())
 
@@ -476,7 +477,7 @@ class SignedNodeBundle(unittest.TestCase):
             with self.subTest(value):
                 result = self.orch("install", ANSWER="4", AO_ENGINE_FINGERPRINT=value)
                 self.assertEqual((result.returncode, result.stdout), (1, ""))
-                self.assertIn(action, result.stderr)
+                self.assertIn(f'action: check network access and run sh "{self.entry}" install', result.stderr)
                 self.assertEqual((result.stderr.count("action:"), self.lines("log")), (1, []))
                 self.assertFalse(self.cache.exists())
         result = self.orch("install", CUT=base.TARGET.rpartition("-")[2])
@@ -506,11 +507,29 @@ class SignedNodeBundle(unittest.TestCase):
         self.assertEqual(self.orch("probe", AO_OFFLINE="1").stdout, "bundle unsupported probe\n")
         self.assertEqual(self.orch("install", ANSWER="4").returncode, 0)
         shutil.rmtree(self.cache)
-        for code, value, status in (("3", "1", 0), ("3", "require", 1), ("4", "1", 1), ("4", "require", 1)):
+        for code, value in (("3", "1"), ("3", "require"), ("4", "1"), ("4", "require")):
             with self.subTest(code=code, value=value):
                 result = self.orch("install", ANSWER=code, AO_ENGINE_FINGERPRINT=value)
-                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertFalse(self.cache.exists())
+
+    def test_a_bundle_only_host_fails_an_unpublished_engine_in_the_default_mode(self):
+        self.without_native()
+        env = {"ANSWER": "3", "AO_ENGINE_FINGERPRINT": ""}
+        result = self.orch("install", **env)
+        self.assertEqual((result.returncode, result.stdout), (1, ""), result.stderr)
+        note, action = result.stderr.splitlines()
+        self.assertIn("note: no signed engine is published yet", note)
+        self.assertIn(f'run sh "{self.entry}" install', action)
+        self.assertFalse(self.cache.exists())
+        before = int(time.time())
+        result = self.orch("install", "--background", **env)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (1, "", ""))
+        [retry] = self.cache.rglob(".retry")
+        due, failures, reason = retry.read_text().split()
+        self.assertTrue(before + 300 <= int(due) < before + 600, due)
+        self.assertEqual((failures, reason), ("0", "not_published"))
+        self.assertEqual(list(self.cache.rglob(".told")), [])
 
     def test_an_older_node_installs_the_binary_alone(self):
         result = self.orch("install", NODE_VERSION="v24.0.0")

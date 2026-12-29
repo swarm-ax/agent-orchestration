@@ -107,12 +107,15 @@ record or its verified binary, the call is a miss as described above. A call tha
 the verified Node bundle of the record.
 
 A first install needs the network and Node 18 or later, which verifies the signature. Without that
-Node, without a reply or without an answer, or when a download fails, `install` prints one `action:`
-line, exits 1 and leaves no download and no record. If an `engine.txt` is beside the launcher,
-`install` uses that pin instead when Node, the reply or the answer is missing. An answer that fails a
-check always exits 1 and installs nothing. A host with neither a published binary nor Node 26 exits 0
-and keeps the Python route. When the recorded engine is already installed, `install` without Node or
-without a reply exits 0.
+Node, without a reply or without an answer, or when a download fails, `install` exits 1 and leaves no
+download and no record. It never runs the engine of another fingerprint. A foreground `install` retries
+an unreachable reply once after 2 seconds, then prints one `note:` and one `action:` line for an
+unpublished engine, an unreachable GitHub or a failed verification. A background install records the
+reason in `native.health.json`; an unpublished engine is retried after 5 minutes and reports nothing.
+If an `engine.txt` is beside the launcher, `install` uses that pin instead when Node, the reply or the
+answer is missing. An answer that fails a check always exits 1 and installs nothing. A host with
+neither a published binary nor Node 26 exits 0 and keeps the Python route. When the recorded engine is
+already installed, `install` without Node or without a reply exits 0.
 
 `engine-publish.yml` first creates the immutable `engine-src-<source_hash>` release if it is missing.
 Then it verifies the `manifest.json` of that release and attests the identity with it, also when only
@@ -124,6 +127,15 @@ between can end without an answer. To publish any commit of `main` without waiti
 `gh workflow run engine-publish.yml -f ref=<sha> -f publish=true`. Without `publish=true` the run
 only verifies. A commit whose engine is already released is attested without a build; otherwise the
 run refuses a commit whose build commands differ from those of the workflow on `main`.
+
+`engine-build.yml` holds the build that `engine-publish.yml` and `engine-release.yml` share. With
+`land_run_id`, `prebuilt_artifact` and `prebuilt_digest`, a dispatch of `engine-publish.yml` publishes
+a land queue candidate before `main` moves to it, without building; the guards are in the workflow.
+The newest `ao-land-certified` status of the candidate must record that dispatch:
+
+- `target_url`: `https://github.com/<repository>/actions/runs/<land_run_id>/attempts/<run attempt>`
+- `description`: `ao-producer-v1 <sha256>`, over the three lines `refs/heads/land/batch-<id>`,
+  `prebuilt_artifact` and `prebuilt_digest`, each ending in a newline and empty when not passed
 
 Live publishing runs while the repository variable `ENGINE_PUBLISH_LIVE` is `true`, on since
 2026-12-28. A skill folder whose identity was never published has no answer.

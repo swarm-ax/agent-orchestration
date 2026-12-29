@@ -52,6 +52,7 @@ export const SOURCE_HASH_INPUTS: readonly SourceHashInput[] = [
   },
   ...FIXED.map((path): SourceHashInput => ({ kind: "file", path })),
   { kind: "workflow-pins", path: ".github/workflows/native-engine.yml", extractors: WORKFLOW_PINS },
+  { kind: "workflow-pins", path: ".github/workflows/engine-build.yml", extractors: RELEASE_PINS },
   { kind: "workflow-pins", path: ".github/workflows/engine-publish.yml", extractors: RELEASE_PINS },
   { kind: "workflow-pins", path: ".github/workflows/engine-release.yml", extractors: RELEASE_PINS },
 ];

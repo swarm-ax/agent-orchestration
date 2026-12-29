@@ -56,10 +56,11 @@ function memoizeCheckout(ports: RecordPorts): RecordPorts {
 export function runNodeRecord(inp: RecordInput, ports: RecordPorts): RecordedTurn {
   const cached = memoizeCheckout(ports);
   const dryWrite = Object.assign(
-    (row: h.Row) => (
-      io.reviewLine(row, { host: "dry", key: "0".repeat(32), version: h.installedVersion() }),
-      undefined
-    ),
+    // A block, not a comma expression: scriptc 0.5.2 fails internally on the latter.
+    (row: h.Row): ReturnType<RecordPorts["write"]> => {
+      io.reviewLine(row, { host: "dry", key: "0".repeat(32), version: h.installedVersion() });
+      return undefined;
+    },
     { check: ports.write.check },
   );
   const noLock = {
@@ -127,7 +128,7 @@ export function nodeRecordPorts(
     });
   const tail = {
     ...h.nodeTailHooks({ adjudicate: inp.adjudicate, validateEvidence: ev, repoDir: dir, env }),
-    ci: (eff: h.Row) =>
+    ci: (eff: h.Row): ReturnType<RecordPorts["tail"]["ci"]> =>
       h.isSet(a.forge_state) || h.isSet(eff.candidate_sha256)
         ? h.defer("review CI read is not ported")
         : { failed: [], fixes: [] },
@@ -199,6 +200,10 @@ export function nodeRecordPorts(
     redesignRounds: () => h.defer("redesign rounds are handled in P5"),
     decorate: (row) => io.decorateLocal(row, a.ref, o.admission?.identity),
     admit: o.admission?.verify ?? (() => undefined),
-    write: io.reviewWriter(inp.path, assets, { env, skillVersion: h.installedVersion() }),
+    write: io.reviewWriter(
+      inp.path,
+      { map: assets.map, text: assets.text },
+      { env, skillVersion: h.installedVersion() },
+    ),
   };
 }

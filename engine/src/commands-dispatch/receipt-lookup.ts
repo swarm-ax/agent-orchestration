@@ -16,7 +16,7 @@ import {
 } from "./dispatch-ledger.ts";
 import { requireNoPause } from "./pause-check.ts";
 import { isAscii, isPrintable, isProviderModelEffort, pyStrip, serviceTiers } from "./pycompat.ts";
-import { deferNow, type DispatchEnv, type DispatchHooks } from "./result.ts";
+import { deferNow, type DispatchEnv, type DispatchHooks, transfersSet } from "./result.ts";
 
 export { withArchiveMemo };
 
@@ -63,9 +63,13 @@ function decodeOnce(text: string): string {
 export function isRunId(value: string): boolean {
   if (!isAscii(value)) deferNow("non-ASCII run ID");
   if (value.length === 0 || value.length > 200) return false;
+  return PLAIN_RUN.test(decodedRun(value));
+}
+
+export function decodedRun(value: string): string {
   let decoded = value;
   for (let round = 0; round < 4 && decoded.includes("%"); round++) decoded = decodeOnce(decoded);
-  return PLAIN_RUN.test(decoded);
+  return decoded;
 }
 
 function stampTime(value: unknown, needsZone: boolean): number {
@@ -280,7 +284,7 @@ export function receiptAssets(env: DispatchEnv, assetsPath: string): YamlMap {
   requireQuietPolicy(env.repoRoot);
   const assets = readAssets(assetsPath);
   requirePlainAssets(assets);
-  if (preference(assets, "review.repo_transfers") !== undefined) deferNow("repository transfers");
+  if (transfersSet(preference(assets, "review.repo_transfers"))) deferNow("repository transfers");
   if ((preference(assets, "dispatch.verify") ?? "check") !== "check")
     deferNow("dispatch verification is not check");
   return assets;

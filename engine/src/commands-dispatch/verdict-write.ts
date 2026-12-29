@@ -207,14 +207,27 @@ export function record(
       ...outcome.notes,
       action("restore ledger access and rerun the same check"),
     ]);
+  const recorded =
+    plan.adopted === undefined
+      ? []
+      : [
+          `recorded turn: ${plan.adopted}; pass this exact spelling to later --run-id and --complete-event flags`,
+        ];
   if (missing.length > 0) {
     const extra = plan.advisory === undefined ? [] : [plan.advisory];
     return handled(0, [
       ...advice,
       status,
       ...extra,
+      ...recorded,
       action("record the unverified settings in the report"),
     ]);
   }
-  return handled(0, [...advice, status, ...outcome.notes, action("none; dispatch verified")]);
+  return handled(0, [
+    ...advice,
+    status,
+    ...outcome.notes,
+    ...recorded,
+    action("none; dispatch verified"),
+  ]);
 }

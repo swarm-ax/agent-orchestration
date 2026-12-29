@@ -49,6 +49,8 @@ const shownPoints = (name: string, n: number): string => {
 };
 const threadText = (v: string): boolean => v.length > 0 && pyPrintable(v) && !SPACE_OR_SEP.test(v);
 export const isThreadId = (v: string): boolean => v.length <= 200 && threadText(v);
+export const isThreadIdWithin = (v: string, max: number): boolean =>
+  Array.from(v).length <= max && threadText(v);
 export const afterIds = (v: string): string[] =>
   v === "" ? [] : v.split(",").map((p) => pyStrip(p));
 const num = (s: string | undefined): number => Number(s ?? 0);
@@ -132,10 +134,7 @@ export function findPlanOwner(plan: Plan, max?: number): string | undefined {
   let cleaned = values.length === 1 ? (values[0] ?? "") : "";
   while (cleaned.startsWith("`")) cleaned = cleaned.slice(1);
   while (cleaned.endsWith("`")) cleaned = cleaned.slice(0, -1);
-  const valid =
-    max === undefined
-      ? isThreadId(cleaned)
-      : Array.from(cleaned).length <= max && threadText(cleaned);
+  const valid = max === undefined ? isThreadId(cleaned) : isThreadIdWithin(cleaned, max);
   return cleaned !== "<owning-thread-id>" && valid ? cleaned : undefined;
 }
 

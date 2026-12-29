@@ -6,9 +6,10 @@ import { persistReducedWrites, type PendingReducedWrite } from "../../host/ledge
 import { action, handled, type SelectionResult } from "../selection/types.ts";
 import type { Parsed } from "./args.ts";
 import type { BoardEnv } from "./sandbox.ts";
+import { clock, type Time } from "./state.ts";
 import { tickHost } from "./tick-host.ts";
 import { readQuiet } from "./tick-single-read.ts";
-import { record } from "./tick-single-state.ts";
+import { observedLines, record } from "./tick-single-state.ts";
 import { targets } from "./tick-single-targets.ts";
 import { worktreeSummary } from "./tick-tiers.ts";
 
@@ -34,17 +35,25 @@ export function singleTick(env: BoardEnv, parsed: Parsed): SelectionResult {
   const { plan, state } = targets(env, parsed);
   return savingCaches(env, (pendingCache) => {
     const host = { ...tickHost(env, parsed), pendingCache };
-    const read = () => readQuiet(env, parsed, host);
-    read();
+    const read = (when: Time) => readQuiet(env, parsed, host, when);
+    read(clock(parsed, env.env ?? process.env));
     const advisory = worktreeSummary(env, host);
     const seen = record(env, parsed, state, read);
     if (seen === undefined)
       return handled(1, [
         "error: 1 problem(s); action: restore access to valid tick and thread state files",
       ]);
-    const decisions = [...seen.holds];
-    if (seen.ready !== undefined) decisions.push(`run orch.py item ready ${plan}`);
     const notes = advisory === undefined ? [] : ["note: " + advisory];
-    return handled(0, [...notes, action(decisions.join("; ") || "none")]);
+    if (seen.kind === "paused") return handled(0, [...notes, action(seen.holds.join("; "))]);
+    if (seen.kind === "closed")
+      return handled(0, [
+        ...notes,
+        action(
+          seen.holds.length > 0 ? seen.holds.join("; ") : "stop supervision; all items closed",
+        ),
+      ]);
+    const { crossings, decision } = observedLines(plan, seen);
+    const combined = decision === "" ? seen.holds : [...seen.holds, decision];
+    return handled(0, [...crossings, ...notes, action(combined.join("; ") || "none")]);
   });
 }

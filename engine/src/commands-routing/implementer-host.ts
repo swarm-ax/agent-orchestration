@@ -6,7 +6,7 @@ import { requireNoOwnerDecision } from "./owner-answer.ts";
 import { planGate } from "./plan-gate.ts";
 import { heldItem, selectHold } from "./select-holds.ts";
 import { loadSelectHost, type SelectHost } from "./select-host.ts";
-import { deferNow, lockBudget, type RoutingEnv } from "./types.ts";
+import { deferNow, lockBudget, type RoutingEnv, withoutPython } from "./types.ts";
 
 // Only direct pool names are admitted, so no harness has to be
 // inferred to resolve its private aliases. Check the union for ambiguous names.
@@ -91,7 +91,7 @@ function checkPlan(host: SelectHost, env: RoutingEnv, plan: string, ref: string)
       (row) =>
         row.event === "review-round" ||
         row.event === "review-cap" ||
-        row.event === "identity-correction",
+        (row.event === "identity-correction" && !withoutPython()),
     )
     .map((row) => {
       // A legacy local round is scoped by exact repository and stable label alone.
