@@ -8,6 +8,7 @@ import { resolve } from "node:path";
 
 import { safeRef } from "../commands/ledger/attempt.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
+import { shellQuote } from "../supervision/text.ts";
 import {
   parseLocated,
   text,
@@ -19,7 +20,8 @@ import {
 } from "./location.ts";
 import { reportClock } from "./report-clock.ts";
 import { configuredReportContext, defaultReportContext } from "./report-host.ts";
-import { recordedReport, recordReport, reportLedger } from "./report-lock.ts";
+import { scanReport, recordReport, reportLedger, type ReportMatches } from "./report-lock.ts";
+import { reportPlan, type PlanRefresh } from "./report-plan.ts";
 import {
   deferNow,
   guarded,
@@ -52,22 +54,30 @@ const REPORT: Spec = {
 const BOARD_HINT = "run orch.py board --mine '<your-thread-id>'";
 
 function formatAction(
-  seen: boolean,
+  { seen, refreshed }: ReportMatches,
   silent: boolean,
   kind: string,
   language: string,
   assets: string,
+  refresh: PlanRefresh | undefined,
 ): string {
-  if (seen || silent) return "action: none";
-  const report = `report once in ${language}`;
-  if (kind !== "update") return `action: ${report}`;
-  return `action: ${report}; then ${BOARD_HINT}${keptAssets(assets)}`;
+  const actions: string[] = [];
+  if (!seen && !refreshed && refresh !== undefined) {
+    actions.push(
+      "record the current state: fill <item-id> and <current-state>, then run " +
+        `orch.py item ${shellQuote(refresh.path)} '<item-id>' --state '<current-state>'${keptAssets(assets)}`,
+    );
+  }
+  if (!seen && !silent) {
+    actions.push(`report once in ${language}`);
+    if (kind === "update") actions.push(BOARD_HINT + keptAssets(assets));
+  }
+  return "action: " + (actions.join("; then ") || "none");
 }
 
 export function runReport(argv: readonly string[], input: LedgerEnv): LedgerCommandResult {
   return guarded(() => {
-    const unported =
-      "--available --repo --repo-dir --conversation-language --plan --item --state --full";
+    const unported = "--available --repo --repo-dir --conversation-language --item --state --full";
     const { flags, env, given } = parseLocated(REPORT, argv, input, unported);
     const assets = resolve(env.cwd, env.assetsPath);
     if (env.assetsPath.startsWith("~") || env.assetsPath.startsWith("//"))
@@ -81,7 +91,8 @@ export function runReport(argv: readonly string[], input: LedgerEnv): LedgerComm
         "rerun report from the reporting checkout",
         "error: the caller environment is unavailable",
       );
-    const clock = reportClock(caller, new Date());
+    const wall = new Date();
+    const clock = reportClock(caller, wall);
     const now = text(flags, "--now");
     const ts = now === "" ? clock : flagStamp(now);
     const ctx = isAbsent(assets)
@@ -93,13 +104,26 @@ export function runReport(argv: readonly string[], input: LedgerEnv): LedgerComm
       ]);
     const silent =
       kind === "no-reply" || ((kind === "ack" || kind === "resource-release") && !ctx.acks);
+    const plan = text(flags, "--plan");
+    const refresh =
+      plan === ""
+        ? undefined
+        : reportPlan({ ...env, env: caller }, ctx, plan, {
+            kind,
+            when: now === "" ? wall.getTime() : Date.parse(ts),
+            fixedClock: now !== "",
+          });
     const ledger = reportLedger(text(flags, "--ledger"), assets, env.cwd);
     if (unlocatedNow(flags, caller)) {
-      const recorded = recordedReport(ledger, ctx.repo, event, [SKIP_NOTE]);
-      return handled(0, [SKIP_NOTE, formatAction(recorded, silent, kind, ctx.language, given)]);
+      const recorded = scanReport(ledger, ctx.repo, event, [SKIP_NOTE], refresh?.key);
+      return handled(0, [
+        SKIP_NOTE,
+        formatAction(recorded, silent, kind, ctx.language, given, refresh),
+      ]);
     }
-    const seen = recordReport({
+    const recorded = recordReport({
       ts,
+      refreshKey: refresh?.key,
       ledger,
       repo: ctx.repo,
       event,
@@ -109,6 +133,6 @@ export function runReport(argv: readonly string[], input: LedgerEnv): LedgerComm
       caller,
       skillVersion: env.skillVersion,
     });
-    return handled(0, [formatAction(seen, silent, kind, ctx.language, given)]);
+    return handled(0, [formatAction(recorded, silent, kind, ctx.language, given, refresh)]);
   });
 }

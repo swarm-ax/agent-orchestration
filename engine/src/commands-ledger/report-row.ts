@@ -19,6 +19,7 @@ export type ReportRowFields = {
   event: string;
   kind: string;
   silent: boolean;
+  refreshKey?: string | undefined;
   host: string;
   skillVersion: string;
   ts: string;
@@ -32,6 +33,7 @@ export function formatReportRow(fields: ReportRowFields): string {
     ref: fields.event,
     kind: fields.kind,
     silent: fields.silent,
+    ...(fields.refreshKey === undefined ? {} : { plan_refresh: fields.refreshKey }),
     ref_identity: refIdentity(fields.repo, fields.event),
     host_id: fields.host,
     idempotency_key: randomUUID().replaceAll("-", ""),
