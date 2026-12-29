@@ -187,6 +187,16 @@ void test("probe --capabilities still defers on active fast-tier or ambiguous TO
       "R4: codex quoted profile key",
     ],
     [".codex/config.toml", '"service\\u005ftier" = "fast"\n', "R4: codex escaped service_tier key"],
+    [
+      ".codex/config.toml",
+      'profile = "work"\n["\\u0070rofiles".work]\nservice_tier = \'fast\'\n',
+      "R6: codex unicode-escaped profiles header",
+    ],
+    [
+      ".codex/config.toml",
+      'profile = "work"\nprofiles = { work = { "service\\u005ftier" = \'fast\' } }\n',
+      "R6: codex inline profiles table with escaped service_tier",
+    ],
     [".codex/config.toml", 'prompt = """hi"""\n', "codex multiline TOML"],
     [".claude/settings.json", '{"fastMode": true}\n', "claude fastMode true"],
     [".claude/settings.json", '{"x": NaN, "fastMode": true}\n', "R5: claude NaN with fastMode"],
@@ -241,6 +251,49 @@ void test("R2/R5: defers on catalog.local.yaml quirks and UTF-16 settings.json m
   assert.equal(r5Py.stdout.includes("fastMode to false"), true, r5Py.stdout);
   const r5Ts = runProbeCapabilities(args, { cwd: r5Dir, env: baseEnv(r5Dir), home: r5Dir });
   assert.equal(r5Ts.status, "defer", "R5: UTF-16 settings.json must defer");
+});
+
+void test("R6: defers on escaped TOML profiles/service_tier matching Python, keeps literal \\\\ paths native", (t) => {
+  const args = ["--capabilities", "--assets", "assets.yaml", "--now", NOW];
+  const r6Cases: readonly [string, string][] = [
+    [
+      'profile = "work"\n["\\u0070rofiles".work]\nservice_tier = \'fast\'\n',
+      "R6: unicode-escaped profiles header",
+    ],
+    [
+      'profile = "work"\nprofiles = { work = { "service\\u005ftier" = \'fast\' } }\n',
+      "R6: inline profiles table with escaped service_tier",
+    ],
+  ];
+  for (const [content, label] of r6Cases) {
+    const dir = sandbox(t);
+    writeFileSync(join(dir, "assets.yaml"), EMPTY_ASSETS, { mode: 0o600 });
+    mkdirSync(join(dir, ".codex"));
+    writeFileSync(join(dir, ".codex/config.toml"), content, "utf8");
+    const before = snapshotTree(dir);
+    const py = runPython(args, dir, baseEnv(dir));
+    assert.equal(py.exitCode, 0, `${label}: ${py.stderr}`);
+    assert.equal(py.stdout.includes("service_tier to default"), true, `${label}: ${py.stdout}`);
+    const ts = runProbeCapabilities(args, { cwd: dir, env: baseEnv(dir), home: dir });
+    assert.equal(ts.status, "defer", label);
+    assert.deepEqual(snapshotTree(dir), before, `${label}: zero writes on defer`);
+  }
+
+  // Literal doubled backslash before "u" (e.g. Windows path) is not a unicode escape.
+  const winDir = sandbox(t);
+  writeFileSync(join(winDir, "assets.yaml"), EMPTY_ASSETS, { mode: 0o600 });
+  mkdirSync(join(winDir, ".codex"));
+  writeFileSync(
+    join(winDir, ".codex/config.toml"),
+    '[projects."C:\\\\Users\\\\unit"]\ntrust_level = "trusted"\n',
+    "utf8",
+  );
+  const pyWin = runPython(args, winDir, baseEnv(winDir));
+  const tsWin = runProbeCapabilities(args, { cwd: winDir, env: baseEnv(winDir), home: winDir });
+  assert.equal(tsWin.status, "handled", "literal \\\\u path should stay native");
+  assert.equal(tsWin.exitCode, pyWin.exitCode);
+  assert.equal(tsWin.stdout, pyWin.stdout);
+  assert.equal(tsWin.stderr, pyWin.stderr);
 });
 
 void test("runLiveProbeCommand handles non-fast config.toml and settings.json with Python parity", (t) => {

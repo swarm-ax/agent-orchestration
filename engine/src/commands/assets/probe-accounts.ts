@@ -259,9 +259,21 @@ function applyTomlLine(state: TomlState, line: string): boolean {
   return !rhs.includes("service_tier") && !rhs.includes("profiles.");
 }
 
+function hasTomlUnicodeEscape(raw: string): boolean {
+  for (let i = 0; i < raw.length - 1; i++) {
+    if (raw[i] !== "\\") continue;
+    let slashes = 1;
+    while (i + slashes < raw.length && raw[i + slashes] === "\\") slashes++;
+    const next = raw[i + slashes];
+    if (slashes % 2 === 1 && (next === "u" || next === "U" || next === "x")) return true;
+    i += slashes - 1;
+  }
+  return false;
+}
+
 // Fail closed (return true) on complex/ambiguous TOML so Python's tomllib handles it.
 function hasCodexFastTier(raw: string): boolean {
-  if (raw.includes('"""') || raw.includes("'''")) return true;
+  if (raw.includes('"""') || raw.includes("'''") || hasTomlUnicodeEscape(raw)) return true;
   const state: TomlState = {
     section: "root",
     selectedProfile: undefined,
