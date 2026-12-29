@@ -125,7 +125,8 @@ class EnginePublishGates(EnginePublishCase):
             context["github"]["sha"], context["inputs"]["ref"] = sha, ref
             return self.expand(yaml.safe_load(self.workflow)["concurrency"]["group"], context)
 
-        self.assertEqual({group(), group(sha="c" * 40)}, {"engine-publish-main"})
+        self.assertEqual([group(), group(sha="c" * 40)],
+                         ["engine-publish-push-" + "b" * 40, "engine-publish-push-" + "c" * 40])
         self.assertEqual(group("d" * 40, True), "deploy-live-" + "d" * 40)
         self.assertEqual(group("main", False), "deploy-dry-run-main")
         self.assertEqual(group("", False), "deploy-dry-run-" + "b" * 40)

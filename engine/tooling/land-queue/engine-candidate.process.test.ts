@@ -1,17 +1,14 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 
-import { skillFingerprint } from "../../src/installer/fingerprint.ts";
-import { candidateSkillIdentity, candidateSourceHash } from "./engine-publication.ts";
+import { candidateSourceHash } from "./engine-publication.ts";
 import { createGitHub } from "./github.ts";
 
-const HASH = "a".repeat(64);
-
-void test("the candidate hash and identity come from Git objects without running the candidate", (t) => {
+void test("the candidate hash comes from Git objects without running the candidate", (t) => {
   const root = mkdtempSync(join(tmpdir(), "land-hash-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const git = (...args: string[]) =>
@@ -25,9 +22,6 @@ void test("the candidate hash and identity come from Git objects without running
   git("init", "-q");
   write("engine/src/native.ts", trap);
   write("engine/tooling/engine-source-hash.ts", trap);
-  write("skills/agent-orchestration/SKILL.md", '---\nmetadata:\n  version: "2.3.4"\n---\nx\n');
-  write("skills/agent-orchestration/engine-changes/0123456789abcdef", "");
-  write("skills/agent-orchestration/engine-changes/fedcba9876543210", "not empty");
   git("add", ".");
   git(
     "-c",
@@ -40,18 +34,51 @@ void test("the candidate hash and identity come from Git objects without running
     "-qm",
     "c",
   );
-  const expected = skillFingerprint(join(root, "skills/agent-orchestration")).fingerprint;
   const first = candidateSourceHash(root, "HEAD");
   assert.match(first, /^[0-9a-f]{64}$/u);
   // The working tree does not count: only the commit does.
   write("engine/src/native.ts", "changed\n");
-  write("skills/agent-orchestration/SKILL.md", "broken\n");
   assert.equal(candidateSourceHash(root, "HEAD"), first);
-  assert.equal(candidateSkillIdentity(root, "HEAD"), expected);
   assert.equal(existsSync(marker), false);
+
+  const commit = (message: string) => {
+    const who = ["-c", "user.name=t", "-c", "user.email=t@e.test", "-c", "commit.gpgsign=false"];
+    git("add", "-A");
+    git(...who, "commit", "-qm", message);
+    return git("rev-parse", "HEAD");
+  };
+  // The plan step, run as the workflow runs it. Neither case reaches the network.
+  const plan = (workflowSha: string) => {
+    const output = join(root, "..", `${root.split("/").at(-1)}-output`);
+    t.after(() => rmSync(output, { force: true }));
+    writeFileSync(output, "");
+    const env = {
+      PATH: process.env["PATH"],
+      BASE_SHA: git("rev-parse", "HEAD"),
+      CANDIDATE_SHA: git("rev-parse", "HEAD"),
+      GITHUB_SHA: workflowSha,
+      GITHUB_REPOSITORY: "o/r",
+      GH_TOKEN: "t",
+      GITHUB_OUTPUT: output,
+    };
+    const script = join(import.meta.dirname, "engine-publication.ts");
+    const { status } = spawnSync(process.execPath, [script], { cwd: root, env, encoding: "utf8" });
+    return { status, output: readFileSync(output, "utf8") };
+  };
+  const old = commit("native");
+  write(".github/workflows/engine-build.yml", "name: newer\n");
+  commit("newer builder");
+  const stale = plan(old);
+  assert.equal(stale.status, 0);
+  assert.match(stale.output, /^source_hash=[0-9a-f]{64}\nengine_build=false\n$/u);
+
+  rmSync(join(root, "engine/src/native.ts"));
+  commit("no native");
+  assert.throws(() => candidateSourceHash(root, "HEAD"), /Missing required engine source/u);
+  assert.deepEqual(plan(old), { status: 1, output: "" });
 });
 
-void test("release and attestation lookups treat only a 404 as absent", async () => {
+void test("the release lookup treats only a 404 as absent", async () => {
   const urls: string[] = [];
   const reply = (status: number, body: unknown) =>
     createGitHub({
@@ -67,10 +94,6 @@ void test("release and attestation lookups treat only a 404 as absent", async ()
   assert.equal(await reply(200, { draft: false, assets }).releasePublished("engine-src-x"), true);
   assert.equal(await reply(200, { draft: true, assets }).releasePublished("engine-src-x"), false);
   assert.equal(await reply(404, {}).releasePublished("engine-src-x"), false);
-  assert.equal(await reply(404, {}).identityAttested(HASH), false);
-  assert.equal(await reply(200, { attestations: [] }).identityAttested(HASH), false);
-  assert.equal(await reply(200, { attestations: [{}] }).identityAttested(HASH), true);
-  await assert.rejects(reply(403, {}).identityAttested(HASH), /403/u);
+  await assert.rejects(reply(403, {}).releasePublished("engine-src-x"), /403/u);
   assert.ok(urls.every((url) => !url.includes("graphql")));
-  assert.match(urls.at(-1) ?? "", /attestations\/sha256:a+\?.*engine-identity%2Fv1$/u);
 });

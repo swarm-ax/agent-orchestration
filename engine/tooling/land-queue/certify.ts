@@ -3,7 +3,9 @@ import { classifyFailure } from "./classify.ts";
 import type { Deps, Input, Plan, sharedSteps } from "./coordinator.ts";
 import {
   producerRecord,
+  prebuildable,
   publishBeforeLanding,
+  staleBuilder,
   type PublicationDeps,
 } from "./engine-publication.ts";
 import { fetchBaseAndHeads, isAncestor, pushAtomicLand } from "./git-ops.ts";
@@ -22,6 +24,7 @@ export type LiveDeps = Omit<Deps, "github"> & {
   actionsStatus: Pick<GitHub, "postStatus">;
   steps: typeof sharedSteps;
   runUrl: string;
+  workflowSha: string;
   clean: (text: string) => string;
   sleep: (ms: number) => Promise<unknown>;
 };
@@ -45,9 +48,19 @@ async function certifiable(
   eject: (rejection: Rejection) => Promise<void>,
 ) {
   const { github, log, steps } = cycle;
-  const open = await github.openPulls();
+  const members = wal.pulls.filter((pull) => pull.external !== true);
+  // A base that this queue retargeted reads as the original one; any other base of that pull blocks.
+  const retargeted = new Map(
+    members.filter((p) => p.retargeted).map((p) => [p.number, p.originalBase]),
+  );
+  const open = (await github.openPulls()).map((pull) => {
+    const original = retargeted.get(pull.number);
+    if (original === undefined) return pull;
+    return { ...pull, baseRef: pull.baseRef === MAIN ? original : "" };
+  });
   const pulls = steps.selectPulls(open, wal, []);
-  const blockers = new Map(steps.blockersOf(wal, pulls).map((b) => [b.number, b.reason]));
+  const found = steps.blockersOf({ ...wal, pulls: members }, pulls);
+  const blockers = new Map(found.map((b) => [b.number, b.reason]));
   if (mainTip === wal.baseSha && blockers.size === 0) return open;
   log.push("GREEN but NOT certifiable", ...[...blockers].map(([n, why]) => `- #${n}: ${why}`));
   if (mainTip !== wal.baseSha) log.push("- main moved during validation");
@@ -62,11 +75,12 @@ async function certifiable(
 }
 
 /** Posts both certificates. The App's one also records the producer for engine-publish.yml. */
-async function postCertificates({ github, actionsStatus, runUrl, input }: Cycle, wal: ActiveWal) {
+async function postCertificates(cycle: Cycle, wal: ActiveWal, engine: Input["engine"]) {
+  const { github, actionsStatus, runUrl, input } = cycle;
   const { candidateSha, batchId, tempBranch } = wal;
   const success = { state: "success", description: `Land queue batch ${batchId}` };
   await actionsStatus.postStatus(candidateSha, { ...success, context: "ao-land-verified" });
-  const record = input.engine && producerRecord(`refs/heads/${tempBranch}`, input.engine);
+  const record = engine && producerRecord(`refs/heads/${tempBranch}`, engine);
   await github.postStatus(candidateSha, {
     ...success,
     context: "ao-land-certified",
@@ -92,19 +106,37 @@ export async function certify(
     await ops.land(wal, refSha);
     return undefined;
   }
+  const refresh = (held: ActiveWal, sha: Sha) =>
+    certifiable(cycle, held, mainNow(), ops.eject.bind(null, held, sha));
   let open = await certifiable(cycle, wal, mainTip, ops.eject.bind(null, wal, refSha));
   if (open === undefined) return undefined;
-  await postCertificates(cycle, wal);
-  if (input.engine !== undefined) {
+  let { engine } = input;
+  const stale =
+    engine !== undefined &&
+    prebuildable(repo, baseSha, candidateSha) &&
+    staleBuilder(repo, cycle.workflowSha, baseSha);
+  if (engine !== undefined && stale) {
+    if (!(await github.releasePublished(`engine-src-${engine.sourceHash}`))) {
+      await ops.abandon(wal, refSha);
+      log.push("NOT landed: this run has older build workflows than main; no pull is blamed");
+      await ops.continueQueue(wal);
+      return undefined;
+    }
+    // Only the published release is reused: an artifact of older workflows is not accepted.
+    engine = { ...engine, artifact: "", digest: "" };
+  }
+  await postCertificates(cycle, wal, engine);
+  if (engine !== undefined) {
+    // A hold, a review or a push can arrive at any time before the publication and during it.
+    open = await refresh(wal, refSha);
+    if (open === undefined) return undefined;
     let published: boolean;
     try {
-      published = await publishBeforeLanding(cycle, { ...input, baseSha }, input.engine);
+      published = await publishBeforeLanding(cycle, { ...input, baseSha }, engine);
     } catch (error) {
       return cycle.clean(String(error));
     }
-    // A publication takes minutes, so a hold or a push can arrive in the meantime.
-    if (published)
-      open = await certifiable(cycle, wal, mainNow(), ops.eject.bind(null, wal, refSha));
+    if (published) open = await refresh(wal, refSha);
     if (open === undefined) return undefined;
   }
   const target = { github, repo, remote: REMOTE, defaultBranch: MAIN };
@@ -116,6 +148,10 @@ export async function certify(
     await ops.eject(moved.wal, moved.refSha, { open, reasons });
     return undefined;
   }
+  // The pulls can change during the retarget. A moved main is left to the lease of the atomic push,
+  // which blames no pull.
+  if (mainNow() === baseSha && (await refresh(moved.wal, moved.refSha)) === undefined)
+    return undefined;
   try {
     pushAtomicLand(repo, REMOTE, candidateSha, baseSha, MAIN, wal.tempBranch);
   } catch (error) {
@@ -132,16 +168,24 @@ export async function certify(
   return undefined;
 }
 
-/** A failed publication spends the same retry budget as a lost runner. */
-export const publicationFailure = (
+/**
+ * A failed publication spends the same retry budget as a lost runner. Without a source hash a rerun
+ * of the failed jobs would read the same empty value, so the batch backs off and is planned again.
+ */
+export function publicationFailure(
   { pulls, infraRetries }: ActiveWal,
   nowMs: number,
-): FailureDecision =>
-  classifyFailure({
+  sourceHash: string | undefined,
+): FailureDecision & { rerun?: false } {
+  const unknown = sourceHash === "";
+  const decision = classifyFailure({
     steps: [
       { suite: "engine-publish", role: "suite", conclusion: "failure", infrastructure: true },
     ],
     batchSize: pulls.length,
     infraRetries,
+    maxInfraRetries: unknown ? 0 : 1,
     nowMs,
   });
+  return unknown ? { ...decision, rerun: false } : decision;
+}

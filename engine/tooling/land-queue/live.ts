@@ -327,12 +327,16 @@ export async function finalizeLiveCycle(deps: LiveDeps, input: Input): Promise<s
   const { wal, own } = held;
   const cycle: Cycle = { ...deps, input, log, own };
   const verdict = await steps.judge(cycle, wal, input);
-  const { nowMs } = verdict;
-  let { decision } = verdict;
+  let { nowMs } = verdict;
+  let decision: typeof verdict.decision & { rerun?: false } = verdict.decision;
   let unpublished: string | undefined;
   if (decision.action === "pass") {
     unpublished = await certify(cycle, wal, refSha, certification(cycle, wal));
-    if (unpublished !== undefined) decision = publicationFailure(wal, nowMs);
+    if (unpublished !== undefined) {
+      // The publication takes minutes: a backoff counts from the failure, not from the verdict.
+      nowMs = deps.now();
+      decision = publicationFailure(wal, nowMs, input.engine?.sourceHash);
+    }
   }
   if (decision.action === "pass") return log;
   else if (decision.action === "bisect" || decision.action === "eject")
@@ -341,7 +345,10 @@ export async function finalizeLiveCycle(deps: LiveDeps, input: Input): Promise<s
     const backoff = decision.action === "backoff";
     const change =
       decision.action === "backoff"
-        ? { notBeforeMs: decision.notBeforeMs }
+        ? {
+            notBeforeMs: decision.notBeforeMs,
+            ...(decision.rerun === false && { infraRetries: 0 }),
+          }
         : { infraRetries: wal.infraRetries + 1 };
     save(cycle, { ...wal, ...change, updatedAt: nowMs }, refSha);
     const verb = backoff ? "BACKOFF" : "RETRY on the next turn";

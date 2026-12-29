@@ -158,6 +158,7 @@ export function liveFixture(t: TestContext): LiveFixture {
     now: () => clock,
     steps: sharedSteps,
     runUrl: "https://github.test/run",
+    workflowSha: run(bare, "rev-parse", "main"),
     clean: (text) => text.replaceAll("app-secret", "***"),
     sleep: () => Promise.resolve(act("sleep")),
     actions: {
@@ -196,7 +197,6 @@ export function liveFixture(t: TestContext): LiveFixture {
       },
       postStatus: statusBy("app"),
       releasePublished: () => Promise.reject(new Error("no publication was configured")),
-      identityAttested: () => Promise.reject(new Error("no publication was configured")),
       dispatchWorkflow: (file, ref, match, inputs) => {
         act("dispatch", `dispatch ${file} ${ref}`);
         dispatches.push({ batchId: match.batchId, inputs: inputs as Record<string, string> });

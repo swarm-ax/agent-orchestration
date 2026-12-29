@@ -32,9 +32,10 @@ on:
 
 permissions: { contents: read }
 
-# While a push run builds, only the newest push waits for it. A dispatch never waits for a push.
+# Each push has its own group, so no push drops the pending publication of another. A dispatch never
+# waits for a push.
 concurrency:
-  group: ${{ github.event_name == 'workflow_dispatch' && format('deploy-{0}-{1}', inputs.publish && 'live' || 'dry-run', inputs.ref || github.sha) || 'engine-publish-main' }}
+  group: ${{ github.event_name == 'workflow_dispatch' && format('deploy-{0}-{1}', inputs.publish && 'live' || 'dry-run', inputs.ref || github.sha) || format('engine-publish-push-{0}', github.sha) }}
   cancel-in-progress: false
 
 jobs:

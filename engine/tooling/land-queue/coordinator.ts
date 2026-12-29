@@ -349,6 +349,7 @@ async function main(env: NodeJS.ProcessEnv, secrets: string[], basic: string) {
     actions: createActions(slug, actionsToken),
     actionsStatus: createGitHub({ repo: slug, token: actionsToken }),
     runUrl: `https://github.com/${slug}/actions/runs/${runId}`,
+    workflowSha: env["GITHUB_SHA"] ?? "",
     clean: (text) => scrub(text, secrets),
     sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
   };

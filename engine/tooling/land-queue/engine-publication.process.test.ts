@@ -5,7 +5,7 @@ import { test, type TestContext } from "node:test";
 import { GREEN } from "./coordinator-harness.process.test.ts";
 import { prebuildable, producerRecord } from "./engine-publication.ts";
 import type { CommitStatus } from "./github.ts";
-import { liveFixture } from "./live-harness.process.test.ts";
+import { DONE, liveFixture } from "./live-harness.process.test.ts";
 
 const HASH = "a".repeat(64);
 const ARTIFACT = "4711";
@@ -14,17 +14,25 @@ const BUILT = { sourceHash: HASH, artifact: ARTIFACT, digest: DIGEST };
 const REUSED = { sourceHash: HASH, artifact: "", digest: "" };
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
-type Engine = { published: boolean; attested: boolean; conclusion: string | undefined };
-async function batch(t: TestContext, engine: Partial<Engine> = {}, file = "f1") {
+const MINUTE = 60_000;
+type Engine = { published: boolean; conclusion: string | undefined };
+async function batch(
+  t: TestContext,
+  engine: Partial<Engine> = {},
+  file = "f1",
+  arrange: (f: ReturnType<typeof liveFixture>) => void = () => undefined,
+) {
   const f = liveFixture(t);
-  const state: Engine = { published: false, attested: false, conclusion: "success", ...engine };
+  const state: Engine = { published: false, conclusion: "success", ...engine };
   const statuses: CommitStatus[] = [];
   const skill = {
     "skills/agent-orchestration/SKILL.md": '---\nmetadata:\n  version: "1.0.0"\n---\n',
   };
   for (const [path, text] of Object.entries(skill)) f.moveMain(path, text);
+  arrange(f);
   f.open(1, { file });
   await f.plan(10);
+  f.deps.sleep = (ms) => Promise.resolve(void f.advance(ms));
   const { github, actions } = f.deps;
   const post = github.postStatus;
   github.postStatus = (sha, status) => {
@@ -32,7 +40,6 @@ async function batch(t: TestContext, engine: Partial<Engine> = {}, file = "f1") 
     return post(sha, status);
   };
   github.releasePublished = () => Promise.resolve(state.published);
-  github.identityAttested = () => Promise.resolve(state.attested);
   github.findDispatchedRun = (workflow) =>
     Promise.resolve(workflow === "engine-publish.yml" ? 900 : undefined);
   github.dispatchWorkflow = (workflow, ref, match, inputs) => {
@@ -40,7 +47,6 @@ async function batch(t: TestContext, engine: Partial<Engine> = {}, file = "f1") 
     if (workflow !== "engine-publish.yml") return Promise.resolve(undefined);
     assert.equal(ref, "main");
     f.before.get("publish")?.();
-    state.attested = state.conclusion === "success";
     return Promise.resolve(undefined);
   };
   actions.run = () =>
@@ -53,7 +59,7 @@ async function batch(t: TestContext, engine: Partial<Engine> = {}, file = "f1") 
   return { f, state, statuses, published };
 }
 
-void test("a published engine without its attestation is still dispatched, then lands", async (t) => {
+void test("a published release is still dispatched, then lands on the run's success", async (t) => {
   const { f, published } = await batch(t, { published: true });
   const candidate = f.active().candidateSha;
   assert.match(await f.finalize(10, GREEN, { engine: REUSED }), /^LANDED/mu);
@@ -73,10 +79,15 @@ void test("a published engine without its attestation is still dispatched, then 
   assert.equal(f.tip(), candidate);
 });
 
-void test("a published and attested engine dispatches nothing", async (t) => {
-  const { f, published } = await batch(t, { published: true, attested: true });
-  assert.match(await f.finalize(10, GREEN, { engine: REUSED }), /^LANDED/mu);
-  assert.deepEqual(published(), []);
+// A release for source B beside an attestation of this identity for source A, or an untrusted
+// entry, looks present. Only engine-publish.yml verifies which engine it names, and it refuses.
+void test("a release the publisher cannot verify for this identity lands nothing", async (t) => {
+  const { f, published } = await batch(t, { published: true, conclusion: "failure" });
+  const main = f.tip();
+  const finalize = f.finalize(10, GREEN, { engine: REUSED });
+  await assert.rejects(finalize, /engine not published, nothing landed/u);
+  assert.equal(published().length, 1);
+  assert.equal(f.tip(), main);
 });
 
 void test("the certificate records the run attempt, batch ref and artifact", async (t) => {
@@ -115,11 +126,54 @@ void test("a failed or slow publication lands nothing and uses the infrastructur
   }
 });
 
-void test("an unknown source hash lands nothing", async (t) => {
+void test("an unknown source hash lands nothing and is planned again without a rerun", async (t) => {
   const { f, published } = await batch(t);
+  const main = f.tip();
   const engine = { ...BUILT, sourceHash: "" };
-  await assert.rejects(f.finalize(10, GREEN, { engine }), /source hash is unknown/u);
+  await assert.rejects(f.finalize(10, GREEN, { engine }), /source hash is unknown[^]*BACKOFF/u);
   assert.deepEqual(published(), []);
+  assert.equal(f.tip(), main);
+  f.advance(6 * MINUTE);
+  f.runs.set(10, DONE);
+  assert.equal((await f.plan(11)).outputs["has_batch"], "true");
+  assert.equal(f.events().filter((line) => line.startsWith("rerun")).length, 0);
+  assert.equal(f.active().validationRunId, 11);
+});
+
+void test("a failed publication of a known hash reruns the failed jobs", async (t) => {
+  const { f } = await batch(t, { conclusion: "failure" });
+  await assert.rejects(f.finalize(10, GREEN, { engine: BUILT }), /RETRY/u);
+  f.runs.set(10, DONE);
+  await f.plan(11);
+  assert.deepEqual(
+    f.events().filter((line) => line.startsWith("rerun")),
+    ["rerun 10"],
+  );
+});
+
+void test("the backoff counts from the failure after slow publication calls", async (t) => {
+  const { f } = await batch(t, { conclusion: undefined });
+  const run = f.deps.actions.run;
+  f.deps.actions.run = (id) => {
+    f.advance(MINUTE);
+    return run(id);
+  };
+  await assert.rejects(f.finalize(10, GREEN, { engine: BUILT }), /RETRY/u);
+  const started = f.deps.now();
+  await assert.rejects(f.finalize(10, GREEN, { engine: BUILT }), /timed out[^]*BACKOFF/u);
+  // The wall clock ends the wait, not a count of sleeps.
+  assert.ok(f.deps.now() - started <= 12 * MINUTE);
+  assert.equal(f.active().notBeforeMs, f.deps.now() + 5 * MINUTE);
+});
+
+void test("a call that hangs past the deadline still saves the retry state", async (t) => {
+  const { f } = await batch(t);
+  f.deps.actions.run = () => {
+    f.advance(10 * MINUTE - 20);
+    return new Promise(() => undefined);
+  };
+  await assert.rejects(f.finalize(10, GREEN, { engine: BUILT }), /timed out[^]*RETRY/u);
+  assert.equal(f.active().infraRetries, 1);
 });
 
 void test("a moved main is refused before any status or publication", async (t) => {
@@ -129,12 +183,39 @@ void test("a moved main is refused before any status or publication", async (t) 
   assert.deepEqual([statuses, published()], [[], []]);
 });
 
+void test("a hold that arrives after the statuses stops the publication", async (t) => {
+  for (const file of ["f1", "engine-publish.yml", ".github/workflows/engine-publish.yml"]) {
+    const { f, published } = await batch(t, {}, file);
+    const main = f.tip();
+    f.before.set("postStatus", () => f.edit(1, { labels: ["land", "hold"] }));
+    assert.match(await f.finalize(10, GREEN, { engine: BUILT }), /NOT certifiable[^]*hold-label/u);
+    assert.deepEqual(published(), []);
+    assert.equal(f.tip(), main);
+  }
+});
+
 void test("a hold that arrives during the publication stops the landing", async (t) => {
   const { f } = await batch(t);
   const main = f.tip();
   f.before.set("publish", () => f.edit(1, { labels: ["land", "hold"] }));
   assert.match(await f.finalize(10, GREEN, { engine: BUILT }), /NOT certifiable[^]*hold-label/u);
   assert.equal(f.tip(), main);
+});
+
+void test("a hold that arrives during the retarget stops the push", async (t) => {
+  // Without a publication, after one, and for a release that is only reused.
+  for (const engine of [undefined, BUILT, REUSED]) {
+    const { f } = await batch(t, { published: engine === REUSED }, "f1", (fixture) => {
+      fixture.open(5);
+      fixture.open(6, { baseRef: "b5" });
+    });
+    const main = f.tip();
+    f.before.set("retarget 6", () => f.edit(5, { labels: ["land", "hold"] }));
+    const log = await f.finalize(10, GREEN, engine === undefined ? {} : { engine });
+    assert.match(log, /NOT certifiable[^]*#5: hold-label[^]*#6 ejected: ancestor-ejected:#5/u);
+    assert.equal(f.tip(), main);
+    assert.equal(f.pulls.find((pull) => pull.number === 6)?.baseRef, "b5");
+  }
 });
 
 void test("a batch that changes the producer is left to the push run", async (t) => {
@@ -146,4 +227,29 @@ void test("a batch that changes the producer is left to the push run", async (t)
   const main = changed.f.tip();
   assert.equal(prebuildable(changed.f.bare, `${main}~1`, main), false);
   assert.deepEqual(published(), []);
+});
+
+// The fixture's workflowSha is the first commit of main, so this change makes the run stale.
+const newerBuilder = (f: ReturnType<typeof liveFixture>) =>
+  void f.moveMain(".github/workflows/engine-build.yml", "name: newer\n");
+
+void test("a run with older build workflows replans and blames no pull", async (t) => {
+  const { f, statuses, published } = await batch(t, {}, "f1", newerBuilder);
+  const main = f.tip();
+  const log = await f.finalize(10, GREEN, { engine: BUILT });
+  assert.match(log, /older build workflows than main; no pull is blamed/u);
+  assert.deepEqual([statuses, published(), f.comments], [[], [], []]);
+  assert.equal(f.tip(), main);
+  assert.deepEqual(f.pulls[0]?.labels, ["land"]);
+  assert.equal(f.wal()?.batchId, null);
+  assert.equal(f.dispatches.length, 1, "the next turn starts at the current main");
+});
+
+void test("a run with older build workflows reuses a release without its artifact", async (t) => {
+  const { f, statuses, published } = await batch(t, { published: true }, "f1", newerBuilder);
+  assert.match(await f.finalize(10, GREEN, { engine: BUILT }), /^LANDED/mu);
+  assert.equal(published()[0]?.inputs["prebuilt_artifact"], "");
+  assert.equal(published()[0]?.inputs["prebuilt_digest"], "");
+  const record = producerRecord("refs/heads/land/batch-b10", REUSED);
+  assert.equal(statuses[0]?.description, record);
 });

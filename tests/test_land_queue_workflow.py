@@ -147,9 +147,12 @@ class LandQueueWorkflow(unittest.TestCase):
         self.assertNotRegex(body, r"environment|secrets|token")
         plan = self.jobs["plan"]
         order = [plan.index(part) for part in (
-            "pnpm -C engine install --frozen-lockfile --ignore-scripts", "actions/create-github-app-token@",
-            "coordinator.ts plan", "engine-publication.ts")]
+            "actions/create-github-app-token@", "coordinator.ts plan", "uses: pnpm/action-setup@",
+            "pnpm -C engine install --frozen-lockfile --ignore-scripts", "run: node engine/tooling/land-queue/engine-publication.ts")]
         self.assertEqual(order, sorted(order))
+        self.assertIn("        if: &publishing >-\n          steps.plan.outputs.has_batch == 'true' && "
+                      "vars.LAND_QUEUE_LIVE == 'true' &&\n          vars.ENGINE_PUBLISH_LIVE == 'true'\n", plan)
+        self.assertEqual(plan.count("if: *publishing\n"), 2)
         hashing = plan.split("      - name: Compute the candidate source hash\n", 1)[1]
         self.assertIn("          GH_TOKEN: ${{ github.token }}\n", hashing)
         self.assertNotIn("steps.app", hashing)

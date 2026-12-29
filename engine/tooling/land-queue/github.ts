@@ -1,4 +1,3 @@
-import { PREDICATE_TYPE } from "../../src/installer/fingerprint.ts";
 import { redact } from "./git-ops.ts";
 import { restReads } from "./rest-reads.ts";
 import { DEFAULT_CONFIG as CONFIG, type PullSnapshot } from "./types.ts";
@@ -212,13 +211,6 @@ function build(options: Options) {
         `${api}/releases/tags/${tag}`,
       );
       return found?.draft === false && found.assets.length === 7;
-    },
-    async identityAttested(identity: string): Promise<boolean> {
-      const filter = `per_page=1&predicate_type=${encodeURIComponent(PREDICATE_TYPE)}`;
-      const found = await optional<{ attestations: unknown[] }>(
-        `${api}/attestations/sha256:${identity}?${filter}`,
-      );
-      return (found?.attestations.length ?? 0) > 0;
     },
     deleteBranch: (branch: string) =>
       remove(`${api}/git/refs/heads/${encodeURIComponent(branch).replaceAll("%2F", "/")}`),
