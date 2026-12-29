@@ -10,7 +10,8 @@ permissions: { actions: write, contents: read }
 jobs:
   dispatch:
     if: >-
-      vars.LAND_QUEUE_SHADOW == 'true' &&
+      (vars.LAND_QUEUE_LIVE == 'true' || vars.LAND_QUEUE_SHADOW == 'true') &&
+      vars.LAND_QUEUE_PAUSED != 'true' &&
       (github.event.label.name == 'land' || github.event.label.name == 'land-urgent') &&
       !github.event.pull_request.head.repo.fork &&
       github.event.pull_request.head.repo.full_name == github.repository

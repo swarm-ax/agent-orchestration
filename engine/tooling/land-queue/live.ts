@@ -1,0 +1,305 @@
+import { admit, cascadeDescendants } from "./admission.ts";
+import { planBisect } from "./bisect.ts";
+import { formatFailureSummary } from "./classify.ts";
+import type { Deps, Input, Plan, sharedSteps } from "./coordinator.ts";
+import { fetchBaseAndHeads, git, isAncestor, pushAtomicLand } from "./git-ops.ts";
+import { GitHubError, type GitHub } from "./github.ts";
+import { restoreRetargets, retargetBeforePush, safeBranchesToDelete } from "./retarget.ts";
+import * as state from "./state.ts";
+import type { ActiveWal, QueueWal } from "./state.ts";
+import { DEFAULT_CONFIG as CONFIG } from "./types.ts";
+import type { BatchEntry, BisectStep, PullSnapshot } from "./types.ts";
+
+export const REMOTE = "origin";
+export const MAIN = CONFIG.defaultBranch;
+export const SHADOW = "land/shadow-";
+export const WORKFLOW = "land-queue.yml";
+const LIVE = "land/batch-";
+const MERGE_POLLS = 5;
+
+type Writes = "dispatchWorkflow" | "removeLabel" | "commentFailure" | "postStatus";
+export type LiveDeps = Omit<Deps, "github"> & {
+  github: Deps["github"] & Pick<GitHub, "pull" | "retarget" | Writes>;
+  actionsStatus: Pick<GitHub, "postStatus">;
+  steps: typeof sharedSteps;
+  runUrl: string;
+  clean: (text: string) => string;
+  sleep: (ms: number) => Promise<unknown>;
+};
+type Cycle = LiveDeps & { input: Input; log: string[] };
+type Sha = string | null;
+type Turn = { wal: QueueWal | null; refSha: Sha };
+type Reasons = Map<number, string[]>;
+type Numbered = { number: number };
+
+export const keyOf = (p: Numbered & { headSha: string }): string => `${p.number}:${p.headSha}`;
+export const list = (items: readonly Numbered[]): string =>
+  items.map((i) => `#${i.number}`).join(", ");
+export const isQueueLabel = (name: string): boolean =>
+  [CONFIG.landLabel, CONFIG.urgentLabel].includes(name.toLowerCase());
+const queueLabels = (pull: PullSnapshot) => pull.labels.filter(isQueueLabel);
+const membersOf = (wal: ActiveWal) => wal.pulls.filter((pull) => pull.external !== true);
+
+async function bestEffort({ log }: Cycle, what: string, work: () => unknown) {
+  try {
+    await work();
+  } catch (error) {
+    log.push(`- could not ${what}: ${String(error)}`);
+  }
+}
+
+async function eject(cycle: Cycle, open: PullSnapshot[], reasons: Reasons, jobUrl: string) {
+  const { github, input, log, clean } = cycle;
+  for (const pull of open) {
+    const { number: pr, headSha } = pull;
+    const [reason, ...details] = reasons.get(pr) ?? [];
+    const labels = queueLabels(pull);
+    if (reason === undefined || labels.length === 0) continue;
+    for (const label of labels) await github.removeLabel(pr, label);
+    const lines = [`Removed from the land queue: ${reason}`, ...details];
+    const summary = { pr, headSha, requestId: input.batchId, jobUrl, lines };
+    const { dedupeKey, body } = formatFailureSummary(summary);
+    const comment = () => github.commentFailure(pr, dedupeKey, clean(body));
+    await bestEffort(cycle, `comment on #${pr}`, comment);
+    log.push(`- #${pr} ejected: ${reason}`);
+  }
+}
+
+async function dispatchNext(cycle: Cycle, inputs: Record<string, string> = {}) {
+  const { github, input } = cycle;
+  const batchId = `n${input.runId}-${input.runAttempt}`;
+  await bestEffort(cycle, "dispatch the next turn", () =>
+    github.dispatchWorkflow(WORKFLOW, MAIN, { batchId }, { batch_id: batchId, ...inputs }),
+  );
+}
+
+async function continueQueue(cycle: Cycle, handled: ReadonlySet<number>) {
+  const open = await cycle.github.openPulls();
+  if (open.some((pull) => !handled.has(pull.number) && queueLabels(pull).length > 0))
+    await dispatchNext(cycle);
+}
+
+function goIdle({ repo }: Cycle, wal: ActiveWal, refSha: Sha): Turn {
+  const idle = state.idleWal(wal);
+  return { wal: idle, refSha: state.writeWalCas(repo, REMOTE, idle, refSha) };
+}
+
+async function abandon(cycle: Cycle, wal: ActiveWal, refSha: Sha, prefix = LIVE) {
+  const { repo, github, log, steps } = cycle;
+  try {
+    await restoreRetargets(github, wal.pulls, MAIN);
+  } catch (error) {
+    const refused = (e: unknown) => e instanceof GitHubError && e.status === 422;
+    if (!(error instanceof AggregateError) || !error.errors.every(refused)) throw error;
+    log.push(`- GitHub refused to restore a base: ${error.errors.map(String).join("; ")}`);
+  }
+  steps.dropBranch(repo, wal, await github.openPulls(), prefix);
+  return goIdle(cycle, wal, refSha);
+}
+
+type Rejection = { open: PullSnapshot[]; reasons: Reasons; jobUrl?: string };
+async function ejectBatch(cycle: Cycle, wal: ActiveWal, refSha: Sha, rejection: Rejection) {
+  const { open, jobUrl = cycle.runUrl } = rejection;
+  const reasons = new Map(rejection.reasons);
+  for (const { number, ancestor } of cascadeDescendants([...reasons.keys()], open))
+    reasons.set(number, [`ancestor-ejected:#${ancestor}`]);
+  await abandon(cycle, wal, refSha);
+  await eject(cycle, open, reasons, jobUrl);
+  await continueQueue(cycle, new Set(reasons.keys()));
+}
+
+async function finishLanded(cycle: Cycle, wal: ActiveWal, refSha: Sha): Promise<Turn> {
+  const { repo, github, log, steps, sleep } = cycle;
+  const members = membersOf(wal);
+  const read = () => Promise.all(members.map(({ number }) => github.pull(number)));
+  let pulls = await read();
+  for (let poll = 1; poll < MERGE_POLLS && pulls.some((p) => p.state === "OPEN"); poll++) {
+    await sleep(3000);
+    pulls = await read();
+  }
+  const heads = new Set(members.map(keyOf));
+  const landed = pulls.filter((pull) => heads.has(keyOf(pull)));
+  for (const pull of landed)
+    for (const label of queueLabels(pull))
+      await bestEffort(cycle, `unlabel #${pull.number}`, () =>
+        github.removeLabel(pull.number, label),
+      );
+  const open = (await github.openPulls()).filter((pull) => !heads.has(keyOf(pull)));
+  const merged = landed.filter((pull) => pull.state === "MERGED");
+  const deletable = new Set(safeBranchesToDelete(merged, open));
+  for (const { headRef } of [{ headRef: MAIN }, ...open]) deletable.delete(headRef);
+  for (const { headRef, headSha } of merged.filter((pull) => deletable.has(pull.headRef))) {
+    const ref = `refs/heads/${headRef}`;
+    await bestEffort(cycle, `delete ${headRef}`, () =>
+      steps.pushRef(repo, `:${ref}`, `${ref}:${headSha}`, /stale info|does not exist/u),
+    );
+  }
+  steps.dropBranch(repo, wal, open, LIVE);
+  log.push(`LANDED ${wal.candidateSha}: ${list(members)}`);
+  return goIdle(cycle, wal, refSha);
+}
+
+async function recover(cycle: Cycle, wal: ActiveWal, refSha: Sha): Promise<string | Turn> {
+  const { repo, input, steps } = cycle;
+  const shadow = wal.tempBranch.startsWith(SHADOW);
+  const prefix = shadow ? SHADOW : LIVE;
+  const prior = shadow ? { ...wal, infraRetries: 0, notBeforeMs: 0 } : wal;
+  const wait = await steps.recover(cycle, prior, input.runId, prefix);
+  if (wait !== undefined) return wait;
+  const { kind } = state.reconcileWal(repo, fetchBaseAndHeads(repo, REMOTE, MAIN, []), wal);
+  if (kind === "already-landed" && !shadow) return finishLanded(cycle, wal, refSha);
+  return abandon(cycle, wal, refSha, prefix);
+}
+
+export async function planLiveCycle(deps: LiveDeps, input: Input): Promise<Plan> {
+  const { repo, github, runUrl, steps } = deps;
+  const { prNumbers, bisectDepth, expectedBaseSha, expectedProbeTree } = input;
+  const probing = prNumbers.length > 0;
+  if (probing && (bisectDepth < 1 || expectedBaseSha === "" || expectedProbeTree === ""))
+    throw new Error("live pr_numbers need bisect_depth, base_sha and probe_tree");
+  const log: string[] = [];
+  const cycle: Cycle = { ...deps, input, log };
+  const none = (line: string): Plan => ({ outputs: { has_batch: "false" }, lines: [line, ...log] });
+  let turn: Turn = state.readWal(repo, REMOTE);
+  if (turn.wal !== null && turn.wal.batchId !== null) {
+    const recovered = await recover(cycle, turn.wal, turn.refSha);
+    if (typeof recovered === "string") return none(recovered);
+    turn = recovered;
+  }
+  const open = await github.openPulls();
+  const pulls = steps
+    .selectPulls(open, turn.wal, [])
+    .map((pull) => (probing && !prNumbers.includes(pull.number) ? { ...pull, labels: [] } : pull));
+  const queued = new Set(pulls.filter((p) => queueLabels(p).length > 0).map((p) => p.number));
+  if (queued.size === 0) return none("no queued pull requests");
+  const heads = admit(pulls).admitted.map(({ pull }) => pull.headSha);
+  const baseSha = fetchBaseAndHeads(repo, REMOTE, MAIN, heads);
+  if (expectedBaseSha !== "" && baseSha !== expectedBaseSha)
+    return none(`bisect probe invalidated: main advanced from ${expectedBaseSha} to ${baseSha}`);
+  const batch = steps.planUnjudged(repo, baseSha, pulls, []);
+  const { entries, tipSha, conflicts, ejected } = batch;
+  log.push(...steps.explain(batch, queued));
+  const same = entries.length === prNumbers.length;
+  if (expectedProbeTree !== "" && !(same && steps.treeOf(repo, tipSha) === expectedProbeTree))
+    return none(`bisect probe invalidated: [${list(entries)}] is not the probed tree`);
+  if (!probing) {
+    const refused: (Numbered & { reason: string; files?: string[] })[] = [
+      ...ejected,
+      ...conflicts.filter(({ action }) => action === "eject"),
+    ];
+    const explained = refused.map(({ number, reason, files = [] }): [number, string[]] => [
+      number,
+      [reason, ...files.slice(0, 20).map((file) => `- ${file}`)],
+    ]);
+    await eject(cycle, open, new Map(explained), runUrl);
+  }
+  if (entries.length === 0) return none("nothing to batch");
+  return steps.launch(deps, input, { ...turn, prefix: LIVE, pulls, batch, lines: log });
+}
+
+async function certify(cycle: Cycle, wal: ActiveWal, refSha: Sha): Promise<void> {
+  const { repo, github, actionsStatus, log, steps } = cycle;
+  const { baseSha, candidateSha, batchId } = wal;
+  const land = async (active: ActiveWal, ref: Sha) => {
+    await finishLanded(cycle, active, ref);
+    await continueQueue(cycle, new Set(membersOf(wal).map(({ number }) => number)));
+  };
+  const open = await github.openPulls();
+  const mainTip = fetchBaseAndHeads(repo, REMOTE, MAIN, [candidateSha]);
+  if (isAncestor(repo, candidateSha, mainTip)) return land(wal, refSha);
+  const pulls = steps.selectPulls(open, wal, []);
+  const blockers = new Map(steps.blockersOf(wal, pulls).map((b) => [b.number, b.reason]));
+  if (mainTip !== baseSha || blockers.size > 0) {
+    log.push("GREEN but NOT certifiable", ...[...blockers].map(([n, why]) => `- #${n}: ${why}`));
+    if (mainTip !== baseSha) log.push("- main moved during validation");
+    const blamed = admit(pulls).ejected.filter(
+      ({ number, reason }) => blockers.has(number) && reason !== "missing-land-label",
+    );
+    const reasons = new Map(blamed.map(({ number, reason }) => [number, [reason]]));
+    return ejectBatch(cycle, wal, refSha, { open, reasons });
+  }
+  const success = { state: "success", description: `Land queue batch ${batchId}` };
+  await actionsStatus.postStatus(candidateSha, { ...success, context: "ao-land-verified" });
+  await github.postStatus(candidateSha, { ...success, context: "ao-land-certified" });
+  const target = { github, repo, remote: REMOTE, defaultBranch: MAIN };
+  const moved = await retargetBeforePush({ ...target, wal, refSha, openPulls: open });
+  if (!moved.ok) {
+    const reasons = new Map([[moved.failedPr ?? 0, [`GitHub refused to retarget it to ${MAIN}`]]]);
+    return ejectBatch(cycle, moved.wal, moved.refSha, { open, reasons });
+  }
+  try {
+    pushAtomicLand(repo, REMOTE, candidateSha, baseSha, MAIN, wal.tempBranch);
+  } catch (error) {
+    const tip = fetchBaseAndHeads(repo, REMOTE, MAIN, []);
+    if (!isAncestor(repo, candidateSha, tip)) {
+      await abandon(cycle, moved.wal, moved.refSha);
+      if (tip === baseSha) throw error;
+      log.push("NOT landed: main moved before the push; no pull is blamed");
+      return continueQueue(cycle, new Set());
+    }
+  }
+  return land(moved.wal, moved.refSha);
+}
+
+type Bisection = { entries: BatchEntry[]; step: BisectStep };
+export function bisectStep(repo: string, wal: ActiveWal, depth: number): Bisection {
+  fetchBaseAndHeads(repo, REMOTE, MAIN, [wal.candidateSha]);
+  const range = `${wal.baseSha}..${wal.candidateSha}`;
+  const merges = git(repo, ["rev-list", "--first-parent", "--reverse", range]).split("\n");
+  if (merges.length !== wal.pulls.length) throw new Error("candidate does not match its batch");
+  const entries = wal.pulls.map((pull, i) => ({ ...pull, commitSha: merges[i] ?? "" }));
+  return { entries, step: planBisect(entries, depth) };
+}
+
+type Verdict = Awaited<ReturnType<typeof sharedSteps.judge>>;
+async function reject(cycle: Cycle, wal: ActiveWal, refSha: Sha, { failed, jobUrl }: Verdict) {
+  const { repo, github, input, log, runUrl, steps } = cycle;
+  const title = `functional-defect in batch ${wal.batchId} (${list(wal.pulls)})`;
+  log.push(`FAIL: ${title}`, ...failed);
+  const { step } = bisectStep(repo, wal, input.bisectDepth);
+  if (step.kind === "probe") {
+    await abandon(cycle, wal, refSha);
+    log.push(`bisect: probe ${step.probeCommitSha} with prefix ${list(step.prefix)}`);
+    return dispatchNext(cycle, {
+      pr_numbers: step.prefix.map(({ number }) => number).join(),
+      bisect_depth: String(step.nextDepth),
+      base_sha: wal.baseSha,
+      probe_tree: steps.treeOf(repo, step.probeCommitSha),
+    });
+  }
+  const requeueCounts = { ...wal.requeueCounts };
+  const judged = new Set(wal.pulls.map(keyOf));
+  for (const key of judged) requeueCounts[key] = (requeueCounts[key] ?? 0) + 1;
+  const open = await github.openPulls();
+  const blamed = open.filter((pull) => judged.has(keyOf(pull)));
+  const reasons = new Map(blamed.map(({ number }) => [number, [title, ...failed]]));
+  const rejection = { open, reasons, jobUrl: jobUrl === "" ? runUrl : jobUrl };
+  return ejectBatch(cycle, { ...wal, requeueCounts }, refSha, rejection);
+}
+
+export async function finalizeLiveCycle(deps: LiveDeps, input: Input): Promise<string[]> {
+  const log: string[] = [];
+  const cycle: Cycle = { ...deps, input, log };
+  const { repo, steps } = deps;
+  const { runId, batchId, candidateSha } = input;
+  const { wal, refSha }: Turn = state.readWal(repo, REMOTE);
+  const ours = wal?.batchId === batchId && wal.candidateSha === candidateSha;
+  if (!ours || wal.validationRunId !== runId || wal.tempBranch !== `${LIVE}${batchId}`)
+    return [`batch ${batchId} is no longer active; nothing to do`];
+  const verdict = await steps.judge(cycle, wal, input);
+  const { decision, nowMs } = verdict;
+  if (decision.action === "pass") await certify(cycle, wal, refSha);
+  else if (decision.action === "bisect" || decision.action === "eject")
+    await reject(cycle, wal, refSha, verdict);
+  else {
+    const backoff = decision.action === "backoff";
+    const change = backoff
+      ? { notBeforeMs: decision.notBeforeMs }
+      : { infraRetries: wal.infraRetries + 1 };
+    state.writeWalCas(repo, REMOTE, { ...wal, ...change, updatedAt: nowMs }, refSha);
+    const verb = backoff ? "BACKOFF" : "RETRY on the next turn";
+    log.push(`${verb}: ${decision.failureClass} in batch ${batchId}; no pull is blamed`);
+    if (!backoff) await dispatchNext(cycle);
+  }
+  return log;
+}

@@ -1,0 +1,262 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { TestContext } from "node:test";
+
+import { GREEN, OOM, T0 } from "./coordinator-harness.process.test.ts";
+import { sharedSteps, type Input } from "./coordinator.ts";
+import { finalizeLiveCycle, planLiveCycle, type LiveDeps } from "./live.ts";
+import { readWal, writeWalCas, type ActiveWal, type QueueWal } from "./state.ts";
+
+export const DONE = { status: "completed", run_attempt: 1 };
+type Job = typeof OOM;
+type PullSnapshot = Awaited<ReturnType<LiveDeps["github"]["pull"]>>;
+type Over = Partial<PullSnapshot> & { file?: string };
+type Dispatch = { batchId: string | undefined; inputs: Record<string, string> };
+type Hook = "update" | "post-update";
+type LiveFixture = Record<"repo" | "bare", string> & {
+  deps: LiveDeps;
+  pulls: PullSnapshot[];
+  comments: { pr: number; key: string; body: string }[];
+  dispatches: Dispatch[];
+  runs: Map<number, { status: string; run_attempt: number }>;
+  failures: Map<string, Error>;
+  before: Map<string, () => void>;
+  git: (...args: string[]) => string;
+  open: (number: number, over?: Over) => PullSnapshot;
+  edit: (number: number, change: Partial<PullSnapshot>) => void;
+  labelled: () => number[];
+  plan: (runId: number, over?: Partial<Input>) => ReturnType<typeof planLiveCycle>;
+  finalize: (runId: number, results?: Input["results"], over?: Partial<Input>) => Promise<string>;
+  probe: (runId: number) => Promise<Input>;
+  wal: () => QueueWal | null;
+  active: () => ActiveWal;
+  store: (change: Partial<ActiveWal>) => void;
+  refs: () => string[];
+  tip: (ref?: string) => string;
+  events: () => string[];
+  forget: () => void;
+  fail: (...found: Job[]) => void;
+  hook: (name: Hook, body: string) => void;
+  moveMain: (file?: string) => string;
+  advance: (ms: number) => number;
+};
+const inputOf = (command: Input["command"], runId: number): Input => ({
+  command,
+  runId,
+  runAttempt: 1,
+  batchId: `b${runId}`,
+  prNumbers: [],
+  bisectDepth: 0,
+  candidateSha: "",
+  expectedBaseSha: "",
+  expectedProbeTree: "",
+  results: GREEN,
+});
+
+export function liveFixture(t: TestContext): LiveFixture {
+  const root = mkdtempSync(join(tmpdir(), "land-live-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const env = { ...process.env };
+  for (const role of ["AUTHOR", "COMMITTER"])
+    Object.assign(env, { [`GIT_${role}_NAME`]: "t", [`GIT_${role}_EMAIL`]: "t@example.test" });
+  const run = (cwd: string, ...args: string[]) =>
+    execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe", env }).trim();
+  const [bare, author, repo] = ["remote.git", "author", "queue"].map((name) => join(root, name));
+  assert.ok(bare !== undefined && author !== undefined && repo !== undefined);
+  run(root, "init", "-q", "--bare", "-b", "main", bare);
+  run(bare, "config", "uploadpack.allowAnySHA1InWant", "true");
+  run(root, "clone", "-q", bare, author);
+  const commit = (branch: string, from: string, file: string, text = `${file}\n`) => {
+    run(author, "fetch", "-q", "origin");
+    run(author, "checkout", "-q", "-B", branch, ...(from === "" ? [] : [`origin/${from}`]));
+    writeFileSync(join(author, file), text);
+    run(author, "add", file);
+    run(author, "-c", "commit.gpgsign=false", "commit", "-qm", `${file} ${branch}`);
+    run(author, "push", "-qf", "origin", branch);
+    return run(author, "rev-parse", "HEAD");
+  };
+  commit("main", "", "base");
+  run(root, "clone", "-q", bare, repo);
+
+  const journal = join(root, "journal");
+  writeFileSync(journal, "");
+  const note = (line: string) => appendFileSync(journal, `${line}\n`);
+  const hook = (name: Hook | "post-receive", body: string) => {
+    writeFileSync(join(bare, "hooks", name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  };
+  const zero = "0".repeat(40);
+  hook(
+    "post-receive",
+    `while read old new ref; do
+      [ "$new" = ${zero} ] && verb=delete || verb=push
+      echo "git $verb $ref" >> '${journal}'
+    done`,
+  );
+
+  const pulls: PullSnapshot[] = [];
+  const find = (number: number) => {
+    const pull = pulls.find((item) => item.number === number);
+    assert.ok(pull, `no pull ${number}`);
+    return pull;
+  };
+  const edit = (number: number, change: Partial<PullSnapshot>) => {
+    pulls[pulls.indexOf(find(number))] = { ...find(number), ...change };
+  };
+  const settle = () => {
+    for (const { number, state, baseRef, headSha } of pulls) {
+      if (state !== "OPEN" || baseRef !== "main") continue;
+      const merged = run(bare, "rev-list", "main").split("\n").includes(headSha);
+      if (merged) edit(number, { state: "MERGED" });
+    }
+  };
+  const failures = new Map<string, Error>();
+  const before = new Map<string, () => void>();
+  const act = (name: string, detail = "") => {
+    before.get(name)?.();
+    if (detail !== "") note(detail);
+    const error = failures.get(name);
+    if (error) throw error;
+  };
+  const attempt = (work: () => void) =>
+    new Promise<void>((resolve) => {
+      work();
+      resolve();
+    });
+  const comments: LiveFixture["comments"] = [];
+  const dispatches: Dispatch[] = [];
+  const runs: LiveFixture["runs"] = new Map();
+  let clock = T0;
+  let jobs: Job[] = [];
+  const statusBy = (who: string) => (sha: string, status: { state: string; context: string }) => {
+    assert.equal(sha, readWal(repo, "origin").wal?.candidateSha);
+    return attempt(() => act("postStatus", `status ${status.context}=${status.state} by ${who}`));
+  };
+  const deps: LiveDeps = {
+    repo,
+    now: () => clock,
+    steps: sharedSteps,
+    runUrl: "https://github.test/run",
+    clean: (text) => text.replaceAll("app-secret", "***"),
+    sleep: () => Promise.resolve(act("sleep")),
+    actions: {
+      run: (id) => Promise.resolve(runs.get(id)),
+      badJobs: () => Promise.resolve(jobs),
+    },
+    actionsStatus: { postStatus: statusBy("actions") },
+    github: {
+      openPulls: () => {
+        act("openPulls");
+        settle();
+        return Promise.resolve(structuredClone(pulls.filter((pull) => pull.state === "OPEN")));
+      },
+      pull: (number) => {
+        settle();
+        return Promise.resolve(structuredClone(find(number)));
+      },
+      findDispatchedRun: () => Promise.resolve([...runs.keys()][0]),
+      rerunFailedJobs: (id) => attempt(() => act("rerun", `rerun ${id}`)),
+      retarget: (number, base) =>
+        attempt(() => {
+          act(`retarget ${number}`, `retarget #${number} ${base}`);
+          edit(number, { baseRef: base });
+        }),
+      removeLabel: (number, label) =>
+        attempt(() => {
+          act("removeLabel", `unlabel #${number} ${label}`);
+          edit(number, { labels: find(number).labels.filter((name) => name !== label) });
+        }),
+      commentFailure: (number, key, body) => {
+        act("comment", `comment #${number}`);
+        if (comments.some((item) => item.pr === number && item.key === key))
+          return Promise.resolve(false);
+        comments.push({ pr: number, key, body });
+        return Promise.resolve(true);
+      },
+      postStatus: statusBy("app"),
+      dispatchWorkflow: (file, ref, match, inputs) => {
+        act("dispatch", `dispatch ${file} ${ref}`);
+        dispatches.push({ batchId: match.batchId, inputs: inputs as Record<string, string> });
+        return Promise.resolve(undefined);
+      },
+    },
+  };
+  const active = () => {
+    const { wal } = readWal(repo, "origin");
+    assert.ok(wal !== null && wal.batchId !== null);
+    return wal;
+  };
+  return {
+    repo,
+    bare,
+    deps,
+    pulls,
+    comments,
+    dispatches,
+    runs,
+    failures,
+    before,
+    git: (...args) => run(bare, ...args),
+    edit,
+    hook,
+    open: (number, { file = `f${number}`, ...over } = {}) => {
+      const baseRef = over.baseRef ?? "main";
+      const headRef = `b${number}`;
+      const headSha = commit(headRef, baseRef, file, `${number}\n`);
+      const pull: PullSnapshot = {
+        number,
+        title: `PR ${number}`,
+        body: `<!-- ao-land-head: ${headSha} -->`,
+        state: "OPEN",
+        isDraft: false,
+        isFork: false,
+        headSha,
+        headRef,
+        baseRef,
+        labels: ["land"],
+        unresolvedThreadCount: 0,
+        requeueCount: 0,
+        queuedAt: T0 + number,
+        ...over,
+      };
+      pulls.push(pull);
+      return pull;
+    },
+    labelled: () => pulls.filter((p) => p.labels.length > 0).map((p) => p.number),
+    plan: (runId, over = {}) => planLiveCycle(deps, { ...inputOf("plan", runId), ...over }),
+    finalize: async (runId, results = GREEN, over = {}) => {
+      const candidateSha = String(readWal(repo, "origin").wal?.candidateSha);
+      const input = { ...inputOf("finalize", runId), candidateSha, results, ...over };
+      return (await finalizeLiveCycle(deps, input)).join("\n");
+    },
+    probe: async (runId) => {
+      const { batchId = "", inputs = {} } = dispatches.at(-1) ?? {};
+      const input: Input = {
+        ...inputOf("plan", runId),
+        batchId,
+        prNumbers: String(inputs["pr_numbers"]).split(",").map(Number),
+        bisectDepth: Number(inputs["bisect_depth"]),
+        expectedBaseSha: String(inputs["base_sha"]),
+        expectedProbeTree: String(inputs["probe_tree"]),
+      };
+      const { outputs, lines } = await planLiveCycle(deps, input);
+      assert.equal(outputs["has_batch"], "true", lines.join("\n"));
+      return input;
+    },
+    wal: () => readWal(repo, "origin").wal,
+    active,
+    store: (change) => {
+      const { refSha } = readWal(repo, "origin");
+      writeWalCas(repo, "origin", { ...active(), ...change }, refSha);
+    },
+    refs: () => run(bare, "for-each-ref", "--format=%(refname:short)", "refs/heads").split("\n"),
+    tip: (ref = "main") => run(bare, "rev-parse", ref),
+    events: () => readFileSync(journal, "utf8").split("\n").filter(Boolean),
+    forget: () => writeFileSync(journal, ""),
+    fail: (...found) => (jobs = found),
+    moveMain: (file = "outside") => commit("main", "main", file),
+    advance: (ms) => (clock += ms),
+  };
+}

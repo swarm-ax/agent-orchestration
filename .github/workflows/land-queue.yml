@@ -1,11 +1,12 @@
 name: ao-land-queue
 run-name: ao-land-queue ${{ inputs.batch_id || format('{0}-{1}', github.run_id, github.run_attempt) }}
-# Shadow mode: candidates go to land/shadow-* only. Nothing here moves main or writes to a pull request.
+# Dormant until LAND_QUEUE_LIVE is 'true': shadow mode pushes land/shadow-* only and never writes to main or a pull
+# request. Live mode lands batches from land/batch-*. LAND_QUEUE_PAUSED == 'true' stops both.
 on:
   workflow_dispatch:
     inputs:
       batch_id: { type: string, description: "Batch name (default: run id and attempt)" }
-      pr_numbers: { type: string, description: "Open pull requests to try without a land label, such as 101,102" }
+      pr_numbers: { type: string, description: "Pull requests to try, such as 101,102; live mode takes only labelled bisection probes" }
       bisect_depth: { type: string, default: "0", description: "Bisection depth of this batch, 0 to 4" }
       base_sha: { type: string, description: "Refuse to plan unless main is still at this commit" }
       probe_tree: { type: string, description: "Refuse to plan unless the batch has exactly this Git tree" }
@@ -17,13 +18,16 @@ permissions: {}
 
 jobs:
   plan:
-    # Set LAND_QUEUE_SHADOW only after the environment exists: a missing one is created without its branch policy.
-    if: vars.LAND_QUEUE_SHADOW == 'true' && github.ref == 'refs/heads/main'
+    # Set LAND_QUEUE_SHADOW or LAND_QUEUE_LIVE only after the environment exists: a missing one is created without its branch policy.
+    if: >-
+      (vars.LAND_QUEUE_LIVE == 'true' || vars.LAND_QUEUE_SHADOW == 'true') &&
+      vars.LAND_QUEUE_PAUSED != 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: land-queue-publisher
     permissions: { actions: read, contents: read }
     outputs:
+      mode: ${{ vars.LAND_QUEUE_LIVE == 'true' && 'live' || 'shadow' }}
       has_batch: ${{ steps.plan.outputs.has_batch }}
       batch_id: ${{ steps.plan.outputs.batch_id }}
       base_sha: ${{ steps.plan.outputs.base_sha }}
@@ -43,11 +47,12 @@ jobs:
           repositories: ${{ github.event.repository.name }}
           permission-actions: write
           permission-contents: write
-          permission-pull-requests: read
+          permission-pull-requests: ${{ vars.LAND_QUEUE_LIVE == 'true' && 'write' || 'read' }}
           permission-workflows: write
-      - name: Plan a shadow batch
+      - name: Plan a batch
         id: plan
         env:
+          MODE: ${{ vars.LAND_QUEUE_LIVE == 'true' && 'live' || 'shadow' }}
           GH_TOKEN: ${{ steps.app.outputs.token }}
           ACTIONS_TOKEN: ${{ github.token }}
           BATCH_ID: ${{ inputs.batch_id }}
@@ -56,7 +61,7 @@ jobs:
           EXPECTED_BASE_SHA: ${{ inputs.base_sha }}
           PROBE_TREE: ${{ inputs.probe_tree }}
         run: >-
-          node engine/tooling/land-queue/coordinator.ts plan --mode=shadow --batch-id="$BATCH_ID"
+          node engine/tooling/land-queue/coordinator.ts plan --mode="$MODE" --batch-id="$BATCH_ID"
           --pr-numbers="$PR_NUMBERS" --bisect-depth="$BISECT_DEPTH" --expected-base-sha="$EXPECTED_BASE_SHA"
           --expected-probe-tree="$PROBE_TREE"
 
@@ -85,7 +90,9 @@ jobs:
 
   finalize:
     needs: [plan, validate, typescript, native-engine]
-    if: always() && needs.plan.result == 'success' && needs.plan.outputs.has_batch == 'true'
+    if: >-
+      always() && needs.plan.result == 'success' && needs.plan.outputs.has_batch == 'true' &&
+      needs.plan.outputs.mode == 'shadow' && vars.LAND_QUEUE_LIVE != 'true' && vars.LAND_QUEUE_PAUSED != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: land-queue-publisher
@@ -102,7 +109,7 @@ jobs:
           permission-contents: write
           permission-pull-requests: read
       - name: Judge the shadow batch
-        env:
+        env: &verdict
           GH_TOKEN: ${{ steps.app.outputs.token }}
           ACTIONS_TOKEN: ${{ github.token }}
           BATCH_ID: ${{ needs.plan.outputs.batch_id }}
@@ -114,5 +121,35 @@ jobs:
           NATIVE_ENGINE_RESULT: ${{ needs.native-engine.result }}
         run: >-
           node engine/tooling/land-queue/coordinator.ts finalize --mode=shadow --batch-id="$BATCH_ID"
+          --candidate-sha="$CANDIDATE_SHA" --pr-numbers="$PR_NUMBERS" --bisect-depth="$BISECT_DEPTH"
+          --validate="$VALIDATE_RESULT" --typescript="$TYPESCRIPT_RESULT" --native-engine="$NATIVE_ENGINE_RESULT"
+
+  certify-and-land:
+    needs: [plan, validate, typescript, native-engine]
+    if: >-
+      always() && needs.plan.result == 'success' && needs.plan.outputs.has_batch == 'true' &&
+      needs.plan.outputs.mode == 'live' && vars.LAND_QUEUE_LIVE == 'true' && vars.LAND_QUEUE_PAUSED != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: land-queue-publisher
+    permissions: { actions: read, checks: read, contents: read, statuses: write } # ao-land-verified comes from Actions
+    steps:
+      - *checkout
+      - *node
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: app
+        with:
+          app-id: ${{ vars.LAND_APP_ID }}
+          private-key: ${{ secrets.LAND_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-actions: write
+          permission-contents: write
+          permission-pull-requests: write
+          permission-statuses: write
+          permission-workflows: write
+      - name: Certify and land the batch
+        env: *verdict
+        run: >-
+          node engine/tooling/land-queue/coordinator.ts finalize --mode=live --batch-id="$BATCH_ID"
           --candidate-sha="$CANDIDATE_SHA" --pr-numbers="$PR_NUMBERS" --bisect-depth="$BISECT_DEPTH"
           --validate="$VALIDATE_RESULT" --typescript="$TYPESCRIPT_RESULT" --native-engine="$NATIVE_ENGINE_RESULT"
