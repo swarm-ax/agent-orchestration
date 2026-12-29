@@ -11,7 +11,11 @@ import { skillVersion } from "../ops/usage-store.ts";
 import { reviewWriter } from "../review/review-append.ts";
 import { reviewsLockBudget } from "../review/reviews-lock.ts";
 import { Deferral, handled, type CommandResult } from "../shared/result.ts";
-import { withDispatchLocks, type TailInvalidates } from "./dispatch-selection-deps.ts";
+import {
+  underWriteLock,
+  withDispatchLocks,
+  type TailInvalidates,
+} from "./dispatch-selection-deps.ts";
 
 export type BindInput = {
   accepted: Accepted;
@@ -61,7 +65,7 @@ export function bindSelection(
         { ...env, lockBudget: budget },
         () => {
           if (!verify()) return false;
-          if (plan.bound !== undefined) return true;
+          if (plan.bound !== undefined) return underWriteLock(real, () => true);
           const held = writer(boundRow(plan), () => (verify() ? undefined : "__tail_changed__"));
           if (held !== undefined) return false;
           state.wrote = true;

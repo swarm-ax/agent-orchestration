@@ -365,6 +365,29 @@ void test("record prepared dispatch with --selection and --observed binds ledger
       ),
     );
 
+    // An item replay under an unusable write lock answers as orch.py does.
+    for (const box of [pySetup.box, tsSetup.box])
+      writeFileSync(
+        join(box.home, "ledger.jsonl.write.lock.sqlite"),
+        "not a database ".repeat(100),
+        {
+          mode: 0o600,
+        },
+      );
+    const pyLocked = oracleRun(pyCase, pySetup.box);
+    const tsLocked = guardDefer(["item", ...recArgs], () =>
+      runPlansItem(recArgs, envOf(tsSetup.box, tsCase)),
+    );
+    assert.equal(tsLocked.status, "handled", JSON.stringify({ tsLocked, py: pyLocked.stdout }));
+    assert.equal(tsLocked.exitCode, pyLocked.status);
+    // Python adds a gate telemetry note that no native bind failure prints.
+    const note =
+      "note: gate telemetry could not be recorded; restore the local ledger and gate index\n";
+    assert.equal(note + tsLocked.stdout, pyLocked.stdout);
+    assert.equal(tsLocked.stderr, pyLocked.stderr);
+    for (const box of [pySetup.box, tsSetup.box])
+      rmSync(join(box.home, "ledger.jsonl.write.lock.sqlite"));
+
     // Reusing a selection already bound to t-2 for a different --thread t-9 must defer with zero writes
     const prep2Args = ["harvest.md", "item-7", "--dispatch", "review-2", ...HARVEST_NOW];
     assert.equal(oracleRun({ ...tsCase, args: prep2Args }, tsSetup.box).status, 0);
