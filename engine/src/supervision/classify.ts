@@ -2,6 +2,8 @@
 // `_conversation_observations` in skills/agent-orchestration/scripts/orch_snapshot.py, plus the
 // #498 self-assignment rule (the plan owner's own thread is never an unreported child).
 import { pythonRegex } from "../parity/regex.ts";
+import { emptyItem, nextClock, type PlanState } from "../plan-catalog/crdt.ts";
+import { readyItems as catalogReadyItems } from "../plan-catalog/ready.ts";
 import { parseStatePrefixes, stateKind, type StatePrefixes } from "../plan-catalog/states.ts";
 import type {
   Classification,
@@ -16,24 +18,45 @@ import { append, filled, own, parseInstant, type Instant } from "./text.ts";
 
 const ITEM_ID = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
 const MINUTE_MICROS = 60_000_000;
-const DEFAULT_EXTERNAL_WAIT_MINUTES = 15;
+const EXTERNAL_WAIT_MINUTES = 15;
 const SINGLE_ROW_EXTERNAL_WAIT_MINUTES = 20;
-const RESUME_HOLD = pythonRegex(String.raw`\bresume\b`, "i");
 
-function isPlanHold(holds: readonly string[] | undefined): boolean {
-  return (holds ?? []).some((text) => text.startsWith("hold plan ") || RESUME_HOLD.test(text));
+function isPlanHeld(plan: PlanInput): boolean {
+  return plan.planHeld === true;
 }
 
-function readyItems(plan: PlanInput, prefixes: StatePrefixes): PlanItemInput[] {
-  const byId = new Map(plan.items.map((item) => [item.id, item]));
-  return plan.items.filter((item) => {
-    if (item.held === true || item.needs || stateKind(item.state, prefixes) !== "pending")
-      return false;
-    return (item.after ?? []).every((depId) => {
-      const dep = byId.get(depId);
-      return dep !== undefined && stateKind(dep.state, prefixes) === "done";
-    });
-  });
+function hasResumeFollowup(
+  refs: ReadonlySet<string> | undefined,
+  candidates: readonly (string | undefined)[],
+): boolean {
+  if (refs === undefined || refs.size === 0) return false;
+  for (const raw of candidates) {
+    if (raw === undefined || raw === "") continue;
+    if (refs.has(raw)) return true;
+    for (const ref of refs) {
+      if (ref !== "" && raw.includes(ref)) return true;
+    }
+  }
+  return false;
+}
+
+function readyItemIds(plan: PlanInput, prefixes: StatePrefixes): string[] {
+  const clock = nextClock("markdown-import", 0);
+  const state: PlanState = {};
+  const order: string[] = [];
+  const exclude = new Set<string>();
+  for (const row of plan.items) {
+    const item = emptyItem();
+    item.fields.item = { value: row.id, clock };
+    item.fields.state = { value: row.state, clock };
+    item.fields.needsOwner = { value: row.needs ? "yes: owner" : "no", clock };
+    if (row.after !== undefined && row.after.length > 0)
+      item.fields.after = { value: row.after.join(", "), clock };
+    state[row.id] = item;
+    order.push(row.id);
+    if (row.held === true) exclude.add(row.id);
+  }
+  return catalogReadyItems(state, order, prefixes, exclude).map((row) => row.id);
 }
 
 function isWaitingExternal(row: ConversationRow | undefined, now: Instant, minutes: number) {
@@ -54,18 +77,20 @@ function ownPlanExternalWaits(
   owned: Set<string>,
 ): Observation[] {
   const observations: Observation[] = [];
+  const resumeRefs = context.input.resumeRefs;
   for (const plan of plans) {
     if (!filled(plan.owner)) continue;
     owned.add(plan.owner);
-    if (isPlanHold(plan.holds) || seen.has(plan.owner)) continue;
+    if (isPlanHeld(plan) || seen.has(plan.owner)) continue;
+    if (hasResumeFollowup(resumeRefs, [plan.owner, plan.slug])) continue;
     const row = context.threads.get(plan.owner);
     if (row === undefined || !isWaitingExternal(row, context.now, baseMinutes)) continue;
-    const firstReady = readyItems(plan, context.prefixes)[0];
+    const firstReady = readyItemIds(plan, context.prefixes)[0];
     if (firstReady === undefined) continue;
     seen.add(plan.owner);
     observations.push({
       plan: plan.slug,
-      item: firstReady.id,
+      item: firstReady,
       thread: plan.owner,
       owning_thread: plan.owner,
       classification: "waiting-external",
@@ -85,7 +110,7 @@ function linkedExternalWaits(
 ): Observation[] {
   const linked = new Map<string, { plan: PlanInput; item: PlanItemInput }[]>();
   for (const plan of plans) {
-    if (isPlanHold(plan.holds)) continue;
+    if (isPlanHeld(plan)) continue;
     for (const item of activeItems(plan, context.prefixes)) {
       if (item.held === true) continue;
       for (const tid of new Set(item.threads)) {
@@ -94,9 +119,20 @@ function linkedExternalWaits(
     }
   }
   const observations: Observation[] = [];
+  const resumeRefs = context.input.resumeRefs;
   for (const [tid, rows] of Array.from(linked)) {
     const first = rows[0];
     if (seen.has(tid) || first === undefined) continue;
+    const matchValues = [
+      tid,
+      ...rows.flatMap((r) => [
+        r.plan.slug,
+        r.item.id,
+        `${r.plan.slug}/${r.item.id}`,
+        r.item.prIssue,
+      ]),
+    ];
+    if (hasResumeFollowup(resumeRefs, matchValues)) continue;
     const threshold =
       rows.length === 1 ? Math.max(baseMinutes, SINGLE_ROW_EXTERNAL_WAIT_MINUTES) : baseMinutes;
     const row = context.threads.get(tid);
@@ -117,13 +153,12 @@ function linkedExternalWaits(
 
 /** Advisory `waiting-external` observations for both own plans and coordinator-linked threads. */
 function waitingExternalObservations(context: Context, plans: readonly PlanInput[]): Observation[] {
-  const baseMinutes = context.input.externalWaitMinutes ?? DEFAULT_EXTERNAL_WAIT_MINUTES;
-  if (baseMinutes <= 0 || context.input.hasAvailableProvider === false) return [];
+  if (context.input.hasAvailableProvider !== true) return [];
   const seen = new Set<string>();
   const owned = new Set<string>();
   return [
-    ...ownPlanExternalWaits(context, plans, baseMinutes, seen, owned),
-    ...linkedExternalWaits(context, plans, baseMinutes, seen, owned),
+    ...ownPlanExternalWaits(context, plans, EXTERNAL_WAIT_MINUTES, seen, owned),
+    ...linkedExternalWaits(context, plans, EXTERNAL_WAIT_MINUTES, seen, owned),
   ];
 }
 

@@ -14,7 +14,7 @@ import { envelopes, type SupervisionEnvelope } from "./envelope.ts";
 import { supervise, type Supervision } from "./evaluate.ts";
 import type { Evaluation, PlanInput } from "./model.ts";
 import { readPlans } from "./plans.ts";
-import { claimDay, hasAvailableProvider, tickSettings } from "./settings.ts";
+import { claimDay, hasAvailableProvider, pendingResumeRefs, tickSettings } from "./settings.ts";
 import { readSnapshot, type Snapshot } from "./snapshot.ts";
 import {
   SNAPSHOT,
@@ -91,9 +91,9 @@ export function evaluateDir(
       stall: settings.stall,
       statePrefixes: settings.statePrefixes,
       unparsed: read.unparsed,
-      externalWaitMinutes: settings.externalWaitMinutes,
       hasAvailableProvider:
-        assets === undefined ? true : hasAvailableProvider(assets, now.micros / 1000),
+        assets === undefined ? false : hasAvailableProvider(assets, now.micros / 1000),
+      resumeRefs: assets === undefined ? new Set() : pendingResumeRefs(assets),
     },
     settings.sources,
   );

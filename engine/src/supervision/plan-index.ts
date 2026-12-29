@@ -72,10 +72,11 @@ const nullable = (value: unknown): value is string | null =>
 
 function storedItem(item: unknown): PlanItemInput | undefined {
   if (!isRecord(item)) return undefined;
-  const { id, state, needs, threads, thread_harnesses: tags, held, after } = item;
+  const { id, state, needs, threads, thread_harnesses: tags, held, after, prIssue } = item;
   const valid = typeof id === "string" && typeof state === "string" && typeof needs === "boolean";
   if (!valid || typeof held !== "boolean" || !strings(threads)) return undefined;
   if (after !== undefined && !strings(after)) return undefined;
+  if (prIssue !== undefined && typeof prIssue !== "string") return undefined;
   if (!isRecord(tags)) return undefined;
   const pairs = Object.entries(tags);
   if (!pairs.every((pair): pair is [string, string] => typeof pair[1] === "string"))
@@ -88,20 +89,22 @@ function storedItem(item: unknown): PlanItemInput | undefined {
     thread_harnesses: Object.fromEntries(pairs),
     held,
     ...(after === undefined ? {} : { after }),
+    ...(prIssue === undefined ? {} : { prIssue }),
   };
 }
 
 function storedPlan(value: unknown, slug: string): PlanInput | undefined {
   if (!isRecord(value) || value.slug !== slug || !Array.isArray(value.items)) return undefined;
-  const { owner, holds, repo } = value;
+  const { owner, holds, repo, planHeld } = value;
   if (!nullable(owner) || !nullable(repo) || !strings(holds)) return undefined;
+  if (planHeld !== undefined && typeof planHeld !== "boolean") return undefined;
   const items: PlanItemInput[] = [];
   for (const raw of value.items as unknown[]) {
     const item = storedItem(raw);
     if (item === undefined) return undefined;
     items.push(item);
   }
-  return { slug, owner, holds, items, repo };
+  return { slug, owner, holds, ...(planHeld === undefined ? {} : { planHeld }), items, repo };
 }
 
 function storedEntry(value: unknown, name: string): Entry | undefined {

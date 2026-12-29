@@ -115,6 +115,7 @@ function planOf(
     slug,
     owner: span === undefined ? null : owner(view.plain, span[1], maxChars),
     holds: keys.map((key) => hold(slug, key)),
+    planHeld: view.keys.includes("plan"),
     items: rows,
     repo: span === undefined ? null : repo(view.plain, span),
   };

@@ -50,6 +50,8 @@ export interface PlanItemInput {
   held?: boolean;
   /** Prerequisite item IDs from the `After` column. */
   after?: readonly string[];
+  /** Optional PR/issue cell used to match pending `resume` followups. */
+  prIssue?: string;
 }
 
 export interface PlanInput {
@@ -58,6 +60,8 @@ export interface PlanInput {
   owner: string | null;
   /** Texts of the plan's pause holds (`plan_holds`). */
   holds?: readonly string[];
+  /** True when a structured plan-level pause holds this plan (never inferred from item IDs). */
+  planHeld?: boolean;
   items: readonly PlanItemInput[];
   /** The Current state `Repo:` as owner/name, or null: digest grouping only, never a decision. */
   repo?: string | null;
@@ -90,10 +94,10 @@ export interface EvaluatorInput {
   statePrefixes?: StatePrefixes;
   /** Slugs of plans the reader could not parse; any makes the tick defer to the LLM. */
   unparsed?: readonly string[];
-  /** `preferences.supervision.external_wait_minutes` (default 15, 0 disables). */
-  externalWaitMinutes?: number;
   /** False when every configured provider in `assets.yaml` is exhausted. */
   hasAvailableProvider?: boolean;
+  /** Pending `followups[].ref` values where `kind === "resume"` in `assets.yaml`. */
+  resumeRefs?: ReadonlySet<string>;
 }
 
 export interface Observation {

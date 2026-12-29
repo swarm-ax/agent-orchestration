@@ -34,6 +34,8 @@ export function claimKey(alert: Observation): string {
   );
 }
 
+const isExternalWaitKey = (key: string): boolean => key.startsWith('["waiting-external",');
+
 /** `_conversation_groups`: unclaimed alerts by owner, then by claim key. */
 function groupAlerts(
   alerts: readonly Observation[],
@@ -44,7 +46,8 @@ function groupAlerts(
   for (const alert of alerts) {
     const owner = alert.owning_thread;
     const key = claimKey(alert);
-    if (own(claimed, key) === day) continue;
+    const seen = own(claimed, key);
+    if (isExternalWaitKey(key) ? seen !== undefined : seen === day) continue;
     const records = groups.get(owner) ?? new Map<string, Observation[]>();
     groups.set(owner, records);
     append(records, key, [alert]);
@@ -70,7 +73,9 @@ function claim(input: EvaluatorInput, alerts: readonly Observation[]) {
       selected.push({ owner, key, assignments });
     }
   }
-  const days = Object.fromEntries(Object.entries(claimed).filter(([, day]) => day >= input.day));
+  const days = Object.fromEntries(
+    Object.entries(claimed).filter(([key, day]) => isExternalWaitKey(key) || day >= input.day),
+  );
   return { selected, days, remaining };
 }
 

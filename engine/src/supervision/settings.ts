@@ -25,8 +25,6 @@ export interface TickSettings {
   statePrefixes: StatePrefixes;
   /** `tick.outbox_max_bytes`: the outbox rotates to `.1` once it holds this many bytes. */
   outboxBytes: number;
-  /** `preferences.supervision.external_wait_minutes` (default 15, 0 disables). */
-  externalWaitMinutes: number;
 }
 
 const plain = (value: YamlValue | undefined): unknown =>
@@ -61,17 +59,6 @@ function prefixes(assets: YamlMap): StatePrefixes {
 }
 
 const OUTBOX_BYTES = 1024 * 1024;
-const EXTERNAL_WAIT_MINUTES = 15;
-
-function externalWaitMinutes(assets: YamlMap, notes: string[]): number {
-  const value = preference(assets, "supervision.external_wait_minutes");
-  if (value === undefined || value === null) return EXTERNAL_WAIT_MINUTES;
-  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return value;
-  notes.push(
-    `supervision.external_wait_minutes must be a non-negative integer; using ${EXTERNAL_WAIT_MINUTES}`,
-  );
-  return EXTERNAL_WAIT_MINUTES;
-}
 
 function toScope(entry: YamlMap): Scope {
   const str = (key: string) => {
@@ -102,10 +89,23 @@ function toScope(entry: YamlMap): Scope {
   };
 }
 
-/** True when no providers are configured or at least one usable provider is not exhausted. */
+/** Pending `followups[].ref` strings where `kind === "resume"` in `assets.yaml`. */
+export function pendingResumeRefs(assets: YamlMap): Set<string> {
+  const followups = assets.get("followups");
+  const refs = new Set<string>();
+  if (!Array.isArray(followups)) return refs;
+  for (const raw of followups) {
+    if (!(raw instanceof Map) || raw.get("kind") !== "resume") continue;
+    const ref = raw.get("ref");
+    if (typeof ref === "string" && ref.trim() !== "") refs.add(ref.trim());
+  }
+  return refs;
+}
+
+/** True when at least one usable configured provider (not avoid, not blocked pay_per_use) is not exhausted. */
 export function hasAvailableProvider(assets: YamlMap, nowMs: number): boolean {
   const providers = assets.get("providers");
-  if (!Array.isArray(providers) || providers.length === 0) return true;
+  if (!Array.isArray(providers) || providers.length === 0) return false;
   const ppu = preference(assets, "pay_per_use") ?? "never";
   const ppuBlocked = ppu === "never" || ppu === "ask";
   for (const raw of providers) {
@@ -154,7 +154,6 @@ export function tickSettings(assets: YamlMap): TickSettings {
     maxChars: preferenceNumber(assets, "board.thread_id_max_chars", 200),
     statePrefixes: prefixes(assets),
     outboxBytes: outbox ?? OUTBOX_BYTES,
-    externalWaitMinutes: externalWaitMinutes(assets, notes),
   };
 }
 

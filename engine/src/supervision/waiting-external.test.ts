@@ -15,7 +15,7 @@ import {
   type EvaluatorInput,
   type PlanInput,
 } from "./entry.ts";
-import { hasAvailableProvider, tickSettings } from "./settings.ts";
+import { hasAvailableProvider } from "./settings.ts";
 
 const NOW_15 = "2026-12-29T01:15:00Z";
 const NOW_14 = "2026-12-29T01:14:00Z";
@@ -48,14 +48,15 @@ function baseInput(
     now: NOW_15,
     day: "2026-12-29",
     stall: { minutes: 60 },
+    hasAvailableProvider: true,
     plans,
     threads,
     ...overrides,
   };
 }
 
-function ownPlan(items: PlanInput["items"], holds: string[] = []): PlanInput {
-  return { slug: "lane-a", owner: "owner-a", holds, items };
+function ownPlan(items: PlanInput["items"], holds: string[] = [], planHeld = false): PlanInput {
+  return { slug: "lane-a", owner: "owner-a", holds, planHeld, items };
 }
 
 void test("waiting-external: active child (waiting_on: work) emits no notice", () => {
@@ -125,6 +126,7 @@ void test("waiting-external: own plan with 0 ready items (After pending, Needs o
   const pausedPlan = ownPlan(
     [{ id: "I2", state: "pending", needs: false, threads: [] }],
     ["hold plan lane-a until the owner resumes it"],
+    true,
   );
   assert.deepEqual(evaluate(baseInput([pausedPlan], [extRow("owner-a")])).alerts, []);
 
@@ -134,6 +136,7 @@ void test("waiting-external: own plan with 0 ready items (After pending, Needs o
   const resumePending = ownPlan(
     [{ id: "I2", state: "pending", needs: false, threads: [] }],
     ["pending resume for lane-a"],
+    true,
   );
   assert.deepEqual(evaluate(baseInput([resumePending], [extRow("owner-a")])).alerts, []);
 });
@@ -200,6 +203,7 @@ void test("waiting-external: coordinator row suppressed by Needs owner, held, or
     slug: "coord",
     owner: "coord-owner",
     holds: ["hold plan coord until the owner resumes it"],
+    planHeld: true,
     items: [{ id: "L3", state: "in progress", needs: false, threads: ["lane-3"] }],
   };
   assert.deepEqual(evaluate(baseInput([paused], [extRow("lane-3")], { now: NOW_20 })).alerts, []);
@@ -242,7 +246,7 @@ providers:
   assert.equal(hasAvailableProvider(oneOk, Date.parse(NOW_15)), true);
 
   const none = parseYaml("preferences: {}") as YamlMap;
-  assert.equal(hasAvailableProvider(none, Date.parse(NOW_15)), true);
+  assert.equal(hasAvailableProvider(none, Date.parse(NOW_15)), false);
 
   const avoidAndPpuOnly = parseYaml(`
 preferences:
@@ -331,26 +335,6 @@ void test("waiting-external: deduped once per (thread, last_activity_at), re-fir
   assert.equal(third.wake, true);
   assert.ok(thirdAlert !== undefined);
   assert.equal(claimKey(thirdAlert), '["waiting-external", "owner-a", "2026-12-29T01:30:00Z"]');
-});
-
-void test("waiting-external: external_wait_minutes=0 disables and invalid value falls back to 15", () => {
-  const plan = ownPlan([{ id: "I2", state: "pending", needs: false, threads: [] }]);
-  assert.equal(
-    evaluate(baseInput([plan], [extRow("owner-a")], { externalWaitMinutes: 0 })).wake,
-    false,
-  );
-  const disabled = tickSettings(
-    parseYaml("preferences:\n  supervision:\n    external_wait_minutes: 0") as YamlMap,
-  );
-  assert.equal(disabled.externalWaitMinutes, 0);
-  assert.deepEqual(disabled.notes, []);
-
-  const invalid = tickSettings(
-    parseYaml("preferences:\n  supervision:\n    external_wait_minutes: -5") as YamlMap,
-  );
-  assert.equal(invalid.externalWaitMinutes, 15);
-  assert.equal(invalid.notes.length, 1);
-  assert.equal(invalid.notes[0]?.includes("supervision.external_wait_minutes"), true);
 });
 
 void test("waiting-external: clock moving backwards emits no notice", () => {

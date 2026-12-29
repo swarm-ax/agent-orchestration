@@ -55,12 +55,13 @@ export function hold(slug: string, key: string): string {
 
 export function items(table: Table, held: ReadonlySet<string>): PlanItemInput[] {
   const column = (key: string) => table.columns.findIndex((entry) => entry.key === key);
-  const [state, needs, threads, harnesses, after] = [
+  const [state, needs, threads, harnesses, after, prIssue] = [
     "state",
     "needsOwner",
     "threads",
     "harnesses",
     "after",
+    "prIssue",
   ].map(column);
   return [...table.rows].map(([id, row]): PlanItemInput => {
     const cell = (index: number | undefined) => decode(row[index ?? -1] ?? "");
@@ -90,6 +91,7 @@ export function items(table: Table, held: ReadonlySet<string>): PlanItemInput[] 
             .split(",")
             .map(trimNoBom)
             .filter((depId) => depId !== "");
+    const prCell = cell(prIssue);
     const owned = NEEDS.exec(cell(needs));
     return {
       id,
@@ -99,6 +101,7 @@ export function items(table: Table, held: ReadonlySet<string>): PlanItemInput[] 
       thread_harnesses,
       held: held.has(id),
       ...(afterIds.length === 0 ? {} : { after: afterIds }),
+      ...(prCell === "" ? {} : { prIssue: prCell }),
     };
   });
 }

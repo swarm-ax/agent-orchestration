@@ -97,14 +97,21 @@ function adapt(thread: Json): Json {
   if (Array.isArray(tasks)) {
     row.pending_background_work = tasks.length > 0;
     if (row.status === "waiting" && !blockedWait && tasks.length > 0) {
-      const hasChild = tasks.some((task) => {
-        const entry = map(task);
-        const child = own(entry, "childThreadId");
-        return own(entry, "kind") === "subagent" || (typeof child === "string" && child !== "");
+      const allTyped = tasks.every((task) => {
+        if (!isMap(task)) return false;
+        const k = own(task, "kind");
+        return typeof k === "string" && k.length > 0;
       });
-      if (hasChild) row.waiting_on = "work";
-      else if (tasks.every((task) => isMap(task) && own(task, "kind") === "monitor"))
-        row.waiting_on = "external";
+      if (allTyped) {
+        const hasChild = tasks.some((task) => {
+          const entry = map(task);
+          const child = own(entry, "childThreadId");
+          return own(entry, "kind") === "subagent" || (typeof child === "string" && child !== "");
+        });
+        if (hasChild) row.waiting_on = "work";
+        else if (tasks.every((task) => own(map(task), "kind") === "monitor"))
+          row.waiting_on = "external";
+      }
     }
   }
   return { ...row, harness: "t3" };
