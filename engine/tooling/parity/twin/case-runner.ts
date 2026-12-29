@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 
+import { holdingLockDb } from "../../../src/commands/shared/lock-db.ts";
 import { acquireVerifySlot, lowerPriorityLocally } from "../../local-priority.ts";
 import { defaultScratchRoot } from "../../scratch-dir.ts";
 import { bwrapWorks, inBox, REFUSAL, type Boxed } from "./box.ts";
@@ -21,6 +22,8 @@ export interface TwinCase {
   readonly expected: Expected;
   readonly files?: Readonly<Record<string, string>>;
   readonly git?: boolean;
+  readonly ledgerLocks?: boolean;
+  readonly ledgerCache?: false;
   readonly forge?: string;
 }
 
@@ -113,6 +116,15 @@ function fixture(row: TwinCase, dir: string) {
     fs.mkdirSync(dirname(join(seed, path)), { recursive: true });
     fs.writeFileSync(join(seed, path), substitute(contents));
   }
+  // Start all sides with the same initialized lock databases. Different SQLite builds
+  // stamp different library versions into a newly created file.
+  if (row.ledgerLocks === true) {
+    for (const name of ["reviews", "write"]) {
+      const path = join(seed, LEDGER) + "." + name + ".lock.sqlite";
+      fs.writeFileSync(path, "", { mode: 0o600, flag: "wx" });
+      holdingLockDb(path, () => undefined);
+    }
+  }
   fs.mkdirSync(join(dir, "veto"));
   fs.writeFileSync(join(dir, "veto/python3"), VETO, { mode: 0o700 });
   fs.symlinkSync("python3", join(dir, "veto/python"));
@@ -122,7 +134,7 @@ function fixture(row: TwinCase, dir: string) {
     join(dir, "bridge.py"),
     'import pathlib, sys\nimport os\npathlib.Path(os.environ["TWIN_BRIDGE"]).touch()\nsys.exit(97)\n',
   );
-  return { seed, home, work, argv: row.argv.map(substitute) };
+  return { seed, home, work, argv: row.argv.map(substitute), ledgerCache: row.ledgerCache };
 }
 
 type Fixture = ReturnType<typeof fixture>;
@@ -141,6 +153,7 @@ function runSide(dir: string, setup: Fixture, label: string, engine: Engine): Pa
     PATH: `${veto ? join(dir, "veto") + ":" : ""}${dir}:${PATH}`,
     LANG: "C.UTF-8",
     AO_HOST_ID: "case-fixture",
+    ...(setup.ledgerCache === false ? { AO_LEDGER_CACHE: "0" } : {}),
     AO_NO_DAEMON: "1",
     AO_ALLOW_PYTHON: "0",
     AO_PYTHON_CLI: join(dir, "bridge.py"),

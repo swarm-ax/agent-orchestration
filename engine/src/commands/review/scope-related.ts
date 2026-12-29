@@ -23,11 +23,11 @@ import {
   type LegacyRowPolicy,
 } from "../../host/item-relation.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { cleanRef } from "../../projection/clean-ref.ts";
 import { effectiveHarness } from "../../reviewer-selection/provider-view.ts";
 import { isDict, PyFloat, PyInt, type PyJson, type PyObject } from "../landing/forge/py-json.ts";
 import { aliasRepo, repoAliases, repoKey } from "../landing/identity.ts";
-import { POS_INT, reviewGit, type Git, type ResolvedScopeRef } from "./scope-ref.ts";
+import { localEvidence, type LocalEvidence } from "./scope-local.ts";
+import { cleanRef, POS_INT, reviewGit, type Git, type ResolvedScopeRef } from "./scope-ref.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
 type ScopeTarget = {
@@ -38,12 +38,14 @@ type ScopeTarget = {
 };
 
 export interface ScopeRelation {
+  local(entry: PyObject, project: string, collides: boolean): LocalEvidence;
   observe(entry: PyObject): void;
   ignoreOther(entry: PyObject): boolean;
   settled(): boolean;
 }
 
 export interface ScopeRelationContext {
+  readonly locked?: boolean;
   readonly assets: YamlMap;
   readonly where: { cwd: string; env: Env };
   readonly git?: Git | undefined;
@@ -279,8 +281,11 @@ export function createScopeRelation(
     ...(allowLegacy ? { legacy: SCOPE_LEGACY_POLICY } : {}),
   };
   const observed: { row: Record<string, unknown> }[] = [];
+  const local = localEvidence(row, r.itemId, names, aliases, ctx);
   let sawOld = false;
   return {
+    local: (entry, project, collides) =>
+      local(entry, pyToPlain(entry) as Record<string, unknown>, project, collides),
     observe(entry) {
       if (oldRow === undefined) return;
       if (entry.get("event") === "review-round" || PARENT_KEYS.some((key) => entry.has(key)))

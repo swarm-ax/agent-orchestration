@@ -39,6 +39,7 @@ type Scan = {
   adv?: string;
   pr: [number, string, string][];
   plans: PlanRows;
+  invalidPlans: Set<number>;
 };
 export type PriorResult =
   | {
@@ -111,10 +112,17 @@ function matchPlan(s: Scan, row: Receipt): string | null | undefined {
   );
   // Ancestry queries would require Git during locked revalidation. Defer those chains.
   try {
-    const overlap = planOverlap({ ...s.plans, works }, undefined, row, new Map(), () =>
-      h.defer("scope receipt identity"),
-    );
-    if (!overlap) return undefined;
+    const check = (plans: PlanRows) =>
+      planOverlap(plans, undefined, row, new Map(), () => h.defer("scope receipt identity"));
+    // A malformed identity alone cannot justify a hold. Keep a valid reviewed
+    // chain even if another project has malformed evidence under the same name.
+    const valid = (part: { position: number }) => !s.invalidPlans.has(part.position);
+    const overlap = check({
+      ...s.plans,
+      works: works.filter(valid),
+      reviews: s.plans.reviews.filter(valid),
+    });
+    if (!overlap) return s.invalidPlans.size > 0 && check({ ...s.plans, works }) ? null : undefined;
     const plan = overlap.plan;
     if (!plan || s.pr.some(([, , head]) => head !== plan.head)) return null;
     return plan.localId;
@@ -182,6 +190,24 @@ function recordEvidence(s: Scan, entry: PyObject, row: Receipt): void {
   s.conflict = Object.entries(row).some(([k, v]) => entry.get(k) !== v);
 }
 
+function localDisposition(
+  entry: PyObject,
+  project: string | null,
+  localId: unknown,
+  base: string | undefined,
+  c: Ctx,
+) {
+  const collides = matchesLabel(entry, localId, c);
+  const evidence = project === null ? undefined : c.related?.local(entry, project, collides);
+  if (evidence === "uncertain") return "identity";
+  if (evidence === "not-plan" && entry.get("ref") === localId) return "skip";
+  if (collides && evidence === undefined && project !== c.row.repo) return "identity";
+  // A different base rules out plan overlap, but not a project conflict.
+  if (base !== undefined && base !== c.row.base)
+    return collides && (evidence !== "plan" || entry.get("ref") !== localId) ? "identity" : "skip";
+  return evidence === "invalid" ? "invalid" : "plan";
+}
+
 function scanLocalPlan(
   s: Scan,
   pos: number,
@@ -191,12 +217,12 @@ function scanLocalPlan(
 ): "identity" | undefined {
   const rawBase = entry.get("base");
   const base = planSha(rawBase);
-  // scope already resolved the merge base. Only that base can contribute to a plan.
   const localId = id.get("local_id");
-  if (base !== undefined && base !== c.row.base)
-    return matchesLabel(entry, localId, c) ? "identity" : undefined;
-  const head = planSha(entry.get("head"));
   const project = c.canon(entry.get("repo"));
+  const evidence = localDisposition(entry, project, localId, base, c);
+  if (evidence === "identity") return "identity";
+  if (evidence === "skip") return;
+  const head = planSha(entry.get("head"));
   if (
     !h.isStr(rawBase) ||
     sr.strip(rawBase) === "" ||
@@ -210,6 +236,7 @@ function scanLocalPlan(
     return "identity";
   // Python excludes non-SHA bases from the chain after checking the local identity.
   if (base === undefined) return;
+  if (evidence === "invalid") s.invalidPlans.add(pos);
   const list = entry.get("event") === "implementation" ? s.plans.works : s.plans.reviews;
   list.push({ position: pos, project, localId, base, head, exact: entry.get("base") === base });
   return undefined;
@@ -281,6 +308,7 @@ export function prior(
     conflict: false,
     pr: [],
     plans: planRows(new Map()),
+    invalidPlans: new Set(),
   };
   for (const [pos, entry] of reviewEntries(path, { strict: true, validate: true })) {
     if (entry.get("event") === "identity-correction") return { state: "identity" };
