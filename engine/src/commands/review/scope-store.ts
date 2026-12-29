@@ -1,66 +1,28 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
-import { refIdentity, safeRef } from "../ledger/attempt.ts";
+import { refIdentity } from "../ledger/attempt.ts";
 import { appendPreflight, ledgerPath } from "../ledger/store.ts";
-import type { CommandResult } from "../shared/result.ts";
-import { reviewEntries } from "./ledger-read.ts";
+import { deferralReason, type CommandResult } from "../shared/result.ts";
 import * as h from "./node-round-helpers.ts";
 import { rereadOnce } from "./read-journal.ts";
 import { reviewLine, reviewWriter } from "./review-append.ts";
-import { underReviewsLock } from "./reviews-lock.ts";
-
-type Receipt = Record<string, string> & {
-  repo: string;
-  ref: string;
-  base: string;
-  head: string;
-  role: string;
-  family: string;
-};
-
-function prior(path: string, row: Receipt) {
-  let seen = false;
-  let conflict = false;
-  for (const [, entry] of reviewEntries(path, { strict: true, validate: true })) {
-    const id = entry.get("ref_identity");
-    if (entry.get("ref") !== row.ref) {
-      if (id instanceof Map && id.get("local_id") === row.ref) return "identity";
-      continue;
-    }
-    if (
-      entry.get("repo") !== row.repo ||
-      !(id instanceof Map) ||
-      id.size !== 4 ||
-      id.get("version") !== 1 ||
-      id.get("kind") !== "local" ||
-      id.get("namespace") !== row.repo ||
-      id.get("local_id") !== row.ref ||
-      entry.has("ref_shadow")
-    )
-      return "identity";
-    if (
-      entry.get("event") !== "implementation" ||
-      entry.get("base") !== row.base ||
-      entry.get("head") !== row.head
-    )
-      continue;
-    if (seen) return "multiple";
-    seen = true;
-    conflict = Object.entries(row).some(([key, value]) => entry.get(key) !== value);
-  }
-  return conflict ? "conflict" : seen ? "repeat" : "new";
-}
+import { underReviewsLock, type ReviewsLock } from "./reviews-lock.ts";
+import { checkLocks, filedLabel, newLabelDefer, prior, type Receipt } from "./scope-prior.ts";
 
 export function recordScope(
   path: string,
   config: h.RoundAssets,
-  env: h.Env,
-  row: Receipt,
+  where: { cwd: string; env: h.Env },
+  typed: Receipt,
   now: unknown,
   lines: string[],
+  locks?: ReviewsLock,
 ): CommandResult {
-  if (!safeRef(row.ref)) return { status: "defer", reason: "scope non-local ref" };
+  const raw = typed.ref;
+  const clean = filedLabel(raw);
+  if (clean === undefined) return { status: "defer", reason: "scope non-local ref" };
+  const row = { ...typed, ref: clean };
   const ok = {
     status: "handled" as const,
     exitCode: 0,
@@ -79,26 +41,44 @@ export function recordScope(
   });
   const conflict =
     "use the original effective author for this range or reconcile its scope receipt";
+  const held = (state: "identity" | "multiple") => ({
+    status: "defer" as const,
+    reason: `scope receipt ${state}`,
+  });
   try {
     const real = ledgerPath(path, true);
-    const state = rereadOnce(() => prior(real, row));
-    if (state === "identity") return { status: "defer", reason: "scope receipt identity" };
-    if (state === "multiple") return { status: "defer", reason: "scope receipt multiple" };
+    const state = rereadOnce(() => prior(real, row, raw));
+    if (state === "identity" || state === "multiple") return held(state);
+    const python = newLabelDefer(real, where);
+    if (python !== undefined) return { status: "defer", reason: python };
     const version = h.installedVersion();
-    const write = reviewWriter(real, config, { env, skillVersion: version });
-    const event = { ...row, ts: h.nowIso(now), ref_identity: refIdentity(row.repo, row.ref) };
+    const write = reviewWriter(real, config, { env: where.env, skillVersion: version });
+    const event = { ...row, ts: h.nowIso(now), ref_identity: refIdentity(row.repo, raw) };
     write.check();
     appendPreflight(real);
+    checkLocks(real);
     reviewLine(event, { host: "dry", key: "0".repeat(32), version });
     try {
       mkdirSync(dirname(real), { recursive: true });
-      return underReviewsLock(real, undefined, () => {
-        const current = rereadOnce(() => prior(real, row));
+      return underReviewsLock(real, locks, () => {
+        // Under the lock the answer is the early one or a defer, never an error of its own: the
+        // lock file is already there, so a defer leaves the tree as the other writer did.
+        const unread = { status: "defer" as const, reason: "scope ledger preflight" };
+        let current: ReturnType<typeof prior>;
+        try {
+          current = rereadOnce(() => prior(real, row, raw));
+        } catch {
+          return unread;
+        }
+        if (current === "identity" || current === "multiple") return held(current);
         if (current === "repeat") return ok;
         if (current === "conflict") return error(conflict);
-        if (current !== "new")
-          return error("reconcile conflicting scope author receipts for the current range");
-        write(event, () => undefined);
+        try {
+          write(event, () => undefined);
+        } catch (cause) {
+          if (deferralReason(cause) === undefined) throw cause;
+          return unread;
+        }
         return ok;
       });
     } catch {

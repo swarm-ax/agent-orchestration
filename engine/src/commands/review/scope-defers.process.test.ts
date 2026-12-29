@@ -1,0 +1,236 @@
+// Every deferral `scope` can reach, by the phase that decides it: a status and a reason, and the
+// repository, ledger folder and assets untouched. Under-lock deferrals are in scope-race.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
+
+import { spawnTextExec, type Exec } from "../../core/entry.ts";
+import { tree } from "../../slice-router/host-shape/tree.ts";
+import { underReviewsLock } from "./reviews-lock.ts";
+import { runScopeCommand } from "./scope-cli.ts";
+
+const box = mkdtempSync(join(tmpdir(), "ao-scope-defers-"));
+after(() => rmSync(box, { recursive: true, force: true }));
+const home = join(box, "home");
+const state = join(box, "state");
+mkdirSync(home);
+mkdirSync(state);
+const env = {
+  PATH: process.env.PATH ?? "",
+  HOME: home,
+  AO_HOST_ID: "fixture",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_AUTHOR_NAME: "f",
+  GIT_AUTHOR_EMAIL: "f@example.invalid",
+  GIT_COMMITTER_NAME: "f",
+  GIT_COMMITTER_EMAIL: "f@example.invalid",
+};
+function repository(name: string, policy?: string): string {
+  const dir = join(box, name);
+  mkdirSync(dir);
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, env, encoding: "utf8" });
+  git("init", "-q", "-b", "main", "--template=");
+  if (policy !== undefined) {
+    mkdirSync(join(dir, ".agents"));
+    writeFileSync(join(dir, ".agents/orchestration.md"), `# Orchestration policy\n\n${policy}\n`);
+    git("add", "-A");
+  }
+  git("commit", "-q", "--allow-empty", "-m", "base");
+  git("commit", "-q", "--allow-empty", "-m", "head");
+  git("remote", "add", "origin", "https://github.com/acme/widget.git");
+  return dir;
+}
+const plain = repository("widget");
+const surface = (value: string) => `- Surface: ${value}`;
+const delegated = '{"delegate_high_risk": true}';
+
+function file(name: string, text: string): string {
+  const path = join(state, name);
+  writeFileSync(path, text);
+  return path;
+}
+const assets = file("assets.yaml", "");
+const transfers = file("transfers.yaml", "preferences:\n  review:\n    repo_transfers: {}\n");
+
+function ledger(name: string, rows: readonly object[], locked = true): string {
+  const path = file(name, rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
+  if (locked) underReviewsLock(realpathSync(path), undefined, () => undefined);
+  // The write lock is the same one-table guard database.
+  if (locked) copyFileSync(`${path}.reviews.lock.sqlite`, `${path}.write.lock.sqlite`);
+  return path;
+}
+const empty = ledger("empty.jsonl", []);
+const inner = repository("inner");
+const within = join(inner, "receipts.jsonl");
+writeFileSync(within, "");
+underReviewsLock(realpathSync(within), undefined, () => undefined);
+copyFileSync(`${within}.reviews.lock.sqlite`, `${within}.write.lock.sqlite`);
+const range = { event: "implementation", repo: "widget", ref: "topic" };
+const other = ledger("identity.jsonl", [{ ...range, ref: "topic" }]);
+const unreadable = file("bad.jsonl", "{bad\n");
+
+/** Two receipts for the range a receipt run would record. */
+function twice(): string {
+  const rev = (name: string) =>
+    execFileSync("git", ["rev-parse", name], { cwd: plain, env, encoding: "utf8" }).trim();
+  const row = {
+    ...range,
+    base: rev("HEAD~1"),
+    head: rev("HEAD"),
+    ref_identity: { version: 1, kind: "local", namespace: "widget", local_id: "topic" },
+  };
+  return ledger("twice.jsonl", [row, row]);
+}
+
+/** Two merge bases between the two heads. */
+function crissCross(): { dir: string; base: string; head: string } {
+  const dir = repository("criss");
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd: dir, env, encoding: "utf8" }).trim();
+  const commit = (message: string) => git("commit", "-q", "--allow-empty", "-m", message);
+  git("switch", "-q", "-c", "side");
+  commit("b");
+  const b = git("rev-parse", "HEAD");
+  git("switch", "-q", "main");
+  commit("a");
+  const a = git("rev-parse", "HEAD");
+  git("merge", "-q", "--no-ff", "--no-edit", b);
+  const x = git("rev-parse", "HEAD");
+  git("switch", "-q", "side");
+  git("merge", "-q", "--no-ff", "--no-edit", a);
+  return { dir, base: x, head: git("rev-parse", "HEAD") };
+}
+const criss = crissCross();
+
+/** Real git, except that `diff` exits 1. */
+const failedDiff: Exec = (request) =>
+  request.args.includes("diff")
+    ? { kind: "exit", status: 1, stdout: Buffer.from(""), stderr: Buffer.from("") }
+    : spawnTextExec(request);
+/** Real git, except that `diff` throws. */
+const thrownDiff: Exec = (request) =>
+  request.args.includes("diff") ? assert.fail("diff unavailable") : spawnTextExec(request);
+
+type Flags = Readonly<Record<string, string>>;
+/** A receipt run on `HEAD~1`, with `flags` replacing or adding options. */
+function receipt(flags: Flags = {}): string[] {
+  const all: Record<string, string> = {
+    "--base": "HEAD~1",
+    "--assets": assets,
+    "--ledger": empty,
+    "--author": "claude:claude-opus-5-5@high",
+    "--author-role": "implementer",
+    "--ref": "topic",
+    ...flags,
+  };
+  return Object.entries(all).flat();
+}
+const task = ["--task", "implementation", "--role", "orchestrator", "--risk", "high"];
+const brief = ["--base", "HEAD", ...task, "--outcome", "done", "--stop", "blocked"];
+
+const delegatedRepo = repository("delegated", surface(delegated));
+const HEAD = ["--base", "HEAD"];
+type Case = readonly [
+  phase: string,
+  reason: string,
+  argv: string[],
+  cwd?: string,
+  overrides?: { exec?: Exec; host?: string },
+];
+
+const CASES: readonly Case[] = [
+  ["parse", "flag needs argparse", [...HEAD, "--nope"]],
+  ["parse", "flag value needs argparse", ["--base"]],
+  ["parse", "extend needs argparse", [...HEAD, "--expect"]],
+  ["parse", "flag takes no value", [...HEAD, "--full=1"]],
+  ["parse", "int needs argparse", [...HEAD, "--max-files", "x"]],
+  ["parse", "invalid choice", [...HEAD, "--role", "x"]],
+  ["parse", "repeated flag", [...HEAD, ...HEAD]],
+  ["parse", "blank path option", [...HEAD, "--repo", " "]],
+  ["parse", "expanduser needs argparse", [...HEAD, "--repo", "~nobody"]],
+  ["parse", "checkout missing or unreadable", [...HEAD, "--repo", join(box, "absent")]],
+  ["parse", "--ref URL needs argparse", [...HEAD, "--ref", "https://h/o/r"]],
+  ["flags", "scope --idempotency-key needs Python", [...HEAD, "--idempotency-key", "k"]],
+  ["flags", "scope implementation receipt needs Python", [...HEAD, "--ledger", empty]],
+  ["flags", "scope unsafe base needs Python", ["--base", "a..b"]],
+  ["flags", "scope invalid --expect glob needs Python", [...HEAD, "--expect", "[z-a]"]],
+  [
+    "policy",
+    "scope compatibility warning needs Python",
+    HEAD,
+    repository("outdated", "- Skill-version: >=999.0.0"),
+  ],
+  ["task", "scope --task needs Python", [...HEAD, "--task", "implementation"]],
+  ["task", "scope invalid Surface policy", brief, repository("nope", surface("nope"))],
+  [
+    "task",
+    "scope Surface sibling options",
+    brief,
+    repository("sibling", surface('{"delegate_high_risk": true, "orchestrator_min_phases": 3}')),
+  ],
+  [
+    "task",
+    "scope invalid Surface option",
+    brief,
+    repository("option", surface('{"delegate_high_risk": "yes"}')),
+  ],
+  [
+    "task",
+    "scope invalid brief policy",
+    brief,
+    repository("invalid", `${surface(delegated)}\n- Owner-language: `),
+  ],
+  [
+    "task",
+    "scope custom brief options",
+    brief,
+    repository("tick", `${surface(delegated)}\n- Tick: {}`),
+  ],
+  [
+    "task",
+    "scope invalid owner language",
+    brief,
+    repository("language", `${surface(delegated)}\n- Owner-language: !!`),
+  ],
+  ["task", "scope Unicode brief", [...brief, "--outcome", "é"].toSpliced(-6, 2), delegatedRepo],
+  ["task", "scope task policy unavailable", [...brief, "--assets", state], delegatedRepo],
+  [
+    "git",
+    "scope criss-cross history needs Python",
+    ["--base", criss.base, "--head", criss.head],
+    criss.dir,
+  ],
+  ["git", "scope diff needs Python", HEAD, plain, { exec: thrownDiff }],
+  ["git", "scope receipt diff failed", receipt(), plain, { exec: failedDiff }],
+  ["receipt", "scope repo transfers", receipt({ "--assets": transfers })],
+  ["receipt", "scope author configuration", receipt({ "--catalog": join(box, "absent.yaml") })],
+  ["label", "scope non-local ref", receipt({ "--ref": "o/r" })],
+  ["ledger", "scope receipt identity", receipt({ "--ledger": other })],
+  ["ledger", "scope receipt multiple", receipt({ "--ledger": twice() })],
+  [
+    "ledger",
+    "scope ledger inside checkout",
+    receipt({ "--ref": "item 1", "--ledger": "receipts.jsonl" }),
+    inner,
+  ],
+  ["ledger", "scope ledger preflight", receipt({ "--ledger": unreadable })],
+  ["ledger", "scope ledger preflight", receipt(), plain, { host: "!" }],
+];
+
+for (const [phase, reason, argv, cwd = plain, overrides = {}] of CASES)
+  void test(`scope defers in ${phase}: ${reason}`, () => {
+    const before = tree(box);
+    const typed = [...argv];
+    const result = runScopeCommand(argv, {
+      cwd,
+      env: overrides.host === undefined ? env : { ...env, AO_HOST_ID: overrides.host },
+      exec: overrides.exec,
+    });
+    assert.deepEqual(result, { status: "defer", reason });
+    assert.deepEqual(argv, typed);
+    assert.deepEqual(tree(box), before);
+  });
