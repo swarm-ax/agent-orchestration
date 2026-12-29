@@ -251,6 +251,7 @@ ENGINE_INPUTS = {
     "src/slice-router/host-shape/must-answer.json": {"test_native_cross_job"},
     "src/brief-launch.process.test.ts": BRIEF_TESTS,
     "src/brief-ledger-time.ts": BRIEF_TESTS,
+    "src/brief-ledger.test.ts": BRIEF_TESTS,
     "src/brief-ledger.ts": BRIEF_TESTS,
     "src/brief-paths.ts": BRIEF_TESTS,
     "src/brief.ts": BRIEF_TESTS,
