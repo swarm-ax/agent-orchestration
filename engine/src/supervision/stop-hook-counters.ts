@@ -1,4 +1,4 @@
-// Best-effort atomic counters for `orch hook stop` under `<XDG_STATE_HOME>/agent-orchestration/`.
+// Best-effort atomic counters and safe regular-file config reads for `orch hook stop`.
 import {
   closeSync,
   constants,
@@ -27,15 +27,13 @@ interface Counters {
 
 export type HookOutcome = "fast_exit" | "snapshot_failure" | "continuation" | "quiet";
 
-function emptyCounters(): Counters {
-  return {
-    invocations: 0,
-    fast_exits: 0,
-    snapshot_failures: 0,
-    continuations_emitted: 0,
-    last_invocation_at: null,
-  };
-}
+const emptyCounters = (): Counters => ({
+  invocations: 0,
+  fast_exits: 0,
+  snapshot_failures: 0,
+  continuations_emitted: 0,
+  last_invocation_at: null,
+});
 
 export function readBytes(path: string): Uint8Array | undefined {
   try {
@@ -52,13 +50,15 @@ export function countersPath(
   home: string,
 ): string {
   const xdg = env.XDG_STATE_HOME;
-  const base = xdg !== undefined && xdg !== "" ? xdg : join(home, ".local", "state");
-  return join(base, "agent-orchestration", "hook-stop-counters.json");
+  return join(
+    xdg !== undefined && xdg !== "" ? xdg : join(home, ".local", "state"),
+    "agent-orchestration",
+    "hook-stop-counters.json",
+  );
 }
 
-function safeCount(value: unknown): number {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
-}
+const safeCount = (v: unknown): number =>
+  typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : 0;
 
 function readCounters(path: string): Counters {
   try {
@@ -67,16 +67,14 @@ function readCounters(path: string): Counters {
     const raw: unknown = JSON.parse(got.bytes.toString("utf8"));
     if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return emptyCounters();
     const row = raw as Record<string, unknown>;
+    const stamp = row.last_invocation_at;
     return {
       invocations: safeCount(row.invocations),
       fast_exits: safeCount(row.fast_exits),
       snapshot_failures: safeCount(row.snapshot_failures),
       continuations_emitted: safeCount(row.continuations_emitted),
       last_invocation_at:
-        typeof row.last_invocation_at === "string" &&
-        parseInstant(row.last_invocation_at) !== undefined
-          ? row.last_invocation_at
-          : null,
+        typeof stamp === "string" && parseInstant(stamp) !== undefined ? stamp : null,
     };
   } catch {
     return emptyCounters();
@@ -84,8 +82,7 @@ function readCounters(path: string): Counters {
 }
 
 function writeCounters(path: string, counters: Counters): void {
-  const suffix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-  const tmp = `${path}.${process.pid}.${suffix}.tmp`;
+  const tmp = `${path}.${process.pid}.${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}.tmp`;
   try {
     mkdirSync(dirname(path), { recursive: true });
     const fd = openSync(tmp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
@@ -116,13 +113,5 @@ export function recordOutcome(path: string, nowIso: string, outcome: HookOutcome
 
 export function formatStatus(path: string): string {
   const c = readCounters(path);
-  return (
-    [
-      `invocations: ${c.invocations}`,
-      `fast_exits: ${c.fast_exits}`,
-      `snapshot_failures: ${c.snapshot_failures}`,
-      `continuations_emitted: ${c.continuations_emitted}`,
-      `last_invocation_at: ${c.last_invocation_at ?? "none"}`,
-    ].join("\n") + "\n"
-  );
+  return `invocations: ${c.invocations}\nfast_exits: ${c.fast_exits}\nsnapshot_failures: ${c.snapshot_failures}\ncontinuations_emitted: ${c.continuations_emitted}\nlast_invocation_at: ${c.last_invocation_at ?? "none"}\n`;
 }

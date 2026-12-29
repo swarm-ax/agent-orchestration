@@ -1,9 +1,6 @@
-// Event-driven Stop hook (`orch hook stop`): runs when a harness turn ends, reads the harness
-// payload on stdin, and prints ONE JSON line (always exiting 0, fail-open). When a thread waits
-// only on external tasks (no active subagents/children), a provider is available, and independent
-// ready work exists (reusing `waiting-external` classification via `observe()`), asks the
-// harness to continue ONCE (`decision: "block"` for Claude/Codex, `"continue"` for Antigravity).
-// `--status` prints integer/ISO counters only without invoking the snapshot command.
+// Event-driven Stop hook (`orch hook stop`): reads the harness payload on stdin and prints ONE
+// JSON line (always exit 0, fail-open). Reuses `observe()`'s `waiting-external` classification.
+// `--status` prints integer/ISO counters only without calling the snapshot command.
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -36,29 +33,26 @@ const STOP_TERMS = ["error", "cancel", "interrupt", "fail", "timeout", "abort"];
 
 type Harness = "claude" | "codex" | "antigravity";
 type Env = Readonly<Record<string, string | undefined>>;
-type ObserveContext = Parameters<typeof observe>[0];
-type PlanList = ObserveContext["input"]["plans"][number][];
-type ConversationRow = ObserveContext["input"]["threads"][number];
+type ObserveInput = Parameters<typeof observe>[0]["input"];
+type Plan = ObserveInput["plans"][number];
+type ConvRow = ObserveInput["threads"][number];
+type Assets = Parameters<typeof tickSettings>[0];
 
 function isSafeItemId(value: string): boolean {
   if (value.length === 0 || value.length > 64) return false;
   for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    const ok =
-      (code >= 48 && code <= 57) || // 0-9
-      (code >= 65 && code <= 90) || // A-Z
-      (code >= 97 && code <= 122) || // a-z
-      code === 46 || // .
-      code === 95 || // _
-      code === 45; // -
-    if (!ok) return false;
+    const c = value.charCodeAt(i);
+    if (!(
+      (c >= 48 && c <= 57) ||
+      (c >= 65 && c <= 90) ||
+      (c >= 97 && c <= 122) ||
+      c === 45 ||
+      c === 46 ||
+      c === 95
+    ))
+      return false;
   }
   return true;
-}
-
-function isStopTermination(reason: string): boolean {
-  const lower = reason.toLowerCase();
-  return STOP_TERMS.some((term) => lower.includes(term));
 }
 
 function parseFlags(
@@ -68,16 +62,13 @@ function parseFlags(
   let status = false;
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
-    if (arg === "--status") {
-      status = true;
-    } else if (arg === "--harness") {
+    if (arg === "--status") status = true;
+    else if (arg === "--harness") {
       const value = args[i + 1];
       if (value !== "claude" && value !== "codex" && value !== "antigravity") return undefined;
       harness = value;
       i += 1;
-    } else {
-      return undefined;
-    }
+    } else return undefined;
   }
   return status
     ? { status: true }
@@ -86,46 +77,44 @@ function parseFlags(
       : { status: false, harness };
 }
 
-function detectHarness(payload: Record<string, unknown>, override?: Harness): Harness {
-  if (override !== undefined) return override;
-  if (Object.hasOwn(payload, "continuationActive")) return "antigravity";
-  return "claude";
-}
-
 function isFastExitPayload(payload: Record<string, unknown>): boolean {
-  if (payload.stop_hook_active === true || payload.continuationActive === true) return true;
-  if (payload.fullyIdle === false) return true;
-  if (typeof payload.terminationReason === "string" && isStopTermination(payload.terminationReason))
-    return true;
-  return false;
+  const reason = payload.terminationReason;
+  return (
+    payload.stop_hook_active === true ||
+    payload.continuationActive === true ||
+    payload.fullyIdle === false ||
+    (typeof reason === "string" && STOP_TERMS.some((term) => reason.toLowerCase().includes(term)))
+  );
 }
 
 function isExternalOnlyWaiting(row: SnapshotThread): boolean {
   if (row.status !== "waiting" || row.blockedOnWait || row.waitingForInput) return false;
   if (!row.children.every((child) => TERMINAL_CHILD_STATUSES.has(String(child.status))))
     return false;
-  if (row.pendingTasks.length === 0) return false;
   // Mirror commands/board/listing.ts:112: only all-`monitor` tasks with no childThreadId are external.
-  return row.pendingTasks.every((task) => {
-    const child = task.childThreadId;
-    const hasChild = typeof child === "string" && child !== "";
-    return task.kind === "monitor" && !hasChild;
-  });
+  return (
+    row.pendingTasks.length > 0 &&
+    row.pendingTasks.every(
+      (task) =>
+        task.kind === "monitor" &&
+        !(typeof task.childThreadId === "string" && task.childThreadId !== ""),
+    )
+  );
 }
 
 function loadPlans(
   assetsFile: string,
-  assets: Parameters<typeof tickSettings>[0],
+  assets: Assets,
   env: Env,
   home: string,
   maxChars: number,
-): PlanList {
+): Plan[] {
   const fleet = fleetSettings(assets, assetsFile, env, home);
   const dirs =
     !("error" in fleet) && fleet.plansDirs.length > 0
       ? fleet.plansDirs
       : [join(dirname(assetsFile), "plans")];
-  const plans: PlanList = [];
+  const plans: Plan[] = [];
   for (const dir of dirs) {
     try {
       plans.push(...indexPlans(dir, { maxChars, home, rebuild: false, write: false }).plans);
@@ -136,55 +125,51 @@ function loadPlans(
   return plans;
 }
 
-function emit(stdout: (text: string) => void, text: string): number {
-  stdout(text);
-  return 0;
-}
-
 async function readHookPayload(): Promise<Record<string, unknown> | undefined> {
   const read = await readStdin(MAX_PAYLOAD_BYTES);
   if (!read.ok) return undefined;
-  let raw: unknown;
   try {
-    raw = JSON.parse(read.text);
+    const raw: unknown = JSON.parse(read.text);
+    return typeof raw === "object" && raw !== null && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : undefined;
   } catch {
     return undefined;
   }
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
-  return raw as Record<string, unknown>;
 }
 
-function observeWaitingExternal(
-  plans: PlanList,
-  threadId: string,
-  conv: ConversationRow,
-  settings: ReturnType<typeof tickSettings>,
-  assets: Parameters<typeof tickSettings>[0],
-  nowMs: number,
-  nowIso: string,
-) {
+type EvalCtx = {
+  threadId: string;
+  conv: ConvRow;
+  settings: ReturnType<typeof tickSettings>;
+  resumeRefs: ReadonlySet<string>;
+  nowMs: number;
+  nowIso: string;
+};
+
+function observeExternal(plans: readonly Plan[], ctx: EvalCtx) {
   const { observations } = observe({
     input: {
-      now: nowIso,
-      day: nowIso.slice(0, 10),
+      now: ctx.nowIso,
+      day: ctx.nowIso.slice(0, 10),
       plans,
-      threads: [conv],
-      stall: settings.stall,
-      statePrefixes: settings.statePrefixes,
+      threads: [ctx.conv],
+      stall: ctx.settings.stall,
+      statePrefixes: ctx.settings.statePrefixes,
       hasAvailableProvider: true,
-      resumeRefs: pendingResumeRefs(assets, nowMs),
+      resumeRefs: ctx.resumeRefs,
     },
-    threads: new Map([[threadId, conv]]),
-    prefixes: settings.statePrefixes,
-    now: { iso: nowIso, micros: nowMs * 1000, offset: true },
+    threads: new Map([[ctx.threadId, ctx.conv]]),
+    prefixes: ctx.settings.statePrefixes,
+    now: { iso: ctx.nowIso, micros: ctx.nowMs * 1000, offset: true },
   });
   return observations.find(
-    (entry) => entry.classification === "waiting-external" && entry.thread === threadId,
+    (e) => e.classification === "waiting-external" && e.thread === ctx.threadId,
   );
 }
 
-function linkedCandidate(plan: PlanList[number], threadId: string): PlanList[number] {
-  // Exclude pending items already assigned to a thread while keeping done dependencies intact.
+function linkedCandidate(plan: Plan, threadId: string): Plan {
+  // Exclude pending items already assigned to a thread while keeping done deps intact; no spreads (SC6014).
   const items = plan.items.map((item) =>
     item.threads.length === 0
       ? item
@@ -215,9 +200,9 @@ function linkedCandidate(plan: PlanList[number], threadId: string): PlanList[num
   };
 }
 
-function readyItemIdForThread(
+function readyItemId(
   file: string,
-  assets: Parameters<typeof tickSettings>[0],
+  assets: Assets,
   env: Env,
   home: string,
   threadId: string,
@@ -226,7 +211,7 @@ function readyItemIdForThread(
 ): string | undefined {
   const settings = tickSettings(assets);
   const plans = loadPlans(file, assets, env, home, settings.maxChars);
-  const conv: ConversationRow = {
+  const conv: ConvRow = {
     id: threadId,
     status: "waiting",
     last_run_outcome: "unknown",
@@ -234,22 +219,21 @@ function readyItemIdForThread(
     pending_background_work: true,
     waiting_on: "external",
   };
-  const obs = observeWaitingExternal(plans, threadId, conv, settings, assets, nowMs, nowIso);
-  if (obs === undefined) return undefined;
-  const plan = plans.find((entry) => entry.slug === obs.plan);
-  if (plan === undefined) return undefined;
+  const ctx: EvalCtx = {
+    threadId,
+    conv,
+    settings,
+    resumeRefs: pendingResumeRefs(assets, nowMs),
+    nowMs,
+    nowIso,
+  };
+  const obs = observeExternal(plans, ctx);
+  const plan = obs === undefined ? undefined : plans.find((entry) => entry.slug === obs.plan);
+  if (obs === undefined || plan === undefined) return undefined;
   const itemId =
     plan.owner === threadId
       ? obs.item
-      : observeWaitingExternal(
-          [linkedCandidate(plan, threadId)],
-          threadId,
-          conv,
-          settings,
-          assets,
-          nowMs,
-          nowIso,
-        )?.item;
+      : observeExternal([linkedCandidate(plan, threadId)], ctx)?.item;
   return itemId !== undefined && isSafeItemId(itemId) ? itemId : undefined;
 }
 
@@ -259,8 +243,9 @@ function loadEligibleConfig(env: Env, home: string, nowMs: number) {
   if (!loaded.ok) return undefined;
   const sup = supervisionSettings(loaded.assets);
   if (sup.snapshot.command === undefined || sup.snapshot.invalid !== undefined) return undefined;
-  if (!hasAvailableProvider(loaded.assets, nowMs)) return undefined;
-  return { file, assets: loaded.assets, snapshot: sup.snapshot };
+  return hasAvailableProvider(loaded.assets, nowMs)
+    ? { file, assets: loaded.assets, snapshot: sup.snapshot }
+    : undefined;
 }
 
 export async function runStopHookCli(
@@ -272,27 +257,30 @@ export async function runStopHookCli(
   const home = env.HOME ?? homedir();
   const cPath = countersPath(env, home);
   const parsed = parseFlags(args);
-  if (parsed === undefined) return emit(stdout, "{}\n");
-  if (parsed.status) return emit(stdout, formatStatus(cPath));
-
+  if (parsed === undefined) {
+    stdout("{}\n");
+    return 0;
+  }
+  if (parsed.status) {
+    stdout(formatStatus(cPath));
+    return 0;
+  }
   const nowMs = clock();
   const nowIso = new Date(nowMs).toISOString();
   const finish = (outcome: "fast_exit" | "snapshot_failure" | "quiet") => {
     recordOutcome(cPath, nowIso, outcome);
-    return emit(stdout, "{}\n");
+    stdout("{}\n");
+    return 0;
   };
-
   if (env.AO_HOOK_STOP === "off") return finish("fast_exit");
   const threadId = env.T3CODE_THREAD_ID?.trim() ?? "";
   if (threadId === "") return finish("fast_exit");
-
   const payload = await readHookPayload();
   if (payload === undefined || isFastExitPayload(payload)) return finish("fast_exit");
-  const harness = detectHarness(payload, parsed.harness);
-
+  const harness: Harness =
+    parsed.harness ?? (Object.hasOwn(payload, "continuationActive") ? "antigravity" : "claude");
   const config = loadEligibleConfig(env, home, nowMs);
   if (config === undefined) return finish("fast_exit");
-
   const snap = runSnapshotCommand(config.snapshot, env, clock, SNAPSHOT_TIMEOUT_SECONDS, [
     "--thread",
     threadId,
@@ -300,20 +288,15 @@ export async function runStopHookCli(
   const row = snap.ok ? snap.snapshot.threads.find((entry) => entry.id === threadId) : undefined;
   if (row === undefined) return finish("snapshot_failure");
   if (!isExternalOnlyWaiting(row)) return finish("quiet");
-
-  const itemId = readyItemIdForThread(
-    config.file,
-    config.assets,
-    env,
-    home,
-    threadId,
-    nowMs,
-    nowIso,
-  );
+  const itemId = readyItemId(config.file, config.assets, env, home, threadId, nowMs, nowIso);
   if (itemId === undefined) return finish("quiet");
-
   recordOutcome(cPath, nowIso, "continuation");
   const decision = harness === "antigravity" ? "continue" : "block";
-  const reason = `Ready work remains: ${itemId}. Continue with it before waiting.`;
-  return emit(stdout, JSON.stringify({ decision, reason }) + "\n");
+  stdout(
+    JSON.stringify({
+      decision,
+      reason: `Ready work remains: ${itemId}. Continue with it before waiting.`,
+    }) + "\n",
+  );
+  return 0;
 }
