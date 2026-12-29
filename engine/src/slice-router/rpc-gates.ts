@@ -57,12 +57,10 @@ export function rpcMutation(
     return;
   }
   if (!gate) return;
-  if (
-    (command === "review-round" || command === "land-check") &&
-    !given(gate.ns.now) &&
-    env.TZ !== process.env.TZ
-  )
-    return;
+  // Landing interprets naive reset times with the worker offset even for an explicit --now.
+  const differentZone = env.TZ !== process.env.TZ;
+  if (command === "land-check" && (given(gate.ns.now) || differentZone)) return;
+  if (command === "review-round" && !given(gate.ns.now) && differentZone) return;
   const { assets } = gate.ns;
   if (
     typeof assets === "string" &&

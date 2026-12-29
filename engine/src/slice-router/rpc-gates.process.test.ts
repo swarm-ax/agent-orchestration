@@ -331,7 +331,7 @@ for (const command of ["review-round", "land-check"] as const)
     assert.deepEqual(answer, child(req, true));
   });
 
-void test("RPC rechecks a stored landing approval after a later review finds problems", async () => {
+function approveLanding() {
   const ref = "github.com/org/demo#15";
   appendRow(ledger, {
     ...cleanRow(ref, fx.base, fx.head, "first"),
@@ -344,6 +344,11 @@ void test("RPC rechecks a stored landing approval after a later review finds pro
       proof: { fetch: "github.com/org/demo" },
     },
   });
+  return ref;
+}
+
+void test("RPC rechecks a stored landing approval after a later review finds problems", async () => {
+  const ref = approveLanding();
   const req = request("land-check", gates["land-check"]);
   assert.partialDeepStrictEqual(await rpc(req), { result: { status: 0 } });
   appendRow(ledger, {
@@ -358,10 +363,88 @@ void test("RPC rechecks a stored landing approval after a later review finds pro
   assert.equal(read(ledger), before);
 });
 
-for (const command of ["review-round", "land-check"] as const)
-  void test(command + " uses an explicit timestamp across time zones", async () => {
-    const req = request(command, [...gates[command], "--now", "2026-12-29T16:37:19+13:00"]);
-    const answer = await rpc(req, { TZ: process.env.TZ === "UTC" ? "Pacific/Auckland" : "UTC" });
-    assert.notEqual(answer, undefined);
-    assert.deepEqual(answer, child(req, true));
-  });
+const explicitNow = "2026-12-29T16:37:19+13:00";
+void test("review-round uses an explicit timestamp across time zones", async () => {
+  const req = request("review-round", [...gates["review-round"], "--now", explicitNow]);
+  const answer = await rpc(req, { TZ: process.env.TZ === "UTC" ? "Pacific/Auckland" : "UTC" });
+  assert.notEqual(answer, undefined);
+  assert.deepEqual(answer, child(req, true));
+});
+
+for (const TZ of ["Pacific/Auckland", "UTC"])
+  void test(
+    "land-check leaves a naive reset to Python for an explicit offset from " + TZ,
+    async (t) => {
+      const original = process.env.TZ;
+      t.after(() => {
+        if (original === undefined) delete process.env.TZ;
+        else process.env.TZ = original;
+      });
+      process.env.TZ = "UTC";
+      const ref = approveLanding();
+      writeFileSync(
+        fx.assets,
+        `preferences:
+  review: {cross_family_high_risk: false}
+providers:
+  - id: antigravity
+    status: ok
+    probe: {kind: antigravity}
+    groups:
+      - name: Gemini Models
+        models: [gemini-4-neon, gemini-4-hydrogen]
+        status: exhausted
+        window: 7d
+        resets_at: 2026-12-29T17:00:00
+followups:
+  - {kind: preferred-review, ref: "${ref}", needs: "!anthropic/T4"}
+`,
+      );
+      const args = gates["land-check"].map((arg) => (arg === "low" ? "high" : arg));
+      const req = request("land-check", [
+        ...args,
+        "--available",
+        "antigravity:gemini-4-neon",
+        "--now",
+        explicitNow,
+      ]);
+      const before = read(ledger);
+      assert.equal(await rpc(req, { TZ }), undefined);
+      assert.equal(existsSync(store), false);
+      assert.equal(read(ledger), before);
+      const pythonEnv = { ...env, TZ, PATH: fx.env.PATH, AO_ENGINE: "python" };
+      const oracle = spawnSync(
+        "python3",
+        ["-IB", bridge, "--cli", "land-check", ...req.params.argv],
+        { env: pythonEnv, encoding: "utf8", timeout: 30000 },
+      );
+      assert.equal(oracle.status, 3, oracle.stdout + oracle.stderr);
+      assert.ok(
+        oracle.stdout.includes("hold landing until 2026-12-29T17:02:00+13:00"),
+        oracle.stdout,
+      );
+      rmSync(store, { recursive: true, force: true });
+      writeFileSync(ledger, before);
+      if (TZ === "Pacific/Auckland") {
+        const direct = spawnSync(process.execPath, [cli, "land-check", ...req.params.argv], {
+          env: { ...env, TZ },
+          encoding: "utf8",
+          timeout: 30000,
+        });
+        assert.equal(direct.status, 3, direct.stdout + direct.stderr);
+        assert.equal(direct.stdout, oracle.stdout);
+        rmSync(store, { recursive: true, force: true });
+        writeFileSync(ledger, before);
+      }
+      const result = spawnSync(process.execPath, [cli, "--rpc"], {
+        env: { ...pythonEnv, AO_ENGINE: "ts" },
+        input: JSON.stringify(req),
+        encoding: "utf8",
+        timeout: 30000,
+      });
+      assert.equal(result.status, 0, result.stderr);
+      assert.partialDeepStrictEqual(JSON.parse(result.stdout) as unknown, {
+        result: { status: 3, stdout: oracle.stdout },
+      });
+    },
+  );
