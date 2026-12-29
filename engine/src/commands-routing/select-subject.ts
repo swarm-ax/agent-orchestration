@@ -137,6 +137,25 @@ export function transferTip(where: Where): string | undefined {
 }
 
 const SHA = pythonRegex(String.raw`^[0-9a-f]{40}(?:[0-9a-f]{24})?\Z`);
+const OBJECT_FIELDS = ["base", "head", "old_base", "old_head", "delta_from", "candidate_parent"];
+
+/** Candidate full SHAs from rows belonging to other repositories that may name this item. */
+export function candidateObjectOids(rows: readonly Row[], item: Item, repo: string): string[] {
+  const oids: string[] = [];
+  for (const row of rows) {
+    const ref = row["ref"];
+    const other = row["repo"];
+    if (typeof ref !== "string" || typeof other !== "string" || other === repo) continue;
+    const identity = row["ref_identity"];
+    if (!item.names(ref) && (identity === undefined || !item.names(JSON.stringify(identity))))
+      continue;
+    for (const field of OBJECT_FIELDS) {
+      const value = row[field];
+      if (typeof value === "string" && SHA.test(value)) oids.push(value);
+    }
+  }
+  return oids;
+}
 
 const sha = (value: unknown): string => {
   const text = typeof value === "string" ? strip(value).toLowerCase() : "";

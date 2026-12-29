@@ -39,6 +39,7 @@ export function ancestryGuard(
   unchanged: () => boolean;
   hasObject: (oid: string) => boolean;
   readObjects: () => boolean;
+  setObjectCandidates: (provider: () => readonly string[]) => void;
 } {
   let paths: string[] | undefined;
   const unchanged = () => paths === undefined || absent(paths);
@@ -79,12 +80,21 @@ export function ancestryGuard(
   // Dispatch has no selection journal and retains its unconditional object-read defer.
   let readObjects = false;
   let probe: ((oid: string) => boolean) | undefined;
+  let candidates: (() => readonly string[]) | undefined;
   const hasObject = (oid: string): boolean => {
     readObjects = true;
     if (!journal) return git(["cat-file", "-e", oid]).code === 0;
     guard();
-    probe ??= objectProbe(git, env, journal);
+    probe ??= objectProbe(git, env, journal, candidates);
     return probe(oid);
   };
-  return { guard, unchanged, hasObject, readObjects: () => readObjects };
+  return {
+    guard,
+    unchanged,
+    hasObject,
+    readObjects: () => readObjects,
+    setObjectCandidates: (provider) => {
+      candidates = provider;
+    },
+  };
 }

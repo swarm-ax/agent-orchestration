@@ -3,7 +3,7 @@ import { checkoutIdentity } from "../commands/review/checkout-identity.ts";
 import type { ReadJournal } from "../commands/review/entry-e1.ts";
 import { projectRepoName, repoNameAtCommit } from "../commands/review/policy-at-commit.ts";
 import type { Git } from "../commands/review/refs.ts";
-import { runGit, spawnTextExec } from "../core/entry.ts";
+import { runGit, spawnUtf8Exec } from "../core/entry.ts";
 import type { YamlMap } from "../core/yaml.ts";
 import type { OtherItemEvidence } from "../host/other-items.ts";
 import { ancestryGuard } from "./select-ancestry-paths.ts";
@@ -14,6 +14,7 @@ type SelectAncestors = {
   readObjects: () => boolean;
   unchanged: () => boolean;
   within: (older: string, newer: string) => boolean;
+  setObjectCandidates: (provider: () => readonly string[]) => void;
 };
 
 /** Open only if the call needs an ancestor walk. Recheck absence without Git at write time. */
@@ -30,9 +31,9 @@ export function selectAncestors(
     GIT_OPTIONAL_LOCKS: "0",
   };
   const options = { cwd: where.cwd, env: gitEnv, keepEnv: Object.keys(gitEnv) };
-  const git: Git = (args) =>
+  const git: Git = (args, input) =>
     runGit(
-      spawnTextExec,
+      spawnUtf8Exec,
       [
         "--no-replace-objects",
         "-c",
@@ -41,9 +42,13 @@ export function selectAncestors(
         "core.hooksPath=/dev/null",
         ...args,
       ],
-      options,
+      input ? { ...options, input } : options,
     );
-  const { guard, unchanged, hasObject, readObjects } = ancestryGuard(git, where.env, journal);
+  const { guard, unchanged, hasObject, readObjects, setObjectCandidates } = ancestryGuard(
+    git,
+    where.env,
+    journal,
+  );
   const evidence: OtherItemEvidence = {
     declaredNames: () => {
       const prefix = git(["rev-parse", "--show-prefix"]);
@@ -85,5 +90,5 @@ export function selectAncestors(
     guard();
     return git(["merge-base", "--is-ancestor", older, newer]).code === 0;
   };
-  return { evidence, unchanged, within, readObjects };
+  return { evidence, unchanged, within, readObjects, setObjectCandidates };
 }
