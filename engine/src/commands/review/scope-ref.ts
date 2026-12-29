@@ -25,6 +25,8 @@ export type Subject = {
   claim: Claim | undefined;
   identity: Record<string, unknown>;
   key: Key | undefined;
+  /** The repositories the checkout fetches from, when the identity was read from them. */
+  fetched?: ReadonlySet<string> | undefined;
 };
 export type Diff = { reader: string; current: string; shadow: string };
 
@@ -106,6 +108,7 @@ function decodeFact(fact: Row): Key | undefined {
   if (!["pr", "issue", "unknown"].includes(kind) || fact.size !== 6 || item === "")
     return undefined;
   if (!(proof instanceof Map) || repository(repo) !== repo) return undefined;
+  if (text(fact, "authority").includes("/") || !ITEM.test(item)) return undefined;
   if (adapterProof(proof, repo, item))
     return kind === "pr" ? { kind: "github", repo, item } : undefined;
   return proof.get("fetch") === repo ? fetchKey(proof, kind, repo, item) : undefined;
@@ -195,12 +198,39 @@ export const sameProject = (row: Row, repo: string, aliases: Aliases): boolean =
   return typeof named === "string" && (aliasRepo(named, aliases) ?? named) === repo;
 };
 
-/** A row that states this subject's item, which Python weighs when another project wrote it. */
+/** A row that may state this subject's item, which Python weighs when another project wrote it. */
 export function sharesItem(row: Row, subject: Subject): boolean {
-  const fact = row.get("ref_identity");
-  const stated =
-    candidateNumber(row) ?? (fact instanceof Map ? text(fact, "local_id") : text(row, "ref"));
-  return stated === (subject.claim?.item ?? subject.raw);
+  const { claim, raw } = subject;
+  if (claim === undefined) {
+    const fact = row.get("ref_identity");
+    const stated =
+      candidateNumber(row) ?? (fact instanceof Map ? text(fact, "local_id") : text(row, "ref"));
+    return stated === raw;
+  }
+  // A label the ledger cut at 64 characters states no number, and one may pad it with zeros.
+  const label = text(row, "ref");
+  if (label.length === 64 && cleanRef(raw)?.startsWith(label) === true) return true;
+  let first = 0;
+  while (claim.item[first] === "0" && first < claim.item.length - 1) first += 1;
+  return mentions(row, `0*${claim.item.slice(first)}`);
+}
+
+/**
+ * A row of this project that proves the item in another repository of the same forge, one the
+ * checkout does not fetch from: Python holds it until the owner confirms the move.
+ */
+export function maybeMoved(row: Row, subject: Subject): boolean {
+  const prior = decodeRow(row);
+  const { key, fetched } = subject;
+  if (prior === undefined || key === undefined || !forgeKind(prior) || !forgeKind(key))
+    return false;
+  const host = (repo: string) => repo.slice(0, repo.indexOf("/"));
+  return (
+    prior.item === key.item &&
+    prior.repo !== key.repo &&
+    host(prior.repo) === host(key.repo) &&
+    fetched?.has(prior.repo) !== true
+  );
 }
 
 /**
@@ -251,6 +281,20 @@ function exactLabel(row: Row, subject: Subject): boolean {
   );
 }
 
+/**
+ * `_matches_shorthand_spellings`: the stored label and the input both spell the proved repository,
+ * with its lower-case host and its path in the proof's case.
+ */
+function spells(row: Row, raw: string, key: Key): boolean {
+  const path = key.repo.slice(key.repo.indexOf("/") + 1);
+  const forms = [key.repo, `${key.repo}.git`, path].map((repo) => `${repo}#${key.item}`);
+  const cleaned = forms
+    .map((form) => cleanRef(form) ?? "")
+    .filter((form) => form !== "" && form.length < 64);
+  const accepted = new Set([...forms, ...cleaned]);
+  return [text(row, "ref"), raw].every((label) => accepted.has(label));
+}
+
 const equal = (a: Key | undefined, b: Key | undefined): boolean =>
   a !== undefined && b !== undefined && a.kind === b.kind && a.repo === b.repo && a.item === b.item;
 
@@ -266,10 +310,7 @@ export function scopeMatch(
   const diff = shadowDiff(row, subject, named && row.get("ref") === subject.ref, answer);
   // The projection reads two fetch proofs of one item as the same, though neither states a kind.
   const same = equal(prior, subject.key);
-  // It does not for a label that spells a host or path in another case than the proof.
-  const labels = [text(row, "ref"), subject.raw];
-  const proven =
-    same && prior !== undefined && forgeKind(prior) && labels.every((l) => l === l.toLowerCase());
+  const proven = same && prior !== undefined && forgeKind(prior) && spells(row, subject.raw, prior);
   const eligible = answer === "same" || proven || (named && exactLabel(row, subject));
   return { eligible, diff, repeated: same && prior?.kind === "claim" };
 }

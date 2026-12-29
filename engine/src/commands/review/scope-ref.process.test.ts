@@ -77,6 +77,8 @@ execFileSync("git", ["remote", "add", "upstream", `https://gitlab.com/${twinPath
   env: gitEnv,
 });
 
+const mixed = makeRepo("MyRepo", "https://gitlab.com/Org/MyRepo.git");
+
 const aliases = join(box, "aliases.yaml");
 writeFileSync(aliases, "preferences:\n  ledger:\n    repo_aliases:\n      old-ghrepo: ghrepo\n");
 
@@ -236,6 +238,17 @@ const routed = (kind: string, route: string) => ({
   proof: { fetch: "github.com/org/ghrepo", route },
 });
 
+const longUrl = `https://github.com/org/${"long-name-".repeat(6)}/pull/42`;
+const oldName = { ...verified, repo_path: "org/old-name" };
+const oldProof = { ...oldName, proof: { fetch: "github.com/org/old-name" } };
+const slashed = { ...verified, authority: "github.com/org", repo_path: "ghrepo" };
+/** A row another project wrote, which may state the subject's item. */
+const elsewhere = (label: string, ref: string, python: number) =>
+  one(`elsewhere ${label} -> ${ref}`, github, ref, {
+    seed: legacyRow(label, "elsewhere"),
+    defers: { reason: IDENTITY, python },
+  });
+
 const findings: Case[] = [
   // Another project's row in a shared ledger: Python reads it, and here finds no conflict.
   ...["#42", "item-7"].map((ref) =>
@@ -274,15 +287,36 @@ const findings: Case[] = [
         ),
       ),
     ),
-  ...["/files", "/commits/abc123/", "/", "/checks"].map((page) =>
-    one(`page ${page}`, github, `https://github.com/org/ghrepo/pull/42${page}`),
+  ...["/files", "/commits/abc123/", "/", "/checks", "/changes/deadBEEF", "/diffs/0123/"].map(
+    (page) => one(`page ${page}`, github, `https://github.com/org/ghrepo/pull/42${page}`),
   ),
   ...["/bogus", "/commits/nothex", "/Files", "/files/a/b"].map((page) =>
     one(`page ${page}`, github, `https://github.com/org/ghrepo/pull/42${page}`, {
       defers: { reason: ARGPARSE, python: 0 },
     }),
   ),
+  ...["HTTPS://github.com/org/ghrepo/pull/42", "Http://github.com/org/ghrepo/pull/42"].map((ref) =>
+    one(`scheme ${ref}`, github, ref, { defers: { reason: ARGPARSE, python: 0 } }),
+  ),
   ...cross(dotless, "dotless", [nodot, "team/nodotport#7"]),
+  ...cross(mixed, "mixed case", [
+    "Org/MyRepo#7",
+    "Org/MyRepo.git#7",
+    "gitlab.com/Org/MyRepo#7",
+    "GITLAB.COM/Org/MyRepo#7",
+  ]),
+  ...["org/ghrepo#42", "https://github.com/org/ghrepo/pull/42"].map((ref) =>
+    one(`moved repository ${ref}`, github, ref, {
+      seed: legacyRow("org-old-name#42", "ghrepo", oldProof),
+      defers: { reason: IDENTITY, python: 3 },
+    }),
+  ),
+  elsewhere("https:-github.com-org-ghrepo-pull-42", "#42", 3),
+  elsewhere(longUrl.replace("//", "/").replaceAll("/", "-").slice(0, 64), longUrl, 3),
+  elsewhere("#042", "#42", 3),
+  one("authority with a path", github, "org/ghrepo#42", {
+    seed: legacyRow("org-ghrepo#42", "ghrepo", slashed),
+  }),
   ...[HIGH, LOW].map((author) =>
     one(`colliding repositories ${author}`, twins, twin("b"), {
       author,

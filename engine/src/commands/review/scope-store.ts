@@ -66,6 +66,7 @@ function evidence(entry: Entry, row: Receipt, call: Call, seen: Seen): void {
     return;
   }
   seen.unknown ||= r.projectedOnly(entry, call.subject, seen.routes);
+  seen.unknown ||= r.maybeMoved(entry, call.subject);
   if (
     call.subject.claim === undefined &&
     entry.has("ref_identity") &&
