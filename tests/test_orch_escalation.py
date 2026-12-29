@@ -12,7 +12,6 @@ from tests._orch_test_support import (
     _OrchCliFixture,
     _run,
     _write,
-    orch,
 )
 
 setUpModule = isolate_module
@@ -43,6 +42,7 @@ class TestQualityEscalation(unittest.TestCase):
         return ap
 
     def esc(self, current, available, cause="rework", role="implementer", ref="PR-7", **kw):
+        import orch
         base = dict(
             assets=self.assets, catalog=CATALOG_PATH, now="2026-11-20T21:00:00Z", ledger=self.ledger, role=role, ref=ref,
             current=current, cause=cause, available=available, findings=None, complexity=None, risk=None,
@@ -60,7 +60,7 @@ class TestQualityEscalation(unittest.TestCase):
         extra = ["--coordination", "0"] if role == "orchestrator" else ["--complexity", "standard", "--risk", "low"]
         result = run_cli(ORCH, "escalate", "--role", role, "--ref", "PR-7", "--cause", "rework",
                          "--current", current, "--available", available, *extra,
-                         env={"AGENT_ORCHESTRATION_ASSETS": self.assets}, capture_output=True, text=True)
+                         env={**os.environ, "AGENT_ORCHESTRATION_ASSETS": self.assets}, capture_output=True, text=True)
         return result.returncode, (result.stdout + result.stderr).rstrip("\n").split("\n")
 
     def rows(self):
@@ -104,6 +104,7 @@ class TestQualityEscalation(unittest.TestCase):
 
     # ---------- escalate: rungs ----------
     def test_effort_step_first_logs_the_row_with_its_cause(self):
+        import orch
         rc, lines = self.esc("codex:gpt-6-2-sol@medium", "codex:gpt-6-2-sol,claude:claude-opus-5-5")
         self.assertEqual(rc, 0, lines)
         self.assertEqual(lines[:-1], [
@@ -168,6 +169,7 @@ class TestQualityEscalation(unittest.TestCase):
         self.assertIn("-> antigravity/gemini-4-neon @ medium (cause rework", lines[0])  # lowest neon effort above sol@medium (52.68)
 
     def test_never_steps_down_and_reports_when_no_higher_rung_exists(self):
+        import orch
         rc, lines = self.esc("antigravity:gemini-4-neon@xhigh", "antigravity:gemini-4-neon,claude:claude-opus-5-5,codex:gpt-6-2-sol")
         self.assertEqual(rc, 2, lines)
         self.assertEqual(lines[-1], "action: no non-emergency escalation; keep antigravity/gemini-4-neon @ xhigh")
@@ -311,6 +313,7 @@ class TestQualityEscalation(unittest.TestCase):
 
     # ---------- fix round: unscored rungs, reviewer independence, --approved ----------
     def test_unscored_current_rung_never_steps_down(self):
+        import orch
         self.assertIsNone(orch._rung_score({"scores": {"high": 51}}, "medium"))
         repros = (  # (current, available, extra args) that used to "escalate" onto a weaker model
             ("codex:gpt-6-2-astra@xhigh", "codex:gpt-6-2-astra,codex:gpt-6-luna", dict(complexity="trivial")),
@@ -343,6 +346,7 @@ class TestQualityEscalation(unittest.TestCase):
         self.assertIn("-> codex/gpt-6-2-sol @ medium (cause rework", lines[0])
 
     def test_approved_rerun_logs_the_asked_switch(self):
+        import orch
         avail = "antigravity:gemini-4-argon,codex:gpt-6-2-sol"
         rc, lines = self.esc("antigravity:gemini-4-argon@high", avail, role="orchestrator", cause="status", approved=True, to="codex:gpt-6-2-sol@medium")
         self.assertEqual(rc, 0, lines)
@@ -395,6 +399,7 @@ class TestQualityEscalation(unittest.TestCase):
 
     # ---------- check ----------
     def test_check_validates_escalation_and_phase_preferences(self):
+        import orch
         bad = self.prefs("  escalation: {findings: 0, max: 4}\n  orchestrator:\n    unflagged_findings: x\n    phase_effort: maybe\n")
         rc, out = _run(orch.check, _Args(assets=bad, catalog=CATALOG_PATH, now="2026-11-20T21:00:00Z", lockfile="", full=True))
         self.assertEqual(rc, 1, out)
