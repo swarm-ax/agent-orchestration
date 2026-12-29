@@ -266,7 +266,7 @@ void test("snapshot failures return {} and increment snapshot_failures counter, 
   const status = runHook(env, "", ["--status"]);
   assert.equal(status.status, 0);
   const lines = status.stdout.trim().split("\n");
-  assert.equal(lines.length, 5);
+  assert.equal(lines.length, 7);
   assert.equal(lines[0], "invocations: 2");
   assert.equal(lines[1], "fast_exits: 0");
   assert.equal(lines[2], "snapshot_failures: 2");

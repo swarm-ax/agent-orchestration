@@ -22,7 +22,8 @@ export function runBounded(
   const wrapper =
     "getpgrp() == $$ || POSIX::setpgid(0, 0) or exit 126; exec { $ARGV[0] } @ARGV; exit 127";
   const result = spawnSync("/usr/bin/perl", ["-MPOSIX", "-e", wrapper, "--", file, ...args], {
-    cwd: opts.cwd,
+    // "." inherits like Node's default; the native build throws on an explicit `undefined` cwd.
+    cwd: opts.cwd ?? ".",
     env: opts.env,
     input: opts.input,
     encoding: "utf8" as const,

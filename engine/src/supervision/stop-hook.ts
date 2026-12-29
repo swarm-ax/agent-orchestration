@@ -18,6 +18,7 @@ import { runSnapshotCommand, type SnapshotThread } from "./snapshot-command.ts";
 import {
   countersPath,
   formatStatus,
+  internalError,
   readBytes,
   recordOutcome,
   type Continuation,
@@ -191,6 +192,7 @@ function loadEligibleConfig(env: Env, home: string, nowMs: number) {
     : undefined;
 }
 
+/** Runs the hook; an unexpected exception is counted (class only) and still answers `{}`. */
 export async function runStopHookCli(
   args: readonly string[],
   env: Env,
@@ -199,6 +201,27 @@ export async function runStopHookCli(
 ): Promise<number> {
   const home = env.HOME ?? homedir();
   const cPath = countersPath(env, home);
+  try {
+    return await answerStop(args, env, stdout, clock, home, cPath);
+  } catch (error) {
+    try {
+      recordOutcome(cPath, new Date().toISOString(), internalError(error));
+    } catch {
+      // Counting is best-effort; the harness still needs its answer.
+    }
+    stdout("{}\n");
+    return 0;
+  }
+}
+
+async function answerStop(
+  args: readonly string[],
+  env: Env,
+  stdout: (text: string) => void,
+  clock: () => number,
+  home: string,
+  cPath: string,
+): Promise<number> {
   const parsed = parseFlags(args);
   if (parsed === undefined) {
     stdout("{}\n");

@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 
+import { pythonRegex } from "../parity/regex.ts";
 import { readRegular } from "./plans.ts";
 import { parseInstant } from "./text.ts";
 
@@ -30,18 +31,24 @@ interface Counters {
   fast_exits: number;
   snapshot_failures: number;
   continuations_emitted: number;
+  internal_errors: number;
+  last_error: string | null;
   last_invocation_at: string | null;
   recent_continuations: Record<string, unknown>;
 }
 
+/** An unexpected exception, by class only: its message can hold paths or payload text. */
+export type InternalError = { errorClass: string };
 export type Continuation = { id: string; path: string; bytes: Buffer };
-type HookOutcome = "fast_exit" | "snapshot_failure" | "quiet" | Continuation;
+type HookOutcome = "fast_exit" | "snapshot_failure" | "quiet" | InternalError | Continuation;
 
 const emptyCounters = (): Counters => ({
   invocations: 0,
   fast_exits: 0,
   snapshot_failures: 0,
   continuations_emitted: 0,
+  internal_errors: 0,
+  last_error: null,
   last_invocation_at: null,
   recent_continuations: {},
 });
@@ -68,6 +75,14 @@ export function countersPath(
   );
 }
 
+const ERROR_NAME = pythonRegex(String.raw`\A[A-Za-z]{1,64}\Z`);
+const errorName = (v: unknown): string | null =>
+  typeof v === "string" && ERROR_NAME.test(v) ? v : null;
+
+export const internalError = (error: unknown): InternalError => ({
+  errorClass: (error instanceof Error ? errorName(error.name) : null) ?? "Unknown",
+});
+
 const safeCount = (v: unknown): number =>
   typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : 0;
 
@@ -91,6 +106,8 @@ function readCounters(path: string): Counters | undefined {
       fast_exits: safeCount(row.fast_exits),
       snapshot_failures: safeCount(row.snapshot_failures),
       continuations_emitted: safeCount(row.continuations_emitted),
+      internal_errors: safeCount(row.internal_errors),
+      last_error: errorName(row.last_error),
       last_invocation_at:
         typeof stamp === "string" && parseInstant(stamp) !== undefined ? stamp : null,
       recent_continuations: (recent as Record<string, unknown> | undefined) ?? {},
@@ -172,7 +189,10 @@ export function recordOutcome(path: string, nowIso: string, outcome: HookOutcome
     let claimed = false;
     if (outcome === "fast_exit") next.fast_exits += 1;
     else if (outcome === "snapshot_failure") next.snapshot_failures += 1;
-    else if (typeof outcome === "object") {
+    else if (typeof outcome === "object" && "errorClass" in outcome) {
+      next.internal_errors += 1;
+      next.last_error = outcome.errorClass;
+    } else if (typeof outcome === "object") {
       const key = createHash("sha256")
         .update(JSON.stringify([outcome.path, outcome.id]))
         .update(outcome.bytes)
@@ -199,5 +219,5 @@ export function recordOutcome(path: string, nowIso: string, outcome: HookOutcome
 
 export function formatStatus(path: string): string {
   const c = readCounters(path) ?? emptyCounters();
-  return `invocations: ${c.invocations}\nfast_exits: ${c.fast_exits}\nsnapshot_failures: ${c.snapshot_failures}\ncontinuations_emitted: ${c.continuations_emitted}\nlast_invocation_at: ${c.last_invocation_at ?? "none"}\n`;
+  return `invocations: ${c.invocations}\nfast_exits: ${c.fast_exits}\nsnapshot_failures: ${c.snapshot_failures}\ncontinuations_emitted: ${c.continuations_emitted}\nlast_invocation_at: ${c.last_invocation_at ?? "none"}\ninternal_errors: ${c.internal_errors}\nlast_error: ${c.last_error ?? "none"}\n`;
 }
