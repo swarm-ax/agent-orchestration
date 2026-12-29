@@ -12,8 +12,9 @@ export { capacityRedirect, redirect } from "./exhaust-select.ts";
 export { shellQuote } from "../../commands-dispatch/pycompat.ts";
 export function exhaustReader(
   env: Readonly<Record<string, string | undefined>>,
+  capabilities: boolean,
 ): (lines: readonly string[]) => ReturnType<typeof admitAssetsMapping> {
-  const harness = detectHarness(env);
+  const harness = detectHarness(env) ?? (capabilities ? "t3" : undefined);
   return (lines: readonly string[]) =>
     admitAssetsMapping(lines.join("\n"), (a) => scopedProviders(a, harness));
 }
@@ -133,8 +134,6 @@ export function validateSelection(vals: Flags): string[] | undefined {
     if (vals.has(flag) && !choices.includes(value(vals, flag))) deferNow(`invalid ${flag}`);
   const coord = vals.get("--coordination");
   if (coord !== undefined && !COORDINATION.test(coord)) deferNow("invalid --coordination");
-  if (value(vals, "--available").trimStart().startsWith("@"))
-    deferNow("--available @file needs Python");
   const pairs = pairsOf(vals);
   const invalid = validateRole(vals, pairs.length > 0);
   if (invalid !== undefined) return invalid;

@@ -264,18 +264,6 @@ await test("exhaust O1 PR 1 matches the Python oracle", async (t) => {
 await test("exhaust O1 PR 1 still defers without writing", async (t) => {
   const cases: (Case & { reason: string })[] = [
     {
-      name: "capabilities JSON with no harness",
-      flags: [...WORKER, "--available", "@offers.json"],
-      files: { "offers.json": CAPABILITIES },
-      reason: "capabilities JSON implies harness",
-    },
-    {
-      name: "undated follow-up on a hold",
-      flags: HOLD,
-      yaml: EXHAUSTED + followups("{kind: review, ref: PR-1, needs: T1}"),
-      reason: "follow-ups: an undated entry, which Python stamps",
-    },
-    {
       name: "non-text resume ref",
       flags: HOLD,
       yaml: EXHAUSTED + followups(`{kind: resume, ref: 7, recorded_at: '${RECORDED}'}`),

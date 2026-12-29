@@ -359,11 +359,6 @@ await test("unsupported selection inputs defer before acquiring a write lock", a
       flags: ["--ref=https://example.invalid/p"],
       reason: "--ref URL needs Python",
     },
-    {
-      name: "available file",
-      flags: [...WORKER, "--available", "  @offers.txt"],
-      reason: "--available @file needs Python",
-    },
     ...[
       "service_tier: fast",
       "service_tier: fast-when-approved",
