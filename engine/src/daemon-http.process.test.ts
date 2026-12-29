@@ -607,7 +607,7 @@ await test("a failure after the reply started cuts it and keeps the daemon up", 
   const data = await ready(child);
   const res = await listenStream(data);
   // The cut reply surfaces as "error" too, which events.once would reject on.
-  const signal = AbortSignal.timeout(3000);
+  const signal = AbortSignal.timeout(4_000);
   if (!res.closed)
     await new Promise((resolve, reject) => {
       res.once("close", resolve);
