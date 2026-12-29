@@ -57,7 +57,7 @@ const toPy = (v: unknown): ad.PyJson => {
 };
 export const asPyRow = (r: Row): ad.PyObject =>
   r instanceof Map ? (r as ad.PyObject) : (toPy(r) as ad.PyObject);
-function rowDigest(raw: ad.PyObject): string {
+export function rowDigest(raw: ad.PyObject): string {
   const out = new Map<string, ad.PyJson>();
   raw.forEach((v, k) => (!k.startsWith("_") || k === "_source_digest") && out.set(k, v));
   return sortedCompactDigest(out);
@@ -149,21 +149,22 @@ function prefHit(a: readonly string[], b: readonly string[]): boolean {
           return true;
   return false;
 }
-function directHit(req: SourceRow, cand: SourceRow): readonly [boolean, boolean] {
+export function directHit(req: SourceRow, cand: SourceRow): readonly [boolean, boolean] {
   const cs = new Set(cand.keys);
   for (const k of req.keys) if ((k[0] === "i" || k[0] === "s") && cs.has(k)) return [true, false];
   for (const k of req.keys) if (k[0] === "p" && cs.has(k)) return [true, true];
   return [prefHit(cand.keys, req.keys) || prefHit(req.keys, cand.keys), true];
 }
-const epOf = (r: SourceRow) => [fv(r.derivation.authority), fv(r.derivation.path)] as const;
-const epKey = (a?: string, p?: string) =>
+export const epOf = (r: SourceRow): readonly [string | undefined, string | undefined] =>
+  [fv(r.derivation.authority), fv(r.derivation.path)] as const;
+export const epKey = (a?: string, p?: string): string | undefined =>
   ne(a) && ne(p) ? (repository(`${a.toLowerCase()}/${p}`) ?? undefined) : undefined;
-const normEp = (v?: string) => {
+export const normEp = (v?: string): string | undefined => {
   const s = v === undefined ? "" : ad.strip(v);
   const i = s.indexOf("/");
   return i > 0 ? epKey(s.slice(0, i), s.slice(i + 1)) : undefined;
 };
-const routeBad = (r: SourceRow): boolean => {
+export const routeBad = (r: SourceRow): boolean => {
   const [rt, kd] = [fv(r.derivation.route), fv(r.derivation.kind)];
   if (rt === undefined || kd === undefined) return false;
   const lo = rt.toLowerCase();
@@ -176,7 +177,8 @@ function provenForge(req: SourceRow, cand: SourceRow, rk: string, ck: string, eq
   if (rpa !== cpa || !eqP) return undefined;
   return ra?.toLowerCase() !== "github.com" && rk !== ck ? undefined : ("same" as const);
 }
-function provenMatch(req: SourceRow, cand: SourceRow, al: ad.Aliases) {
+type Match = "same" | "distinct" | undefined;
+export function provenMatch(req: SourceRow, cand: SourceRow, al: ad.Aliases): Match {
   const [rd, cd] = [req.derivation, cand.derivation];
   if (!complete(rd) || !complete(cd) || routeBad(req) || routeBad(cand)) return undefined;
   const [rk, ck] = [fv(rd.kind) ?? "", fv(cd.kind) ?? ""];
