@@ -27,7 +27,38 @@ export function parseSkillVersion(path: string): string | undefined {
   }
 }
 
+/** The literal that names this build, also present in the bundle's own bytes; "" when unstamped. */
+export function buildId(): string {
+  const { sourceHash, sourceTree, engineVersion } = buildStamp();
+  return [sourceHash, sourceTree, engineVersion].find((value) => value !== "") ?? "";
+}
+
+/** Real path + dev/ino/size/mtimeNs: no ctime, so a chmod keeps it. Throws for an unreadable path. */
+export function fileId(path: string): string {
+  const real = realpathSync(path);
+  const stat = statSync(real, { bigint: true });
+  return `${real}\0${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}`;
+}
+
+/** Real folder and identity of the effective SKILL.md, with "" for what cannot be read. */
+export function skillState(): string {
+  const path = skillFile("SKILL.md");
+  const read = (get: () => string): string => {
+    try {
+      return get();
+    } catch {
+      return "";
+    }
+  };
+  return [read(() => realpathSync(dirname(path))), read(() => fileId(path))].join("\n");
+}
+
+let skillLoaded: string | undefined;
+/** `skillState` from just before this process first read the skill. */
+export const loadedSkill = (): string => (skillLoaded ??= skillState());
+
 function bundledIdentity(fallbackRoot: string, stampId: string, engineVersion: string): Identity {
+  loadedSkill();
   const skillMd = skillFile("SKILL.md");
   const skillDir = dirname(skillMd);
   const scriptsDir = join(skillDir, "scripts");
@@ -63,29 +94,24 @@ export function checkoutIdentity(
   forceBundled = false,
 ): Identity {
   const stamp = buildStamp();
-  const stampId =
-    stamp.sourceHash !== ""
-      ? stamp.sourceHash
-      : stamp.sourceTree !== ""
-        ? stamp.sourceTree
-        : stamp.engineVersion;
-  if (forceBundled && stampId !== "") {
-    return bundledIdentity(root, stampId, stamp.engineVersion);
+  const id = buildId();
+  if (forceBundled && id !== "") {
+    return bundledIdentity(root, id, stamp.engineVersion);
   }
   let realRoot: string;
   try {
     realRoot = realpathSync(root);
   } catch (error) {
-    if (stampId !== "") return bundledIdentity(root, stampId, stamp.engineVersion);
+    if (id !== "") return bundledIdentity(root, id, stamp.engineVersion);
     throw error;
   }
   // Only a stamped build can be a bundle; without a stamp, leave the single version read below.
   if (
-    stampId !== "" &&
+    id !== "" &&
     !existsSync(join(realRoot, "src", "cli.ts")) &&
     parseSkillVersion(join(realRoot, "../skills/agent-orchestration/SKILL.md")) === undefined
   ) {
-    return bundledIdentity(realRoot, stampId, stamp.engineVersion);
+    return bundledIdentity(realRoot, id, stamp.engineVersion);
   }
   return checkoutFromRealRoot(realRoot, requireScripts);
 }

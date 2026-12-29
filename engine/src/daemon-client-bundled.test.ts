@@ -80,6 +80,25 @@ await test("checkoutIdentity falls back cleanly for bare bundled dir without SKI
   );
 });
 
+await test("checkoutIdentity names a build stamped only with its version by that version", (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "ao-bundled-version-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  withEnv(
+    {
+      COMPILED_ENGINE_SOURCE_HASH: undefined,
+      AO_BUILD_ENGINE_VERSION: "1.2.3",
+      AO_BUILD_SOURCE_TREE: undefined,
+      AO_SKILL_DIR: undefined,
+      AO_PYTHON_CLI: join(root, "no-such-skill", "scripts", "orch.py"),
+    },
+    () => {
+      assert.doesNotThrow(() => {
+        assert.equal(checkoutIdentity(root, false, true).engine_id, "1.2.3");
+      });
+    },
+  );
+});
+
 await test("checkoutIdentity preserves checkout identity when src/cli.ts exists", (t) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "ao-checkout-id-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
