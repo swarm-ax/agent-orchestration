@@ -1,18 +1,19 @@
 # Grow-only green list of Python test cases verified proven green against the
 # bundled Node engine with ORCH_BIN, AO_ALLOW_PYTHON=0, orch_calls >= 1 per case,
-# and imports of orch / orch_* blocked via sys.meta_path.
+# defers == 0, blocked_imports == 0, fallbacks == 0, and failing under the
+# broken exit-99 engine control.
 #
 # Rules:
 #   - Sorted, unique, one tests/test_*.py::Class.test_method entry per line.
 #   - Only grow: never remove an entry without an explicit retirement decision.
 #   - Zero-call passing cases are reported as not-exercised (not listed here).
 #
-# Run:      python3 tools/no_python_green.py
-# Check:    python3 tools/no_python_green.py --check --base origin/main
-# Discover: python3 tools/no_python_green.py --discover --write-manifest
+# Run:            python3 tools/no_python_green.py
+# Check:          python3 tools/no_python_green.py --check --base origin/main
+# Control broken: python3 tools/no_python_green.py --control-broken
+# Discover:       python3 tools/no_python_green.py --discover --write-manifest
 tests/test_batch_orchestration.py::OrchestrationRegressionTests.test_refusal_excludes_an_instance_named_unknown
 tests/test_batch_orchestration.py::OrchestrationRegressionTests.test_refusal_exclusions_are_capped
-tests/test_batch_orchestration.py::OrchestrationRegressionTests.test_refusal_families_come_from_each_row
 tests/test_batch_orchestration.py::OrchestrationRegressionTests.test_refusal_policy_is_identical_for_structured_and_free_text
 tests/test_batch_orchestration.py::OrchestrationRegressionTests.test_refusal_policy_keys
 tests/test_batch_orchestration.py::OrchestrationRegressionTests.test_refusal_reads_legacy_rows_without_a_provider
@@ -25,24 +26,12 @@ tests/test_malformed_provider_fields.py::MalformedProviderFieldsTests.test_failu
 tests/test_malformed_provider_fields.py::MalformedProviderFieldsTests.test_failure_redirects_unreadable_provider_to_select
 tests/test_malformed_provider_fields.py::MalformedProviderFieldsTests.test_failure_refusal_switch_preserves_exclusions_and_original_select
 tests/test_malformed_provider_fields.py::MalformedProviderFieldsTests.test_failure_refusal_unreadable_provider_respects_family_limit
-tests/test_malformed_provider_fields.py::MalformedProviderFieldsTests.test_unreadable_groups_or_models_block_select
-tests/test_orch_retro.py::TestRetroCheckCli.test_filing_needs_the_live_claim
-tests/test_plan_overlap.py::PlanOverlap.test_item_help_stays_within_the_output_budget
 tests/test_policy_read_errors_cli.py::PolicyReadErrorsCLI.test_failure_uses_subdirectory_known_failures
 tests/test_policy_read_errors_cli.py::PolicyReadErrorsCLI.test_review_round_uses_subdirectory_review_options
-tests/test_provider_case_policy.py::ProviderCasePolicy.test_defer
-tests/test_provider_case_policy.py::ProviderCasePolicy.test_escalate
-tests/test_provider_case_policy.py::ProviderCasePolicy.test_exhaust
-tests/test_provider_case_policy.py::ProviderCasePolicy.test_followups
-tests/test_provider_case_policy.py::ProviderCasePolicy.test_land_check
-tests/test_provider_case_policy.py::ProviderCasePolicy.test_select
 tests/test_repo.py::TestRealRepo.test_repo_orchestration_policy_stays_valid
 tests/test_retro_dispatch_paths.py::TestRetroDispatchPaths.test_retro_help_keeps_shared_options_visible
-tests/test_retro_stack.py::LedgerAndSupervisionTests.test_board_publish_failure_preserves_previous_document
-tests/test_retro_stack.py::LedgerAndSupervisionTests.test_board_publish_refuses_forge_cache_and_lock_files
 tests/test_retro_stack.py::LedgerAndSupervisionTests.test_failure_records_one_friction_per_item_and_error
 tests/test_review_cap.py::ReviewCapTests.test_failure_accepts_encoded_run
-tests/test_review_cap.py::ReviewCapTests.test_url_ref_reuse_cannot_reassign_the_turn
 tests/test_review_convergence.py::ReviewConvergenceTests.test_land_check_repo_identity_action_keeps_findings_after_a_rename_on_main
 tests/test_review_convergence.py::ReviewConvergenceTests.test_refusal_retries_reworded_brief_then_switches
 tests/test_review_convergence.py::ReviewConvergenceTests.test_refusals_match_complete_values_in_dotted_sdk_fields

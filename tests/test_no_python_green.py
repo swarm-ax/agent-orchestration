@@ -119,6 +119,7 @@ class NoPythonGreenManifestTests(unittest.TestCase):
         manifest_entries: list[str] | None = None,
         discover: bool = False,
         write_manifest: bool = False,
+        control_broken: bool = False,
     ) -> tuple[int, str, str, str]:
         with tempfile.TemporaryDirectory() as td:
             repo = Path(td)
@@ -139,6 +140,7 @@ class NoPythonGreenManifestTests(unittest.TestCase):
                     engine_exec=engine_exec,
                     discover_files=["tests/test_synthetic.py"] if discover else None,
                     write_manifest=write_manifest,
+                    control_broken=control_broken,
                 )
             manifest_text = manifest.read_text(encoding="utf-8") if manifest.is_file() else ""
             return rc, out.getvalue(), err.getvalue(), manifest_text
@@ -195,7 +197,8 @@ class NoPythonGreenManifestTests(unittest.TestCase):
         )
         self.assertEqual(rc, 1)
         self.assertIn("1 red", out)
-        self.assertIn("blocked import of Python skill module 'orch'", err)
+        self.assertIn("status=blocked-import", err)
+        self.assertIn("blocked import of Python skill module(s): orch", err)
 
     def test_broken_exit_99_engine_fails(self):
         src = (
@@ -247,6 +250,78 @@ class NoPythonGreenManifestTests(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("fallbacks=1", out)
         self.assertIn("attempted python fallback", err)
+
+    def test_caught_orch_import_error_still_fails(self):
+        src = (
+            "import os, subprocess, unittest\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_catches_import_error(self):\n"
+            "        subprocess.run([os.environ['ORCH_BIN'], 'check'], check=True)\n"
+            "        try:\n"
+            "            import orch\n"
+            "        except ImportError:\n"
+            "            pass\n"
+            "        self.assertTrue(True)\n"
+        )
+        rc, out, err, _ = self._run_synthetic_suite(
+            src,
+            ["/bin/sh", "-c", "exit 0"],
+            manifest_entries=["tests/test_synthetic.py::T.test_catches_import_error"],
+        )
+        self.assertEqual(rc, 1)
+        self.assertIn("1 red", out)
+        self.assertIn("status=blocked-import", err)
+        self.assertIn("blocked import of Python skill module(s): orch", err)
+
+    def test_engine_defer_exit_1_is_classified_red(self):
+        src = (
+            "import os, subprocess, unittest\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_accepts_defer_exit_1(self):\n"
+            "        rc = subprocess.run([os.environ['ORCH_BIN'], 'check']).returncode\n"
+            "        self.assertEqual(rc, 1)\n"
+        )
+        defer_engine = [
+            "/bin/sh",
+            "-c",
+            f'printf \'{{"kind":"defer","command":"check","reason":"unported"}}\\n\' >> "${green._DEFER_LOG_ENV}"; '
+            "printf 'error: unported\\n' >&2; exit 1",
+        ]
+        rc, out, err, _ = self._run_synthetic_suite(
+            src,
+            defer_engine,
+            manifest_entries=["tests/test_synthetic.py::T.test_accepts_defer_exit_1"],
+        )
+        self.assertEqual(rc, 1)
+        self.assertIn("0 green", out)
+        self.assertIn("1 red", out)
+        self.assertIn("defers=1", out)
+        self.assertIn("status=deferred", err)
+
+    def test_control_broken_flags_case_accepting_exit_99(self):
+        src = (
+            "import os, subprocess, unittest\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_accepts_empty_exit_99(self):\n"
+            "        proc = subprocess.run([os.environ['ORCH_BIN'], 'check'], capture_output=True, text=True)\n"
+            "        self.assertNotEqual(proc.returncode, 0)\n"
+            "        self.assertEqual(proc.stdout, '')\n"
+            "    def test_requires_exit_0(self):\n"
+            "        rc = subprocess.run([os.environ['ORCH_BIN'], 'check']).returncode\n"
+            "        self.assertEqual(rc, 0)\n"
+        )
+        rc, out, err, _ = self._run_synthetic_suite(
+            src,
+            ["/bin/sh", "-c", "exit 99"],
+            manifest_entries=[
+                "tests/test_synthetic.py::T.test_accepts_empty_exit_99",
+                "tests/test_synthetic.py::T.test_requires_exit_0",
+            ],
+            control_broken=True,
+        )
+        self.assertEqual(rc, 1)
+        self.assertIn("1 false-pass, 1 failed-as-expected", out)
+        self.assertIn("FALSE_PASS tests/test_synthetic.py::T.test_accepts_empty_exit_99", err)
 
     def test_happy_path_passes_only_with_orch_calls_and_no_fallback(self):
         src = (
