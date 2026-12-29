@@ -41,11 +41,19 @@ export type PreparedAttempt = ReadyAttempt | DispatchResult;
 type Committed = { status: "done"; current: ReadyAttempt; write: ReviewWrite; notes: string[] };
 type LoopOutcome = DispatchResult | Committed;
 
+function adviceLabel({ ref, identity }: Plan["subject"]): string {
+  if (!ref.includes("://")) return ref;
+  const { authority, repo_path: path, item_id: item } = identity;
+  if (typeof authority !== "string" || typeof path !== "string" || typeof item !== "string")
+    return "unverified";
+  return `${authority}/${path}#${item}`;
+}
+
 export function adviceOf({ shadow, subject }: Pick<Plan, "shadow" | "subject">): string[] {
   if (shadow === undefined) return [];
   const mark = shadowMark(shadow);
   return [
-    `advisory: ${subject.ref} (${mark.reader}) current=${mark.current} shadow=${mark.shadow}`,
+    `advisory: ${adviceLabel(subject)} (${mark.reader}) current=${mark.current} shadow=${mark.shadow}`,
   ];
 }
 

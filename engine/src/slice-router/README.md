@@ -352,7 +352,8 @@ a facet returns a value it models exactly or defers, and writers keep their own 
   answered only for an `ok` verdict (`commands-dispatch/verdict.ts`): an unbound, range-less reviewer
   receipt of a `github.com/owner/repo#N` ref a fetch remote names, under the review cap with no cap
   decision, with the observed settings matching at the default tier and no held `dispatch-check`. It writes the `select`
-  and `dispatch-check` rows Python writes. The skill's friction rows do not count against it, nor another
+  and `dispatch-check` rows Python writes. At the review cap, with no cap decision, a reviewer or
+  implementer call prints Python's `review-round --cap` hold (exit 3) and writes nothing. The skill's friction rows do not count against it, nor another
   repository's bare-ref rows under the same number, unless this checkout declared that name or holds
   their commits, or the row is a cap decision. Everything else defers.
 - `log`, `dispatch-check` and `retro-check` answer a lone `--help` or `-h` (for `log`, also after

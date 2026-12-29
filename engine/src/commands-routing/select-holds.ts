@@ -3,7 +3,7 @@
 import { join, resolve } from "node:path";
 
 import { requireNoPause } from "../commands-dispatch/pause-check.ts";
-import { budgetOptions, capped, type History } from "../commands-dispatch/verdict-holds.ts";
+import { budgetOptions, capped, type History, ON_CAP } from "../commands-dispatch/verdict-holds.ts";
 import { type Scan, scanItem, selectAncestors } from "../commands-dispatch/verdict-state.ts";
 import { capAction } from "../commands/review/report-lines.ts";
 import { sameSelectionCap } from "../host/other-items.ts";
@@ -41,8 +41,6 @@ export type SelectCorrection = (
   caps: Scan["rounds"],
   history?: History,
 ) => string | undefined | { reserved: true };
-
-const ON_CAP = new Set<unknown>(["final-review", "close-and-redesign", "ask"]);
 
 // scanItem admits only raw and cleaned spellings for a verified PR. Preserve the last label
 // for capAction and leave repeated or missing runs to Python's history reconciliation.
