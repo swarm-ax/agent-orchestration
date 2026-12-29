@@ -100,7 +100,7 @@ export const planCases: Spec[] = [
   ro("plan reopen of a plan that is not there", [["plan", "reopen", "gone"]]),
   ro("item of a plan that is not there", [["item", "gone", "a"]]),
   ro("decide --reject of a plan that is not there", [["decide", "gone", "a", "--reject"]]),
-  dfr("pause of one item of a missing plan", "flag needs argparse", [
+  ro("pause of one item of a missing plan", [
     ["pause", "--plan", "gone.md", "--item", "a", "--reason", "x"],
   ]),
   dfr("item lifecycle mode", "item mode", [["item", "lifecycle", "x"]]),
@@ -191,9 +191,8 @@ export const planCases: Spec[] = [
     [["pause", "--plan", "p.md", "--item", "a", "--reason", "x"]],
     { work: P },
   ),
-  dfr(
+  mut(
     "pause of a plan with child threads",
-    "a pause lists child threads",
     [["pause", "--plan", "p.md", "--reason", "x"]],
     { work: { "p.md": plan("| 1 | thread t-1 |") } },
   ),
