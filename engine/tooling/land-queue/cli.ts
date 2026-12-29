@@ -28,7 +28,8 @@ export type CliDeps = Omit<WaitDeps, "github"> & {
   readState?: (() => QueueWal | null) | undefined;
 };
 const USAGE =
-  "usage: enqueue <pr> --head <sha> [--urgent] | withdraw <pr> | status [--json] | wait <pr>... [--head <sha>] [--interval <sec>] [--timeout <sec>] [--json]";
+  "usage: enqueue <pr> --head <sha> [--urgent] | withdraw <pr> | status [--json] | wait <pr>... [--head <sha>] [--interval <sec>] [--timeout <sec>] [--json]\n" +
+  "wait exit codes: merged=0 ejected=1 error=2 head-changed=3 withdrawn=4 closed=5 timeout=8";
 const WORKFLOW = "land-queue.yml";
 const { landLabel: LAND, urgentLabel: URGENT, defaultBranch } = DEFAULT_CONFIG;
 const queueLabels = ({ labels }: RestPull) =>

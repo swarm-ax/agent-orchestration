@@ -2,11 +2,12 @@ import { setTimeout } from "node:timers/promises";
 import { parseArgs } from "node:util";
 
 import { isSha } from "./git-ops.ts";
-import type { GitHub } from "./github.ts";
+import { WaitDeadlineError, type GitHub } from "./github.ts";
+import type { RestWindow } from "./rest-reads.ts";
 import { DEFAULT_CONFIG } from "./types.ts";
 
 export type WaitDeps = {
-  github: Pick<GitHub, "pullStatusRest" | "failureCommentsRest">;
+  github: Pick<GitHub, "pullStatusRest" | "failureCommentsRest" | "queuedAtRest">;
   out: (line: string) => void;
   sleep?: (ms: number) => Promise<unknown>;
   now?: () => number;
@@ -17,9 +18,9 @@ const QUEUE_LABELS = [DEFAULT_CONFIG.landLabel, DEFAULT_CONFIG.urgentLabel];
 const EXIT_CODES = {
   merged: 0,
   ejected: 1,
-  closed: 2,
   "head-changed": 3,
   withdrawn: 4,
+  closed: 5,
   timeout: 8,
 };
 type Outcome = keyof typeof EXIT_CODES;
@@ -94,28 +95,61 @@ function pullResult(pull: Status, expectedHead: string | undefined): Result | un
   return { outcome: "withdrawn", pr, head };
 }
 
+async function ejection(github: WaitDeps["github"], { pr, head }: Result, window: RestWindow) {
+  if (pr === null) return undefined;
+  const queuedAt = await github.queuedAtRest(pr, window);
+  const comments = await github.failureCommentsRest(pr, window);
+  let latest = queuedAt;
+  let failure: (typeof comments)[number] | undefined;
+  for (const comment of comments) {
+    const time = Date.parse(comment.createdAt);
+    if (comment.pr === pr && comment.headSha === head && time >= latest) {
+      latest = time;
+      failure = comment;
+    }
+  }
+  if (failure === undefined) return undefined;
+  const { reason, jobUrl, details } = failure;
+  return { outcome: "ejected", pr, head, reason, jobUrl, details } as const;
+}
+
 async function departure(
-  { github, sleep = setTimeout, graceMs = 3000 }: WaitDeps,
+  { github, sleep = setTimeout, now = Date.now, graceMs = 3000 }: WaitDeps,
   pull: Status,
   expectedHead: string | undefined,
-  remaining: () => number,
+  window: RestWindow,
 ): Promise<Result | undefined> {
   const result = pullResult(pull, expectedHead);
   if (result?.outcome !== "withdrawn") return result;
-  const { number, headSha } = pull;
-  const failure = async () =>
-    (await github.failureCommentsRest(number)).findLast(
-      (c) => c.pr === number && c.headSha === headSha,
-    );
-  let comment = await failure();
-  const delay = Math.min(graceMs, remaining());
-  if (comment === undefined && delay > 0) {
-    await sleep(delay);
-    comment = await failure();
+  const comment = await ejection(github, result, window);
+  if (comment !== undefined) return comment;
+
+  const delay = Math.min(graceMs, window.deadline - now());
+  if (delay < 0 || (delay === 0 && graceMs > 0)) throw new WaitDeadlineError();
+  if (delay > 0) await sleep(delay);
+  const refreshed = await github.pullStatusRest(pull.number, window);
+  const next = pullResult(refreshed, expectedHead);
+  if (next?.outcome !== "withdrawn") return next;
+  if (refreshed.headSha !== pull.headSha) return undefined;
+
+  const confirmed = await ejection(github, next, window);
+  if (confirmed !== undefined) return confirmed;
+  if (delay < graceMs) throw new WaitDeadlineError();
+  return next;
+}
+
+async function poll(
+  deps: WaitDeps,
+  prs: number[],
+  head: string | undefined,
+  window: RestWindow,
+): Promise<Result | undefined> {
+  const pulls = await Promise.all(prs.map((pr) => deps.github.pullStatusRest(pr, window)));
+  for (const pull of pulls) {
+    const result = await departure(deps, pull, head, window);
+    if (result !== undefined) return result;
   }
-  if (comment === undefined) return result;
-  const { reason, jobUrl, details } = comment;
-  return { ...result, outcome: "ejected", reason, jobUrl, details };
+  return undefined;
 }
 
 export async function waitForQueue(
@@ -124,22 +158,27 @@ export async function waitForQueue(
   usage: string,
 ): Promise<number> {
   const { prs, head, json, interval, timeout } = parseWait(args, usage);
-  const { github, out, sleep = setTimeout, now = Date.now } = deps;
+  const { out, sleep = setTimeout, now = Date.now } = deps;
   const deadline = now() + timeout * 1000;
-  const remaining = () => deadline - now();
   const finish = (result: Result) => {
     out(json === true ? JSON.stringify(result) : describe(result));
     return EXIT_CODES[result.outcome];
   };
   const delays = [Math.min(15, interval), Math.min(22, interval), interval];
-  for (let tick = 0; tick === 0 || remaining() > 0; tick++) {
-    const pulls = await Promise.all(prs.map((pr) => github.pullStatusRest(pr)));
-    for (const pull of pulls) {
-      const result = await departure(deps, pull, head, remaining);
+  const controller = new AbortController();
+  const window = { deadline, signal: controller.signal };
+  try {
+    for (let tick = 0; ; tick++) {
+      const result = await poll(deps, prs, head, window);
       if (result !== undefined) return finish(result);
+      const delay = Math.min((delays[tick] ?? interval) * 1000, deadline - now());
+      if (delay <= 0) break;
+      await sleep(delay);
     }
-    const delay = Math.min((delays[tick] ?? interval) * 1000, remaining());
-    if (delay > 0) await sleep(delay);
+  } catch (error) {
+    if (!(error instanceof WaitDeadlineError)) throw error;
+  } finally {
+    controller.abort();
   }
   return finish({ outcome: "timeout", pr: null, head: null, prs });
 }

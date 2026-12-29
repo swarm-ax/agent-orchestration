@@ -1,69 +1,24 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { formatFailureSummary } from "./classify.ts";
-import { runCli } from "./cli.ts";
-import { createGitHub } from "./github.ts";
-
-const HEAD = "a".repeat(40);
-const OLD = "b".repeat(40);
-const MERGE = "c".repeat(40);
-const JOB = "https://example.com/jobs/1";
-const COMMENTS = "/issues/5/comments?per_page=100&page=1";
-const pull = (number: number, over: Record<string, unknown> = {}) => ({
-  number,
-  title: "A change",
-  state: "open",
-  draft: false,
-  head: { sha: HEAD, ref: "feature", repo: { full_name: "o/r" } },
-  base: { ref: "main" },
-  labels: [{ name: "Land-Urgent" }],
-  merged: false,
-  ...over,
-});
-const merged = { state: "closed", merged: true, merge_commit_sha: MERGE };
-const unqueued = { labels: [] };
-const failure = (pr = 5, headSha = HEAD, reason = "conflict") =>
-  formatFailureSummary({
-    pr,
-    headSha,
-    requestId: "batch-1",
-    jobUrl: JOB,
-    lines: [`Removed from the land queue: ${reason}`, "Conflicting file"],
-  });
-
-function setup(answer: (path: string, etag: string | null, now: number) => unknown) {
-  const lines: string[] = [];
-  const sleeps: number[] = [];
-  const reads: [string, string | null][] = [];
-  let now = 0;
-  const github = createGitHub({
-    repo: "o/r",
-    token: "test-token",
-    retryBudgetMs: 0,
-    transport: (url, init) => {
-      assert.equal(init.method, "GET");
-      const path = url.replace("https://api.github.com/repos/o/r", "");
-      const etag = new Headers(init.headers).get("If-None-Match");
-      reads.push([path, etag]);
-      const result = answer(path, etag, now);
-      return Promise.resolve(result instanceof Response ? result : Response.json(result));
-    },
-  });
-  const run = (...args: string[]) =>
-    runCli(["wait", ...args], {
-      repo: "o/r",
-      github,
-      out: (line) => void lines.push(line),
-      sleep: (ms: number) => {
-        sleeps.push(ms);
-        now += ms;
-        return Promise.resolve();
-      },
-      now: () => now,
-    });
-  return { run, lines, sleeps, reads, github };
-}
+import {
+  bot,
+  COMMENTS,
+  events,
+  FAILED,
+  failure,
+  HEAD,
+  JOB,
+  MERGE,
+  merged,
+  OLD,
+  pull,
+  QUEUED,
+  queued,
+  REQUEUED,
+  setup,
+  unqueued,
+} from "./wait-fixture.ts";
 
 const cases = [
   {
@@ -87,7 +42,7 @@ const cases = [
     },
   },
   {
-    code: 2,
+    code: 5,
     over: { state: "closed" },
     human: `closed: #5 head=${HEAD}`,
     json: { outcome: "closed", pr: 5, head: HEAD },
@@ -119,6 +74,7 @@ for (const { code, over, args = [], comments, human, json } of cases) {
   for (const asJson of [false, true]) {
     void test(`wait reports ${json.outcome} with exit code ${code} in ${asJson ? "JSON" : "text"}`, async () => {
       const waiter = setup((path) => {
+        if (path === events()) return [queued()];
         if (path === COMMENTS && comments !== undefined) return comments;
         assert.match(path, /^\/pulls\/[56]$/u);
         return pull(Number(path.split("/").at(-1)), over);
@@ -137,8 +93,13 @@ for (const { code, over, args = [], comments, human, json } of cases) {
 
 void test("wait checks PRs in input order and exits when a middle PR is ejected", async () => {
   const waiter = setup((path) => {
+    if (path === events(20)) return [queued()];
     if (path === "/issues/20/comments?per_page=100&page=1")
-      return [failure(20, HEAD, "earlier"), failure(20, HEAD, "latest"), failure(20, OLD)];
+      return [
+        failure(20, HEAD, "latest"),
+        failure(20, HEAD, "earlier", REQUEUED),
+        failure(20, OLD),
+      ];
     const pr = Number(path.split("/").at(-1));
     return pull(pr, pr === 20 ? unqueued : {});
   });
@@ -146,20 +107,26 @@ void test("wait checks PRs in input order and exits when a middle PR is ejected"
   assert.deepEqual(waiter.lines, [`ejected: #20 head=${HEAD} reason=latest job=${JOB}`]);
   assert.deepEqual(
     waiter.reads.map(([path]) => path),
-    ["/pulls/10", "/pulls/20", "/pulls/30", "/issues/20/comments?per_page=100&page=1"],
+    ["/pulls/10", "/pulls/20", "/pulls/30", events(20), "/issues/20/comments?per_page=100&page=1"],
   );
   assert.deepEqual(waiter.sleeps, []);
 });
 
 void test("wait rechecks comments once after the label is removed, within the timeout", async () => {
   const waiter = setup((path, _, now) =>
-    path === COMMENTS ? (now ? [failure()] : []) : pull(5, unqueued),
+    path === events()
+      ? [queued()]
+      : path === COMMENTS
+        ? now
+          ? [failure()]
+          : []
+        : pull(5, unqueued),
   );
   assert.equal(await waiter.run("5", "--timeout", "2"), 1);
   assert.deepEqual(waiter.sleeps, [2000]);
   assert.deepEqual(
     waiter.reads.map(([path]) => path),
-    ["/pulls/5", COMMENTS, COMMENTS],
+    ["/pulls/5", events(), COMMENTS, "/pulls/5", events(), COMMENTS],
   );
 });
 
@@ -186,14 +153,21 @@ void test("failure comments are paginated and parse summary, fallback, and job l
     if (path === COMMENTS) return Array.from({ length: 100 }, () => ({ body: "Unrelated" }));
     assert.equal(path, "/issues/5/comments?per_page=100&page=2");
     return [
-      { body: `<!-- ao-land-failure: 5:${HEAD}:fail -->\nFAIL: tests\nDetails\nJob: ${JOB}` },
-      { body: `<!-- ao-land-failure: 5:${HEAD}:fallback -->\nJob: ${JOB}\n\nFallback\nDetails` },
-      { body: `<!-- ao-land-failure: 5:${HEAD}:imprecise-->\nIgnore` },
+      bot(
+        `<!-- ao-land-failure: 5:${HEAD}:fail -->\nFAIL: tests\nDetails\nJob: details text\nJob: ${JOB}`,
+      ),
+      bot(`<!-- ao-land-failure: 5:${HEAD}:fallback -->\nJob: ${JOB}\n\nFallback\nDetails`),
+      bot(`<!-- ao-land-failure: 5:${HEAD}:imprecise-->\nIgnore`),
     ];
   });
-  const common = { pr: 5, headSha: HEAD, jobUrl: JOB, details: ["Details"] };
+  const common = { pr: 5, headSha: HEAD, createdAt: FAILED, jobUrl: JOB, details: ["Details"] };
   assert.deepEqual(await github.failureCommentsRest(5), [
-    { ...common, requestId: "fail", reason: "FAIL: tests" },
+    {
+      ...common,
+      requestId: "fail",
+      reason: "FAIL: tests",
+      details: ["Details", "Job: details text"],
+    },
     { ...common, requestId: "fallback", reason: "Fallback" },
   ]);
 });
@@ -231,4 +205,104 @@ void test("wait rejects invalid arguments before making requests", async () => {
   ];
   for (const args of invalid) await assert.rejects(waiter.run(...args), /usage:|Unknown option/u);
   assert.deepEqual(waiter.reads, []);
+});
+
+void test("grace checks for a merge, closure, or head change before reading comments again", async () => {
+  const moved = pull(5, { ...merged, head: { sha: OLD, ref: "feature", repo: null } });
+  for (const [next, code] of [
+    [pull(5, merged), 0],
+    [pull(5, { state: "closed" }), 5],
+    [moved, 3],
+  ] as const) {
+    const waiter = setup((path, _, now) => {
+      if (path === events()) return [queued()];
+      if (path === COMMENTS) {
+        assert.equal(now, 0);
+        return [];
+      }
+      return now ? next : pull(5, unqueued);
+    });
+    assert.equal(await waiter.run("5", "--head", HEAD), code);
+    assert.deepEqual(waiter.sleeps, [3000]);
+  }
+});
+
+void test("grace returns to polling when the PR is re-labeled", async () => {
+  const waiter = setup((path, _, now) => {
+    if (path === events()) return [queued()];
+    if (path === COMMENTS) {
+      assert.equal(now, 0);
+      return [];
+    }
+    return pull(5, now === 0 ? unqueued : now === 3000 ? {} : merged);
+  });
+  assert.equal(await waiter.run("5"), 0);
+  assert.deepEqual(waiter.sleeps, [3000, 15_000]);
+});
+
+void test("same-head re-enqueue discards old comments and waits for a new ejection", async () => {
+  for (const eject of [false, true]) {
+    const waiter = setup((path, _, now) => {
+      if (path === events()) return [queued(REQUEUED), queued(), queued("invalid")];
+      if (path !== COMMENTS) return pull(5, unqueued);
+      const previous = failure(5, HEAD, "previous failure", QUEUED);
+      return now && eject
+        ? [previous, failure(5, HEAD, "new failure", FAILED, "batch-2")]
+        : [previous];
+    });
+    assert.equal(await waiter.run("5"), eject ? 1 : 4);
+    assert.deepEqual(waiter.sleeps, [3000]);
+    assert.deepEqual(waiter.lines, [
+      eject
+        ? `ejected: #5 head=${HEAD} reason=new failure job=${JOB}`
+        : `withdrawn: #5 head=${HEAD}`,
+    ]);
+  }
+});
+
+void test("withdrawal requires a complete grace period and ignores ejections without a queue event", async () => {
+  for (const [time, code] of [
+    ["1", 8],
+    ["3", 4],
+  ] as const) {
+    const waiter = setup((path) =>
+      path === events() ? [] : path === COMMENTS ? [failure()] : pull(5, unqueued),
+    );
+    assert.equal(await waiter.run("5", "--timeout", time), code);
+    assert.deepEqual(waiter.sleeps, [Number(time) * 1000]);
+  }
+});
+
+void test("wait follows the next events link even when the first page is short", async () => {
+  const next = "/repositories/1/issues/5/events?per_page=100&page=2";
+  const waiter = setup((path) => {
+    if (path === events())
+      return Response.json([queued()], {
+        headers: {
+          link: `<https://api.github.com${next}>; rel="next"`,
+        },
+      });
+    if (path === next) return [queued(REQUEUED)];
+    if (path === COMMENTS) return [failure(5, HEAD, "stale", QUEUED), failure()];
+    return pull(5, unqueued);
+  });
+  assert.equal(await waiter.run("5"), 1);
+  assert.ok(waiter.reads.some(([path]) => path === next));
+  assert.deepEqual(waiter.sleeps, []);
+});
+
+void test("only timestamped bot comments can report an ejection", async () => {
+  const authentic = failure();
+  const { github } = setup(() => [
+    { ...authentic, user: { type: "User" } },
+    { ...authentic, user: null },
+    { ...authentic, body: null },
+    { ...authentic, created_at: "01/03/2026" },
+    { ...authentic, created_at: "2026-02-30T00:00:00Z" },
+    authentic,
+  ]);
+  assert.deepEqual(
+    (await github.failureCommentsRest(5)).map((c) => c.reason),
+    ["conflict"],
+  );
 });
