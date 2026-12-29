@@ -318,10 +318,11 @@ function sameBase(
     if (open.length && open.every((sha) => landed.has(sha))) return true;
     return [target, ...sources].some(
       (s) =>
-        preserves(c.rc.git, old, s, probe) ||
+        // An unsure probe reaches: delegate here, not after the lock.
+        preserves(c.rc.git, old, s, probe, true) ||
         // Topology alone: a remerge diff would replay before the lock. Python reads it.
-        (blocks && (preserves(c.rc.git, s, old, probe) || mergeUpdate(c.rc.git, s, old))) ||
-        automatic(c.rc.git, old, s, probe),
+        (blocks && (preserves(c.rc.git, s, old, probe, true) || mergeUpdate(c.rc.git, s, old))) ||
+        automatic(c.rc.git, old, s, probe, true),
     );
   };
   // The carried and full-review branches below read the rows by position.

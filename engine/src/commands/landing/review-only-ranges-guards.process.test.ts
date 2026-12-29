@@ -124,3 +124,29 @@ void test("a blocking review that is the automatic merge of the delta source", (
   assert.equal(py.exitCode, 3, py.stdout + py.stderr);
   assert.ok(py.stdout.includes("review findings: other"), py.stdout);
 });
+
+// The pre-lock probe merges with Myers; ORT under the lock keeps this patch.
+void test("a blocking review that only ORT finds preserved in the delta source", (t) => {
+  const fx = reviewOnly(t, { chain_automatic_merges: false });
+  const edit = (chars: string) => {
+    writeFileSync(fx.repo + "/shared.txt", chars.split("").join("\n") + "\n");
+    fx.git("add", "shared.txt");
+    fx.git("commit", "-qm", "edit");
+    return fx.git("rev-parse", "HEAD");
+  };
+  const base = edit("ceecadbcbcdccec");
+  const source = edit("ceecadbcbadcdcbec");
+  const head = fx.commit("head");
+  fx.git("checkout", "-q", "--detach", base);
+  const upstream = edit("eceeacaddbcbcdcbec");
+  const next = edit("eceeacaddbcbadcdcbec");
+  const rows = [
+    cleanRow(ref, base, source, "one"),
+    { ...cleanRow(ref, upstream, next, "other"), ...findings },
+    { ...cleanRow(ref, base, head, "two"), delta_from: source },
+  ];
+  fx.defers(rows, "cross-base delta", { base, head });
+  const { py } = fx.run(rows, base);
+  assert.equal(py.exitCode, 3, py.stdout + py.stderr);
+  assert.ok(py.stdout.includes("review findings: other"), py.stdout);
+});

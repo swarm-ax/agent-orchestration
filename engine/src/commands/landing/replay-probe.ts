@@ -79,6 +79,7 @@ export function probeReplay(
   git: rev.Git,
   old: Range,
   next: Range,
+  inexact?: () => void, // merge-file (Myers) disagrees with the range; Git's ORT merge may not
 ): boolean | "conflict" | undefined {
   const upstream = changes(git, old.base, next.base);
   const patch = changes(git, old.base, old.head);
@@ -96,6 +97,7 @@ export function probeReplay(
     } else {
       checkMergeAttributes(git, old, next, path);
       const same = overlap(git, left, right, next.head + ":" + path);
+      if (same !== undefined && same !== true) inexact?.();
       if (same !== true) return same;
       if (actual.get(path)?.startsWith(":100644 100644 ") !== true) return undefined;
     }
@@ -107,7 +109,14 @@ export function probeReplay(
 type Git = rev.Git;
 const ancestor = (git: Git, a: string, b: string) =>
   git(["merge-base", "--is-ancestor", a, b]).code === 0;
-export function preserves(git: Git, old: Range, next: Range, probe = true): boolean {
+// `unsure` is the probe's answer when only ORT can decide an overlapping change.
+export function preserves(
+  git: Git,
+  old: Range,
+  next: Range,
+  probe = true,
+  unsure = false,
+): boolean {
   if ([old.base, old.head, next.base, next.head].some((s) => rev.reviewCommit(git, s) !== s))
     return false;
   const a = rev.uniqueMergeBase(git, old.base, old.head);
@@ -118,8 +127,10 @@ export function preserves(git: Git, old: Range, next: Range, probe = true): bool
   if (a === b) return git(["rev-parse", old.head + "^{tree}"]).text.trim() === tree;
   if (!ancestor(git, a, b)) return false;
   if (probe) {
-    const same = probeReplay(git, { base: a, head: old.head }, { base: b, head: next.head });
-    if (same !== undefined) return same === true;
+    const seen = { inexact: false };
+    const from = { base: a, head: old.head };
+    const same = probeReplay(git, from, { base: b, head: next.head }, () => (seen.inexact = true));
+    if (same !== undefined) return same === true || (seen.inexact && unsure);
   }
   const args = ["merge-tree", "--write-tree"];
   let replay = git([...args, "--merge-base=" + a, b, old.head]);
@@ -136,13 +147,20 @@ export function mergeUpdate(git: Git, old: Range, next: Range): boolean {
     ancestor(git, old.base, next.base)
   );
 }
-export function automatic(git: Git, old: Range, next: Range, probe = true): boolean {
+export function automatic(
+  git: Git,
+  old: Range,
+  next: Range,
+  probe = true,
+  unsure = false,
+): boolean {
   if (!mergeUpdate(git, old, next)) return false;
   if (probe && rev.uniqueMergeBase(git, old.head, next.base) === old.base) {
-    const same = probeReplay(git, old, next);
+    const seen = { inexact: false };
+    const same = probeReplay(git, old, next, () => (seen.inexact = true));
     if (same === false)
       git(["diff", "--no-ext-diff", "--no-textconv", "--binary", next.base, next.head, "--"]);
-    if (same !== undefined) return same === true;
+    if (same !== undefined) return same === true || (seen.inexact && unsure);
   }
   const flags =
     "--remerge-diff --no-color --no-ext-diff --no-textconv --no-renames --binary --full-index --src-prefix=a/ --dst-prefix=b/ --unified=3 --submodule=short --ignore-submodules=none";
