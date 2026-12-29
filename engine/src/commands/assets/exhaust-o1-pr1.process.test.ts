@@ -193,6 +193,16 @@ const CASES: Case[] = [
     files: { "plans/p.md": PAUSED },
     says: "followup due:",
   },
+  {
+    name: "a reviewer dispatch prints no due lines",
+    flags: [...SELECT, "--role", "reviewer", "--implementer", "claude-sonnet-5-5"],
+    yaml: YAML + followups(review("PR-1")),
+  },
+  {
+    name: "the orchestrator ladder prints no due lines",
+    flags: ["--self", "--coordination", "0", "--available", PAIRS],
+    yaml: YAML + followups(review("PR-1")),
+  },
   ...[
     ["--self", "--coordination", "0", "--complexity", "trivial", "--available", PAIRS],
     ["--self", "--coordination", "0", "--role", "implementer", "--available", PAIRS],
