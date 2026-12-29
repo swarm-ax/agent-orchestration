@@ -174,10 +174,6 @@ export function probeFile(abs: string, maxB = DEFAULT_JOURNAL_MAX_FILE_BYTES): F
     sig,
   };
 }
-export function matchesJournalStamp(path: string, stamp: string | undefined): boolean {
-  const stat = statOpt(path, false);
-  return stat === null ? stamp === "" : !!stat && !stat.isSymbolicLink() && tagOf(stat) === stamp;
-}
 export function probeDir(abs: string): DirSnap {
   const r = resolveTarget(abs);
   if (r.kind !== "target") return r;
@@ -187,7 +183,7 @@ export function probeDir(abs: string): DirSnap {
   const sig = `${r.ltag}\0${r.link ?? ""}\0${real}\0${ttag}\0${entries.join("\0")}`;
   return { kind: "dir", real, entries, sig };
 }
-function fastFileMatch(abs: string, s: FileEntry): boolean {
+export function fastFileMatch(abs: string, s: FileEntry): boolean {
   if (s.racy) return false;
   const [ltag, link, ttag] = s.meta;
   const l = statOpt(abs, false);

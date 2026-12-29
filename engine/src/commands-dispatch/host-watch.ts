@@ -4,11 +4,11 @@ import { isDeepStrictEqual } from "node:util";
 
 import { planFile } from "../commands/board/sandbox.ts";
 import { pyJsonLoads, type PyObject } from "../commands/landing/forge/py-json.ts";
-import { gateLabel, gateRepoLabel } from "../commands/ledger/gate-rows.ts";
+import { gateLabel, gateRepoLabel, validEntry } from "../commands/ledger/gate-rows.ts";
 import {
   probeDir,
   probeFile,
-  matchesJournalStamp,
+  fastFileMatch,
   type FileEntry,
   type ReadJournal,
 } from "../commands/review/entry-e1.ts";
@@ -50,8 +50,7 @@ export function watchPlansDir(journal: ReadJournal, folder: string, dispatch = f
   const verifyFile = (name: string, strict: boolean) => {
     const path = join(folder, name);
     const old = files.get(name);
-    if (old?.kind === "file" && old.meta[1] === undefined && matchesJournalStamp(path, old.meta[0]))
-      return true;
+    if (old?.kind === "file" && fastFileMatch(path, old)) return true;
     const next = probeFile(path);
     if (next.sig === old?.sig) return true;
     if (
@@ -70,12 +69,11 @@ export function watchPlansDir(journal: ReadJournal, folder: string, dispatch = f
     }
     return true;
   };
-  const [stamp, link] = dir.sig.split("\0", 2);
+  const [, link] = dir.sig.split("\0", 2);
   const trackedNames = [...files.keys()];
   const verify = (strict: boolean) => {
-    const current = matchesJournalStamp(folder, stamp) ? dir : probeDir(folder);
+    const current = probeDir(folder);
     if (current.kind === "dangling") return false;
-    if (current === dir) return trackedNames.every((name) => verifyFile(name, strict));
     if (current.kind === "dir" && current.sig.split("\0", 2)[1] !== (link ?? "")) return false;
     if (dir.kind === "dir" && (current.kind !== "dir" || current.real !== dir.real)) return false;
     const names = new Set(trackedNames);
@@ -116,9 +114,14 @@ export function watchGatesSemantic(
   const file = probeFile(index);
   const initial = gateEntries(file);
   journal.addCheck(() => {
-    if (matchesJournalStamp(index, file.kind === "file" ? file.meta[0] : "")) return true;
+    if (file.kind === "file" && fastFileMatch(index, file)) return true;
     const next = gateEntries(probeFile(index));
-    if (scope.gate === "select" && next?.size === 0) return false;
+    if (
+      scope.gate === "select" &&
+      next &&
+      (!initial || !next.size || ![...next].every(([name, value]) => validEntry(name, value)))
+    )
+      return false;
     return isDeepStrictEqual(initial?.get(key), next?.get(key));
   });
   return initial;

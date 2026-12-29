@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {
+import fs, {
   chmodSync,
   mkdirSync,
   mkdtempSync,
@@ -9,13 +9,13 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
 import { requireNoOwnerDecision } from "../commands-routing/owner-answer.ts";
 import { requireNoPendingGate } from "../commands-routing/record-state.ts";
-import { watchSelectPlans } from "../commands-routing/select-journal.ts";
 import { createReadJournal, watchDispatchInputs, watchGatesIndex } from "./dispatch-ledger.ts";
 import { requireNoPause } from "./pause-check.ts";
 
@@ -52,7 +52,6 @@ void test("plans/ semantic verification keeps unrelated plan edits and fails clo
     const assets = new Map();
     const setupSelect = (ref = "github.com/acme/orchard#7") => {
       const journal = createReadJournal();
-      assert.equal(watchSelectPlans(journal, plansDir), undefined);
       requireNoOwnerDecision({ assets, plansDir, journal }, ref);
       requireNoPause(plansDir, ref, "7", undefined, undefined, journal);
       return journal;
@@ -178,7 +177,7 @@ void test(".gates.json semantic verification keeps unrelated ref updates and fai
     rmSync(index);
     requireNoPendingGate(absent, ledger, "#7", () => "orchard");
     writeFileSync(index, JSON.stringify(initial));
-    assert.equal(absent.verify(), true, "unrelated first gate must keep the answer");
+    assert.equal(absent.verify(), false, "new select index needs the gate lock");
 
     const changed = createReadJournal();
     watchGatesIndex(changed, ledger, { gate: "select", repo: "other", ref: "#1" });
@@ -308,3 +307,45 @@ void test("dispatch seals dangling and linked plan targets across the lock wait"
   writeFileSync(target, "# Updated\n");
   assert.equal(linked.verify(), false);
 });
+
+void test("select rejects malformed unrelated entries after reading a valid index", (t) => {
+  const root = makeTempDir("ao-invalid-entry-");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const ledger = join(root, "ledger.jsonl");
+  const index = ledger + ".gates.json";
+  writeFileSync(ledger, "");
+  const initial = { "select:other/#1": VALID_GATE("select", "other/#1") };
+  writeFileSync(index, JSON.stringify(initial));
+  const journal = createReadJournal();
+  requireNoPendingGate(journal, ledger, "#7", () => "orchard");
+  writeFileSync(index, JSON.stringify({ ...initial, bad_entry: 123 }));
+  assert.equal(journal.verify(), false);
+});
+
+for (const added of [false, true]) {
+  void test(`coarse timestamps cannot hide a plan ${added ? "addition" : "same-size edit"}`, (t) => {
+    const root = makeTempDir("ao-coarse-");
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const file = join(root, "plan.md");
+    const pause = '## Current state\n<!-- orch:paused {"ref acme/orchard#7":"hold"} -->\n';
+    if (!added) writeFileSync(file, pause.replace("#7", "#8"));
+    const journal = createReadJournal();
+    requireNoPause(root, "github.com/acme/orchard#7", "7", undefined, undefined, journal);
+    const path = added ? root : file;
+    const stat = fs.lstatSync(path, { bigint: true });
+    writeFileSync(file, pause);
+    const original = fs.lstatSync;
+    const mock = t.mock.method(fs, "lstatSync", (target: fs.PathLike, options: fs.StatOptions) =>
+      target === path ? stat : original(target, options),
+    );
+    const descriptor = t.mock.method(fs, "fstatSync", () => stat);
+    syncBuiltinESMExports();
+    try {
+      assert.equal(journal.verify(), false);
+    } finally {
+      mock.mock.restore();
+      descriptor.mock.restore();
+      syncBuiltinESMExports();
+    }
+  });
+}

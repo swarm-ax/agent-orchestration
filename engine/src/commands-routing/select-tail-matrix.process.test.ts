@@ -184,7 +184,7 @@ const ALIAS_ASSETS = `${BASE_ASSETS}preferences:\n  ledger:\n    repo_aliases:\n
 const LEGACY_ASSETS = `${BASE_ASSETS}preferences:\n  review:\n    legacy_item_refs:\n      "github.com/acme/orchard#7": ["orchard:old-7"]\n`;
 const TRANSFER_ASSETS = `${BASE_ASSETS}preferences:\n  review:\n    repo_transfers:\n      old-orchard: orchard\n`;
 const PLAN_OWNER =
-  "# P\n\n## Current state\n| ID | Item | PR/issue | State | Needs owner | Note | After | Updated |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n| A | work | #101 | pending | yes: ship? | | | |\n";
+  "# P\n\n## Current state\n| ID | Item | PR/issue | State | Needs owner | Note | After | Updated |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n| A | work | github.com/acme/orchard#101 | pending | yes: ship? | | | |\n";
 
 const MATRIX: readonly Cell[] = [
   cell(
@@ -416,8 +416,11 @@ const MATRIX: readonly Cell[] = [
       '- Board: {"state_prefixes":{"needs-owner":["decide"]}}\n',
     ),
   ),
-  cell("relevant: concurrent edit to plans/p.md adding owner question", "#101", 1, (box) =>
-    writeFileSync(join(box.home, "plans/p.md"), PLAN_OWNER),
+  cell(
+    "relevant: concurrent edit to plans/p.md adding owner question",
+    "github.com/acme/orchard#101",
+    1,
+    (box) => writeFileSync(join(box.home, "plans/p.md"), PLAN_OWNER),
   ),
   cell("relevant: concurrent edit to assets.yaml", "#101", 1, (box) =>
     writeFileSync(

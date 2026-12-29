@@ -200,3 +200,18 @@ void test("scoped git watch invalidates when target remote ref or HEAD changes",
   appendFileSync(join(dot, "config"), "\n");
   assert.equal(jStrict.verify(), false);
 });
+
+const oid = "a".repeat(40);
+const other = oid + " refs/heads/other";
+for (const [name, text] of [
+  ["orphan peel", "^" + oid + "\n"],
+  ["consecutive peels", other + "\n^" + oid + "\n^" + oid + "\n"],
+  ["CRLF", other + "\r\n"],
+] as const) {
+  void test("reject malformed packed refs: " + name, (t) => {
+    const { dot, watchSelect } = fixture(t);
+    const journal = watchSelect();
+    writeFileSync(join(dot, "packed-refs"), text);
+    assert.equal(journal.verify(), false);
+  });
+}

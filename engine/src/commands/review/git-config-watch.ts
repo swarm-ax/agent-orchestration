@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow } from "../shared/result.ts";
-import { probeFile, matchesJournalStamp, type ReadJournal } from "./read-journal.ts";
+import { probeFile, fastFileMatch, type ReadJournal } from "./read-journal.ts";
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const section = pythonRegex(
@@ -60,15 +60,22 @@ export function watchGitConfigSemantic(journal: ReadJournal, common: string, git
 function packedRefs(file: ReturnType<typeof plain>, targets: ReadonlySet<string>) {
   const result = new Map<string, string>();
   if (!file) return result;
-  const lines = utf8.decode(file.bytes).split(newline);
+  const text = utf8.decode(file.bytes);
+  if (text.includes("\r")) deferNow("invalid packed refs");
+  const lines = text.split("\n");
   if (lines.pop() !== "") deferNow("truncated packed refs");
   if (lines[0]?.startsWith("# pack-refs with: ") === true) lines.shift();
+  let canPeel = false;
   for (const line of lines) {
-    if (peeled.test(line)) continue;
+    if (canPeel && peeled.test(line)) {
+      canPeel = false;
+      continue;
+    }
     const match = packedLine.exec(line);
     const ref = match?.[2];
     if (match === null || ref === undefined || match[1] === undefined || result.has(ref))
       deferNow("invalid packed refs");
+    canPeel = true;
     if (targets.has(ref)) result.set(ref, match[1]);
   }
   return result;
@@ -107,9 +114,7 @@ export function watchScopedRefs(
     );
   const expected = resolve(initial, packed);
   journal.addCheck(() => {
-    const next = matchesJournalStamp(path, before?.meta[0] ?? "")
-      ? packed
-      : packedRefs(plain(path), targets);
+    const next = before && fastFileMatch(path, before) ? packed : packedRefs(plain(path), targets);
     return resolve(chains(), next) === expected;
   });
 }
