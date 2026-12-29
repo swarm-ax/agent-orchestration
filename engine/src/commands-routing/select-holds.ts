@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { requireNoPause } from "../commands-dispatch/pause-check.ts";
 import { budgetOptions, capped, type History } from "../commands-dispatch/verdict-holds.ts";
 import { type Scan, scanItem, selectAncestors } from "../commands-dispatch/verdict-state.ts";
-import { capAction } from "../commands/review/report-lines.ts";
+import { CORRECTION_DISABLED, capAction, sameRun, truthy } from "../commands/review/entry.ts";
 import { sameSelectionCap } from "../host/other-items.ts";
 import { repoNamer, requireRoot } from "./record-identity.ts";
 import type { SelectHost } from "./select-host.ts";
@@ -14,7 +14,7 @@ import { deferNow, type RoutingEnv, type SelectContext } from "./types.ts";
 
 export type HeldCall = {
   context?: SelectContext;
-  range?: { final: boolean } | undefined;
+  range?: { final: boolean; head?: string } | undefined;
   checkedPlan?: string;
   ref: string;
   repo?: string;
@@ -80,12 +80,75 @@ function requireLegacyRange(
   range: HeldCall["range"],
   caps: Scan["rounds"],
   rounds: Scan["rounds"],
-): void {
+  decision: Scan["rounds"][number] | undefined,
+  trackedImplementer: boolean,
+): boolean {
+  if (!range) return false;
+  if (caps.some((row) => row.has("cap_v1"))) {
+    if (!truthy(decision?.get("cap_v1"))) deferNow("review correction or range update");
+    return false;
+  }
+  if (!rounds.some((row) => row.has("cap_decision")) || decision === undefined) return false;
+  const worker = decision.get("worker_run");
+  if (typeof worker !== "string" || worker === "") return false;
+  const final = rounds.find(
+    (row) => truthy(row.get("cap_decision")) && sameRun(row.get("run_id"), worker),
+  );
+  if (final === undefined) return false;
   if (
-    range &&
-    (caps.some((row) => row.has("cap_v1")) || rounds.some((row) => row.has("cap_decision")))
+    final.get("cap_decision") === "land" &&
+    !trackedImplementer &&
+    (range.head === undefined || range.head !== final.get("head"))
   )
     deferNow("review correction or range update");
+  return true;
+}
+
+const correctionDisabled = (
+  range: HeldCall["range"],
+  trackedImplementer: boolean,
+  decision: Scan["rounds"][number] | undefined,
+): boolean =>
+  range?.final === true &&
+  !trackedImplementer &&
+  decision !== undefined &&
+  truthy(decision.get("cap_v1"));
+
+const savedCapAction = (
+  actionArgs: { ref: string; current_harness: string; assets: string | undefined },
+  decision: Scan["rounds"][number],
+  repo: string,
+  checkout: string | undefined,
+): string =>
+  capAction(actionArgs, decision.get("ref"), repo, { on_cap: decision.get("decision") }, checkout);
+
+function requireCapRows(caps: Scan["rounds"], range: HeldCall["range"], ref: string): void {
+  if (
+    caps.some(
+      (row) =>
+        !ON_CAP.has(row.get("decision")) ||
+        (range !== undefined && row.get("ref") !== ref) ||
+        row.has("ref_shadow") ||
+        row.has("amends") ||
+        row.has("parent_digest"),
+    )
+  )
+    deferNow("other rows name the pull request");
+}
+
+const openFinalSlot = (
+  range: HeldCall["range"],
+  trackedImplementer: boolean,
+  hasFinal: boolean,
+  caps: Scan["rounds"],
+): boolean => range?.final === true && !trackedImplementer && !hasFinal && unclaimed(caps);
+
+function policyOptions(host: SelectHost, env: RoutingEnv, own: boolean) {
+  return budgetOptions(host.assets, env, own, (file) => {
+    const read = host.journal.readFile(join(env.repoRoot, file));
+    if (read.kind === "dangling") return deferNow("dangling policy");
+    return read.kind === "file" ? read.bytes : undefined;
+  });
 }
 
 /** The action line when the ref's rounds use up its cap; `own` reads the repository's policy. */
@@ -104,6 +167,7 @@ function capHold(
     assets,
     correction,
     history,
+    trackedImplementer,
   }: {
     current_harness: string;
     assets: string | undefined;
@@ -114,52 +178,29 @@ function capHold(
     range: HeldCall["range"];
     correction: SelectCorrection | undefined;
     history: History;
+    trackedImplementer: boolean;
   },
 ): string | undefined {
   if (range?.final !== true && caps.length === 0 && rounds.length === 0) return undefined;
-  if (
-    caps.some(
-      (row) =>
-        !ON_CAP.has(row.get("decision")) ||
-        (range !== undefined &&
-          (row.get("decision") !== "final-review" || row.get("ref") !== ref)) ||
-        row.has("ref_shadow") ||
-        row.has("amends") ||
-        row.has("parent_digest"),
-    )
-  )
-    deferNow("other rows name the pull request");
-  const options = budgetOptions(host.assets, env, own, (file) => {
-    const read = host.journal.readFile(join(env.repoRoot, file));
-    if (read.kind === "dangling") return deferNow("dangling policy");
-    return read.kind === "file" ? read.bytes : undefined;
-  });
+  requireCapRows(caps, range, ref);
+  const options = policyOptions(host, env, own);
+  const decision = recordedCap(caps);
+  const actionArgs = { ref, current_harness, assets };
+  if (decision !== undefined && decision.get("decision") !== "final-review")
+    return savedCapAction(actionArgs, decision, repo, checkout);
   const budget = budgetRows(rounds, ref);
   const corrected = correction?.(budget, { repo, ref }, caps, history);
   if (typeof corrected === "object") return undefined;
   if (corrected !== undefined) return corrected;
-  requireLegacyRange(range, caps, rounds);
+  if (correctionDisabled(range, trackedImplementer, decision)) return CORRECTION_DISABLED;
+  const hasFinal = requireLegacyRange(range, caps, rounds, decision, trackedImplementer);
   const reached = capped(budget, { repo, ref }, options, history);
-  if (range?.final === true && unclaimed(caps)) return undefined;
-  const decision = recordedCap(caps);
-  if (decision !== undefined)
-    return capAction(
-      { ref, current_harness, assets },
-      decision.get("ref"),
-      repo,
-      { on_cap: decision.get("decision") },
-      checkout,
-    );
+  if (openFinalSlot(range, trackedImplementer, hasFinal, caps)) return undefined;
+  if (decision !== undefined) return savedCapAction(actionArgs, decision, repo, checkout);
   if (!reached && range?.final !== true) return undefined;
   if (!ON_CAP.has(options.on_cap)) deferNow("on_cap needs Python");
   const canonical = rounds.at(-1)?.get("ref") ?? ref;
-  return capAction(
-    { ref, current_harness, assets },
-    canonical,
-    repo,
-    { on_cap: options.on_cap },
-    checkout,
-  );
+  return capAction(actionArgs, canonical, repo, { on_cap: options.on_cap }, checkout);
 }
 
 function requireSayableRounds(own: boolean, kind: unknown, other: boolean): void {
@@ -266,6 +307,7 @@ function held(
     checkout: inside ? root : undefined,
     correction,
     history: call.adjudicated ? () => host.rows : undefined,
+    trackedImplementer: call.trackedImplementer === true,
   };
   const hold = capHold(rounds, caps, host, { ...env, repoRoot: root }, scope);
   // Past the hold, Python stamps `ref_shadow` on the row of a number it cannot verify.
