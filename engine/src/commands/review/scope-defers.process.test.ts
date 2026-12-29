@@ -175,7 +175,6 @@ const CASES: readonly Case[] = [
   ["git", "scope receipt diff failed", receipt(), plain, { exec: failedDiff }],
   ["receipt", "scope repo transfers", receipt({ "--assets": transfers })],
   ["receipt", "scope author configuration", receipt({ "--catalog": join(box, "absent.yaml") })],
-  ["label", "scope non-local ref", receipt({ "--ref": "o/r" })],
   ["ledger", "scope receipt identity", receipt({ "--ledger": other })],
   ["ledger", "scope receipt multiple", receipt({ "--ledger": twice() })],
   [
@@ -292,3 +291,25 @@ for (const [name, argv, cwd, caller] of native)
     });
     assert.deepEqual(tree(box), before);
   });
+
+void test("scope handles o/r natively with exact Python parity and AO_ALLOW_PYTHON=0", () => {
+  const tsLedger = file("or-ts.jsonl", "");
+  const pyLedger = file("or-py.jsonl", "");
+  const flags = (path: string) =>
+    receipt({ "--ledger": path, "--ref": "o/r", "--now": "2026-12-01T00:00:00Z" });
+  const ts = runScopeCommand(flags(tsLedger), {
+    cwd: plain,
+    env: { ...env, AO_ENGINE: "ts", AO_ALLOW_PYTHON: "0" },
+  });
+  const py = spawnSync("python3", [oracle, "scope", ...flags(pyLedger)], {
+    cwd: plain,
+    env: { ...env, LANG: "C.UTF-8", AO_ENGINE: "python", PYTHONDONTWRITEBYTECODE: "1" },
+    encoding: "utf8",
+  });
+  assert.deepEqual(ts, {
+    status: "handled",
+    exitCode: py.status,
+    stdout: py.stdout,
+    stderr: py.stderr,
+  });
+});
