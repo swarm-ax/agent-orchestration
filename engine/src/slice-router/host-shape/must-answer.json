@@ -797,6 +797,25 @@
     "stage": 3
   },
   {
+    "args": [
+      "log",
+      "--event",
+      "complete",
+      "--outcome",
+      "ok",
+      "--ref",
+      "maintainers/orchard#7",
+      "--repo",
+      "orchard",
+      "--role",
+      "implementer",
+      "--findings",
+      "0"
+    ],
+    "expect": "handled",
+    "stage": 3
+  },
+  {
     "args": ["log", "--event", "friction", "--ref", "item-7", "--note", "one line"],
     "expect": "handled",
     "stage": 3

@@ -91,13 +91,16 @@ export function forgeIdentity(
   const { name, item, route } = forge;
   const full = route === undefined ? qualified(name) : name;
   const candidates = new Set<string>();
-  for (const remote of !named || full !== null ? fetched : []) {
-    const repo = repository(remote);
-    if (repo === null) continue;
-    const label = repo.startsWith("github.com/") ? name.toLowerCase() : name;
-    const path = repo.slice(repo.indexOf("/") + 1);
-    if (full === repo || (full === null && (label === repo || label === path)))
-      candidates.add(repo);
+  // scriptc cannot iterate a union of a Set and an untyped empty array.
+  if (!named || full !== null) {
+    for (const remote of fetched) {
+      const repo = repository(remote);
+      if (repo === null) continue;
+      const label = repo.startsWith("github.com/") ? name.toLowerCase() : name;
+      const path = repo.slice(repo.indexOf("/") + 1);
+      if (full === repo || (full === null && (label === repo || label === path)))
+        candidates.add(repo);
+    }
   }
   const kind = route === "issues" ? "issue" : route === undefined ? undefined : "pr";
   const [match] = candidates;
