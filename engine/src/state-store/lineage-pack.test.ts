@@ -164,6 +164,82 @@ void test("computeDepsFingerprint matches shared Python/TS golden vectors and ba
   );
 });
 
+void test("computeDepsFingerprint matches golden Python vectors for odd names, UTF-16 order, absent base, colon, and SHA-256", () => {
+  // Generated once from skills/agent-orchestration/scripts/orch_review_lineage.py (no Python at runtime).
+  assert.equal(
+    computeDepsFingerprint("solo/only.py", {}),
+    "5e661c5531a6d0bfe30006336af876d6cabb055fd94b31278fcf777f2fc8bd95",
+  );
+  assert.equal(
+    computeDepsFingerprint("solo/only.py", {}, "5".repeat(40)),
+    "da1698f5c1e3c2a272bc4dfec772b779437854fef14ae6bd4e7dd9de9318431a",
+  );
+  assert.equal(
+    computeDepsFingerprint("newdir/x.py", {}, "<absent>"),
+    "ea5d58434136812a79a91635cf0604e6ea0c5e25705d9ce359b86e8011fffac4",
+  );
+  assert.equal(
+    computeDepsFingerprint("\uFEFFtop/x.py", {}, "<absent>"),
+    "29e3180a8d1ba3f3bd6d5de54a05d4e69009057a2c1eee2898f1409c37ccc9d3",
+  );
+  assert.equal(
+    computeDepsFingerprint(":notes.py", { "other.py": "7".repeat(40) }, "8".repeat(40)),
+    "cb76667c7576e1df5380ff19974a14b3013904289cd4a737e643dfa4769fffdb",
+  );
+
+  // UTF-16-BE sort order: surrogate-pair emoji sorts before BMP U+FEFF/U+FF00, matching Python.
+  const utf16Siblings: Record<string, string> = {
+    "\uff00fullwidth.py": "a".repeat(40),
+    "\u{1f600}emoji.py": "b".repeat(40),
+    "\ufeffbom.py": "c".repeat(40),
+    "z.py": "d".repeat(40),
+    ["__proto__"]: "e".repeat(40),
+    constructor: "f".repeat(40),
+  };
+  assert.equal(
+    computeDepsFingerprint("dir/target.py", utf16Siblings),
+    "5c077571908b6325ebc01bbab1b4a9b79fb647b71243322ee9d482a8ec175a75",
+  );
+  assert.equal(
+    computeDepsFingerprint("dir/target.py", utf16Siblings, "6".repeat(40)),
+    "387c6b3ca74055b75fd53fd8b2f1e18ca76c7aa9e8cdbf30756a1fc67c0d3226",
+  );
+
+  // SHA-256 repository object IDs (64 hex chars).
+  const sha256Siblings = { "a.py": "1".repeat(64), sub: "2".repeat(64) };
+  assert.equal(
+    computeDepsFingerprint("pkg/target.py", sha256Siblings),
+    "f5995b5de9ed61c16fddc6b53b245f6d920411b1f8cdfdbd6f05881c16ec73eb",
+  );
+  assert.equal(
+    computeDepsFingerprint("pkg/target.py", sha256Siblings, "3".repeat(64)),
+    "fc78c15c02e9cce1e30b95f4a339c47d036f5756d6edaee58db8e2ba2cb317ca",
+  );
+
+  // All 12 odd sibling names whose JSON encoding Python and TS must match byte for byte.
+  const oddNames = [
+    'quote".py',
+    "tab\tname.py",
+    "new\nline.py",
+    "ctl\u0001.py",
+    "sep\u2028.py",
+    "emoji\u{1f600}.py",
+    "__proto__",
+    "constructor",
+    "colon:name.py",
+    "back\\slash.py",
+    "\u00e9.py",
+    "\uFEFFbom.py",
+  ];
+  const oddSiblings = Object.fromEntries(
+    oddNames.map((name, index) => [name, (index + 1).toString(16).padStart(40, "0")]),
+  );
+  assert.equal(
+    computeDepsFingerprint("pkg/target.py", oddSiblings, "9".repeat(40)),
+    "dfa5033f3964e2d2b9fa7a12a1dacd07e8c486b3772600a65235ad82608df355",
+  );
+});
+
 void test("suggestSplitGroups groups every checkout path and skips only traversal paths (F5, F6)", () => {
   const nfc = "caf\u00e9.ts";
   const nfd = "cafe\u0301.ts";
