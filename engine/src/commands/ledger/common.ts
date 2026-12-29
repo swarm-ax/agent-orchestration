@@ -15,8 +15,11 @@ import {
   hostLine,
   ledgerPath,
   prepareHostId,
+  requireSafeWriteLock,
   rolledUp,
 } from "./store.ts";
+
+export { requireSafeWriteLock };
 
 export type LedgerMutationEnv = LedgerEnv & {
   /** The caller's environment: HOME, XDG_STATE_HOME, AO_HOST_ID, the assets variable, GIT_*. */
@@ -93,10 +96,14 @@ export function writeOnce(
 ): boolean {
   // A defer leaves the tree as it was, so the ledger is judged before the lock file can be made.
   // Python creates a missing host id before it looks for the duplicate.
-  if (logged() && prepareHostId(env.env).value === undefined) deferNow("host id needs Python");
+  const seen = logged();
+  if (seen && prepareHostId(env.env).value === undefined) deferNow("host id needs Python");
   return loudly(target, () => {
+    // The row is built before the lock, as `writeWithHost` builds it: a defer on it makes no lock
+    // file. It is built under the lock only if the row found above is gone by then.
+    const line = seen ? undefined : hostLine(env.env, makeLine);
     const decide = (): string | (() => string) | undefined =>
-      logged() ? undefined : hostLine(env.env, makeLine);
+      logged() ? undefined : (line ?? hostLine(env.env, makeLine));
     return appendLocked(target.real, env.durable !== false, decide, target.check, target.rotateAt);
   });
 }

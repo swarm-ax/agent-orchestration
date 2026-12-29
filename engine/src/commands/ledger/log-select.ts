@@ -2,7 +2,14 @@
 import { refuse } from "../../commands-ledger/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow } from "../shared/result.ts";
-import { ledgerAt, ledgerBeside, stampOf, type LedgerMutationEnv, type Target } from "./common.ts";
+import {
+  ledgerAt,
+  ledgerBeside,
+  requireSafeWriteLock,
+  stampOf,
+  type LedgerMutationEnv,
+  type Target,
+} from "./common.ts";
 import type { ForgeRef } from "./forge-ref.ts";
 import { logAssets, namedLedger, type LogAssets } from "./log-assets.ts";
 import {
@@ -137,6 +144,7 @@ export function placeOf(
     ledger === undefined
       ? ledgerBeside(assets, plainAttempt(flags, event, ref))
       : ledgerAt(assets, ledger);
+  requireSafeWriteLock(target);
   const given = itemOf(forge, checked.root, checked.input, flags, repo, ref);
   const closed = attemptOf(target.real, flags, event, repo, given.item, given.keys, assets.repoKey);
   return { assets, repo, ts, target, ...closed };

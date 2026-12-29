@@ -1,8 +1,8 @@
 // `log` for managed phase refs, `--requested`/`--effective`, `--surface-rule`, policy friction
-// defaults without `--repo-dir` and `--defer-rows`: each handled case against the real orch.py
-// (exit code, stdout, stderr and tree), and the key outputs asserted without Python.
+// defaults without `--repo-dir`: each handled case against the real orch.py (exit code, stdout,
+// stderr and tree), and the key outputs and layer 1 defers asserted without Python.
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -18,11 +18,13 @@ import {
   fin,
   git,
   ledgerText,
+  build,
   play,
   reset,
   runCases,
   rx,
   sel,
+  tree,
   type Case,
   type Run,
 } from "./harness.process.test.ts";
@@ -61,7 +63,6 @@ const claimed = (...extra: string[]): Run => [
   NOW,
   ...extra,
 ];
-const open = (...lines: string[]): Partial<Case> => ({ home: { "ledger.jsonl": lines.join("") } });
 const POLICY = '## Orchestration\n\n- Ledger: {"friction_default_severity":"P1"}\n';
 const policy = (body = POLICY): Partial<Case> => ({
   work: { "AGENTS.md": body },
@@ -211,34 +212,16 @@ const cases: Case[] = [
     has: rx`"event":"friction"`,
   }),
 
-  c("a claim keeps deferred rows", [claimed("--defer-rows", "1")], {
-    ...open(note, start),
-    has: rx`"claim":"one","deferred":\[1\]`,
-  }),
-  c(
-    "deferred rows are sorted and unique",
-    [claimed("--defer-rows", "2,1,2")],
-    open(note, note, start),
+  d(
+    "a managed orchestrator complete over a non-ASCII model, before any lock exists",
+    [phaseDone()],
+    ledger(line({ event: "select", ref: PHASE, role: "orchestrator", model: "mod\u00e8le" })),
   ),
-  c("a row after the claim's cutoff", [claimed("--defer-rows", "3")], open(note, start, note)),
-  c("a row that is not open friction", [claimed("--defer-rows", "2")], open(note, start)),
-  c("rows that are not numbers", [claimed("--defer-rows", "1,x")], open(note, start)),
-  c("deferred rows of a replaced claim", [claimed("--defer-rows", "9")], open(note)),
-  d("a defer-rows list without a claim", [
-    [
-      "log",
-      "--event",
-      "retro",
-      "--repo",
-      "r",
-      "--phase",
-      "start",
-      "--defer-rows",
-      "1",
-      "--now",
-      NOW,
-    ],
-  ]),
+  d(
+    "--defer-rows stays with Python, whatever the writers' lock holds",
+    [claimed("--defer-rows", "1")],
+    { home: { "ledger.jsonl": note + start, "ledger.jsonl.write.lock.sqlite": "no database" } },
+  ),
 ];
 
 await runCases(cases);
@@ -280,10 +263,36 @@ await test("a contradicted surface rule refuses without writing", () => {
   assert.equal(rows, "");
 });
 
-await test("a row outside the claim's cutoff refuses", () => {
-  const { stdout } = run(c("cutoff", [claimed("--defer-rows", "3")], open(note, start, note)));
-  assert.equal(stdout[0], "action: defer only friction rows in the claim's cutoff\n");
-});
+const UNSAFE = "Python names an unsafe lock sidecar";
+/** A dangling symlink as a lock sidecar: the port must defer for that reason and touch nothing. */
+const unsafeSidecar = async (lock: string, argv: Run, home?: Record<string, string>) =>
+  test(`an unsafe ${lock} sidecar defers ${argv.slice(0, 3).join(" ")} untouched`, () => {
+    const spec = d(lock, [argv], {
+      ...(home === undefined ? {} : { home }),
+      setup: (box) => {
+        checkout(box);
+        symlinkSync("nowhere", join(box.home, `ledger.jsonl.${lock}.lock.sqlite-journal`));
+      },
+    });
+    const base = mkdtempSync(join(tmpdir(), "ledger-o16a-unsafe-"));
+    const box = join(base, "box");
+    try {
+      const { results, files } = play(spec, box, true);
+      assert.deepEqual(results, [{ code: null, stdout: "defer", stderr: UNSAFE }]);
+      build(spec, box);
+      assert.deepEqual(files, tree(box));
+    } finally {
+      reset(box);
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+const REVERT = ["log", "--event", "revert", "--repo", "r", "--ref", "item-1", "--now", NOW];
+await unsafeSidecar("write", pick());
+await unsafeSidecar("write", rub());
+await unsafeSidecar("write", [...REVERT, "--revert-sha", "a".repeat(40)]);
+await unsafeSidecar("write", claimed(), { "ledger.jsonl": note + start });
+await unsafeSidecar("retro", claimed(), { "ledger.jsonl": note + start });
 
 await test("the duplicate check that decides a managed write runs under the writers' lock", () => {
   const base = mkdtempSync(join(tmpdir(), "ledger-o16a-lock-"));

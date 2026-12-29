@@ -226,6 +226,7 @@ const pinned: Pinned[] = [
   ["help among other flags", rub({}, "--help"), rx`flag needs argparse`],
   ["a claim with --phase", finish("one", "--phase", "start"), rx`--phase with --claim`],
   ["a claim with --if-due", finish("one", "--if-due"), rx`--if-due with --claim`],
+  ["deferred rows", finish("one", "--defer-rows", "1"), rx`flag needs argparse`],
   ["a claim that is not text", finish(), rx`claims need Python`, retro(undefined, opened(7))],
   [
     "a routed issue outside ASCII",
