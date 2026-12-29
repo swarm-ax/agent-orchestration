@@ -414,6 +414,34 @@ const handled: [string, string[], Setup][] = [
     [],
     ledger('{"event":"select","model":"m","ref":"a","x":{"ref":1},"ref":"b","model":"n"}\n'),
   ],
+  ...[
+    ["small scientific float", "1e-5"],
+    ["tiny float", "1e-7"],
+    ["decimal small float", "0.00001"],
+    ["large scientific float 1e16", "1e16"],
+    ["large scientific float 1e22", "1e22"],
+    ["negative zero in list", "[-0.0]"],
+    ["mixed quotes and astral text", JSON.stringify(["café 🚀", "a'b", "\n"])],
+    ["control char in list", JSON.stringify(["\u0001"])],
+    ["del char in list", JSON.stringify(["\u007f"])],
+    ["non-ascii string in list", JSON.stringify(["a\u00a0b"])],
+  ].map(([label, effort]): [string, string[], Setup] => [
+    `grouping with ${label}`,
+    BY_MODEL,
+    ledger(`{"event":"select","ref":"a","provider":"p","model":"m","effort":${effort}}\n`),
+  ]),
+  [
+    "null followup kind",
+    [],
+    {
+      home: { "assets.yaml": "followups:\n  - ref: PR-1\n    kind: null\n", "ledger.jsonl": RICH },
+    },
+  ],
+  [
+    "mapping followups",
+    [],
+    { home: { "assets.yaml": "followups: {ref: PR-1}\n", "ledger.jsonl": RICH } },
+  ],
   ["numeric followup", [], { home: { "assets.yaml": "followups:\n  - ref: 12\n" } }],
 ];
 
@@ -463,22 +491,13 @@ const deferred: [string, string[], Setup][] = [
       },
     },
   ],
-  ...[
-    ["small scientific float", "1e-5"],
-    ["tiny float", "1e-7"],
-    ["decimal small float", "0.00001"],
-    ["large scientific float 1e16", "1e16"],
-    ["large scientific float 1e22", "1e22"],
-    ["negative zero in list", "[-0.0]"],
-    ["unsafe integer", "99999999999999999999"],
-    ["control char in list", JSON.stringify(["\u0001"])],
-    ["del char in list", JSON.stringify(["\u007f"])],
-    ["non-ascii string in list", JSON.stringify(["a\u00a0b"])],
-  ].map(([label, effort]): [string, string[], Setup] => [
-    `grouping with ${label}`,
-    BY_MODEL,
-    ledger(`{"event":"select","ref":"a","provider":"p","model":"m","effort":${effort}}\n`),
-  ]),
+  ...[["unsafe integer", "99999999999999999999"]].map(
+    ([label, effort]): [string, string[], Setup] => [
+      `grouping with ${label}`,
+      BY_MODEL,
+      ledger(`{"event":"select","ref":"a","provider":"p","model":"m","effort":${effort}}\n`),
+    ],
+  ),
   [
     "grouping with non-ascii escalate from",
     BY_MODEL,

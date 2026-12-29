@@ -103,14 +103,13 @@ function collect(
       unattributed += Number(attempt.rung[1] === null && attempt.complete !== null);
     else {
       const key = `${attempt.complexity ?? "unknown"}\0${attempt.risk ?? "unknown"}`;
-      if (Array.from(key).length !== key.length) deferNow("astral stratum ordering needs Python");
       const empty: Arms = [[], []];
       const arms = groups.get(key) ?? empty;
       arms[arm].push(comparisonOutcome(attempt, finish, tokens));
       groups.set(key, arms);
     }
   }
-  const sorted = [...groups].sort(([a], [b]) => (a < b ? -1 : Number(a > b)));
+  const sorted = [...groups].sort(([a], [b]) => compareStrata(a, b));
   return { sorted, unattributed, unqualified };
 }
 
@@ -176,4 +175,16 @@ function comparisonLines(selectors: Selectors, groups: ReturnType<typeof collect
       `advisory: ${unqualified} attempt(s) with a completion lack provider or effort required by --compare`,
     );
   return [...lines, `ok: ${sorted.length} stratum/strata`];
+}
+
+// Python orders strings by Unicode code point, including supplementary characters.
+function compareStrata(a: string, b: string): number {
+  let index = 0;
+  while (index < a.length && index < b.length) {
+    const left = a.codePointAt(index) ?? 0;
+    const right = b.codePointAt(index) ?? 0;
+    if (left !== right) return left - right;
+    index += left > 0xffff ? 2 : 1;
+  }
+  return a.length - b.length;
 }
