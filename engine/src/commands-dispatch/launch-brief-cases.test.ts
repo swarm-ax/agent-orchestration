@@ -93,9 +93,9 @@ export const printBriefSpecs: [string, Record<string, string>, Extra?][] = [
   ],
   ["many problems", spec(Object.fromEntries("abcdefghijk".split("").map((key) => [key, "1"])))],
   ["brief inputs", spec({ brief: null, brief_inputs: "brief.txt" }), { defers: true }],
-  ["a decimal", spec({ version: "1.0" }), { defers: true }],
-  ["a mapped role", spec({ role: "{ a: 1 }" }), { defers: true }],
-  ["a numeric offer", spec({ available: "[3]" }), { defers: true }],
+  ["a decimal", spec({ version: "1.0" })],
+  ["a mapped role", spec({ role: "{ a: 1 }" })],
+  ["a numeric offer", spec({ available: "[3]" })],
   ["a spaced model", spec({ available: '["codex:Sol Six"]' }), { defers: true }],
   ["a broken assets file", spec(), { home: { "assets.yaml": "providers: 3\n" } }],
   [

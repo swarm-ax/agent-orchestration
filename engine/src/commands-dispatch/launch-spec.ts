@@ -6,9 +6,9 @@ import { dirname, isAbsolute, resolve } from "node:path";
 import { badPairs } from "../commands-routing/inputs.ts";
 import { parsePme } from "../commands/review/ledger-fields.ts";
 import { pyRepr } from "../core/policy-text.ts";
-import { parseYaml, strip, type YamlMap, type YamlValue } from "../core/yaml.ts";
-import { pythonRegex } from "../parity/regex.ts";
+import { strip, type YamlMap, type YamlValue } from "../core/yaml.ts";
 import { loadCatalog, type Catalog, resolveImplementer } from "../reviewer-selection/entry.ts";
+import { isCount, parseSpecTree, repr, reprAt, truthy } from "./launch-spec-values.ts";
 import { isPrintable } from "./pycompat.ts";
 import { deferNow, deferKeepingReason } from "./result.ts";
 
@@ -54,7 +54,6 @@ export type ParsedLaunchSpec = {
 export type LaunchSpec = { errors: string[] } | ParsedLaunchSpec;
 
 const utf8 = new TextDecoder("utf-8", { fatal: true });
-const decimal = pythonRegex(String.raw`[.eE]`);
 const keys = (
   "version role title repo brief brief_inputs rubric ladder implementer available workspace caps " +
   "plan multi_item harness"
@@ -64,20 +63,8 @@ const rubricKeys = "size uncertainty deps consequences verification coordination
 
 const isText = (value: YamlValue | undefined): value is string =>
   typeof value === "string" && strip(value) !== "";
-const isCount = (value: YamlValue | undefined): value is number =>
-  typeof value === "number" && value >= 0;
 const absent = (value: YamlValue | undefined): value is null | undefined =>
   value === undefined || value === null;
-
-/** Python `repr()` of a scalar or an empty list. */
-function repr(value: YamlValue | undefined): string {
-  if (absent(value)) return "None";
-  if (typeof value === "boolean") return value ? "True" : "False";
-  if (typeof value === "number") return String(value);
-  if (typeof value === "string") return pyRepr(value);
-  if (Array.isArray(value) && value.length === 0) return "[]";
-  return deferNow("a spec value needs Python repr");
-}
 
 function isFile(path: string): boolean {
   try {
@@ -98,15 +85,6 @@ function readText(path: string): string {
   }
 }
 
-function loadSpec(path: string): YamlValue {
-  return parseYaml(readText(path), {
-    pythonNumerals: true,
-    number: (raw) => {
-      if (decimal.test(raw) || !Number.isSafeInteger(Number(raw))) deferNow("spec number");
-    },
-  });
-}
-
 /** An optional key that must hold text when given. */
 function textProblem(value: YamlValue | undefined, label: string, errors: string[]): void {
   if (!absent(value) && !isText(value)) errors.push(`${label}: must be a non-empty string`);
@@ -117,10 +95,10 @@ function headProblems(spec: YamlMap, errors: string[]): void {
     if (!keys.includes(key)) errors.push(`unknown top-level key ${pyRepr(key)}`);
   const version = spec.has("version") ? spec.get("version") : 1;
   if (!absent(version) && version !== 1)
-    errors.push(`version: bad value ${repr(version)} (expected 1)`);
+    errors.push(`version: bad value ${reprAt(spec, "version")} (expected 1)`);
   const role = spec.get("role");
   if (typeof role !== "string" || !roles.includes(role))
-    errors.push(`role: bad value ${repr(role)} (expected ${roles.join("|")})`);
+    errors.push(`role: bad value ${reprAt(spec, "role")} (expected ${roles.join("|")})`);
   for (const key of ["title", "repo", "harness"]) textProblem(spec.get(key), key, errors);
 }
 
@@ -149,7 +127,7 @@ function rubricProblems(spec: YamlMap, errors: string[]): void {
   const sound =
     rubric instanceof Map &&
     rubric.size === rubricKeys.length &&
-    rubricKeys.every((key) => [0, 1, 2].includes(rubric.get(key) as number));
+    rubricKeys.every((key) => isCount(rubric, key) && (rubric.get(key) as number) <= 2);
   if (!sound)
     errors.push(`rubric: must be a map with all six keys (${rubricKeys.join(", ")}) in 0..2`);
 }
@@ -159,7 +137,7 @@ function ladderProblems(spec: YamlMap, errors: string[]): void {
   if (absent(ladder) || ladder === "auto") return;
   if (!Array.isArray(ladder) || ladder.length === 0) {
     errors.push(
-      `ladder: bad value ${repr(ladder)} (expected auto or list of provider:model@effort)`,
+      `ladder: bad value ${reprAt(spec, "ladder")} (expected auto or list of provider:model@effort)`,
     );
     return;
   }
@@ -170,12 +148,19 @@ function ladderProblems(spec: YamlMap, errors: string[]): void {
       typeof item === "string" &&
       parsePme(item) !== undefined &&
       item.slice(0, item.lastIndexOf("@")).includes(":");
-    if (!sound)
-      errors.push(`ladder[${at}]: bad entry ${repr(item)} (expected provider:model@effort)`);
+    if (!sound) {
+      const shown = reprAt(ladder, String(at));
+      errors.push(`ladder[${at}]: bad entry ${shown} (expected provider:model@effort)`);
+    }
   }
 }
 
-function implementerProblems(spec: YamlMap, catalog: Catalog, errors: string[]): void {
+function implementerProblems(
+  spec: YamlMap,
+  catalog: Catalog,
+  cliAvailable: string | undefined,
+  errors: string[],
+): void {
   const implementer = spec.get("implementer");
   if (spec.get("role") !== "reviewer") {
     textProblem(implementer, "implementer", errors);
@@ -185,8 +170,9 @@ function implementerProblems(spec: YamlMap, catalog: Catalog, errors: string[]):
     errors.push("implementer: required for role reviewer");
     return;
   }
-  if (resolveImplementer(catalog, implementer) === undefined)
-    errors.push(`implementer: ${pyRepr(implementer)} is not in catalog.yaml`);
+  if (resolveImplementer(catalog, implementer) !== undefined) return;
+  const label = cliAvailable === undefined ? `${pyRepr(implementer)} is` : "model is";
+  errors.push(`implementer: ${label} not in catalog.yaml`);
 }
 
 function availableProblems(
@@ -199,7 +185,7 @@ function availableProblems(
   if (cliAvailable !== undefined) {
     pairs = cliAvailable.split(",");
   } else if (Array.isArray(raw)) {
-    pairs = raw.map((item) => (typeof item === "string" ? item : deferNow("offer is not text")));
+    pairs = raw.map((item, at) => (typeof item === "string" ? item : reprAt(raw, String(at))));
   } else if (typeof raw === "string") pairs = raw.split(",");
   else if (!absent(raw)) errors.push("available: must be a list of provider:model pairs");
   const offers = pairs.map((pair) => strip(pair)).filter((pair) => pair !== "");
@@ -226,7 +212,7 @@ function workspaceProblems(spec: YamlMap, errors: string[]): void {
   const strategy = workspace.get("strategy");
   if (strategy !== "worktree" && strategy !== "root" && strategy !== "existing_worktree")
     errors.push(
-      `workspace.strategy: bad value ${repr(strategy)} (expected worktree|root|existing_worktree)`,
+      `workspace.strategy: bad value ${reprAt(workspace, "strategy")} (expected worktree|root|existing_worktree)`,
     );
   for (const key of ["base", "worktree_path"]) {
     const needed = key === "base" ? "worktree" : "existing_worktree";
@@ -237,7 +223,9 @@ function workspaceProblems(spec: YamlMap, errors: string[]): void {
   }
   const children = workspace.get("children");
   if (!absent(children) && children !== "shared" && children !== "worktree")
-    errors.push(`workspace.children: bad value ${repr(children)} (expected shared|worktree)`);
+    errors.push(
+      `workspace.children: bad value ${reprAt(workspace, "children")} (expected shared|worktree)`,
+    );
   textProblem(workspace.get("branch"), "workspace.branch", errors);
 }
 
@@ -249,8 +237,10 @@ function budgetProblems(budget: YamlValue | undefined, errors: string[]): void {
   }
   for (const provider of budget.keys()) {
     const count = budget.get(provider);
-    if (!isText(provider) || !isCount(count))
-      errors.push(`caps.budget[${provider}]: bad value ${repr(count)} (expected non-negative int)`);
+    if (!isText(provider) || !isCount(budget, provider)) {
+      const shown = count === undefined ? repr(count) : reprAt(budget, provider);
+      errors.push(`caps.budget[${provider}]: bad value ${shown} (expected non-negative int)`);
+    }
   }
 }
 
@@ -265,27 +255,30 @@ function capProblems(spec: YamlMap, errors: string[]): void {
     if (!["max_escalations", "max_children_per_pool", "budget"].includes(key))
       errors.push(`caps: unknown key ${pyRepr(key)}`);
   const escalations = caps.get("max_escalations");
-  if (!absent(escalations) && (!isCount(escalations) || escalations > 3))
-    errors.push(`caps.max_escalations: bad value ${repr(escalations)} (expected int 0..3)`);
-  const children = caps.get("max_children_per_pool");
-  if (!absent(children) && !isCount(children))
+  if (!absent(escalations) && (!isCount(caps, "max_escalations") || Number(escalations) > 3))
     errors.push(
-      `caps.max_children_per_pool: bad value ${repr(children)} (expected non-negative int)`,
+      `caps.max_escalations: bad value ${reprAt(caps, "max_escalations")} (expected int 0..3)`,
     );
+  const children = caps.get("max_children_per_pool");
+  if (!absent(children) && !isCount(caps, "max_children_per_pool")) {
+    const shown = reprAt(caps, "max_children_per_pool");
+    errors.push(`caps.max_children_per_pool: bad value ${shown} (expected non-negative int)`);
+  }
   budgetProblems(caps.get("budget"), errors);
 }
 
 function planProblems(spec: YamlMap, errors: string[]): void {
   const multi = spec.has("multi_item") ? spec.get("multi_item") : false;
-  if (typeof multi !== "boolean") {
-    errors.push("multi_item: use true or false");
-    if (typeof multi === "object" && multi !== null) deferNow("truth of a collection");
-  }
+  if (typeof multi !== "boolean") errors.push("multi_item: use true or false");
   const plan = spec.get("plan");
-  const planned = !absent(plan) || Boolean(multi);
+  const planned = !absent(plan) || truthy(multi);
   if (planned && (spec.get("role") !== "orchestrator" || !isText(plan)))
     errors.push("plan: give a plan file for role orchestrator");
 }
+
+/** A valid cap the payload can carry; Python keeps the digits of a larger one. */
+const exactCount = (value: YamlValue | undefined): number =>
+  Number.isSafeInteger(value) ? Number(value) : deferNow("a cap past JavaScript's exact integers");
 
 function readCaps(spec: YamlMap): ParsedLaunchSpec["caps"] {
   const rawCaps = spec.get("caps");
@@ -294,13 +287,13 @@ function readCaps(spec: YamlMap): ParsedLaunchSpec["caps"] {
   let budget: Record<string, number> | undefined;
   if (rawBudget instanceof Map) {
     budget = {};
-    for (const bk of rawBudget.keys()) budget[strip(bk)] = rawBudget.get(bk) as number;
+    for (const bk of rawBudget.keys()) budget[strip(bk)] = exactCount(rawBudget.get(bk));
   }
   const me = capsMap?.get("max_escalations");
   const mc = capsMap?.get("max_children_per_pool");
   return {
     maxEscalations: typeof me === "number" ? me : undefined,
-    maxChildrenPerPool: typeof mc === "number" ? mc : undefined,
+    maxChildrenPerPool: absent(mc) ? undefined : exactCount(mc),
     budget,
   };
 }
@@ -395,7 +388,7 @@ export function readLaunchSpec(
   // Not normalized: `isfile("spec/")` is false.
   const target = isAbsolute(path) ? path : `${cwd}/${path}`;
   if (!isFile(target)) return { errors: [`spec file not found: ${path}`] };
-  const spec = loadSpec(target);
+  const spec = parseSpecTree(readText(target));
   if (!(spec instanceof Map) || spec.size === 0)
     return { errors: [`${path}: must be a non-empty YAML map`] };
   const errors: string[] = [];
@@ -403,7 +396,7 @@ export function readLaunchSpec(
   const briefText = briefProblems(spec, dirname(resolve(cwd, path)), errors);
   rubricProblems(spec, errors);
   ladderProblems(spec, errors);
-  implementerProblems(spec, catalog, errors);
+  implementerProblems(spec, catalog, cliAvailable, errors);
   availableProblems(spec, cliAvailable, errors);
   workspaceProblems(spec, errors);
   capProblems(spec, errors);
