@@ -9,3 +9,11 @@ export function blankPathOption(argv: readonly string[], names: readonly string[
     return names.includes(name) && value !== undefined && strip(value) === "";
   });
 }
+
+/**
+ * Whether `path.resolve` could name another file than the filesystem does: it drops `..` with the
+ * segment before it (a link or a plain file included) and a trailing `/` or `/.`, which demands a
+ * directory.
+ */
+export const resolveRewrites = (path: string): boolean =>
+  path.split("/").includes("..") || path.endsWith("/") || path.endsWith("/.");

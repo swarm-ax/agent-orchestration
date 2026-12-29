@@ -10,6 +10,8 @@ export type Request = {
   target: string | undefined;
   upstreamIssue: string | undefined;
   now: string | undefined;
+  /** `--assets` was passed, which names a ledger location as the assets variable does. */
+  named: boolean;
 };
 
 /** What the oracle prints and the exit code it returns. */
@@ -111,7 +113,8 @@ export function decide(text: string | undefined, request: Request, env: Env): Ou
       0,
       `obtain owner approval on ${url} before filing to ${target}; then rerun with --upstream-issue URL`,
     );
-  if (request.now !== undefined && (env.AGENT_ORCHESTRATION_ASSETS ?? "") === "") {
+  const located = request.named || (env.AGENT_ORCHESTRATION_ASSETS ?? "") !== "";
+  if (request.now !== undefined && !located) {
     const reason =
       "--now and no explicit ledger location; to record it, rerun with --ledger <ledger.jsonl>";
     const refusal = action(1, "pass --ledger or --assets before routing an upstream issue");

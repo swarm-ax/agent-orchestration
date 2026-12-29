@@ -85,7 +85,10 @@ const port = (box: Box, argv: string[]) => runRetroUpstream("retro-check", argv,
 
 /** Runs both engines over the same rows; returns the agreed answer and the rows added. */
 function same(box: Box, rows: readonly Row[], ...flags: string[]) {
-  const places = ["--assets", box.assets, "--ledger", box.ledger, "--now", NOW];
+  return replay(box, rows, ["--assets", box.assets, "--ledger", box.ledger, "--now", NOW], flags);
+}
+
+function replay(box: Box, rows: readonly Row[], places: string[], flags: string[]) {
   const argv = ["--repo", "demo", ...flags, ...places];
   writeFileSync(box.ledger, serialized(rows));
   const python = spawnSync("python3", [ORACLE, "retro-check", ...argv], {
@@ -208,5 +211,36 @@ void test("a filing row this writer would spell differently defers untouched", (
       where(box),
     );
     assert.deepEqual(other, { status: "defer", reason: "ledger has another name" });
+  });
+});
+
+await test("--assets alone names the ledger a --now row goes to", () => {
+  withBox((box) => {
+    const places = ["--assets", box.assets, "--now", NOW];
+    const out = replay(box, [friction(), start()], places, [
+      "--claim",
+      "c1",
+      "--file",
+      "g1",
+      "--rows",
+      "1",
+      "--severity",
+      "P2",
+    ]);
+    assert.equal(out.written, 1, out.stdout);
+  });
+});
+
+await test("a writer defers an assets path that ends in a slash", () => {
+  withBox((box) => {
+    const seeded = serialized([friction(), start()]);
+    writeFileSync(box.ledger, seeded);
+    writeFileSync(box.assets, "preferences: {}\n");
+    for (const tail of ["/", "/."]) {
+      const places = ["--assets", box.assets + tail, "--now", NOW];
+      const out = runFiling(["--repo", "demo", ...G, "--rows", "1", ...places], where(box));
+      assert.deepEqual(out, { status: "defer", reason: "path needs Python" });
+    }
+    assert.equal(readFileSync(box.ledger, "utf8"), seeded);
   });
 });

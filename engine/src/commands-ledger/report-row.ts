@@ -22,12 +22,13 @@ export type ReportRowFields = {
   silent: boolean;
   host: string;
   skillVersion: string;
+  ts?: string;
 };
 
 export function formatReportRow(fields: ReportRowFields): string {
   return rowLine({
     event: "report",
-    ts: localStamp(new Date()),
+    ts: fields.ts ?? localStamp(new Date()),
     repo: fields.repo,
     ref: fields.event,
     kind: fields.kind,

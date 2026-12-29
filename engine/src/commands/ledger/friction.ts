@@ -8,7 +8,10 @@ import {
   requireSafeWriteLock,
   safeAttemptTarget,
   sealParts,
-  stampOf,
+  logStamp,
+  SKIP_NOTE,
+  SKIP_REASON,
+  unlocatedNow,
   writeWithHost,
   type LedgerMutationEnv,
 } from "./common.ts";
@@ -34,7 +37,9 @@ export const isIssueUrl = (raw: string): boolean => ISSUE_URL.test(raw.trim().to
 const COMPONENT = pythonRegex(String.raw`^(?:project|skill:[a-z0-9][a-z0-9._-]{0,79})\Z`);
 const SHA = pythonRegex(String.raw`^[0-9a-fA-F]{7,64}\Z`);
 /** The only flags each non-attempt event takes here; every other flag defers. */
-const COMMON = ["--event", "--ref", "--note", "--repo", "--repo-dir", "--now", "--surface"];
+const COMMON = "--event --ref --note --repo --repo-dir --now --surface --assets --ledger".split(
+  " ",
+);
 const ALLOWED = {
   friction: new Set([
     ...COMMON,
@@ -44,11 +49,13 @@ const ALLOWED = {
     "--unlinked",
     "--run-id",
     "--component",
-    "--ledger",
   ]),
-  revert: new Set([...COMMON, "--pr-head", "--revert-sha", "--ledger"]),
+  revert: new Set([...COMMON, "--pr-head", "--revert-sha"]),
 };
-/** Appends one row beside the assets file, under the same checks as an attempt row. */
+/**
+ * Appends one row beside the assets file, under the same checks as an attempt row. False when
+ * the call names no ledger location for its `--now`, so nothing is recorded.
+ */
 function append(
   flags: Flags,
   env: LedgerMutationEnv,
@@ -57,11 +64,12 @@ function append(
   row: (ts: string) => Record<string, unknown>,
   ledger?: string,
   safe?: LogCheckout,
-): void {
-  const ts = stampOf(flags, env);
+): boolean {
+  const ts = logStamp(flags, env);
   const target = ledger === undefined ? ledgerBeside(assets, plain) : ledgerAt(assets, ledger);
   requireSafeWriteLock(target);
   if (safe !== undefined) safeAttemptTarget(target, safe);
+  if (unlocatedNow(flags, env.env)) return false;
   const seal = sealParts(env);
   writeWithHost(
     target,
@@ -74,6 +82,7 @@ function append(
       }),
     env,
   );
+  return true;
 }
 
 const REDACTED =
@@ -144,7 +153,7 @@ export function logFriction(
   const refused = categoryRefusal(flags);
   if (refused !== undefined) {
     // Python reads `--now` before it refuses.
-    stampOf(flags, env);
+    logStamp(flags, env);
     return unknown && refused.status === "handled"
       ? handled(refused.exitCode, [UNKNOWN_REPO, refused.stdout.slice(0, -1)], refused.stderr)
       : refused;
@@ -155,7 +164,7 @@ export function logFriction(
   if (changed) notes.push(REDACTED);
   const issue = issueOf(text(flags, "--issue"));
   if (flags.has("--issue") && issue === undefined) {
-    stampOf(flags, env);
+    logStamp(flags, env);
     return handled(1, [
       ...notes,
       "action: pass #N, owner/repo#N or an issue URL with log --event friction --issue",
@@ -190,8 +199,11 @@ export function logFriction(
     if (component !== "skill:agent-orchestration") row.ref_identity = identity;
     return row;
   };
-  append(flags, env, assets, plain, build, ledger, fallback ? checkout : undefined);
-  return handled(0, [...notes, `ok: logged friction for ${shownRepo(repo)}`]);
+  const wrote = append(flags, env, assets, plain, build, ledger, fallback ? checkout : undefined);
+  const outcome = wrote
+    ? `ok: logged friction for ${shownRepo(repo)}`
+    : `ok: skipped friction write with ${SKIP_REASON}`;
+  return handled(0, [...notes, outcome]);
 }
 
 /** `log --event revert --ref X`: a note event; the caller refused a missing `--ref` earlier. */
@@ -222,7 +234,7 @@ export function logRevert(
           fetchedRepositories(checkout.input),
           text(flags, "--repo") !== "" && !flags.has("--repo-dir"),
         );
-  append(
+  const wrote = append(
     flags,
     env,
     assets,
@@ -242,6 +254,8 @@ export function logRevert(
   return handled(0, [
     ...(unknown ? [UNKNOWN_REPO] : []),
     ...(changed ? [REDACTED] : []),
-    `ok: logged revert for ${shownRepo(repo)}`,
+    ...(wrote
+      ? [`ok: logged revert for ${shownRepo(repo)}`]
+      : [SKIP_NOTE, "ok: skipped revert write"]),
   ]);
 }

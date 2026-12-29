@@ -38,7 +38,7 @@ const FREE = new Set(
   (
     "--pr-head --revert-sha --claim --defer-rows --provider --model --effort --service-tier " +
     "--reviewer --run-id --repo --ref --rubric --requested --effective --category --severity " +
-    "--note --component --issue --ledger --catalog --now"
+    "--note --component --issue --assets --ledger --catalog --now"
   ).split(" "),
 );
 const SWITCHES = new Set("--ui --provisional --unlinked --handback --if-due --full".split(" "));

@@ -1,6 +1,7 @@
 import { flagText, parseFlags, type Flags, type Spec } from "../../commands-retro/argv.ts";
 import { PLAIN_REPO } from "../../commands-retro/retro-check.ts";
-import { deferNow, refuse } from "../../commands-retro/types.ts";
+import { deferNow, refuse, type RetroEnv } from "../../commands-retro/types.ts";
+import { blankPathOption, resolveRewrites } from "../shared/blank-path.ts";
 import type { Request } from "./route.ts";
 
 const RETRO_UPSTREAM: Spec = {
@@ -22,16 +23,35 @@ const RETRO_UPSTREAM: Spec = {
     "--head": null,
     "--diff-base": null,
     "--signature": null,
+    "--assets": null,
+    "--ledger": null,
+    "--repo-dir": null,
+    "--plans-dir": null,
   },
-  switches: ["--release"],
+  switches: ["--release", "--full"],
   required: ["--repo"],
   exclusive: [["--rows", "--issue", "--release"]],
 };
 
+/** Declared so the parser knows them; what they change on this route is Python's. */
+const UNPORTED = ["--ledger", "--repo-dir", "--plans-dir", "--full"];
+
 /** The flags of a retro-check that routes upstream, or defer when it does not. */
 export function parseUpstream(argv: readonly string[]): Flags {
   const flags = parseFlags(RETRO_UPSTREAM, argv);
-  return flags.has("--upstream") ? flags : deferNow("not an upstream route");
+  if (!flags.has("--upstream")) deferNow("not an upstream route");
+  if (blankPathOption(argv, ["--assets", "--ledger"])) deferNow("blank path needs Python");
+  const unported = UNPORTED.find((name) => flags.has(name));
+  if (unported !== undefined) deferNow(`${unported} needs Python`);
+  return flags;
+}
+
+/** `--assets` over the default assets file, as Python opens it: no `~` expansion. */
+export function upstreamEnv(flags: Flags, env: RetroEnv): RetroEnv {
+  const given = flagText(flags, "--assets");
+  const assetsPath = given ?? env.assetsPath;
+  if (resolveRewrites(assetsPath)) deferNow("assets path needs Python");
+  return { ...env, assetsPath };
 }
 
 /** `_retro_mode_valid` for an `--upstream` run (no dispatch, file or landing lane can be set). */
@@ -66,5 +86,6 @@ export function requestOf(flags: Flags): Request {
     target: get("--target-repo"),
     upstreamIssue: get("--upstream-issue"),
     now: get("--now"),
+    named: flags.has("--assets"),
   };
 }

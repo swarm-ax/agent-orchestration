@@ -6,7 +6,7 @@ import {
   ledgerAt,
   ledgerBeside,
   requireSafeWriteLock,
-  stampOf,
+  logStamp,
   type LedgerMutationEnv,
   type Target,
 } from "./common.ts";
@@ -172,7 +172,7 @@ export function placeOf(
     explicit === "" && flags.has("--repo-dir")
       ? logCheckoutRepo(checked.root, assets.aliases)
       : repoOf(explicit, checked.root, assets.aliases);
-  const ts = stampOf(flags, env);
+  const ts = logStamp(flags, env);
   if (repo === undefined)
     return refuse(
       "set Repo-name in repo policy or pass --repo <canonical name>, then rerun log",
