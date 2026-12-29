@@ -1,6 +1,7 @@
 // What land-check reads from outside its decision core. B6 implements `LandingAdapter` over the forge;
 // tests use fakes. Nothing behind these ports may decide a hold by itself.
 import type { YamlValue } from "../../core/yaml.ts";
+import type { Now } from "../../reviewer-selection/quota.ts";
 import type { LandArgs } from "./command.ts";
 import type { ForgeItem } from "./forge-item.ts";
 import type { Aliases } from "./identity.ts";
@@ -90,7 +91,7 @@ export type LegacyOwner = {
 export interface PolicyFacts {
   readonly router: IdentityRouter;
   /** `get_now(--now)`. */
-  now(): Date;
+  now(): Now;
   /** `_project_options(repo_dir).get("Repo-name")`; null when absent or unreadable. */
   projectRepoName(): string | null;
   /** `git rev-parse --is-inside-work-tree` exited 0 and printed `true`. */

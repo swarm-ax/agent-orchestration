@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { assetsPath, loadAssets, type YamlMap } from "../../core/entry.ts";
 import * as rev from "../review/entry.ts";
-import { defer, nowIso } from "../review/node-round-helpers.ts";
+import { defer, nowIso, stampToNow } from "../review/node-round-helpers.ts";
 import * as p9a from "./entry-p9a.ts";
 import * as ld from "./entry.ts";
 import * as f from "./forge/entry.ts";
@@ -135,7 +135,7 @@ export function nodePolicyFacts(o: Env, opts: NodePolicyFactsOptions): ld.Policy
         () => rev.projectRepoName(d),
       ),
     ),
-    now: () => new Date(nowIso(a["now"])),
+    now: () => stampToNow(nowIso(a["now"])),
     projectRepoName: () => rev.projectRepoName(d) ?? null,
     isWorkTree: () => git(["rev-parse", "--is-inside-work-tree"]).text.trim() === "true",
     logRepo: (al) => logRepo(o, d, al),
