@@ -7,6 +7,9 @@ import { githubRepoOf } from "./github-repo.ts";
 import { retireInstalled, type RetireReport } from "./swarmready-adapter.ts";
 import type { RetireRequest } from "./swarmready-call.ts";
 
+/** What every `swarmready` call after a merge shares: the caller waits for the merge's result. */
+const BUDGET_MS = 30_000;
+
 /** How a confirmed merge retires the branch's checkout; only a test passes another. */
 export type Retire = (request: RetireRequest) => RetireReport;
 
@@ -26,6 +29,7 @@ export function retireBranch(
     assetsFile: where.assetsFile,
     branch,
     env: child,
+    budgetMs: BUDGET_MS,
   };
   const githubRepo = githubRepoOf(where.repoDir, child);
   if (githubRepo !== undefined) request.githubRepo = githubRepo;

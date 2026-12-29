@@ -39,6 +39,9 @@ function initRepo(dir: string, env: NodeJS.ProcessEnv): string {
   return createHash("sha256").update(common).digest("hex");
 }
 
+/** The engine names `orch worktrees`; the unchanged Python reader still names `orch.py`. */
+const engineNamed = (text: string) => text.replaceAll("orch.py worktrees", "orch worktrees");
+
 function pathKey(path: string): string {
   return createHash("sha256").update(path).digest("hex").slice(0, 16);
 }
@@ -58,7 +61,7 @@ function pyAdvisory(
     encoding: "utf8",
   });
   assert.equal(out.status, 0, out.stderr);
-  const parsed = JSON.parse(out.stdout) as string | null;
+  const parsed = JSON.parse(engineNamed(out.stdout)) as string | null;
   return parsed ?? undefined;
 }
 

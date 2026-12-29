@@ -216,9 +216,26 @@ async function installPinned(job: PinnedJob, target: string): Promise<Located> {
   return { ok: true, path, source: "download" };
 }
 
+/** `AO_SWARMREADY_TARGET` when it names a pinned target of this platform, else the detected one. */
+function targetOf(host: Host, pin: SwarmreadyPin, chosen: string): string {
+  if (chosen === "") return detectTarget(host);
+  const own = `${host.platform}-${host.arch}`;
+  const usable = Object.keys(pin.assets).filter((key) => key === own || key.startsWith(`${own}-`));
+  if (!usable.includes(chosen))
+    throw new InstallError(
+      "unsupported",
+      `AO_SWARMREADY_TARGET must be one of: ${usable.join(", ")}`,
+    );
+  return chosen;
+}
+
 /** The target of this host and its pinned binary. A host without one is `unsupported`. */
-function pinnedFor(host: Host, pin: SwarmreadyPin): { target: string; asset: Asset } {
-  const target = detectTarget(host);
+function pinnedFor(
+  host: Host,
+  pin: SwarmreadyPin,
+  env: NodeJS.ProcessEnv,
+): { target: string; asset: Asset } {
+  const target = targetOf(host, pin, env.AO_SWARMREADY_TARGET ?? "");
   const asset = pin.assets[target];
   if (asset === undefined)
     throw new InstallError("unsupported", `No swarmready binary is pinned for ${target}`);
@@ -235,16 +252,48 @@ function failure(error: unknown, pin: SwarmreadyPin, mode: LocateOptions["mode"]
   return { ok: false, reason, message };
 }
 
+/** What the libc detection reads; only a test passes another. */
+export type HostProbe = {
+  /** The first bytes of an executable, where its program interpreter is named. */
+  head: (path: string) => string | undefined;
+  exists: (path: string) => boolean;
+};
+
+const diskProbe: HostProbe = {
+  head: (path) => {
+    try {
+      return fs.readFileSync(path).toString("latin1").slice(0, 4096);
+    } catch {
+      return undefined;
+    }
+  },
+  exists: (path) => fs.existsSync(path),
+};
+
+/** Whether the system's own programs run on glibc; `undefined` when none names an interpreter. */
+function systemGlibc(probe: HostProbe): boolean | undefined {
+  for (const path of ["/bin/sh", "/usr/bin/env"]) {
+    const head = probe.head(path) ?? "";
+    if (head.includes("/ld-musl-")) return false;
+    if (head.includes("/ld-linux")) return true;
+  }
+  return undefined;
+}
+
 /**
- * The host as `detectTarget` reads it. `process.report` does not compile natively, so glibc is
- * recognised by its loader; Alpine installs a compatibility one beside musl.
+ * The host as `detectTarget` reads it. `process.report` does not compile natively, so the libc is
+ * the one `/bin/sh` asks for, which holds outside the FHS and beside a compatibility loader. A
+ * static shell names none: then glibc is its FHS loader, unless this is Alpine.
  */
-function swarmreadyHost(): Host {
-  const platform = process.platform;
-  const arch = process.arch;
+export function swarmreadyHost(
+  platform: string = process.platform,
+  arch: string = process.arch,
+  probe: HostProbe = diskProbe,
+): Host {
   if (platform !== "linux") return { platform, arch };
   const loader = arch === "arm64" ? "/lib/ld-linux-aarch64.so.1" : "/lib64/ld-linux-x86-64.so.2";
-  const glibc = !fs.existsSync("/etc/alpine-release") && fs.existsSync(loader);
+  const glibc =
+    systemGlibc(probe) ?? (!probe.exists("/etc/alpine-release") && probe.exists(loader));
   return { platform, arch, glibc: glibc ? "present" : undefined };
 }
 
@@ -258,7 +307,7 @@ function locateLocally(options: LocateOptions, pin: SwarmreadyPin): Local {
   // A local binary needs no pinned one, so an unsupported host fails only after the local paths.
   let asset: Asset | undefined;
   try {
-    asset = pinnedFor(host, pin).asset;
+    asset = pinnedFor(host, pin, env).asset;
   } catch {
     asset = undefined;
   }
@@ -267,7 +316,7 @@ function locateLocally(options: LocateOptions, pin: SwarmreadyPin): Local {
   if (chosen !== "") return { found: explicit(chosen, job) };
   const found = onPath(job);
   if (found !== undefined) return { found: { ok: true, path: found, source: "path" } };
-  const pinnedHost = pinnedFor(host, pin);
+  const pinnedHost = pinnedFor(host, pin, env);
   const pinnedJob = { env, pin, asset: pinnedHost.asset, options };
   const cache = fromCache(pinnedJob, pinnedHost.target);
   return cache === undefined ? { job: pinnedJob, target: pinnedHost.target } : { found: cache };

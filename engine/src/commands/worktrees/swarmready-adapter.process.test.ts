@@ -527,3 +527,13 @@ void test("a git common directory ending in a space is kept whole", async (t) =>
   assert.equal(report.ok, true, report.line);
   assert.equal(shapes.length, 1);
 });
+
+void test("the unfiltered Linux listing passes no selector and nothing that mutates", async (t) => {
+  for (const mode of ["manual", "auto"] as const) {
+    const { calls, shapes } = await run(t, { operation: "preview", mode }, [[eligible("/w/a")]]);
+    assert.deepEqual(shapes, ["retire"]);
+    for (const flag of ["--apply", "--mode", "--path", "--branch"])
+      assert.equal(calls[0]?.args.includes(flag), false, flag);
+    assert.equal(calls[0]?.args.includes("none"), false, "--ownership none");
+  }
+});

@@ -891,7 +891,13 @@ no_build() {
 
 run_signed_cached() {
   # Use a subshell for the lookup so a miss preserves the legacy pin.
-  cached=$(read_record && signed_row "$host" && verified 2>/dev/null && printf '%s\n' "$native") || return 1
+  cached=$(read_record && signed_row "$host" && verified 2>/dev/null && printf '%s\n' "$native") || {
+    # A binary that is there but fails verification is not the same as none.
+    if (read_record && signed_row "$host" && { [ -e "$native" ] || [ -h "$native" ]; }) 2>/dev/null; then
+      signed_bad=true
+    fi
+    return 1
+  }
   run_native "$cached" "$@"
 }
 
@@ -995,6 +1001,9 @@ engine_only_fail() {
       require) cause='AO_NATIVE=require needs a verified engine'
         action="unset AO_NATIVE or run sh \"$scripts/orch\" install" ;;
     esac
+    if "${signed_bad:-false}"; then
+      case $1 in miss|require) cause='invalid engine marker' action="run sh \"$scripts/orch\" install" ;; esac
+    fi
     printf 'note: worktrees requires the TypeScript engine (%s); 0 worktrees were deleted\naction: %s and rerun\n' "$cause" "$action" >&2
     exit 1
   fi
@@ -1059,6 +1068,7 @@ skill_dispatch() {
   node_need=
   engine_only=false
   bg_started=false
+  signed_bad=false
   skill=${scripts%/*}
   install=false
   bundle=

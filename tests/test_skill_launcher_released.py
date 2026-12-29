@@ -90,6 +90,29 @@ class ReleasedCommands(unittest.TestCase):
                     self.assertIn(f"({cause}); 0 worktrees were deleted\n".encode(), result.stderr)
                     self.assertIn(f'run sh "{self.scripts}/orch" install and rerun\n'.encode(), result.stderr)
 
+    def test_worktrees_tells_a_corrupt_signed_cache_from_a_missing_one(self):
+        (self.scripts / "orch.py").write_text("import sys\nsys.exit(97)\n")
+        (self.scripts / "engine.txt").unlink()
+        skill = self.scripts.parent
+        (skill / "SKILL.md").write_text('---\nmetadata:\n  version: "1.2.3"\n---\n')
+        identity = hashlib.sha256(b"1.2.3\n").hexdigest()
+        sha = hashlib.sha256(self.payload.read_bytes()).hexdigest()
+        (self.cache / f"identity-{identity}").write_text(f"1.2.3 {base.TARGET} {sha} {'a' * 64}\n")
+        for name, shell in base.SHELLS.items():
+            self.shell = shell
+            with self.subTest(shell=name, cache="corrupt"):
+                (self.final.parent / "orch.verified").write_text("not the marker\n")
+                for env in ({}, {"AO_NATIVE": "require"}):
+                    result = self.call("worktrees", "--retire", AO_ENGINE_INSTALL="off", **env)
+                    self.assertEqual((result.returncode, result.stdout), (1, b""), result.stderr)
+                    self.assertIn(b"(invalid engine marker); 0 worktrees were deleted\n", result.stderr)
+        self.final.unlink()
+        for name, shell in base.SHELLS.items():
+            self.shell = shell
+            with self.subTest(shell=name, cache="missing"):
+                result = self.call("worktrees", "--retire", AO_ENGINE_INSTALL="off")
+                self.assertIn(b"(not installed); 0 worktrees were deleted\n", result.stderr)
+
     def test_commands_off_list_and_inherited_signal_stay_in_python(self):
         probe_py = self.scripts / "orch.py"
         probe_py.write_text(

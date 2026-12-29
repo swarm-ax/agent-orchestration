@@ -63,6 +63,22 @@ function preview(run: Run, bulk: boolean): Answer {
   return { rows: filtered(run, answer.rows), failure: answer.failure };
 }
 
+/**
+ * A call that may retire. Once it started, an answer outside the contract says nothing about what
+ * was removed, so it is indeterminate; the rows it did give stay.
+ */
+function mutate(run: Run, args: string[]): Answer {
+  const unknown = (cause: string) =>
+    `retirement outcome is indeterminate (${cause}); check git worktree list, then rerun`;
+  try {
+    const answer = call(run, "retire", args);
+    if (answer.unanswered !== true) return answer;
+    return { rows: answer.rows, failure: unknown(String(answer.failure)), unanswered: true };
+  } catch (error) {
+    return { rows: [], failure: unknown(messageOf(error)), unanswered: true };
+  }
+}
+
 /** `--apply --path` leaves the advisory alone, so an unfiltered preview refreshes it. */
 function refresh(run: Run): void {
   try {
@@ -85,25 +101,19 @@ function apply(run: Run, paths: string[]): Answer {
   let failure: string | undefined;
   let unanswered = false;
   for (const group of groups) {
-    let answer: Answer;
-    try {
-      answer = call(run, "retire", [...group.flatMap((path) => ["--path", path]), ...flags]);
-    } catch (error) {
-      // The call may have removed something, so this group's outcome is unknown.
-      const cause = `${messageOf(error)}; check git worktree list, then rerun`;
-      const unknown = (path: string): SwarmreadyRow => ({
-        verdict: "indeterminate",
-        reason: "indeterminate",
-        message: cause,
-        path,
-      });
-      rows.push(...group.map(unknown));
-      failure = cause;
-      unanswered = true;
-      break;
-    }
+    const answer = mutate(run, [...group.flatMap((path) => ["--path", path]), ...flags]);
     rows.push(...answer.rows);
     failure = answer.failure;
+    if (answer.unanswered === true) {
+      unanswered = true;
+      const answered = new Set<string>();
+      for (const row of answer.rows) if (row.path !== undefined) answered.add(row.path);
+      for (const path of group) {
+        if (answered.has(path)) continue;
+        const message = String(failure);
+        rows.push({ verdict: "indeterminate", reason: "indeterminate", message, path });
+      }
+    }
     if (failure !== undefined) break;
   }
   return { rows, failure, unanswered };
@@ -122,7 +132,7 @@ function retire(run: Run, policy: WorktreePolicy): Answer {
       const scoped: string[] = ["--mode", "auto"];
       if (branch !== undefined) scoped.push("--branch", branch);
       if (detached === true) scoped.push("--detached");
-      const answer = call(run, "retire", scoped);
+      const answer = mutate(run, scoped);
       // Unfiltered `--mode auto` refreshes the advisory itself; `--branch` does not.
       if (branch !== undefined && answer.rows.some(isRetired)) refresh(run);
       return answer;

@@ -96,3 +96,15 @@ void test("orch worktrees refuses unusable arguments before any call", (t) => {
   assert.ok(orch(host, ["--help"]).stdout.includes("--path DIR"));
   assert.deepEqual(host.calls(), []);
 });
+
+void test("orch worktrees warns about an override for its removed runtime choice", (t) => {
+  const host = fakeHost(t, answers([]));
+  fs.writeFileSync(
+    host.assets,
+    "preferences:\n  runtime:\n    slice_overrides:\n      worktrees: node\n",
+  );
+  assert.equal(
+    orch(host, []).stderr,
+    "warning: remove preferences.runtime.slice_overrides['worktrees'] (invalid entry)\n",
+  );
+});

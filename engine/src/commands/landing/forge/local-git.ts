@@ -46,6 +46,8 @@ export interface LocalGitPorts {
   readonly clock: () => number;
   /** `core._git_deadline`: the monotonic deadline land-check sets for its git reads, or null. */
   readonly gitDeadline: number | null;
+  /** Only a test passes it: the host whose command forms the worktree advice prints. */
+  readonly platform?: NodeJS.Platform;
 }
 
 /** `remaining_deadline`'s `TimeoutError("wait-checks budget expired")`. */

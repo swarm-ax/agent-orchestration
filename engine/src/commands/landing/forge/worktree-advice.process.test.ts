@@ -143,7 +143,9 @@ for op in json.load(sys.stdin):
     wt._worktree_git = given(op["refs"], op["listed"]) if "refs" in op else guarded
     a = argparse.Namespace(repo=op["repo"], assets=op["assets"], adapter=op["adapter"])
     try:
-        out.append(["ok", wt.landing_advice(core, a, op["head"])])
+        advice = wt.landing_advice(core, a, op["head"])
+        # The engine names 'orch worktrees'; unchanged Python still names 'orch.py'.
+        out.append(["ok", advice.replace("orch.py worktrees", "orch worktrees")])
     except Exception as exc:
         out.append(["raise", type(exc).__name__])
 print(json.dumps(out))
@@ -188,7 +190,13 @@ const PORTS: AdvicePorts = {
   repoDir: (directory) => checkoutRoot(directory, ENV),
   assetsFile: (a) => String(a["assets"]),
 };
-const GIT: LocalGitPorts = { exec: spawnExec, env: ENV, clock: () => 0, gitDeadline: null };
+const GIT: LocalGitPorts = {
+  exec: spawnExec,
+  env: ENV,
+  clock: () => 0,
+  gitDeadline: null,
+  platform: "linux",
+};
 
 function operations(count: number): Op[] {
   const gen = generator(617_51);

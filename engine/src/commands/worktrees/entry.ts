@@ -17,6 +17,7 @@ import {
   type RetireRequest,
   type SwarmreadyRow,
 } from "./swarmready-adapter.ts";
+import { staleOverride } from "./worktree-policy.ts";
 
 const usage =
   "usage: orch worktrees [--repo DIR] [--retire] [--branch BRANCH | --path DIR] [--adapter github]";
@@ -115,6 +116,8 @@ export async function runWorktrees(args: string[]): Promise<number> {
     process.stderr.write(`${usage}\n${request.usageAction}\n`);
     return 2;
   }
+  const stale = staleOverride(request.assetsFile);
+  if (stale !== undefined) process.stderr.write(stale + "\n");
   const report = await retireWorktrees(request);
   const lines = [...report.rows.map(rowLine), report.line ?? "action: ok"];
   process.stdout.write(lines.join("\n") + "\n");

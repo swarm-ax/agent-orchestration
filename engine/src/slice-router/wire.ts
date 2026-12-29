@@ -17,6 +17,7 @@ import {
 import {
   PORTED_COMMANDS,
   pythonRefusal,
+  WORKTREES_OVERRIDE,
   routeCommand,
   type Env,
   type RouteContext,
@@ -382,6 +383,12 @@ function bridgeCall(
   return options.beforeRun(argv, { ...ctx, stdout: options.stdout, stderr: options.stderr });
 }
 
+/** Routing drops the router's warnings; the one a removed command leaves is worth showing. */
+function warnStaleOverride(warnings: readonly string[], options: WireOptions): void {
+  if (warnings.includes(WORKTREES_OVERRIDE))
+    write(options.stderr, process.stderr, `warning: ${WORKTREES_OVERRIDE}\n`);
+}
+
 async function withoutPython(argv: readonly string[], options: WireOptions): Promise<number> {
   const env = options.env ?? process.env;
   const cwd = options.cwd ?? process.cwd();
@@ -398,6 +405,7 @@ async function withoutPython(argv: readonly string[], options: WireOptions): Pro
   if ("error" in loaded) return refuse(options, loaded.error);
   const route = routeContext(loaded.assets, env, options);
   const chosen = routeCommand(argv[0] ?? "", route);
+  warnStaleOverride(chosen.warnings, options);
   if (chosen.runtime === "unavailable") return refuse(options, chosen.reason);
   const result = await answer(argv, options, {
     route,
@@ -453,6 +461,7 @@ export async function runPorted(
   const { argv: runArgv, pythonPrefix: py } = bridged;
   if (ported.has(command)) {
     const route = routeContext(loaded.assets, env, options);
+    warnStaleOverride(routeCommand(command, route).warnings, options);
     // Only `hybrid` records.
     if (hybrid) route.lockMeter = lockMeter;
     const handled = await answer(runArgv, options, { route, env, cwd, py, ...call });
