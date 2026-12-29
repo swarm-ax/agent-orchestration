@@ -93,82 +93,83 @@ async function call(argv: string[], env: Record<string, string>, reason?: string
 }
 
 const FIXED_DAY = "2026-03-02T12:00:00.000Z";
+const pinClock = () => mock.timers.enable({ apis: ["Date"], now: Date.parse(FIXED_DAY) });
 
 await test("a hybrid call records command, subcommand, flag names, stage, outcome and time", async () => {
-  await atClockAsync(FIXED_DAY, async () => {
-    const at = box();
-    try {
-      await call(["policy", "--repo", "/secret/path", "--full"], at.env);
-      await call(["operator-turn", "status", "--owner=t-1"], at.env);
-      await call(["operator-turn", "acquire", "--owner", "t-1"], at.env);
-      const rows = at.lines().map(({ at: when, ms, ...rest }) => {
-        assert.equal(new Date(String(when)).toISOString(), when);
-        assert.equal(Number.isInteger(ms) && Number(ms) >= 0, true);
-        return rest;
-      });
-      assert.deepEqual(rows, [
-        { v: 1, command: "policy", flags: ["--repo", "--full"], stage: 1, exit: 3 },
-        { v: 1, command: "operator-turn", sub: "status", flags: ["--owner"], stage: 1, exit: 3 },
-        {
-          v: 1,
-          command: "operator-turn",
-          sub: "acquire",
-          flags: ["--owner"],
-          stage: null,
-          defer: "stage not approved",
-        },
-      ]);
-      assert.deepEqual(
-        [modeOf(join(at.folder, "..")), modeOf(at.folder), modeOf(at.file)],
-        [0o700, 0o700, 0o600],
-      );
-      assert.equal(at.text().split("\n").length, rows.length + 1);
-    } finally {
-      at.done();
-    }
-  });
+  pinClock();
+  const at = box();
+  try {
+    await call(["policy", "--repo", "/secret/path", "--full"], at.env);
+    await call(["operator-turn", "status", "--owner=t-1"], at.env);
+    await call(["operator-turn", "acquire", "--owner", "t-1"], at.env);
+    const rows = at.lines().map(({ at: when, ms, ...rest }) => {
+      assert.equal(new Date(String(when)).toISOString(), when);
+      assert.equal(Number.isInteger(ms) && Number(ms) >= 0, true);
+      return rest;
+    });
+    assert.deepEqual(rows, [
+      { v: 1, command: "policy", flags: ["--repo", "--full"], stage: 1, exit: 3 },
+      { v: 1, command: "operator-turn", sub: "status", flags: ["--owner"], stage: 1, exit: 3 },
+      {
+        v: 1,
+        command: "operator-turn",
+        sub: "acquire",
+        flags: ["--owner"],
+        stage: null,
+        defer: "stage not approved",
+      },
+    ]);
+    assert.deepEqual(
+      [modeOf(join(at.folder, "..")), modeOf(at.folder), modeOf(at.file)],
+      [0o700, 0o700, 0o600],
+    );
+    assert.equal(at.text().split("\n").length, rows.length + 1);
+  } finally {
+    mock.timers.reset();
+    at.done();
+  }
 });
 
 await test("no value of any argument reaches the file", async () => {
-  await atClockAsync(FIXED_DAY, async () => {
-    const at = box();
-    try {
-      const values = [SECRET, `--${SECRET}`, `-${SECRET}`, `--repo=${SECRET}`, "--", "--full"];
-      await call(["classify", ...values], at.env);
-      await call(["operator-turn", SECRET], at.env, SECRET);
-      await call(["policy"], at.env, `handler failed: ENOENT ${SECRET}`);
-      await call(["policy"], at.env, `${SECRET}: expected a top-level mapping`);
-      await call(["policy"], at.env, "repeated flag");
-      await call(["policy"], at.env, "default native preference; Node 26 runtime unavailable");
-      assert.equal(at.text().includes("S3cret"), false);
-      const rows = at.lines();
-      assert.deepEqual(rows[0]?.flags, ["--?", "--?", "--repo"]);
-      assert.equal(rows[1]?.sub, undefined);
-      assert.deepEqual(
-        rows.slice(1).map((row) => row.defer),
-        ["stage not approved", "handler failed", "other", "repeated flag", "Node 26 unavailable"],
-      );
-    } finally {
-      at.done();
-    }
-  });
+  pinClock();
+  const at = box();
+  try {
+    const values = [SECRET, `--${SECRET}`, `-${SECRET}`, `--repo=${SECRET}`, "--", "--full"];
+    await call(["classify", ...values], at.env);
+    await call(["operator-turn", SECRET], at.env, SECRET);
+    await call(["policy"], at.env, `handler failed: ENOENT ${SECRET}`);
+    await call(["policy"], at.env, `${SECRET}: expected a top-level mapping`);
+    await call(["policy"], at.env, "repeated flag");
+    await call(["policy"], at.env, "default native preference; Node 26 runtime unavailable");
+    assert.equal(at.text().includes("S3cret"), false);
+    const rows = at.lines();
+    assert.deepEqual(rows[0]?.flags, ["--?", "--?", "--repo"]);
+    assert.equal(rows[1]?.sub, undefined);
+    assert.deepEqual(
+      rows.slice(1).map((row) => row.defer),
+      ["stage not approved", "handler failed", "other", "repeated flag", "Node 26 unavailable"],
+    );
+  } finally {
+    mock.timers.reset();
+    at.done();
+  }
 });
 
 await test("the off switch leaves an existing folder and file as they are", async () => {
-  await atClockAsync(FIXED_DAY, async () => {
-    const at = box();
-    try {
-      ownFolder(at.folder);
-      writeFileSync(at.file, "kept\n");
-      chmodSync(at.file, 0o640);
-      await call(["classify"], { ...at.env, AO_ENGINE_RECORD: "0" });
-      assert.deepEqual(readdirSync(at.folder), [today()]);
-      assert.equal(at.text(), "kept\n");
-      assert.deepEqual([modeOf(at.folder), modeOf(at.file)], [0o700, 0o640]);
-    } finally {
-      at.done();
-    }
-  });
+  pinClock();
+  const at = box();
+  try {
+    ownFolder(at.folder);
+    writeFileSync(at.file, "kept\n");
+    chmodSync(at.file, 0o640);
+    await call(["classify"], { ...at.env, AO_ENGINE_RECORD: "0" });
+    assert.deepEqual(readdirSync(at.folder), [today()]);
+    assert.equal(at.text(), "kept\n");
+    assert.deepEqual([modeOf(at.folder), modeOf(at.file)], [0o700, 0o640]);
+  } finally {
+    mock.timers.reset();
+    at.done();
+  }
 });
 
 await test("ts, python and the off switch record nothing", async () => {
@@ -183,22 +184,22 @@ await test("ts, python and the off switch record nothing", async () => {
 });
 
 await test("without XDG_STATE_HOME the file is under HOME; with no absolute folder, nowhere", async () => {
-  await atClockAsync(FIXED_DAY, async () => {
-    const at = box();
-    try {
-      const { XDG_STATE_HOME: _, ...env } = at.env;
-      await call(["classify"], env);
-      assert.equal(
-        existsSync(join(env.HOME, ".local/state/agent-orchestration/engine-calls", today())),
-        true,
-      );
-      const relative = { ...at.env, XDG_STATE_HOME: "relative-state", HOME: "relative-home" };
-      await call(["classify"], relative);
-      assert.deepEqual([existsSync("relative-state"), existsSync("relative-home")], [false, false]);
-    } finally {
-      at.done();
-    }
-  });
+  pinClock();
+  const at = box();
+  try {
+    const { XDG_STATE_HOME: _, ...env } = at.env;
+    await call(["classify"], env);
+    assert.equal(
+      existsSync(join(env.HOME, ".local/state/agent-orchestration/engine-calls", today())),
+      true,
+    );
+    const relative = { ...at.env, XDG_STATE_HOME: "relative-state", HOME: "relative-home" };
+    await call(["classify"], relative);
+    assert.deepEqual([existsSync("relative-state"), existsSync("relative-home")], [false, false]);
+  } finally {
+    mock.timers.reset();
+    at.done();
+  }
 });
 
 /** One `classify` row written now; a start in the future makes `ms` 0, so every row is as long. */
@@ -261,7 +262,8 @@ await test("an existing folder with another mode is not adopted", () => {
 });
 
 await test("a link or a FIFO at the day file is not written, and does not block", () => {
-  atClock(FIXED_DAY, () => {
+  pinClock();
+  try {
     for (const kind of ["link", "fifo", "fifo with a reader"]) {
       const at = box();
       let reader = -1;
@@ -284,28 +286,30 @@ await test("a link or a FIFO at the day file is not written, and does not block"
         at.done();
       }
     }
-  });
+  } finally {
+    mock.timers.reset();
+  }
 });
 
 await test("another user's day file is not written", () => {
-  atClock(FIXED_DAY, () => {
-    const at = box();
-    const uid = process.getuid?.() ?? 0;
-    try {
-      ownFolder(at.folder);
-      writeFileSync(at.file, "kept\n");
-      // The folder is looked at first and is ours; the file is not.
-      let looks = 0;
-      mock.method(process as { getuid: () => number }, "getuid", () =>
-        looks++ === 0 ? uid : uid + 1,
-      );
-      record(at.env);
-      assert.equal(at.text(), "kept\n");
-    } finally {
-      mock.restoreAll();
-      at.done();
-    }
-  });
+  pinClock();
+  const at = box();
+  const uid = process.getuid?.() ?? 0;
+  try {
+    ownFolder(at.folder);
+    writeFileSync(at.file, "kept\n");
+    // The folder is looked at first and is ours; the file is not.
+    let looks = 0;
+    mock.method(process as { getuid: () => number }, "getuid", () =>
+      looks++ === 0 ? uid : uid + 1,
+    );
+    record(at.env);
+    assert.equal(at.text(), "kept\n");
+  } finally {
+    mock.restoreAll();
+    mock.timers.reset();
+    at.done();
+  }
 });
 
 /** Runs `body` with the clock fixed at `at`. */
@@ -313,15 +317,6 @@ function atClock(when: string, body: () => void) {
   mock.timers.enable({ apis: ["Date"], now: Date.parse(when) });
   try {
     body();
-  } finally {
-    mock.timers.reset();
-  }
-}
-
-async function atClockAsync(when: string, body: () => Promise<void>) {
-  mock.timers.enable({ apis: ["Date"], now: Date.parse(when) });
-  try {
-    await body();
   } finally {
     mock.timers.reset();
   }
@@ -347,38 +342,38 @@ await test("each UTC day has its own file, and the reader reads them oldest firs
 });
 
 await test("a day file at the limit gets no more lines", () => {
-  atClock(FIXED_DAY, () => {
-    const at = box();
-    try {
-      ownFolder(at.folder);
-      writeFileSync(at.file, "x".repeat(DAY_LIMIT - 2) + "\n");
-      record(at.env);
-      const size = statSync(at.file).size;
-      assert.equal(size > DAY_LIMIT, true);
-      writeFileSync(at.file, "x".repeat(DAY_LIMIT - 1) + "\n");
-      record(at.env);
-      assert.equal(statSync(at.file).size, DAY_LIMIT);
-    } finally {
-      at.done();
-    }
-  });
+  pinClock();
+  const at = box();
+  try {
+    ownFolder(at.folder);
+    writeFileSync(at.file, "x".repeat(DAY_LIMIT - 2) + "\n");
+    record(at.env);
+    const size = statSync(at.file).size;
+    assert.equal(size > DAY_LIMIT, true);
+    writeFileSync(at.file, "x".repeat(DAY_LIMIT - 1) + "\n");
+    record(at.env);
+    assert.equal(statSync(at.file).size, DAY_LIMIT);
+  } finally {
+    mock.timers.reset();
+    at.done();
+  }
 });
 
 await test("an overlong line is skipped", () => {
-  atClock(FIXED_DAY, () => {
-    const at = box();
-    try {
-      record(at.env, Array<string>(1000).fill("-x"));
-      record(at.env);
-      assert.deepEqual(
-        at.lines().map((row) => row.flags),
-        [[]],
-      );
-      assert.equal(at.text().split("\n").length, 2);
-    } finally {
-      at.done();
-    }
-  });
+  pinClock();
+  const at = box();
+  try {
+    record(at.env, Array<string>(1000).fill("-x"));
+    record(at.env);
+    assert.deepEqual(
+      at.lines().map((row) => row.flags),
+      [[]],
+    );
+    assert.equal(at.text().split("\n").length, 2);
+  } finally {
+    mock.timers.reset();
+    at.done();
+  }
 });
 
 await test("a day's first record deletes day files past the age limit, and nothing else", () => {
@@ -406,44 +401,44 @@ await test("a day's first record deletes day files past the age limit, and nothi
 });
 
 await test("the reader skips and counts torn and invalid lines, and returns the rest", () => {
-  atClock(FIXED_DAY, () => {
-    const at = box();
-    try {
-      record(at.env);
-      const good = at.text();
-      const broken = [
-        ['"v":1', '"v":2'],
-        ['"at":', '"was":'],
-        ['"command":"classify"', '"command":1'],
-        ['"flags":[]', '"flags":{}'],
-        ['"ms":0', '"ms":"0"'],
-      ] as const;
-      const invalid = ["null", "[1]", "7", ...broken.map(([a, b]) => good.replace(a, b).trim())];
-      const torn = good.slice(0, 20);
-      writeFileSync(at.file, `${good}${invalid.join("\n")}\n\n${torn}${good}${good}${torn}`);
-      const read = readRecords(at.env);
-      assert.equal(read.records.length, 2);
-      // Each invalid row, the torn line that took the next row with it, and the torn tail.
-      assert.equal(read.skipped, invalid.length + 2);
-    } finally {
-      at.done();
-    }
-  });
+  pinClock();
+  const at = box();
+  try {
+    record(at.env);
+    const good = at.text();
+    const broken = [
+      ['"v":1', '"v":2'],
+      ['"at":', '"was":'],
+      ['"command":"classify"', '"command":1'],
+      ['"flags":[]', '"flags":{}'],
+      ['"ms":0', '"ms":"0"'],
+    ] as const;
+    const invalid = ["null", "[1]", "7", ...broken.map(([a, b]) => good.replace(a, b).trim())];
+    const torn = good.slice(0, 20);
+    writeFileSync(at.file, `${good}${invalid.join("\n")}\n\n${torn}${good}${good}${torn}`);
+    const read = readRecords(at.env);
+    assert.equal(read.records.length, 2);
+    // Each invalid row, the torn line that took the next row with it, and the torn tail.
+    assert.equal(read.skipped, invalid.length + 2);
+  } finally {
+    mock.timers.reset();
+    at.done();
+  }
 });
 
 await test("a last line with no newline is skipped, even one that parses", () => {
-  atClock(FIXED_DAY, () => {
-    const at = box();
-    try {
-      record(at.env);
-      const good = at.text();
-      writeFileSync(at.file, `${good}${good.trim()}`);
-      const read = readRecords(at.env);
-      assert.deepEqual([read.records.length, read.skipped], [1, 1]);
-    } finally {
-      at.done();
-    }
-  });
+  pinClock();
+  const at = box();
+  try {
+    record(at.env);
+    const good = at.text();
+    writeFileSync(at.file, `${good}${good.trim()}`);
+    const read = readRecords(at.env);
+    assert.deepEqual([read.records.length, read.skipped], [1, 1]);
+  } finally {
+    mock.timers.reset();
+    at.done();
+  }
 });
 
 await test("a day file gone after the listing is passed over, other failures are not", () => {

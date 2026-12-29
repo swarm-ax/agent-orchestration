@@ -27,6 +27,7 @@ export function fixture(run: (f: ReturnType<typeof setup>) => void, repoSuffix =
   }
 }
 function setup(dir: string, repoSuffix: string) {
+  const createdSec = Math.floor(Date.now() / 1000);
   const repo = join(dir, "repo" + repoSuffix),
     assets = join(dir, "assets.yaml"),
     calls = join(dir, "calls");
@@ -98,11 +99,9 @@ echo '[{"state":"'$state'","headRefOid":"${git("rev-parse", "HEAD")}","headRefNa
       assert.equal(lstatSync(path).mode & 0o777, 0o600);
       const at = Number(stamp);
       assert.ok(Number.isFinite(at));
-      if (window !== undefined) {
-        assert.ok(at >= window.beforeSec - 1 && at <= window.afterSec + 1);
-      } else {
-        assert.ok(at > 0 && at <= Math.ceil(Date.now() / 1000) + 1);
-      }
+      const minAt = (window?.beforeSec ?? createdSec) - 1;
+      const maxAt = (window?.afterSec ?? Math.ceil(Date.now() / 1000)) + 1;
+      assert.ok(at >= minAt && at <= maxAt);
       data = raw.replace('"at":' + stamp + ",", '"at":<time>,');
       rmSync(join(cacheDir, file));
     }
