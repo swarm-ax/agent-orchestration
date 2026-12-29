@@ -44,6 +44,8 @@ export function planGate(
   locks: ReviewsLock,
   invalidates?: TailInvalidates,
 ): () => boolean {
+  // The query journal already requires an absent gate index and verifies it before pass.
+  if (host.queryOnly === true) return () => false;
   const ledger = ledgerOf(host);
   const index = ledger + ".gates.json";
   const journal = invalidates === undefined ? createReadJournal() : host.journal;

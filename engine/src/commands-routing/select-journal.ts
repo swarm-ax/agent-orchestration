@@ -1,4 +1,5 @@
-import { join } from "node:path";
+import { lstatSync, realpathSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 import { watchPlansDir } from "../commands-dispatch/host-watch.ts";
 import { reviewsLockPath } from "../commands/landing/forge/state-files.ts";
@@ -6,7 +7,7 @@ import { LEDGER_LOCK } from "../commands/ledger/store.ts";
 import { textOf } from "../commands/ops/files.ts";
 import { createReadJournal, watchPlainGit, type ReadJournal } from "../commands/review/entry-e1.ts";
 import { deferOnUnsafeLock } from "../commands/shared/lock-db.ts";
-import { loadPolicy } from "../core/policy.ts";
+import { hasDroppedGitStateEnv, loadPolicy } from "../core/entry.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
 export type SelectInputs = {
@@ -54,45 +55,32 @@ export function selectJournal(pathsRoot?: string): SelectInputs {
   return { journal, read, bytes, check };
 }
 
-export function checkSelectPolicies(
-  journal: ReadJournal,
-  roots: readonly string[],
-  plainRoot?: string,
-): void {
-  let board = false;
-  try {
-    for (const root of new Set(roots)) {
-      const read = (file: string) => {
-        const path = join(root, file);
-        const entry = journal.readFile(path);
-        if (entry.kind === "absent") return undefined;
-        if (entry.kind !== "file" || (root === plainRoot && entry.symlink))
-          return deferNow("invalid policy");
-        return entry.bytes;
-      };
-      for (const file of [".agents/orchestration.md", "AGENTS.md"]) {
-        const bytes = read(file);
-        if (bytes !== undefined) new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-      }
-      if (root === plainRoot) {
-        const policy = loadPolicy(root, read);
-        if (policy.errors.length) deferNow("invalid policy");
-        board = policy.fields.has("Board");
-      }
-    }
-  } catch {
-    return deferNow("repository policy cannot be read");
+export { checkSelectPolicies } from "./select-policy.ts";
+
+// A missing .git at cwd alone could be a subdirectory or a bare repository.
+function outsideCheckout(root: string, env: RoutingEnv): boolean {
+  if (root !== env.cwd || hasDroppedGitStateEnv(env.env, [])) return false;
+  if (realpathSync.native(root) !== root) return false;
+  for (let dir = root; ; dir = dirname(dir)) {
+    for (const name of [".git", "HEAD"])
+      if (lstatSync(join(dir, name), { throwIfNoEntry: false })) return false;
+    if (dir === dirname(dir)) return true;
   }
-  if (board) deferNow("repository policy overrides Board options");
 }
 
 export function watchSelectCheckouts(
   journal: ReadJournal,
   roots: readonly string[],
   env: RoutingEnv,
+  outside?: () => void,
 ): string | undefined {
   for (const root of new Set(roots)) {
     try {
+      if (outside !== undefined && outsideCheckout(root, env)) {
+        outside();
+        journal.addCheck(() => outsideCheckout(root, env));
+        continue;
+      }
       watchPlainGit(journal, root, env.env, { mode: "refs", scoped: true });
     } catch (error) {
       journal.deferWrites();

@@ -1,6 +1,7 @@
-import { closeSync } from "node:fs";
+import { closeSync, lstatSync } from "node:fs";
 
 import {
+  archivesOf,
   linesOf,
   openSegment,
   streamLedgerLines,
@@ -164,4 +165,14 @@ export function saveArchiveCache(
   } catch {
     // Cache write failures must never change output or exit code.
   }
+}
+
+export function requireQueryOnly(journal: ReadJournal, file: string, env: RoutingEnv): void {
+  if (
+    env.env.AO_LEDGER_CACHE !== "0" &&
+    (lstatSync(file, { throwIfNoEntry: false }) !== undefined || archivesOf(file).length > 0)
+  )
+    deferNow("selection cache update");
+  if (journal.readFile(file + ".gates.json").kind !== "absent")
+    deferNow("query requires a gate update");
 }
