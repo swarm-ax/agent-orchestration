@@ -87,8 +87,8 @@ const policy: Case[] = [
   {
     name: "a standing grant does not open the emergency effort",
     edit: pref("approved_emergency: [gpt-6-2-sol@max]"),
-    flags: { "--current": "codex:gpt-6-2-sol@xhigh" },
-    reason: "next model or unrated rung",
+    flags: { "--current": "codex:gpt-6-2-sol@xhigh", "--available": "codex:gpt-6-2-sol" },
+    reason: "emergency escalation",
   },
   {
     name: "a conditional emergency grant needs Python",
