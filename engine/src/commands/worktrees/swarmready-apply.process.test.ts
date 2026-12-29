@@ -1,12 +1,13 @@
-// What the adapter deletes through a `swarmready` that, like 0.18.0, only previews without
+// What the adapter deletes through a `swarmready` that only previews without
 // `--apply` or `--mode auto`.
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
+import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { retireWorktrees } from "./swarmready-adapter.ts";
 import type { RetireRequest } from "./swarmready-call.ts";
-import { fakeHost, type FakeHost } from "./swarmready-fake.test.ts";
+import { answers, fakeHost, type FakeHost } from "./swarmready-fake.test.ts";
 
 const PREVIEW_UNLESS_APPLIED = `tree="\${CALLS%/*}/linked"
 answer() { printf '{"data":[{"path":"%s","branch":"topic","verdict":"%s","reason":"%s"}],"error":null}' "$tree" "$1" "$2"; }
@@ -33,6 +34,35 @@ function retire(host: FakeHost, request: Partial<RetireRequest>) {
 
 const setup = (t: TestContext) => fakeHost(t, PREVIEW_UNLESS_APPLIED);
 const mutating = (call: string) => call.includes(" --apply") || call.includes(" --mode auto");
+
+for (const visibility of [undefined, "strict", "unknown", "same-uid-visible"])
+  void test(`Linux process visibility for ${visibility ?? "an absent setting"}`, async (t) => {
+    const host = fakeHost(t, answers([]));
+    const config = join(host.top, "config", "swarmready");
+    fs.mkdirSync(config, { recursive: true });
+    fs.writeFileSync(
+      join(config, "worktree.json"),
+      JSON.stringify({ linuxProcessVisibility: visibility }),
+      { mode: 0o600 },
+    );
+    assert.equal((await retire(host, { operation: "preview" })).ok, true);
+    assert.equal((await retire(host, { path: host.tree })).ok, true);
+    assert.equal((await retire(host, { path: host.tree, operation: "preview" })).ok, true);
+    fs.writeFileSync(host.assets, AUTO);
+    assert.equal((await retire(host, { mode: "auto" })).ok, true);
+
+    const [preview = "", apply = "", inventory = "", auto = ""] = host.calls();
+    assert.ok(preview.startsWith("worktree retire ") && !mutating(preview));
+    assert.ok(apply.includes(`--path ${host.tree} --apply`));
+    assert.ok(inventory.startsWith("worktree inventory "));
+    assert.ok(auto.includes("--mode auto"));
+    for (const args of [preview, apply])
+      if (visibility === "same-uid-visible")
+        assert.ok(args.includes("--process-visibility same-uid-visible"));
+      else assert.ok(!args.includes("--process-visibility"));
+    for (const args of [inventory, auto]) assert.ok(!args.includes("--process-visibility"));
+    assert.ok(fs.existsSync(host.tree));
+  });
 
 void test("a preview passes no --apply and deletes nothing", async (t) => {
   const host = setup(t);

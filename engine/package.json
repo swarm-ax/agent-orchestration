@@ -32,7 +32,7 @@
     "@modelcontextprotocol/sdk": "1.32.3",
     "@oxlint/plugins": "1.97.0",
     "@swarm-ax/swarmready": "0.7.1",
-    "@swarm-ax/swarmready-tools": "0.18.0",
+    "@swarm-ax/swarmready-tools": "0.19.0",
     "@types/node": "^26.6.12",
     "fast-check": "4.11.0",
     "knip": "6.56.0",
