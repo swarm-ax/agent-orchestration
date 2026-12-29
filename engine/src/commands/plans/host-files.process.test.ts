@@ -207,7 +207,7 @@ const cases: Case[] = [
     files: local(ownerOnly.replace("| t-1 |", "| t-2 |")),
   },
   {
-    name: "pause with active emergency approvals defers before locking",
+    name: "pause lists due followups with active emergency approvals",
     command: "pause",
     args: localPause,
     files: {
@@ -217,7 +217,6 @@ const cases: Case[] = [
         "  approved_emergency: [codex:*]\n  board:",
       ),
     },
-    defers: "emergency approvals",
   },
   {
     name: "pause with an unmodeled group model list defers before locking",

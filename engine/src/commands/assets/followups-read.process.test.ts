@@ -94,6 +94,7 @@ function compare(
     stderr: oracle.stderr.replaceAll(py, en),
   });
   for (const name of ["assets.yaml", archive]) assert.deepEqual(bytes(en, name), bytes(py, name));
+  return oracle.stdout;
 }
 
 const modes = [
@@ -173,7 +174,9 @@ const modes = [
 ];
 
 for (const { name, flags, assets, archiveBody } of modes) {
-  await test(`followups ${name} matches Python`, (t) => compare(t, flags, assets, archiveBody));
+  await test(`followups ${name} matches Python`, (t) => {
+    compare(t, flags, assets, archiveBody);
+  });
 }
 
 await test("followups read defers unsupported bytes before locking or staging", (t) => {
@@ -229,11 +232,6 @@ const defers: { name: string; mode?: string[]; assets?: string; reason?: string 
     name: "F2 empty " + key,
     mode: [`--${key}=`],
   })),
-  { name: "F4 harness preferences", assets: heading + active + overlay },
-  {
-    name: "F6 duplicate partition models",
-    assets: heading.replace(provider, provider + duplicateGroups) + active,
-  },
   {
     name: "F7 ambiguous alias",
     assets:
@@ -265,29 +263,66 @@ for (const { name, mode = [], assets = heading + active, reason } of defers) {
   });
 }
 
-await test("R2 F1: a model shadowed by a lock carrier defers before observation", (t) => {
-  const groups =
-    "    groups:\n      - name: locks\n        models: [gpt-5.4]\n        exhausted_models: {gpt-5.4: 2027-01-01T00:00:00+00:00}\n      - name: quota\n        window: 5h\n        models: [gpt-5.4]\n";
-  const assets = heading.replace(provider, provider + groups) + active;
-  const home = seed(t, assets);
-  assert.deepEqual(runFollowups(args(home, []), { home }), {
-    status: "defer",
-    reason: "partitioned model shadowed by earlier group",
-  });
-  assert.equal(bytes(home, "assets.yaml")?.toString(), assets);
+await test("harness tier floors override shared preferences for listing", (t) => {
+  const assets = heading + active.replace("needs: any", "needs: T1") + overlay;
+  const setup = (home: string) =>
+    writeFileSync(join(home, "catalog.yaml"), catalog + "    scores: {high: 30}\n");
+  const mode = ["--available", "codex:gpt-5.4"];
+  assert.ok(compare(t, mode, assets, undefined, setup, "codex").startsWith("no followups"));
+  assert.ok(compare(t, mode, assets, undefined, setup, "t3").startsWith("followup due:"));
 });
 
-await test("R2 F1: catalog aliases cannot borrow an earlier partition", (t) => {
-  const groups =
-    "    groups:\n      - name: first\n        window: 5h\n        models: [gpt-5.4]\n      - name: later\n        window: 5h\n        models: [alias-54]\n";
-  const assets = heading.replace(provider, provider + groups) + active;
-  const home = seed(t, assets);
-  writeFileSync(join(home, "catalog.yaml"), catalog + "    aliases: [alias-54]\n");
-  assert.deepEqual(runFollowups(args(home, []), { home }), {
-    status: "defer",
-    reason: "partitioned model shadowed by earlier group",
-  });
-  assert.equal(bytes(home, "assets.yaml")?.toString(), assets);
+await test("overlapping partitions use their own quota and locks for inventory", (t) => {
+  const variants = [
+    duplicateGroups,
+    duplicateGroups.replace("name: first", "name: first\n        status: exhausted"),
+    duplicateGroups.replace("name: second", "name: second\n        policy: avoid"),
+    "    groups:\n      - name: locks\n        models: [gpt-5.4]\n        exhausted_models: {gpt-5.4: 2027-01-01T00:00:00+00:00}\n      - name: quota\n        window: 5h\n        models: [gpt-5.4]\n",
+    duplicateGroups.replace("models: [gpt-5.4]", "models: [alias-54]"),
+  ];
+  for (const groups of variants) {
+    const assets = heading.replace(provider, provider + groups) + active;
+    const setup = (home: string) =>
+      writeFileSync(join(home, "catalog.yaml"), catalog + "    aliases: [alias-54]\n");
+    compare(t, ["--due"], assets, undefined, setup);
+    compare(t, ["--available", "codex:gpt-5.4"], assets, undefined, setup);
+  }
+});
+
+await test("emergency approval eligibility matches Python in discovery and inventory", (t) => {
+  const common = heading.replace(provider, provider + "    used_percent: 40\n") + active + recorded;
+  const setup = (home: string) =>
+    writeFileSync(join(home, "catalog.yaml"), catalog + "    cost: emergency\n");
+  for (const approval of [
+    "gpt-5.4",
+    '"codex:*"',
+    "invalid",
+    "{target: gpt-5.4, until: 2026-12-26T00:00+00:00}",
+    "{target: gpt-5.4, until: 2026-12-24T00:00:00+00:00}",
+    "{target: gpt-5.4, when: {min_headroom: 60}}",
+    "{target: gpt-5.4, when: {min_headroom: 61}}",
+    "{target: gpt-5.4, when: {role: [reviewer]}}",
+    "{target: gpt-5.4, until: next-reset}",
+    "{target: gpt-5.4, until: next-reset, bound: [{scope: \"('codex', None, '')\", used_percent: 30}]}",
+    "target: gpt-5.4\n      until: next-reset\n      bound:\n        - scope: ('codex', None, '')\n          used_percent: 30\n        - scope: ('codex', None, '\\x61')\n          used_percent: 30",
+    "{target: gpt-5.4, until: next-reset, bound: [{scope: \"('codex', None, '')\", used_percent: 30}], backstop: 2026-12-24T00:00:00+00:00}",
+  ]) {
+    const assets = common + `preferences:\n  approved_emergency:\n    - ${approval}\n`;
+    compare(t, ["--due"], assets, undefined, setup);
+    compare(t, ["--available", "codex:gpt-5.4"], assets, undefined, setup);
+  }
+});
+
+await test("an effort grant unlocks only that effort and preserves pool effort restrictions", (t) => {
+  const setup = (home: string) =>
+    writeFileSync(join(home, "catalog.yaml"), catalog + "    scores: {high: 10, max: 80}\n");
+  const flags = ["--available", "codex:gpt-5.4"];
+  const base = heading + active.replace("needs: any", "needs: T1") + recorded;
+  const grant = "preferences:\n  approved_emergency: [gpt-5.4@max]\n";
+  assert.ok(compare(t, flags, base, undefined, setup).startsWith("no followups"));
+  assert.ok(compare(t, flags, base + grant, undefined, setup).startsWith("followup due:"));
+  const restricted = base.replace(provider, provider + "    efforts: [high]\n");
+  assert.ok(compare(t, flags, restricted + grant, undefined, setup).startsWith("no followups"));
 });
 
 function pauseTable(home: string, record: string) {

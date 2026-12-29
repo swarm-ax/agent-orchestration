@@ -5,10 +5,12 @@ import { pythonRegex } from "../../parity/regex.ts";
 import * as m from "../../reviewer-selection/entry.ts";
 import { pools, providerConfig } from "../../reviewer-selection/exposed.ts";
 import { offerModel } from "../../reviewer-selection/offers.ts";
+import { assetOffers } from "../assets/followup-pools.ts";
 import * as readiness from "../assets/followups-readiness.ts";
 type Reset = { ms: number; offset: number };
 type Limit = { ps: string; gs: string; lock: Reset | undefined; low: boolean };
 type Pool = YamlMap | undefined;
+type QuotaOffer = { pair: string; group: Pool };
 type Readiness = { matched: boolean; usable: boolean; reset: Reset | undefined };
 const maps = (v: unknown): YamlMap[] => (Array.isArray(v) ? v.filter((g) => g instanceof Map) : []);
 const calendar = pythonRegex("^[0-9]{4}-?[0-9]{2}-?[0-9]{2}");
@@ -69,8 +71,10 @@ export function scanFollowupQuota(
   const resolve = m.resolver(catalog);
   const avoid = m.avoidMatch(assets, resolve);
   const emergencyAccess = m.standingEmergencyAccess(assets, catalog, now);
-  const offers: readonly { pair: string; group?: YamlMap }[] =
-    available?.map((pair) => ({ pair })) ?? readiness.assetOffers(assets, catalog, false);
+  const offers =
+    available === undefined
+      ? assetOffers(assets, catalog).map(({ pair, group }): QuotaOffer => ({ pair, group }))
+      : available.map((pair): QuotaOffer => ({ pair, group: undefined }));
   const view = m.checkedView(assets);
   const rows = pools(view.assets);
   const canonical = view.poolId;

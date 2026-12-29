@@ -5,7 +5,8 @@ import {
 } from "../../commands-routing/types.ts";
 import { strip } from "../../core/yaml.ts";
 import { stripUrlCredentials } from "../../plan-catalog/ref-credentials.ts";
-import { finish, guarded, handled, type CommandResult } from "../shared/result.ts";
+import { deferNow, finish, guarded, handled, type CommandResult } from "../shared/result.ts";
+import { rejectUnknown } from "./followups-read.ts";
 import { detectHarness } from "./provider-aliases.ts";
 
 export function readDiscovery(
@@ -83,4 +84,65 @@ export function withFollowupRefs(
     stdout: result.stdout,
     stderr: refAdvisory + result.stderr,
   };
+}
+
+type Op = "add" | "done" | "rekey" | "expire" | "stale" | "restore" | "list";
+export type Args = { vals: Map<string, string>; flags: Set<string>; op: Op };
+const VALID_KINDS = new Set(["ui-review", "preferred-review", "resume"]);
+const OPS = new Set(["--add", "--expire", "--done", "--rekey", "--stale", "--restore"]);
+const BOOL = " --add --expire --on-recovery --due --full --stale ";
+const VAL =
+  " --assets --catalog --ledger --now --done --rekey --entry --kind --ref --needs --after --plans-dir --available --restore ";
+
+function validateFlagValue(flag: string, val: string): void {
+  if (["--assets", "--catalog", "--ledger"].includes(flag) && val.trim() === "")
+    deferNow("empty path option needs Python");
+  if (flag === "--kind" && !VALID_KINDS.has(val)) deferNow("invalid --kind needs Python");
+}
+function readFlag(
+  argv: readonly string[],
+  i: number,
+  vals: Map<string, string>,
+  flags: Set<string>,
+  ops: string[],
+): number {
+  const tok = argv[i] ?? "";
+  const eq = tok.indexOf("=");
+  const flag = eq === -1 ? tok : tok.slice(0, eq);
+  if (BOOL.includes(` ${flag} `)) {
+    if (eq !== -1) deferNow(`unexpected value for ${flag}`);
+    flags.add(flag);
+    if (OPS.has(flag)) ops.push(flag.slice(2));
+    return i;
+  }
+  if (!VAL.includes(` ${flag} `)) deferNow(`unsupported flag ${flag}`);
+  const val = eq === -1 ? argv[i + 1] : tok.slice(eq + 1);
+  if (val === undefined || (eq === -1 && val.startsWith("-")))
+    deferNow(`option value needs Python: ${flag}`);
+  validateFlagValue(flag, val);
+  if (flag === "--needs" && val === "") vals.delete(flag);
+  else vals.set(flag, val);
+  if (OPS.has(flag)) ops.push(flag.slice(2));
+  return eq === -1 ? i + 1 : i;
+}
+export function parseArgs(argv: readonly string[]): Args {
+  const unknown: string[] = [];
+  const vals = new Map<string, string>();
+  const flags = new Set<string>();
+  const ops: string[] = [];
+  for (let i = 1; i < argv.length; i++) {
+    const tok = argv[i] ?? "";
+    const flag = tok.split("=")[0] ?? "";
+    if (["--archive", "--all", "--provider"].includes(flag)) {
+      unknown.push(tok);
+      while (argv[i + 1] !== undefined && argv[i + 1]?.startsWith("-") === false)
+        unknown.push(argv[++i] ?? "");
+    } else i = readFlag(argv, i, vals, flags, ops);
+  }
+  if (new Set(ops).size > 1) deferNow("conflicting followups operations");
+  if (unknown.length) rejectUnknown(unknown);
+  const op = (ops[0] ?? "list") as Op;
+  if ((op === "done" || op === "restore") && vals.get(`--${op}`) === "")
+    deferNow("empty followup selector needs Python");
+  return { vals, flags, op };
 }

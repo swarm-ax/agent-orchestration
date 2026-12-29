@@ -102,7 +102,9 @@ export function usableInPool(
   closed: readonly string[],
 ): boolean {
   const { catalog, assets, now, resolve } = scan;
-  if (model.get("cost") === "emergency" || model.get("rating") === "unrated") return false;
+  const grant = scan.access?.(model, provider);
+  if (!(grant?.allowed ?? model.get("cost") !== "emergency")) return false;
+  if (model.get("rating") === "unrated") return false;
   if (modelPolicy(pool, mid, model, group, avoidMatch(assets, resolve)) === "avoid") return false;
   if (group !== undefined) {
     const lock = modelLock(group, mid, model, now);
@@ -113,10 +115,16 @@ export function usableInPool(
       return false;
   }
   const name = group !== undefined && !carriesLocks(group) ? group.get("name") : undefined;
-  const blocked = instanceBlocked(pool, emergencyEfforts(catalog), mid, model, resolve);
+  const blocked = instanceBlocked(
+    pool,
+    grant?.blocked ?? emergencyEfforts(catalog),
+    mid,
+    model,
+    resolve,
+  );
   return matches(
     need,
-    { model, blocked, provider, group: typeof name === "string" ? name : undefined },
+    { model, blocked, provider, group: truthy(name) ? textOf(name, "a group name") : undefined },
     tierFloors(assets),
   );
 }
