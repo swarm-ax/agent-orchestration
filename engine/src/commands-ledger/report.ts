@@ -6,7 +6,6 @@
  */
 import { resolve } from "node:path";
 
-import { safeRef } from "../commands/ledger/attempt.ts";
 import { shellQuote } from "../supervision/text.ts";
 import {
   parseLocated,
@@ -21,6 +20,7 @@ import { reportClock } from "./report-clock.ts";
 import { reportContext, reportLanguage } from "./report-host.ts";
 import { scanReport, recordReport, reportLedger, type ReportMatches } from "./report-lock.ts";
 import { reportPlan, type PlanRefresh } from "./report-plan.ts";
+import { localReportEvent } from "./report-row.ts";
 import {
   deferNow,
   guarded,
@@ -93,7 +93,7 @@ export function runReport(argv: readonly string[], input: LedgerEnv): LedgerComm
     if (env.assetsPath.startsWith("~") || env.assetsPath.startsWith("//"))
       deferNow("assets path needs Python");
     const event = text(flags, "--event");
-    if (!safeRef(event)) deferNow("event id needs Python");
+    if (!localReportEvent(event)) deferNow("event id needs Python");
     const kind = text(flags, "--kind");
     const caller = reportingCaller(env, checkout);
     const wall = new Date();
