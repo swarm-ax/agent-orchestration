@@ -18,6 +18,7 @@ export { unreadableOffer } from "./assets-shape.ts";
 import {
   datedFollowups,
   projectFollowups,
+  projectSelectPreferences,
   projectSelectQuotaMetadata,
   withoutOrchestrator,
 } from "./select-asset-validation.ts";
@@ -144,7 +145,8 @@ function untrackedAssets(
       selectParity === true || selectQuotaMetadata === true || query === true
         ? projectSelectQuotaMetadata(projected)
         : projected;
-    return ownOrchestratorPrefs === true ? withoutOrchestrator(checked) : checked;
+    const sliced = selectParity === true ? projectSelectPreferences(checked) : checked;
+    return ownOrchestratorPrefs === true ? withoutOrchestrator(sliced) : sliced;
   };
   const closed =
     lockFree === true

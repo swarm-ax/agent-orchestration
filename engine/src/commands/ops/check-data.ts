@@ -380,3 +380,77 @@ export function transferring(assets: YamlMap): boolean {
   const transfers = withoutPython() ? preference(assets, "review.repo_transfers") : undefined;
   return transfers instanceof Map && transfers.size > 0;
 }
+
+// Slice 3 field rules shared by the closed assets reader and the full-select check projection.
+// `check` still validates `followups` via `plainFollowups` (needs catalog) and preferences via
+// `plainPreferences`. Untracked `select` matches Python's `_read_assets(validate=True)` tolerance
+// while leaving undated follow-up maps to `datedFollowups` and unknown keys to defer.
+type AssetsFieldRule = { readonly check?: Rule; readonly select: Rule };
+const tolerantSelect: Rule = () => true;
+const selectFollowups: Rule = (value) =>
+  value === null || typeof value === "string" || value instanceof Map || Array.isArray(value);
+
+const SELECT_ROOT_FIELDS: Readonly<Record<string, AssetsFieldRule>> = {
+  followups: { select: selectFollowups },
+};
+
+const SELECT_PREFERENCE_FIELDS: Readonly<Record<string, AssetsFieldRule>> = {
+  board: { select: tolerantSelect },
+  exhausted_threshold: { select: tolerantSelect },
+  fleet: { select: tolerantSelect },
+  ledger: { select: tolerantSelect },
+  new_conversations: { select: tolerantSelect },
+  retro: { select: tolerantSelect },
+  supervision: { select: tolerantSelect },
+  tick: { select: tolerantSelect },
+  ui_fallback: { select: tolerantSelect },
+};
+
+function selectModeRules(fields: Readonly<Record<string, AssetsFieldRule>>): [string, Rule][] {
+  return Object.entries(fields).map(([key, field]) => [key, field.select]);
+}
+
+/** Root field rules in `select` mode for the closed assets reader. */
+export function selectRootRules(): [string, Rule][] {
+  return selectModeRules(SELECT_ROOT_FIELDS);
+}
+
+/** `preferences` rule for the closed assets reader: non-maps match Python's `_preference_value`. */
+export function selectPreferencesRule(known: ReadonlyMap<string, Rule>): Rule {
+  const shared = new Map(selectModeRules(SELECT_PREFERENCE_FIELDS));
+  return (value) =>
+    !(value instanceof Map) ||
+    [...value].every(([key, item]) => (shared.get(key) ?? known.get(key))?.(item) === true);
+}
+
+/** Project slice-3 fields out of the check-only view without altering `host.assets`. */
+export function selectPreferenceProjection(assets: YamlMap): YamlMap {
+  let projected = assets;
+  const followups = assets.get("followups");
+  if (Array.isArray(followups) && followups.some((entry) => !(entry instanceof Map))) {
+    const kept: YamlValue[] = [];
+    for (const entry of followups) if (entry instanceof Map) kept.push(entry);
+    if (projected === assets) projected = new Map(assets);
+    projected.set("followups", kept);
+  }
+  if (!assets.has("preferences")) return projected;
+  const preferences = assets.get("preferences");
+  if (!(preferences instanceof Map)) {
+    if (projected === assets) projected = new Map(assets);
+    projected.delete("preferences");
+    return projected;
+  }
+  const read = new Map<string, YamlValue>();
+  preferences.forEach((value, key) => {
+    if (
+      !Object.hasOwn(SELECT_PREFERENCE_FIELDS, key) ||
+      SELECT_PREFERENCE_FIELDS[key]?.select(value) !== true
+    )
+      read.set(key, value);
+  });
+  if (read.size !== preferences.size) {
+    if (projected === assets) projected = new Map(assets);
+    projected.set("preferences", read);
+  }
+  return projected;
+}

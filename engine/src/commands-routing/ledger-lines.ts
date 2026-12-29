@@ -5,6 +5,7 @@ import { nonIterableFollowups, staleNote } from "../outcomes/followups.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { Defer } from "../reviewer-selection/text.ts";
 import type { SelectHost } from "./select-host.ts";
+import type { RoutingEnv } from "./types.ts";
 import { deferNow } from "./types.ts";
 
 /** An `until` that names a reset rather than a time (`APPROVAL_RESET`, or `next-reset`). */
@@ -43,4 +44,13 @@ export function ledgerLines(
   }
   if (pendingApproval(host.assets)) deferNow("ledger lines: a pending approval");
   return note === undefined ? [] : [note];
+}
+
+/** Stale follow-up note for the direct route, which never stamps undated entries. */
+export function directStaleNote(assets: YamlMap, env: RoutingEnv): string | undefined {
+  const now = {
+    ms: env.clock?.ms ?? Date.now(),
+    offsetMinutes: env.clock?.offsetMinutes ?? -new Date().getTimezoneOffset(),
+  };
+  return staleNote(assets, now, false);
 }

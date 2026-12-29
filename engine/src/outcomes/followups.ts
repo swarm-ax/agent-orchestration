@@ -37,7 +37,7 @@ export function followupEntries(assets: YamlMap): YamlMap[] {
 }
 
 /** `_expired_followup`: older than `followups.expire_after_days` by its newest date. */
-export function expired(entry: YamlMap, assets: YamlMap, now: Now): boolean {
+export function expired(entry: YamlMap, assets: YamlMap, now: Now, stampUndated = true): boolean {
   const own = preference(assets, "followups.expire_after_days");
   const policy = preference(assets, "followups");
   const decimal = policy instanceof Map && isWholeDecimal(policy, "expire_after_days");
@@ -49,7 +49,8 @@ export function expired(entry: YamlMap, assets: YamlMap, now: Now): boolean {
     const at = stampOf(entry.get(key), isWholeDecimal(entry, key));
     if (at !== undefined && (stamp === undefined || at > stamp)) stamp = at;
   }
-  if (stamp === undefined) return defer("an undated entry, which Python stamps");
+  if (stamp === undefined)
+    return stampUndated ? defer("an undated entry, which Python stamps") : false;
   return days > 0 && now.ms * 1000 - stamp > days * DAY_MICROS;
 }
 
@@ -105,6 +106,13 @@ export function dueFollowups(
       for (const { entry, usable } of due) {
         if (held?.has(entry) === true) continue;
         const rawKind = entry.get("kind");
+        if (rawKind instanceof Map || Array.isArray(rawKind)) defer("unhashable follow-up kind");
+        if (
+          typeof rawKind === "number" &&
+          Number.isInteger(rawKind) &&
+          !Number.isSafeInteger(rawKind)
+        )
+          defer("unsafe integer follow-up kind");
         const kind = entry.has("kind") ? fieldText(entry, "kind") : "review";
         const ref = entry.has("ref") ? fieldText(entry, "ref") : "";
         const kindKey = typeof rawKind === "boolean" ? Number(rawKind) : rawKind;
@@ -123,7 +131,9 @@ export function dueFollowups(
 }
 
 /** The `stale follow-up(s)` note; undefined when none is stale. */
-export function staleNote(assets: YamlMap, now: Now): string | undefined {
-  const stale = followupEntries(assets).filter((entry) => expired(entry, assets, now)).length;
+export function staleNote(assets: YamlMap, now: Now, stampUndated = true): string | undefined {
+  const stale = followupEntries(assets).filter((entry) =>
+    expired(entry, assets, now, stampUndated),
+  ).length;
   return stale > 0 ? `note: ${stale} stale follow-up(s); run orch.py followups --stale` : undefined;
 }
