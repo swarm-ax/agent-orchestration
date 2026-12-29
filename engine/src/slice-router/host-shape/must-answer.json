@@ -2284,6 +2284,25 @@
     "args": [
       "land-check",
       "--ref",
+      "github.com/maintainers/orchard#7",
+      "--risk",
+      "low",
+      "--base",
+      "{base}",
+      "--head",
+      "{head}",
+      "--plan",
+      "--repo-dir",
+      "."
+    ],
+    "expect": "handled",
+    "exitCode": 0,
+    "stage": 4
+  },
+  {
+    "args": [
+      "land-check",
+      "--ref",
       "item-7",
       "--risk",
       "low",
