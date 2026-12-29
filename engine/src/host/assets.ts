@@ -92,8 +92,8 @@ export function assetView(input: HostInput, assets: YamlMap): AssetsView {
   const pools = poolsOf(assets.get("providers"));
   const followups = assets.get("followups");
   // Validated whole when opened: a bad alias stops Python before any answer.
-  const lookup = () => callerLookup(pools, input);
-  lookup().index();
+  const lookup = callerLookup(pools, input);
+  lookup.index();
   return {
     raw: assets,
     followups:
@@ -109,7 +109,7 @@ export function assetView(input: HostInput, assets: YamlMap): AssetsView {
       const key = baseName(name);
       return aliases.get(key) ?? key;
     },
-    canonicalProvider: (id) => lookup().canonicalProvider(id),
+    canonicalProvider: lookup.canonicalProvider,
   };
 }
 

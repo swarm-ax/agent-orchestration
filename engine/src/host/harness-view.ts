@@ -1,11 +1,10 @@
 // `orch_harness.py`: the settings one harness sees over the shared provider pools, the alias
 // collisions between those pools, and the pools that probe one account.
-import { isDeepStrictEqual } from "node:util";
-
 import { realPath } from "../commands/selection/policy-links.ts";
 import { expandUser, pyJoin } from "../commands/shared/paths.ts";
 import { deferNow } from "../commands/shared/result.ts";
 import { isWholeDecimal, mergePreferences } from "../core/assets.ts";
+import { markDecimal } from "../core/yaml-decimals.ts";
 import { strip, type YamlMap, type YamlValue } from "../core/yaml.ts";
 import { casefold } from "../plan-catalog/states.ts";
 import { inferProbe, UNPROVEN } from "./quirks.ts";
@@ -148,15 +147,15 @@ type PoolRow = { id: string; aliases: YamlValue | undefined };
 type PoolLookup = {
   /** Validates the IDs and aliases now; a lookup does it at its first call. */
   index: () => void;
-  owners: (key: string) => Set<string>;
-  canonicalProvider: (provider: string) => string;
+  owners: (key: string, harness: string | undefined) => Set<string>;
+  canonicalProvider: (provider: string, harness: string | undefined) => string;
 };
 
 const rowsOf = (pools: readonly Pool[]): PoolRow[] =>
   pools.map((pool) => ({ id: pool.get("id"), aliases: pool.get("aliases") }));
 
 /** `canonical_provider` over the pools; what Python raises on defers, at `index` or a lookup. */
-function poolLookup(rows: readonly PoolRow[], harness: string | undefined): PoolLookup {
+function poolLookup(rows: readonly PoolRow[]): PoolLookup {
   let built: { targets: AliasTargets; ids: Map<string, string> } | undefined;
   const index = (): NonNullable<typeof built> => {
     if (built !== undefined) return built;
@@ -166,17 +165,17 @@ function poolLookup(rows: readonly PoolRow[], harness: string | undefined): Pool
     built = { ids, targets: aliasTargets(rows) };
     return built;
   };
-  const owners = (key: string): Set<string> => {
+  const owners = (key: string, harness: string | undefined): Set<string> => {
     const { targets, ids } = index();
     const found = aliasOwners(targets, harness, key);
     const own = ids.get(key);
     if (found.size > 0 && own !== undefined) found.add(own);
     return found;
   };
-  const canonicalProvider = (provider: string): string => {
+  const canonicalProvider = (provider: string, harness: string | undefined): string => {
     const { targets, ids } = index();
     const key = casefold(interpreted(provider));
-    const found = owners(key);
+    const found = owners(key, harness);
     if (found.size === 0 && harness === undefined && !ids.has(key))
       for (const scope of Array.from(targets.values()))
         for (const owner of scope.get(key) ?? new Set<string>()) found.add(owner);
@@ -188,9 +187,35 @@ function poolLookup(rows: readonly PoolRow[], harness: string | undefined): Pool
 
 type Caller = Parameters<typeof openThread>[0];
 
-/** The lookup under the harness this caller's environment names. */
-export function callerLookup(rows: readonly PoolRow[], input: Caller): PoolLookup {
-  return poolLookup(rows, openThread(input).harness);
+/** One index over the pools; each lookup reads the harness this caller's environment names. */
+export function callerLookup(
+  rows: readonly PoolRow[],
+  input: Caller,
+): { index: () => void; canonicalProvider: (provider: string) => string } {
+  const { index, canonicalProvider } = poolLookup(rows);
+  return {
+    index,
+    canonicalProvider: (provider: string) => canonicalProvider(provider, openThread(input).harness),
+  };
+}
+
+/** `deepcopy`, keeping which numbers were written as decimals. */
+function copyValue(value: YamlValue): YamlValue {
+  if (Array.isArray(value)) {
+    const copy = value.map(copyValue);
+    for (const at of value.keys()) markDecimal(copy, String(at), isWholeDecimal(value, String(at)));
+    return copy;
+  }
+  return value instanceof Map ? copyMap(value) : value;
+}
+
+function copyMap(value: YamlMap): YamlMap {
+  const copy: YamlMap = new Map();
+  for (const [key, item] of Array.from(value)) {
+    copy.set(key, copyValue(item));
+    markDecimal(copy, key, isWholeDecimal(value, key));
+  }
+  return copy;
 }
 
 /**
@@ -199,7 +224,8 @@ export function callerLookup(rows: readonly PoolRow[], input: Caller): PoolLooku
  *
  * @public the readers that still defer on a `harnesses:` section take this view.
  */
-export function effectiveAssets(raw: YamlMap, harness: string | undefined): HarnessAssets {
+export function effectiveAssets(source: YamlMap, harness: string | undefined): HarnessAssets {
+  const raw = copyMap(source);
   const scopes = raw.has("harnesses") ? raw.get("harnesses") : new Map<string, YamlValue>();
   const own = scopes instanceof Map && harness !== undefined ? scopes.get(harness) : undefined;
   const absent = harness === undefined || !(scopes instanceof Map) || !scopes.has(harness);
@@ -230,7 +256,13 @@ export function effectiveAssets(raw: YamlMap, harness: string | undefined): Harn
       "preferences",
       mergePreferences(raw.get("preferences"), mergePreferences(routines, preferences)),
     );
-  const { index, owners, canonicalProvider } = poolLookup(rowsOf(pools), harness);
+  // Aliases as they were on opening: a later edit of the view does not reach the index.
+  const { index, owners, canonicalProvider } = poolLookup(
+    rowsOf(pools).map(({ id, aliases }) => ({
+      id,
+      aliases: aliases === undefined ? undefined : copyValue(aliases),
+    })),
+  );
   return {
     assets,
     harness,
@@ -238,7 +270,7 @@ export function effectiveAssets(raw: YamlMap, harness: string | undefined): Harn
     adapters: overlayAdapters(scope),
     reviewRequirement:
       typeof required === "boolean" || required === "strict" ? required : undefined,
-    canonicalProvider,
+    canonicalProvider: (provider) => canonicalProvider(provider, harness),
     offers: (available) => {
       index();
       return available.filter((pair) => {
@@ -246,8 +278,8 @@ export function effectiveAssets(raw: YamlMap, harness: string | undefined): Harn
         const [provider, model] = [pair.slice(0, at), pair.slice(at + 1)];
         // A malformed entry stays for the caller's validation of the list.
         if (at <= 0 || strip(model) === "") return true;
-        if (owners(casefold(interpreted(provider))).size > 1) return false;
-        return providerIds === undefined || providerIds.has(canonicalProvider(provider));
+        if (owners(casefold(interpreted(provider)), harness).size > 1) return false;
+        return providerIds === undefined || providerIds.has(canonicalProvider(provider, harness));
       });
     },
   };
@@ -330,6 +362,28 @@ function probeAccount(probe: YamlMap, kind: string, host: Host): [string, string
   return [kind, resolved(set, host)];
 }
 
+/** Python `==` over YAML values: `True == 1`, `-0 == 0`; an inexact number defers. */
+function sameValue(left: YamlValue, right: YamlValue): boolean {
+  if (Array.isArray(left))
+    return (
+      Array.isArray(right) &&
+      left.length === right.length &&
+      left.every((item, at) => sameValue(item, right[at] as YamlValue))
+    );
+  if (left instanceof Map) {
+    if (!(right instanceof Map) || left.size !== right.size) return false;
+    for (const [key, item] of Array.from(left.entries()))
+      if (!right.has(key) || !sameValue(item, right.get(key) ?? null)) return false;
+    return true;
+  }
+  const [a, b] = [left, right].map((each) => {
+    if (typeof each === "number" && !(Math.abs(each) <= Number.MAX_SAFE_INTEGER))
+      return deferNow("a probe number needs Python");
+    return typeof each === "boolean" ? Number(each) : each;
+  });
+  return a === b;
+}
+
 /**
  * `_duplicate_probe_notes`: pools whose probes read one account.
  *
@@ -346,7 +400,9 @@ export function sharedProbeNotes(assets: YamlMap, host: Host): string[] {
     const kind = probe.get("kind");
     if (typeof kind !== "string" || strip(kind) === "") continue;
     const account = probeAccount(probe, kind, host);
-    const previous = seen.find((other) => isDeepStrictEqual(other.account, account));
+    const previous = seen.find(
+      ({ account: [was, detail] }) => was === account[0] && sameValue(detail, account[1]),
+    );
     if (previous === undefined) seen.push({ account, id });
     else if (previous.id !== id)
       notes.push(

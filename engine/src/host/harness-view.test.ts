@@ -6,6 +6,7 @@ import test from "node:test";
 
 import { parseAssets, preference } from "../core/assets.ts";
 import type { YamlMap } from "../core/yaml.ts";
+import { assetView } from "./assets.ts";
 import { aliasCollisions, effectiveAssets, sharedProbeNotes } from "./harness-view.ts";
 
 function assets(value: unknown, text = JSON.stringify(value)): YamlMap {
@@ -118,4 +119,37 @@ void test("pools that probe one account are noted, through a link too", (t) => {
     "assets providers claude and second share a probe account; use aliases for one pool",
     "assets providers fourth and fifth share a probe account; use aliases for one pool",
   ]);
+});
+
+void test("an opened view keeps the aliases it was opened with", () => {
+  const raw = assets({ providers: [{ id: "alpha", aliases: ["first"] }] });
+  const view = assetView({ cwd: "/", assetsPath: "<assets>", env: {} }, raw);
+  const harness = effectiveAssets(raw, undefined);
+  const [pool] = raw.get("providers") as [YamlMap];
+  (pool.get("aliases") as string[]).push("later");
+  for (const each of [view, harness]) {
+    assert.equal(each.canonicalProvider("first"), "alpha");
+    assert.equal(each.canonicalProvider("later"), "later");
+  }
+});
+
+void test("a custom probe compares as Python compares it", () => {
+  const raw = assets({
+    providers: [
+      { id: "a", probe: { kind: "custom", option: true, nested: [{ n: 0 }] } },
+      { id: "b", probe: { kind: "custom", option: 1, nested: [{ n: false }] } },
+      { id: "c", probe: { kind: "custom", option: "1", nested: [{ n: 0 }] } },
+    ],
+  });
+  assert.deepEqual(sharedProbeNotes(raw, { cwd: "/", env: {} }), [
+    "assets providers a and b share a probe account; use aliases for one pool",
+  ]);
+});
+
+void test("editing the view's nested settings leaves the input untouched", () => {
+  const raw = assets({ preferences: { tick: { interval_minutes: 7 } } });
+  const view = effectiveAssets(raw, "t3");
+  const tick = preference(view.assets, "tick") as YamlMap;
+  tick.set("interval_minutes", 9);
+  assert.equal(preference(raw, "tick.interval_minutes"), 7);
 });
