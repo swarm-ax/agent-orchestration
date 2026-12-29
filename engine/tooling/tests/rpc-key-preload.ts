@@ -1,4 +1,5 @@
 // Loaded only in the worker under test. Pause at the actual atomic receipt publication.
+import childProcess from "node:child_process";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
@@ -11,8 +12,26 @@ const {
   TEST_FAIL: fail,
 } = process.env;
 const journal = process.env.TEST_FSYNC;
-const phase = process.env.TEST_SQLITE_PHASE;
-if (phase !== undefined) {
+const swap = process.env.TEST_SWAP;
+const sqlitePhase = process.env.TEST_SQLITE_PHASE;
+if (swap !== undefined) {
+  // Between dispatch-check's two reads of this file, replace it with a link to the frame pipe.
+  const spawn = childProcess.spawnSync;
+  let listed = false;
+  let done = false;
+  mock.method(childProcess, "spawnSync", (file: string, ...args: unknown[]) => {
+    const result = Reflect.apply(spawn, childProcess, [file, ...args]) as unknown;
+    // The dispatch watch reads the file before it lists the git configuration.
+    if (Array.isArray(args[0]) && args[0].includes("config")) listed = true;
+    else if (listed && !done && file === "git") {
+      done = true;
+      fs.rmSync(swap);
+      fs.symlinkSync("/dev/stdin", swap);
+      fs.writeFileSync(swap + ".swapped", "");
+    }
+    return result;
+  });
+} else if (sqlitePhase !== undefined) {
   // Stop once the reservation is committed ("before" the effect), or "after" the effect, when the
   // result is about to be written. With "full" every receipt write fails as on a full disk.
   const prepare = Reflect.get<DatabaseSync, "prepare">(DatabaseSync.prototype, "prepare");
@@ -27,11 +46,11 @@ if (phase !== undefined) {
     return {
       run: (...values: (string | number)[]) => {
         writes++;
-        if (phase === "full")
+        if (sqlitePhase === "full")
           throw Object.assign(new Error("database or disk is full"), { errcode: 13 });
-        if (writes === 2 && phase === "after") pause();
+        if (writes === 2 && sqlitePhase === "after") pause();
         const done = statement.run(...values);
-        if (writes === 1 && phase === "before") pause();
+        if (writes === 1 && sqlitePhase === "before") pause();
         return done;
       },
     };

@@ -62,23 +62,41 @@ for (const [cwd, note] of [
   });
 
 symlinkSync("/dev/stdin", join(fx.repo, "link-to-stdin"));
-for (const [index, path] of ["link-to-stdin", "/proc/thread-self/fd/0", "~/stdin"].entries())
-  void test(
-    "review report leaves the frame pipe intact via " + path,
-    { skip: process.platform !== "linux" },
-    () => {
-      const req = frame(
-        "review-round",
-        ["--ref", "beds", "--run-id", "round-a", "--from-report", path],
-        "pipe-" + String(index),
-      );
-      // subprocess.PIPE creates a POSIX pipe. Node's spawn would use a socket pair.
-      const result = spawnSync(
-        "python3",
-        [
-          "-I",
-          "-c",
-          `
+const readers = [
+  ...["link-to-stdin", "/proc/thread-self/fd/0", "~/stdin"].map((path) => ({
+    name: "review report via " + path,
+    command: "review-round",
+    argv: ["--ref", "beds", "--run-id", "round-a", "--from-report", path],
+  })),
+  {
+    name: "land-check catalog",
+    command: "land-check",
+    argv: [
+      "--ref",
+      "github.com/org/demo#15",
+      "--risk",
+      "low",
+      "--repo-dir",
+      fx.repo,
+      "--base",
+      fx.base,
+      "--head",
+      fx.head,
+      "--catalog",
+      "link-to-stdin",
+    ],
+  },
+];
+for (const [index, { name, command, argv }] of readers.entries())
+  void test(name + " leaves the frame pipe intact", { skip: process.platform !== "linux" }, () => {
+    const req = frame(command, argv, "pipe-" + String(index));
+    // subprocess.PIPE creates a POSIX pipe. Node's spawn would use a socket pair.
+    const result = spawnSync(
+      "python3",
+      [
+        "-I",
+        "-c",
+        `
 import json, select, subprocess, sys
 worker = subprocess.Popen(sys.argv[1:] + ["--rpc-worker"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 try:
@@ -87,6 +105,8 @@ try:
         worker.stdin.flush()
         assert select.select([worker.stdout], [], [], 6)[0], i
         reply = json.loads(worker.stdout.readline())
+        if i == 1 and reply == {"status": "defer"}:
+            continue
         assert reply.get("id") == i, reply
         if i == 1:
             assert reply["result"]["status"] != 0, reply
@@ -94,34 +114,33 @@ finally:
     worker.stdin.close()
     worker.wait(timeout=4)
 `,
-          process.execPath,
-          join(import.meta.dirname, "../cli.ts"),
-        ],
-        {
-          cwd: fx.repo,
-          encoding: "utf8",
-          timeout: 25000,
-          input: [0, 1, 2]
-            .map(
-              (id) =>
-                JSON.stringify({ cwd: fx.repo, env: { ...env, HOME: "/dev" }, umask: 63 }) +
-                "\t" +
-                (id === 1
-                  ? req
-                  : JSON.stringify({
-                      jsonrpc: "2.0",
-                      id,
-                      method: "query",
-                      params: { command: "severity" },
-                    })) +
-                "\n",
-            )
-            .join(""),
-        },
-      );
-      assert.equal(result.status, 0, result.stderr);
-    },
-  );
+        process.execPath,
+        join(import.meta.dirname, "../cli.ts"),
+      ],
+      {
+        cwd: fx.repo,
+        encoding: "utf8",
+        timeout: 25000,
+        input: [0, 1, 2]
+          .map(
+            (id) =>
+              JSON.stringify({ cwd: fx.repo, env: { ...env, HOME: "/dev" }, umask: 63 }) +
+              "\t" +
+              (id === 1
+                ? req
+                : JSON.stringify({
+                    jsonrpc: "2.0",
+                    id,
+                    method: "query",
+                    params: { command: "severity" },
+                  })) +
+              "\n",
+          )
+          .join(""),
+      },
+    );
+    assert.equal(result.status, 0, result.stderr);
+  });
 
 for (const engine of ["ts", "hybrid", undefined])
   void test("permit preserves engine routing for " + String(engine), () => {
