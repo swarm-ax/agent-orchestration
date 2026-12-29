@@ -150,7 +150,7 @@ const cases: Spec[] = [
   { name: "plans folder that is a file", args: ["--plans-dir", "file"], defers: true },
   { name: "conversation state without alerts", args: SOON, files: state(IDLE) },
   { name: "conversation alerts", args: SOON, files: state('{"alerts": [1]}'), defers: true },
-  { name: "nudge offer", args: LATER, defers: true },
+  { name: "nudge offer", args: LATER },
   { name: "JSON", args: ["--json", ...SOON] },
   { name: "JSON exceptions", args: ["--json", "--exceptions", ...SOON] },
   { name: "exceptions", args: ["--exceptions", ...SOON], defers: true },
