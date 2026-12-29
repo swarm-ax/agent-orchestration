@@ -10,11 +10,7 @@ import * as fp from "./failure-policy.ts";
 import { handleRefusalFailure, ledgerChangedAction } from "./failure-refusal.ts";
 
 const skipOf = (p: fa.Parsed, e: fa.FailureEnv): string | undefined =>
-  !p.dryRun &&
-  (p.now ?? "") !== "" &&
-  `${p.ledger ?? ""}${p.assets ?? ""}${e.env.AGENT_ORCHESTRATION_ASSETS ?? ""}` === ""
-    ? fp.SKIP_NOW_NOTE
-    : undefined;
+  p.dryRun ? undefined : fp.fixedClockWriteNote(p, e.env);
 const resolveId = (
   env: fa.FailureEnv,
   repoDir: string,
