@@ -52,7 +52,7 @@ class VersionReplay:
 
 @dataclass(frozen=True, slots=True)
 class VersionComparison:
-    kind: Literal["unknown", "identical", "patch-changed", "base-update-preserving-patch"]
+    kind: Literal["unknown", "identical", "patch-changed", "base-update-preserving-patch", "base-rewrite-preserving-patch"]
     exact: bool = False
     head_moved: bool = False
     target_moved: bool = False
@@ -62,7 +62,8 @@ class VersionComparison:
 
 
 def classify_version(old: VersionFacts | Unavailable, new: VersionFacts | Unavailable,
-                     replay: VersionReplay | Unavailable | None = None) -> VersionComparison:
+                     replay: VersionReplay | Unavailable | None = None, *,
+                     allow_rewrite: bool = False) -> VersionComparison:
     for value in (old, new):
         if isinstance(value, Unavailable):
             return VersionComparison("unknown", error=value)
@@ -70,17 +71,21 @@ def classify_version(old: VersionFacts | Unavailable, new: VersionFacts | Unavai
     same_head = old.head == new.head
     same_patch = old.patch == new.patch if old.patch and new.patch else None
     facts = (same_base and same_head, not same_head, old.target != new.target, same_patch)
+    retargeted = bool(old.target and new.target and old.target.ref != new.target.ref)
     if old.subject != new.subject or (same_head and old.tree != new.tree):
         problem = "consistent version evidence"
     elif same_base:
         return VersionComparison("identical" if old.tree == new.tree else "patch-changed", *facts)
-    elif old.target and new.target and old.target.ref != new.target.ref:
+    elif retargeted and not allow_rewrite:
         return VersionComparison("patch-changed", *facts)
     elif isinstance(replay, Unavailable):
         return VersionComparison("unknown", *facts, error=replay)
     elif replay and (not replay.forward or replay.conflict != bool(replay.tree)):
-        preserved = replay.forward and replay.tree == new.tree
-        return VersionComparison("base-update-preserving-patch" if preserved else "patch-changed", *facts, replay)
+        same_tree = replay.tree == new.tree and not replay.conflict
+        kind = ("base-update-preserving-patch" if replay.forward and not retargeted
+                else "base-rewrite-preserving-patch" if allow_rewrite
+                else "patch-changed") if same_tree else "patch-changed"
+        return VersionComparison(kind, *facts, replay)
     else:
         problem = "verified replay"
     return VersionComparison("unknown", *facts, error=Unavailable(

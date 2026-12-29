@@ -102,6 +102,58 @@ class VersionEvidenceTests(unittest.TestCase):
         self.assertEqual(result.kind, "patch-changed")
         self.obs.replay.assert_not_called()
 
+    def test_classify_allow_rewrite_preserves_opt_in_and_anti_rollback(self):
+        classify = self.v.classify_version
+        clean_rewrite = self.v.VersionReplay(False, self.new.tree)
+        self.assertEqual(classify(self.old, self.new, clean_rewrite).kind, "patch-changed")
+        self.assertEqual(
+            classify(self.old, self.new, clean_rewrite, allow_rewrite=True).kind,
+            "base-rewrite-preserving-patch",
+        )
+        for proof in (
+            self.v.VersionReplay(False),
+            self.v.VersionReplay(False, conflict=True),
+            self.v.VersionReplay(False, self.old.tree),
+            self.v.VersionReplay(False, self.new.tree, conflict=True),
+        ):
+            self.assertEqual(classify(self.old, self.new, proof, allow_rewrite=True).kind, "patch-changed")
+        old_t = replace(self.old, target=self.v.VersionTarget("feat/parent", self.old.base, None))
+        new_t = replace(self.new, target=self.v.VersionTarget("main", self.new.base, None))
+        self.assertEqual(classify(old_t, new_t, self.v.VersionReplay(True, self.new.tree)).kind, "patch-changed")
+        self.assertEqual(
+            classify(old_t, new_t, self.v.VersionReplay(True, self.new.tree), allow_rewrite=True).kind,
+            "base-rewrite-preserving-patch",
+        )
+        self.assertEqual(
+            classify(old_t, new_t, clean_rewrite, allow_rewrite=True).kind,
+            "base-rewrite-preserving-patch",
+        )
+        self.assertEqual(classify(old_t, new_t, None, allow_rewrite=True).kind, "unknown")
+
+    def test_replay_allow_rewrite_guards_and_rc129(self):
+        # Rollback: new.base is ancestor of old.base
+        self.obs.git = Mock(side_effect=[(1, ""), (0, "")])
+        self.assertEqual(self.obs.replay(self.old, self.new, allow_rewrite=True), self.v.VersionReplay(False))
+        # Disjoint history: merge-base returns 1
+        self.obs.git = Mock(side_effect=[(1, ""), (1, ""), (1, "")])
+        self.assertEqual(self.obs.replay(self.old, self.new, allow_rewrite=True), self.v.VersionReplay(False))
+        # Git error on reverse ancestry or common merge-base -> Unavailable
+        for responses in ([(1, ""), (128, "boom"), (0, "false\n")],
+                          [(1, ""), (1, ""), (128, "boom"), (0, "false\n")]):
+            self.obs.git = Mock(side_effect=responses)
+            res = self.obs.replay(self.old, self.new, allow_rewrite=True)
+            self.assertIsInstance(res, self.v.Unavailable)
+            self.assertEqual(res.missing, "base ancestry")
+        # rc=129 on --merge-base with non-ancestor base fails closed without fallback
+        self.obs.git = Mock(side_effect=[(1, ""), (1, ""), (0, "c" * 40 + "\n"), (129, "unknown option")])
+        self.obs.merge_base = Mock(return_value=self.old.base)
+        res = self.obs.replay(self.old, self.new, allow_rewrite=True)
+        self.assertIsInstance(res, self.v.Unavailable)
+        self.assertEqual(res.missing, "explicit merge-base replay")
+        self.assertIn("upgrade Git", res.recovery)
+        self.obs.merge_base.assert_not_called()
+        self.assertEqual(self.obs.git.call_count, 4)
+
 
 class CapCoordinates(ReceiptFixture, unittest.TestCase):
     def setUp(self):

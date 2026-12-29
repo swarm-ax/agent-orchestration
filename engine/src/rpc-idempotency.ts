@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { parseKeyedArgs, type KeyedArgs } from "./commands/rpc-key-args.ts";
 import { assetsPath } from "./core/assets.ts";
 import { durability, physical } from "./idempotency-durable.ts";
-import { encode, fileFlock } from "./idempotency-store.ts";
+import { encode, fileFlock, type Completion, type Revalidate } from "./idempotency-store.ts";
 import { pythonRegex } from "./parity/regex.ts";
 import { dispatchSliceC } from "./slice-router/entry.ts";
 import { recordedOutputs, resetWrite, writeGuard, writeTarget } from "./slice-router/wrote.ts";
@@ -30,10 +30,26 @@ type Dispatched =
   | { status: "defer"; reason: string };
 /** Runs the handler with the environment that names the selected assets. */
 export type KeyedRun = (command: string, args: readonly string[], caller: Caller) => Dispatched;
+/** A gate command: its `vars(args)`, its run behind the reservation and its check of a stored result. */
+export type KeyedGate = {
+  ns: Record<string, unknown>;
+  run: (ledger: string) => Completion | undefined;
+  revalidate: Revalidate;
+};
 export const keyedCommands: ReadonlySet<string> = new Set(["log", "item"]);
 export const validKey = pythonRegex(String.raw`^[A-Za-z0-9._:-]{1,128}\Z`);
 const retention = pythonRegex(String.raw`^[1-9][0-9]{0,5}\Z`);
 const hint = "use a new --idempotency-key after addressing this result";
+/** `_capture`: a recorded refusal asks for a new key once. */
+export function askNewKey(stdout: string): string {
+  const lines = stdout.replaceAll(pythonRegex(String.raw`\n+\Z`, "g"), "").split("\n");
+  const last = lines.at(-1) ?? "";
+  const text =
+    last.startsWith("action: ") || last.includes("; action: ")
+      ? lines.join("\n") + "; "
+      : stdout + "action: ";
+  return text + hint + "\n";
+}
 function capture(
   command: string,
   parsed: KeyedArgs,
@@ -61,13 +77,7 @@ function capture(
       return { result: { status, stdout, stderr }, streams: [ledger], files };
     }
     if (writeGuard([command, ...args]) !== undefined) return;
-    const lines = stdout.replaceAll(pythonRegex(String.raw`\n+\Z`, "g"), "").split("\n");
-    const last = lines.at(-1) ?? "";
-    const text =
-      last.startsWith("action: ") || last.includes("; action: ")
-        ? lines.join("\n") + "; "
-        : stdout + "action: ";
-    return { result: { status, stdout: text + hint + "\n", stderr }, streams: [], files: [] };
+    return { result: { status, stdout: askNewKey(stdout), stderr }, streams: [], files: [] };
   } finally {
     resetWrite();
   }
@@ -113,16 +123,20 @@ const runSliceC: KeyedRun = (command, args, { cwd, env }) => {
   return dispatchSliceC(command, args, { cwd, route });
 };
 
-/** `cli` is the direct CLI's own dispatch; without it the call comes from an RPC worker. */
+/** `cli` is the direct CLI's own dispatch; without it the call comes from an RPC worker. Only the CLI
+ * passes a `gate`. */
 export function keyedMutation(
   command: string,
   argv: string[],
   caller: Caller,
   key: string,
   cli?: KeyedRun,
+  gate?: KeyedGate,
 ): ReturnType<typeof fileFlock> {
   try {
-    const parsed = parseKeyedArgs(command, argv, caller.env);
+    const parsed: KeyedArgs | undefined = gate
+      ? { ns: gate.ns, clean: argv }
+      : parseKeyedArgs(command, argv, caller.env);
     const home = caller.env.HOME;
     if (!parsed || home === undefined || !isAbsolute(home)) return;
     if (!validKey.test(key))
@@ -133,7 +147,8 @@ export function keyedMutation(
       };
 
     const raw = assetsPath(caller.env, home);
-    if ([raw, parsed.ns.assets].some(unsafePath)) return;
+    const named = parsed.ns.ledger;
+    if ([raw, parsed.ns.assets, named].some(unsafePath)) return;
     const fallback = resolve(caller.cwd, raw);
     const assets =
       typeof parsed.ns.assets === "string" ? resolve(caller.cwd, parsed.ns.assets) : fallback;
@@ -143,7 +158,11 @@ export function keyedMutation(
     const durable = syncsAlone(assets, fallback, cli !== undefined);
     if (durable === undefined) return;
     const root = join(dirname(physical(assets)), ".idempotency");
-    const ledger = physical(join(dirname(assets), "ledger.jsonl"));
+    const ledger = physical(
+      typeof named === "string"
+        ? resolve(caller.cwd, named)
+        : join(dirname(assets), "ledger.jsonl"),
+    );
     const sorted = Object.fromEntries(
       Object.entries(parsed.ns).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
     );
@@ -162,8 +181,11 @@ export function keyedMutation(
       key,
       Number(days),
       { fingerprint, ledger },
-      () => capture(command, parsed, { ...caller, env }, ledger, cli ?? runSliceC),
-      durable ? caller : undefined,
+      () =>
+        gate
+          ? gate.run(ledger)
+          : capture(command, parsed, { ...caller, env }, ledger, cli ?? runSliceC),
+      { durable: durable ? caller : undefined, revalidate: gate?.revalidate },
     );
   } catch {
     return undefined;

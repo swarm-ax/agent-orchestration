@@ -30,6 +30,21 @@ const COVERED_ROWS = [
   "item irrigation item-20 --state in progress",
   "item compost item-21 --state in progress",
 ];
+const GATES = ["select", "dispatch-check", "review-round", "land-check"];
+/** The gate rows Python still runs first; Node answers every other gate row of the manifest. */
+const GATE_DEFERS: readonly string[] = [
+  "select --rubric",
+  "dispatch-check --ref item-7 --expected codex:gpt-6-2-sol@low,default",
+  "dispatch-check --ref item-7 --expected claude:claude-opus-5-5@high",
+  "dispatch-check --ref item-7 --expected claude:claude-opus-5-5@high --provider claude --model claude-opus-5-5 --effort high",
+  "land-check --ref item-7 --risk low",
+  "review-round --ref item-7 --text-only",
+  "review-round --ref item-7 --forge-state forge.json",
+  "review-round --ref item-7 --selection sel-fixture-1",
+  "land-check --ref github.com/maintainers/orchard#7 --target github.com/maintainers/orchard#7 --risk low --plan-ref item-7 --adapter github --write-receipt {box}/receipt.json",
+  "land-check --plan --ref item-7 --risk low",
+  "land-check --ref item-7 --risk low --target github.com/maintainers/orchard#7 --adapter github --operation merge --assets absent.yaml",
+];
 const DEFERS: Record<string, readonly string[]> = {
   board: [ARGPARSE],
   check: [ARGPARSE],
@@ -43,7 +58,7 @@ const DEFERS: Record<string, readonly string[]> = {
   followups: ["unsupported flag --idempotency-key"],
   handback: [ARGPARSE],
   item: [ARGPARSE],
-  "land-check": ["--idempotency-key", "land-check --plan without an explicit range"],
+  "land-check": ["--idempotency-key"],
   launch: [ARGPARSE],
   "ledger-check": [ARGPARSE],
   log: [ARGPARSE, "invalid choice"],
@@ -56,9 +71,9 @@ const DEFERS: Record<string, readonly string[]> = {
   report: [ARGPARSE],
   resume: [ARGPARSE],
   "retro-check": [ARGPARSE],
-  "review-round": ["brief is not ported for these flags", "idempotency_key is not ported"],
+  "review-round": ["idempotency_key is not ported"],
   scope: ["scope --idempotency-key needs Python"],
-  select: [ARGPARSE, "flag value needs argparse"],
+  select: ["flag value needs argparse"],
   snapshot: [ARGPARSE],
   status: [ARGPARSE],
   tick: [ARGPARSE],
@@ -98,6 +113,14 @@ const env: Record<string, string> = {
 for (const name of Object.keys(process.env)) delete process.env[name];
 Object.assign(process.env, env);
 
+/** The host without the permanent lock files a gate opens before its handler defers. */
+const unlocked = () =>
+  Object.fromEntries(
+    Object.entries(tree(box)).filter(
+      ([path]) => !path.endsWith("/.idempotency") && !path.includes("/.idempotency/lock-"),
+    ),
+  );
+
 type Dispatch = Parameters<typeof runKeyed>[2];
 const sliceA = new Set<string>(SLICE_A_COMMANDS);
 const dispatch: Dispatch = (command, argv, ctx) =>
@@ -117,9 +140,16 @@ function checkKeyedForms(choice: EngineChoice) {
     nativeAvailable: false,
     nodeAvailable: true,
   };
-  let shas = buildHost(box, now, env.PATH ?? "");
+  const build = () => {
+    process.chdir(base);
+    const built = buildHost(box, now, env.PATH ?? "");
+    process.chdir(join(box, "orchard"));
+    return built;
+  };
+  let shas = build();
   let before = tree(box);
   const answered: string[] = [];
+  const gateDefers: string[] = [];
   const seen = new Map<string, Set<string>>();
   for (const { args, retired } of manifest as { args: string[]; retired?: string }[]) {
     const label = args.join(" ");
@@ -129,18 +159,24 @@ function checkKeyedForms(choice: EngineChoice) {
     );
     const argv = [...rest, "--idempotency-key=k"];
     const context = { cwd: join(box, "orchard"), route };
+    // An empty key is still a key: whatever handler it falls into leaves it to Python.
+    const empty = dispatch(command, [...rest, "--idempotency-key="], context);
+    assert.equal(empty.status, "defer", `${label} with an empty key`);
+    assert.deepEqual(unlocked(), before, `${label} with an empty key`);
     if (runKeyed(command, argv, dispatch, context) !== undefined) {
-      answered.push(label);
-      shas = buildHost(box, now, env.PATH ?? "");
+      if (!GATES.includes(command)) answered.push(label);
+      shas = build();
       before = tree(box);
       continue;
     }
+    if (GATES.includes(command)) gateDefers.push(label);
     const plain = dispatch(command, argv, context);
     assert.ok(plain.status === "defer", `${label} ran without its receipt`);
     seen.set(command, (seen.get(command) ?? new Set()).add(plain.reason));
-    assert.deepEqual(tree(box), before, label);
+    assert.deepEqual(unlocked(), before, label);
   }
   assert.deepEqual(answered.sort(), COVERED_ROWS.sort());
+  assert.deepEqual(gateDefers, GATE_DEFERS);
   for (const [command, reasons] of seen)
     if (!READ_ONLY.includes(command))
       assert.deepEqual([...reasons].sort(), [...(DEFERS[command] ?? [])].sort(), command);

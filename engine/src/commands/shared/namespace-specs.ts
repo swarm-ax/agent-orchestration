@@ -5,6 +5,8 @@ type Extra = {
   readonly path?: true;
   readonly required?: true;
   readonly suppress?: true;
+  /** An `append` whose default is None. */
+  readonly nullable?: true;
 };
 export type Action = Extra & {
   readonly flags: readonly string[];
@@ -12,17 +14,21 @@ export type Action = Extra & {
   readonly kind: Kind;
 };
 export type CommandSpec = {
-  readonly command: "scope" | "review-round" | "land-check";
+  readonly command: "scope" | "review-round" | "land-check" | "select" | "dispatch-check";
   readonly usageTail: string;
   readonly hasCheckoutAlias: boolean;
   readonly actions: readonly Action[];
   readonly exclusive: readonly (readonly string[])[];
+  /** The `exclusive` group argparse also requires one of. */
+  readonly oneOf?: readonly string[];
 };
 
 const ROLES: readonly string[] = ["implementer", "reviewer", "orchestrator"];
 const RISKS: readonly string[] = ["low", "medium", "high"];
 const MERGE_METHODS: readonly string[] = ["squash", "merge", "rebase"];
 const REVIEW_RESULTS: readonly string[] = ["clean", "findings", "regression", "design-gap"];
+const SURFACE_RULES: readonly string[] =
+  "owner-steers other-repo stacked phases children hours bounded-work harness".split(" ");
 const PATH: Extra = { path: true };
 const REQ: Extra = { required: true };
 const INT: Extra = { int: true };
@@ -160,6 +166,82 @@ export const LAND_CHECK_SPEC: CommandSpec = {
     s("--ledger", "ledger", PATH),
     s("--clear-followup", "clear_followup"),
     s("--entry", "entry"),
+    IDEM,
+  ],
+};
+
+const RANGE: readonly Action[] = [
+  s("--base", "base"),
+  s("--head", "head"),
+  b("--final-review", "final_review"),
+  s("--repo-dir", "repo_dir", PATH),
+];
+const WORK: readonly Action[] = [
+  s("--role", "role", { choices: ROLES }),
+  s("--complexity", "complexity", { choices: ["trivial", "standard", "hard", "frontier"] }),
+  s("--risk", "risk", RISK),
+];
+
+export const SELECT_SPEC: CommandSpec = {
+  command: "select",
+  usageTail: " [--repo-dir DIR]",
+  hasCheckoutAlias: false,
+  exclusive: [],
+  actions: [
+    ...COMMON,
+    s("--surface-rule", "surface_rule", { choices: SURFACE_RULES }),
+    ...RANGE,
+    s("--run-id", "run_id"),
+    s("--rubric", "rubric"),
+    s("--repo", "repo"),
+    s("--plan", "plan", PATH),
+    s("--plans-dir", "plans_dir", PATH),
+    s("--ledger", "ledger", PATH),
+    ...WORK,
+    s("--coordination", "coordination", { int: true, choices: ["0", "1", "2"] }),
+    s("--available", "available", REQ),
+    s("--override", "override"),
+    s("--reason", "reason"),
+    b("--ui", "ui"),
+    s("--prefer-family", "prefer_family"),
+    s("--fallback", "fallback", { choices: ["proceed", "defer", "ask"] }),
+    s("--below-tier", "below_tier", { choices: ["stage", "wait", "proceed"] }),
+    s("--ref", "ref"),
+    b("--fail-on-low", "fail_on_low"),
+    s("--implementer", "implementer"),
+    s("--phase", "phase", { choices: ["plan", "review", "supervise"] }),
+    s("--current", "current"),
+    { flags: ["--paths"], dest: "paths", kind: "extend", path: true },
+    { flags: ["--exclude-provider"], dest: "exclude_provider", kind: "append", nullable: true },
+    IDEM,
+  ],
+};
+
+export const DISPATCH_CHECK_SPEC: CommandSpec = {
+  command: "dispatch-check",
+  usageTail: " [--repo-dir DIR]",
+  hasCheckoutAlias: false,
+  exclusive: [["selection", "expected"]],
+  oneOf: ["selection", "expected"],
+  actions: [
+    ...COMMON,
+    ...RANGE,
+    s("--repo-name", "repo"),
+    s("--ref", "ref", REQ),
+    s("--harness", "current_harness", SUPPRESS),
+    b("--resumed", "resumed"),
+    s("--selection", "selection"),
+    s("--worker-run", "worker_run"),
+    s("--expected", "expected"),
+    s("--observed", "observed"),
+    s("--ledger", "ledger", PATH),
+    b("--pay-per-use-approved", "pay_per_use_approved"),
+    ...WORK,
+    s("--provider", "provider"),
+    s("--model", "model"),
+    s("--effort", "effort"),
+    s("--service-tier", "service_tier"),
+    s("--executed-model", "executed_model"),
     IDEM,
   ],
 };

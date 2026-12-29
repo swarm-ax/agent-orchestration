@@ -54,7 +54,11 @@ const POSITIVE_MS = pythonRegex(String.raw`^[1-9][0-9]{0,8}\Z`);
 export class ReviewsLockTimeoutError extends Error {
   readonly path: string;
   constructor(path: string, limitMs: number) {
-    const name = path.endsWith(".gates.json.lock.sqlite") ? "gates" : "reviews";
+    const name = path.endsWith(".gates.json.lock.sqlite")
+      ? "gates"
+      : path.endsWith(".retro.lock.sqlite")
+        ? "retro"
+        : "reviews";
     super(`${name} lock busy for >${limitMs / 1000}s (${path})`);
     this.path = path;
   }
@@ -102,7 +106,10 @@ export function reviewsLockBudget(
 ): ReviewsLockBudget {
   const set = env["AO_REVIEWS_LOCK_TIMEOUT_MS"] ?? "";
   return new ReviewsLockBudget(
-    Math.min(POSITIVE_MS.test(set) ? Number(set) : LOCK_TIMEOUT_MS, maxMs),
+    Math.min(
+      POSITIVE_MS.test(set) ? Number(set) : LOCK_TIMEOUT_MS,
+      Number.isNaN(maxMs) ? 0 : Math.max(0, maxMs),
+    ),
   );
 }
 

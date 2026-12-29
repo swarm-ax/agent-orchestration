@@ -1,18 +1,16 @@
 import { existsSync } from "node:fs";
 
-import { deferOnUnsafeSidecars, nodeLocks } from "../commands/landing/forge/node-locks.ts";
+import { deferOnUnsafeSidecars } from "../commands/landing/forge/node-locks.ts";
 import type { PyObject } from "../commands/landing/forge/py-json.ts";
 import { gatesLockPath, pySplit, reviewsLockPath } from "../commands/landing/forge/state-files.ts";
 import { repoAliases, repoKey } from "../commands/landing/identity.ts";
 import { createInvalidates, type TailInvalidates } from "../commands/review/entry-e1.ts";
-import { underReviewsLock } from "../commands/review/reviews-lock.ts";
+import { type ReviewsLockBudget, underReviewsLock } from "../commands/review/reviews-lock.ts";
 import { preference, type YamlMap } from "../core/entry.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
-import { deferNow, type DispatchEnv } from "./result.ts";
+import { deferNow } from "./result.ts";
 
 const RETRO_EVENTS: readonly string[] = ["dispatch", "dispatch-exempt", "dispatch-hold"];
-const pause = new Int32Array(new SharedArrayBuffer(4));
-const sleep = (seconds: number): void => void Atomics.wait(pause, 0, 0, seconds * 1000);
 
 function retroLockPath(real: string): string {
   const lock = `${real}.retro.lock.sqlite`;
@@ -27,10 +25,6 @@ function deferOnUnsafeLocks(real: string, isImp: boolean): void {
   if (isImp) deferOnUnsafeSidecars(retroLockPath(real));
   const index = `${real}.gates.json`;
   if (existsSync(index)) deferOnUnsafeSidecars(gatesLockPath(index));
-}
-
-function underRetroLock<T>(real: string, work: () => T): T {
-  return nodeLocks({ sleep }).lock(retroLockPath(real), work);
 }
 
 export function checkRetroEntries(
@@ -87,14 +81,13 @@ export function buildDispatchInvalidates(
 export function withDispatchLocks(
   real: string,
   isImp: boolean,
+  budget: ReviewsLockBudget,
   body: () => void,
-  meter?: DispatchEnv["lockMeter"],
 ): void {
   deferOnUnsafeLocks(real, isImp);
-  const locked = () => {
-    if (isImp) underRetroLock(real, () => (body(), true));
+  underReviewsLock(real, budget, () => {
+    if (isImp) budget.lock(retroLockPath(real), body);
     else body();
     return true;
-  };
-  underReviewsLock(real, undefined, locked, meter);
+  });
 }

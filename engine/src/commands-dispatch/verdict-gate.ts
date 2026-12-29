@@ -6,6 +6,7 @@ import {
   parseGateStamp,
   recordGate,
 } from "../commands-routing/defer-gate-io.ts";
+import type { ReviewsLockBudget } from "../commands/review/reviews-lock.ts";
 import { deferNow, type DispatchEnv } from "./result.ts";
 import { precheckDispatchGate, requireNoHold } from "./verdict-holds.ts";
 import type { ReadyAttempt } from "./verdict-write.ts";
@@ -13,7 +14,7 @@ import type { ReadyAttempt } from "./verdict-write.ts";
 /** Called with the reviews lock held. An existing index also takes the shared gate lock. */
 export function commitDispatchGate(
   { accepted, plan }: ReadyAttempt,
-  env: DispatchEnv,
+  env: DispatchEnv & { lockBudget: ReviewsLockBudget },
   bind: () => boolean,
   beforeGateLock?: () => void,
 ): string[] | undefined {
@@ -30,8 +31,16 @@ export function commitDispatchGate(
     env.cwd,
     env.env ?? deferNow("no environment"),
     notes,
-    beforeGateLock,
   );
+  // recordGate normally polls tryLock on a separate deadline. Spend the command's
+  // remaining wait here instead, before recordGate can bind or update the index.
+  ports.locks = {
+    ...ports.locks,
+    tryLock: (path, work) => {
+      beforeGateLock?.();
+      return { value: env.lockBudget.lock(path, work) };
+    },
+  };
   const state = { bound: false };
   try {
     recordGate(

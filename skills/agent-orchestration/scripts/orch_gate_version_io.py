@@ -84,17 +84,29 @@ class VersionObservation:
         return self.v.VersionFacts(self.subject, source, supplied or start, base, head, tree, target,
                                    row.get("patch_id"), row.get("version_diff", "absent"))
 
-    def replay(self, old, new):
+    def replay(self, old, new, *, allow_rewrite=False):
         ends = old.base, old.head, new.base, new.head
         rc, _ = self.git("merge-base", "--is-ancestor", old.base, new.base)
-        if rc == 1:
+        if rc == 1 and not allow_rewrite:
             return self.v.VersionReplay(False)
-        if rc:
+        if rc not in (0, 1):
             return self.unknown("base ancestry", *ends)
+        forward = rc == 0
+        if not forward:
+            rc, _ = self.git("merge-base", "--is-ancestor", new.base, old.base)
+            if rc == 0:
+                return self.v.VersionReplay(False)
+            if rc != 1:
+                return self.unknown("base ancestry", *ends)
+            rc, _ = self.git("merge-base", old.base, new.base)
+            if rc == 1:
+                return self.v.VersionReplay(False)
+            if rc:
+                return self.unknown("base ancestry", *ends)
         args = ("merge-tree", "--write-tree")
         rc, out = self.git(*args, "--merge-base=" + old.base, new.base, old.head)
         if rc == 129:
-            if self.merge_base(new.base, old.head) != old.base:
+            if not forward or self.merge_base(new.base, old.head) != old.base:
                 return self.v.Unavailable("explicit merge-base replay", ends,
                                           "upgrade Git to support git merge-tree --write-tree --merge-base")
             rc, out = self.git(*args, new.base, old.head)
@@ -105,7 +117,7 @@ class VersionObservation:
                 or (rc == 0 and out.strip() != tree)
                 or (tree != new.tree and self.git("cat-file", "-t", tree) != (0, "tree\n"))):
             return self.unknown("ort replay tree", *ends)
-        return self.v.VersionReplay(True, conflict=True) if rc else self.v.VersionReplay(True, tree)
+        return self.v.VersionReplay(forward, conflict=True) if rc else self.v.VersionReplay(forward, tree)
 
     def adapter_range(self, witness, source, row=None):
         """Use only a validated adapter observation already bound to the admitted subject."""
@@ -135,7 +147,7 @@ class VersionObservation:
         return self.read(row, self.v.VersionSource("manual", row["run_id"]),
                          supplied=witness.base, target=observed, resolved=row["base"])
 
-    def compare(self, prior, new):
+    def compare(self, prior, new, *, allow_rewrite=False):
         v = self.v
         target = prior.get("version_target")
         if target is not None and not (isinstance(target, (list, tuple)) and len(target) == 3
@@ -147,9 +159,9 @@ class VersionObservation:
                         target=v.VersionTarget(*target) if target else None)
         replay = None
         if (isinstance(old, v.VersionFacts) and old.base != new.base
-                and not (old.target and new.target and old.target.ref != new.target.ref)):
-            replay = self.replay(old, new)
-        return v.classify_version(old, new, replay)
+                and (allow_rewrite or not (old.target and new.target and old.target.ref != new.target.ref))):
+            replay = self.replay(old, new, allow_rewrite=allow_rewrite)
+        return v.classify_version(old, new, replay, allow_rewrite=allow_rewrite)
 
     def preserves(self, source, target):
         result = self.transition(dict(base=source[0], head=source[1]), *target)

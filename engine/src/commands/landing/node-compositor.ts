@@ -30,7 +30,7 @@ export type NodeCompositorOptions = Partial<{
   mergeChainAppend: (lp: string, entry: Ns, keys: readonly string[]) => void;
 }>;
 export type LandCheckCmdOptions = Omit<Env, "out"> &
-  Partial<{ home: string; closing: f.ClosingPorts }>;
+  Partial<{ home: string; closing: f.ClosingPorts; private: Ns }>;
 const GATE_RECORD_WARNING =
   "note: gate telemetry could not be recorded; restore the local ledger and gate index";
 const G0 = { lastReason: null, landingDecision: null, protocolReminder: null };
@@ -181,7 +181,6 @@ export function nodeCompositorPorts(
     capLandingRecovery: (c, entries, em) => p8.capLandingRecovery({ ...ctxOf(c), entries }, em),
     landingInputs(a, output) {
       const emit = output ?? o.out;
-      if (rh.isSet(a["idempotency_key"])) rh.defer("--idempotency-key");
       if (ld.optStr(a, "current_harness") !== undefined) rh.defer("--harness");
       const [ap, lp] = [apOf(a), ledgerOf(a)];
       const state = ld.optStr(a, "forge_state");
@@ -393,6 +392,9 @@ export function landCheckCmd(
   const home = opts.home ?? opts.env["HOME"];
   const p = parseLandCheck(lead ? argv : ["land-check", ...argv], { cwd: opts.cwd, home });
   if (p.status !== "ok") return p;
+  // A plain answer would skip the key's receipt, and `--status` answers before any input is read.
+  if (p.namespace["idempotency_key"] !== undefined)
+    return { status: "defer", reason: "--idempotency-key" };
   const lines: string[] = [];
   const co: NodeCompositorOptions = opts.closing ? { closing: opts.closing } : {};
   const env: Env = Object.assign({}, opts, { out: (l: string) => void lines.push(l) });
@@ -402,7 +404,7 @@ export function landCheckCmd(
     rh.checkInlineAvailable(ld.optStr(p.namespace, "available") ?? "");
     const invalid = nf.offersAssetsError(p.namespace, env);
     if (invalid !== undefined) return invalid;
-    const exitCode = p8.landCheckCmd({ ...p.namespace }, ports, (a) =>
+    const exitCode = p8.landCheckCmd({ ...p.namespace, ...opts.private }, ports, (a) =>
       p8.planDiscovery(a, ports, (root) => nf.nodeCheckoutGit(env, root)),
     );
     return { status: "handled", exitCode, stdout: lines.map((l) => `${l}\n`).join(""), stderr: "" };
