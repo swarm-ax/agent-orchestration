@@ -184,6 +184,7 @@ export function watchDispatchGit(
   cwd: string,
   repoRoot: string,
   env: Env,
+  requireFullHistory = false,
 ): void {
-  watchPlainGit(journal, resolve(cwd, repoRoot), env, { mode: "refs" });
+  watchPlainGit(journal, resolve(cwd, repoRoot), env, { mode: "refs", requireFullHistory });
 }
