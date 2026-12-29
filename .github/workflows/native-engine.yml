@@ -380,6 +380,7 @@ jobs:
               '.github/workflows/engine-release.yml'
               '.github/workflows/native-engine.yml'
               '.nvmrc'
+              'engine/contracts/swarmready-tools.json'
               'engine/package.json'
               ':(glob)engine/**/pnpm-lock.yaml'
               'engine/pnpm-workspace.yaml'
