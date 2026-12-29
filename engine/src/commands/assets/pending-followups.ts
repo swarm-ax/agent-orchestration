@@ -1,6 +1,6 @@
 import type { YamlMap } from "../../core/yaml.ts";
 import { expired, followupEntries, notYet } from "../../outcomes/followups.ts";
-import { textOf } from "../../outcomes/need-match.ts";
+import { fieldText } from "../../outcomes/need-match.ts";
 import * as models from "../../reviewer-selection/entry.ts";
 import { deferNow } from "../shared/result.ts";
 import { assetReadiness } from "./followups-readiness.ts";
@@ -19,7 +19,8 @@ export function pendingReadyFollowups(
   if (candidates.length === 0) return [];
   const pools = models.pools(assets);
   for (const pool of pools) {
-    const id = textOf(pool.get("id"), "a provider");
+    const id = pool.get("id");
+    if (typeof id !== "string" || id === "") continue;
     const groups = pool.get("groups");
     if (
       id.includes(":") ||
@@ -36,7 +37,6 @@ export function pendingReadyFollowups(
   }
   const ready = assetReadiness(assets, catalog, now, poolId);
   return candidates.filter(
-    (entry) =>
-      ready(textOf(entry.get("needs"), "a need"), entry.get("fail_on_low") === true).length > 0,
+    (entry) => ready(fieldText(entry, "needs"), entry.get("fail_on_low") === true).length > 0,
   );
 }

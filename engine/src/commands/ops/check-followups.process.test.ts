@@ -86,7 +86,7 @@ const cases: Case[] = [
   bad("an empty ref", followups("{kind: resume, ref: '', needs: any}")),
   left("a numeric ref", followups("{kind: resume, ref: 12, needs: any}")),
   bad("no needs", followups("{kind: resume, ref: a}")),
-  left("a numeric need", followups("{kind: resume, ref: a, needs: 5}")),
+  ok("a numeric need", followups("{kind: resume, ref: a, needs: 5}")),
   bad("a short provider need", needs("provider:claude")),
   bad("a long provider need", needs("provider:a/b/c/d")),
   bad("an unknown family", needs("!nobody/T3")),

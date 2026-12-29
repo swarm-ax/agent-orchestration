@@ -9,7 +9,7 @@ import { parseTime, type Now } from "../reviewer-selection/quota.ts";
 import { resolver } from "../reviewer-selection/resolve.ts";
 import { Defer } from "../reviewer-selection/text.ts";
 import { stampOf } from "./dates.ts";
-import { textOf } from "./need-match.ts";
+import { fieldText } from "./need-match.ts";
 import { poolNeed, usableThrough, type GrantAccess } from "./need-offer.ts";
 
 const CAP = 10;
@@ -87,7 +87,7 @@ export function dueFollowups(
     if (expired(entry, assets, now) || notYet(entry, now)) continue;
     const need = entry.get("needs");
     if (!truthy(need)) continue;
-    const text = poolNeed(textOf(need, "a need"), poolId);
+    const text = poolNeed(fieldText(entry, "needs"), poolId);
     const failOnLow = entry.get("fail_on_low") === true;
     const labels = available.map((pair) => usableThrough(scan, pair, text, failOnLow));
     const usable = [...new Set(labels.filter((label) => label !== undefined))];
@@ -99,9 +99,11 @@ export function dueFollowups(
       const groups = new Map<string, { head: string; refs: string[] }>();
       for (const { entry, usable } of due) {
         if (held?.has(entry) === true) continue;
-        const kind = entry.has("kind") ? textOf(entry.get("kind"), "a kind") : "review";
-        const ref = entry.has("ref") ? textOf(entry.get("ref"), "a ref") : "";
-        const key = JSON.stringify([kind, usable]);
+        const rawKind = entry.get("kind");
+        const kind = entry.has("kind") ? fieldText(entry, "kind") : "review";
+        const ref = entry.has("ref") ? fieldText(entry, "ref") : "";
+        const kindKey = typeof rawKind === "boolean" ? Number(rawKind) : rawKind;
+        const key = JSON.stringify([entry.has("kind") ? kindKey : "review", usable]);
         const group = groups.get(key) ?? { head: `[${kind}] via ${usable}`, refs: [] };
         group.refs.push(ref);
         groups.set(key, group);

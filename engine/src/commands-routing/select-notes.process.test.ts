@@ -89,6 +89,16 @@ const skipped = Array.from({ length: 11 }, (_, i) => "pool" + String(i) + ":unkn
 
 await compare(
   [
+    ...["2026-01-01T01:00:00Z", "2025-12-01T00:00:00Z"].map((recorded) =>
+      row(
+        `numeric follow-up need recorded at ${recorded}`,
+        recorded.startsWith("2025") ? "note: 1 stale follow-up(s)" : "action: dispatch",
+        ["--role", "implementer", ...fixed],
+        sol,
+        assets(pool("codex")) +
+          `followups:\n  - {kind: resume, ref: r1, needs: 123, recorded_at: "${recorded}"}\n`,
+      ),
+    ),
     row("phase", "note: phase effort is off", [
       "--role",
       "orchestrator",

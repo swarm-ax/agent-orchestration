@@ -173,6 +173,17 @@ const modes = [
   { name: "unrecognized provider filter", flags: ["--provider", "codex"] },
 ];
 
+await test("numeric need matches a numeric catalog strength", (t) => {
+  const out = compare(
+    t,
+    ["--due", "--available", "codex:gpt-5.4"],
+    heading + active.replace("needs: any", "needs: 123") + recorded,
+    undefined,
+    (home) => writeFileSync(join(home, "catalog.yaml"), catalog + "    strengths: [123]\n"),
+  );
+  assert.ok(out.startsWith("followup due: [resume] via codex: pending-ref\n"), out);
+});
+
 for (const { name, flags, assets, archiveBody } of modes) {
   await test(`followups ${name} matches Python`, (t) => {
     compare(t, flags, assets, archiveBody);

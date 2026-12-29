@@ -7,6 +7,7 @@ import test, { after } from "node:test";
 import { pythonRegex } from "../parity/regex.ts";
 import { Defer, type Now } from "../reviewer-selection/entry.ts";
 import { dueFollowups, staleNote } from "./entry.ts";
+import { matches } from "./need-match.ts";
 import { asYaml, catalogOf, python } from "./synthetic.test.ts";
 
 // Differential parity: Python's `due_followups`, `_due_lines` and stale count against the port.
@@ -183,22 +184,6 @@ void test("held entries print nothing, and what only Python can settle defers", 
   assert.throws(() => staleNote(undated, now), Defer);
   const zero = asYaml({ followups: [{ ...entry, recorded_at: "0000-01-01" }] });
   assert.throws(() => staleNote(zero, now), Defer);
-  const letters = new Map([
-    [
-      "models",
-      [
-        new Map([
-          ["id", "gpt-6-2-sol"],
-          ["strengths", "ui"],
-        ]),
-      ],
-    ],
-  ]);
-  const needed = asYaml({ followups: [{ ...entry, needs: "u" }] });
-  assert.throws(
-    () => dueFollowups(letters, needed, ["codex:gpt-6-2-sol"], now),
-    pythonRegex("action: .*strengths"),
-  );
   const approved = asYaml({ preferences: { approved_emergency: [{}] } });
   assert.throws(() => dueFollowups(catalog, approved, [], now), Defer);
 });
@@ -217,6 +202,48 @@ void test("weekly and Unicode follow-ups keep their readiness and expiry rules",
     () => staleNote(asYaml({ followups: "broken" }), now),
     pythonRegex("action: .*followups"),
   );
-  const malformed = asYaml({ followups: [{ ...entry, needs: 123 }] });
-  assert.throws(() => dueFollowups(own, malformed, offered, now), pythonRegex("action: .*need"));
+});
+
+void test("follow-up selectors accept the same non-string catalog values as Python", () => {
+  const model = { id: 123, name: 456, aliases: [789], strengths: [321, true, null, ["a"]] };
+  const cases = [
+    { model, need: "123" },
+    { model, need: "provider:pool/123/any" },
+    { model, need: "provider:pool/456/any" },
+    { model, need: "provider:pool/789/any" },
+    { model, need: "provider:pool/654/any" },
+    { model, need: "321" },
+    { model, need: "true" },
+    { model, need: "none" },
+    { model, need: "['a']" },
+    { model, need: "" },
+    { model: { ...model, strengths: "ui" }, need: "u" },
+    { model: { ...model, strengths: { ui: true } }, need: "ui" },
+    { model: { ...model, aliases: "ui" }, need: "provider:pool/u/any" },
+    { model: { ...model, aliases: { ui: true } }, need: "provider:pool/ui/any" },
+  ];
+  const expected = python(
+    `
+import json, os, sys
+os.environ["HOME"] = sys.argv[2]
+sys.path.insert(0, sys.argv[1])
+import orch as core
+json.dump([core._model_matches_need(case["model"], case["need"], provider_id="pool")
+           for case in json.load(sys.stdin)], sys.stdout)
+`,
+    base,
+    cases,
+  );
+  const actual = cases.map(({ model: candidate, need }) =>
+    matches(
+      need,
+      { model: asYaml(candidate), blocked: new Set(), provider: "pool", group: undefined },
+      new Map(),
+    ),
+  );
+  assert.deepEqual(
+    expected,
+    cases.map(({ need }) => !["provider:pool/654/any", ""].includes(need)),
+  );
+  assert.deepEqual(actual, expected);
 });
