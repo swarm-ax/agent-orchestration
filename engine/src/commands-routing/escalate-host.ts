@@ -20,9 +20,12 @@ import {
   finish,
   guarded,
   handled,
-  type RoutingEnv,
+  type EscalationPlace,
   type RoutingResult,
 } from "./types.ts";
+
+/** How the hold of an item whose identity Python does not admit starts. */
+const IDENTITY_HOLD = "hold review; inspect identity";
 
 const withNotes = (notes: readonly string[], result: RoutingResult): RoutingResult =>
   result.kind === "defer" || notes.length === 0
@@ -36,10 +39,10 @@ const withNotes = (notes: readonly string[], result: RoutingResult): RoutingResu
 
 export function runHostedEscalation(
   flags: Flags,
-  caller: RoutingEnv,
+  place: EscalationPlace,
   argv: readonly string[],
 ): RoutingResult {
-  const { pairs, loaded, env } = escalationInputs(flags, caller);
+  const { pairs, loaded, env } = escalationInputs(flags, place);
   if (loaded.pendingDefer !== undefined) deferNow(loaded.pendingDefer);
   const settle = (answer: RoutingResult, lines: readonly string[]): never => {
     if (!loaded.journal.verify()) deferNow("escalation inputs changed");
@@ -52,9 +55,10 @@ export function runHostedEscalation(
   const checked = escalationRoute(flags, pairs, loaded.catalog, loaded.resolve);
   if (checked.refusal !== undefined) return settle(checked.refusal, []);
   const route = checked.route;
-  const call = inputs(flags, route.rung);
-  const held = heldItem({ ...call, ref: call.read, repo: text(flags, "--repo-name") }, loaded, env);
-  requireProvenClaim(held);
+  if (place.foreign) deferNow("--repo in another user's home");
+  const call = { ...inputs(flags, route.rung), given: place.given };
+  const held = heldItem({ ...call, ref: call.read, repo: place.repo }, loaded, env);
+  requireProvenClaim(held, loaded, place.given.checkout);
   const { repo } = held;
   if (repo === "") deferNow("escalation repository");
   const policy = escalationPolicy(loaded.assets, call.role);
@@ -67,6 +71,8 @@ export function runHostedEscalation(
   requireTypedLabel(host, typed, call);
   const hold = escalationReviewHold(host, env, typed, call);
   const at = { ...typed, item: labelledItem(typed.item, call.ref) };
+  // Python admits the identity for every role, before it reads the approved target.
+  if (hold?.startsWith(IDENTITY_HOLD) === true) return settle(handled(3, [action(hold)]), cooling);
   const approved = call.approved
     ? approvedStep(host, call, route, pairs, (answer) => settle(answer, cooling))
     : undefined;

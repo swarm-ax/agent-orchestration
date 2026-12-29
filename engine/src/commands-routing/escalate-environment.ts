@@ -8,7 +8,7 @@ import { hostedOffers } from "./escalate-inputs.ts";
 import { loadEscalationHost } from "./escalate-policy.ts";
 import { writeError } from "./escalate-record.ts";
 import { selectJournal, watchSelectCheckouts } from "./select-journal.ts";
-import { deferNow, finish, ledgerFile, type RoutingEnv } from "./types.ts";
+import { deferNow, finish, ledgerFile, type EscalationPlace, type RoutingEnv } from "./types.ts";
 
 export { labelledItem, requireProvenClaim, requireTypedLabel } from "./escalate-ref.ts";
 
@@ -16,11 +16,13 @@ export { labelledItem, requireProvenClaim, requireTypedLabel } from "./escalate-
 function watchCheckout(
   env: RoutingEnv,
   journal: ReturnType<typeof selectJournal>["journal"],
+  given: boolean,
 ): string {
   const where = { cwd: env.cwd, env: env.env };
   const probe = () => git(where, ["rev-parse", "--show-toplevel"]);
   const top = probe();
-  if (top.code === 128 && top.stderr.startsWith("fatal: not a git repository")) {
+  // Python takes a given directory itself whenever Git names no root, as in a bare repository.
+  if (top.code === 128 && (given || top.stderr.startsWith("fatal: not a git repository"))) {
     journal.addCheck(() => {
       const current = probe();
       return current.code === top.code && current.stderr === top.stderr;
@@ -39,11 +41,14 @@ function watchCheckout(
 
 export function escalationInputs(
   flags: Flags,
-  caller: RoutingEnv,
+  place: EscalationPlace,
 ): { pairs: string[]; loaded: ReturnType<typeof loadEscalationHost>; env: RoutingEnv } {
+  const { env: caller, given } = place;
   if (caller.repoRoot !== caller.cwd) deferNow("escalation ref or checkout");
   const journal = selectJournal();
-  const env = { ...caller, repoRoot: watchCheckout(caller, journal.journal) };
+  journal.journal.addCheck(place.unchanged);
+  const root = watchCheckout(caller, journal.journal, given.checkout !== undefined);
+  const env = { ...caller, repoRoot: root };
   const pairs = hostedOffers(flags);
   const loaded = loadEscalationHost(env, journal, text(flags, "--role"), () => {
     const path = ledgerFile(env, dirname(resolve(env.cwd, env.assetsPath)));
