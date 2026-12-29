@@ -205,7 +205,6 @@ for (const checkout of ["--repo", "--repo-dir"]) {
 }
 
 const emptyPath = {
-  reason: "prod-check empty path option needs argparse",
   action: "requires a non-empty path",
   exitCode: 1,
 };
@@ -241,14 +240,14 @@ void test("real-shape explicit ledger is rejected by the checkout oracle", () =>
     exitCode: 2,
   }));
 void test("real-shape missing required target", () => scenario([]));
-void test("real-shape missing checkout falls back to argparse", () =>
+void test("real-shape missing checkout returns the argparse refusal", () =>
   scenario(["--repo-dir", "does-not-exist", "--target", "host-a"], {
-    reason: "prod-check checkout needs argparse",
+    exitCode: 2,
     action: "is not a directory",
   }));
-void test("real-shape missing checkout defers before empty incident validation", () =>
+void test("real-shape missing checkout is rejected before empty incident validation", () =>
   scenario(["--repo-dir", "does-not-exist", "--target", "host-a", "--active-incident", ""], {
-    reason: "prod-check checkout needs argparse",
+    exitCode: 2,
     action: "is not a directory",
   }));
 void test("real-shape empty incident", () => scenario([...target, "--active-incident", " "]));

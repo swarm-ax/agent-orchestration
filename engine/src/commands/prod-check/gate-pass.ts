@@ -1,6 +1,5 @@
 import { dirname, join } from "node:path";
 
-import type { Instant } from "../../supervision/text.ts";
 import type { PyJson } from "../landing/forge/py-json.ts";
 import { localStamp } from "../ledger/clock.ts";
 import { prepareCommandGate } from "../ledger/command-gate.ts";
@@ -8,31 +7,29 @@ import { indexedLedger } from "../ledger/gate-context.ts";
 import type { Flags } from "../shared/argv.ts";
 import { deferNow } from "../shared/result.ts";
 import type { policyAt, ProductionAssets, Scope } from "./host.ts";
-import { explicitTime } from "./time.ts";
+import { explicitTime, wallTime, type ProductionTime } from "./time.ts";
 
-export { timestamp } from "./time.ts";
+export { timestamp, type ProductionTime } from "./time.ts";
 
 export function text(flags: Flags, name: string): string | undefined {
   const value = flags.get(name);
   return typeof value === "string" ? value : undefined;
 }
 
-type GateTime = Pick<Instant, "iso" | "micros"> & { local: boolean; wall: boolean };
+type GateTime = { value: ProductionTime; wall: boolean };
 
 /** Read the clock at most once so the decision and the recorded inputs use the same instant. */
-export function gateClock(flags: Flags): () => GateTime {
+export function gateClock(flags: Flags, env: Scope["env"]): () => GateTime {
   const at = new Date();
   let now: GateTime | undefined;
   return () => {
     if (now !== undefined) return now;
     const raw = text(flags, "--now");
     if (raw !== undefined && raw !== "") {
-      const parsed = explicitTime(raw, at);
-      if (parsed !== undefined) return (now = { ...parsed, local: !parsed.offset, wall: false });
+      const parsed = explicitTime(raw, at, env);
+      if (parsed !== undefined) return (now = { value: parsed, wall: false });
     }
-    const stamp = localStamp(at);
-    const iso = stamp.slice(0, 19) + at.toISOString().slice(19, 23) + stamp.slice(-6);
-    return (now = { iso, micros: at.getTime() * 1000, local: true, wall: true });
+    return (now = { value: wallTime(at, env), wall: true });
   };
 }
 
@@ -40,7 +37,7 @@ type Production = {
   mode: unknown;
   windowMode: unknown;
   incident: string;
-  until: Instant | undefined;
+  until: ProductionTime | undefined;
   assets?: ProductionAssets;
 };
 
@@ -48,7 +45,7 @@ function productionGateInputs(
   flags: Flags,
   patterns: string[],
   prod: Production | undefined,
-  time: GateTime | undefined,
+  time: GateTime,
 ): { inputs: Map<string, PyJson>; grants: Map<string, PyJson> } {
   const inputs = new Map<string, PyJson>([["policy", patterns.map<PyJson>((pattern) => pattern)]]);
   const grants = new Map<string, PyJson>();
@@ -57,10 +54,7 @@ function productionGateInputs(
   inputs.set("mode", mode === "ask" || mode === "direct-on-incident" ? mode : "delegate");
   inputs.set("window_override", windowMode === "allow" ? "allow" : "ask");
   inputs.set("landed", flags.has("--landed"));
-  inputs.set(
-    "inside_window",
-    until !== undefined && time !== undefined && time.micros < until.micros,
-  );
+  inputs.set("inside_window", until !== undefined && time.value.micros < until.micros);
   inputs.set("incident", incident);
   inputs.set("until", text(flags, "--observation-until") ?? null);
   if (flags.has("--plan-exception")) grants.set("exception", true);
@@ -69,18 +63,14 @@ function productionGateInputs(
   return { inputs, grants };
 }
 
-function scopedTime(
-  scope: Scope,
-  clock: () => GateTime,
-  ledger: string | undefined,
-  prod: Production | undefined,
-): GateTime | undefined {
-  const needsLocalZone = scope.env.TZ !== process.env.TZ;
-  if (ledger === undefined && (prod === undefined || !needsLocalZone)) return undefined;
-  const sampled = clock();
-  if (sampled.local && needsLocalZone) return deferNow("the time zone needs Python");
-  // For a non-production target Python samples the wall clock under the index lock.
-  return sampled.wall && prod === undefined ? undefined : sampled;
+function writerTime(sampled: GateTime, production: boolean): string | undefined {
+  const { value, wall } = sampled;
+  if (value.seconds.length !== 25) return deferNow("gate timestamp has a subminute offset");
+  // Without a production decision, Python samples the wall clock under the index lock.
+  if (!wall || production) return value.iso;
+  if (value.seconds !== localStamp(new Date(Number(value.micros / 1000n))))
+    return deferNow("gate wall clock needs the caller's local time zone");
+  return undefined;
 }
 
 export function gatePass(
@@ -95,15 +85,16 @@ export function gatePass(
   const indexed = indexedLedger(scope);
   const ledger =
     indexed ?? (hold === undefined ? undefined : join(dirname(scope.assetsPath), "ledger.jsonl"));
-  const time = scopedTime(scope, clock, ledger, prod);
   if (ledger === undefined) return [];
+  const time = clock();
+  const preciseNow = writerTime(time, prod !== undefined);
   const { inputs, grants } = productionGateInputs(flags, patterns ?? [], prod, time);
   const record = prepareCommandGate(scope, ledger, {
     gate: "prod-check",
     label: text(flags, "--target") ?? "",
     root,
     now: "",
-    ...(time === undefined ? {} : { preciseNow: time.iso }),
+    ...(preciseNow === undefined ? {} : { preciseNow }),
     ...(hold === undefined ? {} : { hold: { reason: hold.reason } }),
     ...(hold?.policy === undefined ? {} : { policy: hold.policy }),
     ...(prod?.assets === undefined ? {} : { assets: prod.assets }),
