@@ -101,8 +101,12 @@ function observeScopeShadow(
     held.advisories.push(`advisory: ${initialRef} (scope) current=distinct shadow=unresolved`);
 }
 
-function reviewInputs(initial: ReviewerCall, env: RoutingEnv) {
-  const { host, at } = loadHeldHost(initial, env);
+function reviewInputs(
+  initial: ReviewerCall,
+  env: RoutingEnv,
+  owner: import("./owner-result.ts").OwnerOutput,
+) {
+  const { host, at } = loadHeldHost(initial, env, owner);
   const prepared = prepareRange(initial, host, at?.root ?? env.repoRoot, env);
   const counted = {
     ref: prepared.call.ref,
@@ -136,9 +140,14 @@ function capHoldResult(
   return handled(3, [...held.advisories, action(held.hold ?? "")]);
 }
 
-function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number): RoutingResult {
+function attemptSelect(
+  initial: ReviewerCall,
+  env: RoutingEnv,
+  attempt: number,
+  owner: import("./owner-result.ts").OwnerOutput,
+): RoutingResult {
   if (env.lockMeter !== undefined) env.lockMeter.attempts = attempt + 1;
-  const { host, at, prepared, held } = reviewInputs(initial, env);
+  const { host, at, prepared, held } = reviewInputs(initial, env, owner);
   // The cap is the one hold the port answers, and it exits 3.
   if (held.hold !== undefined) {
     if (initial.override !== undefined) deferNow("override hold needs Python");
@@ -213,22 +222,25 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
 export function selectReviewer(
   call: ReviewerCall,
   env: RoutingEnv,
+  owner: import("./owner-result.ts").OwnerOutput,
   refresh: () => { call: ReviewerCall } | { done: RoutingResult },
 ): RoutingResult {
   return withArchiveMemo(() => {
     let current = call;
     if (env.queryFiles?.recorded !== undefined)
       env.queryFiles.locked = lockedInputs(() => {
+        owner.note = "";
         const next = refresh();
-        return "done" in next ? next.done : attemptSelect(next.call, env, ATTEMPTS);
+        return "done" in next ? next.done : attemptSelect(next.call, env, ATTEMPTS, owner);
       });
     for (let attempt = 0; ; attempt++) {
       try {
-        return attemptSelect(current, env, attempt);
+        return attemptSelect(current, env, attempt, owner);
       } catch (error) {
         if (!isConflict(error) || attempt + 1 >= ATTEMPTS) throw error;
       }
       env.selectHooks?.onReload?.();
+      owner.note = "";
       const next = refresh();
       if ("done" in next) return next.done;
       current = next.call;

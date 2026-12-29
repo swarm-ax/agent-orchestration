@@ -67,6 +67,12 @@ export function trackedCases(assets: string): Case[] {
     })),
     {
       ...base,
+      name: "tracked owner answer",
+      expected: "owner answer:",
+      plan: 'Repo: acme/orchard\n## Current state\n| ID | State | Ref | Needs owner | Decisions |\n| A | pending | github.com/acme/orchard#7 | yes: Ship? | [{"at":"2026-01-01T12:00:00Z","question":"Ship?","text":"yes","source":"peer"}] |\n',
+    },
+    {
+      ...base,
       name: "tracked handback outranks quota surplus in the receipt",
       expected: "note: demoted codex:gpt-6-2-sol@low",
       assets:
@@ -463,13 +469,6 @@ export function trackedDefers(assets: string, paused: string): (Case & { reason:
       args: [...args, ...flags],
       reason: "--ref needs Python",
     })),
-    {
-      ...base,
-      name: "tracked owner answer",
-      expected: "owner answer:",
-      plan: 'Repo: acme/orchard\n## Current state\n| ID | State | Ref | Needs owner | Decisions |\n| A | pending | github.com/acme/orchard#7 | yes: Ship? | [{"at":"2026-01-01T12:00:00Z","question":"Ship?","text":"yes","source":"peer"}] |\n',
-      reason: "an owner decision may be open for this ref",
-    },
     ...[["--full"], ["--override", "codex:gpt-6-2-sol"]].map((flags) => ({
       ...base,
       name: "tracked " + flags[0],

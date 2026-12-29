@@ -86,6 +86,7 @@ export function selectQuery(
   flags: Flags,
   query: Query,
   env: RoutingEnv,
+  owner: import("./owner-result.ts").OwnerOutput,
 ): RoutingResult | undefined {
   const form = queryForm(flags, env);
   if (
@@ -97,16 +98,22 @@ export function selectQuery(
   )
     return;
   const ref = text(flags, "--ref");
-  const host = loadSelectHost(env, "", undefined, {
-    inputs: query.inputs,
-    untracked: { harness: query.context.harness, query: true },
-  });
+  const host = loadSelectHost(
+    env,
+    "",
+    (early) => {
+      if (form === "plan") checkSelectionPlan(early, env, owner, text(flags, "--plan"), ref, true);
+      else requireNoOwnerDecision(early, owner, ref);
+    },
+    {
+      inputs: query.inputs,
+      untracked: { harness: query.context.harness, query: true },
+    },
+  );
   if (host.pendingDefer !== undefined) deferNow(host.pendingDefer);
   if (env.env.AO_LEDGER_CACHE !== "0" && host.pending.length) deferNow("selection cache update");
   if (host.journal.readFile(host.ledger + ".gates.json").kind !== "absent")
     deferNow("query needs a gate update");
-  if (form === "plan") checkSelectionPlan(host, env, text(flags, "--plan"), ref, true);
-  else requireNoOwnerDecision(host, ref);
   const result =
     form === "ladder" ? ladder(flags, host, env, query) : implementer(flags, host, env, query);
   if (!host.journal.verify()) deferNow("query inputs changed");

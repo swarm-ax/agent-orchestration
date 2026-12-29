@@ -69,18 +69,28 @@ function readTime(date: string, raw: string): number | undefined {
   return at === undefined ? undefined : at.micros / 1e6 + (micros(time[5]) - adjusted) / 1e6;
 }
 
+function calendarDay(value: string) {
+  const calendar = CALENDAR.exec(value);
+  const week = WEEK.exec(value);
+  return calendar !== null
+    ? ([`${calendar[1]}-${calendar[3]}-${calendar[4]}`, calendar[0].length] as const)
+    : week === null
+      ? undefined
+      : weekDate(value, week);
+}
+
+/** The local calendar date of a parsed timestamp, without shifting it to UTC. */
+export function localDay(stamp: string): string {
+  return (
+    calendarDay(stamp.replaceAll("Z", "+00:00"))?.[0] ?? deferNow("timestamp form needs Python")
+  );
+}
+
 /** Epoch seconds for the calendar and ISO-week forms of _ts (naive means UTC). */
 export function seconds(stamp: string): number | undefined {
   if (stamp.startsWith("0000")) return undefined;
   const value = stamp.replaceAll("Z", "+00:00");
-  const calendar = CALENDAR.exec(value);
-  const week = WEEK.exec(value);
-  const date =
-    calendar !== null
-      ? ([`${calendar[1]}-${calendar[3]}-${calendar[4]}`, calendar[0].length] as const)
-      : week === null
-        ? undefined
-        : weekDate(value, week);
+  const date = calendarDay(value);
   if (date === undefined) return undefined;
   const [day, end] = date;
   if (value.length === end) {

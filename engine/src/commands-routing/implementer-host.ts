@@ -64,11 +64,19 @@ export function projectSelectionAssets(assets: YamlMap): YamlMap {
   return checked;
 }
 
-function checkPlan(host: SelectHost, env: RoutingEnv, plan: string, ref: string): () => void {
+function selectedQueue(plan: string, ref: string, env: RoutingEnv) {
   const queue = readQueue(plan, [], { ...env, home: env.env.HOME ?? "" }, []);
   if ("status" in queue || queue.rows.filter((row) => row.id === ref).length !== 1)
     deferNow("open plan and stable item ID required");
-  requireNoOwnerDecision(host, ref, queue.file);
+  return queue;
+}
+
+function checkPlan(
+  host: SelectHost,
+  env: RoutingEnv,
+  queue: ReturnType<typeof selectedQueue>,
+  ref: string,
+): () => void {
   if (queue.heldIds.has(ref)) deferNow("plan item paused");
   // review_cap.history reads rounds and cap decisions. An implementer without a run ID
   // neither binds nor reuses receipts for other events that spell the same label.
@@ -109,20 +117,28 @@ export function implementerHost(
   env: RoutingEnv,
   plan: string,
   ref: string,
+  owner: import("./owner-result.ts").OwnerOutput,
 ): SelectHost & { passed: () => void } {
-  const host = loadSelectHost(env, "", undefined, {
-    project: (assets) => projectFollowups(projectSelectionAssets(assets)),
-  });
+  let selected: ReturnType<typeof selectedQueue> | undefined;
+  const host = loadSelectHost(
+    env,
+    "",
+    (early) => {
+      if (!plan && !ref) return;
+      if (!plan || !ref || !env.repoRoot) deferNow("plan, ref and checkout required");
+      selected = selectedQueue(plan, ref, env);
+      requireNoOwnerDecision(early, owner, ref, selected.file);
+    },
+    {
+      project: (assets) => projectFollowups(projectSelectionAssets(assets)),
+    },
+  );
   if (preference(host.assets, "history") !== undefined) deferNow("configured implementer history");
   const grants = preference(host.assets, "approved_emergency");
   if (Array.isArray(grants) && grants.length > 0) deferNow("implementer emergency grants");
   if (preference(host.assets, "implementer_family") !== undefined)
     deferNow("configured implementer family");
-  let gate: (() => void) | undefined;
-  if (plan || ref) {
-    if (!plan || !ref || !env.repoRoot) deferNow("plan, ref and checkout required");
-    gate = checkPlan(host, env, plan, ref);
-  }
+  const gate = selected && checkPlan(host, env, selected, ref);
   return {
     ...host,
     passed: () => {

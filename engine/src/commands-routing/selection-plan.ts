@@ -74,6 +74,7 @@ function supportedCells(layout: Layout): boolean {
 export function checkSelectionPlan(
   host: Host,
   env: RoutingEnv,
+  owner: import("./owner-result.ts").OwnerOutput,
   name: string,
   ref: string,
   single = false,
@@ -109,7 +110,7 @@ export function checkSelectionPlan(
     if (host.journal.readFile(sidecar).kind !== "absent")
       deferNow("selection plan sidecar needs Python");
   }
-  requireNoOwnerDecision(host, ref, file);
+  requireNoOwnerDecision(host, owner, ref, file);
 }
 
 export { requireNoOwnerDecision };
