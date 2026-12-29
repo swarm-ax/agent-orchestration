@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 import { opaqueText, pyPrintable } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { parseInstant } from "../../supervision/text.ts";
+import type { Instant } from "../../supervision/text.ts";
 import { deferNow } from "../selection/types.ts";
 import { casefoldTrap, codexError, codexStamp } from "./codex-reset.ts";
 import type { Input } from "./input.ts";
@@ -16,13 +16,10 @@ export const CODEX_INVALID =
 const UUID = pythonRegex(
   String.raw`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z`,
 );
-const STAMP = pythonRegex(
-  String.raw`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d)\Z`,
-);
 
 type State = {
   id: unknown;
-  activity: ReturnType<typeof parseInstant>;
+  activity: Instant | undefined;
   status: string;
   outcome: string;
   turn: string | undefined;
@@ -40,28 +37,19 @@ function differentTurn(turn: string | undefined, eventTurn: unknown): boolean {
   );
 }
 
-function abortReason(payload: Record<string, unknown>): unknown {
-  const reason = own(payload, "reason");
-  if (reason !== undefined && reason !== null && typeof reason !== "string")
-    deferNow("Codex abort reason needs Python");
-  return reason;
-}
-
 function eventResult(
   payload: Record<string, unknown>,
   state: State,
   stamp: State["activity"],
-  snapshot: boolean,
 ): [string | null, string?] {
   const kind = own(payload, "type");
   const error = own(payload, "error");
-  if (!snapshot && (kind === "error" || error !== undefined)) deferNow("Codex errors need Python");
   if (kind === "error") return state.status === "running" ? codexError(payload, stamp) : [null];
   if (kind !== "task_complete" && kind !== "turn_complete" && kind !== "turn_aborted")
     return [null];
   if (isMap(error) && Object.keys(error).length !== 0) return codexError(error, stamp);
   if (state.done) return [null];
-  const reason = abortReason(payload);
+  const reason = own(payload, "reason");
   return [
     kind === "turn_aborted" && reason !== "replaced" && reason !== "review_ended"
       ? "interrupted"
@@ -69,12 +57,7 @@ function eventResult(
   ];
 }
 
-function event(
-  payload: Record<string, unknown>,
-  state: State,
-  stamp: State["activity"],
-  snapshot: boolean,
-): void {
+function event(payload: Record<string, unknown>, state: State, stamp: State["activity"]): void {
   const kind = own(payload, "type");
   const eventTurn = own(payload, "turn_id");
   if (kind !== undefined && kind !== null && typeof kind !== "string")
@@ -88,7 +71,7 @@ function event(
     return;
   }
   if (differentTurn(state.turn, eventTurn)) return;
-  const [outcome, reset] = eventResult(payload, state, stamp, snapshot);
+  const [outcome, reset] = eventResult(payload, state, stamp);
   if (outcome === null) return;
   state.status = "idle";
   state.outcome = outcome;
@@ -96,18 +79,11 @@ function event(
   state.reset = reset;
 }
 
-function tickStamp(value: unknown): State["activity"] {
-  if (value === undefined || value === null) return undefined;
-  if (typeof value !== "string" || !STAMP.test(value)) deferNow("Codex timestamp needs Python");
-  return parseInstant(value);
-}
-
-function record(value: unknown, state: State, snapshot: boolean): void {
+function record(value: unknown, state: State): void {
   if (!isMap(value)) return;
   const raw = own(value, "payload");
   const payload = isMap(raw) ? raw : {};
-  const stamp = own(value, "timestamp");
-  const parsed = snapshot ? codexStamp(stamp) : tickStamp(stamp);
+  const parsed = codexStamp(own(value, "timestamp"));
   if (
     parsed !== undefined &&
     (state.activity === undefined || parsed.micros > state.activity.micros)
@@ -116,10 +92,9 @@ function record(value: unknown, state: State, snapshot: boolean): void {
   const kind = own(value, "type");
   if (kind === "session_meta" && (state.id === undefined || state.id === null))
     state.id = own(payload, "id");
-  if (kind === "event_msg") event(payload, state, parsed, snapshot);
+  if (kind === "event_msg") event(payload, state, parsed);
 }
 
-const nonAscii = pythonRegex(String.raw`[^\x09\x0a\x0d\x20-\x7e]`);
 const quoted = pythonRegex(String.raw`"(?:[^"\\]|\\.)*"`, "g");
 
 function checkDepth(line: string): void {
@@ -138,17 +113,15 @@ function checkDepth(line: string): void {
   }
 }
 
-export function rollout(path: string, snapshot = false): Record<string, unknown> | undefined {
+export function rollout(path: string): Record<string, unknown> | undefined {
   const text = readText(path);
-  if (snapshot) {
-    // The original characters still reach the record parser. Only the ignore-case search needs
-    // a separate guard for Python's special folds.
-    try {
-      opaqueText(Buffer.from(text.replaceAll(casefoldTrap, "X")), "Codex rollout");
-    } catch {
-      return deferNow("Codex rollout encoding needs Python");
-    }
-  } else if (nonAscii.test(text)) deferNow("Codex rollout encoding needs Python");
+  // The original characters still reach the record parser. Only the ignore-case search needs
+  // a separate guard for Python's special folds.
+  try {
+    opaqueText(Buffer.from(text.replaceAll(casefoldTrap, "X")), "Codex rollout");
+  } catch {
+    return deferNow("Codex rollout encoding needs Python");
+  }
   const state: State = {
     id: undefined,
     activity: undefined,
@@ -170,8 +143,8 @@ export function rollout(path: string, snapshot = false): Record<string, unknown>
       if (index === lines.length - 1) break;
       return undefined;
     }
-    if (snapshot) checkDepth(line);
-    record(value, state, snapshot);
+    checkDepth(line);
+    record(value, state);
   }
   if (typeof state.id !== "string" || !UUID.test(state.id)) return undefined;
   const row: Record<string, unknown> = {
@@ -281,10 +254,11 @@ export function codexInput(paths: readonly string[], wantedIds?: ReadonlySet<str
   }
   if (rows.length === 0 && (collected.files.size > 0 || !collected.directory))
     return { fault: CODEX_INVALID };
-  if (invalid > 0) deferNow("Codex skipped rollout notes need Python");
+  const notes = invalid === 0 ? [] : [`skipped ${invalid} unreadable or invalid Codex rollout(s)`];
   return {
     rows: () => rows,
     listing: collected.directory ? { harness: "codex", coverage: "open" } : {},
-    plain: { raw: rows, texts: ["harness"], stamps: ["last_activity_at"] },
+    plain: { raw: rows, texts: ["harness"], stamps: ["last_activity_at", "reset_at"] },
+    ...(notes.length === 0 ? {} : { notes }),
   };
 }
