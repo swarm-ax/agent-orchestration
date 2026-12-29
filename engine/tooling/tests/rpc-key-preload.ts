@@ -19,18 +19,40 @@ if (swap !== undefined) {
   const spawn = childProcess.spawnSync;
   let listed = false;
   let done = false;
+  const replace = () => {
+    done = true;
+    fs.rmSync(swap);
+    fs.symlinkSync("/dev/stdin", swap);
+    fs.writeFileSync(swap + ".swapped", "");
+  };
   mock.method(childProcess, "spawnSync", (file: string, ...args: unknown[]) => {
     const result = Reflect.apply(spawn, childProcess, [file, ...args]) as unknown;
     // The dispatch watch reads the file before it lists the git configuration.
     if (Array.isArray(args[0]) && args[0].includes("config")) listed = true;
-    else if (listed && !done && file === "git") {
-      done = true;
-      fs.rmSync(swap);
-      fs.symlinkSync("/dev/stdin", swap);
-      fs.writeFileSync(swap + ".swapped", "");
-    }
+    else if (listed && !done && file === "git") replace();
     return result;
   });
+  // An expected-rung check may start no git process between its reads: swap at its own read too.
+  // The caller is the first frame outside this hook, node and the guard, so the watch's read
+  // (which the same function reaches through the journal) does not count.
+  const caller = () =>
+    new Error().stack
+      ?.split("\n")
+      .slice(1)
+      .find(
+        (frame) =>
+          !["node:", "/regular-file.ts", "/rpc-key-preload.ts"].some((part) =>
+            frame.includes(part),
+          ),
+      );
+  for (const name of ["openSync", "readFileSync"] as const) {
+    const real = fs[name] as (...args: unknown[]) => unknown;
+    mock.method(fs, name, (...args: unknown[]) => {
+      if (!done && args[0] === swap && caller()?.includes("/expected-observation.ts") === true)
+        replace();
+      return Reflect.apply(real, fs, args);
+    });
+  }
 } else if (sqlitePhase !== undefined) {
   // Stop once the reservation is committed ("before" the effect), or "after" the effect, when the
   // result is about to be written. With "full" every receipt write fails as on a full disk.
