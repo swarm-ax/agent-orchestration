@@ -8,7 +8,13 @@ import { reviewEntries } from "./ledger-read.ts";
 import * as h from "./node-round-helpers.ts";
 import { reviewLine, reviewWriter } from "./review-append.ts";
 import { underReviewsLock } from "./reviews-lock.ts";
-import { sameRefIdentity, type RefIdentity } from "./scope-ref.ts";
+import {
+  aliasRepo,
+  sameForgeItem,
+  sameRefIdentity,
+  type Aliases,
+  type RefIdentity,
+} from "./scope-ref.ts";
 
 type Receipt = Record<string, string> & {
   repo: string;
@@ -19,32 +25,57 @@ type Receipt = Record<string, string> & {
   family: string;
 };
 
-function prior(path: string, row: Receipt, expectedId: RefIdentity) {
+type EntryMap = ReadonlyMap<string, unknown>;
+
+function matchEntry(entry: EntryMap, row: Receipt, expectedId: RefIdentity, aliases: Aliases) {
+  const id = entry.get("ref_identity");
+  const entryRef = entry.get("ref");
+  const literalMatch = entryRef === row.ref;
+  const forgeMatch = sameForgeItem(id, expectedId);
+  if (!literalMatch && !forgeMatch) {
+    return id instanceof Map && id.get("local_id") === row.ref ? "identity" : "skip";
+  }
+  const entryRepo = entry.get("repo");
+  const sameRepo = entryRepo === row.repo || aliasRepo(entryRepo, aliases) === row.repo;
+  if (!sameRepo || (!forgeMatch && !sameRefIdentity(id, expectedId)) || entry.has("ref_shadow")) {
+    return "identity";
+  }
+  if (
+    entry.get("event") !== "implementation" ||
+    entry.get("base") !== row.base ||
+    entry.get("head") !== row.head
+  ) {
+    return "skip";
+  }
+  return forgeMatch && !literalMatch ? "forge-alias" : "match";
+}
+
+function prior(
+  path: string,
+  row: Receipt,
+  expectedId: RefIdentity,
+  aliases: Aliases,
+): { state: "new" | "repeat" | "conflict" | "identity" | "multiple"; advisory?: string } {
   let seen = false;
   let conflict = false;
+  let advisory: string | undefined;
   for (const [, entry] of reviewEntries(path, { strict: true, validate: true })) {
-    const id = entry.get("ref_identity");
-    if (entry.get("ref") !== row.ref) {
-      if (id instanceof Map && id.get("local_id") === row.ref) return "identity";
-      continue;
-    }
-    if (
-      entry.get("repo") !== row.repo ||
-      !sameRefIdentity(id, expectedId) ||
-      entry.has("ref_shadow")
-    )
-      return "identity";
-    if (
-      entry.get("event") !== "implementation" ||
-      entry.get("base") !== row.base ||
-      entry.get("head") !== row.head
-    )
-      continue;
-    if (seen) return "multiple";
+    const kind = matchEntry(entry, row, expectedId, aliases);
+    if (kind === "skip") continue;
+    if (kind === "identity") return { state: "identity" };
+    if (seen) return { state: "multiple" };
     seen = true;
-    conflict = Object.keys(row).some((key) => entry.get(key) !== row[key]);
+    const forgeAlias = kind === "forge-alias";
+    conflict = Object.keys(row).some((key) =>
+      key === "ref" && forgeAlias ? false : entry.get(key) !== row[key],
+    );
+    const entryRef = entry.get("ref");
+    if (forgeAlias && typeof entryRef === "string") {
+      advisory = `advisory: ${entryRef} (scope) current=distinct shadow=same\n`;
+    }
   }
-  return conflict ? "conflict" : seen ? "repeat" : "new";
+  const state = conflict ? "conflict" : seen ? "repeat" : "new";
+  return advisory === undefined ? { state } : { state, advisory };
 }
 
 export function recordScope(
@@ -56,6 +87,7 @@ export function recordScope(
   lines: string[],
   identity?: RefIdentity,
   rawRef?: string,
+  aliases: Aliases = new Map(),
 ): CommandResult {
   const refId = identity ?? (safeRef(row.ref) ? refIdentity(row.repo, row.ref) : undefined);
   if (refId === undefined) return { status: "defer", reason: "scope non-local ref" };
@@ -79,7 +111,7 @@ export function recordScope(
     "use the original effective author for this range or reconcile its scope receipt";
   try {
     const real = ledgerPath(path, true);
-    const state = prior(real, row, refId);
+    const { state } = prior(real, row, refId, aliases);
     if (state === "identity") {
       if (env.AO_ALLOW_PYTHON === "0" && refId.kind !== "local") {
         const quoted = `'${(rawRef ?? row.ref).replaceAll("'", "'\\''")}'`;
@@ -104,10 +136,19 @@ export function recordScope(
     try {
       mkdirSync(dirname(real), { recursive: true });
       return underReviewsLock(real, undefined, () => {
-        const current = prior(real, row, refId);
-        if (current === "repeat") return ok;
-        if (current === "conflict") return error(conflict);
-        if (current !== "new")
+        const current = prior(real, row, refId, aliases);
+        if (current.state === "repeat") return ok;
+        if (current.state === "conflict") {
+          return current.advisory === undefined
+            ? error(conflict)
+            : {
+                status: "handled" as const,
+                exitCode: 1,
+                stdout: `${current.advisory}action: ${conflict}\n`,
+                stderr: "",
+              };
+        }
+        if (current.state !== "new")
           return error("reconcile conflicting scope author receipts for the current range");
         write(event, () => undefined);
         return ok;

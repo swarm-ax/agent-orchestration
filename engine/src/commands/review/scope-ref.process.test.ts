@@ -213,6 +213,21 @@ const REF_CASES: { name: string; repo: Fixture; ref: string; extra?: string[] }[
     ref: "https://gitlab.com/org/sub/glrepo/-/merge_requests/7",
   },
   {
+    name: "GitHub PR URL with default :443 port",
+    repo: ghRepo,
+    ref: "https://github.com:443/org/ghrepo/pull/42",
+  },
+  {
+    name: "GitHub PR URL with trailing .git",
+    repo: ghRepo,
+    ref: "https://github.com/org/ghrepo.git/pull/42",
+  },
+  {
+    name: "GitHub PR URL with default :80 port",
+    repo: ghRepo,
+    ref: "http://github.com:80/org/ghrepo/pull/42",
+  },
+  {
     name: "repo alias assets with owner/repo#N",
     repo: ghRepo,
     ref: "org/ghrepo#99",
@@ -330,15 +345,96 @@ void test("non-local scope repeat, author conflict, and cross-repo hold (rc = 3)
       extra: [] as string[],
       expectCode: 3,
     },
+    {
+      name: "F1a cross-spelling other repo org/ghrepo#42 vs URL",
+      ref: "https://github.com/org/ghrepo/pull/42",
+      seed:
+        JSON.stringify({
+          event: "implementation",
+          repo: "other",
+          ref: "org-ghrepo#42",
+          base: ghRepo.base,
+          head: ghRepo.head,
+          role: "implementer",
+          provider: "claude",
+          model: "claude-opus-5-5",
+          effort: "high",
+          family: "anthropic",
+          ref_identity: {
+            version: 1,
+            authority: "github.com",
+            repo_path: "org/ghrepo",
+            kind: "pr",
+            item_id: "42",
+            proof: { fetch: "github.com/org/ghrepo" },
+          },
+        }) + "\n",
+      extra: [] as string[],
+      expectCode: 3,
+    },
+    {
+      name: "F1b cross-spelling same repo gh#42 diff effort vs URL",
+      ref: "https://github.com/org/ghrepo/pull/42",
+      seed:
+        JSON.stringify({
+          event: "implementation",
+          repo: "ghrepo",
+          ref: "github.com/org/ghrepo#42",
+          base: ghRepo.base,
+          head: ghRepo.head,
+          role: "implementer",
+          provider: "claude",
+          model: "claude-opus-5-5",
+          effort: "low",
+          family: "anthropic",
+          ref_identity: {
+            version: 1,
+            authority: "github.com",
+            repo_path: "org/ghrepo",
+            kind: "pr",
+            item_id: "42",
+            proof: { fetch: "github.com/org/ghrepo" },
+          },
+        }) + "\n",
+      extra: [] as string[],
+      expectCode: 1,
+    },
+    {
+      name: "F4 aliased prior repo conflicts with rc=1",
+      ref: "github.com/org/ghrepo#42",
+      seed:
+        JSON.stringify({
+          event: "implementation",
+          repo: "old-ghrepo",
+          ref: "github.com/org/ghrepo#42",
+          base: ghRepo.base,
+          head: ghRepo.head,
+          role: "implementer",
+          provider: "claude",
+          model: "claude-opus-5-5",
+          effort: "high",
+          family: "anthropic",
+          ref_identity: {
+            version: 1,
+            authority: "github.com",
+            repo_path: "org/ghrepo",
+            kind: "pr",
+            item_id: "42",
+            proof: { fetch: "github.com/org/ghrepo" },
+          },
+        }) + "\n",
+      extra: ["--assets", aliasAssets],
+      expectCode: 1,
+    },
   ];
 
   const pyInputs = scenarios.map((sc, idx) => {
     const ledger = join(box, `py-hold-${idx}.jsonl`);
     const baseArgs = scopeArgs(ghRepo, sc.ref, ledger);
     const argv =
-      sc.extra.length > 0
+      sc.extra[0] === "--author"
         ? baseArgs.map((tok, i) => (baseArgs[i - 1] === "--author" ? (sc.extra[1] ?? tok) : tok))
-        : baseArgs;
+        : [...baseArgs, ...sc.extra];
     return { cwd: ghRepo.dir, argv, ledger, seed: sc.seed };
   });
   const pyOut = runPy(pyInputs);
@@ -350,9 +446,9 @@ void test("non-local scope repeat, author conflict, and cross-repo hold (rc = 3)
     writeFileSync(tsLedger, sc.seed);
     const baseArgs = scopeArgs(ghRepo, sc.ref, tsLedger);
     const argv =
-      sc.extra.length > 0
+      sc.extra[0] === "--author"
         ? baseArgs.map((tok, i) => (baseArgs[i - 1] === "--author" ? (sc.extra[1] ?? tok) : tok))
-        : baseArgs;
+        : [...baseArgs, ...sc.extra];
     const got = runTs(ghRepo.dir, argv);
     if (sc.expectCode === 3) {
       // Under allowPython: true we may defer to Python for exact hold wording OR match rc=3 directly.
@@ -371,5 +467,20 @@ void test("non-local scope repeat, author conflict, and cross-repo hold (rc = 3)
       sc.name,
     );
     assert.equal(readFileSync(tsLedger, "utf8"), sc.seed);
+  }
+});
+
+void test("F5 malformed, credentialed, bracketed, and spaced URLs defer without leaking secrets", () => {
+  for (const ref of [
+    "https://u:pass@github.com/org/ghrepo/pull/42",
+    "https://[github.com/org/ghrepo/pull/42",
+    "https://github.com/org/ghrepo/pull/42 extra",
+    "https://github.com/org/ghrepo/pull/42?token=secret",
+  ]) {
+    const ledger = join(box, "f5-never.jsonl");
+    const got = runTs(ghRepo.dir, scopeArgs(ghRepo, ref, ledger));
+    assert.equal(got.status, "defer", ref);
+    for (const secret of ["pass", "secret"]) assert.ok(!JSON.stringify(got).includes(secret));
+    assert.equal(existsSync(ledger), false);
   }
 });

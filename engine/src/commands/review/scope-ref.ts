@@ -4,7 +4,10 @@
 import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { forgeRepoIdentity, parseForgeItem } from "../landing/forge-item.ts";
+import { landingRemoteRepo } from "../landing/forge/remotes.ts";
+import { aliasRepo, type Aliases } from "../landing/identity.ts";
 import { refIdentity, safeRef } from "../ledger/attempt.ts";
+export { aliasRepo, type Aliases };
 import {
   cleanLabel,
   fetchedRepositories,
@@ -22,21 +25,21 @@ const HASH_REF = pythonRegex(String.raw`^#[0-9]{1,32}\Z`);
 const PR_DASH_REF = pythonRegex(String.raw`^pr-[1-9][0-9]{0,31}\Z`, "i");
 /** Matches clean forge URLs without credentials, query strings, or fragments (`_ROUTE`). */
 const ROUTE_URL = pythonRegex(
-  String.raw`^https?://([^/@?#]+)/(.+)/(pulls?|pull-requests|issues|merge_requests)/([1-9][0-9]*)(?:/[^?#]*)?\Z`,
+  String.raw`^(https?)://([^/@?#\[\]\s]+)/(.+)/(pulls?|pull-requests|issues|merge_requests)/([1-9][0-9]*)(?:/[^?#\s\x00-\x1f\x7f]*)?\Z`,
   "i",
 );
 
 function parseUrlRef(label: string): ForgeRef | undefined {
-  const github = forgeRef(label);
-  if (github !== undefined) return github;
   const match = ROUTE_URL.exec(label);
   if (match === null) return undefined;
-  const host = (match[1] ?? "").toLowerCase();
-  const rawPath = match[2] ?? "";
-  const route = (match[3] ?? "").toLowerCase();
-  const item = match[4] ?? "";
+  const scheme = (match[1] ?? "").toLowerCase();
+  const authority = (match[2] ?? "").toLowerCase();
+  const rawPath = match[3] ?? "";
+  const route = (match[4] ?? "").toLowerCase();
+  const item = match[5] ?? "";
   const path = rawPath.endsWith("/-") ? rawPath.slice(0, -2) : rawPath;
-  const name = repository(`${host}/${path}`);
+  const normalized = landingRemoteRepo(`${scheme}://${authority}/${path}`);
+  const name = normalized === null ? null : repository(normalized);
   if (name === null) return undefined;
   return { ref: label, name, item, route };
 }
@@ -69,6 +72,23 @@ export function resolveScopeRef(
     return { ref: label, identity: refIdentity(repo, label), local: true };
   }
   return undefined;
+}
+
+/** True when `actual` and `expected` name the same verified forge item (ignoring `proof` / ref spelling). */
+export function sameForgeItem(
+  actual: unknown,
+  expected: Readonly<Record<string, unknown>>,
+): boolean {
+  if (!(actual instanceof Map)) return false;
+  if (typeof expected.authority !== "string" || typeof expected.repo_path !== "string") {
+    return false;
+  }
+  if (typeof expected.item_id !== "string") return false;
+  return (
+    actual.get("authority") === expected.authority &&
+    actual.get("repo_path") === expected.repo_path &&
+    actual.get("item_id") === expected.item_id
+  );
 }
 
 /** Compares a decoded ledger `ref_identity` Map against an expected identity record. */

@@ -61,11 +61,18 @@ function readGlobalHarness(
   deferNow("missing command");
 }
 
+/** Clean forge route URLs allowed on `scope --ref`; rejects credentials, brackets, whitespace, query/fragment. */
+const SCOPE_ROUTE_URL = pythonRegex(
+  String.raw`^https?://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/[A-Za-z0-9_.~/-]+/(?:pulls?|pull-requests|issues|merge_requests)/[1-9][0-9]*(?:/[^?#\s\x00-\x1f\x7f]*)?\Z`,
+  "i",
+);
+
 function coerceValue(action: Action, value: string): string | number {
+  const allowScopeUrl = SCOPE_SPEC.actions.includes(action) && SCOPE_ROUTE_URL.test(value);
   if (
     action.dest === "ref" &&
     !REVIEW_ROUND_SPEC.actions.includes(action) &&
-    !SCOPE_SPEC.actions.includes(action) &&
+    !allowScopeUrl &&
     value.includes("://")
   )
     deferNow("--ref URL needs argparse");
