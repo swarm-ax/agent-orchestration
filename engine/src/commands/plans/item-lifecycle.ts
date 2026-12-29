@@ -2,7 +2,6 @@ import { fromCwd, readBounded, textOf } from "../ops/files.ts";
 import { parseFlagsWith, type Spec } from "../shared/argv.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { runKey } from "../shared/run-id.ts";
-import { receipts, type Receipt } from "./completion-receipts.ts";
 import {
   LAUNCH_KEY,
   OWNER_RE,
@@ -12,11 +11,27 @@ import {
   WORK_TYPE,
 } from "./dispatch-selection.ts";
 import * as m from "./item-meta.ts";
-import { storedTags } from "./item-threads.ts";
+import {
+  applyMilestone,
+  applyTerminal,
+  conflictGate,
+  dump,
+  formatOutput,
+  receipts,
+  rowFields,
+  runConflictGates,
+  SESSION_ID,
+  storedTags,
+  transition,
+  writeAtomic,
+  type LifecycleEvent,
+  type Receipt,
+} from "./lifecycle-apply.ts";
 import {
   editPlan,
   locateNamed,
   plainName,
+  scanPlanText,
   type Edit,
   type Plan,
   type PlansEnv,
@@ -73,14 +88,6 @@ const BAD_EVENT_KIND =
   "action: give a terminal event its verified state or a milestone its event_id and fields or request_id";
 
 type RawObject = Record<string, unknown>;
-type LifecycleEvent = {
-  item: string;
-  worker: string;
-  harness: string;
-  run_id: string;
-  request_id: string;
-};
-
 const isPlainObject = (v: unknown): v is RawObject =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 const nonEmptyStr = (v: unknown): v is string => typeof v === "string" && m.pyStrip(v) !== "";
@@ -186,6 +193,13 @@ const hasValidStrings = (raw: RawObject): boolean =>
       (raw[k] === "" || m.pyPrintable(raw[k])),
   );
 
+const validIds = (item: string, worker: string, harness: string, runId: string): boolean =>
+  (harness !== "codex" || SESSION_ID.test(worker)) &&
+  m.ITEM_ID.test(item) &&
+  m.isThreadId(worker) &&
+  THREAD_HARNESS.test(harness) &&
+  runKey(runId) !== undefined;
+
 function parseEvent(
   raw: unknown,
   folded: Readonly<Record<string, readonly string[]>>,
@@ -197,98 +211,246 @@ function parseEvent(
     raw.harness as string,
     raw.run_id as string,
   ];
-  if (harness === "codex") deferNow("codex session ID check needs Python");
-  if (
-    !m.ITEM_ID.test(item) ||
-    !m.isThreadId(worker) ||
-    !THREAD_HARNESS.test(harness) ||
-    runKey(runId) === undefined
-  )
-    return handled(1, [BAD_IDS]);
+  if (!validIds(item, worker, harness, runId)) return handled(1, [BAD_IDS]);
+  const fields: Record<string, string> = {};
+  const normalized: Record<string, string> = Object.fromEntries(
+    Object.entries(raw).map(([k, v]) => [k, v as string]),
+  );
   const changes = LIFECYCLE_FIELDS.filter((f) => hasKey(raw, f));
-  const state = hasKey(raw, "state") ? m.pyStrip(raw.state as string) : undefined;
-  const owner = hasKey(raw, "owner") ? m.pyStrip(raw.owner as string) : undefined;
-  const kind = state !== undefined ? stateKind(state, folded) : undefined;
-  if ((state !== undefined && kind === undefined) || (owner !== undefined && !OWNER_RE.test(owner)))
-    return handled(1, [BAD_STATE_OWNER]);
+  for (const f of changes) {
+    fields[f] = m.pyStrip(raw[f] as string);
+    normalized[f] = fields[f];
+  }
+  const kind = fields.state !== undefined ? stateKind(fields.state, folded) : undefined;
+  const badState = fields.state !== undefined && kind === undefined;
+  const badOwner = fields.owner !== undefined && !OWNER_RE.test(fields.owner);
+  if (badState || badOwner) return handled(1, [BAD_STATE_OWNER]);
   const eventId = typeof raw.event_id === "string" ? raw.event_id : "";
   const requestId = typeof raw.request_id === "string" ? raw.request_id : "";
   if (!validEventShape(raw, kind, changes, eventId, requestId)) return handled(1, [BAD_EVENT_KIND]);
-  return { item, worker, harness, run_id: runId, request_id: requestId };
+  const eventKind = raw.kind === "terminal" ? "terminal" : "milestone";
+  const key =
+    eventKind === "terminal"
+      ? transition("complete", item, worker, runId)
+      : transition("milestone", item, worker, harness, runId, eventId);
+  return {
+    item,
+    worker,
+    harness,
+    run_id: runId,
+    kind: eventKind,
+    event_id: eventId,
+    request_id: requestId,
+    state: fields.state,
+    key,
+    raw: normalized,
+    fields,
+  };
 }
 
-function workerMatches(
+const isUnsettledRequest = (record: Receipt | undefined, rowId: string): boolean =>
+  record !== undefined &&
+  record.item === rowId &&
+  record.thread === undefined &&
+  record.retired === undefined;
+
+const findBoundLaunch = (
+  book: Record<string, Receipt>,
+  rowId: string,
+  worker: string,
+): Receipt | undefined =>
+  Object.entries(book)
+    .reverse()
+    .find(
+      ([k, v]) =>
+        k.startsWith("launch-") && v.item === rowId && v.thread === worker && v.run !== undefined,
+    )?.[1];
+
+function workerRequest(
   event: LifecycleEvent,
   rowId: string,
   threads: readonly string[],
   tags: ReadonlyMap<string, string>,
   book: Record<string, Receipt>,
-): boolean {
+): { ok: true; request: string | undefined } | { ok: false } {
   const request = event.request_id !== "" ? event.request_id : undefined;
   const record = request !== undefined ? book[request] : undefined;
-  if (
-    request !== undefined &&
-    record !== undefined &&
-    record.item === rowId &&
-    record.thread === undefined &&
-    record.retired === undefined
-  )
-    return true;
-  const entries = Object.entries(book);
-  let current: Receipt | undefined;
-  for (let i = entries.length - 1; i >= 0; i--) {
-    const entry = entries[i];
-    if (
-      entry !== undefined &&
-      entry[0].startsWith("launch-") &&
-      entry[1].item === rowId &&
-      entry[1].thread === event.worker &&
-      entry[1].run !== undefined
-    ) {
-      current = entry[1];
-      break;
-    }
-  }
-  return (
+  if (request !== undefined && isUnsettledRequest(record, rowId)) return { ok: true, request };
+  const current = findBoundLaunch(book, rowId, event.worker);
+  const matched =
     current !== undefined &&
     (request === undefined || record === current) &&
     threads.includes(event.worker) &&
     tags.get(event.worker) === event.harness &&
     current.harness === event.harness &&
-    runKey(current.run) === runKey(event.run_id)
-  );
+    runKey(current.run) === runKey(event.run_id);
+  return matched ? { ok: true, request: undefined } : { ok: false };
 }
 
-function decide(plan: Plan, events: readonly LifecycleEvent[], home: string): Edit {
+type ApplyState = {
+  current: Plan;
+  latestLines?: string[] | undefined;
+  written: boolean;
+  receiptDirty: boolean;
+  retro?: string | undefined;
+  reports: Map<string, boolean>;
+  completed: Set<string>;
+  conflicts: string[];
+  conflictGates: Array<() => string[]>;
+};
+
+function stepTerminal(
+  state: ApplyState,
+  layout: NonNullable<ReturnType<typeof itemsLayout>>,
+  extra: ReadonlyMap<string, number>,
+  row: Parameters<typeof applyTerminal>[3],
+  event: LifecycleEvent,
+  env: PlansEnv,
+  host: m.Host,
+  now: m.Now,
+  book: Record<string, Receipt>,
+): CommandResult | undefined {
+  const res = applyTerminal(state.current, layout, extra, row, event, book, host, now);
+  if (res.refusal !== undefined) return handled(1, ["action: " + res.refusal]);
+  state.receiptDirty ||= res.receiptDirty;
+  if (res.lines !== undefined) {
+    state.latestLines = res.lines;
+    state.current = { ...state.current, ...scanPlanText(res.lines.join("")) };
+    state.written = true;
+    const becameDone =
+      stateKind(event.state ?? "", host.folded) === "done" &&
+      stateKind(row.state, host.folded) !== "done";
+    if (becameDone && host.ledger)
+      state.retro = m.retroAdvisor(env, host.defaultRepo, now.stamp)(state.current);
+  }
+  state.completed.add(event.item);
+  state.reports.set(event.key, true);
+  return undefined;
+}
+
+function stepEvent(
+  state: ApplyState,
+  event: LifecycleEvent,
+  env: PlansEnv,
+  host: m.Host,
+  now: m.Now,
+  book: Record<string, Receipt>,
+  planPath: string,
+): CommandResult | undefined {
+  const layout = itemsLayout(state.current);
+  if (layout === undefined || !layout.columns.has("id") || layout.rows.some((r) => !r.wide))
+    deferNow("unsupported Items table");
+  const extra = m.extraColumns(layout);
+  const hit = m.findMatch(layout, event.item, undefined);
+  if (hit === "ambiguous") return handled(1, ["action: use a unique item ID"]);
+  if (hit === "missing") return handled(1, [m.missingItem(event.item, planPath, env.home)]);
+  if (hit.row.id !== event.item || !hit.row.wide)
+    return handled(1, ["action: apply lifecycle events using an existing item ID"]);
+  const threads = m.afterIds(m.cellOf(hit.row, extra, "threads"));
+  const tags = storedTags(m.cellOf(hit.row, extra, "thread_harnesses"), threads);
+  const matched = workerRequest(event, hit.row.id, threads, tags, book);
+  if (!matched.ok) return handled(1, [UNMATCHED_WORKER]);
+  if (event.kind === "terminal")
+    return stepTerminal(state, layout, extra, hit.row, event, env, host, now, book);
+  const res = applyMilestone(
+    state.current,
+    layout,
+    extra,
+    hit.row,
+    event,
+    matched.request,
+    book,
+    host,
+    now,
+  );
+  if (res.refusal !== undefined) return handled(1, ["action: " + res.refusal]);
+  state.receiptDirty ||= res.receiptDirty;
+  if (res.conflict !== undefined) {
+    state.conflictGates.push(
+      conflictGate(
+        env,
+        host.defaultRepo,
+        state.current,
+        event.item,
+        event.key,
+        event.raw,
+        rowFields(hit.row, layout, extra),
+        book[event.key],
+        now.local,
+      ),
+    );
+    state.conflicts.push(res.conflict);
+    return undefined;
+  }
+  if (res.lines !== undefined) {
+    state.latestLines = res.lines;
+    state.current = { ...state.current, ...scanPlanText(res.lines.join("")) };
+    state.written = true;
+  }
+  state.reports.set(event.key, res.report);
+  return undefined;
+}
+
+function decide(
+  plan: Plan,
+  events: readonly LifecycleEvent[],
+  env: PlansEnv,
+  host: m.Host,
+  now: m.Now,
+): Edit {
   if (plan.span === undefined)
     return { result: handled(1, ["action: use a plan with a Current state section"]) };
   if (isClosed(plan)) return { result: handled(0, ["action: none; plan closed"]) };
   const book = receipts(plan.path);
   if (events.length === 0) return { result: handled(0, ["action: none"]) };
-  const layout = itemsLayout(plan);
-  if (layout === undefined || !layout.columns.has("id") || layout.rows.some((r) => !r.wide))
-    deferNow("unsupported Items table");
-  const extra = m.extraColumns(layout);
+  const state: ApplyState = {
+    current: plan,
+    written: false,
+    receiptDirty: false,
+    reports: new Map(),
+    completed: new Set(),
+    conflicts: [],
+    conflictGates: [],
+  };
   for (const event of events) {
-    const hit = m.findMatch(layout, event.item, undefined);
-    if (hit === "ambiguous") return { result: handled(1, ["action: use a unique item ID"]) };
-    if (hit === "missing")
-      return { result: handled(1, [m.missingItem(event.item, plan.path, home)]) };
-    if (hit.row.id !== event.item || !hit.row.wide)
-      return { result: handled(1, ["action: apply lifecycle events using an existing item ID"]) };
-    const threads = m.afterIds(m.cellOf(hit.row, extra, "threads"));
-    const tags = storedTags(m.cellOf(hit.row, extra, "thread_harnesses"), threads);
-    if (workerMatches(event, hit.row.id, threads, tags, book))
-      deferNow("lifecycle event application needs Python");
-    return { result: handled(1, [UNMATCHED_WORKER]) };
+    const refusal = stepEvent(state, event, env, host, now, book, plan.path);
+    if (refusal !== undefined) return { result: refusal };
   }
-  return { result: handled(0, ["action: none"]) };
+  const output = formatOutput(
+    env,
+    host,
+    plan.path,
+    state.current,
+    book,
+    state.reports,
+    state.completed,
+    state.conflicts,
+    state.retro,
+    state.written,
+  );
+  const result = handled(state.conflicts.length > 0 ? 1 : 0, output);
+  const receiptFile = plan.path + ".dispatch.json";
+  return {
+    lines: state.latestLines,
+    result,
+    commit: (write) => {
+      const res = write();
+      if (res.status !== "handled" || (res.exitCode !== 0 && state.conflicts.length === 0))
+        return res;
+      if (state.receiptDirty && !writeAtomic(receiptFile, dump(book)))
+        return handled(1, [
+          "action: use a readable plan file and grant write access for item updates",
+        ]);
+      const notes = runConflictGates(state.conflictGates);
+      return notes.length === 0 ? res : handled(res.exitCode, [...notes, ...output]);
+    },
+  };
 }
 
 /**
- * `orch.py item lifecycle <plan> (--snapshot JSON | --event-file JSON)`: validates inputs and
- * emits exact refusals or `action: none` for empty verified snapshots. Applying a matched event
- * defers to Python with zero writes.
+ * `orch.py item lifecycle <plan> (--snapshot JSON | --event-file JSON)`: validates inputs,
+ * checks Codex session UUIDs, and applies verified milestone/terminal lifecycle events natively
+ * with exact receipt, gate-hold, and plan parity.
  */
 export function runLifecycle(name: string, rest: readonly string[], env: PlansEnv): CommandResult {
   const rules = m.argumentRules(env);
@@ -299,7 +461,7 @@ export function runLifecycle(name: string, rest: readonly string[], env: PlansEn
   const snapshotFile = flags.get("--snapshot");
   if ((typeof eventFile === "string") === (typeof snapshotFile === "string"))
     return deferNow("item mode");
-  m.parseNow(flags.get("--now"), env);
+  const now = m.parseNow(flags.get("--now"), env);
   const host = m.itemHost(env);
   const raw = readJsonFile(
     typeof eventFile === "string" ? eventFile : (snapshotFile as string),
@@ -319,7 +481,7 @@ export function runLifecycle(name: string, rest: readonly string[], env: PlansEn
     return handled(1, ["action: use a readable plan file and grant write access for item updates"]);
   }
   try {
-    return editPlan(env, path, (plan) => decide(plan, events, env.home));
+    return editPlan(env, path, (plan) => decide(plan, events, env, host, now));
   } catch (error) {
     if (error instanceof Unsupported) deferNow("unsupported Items table");
     const code = (error as NodeJS.ErrnoException).code;

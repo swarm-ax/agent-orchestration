@@ -1,0 +1,1 @@
+- engine (`item lifecycle`): validate Codex session UUIDs natively, accept `milestone-<32hex>` dispatch receipts, and apply verified milestone/terminal lifecycle events (receipt writes, conflict gate holds, `asked_at`/`rejected_decisions`, successor `reserve:` advance, retro advisory, and missing `Owner thread:` action) without deferring to Python (Part of #618).
