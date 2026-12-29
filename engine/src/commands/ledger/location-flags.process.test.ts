@@ -1,7 +1,7 @@
 import { symlinkSync } from "node:fs";
 import { join } from "node:path";
 
-import { ASSETS, args, c, d, runCases, type Case } from "./harness.process.test.ts";
+import { ASSETS, args, c, checkout, d, runCases, rx, type Case } from "./harness.process.test.ts";
 
 // `--assets` and `--now` on `log`, `report` and `ledger-check`: each handled case against the real
 // orch.py (exit code, output and the whole tree), each defer leaving the tree as it was.
@@ -13,6 +13,8 @@ const unset: Partial<Case> = { assetsAt: DEFAULT, unset: [ASSETS] };
 const other = { "other/assets.yaml": "preferences: {}\n" };
 const line = (fields: object): string => JSON.stringify({ ts: NOW, repo: "r", ...fields }) + "\n";
 const reported = { [`${BESIDE}/ledger.jsonl`]: line({ event: "report", ref: "e1", kind: "ack" }) };
+const reportingPolicy = "- Repo-name: reporting\n- Owner-language: es\n- Report-acks: true\n";
+const reporting = { "report checkout/.agents/orchestration.md": reportingPolicy };
 const select = (...extra: string[]) => args({ role: "reviewer", now: null }, ...extra);
 const timed = (...extra: string[]) => args({ role: "reviewer" }, ...extra);
 const friction = ["log", "--event", "friction", "--repo", "r", "--ref", "x", "--note", "n"];
@@ -105,7 +107,58 @@ const cases: Case[] = [
   d("report --assets without a value", [[...report(), "--assets"]]),
   d("report --assets blank", [report("--assets", " ")]),
   c("report --plan rejects a missing plan", [report("--plan", "p")]),
-  d("report --repo", [report("--repo", ".")]),
+  // Explicit checkout selects the policy and ledger identity, not the ledger location.
+  // Both runs use the same event. The second must suppress the action and append.
+  c("report --repo", [report("--repo", ".", "--now", NOW)], { has: rx`"repo":"work"` }),
+  c(
+    "report quotes the selected checkout in its board command and deduplicates there",
+    [
+      report("--repo=report checkout", "--now", NOW),
+      report("--repo-dir", "report checkout", "--now", NOW),
+    ],
+    { work: reporting, has: rx`"repo":"reporting"` },
+  ),
+  c(
+    "report reads ack policy from a checkout selected under HOME",
+    [["report", "--kind", "ack", "--event", "e1", "--repo", "~/report checkout", "--now", NOW]],
+    { home: reporting, has: rx`"repo":"reporting".*"silent":false` },
+  ),
+  c(
+    "report prefers a selected subdirectory's policy to the Git root policy",
+    [report("--repo", "report checkout", "--now", NOW)],
+    {
+      work: { ...reporting, ".agents/orchestration.md": "- Repo-name: root\n" },
+      setup: checkout,
+      has: rx`"repo":"reporting"`,
+    },
+  ),
+  c(
+    "report falls back to the Git root policy when the selected directory has none",
+    [report("--repo-dir", "nested", "--now", NOW)],
+    {
+      work: { "nested/keep": "", ".agents/orchestration.md": reportingPolicy },
+      setup: checkout,
+      has: rx`"repo":"reporting"`,
+    },
+  ),
+  c(
+    "report resolves the Git common directory through a linked subdirectory",
+    [report("--repo", "link", "--now", NOW), report("--repo-dir", "link", "--now", NOW)],
+    {
+      work: { "proj/a/b/keep": "" },
+      setup: (box) => {
+        checkout({ ...box, work: join(box.work, "proj") });
+        symlinkSync("proj/a/b", join(box.work, "link"));
+      },
+      has: rx`"repo":"proj"`,
+    },
+  ),
+  d("report defers an unresolved checkout for argparse recovery", [report("--repo", "missing")]),
+  d(
+    "report defers mixed checkout spellings to argparse",
+    [report("--repo", ".", "--repo-dir", "report checkout")],
+    { work: reporting },
+  ),
   d("report --full", [report("--full")]),
   // ledger-check
   c("ledger-check --assets audits that ledger", [named(check())], {

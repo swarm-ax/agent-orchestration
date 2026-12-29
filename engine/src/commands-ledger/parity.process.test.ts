@@ -123,6 +123,11 @@ const cases: Case[] = [
   c("needs kind", ["report", "--event", "e"]),
   c("needs event", ["report", "--kind", "update"]),
   c("records", ["report", "--event", "e", "--kind", "update", "--repo-dir", "."], later),
+  c(
+    "explicit checkout with configured assets needs the caller",
+    ["report", "--event", "e", "--kind", "update", "--repo", "."],
+    { home: { "assets.yaml": "preferences: {}\n" }, ...later },
+  ),
   c("bad kind has a hint", ["report", "--event", "e", "--kind", "updat"], later),
   c("needs event with an unknown flag", ["report", "--kind", "ack", "--oops"], later),
   // handback

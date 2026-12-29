@@ -67,6 +67,23 @@ await runCases([
     withPlan(),
   ),
   c(
+    "explicit checkout and assets appear in both follow-up commands",
+    [
+      ({ home }) => [
+        ...report(),
+        "--repo-dir",
+        "other checkout",
+        "--assets",
+        join(home, "assets.yaml"),
+      ],
+    ],
+    {
+      ...withPlan(),
+      work: { "other checkout/.agents/orchestration.md": "- Repo-name: reporting\n" },
+      has: staleKey,
+    },
+  ),
+  c(
     "validation rejects plans without Current state before touching the ledger",
     [report()],
     withPlan("# Garden\n"),
