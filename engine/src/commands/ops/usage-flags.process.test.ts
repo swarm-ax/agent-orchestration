@@ -191,6 +191,180 @@ for (const [label, extra] of [
   compareParity(`telemetry disabled with ${label}`, disabledFiles, U(...extra));
 }
 
+// ── slice 6: safe flag/option parity ─────────────────────────────────────────
+
+compareParity(
+  "--refresh with --refresh-from reports argparse clash",
+  enabledFiles,
+  U("--refresh", "--refresh-from", "manual:r0"),
+);
+compareParity(
+  "--refresh-from with --refresh reports argparse clash",
+  enabledFiles,
+  U("--refresh-from", "manual:r0", "--refresh"),
+);
+compareParity("--refresh clash before blank --ledger still reports clash", enabledFiles, [
+  "--from",
+  "manual",
+  "--run-id",
+  "r1",
+  "--refresh",
+  "--refresh-from",
+  "x",
+  "--ledger",
+  "",
+]);
+compareParity(
+  "repeated --estimate writes both metrics",
+  enabledFiles,
+  U("--estimate", "input_tokens=10", "--estimate", "output_tokens=20"),
+  { path: LEDGER },
+);
+compareParity(
+  "duplicate --estimate field fails cleanly",
+  enabledFiles,
+  U("--estimate", "input_tokens=10", "--estimate", "input_tokens=20"),
+);
+compareParity("invalid --estimate field fails cleanly", enabledFiles, U("--estimate", "nope"));
+compareParity(
+  "incompatible --estimate cached > input fails cleanly",
+  enabledFiles,
+  U("--estimate", "input_tokens=5", "--estimate", "cached_input_tokens=10"),
+);
+const ORCH = ["--from", "manual", "--run-id", "r1", "--role", "orchestrator", ...NOW];
+compareParity(
+  "repeated --quality writes both signals for orchestrator",
+  enabledFiles,
+  [...ORCH, "--quality", "rework=1", "--quality", "stall=2"],
+  { path: LEDGER },
+);
+compareParity("duplicate --quality signal fails cleanly", enabledFiles, [
+  ...ORCH,
+  "--quality",
+  "rework=1",
+  "--quality",
+  "rework=2",
+]);
+compareParity("invalid --quality signal fails cleanly", enabledFiles, [
+  ...ORCH,
+  "--quality",
+  "bogus=1",
+]);
+compareParity(
+  "--quality with non-orchestrator fails cleanly",
+  enabledFiles,
+  U("--quality", "rework=1"),
+);
+compareParity(
+  "--refresh with orchestrator records refresh true",
+  enabledFiles,
+  [...ORCH, "--refresh"],
+  { path: LEDGER },
+);
+compareParity("--refresh with non-orchestrator fails cleanly", enabledFiles, U("--refresh"));
+compareParity(
+  "--refresh-from with orchestrator records refresh link",
+  enabledFiles,
+  [...ORCH, "--refresh-from", "manual:r0"],
+  { path: LEDGER },
+);
+compareParity("--refresh-from same run fails cleanly", enabledFiles, [
+  ...ORCH,
+  "--refresh-from",
+  "manual:r1",
+]);
+compareParity("--refresh-from invalid source fails cleanly", enabledFiles, [
+  ...ORCH,
+  "--refresh-from",
+  "claude:r0",
+]);
+compareParity("--refresh-from empty id fails cleanly", enabledFiles, [
+  ...ORCH,
+  "--refresh-from",
+  "manual:",
+]);
+compareParity("--refresh-from invalid id fails cleanly", enabledFiles, [
+  ...ORCH,
+  "--refresh-from",
+  "manual:bad id",
+]);
+compareParity(
+  "--refresh-from with non-orchestrator fails cleanly",
+  enabledFiles,
+  U("--refresh-from", "manual:r0"),
+);
+compareParity("--skip-incomplete on manual fails cleanly", enabledFiles, U("--skip-incomplete"));
+compareParity("--skip-incomplete on claude without --map-from fails cleanly", enabledFiles, [
+  "--from",
+  "claude",
+  "--skip-incomplete",
+  ...NOW,
+]);
+compareParity("--skip-incomplete on t3 fails cleanly", enabledFiles, [
+  "--from",
+  "t3",
+  "--input",
+  "missing.json",
+  "--skip-incomplete",
+  ...NOW,
+]);
+compareParity("--since on manual fails cleanly", enabledFiles, [
+  "--from",
+  "manual",
+  "--since",
+  "2026-01-01T00:00:00Z",
+  ...NOW,
+]);
+compareParity("--since with invalid timestamp on codex fails cleanly", enabledFiles, [
+  "--from",
+  "codex",
+  "--sessions",
+  ".",
+  "--since",
+  "not-a-date",
+  ...NOW,
+]);
+compareParity("--since with --run-id hits bulk conflict", { ...enabledFiles, [LEDGER]: "" }, [
+  "--from",
+  "manual",
+  "--run-id",
+  "r1",
+  "--since",
+  "2026-01-01T00:00:00Z",
+  ...NOW,
+]);
+compareParity("--from t3 with --sessions fails cleanly", enabledFiles, [
+  "--from",
+  "t3",
+  "--sessions",
+  ".",
+  ...NOW,
+]);
+compareParity("--from t3 with --run-id and --role without --input fails cleanly", enabledFiles, [
+  "--from",
+  "t3",
+  "--run-id",
+  "r1",
+  "--role",
+  "reviewer",
+  ...NOW,
+]);
+compareParity("--from t3 bare fails cleanly", enabledFiles, ["--from", "t3", ...NOW]);
+compareParity("--from manual missing --role fails cleanly", enabledFiles, [
+  "--from",
+  "manual",
+  "--run-id",
+  "r1",
+  ...NOW,
+]);
+compareParity("--from manual missing --run-id fails cleanly", enabledFiles, [
+  "--from",
+  "manual",
+  "--role",
+  "reviewer",
+  ...NOW,
+]);
+
 // ── fail-closed defers ───────────────────────────────────────────────────────
 
 expectDefer("--repo with telemetry enabled", enabledFiles, U("--repo", "."));
@@ -209,18 +383,35 @@ expectDefer("invalid earlier --from choice", enabledFiles, [
   ...NOW,
 ]);
 expectDefer("blank earlier --ledger path", enabledFiles, U("--ledger", "", "--ledger", "b.jsonl"));
-expectDefer("--refresh with --refresh-from", enabledFiles, U("--refresh", "--refresh-from", "x"));
-expectDefer("--refresh-from with --refresh", enabledFiles, U("--refresh-from", "x", "--refresh"));
+expectDefer("URL --ref still defers", enabledFiles, U("--ref", "https://user:pass@example.com/p"));
 expectDefer(
-  "repeated --estimate still defers",
+  "non-safe --estimate still defers",
   enabledFiles,
-  U("--estimate", "input_tokens=1", "--estimate", "output_tokens=2"),
+  U("--estimate", "input_tokens=9007199254740993"),
 );
-expectDefer(
-  "repeated --quality still defers",
-  enabledFiles,
-  U("--quality", "rework=1", "--quality", "stall=2"),
-);
+expectDefer("non-safe --quality still defers", enabledFiles, [
+  ...ORCH,
+  "--quality",
+  "rework=9007199254740993",
+]);
+expectDefer("valid --since on codex still defers", enabledFiles, [
+  "--from",
+  "codex",
+  "--sessions",
+  ".",
+  "--since",
+  "2026-01-01T00:00:00Z",
+  ...NOW,
+]);
+expectDefer("--skip-incomplete with --map-from claude still defers", enabledFiles, [
+  "--from",
+  "claude",
+  "--skip-incomplete",
+  "--map-from",
+  "t3",
+  "map.json",
+  ...NOW,
+]);
 expectDefer("unknown --json flag", enabledFiles, U("--json"));
 expectDefer("empty glued --ref=", enabledFiles, [...U(), "--ref="]);
 expectDefer("repeated --ref defers to Python", enabledFiles, U("--ref", "first", "--ref", "ok"));
