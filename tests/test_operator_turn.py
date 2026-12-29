@@ -138,10 +138,13 @@ class OperatorTurn(_OrchCliFixture):
             out = self.turn("status", resource=["--resource", resource], want=1)
             self.assertIn("error: --resource must match", out)
         self.assertFalse((self.root / "operator-turns").exists())
-        for args in (["--ttl-seconds", "0"], ["--ttl-seconds", "86401"], ["--owner", " "], ["--operation", "a\x00b"]):
+        for args in (["--ttl-seconds", "0"], ["--ttl-seconds", "86401"], ["--owner", " "], ["--operation", "a\x01b"]):
             base = ["--owner", "o", "--operation", "p"]
             flags = {**dict(zip(base[::2], base[1::2])), **dict(zip(args[::2], args[1::2]))}
             self.turn("acquire", *[x for kv in flags.items() for x in kv], want=1)
+        module = orch._sibling_module("orch_operator_turn")
+        with self.assertRaises(module.Usage):
+            module._turn_text("operation", "a\x00b")
         self.assertEqual(self.turn("status").splitlines()[0], "state: free")
 
     def test_unreadable_lease_is_refused_until_break(self):
