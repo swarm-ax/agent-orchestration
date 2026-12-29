@@ -6,7 +6,7 @@ import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { shown } from "../../supervision/text.ts";
 import { appendLine } from "../ledger/store.ts";
-import { deferNow } from "../shared/result.ts";
+import { deferNow, deferralReason } from "../shared/result.ts";
 
 export { distinctOccurrences, validSignature };
 export { gateKind } from "../../backlog/distinct.ts";
@@ -154,7 +154,8 @@ export function appendSignal(
       opts.rotateAt,
     );
     return undefined;
-  } catch {
+  } catch (error) {
+    if (deferralReason(error) !== undefined) throw error;
     return `note: could not record friction signal; restore write access to ${pyRepr(path)}`;
   }
 }

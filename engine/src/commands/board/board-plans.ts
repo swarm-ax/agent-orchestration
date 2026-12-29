@@ -185,8 +185,7 @@ function rowOf(values: readonly string[], columns: ReadonlyMap<string, number>, 
     decisionsCol: columns.has("decisions"),
     askedCol: columns.has("asked"),
     threads,
-    harnesses:
-      use === "tick" || use === "board-json" ? harnessesOf(cell("harnesses"), threads) : {},
+    harnesses: use === "backlog" ? {} : harnessesOf(cell("harnesses"), threads),
   };
 }
 

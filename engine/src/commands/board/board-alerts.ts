@@ -3,7 +3,8 @@
 import { join } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
-import { CAP, more, shown } from "../../supervision/text.ts";
+import { parseInstant, CAP, more, shown } from "../../supervision/text.ts";
+import { deferNow, deferralReason } from "../selection/types.ts";
 import { seconds, stateKind, type Plan, type Row, type StatePrefixes } from "./board-plans.ts";
 import { isMap, own } from "./listing.ts";
 import { readJson } from "./read.ts";
@@ -40,6 +41,8 @@ export type AlertRead = {
   note: string | undefined;
 };
 
+const CORRUPT: AlertRead = { alerts: [], note: CONVERSATION_STATE_NOTE };
+
 function activeConversationItems(
   rows: readonly Row[],
   folded: StatePrefixes | undefined,
@@ -60,7 +63,90 @@ function activeConversationItems(
   return active;
 }
 
-/** `_board_conversations` over `.conversations.tick.json` without deferring. */
+function normalizeObservedAt(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const parsed = parseInstant(value);
+  if (parsed === undefined || !parsed.offset) return undefined;
+  if (!OFFSET.test(value)) deferNow("observed_at form needs Python");
+  return parsed.iso;
+}
+
+function parseAlertFields(alert: unknown):
+  | {
+      raw: Record<string, unknown>;
+      plan: string;
+      item: string;
+      tid: string | null;
+      kind: string;
+    }
+  | undefined {
+  if (!isMap(alert)) return undefined;
+  const plan = own(alert, "plan");
+  const item = own(alert, "item");
+  const tid = own(alert, "thread");
+  const kind = own(alert, "classification");
+  if (
+    typeof plan !== "string" ||
+    typeof item !== "string" ||
+    (tid !== null && typeof tid !== "string") ||
+    typeof kind !== "string" ||
+    !CONVERSATION_ALERTS.has(kind)
+  ) {
+    return undefined;
+  }
+  const raw = alert as Record<string, unknown>;
+  if (Object.keys(raw).some((key) => String(Number(key)) === key)) {
+    deferNow("alert key order needs Python");
+  }
+  return { raw, plan, item, tid, kind };
+}
+
+function harnessMatches(kind: string, assigned: string | undefined, harness: unknown): boolean {
+  if (kind === "not open" && (assigned ?? null) !== (harness ?? null)) return false;
+  return (
+    assigned === undefined ||
+    assigned === "" ||
+    typeof harness !== "string" ||
+    harness === "" ||
+    assigned === harness
+  );
+}
+
+function matchAlertRecord(
+  alert: unknown,
+  normalizedAt: string,
+  planBySlug: ReadonlyMap<string, Plan>,
+  activeByPlan: ReadonlyMap<string, ReadonlyMap<string, Row>>,
+): { kind: "ok"; record: BoardAlert | undefined } | { kind: "corrupt" } {
+  const fields = parseAlertFields(alert);
+  if (fields === undefined) return { kind: "corrupt" };
+  const ownerPlan = planBySlug.get(fields.plan);
+  const row = activeByPlan.get(fields.plan)?.get(fields.item);
+  if (ownerPlan === undefined || row === undefined || ownerPlan.held.has(row.id)) {
+    return { kind: "ok", record: undefined };
+  }
+  const threadMatches =
+    fields.tid === null ? row.threads.length === 0 : row.threads.includes(fields.tid);
+  if (!threadMatches) return { kind: "ok", record: undefined };
+  const assigned = fields.tid === null ? undefined : row.harnesses[fields.tid];
+  if (!harnessMatches(fields.kind, assigned, own(fields.raw, "harness"))) {
+    return { kind: "ok", record: undefined };
+  }
+  return {
+    kind: "ok",
+    record: {
+      ...fields.raw,
+      plan: fields.plan,
+      item: fields.item,
+      thread: fields.tid,
+      classification: fields.kind,
+      owning_thread: ownerPlan.owner,
+      observed_at: normalizedAt,
+    },
+  };
+}
+
+/** `_board_conversations` over `.conversations.tick.json` without swallowing Deferral. */
 export function readAlerts(
   pdir: string,
   plans: readonly Plan[],
@@ -68,74 +154,30 @@ export function readAlerts(
 ): AlertRead {
   const path = join(pdir, STATE);
   if (absent(path)) return { alerts: [], note: undefined };
+  let state: unknown;
   try {
-    const state = readJson(path);
-    const rawAlerts = isMap(state) ? own(state, "alerts") : undefined;
-    const observedAt = isMap(state) ? own(state, "observed_at") : undefined;
-    if (
-      !Array.isArray(rawAlerts) ||
-      typeof observedAt !== "string" ||
-      !OFFSET.test(observedAt) ||
-      seconds(observedAt) === undefined
-    ) {
-      return { alerts: [], note: CONVERSATION_STATE_NOTE };
-    }
-    const planBySlug = new Map<string, Plan>();
-    const activeByPlan = new Map<string, Map<string, Row>>();
-    for (const plan of plans) {
-      planBySlug.set(plan.slug, plan);
-      activeByPlan.set(plan.slug, activeConversationItems(plan.rows ?? [], folded));
-    }
-    const records: BoardAlert[] = [];
-    for (const alert of rawAlerts) {
-      if (!isMap(alert)) return { alerts: [], note: CONVERSATION_STATE_NOTE };
-      const plan = own(alert, "plan");
-      const item = own(alert, "item");
-      const tid = own(alert, "thread");
-      const kind = own(alert, "classification");
-      if (
-        typeof plan !== "string" ||
-        typeof item !== "string" ||
-        (tid !== null && typeof tid !== "string") ||
-        typeof kind !== "string" ||
-        !CONVERSATION_ALERTS.has(kind)
-      ) {
-        return { alerts: [], note: CONVERSATION_STATE_NOTE };
-      }
-      const ownerPlan = planBySlug.get(plan);
-      const row = activeByPlan.get(plan)?.get(item);
-      if (ownerPlan === undefined || row === undefined || ownerPlan.held.has(row.id)) continue;
-      const threads: readonly (string | null)[] = row.threads.length > 0 ? row.threads : [null];
-      if (!threads.includes(tid)) continue;
-      const assigned = tid === null ? undefined : row.harnesses[tid];
-      const harness = own(alert, "harness");
-      if (kind === "not open" && assigned !== harness) continue;
-      if (
-        assigned !== undefined &&
-        assigned !== "" &&
-        typeof harness === "string" &&
-        harness !== "" &&
-        assigned !== harness
-      ) {
-        continue;
-      }
-      const normalizedAt = observedAt.endsWith("Z")
-        ? `${observedAt.slice(0, -1)}+00:00`
-        : observedAt;
-      records.push({
-        ...(alert as Record<string, unknown>),
-        plan,
-        item,
-        thread: tid,
-        classification: kind,
-        owning_thread: ownerPlan.owner,
-        observed_at: normalizedAt,
-      });
-    }
-    return { alerts: records, note: undefined };
-  } catch {
-    return { alerts: [], note: CONVERSATION_STATE_NOTE };
+    state = readJson(path);
+  } catch (error) {
+    if (deferralReason(error) !== undefined) throw error;
+    return CORRUPT;
   }
+  const rawAlerts = isMap(state) ? own(state, "alerts") : undefined;
+  const normalizedAt = isMap(state) ? normalizeObservedAt(own(state, "observed_at")) : undefined;
+  if (!Array.isArray(rawAlerts) || normalizedAt === undefined) return CORRUPT;
+
+  const planBySlug = new Map<string, Plan>();
+  const activeByPlan = new Map<string, Map<string, Row>>();
+  for (const plan of plans) {
+    planBySlug.set(plan.slug, plan);
+    activeByPlan.set(plan.slug, activeConversationItems(plan.rows ?? [], folded));
+  }
+  const records: BoardAlert[] = [];
+  for (const alert of rawAlerts) {
+    const matched = matchAlertRecord(alert, normalizedAt, planBySlug, activeByPlan);
+    if (matched.kind === "corrupt") return CORRUPT;
+    if (matched.record !== undefined) records.push(matched.record);
+  }
+  return { alerts: records, note: undefined };
 }
 
 /** `_board_conversation_lines` for summary mode (and header line + Worker ID for `--full`). */

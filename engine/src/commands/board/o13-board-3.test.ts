@@ -86,7 +86,7 @@ void test("stampMicros parses hour 24:00:00 as next day and rejects 24:01:00", (
   assert.equal(stampMicros("2026-03-04T24:01:00Z"), undefined);
 });
 
-void test("appendSignal writes a JSONL row and reports unreadable target note", () => {
+void test("appendSignal writes a JSONL row and rethrows Deferral on non-plain target", () => {
   const box = mkdtempSync(join(tmpdir(), "friction-signal-"));
   try {
     const ledger = join(box, "ledger.jsonl");
@@ -109,11 +109,9 @@ void test("appendSignal writes a JSONL row and reports unreadable target note", 
 
     const dirAsFile = join(box, "dir-ledger");
     mkdirSync(dirAsFile);
-    const note = appendSignal(dirAsFile, row, { durable: false });
-    assert.equal(
-      note?.startsWith("note: could not record friction signal; restore write access to "),
-      true,
-    );
+    assert.throws(() => appendSignal(dirAsFile, row, { durable: false }), {
+      message: "ledger path is not a plain file",
+    });
   } finally {
     rmSync(box, { recursive: true, force: true });
   }

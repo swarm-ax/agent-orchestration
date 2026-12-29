@@ -186,7 +186,7 @@ type Data = {
   needs_owner: number;
   stale_plans: string[];
   language: string;
-  stalled_conversations: string[];
+  stalled_conversations: readonly unknown[];
   backlog?: readonly string[];
 };
 
@@ -316,7 +316,18 @@ export function boardPage(
   language: string,
   projection: BoardProjection,
 ): SelectionResult {
-  const { views, skipped, needsOwner, asked, close, decision, advisory, backlog } = projection;
+  const {
+    views,
+    skipped,
+    needsOwner,
+    asked,
+    close,
+    decision,
+    advisory,
+    backlog,
+    stalledConversations,
+    extraNotes,
+  } = projection;
   const plans = parsed.flags.has("--exceptions")
     ? views.filter(
         (view) =>
@@ -334,13 +345,14 @@ export function boardPage(
     needs_owner: needsOwner,
     stale_plans: views.filter((view) => view.stale).map((view) => view.plan.slug),
     language,
-    stalled_conversations: [],
+    stalled_conversations: stalledConversations ?? [],
     ...(backlog.length === 0 ? {} : { backlog }),
   };
   return page(
     data,
     decision,
     [
+      ...(extraNotes ?? []),
       ...(advisory === undefined ? [] : [advisory]),
       // Python reads them for the repositories of the listed plans, so none without a plan.
       ...(views.length === 0 ? [] : reviewAdvisories(env, parsed.flags.get("--assets"))),
