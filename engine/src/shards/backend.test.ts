@@ -174,7 +174,7 @@ void test("a held shard lock blocks only that shard", () =>
     );
   }));
 
-void test("split layout keeps today's storage and durable appends work", () =>
+void test("single layout keeps today's storage and durable appends work", () =>
   withRoot((fs) => {
     const options = { root, host: "h1", fs, settings: SHARD_DEFAULTS, now: Date.now };
     assert.equal(shardedBackend(options), undefined);

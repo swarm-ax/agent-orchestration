@@ -102,15 +102,16 @@ void test("receive rejects stamps beyond the drift bound", () => {
   assert.equal(receive(zero("a"), remote, 0, Number.POSITIVE_INFINITY).wall, 1);
 });
 
-void test("storage settings default to split and validate overrides", () => {
+void test("storage settings default to single and validate overrides", () => {
   assert.equal(resolveShardSettings(undefined), SHARD_DEFAULTS);
-  assert.equal(SHARD_DEFAULTS.layout, "split");
+  assert.equal(SHARD_DEFAULTS.layout, "single");
   const custom = resolveShardSettings({ layout: "sharded", durability: "on", max_drift_ms: 5 });
   assert.deepEqual(custom, { ...SHARD_DEFAULTS, layout: "sharded", durable: true, maxDriftMs: 5 });
   const slowest = Math.floor(Number.MAX_SAFE_INTEGER / 1000);
   assert.equal(resolveShardSettings({ lock_retry_max_ms: slowest }).lockRetryMaxMs, slowest);
   for (const bad of [
     [],
+    { layout: "split" },
     { layout: "merged" },
     { durability: true },
     { lock_timeout_ms: 0 },
