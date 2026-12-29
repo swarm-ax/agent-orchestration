@@ -19,7 +19,7 @@ import {
   type readArgs,
 } from "./result.ts";
 
-export const ON_CAP: ReadonlySet<unknown> = new Set(["final-review", "close-and-redesign", "ask"]);
+export const ON_CAP = new Set<unknown>(["final-review", "close-and-redesign", "ask"]);
 
 const positive = (value: unknown): number | undefined =>
   typeof value === "number" && Number.isInteger(value) && value >= 1 ? value : undefined;
