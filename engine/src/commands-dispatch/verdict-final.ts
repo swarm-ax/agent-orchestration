@@ -81,7 +81,7 @@ function claimSlot(
   if (once !== undefined) {
     if (round || other || slot.run === "" || caps.some((row) => !row.has("ref_identity")))
       deferNow("the correction cycle needs Python");
-    requireExactTurns(rounds, slot.run);
+    requireExactTurns(rounds, caps, slot.run);
     const answer = correctedCycle(
       { ...call, once, bound: prior !== undefined, now },
       { caps, rounds, repo, ref },
@@ -90,7 +90,7 @@ function claimSlot(
   }
   // Python validates the rounds whatever their count; the decision, not the count, admits.
   capped(rounds, { repo, ref }, budget);
-  requireExactTurns(rounds, slot.run);
+  requireExactTurns(rounds, caps, slot.run);
   const used = (row: PyObject): boolean => {
     const turn = text(row.get("run_id"));
     return row.has("cap_decision") || (slot.run !== "" && sameRun(turn, slot.run));

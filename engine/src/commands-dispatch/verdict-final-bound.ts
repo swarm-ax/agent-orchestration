@@ -11,14 +11,21 @@ import type { Slot, Stop } from "./verdict-range.ts";
 const BOUND = "the final review is bound";
 const USED = "a round used the final review or the turn";
 
-/** Without exact spellings, Python may fold an encoded turn onto its decoded form. */
-export function requireExactTurns(rounds: readonly PyObject[], run: string): void {
-  const encoded = (row: PyObject): boolean => {
-    const turn = row.get("run_id");
-    const escaped = run.includes("%") || (typeof turn === "string" && turn.includes("%"));
-    return escaped && row.get("exact_run") !== true;
-  };
-  if (rounds.some(encoded)) deferNow("an encoded run ID");
+/** Python folds an encoded turn onto its decoded form over the rounds and the `review-cap` rows
+ * together, unless every spelling is exact; a mix is its answer. It reads the `run_id` of a round
+ * and the `worker_run` of a cap, so both fields count here. A cap that names no turn takes no part. */
+export function requireExactTurns(
+  rounds: readonly PyObject[],
+  caps: readonly PyObject[],
+  run: string,
+): void {
+  const turns = (row: PyObject) => [row.get("run_id"), row.get("worker_run")];
+  const named = caps.filter((row) => turns(row).some((turn) => (turn ?? null) !== null));
+  const rows = [...rounds, ...named];
+  const encoded = [run, ...rows.flatMap(turns)].some(
+    (turn) => typeof turn === "string" && turn.includes("%"),
+  );
+  if (encoded && rows.some((row) => row.get("exact_run") !== true)) deferNow("an encoded run ID");
 }
 
 /** What a decision without the correction cycle says of a used slot: a stop, or `undefined` for
