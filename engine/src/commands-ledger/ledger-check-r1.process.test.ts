@@ -77,7 +77,37 @@ const pyFloatReceipt = (): string => {
   return out.stdout;
 };
 
+// Answered: raw snapshot identities on alias miss, canonical identities on hit.
+// Deferred: unsupported snapshot contents still use the existing guards.
+// Never: open the repository spelling as a path or write during snapshot selection.
+const repoShapes = [
+  ["plain", "app", false],
+  ["path without aliases", "/fixture/app", false],
+  ["path with alias hit", "/fixture/old", true],
+  ["path with alias miss", "/fixture/app", true],
+  ["trailing slash", "app/", false],
+  ["surrounding whitespace", " app ", false],
+  ["padded alias hit", " old ", true],
+  ["trailing newline", "app\n", false],
+  ["empty", "", false],
+  ["non-ASCII", "café", false],
+] as const;
+const snapshotCases: [string, string[], Setup][] = repoShapes.flatMap(([label, repo, aliases]) =>
+  [[], ["--repo", "app"]].map((scope): [string, string[], Setup] => [
+    `snapshot ${label}, ${scope.length === 0 ? "all repos" : "scoped"}`,
+    [...NOW, ...scope],
+    ledger(select("PR-1"), {
+      ...(aliases ? { "assets.yaml": "preferences: {ledger: {repo_aliases: {old: app}}}\n" } : {}),
+      "plans/p.threads.json": snap(
+        [{ id: "t1", ref: "PR-1", role: "implementer", state: "running" }],
+        { repo },
+      ),
+    }),
+  ]),
+);
+
 const handled: [string, string[], Setup][] = [
+  ...snapshotCases,
   // F1: float capability & measured_cost produced by JSON / Python json.dumps
   [
     "F1 float capability 0.85 and measured_cost 1.5e-05",
@@ -201,32 +231,11 @@ const deferred: [string, string[], Setup][] = [
   ["F2 comma fraction", NOW, ledger(select("PR-1", { ts: "2026-01-02T03:04:05,5Z" }))],
   ["F2 T24:00", NOW, ledger(select("PR-1", { ts: "2026-01-02T24:00:00Z" }))],
   ["F2 year below 1000", NOW, ledger(select("PR-1", { ts: "0999-01-02T03:04:05Z" }))],
-  // F4: snapshot repo with surrounding spaces
-  [
-    "F4 snapshot repo with surrounding spaces",
-    NOW,
-    ledger(select("PR-1"), {
-      "plans/p.threads.json": snap(
-        [{ id: "t1", ref: "PR-1", role: "implementer", state: "running" }],
-        { repo: " app " },
-      ),
-    }),
-  ],
-  // F5: snapshot encoding, trailing newline, non-ASCII signals, NaN, non-string owner_thread
+  // F5: snapshot encoding, non-ASCII signals, NaN, non-string owner_thread
   [
     "F5 snapshot invalid UTF-8",
     NOW,
     ledger(select("PR-1"), { "plans/p.threads.json": Buffer.from([0x7b, 0xff, 0x7d]) }),
-  ],
-  [
-    "F5 snapshot repo trailing newline",
-    NOW,
-    ledger(select("PR-1"), {
-      "plans/p.threads.json": snap(
-        [{ id: "t1", ref: "PR-1", role: "implementer", state: "running" }],
-        { repo: "app\n" },
-      ),
-    }),
   ],
   [
     "F5 snapshot non-ASCII signal",

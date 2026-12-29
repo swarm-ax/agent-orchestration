@@ -40,6 +40,10 @@ export const parseArgs = (spec: ArgsSpec, argv: readonly string[], admit?: Rules
 export const parseFlags = (spec: Spec, argv: readonly string[], admit?: Rules["value"]): Flags =>
   parseArgs(spec, argv, admit).flags;
 
+/** Admit a literal repo spelling for callers that compute its key separately. */
+export const literalRepo = (value: string, name: string): boolean =>
+  name === "--repo" && value.isWellFormed() && !value.includes("\0");
+
 /** A string flag value, or undefined when the flag is absent (Python `None`). */
 export function flagText(flags: Flags, name: string): string | undefined {
   const found = flags.get(name);

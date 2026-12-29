@@ -35,6 +35,7 @@ type Row = Readonly<Record<string, unknown>>;
 type Entry = { line: number; row: Row; source: string };
 export type Ask = {
   repo: string;
+  rawRepo?: string;
   ref: string;
   rawDispatch?: string;
   claim: string | undefined;
@@ -278,8 +279,15 @@ function admit(host: Host, ask: Ask, entries: Entry[], recent: Recent, clock: Cl
   };
 }
 
-function retry({ repo, ref, rawDispatch, claim, signature, assets, ledger }: Ask): string {
-  const command = ["orch.py", "retro-check", "--repo", repo, "--dispatch", rawDispatch ?? ref];
+function retry({ repo, rawRepo, ref, rawDispatch, claim, signature, assets, ledger }: Ask): string {
+  const command = [
+    "orch.py",
+    "retro-check",
+    "--repo",
+    rawRepo ?? repo,
+    "--dispatch",
+    rawDispatch ?? ref,
+  ];
   if (assets !== undefined) command.push("--assets", assets);
   if (ledger !== undefined) command.push("--ledger", ledger);
   if (signature !== undefined) command.push("--signature", signature);

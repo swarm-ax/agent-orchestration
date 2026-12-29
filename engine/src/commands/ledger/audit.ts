@@ -67,6 +67,7 @@ function gapScan(
   full: boolean,
   keep: Keep,
   repoKey: (name: string) => string,
+  snapshotRepo: (name: string) => string,
   plansDir: string | undefined,
   filterRepo?: string,
   since: Cutoff = {},
@@ -142,7 +143,7 @@ function gapScan(
     const active =
       plansDir === undefined
         ? new Map<string, number>()
-        : snapshotAttempts(plansDir, selections, repoKey, note, filterRepo, since.recent);
+        : snapshotAttempts(plansDir, selections, snapshotRepo, note, filterRepo, since.recent);
     for (const [key, { label, rows }] of Array.from(opens)) {
       const orphaned = Math.max(0, rows.length - (active.get(key) ?? 0));
       for (let i = 0; i < orphaned; i++) {
@@ -221,6 +222,7 @@ export function requireDailyDefaults(assets: YamlMap): void {
 
 export type AuditOptions = {
   repoKey?: (name: string) => string;
+  snapshotRepo?: (name: string) => string;
   ttlHours?: number;
   plansDir?: string;
   repo?: string;
@@ -252,11 +254,17 @@ function auditActions(findings: readonly [string, Finding][], drops: readonly st
 export function reportAudit(
   entries: readonly (readonly [number, Row])[],
   now: Date,
-  options: { repo: string; repoKey: (name: string) => string; plansDir: string; since: Cutoff },
+  options: {
+    repo: string;
+    repoKey: (name: string) => string;
+    snapshotRepo: (name: string) => string;
+    plansDir: string;
+    since: Cutoff;
+  },
 ): { lines: string[]; action: string } {
   const keep = retention();
-  const { repo, repoKey, plansDir, since } = options;
-  const gaps = gapScan(false, keep, repoKey, plansDir, repo, since);
+  const { repo, repoKey, snapshotRepo, plansDir, since } = options;
+  const gaps = gapScan(false, keep, repoKey, snapshotRepo, plansDir, repo, since);
   const daily = dropScan(now, keep, repoKey, repo);
   for (const [pos, row] of entries) {
     const { event } = row;
@@ -282,7 +290,14 @@ export function auditLines(
   const keep = retention();
   const repoKey = options.repoKey ?? ((name) => name);
   const filterRepo = options.repo;
-  const gaps = gapScan(full, keep, repoKey, options.plansDir, filterRepo);
+  const gaps = gapScan(
+    full,
+    keep,
+    repoKey,
+    options.snapshotRepo ?? ((name) => name),
+    options.plansDir,
+    filterRepo,
+  );
   const daily = dropScan(now, keep, repoKey, filterRepo);
   const receipts = createReceiptScan(
     now,

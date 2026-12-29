@@ -22,6 +22,8 @@ export type HistoryAssets = {
   followups: { ref: string; kind: string }[];
   /** `_alias_repo(_repo_key(name))`. */
   repoKey(name: string): string;
+  /** `_alias_repo(name)`: a miss preserves the raw snapshot spelling. */
+  snapshotRepo(name: string): string;
   /** For a ledger with `service_tier` rows: what Python then loads, which may warn or fail. */
   checkTiers(): void;
 };
@@ -99,7 +101,14 @@ export function historyAssets(
   Pick<LogAssets, "assets" | "rotateAt"> & { text?: string; hasLedgerPolicy?: boolean } {
   if (given.endsWith("/") || given.split("/").includes("..")) deferNow("assets path needs Python");
   guard(fromCwd(cwd, given));
-  const { path, present, assets, text, rotateAt } = logAssets(cwd, given, env, true, true);
+  const {
+    path,
+    present,
+    assets,
+    text,
+    rotateAt,
+    repoKey: snapshotRepo,
+  } = logAssets(cwd, given, env, true, true);
   const host = { cwd, assetsPath: given, env };
   const view = aliased(assets) ? assetView(host, assets) : undefined;
   const providers = assets.get("providers");
@@ -135,6 +144,7 @@ export function historyAssets(
     folder: dirname(path),
     followups: followupsOf(assets, text),
     repoKey: view === undefined ? repoKey : (name) => view.repoKey(name),
+    snapshotRepo,
     checkTiers,
     assets,
     rotateAt,

@@ -13,6 +13,7 @@ import {
   type YamlMap,
   type YamlValue,
 } from "../../core/yaml.ts";
+import { casefold } from "../../plan-catalog/states.ts";
 import { selectedPolicy } from "../review/round-policy.ts";
 import { checkoutRoot } from "../selection/io.ts";
 import { isAbsent, realPathOf } from "../shared/sandbox.ts";
@@ -38,27 +39,30 @@ function rejectBlockedKey(key: string): void {
     deferNow("assets configures retro, evidence, or repos");
 }
 
-function checkPreferences(child: YamlValue, repo: string, allowPreferencesRetro: boolean): void {
+function checkPreferences(
+  child: YamlValue,
+  repos: ReadonlySet<string>,
+  allowPreferencesRetro: boolean,
+): void {
   if (!(child instanceof Map)) deferNow("assets preferences is not a mapping");
   if (child.has("ledger") && !(child.get("ledger") instanceof Map))
     deferNow("assets preferences.ledger is not a mapping");
   if (!allowPreferencesRetro) {
-    rejectBlockedAssetKeys(child, repo, false);
+    rejectBlockedAssetKeys(child, repos, false);
     return;
   }
   for (const [prefKey, prefValue] of Array.from(child)) {
     if (prefKey === "retro") continue;
     rejectBlockedKey(prefKey);
-    rejectBlockedAssetKeys(prefValue, repo, false);
+    rejectBlockedAssetKeys(prefValue, repos, false);
   }
 }
 
 function rejectBlockedAssetKeys(
   value: YamlValue,
-  repo: string,
+  repos: ReadonlySet<string>,
   allowPreferencesRetro = false,
 ): void {
-  const lowerRepo = repo.toLowerCase();
   if (typeof value === "string") {
     if (value.length > 0 && FLOW_OR_QUOTE_START.has(value[0] ?? ""))
       deferNow("assets YAML has unclosed quote or flow token");
@@ -68,7 +72,7 @@ function rejectBlockedAssetKeys(
     for (const [key, child] of Array.from(value)) {
       rejectBlockedKey(key);
       if (key === "preferences") {
-        checkPreferences(child, repo, allowPreferencesRetro);
+        checkPreferences(child, repos, allowPreferencesRetro);
         continue;
       }
       if (key === "repo_aliases") {
@@ -76,22 +80,22 @@ function rejectBlockedAssetKeys(
         for (const [aliasKey, aliasValue] of Array.from(child)) {
           if (
             strip(aliasKey) !== aliasKey ||
-            strip(aliasKey).toLowerCase() === lowerRepo ||
+            repos.has(casefold(aliasKey)) ||
             aliasKey.includes("/") ||
             aliasKey.includes("\\")
           )
             deferNow("assets may alias this repo");
           rejectBlockedKey(aliasKey);
-          rejectBlockedAssetKeys(aliasValue, repo, false);
+          rejectBlockedAssetKeys(aliasValue, repos, false);
         }
         continue;
       }
-      rejectBlockedAssetKeys(child, repo, false);
+      rejectBlockedAssetKeys(child, repos, false);
     }
     return;
   }
   if (Array.isArray(value)) {
-    for (const item of value) rejectBlockedAssetKeys(item, repo, false);
+    for (const item of value) rejectBlockedAssetKeys(item, repos, false);
   }
 }
 
@@ -133,7 +137,7 @@ export function isReadableDirectory(path: string): boolean {
 /** Reject assets files that configure retro, evidence sinks, or alias/define repos. */
 export function requirePlainAssets(
   assetsPath: string,
-  repo: string,
+  repo: string | readonly string[],
   allowPreferencesRetro = false,
 ): YamlMap | undefined {
   if (isAbsent(assetsPath)) return;
@@ -151,7 +155,8 @@ export function requirePlainAssets(
     deferNow("assets YAML cannot be parsed");
   }
   if (!(parsed instanceof Map)) deferNow("assets YAML is not a mapping");
-  rejectBlockedAssetKeys(parsed, repo, allowPreferencesRetro);
+  const repos = typeof repo === "string" ? [repo] : repo;
+  rejectBlockedAssetKeys(parsed, new Set(repos.map(casefold)), allowPreferencesRetro);
   return parsed;
 }
 

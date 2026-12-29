@@ -60,6 +60,8 @@ export type Case = {
   defers?: boolean;
   /** Skip when running as root (permission bits do not bind root). */
   needsUser?: boolean;
+  skillVersion?: string;
+  deferredOracle?: { exitCode: number; stdout: string };
 };
 
 export const T0 = "2026-12-21T10:00:00+00:00";
@@ -208,6 +210,17 @@ export function fdCount(): number {
 const baseMask = process.umask(0);
 process.umask(baseMask);
 
+function oracleResult(spec: Case, box: Box) {
+  const run = spawnSync(orch.file, [...orch.lead, ...spec.args], {
+    cwd: box.work,
+    env: { ...box.env, _AO_HANDED_OFF: "1" },
+    encoding: "utf8",
+    timeout: 60_000,
+  });
+  assert.equal(run.error, undefined);
+  return { exitCode: run.status, stdout: run.stdout, stderr: run.stderr };
+}
+
 export async function register(cases: readonly Case[]): Promise<void> {
   for (const spec of cases) {
     const label = `${spec.defers === true ? "defers" : "matches"}: ${spec.args[0]} ${spec.name}`;
@@ -224,25 +237,21 @@ export async function register(cases: readonly Case[]): Promise<void> {
             cwd: mine.work,
             assetsPath: mine.assets,
             env: mine.env,
+            skillVersion: spec.skillVersion,
           }),
         );
         assert.equal(fdCount(), fds, "the handler leaked a descriptor");
         if (spec.defers === true) {
           assert.equal(result.status, "defer", JSON.stringify(result));
           assert.deepEqual(snapshot(mine.top), before, "a deferral wrote to the sandbox");
+          if (spec.deferredOracle !== undefined)
+            assert.deepEqual(oracleResult(spec, real), { ...spec.deferredOracle, stderr: "" });
           return;
         }
         assert.equal(result.status, "handled", JSON.stringify(result));
-        const run = spawnSync(orch.file, [...orch.lead, ...spec.args], {
-          cwd: real.work,
-          env: { ...real.env, _AO_HANDED_OFF: "1" },
-          encoding: "utf8",
-          timeout: 60_000,
-        });
-        assert.equal(run.error, undefined);
         assert.deepEqual(
           { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr },
-          { exitCode: run.status, stdout: run.stdout, stderr: run.stderr },
+          oracleResult(spec, real),
         );
         assert.deepEqual(snapshot(mine.top), snapshot(real.top), "the file trees differ");
       } finally {

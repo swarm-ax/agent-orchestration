@@ -1,12 +1,16 @@
 import { lstatSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 
+import { PLAIN_REPO } from "../../commands-retro/retro-check.ts";
 import { deferNow, type RetroEnv } from "../../commands-retro/types.ts";
-import { pythonRegex } from "../../parity/regex.ts";
+import { repoKey } from "../landing/identity.ts";
 import { resolveRewrites } from "../shared/blank-path.ts";
 import { get, parseRows, readLedger } from "./ledger.ts";
 
-export const PLAIN_REPO = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z`);
+export function retroRepo(raw: string): string {
+  const key = repoKey(raw);
+  return PLAIN_REPO.test(key) ? key : deferNow("repository key needs Python");
+}
 
 export function resolveAssets(env: RetroEnv): string {
   if (env.assetsPath === "" || env.assetsPath.startsWith("~"))

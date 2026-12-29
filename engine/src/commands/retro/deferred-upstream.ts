@@ -13,7 +13,7 @@ import { hasSteeringEnv, requirePlainAssets, requirePlainPolicy } from "./deferr
 import { requireCleanArchives, resolveAssets } from "./deferred.ts";
 import { readLedger } from "./ledger.ts";
 import { upstreamLock } from "./quiet.ts";
-import { decide } from "./route.ts";
+import { decide, trackingRepo } from "./route.ts";
 
 const RESTORE = "action: restore access to the retro ledger and rerun retro-check";
 const CHANGED = "action: the ledger changed during the check; rerun retro-check";
@@ -29,7 +29,7 @@ export function runDeferredUpstream(argv: readonly string[], input: RetroEnv): R
   if (hasSteeringEnv(env.env)) deferNow("steering variable");
   const request = requestOf(flags);
   const assetsPath = resolveAssets(env);
-  requirePlainAssets(assetsPath, request.repo);
+  requirePlainAssets(assetsPath, [request.repo, trackingRepo(request.upstream) ?? request.repo]);
   requirePlainPolicy(resolve(env.cwd), env.env);
   const dir = dirname(assetsPath);
   const archivesBefore = requireCleanArchives(dir, UPSTREAM_EVENTS);

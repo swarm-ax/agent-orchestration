@@ -40,6 +40,10 @@ export function forgeRepo(value: string | undefined): string | undefined {
   return name === "." || name === ".." ? undefined : value.toLowerCase();
 }
 
+export function trackingRepo(issue: string): string | undefined {
+  return forgeRepo(ISSUE.exec(issue)?.[1])?.split("/")[1];
+}
+
 /** `_clean_ref` for the plain ASCII references built here. */
 function cleanRef(ref: string): string {
   const joined = ref.split(UNSAFE).join("-");
