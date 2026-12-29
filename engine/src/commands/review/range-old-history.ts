@@ -138,18 +138,19 @@ function deltaReviewAction(
   runs: readonly string[] | null,
 ): never {
   const [base, head, delta] = [String(row.base), String(row.head), String(row.delta_from)];
-  const [repo, ref] = [String(row.repo), String(row.ref)];
+  const [repo, ref, repoDir] = [String(row.repo), String(row.ref), ctx.repoDir];
+  const fix = (
+    p: {
+      base: string | null;
+      head: string | null;
+      delta: string | null;
+      rebase: readonly [unknown, unknown] | null;
+      resolves: readonly string[];
+    },
+    amend?: string,
+  ) => g.reviewFixCommand(ctx.commandArgs, { repoDir, repo, ref, ...p }, amend);
   if (runs === null) {
-    const cmd = g.reviewFixCommand(ctx.commandArgs, {
-      repoDir: ctx.repoDir,
-      repo,
-      ref,
-      base,
-      head,
-      delta: null,
-      rebase: null,
-      resolves: [],
-    });
+    const cmd = fix({ base, head, delta: null, rebase: null, resolves: [] });
     g.fail(`restore the review of ${delta} or review the full range and record with ${cmd}`);
   }
   const runKeys = new Set(runs.map((r) => runKey(r) ?? r));
@@ -166,16 +167,7 @@ function deltaReviewAction(
   if (empty !== undefined) g.fail(empty);
   const rebase: readonly [unknown, unknown] | null =
     row.scope === "range-diff" ? [String(row.old_base), String(row.old_head)] : null;
-  const cmd = g.reviewFixCommand(ctx.commandArgs, {
-    repoDir: ctx.repoDir,
-    repo,
-    ref,
-    base,
-    head,
-    delta,
-    rebase,
-    resolves: runs,
-  });
+  const cmd = fix({ base, head, delta, rebase, resolves: runs });
   const action = `re-review ${delta}..${head} for ${runs.join(", ")} and record with ${cmd}`;
   const listed = new Set(g.resList(row));
   const missing = runs.filter((id) => !listed.has(id)).sort();
@@ -196,18 +188,8 @@ function deltaReviewAction(
       ),
     );
     if (canAmend) {
-      const amend = g.reviewFixCommand(
-        ctx.commandArgs,
-        {
-          repoDir: ctx.repoDir,
-          repo,
-          ref,
-          base: null,
-          head: null,
-          delta: null,
-          rebase: null,
-          resolves: missing,
-        },
+      const amend = fix(
+        { base: null, head: null, delta: null, rebase: null, resolves: missing },
         row.run_id,
       );
       g.fail(
@@ -265,6 +247,78 @@ function checkLandingDeltas(
   return { eligible, deltaResolved };
 }
 
+function strictPrefixOf(git: g.Git, current: Range): (examined: Range) => boolean {
+  let curCommits: ReadonlySet<string> | undefined;
+  const commits = (base: string, head: string): ReadonlySet<string> | undefined => {
+    if (!g.isSha(base) || !g.isSha(head) || base === head) return undefined;
+    const rv = git(["rev-list", `${base}..${head}`]);
+    return rv.code === 0 ? new Set(rv.text.split("\n").filter((s) => s !== "")) : undefined;
+  };
+  return (examined: Range): boolean => {
+    if (examined[0] !== current[0] || examined[1] === current[1]) return false;
+    const src = commits(examined[0], examined[1]);
+    if (src === undefined || src.size === 0) return false;
+    curCommits ??= commits(current[0], current[1]) ?? new Set();
+    if (src.size >= curCommits.size) return false;
+    for (const sha of src) if (!curCommits.has(sha)) return false;
+    return true;
+  };
+}
+
+function orderedCoverage(
+  target: Range,
+  bound: readonly NumRow[],
+  matches: (examined: Range, cursor: Range) => boolean,
+  ignore?: (examined: Range) => boolean,
+): Set<number> {
+  const carried = new Set<number>();
+  let cursor = target;
+  for (let i = bound.length - 1; i >= 0; i--) {
+    const [n, r] = bound[i] ?? [0, {}];
+    if (r.dirty !== false) continue;
+    const examined: Range = [String(r.base), typeof r.head === "string" ? r.head : ""];
+    if (!matches(examined, cursor)) {
+      if (ignore !== undefined && ignore(examined)) continue;
+      break;
+    }
+    carried.add(n);
+    cursor = examined;
+  }
+  return carried;
+}
+
+function matchOldRange(
+  ctx: OldRangeCtx,
+  row: Row,
+  bound: readonly NumRow[],
+  old: Range,
+  chain: { source: Range; mergeHeads: ReadonlySet<string> } | undefined,
+  options: Options,
+): NumRow[] {
+  if (chain !== undefined)
+    return bound.filter(
+      ([m, p]) =>
+        p.dirty === false &&
+        (sameRange(p, chain.source) ||
+          (g.blocks(p, m, options) && chain.mergeHeads.has(String(p.head)))),
+    );
+  const obs = new VersionObservation(ctx.git, ctx.repoDir, String(row.ref));
+  const matches = (examined: Range, target: Range): boolean =>
+    (examined[0] === target[0] && examined[1] === target[1]) ||
+    (g.isSha(examined[0]) &&
+      g.isSha(examined[1]) &&
+      (obs.preserves(examined, target) || g.automaticMerge(ctx.git, examined, target)));
+  const current: Range = [String(row.base), String(row.head)];
+  const ignore = old[0] !== current[0] ? strictPrefixOf(ctx.git, current) : undefined;
+  const carried = orderedCoverage(old, bound, matches, ignore);
+  return bound.filter(([m, p]) => {
+    if (p.dirty !== false) return false;
+    const examined: Range = [String(p.base), typeof p.head === "string" ? p.head : ""];
+    if (sameRange(p, old) || carried.has(m)) return true;
+    return g.blocks(p, m, options) && matches(examined, old);
+  });
+}
+
 export function findOldReady(
   ctx: OldRangeCtx,
   row: Row,
@@ -277,23 +331,19 @@ export function findOldReady(
     earlier.some(([m, r]) => g.blocks(r, m, options))
   )
     defer("chained range-diff historical evidence needs Python");
-  const chain = autoMergeChain(ctx, earlier, old);
+  const bound = earlier.filter(([, p]) => g.truthy(p.base));
+  const chain = autoMergeChain(ctx, bound, old);
   const reviewed: Range = chain === undefined ? old : chain.source;
-  const obs = new VersionObservation(ctx.git, ctx.repoDir, String(row.ref));
-  let matchOld = earlier.filter(([m, p]) => {
-    if (p.dirty !== false) return false;
-    if (chain !== undefined)
-      return (
-        sameRange(p, chain.source) ||
-        (g.blocks(p, m, options) && chain.mergeHeads.has(String(p.head)))
-      );
-    return (
-      sameRange(p, old) ||
-      (g.isSha(p.base) &&
-        g.isSha(p.head) &&
-        (obs.preserves([p.base, p.head], old) || g.automaticMerge(ctx.git, [p.base, p.head], old)))
+  let matchOld = matchOldRange(ctx, row, bound, old, chain, options);
+  if (matchOld.length === 0) {
+    const kind = g.truthy(ctx.crossFamilyHighRisk) ? "cross-family" : "independent";
+    const cmd = rd.sourceCmd(ctx, strOr(ctx.commandArgs.ref, "ITEM"), old);
+    g.fail(
+      `record a clean ${kind} review of ${old[0]}..${old[1]} before using --rebase-from: ${cmd}`,
     );
-  });
+  }
+  if (matchOld.some(([, p]) => !reviewRowShape(p) || typeof p.run_id !== "string"))
+    g.fail("repair the malformed review evidence on the previously reviewed range");
   const finIdx = matchOld.findLastIndex(
     ([, p]) =>
       p.cap_decision === "land" &&
@@ -303,9 +353,10 @@ export function findOldReady(
       identifiedReviewRun(p),
   );
   if (finIdx > 0) matchOld = matchOld.slice(finIdx);
-  if (matchOld.some(([, p]) => !reviewRowShape(p) || typeof p.run_id !== "string"))
-    g.fail("repair the malformed review evidence on the previously reviewed range");
-  const { eligible, deltaResolved } = checkLandingDeltas(ctx, earlier, matchOld, options);
+  const lastMatch = matchOld.at(-1)?.[0] ?? 0;
+  if (earlier.some(([m, p]) => m > lastMatch && !g.truthy(p.base)))
+    defer("unbound review after matching range needs Python");
+  const { eligible, deltaResolved } = checkLandingDeltas(ctx, bound, matchOld, options);
   const resolved = new Set(
     eligible.flatMap(([, p]) => (!g.hasRangeDiff(p) || g.truthy(p.delta_from) ? g.resList(p) : [])),
   );
@@ -323,7 +374,7 @@ export function findOldReady(
     0,
   );
   const matchSet = new Set(matchOld.map(([m]) => m));
-  const strayOpen = earlier.some(
+  const strayOpen = bound.some(
     ([m, p]) =>
       p.dirty === false &&
       m > lastFull &&
@@ -337,12 +388,5 @@ export function findOldReady(
   const ready = active.filter(
     ([m, p]) => !g.blocks(p, m, options) && !g.truthy(p._implementer_run),
   );
-  if (matchOld.length === 0 && ready.length === 0) {
-    const kind = g.truthy(ctx.crossFamilyHighRisk) ? "cross-family" : "independent";
-    const cmd = rd.sourceCmd(ctx, strOr(ctx.commandArgs.ref, "ITEM"), old);
-    g.fail(
-      `record a clean ${kind} review of ${old[0]}..${old[1]} before using --rebase-from: ${cmd}`,
-    );
-  }
   return { ready, ref: strOr(matchOld[0]?.[1].ref ?? earlier[0]?.[1].ref, "ITEM"), reviewed };
 }

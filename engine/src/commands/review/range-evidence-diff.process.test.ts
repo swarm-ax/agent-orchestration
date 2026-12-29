@@ -191,6 +191,18 @@ const revRow = (ref: string, runId: string, base: string, head: string, extra: R
   ...extra,
 });
 
+const tailArgs = (cwd: string, sb: ReturnType<typeof makeSandbox>, argv: readonly string[]) => [
+  ...argv,
+  "--repo-dir",
+  cwd,
+  "--ledger",
+  sb.ledger,
+  "--catalog",
+  sb.catalog,
+  "--now",
+  "2026-12-25T10:00:00Z",
+];
+
 function compareCase(
   label: string,
   cwd: string,
@@ -199,18 +211,7 @@ function compareCase(
   expectRc?: number,
 ) {
   const [sbTs, sbPy] = [makeSandbox(`${label}-ts`, seedText), makeSandbox(`${label}-py`, seedText)];
-  const tail = (sb: ReturnType<typeof makeSandbox>) => [
-    ...argv,
-    "--repo-dir",
-    cwd,
-    "--ledger",
-    sb.ledger,
-    "--catalog",
-    sb.catalog,
-    "--now",
-    "2026-12-25T10:00:00Z",
-  ];
-  const tsArgs = tail(sbTs);
+  const tsArgs = tailArgs(cwd, sbTs, argv);
   const parsed = parseReviewRound(["review-round", ...tsArgs], { cwd, home: sbTs.home });
   assert.equal(parsed.status, "ok", `${label}: ${JSON.stringify(parsed)}`);
   const out: string[] = [];
@@ -222,7 +223,7 @@ function compareCase(
       print: (l) => out.push(l),
     }),
   );
-  const py = spawnSync("python3", ["-B", ORCH, "review-round", ...tail(sbPy)], {
+  const py = spawnSync("python3", ["-B", ORCH, "review-round", ...tailArgs(cwd, sbPy, argv)], {
     cwd,
     env: { ...sbPy.env, AO_ENGINE: "python" },
     encoding: "utf8",
@@ -240,6 +241,27 @@ function compareCase(
   assert.deepEqual(readRows(sbTs.ledger), readRows(sbPy.ledger), `${label}: ledger rows mismatch`);
 }
 
+const pairs = (...kv: readonly [string, string][]): string[] => kv.flat();
+const rebaseArgv = (
+  ref: string,
+  runId: string,
+  base: string,
+  head: string,
+  old: string,
+  extra: string[] = [],
+) =>
+  pairs(
+    ["--ref", ref],
+    ["--run-id", runId],
+    ["--result", "clean"],
+    ["--base", base],
+    ["--head", head],
+    ["--rebase-from", old],
+    ["--implementer", "impl-a"],
+    ["--reviewer", "p2:rev-b@high"],
+    ["--evidence", `ev-${runId}`],
+  ).concat(extra);
+
 void test("NP-1c-2 differential parity against AO_ENGINE=python across rebase-from and delta-from scenarios", () => {
   const r = makeRepo("parity");
   const ref = "feat-201";
@@ -250,42 +272,16 @@ void test("NP-1c-2 differential parity against AO_ENGINE=python across rebase-fr
     head: string,
     old: string,
     extra: string[] = [],
-  ) => [
-    "--ref",
-    ref,
-    "--run-id",
-    runId,
-    "--result",
-    "clean",
-    "--base",
-    base,
-    "--head",
-    head,
-    "--rebase-from",
-    old,
-    "--implementer",
-    "impl-a",
-    "--reviewer",
-    "p2:rev-b@high",
-    "--evidence",
-    `ev-${runId}`,
-    ...extra,
-  ];
-  const deltaBase = (head: string, extra: string[]) => [
-    "--ref",
-    ref,
-    "--run-id",
-    "r2",
-    "--result",
-    "clean",
-    "--base",
-    r.base,
-    "--head",
-    head,
-    "--evidence",
-    "ev2",
-    ...extra,
-  ];
+  ) => rebaseArgv(ref, runId, base, head, old, extra);
+  const deltaBase = (head: string, extra: string[]) =>
+    pairs(
+      ["--ref", ref],
+      ["--run-id", "r2"],
+      ["--result", "clean"],
+      ["--base", r.base],
+      ["--head", head],
+      ["--evidence", "ev2"],
+    ).concat(extra);
 
   compareCase(
     "rebase-clean",
@@ -491,4 +487,91 @@ void test("NP-1c-2 differential parity against AO_ENGINE=python across rebase-fr
     rebaseBase("rx", r.base2, r.rebasedFromAm, `${r.base}..${r.head1}`),
     0,
   );
+  // F7: earlier clean equivalent review stops counting after a later non-matching review (_ordered_coverage)
+  compareCase(
+    "f7-ordered-coverage-blocks-stale-equiv",
+    r.cwd,
+    seed([
+      implRow(ref, r.base, r.head1),
+      revRow(ref, "r1", r.base, r.head1),
+      revRow(ref, "r2", r.base, r.head2, finding),
+      implRow(ref, r.newBase, r.rebasedHead),
+      implRow(ref, r.base2, r.rebasedFromAm),
+    ]),
+    rebaseBase("rx", r.base2, r.rebasedFromAm, `${r.newBase}..${r.rebasedHead}`),
+    1,
+  );
+  // F7: automatic-merge variant (b0..h1 clean, then unrelated b0..h2 clean, then --rebase-from b1..am1)
+  compareCase(
+    "f7-ordered-coverage-blocks-stale-auto-merge",
+    r.cwd,
+    seed([
+      implRow(ref, r.base, r.head1),
+      revRow(ref, "r1", r.base, r.head1),
+      revRow(ref, "r2", r.base, r.head2),
+      implRow(ref, r.newBase, r.autoMerge),
+      implRow(ref, r.base2, r.rebasedFromAm),
+    ]),
+    rebaseBase("rx", r.base2, r.rebasedFromAm, `${r.newBase}..${r.autoMerge}`),
+    1,
+  );
+});
+
+void test("F8: unbound review after matching range defers pre-lock (0 rows written) and matches Python", () => {
+  const r = makeRepo("f8-unbound");
+  const ref = "feat-202";
+  const {
+    base: _b,
+    head: _h,
+    ...unbound
+  } = revRow(ref, "r2-unbound", r.base, r.head1, {
+    ts: "2026-12-25T09:06:00+00:00",
+  });
+  const f8Seed = seed([
+    implRow(ref, r.base, r.head1),
+    revRow(ref, "r1", r.base, r.head1),
+    unbound,
+    implRow(ref, r.newBase, r.rebasedHead),
+  ]);
+  const f8Argv = rebaseArgv(ref, "rx", r.newBase, r.rebasedHead, `${r.base}..${r.head1}`);
+  const f8Tail = (sb: ReturnType<typeof makeSandbox>) => tailArgs(r.cwd, sb, f8Argv);
+  const [sbNoPy, sbCli, sbPy] = [
+    makeSandbox("f8-nopy", f8Seed),
+    makeSandbox("f8-cli", f8Seed),
+    makeSandbox("f8-py", f8Seed),
+  ];
+  const parsed = parseReviewRound(["review-round", ...f8Tail(sbNoPy)], {
+    cwd: r.cwd,
+    home: sbNoPy.home,
+  });
+  assert.equal(parsed.status, "ok");
+  assert.throws(
+    () =>
+      runReviewRound(
+        parsed.namespace,
+        nodeRoundCapPorts(parsed.namespace, {
+          env: { ...sbNoPy.env, AO_ALLOW_PYTHON: "0" },
+          cwd: r.cwd,
+          print: () => {},
+        }),
+      ),
+    (err: unknown) =>
+      err instanceof Error && err.message.includes("unbound review after matching range"),
+  );
+  assert.equal(readRows(sbNoPy.ledger).length, 4, "f8: 0 rows written on AO_ALLOW_PYTHON=0");
+  const cli = spawnSync(
+    process.execPath,
+    [join(ROOT, "engine/src/cli.ts"), "review-round", ...f8Tail(sbCli)],
+    { cwd: r.cwd, env: { ...sbCli.env, AO_ENGINE: "node" }, encoding: "utf8" },
+  );
+  const py = spawnSync("python3", ["-B", ORCH, "review-round", ...f8Tail(sbPy)], {
+    cwd: r.cwd,
+    env: { ...sbPy.env, AO_ENGINE: "python" },
+    encoding: "utf8",
+  });
+  assert.equal(cli.status, 1, `f8 cli: ${cli.stdout}${cli.stderr}`);
+  assert.equal(cli.status, py.status);
+  assert.equal(cli.stdout, py.stdout);
+  assert.ok(cli.stdout.includes("record range evidence for the latest unbound review"), cli.stdout);
+  assert.deepEqual(readRows(sbCli.ledger), readRows(sbPy.ledger));
 });
