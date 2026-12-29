@@ -327,6 +327,8 @@ function cli(
   const [log, lines]: [string[], string[]] = [[], []];
   const record = (entry: string) => Promise.resolve(log.push(entry));
   const github = {
+    pullStatusRest: () => assert.fail("unexpected status read"),
+    failureCommentsRest: () => assert.fail("unexpected failure comment read"),
     pullRest: () => Promise.resolve(snapshot(pull)),
     openPullsRest: () => Promise.resolve([...others, pull].map(snapshot)),
     unresolvedThreadCount: () => Promise.resolve(pull.threads.filter((done) => !done).length),
@@ -413,7 +415,10 @@ void test("enqueue writes the head marker then the label", async () => {
   const plain = cli(node());
   assert.equal(await plain.run("enqueue", "5", "--head", HEAD), 0);
   assert.deepEqual(plain.log, [`body text\n\n<!-- ao-land-head: ${HEAD} -->`, "add land"]);
-  assert.deepEqual(plain.lines, [`enqueued: #5 head=${HEAD} label=land`]);
+  assert.deepEqual(plain.lines, [
+    `enqueued: #5 head=${HEAD} label=land`,
+    `next: run in background: node engine/tooling/land-queue/cli.ts wait 5 --head ${HEAD}`,
+  ]);
   const urgent = cli(node({ body: `x\n\n<!-- ao-land-head: ${OLD} -->`, labels: ["land"] }));
   assert.equal(await urgent.run("enqueue", "5", "--head", HEAD, "--urgent"), 0);
   assert.deepEqual(urgent.log, [

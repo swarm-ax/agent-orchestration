@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { deferralReason } from "../shared/result.ts";
+import { deferralReason, guarded, handled } from "../shared/result.ts";
 import {
   checkLocalCat,
   failureEvidence,
@@ -105,24 +105,34 @@ void test("parseArgs accepts all supported flags and defers on invalid/non-UTF-8
   ]);
   assert.equal(parsed.ref, "item-1");
   assert.deepEqual(parsed.known, ["a=>rerun", "b=>fix it"]);
-  const badCases: string[][] = [
-    ["boom"],
-    ["boom", "--ref", ""],
-    ["boom", "--ref="],
+  const emptyRef = parseArgs(["boom", "--ref", ""]);
+  assert.equal(emptyRef.ref, "");
+  assert.equal(parseArgs(["boom", "--ref="]).ref, "");
+  const deferCases: string[][] = [
     ["boom\ufffd", "--ref", "item-1"],
     ["boom", "--ref", "item-1", "--ledger", "/tmp/l\ufffd"],
-    ["boom", "--select", "--available claude:opus"],
     ["boom", "--catalog", "/tmp/c.yaml"],
     ["--help"],
     ["-h"],
+  ];
+  for (const argv of deferCases) expectDefer(() => parseArgs(argv));
+  const handledCases: string[][] = [
+    ["boom"],
+    ["boom", "--select", "--available claude:opus"],
     ["boom", "--ref", "item-1", "--bogus"],
     ["boom", "--ref", "-dash"],
-    ["boom", "--ref", "a", "--ref", "b"],
     ["boom", "--ref", "item-1", "--role", "invalid"],
     ["one", "two", "--ref", "item-1"],
     [],
   ];
-  for (const argv of badCases) expectDefer(() => parseArgs(argv));
+  for (const argv of handledCases) {
+    const out = guarded(() => {
+      parseArgs(argv);
+      return handled(0, []);
+    });
+    assert.equal(out.status, "handled", JSON.stringify({ argv, out }));
+    assert.equal(out.exitCode, 2, JSON.stringify({ argv, out }));
+  }
   const pyRejected = pyJson(
     `import io, json, sys
 from contextlib import redirect_stderr

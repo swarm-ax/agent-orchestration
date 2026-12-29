@@ -358,12 +358,13 @@ export function dispatchLaunch(
         existsSync(join(repoDir, f)) ? readFileSync(join(repoDir, f)) : undefined,
       );
   if (policy.found && policy.errors.length > 0) deferNow("repository policy needs Python");
-  if (policy.fields.has("Review-skip")) deferNow("policy review skip");
+  const excludeProviders = briefs.reviewExclusions(spec, policy.fields, options.paths);
   const r = resolveLaunchModel({
     spec,
     env,
     cliAvailable,
     cliHarness,
+    excludeProviders,
     noProbe: true,
     briefOutput: false,
   });

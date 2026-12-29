@@ -6,6 +6,7 @@ import { test } from "node:test";
 
 import { pythonRegex } from "../../parity/regex.ts";
 import { parsePolicyKnownFailures } from "../assets/failure-config.ts";
+import { dispatchPolicyField, parseField } from "./policy-fields.ts";
 import { runPolicy } from "./policy.ts";
 
 const valid = "ok: policy valid (1 field)";
@@ -227,4 +228,69 @@ void test("failure ignores free-text patterns and reports the existing note", ()
     known: [],
     notes: ["repo Known failures has 1 invalid entry; run orch.py policy"],
   });
+});
+
+void test("warns on dropped keys and still checks the known ones", () => {
+  const update = "update agent-orchestration using the original installation method";
+  const unknown = (key: string) =>
+    `warning: AGENTS.md: unknown policy key '${key}' ignored; ${update}`;
+  const lines = [
+    '- Review-options: {"looser_review":true,"max_rounds":2}',
+    '- Retro: {"future_retro":true}',
+    '- Board: {"state_prefixes":{"future-state":["new"]}}',
+    '- Supervision: {"child_health":{"window_hours":3,"enabled":true}}',
+  ];
+  const out = output(run(lines), 0).split("\n");
+  assert.deepEqual(out.slice(0, 5), [
+    unknown("Review-options.looser_review"),
+    unknown("Retro.future_retro"),
+    unknown("Board.state_prefixes.future-state"),
+    unknown("Supervision.child_health.enabled"),
+    "policy: AGENTS.md",
+  ]);
+  assert.equal(out.at(-2), "ok: policy valid (4 fields)");
+  const cap = output(run(['- Review-options: {"post_cap_fix_review":true}']), 1);
+  assert.ok(cap.includes('error: set Review-options.post_cap_fix_review to "never" or "once"\n'));
+  const health = output(run(['- Supervision: {"child_health":{"repeat_friction":1}}']), 1);
+  assert.ok(health.includes("error: Supervision: invalid value"));
+});
+
+void test("holds nothing but warns or repairs the minimum skill version", () => {
+  const later = output(run(["- Skill-version: >=99.0.0"]), 0);
+  assert.match(later, pythonRegex(String.raw`^warning: AGENTS\.md requires Skill-version: >=99`));
+  assert.ok(later.endsWith(valid + "\n"));
+  assert.ok(!output(run(["- Skill-version: >=0.0.0"]), 0).includes("requires"));
+  const bad = output(run(["- Skill-version: ~1.2.3"]), 1);
+  assert.match(bad, pythonRegex(String.raw`action: edit AGENTS\.md: replace the Skill-version`));
+});
+
+void test("keeps the other commands' parsers deferring what only policy answers", () => {
+  const cases: [string, string, string][] = [
+    ["Board", '{"state_prefixes":{}}', "unknown policy option"],
+    ["Board", '{"state_prefixes":{"later":["n"]}}', "unknown policy option"],
+    ["Supervision", '{"child_health":{"enabled":true}}', "unknown policy option"],
+    ["Surface", '{"nope":1}', "unknown policy option"],
+    ["Review-options", '{"looser_review":true}', "unknown policy option"],
+    ["Review-options", '{"post_cap_fix_review":true}', "strict policy options"],
+    ["Skill-version", ">=99.0.0", "typed policy field"],
+  ];
+  for (const [key, value, message] of cases)
+    for (const read of [parseField, dispatchPolicyField])
+      assert.throws(() => read(key, value, "."), { message }, `${key}: ${value}`);
+});
+
+void test("accepts an empty state prefix map and defers a HOME the lock path could escape", () => {
+  assert.ok(output(run(['- Board: {"state_prefixes":{}}']), 0).endsWith(valid + "\n"));
+  const home = mkdtempSync(join(tmpdir(), "policy-home-"));
+  try {
+    writeFileSync(join(home, "AGENTS.md"), "## Orchestration\n- Skill-version: >=99.0.0\n");
+    const result = runPolicy(["--repo", home], {
+      cwd: home,
+      assetsPath: join(home, "assets.yaml"),
+      env: { HOME: `${home}/link/..`, LANG: "C.UTF-8" },
+    });
+    assert.deepEqual(result, { kind: "defer", reason: "home directory needs Python" });
+  } finally {
+    rmSync(home, { force: true, recursive: true });
+  }
 });

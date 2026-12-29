@@ -49,14 +49,14 @@ const BUILD_LIST_TEST = "tooling/engine-source-hash-selection.process.test.ts";
 const IGNORED_FILES = new Set(
   (
     "README.md AGENTS.md CODING_STANDARDS.md LICENSE .gitignore ruff.toml skills-lock.json " +
-    "engine/README.md engine/.oxfmtrc.json engine/knip.json " +
+    "engine/README.md engine/.oxfmtrc.json engine/knip.json engine/knip.config.ts " +
     ".github/pull_request_template.md .github/CODEOWNERS"
   ).split(" "),
 );
 
 const IGNORED_PREFIXES = (
   "docs/ changes/ .agents/ .claude-plugin/ .github/ISSUE_TEMPLATE/ " +
-  "tools/added-comments/ skills/agent-orchestration/engine-changes/"
+  "tools/added-comments/ skills/agent-orchestration/engine-changes/ engine/knip.d/"
 ).split(" ");
 
 export type ProcessSelectionOptions = {

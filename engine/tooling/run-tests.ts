@@ -134,7 +134,12 @@ export function processShard(paths: string[], shard: string | undefined): string
   // The input is sorted by path; stable sorting and first-bucket ties keep the split repeatable.
   weighted.sort((a, b) => b.weight - a.weight);
   for (const { path, weight } of weighted) {
-    const bucket = buckets.reduce((best, next) => (next.weight < best.weight ? next : best));
+    const bucket = buckets.reduce((best, next) =>
+      next.weight < best.weight ||
+      (next.weight === best.weight && next.paths.length < best.paths.length)
+        ? next
+        : best,
+    );
     bucket.paths.push(path);
     bucket.weight += weight;
   }

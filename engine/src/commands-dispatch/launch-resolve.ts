@@ -1,10 +1,10 @@
-// Pure model resolution for `orch launch` (LN-2, #618): role-based ranking over `commands-routing`.
-// Never writes payloads, gates, or ledger rows; unported edge cases fail closed via `deferNow`.
 import { rankLadder } from "../commands-routing/ladder-rank.ts";
 import { candRef, offerRef } from "../commands-routing/rank.ts";
 import { rankReviewer, sameFamily } from "../commands-routing/reviewer-rank.ts";
 import { loadSelectHost, type SelectHost } from "../commands-routing/select-host.ts";
 import { rankImplementer } from "../commands-routing/tracked-rank.ts";
+// Pure model resolution for `orch launch` (LN-2, #618): role-based ranking over `commands-routing`.
+// Never writes payloads, gates, or ledger rows; unported edge cases fail closed via `deferNow`.
 import {
   Defer,
   exposedModels,
@@ -13,6 +13,7 @@ import {
   tierFloors,
 } from "../reviewer-selection/entry.ts";
 import {
+  capabilityOf,
   classifyRubric,
   COMPLEXITIES,
   effortOptionKey,
@@ -206,7 +207,6 @@ function resolveReviewer(
 ): LaunchResolveResult {
   const { complexity, risk } = ctx.info;
   const bump = risk === "high" ? 1 : 0;
-  if (spec.compiled) deferNow("compiled reviewer path filtering");
   if (spec.implementer === undefined) deferNow("missing reviewer implementer");
   const implModel = resolveImplementer(ctx.host.catalog, spec.implementer);
   if (implModel === undefined) deferNow("unknown implementer");
@@ -224,6 +224,8 @@ function resolveReviewer(
   const implId = implModel.get("id") as string;
   const implArg =
     cliList === undefined ? spec.implementer : known ? implId : "<implementing-model>";
+  // Python also records a held gate for this refusal.
+  if (avail.length === 0 && spec.compiled) deferNow("Review-skip removed every offer");
   if (avail.length === 0)
     return noDispatch(
       `select --role reviewer --complexity ${complexity} --risk ${risk} --implementer ${implArg} --available ${ctx.availArg}`,
@@ -254,6 +256,7 @@ function resolveReviewer(
     provider: pick.rung.slice(0, colon),
     model: pick.rung.slice(colon + 1, at),
     catalogId: pick.catalogId,
+    capability: capabilityOf(pick.scoreBreakdown.get(pick.rung)),
     effort: pick.effort,
     poolId: pick.poolId,
     roleHeading: `role: reviewer · ${complexity}/${risk} · tier ${rt} (implementer ${implLabel})`,

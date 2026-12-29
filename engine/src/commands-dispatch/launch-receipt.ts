@@ -11,10 +11,11 @@ import {
   formatCompiledLaunchOutput,
   renderSelectLedgerLine,
 } from "./launch-payload.ts";
-import type { LaunchResolveResult } from "./launch-resolve.ts";
+import { reviewerDegradation, type ResolvedOffer } from "./launch-roles.ts";
 import type { ParsedLaunchSpec } from "./launch-spec.ts";
 import { action, deferNow, handled, type DispatchEnv, type DispatchResult } from "./result.ts";
-export type Offer = Extract<LaunchResolveResult, { kind: "resolved" }>;
+export type { ParsedLaunchSpec };
+export type Offer = ResolvedOffer;
 export type Compiled = { message: string; record: (outPath: string) => DispatchResult };
 
 export function selectionLedger(env: DispatchEnv, ref: string): string {
@@ -71,8 +72,11 @@ export function receipt(
     } catch {
       return failedLaunch(specAbs, r.harness, "restore selection ledger access and rerun launch");
     }
+    const degraded = reviewerDegradation(r);
     const report = formatCompiledLaunchOutput({
       roleHeading: r.roleHeading,
+      reviewerLines: degraded.lines,
+      reviewerActionSuffix: degraded.actionSuffix,
       requested: `${r.ref} (service_tier=${r.serviceTier})`,
       outPath,
       preNotes: r.preNotes,

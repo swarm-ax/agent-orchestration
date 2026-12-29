@@ -1,4 +1,5 @@
 import { checkDeferWriter, deferGatePorts } from "../../commands-routing/defer-gate-ports.ts";
+import type { Policy } from "../../core/entry.ts";
 import type { HostInput } from "../../host/types.ts";
 import type { PyJson } from "../landing/forge/py-json.ts";
 import { deferNow } from "../shared/result.ts";
@@ -15,6 +16,7 @@ type Decision = Pick<Gate, "gate" | "label" | "manual"> & {
   hold?: Hold;
   grants?: Gate["grants"];
   repo?: string;
+  policy?: Policy;
   preciseNow?: string;
 };
 
@@ -30,7 +32,7 @@ export function prepareCommandGate(
   ledger: string,
   decision: Decision,
 ): (commit?: () => boolean) => string[] {
-  const { assets, env, repo } = gateContext(scope, decision.root, decision.repo);
+  const { assets, env, repo } = gateContext(scope, decision.root, decision.repo, decision.policy);
   const precise = decision.preciseNow;
   const now =
     precise === undefined

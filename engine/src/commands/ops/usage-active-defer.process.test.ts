@@ -126,10 +126,7 @@ const deferred: Case[] = [
   ...each(["", "2026-12-21T10:00:00", "2026-12-21", "2026-12-21T10:00:00.5Z", "x"], (now) =>
     no(`--now ${JSON.stringify(now)}`, [...ID, "--now", now]),
   ),
-  ...each(
-    [["--model", "m"], ["--quality", "rework=1"], ["--refresh"], ["--refresh-from", "codex:x"]],
-    (flags) => no(`unsupported ${flags.join(" ")}`, U(...flags)),
-  ),
+  ...each([["--model", "m"]], (flags) => no(`unsupported ${flags.join(" ")}`, U(...flags))),
   ...each(
     [
       ["--input", "f"],
@@ -138,20 +135,17 @@ const deferred: Case[] = [
     ],
     (flags) => no(`unsupported ${flags.join(" ")}`, U(...flags)),
   ),
-  ...each(
-    [["--catalog", "c"], ["--skip-incomplete"], ["--repo", "."], ["--help"], ["--run", "x"]],
-    (flags) => no(`unsupported ${flags.join(" ")}`, U(...flags)),
+  ...each([["--catalog", "c"], ["--repo", "."], ["--help"], ["--run", "x"]], (flags) =>
+    no(`unsupported ${flags.join(" ")}`, U(...flags)),
   ),
   ...each([["--map-from", "t3", "x"], ["--idempotency-key", "k"], ["extra"]], (flags) =>
     no(`unsupported ${flags.join(" ")}`, U(...flags)),
   ),
-  ...each(["claude", "codex", "t3"], (from) =>
+  ...each(["claude", "codex"], (from) =>
     no(`source ${from}`, ["--from", from, "--run-id", "r1", "--role", "reviewer", ...NOW]),
   ),
-  no("no run id", ["--from", "manual", "--role", "reviewer", ...NOW]),
-  no("no role", ["--from", "manual", "--run-id", "r1", ...NOW]),
   no("a bad role", ["--from", "manual", "--run-id", "r1", "--role", "boss", ...NOW]),
-  ...each(["", "a b", "%41", "x".repeat(201), "a\\b", "é"], (id) =>
+  ...each(["a b", "%41", "x".repeat(201), "a\\b", "é"], (id) =>
     no(`run id ${JSON.stringify(id).slice(0, 20)}`, [
       "--from",
       "manual",
@@ -162,21 +156,7 @@ const deferred: Case[] = [
       ...NOW,
     ]),
   ),
-  ...each(
-    ["bogus=1", "input_tokens=-1", "input_tokens=", "input_tokens", "input_tokens=1.5", "=5"],
-    (estimate) => no(`estimate ${estimate}`, U("--estimate", estimate)),
-  ),
-  ...each(
-    [
-      "input_tokens=12345678901234567890",
-      "input_tokens=9007199254740993",
-      "usd=3",
-      "context_window=9",
-      "usd=1e3",
-    ],
-    (estimate) => no(`estimate ${estimate}`, U("--estimate", estimate)),
-  ),
-  no("a repeated estimate", U("--estimate", "input_tokens=1", "--estimate", "output_tokens=2")),
+  no("non-safe estimate", U("--estimate", "input_tokens=9007199254740993")),
   ...each(URL_REFS, (ref) => no(`URL ref ${JSON.stringify(ref).slice(0, 40)}`, U("--ref", ref))),
   no("a glued URL ref", [...U(), "--ref=https://user:pass@github.com/o/r/pull/1"]),
   no("a ref that looks like a flag", U("--ref", "-x")),

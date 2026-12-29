@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 
@@ -64,6 +73,7 @@ void test("gitChangedPaths pins --no-renames so a cross-area git mv selects the 
 function setupTempSelectorRepo(
   t: { after: (fn: () => void) => void },
   prefix: string,
+  sourceEngineRoot: string = resolve(import.meta.dirname, ".."),
 ): {
   root: string;
   git: (...args: string[]) => string;
@@ -71,7 +81,10 @@ function setupTempSelectorRepo(
   const root = mkdtempSync(join(scratchRoot(), prefix));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const engineRoot = resolve(import.meta.dirname, "..");
-  cpSync(join(engineRoot, "tooling"), join(root, "engine/tooling"), { recursive: true });
+  cpSync(join(sourceEngineRoot, "tooling"), join(root, "engine/tooling"), { recursive: true });
+  rmSync(join(root, "engine/tooling/test-timing/weights.d"), { recursive: true, force: true });
+  mkdirSync(join(root, "engine/tooling/test-timing/weights.d"), { recursive: true });
+  writeFileSync(join(root, "engine/tooling/test-timing/process-weights.json"), "{}\n", "utf8");
   mkdirSync(join(root, "engine/src"), { recursive: true });
   symlinkSync(
     join(engineRoot, "src/lifecycle-supervisor.ts"),
@@ -169,4 +182,66 @@ void test("select-process-tests CLI fails closed when a PR deletes a test refere
   assert.deepEqual(parsed.shards, ["1/4", "2/4", "3/4", "4/4"]);
   assert.match(parsed.reason, /weights\.d\/e\.json/u);
   assert.match(parsed.reason, /src\/area\/e\.process\.test\.ts/u);
+});
+
+void test("setupTempSelectorRepo isolates temp repo from source engine weight files", (t) => {
+  const sourceEngineRoot = mkdtempSync(join(scratchRoot(), "ao-select-source-engine-"));
+  t.after(() => rmSync(sourceEngineRoot, { recursive: true, force: true }));
+  const realEngineRoot = resolve(import.meta.dirname, "..");
+  cpSync(join(realEngineRoot, "tooling"), join(sourceEngineRoot, "tooling"), { recursive: true });
+  writeRepoFile(
+    sourceEngineRoot,
+    "tooling/test-timing/weights.d/a-real-src.json",
+    JSON.stringify({ "src/other/real.process.test.ts": 12 }),
+  );
+  writeRepoFile(
+    sourceEngineRoot,
+    "tooling/test-timing/process-weights.json",
+    JSON.stringify({ "src/other/real.process.test.ts": 12 }),
+  );
+
+  const { root, git } = setupTempSelectorRepo(t, "ao-select-isolated-", sourceEngineRoot);
+  assert.deepEqual(readdirSync(join(root, "engine/tooling/test-timing/weights.d")), []);
+  assert.equal(
+    readFileSync(join(root, "engine/tooling/test-timing/process-weights.json"), "utf8"),
+    "{}\n",
+  );
+
+  writeRepoFile(root, "engine/src/area/e.process.test.ts", "export const ok = true;\n");
+  writeRepoFile(
+    root,
+    "engine/tooling/test-timing/weights.d/e.json",
+    JSON.stringify({ "src/area/e.process.test.ts": 90 }),
+  );
+  git("add", "-A");
+  git("commit", "-qm", "base with e and fragment");
+  const base = git("rev-parse", "HEAD");
+  git("rm", "-q", "engine/src/area/e.process.test.ts");
+  git("commit", "-qm", "delete e leaving fragment untouched");
+
+  const proc = spawnSync(
+    process.execPath,
+    [
+      join(root, "engine/tooling/select-process-tests.ts"),
+      "--event",
+      "pull_request",
+      "--base",
+      base,
+      "--json",
+    ],
+    { cwd: join(root, "engine"), encoding: "utf8" },
+  );
+  assert.equal(proc.status, 0, proc.stderr + proc.stdout);
+  const lines = proc.stdout.trim().split("\n");
+  const parsed = JSON.parse(lines.at(-1) ?? "{}") as {
+    full: boolean;
+    reason: string;
+    shards: string[];
+    shardCount: number;
+  };
+  assert.equal(parsed.full, true);
+  assert.equal(parsed.shardCount, 4);
+  assert.deepEqual(parsed.shards, ["1/4", "2/4", "3/4", "4/4"]);
+  assert.match(parsed.reason, /weights\.d\/e\.json/u);
+  assert.doesNotMatch(parsed.reason, /a-real-src\.json/u);
 });

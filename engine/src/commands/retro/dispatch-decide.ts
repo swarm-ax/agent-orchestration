@@ -8,6 +8,12 @@ import { shellQuote } from "../../supervision/text.ts";
 import { portedRef, refIdentity } from "../ledger/attempt.ts";
 import { ledgerLines } from "../ledger/reader.ts";
 import { truthy } from "./ledger.ts";
+import {
+  RESERVATION_STATES,
+  transition,
+  type ReservationEvent,
+  type ReservationState,
+} from "./reservations.ts";
 
 export { rowLine } from "../ledger/note.ts";
 
@@ -18,8 +24,13 @@ const MAX_HOLD_DEDUPE_MINUTES = 2 ** 31 - 1;
 const SEVERITIES = ["P0", "P1", "P2", "P3"];
 const DISPATCH_EVENTS = ["dispatch", "dispatch-exempt", "dispatch-hold"];
 const EVENTS = [...DISPATCH_EVENTS, "filing", "friction"];
-const STATES = ["reserved", "confirmed", "released", "expired"];
 const NEXT = "through Steps 2-5 with its lane (references/improvement.md)";
+
+function applyTransition(state: ReservationState, event: ReservationEvent): ReservationState {
+  const target = transition(state, event);
+  if (typeof target !== "string") deferNow(`illegal reservation transition ${state} -> ${event}`);
+  return target;
+}
 
 type Row = Readonly<Record<string, unknown>>;
 type Entry = { line: number; row: Row; source: string };
@@ -66,13 +77,15 @@ function snapshot(events: readonly Row[], now: number): Map<string, Row> {
   for (const row of events) {
     const stamp = at(row.ts);
     if (!truthy(row.reservation_state) || stamp === undefined || stamp > now) continue;
-    if (!STATES.includes(String(row.reservation_state))) deferNow("unknown reservation state");
+    if (!(RESERVATION_STATES as readonly string[]).includes(String(row.reservation_state)))
+      deferNow("unknown reservation state");
     latest.set(causeOf(row), row);
   }
   for (const [key, row] of Array.from(latest)) {
     if (row.reservation_state !== "reserved") continue;
     const expires = backlogMicros(row.expires_at) ?? deferNow("reservation expiry needs Python");
-    if (now * 1000 >= expires) latest.set(key, { ...row, reservation_state: "expired" });
+    if (now * 1000 >= expires)
+      latest.set(key, { ...row, reservation_state: applyTransition("reserved", "expire") });
   }
   return latest;
 }
@@ -217,7 +230,7 @@ function admit(host: Host, ask: Ask, entries: Entry[], recent: Recent, clock: Cl
   const reservation = {
     signature: null,
     claim: ask.claim ?? null,
-    reservation_state: "reserved",
+    reservation_state: applyTransition("unreserved", "reserve"),
     expires_at: shifted(ts, 2 * 3_600_000),
   };
   if (exempt)

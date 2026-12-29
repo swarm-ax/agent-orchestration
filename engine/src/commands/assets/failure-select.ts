@@ -1,4 +1,5 @@
 import { isAscii, pyStrip } from "../../commands-dispatch/pycompat.ts";
+export { isAscii, pyStrip };
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow } from "../shared/result.ts";
 import { shellWords } from "../shared/shell-words.ts";

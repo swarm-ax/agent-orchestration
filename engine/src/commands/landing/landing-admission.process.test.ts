@@ -103,3 +103,156 @@ void test("only ordinary implementations remain exempt, verified candidates defe
     message: "verified landing project",
   });
 });
+
+void test("only a read-only plan admits a numbered forge ref, and only without related rows", () => {
+  const forge = "github.com/org/demo#7";
+  const admit = (a: Record<string, unknown>, ...refs: string[]) => {
+    const rows = refs.map((r) => [0, new Map(Object.entries({ ...local, ref: r }))] as const);
+    return unnamedAdmission(a, rows, 3, () => undefined);
+  };
+  const refused = { message: "unnamed landing ref" };
+  assert.equal(admit({ ref: forge, plan: true }, "item-7"), null);
+  assert.throws(() => admit({ ref: forge }), refused);
+  assert.throws(() => admit({ ref: forge, plan: true, plan_ref: "item-7" }), refused);
+  for (const other of ["#7", "demo#7", " " + forge])
+    assert.throws(() => admit({ ref: other, plan: true }), refused, other);
+  for (const spelled of [forge, "PR-7", "#7", "7", "github.com-org-demo#7", "pr 7"])
+    assert.throws(() => admit({ ref: forge, plan: true }, spelled), {
+      message: "unnamed landing forge witness",
+    });
+  for (const bad of ["github.com/org/demo#07", forge + "0".repeat(48)])
+    assert.throws(() => admit({ ref: bad, plan: true }), refused, bad);
+});
+
+/** As the ledger reads it: an undefined key is omitted. */
+const asLedgerRow = (row: object) => JSON.parse(JSON.stringify(row)) as Record<string, string>;
+
+void test("only a plain self identity and unlinked rows stay outside a forge witness", () => {
+  const self = { version: 1, kind: "local", namespace: "orchard", local_id: ref };
+  const admit = (extra: Record<string, unknown>) =>
+    unnamedAdmission(
+      { ref: "github.com/org/demo#7", plan: true },
+      [[0, new Map(Object.entries(asLedgerRow({ ...round, ...extra })))]],
+      3,
+      () => undefined,
+    );
+  assert.equal(admit({ ref_identity: self, linked_issues: [] }), null);
+  assert.equal(admit({ ref: null }), null);
+  assert.throws(() => admit({ ref: 7 }), { message: "review row field ref is not canonical" });
+  for (const extra of [
+    { ref_identity: { ...self, item_id: "7" } },
+    { ref_identity: { ...self, local_id: "item-9" } },
+    { ref_identity: { ...self, namespace: "other" } },
+    { ref_identity: null },
+    { linked_issues: ["github.com/org/demo#7"] },
+    { ref: null, ref_identity: self },
+    {
+      ref: undefined,
+      ref_identity: { version: 1, kind: "local", namespace: "other", item_id: "7" },
+    },
+    { repo: undefined, ref_identity: { version: 1, kind: "local", local_id: ref, item_id: "7" } },
+    { ref: "item%2D9" },
+    { event: "identity-correction" },
+  ])
+    assert.throws(
+      () => admit(extra),
+      { message: "unnamed landing forge witness" },
+      JSON.stringify(extra),
+    );
+});
+
+const UNNAMED_HOLD = "name the canonical project";
+
+function forgeFixture(t: TestContext) {
+  const fx = fixture(t);
+  const { repo, assets, env, base, head, dir } = fx;
+  const ledger = join(dir, "state/ledger.jsonl");
+  /** The engine must defer on rows that Python holds or reads differently. */
+  const defers = (label: string, rows: readonly object[], target = "github.com/org/demo#7") => {
+    const data = rows.map((r) => JSON.stringify(r) + "\n").join("");
+    writeFileSync(ledger, data);
+    const argv = ["--ref", target, "--risk", "low", "--base", base, "--head", head, "--plan"];
+    argv.push("--repo-dir", ".", "--ledger", ledger, "--assets", assets);
+    const d = landCheckCmd(argv, { cwd: repo, env });
+    assert.equal(d.status, "defer", `${label}: ${JSON.stringify(d)}`);
+    assert.equal(readFileSync(ledger, "utf8"), data, label);
+    return runPy(argv, repo, env);
+  };
+  return { ...fx, defers };
+}
+
+const other = { repo: "other", event: "review-round", result: "findings" };
+
+void test("a forge plan defers on any other spelling of its item", (t) => {
+  const { defers } = forgeFixture(t);
+  const holds = (label: string, rows: readonly object[], target?: string) => {
+    const py = defers(label, rows, target);
+    assert.equal(py.exitCode, 1, `${label}: ${py.stdout}${py.stderr}`);
+    assert.ok(py.stdout.includes(UNNAMED_HOLD), `${label}: ${py.stdout}`);
+  };
+  for (const spelled of [
+    "7",
+    "007",
+    "PR_7",
+    "https://github.com/other/repo/pull/7",
+    "https://github.com/other/repo/issues/7",
+  ])
+    holds(spelled, [{ ...other, ref: spelled }]);
+  holds("zero-padded request", [{ ...other, ref: "7" }], "github.com/org/demo#07");
+});
+
+void test("a flattened forge row does not hide a co-existing spelling from a forge plan", (t) => {
+  const { defers, base, head } = forgeFixture(t);
+  const flat = { ...other, ref: "github.com-org-demo#7" };
+  for (const spelled of ["7", "https://github.com/other/repo/pull/7"]) {
+    defers(spelled, [flat, { ...other, ref: spelled }]);
+    defers(`spent ${spelled}`, [
+      flat,
+      { ...other, ref: spelled, run_id: "r2" },
+      { ...other, ref: spelled, run_id: "r3" },
+    ]);
+    defers(`ranged ${spelled}`, [
+      flat,
+      { ...other, ref: spelled, result: "clean", base, head, dirty: false },
+    ]);
+  }
+});
+
+void test("a forge plan defers before policy holds on a related row", (t) => {
+  const { defers, assets } = forgeFixture(t);
+  writeFileSync(assets, "preferences:\n  review:\n    cross_family_high_risk: bogus\n");
+  const identity = { version: 1, kind: "local", namespace: "other", local_id: "item-9" };
+  for (const [label, row] of [
+    ["url", { ...other, ref: "https://github.com/other/repo/pull/7" }],
+    ["number", { ...other, ref: "7" }],
+    ["item_id", { ...other, ref: "item-9", ref_identity: { ...identity, item_id: "7" } }],
+  ] as const) {
+    const py = defers(label, [row]);
+    assert.ok(py.stdout.includes(UNNAMED_HOLD), `${label}: ${py.stdout}${py.stderr}`);
+  }
+});
+
+void test("an identity on a row without a string ref or repo is a forge witness", (t) => {
+  const { defers, assets } = forgeFixture(t);
+  writeFileSync(assets, "preferences:\n  review:\n    cross_family_high_risk: bogus\n");
+  const identity = { version: 1, kind: "local", item_id: "7" };
+  const row = { event: "review-round", result: "findings" };
+  for (const [label, extra] of [
+    ["omitted ref", { repo: "other", ref_identity: { ...identity, namespace: "other" } }],
+    ["omitted repo", { ref: "item-9", ref_identity: { ...identity, local_id: "item-9" } }],
+  ] as const) {
+    const py = defers(label, [{ ...row, ...extra }]);
+    assert.ok(py.stdout.includes(UNNAMED_HOLD), `${label}: ${py.stdout}${py.stderr}`);
+  }
+});
+
+void test("a ranged local plan defers a forge plan before policy holds", (t) => {
+  const { defers, assets, base, head } = forgeFixture(t);
+  writeFileSync(assets, "preferences:\n  review:\n    cross_family_high_risk: bogus\n");
+  const plan = { repo: "demo", ref: "plan-alpha", base, head };
+  const py = defers("plan-alpha", [
+    { ...plan, event: "implementation" },
+    { ...plan, event: "review-round", result: "clean", dirty: false, run_id: "r1" },
+  ]);
+  assert.ok(!py.stdout.includes("cross_family_high_risk"), `${py.stdout}${py.stderr}`);
+});

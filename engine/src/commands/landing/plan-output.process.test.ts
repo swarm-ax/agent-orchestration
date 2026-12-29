@@ -447,3 +447,44 @@ void test("land-check --plan classifies High risk paths over the inferred range"
   fx.resetWork();
   assertPlanParity(fx, "high-risk paths", fx.baseArgs("item-7"), 0, "review plan:");
 });
+
+const FORGE = "github.com/org/demo#7";
+const UNNAMED = "## Orchestration\n- Land: squash merge\n";
+const FINDINGS = { result: "findings", finding_classes: { bug: 1 } };
+
+void test("land-check --plan answers an unnamed forge ref before any review round", (t) => {
+  const fx = fixture(t, UNNAMED);
+  const argv = fx.baseArgs(FORGE, ["--base", fx.base, "--head", fx.head]);
+  const answer = "run orch.py land-check --plan";
+  fx.resetWork();
+  assertPlanParity(fx, "no rows", argv, 0, answer);
+  assertPlanParity(fx, "no rows, inferred range", fx.baseArgs(FORGE), 0, answer);
+  // A rangeless round under another local label is a different item for Python too.
+  appendRow(fx.ledger, { repo: "demo", ref: "item-7", event: "review-round", ...FINDINGS });
+  assertPlanParity(fx, "unrelated findings", argv, 0, answer);
+});
+
+void test("land-check --plan leaves a forge ref with a related review round to Python", (t) => {
+  const fx = fixture(t, UNNAMED);
+  const argv = fx.baseArgs(FORGE, ["--base", fx.base, "--head", fx.head]);
+  const defers = (label: string, row: Record<string, unknown>) => {
+    fx.resetWork();
+    appendRow(fx.ledger, row);
+    const before = snapshot(fx.work);
+    const d = fx.direct(argv);
+    assert.equal(d.status, "defer", `${label}: ${JSON.stringify(d)}`);
+    assert.deepEqual(snapshot(fx.work), before, `${label}: mutated work dir`);
+  };
+  for (const ref of [FORGE, "PR-7", "#7", "7", "demo#7", "item-7"]) {
+    const row = cleanRow(ref, fx.base, fx.head, "r-prior");
+    defers(`clean round under ${ref}`, row);
+    defers(`findings round under ${ref}`, { ...row, ...FINDINGS });
+  }
+  for (const ref of [FORGE, "PR-7"])
+    defers(`rangeless findings under ${ref}`, {
+      repo: "demo",
+      ref,
+      event: "review-round",
+      ...FINDINGS,
+    });
+});

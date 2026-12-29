@@ -79,9 +79,9 @@ const cases: Case[] = [
     reason: "escalation model route",
   },
   {
-    name: "the reviewer cannot escalate onto the implementer's model",
+    name: "a reviewer on the implementer's model moves to another one",
     flags: { "--role": "reviewer", "--implementer": "codex:gpt-6-2-sol" },
-    reason: "reviewer independence",
+    says: "-> claude/claude-opus-5-5 @ xhigh",
   },
   {
     name: "a group can avoid the current model",
@@ -90,7 +90,7 @@ const cases: Case[] = [
       'name: "Huerto pequeño"',
       'name: "Huerto pequeño"\n        policy: avoid',
     ),
-    reason: "escalation offer restricted",
+    says: "-> claude/claude-opus-5-5 @ xhigh",
   },
   { name: "the next effort must meet the configured floor", edit: pref("tier_floors: {T2: 55}") },
   {
@@ -112,7 +112,7 @@ const cases: Case[] = [
   {
     name: "fast service tier needs Python",
     edit: pool("service_tier: fast"),
-    reason: "escalation offer restricted",
+    reason: "service tier",
   },
   {
     name: "an empty active ledger needs Python",
