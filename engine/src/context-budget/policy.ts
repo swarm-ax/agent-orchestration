@@ -34,7 +34,9 @@ export type ContextBudgetInput = {
   readonly contextWindow?: number | undefined;
   readonly callsSinceRefresh?: number | undefined;
   readonly turnsSinceRefresh?: number | undefined;
+  /** Total transcript length, for diagnostics only. */
   readonly transcriptBytes?: number | undefined;
+  readonly bytesSinceRefresh?: number | undefined;
   readonly atBoundary?: boolean | undefined;
   readonly harnessWarning?: boolean | undefined;
   readonly config?: ContextBudgetConfig | undefined;
@@ -86,8 +88,18 @@ export function cacheProfileForProvider(
 ): CacheProfile {
   const normalized = provider?.trim().toLowerCase() ?? "";
   if (normalized.length === 0) return "implicit_cache";
-  const list = cacheWriteProviders ?? DEFAULT_CACHE_WRITE_PROVIDERS;
-  return list.some((entry) => entry.trim().toLowerCase() === normalized)
+  if (cacheWriteProviders !== undefined) {
+    return cacheWriteProviders.some((entry) => entry.trim().toLowerCase() === normalized)
+      ? "cache_write"
+      : "implicit_cache";
+  }
+  return normalized.startsWith("anthropic") ||
+    DEFAULT_CACHE_WRITE_PROVIDERS.some(
+      (base) =>
+        normalized === base ||
+        normalized.startsWith(base + "_") ||
+        normalized.startsWith(base + "-"),
+    )
     ? "cache_write"
     : "implicit_cache";
 }
@@ -132,11 +144,8 @@ export function evaluateContextBudget(input: ContextBudgetInput): ContextBudgetD
   });
 
   if (input.atBoundary === false) return decide("keep", "not_at_boundary");
-  if (threshold === null) {
-    return input.harnessWarning === true
-      ? decide("refresh", "harness_warning")
-      : decide("keep", "token_threshold_disabled");
-  }
+  if (input.harnessWarning === true) return decide("refresh", "harness_warning");
+  if (threshold === null) return decide("keep", "token_threshold_disabled");
   if (telemetry) {
     if (input.contextTokens < threshold) return decide("keep", "below_threshold");
     if (isNonNegFinite(input.callsSinceRefresh) && input.callsSinceRefresh < minCalls) {
@@ -144,13 +153,12 @@ export function evaluateContextBudget(input: ContextBudgetInput): ContextBudgetD
     }
     return decide("refresh", "threshold_reached");
   }
-  if (input.harnessWarning === true) return decide("refresh", "harness_warning");
   const fallbackTurns = intOr(input.config?.fallbackTurns, 1, DEFAULT_FALLBACK_TURNS);
   if (isNonNegFinite(input.turnsSinceRefresh) && input.turnsSinceRefresh >= fallbackTurns) {
     return decide("refresh", "fallback_turns");
   }
   const fallbackBytes = intOr(input.config?.fallbackBytes, 1, DEFAULT_FALLBACK_BYTES);
-  if (isNonNegFinite(input.transcriptBytes) && input.transcriptBytes >= fallbackBytes) {
+  if (isNonNegFinite(input.bytesSinceRefresh) && input.bytesSinceRefresh >= fallbackBytes) {
     return decide("refresh", "fallback_bytes");
   }
   return decide("keep", "no_telemetry_below_fallback");
