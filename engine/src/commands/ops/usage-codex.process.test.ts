@@ -140,6 +140,52 @@ const codex: Scenario[] = [
       [`${CFG}catalog.local.yaml`]: "models:\n  - id: gpt-6-2-sol\n    context_window: 1234\n",
     },
   },
+  {
+    name: "a priced model with partial usage_usd_per_million leaves usd unknown",
+    files: {
+      ...rollout(turn("t1")),
+      [`${CFG}catalog.local.yaml`]:
+        "models: [{id: gpt-6-2-sol, usage_usd_per_million: {output_tokens: 2}}]\n",
+    },
+  },
+  {
+    name: "a priced model with valid usage_usd_per_million estimates usd",
+    files: {
+      ...rollout(turn("t1", count(1_000_000, 500_000))),
+      [`${CFG}catalog.local.yaml`]:
+        "models: [{id: gpt-6-2-sol, usage_usd_per_million: {uncached_input_tokens: 3, cached_input_tokens: 0.5, output_tokens: 15}}]\n",
+    },
+  },
+  {
+    name: "a priced model with cache_write_input_tokens pricing",
+    files: {
+      ...rollout(
+        turn(
+          "t1",
+          count(1_000_000, 200_000, {
+            cached_input_tokens: 400_000,
+            cache_write_input_tokens: 100_000,
+          }),
+        ),
+      ),
+      [`${CFG}catalog.local.yaml`]:
+        "models: [{id: gpt-6-2-sol, usage_usd_per_million: {uncached_input_tokens: 2, cached_input_tokens: 0.25, output_tokens: 10, cache_write_input_tokens: 3.5}}]\n",
+    },
+  },
+  {
+    name: "a priced model missing input_tokens leaves usd unknown",
+    files: {
+      ...rollout(
+        turn("t1", {
+          output_tokens: 500,
+          cached_input_tokens: 100,
+          cache_write_input_tokens: 0,
+        }),
+      ),
+      [`${CFG}catalog.local.yaml`]:
+        "models: [{id: gpt-6-2-sol, usage_usd_per_million: {uncached_input_tokens: 3, cached_input_tokens: 0.5, output_tokens: 15}}]\n",
+    },
+  },
 ].map((spec) => ({ args: ["--sessions", "in"], from: "codex", ...spec }));
 
 const assetsAbove = `../${CFG}assets.yaml`;
@@ -187,14 +233,6 @@ const codexOdd: Scenario[] = [
     files: {
       ...rollout(turn("t1")),
       [`${CFG}catalog.local.yaml`]: flow(" 1234.0").replace("claude-opus-5-5", "gpt-6-2-sol"),
-    },
-  },
-  {
-    name: "a priced model",
-    files: {
-      ...rollout(turn("t1")),
-      [`${CFG}catalog.local.yaml`]:
-        "models: [{id: gpt-6-2-sol, usage_usd_per_million: {output_tokens: 2}}]\n",
     },
   },
   { name: "a split ledger", files: { ...rollout(turn("t1")), [`${LEDGER}.order`]: "S" } },

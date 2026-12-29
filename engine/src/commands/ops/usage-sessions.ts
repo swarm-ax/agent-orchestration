@@ -147,6 +147,57 @@ function tierFields(seen: Observation, thread?: unknown): Obj {
   };
 }
 
+const PRICE_KEYS: readonly string[] = [
+  "uncached_input_tokens",
+  "cached_input_tokens",
+  "output_tokens",
+];
+const CACHE_WRITE_KEY = "cache_write_input_tokens";
+const MAX_RATE = 2 ** 63 - 1;
+
+function isValidRate(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= MAX_RATE;
+}
+
+function validPrices(value: unknown): value is ReadonlyMap<string, number> {
+  if (!(value instanceof Map)) return false;
+  if (!PRICE_KEYS.every((key) => value.has(key))) return false;
+  let ok = true;
+  value.forEach((rate, key) => {
+    if (typeof key !== "string" || (!PRICE_KEYS.includes(key) && key !== CACHE_WRITE_KEY)) {
+      ok = false;
+      return;
+    }
+    if (!isValidRate(rate)) ok = false;
+  });
+  return ok;
+}
+
+function metricValue(usage: Obj, key: string): number | undefined {
+  const entry = usage[key];
+  if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return undefined;
+  return metric((entry as Obj).value);
+}
+
+/** `_cost`: USD estimate from catalog `usage_usd_per_million`, or `undefined` if incomplete/invalid. */
+function costOf(usage: Obj, prices: unknown): number | undefined {
+  if (!validPrices(prices)) return undefined;
+  const total = metricValue(usage, "input_tokens");
+  const cached = metricValue(usage, "cached_input_tokens");
+  if (total === undefined || cached === undefined || cached > total) return undefined;
+  const keys = prices.has(CACHE_WRITE_KEY) ? [...PRICE_KEYS, CACHE_WRITE_KEY] : PRICE_KEYS;
+  let usd = 0;
+  for (const key of keys) {
+    const rate = prices.get(key);
+    if (rate === undefined) return undefined;
+    const count = key === "uncached_input_tokens" ? total - cached : metricValue(usage, key);
+    if (count === undefined) return undefined;
+    usd += (count / 1_000_000) * rate;
+  }
+  if (!isValidRate(usd)) return undefined;
+  return Math.abs(usd) < 1e20 ? Number(usd.toFixed(12)) : usd;
+}
+
 function buildUsage(seen: Observation, model: string | undefined, lookup: Lookup): Obj {
   const metrics = { ...seen.metrics };
   for (const [total = "", cached = ""] of [
@@ -155,14 +206,14 @@ function buildUsage(seen: Observation, model: string | undefined, lookup: Lookup
   ])
     if ((metrics[cached] ?? 0) > (metrics[total] ?? Infinity)) metrics[cached] = undefined;
   const listed = model === undefined ? undefined : lookup(model);
-  if (listed?.has("usage_usd_per_million") === true) deferNow("a priced model needs Python");
   const window = metric(listed?.get("context_window"), 1);
   const usage: Obj = Object.fromEntries(METRICS.map((name) => [name, field(metrics[name])]));
   const seenWindow = seen.window ?? window;
   const from = seen.window === undefined ? "catalog" : "harness";
   usage.context_window =
     seenWindow === undefined ? field(seenWindow) : { ...field(seenWindow), source: from };
-  usage.usd = field(undefined);
+  const usd = costOf(usage, listed?.get("usage_usd_per_million"));
+  usage.usd = usd === undefined ? field(undefined) : { value: usd, provenance: "estimated" };
   return usage;
 }
 
