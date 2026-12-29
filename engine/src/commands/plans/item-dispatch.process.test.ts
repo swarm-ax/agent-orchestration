@@ -630,3 +630,251 @@ void test("distinct invalid bracketed ref URLs defer cleanly with zero writes wh
     rmSync(box.dir, { recursive: true, force: true });
   }
 });
+
+const recordedKey = "launch-" + "0".repeat(32);
+const dispatchStateCases: readonly Case[] = [
+  { ...base, name: "dispatch --state without --thread", args: [...args, "--state", "in progress"] },
+  {
+    ...base,
+    name: "dispatch --worker-run with non-in-progress --state",
+    args: [
+      ...args,
+      "--thread",
+      "child",
+      "--thread-harness",
+      "test",
+      "--worker-run",
+      "r1",
+      "--state",
+      "done",
+    ],
+  },
+  {
+    ...base,
+    name: "dispatch --worker-run invalid run id",
+    args: [
+      ...args,
+      "--thread",
+      "child",
+      "--thread-harness",
+      "test",
+      "--worker-run",
+      "bad run",
+      "--state",
+      "in progress",
+    ],
+  },
+  {
+    ...base,
+    name: "dispatch --worker-run missing --thread-harness",
+    args: [...args, "--thread", "child", "--worker-run", "r1", "--state", "in progress"],
+  },
+  {
+    ...base,
+    name: "dispatch --observed without --selection",
+    args: [
+      ...args,
+      "--thread",
+      "child",
+      "--thread-harness",
+      "test",
+      "--observed",
+      "o.json",
+      "--state",
+      "in progress",
+    ],
+  },
+  {
+    ...base,
+    name: "dispatch --selection without --thread",
+    args: [...args, "--selection", "sel-1", "--state", "in progress"],
+  },
+  {
+    ...base,
+    name: "dispatch --abandon-dispatch with --state",
+    args: [...args, "--abandon-dispatch", "--state", "in progress"],
+  },
+  {
+    ...base,
+    name: "dispatch --worker-run without --thread-harness before --abandon-dispatch",
+    args: [...args, "--thread", "child", "--worker-run", "r1", "--abandon-dispatch"],
+  },
+  {
+    ...base,
+    name: "dispatch --worker-run unprepared receipt",
+    args: [
+      ...args,
+      "--thread",
+      "child",
+      "--thread-harness",
+      "test",
+      "--worker-run",
+      "r1",
+      "--state",
+      "in progress",
+    ],
+  },
+];
+
+for (const c of dispatchStateCases) void compare(c);
+
+void test("dispatch --worker-run receipt guards match Python verbatim", () => {
+  const step = "review:1";
+  const box = build(base);
+  try {
+    const planPath = join(box.work, "p.md");
+    const prep = oracleRun(base, box);
+    assert.equal(prep.status, 0, prep.stderr);
+    const key =
+      pythonRegex(String.raw`^request: (launch-[0-9a-f]{32})`, "m").exec(prep.stdout)?.[1] ??
+      recordedKey;
+    const receiptPath = planPath + ".dispatch.json";
+    const cases: Array<[string, Record<string, unknown>, string[]]> = [
+      [
+        "abandoned dispatch",
+        { [key]: { item: "a", step, state: "in progress revisión", retired: "no child found" } },
+        [
+          "--thread",
+          "child",
+          "--thread-harness",
+          "test",
+          "--worker-run",
+          "r1",
+          "--state",
+          "in progress",
+        ],
+      ],
+      [
+        "different recorded thread",
+        {
+          [key]: {
+            item: "a",
+            step,
+            state: "in progress revisión",
+            thread: "other",
+            harness: "test",
+            run: "r1",
+          },
+        },
+        [
+          "--thread",
+          "child",
+          "--thread-harness",
+          "test",
+          "--worker-run",
+          "r1",
+          "--state",
+          "in progress",
+        ],
+      ],
+      [
+        "different recorded run",
+        {
+          [key]: {
+            item: "a",
+            step,
+            state: "in progress revisión",
+            thread: "child",
+            harness: "test",
+            run: "r-other",
+          },
+        },
+        [
+          "--thread",
+          "child",
+          "--thread-harness",
+          "test",
+          "--worker-run",
+          "r1",
+          "--state",
+          "in progress",
+        ],
+      ],
+      [
+        "different recorded harness",
+        {
+          [key]: {
+            item: "a",
+            step,
+            state: "in progress revisión",
+            thread: "child",
+            harness: "other",
+            run: "r1",
+          },
+        },
+        [
+          "--thread",
+          "child",
+          "--thread-harness",
+          "test",
+          "--worker-run",
+          "r1",
+          "--state",
+          "in progress",
+        ],
+      ],
+    ];
+    for (const [label, book, extra] of cases) {
+      writeFileSync(receiptPath, JSON.stringify(book));
+      const c: Case = { ...base, name: label, args: [...args, ...extra] };
+      const py = oracleRun(c, box);
+      assert.equal(py.status, 1, `${label}: ${py.stdout} ${py.stderr}`);
+      const ts = guardDefer(["item", ...c.args], () => runPlansItem(c.args, envOf(box, c)));
+      assert.equal(ts.status, "handled", label);
+      assert.equal(ts.exitCode, py.status, label);
+      assert.equal(ts.stdout, py.stdout, label);
+      assert.equal(ts.stderr, py.stderr, label);
+    }
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});
+
+void test("dispatch 7-flag shape with --worker-run and --state no longer defers as flag needs argparse", () => {
+  const hostShape = new URL("../../slice-router/host-shape/", import.meta.url).pathname;
+  const box = build({ ...base, git: "https://github.com/maintainers/orchard.git" });
+  try {
+    writeFileSync(
+      join(box.home, "assets.yaml"),
+      readFileSync(join(hostShape, "home/.config/agent-orchestration/assets.yaml"), "utf8"),
+    );
+    writeFileSync(
+      join(box.home, "ledger.jsonl"),
+      readFileSync(join(hostShape, "home/.config/agent-orchestration/ledger.jsonl"), "utf8"),
+    );
+    writeFileSync(join(box.work, "harvest.md"), readFileSync(join(hostShape, "work/harvest.md")));
+    writeFileSync(
+      join(box.work, "observed.json"),
+      readFileSync(join(hostShape, "work/observed.json")),
+    );
+    const selArgs = [
+      "harvest.md",
+      "item-7",
+      "--dispatch",
+      "review",
+      "--thread",
+      "t-2",
+      "--thread-harness",
+      "t3",
+      "--worker-run",
+      "run-child-1",
+      "--selection",
+      "sel-fixture-1",
+      "--observed",
+      "observed.json",
+      "--state",
+      "in progress",
+      "--now",
+      "2026-12-01T10:15:00+00:00",
+    ];
+    const c = { ...base, args: selArgs };
+    const ts = guardDefer(["item", ...selArgs], () => runPlansItem(selArgs, envOf(box, c)));
+    assert.equal(ts.status, "handled");
+    const py = oracleRun(c, box);
+    assert.equal(ts.exitCode, py.status);
+    assert.equal(ts.stdout, py.stdout);
+    assert.equal(ts.stderr, py.stderr);
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});

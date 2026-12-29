@@ -12,6 +12,8 @@ export { cellOf } from "./item-meta.ts";
 export { graphRows, project } from "./item-graph.ts";
 export { badThreads } from "./item-threads.ts";
 export { checkSelectionDispatch, THREAD_HARNESS } from "./dispatch-selection.ts";
+export { runKey } from "../shared/run-id.ts";
+export { sameRun } from "../review/resolutions.ts";
 export const STEP = pythonRegex(String.raw`^[A-Za-z0-9._:/-]+\Z`);
 export type Context = {
   env: PlansEnv;

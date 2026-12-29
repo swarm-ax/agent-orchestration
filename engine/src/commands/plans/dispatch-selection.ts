@@ -37,6 +37,7 @@ export function checkSelectionDispatch(
   selection: string,
   observed: string,
   nowFlag: string | undefined,
+  workerRun?: string,
 ): string | CommandResult {
   const argv = [
     "--ref",
@@ -47,9 +48,14 @@ export function checkSelectionDispatch(
     observed,
     "--harness",
     threadHarness,
+    ...(workerRun === undefined ? [] : ["--worker-run", workerRun]),
     ...(nowFlag === undefined ? [] : ["--now", nowFlag]),
   ];
-  const args = readArgs(argv, ["--ref", "--selection", "--observed", "--harness", "--now"], []);
+  const args = readArgs(
+    argv,
+    ["--ref", "--selection", "--observed", "--harness", "--worker-run", "--now"],
+    [],
+  );
   const dEnv = { cwd: env.cwd, assetsPath: env.assetsPath, repoRoot: env.repoRoot, env: env.env };
   const input = { ref: item, selection, ledger: undefined, now: nowFlag };
   const prepared = prepareReceiptInput(input, dEnv);

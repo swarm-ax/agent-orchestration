@@ -202,9 +202,10 @@ export function completeEvent(
     return editPlan(env, path, (plan) => decide({ env, host, stamp, event }, plan), true);
   } catch (error) {
     if (error instanceof Unsupported) return deferNow("unsupported Items table");
-    const code = (error as NodeJS.ErrnoException).code;
+    const code = (error as NodeJS.ErrnoException | null)?.code;
     if (code === "EACCES" || code === "EPERM")
       return deferNow("plan unreadable for a reason other than absence");
+    if (typeof code === "string") return deferNow("completion files unreadable");
     throw error;
   }
 }
