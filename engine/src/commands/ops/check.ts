@@ -1,6 +1,6 @@
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { parseArgs, unhintedFlag, type Parsed, type Spec } from "./argv.ts";
-import { plainAssets, rejected } from "./check-data.ts";
+import { plainAssets, rejected, transferring } from "./check-data.ts";
 import { ghWarning, plainAccounts, plainPolicy, recentInstall } from "./check-host.ts";
 import { localCatalog, type LocalCatalog } from "./check-local.ts";
 import {
@@ -51,7 +51,10 @@ export function checkedAssets(
   const local = localCatalog(full, now, every, MAX_LIST, read, hasOffers);
   const catalog = local?.catalog ?? shipped;
   const example = pinned("assets/assets.example.yaml", EXAMPLE_SHA, MAX_LIST);
-  if (!plainAssets(checked, example, catalog)) deferNow("the assets file needs the full check");
+  if (!plainAssets(checked, example, catalog))
+    deferNow(
+      transferring(assets) ? "repository transfers" : "the assets file needs the full check",
+    );
   if (local === undefined && now >= FRESH_UNTIL) deferNow("a catalog index is stale");
   return { assets, catalog, local };
 }

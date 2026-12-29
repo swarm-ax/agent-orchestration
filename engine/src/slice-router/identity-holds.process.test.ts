@@ -16,18 +16,30 @@ type Row = Record<string, unknown>;
 type Env = Readonly<Record<string, string>>;
 const target = "github.com/org/demo#7";
 const jsonl = (rows: readonly Row[]): string => rows.map((r) => JSON.stringify(r) + "\n").join("");
+/** Every part is in `text`, in this order. */
+function says(text: string | undefined, ...parts: readonly string[]): void {
+  let from = 0;
+  for (const part of parts) {
+    const at = text?.indexOf(part, from) ?? -1;
+    assert.ok(at >= 0, `missing ${part} in ${text ?? "no action"}`);
+    from = at + part.length;
+  }
+}
 
 /** Every file under `dir` with its bytes: locks, receipts and ledgers all show up. */
 function tree(dir: string): [string, string][] {
-  return readdirSync(dir, { recursive: true })
-    .map(String)
-    .filter((name) => !name.split("/").includes(".git"))
-    .sort()
-    .map((name) => {
-      const path = join(dir, name);
-      const file = statSync(path, { throwIfNoEntry: false })?.isFile() === true;
-      return [name, file ? readFileSync(path, "latin1") : "/"];
-    });
+  return (
+    readdirSync(dir, { recursive: true })
+      .map(String)
+      // The fixture's `git` shim logs the reads it serves.
+      .filter((name) => !name.split("/").includes(".git") && !name.endsWith("git.log"))
+      .sort()
+      .map((name) => {
+        const path = join(dir, name);
+        const file = statSync(path, { throwIfNoEntry: false })?.isFile() === true;
+        return [name, file ? readFileSync(path, "latin1") : "/"];
+      })
+  );
 }
 
 async function call(argv: readonly string[], cwd: string, env: Env, allowPython: boolean) {
@@ -40,21 +52,28 @@ async function call(argv: readonly string[], cwd: string, env: Env, allowPython:
     stdout: (text) => (out += text),
     stderr: (text) => (err += text),
     follow: new Map(),
-    beforeRun: undefined,
+    beforeRun: () => ({ status: "run", argv: [...argv], pythonPrefix: undefined }),
   });
   return { code, out, err };
 }
 
 /** The same call defers while Python is allowed and holds without it, and neither writes. */
-async function holds(argv: readonly string[], cwd: string, env: Env, dir: string, action: RegExp) {
+async function holds(
+  argv: readonly string[],
+  cwd: string,
+  env: Env,
+  dir: string,
+  parts: readonly string[],
+) {
   const before = tree(dir);
   const bridged = await call(argv, cwd, env, true);
   assert.deepEqual(bridged, { code: undefined, out: "", err: "" });
   const held = await call(argv, cwd, env, false);
   assert.equal(held.code, 3, held.out + held.err);
   assert.equal(held.err, "");
-  assert.match(held.out, /^action: [^\n]+\n$/);
-  assert.match(held.out, action);
+  assert.ok(held.out.startsWith("action: "), held.out);
+  assert.equal(held.out.indexOf("\n"), held.out.length - 1, held.out);
+  says(held.out, ...parts);
   assert.ok(!held.out.includes("correct-identity"), held.out);
   assert.deepEqual(tree(dir), before);
   return held.out;
@@ -82,8 +101,20 @@ function landing(t: TestContext, ref = target, assetsExtra = "") {
   const argv = [
     "land-check",
     ...forge,
-    ...["--ref", ref, "--repo-dir", repo, "--risk", "low", "--base", base, "--head", head],
-    ...["--ledger", ledger, "--assets", assets],
+    "--ref",
+    ref,
+    "--repo-dir",
+    repo,
+    "--risk",
+    "low",
+    "--base",
+    base,
+    "--head",
+    head,
+    "--ledger",
+    ledger,
+    "--assets",
+    assets,
   ];
   if (forge.length > 0) argv.push("--write-receipt", join(dir, "receipt"));
   const round = (run: string): Row => cleanRow(ref, base, head, run);
@@ -92,7 +123,7 @@ function landing(t: TestContext, ref = target, assetsExtra = "") {
   return { repo, dir, base, head, env, argv, round, rows };
 }
 
-const AFFIRM = /pass --repo-name .*preferences\.ledger\.repo_aliases.*canonical ref/;
+const AFFIRM = ["pass --repo-name", "preferences.ledger.repo_aliases", "canonical ref"];
 const identityRows: Record<string, (round: Row) => readonly Row[]> = {
   "a same-ref row of another project": (round) => [{ ...round, repo: "demo-fork" }],
   "a row without a project": (round) => [{ ...round, repo: undefined }],
@@ -105,7 +136,7 @@ for (const [name, make] of Object.entries(identityRows)) {
     rows(make(round("one")));
     const out = await holds(argv, repo, env, dir, AFFIRM);
     assert.ok(out.startsWith("action: hold landing; "), out);
-    assert.match(out, /orch\.py land-check .*--repo-name "\$CANONICAL_PROJECT"/);
+    says(out, "orch.py land-check ", '--repo-name "$CANONICAL_PROJECT"');
   });
 }
 
@@ -113,8 +144,8 @@ void test("land-check names the local plan to pass with --plan-ref", async (t) =
   const { repo, dir, base, head, env, argv, round, rows } = landing(t);
   const plan = { repo: "demo", ref: "step-400", base, head };
   rows([{ ...plan, event: "implementation" }, { ...round("local"), ...plan }, round("own")]);
-  const out = await holds(argv, repo, env, dir, /local plan step-400 .*--plan-ref step-400\b/);
-  assert.match(out, new RegExp(`--ref '${target}' .*--adapter github --target '${target}'`));
+  const out = await holds(argv, repo, env, dir, ["local plan step-400", "--plan-ref step-400\n"]);
+  says(out, `--ref '${target}'`, `--adapter github --target '${target}'`);
   assert.ok(!out.includes("--forge-state"), out);
 });
 
@@ -122,7 +153,7 @@ void test("land-check asks to migrate repo_transfers", async (t) => {
   const extra = "    repo_transfers:\n      github.com/org/old: github.com/org/demo\n";
   const { repo, dir, env, argv, round, rows } = landing(t, target, extra);
   rows([round("one")]);
-  await holds(argv, repo, env, dir, /repo_transfers to preferences\.ledger\.repo_aliases/);
+  await holds(argv, repo, env, dir, ["repo_transfers to preferences.ledger.repo_aliases"]);
 });
 
 for (const ref of [target, "item-7"]) {
@@ -189,7 +220,31 @@ void test("review-round holds on a row from another project that shares a commit
 
 void test("review-round asks to migrate repo_transfers", async () => {
   const { box, argv, env } = reviewRound(TRANSFERS, []);
-  await holds(argv, checkout.cwd, env, box.box, /^action: hold review-round; .*repo_aliases/);
+  await holds(argv, checkout.cwd, env, box.box, ["action: hold review-round; ", "repo_aliases"]);
+});
+
+void test("review-round without Python passes over an identity correction", async () => {
+  const plain = reviewRound("", []);
+  const answered = await call(plain.argv, checkout.cwd, plain.env, false);
+  assert.equal(answered.code, 0, answered.out + answered.err);
+  const correction = { event: "identity-correction", repo: "widget", row_digest: "d" };
+  const corrected = reviewRound("", [correction]);
+  assert.equal((await call(corrected.argv, checkout.cwd, corrected.env, true)).code, undefined);
+  const passed = await call(corrected.argv, checkout.cwd, corrected.env, false);
+  assert.deepEqual([passed.code, passed.out], [answered.code, answered.out]);
+});
+
+void test("review-round names the local plan that may own this range", async () => {
+  const range = {
+    base: checkout.git("rev-parse", "HEAD~1"),
+    head: checkout.git("rev-parse", "HEAD"),
+  };
+  const plan = { ...foreign, repo: "widget", ref: "step-400", ...range };
+  const { box, argv, env } = reviewRound("", [{ ...plan, event: "implementation" }, plan]);
+  argv[2] = "github.com/acme/widget#7";
+  argv.push("--base", range.base, "--head", range.head);
+  const parts = ["action: hold review-round; local plan step-400", "--plan-ref step-400\n"];
+  await holds(argv, checkout.cwd, env, box.box, parts);
 });
 
 const identity = {
@@ -249,14 +304,14 @@ function dispatchCheck(ref: string, assets = OFFERS) {
 void test("dispatch-check holds on a receipt for another ref", async () => {
   const { box, work, argv, env } = dispatchCheck("github.com/o/r#13");
   spawnSync("git", ["init", "-q", work]);
-  const action = /^action: hold dispatch; .*repo_aliases.*select.*canonical ref/;
+  const action = ["action: hold dispatch; ", "repo_aliases", "select", "canonical ref"];
   await holds(argv, work, env, box.box, action);
 });
 
 void test("dispatch-check asks to migrate repo_transfers", async () => {
   const { box, work, argv, env } = dispatchCheck(pull, withTransfers);
   spawnSync("git", ["init", "-q", work]);
-  await holds(argv, work, env, box.box, /^action: hold dispatch; .*repo_aliases/);
+  await holds(argv, work, env, box.box, ["action: hold dispatch; ", "repo_aliases"]);
 });
 
 void test("select asks to migrate repo_transfers", async () => {
@@ -265,7 +320,22 @@ void test("select asks to migrate repo_transfers", async () => {
   argv.push("--implementer", "claude-opus-5-5", "--available", "claude:claude-opus-5-5");
   argv.push("--complexity", "standard", "--risk", "low");
   const env = { ...box.env, AGENT_ORCHESTRATION_ASSETS: box.assets };
-  await holds(argv, checkout.cwd, env, box.box, /^action: hold selection; .*repo_aliases/);
+  await holds(argv, checkout.cwd, env, box.box, ["action: hold selection; ", "repo_aliases"]);
+});
+
+void test("select without Python passes over an identity correction", async () => {
+  const select = (rows: readonly Row[]) => {
+    const box = makeBox(OFFERS, "");
+    writeFileSync(join(box.box, "home/.config/agent-orchestration/ledger.jsonl"), jsonl(rows));
+    const argv = ["select", "--role", "reviewer", "--ref", "item-7", "--assets", box.assets];
+    argv.push("--implementer", "claude-opus-5-5", "--available", "claude:claude-opus-5-5");
+    argv.push("--complexity", "standard", "--risk", "low");
+    return call(argv, checkout.cwd, { ...box.env, AGENT_ORCHESTRATION_ASSETS: box.assets }, false);
+  };
+  const plain = await select([]);
+  const passed = await select([{ event: "identity-correction", repo: "widget", ref: "item-7" }]);
+  assert.notEqual(plain.code, undefined);
+  assert.deepEqual([passed.code, passed.err], [plain.code, plain.err]);
 });
 
 void test("each identity defer maps to a hold and nothing else does", () => {
@@ -275,9 +345,9 @@ void test("each identity defer maps to a hold and nothing else does", () => {
       env: {},
     });
   for (const reason of ["review-cap label", "complex ref", "unnamed landing spend limit"])
-    assert.match(action("land-check", reason) ?? "", AFFIRM);
+    says(action("land-check", reason), ...AFFIRM);
   for (const reason of ["a local plan may move its rounds here"])
-    assert.match(action("select", reason) ?? "", /--plan-ref/);
+    says(action("select", reason), "--plan-ref");
   assert.equal(action("land-check", "cross-range"), undefined);
   assert.equal(action("select", "handler failed: boom"), undefined);
   assert.equal(action("log", "complex ref"), undefined);

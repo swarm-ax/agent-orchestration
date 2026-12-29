@@ -88,3 +88,5 @@ export type RC = {
 };
 
 export { nameClaim, observeClaim } from "./ref-shadow.ts";
+export { localPlan, withoutPython } from "../shared/standalone.ts";
+export { benignOwn } from "./standalone-rows.ts";

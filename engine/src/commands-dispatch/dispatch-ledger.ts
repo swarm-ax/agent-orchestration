@@ -186,3 +186,4 @@ export function watchDispatchGit(
 ): void {
   watchPlainGit(journal, resolve(cwd, repoRoot), env, { mode: "refs", scoped: true });
 }
+export { withoutPython } from "../commands/shared/standalone.ts";

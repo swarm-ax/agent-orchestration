@@ -92,3 +92,4 @@ export const readAssetsFile = (path: string, trackDecimals = false): RoundAssets
 };
 export class Changed extends Defer {}
 export type { Admission } from "./round-admission.ts";
+export { localPlan, withoutPython } from "../shared/standalone.ts";

@@ -7,7 +7,7 @@ import { ledgerOf } from "./record-state.ts";
 import { loadSelectHost, type SelectHost } from "./select-host.ts";
 import { requireSafeReceiptLocks, watchSelectCheckouts } from "./select-journal.ts";
 import { requireNoPlanTransfer } from "./select-subject.ts";
-import { deferNow, type RoutingEnv } from "./types.ts";
+import { deferNow, type RoutingEnv, withoutPython } from "./types.ts";
 
 export function loadSelfHost(
   ref: string,
@@ -40,7 +40,7 @@ export function loadSelfHost(
     preference(assets, "review.repo_transfers") !== undefined ||
     [...rows, ...unranked].some(
       (row) =>
-        row.event === "identity-correction" ||
+        (row.event === "identity-correction" && !withoutPython()) ||
         (typeof row.ref === "string" &&
           row.ref.toLowerCase().includes(ref.toLowerCase()) &&
           !["select-receipt", "select"].includes(row.event as string)),

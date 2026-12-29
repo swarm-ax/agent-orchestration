@@ -10,6 +10,7 @@ import {
   type DispatchEnv,
   type DispatchResult,
   type readArgs,
+  withoutPython,
 } from "./result.ts";
 import { budgetOptions, capped } from "./verdict-holds.ts";
 import { requireAttempt, scanItem } from "./verdict-state.ts";
@@ -44,7 +45,8 @@ function requireKnownAncestor(args: Args, accepted: Accepted, env: DispatchEnv):
     accepted.selectCount !== 0 ||
     accepted.view.malformed !== 0 ||
     accepted.row.ref_shadow !== undefined ||
-    accepted.view.entries.some(({ row }) => row.event === "identity-correction")
+    (!withoutPython() &&
+      accepted.view.entries.some(({ row }) => row.event === "identity-correction"))
   )
     deferNow("the receipt names another range");
   const where = { cwd: env.repoRoot, env: env.env ?? deferNow("no environment") };
@@ -80,7 +82,10 @@ function requireSafeHistory(args: Args, accepted: Accepted, env: DispatchEnv): v
     true,
   );
   if (history.round || history.other || caps.length > 0) deferNow("review history needs Python");
-  if (view.entries.some(({ row: item }) => item.event === "identity-correction"))
+  if (
+    !withoutPython() &&
+    view.entries.some(({ row: item }) => item.event === "identity-correction")
+  )
     deferNow("identity corrections need Python");
   if (
     history.rounds.length > 1 ||

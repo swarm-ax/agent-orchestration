@@ -145,7 +145,7 @@ function outsideScope(row: ad.PyObject) {
   if (skill && (event === "review-round" || event === "self-review" || event === "review-cap"))
     unported();
   if (event === "identity-correction") {
-    if (typeof row.get("row_digest") === "string") unported();
+    if (typeof row.get("row_digest") === "string" && !h.withoutPython()) unported();
     return true;
   }
   return skill || event === "gate" || event === "usage" || event === "quota-sample";
@@ -160,6 +160,7 @@ const planSha = (value: unknown) => ad.strip(h.named(value) ?? "").toLowerCase()
 function planIndex(aliases: ad.Aliases) {
   const implementations = new Set<string>();
   const bases = new Set<string>();
+  const labels: string[] = [];
   function visit(row: ad.PyObject, label: string) {
     const base = planSha(row.get("base"));
     const head = planSha(row.get("head"));
@@ -171,9 +172,12 @@ function planIndex(aliases: ad.Aliases) {
     } else if (label.length === 64 || ad.forgeRef(label) || number.test(label)) return;
     const key = JSON.stringify([ledgerProject(row.get("repo"), aliases), local, base]);
     if (row.get("event") === "implementation") implementations.add(key);
-    else if (row.get("event") === "review-round" && implementations.has(key)) bases.add(base);
+    else if (row.get("event") === "review-round" && implementations.has(key)) {
+      bases.add(base);
+      labels.push(local ?? label);
+    }
   }
-  return { visit, bases };
+  return { visit, bases, labels };
 }
 
 function checkTips(git: Git, root: string, bases?: Set<string>) {
@@ -257,7 +261,8 @@ function history(journal: ReadJournal, path: string, a: h.Row, ref: RoundRef, al
   }
   const base = h.named(a.base)?.toLowerCase();
   const overlaps = base !== undefined && (!io.isCommitSha(base) || plans.bases.has(base));
-  if (plans.bases.size > 0 && (!ref.forge || overlaps)) unported();
+  if (plans.bases.size > 0 && (!ref.forge || overlaps))
+    h.defer(h.localPlan("unported review history", plans.labels[0]));
   const admissionHold = (repo: string, names: io.History) => {
     if (!projects.onlyDisjoint(repo, names)) h.defer("cross-project ref requires Python admission");
     return hold;
