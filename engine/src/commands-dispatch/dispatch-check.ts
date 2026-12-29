@@ -6,7 +6,7 @@ import {
   expectedRefusal,
   pristine,
 } from "./expected-refusal.ts";
-import { exclusiveObservation, normalizeObserved } from "./observed.ts";
+import { exclusiveObservation, normalizeObserved, requireFirstObservedBind } from "./observed.ts";
 import { isAscii, isPrintable, pyStrip } from "./pycompat.ts";
 import {
   openDispatchJournal,
@@ -87,6 +87,7 @@ function selectionRefusal(
   const rawObs = flagValue(args, "--observed");
   const rawRepo = flagValue(args, "--repo-name");
   const repoName = rawRepo === undefined || rawRepo === "" ? undefined : rawRepo;
+  const inferred = rawObs !== undefined && !args.flags.has("--worker-run");
   const checkRangeFirst =
     args.flags.has("--final-review") &&
     args.flags.has("--worker-run") &&
@@ -102,7 +103,7 @@ function selectionRefusal(
       const journal = openDispatchJournal(prepared, checkout, rawObs === "-" ? undefined : rawObs);
       assets = receiptAssets(checkout, prepared.assetsPath);
       if (!checkRangeFirst)
-        file = normalizeObserved(attemptArgs, checkout, assets, prepared.assetsPath);
+        file = normalizeObserved(attemptArgs, checkout, assets, prepared.assetsPath, inferred);
       found = readReceipt(input, prepared, assets, journal, checkout, false, hooks);
       if (checkRangeFirst) {
         // Python refuses an incompatible receipt range before decoding the observation.
@@ -117,6 +118,7 @@ function selectionRefusal(
     }
     if (typeof found === "string")
       return repoName === undefined ? handled(1, [action(found)]) : deferNow("repo name");
+    if (inferred) requireFirstObservedBind(found);
     if (
       found.row.role === "orchestrator" &&
       (found.row.exact_shorthand !== true || attemptArgs.flags.has("--final-review"))
