@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
@@ -183,7 +183,10 @@ for (const lockExists of [true, false]) {
     let calls = 0;
     t.mock.method(ReadJournal.prototype, "verify", function (this: ReadJournal) {
       calls++;
-      return calls === 3 ? false : original.call(this);
+      const verified = original.call(this);
+      // Under the lock the journal is read again only once the ledger or the assets move.
+      if (calls === 2) utimesSync(ledger, 0, 0);
+      return calls === 3 ? false : verified;
     });
     const result = engine(argsOf({ name: "" }));
     assert.equal(calls, 3);

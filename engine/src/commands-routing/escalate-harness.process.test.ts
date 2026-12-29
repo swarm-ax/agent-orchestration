@@ -31,6 +31,8 @@ export type Case = {
   quiet?: true;
   /** Text the answer must hold, so that two engines failing alike cannot pass. */
   says?: string;
+  /** The directory the call runs in, below the checkout. The edit creates it. */
+  inside?: string;
 };
 
 export function replace(file: string, from: string, to: string): Edit {
@@ -111,7 +113,7 @@ type Box = {
   oracle: (argv: string[]) => Run;
 };
 
-export function sandbox(t: TestContext, edit?: Edit): Box {
+export function sandbox(t: TestContext, edit?: Edit, inside = ""): Box {
   const dir = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "escalate-host-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const box = join(dir, "box");
@@ -138,7 +140,7 @@ export function sandbox(t: TestContext, edit?: Edit): Box {
   const engine = (argv: string[]) =>
     guardDefer(["escalate", ...argv], () =>
       dispatchSliceA("escalate", argv, {
-        cwd,
+        cwd: join(cwd, inside),
         route: {
           assets: { preferences: { runtime: { engine: "ts" } } },
           env,
@@ -153,7 +155,7 @@ export function sandbox(t: TestContext, edit?: Edit): Box {
       const result = spawnSync(
         "python3",
         [join(root, "skills/agent-orchestration/scripts/orch.py"), "escalate", ...argv],
-        { cwd, env, encoding: "utf8", timeout: 15_000 },
+        { cwd: join(cwd, inside), env, encoding: "utf8", timeout: 15_000 },
       );
       assert.ifError(result.error);
       return { code: result.status, stdout: result.stdout, stderr: result.stderr };
@@ -165,7 +167,7 @@ export function sandbox(t: TestContext, edit?: Edit): Box {
 export function runCases(cases: readonly Case[]): void {
   for (const spec of cases)
     void test(spec.name, (t) => {
-      const { box, cwd, path, files, engine, oracle } = sandbox(t, spec.edit);
+      const { box, cwd, path, files, engine, oracle } = sandbox(t, spec.edit, spec.inside);
       const argv = argsOf(spec);
       const before = files();
       if (spec.reason === undefined) {
