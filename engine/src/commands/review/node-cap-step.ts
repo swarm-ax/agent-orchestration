@@ -77,13 +77,16 @@ export function projectCapHistory(
     }
   }
   const [rounds, v1] = [[...byRun.values()], caps.some((c) => Object.hasOwn(c, "cap_v1"))];
+  const closeCap = caps.find((c) => c.decision === "close-and-redesign");
   const lv1 = [...caps].reverse().find((c) => Object.hasOwn(c, "cap_v1"));
-  const dec =
-    (v1 ? (caps.find((c) => c.decision === "close-and-redesign") ?? lv1) : caps.at(-1)) ?? {};
-  const fin = rev.truthy(dec.cap_v1)
-    ? {}
-    : (rounds.find((r) => rev.truthy(r.cap_decision) && rev.sameRun(r.run_id, dec.worker_run)) ??
-      {});
+  const dec = closeCap ?? (v1 ? lv1 : caps.at(-1)) ?? {};
+  const closeRound = rounds.findLast((r) => r.cap_decision === "close-and-redesign");
+  const fin =
+    closeRound ??
+    (rev.truthy(dec.cap_v1)
+      ? {}
+      : (rounds.find((r) => rev.truthy(r.cap_decision) && rev.sameRun(r.run_id, dec.worker_run)) ??
+        {}));
   return { rounds, decision: dec, final: fin, snapshots: caps };
 }
 
@@ -161,8 +164,9 @@ const FINAL_BLOCKING = [
 ] as const;
 
 function rebaseFindingsBlocked(row: rev.Row): boolean {
+  if (rev.truthy(row.unexecuted)) return true;
   if (row.result === "clean") return false;
-  if (row.result === "regression") return true;
+  if (row.result === "regression" || row.result === "design-gap") return true;
   const counts = rev.isMap(row.finding_classes) ? row.finding_classes : undefined;
   return (
     !counts ||
@@ -198,8 +202,10 @@ export function checkCapRebase(
     rev.uniqueMergeBase(git, base, head) === base;
   const close = capCmd(hc.a, row.ref, row.repo, hc.root, "--close-and-redesign");
   if (validRange) {
-    if (rebaseFindingsBlocked(row)) return `review findings require redesign; run ${close}`;
-    return { full_rebase: true, cap_decision: "land" };
+    return {
+      full_rebase: true,
+      cap_decision: rebaseFindingsBlocked(row) ? "close-and-redesign" : "land",
+    };
   }
   return `run ${close}`;
 }

@@ -70,8 +70,6 @@ export function openPlan(path: string, host: TickHost, snap: Snapshot): OpenPlan
   const heldThreads = new Set<string>();
   for (const row of layout.rows) {
     const cell = threads(row);
-    // A thread outside the snapshot owner may own a child plan.
-    if (cell.some((id) => id !== snap.owner)) deferNow("child health needs Python");
     if (held(records, row.id)) {
       for (const id of cell) heldThreads.add(id);
     }

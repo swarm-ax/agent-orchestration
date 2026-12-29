@@ -178,9 +178,6 @@ const cases: Case[] = [
   board("linked plans", ["--full"], {
     home: { "notes/shared.md": OWNED },
     homeLinks: { "plans/first.md": "../notes/shared.md", "plans/second.md": "first.md" },
-    // Python indexes two names of one plan once.
-    defers: true,
-    reason: "linked plans need Python",
   }),
   board("linked plan", ["--full"], {
     home: { "notes/shared.md": OWNED, "plans/plain.md": "# brief\n" },

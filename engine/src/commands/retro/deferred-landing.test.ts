@@ -168,7 +168,7 @@ void test("landing-lane holds exit 3 on unreadable --repo-dir and expands ~/", (
   });
 });
 
-void test("landing-lane holds exit 3 when committed base policy has errors", () => {
+void test("landing-lane holds exit 3 when committed base policy is unreadable", () => {
   withBox((box) => {
     const repo = join(box, "repo");
     const cfg = join(box, ".config/agent-orchestration");
@@ -192,10 +192,10 @@ void test("landing-lane holds exit 3 when committed base policy has errors", () 
     );
     assert.equal(res.status, "handled");
     assert.equal(res.exitCode, 3);
-    const lines = assertHoldLines(res.stdout);
-    assert.equal(
-      lines[1],
-      "action: hold landing; fix or fetch a valid committed repo policy at --base, then rerun retro-check --landing-lane",
-    );
+    const lines = res.stdout.trimEnd().split("\n");
+    assert.deepEqual(lines, [
+      "error: invalid retro policy in .agents/orchestration.md (unreadable)",
+      `action: fix the retro policy and run orch.py policy --check --repo ${repo}`,
+    ]);
   });
 });

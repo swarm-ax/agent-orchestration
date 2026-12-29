@@ -11,7 +11,7 @@
 import { repoAliases, type Aliases } from "../landing/identity.ts";
 import { truthy, type Row } from "./projection.ts";
 import type { RecordedTurn, RecordInput } from "./record-review.ts";
-import type { Finish } from "./report-round.ts";
+import { capCommand, type Finish } from "./report-round.ts";
 import { Defer, direct, expandUser, held, isAscii, type Held, type Out } from "./report-text.ts";
 import { preLedger, selectedRound, type SelectionReads } from "./review-cli.ts";
 import {
@@ -283,10 +283,15 @@ function recordTurn<G>(
     adjudicate,
     coordinates,
     target,
+    repoDir,
     // Python holds a row with unexecuted items for its verification after the write: its action is
     // rendered first, so a row the port cannot render defers before the write (b4i-r1 F1).
     writing: (row: Row) => {
-      if (truthy(row.unexecuted)) rendered = render(row);
+      if (
+        truthy(row.unexecuted) &&
+        !(row.full_rebase === true && row.cap_decision === "close-and-redesign")
+      )
+        rendered = render(row);
     },
     beforeWrite: out.commit,
   };
@@ -321,9 +326,12 @@ function reviewRound<G>(a: Row, ports: RoundPorts<G>, out: Held): number {
   const { turn, options, selfLimit, ref, threshold, retry } = taken;
   const recorded = turn.row;
   // A replayed row wrote nothing, so it renders its hold here, before the lineage runs.
-  const verification = truthy(recorded.unexecuted)
-    ? (taken.rendered ?? taken.render(recorded))
-    : undefined;
+  const closedRebase =
+    recorded.full_rebase === true && recorded.cap_decision === "close-and-redesign";
+  const verification =
+    !closedRebase && truthy(recorded.unexecuted)
+      ? (taken.rendered ?? taken.render(recorded))
+      : undefined;
   lineage.after(turn, {
     max_rounds: options.max_rounds,
     stop_on_regression: options.stop_on_regression,
@@ -334,6 +342,10 @@ function reviewRound<G>(a: Row, ports: RoundPorts<G>, out: Held): number {
   });
   if (!turn.written && truthy(recorded.candidate_sha256) && !truthy(recorded.unexecuted))
     return action(ports, 0, "candidate already recorded for this reviewer run");
+  if (closedRebase) {
+    const close = capCommand(a, ref, opened.repo, opened.repoDir, "--close-and-redesign");
+    return action(ports, 1, `review findings require redesign; run ${close}`);
+  }
   if (verification !== undefined) {
     out.write(() => ports.hold(gate, VERIFICATION));
     return action(ports, 3, verification);

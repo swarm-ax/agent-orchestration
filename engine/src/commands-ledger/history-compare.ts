@@ -126,7 +126,7 @@ export function compareView(argv: readonly string[], input: LedgerEnv): LedgerCo
   const live = !flags.has("--now");
   const now = live ? Date.now() * 1000 : compareStamp(text(flags, "--now"), true);
   const since = flags.has("--since") ? compareStamp(text(flags, "--since"), true) : -Infinity;
-  const { path, canonical, aliases } = compareInputs(input);
+  const { path, canonical, aliases, continuationHours } = compareInputs(input);
   const cacheEnabled = input.env?.AO_LEDGER_CACHE !== "0";
   requireColdCache(path, cacheEnabled);
   const selectors = selectorsOf(text(flags, "--compare"), canonical);
@@ -138,7 +138,7 @@ export function compareView(argv: readonly string[], input: LedgerEnv): LedgerCo
     );
   const { rows, tokens } = compareEvidence(path, now, canonical, live);
   requireColdCache(path, cacheEnabled);
-  const options = { aliases, canonical, now, continuationHours: 24 };
+  const options = { aliases, canonical, now, continuationHours };
   const filters = { complexity: text(flags, "--complexity"), risk: text(flags, "--risk") };
   const groups = collect(joinAttempts(rows, options), selectors, since, filters, tokens);
   return handled(0, comparisonLines(selectors, groups));

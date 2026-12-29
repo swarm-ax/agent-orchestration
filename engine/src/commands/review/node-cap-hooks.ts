@@ -1,28 +1,41 @@
-// #617 B7a P4c: Node patch-id, non-cap history reader, and CapHooks (P5 owns cap decisions).
+// #617 B7a P4c/O18-1: Node patch-id, VersionObservation compare, cap history, and CapHooks.
 import { createHash } from "node:crypto";
 
 import { spawnUtf8Exec } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import type { CapHooks } from "./cap-flow.ts";
-import { ledgerRefKey } from "./ledger-fields.ts";
-import { historical, roundEvidence } from "./moved.ts";
+import {
+  VersionObservation,
+  type ObservedTarget,
+  type Unavailable,
+  type VersionFacts,
+  type VersionTarget,
+} from "../landing/version-observation.ts";
+import { nodeCapHistory } from "./node-cap-step.ts";
 import * as ad from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
-import * as io from "./node-round-io.ts";
-import type { RecordInput } from "./record-review.ts";
 
-const CAP_NUM = pythonRegex(String.raw`^(?:pr-|.*#)([0-9]+)\Z`, "i");
-const ZERO = pythonRegex(String.raw`^0+`);
+export { nodeCapHistory };
+
 const IDX = pythonRegex(String.raw`^index [0-9a-f]+\.\.[0-9a-f]+(?: [0-7]+)?\n`);
 const HUNK = pythonRegex(String.raw`^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@`);
 const DIFF =
   "diff --no-ext-diff --no-textconv --no-color --no-renames --binary --full-index --src-prefix=a/ --dst-prefix=b/ --unified=3 --submodule=short --ignore-submodules=none".split(
     " ",
   );
-const capKey = (r: unknown) => {
-  const [k, m] = [ledgerRefKey(r), typeof r === "string" ? CAP_NUM.exec(r.trim()) : null];
-  return k !== null && m !== null ? `PR-${(m[1] ?? "").replace(ZERO, "") || "0"}` : k;
+const GIT_FLAGS = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"];
+const GIT_ENV = {
+  GIT_TERMINAL_PROMPT: "0",
+  GIT_ALLOW_PROTOCOL: "",
+  GIT_NO_LAZY_FETCH: "1",
+  GIT_OPTIONAL_LOCKS: "0",
 };
+
+export function inputGit(dir: string, env: h.Env): ad.Git {
+  const merged = { ...env, ...GIT_ENV };
+  const base = ad.reviewGit(spawnUtf8Exec, { cwd: dir, env: merged, keepEnv: Object.keys(merged) });
+  return (args, input) => base([...GIT_FLAGS, ...args], input);
+}
+
 const hashDiff = (t: string) =>
   createHash("sha256")
     .update(
@@ -64,59 +77,82 @@ function nodePatchId(
     ? { diff }
     : { patch: [first as string, hashDiff(d.stdout)] as const, diff };
 }
-function capHistory(path: string, repo: string, ref: unknown, aliases: io.Aliases) {
-  const rk = capKey(ref);
-  const all = ad.reviewEntries(path, { events: ["review-round", "review-cap"], strict: true });
-  const sc = [...all].filter(
-    ([, r]) => io.aliasRepo(r.get("repo"), aliases) === repo && capKey(r.get("ref")) === rk,
-  );
-  if (sc.length === 0) return { rounds: [], decision: {}, final: {}, snapshots: [] };
-  if (sc.some(([, r]) => r.get("event") === "review-cap")) h.defer("cap history is in P5");
-  const rawRows: ad.Positioned<number>[] = [];
-  for (const [p, r] of sc) rawRows.push([p, Object.fromEntries(r)]);
-  const kept = new Set(historical(rawRows, { evidence: roundEvidence }).map(([p]) => p));
-  const found = ad.reviewRows(
-    sc.filter(([p]) => kept.has(p)),
-    {
-      repo,
-      ref: typeof ref === "string" ? ref : "",
-      event: "review-round",
-      names: new Set([repo]),
-      aliases,
-      shadowMatch: (_r, ok) => ok,
+function observedTargetOf(target: ad.RecordInput["target"]): ObservedTarget | null {
+  const seen = target?.version;
+  if (seen !== undefined)
+    return { branch: seen.target[0], tip: seen.target[1], remote: seen.target[2] };
+  const raw = target?.gathered as
+    | Readonly<{ branch: string | null; tip: string | null; remote: string | null }>
+    | undefined;
+  return raw === undefined ? null : { branch: raw.branch, tip: raw.tip, remote: raw.remote };
+}
+function toUnavailable(u: Unavailable) {
+  return { missing: u.missing, endpoints: u.endpoints, recovery: u.recovery };
+}
+
+function buildPatchHooks(
+  a: h.Row,
+  dir: string,
+  inp: ad.RecordInput,
+  env: h.Env,
+  retry: (r: h.Row, runs: readonly string[]) => string,
+): ad.CapHooks["patch"] {
+  let latest: { obs: VersionObservation; facts: VersionFacts } | undefined;
+  const git = inputGit(dir, env);
+  return {
+    retry,
+    patchId: (b: unknown, hd: unknown) => nodePatchId(dir, env, b, hd),
+    observe: (row: h.Row, prior: h.Row) => {
+      const seen = inp.target?.version;
+      const target: VersionTarget | null =
+        seen !== undefined && seen.head === row.head
+          ? { ref: seen.target[0], tip: seen.target[1], remote: seen.target[2] }
+          : null;
+      const subject = h.isStr(row.ref) ? row.ref : h.isStr(inp.record.ref) ? inp.record.ref : "";
+      const runId = h.isStr(row.run_id)
+        ? row.run_id
+        : h.isStr(inp.record.run_id)
+          ? inp.record.run_id
+          : "";
+      const obs = new VersionObservation(git, dir, subject, observedTargetOf(inp.target));
+      obs.loadObjects(row, prior);
+      const resolved = typeof row.base === "string" ? row.base : "";
+      const facts = obs.read(row, { kind: "manual", identifier: runId }, target, resolved);
+      if (facts.tag === "unavailable") {
+        latest = undefined;
+        return toUnavailable(facts);
+      }
+      latest = { obs, facts };
+      const supplied = h.isStr(inp.coordinates.base)
+        ? inp.coordinates.base
+        : h.isStr(a.base)
+          ? a.base
+          : facts.supplied;
+      return target !== null
+        ? { target: [target.ref, target.tip, target.remote] as const, source: "manual", supplied }
+        : { source: "manual", supplied };
     },
-  );
-  if (found.kind === "invalid") throw new io.forge.PyValueError(found.message);
-  if (found.rows.some((r) => Boolean(r.cap_decision) || Boolean(r.cap_v1)))
-    h.defer("cap history is in P5");
-  return { rounds: found.rows, decision: {}, final: {}, snapshots: [] };
+    compare: (prior: h.Row) => {
+      if (latest === undefined) return h.defer("patch version comparison is not ported");
+      const compared = latest.obs.compare(prior, latest.facts, {
+        allowRewrite: true,
+        allowUnionConflict: true,
+      });
+      return compared.error === null
+        ? { kind: compared.kind }
+        : { kind: compared.kind, error: toUnavailable(compared.error) };
+    },
+  };
 }
 export const nodeCapHooks = (
   a: h.Row,
   dir: string,
   repo: string,
-  inp: RecordInput,
+  inp: ad.RecordInput,
   env: h.Env,
   retry: (r: h.Row, runs: readonly string[]) => string,
-): CapHooks => {
+): ad.CapHooks => {
   const p5 = () => h.defer("cap step is handled in P5");
-  const patch: CapHooks["patch"] = {
-    retry,
-    patchId: (b: unknown, hd: unknown) => nodePatchId(dir, env, b, hd),
-    observe: (row: h.Row) => {
-      const seen = inp.target?.version;
-      const target: readonly [unknown, unknown, unknown] | undefined =
-        seen !== undefined && seen.head === row.head
-          ? [seen.target[0], seen.target[1], seen.target[2]]
-          : undefined;
-      return target !== undefined
-        ? { target, source: "checkout", supplied: a.base ?? null }
-        : { source: "checkout", supplied: a.base ?? null };
-    },
-    compare: () => {
-      throw new h.Defer("patch version comparison is not ported");
-    },
-  };
   const roundPolicy = () => {
     // `_round_policy_dict`: a target policy that says anything wins over the checkout's.
     const policy = inp.target?.policy;
@@ -131,7 +167,7 @@ export const nodeCapHooks = (
   };
   return {
     retry,
-    patch,
+    patch: buildPatchHooks(a, dir, inp, env, retry),
     roundPolicy,
     capCommand: p5,
     capAction: p5,
@@ -149,7 +185,7 @@ export const nodeCapHooks = (
         head,
         roundPolicy(),
       ),
-    history: () => capHistory(inp.path, repo, inp.record.ref, inp.aliases),
+    history: () => nodeCapHistory(inp.path, repo, inp.record.ref, inp.aliases),
     correctionPolicy: (o) => o,
     unresolvedSlot: () => false,
     prCoordinates: () => h.defer("correction coordinates are not ported"),

@@ -14,7 +14,14 @@ import { truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
 import { reportRecordedCap } from "./report-cap.ts";
 import type { CapBundle, CapSnapshot } from "./report-cap.ts";
-import { ACTION, capAction, followupDisposition, projectedTotals } from "./report-lines.ts";
+import {
+  ACTION,
+  capAction,
+  capCommand,
+  followupDisposition,
+  projectedTotals,
+} from "./report-lines.ts";
+export { capCommand };
 import type { Print } from "./report-lines.ts";
 import * as text from "./report-lines.ts";
 import { direct, held } from "./report-text.ts";

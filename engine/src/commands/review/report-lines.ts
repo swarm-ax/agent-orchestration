@@ -132,11 +132,22 @@ export function escalateStep(
   );
 }
 
-/** `cap_command(core, a, ref, repo, root)`. */
-export function capCommand(a: LandArgs, ref: unknown, repo: unknown, root?: unknown): string {
+/** `cap_command(core, a, ref, repo, root, *range_args)`. */
+export function capCommand(
+  a: LandArgs,
+  ref: unknown,
+  repo: unknown,
+  root?: unknown,
+  ...extra: string[]
+): string {
   const named = truthy(repo) ? ["--repo-name", shown(repo)] : [];
   const dir = truthy(root) ? ["--repo-dir", shown(root)] : [];
-  return orchCommand(a, "review-round", ["--cap", "--ref", shown(ref), ...named, ...dir], FILES);
+  return orchCommand(
+    a,
+    "review-round",
+    ["--cap", "--ref", shown(ref), ...named, ...dir, ...extra],
+    FILES,
+  );
 }
 
 /** `cap_action(core, a, ref, repo, options, root)`. */

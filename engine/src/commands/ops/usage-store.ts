@@ -387,34 +387,147 @@ function validateSnapshotData(parsed: Record<string, unknown>): {
   return { repo, threads: valid };
 }
 
-export const orchScriptPath = (): string => skillFile("scripts/orch.py");
+export const orchScriptPath = (): string => skillFile("scripts/orch");
 
-function collectExplicitMappings(threads: readonly unknown[]): Map<string, Set<string>> {
-  const explicit = new Map<string, Set<string>>();
-  for (const item of threads) {
-    const node = objOf(item);
-    if (Array.isArray(node.recentRuns)) deferNow("--map-from window inference needs Python");
-    const thread = Object.hasOwn(node, "thread") ? objOf(node.thread) : node;
-    if (typeof thread.worktreePath === "string" && thread.worktreePath !== "")
-      deferNow("--map-from window inference needs Python");
-    const tid = thread.threadId;
-    const providerId = thread.providerThreadId;
-    if (typeof tid !== "string" || tid === "") continue;
-    if (typeof providerId === "string" && RUN_ID.test(providerId)) {
-      const set = explicit.get(providerId) ?? new Set<string>();
-      set.add(tid);
-      explicit.set(providerId, set);
-    }
-  }
-  return explicit;
+export type WindowInstant = { iso: string; ms: number; micros: number };
+export type StampParser = (value: unknown) => WindowInstant | undefined;
+
+export type SessionWindow = {
+  id: string;
+  thread: string;
+  cwd: string;
+  model: string;
+  start: WindowInstant;
+  end: WindowInstant;
+};
+
+export type MapFromEvidence = {
+  explicit: Map<string, Set<string>>;
+  windowsByThread: Map<string, SessionWindow[]>;
+  windowsByKey: Map<string, SessionWindow[]>;
+};
+
+const WINDOWS_ABS = pythonRegex(String.raw`^(?:[A-Za-z]:[/\\]|[/\\]{2}[^/\\]+[/\\]+[^/\\]+)`);
+
+function isAbsolutePath(cwd: string): boolean {
+  return cwd.startsWith("/") || WINDOWS_ABS.test(cwd);
 }
 
-/** Loads explicit `providerThreadId -> Set<threadId>` mappings; window evidence defers to Python. */
+function stampBeforeOrEq(left: WindowInstant, right: WindowInstant): boolean {
+  return left.ms < right.ms || (left.ms === right.ms && left.micros <= right.micros);
+}
+
+export function stampInWindow(window: SessionWindow, stamp: WindowInstant): boolean {
+  return stampBeforeOrEq(window.start, stamp) && stampBeforeOrEq(stamp, window.end);
+}
+
+function parseWindowStamp(value: unknown, parseStamp: StampParser): WindowInstant | undefined {
+  if (typeof value !== "string" || value === "") return undefined;
+  return parseStamp(value) ?? deferNow("a timestamp needs Python");
+}
+
+function makeSessionWindow(
+  thread: string,
+  cwd: string,
+  model: unknown,
+  started: unknown,
+  ended: unknown,
+  parseStamp: StampParser,
+): SessionWindow | undefined {
+  if (typeof model !== "string" || model === "") return undefined;
+  const start = parseWindowStamp(started, parseStamp);
+  const end = parseWindowStamp(ended, parseStamp);
+  if (start === undefined || end === undefined || !stampBeforeOrEq(start, end)) return undefined;
+  const id = JSON.stringify([thread, cwd, model, start.iso, end.iso]);
+  return { id, thread, cwd, model, start, end };
+}
+
+function recordNodeWindows(
+  tid: string,
+  node: Record<string, unknown>,
+  thread: Record<string, unknown>,
+  runsMap: Map<string, Map<string, SessionWindow>>,
+  broadMap: Map<string, Map<string, SessionWindow>>,
+  parseStamp: StampParser,
+): void {
+  const cwd = thread.worktreePath;
+  const runs = node.recentRuns;
+  const bounded = Array.isArray(runs);
+  if (typeof cwd !== "string" || cwd === "" || !isAbsolutePath(cwd)) {
+    if (bounded && !runsMap.has(tid)) runsMap.set(tid, new Map<string, SessionWindow>());
+    return;
+  }
+  if (bounded) {
+    const list = runsMap.get(tid) ?? new Map<string, SessionWindow>();
+    runsMap.set(tid, list);
+    for (const rawRun of runs) {
+      const run = objOf(rawRun);
+      const model =
+        typeof run.executedModel === "string" && run.executedModel !== ""
+          ? run.executedModel
+          : run.model;
+      const win = makeSessionWindow(tid, cwd, model, run.startedAt, run.completedAt, parseStamp);
+      if (win !== undefined) list.set(win.id, win);
+    }
+    return;
+  }
+  const win = makeSessionWindow(
+    tid,
+    cwd,
+    thread.model,
+    thread.createdAt,
+    thread.updatedAt,
+    parseStamp,
+  );
+  if (win !== undefined) {
+    const list = broadMap.get(tid) ?? new Map<string, SessionWindow>();
+    broadMap.set(tid, list);
+    list.set(win.id, win);
+  }
+}
+
+function collectMapFromEvidence(
+  threads: readonly unknown[],
+  parseStamp: StampParser,
+): MapFromEvidence {
+  const explicit = new Map<string, Set<string>>();
+  const runsMap = new Map<string, Map<string, SessionWindow>>();
+  const broadMap = new Map<string, Map<string, SessionWindow>>();
+  for (const item of threads) {
+    const node = objOf(item);
+    const thread = Object.hasOwn(node, "thread") ? objOf(node.thread) : node;
+    const tid = thread.threadId;
+    if (typeof tid !== "string" || tid === "") continue;
+    const providerId = thread.providerThreadId;
+    if (typeof providerId === "string" && RUN_ID.test(providerId)) {
+      addAttr(explicit, providerId, tid);
+    }
+    recordNodeWindows(tid, node, thread, runsMap, broadMap, parseStamp);
+  }
+  const windowsByThread = new Map<string, SessionWindow[]>();
+  const windowsByKey = new Map<string, SessionWindow[]>();
+  const allThreads = new Set<string>([...runsMap.keys(), ...broadMap.keys()]);
+  for (const tid of allThreads) {
+    const chosen = runsMap.get(tid) ?? broadMap.get(tid);
+    const windows = chosen === undefined ? [] : [...chosen.values()];
+    windowsByThread.set(tid, windows);
+    for (const win of windows) {
+      const key = JSON.stringify([win.cwd, win.model]);
+      const bucket = windowsByKey.get(key) ?? [];
+      if (!bucket.some((item) => item.id === win.id)) bucket.push(win);
+      windowsByKey.set(key, bucket);
+    }
+  }
+  return { explicit, windowsByThread, windowsByKey };
+}
+
+/** Loads explicit `providerThreadId -> Set<threadId>` mappings and timestamped window evidence. */
 export function loadMapFrom(
   cwd: string,
   args: readonly string[],
   limit: number,
-): Map<string, Set<string>> {
+  parseStamp: StampParser,
+): MapFromEvidence {
   if (args.length !== 2 || args[0] !== "t3") deferNow("--map-from needs Python");
   const target = args[1] ?? "";
   const odd =
@@ -433,8 +546,12 @@ export function loadMapFrom(
   }
   const root = objOf(parsed);
   const payload = objOf(Object.hasOwn(root, "structuredContent") ? root.structuredContent : root);
-  if (!Array.isArray(payload.threads)) deferNow("--map-from evidence needs Python");
-  return collectExplicitMappings(payload.threads);
+  const nodes = Array.isArray(payload.threads)
+    ? payload.threads
+    : isPlainObj(payload.thread)
+      ? [payload]
+      : deferNow("--map-from evidence needs Python");
+  return collectMapFromEvidence(nodes, parseStamp);
 }
 
 function addAttr(store: Map<string, Set<string>>, key: string, value: string): void {

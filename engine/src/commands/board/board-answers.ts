@@ -4,7 +4,6 @@ import { realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { shellQuote } from "../../supervision/text.ts";
-import { deferNow } from "../selection/types.ts";
 import type { Parsed } from "./args.ts";
 import {
   decisionIndex,
@@ -50,14 +49,27 @@ export function answersOf(
   const days = new Map<string, number>();
   const [first] = pending;
   if (first === undefined) return { asked, commands, days };
-  // Python indexes a file that two plan names reach once.
-  const real = (plan: Plan) =>
-    realpathSync.native(join(dirname(first.view.path), plan.slug + ".md"));
-  if (new Set(all.map(real)).size !== all.length) deferNow("linked plans need Python");
+  // Python indexes a file that two plan names reach once; last open plan wins, open over closed.
+  const realCache = new Map<Plan, string>();
+  const real = (plan: Plan): string => {
+    let cached = realCache.get(plan);
+    if (cached === undefined) {
+      cached = realpathSync.native(join(dirname(first.view.path), plan.slug + ".md"));
+      realCache.set(plan, cached);
+    }
+    return cached;
+  };
   const open = new Set(views.map((view) => view.plan));
-  const index = decisionIndex([...open, ...all.filter((plan) => !open.has(plan))]);
+  const byReal = new Map<string, Plan>();
+  for (const plan of open) byReal.set(real(plan), plan);
+  for (const plan of all) {
+    if (open.has(plan)) continue;
+    const key = real(plan);
+    if (!byReal.has(key)) byReal.set(key, plan);
+  }
+  const index = decisionIndex([...byReal.values()]);
   for (const { view, row } of pending) {
-    const matches = decisionMatches(index, view.plan, row);
+    const matches = decisionMatches(index, view.plan, row, real);
     const { answer, earlier } = knownAnswer(row, matches);
     const entry: Asked = { peers: matches };
     if (answer !== undefined) {
