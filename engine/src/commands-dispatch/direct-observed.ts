@@ -1,6 +1,6 @@
 import { directInput } from "./direct-input.ts";
 import { watchGatesIndex } from "./dispatch-ledger.ts";
-import { normalizeObserved, recordedTurn } from "./observed.ts";
+import { normalizeObserved, recordedTurn, type ObservedUse } from "./observed.ts";
 import { rereadOnce } from "./receipt-lookup.ts";
 import {
   action,
@@ -13,7 +13,7 @@ import {
   type readArgs,
   verificationOff,
 } from "./result.ts";
-import { finalSlot, requireKeptBase, shadowOf } from "./verdict-final.ts";
+import { finalSlot, requireClaimLocks, requireKeptBase, shadowOf } from "./verdict-final.ts";
 import { budgetOptions, precheckDispatchGate, reviewCapHold } from "./verdict-holds.ts";
 import {
   catalogOf,
@@ -27,33 +27,52 @@ import { stampAndHarness } from "./verdict-stamp.ts";
 import { record, type PreparedAttempt } from "./verdict-write.ts";
 
 type Args = ReturnType<typeof readArgs>;
+type DirectUse = Exclude<ObservedUse, "bound">;
 
 function directRun(
+  use: DirectUse,
   args: Args,
   observed: ReturnType<typeof normalizeObserved> | undefined,
 ): { run: string; advisoryRun: string } {
-  if (args.flags.has("--final-review")) {
+  if (use === "direct-final") {
+    const run = recordedTurn(args);
+    if (run === "" || run.includes("%")) deferNow("explicit final review turn needs Python");
+    return { run, advisoryRun: observed?.run ?? "" };
+  }
+  if (use === "first") {
     const run = observed?.run ?? deferNow("final review turn");
     return { run, advisoryRun: run };
   }
   return { run: recordedTurn(args), advisoryRun: "" };
 }
 
-function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks): PreparedAttempt {
-  const loaded = directInput(input, env, hooks);
-  const { args, expected, role, vars, assets, assetsPath, ref, repo, subject, view } = loaded;
-  const { journal, tip, ancestry } = loaded;
+function evidence(
+  { args, expected, assets, assetsPath }: ReturnType<typeof directInput>,
+  env: DispatchEnv,
+) {
   const off = verificationOff(assets);
-  if (off && args.flags.has("--final-review"))
-    deferNow("dispatch verification is off for a final review");
-  const use = args.flags.has("--final-review") ? "first" : "direct";
+  const final = args.flags.has("--final-review");
+  if (off && final) deferNow("dispatch verification is off for a final review");
+  const use: DirectUse = !final
+    ? "direct"
+    : args.flags.has("--worker-run")
+      ? "direct-final"
+      : "first";
   // With verification off and no receipt, Python reads neither `--expected` nor the observation.
   const observed =
     off || "problem" in expected
       ? undefined
       : normalizeObserved(args, env, assets, assetsPath, use);
+  return { off, use, observed };
+}
+
+function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks): PreparedAttempt {
+  const loaded = directInput(input, env, hooks);
+  const { args, expected, role, vars, assets, assetsPath, ref, repo, subject, view } = loaded;
+  const { journal, tip, ancestry } = loaded;
+  const { off, use, observed } = evidence(loaded, env);
   const { now, harness, aliasHarness } = stampAndHarness(args, vars, env.cwd, assetsPath);
-  const { run, advisoryRun } = directRun(args, observed);
+  const { run, advisoryRun } = directRun(use, args, observed);
   const final = finalSlot(args, run, { assets, assetsPath }, env, tip);
   const { slot } = final;
   if (slot !== undefined) requireKeptBase(slot.base, slot.head, env);
@@ -86,12 +105,14 @@ function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks): Prepared
       aliasHarness,
     );
   };
-  // No receipt is bound and no check row written, so only the gate reads these.
+  // Verification off bypasses the settings comparison.
   const settings = off ? offSettings("none:none@none", undefined) : compared();
   if ("status" in settings) return settings;
   journal.addCheck(ancestry.unchanged);
   watchGatesIndex(journal, view.real, { gate: "dispatch-check", repo, ref });
-  precheckDispatchGate(view.real, repo, ref);
+  const gateIndex = precheckDispatchGate(view.real, repo, ref);
+  if (use === "direct-final")
+    requireClaimLocks(view.real, gateIndex && settings.missing.length === 0);
   const advisory =
     harness === "t3" && settings.missing.length > 0
       ? observationAdvisory({ ...settings, executed: null }, advisoryRun)

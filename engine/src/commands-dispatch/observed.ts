@@ -15,8 +15,8 @@ import { type FileObservation, readDispatchCatalog } from "./verdict-settings.ts
 export { observedFile } from "./observed-input.ts";
 
 type Args = ReturnType<typeof readArgs>;
-/** A receipt's bound turn, its first binding, or `--expected`, which binds nothing. */
-export type ObservedUse = "bound" | "first" | "direct";
+/** A receipt replay, its first binding, or an expected check with or without a final claim. */
+export type ObservedUse = "bound" | "first" | "direct" | "direct-final";
 
 const settingsFlags = ["--provider", "--model", "--effort", "--service-tier", "--executed-model"];
 const settingsKeys = ["provider", "model", "effort", "service_tier", "executed_model"];
@@ -40,9 +40,7 @@ function payload(args: Args, file: string, env: DispatchEnv): PyObject | string 
 }
 
 /** `_checked_observation` without a receipt: only a given turn is compared with the observed one. */
-function directTurn(args: Args, seen: PyObject): string | undefined {
-  const supplied = flagValue(args, "--worker-run") ?? "";
-  const run = supplied === "" ? undefined : text(seen.get("run"));
+function directTurn(supplied: string, run: string | undefined): string | undefined {
   if (run === undefined || run === "") return undefined;
   if (!isRunId(run)) deferNow("observed binding needs Python");
   if (run === supplied) return undefined;
@@ -56,7 +54,7 @@ export function recordedTurn(args: Args): string {
   return isAscii(supplied) && isRunId(supplied) ? supplied : "";
 }
 
-function observationBinding(args: Args, seen: PyObject) {
+function receiptBinding(args: Args, seen: PyObject) {
   const run = text(seen.get("run"));
   const supplied = flagValue(args, "--worker-run");
   if ((run !== undefined && !isRunId(run)) || (supplied !== undefined && !isRunId(supplied)))
@@ -64,6 +62,32 @@ function observationBinding(args: Args, seen: PyObject) {
   const thread = text(seen.get("worker"));
   const worker = thread === "" ? undefined : thread;
   return { run, supplied, worker };
+}
+
+function observationTurn(
+  args: Args,
+  seen: PyObject,
+  use: ObservedUse,
+): ReturnType<typeof receiptBinding> | string {
+  switch (use) {
+    case "first":
+    case "bound":
+      return receiptBinding(args, seen);
+    case "direct":
+    case "direct-final": {
+      const hint = flagValue(args, "--worker-run") ?? "";
+      const seenRun = hint === "" ? undefined : text(seen.get("run"));
+      if (use === "direct-final" && (seenRun === "" || seenRun?.includes("%") === true))
+        deferNow("observed final review turn needs Python");
+      return (
+        directTurn(hint, seenRun) ?? {
+          run: use === "direct-final" ? seenRun : undefined,
+          supplied: undefined,
+          worker: undefined,
+        }
+      );
+    }
+  }
 }
 
 function observingHarness(args: Args, env: DispatchEnv, path: string): string | undefined {
@@ -104,18 +128,15 @@ export function normalizeObserved(
   if (typeof raw === "string") return refused(args, catalog, raw);
   const seen = dispatchObservation(harness, raw, assets, catalog);
   const values = settingsKeys.map((key) => setting(seen.get(key)));
-  const problem = use === "direct" ? directTurn(args, seen) : undefined;
-  if (problem !== undefined) return refused(args, catalog, problem);
-  const { run, supplied, worker } =
-    use === "direct"
-      ? { run: undefined, supplied: undefined, worker: undefined }
-      : observationBinding(args, seen);
+  const turn = observationTurn(args, seen, use);
+  if (typeof turn === "string") return refused(args, catalog, turn);
+  const { run, supplied, worker } = turn;
   const [provider, model, effort, tier, executed] = values;
   const omitWorker = worker !== undefined && !isRunId(worker);
   const partial = [provider, model ?? executed, effort, tier].includes(undefined);
   // The advisory of an incomplete observation repeats the worker as written.
   if (omitWorker && (use === "bound" || partial)) deferNow("observed binding needs Python");
-  if (run !== undefined) args.flags.set("--worker-run", run);
+  if (use !== "direct-final" && run !== undefined) args.flags.set("--worker-run", run);
   settingsFlags.forEach((key, index) => {
     const value = values[index];
     if (value !== undefined) args.flags.set(key, value);

@@ -1,3 +1,7 @@
+import { existsSync } from "node:fs";
+
+import { gatesLockPath, reviewsLockPath } from "../commands/landing/forge/state-files.ts";
+import { LEDGER_LOCK } from "../commands/ledger/store.ts";
 import type { ReviewsLockBudget } from "../commands/review/reviews-lock.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { deferNow, type DispatchEnv } from "./result.ts";
@@ -13,6 +17,13 @@ export { withDispatchLocks } from "./verdict-retro.ts";
 
 export type WriteEnv = DispatchEnv & { lockBudget: ReviewsLockBudget };
 const SERIAL_WAIT_MS = 5000;
+
+/** An optimistic final claim can restart after any of these locks has been taken. */
+export function requireClaimLocks(real: string, writesGate: boolean): void {
+  const locks = [reviewsLockPath(real), real + LEDGER_LOCK];
+  if (writesGate) locks.push(gatesLockPath(`${real}.gates.json`));
+  if (!locks.every(existsSync)) deferNow("final claim needs its permanent locks");
+}
 
 export function sameTarget(first: ReadyAttempt, next: ReadyAttempt): boolean {
   return (
