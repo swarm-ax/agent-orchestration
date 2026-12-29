@@ -178,19 +178,17 @@ for (const spec of dispatchCases) {
         timeout: 60_000,
       });
 
-      if (spec.held) {
+      // A hold with a known action is answered natively; an unreadable sidecar stays with Python.
+      if (spec.held && spec.oracleAction === undefined) {
         assert.equal(actual.status, "defer");
         assert.equal(actual.reason, "a plan may pause this ref");
-        if (spec.oracleAction !== undefined) {
-          assert.equal(expected.status, 0);
-          assert.equal(expected.stdout, `action: ${spec.oracleAction}\n`);
-          assert.equal(expected.stderr, "");
-        }
       } else {
         assert.equal(actual.status, "handled");
         assert.equal(actual.stdout, expected.stdout);
         assert.equal(actual.stderr, expected.stderr);
         assert.equal(actual.exitCode, expected.status);
+        if (spec.oracleAction !== undefined)
+          assert.equal(actual.stdout, `action: ${spec.oracleAction}\n`);
       }
       assert.deepEqual(snapshotTree(home), before, "Python must not write to home either");
     } finally {

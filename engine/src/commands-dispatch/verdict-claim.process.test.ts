@@ -198,11 +198,13 @@ const guards: Case[] = [
   }),
   deferred("with a git suffix", { ref: "o/r.git#12", identity: short.identity }),
   deferred("of another owner case", { ref: "O/r#12", identity: short.identity }),
-  // Python answers these from the cap or a pause; the engine leaves them to it.
-  ...[short, issue].map((form) =>
-    deferred("paused by its plan", form, { files: paused("item A", form.ref) }),
-  ),
 ];
+
+const pausedCases: Case[] = [short, issue].map((form) => ({
+  name: `${form.ref} paused by its plan`,
+  ...of(form),
+  files: paused("item A", form.ref),
+}));
 
 // Python settles the gate; the engine leaves a held one to it, as for a pull URL.
 const gated: Case[] = [short, issue].map((form) => ({
@@ -275,6 +277,7 @@ await runCases([
   ...refused,
   ...doubts,
   ...guards,
+  ...pausedCases,
   ...gated,
   ...capped,
   ...long,

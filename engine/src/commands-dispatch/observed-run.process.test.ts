@@ -418,11 +418,7 @@ void test("observed without selection", () =>
         ledger: lines(...rounds(3)),
       },
     ),
-    observed(
-      "paused",
-      {},
-      { args: direct, files: paused("item A", "#12"), defers: true, refused: true },
-    ),
+    observed("paused", {}, { args: direct, files: paused("item A", "#12") }),
     observed(
       "generated item",
       {},

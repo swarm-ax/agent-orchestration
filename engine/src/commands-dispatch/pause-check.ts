@@ -17,7 +17,7 @@ import { snapshotRefs } from "./thread-snapshot.ts";
 import { PULL, PULL_URL } from "./verdict-subject.ts";
 
 const MARKER = "<!-- orch:paused ";
-const MARKER_LINE = pythonRegex(String.raw`(?:^|[\r\n])<!-- orch:paused `);
+export const MARKER_LINE = pythonRegex(String.raw`(?:^|[\r\n])<!-- orch:paused `);
 // `owner/repo#N`, or `#N`, which Python reads in the plan's repository.
 const CANONICAL = pythonRegex(
   String.raw`^ref (?:[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+)?#([1-9][0-9]*)\Z`,
@@ -32,7 +32,7 @@ const OPAQUE = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._#-]*\Z`);
 const localRef = (ref: string, number: string | undefined, wanted: string | undefined): boolean =>
   (number === undefined && wanted !== undefined) || PULL.test(ref);
 // Text that this port and Python strip and split the same way.
-const PRINTABLE = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
+export const PRINTABLE = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 /** The plan's text, as `open` follows links; `undefined` when a link leads nowhere. */
@@ -150,7 +150,7 @@ const NAMED_CLAIM = pythonRegex(
   String.raw`^(?:github\.com/[a-z0-9_.~-]+/[a-z0-9_.~-]+)?#(?![0-9]+\Z)[a-z0-9][a-z0-9_.:-]*\Z`,
   "i",
 );
-const FIELD_CONTROL = pythonRegex(String.raw`[\x1c-\x1f]`);
+export const FIELD_CONTROL = pythonRegex(String.raw`[\x1c-\x1f]`);
 
 function refNumberOf(ref: string): string | undefined {
   return (
@@ -162,7 +162,7 @@ function refNumberOf(ref: string): string | undefined {
   );
 }
 
-function isScopeRef(ref: string): boolean {
+export function isScopeRef(ref: string): boolean {
   return (
     OPAQUE.test(ref) ||
     PULL.test(ref) ||
@@ -215,7 +215,7 @@ function scopeMayHold(
 }
 
 /** The ref-only path of Python's work_hold, with uncertain input left for Python. */
-function clearOfRef(
+export function clearOfRef(
   path: string,
   text: string,
   keys: readonly string[],
