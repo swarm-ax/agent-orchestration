@@ -7,6 +7,7 @@ import {
   type LockDbHandle,
   type Settings,
 } from "../../index-store/locks.ts";
+import { markLock } from "../../slice-router/wrote.ts";
 import { deferNow } from "./result.ts";
 
 /** Python's `_sqlite_lock` waits the same 30 s and backs off by the same 1 to 10 ms (jitter in µs). */
@@ -23,12 +24,14 @@ function requireOwnerAccess(path: string): void {
 
 /** The exclusive lock Python's `_sqlite_lock` (orch_ledger.py) takes on the same permanent file. */
 export function holdLockDb(path: string, wait: Settings = WAIT): LockDbHandle {
+  markLock();
   requireOwnerAccess(path);
   return acquireLockDb(path, { limit: deadline(wait), journalMode: "delete" });
 }
 
 /** One attempt at the same lock: `undefined` while another connection holds it. */
 export function tryLockDb(path: string): LockDbHandle | undefined {
+  markLock();
   requireOwnerAccess(path);
   try {
     return acquireLockDb(path, { journalMode: "delete" });

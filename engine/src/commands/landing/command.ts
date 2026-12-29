@@ -4,6 +4,8 @@ import { cleanRef } from "../../projection/clean-ref.ts";
 import { truthy } from "../review/projection.ts";
 import { safeRef } from "../shared/flat-ref.ts";
 
+export { withoutPython } from "../shared/standalone.ts";
+
 /** Namespace attributes by Python name (`repo_name`, `_repo_spelling`); `_opt_str` ignores non-strings. */
 export type LandArgs = Readonly<Record<string, unknown>>;
 

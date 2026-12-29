@@ -4,7 +4,7 @@ import { pyJsonLoads, type PyObject } from "../commands/landing/forge/py-json.ts
 import { cleanRef } from "../projection/clean-ref.ts";
 import { rowToPyObject } from "./dispatch-ledger.ts";
 import { type Accepted, type BoundSelect, isRunId } from "./receipt-lookup.ts";
-import { deferNow, type DispatchEnv, flagValue, type readArgs } from "./result.ts";
+import { deferNow, type DispatchEnv, flagValue, type readArgs, withoutPython } from "./result.ts";
 import { type BudgetOptions, requireUnderCap } from "./verdict-holds.ts";
 import { finalRange } from "./verdict-range.ts";
 import { buildDispatchInvalidates, checkRetroEntries } from "./verdict-retro.ts";
@@ -341,7 +341,11 @@ export function scanItem(
   for (const source of rows) {
     const row = ledgerObject(source);
     boundSeen = checkBoundSeen(row, run, subject, bound, boundSeen);
-    corrected ||= row.event === "identity-correction";
+    if (row.event === "identity-correction") {
+      // The correction flow is retired without Python, so its rows are passed over.
+      if (withoutPython()) continue;
+      corrected = true;
+    }
     if (signal(row)) continue;
     if (!spelled(row, subject.names)) continue;
     noteOwn(row, sameRepo(row.repo, subject), doubts);
