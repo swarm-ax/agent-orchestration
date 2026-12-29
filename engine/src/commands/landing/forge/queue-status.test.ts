@@ -10,7 +10,13 @@ import type { TestContext } from "node:test";
 import { shellQuote } from "../../../commands-dispatch/pycompat.ts";
 import { Defer } from "../../review/report-text.ts";
 import type { MergedClosing } from "../ports.ts";
-import { nodeStateFiles, pyJsonLoads, receiptQueueStatus, statusCommand } from "./entry.ts";
+import {
+  INSPECT,
+  nodeStateFiles,
+  pyJsonLoads,
+  receiptQueueStatus,
+  statusCommand,
+} from "./entry.ts";
 import type { AdvicePlan, PyJson, PyObject, StatusPorts } from "./entry.ts";
 import { attemptPath } from "./markers.ts";
 
@@ -252,4 +258,20 @@ void test("F12.2: GitHub ignores an executable adapter's attempt file beside the
   );
   assert.equal(receiptQueueStatus(run.ports, ARGS), 0);
   assert.deepEqual(run.lines, [`action: pending; recheck with ${statusCommand(ARGS)}`]);
+});
+
+void test("CRA 1: the lineage closes before the advice, and a failing advice keeps the merge", (t) => {
+  for (const failure of [new Error("git failed"), new Defer("no advice")]) {
+    const order: number[] = [];
+    const run: ReturnType<typeof world> = world(t, {
+      answer: { status: "merged", sha: D },
+      advice: () => {
+        order.push(run.closings.length);
+        throw failure;
+      },
+    });
+    assert.equal(receiptQueueStatus(run.ports, ARGS), 0);
+    assert.deepEqual(order, [1]);
+    assert.equal(run.lines.at(-1)?.endsWith(`fetch --all${INSPECT}`), true, run.lines.join("\n"));
+  }
 });
