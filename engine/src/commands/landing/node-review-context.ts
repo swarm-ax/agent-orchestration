@@ -84,3 +84,4 @@ export type RC = {
 };
 
 export { nameClaim, observeClaim } from "./ref-shadow.ts";
+export { foreignRows } from "./foreign-row.ts";

@@ -21,7 +21,14 @@ import * as p8b from "./entry-p8b.ts";
 import * as p9a from "./entry-p9a.ts";
 import * as ld from "./entry.ts";
 import * as f from "./forge/entry.ts";
-import { observeClaim, loadCat, stopHold, type Catalog, type RC } from "./node-review-context.ts";
+import {
+  observeClaim,
+  loadCat,
+  stopHold,
+  foreignRows,
+  type Catalog,
+  type RC,
+} from "./node-review-context.ts";
 export * from "./node-review-context.ts";
 export { precheckPolicy, reviewOnlyForgeRef } from "./complex-ref.ts";
 import { authorRuns, receiptFor, ledgerRefKey, scopeRows } from "./review-authors.ts";
@@ -254,8 +261,10 @@ export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
       landingReview: (rows, allow) => {
         if (prepared && (rows.length > 0 || allow)) {
           const check = entryCheck(a, p, rc.git, rc.o.env, false, prepared.state.linked_issues);
+          const foreign = foreignRows(a, p, prepared.state.linked_issues ?? []);
           for (const [, raw] of entries())
-            if (planRef === undefined || raw.get("ref") !== planRef)
+            if (foreign(raw)) rev.checkReviewRow(raw);
+            else if (planRef === undefined || raw.get("ref") !== planRef)
               check(rev.reviewRow(raw, { allowFloat: true }));
         }
         return matchRange(rc, rows, allow);
