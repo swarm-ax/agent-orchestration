@@ -8,6 +8,20 @@ const cmd = (command: "select" | "defer" | "escalate", name: string, args: strin
   assets: plain,
 });
 
+const REF = ["--ref", "X"];
+// Every spelling Python accepts of the shared path and clock flags, one row per command.
+const DECLARED = (["select", "defer"] as const).flatMap((command) =>
+  [
+    ["--assets", "assets.yaml"],
+    ["--now", "2026-06-01T12:00:00Z"],
+    ["--catalog", "cat.yaml"],
+    ["--ledger", "ledger.jsonl"],
+    ["--no", "2026-06-01T12:00:00Z"],
+    ["--cat", "cat.yaml"],
+    ["--ledg", "ledger.jsonl"],
+  ].map(([flag = "", value = ""]) => [command, flag, value] as const),
+);
+
 const handled: Case[] = [
   // Invalid bracketed IPv6 URL in --ref.
   cmd("select", "invalid --ref URL", ["--ref=https://[bad", "--complexity=medium"]),
@@ -177,6 +191,41 @@ const handled: Case[] = [
     "--repo-dir",
     "",
   ]),
+  // A flag the handler leaves to Python still parses, so a later argparse error is native.
+  ...DECLARED.flatMap(([command, flag, value]) =>
+    [[flag, value], [`${flag}=${value}`]].flatMap((form) => [
+      cmd(command, `${form.join(" ")} before an unknown flag`, [...REF, ...form, "--bogus"]),
+      cmd(command, `${form.join(" ")} before an invalid choice`, [
+        ...REF,
+        ...form,
+        "--complexity",
+        "harder",
+        "--available",
+        "a:b",
+      ]),
+      cmd(command, `${form.join(" ")} after an unknown flag`, [...REF, "--bogus", ...form]),
+    ]),
+  ),
+  ...(["select", "defer"] as const).flatMap((command) => [
+    cmd(command, "--catalog without its value", [...REF, "--catalog"]),
+    cmd(command, "--catalog before another option", [...REF, "--catalog", "--available", "a:b"]),
+    cmd(command, "abbreviated --cat without its value", [...REF, "--cat"]),
+    cmd(command, "blank --catalog", [...REF, "--catalog", " "]),
+    cmd(command, "blank attached --catalog", [...REF, "--catalog="]),
+    cmd(command, "blank --catalog before an invalid choice", [
+      ...REF,
+      "--catalog=",
+      "--complexity=harder",
+    ]),
+    cmd(command, "invalid choice before a blank --catalog", [
+      ...REF,
+      "--complexity=harder",
+      "--catalog=",
+    ]),
+  ]),
+  cmd("defer", "missing --ref after --catalog", ["--catalog", "cat.yaml"]),
+  cmd("select", "abbreviated --ledg without its value", ["--ledg"]),
+  cmd("select", "blank abbreviated --ledg", ["--ledg="]),
   // The ledger-writing port reads an explicit --assets, so usage errors are answered natively.
   cmd("escalate", "--assets without the required flags", ["--assets", "assets.yaml"]),
 ];
@@ -184,6 +233,22 @@ const handled: Case[] = [
 const deferred: Case[] = [
   // Python-accepted flags not yet wired into caller specs must stay deferred, never rejected.
   cmd("select", "--catalog stays deferred", ["--catalog", "cat.yaml"]),
+  // Parsing a flag does not implement it: an accepted call keeps its deferral.
+  ...DECLARED.filter(
+    ([command, flag]) =>
+      flag.startsWith("--cat") || (command === "select" && ["--no", "--ledg"].includes(flag)),
+  ).flatMap(([command, flag, value]) =>
+    [[flag, value], [`${flag}=${value}`]].map((form) => ({
+      ...cmd(command, `${form.join(" ")} on an accepted call`, [
+        ...REF,
+        ...form,
+        "--complexity=standard",
+        "--risk=low",
+        "--available=claude:claude-opus-5-5",
+      ]),
+      reason: "flag needs argparse",
+    })),
+  ),
   cmd("select", "--plans-dir stays deferred", ["--plans-dir", "plans"]),
   cmd("defer", "--catalog stays deferred", ["--ref", "X", "--catalog", "cat.yaml"]),
   // Non-forge URL query passes argv.ts with no advisory deferral; selectItem defers later.
