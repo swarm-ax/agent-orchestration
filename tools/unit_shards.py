@@ -383,6 +383,7 @@ ENGINE_STANDALONE = {
         "parity",
         "pipe",
         "plan-catalog",
+        "queue-watch",
         "replay",
         "review-budget",
         "review-pack",
