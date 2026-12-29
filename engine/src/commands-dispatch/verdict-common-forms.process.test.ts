@@ -465,23 +465,127 @@ const cases: Case[] = [
       }),
     ),
   },
-  // F2: bound receipt carrying `worker` defers before any write or lock.
+  // F2: bound receipt carrying `worker` is handled natively with Python parity.
   {
-    name: "F2: bound receipt carrying worker with missing values defers",
+    name: "F2: bound receipt carrying worker with missing values",
     args: t3(noSettings),
     ledger: lines(receipt(), boundSelect({ worker: "thread-1" })),
-    defers: true,
   },
   {
-    name: "F2: bound receipt carrying worker with full values defers",
+    name: "F2: bound receipt carrying worker with full values",
     args: t3(),
     ledger: lines(receipt(), boundSelect({ worker: "thread-1" })),
+  },
+  {
+    name: "F2: bound receipt carrying empty worker",
+    args: t3(noSettings),
+    ledger: lines(receipt(), boundSelect({ worker: "" })),
+  },
+  {
+    name: "F2: bound receipt carrying null worker",
+    args: t3(noSettings),
+    ledger: lines(receipt(), boundSelect({ worker: null })),
+  },
+  {
+    name: "F2: bound receipt carrying worker omitting worker-run",
+    args: t3({ ...noSettings, "--worker-run": null }),
+    ledger: lines(receipt(), boundSelect({ worker: "thread-1" })),
+  },
+  {
+    name: "F2: bound receipt carrying worker matching observed childThreadId",
+    args: flags({ ...noSettings, "--observed": "obs.json" }),
+    prepare: ({ work }) =>
+      writeFileSync(
+        join(work, "obs.json"),
+        JSON.stringify({
+          childRunId: "run-1",
+          childThreadId: "thread-1",
+          provider: "claude",
+          model: "claude-opus-5-5",
+          effort: "high",
+          serviceTier: "default",
+        }),
+      ),
+    ledger: lines(receipt(), boundSelect({ worker: "thread-1" })),
+  },
+  {
+    name: "F2: bound receipt carrying worker mismatching observed childThreadId",
+    args: flags({ ...noSettings, "--observed": "obs.json" }),
+    prepare: ({ work }) =>
+      writeFileSync(
+        join(work, "obs.json"),
+        JSON.stringify({
+          childRunId: "run-1",
+          childThreadId: "thread-2",
+          provider: "claude",
+          model: "claude-opus-5-5",
+          effort: "high",
+          serviceTier: "default",
+        }),
+      ),
+    ledger: lines(receipt(), boundSelect({ worker: "thread-1" })),
+  },
+  {
+    name: "F2: bound worker mismatch reports --risk context mismatch first",
+    args: flags({ ...noSettings, "--risk": "high", "--observed": "obs.json" }),
+    prepare: ({ work }) =>
+      writeFileSync(
+        join(work, "obs.json"),
+        JSON.stringify({
+          childRunId: "run-1",
+          childThreadId: "thread-2",
+          provider: "claude",
+          model: "claude-opus-5-5",
+          effort: "high",
+          serviceTier: "default",
+        }),
+      ),
+    ledger: lines(receipt(), boundSelect({ worker: "thread-1" })),
+  },
+  {
+    name: "F2: bound worker mismatch with shadowed round defers before refusing",
+    args: flags({ ...noSettings, "--observed": "obs.json" }),
+    prepare: ({ work }) =>
+      writeFileSync(
+        join(work, "obs.json"),
+        JSON.stringify({
+          childRunId: "run-1",
+          childThreadId: "thread-2",
+          provider: "claude",
+          model: "claude-opus-5-5",
+          effort: "high",
+          serviceTier: "default",
+        }),
+      ),
+    ledger: lines(
+      receipt(),
+      boundSelect({ worker: "thread-1" }),
+      round({ repo: "s", ref: "PR-12", ref_identity: undefined }),
+    ),
     defers: true,
   },
   {
-    name: "F2: bound receipt carrying empty worker defers",
+    name: "F2: bound receipt carrying non-ASCII worker defers",
     args: t3(noSettings),
-    ledger: lines(receipt(), boundSelect({ worker: "" })),
+    ledger: lines(receipt(), boundSelect({ worker: "équipe-1" })),
+    defers: true,
+  },
+  {
+    name: "F2: bound receipt carrying DEL control char worker defers",
+    args: t3(noSettings),
+    ledger: lines(receipt(), boundSelect({ worker: "thread\u007f1" })),
+    defers: true,
+  },
+  {
+    name: "F2: bound receipt carrying low control char worker defers",
+    args: t3(noSettings),
+    ledger: lines(receipt(), boundSelect({ worker: "thread\u001f1" })),
+    defers: true,
+  },
+  {
+    name: "F2: bound receipt carrying non-string worker defers",
+    args: t3(noSettings),
+    ledger: lines(receipt(), boundSelect({ worker: 123 })),
     defers: true,
   },
 ];
