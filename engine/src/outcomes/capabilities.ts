@@ -295,13 +295,13 @@ export function probeCapabilityLines(
     : [...lines.slice(0, CAP), more(lines.length - CAP)];
 }
 
-export type DiscoveryOptionDiff = {
+type DiscoveryOptionDiff = {
   model: string;
   before: string[] | null;
   after: string[] | null;
 };
 
-export type DiscoveryDiff = {
+type DiscoveryDiff = {
   new_models: string[];
   removed_models: string[];
   changed_efforts: DiscoveryOptionDiff[];
@@ -399,7 +399,10 @@ function parseDiscovery(snapshot: unknown): readonly [Map<string, DiscoveryEntry
 const sameOptions = (a: string[] | null, b: string[] | null): boolean =>
   a === null || b === null ? a === b : a.length === b.length && a.every((v, i) => v === b[i]);
 
-/** Exact parity with Python `orch_capabilities.diff_discovery(expected, live)`. */
+/**
+ * Exact parity with Python `orch_capabilities.diff_discovery(expected, live)`.
+ * @public
+ */
 export function diffDiscovery(expected: unknown, live: unknown): DiscoveryDiff {
   const [before, expectedFields] = parseDiscovery(expected);
   const [after, liveFields] = parseDiscovery(live);
