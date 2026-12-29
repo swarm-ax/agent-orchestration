@@ -21,12 +21,12 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 
-import { parseTable, type Table } from "../plan-catalog/boundary.ts";
+import { parseReadinessTable, pyLinesOf, type Table } from "../plan-catalog/boundary.ts";
 import { heldItems, pauseView } from "../plan-catalog/pauses.ts";
-import { blankIndentedHeadings } from "../plan-catalog/queries.ts";
+import { blankIndentedHeadings, trimNoBom } from "../plan-catalog/queries.ts";
 import { headerDrift } from "./columns.ts";
 import type { PlanInput } from "./model.ts";
-import { decodeCell, hold, items, owner, refState, repo } from "./plan-fields.ts";
+import { hold, items, owner, refState, repo } from "./plan-fields.ts";
 import { shown } from "./text.ts";
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -82,7 +82,7 @@ export function readRegular(path: string, max: number): { bytes: Buffer } | { sk
 function itemsTable(text: string): { table?: Table; problem?: string } {
   let table: Table | undefined;
   try {
-    table = parseTable(Buffer.from(blankIndentedHeadings(text), "utf8"), true, decodeCell);
+    table = parseReadinessTable(Buffer.from(blankIndentedHeadings(text), "utf8"));
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     return { problem: reason.replace("Invalid Items table: ", "") };
@@ -90,9 +90,12 @@ function itemsTable(text: string): { table?: Table; problem?: string } {
   const drift = table === undefined ? undefined : headerDrift(table);
   if (drift !== undefined) return { problem: drift };
   if (table === undefined)
-    return text.split("\n").some((line) => line.trimStart().startsWith("|"))
+    return pyLinesOf(text).some((line) => trimNoBom(line.text).startsWith("|"))
       ? { problem: "no Items table inside a Current state section" }
       : {};
+  if (!table.columns.some((col) => col.key === "id")) {
+    return { problem: "no ID column in Items table" };
+  }
   const skipped = table.skipped ?? 0;
   const rows = `${skipped} row${skipped === 1 ? "" : "s"} wider or narrower than the header`;
   return skipped === 0 ? { table } : { table, problem: rows };

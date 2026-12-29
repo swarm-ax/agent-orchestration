@@ -22,7 +22,7 @@ const REPO_URL = pythonRegex(
  * Decode one table cell with `trimNoBom` (Python `str.strip()`, which matches `str.isspace()`
  * across all 0..0x10FFFF code points and keeps U+FEFF, U+200B, and U+180E).
  */
-export const decodeCell = (raw: string): string => trimNoBom(raw).split(CELL_ESCAPE).join("");
+const decodeCell = (raw: string): string => trimNoBom(raw).split(CELL_ESCAPE).join("");
 /** `_owning_thread` without a snapshot: the single valid `Owner thread:` of Current state. */
 export function owner(plain: readonly string[], end: number, maxChars: number): string | null {
   const values = scanFieldValues(plain.slice(0, end), OWNER).map(trimTicks);

@@ -1,6 +1,7 @@
 import { pythonRegex } from "../parity/regex.ts";
 import { scalarColumns } from "./crdt.ts";
 import type { Scalar } from "./crdt.ts";
+import { trimNoBom } from "./queries.ts";
 
 const fenceLine = pythonRegex("^ {0,3}(`{3,}|~{3,})(.*)$");
 const cellEscape = pythonRegex(String.raw`\\([\\|])`);
@@ -52,12 +53,36 @@ function linesOf(source: string): Line[] {
   });
 }
 
-function visibleLines(lines: Line[]): string[] {
+/** Universal newlines matching Python `open(..., newline="").readlines()` (\n, \r\n, \r). */
+export function pyLinesOf(source: string): Line[] {
+  const out: Line[] = [];
+  let start = 0;
+  for (let i = 0; i < source.length; i += 1) {
+    const code = source.charCodeAt(i);
+    if (code !== 0x0a && code !== 0x0d) continue;
+    const crlf = code === 0x0d && source.charCodeAt(i + 1) === 0x0a;
+    const eol = crlf ? "\r\n" : (source[i] ?? "");
+    out.push({ text: source.slice(start, i), offset: start, eol });
+    if (crlf) i += 1;
+    start = i + 1;
+  }
+  if (start < source.length || source.length === 0) {
+    out.push({ text: source.slice(start), offset: start, eol: "" });
+  }
+  return out;
+}
+
+const stripText = (raw: string, py: boolean): string => (py ? trimNoBom(raw) : raw.trim());
+const decodeWith = (raw: string, py: boolean): string =>
+  stripText(raw, py).split(cellEscape).join("");
+
+function visibleLines(lines: Line[], py = false): string[] {
   let fence = "";
   return lines.map(({ text }) => {
     const marker = fenceLine.exec(text);
     if (fence) {
-      if (marker?.[1]?.startsWith(fence) === true && (marker[2]?.trim() ?? "") === "") fence = "";
+      if (marker?.[1]?.startsWith(fence) === true && stripText(marker[2] ?? "", py) === "")
+        fence = "";
       return "";
     }
     if (!marker) return text;
@@ -70,8 +95,8 @@ export function visiblePlanLines(source: string): string[] {
   return visibleLines(linesOf(source));
 }
 
-export function cells(text: string): string[] {
-  const row = text.trim();
+function cellsWith(text: string, py: boolean): string[] {
+  const row = stripText(text, py);
   if (!row.startsWith("|") || !row.endsWith("|")) return [];
   const parts: string[] = [];
   let start = 1;
@@ -87,8 +112,12 @@ export function cells(text: string): string[] {
   return start === row.length ? parts : [];
 }
 
+export function cells(text: string): string[] {
+  return cellsWith(text, false);
+}
+
 export function decode(raw: string): string {
-  return raw.trim().split(cellEscape).join("");
+  return decodeWith(raw, false);
 }
 
 export const names = new Map<string, Key>([
@@ -106,9 +135,9 @@ export const names = new Map<string, Key>([
   ["thread", "threads"],
 ]);
 
-function header(text: string, decodeCell: (raw: string) => string = decode): Column[] {
-  const rawCells = cells(text);
-  const labels = rawCells.map(decodeCell);
+function header(text: string, py: boolean): Column[] {
+  const rawCells = cellsWith(text, py);
+  const labels = rawCells.map((raw) => decodeWith(raw, py));
   const legacy =
     !labels.some((name) => names.get(name.toLowerCase()) === "id") &&
     labels.some((name) => legacyTitle.test(name));
@@ -130,24 +159,25 @@ function section(visible: string[]): [number, number] | undefined {
   return [start, end === -1 ? visible.length : end];
 }
 
-function candidates(visible: string[], start: number, end: number): number[] {
+function candidates(visible: string[], start: number, end: number, py: boolean): number[] {
   const found: number[] = [];
   for (let i = start + 1; i < end; i += 1) {
-    if (visible[i - 1]?.trimStart().startsWith("|") === true) continue;
-    const columns = header(visible[i] ?? "");
+    if (stripText(visible[i - 1] ?? "", py).startsWith("|")) continue;
+    const columns = header(visible[i] ?? "", py);
     if (columns.some(({ key }) => key === "id") && columns.some(({ key }) => key === "state"))
       found.push(i);
   }
   return found;
 }
 
-function markers(visible: string[]): { starts: number[]; ends: number[] } {
+function markers(visible: string[], py: boolean): { starts: number[]; ends: number[] } {
   const starts: number[] = [];
   const ends: number[] = [];
   for (const [i, line] of visible.entries()) {
     if (!markerPrefix.test(line)) continue;
-    if (line.trim() === startMarker) starts.push(i);
-    else if (line.trim() === endMarker) ends.push(i);
+    const trimmed = stripText(line, py);
+    if (trimmed === startMarker) starts.push(i);
+    else if (trimmed === endMarker) ends.push(i);
     else fail("malformed marker");
   }
   return { starts, ends };
@@ -158,14 +188,14 @@ function readRows(
   first: number,
   end: number,
   columns: Column[],
-  decodeCell: (raw: string) => string = decode,
+  py: boolean,
 ): Map<string, string[]> {
   const rows = new Map<string, string[]>();
   const idIndex = columns.findIndex(({ key }) => key === "id");
   for (const line of visible.slice(first, end)) {
-    const row = cells(line);
+    const row = cellsWith(line, py);
     if (row.length !== columns.length) fail("row width differs from header");
-    const id = decodeCell(row[idIndex] ?? "");
+    const id = decodeWith(row[idIndex] ?? "", py);
     if (!itemId.test(id)) fail(`invalid item ID ${JSON.stringify(id)}`);
     if (rows.has(id)) fail(`duplicate item ID ${id}`);
     rows.set(id, row);
@@ -180,15 +210,15 @@ function readLenientRows(
   first: number,
   end: number,
   columns: Column[],
-  decodeCell: (raw: string) => string = decode,
+  py: boolean,
 ) {
   const rows = new Map<string, string[]>();
   const counts = new Map<string, number>();
   const idIndex = columns.findIndex(({ key }) => key === "id");
   let skipped = 0;
   for (const line of visible.slice(first, end)) {
-    const row = cells(line);
-    const id = decodeCell(row[idIndex] ?? "");
+    const row = cellsWith(line, py);
+    const id = decodeWith(row[idIndex] ?? "", py);
     counts.set(id, (counts.get(id) ?? 0) + 1);
     if (row.length !== columns.length) skipped += 1;
     else if (itemId.test(id) && !rows.has(id)) rows.set(id, row);
@@ -197,24 +227,19 @@ function readLenientRows(
   return { rows, skipped };
 }
 
-function readLayout(
-  visible: string[],
-  top: number,
-  sectionEnd: number,
-  decodeCell: (raw: string) => string = decode,
-) {
-  const columns = header(visible[top] ?? "", decodeCell);
+function readLayout(visible: string[], top: number, sectionEnd: number, py: boolean) {
+  const columns = header(visible[top] ?? "", py);
   const keys = columns.map(({ name, key }) => key ?? `custom:${name}`);
   if (columns.some(({ name }) => !name) || new Set(keys).size !== keys.length)
     fail("ambiguous column headers");
-  const separator = cells(visible[top + 1] ?? "");
+  const separator = cellsWith(visible[top + 1] ?? "", py);
   if (
     separator.length !== columns.length ||
-    !separator.every((cell) => separatorCell.test(cell.trim()))
+    !separator.every((cell) => separatorCell.test(stripText(cell, py)))
   )
     fail("invalid separator");
   let bottom = top + 2;
-  while (bottom < sectionEnd && visible[bottom]?.trimStart().startsWith("|") === true) bottom += 1;
+  while (bottom < sectionEnd && stripText(visible[bottom] ?? "", py).startsWith("|")) bottom += 1;
   return { columns, separator, bottom };
 }
 
@@ -239,24 +264,19 @@ function validateBounds(
   return marked;
 }
 
-/** `lenient` skips bad rows instead of failing, for read-only callers such as the local tick. */
-export function parseTable(
-  bytes: Buffer,
-  lenient = false,
-  decodeCell: (raw: string) => string = decode,
-): Table | undefined {
+function parseTableWith(bytes: Buffer, lenient: boolean, py: boolean): Table | undefined {
   const source = bytes.toString("utf8");
   if (!Buffer.from(source).equals(bytes)) fail("invalid UTF-8");
-  const lines = linesOf(source);
-  const visible = visibleLines(lines);
-  const { starts, ends } = markers(visible);
+  const lines = py ? pyLinesOf(source) : linesOf(source);
+  const visible = visibleLines(lines, py);
+  const { starts, ends } = markers(visible, py);
   const span = section(visible);
-  const found = span ? candidates(visible, ...span) : [];
+  const found = span ? candidates(visible, span[0], span[1], py) : [];
   if (found.length > 1) fail("multiple Items tables");
   const top = found[0];
   if (top === undefined && starts.length + ends.length === 0) return undefined;
   if (top === undefined || !span) fail("markers require an Items table inside Current state");
-  const { columns, separator, bottom } = readLayout(visible, top, span[1], decodeCell);
+  const { columns, separator, bottom } = readLayout(visible, top, span[1], py);
   const marked = validateBounds(starts, ends, top, bottom, span);
   return {
     source,
@@ -266,7 +286,17 @@ export function parseTable(
     columns,
     separator,
     ...(lenient
-      ? readLenientRows(visible, top + 2, bottom, columns, decodeCell)
-      : { rows: readRows(visible, top + 2, bottom, columns, decodeCell) }),
+      ? readLenientRows(visible, top + 2, bottom, columns, py)
+      : { rows: readRows(visible, top + 2, bottom, columns, py) }),
   };
+}
+
+/** `lenient` skips bad rows instead of failing, for read-only callers such as the local tick. */
+export function parseTable(bytes: Buffer, lenient = false): Table | undefined {
+  return parseTableWith(bytes, lenient, false);
+}
+
+/** Lenient table reader using Python `splitlines()` and `str.strip()` semantics throughout. */
+export function parseReadinessTable(bytes: Buffer): Table | undefined {
+  return parseTableWith(bytes, true, true);
 }

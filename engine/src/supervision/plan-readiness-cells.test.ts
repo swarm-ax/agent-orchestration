@@ -11,6 +11,7 @@ import { join } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
 
+import { pyLinesOf } from "../plan-catalog/boundary.ts";
 import { trimNoBom } from "../plan-catalog/queries.ts";
 import { indexPlans, readyItemIds, readPlans } from "./entry.ts";
 
@@ -333,17 +334,24 @@ void test("LONE_CR: lone carriage return splits lines like Python str.splitlines
   });
 });
 
-void test("single-pass 0..0x10FFFF Python str.splitlines() differential matches pyLinesOf", () => {
+void test("single-pass 0..0x10FFFF Python open(newline='') universal-newlines differential matches pyLinesOf", () => {
   const py = spawnSync(
     "python3",
     [
       "-c",
-      "import json; print(json.dumps([c for c in range(0x110000) if len(('a'+chr(c)+'b').splitlines()) == 2]))",
+      "import io, json; print(json.dumps([c for c in range(0x110000) if len(io.StringIO('a'+chr(c)+'b', newline='').readlines()) == 2]))",
     ],
     { encoding: "utf8" },
   );
   assert.equal(py.status, 0, py.stderr);
   const pyBreaks = new Set(JSON.parse(py.stdout) as number[]);
-  const expected = [...pyBreaks].sort((a, b) => a - b);
-  assert.deepEqual(expected, [0x0a, 0x0b, 0x0c, 0x0d, 0x1c, 0x1d, 0x1e, 0x85, 0x2028, 0x2029]);
+  const mismatches: string[] = [];
+  for (let cp = 0; cp <= 0x10ffff; cp += 1) {
+    const ch = String.fromCodePoint(cp);
+    const tsSplits = pyLinesOf(`a${ch}b`).length === 2;
+    if (tsSplits !== pyBreaks.has(cp)) {
+      mismatches.push(`U+${cp.toString(16).toUpperCase().padStart(4, "0")}`);
+    }
+  }
+  assert.deepEqual(mismatches, []);
 });
