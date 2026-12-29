@@ -39,7 +39,10 @@ export { selectAncestors };
 export type BoundGuard = { workerRun: string; worker?: string };
 
 function isAsciiWorker(text: string): boolean {
-  for (let at = 0; at < text.length; at++) if (text.charCodeAt(at) > 0x7f) return false;
+  for (let at = 0; at < text.length; at++) {
+    const code = text.charCodeAt(at);
+    if (code < 0x20 || code > 0x7e) return false;
+  }
   return true;
 }
 

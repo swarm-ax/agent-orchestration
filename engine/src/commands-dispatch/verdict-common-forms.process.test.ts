@@ -571,6 +571,18 @@ const cases: Case[] = [
     defers: true,
   },
   {
+    name: "F2: bound receipt carrying DEL control char worker defers",
+    args: t3(noSettings),
+    ledger: lines(receipt(), boundSelect({ worker: "thread\u007f1" })),
+    defers: true,
+  },
+  {
+    name: "F2: bound receipt carrying low control char worker defers",
+    args: t3(noSettings),
+    ledger: lines(receipt(), boundSelect({ worker: "thread\u001f1" })),
+    defers: true,
+  },
+  {
     name: "F2: bound receipt carrying non-string worker defers",
     args: t3(noSettings),
     ledger: lines(receipt(), boundSelect({ worker: 123 })),
