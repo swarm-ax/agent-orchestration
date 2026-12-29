@@ -329,3 +329,36 @@ for (const event of ["select", "complete"])
     ])
       compare(label, [{ ...row, ...patch }], start, false, 0);
   });
+
+void test("scope ignores a reviewed plan only on a different merge base", () => {
+  const { g, start, middle, compare } = fixture("plan-chain");
+  g("remote", "set-url", "origin", "https://github.com/team/example.git");
+  const label = "github.com/team/example#7";
+  const [work] = compare("topic", []);
+  assert.ok(work);
+  const review = { ...work, event: "review-round", result: "clean" };
+  compare(label, [work, review], middle);
+  compare(label, [work, review]);
+  compare(label, [{ ...work, base: start.toUpperCase() }, review]);
+  compare(label, [work, review, { ...work, base: middle }, { ...review, base: middle }], middle);
+  compare(label, [{ ...work, head: middle }, review], start, false, 3);
+});
+
+void test("scope keeps uncertain local rows on the effective base fail closed", () => {
+  const { g, start, middle, compare } = fixture("plan-bad");
+  g("remote", "set-url", "origin", "https://github.com/team/example.git");
+  const label = "github.com/team/example#7";
+  const [work] = compare("topic", []);
+  assert.ok(work);
+  const review = { ...work, event: "review-round", result: "clean" };
+  compare(label, [{ ...work, ref: "PR-007" }], middle, false, 0);
+  for (const row of [
+    { ...work, ref: "other" },
+    { ...review, ref: "other" },
+  ]) {
+    compare(label, [row], middle);
+    compare(label, [row], start, false, 0);
+    compare(label, [{ ...row, base: start.toUpperCase() }], start, false, 0);
+    compare(label, [{ ...row, base: "invalid" }], middle, false, 0);
+  }
+});
