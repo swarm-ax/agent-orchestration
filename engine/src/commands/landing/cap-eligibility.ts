@@ -47,7 +47,12 @@ const primaryAuthor = (row: Row, slot: Row) =>
   row.head === slot.head &&
   rev.truthy(row.model) &&
   roles.includes(String(row.role));
-function scopeEvidence({ ref_identity: _identity, ref_shadow: _shadow, ...evidence }: Row) {
+function scopeEvidence({
+  ref: _ref,
+  ref_identity: _identity,
+  ref_shadow: _shadow,
+  ...evidence
+}: Row) {
   return evidence;
 }
 

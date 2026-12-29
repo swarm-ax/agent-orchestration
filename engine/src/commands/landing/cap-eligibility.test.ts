@@ -29,10 +29,10 @@ void test("rev-list failure asks for the missing author history in the right che
   ]);
 });
 
-void test("scope evidence ignores only ref_identity and ref_shadow metadata", () => {
+void test("scope evidence ignores ref metadata and equivalent cap reference spellings", () => {
   const base = "a".repeat(40);
   const head = "b".repeat(40);
-  const ref = "PR-7";
+  const ref = "github.com/org/demo#7";
   const repo = "demo";
   const author = {
     event: "implementation",
@@ -50,6 +50,7 @@ void test("scope evidence ignores only ref_identity and ref_shadow metadata", ()
     entries: [
       [0, row({})],
       [1, row({ ref_identity: "old", ref_shadow: "new" })],
+      [2, row({ ref: "github.com/ORG/DEMO#7" })],
     ],
   } as unknown as RC;
   assert.equal(
