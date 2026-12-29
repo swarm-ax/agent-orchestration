@@ -1,11 +1,11 @@
 // Read-only checks and race detection for a single implementer selection.
-import { statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { dirname, relative } from "node:path";
 
 import { parseJson } from "../selection/io.ts";
 import { deferNow } from "../shared/result.ts";
 import type { Target } from "./common.ts";
-import type { LogCheckout } from "./log-repo.ts";
+import { toplevel, type LogCheckout } from "./log-repo.ts";
 import { ledgerLines, suffixesOf } from "./reader.ts";
 import { appendPreflight } from "./store.ts";
 
@@ -16,7 +16,13 @@ export function safeAttemptTarget(target: Target, checked: LogCheckout): void {
   } catch {
     deferNow("handback ledger folder needs Python");
   }
-  const fromCheckout = relative(checked.root.cwd, target.real);
+  let checkout: string;
+  try {
+    checkout = realpathSync(toplevel(checked.root) ?? checked.root.cwd);
+  } catch {
+    return deferNow("checkout path needs Python");
+  }
+  const fromCheckout = relative(checkout, target.real);
   if (fromCheckout === "" || (!fromCheckout.startsWith("../") && fromCheckout !== ".."))
     deferNow("handback ledger inside checkout");
   appendPreflight(target.real);

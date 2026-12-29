@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { symlinkSync } from "node:fs";
 import { join } from "node:path";
 
@@ -52,6 +53,17 @@ const cases: Case[] = [
   d("full with an unverified forge ref defers untouched", [sel({}, "--ref", "o/r#12", "--full")]),
   d("full with an unsafe lock defers untouched", [sel({}, "--full")], {
     setup: (box) => symlinkSync("missing", join(box.home, "ledger.jsonl.write.lock.sqlite-wal")),
+  }),
+  d("full defers when the ledger is in the enclosing checkout", [sel({}, "--full")], {
+    setup: (box) =>
+      execFileSync("git", ["init", "-q", box.base], {
+        env: {
+          PATH: process.env.PATH ?? "",
+          HOME: box.home,
+          GIT_CONFIG_GLOBAL: "/dev/null",
+          GIT_CONFIG_NOSYSTEM: "1",
+        },
+      }),
   }),
 ];
 await runCases(cases);
