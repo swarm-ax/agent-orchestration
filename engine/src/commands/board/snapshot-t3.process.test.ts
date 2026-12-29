@@ -125,7 +125,7 @@ await byteParity(
   false,
 );
 
-await test("T3 dispatcher defers before creating or replacing an output without a bridge", async (context) => {
+await test("T3 dispatcher rejects invalid output and defers unsupported environments before writes", async (context) => {
   const cwd = mkdtempSync(join(tmpdir(), "snapshot-dispatch-"));
   try {
     mkdirSync(join(cwd, "plans"));
@@ -140,11 +140,14 @@ await test("T3 dispatcher defers before creating or replacing an output without 
     const before = readdirSync(cwd);
     for (const arg of ["\x1c", "\x1d", "\x1e", "\x1f", " \x1c\t"]) {
       const args = [...listingArgs, "--out", arg];
+      const expected = oracleSnapshot(cwd, env, args);
+      assert.equal(expected.status, 1);
       assert.deepEqual(dispatch(cwd, env, args), {
-        status: "defer",
-        reason: "empty path is an argparse error",
+        status: "handled",
+        exitCode: expected.status,
+        stdout: expected.stdout.toString(),
+        stderr: expected.stderr.toString(),
       });
-      assert.equal(oracleSnapshot(cwd, env, args).status, 1);
       assert.deepEqual(readdirSync(cwd), before);
     }
     const warnings = { ...env, PYTHONWARNDEFAULTENCODING: "1" };

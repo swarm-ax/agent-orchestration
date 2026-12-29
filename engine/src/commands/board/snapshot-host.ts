@@ -6,7 +6,7 @@ import { deferNow } from "../selection/types.ts";
 import { lexical, pathFlag, THREAD_ID_MAX, type Parsed } from "./args.ts";
 import { requireRealHost } from "./refusals.ts";
 import { absent, requireQuietHost, type BoardEnv } from "./sandbox.ts";
-import { nonAscii, snapshotLimit, snapshotPolicy } from "./snapshot-options.ts";
+import { boardLimit, nonAscii, snapshotLimit, snapshotPolicy } from "./snapshot-options.ts";
 import { checkBoardCaller } from "./state.ts";
 
 export { printable } from "../../host/text.ts";
@@ -16,12 +16,11 @@ export type { BoardEnv } from "./sandbox.ts";
 const provenPythonStartup = new Set(["PYTHONIOENCODING", "PYTHONUTF8", "PYTHONDONTWRITEBYTECODE"]);
 
 /** With no assets, an explicit T3 snapshot reads only repository policy before its listing. */
-function requireSnapshotPolicy(env: BoardEnv, parsed: Parsed): void {
+function requireSnapshotPolicy(env: BoardEnv, parsed: Parsed): number {
   checkBoardCaller(env.env ?? process.env, parsed);
   const root = checkoutRoot(env.cwd, env.env);
   if (nonAscii(root)) deferNow("path form needs Python");
-  if (snapshotPolicy(root).fields.has("Board"))
-    deferNow("repository policy overrides Board options");
+  return boardLimit(snapshotPolicy(root), THREAD_ID_MAX);
 }
 
 export function requireSnapshotEnvironment(vars: NodeJS.ProcessEnv): void {
@@ -54,7 +53,7 @@ export function requireSnapshotHost(env: BoardEnv, parsed: Parsed, t3: boolean):
   if (t3 && (nonAscii(env.cwd) || nonAscii(env.assetsPath) || lexical.test(env.assetsPath)))
     deferNow("path form needs Python");
   if (!absent(resolve(env.cwd, env.assetsPath))) requireRealHost(env, parsed);
-  else if (t3) requireSnapshotPolicy(env, parsed);
+  else if (t3) return requireSnapshotPolicy(env, parsed);
   else requireQuietHost(env);
   return THREAD_ID_MAX;
 }

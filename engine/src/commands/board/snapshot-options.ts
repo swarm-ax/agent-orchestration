@@ -52,6 +52,10 @@ export function snapshotLimit(env: BoardEnv, repo: string | undefined): number {
     deferNow("snapshot repo needs Python");
   let policy = snapshotPolicy(repo === undefined ? checkoutRoot(cwd, vars) : cwd);
   if (repo !== undefined && !policy.found) policy = snapshotPolicy(checkoutRoot(cwd, vars));
+  return boardLimit(policy, fallback);
+}
+
+export function boardLimit(policy: ReturnType<typeof snapshotPolicy>, fallback: number): number {
   const raw = policy.fields.get("Board");
   if (raw === undefined) return fallback;
   const match = BOARD_LIMIT.exec(raw);
