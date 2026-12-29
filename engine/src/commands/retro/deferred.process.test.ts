@@ -426,6 +426,40 @@ void test("r1 differential parity regressions for F1-F8 against orch.py", () => 
         requested: "direct",
         expectedExit: 3,
       },
+      {
+        name: "R2-1: semicolon inside [...] High risk glob matches src/a/x.ts",
+        policy:
+          '- Retro lanes: {"default": "direct"}\n- Retro land: true\n- High risk: src/[a;b]/**\n',
+        file: "src/a/x.ts",
+        requested: "direct",
+        expectedExit: 0,
+      },
+      {
+        name: "R2-1: semicolon inside (...) High risk glob matches src/(a;b)/x",
+        policy:
+          '- Retro lanes: {"default": "direct"}\n- Retro land: true\n- High risk: src/(a;b)/**\n',
+        file: "src/(a;b)/x",
+        requested: "direct",
+        expectedExit: 0,
+      },
+      {
+        name: "R2-1: semicolon inside (...) High risk glob does not match b)/x",
+        policy:
+          '- Retro lanes: {"default": "direct"}\n- Retro land: true\n- High risk: src/(a;b)/**\n',
+        file: "b)/x",
+        requested: "direct",
+        expectedExit: 0,
+      },
+      {
+        name: "R2-2: unknown key alongside auto_activating_exclude is ignored",
+        policy:
+          '- Retro lanes: {"default": "direct"}\n- Retro land: true\n' +
+          "- High risk: class:auto-activating\n" +
+          '- Review-options: {"auto_activating_exclude": [".github/**"], "future_unknown_opt": "bogus"}\n',
+        file: ".github/workflows/ci.yml",
+        requested: "direct",
+        expectedExit: 0,
+      },
     ];
 
     for (const [idx, s] of scenarios.entries()) {
@@ -449,6 +483,32 @@ void test("r1 differential parity regressions for F1-F8 against orch.py", () => 
         oracle,
         s.name,
       );
+    }
+
+    // R2-2: invalid other known Review-options key alongside auto_activating_exclude defers to Python.
+    for (const [idx, badKey] of ["post_cap_fix_review", "cross_family_high_risk"].entries()) {
+      const repo = makeRepoWithFile(
+        `r2-2-${idx}`,
+        '- Retro lanes: {"default": "direct"}\n- Retro land: true\n' +
+          "- High risk: class:auto-activating\n" +
+          `- Review-options: {"auto_activating_exclude": [".github/**"], "${badKey}": "bogus"}\n`,
+        ".github/workflows/ci.yml",
+      );
+      const argv = [
+        "--repo",
+        "demo",
+        "--landing-lane",
+        "direct",
+        "--base",
+        repo.base,
+        "--head",
+        repo.head,
+      ];
+      const ts = runRetroUpstream("retro-check", argv, { cwd: repo.dir, assetsPath, env });
+      const oracle = py(repo.dir, argv, env);
+      assert.equal(ts.status, "defer", `R2-2: ${badKey}`);
+      assert.equal(oracle.exitCode, 0, `R2-2 oracle exit: ${badKey}`);
+      assert.ok(oracle.stdout.includes("lane reviewed-pr"), `R2-2 oracle lane: ${badKey}`);
     }
 
     // F5: merge-base is resolved before validating preferences.retro.default_lane.

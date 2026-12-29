@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { riskPathMatcher } from "../review/risk-paths.ts";
+import { deferralReason } from "../shared/result.ts";
 import {
   classifyLandingChanges,
   isValidHighRiskField,
@@ -49,6 +50,63 @@ void test("retroRiskMatcher rejects invalid auto_activating_exclude lists (F7)",
   const matcher = retroRiskMatcher(fields);
   assert.ok(matcher !== undefined);
   assert.equal(matcher(".github/workflows/ci.yml", false), true);
+});
+
+void test("retroRiskMatcher preserves semicolons inside [...] and (...) (R2-1)", () => {
+  const bracket = retroRiskMatcher(new Map([["High risk", "src/[a;b]/**"]]));
+  assert.ok(bracket !== undefined);
+  assert.equal(bracket("src/a/x.ts", false), true);
+  assert.equal(bracket("src/b/x.ts", false), true);
+  assert.equal(bracket("src/c/x.ts", false), false);
+  assert.equal(bracket("b]/x", false), false);
+
+  const paren = retroRiskMatcher(new Map([["High risk", "src/(a;b)/**"]]));
+  assert.ok(paren !== undefined);
+  assert.equal(paren("src/(a;b)/x", false), true);
+  assert.equal(paren("b)/x", false), false);
+});
+
+void test("retroRiskMatcher defers when auto_activating_exclude shares Review-options with another known key (R2-2)", () => {
+  for (const key of ["post_cap_fix_review", "cross_family_high_risk"]) {
+    const fields = new Map([
+      ["High risk", "class:auto-activating"],
+      [
+        "Review-options",
+        JSON.stringify({ auto_activating_exclude: [".github/**"], [key]: "bogus" }),
+      ],
+    ]);
+    assert.throws(
+      () => retroRiskMatcher(fields),
+      (err: unknown) => deferralReason(err) !== undefined,
+      key,
+    );
+  }
+
+  // Unknown keys must continue to be ignored.
+  const unknown = retroRiskMatcher(
+    new Map([
+      ["High risk", "class:auto-activating"],
+      [
+        "Review-options",
+        JSON.stringify({ auto_activating_exclude: [".github/**"], future_unknown_opt: "bogus" }),
+      ],
+    ]),
+  );
+  assert.ok(unknown !== undefined);
+  assert.equal(unknown(".github/workflows/ci.yml", false), false);
+
+  // Without class:auto-activating, other known Review-options keys do not force a defer.
+  const noAuto = retroRiskMatcher(
+    new Map([
+      ["High risk", "src/**"],
+      [
+        "Review-options",
+        JSON.stringify({ auto_activating_exclude: [".github/**"], post_cap_fix_review: "bogus" }),
+      ],
+    ]),
+  );
+  assert.ok(noAuto !== undefined);
+  assert.equal(noAuto("src/a.ts", false), true);
 });
 
 void test("parseRetroLand unwraps outer backticks and validates shell command", () => {
