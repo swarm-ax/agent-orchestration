@@ -294,7 +294,7 @@ export function boardRanking(input: BoardRankingInput): BoardRankingResult {
     const identity = new BacklogIdentity(
       repo,
       config.aliases,
-      cache.states.map(({ repo, number, state, fresh }) => ({ repo, number, state, fresh })),
+      cache.states.map((s) => ({ repo: s.repo, number: s.number, state: s.state, fresh: s.fresh })),
     );
     return projectRanking(input, config, cache, identity);
   } catch (error) {
