@@ -82,7 +82,24 @@ export const EXCLUSIVE_TESTS = new Set([
 export const DEFAULT_PROCESS_WEIGHT = 4;
 // Hosted CI duration estimates in seconds, keyed by engine-relative test path.
 // Durations that round to zero use 0.1 s so these files contribute to shard balance.
-export const processWeights = loadProcessWeights().weights;
+let loadedProcessWeights: Map<string, number> | undefined;
+function getProcessWeights(): Map<string, number> {
+  loadedProcessWeights ??= loadProcessWeights(undefined, {
+    disallowedKeys: new Set([...NATIVE_TESTS, ...EXCLUSIVE_TESTS]),
+  }).weights;
+  return loadedProcessWeights;
+}
+export const processWeights: Map<string, number> = new Proxy(new Map<string, number>(), {
+  get(_target, prop) {
+    const map = getProcessWeights();
+    const value: unknown = Reflect.get(map, prop, map);
+    if (typeof value === "function") {
+      return (...args: unknown[]) =>
+        Reflect.apply(value as (...inner: unknown[]) => unknown, map, args);
+    }
+    return value;
+  },
+});
 
 function processWeight(path: string): number {
   return processWeights.get(normalizeEnginePath(path)) ?? DEFAULT_PROCESS_WEIGHT;

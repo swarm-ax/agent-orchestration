@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { execFileSync, spawnSync } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 
 import { scratchRoot } from "./scratch-root.ts";
@@ -59,4 +59,62 @@ void test("gitChangedPaths pins --no-renames so a cross-area git mv selects the 
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+void test("select-process-tests CLI exits 0 with full=true and 4 shards when weights.d has a malformed fragment", (t) => {
+  const root = mkdtempSync(join(scratchRoot(), "ao-select-bad-fragment-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const engineRoot = resolve(import.meta.dirname, "..");
+  cpSync(join(engineRoot, "tooling"), join(root, "engine/tooling"), { recursive: true });
+  mkdirSync(join(root, "engine/src"), { recursive: true });
+  symlinkSync(
+    join(engineRoot, "src/lifecycle-supervisor.ts"),
+    join(root, "engine/src/lifecycle-supervisor.ts"),
+  );
+  writeFileSync(join(root, "engine/package.json"), '{"type":"module"}\n');
+  symlinkSync(join(engineRoot, "node_modules"), join(root, "engine/node_modules"));
+  for (const name of ["a", "b", "c", "d"]) {
+    writeRepoFile(root, `engine/src/area/${name}.process.test.ts`, "export const ok = true;\n");
+  }
+  const gitEnv = {
+    ...process.env,
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_AUTHOR_NAME: "Test",
+    GIT_AUTHOR_EMAIL: "test@example.invalid",
+    GIT_COMMITTER_NAME: "Test",
+    GIT_COMMITTER_EMAIL: "test@example.invalid",
+  };
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd: root, env: gitEnv, encoding: "utf8" }).trim();
+  git("init", "-q");
+  git("add", "-A");
+  git("commit", "-qm", "base");
+  const base = git("rev-parse", "HEAD");
+  writeRepoFile(root, "engine/tooling/test-timing/weights.d/bad.json", "{not valid json");
+  git("add", "-A");
+  git("commit", "-qm", "bad fragment");
+
+  const proc = spawnSync(
+    process.execPath,
+    [
+      join(root, "engine/tooling/select-process-tests.ts"),
+      "--event",
+      "pull_request",
+      "--base",
+      base,
+      "--json",
+    ],
+    { cwd: join(root, "engine"), encoding: "utf8" },
+  );
+  assert.equal(proc.status, 0, proc.stderr + proc.stdout);
+  const lines = proc.stdout.trim().split("\n");
+  const parsed = JSON.parse(lines.at(-1) ?? "{}") as {
+    full: boolean;
+    shards: string[];
+    shardCount: number;
+  };
+  assert.equal(parsed.full, true);
+  assert.equal(parsed.shardCount, 4);
+  assert.deepEqual(parsed.shards, ["1/4", "2/4", "3/4", "4/4"]);
 });

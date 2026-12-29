@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { appendFileSync, globSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, globSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { join, posix, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
@@ -256,29 +256,64 @@ function isErrnoCode(error: unknown, code: string): boolean {
   );
 }
 
+function readFragmentText(
+  repoPath: string,
+  engineRoot: string,
+  customReader: ((engineRelPath: string) => string) | undefined,
+): { ok: true; text: string | undefined } | { ok: false; reason: string } {
+  const engineRelPath = repoPath.slice("engine/".length);
+  if (customReader !== undefined) {
+    try {
+      return { ok: true, text: customReader(engineRelPath) };
+    } catch (error) {
+      if (isErrnoCode(error, "ENOENT")) return { ok: true, text: undefined };
+      return { ok: false, reason: `weight fragment read failed ${repoPath}: ${String(error)}` };
+    }
+  }
+  const fullPath = join(engineRoot, engineRelPath);
+  let stat: ReturnType<typeof lstatSync>;
+  try {
+    stat = lstatSync(fullPath);
+  } catch (error) {
+    if (isErrnoCode(error, "ENOENT")) return { ok: true, text: undefined };
+    return { ok: false, reason: `weight fragment stat failed ${repoPath}: ${String(error)}` };
+  }
+  if (!stat.isFile()) {
+    return { ok: false, reason: `weight fragment must be a regular file: ${repoPath}` };
+  }
+  try {
+    return { ok: true, text: readFileSync(fullPath, "utf8") };
+  } catch (error) {
+    if (isErrnoCode(error, "ENOENT")) return { ok: true, text: undefined };
+    return { ok: false, reason: `weight fragment read failed ${repoPath}: ${String(error)}` };
+  }
+}
+
 function readFragmentTests(
   fragmentPaths: readonly string[],
-  readSource: (engineRelPath: string) => string,
+  engineRoot: string,
+  customReader: ((engineRelPath: string) => string) | undefined,
   candidateSet: ReadonlySet<string>,
 ): { ok: true; files: string[] } | { ok: false; reason: string } {
   const selected = new Set<string>();
   for (const repoPath of fragmentPaths) {
-    const engineRelPath = repoPath.slice("engine/".length);
-    let text: string;
-    try {
-      text = readSource(engineRelPath);
-    } catch (error) {
-      if (isErrnoCode(error, "ENOENT")) continue;
-      return { ok: false, reason: `weight fragment read failed ${repoPath}: ${String(error)}` };
-    }
+    const read = readFragmentText(repoPath, engineRoot, customReader);
+    if (!read.ok) return read;
+    if (read.text === undefined) continue;
     let parsed: Map<string, number>;
     try {
-      parsed = parseWeightFragment(text, repoPath);
+      parsed = parseWeightFragment(read.text, repoPath);
     } catch (error) {
       return { ok: false, reason: `invalid weight fragment ${repoPath}: ${String(error)}` };
     }
     for (const key of parsed.keys()) {
-      if (candidateSet.has(key)) selected.add(key);
+      if (!candidateSet.has(key)) {
+        return {
+          ok: false,
+          reason: `weight fragment ${repoPath} references non-eligible test: ${key}`,
+        };
+      }
+      selected.add(key);
     }
   }
   return { ok: true, files: [...selected].sort(cmp) };
@@ -364,9 +399,14 @@ function collectSelectedTests(
 export function selectProcessTests(options: ProcessSelectionOptions): ProcessSelectionResult {
   const repoRoot = options.repoRoot ?? resolve(import.meta.dirname, "../..");
   const engineRoot = join(repoRoot, "engine");
-  const weights = options.weights ?? processWeights;
   const allFiles = options.allFiles ?? discoverEngineFiles(engineRoot);
   const candidates = candidateProcessTests(allFiles);
+  let weights: ReadonlyMap<string, number>;
+  try {
+    weights = options.weights ?? new Map(processWeights);
+  } catch (error) {
+    return buildResult(candidates, true, `process weights failed: ${String(error)}`, new Map());
+  }
   const failClosed = (reason: string) => buildResult(candidates, true, reason, weights);
   if (options.event !== "pull_request") {
     return failClosed(`event=${options.event === "" ? "unknown" : options.event}`);
@@ -378,12 +418,10 @@ export function selectProcessTests(options: ProcessSelectionOptions): ProcessSel
   if (classified.engineChanged.length === 0 && classified.weightFragments.length === 0) {
     return buildResult([], false, "no engine paths changed", weights);
   }
-  const readSource =
-    options.readSource ??
-    ((engineRelPath: string) => readFileSync(join(engineRoot, engineRelPath), "utf8"));
   const fragmentSelection = readFragmentTests(
     classified.weightFragments,
-    readSource,
+    engineRoot,
+    options.readSource,
     new Set(candidates),
   );
   if (!fragmentSelection.ok) return failClosed(fragmentSelection.reason);
@@ -397,6 +435,9 @@ export function selectProcessTests(options: ProcessSelectionOptions): ProcessSel
       weights,
     );
   }
+  const readSource =
+    options.readSource ??
+    ((engineRelPath: string) => readFileSync(join(engineRoot, engineRelPath), "utf8"));
   let reverse: Map<string, Set<string>>;
   try {
     reverse = buildReverseImportGraph(allFiles, readSource);
@@ -431,9 +472,15 @@ function runCli(): void {
   } catch (error) {
     const repoRoot = resolve(import.meta.dirname, "../..");
     const candidates = candidateProcessTests(discoverEngineFiles(join(repoRoot, "engine")));
-    result = buildResult(candidates, true, `selector error: ${String(error)}`, processWeights);
+    result = buildResult(candidates, true, `selector error: ${String(error)}`, new Map());
   }
-  const errPrefix = ["missing ", "git diff failed", "import graph failed", "selector error"];
+  const errPrefix = [
+    "missing ",
+    "git diff failed",
+    "import graph failed",
+    "process weights failed",
+    "selector error",
+  ];
   if (
     values.event === "pull_request" &&
     result.full &&

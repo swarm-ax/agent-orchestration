@@ -72,9 +72,9 @@ function assertProcessWeightHealth(options: {
   snapshot: ReadonlyMap<string, number>;
   fragments: ReadonlyMap<string, ReadonlyMap<string, number>>;
   existing: ReadonlySet<string>;
-  eligibleCount: number;
+  eligible: ReadonlySet<string>;
 }): void {
-  const maxStaleSnapshot = Math.max(25, Math.ceil(options.eligibleCount * 0.05));
+  const maxStaleSnapshot = Math.max(25, Math.ceil(options.eligible.size * 0.05));
   const staleSnapshot = [...options.snapshot.keys()].filter((file) => !options.existing.has(file));
   assert.ok(
     staleSnapshot.length <= maxStaleSnapshot,
@@ -87,11 +87,11 @@ function assertProcessWeightHealth(options: {
   assert.deepEqual(invalidSnapshot, [], "Process weights must be positive finite numbers");
   const seenFragmentKeys = new Map<string, string>();
   for (const [name, entries] of options.fragments) {
-    const staleFragment = [...entries.keys()].filter((file) => !options.existing.has(file));
+    const disallowedFragment = [...entries.keys()].filter((file) => !options.eligible.has(file));
     assert.deepEqual(
-      staleFragment,
+      disallowedFragment,
       [],
-      `Remove stale keys from weights.d/${name}: ${staleFragment.join(", ")}`,
+      `Remove non-eligible or stale keys from weights.d/${name}: ${disallowedFragment.join(", ")}`,
     );
     const invalidFragment = [...entries].filter(
       ([, weight]) => !Number.isFinite(weight) || weight <= 0,
@@ -113,8 +113,17 @@ function assertProcessWeightHealth(options: {
   }
 }
 
-void test("snapshot stale drift is bounded while fragment stale keys and excess drift fail", () => {
-  const existing = new Set(["src/a.process.test.ts"]);
+void test("snapshot stale drift is bounded while fragment stale, disallowed, and excess drift fail", () => {
+  const existing = new Set([
+    "src/a.process.test.ts",
+    "src/core/policy-native.process.test.ts",
+    "src/daemon.process.test.ts",
+    "src/unit.test.ts",
+  ]);
+  const eligible = new Set([
+    "src/a.process.test.ts",
+    ...Array.from({ length: 99 }, (_, i) => `src/ok-${i}.process.test.ts`),
+  ]);
   const withinTolerance = new Map<string, number>(
     Array.from({ length: 25 }, (_, i) => [`src/stale-${i}.process.test.ts`, 1]),
   );
@@ -123,7 +132,7 @@ void test("snapshot stale drift is bounded while fragment stale keys and excess 
       snapshot: withinTolerance,
       fragments: new Map(),
       existing,
-      eligibleCount: 100,
+      eligible,
     }),
   );
 
@@ -135,21 +144,28 @@ void test("snapshot stale drift is bounded while fragment stale keys and excess 
         snapshot: overTolerance,
         fragments: new Map(),
         existing,
-        eligibleCount: 100,
+        eligible,
       }),
     /refresh-weights\.ts/u,
   );
 
-  assert.throws(
-    () =>
-      assertProcessWeightHealth({
-        snapshot: new Map([["src/a.process.test.ts", 1]]),
-        fragments: new Map([["bad.json", new Map([["src/deleted.process.test.ts", 70]])]]),
-        existing,
-        eligibleCount: 100,
-      }),
-    /weights\.d\/bad\.json/u,
-  );
+  for (const [name, key] of [
+    ["stale.json", "src/deleted.process.test.ts"],
+    ["native.json", "src/core/policy-native.process.test.ts"],
+    ["exclusive.json", "src/daemon.process.test.ts"],
+    ["unit.json", "src/unit.test.ts"],
+  ] as const) {
+    assert.throws(
+      () =>
+        assertProcessWeightHealth({
+          snapshot: new Map([["src/a.process.test.ts", 1]]),
+          fragments: new Map([[name, new Map([[key, 70]])]]),
+          existing,
+          eligible,
+        }),
+      new RegExp(`weights\\.d/${name.replace(".", "\\.")}`, "u"),
+    );
+  }
 });
 
 void test("the four and eight process shards cover and balance the eligible tests", () => {
@@ -160,14 +176,16 @@ void test("the four and eight process shards cover and balance the eligible test
     .filter((file) => isProcessGroupTest(file))
     .sort();
   const existing = new Set(files);
-  const loaded = loadProcessWeights(join(engineRoot, "tooling/test-timing"));
+  const loaded = loadProcessWeights(join(engineRoot, "tooling/test-timing"), {
+    disallowedKeys: new Set([...NATIVE_TESTS, ...EXCLUSIVE_TESTS]),
+  });
   // The native and exclusive groups run separately and do not need shard weights.
   const eligible = files.filter((file) => !NATIVE_TESTS.has(file) && !EXCLUSIVE_TESTS.has(file));
   assertProcessWeightHealth({
     snapshot: loaded.snapshot,
     fragments: loaded.fragments,
     existing,
-    eligibleCount: eligible.length,
+    eligible: new Set(eligible),
   });
   const missing = eligible.filter((file) => !processWeights.has(file));
   assert.ok(

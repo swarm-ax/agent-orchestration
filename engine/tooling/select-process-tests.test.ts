@@ -1,11 +1,20 @@
 import assert from "node:assert/strict";
-import { globSync, readFileSync } from "node:fs";
+import {
+  globSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join, posix, resolve } from "node:path";
 import test from "node:test";
 
 import fc from "fast-check";
 
 import { extractRelativeImports } from "./engine-source-hash.ts";
+import { scratchRoot } from "./scratch-root.ts";
 import {
   MUST_ANSWER_TEST,
   TARGET_SHARD_WEIGHT,
@@ -268,6 +277,21 @@ void test("weights.d fragments select only declared tests, ignore deletions, and
       "engine/tooling/test-timing/process-weights.json",
       '{"src/alpha/a.process.test.ts": 95}',
     ],
+    [
+      "native test key",
+      "engine/tooling/test-timing/weights.d/native.json",
+      '{"src/core/policy-native.process.test.ts": 95}',
+    ],
+    [
+      "exclusive test key",
+      "engine/tooling/test-timing/weights.d/exclusive.json",
+      '{"src/daemon.process.test.ts": 95}',
+    ],
+    [
+      "non-eligible key",
+      "engine/tooling/test-timing/weights.d/unknown.json",
+      '{"src/alpha/nonexistent.process.test.ts": 95}',
+    ],
   ] as const) {
     const res = selectProcessTests({
       event: "pull_request",
@@ -282,6 +306,33 @@ void test("weights.d fragments select only declared tests, ignore deletions, and
     assert.equal(res.files.length, allFiles.length, label);
     assert.deepEqual(res.shards, ["1/4", "2/4", "3/4", "4/4"], label);
   }
+});
+
+void test("selectProcessTests fails closed on symlinked weights.d fragments", (t) => {
+  const repoRoot = mkdtempSync(join(scratchRoot(), "ao-select-symlink-"));
+  t.after(() => rmSync(repoRoot, { recursive: true, force: true }));
+  const weightsDir = join(repoRoot, "engine/tooling/test-timing/weights.d");
+  mkdirSync(weightsDir, { recursive: true });
+  const target = join(repoRoot, "target.json");
+  writeFileSync(target, '{"src/alpha/a.process.test.ts": 95}');
+  symlinkSync(target, join(weightsDir, "link.json"));
+
+  const allFiles = [
+    "src/alpha/a.process.test.ts",
+    "src/beta/b.process.test.ts",
+    "src/gamma/c.process.test.ts",
+    "src/delta/d.process.test.ts",
+  ];
+  const res = selectProcessTests({
+    event: "pull_request",
+    changedPaths: ["engine/tooling/test-timing/weights.d/link.json"],
+    allFiles,
+    repoRoot,
+    weights: new Map(),
+  });
+  assert.equal(res.full, true);
+  assert.equal(res.files.length, allFiles.length);
+  assert.deepEqual(res.shards, ["1/4", "2/4", "3/4", "4/4"]);
 });
 
 void test("fail-closed branches: non-PR events, missing/bad base, parse error, global inputs, unknown paths", () => {

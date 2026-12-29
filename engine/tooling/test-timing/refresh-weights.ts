@@ -1,5 +1,6 @@
-import { globSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { randomBytes } from "node:crypto";
+import { globSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 import { loadProcessWeights } from "./process-weights.ts";
@@ -78,6 +79,29 @@ export function findAbsorbedFragments(options: {
     .sort(cmp);
 }
 
+export function writeFileAtomic(
+  targetPath: string,
+  content: string,
+  writeTemp: (path: string, data: string) => void = (path, data) =>
+    writeFileSync(path, data, "utf8"),
+): void {
+  const tempPath = join(
+    dirname(targetPath),
+    `.${basename(targetPath)}.tmp.${process.pid}.${randomBytes(4).toString("hex")}`,
+  );
+  try {
+    writeTemp(tempPath, content);
+    renameSync(tempPath, targetPath);
+  } catch (error) {
+    try {
+      rmSync(tempPath, { force: true });
+    } catch {
+      void 0;
+    }
+    throw error;
+  }
+}
+
 function runCli(): void {
   const { values } = parseArgs({
     options: {
@@ -117,7 +141,10 @@ function runCli(): void {
   );
   if (absorbed.length > 0) console.log(`absorbed fragments: ${absorbed.join(", ")}`);
   if (!values.write) return;
-  writeFileSync(join(timingDir, "process-weights.json"), `${JSON.stringify(refreshed, null, 2)}\n`);
+  writeFileAtomic(
+    join(timingDir, "process-weights.json"),
+    `${JSON.stringify(refreshed, null, 2)}\n`,
+  );
   for (const name of absorbed) unlinkSync(join(timingDir, "weights.d", name));
 }
 

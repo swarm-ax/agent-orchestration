@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
@@ -13,6 +21,7 @@ import {
   computeRefreshedWeights,
   findAbsorbedFragments,
   parseDurationLines,
+  writeFileAtomic,
 } from "./refresh-weights.ts";
 
 function makeTimingDir(
@@ -71,6 +80,9 @@ void test("parseWeightFragment accepts positive finite mappings and rejects inva
     '{"src/a.process.test.ts": "12"}',
     '{"src/a.process.test.ts": null}',
     '{"src/a.process.test.ts": true}',
+    '{"src/a.process.test.ts": -1, "src/a.process.test.ts": 95}',
+    '{"src/a.process.test.ts": 10, "src/a.process.test.ts": 20}',
+    '{"src/a.process.test.ts": 10, "src/\\u0061.process.test.ts": 20}',
   ]) {
     assert.throws(() => parseWeightFragment(bad, "bad.json"), bad);
   }
@@ -101,7 +113,6 @@ void test("loadProcessWeights tolerates missing weights.d, merges sorted fragmen
     {
       "z-extra.json": JSON.stringify({ "src/c.process.test.ts": 95.2 }),
       "a-override.json": JSON.stringify({ "src/b.process.test.ts": 88.5 }),
-      "ignored.txt": "not a json fragment",
     },
   );
   const merged = loadProcessWeights(withFragments);
@@ -144,6 +155,62 @@ void test("loadProcessWeights tolerates missing weights.d, merges sorted fragmen
     },
   );
   assert.throws(() => loadProcessWeights(invalidFragmentDir), /broken\.json/u);
+
+  const disallowedDir = makeTimingDir(
+    t,
+    { "src/a.process.test.ts": 10 },
+    {
+      "native.json": JSON.stringify({ "src/core/policy-native.process.test.ts": 90 }),
+    },
+  );
+  assert.throws(
+    () =>
+      loadProcessWeights(disallowedDir, {
+        disallowedKeys: new Set(["src/core/policy-native.process.test.ts"]),
+      }),
+    /src\/core\/policy-native\.process\.test\.ts/u,
+  );
+
+  const nonJsonDir = makeTimingDir(
+    t,
+    { "src/a.process.test.ts": 10 },
+    { "notes.txt": "unexpected" },
+  );
+  assert.throws(() => loadProcessWeights(nonJsonDir), /notes\.txt/u);
+
+  const subdirDir = makeTimingDir(t, { "src/a.process.test.ts": 10 }, {});
+  mkdirSync(join(subdirDir, "weights.d", "nested.json"));
+  assert.throws(() => loadProcessWeights(subdirDir), /nested\.json/u);
+
+  const symlinkDir = makeTimingDir(t, { "src/a.process.test.ts": 10 }, {});
+  const targetFile = join(symlinkDir, "outside.json");
+  writeFileSync(targetFile, JSON.stringify({ "src/b.process.test.ts": 80 }));
+  symlinkSync(targetFile, join(symlinkDir, "weights.d", "link.json"));
+  assert.throws(() => loadProcessWeights(symlinkDir), /link\.json/u);
+});
+
+void test("writeFileAtomic preserves original content and cleans temp files on failure", (t) => {
+  const dir = mkdtempSync(join(scratchRoot(), "ao-atomic-weights-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const targetPath = join(dir, "process-weights.json");
+  const original = '{\n  "src/a.process.test.ts": 10.0\n}\n';
+  writeFileSync(targetPath, original, "utf8");
+
+  assert.throws(
+    () =>
+      writeFileAtomic(targetPath, '{"src/a.process.test.ts": 20}\n', (tmpPath) => {
+        writeFileSync(tmpPath, '{"src/a.process.test', "utf8");
+        throw new Error("disk full");
+      }),
+    /disk full/u,
+  );
+  assert.equal(readFileSync(targetPath, "utf8"), original);
+  assert.deepEqual(readdirSync(dir), ["process-weights.json"]);
+
+  const updated = '{\n  "src/a.process.test.ts": 20.5\n}\n';
+  writeFileAtomic(targetPath, updated);
+  assert.equal(readFileSync(targetPath, "utf8"), updated);
+  assert.deepEqual(readdirSync(dir), ["process-weights.json"]);
 });
 
 void test("parseDurationLines, computeRefreshedWeights, and findAbsorbedFragments handle medians, pruning, preservation, and compaction", () => {

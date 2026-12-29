@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 export const WEIGHTS_FRAGMENT_PREFIX = "engine/tooling/test-timing/weights.d/";
@@ -18,6 +18,53 @@ function isErrnoCode(error: unknown, code: string): boolean {
   );
 }
 
+function skipJsonString(text: string, start: number): number {
+  let i = start + 1;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === "\\") {
+      i += 2;
+      continue;
+    }
+    if (ch === '"') return i + 1;
+    i += 1;
+  }
+  return text.length;
+}
+
+function assertNoDuplicateTopLevelKeys(text: string, source: string): void {
+  const seen = new Set<string>();
+  let depth = 0;
+  let expectKey = false;
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === '"') {
+      const end = skipJsonString(text, i);
+      if (depth === 1 && expectKey) {
+        const key = JSON.parse(text.slice(i, end)) as string;
+        if (seen.has(key)) {
+          throw new Error(`Duplicate process weight key "${key}" in ${source}`);
+        }
+        seen.add(key);
+        expectKey = false;
+      }
+      i = end;
+      continue;
+    }
+    if (ch === "{" || ch === "[") {
+      depth += 1;
+      if (depth === 1) expectKey = true;
+    } else if (ch === "}" || ch === "]") {
+      depth -= 1;
+      if (depth === 0) break;
+    } else if (depth === 1 && ch === ",") {
+      expectKey = true;
+    }
+    i += 1;
+  }
+}
+
 export function parseWeightFragment(text: string, source: string): Map<string, number> {
   let parsed: unknown;
   try {
@@ -28,6 +75,7 @@ export function parseWeightFragment(text: string, source: string): Map<string, n
   if (!isPlainRecord(parsed)) {
     throw new Error(`Process weight file ${source} must contain a JSON object`);
   }
+  assertNoDuplicateTopLevelKeys(text, source);
   const result = new Map<string, number>();
   for (const [key, value] of Object.entries(parsed)) {
     if (
@@ -48,35 +96,46 @@ export function parseWeightFragment(text: string, source: string): Map<string, n
   return result;
 }
 
+export type LoadProcessWeightsOptions = {
+  disallowedKeys?: ReadonlySet<string> | undefined;
+};
+
 export type LoadedProcessWeights = {
   weights: Map<string, number>;
   snapshot: Map<string, number>;
   fragments: Map<string, Map<string, number>>;
 };
 
-export function loadProcessWeights(timingDir = import.meta.dirname): LoadedProcessWeights {
+export function loadProcessWeights(
+  timingDir = import.meta.dirname,
+  options?: LoadProcessWeightsOptions,
+): LoadedProcessWeights {
   const snapshotPath = join(timingDir, "process-weights.json");
   const snapshot = parseWeightFragment(readFileSync(snapshotPath, "utf8"), snapshotPath);
   const weightsDir = join(timingDir, "weights.d");
-  let fragmentNames: string[] = [];
+  let entries: string[] = [];
   try {
-    fragmentNames = readdirSync(weightsDir, { withFileTypes: true })
-      .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
-      .map((entry) => entry.name)
-      .sort(cmp);
+    entries = readdirSync(weightsDir).sort(cmp);
   } catch (error) {
     if (!isErrnoCode(error, "ENOENT")) throw error;
   }
   const fragments = new Map<string, Map<string, number>>();
   const seenKeys = new Map<string, string>();
   const weights = new Map<string, number>(snapshot);
-  for (const name of fragmentNames) {
+  for (const name of entries) {
     const filePath = join(weightsDir, name);
-    const fragment = parseWeightFragment(
-      readFileSync(filePath, "utf8"),
-      `${WEIGHTS_FRAGMENT_PREFIX}${name}`,
-    );
+    const stat = lstatSync(filePath);
+    if (!stat.isFile() || !name.endsWith(".json")) {
+      throw new Error(
+        `Invalid entry "${name}" in ${WEIGHTS_FRAGMENT_PREFIX}: only regular .json files are allowed`,
+      );
+    }
+    const source = `${WEIGHTS_FRAGMENT_PREFIX}${name}`;
+    const fragment = parseWeightFragment(readFileSync(filePath, "utf8"), source);
     for (const [key, value] of fragment) {
+      if (options?.disallowedKeys?.has(key) === true) {
+        throw new Error(`Disallowed process weight key "${key}" in ${source}`);
+      }
       const previous = seenKeys.get(key);
       if (previous !== undefined) {
         throw new Error(`Duplicate process weight key "${key}" in ${previous} and ${name}`);
