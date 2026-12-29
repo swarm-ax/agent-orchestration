@@ -1,4 +1,4 @@
-import { realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 
 import { LandingLockUnusable } from "../commands/landing/forge/node-locks.ts";
 import { gatesLockPath } from "../commands/landing/forge/state-files.ts";
@@ -47,7 +47,10 @@ export function planGate(
   const verify = () => {
     if (!journal.verify()) deferNow("the plan gate index changed");
   };
-  if (journal.readFile(index).kind === "absent") return () => (verify(), false);
+  if (lstatSync(index, { throwIfNoEntry: false }) === undefined) {
+    journal.readFile(index);
+    return () => (verify(), false);
+  }
   if (realpathSync.native(ledger) !== ledger) deferNow("redirected plan ledger");
   requireNoPendingGate(journal, ledger, ref, () => repo);
   return () =>

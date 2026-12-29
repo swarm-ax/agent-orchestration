@@ -19,6 +19,7 @@ import {
 export { createReadJournal, withArchiveMemo, type ReadJournal, type TailInvalidates };
 import { parseJson } from "../commands/selection/io.ts";
 import { RETAINED, retention, type Row } from "../host/ledger.ts";
+import { watchGatesSemantic, watchPlansDir, type GateWatchScope } from "./plans-watch.ts";
 import { pyStrip } from "./pycompat.ts";
 import { deferNow } from "./result.ts";
 
@@ -166,17 +167,17 @@ export function watchDispatchInputs(
     if (entry.kind === "dangling" || (entry.kind === "file" && entry.symlink))
       deferNow("symlinked observation file needs Python");
   }
-  const dir = journal.readDir(paths.plansDir);
-  if (dir.kind === "dir") {
-    for (const name of dir.entries) {
-      if (name.endsWith(".md") || name.endsWith(".threads.json"))
-        journal.readFile(join(paths.plansDir, name));
-    }
-  }
+  watchPlansDir(journal, paths.plansDir);
 }
 
-export function watchGatesIndex(journal: ReadJournal, realLedger: string): void {
-  journal.readFile(`${realLedger}.gates.json`);
+export function watchGatesIndex(
+  journal: ReadJournal,
+  realLedger: string,
+  scope?: GateWatchScope,
+): void {
+  const index = `${realLedger}.gates.json`;
+  if (scope === undefined) journal.readFile(index);
+  else watchGatesSemantic(journal, index, scope);
 }
 
 export function watchDispatchGit(
@@ -185,5 +186,5 @@ export function watchDispatchGit(
   repoRoot: string,
   env: Env,
 ): void {
-  watchPlainGit(journal, resolve(cwd, repoRoot), env, { mode: "refs" });
+  watchPlainGit(journal, resolve(cwd, repoRoot), env, { mode: "refs", scoped: true });
 }

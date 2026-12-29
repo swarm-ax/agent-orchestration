@@ -93,7 +93,11 @@ function decide(
   const settings = verified(row, observed, assets, assetsPath, file?.catalog, aliasHarness);
   const slot = finalSlot(args, checked.run, assets, env, checked.ancestryTip);
   if (checked.subject.ref.length > 160) deferNow("an advisory would shorten the ref");
-  watchGatesIndex(journal, view.real);
+  watchGatesIndex(journal, view.real, {
+    gate: "dispatch-check",
+    repo: checked.subject.repo,
+    ref: checked.subject.ref,
+  });
   precheckDispatchGate(view.real, checked.subject.repo, checked.subject.ref);
   if (view.malformed !== 0) deferNow("ledger line needs Python");
   const { shadowed, rounds, claim } = checkDispatchHistory(

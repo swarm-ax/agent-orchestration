@@ -6,11 +6,14 @@ import process from "node:process";
 import { isGitStateEnv, runGit, spawnTextExec, type Exec } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow } from "../shared/result.ts";
+import { watchGitConfigSemantic, watchScopedRefs } from "./git-config-watch.ts";
 import { createReadJournal, type ReadJournal } from "./read-journal.ts";
 
 export type PlainGitOptions = {
   readonly requireFullHistory?: boolean;
   readonly mode?: "identity" | "refs";
+  readonly scoped?: boolean;
+  readonly targetRefs?: readonly string[];
   readonly maxEntries?: number;
   readonly exec?: Exec;
   readonly platform?: NodeJS.Platform;
@@ -116,7 +119,13 @@ function sealConfigs(
   return origins;
 }
 
-function topology(journal: ReadJournal, root: string, env: EnvMap, platform: NodeJS.Platform) {
+function topology(
+  journal: ReadJournal,
+  root: string,
+  env: EnvMap,
+  platform: NodeJS.Platform,
+  scoped = false,
+) {
   const rootReal = watchDir(journal, root, true);
   const [gitDir, rawCommonDir] = gitDirs(journal, rootReal);
   const commonDir = watchDir(journal, rawCommonDir);
@@ -126,9 +135,15 @@ function topology(journal: ReadJournal, root: string, env: EnvMap, platform: Nod
   for (const dir of gitDir === commonDir ? [commonDir] : [gitDir, commonDir])
     for (const name of ["reftable", "remotes", "branches"]) watchAbsent(journal, join(dir, name));
   const head = readPlain(journal, join(gitDir, "HEAD")) ?? unsupported();
+  if (scoped) {
+    const origins = sealConfigs(journal, [], env, platform);
+    const local = watchGitConfigSemantic(journal, commonDir, gitDir);
+    for (const origin of local.origins) origins.add(origin);
+    return { rootReal, gitDir, commonDir, head, origins, remotes: local.remotes };
+  }
   const local = [join(commonDir, "config"), join(gitDir, "config.worktree")];
   const origins = sealConfigs(journal, local, env, platform);
-  return { rootReal, gitDir, commonDir, head, origins };
+  return { rootReal, gitDir, commonDir, head, origins, remotes: [] as readonly string[] };
 }
 
 function envSignature(env: EnvMap, mode: PlainGitOptions["mode"]): string {
@@ -267,6 +282,25 @@ function askGit(opts: PlainGitOptions | undefined, env: EnvMap, sealed: Sealed):
   validateConfig(utf8.decode(config.stdoutBytes), sealed, opts?.requireFullHistory);
 }
 
+function watchRefsMode(
+  journal: ReadJournal,
+  gitDir: string,
+  commonDir: string,
+  watched: Sealed,
+  opts: PlainGitOptions | undefined,
+): void {
+  if (gitDir !== commonDir) watchAbsent(journal, join(gitDir, "packed-refs"));
+  if (opts?.scoped === true) {
+    watchScopedRefs(journal, commonDir, watched.head, watched.remotes, opts.targetRefs);
+    return;
+  }
+  const limit = opts?.maxEntries ?? 1024;
+  if (!Number.isSafeInteger(limit) || limit < 0) unsupported();
+  readPlain(journal, join(commonDir, "packed-refs"));
+  followSymrefChain(journal, commonDir, watched.head);
+  watchRemotes(journal, commonDir, limit);
+}
+
 export function watchPlainGit(
   journal: ReadJournal,
   root: string,
@@ -287,17 +321,11 @@ export function watchPlainGit(
       for (const name of ["shallow", "info/grafts"]) watchAbsent(journal, join(commonDir, name));
     askGit(opts, snapshot, sealed);
 
-    const watched = topology(journal, root, snapshot, platform);
+    const watched = topology(journal, root, snapshot, platform, opts?.scoped === true);
     journal.addCheck(sameEnv);
     if (!gate.verify()) unsupported();
     if (opts?.mode === "identity") return;
-
-    const limit = opts?.maxEntries ?? 1024;
-    if (!Number.isSafeInteger(limit) || limit < 0) unsupported();
-    readPlain(journal, join(commonDir, "packed-refs"));
-    if (gitDir !== commonDir) watchAbsent(journal, join(gitDir, "packed-refs"));
-    followSymrefChain(journal, commonDir, watched.head);
-    watchRemotes(journal, commonDir, limit);
+    watchRefsMode(journal, gitDir, commonDir, watched, opts);
   } catch {
     unsupported();
   }

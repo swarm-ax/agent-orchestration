@@ -7,9 +7,16 @@ import { join } from "node:path";
 import { planFile, plansEntries } from "../commands/board/sandbox.ts";
 import { scanPlan } from "../commands/plans/plan-file.ts";
 import { itemsLayout } from "../commands/plans/table.ts";
-import type { ReadJournal } from "../commands/review/entry-e1.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { pauseView } from "../plan-catalog/pauses.ts";
+import {
+  plansWatchOf,
+  watchPlansDir,
+  watchPlanTexts,
+  type PlanChange,
+  type ReadJournal,
+} from "./plans-watch.ts";
+export { plansWatchOf, watchPlanTexts, type PlanChange };
 import { deferNow } from "./result.ts";
 import { PULL } from "./verdict-subject.ts";
 
@@ -132,6 +139,45 @@ function mayEqual(path: string, text: string, keys: readonly string[], ref: stri
   }
 }
 
+type PauseScope = {
+  ref: string;
+  number: string | undefined;
+  local: boolean;
+  simpleLabel: boolean;
+  unnamed: boolean;
+  spelled: (text: string) => boolean;
+  checkedPlan: string | undefined;
+};
+
+function planMayPause(
+  name: string,
+  path: string,
+  text: string,
+  s: PauseScope,
+): "ok" | "invalid" | "paused" {
+  if (!text.includes(MARKER)) return "ok";
+  let keys: string[];
+  try {
+    keys = pauseView(text).keys;
+  } catch {
+    return "invalid";
+  }
+  if (keys.length === 0) return "ok";
+  // The selected plan's Items table has already resolved these item-only pauses by stable ID.
+  if (
+    path === s.checkedPlan &&
+    !existsSync(`${path.slice(0, -".md".length)}.threads.json`) &&
+    keys.every((key) => key.startsWith("item ") && key !== "item " + s.ref)
+  )
+    return "ok";
+  // A whole-plan pause also holds a ref that is the plan's own name, whatever its text says.
+  const own = s.ref === name.slice(0, -".md".length);
+  const held = s.unnamed
+    ? mayEqual(path, text, keys, s.ref)
+    : mayHold(path, text, keys, s.number, s.local, s.simpleLabel, s.spelled);
+  return own || held ? "paused" : "ok";
+}
+
 /** `number` is the item's, when the ref is not a pull request's but still names one. A ref that
  * names none is looked for as a `label`; with neither, `mayEqual` decides. */
 export function requireNoPause(
@@ -144,35 +190,42 @@ export function requireNoPause(
 ): void {
   const named = number === undefined ? undefined : spells(number);
   const wanted = label?.toLowerCase();
-  const simpleLabel =
-    number === undefined &&
-    wanted !== undefined &&
-    SIMPLE_LABEL.test(wanted) &&
-    !GENERATED_ID.test(wanted);
-  const unnamed = (named ?? wanted) === undefined;
-  const spelled = (text: string): boolean =>
-    named?.test(text) ?? (wanted !== undefined && text.toLowerCase().includes(wanted));
-  for (const { name, path, text } of planTexts(folder, journal)) {
-    if (!text.includes(MARKER)) continue;
-    let keys: string[];
-    try {
-      keys = pauseView(text).keys;
-    } catch {
-      return deferNow("invalid pause record");
-    }
-    if (keys.length === 0) continue;
-    // The selected plan's Items table has already resolved these item-only pauses by stable ID.
-    if (
-      path === checkedPlan &&
-      !existsSync(`${path.slice(0, -".md".length)}.threads.json`) &&
-      keys.every((key) => key.startsWith("item ") && key !== "item " + ref)
-    )
-      continue;
-    // A whole-plan pause also holds a ref that is the plan's own name, whatever its text says.
-    const own = ref === name.slice(0, -".md".length);
-    const held = unnamed
-      ? mayEqual(path, text, keys, ref)
-      : mayHold(path, text, keys, number, localRef(ref, number, wanted), simpleLabel, spelled);
-    if (own || held) deferNow("a plan may pause this ref");
+  const scope: PauseScope = {
+    ref,
+    number,
+    local: localRef(ref, number, wanted),
+    simpleLabel:
+      number === undefined &&
+      wanted !== undefined &&
+      SIMPLE_LABEL.test(wanted) &&
+      !GENERATED_ID.test(wanted),
+    unnamed: (named ?? wanted) === undefined,
+    spelled: (text: string) =>
+      named?.test(text) ?? (wanted !== undefined && text.toLowerCase().includes(wanted)),
+    checkedPlan,
+  };
+  const watch =
+    journal === undefined
+      ? undefined
+      : (plansWatchOf(journal, folder) ?? watchPlansDir(journal, folder));
+  for (const { name, path, text } of watch === undefined
+    ? planTexts(folder)
+    : watchPlanTexts(watch)) {
+    const verdict = planMayPause(name, path, text, scope);
+    if (verdict === "invalid") deferNow("invalid pause record");
+    if (verdict === "paused") deferNow("a plan may pause this ref");
   }
+  watch?.predicates.push((change) => {
+    if (change.kind === "delete") return change.path !== checkedPlan;
+    if (change.kind === "threads") {
+      const sibling = join(folder, `${change.slug}.md`);
+      if (sibling === checkedPlan) return false;
+      const text = planText(sibling);
+      return text === undefined || !text.includes(MARKER);
+    }
+    return (
+      change.path !== checkedPlan &&
+      planMayPause(change.name, change.path, change.text, scope) === "ok"
+    );
+  });
 }

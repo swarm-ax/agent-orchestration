@@ -17,7 +17,11 @@ export function readTarget(
   env: RoutingEnv,
 ): { target: ReturnType<typeof gatherTarget>; lines: string[]; matched: boolean } {
   if (host.pendingDefer !== undefined) deferNow(host.pendingDefer);
-  watchPlainGit(host.journal, root, env.env, { mode: "refs", requireFullHistory: true });
+  watchPlainGit(host.journal, root, env.env, {
+    mode: "refs",
+    requireFullHistory: true,
+    scoped: true,
+  });
   // gatherTarget turns unavailable facts into an unreadable target, rejected below.
   const unavailable = (): never => deferNow("review target requires external facts");
   // An unbounded timeout becomes a spawn error in the compiled checkout reader.

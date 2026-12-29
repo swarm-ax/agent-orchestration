@@ -1,6 +1,6 @@
 import { join } from "node:path";
 
-import { planFile } from "../commands/board/sandbox.ts";
+import { watchPlansDir } from "../commands-dispatch/plans-watch.ts";
 import { deferOnUnsafeSidecars } from "../commands/landing/forge/node-locks.ts";
 import { reviewsLockPath } from "../commands/landing/forge/state-files.ts";
 import { LEDGER_LOCK } from "../commands/ledger/store.ts";
@@ -88,7 +88,7 @@ export function watchSelectCheckouts(
 ): string | undefined {
   for (const root of new Set(roots)) {
     try {
-      watchPlainGit(journal, root, env.env, { mode: "refs" });
+      watchPlainGit(journal, root, env.env, { mode: "refs", scoped: true });
     } catch (error) {
       journal.deferWrites();
       return error instanceof Error ? error.message : "unsupported or changed Git checkout";
@@ -99,9 +99,7 @@ export function watchSelectCheckouts(
 
 export function watchSelectPlans(journal: ReadJournal, plansDir: string): string | undefined {
   try {
-    const plans = journal.readDir(plansDir);
-    if (plans.kind === "dir")
-      for (const name of plans.entries) if (planFile(name)) journal.readFile(join(plansDir, name));
+    watchPlansDir(journal, plansDir);
     return undefined;
   } catch (error) {
     journal.deferWrites();
