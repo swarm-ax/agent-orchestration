@@ -153,3 +153,34 @@ void test("a keyed form answers once or defers for its pinned reason with nothin
 void test("TypeScript-only routing preserves keyed answers and deferrals without an engine pin", () => {
   checkKeyedForms({ assets: {}, defaultEngine: "ts", allowPython: false });
 });
+
+void test("keyed Python pins and deferred forms leave no effects with either bridge policy", async () => {
+  const { runNodePorted } = await import("./wire-node.ts");
+  const { base: ref } = buildHost(box, new Date().toISOString(), env.PATH ?? "");
+  const before = tree(box);
+  const log = ["log", "--event", "friction", "--ref", "item-7", "--note", "one line"];
+  const migration =
+    "error: Python is unavailable in this release\naction: install the last Python release with " +
+    "npx skills add swarm-ax/agent-orchestration@v0.0.0-fixture or see references/no-python.md\n";
+  for (const [args, runtime, diagnostic] of [
+    [log, "engine: python", migration],
+    [log, "slice_overrides: {log: python}", migration],
+    [["scope", "--base", ref], "", "error: scope --idempotency-key needs Python\n"],
+  ] as const) {
+    for (const allowPython of [false, true]) {
+      let stderr = "";
+      const status = await runNodePorted([...args, "--idempotency-key=k"], {
+        env,
+        cwd: join(box, "orchard"),
+        defaultEngine: "ts",
+        allowPython,
+        lastPython: { tag: "v0.0.0-fixture", migrationReference: "references/no-python.md" },
+        read: () => Buffer.from(`preferences: {runtime: {${runtime}}}\n`),
+        stdout: (text) => assert.fail(text),
+        stderr: (text) => (stderr += text),
+      });
+      assert.deepEqual(tree(box), before, runtime);
+      assert.deepEqual([status, stderr], allowPython ? [undefined, ""] : [1, diagnostic], runtime);
+    }
+  }
+});
