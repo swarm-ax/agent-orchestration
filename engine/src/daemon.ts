@@ -318,6 +318,9 @@ function watchFailure(path: string, error: unknown) {
   return new Error(`${JSON.stringify(path)}: ${reason}`, { cause: error });
 }
 
+// A downloaded bundle has no engine sources or bridge.py: its engine root is the installed skill.
+const present = (paths: string[]): string[] => paths.filter((path) => existsSync(path));
+
 function watchSources(signal: AbortSignal, stop: () => void, paths: string[], startup = true) {
   const snapshots = new Map<string, string>();
   function snapshot(path: string) {
@@ -401,7 +404,7 @@ async function listen(args: ListenArgs): Promise<number> {
     onSpawnPython: () => {
       if (!canUsePython()) throw new Error("python3 changed");
       if (pythonState.scriptsId !== undefined) return;
-      watchSources(sources.signal, stop, [scriptsRoot, engineRoot + "/bridge.py"], false);
+      watchSources(sources.signal, stop, present([scriptsRoot, engineRoot + "/bridge.py"]), false);
       pythonState.scriptsId = directoryId(scriptsRoot);
     },
   };
@@ -447,7 +450,7 @@ async function listen(args: ListenArgs): Promise<number> {
     try {
       const pyBacked = dispatcher.child !== undefined;
       const pyPaths = pyBacked ? [scriptsRoot, engineRoot + "/bridge.py"] : [];
-      watchSources(sources.signal, stop, [engineRoot + "/src", ...pyPaths]);
+      watchSources(sources.signal, stop, present([engineRoot + "/src", ...pyPaths]));
       if (pyBacked) pythonState.scriptsId = directoryId(scriptsRoot);
       const python = () => (canUsePython() ? (recorded?.path ?? "python3") : undefined);
       const run = { ...args, python };
@@ -519,11 +522,13 @@ async function runServer(
   let engineCheckedAt = -Infinity;
   let engineDirty = false;
   const engineCheckTtlMs = 250;
+  // Not `engineId`: a downloaded bundle names itself by its build stamp, not by a directory.
+  const engineDirectory = directoryId(engineRoot);
   function currentEngine(cached = false) {
     if (cached && !engineDirty && performance.now() - engineCheckedAt < engineCheckTtlMs)
       return true;
     try {
-      if (directoryId(engineRoot) === engineId && directoryId(scriptsPath) === scriptsId)
+      if (directoryId(engineRoot) === engineDirectory && directoryId(scriptsPath) === scriptsId)
         if (
           pythonState.scriptsId === undefined ||
           directoryId(scriptsRoot) === pythonState.scriptsId

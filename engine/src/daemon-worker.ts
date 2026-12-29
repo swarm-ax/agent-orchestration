@@ -1,9 +1,9 @@
 import { Buffer } from "node:buffer";
 import { spawn } from "node:child_process";
 
+import { bridgeArgs } from "./bridge-script.ts";
 import { lineReader } from "./daemon-frames.ts";
 import { grouped } from "./daemon-group.ts";
-import { bridge } from "./dispatcher.ts";
 export { daemonBackend, permitsLine } from "./rpc-backend.ts";
 
 export async function workerProcess(
@@ -26,9 +26,13 @@ export async function workerProcess(
       close: () => undefined,
     };
   }
-  const child = spawn(python, ["-I", bridge, "--serve", ...(config.durable ? ["--durable"] : [])], {
-    stdio: ["pipe", "pipe", "inherit"],
-  });
+  const child = spawn(
+    python,
+    [...bridgeArgs(), "--serve", ...(config.durable ? ["--durable"] : [])],
+    {
+      stdio: ["pipe", "pipe", "inherit"],
+    },
+  );
   const lines = lineReader(child.stdout);
   child.stdin.on("error", () => child.kill());
   child.once("exit", stop);

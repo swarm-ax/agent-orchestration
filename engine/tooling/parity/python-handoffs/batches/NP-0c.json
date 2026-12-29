@@ -4,6 +4,7 @@
   "paths": [
     "brief-ledger-time.ts",
     "daemon*",
+    "bridge-script.ts",
     "dispatcher.ts",
     "rpc-*",
     "slice-router/",

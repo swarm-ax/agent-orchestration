@@ -438,7 +438,6 @@ void test("selectNativeJobs and CLI handle equal, host-only, different, parse-er
     "engine/tooling/daemon-client-benchmark.ts",
     "engine/tooling/reference-readers.ts",
     "engine/contracts/events-v1.json",
-    "engine/contracts/wire-v1.json",
     "engine/src/core/policy-test-helper.ts",
   ]) {
     const edited = commit({ [counterexample]: "changed\n" });

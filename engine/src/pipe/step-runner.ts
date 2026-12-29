@@ -1,18 +1,18 @@
 import { spawnSync } from "node:child_process";
 import process from "node:process";
-import { fileURLToPath } from "node:url";
 
 import cli from "../../contracts/cli-v1.json" with { type: "json" };
 import { isRpcResponse } from "../contracts.ts";
 import { strip } from "../core/yaml.ts";
-import { bridge, lossy, lossyEnvironment } from "../dispatcher.ts";
+import { bridgeArgs, lossy, lossyEnvironment } from "../dispatcher.ts";
 import { exitStatus } from "../exit-status.ts";
 import { pythonRegex } from "../parity/regex.ts";
+import { selfEntry } from "../self-entry.ts";
 import { nodeRoute } from "../slice-router/rpc-gates.ts";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_BUFFER = 1024 * 1024;
-const worker = fileURLToPath(new URL("../cli.ts", import.meta.url));
+const worker = selfEntry();
 type RawStepOutput = { exitCode: number; stdout: string; stderr: string };
 
 const MODEL_VIEW_REFUSAL = pythonRegex(
@@ -183,7 +183,7 @@ export function defaultRunner(
   const deadline = performance.now() + timeoutMs;
   const child = spawnSync(
     ts ? process.execPath : "python3",
-    ts ? [worker, "--rpc-worker", "--pipe"] : ["-I", bridge, "--cli", ...argv],
+    ts ? [worker, "--rpc-worker", "--pipe"] : [...bridgeArgs("", env), "--cli", ...argv],
     {
       input: ts
         ? "null\t" + JSON.stringify({ jsonrpc: "2.0", id: 1, method: "mutate", params }) + "\n"

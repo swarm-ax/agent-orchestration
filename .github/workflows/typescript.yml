@@ -471,6 +471,9 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
         run: pnpm comments -- "origin/$BASE_REF"
+      # Starts every transport of the published Node bundle away from the checkout (#3379).
+      - name: Smoke the installed Node bundle
+        run: pnpm exec node tooling/run-tests.ts tooling/installed-bundle.process.test.ts
       - name: Run unit tests
         run: pnpm exec node tooling/run-tests.ts --group unit
       - name: Upload isolated recovery evidence

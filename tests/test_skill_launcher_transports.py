@@ -130,7 +130,7 @@ class NodeOnlyTransports(unittest.TestCase):
             self.assertEqual(res.stdout, "")
         self.assertEqual(list(self.home.iterdir()), [])
 
-    def test_no_node26_with_python_keeps_working_as_today(self):
+    def test_no_node26_names_what_is_missing_instead_of_asking_python(self):
         self._put_bundle()
         self._put_node("v22.14.0")
         self._put_python()
@@ -138,8 +138,17 @@ class NodeOnlyTransports(unittest.TestCase):
             extra = {"AO_ENGINE": engine} if engine else {}
             for cmd in COMMANDS:
                 res = self._run(cmd, extra_env=extra)
-                self.assertEqual(res.returncode, 0, f"{engine}/{cmd}: {res.stderr}")
-                self.assertEqual(res.stdout.strip(), f"python:{self.scripts / 'orch.py'} {cmd}")
+                if cmd == "--rpc":
+                    self.assertNotIn("requires Node 26+ and", res.stderr)
+                    continue
+                self.assertEqual(res.returncode, 1, f"{engine}/{cmd}: {res.stdout}")
+                self.assertIn("requires Node 26+", res.stderr)
+                self.assertIn("AO_NODE", res.stderr)
+                self.assertEqual(res.stdout, "")
+        (self.scripts / "engine.mjs").unlink()
+        res = self._run("mcp")
+        self.assertIn("Node bundle (not found)", res.stderr)
+        self.assertIn('orch" install', res.stderr)
 
     def test_rpc_without_node26_still_reaches_the_native_engine(self):
         self._put_bundle()

@@ -1,12 +1,13 @@
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import process from "node:process";
-import { fileURLToPath } from "node:url";
 
+import { engineFile, MODULE_FILE } from "./engine-paths.ts";
 import { skillFile } from "./skill-dir.ts";
 
-const thisFile = fileURLToPath(import.meta.url);
-const checkoutCli = resolve(join(dirname(thisFile), "cli.ts"));
+export { engineFile } from "./engine-paths.ts";
+
+const checkoutCli = engineFile("src/cli.ts");
 
 /** True when `engineRoot` is a source checkout containing `src/cli.ts`. */
 export function isCheckoutRoot(engineRoot: string): boolean {
@@ -28,7 +29,7 @@ export function envCheckoutRoot(
  * `src/cli.ts` is absent), otherwise `<engine>/src/cli.ts` in a source checkout.
  */
 export function selfEntry(): string {
-  return thisFile.endsWith(".mjs") || !existsSync(checkoutCli) ? thisFile : checkoutCli;
+  return MODULE_FILE.endsWith(".mjs") || !existsSync(checkoutCli) ? MODULE_FILE : checkoutCli;
 }
 
 /** Checkout root for source runs (or bundles launched with `AO_ENGINE_DIR`), else the skill folder. */
@@ -38,7 +39,7 @@ export function ownerRoot(
 ): string {
   const envCheckout = isBundle ? envCheckoutRoot(env) : undefined;
   if (envCheckout !== undefined) return resolve(dirname(realpathSync(envCheckout)));
-  const engineRoot = resolve(dirname(thisFile), "..");
+  const engineRoot = resolve(engineFile(""));
   return !isBundle && isCheckoutRoot(engineRoot)
     ? resolve(dirname(engineRoot))
     : dirname(skillFile("SKILL.md", env));

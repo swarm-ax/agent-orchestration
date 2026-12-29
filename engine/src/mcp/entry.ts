@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 
+import { skillFile } from "../skill-dir.ts";
 import { daemonSend } from "./daemon.ts";
 import { transportSend } from "./proxy.ts";
 import { createHandler, serveStdio } from "./server.ts";
@@ -29,14 +30,15 @@ export function outputDirectory(env: NodeJS.ProcessEnv): string {
   return env.AO_MCP_OUTPUT_DIR ?? join(state, "agent-orchestration/mcp-output");
 }
 
-function skillVersion(): string {
-  const skill = new URL("../../../skills/agent-orchestration/SKILL.md", import.meta.url);
+// The installed skill, not a path beside the code: the downloaded bundle runs from the cache.
+function skillVersion(env: NodeJS.ProcessEnv): string {
+  const skill = skillFile("SKILL.md", env);
   return readFileSync(skill, "utf8").split('version: "')[1]?.split('"')[0] ?? "unknown";
 }
 
-function installedVersion(started: string): string {
+function installedVersion(started: string, env: NodeJS.ProcessEnv): string {
   try {
-    return skillVersion();
+    return skillVersion(env);
   } catch {
     return started;
   }
@@ -47,7 +49,7 @@ export async function runMcp(env: NodeJS.ProcessEnv = process.env): Promise<numb
     const enabled = env.AO_MCP !== "0";
     if (!enabled) console.error("action: AO_MCP=0 serves no tools; unset it or use the orch CLI");
     const timeout = setting(env, "AO_MCP_CALL_TIMEOUT_MS");
-    const started = skillVersion();
+    const started = skillVersion(env);
     const served = createHandler({
       send: daemonSend(transportSend(timeout, env), undefined, env),
       version: started,
@@ -57,7 +59,7 @@ export async function runMcp(env: NodeJS.ProcessEnv = process.env): Promise<numb
     });
     const handle = guardSkew(
       served,
-      () => installedVersion(started),
+      () => installedVersion(started, env),
       started,
       freshHandler(timeout + 5000),
     );

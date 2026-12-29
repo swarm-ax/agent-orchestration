@@ -15,6 +15,7 @@ import {
 
 const ENGINE_INPUT_ROOTS = ["src", "tooling/guard"] as const;
 export const ENGINE_INPUT_FILES = [
+  "bridge.py",
   "package.json",
   "pnpm-lock.yaml",
   "pnpm-workspace.yaml",
@@ -29,6 +30,7 @@ export const ENGINE_INPUT_FILES = [
   "tooling/parity/scriptc-map-iter-guard.ts",
   "contracts/cli-v1.json",
   "contracts/swarmready-tools.json",
+  "contracts/wire-v1.json",
 ] as const;
 
 const defaultEngineRoot = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/u, "");
