@@ -62,16 +62,10 @@ export type GitTransportOptions = {
 const ZERO = new Uint8Array();
 const MAX_PUSH_RETRIES = 4;
 const GIT_TIMEOUT_MS = 30_000;
-const STRIP_GIT_ENV = [
-  "GIT_DIR",
-  "GIT_WORK_TREE",
-  "GIT_INDEX_FILE",
-  "GIT_OBJECT_DIRECTORY",
-  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-  "GIT_COMMON_DIR",
-  "GIT_NAMESPACE",
-  "GIT_PREFIX",
-];
+const STRIP_GIT_ENV =
+  "GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_NAMESPACE GIT_PREFIX GIT_CONFIG GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_IMPLICIT_WORK_TREE GIT_GRAFT_FILE GIT_NO_REPLACE_OBJECTS GIT_REPLACE_REF_BASE GIT_SHALLOW_FILE".split(
+    " ",
+  );
 const emptyResult = (): SyncResult => ({
   logsUpdated: [],
   snapshotsUpdated: [],
@@ -141,6 +135,11 @@ const writePrivateBytes = (
     if (durable && expectedSize === 0) fs.syncDir(dir);
   });
 };
+const withLock = <T>(fs: ShardFs, lock: string, settings: ShardSettings, fn: () => T): T => {
+  const expected = withPrivate(fs, lock, "append", (_, info) => info);
+  checkSidecars(fs, lock);
+  return fs.lock(lock, expected, settings, fn);
+};
 const withShardLock = <T>(
   fs: ShardFs,
   root: string,
@@ -150,10 +149,7 @@ const withShardLock = <T>(
 ): T => {
   const dir = shardDir(root, shard);
   privateDir(fs, root, dir, settings.durable);
-  const lock = `${dir}/${LOCK_FILE}`;
-  const expected = withPrivate(fs, lock, "append", (_, info) => info);
-  checkSidecars(fs, lock);
-  return fs.lock(lock, expected, settings, fn);
+  return withLock(fs, `${dir}/${LOCK_FILE}`, settings, fn);
 };
 /** Create a directory-backed sync transport over any ShardFs root. */
 export function createDirTransport(fs: ShardFs, peerRoot: string, durable = false): SyncTransport {
@@ -203,7 +199,7 @@ export function createDirTransport(fs: ShardFs, peerRoot: string, durable = fals
   };
 }
 const defaultGit = (args: readonly string[], cwd: string): GitCommandResult => {
-  const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C" };
   for (const key of STRIP_GIT_ENV) delete env[key];
   const r = spawnSync("git", [...args], {
     cwd,
@@ -264,6 +260,7 @@ const integrateOrigin = (git: GitRunner, cwd: string, branch: string): void => {
   const rebased = git(["rebase", `origin/${branch}`], cwd);
   if (rebased.status === 0) return;
   git(["rebase", "--abort"], cwd);
+  tightenPrivate(join(cwd, "shards"));
   throw new Error(`git rebase failed: ${rebased.stderr.trim()}; action: resolve git divergence`);
 };
 const needsPush = (git: GitRunner, cwd: string, branch: string): boolean => {
@@ -295,11 +292,29 @@ export function createGitTransport(options: GitTransportOptions): SyncTransport 
   const branch = options.branch ?? "main";
   const git = options.git ?? defaultGit;
   const dir = createDirTransport(fs, workDir, durable);
-  const ensure = () => ensureRepo(git, fs, workDir, remote, branch);
+  const lockSettings = { ...SHARD_DEFAULTS, layout: "sharded" as const, durable };
+  const withWork = <T>(fn: () => T): T => {
+    if (fs.lstat(workDir) === undefined) fs.mkdir(workDir);
+    checkDir(fs, workDir);
+    return withLock(fs, `${workDir}/${LOCK_FILE}`, lockSettings, () => {
+      ensureRepo(git, fs, workDir, remote, branch);
+      return fn();
+    });
+  };
+  const syncRemote = (): void => {
+    if (!fetchBranch(git, workDir, branch)) return;
+    integrateOrigin(git, workDir, branch);
+    tightenPrivate(join(workDir, "shards"));
+  };
+  const prepareWrite = (): void => {
+    if (git(["rev-parse", "--verify", "HEAD"], workDir).status !== 0) syncRemote();
+  };
   return {
     ...dir,
-    writeLog: (s, b, sz) => (ensure(), dir.writeLog(s, b, sz)),
-    writeSnapshot: (s, m, b) => (ensure(), dir.writeSnapshot(s, m, b)),
+    readLog: (s) => withWork(() => (prepareWrite(), dir.readLog(s))),
+    writeLog: (s, b, sz) => withWork(() => (prepareWrite(), dir.writeLog(s, b, sz))),
+    readSnapshot: (s, m) => withWork(() => (prepareWrite(), dir.readSnapshot(s, m))),
+    writeSnapshot: (s, m, b) => withWork(() => (prepareWrite(), dir.writeSnapshot(s, m, b))),
     listSnapshots: (shard) => {
       const rel = `shards/${shard.host}/${shard.repo}/${SNAPSHOT_DIR}`;
       if (fs.lstat(`${workDir}/${rel}`) === undefined) return [];
@@ -313,16 +328,8 @@ export function createGitTransport(options: GitTransportOptions): SyncTransport 
             .filter((m): m is string => m !== undefined)
             .sort();
     },
-    pull: () => {
-      ensure();
-      if (!fetchBranch(git, workDir, branch)) return;
-      integrateOrigin(git, workDir, branch);
-      tightenPrivate(join(workDir, "shards"));
-    },
-    push: () => {
-      ensure();
-      pushWithRebase(git, workDir, branch);
-    },
+    pull: () => withWork(syncRemote),
+    push: () => withWork(() => pushWithRebase(git, workDir, branch)),
   };
 }
 type Target = Omit<SyncTransport, "listShards" | "pull" | "push">;
@@ -394,7 +401,9 @@ export function syncPush(options: SyncOptions): SyncResult {
       continue;
     }
     try {
-      syncShard(local, transport, shard, res);
+      withShardLock(fs, root, shard, settings, () => {
+        syncShard(local, transport, shard, res);
+      });
     } catch (error) {
       res.errors.push(formatErr(key, error));
     }

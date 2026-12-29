@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, lstatSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -341,20 +341,36 @@ void test("dir sync rejects cross-shard snapshot whose payload shard differs fro
   assert.equal(readSnapshot(localFs, snapshotPath(root, h2Shard, "2026-01")), undefined);
 });
 
-void test("git sync strips GIT_DIR decoy, surfaces bad remote fetch, and retries stranded push", () => {
+void test("git sync strips GIT_* decoy, surfaces bad remote fetch, and retries stranded push", () => {
   const base = mkdtempSync(join(tmpdir(), "ao-shard-git-sec-"));
   const fs = nodeShardFs;
-  const savedGitDir = process.env.GIT_DIR;
+  const envKeys = [
+    "GIT_DIR",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_AUTHOR_NAME",
+    "GIT_AUTHOR_EMAIL",
+    "GIT_COMMITTER_NAME",
+    "GIT_COMMITTER_EMAIL",
+  ] as const;
+  const savedEnv = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
+  const restoreEnv = () => {
+    for (const k of envKeys) {
+      if (savedEnv[k] === undefined) delete process.env[k];
+      else process.env[k] = savedEnv[k];
+    }
+  };
   try {
     const decoy = join(base, "decoy.git");
     const bare = join(base, "remote.git");
+    const retryBare = join(base, "retry-remote.git");
     const h1Root = join(base, "h1-root");
     const h1Work = join(base, "h1-work");
-    for (const dir of [decoy, bare, h1Root]) {
+    for (const dir of [decoy, bare, retryBare, h1Root]) {
       assert.equal(spawnSync("mkdir", ["-p", "-m", "700", dir], { shell: false }).status, 0);
     }
-    assert.equal(spawnSync("git", ["init", "--bare", "-b", "main"], { cwd: decoy }).status, 0);
-    assert.equal(spawnSync("git", ["init", "--bare", "-b", "main"], { cwd: bare }).status, 0);
+    for (const repo of [decoy, bare, retryBare]) {
+      assert.equal(spawnSync("git", ["init", "--bare", "-b", "main"], { cwd: repo }).status, 0);
+    }
 
     // Nonexistent remote must fail fetch loudly.
     const badTransport = createGitTransport({
@@ -367,13 +383,33 @@ void test("git sync strips GIT_DIR decoy, surfaces bad remote fetch, and retries
     assert.equal(badPull.errors.length, 1);
     assert.equal(badPull.errors[0]?.reason.includes("git fetch failed"), true);
 
-    // GIT_DIR pointing at decoy must be stripped by defaultGit so push lands on real remote.
+    // GIT_DIR / GIT_CONFIG_PARAMETERS pointing at decoy must be stripped by defaultGit so push lands on real remote.
     process.env.GIT_DIR = decoy;
+    process.env.GIT_CONFIG_PARAMETERS = "'core.bare=true'";
+    process.env.GIT_AUTHOR_NAME = "AO Test";
+    process.env.GIT_AUTHOR_EMAIL = "ao-test@example.invalid";
+    process.env.GIT_COMMITTER_NAME = "AO Test";
+    process.env.GIT_COMMITTER_EMAIL = "ao-test@example.invalid";
     const h1Shard: ShardId = { host: "h1", repo: "app" };
     new LocalShardBackend({ root: h1Root, host: "h1", fs, settings, now: () => jan }).append(
       h1Shard,
       [{ event: "scope" }],
     );
+    const tDefault = createGitTransport({ fs, workDir: h1Work, remote: bare, branch: "main" });
+    const first = syncPush({ root: h1Root, host: "h1", fs, settings, transport: tDefault });
+    restoreEnv();
+    assert.deepEqual(first.errors, []);
+    assert.deepEqual(first.logsUpdated, ["h1/app"]);
+    const decoyTree = spawnSync("git", ["branch", "--list"], { cwd: decoy, encoding: "utf8" });
+    assert.equal(decoyTree.stdout.trim(), "");
+    const realTree = spawnSync("git", ["ls-tree", "-r", "--name-only", "main"], {
+      cwd: bare,
+      encoding: "utf8",
+    });
+    assert.equal(realTree.status, 0);
+    assert.ok(realTree.stdout.includes("shards/h1/app/events.jsonl"));
+
+    // Stranded commit retry test uses its own isolated bare remote.
     const gitId = (args: readonly string[], cwd: string) => {
       const out = spawnSync("git", [...args], {
         cwd,
@@ -389,19 +425,6 @@ void test("git sync strips GIT_DIR decoy, surfaces bad remote fetch, and retries
       });
       return { status: out.status ?? 1, stdout: out.stdout, stderr: out.stderr };
     };
-    // Configure local git identity via workDir config after ensuring repo via defaultGit.
-    const tDefault = createGitTransport({ fs, workDir: h1Work, remote: bare, branch: "main" });
-    // First push without prior pull creates workDir and writes shards.
-    const first = syncPush({ root: h1Root, host: "h1", fs, settings, transport: tDefault });
-    // Either succeeds or fails only if global git identity is unset; verify workDir exists and decoy is untouched.
-    assert.ok(fs.lstat(join(h1Work, "shards")) !== undefined);
-    const decoyTree = spawnSync("git", ["branch", "--list"], { cwd: decoy, encoding: "utf8" });
-    assert.equal(decoyTree.stdout.trim(), "");
-    assert.deepEqual(first.logsUpdated, ["h1/app"]);
-    if (savedGitDir === undefined) delete process.env.GIT_DIR;
-    else process.env.GIT_DIR = savedGitDir;
-
-    // Stranded commit retry test: push fails during first syncPush, then retry pushes cleanly with clean worktree.
     const retryWork = join(base, "retry-work");
     let allowPush = false;
     const flakyGit = (args: readonly string[], cwd: string) => {
@@ -413,24 +436,30 @@ void test("git sync strips GIT_DIR decoy, surfaces bad remote fetch, and retries
     const tRetry = createGitTransport({
       fs,
       workDir: retryWork,
-      remote: bare,
+      remote: retryBare,
       branch: "main",
       git: flakyGit,
     });
     const failed = syncPush({ root: h1Root, host: "h1", fs, settings, transport: tRetry });
     assert.equal(failed.errors.length, 1);
+    const beforeRetry = spawnSync("git", ["branch", "--list"], {
+      cwd: retryBare,
+      encoding: "utf8",
+    });
+    assert.equal(beforeRetry.stdout.trim(), "");
+
     allowPush = true;
     const recovered = syncPush({ root: h1Root, host: "h1", fs, settings, transport: tRetry });
     assert.deepEqual(recovered.errors, []);
-    const remoteLog = spawnSync("git", ["log", "--oneline", "main"], {
-      cwd: bare,
+    assert.deepEqual(recovered.logsUpdated, []);
+    const retryTree = spawnSync("git", ["ls-tree", "-r", "--name-only", "main"], {
+      cwd: retryBare,
       encoding: "utf8",
     });
-    assert.equal(remoteLog.status, 0);
-    assert.ok(remoteLog.stdout.trim().length > 0);
+    assert.equal(retryTree.status, 0);
+    assert.ok(retryTree.stdout.includes("shards/h1/app/events.jsonl"));
   } finally {
-    if (savedGitDir === undefined) delete process.env.GIT_DIR;
-    else process.env.GIT_DIR = savedGitDir;
+    restoreEnv();
     rmSync(base, { recursive: true, force: true });
   }
 });
@@ -572,6 +601,239 @@ void test("4 concurrent syncPull processes produce zero duplicate records", asyn
       now: () => jan,
     }).read(shard);
     assert.equal(read.entries.length, 3);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+const holdLockScript = `
+const { DatabaseSync } = require("node:sqlite");
+const db = new DatabaseSync(process.argv[1]);
+db.exec("BEGIN EXCLUSIVE");
+process.stdout.write("locked\\n");
+setTimeout(() => { db.exec("ROLLBACK"); db.close(); }, Number(process.argv[2]));
+`;
+
+async function holdLock(lockPath: string, ms: number) {
+  const child = spawn(process.execPath, ["-e", holdLockScript, lockPath, String(ms)], {
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  await new Promise<void>((resolve, reject) => {
+    child.once("error", reject);
+    child.stdout.once("data", () => resolve());
+  });
+  return child;
+}
+
+void test("syncPull and syncPush deterministically wait on shard locks and git workDir lock", async () => {
+  const base = mkdtempSync(join(tmpdir(), "ao-shard-lock-det-"));
+  const fs = nodeShardFs;
+  try {
+    const peerRoot = join(base, "peer");
+    const localRoot = join(base, "local");
+    for (const dir of [peerRoot, localRoot]) {
+      assert.equal(spawnSync("mkdir", ["-p", "-m", "700", dir], { shell: false }).status, 0);
+    }
+    const ownShard: ShardId = { host: "h1", repo: "own" };
+    const peerShard: ShardId = { host: "h2", repo: "peer" };
+    new LocalShardBackend({ root: localRoot, host: "h1", fs, settings, now: () => jan }).append(
+      ownShard,
+      [{ event: "mine" }],
+    );
+    new LocalShardBackend({ root: peerRoot, host: "h2", fs, settings, now: () => jan }).append(
+      peerShard,
+      [{ event: "theirs" }],
+    );
+
+    const shortSettings = { ...settings, lockTimeoutMs: 200 };
+    const peerTransport = createDirTransport(fs, peerRoot, true);
+
+    // Ensure peer lock file exists in localRoot, then hold it in another process.
+    assert.deepEqual(
+      syncPull({ root: localRoot, host: "h1", fs, settings, transport: peerTransport }).errors,
+      [],
+    );
+    const peerLock = `${shardDir(localRoot, peerShard)}/${LOCK_FILE}`;
+    const peerHeld = await holdLock(peerLock, 1200);
+    const pullBlocked = syncPull({
+      root: localRoot,
+      host: "h1",
+      fs,
+      settings: shortSettings,
+      transport: peerTransport,
+    });
+    assert.equal(pullBlocked.errors.length, 1);
+    assert.equal(pullBlocked.errors[0]?.reason.includes("lock_timeout_ms"), true);
+    await new Promise((resolve) => peerHeld.once("exit", resolve));
+
+    // Hold own shard lock in another process and verify syncPush blocks on it.
+    const ownLock = `${shardDir(localRoot, ownShard)}/${LOCK_FILE}`;
+    const ownHeld = await holdLock(ownLock, 1200);
+    const pushBlocked = syncPush({
+      root: localRoot,
+      host: "h1",
+      fs,
+      settings: shortSettings,
+      transport: peerTransport,
+    });
+    assert.equal(pushBlocked.errors.length, 1);
+    assert.equal(pushBlocked.errors[0]?.reason.includes("lock_timeout_ms"), true);
+    await new Promise((resolve) => ownHeld.once("exit", resolve));
+
+    // Once released, syncPush succeeds.
+    const pushOk = syncPush({
+      root: localRoot,
+      host: "h1",
+      fs,
+      settings: shortSettings,
+      transport: peerTransport,
+    });
+    assert.deepEqual(pushOk.errors, []);
+
+    // Git transport must hold workDir lock around ensureRepo, commit, and push.
+    const bare = join(base, "remote.git");
+    const workDir = join(base, "work");
+    assert.equal(spawnSync("mkdir", ["-p", "-m", "700", bare], { shell: false }).status, 0);
+    assert.equal(spawnSync("git", ["init", "--bare", "-b", "main"], { cwd: bare }).status, 0);
+    let inWorkLock = 0;
+    const lockedOps: string[] = [];
+    const spyingFs = {
+      ...fs,
+      lock: <T>(
+        path: string,
+        expected: Parameters<typeof fs.lock>[1],
+        s: Parameters<typeof fs.lock>[2],
+        critical: () => T,
+      ): T => {
+        const isWork = path === `${workDir}/${LOCK_FILE}`;
+        if (isWork) inWorkLock++;
+        try {
+          return fs.lock(path, expected, s, critical);
+        } finally {
+          if (isWork) inWorkLock--;
+        }
+      },
+    };
+    const spyingGit = (args: readonly string[], cwd: string) => {
+      if (inWorkLock > 0) lockedOps.push(args[0] ?? "");
+      else assert.fail(`git ${args[0] ?? ""} ran without holding workDir lock`);
+      const out = spawnSync("git", [...args], {
+        cwd,
+        encoding: "utf8",
+        shell: false,
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: "AO Test",
+          GIT_AUTHOR_EMAIL: "ao-test@example.invalid",
+          GIT_COMMITTER_NAME: "AO Test",
+          GIT_COMMITTER_EMAIL: "ao-test@example.invalid",
+        },
+      });
+      return { status: out.status ?? 1, stdout: out.stdout, stderr: out.stderr };
+    };
+    const gitTransport = createGitTransport({
+      fs: spyingFs,
+      workDir,
+      remote: bare,
+      branch: "main",
+      git: spyingGit,
+    });
+    assert.deepEqual(
+      syncPush({ root: localRoot, host: "h1", fs, settings, transport: gitTransport }).errors,
+      [],
+    );
+    assert.ok(lockedOps.includes("init"));
+    assert.ok(lockedOps.includes("commit"));
+    assert.ok(lockedOps.includes("push"));
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+void test("new workDir fetches before writing, skips write on fetch error, and tightens on rebase abort", () => {
+  const base = mkdtempSync(join(tmpdir(), "ao-shard-new-wd-"));
+  const fs = nodeShardFs;
+  const git = (args: readonly string[], cwd: string) => {
+    const out = spawnSync("git", [...args], {
+      cwd,
+      encoding: "utf8",
+      shell: false,
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: "AO Test",
+        GIT_AUTHOR_EMAIL: "ao-test@example.invalid",
+        GIT_COMMITTER_NAME: "AO Test",
+        GIT_COMMITTER_EMAIL: "ao-test@example.invalid",
+      },
+    });
+    return { status: out.status ?? 1, stdout: out.stdout, stderr: out.stderr };
+  };
+  try {
+    const bare = join(base, "remote.git");
+    const h1Root = join(base, "h1-root");
+    const h1WorkA = join(base, "h1-work-a");
+    const h1WorkB = join(base, "h1-work-b");
+    const badWork = join(base, "bad-work");
+    for (const dir of [bare, h1Root]) {
+      assert.equal(spawnSync("mkdir", ["-p", "-m", "700", dir], { shell: false }).status, 0);
+    }
+    assert.equal(git(["init", "--bare", "-b", "main"], bare).status, 0);
+
+    const shard: ShardId = { host: "h1", repo: "app" };
+    const backend = new LocalShardBackend({
+      root: h1Root,
+      host: "h1",
+      fs,
+      settings,
+      now: () => jan,
+    });
+    backend.append(shard, [{ event: "first" }]);
+    const tA = createGitTransport({ fs, workDir: h1WorkA, remote: bare, branch: "main", git });
+    assert.deepEqual(
+      syncPush({ root: h1Root, host: "h1", fs, settings, transport: tA }).errors,
+      [],
+    );
+
+    // Append a second record locally and push from a brand-new workDir WITHOUT calling syncPull first.
+    backend.append(shard, [{ event: "second" }]);
+    const tB = createGitTransport({ fs, workDir: h1WorkB, remote: bare, branch: "main", git });
+    const pushB = syncPush({ root: h1Root, host: "h1", fs, settings, transport: tB });
+    assert.deepEqual(pushB.errors, []);
+    assert.deepEqual(pushB.logsUpdated, ["h1/app"]);
+
+    // Verify fetch failure on new workDir writes nothing under workDir/shards.
+    const tBad = createGitTransport({
+      fs,
+      workDir: badWork,
+      remote: join(base, "missing.git"),
+      branch: "main",
+      git,
+    });
+    const badPush = syncPush({ root: h1Root, host: "h1", fs, settings, transport: tBad });
+    assert.equal(badPush.errors.length, 1);
+    assert.equal(fs.lstat(join(badWork, "shards")), undefined);
+
+    // Force a rebase abort and verify events.jsonl mode is tightened back to 0600.
+    const eventsPath = join(h1WorkB, "shards/h1/app/events.jsonl");
+    const abortingGit = (args: readonly string[], cwd: string) => {
+      if (args[0] === "merge") return { status: 1, stdout: "", stderr: "cannot ff" };
+      if (args[0] === "rebase" && args[1] !== "--abort") {
+        chmodSync(eventsPath, 0o644);
+        return { status: 1, stdout: "", stderr: "conflict" };
+      }
+      return git(args, cwd);
+    };
+    const tAbort = createGitTransport({
+      fs,
+      workDir: h1WorkB,
+      remote: bare,
+      branch: "main",
+      git: abortingGit,
+    });
+    const aborted = syncPull({ root: h1Root, host: "h1", fs, settings, transport: tAbort });
+    assert.equal(aborted.errors.length, 1);
+    assert.equal(aborted.errors[0]?.reason.includes("git rebase failed"), true);
+    assert.equal(lstatSync(eventsPath).mode & 0o077, 0);
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
