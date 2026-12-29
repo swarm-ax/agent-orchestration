@@ -8,8 +8,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { parseInstant } from "../../supervision/text.ts";
 import { ledgerLines, openSegment, type ReadFailure } from "../ledger/reader.ts";
 import { deferNow, finish, guarded, handled, type CommandResult } from "../shared/result.ts";
-import { capabilityAssets, lockMissingAccounts } from "./probe-accounts.ts";
-import { hasFastTierDefault } from "./probe-caller.ts";
+import { capabilityAssets, hasFastTierDefault, lockMissingAccounts } from "./probe-accounts.ts";
 
 export type ProbeCapabilitiesOptions = {
   readonly cwd?: string;

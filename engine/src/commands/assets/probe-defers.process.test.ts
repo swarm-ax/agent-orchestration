@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { hasFastTierDefault } from "./probe-caller.ts";
+import { hasFastTierDefault } from "./probe-accounts.ts";
 import { runProbeCapabilities } from "./probe-capabilities.ts";
 import { runLiveProbeCommand } from "./probe-live.ts";
 

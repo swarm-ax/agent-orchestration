@@ -1,9 +1,8 @@
 // Caller-relative I/O and harness projection for live probe.
-import { accessSync, constants, lstatSync, readFileSync } from "node:fs";
+import { accessSync, constants, lstatSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 
 import { strip, type YamlMap } from "../../core/yaml.ts";
-import { pythonRegex } from "../../parity/regex.ts";
 import { parseTime } from "../../reviewer-selection/quota.ts";
 import { deferNow } from "../shared/result.ts";
 import { admitAssetsMapping } from "./admit.ts";
@@ -83,102 +82,5 @@ export function checkProbeAccess(real: string): void {
       info.uid !== process.getuid?.()
     )
       deferNow("assets lock needs Python");
-  }
-}
-
-const STANDARD_TIERS = new Set(["default", "standard", "auto"]);
-const TOML_PROFILE = pythonRegex(
-  String.raw`^\s*\[profiles\.(?:"([^"\\]+)"|([\w-]+))\]\s*(?:#.*)?\Z`,
-);
-const TOML_SECTION = pythonRegex(String.raw`^\s*\[`);
-const TOML_STR_ASSIGN = pythonRegex(
-  String.raw`^\s*(profile|service_tier)\s*=\s*(["'])([^"\\]*)\2\s*(?:#.*)?\Z`,
-);
-const TOML_TIER_OR_PROFILE = pythonRegex(String.raw`\b(?:service_tier|profiles\.)`);
-const TOML_ROOT_PROFILE = pythonRegex(String.raw`^profile\s*=`);
-const TOML_EOL = pythonRegex(String.raw`\r?\n`);
-const TOML_MULTILINE = pythonRegex(String.raw`"""|'''`);
-const UTF8_FATAL = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-
-function readFastTierText(path: string): string | undefined {
-  try {
-    return UTF8_FATAL.decode(readFileSync(path));
-  } catch {
-    return undefined;
-  }
-}
-
-function isNonStandardTier(tier: string | undefined): boolean {
-  if (tier === undefined || tier.trim() === "") return false;
-  return !STANDARD_TIERS.has(tier.trim().toLowerCase());
-}
-
-type TomlSection = "root" | "other" | { profile: string };
-type TomlState = {
-  section: TomlSection;
-  selectedProfile: string | undefined;
-  rootTier: string | undefined;
-  readonly profileTiers: Map<string, string>;
-};
-
-function applyTomlLine(state: TomlState, line: string): boolean {
-  if (TOML_SECTION.test(line)) {
-    const m = TOML_PROFILE.exec(line);
-    state.section = m ? { profile: m[1] ?? m[2] ?? "" } : "other";
-    return true;
-  }
-  const trimmed = line.trim();
-  if (!trimmed || trimmed.startsWith("#")) return true;
-  const assign = TOML_STR_ASSIGN.exec(line);
-  if (assign) {
-    const [, key, , value = ""] = assign;
-    if (state.section === "root" && key === "profile") state.selectedProfile = value;
-    else if (state.section === "root" && key === "service_tier") state.rootTier = value;
-    else if (typeof state.section === "object" && key === "service_tier")
-      state.profileTiers.set(state.section.profile, value);
-    return true;
-  }
-  const commentAt = trimmed.indexOf("#");
-  const code = commentAt < 0 ? trimmed : trimmed.slice(0, commentAt);
-  return !(
-    TOML_TIER_OR_PROFILE.test(code) ||
-    (state.section === "root" && TOML_ROOT_PROFILE.test(code))
-  );
-}
-
-// Fail closed (return true) on complex/ambiguous TOML so Python's tomllib handles it.
-function hasCodexFastTier(raw: string): boolean {
-  if (TOML_MULTILINE.test(raw)) return true;
-  const state: TomlState = {
-    section: "root",
-    selectedProfile: undefined,
-    rootTier: undefined,
-    profileTiers: new Map(),
-  };
-  for (const line of raw.split(TOML_EOL)) {
-    if (!applyTomlLine(state, line)) return true;
-  }
-  const activeTier =
-    state.selectedProfile !== undefined && state.profileTiers.has(state.selectedProfile)
-      ? state.profileTiers.get(state.selectedProfile)
-      : state.rootTier;
-  return isNonStandardTier(activeTier);
-}
-
-/** True when a Codex/Claude config file may set a non-standard fast tier (matches `_fast_provider_defaults`). */
-export function hasFastTierDefault(path: string, backend: "codex" | "claude"): boolean {
-  const raw = readFastTierText(path);
-  if (raw === undefined) return false;
-  if (backend === "codex") return hasCodexFastTier(raw);
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return (
-      parsed !== null &&
-      typeof parsed === "object" &&
-      !Array.isArray(parsed) &&
-      (parsed as Record<string, unknown>).fastMode === true
-    );
-  } catch {
-    return false;
   }
 }
