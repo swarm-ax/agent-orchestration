@@ -38,6 +38,7 @@ function scopeKey(
 ): string | undefined {
   if (
     lookup.ref === "" ||
+    lookup.ref === "item" ||
     row.component === "skill:agent-orchestration" ||
     typeof row.ts !== "string"
   )

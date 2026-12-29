@@ -8,11 +8,12 @@ import { failureOf, identityOf, rowOf } from "./log-row.ts";
 import { rungsOf, type Rungs } from "./log-rungs.ts";
 import { carried, checkSelect, fullNotes, placeOf, warningsOf } from "./log-select.ts";
 import { text, type Flags } from "./log-text.ts";
-import { surfaceDefault, writeAttempt } from "./log-write.ts";
+import { surfaceDefault, writeAttempt, type StageCompletion } from "./log-write.ts";
 
 const needsSafeTarget = (flags: Flags): boolean => flags.has("--full") || flags.has("--catalog");
 
 type ReportCompletion = {
+  stage: StageCompletion | undefined;
   selected: Seen | undefined;
   rungs: Rungs;
   check: () => boolean;
@@ -104,5 +105,7 @@ export function logAttempt(
     flags,
     check,
     report?.retry,
+    report?.stage,
   );
 }
+export type { StageCompletion };

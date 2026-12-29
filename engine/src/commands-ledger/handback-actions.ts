@@ -18,11 +18,11 @@ export function validationErrors(request: ReportRequest): {
   invalidEffective: boolean;
 } {
   const errors: string[] = [];
-  const badRun = request.runId !== "" && runKey(request.runId) === undefined;
+  const badRun = request.flags.has("--run-id") && runKey(request.runId) === undefined;
   if (badRun)
     errors.push(`error: invalid --run-id ${pyRepr(request.runId)}; expected ${RUN_ID_EXPECTED}`);
   const effective = request.effective ?? "";
-  const invalidEffective = effective !== "" && parsePme(effective) === undefined;
+  const invalidEffective = request.flags.has("--effective") && parsePme(effective) === undefined;
   if (invalidEffective)
     errors.push(
       `error: invalid --effective ${pyRepr(request.effective ?? "")}; expected ${EFFECTIVE_EXPECTED}`,
@@ -109,13 +109,13 @@ export function completionActions(
   done: { effective: string; receipt: HandbackRow },
   { repo, ref, limit }: { repo: string; ref: string; limit: number },
   count: number,
-  blocker: number | undefined,
+  blocker: number | "receipt" | undefined,
 ): string[] {
   const { effective, receipt } = done;
   if (blocker !== undefined)
     return [
       `advisory: run ${escalation(request, repo, ref, effective, receipt)} if escalation is needed`,
-      `action: read the blocker in ${blockerAt(request, blocker)}; then decide and continue, or run the escalation command above`,
+      `action: read the blocker in ${blocker === "receipt" ? "the receipt summary" : blockerAt(request, blocker)}; then decide and continue, or run the escalation command above`,
     ];
   if (limit > 0 && count >= limit)
     return [`action: ${escalation(request, repo, ref, effective, receipt)}`];

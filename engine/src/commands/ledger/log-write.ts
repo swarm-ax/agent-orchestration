@@ -17,6 +17,12 @@ const MANAGED = pythonRegex(String.raw`^orch-[0-9a-f]{24}\Z`);
 
 type Keys = { event: string; repo: string; ref: string; role: string };
 
+export type StageCompletion = (
+  target: Target,
+  row: (host: string) => string,
+  check: () => boolean,
+) => boolean;
+
 export function writeAttempt(
   target: Target,
   env: LedgerMutationEnv,
@@ -26,6 +32,7 @@ export function writeAttempt(
   flags: Flags,
   handback?: () => boolean,
   retry?: string,
+  stage?: StageCompletion,
 ): CommandResult {
   const { event, repo, ref, role } = keys;
   if (unlocatedNow(flags, env.env)) {
@@ -36,7 +43,9 @@ export function writeAttempt(
   const managed = role === "orchestrator" && MANAGED.test(ref);
   if (handback !== undefined) {
     const failure = retry === undefined ? undefined : () => finish(handled(1, [retry]));
-    const appended = writeOnce(target, row, env, handback, failure);
+    const appended = stage
+      ? stage(target, row, handback)
+      : writeOnce(target, row, env, handback, failure);
     if (!appended)
       return handled(0, [
         retry === undefined

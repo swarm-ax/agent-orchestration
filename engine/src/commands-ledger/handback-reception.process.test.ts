@@ -232,7 +232,7 @@ await intake(
 // B1 routes                         Answer / defer                  Never
 // DONE, ESCALATE, rejected          Archive and deduplicate by run    Complete or verify twice
 // BLOCKED/INCOMPLETE, manual        Archive then show next action    Write a completion
-// Automatic completion             Defer the whole operation        Lock, archive or append
+// Automatic completion             Receipt then completion         Replay a partial write
 // Direct PR or ledger binding       Direct > same run > latest       Probe a mismatched PR
 // Missing sidecar or marker only    Refuse / defer respectively      Create the archive or lock
 const done = JSON.parse(receipt) as Record<string, unknown>;

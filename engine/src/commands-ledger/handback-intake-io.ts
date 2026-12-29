@@ -4,17 +4,20 @@
  */
 import { lstatSync } from "node:fs";
 
-import { rowLine } from "../commands/ledger/note.ts";
+import type { Target } from "../commands/ledger/common.ts";
+import type { StageCompletion } from "../commands/ledger/log-write.ts";
 import { ledgerLines } from "../commands/ledger/reader.ts";
 import {
   appendLocked,
+  rowLine,
   appendPreflight,
   hostLine,
   prepareHostId,
 } from "../commands/ledger/store.ts";
 import { finish, handled } from "../commands/shared/result.ts";
 import type { Pointer } from "../receipt-archive.ts";
-import type { IntakeResult } from "../receipt.ts";
+import type { IntakeResult, prepareReceipt } from "../receipt.ts";
+import { markWrite } from "../slice-router/wrote.ts";
 import { deferNow } from "./types.ts";
 
 type Row = Record<string, unknown>;
@@ -106,51 +109,113 @@ function checkReceiptsDir(path: string): void {
     deferNow("receipt directory is not a private directory");
 }
 
-export type CommittedReceipt = { result: IntakeResult; summary: string };
+type Receipt = Pick<ReturnType<typeof prepareReceipt>, "preview" | "save">;
+type Entry = {
+  ts: string;
+  repo: string;
+  ref: string;
+  run: string | null;
+  identity: object;
+  seal: { key: string; version: string };
+};
+const archiveFailure = () =>
+  finish(
+    handled(1, [
+      "action: restore the receipt engine and write access to the private receipt directory, then rerun handback",
+    ]),
+  );
+
+export function archiveOnly(directory: string, receipt: Receipt): void {
+  checkReceiptsDir(directory);
+  try {
+    markWrite();
+    receipt.save();
+  } catch {
+    archiveFailure();
+  }
+}
+
+export type Pair = {
+  stage: StageCompletion;
+  check: () => void;
+  line: (host: string) => string;
+  paired: () => boolean;
+};
+export function pairedCompletion(target: Target): Pair {
+  let line: ((host: string) => string) | undefined;
+  let validate: (() => boolean) | undefined;
+  const stage: StageCompletion = (destination, row, check) => {
+    if (destination.real !== target.real) deferNow("completion ledger changed");
+    const duplicate = check();
+    validate = check;
+    if (!duplicate) line = row;
+    return !duplicate;
+  };
+  return {
+    stage,
+    check: () => {
+      target.check();
+      validate?.();
+    },
+    line: (host: string) => line?.(host) ?? "",
+    paired: () => line !== undefined,
+  };
+}
+
+function checkRotation(target: Target, first: string): void {
+  if (target.rotateAt <= 0) return;
+  const size = lstatSync(target.real, { throwIfNoEntry: false })?.size ?? 0;
+  if (size + Buffer.byteLength(first) + 1 >= target.rotateAt)
+    deferNow("handback may rotate between receipt and completion");
+}
 
 export function commitReceipt(
-  target: { ledger: string; real: string; rotateAt: number; check: () => void },
+  target: Target,
   vars: Readonly<Record<string, string | undefined>>,
-  archive: () => { result: IntakeResult; pointer: Pointer; summary: string },
-  ts: string,
-  repo: string,
-  ref: string,
-  run: string | null,
-  identity: object,
-  seal: { key: string; version: string },
-): CommittedReceipt {
-  checkReceiptsDir(`${target.ledger}.receipts`);
+  receipt: Receipt,
+  entry: Entry,
+  completion: Pair,
+): string {
+  checkReceiptsDir(target.ledger + ".receipts");
   appendPreflight(target.real, target.rotateAt);
-  prepareHostId(vars);
-  let committed: CommittedReceipt | undefined;
+  const host = prepareHostId(vars);
+  const result = receipt.preview();
+  const pointer = result.pointer ?? deferNow("missing receipt pointer");
+  const { ts, repo, ref, run, identity, seal } = entry;
+  const first = (id: string) => buildRow(result, ts, repo, ref, run, identity, seal, id);
+  if (completion.paired()) checkRotation(target, first(host.value ?? "0".repeat(32)));
+  let summary: string | undefined;
   const state = { saving: false };
   try {
     appendLocked(
       target.real,
       true,
       () => {
+        const seen = hasReceiptRow(
+          target.ledger,
+          repo,
+          ref,
+          run,
+          pointer,
+          result.sidecar ?? null,
+          result.check,
+        );
+        const line =
+          seen && !completion.paired()
+            ? undefined
+            : hostLine(vars, (id) => (seen ? "" : first(id)) + completion.line(id));
+        markWrite();
         state.saving = true;
-        const { result, pointer, summary } = archive();
-        committed = { result, summary };
-        const savedSidecar = result.sidecar ?? null;
-        if (hasReceiptRow(target.ledger, repo, ref, run, pointer, savedSidecar, result.check))
-          return undefined;
-        return hostLine(vars, (host) => buildRow(result, ts, repo, ref, run, identity, seal, host));
+        summary = receipt.save().summary;
+        return line;
       },
-      target.check,
+      completion.check,
       target.rotateAt,
     );
   } catch (error) {
     if (!state.saving) throw error;
-    // Once archiving begins the caller cannot safely replay the operation through Python.
-    return finish(
-      handled(1, [
-        committed === undefined
-          ? "action: restore the receipt engine and write access to the private receipt directory, then rerun handback"
-          : "action: restore write access to --ledger and rerun handback",
-      ]),
-    );
+    if (summary === undefined) return archiveFailure();
+    return finish(handled(1, ["action: restore write access to --ledger and rerun handback"]));
   }
-  if (committed === undefined) deferNow("receipt intake did not complete");
-  return committed;
+  return summary ?? archiveFailure();
 }

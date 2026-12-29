@@ -606,10 +606,7 @@ for (const repo of ["legacy", " legacy\t"]) {
       writeFileSync(ledger, selection);
       const args = ["--ref", "task-1", "--report", "r.md"];
       const actual = runLedgerMutation("handback", args, { ...box.paths, skillVersion: "0.0.0" });
-      assert.deepEqual(actual, {
-        status: "defer",
-        reason: "receipt and completion need Python",
-      });
+      assert.deepEqual(actual, { status: "defer", reason: "stored repository is aliased" });
       assert.deepEqual(readdirSync(box.home).sort(), ["assets.yaml", "ledger.jsonl"]);
       assert.equal(readFileSync(ledger, "utf8"), selection);
     } finally {
@@ -618,14 +615,14 @@ for (const repo of ["legacy", " legacy\t"]) {
   });
 }
 
-await test("F2: unsupported receipt flags and missing blocks leave the tree untouched", () => {
+await test("F2: invalid flags archive only and missing blocks leave the tree untouched", () => {
   const reportText = `STATUS: BLOCKED\n\n\`\`\`orch-receipt\n${VALID_HEAD_RECEIPT}\n\`\`\`\n`;
   const box = sandbox(reportText, { assets: REAL_ASSETS });
   try {
     const args = ["--ref", "task-1", "--report", "r.md", "--run-id", "invalid!"];
     const result = runLedgerMutation("handback", args, { ...box.paths, skillVersion: "0.0.0" });
-    assert.equal(result.status, "defer");
-    assert.deepEqual(readdirSync(box.home), ["assets.yaml"]);
+    assert.equal(result.status, "handled");
+    assert.deepEqual(readdirSync(box.home).sort(), ["assets.yaml", "ledger.jsonl.receipts"]);
   } finally {
     rmSync(box.dir, { recursive: true, force: true });
   }
@@ -662,8 +659,8 @@ await test("F2: unsupported receipt flags and missing blocks leave the tree unto
       ...sidecarBox.paths,
       skillVersion: "0.0.0",
     });
-    assert.equal(result.status, "defer");
-    assert.deepEqual(readdirSync(sidecarBox.home), ["assets.yaml"]);
+    assert.equal(result.status, "handled");
+    assert.deepEqual(readdirSync(sidecarBox.home).sort(), ["assets.yaml", "ledger.jsonl.receipts"]);
   } finally {
     rmSync(sidecarBox.dir, { recursive: true, force: true });
   }
