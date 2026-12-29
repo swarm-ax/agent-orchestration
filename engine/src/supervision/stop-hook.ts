@@ -1,6 +1,6 @@
 // Event-driven Stop hook (`orch hook stop`): reads the harness payload on stdin and prints ONE
-// JSON line (always exit 0, fail-open). Evaluates every plan the thread owns (with dispatch
-// receipts via `reservedItems`/`withReserved`) using `observe()`'s `waiting-external` rules.
+// JSON line (always exit 0, fail-open). Checks the live snapshot, then reuses observe()'s
+// ready-work rules for owned plans and their dispatch receipts.
 // Coordinator-linked plans answer `{}` until a follow-up PR adds them.
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -17,11 +17,19 @@ import {
   tickSettings,
 } from "./settings.ts";
 import { runSnapshotCommand, type SnapshotThread } from "./snapshot-command.ts";
-import { countersPath, formatStatus, readBytes, recordOutcome } from "./stop-hook-counters.ts";
+import {
+  countersPath,
+  formatStatus,
+  readBytes,
+  recordOutcome,
+  type Continuation,
+} from "./stop-hook-counters.ts";
 
 const MAX_PAYLOAD_BYTES = 256 * 1024;
 const SNAPSHOT_TIMEOUT_SECONDS = 8;
 const BYPASS_WAIT_MS = 25 * 60_000;
+const STOP_DECISION = { claude: "block", codex: "block", antigravity: "continue" } as const;
+const STOP_RUN_STATUSES = new Set(["running", "waiting", "idle", "completed"]);
 const TERMINAL_CHILD_STATUSES = new Set([
   "idle",
   "completed",
@@ -88,18 +96,25 @@ function isFastExitPayload(payload: Record<string, unknown>): boolean {
   );
 }
 
-function isExternalOnlyWaiting(row: SnapshotThread): boolean {
-  if (row.status !== "waiting" || row.blockedOnWait || row.waitingForInput) return false;
-  if (!row.children.every((child) => TERMINAL_CHILD_STATUSES.has(String(child.status))))
-    return false;
-  // Mirror commands/board/listing.ts:112: only all-`monitor` tasks with no childThreadId are external.
+/**
+ * Command tasks block even when awaited, because a queue wait and a running build have
+ * the same snapshot shape. Once the contract distinguishes external command waits,
+ * extend the kind check here to accept them while still rejecting child-linked tasks.
+ */
+function isExternalTask(task: SnapshotThread["pendingTasks"][number]): boolean {
   return (
-    row.pendingTasks.length > 0 &&
-    row.pendingTasks.every(
-      (task) =>
-        task.kind === "monitor" &&
-        !(typeof task.childThreadId === "string" && task.childThreadId !== ""),
-    )
+    task.kind === "monitor" &&
+    (task.childThreadId === undefined || task.childThreadId === null || task.childThreadId === "")
+  );
+}
+
+function canContinue(row: SnapshotThread): boolean {
+  return (
+    STOP_RUN_STATUSES.has(row.status) &&
+    !row.blockedOnWait &&
+    !row.waitingForInput &&
+    row.children.every((child) => TERMINAL_CHILD_STATUSES.has(String(child.status))) &&
+    row.pendingTasks.every(isExternalTask)
   );
 }
 
@@ -110,18 +125,18 @@ function loadOwnedPlans(
   home: string,
   maxChars: number,
   threadId: string,
-): { path: string; plan: Plan }[] {
+): { path: string; plan: Plan; bytes: Buffer }[] {
   const fleet = fleetSettings(assets, assetsFile, env, home);
   const dirs =
     !("error" in fleet) && fleet.plansDirs.length > 0
       ? fleet.plansDirs
       : [join(dirname(assetsFile), "plans")];
-  const plans: { path: string; plan: Plan }[] = [];
+  const plans: { path: string; plan: Plan; bytes: Buffer }[] = [];
   for (const dir of dirs) {
     try {
-      for (const plan of readPlans(dir, maxChars, home).plans) {
-        if (plan.owner === threadId) plans.push({ path: join(dir, `${plan.slug}.md`), plan });
-      }
+      readPlans(dir, maxChars, home, (plan, path, bytes) => {
+        if (plan.owner === threadId) plans.push({ path, plan, bytes });
+      });
     } catch {
       // Skip unreadable dirs; fail-open.
     }
@@ -142,7 +157,7 @@ async function readHookPayload(): Promise<Record<string, unknown> | undefined> {
   }
 }
 
-function readyItemId(
+function readyItem(
   file: string,
   assets: Assets,
   env: Env,
@@ -150,7 +165,7 @@ function readyItemId(
   threadId: string,
   nowMs: number,
   nowIso: string,
-): string | undefined {
+): Continuation | undefined {
   const settings = tickSettings(assets);
   const resumeRefs = pendingResumeRefs(assets, nowMs);
   const conv: ConvRow = {
@@ -161,7 +176,7 @@ function readyItemId(
     pending_background_work: true,
     waiting_on: "external",
   };
-  for (const { path, plan } of loadOwnedPlans(
+  for (const { path, plan, bytes } of loadOwnedPlans(
     file,
     assets,
     env,
@@ -188,7 +203,7 @@ function readyItemId(
     const obs = observations.find(
       (e) => e.classification === "waiting-external" && e.thread === threadId,
     );
-    if (obs !== undefined && isSafeItemId(obs.item)) return obs.item;
+    if (obs !== undefined && isSafeItemId(obs.item)) return { id: obs.item, path, bytes };
   }
   return undefined;
 }
@@ -243,15 +258,17 @@ export async function runStopHookCli(
   ]);
   const row = snap.ok ? snap.snapshot.threads.find((entry) => entry.id === threadId) : undefined;
   if (row === undefined) return finish("snapshot_failure");
-  if (!isExternalOnlyWaiting(row)) return finish("quiet");
-  const itemId = readyItemId(config.file, config.assets, env, home, threadId, nowMs, nowIso);
-  if (itemId === undefined) return finish("quiet");
-  recordOutcome(cPath, nowIso, "continuation");
-  const decision = harness === "antigravity" ? "continue" : "block";
+  if (!canContinue(row)) return finish("quiet");
+  const item = readyItem(config.file, config.assets, env, home, threadId, nowMs, nowIso);
+  if (item === undefined) return finish("quiet");
+  if (!recordOutcome(cPath, nowIso, item)) {
+    stdout("{}\n");
+    return 0;
+  }
   stdout(
     JSON.stringify({
-      decision,
-      reason: `Ready work remains: ${itemId}. Continue with it before waiting.`,
+      decision: STOP_DECISION[harness],
+      reason: `Ready work remains: ${item.id}. Continue with it before waiting.`,
     }) + "\n",
   );
   return 0;

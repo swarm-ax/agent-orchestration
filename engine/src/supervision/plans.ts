@@ -290,14 +290,22 @@ export function withReserved(
  * a partly read table still contributes the rows that were read. Dispatch receipts are read lazily
  * via `reservedItems` / `readyItemIdsForPath`, never on the tick/supervise index path.
  */
-export function readPlans(dir: string, maxChars: number, home: string): ReadPlans {
+export function readPlans(
+  dir: string,
+  maxChars: number,
+  home: string,
+  onPlan?: (plan: PlanInput, path: string, bytes: Buffer) => void,
+): ReadPlans {
   const read: ReadPlans = { plans: [], notes: [], unparsed: [] };
   for (const slug of planSlugs(readdirSync(dir))) {
     const path = join(dir, `${slug}.md`);
     const file = planLabel(path, home);
     const got = planBytes(path, file);
     const plan = "bytes" in got ? readPlan(got.bytes, slug, maxChars, file) : got;
-    if (plan.plan !== undefined) read.plans.push(plan.plan);
+    if (plan.plan !== undefined && "bytes" in got) {
+      read.plans.push(plan.plan);
+      onPlan?.(plan.plan, path, got.bytes);
+    }
     if (plan.note === undefined) continue;
     read.unparsed.push(slug);
     read.notes.push(plan.note);
