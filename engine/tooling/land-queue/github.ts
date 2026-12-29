@@ -20,9 +20,11 @@ export type CommitStatus = Record<"state" | "context" | "description", string> &
   Partial<Record<"target_url", string>>;
 export class GitHubError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  readonly rateLimited: boolean;
+  constructor(status: number, message: string, options?: { rateLimited?: boolean }) {
     super(message);
     this.status = status;
+    this.rateLimited = options?.rateLimited === true;
   }
 }
 export class WaitDeadlineError extends Error {
@@ -71,12 +73,14 @@ function snapshot({ labels, reviewThreads, timelineItems, ...pull }: Node): Pull
 const isRateLimit = (errors: unknown) =>
   Array.isArray(errors) &&
   errors.some((e: { type?: unknown } | null) => /^RATE_LIMIT(?:ED)?$/u.test(String(e?.type)));
+export const isRateLimitDetail = (detail: string): boolean =>
+  /rate limit|abuse detection/iu.test(detail);
 const rateLimited = ({ status, headers }: Response, detail: string) =>
   status === 429 ||
   (status === 403 &&
     (headers.has("retry-after") ||
       headers.get("x-ratelimit-remaining") === "0" ||
-      /rate limit/iu.test(detail)));
+      isRateLimitDetail(detail)));
 
 function retryHint(response: Response, detail: string, now: number): number | undefined {
   const { status, headers } = response;
@@ -86,7 +90,7 @@ function retryHint(response: Response, detail: string, now: number): number | un
   if (after !== null)
     return /^\d+$/u.test(after) ? Number(after) * 1000 : Date.parse(after) - now || 0;
   if (spent) return Number(headers.get("x-ratelimit-reset")) * 1000 - now || 0;
-  return /secondary rate/iu.test(detail) ? 60_000 : 0;
+  return /secondary rate|abuse detection/iu.test(detail) ? 60_000 : 0;
 }
 function requestTimeoutMs(timeLeft: number, retryLeft: number): number {
   if (timeLeft <= 0) throw new WaitDeadlineError();
@@ -130,7 +134,8 @@ function build(options: Options) {
       if (result.ok) return result.page;
       const { status, detail, hint, limited } = result;
       const summary = `GitHub ${verb} ${path} failed (${status}): ${clean(detail)}`;
-      if (!retry || hint === undefined) throw new GitHubError(status, summary);
+      if (!retry || hint === undefined)
+        throw new GitHubError(status, summary, { rateLimited: limited });
       if (window !== undefined && status === 0 && timeout.aborted && left === Math.max(0, timeLeft))
         throw new WaitDeadlineError();
       attemptDeadline = window !== undefined && limited ? started + 3_700_000 : deadline;
@@ -138,7 +143,7 @@ function build(options: Options) {
         Math.max(delay, hint),
         attemptDeadline,
         window,
-        new GitHubError(status, summary),
+        new GitHubError(status, summary, { rateLimited: limited }),
       );
     }
   }

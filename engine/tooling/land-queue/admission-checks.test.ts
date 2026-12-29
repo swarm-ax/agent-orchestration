@@ -3,6 +3,7 @@ import { test } from "node:test";
 
 import { checkAdmission } from "./admission-checks.ts";
 import { admit } from "./admission.ts";
+import { GitHubError } from "./github.ts";
 import type { CheckRunSnapshot } from "./rest-reads.ts";
 import type { PullSnapshot } from "./types.ts";
 
@@ -93,17 +94,114 @@ void test("grace anchor advances to relaunched check startedAt or head completed
   assert.equal((await decide(relaunched, NaN)).kind, "wait");
 });
 void test("read errors defer even after the deadline and failed reasons are sanitized", async () => {
+  const transient = await checkAdmission(
+    pull,
+    () => Promise.reject(new Error("transient\n\u001b[31mghs_secret_token")),
+    now + 9_000_000,
+    ["ci"],
+  );
+  assert.equal(transient.kind, "wait");
+  assert.match(transient.reason, /checks unavailable \(transient/u);
   assert.equal(
-    (
-      await checkAdmission(pull, () => Promise.reject(new Error("transient")), now + 9_000_000, [
-        "ci",
-      ])
-    ).kind,
-    "wait",
+    transient.reason.includes("\n") ||
+      transient.reason.includes("\u001b") ||
+      transient.reason.includes("ghs_secret_token"),
+    false,
   );
   const hostile = { ...run("failure"), name: "ci\n\u001b[31msecret" };
   const result = await checkAdmission(pull, () => Promise.resolve([hostile]), now, [hostile.name]);
   assert.equal(result.reason.includes("\n") || result.reason.includes("\u001b"), false);
+});
+void test("permanent auth errors throw GitHubError with HTTP status and permission hint", async () => {
+  for (const status of [401, 403]) {
+    const err = new GitHubError(
+      status,
+      `GitHub GET /repos/o/r/commits/${headSha}/check-runs failed (${status}):\n\u001b[31mResource not accessible ghs_secret_token`,
+    );
+    await assert.rejects(
+      checkAdmission(pull, () => Promise.reject(err), now, ["ci"]),
+      (caught: unknown) => {
+        assert.ok(caught instanceof GitHubError);
+        assert.equal(caught.status, status);
+        assert.match(caught.message, new RegExp(`HTTP ${status}:`, "u"));
+        assert.match(caught.message, /checks: read/u);
+        assert.equal(
+          caught.message.includes("\n") ||
+            caught.message.includes("\u001b") ||
+            caught.message.includes("ghs_secret_token"),
+          false,
+        );
+        return true;
+      },
+    );
+  }
+});
+void test("permanent 4xx errors eject immediately even with NaN queuedAt and omit raw body", async () => {
+  for (const status of [400, 404, 422]) {
+    const detail = `No commit found [evil](https://evil.test) <img src=x onerror=alert(1)> ${"x".repeat(400)}`;
+    const decision = await checkAdmission(
+      { ...pull, queuedAt: NaN },
+      () => Promise.reject(new GitHubError(status, detail)),
+      now,
+      ["ci"],
+    );
+    assert.equal(decision.kind, "eject");
+    assert.match(decision.reason, new RegExp(`\\(HTTP ${status}\\)`, "u"));
+    assert.match(decision.reason, /enqueue 1 --head/u);
+    assert.doesNotMatch(decision.reason, /evil\.test|<img|No commit found/u);
+  }
+});
+void test("transient HTTP and network errors wait even past the deadline and surface cause", async () => {
+  for (const status of [408, 429, 500, 503]) {
+    const decision = await checkAdmission(
+      pull,
+      () => Promise.reject(new GitHubError(status, `failed (${status})`)),
+      now + 9_000_000,
+      ["ci"],
+    );
+    assert.equal(decision.kind, "wait");
+    assert.match(decision.reason, new RegExp(`HTTP ${status}:`, "u"));
+    assert.match(decision.reason, /checks unavailable/u);
+  }
+  const byFlag = await checkAdmission(
+    pull,
+    () => Promise.reject(new GitHubError(403, "quota exhausted", { rateLimited: true })),
+    now + 9_000_000,
+    ["ci"],
+  );
+  assert.equal(byFlag.kind, "wait");
+  assert.match(byFlag.reason, /HTTP 403:/u);
+  const byMessage = await checkAdmission(
+    pull,
+    () => Promise.reject(new GitHubError(403, `API rate limit exceeded ${"x".repeat(400)}`)),
+    now + 9_000_000,
+    ["ci"],
+  );
+  assert.equal(byMessage.kind, "wait");
+  assert.match(byMessage.reason, /HTTP 403:/u);
+  const abuse = await checkAdmission(
+    pull,
+    () =>
+      Promise.reject(
+        new GitHubError(
+          403,
+          "You have triggered an abuse detection mechanism. Please wait a few minutes before you try again.",
+        ),
+      ),
+    now + 9_000_000,
+    ["ci"],
+  );
+  assert.equal(abuse.kind, "wait");
+  assert.match(abuse.reason, /HTTP 403:.*abuse detection/u);
+  const network = await checkAdmission(
+    pull,
+    () => Promise.reject(new GitHubError(0, "socket hang up")),
+    now + 9_000_000,
+    ["ci"],
+  );
+  assert.equal(network.kind, "wait");
+  assert.match(network.reason, /network error: socket hang up/u);
+  assert.doesNotMatch(network.reason, /HTTP 0/u);
 });
 void test("waiting ancestors hold descendants and failed ancestors are ejected", () => {
   const child = { ...pull, number: 2, headRef: "two", baseRef: "one" };
