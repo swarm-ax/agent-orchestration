@@ -38,11 +38,8 @@ void test("the default pipe runs help without Python and keeps keyed help on Pyt
   const python = executePipe(spec, { env, backend: "python" });
   assert.equal(python.exitCode, 0);
   assert.deepEqual(executePipe(spec, { env: isolated }), python);
-  for (const pin of [
-    { AO_ENGINE: "python" },
-    { AO_ENGINE: "hybrid" },
-    { AO_DAEMON_BACKEND: "python" },
-  ])
+  assert.deepEqual(executePipe(spec, { env: { ...isolated, AO_ENGINE: "hybrid" } }), python);
+  for (const pin of [{ AO_ENGINE: "python" }, { AO_DAEMON_BACKEND: "python" }])
     assert.equal(executePipe(spec, { env: { ...isolated, ...pin } }).exitCode, 1);
 
   const keyed = { env, idempotencyKey: "pipe-test" };

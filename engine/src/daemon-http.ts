@@ -175,13 +175,14 @@ async function mcp(
   const closed = new AbortController();
   res.once("close", () => closed.abort());
   const { keyed } = rpcModSlot.value ?? (await loadMod(rpcModSlot));
-  const { transportSend } = proxyModSlot.value ?? (await loadMod(proxyModSlot));
+  const { canForwardToDaemon, transportSend } = proxyModSlot.value ?? (await loadMod(proxyModSlot));
   const send = async (request: unknown): Promise<unknown> => {
     const left = deadline - performance.now();
     if (closed.signal.aborted || left <= 0) throw new Error("closed");
     const safe =
       record(request) && (request.method === "query" || (keyed(request) && hasKey(request)));
-    if (!safe) return transportSend(left, process.env, python)(request);
+    if (!safe || !canForwardToDaemon(request, process.env))
+      return transportSend(left, process.env, python)(request);
     const line = JSON.stringify(request);
     const out = await respond(line, "null", false, undefined, closed.signal, left);
     return out === "" ? {} : JSON.parse(out);

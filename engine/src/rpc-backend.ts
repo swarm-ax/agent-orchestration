@@ -25,17 +25,22 @@ function load(path: string): ReturnType<typeof wireAssets> {
   return last.loaded;
 }
 
-function tsAssets(env: Env, cwd: string): { assets: unknown } | undefined {
+function runtimeAssets(env: Env, cwd: string): { assets: unknown } | undefined {
   const path = knownAssetsPath(env);
   if (path === undefined) return undefined;
   try {
     const loaded = load(resolve(cwd, path));
-    if ("error" in loaded) return undefined;
-    const { engine, error } = runtimeSettings(loaded.assets, env, options);
-    return error === null && engine === "ts" ? loaded : undefined;
+    return "error" in loaded ? undefined : loaded;
   } catch {
     return undefined;
   }
+}
+
+function tsAssets(env: Env, cwd: string): { assets: unknown } | undefined {
+  const loaded = runtimeAssets(env, cwd);
+  if (loaded === undefined) return undefined;
+  const { engine, error } = runtimeSettings(loaded.assets, env, options);
+  return error === null && engine !== "python" ? loaded : undefined;
 }
 
 function routed(command: string, env: Env, cwd: string): boolean {
@@ -45,30 +50,61 @@ function routed(command: string, env: Env, cwd: string): boolean {
   return routeCommand(command, { ...options, ...host, assets: loaded.assets }).runtime === "node";
 }
 
+function* assetOverrides(argv: readonly string[]): Iterable<string | undefined> {
+  for (const [i, arg] of argv.entries()) {
+    if (arg === "--") break;
+    if (arg === "--assets") yield argv[i + 1];
+    else if (arg.startsWith("--assets=")) yield arg.slice("--assets=".length);
+  }
+}
+
 /** Whether TypeScript may try this call. A step's own `--assets` can add a pin, never undo one. */
 export function permits(command: string, argv: readonly string[], env: Env, cwd = "."): boolean {
   // Isolated Python ignores PYTHON_COLORS and honors NO_COLOR before FORCE_COLOR, even in usage.
   if ((env.FORCE_COLOR ?? "") !== "" && (env.NO_COLOR ?? "") === "") return false;
   if (envBackend(env) !== "ts" || encodingProblem(argv, env) !== undefined) return false;
   if (!routed(command, env, cwd)) return false;
-  for (const [i, arg] of argv.entries()) {
-    if (arg === "--") break;
-    if (arg !== "--assets" && !arg.startsWith("--assets=")) continue;
-    const path = arg === "--assets" ? argv[i + 1] : arg.slice("--assets=".length);
+  for (const path of assetOverrides(argv)) {
     if (path === undefined || path === "") return false;
     if (!routed(command, { ...env, AGENT_ORCHESTRATION_ASSETS: path }, cwd)) return false;
   }
   return true;
 }
 
+function requestCommand(request: unknown): { command: string; argv: string[] } | undefined {
+  if (!record(request) || (request.method !== "query" && request.method !== "mutate")) return;
+  if (!record(request.params)) return;
+  const { command, argv = [] } = request.params;
+  if (typeof command !== "string" || !Array.isArray(argv)) return;
+  if (!argv.every((arg: unknown): arg is string => typeof arg === "string")) return;
+  return { command, argv };
+}
+
 export function permitsRequest(request: unknown, env: Env, cwd?: string): boolean {
   if (Array.isArray(request)) return request.every((item) => permitsRequest(item, env, cwd));
-  if (!record(request) || (request.method !== "query" && request.method !== "mutate")) return false;
-  if (!record(request.params)) return false;
-  const { command, argv = [] } = request.params;
-  if (typeof command !== "string" || !Array.isArray(argv)) return false;
-  if (!argv.every((arg: unknown): arg is string => typeof arg === "string")) return false;
-  return permits(command, argv, env, cwd);
+  const call = requestCommand(request);
+  return call !== undefined && permits(call.command, call.argv, env, cwd);
+}
+
+function engineError(env: Env, cwd: string): string | undefined {
+  const assets = runtimeAssets(env, cwd)?.assets;
+  const { engine, error } = runtimeSettings(assets, env, options);
+  if (error !== null) return "Invalid runtime settings; action: " + error;
+  if (engine === "python" && env.AO_ALLOW_PYTHON === "0")
+    return "Python is disabled by AO_ALLOW_PYTHON=0; action: remove the Python engine pin or unset AO_ALLOW_PYTHON to use Python";
+  return undefined;
+}
+
+/** Validate the effective MCP runtime, including assets named in the call. */
+export function requestEngineError(request: unknown, env: Env, cwd = "."): string | undefined {
+  const error = engineError(env, cwd);
+  if (error !== undefined) return error;
+  for (const path of assetOverrides(requestCommand(request)?.argv ?? [])) {
+    if (path === undefined || path === "") continue;
+    const invalid = engineError({ ...env, AGENT_ORCHESTRATION_ASSETS: path }, cwd);
+    if (invalid !== undefined) return invalid;
+  }
+  return undefined;
 }
 
 /** `permitsRequest` for a daemon line, `<context>\t<request>`, in its caller's environment. */

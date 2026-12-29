@@ -4,11 +4,17 @@ import { fileURLToPath } from "node:url";
 
 import { PYTHON_UNAVAILABLE } from "../daemon-path.ts";
 import { bridge } from "../dispatcher.ts";
-import { permitsRequest } from "../rpc-backend.ts";
+import { permitsRequest, requestEngineError } from "../rpc-backend.ts";
+import { ToolInputError } from "./ops.ts";
 import type { Send } from "./tools.ts";
 
 const worker = fileURLToPath(new URL("../cli.ts", import.meta.url));
 const deferred = '{"status":"defer"}\n';
+
+export function canForwardToDaemon(request: unknown, env: NodeJS.ProcessEnv): boolean {
+  // The daemon can still defer to Python. Keep restricted calls in the guarded proxy.
+  return env.AO_ALLOW_PYTHON !== "0" && requestEngineError(request, env) === undefined;
+}
 
 function remaining(deadline: number): number {
   const left = deadline - performance.now();
@@ -75,6 +81,10 @@ function pythonSend(
   python: () => string | undefined,
 ): Send {
   return async (request) => {
+    if (env.AO_ALLOW_PYTHON === "0")
+      throw new ToolInputError(
+        "This call requires Python; action: use a TypeScript-supported command or unset AO_ALLOW_PYTHON",
+      );
     const path = python();
     if (path === undefined)
       return { jsonrpc: "2.0", id: 1, error: { code: -32000, message: PYTHON_UNAVAILABLE } };
@@ -92,6 +102,8 @@ export function transportSend(
 ): Send {
   return async (request) => {
     const deadline = performance.now() + timeoutMs;
+    const error = requestEngineError(request, env);
+    if (error !== undefined) throw new ToolInputError(error);
     remaining(deadline);
     if (!permitsRequest(request, env)) return pythonSend(deadline, env, python)(request);
     const { code, output } = await runChild(deadline, env, true)(request);

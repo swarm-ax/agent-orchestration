@@ -1,4 +1,7 @@
+import process from "node:process";
+
 import { record } from "../contracts.ts";
+import { canForwardToDaemon } from "./proxy.ts";
 import type { Send } from "./tools.ts";
 
 export interface DaemonLink {
@@ -28,11 +31,16 @@ function parse(reply: string): object | undefined {
   }
 }
 
-export function daemonSend(fallback: Send, link: () => Promise<DaemonLink> = liveLink): Send {
+export function daemonSend(
+  fallback: Send,
+  link: () => Promise<DaemonLink> = liveLink,
+  env: NodeJS.ProcessEnv = process.env,
+): Send {
   let ready: Promise<DaemonLink | undefined> | undefined;
   const open = (): Promise<DaemonLink | undefined> =>
     (ready ??= link().then(async (found) => ((await found.enabled()) ? found : undefined)));
   return async (request) => {
+    if (!canForwardToDaemon(request, env)) return fallback(request);
     const found = await open().catch(() => undefined);
     const safe = record(request) && (request.method === "query" || found?.keyed(request) === true);
     if (found !== undefined && safe) {

@@ -73,11 +73,12 @@ for (const batch of [false, true]) {
     assert.equal(workers(), "");
     assert.deepEqual(run(batch, "severity", isolated), python);
     assert.equal(workers(), "unset");
-    assert.deepEqual(run(batch, "severity", { ...isolated, AO_ENGINE: "ts" }), python);
-    assert.equal(workers(), "ts");
+    for (const AO_ENGINE of ["ts", "hybrid"]) {
+      assert.deepEqual(run(batch, "severity", { ...isolated, AO_ENGINE }), python);
+      assert.equal(workers(), AO_ENGINE);
+    }
     for (const pin of [
       { AO_ENGINE: "python" },
-      { AO_ENGINE: "hybrid" },
       { AO_ENGINE: undefined, AO_DAEMON_BACKEND: "python" },
       { AO_ENGINE: "ts", AO_DAEMON_BACKEND: "python" },
     ]) {
