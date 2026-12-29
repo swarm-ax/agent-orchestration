@@ -53,7 +53,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: land-queue-publisher
-    permissions: { actions: read, contents: read }
+    permissions: { actions: read, checks: read, contents: read }
     outputs:
       mode: ${{ vars.LAND_QUEUE_LIVE == 'true' && 'live' || 'shadow' }}
       has_batch: ${{ steps.plan.outputs.has_batch }}

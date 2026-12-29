@@ -94,6 +94,8 @@ void test("the live command certifies with two separate tokens and lands", (t) =
       "POST /repos/o/r/issues/2/comments",
     ],
   );
+  // The App token has no checks permission, so this read needs the workflow token.
+  assert.equal(read().find(({ path }) => path.includes("/check-runs"))?.auth, "Bearer job-secret");
   const results = Object.entries(GREEN).map(([suite, result]) => `--${suite}=${result}`);
   const landed = run([
     "finalize",

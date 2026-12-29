@@ -283,7 +283,8 @@ class LandQueueWorkflow(unittest.TestCase):
         granted = {name: re.search(r"(?m)^    permissions: (\{.*?\})", body)[1] for name, body in self.jobs.items()}
         reads = "{ actions: read, contents: read }"
         self.assertEqual(granted, {
-            **dict.fromkeys(("plan", *SUITES, "engine-build"), reads),
+            **dict.fromkeys((*SUITES, "engine-build"), reads),
+            "plan": "{ actions: read, checks: read, contents: read }",
             **dict.fromkeys(PREFLIGHT, "{ contents: read }"),
             **dict.fromkeys((*EARLY, "finalize"), "{ actions: read, checks: read, contents: read }"),
             "certify-and-land": "{ actions: read, checks: read, contents: read, statuses: write }",
