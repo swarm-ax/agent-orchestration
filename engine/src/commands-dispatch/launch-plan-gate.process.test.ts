@@ -277,4 +277,54 @@ await test("resolvePlanPath defers on tilde, NUL, leading //, and >40 symlink ho
     })),
     { status: "defer", reason: "plan path symlink loop" },
   );
+  writeFileSync(join(ctx.cwd, "chain-0.md"), VALID_SINGLE_PLAN);
+  for (let i = 1; i <= 41; i++) {
+    symlinkSync(`chain-${i - 1}.md`, join(ctx.cwd, `chain-${i}.md`));
+  }
+  assert.deepEqual(
+    guarded(() => ({
+      status: "handled",
+      exitCode: 0,
+      stdout: resolvePlanPath(specAbs, "chain-41.md"),
+      stderr: "",
+    })),
+    { status: "defer", reason: "plan path symlink loop" },
+  );
+});
+
+await test("F1 (PR #2808): compiled orchestrator with invalid plan and --paths /abs defers before plan-check", (t) => {
+  const ctx = box(t, ASSETS_CODEX_ONLY);
+  writeFileSync(
+    join(ctx.cwd, "compiled-brief.txt"),
+    "GOAL: Coordinate wave.\nCONTEXT / KNOWN FACTS: One item.\nVERIFICATION: Run checks.\n",
+  );
+  writeFileSync(join(ctx.plans, "bad.md"), INVALID_SINGLE_PLAN);
+  const staleJson = '{"modelSelection":{},"clientRequestId":"stale"}\n';
+  writeFileSync(ctx.payload, staleJson);
+  writeFileSync(
+    join(ctx.cwd, "task.launch.yaml"),
+    specYaml({
+      role: "orchestrator",
+      title: '"compiled bad plan"',
+      repo: ".",
+      brief_inputs: "compiled-brief.txt",
+      plan: ".config/agent-orchestration/plans/bad.md",
+      available: "[codex:gpt-6-2-sol]",
+      rubric:
+        "{ size: 1, uncertainty: 1, deps: 0, consequences: 0, verification: 1, coordination: 1 }",
+    }),
+  );
+  const py = pyLaunch(ctx, ["task.launch.yaml", "--paths", "/abs"]);
+  assert.equal(py.status, 1, py.stdout + py.stderr);
+  assert.equal(
+    py.stdout.includes(
+      "action: replace the --paths entry '/abs' with a normalized repo-relative glob",
+    ),
+    true,
+    py.stdout,
+  );
+  writeFileSync(ctx.payload, staleJson);
+  const ts = runLaunch(["task.launch.yaml", "--paths", "/abs"], ctx);
+  assert.equal(ts.status, "defer", JSON.stringify(ts));
+  assert.equal(existsSync(ctx.payload), true);
 });

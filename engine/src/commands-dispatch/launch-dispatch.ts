@@ -287,7 +287,6 @@ function requireSupportedSpec(spec: ParsedLaunchSpec, options: briefs.BriefOptio
     deferNow("only non-plan implementer launch is wired");
   if (!spec.compiled && (options.paths.length || options.ref !== undefined))
     deferNow("manual launch with paths or ref");
-  if (spec.compiled) briefs.requireBriefPaths(options);
   if (spec.repo?.startsWith("~") === true) deferNow("tilde repo path");
 }
 
@@ -302,6 +301,7 @@ export function dispatchLaunch(
   if (specPath.includes("\0")) deferNow("path needs Python");
   const spec = readSpecOrFail(specPath, catalogPath, cliAvailable, cliHarness, env);
   if ("status" in spec) return spec;
+  if (spec.compiled) briefs.requireBriefPaths(options);
   const specAbs = resolve(env.cwd, specPath);
   const slug = slugOf(spec.title);
   const planPath = spec.plan !== undefined ? resolvePlanPath(specAbs, spec.plan) : undefined;
