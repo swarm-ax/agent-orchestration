@@ -26,6 +26,10 @@ writeFileSync(aliases, "preferences:\n  ledger:\n    repo_aliases:\n      old-gh
 const exactPath = "Org/mid-length-group-name/mid-length-subgroup/MyRep";
 const exact = makeRepo("exact", `https://gitlab.com/${exactPath}.git`);
 
+// A route word in its name, and a URL the ledger cuts inside it.
+const routeName = "org/my-issues-very-long-repo-name-for-testing-trunc123";
+const routed = makeRepo("routed", `https://github.com/${routeName}.git`);
+
 const IDENTITY = "scope receipt identity";
 const ARGPARSE = "--ref URL needs argparse";
 const deferred = (python: number, reason = IDENTITY) => ({ defers: { reason, python } });
@@ -99,7 +103,62 @@ const contradictions: [string, string, object][] = [
   ["org-ghrepo-pull-42", "plain route", issueProof],
 ];
 
+const longNumber = `#1${"0".repeat(62)}`;
+
 const cases: Case[] = [
+  // R3: a cut URL label still states its route.
+  ...[`${routeName}#42`, `https://github.com/${routeName}/pull/42`].map((ref) =>
+    one(`route in a cut name -> ${ref}`, routed, ref, {
+      defers: { reason: IDENTITY, python: 0, repeat: ref.includes("://") },
+      prior: { repo: routed, ref: `https://github.com/${routeName}/pull/42` },
+    }),
+  ),
+  // R3: a URL label beside an identity that states no kind.
+  ...[pull, flat].map((label) =>
+    one(`unknown kind, ${label}`, github, "org/ghrepo#42", {
+      ...deferred(0),
+      seed: legacyRow(
+        label,
+        github,
+        "ghrepo",
+        proof("unknown", undefined, "gitlab.com/org/ghrepo"),
+      ),
+    }),
+  ),
+  // R3: labels Python may read otherwise than their identity.
+  ...[
+    "org-ghrepo-pull-42-FILES",
+    "org-ghrepo-pull-42-bogus",
+    "org-ghrepo-pull-42-Changes",
+    "org-ghrepo-pull-42-files-extra",
+    `HTTPS://github.com/org/ghrepo/pull/42`,
+    `${pull}/FILES`,
+    `${pull}/bogus`,
+    "https://github.com/org/ghrepo/issues/42?x=1",
+    "https://github.com/org/ghrepo/issues/42#frag",
+    "https://github.com/org/ghrepo/pull/99?x=1",
+  ].map((label) =>
+    one(`odd label ${label}`, github, "org/ghrepo#42", {
+      ...deferred(0),
+      seed: legacyRow(label, github, "ghrepo", proof("pr", "pull")),
+    }),
+  ),
+  // R3: a label of 64 characters names no item, whatever the identity beside it.
+  ...[
+    { version: 1, kind: "unverified", item_kind: "unknown", item_id: "99", claim: "" },
+    { version: 1, kind: "local", namespace: "MyRep", local_id: "other-item" },
+    undefined,
+  ].map((identity) =>
+    one(`cut label, ${identity?.kind ?? "legacy"}`, exact, `gitlab.com/${exactPath}#7`, {
+      ...(identity === undefined ? deferred(0) : {}),
+      seed: legacyRow(`gitlab.com-${exactPath.replaceAll("/", "-")}#7`, exact, "MyRep", identity),
+    }),
+  ),
+  ...[undefined, proof("pr")].map((identity) =>
+    one(`cut label equals input ${identity?.kind ?? "legacy"}`, github, longNumber, {
+      seed: legacyRow(longNumber, github, "ghrepo", identity),
+    }),
+  ),
   // R2: navigation words are case-sensitive in a flattened label.
   ...["FILES", "Files", "Commits/abc123", "Changes", "Diffs", "Checks", "Overview"].map((page) =>
     one(`capital page ${page}`, github, "org/ghrepo#42", {

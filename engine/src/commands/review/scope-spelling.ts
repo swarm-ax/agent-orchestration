@@ -17,7 +17,20 @@ const FLAT_TAIL = pythonRegex(
   String.raw`^.*-(?:pull-requests|pulls?|merge_requests|issues)-(.*)\Z`,
   "i",
 );
-const MANGLED = pythonRegex(String.raw`^https?:-`, "i");
+const WEB = pythonRegex(String.raw`^https?://`, "i");
+/** A route word between the separators of a URL or of its cleaned label. */
+const SEGMENT = pythonRegex(
+  String.raw`[-/](?:pull-requests|pulls?|merge_requests|issues)[-/]`,
+  "i",
+);
+const ITEM_URL = pythonRegex(
+  String.raw`^https?://[^?#]+/(pull-requests|pulls?|merge_requests|issues)/([0-9]+)(/[^?#]*)?\Z`,
+  "i",
+);
+/** The pages of an item URL, in lower case, that `_NAV` and `_FLAT_NAV` both read. */
+const PAGE = pythonRegex(
+  String.raw`^(?:/(?:files|commits(?:/[a-fA-F0-9]+)?|changes|diffs|checks|overview))?/?\Z`,
+);
 const PATH_LIKE = pythonRegex(String.raw`^(?:/|\./|\.\./|~|\\|[A-Za-z]:[/\\])`);
 
 /** The route and number of a flattened label; a label cut at 64 characters states neither. */
@@ -28,12 +41,20 @@ export function flatUrl(label: string): { route: string; item: string } | undefi
   return { route: match[1] ?? "", item: match[2] ?? "" };
 }
 
-/** A flattened URL label that ends in no number Python reads, so it contradicts the row. */
-export const brokenFlatUrl = (label: string): boolean =>
-  label.length !== 64 &&
-  MANGLED.test(label) &&
-  FLAT_TAIL.test(label) &&
-  flatUrl(label) === undefined;
+/**
+ * The route and number a label states as a URL, whole or flattened. `odd` when Python may read it
+ * otherwise than a plain item URL: cut at 64 characters, another spelling of the scheme or page, a
+ * query or fragment, or no number.
+ */
+export function labelRoute(label: string): { route: string; item: string } | "odd" | undefined {
+  const web = WEB.test(label);
+  if (!web && !SEGMENT.test(label)) return undefined;
+  if (label.length === 64) return "odd";
+  if (!web) return flatUrl(label) ?? "odd";
+  const match = label.startsWith("http") ? ITEM_URL.exec(label) : null;
+  if (match === null || !PAGE.test(match[3] ?? "")) return "odd";
+  return { route: match[1] ?? "", item: match[2] ?? "" };
+}
 
 const unprefixed = (value: string): string => {
   let first = 0;

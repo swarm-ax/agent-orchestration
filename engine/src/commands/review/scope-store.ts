@@ -71,7 +71,7 @@ function evidence(entry: Entry, row: Receipt, call: Call, seen: Seen): void {
   }
   seen.unknown ||= r.projectedOnly(entry, call.subject, seen.routes);
   seen.unknown ||= r.maybeMoved(entry, call.subject);
-  seen.unknown ||= r.contradicted(entry, call.subject);
+  seen.unknown ||= r.contradicted(entry);
   if (call.subject.claim === undefined && entry.has("ref_identity"))
     seen.unknown ||= unplain(entry, row);
 }

@@ -7,7 +7,7 @@ import { landingRemoteRepo } from "../landing/forge/remotes.ts";
 import { aliasRepo, type Aliases } from "../landing/identity.ts";
 import { repository } from "../ledger/forge-ref.ts";
 import type { Entry } from "./ledger-read.ts";
-import { brokenFlatUrl, flatUrl, spelledItems, spells } from "./scope-spelling.ts";
+import { flatUrl, labelRoute, spelledItems, spells } from "./scope-spelling.ts";
 
 type Row = Entry[1];
 /** `_claim`: `name` is empty when the spelling states no repository. */
@@ -236,38 +236,26 @@ export function sharesItem(row: Row, subject: Subject): boolean {
   return mentions(row, `0*${claim.item.slice(first)}`);
 }
 
-/** The route and number a label states as a URL, whole or flattened; a cut label states none. */
-function labelRoutes(label: string): { route: string; item: string }[] {
-  if (label.length === 64) return [];
-  const match = ROUTE.exec(label);
-  const url = match === null ? undefined : { route: match[4] ?? "", item: match[5] ?? "" };
-  return [flatUrl(label), url].filter((one) => one !== undefined);
-}
-
 /**
- * A row of this project whose URL label Python reads against it: a flattened one ends in no number,
- * or it states another number, route or kind than the stored identity.
+ * A row of this project whose URL label is left to Python: odd in itself, beside an identity that
+ * states no kind, or stating another number, route or kind than its identity.
  */
-export function contradicted(row: Row, subject: Subject): boolean {
-  const item = subject.claim?.item;
-  if (item === undefined || !mentions(row, item)) return false;
-  const label = text(row, "ref");
-  if (brokenFlatUrl(label)) return true;
+export function contradicted(row: Row): boolean {
+  const stated = labelRoute(text(row, "ref"));
+  if (stated === undefined || stated === "odd") return stated === "odd";
   const fact = row.get("ref_identity");
   if (!(fact instanceof Map)) return false;
-  const stated: unknown = fact.get("item_id");
+  const item: unknown = fact.get("item_id");
   const kind: unknown = fact.get("kind");
   const proof: unknown = fact.get("proof");
   const proved: unknown = proof instanceof Map ? proof.get("route") : undefined;
-  return labelRoutes(label).some((one) => {
-    const route = one.route.toLowerCase();
-    const named = route === "issues" ? "issue" : "pr";
-    return (
-      (typeof stated === "string" && stated !== one.item) ||
-      (typeof proved === "string" && proved !== route) ||
-      ((kind === "pr" || kind === "issue") && kind !== named)
-    );
-  });
+  const route = stated.route.toLowerCase();
+  return (
+    kind === "unknown" ||
+    (typeof item === "string" && item !== stated.item) ||
+    (typeof proved === "string" && proved !== route) ||
+    ((kind === "pr" || kind === "issue") && kind !== (route === "issues" ? "issue" : "pr"))
+  );
 }
 
 /**
@@ -322,17 +310,22 @@ function shadowDiff(
 const otherRepo = (a: Key | undefined, b: Key | undefined): boolean =>
   a !== undefined && b !== undefined && forgeKind(a) && forgeKind(b) && a.repo !== b.repo;
 
-const otherItem = (a: Key | undefined, b: Key | undefined): boolean =>
-  a !== undefined && b !== undefined && forgeKind(a) && forgeKind(b) && a.item !== b.item;
+const sameItem = (a: Key | undefined, b: Key | undefined): boolean =>
+  a !== undefined &&
+  b !== undefined &&
+  forgeKind(a) &&
+  forgeKind(b) &&
+  a.repo === b.repo &&
+  a.item === b.item;
 
 /** An exact label of this subject, which the projection admits without proof of identity. */
 function exactLabel(row: Row, subject: Subject): boolean {
   const label = row.get("ref");
   const prior = decodeRow(row);
-  if (otherRepo(prior, subject.key)) return false;
-  // A cut label proves nothing against an identity that names another item.
-  if (typeof label === "string" && label.length === 64 && otherItem(prior, subject.key))
+  // A label of 64 characters is a cut one: only a proof of the same item stands beside it.
+  if (typeof label === "string" && label.length === 64 && !sameItem(prior, subject.key))
     return false;
+  if (otherRepo(prior, subject.key)) return false;
   if (label === subject.raw) return true;
   const { name = "", item = "" } = subject.claim ?? {};
   if (name === "" || item === "" || label !== cleanRef(subject.raw)) return false;
