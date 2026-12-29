@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
+import { dispatchSliceA } from "../slice-router/entry.ts";
 import { parseSelectOptions } from "./select-options.ts";
 import { compare, plain, type Case } from "./select-sandbox.process.test.ts";
 import { guarded, handled } from "./types.ts";
@@ -141,3 +146,322 @@ void test("invalid surface before help is refused natively", () => {
   assert.ok(result.stderr.includes("valid values:"));
   assert.equal(result.stdout, "");
 });
+
+const repoRoot = new URL("../../../", import.meta.url).pathname;
+const orchScript = join(repoRoot, "skills/agent-orchestration/scripts/orch.py");
+const skipRule = "## Orchestration\n\n- Repo-name: target\n- Review-skip: codex -> src/**\n";
+const bothOffers = "codex:gpt-6-2-sol,claude:claude-sonnet-5-5";
+const bothAssets =
+  "version: 1\nproviders:\n  - id: codex\n    status: ok\n  - id: claude\n    status: ok\n";
+
+function runSelectPathsCase(opts: {
+  cwdPolicy?: [string, string];
+  repoDirPolicy?: [string, string];
+  createRepoDir?: boolean;
+  args: (repoDir: string) => string[];
+}) {
+  const sandbox = mkdtempSync(join(tmpdir(), "select-paths-repo-dir-"));
+  try {
+    const home = join(sandbox, "home");
+    const cwd = join(sandbox, "cwd");
+    const target = join(sandbox, "target");
+    const assetsPath = join(home, "assets.yaml");
+    mkdirSync(home, { recursive: true });
+    mkdirSync(cwd, { recursive: true });
+    writeFileSync(assetsPath, bothAssets);
+    spawnSync("git", ["init", "-q"], { cwd });
+    if (opts.cwdPolicy !== undefined) {
+      const [file, content] = opts.cwdPolicy;
+      mkdirSync(join(cwd, file, ".."), { recursive: true });
+      writeFileSync(join(cwd, file), content);
+    }
+    if (opts.createRepoDir !== false) {
+      mkdirSync(target, { recursive: true });
+      spawnSync("git", ["init", "-q"], { cwd: target });
+      if (opts.repoDirPolicy !== undefined) {
+        const [file, content] = opts.repoDirPolicy;
+        mkdirSync(join(target, file, ".."), { recursive: true });
+        writeFileSync(join(target, file), content);
+      }
+    }
+    const baseEnv = {
+      PATH: process.env.PATH,
+      HOME: home,
+      XDG_STATE_HOME: join(home, "state"),
+      AGENT_ORCHESTRATION_ASSETS: assetsPath,
+      LANG: "C.UTF-8",
+      PYTHONDONTWRITEBYTECODE: "1",
+      AO_OFFLINE: "1",
+    };
+    const args = ["--available", bothOffers, ...opts.args(target)];
+    const tsLedger = join(sandbox, "ts.jsonl");
+    const pyLedger = join(sandbox, "py.jsonl");
+    const native = dispatchSliceA("select", [...args, "--ledger", tsLedger], {
+      cwd,
+      route: {
+        assets: { preferences: { runtime: { engine: "ts" } } },
+        env: baseEnv,
+        nativeAvailable: true,
+        nodeAvailable: true,
+      },
+    });
+    const python = spawnSync(
+      "python3",
+      ["-I", orchScript, "select", ...args, "--ledger", pyLedger],
+      { cwd, env: { ...baseEnv, _AO_HANDED_OFF: "1" }, encoding: "utf8" },
+    );
+    const tsRows =
+      native.status === "handled"
+        ? readFileSync(tsLedger, "utf8").replaceAll(tsLedger, "<LEDGER>")
+        : "";
+    const pyRows = readFileSync(pyLedger, "utf8").replaceAll(pyLedger, "<LEDGER>");
+    return { native, python, tsRows, pyRows, tsLedger, pyLedger };
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+}
+
+for (const [name, opts] of [
+  [
+    "implementer live shape with --paths and --repo-dir",
+    {
+      args: (r: string) => [
+        ...work,
+        "--ref",
+        "item-1",
+        "--repo",
+        "target",
+        "--repo-dir",
+        r,
+        "--run-id",
+        "r1",
+        "--paths",
+        "src/a.ts",
+      ],
+    },
+  ],
+  [
+    "reviewer live shape with --paths and --repo-dir",
+    {
+      args: (r: string) => [
+        "--role",
+        "reviewer",
+        "--complexity",
+        "standard",
+        "--risk",
+        "low",
+        "--implementer",
+        "claude:claude-sonnet-5-5",
+        "--ref",
+        "item-1",
+        "--repo",
+        "target",
+        "--repo-dir",
+        r,
+        "--run-id",
+        "r1",
+        "--paths",
+        "src/a.ts",
+      ],
+    },
+  ],
+  [
+    "reviewer ignores Review-skip in target --repo-dir AGENTS.md (Python parity)",
+    {
+      repoDirPolicy: ["AGENTS.md", skipRule] as [string, string],
+      args: (r: string) => [
+        "--role",
+        "reviewer",
+        "--complexity",
+        "standard",
+        "--risk",
+        "low",
+        "--implementer",
+        "claude:claude-sonnet-5-5",
+        "--ref",
+        "item-1",
+        "--repo",
+        "target",
+        "--repo-dir",
+        r,
+        "--run-id",
+        "r2",
+        "--paths",
+        "src/a.ts",
+      ],
+    },
+  ],
+  [
+    "reviewer ignores Review-skip in target --repo-dir CLAUDE.md (Python parity)",
+    {
+      repoDirPolicy: ["CLAUDE.md", skipRule] as [string, string],
+      args: (r: string) => [
+        "--role",
+        "reviewer",
+        "--complexity",
+        "standard",
+        "--risk",
+        "low",
+        "--implementer",
+        "claude:claude-sonnet-5-5",
+        "--ref",
+        "item-1",
+        "--repo",
+        "target",
+        "--repo-dir",
+        r,
+        "--run-id",
+        "r3",
+        "--paths",
+        "src/a.ts",
+      ],
+    },
+  ],
+] as const) {
+  void test(name, () => {
+    const { native, python, tsRows, pyRows, tsLedger, pyLedger } = runSelectPathsCase(opts);
+    assert.equal(native.status, "handled", JSON.stringify(native));
+    assert.equal(python.status, 0, python.stdout + python.stderr);
+    assert.equal(native.exitCode, python.status);
+    assert.equal(
+      native.stdout.replaceAll(tsLedger, "<LEDGER>"),
+      python.stdout.replaceAll(pyLedger, "<LEDGER>"),
+    );
+    assert.equal(native.stderr, python.stderr);
+    const normRows = (s: string) =>
+      s
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => {
+          const entry = JSON.parse(line) as Record<string, unknown>;
+          delete entry.ts;
+          const key = entry.idempotency_key;
+          assert.equal(typeof key, "string");
+          assert.equal(String(key).length, 32);
+          delete entry.idempotency_key;
+          return entry;
+        });
+    assert.deepEqual(normRows(tsRows), normRows(pyRows));
+  });
+}
+
+void test("reviewer with missing --repo-dir and --paths defers on the repo-dir guard", () => {
+  const { native } = runSelectPathsCase({
+    createRepoDir: false,
+    args: (r: string) => [
+      "--role",
+      "reviewer",
+      "--complexity",
+      "standard",
+      "--risk",
+      "low",
+      "--implementer",
+      "claude:claude-sonnet-5-5",
+      "--ref",
+      "item-1",
+      "--repo",
+      "target",
+      "--repo-dir",
+      r,
+      "--run-id",
+      "r4",
+      "--paths",
+      "src/a.ts",
+    ],
+  });
+  assert.equal(native.status, "defer");
+  assert.equal(native.reason, "a --repo-dir below the checkout root needs Python");
+});
+
+void test("cwd Review-skip with --paths and --repo-dir still defers cleanly", () => {
+  const sandbox = mkdtempSync(join(tmpdir(), "select-paths-cwd-skip-"));
+  try {
+    const home = join(sandbox, "home");
+    const cwd = join(sandbox, "cwd");
+    const target = join(sandbox, "target");
+    const assetsPath = join(home, "assets.yaml");
+    mkdirSync(home, { recursive: true });
+    mkdirSync(cwd, { recursive: true });
+    mkdirSync(target, { recursive: true });
+    writeFileSync(assetsPath, bothAssets);
+    spawnSync("git", ["init", "-q"], { cwd });
+    spawnSync("git", ["init", "-q"], { cwd: target });
+    writeFileSync(join(cwd, "AGENTS.md"), skipRule);
+    const result = dispatchSliceA(
+      "select",
+      [
+        "--available",
+        bothOffers,
+        "--role",
+        "reviewer",
+        "--complexity",
+        "standard",
+        "--risk",
+        "low",
+        "--implementer",
+        "claude:claude-sonnet-5-5",
+        "--ref",
+        "item-1",
+        "--repo",
+        "target",
+        "--repo-dir",
+        target,
+        "--run-id",
+        "r5",
+        "--paths",
+        "src/a.ts",
+      ],
+      {
+        cwd,
+        route: {
+          assets: { preferences: { runtime: { engine: "ts" } } },
+          env: {
+            PATH: process.env.PATH,
+            HOME: home,
+            XDG_STATE_HOME: join(home, "state"),
+            AGENT_ORCHESTRATION_ASSETS: assetsPath,
+            LANG: "C.UTF-8",
+            PYTHONDONTWRITEBYTECODE: "1",
+            AO_OFFLINE: "1",
+          },
+          nativeAvailable: true,
+          nodeAvailable: true,
+        },
+      },
+    );
+    assert.equal(result.status, "defer");
+    assert.equal(result.reason, "override target needs Python");
+  } finally {
+    rmSync(sandbox, { recursive: true, force: true });
+  }
+});
+
+for (const [label, extra] of [
+  ["--repo-dir + --base", ["--repo-dir", "/tmp/repo", "--base", "HEAD"]],
+  ["--repo-dir + --head", ["--repo-dir", "/tmp/repo", "--head", "HEAD"]],
+  ["--repo-dir + --final-review", ["--repo-dir", "/tmp/repo", "--final-review"]],
+  ["orchestrator", [...orchestrator, "--repo-dir", "/tmp/repo"]],
+] as const) {
+  void test(`--paths with ${label} still defers with --paths needs Python`, () => {
+    const result = guarded(() => {
+      parseSelectOptions([...work, ...extra, "--paths", "src/a.ts"]);
+      return handled(0, []);
+    });
+    assert.equal(result.kind, "defer");
+    assert.equal(result.reason, "--paths needs Python");
+  });
+}
+
+for (const [label, extra] of [
+  ["--base and --head", ["--base", "HEAD~1", "--head", "HEAD"]],
+  ["--final-review", ["--final-review"]],
+  ["--base=", ["--base="]],
+] as const) {
+  void test(`--paths with ${label} and no --repo-dir stays native`, () => {
+    const result = guarded(() => {
+      parseSelectOptions([...work, ...extra, "--paths", "src/a.ts"]);
+      return handled(0, []);
+    });
+    assert.equal(result.kind, "handled");
+  });
+}
