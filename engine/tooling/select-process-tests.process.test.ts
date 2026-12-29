@@ -13,8 +13,18 @@ import {
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 
+import { DEFAULT_PROCESS_WEIGHT, processShard, processWeights } from "./run-tests.ts";
 import { scratchRoot } from "./scratch-root.ts";
-import { selectProcessTests } from "./select-process-tests.ts";
+import {
+  MAX_PROCESS_SHARDS,
+  MAX_SHARD_WEIGHT_BUDGET,
+  selectProcessTests,
+} from "./select-process-tests.ts";
+
+const FULL_SHARDS = Array.from(
+  { length: MAX_PROCESS_SHARDS },
+  (_, index) => `${index + 1}/${MAX_PROCESS_SHARDS}`,
+);
 
 function writeRepoFile(root: string, rel: string, content: string): void {
   const full = join(root, rel);
@@ -110,7 +120,7 @@ function setupTempSelectorRepo(
   return { root, git };
 }
 
-void test("select-process-tests CLI exits 0 with full=true and 4 shards when weights.d has a malformed fragment", (t) => {
+void test("select-process-tests CLI exits 0 with full=true and 8 shards when weights.d has a malformed fragment", (t) => {
   const { root, git } = setupTempSelectorRepo(t, "ao-select-bad-fragment-");
   git("add", "-A");
   git("commit", "-qm", "base");
@@ -139,8 +149,8 @@ void test("select-process-tests CLI exits 0 with full=true and 4 shards when wei
     shardCount: number;
   };
   assert.equal(parsed.full, true);
-  assert.equal(parsed.shardCount, 4);
-  assert.deepEqual(parsed.shards, ["1/4", "2/4", "3/4", "4/4"]);
+  assert.equal(parsed.shardCount, MAX_PROCESS_SHARDS);
+  assert.deepEqual(parsed.shards, FULL_SHARDS);
 });
 
 void test("select-process-tests CLI fails closed when a PR deletes a test referenced by an untouched weights.d fragment", (t) => {
@@ -178,8 +188,8 @@ void test("select-process-tests CLI fails closed when a PR deletes a test refere
     shardCount: number;
   };
   assert.equal(parsed.full, true);
-  assert.equal(parsed.shardCount, 4);
-  assert.deepEqual(parsed.shards, ["1/4", "2/4", "3/4", "4/4"]);
+  assert.equal(parsed.shardCount, MAX_PROCESS_SHARDS);
+  assert.deepEqual(parsed.shards, FULL_SHARDS);
   assert.match(parsed.reason, /weights\.d\/e\.json/u);
   assert.match(parsed.reason, /src\/area\/e\.process\.test\.ts/u);
 });
@@ -240,8 +250,34 @@ void test("setupTempSelectorRepo isolates temp repo from source engine weight fi
     shardCount: number;
   };
   assert.equal(parsed.full, true);
-  assert.equal(parsed.shardCount, 4);
-  assert.deepEqual(parsed.shards, ["1/4", "2/4", "3/4", "4/4"]);
+  assert.equal(parsed.shardCount, MAX_PROCESS_SHARDS);
+  assert.deepEqual(parsed.shards, FULL_SHARDS);
   assert.match(parsed.reason, /weights\.d\/e\.json/u);
   assert.doesNotMatch(parsed.reason, /a-real-src\.json/u);
+});
+
+void test("real full-suite process shards stay within MAX_SHARD_WEIGHT_BUDGET and exceed it at 4 shards", () => {
+  const repoRoot = resolve(import.meta.dirname, "../..");
+  const full = selectProcessTests({ event: "push", repoRoot });
+  assert.equal(full.full, true);
+  assert.equal(full.shardCount, MAX_PROCESS_SHARDS);
+
+  const shardWeights = Array.from({ length: MAX_PROCESS_SHARDS }, (_, index) => {
+    const files = processShard([...full.files], `${index + 1}/${MAX_PROCESS_SHARDS}`);
+    const weight = files.reduce(
+      (sum, file) => sum + (processWeights.get(file) ?? DEFAULT_PROCESS_WEIGHT),
+      0,
+    );
+    return Math.round(weight * 10) / 10;
+  });
+  const maxShardWeight = Math.max(...shardWeights);
+
+  assert.ok(
+    maxShardWeight <= MAX_SHARD_WEIGHT_BUDGET,
+    `maxShardWeight=${maxShardWeight}s across ${MAX_PROCESS_SHARDS} shards exceeds MAX_SHARD_WEIGHT_BUDGET=${MAX_SHARD_WEIGHT_BUDGET}s (totalWeight=${full.totalWeight}s); raise MAX_PROCESS_SHARDS before ts-process hits timeout-minutes: 15`,
+  );
+  assert.ok(
+    full.totalWeight / 4 > MAX_SHARD_WEIGHT_BUDGET,
+    `expected totalWeight/4=${(full.totalWeight / 4).toFixed(1)}s to exceed MAX_SHARD_WEIGHT_BUDGET=${MAX_SHARD_WEIGHT_BUDGET}s so the guard proves 4 shards would time out`,
+  );
 });

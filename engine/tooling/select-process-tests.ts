@@ -18,8 +18,9 @@ import {
   parseWeightFragment,
 } from "./test-timing/process-weights.ts";
 
-export const MAX_PROCESS_SHARDS = 4;
+export const MAX_PROCESS_SHARDS = 8;
 export const TARGET_SHARD_WEIGHT = 1400;
+export const MAX_SHARD_WEIGHT_BUDGET = 2000;
 export const MUST_ANSWER_TEST = "src/slice-router/must-answer.process.test.ts";
 
 const SOURCE_EXT = /\.(?:[cm]?ts|[cm]?js|tsx|jsx)$/u;

@@ -16,11 +16,18 @@ import fc from "fast-check";
 import { extractRelativeImports } from "./engine-source-hash.ts";
 import { scratchRoot } from "./scratch-root.ts";
 import {
+  MAX_PROCESS_SHARDS,
+  MAX_SHARD_WEIGHT_BUDGET,
   MUST_ANSWER_TEST,
   TARGET_SHARD_WEIGHT,
   computeShardPlan,
   selectProcessTests,
 } from "./select-process-tests.ts";
+
+const FULL_SHARDS = Array.from(
+  { length: MAX_PROCESS_SHARDS },
+  (_, index) => `${index + 1}/${MAX_PROCESS_SHARDS}`,
+);
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
 const ENGINE_ROOT = join(REPO_ROOT, "engine");
@@ -84,7 +91,7 @@ function forwardReachable(
 void test("real-repo table: leaf command, shared helper, test-only, docs-only, global, unknown, deleted/renamed", () => {
   const fullRef = selectProcessTests({ event: "merge_group", repoRoot: REPO_ROOT });
   assert.equal(fullRef.full, true);
-  assert.deepEqual(fullRef.shards, ["1/4", "2/4", "3/4", "4/4"]);
+  assert.deepEqual(fullRef.shards, FULL_SHARDS);
   assert.ok(fullRef.files.length > 400);
 
   const leaf = selectProcessTests({
@@ -97,7 +104,7 @@ void test("real-repo table: leaf command, shared helper, test-only, docs-only, g
   assert.ok(leaf.files.includes("src/commands/review/read-journal-host.process.test.ts"));
   assert.ok(leaf.files.includes("src/commands/review/cap-flow.process.test.ts"));
   assert.ok(leaf.files.includes(MUST_ANSWER_TEST));
-  assert.ok(leaf.shardCount >= 1 && leaf.shardCount <= 4);
+  assert.ok(leaf.shardCount >= 1 && leaf.shardCount <= MAX_PROCESS_SHARDS);
 
   const shared = selectReal({
     event: "pull_request",
@@ -108,7 +115,7 @@ void test("real-repo table: leaf command, shared helper, test-only, docs-only, g
   assert.ok(shared.files.some((file) => file.startsWith("src/commands/board/")));
   assert.ok(shared.files.some((file) => file.startsWith("src/commands/review/")));
   assert.ok(shared.files.includes(MUST_ANSWER_TEST));
-  assert.ok(shared.shardCount >= 2 && shared.shardCount <= 4);
+  assert.ok(shared.shardCount >= 2 && shared.shardCount <= MAX_PROCESS_SHARDS);
 
   const unitOnly = selectReal({
     event: "pull_request",
@@ -160,7 +167,7 @@ void test("real-repo table: leaf command, shared helper, test-only, docs-only, g
     changedPaths: ["engine/src/commands/review/read-journal.ts", ".agents/orchestration.md"],
   });
   assert.equal(leafPlusPolicy.full, true);
-  assert.deepEqual(leafPlusPolicy.shards, ["1/4", "2/4", "3/4", "4/4"]);
+  assert.deepEqual(leafPlusPolicy.shards, FULL_SHARDS);
   assert.ok(leafPlusPolicy.files.includes("src/mcp/entry.process.test.ts"));
   assert.ok(leafPlusPolicy.files.includes("src/core/policy.process.test.ts"));
 
@@ -305,7 +312,7 @@ void test("weights.d fragments select only declared tests, ignore deletions, and
     });
     assert.equal(res.full, true, label);
     assert.equal(res.files.length, allFiles.length, label);
-    assert.deepEqual(res.shards, ["1/4", "2/4", "3/4", "4/4"], label);
+    assert.deepEqual(res.shards, ["1/5", "2/5", "3/5", "4/5", "5/5"], label);
   }
 });
 
@@ -346,7 +353,7 @@ void test("fail-closed branches: non-PR events, missing/bad base, parse error, g
     });
     assert.equal(result.full, true, event);
     assert.equal(result.files.length, fullCount, event);
-    assert.deepEqual(result.shards, ["1/4", "2/4", "3/4", "4/4"], event);
+    assert.deepEqual(result.shards, FULL_SHARDS, event);
   }
 
   for (const base of [
@@ -362,7 +369,7 @@ void test("fail-closed branches: non-PR events, missing/bad base, parse error, g
     });
     assert.equal(result.full, true, String(base));
     assert.equal(result.files.length, fullCount, String(base));
-    assert.deepEqual(result.shards, ["1/4", "2/4", "3/4", "4/4"], String(base));
+    assert.deepEqual(result.shards, FULL_SHARDS, String(base));
   }
 
   const globalInputs = (
@@ -386,7 +393,7 @@ void test("fail-closed branches: non-PR events, missing/bad base, parse error, g
     });
     assert.equal(result.full, true, path);
     assert.equal(result.files.length, fullCount, path);
-    assert.deepEqual(result.shards, ["1/4", "2/4", "3/4", "4/4"], path);
+    assert.deepEqual(result.shards, FULL_SHARDS, path);
   }
 
   const unknownPaths = [
@@ -407,7 +414,7 @@ void test("fail-closed branches: non-PR events, missing/bad base, parse error, g
     });
     assert.equal(result.full, true, path);
     assert.equal(result.files.length, fullCount, path);
-    assert.deepEqual(result.shards, ["1/4", "2/4", "3/4", "4/4"], path);
+    assert.deepEqual(result.shards, FULL_SHARDS, path);
   }
 
   const parseBroken = selectProcessTests({
@@ -590,8 +597,10 @@ void test("reverse import closure, subtree union, and must-answer union work ind
   }
 });
 
-void test("computeShardPlan respects 0..4 shards and 1400s shard weight boundaries", () => {
+void test("computeShardPlan respects 0..8 shards and 1400s shard weight boundaries", () => {
+  assert.equal(MAX_PROCESS_SHARDS, 8);
   assert.equal(TARGET_SHARD_WEIGHT, 1400);
+  assert.equal(MAX_SHARD_WEIGHT_BUDGET, 2000);
   const weights = new Map<string, number>([
     ["a.process.test.ts", 1400],
     ["b.process.test.ts", 0.1],
@@ -636,9 +645,19 @@ void test("computeShardPlan respects 0..4 shards and 1400s shard weight boundari
       false,
       weights,
     ).shards,
-    ["1/4", "2/4", "3/4", "4/4"],
+    ["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"],
   );
   assert.deepEqual(computeShardPlan(["f.process.test.ts"], false, weights).shards, ["1/1"]);
+  const fiveFiles = Array.from({ length: 5 }, (_, i) => `s${i}.process.test.ts`);
+  assert.deepEqual(
+    computeShardPlan(fiveFiles, false, new Map(fiveFiles.map((f) => [f, 1300]))).shards,
+    ["1/5", "2/5", "3/5", "4/5", "5/5"],
+  );
+  const nineFiles = Array.from({ length: 9 }, (_, i) => `p${i}.process.test.ts`);
+  assert.deepEqual(
+    computeShardPlan(nineFiles, false, new Map(nineFiles.map((f) => [f, 1400]))).shards,
+    FULL_SHARDS,
+  );
   assert.deepEqual(
     computeShardPlan(
       ["p1.process.test.ts", "p2.process.test.ts", "p3.process.test.ts", "p4.process.test.ts"],
@@ -647,6 +666,7 @@ void test("computeShardPlan respects 0..4 shards and 1400s shard weight boundari
     ).shards,
     ["1/4", "2/4", "3/4", "4/4"],
   );
+  assert.deepEqual(computeShardPlan(nineFiles, true, new Map()).shards, FULL_SHARDS);
 });
 
 void test("property: selected set is always a superset of process tests whose imports reach any changed file", () => {
@@ -775,7 +795,7 @@ void test("a change to any input of the test runner selects every process test",
     return !(
       full &&
       files.length === every.length &&
-      shards.length === 4 &&
+      shards.length === MAX_PROCESS_SHARDS &&
       reason === `input of ${runner}`
     );
   });
