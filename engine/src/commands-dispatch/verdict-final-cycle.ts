@@ -11,15 +11,11 @@ import { capped } from "./verdict-holds.ts";
 import type { Slot, Stop } from "./verdict-range.ts";
 import type { Plan } from "./verdict-rows.ts";
 
+export { CAP_FIELDS } from "../commands/review/node-round-adapters.ts";
+
 /** A dispatch without a receipt has no `row`; its correction cycle is Python's. */
 export type Source = Pick<Accepted, "assets" | "assetsPath"> &
   Partial<Pick<Accepted, "view" | "row">>;
-
-/** The fields `ranking_rows` keeps of a `review-cap` row, in its order. */
-export const CAP_FIELDS = (
-  "event repo ref ref_identity ts exact_run " +
-  "decision base head worker_run selection cycle cap_v1 spend_run candidate fix_origin"
-).split(" ");
 
 type PyObject = Parameters<typeof rev.reviewRow>[0];
 type PyJson = NonNullable<ReturnType<PyObject["get"]>>;
@@ -51,7 +47,9 @@ function bindRow(slot: rev.Row, parsed: PyObject | undefined, call: CycleCall): 
   const claim = new Map<string, PyJson>();
   if (parsed === undefined)
     for (const [key, value] of Object.entries(slot)) claim.set(key, value as PyJson);
-  else for (const key of CAP_FIELDS) if (parsed.has(key)) claim.set(key, parsed.get(key) as PyJson);
+  else
+    for (const key of rev.CAP_FIELDS)
+      if (parsed.has(key)) claim.set(key, parsed.get(key) as PyJson);
   claim.set("cycle", (rev.truthy(slot.cycle) ? slot.cycle : slot.ts) as PyJson);
   claim.set("selection", call.slot.selection);
   claim.set("worker_run", call.slot.run);
@@ -117,16 +115,17 @@ function cyclePorts(call: CycleCall, repo: string, path: string) {
 type Ports = ReturnType<typeof cyclePorts>;
 
 /** The options of a pull request at its cap with the cycle on; anything else is Python's. */
-function cappedOptions(ports: Ports, history: History): rev.Row {
+function cappedOptions(ports: Ports, history: History): rev.Row | undefined {
   const options = ports.correctionPolicy({});
-  if (typeof options === "string" || !rev.correctionEnabled(options)) return undecided();
+  if (typeof options === "string") return undecided();
+  if (!rev.correctionEnabled(options)) return undefined;
   const budget = {
     max_rounds: options.max_rounds as number,
     round_counting: options.round_counting as "patch" | "review",
     on_cap: options.on_cap,
   };
   const subject = { repo: history.repo, ref: history.ref };
-  return capped(history.rounds, subject, budget) ? options : undecided();
+  return capped(history.rounds, subject, budget) ? options : undefined;
 }
 
 type Seen = {
@@ -176,7 +175,11 @@ function bindSlot({ call, history, snapshots, cycle }: Seen): CycleAnswer {
       rev.truthy(row.worker_run) &&
       (rev.sameRun(row.worker_run, slot.run) || row.selection === slot.selection),
   );
-  if (taken) return undecided();
+  if (taken)
+    return hold(
+      "rerun select --final-review and dispatch-check with fresh selection and worker IDs",
+      true,
+    );
   return { claim: bindRow(reserved, history.caps[snapshots.indexOf(reserved)], call) };
 }
 
@@ -194,6 +197,8 @@ export function correctedCycle(call: CycleCall, history: History): CycleAnswer {
   if (decision !== undefined && decision.decision !== "final-review") return undecided();
   const ports = cyclePorts(call, repo, view.real);
   const options = cappedOptions(ports, history);
+  if (options === undefined)
+    return rev.truthy(decision?.cap_v1) ? hold(rev.CORRECTION_DISABLED, false) : undecided();
   const rounds = history.rounds.map((row) => rev.reviewRow(row));
   let cycle: rev.CorrectionCycle;
   try {

@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 
+import { rowToPyObject } from "../commands-dispatch/dispatch-ledger.ts";
 import { PULL } from "../commands-dispatch/verdict-subject.ts";
 import {
+  CAP_FIELDS,
   checked,
   type PatchChanged,
   replayReservations,
@@ -10,7 +12,6 @@ import {
 } from "../commands/landing/cap-reservations.ts";
 import { activeCapBinding, type CapFacts, transitionCap } from "../commands/landing/cap-state.ts";
 import { orchCommand } from "../commands/landing/command.ts";
-import type { PyJson, PyObject } from "../commands/landing/forge/py-json.ts";
 import {
   capRebaseReceipt,
   type Git,
@@ -22,22 +23,23 @@ import {
   sameRun,
   truthy,
 } from "../commands/review/entry.ts";
-import { resolveImplementer } from "../reviewer-selection/entry.ts";
+import {
+  canonicalAuthor,
+  correctionActionArgs as actionArgs,
+  correctionAuthors,
+  recoverSelection,
+} from "./select-correction-authors.ts";
 import {
   type CorrectionBudget,
   deferNow,
   unsupported,
   type Replay,
 } from "./select-correction-policy.ts";
-import { compareTrees, replayGit, requireSingleAuthor } from "./select-replay-git.ts";
+import { compareTrees, replayGit } from "./select-replay-git.ts";
+
+type PyObject = Parameters<typeof reviewRow>[0];
 
 const FILES = ["assets", "catalog", "ledger"];
-const actionArgs = ({ call }: Replay, ref: string) => ({
-  ref,
-  current_harness: call.context.actionHarness,
-  assets: call.context.actionAssets,
-  risk: call.risk,
-});
 const capCmd = (input: Replay, ref: string, repo: string, ...extra: string[]) =>
   orchCommand(
     actionArgs(input, ref),
@@ -113,9 +115,7 @@ function replayPending(
       );
     return unsupported();
   }
-  requireSingleAuthor(input, git, spend);
-  const resolved = resolveImplementer(input.host.catalog, input.call.implementer)?.get("id");
-  const implementer = typeof resolved === "string" ? resolved : input.call.implementer;
+  const implementer = canonicalAuthor(input, correctionAuthors(input, git, repo, spend).primary);
   return pendingCorrection({
     a: actionArgs(input, ref),
     root: input.root,
@@ -128,6 +128,73 @@ function replayPending(
   });
 }
 
+function replayOpen(
+  input: Replay,
+  git: Git,
+  spend: Row,
+  run: string,
+  repo: string,
+  patchChanged: PatchChanged,
+  { facts, slots, slot }: ReturnType<typeof replayReservations>,
+): string | { reserved: true } {
+  const { range, call } = input;
+  const { base, head } = range;
+  const { ref } = call;
+  const current = matchesRange(slot, base, head);
+  const existing = current ? slot : slots.get(JSON.stringify([base, head]));
+  if (truthy(slot.worker_run) || truthy(existing?.worker_run))
+    return replayPending(input, git, ref, repo, spend, patchChanged, facts, slots, slot);
+  if (!PULL.test(ref)) return unsupported();
+  let reserved = existing;
+  if (!current) {
+    const next = reserve(
+      patchChanged,
+      spend,
+      facts.fixOrigin,
+      { base, head },
+      facts.active?.cycle ?? randomUUID().replaceAll("-", ""),
+      "run " + capCmd(input, ref, repo, "--close-and-redesign"),
+    );
+    const proposed = checked(
+      transitionCap(facts, { tag: "intent", event: "RESERVE_NEW", evidence: next }),
+    );
+    reserved ??= {
+      event: "review-cap",
+      repo,
+      ref,
+      decision: "final-review",
+      cycle: next.cycle,
+      cap_v1: 1,
+      spend_run: run,
+      candidate: next.candidate,
+      fix_origin: proposed.fixOrigin ? [proposed.fixOrigin.base, proposed.fixOrigin.head] : null,
+      base,
+      head,
+    };
+  }
+  if (!reserved) return unsupported();
+  if ((call.runId ?? "") === "")
+    return pendingCorrection({
+      a: actionArgs(input, ref),
+      root: input.root,
+      repo,
+      ref,
+      slot: reserved,
+      action: (selection) => (truthy(selection) ? "dispatch" : "recover"),
+      select: () => recoverSelection(input, git, repo, spend),
+      implementer: () => canonicalAuthor(input, correctionAuthors(input, git, repo, spend).primary),
+    });
+  if (typeof reserved.cycle !== "string" || reserved.cycle === "") return unsupported();
+  const { names } = correctionAuthors(input, git, repo, spend);
+  const stored = rowToPyObject(reserved);
+  range.reservation = new Map();
+  for (const key of existing === undefined ? [...stored.keys()] : CAP_FIELDS)
+    if (stored.has(key)) range.reservation.set(key, stored.get(key) ?? null);
+  input.filterAuthors(names, repo);
+  // record-write verifies the journal once, after ranking and before the atomic append.
+  return { reserved: true };
+}
+
 export function replay(
   input: Replay,
   spend: Row,
@@ -137,15 +204,14 @@ export function replay(
   budget: CorrectionBudget,
   history: readonly Row[],
 ): string | { reserved: true } {
-  const { range, call } = input;
-  const { base, head } = range;
-  const { ref } = call;
+  const { ref } = input.call;
   const snapshots = caps.map((row) => reviewRow(row));
   if (snapshots.some((row) => Object.hasOwn(row, "role") && row.role !== "implementer"))
     return unsupported();
   const git = replayGit(input, spend, snapshots);
   const patchChanged = compareTrees(git, spend);
-  const { facts, slots, slot } = replayReservations(snapshots, spend, patchChanged);
+  const reservations = replayReservations(snapshots, spend, patchChanged);
+  const { facts, slot } = reservations;
   const cycle = facts.active?.cycle;
   const matches = (row: Row) => sameRun(row.run_id, slot.worker_run);
   if (history.some((row) => truthy(row.cap_cycle) && (row.cap_cycle !== cycle || !matches(row))))
@@ -155,31 +221,5 @@ export function replay(
   );
   const closed = history.some((row) => row.cap_decision === "close-and-redesign");
   if (final) return replayFinal(input, ref, repo, budget, facts, slot, final, closed);
-  const returned = !matchesRange(slot, base, head)
-    ? slots.get(JSON.stringify([base, head]))
-    : undefined;
-  if (truthy(slot.worker_run) || truthy(returned?.worker_run))
-    return replayPending(input, git, ref, repo, spend, patchChanged, facts, slots, slot);
-  if ((call.runId ?? "") === "" || !PULL.test(ref)) return unsupported();
-  requireSingleAuthor(input, git, spend);
-  const nextCycle = cycle ?? randomUUID().replaceAll("-", "");
-  if (slots.has(JSON.stringify([base, head])) || facts.fixOrigin) return unsupported();
-  const next = reserve(patchChanged, spend, null, { base, head }, nextCycle);
-  const proposed = transitionCap(facts, { tag: "intent", event: "RESERVE_NEW", evidence: next });
-  if (proposed.tag !== "facts") return unsupported();
-  range.reservation = new Map<string, PyJson>([
-    ["event", "review-cap"],
-    ["repo", repo],
-    ["ref", ref],
-    ["decision", "final-review"],
-    ["cycle", nextCycle],
-    ["cap_v1", 1],
-    ["spend_run", run],
-    ["candidate", next.candidate],
-    ["fix_origin", proposed.fixOrigin ? [base, head] : null],
-    ["base", base],
-    ["head", head],
-  ]);
-  // record-write verifies the journal once, after ranking and before the atomic append.
-  return { reserved: true };
+  return replayOpen(input, git, spend, run, repo, patchChanged, reservations);
 }

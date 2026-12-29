@@ -1,7 +1,9 @@
+import { orchCommand } from "../commands/landing/command.ts";
 import { truthy, type Row } from "../commands/review/projection.ts";
 import { isCommitSha, reviewCommit, uniqueMergeBase, type Git } from "../commands/review/refs.ts";
 import { checkoutGit } from "../core/git-checkout.ts";
 import { GIT_TIMEOUT_MS } from "../core/git-exec.ts";
+import { correctionActionArgs } from "./select-correction-authors.ts";
 import { unsupported, type Replay } from "./select-correction-policy.ts";
 
 /** Only compare ranges rooted at the same commit. A base update can require a writing merge-tree. */
@@ -24,36 +26,6 @@ export function replayGit(
       return unsupported();
   }
   return git;
-}
-
-/** Scope checks only inspect rows anchored in the original or current commit set. */
-export function requireSingleAuthor({ range, host, call }: Replay, git: Git, spend: Row): void {
-  if (spend.implementer !== call.implementer) unsupported();
-  const { base, head } = range;
-  const commits = new Set<string>();
-  for (const tip of new Set([head, String(spend.head)])) {
-    const result = git(["rev-list", "--parents", base + ".." + tip, "--"]);
-    if (result.code !== 0) unsupported();
-    for (const line of result.text.trim().split("\n")) {
-      if (!line) continue;
-      const [id, , merge] = line.split(" ");
-      if (id === undefined || merge !== undefined) return unsupported();
-      commits.add(id);
-    }
-  }
-  for (const row of host.rows) {
-    const anchor = row["head"];
-    if (typeof anchor !== "string" || !commits.has(anchor)) continue;
-    if (["implementation", "self-review", "select", "complete"].includes(String(row["event"])))
-      unsupported();
-    if (
-      row["event"] === "review-round" &&
-      row["implementer"] !== undefined &&
-      row["implementer"] !== null &&
-      row["implementer"] !== call.implementer
-    )
-      unsupported();
-  }
 }
 
 /** classify_version on a common merge base compares the two root trees. */
@@ -88,4 +60,22 @@ export function compareTrees(
     if (prior.base !== base) return unsupported();
     return tree(prior.head) !== tree(head);
   };
+}
+
+export function correctionCoordinatesHold(
+  input: Replay,
+  tip: string,
+  { repo, ref }: { repo: string; ref: string },
+): string | undefined {
+  const { root, env, range, call } = input;
+  if (tip === range.base) return undefined;
+  const git = checkoutGit({ cwd: root, env: env.env }, () => GIT_TIMEOUT_MS);
+  if (uniqueMergeBase(git, tip, range.head) === range.base) return undefined;
+  const retry = orchCommand(
+    correctionActionArgs(input, ref),
+    "land-check",
+    ["--repo", root, "--repo-name", repo, "--ref", ref, "--risk", call.risk || "high"],
+    ["assets", "ledger"],
+  );
+  return `recover the full PR range with ${retry} --head ${range.head}`;
 }
