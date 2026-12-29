@@ -31,7 +31,7 @@ function sessionClaims(snapshot: Row, repo: string): Claim[] {
 }
 /** A path git printed, without its delimiter only: a directory name may end in a space. */
 export function printedPath(stdout: Uint8Array): string {
-  const end = stdout.at(-1) === 0x0a ? stdout.length - 1 : stdout.length;
+  const end = stdout[stdout.length - 1] === 0x0a ? stdout.length - 1 : stdout.length;
   return new TextDecoder("utf-8", { ignoreBOM: true }).decode(stdout.subarray(0, end));
 }
 
