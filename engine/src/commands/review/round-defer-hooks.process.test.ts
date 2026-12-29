@@ -1,4 +1,4 @@
-// #617 P4b: silent defer before any write, lockfile, or output for `--adjudicate`
+// #617 P4b: silent defer before any write, lockfile, or output for unsupported flags
 // through `runReviewRound` and `recordReview`.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -7,7 +7,7 @@ import { test } from "node:test";
 
 import { scratch } from "../../../tooling/process-fixtures/review-inputs.fixture.ts";
 import {
-  deferUnsupportedRound,
+  deferCapFlags,
   ledgerEntries,
   nodeTailHooks,
   recordReview,
@@ -58,7 +58,7 @@ const completeCap: RecordPorts["cap"] = {
   capRuns: () => new Set(),
 };
 
-void test("adjudicate defers silently before any lockfile, write, or output", () => {
+void test("unsupported cap flag defers silently before any lockfile, write, or output", () => {
   scratch("ao-p4b-defer-", (top) => {
     const ledger = join(top, "ledger.jsonl");
     writeFileSync(ledger, "");
@@ -96,14 +96,16 @@ void test("adjudicate defers silently before any lockfile, write, or output", ()
 
     const tail = nodeTailHooks({ adjudicate: false, validateEvidence: () => undefined });
     assert.deepEqual(tail.manifest({ dirty: true, result: "clean" }), {});
-    assert.throws(
-      () =>
-        nodeTailHooks({ adjudicate: true, validateEvidence: () => undefined }).adjudications(
-          {},
-          {} as never,
-          {} as never,
-        ),
-      expectDefer("--adjudicate is not ported"),
+    const invalidAdj = nodeTailHooks({
+      adjudicate: true,
+      validateEvidence: () => undefined,
+    }).adjudications(
+      { run_id: "r1" },
+      { previous: {}, implementers: new Set() } as never,
+      { rounds: [], decision: {} } as never,
+    );
+    assert.ok(
+      typeof invalidAdj === "string" && invalidAdj.includes("invalid or duplicate disposition"),
     );
 
     const write = reviewWriter(
@@ -131,8 +133,17 @@ void test("adjudicate defers silently before any lockfile, write, or output", ()
 
     const cases: readonly [Row, string][] = [
       [
-        { adjudicate: true, ref: "PR-12", run_id: "r1", result: "clean", ledger },
-        "--adjudicate is not ported",
+        {
+          dirty: true,
+          ref: "PR-12",
+          run_id: "r1",
+          result: "clean",
+          base: A,
+          head: B,
+          evidence: ["ci"],
+          ledger,
+        },
+        "dirty is not ported",
       ],
     ];
 
@@ -145,7 +156,7 @@ void test("adjudicate defers silently before any lockfile, write, or output", ()
         () =>
           runReviewRound(args, {
             ...basePorts,
-            record: (input) => (deferUnsupportedRound(args), recordReview(input, recPorts)),
+            record: (input) => (deferCapFlags(args), recordReview(input, recPorts)),
           }),
         expectDefer(expectedReason),
         expectedReason,

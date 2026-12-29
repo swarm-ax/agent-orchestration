@@ -312,8 +312,8 @@ void test("F3: Check #62/#64 unported flags and deferred --rebase-from defer bef
       ),
     ],
     [
-      "adjudicate",
-      `--ref PR-3 --run-id r1 --result clean --base ${repo.base} --head ${repo.head2} --adjudicate --evidence ev1`.split(
+      "dirty",
+      `--ref PR-3 --run-id r1 --result clean --base ${repo.base} --head ${repo.head2} --dirty --evidence ev1`.split(
         " ",
       ),
     ],

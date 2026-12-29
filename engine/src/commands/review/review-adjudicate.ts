@@ -1,14 +1,17 @@
 // The read side of orch_review_adjudicate.py: `adjudication_history`, `identifier` and `attach`.
-// `--adjudicate` (`specs`, `prepare_adjudications`, `emit`) stays in Python.
+// Write-side `--adjudicate` lives in `adjudicate.ts`.
 import { createHash } from "node:crypto";
 
 import { PyValueError } from "../landing/forge/errors.ts";
 import { sortedDumps } from "../landing/forge/markers.ts";
-import type { PyJson } from "../landing/forge/py-json.ts";
+import { isDict, type PyJson } from "../landing/forge/py-json.ts";
+import { reviewEntries } from "./ledger-read.ts";
 import { isMap, truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
 import { Defer } from "./report-text.ts";
 import { sameRun } from "./resolutions.ts";
+
+export { deferralReason } from "../shared/result.ts";
 
 const EVENT = "ReviewFindingAdjudicated";
 const DISPOSITIONS = new Set(["follow-up", "accepted-risk"]);
@@ -45,7 +48,7 @@ function text(row: Row, key: string): string {
 }
 
 /** `identifier`: the digest of the disposition as bound to this round. */
-function identifier(data: Disposition, row: Row): string {
+export function adjudicationIdentifier(data: Disposition, row: Row): string {
   const run = text(row, "run_id");
   const payload = new Map<string, PyJson>();
   for (const [key, value] of Object.entries(data)) payload.set(key, value);
@@ -55,6 +58,24 @@ function identifier(data: Disposition, row: Row): string {
   payload.set("fencing_token", truthy(row.head) ? text(row, "head") : run);
   payload.delete("adjudication_id");
   return createHash("sha256").update(sortedDumps(payload), "utf8").digest("hex");
+}
+
+/** Reads every `ReviewFindingAdjudicated` row from the ledger for `attach` or deduplication. */
+export function readAdjudicationRows(path: string): Row[] {
+  const out: Row[] = [];
+  for (const [, raw] of reviewEntries(path, { events: [EVENT], strict: true })) {
+    const data = raw.get("data");
+    if (isDict(data)) {
+      const plain: Record<string, unknown> = {};
+      data.forEach((value, key) => {
+        plain[key] = value;
+      });
+      out.push({ event: EVENT, data: plain });
+    } else {
+      out.push({ event: EVENT, data });
+    }
+  }
+  return out;
 }
 
 /** The `item[...]` and `d[...]` reads of `attach`, which raise KeyError on a missing key. */
@@ -73,7 +94,7 @@ function linked(row: Row, events: ReadonlyMap<string, Disposition>): Disposition
     const d = events.get(id);
     if (
       d === undefined ||
-      identifier(d, row) !== id ||
+      adjudicationIdentifier(d, row) !== id ||
       !sameRun(d.round_run_id, row.run_id) ||
       d.actor_role !== "orchestrator" ||
       d.original_class === "ci-fail" ||

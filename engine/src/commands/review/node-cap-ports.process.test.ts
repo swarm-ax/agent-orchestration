@@ -468,7 +468,6 @@ void test("Check #62 write guard: every Defer leaves 0 output, unmutated ns, 0 w
   const prior = `${JSON.stringify({ event: "review-round", repo: "demo", ref: "PR-1", run_id: "r1", role: "reviewer", result: "findings", finding_classes: { security: 1 }, base: repo.base, head: repo.head, dirty: false, ts: "2026-12-25T09:00:00+00:00" })}\n`;
   const cases: readonly [string, readonly string[], string?, string?][] = [
     ["idempotency-key", ["--ref", "PR-1", "--cap", "--idempotency-key", "k1"]],
-    ["adjudicate", ["--ref", "PR-1", "--run-id", "r1", "--result", "clean", "--adjudicate"]],
     [
       "non-local-cap-ref",
       ["--ref", "github.com/acme/demo#1", "--cap"],

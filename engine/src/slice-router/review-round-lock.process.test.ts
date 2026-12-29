@@ -103,7 +103,7 @@ const LINES = {
   mark: '\uFEFF{"event":"usage"}\n',
   "non-object": "123\n",
   "duplicate-key": roundLine('"run_id":"d","run_id":"e"'),
-  adjudicated: roundLine('"run_id":"a","adjudication_ids":["a1"]'),
+  "cap-cycle": roundLine('"run_id":"c","cap_cycle":"c1"'),
 };
 const FORMS = { self: SELF, cap: ["--cap"], ranged: RANGED };
 
@@ -120,7 +120,7 @@ for (const [name, path] of [
   ["non-object", "cap"],
   ["non-object", "ranged"],
   ["duplicate-key", "cap"],
-  ["adjudicated", "cap"],
+  ["cap-cycle", "cap"],
 ] as const) {
   void test(`one ${name} row landing during the ${path} lock wait defers`, (t) => {
     const sb = sandbox(`${name}-${path}`);
@@ -142,6 +142,26 @@ for (const [name, path] of [
     assert.equal(readFileSync(sb.ledger, "utf8"), LINES[name]);
   });
 }
+
+void test("one malformed adjudicated row landing during the cap lock wait fails closed natively", (t) => {
+  const sb = sandbox("adjudicated-cap");
+  const line = roundLine('"run_id":"a","adjudication_ids":["a1"]');
+  contend(t, sb.ledger, 1000, 0);
+  const wait = Atomics.wait;
+  let appended = false;
+  t.mock.method(Atomics, "wait", (...args: Parameters<typeof Atomics.wait>) => {
+    if (!appended) fs.appendFileSync(sb.ledger, line);
+    appended = true;
+    return wait(...args);
+  });
+  assert.deepEqual(review(sb, undefined, FORMS.cap), {
+    status: "handled",
+    exitCode: 1,
+    stderr: "",
+    stdout: "action: restore the original review items and rerun land-check\n",
+  });
+  assert.equal(readFileSync(sb.ledger, "utf8"), line);
+});
 
 void test("review-round meters its lock wait apart from its own work", (t) => {
   const sb = sandbox("meter");

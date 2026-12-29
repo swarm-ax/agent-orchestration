@@ -278,7 +278,6 @@ function buildOp(id: number, d: ShardData, next: () => number) {
   }
   const deferred = [
     ["--ref", ref, "--cap", "--idempotency-key", "k1"],
-    ["--ref", ref, "--run-id", "r1", "--result", "clean", "--adjudicate"],
     ["--ref", ref, "--brief"],
   ];
   return { args: pick(deferred), expectDefer: true, seedText: "" };

@@ -177,14 +177,14 @@ for (const tail of [
     p.defer("mixed review ref spellings");
   });
 }
-for (const field of ["row_digest", "cap_cycle", "adjudication_ids"]) {
+for (const field of ["row_digest", "cap_cycle"]) {
   void test("unported history: " + field, () => {
     const { probe } = fixture(
       json({
         event: field === "row_digest" ? "identity-correction" : "review-round",
         repo: "widget",
         ref: forge,
-        [field]: field === "adjudication_ids" ? ["id"] : "id",
+        [field]: "id",
       }),
     );
     probe(forge, self).defer("unported review history");

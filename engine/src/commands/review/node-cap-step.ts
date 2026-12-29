@@ -59,24 +59,31 @@ export function nodeCapHistory(p: string, rp: string, rf: unknown, al: io.Aliase
     const r = rev.reviewRow(raw);
     if (io.aliasRepo(r.repo, al) === rp && rev.capRefKey(r.ref) === rk) sc.push([pos, r]);
   }
-  return projectCapHistory(sc);
+  return projectCapHistory(sc, undefined, () => rev.readAdjudicationRows(p));
 }
 
 /** The rounds, decision and final review in rows already scoped to one cap key. */
 export function projectCapHistory(
   sc: rev.Positioned<number>[],
   adjudicated = "adjudicated rounds need history",
+  history?: () => Iterable<rev.Row>,
 ): rev.CapHistory {
   const [byRun, caps] = [new Map<string, rev.Row>(), [] as rev.Row[]];
   for (const [pos, r] of rev.historical(sc, { evidence: rev.roundEvidence })) {
     if (r.event === "review-cap") caps.push(r);
     else {
       if (Object.hasOwn(r, "_adjudications")) throw new io.forge.PyValueError(BAD_ADJ);
-      if (rev.truthy(r.adjudication_ids)) h.defer(adjudicated);
+      if (history === undefined && rev.truthy(r.adjudication_ids)) h.defer(adjudicated);
       byRun.set(JSON.stringify([rev.capRefKey(r.ref), rev.runKey(r.run_id) ?? pos]), r);
     }
   }
-  const [rounds, v1] = [[...byRun.values()], caps.some((c) => Object.hasOwn(c, "cap_v1"))];
+  let rounds: readonly rev.Row[] = [...byRun.values()];
+  if (history !== undefined) {
+    const attached = rev.attach(rounds, history);
+    if ("message" in attached) throw new io.forge.PyValueError(attached.message);
+    rounds = attached.rows;
+  }
+  const v1 = caps.some((c) => Object.hasOwn(c, "cap_v1"));
   const closeCap = caps.find((c) => c.decision === "close-and-redesign");
   const lv1 = [...caps].reverse().find((c) => Object.hasOwn(c, "cap_v1"));
   const dec = closeCap ?? (v1 ? lv1 : caps.at(-1)) ?? {};

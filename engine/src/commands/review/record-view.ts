@@ -23,6 +23,8 @@ export interface ViewPorts {
   readonly refRows: (names: ReadonlySet<string>) => Iterable<string>;
   /** `iter_entries(strict=True)`: every ledger row with its position. */
   readonly entries: () => readonly Entry[];
+  /** `ReviewFindingAdjudicated` rows for `attach`; without it, adjudicated rounds defer. */
+  readonly adjudicationHistory?: (() => Iterable<Row>) | undefined;
   /** `_refs.shadow_match(row, admitted, reader, repo)`; without an identity snapshot, `admitted`. */
   readonly shadowMatch: (row: Row, admitted: boolean, reader: string) => boolean;
 }
@@ -104,6 +106,7 @@ export function reviewView(
     names,
     aliases,
     candidate: event === "review-round" ? (run as string) : undefined,
+    history: ports.adjudicationHistory,
     shadowMatch: ports.shadowMatch,
   });
   if (found.kind === "invalid") return found;
@@ -125,7 +128,9 @@ export function reviewView(
  * adjudication IDs (a superset of the ref's rows `reviewRows` defers on under the lock). Any other
  * error is reported under the lock without a second read.
  */
-export function deferBeforeLock(ports: Pick<ViewPorts, "entries">): () => readonly Entry[] {
+export function deferBeforeLock(
+  ports: Pick<ViewPorts, "entries" | "adjudicationHistory">,
+): () => readonly Entry[] {
   let entries: readonly Entry[];
   try {
     entries = ports.entries();
@@ -135,7 +140,10 @@ export function deferBeforeLock(ports: Pick<ViewPorts, "entries">): () => readon
       throw error;
     };
   }
-  if (entries.some(([, raw]) => pyTruthy(raw.get("adjudication_ids") ?? null)))
+  if (
+    ports.adjudicationHistory === undefined &&
+    entries.some(([, raw]) => pyTruthy(raw.get("adjudication_ids") ?? null))
+  )
     throw new Defer("adjudicated rounds need the adjudication history");
   return () => entries;
 }

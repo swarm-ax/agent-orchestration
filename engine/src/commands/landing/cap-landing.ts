@@ -22,7 +22,7 @@ type Hold = (reason: string, action: string, record?: boolean) => Outcome;
 type Stop = (reason: string, action: string) => Outcome;
 type Observed = readonly [string | undefined, string | undefined];
 
-const { truthy, hasFullCoverage } = rev;
+const { truthy, deltaBlocksCapLanding } = rev;
 const OPEN: Outcome = { stopped: null, recovery: null, final: null };
 const LOST_SPEND =
   "restore the ordinary review that exhausted max_rounds with its full range and implementer, then retry";
@@ -80,14 +80,21 @@ function limitRun(rounds: readonly Row[], rc: RC, limit: number, observed: Obser
     defer("cap candidate");
   const [base, head] = observed;
   const run = rev.runKey(last.run_id);
-  if (counts.at(-1) !== limit || run === undefined || base === undefined || head === undefined)
-    return undefined;
   const clean = last.result === "clean" && last.dirty === false;
   const ranged = ["scope", "old_base", "old_head"].some((k) => Object.hasOwn(last, k));
-  if (!clean || ranged || last.base !== base || last.head !== head) return undefined;
-  const pairs = rounds.map((r, i): readonly [unknown, Row] => [i, r]);
-  const covers = () => hasFullCoverage(pairs, base, head, { verifiedRangeDiffs: true });
-  return !truthy(last.delta_from) || covers() ? run : undefined;
+  if (
+    counts.at(-1) !== limit ||
+    run === undefined ||
+    !clean ||
+    deltaBlocksCapLanding(last, rounds, [base, head]) ||
+    ranged ||
+    base === undefined ||
+    head === undefined ||
+    last.base !== base ||
+    last.head !== head
+  )
+    return undefined;
+  return run;
 }
 
 /** A final `land` counts on its own range. Later commits need the recovery the patch allows. */

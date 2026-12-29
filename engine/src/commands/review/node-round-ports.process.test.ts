@@ -222,7 +222,6 @@ void test("retired identity fixed values and nodeRecordPorts defaults are safe w
 void test("unported flags defer silently before any lock, write, gate state, or output", () => {
   const repo = makeRepo("silent-defers");
   const cases: readonly [string, readonly string[]][] = [
-    ["adjudicate", ["--ref", "PR-1", "--run-id", "r1", "--result", "clean", "--adjudicate"]],
     [
       "dirty",
       [
@@ -242,7 +241,7 @@ void test("unported flags defer silently before any lock, write, gate state, or 
       ],
     ],
     [
-      "rebase-from with adjudicate",
+      "rebase-from with dirty",
       [
         "--ref",
         "PR-3",
@@ -258,7 +257,7 @@ void test("unported flags defer silently before any lock, write, gate state, or 
         "ev1",
         "--rebase-from",
         `${repo.base}..${repo.head2}`,
-        "--adjudicate",
+        "--dirty",
       ],
     ],
     ["cap", ["--ref", "PR-4", "--cap"]],

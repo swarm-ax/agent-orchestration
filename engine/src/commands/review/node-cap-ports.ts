@@ -40,7 +40,7 @@ type Opts = NodeCapRoundOptions;
 type RI = rev.RecordInput;
 type Strs = readonly string[];
 type SSet = ReadonlySet<string>;
-const DEFER_CAP = "adjudicate,dirty,forge_state,brief,text_only".split(",");
+const DEFER_CAP = "dirty,forge_state,brief,text_only".split(",");
 const asOpts = (o: rev.Row) => o as unknown as rev.ReviewOptions;
 const resList = (r: rev.Row) => (Array.isArray(r.resolves) ? (r.resolves as string[]) : []);
 const emptyRetry: rev.Retry = () => "";

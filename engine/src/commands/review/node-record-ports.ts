@@ -59,8 +59,16 @@ export function runNodeRecord(inp: RecordInput, ports: Reconciling): RecordedTur
   const cached = memoizeCheckout(ports);
   const dryWrite = Object.assign(
     // A block, not a comma expression: scriptc 0.5.2 fails internally on the latter.
-    (row: h.Row): ReturnType<RecordPorts["write"]> => {
-      io.reviewLine(row, { host: "dry", key: "0".repeat(32), version: h.installedVersion() });
+    (
+      row: h.Row,
+      _admit?: () => string | undefined,
+      _ready?: () => void,
+      _companion?: h.Row,
+      preceding?: readonly h.Row[],
+    ): ReturnType<RecordPorts["write"]> => {
+      const seal = { host: "dry", key: "0".repeat(32), version: h.installedVersion() };
+      for (const prev of preceding ?? []) io.reviewLine(prev, seal);
+      io.reviewLine(row, seal);
       return undefined;
     },
     { check: ports.write.check },
@@ -253,6 +261,11 @@ export function nodeRecordPorts(
   };
   const tail = h.nodeTailHooks({
     adjudicate: inp.adjudicate,
+    adjudicateValues: Array.isArray(a.adjudicate) ? a.adjudicate : undefined,
+    options: inp.options,
+    retry,
+    ledgerPath: inp.path,
+    reconcile: ad.reconcileAdjudicatedVerdict,
     validateEvidence: ev,
     repoDir: dir,
     env,
@@ -344,6 +357,7 @@ export function nodeRecordPorts(
       return [...copy].filter((n) => !names.has(n));
     },
     entries,
+    adjudicationHistory: () => ad.readAdjudicationRows(inp.path),
     shadowMatch: (_r, ok) => ok,
     turn,
     cap: nodeCapHooks(a, dir, repo, inp, env, retry, assets, cwd),
