@@ -72,6 +72,9 @@ void test("repositories match Python and defer before the remote lookup", () => 
     { records: [], defaultRepo: null },
     { records: [planned("## Current state", "Repo: `o/r`"), planned("- **Forge repo**: x/y")] },
     { records: [planned("Repository:", "  - a/b", "  - c/d")], defaultRepo: "z/z" },
+    { records: [planned("Repo:\u3000", "\u2003- a/b\u00a0", "  - c/d")] },
+    { records: [planned("Repo: a/b", "Forge\u00a0repo: c/d")] },
+    { records: [planned("Repository: \u0060acme/widgets\u0060\u0085")] },
     { records: [planned("Repo: nope")], defaultRepo: "z/z" },
     {
       records: [

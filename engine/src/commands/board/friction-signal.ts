@@ -4,6 +4,7 @@ import { backlogMicros } from "../../backlog/timestamp.ts";
 import { pyRepr } from "../../core/entry.ts";
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { casefold } from "../../plan-catalog/states.ts";
 import { shown } from "../../supervision/text.ts";
 import { appendLine } from "../ledger/store.ts";
 import { deferNow, deferralReason } from "../shared/result.ts";
@@ -94,13 +95,11 @@ export function signal(
     component: string;
   },
 ): Record<string, string> {
-  const nonAscii = pythonRegex(String.raw`[^\x00-\x7f]`);
   const invalid = pythonRegex(String.raw`[^a-z0-9._/-]+`, "g");
   const edges = pythonRegex(String.raw`^[-./_]+|[-./_]+\Z`, "g");
   const tokens = parts.map((part) => {
-    if (nonAscii.test(part)) return deferNow("friction signal casefold needs Python");
     return (
-      strip(part).toLowerCase().replaceAll(invalid, "-").replaceAll(edges, "").slice(0, 160) ||
+      casefold(strip(part)).replaceAll(invalid, "-").replaceAll(edges, "").slice(0, 160) ||
       "unknown"
     );
   });

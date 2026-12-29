@@ -37,12 +37,12 @@ const answers: Spec[] = [
   { name: "a repository that is not one", plans: { "r.md": repo("nothing") } },
 ];
 
-const defers: Spec[] = ["Repo: acme/widgets\u00a0\n", "Repo:\u3000\n  - acme/widgets\n"].map(
+const spaced: Spec[] = ["Repo: acme/widgets\u00a0\n", "Repo:\u3000\n  - acme/widgets\n"].map(
   (header) => ({
     name: `a wide space in ${JSON.stringify(header)}`,
     // The harness writes latin1, so the header goes in as its UTF-8 bytes.
     plans: { "r.md": plan([row("r1", "pending", "#7")], Buffer.from(header).toString("latin1")) },
-    defers: "non-ASCII space in a plan header",
+    python: FLOW,
   }),
 );
 
@@ -74,8 +74,8 @@ void test("board shows the issue flow of plan repositories as Python does", asyn
   for (const spec of answers) await t.test(spec.name, () => check(spec));
 });
 
-void test("board defers what the issue flow or its repository changes", async (t) => {
-  for (const spec of defers) await t.test(spec.name, () => check(spec));
+void test("board reads Unicode whitespace around repository fields", async (t) => {
+  for (const spec of spaced) await t.test(spec.name, () => check(spec));
 });
 
 void test("board --mine shows the issue flow as Python does", async (t) => {

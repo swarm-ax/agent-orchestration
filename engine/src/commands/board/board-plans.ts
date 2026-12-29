@@ -124,9 +124,7 @@ export type Plan = {
 
 export type { StatePrefixes };
 
-/** `_state_kind` over the folded prefixes; text that only Python's casefold reads defers. */
 export function stateKind(state: string, folded: StatePrefixes = DEFAULT): string | undefined {
-  if (state.toUpperCase().toLowerCase() !== state.toLowerCase()) deferNow("casefold needs Python");
   return longestKind(state, folded);
 }
 

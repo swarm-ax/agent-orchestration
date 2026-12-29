@@ -7,7 +7,7 @@ import { pyRepr } from "../../core/entry.ts";
 import { shown } from "../../supervision/text.ts";
 import { handled, type SelectionResult } from "../selection/types.ts";
 import { reviewAdvisories } from "./board-advisories.ts";
-import { boardItem } from "./board-json.ts";
+import { boardItem, boardJsonOutput, PyFloat } from "./board-json-output.ts";
 import type { BoardProjection } from "./board-view.ts";
 import { writeAtomicText } from "./owner-lock.ts";
 import { safePath, type BoardEnv } from "./sandbox.ts";
@@ -89,34 +89,6 @@ function isProtectedPublishTarget(target: string, pdir: string): boolean {
   );
 }
 
-function isIntegerToken(text: string): boolean {
-  const start = text.startsWith("-") ? 1 : 0;
-  if (start === text.length) return false;
-  for (let i = start; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    if (code < 48 || code > 57) return false;
-  }
-  return true;
-}
-
-function formatPublishJson(data: Record<string, unknown>): string {
-  // Python emits integral `age_hours` floats with `.0`.
-  const key = '"age_hours": ';
-  return (
-    JSON.stringify(data, null, 1)
-      .split("\n")
-      .map((line) => {
-        if (!line.trimStart().startsWith(key)) return line;
-        const comma = line.endsWith(",") ? "," : "";
-        const value = line.slice(line.indexOf(key) + key.length, comma ? -1 : undefined);
-        return isIntegerToken(value)
-          ? line.slice(0, line.length - comma.length) + ".0" + comma
-          : line;
-      })
-      .join("\n") + "\n"
-  );
-}
-
 export function publishError(publish: string): SelectionResult {
   return handled(1, [
     `error: 1 problem(s); action: restore plan access and pass a writable board --publish file (got ${pyRepr(shown(publish, 120))})`,
@@ -171,7 +143,7 @@ export function publishBoard(
       has_items: view.plan.rows !== undefined,
       last_updated_at:
         new Date(Math.floor(view.plan.mtime) * 1000).toISOString().slice(0, 19) + "+00:00",
-      age_hours: view.age,
+      age_hours: new PyFloat(view.age),
       stale: view.stale,
       lag_count: lagIdsByPlan?.get(view.plan.slug)?.size ?? 0,
       owning_thread: view.plan.owner,
@@ -185,7 +157,7 @@ export function publishBoard(
     ...(backlog.length === 0 ? {} : { backlog }),
     ...(close.length === 0 ? {} : { close_due: close }),
   };
-  const payload = formatPublishJson(data);
+  const payload = boardJsonOutput(data, "") + "\n";
   const target = resolve(env.cwd, publish);
   const stop = beforeWrite?.();
   if (stop !== undefined) return stop;
