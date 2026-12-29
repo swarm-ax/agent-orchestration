@@ -20,6 +20,30 @@ import test, { type TestContext } from "node:test";
 
 const NATIVE_ENTRY = join(import.meta.dirname, "..", "native.ts");
 
+function assetsYaml(
+  plansDir: string,
+  snapshotCmd?: string[],
+  extra: string[] = [],
+  providerLines: string[] = ["  - id: claude-1", "    status: available"],
+): string {
+  return (
+    [
+      "preferences:",
+      "  tick:",
+      "    sources: local",
+      "  fleet:",
+      "    supervisor: 'on'",
+      `    supervisor_plans_dirs: [${JSON.stringify(plansDir)}]`,
+      ...(snapshotCmd
+        ? ["  supervision:", `    snapshot_command: ${JSON.stringify(snapshotCmd)}`]
+        : []),
+      ...extra,
+      "providers:",
+      ...providerLines,
+    ].join("\n") + "\n"
+  );
+}
+
 function makeEnv(
   t: TestContext,
   opts: {
@@ -38,26 +62,11 @@ function makeEnv(
   const stateDir = join(dir, "state");
   spawnSync("mkdir", ["-p", plansDir, stateDir]);
 
-  const cmdYaml = opts.snapshotCmd
-    ? `  supervision:\n    snapshot_command: ${JSON.stringify(opts.snapshotCmd)}\n`
-    : "";
-  const assets =
-    opts.assetsYaml ??
-    [
-      "preferences:",
-      "  tick:",
-      "    sources: local",
-      "  fleet:",
-      "    supervisor: 'on'",
-      `    supervisor_plans_dirs: [${JSON.stringify(plansDir)}]`,
-      cmdYaml.trimEnd(),
-      "providers:",
-      "  - id: claude-1",
-      "    status: available",
-    ]
-      .filter((line) => line !== "")
-      .join("\n") + "\n";
-  writeFileSync(join(configDir, "assets.yaml"), assets, "utf8");
+  writeFileSync(
+    join(configDir, "assets.yaml"),
+    opts.assetsYaml ?? assetsYaml(plansDir, opts.snapshotCmd),
+    "utf8",
+  );
 
   if (opts.plan !== undefined) {
     writeFileSync(join(plansDir, opts.planName ?? "p-one.md"), opts.plan, "utf8");
@@ -269,13 +278,30 @@ void test("emits continuation for coordinator-linked thread with external-only w
     tmp,
     `process.stdout.write(${JSON.stringify(contractJson("t-lane-1"))});`,
   );
-  const { env } = makeEnv(t, { snapshotCmd: cmd, plan: COORDINATOR_PLAN, threadId: "t-lane-1" });
-  const res = runHook(env, JSON.stringify({ stop_hook_active: false }));
-  assert.equal(res.status, 0);
-  assert.deepEqual(JSON.parse(res.stdout), {
+  const noReady = makeEnv(t, { snapshotCmd: cmd, plan: COORDINATOR_PLAN, threadId: "t-lane-1" });
+  const r0 = runHook(noReady.env, JSON.stringify({ stop_hook_active: false }));
+  assert.equal(r0.status, 0);
+  assert.equal(r0.stdout, "{}\n", "in-progress linked rows alone must not block");
+
+  const withBlocked = `${COORDINATOR_PLAN}| BLOCKED | pending | no | | C1 |\n`;
+  const blocked = makeEnv(t, { snapshotCmd: cmd, plan: withBlocked, threadId: "t-lane-1" });
+  assert.equal(runHook(blocked.env, JSON.stringify({ stop_hook_active: false })).stdout, "{}\n");
+
+  const withReady = `${COORDINATOR_PLAN}| P_THREADED | pending | no | t-other | |\n| READY | pending | no | | |\n`;
+  const ready = makeEnv(t, { snapshotCmd: cmd, plan: withReady, threadId: "t-lane-1" });
+  const r1 = runHook(ready.env, JSON.stringify({ stop_hook_active: false }));
+  assert.equal(r1.status, 0);
+  assert.deepEqual(JSON.parse(r1.stdout), {
     decision: "block",
-    reason: "Ready work remains: C1. Continue with it before waiting.",
+    reason: "Ready work remains: READY. Continue with it before waiting.",
   });
+
+  writeFileSync(
+    join(ready.configDir, "assets.yaml"),
+    assetsYaml(ready.plansDir, cmd, ["followups:", "  - kind: resume", "    ref: READY"]),
+    "utf8",
+  );
+  assert.equal(runHook(ready.env, JSON.stringify({ stop_hook_active: false })).stdout, "{}\n");
 });
 
 void test("active child subagent or running child row suppresses continuation", (t) => {
@@ -309,22 +335,16 @@ void test("no available provider suppresses continuation", (t) => {
     `process.stdout.write(${JSON.stringify(contractJson("t-owner-1"))});`,
   );
   const { configDir, plansDir, env } = makeEnv(t, { snapshotCmd: cmd, plan: OWN_PLAN_READY });
-  const assets = [
-    "preferences:",
-    "  tick:",
-    "    sources: local",
-    "  fleet:",
-    "    supervisor: 'on'",
-    `    supervisor_plans_dirs: [${JSON.stringify(plansDir)}]`,
-    "  supervision:",
-    `    snapshot_command: ${JSON.stringify(cmd)}`,
-    "providers:",
-    "  - id: claude-1",
-    "    status: exhausted",
-    "    exhausted_until: '2099-01-01T00:00:00Z'",
-    "",
-  ].join("\n");
-  writeFileSync(join(configDir, "assets.yaml"), assets, "utf8");
+  writeFileSync(
+    join(configDir, "assets.yaml"),
+    assetsYaml(
+      plansDir,
+      cmd,
+      [],
+      ["  - id: claude-1", "    status: exhausted", "    exhausted_until: '2099-01-01T00:00:00Z'"],
+    ),
+    "utf8",
+  );
   const res = runHook(env, JSON.stringify({ stop_hook_active: false }));
   assert.equal(res.status, 0);
   assert.equal(res.stdout, "{}\n");
@@ -338,24 +358,11 @@ void test("pending resume followup suppresses continuation", (t) => {
     `process.stdout.write(${JSON.stringify(contractJson("t-owner-1"))});`,
   );
   const { configDir, plansDir, env } = makeEnv(t, { snapshotCmd: cmd, plan: OWN_PLAN_READY });
-  const assets = [
-    "preferences:",
-    "  tick:",
-    "    sources: local",
-    "  fleet:",
-    "    supervisor: 'on'",
-    `    supervisor_plans_dirs: [${JSON.stringify(plansDir)}]`,
-    "  supervision:",
-    `    snapshot_command: ${JSON.stringify(cmd)}`,
-    "followups:",
-    "  - kind: resume",
-    "    ref: t-owner-1",
-    "providers:",
-    "  - id: claude-1",
-    "    status: available",
-    "",
-  ].join("\n");
-  writeFileSync(join(configDir, "assets.yaml"), assets, "utf8");
+  writeFileSync(
+    join(configDir, "assets.yaml"),
+    assetsYaml(plansDir, cmd, ["followups:", "  - kind: resume", "    ref: t-owner-1"]),
+    "utf8",
+  );
   const res = runHook(env, JSON.stringify({ stop_hook_active: false }));
   assert.equal(res.status, 0);
   assert.equal(res.stdout, "{}\n");
@@ -373,19 +380,7 @@ void test("snapshot failures return {} and increment snapshot_failures counter, 
   const cmdExit = writeStubSnapshot(tmp, `process.exit(2);`);
   writeFileSync(
     join(configDir, "assets.yaml"),
-    [
-      "preferences:",
-      "  tick:",
-      "    sources: local",
-      "  fleet:",
-      "    supervisor: 'on'",
-      "  supervision:",
-      `    snapshot_command: ${JSON.stringify(cmdExit)}`,
-      "providers:",
-      "  - id: claude-1",
-      "    status: available",
-      "",
-    ].join("\n"),
+    assetsYaml(join(configDir, "plans"), cmdExit),
     "utf8",
   );
   const res2 = runHook(env, JSON.stringify({ stop_hook_active: false }));
@@ -548,4 +543,49 @@ void test("hanging snapshot times out fail-open and records snapshot_failures", 
   const status = runHook(env, "", ["--status"]);
   assert.equal(status.status, 0);
   assert.equal(status.stdout.includes("snapshot_failures: 1\n"), true, status.stdout);
+});
+
+void test("assets.yaml FIFO or /dev/zero symlink fails open without hanging; regular symlink still loads", (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), "ao-hook-stub-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const cmd = writeStubSnapshot(
+    tmp,
+    `process.stdout.write(${JSON.stringify(contractJson("t-owner-1"))});`,
+  );
+  const { configDir, env } = makeEnv(t, { snapshotCmd: cmd, plan: OWN_PLAN_READY });
+  const assetsFile = join(configDir, "assets.yaml");
+  const savedAssets = readFileSync(assetsFile, "utf8");
+  const dotfileTarget = join(tmp, "dotfiles-assets.yaml");
+  writeFileSync(dotfileTarget, savedAssets, "utf8");
+
+  rmSync(assetsFile, { force: true });
+  symlinkSync(dotfileTarget, assetsFile);
+  const linked = runHook(env, JSON.stringify({ stop_hook_active: false }));
+  assert.equal(linked.status, 0);
+  assert.deepEqual(JSON.parse(linked.stdout), {
+    decision: "block",
+    reason: "Ready work remains: I2. Continue with it before waiting.",
+  });
+
+  rmSync(assetsFile, { force: true });
+  assert.equal(spawnSync("mkfifo", [assetsFile]).status, 0);
+  const fifo = spawnSync(process.execPath, [NATIVE_ENTRY, "hook", "stop"], {
+    input: "{}",
+    encoding: "utf8",
+    env,
+    timeout: 5000,
+  });
+  assert.equal(fifo.status, 0, String(fifo.error ?? fifo.stderr));
+  assert.equal(fifo.stdout, "{}\n");
+
+  rmSync(assetsFile, { force: true });
+  symlinkSync("/dev/zero", assetsFile);
+  const zero = spawnSync(process.execPath, [NATIVE_ENTRY, "hook", "stop"], {
+    input: "{}",
+    encoding: "utf8",
+    env,
+    timeout: 5000,
+  });
+  assert.equal(zero.status, 0, String(zero.error ?? zero.stderr));
+  assert.equal(zero.stdout, "{}\n");
 });

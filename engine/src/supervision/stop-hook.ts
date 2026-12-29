@@ -154,6 +154,67 @@ async function readHookPayload(): Promise<Record<string, unknown> | undefined> {
   return raw as Record<string, unknown>;
 }
 
+function observeWaitingExternal(
+  plans: PlanList,
+  threadId: string,
+  conv: ConversationRow,
+  settings: ReturnType<typeof tickSettings>,
+  assets: Parameters<typeof tickSettings>[0],
+  nowMs: number,
+  nowIso: string,
+) {
+  const { observations } = observe({
+    input: {
+      now: nowIso,
+      day: nowIso.slice(0, 10),
+      plans,
+      threads: [conv],
+      stall: settings.stall,
+      statePrefixes: settings.statePrefixes,
+      hasAvailableProvider: true,
+      resumeRefs: pendingResumeRefs(assets, nowMs),
+    },
+    threads: new Map([[threadId, conv]]),
+    prefixes: settings.statePrefixes,
+    now: { iso: nowIso, micros: nowMs * 1000, offset: true },
+  });
+  return observations.find(
+    (entry) => entry.classification === "waiting-external" && entry.thread === threadId,
+  );
+}
+
+function linkedCandidate(plan: PlanList[number], threadId: string): PlanList[number] {
+  // Exclude pending items already assigned to a thread while keeping done dependencies intact.
+  const items = plan.items.map((item) =>
+    item.threads.length === 0
+      ? item
+      : {
+          id: item.id,
+          state: item.state,
+          needs: item.needs,
+          threads: item.threads,
+          ...(item.thread_harnesses === undefined
+            ? {}
+            : { thread_harnesses: item.thread_harnesses }),
+          held: true,
+          ...(item.after === undefined ? {} : { after: item.after }),
+          ...(item.prIssue === undefined ? {} : { prIssue: item.prIssue }),
+        },
+  );
+  return {
+    slug: plan.slug,
+    owner: threadId,
+    ...(plan.holds === undefined ? {} : { holds: plan.holds }),
+    ...(plan.planHeld === undefined ? {} : { planHeld: plan.planHeld }),
+    ...(plan.reserved === undefined ? {} : { reserved: plan.reserved }),
+    ...(plan.dispatchUnreadable === undefined
+      ? {}
+      : { dispatchUnreadable: plan.dispatchUnreadable }),
+    items,
+    ...(plan.repo === undefined ? {} : { repo: plan.repo }),
+  };
+}
+
 function readyItemIdForThread(
   file: string,
   assets: Parameters<typeof tickSettings>[0],
@@ -173,25 +234,23 @@ function readyItemIdForThread(
     pending_background_work: true,
     waiting_on: "external",
   };
-  const { observations } = observe({
-    input: {
-      now: nowIso,
-      day: nowIso.slice(0, 10),
-      plans,
-      threads: [conv],
-      stall: settings.stall,
-      statePrefixes: settings.statePrefixes,
-      hasAvailableProvider: true,
-      resumeRefs: pendingResumeRefs(assets, nowMs),
-    },
-    threads: new Map([[threadId, conv]]),
-    prefixes: settings.statePrefixes,
-    now: { iso: nowIso, micros: nowMs * 1000, offset: true },
-  });
-  const obs = observations.find(
-    (entry) => entry.classification === "waiting-external" && entry.thread === threadId,
-  );
-  return obs !== undefined && isSafeItemId(obs.item) ? obs.item : undefined;
+  const obs = observeWaitingExternal(plans, threadId, conv, settings, assets, nowMs, nowIso);
+  if (obs === undefined) return undefined;
+  const plan = plans.find((entry) => entry.slug === obs.plan);
+  if (plan === undefined) return undefined;
+  const itemId =
+    plan.owner === threadId
+      ? obs.item
+      : observeWaitingExternal(
+          [linkedCandidate(plan, threadId)],
+          threadId,
+          conv,
+          settings,
+          assets,
+          nowMs,
+          nowIso,
+        )?.item;
+  return itemId !== undefined && isSafeItemId(itemId) ? itemId : undefined;
 }
 
 function loadEligibleConfig(env: Env, home: string, nowMs: number) {

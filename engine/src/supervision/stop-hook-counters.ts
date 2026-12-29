@@ -4,7 +4,7 @@ import {
   constants,
   mkdirSync,
   openSync,
-  readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   writeSync,
@@ -14,6 +14,7 @@ import { dirname, join } from "node:path";
 import { readRegular } from "./plans.ts";
 import { parseInstant } from "./text.ts";
 
+const MAX_ASSETS_BYTES = 1024 * 1024;
 const MAX_COUNTERS_BYTES = 64 * 1024;
 
 interface Counters {
@@ -38,7 +39,9 @@ function emptyCounters(): Counters {
 
 export function readBytes(path: string): Uint8Array | undefined {
   try {
-    return new Uint8Array(readFileSync(path));
+    // Follow symlinks (dotfiles configs), then read non-blocking as a capped regular file.
+    const got = readRegular(realpathSync(path), MAX_ASSETS_BYTES);
+    return "skip" in got ? undefined : new Uint8Array(got.bytes);
   } catch {
     return undefined;
   }

@@ -318,9 +318,9 @@ overrides payload-key detection.
 
 ### Entry point and support check
 
-`hook stop` is served **only by the native engine executable**
-(`<cache>/current/orch`, built from a version newer than `0.151.0` containing
-this change) or by `node <repo>/engine/src/native.ts`.
+`hook stop` is served **only by the native engine executable** (built from a
+version newer than `0.151.0` containing this change) or by
+`node <repo>/engine/src/native.ts`.
 
 Do **not** install `skills/agent-orchestration/scripts/orch` (the shell
 launcher) or `python3 -S orch.py`: `hook` is not in the launcher's `RELEASED`
@@ -328,7 +328,16 @@ set, so both hand `hook stop` to Python, which prints `hook probe` usage and
 exits `2`—ignoring `stop_hook_active` and `AO_HOOK_STOP=off`. In Claude Code,
 exit `2` blocks the Stop hook on every turn.
 
-Before installing, run the support check (same pattern as `hook lifecycle`):
+`<cache>/current/orch` is a moving symlink: after installing another engine
+version, calling it directly can start exiting `2` on every Stop. Either:
+
+- wrap it with the per-run fail-open check below (same pattern as
+  `hook lifecycle` in `engine/src/lifecycle-install-command.ts`), which prints
+  `{}` and exits `0` whenever `AO_HOOK_STOP=off` or `--status` fails; or
+- point directly to a version-pinned absolute path (not `current`) that passed
+  the support check.
+
+Before installing, run the support check:
 
 ```sh
 <orch-native> hook stop --status
@@ -340,8 +349,10 @@ means `hook stop` is **not supported—do not install**.
 
 ### Install snippets
 
-Replace `<orch-native>` with the verified native engine path that passed the
-support check above (never the shell launcher or `orch.py`).
+Replace `<orch-native>` with the native engine path that passed the support
+check above (never the shell launcher or `orch.py`). Each snippet guards
+every run and fails open with `{}` and exit `0` if `<orch-native>` rotates to
+an older version or `AO_HOOK_STOP=off` is set.
 
 - **Claude Code** (`~/.claude/settings.json` under `hooks.Stop`):
 
@@ -349,7 +360,14 @@ support check above (never the shell launcher or `orch.py`).
   {
     "hooks": {
       "Stop": [
-        { "hooks": [{ "type": "command", "command": "<orch-native> hook stop --harness claude" }] }
+        {
+          "hooks": [
+            {
+              "type": "command",
+              "command": "sh -c 'b=$1; h=$2; [ \"${AO_HOOK_STOP:-on}\" != off ] && \"$b\" hook stop --status </dev/null >/dev/null 2>&1 && exec \"$b\" hook stop --harness \"$h\"; printf \"{}\\n\"' _ \"<orch-native>\" claude"
+            }
+          ]
+        }
       ]
     }
   }
@@ -361,19 +379,30 @@ support check above (never the shell launcher or `orch.py`).
   {
     "hooks": {
       "Stop": [
-        { "hooks": [{ "type": "command", "command": "<orch-native> hook stop --harness codex" }] }
+        {
+          "hooks": [
+            {
+              "type": "command",
+              "command": "sh -c 'b=$1; h=$2; [ \"${AO_HOOK_STOP:-on}\" != off ] && \"$b\" hook stop --status </dev/null >/dev/null 2>&1 && exec \"$b\" hook stop --harness \"$h\"; printf \"{}\\n\"' _ \"<orch-native>\" codex"
+            }
+          ]
+        }
       ]
     }
   }
   ```
 
-- **Antigravity** (`hooks.json` under `Stop`):
+- **Antigravity** (`hooks.json`, inside a named hook definition object):
 
   ```json
   {
-    "Stop": [
-      { "command": "<orch-native> hook stop --harness antigravity" }
-    ]
+    "orch-stop": {
+      "Stop": [
+        {
+          "command": "sh -c 'b=$1; h=$2; [ \"${AO_HOOK_STOP:-on}\" != off ] && \"$b\" hook stop --status </dev/null >/dev/null 2>&1 && exec \"$b\" hook stop --harness \"$h\"; printf \"{}\\n\"' _ \"<orch-native>\" antigravity"
+        }
+      ]
+    }
   }
   ```
 
