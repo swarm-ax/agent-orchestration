@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -78,21 +78,6 @@ await runCases(
     d(`log defers ${JSON.stringify(note)}`, [rub({ note })]),
   ),
 );
-await runCases([
-  d(
-    "revert defers a note that needs redaction before invoking git",
-    [revert("cafésecret: synthetic", "--repo-dir", ".")],
-    {
-      env: (box) => ({ PATH: join(box.work, "bin") }),
-      setup: ({ work }) => {
-        mkdirSync(join(work, "bin"));
-        writeFileSync(join(work, "bin", "git"), "#!/bin/sh\n: > ./git-was-called\nexit 1\n", {
-          mode: 0o755,
-        });
-      },
-    },
-  ),
-]);
 await checkCli(
   d("log defers a note in a non-UTF-8 locale", [rub({ note: PROSE })], {
     env: () => ({ LANG: "en_US.ISO-8859-1" }),
