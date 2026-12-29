@@ -25,7 +25,14 @@ function inDir<T>(work: (dir: string) => T): T {
 type Expected =
   | { kind: "ok"; seconds: number }
   | { kind: "usage"; exitCode: 1; contains: string }
+  | { kind: "argparse"; exitCode: 2; stderr: string }
   | { kind: "defer" };
+
+const badInt = (raw: string): Expected => ({
+  kind: "argparse",
+  exitCode: 2,
+  stderr: `usage: orch.py operator-turn [options]\norch.py operator-turn: error: argument --ttl-seconds: invalid int value: '${raw}'\n`,
+});
 
 const CASES: readonly (readonly [string | undefined, Expected])[] = [
   [undefined, { kind: "ok", seconds: 900 }],
@@ -33,21 +40,24 @@ const CASES: readonly (readonly [string | undefined, Expected])[] = [
   ["60", { kind: "ok", seconds: 60 }],
   ["86400", { kind: "ok", seconds: 86400 }],
   ["00000060", { kind: "ok", seconds: 60 }],
+  [" 60 ", { kind: "ok", seconds: 60 }],
+  ["+60", { kind: "ok", seconds: 60 }],
+  ["6_0", { kind: "ok", seconds: 60 }],
   ["0", { kind: "usage", exitCode: 1, contains: "--ttl-seconds must be 1..86400" }],
   ["86401", { kind: "usage", exitCode: 1, contains: "--ttl-seconds must be 1..86400" }],
   ["9".repeat(40), { kind: "usage", exitCode: 1, contains: "--ttl-seconds must be 1..86400" }],
-  // Forms outside ^[0-9]+\Z defer to Python argparse / _turn_ttl (exact args intact, no output).
+  ["1.5", badInt("1.5")],
+  ["1e2", badInt("1e2")],
+  ["0x10", badInt("0x10")],
+  ["", badInt("")],
+  ["true", badInt("true")],
+  ["abc", badInt("abc")],
+  ["_60", badInt("_60")],
+  ["60_", badInt("60_")],
+  ["6__0", badInt("6__0")],
+  // Blocked upstream in shared ops/argv.ts (leading '-' value / non-ASCII argv); untouched here.
   ["-1", { kind: "defer" }],
-  ["1.5", { kind: "defer" }],
-  ["1e2", { kind: "defer" }],
-  ["0x10", { kind: "defer" }],
-  [" 60 ", { kind: "defer" }],
-  ["+60", { kind: "defer" }],
-  ["6_0", { kind: "defer" }],
   ["\uFF16\uFF10", { kind: "defer" }],
-  ["", { kind: "defer" }],
-  ["true", { kind: "defer" }],
-  ["abc", { kind: "defer" }],
 ];
 
 await test("operator-turn acquire --ttl-seconds matches probed Python parity table", () => {
@@ -76,6 +86,12 @@ await test("operator-turn acquire --ttl-seconds matches probed Python parity tab
         return;
       }
       assert.equal(got.status, "handled", `expected handled for ${label}`);
+      if (expected.kind === "argparse") {
+        assert.equal(got.exitCode, expected.exitCode, `exitCode for ${label}`);
+        assert.equal(got.stdout, "", `stdout for ${label}`);
+        assert.equal(got.stderr, expected.stderr, `stderr for ${label}`);
+        return;
+      }
       if (expected.kind === "usage") {
         assert.equal(got.exitCode, expected.exitCode, `exitCode for ${label}`);
         assert.ok(got.stdout.includes(expected.contains), `message for ${label}: ${got.stdout}`);

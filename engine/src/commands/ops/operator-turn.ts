@@ -12,7 +12,8 @@ import { leaseJson, pyJson, stamp, type JsonField, type LeaseView as View } from
 
 const TOKEN_MAX = 256;
 const JSON_LIMIT = 16_384;
-const TTL = pythonRegex(String.raw`^[0-9]+\Z`);
+const PY_INT = pythonRegex(String.raw`^[+-]?[0-9]+(?:_[0-9]+)*\Z`);
+const PY_ASCII_SPACE = " \t\n\v\f\r\x1c\x1d\x1e\x1f";
 const SPEC: Spec = {
   command: "operator-turn",
   verbs: words("status acquire renew verify release break"),
@@ -183,13 +184,27 @@ function turnText(call: Pick<Call, "flags">, name: string, required = false): st
   return text;
 }
 
+/** Parse a Python `int(raw)` value (whitespace, sign, single underscores, fullwidth digits). */
+function parsePyInt(raw: string): bigint | undefined {
+  let start = 0;
+  let end = raw.length;
+  while (start < end && PY_ASCII_SPACE.includes(raw[start] ?? "")) start += 1;
+  while (end > start && PY_ASCII_SPACE.includes(raw[end - 1] ?? "")) end -= 1;
+  let normalized = "";
+  for (let i = start; i < end; i += 1) {
+    const code = raw.charCodeAt(i);
+    normalized +=
+      code >= 0xff10 && code <= 0xff19 ? String.fromCharCode(code - 0xfee0) : (raw[i] ?? "");
+  }
+  return PY_INT.test(normalized) ? BigInt(normalized.replaceAll("_", "")) : undefined;
+}
+
 function turnTtl(call: Pick<Call, "flags">): number {
   const raw = call.flags.get("--ttl-seconds");
   if (raw === undefined) return 900;
-  if (!TTL.test(raw)) deferNow("ttl form needs argparse");
-  const ttl = Number(raw);
-  if (!Number.isSafeInteger(ttl) || ttl < 1 || ttl > 86400) usage("--ttl-seconds must be 1..86400");
-  return ttl;
+  const ttl = parsePyInt(raw);
+  if (ttl === undefined || ttl < 1n || ttl > 86400n) usage("--ttl-seconds must be 1..86400");
+  return Number(ttl);
 }
 
 /** `_turn_view` as fields, in the order Python builds it. */
@@ -485,7 +500,14 @@ export function runOperatorTurn(argv: readonly string[], ctx: OpsContext): OpsCo
   return opsResult(() => {
     const { verb = "", flags, on } = parseArgs(SPEC, argv);
     const ttl = flags.get("--ttl-seconds");
-    if (ttl !== undefined && !TTL.test(ttl)) deferNow("ttl form needs argparse");
+    if (ttl !== undefined && parsePyInt(ttl) === undefined) {
+      return {
+        kind: "handled",
+        exitCode: 2,
+        stdout: "",
+        stderr: `usage: orch.py operator-turn [options]\norch.py operator-turn: error: argument --ttl-seconds: invalid int value: ${pyRepr(ttl)}\n`,
+      };
+    }
     return render(on.has("--json"), () => {
       const resource = resourceName(flags);
       const base = { flags, ctx, resource, ...clockOf(flags, ctx) };
