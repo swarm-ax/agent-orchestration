@@ -108,6 +108,8 @@ export interface WriterEnv {
   /** fsync the row (default true). */
   readonly durable?: boolean;
   readonly key?: () => string;
+  readonly strictOwner?: boolean;
+  readonly lockHeld?: boolean;
 }
 
 /** The admission's hold, thrown inside the writers' lock so that nothing is written. */
@@ -210,7 +212,11 @@ export function reviewWriter(path: string, assets: StorageAssets, env: WriterEnv
         store.begun = true;
         ready?.();
       };
-      appendLine(real, line, env.durable !== false, admitted, begin, rotateAt);
+      const opts =
+        env.strictOwner === true || env.lockHeld === true
+          ? { checkOwner: env.strictOwner === true, lockHeld: env.lockHeld === true }
+          : undefined;
+      appendLine(real, line, env.durable !== false, admitted, begin, rotateAt, opts);
       return undefined;
     } catch (error) {
       if (error instanceof Held) return error.message;

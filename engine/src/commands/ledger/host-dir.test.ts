@@ -5,7 +5,25 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { checkHoldOwnership } from "./host-dir.ts";
+import { checkFdOwner, checkHoldOwnership } from "./host-dir.ts";
+
+void test("checkFdOwner accepts regular file owned by euid", () => {
+  assert.doesNotThrow(() => checkFdOwner(3, 1000, () => ({ isFile: () => true, uid: 1000 })));
+});
+
+void test("checkFdOwner defers when opened fd is owned by another uid", () => {
+  assert.throws(
+    () => checkFdOwner(3, 1000, () => ({ isFile: () => true, uid: 0 })),
+    (error: Error) => error.message.includes("owned by another user"),
+  );
+});
+
+void test("checkFdOwner defers when opened fd is not a regular file", () => {
+  assert.throws(
+    () => checkFdOwner(3, 1000, () => ({ isFile: () => false, uid: 1000 })),
+    (error: Error) => error.message.includes("not a regular file"),
+  );
+});
 
 void test("checkHoldOwnership accepts paths owned by euid and missing paths", () => {
   const uid = 1000;

@@ -40,6 +40,7 @@ export type GatePorts = {
   ledger: string;
   plainIndex?: boolean;
   checkIndex?: (index: PyObject) => void;
+  withWriterLock?: (work: () => void) => void;
   append: Append;
   print: (line: string) => void;
 };
@@ -151,16 +152,20 @@ function withState(
         if (validEntry(key, entry)) state.set(key, entry);
       });
     if (commit !== undefined && !commit()) return false;
-    if (!isDict(entries) || state.size !== entries.size)
-      ports.print("note: invalid gate index entries ignored");
-    work(state);
-    if (state.size === 0) {
-      try {
-        files.unlink(index);
-      } catch (error) {
-        if (!(error instanceof PyFileNotFoundError)) throw error;
-      }
-    } else if (!sameItem(state, entries)) files.atomicText(index, `${compact(state)}\n`);
+    const persist = () => {
+      if (!isDict(entries) || state.size !== entries.size)
+        ports.print("note: invalid gate index entries ignored");
+      work(state);
+      if (state.size === 0) {
+        try {
+          files.unlink(index);
+        } catch (error) {
+          if (!(error instanceof PyFileNotFoundError)) throw error;
+        }
+      } else if (!sameItem(state, entries)) files.atomicText(index, `${compact(state)}\n`);
+    };
+    if (ports.withWriterLock !== undefined) ports.withWriterLock(persist);
+    else persist();
     return true;
   });
 }

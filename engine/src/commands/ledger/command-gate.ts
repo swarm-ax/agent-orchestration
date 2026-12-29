@@ -1,6 +1,6 @@
 import {
   checkDeferWriter,
-  checkHoldWriter,
+  checkHoldOwnership,
   deferGatePorts,
   unadmittedDeferral,
 } from "../../commands-routing/defer-gate-ports.ts";
@@ -55,7 +55,7 @@ export function prepareCommandGate(
   gateRepoLabel(repo);
   const strict = decision.strictHold === true;
   now();
-  if (strict) checkHoldWriter(ledger);
+  if (strict) checkHoldOwnership(ledger);
   checkDeferWriter(ledger, assets, env);
   const inputDigest = decision.omitInputs === true ? undefined : gateDigest(decision.inputs);
   return (commit) => {
@@ -63,7 +63,7 @@ export function prepareCommandGate(
     const state = { completed: false };
     try {
       recordGate(
-        { ...deferGatePorts(ledger, assets, env, notes), plainIndex: true },
+        { ...deferGatePorts(ledger, assets, env, notes, strict), plainIndex: true },
         {
           gate: decision.gate,
           label: decision.label,
@@ -79,7 +79,7 @@ export function prepareCommandGate(
         commit === undefined
           ? undefined
           : () => {
-              if (strict) checkHoldWriter(ledger);
+              if (strict) checkHoldOwnership(ledger);
               const record = commit();
               state.completed = true;
               return record;

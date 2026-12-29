@@ -31,6 +31,17 @@ const statUid = (path: string): { uid: number } | undefined => {
   return found === undefined ? undefined : { uid: found.uid };
 };
 
+export function checkFdOwner(
+  fd: number,
+  euid: number | undefined = process.geteuid?.(),
+  fstat: (fd: number) => { isFile(): boolean; uid: number } = fstatSync,
+): void {
+  if (euid === undefined) return;
+  const info = fstat(fd);
+  if (!info.isFile()) return deferNow("ledger path is not a regular file");
+  if (info.uid !== euid) return deferNow("ledger path is owned by another user");
+}
+
 function checkOpenedLedgerOwner(path: string, euid: number): void {
   let fd = -1;
   try {
@@ -40,9 +51,7 @@ function checkOpenedLedgerOwner(path: string, euid: number): void {
     return deferNow("ledger ownership is unreadable");
   }
   try {
-    const info = fstatSync(fd);
-    if (!info.isFile()) return deferNow("ledger path is not a regular file");
-    if (info.uid !== euid) return deferNow("ledger path is owned by another user");
+    checkFdOwner(fd, euid);
   } finally {
     closeSync(fd);
   }

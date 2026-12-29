@@ -608,3 +608,27 @@ await test("prod-check F4 checks real assets directory owner through symlink", (
     rmSync(root, { force: true, recursive: true });
   }
 });
+
+// F3B: read-only ledger (0444) with a 0-byte write lock must defer without initializing the lock file.
+await test("prod-check F3B defers on mode-0444 ledger without modifying 0-byte write lock", () => {
+  const root = mkdtempSync(join(tmpdir(), "prod-hold-f3b-"));
+  try {
+    const assetsPath = join(root, "assets.yaml");
+    const ledger = join(root, "ledger.jsonl");
+    const lockPath = ledger + ".write.lock.sqlite";
+    writeFileSync(assetsPath, "version: 1\n");
+    writePolicy(root, PROD);
+    writeFileSync(ledger, "");
+    chmodSync(ledger, 0o444);
+    writeFileSync(lockPath, "");
+    chmodSync(lockPath, 0o600);
+    const args = [...BASE];
+    const actual = dispatchSliceC("prod-check", args, makeContext(root, assetsPath));
+    chmodSync(ledger, 0o600);
+    assert.deepEqual(args, BASE);
+    assert.equal(actual.status, "defer");
+    assert.equal(readFileSync(lockPath).length, 0);
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+  }
+});

@@ -20,6 +20,7 @@ import { holdLockDb, tryLockDb } from "../shared/lock-db.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
 import {
+  checkFdOwner,
   checkHoldOwnership,
   checkHostIdCreatable,
   ensureDirs,
@@ -31,12 +32,10 @@ import {
 } from "./host-dir.ts";
 import { archivesOf, suffixesOf } from "./reader.ts";
 
-/** Strict hold admission: check real path/descriptor ownership and non-blocking write-lock availability. */
-export function checkHoldWriter(ledger: string): void {
-  checkHoldOwnership(ledger);
+/** Hold the non-blocking SQLite writer lock across strict hold append + index persistence. */
+export function withHoldWriteLock(ledger: string, work: () => void): void {
   const { realDir } = resolveLedgerDir(dirname(ledger));
   const lock = join(realDir, basename(ledger)) + LEDGER_LOCK;
-  if (isAbsent(lock)) return;
   let held: ReturnType<typeof tryLockDb>;
   try {
     held = tryLockDb(lock);
@@ -45,13 +44,17 @@ export function checkHoldWriter(ledger: string): void {
   }
   if (held === undefined) return deferNow("ledger lock is unusable or busy");
   try {
-    held.release();
-  } catch {
-    // closing the connection dropped the lock
+    work();
+  } finally {
+    try {
+      held.release();
+    } catch {
+      // closing the connection dropped the lock
+    }
   }
 }
 
-export { needsCreateCheck, prepareLedgerDir, resolveLedgerDir };
+export { checkHoldOwnership, needsCreateCheck, prepareLedgerDir, resolveLedgerDir };
 
 /** `DECISION_BYTES` in orch_ledger.py: where an active ledger rotates unless the assets say else. */
 export const ROTATE_BYTES = 2 * 1024 * 1024;
@@ -296,13 +299,21 @@ function rotate(real: string, fd: number): number {
 
 /** The ledger, opened under the lock. While it holds no row its directory entry may not be durable
  *  (just created, or left empty by a writer that never synced): sync it before the lock is released. */
-function openLedger(real: string, durable: boolean, rotateAt: number | undefined): number {
+function openLedger(
+  real: string,
+  durable: boolean,
+  rotateAt: number | undefined,
+  checkOwner = false,
+): number {
   requireSingle(real);
   let fd = openPlain(real);
   try {
+    if (checkOwner) checkFdOwner(fd);
     const limit = rotateAt ?? ROTATE_BYTES;
-    if (limit > 0 && fstatSync(fd).size >= limit)
+    if (limit > 0 && fstatSync(fd).size >= limit) {
       fd = rotateAt === undefined ? deferNow("ledger needs rotation") : rotate(real, fd);
+      if (checkOwner) checkFdOwner(fd);
+    }
     if (fstatSync(fd).size === 0 && durable) syncDirectory(dirname(real));
     return fd;
   } catch (error) {
@@ -404,14 +415,15 @@ export function appendLine(
   guard?: () => void,
   ready?: () => void,
   rotateAt?: number,
+  options?: { checkOwner?: boolean; lockHeld?: boolean },
 ): void {
   if (isAbsent(dirname(real))) {
     guard?.();
     prepareLedgerDir(real);
   }
-  const fd = withLedgerLock(real, () => {
+  const run = () => {
     guard?.();
-    const opened = openLedger(real, durable, rotateAt);
+    const opened = openLedger(real, durable, rotateAt, options?.checkOwner === true);
     try {
       ready?.();
       writeRow(opened, resolveLine(lineOf), real);
@@ -420,7 +432,8 @@ export function appendLine(
       release(opened);
       throw error;
     }
-  });
+  };
+  const fd = options?.lockHeld === true ? run() : withLedgerLock(real, run);
   syncAndRelease(fd, durable);
 }
 
