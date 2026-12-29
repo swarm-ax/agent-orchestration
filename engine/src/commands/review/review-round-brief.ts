@@ -47,7 +47,7 @@ function tipPolicy({ root, git }: Admission, tip: string): TipPolicy {
   if (loaded.errors.length > 0 || loaded.warnings.length > 0)
     return defer("target policy needs Python diagnostics");
   const parsed: Record<string, Json> = {};
-  for (const [key, raw] of loaded.fields) {
+  for (const [key, raw] of Array.from(loaded.fields)) {
     if (PLAIN_TIP.has(key)) continue;
     if (key !== "Review-options") return defer("target policy needs Python diagnostics");
     const options = rev.reviewOptionsField(raw);

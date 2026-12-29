@@ -44,6 +44,13 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
       gates.print(io.GATE_RECORD_WARNING);
     }
   };
+  // Admission's assets have their own layout: copy them on both runtimes.
+  const read = (path: string, trackDecimals: boolean): h.RoundAssets => {
+    const held = admission?.assets;
+    return held === undefined
+      ? h.readAssetsFile(path, trackDecimals)
+      : { map: held.map, text: held.text };
+  };
   return {
     print,
     home: env.HOME,
@@ -52,7 +59,7 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
     isDir: (p) => statSync(p, { throwIfNoEntry: false })?.isDirectory() === true,
     defaultRepoDir: () => admission?.root ?? h.wrapDefer(() => ad.toplevel({ cwd, env }) ?? cwd),
     compatibility: (root) => (h.deferUnsupportedFlags(a), ad.compatibility(root)),
-    assets: (p) => (last = admission?.assets ?? h.readAssetsFile(p)),
+    assets: (p) => (last = read(p, false)),
     target: (root, s, out) => io.nodeTarget(a, root, s, env, out ?? print, admission?.git),
     range: ad.checkoutRange(env),
     logRepo: (root, s) =>
@@ -152,7 +159,7 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
       const g = (inputs: unknown, manual?: string) => ({
         ...gate,
         inputs: () => io.forge.toPy(inputs as never),
-        ...(manual === undefined ? {} : { manual }),
+        manual,
       });
       return ad.finishRecording(
         { ...input, bundle: () => undefined },
@@ -174,7 +181,7 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
     selection: (_args, root) => ({
       ap: ap(),
       ledger: ledger(),
-      assets: () => (last = admission?.assets ?? h.readAssetsFile(ap(), true)).map,
+      assets: () => (last = read(ap(), true)).map,
       now: () => io.parseStamp(h.nowIso(a.now)).micros,
       identity: () => false,
       matchesRepo: (binding, receipt, assets) =>
