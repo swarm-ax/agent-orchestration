@@ -101,10 +101,12 @@ function capHold(
     checkout,
     range,
     current_harness,
+    assets,
     correction,
     history,
   }: {
     current_harness: string;
+    assets: string | undefined;
     ref: string;
     repo: string;
     own: boolean;
@@ -142,7 +144,7 @@ function capHold(
   const decision = recordedCap(caps);
   if (decision !== undefined)
     return capAction(
-      { ref, current_harness },
+      { ref, current_harness, assets },
       decision.get("ref"),
       repo,
       { on_cap: decision.get("decision") },
@@ -151,7 +153,13 @@ function capHold(
   if (!reached && range?.final !== true) return undefined;
   if (!ON_CAP.has(options.on_cap)) deferNow("on_cap needs Python");
   const canonical = rounds.at(-1)?.get("ref") ?? ref;
-  return capAction({ ref, current_harness }, canonical, repo, { on_cap: options.on_cap }, checkout);
+  return capAction(
+    { ref, current_harness, assets },
+    canonical,
+    repo,
+    { on_cap: options.on_cap },
+    checkout,
+  );
 }
 
 function requireSayableRounds(own: boolean, kind: unknown, other: boolean): void {
@@ -254,6 +262,7 @@ function held(
     own,
     range: call.range,
     current_harness: call.context?.actionHarness ?? "",
+    assets: call.context?.actionAssets,
     checkout: inside ? root : undefined,
     correction,
     history: call.adjudicated ? () => host.rows : undefined,

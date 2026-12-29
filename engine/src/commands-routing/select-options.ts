@@ -1,3 +1,4 @@
+import { blankPathOption } from "../commands/shared/blank-path.ts";
 import { strip } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { parseFlags, text, type Flags, type Spec } from "./argv.ts";
@@ -19,6 +20,7 @@ export const SELECT: Spec = {
   command: "select",
   usage: "usage: orch.py select [options] [--repo-dir DIR]",
   valued: {
+    "--assets": null,
     "--base": null,
     "--head": null,
     "--available": null,
@@ -72,7 +74,20 @@ const EXTENDED_SELECT: Spec = {
 /** Flags that require item history, checkout validation or receipts. */
 export const ITEM = ["--ref", "--repo", "--repo-dir", "--run-id"];
 
-export function parseSelectOptions(argv: readonly string[]): { flags: Flags; excluded: string[] } {
+export function parseSelectOptions(args: readonly string[]): {
+  flags: Flags;
+  excluded: string[];
+  paths: string[];
+} {
+  if (blankPathOption(args, ["--assets", "--plan"])) deferNow("an empty path needs Python");
+  // Only the trailing nargs="+" form on a reviewer override is modelled.
+  const start = args.indexOf("--paths");
+  const argv = start < 0 ? args : args.slice(0, start);
+  const paths = start < 0 ? [] : args.slice(start + 1);
+  if (start >= 0) {
+    if (!paths.length || paths.some((path) => !plainPath.test(path)))
+      deferNow("flag needs argparse");
+  }
   const extended = argv.some((arg) => EXTRA_OPTIONS.has(arg.split("=", 1)[0] ?? ""));
   const excluded: string[] = [];
   const flags = parseFlags(
@@ -81,7 +96,9 @@ export function parseSelectOptions(argv: readonly string[]): { flags: Flags; exc
     new Map([["--exclude-provider", excluded]]),
   );
   if (extended && !flags.has("--override") && !flags.has("--reason")) requireExtendedForm(flags);
-  return { flags, excluded };
+  if (start >= 0 && (!flags.has("--override") || !text(flags, "--implementer")))
+    deferNow("flag needs argparse");
+  return { flags, excluded, paths };
 }
 
 function requireExtendedForm(flags: Flags): void {
@@ -105,9 +122,17 @@ function requireExtendedForm(flags: Flags): void {
     deferNow("flag needs argparse");
 }
 
+const plainPath = pythonRegex(String.raw`^[a-zA-Z0-9_][a-zA-Z0-9_./-]*[a-zA-Z0-9_]\Z`);
+
 const overrideSpelling = pythonRegex(String.raw`^[ -~]*:[ -~]*@[ -~]*\Z`);
 
-export type SelectOverride = { provider: string; model: string; effort: string; reason: string };
+export type SelectOverride = {
+  provider: string;
+  model: string;
+  effort: string;
+  reason: string;
+  implicit: boolean;
+};
 
 const OVERRIDE_EXCLUDED = [
   "--plan",
@@ -124,11 +149,10 @@ const OVERRIDE_EXCLUDED = [
   "--fail-on-low",
   "--below-tier",
   "--fallback",
-  "--surface-rule",
   "--prefer-family",
 ];
 
-/** Validated override arguments for the tracked implementer path, else `undefined`. */
+/** Validated override arguments for the tracked selection path, else `undefined`. */
 export function trackedOverride(flags: Flags): SelectOverride | undefined {
   if (!flags.has("--override") || !flags.has("--reason")) return undefined;
   const raw = text(flags, "--override");
@@ -141,19 +165,22 @@ export function trackedOverride(flags: Flags): SelectOverride | undefined {
       ? parseRung(raw)
       : undefined;
   const available = text(flags, "--available");
+  const implicit = !flags.has("--available");
+  const reviewer =
+    ["", "reviewer"].includes(text(flags, "--role")) && !!text(flags, "--implementer");
   if (
     parsed === undefined ||
     reason === "" ||
-    !trackedForm(flags) ||
+    (!trackedForm(flags) && !(reviewer && !implicit)) ||
     text(flags, "--ref").trim() === "" ||
     text(flags, "--complexity") === "" ||
     text(flags, "--risk") === "" ||
-    available === "" ||
+    (!implicit && available === "") ||
     available.startsWith("@") ||
     OVERRIDE_EXCLUDED.some((name) => flags.has(name))
   )
     return undefined;
-  return { ...parsed, reason };
+  return { ...parsed, reason, implicit };
 }
 
 /** The override checks before selection history, ranking, or a receipt write. */
@@ -199,4 +226,18 @@ export function selectOverrideRefusal(flags: Flags, env: RoutingEnv): RoutingRes
     requireReadablePolicy(env.repoRoot || env.cwd);
   }
   return handled(1, [action(message)]);
+}
+
+export function selectEnvironment(flags: Flags, host: RoutingEnv): RoutingEnv {
+  const assetsPath = text(flags, "--assets");
+  const env = assetsPath ? { ...host, assetsPath } : host;
+  if (assetsPath === "." || assetsPath.endsWith("/.")) deferNow("assets path form");
+  if (assetsPath) requirePlainPath(env);
+  return env;
+}
+
+export function selectAvailable(flags: Flags): string | undefined {
+  if (flags.has("--available")) return text(flags, "--available");
+  const override = trackedOverride(flags);
+  return override === undefined ? undefined : override.provider + ":" + override.model;
 }

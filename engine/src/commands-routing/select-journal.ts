@@ -16,7 +16,7 @@ export type SelectInputs = {
   check: () => void;
 };
 
-export function selectJournal(): SelectInputs {
+export function selectJournal(pathsRoot?: string): SelectInputs {
   const journal = createReadJournal();
   let failed = false;
   const bytes = (file: string, noFollow = false): Buffer | undefined => {
@@ -46,6 +46,11 @@ export function selectJournal(): SelectInputs {
     if (entry.kind !== "file") return deferNow("dangling input");
     return textOf(entry.bytes, max) ?? deferNow("file needs Python");
   };
+  if (pathsRoot !== undefined) {
+    const policy = loadPolicy(pathsRoot, (file) => bytes(join(pathsRoot, file), true));
+    check();
+    if (policy.fields.has("Review-skip")) deferNow("override target needs Python");
+  }
   return { journal, read, bytes, check };
 }
 

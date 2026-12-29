@@ -1,9 +1,9 @@
 import * as fs from "node:fs";
 import process from "node:process";
 
-import { shellQuote } from "../commands-dispatch/pycompat.ts";
 import { runDiscover, saveDiscovery, type SelectCapture } from "../commands/ops/discover.ts";
 import type { ReadBytes, YamlMap, YamlValue } from "../core/entry.ts";
+import { withAssetsFlag } from "../host/discovery-action.ts";
 import {
   admitDiscovery,
   setupNote,
@@ -126,21 +126,6 @@ function reportSelectHookRejection(argv: readonly string[], opts: Opts, assets?:
   const { env, cwd, read } = opts;
   const note = hookRejectionNote({ argv: subArgv, env, cwd, globalHarness, assets, read });
   if (note) emit(opts.stderr, 2, note);
-}
-function withAssetsFlag(stdout: string, assetsArg: string | undefined): string {
-  if (assetsArg === undefined) return stdout;
-  const opt = ` --assets ${shellQuote(assetsArg)}`;
-  return stdout
-    .split("\n")
-    .map((line) => {
-      const at = line.startsWith("action: ") ? line.indexOf("scripts/orch discover ") : -1;
-      if (at < 0) return line;
-      const end = line.indexOf(")", at);
-      if (end >= 0) return `${line.slice(0, end)}${opt}${line.slice(end)}`;
-      const rep = line.indexOf("--replace", at);
-      return rep < 0 ? line : `${line.slice(0, rep + 9)}${opt}${line.slice(rep + 9)}`;
-    })
-    .join("\n");
 }
 function applyAdmitted(
   ctx: Ctx,

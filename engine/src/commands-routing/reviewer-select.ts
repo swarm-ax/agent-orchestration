@@ -44,6 +44,8 @@ export type ReviewerCall = {
   repoDir: string;
   runId: string | undefined;
   rubric: string | undefined;
+  paths?: string[];
+  surfaceRule?: string;
   override?: SelectOverride | undefined;
   c6?: CrossFamilyC6Context | undefined;
 };
@@ -110,11 +112,12 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
   }
   const call = prepared.filter();
   runInputs(call, host);
-  const pick = call.trackedImplementer
-    ? call.override !== undefined
+  const pick =
+    call.override !== undefined
       ? rankOverride({ ...call, override: call.override }, host, call.context.harness)
-      : rankTracked(call, host, call.context.harness)
-    : rankReviewer(call, host);
+      : call.trackedImplementer
+        ? rankTracked(call, host, call.context.harness)
+        : rankReviewer(call, host);
   if (pick.stage !== undefined && pick.stage > 1 && call.c6 !== undefined) {
     const c6Hold = reviewerItemC6(call.c6, host, call);
     // No receipt follows a C6 hold. Even a concurrent plan change must not bypass it via Python.
@@ -155,6 +158,7 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
   return handled(0, [
     ...held.advisories,
     ...contract,
+    ...surfaceLines(call.surfaceRule),
     ...pick.notes,
     ...selection,
     ...gateNote,
@@ -181,4 +185,10 @@ export function selectReviewer(
       current = next?.call ?? current;
     }
   });
+}
+
+function surfaceLines(rule?: string): string[] {
+  if (rule === undefined || rule === "") return [];
+  const surface = ["bounded-work", "harness"].includes(rule) ? "subagent" : "conversation";
+  return [`surface: ${surface} (${rule})`];
 }

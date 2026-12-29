@@ -2,7 +2,7 @@ import { preference } from "../core/entry.ts";
 import { strip } from "../core/yaml.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { dispatchRef } from "./rank.ts";
-import { implementerOffers, rungOf, type RankCall } from "./reviewer-rank.ts";
+import { rankReviewer, overrideOffers, rungOf, type RankCall } from "./reviewer-rank.ts";
 import { scores } from "./reviewer-view.ts";
 import type { SelectHost } from "./select-host.ts";
 import type { SelectOverride } from "./select-options.ts";
@@ -25,7 +25,7 @@ function matchOverrideOffer(available: readonly string[], override: SelectOverri
   return matched ?? deferNow("override target needs Python");
 }
 
-/** Tracked implementer `--override P:M@E --reason TEXT`: runs baseline, validates target, else defers. */
+/** Tracked `--override P:M@E --reason TEXT`: runs baseline, validates target, else defers. */
 export function rankOverride(
   call: RankCall & { override: SelectOverride },
   host: SelectHost,
@@ -38,11 +38,12 @@ export function rankOverride(
     !pools.some((pool) => pool instanceof Map && pool.get("id") === call.override.provider)
   )
     deferNow("override target needs Python");
-  const baseline = rankTracked(call, host, harness);
+  const reviewing = call.implementer !== "";
+  const baseline = reviewing ? rankReviewer(call, host) : rankTracked(call, host, harness);
   if (baseline.notes.length > 0) deferNow("override notes need Python");
   const { override } = call;
   const pair = matchOverrideOffer(call.available, override);
-  const { scan, shared, poolId, floor, assets } = implementerOffers(
+  const { scan, shared, poolId, floor, assets } = overrideOffers(
     { ...call, available: [pair] },
     host,
   );
@@ -78,8 +79,14 @@ export function rankOverride(
     notes: [`advisory: override recorded (${rung})`],
     ...(baseline.hasCooldown === undefined ? {} : { hasCooldown: baseline.hasCooldown }),
     followup: undefined,
-    overrideMetadata: { overrideReason: override.reason, preOverridePick: baseline.rung },
+    overrideMetadata: {
+      overrideReason: override.reason,
+      ...(override.implicit ? {} : { preOverridePick: baseline.rung }),
+    },
     action:
-      "dispatch " + dispatchRef(overridden) + " now; choose the reviewer when its step starts",
+      "dispatch " +
+      dispatchRef(overridden) +
+      " now" +
+      (reviewing ? "" : "; choose the reviewer when its step starts"),
   };
 }

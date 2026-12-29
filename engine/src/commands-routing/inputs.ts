@@ -5,6 +5,7 @@ import type { DiscoveryAdmission } from "../host/discovery-guard.ts";
 import { parseAvailableFileContent } from "../host/discovery.ts";
 import type { SelectInputs } from "./select-journal.ts";
 export { selectJournal, type SelectInputs } from "./select-journal.ts";
+export { withAssetsFlag } from "../host/discovery-action.ts";
 export { admitDiscovery } from "../host/discovery-guard.ts";
 export { stageSelectDiscovery, commitSelectDiscovery } from "./select-capture.ts";
 export type { CrossFamilyC6Context } from "../host/discovery-c6.ts";

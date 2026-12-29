@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import test from "node:test";
 
-import { fixture, pythonSelect } from "../../tooling/parity/select-journal-fixture.ts";
+import { fixture, pythonSelect, taken } from "../../tooling/parity/select-journal-fixture.ts";
 import { guardDefer } from "../../tooling/parity/write-guard.ts";
 import { runSelect } from "./entry.ts";
 
@@ -107,8 +107,14 @@ for (const [name, mutate, assets] of [
     "",
   ],
   [
-    "reviewer override",
-    (args: string[]) => [...args, "--role", "reviewer", "--implementer", "claude-opus-5-5"],
+    "reviewer override without discovery",
+    (args: string[]) => [
+      ...args.filter((_, i) => i !== 10 && i !== 11),
+      "--role",
+      "reviewer",
+      "--implementer",
+      "claude-opus-5-5",
+    ],
     "",
   ],
   ["orchestrator override", (args: string[]) => [...args, "--role", "orchestrator"], ""],
@@ -136,7 +142,7 @@ for (const [name, mutate, assets] of [
       fixture((other) => {
         if (assets) writeFileSync(other.env.assetsPath, assets);
         const oracle = pythonSelect(other, args);
-        if (name !== "reviewer override") assert.notEqual(oracle.status, 0, oracle.stdout);
+        assert.notEqual(oracle.status, 0, oracle.stdout);
         if (result.kind === "handled") {
           assert.equal(result.exitCode, oracle.status);
           assert.equal(result.stdout, oracle.stdout);
@@ -145,3 +151,97 @@ for (const [name, mutate, assets] of [
       });
     }));
 }
+
+const review = ["--role", "reviewer", "--implementer", "claude-opus-5-5"];
+for (const [name, args] of [
+  ["implicit implementer offer", base.filter((_, i) => i !== 10 && i !== 11)],
+  ["reviewer", [...base, ...review]],
+  [
+    "reviewer paths",
+    [
+      ...base,
+      ...review,
+      "--surface-rule",
+      "bounded-work",
+      "--paths",
+      "src/main.ts",
+      "tests/x.py",
+      "tests/x.py",
+      "app.test.tsx",
+    ],
+  ],
+  [
+    "surface and last override",
+    [
+      "--override=bad",
+      ...base,
+      "--surface-rule=harness",
+      "--surface-rule=stacked",
+      "--override=codex:gpt-6-2-sol@medium",
+      "--reason= updated ",
+    ],
+  ],
+] as const) {
+  await test("override receipt matches Python with " + name, () =>
+    fixture((box) => {
+      box.env.env = { ...box.env.env, _AO_HANDED_OFF: "1" };
+      const result = guardDefer(["select", ...args], () => runSelect(args, box.env));
+      assert.equal(result.kind, "handled", JSON.stringify(result));
+      const native = taken(box, "", {
+        exit: result.exitCode,
+        stdout: result.stdout,
+        stderr: result.stderr,
+      });
+      const oracle = pythonSelect(box, [...args]);
+      assert.equal(oracle.status, 0, oracle.stdout + oracle.stderr);
+      assert.deepEqual(
+        native,
+        taken(box, "", { exit: oracle.status, stdout: oracle.stdout, stderr: oracle.stderr }),
+      );
+    }),
+  );
+}
+
+await test("explicit assets direct the receipt to the selected ledger", () =>
+  fixture((box) => {
+    box.env.env = { ...box.env.env, _AO_HANDED_OFF: "1" };
+    const ledger = box.work + "/ledger.jsonl";
+    writeFileSync(ledger, "");
+    writeFileSync(box.work + "/chosen.yaml", readFileSync(box.env.assetsPath));
+    const args = [...base, "--assets=missing.yaml", "--assets", "chosen.yaml"];
+    const result = guardDefer(["select", ...args], () => runSelect(args, box.env));
+    assert.equal(result.kind, "handled", JSON.stringify(result));
+    const selected = { ...box, ledger };
+    const native = taken(selected, "", {
+      exit: result.exitCode,
+      stdout: result.stdout,
+      stderr: result.stderr,
+    });
+    const oracle = pythonSelect(box, args);
+    assert.equal(oracle.status, 0, oracle.stdout + oracle.stderr);
+    assert.deepEqual(
+      native,
+      taken(selected, "", { exit: oracle.status, stdout: oracle.stdout, stderr: oracle.stderr }),
+    );
+    assert.equal(readFileSync(box.ledger, "utf8"), "");
+  }));
+
+await test("review skip and weaker independence defer without a receipt", () =>
+  fixture((box) => {
+    box.env.env = { ...box.env.env, _AO_HANDED_OFF: "1" };
+    for (const skip of [false, true]) {
+      const args = [...base, ...review];
+      if (skip) {
+        writeFileSync(
+          box.work + "/AGENTS.md",
+          "## Orchestration\n\n- Repo-name: orchard\n- Review-skip: codex -> src/**\n",
+        );
+        args.push("--paths", "src/main.ts");
+      } else args[1] = "claude:claude-opus-5-5@high";
+      const result = guardDefer(["select", ...args], () => runSelect(args, box.env));
+      assert.equal(result.kind, "defer", JSON.stringify(result));
+      assert.equal(readFileSync(box.ledger, "utf8"), "");
+      const oracle = pythonSelect(box, args);
+      assert.notEqual(oracle.status, 0, oracle.stdout);
+    }
+  }));

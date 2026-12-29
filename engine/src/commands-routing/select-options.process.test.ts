@@ -44,6 +44,7 @@ await compare(
       [...orchestrator, "--below-tier=wait", "--fallback=ask", "--risk=high", "--complexity=hard"],
       "note: ignored for --role orchestrator: --complexity, --risk, --fallback, --below-tier\n",
     ),
+    row("help alongside an override", [...rung, "--help"], "record a rung override"),
     row("override without reason", [...work, ...rung], "with both --override"),
     row("reason without override", [...work, ...reason], "with both --override"),
     row("override with a blank reason", [...work, ...rung, "--reason=  "], "with both --override"),
@@ -74,6 +75,53 @@ await compare(
       [...work, "--fallback=ask", "--paths", "src"],
       "action: dispatch ",
     ),
-    row("help alongside an override", [...rung, "--help"], "record a rung override"),
+  ],
+);
+
+const explicit = (name: string, tail: string[], python?: string): Case => ({
+  ...row(name, [...work, ...tail], python),
+  env: { _AO_HANDED_OFF: "1" },
+  files: { "alt.yaml": plain },
+});
+await compare(
+  [
+    {
+      ...explicit(
+        "explicit assets replace a broken default",
+        ["--assets", "alt.yaml"],
+        "action: dispatch",
+      ),
+      assets: "broken: [",
+    },
+    explicit("last assets wins", ["--assets", "missing", "--assets=alt.yaml"], "action: dispatch"),
+    explicit("missing assets value", ["--assets"]),
+    explicit("help after valid options", ["--help"], "show this help"),
+    explicit("missing value before help", ["--assets", "--help"]),
+  ],
+  [
+    ...[
+      ["--plan", "", "--help"],
+      ["--plan=", "--help"],
+      ["--plan", "   ", "--help"],
+      ["--plan", "", "--role", "zzz"],
+      ["--plan=", "-h"],
+    ].map((args) => ({
+      ...explicit("blank plan " + JSON.stringify(args), [], "--plan requires a non-empty path"),
+      args,
+    })),
+    explicit("empty assets", ["--assets="], "requires a non-empty path"),
+    explicit("invalid surface before help", ["--surface-rule=stack", "--help"], "invalid choice"),
+    explicit("missing override value", ["--override"], "expected one argument"),
+    explicit(
+      "missing surface value",
+      [...rung, ...reason, "--surface-rule"],
+      "expected one argument",
+    ),
+    explicit("help before invalid flags", ["--help", "--assets"], "show this help"),
+    explicit(
+      "malformed override with surface",
+      ["--surface-rule=stacked", "--override=a:b@@low", ...reason],
+      "valid effort",
+    ),
   ],
 );

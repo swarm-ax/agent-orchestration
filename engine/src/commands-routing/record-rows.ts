@@ -2,7 +2,7 @@ import { pyStrip, shellQuote } from "../commands-dispatch/pycompat.ts";
 // What a reviewer `select` records for a pick: the rows of `receipt_row` and `record_floor`, the
 // rubric they carry and the bind suffix of the action.
 import { orchCommand } from "../commands/landing/command.ts";
-import type { PyJson, PyObject } from "../commands/landing/forge/py-json.ts";
+import { PyFloat, type PyJson, type PyObject } from "../commands/landing/forge/py-json.ts";
 import { ledgerRefKey } from "../commands/review/ledger-fields.ts";
 import type { Row } from "../commands/review/projection.ts";
 import { pythonRegex } from "../parity/regex.ts";
@@ -14,6 +14,8 @@ import { deferNow, type SelectContext } from "./types.ts";
 export type RecordedCall = {
   context?: SelectContext;
   range?: ReviewRange | undefined;
+  paths?: string[];
+  surfaceRule?: string;
   trackedImplementer?: true;
   orchestrator?: true;
   complexity: string;
@@ -139,16 +141,20 @@ export function receiptRow(
     }
     if (call.range.reservation) row.set("cycle", call.range.reservation.get("cycle") ?? null);
   }
+  recordOverride(row, pick);
+  if (!call.orchestrator) row.set("task_shape", taskShape(risk, call.paths));
+  row.set("quota_reason_mask", pick.quotaReasonMask);
+  if (call.surfaceRule !== undefined) row.set("surface_rule", call.surfaceRule);
+  return decorated(row, stamp);
+}
+
+function recordOverride(row: Map<string, PyJson>, pick: RecordedPick): void {
   if (pick.overrideMetadata !== undefined) {
     row.set("override", true);
     row.set("override_reason", pick.overrideMetadata.overrideReason);
     if (pick.overrideMetadata.preOverridePick !== undefined)
       row.set("pre_override_pick", pick.overrideMetadata.preOverridePick);
   }
-  if (!call.orchestrator)
-    row.set("task_shape", new Map<string, PyJson>([["touches_high_risk", risk === "high"]]));
-  row.set("quota_reason_mask", pick.quotaReasonMask);
-  return decorated(row, stamp);
 }
 
 export function reservationRow(call: RecordedCall, stamp: Stamp, run?: string): Row | undefined {
@@ -184,23 +190,18 @@ export function boundAction(action: string, run: string, call?: RecordedCall): s
   const firm = action.replaceAll("; mark it provisional (log --provisional)", "");
   if (call?.range?.final === true) {
     const { base, head } = call.range;
-    const dir =
-      call.repoDir !== undefined && call.repoDir !== "" ? ["--repo-dir", call.repoDir] : [];
     const bind = orchCommand(
-      { ref: call.ref, current_harness: call.context?.actionHarness ?? "" },
-      "dispatch-check",
-      [
-        "--final-review",
-        "--ref",
-        call.ref,
-        "--selection=" + run,
-        ...dir,
-        "--base",
+      {
+        ref: call.ref,
+        current_harness: call.context?.actionHarness ?? "",
+        repo_dir: call.repoDir === "" ? undefined : call.repoDir,
+        assets: call.context?.actionAssets,
         base,
-        "--head",
         head,
-      ],
-      [],
+      },
+      "dispatch-check",
+      ["--final-review", "--ref", call.ref, "--selection=" + run],
+      ["repo_dir", "assets", "base", "head"],
     );
     const prefix = "review-" + head + "-";
     const suffix = run.startsWith(prefix) ? run.slice(prefix.length) : run;
@@ -210,4 +211,41 @@ export function boundAction(action: string, run: string, call?: RecordedCall): s
     return firm + "; bind its run with " + bind + " --observed " + observed;
   }
   return `${firm}; bind its run with ${command} ...`;
+}
+
+/** Plain relative paths admitted by parseSelectOptions, as PurePosixPath names. */
+function taskShape(risk: string, paths?: string[]): PyObject {
+  const shape = new Map<string, PyJson>([["touches_high_risk", risk === "high"]]);
+  if (paths === undefined || paths.length === 0) return shape;
+  const files = new Set(
+    paths.map((path) =>
+      path
+        .split("/")
+        .filter((p) => p !== "" && p !== ".")
+        .join("/"),
+    ),
+  );
+  const suffixes = new Set<string>();
+  let tests = 0;
+  for (const file of files) {
+    const parts = file.toLowerCase().split("/");
+    const name = parts.pop() ?? "";
+    const dot = name.lastIndexOf(".");
+    const stem = dot > 0 ? name.slice(0, dot) : name;
+    if (dot > 0) suffixes.add(name.slice(dot));
+    if (
+      parts.some((part) => ["test", "tests", "__tests__"].includes(part)) ||
+      stem.startsWith("test_") ||
+      ["_test", ".test", ".spec"].some((end) => stem.endsWith(end))
+    )
+      tests++;
+  }
+  shape.set("files_log2", new PyFloat(Math.round(Math.log2(files.size) * 100) / 100));
+  shape.set("test_ratio", new PyFloat(tests / files.size));
+  shape.set(
+    "lang_ts",
+    [".ts", ".tsx", ".mts", ".cts"].some((ext) => suffixes.has(ext)),
+  );
+  shape.set("lang_py", suffixes.has(".py") || suffixes.has(".pyi"));
+  return shape;
 }
