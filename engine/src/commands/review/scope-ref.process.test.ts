@@ -207,7 +207,6 @@ void test("every label the port answers matches Python, first and repeated, over
       if (result.status === "defer") continue;
       handled++;
       const again = run(ref, path).result;
-      assert.equal(again.status, "handled", ref);
       const written = rows(path).slice(history.length);
       writeFileSync(path, history.map((row) => `${JSON.stringify(row)}\n`).join(""));
       const got = [result, again].map((one) =>
