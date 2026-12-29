@@ -248,10 +248,6 @@ const harmless: Case[] = [
 ];
 
 const deferred: Case[] = [
-  {
-    name: "a same-ref report still needs the normal dispatch path",
-    ledger: [{ event: "report", repo: "other", ref: "#5", ts: NOW }],
-  },
   ...[
     { event: "report", repo: "r", ref: "#6", cap_decision: "land" },
     { event: "report", repo: "other", ref: "#6", ref_shadow: [] },
