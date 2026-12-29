@@ -1,6 +1,6 @@
 // `dispatch-check` beside other writers: rows appended while it reads, and archives across retries.
 import assert from "node:assert/strict";
-import {
+import fs, {
   appendFileSync,
   mkdtempSync,
   realpathSync,
@@ -8,6 +8,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -117,3 +118,55 @@ for (const replaced of [false, true])
       else assert.ok((bytes[1] ?? 0) <= ANCHORS, `the retry read ${bytes[1]} archive bytes`);
     });
   });
+
+void test("direct dispatch rereads a ledger created during its first scan", (t) => {
+  withBox({ ledger: "" }, (box) => {
+    const ledger = join(box.home, "ledger.jsonl");
+    rmSync(ledger);
+    writeFileSync(
+      join(box.work, "seen.json"),
+      JSON.stringify({
+        providerInstanceId: "claude",
+        model: "claude-opus-5-5",
+        effort: "high",
+        serviceTier: "default",
+      }),
+    );
+    const args = [
+      "--ref",
+      ref,
+      "--now",
+      NOW,
+      "--harness",
+      "t3",
+      "--observed",
+      "seen.json",
+      "--expected",
+      "claude:claude-opus-5-5@high",
+    ];
+    const dispatch = () => runDispatchCheck(args, envOf(box));
+    const open = fs.openSync;
+    let first = true;
+    t.mock.method(fs, "openSync", (...params: Parameters<typeof open>) => {
+      if (first && params[0] === ledger) {
+        first = false;
+        try {
+          return open(...params);
+        } catch (error) {
+          assert.equal((error as NodeJS.ErrnoException).code, "ENOENT");
+          assert.equal(dispatch().status, "handled");
+          throw error;
+        }
+      }
+      return open(...params);
+    });
+    syncBuiltinESMExports();
+    t.after(() => {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    });
+    const result = dispatch();
+    assert.equal(result.status, "handled", JSON.stringify(result));
+    assert.equal(box.state()["home/ledger.jsonl"]?.trim().split("\n").length, 2);
+  });
+});

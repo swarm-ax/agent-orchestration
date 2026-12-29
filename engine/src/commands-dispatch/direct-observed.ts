@@ -1,6 +1,7 @@
 import { directInput } from "./direct-input.ts";
 import { watchGatesIndex } from "./dispatch-ledger.ts";
 import { normalizeObserved } from "./observed.ts";
+import { rereadOnce } from "./receipt-lookup.ts";
 import {
   deferKeepingReason,
   deferNow,
@@ -93,7 +94,7 @@ export function directObserved(
 ): DispatchResult {
   try {
     const load = () => prepare(args, env, hooks);
-    return record(load(), load, env, hooks);
+    return record(rereadOnce(load), load, env, hooks);
   } catch (error) {
     return deferKeepingReason(error, "observed dispatch needs Python");
   }
