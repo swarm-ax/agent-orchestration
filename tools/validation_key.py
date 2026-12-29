@@ -22,10 +22,13 @@ WORKFLOWS = {
                                   "Check runtime pin", "Run fast gates", "Check production dependencies",
                                   "Run pnpm test")),
     "native-engine": ("Native engine (ubuntu-22.04)", ("Check native suite results",)),
-    "native-engine-host": ("native-linux-host", ("Answer must-answer rows natively",)),
+    "native-engine-host": ("Native engine (ubuntu-22.04)", ("Check native suite results",)),
 }
 PRODUCER = "tools/validation_key.py"
 UPLOAD = "Upload validation marker"
+UPLOADS = {"native-engine-host": "Upload host validation marker"}
+UPLOAD_STEPS = (UPLOAD, *UPLOADS.values())
+PROOF_JOBS = {"native-engine-host": {"native-linux-must-answer": {"Answer must-answer rows natively": "success"}}}
 SHA = re.compile(r"[0-9a-f]{40}")
 AGE = timedelta(hours=2)
 GATE_BASE = ("skills/agent-orchestration/", "tests/fixtures/gate-stories/")
@@ -229,7 +232,7 @@ def verified_jobs(api, run_id, sha, required, created=None):
             matches = [step for step in job["steps"] if step["name"] == step_name]
             if len(matches) != 1 or matches[0]["status"] != "completed" or matches[0]["conclusion"] != conclusion:
                 return False
-            if step_name == UPLOAD and created is not None and not (
+            if step_name in UPLOAD_STEPS and created is not None and not (
                 timestamp(matches[0]["started_at"]) - timedelta(seconds=5)
                 <= created <= timestamp(matches[0]["completed_at"]) + timedelta(seconds=60)
             ):
@@ -260,7 +263,8 @@ def verified_run(api, repo_id, workflow, event, head, base, marker, artifact, no
     job_name, steps = WORKFLOWS[workflow]
     if workflow == "typescript" and event == "pull_request":
         steps += ("Check added comments",)
-    required = {job_name: dict.fromkeys((*steps, UPLOAD), "success")}
+    required = {job_name: dict.fromkeys((*steps, UPLOADS.get(workflow, UPLOAD)), "success"),
+                **PROOF_JOBS.get(workflow, {})}
     return verified_jobs(api, run_id, sha, required, created)
 
 
