@@ -111,7 +111,7 @@ function readTranscriptEpoch(file: string, tailBytes: number | undefined) {
     if (!statSync(file).isFile()) return undefined;
     fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
     const stat = fstatSync(fd);
-    const { size } = stat;
+    const size = stat.size;
     if (!stat.isFile() || size <= 0) return undefined;
     const start = Math.max(0, size - limit);
     const initial = readChunk(fd, start, size);
