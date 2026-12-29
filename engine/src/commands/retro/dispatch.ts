@@ -8,7 +8,12 @@ import { ledgerAt, sealParts, stampOf } from "../ledger/common.ts";
 import { failureAssets } from "../ledger/log-assets.ts";
 import { appendLocked, hostLine, prepareLedgerDir } from "../ledger/store.ts";
 import { holdingLockDb } from "../shared/lock-db.ts";
-import { hasSteeringEnv, requirePlainAssets, requirePlainPolicy } from "./deferred-guards.ts";
+import {
+  hasSteeringEnv,
+  requirePlainAssets,
+  requirePlainPolicy,
+  validSignature,
+} from "./deferred-guards.ts";
 import { PLAIN_REPO, resolveAssets } from "./deferred.ts";
 import { decide, rowLine, type Ask, type Clock } from "./dispatch-decide.ts";
 
@@ -62,6 +67,10 @@ export function runDispatch(argv: readonly string[], env: RetroEnv): RetroComman
     const writer = { ...env, env: vars, skillVersion };
     const target = ledgerAt(assets, join(dirname(assetsPath), "ledger.jsonl"));
     const seal = sealParts(writer);
+    if (ask.signature !== undefined && !validSignature(ask.signature))
+      return handled(1, [
+        "action: correct --issue-body or --signature and rerun retro-check --dispatch (pass a valid kind:source:reason with --signature)",
+      ]);
     const host = { ledger: target.real, assets: assets.text, aliases: assets.aliases };
     const clock = (): Clock => {
       const wall = Date.now();
@@ -87,22 +96,29 @@ export function runDispatch(argv: readonly string[], env: RetroEnv): RetroComman
   });
 }
 
+export function prepareRetroWrite(
+  env: RetroEnv,
+  ledger: string,
+): (row: Readonly<Record<string, unknown>>) => void {
+  const vars = env.env ?? {};
+  const skillVersion = env.skillVersion ?? deferNow("skill version unknown");
+  const assets = failureAssets(env.cwd, env.assetsPath, vars, undefined);
+  const target = ledgerAt(assets, ledger);
+  const seal = sealParts({ ...env, env: vars, skillVersion });
+  return (row) => {
+    const sealed = { idempotency_key: seal.key, skill_version: seal.version };
+    const line = hostLine(vars, (id) => rowLine({ ...row, host_id: id, ...sealed }));
+    appendLocked(target.real, true, () => line, target.check, target.rotateAt);
+  };
+}
+
 export function withRetroLock<T>(
   env: RetroEnv,
   ledger: string,
   fn: (write: (row: Readonly<Record<string, unknown>>) => void) => T,
 ): T {
-  const vars = env.env ?? {};
   prepareLedgerDir(ledger);
   return holdingLockDb(ledger + ".retro.lock.sqlite", () =>
-    fn((row) => {
-      const skillVersion = env.skillVersion ?? deferNow("skill version unknown");
-      const assets = failureAssets(env.cwd, env.assetsPath, vars, undefined);
-      const target = ledgerAt(assets, ledger);
-      const seal = sealParts({ ...env, env: vars, skillVersion });
-      const sealed = { idempotency_key: seal.key, skill_version: seal.version };
-      const line = hostLine(vars, (id) => rowLine({ ...row, host_id: id, ...sealed }));
-      appendLocked(target.real, true, () => line, target.check, target.rotateAt);
-    }),
+    fn((row) => prepareRetroWrite(env, ledger)(row)),
   );
 }

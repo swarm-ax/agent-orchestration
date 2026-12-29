@@ -296,6 +296,33 @@ void test("dispatch release matches Python when missing and defers with zero wri
     assert.equal(expRes.exitCode, 0);
     assert.equal(expRes.stdout, "ok: dispatch reservation for 12 already expired\n");
     assert.equal(readFileSync(ledger3, "utf8").trim().split("\n").length, 1);
+
+    // A deferring ledger config (split layout) defers instead of failing permanently with exit 1
+    const cfg4 = join(box, "cfg4");
+    mkdirSync(cfg4, { recursive: true });
+    const assets4 = join(cfg4, "assets.yaml");
+    writeFileSync(assets4, "preferences:\n  ledger:\n    layout: split\n");
+    const ledger4 = join(cfg4, "ledger.jsonl");
+    writeFileSync(
+      ledger4,
+      JSON.stringify({
+        ts: tsNow,
+        event: "dispatch",
+        repo: "demo",
+        ref: "12",
+        claim: "c-1",
+        reservation_state: "reserved",
+        expires_at: exp,
+      }) + "\n",
+    );
+    const splitRes = runRetroUpstream("retro-check", missArgv, {
+      cwd: work,
+      assetsPath: assets4,
+      env: { ...env, AGENT_ORCHESTRATION_ASSETS: assets4 },
+      skillVersion: "0.0.0",
+    });
+    assert.equal(splitRes.status, "defer");
+    assert.equal(readFileSync(ledger4, "utf8").trim().split("\n").length, 1);
   });
 });
 

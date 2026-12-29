@@ -1,6 +1,9 @@
 import { lstatSync, readFileSync } from "node:fs";
 
+import { validSignature } from "../../backlog/distinct.ts";
 import { deferNow } from "../../commands-retro/types.ts";
+
+export { validSignature };
 import {
   parseYaml,
   splitLines,

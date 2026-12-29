@@ -200,8 +200,8 @@ function holdRow(events: readonly Row[], hold: Record<string, unknown>, now: num
   if (
     prior?.event === "dispatch-hold" &&
     prior.severity === hold.severity &&
-    !truthy(prior.reservation_conflict) &&
-    !truthy(prior.signature)
+    (prior.reservation_conflict ?? null) === (hold.reservation_conflict ?? null) &&
+    (prior.signature ?? null) === (hold.signature ?? null)
   ) {
     const given = prior.hold_dedupe_minutes;
     const minutes = typeof given === "number" && Number.isInteger(given) && given > 0 ? given : 0;

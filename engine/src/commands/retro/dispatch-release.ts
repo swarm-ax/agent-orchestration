@@ -11,7 +11,7 @@ import { stampOf } from "../ledger/common.ts";
 import { hasSteeringEnv, requirePlainAssets, requirePlainPolicy } from "./deferred-guards.ts";
 import { cleanRef, PLAIN_REPO, requireCleanArchives, resolveAssets } from "./deferred.ts";
 import { active, snapshot } from "./dispatch-decide.ts";
-import { withRetroLock } from "./dispatch.ts";
+import { prepareRetroWrite, withRetroLock } from "./dispatch.ts";
 import { get, parseRows, readLedger, type Row } from "./ledger.ts";
 import { isIllegalTransition, updated } from "./reservations.ts";
 
@@ -103,7 +103,7 @@ export function runReleaseDispatch(argv: readonly string[], env: RetroEnv): Retr
   if (before === undefined) deferNow("ledger absent");
   const clock0 = nowFromFlags(flags, env);
   findReleaseMatch(parseRows(before), repo, ref, claim, signature, clock0.now);
-  return withRetroLock(env, ledger, (write) => {
+  return withRetroLock(env, ledger, () => {
     const archivesAfter = requireCleanArchives(dir, DISPATCH_EVENTS);
     if (
       archivesAfter.length !== archivesBefore.length ||
@@ -120,6 +120,7 @@ export function runReleaseDispatch(argv: readonly string[], env: RetroEnv): Retr
       return handled(0, [`ok: dispatch reservation for ${ref} already expired`]);
     if (match.reservation_state === "released")
       return handled(0, [`ok: released dispatch reservation for ${ref}`]);
+    const write = prepareRetroWrite(env, ledger);
     try {
       write(result);
     } catch {

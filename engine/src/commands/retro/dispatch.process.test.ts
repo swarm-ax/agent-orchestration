@@ -338,3 +338,75 @@ void test("signature conflict writes a dispatch-hold row matching Python", () =>
     );
   });
 });
+
+void test("invalid --signature exits 1 with Python's action message and writes nothing", () => {
+  withBox((box) => {
+    seed(box, []);
+    const before = readdirSync(box.cfg).sort();
+    const ts = port(box, [
+      "--repo",
+      "demo",
+      "--dispatch",
+      "13",
+      "--signature",
+      "foo",
+      "--now",
+      NOW,
+    ]);
+    assert.equal(ts.status, "handled");
+    assert.equal(ts.exitCode, 1);
+    assert.deepEqual(readdirSync(box.cfg).sort(), before);
+    check(
+      same(box, [], "--dispatch", "13", "--signature", "foo"),
+      0,
+      "action: correct --issue-body or --signature and rerun retro-check --dispatch (pass a valid kind:source:reason with --signature)",
+    );
+  });
+});
+
+void test("dispatch-hold dedupe compares signature and reservation_conflict", () => {
+  withBox((box) => {
+    const sig = "gate:review:timeout";
+    const full = [counted("1", "08"), counted("2", "09"), counted("3", "10")];
+    const owned = [held("12", { signature: sig, claim: "c-1" })];
+    // (a) repeated same signature conflict -> no extra row written
+    const priorConflict = row("dispatch-hold", "13", "2026-12-20T11:50:00-05:00", {
+      signature: sig,
+      reservation_conflict: true,
+      severity: "P3",
+      claim: "c-2",
+      hold_dedupe_minutes: 60,
+    });
+    check(
+      same(
+        box,
+        [...owned, priorConflict],
+        "--dispatch",
+        "13",
+        "--signature",
+        sig,
+        "--claim",
+        "c-2",
+      ),
+      0,
+      "hold 13; 12 owns this cause;",
+    );
+    // (b) repeated same quota hold with --signature -> no extra row written
+    const priorSigHold = row("dispatch-hold", "14", "2026-12-20T11:50:00-05:00", {
+      signature: sig,
+      severity: "P3",
+      hold_dedupe_minutes: 60,
+    });
+    check(same(box, [...full, priorSigHold], "--dispatch", "14", "--signature", sig), 0, "hold 14");
+    // (c) hold without signature followed by hold with --signature -> writes the row with signature
+    const priorPlainHold = row("dispatch-hold", "15", "2026-12-20T11:50:00-05:00", {
+      severity: "P3",
+      hold_dedupe_minutes: 60,
+    });
+    check(
+      same(box, [...full, priorPlainHold], "--dispatch", "15", "--signature", sig),
+      1,
+      "hold 15",
+    );
+  });
+});
