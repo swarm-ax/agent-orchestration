@@ -22,7 +22,6 @@ export function canAttach(
 export const labelOnly = (pulls: PullSnapshot[], numbers: number[]): PullSnapshot[] =>
   pulls.map((pull) => (numbers.includes(pull.number) ? pull : { ...pull, labels: [] }));
 
-/** The tip of the suffix built directly on the base, or undefined when it cannot be tested alone. */
 export function independentSuffix(
   repo: string,
   baseSha: string,

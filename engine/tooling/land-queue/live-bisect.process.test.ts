@@ -24,7 +24,6 @@ const attach = async (f: Fixture, runId: number, lane: 0 | 1) => {
   return { lane, batchId, prNumbers, bisectDepth };
 };
 
-/** Fails a batch of `count` pulls in run 10 and attaches the left probe (run 11) and the right one (run 12). */
 async function split(t: TestContext, count = 4) {
   const f = liveFixture(t);
   for (let number = 1; number <= count; number++) f.open(number);

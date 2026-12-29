@@ -470,10 +470,10 @@ void test("a probe attaches only beside a disjoint probe on the other lane and t
   const shas = { baseSha: SHA, candidateSha: SHA, attempt: 1, infraRetries: 0 };
   const slot = { lane: 0 as const, batchId: "b1", tempBranch: "land/batch-b1", ...shas, pulls };
   const wal: ProbingWal = { version: 2, probes: [slot], requeueCounts: {}, updatedAt: 1 };
-  const probe = { lane: 1 as const, baseSha: SHA, prNumbers: [2] };
-  assert.equal(canAttach(wal, probe), true);
-  assert.equal(canAttach(null, probe), true);
-  assert.equal(canAttach(wal, { ...probe, lane: 0 }), false);
-  assert.equal(canAttach(wal, { ...probe, baseSha: "b".repeat(40) }), false);
-  assert.equal(canAttach(wal, { ...probe, prNumbers: [2, 1] }), false);
+  const next = { lane: 1 as const, baseSha: SHA, prNumbers: [2] };
+  assert.equal(canAttach(wal, next), true);
+  assert.equal(canAttach(null, next), true);
+  assert.equal(canAttach(wal, { ...next, lane: 0 }), false);
+  assert.equal(canAttach(wal, { ...next, baseSha: "b".repeat(40) }), false);
+  assert.equal(canAttach(wal, { ...next, prNumbers: [2, 1] }), false);
 });

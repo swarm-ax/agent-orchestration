@@ -106,7 +106,6 @@ export function reconcileWal(repo: string, baseTipSha: string, wal: ActiveWal): 
 }
 export type Own = { lane?: Lane | undefined; siblings: ProbeSlot[] };
 type Held = { wal: ActiveWal; own: Own };
-/** Each active batch as a version 1 view, with the lane and the sibling probes it must preserve. */
 export function heldBatches(wal: QueueWal | null): Held[] {
   if (wal === null || wal.batchId === null) return [];
   if (wal.version === 1) return [{ wal, own: { siblings: [] } }];
