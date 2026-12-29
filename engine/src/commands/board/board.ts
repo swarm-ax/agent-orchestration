@@ -9,6 +9,7 @@ import {
   checkJsonRawArgs,
   emptyPage,
   hasJsonOnlyFlag,
+  preflightBoardItems,
 } from "./board-json.ts";
 import { planBoard } from "./board-view.ts";
 import {
@@ -259,7 +260,11 @@ function showBoard(
     return empty(true);
   const mode = structured ? "board-json" : "board";
   const input = { cwd: env.cwd, assetsPath: env.assetsPath, env: env.env ?? process.env };
-  const read = () => (hasPlans ? (openPlans(input, assets, pdir, mode).plans ?? []) : []);
+  const read = () => {
+    const plans = hasPlans ? (openPlans(input, assets, pdir, mode).plans ?? []) : [];
+    if (structured) preflightBoardItems(plans, owner?.mine);
+    return plans;
+  };
   return planBoard(
     env,
     parsed,

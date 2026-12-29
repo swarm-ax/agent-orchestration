@@ -40,6 +40,7 @@ missing = {('repo',2): 'acme/repo', ('repo',1): None, ('else',3): 'acme/else'}
 backlog = SimpleNamespace(missing=missing, target='repo', policy_repo=None, policy_forge=None, forge_target=None, priority_config={'enabled':False}, global_priority_config={'enabled':False})
 ranked = [SimpleNamespace(ref=('else',3))]
 print(json.dumps({
+ 'tokens': [f._token(part) for part in json.loads(sys.stdin.read())],
  'oldest': [f.oldest_in_window(c, days, now, list(enumerate(rows)), 3) for days in [3, 1, 0]],
  'empty': f.oldest_in_window(c, 3, now, [], 3),
  'valid': [f.valid_signature(s) for s in ['a:b:c','a:b:C','a::c','a:b:c\n',None]],
@@ -51,12 +52,18 @@ print(json.dumps({
 `;
 
 void test("friction and missing observation output matches Python", () => {
+  const parts = ["café", "Straße", "İıſK", "ﬃ", "ẞ", "東京", "a".repeat(159) + "ß"];
   const python = spawnSync("python3", ["-c", script], {
+    input: JSON.stringify(parts),
     cwd: new URL("../../../../", import.meta.url),
     encoding: "utf8",
   });
   assert.equal(python.status, 0, python.stderr);
   const expected = JSON.parse(python.stdout) as Record<string, unknown>;
+  assert.deepEqual(
+    signal("source", parts, "stamp", { component: "skill" })["signature"]?.split(":"),
+    expected["tokens"],
+  );
   const rows = [
     { event: "friction", signature: "a:b:c", ts: "2026-03-01T00:00:00Z" },
     { event: "friction", signature: "a:b:c", ts: "2026-02-28T23:59:59Z" },
@@ -216,9 +223,10 @@ void test("signal normalizes tokens and preserves optional fields", () => {
   assert.equal(row.ref, "#123");
   assert.equal(row.repo, "x/y");
   assert.equal(Object.hasOwn(row, "run_id"), false);
-  assert.throws(() => signal("source", ["café"], "stamp", { component: "skill" }), {
-    message: "friction signal casefold needs Python",
-  });
+  assert.equal(
+    signal("source", ["Straße", "ſK", "東京"], "stamp", { component: "skill" })["signature"],
+    "strasse:sk:unknown",
+  );
 });
 
 void test("target configuration respects repository and forge scope", () => {

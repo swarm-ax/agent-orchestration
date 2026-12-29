@@ -1,6 +1,5 @@
 // Live GitHub issue-flow fetch, cache write, and preflight for `board --reconcile`.
 import { isWholeDecimal, preference } from "../../core/assets.ts";
-import { pythonRegex } from "../../parity/regex.ts";
 import { probeGh } from "../landing/forge/gh-node.ts";
 import { launchOf } from "../landing/forge/gh.ts";
 import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
@@ -14,7 +13,6 @@ export { map, type ForgeContext };
 export { DAY_MICROS, deferNow } from "./issue-flow.ts";
 
 const KEY = "_board_issue_flow";
-const WIDE = pythonRegex(String.raw`[\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]`);
 type Rec = { plain: readonly string[]; span: readonly [number, number] };
 
 export function forgeOpts(raw: Parameters<typeof preference>[0] | undefined): {
@@ -73,8 +71,6 @@ export function planFlow(
   now: number,
   opts: { ttlSeconds: number; timeoutSeconds: number; issueGrowthDays: number },
 ): { rendered: flow.BoardFlow; entries: Map<string, PyObject> } {
-  if (records.some((r) => r.plain.some((l) => WIDE.test(l))))
-    flow.deferNow("non-ASCII space in a plan header");
   const ts = utcIso(now);
   const entries = new Map<string, PyObject>();
   const rendered = flow.boardLines({
