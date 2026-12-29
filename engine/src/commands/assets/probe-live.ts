@@ -32,7 +32,6 @@ const dec = (b: Buffer): string => {
     res.deferNow("utf8");
   }
 };
-const arrLen = (v: YamlValue | undefined) => Array.isArray(v) && v.length > 0;
 
 function badGroup(g: YamlValue): boolean {
   if (!h.isMap(g)) return false;
@@ -44,33 +43,42 @@ function badGroup(g: YamlValue): boolean {
   return badP || (Array.isArray(ms) && ms.some((m) => typeof m !== "string"));
 }
 
-function checkDefer(a: YamlMap, ps: readonly YamlMap[], r: Pre, existed: boolean): void {
-  const pr = a.get("preferences");
-  const hasApp =
-    h.isMap(pr) && (arrLen(pr.get("approved_emergency")) || arrLen(pr.get("approved_fast")));
-  if (hasApp || (!r.targeted && arrLen(a.get("followups")))) res.deferNow("defer");
-  h.checkFollowups(a, r.harness, r.p.available !== undefined);
-  const extra: string[] = [];
-  if (existed) {
-    for (const p of listP(a)) {
-      const c = p.get("probe");
-      if (h.isMap(c) && c.has("config_dir")) res.deferNow("probe home");
-      if (h.isMap(c) && c.has("codex_home")) {
-        const dir = c.get("codex_home");
-        if (typeof dir !== "string") res.deferNow("probe home");
-        if (h.has(dir))
-          extra.push(join(h.callerPath(r.cwd, h.expandUser(dir, r.home)), "config.toml"));
-      }
+type Extra = readonly (readonly [string, "codex" | "claude"])[];
+const HOMES = [
+  ["config_dir", "settings.json", "claude"],
+  ["codex_home", "config.toml", "codex"],
+] as const;
+
+// A pool's own account directory holds a fast-tier default too.
+function accountConfigs(a: YamlMap, r: Pre): Extra {
+  const extra: [string, "codex" | "claude"][] = [];
+  for (const p of listP(a)) {
+    const c = p.get("probe");
+    if (!h.isMap(c)) continue;
+    for (const [key, file, backend] of HOMES) {
+      if (!c.has(key)) continue;
+      const dir = c.get(key);
+      if (typeof dir !== "string") res.deferNow("probe home");
+      if (h.has(dir))
+        extra.push([join(h.callerPath(r.cwd, h.expandUser(dir, r.home)), file), backend]);
     }
+  }
+  return extra;
+}
+
+function checkDefer(a: YamlMap, ps: readonly YamlMap[], r: Pre, existed: boolean): void {
+  if (!h.approvalsInert(a, r.now.ms)) res.deferNow("defer");
+  h.checkFollowups(a, r.harness, r.p.available !== undefined, true);
+  if (existed) {
     for (const p of ps) {
       const gs = p.get("groups");
       if (Array.isArray(gs) && gs.some(badGroup)) res.deferNow("bad group");
     }
   }
-  checkFastTier(r, extra);
+  checkFastTier(r, existed ? accountConfigs(a, r) : []);
 }
 
-function checkFastTier(r: Pre, extra: readonly string[]) {
+function checkFastTier(r: Pre, extra: Extra) {
   const cx = h.expandUser(h.has(r.env.CODEX_HOME) ? r.env.CODEX_HOME : "~/.codex", r.home);
   const cl = h.expandUser(
     h.has(r.env.CLAUDE_CONFIG_DIR) ? r.env.CLAUDE_CONFIG_DIR : "~/.claude",
@@ -79,7 +87,7 @@ function checkFastTier(r: Pre, extra: readonly string[]) {
   const checks: readonly (readonly [string, "codex" | "claude"])[] = [
     [join(h.callerPath(r.cwd, cx), "config.toml"), "codex"],
     [join(h.callerPath(r.cwd, cl), "settings.json"), "claude"],
-    ...extra.map((f): readonly [string, "codex"] => [f, "codex"]),
+    ...extra,
   ];
   for (const [f, backend] of checks) {
     try {
@@ -172,11 +180,13 @@ function applyPlan(base: string | undefined, exists: boolean, st: Ctx) {
   const body = exists
     ? pe.finalizeAssetsText(splitLines(base ?? ""), m.next)
     : (pe.finalizeAssetsText([], m.next) ?? "");
+  const merged = body ?? base ?? "";
+  const text = h.stampUndated(merged, a, st.nowIso);
   return {
-    bytes: body === undefined ? undefined : Buffer.from(body, "utf8"),
+    bytes: body === undefined && text === merged ? undefined : Buffer.from(text, "utf8"),
     emits,
     summary: discovery.probeFollowups(
-      body === undefined || st.p.available === undefined ? a : h.admitProbe(body, st.harness),
+      st.p.available === undefined ? a : h.admitProbe(text, st.harness),
       st,
     ),
     tally: m.tally,
@@ -208,6 +218,12 @@ function flushSamples(st: Ctx, emits: h.ProbeEmit[], sink?: QuotaSampleSink): bo
   }
   return true;
 }
+
+const claudeDirOf = (r: Pre) => (configured: unknown) => {
+  const own = typeof configured === "string" && configured !== "" ? configured : undefined;
+  const fallback = h.has(r.env.CLAUDE_CONFIG_DIR) ? r.env.CLAUDE_CONFIG_DIR : "~/.claude";
+  return h.expandUser(own ?? fallback, r.home);
+};
 
 function commitLive(
   st: Ctx,
@@ -328,15 +344,7 @@ export function runLiveProbeCommand(
     const samplers =
       options?.samplers ?? defaults.defaultSamplers(env, raw, existed || p.init, pre.targeted);
     const local = pre.targeted
-      ? h.localSamplers(
-          samplers,
-          pre.cwd,
-          h.expandUser(
-            h.has(env.CLAUDE_CONFIG_DIR) ? env.CLAUDE_CONFIG_DIR : "~/.claude",
-            pre.home,
-          ),
-          pre.ops,
-        )
+      ? h.localSamplers(samplers, pre.cwd, claudeDirOf(pre), pre.ops)
       : samplers;
     const { acts, samples } = h.sampleTargets(
       targets,

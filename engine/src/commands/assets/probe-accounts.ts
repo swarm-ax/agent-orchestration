@@ -2,13 +2,13 @@ import { lstatSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import type { YamlMap } from "../../core/yaml.ts";
-import { loadCatalog, parseTime } from "../../reviewer-selection/entry.ts";
+import { loadCatalog } from "../../reviewer-selection/entry.ts";
 import { skillFile } from "../../skill-dir.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { admitAssetsMapping } from "./admit.ts";
 import { detectHarness, scopedProviders } from "./followups-actions.ts";
 import { AssetsContentionError, withAssetsLock } from "./lock.ts";
-import { hasInvalidGroupValues } from "./probe-write.ts";
+import { approvalsInert, checkFollowups, hasInvalidGroupValues } from "./probe-inert.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -58,21 +58,13 @@ export function capabilityAssets(
   text: string,
   path: string,
   env: Env,
+  nowMs: number,
   home?: string,
 ): { assets: YamlMap; notices: string[] } {
   const harness = detectHarness(env);
   const assets = admitAssetsMapping(text, (a) => scopedProviders(a, harness));
-  const pending = assets.get("followups") ?? [];
-  if (
-    !Array.isArray(pending) ||
-    pending.some(
-      (f) =>
-        harness === undefined ||
-        !(f instanceof Map) ||
-        parseTime(f.get("after"), { ms: 0, offsetMinutes: 0 }) === undefined,
-    )
-  )
-    deferNow("probe follow-ups need Python");
+  checkFollowups(assets, harness, false);
+  if (!approvalsInert(assets, nowMs)) deferNow("probe follow-ups or approvals need Python");
   loadCatalog(skillFile("catalog.yaml"), path);
   const notices: string[] = [];
   const providers = assets.get("providers");
