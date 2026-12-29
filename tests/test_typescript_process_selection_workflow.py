@@ -316,7 +316,7 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
     @unittest.skipUnless(shutil.which("git") and shutil.which("bash"), "requires bash and git from the workflow runner")
     def test_knip_fragment_only_change_runs_the_suite(self):
         step = self.jobs["ts-selection"].split("- name: Check whether the candidate changes suite paths\n", 1)[1]
-        script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+        script = textwrap.dedent(step.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
         with tempfile.TemporaryDirectory() as scratch:
             repo, output = Path(scratch, "repo"), Path(scratch, "github-output")
             repo.mkdir()

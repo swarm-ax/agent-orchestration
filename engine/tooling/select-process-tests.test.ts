@@ -294,6 +294,11 @@ void test("weights.d fragments select declared tests plus the selector test, eve
       '{"src/alpha/a.process.test.ts": 95}',
     ],
     [
+      "dotfile",
+      "engine/tooling/test-timing/weights.d/.hidden.json",
+      '{"src/alpha/a.process.test.ts": 95}',
+    ],
+    [
       "traversal",
       "engine/tooling/test-timing/weights.d/../process-weights.json",
       '{"src/alpha/a.process.test.ts": 95}',
@@ -367,6 +372,7 @@ void test("knip.d fragments are inputs of the knip loader, and malformed knip.d 
     "engine/knip.d/sub/foo.json",
     "engine/knip.d/foo.txt",
     "engine/knip.d/.json",
+    "engine/knip.d/.hidden.json",
     "engine/knip.d/../knip.d/foo.json",
   ]) {
     assert.equal(select([path]).full, true, path);

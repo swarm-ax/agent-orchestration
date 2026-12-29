@@ -252,7 +252,9 @@ function isJsonFragmentPath(repoPath: string, prefix: string): boolean {
   const path = normalizeRepoPath(repoPath);
   if (!path.startsWith(prefix)) return false;
   const name = path.slice(prefix.length);
-  return name !== ".json" && name.endsWith(".json") && !name.includes("/") && !name.includes("..");
+  return (
+    !name.startsWith(".") && name.endsWith(".json") && !name.includes("/") && !name.includes("..")
+  );
 }
 
 function isErrnoCode(error: unknown, code: string): boolean {
