@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { asPyRow } from "./round-scope.ts";
+import { asPyRow, rowDigest } from "./round-scope.ts";
 import { classifySubject, type SubjectSnapshot } from "./subject-identity.ts";
 
 const sha = "a".repeat(40);
@@ -247,6 +247,62 @@ void test("parent locality feeds the child attempt regardless of order", () => {
     "label_conflict",
   );
 });
+
+const digest = (row: object) => rowDigest(asPyRow({ ...review, ...row }));
+
+for (const duplicated of [false, true]) {
+  void test(`locality matches Python, duplicated parent digest=${duplicated}`, () => {
+    const { raw, identity, snapshot } = fixture("github.com");
+    const fetch = "github.com/me/demo";
+    const q = { ...snapshot, fetched: new Set([...snapshot.fetched, fetch]) };
+    const other = { repo: "other", ref: "PR-7" };
+    const parent = { ...other, ref: "PR-8" };
+    const parent_digest = digest(parent);
+    const donor = { ...other, attempt_key: "one", head: sha, parent_digest };
+    const rows = classify(
+      q,
+      { ...other, ref: `https://${fetch}/pull/7`, attempt_key: "one" },
+      donor,
+      { ...other, ref: raw, ref_identity: identity, attempt_key: "one" },
+      { ...other, attempt_key: "two", parent_digest: digest(donor) },
+      { ...other, attempt_key: "three", parent_digest },
+      { ...other, attempt_key: "three", head: sha },
+      ...(duplicated ? [parent, parent] : [parent]),
+    );
+    const local = ["unresolved", true, false, "project"];
+    const outside = ["distinct", false, false, undefined];
+    assert.deepEqual(
+      rows.slice(0, 6).map((r) => [r.relation, r.local, r.denyOnly, r.component]),
+      [
+        duplicated ? local : ["distinct", true, false, undefined],
+        local,
+        local,
+        duplicated ? outside : local,
+        duplicated ? outside : local,
+        local,
+      ],
+    );
+  });
+}
+
+void test("a unique direct parent still binds when it cites a duplicated digest", () => {
+  const { raw, identity, snapshot } = fixture("github.com");
+  const parent = { repo: "other", ref: "PR-8" };
+  const direct = { ref: raw, ref_identity: identity, parent_digest: digest(parent) };
+  const [bound] = classify(
+    snapshot,
+    { ref: "PR-9", parent_digest: digest(direct) },
+    direct,
+    parent,
+    parent,
+  );
+  assert.ok(bound);
+  assert.deepEqual(
+    [bound.direct, bound.relation, bound.local, bound.component],
+    [false, "unresolved", false, "authority"],
+  );
+});
+
 void test("derive legacy local labels without altering the row", () => {
   const { snapshot } = fixture("github.com");
   const raw = "my-topic";

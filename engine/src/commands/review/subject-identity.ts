@@ -122,6 +122,7 @@ function observe(q: SubjectSnapshot, req: SourceRow, [position, row]: Entry) {
     linkedOnly: linked !== undefined && !direct,
     attempt,
     conflict,
+    localityConflict: conflict,
     parent,
     ...loc,
   };
@@ -138,12 +139,14 @@ function resolveParents(rows: Observation[]) {
   for (const r of rows) parents.set(r.digest, parents.has(r.digest) ? null : { ...r });
   for (const r of rows) {
     const p = parents.get(r.parent ?? "");
+    r.localityConflict ||= p === null;
     if (!p || p.conflict || r.conflict || r.project === undefined || p.project !== r.project)
       continue;
     if (p.direct && p.position !== r.position) bound.add(r);
     if (
       !r.local &&
       p.local &&
+      parents.get(p.parent ?? "") !== null &&
       p.tokens.some((t) => r.tokens.some((u) => localityToken(t) === localityToken(u)))
     ) {
       r.local = true;
@@ -158,7 +161,7 @@ function indexEvidence(rows: Observation[]) {
   const key = (r: Observation, t: string, a?: string) =>
     JSON.stringify([r.project, localityToken(t), a]);
   for (const r of rows) {
-    if (!r.local || r.conflict || r.project === undefined || r.linkedOnly) continue;
+    if (!r.local || r.localityConflict || r.project === undefined || r.linkedOnly) continue;
     for (const token of r.tokens)
       for (const attempt of new Set([undefined, r.attempt])) {
         const k = key(r, token, attempt);
@@ -168,7 +171,7 @@ function indexEvidence(rows: Observation[]) {
       }
   }
   for (const r of rows) {
-    if (r.local || r.conflict) continue;
+    if (r.local || r.localityConflict) continue;
     for (const token of r.tokens) {
       const group = groups.get(key(r, token, r.attempt));
       if (!group) continue;
