@@ -101,7 +101,7 @@ void test("probe and asset writers defer unsupported forms before any lock or wr
   const initial = tree(home);
   const deferrals: [string, string[], string][] = [
     ["exhaust", ["alpha", "limit", "--unknown"], "flag --unknown"],
-    ["failure", ["boom", "--ref", "x", "--unknown"], "unsupported flag --unknown"],
+    ["failure", ["boom", "--ref", "x", "--help"], "help needs Python"],
     ["followups", ["--unknown"], "unsupported flag --unknown"],
     ["probe", ["--available", "alpha"], "probe --available needs discovery"],
     ["probe", ["--capabilities", "--fresh"], "probe option needs argparse or the Python probe"],

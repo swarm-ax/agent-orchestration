@@ -16,17 +16,20 @@ from tests._engine_publish import GROUPS, HASH, LIVE, TARGETS, EnginePublishCase
 class EnginePublishGates(EnginePublishCase):
     def test_permissions_and_gate(self):
         self.assertIn("push: { branches: [main] }", self.verify)
-        for job in (self.verify, self.build, self.assemble):
+        for job in (self.verify, self.builder, self.call, self.prebuilt):
             self.assertNotIn(": write", job)
             self.assertNotIn("gh release create", job)
             self.assertNotIn("actions/attest", job)
         self.assertNotIn("gh release create", self.attest)
         self.assertNotIn("actions/attest@", self.publish)
-        self.assertIn("    needs: [verify, assemble]\n", self.publish)
+        self.assertIn("    needs: [verify, build, prebuilt]\n", self.publish)
         self.assertIn("    needs: [verify, publish-release]\n", self.attest)
         self.assertEqual(self.workflow.count(LIVE), 3)
-        self.assertNotIn("secrets", self.workflow)
-        for action in re.findall(r"uses: (\S+)", self.workflow):
+        self.assertNotIn("secrets", self.workflow + self.builder)
+        for action in re.findall(r"(?m)^ *(?:- )?uses: (\S+)", self.workflow + self.builder):
+            if action.startswith("./"):
+                self.assertEqual(action, "./.github/workflows/engine-build.yml")
+                continue
             self.assertRegex(action, r"@[0-9a-f]{40}$")
 
     @unittest.skipUnless(yaml is not None, "requires PyYAML")
@@ -42,15 +45,19 @@ class EnginePublishGates(EnginePublishCase):
         sign = {"id-token": "write", "attestations": "write", "actions": "read"}
         self.assertEqual(parsed["permissions"], {"contents": "read"})
         self.assertEqual({name: job["permissions"] for name, job in parsed["jobs"].items()}, {
-            "verify": {**read, "attestations": "read"},
-            "build": {"contents": "read"},
-            "assemble": read,
+            "verify": {**read, "attestations": "read", "statuses": "read"},
+            "build": read,
+            "prebuilt": read,
             "publish-release": {"contents": "write", **sign},
             "attest-identity": {"contents": "read", **sign},
         })
+        builder = yaml.safe_load(self.builder)
+        self.assertEqual(builder["permissions"], {"contents": "read"})
+        self.assertEqual({name: job["permissions"] for name, job in builder["jobs"].items()},
+                         {"build": {"contents": "read"}, "engine-assemble": read})
         run_steps = []
-        for job_name, job in parsed["jobs"].items():
-            for idx, step in enumerate(job["steps"]):
+        for job_name, job in [*parsed["jobs"].items(), *builder["jobs"].items()]:
+            for idx, step in enumerate(job.get("steps", [])):
                 if "run" in step:
                     run_steps.append((job_name, idx, step["run"]))
                     self.assertNotIn("${{", step["run"], f"{job_name}.steps[{idx}]")
@@ -60,7 +67,9 @@ class EnginePublishGates(EnginePublishCase):
     @unittest.skipUnless(yaml is not None, "requires PyYAML")
     def test_publication_job_gates(self):
         jobs = yaml.safe_load(self.workflow)["jobs"]
-        upload = next(step for step in jobs["assemble"]["steps"] if step.get("id") == "upload")["if"]
+        upload = jobs["build"]["with"]["upload"]
+        assemble = yaml.safe_load(self.builder)["jobs"]["engine-assemble"]
+        self.assertEqual(next(step for step in assemble["steps"] if step.get("id") == "upload")["if"], "inputs.upload")
         for case, live, expected in (
             ("push to main", {}, True),
             ("live dispatch", {"event": "workflow_dispatch", "publish": True}, True),
@@ -77,9 +86,18 @@ class EnginePublishGates(EnginePublishCase):
                 self.assertEqual(self.condition(jobs["attest-identity"]["if"], self.context("success", **live)), expected)
         release = jobs["publish-release"]["if"]
         self.assertFalse(self.condition(release, self.context(already_published="true", build="")))
-        for job, needs in (("build", "verify"), ("assemble", ["verify", "build"]), ("publish-release", ["verify", "assemble"])):
+        for job, needs in (("build", "verify"), ("prebuilt", "verify"), ("publish-release", ["verify", "build", "prebuilt"])):
             self.assertEqual(jobs[job]["needs"], needs)
-            self.assertNotRegex(jobs[job].get("if", ""), r"cancelled|always|failure")
+            self.assertNotRegex(jobs[job].get("if", ""), r"always|failure")
+        for built, prebuilt, expected in (
+            ("success", "skipped", True), ("skipped", "success", True), ("skipped", "skipped", False),
+            ("failure", "skipped", False), ("skipped", "failure", False), ("cancelled", "skipped", False),
+        ):
+            with self.subTest(built=built, prebuilt=prebuilt):
+                self.assertEqual(self.condition(release, self.context(built=built, prebuilt=prebuilt)), expected)
+        self.assertFalse(self.condition(release, self.context(result="failure")))
+        self.assertFalse(self.condition(release, self.context(cancelled=True)))
+        self.assertEqual(jobs["prebuilt"]["if"], "needs.verify.outputs.prebuilt == 'true'")
         for outputs, builds in (({}, True), ({"already_published": "true", "build": ""}, False), ({"build": ""}, False)):
             self.assertEqual(self.condition(jobs["build"]["if"], self.context(**outputs)), builds)
         self.assertIn("!cancelled() && ", jobs["attest-identity"]["if"])
@@ -93,6 +111,8 @@ class EnginePublishGates(EnginePublishCase):
             ("engine unchanged in a dry run", "skipped", {"source_hash": ""}, False),
             ("verify failed", "skipped", {"already_published": "true", "result": "failure"}, False),
             ("run cancelled", "success", {"cancelled": True}, False),
+            ("already attested", "skipped", {"already_published": "true", "already_attested": "true", "build": ""}, False),
+            ("published, not attested", "skipped", {"already_published": "true", "already_attested": "false", "build": ""}, True),
         ):
             with self.subTest(case=case):
                 self.assertEqual(self.condition(jobs["attest-identity"]["if"], self.context(result, **options)), expected)
@@ -115,7 +135,9 @@ class EnginePublishGates(EnginePublishCase):
         parsed = yaml.safe_load(self.workflow)
         inputs = parsed[True]["workflow_dispatch"]["inputs"]
         self.assertEqual({name: (spec["type"], spec["default"]) for name, spec in inputs.items()},
-                         {"ref": ("string", "main"), "publish": ("boolean", False)})
+                         {"ref": ("string", "main"), "publish": ("boolean", False), "land_run_id": ("string", ""),
+                          "prebuilt_artifact": ("string", ""), "prebuilt_digest": ("string", ""),
+                          "request_id": ("string", "")})
         verify = parsed["jobs"]["verify"]
         target = "${{ steps.target.outputs.sha }}"
         self.assertEqual(verify["steps"][0]["id"], "target")
@@ -126,13 +148,16 @@ class EnginePublishGates(EnginePublishCase):
         content = next(step for step in verify["steps"] if step.get("id") == "release")
         self.assertEqual(content["env"]["TARGET_SHA"], target)
         needed = "${{ needs.verify.outputs.sha }}"
-        for name in ("build", "assemble"):
-            checkout, = (step for step in parsed["jobs"][name]["steps"] if "checkout" in step.get("uses", ""))
-            self.assertEqual(checkout["with"]["ref"], needed)
-        assets = next(step for step in parsed["jobs"]["assemble"]["steps"] if step.get("id") == "assets")
-        self.assertEqual(assets["env"]["TARGET_SHA"], needed)
+        builder = yaml.safe_load(self.builder)["jobs"]
+        self.assertEqual(parsed["jobs"]["build"]["with"]["sha"], needed)
+        for job, ref in ((builder["build"], "${{ inputs.sha }}"), (builder["engine-assemble"], "${{ inputs.sha }}"),
+                         (parsed["jobs"]["prebuilt"], needed)):
+            checkout, = (step for step in job["steps"] if "checkout" in step.get("uses", ""))
+            self.assertEqual(checkout["with"]["ref"], ref)
+        assets = next(step for step in builder["engine-assemble"]["steps"] if step.get("id") == "assets")
+        self.assertEqual(assets["env"]["TARGET_SHA"], "${{ inputs.sha }}")
         self.assertEqual(parsed["jobs"]["publish-release"]["env"]["TARGET_SHA"], "${{ needs.verify.outputs.sha }}")
-        self.assertNotIn("GITHUB_SHA", self.build + self.assemble + self.publish + self.attest)
+        self.assertNotIn("GITHUB_SHA", self.builder + self.prebuilt + self.publish + self.attest)
         self.assertIn('"$SOURCE_HASH" "$TARGET_SHA" "$GITHUB_RUN_ID"', self.assemble)
 
     def test_resolves_the_dispatch_ref_once(self):
@@ -192,6 +217,29 @@ gh() { echo "release not found"; return 1; }
                 self.assertEqual(result.returncode == 0, builds, result.stderr)
                 self.assertEqual("build=true" in (root / "output").read_text(), builds)
 
+    def test_oversized_archive_entries_are_refused_before_extraction(self):
+        script = 'gh() { cat fixture.zip; }\n' + self.script("Require the exact seven verified files")
+        binaries = [f"agent-orchestration-{name}" for name in [*TARGETS, "node.mjs"]]
+        for case, sizes in {
+            "binary": {binaries[0]: 256 * 1024 * 1024 + 1},
+            "manifest": {"manifest.json": 64 * 1024 + 1},
+            "total": dict.fromkeys(binaries, 220 * 1024 * 1024),
+        }.items():
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                with zipfile.ZipFile(root / "fixture.zip", "w") as archive:
+                    for name in ["manifest.json", *binaries]:
+                        archive.writestr(name, b"x")
+                data = bytearray((root / "fixture.zip").read_bytes())
+                for name, size in sizes.items():
+                    at = data.index(name.encode(), data.index(b"PK\x01\x02")) - 46
+                    data[at + 24:at + 28] = size.to_bytes(4, "little")
+                (root / "fixture.zip").write_bytes(data)
+                result = self.execute(script, root, ARTIFACT_ID="123", EXPECTED="a" * 64)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("exceeds its size limit", result.stderr)
+                self.assertFalse((root / "engine-assets").exists())
+
     @unittest.skipUnless(yaml is not None and shutil.which("jq") and shutil.which("unzip"),
                          "requires PyYAML, jq, and unzip")
     def test_push_and_dispatch_of_one_engine_publish_it_once(self):
@@ -203,9 +251,11 @@ gh() {
     "release view") [[ -d $STATE/release ]] || { echo "release not found"; return 1; }; echo "false 7" ;;
     "release create")
       mkdir "$STATE/release" || return 1
-      cp manifest.json "$STATE/release/"
+      cp manifest.json agent-orchestration-* "$STATE/release/"
       echo "$*" >> "$STATE/releases" ;;
-    "release download") cp "$STATE/release/manifest.json" "${@: -1}/" ;;
+    "release download")
+      if [[ $* == *" --pattern manifest.json "* ]]; then cp "$STATE/release/manifest.json" "${@: -1}/"
+      else cp "$STATE"/release/* "${@: -1}/"; fi ;;
     "attestation verify")
       [[ $3 != *skill-identity.txt ]] || {
         subject=$(sha256sum < "$3")
@@ -235,8 +285,14 @@ gh() {
                     sha = str(number) * 40
                     manifest = {"schema": 2, "source_hash": HASH, "head_sha": sha, "merge_group_run_id": "42",
                                 "release_tag": f"engine-src-{HASH}"}
-                    files = {"manifest.json": json.dumps(manifest).encode()}
-                    files.update({f"agent-orchestration-{name}": name.encode() for name in sorted([*TARGETS, "node.mjs"])})
+                    binaries = {f"agent-orchestration-{name}": name.encode() for name in sorted([*TARGETS, "node.mjs"])}
+                    base = f"https://github.com/example/repo/releases/download/engine-src-{HASH}"
+                    declared = {name: {"url": f"{base}/agent-orchestration-{name}", "bytes": len(name),
+                                       "sha256": hashlib.sha256(name.encode()).hexdigest()}
+                                for name in [*TARGETS, "node.mjs"]}
+                    manifest["node"] = declared.pop("node.mjs")
+                    manifest["assets"] = declared
+                    files = {"manifest.json": json.dumps(manifest).encode(), **binaries}
                     with zipfile.ZipFile(state / f"{number}.zip", "w") as archive:
                         for name, data in files.items():
                             archive.writestr(name, data)
@@ -256,6 +312,9 @@ gh() {
                 releases = (state / "releases").read_text().splitlines()
                 self.assertEqual(len(releases), 1)
                 self.assertIn(f"--target {'1' * 40} --latest=false", releases[0])
+                (state / "release/agent-orchestration-darwin-arm64").write_text("tampered")
+                with self.assertRaisesRegex(AssertionError, "manifest.json does not declare these files"):
+                    self.run_job("publish-release", contexts[1], Path(tmp) / "tampered", prelude)
                 actions = [json.loads(line) for line in (state / "actions").read_text().splitlines()]
                 self.assertEqual([name for name, _ in actions],
                                  ["actions/attest-build-provenance"] + ["actions/attest"] * identities)

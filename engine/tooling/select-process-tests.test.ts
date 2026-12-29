@@ -137,7 +137,8 @@ void test("real-repo table: leaf command, shared helper, test-only, docs-only, g
 
   const ignoredTable = (
     "README.md AGENTS.md CODING_STANDARDS.md LICENSE .gitignore ruff.toml skills-lock.json " +
-    "engine/README.md engine/.oxfmtrc.json engine/knip.json .github/pull_request_template.md " +
+    "engine/README.md engine/.oxfmtrc.json engine/knip.json engine/knip.config.ts " +
+    "engine/knip.d/my-pr.json .github/pull_request_template.md " +
     ".github/CODEOWNERS docs/note.md changes/sample.md .agents/skills/writing-for-agents/SKILL.md " +
     ".claude-plugin/plugin.json .github/ISSUE_TEMPLATE/bug.md " +
     "tools/added-comments/engine/src/sample.ts.json " +

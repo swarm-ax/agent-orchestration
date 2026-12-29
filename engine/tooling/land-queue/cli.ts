@@ -107,7 +107,10 @@ async function enqueue(deps: CliDeps, n: number, head: string, label: string) {
     await github.removeLabel(n, other);
   await github.addLabel(n, label);
   out(`enqueued: #${n} head=${head} label=${label}`);
-  return wake(deps);
+  const code = await wake(deps);
+  if (code === 0)
+    out(`next: run in background: node engine/tooling/land-queue/cli.ts wait ${n} --head ${head}`);
+  return code;
 }
 async function status({ github, readState, out }: CliDeps, json: boolean) {
   const wal = readState?.();

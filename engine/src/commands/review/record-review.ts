@@ -179,7 +179,10 @@ function tail(view: ReviewView, turn: TakenTurn, capped: Row, seen: CapHistory, 
   if (typeof ci === "string") return ci;
   effective = { ...effective, ...ci.fields };
   if (truthy(record.resolves))
-    effective = { ...effective, resolves: [...turn.saved, ...turn.added] };
+    effective = {
+      ...effective,
+      resolves: [...turn.saved, ...turn.added.map((run): unknown => run)],
+    };
   if (turn.effective.result !== "clean" && !Object.hasOwn(effective, "finding_classes"))
     put(effective, "finding_classes", null);
   return { effective, ci: { lines, failed: ci.failed, fixes: ci.fixes } };

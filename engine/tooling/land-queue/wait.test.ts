@@ -19,6 +19,7 @@ import {
   setup,
   unqueued,
 } from "./wait-fixture.ts";
+import { ejectionNext } from "./wait.ts";
 
 const cases = [
   {
@@ -31,7 +32,11 @@ const cases = [
     code: 1,
     over: unqueued,
     comments: [failure()],
-    human: `ejected: #5 head=${HEAD} reason=conflict job=${JOB}`,
+    human: [
+      `ejected: #5 head=${HEAD} reason=conflict job=${JOB}`,
+      "detail: Conflicting file",
+      `next: ${ejectionNext(5, HEAD, "conflict", JOB)}`,
+    ].join("\n"),
     json: {
       outcome: "ejected",
       pr: 5,
@@ -39,6 +44,7 @@ const cases = [
       reason: "conflict",
       jobUrl: JOB,
       details: ["Conflicting file"],
+      next: ejectionNext(5, HEAD, "conflict", JOB),
     },
   },
   {
@@ -104,7 +110,13 @@ void test("wait checks PRs in input order and exits when a middle PR is ejected"
     return pull(pr, pr === 20 ? unqueued : {});
   });
   assert.equal(await waiter.run("10", "20", "30", "10"), 1);
-  assert.deepEqual(waiter.lines, [`ejected: #20 head=${HEAD} reason=latest job=${JOB}`]);
+  assert.deepEqual(waiter.lines, [
+    [
+      `ejected: #20 head=${HEAD} reason=latest job=${JOB}`,
+      "detail: Conflicting file",
+      `next: ${ejectionNext(20, HEAD, "latest", JOB)}`,
+    ].join("\n"),
+  ]);
   assert.deepEqual(
     waiter.reads.map(([path]) => path),
     ["/pulls/10", "/pulls/20", "/pulls/30", events(20), "/issues/20/comments?per_page=100&page=1"],
@@ -254,7 +266,11 @@ void test("same-head re-enqueue discards old comments and waits for a new ejecti
     assert.deepEqual(waiter.sleeps, [3000]);
     assert.deepEqual(waiter.lines, [
       eject
-        ? `ejected: #5 head=${HEAD} reason=new failure job=${JOB}`
+        ? [
+            `ejected: #5 head=${HEAD} reason=new failure job=${JOB}`,
+            "detail: Conflicting file",
+            `next: ${ejectionNext(5, HEAD, "new failure", JOB)}`,
+          ].join("\n")
         : `withdrawn: #5 head=${HEAD}`,
     ]);
   }
@@ -306,4 +322,101 @@ void test("only timestamped bot comments can report an ejection", async () => {
     (await github.failureCommentsRest(5)).map((c) => c.reason),
     ["conflict"],
   );
+});
+
+void test("ejected output bounds details to 5 lines and tailors next step by reason", async () => {
+  const details = ["", "  one  ", "two", "three", "four", "five", "six", "seven"];
+  const comment = (reason: string) =>
+    bot(`<!-- ao-land-failure: 5:${HEAD}:req -->\n${reason}\n${details.join("\n")}\nJob: ${JOB}`);
+  const reasons = [
+    {
+      reason: "conflicts-with-base",
+      match: /resolve conflicts against the base branch.*enqueue 5 --head <new-head>/u,
+    },
+    {
+      reason: "conflicts-with-batch",
+      match:
+        /wait for the competing batch to land, resolve any conflicts with updated base.*enqueue 5 --head <new-head>/u,
+    },
+    {
+      reason: "unresolved-threads",
+      match: new RegExp(`resolve open review threads.*enqueue 5 --head ${HEAD}`, "u"),
+    },
+    {
+      reason: `functional-defect in batch b1 (#5)`,
+      match: new RegExp(`inspect ${JOB}, fix the defect.*enqueue 5 --head <new-head>`, "u"),
+    },
+    {
+      reason: "hold-label",
+      match: new RegExp(
+        `wait for the hold label to be removed, then re-enqueue with .*enqueue 5 --head ${HEAD}`,
+        "u",
+      ),
+    },
+    {
+      reason: "max-requeues",
+      match: new RegExp(
+        `inspect previous failures \\(see ${JOB}\\), push a new commit to reset the requeue limit.*enqueue 5 --head <new-head>`,
+        "u",
+      ),
+    },
+    {
+      reason: "ancestor-ejected:#12",
+      match:
+        /resolve or land ancestor PR #12 first, then re-enqueue with .*enqueue 5 --head <head>/u,
+    },
+    {
+      reason: "waiting-for-base:#12",
+      match:
+        /resolve or land ancestor PR #12 first, then re-enqueue with .*enqueue 5 --head <head>/u,
+    },
+    {
+      reason: "draft",
+      match: new RegExp(`fix draft \\(see ${JOB}\\), verify checks.*enqueue 5 --head ${HEAD}`, "u"),
+    },
+  ];
+  for (const { reason, match } of reasons) {
+    const text = setup((path) =>
+      path === events() ? [queued()] : path === COMMENTS ? [comment(reason)] : pull(5, unqueued),
+    );
+    assert.equal(await text.run("5"), 1);
+    const lines = (text.lines[0] ?? "").split("\n");
+    assert.equal(lines.length, 7);
+    assert.equal(lines[0], `ejected: #5 head=${HEAD} reason=${reason} job=${JOB}`);
+    assert.deepEqual(lines.slice(1, 6), [
+      "detail: one",
+      "detail: two",
+      "detail: three",
+      "detail: four",
+      "detail: five",
+    ]);
+    assert.match(lines[6] ?? "", /^next: /u);
+    assert.match(lines[6] ?? "", match);
+
+    const json = setup((path) =>
+      path === events() ? [queued()] : path === COMMENTS ? [comment(reason)] : pull(5, unqueued),
+    );
+    assert.equal(await json.run("5", "--json"), 1);
+    assert.equal(json.lines.length, 1);
+    const parsed = JSON.parse(json.lines[0] ?? "") as { outcome: string; next: string };
+    assert.equal(parsed.outcome, "ejected");
+    assert.match(parsed.next, match);
+  }
+});
+
+void test("ejectionNext omits empty or whitespace jobUrl cleanly", () => {
+  for (const empty of ["", "   "]) {
+    assert.equal(
+      ejectionNext(5, HEAD, "functional-defect in batch b1 (#5)", empty),
+      "inspect the failed job, fix the defect, pass CI and review, then re-enqueue with node engine/tooling/land-queue/cli.ts enqueue 5 --head <new-head>",
+    );
+    assert.equal(
+      ejectionNext(5, HEAD, "max-requeues", empty),
+      "inspect previous failures, push a new commit to reset the requeue limit, pass CI and review, then re-enqueue with node engine/tooling/land-queue/cli.ts enqueue 5 --head <new-head>",
+    );
+    assert.equal(
+      ejectionNext(5, HEAD, "draft", empty),
+      `fix draft, verify checks, then re-enqueue with node engine/tooling/land-queue/cli.ts enqueue 5 --head ${HEAD}`,
+    );
+  }
 });

@@ -263,7 +263,7 @@ const earlyDefers: EarlyCase[] = [
     home: { "ledger.jsonl": "", "ledger.jsonl.order": "" },
   },
   {
-    name: "a different observed turn defers before reading a split ledger",
+    name: "a split ledger defers before resolving a different observed turn",
     args: [
       "--ref",
       ref,
@@ -274,9 +274,16 @@ const earlyDefers: EarlyCase[] = [
       "--worker-run",
       "other",
     ],
-    reason: "observed binding needs Python",
+    reason: "unsupported ledger layout",
     home: { "ledger.jsonl": "", "ledger.jsonl.order": "" },
-    work: { "seen.json": JSON.stringify({ run: "actual" }) },
+    work: {
+      "seen.json": JSON.stringify({
+        run: "actual",
+        provider: "claude",
+        model: "claude-opus-5-5",
+        effort: "high",
+      }),
+    },
   },
   ...[
     { name: "tilde", path: "~/seen.json", reason: "observed or resumed" },

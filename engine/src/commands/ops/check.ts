@@ -1,6 +1,6 @@
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { parseArgs, unhintedFlag, type Parsed, type Spec } from "./argv.ts";
-import { plainAssets, rejected } from "./check-data.ts";
+import { plainAssets, rejected, transferring } from "./check-data.ts";
 import { ghWarning, plainAccounts, plainPolicy, recentInstall } from "./check-host.ts";
 import {
   baseLineage,
@@ -60,7 +60,10 @@ export function checkedAssets(
   const example = bundledExample();
   if (!plainCatalogRules(catalog)) deferNow("the catalog needs Python's report");
   if (!plainBaseCatalog(shipped, now)) deferNow("the catalog needs Python's report");
-  if (!plainAssets(checked, example, catalog)) deferNow("the assets file needs the full check");
+  if (!plainAssets(checked, example, catalog))
+    deferNow(
+      transferring(assets) ? "repository transfers" : "the assets file needs the full check",
+    );
   if (local === undefined && !catalogFresh(shipped, now)) deferNow("a catalog index is stale");
   return { assets, catalog, local };
 }

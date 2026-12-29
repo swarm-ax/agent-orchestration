@@ -197,7 +197,11 @@ export function runCapLock<T>(
 
 export function capIo(t: rev.CapTurn, cwd: string, env: h.Env, admission?: Admission): CapIo {
   const [al, f] = [io.repoAliases(t.assets.map), io.forge.nodeStateFiles(cwd)];
-  const w = io.reviewWriter(t.path, t.assets, { env, skillVersion: h.installedVersion() });
+  const w = io.reviewWriter(
+    t.path,
+    { map: t.assets.map, text: t.assets.text },
+    { env, skillVersion: h.installedVersion() },
+  );
   const append = (row: rev.Row, ready: () => void): void => {
     const held = w(
       io.decorateLocal(row, t.a.ref, admission?.identity),

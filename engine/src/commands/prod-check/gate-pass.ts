@@ -8,7 +8,7 @@ import { prepareCommandGate } from "../ledger/command-gate.ts";
 import { indexedLedger } from "../ledger/gate-context.ts";
 import type { Flags } from "../shared/argv.ts";
 import { deferNow } from "../shared/result.ts";
-import type { Scope } from "./host.ts";
+import type { policyAt, Scope } from "./host.ts";
 
 const isoPattern = pythonRegex(
   String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,6})?(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])?\Z`,
@@ -86,31 +86,33 @@ export function gatePass(
   flags: Flags,
   scope: Scope,
   root: string,
-  patterns: string[],
+  patterns: string[] | undefined,
   clock: () => GateTime,
   prod?: Production,
-  holdReason?: string,
+  hold?: { reason: string; policy?: ReturnType<typeof policyAt> },
 ): string[] {
   const indexed = indexedLedger(scope);
   const ledger =
-    indexed ??
-    (holdReason === undefined ? undefined : join(dirname(scope.assetsPath), "ledger.jsonl"));
+    indexed ?? (hold === undefined ? undefined : join(dirname(scope.assetsPath), "ledger.jsonl"));
   if (ledger === undefined) return [];
   const wallClock = (text(flags, "--now") ?? "") === "";
   const lockedClock = wallClock && prod === undefined;
   if (wallClock && scope.env.TZ !== process.env.TZ) return deferNow("the time zone needs Python");
   // For a non-production target Python samples the wall clock under the index lock.
   const time = lockedClock ? undefined : clock();
-  const { inputs, grants } = productionGateInputs(flags, patterns, prod, time);
-  // After locked admission, a telemetry error is a warning on the passing decision.
-  return prepareCommandGate(scope, ledger, {
+  const { inputs, grants } = productionGateInputs(flags, patterns ?? [], prod, time);
+  const record = prepareCommandGate(scope, ledger, {
     gate: "prod-check",
     label: text(flags, "--target") ?? "",
     root,
     now: "",
     ...(time === undefined ? {} : { preciseNow: time.iso }),
-    ...(holdReason === undefined ? {} : { hold: { reason: holdReason } }),
+    ...(hold === undefined ? {} : { hold: { reason: hold.reason } }),
+    ...(hold?.policy === undefined ? {} : { policy: hold.policy }),
+    ...(patterns === undefined ? { omitInputs: true } : {}),
     inputs,
     grants,
-  })(() => true);
+  });
+  // Any failure to record a hold is a warning. A pass can still defer until its locked admission.
+  return hold === undefined ? record(() => true) : record();
 }

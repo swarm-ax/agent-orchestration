@@ -90,6 +90,11 @@ export function runFailureCommand(argv: readonly string[], env: fa.FailureEnv): 
       p.assets === undefined ? env.assetsPath : fa.resolveFrom(env.cwd, p.assets),
     ];
     const repoDir = fa.resolveRepoDir(env.cwd, p.repo, env.env);
+    if ((p.ref ?? "") === "")
+      return res.handled(1, [
+        "error: --ref <item> is required (a short label, no paths)",
+        "action: rerun failure with --ref <item>",
+      ]);
     const loaded = fp.loadPolicyKnown(
       p.known,
       p.repo,

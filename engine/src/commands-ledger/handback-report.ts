@@ -33,6 +33,7 @@ const JSON_SCALAR = pythonRegex(
 );
 const RUN_ID_EXPECTED =
   "a turn ID of 1\u2013200 characters matching [A-Za-z0-9._:/-]+ after up to four percent decodes (%XX)";
+const EFFECTIVE_EXPECTED = "provider:model@effort with a recognized effort";
 
 export type ReportRequest = {
   ref: string;
@@ -40,7 +41,11 @@ export type ReportRequest = {
   expectPr: boolean;
   designBlock: boolean;
   runId: string;
+  effective?: string;
+  invalidEffective?: boolean;
+  repo?: string;
   receipt: string;
+  hasIntakeFlags?: boolean;
   /** `orch.py handback ...` as the corrective command spells it, without `--design-block`. */
   rerun: () => string;
   /** Checkout `Repo-name` / `origin` fallback when remotes do not match. */
@@ -120,6 +125,8 @@ type Delivered = { urls: string[]; shas: string[]; final: string | undefined };
 function delivered(env: LedgerEnv, request: ReportRequest, text: string): Delivered {
   const found = scan(text);
   const named = found.finals.length > 0 || found.matches.some((match) => match.url !== undefined);
+  if ((named || request.expectPr) && (request.repo ?? "") !== "")
+    deferNow("explicit --repo changes expected repository");
   const expected = named ? expectedRepo(env, request) : "";
   // A URL of another repository drops its whole match, the head that follows it included.
   const kept = found.matches.filter(
@@ -177,6 +184,7 @@ function maybeIntake(
   firstLine: number,
 ): LedgerCommandResult | undefined {
   if (request.receipt === "" && !text.includes("orch-receipt")) return undefined;
+  if (request.hasIntakeFlags === true) deferNow("receipt intake flags need Python");
   if (
     request.receipt !== "" &&
     !request.receipt.startsWith("~") &&
@@ -206,12 +214,20 @@ export function handbackReport(env: LedgerEnv, request: ReportRequest): LedgerCo
       `head SHAs: ${list(shas)} | final PR line: ${final === undefined ? "null" : JSON.stringify(final)} | ` +
       "delivery verified: no",
   ];
-  const invalidRunId =
-    !request.designBlock && request.runId !== "" && runKey(request.runId) === undefined;
-  if (invalidRunId)
+  const errors: string[] = [];
+  if (!request.designBlock) {
+    if (request.runId !== "" && runKey(request.runId) === undefined)
+      errors.push(`error: invalid --run-id ${pyRepr(request.runId)}; expected ${RUN_ID_EXPECTED}`);
+    const effective = request.effective ?? "";
+    if (request.invalidEffective === true)
+      errors.push(
+        `error: invalid --effective ${pyRepr(effective)}; expected ${EFFECTIVE_EXPECTED}`,
+      );
+  }
+  if (errors.length > 0)
     return handled(1, [
       ...header,
-      `error: invalid --run-id ${pyRepr(request.runId)}; expected ${RUN_ID_EXPECTED}`,
+      ...errors,
       `action: replace the invalid values and rerun ${request.rerun()}`,
     ]);
   const action = nextAction(request, status, declared, new Set(urls).size, detected, first + 1);
