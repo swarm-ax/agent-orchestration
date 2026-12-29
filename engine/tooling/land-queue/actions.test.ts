@@ -93,17 +93,42 @@ void test("keeps infrastructure precedence for an upload job with incomplete evi
   assert.equal(decide(BROKEN, jobs, 1), "backoff:infrastructure");
 });
 
-void test("blames a timeout by conclusion or annotation only with complete evidence", () => {
-  const notes = ["The job has exceeded the maximum execution time of 25m0s"];
-  for (const over of [
-    { conclusion: "timed_out", steps: [] },
-    { conclusion: "cancelled", steps: [], notes },
-  ]) {
-    const hung = job("validate / validate", over);
-    const results = { ...GREEN, validate: "cancelled" } as const;
-    assert.equal(decide(results, [hung]), "bisect:functional-defect");
+const TIMEOUT = "The job has exceeded the maximum execution time of 15m0s";
+const TIMEOUTS: Partial<Job>[] = [
+  { conclusion: "timed_out", notes: [] },
+  { conclusion: "cancelled", notes: [TIMEOUT, "The operation was canceled."] },
+];
+
+void test("retries a step-less timeout without blaming a pull request", () => {
+  const results = { ...GREEN, validate: "cancelled" } as const;
+  for (const over of TIMEOUTS) {
+    const hung = job("validate / validate", { ...over, steps: [] });
+    assert.equal(decide(results, [hung]), "retry-failed-jobs:environment");
+    assert.equal(decide(results, [hung], 1), "backoff:environment");
     const unknown = { ...hung, annotationsUnavailable: true };
     assert.equal(decide(results, [unknown]), "retry-failed-jobs:infrastructure");
+    assert.equal(decide(results, [unknown], 1), "backoff:infrastructure");
+    const cancelled = job("validate / shard", { conclusion: "cancelled", steps: [], notes: [] });
+    const seen = observeJobs({ validate: "cancelled" }, [hung, cancelled]);
+    assert.deepEqual(
+      seen.map((step) => step.conclusion),
+      ["timed_out"],
+    );
+  }
+});
+
+void test("bisects a step that failed before its job timed out", () => {
+  const steps = [{ name: "Tests", conclusion: "failure" }];
+  for (const { conclusion = null, notes = [] } of TIMEOUTS) {
+    const failed = (extra: string[] = [], annotationsUnavailable = false) => {
+      const over = { conclusion, steps, notes: [...notes, ...extra], annotationsUnavailable };
+      return decide(BROKEN, [job("typescript / ts-bridge", over)]);
+    };
+    assert.equal(failed(), "bisect:functional-defect");
+    assert.equal(failed([OOM]), "retry-failed-jobs:environment");
+    const lost = "The hosted runner lost communication with the server.";
+    assert.equal(failed([lost]), "retry-failed-jobs:infrastructure");
+    assert.equal(failed([], true), "retry-failed-jobs:infrastructure");
   }
 });
 
