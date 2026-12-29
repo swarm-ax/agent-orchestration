@@ -17,6 +17,7 @@ const LAUNCH_ARGS: ArgsSpec = {
     "--check-brief": null,
     "--brief-role": null,
     "--ref": null,
+    "--parent": null,
     "--out": null,
     "--run-id": null,
     "--resume": null,

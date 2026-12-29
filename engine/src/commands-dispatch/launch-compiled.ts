@@ -34,9 +34,11 @@ export type BriefOptions = {
   paths: readonly string[];
   phase?: string | undefined;
   ref?: string | undefined;
+  parent?: string | undefined;
   clock?: LaunchClock | undefined;
   ledger?: string | undefined;
 };
+
 export function requireBriefPaths(options: BriefOptions): void {
   try {
     briefMatchPaths(launchBriefPaths(options.paths));
@@ -66,6 +68,7 @@ export type LaunchInput = {
   fields: ReadonlyMap<string, string>;
   slug: string;
   phaseRef?: string | undefined;
+  parent?: string | null | undefined;
   repoDir: string;
   env: DispatchEnv;
   options: BriefOptions;
@@ -123,8 +126,6 @@ export function compileLaunch(
   const { spec, r, assets, fields, env, options, specAbs } = input;
   const ref = options.ref ?? input.phaseRef ?? input.slug;
   if (!["t3", "codex"].includes(r.harness)) deferNow("compiled text harness needs Python");
-  if ((env.env?.T3CODE_THREAD_ID ?? "") !== "" || (env.env?.CODEX_THREAD_ID ?? "") !== "")
-    deferNow("compiled launch needs coordinator identity");
   const aliases = repoAliases(assets);
   const repo = launchRepo(input, assets);
   const fail = (message: string) =>
@@ -149,6 +150,7 @@ export function compileLaunch(
     role: spec.role,
     header,
     harness: r.harness,
+    parent: input.parent ?? null,
     waitTable: waitTable(),
     selection: r.ref,
     acks:

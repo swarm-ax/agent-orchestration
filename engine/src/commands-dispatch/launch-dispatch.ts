@@ -173,7 +173,7 @@ function dispatchCheckedPlan(
   env: DispatchEnv,
   options: briefs.BriefOptions,
 ): DispatchResult {
-  const { spec, specAbs, target } = ready;
+  const { spec, specAbs, target, parent } = ready;
   requireSupportedSpec(spec, options);
   const assets = staticLaunchAssets(env.assetsPath, env);
   if (assets === undefined) deferNow("probe runs before launch resolution");
@@ -208,7 +208,7 @@ function dispatchCheckedPlan(
         );
   const rotationLimit = () => launchRotationLimit(assets);
   const built = buildPayload(
-    { spec, r, assets, fields, slug, repoDir, env, options, specAbs, rotationLimit },
+    { spec, r, assets, fields, slug, parent, repoDir, env, options, specAbs, rotationLimit },
     planPath,
     target,
   );

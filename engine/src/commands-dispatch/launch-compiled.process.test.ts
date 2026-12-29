@@ -201,7 +201,6 @@ await test("unsupported compiled shapes defer before payload or receipt", (t) =>
   for (const flags of [
     ["--paths", "../outside"],
     ["--run-id", "custom"],
-    ["--parent", "invalid parent"],
   ]) {
     const result = runLaunch(["task.launch.yaml", ...flags], ctx);
     assert.equal(result.status, "defer");
@@ -209,6 +208,218 @@ await test("unsupported compiled shapes defer before payload or receipt", (t) =>
     assert.ok(!existsSync(ctx.payload) && !existsSync(ctx.file));
   }
 });
+
+const parentCases: Array<{
+  name: string;
+  args: string[];
+  extraEnv?: Record<string, string>;
+  seed?: boolean;
+  expectCoordinator?: string | null;
+  expectAntibodies?: boolean;
+  expectDefer?: boolean;
+  noRepo?: boolean;
+}> = [
+  {
+    name: "T3CODE_THREAD_ID with matching path antibodies",
+    args: ["--paths", "./src/a.ts"],
+    extraEnv: { T3CODE_THREAD_ID: "t3-coord-1" },
+    seed: true,
+    expectCoordinator: "t3-coord-1",
+    expectAntibodies: true,
+  },
+  {
+    name: "CODEX_THREAD_ID with matching path antibodies",
+    args: ["--paths", "src/a.ts"],
+    extraEnv: { CODEX_THREAD_ID: "codex-coord-1" },
+    seed: true,
+    expectCoordinator: "codex-coord-1",
+    expectAntibodies: true,
+  },
+  {
+    name: "T3CODE_THREAD_ID wins over CODEX_THREAD_ID",
+    args: ["--paths", "src/a.ts"],
+    extraEnv: { T3CODE_THREAD_ID: "t3-first", CODEX_THREAD_ID: "codex-second" },
+    expectCoordinator: "t3-first",
+  },
+  {
+    name: "explicit --parent overrides both env vars",
+    args: ["--parent", "explicit-parent", "--paths", "src/a.ts"],
+    extraEnv: { T3CODE_THREAD_ID: "t3-first", CODEX_THREAD_ID: "codex-second" },
+    expectCoordinator: "explicit-parent",
+  },
+  {
+    name: "env thread id is trimmed",
+    args: ["--paths", "src/a.ts"],
+    extraEnv: { T3CODE_THREAD_ID: "  t3-trimmed  " },
+    expectCoordinator: "t3-trimmed",
+  },
+  {
+    name: "whitespace-only T3CODE_THREAD_ID falls through to CODEX_THREAD_ID",
+    args: ["--paths", "src/a.ts"],
+    extraEnv: { T3CODE_THREAD_ID: "   ", CODEX_THREAD_ID: "codex-fallback" },
+    expectCoordinator: "codex-fallback",
+  },
+  {
+    name: "invalid T3CODE_THREAD_ID drops coordinator without falling back",
+    args: ["--paths", "src/a.ts"],
+    extraEnv: { T3CODE_THREAD_ID: "bad space", CODEX_THREAD_ID: "codex-fallback" },
+    expectCoordinator: null,
+  },
+  {
+    name: "over-200-char env thread id drops coordinator without error",
+    args: ["--paths", "src/a.ts"],
+    extraEnv: { T3CODE_THREAD_ID: "x".repeat(201) },
+    expectCoordinator: null,
+  },
+  {
+    name: "AGENT_ORCHESTRATION_HARNESS=codex picks CODEX_THREAD_ID",
+    args: ["--paths", "src/a.ts"],
+    extraEnv: {
+      AGENT_ORCHESTRATION_HARNESS: "codex",
+      T3CODE_THREAD_ID: "t3-first",
+      CODEX_THREAD_ID: "codex-picked",
+    },
+    expectCoordinator: "codex-picked",
+  },
+  {
+    name: "AGENT_ORCHESTRATION_HARNESS=custom ignores thread env vars",
+    args: ["--paths", "src/a.ts"],
+    extraEnv: { AGENT_ORCHESTRATION_HARNESS: "custom", T3CODE_THREAD_ID: "t3-ignored" },
+    expectCoordinator: null,
+  },
+  {
+    name: "empty --parent falls through to T3CODE_THREAD_ID",
+    args: ["--parent", "", "--paths", "src/a.ts"],
+    extraEnv: { T3CODE_THREAD_ID: "t3-after-empty" },
+    expectCoordinator: "t3-after-empty",
+  },
+  {
+    name: "200-char --parent succeeds",
+    args: ["--parent", "p".repeat(200), "--paths", "src/a.ts"],
+    expectCoordinator: "p".repeat(200),
+  },
+  {
+    name: "no env and no --parent omits coordinator",
+    args: ["--paths", "src/a.ts"],
+    expectCoordinator: null,
+  },
+  {
+    name: "invalid --parent with space fails before Repo-name check",
+    args: ["--parent", "invalid parent"],
+    noRepo: true,
+  },
+  {
+    name: "invalid --parent with control char fails",
+    args: ["--parent", "bad\x07id"],
+  },
+  {
+    name: "invalid --parent over 200 chars fails",
+    args: ["--parent", "p".repeat(201)],
+  },
+  {
+    name: "invalid --parent whitespace-only fails",
+    args: ["--parent", "   "],
+  },
+  {
+    name: "invalid --parent with --print-brief prints action to stderr",
+    args: ["--print-brief", "--harness", "t3", "--parent", "bad,id"],
+  },
+  {
+    name: "NBSP-padded T3CODE_THREAD_ID is trimmed like Python",
+    args: ["--paths", "src/a.ts"],
+    extraEnv: { T3CODE_THREAD_ID: "\u00A0t3-valid\u00A0" },
+    expectCoordinator: "t3-valid",
+  },
+  {
+    name: "NEL-padded T3CODE_THREAD_ID is trimmed like Python",
+    args: ["--paths", "src/a.ts"],
+    extraEnv: { T3CODE_THREAD_ID: "\u0085t3-nel\u0085" },
+    expectCoordinator: "t3-nel",
+  },
+  {
+    name: "ideographic-space-padded T3CODE_THREAD_ID is trimmed like Python",
+    args: ["--paths", "src/a.ts"],
+    extraEnv: { T3CODE_THREAD_ID: "\u3000t3-full\u3000" },
+    expectCoordinator: "t3-full",
+  },
+  {
+    name: "NBSP-padded explicit --parent defers to Python for exact rejection",
+    args: ["--parent", "\u00A0t3-valid\u00A0"],
+    expectDefer: true,
+  },
+  {
+    name: "non-ASCII U+1FAEA explicit --parent defers to Python",
+    args: ["--parent", "t3-\u{1FAEA}"],
+    expectDefer: true,
+  },
+  {
+    name: "non-ASCII U+1FAEA T3CODE_THREAD_ID defers to Python",
+    args: ["--paths", "src/a.ts"],
+    extraEnv: { T3CODE_THREAD_ID: "t3-\u{1FAEA}" },
+    expectDefer: true,
+  },
+];
+
+for (const tc of parentCases) {
+  await test(`coordinator parent parity: ${tc.name}`, (t) => {
+    const ctx = box(t);
+    const { cwd, file, payload } = ctx;
+    const env = { ...ctx.env, ...tc.extraEnv };
+    if (tc.noRepo === true) writeFileSync(join(cwd, ".agents/orchestration.md"), "");
+    const seed = tc.seed === true ? JSON.stringify(review) + "\n" : "";
+    if (seed) writeFileSync(file, seed);
+    const args = ["task.launch.yaml", ...tc.args];
+    const py = spawnSync("python3", [skillFile("scripts/orch.py"), "launch", ...args], {
+      cwd,
+      env,
+      encoding: "utf8",
+    });
+    const read = () => (existsSync(payload) ? readFileSync(payload, "utf8") : undefined);
+    const expected = read();
+    const receipt = () =>
+      JSON.parse(readFileSync(file, "utf8").trim().split("\n").at(-1) ?? "") as Record<
+        string,
+        unknown
+      >;
+    const prior = expected === undefined ? undefined : receipt();
+    if (prior) t.mock.timers.enable({ apis: ["Date"], now: Date.parse(String(prior.ts)) });
+    rmSync(payload, { force: true });
+    if (seed) writeFileSync(file, seed);
+    else rmSync(file, { force: true });
+    const result = runLaunch(args, { ...ctx, env });
+    if (tc.expectDefer === true) {
+      assert.equal(result.status, "defer", JSON.stringify(result));
+      assert.equal(existsSync(payload), false);
+      assert.equal(existsSync(file), Boolean(seed));
+      if (tc.name.includes("explicit --parent")) assert.equal(py.status, 1);
+      else assert.equal(py.status, 0);
+      return;
+    }
+    assert.equal(result.status, "handled", JSON.stringify(result));
+    assert.equal(result.exitCode, py.status, py.stdout + py.stderr);
+    assert.equal(result.stderr, py.stderr);
+    if (prior) {
+      const actual = receipt();
+      assert.equal(
+        result.stdout,
+        py.stdout.replaceAll(String(prior.run_id), String(actual.run_id)),
+      );
+      for (const row of [prior, actual])
+        for (const key of ["run_id", "ts", "idempotency_key"]) delete row[key];
+      assert.deepEqual(actual, prior);
+      const parsedPayload = JSON.parse(expected ?? "{}") as { message?: string };
+      const body = String(parsedPayload.message ?? "");
+      if (tc.expectCoordinator === null) assert.ok(!body.includes("COORDINATOR:"));
+      else if (tc.expectCoordinator !== undefined)
+        assert.ok(body.includes(`COORDINATOR: ${tc.expectCoordinator}`));
+      if (tc.expectAntibodies === true) assert.ok(body.includes("PATH ANTIBODIES:"));
+    } else {
+      assert.equal(result.stdout, py.stdout);
+      assert.equal(existsSync(file), Boolean(seed));
+    }
+    assert.equal(read(), expected);
+  });
+}
 
 await test("an unsupported ledger timestamp defers without publishing a payload", (t) => {
   const ctx = box(t);

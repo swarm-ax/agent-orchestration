@@ -139,6 +139,7 @@ function runSpecLaunch(
       language: flagOf(flags, "--conversation-language"),
       phase: flagOf(flags, "--phase"),
       ref: flagOf(flags, "--ref"),
+      parent: flagOf(flags, "--parent"),
       clock,
       ledger,
     },
