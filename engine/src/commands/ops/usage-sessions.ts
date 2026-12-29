@@ -15,6 +15,7 @@ import {
   metric,
   rowsOf,
   stampOf,
+  validRunId,
   tryStampOf,
   type Obj,
   type Observation,
@@ -31,7 +32,7 @@ import {
 } from "./usage-store.ts";
 
 export { importAntigravity } from "./usage-antigravity.ts";
-export { floatRepr, tryStampOf } from "./usage-codex.ts";
+export { floatRepr, tryStampOf, validRunId } from "./usage-codex.ts";
 
 export type SessionRow = {
   key: string;
@@ -49,7 +50,6 @@ const COUNTERS = words(
 );
 const ASCII = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
 const ID = pythonRegex(String.raw`^[A-Za-z0-9._:-]{1,200}\Z`);
-const RUN = pythonRegex(String.raw`^[A-Za-z0-9._:/-]{1,200}\Z`);
 const MODEL = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,199}\Z`);
 /** The YAML reader folds `1234.0` into an integer, unlike Python: only `: 1234` on one line passes. */
 const ODD_WINDOW = pythonRegex(
@@ -351,9 +351,7 @@ export function sessionRows(capture: Capture): { rows: SessionRow[]; invalid: nu
   for (const path of sessionFiles(root, claude ? "" : "rollout-")) {
     const read = rowsOf(readSession(path, limit));
     for (const seen of claude ? claudeRequests(read) : codexTurns(read)) {
-      // A percent-encoded ID may still be valid to Python.
-      if (!claude && seen.run?.includes("%") === true) deferNow("an encoded turn ID needs Python");
-      if (seen.run === undefined || !RUN.test(seen.run)) invalid++;
+      if (!validRunId(seen.run)) invalid++;
       else rows.push(entryOf(source, seen.run, seen, lookup));
     }
   }
@@ -483,8 +481,6 @@ export function mappedSessionRows(
     for (const path of sessionFiles(root, claude ? "" : "rollout-")) {
       const read = rowsOf(readSession(path, limit));
       for (const seen of claude ? claudeRequests(read, record) : codexTurns(read, record)) {
-        if (!claude && seen.run?.includes("%") === true)
-          deferNow("an encoded turn ID needs Python");
         spool.write(seen);
       }
     }
@@ -493,7 +489,7 @@ export function mappedSessionRows(
     const rows: SessionRow[] = [];
     for (const line of spool.readLines()) {
       const seen = JSON.parse(line) as Observation;
-      if (seen.run === undefined || !RUN.test(seen.run)) {
+      if (!validRunId(seen.run)) {
         invalid++;
         continue;
       }

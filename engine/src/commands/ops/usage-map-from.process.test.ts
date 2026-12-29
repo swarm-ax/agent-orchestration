@@ -210,12 +210,12 @@ void test("MappedUsageSpool cleans up spillDir when openSync throws after mkdtem
   );
 });
 
-void test("spill followed by CRLF ledger defer leaves writeGuard clear and removes temp dir", () => {
+void test("spill followed by malformed ledger defer leaves writeGuard clear and removes temp dir", () => {
   const dir = sandbox({
-    name: "spill-crlf-defer",
+    name: "spill-malformed-defer",
     files: {
       [`${PROJECTS}p/s.jsonl`]: claudeRow("first") + claudeRow("second"),
-      [LEDGER]: '{"event":"usage","run_key":"k"}\r\n',
+      [LEDGER]: "{bad}\n",
     },
   });
   const before = new Set(spoolDirs());
@@ -238,7 +238,7 @@ void test("spill followed by CRLF ledger defer leaves writeGuard clear and remov
       () => {
         appendBulk(
           join(dir, LEDGER),
-          envFor(dir, { name: "spill-crlf-defer" }),
+          envFor(dir, { name: "spill-malformed-defer" }),
           rows.map(({ key, body, usedMapping, isUnknown }) => ({
             key,
             usedMapping,
@@ -248,7 +248,8 @@ void test("spill followed by CRLF ledger defer leaves writeGuard clear and remov
           100,
         );
       },
-      (error: unknown) => error instanceof Error && error.message.includes("ledger needs Python"),
+      (error: unknown) =>
+        error instanceof Error && error.message.includes("ledger row needs Python"),
     );
     assert.equal(writeGuard(["usage", "--from", "claude"]), undefined);
     assert.deepEqual(
@@ -293,6 +294,20 @@ const parityScenarios: Scenario[] = [
       "work/sessions/other.jsonl": claudeRow("dup-1", "session-a"),
     },
     args: mapArgs,
+  },
+  {
+    name: "mapped codex preserves encoded turn spelling",
+    from: "codex",
+    files: mappedFiles(
+      codexRollout("cli", false).replaceAll("turn-1", "turn%2D1"),
+      [baseThread],
+      undefined,
+      {
+        file: "rollout-a.jsonl",
+      },
+    ),
+    args: mapArgs,
+    runs: 2,
   },
   {
     name: "mapped codex capture without tier matches Python",
