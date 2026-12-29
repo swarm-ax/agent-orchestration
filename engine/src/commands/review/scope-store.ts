@@ -1,6 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
+import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { plainLabel, refIdentity, safeRef } from "../ledger/attempt.ts";
 import { appendPreflight, ledgerPath } from "../ledger/store.ts";
@@ -18,6 +19,14 @@ type Receipt = Record<string, string> & {
   role: string;
   family: string;
 };
+
+/** The only new spellings answered here: ASCII words one space apart. */
+const WORDS = pythonRegex(String.raw`^[A-Za-z][A-Za-z0-9_-]*(?: [A-Za-z0-9_-]+)*\Z`);
+/**
+ * Python reads `a-pull-b` as a flattened forge URL and takes `item` for no ref at all: a repeat
+ * does not find the first receipt, and forge rows can hold it.
+ */
+const UNPROVEN = pythonRegex(String.raw`pull|issue|merge_request|^item\Z`, "i");
 
 const names = (name: unknown, raw: string, key: string): boolean =>
   h.isStr(name) && (name === raw || cleanRef(name) === key);
@@ -69,12 +78,12 @@ export function recordScope(
   now: unknown,
   lines: string[],
 ): CommandResult {
-  // Python files a label under `_clean_ref` and keeps it as typed in the identity. A numbered or
-  // forge spelling also meets the plan and claim rules, which stay with Python.
+  // Python files a label under `_clean_ref` and keeps it as typed in the identity. Anything that may
+  // name a forge item, a path or a number stays with Python's claim and plan rules.
   const raw = typed.ref;
   const clean = cleanRef(raw) ?? "";
-  if (h.CTRL.test(raw) || !(safeRef(raw) || plainLabel(raw, clean)))
-    return { status: "defer", reason: "scope non-local ref" };
+  const known = safeRef(raw) || (WORDS.test(raw) && plainLabel(raw, clean));
+  if (!known || UNPROVEN.test(clean)) return { status: "defer", reason: "scope non-local ref" };
   const row = { ...typed, ref: clean };
   const ok = {
     status: "handled" as const,

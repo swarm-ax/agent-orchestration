@@ -457,7 +457,7 @@ void test("scope receipt errors and pre-lock deferrals leave no ledger or locks"
     ]),
   ]);
   compareScope([["--base", "HEAD", ...authorFlags]], dirtyRepo.dir);
-  for (const ref of ["https://u:pass@host/path?token=synthetic#part", "acme/widget#4"]) {
+  for (const ref of ["https://u:pass@host/path?token=synthetic#part", "a/b"]) {
     const result = routeScope(["--base", "HEAD", ...authorFlags.with(1, ref)]);
     assert.equal(result.status, "defer");
     for (const secret of ["pass", "synthetic"]) assert.ok(!JSON.stringify(result).includes(secret));

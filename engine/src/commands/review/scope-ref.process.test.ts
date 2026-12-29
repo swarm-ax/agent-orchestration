@@ -70,10 +70,9 @@ const rows = (path: string): Row[] =>
 
 const local = (id: string) => ({ version: 1, kind: "local", namespace: "widget", local_id: id });
 const WIRED: readonly (readonly [string, string, object])[] = [
-  ["a/b", "a-b", local("a/b")],
   ["item 1", "item-1", local("item 1")],
-  ["fix:x", "fix:x", local("fix:x")],
-  ["é x", "x", local("é x")],
+  ["wave 3 retro", "wave-3-retro", local("wave 3 retro")],
+  ["my_task b-2", "my_task-b-2", local("my_task b-2")],
 ];
 
 for (const [ref, filed, identity] of WIRED)
@@ -91,9 +90,9 @@ for (const [ref, filed, identity] of WIRED)
 
 void test("scope repeats a plain label once and refuses another author", () => {
   const path = seeded([]);
-  const first = run("a/b", path).result;
-  assert.deepEqual(run("a/b", path).result, first);
-  const other = run("a/b", path, "low").result;
+  const first = run("item 1", path).result;
+  assert.deepEqual(run("item 1", path).result, first);
+  const other = run("item 1", path, "low").result;
   assert.equal(other.status === "handled" && other.exitCode, 1);
   assert.equal(rows(path).length, 1);
 });
@@ -106,26 +105,60 @@ const receipt = (ref: string, identity?: object, event = "implementation") => ({
   head,
   ...(identity === undefined ? {} : { ref_identity: identity }),
 });
+const ITEM = "github.com/acme/widget#12";
+const forge = {
+  version: 1,
+  authority: "github.com",
+  repo_path: "acme/widget",
+  kind: "pr",
+  item_id: "12",
+  proof: { fetch: "github.com/acme/widget" },
+};
+const capped = [{ ...receipt(ITEM, forge, "review-cap"), decision: "close-and-redesign" }];
+const planned = [
+  receipt("topic", local("topic")),
+  { ...receipt("topic", local("topic"), "review-round"), result: "clean" },
+];
+// Spellings Python may read as a forge item, or whose repeat it does not recognise.
+const UNPROVEN = [
+  "acme/widget/pull/12",
+  "acme/widget/issues/12",
+  "acme-widget-pull-12",
+  "acme widget pull 12",
+  "a pull b",
+  "a_b issues",
+  "item",
+  "acme/widget",
+  "fix/x",
+  "a\\b",
+  "github.com widget",
+  "x@y",
+  "a?b",
+  "fix:x",
+  "v1.2 rc",
+  "a  b",
+  "é x",
+  "a\u00a0b",
+  "a\u200bb",
+  "a\tb",
+  " pad ",
+  "x#1",
+  "#12",
+  "12",
+  "pr-3",
+  "PR 3",
+  "acme/widget#4",
+  "x".repeat(64),
+];
 const DEFERRED: readonly (readonly [string, readonly object[]])[] = [
-  ["a b", [receipt("a-b", local("a/b"))]],
-  ["a-b", [receipt("a-b", local("a/b"))]],
-  ["a/b", [receipt("a-b")]],
-  ["a/b", [receipt("a/b")]],
-  ["a/b", [receipt("old", local("a/b"))]],
+  ["a b", [receipt("a-b", local("a b c"))]],
+  ["a-b", [receipt("a-b", local("a b"))]],
+  ["a b", [receipt("a-b")]],
+  ["a b", [receipt("a b")]],
+  ["a b", [receipt("old", local("a b"))]],
   ["a-b", [receipt("a b", undefined, "review-cap")]],
-  ["a/b", [receipt("a_b", local("a//b"), "review-round")]],
-  ...[
-    " pad ",
-    "x#1",
-    "#12",
-    "12",
-    "pr-3",
-    "PR 3",
-    "acme/widget#4",
-    "./x",
-    "a\tb",
-    "x".repeat(64),
-  ].map((ref) => [ref, []] as const),
+  ["a b", [receipt("a_b", local("a//b"), "review-round")]],
+  ...UNPROVEN.flatMap((ref) => [[], capped, planned].map((history) => [ref, history] as const)),
 ];
 void test("scope defers unmodelled and colliding spellings without writing", () => {
   for (const [ref, seed] of DEFERRED) {
@@ -154,26 +187,34 @@ const HISTORY: readonly (readonly object[])[] = [
   [receipt("a-b", local("a-b"), "review-round"), receipt("pr-9", undefined, "complete")],
 ];
 
-void test("every spelling the port answers matches Python over an existing history", () => {
+function python(argv: readonly string[]): unknown {
+  const py = spawnSync("python3", ["-c", DRIVER, scripts, JSON.stringify(["scope", ...argv])], {
+    cwd: repo,
+    env: { ...env, AO_ENGINE: "python" },
+    encoding: "utf8",
+  });
+  assert.equal(py.status, 0, py.stderr);
+  return JSON.parse(py.stdout) as unknown;
+}
+const stable = (all: Row[]) => all.map((row) => ({ ...row, idempotency_key: undefined }));
+
+void test("every label the port answers matches Python, first and repeated, over history", () => {
   let handled = 0;
-  for (const [ref] of WIRED)
-    for (const history of HISTORY) {
+  for (const ref of [...WIRED.map(([label]) => label), ...UNPROVEN])
+    for (const history of [...HISTORY, capped, planned]) {
       const path = seeded(history);
       const { argv, result } = run(ref, path);
       if (result.status === "defer") continue;
       handled++;
+      const again = run(ref, path).result;
+      assert.equal(again.status, "handled", ref);
       const written = rows(path).slice(history.length);
       writeFileSync(path, history.map((row) => `${JSON.stringify(row)}\n`).join(""));
-      const py = spawnSync("python3", ["-c", DRIVER, scripts, JSON.stringify(["scope", ...argv])], {
-        cwd: repo,
-        env: { ...env, AO_ENGINE: "python" },
-        encoding: "utf8",
-      });
-      assert.equal(py.status, 0, py.stderr);
-      assert.deepEqual(JSON.parse(py.stdout), [result.exitCode, result.stdout], `${ref} ${path}`);
-      const expected = rows(path).slice(history.length);
-      const stable = (all: Row[]) => all.map((row) => ({ ...row, idempotency_key: undefined }));
-      assert.deepEqual(stable(written), stable(expected), `${ref} ${path}`);
+      const got = [result, again].map((one) =>
+        one.status === "handled" ? [one.exitCode, one.stdout] : [],
+      );
+      assert.deepEqual(got, [python(argv), python(argv)], `${JSON.stringify(ref)} ${path}`);
+      assert.deepEqual(stable(written), stable(rows(path).slice(history.length)), ref);
     }
-  assert.ok(handled >= WIRED.length * 3, String(handled));
+  assert.ok(handled >= WIRED.length * 4, String(handled));
 });
