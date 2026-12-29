@@ -1,4 +1,4 @@
-import { authorFloor, type Catalog } from "../reviewer-selection/entry.ts";
+import { numericFloor, authorFloor, type Catalog } from "../reviewer-selection/entry.ts";
 import type { Row } from "./rank.ts";
 import { stageOf } from "./reviewer-identity.ts";
 import type { implementerOffers, RankCall } from "./reviewer-rank.ts";
@@ -14,7 +14,9 @@ export function previewNotes(
 ): void {
   const { previewGrants, scan, assets, floor } = input;
   if (!previewGrants.some((entry) => entry.notes.some((note) => !scan.granted.has(note)))) return;
-  const required = authorFloor(catalog, assets, author.model, call.risk, call.complexity);
+  const required = numericFloor(
+    authorFloor(catalog, assets, author.model, call.risk, call.complexity),
+  );
   if (required < floor) deferNow("reviewer preview below the implementer floor");
   for (const row of scan.rows) {
     if (

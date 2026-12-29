@@ -3,32 +3,33 @@ import { detectHarness, scopedProviders } from "../commands/assets/provider-alia
 import { strip, type YamlMap, type YamlValue } from "../core/yaml.ts";
 import type { Row } from "../outcomes/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { casefold as discoveryKey } from "../plan-catalog/states.ts";
 import type { Catalog } from "./catalog.ts";
 import { checkView, exposedModels as exposed } from "./exposed.ts";
-import { casefold, Defer } from "./text.ts";
+import { casefold, Defer, offerText } from "./text.ts";
+
+export { offerText };
 
 const PROVIDER_ID = pythonRegex(String.raw`^[A-Za-z0-9._/-]+\Z`);
 
 /** `HarnessAssets`' global alias map: lowercased alias to the one pool it names. */
-function aliasMap(pools: readonly YamlValue[]): Map<string, string> {
-  const found = new Map<string, string>();
-  const ids = new Set<string>();
+function aliasMap(pools: readonly YamlValue[]): Map<string, string | null> {
+  const found = new Map<string, string | null>();
+  const ids = new Map<string, string>();
   for (const pool of pools) {
     const id = pool instanceof Map ? pool.get("id") : undefined;
-    if (typeof id === "string") ids.add(id.toLowerCase());
+    if (typeof id === "string") ids.set(casefold(id), id);
   }
   for (const pool of pools) {
     if (!(pool instanceof Map) || !pool.has("aliases")) continue;
     const [id, aliases] = [pool.get("id"), pool.get("aliases")];
-    if (typeof id !== "string" || !PROVIDER_ID.test(id) || !Array.isArray(aliases))
-      throw new Defer("provider aliases by harness");
+    if (typeof id !== "string" || !id) continue;
+    if (!Array.isArray(aliases)) throw new Defer("provider aliases by harness");
     for (const alias of aliases) {
       if (typeof alias !== "string" || !PROVIDER_ID.test(alias))
         throw new Defer("an invalid provider alias");
-      const key = alias.toLowerCase();
-      if (ids.has(key) || found.has(key)) throw new Defer("an ambiguous provider alias");
-      found.set(key, id);
+      const key = casefold(alias);
+      const owner = found.has(key) ? found.get(key) : ids.get(key);
+      found.set(key, owner === undefined || owner === id ? id : null);
     }
   }
   return found;
@@ -49,7 +50,7 @@ export type View = {
 export function viewed(assets: YamlMap, rows: readonly Row[]): View {
   if (assets.has("harnesses")) throw new Defer("per-harness settings");
   const pools = assets.get("providers");
-  const aliases = Array.isArray(pools) ? aliasMap(pools) : new Map<string, string>();
+  const aliases = aliasMap(Array.isArray(pools) ? pools : []);
   const ids = new Map<string, string>();
   for (const pool of Array.isArray(pools) ? pools : []) {
     const id = pool instanceof Map ? pool.get("id") : undefined;
@@ -58,17 +59,20 @@ export function viewed(assets: YamlMap, rows: readonly Row[]): View {
       if (!ids.has(key)) ids.set(key, id);
     }
   }
+  const lookup = (key: string) => {
+    const id = aliases.get(key);
+    if (id === null) throw new Defer("an ambiguous provider alias");
+    return id;
+  };
   const poolId = (provider: string): string => {
-    // Discovery can supply Unicode IDs even when all configured IDs are ASCII.
-    // A lookup must never throw and cause C6 to skip its cross-family hold.
-    const key = discoveryKey(provider);
-    return aliases.get(key) ?? ids.get(key) ?? provider;
+    const key = casefold(provider);
+    return lookup(key) ?? ids.get(key) ?? provider;
   };
   if (!Array.isArray(pools) || !pools.some((pool) => pool instanceof Map && pool.has("aliases")))
     return { assets, shared: (pair) => pair, poolId, rows };
   const pooled = (row: Row): Row => {
     const { provider } = row;
-    const pool = typeof provider === "string" ? aliases.get(provider.toLowerCase()) : undefined;
+    const pool = typeof provider === "string" ? lookup(casefold(provider)) : undefined;
     return pool === undefined ? row : { ...row, provider: pool };
   };
   const bare = pools.map((pool) => {
@@ -80,7 +84,7 @@ export function viewed(assets: YamlMap, rows: readonly Row[]): View {
   const shared = (pair: string) => {
     const at = pair.indexOf(":");
     if (at < 0) return poolId(pair);
-    const pool = aliases.get(pair.slice(0, at).toLowerCase());
+    const pool = lookup(casefold(pair.slice(0, at)));
     return pool === undefined ? pair : `${pool}${pair.slice(at)}`;
   };
   return { assets: new Map(assets).set("providers", bare), shared, poolId, rows: rows.map(pooled) };
@@ -102,7 +106,7 @@ export function harnessAliases(assets: YamlMap, env: HarnessEnv, named?: unknown
   const mapped = (pool: YamlValue) => pool instanceof Map && pool.get("aliases") instanceof Map;
   if (!Array.isArray(pools) || !pools.some(mapped)) return assets;
   if (assets.has("harnesses")) throw new Defer("per-harness settings");
-  return scopedProviders(assets, effectiveHarness(env, named));
+  return scopedProviders(assets, effectiveHarness(env, named), true);
 }
 
 /** Only readers that use the canonical pool may consume this view. */
@@ -113,10 +117,7 @@ export function checkedView(assets: YamlMap): View {
 }
 
 function sharedOffers(view: View, available: readonly string[] | undefined) {
-  return available?.map((pair) => {
-    if (typeof pair !== "string") throw new Defer("reviewer selection: an offer is not a string");
-    return view.shared(pair);
-  });
+  return available?.map((pair) => view.shared(offerText(pair)));
 }
 
 /** Python's exposure and eligibility readers share the pool lookup. Only the

@@ -1,110 +1,107 @@
-import { isAscii } from "../commands/review/report-text.ts";
 // Quota state of a provider pool or group (orch_dispatch_quota.py, orch_core.py): `parse_time`,
 // `_scope_state`, `provider_state`, `group_state` and `model_lock`. Times are epoch milliseconds.
-// A timestamp whose reading depends on Python's `fromisoformat` beyond the plain ISO forms raises
-// Defer, so Python decides it.
 import { strip } from "../core/yaml.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
+import { pythonRegex } from "../parity/regex.ts";
 import type { CatalogModel } from "./catalog.ts";
 import { truthy } from "./catalog.ts";
 import { checkPools, pools, providerConfig } from "./exposed.ts";
 import { modelKeys } from "./policy.ts";
-import { Defer, digits, norm } from "./text.ts";
+import { yamlSpelling, norm } from "./text.ts";
 
 /** The clock of a call: epoch milliseconds, and the UTC offset a timestamp without one gets. */
 export type Now = { readonly ms: number; readonly offsetMinutes: number };
 
 const MINUTE = 60_000;
 
-function defer(what: string): never {
-  throw new Defer(`reviewer selection: ${what}`);
+const DAY = 86_400_000;
+const CALENDAR = pythonRegex(String.raw`^([0-9]{4})(-?)([0-9]{2})\2([0-9]{2})`);
+const WEEK = pythonRegex(
+  String.raw`^([0-9]{4})(-?)W([0-9]{2})(?:\2([0-9])(?:(?![0-9])|(?<=W[0-9]{3})(?=[0-9](?:[0-9]{2})*(?![0-9]))))?`,
+);
+const CLOCK = String.raw`([0-9]{2})(?:(?<separator>:?)([0-9]{2})(?:\k<separator>([0-9]{2})(?:(?:[.,]|(?<=[0-9]{6})(?=[0-9]{2}))([0-9]+))?)?)?`;
+const TIME = pythonRegex(String.raw`^.${CLOCK}(?:((?![0-9+Z-]).)?([+-].+))?\Z`, "s");
+const OFFSET = pythonRegex(String.raw`^([+-])${CLOCK}\Z`);
+function calendarStamp(year: number, month: number, day: number): number | undefined {
+  if (year < 1 || year > 9999) return undefined;
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  return date.getUTCMonth() === month - 1 && date.getUTCDate() === day ? date.getTime() : undefined;
 }
 
-const num = (text: string, from: number, count: number): number =>
-  Number(text.slice(from, from + count));
-
-/** The instant of a calendar date and time of day, or undefined for a date that does not exist. */
-function instant(
-  year: number,
-  month: number,
-  day: number,
-  clock: readonly number[],
-): number | undefined {
-  if (year < 1) return undefined;
-  const at = new Date(0);
-  at.setUTCFullYear(year, month - 1, day);
-  at.setUTCHours(clock[0] ?? 0, clock[1] ?? 0, clock[2] ?? 0, clock[3] ?? 0);
-  return at.getUTCMonth() === month - 1 ? at.getTime() : undefined;
-}
-
-const dateShape = (text: string): boolean =>
-  text.length >= 10 &&
-  digits(text, 0, 4) &&
-  text.charAt(4) === "-" &&
-  digits(text, 5, 2) &&
-  text.charAt(7) === "-" &&
-  digits(text, 8, 2);
-
-/** `HH:MM[:SS[.fff]]` at `from`: the clock parts and the end of the time, else undefined. */
-function clockAt(text: string, from: number): { clock: number[]; end: number } | undefined {
-  if (!digits(text, from, 2) || text.charAt(from + 2) !== ":" || !digits(text, from + 3, 2))
+function weekStamp(year: number, week: number, day: number): number | undefined {
+  if (day < 1 || day > 7 || week < 1 || week > 53) return undefined;
+  const jan4 = calendarStamp(year, 1, 4) ?? NaN;
+  const monday = jan4 - ((new Date(jan4).getUTCDay() + 6) % 7) * DAY;
+  const start = monday + (week - 1) * 7 * DAY;
+  const stamp = start + (day - 1) * DAY;
+  if (
+    new Date(start + 3 * DAY).getUTCFullYear() !== year ||
+    new Date(stamp).getUTCFullYear() > 9999
+  )
     return undefined;
-  const clock = [num(text, from, 2), num(text, from + 3, 2), 0, 0];
-  let end = from + 5;
-  if (text.charAt(end) === ":" && digits(text, end + 1, 2)) {
-    clock[2] = num(text, end + 1, 2);
-    end += 3;
-    if (text.charAt(end) === ".") {
-      let count = 0;
-      while (digits(text, end + 1 + count, 1)) count++;
-      if (count < 1 || count > 3) return undefined;
-      clock[3] = Number(text.slice(end + 1, end + 1 + count).padEnd(3, "0"));
-      end += 1 + count;
-    }
-  }
-  const [hours, minutes, seconds] = clock as [number, number, number, number];
-  return hours > 23 || minutes > 59 || seconds > 59 ? undefined : { clock, end };
+  return stamp;
 }
 
-/** The `±HH:MM` offset that ends the text, in minutes; "" means none; undefined is another shape. */
-function offsetOf(text: string, from: number): number | "" | undefined {
-  if (from === text.length) return "";
-  const sign = text.charAt(from);
-  if (text.length !== from + 6 || (sign !== "+" && sign !== "-")) return undefined;
-  if (!digits(text, from + 1, 2) || text.charAt(from + 3) !== ":" || !digits(text, from + 4, 2))
+type DatePart = { ms: number; rest: string; endOfDay: boolean };
+
+function datePart(text: string): DatePart | undefined {
+  const calendar = CALENDAR.exec(text);
+  const week = calendar === null ? WEEK.exec(text) : null;
+  const match = calendar ?? week;
+  if (match === null) return undefined;
+  const [year, part, day] = [Number(match[1]), Number(match[3]), Number(match[4] ?? 1)];
+  const ms = week === null ? calendarStamp(year, part, day) : weekStamp(year, part, day);
+  return ms === undefined
+    ? undefined
+    : {
+        ms,
+        rest: text.slice(match[0].length),
+        endOfDay: week === null && match[2] === "-",
+      };
+}
+
+const fraction = (raw: string | undefined): number => Number(`0.${raw?.slice(0, 6) ?? "0"}`) * 1000;
+
+function zoneOffset(zone: string): number | undefined {
+  const match = OFFSET.exec(zone);
+  if (match === null) return undefined;
+  const seconds = Number(match[2]) * 3600 + Number(match[4] ?? 0) * 60 + Number(match[5] ?? 0);
+  if (seconds >= 86_400) return undefined;
+  if (seconds === 0) return 0;
+  return (match[1] === "-" ? -1 : 1) * (seconds * 1000 + fraction(match[6]));
+}
+
+function timeOf(date: DatePart, offset: number | undefined): number | undefined {
+  const time = TIME.exec(date.rest);
+  if (time === null || (time[6] !== undefined && (time[5]?.length ?? 6) < 6)) return undefined;
+  const [h, m, s] = [Number(time[1]), Number(time[3] ?? 0), Number(time[4] ?? 0)];
+  const millis = fraction(time[5]);
+  if (h > 24 || m > 59 || s > 59) return undefined;
+  if (h === 24 && (m + s + millis > 0 || new Date(date.ms + DAY).getUTCFullYear() > 9999))
     return undefined;
-  const hours = num(text, from + 1, 2);
-  const minutes = num(text, from + 4, 2);
-  if (hours > 23 || minutes > 59) return undefined;
-  return (sign === "-" ? -1 : 1) * (hours * 60 + minutes);
+  const tz = time[7];
+  const zone = tz === undefined ? offset : zoneOffset(tz);
+  return zone === undefined ? undefined : date.ms + (h * 3600 + m * 60 + s) * 1000 + millis - zone;
 }
 
-function hasDigit(text: string): boolean {
-  for (let at = 0; at < text.length; at++) if (digits(text, at, 1)) return true;
-  return false;
+function isoTime(text: string, offset?: number): number | undefined {
+  const normalized = text.endsWith("Z") ? `${text.slice(0, -1)}+00:00` : text;
+  const date = datePart(normalized);
+  if (date === undefined) return undefined;
+  if (date.rest !== "") return timeOf(date, offset);
+  return offset === undefined ? undefined : date.ms + (date.endOfDay ? DAY - 1000 : 0) - offset;
 }
 
-/** `parse_time(s, now)`: the instant of an ISO date or datetime, or undefined when Python gives None. */
+/** `parse_time(s, now)`: malformed text has no reset; an exhausted scope then stays exhausted. */
 export function parseTime(value: YamlValue | undefined, now: Now): number | undefined {
   if (value === undefined || value === null) return undefined;
-  if (typeof value !== "string") return defer("a timestamp is not text");
-  let text = strip(value);
-  if (!isAscii(text)) return defer("a timestamp has non-ASCII text");
-  if (text.endsWith("Z")) text = `${text.slice(0, -1)}+00:00`;
-  if (!dateShape(text))
-    return hasDigit(text) ? defer("a timestamp has an unusual form") : undefined;
-  const [year, month, day] = [num(text, 0, 4), num(text, 5, 2), num(text, 8, 2)];
-  if (text.length === 10) {
-    const day0 = instant(year, month, day, [23, 59, 59]);
-    return day0 === undefined ? undefined : day0 - now.offsetMinutes * MINUTE;
-  }
-  const time = text.charAt(10) === "T" || text.charAt(10) === " " ? clockAt(text, 11) : undefined;
-  const offset = time === undefined ? undefined : offsetOf(text, time.end);
-  if (time === undefined || offset === undefined) return defer("a timestamp has an unusual form");
-  const local = instant(year, month, day, time.clock);
-  return local === undefined
-    ? undefined
-    : local - (offset === "" ? now.offsetMinutes : offset) * MINUTE;
+  return isoTime(strip(yamlSpelling(value)), now.offsetMinutes * MINUTE);
+}
+
+/** Approval timestamps require an explicit offset and reject surrounding whitespace. */
+export function approvalExpiry(value: YamlValue | undefined): number | undefined {
+  return typeof value === "string" && strip(value) === value ? isoTime(value) : undefined;
 }
 
 /** `_sampled_windows(scope)`: the mapping entries of `scope.windows`. */

@@ -204,7 +204,7 @@ export function nodeCompositorPorts(
       const forgeTarget = ld.named(a, "target");
       verifyInputs = nr.watchInputs(dirOf(a), inputs, o.env, forgeTarget, sameAssets);
       const lr = files.realpath(lp);
-      nf.checkGlobalPools(as.map);
+      nf.checkGlobalPools(as.map, ld.optStr(a, "available"));
       const env: Env = Object.assign({}, envO, { out: emit, assets: as.map });
       const owners = nr.validatedOwners(as.map);
       nf.p9a.minimalIdentityRouter(as.map, null);

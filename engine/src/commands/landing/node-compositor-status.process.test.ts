@@ -103,7 +103,6 @@ void test("differential: --operation queue and --status with global provider ali
     for (const [settings, reason] of [
       ["harnesses: {codex: {}}", "harness overlays need Python"],
       ["providers: [{id: pool, aliases: [invalid alias]}]", "an invalid provider alias"],
-      ["providers: [{id: pool}, {id: POOL}]", "reviewer selection: duplicate provider ID"],
     ] as const) {
       writeFileSync(fx.assets, settings);
       assert.deepEqual(landCheckCmd([...stArgs, "--receipt", pyR], { cwd: fx.repo, env: fx.env }), {
@@ -111,6 +110,14 @@ void test("differential: --operation queue and --status with global provider ali
         reason,
       });
     }
+    writeFileSync(fx.assets, "providers: [{id: pool}, {id: POOL}]");
+    const duplicate = runPy(mergedArgs, fx.repo, env);
+    assert.equal(duplicate.exitCode, 0);
+    assert.deepEqual(landCheckCmd(mergedArgs, { cwd: fx.repo, env }), {
+      status: "handled",
+      ...duplicate,
+      stdout: duplicate.stdout.replace("orch.py worktrees", "orch worktrees"),
+    });
     writeFileSync(fx.assets, "- invalid top-level assets\n");
     for (const status of ["pending", "removed", "not admitted", "failure"]) {
       const code = status === "failure" ? 3 : 0;

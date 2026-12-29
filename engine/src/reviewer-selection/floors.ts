@@ -2,12 +2,12 @@
 // orch_selection_receipts.py): the lowest score a reviewer may have, from the task's tier or from
 // the author's best rated effort. The ledger read is the caller's: it passes the rows that
 // `_scope_receipts` yields for the scope, and these functions only choose among them.
-import { isAscii } from "../commands/review/report-text.ts";
 import { preference } from "../core/assets.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
-import type { Catalog } from "./catalog.ts";
+import { truthy, type Catalog } from "./catalog.ts";
+import { numericFloor, modelScores } from "./efforts.ts";
 import { resolveImplementer } from "./resolve.ts";
-import { Defer } from "./text.ts";
+import { defer } from "./text.ts";
 
 const TIER = new Map<string, Map<string, string>>([
   [
@@ -60,16 +60,14 @@ function reviewerTier(tier: string, risk: string): string {
 export function tierFloors(assets: YamlMap): Map<string, YamlValue> {
   const floors = new Map(FLOORS);
   const own = preference(assets, "tier_floors");
-  if (own === undefined || own === null || own === false || own === 0 || own === "") return floors;
-  if (!(own instanceof Map)) throw new Defer("reviewer selection: tier_floors is not a mapping");
-  for (const [tier, value] of Array.from(own)) floors.set(tier, value);
+  if (!truthy(own)) return floors;
+  if (!(own instanceof Map)) defer("tier_floors is not a mapping");
+  own.forEach((value, tier) => floors.set(tier, value));
   return floors;
 }
 
-function floorNumber(floors: Map<string, YamlValue>, tier: string): number {
-  const value = floors.get(tier);
-  if (typeof value === "number") return value;
-  throw new Defer("reviewer selection: a tier floor is not a number");
+export function floorNumber(floors: Map<string, YamlValue>, tier: string): number {
+  return numericFloor(floors.get(tier), tier);
 }
 
 /** `_emergency_efforts(catalog)`: a set built from a list, a mapping's keys, or a string's characters. */
@@ -81,12 +79,12 @@ export function emergencyEfforts(catalog: Catalog): Set<string | null> {
   if (value instanceof Map) for (const key of value.keys()) out.add(key);
   else if (Array.isArray(value))
     for (const item of value) {
-      if (item !== null && typeof item !== "string")
-        throw new Defer("reviewer selection: emergency_efforts has a scalar to compare");
-      out.add(item);
+      if (item !== null && typeof item === "object")
+        defer("an emergency effort is neither text nor null");
+      if (item === null || typeof item === "string") out.add(item);
     }
   else if (typeof value === "string") for (const char of value) out.add(char);
-  else throw new Defer("reviewer selection: emergency_efforts is not a list");
+  else defer("emergency_efforts is not iterable");
   return out;
 }
 
@@ -99,20 +97,15 @@ function authorTier(
   if (typeof name !== "string") return undefined;
   const model = resolveImplementer(catalog, name);
   if (model === undefined) return undefined;
-  const raw = model.get("scores");
-  const scores: YamlValue =
-    raw === undefined || raw === null || raw === false || raw === 0 || raw === "" ? new Map() : raw;
-  if (!(scores instanceof Map)) throw new Defer("reviewer selection: scores is not a mapping");
+  const scores = modelScores(model);
   const emergency = emergencyEfforts(catalog);
   const rated: number[] = [];
   const all: number[] = [];
-  for (const [effort, value] of Array.from(scores)) {
-    if (typeof value === "string" && !isAscii(value))
-      throw new Defer("reviewer selection: a score has non-ASCII text Python may read as a number");
-    if (typeof value !== "number") continue;
+  scores.forEach((value, effort) => {
+    if (typeof value !== "number") return;
     all.push(value);
     if (!emergency.has(effort)) rated.push(value);
-  }
+  });
   const pool = rated.length > 0 ? rated : all;
   if (pool.length === 0) return undefined;
   const score = Math.max(...pool);
@@ -130,15 +123,15 @@ export function authorFloor(
   author: unknown,
   risk: string,
   complexity: unknown,
-): number {
+): YamlValue {
   if (Array.isArray(complexity) || complexity instanceof Map)
-    throw new Defer("reviewer selection: complexity is not hashable");
+    defer("complexity is a list or mapping");
   const floors = tierFloors(assets);
   const row = typeof complexity === "string" ? TIER.get(complexity) : undefined;
   const task = row?.get(risk);
-  if (task !== undefined) return floorNumber(floors, reviewerTier(task, risk));
+  if (task !== undefined) return floors.get(reviewerTier(task, risk)) ?? null;
   const tier = authorTier(catalog, author, floors);
-  return tier === undefined ? 0 : floorNumber(floors, reviewerTier(tier, risk));
+  return tier === undefined ? 0 : (floors.get(reviewerTier(tier, risk)) ?? null);
 }
 
 const present = (value: YamlValue | undefined): boolean => value !== undefined && value !== null;
@@ -153,10 +146,10 @@ export function reviewerComplexity(
   let general: string | undefined;
   for (const row of rows) {
     const complexity = row.get("complexity");
+    if (row.get("role") !== "reviewer") continue;
     if (Array.isArray(complexity) || complexity instanceof Map)
-      throw new Defer("reviewer selection: complexity is not hashable");
-    if (row.get("role") !== "reviewer" || typeof complexity !== "string" || !TIER.has(complexity))
-      continue;
+      defer("recorded reviewer complexity is a list or mapping");
+    if (typeof complexity !== "string" || !TIER.has(complexity)) continue;
     const rowBase = row.get("base");
     const rowHead = row.get("head");
     if (present(rowBase) || present(rowHead)) {
@@ -181,7 +174,7 @@ export function reviewerFloor(
   assets: YamlMap,
   author: unknown,
   scope: FloorScope,
-): number {
+): YamlValue {
   const complexity = reviewerComplexity(scope.rows, scope.base, scope.head);
   return authorFloor(catalog, assets, author, scope.risk, complexity);
 }

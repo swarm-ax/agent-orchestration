@@ -45,6 +45,24 @@ const VALID: readonly (readonly [string, Record<string, string>, string])[] = [
     EXPLICIT,
     pools("{t3: [spare]}", "    aliases: [route]\n"),
   ],
+  [
+    "unused ambiguity across scopes",
+    {},
+    pools("{codex: [route, spare]}", "    aliases: {t3: [spare]}\n"),
+  ],
+  [
+    "unused ambiguity in active scope",
+    T3,
+    pools("{t3: [route, spare]}", "    aliases: {t3: [spare]}\n"),
+  ],
+  [
+    "inactive ambiguity",
+    T3,
+    pools("{t3: [route], codex: [route]}", "    aliases: {codex: [route]}\n"),
+  ],
+  ["inactive pool collision", T3, pools("{t3: [route], codex: [first]}")],
+  ["unused pool collision", T3, pools("{t3: [route, third]}") + "  - id: third\n"],
+  ["unrelated ID outside alias grammar", {}, pools("{codex: [route]}") + "  - id: other pool\n"],
   ["no harness takes the only scope", {}, pools("{codex: [route]}")],
   ["one alias in two harnesses", T3, pools("{t3: [route]}", "    aliases: {codex: [route]}\n")],
 ];
@@ -129,7 +147,8 @@ for (const [name, env, assets] of VALID) {
     writeFileSync(fx.assets, assets);
     const receipt = join(fx.dir, "state", "receipt");
     const args = [...fx.gate, "--available", "first:alpha,route:beta", "--write-receipt", receipt];
-    const said = same(fx, args, env).stdout;
+    const { stdout: said, exitCode } = same(fx, args, env);
+    assert.ok(exitCode === 0 || exitCode === 3, said);
     assert.ok(said.includes("family"), said);
   });
 }
@@ -220,12 +239,20 @@ void test("--status reads the aliases of --harness before the environment's", (t
   const offers = ["--available", "first:alpha", "--write-receipt", receipt];
   assert.equal(runPy(fx.gate.concat(offers), fx.repo, env).exitCode, 0);
   writeFileSync(fx.assets, pools("{t3: [first]}"));
-  const calls = () => readFileSync(join(fx.dir, "calls"), "utf8");
-  const before = calls();
   const args = fx.gate.concat("--receipt", receipt, "--status");
-  const named = landCheckCmd(["--harness", "t3", "land-check", ...args], { cwd: fx.repo, env });
-  assert.equal(named.status, "defer", JSON.stringify(named));
-  assert.equal(calls(), before);
+  const named = ["--harness", "t3", "land-check", ...args];
+  const py = spawnSync("python3", [ORCH, ...named], {
+    cwd: fx.repo,
+    env: { ...env, AO_ENGINE: "python" },
+    encoding: "utf8",
+  });
+  assert.equal(py.status, 0, py.stderr);
+  assert.deepEqual(landCheckCmd(named, { cwd: fx.repo, env }), {
+    status: "handled",
+    exitCode: 0,
+    stdout: py.stdout,
+    stderr: py.stderr,
+  });
   same(fx, args, CODEX);
 });
 

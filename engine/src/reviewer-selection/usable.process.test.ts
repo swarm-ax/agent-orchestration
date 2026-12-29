@@ -5,12 +5,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { isAscii } from "../commands/review/report-text.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
-import { type Catalog, Defer, loadCatalog, usableModels } from "./entry.ts";
+import {
+  type Catalog,
+  Defer,
+  loadCatalog,
+  usableModels,
+  standingEmergencyAccess,
+} from "./entry.ts";
 
 // Differential parity for `usableModels`: each case runs `_usable_review_models` and the TS port on
-// the same catalog, assets, offers, clock and floor. A case Python rejects must raise Defer in TS.
+// the same catalog, assets, offers, clock and floor. Inputs rejected by Python must defer.
 const root = new URL("../../../", import.meta.url).pathname;
 const scripts = join(root, "skills/agent-orchestration/scripts");
 
@@ -72,7 +77,6 @@ function compare(
   cases: Case[],
   expected: Outcome[],
   run: (item: Case) => unknown,
-  lenient: (item: Case) => boolean = () => false,
 ): void {
   assert.equal(expected.length, cases.length, name);
   for (const [at, item] of cases.entries()) {
@@ -90,7 +94,6 @@ function compare(
         "defer" in got,
         `${label}: Python raised ${want.error}, TS gave ${JSON.stringify(got)}`,
       );
-    else if ("defer" in got && (lenient(item) || !isAscii(JSON.stringify(item)))) continue;
     else assert.deepEqual(got, { ok: want.ok }, label);
   }
 }
@@ -123,7 +126,7 @@ const models = `models:
     rating: unrated
     scores: {high: 60}
   - id: text-6
-    scores: {low: fast, high: 58}
+    scores: {low: "٥٨", high: 58}
   - id: knee-7
     scores: {low: 40, medium: 41, high: 50}
   - id: none-8
@@ -229,6 +232,7 @@ const preferences: Case[] = [
   { tier_floors: { T1: 0 } },
   { tier_floors: "none" },
   { tier_floors: { T3: "50" } },
+  { tier_floors: { T3: true } },
 ];
 
 const offerLists: (string[] | null)[] = [
@@ -245,7 +249,7 @@ const offerLists: (string[] | null)[] = [
   ["other:weak-2", "lab:weak-2", "lab:weak-2"],
   ["lab:strong-1", "lab:knee-7", "lab:tie-14", "lab:top-13", "lab:weak-2"],
 ];
-const floors = [0, 20, 45, 50, 57, 100];
+const floors = [false, 0, 20, 45, 50, 57, 100];
 
 function buildCases(): Case[] {
   const cases: Case[] = [];
@@ -261,11 +265,6 @@ function buildCases(): Case[] {
         }
   return cases;
 }
-
-const heldBack = (item: Case): boolean => {
-  const text = JSON.stringify(item.assets);
-  return text.includes(`"T3":"50"`) || text.includes('"models":[5]');
-};
 
 void test("usableModels matches Python", () => {
   for (const [name, text] of catalogs) {
@@ -290,7 +289,6 @@ void test("usableModels matches Python", () => {
           { ms: item.now as number, offsetMinutes: item.offset as number },
           item.floor as number,
         ) ?? null,
-      heldBack,
     );
   }
 });
@@ -313,8 +311,12 @@ void test("fast-when-approved does not filter reviewer offers", () => {
 
 for (const [name, grant, approved, deferred] of [
   ["headroom", { target: "emerg-3", when: { min_headroom: 25 } }, true, true],
-  ["compact expiry", { target: "emerg-3", until: "20261227T000000-0500" }, true, true],
-  ["hour offset", { target: "emerg-3", until: "2026-12-27T00-05" }, true, true],
+  ["compact expiry", { target: "emerg-3", until: "20261227T000000-0500" }, true, false],
+  ["hour offset", { target: "emerg-3", until: "2026-12-27T00-05" }, true, false],
+  ["week expiry", { target: "emerg-3", until: "2026-W52-7T00:00:00Z" }, true, false],
+  ["invalid expiry", { target: "emerg-3", until: "2026-12-27T25:00:00Z" }, false, false],
+  ["malformed offset", { target: "emerg-3", until: "2099-12-22T10:00:00+bad" }, false, false],
+  ["naive expiry", { target: "emerg-3", until: "2026-12-27T00:00:00" }, false, false],
   ["space-prefixed expiry", { target: "emerg-3", until: " 2026-12-27T00:00:00Z" }, false, false],
   [
     "expired headroom",
@@ -338,3 +340,34 @@ for (const [name, grant, approved, deferred] of [
     else compare(name, [item], oracle, run);
   });
 }
+
+void test("the native eligibility path preserves reset binding and defers invalid score and floor fields", () => {
+  const { catalog } = catalogAt(
+    "invalid-eligibility",
+    `${models}
+  - id: bad-scores
+    scores: [1, 2]
+`,
+  );
+  const now = { ms: NOW, offsetMinutes: 0 };
+  const binding = toMap({
+    preferences: { approved_emergency: [{ target: "emerg-3", until: "next-reset", bound: [] }] },
+  }) as YamlMap;
+  assert.throws(
+    () => standingEmergencyAccess(binding, catalog, now),
+    (error) => error instanceof Defer && error.message.includes("reset-bound emergency approval"),
+  );
+  assert.throws(() => usableModels(catalog, new Map(), ["lab:bad-scores"], now), Defer);
+  const badFloor = toMap({ preferences: { tier_floors: { T3: "50" } } }) as YamlMap;
+  assert.equal(usableModels(catalog, badFloor, ["lab:strong-1"], now)?.length, 1);
+  badFloor.set(
+    "providers",
+    toMap([
+      {
+        id: "lab",
+        windows: [{ window: "5h", used_percent: 60, resets_at: at(240), observed_at: at(-60) }],
+      },
+    ]),
+  );
+  assert.throws(() => usableModels(catalog, badFloor, ["lab:strong-1"], now), Defer);
+});

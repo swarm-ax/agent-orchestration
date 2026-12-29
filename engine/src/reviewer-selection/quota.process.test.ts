@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { isAscii } from "../commands/review/report-text.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import {
   avoidMatch,
@@ -25,7 +24,7 @@ import {
 import { resolver } from "./resolve.ts";
 
 // Differential parity for the quota state and the model policy helpers: each case runs the Python
-// function and the TS port on the same input. A case Python rejects must raise Defer in TS.
+// function and the TS port on the same input. Inputs rejected by Python must defer.
 const root = new URL("../../../", import.meta.url).pathname;
 const scripts = join(root, "skills/agent-orchestration/scripts");
 
@@ -45,7 +44,7 @@ catalog = orch.load_catalog_with_local(job["catalog"], job["assets"])
 def view(raw): return assets_mod.effective_asset_view(raw, None)
 def clock(case):
     return datetime.fromtimestamp(case["now"] / 1000, timezone(timedelta(minutes=case["offset"])))
-def ms(dt): return None if dt is None else round(dt.timestamp() * 1000)
+def ms(dt): return None if dt is None else round(dt.timestamp() * 1000, 3)
 def model_of(case):
     return next((m for m in catalog["models"] if m["id"] == case.get("model")), None)
 def run(case):
@@ -107,7 +106,7 @@ function compare(
   cases: Case[],
   expected: Outcome[],
   run: (item: Case) => unknown,
-  lenient: (item: Case) => boolean = () => false,
+  allowsDefer: (item: Case) => boolean = () => false,
 ): void {
   assert.equal(expected.length, cases.length, name);
   for (const [at, item] of cases.entries()) {
@@ -116,6 +115,7 @@ function compare(
     try {
       got = { ok: enc(run(item)) };
     } catch (error) {
+      if (error instanceof Defer && allowsDefer(item)) continue;
       if (!(error instanceof Defer)) throw error;
       got = { defer: error.message };
     }
@@ -125,7 +125,6 @@ function compare(
         "defer" in got,
         `${label}: Python raised ${want.error}, TS gave ${JSON.stringify(got)}`,
       );
-    else if ("defer" in got && (lenient(item) || !isAscii(JSON.stringify(item)))) continue;
     else assert.deepEqual(got, { ok: want.ok }, label);
   }
 }
@@ -203,43 +202,36 @@ void test("parse_time matches Python", () => {
     "2026-12-22T11:59:60Z",
     "2026-12-22T10:00:00+0200",
     "2026-12-22T10:00:00+25:00",
+    "2099-12-22T10:00:00z",
+    "2099-12-22 noon",
+    "2099-12-22T10:00:00UTC",
+    "2099-12-22T10:00:00+bad",
+    "2026-12-22T10:20:30.1x+05",
     "20261222",
     "2026-12-22Z",
     "in 5 days",
     "2026-12-22t10:00",
     "2026-12-22T10",
+    "2026-12-22😀10:00:00Z",
+    "2026-W52-2T10:00+02",
+    "2026W522",
+    "2026W522222",
+    "2026-12-22T10203012+05:30",
+    "2026-W52",
+    "2026-12-22T10:00:00,123456+02:00:05",
+    "٢٠٢٦-١٢-٢٢",
     5,
     true,
     ["2026-12-22"],
+    20261222,
+    5.5,
+    "2026-12-22T10:20:30.123456é+05",
   ];
   const cases = withClocks(values.map((value) => ({ value })));
-  // Only these shapes are left to Python; every other case must be answered here.
-  const unusual = new Set([
-    "2026-12-22T10:00:00.1234Z",
-    "2026-12-22T25:00:00Z",
-    "2026-12-22T10:61:00Z",
-    "2026-12-22T11:59:60Z",
-    "2026-12-22T10:00:00+0200",
-    "2026-12-22T10:00:00+25:00",
-    "20261222",
-    "2026-12-22Z",
-    "in 5 days",
-    "2026-12-22t10:00",
-    "2026-12-22T10",
-  ]);
-  const left = (item: Case): boolean =>
-    typeof item.value === "string" ? unusual.has(item.value) : item.value !== null;
-  compare(
-    "parse",
-    cases,
-    python("parse", cases, path, assets),
-    (item) => parseTime(toMap(item.value), clockOf(item)) ?? null,
-    left,
-  );
-  for (const item of cases) {
-    if (left(item)) assert.throws(() => parseTime(toMap(item.value), clockOf(item)), Defer);
-    else assert.doesNotThrow(() => parseTime(toMap(item.value), clockOf(item)));
-  }
+  compare("parse", cases, python("parse", cases, path, assets), (item) => {
+    const value = parseTime(toMap(item.value), clockOf(item));
+    return value === undefined ? undefined : Number(value.toFixed(3));
+  });
 });
 
 /** Every combination of two sampled windows with a scope-level lock and reset (the order matters). */
@@ -340,16 +332,10 @@ const scopes = (): Case[] => {
 void test("the scope and provider state match Python", () => {
   const { path, assets } = catalogAt("scope", models);
   const cases = withClocks(scopes().map((scope) => ({ scope })));
-  compare(
-    "scope",
-    cases,
-    python("scope", cases, path, assets),
-    (item) => {
-      const state = scopeState(toMap(item.scope) as YamlMap, clockOf(item));
-      return [state.status, state.expired];
-    },
-    (item) => JSON.stringify(item.scope).includes('"exhausted_until":5'),
-  );
+  compare("scope", cases, python("scope", cases, path, assets), (item) => {
+    const state = scopeState(toMap(item.scope) as YamlMap, clockOf(item));
+    return [state.status, state.expired];
+  });
   const pools: Case[] = [
     { providers: [{ id: "lab" }] },
     { providers: [{ id: "LAB", status: "exhausted", resets_at: at(-5) }] },
@@ -483,7 +469,7 @@ const pools = (): Case[] => [
   { groups: [{ name: "g", models: ["strong", "weak-2"], policy: "preserve" }] },
   { policy: "ending", groups: [{ name: "g", models: ["strong"], policy: "normal" }] },
   { groups: [{ name: "g", models: ["strong"], policy: "ending" }], policy: "spend-first" },
-  { groups: [{ name: "g", models: [5], policy: "preserve" }] },
+  { groups: [{ name: "g", models: [5, 42], policy: "preserve" }] },
   { groups: [{ name: "g", models: "strong" }] },
   {
     groups: [

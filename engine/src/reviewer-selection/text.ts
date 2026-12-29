@@ -1,20 +1,39 @@
-import { Defer, isAscii } from "../commands/review/report-text.ts";
-// Python string rules the catalog code relies on: `norm`, `model_spellings`, `model_snapshot_base`
-// and `casefold`, without regular expressions. Input whose result depends on the running
-// Python's Unicode tables raises Defer, so the caller leaves it to Python.
+import { floatRepr } from "../commands/landing/forge/py-json.ts";
+import { Defer } from "../commands/review/report-text.ts";
+import { pyRepr } from "../core/policy-text.ts";
+import type { YamlValue } from "../core/yaml.ts";
 import { strip } from "../core/yaml.ts";
 
 export { Defer };
+export { casefold } from "../plan-catalog/states.ts";
+
+export function defer(what: string): never {
+  throw new Defer(`reviewer selection: ${what}`);
+}
+
+/** Python str for YAML spellings, including repr of container members. */
+export function yamlSpelling(value: YamlValue | undefined, nested = false): string {
+  if (value === undefined || value === null) return "None";
+  if (typeof value === "boolean") return value ? "True" : "False";
+  if (typeof value === "string") return nested ? pyRepr(value) : value;
+  if (typeof value === "number") return Number.isInteger(value) ? String(value) : floatRepr(value);
+  if (Array.isArray(value))
+    return "[" + value.map((item) => yamlSpelling(item, true)).join(", ") + "]";
+  return (
+    "{" +
+    Array.from(value)
+      .map(([key, item]) => pyRepr(key) + ": " + yamlSpelling(item, true))
+      .join(", ") +
+    "}"
+  );
+}
+
+export function offerText(value: unknown): string {
+  return typeof value === "string" ? value : defer("an offer is not a string");
+}
 
 /** Python `str.isspace()` for one character. */
 export const isSpace = (char: string): boolean => strip(char) === "";
-
-/** `str.casefold()`; a non-ASCII value could fold differently from `toLowerCase`, so it defers. */
-export function casefold(text: string): string {
-  if (!isAscii(text))
-    throw new Defer("reviewer selection: a non-ASCII value needs Python casefold");
-  return text.toLowerCase();
-}
 
 /** `norm`: lowercase, runs of anything outside [a-z0-9] become one "-", stripped of "-". */
 export function norm(text: string): string {
@@ -51,7 +70,7 @@ export function modelSpellings(raw: string, separators = ":/"): string[] {
 }
 
 /** `count` ASCII digits start at `from`. */
-export function digits(text: string, from: number, count: number): boolean {
+function digits(text: string, from: number, count: number): boolean {
   if (from < 0 || from + count > text.length) return false;
   for (let at = from; at < from + count; at++) {
     const char = text.charAt(at);

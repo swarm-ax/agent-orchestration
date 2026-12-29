@@ -3,11 +3,15 @@
 import { strip } from "../core/yaml.ts";
 import { catalogModels, keyText, modelNames } from "./catalog.ts";
 import type { Catalog, CatalogModel } from "./catalog.ts";
-import { Defer, casefold, isSpace, modelSnapshotBase, modelSpellings, norm } from "./text.ts";
+import { casefold, defer, isSpace, modelSnapshotBase, modelSpellings, norm } from "./text.ts";
 
 /** The model, and whether the match was ambiguous. */
 export type Resolved = readonly [CatalogModel | undefined, boolean];
 export type Resolve = (raw: string, prefixes: boolean, trim: boolean) => Resolved;
+
+function requireSpelling(raw: unknown): asserts raw is string {
+  if (typeof raw !== "string") defer("a spelling is not a string");
+}
 
 /** Resolve each spelling from longest to shortest (`_catalog_model_resolver`). */
 export function resolver(catalog: Catalog): Resolve {
@@ -24,7 +28,7 @@ export function resolver(catalog: Catalog): Resolve {
       spellings.set(key, matches);
     }
   return (raw, prefixes, trim): Resolved => {
-    if (typeof raw !== "string") throw new Defer("reviewer selection: a spelling is not a string");
+    requireSpelling(raw);
     for (const spelling of prefixes ? modelSpellings(raw) : [trim ? strip(raw) : raw]) {
       const found = exact.get(spelling);
       if (found !== undefined) return [found, false];
@@ -38,8 +42,7 @@ export function resolver(catalog: Catalog): Resolve {
 
 /** `_catalog_model_resolver(catalog)(spelling)`. */
 export function resolveModel(catalog: Catalog, spelling: unknown): Resolved {
-  if (typeof spelling !== "string")
-    throw new Defer("reviewer selection: a spelling is not a string");
+  requireSpelling(spelling);
   return resolver(catalog)(spelling, true, true);
 }
 
@@ -63,7 +66,7 @@ function withoutEffort(text: string): string {
 }
 
 const hasWordBetweenSpaces = (text: string): boolean => {
-  const lower = text.toLowerCase();
+  const lower = text.replaceAll("ı", "i").replaceAll("İ", "i").toLowerCase();
   return ["and", "with"].some((word) => {
     for (let at = lower.indexOf(word); at >= 0; at = lower.indexOf(word, at + 1))
       if (
@@ -79,11 +82,7 @@ const hasWordBetweenSpaces = (text: string): boolean => {
 
 /** `implementer_spellings(impl_id)`: lookup spellings in priority order; none for a compound id. */
 export function implementerSpellings(implementer: string): readonly string[] {
-  if (typeof implementer !== "string")
-    throw new Defer("reviewer selection: an implementer is not a string");
-  // `re.I` treats dotless and dotted i as i; their handling stays in Python.
-  if (implementer.includes("\u0131") || implementer.includes("\u0130"))
-    throw new Defer("reviewer selection: a dotted or dotless i needs Python re.IGNORECASE");
+  if (typeof implementer !== "string") defer("an implementer is not a string");
   const base = withoutEffort(strip(implementer));
   if (
     base.includes("@") ||

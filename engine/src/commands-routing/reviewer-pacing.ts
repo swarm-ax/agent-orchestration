@@ -1,8 +1,9 @@
 import { preferenceBoolean, preferenceNumber, preferenceString } from "../core/entry.ts";
 import { strip, type YamlMap, type YamlValue } from "../core/yaml.ts";
-import { roundHalfEven } from "../outcomes/entry.ts";
+import { roundHalfEven } from "../outcomes/fit.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import * as models from "../reviewer-selection/entry.ts";
+import { truthy } from "../reviewer-selection/catalog.ts";
+import { parseTime, type Now } from "../reviewer-selection/quota.ts";
 import { deferNow } from "./types.ts";
 
 const DURATION = pythonRegex(String.raw`^([1-9][0-9]{0,5})([mhdw])\Z`);
@@ -36,9 +37,9 @@ function probeKind(pool: YamlMap): YamlValue | undefined {
   if (pool.get("policy") === "avoid") return undefined;
   const probe = pool.get("probe");
   const own = probe instanceof Map ? probe.get("kind") : undefined;
-  if (own !== undefined && models.truthy(own)) return own;
+  if (own !== undefined && truthy(own)) return own;
   const id = pool.get("id");
-  if (models.truthy(pool.get("pay_per_use")) || typeof id !== "string") return undefined;
+  if (truthy(pool.get("pay_per_use")) || typeof id !== "string") return undefined;
   return id.toLowerCase();
 }
 
@@ -48,9 +49,7 @@ export function partitions(pool: YamlMap): boolean {
   const groups = pool.get("groups");
   return (
     Array.isArray(groups) &&
-    groups.some(
-      (g) => g instanceof Map && (models.truthy(g.get("window")) || windowsOf(g).length > 0),
-    )
+    groups.some((g) => g instanceof Map && (truthy(g.get("window")) || windowsOf(g).length > 0))
   );
 }
 
@@ -105,13 +104,8 @@ function usage(pool: YamlMap, window: YamlMap, budget: boolean, label: string): 
   return used;
 }
 
-function reading(
-  pool: YamlMap,
-  scope: YamlMap,
-  window: YamlMap,
-  now: models.Now,
-): Reading | undefined {
-  if (models.truthy(window.get("informational"))) return undefined;
+function reading(pool: YamlMap, scope: YamlMap, window: YamlMap, now: Now): Reading | undefined {
+  if (truthy(window.get("informational"))) return undefined;
 
   const budget = pool.get("pay_per_use") === true;
   const given = window.get("window") ?? (budget ? pool.get("budget_window") : undefined);
@@ -121,17 +115,17 @@ function reading(
   const used = usage(pool, window, budget, label);
   if (used === undefined) return undefined;
   const resetText = window.get("resets_at");
-  const reset = models.parseTime(resetText, now);
+  const reset = parseTime(resetText, now);
   const at = window.has("observed_at") ? window.get("observed_at") : scope.get("observed_at");
-  const observed = models.parseTime(at, now);
+  const observed = parseTime(at, now);
   const duration = length(label, resetText);
   if (reset === undefined || observed === undefined || duration === undefined) return undefined;
-  const unprobed = models.truthy(scope.get("unprobed"));
+  const unprobed = truthy(scope.get("unprobed"));
   return { label: given, resetText, budget, used, duration, reset, observed, unprobed };
 }
 
 /** `_pacing_windows`: the windows that bind an offer, a scope without any counting as one. */
-function readings(pool: YamlMap, group: YamlMap | undefined, now: models.Now): Reading[] {
+function readings(pool: YamlMap, group: YamlMap | undefined, now: Now): Reading[] {
   const scopes: YamlMap[] = [];
   const separate =
     group !== undefined && group.size > 0 && partitions(pool) && windowsOf(pool).length === 0;
@@ -147,6 +141,20 @@ function readings(pool: YamlMap, group: YamlMap | undefined, now: models.Now): R
     }
   }
   return found;
+}
+
+/** Python compares the T3 threshold only for an eligible, over-pace offer. */
+export function overPace(pool: YamlMap, group: YamlMap | undefined, now: Now): boolean {
+  if (pool.get("manual_reset") === true) return false;
+  return readings(pool, group, now).some(
+    ({ budget, used, reset, duration, observed }) =>
+      !budget &&
+      reset > now.ms &&
+      reset - duration <= observed &&
+      observed <= now.ms &&
+      used >= 25 &&
+      used > 1.5 * ((100 * (duration / 1000 - (reset / 1000 - now.ms / 1000))) / (duration / 1000)),
+  );
 }
 
 type Excess = { excess: number; detail: string };
@@ -187,7 +195,7 @@ function describe(used: number, label: string, elapsed: number, options: Options
   );
 }
 
-function plain(one: Reading, now: models.Now, result: Pacing, options: Options): void {
+function plain(one: Reading, now: Now, result: Pacing, options: Options): void {
   const { used, duration, reset, observed, label } = one;
   if (one.budget || !(reset - duration <= observed && observed <= now.ms)) return;
   const elapsed = (100 * (duration / 1000 - (reset / 1000 - now.ms / 1000))) / (duration / 1000);
@@ -209,7 +217,7 @@ function plain(one: Reading, now: models.Now, result: Pacing, options: Options):
     result.aware = { excess, detail: detail + ", margin " + options.margin + "%" };
 }
 
-function projection(one: Reading, now: models.Now, options: Options) {
+function projection(one: Reading, now: Now, options: Options) {
   const { used, duration, reset, observed } = one;
   const elapsed = duration / 1000 - (reset - observed) / 1000;
   const age = (now.ms - observed) / 60_000;
@@ -220,13 +228,7 @@ function projection(one: Reading, now: models.Now, options: Options) {
   return { projected, eligible };
 }
 
-function project(
-  one: Reading,
-  now: models.Now,
-  offer: Offer,
-  result: Pacing,
-  options: Options,
-): void {
+function project(one: Reading, now: Now, offer: Offer, result: Pacing, options: Options): void {
   const value = projection(one, now, options);
   if (value === undefined) return;
   const { projected, eligible } = value;
@@ -258,7 +260,7 @@ export type HistoryProjection = {
 export function historyProjections(
   pool: YamlMap,
   group: YamlMap | undefined,
-  now: models.Now,
+  now: Now,
   assets: YamlMap,
 ): HistoryProjection[] {
   if (pool.get("manual_reset") === true) return [];
@@ -292,7 +294,7 @@ export function historyProjections(
 export function pacing(
   pool: YamlMap,
   group: YamlMap | undefined,
-  now: models.Now,
+  now: Now,
   offer: Offer,
   assets: YamlMap = new Map(),
 ): Pacing {
@@ -312,17 +314,17 @@ export function nextReset(
   pool: YamlMap,
   group: YamlMap | undefined,
   ending: boolean,
-  now: models.Now,
+  now: Now,
 ): number {
   const at = (value: YamlValue | undefined): number | undefined => {
     if (value === undefined || value === null) return undefined;
     if (typeof value !== "string") deferNow("a reset that is not text");
     const cadence = CADENCES.get(strip(value).toLowerCase());
-    const time = cadence === undefined ? models.parseTime(value, now) : now.ms + cadence;
+    const time = cadence === undefined ? parseTime(value, now) : now.ms + cadence;
     return time !== undefined && time > now.ms ? time : undefined;
   };
   if (pool.size === 0) return Infinity;
-  const renews = ending && models.truthy(pool.get("renews")) ? at(pool.get("renews")) : undefined;
+  const renews = ending && truthy(pool.get("renews")) ? at(pool.get("renews")) : undefined;
   if (renews !== undefined) return renews;
   const first = group === undefined ? pool.get("resets_at") : group.get("resets_at");
   const times = [first, pool.get("resets"), pool.get("renews")].map(at);

@@ -482,7 +482,6 @@ void test("where the engine cannot read a receipt, binding or assets as Python d
     receipt({ ...RECEIPT, ts: "2026-12-23T11:00:00+00:00\u00a0" }),
     assets("harnesses:\n  x: {}\n"),
     at({ "ledger.jsonl": ledger(RECEIPT, BOUND), "assets.yaml/unread": "" }),
-    assets("providers:\n  - id: \u00f1\n"),
     assets("providers: 5\n"),
     assets("providers: true\n"),
     bound({ worker_run: 5 }),
@@ -495,9 +494,17 @@ void test("where the engine cannot read a receipt, binding or assets as Python d
       { catalog: "@cat.yaml" },
     ),
     at({ "ledger.jsonl/unread": "" }),
-    assets("providers:\n  - id: openai\n    aliases: [x, X]\n"),
     at({ "ledger.jsonl": ledger(RECEIPT, BOUND) }, { catalog: "@missing.yaml" }),
   ];
+  compare(
+    [
+      assets("providers:\n  - id: \u00f1\n"),
+      assets("providers:\n  - id: openai\n    aliases: [x, X]\n"),
+    ],
+    local,
+    BODY,
+    ["w-1", "openai:gpt-6-3-astra@high"],
+  );
   assert.equal(python(BODY, ops).length, ops.length);
   for (const op of ops) assert.throws(() => local.load(op[1], op[2]), Defer, JSON.stringify(op));
 });

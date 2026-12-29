@@ -123,7 +123,7 @@ export function precheckLandBeforeWrite(
     rawTarget !== undefined && rawTarget !== "" ? rawTarget : parsed ? ld.forgeRef(parsed) : ""
   ).toLowerCase();
   if (target.startsWith("https:-") || target.startsWith("http:-")) rh.defer("flattened target");
-  nf.checkGlobalPools(assets);
+  nf.checkGlobalPools(assets, ld.optStr(a, "available"));
   nr.watchInputs(repoDir, [], opts.env, true)();
   precheckPriorLedgerRows(path, ref, record);
 }

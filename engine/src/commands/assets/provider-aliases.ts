@@ -16,13 +16,13 @@ export function detectHarness(env: Env, capabilities = false): string | undefine
 }
 
 type AliasIndex = { targets: AliasTargets; byFold: Map<string, string> };
-function buildAliasIndex(providers: readonly YamlValue[]): AliasIndex {
+function buildAliasIndex(providers: readonly YamlValue[], strict = true): AliasIndex {
   const byFold = new Map<string, string>();
   const pools: { id: string; aliases: YamlValue | undefined }[] = [];
   for (const entry of providers) {
     const id = entry instanceof Map ? entry.get("id") : undefined;
     if (!(entry instanceof Map) || typeof id !== "string" || id === "") continue;
-    if (!PROVIDER_ID.test(id)) deferNow("invalid provider id");
+    if (strict && !PROVIDER_ID.test(id)) deferNow("invalid provider id");
     const folded = casefold(id);
     if (byFold.has(folded)) deferNow("duplicate provider id");
     byFold.set(folded, id);
@@ -68,27 +68,48 @@ function resolveIndexed(idx: AliasIndex, pid: string, harness?: string): string 
   }
   return own ?? pid;
 }
+/** Preserve competing owners for readers that resolve names only on use. Without a
+ * harness, a scoped alias is a fallback after canonical IDs and global aliases. */
+function projectedOwners(
+  idx: AliasIndex,
+  key: string,
+  scope: string | undefined,
+  harness: string | undefined,
+  lazy: boolean,
+): string[] {
+  if (!lazy) return idx.byFold.has(key) ? [] : [resolveIndexed(idx, key, harness)];
+  if (
+    scope !== undefined &&
+    harness === undefined &&
+    (idx.byFold.has(key) || idx.targets.get(undefined)?.has(key) === true)
+  )
+    return [];
+  const owners = idx.targets.get(scope)?.get(key);
+  return owners === undefined ? [] : [...owners];
+}
+
 /** Project only the aliases visible to this caller. The source document keeps every scope. */
-export function scopedProviders(assets: YamlMap, harness?: string): YamlMap {
+export function scopedProviders(assets: YamlMap, harness?: string, lazy = false): YamlMap {
   const rows = assets.get("providers");
   if (!Array.isArray(rows) || !rows.some((p) => p instanceof Map && p.has("aliases")))
     return assets;
-  const idx = buildAliasIndex(rows);
-  validateAliasIndex(idx, harness);
+  const idx = buildAliasIndex(rows, !lazy);
+  if (!lazy) validateAliasIndex(idx, harness);
   const names = new Map<string, YamlValue[]>();
   for (const [scope, aliases] of Array.from(idx.targets)) {
     if (scope !== undefined && harness !== undefined && scope !== harness) continue;
     for (const key of aliases.keys()) {
-      if (idx.byFold.has(key)) continue;
-      const id = resolveIndexed(idx, key, harness);
-      const list = names.get(id) ?? [];
-      if (!list.includes(key)) list.push(key);
-      names.set(id, list);
+      for (const id of projectedOwners(idx, key, scope, harness, lazy)) {
+        const list = names.get(id) ?? [];
+        if (!list.includes(key)) list.push(key);
+        names.set(id, list);
+      }
     }
   }
   const projected = rows.map((row): YamlValue => {
     if (!(row instanceof Map) || !row.has("aliases")) return row;
     const id = row.get("id");
+    if (lazy && (typeof id !== "string" || !id)) return new Map(row).set("aliases", []);
     if (typeof id !== "string" || !id) deferNow("invalid provider id");
     return new Map(row).set("aliases", names.get(id) ?? []);
   });

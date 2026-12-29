@@ -426,7 +426,10 @@ const decisions: Record<string, C6Case> = {
   "compact positive": { until: "2020-01-01T00:00:00+0000", outcome: "c6" },
   "compact negative": { until: "2099-01-01T00:00:00-0430", outcome: "dispatch" },
   "bad timestamp with proof": { until: "2020-01-01T00:00:00+2460", other: "after", outcome: "c6" },
-  "bad offset": { until: "2020-01-01T00:00:00+2460", outcome: "uncertain" },
+  "invalid offset keeps the pool exhausted": {
+    until: "2020-01-01T00:00:00+2460",
+    outcome: "dispatch",
+  },
   "unreadable before proof": { id: "ſ", other: "after", outcome: "c6" },
   "unreadable after proof": { id: "İ", other: "before", outcome: "c6" },
   "unreadable excluded": { id: "ſ", exclude: true, outcome: "dispatch" },

@@ -8,12 +8,12 @@ import { shellQuote } from "../../../commands-dispatch/pycompat.ts";
 import { preference, runGit } from "../../../core/entry.ts";
 import type { Policy, YamlMap } from "../../../core/entry.ts";
 import { splitLines, strip } from "../../../core/yaml.ts";
+import { checkedView, DuplicateProviderId } from "../../../reviewer-selection/entry.ts";
 import { Defer } from "../../review/report-text.ts";
 import { retireBranch, type Retire } from "../../worktrees/landing-retire.ts";
 import { worktreePolicy } from "../../worktrees/worktree-policy.ts";
 import { optStr } from "../command.ts";
 import type { LandArgs } from "../command.ts";
-import { checkedView } from "../entry.ts";
 import { INHERITED } from "./local-git.ts";
 import type { LocalGitPorts } from "./local-git.ts";
 
@@ -40,16 +40,17 @@ export type AdvicePlan =
   | { readonly repoDir: string; readonly assetsFile?: string };
 
 /** `core._assets_at(...)` where the engine reads the same view. */
-function assetsOf(ports: AdvicePorts, a: LandArgs): YamlMap {
+function assetsOf(ports: AdvicePorts, a: LandArgs): YamlMap | undefined {
   let assets: YamlMap;
   try {
     assets = ports.assets(a);
+    if (assets.has("harnesses")) throw new Defer("harness overlays need Python");
+    checkedView(assets);
   } catch (error) {
+    if (error instanceof DuplicateProviderId) return undefined;
     if (error instanceof Defer) throw error;
     throw new Defer("Python raises reading these assets");
   }
-  if (assets.has("harnesses")) throw new Defer("harness overlays need Python");
-  checkedView(assets);
   return assets;
 }
 
@@ -69,6 +70,7 @@ export function advicePlan(ports: AdvicePorts, a: LandArgs): AdvicePlan {
   const repo = optStr(a, "repo") ?? "";
   const repoDir = ports.repoDir(repo === "" ? "." : repo);
   const assets = assetsOf(ports, a);
+  if (assets === undefined) return { text: INSPECT };
   const policy = ports.policy(repoDir);
   if (policy.errors.length > 0 || policy.invalidFields.has("Worktrees"))
     throw new Defer("Python reads this policy for the worktree advice");

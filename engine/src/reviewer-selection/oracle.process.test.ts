@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { isAscii } from "../commands/review/report-text.ts";
 import type { YamlValue } from "../core/yaml.ts";
 import {
+  resolver,
   Defer,
   discovery,
   families,
@@ -20,7 +20,7 @@ import {
 import type { CatalogModel } from "./entry.ts";
 
 // Differential parity: every case runs the Python function and the TS port on the same input.
-// A case that Python rejects must raise Defer in TS; every other case must give the same result.
+// Successful cases use the oracle result and inputs rejected by Python defer.
 const root = new URL("../../../", import.meta.url).pathname;
 const scripts = join(root, "skills/agent-orchestration/scripts");
 const realCatalog = join(root, "skills/agent-orchestration/catalog.yaml");
@@ -92,7 +92,6 @@ function compare<T>(
   cases: T[],
   expected: Outcome[],
   run: (item: T) => unknown,
-  lenient: (item: T) => boolean = () => false,
 ): void {
   assert.equal(expected.length, cases.length, name);
   for (const [at, item] of cases.entries()) {
@@ -110,7 +109,6 @@ function compare<T>(
         "defer" in got,
         `${label}: Python raised ${want.error}, TS gave ${JSON.stringify(got)}`,
       );
-    else if ("defer" in got && (lenient(item) || !isAscii(JSON.stringify(item)))) continue;
     else assert.deepEqual(got, { ok: want.ok }, label);
   }
 }
@@ -182,6 +180,9 @@ const words = [
   "acme-1 @high extra",
   "acme-1 and dup-3",
   "acme-1 WITH x",
+  "acme-1 WİTH dup-3",
+  "acme-1 wıth dup-3",
+  "IİıẞﬃΣς-latest",
   "acme-1+dup-3",
   "acme-1,dup-3",
   "acme-1;x",
@@ -249,8 +250,11 @@ void test("resolution matches Python", () => {
     );
     compare(`${name} spellings`, spellings, python("spellings", spellings), implementerSpellings);
   }
-  for (const bad of [null, 5, undefined, ["a"]])
+  for (const bad of [null, 5, undefined, ["a"]]) {
     assert.throws(() => resolveModel(catalog, bad), Defer);
+    assert.throws(() => resolver(catalog)(bad as unknown as string, false, true), Defer);
+    assert.throws(() => implementerSpellings(bad as unknown as string), Defer);
+  }
 });
 
 void test("families and discovery match Python", () => {
@@ -353,6 +357,7 @@ void test("loadCatalog merges catalog.local.yaml as Python does", () => {
     ["bad-efforts", "emergency_efforts: abc\n"],
     ["bad-efforts-items", "emergency_efforts: [1, 2]\n"],
     ["efforts-map", "emergency_efforts: {low: true, high: true, max: 1}\n"],
+    ["equal-efforts", "emergency_efforts: [1, true, false, 0]\n"],
     ["efforts-null", "emergency_efforts: [null, high, null, max]\n"],
     [
       "vouch-strip",
@@ -390,13 +395,14 @@ void test("loadCatalog merges catalog.local.yaml as Python does", () => {
     "load",
     cases.map(({ catalog, assets }) => ({ catalog, assets })),
   );
-  compare(
-    "load",
-    cases,
-    expected,
-    ({ catalog, assets }) => loadCatalog(catalog, assets),
-    // Values Python coerces (str() of a numeric id, list() of a string, equal numbers) stay in Python.
-    ({ name }) =>
-      ["numeric-id", "bad-efforts", "bad-efforts-items", "vouch-non-ascii-space"].includes(name),
+  compare("load", cases, expected, ({ catalog, assets }) => loadCatalog(catalog, assets));
+});
+
+void test("numeric aliases participate in model lookup", () => {
+  const { catalog, assets } = overlay(
+    "bad-spelling",
+    "models:\n  - id: model\n    aliases: [7]\n",
+    undefined,
   );
+  assert.equal(resolveModel(loadCatalog(catalog, assets), "7")[0]?.get("id"), "model");
 });
