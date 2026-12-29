@@ -19,6 +19,7 @@
     "src/commands/retro/dispatch-decide.ts!",
     "src/commands/retro/private-terms.ts!",
     "src/commands/retro/report-entries.ts!",
+    "src/commands/retro/reservations.ts!",
     "src/commands/worktrees/swarmready-bin.ts!",
     "src/native.ts!",
     "src/backlog/distinct.ts!",
