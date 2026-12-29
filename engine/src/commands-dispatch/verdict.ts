@@ -49,11 +49,11 @@ function requireUnshadowed(args: Args, bound: unknown, shadowed: boolean): void 
 
 /** Whether the checkout's review options apply to the receipt's repository. */
 function reviewProject(args: Args, repo: unknown, assets: Accepted["assets"], env: DispatchEnv) {
-  const project = ownPolicy(repo, assets, env, args.flags.has("--repo-dir"));
-  // A final review also reads the checkout's correction policy.
-  if (!project && args.flags.has("--final-review"))
+  // A final review also reads the checkout's correction policy, so `--repo-dir` does not make
+  // another repository's receipt the checkout's own.
+  if (args.flags.has("--final-review") && !ownPolicy(repo, assets, env, false))
     deferNow("the receipt is for another repository");
-  return project;
+  return ownPolicy(repo, assets, env, args.flags.has("--repo-dir"));
 }
 
 function checkDispatchHistory(

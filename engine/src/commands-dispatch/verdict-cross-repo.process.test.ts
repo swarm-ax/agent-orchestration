@@ -1,10 +1,15 @@
+import { cleanRef } from "../projection/clean-ref.ts";
 import {
   flags,
+  identity,
   lines,
+  pull,
   receipt,
+  ref,
   round,
   rounds,
   runCases,
+  shasOf,
   type Case,
 } from "./verdict-harness.process.test.ts";
 
@@ -27,6 +32,41 @@ providers:
 const elsewhere = { repoName: "s" };
 /** The checkout of another repository with its own remote. */
 const foreign = { repoName: "s", remote: "https://github.com/o/s.git" };
+
+const suffixed = "github.com/o/r.git#12";
+/** A pull request ref spelled with a Git suffix, which Python strips from its claim. */
+const suffix = (repoPath: string): Partial<Case> => ({
+  args: flags({ "--ref": suffixed }),
+  ledger: lines(
+    receipt({
+      ref: cleanRef(suffixed),
+      ref_identity: {
+        ...identity,
+        repo_path: repoPath,
+        proof: { fetch: `github.com/${repoPath}` },
+      },
+    }),
+  ),
+});
+const range = shasOf();
+/** A final review of repository `r` with a reserved slot, in the checkout of `s`. */
+const finalReview: Partial<Case> = {
+  args: [...flags({ "--base": range.base, "--head": range.head }), "--final-review"],
+  ledger: lines(receipt({ ...range, review_families: ["claude"] }), ...rounds(3), {
+    event: "review-cap",
+    repo: "r",
+    ref: cleanRef(ref),
+    decision: "final-review",
+    ts: "2026-03-02T10:00:00+00:00",
+    ...range,
+    cycle: "c".repeat(32),
+    ref_identity: identity,
+    host_id: "h",
+    skill_version: "1.0.0",
+    idempotency_key: "1".repeat(32),
+  }),
+  prepare: (repo) => void pull(repo),
+};
 
 const cases: Case[] = [
   { name: "matching local ref", args: localArgs, ledger: localReceipt },
@@ -102,11 +142,63 @@ const cases: Case[] = [
     ...checkout,
     defers: at === 1,
   })),
+  { name: "cross-repo final review", ...finalReview, ...elsewhere, defers: true },
   {
-    name: "cross-repo final review",
-    args: [...flags(), "--final-review"],
+    name: "cross-repo final review with --repo-dir",
+    ...finalReview,
+    args: [...(finalReview.args ?? []), "--repo-dir", "."],
     ...elsewhere,
     defers: true,
+  },
+  {
+    name: "Git-suffixed ref against a doubly suffixed remote",
+    ...suffix("o/r.git"),
+    repoName: "s",
+    remote: "https://github.com/o/r.git.git",
+    defers: true,
+    refused: true,
+  },
+  {
+    name: "Git-suffixed ref against the stored identity without it",
+    ...suffix("o/r"),
+    ...elsewhere,
+    defers: true,
+  },
+  ...[" r ", "o/r"].map((repo): Case => ({
+    name: `receipt repository not in canonical form ${JSON.stringify(repo)}`,
+    ledger: lines(receipt({ repo })),
+    ...elsewhere,
+    defers: true,
+    refused: repo === " r ",
+  })),
+  {
+    name: "local receipt namespace not in canonical form",
+    args: localArgs,
+    ledger: lines(
+      receipt({ repo: "o/r", ref: "item-7", ref_identity: { ...local, namespace: "o/r" } }),
+    ),
+    ...elsewhere,
+    defers: true,
+  },
+  {
+    name: "cross-repo range receipt without a proving remote",
+    ledger: lines(receipt(range)),
+    ...foreign,
+    prepare: (repo) => void pull(repo),
+    defers: true,
+    refused: true,
+  },
+  {
+    name: "cross-repo refusal beside rows whose identity holds the number",
+    ledger: lines(
+      receipt(),
+      ...["unrelated", "another", "else"].map((label, at) =>
+        round({ ref: label, run_id: `run-${at}0`, round: at + 1, outcome: "findings" }),
+      ),
+    ),
+    ...foreign,
+    defers: true,
+    refused: true,
   },
   {
     name: "cross-repo shorthand receipt",
