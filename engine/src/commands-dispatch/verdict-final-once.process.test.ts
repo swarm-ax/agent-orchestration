@@ -164,7 +164,18 @@ const { made, unclaimed, bound, v1, cap, claimed, verdict, args, ranged, spent }
 const blocking = { result: "regression", cap_decision: "close-and-redesign" };
 await runCases([
   // Without a cap decision, and before the verdict.
-  made({ name: "once, no decision: binds the slot", ledger: unclaimed() }),
+  made({
+    name: "once, no decision: holds for the final selection",
+    ledger: unclaimed(),
+    oracleExitCode: 3,
+  }),
+  made({
+    name: "once, the hold keeps the named risk",
+    ledger: unclaimed(),
+    args: args({ "--risk": "low" }),
+    oracleExitCode: 3,
+    oracleOutput: pythonRegex("--risk low"),
+  }),
   made({ name: "once, a decision before the cycle rows: binds", ledger: unclaimed(cap()) }),
   made({ name: "once, an unclaimed slot: binds", ledger: unclaimed(v1()) }),
   // Python's deduplicated append leaves its lock file: Python runs once on both sandboxes first.
