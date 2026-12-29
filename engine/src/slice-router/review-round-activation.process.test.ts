@@ -528,10 +528,11 @@ for (const scenario of ["unrelated", "retry", "contended"] as const) {
     const sb = makeSandbox(scenario);
     let locks = 0;
     let time = 0;
-    const exec = Function.prototype.call.bind(DatabaseSync.prototype.exec) as (
-      db: DatabaseSync,
+    const rawExec = Object.getOwnPropertyDescriptor(DatabaseSync.prototype, "exec")?.value as (
+      this: DatabaseSync,
       sql: string,
     ) => void;
+    const exec = (db: DatabaseSync, sql: string) => rawExec.call(db, sql);
     t.mock.method(performance, "now", () => time);
     t.mock.method(Atomics, "wait", () => ((time += 5000), "timed-out"));
     const db = new DatabaseSync(sb.ledger + ".reviews.lock.sqlite");
