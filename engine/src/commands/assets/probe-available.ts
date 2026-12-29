@@ -102,5 +102,5 @@ export function decision(
   const result = `${head}${unsaved ? "results not saved (no assets file): offer probe --init to the user, then run select" : "run select to apply them"}`;
   const { holds, count } = summary;
   const due = count ? [result, `${count} follow-up(s) due above`] : holds.length ? [] : [result];
-  return `action: ${[...holds, ...due].join("; ")}`;
+  return [...holds, ...due].join("; ");
 }

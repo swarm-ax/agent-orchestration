@@ -146,7 +146,7 @@ function isValidLocalDate(tok: string): boolean {
   const y = Number(tok.slice(0, 4));
   const m = Number(tok.slice(5, 7));
   const d = Number(tok.slice(8, 10));
-  if (m < 1 || m > 12 || d < 1) return false;
+  if (y < 1 || m < 1 || m > 12 || d < 1) return false;
   const isLeap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
   const days = [31, isLeap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
   return d <= (days[m - 1] ?? 0);
@@ -295,6 +295,9 @@ function recordKeyPath(state: State, parts: readonly string[]): LineStatus {
   return "ok";
 }
 
+/** A date-shaped value that is no date, such as year 0000, fails the whole file in `tomllib`. */
+const unreadStatus = (value: string): LineStatus => (LOCAL_DATE.test(value) ? "invalid" : "defer");
+
 function applyAssignment(state: State, code: string): LineStatus {
   const key = parseKeyPath(code, 0, "=");
   if (key === undefined) return "defer";
@@ -306,7 +309,8 @@ function applyAssignment(state: State, code: string): LineStatus {
   if (state.tableSegs.length === 1 && state.tableSegs[0] === "profiles") return "defer";
   if (parts.length > 1) return "defer";
   const val = parseValue(code, rhsStart);
-  if (val === undefined || skipWs(code, val.end) !== code.length) return "defer";
+  if (val === undefined || skipWs(code, val.end) !== code.length)
+    return unreadStatus(code.slice(rhsStart));
   const name = parts[0] ?? "";
   if (name === "service_tier" || (state.section === "root" && name === "profile")) {
     if (val.value === null) return "defer";

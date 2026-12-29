@@ -13,7 +13,8 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { shellQuote, shown } from "../../supervision/text.ts";
 import { deferNow } from "../selection/types.ts";
 
-type Source = "codex" | "claude";
+type PoolView = Pick<AssetsView, "raw" | "canonicalProvider">;
+export type Source = "codex" | "claude";
 // The probe key, variable, default home and settings file of each source.
 const HOMES = {
   codex: ["codex_home", "CODEX_HOME", "~/.codex", "config.toml"],
@@ -45,7 +46,7 @@ function expanded(path: string, vars: NodeJS.ProcessEnv): string {
 }
 
 /** `_native_tier_pools`: each pool's ID and probe. */
-export function nativePools(view: AssetsView | undefined, source: Source): [string, YamlMap][] {
+export function nativePools(view: PoolView | undefined, source: Source): [string, YamlMap][] {
   const pools: [string, YamlMap][] = [];
   const providers = view?.raw.get("providers");
   // `openAssets` admits only mappings with a string ID.
@@ -63,8 +64,8 @@ export function nativePools(view: AssetsView | undefined, source: Source): [stri
  * The settings file of every pool `_native_tier_pools` gives for `source`, by pool ID. Python weighs
  * each tier read under the pool's canonical ID, so an alias it cannot resolve defers here.
  */
-function settingsFiles(
-  view: AssetsView | undefined,
+export function settingsFiles(
+  view: PoolView | undefined,
   source: Source,
   cwd: string,
   vars: NodeJS.ProcessEnv,
@@ -85,7 +86,7 @@ function settingsFiles(
 }
 
 /** The file's bytes, or undefined where Python's `open` fails and it skips the file. */
-function opened(path: string): Buffer | undefined {
+export function opened(path: string): Buffer | undefined {
   const read = <T>(step: () => T): T | undefined => {
     try {
       return step();

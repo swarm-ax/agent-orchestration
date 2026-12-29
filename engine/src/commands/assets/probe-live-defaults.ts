@@ -10,7 +10,8 @@ import { probeAntigravity } from "./probe-sampler-antigravity.ts";
 import { probeClaude } from "./probe-sampler-claude.ts";
 import { probeCodex } from "./probe-sampler-codex.ts";
 
-export { hasFastTierDefault } from "./probe-accounts.ts";
+export { fastTierLines, fastTierReport } from "./probe-fast-report.ts";
+export { fastTierDefaults, resolvePoolId, type FastTierDefault } from "./probe-fast-tier.ts";
 export { appendQuotaSamples, preflightQuotaSamples } from "./probe-sample-sink.ts";
 
 export function loadCatalogOrEmpty(

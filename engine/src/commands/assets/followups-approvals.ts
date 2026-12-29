@@ -129,7 +129,8 @@ function boundActive(
   });
 }
 
-function headroomAllows(entry: YamlMap, pool: YamlMap | undefined): boolean {
+/** Whether a grant's `when` holds with quota readings alone; any task condition fails it. */
+export function headroomAllows(entry: YamlMap, pool: YamlMap | undefined): boolean {
   if (!entry.has("when")) return true;
   const when = entry.get("when");
   if (!(when instanceof Map)) return false;

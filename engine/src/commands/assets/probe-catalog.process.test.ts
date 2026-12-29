@@ -424,7 +424,7 @@ void test("F1: explicit --catalog and catalog.local.yaml drive approval expiry i
   assert.ok(readFileSync(join(missTs, "assets.yaml"), "utf8").includes("gpt-6-3-astra"));
 });
 
-void test("F2: explicit --catalog with quirks defers fast-tier check cleanly when config exists", (t) => {
+void test("F2: explicit --catalog with quirks applies custom standard_service_tiers matching Python", (t) => {
   const files = {
     "assets.yaml": "version: 1\nproviders:\n  - id: manual\n    status: ok\n",
     "custom-catalog.yaml": [
@@ -446,19 +446,14 @@ void test("F2: explicit --catalog with quirks defers fast-tier check cleanly whe
     "--now",
     NOW,
   ];
-  const py = runPython(dirPy, argv(dirPy));
-  assert.equal(py.exitCode, 0);
-  assert.ok(py.stdout.includes("service_tier"), "expected Python fast-tier restore action");
-
-  const before = readFileSync(join(dirTs, "assets.yaml"), "utf8");
   const ts = runLiveProbeCommand(argv(dirTs), {
     env: envFor(dirTs),
     home: dirTs,
     hasAgy: () => false,
   });
-  assert.equal(ts.status, "defer", "F2: must defer when explicit --catalog has quirks");
-  assert.equal(ts.reason, "fast-tier");
-  assert.equal(readFileSync(join(dirTs, "assets.yaml"), "utf8"), before);
+  assertHandledMatchesPython(dirPy, dirTs, argv, ts, "F2 custom standard_service_tiers");
+  assert.equal(ts.status, "handled");
+  assert.ok(ts.stdout.includes("service_tier"), "expected fast-tier restore action");
 });
 
 void test("F3: existing invalid --catalog defers cleanly instead of exiting 0", (t) => {

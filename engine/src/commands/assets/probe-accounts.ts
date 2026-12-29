@@ -117,8 +117,9 @@ function hasBom(bytes: Buffer): boolean {
   );
 }
 
-function hasClaudeFastTier(bytes: Buffer): boolean {
-  if (hasBom(bytes)) return true;
+/** `fastMode is True`; undefined where Python's JSON reader may accept other text. */
+export function claudeFastMode(bytes: Buffer): boolean | undefined {
+  if (hasBom(bytes)) return undefined;
   try {
     const parsed: unknown = JSON.parse(UTF8_FATAL.decode(bytes));
     return (
@@ -128,7 +129,7 @@ function hasClaudeFastTier(bytes: Buffer): boolean {
       (parsed as Record<string, unknown>).fastMode === true
     );
   } catch {
-    return true;
+    return undefined;
   }
 }
 
@@ -155,7 +156,7 @@ export function hasFastTierDefault(
   const read = readFastTierBytes(path);
   if (read.kind === "missing") return false;
   if (read.kind === "error") return true;
-  if (backend === "claude") return hasClaudeFastTier(read.bytes);
+  if (backend === "claude") return claudeFastMode(read.bytes) !== false;
   try {
     return hasCodexFastTier(UTF8_FATAL.decode(read.bytes));
   } catch {

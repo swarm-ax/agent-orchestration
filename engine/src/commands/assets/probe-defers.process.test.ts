@@ -429,14 +429,42 @@ void test("runLiveProbeCommand allows untargeted probe.codex_home with non-fast 
   assert.equal(handled.status, "handled");
   assert.equal(handled.stdout.includes("codex: unverified (stub)"), true);
 
-  writeFileSync(join(custom, "config.toml"), 'service_tier = "fast"\n', "utf8");
-  const before = readFileSync(join(dir, "assets.yaml"), "utf8");
-  const deferred = runLiveProbeCommand(args, {
-    env: baseEnv(dir),
-    home: dir,
-    hasAgy: () => false,
-    samplers: { codex: () => ({ ok: false, error: "unverified (stub)" }) },
-  });
-  assert.equal(deferred.status, "defer");
-  assert.equal(readFileSync(join(dir, "assets.yaml"), "utf8"), before);
+  const pyDir = sandbox(t);
+  const tsDir = sandbox(t);
+  for (const d of [pyDir, tsDir]) {
+    const dCustom = join(d, "custom-codex");
+    mkdirSync(dCustom);
+    writeFileSync(join(dCustom, "config.toml"), 'service_tier = "fast"\n', "utf8");
+    writeFileSync(
+      join(d, "assets.yaml"),
+      [
+        "version: 1",
+        "updated: 2026-12-24T00:00:00+00:00",
+        "providers:",
+        "  - id: codex",
+        "    probe:",
+        "      kind: codex",
+        `      codex_home: ${dCustom}`,
+        "",
+      ].join("\n"),
+      { mode: 0o600 },
+    );
+  }
+  const pyFast = runPython(
+    ["--assets", join(pyDir, "assets.yaml"), "--now", NOW, "--provider", "none"],
+    pyDir,
+    baseEnv(pyDir),
+  );
+  const tsFast = runLiveProbeCommand(
+    ["--assets", join(tsDir, "assets.yaml"), "--now", NOW, "--provider", "none"],
+    { env: baseEnv(tsDir), home: tsDir, hasAgy: () => false },
+  );
+  assert.equal(tsFast.status, "handled");
+  assert.equal(tsFast.exitCode, pyFast.exitCode);
+  assert.equal(tsFast.stdout.replaceAll(tsDir, "<D>"), pyFast.stdout.replaceAll(pyDir, "<D>"));
+  assert.equal(tsFast.stderr.replaceAll(tsDir, "<D>"), pyFast.stderr.replaceAll(pyDir, "<D>"));
+  assert.equal(
+    readFileSync(join(tsDir, "assets.yaml"), "utf8").replaceAll(tsDir, "<D>"),
+    readFileSync(join(pyDir, "assets.yaml"), "utf8").replaceAll(pyDir, "<D>"),
+  );
 });

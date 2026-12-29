@@ -157,8 +157,8 @@ void test("listed follow-ups and unparseable timestamps still defer", (t) => {
   defers(t, assets(MANUAL, "followups:\n  - {needs: any, after: later}\n"));
 });
 
-void test("a fast default in a pool's claude directory defers", (t) => {
-  defers(t, { ...assets(MANUAL), ".claude_other/settings.json": '{"fastMode": true}\n' }, [
+void test("a fast default in a pool's claude directory matches Python parity", (t) => {
+  parity(t, { ...assets(MANUAL), ".claude_other/settings.json": '{"fastMode": true}\n' }, [
     "--provider",
     "manual",
   ]);
