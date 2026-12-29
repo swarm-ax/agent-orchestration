@@ -59,6 +59,7 @@ export function prepareDelivery(
   nowIso: string,
   opts: { mine: string; reminderHours: number },
   limit: number | undefined,
+  previewOnly = false,
 ):
   | { kind: "ok"; preview: DelOk; commit: () => DelOut }
   | { kind: "exit"; result: SelectionResult } {
@@ -110,7 +111,10 @@ export function prepareDelivery(
     return { kind: "ok", due: dueList.length, unchanged, dueRows, reportedRows, error: undefined };
   };
   const first = compute(loaded);
-  if (first.kind === "exit") return (lock.touchLock(path + lock.LOCK_SUFFIX), first);
+  if (first.kind === "exit") {
+    if (!previewOnly) lock.touchLock(path + lock.LOCK_SUFFIX);
+    return first;
+  }
   const err = "Permission denied or write failed";
   const commit = (): DelOut => {
     let [fresh, last]: [DelOut, DelOk] = [first, first];

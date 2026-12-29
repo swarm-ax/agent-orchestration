@@ -83,19 +83,22 @@ export function skillVersionNotes(
   pdir: string,
   opts: OwnerOpts,
   tracked: boolean,
+  deferRefusalLock = false,
 ):
   | {
       kind: "ok";
       preview: { kind: "ok"; notes: string[]; ack: string | undefined };
       commit: () => VerOut;
     }
-  | { kind: "exit"; result: SelectionResult } {
+  | { kind: "exit"; result: SelectionResult; lockRefusal?: () => void } {
   let skill: { version: string; entries: Map<string, string[]> };
   try {
     skill = readSkill(vars);
   } catch (error) {
     const miss = (error as Error).message === "missing-version";
-    return lock.failResult(miss ? "restore the installed version in SKILL.md" : ACCESS_ERR);
+    const failed = lock.failResult(miss ? "restore the installed version in SKILL.md" : ACCESS_ERR);
+    // A new object: scriptc refuses to widen `failed` to this return type in place (SC6001).
+    return { kind: "exit", result: failed.result };
   }
   const { version, entries } = skill;
   const current = ver(version) as Semver;
@@ -111,7 +114,7 @@ export function skillVersionNotes(
         [best, baseline] = [t, k];
     }
   const words = ["orch.py", "board", "--ack-version", version];
-  for (const f of ["--mine", "--plans-dir"]) {
+  for (const f of ["--mine", "--plans-dir", "--assets"]) {
     const v = parsed.flags.get(f);
     if (typeof v === "string") words.push(f, v);
   }
@@ -145,7 +148,12 @@ export function skillVersionNotes(
     return { kind: "ok", notes, ack: show ? ackCmd : undefined };
   };
   const first = compute(loaded);
-  if (first.kind === "exit") return (lock.touchLock(state + lock.LOCK_SUFFIX), first);
+  if (first.kind === "exit") {
+    const lockRefusal = () => lock.touchLock(state + lock.LOCK_SUFFIX);
+    if (deferRefusalLock) return { kind: "exit", result: first.result, lockRefusal };
+    lockRefusal();
+    return { kind: "exit", result: first.result };
+  }
   const commit = (): VerOut => {
     let fresh: VerOut = first;
     const next = (cur: Json) => ((fresh = compute(cur)), fresh.kind === "ok" ? body : undefined);

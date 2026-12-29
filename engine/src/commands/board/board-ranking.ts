@@ -25,10 +25,10 @@ type Recurring = {
 };
 type RetryFlags = {
   repoDir?: string;
-  assets?: string;
+  assets?: string | undefined;
   ledger?: string;
-  plansDir?: string;
-  now?: string;
+  plansDir?: string | undefined;
+  now?: string | undefined;
   harness?: string;
 };
 
@@ -51,7 +51,7 @@ export type BoardRankingInput = {
     reconcile?: boolean;
     /** Board's --forge-repo. The caller applies the board --repo plan filter. */
     repo?: string;
-    retry?: RetryFlags;
+    retry?: RetryFlags | undefined;
   };
   locale?: Readonly<Record<string, string | undefined>>;
 };
