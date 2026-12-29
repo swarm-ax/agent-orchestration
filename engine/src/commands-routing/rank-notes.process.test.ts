@@ -3,7 +3,6 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
-  decodeUtf8Strict,
   readOrUpdateGolden,
   runPythonOracle,
   runWithPythonOracle,
@@ -23,7 +22,6 @@ const GOLDEN_PATH = fileURLToPath(new URL("./fixtures/rank-notes.golden.json", i
 const SCRIPTS_DIR = fileURLToPath(
   new URL("../../../skills/agent-orchestration/scripts/", import.meta.url),
 );
-
 const ORACLE_ARGS = [
   "-I",
   "-c",
@@ -35,37 +33,30 @@ const ORACLE_INPUT = JSON.stringify(NOTES);
 let cachedGolden: string[] | undefined;
 let cachedRaw: Buffer | undefined;
 
-function decodeNoteLines(raw: Buffer): string[] {
+function validateNoteOutput(lines: string[], raw: Buffer): void {
   cachedRaw = raw;
-  const text = decodeUtf8Strict(raw);
-  if (!text.endsWith("\n")) {
-    throw new Error("python3 oracle output must end with a trailing newline");
-  }
-  return text.slice(0, -1).split("\n");
-}
-
-function validateAgainstTs(lines: string[]): void {
   const expected = noteLines([], NOTES);
+  assert.deepStrictEqual(raw, Buffer.from(`${expected.join("\n")}\n`, "utf8"));
   assert.deepStrictEqual(lines, expected);
 }
 
-function loadGolden(): string[] {
-  cachedGolden ??= readOrUpdateGolden(
+async function loadGolden(): Promise<string[]> {
+  cachedGolden ??= await readOrUpdateGolden<string[]>(
     GOLDEN_PATH,
-    { args: ORACLE_ARGS, input: ORACLE_INPUT, decode: decodeNoteLines },
-    { validate: validateAgainstTs },
+    { args: ORACLE_ARGS, input: ORACLE_INPUT, format: "lines" },
+    { validate: validateNoteOutput },
   );
   return cachedGolden;
 }
 
-void test("compact note output matches frozen golden fixture", () => {
-  assert.deepStrictEqual(noteLines([], NOTES), loadGolden());
+void test("compact note output matches frozen golden fixture", async () => {
+  assert.deepStrictEqual(noteLines([], NOTES), await loadGolden());
 });
 
-void test("compact note output matches live Python oracle byte for byte", (t) => {
-  return runWithPythonOracle(t, () => {
-    const expected = loadGolden();
-    cachedRaw ??= runPythonOracle(ORACLE_ARGS, { input: ORACLE_INPUT });
+void test("compact note output matches live Python oracle byte for byte", async (t) => {
+  await runWithPythonOracle(t, async () => {
+    const expected = await loadGolden();
+    cachedRaw ??= await runPythonOracle(ORACLE_ARGS, { input: ORACLE_INPUT });
     const serialized = Buffer.from(`${expected.join("\n")}\n`, "utf8");
     assert.deepStrictEqual(cachedRaw, serialized);
     assert.deepStrictEqual(Buffer.from(`${noteLines([], NOTES).join("\n")}\n`, "utf8"), cachedRaw);

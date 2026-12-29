@@ -1,8 +1,9 @@
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import {
-  existsSync,
+  closeSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -11,113 +12,112 @@ import {
 import { dirname } from "node:path";
 import type { TestContext } from "node:test";
 
+import { signalGroup } from "../src/lifecycle-supervisor.ts";
+
 const HOST_PATH_RE =
-  /(?:^|[\s"'`(=:[\]])(?:file:\/\/)?(?:\/(?:home|Users|tmp|var|opt|root|private)\/|[A-Za-z]:\\)/u;
+  /(?:^|[\s"'`(=:[\],{}])(?:file:\/\/(?:localhost)?(?=\/))?(?:\/(?:home|Users|tmp|var|opt|root|private)\/|[A-Za-z]:\\)/u;
 const DATE_RE =
   /(?:^|[^0-9])\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?(?=[^0-9]|$)/u;
-const PYTHON3_VERSION_RE = /^Python\s+3\.\d+/u;
+const PYTHON3_RE = /^Python\s+3\.\d+/u;
+const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+const DEFAULT_TIMEOUT_MS = 10_000;
 const PROBE_TIMEOUT_MS = 5_000;
-const DEFAULT_ORACLE_TIMEOUT_MS = 10_000;
-const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
+const DEFAULT_MAX_BYTES = 4 * 1024 * 1024;
 
-// Supervisor spawns python3 in a detached process group so timeout kills all descendants.
-const GROUP_RUNNER = `
-const { spawn } = require("node:child_process");
-const args = JSON.parse(process.argv[1]);
-const timeoutMs = Number(process.argv[2]);
-const child = spawn("python3", args, { detached: true, stdio: ["pipe", "pipe", "pipe"] });
-let timedOut = false;
-const out = [];
-const err = [];
-const killGroup = () => {
-  if (child.pid === undefined) return;
-  try { process.kill(-child.pid, "SIGKILL"); } catch {}
+type AllowEntry = { value: string; reason: string };
+type RunResult = {
+  status: number | null;
+  stdout: Buffer;
+  stderr: Buffer;
+  timedOut: boolean;
+  overflow: boolean;
+  error: NodeJS.ErrnoException | undefined;
 };
-const timer = setTimeout(() => { timedOut = true; killGroup(); }, timeoutMs);
-child.stdout.on("data", (chunk) => out.push(chunk));
-child.stderr.on("data", (chunk) => err.push(chunk));
-child.on("error", (error) => {
-  clearTimeout(timer);
-  process.stderr.write(error.code === "ENOENT" ? "ENOENT" : error.message);
-  process.exit(127);
-});
-child.on("close", (code) => {
-  clearTimeout(timer);
-  if (timedOut) { process.exit(124); }
-  if (out.length > 0) process.stdout.write(Buffer.concat(out));
-  if (err.length > 0) process.stderr.write(Buffer.concat(err));
-  process.exit(code ?? 1);
-});
-child.stdin.on("error", () => {});
-child.stdin.end(Buffer.from(process.env.AO_ORACLE_INPUT_B64 || "", "base64"));
-`;
-
-type GoldenAllowEntry = { value: string; reason: string };
-
-type PythonOracleOptions = {
+type OracleOptions = {
   env?: NodeJS.ProcessEnv;
   input?: string | undefined;
   timeoutMs?: number | undefined;
+  maxBytes?: number | undefined;
 };
-
-type GoldenOracle<T> = {
-  args: string[];
-  input?: string;
-  timeoutMs?: number;
-  decode: (stdoutBytes: Buffer) => T;
-};
-
+type GoldenSpec = Omit<OracleOptions, "env"> & { args: string[]; format: "lines" | "json" };
 type GoldenOptions<T> = {
   env?: NodeJS.ProcessEnv;
-  allow?: readonly GoldenAllowEntry[];
-  validate?: (value: T) => void;
+  allow?: readonly AllowEntry[];
+  validate: (parsed: T, rawStdout: Buffer) => void;
 };
 
-type ProbeResult = "available" | "skipped" | "missing" | { invalid: string };
+function killGroup(pid: number | undefined): void {
+  if (pid === undefined) return;
+  signalGroup(pid, "SIGKILL");
+}
 
-function probePython3(env: NodeJS.ProcessEnv = process.env): ProbeResult {
-  if (env["AO_ALLOW_PYTHON"] === "0") return "skipped";
-  const probe = spawnSync("python3", ["--version"], {
-    env,
-    encoding: "utf8",
-    timeout: PROBE_TIMEOUT_MS,
-    killSignal: "SIGKILL",
+// Detached process group kills descendants sharing pipes; setsid children leave the group.
+async function runOracle(args: string[], opts: OracleOptions): Promise<RunResult> {
+  const env = opts.env ?? process.env;
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const maxBytes = opts.maxBytes ?? DEFAULT_MAX_BYTES;
+  return new Promise<RunResult>((resolve) => {
+    const child = spawn("python3", args, { env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    let bytes = 0;
+    let timedOut = false;
+    let overflow = false;
+    let spawnError: NodeJS.ErrnoException | undefined;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killGroup(child.pid);
+    }, timeoutMs);
+    const push = (buf: Buffer[], chunk: Buffer) => {
+      bytes += chunk.length;
+      if (bytes > maxBytes) {
+        overflow = true;
+        killGroup(child.pid);
+        return;
+      }
+      buf.push(chunk);
+    };
+    child.stdout.on("data", (c: Buffer) => push(out, c));
+    child.stderr.on("data", (c: Buffer) => push(err, c));
+    child.stdin.on("error", () => {});
+    child.stdin.end(opts.input ?? "");
+    child.on("error", (e: NodeJS.ErrnoException) => {
+      spawnError = e;
+    });
+    child.on("close", (status) => {
+      clearTimeout(timer);
+      resolve({
+        status,
+        stdout: Buffer.concat(out),
+        stderr: Buffer.concat(err),
+        timedOut,
+        overflow,
+        error: spawnError,
+      });
+    });
   });
-  if (probe.error !== undefined) {
-    const code = (probe.error as NodeJS.ErrnoException).code;
-    if (code === "ETIMEDOUT") {
-      return { invalid: `python3 --version timed out after ${PROBE_TIMEOUT_MS}ms` };
-    }
-    return "missing";
-  }
-  if (probe.signal === "SIGKILL") {
-    return { invalid: `python3 --version timed out after ${PROBE_TIMEOUT_MS}ms` };
-  }
-  const banner = `${probe.stdout}${probe.stderr}`.trim();
-  if (probe.status !== 0) {
-    return { invalid: `python3 --version exited with status ${String(probe.status)}: ${banner}` };
-  }
-  if (!PYTHON3_VERSION_RE.test(banner)) {
-    return { invalid: `python3 must be Python 3.x; got: ${banner || "(empty version output)"}` };
-  }
-  return "available";
 }
 
-function assertAvailable(env: NodeJS.ProcessEnv): void {
-  const probe = probePython3(env);
-  if (probe === "missing") {
-    throw new Error("python3 not found; set AO_ALLOW_PYTHON=0 to skip the live oracle explicitly");
-  }
-  if (probe === "skipped") {
-    throw new Error("python3 oracle skipped because AO_ALLOW_PYTHON=0");
-  }
-  if (probe !== "available") throw new Error(probe.invalid);
+async function probePython3(
+  env: NodeJS.ProcessEnv,
+  timeoutMs = PROBE_TIMEOUT_MS,
+): Promise<"available" | "skipped" | "missing" | { invalid: string }> {
+  if (env["AO_ALLOW_PYTHON"] === "0") return "skipped";
+  const r = await runOracle(["--version"], { env, timeoutMs });
+  if (r.error?.code === "ENOENT") return "missing";
+  if (r.error !== undefined) return { invalid: r.error.message };
+  if (r.timedOut) return { invalid: `python3 --version timed out after ${timeoutMs}ms` };
+  const banner = `${r.stdout.toString("utf8")}${r.stderr.toString("utf8")}`.trim();
+  if (r.status !== 0)
+    return { invalid: `python3 --version exited with status ${String(r.status)}: ${banner}` };
+  return PYTHON3_RE.test(banner)
+    ? "available"
+    : { invalid: `python3 must be Python 3.x; got: ${banner || "(empty)"}` };
 }
 
-function checkCleanValue(value: unknown, allowValues: ReadonlySet<string>, path = "$"): void {
+function checkClean(value: unknown, allowed: ReadonlySet<string>, path = "$"): void {
   if (typeof value === "string") {
-    if (allowValues.has(value)) return;
-    if (HOST_PATH_RE.test(value) || DATE_RE.test(value)) {
+    if (!allowed.has(value) && (HOST_PATH_RE.test(value) || DATE_RE.test(value))) {
       throw new Error(
         `golden fixture contains disallowed host path or date at ${path}: ${JSON.stringify(value)}`,
       );
@@ -125,122 +125,137 @@ function checkCleanValue(value: unknown, allowValues: ReadonlySet<string>, path 
     return;
   }
   if (Array.isArray(value)) {
-    value.forEach((item, index) => checkCleanValue(item, allowValues, `${path}[${index}]`));
+    value.forEach((v, i) => checkClean(v, allowed, `${path}[${i}]`));
     return;
   }
   if (value !== null && typeof value === "object") {
-    for (const [key, item] of Object.entries(value)) {
-      checkCleanValue(key, allowValues, `${path}.<key:${key}>`);
-      checkCleanValue(item, allowValues, `${path}.${key}`);
+    for (const [k, v] of Object.entries(value)) {
+      checkClean(k, allowed, `${path}.<key:${k}>`);
+      checkClean(v, allowed, `${path}.${k}`);
     }
   }
 }
 
-function allowSet(allow: readonly GoldenAllowEntry[]): ReadonlySet<string> {
-  const values = new Set<string>();
-  for (const entry of allow) {
-    if (entry.reason.trim() === "") {
+function allowSet(allow: readonly AllowEntry[]): ReadonlySet<string> {
+  const out = new Set<string>();
+  for (const e of allow) {
+    if (e.reason.trim() === "")
       throw new Error("golden allowlist entry requires a non-empty reason");
-    }
-    values.add(entry.value);
+    out.add(e.value);
   }
-  return values;
+  return out;
 }
 
-export function decodeUtf8Strict(bytes: Buffer): string {
-  return STRICT_UTF8.decode(bytes);
+function assertSafeTarget(filePath: string): void {
+  try {
+    if (lstatSync(filePath).isSymbolicLink())
+      throw new Error(`refusing to overwrite symlink golden fixture: ${filePath}`);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+  }
+  const dir = dirname(filePath);
+  try {
+    if (lstatSync(dir).isSymbolicLink())
+      throw new Error(`refusing to write golden fixture through symlink parent: ${dir}`);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+  }
 }
 
-export function runPythonOracle(args: string[], options: PythonOracleOptions = {}): Buffer {
-  const env = options.env ?? process.env;
-  const timeoutMs = options.timeoutMs ?? DEFAULT_ORACLE_TIMEOUT_MS;
-  assertAvailable(env);
-  const inputB64 =
-    options.input === undefined ? "" : Buffer.from(options.input, "utf8").toString("base64");
-  const result = spawnSync(
-    process.execPath,
-    ["-e", GROUP_RUNNER, JSON.stringify(args), String(timeoutMs)],
-    {
-      env: { ...env, AO_ORACLE_INPUT_B64: inputB64 },
-      timeout: timeoutMs + 2_000,
-      killSignal: "SIGKILL",
-    },
-  );
-  if (result.status === 124 || result.signal === "SIGKILL") {
-    throw new Error(`python3 oracle timed out after ${timeoutMs}ms`);
-  }
-  if (result.status !== 0) {
-    const detail = result.stderr.toString("utf8").trim();
-    if (detail === "ENOENT") {
-      throw new Error(
-        "python3 not found; set AO_ALLOW_PYTHON=0 to skip the live oracle explicitly",
-      );
-    }
+export async function runPythonOracle(args: string[], opts: OracleOptions = {}): Promise<Buffer> {
+  const env = opts.env ?? process.env;
+  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const maxBytes = opts.maxBytes ?? DEFAULT_MAX_BYTES;
+  const probe = await probePython3(env, Math.min(timeoutMs, PROBE_TIMEOUT_MS));
+  if (probe === "missing")
+    throw new Error("python3 not found; set AO_ALLOW_PYTHON=0 to skip the live oracle explicitly");
+  if (probe === "skipped") throw new Error("python3 oracle skipped because AO_ALLOW_PYTHON=0");
+  if (probe !== "available") throw new Error(probe.invalid);
+  const r = await runOracle(args, { env, input: opts.input, timeoutMs, maxBytes });
+  if (r.error?.code === "ENOENT")
+    throw new Error("python3 not found; set AO_ALLOW_PYTHON=0 to skip the live oracle explicitly");
+  if (r.error !== undefined) throw r.error;
+  if (r.timedOut) throw new Error(`python3 oracle timed out after ${timeoutMs}ms`);
+  if (r.overflow) throw new Error(`python3 oracle output exceeded ${maxBytes} bytes`);
+  if (r.status !== 0) {
+    const d = r.stderr.toString("utf8").trim();
     throw new Error(
-      `python3 oracle exited with status ${String(result.status)}${detail === "" ? "" : `: ${detail}`}`,
+      `python3 oracle exited with status ${String(r.status)}${d === "" ? "" : `: ${d}`}`,
     );
   }
-  return result.stdout;
+  return r.stdout;
 }
 
-export function runWithPythonOracle<R extends void | Promise<void>>(
+export async function runWithPythonOracle(
   t: Pick<TestContext, "skip">,
-  fn: () => R,
+  fn: () => void | Promise<void>,
   env: NodeJS.ProcessEnv = process.env,
-): R | undefined {
-  const probe = probePython3(env);
+): Promise<void> {
+  const probe = await probePython3(env);
   if (probe === "skipped") {
     t.skip("python oracle skipped: AO_ALLOW_PYTHON=0");
-    return undefined;
+    return;
   }
-  if (probe === "missing") {
+  if (probe === "missing")
     throw new Error("python3 not found; set AO_ALLOW_PYTHON=0 to skip the live oracle explicitly");
-  }
   if (probe !== "available") throw new Error(probe.invalid);
-  return fn();
+  await fn();
 }
 
-export function readOrUpdateGolden<T>(
+export async function readOrUpdateGolden<T>(
   fixturePath: string,
-  oracle: GoldenOracle<T>,
-  options: GoldenOptions<T> = {},
-): T {
-  const env = options.env ?? process.env;
-  const allowed = allowSet(options.allow ?? []);
+  spec: GoldenSpec,
+  opts: GoldenOptions<T>,
+): Promise<T> {
+  const env = opts.env ?? process.env;
+  const allowed = allowSet(opts.allow ?? []);
   if (env["UPDATE_GOLDEN"] === "1") {
-    if (Object.hasOwn(process.env, "CI") || Object.hasOwn(env, "CI")) {
+    if (Object.hasOwn(process.env, "CI") || Object.hasOwn(env, "CI"))
       throw new Error("UPDATE_GOLDEN=1 is forbidden when CI is set");
-    }
-    if (probePython3(env) !== "available") {
+    if ((await probePython3(env, spec.timeoutMs ?? PROBE_TIMEOUT_MS)) !== "available") {
       throw new Error(
         "UPDATE_GOLDEN=1 requires live python3; leave AO_ALLOW_PYTHON unset/1 and ensure Python 3.x is on PATH",
       );
     }
-    if (existsSync(fixturePath) && lstatSync(fixturePath).isSymbolicLink()) {
-      throw new Error(`refusing to overwrite symlink golden fixture: ${fixturePath}`);
-    }
-    const raw = runPythonOracle(oracle.args, {
+    assertSafeTarget(fixturePath);
+    const raw = await runPythonOracle(spec.args, {
       env,
-      input: oracle.input,
-      timeoutMs: oracle.timeoutMs,
+      input: spec.input,
+      timeoutMs: spec.timeoutMs,
+      maxBytes: spec.maxBytes,
     });
-    const value = oracle.decode(raw);
-    options.validate?.(value);
-    const json = `${JSON.stringify(value, null, 2)}\n`;
-    checkCleanValue(JSON.parse(json) as unknown, allowed);
+    const text = STRICT_UTF8.decode(raw);
+    const parsed = (
+      spec.format === "json"
+        ? JSON.parse(text)
+        : text.endsWith("\n")
+          ? text.slice(0, -1).split("\n")
+          : (() => {
+              throw new Error("python3 oracle output must end with a trailing newline");
+            })()
+    ) as T;
+    opts.validate(parsed, raw);
+    const json = `${JSON.stringify(parsed, null, 2)}\n`;
+    checkClean(JSON.parse(json) as unknown, allowed);
     mkdirSync(dirname(fixturePath), { recursive: true });
     const tmp = `${fixturePath}.${String(process.pid)}.${String(Date.now())}.tmp`;
+    const fd = openSync(tmp, "wx");
     try {
-      writeFileSync(tmp, json, "utf8");
+      writeFileSync(fd, json, "utf8");
+      closeSync(fd);
       renameSync(tmp, fixturePath);
-    } catch (error) {
+    } catch (e) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Descriptor may already be closed.
+      }
       rmSync(tmp, { force: true });
-      throw error;
+      throw e;
     }
-    return value;
+    return parsed;
   }
-  const rawJson = readFileSync(fixturePath, "utf8");
-  const value = JSON.parse(rawJson) as T;
-  checkCleanValue(value, allowed);
+  const value = JSON.parse(readFileSync(fixturePath, "utf8")) as T;
+  checkClean(value, allowed);
   return value;
 }
