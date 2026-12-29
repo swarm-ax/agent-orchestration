@@ -431,7 +431,7 @@ function changed(path: string): void {
   mkdirSync(join(path, ".."), { recursive: true });
   if (path.endsWith("HEAD")) return writeFileSync(path, "ref: refs/heads/elsewhere\n");
   if (path.endsWith("packed-refs"))
-    return writeFileSync(path, `${"a".repeat(40)} refs/remotes/origin/main\n`);
+    return writeFileSync(path, `${"a".repeat(40)} refs/remotes/origin/HEAD\n`);
   appendFileSync(path, path.endsWith("config") ? "[x]\n\ty = z\n" : "\n# changed\n");
 }
 
@@ -475,7 +475,7 @@ const appendedSince: readonly [string, (ledger: string) => void, string | undefi
       ["a policy file appearing", "work/.agents/orchestration.md"],
       ["the git config changing", "work/.git/config"],
       ["the git HEAD changing", "work/.git/HEAD"],
-      ["a remote ref changing", "work/.git/packed-refs"],
+      ["the packed remote HEAD appearing", "work/.git/packed-refs"],
     ] as const
   ).map(([name, file]): (typeof appendedSince)[number] => [
     name,

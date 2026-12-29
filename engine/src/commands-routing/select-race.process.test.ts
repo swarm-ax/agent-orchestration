@@ -167,9 +167,10 @@ type Case = {
 const both = sibling + "," + cross;
 const cases: Case[] = [
   // The inputs Python's own mid-call check refuses on.
-  { name: "git config", change: add(config, "\n# changed\n"), expect: "answer" },
+  { name: "git config", ignored: true, change: add(config, "\n# changed\n"), expect: "answer" },
   {
     name: "packed refs",
+    ignored: true,
     change: put("work/.git/packed-refs", "# pack-refs with: peeled\n"),
     expect: "answer",
   },
@@ -192,7 +193,7 @@ const cases: Case[] = [
     expect: { reason: "a selection preference", exit: 0 },
   },
   { name: "assets comment", change: add(assets, "# note\n"), expect: "answer" },
-  { name: "plan text", change: add(garden, "\nA note.\n"), expect: "answer" },
+  { name: "plan text", ignored: true, change: add(garden, "\nA note.\n"), expect: "answer" },
   {
     name: "round of another item",
     change: add(
@@ -436,7 +437,7 @@ function race(b: Box, args: string[], point: Point, change: Change) {
       ...b.env,
       selectHooks: {
         beforeLock: (attempt) => {
-          if (attempt === 0 && (second || point === "reload")) add(garden, "\n")(b);
+          if (attempt === 0 && (second || point === "reload")) add(assets, "# force reload\n")(b);
           else if (attempt !== Number(second) || point === "reload") return;
           else if (point === "locked" || point === "retryLocked") armed = true;
           else apply();

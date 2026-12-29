@@ -1,6 +1,6 @@
 // _selection_owner_answer runs before the review cap. Even an older decision
 // can add a note, so leave any matching history to Python.
-import { planTexts } from "../commands-dispatch/pause-check.ts";
+import { watchPlansDir } from "../commands-dispatch/host-watch.ts";
 import { cellOf, extraColumns } from "../commands/plans/item-meta.ts";
 import { decisionKeys, forgeRepo, planRepo } from "../commands/plans/plan-fields.ts";
 import { requireDecisionText, scanPlanText, type Plan } from "../commands/plans/plan-file.ts";
@@ -73,18 +73,36 @@ function entries(text: string, options: Options, literal: string | undefined): E
 const overlaps = (a: Set<string>, b: Set<string>): boolean => [...a].some((key) => b.has(key));
 
 export function requireNoOwnerDecision(host: Host, ref: string, selected?: Plan): void {
-  const plans = new Map(
-    planTexts(host.plansDir, host.journal).map(({ real, text }) => [real, text]),
-  );
+  const watch = watchPlansDir(host.journal, host.plansDir);
+  const plans = new Map(watch.plans.map(({ real, text }) => [real, text]));
   if (selected !== undefined) {
     const snapshot = plans.get(selected.path);
     if (snapshot === undefined) deferNow("plan outside the scanned folder");
     if (snapshot !== selected.base.bytes.toString("utf8")) deferNow("plan changed");
   }
+  const relevant = new Set<string>();
+  watch.checks.push(({ real, text }) => {
+    if (real === selected?.path) deferNow("plan changed");
+    const lower = text.toLowerCase();
+    if (!lower.includes("needs owner") && !lower.includes("decisions")) return;
+    const options = optionsOf(host);
+    if (selected) {
+      const row = itemsLayout(selected)?.rows.find((item) => item.id === ref);
+      if (!row || asksOwner(row, options)) deferNow("owner decision changed");
+      return;
+    }
+    const wanted = decisionKeys(ref, options.repo, options.batch);
+    const [first] = wanted;
+    const literal = first?.startsWith("text:") === true ? first.slice(5) : undefined;
+    for (const row of entries(text, options, literal))
+      if (overlaps(row.keys, wanted) || overlaps(row.keys, relevant))
+        deferNow("owner decision changed");
+  });
   // No answer or earlier note exists without a Decisions column somewhere,
   // including in closed plans. Thread ownership never filters these rows.
   const texts = [...plans.values()].filter((text) => text.toLowerCase().includes("needs owner"));
-  if (!texts.some((text) => text.toLowerCase().includes("decisions"))) return;
+  const history = texts.some((text) => text.toLowerCase().includes("decisions"));
+  if (!texts.length || (selected && !history)) return;
   // Explicit plans select a stable ID, even when its own Ref cell is empty.
   const options = optionsOf(host);
   if (selected !== undefined) {
@@ -105,6 +123,7 @@ export function requireNoOwnerDecision(host: Host, ref: string, selected?: Plan)
     return deferNow("a plan that names this ref needs Python");
   }
   const candidates = rows.filter((row) => row.asks && overlaps(row.keys, wanted));
+  for (const candidate of candidates) for (const key of candidate.keys) relevant.add(key);
   const [target] = candidates;
   if (candidates.length !== 1 || target === undefined) return;
   // _decision_matches uses every key of the target, including keys absent

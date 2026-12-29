@@ -4,9 +4,9 @@ import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { pyJsonLoads, type PyObject } from "../commands/landing/forge/py-json.ts";
+import { watchGatesSemantic, type ReadJournal } from "../commands-dispatch/host-watch.ts";
+import type { PyObject } from "../commands/landing/forge/py-json.ts";
 import { gateLabel, gateRepoLabel, validEntry } from "../commands/ledger/gate-rows.ts";
-import type { ReadJournal } from "../commands/review/entry-e1.ts";
 import { runKey, sameRun } from "../commands/review/resolutions.ts";
 import { type RecordedCall, rubricOf } from "./record-rows.ts";
 import type { SelectHost } from "./select-host.ts";
@@ -46,18 +46,16 @@ export function requireNoPendingGate(
   ledger: string,
   ref: string,
   repo: () => string,
+  index = realpathSync.native(ledger) + ".gates.json",
 ): string | undefined {
-  const index = realpathSync.native(ledger) + ".gates.json";
-  const entry = journal.readFile(index);
-  if (entry.kind === "dangling") deferNow("dangling gate index");
-  if (entry.kind === "absent") return undefined;
-  const loaded = pyJsonLoads(entry.bytes.toString("utf8"));
-  if (!(loaded instanceof Map)) deferNow("the gate index needs Python");
-  const entries = [...(loaded as PyObject)];
+  const repoName = repo();
+  const loaded = watchGatesSemantic(journal, index, { gate: "select", repo: repoName, ref });
+  if (!loaded) return undefined;
+  const entries = Array.from(loaded);
   if (!entries.every(([key, value]) => validEntry(key, value)))
     deferNow("the gate index holds an invalid entry");
   if (entries.length === 0) deferNow("empty gate index would be removed");
-  const key = `select:${gateRepoLabel(repo())}/${gateLabel(ref)}`;
-  if (entries.some(([held]) => held === key)) deferNow("a pending select gate would resolve");
+  if (loaded.has(`select:${gateRepoLabel(repoName)}/${gateLabel(ref)}`))
+    deferNow("a pending select gate would resolve");
   return index;
 }
