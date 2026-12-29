@@ -183,6 +183,11 @@ function readRecord(path: string): PullRecord | undefined {
   return record;
 }
 
+/** Reads the current identity after a compare-and-swap, without scanning other files. */
+export function readWatch(dir: string, { repo, pr }: Watch): Watch | null {
+  return readRecord(recordPath(dir, repo, pr))?.watch ?? null;
+}
+
 function readNames(dir: string): string[] {
   try {
     return readdirSync(folderOf(dir)).toSorted();

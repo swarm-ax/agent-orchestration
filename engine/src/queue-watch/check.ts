@@ -1,0 +1,211 @@
+import type { Transport } from "./github.ts";
+import { adoptHead, endWatch, readRecords, readWatch, SHA, tidy, type Watch } from "./store.ts";
+
+const HOUR = 3_600_000;
+const PAGE = 100;
+const MAX_PAGES = 10;
+const MISSING_RETRY = 10 * 60_000;
+const UNAVAILABLE = "GitHub cannot see a watched PR; action: check gh auth status and PR access";
+const FAILED = "queue watch check failed; action: check gh auth status and queue-watch status";
+
+type Pull = {
+  number: number;
+  state: "open" | "closed";
+  head: { sha: string };
+  labels: { name: string }[];
+  html_url: string;
+  merged?: boolean | undefined;
+  merged_at?: string | null | undefined;
+};
+const stopped = (signal: AbortSignal): boolean => signal.aborted;
+type Cached = { pulls: Pull[]; etag: string };
+type Check = { error: string; pauseMs: number; retry: boolean };
+
+function isPull(value: unknown): value is Pull {
+  if (typeof value !== "object" || value === null) return false;
+  const pull = value as Partial<Pull>;
+  return (
+    Number.isSafeInteger(pull.number) &&
+    (pull.state === "open" || pull.state === "closed") &&
+    typeof pull.head?.sha === "string" &&
+    SHA.test(pull.head.sha) &&
+    Array.isArray(pull.labels) &&
+    pull.labels.every((label: { name?: unknown } | null) => typeof label?.name === "string") &&
+    typeof pull.html_url === "string" &&
+    (pull.merged === undefined || typeof pull.merged === "boolean") &&
+    (pull.merged_at === undefined || pull.merged_at === null || typeof pull.merged_at === "string")
+  );
+}
+
+function outcome(pull: Pull, watch: Watch): string | undefined {
+  if (pull.merged === true || typeof pull.merged_at === "string") return "merged";
+  if (pull.state === "closed") return "closed";
+  if (watch.head !== null && watch.head !== pull.head.sha) return "head-changed";
+  const queued = pull.labels.some(({ name }) => watch.labels.includes(name.toLowerCase()));
+  return watch.labels.length > 0 && !queued ? "dequeued" : undefined;
+}
+
+const base = (repo: string) => `/repos/${repo}/pulls`;
+const pagePath = (repo: string, page: number) =>
+  `${base(repo)}?state=open&per_page=${PAGE}&page=${page}`;
+const detail = (watch: Watch) => `${base(watch.repo)}/${watch.pr}`;
+
+function parsePulls(body: string, pr: number | undefined): Pull[] {
+  const value: unknown = JSON.parse(body);
+  const pulls: unknown[] = pr !== undefined ? [value] : Array.isArray(value) ? value : [null];
+  if (!pulls.every(isPull) || (pr !== undefined && pulls[0]?.number !== pr))
+    throw new Error(FAILED);
+  // Keep only the fields the decision uses. The full GitHub records include descriptions.
+  return pulls.map(({ number, state, head, labels, html_url, merged, merged_at }) => ({
+    number,
+    state,
+    head: { sha: head.sha },
+    labels: labels.map(({ name }) => ({ name })),
+    html_url,
+    merged,
+    merged_at,
+  }));
+}
+
+function requestState(github: Transport, now: () => number) {
+  const cache = new Map<string, Cached>();
+  let until = 0;
+  let hourStart = now();
+  let spent = 0;
+  const pause = () => Math.max(0, until - now());
+  const get = async (path: string, pr: number | undefined, signal: AbortSignal) => {
+    if (stopped(signal) || pause() > 0) return undefined;
+    if (now() - hourStart >= HOUR) {
+      hourStart = now();
+      spent = 0;
+    }
+    if (spent >= 1000) {
+      until = hourStart + HOUR;
+      return undefined;
+    }
+    const prior = cache.get(path);
+    const response = await github.get(path, prior?.etag ?? "");
+    until = response.pauseMs === undefined ? 0 : now() + Math.max(response.pauseMs, 1000);
+    if (stopped(signal)) return undefined;
+    if (response.status !== 304) spent++;
+    if (response.status === 304 && prior !== undefined) {
+      cache.set(path, { pulls: prior.pulls, etag: response.etag });
+      return prior.pulls;
+    }
+    if (response.status === 404) return null;
+    if (response.status !== 200) throw new Error(FAILED);
+    const pulls = parsePulls(response.body, pr);
+    cache.set(path, { pulls, etag: response.etag });
+    return pulls;
+  };
+  return { cache, pause, get };
+}
+
+type Reader = ReturnType<typeof requestState>;
+async function list(reader: Reader, repo: string, watches: Watch[], signal: AbortSignal) {
+  const found = new Map<number, Pull>();
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const pulls = await reader.get(pagePath(repo, page), undefined, signal);
+    if (pulls === null) return new Map<number, Pull>();
+    if (pulls === undefined) break;
+    for (const pull of pulls) found.set(pull.number, pull);
+    if (pulls.length < PAGE || watches.every(({ pr }) => found.has(pr))) break;
+  }
+  return found;
+}
+
+function finish(dir: string, original: Watch, pull: Pull | undefined, now: number): boolean {
+  let watch = original;
+  if (watch.head === null && pull !== undefined) {
+    const adopted = adoptHead(dir, watch, pull.head.sha, now);
+    const current = readWatch(dir, watch);
+    if (!adopted || current?.id !== watch.id || current.head !== pull.head.sha)
+      return current !== null;
+    watch = current;
+  }
+  const result = pull === undefined ? "unavailable" : outcome(pull, watch);
+  if (result === undefined) return false;
+  const notice = result === "merged" ? undefined : { outcome: result, url: pull?.html_url ?? "" };
+  return !endWatch(dir, watch, notice, now) && readWatch(dir, watch) !== null;
+}
+
+function byRepository(dir: string): Map<string, Watch[]> {
+  const repos = new Map<string, Watch[]>();
+  for (const { record, problem } of readRecords(dir)) {
+    if (problem !== "") throw new Error(FAILED);
+    const watch = record?.watch;
+    if (watch === undefined || watch === null) continue;
+    const group = repos.get(watch.repo) ?? [];
+    group.push(watch);
+    repos.set(watch.repo, group);
+  }
+  return repos;
+}
+
+export function createCheck(dir: string, github: Transport, now: () => number) {
+  const reader = requestState(github, now);
+  const missing = new Map<string, { since: number; next: number }>();
+  let tidyAt = Number.NEGATIVE_INFINITY;
+  const inspect = async (
+    watch: Watch,
+    listed: Pull | undefined,
+    signal: AbortSignal,
+    result: Check,
+  ) => {
+    let pull = listed;
+    if (pull === undefined || outcome(pull, watch) !== undefined) {
+      const absent = missing.get(watch.id);
+      if (absent !== undefined && now() < absent.next) {
+        result.error = UNAVAILABLE;
+        return;
+      }
+      const answer = await reader.get(detail(watch), watch.pr, signal);
+      if (answer === undefined) return;
+      pull = answer?.[0];
+      if (pull === undefined) {
+        const since = absent?.since ?? now();
+        missing.set(watch.id, { since, next: now() + MISSING_RETRY });
+        result.error = UNAVAILABLE;
+        if (now() - since < 24 * HOUR) return;
+      }
+    }
+    missing.delete(watch.id);
+    if (!stopped(signal) && finish(dir, watch, pull, now())) result.retry = true;
+  };
+  return async (signal: AbortSignal, maintenanceOnly = false): Promise<Check> => {
+    const result = { error: "", pauseMs: reader.pause(), retry: false };
+    if (stopped(signal)) return result;
+    try {
+      if (now() >= tidyAt) {
+        tidy(dir, now());
+        tidyAt = now() + HOUR;
+      }
+      if (maintenanceOnly || result.pauseMs > 0) return result;
+      const repos = byRepository(dir);
+      const watches = [...repos.values()].flat();
+      const ids = new Set(watches.map(({ id }) => id));
+      const paths = new Set(watches.map(detail));
+      for (const repo of repos.keys())
+        for (let page = 1; page <= MAX_PAGES; page++) paths.add(pagePath(repo, page));
+      for (const key of reader.cache.keys()) if (!paths.has(key)) reader.cache.delete(key);
+      for (const key of missing.keys()) if (!ids.has(key)) missing.delete(key);
+      for (const repo of repos.keys()) {
+        const group = repos.get(repo) ?? [];
+        if (stopped(signal) || reader.pause() > 0) break;
+        const pulls = await list(reader, repo, group, signal).catch(() => undefined);
+        if (pulls === undefined) {
+          result.error = FAILED;
+          continue;
+        }
+        for (const watch of group)
+          await inspect(watch, pulls.get(watch.pr), signal, result).catch(() => {
+            result.error = FAILED;
+          });
+      }
+    } catch {
+      result.error = FAILED;
+    }
+    result.pauseMs = reader.pause();
+    return result;
+  };
+}

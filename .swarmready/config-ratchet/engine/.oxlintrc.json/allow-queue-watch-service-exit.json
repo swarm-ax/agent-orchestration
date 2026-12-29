@@ -1,0 +1,4 @@
+{
+  "change": ["override", "unicorn/no-process-exit", "off", ["src/queue-watch/service-entry.ts"], []],
+  "reason": "The queue-watch process entry point exits after shutdown because descendants of an exited gh process can keep its stdout pipe open. The service process tests verify this behavior for both CLI entry points."
+}

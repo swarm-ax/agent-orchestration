@@ -987,7 +987,7 @@ signed_engine() {
 # Commands the engine answers for everyone; delete one here to give it back to Python.
 RELEASED='check item log snapshot select'
 # Commands only the engine has: never handed to Python.
-ENGINE_ONLY='discover review-pack worktrees'
+ENGINE_ONLY='discover queue-watch review-pack worktrees'
 # Transports that require Node 26+ until native server support lands (NS-1..NS-3).
 # An explicit python pin still hands them to orch.py; no-Node-26 hosts keep it only for --rpc.
 NODE_ONLY='daemon mcp pipe --rpc --rpc-worker'
@@ -1078,7 +1078,7 @@ engine_only_fail() {
     printf 'note: worktrees requires the TypeScript engine (%s); 0 worktrees were deleted\naction: %s and rerun\n' "$cause" "$action" >&2
     exit 1
   fi
-  if [ "$engine_command" = review-pack ]; then
+  if [ "$engine_command" = review-pack ] || [ "$engine_command" = queue-watch ]; then
     case $1 in
       pin)
         action='remove the python pin'
@@ -1086,7 +1086,7 @@ engine_only_fail() {
       disabled) action='enable the native engine or install the Node 26 bundle' ;;
       miss) action="run sh \"$scripts/orch\" install" ;;
     esac
-    printf 'note: review-pack requires the TypeScript engine\naction: %s and rerun\n' "$action" >&2
+    printf 'note: %s requires the TypeScript engine\naction: %s and rerun\n' "$engine_command" "$action" >&2
     exit 1
   fi
   case $1 in
@@ -1153,6 +1153,7 @@ skill_dispatch() {
   if "$engine_only"; then
     unset _AO_RELEASED
     engine_command=$1
+    [ "$1" != queue-watch ] || unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
     edit=
     what=
     if [ "${AO_ENGINE:-}" = python ] || python_pinned; then engine_only_fail pin; fi
