@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -141,4 +141,15 @@ void test("board defers a change between its two reads", async (t) => {
         rmSync(box, { recursive: true, force: true });
       }
     });
+});
+
+void test("board leaves a plan it cannot stat to the plan reader", () => {
+  const pdir = mkdtempSync(join(tmpdir(), "board-loop-"));
+  try {
+    symlinkSync("loop.md", join(pdir, "loop.md"));
+    const env = { cwd: pdir, assetsPath: join(pdir, "assets.yaml"), home: pdir, env: {} };
+    assert.doesNotThrow(() => boardBacklog(env, undefined, { pdir, evidence: true, full: false }));
+  } finally {
+    rmSync(pdir, { recursive: true, force: true });
+  }
 });

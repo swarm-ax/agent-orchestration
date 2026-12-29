@@ -117,15 +117,22 @@ export function safePath(env: BoardEnv, path: string): string {
   return shown;
 }
 
+/** Empty for a plan that cannot be had: the plan reader then decides. */
+function stampOf(path: string): string {
+  try {
+    const at = statSync(path, { bigint: true });
+    return `${at.dev}:${at.ino}:${at.size}:${at.mtimeNs}:${at.ctimeNs}`;
+  } catch {
+    return "";
+  }
+}
+
 /** Every plan file with its identity and change times, to tell whether one changed. */
 export function planStamps(pdir: string): string {
   return (plansEntries(pdir) ?? [])
     .filter(planFile)
     .sort()
-    .map((name) => {
-      const at = statSync(join(pdir, name), { bigint: true, throwIfNoEntry: false });
-      return `${name}/${at?.dev}:${at?.ino}:${at?.size}:${at?.mtimeNs}:${at?.ctimeNs}`;
-    })
+    .map((name) => `${name}/${stampOf(join(pdir, name))}`)
     .join("/");
 }
 
