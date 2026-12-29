@@ -364,7 +364,7 @@ const cases: Case[] = [
     ...NOW,
   ]),
   added("generated-looking title is refused", ["i-0123abcd", "--new", ...NOW]),
-  added("missing --new defers", ["Brand new thing", ...NOW], { defers: true }),
+  added("missing --new still adds a title", ["Brand new thing", ...NOW]),
 ];
 
 await runCases(cases);
