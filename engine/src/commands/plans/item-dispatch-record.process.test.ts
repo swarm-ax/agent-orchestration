@@ -364,6 +364,36 @@ void test("record prepared dispatch with --selection and --observed binds ledger
         "<KEY>",
       ),
     );
+
+    // Reusing a selection already bound to t-2 for a different --thread t-9 must defer with zero writes
+    const prep2Args = ["harvest.md", "item-7", "--dispatch", "review-2", ...HARVEST_NOW];
+    assert.equal(oracleRun({ ...tsCase, args: prep2Args }, tsSetup.box).status, 0);
+    const wrongWorkerArgs = [
+      ...prep2Args,
+      "--thread",
+      "t-9",
+      "--thread-harness",
+      "t3",
+      "--worker-run",
+      "run-child-1",
+      "--selection",
+      "sel-fixture-1",
+      "--observed",
+      "observed.json",
+      "--state",
+      "in progress",
+    ];
+    const wrongBefore = snapshot(tsSetup.box.work, ["harvest.md", "harvest.md.dispatch.json"]);
+    const wrongLedgerBefore = readFileSync(join(tsSetup.box.home, "ledger.jsonl"), "utf8");
+    const wrongTs = guardDefer(["item", ...wrongWorkerArgs], () =>
+      runPlansItem(wrongWorkerArgs, envOf(tsSetup.box, { ...tsCase, args: wrongWorkerArgs })),
+    );
+    assert.equal(wrongTs.status, "defer");
+    assert.deepEqual(
+      snapshot(tsSetup.box.work, ["harvest.md", "harvest.md.dispatch.json"]),
+      wrongBefore,
+    );
+    assert.equal(readFileSync(join(tsSetup.box.home, "ledger.jsonl"), "utf8"), wrongLedgerBefore);
   } finally {
     rmSync(pySetup.box.dir, { recursive: true, force: true });
     rmSync(tsSetup.box.dir, { recursive: true, force: true });

@@ -91,6 +91,12 @@ export function checkSelectionDispatch(
   if (shorthandScope(item, found, dEnv).status !== "allow")
     deferNow("selection scope needs Python");
   const checked = requireAttempt(args, found, dEnv);
+  if (
+    typeof checked.bound?.worker === "string" &&
+    checked.bound.worker !== "" &&
+    checked.bound.worker !== thread
+  )
+    deferNow("bound receipt carries a different worker");
   if (file?.worker !== undefined && file.worker !== thread)
     return handled(1, ["action: use an observation for the recorded worker and run"]);
   if (contextMismatch(args, found.row) !== undefined) deferNow("selection context mismatch");
