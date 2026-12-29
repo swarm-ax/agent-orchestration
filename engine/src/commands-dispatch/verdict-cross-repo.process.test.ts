@@ -211,8 +211,6 @@ const cases: Case[] = [
     ledger: lines(receipt(range)),
     ...foreign,
     prepare: (repo) => void pull(repo),
-    defers: true,
-    refused: true,
   },
   {
     name: "cross-repo refusal beside rows whose identity holds the number",
