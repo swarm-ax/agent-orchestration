@@ -317,7 +317,7 @@ ENGINE_STANDALONE = {
     "tooling/golden-write.ts", "tooling/python-oracle.test.ts", "tooling/python-oracle.ts", "tooling/regen-golden.ts",
     *{f"src/{name}/" for name in (
         "backlog", "circuit", "commands", "commands-dispatch", "commands-ledger", "commands-plans", "commands-retro",
-        "commands-routing", "core", "decision-projection", "escrow", "fleet", "forge-auth", "host",
+        "commands-routing", "core", "decision-projection", "escrow", "fleet", "forge-auth", "host", "host-allowances",
         "installer", "leases", "mcp", "outcomes", "pipe", "plan-catalog", "replay", "review-budget",
         "review-pack", "reviewer-selection", "routing", "rule-cards", "schedule",
         "selection", "session-ctx",
