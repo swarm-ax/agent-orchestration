@@ -129,10 +129,15 @@ export function namedRepository(
   // Python never read the marker `withBareNumber` adds, so it refuses this ref.
   if (accepted.bareNumber) deferNow("a shorthand receipt");
   if (matchesRepoName(name, row.repo, assets)) {
-    // Python's identity admission can hold before it reads the receipt: the range retry of a final
-    // review, or an ok beside an implementation a local plan reviewed, would pass that hold.
-    const planned = accepted.view.entries.some((entry) => entry.row.event === "implementation");
-    if (flags.has("--final-review") || planned) deferNow("Python's identity admission");
+    // Non-shorthand receipts already passed requireNoLocalPlan on this attempt. The verdict
+    // still checks item identity. Shorthand skips the range proof, and a final review can retry
+    // its range before the receipt verdict.
+    if (
+      flags.has("--final-review") ||
+      (row.exact_shorthand === true &&
+        accepted.view.entries.some((entry) => entry.row.event === "implementation"))
+    )
+      deferNow("Python's identity admission");
     return undefined;
   }
   if (row.exact_shorthand === true) deferNow("a shorthand receipt");
