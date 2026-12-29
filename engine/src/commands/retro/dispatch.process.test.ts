@@ -222,7 +222,6 @@ void test("unsupported forms and states defer before any lock or write", () => {
       ["--paths", "a"],
     ])
       refuses([...dispatch, ...extra]);
-    refuses(["--repo", "demo", "--dispatch", "org/repo#12"]);
     seed(box, [...rows, held("8", { reservation_state: "odd" })]);
     refuses(dispatch);
     seed(box, rows);
@@ -410,3 +409,70 @@ void test("dispatch-hold dedupe compares signature and reservation_conflict", ()
     );
   });
 });
+
+void test("dispatch joins on cleaned labels and preserves the original retry argument", () => {
+  withBox((box) => {
+    check(
+      same(box, [held("12")], "--dispatch", "/tmp/private/12", "--release"),
+      1,
+      "released dispatch reservation for 12",
+    );
+    check(same(box, [], "--dispatch", "fix/item"), 1, "dispatch fix-item");
+    check(same(box, [], "--dispatch", "/tmp/private/12"), 1, "dispatch 12");
+    check(
+      same(box, [held("fix-item", { claim: "other" })], "--dispatch", "fix item"),
+      0,
+      "hold fix-item",
+      "--dispatch 'fix item'",
+    );
+  });
+});
+
+void test("written dispatch identities match Python for cleaned local and forge labels", () =>
+  withBox((box) => {
+    for (const label of [
+      "org/repo#12",
+      "demo.git#abc",
+      "pr-7",
+      "PR_007",
+      "#bad",
+      "https://github.com/org/repo/issues/7",
+      "a#b#4",
+      "a".repeat(80),
+    ]) {
+      check(same(box, [], "--dispatch", label), 1, "action: dispatch ");
+    }
+    check(
+      same(box, [held("org-repo#12")], "--dispatch", "org/repo#12", "--release"),
+      1,
+      "released dispatch reservation for org-repo#12",
+    );
+  }));
+
+void test("a cleaned dispatch and its release preserve the same unverified identity", () =>
+  withBox((box) => {
+    const argv = ["--repo", "demo", "--dispatch", "org/repo#12", "--now", NOW];
+    for (const args of [argv, [...argv, "--release"]]) {
+      const result = port(box, args);
+      assert.equal(result.status, "handled");
+      assert.equal(result.exitCode, 0);
+    }
+    const rows = text(box.ledger)
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Row);
+    assert.deepEqual(
+      rows.map((entry) => entry.reservation_state),
+      ["reserved", "released"],
+    );
+    for (const entry of rows) {
+      assert.equal(entry.ref, "org-repo#12");
+      assert.deepEqual(entry.ref_identity, {
+        version: 1,
+        kind: "unverified",
+        item_kind: "unknown",
+        item_id: "12",
+        claim: "org-repo",
+      });
+    }
+  }));
