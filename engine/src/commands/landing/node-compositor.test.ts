@@ -123,10 +123,7 @@ void test("Check #62 / #65: --plan and repo_transfers write nothing with 0 dirs,
       ["--plan", "--ref", "item-1", "--risk", "low", "--repo-dir", repo, "--ledger", ledger],
       baseOpts,
     );
-    assert.deepEqual(
-      [planRes.status, planRes.status === "handled" && planRes.exitCode],
-      ["handled", 1],
-    );
+    assert.equal(planRes.status === "handled" && planRes.exitCode, 1);
     assert.equal(existsSync(stateDir), false);
 
     const trRes = landCheckCmd(

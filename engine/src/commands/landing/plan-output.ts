@@ -125,19 +125,33 @@ export function staleUpdate(
   return steps;
 }
 
-/** True when a dirty checkout's latest matching review row has a staged candidate manifest. */
-export function hasPendingCandidate(entries: readonly Entry[], policy: LandingPolicy): boolean {
-  let last: Entry[1] | undefined;
-  for (const [, row] of entries) {
-    if (
+/** Whether any ledger row carries the repository name the checkout resolves to. */
+export function hasRepoRows(entries: readonly Entry[], policy: LandingPolicy): boolean {
+  return entries.some(([, row]) => aliasRepo(row.get("repo"), policy.aliases) === policy.repo);
+}
+
+/**
+ * True when any matching review row has a staged candidate. Python reads the last first-seen round,
+ * so an amended earlier run can hide it from a last-row scan.
+ */
+export function hasPendingCandidate(
+  entries: readonly Entry[],
+  policy: LandingPolicy,
+  refKey: (ref: unknown) => unknown,
+): boolean {
+  const ref = refKey(policy.ref);
+  return entries.some(([, row]) => {
+    const sha = row.get("candidate_sha256");
+    const repo = aliasRepo(row.get("repo"), policy.aliases);
+    return (
       row.get("event") === "review-round" &&
-      row.get("ref") === policy.ref &&
-      aliasRepo(row.get("repo"), policy.aliases) === policy.repo
-    )
-      last = row;
-  }
-  const sha = last?.get("candidate_sha256");
-  return typeof sha === "string" && sha !== "";
+      typeof sha === "string" &&
+      sha !== "" &&
+      repo !== null &&
+      (repo === policy.repo || policy.trustedNames.has(repo)) &&
+      refKey(row.get("ref")) === ref
+    );
+  });
 }
 
 /** Whether `ref` is another label of the requested item. */
