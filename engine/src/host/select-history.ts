@@ -23,7 +23,7 @@ import { distinctIssuePick, sameIdentity } from "./pick-labels.ts";
 type PlainObject = Record<string, unknown>;
 /** A verdict of select's history. `tentative` is a row only newly read natively: it admits the call
  * only when no review round or cap decision exists anywhere under the number. */
-export type History = "round" | "skip" | "uncertain" | "tentative" | undefined;
+export type History = "round" | "skip" | "uncertain" | "tentative" | "guarded" | undefined;
 /** Python's `ref_shadow`: the list of readers' differences it stamps on a row. The reader wraps a
  * decimal in an object of its own, which is no difference. */
 export const wellFormedShadow = (shadow: unknown): boolean =>

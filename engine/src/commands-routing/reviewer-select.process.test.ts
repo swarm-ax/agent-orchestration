@@ -24,6 +24,7 @@ import {
   type Case,
   foreignAnswers,
   foreignDefers,
+  namedRepoAnswers,
   ownerAnswers,
   ownerDefers,
   otherAnswers,
@@ -258,7 +259,7 @@ function both(spec: Case) {
       python: {
         code: done.status,
         stderr: done.stderr,
-        stdout: masked(done.stdout.replaceAll(box.env.cwd, port.env.cwd)),
+        stdout: masked(done.stdout.replaceAll(`${box.root}/`, `${port.root}/`)),
         ledger: ledger(box),
       },
       result,
@@ -297,6 +298,7 @@ const planned = (head: string, base: string): Row => {
 const PREFIXES = "preferences:\n  board:\n    state_prefixes:\n      needs-owner: [decide]\n";
 export const answered: readonly Case[] = [
   ...foreignAnswers,
+  ...namedRepoAnswers(ASSETS),
   ...ownerAnswers,
   ...grantPreviews,
   { name: "a question for the owner", plan: planOf("yes: ship it?", "pending") },

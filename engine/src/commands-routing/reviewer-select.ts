@@ -183,6 +183,7 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
     followup: pick.followup,
     overrideMetadata: "overrideMetadata" in pick ? pick.overrideMetadata : undefined,
     shadowed: held.shadowed === true,
+    capMarks: held.capMarks,
   };
   const recorded = recordSelection(call, host, chosen, env, {
     item: at?.item,

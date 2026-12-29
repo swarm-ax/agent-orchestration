@@ -65,6 +65,7 @@ function write(
     repo,
     identity,
     shadowed: pick.shadowed === true,
+    capMarks: pick.capMarks,
     scopeShadowed: call.range?.scopeShadowed === true,
   };
   const gatesIndex = requireNoPendingGate(host.journal, ledger, call.ref, () => named(""));

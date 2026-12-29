@@ -179,6 +179,26 @@ export const foreignAnswers: Case[] = [
   { name: "local decision still holds", args: verified, rows: [ownCap, ...mixed] },
 ];
 
+/** Python admits a round by the row's repository name, through its aliases. The path its proof names
+ * changes nothing, so these rounds are the bare number's own: they mark the row, then hold. */
+export function namedRepoAnswers(assets: string): Case[] {
+  const aliases = "preferences:\n  ledger:\n    repo_aliases:\n      grove: orchard\n";
+  const advisory = "advisory: 42 (cap) current=distinct shadow=unresolved";
+  const inspect = "action: hold review; inspect identity with orch.py correct-identity";
+  return [
+    { label: "same repo orchard", repo: "orchard", more: {} },
+    { label: "aliased foreign repo", repo: "grove", more: { assets: assets + aliases } },
+  ].flatMap(({ label, repo, more }) => {
+    const rows = [0, 1, 2].map((i) => ({ ...round(i), repo }));
+    const decided = { ...cap, repo, ref: foreign.ref, ref_identity: identity };
+    return [
+      { name: label, rows: rows.slice(0, 1), expected: advisory },
+      { name: label + " at the limit", rows, expected: inspect },
+      { name: label + " with a decision", rows: [decided], expected: inspect },
+    ].map((spec) => ({ ...spec, ...more, args: bare }));
+  });
+}
+
 type Deferred = Case & { reason: string };
 const reason = "other rows name the pull request";
 export function foreignDefers(assets: string): Deferred[] {
@@ -254,10 +274,6 @@ export function foreignDefers(assets: string): Deferred[] {
       },
       reason,
     },
-    {
-      ...proof("aliased foreign repo", {}),
-      assets: assets + "preferences:\n  ledger:\n    repo_aliases:\n      grove: orchard\n",
-    },
     { ...proof("declared repo", {}), historicalName: "grove" },
     { ...proof("same remote", {}), remotePath: path },
     { ...proof("unparsed remote", {}), remotePath: "not a repository" },
@@ -265,10 +281,8 @@ export function foreignDefers(assets: string): Deferred[] {
       ...proof("reachable " + field, { [field]: "$HEAD" }),
       moved: true,
     })),
-    ...["orchard", "ORCHARD"].flatMap((repo) => [
-      proof("same repo " + repo, { repo }),
-      decision("same legacy " + repo, { repo }),
-    ]),
+    proof("same repo ORCHARD", { repo: "ORCHARD" }),
+    ...["orchard", "ORCHARD"].map((repo) => decision("same legacy " + repo, { repo })),
     {
       name: "own bare round",
       args: bare,
