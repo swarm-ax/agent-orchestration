@@ -43,7 +43,12 @@ export type Run = {
   /** A registration has a non-UTF-8 name: from git, or from any row before filtering. */
   nonUtf8: boolean;
 };
-export type Answer = { rows: SwarmreadyRow[]; failure?: string | undefined };
+export type Answer = {
+  rows: SwarmreadyRow[];
+  failure?: string | undefined;
+  /** A retire call did not answer, so some rows are `indeterminate`. */
+  unanswered?: boolean;
+};
 
 type Envelope = {
   data?: unknown;

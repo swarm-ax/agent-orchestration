@@ -66,7 +66,10 @@ function refresh(run: Run): void {
   }
 }
 
-/** Retires the listed checkouts: one call on Linux, one call each on macOS. */
+/**
+ * Retires the listed checkouts: one call on Linux, one call each on macOS. A call that fails or
+ * does not answer is the last one.
+ */
 function apply(run: Run, paths: string[]): Answer {
   const groups = run.darwin ? paths.map((path) => [path]) : [paths];
   const flags = run.darwin ? ["--process-visibility", "same-uid-visible"] : ["--apply"];
@@ -74,23 +77,25 @@ function apply(run: Run, paths: string[]): Answer {
   if (run.request.mode === "auto") flags.push("--mode", "auto");
   const rows: SwarmreadyRow[] = [];
   let failure: string | undefined;
+  let unanswered = false;
   for (const group of groups) {
     let answer: Answer;
     try {
       answer = call(run, "retire", [...group.flatMap((path) => ["--path", path]), ...flags]);
     } catch (error) {
-      if (rows.length === 0) throw error;
-      // Earlier calls already answered; only this group's outcome is unknown.
+      // The call may have removed something, so this group's outcome is unknown.
       const cause = `${messageOf(error)}; check git worktree list, then rerun`;
       const unknown = { verdict: "indeterminate", reason: "indeterminate", message: cause };
       rows.push(...group.map((path) => ({ ...unknown, path })));
       failure = cause;
+      unanswered = true;
       break;
     }
     rows.push(...answer.rows);
-    failure ??= answer.failure;
+    failure = answer.failure;
+    if (failure !== undefined) break;
   }
-  return { rows, failure };
+  return { rows, failure, unanswered };
 }
 
 /** Read again after a listing, which may have set the flag. */
@@ -117,19 +122,22 @@ function retire(run: Run, policy: WorktreePolicy): Answer {
     return answer;
   }
   const listed = preview(run, true);
+  // A listing that needs recovery authorizes no retirement.
+  if (listed.failure !== undefined) return listed;
   const paths = blocked(run) ? [] : candidates(run, listed.rows);
   if (paths.length === 0) return listed;
   const answer = apply(run, paths);
   if (answer.rows.some(isRetired)) refresh(run);
   const done = new Set(answer.rows.map((row) => row.path));
   const kept = listed.rows.filter((row) => !done.has(row.path));
-  return { rows: [...kept, ...answer.rows], failure: answer.failure ?? listed.failure };
+  return { ...answer, rows: [...kept, ...answer.rows] };
 }
 
 function reportOf(run: Run, policy: WorktreePolicy, answer: Answer): RetireReport {
   const line = lineFor(run, policy, answer);
   return {
-    ok: !(run.request.mode === "auto" && answer.failure !== undefined),
+    ok:
+      answer.unanswered !== true && !(run.request.mode === "auto" && answer.failure !== undefined),
     rows: answer.rows,
     retired: answer.rows.filter(isRetired).length,
     ...(line === undefined ? {} : { line }),
@@ -153,7 +161,7 @@ export async function retireWorktrees(input: RetireRequest): Promise<RetireRepor
     if (!read.ok) return stop(read.action.replace("action:", prefix));
     const { policy } = read;
     const git = registered(root, env);
-    const user = userPreferences(env, git.roots);
+    const user = userPreferences(env, git.roots, platform);
     const offBy =
       policy.offBy ?? (user.retire === "off" ? "retire in swarmready/worktree.json" : undefined);
     if (request.operation === "retire" && offBy !== undefined)
