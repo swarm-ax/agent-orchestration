@@ -109,7 +109,18 @@ export function runFailureCommand(argv: readonly string[], env: fa.FailureEnv): 
     const named = namedLedger(p.ledger ?? "", env.cwd);
     const target = named === undefined ? ledgerBeside(view, true) : ledgerAt(view, named);
     const pool = fp.providerConfig(view.assets, view.pool, p.provider);
-    const ctx: fp.Ctx = { env, view, p, pool, now, file: assetsPath, disp: dispAssets, text, ref };
+    const ctx: fp.Ctx = {
+      env,
+      view,
+      p,
+      pool,
+      now,
+      file: assetsPath,
+      disp: dispAssets,
+      text,
+      ref,
+      ...(p.catalog === undefined ? {} : { catalog: fa.resolveFrom(env.cwd, p.catalog) }),
+    };
     const [clsRes, family] = fp.classify(ctx, known);
     const [evidence, capped] = [
       fa.failureEvidence(p.message, text),

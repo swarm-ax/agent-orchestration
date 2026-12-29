@@ -105,13 +105,17 @@ void test("parseArgs accepts all supported flags and defers on invalid/non-UTF-8
   ]);
   assert.equal(parsed.ref, "item-1");
   assert.deepEqual(parsed.known, ["a=>rerun", "b=>fix it"]);
+  assert.equal(
+    parseArgs(["boom", "--ref", "item-1", "--catalog", "/tmp/c.yaml"]).catalog,
+    "/tmp/c.yaml",
+  );
   const emptyRef = parseArgs(["boom", "--ref", ""]);
   assert.equal(emptyRef.ref, "");
   assert.equal(parseArgs(["boom", "--ref="]).ref, "");
   const deferCases: string[][] = [
     ["boom\ufffd", "--ref", "item-1"],
     ["boom", "--ref", "item-1", "--ledger", "/tmp/l\ufffd"],
-    ["boom", "--catalog", "/tmp/c.yaml"],
+
     ["--help"],
     ["-h"],
   ];

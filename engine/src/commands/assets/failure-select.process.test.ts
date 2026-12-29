@@ -261,29 +261,50 @@ const regressionCases: Record<string, Case> = {
     result: INVALID_SELECTION,
     code: 1,
   },
-  "F2 short help with trailing text defers nested parsing": {
+  "F2 short help in a value slot is an argparse error before help": {
     args: ["--select=--available '-h bar'"],
     result: INVALID_SELECTION,
     code: 1,
-    defer: pythonRegex("--select help needs Python"),
   },
-  "F3 nested refs with URLs defer before writing": {
+  "F3 a public nested ref URL is preserved": {
     args: ["--select=" + SELECT + " --ref https://example.invalid/item?tracking=demo"],
     result: pythonRegex("action: run orch.py select"),
-    defer: pythonRegex("--select --ref URL needs Python"),
-    pythonRows: 1,
   },
-  "F4 Unicode whitespace in a nested path needs Python": {
+  "F4 a nested path with only Unicode whitespace keeps the path error": {
     args: ["--select=" + SELECT + " --paths src '\u00a0'"],
     result: EMPTY_PATH,
     code: 1,
-    defer: pythonRegex("non-ASCII|Unicode"),
+    defer: pythonRegex("blank --select path needs Python"),
   },
-  "F4 Unicode whitespace around coordination needs Python": {
-    args: ["--select=" + SELECT + " --coordination '\u00a01\u00a0'"],
+  "F4 Unicode digits and whitespace in coordination preserve the original value": {
+    args: ["--select=" + SELECT + " --coordination '\u00a0+٠_𝟚\u00a0'"],
     result: pythonRegex("action: run orch.py select"),
-    defer: pythonRegex("non-ASCII|Unicode"),
+  },
+  "non-blank Unicode paths survive nested validation": {
+    args: ["--select=" + SELECT + " --paths 'src/café' 'tests/東京'"],
+    result: pythonRegex("action: run orch.py select"),
+  },
+  "an invalid bracketed ref URL stops before the lock": {
+    args: ["--select=" + SELECT + " --ref http://[broken/item"],
+    result: INVALID_SELECTION,
+    code: 1,
+  },
+  "a URL requiring sanitization still uses the Python compatibility path": {
+    args: ["--select=" + SELECT + " --ref https://github.com/example/project/pull/1?view=files"],
+    result: pythonRegex("action: run orch.py select"),
+    defer: pythonRegex("--select --ref URL sanitization needs Python"),
     pythonRows: 1,
+  },
+  "attached help argument is rejected": {
+    args: ["--select=" + SELECT + " --help=yes"],
+    result: INVALID_SELECTION,
+    code: 1,
+  },
+  "actual nested help retains Python's help output and refuses to write": {
+    args: ["--select=" + SELECT + " -hx"],
+    result: pythonRegex("usage: orch.py select"),
+    defer: pythonRegex("--select help needs Python"),
+    code: 1,
   },
   "F5 empty path takes precedence over an earlier unknown flag": {
     args: ["--select=" + SELECT + " --bad-flag --assets ''"],

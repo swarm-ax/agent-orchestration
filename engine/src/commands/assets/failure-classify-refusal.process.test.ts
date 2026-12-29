@@ -36,6 +36,7 @@ import {
   handleRefusalFailure,
   REFUSAL_COMMAND_CHARS,
 } from "./entry-failure.ts";
+import { failureRegex } from "./failure-config.ts";
 import { scanRefusals } from "./failure-ledger.ts";
 
 const scripts = join(import.meta.dirname, "../../../../skills/agent-orchestration/scripts");
@@ -125,7 +126,7 @@ await test("constants and parseKnown match Python orch_failure.py", () => {
   assert.throws(() => parseKnown(["=>action"]), pythonRegex("--known needs REGEX=>ACTION"));
   assert.throws(() => parseKnown(["pat=>   "]), pythonRegex("--known needs REGEX=>ACTION"));
   expectDefer(() => parseKnown(["[unclosed=>act"]), pythonRegex("--known regex needs Python"));
-  expectDefer(() => parseKnown(["(?i)foo=>bar"]), pythonRegex("--known regex needs Python"));
+  assert.equal(parseKnown(["(?i)foo=>bar"])[0]?.pattern.test("FOO"), true);
 });
 
 await test("classifyFailure and capabilityFailure match Python differentially", () => {
@@ -139,6 +140,10 @@ await test("classifyFailure and capabilityFailure match Python differentially", 
     },
     { msg: "error_code=safety_block", known: [], refusal: ["safety(_block)??"], text: [] },
     { msg: "stop_reason=policy_x", known: [], refusal: ["policy.*?"], text: [] },
+    { msg: "code=safety_block", known: [], refusal: ["safe|safety_block"], text: [] },
+    { msg: "code=safety_blocked", known: [], refusal: ["(?i)SAFETY_BLOCK"], text: [] },
+    { msg: "code=safety_block", known: [], refusal: ["(?i)SAFETY_BLOCK"], text: [] },
+    { msg: "TIMEOUT", known: ["(?i)(?s)timeout=>rerun"], refusal: [], text: [] },
     { msg: 'error_code="safety_block", detail', known: [], refusal: ["safety_block"], text: [] },
     { msg: "finish_reason: 'mismatched\"", known: [], refusal: ["mismatched"], text: [] },
     { msg: "I cannot assist with that request", known: [], refusal: [], text: ["cannot assist"] },
@@ -199,8 +204,8 @@ print(json.dumps(out))`,
     assert.ok(c !== undefined && expected !== undefined);
     const actual = classifyFailure(c.msg, NOW_MS, {
       known: parseKnown(c.known),
-      refusals: c.refusal.map((p) => pythonRegex(p)),
-      refusalText: c.text.map((p) => pythonRegex(p, "i")),
+      refusals: c.refusal.map((p) => failureRegex(p)),
+      refusalText: c.text.map((p) => failureRegex(p, "i")),
     });
     const text = c.msg
       .split(pythonRegex(String.raw`\s+`, "g"))
@@ -260,7 +265,7 @@ await test("refusalSelectors and compileRefusalPatterns match selector precedenc
   const res = classifyFailure("code=provider_pat", NOW_MS, { refusals: compiled });
   assert.equal(res.cls, "refusal");
 
-  for (const bad of ["(?i)foo", "(?x)a b", "a{,3}", "[bad-regex"]) {
+  for (const bad of ["(?x)a b", "a{,3}", "[bad-regex"]) {
     const badCat: CatMap = new Map([["refusal_patterns", new Map([["*", [bad]]])]]);
     expectDefer(
       () =>
@@ -377,15 +382,7 @@ await test("refusalStep and handleRefusalFailure match Python differentially (re
     full: false,
     unreadable: false,
     assetsPath: box.assetsPath,
-    hasSelect: false,
   };
-
-  // Defer-before-lock leaves zero output, unmutated argv, and NO lockfile
-  const deferLedger = join(box.home, "defer.jsonl");
-  const deferRes = handleRefusalFailure({ ...baseInput, ledgerReal: deferLedger, hasSelect: true });
-  assert.equal(deferRes.status, "defer");
-  assert.equal(existsSync(refusalsLockPath(deferLedger)), false);
-  assert.equal(existsSync(deferLedger), false);
 
   // Invalid provider/runId returns exit 1 with no lockfile
   const badRes = handleRefusalFailure({ ...baseInput, provider: "bad provider!" });
@@ -581,7 +578,6 @@ const refusalInput = (box: ReturnType<typeof sandbox>, ledgerReal: string) => ({
   full: false,
   unreadable: false,
   assetsPath: box.assetsPath,
-  hasSelect: false,
 });
 
 await test("handleRefusalFailure defers before it creates a ledger folder or a lock", (t) => {

@@ -1,8 +1,9 @@
 import { preference } from "../../core/assets.ts";
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { trimNoBom as pyStrip } from "../../plan-catalog/queries.ts";
 import { deferNow } from "../shared/result.ts";
-import { parseResetZoned, type KnownEntry } from "./failure-config.ts";
+import { failureRegex, parseResetZoned, type KnownEntry } from "./failure-config.ts";
 
 export * as cfg from "./failure-config.ts";
 export type { KnownEntry };
@@ -93,23 +94,22 @@ export type RefusalSelectors = {
 export function parseKnown(items: readonly string[]): KnownEntry[] {
   return items.map((item) => {
     const idx = item.indexOf("=>");
-    const [rx, act] = idx < 0 ? ["", ""] : [item.slice(0, idx).trim(), item.slice(idx + 2).trim()];
+    const [rx, act] =
+      idx < 0 ? ["", ""] : [pyStrip(item.slice(0, idx)), pyStrip(item.slice(idx + 2))];
     if (!rx || !act) throw new Error(`--known needs REGEX=>ACTION, got: ${item}`);
     const collapsed = act.split(WS_RE).filter(Boolean).join(" ");
     const action = collapsed === "rerun" ? RERUN_ACTION_TEXT : collapsed;
     try {
-      return { pattern: pythonRegex(rx, "i"), regexText: rx, action };
+      return { pattern: failureRegex(rx, "i"), regexText: rx, action };
     } catch {
       return deferNow(`--known regex needs Python: ${rx}`);
     }
   });
 }
 
+// Wrap the compiled JavaScript source so translated escapes and capture groups stay intact.
 const fullMatch = (rx: RegExp, value: string): boolean =>
-  pythonRegex(
-    `^(?:${rx.source.replaceAll("(?![\\s\\S])", "\\Z")})\\Z`,
-    rx.flags.replace(GS_RE, ""),
-  ).test(value);
+  new RegExp(String.raw`^(?:${rx.source})(?![\s\S])`, rx.flags.replace(GS_RE, "")).test(value);
 
 export type ClassifyOptions = {
   readonly known?: readonly KnownEntry[];
@@ -206,7 +206,7 @@ export function compileRefusalPatterns(
       for (const p of vals)
         if (typeof p === "string")
           try {
-            out.push(pythonRegex(p, freeText ? "i" : ""));
+            out.push(failureRegex(p, freeText ? "i" : ""));
           } catch {
             deferNow(`refusal pattern needs Python: ${p}`);
           }

@@ -28,6 +28,7 @@ type Box = {
 type BoxOpts = {
   assets?: string;
   localCatalog?: string;
+  catalog?: string;
   policy?: string;
   extraEnv?: Record<string, string>;
   seed?: Record<string, unknown>[];
@@ -46,6 +47,7 @@ function makeBox(t: TestContext, opts?: BoxOpts): Box {
   if (opts?.localCatalog !== undefined) {
     writeFileSync(join(home, "catalog.local.yaml"), opts.localCatalog);
   }
+  if (opts?.catalog !== undefined) writeFileSync(join(repo, "café.yaml"), opts.catalog);
   const policyText = opts?.policy ?? "# Orchestration\n\n- Repo-name: sample-repo\n";
   writeFileSync(join(repo, ".agents/orchestration.md"), policyText);
   execFileSync("git", ["init", "-q", repo], {
@@ -132,6 +134,46 @@ function assertMatchesPy(t: TestContext, argv: string[], opts?: BoxOpts, rawLedg
   }
   return { tsBox, pyBox };
 }
+
+await test("custom catalog and its local overlay classify refusals ahead of --known", (t) => {
+  const opts = {
+    catalog: "models: []\nrefusal_patterns:\n  '*': [custom_block]\n",
+    localCatalog: "models: []\nrefusal_patterns:\n  '*': [local_block]\n",
+  };
+  for (const code of ["custom_block", "local_block"]) {
+    const { tsBox } = assertMatchesPy(
+      t,
+      [
+        "finish_reason=" + code,
+        "--ref",
+        "custom-catalog",
+        "--role",
+        "implementer",
+        "--provider",
+        "claude",
+        "--now",
+        NOW,
+        "--catalog=café.yaml",
+        "--known",
+        "block=>rerun",
+      ],
+      opts,
+    );
+    assert.equal(readRows(tsBox.ledger)[0]?.failure_class, "refusal");
+  }
+});
+
+await test("repo Known failures honors leading Python flags and keeps the first match", (t) => {
+  const { tsBox } = assertMatchesPy(
+    t,
+    ["out of tokens", "--ref", "known", "--role", "implementer", "--now", NOW],
+    {
+      policy:
+        "# Orchestration\n\n- Repo-name: sample-repo\n- Known failures: /(?i)(?s)OUT OF TOKENS/ => `retry-cache`; /tokens/ => rerun\n",
+    },
+  );
+  assert.equal(readRows(tsBox.ledger)[0]?.failure_class, "infra");
+});
 
 await test("catalog.local.yaml refusal_patterns match Python and refusal_text_patterns are ignored", (t) => {
   const localCatalog = [
@@ -571,7 +613,7 @@ function assertDefers(t: TestContext, argv: string[], opts?: BoxOpts, ledger?: s
 
 await test("a Known failures regex the engine cannot compile, or a wall time in a DST gap, defers", (t) => {
   assertDefers(t, resetArgv("foo", NOW), {
-    policy: "# Orchestration\n\n- Repo-name: sample-repo\n- Known failures: /(?i)foo/ => rerun\n",
+    policy: "# Orchestration\n\n- Repo-name: sample-repo\n- Known failures: /(?x)f o o/ => rerun\n",
   });
   for (const when of [
     "2026-03-08 02:30 (America/New_York)",

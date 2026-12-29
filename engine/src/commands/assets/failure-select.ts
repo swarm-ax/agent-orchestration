@@ -1,6 +1,8 @@
-import { isAscii, pyStrip } from "../../commands-dispatch/pycompat.ts";
+import { isAscii } from "../../commands-dispatch/pycompat.ts";
+import { trimNoBom as pyStrip } from "../../plan-catalog/queries.ts";
 export { isAscii, pyStrip };
 import { pythonRegex } from "../../parity/regex.ts";
+import { stripUrlCredentials } from "../../plan-catalog/ref-credentials.ts";
 import { deferNow } from "../shared/result.ts";
 import { shellWords } from "../shared/shell-words.ts";
 
@@ -62,7 +64,7 @@ const OPTIONS = [
 ];
 
 function optionName(name: string): string {
-  if (name === "-h") return "--help";
+  if (name.startsWith("-h")) return "--help";
   if (OPTIONS.includes(name)) return name;
   if (!name.startsWith("--") || name === "--") return "";
   const matches = OPTIONS.filter((flag) => flag.startsWith(name));
@@ -70,7 +72,10 @@ function optionName(name: string): string {
 }
 
 const NEGATIVE = pythonRegex("^-(?:\\d+|\\d*\\.\\d+)\\Z");
-const INTEGER = pythonRegex("^[+-]?[0-9](?:_?[0-9])*\\Z");
+const INTEGER = pythonRegex("^[+-]?\\d(?:_?\\d)*\\Z");
+const DECIMAL = pythonRegex("\\d", "g");
+const DIGIT = pythonRegex("\\d");
+const INT_INVALID_SPACE = pythonRegex("[\x1c-\x1f]");
 const SIGN = pythonRegex("^[+-]");
 
 function canTakeValue(word: string | undefined): word is string {
@@ -84,19 +89,31 @@ function canTakeValue(word: string | undefined): word is string {
   );
 }
 
+// Unicode Nd characters come in ordered groups of ten, including adjacent digit sets.
+function decimalDigit(digit: string): string {
+  const code = digit.codePointAt(0) ?? 0;
+  let start = code;
+  while (DIGIT.test(String.fromCodePoint(start - 1))) start -= 1;
+  return String((code - start) % 10);
+}
+
 function validValue(name: string, value: string): boolean {
-  if (name === "--ref" && value.includes("://")) deferNow("--select --ref URL needs Python");
-  if (PATHS.includes(name)) {
-    if (!isAscii(value)) deferNow("Unicode --select path needs Python");
-    if (pyStrip(value) === "") deferNow("blank --select path needs Python");
+  if (name === "--ref" && value.includes("://")) {
+    let cleaned: string;
+    try {
+      cleaned = stripUrlCredentials(value);
+    } catch {
+      return false;
+    }
+    if (cleaned !== value) deferNow("--select --ref URL sanitization needs Python");
   }
+  if (PATHS.includes(name) && pyStrip(value) === "") deferNow("blank --select path needs Python");
   const choices = CHOICES.get(name);
   if (choices !== undefined) return choices.includes(value);
   if (name !== "--coordination") return true;
-  if (!isAscii(value)) deferNow("Unicode --select coordination needs Python");
   const trimmed = pyStrip(value);
-  if (!INTEGER.test(trimmed)) return false;
-  const digits = trimmed.replaceAll("_", "");
+  if (!INTEGER.test(trimmed) || INT_INVALID_SPACE.test(value)) return false;
+  const digits = trimmed.replaceAll("_", "").replace(DECIMAL, decimalDigit);
   if (digits.replace(SIGN, "").length > 4300) return false;
   const score = Number(digits);
   return score === 0 || score === 1 || score === 2;
@@ -127,7 +144,8 @@ function validSelection(words: readonly string[]): boolean {
       continue;
     }
     if (SWITCHES.includes(name)) {
-      if (cut >= 0) return false;
+      if (cut >= 0 && (!word.startsWith("-h") || word.startsWith("-h="))) return false;
+      if (name === "--help") deferNow("--select help needs Python");
       continue;
     }
     const next = words[at + 1];
@@ -147,8 +165,5 @@ export function originalSelect(raw: string): string[] | string {
   const head = words.findIndex((word) => word.startsWith("-"));
   const select = words.indexOf("select");
   const args = select >= 0 && (head < 0 || select < head) ? words.slice(select + 1) : words;
-  // argparse can print help even after an unknown positional or option.
-  if (args.some((word) => word.startsWith("-h") || optionName(word) === "--help"))
-    deferNow("--select help needs Python");
   return validSelection(args) ? args : INVALID_SELECT;
 }
