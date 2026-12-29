@@ -80,9 +80,22 @@ function providerOverrides(
   return overrides;
 }
 
+/** The overridden pool rows, keeping which retained slots were written as decimals. */
+function overridePools(assets: YamlMap, overrides: ReadonlyMap<string, YamlMap>): void {
+  const rows = assets.get("providers");
+  if (!Array.isArray(rows)) return;
+  const merged = rows.map((pool) => {
+    const id = pool instanceof Map ? pool.get("id") : undefined;
+    const fields = typeof id === "string" ? overrides.get(id) : undefined;
+    return fields === undefined ? pool : mergePreferences(pool, fields);
+  });
+  for (const at of rows.keys()) markDecimal(merged, String(at), isWholeDecimal(rows, String(at)));
+  assets.set("providers", merged);
+}
+
 /** `_preferences`: approvals and the model avoid list stay shared across harnesses. */
 function overlayPreferences(scope: YamlMap): YamlMap {
-  const preferences = new Map(section(scope, "preferences"));
+  const preferences = copyMap(section(scope, "preferences"));
   for (const key of ["models", "approved_emergency", "approved_fast"]) preferences.delete(key);
   if (preferences.get("retro") === null) preferences.delete("retro");
   if (!(preferences.get("review") instanceof Map)) preferences.delete("review");
@@ -236,23 +249,13 @@ export function effectiveAssets(source: YamlMap, harness: string | undefined): H
     ? new Map<string, YamlMap>()
     : providerOverrides(scope, new Set(pools.map((pool) => pool.get("id"))));
   const providerIds = overrides === undefined ? undefined : new Set(overrides.keys());
-  const assets = new Map(raw);
-  const rows = raw.get("providers");
-  if (overrides !== undefined && overrides.size > 0 && Array.isArray(rows))
-    assets.set(
-      "providers",
-      rows.map((pool) => {
-        const id = pool instanceof Map ? pool.get("id") : undefined;
-        const fields = typeof id === "string" ? overrides.get(id) : undefined;
-        return fields === undefined ? pool : mergePreferences(pool, fields);
-      }),
-    );
+  if (overrides !== undefined && overrides.size > 0) overridePools(raw, overrides);
   const preferences = overlayPreferences(scope);
   const routines = overlayRoutines(scope);
   const review = preferences.get("review");
   const required = review instanceof Map ? review.get("cross_family_high_risk") : undefined;
   if (preferences.size > 0 || routines.size > 0)
-    assets.set(
+    raw.set(
       "preferences",
       mergePreferences(raw.get("preferences"), mergePreferences(routines, preferences)),
     );
@@ -264,7 +267,7 @@ export function effectiveAssets(source: YamlMap, harness: string | undefined): H
     })),
   );
   return {
-    assets,
+    assets: raw,
     harness,
     providerIds,
     adapters: overlayAdapters(scope),

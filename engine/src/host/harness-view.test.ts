@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { parseAssets, preference } from "../core/assets.ts";
-import type { YamlMap } from "../core/yaml.ts";
+import { isWholeDecimal, parseAssets, preference } from "../core/assets.ts";
+import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import { assetView } from "./assets.ts";
 import { aliasCollisions, effectiveAssets, sharedProbeNotes } from "./harness-view.ts";
 
@@ -152,4 +152,15 @@ void test("editing the view's nested settings leaves the input untouched", () =>
   const tick = preference(view.assets, "tick") as YamlMap;
   tick.set("interval_minutes", 9);
   assert.equal(preference(raw, "tick.interval_minutes"), 7);
+});
+
+void test("an overlay keeps which numbers were written as decimals", () => {
+  const text = `top: 30.0
+providers: [{id: alpha}, 5.0]
+harnesses: {t3: {providers: {alpha: {service_tier: fast}}, preferences: {own: 2.0}}}
+`;
+  const view = effectiveAssets(assets(undefined, text), "t3");
+  assert.equal(isWholeDecimal(view.assets, "top"), true);
+  assert.equal(isWholeDecimal(view.assets.get("providers") as YamlValue[], "1"), true);
+  assert.equal(isWholeDecimal(view.assets.get("preferences") as YamlMap, "own"), true);
 });
