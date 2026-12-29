@@ -11,6 +11,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
@@ -228,6 +229,14 @@ export function prepareHost(root: string, path: string): Host {
   const seed = join(root, "seed");
   const now = `${new Date(Date.now() - 60_000).toISOString().slice(0, 19)}+00:00`;
   const shas = buildHost(box, now, path);
+  // The ledger summary cache skips recently changed archives. Copying the fixture resets ctime,
+  // so a slow run can cross the two-second cutoff on only one side. Keep this archive fresh by mtime.
+  const archive = join(
+    box,
+    "home/.config/agent-orchestration/ledger.jsonl.archive-0000000000000001",
+  );
+  const archiveMtime = Date.parse(now) / 1000 + 86_400;
+  utimesSync(archive, archiveMtime, archiveMtime);
   const pristine = observe(box, join(box, "orchard"), path, [], () => ({
     code: 0,
     stdout: "",
@@ -241,7 +250,7 @@ export function prepareHost(root: string, path: string): Host {
     options: { fallback?: boolean; fresh?: boolean } = {},
   ) => {
     rmSync(box, { recursive: true, force: true });
-    // Board JSON reports the plan mtime, so restore it along with the fixture bytes.
+    // Restore the plan and archive mtimes along with the fixture bytes.
     cpSync(seed, box, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true });
     if (options.fresh === true) rmSync(join(box, fixtureHostId));
     const argv = args.map((arg) =>
