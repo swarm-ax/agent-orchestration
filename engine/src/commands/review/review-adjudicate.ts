@@ -11,6 +11,8 @@ import type { Row } from "./projection.ts";
 import { Defer } from "./report-text.ts";
 import { sameRun } from "./resolutions.ts";
 
+export { deferralReason } from "../shared/result.ts";
+
 const EVENT = "ReviewFindingAdjudicated";
 const DISPOSITIONS = new Set(["follow-up", "accepted-risk"]);
 const MALFORMED = "restore malformed adjudication evidence and rerun land-check";

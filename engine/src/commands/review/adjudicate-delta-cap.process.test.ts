@@ -142,13 +142,15 @@ function runPy(fx: ReturnType<typeof makeFixture>, args: string[]) {
   }
 }
 
-function stripTransient(path: string): unknown[] {
+function stripTransient(path: string, dropPaths = false): unknown[] {
   const raw = readFileSync(path, "utf8").trim();
   if (raw === "") return [];
   return raw.split("\n").map((line) => {
     const obj = JSON.parse(line) as Record<string, unknown>;
     delete obj.idempotency_key;
     delete obj.skill_version;
+    // TS-only #2978 finding-paths metadata is not emitted by Python.
+    if (dropPaths && obj.event === "review-round" && Array.isArray(obj.paths)) delete obj.paths;
     return obj;
   });
 }
@@ -160,7 +162,7 @@ function assertParity(fx: ReturnType<typeof makeFixture>, args: string[], expect
   assert.equal(ts.exitCode, expectedRc, ts.stdout);
   assert.equal(py.exitCode, expectedRc, py.stdout);
   assert.equal(ts.stdout.replaceAll(fx.tsLedger, "<L>"), py.stdout.replaceAll(fx.pyLedger, "<L>"));
-  assert.deepEqual(stripTransient(fx.tsLedger), stripTransient(fx.pyLedger));
+  assert.deepEqual(stripTransient(fx.tsLedger, true), stripTransient(fx.pyLedger));
   return ts;
 }
 

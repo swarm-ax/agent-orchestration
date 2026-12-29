@@ -16,6 +16,7 @@ import {
 import { deltaBlocksCapLanding } from "./new-round.ts";
 import type { Row } from "./projection.ts";
 import type { Git } from "./refs.ts";
+import { Defer } from "./report-text.ts";
 
 const A = "1".repeat(40);
 const B = "2".repeat(40);
@@ -226,6 +227,21 @@ void test("prepareAdjudications enforces ITEMS, author, ci-fail, cap, hard limit
     git,
   });
   assert.ok(typeof limitHit === "string" && limitHit.includes("hard adjudication limit 1 reached"));
+
+  assert.throws(
+    () =>
+      prepareAdjudications({
+        values: [JSON.stringify(SPEC)],
+        row: { ...baseRow, repo: 123 },
+        previous: {},
+        options,
+        snapshot: emptySnapshot,
+        authors: new Set(),
+        retry,
+        git,
+      }),
+    Defer,
+  );
 });
 
 void test("buildAdjudicationEmission attaches ids, reconciles closed cap verdict, and deduplicates events", () => {

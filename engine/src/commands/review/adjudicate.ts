@@ -9,7 +9,11 @@ import { numberedRounds } from "./outcome.ts";
 import { isMap, truthy, type Row } from "./projection.ts";
 import { reviewGit, type Git } from "./refs.ts";
 import { runKey, sameRun, type Retry } from "./resolutions.ts";
-import { adjudicationIdentifier, readAdjudicationRows } from "./review-adjudicate.ts";
+import {
+  adjudicationIdentifier,
+  deferralReason,
+  readAdjudicationRows,
+} from "./review-adjudicate.ts";
 
 export { verifyProofs };
 
@@ -39,12 +43,7 @@ type Emission = { readonly effective: Row; readonly events: readonly Row[] };
 type TurnCtx = { readonly previous: Row; readonly implementers: ReadonlySet<string> };
 export type AdjudicationTailHooks = {
   adjudications: (eff: Row, t: TurnCtx, s: Snapshot) => AdjudicationDisposition[] | string;
-  prepareEmitAdjudications: (
-    eff: Row,
-    outcomes: readonly Row[],
-    prev: Row,
-    now: string,
-  ) => Emission;
+  prepareEmitAdjudications: (eff: Row, out: readonly Row[], prev: Row, now: string) => Emission;
 };
 export type PrepareAdjudicationsInput = Readonly<{
   values: readonly unknown[] | undefined;
@@ -196,6 +195,7 @@ export function prepareAdjudications(
   try {
     return prepareInner(input);
   } catch (error) {
+    if (deferralReason(error) !== undefined) throw error;
     const msg = error instanceof Error ? error.message : String(error);
     return `hold review recording: ${msg}; record original findings with ${input.retry(input.row, [])}`;
   }
@@ -244,8 +244,8 @@ export function adjudicationTail(i: {
   env?: Readonly<Record<string, string | undefined>> | undefined;
   reconcile?: VerdictReconciler | undefined;
 }): AdjudicationTailHooks {
-  const [opts, retry] = [i.options ?? {}, i.retry ?? (() => "")];
-  const env = i.env ?? {};
+  const [opts, retry, env] = [i.options ?? {}, i.retry ?? (() => ""), i.env ?? {}];
+  const gitOpts = { cwd: i.repoDir ?? ".", env, keepEnv: Object.keys(env), timeoutMs: 5_000 };
   return {
     adjudications: (eff, turn, seen): AdjudicationDisposition[] | string =>
       !i.adjudicate
@@ -258,22 +258,11 @@ export function adjudicationTail(i: {
             snapshot: seen,
             authors: turn.implementers,
             retry,
-            git: reviewGit(spawnUtf8Exec, {
-              cwd: i.repoDir ?? ".",
-              env,
-              keepEnv: Object.keys(env),
-              timeoutMs: 5_000,
-            }),
+            git: reviewGit(spawnUtf8Exec, gitOpts),
           }),
-    prepareEmitAdjudications: (eff, outcomes, prev, now): Emission =>
-      buildAdjudicationEmission(
-        eff,
-        outcomes,
-        prev,
-        opts,
-        now,
-        i.ledgerPath === undefined ? [] : readAdjudicationRows(i.ledgerPath),
-        i.reconcile,
-      ),
+    prepareEmitAdjudications: (eff, outcomes, prev, now): Emission => {
+      const prior = i.ledgerPath === undefined ? [] : readAdjudicationRows(i.ledgerPath);
+      return buildAdjudicationEmission(eff, outcomes, prev, opts, now, prior, i.reconcile);
+    },
   };
 }
