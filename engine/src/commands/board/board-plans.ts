@@ -404,3 +404,23 @@ export function seconds(value: string): number | undefined {
   const at = parseInstant(value);
   return at === undefined ? undefined : at.micros / 1e6;
 }
+
+/** Python :g for a nonnegative age already rounded to hundredths of an hour.
+ * Six significant digits fit below 10,000. Above that, inspect enough decimal
+ * places to distinguish a binary64 neighbour of a half step from an exact tie. */
+export function ageText(age: number): string {
+  if (age < 1e4) return String(age);
+  const [mantissa = "", power = "0"] = age.toExponential(20).split("e");
+  const digits = mantissa.replace(".", "");
+  let first = Number(digits.slice(0, 6));
+  const rest = digits.slice(6);
+  const halfStep = "500000000000000";
+  if (rest > halfStep || (rest === halfStep && first % 2 === 1)) first++;
+  let exponent = Number(power);
+  if (first === 1_000_000) {
+    first = 100_000;
+    exponent++;
+  }
+  if (exponent < 6) return String(first / 10 ** (5 - exponent));
+  return String(first / 100_000) + "e+" + String(exponent).padStart(2, "0");
+}

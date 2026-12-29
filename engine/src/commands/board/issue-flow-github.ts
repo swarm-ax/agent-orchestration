@@ -31,15 +31,13 @@ export function githubCommand(repo: string, sinceDay: string): string[] | null {
   return ["gh", "api", "graphql", "--hostname", host, "--paginate", ...flags];
 }
 
-const ascii = (text: string): boolean => Array.from(text).every((char) => char <= "\x7f");
-
 export function manualLine(repo: string, sinceDay: string): string {
   let query =
     "query the forge for open issues and issues created or closed since " +
     `${sinceDay}T00:00:00+00:00 (exclude pull requests)`;
   const command = githubCommand(repo, sinceDay);
   if (command !== null) {
-    if (!command.every(ascii)) deferNow("the manual query needs non-ASCII shell quoting");
+    // Like shlex.quote, shellQuote treats only ASCII word characters and punctuation as safe.
     query += ` with ${command.map(shellQuote).join(" ")}`;
   }
   return `issue flow ${repo}: unavailable | ${query}`;

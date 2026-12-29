@@ -231,15 +231,6 @@ void test("board --reconcile defers cleanly before any write or lock on unsuppor
       },
     },
     {
-      name: "very old plan age >= 1e4 hours",
-      args: ["--reconcile", "--now", NOW],
-      fixture: {
-        assets: "version: 1\n",
-        mtime: new Date("2020-01-01T00:00:00Z"),
-        plans: { "a.md": plan("acme/widgets", [row("a1", "pending", "#1")]) },
-      },
-    },
-    {
       name: "reconcile with --json",
       args: ["--reconcile", "--json", "--now", NOW],
       fixture: {
@@ -296,7 +287,19 @@ function assertParity(args: string[], fixture: Fixture, name: string) {
   return res.pyRes.stdout;
 }
 
-void test("an admitted flow summary Python alone renders defers before any write", () => {
+void test("reconciliation renders old plan ages after writing the cache", () => {
+  assertParity(
+    ["--reconcile", "--now", NOW],
+    {
+      assets: "version: 1\n",
+      mtime: new Date("2020-01-01T00:00:00Z"),
+      plans: { "a.md": plan("acme/widgets", [row("a1", "pending", "#1")]) },
+    },
+    "old plan",
+  );
+});
+
+void test("cached Unicode priorities match Python across reconciliation writes", () => {
   const seeded = (repo: string) =>
     JSON.stringify({
       _board_issue_flow: {
@@ -307,12 +310,12 @@ void test("an admitted flow summary Python alone renders defers before any write
         },
       },
     });
-  assertCleanDefer(
+  assertParity(
     ["--reconcile", "--now", NOW],
     { assets: "version: 1\n", cache: seeded("acme/widgets"), plans: ALPHA },
     "after forge states",
   );
-  assertCleanDefer(
+  assertParity(
     ["--reconcile", "--now", NOW],
     {
       assets: "version: 1\n",
