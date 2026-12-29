@@ -339,11 +339,14 @@ const earlyDefers: EarlyCase[] = [
     },
   },
   {
-    name: "dispatch.verify off defers before reading a split ledger",
+    name: "dispatch.verify off with avoided models defers before reading a split ledger",
     args: ["--ref", ref, "--selection", "sel-1", "--now", NOW],
-    reason: "dispatch verification is not check",
+    reason: "dispatch verification is off with avoided models",
     home: {
-      "assets.yaml": assets.replace("never", "never\n  dispatch:\n    verify: off"),
+      "assets.yaml": assets.replace(
+        "never",
+        "never\n  dispatch:\n    verify: off\n  models:\n    avoid: [x]",
+      ),
       "ledger.jsonl": "",
       "ledger.jsonl.order": "",
     },

@@ -239,9 +239,8 @@ const cases: Case[] = [
     env: handedOff,
   },
   {
-    name: "orchestrator receipt defers",
+    name: "orchestrator receipt without shorthand",
     ledger: lines(receipt({ role: "orchestrator", complexity: null, risk: null })),
-    defers: true,
     env: handedOff,
   },
   {

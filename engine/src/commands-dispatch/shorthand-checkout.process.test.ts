@@ -88,17 +88,6 @@ void test("dispatch-check refuses a shorthand receipt for a different named repo
   });
 });
 
-void test("dispatch-check defers when the named directory is below the checkout root", () => {
-  withCaller({ prepare: ({ work }) => mkdirSync(join(work, "sub")) }, (box, dispatch) => {
-    const before = box.state();
-    assert.deepEqual(dispatch("../work/sub"), {
-      status: "defer",
-      reason: "--repo-dir is not the top of a checkout",
-    });
-    assert.deepEqual(box.state(), before);
-  });
-});
-
 void test("dispatch-check defers when `..` after a symlink names another directory", () => {
   const prepare: Case["prepare"] = ({ work }) => {
     const base = dirname(work);

@@ -13,6 +13,7 @@ import {
   flagValue,
   handled,
   type readArgs,
+  verificationOff,
 } from "./result.ts";
 import { observationAdvisory, verified } from "./verdict-settings.ts";
 import { stampAndHarness } from "./verdict-stamp.ts";
@@ -39,6 +40,8 @@ export function plainExpected(
 function prepare(args: Args, ref: string, rung: string, env: DispatchEnv) {
   const scope = unboundScope(args, ref, env);
   const { assets, assetsPath, vars, view } = scope;
+  // An `off` check records no observation; the direct check answers it.
+  if (verificationOff(assets)) return undefined;
   const { now, harness, aliasHarness } = stampAndHarness(args, vars, env.cwd, assetsPath);
   const settings = verified(
     { rung, service_tier: "default" },
@@ -90,10 +93,11 @@ export function expectedObservation(
   ref: string,
   rung: string,
   env: DispatchEnv,
-): DispatchResult {
+): DispatchResult | undefined {
   let ready: ReturnType<typeof prepare>;
   try {
     ready = prepare(args, ref, rung, env);
+    if (ready === undefined) return undefined;
     if (!ready.journal.verify({ invalidates: () => true })) throw new Error("state changed");
   } catch (error) {
     return deferKeepingReason(error, "state on disk");

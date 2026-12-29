@@ -1,6 +1,6 @@
 // The range a `--final-review` call names, and the checkout `--repo-dir` names.
-import { realpathSync } from "node:fs";
-import { isAbsolute, resolve } from "node:path";
+import { lstatSync, realpathSync } from "node:fs";
+import { isAbsolute, join, resolve } from "node:path";
 
 import { git } from "../commands/ledger/log-repo.ts";
 import { pythonRegex } from "../parity/regex.ts";
@@ -27,7 +27,17 @@ export function requireKeptBase(base: string, head: string, env: DispatchEnv): v
   if (merge.code !== 0 || merge.stdout.trim() !== base) deferNow("Python resolves the base");
 }
 
-/** The environment of the checkout `--repo-dir` names, which must be its top level.
+/** Python reads the policy of the named directory first, when it has one of its own. */
+const ownsPolicy = (directory: string): boolean =>
+  ["AGENTS.md", ".agents/orchestration.md"].some((name) => {
+    try {
+      return lstatSync(join(directory, name), { throwIfNoEntry: false }) !== undefined;
+    } catch {
+      return true;
+    }
+  });
+
+/** The environment of the checkout `--repo-dir` names: the top level above that directory.
  * `receiptPins`: a receipt is read next, and its range answers an incomplete one. */
 export function finalCheckout(args: Args, env: DispatchEnv, receiptPins = false): DispatchEnv {
   const named = flagValue(args, "--repo-dir");
@@ -40,11 +50,21 @@ export function finalCheckout(args: Args, env: DispatchEnv, receiptPins = false)
   if (named === "" || named.startsWith("~")) deferNow("repository directory form");
   const root = resolve(env.cwd, named);
   const where = { cwd: root, env: env.env ?? deferNow("no environment") };
-  if (git(where, ["rev-parse", "--show-toplevel"]).stdout.trim() !== root)
-    deferNow("--repo-dir is not the top of a checkout");
-  if (kernelPath(isAbsolute(named) ? named : `${env.cwd}/${named}`) !== kernelPath(root))
+  const printed = git(where, ["rev-parse", "--show-toplevel"]).stdout;
+  const top = printed.endsWith("\n") ? printed.slice(0, -1) : printed;
+  if (top === "") deferNow("--repo-dir is not in a checkout");
+  const real = kernelPath(root);
+  // A `..` after a symlink names another directory for the kernel than for `abspath`.
+  if (kernelPath(isAbsolute(named) ? named : `${env.cwd}/${named}`) !== real)
     deferNow("--repo-dir crosses a symlink");
-  return { ...env, repoRoot: root };
+  const realTop = kernelPath(top);
+  // `GIT_WORK_TREE` can name a top level that does not hold the directory at all.
+  if (real !== realTop && !real.startsWith(`${realTop}/`))
+    deferNow("--repo-dir is outside its checkout");
+  if (real !== realTop && ownsPolicy(root)) deferNow("--repo-dir has its own policy");
+  if (args.flags.has("--final-review") && root !== top)
+    deferNow("a final review from another spelling of the checkout");
+  return { ...env, repoRoot: top };
 }
 
 function kernelPath(path: string): string {
