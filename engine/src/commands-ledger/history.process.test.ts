@@ -522,3 +522,20 @@ for (const [name, policy, value] of hidden) {
     });
   });
 }
+
+await test("history ignores identity-correction rows as non-attempts", () => {
+  const correction = line({
+    event: "identity-correction",
+    repo: "o/r",
+    row_digest: "a".repeat(64),
+    ts: "2026-01-02T05:00:00+00:00",
+  });
+  inBox(ledger(select("PR-1") + complete("PR-1") + correction), (home, work, assetsPath) => {
+    const env = environment(home, assetsPath);
+    const actual = runLedgerCommand("history", [], { cwd: work, assetsPath, env });
+    assert.equal(actual.status, "handled", JSON.stringify(actual));
+    assert.equal(actual.exitCode, 0);
+    assert.ok(actual.stdout.includes("PR-1"), actual.stdout);
+    assert.ok(!actual.stdout.includes("identity-correction"), actual.stdout);
+  });
+});

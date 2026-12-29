@@ -542,3 +542,21 @@ await test("ledger-check copies no list per repeated warning", () =>
     );
     assert.ok(steps < 100 * rows, `${steps} elements iterated for ${rows} rows`);
   }));
+
+await test("ledger-check treats identity-correction rows as passive non-gaps", () =>
+  inHome((home, audit) => {
+    const correction = {
+      event: "identity-correction",
+      row_digest: "a".repeat(64),
+      identity: {
+        version: 1,
+        authority: "github.com",
+        repo_path: "team/example",
+        kind: "pr",
+        item_id: "7",
+      },
+      ts: "2026-11-20T21:00:00+00:00",
+    };
+    writeFileSync(join(home, "ledger.jsonl"), CLEAN + line(correction));
+    assert.deepEqual(audit(), OK);
+  }));
