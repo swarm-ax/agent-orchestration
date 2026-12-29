@@ -14,6 +14,7 @@ export {
   availabilityLines,
   availableAssets,
   availablePairs,
+  catalogHygiene,
   discoveryDriftLines,
   expandDiscovery,
   readDiscoveryText,
@@ -111,9 +112,11 @@ export function preferenceWarnings(
   catalog: YamlMap,
   path: string,
   full: boolean,
+  hygiene: readonly string[] = [],
 ): string[] {
   const preferences = assets.get("preferences");
-  if (!(preferences instanceof Map)) return [];
+  if (!(preferences instanceof Map))
+    return capped([...hygiene], full).map((note) => `warning: ${note}`);
   const models = preferences.get("models");
   const avoid = models instanceof Map ? models.get("avoid") : undefined;
   const entries = (Array.isArray(avoid) ? avoid : []).filter((entry) => typeof entry === "string");
@@ -132,7 +135,7 @@ export function preferenceWarnings(
     assets.get("providers") ?? [],
     catalog,
   );
-  const lines = capped(avoided, full).map((note) => `warning: ${note}`);
+  const lines = capped([...avoided, ...hygiene], full).map((note) => `warning: ${note}`);
   if (missing.length > 0)
     lines.push(
       "warning: approvals reference providers absent from assets: " +
