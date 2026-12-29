@@ -1,0 +1,58 @@
+import { accessSync, constants, realpathSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+
+import { assetsLockPath } from "../commands/assets/lock.ts";
+import { resolveAssetsTarget } from "../commands/assets/transaction.ts";
+import { LandingLockUnusable } from "../commands/landing/forge/node-locks.ts";
+import { gatesLockPath, reviewsLockPath } from "../commands/landing/forge/state-files.ts";
+import { AppendFailed, appendPreflight, LEDGER_LOCK } from "../commands/ledger/store.ts";
+import { ReviewsLockTimeoutError } from "../commands/review/reviews-lock.ts";
+import { deferOnUnsafeLock } from "../commands/shared/lock-db.ts";
+import { action, finish, handled, type RoutingEnv } from "./types.ts";
+
+export const RESTORE_LEDGER = "restore ledger access and rerun select";
+
+/** The store preserves pre-write failures as causes of a review deferral. */
+export function surfaceLockTimeout(error: unknown): void {
+  if (error instanceof ReviewsLockTimeoutError) throw error;
+  if (error instanceof Error && error.cause instanceof ReviewsLockTimeoutError) throw error.cause;
+}
+
+export function ledgerAccessFailed(error: unknown): boolean {
+  if (error instanceof AppendFailed || error instanceof LandingLockUnusable) return true;
+  if (!(error instanceof Error)) return false;
+  const code = (error as NodeJS.ErrnoException).code ?? "";
+  return (
+    ["EACCES", "EPERM", "EROFS", "ENOENT", "ENOTDIR", "EIO", "ENOSPC", "EDQUOT"].includes(code) ||
+    (error.cause !== undefined && ledgerAccessFailed(error.cause))
+  );
+}
+
+export function finishLedgerFailure(): never {
+  return finish(handled(1, [action(RESTORE_LEDGER)]));
+}
+
+export function writableLedger(ledger: string): string {
+  const real = realpathSync.native(ledger);
+  accessSync(real, constants.R_OK | constants.W_OK);
+  accessSync(dirname(real), constants.W_OK | constants.X_OK);
+  return real;
+}
+
+export function checkSelectLocks(real: string, run: string | undefined, index?: string): void {
+  appendPreflight(real);
+  deferOnUnsafeLock(real + LEDGER_LOCK);
+  if (run !== undefined) deferOnUnsafeLock(reviewsLockPath(real));
+  if (index !== undefined) deferOnUnsafeLock(gatesLockPath(index));
+}
+
+export function precheckReviewsLock(ledger: string): string {
+  const real = writableLedger(ledger);
+  deferOnUnsafeLock(reviewsLockPath(real));
+  return real;
+}
+
+export function precheckFollowupLock(env: RoutingEnv): void {
+  const path = resolveAssetsTarget(resolve(env.cwd, env.assetsPath));
+  deferOnUnsafeLock(assetsLockPath(path));
+}
