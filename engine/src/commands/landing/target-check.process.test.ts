@@ -349,9 +349,22 @@ function repairField({ a, policy }: RiskCell): string | undefined {
   return undefined;
 }
 
-const tolerated = (op: Op, want: unknown) =>
-  (Array.isArray(want) && want[0] === "crash") ||
-  (op[0] === "target" && op[1].policy["Merged-result check"] === "bad");
+// Synthetic values outside the parser and clock contracts must hold before execution.
+function targetHold(cell: TargetCell): string | undefined {
+  if (cell.tip === cell.head) return undefined;
+  const budget = cell.a["_wait_checks_deadline"];
+  if (budget === "bad") return "checks-pending";
+  const rc = cell.git[`merge-base --is-ancestor ${cell.tip} ${cell.head}`]?.[0];
+  const expired =
+    (typeof budget === "number" && budget <= 1000) ||
+    (rc === 124 && budget !== null && budget !== undefined);
+  if (expired || rc === 0) return undefined;
+  const command = cell.policy["Merged-result check"];
+  const malformed =
+    command === "bad" ||
+    (Array.isArray(command) && command.length > 0 && cell.policy["Merged-result env"] === null);
+  return malformed ? "stale-base" : undefined;
+}
 
 void test("the High risk paths and the target check match the Python oracle", () => {
   const ops: Op[] = [
@@ -374,9 +387,19 @@ void test("the High risk paths and the target check match the Python oracle", ()
       );
       continue;
     }
+    const why = op[0] === "target" ? targetHold(op[1]) : undefined;
+    if (why !== undefined) {
+      assert.ok(Array.isArray(actual));
+      assert.equal(actual[0], "ok");
+      const outcome = actual[1] as unknown[];
+      assert.deepEqual(outcome.slice(0, 3), [3, why, [why]]);
+      assert.ok(!JSON.stringify(outcome[5]).includes('"merged"'));
+      continue;
+    }
     if (canon(actual) === '["defer"]') {
       deferred++;
-      assert.ok(tolerated(op, expected[index]), JSON.stringify(op));
+      const want = expected[index];
+      assert.ok(Array.isArray(want) && want[0] === "crash", JSON.stringify(op));
       continue;
     }
     assert.equal(canon(actual), canon(expected[index]), JSON.stringify(op));

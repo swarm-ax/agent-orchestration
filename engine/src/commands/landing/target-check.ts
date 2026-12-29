@@ -6,12 +6,10 @@ import { preference } from "../../core/assets.ts";
 import { GIT_TIMEOUT_CODE } from "../../core/git-exec.ts";
 import type { YamlMap } from "../../core/yaml.ts";
 import type { Git } from "../review/refs.ts";
-import { Defer } from "../review/report-text.ts";
 import { landCheckCommand, optStr, usesLandingForge } from "./command.ts";
 import type { LandArgs } from "./command.ts";
 import type { Json, JsonObject, MergedResultCheck, Reminder } from "./ports.ts";
-import { HOLD, hold } from "./stop.ts";
-import type { LandingStop } from "./stop.ts";
+import { HOLD, hold, LandingError, type LandingStop } from "./stop.ts";
 
 const join = (argv: readonly string[]): string => argv.map(shellQuote).join(" ");
 const EXPIRED = HOLD + "wait-checks budget expired";
@@ -46,7 +44,7 @@ export function updateStaleBaseCommand(
   const verify = join([...git, "rev-parse", "HEAD"]);
   const update = join([...git, "merge", "--no-edit", "--no-ff", base]);
   const risk = optStr(a, "risk");
-  if (risk === undefined) throw new Defer("land-check without --risk");
+  if (risk === undefined) throw new LandingError("rerun land-check with --risk");
   const args = ["--repo", repoDir, "--ref", ref, "--risk", risk];
   const omit = ["repo", "ref", "risk", "base", "head", "now"];
   if (!usesLandingForge(a)) args.push("--base", base);
@@ -116,31 +114,9 @@ function fetchReminder(input: TargetCheckInput): Reminder {
   return { prefix: "advisory: ", produce };
 }
 
-/** A parsed `Merged-result check` or `Merged-result env`: absent or null reads as none. */
-function strings(value: Json | undefined, name: string): readonly string[] {
-  if (value === undefined || value === null) return [];
-  if (Array.isArray(value) && value.every((entry) => typeof entry === "string")) return value;
-  throw new Defer(`invalid ${name}`);
-}
-
-/** `_merged_result_check` over a nonempty command; an unparsed env would make Python fail. */
-function mergedResultPasses(
-  input: TargetCheckInput,
-  command: readonly string[],
-  deadline: number | null,
-): boolean {
-  const configured = input.targetPolicy["Merged-result env"];
-  if (configured === null) throw new Defer("invalid Merged-result env");
-  const env = strings(configured, "Merged-result env");
-  const { repoDir: root, tip, head } = input;
-  return input.mergedResult.run({ root, tip, head, command, env, deadline });
-}
-
-function waitDeadline(a: LandArgs): number | null {
-  const value = a["_wait_checks_deadline"];
-  if (value === undefined || value === null) return null;
-  if (typeof value !== "number") throw new Defer("wait-checks deadline");
-  return value;
+function strings(value: Json | undefined): readonly string[] | null {
+  if (value === undefined) return [];
+  return Array.isArray(value) && value.every((entry) => typeof entry === "string") ? value : null;
 }
 
 /** `_check_landing_target`: a `stale-base` or `checks-pending` hold, or undefined to continue. */
@@ -148,17 +124,33 @@ export function checkLandingTarget(input: TargetCheckInput): LandingStop | undef
   input.defer(fetchReminder(input));
   const { a, tip, head } = input;
   if (tip === head) return undefined;
-  const deadline = waitDeadline(a);
+  const deadline = a["_wait_checks_deadline"] ?? null;
+  if (deadline !== null && (typeof deadline !== "number" || !Number.isFinite(deadline)))
+    return hold("checks-pending", HOLD + "rerun land-check with a fresh wait-checks budget");
   if (deadline !== null && deadline - input.clock() <= 0) return hold("checks-pending", EXPIRED);
   const rc = input.git(["merge-base", "--is-ancestor", tip, head]).code;
   if (rc === GIT_TIMEOUT_CODE && deadline !== null) return hold("checks-pending", EXPIRED);
   if (rc === 0) return undefined;
-  const command = strings(input.targetPolicy["Merged-result check"], "Merged-result check");
+  const command = strings(input.targetPolicy["Merged-result check"] ?? undefined);
+  if (command === null)
+    return hold("stale-base", HOLD + "repair Merged-result check in repo policy");
   if (input.queue && command.length === 0) return undefined;
-  if (command.length > 0 && mergedResultPasses(input, command, deadline)) return undefined;
+  if (command.length > 0) {
+    const env = strings(input.targetPolicy["Merged-result env"]);
+    if (env === null) return hold("stale-base", HOLD + "repair Merged-result env in repo policy");
+    if (input.mergedResult.run({ root: input.repoDir, tip, head, command, env, deadline }))
+      return undefined;
+  }
+  return staleBaseHold(input);
+}
+
+function staleBaseHold(input: TargetCheckInput): LandingStop {
+  const { a, tip, head } = input;
   const final = input.capFinal;
   const recovery = final ? rebaseStaleAction(a, input.repoDir, final, tip) : input.capRecovery;
   if (typeof recovery === "string" && recovery !== "") return hold("stale-base", STALE + recovery);
+  if (optStr(a, "risk") === undefined)
+    return hold("stale-base", HOLD + "rerun land-check with --risk");
   const update = updateStaleBaseCommand(a, input.repoDir, input.ref, tip, head);
   if (preference(input.assets, "review.chain_plan") === "advisory")
     input.defer(planReminder(input.replay));

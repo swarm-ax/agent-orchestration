@@ -1,8 +1,6 @@
 // `_approved_landing` and `project_landing` (B7a P8b, Part of #617).
 import { truthy } from "../review/projection.ts";
-import { Defer } from "../review/report-text.ts";
 import * as ar from "./approved-receipt.ts";
-import type * as p7a from "./entry-p7a.ts";
 import * as ld from "./entry.ts";
 import { manualQueue } from "./forge/queue-text.ts";
 
@@ -105,22 +103,17 @@ export function projectLanding(rc: number, run: ar.StrNull = null, approved = fa
   return { ...a, ...b, permission: ok, attempt: ok ? run : null, exitCode: rc };
 }
 
-function qualifyingRunId(q: p7a.ReceiptResult): ar.StrNull {
-  const raw = q !== null && "review" in q && truthy(q.review) ? q.review["run_id"] : null;
-  if (raw === undefined || raw === null) return null;
-  if (typeof raw !== "string") throw new Defer("non-string qualifying run_id");
-  return raw;
+function qualifyingRunId(q: In["approval"]["qualifying"]): unknown {
+  return q !== null && "review" in q && truthy(q.review) ? (q.review["run_id"] ?? null) : null;
 }
 
-function prepPayload(inp: In, ports: Ports, ctx: readonly [ar.Cat, FuMeta, string]) {
-  const [cat, fu, action] = ctx;
+function prepPayload(inp: In, ports: Ports, ctx: readonly [ar.Cat, FuMeta, string, string | null]) {
+  const [cat, fu, action, queueRef] = ctx;
   const { a, preflight: pf, policy: p, evidence: ev, approval: app } = inp;
   if (pf.prepared === null) {
     const qLines: string[] = [];
-    if (p.queue) {
-      if (typeof a["ref"] !== "string") throw new Defer("non-string ref");
-      manualQueue(a["ref"], ev.head, p.targetPolicy["Land"], (l) => qLines.push(l));
-    }
+    if (queueRef !== null)
+      manualQueue(queueRef, ev.head, p.targetPolicy["Land"], (l) => qLines.push(l));
     return { qLines, inputs: null, evidence: null };
   }
   const pA = { signal: p.signal, options: p.options, required: p.required };
@@ -193,29 +186,42 @@ export function approvedLanding(inp: In, ports: Ports): Res {
     if (pf.clearing) return wrap({ stop: ld.hold("followup-clear-missing", clr) });
     const tStop = ports.checkTarget(ev.head, inp.capRecovery ?? null, inp.capFinal ?? null);
     if (tStop !== undefined) return wrap({ stop: tStop });
-    const run = qualifyingRunId(app.qualifying);
+    const run = qualifyingRunId(q);
+    if (run !== null && typeof run !== "string")
+      return wrap({
+        stop: ld.hold(
+          "review",
+          ld.HOLD + "repair the qualifying review run_id and rerun land-check",
+        ),
+      });
     if (truthy(a["_revalidate_only"])) {
       const state: ar.ChainState = [ev.chain, ev.head, run];
       ports.onRevalidatedChainState?.(state);
       return wrap({ stop: okStop(0, null), revalidatedChainState: state });
     }
+    const manual = pf.prepared === null && p.queue;
+    const queueRef = manual ? ld.optStr(a, "ref") : undefined;
+    if (manual && queueRef === undefined)
+      return wrap({ stop: ld.hold("review-identity", ld.HOLD + "rerun land-check with --ref") });
     const dec = (ports.projectLanding ?? projectLanding)(0, run, true);
     ports.setLandingDecision?.(dec);
     if (!dec.permission || dec.typedNextAction !== "land")
       return wrap({ stop: ld.hold("review", `${ld.HOLD}rerun land-check --plan`), decision: dec });
-    const pay = prepPayload(inp, ports, [catalog, fuMeta, action]);
+    const pay = prepPayload(inp, ports, [catalog, fuMeta, action, queueRef ?? null]);
     return wrap(completeApproved(inp, ports, [dec, pay, action]));
   };
 
   if (!checkFu) return approve();
-  if (!ports.followupInputs) throw new Defer("missing followupInputs port");
+  const unavailable = () =>
+    wrap({ stop: ld.hold("review", ld.HOLD + "restore follow-up checks and rerun land-check") });
+  if (!ports.followupInputs) return unavailable();
   const fu = ports.followupInputs(catalog);
   [catalog, fuMeta] = [
     fu.catalog,
     { holdHours: fu.holdHours, followups: fu.followups.map(([x]) => x) },
   ];
   if (fu.followups.length === 0 && (fu.hold === null || fu.hold === undefined)) return approve();
-  if (!ports.followupDecision) throw new Defer("missing followupDecision port");
+  if (!ports.followupDecision) return unavailable();
   const { exposed, hold, holdHours, allFollowups, followups } = fu;
   return ports.followupDecision({
     exposed,

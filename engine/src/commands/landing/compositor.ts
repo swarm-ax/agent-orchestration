@@ -226,8 +226,10 @@ export function checkLanding<E, A>(a: Ns, p: Ports<E, A>): number {
     work["wait_checks"] === true,
     work["_wait_checks_deadline"] ?? null,
   ];
-  if (wait && rawDl !== null && typeof rawDl !== "number")
-    throw new Defer("bad wait-checks deadline");
+  if (rawDl !== null && (typeof rawDl !== "number" || !Number.isFinite(rawDl))) {
+    p.out("action: hold landing; rerun land-check with a fresh wait-checks budget");
+    return noteHold(a, "checks-pending", 3);
+  }
   if (wait && ld.oneCall(work) && rawDl === null)
     work["_wait_checks_deadline"] = p.monotonic() + waitChecksConfig(p.env)[2];
   const wdl = work["_wait_checks_deadline"];

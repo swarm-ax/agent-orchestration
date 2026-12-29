@@ -129,6 +129,18 @@ function makePorts(
   };
 }
 
+void test("invalid wait budgets stop before the snapshot and reviews lock", () => {
+  for (const deadline of ["soon", NaN, Infinity]) {
+    const lines: string[] = [];
+    const ports = makePorts(lines);
+    assert.equal(landCheckCmd({ wait_checks: true, _wait_checks_deadline: deadline }, ports), 3);
+    assert.deepEqual(ports.events, []);
+    assert.deepEqual(lines, [
+      "action: hold landing; rerun land-check with a fresh wait-checks budget",
+    ]);
+  }
+});
+
 void test("landCheckCmd: --plan defers silently with zero output, zero writes, and unmutated args", () => {
   const lines: string[] = [];
   const ports = makePorts(lines);

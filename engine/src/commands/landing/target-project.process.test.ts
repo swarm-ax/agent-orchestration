@@ -52,7 +52,7 @@ const project = (f: Partial<FactsCell>, head: string | null = H, dir = "/repo"):
   head,
   dir,
 ];
-/** The two flips built to reach a defer on a bad field. */
+/** Non-ASCII input must still compare case-insensitively. */
 const NON_ASCII_SHA = project({ authority: "é".repeat(40) });
 const PROJECT_FLIPS: Op[] = [
   project({}),
@@ -402,17 +402,14 @@ const followArb = fc
   .record({ anchor: targetArb, chosen: targetArb, other: pick("up", "fork") })
   .map((c): Op => ["follow", c.anchor, c.chosen, c.other]);
 
-const BAD_FIELDS = new Set([NON_ASCII_SHA, NUMBER_PROD_REMOTE].map((op) => JSON.stringify(op)));
-
 /**
  * TypeScript defers only on input Python cannot read either: a non-UTF-8 remote name that Python
- * chooses or lists (its answer spells the byte `\xff`, as `_shown_remote` does), or a bad field in
- * the flips built for it. A bad name that the choice skips must decide as Python does (#1584 F1).
+ * chooses or lists (its answer spells the byte `\xff`, as `_shown_remote` does), or a Python error. A bad name that the choice skips must decide as Python does (#1584 F1).
  */
-const tolerated = (op: Op, want: unknown) => {
+const tolerated = (want: unknown) => {
   const crashed = Array.isArray(want) && want[0] === "crash";
   const shown = JSON.stringify(want).includes(String.raw`\\xff`);
-  return crashed || shown || BAD_FIELDS.has(JSON.stringify(op));
+  return crashed || shown;
 };
 
 void test("the gate target projections and admission match the Python oracle", () => {
@@ -431,9 +428,18 @@ void test("the gate target projections and admission match the Python oracle", (
   let deferred = 0;
   for (const [index, op] of ops.entries()) {
     const actual = local(op);
+    // A numeric redirect cannot come from the policy parser. Never admit it as a missing remote.
+    if (canon(op) === canon(NUMBER_PROD_REMOTE)) {
+      assert.ok(Array.isArray(actual));
+      assert.equal(actual[0], "ok");
+      const projected = actual[1] as TargetCell;
+      assert.equal(projected.fresh, false);
+      assert.equal(projected.reason, "repair Prod-remote in repo policy");
+      continue;
+    }
     if (canon(actual) === '["defer"]') {
       deferred++;
-      assert.ok(tolerated(op, expected[index]), JSON.stringify(op));
+      assert.ok(tolerated(expected[index]), JSON.stringify(op));
       continue;
     }
     assert.equal(canon(actual), canon(expected[index]), JSON.stringify(op));

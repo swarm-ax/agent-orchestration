@@ -1,13 +1,13 @@
 // Repository names in the ledger: `_repo_key`, `_alias_repo`, `_repo_aliases` and the Repo-name grammar.
+import { compareCodePoints } from "../../commands-ledger/history-shared.ts";
 import { preference } from "../../core/assets.ts";
 import { strip } from "../../core/yaml.ts";
 import type { YamlMap } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { Defer, isAscii } from "../review/report-text.ts";
 
 export type Aliases = ReadonlyMap<string, string>;
 
-const REPO_NAME = pythonRegex(String.raw`^[A-Za-z0-9_.-]+\Z`);
+const REPO_NAME = pythonRegex(String.raw`^[\w.-]+\Z`);
 
 /** `os.path.normpath` on POSIX; `_repo_key` keeps only its last segment, so `//` needs no case. */
 function normpath(path: string): string {
@@ -48,7 +48,7 @@ function aliasClosure(aliases: Aliases): Map<string, string> {
     }
     if (path.includes(current)) {
       const cycle = path.slice(path.indexOf(current));
-      current = cycle.reduce((least, part) => (part < least ? part : least));
+      current = cycle.reduce((least, part) => (compareCodePoints(part, least) < 0 ? part : least));
     } else current = result.get(current) ?? current;
     for (const part of path) result.set(part, current);
   }
@@ -66,14 +66,10 @@ export function repoAliases(assets: YamlMap): Aliases {
       const key = repoKey(target);
       if (key !== "." && key !== ".." && key !== "unknown") pairs.set(repoKey(old), key);
     }
-  // A cycle's smallest member compares code points in Python and UTF-16 units here.
-  if ([...pairs.keys()].some((key) => Array.from(key).length !== key.length))
-    throw new Defer("astral alias name");
   return aliasClosure(pairs);
 }
 
-/** `_typed_process_field("Repo-name", raw)`; Python's `\w` decides non-ASCII names. */
+/** `_typed_process_field("Repo-name", raw)`. */
 export function validRepoName(raw: string): boolean {
-  if (!isAscii(raw)) throw new Defer("non-ASCII Repo-name");
   return REPO_NAME.test(raw) && raw !== "." && raw !== "..";
 }

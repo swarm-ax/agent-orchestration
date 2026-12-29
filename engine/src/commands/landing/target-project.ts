@@ -1,9 +1,10 @@
 // The pure decisions of `orch_gate_target` (X2): which remote names the target, and what one remote's Git
 // facts say about its target branch. The fact reader (B5x-2) gathers `TargetFacts`; `target-admit.ts` holds.
 import { shellQuote } from "../../commands-dispatch/pycompat.ts";
+import { compareCodePoints } from "../../commands-ledger/history-shared.ts";
+import { shown } from "../../supervision/text.ts";
 import { truthy } from "../review/projection.ts";
-import { Defer, isAscii } from "../review/report-text.ts";
-import type { JsonObject, Target } from "./ports.ts";
+import type { JsonObject, Target, TipPolicy } from "./ports.ts";
 import { hasNonEscapeSurrogate, renamedRemote, shellWord, shownRemote } from "./remote-name.ts";
 
 /** `orch_gate_target.Facts`: what Git says about one remote's target branch; `policy` is parsed. */
@@ -26,6 +27,22 @@ export type TargetFacts = {
   /** Restores the tip's tree or policy file when Git cannot read them. */
   readonly refetch: string;
 };
+
+const POST_CAP = "Review-options.post_cap_fix_review";
+
+/** `_policy`'s error text for an invalid tip policy, else "". */
+export function policyError(loaded: TipPolicy, detail: boolean): string {
+  const { errors, invalidFields, fields } = loaded;
+  if (errors.length === 0) return "";
+  const names = invalidFields.toSorted(compareCodePoints).join(", ");
+  let error = `repair ${names === "" ? (loaded.sourceRel ?? "unreadable file") : names} in repo policy`;
+  if (errors.some((message) => message.includes(POST_CAP)))
+    error = `set ${POST_CAP} to "never" or "once" on the target and retry`;
+  const options = Object.hasOwn(fields, "Review-options") ? fields["Review-options"] : undefined;
+  if (detail && options !== undefined) error += ": " + shown(options, 160);
+  if (invalidFields.length === 0) error = "repair live base policy: " + shown(errors[0] ?? "", 160);
+  return error;
+}
 
 /** A `--head` that is not a commit: its value and shape (empty, tree, blob, absent or other). */
 export type UnresolvedHead = readonly [value: string, shape: string];
@@ -68,7 +85,6 @@ export function factsMoved(facts: TargetFacts): boolean {
   const { authority } = facts;
   if (authority === null) return false;
   const local = facts.local ?? "";
-  if (!isAscii(local) || !isAscii(authority)) throw new Defer("non-ASCII target SHA");
   return local.toLowerCase() !== authority.toLowerCase();
 }
 
@@ -269,16 +285,12 @@ const unknownRemote = (head: string | null, reason: string, warnings: readonly s
     warnings: [...warnings, `target remote unknown; ${reason}`],
   });
 
-function prodRemote(target: Target): string | null {
-  const value = target.policy["Prod-remote"];
-  if (value === undefined || value === null) return null;
-  if (typeof value !== "string") throw new Defer("invalid Prod-remote");
-  return value;
-}
-
 /** The anchored remote's `Prod-remote` redirect: the result, or the next remote whose facts it needs. */
 function redirect(input: RemoteInput, remote: string, result: Target): Target | string {
-  const other = result.tip === null || result.tip === "" ? null : prodRemote(result);
+  const other =
+    result.tip === null || result.tip === "" ? null : (result.policy["Prod-remote"] ?? null);
+  if (other !== null && typeof other !== "string")
+    return unknownRemote(input.head, "repair Prod-remote in repo policy", []);
   if (other === null || other === "" || other === remote) return result;
   if (!input.names.includes(other)) {
     const warning = `Prod-remote ${other} is absent, using ${remote}`;
@@ -287,7 +299,7 @@ function redirect(input: RemoteInput, remote: string, result: Target): Target | 
   const facts = input.facts.get(other);
   if (facts === undefined) return other;
   let redirected = projectTarget(facts, input.head, input.root);
-  if (truthy(redirected.tip) && prodRemote(redirected) !== other) {
+  if (truthy(redirected.tip) && redirected.policy["Prod-remote"] !== other) {
     const reason = `${remote} redirects to unconfirmed ${other}; set preferences.prod_remote`;
     redirected = unknownRemote(input.head, reason, []);
   }
@@ -302,16 +314,26 @@ export function projectRemote(input: RemoteInput): Target | string {
   const warnings = skipped ? [`preferences.prod_remote ${preferred} is absent, skipping it`] : [];
   if (names.length === 0) return noRemote(input, warnings);
   if (remote === null || remote === "") {
-    const shown = matches.length > 0 ? matches : names;
-    if (shown.some(hasNonEscapeSurrogate)) throw new Defer("remote name is not UTF-8");
+    const choices = matches.length > 0 ? matches : names;
+    if (choices.some(hasNonEscapeSurrogate))
+      return unknownRemote(
+        head,
+        "rename the remote with an invalid UTF-8 name and rerun land-check",
+        warnings,
+      );
     return unknownRemote(
       head,
-      `set preferences.prod_remote to one of ${shown.map(shownRemote).join(", ")}`,
+      `set preferences.prod_remote to one of ${choices.map(shownRemote).join(", ")}`,
       warnings,
     );
   }
   if (!remote.isWellFormed()) {
-    if (hasNonEscapeSurrogate(remote)) throw new Defer("remote name is not UTF-8");
+    if (hasNonEscapeSurrogate(remote))
+      return unknownRemote(
+        head,
+        "rename the remote with an invalid UTF-8 name and rerun land-check",
+        warnings,
+      );
     const fix = `${gitFix(input.root, ["remote", "rename"])} ${shellWord(remote)} ${shellQuote(renamedRemote(remote, names))}`;
     const reason = `the name of remote ${shownRemote(remote)} is not valid UTF-8`;
     return Object.assign({}, blankTarget(null, head, null), {

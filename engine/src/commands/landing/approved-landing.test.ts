@@ -484,6 +484,40 @@ void test("projectLanding and approvedLanding: all decision branches", () => {
   assert.ok(emitted.some((l) => l.startsWith("enqueue:")));
 });
 
+void test("malformed approval evidence and unavailable follow-up checks never publish permission", () => {
+  const base = makeBaseInput();
+  const evidence = { ...base.evidence, chain: { merges: ["m1"] } };
+  const approval = { ...base.approval, qualifying: { author: {}, review: { run_id: 42 } } };
+  const high = { ...base.a, risk: "high" };
+  const blocked = () => ({
+    catalog: null,
+    hold: "pending",
+    holdHours: 4,
+    exposed: [],
+    allFollowups: [],
+    followups: [],
+  });
+  for (const [input, reason] of [
+    [{ ...base, approval }, "review"],
+    [
+      { ...base, a: { ...base.a, ref: null }, policy: { ...base.policy, queue: true } },
+      "review-identity",
+    ],
+    [{ ...base, a: high }, "review"],
+  ] as const) {
+    const { ports, calls, emitted } = makePorts({
+      setLandingDecision: () => assert.fail("published decision"),
+    });
+    const result = approvedLanding({ ...input, evidence }, ports);
+    assert.equal(result.stop.lastReason, reason);
+    assert.equal(result.stop.rc, 3);
+    assert.deepEqual([calls, emitted], [[], []]);
+  }
+  const { ports, calls } = makePorts({ followupInputs: blocked });
+  assert.equal(approvedLanding({ ...base, a: high, evidence }, ports).stop.rc, 3);
+  assert.deepEqual(calls, []);
+});
+
 void test("Write guard (Check #62): Defer occurs before any write, lock, or output", () => {
   const a: Record<string, unknown> = { ref: "github.com/org/repo#42", risk: "low", adapter: 123 };
   const beforeA = { ...a };

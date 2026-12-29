@@ -223,6 +223,17 @@ const completeRow = (ref: string, failure_class: string, outcome = "failed") => 
   ...(outcome === "ok" ? {} : { failure_class }),
 });
 
+const failureArgs = (message: string, ref: string, ...extra: string[]) => [
+  message,
+  "--ref",
+  ref,
+  "--role",
+  "implementer",
+  "--now",
+  NOW,
+  ...extra,
+];
+
 await test("refusal routing: cls refusal and refusalRecorded replay override match Python", (t) => {
   assertMatchesPy(
     t,
@@ -282,45 +293,23 @@ await test("refusal routing: cls refusal and refusalRecorded replay override mat
 });
 
 await test("non-refusal friction append, enrichment, dedup, and dry-run match Python", (t) => {
-  const tsBox = assertMatchesPy(
-    t,
-    [
-      "model does not support reasoning effort",
-      "--ref",
-      "item-2",
-      "--role",
-      "implementer",
-      "--provider",
-      "claude",
-      "--now",
-      NOW,
-    ],
-    { extraEnv: { AGENT_ORCHESTRATION_HARNESS: "t3" } },
+  const argv = failureArgs(
+    "model does not support reasoning effort",
+    "item-2",
+    "--provider",
+    "claude",
   );
+  const tsBox = assertMatchesPy(t, argv, { extraEnv: { AGENT_ORCHESTRATION_HARNESS: "t3" } });
   const first = readRows(tsBox.ledger)[0];
   assert.equal(readRows(tsBox.ledger).length, 1);
   assert.equal(first?.capability_field, "effort");
   assert.equal(first.harness, "t3");
   assert.equal(first.provider_instance, "claude");
   assert.equal(first.component, "skill:agent-orchestration");
-  const dup = runFailureCommand(
-    [
-      "model does not support reasoning effort",
-      "--ref",
-      "item-2",
-      "--role",
-      "implementer",
-      "--provider",
-      "claude",
-      "--now",
-      NOW,
-      "--ledger",
-      tsBox.ledger,
-      "--repo",
-      tsBox.repo,
-    ],
-    { ...tsBox.env, env: { ...tsBox.env.env, AGENT_ORCHESTRATION_HARNESS: "t3" } },
-  );
+  const dup = runFailureCommand([...argv, "--ledger", tsBox.ledger, "--repo", tsBox.repo], {
+    ...tsBox.env,
+    env: { ...tsBox.env.env, AGENT_ORCHESTRATION_HARNESS: "t3" },
+  });
   assert.equal(dup.status, "handled");
   assert.equal(dup.exitCode, 0);
   assert.equal(readRows(tsBox.ledger).length, 1);
@@ -352,142 +341,46 @@ await test("non-refusal friction append, enrichment, dedup, and dry-run match Py
 });
 
 await test("known, quota, rate-limit, infra, context-cap, tool, unknown, and stop match Python", (t) => {
-  assertMatchesPy(t, [
-    "flaky step",
-    "--ref",
-    "k1",
-    "--role",
-    "implementer",
-    "--known",
-    "flaky=>rerun",
-    "--now",
-    NOW,
-    "--full",
-  ]);
-  assertMatchesPy(t, [
-    "flaky step",
-    "--ref",
-    "k2",
-    "--role",
-    "implementer",
-    "--known",
-    "bad-no-arrow",
-    "--now",
-    NOW,
-  ]);
-  assertMatchesPy(t, [
-    "quota exceeded; resets in 2 hours",
-    "--ref",
-    "q1",
-    "--role",
-    "implementer",
-    "--now",
-    NOW,
-    "--full",
-  ]);
-  assertMatchesPy(t, ["quota reached", "--ref", "q2", "--role", "implementer", "--now", NOW]);
-  assertMatchesPy(t, [
-    "HTTP 503 bad gateway",
-    "--ref",
-    "i1",
-    "--role",
-    "implementer",
-    "--now",
-    NOW,
-  ]);
-  assertMatchesPy(t, [
-    "context length exceeded",
-    "--ref",
-    "c1",
-    "--role",
-    "implementer",
-    "--now",
-    NOW,
-  ]);
-  assertMatchesPy(t, [
-    "InputValidationError: bad arg",
-    "--ref",
-    "t1",
-    "--role",
-    "implementer",
-    "--now",
-    NOW,
-  ]);
-  assertMatchesPy(t, ["mystery crash", "--ref", "u1", "--role", "implementer", "--now", NOW]);
+  assertMatchesPy(t, failureArgs("flaky step", "k1", "--known", "flaky=>rerun", "--full"));
+  assertMatchesPy(t, failureArgs("flaky step", "k2", "--known", "bad-no-arrow"));
+  assertMatchesPy(t, failureArgs("quota exceeded; resets in 2 hours", "q1", "--full"));
+  assertMatchesPy(t, failureArgs("quota reached", "q2"));
+  assertMatchesPy(t, failureArgs("HTTP 503 bad gateway", "i1"));
+  assertMatchesPy(t, failureArgs("context length exceeded", "c1"));
+  assertMatchesPy(t, failureArgs("InputValidationError: bad arg", "t1"));
+  assertMatchesPy(t, failureArgs("mystery crash", "u1"));
+  assertMatchesPy(t, failureArgs("rate limit hit, 10000 tpm", "r1", "--provider", "claude"), {
+    assets: TPM_ASSETS,
+  });
   assertMatchesPy(
     t,
-    [
-      "rate limit hit, 10000 tpm",
-      "--ref",
-      "r1",
-      "--role",
-      "implementer",
-      "--provider",
-      "claude",
-      "--now",
-      NOW,
-    ],
-    { assets: TPM_ASSETS },
-  );
-  assertMatchesPy(
-    t,
-    [
+    failureArgs(
       "rate limit tpm exceeded, requested 2000, retry after 15s",
-      "--ref",
       "r2",
-      "--role",
-      "implementer",
       "--provider",
       "claude",
-      "--now",
-      NOW,
-    ],
+    ),
     { assets: TPM_ASSETS },
   );
-  assertMatchesPy(
-    t,
-    [
-      "rate limit hit, tpm",
-      "--ref",
-      "r3",
-      "--role",
-      "implementer",
-      "--provider",
-      "claude",
-      "--now",
-      NOW,
-    ],
-    { assets: TPM_ASSETS, seed: [completeRow("r3", "rate-limit")] },
-  );
-  assertMatchesPy(
-    t,
-    [
-      "rate limit hit, tpm",
-      "--ref",
-      "r4",
-      "--role",
-      "implementer",
-      "--provider",
-      "claude",
-      "--now",
-      NOW,
-    ],
-    {
-      assets: TPM_ASSETS,
-      seed: [completeRow("r4", "rate-limit"), completeRow("r4", "rate-limit")],
-    },
-  );
-  assertMatchesPy(t, ["tool call failed", "--ref", "t2", "--role", "implementer", "--now", NOW], {
+  assertMatchesPy(t, failureArgs("rate limit hit, tpm", "r3", "--provider", "claude"), {
+    assets: TPM_ASSETS,
+    seed: [completeRow("r3", "rate-limit")],
+  });
+  assertMatchesPy(t, failureArgs("rate limit hit, tpm", "r4", "--provider", "claude"), {
+    assets: TPM_ASSETS,
+    seed: [completeRow("r4", "rate-limit"), completeRow("r4", "rate-limit")],
+  });
+  assertMatchesPy(t, failureArgs("tool call failed", "t2"), {
     seed: [completeRow("t2", "tool")],
   });
-  assertMatchesPy(t, ["tool call failed", "--ref", "t3", "--role", "implementer", "--now", NOW], {
+  assertMatchesPy(t, failureArgs("tool call failed", "t3"), {
     assets: CAP_ASSETS,
     seed: [completeRow("t3", "tool")],
   });
-  assertMatchesPy(t, ["mystery crash", "--ref", "u2", "--role", "implementer", "--now", NOW], {
+  assertMatchesPy(t, failureArgs("mystery crash", "u2"), {
     seed: [completeRow("u2", "unknown"), completeRow("u2", "unknown")],
   });
-  assertMatchesPy(t, ["mystery crash", "--ref", "u3", "--role", "implementer", "--now", NOW], {
+  assertMatchesPy(t, failureArgs("mystery crash", "u3"), {
     seed: [completeRow("u3", "unknown"), completeRow("u3", "unknown"), completeRow("u3", "", "ok")],
   });
 });
@@ -503,16 +396,7 @@ await test("unreadable provider, missing role, Repo-name unknown, missing policy
     repoName: "unknown",
   });
   const [noPolBox, pyBox] = [makeBox(t, { policy: "" }), makeBox(t, { policy: "" })];
-  const npArgs = [
-    "mystery crash",
-    "--ref",
-    "np1",
-    "--role",
-    "implementer",
-    "--dry-run",
-    "--now",
-    NOW,
-  ];
+  const npArgs = failureArgs("mystery crash", "np1", "--dry-run");
   const noPolRes = runFailureCommand(
     [...npArgs, "--repo", noPolBox.repo, "--ledger", noPolBox.ledger],
     noPolBox.env,
@@ -528,17 +412,7 @@ await test("unreadable provider, missing role, Repo-name unknown, missing policy
     ...skipBox.env,
     env: { PATH: process.env.PATH, HOME: skipBox.home, LANG: "C.UTF-8" },
   };
-  const skipArgs = [
-    "mystery crash",
-    "--ref",
-    "sk1",
-    "--role",
-    "implementer",
-    "--now",
-    NOW,
-    "--repo",
-    skipBox.repo,
-  ];
+  const skipArgs = failureArgs("mystery crash", "sk1", "--repo", skipBox.repo);
   const skipRes = runFailureCommand(skipArgs, skipEnv);
   const skipPy = runPy(skipBox, skipArgs, { AGENT_ORCHESTRATION_ASSETS: "" });
   assert.equal(skipRes.status, "handled");
@@ -582,15 +456,7 @@ await test("failure classifies terminal error text and records Python evidence",
     ["\x1b[31mError: tool crashed\x1b[0m", "unknown"],
     ["Erreur\u00a0: tool crashed", "unknown"],
   ] as const) {
-    const box = assertMatchesPy(t, [
-      message,
-      "--ref",
-      "terminal",
-      "--role",
-      "implementer",
-      "--now",
-      NOW,
-    ]);
+    const box = assertMatchesPy(t, failureArgs(message, "terminal"));
     assert.equal(readRows(box.ledger).at(-1)?.failure_class, cls);
   }
 });
@@ -645,18 +511,16 @@ await test("refusal skips a non-object row and a torn final row like Python", (t
   assert.deepEqual(appended(native), appended(python));
 });
 
+const astralAssets = aliasAssets + "      '🚀': demo\n";
+await test("an astral alias preserves the policy mapping and ledger entry", (t) => {
+  for (const message of ["boom", "boom\u0007"]) {
+    const box = assertMatchesPy(t, [message, ...aliasArgs], { assets: astralAssets });
+    assert.equal(readRows(box.ledger).at(-1)?.repo, "demo");
+  }
+});
+
 await test("defer-before-write emits zero output, no lockfile, unmutated ledger, clean writeGuard", (t) => {
-  const cases: {
-    name: string;
-    argv: string[];
-    assets?: string;
-    policy?: string;
-  }[] = [
-    {
-      name: "unsupported alias",
-      argv: ["boom", "--ref", "d1", "--role", "implementer"],
-      assets: aliasAssets + "      '🚀': demo\n",
-    },
+  const cases = [
     {
       name: "catalog",
       argv: ["boom", "--ref", "d2", "--role", "implementer", "--catalog", "/tmp/cat.yaml"],
@@ -667,7 +531,7 @@ await test("defer-before-write emits zero output, no lockfile, unmutated ledger,
     },
   ];
   for (const c of cases) {
-    const box = makeBox(t, { assets: c.assets, policy: c.policy });
+    const box = makeBox(t, { assets: astralAssets });
     const initial = '{"event":"note","ref":"seed"}\n';
     writeFileSync(box.ledger, initial);
     resetWrite();
