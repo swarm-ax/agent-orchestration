@@ -138,7 +138,7 @@ export function checkSelectionDispatch(
     ref: checked.subject.ref,
   });
   precheckDispatchGate(found.view.real, checked.subject.repo, checked.subject.ref);
-  const slot = finalSlot(args, checked.run, assets, dEnv, checked.ancestryTip);
+  const { slot } = finalSlot(args, checked.run, found, dEnv, checked.ancestryTip);
   const invalidates = buildDispatchInvalidates(
     assets,
     found.row,

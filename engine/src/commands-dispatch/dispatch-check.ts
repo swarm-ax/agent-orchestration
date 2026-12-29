@@ -30,7 +30,12 @@ import {
   readArgs,
 } from "./result.ts";
 import { matchesRepoName, shorthandScope } from "./shorthand-scope.ts";
-import { finalCheckout, finalFlags, mismatchedImplementerRange } from "./verdict-final.ts";
+import {
+  finalCheckout,
+  finalFlags,
+  mismatchedImplementerRange,
+  rangeRetry,
+} from "./verdict-final.ts";
 import { runVerdict, type LoadedAttempt } from "./verdict.ts";
 
 const observation = [
@@ -121,6 +126,8 @@ function selectionRefusal(
     if (typeof found === "string")
       return repoName === undefined ? handled(1, [action(found)]) : deferNow("repo name");
     if (inferred) requireFirstObservedBind(found);
+    const unranged = rangeRetry(attemptArgs, found);
+    if (unranged !== undefined) return unranged;
     if (
       found.row.role === "orchestrator" &&
       (found.row.exact_shorthand !== true || attemptArgs.flags.has("--final-review"))
