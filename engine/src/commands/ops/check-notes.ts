@@ -67,7 +67,7 @@ function validTier(entry: YamlMap, fast: boolean): boolean {
   );
 }
 
-/** The target of an `approved_emergency` entry `_parse_approval` accepts without probe readings. */
+/** The target of an `approved_emergency` or `approved_fast` entry accepted without probe readings. */
 function approvalTarget(entry: YamlValue, fast = false): YamlValue | undefined {
   if (!(entry instanceof Map)) return entry;
   const until = entry.get("until");

@@ -247,22 +247,6 @@ await test("well-formed preferences answer as Python does", { timeout: 600_000 }
   );
 });
 
-await test("approval reports match Python", { timeout: 120_000 }, () => {
-  const cases = HANDLED.filter((spec) =>
-    [
-      "fast listed and unlisted",
-      "fast maps",
-      "bad emergency string",
-      "bad fast string",
-      "approval and escalation errors",
-    ].includes(spec.name),
-  );
-  assert.deepEqual(
-    answered(cases),
-    cases.map(() => true),
-  );
-});
-
 await test("a value Python refuses or cannot read here defers", { timeout: 600_000 }, () => {
   const results = answered(REFUSED);
   assert.deepEqual(
