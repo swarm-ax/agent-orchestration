@@ -210,7 +210,7 @@ function admissionOp(gen: Gen): AdmissionOp {
   if (entry === "github" && gen.next() < 0.01) set["target"] = 7;
   if (entry === "settled") {
     set["_approved_range"] = approved(gen, state);
-    if (gen.next() < 0.02) set["json"] = true;
+    if (gen.next() < 0.5) set["json"] = true;
   }
   const live = gen.next() < 0.1 ? { ...state, head: X } : { ...state, checks: [] };
   const forge =

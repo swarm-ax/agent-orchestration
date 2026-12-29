@@ -105,7 +105,7 @@ const ROWS: readonly (readonly [string, string | null])[] = [
   ["https://[::1]/x", DEFER],
   ["https://h]/x", DEFER],
   ["https://h[/x", DEFER],
-  ["https://h%41/x", DEFER],
+  ["https://H%41ABC/x", "h%41abc/x"],
   ["https://h:+1/x", DEFER],
   ["https://h: 1/x", DEFER],
   ["https://h:1 /x", DEFER],
@@ -243,8 +243,8 @@ void test("an advertised head Node cannot read or ask for as Python does defers 
     () =>
       advertisedHead(fakeExec(outcome, requests), root, ENV, remote);
   // Python decodes stderr strictly too: invalid bytes there are None, a real U+FFFD is not.
-  assert.throws(asked("origin", ROOT, exit(0, LISTED, Uint8Array.of(0xff))), Defer);
-  assert.throws(asked("origin", ROOT, exit(0, LISTED, "\ufffd")), Defer);
+  assert.equal(asked("origin", ROOT, exit(0, LISTED, Uint8Array.of(0xff)))(), null);
+  assert.equal(asked("origin", ROOT, exit(0, LISTED, "\ufffd"))(), LISTED.replaceAll("\r", ""));
   assert.throws(asked("a\0b"), Defer);
   assert.throws(asked("\ud800"), Defer);
   assert.throws(asked("origin", "/work/\ud800"), Defer);

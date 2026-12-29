@@ -402,6 +402,36 @@ void test("F15.21: a cached effect stands only for its original item and range",
   );
   assert.deepEqual(inside.events, []);
   const json = settled({ ...recorded, json: true });
-  assert.ok(json.got instanceof Defer);
-  assert.deepEqual(json.events, []);
+  assert.equal(json.got, previous);
+  assert.deepEqual(json.events, same.events);
+  const jsonError = (message: string, limit: number) => {
+    const result = settled(
+      { ...recorded, json: true, limit },
+      {
+        forge: () => {
+          throw new PyValueError(message);
+        },
+      },
+    );
+    return (result.got as { stdout: string }).stdout;
+  };
+  const detail = `hold landing; résumé; verify the previous outcome before running ${retry}`;
+  const envelope = (summary: string, warnings: string[], truncated: boolean) =>
+    JSON.stringify({
+      schema: 1,
+      ok: false,
+      decision: { kind: "action", code: 3, summary, next: summary },
+      warnings,
+      data: {},
+      truncated,
+      next_cursor: null,
+    }) + "\n";
+  const full = envelope(detail, [], false);
+  const hint = "rerun with --fields or a larger --limit for omitted data";
+  assert.equal(jsonError("résumé", Buffer.byteLength(full)), full);
+  assert.equal(jsonError("résumé", Buffer.byteLength(full) - 1), envelope(hint, [], true));
+  assert.equal(
+    jsonError("résumé\n" + "x".repeat(3000) + "\naction: retry\n", 2048),
+    envelope("retry", [hint], true),
+  );
 });

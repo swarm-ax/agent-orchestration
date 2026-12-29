@@ -248,7 +248,9 @@ void test("github_landing_state pages closing references at one range (F5.9, F5.
     PyValueError,
     "check GitHub access to PR status and closing references",
   );
-  raises(() => state([page({ closingIssuesReferences: links([ref([1], 1)]) })]), Defer);
+  assert.deepEqual(state([page({ closingIssuesReferences: links([ref([1], 1)]) })]).result.at(-1), [
+    "github.com/[1]#1",
+  ]);
 });
 
 void test("github_landing_state reports a removal unless a retry already saw it (F5.9, Q14)", () => {

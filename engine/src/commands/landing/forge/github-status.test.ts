@@ -6,7 +6,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { Exec, ExecOutcome, ExecRequest } from "../../../core/git-exec.ts";
-import { Defer } from "../../review/report-text.ts";
 import {
   CalledProcessError,
   githubStatus,
@@ -118,8 +117,8 @@ void test("item comparison, cursors and text order follow Python (F1 of #1567)",
   raises(() => nextCursor(py(["c"]), cursors, invalid), PyTypeError, "unhashable type");
   assert.ok(textAbove("2026-02", "2026-01") && !textAbove("2026-01", "2026-01"));
   assert.ok(textAbove("\uffff", "\ue000"));
-  raises(() => textAbove("\u{1f600}", "\uffff"), Defer); // U+1F600 sorts above U+FFFF
-  raises(() => textAbove("\uffff", "\u{1f600}"), Defer);
+  assert.ok(textAbove("😀", "\uffff")); // U+1F600 sorts above U+FFFF
+  assert.ok(!textAbove("\uffff", "😀"));
 });
 
 void test("_status_blob_meta names the snapshot's policy facts in Python's order", () => {
@@ -413,9 +412,9 @@ void test("_queue_status: an admitted PR without an entry was removed (F4.14, Q1
       () => status(events([{ createdAt: created, reason: "x" }]), admitted("2026")),
       PyTypeError,
     );
-  raises(
-    () => status(events([{ createdAt: "\u{1f600}", reason: "x" }]), admitted("\uffff")),
-    Defer,
+  assert.deepEqual(
+    status(events([{ createdAt: "😀", reason: "x" }]), admitted("\uffff")),
+    removed("x"),
   );
   raises(
     () => status(pull({ timelineItems: undefined }), admitted("2026")),
@@ -538,5 +537,11 @@ void test("_github_status reads the status, or falls back to one without checks 
   raises(() => read([failed], request(), false), CalledProcessError);
   raises(() => read([{ kind: "timeout" }]), TimeoutExpired);
   raises(() => read([answer(pull({ merged: undefined }))]), PyKeyError, "'merged'");
-  raises(() => read([answer(pull({ headRefOid: [1] }))], request({ expected_head: [1] })), Defer);
+  assert.deepEqual(
+    read(
+      [answer(pull({ headRefOid: [1], mergeQueueEntry: { enqueuedAt: "now" } }))],
+      request({ expected_head: [true] }),
+    ).result,
+    entries({ status: "pending", enqueued_at: "now" }),
+  );
 });
