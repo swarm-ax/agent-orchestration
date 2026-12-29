@@ -2,14 +2,14 @@
 // range of a temp checkout against --base as reviewed_range does, with git in the caller's
 // environment, waits for the ledger's SQLite reviews lock while Python holds it, refuses an unusable
 // lock with Python's action, and records ranges against known tips. It defers where git reads the checkout
-// differently: replace refs, an fsmonitor or a submodule in its plain `git status`, and an object
+// differently: replace refs, an fsmonitor or an initialized submodule in its plain `git status`, and an object
 // only a promisor remote holds, which Python's git fetches (b4g-r1 F1), including a remote that is a
 // promisor only by its partial clone filter (b4g-r2 F3). A deferred round leaves no lock file
 // (b4g-r2 F5).
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
-import { lstatSync, mkdirSync, readFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { PyValueError } from "../landing/forge/errors.ts";
@@ -283,7 +283,7 @@ void test("a configured fsmonitor defers before the status: Python's status asks
   }
 });
 
-void test("a submodule defers before the status: Python's status runs the submodule's own git", () => {
+void test("an uninitialized gitlink preserves the plain Python status", () => {
   for (const mapped of [false, true]) {
     const checkout = pr(`e2e-submodule-${String(mapped)}`);
     const { cwd, base, keys } = checkout;
@@ -297,7 +297,67 @@ void test("a submodule defers before the status: Python's status runs the submod
     const head = gitIn(cwd, "rev-parse", "HEAD");
     const [ns] = namespaces(cwd, [clean("12", ...ranged(base, head))]) as [Row];
     const state = stateOf(keys.repo, keys.rows[3]?.[0] ?? "");
-    assert.throws(() => run(ns, state, { cwd, base, head }), Defer, String(mapped));
+    const expected = pythonRange(cwd, ns, {}).answer;
+    assert.deepEqual(tsRange(rangeEnv(), cwd, ns), expected, String(mapped));
+    const got = run(ns, state, { cwd, base, head });
+    assert.deepEqual([got.rc, got.ledger.map((row) => row.dirty)], [0, [false]]);
+    gitIn(cwd, "update-index", "--cacheinfo", `160000,${head},vendor`);
+    const staged = pythonRange(cwd, ns, {}).answer;
+    assert.equal((staged as [string, Row])[1].dirty, true);
+    assert.deepEqual(tsRange(rangeEnv(), cwd, ns), staged);
+    gitIn(cwd, "update-index", "--cacheinfo", `160000,${base},vendor`);
+    writeFileSync(`${cwd}/AGENTS.md`, "local edit\n");
+    assert.deepEqual(tsRange(rangeEnv(), cwd, ns), pythonRange(cwd, ns, {}).answer);
+  }
+});
+
+for (const [setting, missing, kind, dirty] of [
+  ["update = !false", false, "raises", undefined],
+  ["ignore = all", true, "ok", false],
+] as const) {
+  void test(`an uninitialized gitlink honors .gitmodules ${setting}`, () => {
+    const checkout = pr(`e2e-submodule-setting-${String(missing)}`);
+    const { cwd, base, keys } = checkout;
+    if (!missing) mkdirSync(`${cwd}/vendor`);
+    checkout.write(
+      ".gitmodules",
+      `[submodule "vendor"]\n\tpath = vendor\n\turl = ./vendor\n\t${setting}\n`,
+    );
+    gitIn(cwd, "add", ".gitmodules");
+    gitIn(cwd, "update-index", "--add", "--cacheinfo", `160000,${base},vendor`);
+    gitIn(cwd, "commit", "-qm", "vendor");
+    const head = gitIn(cwd, "rev-parse", "HEAD");
+    const [ns] = namespaces(cwd, [clean("12", ...ranged(base, head))]) as [Row];
+    const expected = pythonRange(cwd, ns, {}).answer as [string, Row];
+    assert.equal(expected[0], kind);
+    if (kind === "ok") assert.equal(expected[1].dirty, dirty);
+    assert.deepEqual(tsRange(rangeEnv(), cwd, ns), expected);
+    if (kind === "raises") {
+      const state = stateOf(keys.repo, keys.rows[3]?.[0] ?? "");
+      assert.equal(run(ns, state, { cwd, base, head }).rc, 1);
+    }
+    untouched(String(ns.ledger));
+  });
+}
+
+void test("an initialized or filter-enabled submodule checkout defers without a reviews lock", () => {
+  for (const configured of ["initialized", "filter"]) {
+    const checkout = pr(`e2e-submodule-${configured}`);
+    const { cwd, base, keys } = checkout;
+    mkdirSync(`${cwd}/vendor`);
+    gitIn(cwd, "update-index", "--add", "--cacheinfo", `160000,${base},vendor`);
+    checkout.write(".gitmodules", '[submodule "vendor"]\n\tpath = vendor\n\turl = ./vendor\n');
+    gitIn(cwd, "add", ".gitmodules");
+    gitIn(cwd, "commit", "-q", "-m", "vendor");
+    const head = gitIn(cwd, "rev-parse", "HEAD");
+    if (configured === "initialized") {
+      gitIn(`${cwd}/vendor`, "init", "-q");
+    } else {
+      gitIn(cwd, "config", "filter.fixture.clean", "false");
+    }
+    const [ns] = namespaces(cwd, [clean("12", ...ranged(base, head))]) as [Row];
+    const state = stateOf(keys.repo, keys.rows[3]?.[0] ?? "");
+    assert.throws(() => run(ns, state, { cwd, base, head }), Defer, configured);
     untouched(String(ns.ledger));
   }
 });

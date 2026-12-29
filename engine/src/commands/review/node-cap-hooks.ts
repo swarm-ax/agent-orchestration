@@ -1,7 +1,7 @@
 // #617 B7a P4c/O18-1: Node patch-id, VersionObservation compare, cap history, and CapHooks.
 import { createHash } from "node:crypto";
 
-import { spawnUtf8Exec } from "../../core/entry.ts";
+import { GIT_SPAWN_CODE, GIT_TIMEOUT_CODE, spawnUtf8Exec } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import {
   VersionObservation,
@@ -37,7 +37,7 @@ export function inputGit(dir: string, env: h.Env): ad.Git {
   return (args, input) => base([...GIT_FLAGS, ...args], input);
 }
 
-const hashDiff = (t: string) =>
+const hashDiff = (t: string, encoding: "utf8" | "latin1") =>
   createHash("sha256")
     .update(
       t
@@ -45,20 +45,49 @@ const hashDiff = (t: string) =>
         .filter((l) => !IDX.test(`${l}\n`))
         .map((l) => l.replace(HUNK, "@@ -0$1 +0$2 @@"))
         .join("\n"),
-      "utf8",
+      encoding,
     )
     .digest("hex");
-const UTF8_FATAL = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-function requireUtf8TextDiff(bytes: Uint8Array): void {
-  if (bytes.includes(0)) throw new h.Defer("binary or non-UTF-8 diff needs Python");
-  let decoded: string;
-  try {
-    decoded = UTF8_FATAL.decode(bytes);
-  } catch {
-    throw new h.Defer("binary or non-UTF-8 diff needs Python");
+
+const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+const ASCII = new TextEncoder();
+const BYTE_PIPE_LIMIT = 2 * 1024 * 1024;
+const OCTAL = Array.from({ length: 256 }, (_, byte) => `\\0${byte.toString(8).padStart(3, "0")}`);
+
+// scriptc's spawnSync takes string stdin. Pass octal escapes as data to the shell's printf
+// builtin; the same Git invocation sees the original bytes, including NULs. No second diff.
+const BYTE_PIPE = String.raw`
+while IFS= read -r line; do
+  printf '%b' "$line"
+done | git "$@"
+`;
+
+const spawnPatchBytes: typeof spawnUtf8Exec = (request) => {
+  const chunks: string[] = [];
+  const block = 4096;
+  for (let at = 0; at < request.input.length; at += block) {
+    const bytes = request.input.subarray(at, at + block);
+    chunks.push(Array.from(bytes, (byte) => OCTAL[byte]).join("") + "\n");
   }
-  if (decoded.startsWith("GIT binary patch\n") || decoded.includes("\nGIT binary patch\n"))
-    throw new h.Defer("binary or non-UTF-8 diff needs Python");
+  return spawnUtf8Exec({
+    ...request,
+    file: "/bin/sh",
+    args: ["-c", BYTE_PIPE, "orch-patch-id", ...request.args],
+    input: ASCII.encode(chunks.join("")),
+  });
+};
+
+function validUtf8(bytes: Uint8Array): boolean {
+  try {
+    UTF8.decode(bytes);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function hasBinaryPatch(text: string): boolean {
+  return text.startsWith("GIT binary patch\n") || text.includes("\nGIT binary patch\n");
 }
 function nodePatchId(
   dir: string,
@@ -67,16 +96,26 @@ function nodePatchId(
   head: unknown,
 ): { readonly patch?: readonly [string, string]; readonly diff?: string } {
   if (typeof base !== "string" || typeof head !== "string") return {};
-  const git = ad.reviewGit(spawnUtf8Exec, { cwd: dir, env, keepEnv: Object.keys(env) });
+  const options = { cwd: dir, env, keepEnv: Object.keys(env) };
+  const git = ad.reviewGit(spawnUtf8Exec, options);
   const d = git([...DIFF, base, head, "--"]);
   if (d.code !== 0) return {};
-  requireUtf8TextDiff(d.stdoutBytes);
-  const id = git(["patch-id", "--verbatim"], d.stdoutBytes);
-  const first = id.stdout.trim().split(h.SPACES)[0];
+  const bytePipe = !validUtf8(d.stdoutBytes) || d.stdoutBytes.includes(0);
+  if (bytePipe && d.stdoutBytes.length > BYTE_PIPE_LIMIT)
+    throw new h.Defer("binary or non-UTF-8 diff needs Python");
+  const raw = bytePipe || hasBinaryPatch(d.stdout);
+  const patchGit = bytePipe ? ad.reviewGit(spawnPatchBytes, options) : git;
+  const id = patchGit(["patch-id", "--verbatim"], d.stdoutBytes);
+  if (bytePipe && (id.code === GIT_TIMEOUT_CODE || id.code === GIT_SPAWN_CODE))
+    throw new h.Defer("binary or non-UTF-8 diff needs Python");
+  const words = id.stdout.trim().split(h.SPACES);
+  const first = words[0];
   const diff = d.stdoutBytes.length > 0 ? "nonempty" : "empty";
-  return id.code !== 0 || !h.isSet(first)
-    ? { diff }
-    : { patch: [first as string, hashDiff(d.stdout)] as const, diff };
+  if (id.code !== 0 || !h.isSet(first) || (raw && words.length !== 2)) return { diff };
+  const normalized = raw
+    ? hashDiff(Buffer.from(d.stdoutBytes).toString("latin1"), "latin1")
+    : hashDiff(d.stdout, "utf8");
+  return { patch: [first as string, normalized], diff };
 }
 function observedTargetOf(target: ad.RecordInput["target"]): ObservedTarget | null {
   const seen = target?.version;
