@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
+import { effectiveAssets } from "../../host/harness-view.ts";
 import * as models from "../../reviewer-selection/entry.ts";
 import { skillFile } from "../../skill-dir.ts";
 import { deferNow, finish, handled } from "../shared/result.ts";
@@ -44,11 +45,6 @@ export type ListingContext = {
   nowIso: string;
 };
 export function listFollowups(assets: YamlMap, entries: YamlMap[], ctx: ListingContext): string[] {
-  const harnesses = assets.get("harnesses");
-  const scope = harnesses instanceof Map ? harnesses.get(ctx.harness ?? "") : undefined;
-  const prefs = scope instanceof Map ? scope.get("preferences") : undefined;
-  if (prefs instanceof Map && [...prefs.keys()].some((key) => key !== expirePreference))
-    deferNow("harness preferences need Python for followup listing");
   try {
     const { lines, holds, count } = followupSummary(assets, entries, ctx);
     const actions = [...holds];
@@ -70,12 +66,14 @@ export function followupSummary(
 ): { lines: string[]; holds: string[]; count: number } {
   const { flags } = ctx.args;
   const now: models.Now = { ms: ctx.nowMs, offsetMinutes: offsetMinutes(ctx.nowIso) };
+  const effective = effectiveAssets(assets, ctx.harness);
   const { available } = ctx;
+  effective.assets.delete("harnesses");
   const path = ctx.catalog || skillFile("catalog.yaml");
   const catalog = existsSync(path)
     ? models.loadCatalog(path, ctx.assetsPath)
     : new Map<string, YamlValue>();
-  const projected = scopedProviders(assets, ctx.harness);
+  const projected = scopedProviders(effective.assets, ctx.harness);
   const view = models.viewed(projected, []);
   const ready = readiness(view.assets, catalog, available, now, view.poolId);
   const full = flags.has("--full");

@@ -5,6 +5,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 import * as m from "../../reviewer-selection/entry.ts";
 import { pools, providerConfig } from "../../reviewer-selection/exposed.ts";
 import { offerModel } from "../../reviewer-selection/offers.ts";
+import { assetOffers } from "../assets/followup-pools.ts";
 import * as readiness from "../assets/followups-readiness.ts";
 type Reset = { ms: number; offset: number };
 type Limit = { ps: string; gs: string; lock: Reset | undefined; low: boolean };
@@ -70,7 +71,7 @@ export function scanFollowupQuota(
   const avoid = m.avoidMatch(assets, resolve);
   const emergencyAccess = m.standingEmergencyAccess(assets, catalog, now);
   const offers: readonly { pair: string; group?: YamlMap }[] =
-    available?.map((pair) => ({ pair })) ?? readiness.assetOffers(assets, catalog, false);
+    available?.map((pair) => ({ pair })) ?? assetOffers(assets, catalog);
   const view = m.checkedView(assets);
   const rows = pools(view.assets);
   const canonical = view.poolId;

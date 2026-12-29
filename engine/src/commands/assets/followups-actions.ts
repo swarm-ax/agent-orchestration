@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 
 import { preference } from "../../core/assets.ts";
 import { splitLines, stripComment, type YamlMap, type YamlValue } from "../../core/yaml.ts";
+import { effectiveAssets } from "../../host/harness-view.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { shown } from "../../supervision/text.ts";
 import { validPolicyRef } from "../landing/review-exceptions.ts";
@@ -32,28 +33,13 @@ const ESC: Readonly<Record<string, string>> = {
   "\t": "\\t",
 };
 
-function mergeMaps(base: YamlMap, overlay: YamlMap): YamlMap {
-  const out: YamlMap = new Map(base);
-  for (const [k, v] of Array.from(overlay)) {
-    const cur = out.get(k);
-    out.set(k, v instanceof Map ? mergeMaps(cur instanceof Map ? cur : new Map(), v) : v);
-  }
-  return out;
-}
 export function effectivePreference(
   assets: YamlMap,
   key: string,
   harness: string | undefined,
 ): YamlValue | undefined {
-  const hs = assets.get("harnesses");
-  const scope = harness !== undefined && hs instanceof Map ? hs.get(harness) : undefined;
-  const own = scope instanceof Map ? scope.get("preferences") : undefined;
-  if (!(own instanceof Map)) return preference(assets, key);
-  const base = assets.get("preferences");
-  return preference(
-    new Map([["preferences", mergeMaps(base instanceof Map ? base : new Map(), own)]]),
-    key,
-  );
+  const scoped = harness !== undefined && assets.has("harnesses");
+  return preference(scoped ? effectiveAssets(assets, harness).assets : assets, key);
 }
 export function hasFloatExpireDays(text: string): boolean {
   return splitLines(text).some((line) => EXPIRE_FLOAT_RE.test(stripComment(line)));
