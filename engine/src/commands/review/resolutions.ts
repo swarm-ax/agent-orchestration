@@ -286,6 +286,35 @@ function pending(
   return new Set<unknown>(gaps.keys());
 }
 
+/** _review_resolution_rows for full reviews. Delta callers still need Git for blocking fixes. */
+export function checkedResolutionRows(
+  rows: readonly Row[],
+  options: ReviewOptions,
+  counts: readonly number[],
+  author: (run: unknown) => boolean,
+): readonly Numbered[] {
+  const earlier = new Map<unknown, Numbered>();
+  return rows.map((raw, index): Numbered => {
+    const n = index + 1;
+    const row: Record<string, unknown> = {
+      ...raw,
+      _cap_round: counts[index] ?? 0,
+      _implementer_run: author(raw.run_id),
+    };
+    if (Object.hasOwn(row, "resolves") && (!ranged(row) || truthy(row.delta_from))) {
+      const ready = row._implementer_run === false && resolutionSourceReady(row, n, options);
+      row.resolves = (ready ? listed(row) : []).filter((run) => {
+        const target = earlier.get(run);
+        if (target === undefined || resolutionIssue(row, ...target, options) !== undefined)
+          return false;
+        return !truthy(row.delta_from) || !blocks(target, options);
+      });
+    }
+    if (typeof raw.run_id === "string" && resolutionTarget(row)) earlier.set(raw.run_id, [row, n]);
+    return [row, n];
+  });
+}
+
 /**
  * The reviews among `rows` (the ref's reviews in ledger order, the recorded round last) that hold
  * landing, after `_review_resolution_rows`: every review of a committed clean-tree range that
@@ -314,26 +343,7 @@ export function openFindings(
     const key = runKey(run);
     return independence === undefined || (key !== undefined && independence.authors.has(key));
   };
-  const earlier = new Map<unknown, Numbered>();
-  const checked = rows.map((raw, index): Numbered => {
-    const n = index + 1;
-    const row: Record<string, unknown> = {
-      ...raw,
-      _cap_round: counts[index] ?? 0,
-      _implementer_run: author(raw.run_id),
-    };
-    if (Object.hasOwn(row, "resolves") && (!ranged(row) || truthy(row.delta_from))) {
-      const ready = row._implementer_run === false && resolutionSourceReady(row, n, options);
-      row.resolves = (ready ? listed(row) : []).filter((run) => {
-        const target = earlier.get(run);
-        if (target === undefined || resolutionIssue(row, ...target, options) !== undefined)
-          return false;
-        return !truthy(row.delta_from) || !blocks(target, options);
-      });
-    }
-    if (typeof raw.run_id === "string" && resolutionTarget(row)) earlier.set(raw.run_id, [row, n]);
-    return [row, n];
-  });
+  const checked = checkedResolutionRows(rows, options, counts, author);
   const last = linked.landing ?? rows.at(-1);
   const bound = ([row]: Numbered) => truthy(row.base) && row.dirty === false;
   const onRange = (numbered: Numbered) =>

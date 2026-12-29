@@ -1,4 +1,4 @@
-// Historical range-diff shapes that defer to Python.
+// Differential coverage for native and deferred historical range-diff shapes.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -22,13 +22,13 @@ import {
 import { runReviewRoundCommand } from "./review-round-cli.ts";
 import { LockMeter } from "./reviews-lock.ts";
 
-function verifyDeferredParity(opts: {
+function verifyHistoryParity(opts: {
   label: string;
   cwd: string;
   seedText: string;
   seedCount: number;
   argv: readonly string[];
-  deferSubstr: string;
+  deferSubstr?: string;
   expectRc: number;
   expectOutSubstr: string;
 }) {
@@ -50,14 +50,31 @@ function verifyDeferredParity(opts: {
   ];
   const beforeFiles = snapshot(sbNoPy.home);
   const lockMeter = new LockMeter();
-  const deferred = runReviewRoundCommand(tail(sbNoPy), {
+  const actual = runReviewRoundCommand(tail(sbNoPy), {
     cwd: opts.cwd,
     home: sbNoPy.home,
     env: { ...sbNoPy.env, AO_ALLOW_PYTHON: "0" },
     lockMeter,
   });
-  assert.equal(deferred.status, "defer", `${opts.label}: ${JSON.stringify(deferred)}`);
-  assert.ok(deferred.reason.includes(opts.deferSubstr), deferred.reason);
+  const py = spawnSync("python3", ["-B", ORCH, "review-round", ...tail(sbPy)], {
+    cwd: opts.cwd,
+    env: { ...sbPy.env, AO_ENGINE: "python" },
+    encoding: "utf8",
+  });
+  if (opts.deferSubstr === undefined) {
+    assert.equal(py.status, opts.expectRc, py.stdout + py.stderr);
+    assert.ok(py.stdout.includes(opts.expectOutSubstr), py.stdout);
+    assert.deepEqual(actual, {
+      status: "handled",
+      exitCode: py.status,
+      stdout: py.stdout.replaceAll(sbPy.home, sbNoPy.home),
+      stderr: py.stderr.replaceAll(sbPy.home, sbNoPy.home),
+    });
+    assert.deepEqual(readRows(sbNoPy.ledger), readRows(sbPy.ledger));
+    return;
+  }
+  assert.equal(actual.status, "defer", `${opts.label}: ${JSON.stringify(actual)}`);
+  assert.ok(actual.reason.includes(opts.deferSubstr), actual.reason);
   assert.equal(lockMeter.attempts, 0);
   assert.equal(readRows(sbNoPy.ledger).length, opts.seedCount, `${opts.label}: 0 rows written`);
   assert.deepEqual(snapshot(sbNoPy.home), beforeFiles, `${opts.label}: 0 lock/extra files`);
@@ -68,11 +85,6 @@ function verifyDeferredParity(opts: {
     [join(ROOT, "engine/src/cli.ts"), "review-round", ...tail(sbCli)],
     { cwd: opts.cwd, env: { ...sbCli.env, AO_ENGINE: "ts" }, encoding: "utf8" },
   );
-  const py = spawnSync("python3", ["-B", ORCH, "review-round", ...tail(sbPy)], {
-    cwd: opts.cwd,
-    env: { ...sbPy.env, AO_ENGINE: "python" },
-    encoding: "utf8",
-  });
   const norm = (text: string, sb: ReturnType<typeof makeSandbox>) =>
     text.replaceAll(sb.ledger, "<L>").replaceAll(sb.catalog, "<C>").replaceAll(sb.assets, "<A>");
   assert.equal(cli.status, opts.expectRc, `${opts.label} cli: ${cli.stdout}${cli.stderr}`);
@@ -82,7 +94,7 @@ function verifyDeferredParity(opts: {
   assert.deepEqual(readRows(sbCli.ledger), readRows(sbPy.ledger), `${opts.label}: ledger mismatch`);
 }
 
-void test("F9: latest exact review with dirty=true blocks --rebase-from (pre-lock defer + Python parity)", () => {
+void test("F9: latest exact review with dirty=true blocks --rebase-from", () => {
   const r = makeRepo(spawnSync, "f9-dirty");
   const ref = "feat-f9";
   const rows = [
@@ -91,19 +103,18 @@ void test("F9: latest exact review with dirty=true blocks --rebase-from (pre-loc
     revRow(ref, "r2", r.base, r.head1, { dirty: true, ts: "2026-12-25T09:06:00+00:00" }),
     implRow(ref, r.newBase, r.rebased1),
   ];
-  verifyDeferredParity({
+  verifyHistoryParity({
     label: "f9-dirty-exact",
     cwd: r.cwd,
     seedText: seed(rows),
     seedCount: rows.length,
     argv: rebaseArgs(ref, r.newBase, r.rebased1, `${r.base}..${r.head1}`),
-    deferSubstr: "complex historical rebase-from",
     expectRc: 1,
     expectOutSubstr: "current evidence is from a dirty tree",
   });
 });
 
-void test("F10: text-only carry with earlier findings defers before writing and Python holds", () => {
+void test("F10: text-only carry with earlier findings holds natively", () => {
   const r = makeRepo(spawnSync, "f10-text-only", '{"text_only_paths":["notes.md"]}');
   const ref = "feat-f10";
   const finding = { result: "findings", finding_classes: { security: 1 } };
@@ -115,13 +126,12 @@ void test("F10: text-only carry with earlier findings defers before writing and 
     revRow(ref, "r2", r.base, r.head2, { ts: "2026-12-25T09:06:00+00:00" }),
     implRow(ref, r.newBase, r.rebased2),
   ];
-  verifyDeferredParity({
+  verifyHistoryParity({
     label: "f10-finding-blocks",
     cwd: r.cwd,
     seedText: seed(rejRows),
     seedCount: rejRows.length,
     argv: rebaseArgs(ref, r.newBase, r.rebased2, `${r.base}..${r.head2}`),
-    deferSubstr: "text_only_paths",
     expectRc: 1,
     expectOutSubstr: "resolve all findings",
   });
@@ -242,7 +252,7 @@ void test("R1 F1: inherited multi-hop delta resolution defers pre-lock and match
     revRow(ref, "r3", r.base, r.h3, { delta_from: r.h2, ts: "2026-12-25T09:07:00+00:00" }),
     implRow(ref, r.newBase, r.r3),
   ];
-  verifyDeferredParity({
+  verifyHistoryParity({
     label: "r1-f1-unreceipted",
     cwd: r.cwd,
     seedText: seed(baseRows),
@@ -253,7 +263,7 @@ void test("R1 F1: inherited multi-hop delta resolution defers pre-lock and match
     expectOutSubstr: "r1",
   });
   const receipted = [implRow(ref, r.base, r.h2), ...baseRows];
-  verifyDeferredParity({
+  verifyHistoryParity({
     label: "r1-f1-receipted",
     cwd: r.cwd,
     seedText: seed(receipted),
@@ -282,7 +292,7 @@ void test("R1 F2: nested resolution inside wide delta defers pre-lock and matche
     revRow(ref, "r3", r.base, r.h4, { delta_from: r.h1, ts: "2026-12-25T09:08:00+00:00" }),
     implRow(ref, r.newBase, r.r4),
   ];
-  verifyDeferredParity({
+  verifyHistoryParity({
     label: "r1-f2-nested",
     cwd: r.cwd,
     seedText: seed(rows),
@@ -308,7 +318,7 @@ void test("#3033 F4: later delta must not expand an earlier review's coverage", 
     revRow(ref, "r4", r.base, r.h2, { delta_from: r.h1, ts: "2026-12-25T09:08:00+00:00" }),
   ];
   for (const history of [rows.slice(0, -1), rows]) {
-    verifyDeferredParity({
+    verifyHistoryParity({
       label: `f4-late-delta-${history.length}`,
       cwd: r.cwd,
       seedText: seed(history),
@@ -334,13 +344,12 @@ for (const [label, extra] of [
       revRow(ref, "r1", r.base, r.head1, extra),
       implRow(ref, r.newBase, r.rebased1),
     ];
-    verifyDeferredParity({
+    verifyHistoryParity({
       label: ref,
       cwd: r.cwd,
       seedText: seed(rows),
       seedCount: rows.length,
       argv: rebaseArgs(ref, r.newBase, r.rebased1, `${r.base}..${r.head1}`),
-      deferSubstr: "complex historical rebase-from",
       expectRc: 1,
       expectOutSubstr: "resolve all findings",
     });
@@ -365,7 +374,7 @@ void test("#3036 F2: equivalent review qualifies before an exact implementer-run
     revRow(ref, "r2", r.newBase, r.rebased1, { ts: "2026-12-25T09:06:00+00:00" }),
     implRow(ref, base, head),
   ];
-  verifyDeferredParity({
+  verifyHistoryParity({
     label: ref,
     cwd: r.cwd,
     seedText: seed(rows),

@@ -28,7 +28,7 @@ function compareTextHistory(
   label: string,
   history: readonly Row[],
   expected: number,
-  route: "native" | "defer" = "native",
+  route: "native" | "defer" | "foreign" = "native",
   gitBin?: string,
 ) {
   const ref = "text-carry";
@@ -72,10 +72,13 @@ function compareTextHistory(
     lockMeter,
   });
   assert.deepEqual(snapshot(r.cwd), checkout, "checkout and Git inventory");
-  if (route === "defer") {
+  if (route !== "native") {
     assert.deepEqual(result, {
       status: "defer",
-      reason: "text_only_paths rebase history needs Python",
+      reason:
+        route === "foreign"
+          ? "cross-project ref requires Python admission"
+          : "text_only_paths rebase history needs Python",
     });
     assert.deepEqual(snapshot(ts.home), home, "complete home, including locks and ledger");
     assert.equal(lockMeter.attempts, 0);
@@ -172,5 +175,86 @@ exec git "$@"
     1,
     "defer",
     bin,
+  );
+});
+
+for (const [label, expected] of [
+  ["resolved", 0],
+  ["self", 1],
+  ["foreign", 3],
+  ["author", 1],
+  ["late", 1],
+  ["dirty-first", 0],
+  ["wrong-range", 1],
+  ["exact-after-prefix", 0],
+  ["follow-up", 0],
+  ["text-resolved", 0],
+] as const) {
+  void test(`full source history: ${label}`, () => {
+    const r = makeRepo(spawnSync, label, label === "text-resolved" ? textPolicy : undefined);
+    const review = (id: string, extra: Row = {}, head = r.head2) =>
+      revRow("text-carry", id, r.base, head, extra);
+    const first = review(
+      "r1",
+      { result: "findings", finding_classes: { security: 1 } },
+      label === "text-resolved" ? r.head1 : r.head2,
+    );
+    const fix = review("r2", { resolves: [label === "self" ? "r2" : "r1"] });
+    const prefix = review("prior", {}, r.head1);
+    const inputs = {
+      resolved: [first, fix],
+      self: [first, fix],
+      foreign: [first, { ...fix, repo: "other", ref_identity: undefined }],
+      author: [
+        first,
+        { ...implRow("text-carry", r.base, r.head2), event: "complete", run_id: "r2" },
+        fix,
+      ],
+      late: [fix, first],
+      "dirty-first": [review("dirty", { dirty: true }), review("clean")],
+      "wrong-range": [prefix],
+      "exact-after-prefix": [prefix, review("clean")],
+      "follow-up": [review("r1", { result: "findings", finding_classes: { "follow-up": 1 } })],
+      "text-resolved": [first, fix],
+    };
+    compareTextHistory(
+      r,
+      label,
+      inputs[label],
+      expected,
+      label === "foreign" ? "foreign" : "native",
+    );
+  });
+}
+
+void test("full source history: a linear empty commit retains the reviewed tree", () => {
+  const r = makeRepo(spawnSync, "same-tree", undefined, []);
+  r.git("checkout", "--detach", r.head1);
+  r.git("commit", "--allow-empty", "-m", "empty");
+  const head2 = r.git("rev-parse", "HEAD");
+  r.git("checkout", "--detach", r.rebased1);
+  r.git("commit", "--allow-empty", "-m", "empty");
+  const rebased2 = r.git("rev-parse", "HEAD");
+  compareTextHistory(
+    { ...r, head2, rebased2 },
+    "same-tree",
+    [revRow("text-carry", "prior", r.base, r.head1)],
+    0,
+  );
+});
+
+void test("full source history: missing prior commit defers before any write", () => {
+  const r = makeRepo(spawnSync, "missing-prior", textPolicy);
+  compareTextHistory(
+    r,
+    "missing-prior",
+    [
+      revRow("text-carry", "prior", r.base, "f".repeat(40), {
+        result: "findings",
+        finding_classes: { security: 1 },
+      }),
+    ],
+    1,
+    "defer",
   );
 });
