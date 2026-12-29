@@ -16,6 +16,13 @@
       "commands": ["select"],
       "difference": "For the registered reviewer selection with a ref that names no verified repository, Python dispatches and appends an unverified selection floor. The engine holds (exit 3), prints the exact repair command and leaves the fixture untouched.",
       "rule": "twin/rows/select-short-ref.ts pins both replies, the Python ledger append and the absence of engine effects on first run and retry. Other rows use ordinary comparison."
+    },
+    {
+      "id": "D-3823-incomplete-repo-name-history",
+      "ref": "#3823",
+      "commands": ["land-check"],
+      "difference": "When --repo-name differs from the expected project and committedRepoHistory is incomplete (shallow clone, duplicate/invalid Repo-name commit, or unreadable policy history) with no prior positive witness, Python may emit an alias hold and append a gate row (exit 3, w=L). The engine holds natively with zero writes (exit 3, or exit 1 with --plan, w=0), naming git fetch --unshallow or the offending policy commit.",
+      "rule": "Adenda 11 (Q2 Option B): zero false passes, stricter than Python's alias w=L, zero impacts on host replay. Pinned in engine/src/commands/review/committed-repo-history.process.test.ts."
     }
   ]
 }
