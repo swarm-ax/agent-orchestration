@@ -7,7 +7,7 @@ import { scores } from "./reviewer-view.ts";
 import type { SelectHost } from "./select-host.ts";
 import type { SelectOverride } from "./select-options.ts";
 import { rankTracked, type TrackedPick } from "./tracked-rank.ts";
-import { deferNow } from "./types.ts";
+import { action, deferNow, finish, handled } from "./types.ts";
 
 export { rankTracked };
 export type { SelectOverride };
@@ -68,7 +68,13 @@ export function rankOverride(
   )
     deferNow("override target needs Python");
   const rated = row.rated.find(([effort]) => effort === override.effort);
-  if (rated === undefined || rated[1] < floor) deferNow("override target needs Python");
+  if (rated === undefined || rated[1] < floor)
+    finish(
+      handled(1, [
+        "error: override target is not eligible",
+        action("choose an eligible override and rerun select"),
+      ]),
+    );
   const overridden = { ...row, effort: override.effort };
   const rung = rungOf(overridden);
   const scoreBreakdown = scores([[rung, rated[1]]], host.plansDir);

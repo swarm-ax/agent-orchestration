@@ -464,3 +464,23 @@ await test("override --available @file with blank --reason still defers safely",
     const oracle = pythonSelect(box, args);
     assert.notEqual(oracle.status, 0, oracle.stdout);
   }));
+
+await test("an override below the task floor is refused without writes", () =>
+  fixture((box) => {
+    const args = [...base];
+    args[1] = "codex:gpt-6-2-sol@low";
+    args[7] = "hard";
+    const before = taken(box, "", { exit: 0, stdout: "", stderr: "" });
+    const result = runSelect(args, box.env);
+    assert.deepEqual(result, {
+      kind: "handled",
+      exitCode: 1,
+      stdout:
+        "error: override target is not eligible\naction: choose an eligible override and rerun select\n",
+      stderr: "",
+    });
+    assert.deepEqual(taken(box, "", { exit: 0, stdout: "", stderr: "" }), before);
+    const oracle = pythonSelect(box, args);
+    assert.notEqual(oracle.status, 0, oracle.stdout);
+    assert.deepEqual(taken(box, "", { exit: 0, stdout: "", stderr: "" }), before);
+  }));
