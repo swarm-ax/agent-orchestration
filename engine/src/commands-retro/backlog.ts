@@ -51,6 +51,7 @@ const sources = ["--assets", "--ledger", "--plans-dir", "--now"];
 const ALLOWED_STEERING = new Set([
   "GIT_EDITOR",
   "AO_ENGINE",
+  "AO_ALLOW_PYTHON",
   "AO_PYTHON_CLI",
   SKILL_DIR_ENV,
   "AO_BUILD_ENGINE_VERSION",
