@@ -115,6 +115,8 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
             "if: ${{ needs.ts-selection.outputs.run_references == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}",
             jobs["ts-references"],
         )
+        self.assertIn("timeout-minutes: 15\n", jobs["ts-references"])
+        self.assertIn("      - *build-test-cli\n", jobs["ts-references"])
         self.assertIn("run: pnpm exec node tooling/run-tests.ts --group references\n", jobs["ts-references"])
         for step in ("Check vendored CI recovery", "Ratchet Oxlint configuration", "Check runtime pin",
                      "Run fast gates", "Check production dependencies", "Check added comments"):
