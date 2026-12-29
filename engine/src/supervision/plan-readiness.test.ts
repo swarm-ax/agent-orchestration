@@ -9,10 +9,9 @@ import { join } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
 
-import { runFleetTick, type PlanInput } from "./entry.ts";
+import { readyItemIds, runFleetTick, type PlanInput } from "./entry.ts";
 import { indexPlans } from "./plan-index.ts";
 import { readPlans } from "./plans.ts";
-import * as supervision from "./entry.ts";
 
 const INDEX = ".supervision.index.json";
 const HOUR_AGO = new Date(Date.now() - 3_600_000);
@@ -34,10 +33,9 @@ function put(dir: string, files: Readonly<Record<string, string>>): void {
   }
 }
 
-function callReadyItemIds(plan: PlanInput): string[] {
-  const fn = (supervision as Record<string, unknown>).readyItemIds;
-  assert.equal(typeof fn, "function", "readyItemIds must be exported from supervision/entry.ts");
-  return (fn as (plan: PlanInput) => string[])(plan);
+function callReadyItemIds(plan: PlanInput | undefined): string[] {
+  assert.ok(plan !== undefined, "expected plan to be present");
+  return readyItemIds(plan);
 }
 
 function orchReady(dir: string, planName: string) {
@@ -112,19 +110,16 @@ void test("CACHE_MIGRATION_OUTPUT: v1 index without readiness fields migrates qu
     assert.deepEqual(migrated.notes, [], "migration must emit zero notes");
     assert.deepEqual([migrated.read, migrated.parsed, migrated.written], [2, 2, true]);
 
-    const deps = migrated.plans.find((p) => p.slug === "deps") as
-      | (PlanInput & { planHeld?: boolean })
-      | undefined;
-    const plain = migrated.plans.find((p) => p.slug === "plain") as
-      | (PlanInput & { planHeld?: boolean })
-      | undefined;
-    assert.equal(deps?.planHeld, false);
-    assert.equal(plain?.planHeld, false);
-    const itemA = deps?.items.find((i) => i.id === "A") as
-      | { after?: string[]; prIssue?: string }
-      | undefined;
-    assert.deepEqual(itemA?.after, ["B"]);
-    assert.equal(itemA?.prIssue, "#42");
+    const deps = migrated.plans.find((p) => p.slug === "deps");
+    const plain = migrated.plans.find((p) => p.slug === "plain");
+    assert.ok(deps !== undefined);
+    assert.ok(plain !== undefined);
+    assert.equal(deps.planHeld, false);
+    assert.equal(plain.planHeld, false);
+    const itemA = deps.items.find((i) => i.id === "A");
+    assert.ok(itemA !== undefined);
+    assert.deepEqual(itemA.after, ["B"]);
+    assert.equal(itemA.prIssue, "#42");
 
     const disk = JSON.parse(readFileSync(join(dir, INDEX), "utf8")) as {
       v: number;
@@ -179,25 +174,29 @@ void test("CACHE_MIGRATION_OUTPUT: supervise on legacy v1 index with providers: 
 
     writeLegacyV1Index(dir);
 
-    const first = runFleetTick({
-      assets: assetsPath,
-      now: "2026-12-29T01:00:00Z",
-      env: { HOME: dir },
-      home: dir,
-    });
-    assert.equal(first.status, "fleet");
-    if (first.status !== "fleet") return;
+    const first = runFleetTick(
+      {
+        assets: assetsPath,
+        now: "2026-12-29T01:00:00Z",
+        env: { HOME: dir },
+        home: dir,
+      },
+      "supervise",
+    );
+    if (first.status !== "fleet") assert.fail(JSON.stringify(first));
     assert.deepEqual(first.notes, []);
     assert.deepEqual(first.errors, []);
 
-    const second = runFleetTick({
-      assets: assetsPath,
-      now: "2026-12-29T01:05:00Z",
-      env: { HOME: dir },
-      home: dir,
-    });
-    assert.equal(second.status, "fleet");
-    if (second.status !== "fleet") return;
+    const second = runFleetTick(
+      {
+        assets: assetsPath,
+        now: "2026-12-29T01:05:00Z",
+        env: { HOME: dir },
+        home: dir,
+      },
+      "supervise",
+    );
+    if (second.status !== "fleet") assert.fail(JSON.stringify(second));
     assert.deepEqual(second.notes, []);
     assert.deepEqual(second.errors, []);
     assert.deepEqual([second.stats.read, second.stats.parsed], [0, 0]);
@@ -234,15 +233,19 @@ void test("AFTER_EMPTY_DEP: empty After entries match real orch.py item ready --
 
       const py = orchReady(dir, "own.md");
       assert.equal(py.status, 0, py.stderr);
-      const pyReady = (JSON.parse(py.stdout) as { data: { ready: { id: string }[] } }).data.ready.map(
-        (r) => r.id,
-      );
+      const pyReady = (
+        JSON.parse(py.stdout) as { data: { ready: { id: string }[] } }
+      ).data.ready.map((r) => r.id);
       assert.equal(pyReady.includes("A"), expectReady, `orch.py for ${JSON.stringify(afterCell)}`);
 
       const indexed = indexPlans(dir, { maxChars: 200, home: dir });
       const direct = readPlans(dir, 200, dir);
-      assert.deepEqual(indexed.plans, direct.plans, `index vs direct for ${JSON.stringify(afterCell)}`);
-      const ready = callReadyItemIds(indexed.plans[0]!);
+      assert.deepEqual(
+        indexed.plans,
+        direct.plans,
+        `index vs direct for ${JSON.stringify(afterCell)}`,
+      );
+      const ready = callReadyItemIds(indexed.plans[0]);
       assert.deepEqual(ready, pyReady, `TS vs orch.py for ${JSON.stringify(afterCell)}`);
     });
   }
@@ -285,7 +288,7 @@ void test("RESERVED_READY: dispatch receipt shapes and fail-closed behavior matc
         assert.deepEqual(pyReady, [], `orch.py ready for ${label}`);
       }
       const indexed = indexPlans(dir, { maxChars: 200, home: dir });
-      const ready = callReadyItemIds(indexed.plans[0]!);
+      const ready = callReadyItemIds(indexed.plans[0]);
       assert.deepEqual(ready, [], `TS ready for ${label}`);
     });
   }
@@ -310,11 +313,11 @@ void test("RESERVED_READY: dispatch receipt shapes and fail-closed behavior matc
       put(dir, { "own.md": planText, "own.md.dispatch.json": content });
       const py = orchReady(dir, "own.md");
       assert.equal(py.status, 0, `orch.py for ${label}: ${py.stderr}`);
-      const pyReady = (JSON.parse(py.stdout) as { data: { ready: { id: string }[] } }).data.ready.map(
-        (r) => r.id,
-      );
+      const pyReady = (
+        JSON.parse(py.stdout) as { data: { ready: { id: string }[] } }
+      ).data.ready.map((r) => r.id);
       const indexed = indexPlans(dir, { maxChars: 200, home: dir });
-      assert.deepEqual(callReadyItemIds(indexed.plans[0]!), pyReady, `TS vs orch.py for ${label}`);
+      assert.deepEqual(callReadyItemIds(indexed.plans[0]), pyReady, `TS vs orch.py for ${label}`);
     });
   }
 
@@ -327,7 +330,7 @@ void test("RESERVED_READY: dispatch receipt shapes and fail-closed behavior matc
       }),
     });
     const reserved = indexPlans(dir, { maxChars: 200, home: dir });
-    assert.deepEqual(callReadyItemIds(reserved.plans[0]!), []);
+    assert.deepEqual(callReadyItemIds(reserved.plans[0]), []);
 
     writeFileSync(
       join(dir, "own.md.dispatch.json"),
@@ -342,7 +345,7 @@ void test("RESERVED_READY: dispatch receipt shapes and fail-closed behavior matc
     const pyReady = (JSON.parse(py.stdout) as { data: { ready: { id: string }[] } }).data.ready.map(
       (r) => r.id,
     );
-    assert.deepEqual(callReadyItemIds(settled.plans[0]!), pyReady);
+    assert.deepEqual(callReadyItemIds(settled.plans[0]), pyReady);
     assert.deepEqual(pyReady, ["I1"]);
   });
 });
@@ -373,7 +376,7 @@ void test("chained After dependency through merged item matches real orch.py ite
       (r) => r.id,
     );
     const indexed = indexPlans(dir, { maxChars: 200, home: dir });
-    assert.deepEqual(callReadyItemIds(indexed.plans[0]!), pyReady);
+    assert.deepEqual(callReadyItemIds(indexed.plans[0]), pyReady);
     assert.deepEqual(pyReady, ["C"]);
   });
 });

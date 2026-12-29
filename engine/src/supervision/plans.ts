@@ -115,6 +115,7 @@ function planOf(
     slug,
     owner: span === undefined ? null : owner(view.plain, span[1], maxChars),
     holds: keys.map((key) => hold(slug, key)),
+    planHeld: view.keys.includes("plan"),
     items: rows,
     repo: span === undefined ? null : repo(view.plain, span),
   };
@@ -174,6 +175,50 @@ interface ReadPlans {
   unparsed: string[];
 }
 
+/** Unsettled item IDs from `<planPath>.dispatch.json`, matching Python `_unsettled_dispatch`. */
+export function reservedItems(path: string): string[] | "unreadable" {
+  const dispatch = `${path}.dispatch.json`;
+  let read: ReturnType<typeof readRegular>;
+  try {
+    read = readRegular(dispatch, MAX_PLAN_BYTES);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? [] : "unreadable";
+  }
+  if ("skip" in read) return "unreadable";
+  let data: unknown;
+  try {
+    data = JSON.parse(read.bytes.toString("utf8"));
+  } catch {
+    return "unreadable";
+  }
+  if (typeof data !== "object" || data === null || Array.isArray(data)) return "unreadable";
+  const ids = new Set<string>();
+  for (const record of Object.values(data as Record<string, unknown>)) {
+    if (typeof record !== "object" || record === null || Array.isArray(record)) return "unreadable";
+    if (Object.hasOwn(record, "thread") || Object.hasOwn(record, "retired")) continue;
+    const item = (record as Record<string, unknown>).item;
+    if (typeof item === "string" && item !== "") ids.add(item);
+  }
+  return [...ids];
+}
+
+/** Return `plan` with `reserved` set in `PlanInput`'s declared key order (avoids `SC6014`). */
+export function withReserved(
+  plan: PlanInput,
+  reserved: readonly string[] | "unreadable",
+): PlanInput {
+  if (reserved !== "unreadable" && reserved.length === 0) return plan;
+  return {
+    slug: plan.slug,
+    owner: plan.owner,
+    ...(plan.holds === undefined ? {} : { holds: plan.holds }),
+    ...(plan.planHeld === undefined ? {} : { planHeld: plan.planHeld }),
+    ...(reserved === "unreadable" ? { dispatchUnreadable: true } : { reserved }),
+    items: plan.items,
+    ...(plan.repo === undefined ? {} : { repo: plan.repo }),
+  };
+}
+
 /**
  * Plans in slug order. Each plan that is not a regular file, is unreadable (`pause_read_note`) or
  * whose Items table cannot be parsed in full becomes a note and an `unparsed` slug; a plan with
@@ -186,7 +231,7 @@ export function readPlans(dir: string, maxChars: number, home: string): ReadPlan
     const file = planLabel(path, home);
     const got = planBytes(path, file);
     const plan = "bytes" in got ? readPlan(got.bytes, slug, maxChars, file) : got;
-    if (plan.plan !== undefined) read.plans.push(plan.plan);
+    if (plan.plan !== undefined) read.plans.push(withReserved(plan.plan, reservedItems(path)));
     if (plan.note === undefined) continue;
     read.unparsed.push(slug);
     read.notes.push(plan.note);

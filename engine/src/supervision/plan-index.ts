@@ -15,7 +15,16 @@ import { join } from "node:path";
 
 import { pythonRegex } from "../parity/regex.ts";
 import type { PlanInput, PlanItemInput } from "./model.ts";
-import { planBytes, planLabel, planSlugs, readPlan, readRegular, type PlanFile } from "./plans.ts";
+import {
+  planBytes,
+  planLabel,
+  planSlugs,
+  readPlan,
+  readRegular,
+  reservedItems,
+  withReserved,
+  type PlanFile,
+} from "./plans.ts";
 import { writeAtomic } from "./state.ts";
 import { parseInstant } from "./text.ts";
 
@@ -72,9 +81,11 @@ const nullable = (value: unknown): value is string | null =>
 
 function storedItem(item: unknown): PlanItemInput | undefined {
   if (!isRecord(item)) return undefined;
-  const { id, state, needs, threads, thread_harnesses: tags, held } = item;
+  const { id, state, needs, threads, thread_harnesses: tags, held, after, prIssue } = item;
   const valid = typeof id === "string" && typeof state === "string" && typeof needs === "boolean";
   if (!valid || typeof held !== "boolean" || !strings(threads)) return undefined;
+  if (after !== undefined && !strings(after)) return undefined;
+  if (prIssue !== undefined && typeof prIssue !== "string") return undefined;
   if (!isRecord(tags)) return undefined;
   const pairs = Object.entries(tags);
   if (!pairs.every((pair): pair is [string, string] => typeof pair[1] === "string"))
@@ -86,20 +97,28 @@ function storedItem(item: unknown): PlanItemInput | undefined {
     threads,
     thread_harnesses: Object.fromEntries(pairs),
     held,
+    ...(after === undefined ? {} : { after }),
+    ...(prIssue === undefined ? {} : { prIssue }),
   };
 }
 
 function storedPlan(value: unknown, slug: string): PlanInput | undefined {
   if (!isRecord(value) || value.slug !== slug || !Array.isArray(value.items)) return undefined;
-  const { owner, holds, repo } = value;
+  const { owner, holds, repo, planHeld } = value;
   if (!nullable(owner) || !nullable(repo) || !strings(holds)) return undefined;
+  if (planHeld !== undefined && typeof planHeld !== "boolean") return undefined;
   const items: PlanItemInput[] = [];
   for (const raw of value.items as unknown[]) {
     const item = storedItem(raw);
     if (item === undefined) return undefined;
     items.push(item);
   }
-  return { slug, owner, holds, items, repo };
+  return { slug, owner, holds, ...(planHeld === undefined ? {} : { planHeld }), items, repo };
+}
+
+/** True for a v1 plan entry written before `planHeld`/`after`/`prIssue` were stored. */
+function lacksReadiness(entry: Entry | undefined): boolean {
+  return entry !== undefined && entry.kind === "plan" && entry.plan?.planHeld === undefined;
 }
 
 function storedEntry(value: unknown, name: string): Entry | undefined {
@@ -177,7 +196,7 @@ function readEntry(
   const got = planBytes(path, file);
   if (!("bytes" in got)) return entryOf(stamp, null, got);
   const hash = createHash("sha256").update(got.bytes).digest("hex");
-  if (old !== undefined && old.hash === hash) return { ...old, stamp };
+  if (old !== undefined && old.hash === hash && !lacksReadiness(old)) return { ...old, stamp };
   result.parsed += 1;
   return entryOf(stamp, hash, readPlan(got.bytes, slug, options.maxChars, file));
 }
@@ -207,7 +226,13 @@ function scan(
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
   }
   const racy = mtime + RACY_MS > tick.stored.writtenAt;
-  if (old !== undefined && old.stamp === stamp && old.hash !== null && !racy)
+  if (
+    old !== undefined &&
+    old.stamp === stamp &&
+    old.hash !== null &&
+    !racy &&
+    !lacksReadiness(old)
+  )
     return { entry: old, changed: false };
   const entry = readEntry(path, slug, stamp, old, tick.options, tick.result);
   const settled = racy && mtime + RACY_MS <= tick.now;
@@ -271,7 +296,8 @@ export function indexPlans(dir: string, options: IndexOptions): PlanIndex {
     if (found === undefined) continue;
     entries.set(`${slug}.md`, found.entry);
     dirty ||= found.changed;
-    if (found.entry.plan !== undefined) result.plans.push(found.entry.plan);
+    if (found.entry.plan !== undefined)
+      result.plans.push(withReserved(found.entry.plan, reservedItems(join(dir, `${slug}.md`))));
     if (found.entry.note === undefined) continue;
     result.unparsed.push(slug);
     if (found.entry.hash === null) result.unreadable.push(slug);
