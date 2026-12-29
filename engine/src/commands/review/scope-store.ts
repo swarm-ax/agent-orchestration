@@ -10,6 +10,8 @@ import { reviewLine, reviewWriter } from "./review-append.ts";
 import { underReviewsLock } from "./reviews-lock.ts";
 import {
   aliasRepo,
+  distinctForgeItem,
+  isLegacyForgeMatch,
   sameForgeItem,
   sameRefIdentity,
   type Aliases,
@@ -31,7 +33,9 @@ function matchEntry(entry: EntryMap, row: Receipt, expectedId: RefIdentity, alia
   const id = entry.get("ref_identity");
   const entryRef = entry.get("ref");
   const literalMatch = entryRef === row.ref;
-  const forgeMatch = sameForgeItem(id, expectedId);
+  const legacyMatch = !entry.has("ref_identity") && isLegacyForgeMatch(entryRef, expectedId);
+  const forgeMatch = sameForgeItem(id, expectedId) || legacyMatch;
+  if (literalMatch && distinctForgeItem(id, expectedId)) return "collision";
   if (!literalMatch && !forgeMatch) {
     return id instanceof Map && id.get("local_id") === row.ref ? "identity" : "skip";
   }
@@ -50,6 +54,17 @@ function matchEntry(entry: EntryMap, row: Receipt, expectedId: RefIdentity, alia
   return forgeMatch && !literalMatch ? "forge-alias" : "match";
 }
 
+function forgeAdvisory(id: RefIdentity, current: string, shadow: string): string | undefined {
+  if (
+    typeof id.authority !== "string" ||
+    typeof id.repo_path !== "string" ||
+    typeof id.item_id !== "string"
+  ) {
+    return undefined;
+  }
+  return `advisory: ${id.authority}/${id.repo_path}#${id.item_id} (scope) current=${current} shadow=${shadow}\n`;
+}
+
 function prior(
   path: string,
   row: Receipt,
@@ -62,18 +77,15 @@ function prior(
   for (const [, entry] of reviewEntries(path, { strict: true, validate: true })) {
     const kind = matchEntry(entry, row, expectedId, aliases);
     if (kind === "skip") continue;
+    if (kind === "collision") {
+      advisory ??= forgeAdvisory(expectedId, "same", "distinct");
+      continue;
+    }
     if (kind === "identity") return { state: "identity" };
     if (seen) return { state: "multiple" };
     seen = true;
     conflict = Object.keys(row).some((key) => entry.get(key) !== row[key]);
-    if (
-      kind === "forge-alias" &&
-      typeof expectedId.authority === "string" &&
-      typeof expectedId.repo_path === "string" &&
-      typeof expectedId.item_id === "string"
-    ) {
-      advisory = `advisory: ${expectedId.authority}/${expectedId.repo_path}#${expectedId.item_id} (scope) current=distinct shadow=same\n`;
-    }
+    if (kind === "forge-alias") advisory = forgeAdvisory(expectedId, "distinct", "same");
   }
   const state = conflict ? "conflict" : seen ? "repeat" : "new";
   return advisory === undefined ? { state } : { state, advisory };
@@ -138,7 +150,11 @@ export function recordScope(
       mkdirSync(dirname(real), { recursive: true });
       return underReviewsLock(real, undefined, () => {
         const current = prior(real, row, refId, aliases);
-        if (current.state === "repeat") return ok;
+        const withAdvisory = (res: typeof ok) =>
+          current.advisory === undefined
+            ? res
+            : { ...res, stdout: `${current.advisory}${res.stdout}` };
+        if (current.state === "repeat") return withAdvisory(ok);
         if (current.state === "conflict") {
           return current.advisory === undefined
             ? error(conflict)
@@ -152,7 +168,7 @@ export function recordScope(
         if (current.state !== "new")
           return error("reconcile conflicting scope author receipts for the current range");
         write(event, () => undefined);
-        return ok;
+        return withAdvisory(ok);
       });
     } catch {
       return error("restore access to the implementation ledger");

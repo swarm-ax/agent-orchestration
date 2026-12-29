@@ -23,6 +23,9 @@ export type ResolvedScopeRef = { ref: string; identity: RefIdentity; local: bool
 
 const HASH_REF = pythonRegex(String.raw`^#[0-9]{1,32}\Z`);
 const PR_DASH_REF = pythonRegex(String.raw`^pr-[1-9][0-9]{0,31}\Z`, "i");
+const PORT_SHORT = pythonRegex(
+  String.raw`^([A-Za-z0-9][A-Za-z0-9._-]*:[0-9]{1,5}(?:/[A-Za-z0-9._-]+)+)#([1-9][0-9]{0,8})\Z`,
+);
 /** Matches clean forge URLs without credentials, query strings, or fragments (`_ROUTE`). */
 const ROUTE_URL = pythonRegex(
   String.raw`^(https?)://([^/@?#\[\]\s]+)/(.+)/(pulls?|pull-requests|issues|merge_requests)/([1-9][0-9]*)(?:/[^?#\s\x00-\x1f\x7f]*)?\Z`,
@@ -44,6 +47,16 @@ function parseUrlRef(label: string): ForgeRef | undefined {
   return { ref: label, name, item, route };
 }
 
+function parsePortShort(label: string): ForgeRef | undefined {
+  const match = PORT_SHORT.exec(label);
+  if (match === null) return undefined;
+  const rawPath = match[1] ?? "";
+  const item = match[2] ?? "";
+  const stripped = rawPath.endsWith(".git") ? rawPath.slice(0, -4) : rawPath;
+  const name = repository(stripped);
+  return name === null ? undefined : { ref: label, name, item };
+}
+
 /**
  * Resolves a raw `scope --ref` string to its ledger key and `ref_identity`.
  * Returns `undefined` for unported or malformed/credentialed URL spellings.
@@ -58,12 +71,14 @@ export function resolveScopeRef(
   if (HASH_REF.test(label) || PR_DASH_REF.test(label)) {
     return { ref: label, identity: refIdentity(repo, label), local: false };
   }
-  const forge = label.includes("://") ? parseUrlRef(label) : forgeRef(label);
+  const portShort = label.includes("://") ? undefined : parsePortShort(label);
+  const forge = label.includes("://") ? parseUrlRef(label) : (forgeRef(label) ?? portShort);
   if (forge !== undefined) {
     const fetched = fetchedRepositories(where);
     const kept = forge.route === undefined ? parseForgeItem(label) : undefined;
+    const keptRepo = kept?.repo ?? (portShort !== undefined ? forge.name : undefined);
     const ref =
-      kept !== undefined && fetched.has(forgeRepoIdentity(kept.repo))
+      keptRepo !== undefined && fetched.has(forgeRepoIdentity(keptRepo))
         ? label
         : (cleanRef(label) ?? cleanLabel(label));
     return { ref, identity: forgeIdentity(forge, fetched, false), local: false };
@@ -89,6 +104,35 @@ export function sameForgeItem(
     actual.get("repo_path") === expected.repo_path &&
     actual.get("item_id") === expected.item_id &&
     actual.get("kind") === expected.kind
+  );
+}
+
+/** True when `actual` is a verified forge item distinct from `expected` (64-char key collision). */
+export function distinctForgeItem(
+  actual: unknown,
+  expected: Readonly<Record<string, unknown>>,
+): boolean {
+  if (!(actual instanceof Map)) return false;
+  for (const key of ["authority", "repo_path", "item_id", "kind"]) {
+    if (typeof actual.get(key) !== "string" || typeof expected[key] !== "string") return false;
+  }
+  return !sameForgeItem(actual, expected);
+}
+
+/** True when a legacy row without `ref_identity` has a `ref` naming the same forge item. */
+export function isLegacyForgeMatch(
+  entryRef: unknown,
+  expected: Readonly<Record<string, unknown>>,
+): boolean {
+  if (typeof entryRef !== "string") return false;
+  const item = parseForgeItem(entryRef);
+  if (item === undefined) return false;
+  const slash = item.repo.indexOf("/");
+  if (slash < 0) return false;
+  return (
+    item.repo.slice(0, slash) === expected.authority &&
+    item.repo.slice(slash + 1) === expected.repo_path &&
+    item.itemId === expected.item_id
   );
 }
 
