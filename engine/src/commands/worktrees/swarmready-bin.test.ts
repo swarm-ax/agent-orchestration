@@ -170,6 +170,7 @@ void test("AO_SWARMREADY_BIN wins, and a bad one does not fall through", async (
     ok: true,
     path: chosen,
     source: "env",
+    unverified: true,
   });
   const old = join(npmInstall(dir, "0.14.1"), "swarmready");
   assert.equal(await reasonOf(locate({ ...env, PATH, AO_SWARMREADY_BIN: old })), "skew");
@@ -212,6 +213,7 @@ void test("AO_SWARMREADY_BIN works on a host without a pinned binary", async (t)
     ok: true,
     path: chosen,
     source: "env",
+    unverified: true,
   });
 });
 

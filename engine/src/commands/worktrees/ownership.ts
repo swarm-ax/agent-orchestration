@@ -38,7 +38,7 @@ function sessionClaims(snapshot: Row, repo: string) {
   });
   return { claims, ids: seen };
 }
-function repository(dir: string): string {
+export function repository(dir: string): string {
   const options = { cwd: dir, env: process.env, keepEnv: [], timeoutMs: 5000 };
   const git = (...args: string[]) => runGit(spawnTextExec, args, options);
   const result = git("rev-parse", "--path-format=absolute", "--git-common-dir");
