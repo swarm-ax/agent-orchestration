@@ -62,7 +62,7 @@ export type Stamp = {
 
 const SCORES = ["size", "uncertainty", "deps", "consequences", "verification", "coordination"];
 const ITEM = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9_.:-]*\Z`);
-const QUOTA_REASON_KEYS = ["exhausted", "capacity", "capped", "over_pace"] as const;
+const QUOTA_REASON_KEYS: readonly string[] = ["exhausted", "capacity", "capped", "over_pace"];
 const QUOTA_REASON_SET = new Set<string>(QUOTA_REASON_KEYS);
 
 /** `decorate`: the identity of the ref, then the mark of the cap advisory. */
@@ -240,7 +240,7 @@ function normalizeQuotaReasonMask(mask: PyObject): PyObject {
   }
   const normalized = new Map<string, PyJson>();
   for (const key of QUOTA_REASON_KEYS) {
-    const raw = mask.get(key) ?? 0;
+    const raw = mask.has(key) ? mask.get(key) : 0;
     if (typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0) {
       normalized.set(key, raw);
     } else if (raw instanceof PyInt) {
@@ -258,12 +258,14 @@ function normalizeQuotaReasonMask(mask: PyObject): PyObject {
 /** Matches Python's `PurePosixPath(path.replace("\\", "/"))`. */
 function normalizePosixPath(raw: string): string {
   const posix = raw.replaceAll("\\", "/");
-  const absolute = posix.startsWith("/");
+  let leading = 0;
+  while (posix.charAt(leading) === "/") leading++;
+  const prefix = leading === 2 ? "//" : leading >= 1 ? "/" : "";
   const joined = posix
     .split("/")
     .filter((p) => p !== "" && p !== ".")
     .join("/");
-  if (absolute) return "/" + joined;
+  if (prefix !== "") return prefix + joined;
   return joined === "" ? "." : joined;
 }
 

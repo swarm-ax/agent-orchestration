@@ -46,10 +46,18 @@ void test("selectPathAntibodies rejects control characters, colons, traversal, a
     antibody("/src", "absolute", 50),
     antibody("src\\child", "backslash", 50),
     antibody("\u200bsrc", "zero-width", 50),
+    antibody("\u0378src", "unassigned-cn", 50),
+    antibody("src/\ufdd0nonchar", "noncharacter-cn", 50),
   ];
   assert.equal(selectPathAntibodies(records, ["src/file.ts"], 100), "valid");
   assert.equal(selectPathAntibodies(records, ["src\ncontrol/file.ts"], 100), "");
   assert.equal(selectPathAntibodies(records, ["src:colon/file.ts"], 100), "");
+  assert.equal(selectPathAntibodies(records, ["\u0378src/file.ts"], 100), "");
+  assert.equal(selectPathAntibodies(records, ["src/\ufdd0nonchar/file.ts"], 100), "");
+  assert.equal(
+    selectPathAntibodies([antibody("my dir", "spaced", 1)], ["my dir/file.ts"], 100),
+    "spaced",
+  );
 });
 
 void test("selectPathAntibodies keeps dot-prefixed tilde literal and obeys segment boundaries", () => {

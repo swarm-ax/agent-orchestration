@@ -359,6 +359,15 @@ void test("receiptRow task_shape normalizes backslashes, lowercases suffixes, an
   assert.equal(shape.get("lang_ts"), true);
   assert.equal(shape.get("lang_py"), true);
   assert.ok(!JSON.stringify([...row.entries()]).includes("private/"));
+
+  const posixSlashes = receiptRow(
+    baseCall({ paths: ["//src/app.ts", "/src/app.ts", "///src/app.ts"] }),
+    basePick(),
+    baseStamp(),
+    { run: "run-posix", rubric: null },
+  ) as unknown as Map<string, PyJson>;
+  const slashShape = posixSlashes.get("task_shape") as PyObject;
+  assert.equal((slashShape.get("files_log2") as PyFloat).value, 1.0);
 });
 
 void test("receiptRow omits empty task_shape and emits orchestrator path features without touches_high_risk", () => {
@@ -412,6 +421,7 @@ void test("receiptRow omits absent quota_reason_mask, canonicalizes partial mask
     new Map<string, PyJson>([["capacity", 1.5]]),
     new Map<string, PyJson>([["unknown_reason", 1]]),
     new Map<string, PyJson>([["capped", "1"]]),
+    new Map<string, PyJson>([["capped", null]]),
   ]) {
     assert.throws(
       () =>

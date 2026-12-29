@@ -19,7 +19,7 @@ const defaultHalfLifeMs = 30 * 86_400_000;
 const tokenBudget = 120;
 const separator = " | ";
 const oneLineSpace = pythonRegex(String.raw`^[\s\x00-\x1f\x7f-\x9f]+$`);
-const nonprintable = pythonRegex(String.raw`[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Z}]`);
+const nonprintable = pythonRegex(String.raw`[\p{Cc}\p{Cf}\p{Cn}\p{Cs}\p{Co}\p{Z}]`);
 
 function normalizedPath(path: string): string {
   if (
