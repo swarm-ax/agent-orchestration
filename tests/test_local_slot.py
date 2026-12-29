@@ -37,7 +37,7 @@ class LocalSlot(unittest.TestCase):
         self.dir = self.root / "slots"
         self.enterContext(patch.dict(os.environ))
         for name in ("CI", "AO_VERIFY_SLOT", "AO_VERIFY_SLOT_HELD", "AO_NATIVE_BUILD_SLOT_HELD",
-                     "AO_REPLAY_SLOT_HELD", "AO_VERIFY_MEM_MAX_RATIO", "AO_VERIFY_MEM_PSI_FULL", "XDG_RUNTIME_DIR"):
+                     "AO_REPLAY_SLOT_HELD", "AO_NATIVE_BUILD_MAX_LOAD", "AO_VERIFY_MEM_MAX_RATIO", "AO_VERIFY_MEM_PSI_FULL", "XDG_RUNTIME_DIR"):
             os.environ.pop(name, None)
         os.environ.update(HOME=str(self.root), AO_VERIFY_SLOT_DIR=str(self.dir), AO_VERIFY_SLOTS="1",
                           AO_NATIVE_BUILD_SLOTS="1")
@@ -100,7 +100,8 @@ class LocalSlot(unittest.TestCase):
         for available, load, busy_extra, reason in (
                 (24 * 2**20, "0.01", False, ""),
                 (24 * 2**20 - 1, "0.01", False, "host MemAvailable below 24 GiB"),
-                (36 * 2**20, "32 0 0", False, "host 1-minute load at or above the CPU count"),
+                (36 * 2**20, "96 0 0", False, "host 1-minute load at or above 96"),
+                (36 * 2**20, "95.9 0 0", False, ""),
                 (36 * 2**20, "", False, "host MemAvailable or 1-minute load unavailable"),
                 (0, "0.01", False, "host MemAvailable or 1-minute load unavailable"),
                 (36 * 2**20 - 1, "0.01", True, "host MemAvailable below 36 GiB for concurrent native builds"),
@@ -130,6 +131,13 @@ class LocalSlot(unittest.TestCase):
                         self.assertIn(reason, self.stderr.getvalue())
                     else:
                         self.assertEqual(self.stderr.getvalue(), "")
+
+    def test_native_build_max_load_override_moves_the_ceiling(self):
+        os.environ.update(AO_NATIVE_BUILD_MAX_LOAD="1.5")
+        with patch.object(local_slot, "read_text", side_effect={
+                Path("/proc/meminfo"): f"MemAvailable: {36 * 2**20} kB", Path("/proc/loadavg"): "1.5 0 0"}.__getitem__), \
+                patch.object(local_slot.sys, "platform", "linux"):
+            self.assertEqual(local_slot._native_host_capacity(32), "host 1-minute load at or above 1.5")
 
     def test_held_slot_excludes_others_stays_empty_and_is_private(self):
         with local_slot.verify_slot(sleep=no_wait, memory=lambda: (0.79, 14.9)):

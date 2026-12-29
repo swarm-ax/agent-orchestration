@@ -89,8 +89,10 @@ def _native_host_capacity(cpus):
     available = int(memory[1])
     if available < 24 * 2**20:
         return "host MemAvailable below 24 GiB"
-    if float(load[0]) >= cpus:
-        return "host 1-minute load at or above the CPU count"
+    # Builds run at low priority, so they yield to other work well above one load per CPU.
+    ceiling = _threshold("AO_NATIVE_BUILD_MAX_LOAD", 3 * cpus)
+    if float(load[0]) >= ceiling:
+        return f"host 1-minute load at or above {ceiling:g}"
     return available
 
 

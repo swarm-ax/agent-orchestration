@@ -23,6 +23,7 @@ const VARIABLES = [
   "AO_VERIFY_SLOT",
   "AO_VERIFY_SLOTS",
   "AO_NATIVE_BUILD_SLOTS",
+  "AO_NATIVE_BUILD_MAX_LOAD",
   "AO_VERIFY_SLOT_DIR",
   "AO_VERIFY_SLOT_HELD",
   "AO_NATIVE_BUILD_SLOT_HELD",
@@ -121,12 +122,33 @@ const unavailable = "host MemAvailable or 1-minute load unavailable";
 const nativeCases = [
   [24 * 2 ** 20, "0.01", false, ""],
   [24 * 2 ** 20 - 1, "0.01", false, "host MemAvailable below 24 GiB"],
-  [36 * 2 ** 20, "busy", false, "host 1-minute load at or above the CPU count"],
+  [36 * 2 ** 20, "busy", false, "host 1-minute load at or above"],
+  [36 * 2 ** 20, "loaded", false, ""],
   [36 * 2 ** 20, "", false, unavailable],
   [0, "0.01", false, unavailable],
   [36 * 2 ** 20 - 1, "0.01", true, "host MemAvailable below 36 GiB for concurrent native builds"],
   [36 * 2 ** 20, "0.01", true, ""],
 ] as const;
+
+void test(
+  "AO_NATIVE_BUILD_MAX_LOAD moves the load ceiling of the extra slots",
+  { skip: process.platform !== "linux" },
+  (t) => {
+    const { dir, lines } = sandbox(t, {
+      AO_NATIVE_BUILD_SLOTS: "2",
+      AO_NATIVE_BUILD_MAX_LOAD: "1.5",
+    });
+    mkdirSync(dir);
+    const base = lock(dir, "native-build");
+    t.after(() => {
+      if (base.isOpen) base.close();
+    });
+    const readHostFile = (path: string) =>
+      path === "/proc/meminfo" ? `MemAvailable: ${36 * 2 ** 20} kB` : "1.5 0 0";
+    acquireVerifySlot("native-build", { ...clock(base, 6), readHostFile }).release();
+    assert.equal(lines[0]?.includes("host 1-minute load at or above 1.5"), true);
+  },
+);
 
 for (const [index, [memory, load, busyExtra, reason]] of nativeCases.entries())
   void test(
@@ -149,8 +171,10 @@ for (const [index, [memory, load, busyExtra, reason]] of nativeCases.entries())
             ? `MemAvailable: ${memory} kB`
             : "MemFree: 123 kB"
           : load === "busy"
-            ? `${cgroupCpus()} 0 0`
-            : load;
+            ? `${cgroupCpus() * 3} 0 0`
+            : load === "loaded"
+              ? `${cgroupCpus() * 3 - 0.1} 0 0`
+              : load;
       const slot = acquireVerifySlot("native-build", { ...host, readHostFile });
       try {
         assert.throws(
