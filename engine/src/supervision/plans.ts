@@ -208,6 +208,20 @@ export function reservedItems(path: string): string[] {
   return [...ids];
 }
 
+/** Return `plan` with `reserved` set in `PlanInput`'s declared key order (avoids `SC6014`). */
+export function withReserved(plan: PlanInput, reserved: readonly string[]): PlanInput {
+  if (reserved.length === 0) return plan;
+  return {
+    slug: plan.slug,
+    owner: plan.owner,
+    ...(plan.holds === undefined ? {} : { holds: plan.holds }),
+    ...(plan.planHeld === undefined ? {} : { planHeld: plan.planHeld }),
+    reserved,
+    items: plan.items,
+    ...(plan.repo === undefined ? {} : { repo: plan.repo }),
+  };
+}
+
 export function readPlans(dir: string, maxChars: number, home: string): ReadPlans {
   const read: ReadPlans = { plans: [], notes: [], unparsed: [] };
   for (const slug of planSlugs(readdirSync(dir))) {
@@ -215,10 +229,7 @@ export function readPlans(dir: string, maxChars: number, home: string): ReadPlan
     const file = planLabel(path, home);
     const got = planBytes(path, file);
     const plan = "bytes" in got ? readPlan(got.bytes, slug, maxChars, file) : got;
-    if (plan.plan !== undefined) {
-      const reserved = reservedItems(path);
-      read.plans.push(reserved.length === 0 ? plan.plan : { ...plan.plan, reserved });
-    }
+    if (plan.plan !== undefined) read.plans.push(withReserved(plan.plan, reservedItems(path)));
     if (plan.note === undefined) continue;
     read.unparsed.push(slug);
     read.notes.push(plan.note);

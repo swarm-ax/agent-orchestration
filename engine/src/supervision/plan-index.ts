@@ -22,6 +22,7 @@ import {
   readPlan,
   readRegular,
   reservedItems,
+  withReserved,
   type PlanFile,
 } from "./plans.ts";
 import { writeAtomic } from "./state.ts";
@@ -284,12 +285,8 @@ export function indexPlans(dir: string, options: IndexOptions): PlanIndex {
     if (found === undefined) continue;
     entries.set(`${slug}.md`, found.entry);
     dirty ||= found.changed;
-    if (found.entry.plan !== undefined) {
-      const reserved = reservedItems(join(dir, `${slug}.md`));
-      result.plans.push(
-        reserved.length === 0 ? found.entry.plan : { ...found.entry.plan, reserved },
-      );
-    }
+    if (found.entry.plan !== undefined)
+      result.plans.push(withReserved(found.entry.plan, reservedItems(join(dir, `${slug}.md`))));
     if (found.entry.note === undefined) continue;
     result.unparsed.push(slug);
     if (found.entry.hash === null) result.unreadable.push(slug);
