@@ -77,9 +77,11 @@ type Spec = {
   mtime?: Date;
 };
 
-const snapshot = (dir: string): string[] =>
+const SQLITE_SUFFIXES = [".sqlite", ".sqlite-journal", ".sqlite-wal", ".sqlite-shm"];
+const snapshot = (dir: string, skipLocks = false): string[] =>
   readdirSync(dir, { recursive: true, encoding: "utf8" })
     .sort()
+    .filter((name) => !skipLocks || !SQLITE_SUFFIXES.some((suffix) => name.endsWith(suffix)))
     .map((name) => {
       try {
         return name + "\n" + readFileSync(join(dir, name), "utf8");
@@ -141,6 +143,15 @@ function check(spec: Spec): void {
     }
     if (spec.mutates !== true)
       assert.deepEqual(snapshot(tsBox.box), before, "board must not write");
+    else if (spec.defers !== true && pyBox !== undefined) {
+      const pyRoot = pyBox.box;
+      const norm = (s: string, boxRoot: string) => s.replaceAll(boxRoot, "<BOX>");
+      assert.deepEqual(
+        snapshot(tsBox.box, true).map((entry) => norm(entry, tsBox.box)),
+        snapshot(pyRoot, true).map((entry) => norm(entry, pyRoot)),
+        "mutated files must match Python",
+      );
+    }
   } finally {
     rmSync(tsBox.box, { recursive: true, force: true });
     if (pyBox !== undefined && pyBox !== tsBox) rmSync(pyBox.box, { recursive: true, force: true });

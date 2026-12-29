@@ -49,8 +49,8 @@ function realPath(input: string): string {
   }
   let current: string = sep;
   const parts = resolve(input).split(sep).filter(Boolean);
-  const seen = new Set<string>();
-  while (parts.length > 0 && seen.size < 64) {
+  let hops = 0;
+  while (parts.length > 0 && hops < 64) {
     const part = parts.shift();
     if (part === undefined || part === ".") continue;
     if (part === "..") {
@@ -60,8 +60,8 @@ function realPath(input: string): string {
     const next = join(current, part);
     let linkTarget: string | undefined;
     try {
-      if (lstatSync(next).isSymbolicLink() && !seen.has(next)) {
-        seen.add(next);
+      if (lstatSync(next).isSymbolicLink()) {
+        hops += 1;
         linkTarget = readlinkSync(next);
       }
     } catch {
