@@ -48,7 +48,7 @@ function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks): Prepared
   const { run, advisoryRun } = directRun(args, observed);
   const final = finalSlot(args, run, { assets, assetsPath }, env, tip);
   const { slot } = final;
-  if (slot !== undefined) requireKeptBase(slot, env);
+  if (slot !== undefined) requireKeptBase(slot.base, slot.head, env);
   const budget = budgetOptions(assets, env);
   const { shadowed, claim, rounds } = shadowOf(
     view.entries.map(({ row, text }) => ({ row, text })),

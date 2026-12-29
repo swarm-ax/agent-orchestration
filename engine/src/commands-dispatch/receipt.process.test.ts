@@ -314,7 +314,7 @@ const cases: Case[] = [
     work: { "AGENTS.md": "## Orchestration\n\n- Skill-version: 999.0.0\n" },
   },
   { name: "--repo-name", extra: ["--repo-name", "r"], defers: true },
-  { name: "--final-review", extra: ["--final-review"], defers: true },
+  { name: "--final-review without its receipt", extra: ["--final-review"] },
   { name: "--expected too", extra: ["--expected", "p:m@high"] },
   { name: "unknown role choice", extra: ["--role", "boss"] },
   { name: "empty observation file", extra: ["--observed", ""], defers: true },

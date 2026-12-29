@@ -14,6 +14,7 @@ import {
   withoutPython,
 } from "./result.ts";
 import { budgetOptions, capped } from "./verdict-holds.ts";
+import { requireKeptBase } from "./verdict-range.ts";
 import { requireAttempt, scanItem } from "./verdict-state.ts";
 import { ownPolicy } from "./verdict-subject.ts";
 
@@ -129,12 +130,41 @@ function retryDispatch(args: Args, ref: string, range: string[]): DispatchResult
   return handled(1, [action(`run ${command}`)]);
 }
 
-/** The answer to a receipt that pins a range the call left out. Python refuses it right
- * after the lookup, before the role, the binding, the observation and any lock or write. */
-export function rangeRetry(args: Args, { row }: Accepted): DispatchResult | undefined {
-  if (args.flags.has("--final-review")) return undefined;
+/** Whether the final review's `--base/--head` differ from the pins in a way Python answers with
+ * the receipt's range: it first resolves a complete pair whose commits are both here, and may
+ * print and take another base when the one named is not their merge base. */
+function movedRange(args: Args, row: Accepted["row"], env: DispatchEnv): boolean {
+  const base = flagValue(args, "--base") ?? "";
+  const head = flagValue(args, "--head") ?? "";
+  if (base === row.base && head === row.head) return false;
+  if (base === "" || head === "") return true;
+  if (!fullSha.test(base) || !fullSha.test(head)) deferNow("the receipt names another range");
+  const where = { cwd: env.repoRoot, env: env.env ?? deferNow("no environment") };
+  const commits = [base, head].every((sha) => {
+    const found = git(where, [
+      "--no-replace-objects",
+      "rev-parse",
+      "--verify",
+      "--end-of-options",
+      `${sha}^{commit}`,
+    ]);
+    return found.code === 0 && found.stdout.trim() === sha;
+  });
+  if (commits) requireKeptBase(base, head, env);
+  return true;
+}
+
+/** The answer to a receipt that pins a range the call left out or moved from. Python refuses it
+ * right after the lookup, before the role, the binding, the observation and any lock or write. */
+export function rangeRetry(
+  args: Args,
+  { row }: Accepted,
+  env: DispatchEnv,
+): DispatchResult | undefined {
   const [base, head] = [row.base ?? null, row.head ?? null];
   if (base === null && head === null) return undefined;
+  if (args.flags.has("--final-review") && (!base || !head || !movedRange(args, row, env)))
+    return undefined;
   const ref = typeof row.ref === "string" && row.ref !== "" ? row.ref : flagValue(args, "--ref");
   if (
     typeof base !== "string" ||
