@@ -226,7 +226,7 @@ void test("macOS automatic retirement only previews and names the commands", asy
   assert.deepEqual(shapes, ["inventory"]);
   assert.equal(
     report.line,
-    "note: macOS does not retire automatically; kept although eligible: '/w/a b'; retiring them through orch worktrees --path arrives with G10-c",
+    "note: macOS does not retire automatically; kept as candidates pending a process check: '/w/a b'; retiring them through orch worktrees --path arrives with G10-c",
   );
 });
 
@@ -440,4 +440,90 @@ void test("an automatic structured failure is a non-blocking note", async (t) =>
   assert.equal(report.ok, false);
   assert.equal(report.rows.length, 1);
   assert.equal(report.line, "note: Action required. Next: git worktree list");
+});
+
+void test("a user config is located by inode, so an unresolved alias of the repository is rejected", async (t) => {
+  const { dir, env } = scratch(t);
+  const alias = join(dir, "REPO");
+  // As APFS does with another letter case: the name reaches the directory and realpath keeps it.
+  const modules = process.getBuiltinModule("node:module");
+  t.mock.method(process.getBuiltinModule("node:fs"), "realpathSync", (path: string) => path);
+  modules.syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    modules.syncBuiltinESMExports();
+  });
+  const request = {
+    env: { ...env, XDG_CONFIG_HOME: join(alias, "config") },
+    platform: "darwin" as const,
+  };
+  const { report, calls } = await run(t, request, [[]], "", (repo) => {
+    fs.mkdirSync(join(repo, "config/swarmready"), { recursive: true });
+    fs.writeFileSync(join(repo, "config/swarmready/worktree.json"), "{}", { mode: 0o600 });
+    fs.symlinkSync(repo, alias);
+  });
+  assert.deepEqual(calls, []);
+  assert.equal(report.ok, false);
+  assert.match(report.line ?? "", pythonRegex(String.raw`worktree\.json`));
+});
+
+void test("a structured failure stops the macOS sequence at that checkout", async (t) => {
+  const unseen = (path: string) => row(path, { reason: "unknown-checkout-process" });
+  const body = JSON.stringify({
+    data: [row("/w/b", { reason: "admission-unavailable" })],
+    error: { message: "Action required.", nextAction: "git worktree list" },
+  });
+  const { report, shapes } = await run(t, { platform: "darwin" }, [
+    [unseen("/w/a"), unseen("/w/b"), unseen("/w/c")],
+    [retired("/w/a")],
+    { status: 1, body },
+  ]);
+  const visible = "--process-visibility same-uid-visible";
+  assert.deepEqual(shapes, [
+    "inventory",
+    `retire --path /w/a ${visible}`,
+    `retire --path /w/b ${visible}`,
+    "retire",
+  ]);
+  assert.equal(report.retired, 1);
+  assert.equal(report.line, "action: Action required. Next: git worktree list");
+});
+
+void test("a first retire call that times out is reported as indeterminate", async (t) => {
+  const unseen = (path: string) => row(path, { reason: "unknown-checkout-process" });
+  const { report, shapes } = await run(t, { platform: "darwin" }, [
+    [unseen("/w/a"), unseen("/w/b")],
+    "timeout",
+  ]);
+  assert.equal(shapes.length, 2);
+  assert.equal(report.ok, false);
+  assert.deepEqual(
+    report.rows.map((r) => [r.path, r.verdict]),
+    [
+      ["/w/b", "keep"],
+      ["/w/a", "indeterminate"],
+    ],
+  );
+  assert.match(report.line ?? "", pythonRegex(String.raw`^action: .*timed out`));
+});
+
+void test("a failed listing authorizes no retire call", async (t) => {
+  const body = JSON.stringify({
+    data: [eligible("/w/a")],
+    error: { message: "Action required.", nextAction: "git worktree list" },
+  });
+  for (const platform of ["linux", "darwin"] as const) {
+    const { report, shapes } = await run(t, { platform }, [{ status: 1, body }]);
+    assert.equal(shapes.length, 1);
+    assert.equal(report.retired, 0);
+    assert.equal(report.line, "action: Action required. Next: git worktree list");
+  }
+});
+
+void test("a git common directory ending in a space is kept whole", async (t) => {
+  const { report, shapes } = await run(t, { operation: "preview" }, [[]], "", (repo) => {
+    execFileSync("git", ["init", "-q", "--separate-git-dir", `${repo}-git `, repo]);
+  });
+  assert.equal(report.ok, true, report.line);
+  assert.equal(shapes.length, 1);
 });

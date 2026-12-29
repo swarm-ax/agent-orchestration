@@ -29,12 +29,16 @@ function sessionClaims(snapshot: Row, repo: string): Claim[] {
     return locators(row, id, clear ? "clear" : "active", repo);
   });
 }
+/** A path git printed, without its delimiter only: a directory name may end in a space. */
+export const printedPath = (stdout: string): string =>
+  stdout.replace(pythonRegex(String.raw`\r?\n\Z`), "");
+
 export function repository(dir: string): string {
   const options = { cwd: dir, env: process.env, keepEnv: [], timeoutMs: 5000 };
   const git = (...args: string[]) => runGit(spawnTextExec, args, options);
   const result = git("rev-parse", "--path-format=absolute", "--git-common-dir");
   if (result.code !== 0) throw new Error("repository unavailable");
-  const common = realpathSync(result.stdout.trimEnd());
+  const common = realpathSync(printedPath(result.stdout));
   const origin = git("config", "--get", "remote.origin.url");
   if (origin.code === 1 || origin.stdout.startsWith("file://")) return dirname(common);
   if (origin.code !== 0) throw new Error("origin unavailable");

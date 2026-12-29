@@ -10,7 +10,7 @@ import { runGit } from "../../core/git-exec.ts";
 import { spawnTextExec } from "../../core/git-text.ts";
 import { writeStaged } from "../../installer/files.ts";
 import { skillFile } from "../../skill-dir.ts";
-import { repository } from "./ownership.ts";
+import { printedPath, repository } from "./ownership.ts";
 import type { RetireRequest } from "./swarmready-call.ts";
 import type { WorktreePolicy } from "./worktree-policy.ts";
 
@@ -35,7 +35,7 @@ export function registered(root: string, env: NodeJS.ProcessEnv): Registered {
     return result;
   };
   const common = git("rev-parse", "--path-format=absolute", "--git-common-dir");
-  const roots = [root, common.stdout.trimEnd()];
+  const roots = [root, printedPath(common.stdout)];
   let nonUtf8 = false;
   const listing = git("worktree", "list", "--porcelain", "-z").stdoutBytes;
   for (let start = 0, end = 0; end < listing.length; end++) {
@@ -65,8 +65,33 @@ function within(path: string, roots: string[]): boolean {
   return roots.some((root) => path === root || path.startsWith(root + sep));
 }
 
+/**
+ * Whether the opened file sits under one of `roots`, by device and inode, as `swarmready` decides
+ * it: another spelling of a directory (APFS letter case) passes a text comparison. Node has no
+ * `F_GETPATH`, so a name that no longer reaches the opened file counts as held.
+ */
+function heldBy(path: string, opened: fs.Stats, roots: string[]): boolean {
+  const identity = (info: fs.Stats) => `${info.dev}:${info.ino}`;
+  const excluded = new Set<string>();
+  for (const root of roots) {
+    const info = fs.statSync(root, { throwIfNoEntry: false });
+    if (info !== undefined) excluded.add(identity(info));
+  }
+  let at = fs.realpathSync(path);
+  if (identity(fs.lstatSync(at)) !== identity(opened)) return true;
+  while (dirname(at) !== at) {
+    at = dirname(at);
+    if (excluded.has(identity(fs.statSync(at)))) return true;
+  }
+  return false;
+}
+
 /** Reads the file through one descriptor, so what is checked is what is read. */
-function trustedBytes(path: string, roots: string[]): Uint8Array | undefined {
+function trustedBytes(
+  path: string,
+  roots: string[],
+  platform: NodeJS.Platform,
+): Uint8Array | undefined {
   const reject = () => new Error(`fix or remove ${path}`);
   const listed = fs.lstatSync(path, { throwIfNoEntry: false });
   if (listed === undefined) return undefined;
@@ -82,8 +107,9 @@ function trustedBytes(path: string, roots: string[]): Uint8Array | undefined {
     const opened = fs.fstatSync(fd);
     const same = opened.dev === listed.dev && opened.ino === listed.ino;
     if (!safe(opened) || !same || opened.nlink !== 1) throw reject();
-    if (process.platform === "linux" && within(fs.readlinkSync(`/proc/self/fd/${fd}`), roots))
+    if (platform === "linux" && within(fs.readlinkSync(`/proc/self/fd/${fd}`), roots))
       throw reject();
+    if (heldBy(path, opened, roots)) throw reject();
     const bytes = fs.readFileSync(fd);
     if (bytes.length > configMaxBytes) throw reject();
     return bytes;
@@ -99,6 +125,7 @@ function trustedBytes(path: string, roots: string[]): Uint8Array | undefined {
 export function userPreferences(
   env: NodeJS.ProcessEnv,
   excluded: string[],
+  platform: NodeJS.Platform,
 ): Record<string, unknown> {
   const xdg = env.XDG_CONFIG_HOME ?? "";
   const home = env.HOME ?? "";
@@ -109,7 +136,7 @@ export function userPreferences(
   const roots = excluded.flatMap((root) => [resolve(root), canonical(resolve(root))]);
   if (within(path, roots) || within(join(canonical(dirname(path)), "worktree.json"), roots))
     throw new Error(`move ${path} outside the repository and its worktrees`);
-  const bytes = trustedBytes(path, roots);
+  const bytes = trustedBytes(path, roots, platform);
   if (bytes === undefined) return {};
   let found: unknown;
   try {
