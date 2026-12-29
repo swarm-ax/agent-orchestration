@@ -301,6 +301,17 @@ function untouched(input: string, noFlock = false) {
   assert.deepEqual(tree(home), before);
   assert.equal(reply, deferred.repeat(input.trimEnd().split("\n").length));
 }
+void test("a deferred review probe leaves even cacheable archives untouched", async (t) => {
+  const { executeRpc } = await import("./rpc-executor.ts");
+  const [caller, raw] = frame(request("review-round", ["--ref", "item-7"])).split("\t");
+  assert.ok(caller !== undefined && raw !== undefined);
+  // A freshly copied archive is too recent to cache for the first two seconds.
+  const now = Date.now() + 10_000;
+  t.mock.method(Date, "now", () => now);
+  const before = tree(home);
+  assert.equal(executeRpc(Buffer.from(raw), JSON.parse(caller) as unknown), undefined);
+  assert.deepEqual(tree(home), before);
+});
 void test("unverified forms and gates defer whole batches including notifications", () => {
   const cases = [
     request("log", ["--help"]),

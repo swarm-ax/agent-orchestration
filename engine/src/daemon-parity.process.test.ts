@@ -310,7 +310,19 @@ for (const durable of [true, false]) {
       const entered = ready();
       const batch = remote(
         JSON.stringify([
-          call(1, "land-check", ["--ref", "PR-1", "--risk", "low", "--idempotency-key=slow"]),
+          // An ordinary keyed land-check can finish in TypeScript. A first forge read
+          // reaches the slow Python fixture in both durability modes.
+          call(1, "land-check", [
+            "--ref",
+            "github.com/org/demo#15",
+            "--risk",
+            "low",
+            "--target",
+            "github.com/org/demo#15",
+            "--adapter",
+            "fixture",
+            "--idempotency-key=slow",
+          ]),
           fast,
         ]),
         undefined,
