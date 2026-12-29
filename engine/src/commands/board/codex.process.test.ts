@@ -153,6 +153,61 @@ await runCases([
     },
   ),
   tick(
+    "Codex skipped rollout clears open coverage for absent planned thread",
+    ["--plans-dir", "p", "--from", "codex", "sessions"],
+    {
+      files: {
+        "p/plan.md": [
+          "# Plan",
+          "",
+          "## Current state",
+          "",
+          "- Owner thread: t-1",
+          "",
+          "### Items",
+          "| ID | Item | State | Needs owner | Threads | Thread harnesses |",
+          "| --- | --- | --- | --- | --- | --- |",
+          `| item-1 | Active | running | no | ${threadId} | {} |`,
+          '| item-2 | Absent | running | no | 018f2222-2222-7222-8222-222222222222 | {"018f2222-2222-7222-8222-222222222222": "codex"} |',
+          "",
+        ].join("\n"),
+        [`sessions/${rollout}`]: completed,
+        [`sessions/rollout-2026-12-01T10-00-00-${threadId}_bad.jsonl`]: "not JSON\n",
+      },
+      clock: true,
+      mutates: true,
+    },
+  ),
+  tick(
+    "Codex skipped rollout note precedes duplicate-ID validation note",
+    ["--plans-dir", "p", "--from", "codex", "sessions"],
+    {
+      files: {
+        "p/plan.md": activePlan,
+        [`sessions/${rollout}`]: completed,
+        [`sessions/rollout-2026-12-01T10-00-00-${threadId}_dup.jsonl`]: completed,
+        [`sessions/rollout-2026-12-01T10-00-00-${threadId}_bad.jsonl`]: "not JSON\n",
+      },
+      clock: true,
+      mutates: true,
+    },
+  ),
+  tick(
+    "Codex UTF-16LE rollout without BOM defers",
+    ["--plans-dir", "p", "--from", "codex", "sessions"],
+    {
+      files: {
+        "p/plan.md": activePlan,
+        [`sessions/${rollout}`]: Buffer.from(
+          `{"type":"session_meta","payload":{"id":"${threadId}"}}`,
+          "utf16le",
+        ).toString("latin1"),
+      },
+      defers: true,
+      reason: "Codex rollout encoding needs Python",
+    },
+  ),
+  tick(
     "Codex nonempty sessions directory filters rollouts",
     ["--plans-dir", "p", "--from", "codex", "sessions"],
     {
