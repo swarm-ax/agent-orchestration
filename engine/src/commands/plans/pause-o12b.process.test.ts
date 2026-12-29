@@ -58,6 +58,12 @@ type Case = {
 
 const cases: Case[] = [
   {
+    name: "pause Unicode filename and attached reason",
+    command: "pause",
+    args: ["--plan=señal.md", "--reason=café"],
+    files: { "señal.md": planWith() },
+  },
+  {
     name: "pause and ref scope written on qualified repo ref",
     command: "pause",
     args: ["--plan", "p.md", "--ref", "org/repo#42", "--reason", "waiting on upstream"],
@@ -396,3 +402,25 @@ for (const c of deferCases) {
     }
   });
 }
+
+void test("scope conflict precedes missing flags and never opens a plan lock", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "hold-args-"));
+  try {
+    writeFileSync(join(cwd, "p.md"), planWith());
+    const result = runPlansHold("pause", ["--plan=p.md", "--ref=a", "--ref=b", "--item=c"], {
+      cwd,
+      env: {},
+      home: cwd,
+      repoRoot: cwd,
+      assetsPath: join(cwd, "assets.yaml"),
+    });
+    assert.equal(result.status, "handled");
+    assert.equal(result.exitCode, 2);
+    assert.equal(result.stdout, "");
+    assert.ok(result.stderr.includes("argument --item: not allowed with argument --ref"));
+    assert.deepEqual(snapshot(cwd), { "p.md": planWith() });
+    assert.deepEqual(readdirSync(cwd), ["p.md"]);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});

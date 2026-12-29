@@ -234,13 +234,31 @@ const cases: Case[] = [
   ...[
     { field: "ref", replace: (yaml: string) => yaml.replace('ref: "a"', "ref: [a]") },
     { field: "thread", replace: (yaml: string) => yaml + "    thread: [t-1]\n" },
-    { field: "kind", replace: (yaml: string) => yaml.replace("kind: resume", "kind: 5") },
-  ].map(({ field, replace }) => ({
-    name: `pause with a nontext followup ${field} defers before locking`,
+    {
+      field: "numeric thread",
+      replace: (yaml: string) => yaml + "    thread: 5\n",
+      deferred: "thread",
+    },
+    {
+      field: "kind",
+      deferred: "kind",
+      replace: (yaml: string) => yaml.replace("kind: resume", "kind: 5"),
+    },
+    {
+      field: "decimal kind",
+      deferred: "kind",
+      replace: (yaml: string) => yaml.replace("kind: resume", "kind: 5.0"),
+    },
+    {
+      field: "nested kind",
+      replace: (yaml: string) => yaml.replace("kind: resume", "kind: {label: [a, true]}"),
+    },
+  ].map(({ field, replace, deferred }) => ({
+    ...(deferred === undefined ? {} : { defers: `followup ${deferred} needs Python` }),
+    name: `pause with a nontext followup ${field}`,
     command: "pause",
     args: localPause,
     files: { ...local(childless), "home/assets.yaml": replace(waiting("a", "any")) },
-    defers: `followup ${field} needs Python`,
   })),
   { name: "pause with assets", command: "pause", args: localPause, files: local(childless) },
   { name: "resume with assets", command: "resume", args: ["--plan", "p.md"], files: local(paused) },
@@ -323,7 +341,6 @@ const cases: Case[] = [
     args: pause,
     files: { ...assets, "store/señal/p.md": text() },
     links: { "home/plans/p.md": "store/señal/p.md" },
-    defers: "plan path",
   },
   {
     name: "a dangling link in the plans directory",
