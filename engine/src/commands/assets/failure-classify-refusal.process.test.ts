@@ -18,6 +18,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { deferralReason } from "../shared/result.ts";
 import {
   capabilityFailure,
+  cfg,
   classifyFailure,
   compileRefusalPatterns,
   parseKnown,
@@ -36,7 +37,6 @@ import {
   handleRefusalFailure,
   REFUSAL_COMMAND_CHARS,
 } from "./entry-failure.ts";
-import { failureRegex } from "./failure-config.ts";
 import { scanRefusals } from "./failure-ledger.ts";
 
 const scripts = join(import.meta.dirname, "../../../../skills/agent-orchestration/scripts");
@@ -204,8 +204,8 @@ print(json.dumps(out))`,
     assert.ok(c !== undefined && expected !== undefined);
     const actual = classifyFailure(c.msg, NOW_MS, {
       known: parseKnown(c.known),
-      refusals: c.refusal.map((p) => failureRegex(p)),
-      refusalText: c.text.map((p) => failureRegex(p, "i")),
+      refusals: c.refusal.map((p) => cfg.failureRegex(p, "", true)),
+      refusalText: c.text.map((p) => cfg.failureRegex(p, "i")),
     });
     const text = c.msg
       .split(pythonRegex(String.raw`\s+`, "g"))

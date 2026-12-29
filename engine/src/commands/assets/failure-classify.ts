@@ -22,7 +22,6 @@ export const RERUN_ACTION_TEXT =
 
 const re = (p: string, flags = "i"): RegExp => pythonRegex(p, flags);
 const WS_RE = re(String.raw`\s+`, "g");
-const GS_RE = re("[gy]", "g");
 const ACCOUNT_QUOTA = String.raw`hit your (?:weekly|usage|daily|monthly|session)\b|(?:weekly|usage|daily|monthly|session) limit|quota (?:reached|exceeded|limit)`;
 const TOKEN_RATE = String.raw`tokens?[ -]*(?:per|/)[ -]*min(?:ute)?s?|per[ -]minute[ -]tokens?`;
 const REQUEST_RATE = String.raw`requests?[ -]*(?:per|/)[ -]*min(?:ute)?s?|per[ -]minute[ -]requests?`;
@@ -107,13 +106,9 @@ export function parseKnown(items: readonly string[]): KnownEntry[] {
   });
 }
 
-// Wrap the compiled JavaScript source so translated escapes and capture groups stay intact.
-const fullMatch = (rx: RegExp, value: string): boolean =>
-  new RegExp(String.raw`^(?:${rx.source})(?![\s\S])`, rx.flags.replace(GS_RE, "")).test(value);
-
 export type ClassifyOptions = {
   readonly known?: readonly KnownEntry[];
-  readonly refusals?: readonly RegExp[];
+  readonly refusals?: readonly RegExp[]; // Compiled for a full match of the structured field.
   readonly refusalText?: readonly RegExp[];
   readonly nowOffset?: number;
   readonly timeZone?: string;
@@ -128,7 +123,7 @@ const NONE = (
 const isRefusal = (text: string, o?: ClassifyOptions): boolean => {
   if ((o?.refusalText ?? []).some((p) => p.test(text))) return true;
   const values = [...text.matchAll(REFUSAL_FIELD_RE)].flatMap((m) => m[1] ?? m[2] ?? m[3] ?? []);
-  return values.some((v) => (o?.refusals ?? []).some((p) => fullMatch(p, v)));
+  return values.some((v) => (o?.refusals ?? []).some((p) => p.test(v)));
 };
 
 const resetOf = (
@@ -206,7 +201,7 @@ export function compileRefusalPatterns(
       for (const p of vals)
         if (typeof p === "string")
           try {
-            out.push(failureRegex(p, freeText ? "i" : ""));
+            out.push(failureRegex(p, freeText ? "i" : "", !freeText));
           } catch {
             deferNow(`refusal pattern needs Python: ${p}`);
           }

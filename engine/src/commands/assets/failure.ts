@@ -119,7 +119,7 @@ export function runFailureCommand(argv: readonly string[], env: fa.FailureEnv): 
       disp: dispAssets,
       text,
       ref,
-      ...(p.catalog === undefined ? {} : { catalog: fa.resolveFrom(env.cwd, p.catalog) }),
+      ...(p.catalog === undefined ? {} : { catalog: fa.catalogFrom(env.cwd, p.catalog) }),
     };
     const [clsRes, family] = fp.classify(ctx, known);
     const [evidence, capped] = [
