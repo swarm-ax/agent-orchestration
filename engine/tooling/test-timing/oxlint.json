@@ -12,7 +12,6 @@
   "rules": {
     "test-timing/no-real-time-sleeps": "warn",
     "test-timing/no-file-handoff-by-existence": "warn",
-    "test-timing/no-unit-child-processes": "warn",
     "test-timing/no-long-fixed-sleeps": "warn",
     "test-timing/no-fixed-dev-shm": "warn"
   }

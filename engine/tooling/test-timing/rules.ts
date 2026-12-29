@@ -22,8 +22,6 @@ const report = (context: Context, node: ESTree.Node, text: string) =>
   context.report({ node, message: text });
 const isTest = (filename: string) => /\.test\.[cm]?[jt]s$/u.test(filename);
 const isProcess = (filename: string) => /\.process\.test\.[cm]?[jt]s$/u.test(filename);
-const isProcessGroup = (filename: string) =>
-  /\.(?:process|perf)\.test\.[cm]?[jt]s$/u.test(filename);
 const called = (node: ESTree.Node | undefined, names: string[]) =>
   node?.type === "CallExpression" &&
   (names.includes(name(node.callee)) ||
@@ -100,37 +98,6 @@ export default definePlugin({
         },
       };
     }),
-    "no-unit-child-processes": rule((context) => ({
-      ImportDeclaration(node) {
-        if (
-          isTest(context.filename) &&
-          !isProcessGroup(context.filename) &&
-          ["child_process", "node:child_process"].includes(node.source.value)
-        )
-          report(context, node, "Move the test to a *.process.test.ts file.");
-      },
-      CallExpression(node) {
-        if (
-          isTest(context.filename) &&
-          !isProcessGroup(context.filename) &&
-          ["require", "import"].includes(name(node.callee)) &&
-          node.arguments[0]?.type === "Literal" &&
-          typeof node.arguments[0].value === "string" &&
-          ["child_process", "node:child_process"].includes(node.arguments[0].value)
-        )
-          report(context, node, "Move the test to a *.process.test.ts file.");
-      },
-      ImportExpression(node) {
-        if (
-          isTest(context.filename) &&
-          !isProcessGroup(context.filename) &&
-          node.source.type === "Literal" &&
-          typeof node.source.value === "string" &&
-          ["child_process", "node:child_process"].includes(node.source.value)
-        )
-          report(context, node, "Move the test to a *.process.test.ts file.");
-      },
-    })),
     "no-long-fixed-sleeps": rule((context) => {
       const names = ["setTimeout", "setInterval"];
       const aliases = new Set(names);

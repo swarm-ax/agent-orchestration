@@ -1,0 +1,12 @@
+{
+  "change": [
+    "override",
+    "swarmready/no-unit-child-processes",
+    "off",
+    [
+      "tooling/parity/fixtures/g1-lock-fixture.ts"
+    ],
+    []
+  ],
+  "reason": "FT-4a: temporary legacy exception; FT-4b removes the override after PR 5b."
+}
