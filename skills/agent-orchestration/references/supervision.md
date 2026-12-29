@@ -4,7 +4,7 @@ Reach this file when coordinating multiple work items, acting on a child's compl
 
 ## Control plane and data plane
 
-Keep the coordinator in the **control plane** (planning, selection, batching, supervision, review routing) and delegate **data plane** edits to workers. As a heuristic guideline (advisory, not an enforced CLI gate), keep inline micro-work in the coordinator only when every bound holds: `<= 2` files, `<= 30 LOC`, `risk: low`, no PR loop, and `< 45%` context. Outside those bounds, delegate to a worker. Low- and medium-risk coordinator edits default to `warn` rather than `hold`.
+Keep the coordinator in the **control plane** (planning, selection, batching, supervision, review routing) and delegate **data plane** edits to workers. As a heuristic guideline (advisory, not an enforced CLI gate), keep inline micro-work in the coordinator only when every bound holds: `<= 2` files, `<= 30 LOC`, `risk: low`, no PR loop, and `< 45%` context. Outside those bounds, delegate to a worker. Low- and medium-risk coordinator edits default to `warn` rather than `hold`. For batching and bounded reads in the control plane, follow [Turn discipline](orchestrator.md#turn-discipline).
 
 *Done when*: coordinator edits stay inside the inline micro-work bounds or dispatch to a worker.
 
@@ -28,7 +28,9 @@ If an item depends on the merge or review, record the prerequisite's item ID und
 in the Items table. Use `scripts/orch item <plan> <dependent-id> --after <prerequisite-ids>`
 with the full comma-separated list. `item ready` and supervision exclude the dependent item until its prerequisites are done.
 
-*Done when*: prerequisites are recorded and ready independent work is dispatched within available capacity.
+**Terminal waits.** Wait on PRs, merge queues, or background runs with one blocking command that exits only on a terminal state (`merged`, `failed/ejected`, `changes_requested`, `head-changed`, `closed`, or `timeout`). Watch only active PRs and read thread lists only when state changed. Apply each harness's wait mechanism per [Wait and output discipline](harnesses.md#wait-and-output-discipline).
+
+*Done when*: prerequisites are recorded, ready independent work is dispatched within available capacity, and active waits block only on terminal outcomes.
 
 ## Owner pause
 
@@ -142,6 +144,10 @@ To refresh, checkpoint the plan, keep **one pinned chat per repo**, and pick the
 
 *Done when*: the active conversation reloads the durable plan (passing `plan-check`) and capsule in a fresh context (in place on tiers 1–2, or via the harness's new-conversation route on tier 3 when in-place refresh is unavailable).
 
+### Target context budget
+
+Provisional target (automated enforcement arrives separately): cap context at `min(150_000, floor(0.5 * context_window))` tokens and refresh only at a batch boundary with hysteresis (`>= 25` calls since refresh on providers with a cache-write surcharge such as Anthropic prompt caching; `>= 10` calls on implicit-cache providers such as Gemini or Codex). When no token telemetry exists, fall back deterministically to harness warnings, turn count (`>= 40` turns since refresh), or transcript size (`>= 600_000` bytes). Use the existing `scripts/orch policy --context-tokens` check until automated enforcement ships.
+
 ### Refresh telemetry
 
 When local usage capture is enabled, [link the turns around the refresh](usage.md#refresh-calibration).
@@ -158,6 +164,10 @@ For a final implementer report, run [early handback triage](escalation.md#early-
 *Done when*: verified events are recorded, listed actions are handled, and the batch boundary has a current `plan receipt:`.
 
 Before relaying a child's environment or "cannot" blocker to the user (a device reserved, a tool missing, no capacity, access denied), check it against the tool or evidence: run the tool's own status or list command, or read the error. When capacity exists or the tool is at fault, steer the child onto the working path instead of relaying the claim.
+
+### Quiet notices
+
+Record routine progress durably with `scripts/orch item` and message peers or the coordinator only on a blocker, decision, milestone, PR ready/merged, or escalation; omit ACKs, FYIs, and unchanged-state updates.
 
 ## Supervision loop
 

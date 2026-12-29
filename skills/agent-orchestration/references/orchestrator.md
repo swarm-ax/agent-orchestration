@@ -8,6 +8,17 @@ Before editing as an orchestrator, run `scripts/orch scope --repo-dir DIR --base
 
 *Done when*: the worker owns the implementation and has its outcome and stop criterion, or the coordinator has the scope or confirmation result.
 
+## Turn discipline
+
+Keep orchestrator turns compact and parallel:
+
+- **Batch independent calls.** Issue independent reads, checks, and `select` calls together in one turn.
+- **Bound bulky reads.** Narrow `git show`, logs, and thread lists with filters or limits; delegate wide scans to read-only workers and retain only the verdict.
+- **Delegate data plane.** Keep edits, test runs, and multi-step exploration in workers; reserve coordinator turns for decisions, dispatch, and review routing.
+- **Quiet coordination.** Follow [Quiet notices](supervision.md#quiet-notices).
+
+*Done when*: independent calls in a turn are batched, bulky outputs stay bounded or delegated, and no peer wakes for unchanged state.
+
 ## Production changes
 
 For targets in repo policy `Prod`, run `scripts/orch prod-check --target <path-or-host>` and follow its `action:` line. Pass `--landed` after the carrying PR lands; it checks `HEAD` (or `--revision <full-commit-sha>`) against one fetched remote default branch without fetching. Selection uses `--remote NAME`, then repo policy `Prod-remote`, then `preferences.prod_remote`, then `origin`; output names the source. In a fork checkout (`origin` is the fork), set `Prod-remote: upstream` for that repository or pass `--remote upstream`. Fetch and set the target remote default before checking; for squash merges or merge queues, pass the commit that landed. Pass `--plan-exception` for an explicit exception recorded in the plan. Pass `--active-incident <id>` only when the plan names an active incident covering this change.
