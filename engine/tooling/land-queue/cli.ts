@@ -1,4 +1,4 @@
-import { parseArgs, promisify } from "node:util";
+import { parseArgs } from "node:util";
 
 import { admit, withAncestors } from "./admission.ts";
 import { git, isSha, redact } from "./git-ops.ts";
@@ -22,6 +22,7 @@ export type CliDeps = Omit<WaitDeps, "github"> & {
     | "pullStatusRest"
     | "failureCommentsRest"
     | "openPullsRest"
+    | "overlapPulls"
     | "unresolvedThreadCount"
     | "queuedAtRest"
     | "postStatus"
@@ -35,12 +36,13 @@ export type CliDeps = Omit<WaitDeps, "github"> & {
     | "mergedPullsSinceRest"
   >;
   repo: string;
+  overlapDir?: string;
   runCheck?: Parameters<typeof reviewGate>[3];
   readState?: (() => QueueWal | null) | undefined;
   requiredPrChecks?: readonly string[] | undefined;
 };
 const USAGE =
-  "usage: enqueue <pr> --head <sha> [--risk low|medium|high] [--ref <ref>] [--plan-ref <slug>] [--repo-name <name>] [--repo-dir <dir>] [--mechanical-release] [--urgent] | withdraw <pr> | status [--json] | metrics [--hours <n>] [--json] | wait <pr>... [--head <sha>] [--interval <sec>] [--timeout <sec>] [--json]\n" +
+  "usage: enqueue <pr> --head <sha> [--risk low|medium|high] [--ref <ref>] [--plan-ref <slug>] [--repo-name <name>] [--repo-dir <dir>] [--mechanical-release] [--urgent] | overlap <pr> --head <sha> | withdraw <pr> | status [--json] | metrics [--hours <n>] [--json] | wait <pr>... [--head <sha>] [--interval <sec>] [--timeout <sec>] [--json]\n" +
   "wait exit codes: merged=0 ejected=1 error=2 head-changed=3 withdrawn=4 closed=5 timeout=8";
 type RestPull = Pick<PullSnapshot, "number" | "headSha" | "labels">;
 const WORKFLOW = "land-queue.yml";
@@ -142,6 +144,7 @@ async function enqueue(
     out(
       `next: run in background: node engine/tooling/land-queue/cli.ts wait ${n} --head ${head} (stop watching #${n} in other PR-watch tools)`,
     );
+  await (await import("./overlap.ts")).warnOverlap(n, head, deps, () => wal);
   return code;
 }
 async function status({ github, readState, out }: CliDeps, json: boolean) {
@@ -230,6 +233,7 @@ async function metrics(argv: readonly string[], { github, now = Date.now, out }:
   return 0;
 }
 export async function runCli(argv: readonly string[], deps: CliDeps): Promise<number> {
+  if (argv[0] === "overlap") return (await import("./overlap.ts")).runOverlap(argv.slice(1), deps);
   if (argv[0] === "wait") return waitForQueue(argv.slice(1), deps, USAGE);
   if (argv[0] === "metrics") return metrics(argv.slice(1), deps);
   const { values, positionals } = parseArgs({
@@ -274,8 +278,6 @@ if (import.meta.main) {
       repo,
       readState: url === "origin" ? undefined : () => readWal(process.cwd(), "origin").wal,
       out: (line) => console.log(line),
-      sleep: promisify(setTimeout),
-      now: Date.now,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

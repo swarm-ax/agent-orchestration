@@ -37,6 +37,15 @@ type Node = Omit<PullSnapshot, "labels"> & {
   reviewThreads: Page<{ isResolved: boolean }>;
   timelineItems: { nodes: { createdAt: string; label: { name: string } }[] };
 };
+export type OverlapPull = Pick<
+  PullSnapshot,
+  "number" | "state" | "isFork" | "headSha" | "headRef" | "baseRef"
+> & {
+  baseSha: string;
+  changedFiles: number;
+  labels: Page<{ name: string }>;
+  files: Page<{ path: string; changeType: string }> | null;
+};
 const UNSTARTED = ["queued", "pending", "waiting", "requested"];
 const PAGE = "pageInfo{hasNextPage endCursor}";
 const THREADS = `reviewThreads(first:100){${PAGE} nodes{isResolved}}`;
@@ -182,10 +191,16 @@ function build(options: Options) {
   }
   const request = async <T>(verb: string, path: string, body?: object, retry?: boolean) =>
     (await requestPage<T>(verb, path, body, retry)).data;
-  async function query<T>(text: string, variables: object): Promise<T> {
+  async function query<T>(text: string, variables: object, window?: RestWindow): Promise<T> {
     const body = { query: text, variables: { owner, name, ...variables } };
     type Result = { data?: { repository: T }; errors?: unknown };
-    const result = await request<Result>("POST", "/graphql", body, true);
+    const { data: result } = await requestPage<Result>(
+      "POST",
+      "/graphql",
+      body,
+      window === undefined,
+      window,
+    );
     if (result.errors === undefined && result.data) return result.data.repository;
     const cause = isRateLimit(result.errors) ? "failed (rate limit exhausted)" : "failed";
     throw new Error(
@@ -277,6 +292,33 @@ function build(options: Options) {
     async pull(number: number): Promise<PullSnapshot> {
       const text = inRepo("$number:Int!", `pullRequest(number:$number){${FIELDS}}`);
       return snapshot((await query<{ pullRequest: Node }>(text, { number })).pullRequest);
+    },
+    async overlapPulls(number: number, head: string): Promise<OverlapPull[]> {
+      const text = inRepo(
+        "$after:String,$number:Int!",
+        `
+        pullRequest(number:$number){headSha:headRefOid}
+        pullRequests(states:OPEN,first:50,after:$after,orderBy:{field:CREATED_AT,direction:ASC}){
+          ${PAGE} nodes{number state isFork:isCrossRepository headSha:headRefOid headRef:headRefName
+            baseRef:baseRefName baseSha:baseRefOid changedFiles
+            labels(first:100){${PAGE} nodes{name}} files(first:100){${PAGE} nodes{path changeType}}}}
+      `,
+      );
+      type Found = { pullRequest: { headSha: string } | null; pullRequests: Page<OverlapPull> };
+      const window = { deadline: now() + 8_000, signal: AbortSignal.timeout(8_000) };
+      const pulls: OverlapPull[] = [];
+      const seen = new Set<string | null>();
+      let after: string | null = null;
+      while (seen.size < 10 && !seen.has(after)) {
+        seen.add(after);
+        const { pullRequest, pullRequests }: Found = await query(text, { number, after }, window);
+        if (pullRequest?.headSha !== head)
+          throw new Error("requested head changed or PR is missing");
+        pulls.push(...pullRequests.nodes);
+        if (!pullRequests.pageInfo.hasNextPage) return pulls;
+        after = pullRequests.pageInfo.endCursor;
+      }
+      throw new Error("open PR pagination is incomplete");
     },
     async openPulls(after: string | null = null): Promise<PullSnapshot[]> {
       const text = inRepo("$after:String", OPEN);

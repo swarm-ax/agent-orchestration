@@ -78,6 +78,8 @@ function forge(setup: Setup = {}) {
           query: string;
           variables: { number: number };
         };
+        if (query.includes("pullRequests(states:OPEN"))
+          return Promise.resolve(Response.json(LIMIT));
         assert.match(query, THREADS_QUERY);
         const nodes = threads[variables.number];
         const reviewThreads = { nodes, pageInfo: { hasNextPage: false } };
@@ -131,13 +133,14 @@ const PASSING = {
 void test("enqueue lands a clean pull while GraphQL is exhausted", async () => {
   const f = forge();
   assert.equal(await f.run(...enqueue), 0);
-  assert.deepEqual(f.lines, [
+  assert.deepEqual(f.lines.slice(0, -1), [
     `enqueued: #5 head=${HEAD} label=land`,
     `next: run in background: node engine/tooling/land-queue/cli.ts wait 5 --head ${HEAD} (stop watching #5 in other PR-watch tools)`,
   ]);
   assert.deepEqual(f.reads.slice(0, 2), ["GET pulls/5", "GET pulls/5/comments?per_page=1"]);
   assert.deepEqual(f.writes, [`POST statuses/${HEAD}`, "PATCH pulls/5", "POST issues/5/labels"]);
-  assert.equal(f.graphql(), 0);
+  assert.equal(f.graphql(), 1);
+  assert.match(f.lines.at(-1) ?? "", /read incomplete/u);
 });
 
 void test("enqueue never assumes that review comments are resolved", async () => {
@@ -153,7 +156,7 @@ void test("enqueue never assumes that review comments are resolved", async () =>
   assert.deepEqual([open.lines, open.writes], [["rejected: #5 unresolved-threads"], []]);
   const resolved = forge({ comments, threads: { 5: [{ isResolved: true }] } });
   assert.equal(await resolved.run(...enqueue), 0);
-  assert.equal(resolved.graphql(), 1);
+  assert.equal(resolved.graphql(), 2);
 });
 
 void test("enqueue rejects a pull whose REST metadata is not admissible", async () => {
@@ -213,7 +216,7 @@ void test("a stacked enqueue checks its open ancestors and no other pull", async
     checked,
     [5, 4, 3].map((n) => `GET pulls/${n}/comments?per_page=1`),
   );
-  assert.equal(f.graphql(), 0);
+  assert.equal(f.graphql(), 1);
   const unknown = forge({ pulls, comments: { 3: [{ id: 1 }] } });
   await assert.rejects(unknown.run(...enqueue), /rate limit exhausted/u);
   assert.deepEqual(unknown.writes, []);

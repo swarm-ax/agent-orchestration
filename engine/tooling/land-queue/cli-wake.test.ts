@@ -81,7 +81,7 @@ function queue({ statuses = [], fail, pulls = [pull(5)], wal }: Setup = {}) {
     wakeWorkflow: actions.wakeWorkflow,
     ...restStubs,
   };
-  const readState = wal === undefined ? undefined : () => wal;
+  const readState = () => wal ?? null;
   const deps = {
     runCheck: () => "b".repeat(40),
     github,
@@ -129,6 +129,7 @@ void test("enqueue leaves an unstarted run to read the label", async () => {
       assert.deepEqual(q.lines, [
         `enqueued: #5 head=${HEAD} label=${argv.includes("--urgent") ? "land-urgent" : "land"}`,
         `next: run in background: node engine/tooling/land-queue/cli.ts wait 5 --head ${HEAD} (stop watching #5 in other PR-watch tools)`,
+        "overlap: no overlaps for #5",
       ]);
     }
 });
@@ -152,7 +153,7 @@ void test("a failed wake names the retry command and hides the token", async () 
     assert.equal(await q.run(...enqueue), 1, fail);
     assert.match(q.lines[0] ?? "", /^enqueued: #5 /u);
     const error = q.lines[1] ?? "";
-    assert.equal(q.lines.length, 2);
+    assert.equal(q.lines.at(-1), "overlap: no overlaps for #5");
     assert.ok(error.includes(RETRY) && error.includes(`GitHub ${fail} `), error);
     assert.ok(error.includes("(403)") && !error.includes(TOKEN), error);
     assert.equal(q.posts(), fail === "POST" ? 1 : 0);
