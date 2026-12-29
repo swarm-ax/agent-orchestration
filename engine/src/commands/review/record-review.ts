@@ -1,6 +1,6 @@
 import { capStep, type CapHistory, type CapHooks, type Coordinates } from "./cap-flow.ts";
 import { put, truthy, type Row } from "./projection.ts";
-import { withReviewSnapshot, type ReviewsLock } from "./record-snapshot.ts";
+import { withReviewSnapshot, type PrepareReview, type ReviewsLock } from "./record-snapshot.ts";
 import {
   deferBeforeLock,
   reviewCheckoutNames,
@@ -62,7 +62,8 @@ export interface RecordPorts extends ViewPorts {
   /** The reviews lock: `nodeLocks` over the file Python's `reviews_lock` takes, unless injected. */
   readonly locks?: ReviewsLock & { readonly lockWaitMs?: number; readonly limitMs?: number };
   readonly env?: Readonly<Record<string, string | undefined>>;
-  readonly preflight?: () => void;
+  readonly preflight?: PrepareReview;
+  readonly accepted?: () => void;
   /** `os.path.realpath(path)`. */
   readonly realpath: (path: string) => string;
   /** `os.makedirs(folder, exist_ok=True)`. */
@@ -227,8 +228,8 @@ export function recordReview(input: RecordInput, ports: RecordPorts): RecordedTu
     repoTransfers: ports.repoTransfers,
     legacyItemRefs: ports.legacyItemRefs,
   };
-  return withReviewSnapshot(input.path, ports, target, () => {
-    ports.preflight?.();
+  const result = withReviewSnapshot(input.path, ports, target, (lines, current) => {
+    ports.preflight?.(lines, current);
     const entries = deferBeforeLock(ports)();
     const view = reviewView(input.record, input.aliases, ports, entries, new Set(names));
     if (view.kind === "invalid") return unchanged(invalid(view.message));
@@ -236,4 +237,6 @@ export function recordReview(input: RecordInput, ports: RecordPorts): RecordedTu
       ? reviewRound(input, view, ports)
       : selfReview(input, view, ports);
   });
+  ports.accepted?.();
+  return result;
 }

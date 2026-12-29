@@ -19,6 +19,8 @@ function setup(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), "reviews-lock-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const state = { now: 0, waits: 0, onWait: (_waits: number): void => undefined };
+  // Integral sleep steps keep the mock clock from stalling on a sub-ULP timeout remainder.
+  t.mock.method(Math, "random", () => 0.5);
   t.mock.method(performance, "now", () => state.now);
   t.mock.method(Atomics, "wait", (_a: unknown, _i: unknown, _v: unknown, ms: number) => {
     state.now += ms;

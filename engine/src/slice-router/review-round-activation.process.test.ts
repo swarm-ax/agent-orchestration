@@ -502,7 +502,12 @@ void test("non-git self-review keeps the native local path", () => {
   writeFileSync(join(sb.home, "AGENTS.md"), "## Orchestration\n- Repo-name: demo\n");
   const result = dispatchSliceB(
     "review-round",
-    ["--self", "--ref", "topic", "--run-id", "s1", "--repo-dir", sb.home, "--ledger", sb.ledger],
+    ["--self", "--ref", "topic", "--run-id", "s1", "--repo", "demo"].concat([
+      "--repo-dir",
+      sb.home,
+      "--ledger",
+      sb.ledger,
+    ]),
     {
       cwd: sb.home,
       route: {
@@ -535,20 +540,20 @@ for (const scenario of ["unrelated", "retry", "contended"] as const) {
       return wait(...args);
     });
     t.mock.method(DatabaseSync.prototype, "exec", function (this: DatabaseSync, sql: string) {
+      exec.call(this, sql);
       if (sql === "BEGIN IMMEDIATE" && this.location()?.endsWith(".reviews.lock.sqlite")) {
         locks++;
         if (locks === 1 || scenario === "contended") {
           const row = {
             event: "select",
             role: "reviewer",
-            repo: "demo",
-            ref: scenario === "unrelated" ? "PR-99" : "PR-12",
+            repo: scenario === "unrelated" ? "elsewhere" : "demo",
+            ref: scenario === "unrelated" ? "PR-99" : "topic",
             run_id: `race-${locks}`,
           };
           writeFileSync(sb.ledger, JSON.stringify(row) + "\n", { flag: "a" });
         }
       }
-      return exec.call(this, sql);
     });
     try {
       const result = dispatchSliceB(
@@ -556,7 +561,7 @@ for (const scenario of ["unrelated", "retry", "contended"] as const) {
         [
           "--self",
           "--ref",
-          "PR-12",
+          "topic",
           "--run-id",
           "s1",
           "--repo-dir",

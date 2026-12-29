@@ -15,7 +15,6 @@ import {
   persistGovernanceSummaries,
   type LedgerScan,
 } from "./entry-e1.ts";
-import { rejectMalformed } from "./ledger-read.ts";
 import { Defer } from "./report-text.ts";
 import { reviewsLockBudget, underReviewsLock, type ReviewsLock } from "./reviews-lock.ts";
 import {
@@ -40,23 +39,6 @@ type Ports = {
 function fail(_kind: string, reason: string): never {
   throw new Defer(reason);
 }
-function archiveText(value: unknown): string {
-  if (Object.is(value, -0)) return "-0";
-  if (typeof value === "number" && !Number.isSafeInteger(value))
-    throw new Defer("an imprecise review archive number");
-  if (Array.isArray(value)) return `[${value.map(archiveText).join(",")}]`;
-  if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if ("\0float" in value) {
-    const n = value["\0float"];
-    const token = Object.is(n, -0) ? "-0" : String(n);
-    return token.includes("e") || token.includes(".") ? token : token + ".0";
-  }
-  const fields = Object.entries(value).map(
-    ([key, item]) => JSON.stringify(key) + ":" + archiveText(item),
-  );
-  return `{${fields.join(",")}}`;
-}
-
 function isUsage(text: string): boolean {
   try {
     const row: unknown = JSON.parse(text);
@@ -89,16 +71,17 @@ type LedgerView = ReturnType<typeof activeLines>;
 export function readReviewLines(scan: LedgerScan, env: Env, save = true): LedgerView {
   if (env.PYTHONINTMAXSTRDIGITS !== undefined && scan.archives.length > 0)
     throw new Defer("review archive needs the configured JSON integer limit");
-  const batch = loadGovernanceArchives(scan.archives, env, { maxRetainedChars: RETAINED });
+  const batch = loadGovernanceArchives(scan.archives, env, {
+    reviewLines: true,
+    maxRetainedChars: RETAINED,
+  });
   if (batch.retainedExceeded) throw new Defer("review archives exceed retention");
-  if (batch.firstMalformed)
-    rejectMalformed(batch.firstMalformed.archivePath, batch.firstMalformed.line);
-  const archived = batch.entries.map(([pos, row]) => ({
-    pos,
-    text: archiveText(row),
-    segment: scan.real,
-    number: pos + 1,
-  }));
+  const archived = batch.entries.map(([pos, row]) => {
+    const { text, archivePath: segment, number } = row;
+    if (typeof text !== "string" || typeof segment !== "string" || typeof number !== "number")
+      throw new Defer("invalid cached review line");
+    return { pos, text, segment, number };
+  });
   const active = activeLines(scan.readActiveChunks(), batch.lineCount, 0, scan.real);
   const lines = bounded([...archived, ...active.lines]);
   if (save) persistGovernanceSummaries(batch.pending, env);
@@ -138,11 +121,13 @@ function lock(path: string, ports: Ports, locks: ReviewsLock, expected: string, 
     work();
   });
 }
+export type PrepareReview = (lines: readonly LedgerLine[], current: () => boolean) => void;
+
 export function withReviewSnapshot<T>(
   path: string,
   ports: Ports,
   target: RelevanceTarget,
-  prepare: () => () => T,
+  prepare: (lines: readonly LedgerLine[], current: () => boolean) => () => T,
 ): T {
   const abs = resolve(path);
   const env = ports.env ?? process.env;
@@ -153,11 +138,12 @@ export function withReviewSnapshot<T>(
   let conflicts = 0;
   let last: ReturnType<typeof snapshot>;
   function commit(view: NonNullable<typeof last>): { answer: T } | undefined {
-    const finish = withLedgerSnapshot(path, view.lines, prepare);
+    const current = () =>
+      unaffectedTail(view.before, captureLedgerRevision(view.real), view.real, invalidates);
+    const finish = withLedgerSnapshot(path, view.lines, () => prepare(view.lines, current));
     let result: { answer: T } | undefined;
     lock(abs, ports, locks, view.real, () => {
-      if (!unaffectedTail(view.before, captureLedgerRevision(view.real), view.real, invalidates))
-        return;
+      if (!current()) return;
       ports.refresh();
       result = { answer: finish() };
     });

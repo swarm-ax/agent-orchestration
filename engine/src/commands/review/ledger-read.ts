@@ -107,7 +107,7 @@ function parsed(text: string): Readonly<Record<string, unknown>> | undefined {
 }
 
 /** The kept row's value, read once with the check for repeated keys, which defer. */
-function unique(line: string): PyJson {
+export function reviewJson(line: string): PyJson {
   try {
     return pyJsonLoads(line, true);
   } catch (error) {
@@ -125,14 +125,14 @@ function decoded(line: string, options: ReadOptions): PyObject | undefined | nul
     return undefined;
   let value;
   try {
-    value = quick === undefined ? pyJsonLoads(line) : unique(line);
+    value = quick === undefined ? pyJsonLoads(line) : reviewJson(line);
   } catch (error) {
     if (error instanceof JsonDecodeError) return null;
     throw error;
   }
   if (!isDict(value)) return null;
   if (!asked(value.get("event"))) return undefined;
-  if (quick === undefined) unique(line);
+  if (quick === undefined) reviewJson(line);
   return value;
 }
 

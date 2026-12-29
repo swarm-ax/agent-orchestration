@@ -179,8 +179,9 @@ export function runCapLock<T>(
       refresh: opts.admission?.verify ?? (() => undefined),
     },
     { targetRepos: [t.repo], targetRefs: [t.ref], aliases: cap.al },
-    () => {
+    (lines, current) => {
       try {
+        opts.admission?.prepare(t.repo, lines, current);
         const write = prepare();
         prepared = true;
         return write;

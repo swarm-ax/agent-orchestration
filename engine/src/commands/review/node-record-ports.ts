@@ -21,12 +21,10 @@ let dryRecord = false;
 function memoizeCheckout(ports: RecordPorts): RecordPorts {
   const ids = new Map<string, ReturnType<RecordPorts["checkoutIdentity"]>>();
   const patches = new Map<string, ReturnType<RecordPorts["cap"]["patch"]["patchId"]>>();
-  let refs: string[] | undefined;
   let head: { v: ReturnType<RecordPorts["turn"]["checkoutHead"]> } | undefined;
   let policy: { v: ReturnType<RecordPorts["cap"]["roundPolicy"]> } | undefined;
   return {
     ...ports,
-    refRows: (names) => (refs ??= [...ports.refRows(names)]),
     checkoutIdentity: (rev) => {
       const k = typeof rev === "string" ? rev : "\0";
       const hit = ids.get(k);
@@ -89,6 +87,7 @@ export function runNodeRecord(inp: RecordInput, ports: RecordPorts): RecordedTur
   } catch (error) {
     if (error instanceof h.Changed) throw error;
     const why = error instanceof h.Defer ? error.message : h.deferralReason(error);
+    if (why === "the ledger changed meanwhile") throw error;
     if (why !== undefined) {
       return {
         kind: "invalid",
@@ -115,6 +114,7 @@ export function nodeRecordPorts(
 ): RecordPorts {
   const { a, repoDir: dir, repo, assets, env, cwd, print, retry } = o;
   const [git, files] = [io.checkoutGit({ cwd: dir, env }), io.forge.nodeStateFiles(cwd)];
+  const historyLines: string[] = [];
   let seen = new Set<string>([repo]);
   const ev: RecordPorts["tail"]["evidence"] = (eff, t, v) =>
     h.validateReviewEvidence({
@@ -148,7 +148,7 @@ export function nodeRecordPorts(
           commandArgs: a,
         },
         (line) => {
-          if (!dryRecord) print(line);
+          if (!dryRecord) historyLines.push(line);
         },
       ),
     implementerRuns: () =>
@@ -165,6 +165,11 @@ export function nodeRecordPorts(
     legacyItemRefs: h.preference(assets.map, "review.legacy_item_refs"),
     realpath: (f) => files.realpath(f),
     makedirs: (d) => mkdirSync(d, { recursive: true }),
+    preflight: (lines, current) => {
+      historyLines.length = 0;
+      o.admission?.prepare(repo, lines, current);
+    },
+    accepted: () => historyLines.splice(0).forEach(print),
     refresh: o.admission?.verify ?? (() => undefined),
     checkoutIdentity: (rev) => {
       const ids = checkoutIdentity(

@@ -60,6 +60,7 @@ export type ArchiveBatch = Acc & {
   readonly pending: readonly PendingArchiveWrite[];
 };
 export type LoadOptions = {
+  readonly reviewLines?: boolean;
   readonly stopOnInvalid?: boolean;
   readonly maxRetainedChars?: number;
   readonly afterRead?: () => void;
@@ -663,12 +664,42 @@ const GOV_SPEC: ReducedArchiveSpec<GovernanceArchiveSummary> = {
   },
 };
 
+// Review readers apply their own strict/lax and exact JSON rules to these physical lines.
+const REVIEW_SPEC: ReducedArchiveSpec<GovernanceArchiveSummary> = {
+  ...GOV_SPEC,
+  id: "review-lines",
+  version: 1,
+  reduce(fd) {
+    const entries: GovernanceArchiveEntry[] = [];
+    let [lineCount, retainedChars] = [0, 0];
+    scanArchiveLines(fd, (block, from, to) => {
+      const offset = lineCount++;
+      const text = block.toString("utf8", from, to);
+      if (text.includes("usage")) {
+        try {
+          const row: unknown = JSON.parse(text);
+          if (isObj(row) && row.event === "usage") return;
+        } catch {
+          // Preserve malformed lines for the reader's validation mode.
+        }
+      }
+      retainedChars += text.length;
+      entries.push([offset, { text }]);
+    });
+    return { entries, lineCount, retainedChars, malformedLine: null };
+  },
+};
+
 export function loadGovernanceArchive(
   archivePath: string,
   env: Env = process.env,
-  options: Pick<LoadOptions, "afterRead" | "nowNs"> = {},
+  options: Pick<LoadOptions, "afterRead" | "nowNs" | "reviewLines"> = {},
 ): LoadedGovernanceArchive {
-  const { value: summary, hit, pending } = loadArchiveReduced(archivePath, GOV_SPEC, env, options);
+  const {
+    value: summary,
+    hit,
+    pending,
+  } = loadArchiveReduced(archivePath, options.reviewLines ? REVIEW_SPEC : GOV_SPEC, env, options);
   return { archivePath, summary, hit, ...(pending !== undefined ? { pending } : {}) };
 }
 
@@ -685,7 +716,12 @@ export function loadGovernanceArchives(
     hits += Number(hit);
     misses += Number(!hit);
     if (item !== undefined) pending.push(item);
-    for (const [offset, row] of summary.entries) entries.push([lineCount + offset, row]);
+    for (const [offset, row] of summary.entries) {
+      entries.push([
+        lineCount + offset,
+        options.reviewLines ? { ...row, archivePath, number: offset + 1 } : row,
+      ]);
+    }
     lineCount += summary.lineCount;
     retainedChars += summary.retainedChars;
     if (options.maxRetainedChars !== undefined && retainedChars > options.maxRetainedChars) {

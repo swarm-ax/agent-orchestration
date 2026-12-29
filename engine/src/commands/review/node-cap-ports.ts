@@ -221,7 +221,10 @@ export function nodeRoundCapPorts(a: rev.Row, o: Opts): rev.RoundPorts<Gate> {
       const cap = capFlow(hc, inp, ctx.retry, names);
       return runNodeRecord(inp, {
         ...br,
-        preflight: () => precheckRecord(hc, inp, o),
+        preflight: (lines, current) => {
+          br.preflight?.(lines, current);
+          precheckRecord(hc, inp, o);
+        },
         checkoutIdentity: (id) => track(br.checkoutIdentity(id)),
         refRows: (ns) => (track(ns), track(br.refRows(ns))),
         cap: ctx.lineageStart === undefined ? cap : { ...cap, lineageStart: ctx.lineageStart },
