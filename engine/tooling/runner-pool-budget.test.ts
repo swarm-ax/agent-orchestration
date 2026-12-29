@@ -90,15 +90,92 @@ void test("two busy lanes with a busy peer stay inside the fair share", () => {
 });
 
 void test("fixed jobs that have not started are reserved once", () => {
-  assert.equal(budget(0, 40), budget(PRE_SELECTION_FIXED_JOBS, 40));
-  assert.equal(budget(PRE_SELECTION_FIXED_JOBS, 40), 10);
+  assert.equal(budget(0, 40), 12);
+  assert.equal(budget(PRE_SELECTION_FIXED_JOBS, 40), 11);
+  assert.ok(0 + FIXED_LANE_JOBS + budget(0, 40) + MIN_QUEUE_SHARDS + FIXED_LANE_JOBS <= FAIR_SHARE);
+  const tighter = { ...config, poolCapacity: 52 };
+  const tighterBudget = (own: number) => decideQueueShards(tighter, snapshot(own, 40)).maxShards;
+  assert.equal(tighterBudget(0), 8);
+  assert.equal(tighterBudget(3), 8);
+  assert.equal(tighterBudget(PRE_SELECTION_FIXED_JOBS), 8);
 });
 
-void test("a second lane that is still starting keeps this lane at six shards", () => {
-  assert.equal(budget(9, 40), MAX_TWO_LANE_SHARDS);
-  // Above six, the free slots must cover both lanes in full.
-  assert.equal(budget(9, 14), 7);
+void test("a second lane that is still starting reserves minimum shards without double-counting", () => {
+  assert.equal(budget(9, 40), 8);
+  assert.equal(budget(9, 14), 12);
   assert.equal(budget(9, 5), MAX_QUEUE_SHARDS);
+});
+
+void test("live run 53238523547 avoids the sharedPool double-count and peer cliff", () => {
+  assert.equal(budget(26, 1), 10);
+  assert.ok(budget(23, 0) - budget(23, 1) <= 1);
+});
+
+void test("simultaneous selectors at low ownDemand stay inside targetCap", () => {
+  assert.equal(budget(5, 20), 11);
+  assert.ok(4 + 2 * (budget(5, 20) + POST_SELECTION_FIXED_JOBS) <= FAIR_SHARE);
+  assert.equal(budget(4, 20), 11);
+  assert.ok(3 + 2 * (budget(4, 20) + POST_SELECTION_FIXED_JOBS) <= FAIR_SHARE);
+});
+
+void test("exhaustive grid sweep enforces pool cap, simultaneous cap, monotonicity, and continuity", () => {
+  const usable = config.poolCapacity - config.burstReserve;
+  let maxPeerCliff = 0;
+  for (let own = 0; own <= 80; own++) {
+    const fixedLaneJobs = POST_SELECTION_FIXED_JOBS + Math.max(0, PRE_SELECTION_FIXED_JOBS - own);
+    for (let peerDemand = 0; peerDemand <= 100; peerDemand++) {
+      const targetCap = Math.min(usable, Math.max(FAIR_SHARE, usable - peerDemand));
+      const shards = budget(own, peerDemand);
+      assert.ok(
+        shards <= MIN_QUEUE_SHARDS || own + fixedLaneJobs + shards <= targetCap,
+        `single-lane cap: own=${own} peer=${peerDemand} shards=${shards} targetCap=${targetCap}`,
+      );
+      if (own >= 1) {
+        const otherJobs = own - 1;
+        assert.ok(
+          shards <= MIN_QUEUE_SHARDS ||
+            otherJobs + 2 * (shards + POST_SELECTION_FIXED_JOBS) <= targetCap,
+          `simultaneous cap: own=${own} peer=${peerDemand} shards=${shards} targetCap=${targetCap}`,
+        );
+      }
+      if (own < 80) {
+        assert.ok(
+          shards >= budget(own + 1, peerDemand),
+          `mono own: own=${own} peer=${peerDemand} shards=${shards} next=${budget(own + 1, peerDemand)}`,
+        );
+      }
+      if (peerDemand < 100) {
+        const nextPeer = budget(own, peerDemand + 1);
+        assert.ok(
+          shards >= nextPeer,
+          `mono peer: own=${own} peer=${peerDemand} shards=${shards} next=${nextPeer}`,
+        );
+        maxPeerCliff = Math.max(maxPeerCliff, shards - nextPeer);
+      }
+    }
+  }
+  assert.ok(maxPeerCliff <= 1, `maxPeerCliff=${maxPeerCliff}`);
+});
+
+void test("sequential two-lane arrival keeps the second lane at minimum shards inside targetCap", () => {
+  const usable = config.poolCapacity - config.burstReserve;
+  for (let own0 = 5; own0 <= 40; own0++) {
+    for (let peerDemand = 0; peerDemand <= 50; peerDemand++) {
+      const s0 = budget(own0, peerDemand);
+      if (s0 <= MAX_TWO_LANE_SHARDS) continue;
+      const targetCap = Math.min(usable, Math.max(FAIR_SHARE, usable - peerDemand));
+      const own1 = own0 + POST_SELECTION_FIXED_JOBS + s0 + PRE_SELECTION_FIXED_JOBS;
+      const s1 = budget(own1, peerDemand);
+      assert.ok(
+        s1 >= MIN_QUEUE_SHARDS,
+        `seq min: own0=${own0} peer=${peerDemand} s0=${s0} s1=${s1}`,
+      );
+      assert.ok(
+        own0 + POST_SELECTION_FIXED_JOBS + s0 + FIXED_LANE_JOBS + s1 <= targetCap,
+        `seq cap: own0=${own0} peer=${peerDemand} s0=${s0} s1=${s1} targetCap=${targetCap}`,
+      );
+    }
+  }
 });
 
 void test("the budget never takes the lane past the fair share", () => {
@@ -222,8 +299,8 @@ void test("an unreadable pool gives the static budget and a notice", async (t) =
   }
 });
 
-void test("more than fifteen active runs read cleanly without runs-truncated", async (t) => {
-  const activeRuns = Array.from({ length: 20 }, (_, i) => ({ id: 100 + i }));
+void test("more than sixty active runs read cleanly without runs-truncated", async (t) => {
+  const activeRuns = Array.from({ length: 75 }, (_, i) => ({ id: 100 + i }));
   const { shards, stderr } = await captured(t, () =>
     readQueueShardBudget(CONFIG_PATH, env, (url) => {
       if (url.includes(`/repos/${peer}/`)) {
@@ -245,8 +322,8 @@ void test("more than fifteen active runs read cleanly without runs-truncated", a
     }),
   );
   assert.doesNotMatch(stderr, /runs-truncated/u);
-  assert.equal(stderr, `runner-pool: own=20 peer=0 max-shards=${MAX_QUEUE_SHARDS}`);
-  assert.equal(shards, MAX_QUEUE_SHARDS);
+  assert.equal(stderr, `runner-pool: own=75 peer=0 max-shards=${MIN_QUEUE_SHARDS}`);
+  assert.equal(shards, MIN_QUEUE_SHARDS);
 });
 
 void test("a stalled API stops at the request timeout", async (t) => {
