@@ -1,12 +1,18 @@
 // Admission and observation for follow-ups during probe (#618 O3).
+import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import type { YamlMap } from "../../core/yaml.ts";
 import { strip } from "../../core/yaml.ts";
 import { parseTime } from "../../reviewer-selection/quota.ts";
+import { skillFile } from "../../skill-dir.ts";
 import { deferNow } from "../shared/result.ts";
 import { editFollowups } from "./followups-edit.ts";
 import { stampUnseen } from "./followups-read.ts";
 
 export { hasInvalidGroupValues } from "./probe-merge.ts";
+
+export function probeHelpCommand(): string {
+  return `python3 ${[skillFile("scripts/orch.py"), "probe", "--help"].map(shellQuote).join(" ")}`;
+}
 
 const UTC = { ms: 0, offsetMinutes: 0 };
 const DATES = ["recorded_at", "after", "seen_at"];
