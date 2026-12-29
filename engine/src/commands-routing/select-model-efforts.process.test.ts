@@ -90,18 +90,18 @@ const handled: Case[] = [
       pool("codex", 'model_efforts: {"GPT-6.2 Sol": [high]}'),
     ),
   },
+  {
+    name: "override blocks only offer from reaching tier",
+    args: ["--available", "claude:claude-opus-5-5", "--complexity", "hard", "--risk", "low"],
+    assets: assets(pool("claude", "model_efforts: {claude-opus-5-5: [low]}")),
+    python: "no tier match: ask the user",
+  },
   refusal("valid canonical id model_efforts", "model_efforts: {gpt-6-2-sol: [low, high]}"),
   refusal("valid alias model_efforts", 'model_efforts: {"GPT-6.2 Sol": [medium]}'),
   refusal("empty model_efforts", "model_efforts: {}"),
 ];
 
 const deferred: Case[] = [
-  {
-    name: "override blocks only offer from reaching tier",
-    args: ["--available", "claude:claude-opus-5-5", "--complexity", "hard", "--risk", "low"],
-    assets: assets(pool("claude", "model_efforts: {claude-opus-5-5: [low]}")),
-    reason: "no offer meets the tier",
-  },
   {
     name: "ranking invalid model_efforts list",
     args: work("standard", "low"),

@@ -448,7 +448,6 @@ const deferred: Case[] = [
   },
   { name: "ignored coordination", args: work("hard", "low", "--coordination", "1"), assets: plain },
   { name: "run id", args: work("standard", "low", "--run-id", "auto"), assets: plain },
-  { name: "nothing meets the tier", args: offering("x:nope"), assets: plain },
   {
     name: "high risk review may wait",
     args: reviewerOf("claude-opus-5-5", "high"),

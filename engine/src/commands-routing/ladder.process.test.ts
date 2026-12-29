@@ -348,12 +348,6 @@ const deferred: Case[] = [
     assets: plain + "preferences:\n  tier_floors: {T1: 2147483648}\n",
   },
   {
-    name: "no offer meets the tier",
-    args: ladder("2", "x:nope"),
-    assets: plain,
-    python: "no tier match",
-  },
-  {
     name: "every pool exhausted",
     args: ladder("1", "claude:claude-opus-5-5"),
     assets: assets("  - id: claude\n    status: exhausted"),

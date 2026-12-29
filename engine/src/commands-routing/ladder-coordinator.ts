@@ -11,9 +11,9 @@ import { deferNow, type RoutingEnv } from "./types.ts";
 
 const asciiThread = pythonRegex(String.raw`^[!-~]{1,200}\Z`);
 const asciiSpace = pythonRegex(String.raw`[\t-\r ]`);
-const reportsTo = new Set(["reports to"]);
+export const reportsTo = new Set(["reports to"]);
 
-function stripTicks(value: string): string {
+export function stripTicks(value: string): string {
   let start = 0;
   let end = value.length;
   while (start < end && value[start] === "`") start += 1;
