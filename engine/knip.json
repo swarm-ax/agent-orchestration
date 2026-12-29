@@ -16,6 +16,7 @@
     "src/commands/retro/private-terms.ts!",
     "src/commands/retro/report-entries.ts!",
     "src/commands/retro/reservations.ts!",
+    "src/commands/worktrees/swarmready-adapter.ts!",
     "src/commands/worktrees/swarmready-bin.ts!",
     "src/native.ts!",
     "src/backlog/config.ts!",
@@ -40,6 +41,7 @@
     "tooling/select-process-tests.ts",
     "tooling/test-cli-bundle.ts",
     "tooling/**/*-probe.ts",
+    "src/commands/shared/identity-sources.ts!",
     "tooling/test-timing/rules.ts",
     "**/*.test.ts"
   ],

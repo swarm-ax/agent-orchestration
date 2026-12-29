@@ -190,3 +190,26 @@ export function automatic(
   const diff = git(["show", ...flags.split(" "), "--format=", next.head, "--"]);
   return diff.code === 0 && !diff.text.trim();
 }
+
+/** `dropped_base_merge` (orch_review_range_evidence.py): only a single clean two-parent merge of
+ *  the old base may disappear across a rebase. */
+export function droppedBaseMerge(
+  git: Git,
+  base: string,
+  oldMerges: ReadonlySet<string>,
+  newMerges: ReadonlySet<string>,
+): boolean {
+  const missing = [...oldMerges].filter((merge) => !newMerges.has(merge));
+  const added = [...newMerges].filter((merge) => !oldMerges.has(merge));
+  if (missing.length !== 1 || added.length > 0) return false;
+  const merge = missing[0] ?? "";
+  const parentsRes = git(["rev-list", "--parents", "-n", "1", merge]);
+  const pair = parentsRes.text.trim().split(" ").slice(1);
+  if (parentsRes.code !== 0 || pair.length !== 2 || pair[1] !== base) return false;
+  const anc = git(["merge-base", "--is-ancestor", pair[0] ?? "", base]);
+  if (anc.code !== 1) return false;
+  const flags =
+    "--remerge-diff --no-color --no-ext-diff --no-textconv --no-renames --binary --full-index --src-prefix=a/ --dst-prefix=b/ --unified=3 --submodule=short --ignore-submodules=none";
+  const diff = git(["show", ...flags.split(" "), "--format=", merge, "--"]);
+  return diff.code === 0 && diff.text.trim() === "";
+}

@@ -15,6 +15,13 @@ import { resolver, type Resolve } from "../../reviewer-selection/resolve.ts";
 import { norm } from "../../reviewer-selection/text.ts";
 import { deferNow } from "../selection/types.ts";
 
+export {
+  discoveryDriftLines,
+  expandDiscovery,
+  readDiscoveryText,
+  type DiscoveryDiff,
+} from "./check-discovery.ts";
+
 const PRINTABLE = pythonRegex(String.raw`^[ -~]*\Z`);
 const CAP = 10;
 

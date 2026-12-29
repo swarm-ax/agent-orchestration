@@ -1,11 +1,21 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 
 import { pythonRegex } from "../../parity/regex.ts";
 import { fixture, type Snapshot } from "./ownership-fixture.test.ts";
+import { repository } from "./ownership.ts";
 
 // Envelope and claim fields pinned to ownership.v1.schema.json at SwarmReady tools-v0.13.0.
 void test("ownership combines the three sources using exact ownership.v1 keys and one locator per claim", (t) => {
@@ -415,3 +425,11 @@ for (const [origin, header] of [
     ]);
   });
 }
+
+void test("a carriage return in the git common directory name is preserved", (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "orch-ownership-cr-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, "cr\rrepo");
+  execFileSync("git", ["init", repo], { stdio: "pipe" });
+  assert.equal(repository(repo), repo);
+});

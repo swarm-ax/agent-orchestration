@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { Defer } from "../../review/report-text.ts";
 import { parseForgeItem } from "../forge-item.ts";
 import type { ForgeItem } from "../forge-item.ts";
-import { githubReceiptKey, landingRefKey, legacyPrUrlKey } from "./entry.ts";
+import { githubReceiptKey, landingRefKey, legacyPrUrlKey, policyScope } from "./entry.ts";
 
 const DEFER = "defer";
 
@@ -239,4 +239,14 @@ void test("a ledger key is no number, and one cut at 64 characters is no alias (
     ["subgroup/a-rather-long-project-name-here#12", "subgroup/a-rather-long-project-name-here#12"],
   ])
     assert.equal(long(label), expected, label);
+});
+
+void test("forge policyScope uses the core ledger ref key for unscoped vs possible matching", () => {
+  const item = target("forge.example/team/example#7");
+  assert.equal(policyScope(item, "legacy ref"), "unscoped");
+  assert.equal(policyScope(item, "forge.example team example#7"), "possible");
+  assert.equal(policyScope(item, "forge.example-team-example#7"), "possible");
+  assert.equal(policyScope(item, "forge.example/team/example#7"), "canonical");
+  assert.equal(policyScope(item, "#7"), "possible");
+  assert.equal(policyScope(item, "#8"), "unrelated");
 });
