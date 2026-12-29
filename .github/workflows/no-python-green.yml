@@ -8,7 +8,10 @@ on:
       - tests/no_python_green.txt
       - tools/no_python_green*.py
       - tools/test_scratch.py
+      - tools/ci_diff_base.py
       - tests/test_*.py
+      - tests/_*.py
+      - tests/harness_fixture_evidence.py
       - engine/src/**
       - .nvmrc
       - .github/workflows/no-python-green.yml
