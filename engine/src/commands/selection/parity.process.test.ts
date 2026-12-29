@@ -167,10 +167,6 @@ const policyDiagnostics: [string, string][] = [
   ["invalid cap fix review", '- Review-options: {"looser": 1, "post_cap_fix_review": true}'],
 ];
 
-const deferredPolicy: [string, string][] = [
-  ["python-only regex", "- Known failures: /(?P<x>a)/ => rerun"],
-];
-
 const cases: Case[] = [
   classify("trivial", rubric(0, 0, 0, 0, 0, 0)),
   classify("trivial boundary", rubric(1, 0, 0, 2, 0, 1)),
@@ -564,7 +560,7 @@ const cases: Case[] = [
   policyCase("review required mode", policy("- Implement: a"), {
     args: ["--repo", ".", "--review-required", "yes"],
   }),
-  policyCase("repo directory missing", undefined, { args: ["--repo", "absent"], defers: true }),
+  policyCase("repo directory missing", undefined, { args: ["--repo", "absent"], exits: 2 }),
   surface("Unicode digits and whitespace in hours", [
     "--expected-hours",
     "\u00a0٤.٥\t",
@@ -711,7 +707,6 @@ const cases: Case[] = [
   classify("harness overlay", rubric(0, 0, 0, 0, 0, 1), {
     assets:
       "harnesses:\n  t3:\n    preferences:\n      orchestrator:\n        tiers:\n          1: T4\n",
-    defers: true,
     harness: "t3",
     says: "orchestrator: T4",
   }),
@@ -737,7 +732,6 @@ const cases: Case[] = [
     exits: 1,
     says: "action: fix the retro policy",
   }),
-  ...deferredPolicy.map(([name, line]) => policyCase(name, policy(line), { defers: true })),
   policyCase("source file exists", {
     ...policy("- High risk: source:src/a.ts"),
     "src/a.ts": "x\n",
@@ -805,7 +799,7 @@ const cases: Case[] = [
     args: ["--repo", ".", "--check"],
     exits: 1,
   }),
-  policyCase("repo is a file", { file: "x\n" }, { args: ["--repo", "file"], defers: true }),
+  policyCase("repo is a file", { file: "x\n" }, { args: ["--repo", "file"], exits: 2 }),
 ];
 
 function snapshot(dir: string, compareContents: boolean): string[] {
@@ -856,7 +850,7 @@ function run(
 ): SelectionResult {
   const env: SelectionEnv = { cwd: work, assetsPath: assets };
   return spec.kind === "classify"
-    ? runClassify(argv, env)
+    ? runClassify(argv, { ...env, env: processEnv })
     : spec.kind === "surface"
       ? runSurface(argv, { ...env, env: processEnv })
       : runPolicy(argv, { ...env, env: processEnv });

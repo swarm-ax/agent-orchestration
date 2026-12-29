@@ -74,11 +74,10 @@ const cases: Case[] = [
     })),
   ),
   {
-    name: "checkout alias with a missing directory defers without writes",
+    name: "checkout alias with a missing directory reports the correction without writes",
     args: ["--repo-dir", "missing"],
-    says: "",
+    says: "corrected example:",
     exits: 2,
-    defers: "--repo is not a directory",
   },
   {
     name: "checkout aliases repeated answer without writes",
@@ -103,7 +102,10 @@ const cases: Case[] = [
   catalog("not UTF-8 with --review-required", invalid, {
     args: ["--repo", ".", "--review-required", "yes"],
   }),
-  catalog("a model without an ID", "models:\n  - family: other\n"),
+  catalog("a model without an ID", "models:\n  - family: other\n", {
+    says: "KeyError: 'id'",
+    defers: "reviewer selection: a model has no id",
+  }),
   catalog("an integer Python refuses", `quirks: {x: ${"9".repeat(5000)}}\n`),
   catalog("a directory", "", {
     arrange: (_work, sandbox) => {
@@ -278,7 +280,6 @@ const cases: Case[] = [
     args: ["--repo", "~"],
     says: "no policy found",
     exits: 0,
-    defers: REPO,
   },
   {
     name: "repo: ~/ with =",
@@ -286,7 +287,6 @@ const cases: Case[] = [
     args: ["--repo=~/work"],
     says: "no policy found",
     exits: 0,
-    defers: REPO,
   },
   {
     name: "repo: two leading slashes",
@@ -294,15 +294,14 @@ const cases: Case[] = [
     args: ["--repo", "/SANDBOX/work"],
     says: "--repo //",
     exits: 1,
-    defers: REPO,
   },
   {
     name: "repo: .. after a missing directory",
     files: LINKED,
     args: ["--repo", "gone/.."],
-    says: "",
+    says: "Review: [doc](guide.md)",
     exits: 0,
-    defers: "--repo is not a directory",
+    defers: REPO,
   },
   {
     name: "repo: .. after a directory",
@@ -370,7 +369,7 @@ function boxed(spec: Partial<Case>, use: (box: Box) => void): void {
 const engine = (argv: string[], { sandbox, work, env }: Box): SelectionResult =>
   runPolicy(argv, { cwd: work, assetsPath: join(sandbox, "assets.yaml"), env });
 function python(argv: string[], { work, env }: Box): SelectionResult {
-  const options = { cwd: work, encoding: "utf8", env } as const;
+  const options = { cwd: work, encoding: "utf8", env: { ...env, AO_ENGINE: "python" } } as const;
   const run = spawnSync("python3", ["-I", orch, "policy", ...argv], options);
   return { kind: "handled", exitCode: run.status ?? -1, stdout: run.stdout, stderr: run.stderr };
 }
@@ -386,7 +385,10 @@ for (const spec of cases)
       assert.ok(expected.kind === "handled");
       if (spec.exits !== undefined)
         assert.equal(expected.exitCode, spec.exits, expected.stdout + expected.stderr);
-      assert.ok(expected.stdout.includes(spec.says), expected.stdout + expected.stderr);
+      assert.ok(
+        (expected.stdout + expected.stderr).includes(spec.says),
+        expected.stdout + expected.stderr,
+      );
       const pinned = { kind: "defer", reason: spec.defers };
       assert.deepEqual(actual, spec.defers === undefined ? expected : pinned);
     });
@@ -410,17 +412,19 @@ const unfollowed: [string, ...string[]][] = [
   ["file"],
 ];
 for (const [repo, ...rest] of unfollowed)
-  void test(`policy defers --repo ${repo.slice(0, 12)} ${rest.join(" ")}`, () => {
+  void test(`policy reports unfollowable --repo ${repo.slice(0, 12)} ${rest.join(" ")}`, () => {
     boxed({ files: { ...LINKED, file: "" } }, (box) => {
       const closed = join(box.work, "denied");
       fs.symlinkSync("loop", join(box.work, "loop"));
       fs.mkdirSync(closed, { mode: 0 });
       try {
         const argv = ["--repo", repo, ...(rest.length > 0 ? rest : ["--check"])];
-        sameAsOracle(argv, box);
+        const expected = sameAsOracle(argv, box);
         const given = [...argv];
         const actual = guardDefer(["policy", ...argv], () => engine(argv, box));
-        assert.deepEqual(actual, { kind: "defer", reason: "--repo is not a directory" });
+        const shape =
+          repo === "file" || repo === "loop" ? expected : { kind: "defer", reason: REPO };
+        assert.deepEqual(actual, shape);
         assert.deepEqual(argv, given);
       } finally {
         fs.chmodSync(closed, 0o700);
@@ -429,7 +433,7 @@ for (const [repo, ...rest] of unfollowed)
   });
 
 /** The whole CLI, fallback included, against `orch.py`; it must leave no failure marker. */
-function sameAsOracle(argv: string[], { sandbox, work, env }: Box): void {
+function sameAsOracle(argv: string[], { sandbox, work, env }: Box): SelectionResult {
   const state = join(sandbox, "state");
   fs.mkdirSync(state);
   const vars = { ...env, XDG_STATE_HOME: state, AO_ENGINE: "ts", AO_PYTHON_CLI: orch };
@@ -438,12 +442,16 @@ function sameAsOracle(argv: string[], { sandbox, work, env }: Box): void {
   const binary = process.env.AO_TEST_RELEASE ?? "";
   const [command, first] = binary === "" ? [process.execPath, [main]] : [binary, []];
   const run = spawnSync(command, [...first, "policy", ...argv], options);
-  const oracle = spawnSync("python3", [orch, "policy", ...argv], options);
+  const oracle = spawnSync("python3", [orch, "policy", ...argv], {
+    ...options,
+    env: { ...vars, AO_ENGINE: "python" },
+  });
   assert.equal(oracle.status, 2, oracle.stderr);
   assert.ok(oracle.stderr.includes("is not a directory"), oracle.stderr);
   const texts = [oracle.status, oracle.stdout, oracle.stderr];
   assert.deepEqual([run.status, run.stdout, run.stderr], texts);
   assert.deepEqual(fs.readdirSync(state, { recursive: true }), []);
+  return { kind: "handled", exitCode: oracle.status, stdout: oracle.stdout, stderr: oracle.stderr };
 }
 
 type Call = (...args: unknown[]) => unknown;

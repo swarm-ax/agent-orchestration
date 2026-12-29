@@ -131,16 +131,12 @@ const FILE_SLOTS: Record<string, Slot> = {
   "a fragment directory": p((c) => `- Review-options: {"changelog_fragment_dir": "a${c}b"}\n`),
   "an escape in a fragment directory": p(
     (c) => `- Review-options: {"changelog_fragment_dir": "a${escaped(c)}b"}\n`,
-    { letter: TEXT },
   ),
   "a retro lane glob": p((c) => `- Retro lanes: {"src/a${c}b/**": "direct"}\n`),
   "an escape in a retro lane glob": p(
     (c) => `- Retro lanes: {"src/a${escaped(c)}b/**": "direct"}\n`,
-    { letter: TEXT },
   ),
-  "an escape in a choice": p((c) => `- Priority: {"default_reach": "repo${escaped(c)}"}\n`, {
-    letter: TEXT,
-  }),
+  "an escape in a choice": p((c) => `- Priority: {"default_reach": "repo${escaped(c)}"}\n`),
   "a retro land command": p((c) => `${LANES}- Retro land: make${c}x\n`),
   "a retro land command in backticks": p((c) => `${LANES}- Retro land: \`make x${c}\`\n`),
   "a Retro option": p((c) => `- Retro: {"gate_min_resolved":${c}3}\n`),

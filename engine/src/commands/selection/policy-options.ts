@@ -142,10 +142,16 @@ const retroBom = pythonRegex(String.raw`^\ufeff(?=(?:[-*] )?Retro:)`, "gm");
 // Emoji blocks full since Unicode 9: symbols to every Python.
 const emoji = pythonRegex(String.raw`^[\u{1f300}-\u{1f64f}\u{1f680}-\u{1f6c5}]\Z`);
 
-/** Defers policy text that some Python reads another way, a JSON escape of any character included. */
+const unicodeEscape = pythonRegex(String.raw`\\u([0-9a-fA-F]{4})?`, "g");
+
+/** Defers text that a supported Python may read another way, including after JSON unescaping. */
 export function settledText(texts: readonly string[]): void {
-  if (texts.some((text) => text.includes("\\u"))) deferNow("text needs Python");
-  const chars = new Set(texts.join("\n").replaceAll(retroBom, "").replaceAll("\r\n", "\n"));
+  const source = texts.join("\n");
+  for (const [, digits] of source.matchAll(unicodeEscape)) {
+    if (digits === undefined || parseInt(digits, 16) < 0x20) deferNow("text needs Python");
+    modelledText(String.fromCharCode(parseInt(digits, 16)));
+  }
+  const chars = new Set(source.replaceAll(retroBom, "").replaceAll("\r\n", "\n"));
   const settled = (char: string) => char === "\t" || (char > "\x7f" && isOpaqueText(char));
   modelledText(...Array.from(chars).filter((char) => !settled(char) && !emoji.test(char)));
 }

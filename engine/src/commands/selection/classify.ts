@@ -1,16 +1,16 @@
-import { resolve } from "node:path";
-
-import { preference, type YamlMap } from "../../core/entry.ts";
+import { preference, strip, type YamlMap } from "../../core/entry.ts";
+import { effectivePreferences } from "../../host/harness-view.ts";
+import type { HostInput } from "../../host/types.ts";
+import { pyJoin } from "../shared/paths.ts";
 import { readAssets } from "./io.ts";
 import {
   action,
   deferNow,
   flagText,
-  guarded,
+  guardedUtf8,
   handled,
   readFlags,
   wholeNumber,
-  type SelectionEnv,
   type SelectionResult,
 } from "./types.ts";
 
@@ -24,14 +24,14 @@ function orchestratorTier(assets: YamlMap, coordination: number): string {
   if (!(tiers instanceof Map)) return tier;
   tiers.forEach((value, key) => {
     const named = typeof value === "string" && ["T1", "T2", "T3", "T4"].includes(value);
-    if (named && key.trim() === String(coordination)) tier = value;
+    if (named && strip(key) === String(coordination)) tier = value;
   });
   return tier;
 }
 
 /** `orch.py classify`: rubric scores to complexity, risk and orchestrator tier. */
-export function runClassify(argv: readonly string[], env: SelectionEnv): SelectionResult {
-  return guarded(() => {
+export function runClassify(argv: readonly string[], env: HostInput): SelectionResult {
+  return guardedUtf8(env, () => {
     const flags = readFlags(argv, [...KEYS.map((key) => "--" + key), "--assets"], ["--full"]);
     const score = new Map<string, number>();
     for (const key of KEYS) {
@@ -56,11 +56,11 @@ export function runClassify(argv: readonly string[], env: SelectionEnv): Selecti
     const complexity =
       total <= 1 ? "trivial" : total <= 3 ? "standard" : total <= 6 ? "hard" : "frontier";
     const risk = ["low", "medium", "high"][consequences] ?? "high";
-    const assets = readAssets(resolve(env.cwd, flagText(flags, "--assets", env.assetsPath)));
+    const assets = readAssets(pyJoin(env.cwd, flagText(flags, "--assets", env.assetsPath)));
     const overlays = assets.get("harnesses");
-    const none = overlays === undefined || (overlays instanceof Map && overlays.size === 0);
-    if (!none) deferNow("harness preference overlays");
-    const tier = orchestratorTier(assets, coordination);
+    if (overlays !== undefined && !(overlays instanceof Map))
+      deferNow("harness preference overlays");
+    const tier = orchestratorTier(effectivePreferences(assets, env), coordination);
     return handled(0, [
       `complexity: ${complexity} (size ${size} + uncertainty ${uncertainty} + deps ${deps} + verification ${verification} = ${total})`,
       `risk: ${risk} (consequences ${consequences})`,

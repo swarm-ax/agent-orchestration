@@ -64,6 +64,9 @@ const REJECTED = [
   "Review-skip: docs ->",
   "Review-skip: docs -> docs/**; lint ->",
   'Retro lanes: {"": "direct"}',
+  'Retro lanes: {"\\u002e": "direct"}',
+  'Retro lanes: {"a/\\u002e": "direct"}',
+  'Retro lanes: {"\\u0021a": "direct"}',
 ];
 
 for (const line of REJECTED) {
@@ -75,14 +78,8 @@ for (const line of REJECTED) {
   });
 }
 
-// A JSON escape or a character that some Python reads another way.
-const UNSETTLED = [
-  "High risk: \u00a0.",
-  "High risk: src/**; \u00a0.",
-  'Retro lanes: {"\\u002e": "direct"}',
-  'Retro lanes: {"a/\\u002e": "direct"}',
-  'Retro lanes: {"\\u0021a": "direct"}',
-];
+// Characters that some Python reads another way.
+const UNSETTLED = ["High risk: \u00a0.", "High risk: src/**; \u00a0."];
 
 for (const line of UNSETTLED) {
   await test(`check defers unsettled text: ${JSON.stringify(line)}`, () => {

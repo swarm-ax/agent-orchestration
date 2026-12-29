@@ -142,7 +142,10 @@ void test("renders regex delimiters and diagnoses flags and actions", () => {
   assert.ok(
     bad.includes(`regex flags unsupported; matching is case-insensitive (${failuresExample})`),
   );
-  for (const regex of ["(unclosed", "\\N{EM DASH}", "(?P<key>ok)"]) {
+  const named = "Known failures: /(?P<key>ok)/ => rerun";
+  const namedResult = run(["- " + named]);
+  assert.equal(output(namedResult, 0), `policy: AGENTS.md\n${named}\n${valid}\n`);
+  for (const regex of ["(unclosed", "\\N{EM DASH}"]) {
     assert.deepEqual(run([`- Known failures: /${regex}/ => rerun`]), {
       kind: "defer",
       reason: "Known failures diagnostics or Python re",

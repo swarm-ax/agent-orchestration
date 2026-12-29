@@ -1,16 +1,15 @@
-import { dirname, join, resolve } from "node:path";
-
 import { policyDecision, type Policy, type YamlValue, type YamlMap } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { readRegularFile, existsSync, realpathSync, statSync } from "../../regular-file.ts";
+import { realpathSync } from "../../regular-file.ts";
 import {
   catalogScalar,
   Defer,
-  loadCatalog,
+  type Catalog,
   resolveImplementer,
 } from "../../reviewer-selection/entry.ts";
-import { checkoutRoot, parseJson, readAssets, readPolicy, skillFile } from "./io.ts";
-import { contextPreferences, kindOf, orchCommand, retroPreferences } from "./policy-check.ts";
+import { checkoutRoot, parseJson, readAssets, readPolicy } from "./io.ts";
+import { policyCatalog } from "./policy-catalog.ts";
+import { contextPreferences, orchCommand, retroPreferences } from "./policy-check.ts";
 import {
   activationNotice,
   compatibilityWarnings,
@@ -18,6 +17,7 @@ import {
   automaticRiskGlobs,
   globLines,
   policyFlags,
+  policyRepo,
   pyInteger,
   settledText,
   typedPolicy,
@@ -25,7 +25,7 @@ import {
   type Flags,
   type GlobReport,
 } from "./policy-diagnostics.ts";
-import { assetsFile, regularFile } from "./severity.ts";
+import { assetsFile } from "./severity.ts";
 import {
   action,
   deferNow,
@@ -35,7 +35,6 @@ import {
   modelledText,
   type SelectionEnv,
   type SelectionResult,
-  utf8,
 } from "./types.ts";
 
 const LIST_CAP = 10;
@@ -170,11 +169,9 @@ const positive = (value: unknown): value is number =>
   Number.isInteger(value) && Number(value) > 0 && Number(value) <= 2 ** 31 - 1;
 
 /** `context_window` of `--context-model` in the bundled and local catalog. */
-function modelWindow(model: string, assetsPath: string): YamlValue | undefined {
+function modelWindow(model: string, catalog: Catalog): YamlValue | undefined {
   try {
-    const local = join(dirname(assetsPath), "catalog.local.yaml");
-    regularFile(local);
-    const found = resolveImplementer(loadCatalog(skillFile("catalog.yaml"), assetsPath), model);
+    const found = resolveImplementer(catalog, model);
     const value =
       found === undefined
         ? undefined
@@ -231,7 +228,10 @@ function contextRefresh(flags: Flags, dir: string, env: SelectionEnv): Selection
   let threshold = BigInt(Number(value));
   if (key === "refresh_percent") {
     const model = flagText(flags, "--context-model", "");
-    const size = window === undefined && model !== "" ? modelWindow(model, path) : undefined;
+    const size =
+      window === undefined && model !== ""
+        ? modelWindow(model, policyCatalog(flagText(flags, "--catalog", ""), path, env, false))
+        : undefined;
     if (positive(size)) window = BigInt(Number(size));
     if (window === undefined)
       return answer(
@@ -252,26 +252,6 @@ const HARMLESS_GIT = pythonRegex(
   String.raw`^GIT_(?:EDITOR|SEQUENCE_EDITOR|PAGER|ASKPASS|TERMINAL_PROMPT|MERGE_AUTOEDIT|AUTHOR_\w+|COMMITTER_\w+)\Z`,
 );
 
-// Python refuses an integer of thousands of digits; 640 is the lowest limit it can be given.
-const longNumber = pythonRegex("[0-9]{640}");
-
-/** Python loads `catalog.local.yaml` before the policy, so one it may refuse is Python's. */
-function requireCatalog(assetsPath: string): void {
-  if (!existsSync(join(dirname(assetsPath), "catalog.local.yaml"))) return;
-  const unproven = () => deferNow("local catalog needs Python");
-  try {
-    loadCatalog(skillFile("catalog.yaml"), assetsPath, (path) => {
-      if (!statSync(path).isFile()) unproven();
-      const text = utf8.decode(readRegularFile(path));
-      modelledText(text);
-      return longNumber.test(text) ? unproven() : text;
-    });
-  } catch {
-    unproven();
-  }
-}
-
-const oddRepo = pythonRegex(String.raw`^(?:~|//)`);
 const HARNESS_VARS = ["AGENT_ORCHESTRATION_HARNESS", "T3CODE_THREAD_ID", "CODEX_THREAD_ID"];
 
 /** Inputs Python may read otherwise, or that can steer it to another repository or harness. */
@@ -305,12 +285,8 @@ export function runPolicy(
     const requirement = flags.get("--review-required");
     steeringInputs(flags, env);
     const given = flagText(flags, "--repo", "");
-    // Python expands `~`, keeps a leading `//` and rebuilds a path whose `..` crosses a missing part.
-    if (oddRepo.test(given)) deferNow("--repo spelling needs Python");
-    const start = given === "" ? checkoutRoot(env.cwd) : resolve(env.cwd, given);
-    const spelled = given.startsWith("/") ? given : `${env.cwd}/${given}`;
-    if ([start, spelled].some((at) => kindOf(at) !== "directory"))
-      deferNow("--repo is not a directory");
+    const start = policyRepo(given, argv, env, explicit);
+    if (typeof start !== "string") return start;
     if (flags.has("--context-tokens")) return contextRefresh(flags, start, env);
     if (flags.has("--context-window") || flagText(flags, "--context-model", "") !== "")
       return handled(1, [action("use --context-window or --context-model with --context-tokens")]);
@@ -323,8 +299,8 @@ export function runPolicy(
       const lines = retroPreferences(assets, path, written, env, explicit);
       if (lines.length > 0) return handled(1, lines);
     }
-    requireCatalog(path);
-    return showPolicy(start, path, { full, check, requirement }, assets, env, explicit);
+    const catalog = policyCatalog(flagText(flags, "--catalog", ""), path, env, true);
+    return showPolicy(start, catalog, { full, check, requirement }, assets, env, explicit);
   });
 }
 
@@ -332,14 +308,14 @@ type Mode = { full: boolean; check: boolean; requirement: string | true | undefi
 
 function showPolicy(
   start: string,
-  assetsPath: string,
+  catalog: Catalog,
   { full, check, requirement }: Mode,
   assets: YamlMap,
   env: SelectionEnv,
   explicit?: string,
 ): SelectionResult {
   const [dir, policy] = selectedPolicy(start, full);
-  const { fields, automatic, globs, unknown } = typedPolicy(dir, policy, assetsPath, check);
+  const { fields, automatic, globs, unknown } = typedPolicy(dir, policy, catalog, check);
   const notes = compatibilityWarnings(dir, policy, unknown, homeOf(env));
   const command = repairCommand(dir, explicit);
   if (typeof requirement === "string")
