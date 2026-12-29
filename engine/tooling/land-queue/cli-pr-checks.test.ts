@@ -72,6 +72,7 @@ function forge({ checks = green, answer, pull = {}, required }: Setup = {}) {
     },
   });
   const deps: CliDeps = {
+    env: {},
     runCheck: () => "b".repeat(40),
     github: { ...github, overlapPulls: restStubs.overlapPulls },
     readState: () => null,

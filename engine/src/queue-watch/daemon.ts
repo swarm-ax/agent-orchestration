@@ -60,7 +60,7 @@ export async function serve(
   interval: number,
   once: boolean,
 ): Promise<number> {
-  const release = tryLock(serviceLock(dir), 1000);
+  const release = tryLock(serviceLock(dir), 1000, "EXCLUSIVE");
   if (release === undefined)
     throw new Error("queue-watch already runs; action: orch queue-watch status");
   try {

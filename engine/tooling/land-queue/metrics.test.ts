@@ -471,6 +471,7 @@ function cli() {
     return { total_count: rows.length, workflow_runs: rows };
   });
   const deps: CliDeps = {
+    env: {},
     github: f.github,
     repo: "o/r",
     out: (line) => void lines.push(line),
@@ -507,6 +508,7 @@ void test("a failed job read stops the other readers", async () => {
     return { total_count: 20, workflow_runs: many(20, rawRun) };
   });
   const deps: CliDeps = {
+    env: {},
     github: f.github,
     repo: "o/r",
     out: () => assert.fail("unexpected output"),
@@ -544,6 +546,7 @@ void test("metrics accepts a window of up to seven days and nothing else", async
 void test("other commands refuse --hours", async () => {
   const f = cli();
   const deps: CliDeps = {
+    env: {},
     github: f.github,
     repo: "o/r",
     out: () => assert.fail("unexpected output"),

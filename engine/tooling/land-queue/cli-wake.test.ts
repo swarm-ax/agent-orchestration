@@ -1,105 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { runCli, type CliDeps } from "./cli.ts";
-import { createGitHub } from "./github.ts";
+import {
+  enqueue,
+  HEAD,
+  POSTED,
+  pull,
+  queue,
+  RETRY,
+  TOKEN,
+  type Setup,
+} from "./cli-wake-fixture.ts";
 import type { ProbeSlot, QueueWal } from "./state.ts";
-import type { PullSnapshot } from "./types.ts";
-import { restStubs } from "./wait-fixture.ts";
-
-const TOKEN = "ghs_secret_token";
-const HEAD = "a".repeat(40);
-const RETRY = "gh workflow run land-queue.yml --repo o/r --ref main";
-const POSTED = "POST /repos/o/r/actions/workflows/land-queue.yml/dispatches";
-
-const pull = (
-  number: number,
-  labels: string[] = [],
-  over: Partial<PullSnapshot> = {},
-): PullSnapshot => ({
-  number,
-  title: "t",
-  body: "",
-  state: "OPEN",
-  isDraft: false,
-  isFork: false,
-  headSha: HEAD,
-  headRef: `branch-${number}`,
-  baseRef: "main",
-  labels,
-  unresolvedThreadCount: 0,
-  requeueCount: 0,
-  queuedAt: 1,
-  ...over,
-});
-
-type Setup = Partial<{
-  statuses: string[];
-  fail: "GET" | "POST";
-  pulls: PullSnapshot[];
-  wal: QueueWal | null | undefined;
-}>;
-
-function queue({ statuses = [], fail, pulls = [pull(5)], wal }: Setup = {}) {
-  const requests: string[] = [];
-  const lines: string[] = [];
-  const bodies: unknown[] = [];
-  const runs = statuses.map((status) => ({ status }));
-  const actions = createGitHub({
-    repo: "o/r",
-    token: TOKEN,
-    retryBudgetMs: 0,
-    transport: (url, init) => {
-      const { pathname, search } = new URL(url);
-      requests.push(`${init.method} ${pathname}${search}`);
-      if (init.method === fail)
-        return Promise.resolve(new Response(`denied ${TOKEN}`, { status: 403 }));
-      if (init.method === "GET")
-        return Promise.resolve(new Response(JSON.stringify({ workflow_runs: runs })));
-      bodies.push(JSON.parse(init.body as string));
-      runs.push({ status: "queued" });
-      return Promise.resolve(new Response(null, { status: 204 }));
-    },
-  });
-  let listed = 0;
-  const done = () => Promise.resolve(null);
-  const github: CliDeps["github"] = {
-    pullStatusRest: () => assert.fail("unexpected status read"),
-    failureCommentsRest: () => assert.fail("unexpected failure comment read"),
-    postStatus: () => Promise.resolve(null),
-    pullRest: (n) =>
-      Promise.resolve({ ...(pulls.find((p) => p.number === n) ?? pull(n)), baseSha: HEAD }),
-    unresolvedThreadCount: () => Promise.resolve(0),
-    queuedAtRest: () => Promise.resolve(1),
-    openPullsRest: () => {
-      listed += 1;
-      return Promise.resolve(pulls);
-    },
-    setBody: done,
-    addLabel: done,
-    removeLabel: done,
-    wakeWorkflow: actions.wakeWorkflow,
-    ...restStubs,
-  };
-  const readState = () => wal ?? null;
-  const deps = {
-    runCheck: () => "b".repeat(40),
-    github,
-    repo: "o/r",
-    readState,
-    out: (line: string) => void lines.push(line),
-  };
-  return {
-    run: (...argv: string[]) => runCli(argv, deps),
-    requests,
-    lines,
-    bodies,
-    posts: () => requests.filter((request) => request === POSTED).length,
-    listed: () => listed,
-  };
-}
-
-const enqueue = ["enqueue", "5", "--head", HEAD];
 
 void test("enqueue, normal or urgent, wakes an idle queue or queues behind a running one", async () => {
   for (const argv of [enqueue, [...enqueue, "--urgent"]])

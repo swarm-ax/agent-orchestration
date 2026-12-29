@@ -1,9 +1,10 @@
 import { Buffer } from "node:buffer";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 import { codeOf, replaceFile } from "../installer/files.ts";
-import { tryLock } from "./store.ts";
+import { sqliteCode } from "../projection/sqlite.ts";
 
 export const RETRY_ACTION = "action: keep watching with cli.ts wait (or your PR-watch tool)";
 export const HEARTBEAT = 5 * 60_000;
@@ -43,21 +44,39 @@ function checked(dir: string, now: number): string {
   }
 }
 
-/** The marker only records install intent. Only the separate service lock can assert liveness. */
+/** A read-only probe cannot make concurrent status readers look like a service. */
+function leaseHeld(lock: string): boolean {
+  const db = new DatabaseSync(lock, { readOnly: true });
+  try {
+    db.exec("PRAGMA busy_timeout=0");
+    db.prepare("PRAGMA user_version").get();
+    return false;
+  } catch (error) {
+    if (sqliteCode(error) === 5) return true;
+    throw error;
+  } finally {
+    db.close();
+  }
+}
+
+/** The marker records install intent. The exclusive service lease establishes liveness. */
+export function inspectService(dir: string, now: number): { active: boolean; status: string } {
+  const enabled = stat(join(dir, "enabled"));
+  if (enabled !== undefined && !enabled.isFile())
+    return { active: false, status: "unhealthy (invalid enabled marker)" };
+  const lock = serviceLock(dir);
+  if (stat(lock)?.isFile() === true && leaseHeld(lock)) {
+    const problem = checked(dir, now);
+    return { active: true, status: problem === "" ? "running" : `unhealthy (${problem})` };
+  }
+  return enabled === undefined
+    ? { active: false, status: "not running" }
+    : { active: true, status: "unhealthy (enabled service is stopped)" };
+}
+
 export function healthStatus(dir: string, now: number): string {
   try {
-    const enabled = stat(join(dir, "enabled"));
-    if (enabled !== undefined && !enabled.isFile()) return "unhealthy (invalid enabled marker)";
-    const lock = serviceLock(dir);
-    if (stat(lock)?.isFile() === true) {
-      const release = tryLock(lock, 1000);
-      if (release === undefined) {
-        const problem = checked(dir, now);
-        return problem === "" ? "running" : `unhealthy (${problem})`;
-      }
-      release();
-    }
-    return enabled === undefined ? "not running" : "unhealthy (enabled service is stopped)";
+    return inspectService(dir, now).status;
   } catch {
     return "unhealthy (cannot inspect service state)";
   }
