@@ -1,5 +1,33 @@
 # Orchestrator changelog
 
+## 0.150.2
+
+- Add opt-in `"base-rewrite-preserving-patch"` version comparison in `record_patch` (`orch_gate_version.py`, `orch_gate_version_io.py`, `orch_review_cap.py`) and its TypeScript mirror (`engine/src/commands/landing/version-observation.ts`) so unchanged rebases onto a non-ancestor or retargeted base (e.g., stacked PRs after squash-merge of the parent, `#2644`) keep `charge_v1 = 0` and `preserved_from = key` without charging a spurious review round. Anti-rollback, disjoint history, conflicts, any edit, `preserves()`, and post-cap gates remain fail-closed (Part of `#617`).
+- `select` and `dispatch-check` keep reading when another command appends to the ledger mid-read. Rows that can change the decision still make them read again, and a torn row, truncation, replacement or rotation still stops the read.
+- A retry of `select` or `dispatch-check` reuses the summaries of unchanged ledger archives instead of reading them again.
+- Checks made under the reviews lock no longer hash an active ledger over 2 MiB in full.
+- Under an explicit `ts` engine on Node, `select`, `dispatch-check`, `review-round` and `land-check` answer `--idempotency-key` calls without Python when they can check a stored success again before returning it; every other case still goes to Python with the same receipt.
+- Where Python is not allowed, `--help` for `board`, `decide`, `failure`, `plan`, `policy`, `prod-check`, `report`, `scope`, `usage` and `worktrees` prints one canonical text from the engine; with Python allowed nothing changes.
+- `dispatch-check` shares a 30 s lock wait across retries. On timeout it exits 1 with a retry action and writes nothing. Only three conflicts on the same pull request with less than 5 s of waiting allow a final check of cached evidence under the lock (#618).
+- Record bounded `err_class` (error constructor name, or `NonError`) and safe errno-style `err_code` (`/^[A-Z0-9_]{1,32}$/`) on `handler failed` rows in `engine-calls-*.jsonl`, never messages, paths, arguments, or stack traces.
+- `select` waits for a busy reviews lock with a short jittered backoff and at most 30 s in all, over up to 3 attempts. When the wait runs out it exits 1 with one `action:` line and writes nothing, instead of handing the call to Python and lengthening the queue. A tracked implementer pick no longer starts over because of an unrelated ledger row, such as a usage sample or another item's round (#618).
+- Comment out the three retired preference keys (`evidence_store`, `ledger.session_export_skip_ratio`, `review.repo_transfers`) in `assets.example.yaml` using the legacy-default format so fresh copies no longer emit retirement warnings, and update the pinned `EXAMPLE_SHA` and ops check tests.
+- Warn about all nine obsolete preferences in the TypeScript `check` output, including explicit values copied from an older assets example. The warning names the keys to remove.
+- Name lock and ledger-conflict defer reasons in `engine-calls` instead of `other`, and record the reviews-lock wait (`lock_wait_ms`) and write tries (`attempts`) of `select` and `dispatch-check`; `shadow-counts.ts` reports the wait apart from the engine's own time.
+- Record the scope shadow advisory when a final-review correction encounters a distinct foreign repository's item, while deferring uncertain scope evidence to Python.
+- Keep native select and dispatch-check decisions valid across unrelated plan, gate and Git branch updates while rechecking the current item's holds and checkout identity.
+- With `AO_ENGINE_FINGERPRINT` set, `scripts/orch install` also downloads and verifies the Node bundle of the signed engine, and hosts without a published binary install that bundle alone. Without a network, a first install names the command to rerun and leaves no partial file or record.
+- Fix a syntax error that stopped `scripts/orch` on macOS, whose `sh` is bash 3.2.
+- Signed engine resolution supports Node 18 and later, uses an executable absolute path from `AO_NODE` when supplied, and explains how to proceed when Node is missing or too old.
+- The opt-in signed engine launcher resolves and verifies engines in background installs. Waiting commands share the install and use the verified cache record after publication.
+- Pin the verified engine 0.150.1 binaries and Node 26 bundle.
+- Answer `board --json` natively on a host with a review ledger, with Python's review advisories.
+- Native `dispatch-check --final-review` reports a proven implementer receipt range mismatch before validating the observation file, matching Python's retry and leaving the ledger untouched (#618).
+- Native `dispatch-check` answers implementer and reviewer shorthand receipts, and reads past ledger rows that name the item without deciding the dispatch; rounds, cap decisions and rows carrying a control still go to Python (#618).
+- Native `item` now creates a new row for a missing title without `--new` (matching Python's `_item_target` and `_apply_item`), and `missingItem` counts Unicode code points for astral paths (#618; astral CLI arguments and paths may still defer earlier at argument or path validation).
+- `land-check` and `review-round` reload a changed ledger outside the reviews lock, so agents no longer queue behind a full ledger rescan.
+- A wait on a landing or reviews lock backs off with jitter and ends after 60 s with an action line instead of polling forever.
+
 ## 0.150.1
 
 - Under an explicit `ts` engine on Node, `log --event friction`, `item --state "in progress"` and the refused `operator-turn acquire` answer `--idempotency-key` calls without Python, with the same shared receipts, lock and `daemon.durability: on` syncs.
