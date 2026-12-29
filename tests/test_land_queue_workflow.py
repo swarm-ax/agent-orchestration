@@ -11,7 +11,7 @@ from tests._isolation import isolate_module
 
 setUpModule = isolate_module
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github/workflows"
-SUITES = ("validate", "typescript", "native-engine")
+SUITES = ("validate", "typescript-unit", "typescript", "native-engine")
 PREFLIGHT = ("preflight", "preflight-base-check")
 EARLY = tuple(f"on-fail-{suite}" for suite in (*SUITES, "engine-build"))
 CONTROL = ("plan", "finalize", "certify-and-land")
@@ -123,6 +123,26 @@ class LandQueueWorkflow(unittest.TestCase):
             self.assertIn("needs.%s.result" % suite, self.jobs["finalize"])
         self.assertIn("        env: &verdict\n", self.jobs["finalize"])
         self.assertIn("        env: *verdict\n", self.jobs["certify-and-land"])
+        for name in FINAL:
+            script = coordinator(self.jobs[name])
+            self.assertIn('--typescript-unit="$TYPESCRIPT_UNIT_RESULT"', script)
+            self.assertIn('--typescript="$TYPESCRIPT_RESULT"', script)
+
+    def test_typescript_unit_fast_fail_is_decoupled_from_process_queue_and_runs_in_parallel(self):
+        unit = self.jobs["typescript-unit"]
+        heavy = self.jobs["typescript"]
+        hook = self.jobs["on-fail-typescript-unit"]
+        self.assertIn("    needs: [plan, preflight]\n", unit)
+        self.assertIn("    needs: [plan, preflight]\n", heavy)
+        self.assertNotIn("typescript-unit", heavy)
+        self.assertNotIn("typescript", unit.replace("typescript.yml", ""))
+        self.assertIn("    needs: [plan, typescript-unit]\n", hook)
+        self.assertNotIn("needs.typescript.", hook)
+        self.assertNotIn("ts-process-queue", hook)
+        self.assertIn("      queue_part: unit\n", unit)
+        self.assertIn("      queue_part: heavy\n", heavy)
+        ts_workflow = read("typescript")
+        self.assertNotRegex(ts_workflow, r"land-queue-publisher|LAND_APP_PRIVATE_KEY|:\s*write\b")
 
     def test_preflight_checks_the_candidate_and_checks_the_base_only_after_failure(self):
         candidate, base = (self.jobs[name] for name in PREFLIGHT)
@@ -225,6 +245,7 @@ class LandQueueWorkflow(unittest.TestCase):
                 "preflight": {"result": "success", "outputs": {}},
                 "preflight-base-check": {"result": "skipped", "outputs": {}},
                 "validate": {"result": "success", "outputs": {"behaviour_verified": "true"}},
+                "typescript-unit": {"result": "success", "outputs": {}},
                 "typescript": {"result": "success", "outputs": {}},
                 "native-engine": {"result": "success", "outputs": {}},
                 "engine-build": {"result": "skipped", "outputs": {}},
@@ -283,6 +304,7 @@ class LandQueueWorkflow(unittest.TestCase):
         with self.subTest("fallback on normal or manual run cancellation"):
             cancelled_run = {
                 "validate": {"result": "cancelled", "outputs": {}},
+                "typescript-unit": {"result": "cancelled", "outputs": {}},
                 "typescript": {"result": "cancelled", "outputs": {}},
                 "native-engine": {"result": "cancelled", "outputs": {}},
                 "engine-build": {"result": "cancelled", "outputs": {}},
@@ -330,8 +352,9 @@ class LandQueueWorkflow(unittest.TestCase):
         for suite in SUITES:
             with self.subTest(suite=suite):
                 body = self.jobs[suite]
+                workflow_file = "typescript" if suite == "typescript-unit" else suite
                 self.assertIn(LEAST, body)
-                self.assertIn(f"    uses: ./.github/workflows/{suite}.yml #", body)
+                self.assertIn(f"    uses: ./.github/workflows/{workflow_file}.yml #", body)
                 keys = re.findall(r"(?m)^    ([\w-]+):", body)
                 self.assertEqual(keys, ["needs", "if", "permissions", "uses", "with"])
                 self.assertNotRegex(body, r"environment|secrets|token")
@@ -339,8 +362,13 @@ class LandQueueWorkflow(unittest.TestCase):
             &batch
                   base_sha: ${{ needs.plan.outputs.base_sha }}
                   head_sha: ${{ needs.plan.outputs.candidate_sha }}"""))
-        for suite in SUITES[1:]:
-            self.assertTrue(self.jobs[suite].rstrip().endswith("    with: *batch"))
+        self.assertTrue(self.jobs["native-engine"].rstrip().endswith("    with: *batch"))
+        for suite, part in (("typescript-unit", "unit"), ("typescript", "heavy")):
+            self.assertEqual(self.jobs[suite].split("    with:\n", 1)[1].strip().splitlines(), [
+                "base_sha: ${{ needs.plan.outputs.base_sha }}",
+                "      head_sha: ${{ needs.plan.outputs.candidate_sha }}",
+                f"      queue_part: {part}",
+            ])
 
     def test_control_jobs_run_only_main_with_an_isolated_app_token(self):
         self.assertIn("      - &checkout\n", self.jobs["plan"])

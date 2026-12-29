@@ -4,7 +4,12 @@ import { test } from "node:test";
 import { failedJobs, observeJobs, type Job, type Results } from "./actions.ts";
 import { classifyFailure } from "./classify.ts";
 
-const GREEN = { validate: "success", typescript: "success", "native-engine": "success" } as const;
+const GREEN = {
+  validate: "success",
+  "typescript-unit": "success",
+  typescript: "success",
+  "native-engine": "success",
+} as const;
 
 const makeJob = (name: string, overrides: Partial<Job> = {}): Job => ({
   name,
@@ -56,5 +61,30 @@ void test("bisects and blames a unit-and-gates defect while queue shards run in 
   assert.deepEqual(
     failedJobs(both).map((entry) => entry.name),
     ["typescript / ts-unit-and-gates", "typescript / ts-process-queue (1/6)"],
+  );
+});
+
+void test("attributes split typescript-unit failures and ignores ts-queue-verify aggregate", () => {
+  const splitUnit = makeJob("typescript-unit / ts-unit-and-gates", {
+    steps: [{ name: "Run fast gates", conclusion: "failure" }],
+  });
+  assert.equal(observeJobs({ "typescript-unit": "failure" }, [splitUnit]).length, 1);
+  assert.equal(
+    decide({ ...GREEN, "typescript-unit": "failure" }, [splitUnit]),
+    "bisect:functional-defect",
+  );
+  assert.deepEqual(
+    failedJobs([splitUnit], ["typescript-unit"]).map((e) => e.name),
+    ["typescript-unit / ts-unit-and-gates"],
+  );
+
+  const shard = makeJob("typescript / ts-process-queue (3/8)");
+  const heavyAggregate = makeJob("typescript / ts-queue-verify", {
+    steps: [{ name: "Verify queue suite results", conclusion: "failure" }],
+  });
+  assert.equal(observeJobs({ typescript: "failure" }, [shard, heavyAggregate]).length, 1);
+  assert.deepEqual(
+    failedJobs([shard, heavyAggregate], ["typescript"]).map((e) => e.name),
+    ["typescript / ts-process-queue (3/8)"],
   );
 });

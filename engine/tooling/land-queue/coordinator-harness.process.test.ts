@@ -13,6 +13,7 @@ import type { PullSnapshot } from "./types.ts";
 export const T0 = Date.parse("2026-12-28T12:00:00Z");
 export const GREEN = {
   validate: "success",
+  "typescript-unit": "success",
   typescript: "success",
   "native-engine": "success",
 } as const;

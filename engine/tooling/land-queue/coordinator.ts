@@ -45,6 +45,7 @@ export type Input = Record<"runId" | "runAttempt" | "bisectDepth", number> &
     prNumbers: number[];
     results: Results;
     failedSuite?: string;
+    requiredSuites?: readonly string[];
     /** Set when the queue publishes the engine before it lands. */
     engine?: Prebuilt;
   };
@@ -322,7 +323,9 @@ export function parseCommand(
     candidateSha: read("candidate-sha", final ? /^[0-9a-f]{40}$/u : /^$/u),
     expectedBaseSha: read("expected-base-sha", optionalSha),
     expectedProbeTree: read("expected-probe-tree", optionalSha),
-    ...parseResults(read, final, optional),
+    ...parseResults(read, final, optional, (name) =>
+      args.some((arg) => arg.startsWith(`--${name}=`)),
+    ),
   };
 }
 async function main(env: NodeJS.ProcessEnv, secrets: string[], basic: string) {

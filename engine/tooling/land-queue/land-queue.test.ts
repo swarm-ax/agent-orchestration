@@ -212,7 +212,7 @@ const suite = (extra: Partial<StepObservation> = {}): StepObservation => ({
   conclusion: "failure",
   ...extra,
 });
-const green = ["validate", "typescript", "native-engine"].map((name) =>
+const green = ["validate", "typescript-unit", "typescript", "native-engine"].map((name) =>
   suite({ suite: name, conclusion: "success" }),
 );
 const decide = (steps: StepObservation[], batchSize = 3, infraRetries = 0) =>
