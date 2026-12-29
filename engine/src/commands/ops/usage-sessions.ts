@@ -329,19 +329,19 @@ type WindowMatch = { window: SessionWindow; sessions: Set<string> };
 
 function uniqueAliases(candidates: ReadonlyMap<string, Set<string>>): Map<string, string> {
   const threadsBySession = new Map<string, Set<string>>();
-  for (const [tid, sessions] of candidates) {
+  candidates.forEach((sessions, tid) => {
     for (const session of sessions) {
       const set = threadsBySession.get(session) ?? new Set<string>();
       set.add(tid);
       threadsBySession.set(session, set);
     }
-  }
+  });
   const out = new Map<string, string>();
-  for (const [session, tids] of threadsBySession) {
-    if (tids.size !== 1) continue;
+  threadsBySession.forEach((tids, session) => {
+    if (tids.size !== 1) return;
     const tid = [...tids][0];
     if (tid !== undefined && candidates.get(tid)?.size === 1) out.set(session, tid);
-  }
+  });
   return out;
 }
 
@@ -354,11 +354,14 @@ function recordWindowMatch(
   model: unknown,
   when: unknown,
 ): void {
-  if (typeof session !== "string" || !RUN.test(session)) return;
+  if (typeof session !== "string" || !ID.test(session)) return;
   const owners = evidence.explicit.get(session);
   if (owners === undefined && (typeof cwd !== "string" || typeof model !== "string")) return;
   const stamp = tryStampOf(when);
-  if (stamp === undefined) return;
+  if (stamp === undefined) {
+    if (typeof when === "string" && when !== "") deferNow("a timestamp needs Python");
+    return;
+  }
   if (owners !== undefined) {
     for (const tid of owners) {
       for (const window of evidence.windowsByThread.get(tid) ?? []) {
@@ -382,14 +385,16 @@ function resolveInferredAliases(
   occupied: ReadonlySet<string>,
 ): Map<string, string> {
   const candidates = new Map<string, Set<string>>();
-  for (const [windowId, { window, sessions }] of matches) {
-    if (occupied.has(windowId)) continue;
+  matches.forEach(({ window, sessions }, windowId) => {
+    if (occupied.has(windowId)) return;
     const set = candidates.get(window.thread) ?? new Set<string>();
     candidates.set(window.thread, set);
     for (const session of sessions) set.add(session);
-  }
+  });
   const merged = uniqueAliases(candidates);
-  for (const [session, tid] of exact) merged.set(session, tid);
+  exact.forEach((tid, session) => {
+    merged.set(session, tid);
+  });
   return merged;
 }
 

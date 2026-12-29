@@ -167,6 +167,25 @@ function countTokens(turn: Turn | undefined, info: Obj, previous?: Counters): Co
   return next;
 }
 
+function startTurn(
+  payload: Obj,
+  started: unknown,
+  tier: unknown,
+  thread: unknown,
+  cwd: unknown,
+  subagent: boolean,
+  record?: RecordEvidence,
+): Turn | undefined {
+  const id = turnId(payload.turn_id);
+  const window = metric(payload.model_context_window, 1);
+  if (id === undefined || id === "") return undefined;
+  if (record !== undefined && !subagent) {
+    // An exact session can reserve its window before model evidence arrives.
+    record(thread, cwd, undefined, started);
+  }
+  return { id, started, tier, window, model: null, totals: undefined, latest: {} };
+}
+
 /** `_codex_turns`: one observation per completed turn, from cumulative token counts. */
 export function codexTurns(rows: Obj[], record?: RecordEvidence): Observation[] {
   const out: Observation[] = [];
@@ -191,13 +210,7 @@ export function codexTurns(rows: Obj[], record?: RecordEvidence): Observation[] 
     const kind = payload.type;
     if (kind === "thread_settings_applied") tier = map(payload.thread_settings).service_tier;
     else if (kind === "task_started" || kind === "turn_started") {
-      const id = turnId(payload.turn_id);
-      const window = metric(payload.model_context_window, 1);
-      const started = row.timestamp;
-      turn =
-        id !== undefined && id !== ""
-          ? { id, started, tier, window, model: null, totals: undefined, latest: {} }
-          : undefined;
+      turn = startTurn(payload, row.timestamp, tier, thread, cwd, subagent, record);
     } else if (kind === "token_count") {
       const info = map(payload.info);
       if (Object.keys(info).length > 0) previous = countTokens(turn, info, previous);

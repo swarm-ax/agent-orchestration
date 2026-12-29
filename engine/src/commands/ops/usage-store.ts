@@ -421,6 +421,11 @@ export function stampInWindow(window: SessionWindow, stamp: WindowInstant): bool
   return stampBeforeOrEq(window.start, stamp) && stampBeforeOrEq(stamp, window.end);
 }
 
+function parseWindowStamp(value: unknown, parseStamp: StampParser): WindowInstant | undefined {
+  if (typeof value !== "string" || value === "") return undefined;
+  return parseStamp(value) ?? deferNow("a timestamp needs Python");
+}
+
 function makeSessionWindow(
   thread: string,
   cwd: string,
@@ -430,8 +435,8 @@ function makeSessionWindow(
   parseStamp: StampParser,
 ): SessionWindow | undefined {
   if (typeof model !== "string" || model === "") return undefined;
-  const start = parseStamp(started);
-  const end = parseStamp(ended);
+  const start = parseWindowStamp(started, parseStamp);
+  const end = parseWindowStamp(ended, parseStamp);
   if (start === undefined || end === undefined || !stampBeforeOrEq(start, end)) return undefined;
   const id = JSON.stringify([thread, cwd, model, start.iso, end.iso]);
   return { id, thread, cwd, model, start, end };

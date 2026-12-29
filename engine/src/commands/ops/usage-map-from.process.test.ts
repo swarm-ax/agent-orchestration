@@ -622,6 +622,90 @@ const handledScenarios: Scenario[] = [
       { file: "rollout-a.jsonl" },
     ),
   },
+  {
+    name: "codex task_started without turn_context occupies window before model evidence arrives",
+    from: "codex",
+    files: {
+      ...mappedFiles(
+        [
+          { type: "session_meta", payload: { id: "session-exp", cwd: "/repo", source: "cli" } },
+          {
+            type: "event_msg",
+            timestamp: "2026-12-20T09:00:00Z",
+            payload: { type: "task_started", turn_id: "turn-exp" },
+          },
+        ]
+          .map((entry) => JSON.stringify(entry))
+          .join("\n") + "\n",
+        [baseThread],
+        [
+          {
+            thread: {
+              threadId: "thread-a",
+              providerThreadId: "session-exp",
+              worktreePath: "/repo",
+            },
+            recentRuns: [
+              {
+                executedModel: "gpt-5.4",
+                startedAt: "2026-12-20T08:55:00Z",
+                completedAt: "2026-12-20T09:05:00Z",
+              },
+            ],
+          },
+        ],
+        { file: "rollout-exp.jsonl" },
+      ),
+      "work/sessions/rollout-other.jsonl":
+        [
+          { type: "session_meta", payload: { id: "session-other", cwd: "/repo", source: "cli" } },
+          {
+            type: "event_msg",
+            timestamp: "2026-12-20T09:00:00Z",
+            payload: { type: "task_started", turn_id: "turn-other" },
+          },
+          { type: "turn_context", payload: { turn_id: "turn-other", model: "gpt-5.4" } },
+          {
+            type: "event_msg",
+            timestamp: "2026-12-20T09:01:00Z",
+            payload: {
+              type: "token_count",
+              info: {
+                last_token_usage: { input_tokens: 5, output_tokens: 1 },
+                total_token_usage: { input_tokens: 5, output_tokens: 1 },
+              },
+            },
+          },
+          {
+            type: "event_msg",
+            timestamp: "2026-12-20T09:02:00Z",
+            payload: { type: "task_complete", turn_id: "turn-other" },
+          },
+        ]
+          .map((entry) => JSON.stringify(entry))
+          .join("\n") + "\n",
+    },
+  },
+  {
+    name: "window inference rejects session ID containing slash so valid session maps uniquely",
+    files: mappedFiles(
+      claudeRow("req-bad", "a/b", { cwd: "/repo" }) +
+        claudeRow("req-good", "session-good", { cwd: "/repo" }),
+      [baseThread],
+      [
+        {
+          thread: { threadId: "thread-a", worktreePath: "/repo" },
+          recentRuns: [
+            {
+              executedModel: "claude-opus-5-5",
+              startedAt: "2026-12-20T08:55:00Z",
+              completedAt: "2026-12-20T09:05:00Z",
+            },
+          ],
+        },
+      ],
+    ),
+  },
 ];
 
 for (const spec of handledScenarios)
@@ -703,6 +787,25 @@ const deferScenarios: Scenario[] = [
     files: mappedFiles(claudeRow("req-1"), [baseThread], undefined, {
       snapshotExtra: { signals: ["bad signal"] },
     }),
+  },
+  {
+    name: "recentRuns with 1-digit fractional ISO timestamp defers to Python",
+    files: mappedFiles(
+      claudeRow("req-win", "session-win", { cwd: "/repo" }),
+      [baseThread],
+      [
+        {
+          thread: { threadId: "thread-a", worktreePath: "/repo" },
+          recentRuns: [
+            {
+              executedModel: "claude-opus-5-5",
+              startedAt: "2026-12-20T08:55:00.5Z",
+              completedAt: "2026-12-20T09:05:00Z",
+            },
+          ],
+        },
+      ],
+    ),
   },
 ];
 
