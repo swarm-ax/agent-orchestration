@@ -61,6 +61,17 @@ def authors(core, root, path, repo, ref, aliases, final, base, head, *, a=None):
         core, "cap_update", rows, path=path, repo=repo, ref=ref, repo_dir=root,
     )
     models = {final["implementer"]}
+    seen_ranges = {(final["base"], final["head"]), (base, head)}
+    for row in rows:
+        if (row["event"] == "review-round" and row.get("full_rebase") is True
+                and row.get("cap_decision") in ("land", "close-and-redesign")):
+            models.add(row.get("implementer"))
+            rb, rh = row.get("base"), row.get("head")
+            if (isinstance(rb, str) and isinstance(rh, str)
+                    and core.COMMIT_SHA.fullmatch(rb) and core.COMMIT_SHA.fullmatch(rh)
+                    and (rb, rh) not in seen_ranges):
+                seen_ranges.add((rb, rh))
+                commits |= _commits(core, root, rb, rh).keys()
     scoped = {}
     for row in rows:
         event = row["event"]
@@ -152,6 +163,20 @@ def require_coordinates(core, args, row, retry):
     core._sibling_module("orch_review_inputs").review_head(core, args._coordinates.head)
     if not args._coordinates.base:
         raise ValueError("record the complete final range with " + retry(row, ()))
+
+
+def blocking_rebase(row, blocking_classes):
+    return bool(row.get("unexecuted")) or (
+        row["result"] != "clean" and (row["result"] in ("regression", "design-gap")
+                                      or not row.get("finding_classes")
+                                      or any(k in blocking_classes for k in row["finding_classes"]))
+    )
+
+
+def report_closed_rebase(core, a, ref, repo, root):
+    cap = core._sibling_module("orch_review_cap")
+    core._action("review findings require redesign; run " + cap.close_cap_command(core, a, ref, repo, root))
+    return 1
 
 
 def recover_pin(core, a, root, repo, ref, decision, pending):

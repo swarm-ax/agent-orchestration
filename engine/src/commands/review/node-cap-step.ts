@@ -77,13 +77,16 @@ export function projectCapHistory(
     }
   }
   const [rounds, v1] = [[...byRun.values()], caps.some((c) => Object.hasOwn(c, "cap_v1"))];
+  const closeCap = caps.find((c) => c.decision === "close-and-redesign");
   const lv1 = [...caps].reverse().find((c) => Object.hasOwn(c, "cap_v1"));
-  const dec =
-    (v1 ? (caps.find((c) => c.decision === "close-and-redesign") ?? lv1) : caps.at(-1)) ?? {};
-  const fin = rev.truthy(dec.cap_v1)
-    ? {}
-    : (rounds.find((r) => rev.truthy(r.cap_decision) && rev.sameRun(r.run_id, dec.worker_run)) ??
-      {});
+  const dec = closeCap ?? (v1 ? lv1 : caps.at(-1)) ?? {};
+  const closeRound = rounds.findLast((r) => r.cap_decision === "close-and-redesign");
+  const fin =
+    closeRound ??
+    (rev.truthy(dec.cap_v1)
+      ? {}
+      : (rounds.find((r) => rev.truthy(r.cap_decision) && rev.sameRun(r.run_id, dec.worker_run)) ??
+        {}));
   return { rounds, decision: dec, final: fin, snapshots: caps };
 }
 

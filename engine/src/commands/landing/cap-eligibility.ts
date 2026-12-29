@@ -36,18 +36,64 @@ const primaryAuthor = (row: Row, slot: Row) =>
   row.head === slot.head &&
   rev.truthy(row.model) &&
   roles.includes(String(row.role));
+function addCommits(target: Set<string>, found: Map<string, number>) {
+  found.forEach((_, sha) => {
+    target.add(sha);
+  });
+}
+
+function collectIntermediateRebases(
+  rc: RC,
+  refKey: unknown,
+  seenRanges: Set<string>,
+  allCommits: Set<string>,
+  names: Set<unknown>,
+) {
+  const { lp } = rc.pol;
+  for (const [, raw] of rc.entries ?? []) {
+    const decision = raw.get("cap_decision");
+    const matching =
+      raw.get("event") === "review-round" &&
+      raw.get("full_rebase") === true &&
+      (decision === "land" || decision === "close-and-redesign") &&
+      ld.aliasRepo(raw.get("repo"), lp.aliases) === lp.repo &&
+      rev.capRefKey(raw.get("ref")) === refKey;
+    if (!matching) continue;
+    const row = rev.reviewRow(raw, { allowFloat: true });
+    names.add(row.implementer);
+    const key = JSON.stringify([row.base, row.head]);
+    if (
+      !seenRanges.has(key) &&
+      rev.isCommitSha(String(row.base)) &&
+      rev.isCommitSha(String(row.head))
+    ) {
+      seenRanges.add(key);
+      addCommits(allCommits, commits(rc, row));
+    }
+  }
+}
+
 export function authors(rc: RC, spend: Row, slot: Row): { names: Set<unknown>; primary: string } {
   const original = commits(rc, spend);
   const current = commits(rc, slot);
+  const allCommits = new Set<string>();
+  addCommits(allCommits, original);
+  addCommits(allCommits, current);
   const names = new Set([spend.implementer]);
   const { lp } = rc.pol;
+  const refKey = rev.capRefKey(lp.ref);
+  const seenRanges = new Set<string>([
+    JSON.stringify([spend.base, spend.head]),
+    JSON.stringify([slot.base, slot.head]),
+  ]);
+  collectIntermediateRebases(rc, refKey, seenRanges, allCommits, names);
   let primary: Row | undefined;
   for (const [, raw] of rc.entries ?? []) {
     const anchor = raw.get("head");
-    if (typeof anchor !== "string" || (!original.has(anchor) && !current.has(anchor))) continue;
+    if (typeof anchor !== "string" || !allCommits.has(anchor)) continue;
     if (
       ld.aliasRepo(raw.get("repo"), lp.aliases) !== lp.repo ||
-      rev.capRefKey(raw.get("ref")) !== rev.capRefKey(lp.ref)
+      rev.capRefKey(raw.get("ref")) !== refKey
     )
       continue;
     const row = rev.reviewRow(raw, { allowFloat: true });
