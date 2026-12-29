@@ -324,8 +324,7 @@ function cli(
   wal?: QueueWal | null,
   others: ReturnType<typeof node>[] = [],
 ) {
-  const log: string[] = [];
-  const lines: string[] = [];
+  const [log, lines]: [string[], string[]] = [[], []];
   const record = (entry: string) => Promise.resolve(log.push(entry));
   const github = {
     pull: () => Promise.resolve(snapshot(pull)),
@@ -333,12 +332,10 @@ function cli(
     setBody: (_: number, body: string) => record(`body ${body}`),
     addLabel: (_: number, label: string) => record(`add ${label}`),
     removeLabel: (_: number, label: string) => record(`remove ${label}`),
+    wakeWorkflow: () => Promise.resolve("waiting" as const),
   };
-  const deps = {
-    github,
-    readState: wal === undefined ? undefined : () => wal,
-    out: (line: string) => void lines.push(line),
-  };
+  const readState = wal === undefined ? undefined : () => wal;
+  const deps = { github, repo: "o/r", readState, out: (line: string) => void lines.push(line) };
   return { run: (...argv: string[]) => runCli(argv, deps), log, lines };
 }
 

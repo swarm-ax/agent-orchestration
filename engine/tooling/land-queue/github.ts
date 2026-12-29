@@ -21,6 +21,7 @@ type Node = Omit<PullSnapshot, "labels"> & {
   reviewThreads: Page<{ isResolved: boolean }>;
   timelineItems: { nodes: { createdAt: string; label: { name: string } }[] };
 };
+const UNSTARTED = ["queued", "pending", "waiting", "requested"];
 const PAGE = "pageInfo{hasNextPage endCursor}";
 const FIELDS = `number title body state isDraft isFork:isCrossRepository headSha:headRefOid
 headRef:headRefName baseRef:baseRefName labels(first:100){nodes{name}}
@@ -130,6 +131,13 @@ function build(options: Options) {
         : named(run.display_title ?? run.name ?? "").includes(batchId));
     return (await search(workflowPath(file, `runs?${filters}&`), matches, 5))?.id;
   }
+  async function wakeWorkflow(file: string, ref: string): Promise<"waiting" | "dispatched"> {
+    const path = `${workflowPath(file, "runs")}?branch=${encodeURIComponent(ref)}&per_page=20`;
+    const { workflow_runs } = await request<{ workflow_runs: { status: string }[] }>("GET", path);
+    if (workflow_runs.some(({ status }) => UNSTARTED.includes(status))) return "waiting";
+    await request("POST", workflowPath(file, "dispatches"), { ref });
+    return "dispatched";
+  }
   const patch = (number: number, body: object) => request("PATCH", `${api}/pulls/${number}`, body);
   const tolerate =
     (status: number, text = `(${status})`) =>
@@ -140,6 +148,7 @@ function build(options: Options) {
   const remove = (path: string) => request("DELETE", path).catch(tolerate(404, "does not exist"));
   return {
     findDispatchedRun,
+    wakeWorkflow,
     async dispatchWorkflow(file: string, ref: string, match: Match, inputs: object) {
       const existing = await findDispatchedRun(file, ref, match);
       if (existing === undefined && now() - (match.dispatchedAtMs ?? -Infinity) >= 300_000)

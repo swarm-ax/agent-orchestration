@@ -2,15 +2,20 @@ import { spawnSync } from "node:child_process";
 import { parseArgs } from "node:util";
 
 import { admit } from "./admission.ts";
-import { git, isSha } from "./git-ops.ts";
+import { git, isSha, redact } from "./git-ops.ts";
 import { createGitHub, type GitHub } from "./github.ts";
 import { readWal, type QueueWal } from "./state.ts";
 import { DEFAULT_CONFIG, type PullSnapshot } from "./types.ts";
 export type CliDeps = {
-  github: Pick<GitHub, "pull" | "openPulls" | "setBody" | "addLabel" | "removeLabel">;
+  github: Pick<
+    GitHub,
+    "pull" | "openPulls" | "setBody" | "addLabel" | "removeLabel" | "wakeWorkflow"
+  >;
+  repo: string;
   readState?: (() => QueueWal | null) | undefined;
   out: (line: string) => void;
 };
+const WORKFLOW = "land-queue.yml";
 const { landLabel: LAND, urgentLabel: URGENT, defaultBranch } = DEFAULT_CONFIG;
 const queueLabels = ({ labels }: PullSnapshot) =>
   labels.filter((name) => [LAND, URGENT].includes(name.toLowerCase()));
@@ -38,6 +43,23 @@ const withRequeues = (pull: PullSnapshot, wal?: QueueWal | null): PullSnapshot =
   ...pull,
   requeueCount: wal?.requeueCounts[`${pull.number}:${pull.headSha}`] ?? 0,
 });
+async function wake(
+  { github, repo, out }: CliDeps,
+  needed = () => Promise.resolve(true),
+): Promise<number> {
+  try {
+    if ((await needed()) && (await github.wakeWorkflow(WORKFLOW, defaultBranch)) === "dispatched")
+      out(`dispatched: ${WORKFLOW} ref=${defaultBranch}`);
+    return 0;
+  } catch (error) {
+    const retry = `gh workflow run ${WORKFLOW} --repo ${repo} --ref ${defaultBranch}`;
+    out(`error: queue not woken; action: ${retry} (${redact(String(error))})`);
+    return 1;
+  }
+}
+const othersIdle = async ({ github, readState }: CliDeps, number: number) =>
+  (readState?.()?.batchId ?? null) === null &&
+  (await github.openPulls()).some((o) => o.number !== number && queueLabels(o).length > 0);
 async function enqueue(deps: CliDeps, n: number, head: string, label: string) {
   const { github, readState, out } = deps;
   const pull = withRequeues(await github.pull(n), readState?.());
@@ -56,7 +78,7 @@ async function enqueue(deps: CliDeps, n: number, head: string, label: string) {
     await github.removeLabel(n, other);
   await github.addLabel(n, label);
   out(`enqueued: #${n} head=${head} label=${label}`);
-  return 0;
+  return wake(deps);
 }
 async function status({ github, readState, out }: CliDeps, json: boolean) {
   const wal = readState?.();
@@ -105,7 +127,7 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
     for (const label of queueLabels(await deps.github.pull(number)))
       await deps.github.removeLabel(number, label);
     deps.out(`withdrawn: #${number}`);
-    return 0;
+    return wake(deps, () => othersIdle(deps, number));
   }
   throw new Error("usage: enqueue <pr> --head <sha> [--urgent] | withdraw <pr> | status [--json]");
 }
@@ -117,6 +139,7 @@ if (import.meta.main) {
     if (repo === "") throw new Error("set GITHUB_REPOSITORY or run inside a GitHub clone");
     process.exitCode = await runCli(process.argv.slice(2), {
       github: createGitHub({ repo, token }),
+      repo,
       readState: url === "origin" ? undefined : () => readWal(process.cwd(), "origin").wal,
       out: (line) => console.log(line),
     });
