@@ -82,6 +82,17 @@ function writeTemp(dir: string, bytes: Buffer): string {
   }
 }
 
+export function writeAtomicText(path: string, text: string): void {
+  const temp = writeTemp(dirname(path), Buffer.from(text, "utf8"));
+  markWrite(path);
+  try {
+    renameSync(temp, path);
+  } catch (error) {
+    unlinkQuiet(temp);
+    throw error;
+  }
+}
+
 function stateMatches(path: string, raw: RawState): boolean {
   const info = lstatSync(path, { throwIfNoEntry: false });
   if (!raw.exists) return info === undefined;

@@ -34,7 +34,11 @@ export function boardPageLanguage(env: BoardEnv, assets: AssetsView | undefined)
   return typeof language === "string" && LANGUAGE.test(language) ? language : "en";
 }
 
-function item(view: BoardStatus, row: Row, asked: Asked | undefined) {
+export function boardItem(
+  view: BoardStatus,
+  row: Row,
+  asked: Asked | undefined,
+): Record<string, unknown> {
   const held = view.plan.held.has(row.id);
   const hold = held ? view.plan.holds[0] : undefined;
   if (held && (view.plan.holds.length !== 1 || hold === undefined))
@@ -97,7 +101,7 @@ function planJson(view: BoardStatus, asked: ReadonlyMap<Row, Asked>): string {
     forge_incomplete: false,
     nudge: null,
     ...(plan.holds.length === 0 ? {} : { holds: plan.holds }),
-    items: view.rows.map((row) => item(view, row, asked.get(row))),
+    items: view.rows.map((row) => boardItem(view, row, asked.get(row))),
     threads: [],
   });
   return head.slice(0, -1) + ',"age_hours":' + age + "," + tail.slice(1);
