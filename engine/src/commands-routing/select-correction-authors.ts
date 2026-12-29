@@ -19,6 +19,7 @@ export function correctionActionArgs({ call, env, range }: Replay, ref: string):
     ref,
     current_harness: call.context.actionHarness,
     assets: call.context.actionAssets,
+    catalog: call.context.actionCatalog,
     ledger: env.ledgerPath,
     risk: call.risk,
     base: range.base,
@@ -144,7 +145,7 @@ export function filterCorrectionAuthors(
       "--available",
       "@available-models.txt",
     ],
-    ["base", "head", "implementer", "complexity", "risk", "run_id", "assets", "ledger"],
+    ["base", "head", "implementer", "complexity", "risk", "run_id", "assets", "catalog", "ledger"],
   );
   throw new PyValueError(
     `save offers including an independent reviewer in available-models.txt and run ${retry}`,

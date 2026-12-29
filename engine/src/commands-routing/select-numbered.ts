@@ -197,8 +197,45 @@ function sameLocalCap(row: Row, { repo, ref, identity }: Item): boolean {
   );
 }
 
-export function capMatcher(item: Item, localCap: boolean, unranged: boolean) {
+// A PR-N label has local identity with an unverified external number. Only the exact,
+// unadorned legacy decision is known to match with a single unresolved shadow mark.
+const LEGACY_FIELDS = new Set("event repo ref decision base head cycle ts worker_run".split(" "));
+
+export function legacyFinal(item: Item, final: boolean, env: RoutingEnv): boolean {
+  return (
+    final &&
+    env.queryFiles?.ranged === true &&
+    item.identity.kind === "local" &&
+    item.identity["external"] === "unverified"
+  );
+}
+
+export function capMatcher(item: Item, localCap: boolean, unranged: boolean, legacy = false) {
   const { repo, ref, identity } = item;
-  return (row: Row): boolean =>
-    localCap ? sameLocalCap(row, item) : sameSelectionCap(row, { repo, ref, identity }, unranged);
+  return (row: Row): boolean => {
+    if (legacy)
+      return (
+        row["repo"] === repo &&
+        row["ref"] === ref &&
+        row["decision"] === "final-review" &&
+        Object.keys(row).every((key) => LEGACY_FIELDS.has(key))
+      );
+    return localCap
+      ? sameLocalCap(row, item)
+      : sameSelectionCap(row, { repo, ref, identity }, unranged);
+  };
+}
+
+export function legacyMarks(
+  legacy: boolean,
+  caps: Rounds,
+  rounds: Rounds,
+  round: boolean,
+  advisories: string[],
+  ref: string,
+): { capMarks?: string[] } {
+  if (!legacy || caps.length === 0) return {};
+  if (round || rounds.length || caps.length !== 1) deferNow("other rows name the pull request");
+  advisories.push(`advisory: ${ref} (cap) current=same shadow=unresolved`);
+  return { capMarks: ["same"] };
 }

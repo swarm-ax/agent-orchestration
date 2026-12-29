@@ -40,6 +40,13 @@ const recordedOutcome = (action: string, gateWarning: boolean): Recorded => ({
   gateNotes: gateWarning ? [GATE_RECORD_WARNING] : [],
 });
 
+// A range cannot look up the checkout again while passing a gate under the lock.
+function gateRepository(files: RoutingEnv["queryFiles"], named: (name: string) => string) {
+  if (files?.ranged !== true) return () => named("");
+  const repo = named("");
+  return () => repo;
+}
+
 function write(
   call: RecordedCall,
   host: SelectHost,
@@ -91,11 +98,12 @@ function write(
   };
   const real = writableLedger(ledger);
   const { cwd, queryFiles } = env;
+  const gateRepo = gateRepository(queryFiles, named);
   const gatesIndex = requireNoPendingGate(
     host.journal,
     ledger,
     call.ref,
-    () => named(""),
+    gateRepo,
     real + ".gates.json",
     queryFiles,
   );
@@ -119,8 +127,9 @@ function write(
     hooks: env.selectHooks,
     attempt: c?.attempt,
   };
-  const action = runId === undefined ? pick.action : boundAction(pick.action, runId, call);
-  const gate = { label: call.ref, repo: () => named(""), stamp: stamp.now };
+  const action =
+    runId === undefined ? pick.action : boundAction(pick.action, runId, call, env.ledgerPath);
+  const gate = { label: call.ref, repo: gateRepo, stamp: stamp.now };
   const receipt = { row, action, gate, digest: c?.digest, marks: shadowMarks(stamp), cwd };
   return writeRow(target, receipt, runId, queryFiles);
 }
@@ -133,7 +142,7 @@ function writeRow(
 ): Recorded {
   const locked = files?.locked;
   if (locked !== undefined && run !== undefined)
-    return recordLocked(target, { ...receipt, run, locked });
+    return recordLocked(target, { ...receipt, run, locked, ranged: files?.ranged });
   const { ok, gateWarning } = append(target, receipt.row, run);
   if (!ok) return { action: RESTORE_LEDGER, failed: true };
   return recordedOutcome(receipt.action, gateWarning);

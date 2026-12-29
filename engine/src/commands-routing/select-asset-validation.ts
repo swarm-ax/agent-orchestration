@@ -50,9 +50,14 @@ function withoutUnparsed(scope: YamlMap): YamlMap {
   return checked;
 }
 
-function checkedProvider(provider: YamlValue): YamlValue {
+function checkedProvider(provider: YamlValue, ranged: boolean): YamlValue {
   if (!(provider instanceof Map)) return provider;
-  const checked = withoutUnparsed(provider);
+  let checked = withoutUnparsed(provider);
+  // The pool family routes offers. Python checks the model family in the catalog.
+  if (ranged && typeof provider.get("family") === "string" && provider.get("family") !== "") {
+    checked = new Map(checked);
+    checked.delete("family");
+  }
   const groups = provider.get("groups");
   if (!Array.isArray(groups)) return checked;
   const projected = groups.map((group) => (group instanceof Map ? withoutUnparsed(group) : group));
@@ -64,10 +69,10 @@ function checkedProvider(provider: YamlValue): YamlValue {
  * Python accepts this diagnostic marker without validating it. Ranking uses the original quota
  * readings, and reserveNotes still defers when Python may queue a short reset.
  */
-export function projectSelectQuotaMetadata(assets: YamlMap): YamlMap {
+export function projectSelectQuotaMetadata(assets: YamlMap, ranged = false): YamlMap {
   const providers = assets.get("providers");
   if (!Array.isArray(providers)) return assets;
-  const projected = providers.map(checkedProvider);
+  const projected = providers.map((provider) => checkedProvider(provider, ranged));
   return projected.every((provider, index) => provider === providers[index])
     ? assets
     : new Map(assets).set("providers", projected);

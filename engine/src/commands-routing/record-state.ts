@@ -41,11 +41,17 @@ export function requireLockedInputs(
 export function runInputs(
   call: RecordedCall,
   host: SelectHost,
+  onUsed?: (reason: string) => never,
 ): { runId: string | undefined; rubric: PyObject | null } {
-  try {
-    const runId = call.runId === "auto" ? randomUUID().replaceAll("-", "") : call.runId;
-    if (runId !== undefined && (runKey(runId) === undefined || used(host.rows, runId)))
+  const runId = call.runId === "auto" ? randomUUID().replaceAll("-", "") : call.runId;
+  if (runId !== undefined) {
+    if (runKey(runId) === undefined) return deferNow("the run ID is refused");
+    if (used(host.rows, runId)) {
+      onUsed?.(ID_IN_USE);
       return deferNow("the run ID is refused");
+    }
+  }
+  try {
     return { runId, rubric: call.rubric === undefined ? null : rubricOf(call.rubric) };
   } catch (error) {
     return deferNow(error instanceof Error ? error.message : "the run ID needs Python");

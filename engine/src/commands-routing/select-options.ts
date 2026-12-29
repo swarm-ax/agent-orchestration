@@ -12,7 +12,7 @@ import {
 } from "./inputs.ts";
 import { requireRefusalHost } from "./real-host.ts";
 import { splitSelectArgs, type SelectArgs } from "./select-argv.ts";
-import { queryFiles, requirePlainPath } from "./select-query-files.ts";
+import { hasReviewRange, queryFiles, requirePlainPath } from "./select-query-files.ts";
 import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
 
 const ROLES = ["implementer", "reviewer", "orchestrator"];
@@ -84,6 +84,10 @@ export function uiIgnored(flags: Flags): boolean {
   return role === "orchestrator" || text(flags, "--implementer") !== "";
 }
 
+function catalogRecording(flags: Flags): boolean {
+  return ["--catalog", "--run-id", "--ref"].every((key) => flags.has(key));
+}
+
 export function parseSelectOptions(
   original: readonly string[],
   trailingHelp = false,
@@ -112,16 +116,12 @@ export function parseSelectOptions(
   // `--ledger` in a final review's commands.
   if (
     paths.length > 0 &&
-    ((flags.has("--repo-dir") &&
-      (flags.has("--base") || flags.has("--head") || flags.has("--final-review"))) ||
+    ((flags.has("--repo-dir") && hasReviewRange(flags)) ||
       text(flags, "--role") === "orchestrator" ||
       (!flags.has("--override") && specialImplementer(flags)))
   )
     deferNow("--paths needs Python");
-  if (
-    ledger !== undefined &&
-    ["--base", "--head", "--final-review"].some((name) => flags.has(name))
-  )
+  if (ledger !== undefined && !catalogRecording(flags) && hasReviewRange(flags))
     deferNow("--ledger needs Python");
   return { flags, excluded, paths, clock, ledger };
 }
