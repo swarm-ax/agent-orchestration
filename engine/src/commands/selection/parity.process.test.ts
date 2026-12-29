@@ -141,6 +141,7 @@ const policyDiagnostics: [string, string][] = [
     "known failure errors",
     "- Known failures: /a/i => rerun; a => rerun; /x/ => later; /y/ => ` `; // => rerun",
   ],
+  ["unterminated regex ending in a backslash", "- Known failures: /a;b => rerun\\"],
   ["high risk free text", "- High risk: anything that touches money"],
   [
     "high risk errors",

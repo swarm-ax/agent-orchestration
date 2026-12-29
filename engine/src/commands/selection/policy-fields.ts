@@ -25,7 +25,7 @@ const space = re(String.raw`\s`);
 const link = re(String.raw`!?\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)`);
 // The next token of a `;`-separated list: a quoted span, a nesting mark or plain text.
 const span = re(String.raw`^(?:${"`"}[^${"`"}]*${"`"}?|[\[\]();]|[^${"`"}\[\]();]+)`);
-const regexSpan = re(String.raw`^\s*\/(?:\\.|[^\\/])*(?:\/|$)`);
+const regexSpan = re(String.raw`^\s*\/(?:\\.|[^\\/])*(?:\/|\\?$)`);
 
 /** `;`-separated items outside `(...)`, `[...]`, backticks and, for regexes, `/.../`. */
 export function splitItems(text: string, regexMode = false): string[] {
