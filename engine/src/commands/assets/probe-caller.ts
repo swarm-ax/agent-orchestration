@@ -1,6 +1,6 @@
 // Caller-relative I/O and harness projection for live probe.
-import { accessSync, constants, lstatSync } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { accessSync, constants, lstatSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import type { YamlMap } from "../../core/yaml.ts";
 import { deferNow } from "../shared/result.ts";
@@ -15,8 +15,24 @@ export { planProbeApprovals } from "./probe-approvals.ts";
 export { checkFollowups, probeHelpCommand, stampUndated } from "./probe-inert.ts";
 export { shellQuote } from "../../commands-dispatch/pycompat.ts";
 
+// Python opens the raw path but places the ledger, cache and catalog beside its collapsed form.
+// Collapse `..` only when both spellings reach the same folder.
+export function collapseParents(path: string): string {
+  const parts = path.split("/");
+  const cut = parts.lastIndexOf("..") + 1;
+  if (cut === 0) return path;
+  const raw = parts.slice(0, cut).join("/");
+  const plain = resolve(raw);
+  const real = statSync(raw, { throwIfNoEntry: false });
+  const same = statSync(plain, { throwIfNoEntry: false });
+  if (real === undefined || real.dev !== same?.dev || real.ino !== same.ino)
+    deferNow("probe path needs Python path resolution");
+  return [plain === "/" ? "" : plain, ...parts.slice(cut)].join("/") || "/";
+}
+
 export function callerPath(cwd: string, path: string): string {
-  if (!isAbsolute(cwd) || path.split("/").includes("..")) deferNow("live probe cwd");
+  if (!isAbsolute(cwd)) deferNow("live probe cwd");
+  if (path.split("/").includes("..")) return collapseParents(catalogPathFromCwd(cwd, path));
   return isAbsolute(path) ? path : join(cwd, path);
 }
 
