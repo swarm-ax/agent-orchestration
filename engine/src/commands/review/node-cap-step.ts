@@ -3,15 +3,16 @@ import { mkdirSync } from "node:fs";
 
 import * as rec from "../landing/cap-recovery.ts";
 import * as rep from "../landing/cap-replacement.ts";
-import * as land from "../landing/entry.ts";
 import { identifiedReviewRun } from "./final-review.ts";
+import { capCmd, included, queryHold } from "./node-cap-query.ts";
 import { movedHold, plainPath } from "./node-cap-update.ts";
 import * as rev from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
 import * as io from "./node-round-io.ts";
 import { withReviewSnapshot } from "./record-snapshot.ts";
 
-type LA = land.LandArgs;
+export { capCmd };
+export { checkQueryAuthors } from "./node-cap-query.ts";
 type RepCtx = rep.ReplacementContext;
 type Claim = Parameters<typeof rep.planReplacementDispatch>[1];
 type RH = Readonly<{ caps: readonly rev.Row[]; rounds: readonly rev.Row[] }>;
@@ -19,7 +20,7 @@ type RR = Readonly<{ base: string; head: string }>;
 type RepOut = Readonly<{ projection: rep.SlotProjection; dispatch: rep.DispatchDecision }>;
 type Pin = readonly [string, string] | string;
 export type HoldCtx = {
-  a: LA;
+  a: rev.Row;
   root: string;
   repo: string;
   env: h.Env;
@@ -32,19 +33,10 @@ export type CapIo = {
   rp: (p: string) => string;
   append: (r: rev.Row, f: () => void) => void;
 };
-const FILES: readonly string[] = ["assets", "catalog", "ledger"];
 const CAP_EV: readonly string[] = ["review-round", "review-cap"];
 const BAD_ADJ = "remove injected dispositions from the raw review ledger and rerun land-check";
 const lowSha = (v: unknown) =>
   h.isStr(v) && rev.isCommitSha(v.toLowerCase()) ? v.toLowerCase() : null;
-
-export function capCmd(a: LA, r: unknown, p: unknown, d?: unknown, ...x: string[]): string {
-  const f = ["--cap", "--ref", String(r)];
-  if (h.isStr(p)) f.push("--repo-name", p);
-  if (h.isStr(d)) f.push("--repo-dir", d);
-  f.push(...x);
-  return land.orchCommand(a, "review-round", f, FILES);
-}
 
 export function nodeCapHistory(
   p: string,
@@ -161,10 +153,7 @@ export function patchHold(
   if (res.kind === "hold") {
     if (res.reason !== "post-cap-base-includes-reviewed-head")
       return h.defer("post-cap range unavailable");
-    const r = land.optStr(c.a, "risk") ?? "high";
-    const f = ["--repo", c.root, "--repo-name", c.repo, "--ref", ref, "--risk", r, "--head", hd];
-    const lc = land.orchCommand(c.a, "land-check", f, [...FILES, "available"]);
-    return `the supplied base includes the reviewed head, so recover the full range with ${lc}`;
+    return included(c, ref, hd);
   }
   if (res.kind === "a") return undefined;
   if (res.kind === "b" && c.conf === true) return res.action;
@@ -233,6 +222,21 @@ export function checkCapRebase(
   return `run ${close}`;
 }
 
+// Keep the original recovery path for unchanged bases and legacy coordinates.
+// A moved range needs the same transition proof for a verdict and for a repin.
+export function capQueryHold(
+  c: HoldCtx,
+  ref: string,
+  final: rev.Row,
+  base: unknown,
+  head: unknown,
+): string | undefined {
+  const sha = (v: unknown): v is string => h.isStr(v) && rev.isCommitSha(v);
+  if (base === final.base || !sha(base) || !sha(head) || !sha(final.base) || !sha(final.head))
+    return patchHold(c, ref, final, base, head);
+  return queryHold(c, ref, { ...final, base: final.base, head: final.head }, base, head);
+}
+
 export function pinRange(
   t: rev.CapTurn,
   ref: string,
@@ -252,7 +256,7 @@ export function pinRange(
     return retry;
   if (rev.truthy(dec) && base !== dec.base) {
     const repo = h.isStr(dec.repo) ? dec.repo : t.repo;
-    const hold = patchHold({ a: t.a, root: t.root, repo, env }, ref, dec, base, head);
+    const hold = capQueryHold({ a: t.a, root: t.root, repo, env }, ref, dec, base, head);
     if (hold !== undefined) return hold;
   }
   return [base, head];
