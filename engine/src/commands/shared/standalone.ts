@@ -8,6 +8,10 @@ let plan: string | undefined;
 
 export const withoutPython = (): boolean => active;
 
+/** Whether `preferences.review.repo_transfers` is configured; without Python an empty map moves nothing. */
+export const transfersSet = (value: unknown): boolean =>
+  value !== undefined && !(active && value instanceof Map && value.size === 0);
+
 /** Notes the local plan behind the defer that follows; returns `reason` unchanged. */
 export function localPlan(reason: string, label: unknown): string {
   if (active) plan = typeof label === "string" ? label : "";

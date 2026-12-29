@@ -344,7 +344,11 @@ export function scanItem(
   for (const source of rows) {
     const row = ledgerObject(source);
     boundSeen = checkBoundSeen(row, run, subject, bound, boundSeen);
-    corrected ||= row.event === "identity-correction";
+    if (row.event === "identity-correction") {
+      // The correction flow is retired without Python, so its rows are passed over.
+      if (withoutPython()) continue;
+      corrected = true;
+    }
     if (signal(row)) continue;
     if (!spelled(row, subject.names)) continue;
     noteOwn(row, sameRepo(row.repo, subject), doubts);
@@ -365,7 +369,7 @@ export function scanItem(
   }
   if (bound !== undefined && boundSeen !== 1) deferNow("receipt bound");
   requireSettled(doubts, hasReviewHistory(rounds, selecting, caps), passed);
-  if (corrected && skipped && !withoutPython()) deferNow("identity corrections need Python");
+  if (corrected && skipped) deferNow("identity corrections need Python");
   const round = passed.has("review-round");
   return { rounds, round, other: passed.size > (round ? 1 : 0) };
 }

@@ -2,6 +2,7 @@
  * Without Python an identity admission defer has no one to answer it, so it becomes a hold that names
  * the next command (exit 3, nothing written). With Python allowed every defer is returned as it is.
  */
+import { isPrintable, shellQuote } from "../commands-dispatch/pycompat.ts";
 import { landCheckCommand, type LandArgs } from "../commands/landing/command.ts";
 import { parseLandCheck } from "../commands/shared/namespace.ts";
 import { runWithoutPython } from "../commands/shared/standalone.ts";
@@ -75,7 +76,9 @@ function landArgs(argv: readonly string[], at: At): LandArgs | undefined {
 }
 
 /** The `land-check` that records a local plan's move, from this call's own arguments when it is one. */
-function planAction(argv: readonly string[], label: string, at: At): string {
+function planAction(argv: readonly string[], noted: string, at: At): string {
+  // A label is ledger text: one that could break the action's line is not repeated.
+  const label = isPrintable(noted) ? noted : "";
   const own = argv[0] === "land-check" ? landArgs(argv, at) : undefined;
   const given = own?.["target"];
   const target = typeof given === "string" ? given : "HOST/REPO#NUMBER";
@@ -87,7 +90,7 @@ function planAction(argv: readonly string[], label: string, at: At): string {
     forge_state: undefined,
     plan_ref: label === "" ? "LOCAL_PLAN_LABEL" : label,
   };
-  const named = label === "" ? "a local plan" : "local plan " + label;
+  const named = label === "" ? "a local plan" : "local plan " + shellQuote(label);
   return named + " may own rounds on this range; run " + landCheckCommand(call);
 }
 
@@ -124,17 +127,23 @@ function identityAction(
   return undefined;
 }
 
+/** Without Python: what `dispatch` answers, with `held` when an identity defer became the answer. */
+export function identityHold(dispatch: Dispatch, ...[command, argv, ctx]: Parameters<Dispatch>) {
+  const { result, plan } = runWithoutPython(() => dispatch(command, argv, ctx));
+  const full = [command, ...argv];
+  // A defer after a write stays one: the write guard reports it.
+  if (result.status !== "defer" || writeGuard(full) !== undefined) return { result, held: false };
+  const at = { cwd: ctx.cwd, env: ctx.route.env };
+  const action = identityAction(full, result.reason, plan, at);
+  if (action === undefined) return { result, held: false };
+  const stdout = `action: ${action}\n`;
+  return { result: { status: "handled" as const, exitCode: 3, stdout, stderr: "" }, held: true };
+}
+
 /** `dispatch`, holding on identity defers when Python is not allowed. */
 export function holdingIdentity(dispatch: Dispatch): Dispatch {
-  return (command, argv, ctx) => {
-    if (ctx.route.allowPython !== false) return dispatch(command, argv, ctx);
-    const { result, plan } = runWithoutPython(() => dispatch(command, argv, ctx));
-    const full = [command, ...argv];
-    // A defer after a write stays one: the write guard reports it.
-    if (result.status !== "defer" || writeGuard(full) !== undefined) return result;
-    const at = { cwd: ctx.cwd, env: ctx.route.env };
-    const action = identityAction(full, result.reason, plan, at);
-    if (action === undefined) return result;
-    return { status: "handled", exitCode: 3, stdout: `action: ${action}\n`, stderr: "" };
-  };
+  return (command, argv, ctx) =>
+    ctx.route.allowPython !== false
+      ? dispatch(command, argv, ctx)
+      : identityHold(dispatch, command, argv, ctx).result;
 }

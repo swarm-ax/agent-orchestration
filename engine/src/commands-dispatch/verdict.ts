@@ -12,6 +12,7 @@ import {
   type DispatchResult,
   flagValue,
   handled,
+  transfersSet,
   type readArgs,
 } from "./result.ts";
 import { finalSlot, mismatchedImplementerRange, otherRef, shadowOf } from "./verdict-final.ts";
@@ -83,7 +84,7 @@ function decide(
     watchDispatchGit(accepted.journal, env.cwd, env.repoRoot, vars);
   const checked = requireAttempt(args, accepted, env);
   const { assets, assetsPath, row, view, journal } = accepted;
-  if (preference(assets, "review.repo_transfers") !== undefined) deferNow("repository transfers");
+  if (transfersSet(preference(assets, "review.repo_transfers"))) deferNow("repository transfers");
   const observed = {
     provider: flagValue(args, "--provider"),
     model: flagValue(args, "--model"),

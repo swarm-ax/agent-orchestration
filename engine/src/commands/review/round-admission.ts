@@ -159,8 +159,7 @@ const linked = (
 const planSha = (value: unknown) => ad.strip(h.named(value) ?? "").toLowerCase();
 function planIndex(aliases: ad.Aliases) {
   const implementations = new Set<string>();
-  const bases = new Set<string>();
-  const labels: string[] = [];
+  const bases = new Map<string, string>(); // to the first plan reviewed on it
   function visit(row: ad.PyObject, label: string) {
     const base = planSha(row.get("base"));
     const head = planSha(row.get("head"));
@@ -173,14 +172,13 @@ function planIndex(aliases: ad.Aliases) {
     const key = JSON.stringify([ledgerProject(row.get("repo"), aliases), local, base]);
     if (row.get("event") === "implementation") implementations.add(key);
     else if (row.get("event") === "review-round" && implementations.has(key)) {
-      bases.add(base);
-      labels.push(local ?? label);
+      if (!bases.has(base)) bases.set(base, local ?? label);
     }
   }
-  return { visit, bases, labels };
+  return { visit, bases };
 }
 
-function checkTips(git: Git, root: string, bases?: Set<string>) {
+function checkTips(git: Git, root: string, bases?: Map<string, string>) {
   const reason = "target tip requires network or unported policy";
   const tips = new Set<string>();
   for (const remote of ad.remoteNames(git)) {
@@ -193,7 +191,8 @@ function checkTips(git: Git, root: string, bases?: Set<string>) {
     tips.add(ad.strip(tip.text));
   }
   for (const tip of tips) {
-    if (tips.size === 1 && bases?.has(tip) === true) unported();
+    if (tips.size === 1 && bases?.has(tip) === true)
+      h.defer(h.localPlan("unported review history", bases.get(tip)));
     const policy = ad.policyAtCommit(root, tip, git);
     if (policy.errors.length > 0 || policy.invalidFields.size > 0) h.defer(reason);
     if (ad.policyCompatibility(policy) !== undefined) h.defer(reason);
@@ -262,7 +261,12 @@ function history(journal: ReadJournal, path: string, a: h.Row, ref: RoundRef, al
   const base = h.named(a.base)?.toLowerCase();
   const overlaps = base !== undefined && (!io.isCommitSha(base) || plans.bases.has(base));
   if (plans.bases.size > 0 && (!ref.forge || overlaps))
-    h.defer(h.localPlan("unported review history", plans.labels[0]));
+    h.defer(
+      h.localPlan(
+        "unported review history",
+        plans.bases.get(base ?? "") ?? [...plans.bases][0]?.[1],
+      ),
+    );
   const admissionHold = (repo: string, names: io.History) => {
     if (!projects.onlyDisjoint(repo, names)) h.defer("cross-project ref requires Python admission");
     return hold;
