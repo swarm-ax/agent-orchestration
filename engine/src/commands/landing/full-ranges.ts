@@ -219,7 +219,7 @@ export function fullRanges(
   if (final > 0) reviews.splice(0, final);
   if (rows.some((r) => r.ref !== rc.pol.lp.legacyItem?.ref && deltas.hasEvidence(r))) {
     const lines = reports(text, equiv, target, rc);
-    return deltas.landing(rc, rows, reviews, target, lines);
+    return deltas.landing(rc, rows, reviews, target, lines, probe);
   }
   const first = reviews[0];
   if (!first) return stale(rc, rows, target, paths, open);
