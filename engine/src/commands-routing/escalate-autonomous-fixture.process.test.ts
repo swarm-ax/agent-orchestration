@@ -21,6 +21,7 @@ export function fixture(t: TestContext): {
   const ledger = join(home, ".config/agent-orchestration/ledger.jsonl");
   const env = {
     HOME: home,
+    TZ: process.env.TZ,
     PATH: path,
     T3CODE_THREAD_ID: "t-1",
     AO_LEDGER_CACHE: "0",
