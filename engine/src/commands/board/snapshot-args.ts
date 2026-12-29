@@ -95,8 +95,7 @@ function optionError(
     return plain
       ? invalidAdapter(argv, at, cut >= 0, value, env)
       : deferNow("harness choice needs argparse");
-  if (name !== "--from" && strip(value) === "") {
-    if (name === "--now") deferNow("flag value needs argparse");
+  if (name !== "--from" && name !== "--now" && strip(value) === "") {
     if (nonAscii(value)) deferNow("path form needs Python");
     if (!plain || !ASCII.test(value)) deferNow("empty path is an argparse error");
     return handled(1, [
@@ -131,8 +130,7 @@ function argumentError(
   flags: Map<string, string | true>,
   help: string | undefined,
 ): SelectionResult {
-  if (unknown.length > 0 && (flags.has("--now") || flags.has("--full")))
-    deferNow("flag needs argparse");
+  if (unknown.length > 0 && flags.has("--full")) deferNow("flag needs argparse");
   if (help === undefined) return deferNow("flag needs argparse");
   return unknown.length > 0 ? unknownOptions(unknown, positionals.length > 0) : usage(MISSING);
 }
