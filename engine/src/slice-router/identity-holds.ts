@@ -21,6 +21,7 @@ const PLAN_MOVES = "a local plan may move its rounds here";
 const TRANSFERS = new Set([
   "repository transfers",
   "repo_transfers needs Python",
+  "cap repository transfer",
   "preferences.review.repo_transfers requires Python",
 ]);
 
@@ -127,26 +128,17 @@ function identityAction(
   return undefined;
 }
 
-/** Without Python: what `dispatch` answers, with `held` when an identity defer became the answer. */
-export function identityHold(
-  dispatch: Dispatch,
-  ...[command, argv, ctx]: Parameters<Dispatch>
-): { result: ReturnType<Dispatch>; held: boolean } {
-  const { result, plan } = runWithoutPython(() => dispatch(command, argv, ctx));
-  const full = [command, ...argv];
-  // A defer after a write stays one: the write guard reports it.
-  if (result.status !== "defer" || writeGuard(full) !== undefined) return { result, held: false };
-  const at = { cwd: ctx.cwd, env: ctx.route.env };
-  const action = identityAction(full, result.reason, plan, at);
-  if (action === undefined) return { result, held: false };
-  const stdout = `action: ${action}\n`;
-  return { result: { status: "handled", exitCode: 3, stdout, stderr: "" }, held: true };
-}
-
 /** `dispatch`, holding on identity defers when Python is not allowed. */
 export function holdingIdentity(dispatch: Dispatch): Dispatch {
-  return (command, argv, ctx) =>
-    ctx.route.allowPython !== false
-      ? dispatch(command, argv, ctx)
-      : identityHold(dispatch, command, argv, ctx).result;
+  return (command, argv, ctx) => {
+    if (ctx.route.allowPython !== false) return dispatch(command, argv, ctx);
+    const { result, plan } = runWithoutPython(() => dispatch(command, argv, ctx));
+    const full = [command, ...argv];
+    // A defer after a write stays one: the write guard reports it.
+    if (result.status !== "defer" || writeGuard(full) !== undefined) return result;
+    const at = { cwd: ctx.cwd, env: ctx.route.env };
+    const action = identityAction(full, result.reason, plan, at);
+    if (action === undefined) return result;
+    return { status: "handled", exitCode: 3, stdout: `action: ${action}\n`, stderr: "" };
+  };
 }

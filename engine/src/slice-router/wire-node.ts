@@ -37,11 +37,10 @@ async function load(command?: string, argv: readonly string[] = []): Promise<Dis
   const { holdingIdentity } = await import("./identity-holds.ts");
   const plain = await slices(command);
   if (!argv.some((arg) => arg.split("=")[0] === "--idempotency-key")) return holdingIdentity(plain);
-  const { heldWithoutKey, runKeyed } = await import("./keyed-cli.ts");
-  const keyed = holdingIdentity(
+  const { runKeyed } = await import("./keyed-cli.ts");
+  return holdingIdentity(
     (cmd, args, ctx) => runKeyed(cmd, args, plain, ctx) ?? plain(cmd, args, ctx),
   );
-  return (cmd, args, ctx) => heldWithoutKey(plain, cmd, args, ctx) ?? keyed(cmd, args, ctx);
 }
 
 /** Fallback lineage bridge when `review-round` defers to Python (#617). Node only: it needs SQLite. */

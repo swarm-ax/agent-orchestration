@@ -8,7 +8,7 @@ import { Defer } from "../review/report-text.ts";
 import { afterRebase, recoverCycle } from "./cap-cycle.ts";
 import { strict } from "./delta-ranges.ts";
 import * as ld from "./entry.ts";
-import { observeClaim, nodeReviewEvidence, type RC } from "./node-reviews.ts";
+import { observeClaim, nodeReviewEvidence, type RC, transfersSet } from "./node-reviews.ts";
 import { suspiciousRepo } from "./review-linked-gate.ts";
 
 type Row = rev.Row;
@@ -216,7 +216,7 @@ export function capLandingRecovery(rc: RC, emit: Emit): Outcome {
   if (!decided && !budget.capped) return OPEN;
   // Python reports the legacy label's identity difference beside the cap.
   if (lp.legacyItem) defer("cap legacy association");
-  if (preference(lp.approvalAssets, "review.repo_transfers") !== undefined)
+  if (transfersSet(preference(lp.approvalAssets, "review.repo_transfers")))
     defer("cap repository transfer");
   const cap = context(rc, seen, budget.count, emit);
   const state = decision.decision ?? null;
