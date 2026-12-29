@@ -100,6 +100,51 @@ class GateFuzzTests(unittest.TestCase):
     def test_dimension_overrides_name_existing_modules(self):
         present = {path.stem for path in (ROOT / gate_diff.SKILL / "scripts").glob("orch*.py")}
         self.assertLessEqual(gate_fuzz.MODULES.keys() | gate_fuzz.EXTRA_SEEDS.keys(), present)
+        self.assertNotIn("orch_repo_identity", gate_fuzz.MODULES)
+        self.assertNotIn("orch_review_identity_reporting", gate_fuzz.MODULES)
+
+    def test_engine_only_tree_replays_via_gate_diff_and_skips_python_profiler(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        story_dir = root / gate_diff.STORIES
+        story_dir.mkdir(parents=True)
+        story = {"events": [{"event": "scope"}]}
+        (story_dir / "seed.json").write_text(json.dumps(story))
+        engine_tree = root / "branch"
+        entry = engine_tree / gate_diff.behaviour.ENGINE_ENTRY
+        entry.parent.mkdir(parents=True)
+        entry.write_text("// ts cli stub\n")
+        python_tree = root / "base"
+        py_entry = python_tree / gate_diff.behaviour.PYTHON_ENTRY
+        py_entry.parent.mkdir(parents=True)
+        py_entry.write_text("# py cli stub\n")
+
+        seen = []
+
+        def fake_replay(_root, tree, _story, *, invoke):
+            seen.append((tree, invoke))
+            return [{"action": tree.name}]
+
+        def fake_seed_replay(_root, tree, _story, *, invoke):
+            if invoke is not None:
+                invoke(tree / gate_diff.behaviour.PYTHON_ENTRY, cwd=tree)
+            return [{"action": tree.name}]
+
+        def fake_profile(_tool, script, report, **kwargs):
+            Path(report).write_text("scripts/orch_scope.py\n")
+
+        with patch.object(gate_diff, "replay_story", side_effect=fake_replay):
+            self.assertEqual(gate_fuzz.replay_prefixes(root, engine_tree, story), [{"action": "branch"}])
+            self.assertEqual(gate_fuzz.replay_prefixes(root, python_tree, story), [{"action": "base"}])
+        self.assertEqual(seen, [(engine_tree, None), (python_tree, gate_fuzz.call_worker)])
+
+        with (patch.object(gate_diff, "replay_story", side_effect=fake_seed_replay),
+              patch.object(gate_fuzz, "call_worker", side_effect=fake_profile) as worker):
+            cache, reached = gate_fuzz.seed_profiles(root, (engine_tree, python_tree))
+        key = json.dumps(story, sort_keys=True)
+        self.assertEqual(cache, {(engine_tree, key): [{"action": "branch"}],
+                                 (python_tree, key): [{"action": "base"}]})
+        self.assertEqual(reached, {"seed": {"orch_scope"}})
+        worker.assert_called_once()
 
     def test_unknown_module_warns_and_runs_all_dimensions(self):
         scripts = gate_diff.SKILL / "scripts"
