@@ -103,6 +103,11 @@ export function withArchiveMemo<T>(run: () => T): T {
     }
   }
 }
+
+export function clearArchiveMemo(): void {
+  summaryMemo.clear();
+  governanceMemo.clear();
+}
 /** `undefined` outside a scope, and for an archive too fresh for its stamp to be trusted. */
 const memoSlot = (cacheFile: string | undefined, version: string, key: ArchiveKey) =>
   cacheFile === undefined || memoScopes === 0

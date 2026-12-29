@@ -6,6 +6,7 @@ import { test } from "node:test";
 
 import { settledClock, watchReads } from "../../tooling/parity/ledger-read-watch.ts";
 import {
+  clearArchiveMemo,
   loadArchiveSummaries,
   loadGovernanceArchives,
   withArchiveMemo,
@@ -92,6 +93,17 @@ for (const [name, load] of Object.entries(profiles)) {
       );
       withArchiveMemo(() => assert.deepEqual(loaded(path, env), first));
     });
+  });
+
+  check("clearArchiveMemo drops held entries without closing the outer scope", ({ path, env }) => {
+    settledClock(() =>
+      withArchiveMemo(() => {
+        assert.deepEqual(loaded(path, env), first);
+        clearArchiveMemo();
+        assert.deepEqual(loaded(path, env), first);
+        assert.deepEqual(loaded(path, env), { ...first, parsed: false });
+      }),
+    );
   });
 
   check("another cache folder, a disabled cache and a fresh archive share nothing", (at) => {

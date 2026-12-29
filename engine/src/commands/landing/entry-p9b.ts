@@ -1,5 +1,6 @@
 // Slice B7a P9b public entrypoint: real Node land-check compositor ports & CLI wiring (Part of #617).
 import { spawnUtf8Exec, type Exec } from "../../core/entry.ts";
+import { clearArchiveMemo } from "../../host/ledger-cache.ts";
 import * as rh from "../review/node-round-helpers.ts";
 import { helpText } from "../shared/help.ts";
 import { parseLandCheck } from "../shared/namespace.ts";
@@ -8,9 +9,9 @@ import * as ld from "./entry.ts";
 import * as f from "./forge/entry.ts";
 import { nodeCompositorPorts, type NodeCompositorOptions } from "./node-compositor.ts";
 import * as nf from "./node-facts.ts";
-import * as nr from "./node-reviews.ts";
 
 export * from "./node-compositor.ts";
+export { precheckLandBeforeWrite } from "./precheck-land.ts";
 export { missingTarget, nodePolicyFacts, nodePreflightFacts } from "./node-facts.ts";
 export { nodeReadJson, nodeTargetReader } from "./node-facts.ts";
 export type { NodePolicyFactsOptions, NodePreflightFactsOptions } from "./node-facts.ts";
@@ -19,103 +20,6 @@ export type { NodeGhOptions, NodeLandingEnv } from "./entry-p9a.ts";
 type Env = nf.p9a.NodeLandingEnv;
 export type LandCheckCmdOptions = Omit<Env, "out"> &
   Partial<{ home: string; closing: f.ClosingPorts; private: Record<string, unknown> }>;
-
-function sameLandRef(
-  rawRef: unknown,
-  ref: string,
-  targetKey: string | null,
-  targetNum: string | null,
-) {
-  if (typeof rawRef !== "string") return false;
-  if (rawRef === ref || (targetKey !== null && nr.ledgerRefKey(rawRef) === targetKey)) return true;
-  return targetNum !== null && ld.prNum(rawRef) === targetNum;
-}
-
-type LedgerEntryMap = ReturnType<typeof nr.readLedger>[number][1];
-
-function checkPriorReviewRow(
-  raw: LedgerEntryMap,
-  ref: string,
-  base: string | undefined,
-  head: string | undefined,
-): void {
-  const rowRef = raw.get("ref");
-  const rowBase = raw.get("base");
-  if (rowRef !== ref || !rh.isStr(rowBase) || raw.get("dirty") !== false)
-    rh.defer("alt-unbound-dirty");
-  for (const field of nr.deferredFields) if (raw.has(field)) rh.defer("review " + field);
-  const cross =
-    rowBase !== base ||
-    raw.get("head") !== head ||
-    rh.isStr(raw.get("delta_from")) ||
-    raw.has("resolves");
-  if (cross && !rh.isStr(raw.get("run_id"))) rh.defer("cross-range");
-}
-
-function precheckPriorLedgerRows(
-  path: string,
-  ref: string,
-  record: Readonly<Record<string, unknown>>,
-): void {
-  const targetKey = nr.ledgerRefKey(ref);
-  const parsedRef = ld.parseForgeItem(ref);
-  const targetNum = ld.prNum(parsedRef?.itemId ?? ref);
-  const base = typeof record.base === "string" ? record.base : undefined;
-  const head = typeof record.head === "string" ? record.head : undefined;
-  let entries: ReturnType<typeof nr.readLedger>;
-  try {
-    entries = nr.readLedger(path);
-  } catch {
-    return;
-  }
-  for (const [, raw] of entries) {
-    const event = raw.get("event");
-    if (event === "identity-correction" && !rh.withoutPython()) rh.defer("identity-correction");
-    if (rh.isTelemetry(event) || event === "friction") continue;
-    const rowRef = raw.get("ref");
-    if (!sameLandRef(rowRef, ref, targetKey, targetNum)) continue;
-    if (event === "review-cap" && rowRef !== ref) rh.defer("review-cap label");
-    if (event === "scope") rh.defer("scope event");
-    if (
-      (event === "implementation" || event === "select") &&
-      (parsedRef === undefined || rowRef !== ref)
-    )
-      rh.defer("scope event");
-    if (event === "review-round") checkPriorReviewRow(raw, ref, base, head);
-  }
-}
-
-/** Pre-write guard for `review-round --land`: defers known `land-check` deferrals before any row is written. */
-export function precheckLandBeforeWrite(
-  ctx: {
-    readonly a: Readonly<Record<string, unknown>>;
-    readonly path: string;
-    readonly repoDir: string;
-    readonly ref: string;
-    readonly record: Readonly<Record<string, unknown>>;
-    readonly assets: rh.RoundAssets["map"];
-  },
-  opts: Pick<LandCheckCmdOptions, "env">,
-): void {
-  const { a, path, repoDir, ref, record, assets } = ctx;
-  if (a.merge_from !== undefined && a.merge_from !== null) rh.defer("review scope");
-  for (const field of nr.deferredFields)
-    if (Object.hasOwn(record, field)) rh.defer("review " + field);
-  if (rh.isSet(a.rebase_from)) rh.defer("--rebase-from --land");
-  if (rh.isSet(a.delta_from) || rh.isStr(record.delta_from)) rh.defer("--delta-from --land");
-  if (ld.optStr(a, "current_harness") !== undefined) rh.defer("--harness");
-  rh.checkInlineAvailable(ld.optStr(a, "available") ?? "");
-  if (rh.preference(assets, "review.chain_plan") === "advisory") rh.defer("chain_plan advisory");
-  const rawTarget = ld.optStr(a, "target");
-  const parsed = ld.parseForgeItem(ref);
-  const target = (
-    rawTarget !== undefined && rawTarget !== "" ? rawTarget : parsed ? ld.forgeRef(parsed) : ""
-  ).toLowerCase();
-  if (target.startsWith("https:-") || target.startsWith("http:-")) rh.defer("flattened target");
-  nf.checkGlobalPools(assets, ld.optStr(a, "available"));
-  nr.watchInputs(repoDir, [], opts.env, true)();
-  precheckPriorLedgerRows(path, ref, record);
-}
 
 // Cleanup is part of the answer. A router may retry an uncaught handler error in Python.
 function withReplay<T>(
@@ -157,6 +61,7 @@ export function landCheckNamespace(
   print: (line: string) => void,
   observation?: { meter?: f.LockMeter | undefined },
 ): { readonly rc: number; readonly lastReason: string | undefined } {
+  clearArchiveMemo();
   // The native one-call namespace can lose the gate reason across its staged copies.
   const gate: { reason: string | null } = { reason: null };
   const co: NodeCompositorOptions = {
