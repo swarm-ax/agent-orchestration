@@ -133,6 +133,12 @@ export function fullNotes(
 const plainAttempt = (flags: Flags, event: string, ref: string): boolean =>
   flags.has("--repo") && !(event === "complete" && ref !== "");
 
+/** Mirrors Python's `not uncertain_key(key)` for a forge identity returned by `forgeIdentity`. */
+const certainForge = (own: object): boolean => {
+  const kind = (own as Record<string, unknown>)["kind"];
+  return Object.hasOwn(own, "proof") && (kind === "pr" || kind === "issue");
+};
+
 /** The assets, target ledger and item a row goes to, with the select a complete closes. */
 export function placeOf(
   flags: Flags,
@@ -169,6 +175,8 @@ export function placeOf(
       : ledgerAt(assets, ledger);
   requireSafeWriteLock(target);
   const given = itemOf(forge, checked.root, checked.input, flags, repo, ref);
+  if (flags.has("--full") && forge !== undefined && !certainForge(given.item.own))
+    deferNow("full attempt details need Python");
   const closed = attemptOf(target.real, flags, event, repo, given.item, given.keys, assets.repoKey);
   return { assets, repo, ts, target, ...closed };
 }

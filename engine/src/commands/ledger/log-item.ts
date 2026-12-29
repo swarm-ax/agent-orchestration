@@ -24,6 +24,7 @@ import { rowLine } from "./note.ts";
 
 export type { Attempt, Row, Seen } from "./attempt.ts";
 export { safeRef } from "./attempt.ts";
+export { forgeRef } from "./forge-ref.ts";
 
 /** `HANDBACK_OUTCOMES`. */
 const HANDBACK: readonly unknown[] = ["incomplete", "blocked-design"];
