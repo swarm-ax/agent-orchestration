@@ -87,7 +87,7 @@ export function filedLabel(raw: string): string | undefined {
 // Initialised, in rollback mode (header bytes 18 and 19) and at user_version 1 (offset 60): taking
 // such a lock leaves its bytes as they are. Read as bytes, since SQLite may write on open.
 function settled(lock: string): boolean {
-  if (!statSync(lock, { throwIfNoEntry: false })?.isFile()) return false;
+  if (statSync(lock, { throwIfNoEntry: false })?.isFile() !== true) return false;
   const head = readFileSync(lock);
   return (
     head.length >= 100 &&
