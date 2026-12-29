@@ -1,11 +1,12 @@
 import { resolve } from "node:path";
 
-import { watchGatesIndex } from "../../commands-dispatch/dispatch-ledger.ts";
+import { watchGatesIndex, type TailInvalidates } from "../../commands-dispatch/dispatch-ledger.ts";
 import { finalSlot } from "../../commands-dispatch/verdict-final.ts";
 import { precheckDispatchGate } from "../../commands-dispatch/verdict-holds.ts";
 import {
   buildDispatchInvalidates,
   checkRetroEntries,
+  withDispatchLocks,
 } from "../../commands-dispatch/verdict-retro.ts";
 import { preference } from "../../core/assets.ts";
 import { openAssets } from "../../host/assets.ts";
@@ -21,6 +22,8 @@ export {
   precheckDispatchGate,
   pythonRegex,
   watchGatesIndex,
+  withDispatchLocks,
+  type TailInvalidates,
 };
 
 export function dispatchVerifyOff(env: Parameters<typeof openAssets>[0]): boolean {

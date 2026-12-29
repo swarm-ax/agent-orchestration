@@ -73,7 +73,13 @@ export function checkSelectionDispatch(
     ["--ref", "--selection", "--observed", "--harness", "--worker-run", "--now"],
     [],
   );
-  const dEnv = { cwd: env.cwd, assetsPath: env.assetsPath, repoRoot: env.repoRoot, env: env.env };
+  const dEnv = {
+    cwd: env.cwd,
+    assetsPath: env.assetsPath,
+    repoRoot: env.repoRoot,
+    env: env.env,
+    ...(env.lockBudget === undefined ? {} : { lockBudget: env.lockBudget }),
+  };
   const input = { ref: item, selection, ledger: undefined, now: nowFlag };
   const prepared = prepareReceiptInput(input, dEnv);
   const journal = openDispatchJournal(prepared, dEnv, observed === "-" ? undefined : observed);
@@ -120,7 +126,11 @@ export function checkSelectionDispatch(
       checked.subject.ref,
       assets,
     );
-  watchGatesIndex(journal, found.view.real);
+  watchGatesIndex(journal, found.view.real, {
+    gate: "dispatch-check",
+    repo: checked.subject.repo,
+    ref: checked.subject.ref,
+  });
   precheckDispatchGate(found.view.real, checked.subject.repo, checked.subject.ref);
   const slot = finalSlot(args, checked.run, assets, dEnv, checked.ancestryTip);
   const invalidates = buildDispatchInvalidates(

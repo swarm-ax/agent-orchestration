@@ -1,10 +1,8 @@
 import { readFileSync } from "node:fs";
 
-import type { TailInvalidates } from "../../commands-dispatch/dispatch-ledger.ts";
 import type { Accepted } from "../../commands-dispatch/receipt-lookup.ts";
 import type { DispatchEnv } from "../../commands-dispatch/result.ts";
 import { commitDispatchGate } from "../../commands-dispatch/verdict-gate.ts";
-import { withDispatchLocks } from "../../commands-dispatch/verdict-retro.ts";
 import {
   boundRow,
   checkRow,
@@ -12,7 +10,9 @@ import {
 } from "../../commands-dispatch/verdict-rows.ts";
 import { skillVersion } from "../ops/usage-store.ts";
 import { reviewWriter } from "../review/review-append.ts";
+import { reviewsLockBudget } from "../review/reviews-lock.ts";
 import { Deferral, handled, type CommandResult } from "../shared/result.ts";
+import { withDispatchLocks, type TailInvalidates } from "./dispatch-selection-deps.ts";
 
 export type BindInput = {
   accepted: Accepted;
@@ -53,17 +53,22 @@ export function bindSelection(
     notes: undefined,
     wrote: false,
   };
+  const budget = env.lockBudget ?? reviewsLockBudget(env.env);
   try {
-    withDispatchLocks(real, plan.role === "implementer", () => {
+    withDispatchLocks(real, plan.role === "implementer", budget, () => {
       if (!verify()) throw new Deferral("selection tail changed");
-      const bound = commitDispatchGate({ accepted, plan, invalidates }, env, () => {
-        if (!verify()) return false;
-        if (plan.bound !== undefined) return true;
-        const held = writer(boundRow(plan), () => (verify() ? undefined : "__tail_changed__"));
-        if (held !== undefined) return false;
-        state.wrote = true;
-        return true;
-      });
+      const bound = commitDispatchGate(
+        { accepted, plan, invalidates },
+        { ...env, lockBudget: budget },
+        () => {
+          if (!verify()) return false;
+          if (plan.bound !== undefined) return true;
+          const held = writer(boundRow(plan), () => (verify() ? undefined : "__tail_changed__"));
+          if (held !== undefined) return false;
+          state.wrote = true;
+          return true;
+        },
+      );
       if (bound === undefined) throw new Deferral("selection tail changed");
       state.notes = bound;
     });
