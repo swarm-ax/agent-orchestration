@@ -46,6 +46,9 @@ const SPEC: Spec = {
     "--from": words("claude codex manual t3"),
     "--role": words("implementer reviewer orchestrator"),
   },
+  lastWins: words(
+    "--from --run-id --role --ref --input --sessions --since --plans-dir --model --refresh-from --ledger --assets --catalog --now --refresh --skip-incomplete --full",
+  ),
 };
 /** The only flags a bulk session capture takes here. */
 const BULK = words("--from --sessions --ledger --assets --now --plans-dir --full");
