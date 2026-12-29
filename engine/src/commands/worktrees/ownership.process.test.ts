@@ -14,6 +14,7 @@ import { dirname, join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { pythonRegex } from "../../parity/regex.ts";
+import { repository } from "./ownership.ts";
 
 // Envelope and claim fields pinned to ownership.v1.schema.json at SwarmReady tools-v0.13.0.
 type Snapshot = {
@@ -481,3 +482,11 @@ for (const [origin, header] of [
     ]);
   });
 }
+
+void test("a carriage return in the git common directory name is preserved", (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "orch-ownership-cr-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, "cr\rrepo");
+  execFileSync("git", ["init", repo], { stdio: "pipe" });
+  assert.equal(repository(repo), repo);
+});
