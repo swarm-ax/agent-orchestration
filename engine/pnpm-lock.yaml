@@ -225,8 +225,8 @@ importers:
         specifier: 0.7.1
         version: 0.7.1(@oxlint/plugins@1.97.0)(oxlint@1.97.0)
       '@swarm-ax/swarmready-tools':
-        specifier: 0.20.0
-        version: 0.20.0
+        specifier: 0.21.1
+        version: 0.21.1
       '@types/node':
         specifier: ^26.6.12
         version: 26.6.12
@@ -988,37 +988,37 @@ packages:
   '@standard-schema/spec@1.1.0':
     resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
 
-  '@swarm-ax/swarmready-tools-darwin-arm64@0.20.0':
-    resolution: {integrity: sha512-zpV7WkMqhvhNgmaT+sMIRWZeBnZYh8c3JvffhH/XYrQ1j/CS5D7/pSgSWGe/1mlyh1r4kiMFC2pVo/+sbzktoQ==}
+  '@swarm-ax/swarmready-tools-darwin-arm64@0.21.1':
+    resolution: {integrity: sha512-oMxGAJ5Y09C6VwVo3RWPuWkKmZ99skoDw07rOxaxQZJOQeRy0sbnrTF0QR/RmdiHF3RHOEoEbxnYXuXeulEl7A==}
     cpu: [arm64]
     os: [darwin]
 
-  '@swarm-ax/swarmready-tools-linux-arm64-gnu@0.20.0':
-    resolution: {integrity: sha512-5YjbKBwhsuYVCiOCbSG3F2JySsjjpXjHTmlBGXoszW83sVSv9dvIzBpAugyFli8OV6mqrYJnSl+8LuEsEQ5+zQ==}
+  '@swarm-ax/swarmready-tools-linux-arm64-gnu@0.21.1':
+    resolution: {integrity: sha512-Yb9b7hUETvmWL5DUPUP9rx/XWQq3E3cTtnDNSKWsXb0mCqXcEOiVEF66NyvKlhOOniN4XIEkKbuekGCiCduAoA==}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
 
-  '@swarm-ax/swarmready-tools-linux-arm64-musl@0.20.0':
-    resolution: {integrity: sha512-KCde4hbSigsCFU45lGSj3PPbpAVdM/dx810LSsEKKUQIQFlUyiSNUt48ll4unmhj/eXl8Cz0NkgPtCKuzuw8jA==}
+  '@swarm-ax/swarmready-tools-linux-arm64-musl@0.21.1':
+    resolution: {integrity: sha512-HRrqlJ5G/DQa3v+7p0xGEoVRww1Q35Gy4+uqiha5VYel2AjG2lLG3ug+2MjyWnN8dnSrlY0MIDTCJoyuxE3ztQ==}
     cpu: [arm64]
     os: [linux]
     libc: [musl]
 
-  '@swarm-ax/swarmready-tools-linux-x64-gnu@0.20.0':
-    resolution: {integrity: sha512-CzvtHLm1ppwd1v3nYAxKVJWvfcYQm4qO/oO6/LmU8kR/dpjuAarWb/bCKZBfD8ItcRFBh5u0OSS5wjfrzdfFnQ==}
+  '@swarm-ax/swarmready-tools-linux-x64-gnu@0.21.1':
+    resolution: {integrity: sha512-NSOFzA3oz+PVJKXCwCVOhYh86DLyNot/MyLa9EMCoYIbi+50nPgyTmfLCNSQ2cYzLJWckcnVc//dMqPHnDtrhA==}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
 
-  '@swarm-ax/swarmready-tools-linux-x64-musl@0.20.0':
-    resolution: {integrity: sha512-psoxQG7pRUK8dMdbQrDN3qN9xVo0/FxsGaL6pI+xIub5KPGjuzr+LbtMOPiMTTo+0znFymgAttdabDYRDPVKNQ==}
+  '@swarm-ax/swarmready-tools-linux-x64-musl@0.21.1':
+    resolution: {integrity: sha512-Wn+pzufQecXxeAjoodeVbRA1lkpgFyXGW8YPsF+TOy69cd8OqYmzr91pgSnkWqXwCCb+UH3R5J0IILEZQVY6Vw==}
     cpu: [x64]
     os: [linux]
     libc: [musl]
 
-  '@swarm-ax/swarmready-tools@0.20.0':
-    resolution: {integrity: sha512-4/+wgU9SYAekKu3ZNLElXgsUQ57LXfBOg0LwlcGZXxrwfJz7QVu960dG/z1AfN+NsgFgJJtblK2h/TEyzBvHjg==}
+  '@swarm-ax/swarmready-tools@0.21.1':
+    resolution: {integrity: sha512-nXCKndcsyCvgG29AK9FLj59j605Tto8J249m0K6uByWl8quFFdZS68IwX6Upzsd06GqeHwq19W5zPtiAOE7/vQ==}
     engines: {node: '>=22.17.0'}
     os: [linux, darwin]
     hasBin: true
@@ -2158,28 +2158,28 @@ snapshots:
 
   '@standard-schema/spec@1.1.0': {}
 
-  '@swarm-ax/swarmready-tools-darwin-arm64@0.20.0':
+  '@swarm-ax/swarmready-tools-darwin-arm64@0.21.1':
     optional: true
 
-  '@swarm-ax/swarmready-tools-linux-arm64-gnu@0.20.0':
+  '@swarm-ax/swarmready-tools-linux-arm64-gnu@0.21.1':
     optional: true
 
-  '@swarm-ax/swarmready-tools-linux-arm64-musl@0.20.0':
+  '@swarm-ax/swarmready-tools-linux-arm64-musl@0.21.1':
     optional: true
 
-  '@swarm-ax/swarmready-tools-linux-x64-gnu@0.20.0':
+  '@swarm-ax/swarmready-tools-linux-x64-gnu@0.21.1':
     optional: true
 
-  '@swarm-ax/swarmready-tools-linux-x64-musl@0.20.0':
+  '@swarm-ax/swarmready-tools-linux-x64-musl@0.21.1':
     optional: true
 
-  '@swarm-ax/swarmready-tools@0.20.0':
+  '@swarm-ax/swarmready-tools@0.21.1':
     optionalDependencies:
-      '@swarm-ax/swarmready-tools-darwin-arm64': 0.20.0
-      '@swarm-ax/swarmready-tools-linux-arm64-gnu': 0.20.0
-      '@swarm-ax/swarmready-tools-linux-arm64-musl': 0.20.0
-      '@swarm-ax/swarmready-tools-linux-x64-gnu': 0.20.0
-      '@swarm-ax/swarmready-tools-linux-x64-musl': 0.20.0
+      '@swarm-ax/swarmready-tools-darwin-arm64': 0.21.1
+      '@swarm-ax/swarmready-tools-linux-arm64-gnu': 0.21.1
+      '@swarm-ax/swarmready-tools-linux-arm64-musl': 0.21.1
+      '@swarm-ax/swarmready-tools-linux-x64-gnu': 0.21.1
+      '@swarm-ax/swarmready-tools-linux-x64-musl': 0.21.1
 
   '@swarm-ax/swarmready@0.7.1(@oxlint/plugins@1.97.0)(oxlint@1.97.0)':
     dependencies:

@@ -193,7 +193,7 @@ void test("ownership, preview and retirement share the verified binary and ident
     t,
     `case "$2" in
       contract)
-        echo '{"schema":1,"ok":true,"data":{"ownership":{"schema":1,"closedRoot":true,"unclaimed":["unknown","clear"]}}}'
+        echo '{"schema":1,"ok":true,"data":{"ownership":{"schema":1,"closedRoot":true,"checkoutPin":true,"unclaimed":["unknown","clear"]}}}'
         ;;
       sessions)
         exec "$NODE_TEST" "$EXPORT_TEST" "$@"
