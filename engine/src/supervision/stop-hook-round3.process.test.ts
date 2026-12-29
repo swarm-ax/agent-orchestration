@@ -207,9 +207,16 @@ void test("verbatim docs wrapper fails open on rc-2, missing, spaces+double-quot
   assert.equal(rOff.status, 0);
   assert.equal(rOff.stdout, "{}\n");
 
-  // 6) non-JSON stdout falls back to {} rc 0
+  // 6) non-JSON and non-finite JSON stdout fall back to {} rc 0
   const nonJson = join(tmp, "non-json-orch");
-  for (const body of ["not-json", "{not-json}", "[]", '{"a":1}\n{"b":2}']) {
+  for (const body of [
+    "not-json",
+    "{not-json}",
+    "[]",
+    '{"a":1}\n{"b":2}',
+    '{"n":NaN}',
+    '{"n":Infinity}',
+  ]) {
     writeFileSync(
       nonJson,
       `#!/bin/sh\nif [ "\${2:-}" = stop ] && [ "\${3:-}" = --status ]; then echo invocations: 0; exit 0; fi\nprintf '%s\\n' ${JSON.stringify(body)}\n`,
@@ -223,6 +230,49 @@ void test("verbatim docs wrapper fails open on rc-2, missing, spaces+double-quot
     assert.equal(rBad.status, 0, body);
     assert.equal(rBad.stdout, "{}\n", body);
   }
+});
+
+void test("verbatim docs wrapper handles ambiguous/padded AO_HOOK_STOP_TIMEOUT_S values fail-open", (t) => {
+  const tmp = mkdtempSync(join(tmpdir(), "ao-hook-wrap-pad-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  const wrapper = join(tmp, "ao-hook-stop");
+  writeFileSync(wrapper, extractWrapper(readFileSync(DOCS_PATH, "utf8")), { mode: 0o755 });
+  const okBin = join(tmp, "ok-orch");
+  writeFileSync(
+    okBin,
+    '#!/bin/sh\nif [ "${2:-}" = stop ] && [ "${3:-}" = --status ]; then echo invocations: 0; exit 0; fi\nprintf \'{"decision":"block","reason":"ok"}\\n\'\n',
+    { mode: 0o755 },
+  );
+  for (const val of ["08", "09", "010", "0", "", "-1", "1e3", " 5"]) {
+    const r = spawnSync(wrapper, ["--harness", "claude"], {
+      input: '{"stop_hook_active":false}',
+      encoding: "utf8",
+      env: { ...process.env, AO_HOOK_STOP_BIN: okBin, AO_HOOK_STOP_TIMEOUT_S: val },
+      timeout: 5_000,
+    });
+    assert.equal(r.status, 0, `AO_HOOK_STOP_TIMEOUT_S=${JSON.stringify(val)}: ${r.stderr}`);
+    assert.deepEqual(
+      JSON.parse(r.stdout),
+      { decision: "block", reason: "ok" },
+      `AO_HOOK_STOP_TIMEOUT_S=${JSON.stringify(val)}`,
+    );
+  }
+
+  // Background child keeping stdout open must not stall wrapper past the timeout
+  const bgChild = join(tmp, "bg-child");
+  writeFileSync(
+    bgChild,
+    '#!/bin/sh\nif [ "${2:-}" = stop ] && [ "${3:-}" = --status ]; then echo invocations: 0; exit 0; fi\nsleep 6 &\nprintf \'{"decision":"block","reason":"ok"}\\n\'\nexit 0\n',
+    { mode: 0o755 },
+  );
+  const rBg = spawnSync(wrapper, ["--harness", "claude"], {
+    input: '{"stop_hook_active":false}',
+    encoding: "utf8",
+    env: { ...process.env, AO_HOOK_STOP_BIN: bgChild, AO_HOOK_STOP_TIMEOUT_S: "2" },
+    timeout: 4_000,
+  });
+  assert.equal(rBg.status, 0, String(rBg.error ?? rBg.stderr));
+  assert.deepEqual(JSON.parse(rBg.stdout), { decision: "block", reason: "ok" });
 });
 
 void test("verbatim docs wrapper bounds joint timeout on 12 s sleepers", (t) => {

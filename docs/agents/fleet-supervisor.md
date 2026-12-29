@@ -340,8 +340,8 @@ wrapper script to `~/.local/bin/ao-hook-stop` (`chmod 755 ~/.local/bin/ao-hook-s
 set -u
 target="${AO_HOOK_STOP_BIN:-$HOME/.cache/agent-orchestration/bin/current/orch}"
 limit="${AO_HOOK_STOP_TIMEOUT_S:-10}"
-case "$limit" in ''|*[!0-9]*) limit=10 ;; esac
-[ "$limit" -gt 0 ] || limit=10
+case "$limit" in ''|0*|*[!0-9]*) limit=10 ;; esac
+[ "${#limit}" -le 6 ] || limit=10
 [ "${AO_HOOK_STOP:-on}" != off ] || { printf '{}\n'; exit 0; }
 b=$(readlink -f -- "$target" 2>/dev/null) || b=$target
 [ -n "$b" ] && [ -f "$b" ] && [ -x "$b" ] || { printf '{}\n'; exit 0; }
@@ -354,7 +354,10 @@ rem=$(( end - $(date +%s) ))
 "$tbin" -k 1 "$rem" "$b" hook stop --status </dev/null >/dev/null 2>&1 || { printf '{}\n'; exit 0; }
 rem=$(( end - $(date +%s) ))
 [ "$rem" -gt 0 ] || { printf '{}\n'; exit 0; }
-out=$("$tbin" -k 1 "$rem" "$b" hook stop "$@" 2>/dev/null) || { printf '{}\n'; exit 0; }
+tmp=$(mktemp "${TMPDIR:-/tmp}/ao-hook-stop.XXXXXX" 2>/dev/null) || { printf '{}\n'; exit 0; }
+trap 'rm -f -- "$tmp"' EXIT HUP INT TERM
+"$tbin" -k 1 "$rem" "$b" hook stop "$@" >"$tmp" 2>/dev/null || { printf '{}\n'; exit 0; }
+out=$(cat -- "$tmp" 2>/dev/null) || { printf '{}\n'; exit 0; }
 case "$out" in
   '{}') printf '{}\n'; exit 0 ;;
   '{'*'}') ;;
@@ -363,7 +366,7 @@ esac
 rem=$(( end - $(date +%s) ))
 [ "$rem" -gt 0 ] || { printf '{}\n'; exit 0; }
 if command -v python3 >/dev/null 2>&1; then
-  printf '%s' "$out" | "$tbin" -k 1 "$rem" python3 -S -c 'import json,sys; d=json.load(sys.stdin); assert isinstance(d, dict)' >/dev/null 2>&1 || { printf '{}\n'; exit 0; }
+  printf '%s' "$out" | "$tbin" -k 1 "$rem" python3 -S -c 'import json,sys; d=json.load(sys.stdin,parse_constant=lambda _:1/0); assert isinstance(d, dict)' >/dev/null 2>&1 || { printf '{}\n'; exit 0; }
 elif command -v node >/dev/null 2>&1; then
   printf '%s' "$out" | "$tbin" -k 1 "$rem" node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8")); if(!d||typeof d!=="object"||Array.isArray(d)) process.exit(1);' >/dev/null 2>&1 || { printf '{}\n'; exit 0; }
 else
@@ -376,10 +379,13 @@ exit 0
 It resolves the target once (so rotating `current` between `--status` and
 `hook stop` cannot swap binaries), never interpolates the binary path into
 JSON or `sh -c` (safe for spaces and `"`), enforces a joint timeout across
-`--status`, `hook stop`, and output validation (`AO_HOOK_STOP_TIMEOUT_S`,
-default `10` s, requiring `timeout` or `gtimeout`—GNU coreutils on macOS),
-validates that stdout is a single JSON object (via `python3` or `node`), and
-prints `{}` with exit `0` if `AO_HOOK_STOP=off`, the binary or timeout tool is
+`--status`, `hook stop` (stdout goes to a temp file so a background child
+holding stdout open cannot stall capture), and output validation
+(`AO_HOOK_STOP_TIMEOUT_S`, default `10` s, requiring `timeout` or
+`gtimeout`—GNU coreutils on macOS; plus up to the 1 s `SIGKILL` grace of
+`-k 1` when a process ignores `SIGTERM`), falls back to `10` s for empty,
+leading-zero, non-decimal, or oversized timeout values, validates that stdout
+is a single finite JSON object (via `python3` or `node`), and prints `{}` with exit `0` if `AO_HOOK_STOP=off`, the binary or timeout tool is
 missing, `--status` fails, the deadline expires, `hook stop` exits non-zero, or
 output is empty or non-JSON. To pin a specific versioned binary (instead of
 `current`), edit `target='/abs/path/to/orch'` in the script using single quotes
