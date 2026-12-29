@@ -36,8 +36,6 @@ const LANDING_SPEC: Spec = {
 
 function basePolicy(root: string, base: string, git: Git): Policy | CommandResult {
   if (git(["rev-parse", "--show-prefix"]).stdout !== "\n") deferNow("not at the checkout root");
-  const top = git(["rev-parse", "--show-toplevel"]).stdout.replace(EOL, "");
-  if (PADDED.test(top)) deferNow("checkout root with edge whitespace");
   const bounded: Git = (args) => {
     const result = git(args);
     if (result.code === GIT_TIMEOUT_CODE) deferNow("git timed out");
@@ -74,6 +72,8 @@ export function runLandingLane(argv: readonly string[], env: RetroEnv): CommandR
     GIT_OPTIONAL_LOCKS: "0",
   };
   const git = reviewGit(spawnTextExec, { cwd: root, env: gitEnv, keepEnv: Object.keys(gitEnv) });
+  const top = git(["rev-parse", "--show-toplevel"]).stdout.replace(EOL, "");
+  if (PADDED.test(top)) deferNow("checkout root with edge whitespace");
   const baseArg = flagText(flags, "--base");
   const headArg = flagText(flags, "--head");
   const base = reviewCommit(git, baseArg);

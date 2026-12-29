@@ -219,6 +219,18 @@ void test("landing-lane holds when the trusted base tree is missing", () => {
     const padded = `${work} `;
     cpSync(work, padded, { recursive: true });
     assert.equal(run(padded).status, "defer");
+    const unknown = [
+      "--repo",
+      "demo",
+      "--landing-lane",
+      "direct",
+      "--base",
+      base,
+      "--head",
+      "0".repeat(40),
+    ];
+    const early = runRetroUpstream("retro-check", unknown, { cwd: padded, assetsPath, env });
+    assert.equal(early.status, "defer");
 
     execFileSync("git", ["config", "remote.origin.promisor", "true"], { cwd: work, env });
     assert.equal(run(work).status, "defer");
