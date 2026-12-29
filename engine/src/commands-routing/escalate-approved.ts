@@ -18,7 +18,8 @@ import { parseRung, type Rung } from "./inputs.ts";
 import { EFFORTS, noteLines, quota, type Scan } from "./rank.ts";
 import { action, deferNow, handled, type RoutingResult } from "./types.ts";
 
-export { currentRoute, effortStep } from "./escalate-step.ts";
+export { effortStep } from "./escalate-model.ts";
+export { currentRoute } from "./escalate-step.ts";
 
 const UTC = pythonRegex(String.raw`(?:Z|\+00:00)\Z`);
 

@@ -1,10 +1,13 @@
 // `_codex_turns` of a rollout (orch_usage.py), and the session readings it shares with the Claude
 // parser. Anything the two languages could read differently defers the run.
 import { pythonRegex } from "../../parity/regex.ts";
+import { floatRepr } from "../landing/forge/py-json.ts";
 import { parseJson } from "../selection/io.ts";
 import { deferNow } from "../selection/types.ts";
 import { textOf } from "./files.ts";
 import { words } from "./result.ts";
+
+export { floatRepr };
 
 export type Obj = Record<string, unknown>;
 export type Observation = {

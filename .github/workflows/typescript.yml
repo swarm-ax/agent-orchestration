@@ -472,6 +472,14 @@ jobs:
         run: pnpm comments -- "origin/$BASE_REF"
       - name: Run unit tests
         run: pnpm exec node tooling/run-tests.ts --group unit
+      - name: Upload isolated recovery evidence
+        if: &recovery-exists success() && hashFiles('engine/swarmready-flaky-recovery.json') != ''
+        uses: &upload-recovery actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: &recovery-artifact
+          name: swarmready-flaky-recovery-${{ github.job }}-${{ strategy.job-index || 0 }}-${{ github.run_attempt }}
+          path: engine/swarmready-flaky-recovery.json
+          if-no-files-found: error
+          retention-days: 7
       - name: Select process test shards
         id: process-selection
         env:
@@ -560,16 +568,12 @@ jobs:
           # End the shell step when the workflow contract runs this block in isolation.
           exit
       - name: Upload isolated recovery evidence
-        if: &recovery-exists success() && hashFiles('engine/swarmready-flaky-recovery.json') != ''
-        uses: &upload-recovery actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: &recovery-artifact
-          name: swarmready-flaky-recovery-${{ github.job }}-${{ strategy.job-index || 0 }}-${{ github.run_attempt }}
-          path: engine/swarmready-flaky-recovery.json
-          if-no-files-found: error
-          retention-days: 7
+        if: *recovery-exists
+        uses: *upload-recovery
+        with: *recovery-artifact
 
-  # Full 8-shard process tests for merge_group, push, and workflow_dispatch. They start only after
-  # unit/gates succeed, so a broken batch fails fast without spending eight more runners.
+  # Full 12-shard process tests for merge_group, push, and workflow_dispatch. They start only after
+  # unit/gates succeed, so a broken batch fails fast without spending twelve more runners.
   ts-process-queue:
     needs: [ts-selection, ts-unit-and-gates]
     if: ${{ github.event_name != 'pull_request' && needs.ts-selection.outputs.run_suite != 'false' && needs.ts-unit-and-gates.result == 'success' }}
@@ -578,7 +582,7 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        shard: ["1/8", "2/8", "3/8", "4/8", "5/8", "6/8", "7/8", "8/8"]
+        shard: ["1/12", "2/12", "3/12", "4/12", "5/12", "6/12", "7/12", "8/12", "9/12", "10/12", "11/12", "12/12"]
     defaults: *engine-defaults
     env:
       AO_PROCESS_SHARD: ${{ matrix.shard }}
@@ -656,7 +660,7 @@ jobs:
                 fi
                 process=skipped
                 process_queue=skipped
-              elif jq -e 'type == "array" and (length as $n | $n >= 1 and $n <= 8 and . == [range(1; $n + 1) | "\(.)/\($n)"])' <<< "$PROCESS_SHARDS" >/dev/null 2>&1; then
+              elif max_shards=$([ "$EVENT_NAME" = pull_request ] && echo 8 || echo 12) && jq -se --argjson max "$max_shards" 'length == 1 and (.[0] | type == "array" and (length as $n | $n >= 1 and $n <= $max and . == [range(1; $n + 1) | "\(.)/\($n)"]))' <<< "$PROCESS_SHARDS" >/dev/null 2>&1; then
                 if [ "$EVENT_NAME" = pull_request ]; then
                   process=success
                   process_queue=skipped

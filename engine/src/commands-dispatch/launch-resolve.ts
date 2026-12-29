@@ -6,11 +6,15 @@ import { rankImplementer } from "../commands-routing/tracked-rank.ts";
 // Pure model resolution for `orch launch` (LN-2, #618): role-based ranking over `commands-routing`.
 // Never writes payloads, gates, or ledger rows; unported edge cases fail closed via `deferNow`.
 import {
+  catalogModels,
   Defer,
   exposedModels,
   families,
+  pools,
+  providerConfig,
   resolveImplementer,
   tierFloors,
+  type Catalog,
 } from "../reviewer-selection/entry.ts";
 import {
   capabilityOf,
@@ -65,6 +69,8 @@ type LaunchOffer = OfferFields &
   Omit<RubricInfo, "total"> & {
     kind: "resolved";
     serviceTier: "default";
+    codexModelFamily: string | undefined;
+    codexPool: Catalog | undefined;
     ref: string;
     displayRef: string;
     harness: string;
@@ -114,6 +120,13 @@ const noDispatch = (selCmd: string, preNotes: string[]): LaunchResolveRefusal =>
   notes: [],
 });
 
+function modelFamily(catalog: Catalog, id: string): string | undefined {
+  const family = catalogModels(catalog)
+    .find((model) => model.get("id") === id)
+    ?.get("family");
+  return typeof family === "string" ? family : undefined;
+}
+
 function buildOffer(ctx: ResolveCtx, fields: OfferFields): LaunchResolveResult {
   const { host, harness, isCodex, briefOutput, info, preNotes } = ctx;
   const effortKey = isCodex
@@ -146,6 +159,8 @@ function buildOffer(ctx: ResolveCtx, fields: OfferFields): LaunchResolveResult {
     kind: "resolved",
     ...fields,
     serviceTier: "default",
+    codexModelFamily: isCodex ? modelFamily(host.catalog, fields.catalogId) : undefined,
+    codexPool: isCodex ? providerConfig(pools(host.assets), fields.provider) : undefined,
     ref: `${fields.provider}:${fields.model}@${fields.effort}`,
     displayRef: offerRef(fields.provider, fields.model, fields.effort),
     harness,
@@ -227,15 +242,8 @@ function resolveReviewer(
   const nativeReview = exposed !== undefined && families(exposed).size === 1;
   const known = exposed === undefined || exposed.includes(implModel);
   const implId = implModel.get("id") as string;
-  const implArg =
-    cliList === undefined ? spec.implementer : known ? implId : "<implementing-model>";
   // Python also records a held gate for this refusal.
-  if (avail.length === 0 && spec.compiled) deferNow("Review-skip removed every offer");
-  if (avail.length === 0)
-    return noDispatch(
-      `select --role reviewer --complexity ${complexity} --risk ${risk} --implementer ${implArg} --available ${ctx.availArg}`,
-      ctx.preNotes,
-    );
+  if (avail.length === 0) deferNow("Review-skip removed every offer");
   const pick = rankReviewer(
     {
       available: avail,

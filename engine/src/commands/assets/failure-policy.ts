@@ -34,6 +34,7 @@ export type Ctx = {
   pool: YamlMap | undefined;
   now: { ts: string; ms: number; off: number };
   file: string;
+  catalog?: string;
   disp: string;
   text: string;
   ref: string;
@@ -138,7 +139,7 @@ export function classify(
   known: readonly fc.KnownEntry[],
 ): [fc.ClassifyResult, string | undefined] {
   const { env, view, p, pool, now, file } = ctx;
-  const cat = openCatalog({ cwd: env.cwd, assetsPath: file, env: env.env });
+  const cat = openCatalog({ cwd: env.cwd, assetsPath: file, env: env.env }, ctx.catalog);
   const fam =
     p.model !== undefined && p.model !== ""
       ? resolveImplementer(cat, p.model)?.get("family")

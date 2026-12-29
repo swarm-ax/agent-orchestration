@@ -5,6 +5,7 @@ import { ASSETS_ENV, assetsPath, loadAssets, type ReadBytes } from "../core/entr
 import { parseYaml, type YamlMap } from "../core/yaml.ts";
 import { casefold } from "../plan-catalog/states.ts";
 import { implementerOnlyPools, skipExplicitAdvisory } from "./discovery-c6.ts";
+import { conflictMessage, resolveHostedCapture } from "./discovery-dispatch-cache.ts";
 import { checkDiscoveryIntegrity, type DiscoveryIntegrityIssue } from "./discovery-integrity.ts";
 import {
   exportPath,
@@ -17,13 +18,14 @@ import * as disc from "./discovery.ts";
 export { setupNote, staleAdvice } from "./discovery-live.ts";
 
 export type AdmissionState = "pending" | "admitted" | "held";
-type HeldEvent = "hold_missing_cache" | "hold_cross_family_omission";
+type HeldEvent = "hold_missing_cache" | "hold_conflicting_cache" | "hold_cross_family_omission";
 export type AdmissionEvent = "admit_inline" | "admit_file" | "admit_cache" | HeldEvent;
 const NONE: Record<AdmissionEvent, AdmissionState | null> = {
   admit_inline: null,
   admit_file: null,
   admit_cache: null,
   hold_missing_cache: null,
+  hold_conflicting_cache: null,
   hold_cross_family_omission: null,
 };
 export const DISCOVERY_ADMISSION_TRANSITIONS = {
@@ -32,6 +34,7 @@ export const DISCOVERY_ADMISSION_TRANSITIONS = {
     admit_file: "admitted",
     admit_cache: "admitted",
     hold_missing_cache: "held",
+    hold_conflicting_cache: "held",
     hold_cross_family_omission: "held",
   },
   admitted: NONE,
@@ -412,6 +415,8 @@ function admitOmitted(cmd: string, argv: readonly string[], ctx: Ctx): Discovery
     return explicitAdvisory(cmd, ctx, "admit_inline", offeredPairs, [], true);
   }
   if (skipOmitted(cmd, argv, ctx)) return PASS;
+  if (ctx.conflict !== undefined && ctx.path !== undefined && ctx.h !== undefined)
+    return holdWith("hold_conflicting_cache", conflictMessage(cmd, ctx.path, ctx.h, ctx.conflict));
   return (
     cacheHit(ctx, cmd) ??
     (cmd === "select" && !hasFlag(argv, "--override") && ctx.path !== undefined
@@ -541,7 +546,7 @@ export function hookRejectionNote(
     );
   });
 }
-function makeCtx(opts: {
+type AdmissionOptions = {
   command: string;
   argv: readonly string[];
   env: DiscoveryEnv;
@@ -555,13 +560,24 @@ function makeCtx(opts: {
   readCache?: ((path: string, noFollow: boolean) => Buffer | undefined) | undefined;
   attempted?: boolean;
   stagedCache?: { reused?: boolean; cachePath: string; candidate: disc.DiscoveryCache } | undefined;
-}) {
+};
+
+function readContextCapture(opts: AdmissionOptions, path: string | undefined) {
+  if (path === undefined) return undefined;
+  const staged = opts.stagedCache;
+  return staged?.cachePath === path
+    ? staged.candidate
+    : disc.readDiscoveryCache(path, opts.readCache);
+}
+
+function makeCtx(opts: AdmissionOptions) {
   const { command: cmd, argv, env, cwd } = opts;
-  const sessionH = disc.detectDiscoveryHarness(env, opts.globalHarness);
+  const dispatch = disc.discoveryHarnessContext(env, opts.globalHarness);
   const spec = cmd === "launch" ? launchSpecMeta(argv, cwd) : {};
   const childH = cmd === "launch" ? (extractFlag(argv, "--harness") ?? spec.harness) : undefined;
-  const cross = childH !== undefined && casefold(childH) !== casefold(sessionH ?? "t3");
-  const h = cross ? childH : sessionH;
+  const cross = childH !== undefined && casefold(childH) !== casefold(dispatch.harness ?? "t3");
+  const h = cross ? childH : dispatch.harness;
+  const hosted = !cross && dispatch.hosted;
   const envId = extractFlag(argv, "--environment-id") ?? env.T3_ENVIRONMENT_ID;
   const { assets, explicitAssets, assetsUnavailable } = resolveCtxAssets(opts);
   const assetsFile = resolveAssetsFile(
@@ -573,16 +589,18 @@ function makeCtx(opts: {
     h !== undefined || (!cross && nonEmpty(env.AO_DISCOVERY_FILE) !== undefined)
       ? safePath({ harness: h ?? "harness", environmentId: envId, env, cwd })
       : undefined;
-  const staged = opts.stagedCache;
-  const ex =
-    staged !== undefined && staged.cachePath === path
-      ? staged.candidate
-      : path !== undefined
-        ? disc.readDiscoveryCache(path, opts.readCache)
-        : undefined;
+  const found = readContextCapture(opts, path);
+  const now = opts.now ?? new Date();
+  const { ex, conflict } = hosted
+    ? resolveHostedCapture(
+        dispatch,
+        found,
+        { env, cwd, environmentId: envId, assets, now, read: opts.readCache },
+        !hasFlag(argv, "--available"),
+      )
+    : { ex: found, conflict: undefined };
   const canon = canonicalProviderResolver(assets, h);
   const excl = scanFlag(argv, "--exclude-provider").values;
-  const now = opts.now ?? new Date();
   return {
     argv,
     h,
@@ -599,8 +617,9 @@ function makeCtx(opts: {
     cwd,
     now,
     cross,
+    conflict,
     readInput: opts.readInput,
-    attempted: opts.attempted === true || staged !== undefined,
+    attempted: opts.attempted === true || opts.stagedCache !== undefined,
     specAvail: spec.avail,
   };
 }

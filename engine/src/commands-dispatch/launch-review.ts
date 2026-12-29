@@ -21,10 +21,14 @@ export function reviewExclusions(
   paths: readonly string[],
 ): string[] {
   const rules = fields.get("Review-skip");
-  if (rules === undefined) return [];
-  if (spec.role !== "reviewer" || !spec.compiled) deferNow("policy review skip");
+  if (rules === undefined || spec.role !== "reviewer" || paths.length === 0) return [];
   // Python strips one `./` in `brief_paths` and another in `_review_availability`.
-  const files = launchBriefPaths(launchBriefPaths(paths)).filter((path) => !rev.hasGlobMagic(path));
+  const files = spec.compiled
+    ? launchBriefPaths(launchBriefPaths(paths)).filter((path) => !rev.hasGlobMagic(path))
+    : paths.map((path) => {
+        const relative = path.replaceAll("\\", "/");
+        return relative.startsWith("./") ? relative.slice(2) : relative;
+      });
   const skipped: string[] = [];
   for (const item of splitItems(rules)) {
     const [, provider = "", glob = ""] = skipRule.exec(item) ?? [];

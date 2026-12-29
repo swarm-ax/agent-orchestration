@@ -250,7 +250,6 @@ function buildArgs(
     ["--ref", ref, "--run-id", runId, "--result", "clean", "--adjudicate"],
     ["--ref", ref, "--cap"],
     [...range, "--dirty"],
-    [...range, "--merge-from", head],
   ];
   return { args: pick(deferred), expectDefer: true };
 }

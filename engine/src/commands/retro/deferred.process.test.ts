@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { waitForClose } from "../../../tooling/test-child.ts";
 import { runRetroUpstream } from "./entry.ts";
 
 const ORACLE = join(import.meta.dirname, "../../../../skills/agent-orchestration/scripts/orch.py");
@@ -824,20 +825,33 @@ c.close()
       ],
       { stdio: ["ignore", "pipe", "pipe"] },
     );
-    await new Promise<void>((resolve, reject) => {
-      holder.stdout.once("data", () => resolve());
-      holder.once("error", reject);
-      holder.once("exit", (code) => reject(new Error(`holder exited early: ${code}`)));
-    });
-    const stateDir = join(box, ".local/state/agent-orchestration");
-    mkdirSync(stateDir, { recursive: true });
-    writeFileSync(join(stateDir, "host-id"), "0123456789abcdef0123456789abcdef\n", { mode: 0o600 });
-    const res = runRetroUpstream(
-      "retro-check",
-      ["--repo", "demo", "--dispatch", "12", "--claim", "c-1", "--release"],
-      { cwd: work, assetsPath: join(cfg, "assets.yaml"), env: makeEnv(box), skillVersion: "0.0.0" },
-    );
-    await new Promise<void>((resolve) => holder.once("close", () => resolve()));
+    let res: ReturnType<typeof runRetroUpstream>;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        holder.stdout.once("data", () => resolve());
+        holder.once("error", reject);
+        holder.once("exit", (code) => reject(new Error(`holder exited early: ${code}`)));
+      });
+      const stateDir = join(box, ".local/state/agent-orchestration");
+      mkdirSync(stateDir, { recursive: true });
+      writeFileSync(join(stateDir, "host-id"), "0123456789abcdef0123456789abcdef\n", {
+        mode: 0o600,
+      });
+      res = runRetroUpstream(
+        "retro-check",
+        ["--repo", "demo", "--dispatch", "12", "--claim", "c-1", "--release"],
+        {
+          cwd: work,
+          assetsPath: join(cfg, "assets.yaml"),
+          env: makeEnv(box),
+          skillVersion: "0.0.0",
+        },
+      );
+      await waitForClose(holder);
+    } finally {
+      if (holder.exitCode === null && holder.signalCode === null) holder.kill();
+      await waitForClose(holder);
+    }
     assert.equal(res.status, "handled");
     assert.equal(res.exitCode, 0);
     assert.equal(res.stdout, "ok: released dispatch reservation for 12\n");
@@ -885,17 +899,23 @@ c.close()
       ],
       { stdio: ["ignore", "pipe", "pipe"] },
     );
-    await new Promise<void>((resolve, reject) => {
-      holder.stdout.once("data", () => resolve());
-      holder.once("error", reject);
-      holder.once("exit", (code) => reject(new Error(`holder exited early: ${code}`)));
-    });
-    const res = runRetroUpstream(
-      "retro-check",
-      ["--repo", "demo", "--dispatch", "12", "--claim", "c-1", "--release"],
-      { cwd: work, assetsPath: join(cfg, "assets.yaml"), env: makeEnv(box) },
-    );
-    await new Promise<void>((resolve) => holder.once("close", () => resolve()));
+    let res: ReturnType<typeof runRetroUpstream>;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        holder.stdout.once("data", () => resolve());
+        holder.once("error", reject);
+        holder.once("exit", (code) => reject(new Error(`holder exited early: ${code}`)));
+      });
+      res = runRetroUpstream(
+        "retro-check",
+        ["--repo", "demo", "--dispatch", "12", "--claim", "c-1", "--release"],
+        { cwd: work, assetsPath: join(cfg, "assets.yaml"), env: makeEnv(box) },
+      );
+      await waitForClose(holder);
+    } finally {
+      if (holder.exitCode === null && holder.signalCode === null) holder.kill();
+      await waitForClose(holder);
+    }
     assert.equal(res.status, "defer");
   } finally {
     rmSync(box, { recursive: true, force: true });
@@ -1379,3 +1399,44 @@ void test("retro-check --upstream handles plain assets and clean archives, defer
     assert.deepEqual(readdirSync(cfg).sort(), afterDirty);
   });
 });
+
+for (const stamp of ["gate", "2026-12-20T11:00:00.000001Z", "2026-12-21T11:00:00.000500Z"]) {
+  void test(`live report matches Python for ${stamp}`, () =>
+    withBox((box) => {
+      const dir = join(box, ".config/agent-orchestration");
+      mkdirSync(dir, { recursive: true });
+      const repo = "demo";
+      const ts = "2026-12-21T10:00:00Z";
+      const marker = { ts, repo, event: "retro", phase: "start", claim: "c1" };
+      const gates = Array.from({ length: 4 }, (_, i) =>
+        ["held", "resolved-followups-done"].map((reason) => ({
+          ts,
+          event: "gate",
+          gate: "land-check",
+          reason,
+          ref: `demo/${i}`,
+        })),
+      ).flat();
+      const events =
+        stamp === "gate" ? gates : [{ ts: stamp, event: "dispatch-exempt", repo, ref: "9" }];
+      writeFileSync(
+        join(dir, "ledger.jsonl"),
+        [...events, marker].map((row) => JSON.stringify(row)).join("\n") + "\n",
+      );
+      const argv = ["--repo", repo, "--now", "2026-12-21T11:00:00+00:00"];
+      const env = makeEnv(box);
+      const result = runRetroUpstream("retro-check", argv, {
+        cwd: box,
+        assetsPath: join(dir, "assets.yaml"),
+        env,
+      });
+      assert.equal(result.status, "handled");
+      const { exitCode, stdout, stderr } = result;
+      assert.deepEqual({ exitCode, stdout, stderr }, py(box, argv, env));
+      if (stamp === "gate")
+        assert.ok(
+          stdout.startsWith("gate friction: land-check manual clears 4/4 (100% > 30%)\naction:"),
+        );
+      else assert.equal(stdout.includes("exempt dispatches:"), stamp.endsWith("001Z"));
+    }));
+}

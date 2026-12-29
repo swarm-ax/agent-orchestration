@@ -5,6 +5,15 @@ import type { PyFloat } from "./py-json.ts";
 /** Python `ValueError`. */
 export class PyValueError extends Error {}
 
+/** `MergeChainVerificationError(ValueError)`: carries `diagnostic` printed as `advisory: ...`. */
+export class MergeChainVerificationError extends PyValueError {
+  readonly diagnostic: string;
+  constructor(action: string, diagnostic: string) {
+    super(action);
+    this.diagnostic = diagnostic;
+  }
+}
+
 /** `json.JSONDecodeError`; `_command_error` reports it as an invalid response, not by its text. */
 export class JsonDecodeError extends PyValueError {}
 

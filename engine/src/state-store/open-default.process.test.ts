@@ -20,6 +20,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, mock, test } from "node:test";
 
+import { closeAndWait } from "../../tooling/test-child.ts";
 import {
   classifyLineageOpenError,
   DEFAULT_LINEAGE_BUSY_TIMEOUT_MS,
@@ -358,8 +359,7 @@ void test("T16: fast-path open runs neither journal_mode=WAL nor BEGIN IMMEDIATE
       });
       body();
     } finally {
-      holder.stdin.end();
-      await new Promise<void>((resolve) => holder.once("close", () => resolve()));
+      await closeAndWait(holder);
     }
   };
   await runWithHolder(dbPath, () => {

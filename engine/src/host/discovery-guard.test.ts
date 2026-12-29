@@ -30,23 +30,26 @@ function withTempDir(run: (dir: string) => void): void {
   }
 }
 
-void test("state x event transition matrix covers all 15 pairs and preserves state on rejection", () => {
+void test("state x event transition matrix covers all 18 pairs and preserves state on rejection", () => {
   const matrix: readonly [AdmissionState, AdmissionEvent, AdmissionState | "illegal-transition"][] =
     [
       ["pending", "admit_inline", "admitted"],
       ["pending", "admit_file", "admitted"],
       ["pending", "admit_cache", "admitted"],
       ["pending", "hold_missing_cache", "held"],
+      ["pending", "hold_conflicting_cache", "held"],
       ["pending", "hold_cross_family_omission", "held"],
       ["admitted", "admit_inline", "illegal-transition"],
       ["admitted", "admit_file", "illegal-transition"],
       ["admitted", "admit_cache", "illegal-transition"],
       ["admitted", "hold_missing_cache", "illegal-transition"],
+      ["admitted", "hold_conflicting_cache", "illegal-transition"],
       ["admitted", "hold_cross_family_omission", "illegal-transition"],
       ["held", "admit_inline", "illegal-transition"],
       ["held", "admit_file", "illegal-transition"],
       ["held", "admit_cache", "illegal-transition"],
       ["held", "hold_missing_cache", "illegal-transition"],
+      ["held", "hold_conflicting_cache", "illegal-transition"],
       ["held", "hold_cross_family_omission", "illegal-transition"],
     ];
   assert.equal(Object.keys(DISCOVERY_ADMISSION_TRANSITIONS).length, 3);

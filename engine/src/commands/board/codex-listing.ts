@@ -96,7 +96,7 @@ export function codexListing(paths: readonly string[]): Listing | Fault {
   const rows: Json[] = [];
   let skipped = 0;
   for (const path of files) {
-    const row = pathInfo(path) === undefined ? undefined : rollout(path, true);
+    const row = pathInfo(path) === undefined ? undefined : rollout(path);
     if (row === undefined) skipped++;
     else rows.push(row);
   }

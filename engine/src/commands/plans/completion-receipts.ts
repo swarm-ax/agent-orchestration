@@ -12,6 +12,10 @@ export type Receipt = {
   repo?: string | undefined;
   run?: string | undefined;
   target?: string | undefined;
+  event?: Record<string, string> | undefined;
+  before?: Record<string, string> | undefined;
+  changes?: Record<string, string> | undefined;
+  report?: boolean | undefined;
   applied?: boolean | undefined;
   retired?: string | undefined;
 };
@@ -60,6 +64,10 @@ export function receipts(path: string): Book {
     "target",
     "applied",
     "retired",
+    "report",
+    "event",
+    "before",
+    "changes",
   ];
   for (const value of Object.values(raw))
     if (

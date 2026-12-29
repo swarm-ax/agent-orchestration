@@ -1,14 +1,19 @@
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 
 import { dispatchSliceA } from "../slice-router/entry.ts";
-import { buildHost, guardDefer } from "../slice-router/host-shape/tree.ts";
+import { buildHost, guardDefer, observe, type Run } from "../slice-router/host-shape/tree.ts";
+
+type Oracle = (extra: string[], omit: string[], prepare?: () => void) => Run;
 
 export function fixture(t: TestContext): {
   box: string;
   ledger: string;
   run: (extra?: string[], omit?: string[]) => ReturnType<typeof dispatchSliceA>;
+  observed: (extra: string[], omit: string[]) => Run;
+  oracle: Oracle;
 } {
   const dir = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "escalate-autonomous-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -17,7 +22,9 @@ export function fixture(t: TestContext): {
   const cwd = join(box, "orchard");
   writeFileSync(join(dir, "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   const path = `${dir}:${process.env.PATH ?? ""}`;
-  buildHost(box, new Date().toISOString(), path);
+  const now = new Date().toISOString();
+  const reset = () => buildHost(box, now, path);
+  reset();
   const ledger = join(home, ".config/agent-orchestration/ledger.jsonl");
   const env = {
     HOME: home,
@@ -27,8 +34,9 @@ export function fixture(t: TestContext): {
     AO_LEDGER_CACHE: "0",
     AO_LEDGER_INDEX: "0",
     _AO_HANDED_OFF: "1",
+    PYTHONDONTWRITEBYTECODE: "1",
   };
-  const run = (extra: string[] = [], omit: string[] = []) => {
+  const argsOf = (extra: string[] = [], omit: string[] = []) => {
     const argv = [
       "--role",
       "implementer",
@@ -52,7 +60,10 @@ export function fixture(t: TestContext): {
       const at = argv.indexOf(flag);
       if (at >= 0) argv.splice(at, 2);
     }
-    return guardDefer(["escalate", ...argv], () =>
+    return argv;
+  };
+  const invoke = (argv: string[]) =>
+    guardDefer(["escalate", ...argv], () =>
       dispatchSliceA("escalate", argv, {
         cwd,
         route: {
@@ -63,8 +74,32 @@ export function fixture(t: TestContext): {
         },
       }),
     );
+  const run = (extra?: string[], omit?: string[]) => invoke(argsOf(extra, omit));
+  const observed = (extra: string[], omit: string[]) => {
+    const argv = argsOf(extra, omit);
+    return observe(box, cwd, path, argv, () => {
+      const result = invoke(argv);
+      if (result.status !== "handled") throw new Error(JSON.stringify(result));
+      return { code: result.exitCode, stdout: result.stdout, stderr: result.stderr };
+    });
   };
-  return { box, ledger, run };
+  const oracle: Oracle = (extra, omit, prepare) => {
+    reset();
+    prepare?.();
+    const argv = argsOf(extra, omit);
+    const script = new URL("../../../skills/agent-orchestration/scripts/orch.py", import.meta.url);
+    return observe(box, cwd, path, argv, () => {
+      const result = spawnSync("python3", [script.pathname, "escalate", ...argv], {
+        cwd,
+        env,
+        encoding: "utf8",
+        timeout: 15_000,
+      });
+      if (result.error) throw result.error;
+      return { code: result.status, stdout: result.stdout, stderr: result.stderr };
+    });
+  };
+  return { box, ledger, run, observed, oracle };
 }
 
 export const follow =

@@ -1,5 +1,6 @@
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { trimNoBom as pyStrip } from "../../plan-catalog/queries.ts";
 import { ledgerLines } from "../ledger/reader.ts";
 import { parseJson } from "../selection/io.ts";
 import { deferNow } from "../shared/result.ts";
@@ -24,6 +25,21 @@ export const RETRO_RE: RegExp = re(
 );
 const NAIVE_TS_RE = re(String.raw`^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?\Z`);
 const WS_CHAR_RE = re(String.raw`\s`);
+const GLOBAL_FLAGS = re(String.raw`^\(\?([imsu]+)\)`);
+
+export function failureRegex(source: string, flags = "", full = false): RegExp {
+  let body = source;
+  let prefix = GLOBAL_FLAGS.exec(body);
+  const modes = new Set(flags);
+  while (prefix !== null) {
+    for (const flag of prefix[1] ?? "") modes.add(flag);
+    body = body.slice(prefix[0].length);
+    prefix = GLOBAL_FLAGS.exec(body);
+  }
+  const regexFlags = [...modes].join("");
+  const pattern = re(body, regexFlags);
+  return full ? re(String.raw`\A(?:${body})\Z`, regexFlags) : pattern;
+}
 const isInt = (v: unknown, min = 0, max = Number.MAX_SAFE_INTEGER): v is number =>
   typeof v === "number" && Number.isInteger(v) && v >= min && v <= max;
 const isObj = (v: unknown): v is Record<string, unknown> =>
@@ -61,7 +77,8 @@ function splitPolicyItems(text: string): string[] {
       st.t = c !== "`";
     } else if (st.s && c === "/") [st.rx, st.s, st.buf] = [true, false, st.buf + c];
     else if (c === ";" && st.p === 0 && st.b === 0) {
-      if (st.buf.trim() !== "") out.push(st.buf.trim());
+      const item = pyStrip(st.buf);
+      if (item !== "") out.push(item);
       [st.buf, st.s] = ["", true];
     } else {
       bump(c, st);
@@ -69,7 +86,8 @@ function splitPolicyItems(text: string): string[] {
       st.buf += c;
     }
   }
-  return st.buf.trim() !== "" ? [...out, st.buf.trim()] : out;
+  const tail = pyStrip(st.buf);
+  return tail !== "" ? [...out, tail] : out;
 }
 
 const closeSlash = (s: string): number => {
@@ -86,25 +104,25 @@ const closeSlash = (s: string): number => {
 const knownCmd = (rhs: string, rerun: string): string => {
   if (rhs === "rerun") return rerun;
   const inner = rhs.slice(1, -1);
-  return rhs.startsWith("`") && rhs.endsWith("`") && !inner.includes("`") ? inner.trim() : "";
+  return rhs.startsWith("`") && rhs.endsWith("`") && !inner.includes("`") ? pyStrip(inner) : "";
 };
 
 function parseKnownItem(item: string, rerun: string): KnownEntry | "free" | "err" {
-  const s = item.trim();
+  const s = pyStrip(item);
   const cl = closeSlash(s);
-  const rest = cl < 0 ? s : s.slice(cl + 1).trim();
+  const rest = cl < 0 ? s : pyStrip(s.slice(cl + 1));
   const idx = rest.indexOf("=>");
   if (idx < 0) return "free";
-  const lhs = cl < 0 ? rest.slice(0, idx).trim() : s.slice(0, cl + 1);
-  const flags = cl < 0 ? "" : rest.slice(0, idx).trim();
+  const lhs = cl < 0 ? pyStrip(rest.slice(0, idx)) : s.slice(0, cl + 1);
+  const flags = cl < 0 ? "" : pyStrip(rest.slice(0, idx));
   if (flags !== "" || !lhs.startsWith("/") || !lhs.endsWith("/") || lhs.length < 3) return "err";
   const [rx, cmd] = [
     lhs.slice(1, -1).replaceAll("\\/", "/"),
-    knownCmd(rest.slice(idx + 2).trim(), rerun),
+    knownCmd(pyStrip(rest.slice(idx + 2)), rerun),
   ];
   if (rx === "" || cmd === "") return "err";
   try {
-    return { pattern: re(rx, "i"), regexText: rx, action: cmd };
+    return { pattern: failureRegex(rx, "i"), regexText: rx, action: cmd };
   } catch {
     return deferNow("repo Known failures regex needs Python");
   }

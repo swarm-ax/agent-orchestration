@@ -29,10 +29,21 @@ export type NumberedHistory = {
   slots: Map<string, Slot>;
   marks: Set<string>;
   capped: boolean;
+  flattenedWork: boolean;
 };
 
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
 const optionalText = (value: unknown): boolean => value === undefined || typeof value === "string";
+const WORK = new Set<unknown>(["select-receipt", "select", "dispatch-check"]);
+
+function flattenedLabel(value: unknown): boolean {
+  const label = text(value).toLowerCase();
+  return (
+    label.startsWith("https:-") ||
+    label.startsWith("http:-") ||
+    (label.startsWith("github.com-") && label.includes("#") && !label.includes("/"))
+  );
+}
 
 function plainReview(row: Row): boolean {
   return (
@@ -76,7 +87,9 @@ export function numberedHistory(item: Item): NumberedHistory | undefined {
     slots,
     marks,
     capped: false,
+    flattenedWork: false,
     take(row) {
+      if (WORK.has(row["event"]) && flattenedLabel(row["ref"])) history.flattenedWork = true;
       if (unrelated(row)) return "skip";
       const round = row["event"] === "review-round";
       if (!round && row["event"] !== "review-cap") return undefined;

@@ -8,13 +8,13 @@ import {
   type Subject,
 } from "../commands-dispatch/verdict-subject.ts";
 import { aliasRepo, repoAliases } from "../commands/landing/identity.ts";
-import { portedRef, refIdentity } from "../commands/ledger/attempt.ts";
 import { git } from "../commands/ledger/log-repo.ts";
 import { preference } from "../core/entry.ts";
 import { strip, type YamlMap } from "../core/yaml.ts";
 import { otherItems, type OtherItemEvidence } from "../host/other-items.ts";
 import type { Row } from "../outcomes/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
+import { selectRef } from "./select-claim.ts";
 import { deferNow, localPlan, type RoutingEnv, transfersSet } from "./types.ts";
 
 // The refs Python reads a number from: `7`, `#7`, `pr-7` and `name#7`.
@@ -26,7 +26,18 @@ const ODD = pythonRegex(String.raw`^(?:pr[0-9]|#?0|item\Z)`, "i");
 
 type Where = Parameters<typeof git>[0];
 
-export type Item = Subject & { number: string | undefined };
+export type Item = Subject & { number: string | undefined; claimItem?: string };
+
+export function requireClaimHistory(
+  item: Item,
+  rows: readonly Row[],
+  ranged: boolean | undefined,
+): void {
+  if (item.claimItem === undefined) return;
+  if (ranged !== undefined) deferNow("a non-numeric claim with a review range needs Python");
+  if (rows.some((row) => row["event"] === "identity-correction"))
+    deferNow("identity corrections need Python");
+}
 
 function checkoutRemotes(where: Where): ReadonlySet<string> | undefined {
   const listed = git(where, ["remote"]);
@@ -58,11 +69,23 @@ export function itemOf(
     const subject = subjectOf(ref, repo, assets, { ...env, cwd: where.cwd }, evidence);
     return { ...subject, number: pull[2] };
   }
-  if (!portedRef(ref)) deferNow("ref form needs the claim rules");
-  if (ODD.test(ref)) deferNow("a ref Python reads another way");
-  const identity: Record<string, unknown> = refIdentity(repo, ref);
-  const number = CLAIM.exec(ref)?.[1];
+  const { identity, claimItem } = selectRef(ref, repo, where);
   const aliases = repoAliases(assets);
+  if (claimItem !== undefined) {
+    const label = claimItem.toLowerCase();
+    return {
+      ref,
+      repo,
+      number: undefined,
+      claimItem,
+      aliases,
+      identity,
+      names: (held) => held.toLowerCase().includes(label),
+      elsewhere: () => deferNow("other rows name the pull request"),
+    };
+  }
+  if (ODD.test(ref)) deferNow("a ref Python reads another way");
+  const number = CLAIM.exec(ref)?.[1];
   const alias = (name: string): string => aliasRepo(name, aliases) ?? name;
   if (number !== undefined) {
     let remotes: ReadonlySet<string> | undefined;

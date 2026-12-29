@@ -1,20 +1,22 @@
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { parseArgs, unhintedFlag, type Parsed, type Spec } from "./argv.ts";
-import { plainAssets, rejected, transferring } from "./check-data.ts";
+import { escalationPreferences, plainAssets, rejected, transferring } from "./check-data.ts";
 import { ghWarning, plainAccounts, plainPolicy, recentInstall } from "./check-host.ts";
 import {
   baseLineage,
-  catalogFresh,
   localCatalog,
-  parseCheckNow,
+  offeredVouching,
+  checkClock,
   plainBaseCatalog,
   plainCatalogRules,
+  routingCatalogFresh,
   type LocalCatalog,
 } from "./check-local.ts";
 import {
   availabilityLines,
   availableAssets,
   availablePairs,
+  catalogHygiene,
   discoveryDriftLines,
   expandDiscovery,
   plainCatalog,
@@ -40,8 +42,7 @@ type Checked = { assets: Yaml; catalog: Yaml; local: LocalCatalog | undefined };
 type CheckContext = OpsContext & { runtimeOptions?: RuntimeOptions };
 
 /**
- * The assets and merged catalog `check` reads, for an assets file it finds nothing to say about;
- * anything else defers.
+ * The validated assets and merged catalog shared by `check` and the routing commands.
  */
 export function checkedAssets(
   full: string,
@@ -52,6 +53,7 @@ export function checkedAssets(
   preloaded?: Yaml,
   hasOffers = false,
   catalogPath = skillFile("catalog.yaml"),
+  validateEscalation = false,
 ): Checked {
   const assets =
     preloaded ?? mapping(full, "catalog and assets checks need Python", MAX_LIST, true, read);
@@ -59,16 +61,19 @@ export function checkedAssets(
   const catalogText =
     readIfPresent(catalogPath, MAX_LIST) ?? deferNow("catalog and assets checks need Python");
   const shipped = plainMapping(catalogText, true, false, true);
-  const local = localCatalog(full, now, every, MAX_LIST, read, hasOffers, catalogPath);
+  const routingNow = validateEscalation ? undefined : now;
+  const local = localCatalog(full, every, MAX_LIST, read, hasOffers, catalogPath, routingNow);
   const catalog = local?.catalog ?? shipped;
   const example = bundledExample();
   if (!plainCatalogRules(catalog)) deferNow("the catalog needs Python's report");
-  if (!plainBaseCatalog(shipped, now)) deferNow("the catalog needs Python's report");
-  if (!plainAssets(checked, example, catalog))
+  if (!plainBaseCatalog(shipped, routingNow)) deferNow("the catalog needs Python's report");
+  const safe = validateEscalation ? escalationPreferences(checked).assets : checked;
+  if (!plainAssets(safe, example, catalog))
     deferNow(
       transferring(assets) ? "repository transfers" : "the assets file needs the full check",
     );
-  if (local === undefined && !catalogFresh(shipped, now)) deferNow("a catalog index is stale");
+  if (routingNow !== undefined && local === undefined && !routingCatalogFresh(shipped, routingNow))
+    deferNow("a catalog index is stale");
   return { assets, catalog, local };
 }
 
@@ -79,7 +84,8 @@ function cleanCheck(
   pairs?: readonly string[],
   drift?: DiscoveryDiff,
 ): SelectionResult {
-  const now = parseCheckNow(flags.get("--now"), ctx.now?.() ?? Date.now());
+  const { now, day } = checkClock(flags.get("--now"), ctx.now?.() ?? Date.now());
+  const every = on.has("--full");
   const path = assetsFile(ctx, flags.get("--assets"));
   const full = fromCwd(ctx.cwd, path);
   const catalogFlag = flags.get("--catalog");
@@ -88,20 +94,28 @@ function cleanCheck(
   const { assets, catalog, local } = checkedAssets(
     full,
     now,
-    on.has("--full"),
+    every,
     availableAssets,
     undefined,
     preloaded,
     (pairs?.length ?? 0) > 0,
     catalogPath,
+    true,
   );
-  const warnings = preferenceWarnings(assets, catalog, path, on.has("--full"));
+  // Defers on an approval Python reports as an error, before the errors below are counted.
+  const hygiene = catalogHygiene(pairs, assets, catalog, day, every);
+  const warnings = preferenceWarnings(assets, catalog, path, every, hygiene);
+  const errors = escalationPreferences(assets).errors;
+  if (errors.length > 0)
+    return handled(1, [
+      ...errors.map((error) => `error: ${error}`),
+      `error: ${String(errors.length)} problem(s); action: fix the entries above in catalog.yaml or assets.yaml and rerun check`,
+    ]);
   const notes = runtimeNotes(assets.get("preferences"), ctx.env, undefined, ctx.runtimeOptions);
   const discovery =
-    pairs === undefined
-      ? []
-      : availabilityLines(pairs, assets, catalog, local?.ids ?? [], on.has("--full"));
-  const driftLines = discoveryDriftLines(drift, on.has("--full"));
+    pairs === undefined ? [] : availabilityLines(pairs, assets, catalog, local?.ids ?? [], every);
+  const driftLines = discoveryDriftLines(drift, every);
+  const vouching = offeredVouching(local, assets, pairs, every, ctx.env);
   if (!(
     plainAccounts(ctx, assets.get("providers") ?? [], true, catalog) &&
     recentInstall(ctx, flags.get("--lockfile"), now) &&
@@ -110,9 +124,10 @@ function cleanCheck(
     return deferNow("host report");
   const gh = ghWarning(ctx);
   const ok = "ok: catalog and assets valid";
-  const lineage = local?.lineage ?? baseLineage(catalog, on.has("--full"));
+  const lineage = local?.lineage ?? baseLineage(catalog, every);
   const lines = [
     ...(local?.warnings ?? []),
+    ...vouching,
     ...gh,
     ...discovery,
     ...lineage,

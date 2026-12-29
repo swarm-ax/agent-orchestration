@@ -13,6 +13,7 @@ import {
   redirect,
   selectionFlags,
   validateSelection,
+  expandAvailable,
   prepareExhaustLines,
   parseExhaustArgs,
   resolvePoolId,
@@ -289,7 +290,7 @@ const runMeta = (
 };
 
 function prepareExhaust(argv: readonly string[], env: ExhaustEnv) {
-  const args = parseExhaustArgs(argv);
+  const args = expandAvailable(parseExhaustArgs(argv), env);
   const rawNow = args.vals.get("--now");
   if (rawNow === undefined && env.env.TZ !== process.env.TZ) deferNow("TZ mismatch");
   const ts = rawNow === undefined ? R.localStamp(env.now?.() ?? new Date()) : R.flagStamp(rawNow);

@@ -4,11 +4,13 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 
-import { pyStrip } from "../commands-plans/types.ts";
 import { preference } from "../core/assets.ts";
 import type { YamlMap } from "../core/yaml.ts";
 import { casefold } from "../plan-catalog/states.ts";
+import { trimOpt } from "./discovery-harness.ts";
 import { HARNESS_ID } from "./text.ts";
+
+export { detectDiscoveryHarness, discoveryHarnessContext, trimOpt } from "./discovery-harness.ts";
 
 export type DiscoverySource = "cli" | "hook" | "harness" | "file" | "declared" | "manual";
 export type DiscoveryProvider = {
@@ -64,7 +66,6 @@ const hasLongInt = (s: string): boolean => {
 const { O_CREAT, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_WRONLY } = fs.constants;
 let writeSeq = 0;
 
-export const trimOpt = (v: string | undefined): string | undefined => pyStrip(v ?? "") || undefined;
 const isRec = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 const posInt = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v > 0;
@@ -97,21 +98,6 @@ export function readAssetsBytes(full: string): Uint8Array | undefined {
   } finally {
     fs.closeSync(fd);
   }
-}
-
-/** Extended harness detection (design §2.1): explicit, env override, then runtime signals. */
-export function detectDiscoveryHarness(env: Env, explicit?: string): string | undefined {
-  const direct = trimOpt(explicit) ?? trimOpt(env.AGENT_ORCHESTRATION_HARNESS);
-  if (direct !== undefined) return direct;
-  if (trimOpt(env.T3CODE_THREAD_ID) !== undefined) return "t3";
-  if (trimOpt(env.CODEX_THREAD_ID) !== undefined) return "codex";
-  if (trimOpt(env.CLAUDECODE) !== undefined) return "claude";
-  const keys = Object.keys(env).filter((k) => trimOpt(env[k]) !== undefined);
-  return keys.some((k) => k.startsWith("ANTIGRAVITY_"))
-    ? "antigravity"
-    : keys.some((k) => k.startsWith("GEMINI_CLI"))
-      ? "gemini"
-      : undefined;
 }
 
 /** Cache path: AO_DISCOVERY_FILE or $XDG_STATE_HOME/agent-orchestration/discovery/<h>[.<env>].json. */

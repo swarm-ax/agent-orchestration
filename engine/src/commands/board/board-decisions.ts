@@ -2,24 +2,30 @@
 // and `_known_answer`.
 import { createHash } from "node:crypto";
 
-import { pythonRegex } from "../../parity/regex.ts";
 import { forgeMatches } from "../../plan-catalog/pauses.ts";
 import { trimNoBom } from "../../plan-catalog/queries.ts";
+import { JsonDecodeError } from "../landing/forge/errors.ts";
 import { printableText } from "../landing/forge/forge-text.ts";
+import {
+  isDict,
+  isList,
+  PyFloat,
+  PyInt,
+  pyJsonLoads,
+  type PyJson,
+  type PyObject,
+} from "../landing/forge/py-json.ts";
 import { deferNow } from "../selection/types.ts";
 import { BATCH, NONFINITE, seconds, type Plan, type Row } from "./board-plans.ts";
-import { dump, isMap, type Json } from "./listing.ts";
 
 export { withProposal, type Proposal } from "./board-proposal.ts";
-
-const SURROGATE = pythonRegex(String.raw`\p{Cs}`, "u");
 
 export type Peer = { plan: Plan; row: Row };
 /** Ref key → the rows that carry it, by location, in the order Python indexes them. */
 type Index = Map<string, Map<string, Peer>>;
 export type Answer = { text: string; key: string };
 type Known = { answer?: Answer; earlier?: string };
-type Decision = Json & { at: string; text: string; question?: string };
+type Decision = { at: string; text: string; question: string | undefined; raw: PyObject };
 
 /** `_decision_keys`: the forge refs of a cell, else its whole text. */
 function keysOf(cell: string, repo: string | null): string[] {
@@ -77,54 +83,90 @@ export function decisionMatches(
   return [...matches.values()];
 }
 
-/** A cell as `json.loads` reads it; undefined where it raises. */
-function load(cell: string): unknown {
+/** A cell as `json.loads` reads it (preserving ints vs floats and dict order); undefined where it raises. */
+function load(cell: string): PyJson | undefined {
+  if (NONFINITE.test(cell)) return deferNow("decision cell needs Python");
   try {
-    return JSON.parse(cell);
-  } catch {
-    return NONFINITE.test(cell) ? deferNow("decision cell needs Python") : undefined;
+    return pyJsonLoads(cell, false, true);
+  } catch (error) {
+    if (error instanceof JsonDecodeError) return undefined;
+    throw error;
   }
 }
 
-const printable = (value: unknown): boolean =>
+const printable = (value: unknown): value is string =>
   typeof value === "string" && printableText(value, false);
 
-function isDecision(entry: unknown): entry is Decision {
-  if (!isMap(entry) || !printable(entry.at) || !printable(entry.text)) return false;
-  if (Object.hasOwn(entry, "question") && !printable(entry.question)) return false;
-  const source = Object.hasOwn(entry, "source") ? entry.source : null;
-  return source === null || printable(source);
+function parseDecision(entry: PyJson): Decision | undefined {
+  if (!isDict(entry)) return undefined;
+  const at = entry.get("at");
+  const text = entry.get("text");
+  if (!printable(at) || !printable(text)) return undefined;
+  const hasQuestion = entry.has("question");
+  const question = hasQuestion ? entry.get("question") : undefined;
+  if (hasQuestion && !printable(question)) return undefined;
+  const source = entry.has("source") ? entry.get("source") : null;
+  if (source !== null && !printable(source)) return undefined;
+  return { at, text, question: hasQuestion ? (question as string) : undefined, raw: entry };
 }
 
 /** `_item_decisions`; undefined where Python raises `ValueError`. */
 export function itemDecisions(row: Row): Decision[] | undefined {
   if (row.decisions === "") return [];
   const read = load(row.decisions);
-  return Array.isArray(read) && read.every(isDecision) ? read : undefined;
+  if (!isList(read)) return undefined;
+  const out: Decision[] = [];
+  for (const entry of read) {
+    const parsed = parseDecision(entry);
+    if (parsed === undefined) return undefined;
+    out.push(parsed);
+  }
+  return out;
 }
 
-const INDEXLIKE = pythonRegex(String.raw`^(0|[1-9][0-9]*)\Z`);
+const byCodePoint = (a: string, b: string): number =>
+  Buffer.compare(Buffer.from(a), Buffer.from(b));
 
-/** `_decision_id`: the digest of `json.dumps` with sorted keys, for flat entries. */
+function hasLoneSurrogate(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) i++;
+      else return true;
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function pyJsonString(text: string): string {
+  if (hasLoneSurrogate(text)) deferNow("decision entry needs Python");
+  return JSON.stringify(text);
+}
+
+/** `json.dumps(value, sort_keys=True, ensure_ascii=False)` with Python's default separators. */
+function pyJsonSorted(value: PyJson): string {
+  if (value === null || typeof value === "boolean") return JSON.stringify(value);
+  if (typeof value === "number") return String(value);
+  if (value instanceof PyInt || value instanceof PyFloat) return value.toString();
+  if (typeof value === "string") return pyJsonString(value);
+  if (isList(value)) return `[${value.map(pyJsonSorted).join(", ")}]`;
+  const keys = Array.from(value.keys()).sort(byCodePoint);
+  const parts = keys.map((key) => `${pyJsonString(key)}: ${pyJsonSorted(value.get(key) ?? null)}`);
+  return `{${parts.join(", ")}}`;
+}
+
+/** `_decision_id`: the SHA-256 digest of `json.dumps([id, decision], sort_keys=True, ensure_ascii=False)`. */
 function decisionId(id: string, decision: Decision): string {
-  const entries = Object.entries(decision).sort(([a], [b]) =>
-    Buffer.compare(Buffer.from(a), Buffer.from(b)),
-  );
-  const flat = entries.every(
-    ([key, value]) =>
-      (value === null || typeof value === "boolean" || typeof value === "string") &&
-      !SURROGATE.test(key + String(value)) &&
-      // An object lists an index-like key first, out of the sorted order.
-      !INDEXLIKE.test(key),
-  );
-  if (!flat) deferNow("decision entry needs Python");
-  const payload = dump([id, Object.fromEntries(entries)]);
+  const payload = pyJsonSorted([id, decision.raw]);
   return createHash("sha256").update(payload, "utf8").digest("hex");
 }
 
 function rejected(row: Row): Set<string> | undefined {
   const read = load(row.rejected === "" ? "[]" : row.rejected);
-  if (!Array.isArray(read)) return undefined;
+  if (!isList(read)) return undefined;
   const keys = new Set<string>();
   for (const entry of read) {
     if (typeof entry !== "string") return undefined;
