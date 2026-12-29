@@ -4,7 +4,7 @@ import { pyJsonLoads, type PyObject } from "../commands/landing/forge/py-json.ts
 import { cleanRef } from "../projection/clean-ref.ts";
 import { rowToPyObject } from "./dispatch-ledger.ts";
 import { type Accepted, type BoundSelect, isRunId } from "./receipt-lookup.ts";
-import { deferNow, type DispatchEnv, flagValue, type readArgs } from "./result.ts";
+import { deferNow, type DispatchEnv, flagValue, type readArgs, withoutPython } from "./result.ts";
 import { type BudgetOptions, requireUnderCap } from "./verdict-holds.ts";
 import { finalRange } from "./verdict-range.ts";
 import { buildDispatchInvalidates, checkRetroEntries } from "./verdict-retro.ts";
@@ -397,7 +397,7 @@ export function scanItem(
   }
   if (bound !== undefined && boundSeen !== 1) deferNow("receipt bound");
   requireSettled(doubts, hasReviewHistory(rounds, selecting, caps), passed);
-  if (corrected && skipped) deferNow("identity corrections need Python");
+  if (corrected && skipped && !withoutPython()) deferNow("identity corrections need Python");
   const round = passed.has("review-round");
   return { rounds, round, other: passed.size > (round ? 1 : 0) };
 }

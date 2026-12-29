@@ -22,6 +22,9 @@ import * as p9a from "./entry-p9a.ts";
 import * as ld from "./entry.ts";
 import * as f from "./forge/entry.ts";
 import {
+  benignOwn,
+  localPlan,
+  withoutPython,
   observeClaim,
   loadCat,
   stopHold,
@@ -91,6 +94,7 @@ function skipEntry(r: Row, p: LP): boolean {
   if (r.event === "identity-correction") defer("identity-correction");
   if (rev.isTelemetry(r.event) || r.event === "friction" || r.ref === undefined || r.ref === null)
     return true;
+  if (withoutPython() && benignOwn(r, p)) return true;
   if (!ld.parseForgeItem(p.ref) || p.repo === null || ld.aliasRepo(r.repo, p.aliases) !== p.repo)
     return false;
   const leg = r.ref === p.legacyItem?.ref && p.trustedNames.has(p.repo) && LEG_EV.has(r.event);
@@ -147,13 +151,15 @@ export function entryCheck(
     return (alt && AUTH_EV.has(r.event)) || (r.event === "review-round" && (alt || other));
   };
   return (r, tail) => {
+    // The correction flow is retired without Python, so its rows are passed over.
+    if (withoutPython() && r.event === "identity-correction") return;
     // Another repository can flatten to the same ref, so only a verified identity proves the row.
     const own = ownVerifiedNonReviewRow(r, sp);
     const read = !rev.isTelemetry(r.event) && r.event !== "friction";
     if (raw !== undefined && r.ref === ref && read && !own)
       defer("flattened review-only forge ref");
     if (foreignNumber(r, sp, tail === true ? undefined : git)) return;
-    if (possiblePlan(r, p, base)) defer("local plan");
+    if (possiblePlan(r, p, base)) defer(localPlan("local plan", r.ref));
     const check = checkIdentity(r, sp, () => {
       if (skipEntry(r, sp) || own) return;
       const row = raw !== undefined && r.ref === raw ? { ...r, ref: p.ref } : r;
