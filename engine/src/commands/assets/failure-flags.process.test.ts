@@ -313,6 +313,31 @@ void test("failure argparse errors and empty --ref match orch.py differentially"
       args: ["--select", "--foo bar", "boom"],
       pyExit: 2,
     },
+    {
+      name: "--select=--foo with missing --ref matches Python (R3-2)",
+      args: ["--select=--foo", "boom"],
+      pyExit: 2,
+    },
+    {
+      name: "--select=-5 with missing --ref matches Python (R3-2)",
+      args: ["--select=-5", "boom"],
+      pyExit: 2,
+    },
+    {
+      name: "--select '-x y' with missing --ref matches Python (R3-2)",
+      args: ["--select", "-x y", "boom"],
+      pyExit: 2,
+    },
+    {
+      name: "--select '--foo bar' --zzz with missing --ref preserves order (R3-2)",
+      args: ["--select", "--foo bar", "--zzz", "boom"],
+      pyExit: 2,
+    },
+    {
+      name: "--select '--foo bar' --select 'ok x' with missing --ref keeps first (R3-2)",
+      args: ["--select", "--foo bar", "--select", "ok x", "boom"],
+      pyExit: 2,
+    },
   ];
   for (const tc of cases) {
     const box = makeBox(t);

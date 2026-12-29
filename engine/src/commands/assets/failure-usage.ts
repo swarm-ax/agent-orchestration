@@ -153,6 +153,10 @@ function storeValue(
   else vals.set(name, val);
 }
 
+function isUnattachedLongSelect(attached: boolean, name: string, val: string | undefined): boolean {
+  return !attached && name === "--select" && val !== undefined && val.startsWith("--");
+}
+
 function checkParsedArgs(
   pos: readonly string[],
   vals: ReadonlyMap<string, string>,
@@ -163,16 +167,11 @@ function checkParsedArgs(
   if (pos.length === 0) missing.push("message");
   if (!vals.has("--ref")) missing.push("--ref");
   if (missing.length > 0) {
-    const sel = vals.get("--select");
-    const extraLongs =
-      sel !== undefined && sel.startsWith("-") && !unknownLongs.includes(sel)
-        ? [...unknownLongs, sel]
-        : unknownLongs;
     let problem = `the following arguments are required: ${missing.join(", ")}`;
-    if (extraLongs.length > 0) {
+    if (unknownLongs.length > 0) {
       problem +=
-        `\nunrecognized arguments: ${extraLongs.join(" ")}` +
-        flagHints(extraLongs)
+        `\nunrecognized arguments: ${unknownLongs.join(" ")}` +
+        flagHints(unknownLongs)
           .map((hint) => `\n${hint}`)
           .join("");
     }
@@ -198,8 +197,10 @@ export function parseArgs(argv: readonly string[]): Parsed {
     const flag = eq >= 0 ? tok.slice(0, eq) : tok;
     const name = flag === "--repo-dir" ? "--repo" : flag;
     if (VFLAGS.has(name)) {
-      const val = eq >= 0 ? tok.slice(eq + 1) : argv[++i];
-      storeValue(flag, name, val, vals, known, eq >= 0);
+      const attached = eq >= 0;
+      const val = attached ? tok.slice(eq + 1) : argv[++i];
+      storeValue(flag, name, val, vals, known, attached);
+      if (isUnattachedLongSelect(attached, name, val)) unknownLongs.push(val ?? "");
       continue;
     }
     if (tok.startsWith("-")) {
