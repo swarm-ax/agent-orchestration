@@ -71,6 +71,7 @@ function optionName(name: string): string {
   return matches.length === 1 ? (matches[0] ?? "") : "";
 }
 
+const URL_AUTHORITY = pythonRegex(String.raw`^[A-Za-z][A-Za-z0-9+.-]*://([^/?#]*)`);
 const NEGATIVE = pythonRegex("^-(?:\\d+|\\d*\\.\\d+)\\Z");
 const INTEGER = pythonRegex("^[+-]?\\d(?:_?\\d)*\\Z");
 const DECIMAL = pythonRegex("\\d", "g");
@@ -97,16 +98,21 @@ function decimalDigit(digit: string): string {
   return String((code - start) % 10);
 }
 
-function validValue(name: string, value: string): boolean {
-  if (name === "--ref" && value.includes("://")) {
-    let cleaned: string;
-    try {
-      cleaned = stripUrlCredentials(value);
-    } catch {
-      return false;
-    }
-    if (cleaned !== value) deferNow("--select --ref URL sanitization needs Python");
+function validRefUrl(value: string): boolean {
+  const authority = URL_AUTHORITY.exec(pyStrip(value))?.[1] ?? "";
+  if (!isAscii(authority)) deferNow("--select --ref URL authority needs Python");
+  let cleaned: string;
+  try {
+    cleaned = stripUrlCredentials(value);
+  } catch {
+    return false;
   }
+  if (cleaned !== value) deferNow("--select --ref URL sanitization needs Python");
+  return true;
+}
+
+function validValue(name: string, value: string): boolean {
+  if (name === "--ref" && value.includes("://")) return validRefUrl(value);
   if (PATHS.includes(name) && pyStrip(value) === "") deferNow("blank --select path needs Python");
   const choices = CHOICES.get(name);
   if (choices !== undefined) return choices.includes(value);

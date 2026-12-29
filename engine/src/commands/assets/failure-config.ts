@@ -36,7 +36,9 @@ export function failureRegex(source: string, flags = "", full = false): RegExp {
     body = body.slice(prefix[0].length);
     prefix = GLOBAL_FLAGS.exec(body);
   }
-  return re(full ? String.raw`\A(?:${body})\Z` : body, [...modes].join(""));
+  const regexFlags = [...modes].join("");
+  const pattern = re(body, regexFlags);
+  return full ? re(String.raw`\A(?:${body})\Z`, regexFlags) : pattern;
 }
 const isInt = (v: unknown, min = 0, max = Number.MAX_SAFE_INTEGER): v is number =>
   typeof v === "number" && Number.isInteger(v) && v >= min && v <= max;

@@ -104,6 +104,7 @@ function compare(t: TestContext, c: Case): void {
   const [py, ts] = [fixture(join(root, "py")), fixture(join(root, "ts"))];
   c.prepare?.(py);
   c.prepare?.(ts);
+  const assets = readFileSync(py.env.assetsPath, "utf8");
   const args = (box: typeof py, message: string) => [
     message,
     "--ref",
@@ -133,8 +134,8 @@ function compare(t: TestContext, c: Case): void {
     assert.equal(oracle.status, c.code ?? 0, oracle.stderr);
     assert.match(oracle.stdout + oracle.stderr, c.result);
     const result = runFailureCommand(args(ts, message), ts.env);
-    assert.equal(readFileSync(ts.env.assetsPath, "utf8"), ASSETS);
-    assert.equal(readFileSync(py.env.assetsPath, "utf8"), ASSETS);
+    assert.equal(readFileSync(ts.env.assetsPath, "utf8"), assets);
+    assert.equal(readFileSync(py.env.assetsPath, "utf8"), assets);
     if (c.defer !== undefined) {
       assert.equal(result.status, "defer", JSON.stringify(result));
       assert.match(result.reason, c.defer);
@@ -271,7 +272,7 @@ const regressionCases: Record<string, Case> = {
     code: 1,
   },
   "F3 a public nested ref URL is preserved": {
-    args: ["--select=" + SELECT + " --ref https://example.invalid/item?tracking=demo"],
+    args: ["--select=" + SELECT + " --ref https://example.invalid/café?tracking=demo"],
     result: pythonRegex("action: run orch.py select"),
   },
   "F4 a nested path with only Unicode whitespace keeps the path error": {
@@ -358,3 +359,39 @@ await test("repo Known failures honors leading Python flags and keeps the first 
         "# Orchestration\n\n- Repo-name: sample-repo\n- Known failures: /(?i)(?s)OUT OF TOKENS/ => `retry-cache`; /tokens/ => rerun\n",
       ),
   }));
+
+for (const url of ["http://a℀b.com/x", "http://host／x/y"]) {
+  await test(`a nested ref defers URL authority validation for ${url}`, (t) =>
+    compare(t, {
+      args: ["--select=" + SELECT + " --ref " + url],
+      result: INVALID_SELECTION,
+      code: 1,
+      defer: pythonRegex("--select --ref URL authority needs Python"),
+    }));
+}
+
+for (const [pattern, field] of [
+  ["foo)|(?:bar", "foo"],
+  ["a)(?:b", "ab"],
+] as const) {
+  for (const viaCatalog of [false, true]) {
+    await test(`unbalanced refusal pattern ${pattern} in ${viaCatalog ? "catalog" : "preferences"}`, (t) =>
+      compare(t, {
+        args: ["--select=" + SELECT, ...(viaCatalog ? ["--catalog", "refusals.yaml"] : [])],
+        message: "finish_reason=" + field,
+        result: pythonRegex("--failure-class unknown[^\n]*\naction: retry once"),
+        defer: pythonRegex("refusal pattern needs Python"),
+        pythonRows: 1,
+        prepare: (box) => {
+          if (viaCatalog) {
+            writeFileSync(
+              join(box.env.cwd, "refusals.yaml"),
+              `models: []\nrefusal_patterns:\n  '*': ['${pattern}']\n`,
+            );
+          } else {
+            writeFileSync(box.env.assetsPath, ASSETS.replace("^policy_block$", pattern));
+          }
+        },
+      }));
+  }
+}
