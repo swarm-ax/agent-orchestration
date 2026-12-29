@@ -1,0 +1,121 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { parseAssets, preference } from "../core/assets.ts";
+import type { YamlMap } from "../core/yaml.ts";
+import { aliasCollisions, effectiveAssets, sharedProbeNotes } from "./harness-view.ts";
+
+function assets(value: unknown, text = JSON.stringify(value)): YamlMap {
+  const loaded = parseAssets(text, "<assets>", undefined, true);
+  assert.ok(loaded.ok);
+  return loaded.assets;
+}
+
+const BASE = {
+  preferences: { models: { avoid: ["x"] }, quota: { pacing: "on" }, approved_fast: [] },
+  providers: [
+    { id: "alpha", aliases: { t3: "route-a" }, service_tier: "default" },
+    { id: "beta", aliases: { codex: ["route-a"] } },
+  ],
+};
+
+void test("an overlay merges preferences, routines and pool fields, keeping shared settings", () => {
+  const view = effectiveAssets(
+    assets({
+      ...BASE,
+      harnesses: {
+        t3: {
+          providers: { alpha: { service_tier: "fast", effort_key: "effort" }, unknown: {} },
+          preferences: {
+            quota: { high_risk_reserve_percent: 5 },
+            models: {},
+            approved_fast: ["alpha"],
+            retro: null,
+            review: { cross_family_high_risk: "strict" },
+          },
+          routines: { tick: { interval_minutes: 5 } },
+          adapters: { snapshot: "t3", dispatch: "bogus" },
+        },
+      },
+    }),
+    "t3",
+  );
+  assert.equal(preference(view.assets, "quota.pacing"), "on");
+  assert.equal(preference(view.assets, "quota.high_risk_reserve_percent"), 5);
+  assert.equal(preference(view.assets, "tick.interval_minutes"), 5);
+  assert.deepEqual(preference(view.assets, "approved_fast"), []);
+  assert.deepEqual(preference(view.assets, "models.avoid"), ["x"]);
+  const alpha = (view.assets.get("providers") as (YamlMap | undefined)[])[0];
+  assert.equal(alpha?.get("service_tier"), "fast");
+  assert.equal(alpha.get("effort_key"), "effort");
+  assert.deepEqual([...(view.providerIds ?? [])], ["alpha"]);
+  assert.deepEqual([...view.adapters], [["snapshot", "t3"]]);
+  assert.equal(view.reviewRequirement, "strict");
+});
+
+void test("a whole decimal interval is dropped, as Python drops a float", () => {
+  const text = "harnesses: {t3: {routines: {tick: {interval_minutes: 30.0}}}}\n";
+  const view = effectiveAssets(assets(undefined, text), "t3");
+  assert.equal(preference(view.assets, "tick.interval_minutes"), undefined);
+});
+
+void test("aliases resolve by harness and offers keep the dispatch spelling", () => {
+  const offered = ["route-a:m", "other:m", "bad"];
+  const scoped = effectiveAssets(assets(BASE), "codex");
+  assert.equal(scoped.canonicalProvider("Route-A"), "beta");
+  assert.deepEqual(scoped.offers(offered), offered);
+  assert.throws(() => effectiveAssets(assets(BASE), undefined).canonicalProvider("route-a"), {
+    message: "ambiguous provider alias",
+  });
+});
+
+void test("an overlay's allowlist filters offers; a malformed overlay offers no pool", () => {
+  const listed = effectiveAssets(
+    assets({ ...BASE, harnesses: { t3: { providers: { beta: {} } } } }),
+    "t3",
+  );
+  assert.deepEqual(listed.offers(["route-a:m", "beta:m"]), ["beta:m"]);
+  const malformed = effectiveAssets(assets({ ...BASE, harnesses: { t3: 3 } }), "t3");
+  assert.deepEqual(malformed.offers(["beta:m", "bad"]), ["bad"]);
+  const other = effectiveAssets(assets({ ...BASE, harnesses: { t3: 3 } }), "codex");
+  assert.equal(other.providerIds, undefined);
+});
+
+void test("collisions name repeated pool IDs and aliases that reach two pools", () => {
+  const raw = assets({
+    providers: [
+      { id: "alpha", aliases: ["shared", "beta"] },
+      { id: "beta", aliases: { t3: "shared" } },
+      { id: "Alpha" },
+    ],
+  });
+  assert.deepEqual(aliasCollisions(raw), [
+    "assets providers: duplicate canonical provider ID 'Alpha'",
+    "assets global provider aliases: 'beta' points to more than one shared pool",
+    "assets provider aliases for t3: 'shared' points to more than one shared pool",
+  ]);
+});
+
+void test("pools that probe one account are noted, through a link too", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "harness-view-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, ".claude"));
+  symlinkSync(join(root, ".claude"), join(root, "linked"));
+  const raw = assets({
+    providers: [
+      { id: "claude" },
+      { id: "second", probe: { kind: "claude", config_dir: "~/linked" } },
+      { id: "third", probe: { kind: "claude", config_dir: "~/other" } },
+      { id: "fourth", probe: { kind: "custom", n: 1 } },
+      { id: "fifth", probe: { kind: "custom", n: 1 } },
+      { id: "off", policy: "avoid", probe: { kind: "claude" } },
+    ],
+  });
+  assert.deepEqual(sharedProbeNotes(raw, { cwd: root, env: { HOME: root } }), [
+    "assets providers claude and second share a probe account; use aliases for one pool",
+    "assets providers fourth and fifth share a probe account; use aliases for one pool",
+  ]);
+});
