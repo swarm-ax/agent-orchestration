@@ -1,13 +1,12 @@
 // Model keys, provider groups, policies and per-model effort overrides (orch_assets_models.py,
-// orch_harness.py, orch_assets.py `model_avoid_match`). Values Python would turn into text with
-// `str()` raise Defer, so Python decides them.
+// orch_harness.py, orch_assets.py `model_avoid_match`).
 import { preference } from "../core/assets.ts";
 import { strip } from "../core/yaml.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import type { CatalogModel } from "./catalog.ts";
 import { modelNames, truthy } from "./catalog.ts";
 import type { Resolve } from "./resolve.ts";
-import { Defer, modelSnapshotBase, modelSpellings, norm } from "./text.ts";
+import { invalidSelection, modelSnapshotBase, modelSpellings, norm } from "./text.ts";
 
 /** `_model_keys(mid, model)`: the normalised id plus the catalog id, aliases and name. */
 export function modelKeys(mid: string, model: CatalogModel | undefined): Set<string> {
@@ -19,7 +18,11 @@ export function modelKeys(mid: string, model: CatalogModel | undefined): Set<str
 /** `norm(x)` of a value in a model list: only text is carried. */
 function normOf(value: YamlValue | undefined): string {
   if (value === undefined || value === null) return "none";
-  if (typeof value !== "string") throw new Defer("reviewer selection: a model name is not text");
+  if (typeof value !== "string")
+    invalidSelection(
+      "a group model or name is not text",
+      "use model names in provider groups in assets.yaml",
+    );
   return norm(value);
 }
 

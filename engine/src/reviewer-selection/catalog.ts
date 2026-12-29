@@ -1,7 +1,5 @@
 // `load_catalog_with_local` (orch_assets.py): the bundled catalog merged with the
 // `catalog.local.yaml` that sits next to assets.yaml. Maps keep key order and "__proto__" keys.
-// A shape Python would fail on (a model that is not a mapping, an id that is not a string, ...)
-// raises Defer, so Python reports it.
 import { readFileSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
@@ -9,7 +7,7 @@ import { PyFloat } from "../commands/landing/forge/py-json.ts";
 import { isWholeDecimal, markDecimal } from "../core/yaml-decimals.ts";
 import { parseYaml, strip } from "../core/yaml.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
-import { Defer, casefold, norm } from "./text.ts";
+import { casefold, invalidSelection, norm } from "./text.ts";
 
 /** The loaded catalog, opaque to the review code. */
 export type Catalog = YamlMap;
@@ -28,8 +26,8 @@ function copyField(target: YamlMap, source: YamlMap, key: string, value: YamlVal
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const NAME_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789-";
 
-function defer(what: string): never {
-  throw new Defer(`reviewer selection: ${what}`);
+function invalidCatalog(what: string): never {
+  return invalidSelection(what, "fix the field in catalog.yaml or catalog.local.yaml and retry");
 }
 
 /** Python truthiness of a YAML value. */
@@ -43,11 +41,11 @@ export function truthy(value: YamlValue | undefined): boolean {
 /** A truthy value as the text Python's `str()` would give; only strings are carried. */
 export function keyText(value: YamlValue | undefined): string | undefined {
   if (!truthy(value)) return undefined;
-  return typeof value === "string" ? value : defer("a model spelling is not a string");
+  return typeof value === "string" ? value : invalidCatalog("a model spelling is not a string");
 }
 
 function modelOf(value: YamlValue | undefined): CatalogModel {
-  return value instanceof Map ? value : defer("a catalog model is not a mapping");
+  return value instanceof Map ? value : invalidCatalog("a catalog model is not a mapping");
 }
 
 /** `(catalog or {}).get("models") or []`, each entry checked to be a mapping. */
@@ -55,7 +53,7 @@ export function catalogModels(catalog: Catalog | undefined): CatalogModel[] {
   const models = catalog?.get("models");
   const out: CatalogModel[] = [];
   if (!truthy(models)) return out;
-  if (!Array.isArray(models)) return defer("the catalog models are not a list");
+  if (!Array.isArray(models)) return invalidCatalog("the catalog models are not a list");
   for (const item of models) out.push(modelOf(item));
   return out;
 }
@@ -119,14 +117,17 @@ function readText(path: string, absentIsOk: boolean): string | undefined {
     // Text mode reads \r\n and \r as \n.
     return utf8.decode(readFileSync(path)).replaceAll("\r\n", "\n").replaceAll("\r", "\n");
   } catch {
-    return defer(`cannot read ${path}`);
+    return invalidSelection(
+      `cannot read ${path}`,
+      `restore access to the UTF-8 catalog at ${path} and retry`,
+    );
   }
 }
 
 /** `value or {}` as the operand of `{**...}`. */
 function spread(value: YamlValue | undefined): YamlMap {
   if (!truthy(value)) return new Map();
-  return value instanceof Map ? value : defer("a catalog section is not a mapping");
+  return value instanceof Map ? value : invalidCatalog("a catalog section is not a mapping");
 }
 
 /** `list(value or [])` for emergency_efforts: a list, or a mapping's keys; items are strings or null. */
@@ -137,10 +138,10 @@ function efforts(value: YamlValue | undefined, own: boolean): (string | null)[] 
     for (const key of value.keys()) out.push(key);
     return out;
   }
-  if (!Array.isArray(value)) return defer("emergency_efforts is not a list");
+  if (!Array.isArray(value)) return invalidCatalog("emergency_efforts is not a list");
   for (const item of value) {
     if (item !== null && typeof item !== "string")
-      return defer("emergency_efforts has a scalar to coerce");
+      return invalidCatalog("emergency_efforts has a scalar to coerce");
     out.push(item);
   }
   return out;
@@ -186,7 +187,7 @@ export function routed(model: CatalogModel): boolean {
 
 function idOf(model: CatalogModel): string {
   const id = model.get("id");
-  return typeof id === "string" ? norm(id) : defer("a model has no string id");
+  return typeof id === "string" ? norm(id) : invalidCatalog("a model has no string id");
 }
 
 function mergeModels(cat: YamlMap, loc: YamlMap): YamlValue[] {
@@ -199,7 +200,7 @@ function mergeModels(cat: YamlMap, loc: YamlMap): YamlValue[] {
   }
   const bundled = new Set(byId.keys());
   const local = loc.get("models");
-  if (truthy(local) && !Array.isArray(local)) defer("the local models are not a list");
+  if (truthy(local) && !Array.isArray(local)) invalidCatalog("the local models are not a list");
   for (const item of Array.isArray(local) ? local : []) {
     let model = modelOf(item);
     const key = idOf(model);
@@ -259,9 +260,9 @@ export function loadCatalog(
   assetsPath: string,
   readLocal = (path: string): string | undefined => readText(path, true),
 ): Catalog {
-  const options = { wholeDecimal: markDecimal };
+  const options = { wholeDecimal: markDecimal, pythonNumerals: true };
   const cat = parseYaml(readText(catalogPath, false) ?? "", { ...options });
-  if (!(cat instanceof Map)) return defer("the catalog is not a mapping");
+  if (!(cat instanceof Map)) return invalidCatalog("the catalog is not a mapping");
   for (const model of catalogModels(cat)) model.set("_review_vouched", true);
   const localText = readLocal(resolve(dirname(resolve(assetsPath)), "catalog.local.yaml"));
   const loc = localText === undefined ? undefined : parseYaml(localText, { ...options });

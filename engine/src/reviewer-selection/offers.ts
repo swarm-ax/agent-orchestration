@@ -6,12 +6,12 @@ import { preference, type YamlMap } from "../core/entry.ts";
 import { truthy, type Catalog, type CatalogModel } from "./catalog.ts";
 import { hasEffort, instanceBlocked } from "./efforts.ts";
 import { standingEmergencyAccess } from "./emergency-grants.ts";
-import { tierFloors } from "./floors.ts";
+import { floorNumber, tierFloors } from "./floors.ts";
 import { modelGroup, modelPolicy, avoidMatch } from "./policy.ts";
 import { checkedView } from "./provider-view.ts";
 import { modelLock, providerState, scopeState, type Now } from "./quota.ts";
 import { resolver, type Resolve } from "./resolve.ts";
-import { Defer } from "./text.ts";
+import { offerText } from "./text.ts";
 
 type Context = {
   readonly catalog: Catalog;
@@ -64,8 +64,7 @@ function candidateModels(
 ): CatalogModel[] {
   const models: CatalogModel[] = [];
   for (const pair of available) {
-    if (typeof pair !== "string") throw new Defer("reviewer selection: an offer is not a string");
-    const offer = eligible(context, pair);
+    const offer = eligible(context, offerText(pair));
     if (offer === undefined) continue;
     if (hasEffort(offer.model, floor, offer.blocked)) models.push(offer.model);
   }
@@ -85,8 +84,7 @@ export function usableModels(
   const { assets, poolId: canonical } = checkedView(input);
   if (available === undefined) return undefined;
   // Python compares the T3 floor with the clock of an over-pace pool, which fails for a non-number.
-  if (typeof tierFloors(assets).get("T3") !== "number")
-    throw new Defer("reviewer selection: the T3 tier floor is not a number");
+  floorNumber(tierFloors(assets), "T3");
   const resolve = resolver(catalog);
   const context: Context = {
     catalog,
