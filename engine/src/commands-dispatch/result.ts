@@ -27,6 +27,26 @@ export type DispatchEnv = {
   lockMeter?: LockMeter | undefined;
 };
 
+// The stored identity kinds Python never reads as local, even after an identity correction.
+const NOT_LOCAL = new Set<unknown>(["pr", "issue", "unknown", "unverified"]);
+
+/** The row's event, when Python could read the row as part of a local plan. */
+export function localPlanEvent(row: unknown): "implementation" | "review-round" | undefined {
+  const { event, repo, ref_identity } = (row ?? {}) as Record<string, unknown>;
+  if (event !== "implementation" && event !== "review-round") return undefined;
+  const kind = (ref_identity as { kind?: unknown } | null | undefined)?.kind;
+  // Python can read a row without a project as local from its label.
+  return typeof repo === "string" && NOT_LOCAL.has(kind) ? undefined : event;
+}
+
+/** Python's identity admission can hold a call on a forge change for a local plan that reviewed the
+ * same range. Such a plan needs an `implementation` and a `review-round` row; which rows form one
+ * is not modelled, so a ledger with both is left to Python. */
+export function requireNoLocalPlan(entries: readonly { readonly row: unknown }[]): void {
+  const has = (event: string): boolean => entries.some(({ row }) => localPlanEvent(row) === event);
+  if (has("implementation") && has("review-round")) deferNow("local plan");
+}
+
 /** `defer` means: run the Python oracle (fail closed, never a guess). */
 export type DispatchResult =
   | { status: "handled"; exitCode: number; stdout: string; stderr: string }
