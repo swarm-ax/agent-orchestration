@@ -303,6 +303,16 @@ void test("failure argparse errors and empty --ref match orch.py differentially"
       args: ["--ref", "item-1", "--role", "implementer", "a", "b", "--aaa"],
       pyExit: 2,
     },
+    {
+      name: "typo --repo-dri does not suggest suppressed --repo-dir (N3)",
+      args: ["--repo-dri", "/x", "--ref", "item-1", "--role", "implementer", "--dry-run", "boom"],
+      pyExit: 2,
+    },
+    {
+      name: "--select with dash-space value and missing --ref matches Python (N5)",
+      args: ["--select", "--foo bar", "boom"],
+      pyExit: 2,
+    },
   ];
   for (const tc of cases) {
     const box = makeBox(t);
@@ -541,6 +551,26 @@ void test("failure defers on remaining fail-closed flags and empty paths", (t) =
       args: ["--ref", "item-1", "--role", "implementer", "--dry-run", "--", "-msg"],
       pyExit: 0,
     },
+    {
+      name: "--select with negative number -5 defers (N2)",
+      args: ["--select", "-5", "--ref", "item-1", "--role", "implementer", "--dry-run", "boom"],
+      pyExit: 0,
+    },
+    {
+      name: "--select with negative decimal -.5 defers (N2)",
+      args: ["--select", "-.5", "--ref", "item-1", "--role", "implementer", "--dry-run", "boom"],
+      pyExit: 0,
+    },
+    {
+      name: "token starting with -= defers (N6)",
+      args: ["-=", "--ref", "item-1", "--role", "implementer", "--dry-run", "boom"],
+      pyExit: 2,
+    },
+    {
+      name: "token starting with -=foo defers (N6)",
+      args: ["-=foo", "--ref", "item-1", "--role", "implementer", "--dry-run", "boom"],
+      pyExit: 2,
+    },
   ];
   for (const tc of cases) {
     const actual = runFailureCommand(tc.args, box.env);
@@ -578,6 +608,16 @@ void test("failure defers any --ref* URL before emitting errors so secrets never
     {
       name: "--ref= URL with --role bogus",
       args: [`--ref=${url}`, "--role", "bogus", "boom"],
+      pyExit: 2,
+    },
+    {
+      name: "--role bogus with --re= URL (N4)",
+      args: ["--role", "bogus", `--re=${url}`, "boom"],
+      pyExit: 2,
+    },
+    {
+      name: "--role bogus with --r= URL (N4)",
+      args: ["--role", "bogus", `--r=${url}`, "boom"],
       pyExit: 2,
     },
   ];

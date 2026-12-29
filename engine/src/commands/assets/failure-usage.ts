@@ -41,8 +41,8 @@ const VFLAGS = new Set([
   "--select",
 ]);
 const BFLAGS = new Set(["--dry-run", "--long-running", "--full"]);
-const VISIBLE_FLAGS: readonly string[] = [...VFLAGS, ...BFLAGS, "--repo-dir", "--help"];
-const OPTIONS: readonly string[] = [...VISIBLE_FLAGS, "--idempotency-key"];
+const VISIBLE_FLAGS: readonly string[] = [...VFLAGS, ...BFLAGS, "--help"];
+const OPTIONS: readonly string[] = [...VISIBLE_FLAGS, "--repo-dir", "--idempotency-key"];
 const FAILURE_USAGE = " (scale: --full --help)";
 const ROLE_CHOICES = "implementer|reviewer|orchestrator";
 
@@ -60,7 +60,7 @@ function guardPreflight(argv: readonly string[]): void {
     const tok = argv[i] ?? "";
     const eq = tok.indexOf("=");
     const flag = eq >= 0 ? tok.slice(0, eq) : tok;
-    if (tok.startsWith("--ref")) {
+    if (tok.startsWith("--ref") || flag === "--r" || flag === "--re") {
       const val = eq >= 0 ? tok.slice(eq + 1) : (argv[i + 1] ?? "");
       if (val.includes("://")) deferNow("--ref URL needs Python");
     }
@@ -68,9 +68,10 @@ function guardPreflight(argv: readonly string[]): void {
     const isSelectVal = i > 0 && argv[i - 1] === "--select";
     if (
       !isAttachedVflag &&
-      !isSelectVal &&
       tok.startsWith("-") &&
-      (WHITESPACE.test(tok) || NEGATIVE_OR_DOT.test(tok) || !isAscii(tok))
+      (tok.startsWith("-=") ||
+        NEGATIVE_OR_DOT.test(tok) ||
+        (!isSelectVal && (WHITESPACE.test(tok) || !isAscii(tok))))
     )
       deferNow("ambiguous dash token needs Python");
   }
@@ -124,11 +125,10 @@ function checkRoleOrPath(name: string, val: string): void {
       `argument --role: invalid choice: ${pyRepr(val)}; valid values: ${ROLE_CHOICES}`,
     );
   }
-  if (
-    (name === "--repo" || name === "--ledger" || name === "--assets") &&
-    (!isAscii(val) || pyStrip(val) === "")
-  )
-    deferNow("empty or non-ASCII path needs Python");
+  if (name === "--repo" || name === "--ledger" || name === "--assets") {
+    if (pyStrip(val) === "") deferNow("empty path needs Python");
+    if (!isAscii(val)) deferNow("non-ASCII path needs Python");
+  }
 }
 
 function storeValue(
@@ -163,11 +163,16 @@ function checkParsedArgs(
   if (pos.length === 0) missing.push("message");
   if (!vals.has("--ref")) missing.push("--ref");
   if (missing.length > 0) {
+    const sel = vals.get("--select");
+    const extraLongs =
+      sel !== undefined && sel.startsWith("-") && !unknownLongs.includes(sel)
+        ? [...unknownLongs, sel]
+        : unknownLongs;
     let problem = `the following arguments are required: ${missing.join(", ")}`;
-    if (unknownLongs.length > 0) {
+    if (extraLongs.length > 0) {
       problem +=
-        `\nunrecognized arguments: ${unknownLongs.join(" ")}` +
-        flagHints(unknownLongs)
+        `\nunrecognized arguments: ${extraLongs.join(" ")}` +
+        flagHints(extraLongs)
           .map((hint) => `\n${hint}`)
           .join("");
     }
