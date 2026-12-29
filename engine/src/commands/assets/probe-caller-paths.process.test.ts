@@ -123,26 +123,21 @@ void test("row 1 equivalence and clean base defers (capabilities, l.jsonl/., ini
   });
 });
 
-void test("row 1 known dot divergence and clean defers for ENOTDIR and trailing /", (t) => {
-  // Known divergence 1a: non-capabilities callerPath strips `/.`, editing existing a.yaml instead of treating as absent.
-  const dotArgs = ["--assets", "a.yaml/.", "--provider", "codex"];
-  const dotPy = fixture(t, { "work/a.yaml": EXPIRED_CODEX });
-  assert.ok(oracle(dotPy, dotArgs, 0).stdout.includes("no assets file at a.yaml/."));
-  assert.equal(fs.readFileSync(join(dotPy.cwd, "a.yaml"), "utf8"), EXPIRED_CODEX);
-  for (const useCli of [false, true]) {
-    const box = fixture(t, { "work/a.yaml": EXPIRED_CODEX });
-    if (useCli) {
-      const out = cli(box, dotArgs, false);
-      assert.equal(out.exitCode, 0);
-      assert.equal(out.stdout.includes("no assets file at a.yaml/."), false);
-    } else {
-      const out = native(box, dotArgs);
-      assert.equal(out.status, "handled");
-      assert.equal(out.exitCode, 0);
-      assert.equal(out.stdout.includes("no assets file at a.yaml/."), false);
-    }
-    assert.notEqual(fs.readFileSync(join(box.cwd, "a.yaml"), "utf8"), EXPIRED_CODEX);
-  }
+for (const provider of ["manual", "codex"]) {
+  void test(`row 1a: file followed by /. is absent for ${provider}`, (t) => {
+    const body = provider === "codex" ? EXPIRED_CODEX : MANUAL;
+    const { slice, ts } = compareEquivalence(
+      () => fixture(t, { "work/a.yaml": body }),
+      ["--assets", "a.yaml/.", "--provider", provider],
+      0,
+    );
+    assert.equal(slice.status, "handled");
+    assert.ok(slice.stdout.includes("no assets file at a.yaml/."));
+    assert.equal(fs.readFileSync(join(ts.cwd, "a.yaml"), "utf8"), body);
+  });
+}
+
+void test("row 1 clean defers for ENOTDIR and trailing /", (t) => {
   const manual = () => fixture(t, { "work/a.yaml": MANUAL });
   assertCleanBaseDefer(manual, ["--assets", "a.yaml/x.yaml", "--provider", "manual"], "assets", 0);
   assertCleanBaseDefer(manual, ["--init", "--assets", "a.yaml/n.yaml"], "assets", 1);
@@ -446,17 +441,19 @@ sys.exit(core.probe(ns))
   runCase(0o500);
 });
 
-void test("generated path spellings, distinct symlink targets, and known divergence 4", (t) => {
-  const setup = (codexHome = "account") => {
+void test("generated path spellings and distinct symlink targets", (t) => {
+  const setup = (codexHome = "account", configured = false) => {
     const f = fixture(t, {
-      "work/a.yaml": CODEX,
+      "work/a.yaml": configured
+        ? CODEX + `    probe: {kind: codex, codex_home: ${JSON.stringify(codexHome)}}\n`
+        : CODEX,
       "work/cfg/assets.yaml": MANUAL,
       "remote/cfg/assets.yaml": CODEX,
       // Distinct percentages (25% ok vs 92% low) so jump/../account cannot false-pass by hitting work/account.
       "work/account/sessions/2026/12/31/rollout-one.jsonl": `${sessionLine(25)}\n`,
       "remote/account/sessions/2026/12/31/rollout-one.jsonl": `${sessionLine(92)}\n`,
     });
-    f.env.CODEX_HOME = codexHome;
+    f.env.CODEX_HOME = configured ? "account" : codexHome;
     return f;
   };
   for (const spell of ["a.yaml", "./a.yaml", "sub//../a.yaml", "linksub/../a.yaml"])
@@ -486,22 +483,14 @@ void test("generated path spellings, distinct symlink targets, and known diverge
   );
   assert.deepEqual(native(setup(), []), { status: "defer", reason: "live probe cwd" });
 
-  // Known divergence 4: probeCodex joins with path.join, lexically collapsing `..` before symlinks or missing dirs.
   for (const [codexHome, pyRc, pySnippet] of [
     ["jump/../account", 3, "92% of 5h"],
     ["nope/../account", 0, "no sessions dir at nope/../account/sessions"],
   ] as const) {
-    assert.ok(oracle(setup(codexHome), P_CODEX, pyRc).stdout.includes(pySnippet));
-    const tsBox = setup(codexHome);
-    const tsOut = native(tsBox, P_CODEX);
-    assert.equal(tsOut.status, "handled");
-    assert.equal(tsOut.exitCode, 0);
-    assert.ok(tsOut.stdout.includes("1 ok"));
-    assert.ok(fs.readFileSync(join(tsBox.cwd, "a.yaml"), "utf8").includes("used_percent: 25"));
-    const vetoBox = setup(codexHome);
-    const veto = cli(vetoBox, P_CODEX, false);
-    assert.equal(veto.exitCode, 0);
-    assert.ok(veto.stdout.includes("1 ok"));
-    assert.ok(fs.readFileSync(join(vetoBox.cwd, "a.yaml"), "utf8").includes("used_percent: 25"));
+    for (const configured of [false, true]) {
+      const { slice } = compareEquivalence(() => setup(codexHome, configured), P_CODEX, pyRc);
+      assert.equal(slice.status, "handled");
+      assert.ok(slice.stdout.includes(pySnippet));
+    }
   }
 });

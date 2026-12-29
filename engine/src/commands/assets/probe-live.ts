@@ -302,10 +302,11 @@ function loadPreflight(p: h.ParsedLiveProbe, o?: LiveProbeOptions) {
   const catalog = p.catalog === undefined ? undefined : h.catalogPathFromCwd(cwd, p.catalog);
   const kind = p.capabilities ? p.discovery.kind : undefined;
   const real = h.resolveProbeTarget(raw, ops, "assets");
-  const snapshot = readProbeAssets(raw, real, ops, p.init, kind === "omitted");
-  const loadedCatalog = defaults.loadCatalogOrEmpty(catalog, raw, snapshot !== undefined || p.init);
+  const missing = !p.capabilities && h.missingDotAssets(cwd, given, p.init);
+  const text = missing ? undefined : readProbeAssets(raw, real, ops, p.init, kind === "omitted");
+  const loadedCatalog = defaults.loadCatalogOrEmpty(catalog, raw, text !== undefined || p.init);
   if (loadedCatalog === undefined) res.deferNow("catalog");
-  const doc = h.probeDocument(snapshot, harness);
+  const doc = h.probeDocument(text, harness);
   defaults.checkCapabilityConfiguration(kind, doc.a, { env, home, cwd, raw, ledger });
   return {
     env,

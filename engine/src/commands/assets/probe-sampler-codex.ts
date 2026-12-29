@@ -1,8 +1,8 @@
 import * as fs from "node:fs";
-import { isAbsolute, join } from "node:path";
 
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { pyJoin } from "../shared/paths.ts";
 import * as sampler from "./probe-sampler-common.ts";
 
 const CHUNK = 65_536;
@@ -112,10 +112,10 @@ function rolloutPaths(sessions: string, now: sampler.ProbeNow): string[] {
   }
   const paths: string[] = [];
   for (const day of [...days].sort()) {
-    const dir = join(sessions, day);
+    const dir = pyJoin(sessions, day);
     try {
       for (const name of fs.readdirSync(dir)) {
-        if (name.startsWith("rollout-") && name.endsWith(".jsonl")) paths.push(join(dir, name));
+        if (name.startsWith("rollout-") && name.endsWith(".jsonl")) paths.push(pyJoin(dir, name));
       }
     } catch {
       // The day may have no sessions.
@@ -153,9 +153,8 @@ export function probeCodex(
   const setting =
     (typeof cfg.codex_home === "string" ? cfg.codex_home : "") || (env.CODEX_HOME ?? "");
   const home = sampler.expandHome(setting || "~/.codex", env);
-  const display = home.endsWith("/") ? `${home}sessions` : `${home}/sessions`;
-  const sessions =
-    context.cwd === undefined || isAbsolute(display) ? display : join(context.cwd, display);
+  const display = pyJoin(home, "sessions");
+  const sessions = pyJoin(context.cwd ?? "", display);
   try {
     if (!fs.statSync(sessions).isDirectory())
       return sampler.unverified(`no sessions dir at ${display}`);
