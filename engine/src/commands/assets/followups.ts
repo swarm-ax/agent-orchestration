@@ -1,6 +1,4 @@
 // Native `followups` writer using K2a lock K and K2c line-editing primitives (#618 K4).
-import * as fs from "node:fs";
-
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import {
   deferralReason,
@@ -10,7 +8,6 @@ import {
   type CommandResult,
 } from "../shared/result.ts";
 import {
-  detectHarness,
   effectivePreference,
   formatOutcome,
   hasFloatExpireDays,
@@ -21,6 +18,7 @@ import {
 import * as fa from "./followups-archive.ts";
 import { editFollowups } from "./followups-edit.ts";
 import { clearGateFollowups, precheckGateUpdate } from "./followups-gates.ts";
+import { cleanRefArgs, readDiscovery, refAdvisory } from "./followups-input.ts";
 import * as listing from "./followups-read.ts";
 import { AssetsContentionError, AssetsTargetError } from "./lock.ts";
 import {
@@ -32,6 +30,7 @@ import {
 } from "./transaction.ts";
 
 export type FollowupsOptions = {
+  readonly cwd?: string;
   readonly home?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly nowIso?: () => string;
@@ -95,10 +94,6 @@ function stripTimes(m: YamlMap): YamlMap {
   return o;
 }
 function validateFlagValue(flag: string, val: string): void {
-  if (["--ref", "--done", "--rekey", "--restore"].includes(flag) && val.includes("://"))
-    deferNow("--ref URL needs Python");
-  if (flag === "--available" && val.trimStart().startsWith("@"))
-    deferNow("--available @file needs Python");
   if (["--assets", "--catalog", "--ledger"].includes(flag) && val.trim() === "")
     deferNow("empty path option needs Python");
   if (flag === "--kind" && !VALID_KINDS.has(val)) deferNow("invalid --kind needs Python");
@@ -130,7 +125,6 @@ function readFlag(
   return eq === -1 ? i + 1 : i;
 }
 function parseArgs(argv: readonly string[]): Args {
-  if (argv[0] !== "followups") deferNow("not a followups command");
   const unknown: string[] = [];
   const vals = new Map<string, string>();
   const flags = new Set<string>();
@@ -345,23 +339,27 @@ function commitFollowups(
   const out = st.output ?? outcome(args, st);
   return handled(out.exitCode, [...gateLines, ...out.lines]);
 }
-function execFollowups(argv: readonly string[], options?: FollowupsOptions): CommandResult {
-  const args = parseArgs(argv);
+function execFollowups(
+  args: Args,
+  argv: readonly string[],
+  options?: FollowupsOptions,
+): CommandResult {
+  const env = options?.env ?? process.env;
+  const discovery = readDiscovery(args.vals.get("--available"), env, options?.cwd ?? process.cwd());
   const bad = validateArgs(args);
   if (bad !== undefined) return bad;
-  const env = options?.env ?? process.env;
   const paths = readCtxPaths(args, options);
-  const nowIso = fa.fmtIso(args.vals.get("--now") ?? options?.nowIso?.());
+  const clock = fa.followupClock(args.vals.get("--now") ?? options?.nowIso?.());
   const ctx: Ctx = {
     args,
     argv,
     env,
-    harness: detectHarness(env),
+    ...discovery,
     ...paths,
-    nowIso,
-    nowMs: fa.parseMs(nowIso) ?? Date.now(),
+    ...clock,
   };
-  const create = args.op === "add" || (args.op === "restore" && fs.existsSync(paths.archivePath));
+  const create =
+    args.op === "add" || (args.op === "restore" && fa.archiveExists(paths.archivePath));
   return prepareFollowups(ctx, fa.readAssetsText(paths.realPath), create, options);
 }
 function prepareFollowups(
@@ -389,5 +387,12 @@ function prepareFollowups(
   }
 }
 export function runFollowups(argv: readonly string[], options?: FollowupsOptions): CommandResult {
-  return guarded(() => execFollowups(argv, options));
+  return guarded(() => {
+    if (argv[0] !== "followups") deferNow("not a followups command");
+    const safe = cleanRefArgs(argv);
+    const result = guarded(() => execFollowups(parseArgs(safe.argv), safe.argv, options));
+    return safe.changed && result.status === "handled"
+      ? { ...result, stderr: refAdvisory + result.stderr }
+      : result;
+  });
 }
