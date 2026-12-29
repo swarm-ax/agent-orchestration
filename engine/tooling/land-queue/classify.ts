@@ -20,7 +20,11 @@ export function classifyFailure(observation: T.FailureObservation): T.FailureDec
   requireInt("batchSize", batchSize, 1);
   requireInt("infraRetries", infraRetries, 0);
   requireInt("maxInfraRetries", maxInfraRetries, 0);
-  const suites = steps.filter((step) => step.role === "suite");
+  const { optionalSuites } = DEFAULT_CONFIG;
+  const suites = steps.filter(
+    ({ role, suite, conclusion }) =>
+      role === "suite" && !(conclusion === "skipped" && optionalSuites.includes(suite)),
+  );
   const required = observation.requiredSuites ?? DEFAULT_CONFIG.requiredSuites;
   const complete = required.every((name) => suites.some((step) => step.suite === name));
   if (complete && suites.length > 0 && suites.every((step) => step.conclusion === "success"))
