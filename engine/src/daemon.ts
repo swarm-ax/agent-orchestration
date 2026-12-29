@@ -28,7 +28,7 @@ import {
   type Frame,
 } from "./daemon-lanes.ts";
 import { DaemonLedgerSessions, handleLedgerRpc, isLedgerRpc } from "./daemon-ledger-rpc.ts";
-import { interpreter } from "./daemon-path.ts";
+import { interpreter, interpreterId } from "./daemon-path.ts";
 import { handleServiceRpc, isServiceRpc } from "./daemon-services-rpc.ts";
 import { daemonBackend, permitsLine, workerProcess } from "./daemon-worker.ts";
 
@@ -436,7 +436,7 @@ async function listen(args: ListenArgs): Promise<number> {
       const pyBacked = dispatcher.child !== undefined;
       // Any call to a default daemon may need Python, so hello refuses another interpreter. The
       // caller then runs locally, whether or not a Python worker exists yet.
-      pythonState.python = args.pins ? interpreter()?.id : dispatcher.python;
+      pythonState.python = args.pins ? interpreterId() : dispatcher.python;
       const pyPaths = pyBacked ? [scriptsRoot, engineRoot + "/bridge.py"] : [];
       watchSources(sources.signal, stop, [engineRoot + "/src", ...pyPaths]);
       if (pyBacked) pythonState.scriptsId = directoryId(scriptsRoot);
@@ -497,7 +497,7 @@ async function runServer(
         python: !slow || python,
         key: `${slow ? "slow-io" : "fast"}|${caller?.py ?? ""}|${caller?.assets ?? ""}`,
         guard: () =>
-          caller?.py !== undefined && caller.py !== (pythonState.python ?? interpreter()?.id)
+          caller?.py !== undefined && caller.py !== (pythonState.python ?? interpreterId())
             ? rpcErrorReply(batch, line, -32001, "VERSION_SKEW")
             : undefined,
       });

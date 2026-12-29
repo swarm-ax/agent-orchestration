@@ -46,6 +46,16 @@ export function interpreter(): { path: string; id: string } | undefined {
   return undefined;
 }
 
+/** The identity to compare: "" says PATH has no python3, `undefined` that it cannot be known. */
+export function interpreterId(): string | undefined {
+  const found = interpreter();
+  if (found !== undefined) return found.id;
+  const dirs = (process.env.PATH ?? "").split(":");
+  return dirs.every((dir) => dir.startsWith("/") && !dir.split("/").includes(".."))
+    ? ""
+    : undefined;
+}
+
 export function socketPath(create = true): string {
   const uid = process.getuid?.();
   if (uid === undefined) throw new Error("Unix user required");

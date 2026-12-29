@@ -327,6 +327,42 @@ await test("a caller with another python3 never gets VERSION_SKEW from a default
   }
 });
 
+await test("a default daemon without python3 serves callers without one and refuses the others", async (t) => {
+  const { dir, start, cli } = isolate(t);
+  writeFileSync(dir + "/assets.yaml", "preferences:\n  daemon:\n    mode: on\n");
+  mkdirSync(dir + "/empty");
+  const own = process.env;
+  const none = { ...own, PATH: dir + "/empty" };
+  process.env = none;
+  const child = start();
+  await once(child.stdout, "data");
+  process.env = own;
+  const counter = socketPath() + ".fallbacks";
+  const fallbacks = () => (existsSync(counter) ? lstatSync(counter).size : 0);
+  const run = (input: string, env: NodeJS.ProcessEnv) => {
+    const done = spawnSync(process.execPath, [cli, "--rpc"], { env, input, encoding: "utf8" });
+    return { status: done.status, stdout: done.stdout };
+  };
+  const local = run(query(1), { ...none, AO_NO_DAEMON: "1" });
+  assert.equal(local.status, 0);
+  assert.deepEqual(run(query(1), none), local);
+  const health = run(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "daemon.health" }), none);
+  assert.ok(health.stdout.includes('"pid":' + String(child.pid)), health.stdout);
+  // A call that defers gets the same answer as from AO_DAEMON_BACKEND=ts.
+  const usage = { command: "usage", argv: ["--help"] };
+  const deferred = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "query", params: usage });
+  assert.ok(run(deferred, none).stdout.includes("Python unavailable for deferred RPC"));
+  assert.equal(fallbacks(), 0);
+  assert.deepEqual(run(query(1), own), run(query(1), { ...own, AO_NO_DAEMON: "1" }));
+  assert.equal(fallbacks(), 1);
+  // An unset, empty or relative PATH says nothing about python3, so it never counts as a match.
+  const paths = [undefined, "", "bin", dir + "/empty:", dir + "/empty/.."];
+  for (const [index, PATH] of paths.entries()) {
+    run(query(1), { ...own, PATH });
+    assert.equal(fallbacks(), index + 2, String(PATH));
+  }
+});
+
 await test("relative PATH entries and .. through a symlink run the caller locally", async (t) => {
   const { dir, start, cli } = isolate(t);
   const expected = direct(query(1));
