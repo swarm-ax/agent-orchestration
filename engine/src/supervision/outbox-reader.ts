@@ -3,7 +3,15 @@
 // (`offset`, `lastId`, and the inode, which a rotation keeps) advances only after a success and
 // applies to a file only when all three match; the envelope `id` is the receiver's duplicate key.
 import { Buffer } from "node:buffer";
-import { appendFileSync, lstatSync, rmSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 
 import {
@@ -13,7 +21,7 @@ import {
   type Env,
 } from "./adapter-command.ts";
 import { readRegular } from "./plans.ts";
-import { writeAtomic } from "./state.ts";
+import { NotRegularFile, writeAtomic } from "./state.ts";
 
 const OUTBOX = ".supervision.envelopes.jsonl";
 const CURSOR = ".supervision.delivery-cursor.json";
@@ -63,20 +71,19 @@ function idOf(text: string): string | null {
 function readCursor(dir: string, notes: string[]): Cursor | undefined {
   const path = join(dir, CURSOR);
   if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return undefined;
+  const read = readRegular(path, 4096);
+  if ("skip" in read) throw new Error(`${path} is ${read.skip}`);
   try {
-    const read = readRegular(path, 4096);
-    if ("bytes" in read) {
-      const value = JSON.parse(read.bytes.toString("utf8")) as Partial<Cursor> | null;
-      const { offset, lastId, ino } = value ?? {};
-      if (
-        typeof offset === "number" &&
-        Number.isSafeInteger(offset) &&
-        offset > 0 &&
-        (typeof lastId === "string" || lastId === null) &&
-        typeof ino === "string"
-      )
-        return { offset, lastId, ino };
-    }
+    const value = JSON.parse(read.bytes.toString("utf8")) as Partial<Cursor> | null;
+    const { offset, lastId, ino } = value ?? {};
+    if (
+      typeof offset === "number" &&
+      Number.isSafeInteger(offset) &&
+      offset > 0 &&
+      (typeof lastId === "string" || lastId === null) &&
+      typeof ino === "string"
+    )
+      return { offset, lastId, ino };
   } catch {
     // Reported below: an unreadable cursor re-delivers, it never drops.
   }
@@ -112,6 +119,33 @@ function undelivered(path: string, cursor: Cursor | undefined): Line[] | undefin
   return lines;
 }
 
+/** Keep a bad line aside; a link, FIFO or device in its place throws without blocking. */
+function keepRejected(path: string, text: string): void {
+  const { O_WRONLY, O_APPEND, O_CREAT, O_NOFOLLOW, O_NONBLOCK } = constants;
+  const fd = openSync(path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0o600);
+  try {
+    if (!fstatSync(fd).isFile())
+      throw new NotRegularFile(`${path} is not a regular file; remove it`);
+    writeFileSync(fd, text + "\n");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** False when the line could not be kept: the rest of the outbox is still delivered. */
+function setAside(dir: string, line: Line, result: Drain): boolean {
+  try {
+    keepRejected(join(dir, REJECTED), line.text);
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
+    const reason = `a line without an envelope id was not kept in ${REJECTED} (${(error as NodeJS.ErrnoException).code ?? error.message}); make it a regular file`;
+    result.failure = { code: "outbox-unreadable", reason };
+    return false;
+  }
+  result.notes.push(`outbox-bad-line: a line without an envelope id is kept in ${REJECTED}`);
+  return true;
+}
+
 function drain(dir: string, options: DrainOptions, result: Drain): void {
   const cursor = readCursor(dir, result.notes);
   const paths = [`${join(dir, OUTBOX)}.1`, join(dir, OUTBOX)];
@@ -119,9 +153,12 @@ function drain(dir: string, options: DrainOptions, result: Drain): void {
   result.pending = files.reduce((sum, lines) => sum + (lines?.length ?? 0), 0);
   const { command } = options.delivery;
   if (command === undefined) {
+    if (options.delivery.invalid !== undefined) {
+      result.failure = options.delivery.invalid;
+      return;
+    }
     const reason = `${result.pending} envelope(s) wait in ${OUTBOX}; set preferences.supervision.delivery_command`;
-    if (result.pending > 0)
-      result.failure = options.delivery.invalid ?? { code: "delivery-command-missing", reason };
+    if (result.pending > 0) result.failure = { code: "delivery-command-missing", reason };
     return;
   }
   const clock = options.clock ?? Date.now;
@@ -129,8 +166,10 @@ function drain(dir: string, options: DrainOptions, result: Drain): void {
   for (const [index, lines] of files.entries()) {
     for (const line of lines ?? []) {
       if (line.id === null) {
-        appendFileSync(join(dir, REJECTED), Buffer.from(line.text + "\n"), { mode: 0o600 });
-        result.notes.push(`outbox-bad-line: a line without an envelope id is kept in ${REJECTED}`);
+        if (!setAside(dir, line, result)) {
+          result.pending -= 1;
+          continue;
+        }
       } else {
         if (clock() - started >= BUDGET_MS) {
           result.notes.push(`${result.pending} envelope(s) left for the next run`);

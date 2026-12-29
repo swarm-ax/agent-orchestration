@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import {
   appendFileSync,
+  closeSync,
+  constants,
   existsSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -239,4 +243,72 @@ void test("supervise reports a failed delivery and stays quiet without a command
   assert.ok(silent.status === "fleet");
   assert.deepEqual(silent.errors, []);
   assert.ok(!silent.notes.join().includes("delivery"));
+});
+
+void test("outbox: a linked rejected file is refused, its target stays and the rest is sent", (t) => {
+  const dir = scratch(t);
+  const { command, sent } = adapter(dir);
+  writeFileSync(join(dir, "victim.txt"), "keep\n");
+  symlinkSync(join(dir, "victim.txt"), join(dir, ".supervision.rejected.jsonl"));
+  writeFileSync(join(dir, OUTBOX), '{"id":"to\n' + line("a"));
+  const got = drainOutbox(dir, options(command));
+  assert.equal(got.failure?.code, "outbox-unreadable");
+  assert.equal(got.delivered, 1);
+  assert.equal(readFileSync(join(dir, "victim.txt"), "utf8"), "keep\n");
+  assert.deepEqual(sent(), ["a"]);
+});
+
+void test("outbox: a FIFO rejected file never hangs the reader, with or without a reader", (t) => {
+  const dir = scratch(t);
+  const { command, sent } = adapter(dir);
+  const fifo = join(dir, ".supervision.rejected.jsonl");
+  assert.equal(spawnSync("mkfifo", [fifo]).status, 0);
+  writeFileSync(join(dir, OUTBOX), "not json\n" + line("a"));
+  const module = new URL("./outbox-reader.ts", import.meta.url).href;
+  const child = `const { drainOutbox } = await import(${JSON.stringify(module)});
+    process.stdout.write(JSON.stringify(drainOutbox(${JSON.stringify(dir)}, ${JSON.stringify({
+      delivery: { command },
+      env: { PATH: process.env.PATH },
+    })})));`;
+  const run = () =>
+    spawnSync(process.execPath, ["--input-type=module", "-e", child], {
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+  const alone = run();
+  assert.equal(alone.status, 0, alone.stderr);
+  assert.ok(alone.stdout.includes('"code":"outbox-unreadable"'), alone.stdout);
+  assert.deepEqual(sent(), ["a"]);
+  const reader = openSync(fifo, constants.O_RDONLY | constants.O_NONBLOCK);
+  t.after(() => closeSync(reader));
+  writeFileSync(join(dir, OUTBOX), "still not json\n" + line("b"));
+  const read = run();
+  assert.equal(read.status, 0, read.stderr);
+  assert.ok(read.stdout.includes('"code":"outbox-unreadable"'), read.stdout);
+  assert.deepEqual(sent(), ["a", "b"]);
+});
+
+void test("supervise reports an invalid delivery command on a quiet run", (t) => {
+  const { dir, run } = fleet(t, undefined);
+  rmSync(join(dir, OUTBOX));
+  appendFileSync(join(dir, "assets.yaml"), '  supervision:\n    delivery_command: "not-a-list"\n');
+  run();
+  const quiet = run();
+  assert.ok(quiet.status === "fleet");
+  assert.ok(quiet.errors.join().includes("delivery-command-invalid"), quiet.errors.join());
+});
+
+void test("outbox: a linked or FIFO cursor stops the drain before any delivery", (t) => {
+  for (const kind of ["link", "fifo"]) {
+    const dir = scratch(t);
+    const { command, sent } = adapter(dir);
+    writeFileSync(join(dir, OUTBOX), line("a"));
+    writeFileSync(join(dir, "victim.txt"), "keep\n");
+    if (kind === "link") symlinkSync(join(dir, "victim.txt"), join(dir, CURSOR));
+    else assert.equal(spawnSync("mkfifo", [join(dir, CURSOR)]).status, 0);
+    for (const got of [drainOutbox(dir, options(command)), drainOutbox(dir, options(command))])
+      assert.equal(got.failure?.code, "outbox-unreadable", kind);
+    assert.deepEqual(sent(), [], kind);
+    assert.equal(readFileSync(join(dir, "victim.txt"), "utf8"), "keep\n");
+  }
 });
