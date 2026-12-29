@@ -158,6 +158,7 @@ export function nodeCompositorPorts(
     },
     readReviewEntries: (p) => snap.entries() ?? nr.readLedger(p),
     protocolReminder: (a, pol, entries) => nr.protocolReminder(a, { ...(pol as NodePol) }, entries),
+    linkedRecovery: (c, entries, em) => p8.linkedCapLandingRecovery({ ...ctxOf(c), entries }, em),
     capLandingRecovery: (c, entries, em) => p8.capLandingRecovery({ ...ctxOf(c), entries }, em),
     landingInputs(a, output) {
       const emit = output ?? o.out;

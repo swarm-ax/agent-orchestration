@@ -94,3 +94,8 @@ export { benignOwn, localScopeClaim } from "./standalone-rows.ts";
 export { deferredFields } from "./review-fields.ts";
 export { planSession, type PlanSession } from "./plan-session.ts";
 export { watchRef } from "./plan-target-ref.ts";
+export {
+  approvedLinkedIssueRecheck,
+  evidenceLinkedIssueGuard,
+  resolveLinkedIssueRecovery,
+} from "./linked-issue-check.ts";

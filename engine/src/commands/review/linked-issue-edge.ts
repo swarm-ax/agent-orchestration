@@ -61,6 +61,7 @@ export type ParsedIssueTarget = Rec<
   "authority" | "path" | "item" | "normalized" | "policyRepo" | "policyItem",
   string
 >;
+/** @public */
 export type ParsedIssueWebUrl = Rec<"authority" | "path" | "route" | "item", string>;
 export type EvaluateLinkedIssueEdgeInput = Opts &
   Rec<"prProject" | "verifiedBase" | "verifiedHead"> & {
@@ -135,6 +136,7 @@ export function parseCanonicalIssueTarget(raw: unknown): T | undefined {
   const policyRepo = `${ph}/${ph === "github.com" ? path.toLowerCase() : path}`;
   return { authority, path, item, normalized, policyRepo, policyItem: item };
 }
+/** @public */
 export function parseIssueWebUrl(raw: unknown): ParsedIssueWebUrl | undefined {
   const m = safeStr(raw) ? WEB_RE.exec(raw) : null;
   const [, sc = "", nl = "", rp = "", rs = "", item = ""] = m ?? [];
@@ -144,6 +146,7 @@ export function parseIssueWebUrl(raw: unknown): ParsedIssueWebUrl | undefined {
   if (authority === undefined || path === undefined) return undefined;
   return { authority, path, route: rs.toLowerCase(), item };
 }
+/** @public */
 export function issueFlattenedSpellings(a: string, p: string, item: string): ReadonlySet<string> {
   const f = (s: string, sc: string) => cleanRef(`${sc}://${a}/${p}/${s}/${item}`) ?? "item";
   const all = ["issues", "-/issues"].flatMap((s) => [f(s, "https"), f(s, "http")]);
@@ -280,11 +283,17 @@ function recheckCore(i: RecheckLinkedIssueEdgeInput) {
   return evalCore(ctx, [e.prTarget, e.canonicalProject, e.base, e.head, exL, exS], i);
 }
 
+/** @public */
 export type LinkedIssueDiagnostic = ReturnType<typeof diag>;
+/** @public */
 export type EvaluateLinkedIssueEdgeResult = EvalRes;
+/** @public */
 export type RecheckLinkedIssueEdgeResult = RecheckRes;
+/** @public */
 export type LinkedIssueEdge = Extract<EvalRes, { granted: true }>["edge"];
+/** @public */
 export type EvaluateDenialReason = Extract<EvalRes, { granted: false }>["reasonCode"];
+/** @public */
 export type RecheckDenialReason = Extract<RecheckRes, { granted: false }>["reasonCode"];
 export function evaluateLinkedIssueEdge(i: EvaluateLinkedIssueEdgeInput): EvalRes {
   const { prTarget, prProject, verifiedBase, verifiedHead, liveLinks, liveSource } = i;
