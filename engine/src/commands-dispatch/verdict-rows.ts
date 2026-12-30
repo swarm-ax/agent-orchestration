@@ -58,8 +58,7 @@ export function markShadow(
 }
 
 export function inheritLegacyCapIdentity(claim: Map<string, PyJson>): void {
-  if (!claim.has("ref_identity"))
-    claim.set("ref_identity", new Map(Object.entries(unverified(""))));
+  if (!claim.has("ref_identity")) claim.set("ref_identity", rowToPyObject(unverified("")));
 }
 
 /** Built on the parsed receipt, so that its floats stay floats. */
