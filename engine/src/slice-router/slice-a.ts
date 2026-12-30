@@ -81,6 +81,7 @@ export function dispatchSliceA(
   command: string,
   argv: readonly string[],
   ctx: SliceAContext,
+  policyHarness?: string,
 ): SliceAResult {
   const route = routeCommand(command, ctx.route);
   if (route.runtime !== "native" && route.runtime !== "node") return defer(route.reason);
@@ -90,9 +91,7 @@ export function dispatchSliceA(
     const env = resolveEnv(ctx, command === "dispatch-check" || command === "launch");
     if (typeof env === "string") return defer(env);
     if (command === "select") env.repoRoot = ctx.repoRoot ?? checkoutRoot(ctx) ?? "";
-    return normalize(
-      HANDLERS[command as SliceACommand](argv, env, ctx.route.env, ctx.policyHarness),
-    );
+    return normalize(HANDLERS[command as SliceACommand](argv, env, ctx.route.env, policyHarness));
   } catch (error) {
     noteHandlerError(error);
     return defer(`handler failed: ${error instanceof Error ? error.message : String(error)}`);

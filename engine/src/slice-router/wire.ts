@@ -157,11 +157,8 @@ async function timed(
     const dispatch = await options.load(command, argv);
     const before = Date.now();
     resetHandlerError();
-    const context =
-      assetsPath === undefined
-        ? { route, cwd, policyHarness }
-        : { route, cwd, assetsPath, policyHarness };
-    const result = dispatch(command, argv, context);
+    const context = assetsPath === undefined ? { route, cwd } : { route, cwd, assetsPath };
+    const result = dispatch(command, argv, context, policyHarness);
     return { result, ms: Date.now() - before };
   } catch (error) {
     // A form the engine only compares must not fail with it.
