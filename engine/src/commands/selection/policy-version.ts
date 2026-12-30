@@ -36,7 +36,19 @@ export function dropUnknown(
     if (!isMap(value)) continue;
     const nested = NESTED[`${field}.${option}`];
     if (nested !== undefined) kept[option] = keep(value, nested, [option]);
-    else if (field === "Review-options" && option === "by_harness") deferNow("by_harness options");
+    else if (field === "Review-options" && option === "by_harness") {
+      const projected: Record<string, unknown> = {};
+      for (const [name, options] of Object.entries(value)) {
+        if (!isMap(options)) {
+          projected[name] = options;
+          continue;
+        }
+        const inner = keep(options, "cross_family_high_risk", [option, name]);
+        if (Object.keys(inner).length > 0 || Object.keys(options).length === 0)
+          projected[name] = inner;
+      }
+      kept[option] = projected;
+    }
   }
   const prefixes = kept.state_prefixes;
   if (field === "Board" && isMap(prefixes) && Object.keys(prefixes).length === 0)
