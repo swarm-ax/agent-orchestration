@@ -100,10 +100,10 @@ export function physical(path: string): string {
 }
 
 /** `installed_skill_version`: the `version` line of the SKILL.md front matter of the installed skill. */
-export function skillVersion(): string {
+export function skillVersion(env?: Readonly<Record<string, string | undefined>>): string {
   let text = "";
   try {
-    text = utf8.decode(readRegularFile(skillFile("SKILL.md")));
+    text = utf8.decode(readRegularFile(skillFile("SKILL.md", env)));
   } catch {
     return "unknown";
   }
