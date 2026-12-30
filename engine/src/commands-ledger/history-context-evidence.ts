@@ -249,6 +249,21 @@ function contextAliases(assets: YamlMap): Aliases {
   }
 }
 
+function trackItem(
+  refRepos: Evidence["refRepos"],
+  row: Row,
+  aliases: ReturnType<typeof contextAliases>,
+) {
+  const label =
+    typeof row.ref === "string" && pyStrip(row.ref) !== "" ? (cleanRef(row.ref) ?? "item") : null;
+  const repo = label === null ? null : canonRepo(row.repo, aliases);
+  if (label !== null && repo !== null) {
+    const prev = refRepos.get(label);
+    refRepos.set(label, prev === undefined || prev === repo ? repo : null);
+  }
+  return { label, ref: label ?? idOf(row.ref) };
+}
+
 export function readEvidence(
   folder: string,
   assets: YamlMap,
@@ -262,14 +277,7 @@ export function readEvidence(
   const stampOf = eventView ? eventSeconds : seconds;
   let oldest = 0;
   for (const [, row] of entriesOf(folder, undefined, true)) {
-    const label =
-      typeof row.ref === "string" && pyStrip(row.ref) !== "" ? (cleanRef(row.ref) ?? "item") : null;
-    const ref = label ?? idOf(row.ref);
-    const repo = label === null ? null : canonRepo(row.repo, aliases);
-    if (label !== null && repo !== null) {
-      const prev = found.refRepos.get(label);
-      found.refRepos.set(label, prev === undefined || prev === repo ? repo : null);
-    }
+    const { label, ref } = trackItem(found.refRepos, row, aliases);
     const event = idOf(row.event);
     if (event === "runtime-evidence") deferNow("runtime evidence needs Python");
     if (event === "usage") {
