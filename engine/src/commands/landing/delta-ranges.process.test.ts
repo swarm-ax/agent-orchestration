@@ -276,3 +276,22 @@ void test("a blocking delta without predecessor coverage delegates before the lo
   const { actual } = native([{ ...delta, ...findings, resolves: [] }]);
   assert.deepEqual(actual, { status: "defer", reason: "blocking delta without coverage" });
 });
+
+void test("serial merges preserving the predecessor patch retain the recovery resolution", (t) => {
+  const { git, commit, base, head, prior, delta, parity } = pair(t, {}, true);
+  git("checkout", "-qb", "upstream", base);
+  const advanced = commit("upstream");
+  git("checkout", "-q", "feat");
+  git("read-tree", "--reset", "-u", head);
+  git("commit", "-qm", "restore reviewed feature tree");
+  git("merge", "--no-ff", advanced, "-m", "merge advanced base");
+  parity(
+    [
+      { ...prior, base: advanced },
+      { ...delta, base: advanced, head: git("rev-parse", "HEAD") },
+    ],
+    3,
+    advanced,
+    "--resolves run1",
+  );
+});

@@ -12,7 +12,7 @@ type Row = rev.Row;
 type Rows = readonly Row[];
 type Pair = readonly [number, Row];
 type Options = rev.ReviewOptions;
-type Context = { rc: RC; rows: readonly Pair[]; options: Options; lines: string[] };
+type Context = { rc: RC; probe: boolean; rows: readonly Pair[]; options: Options; lines: string[] };
 function scoped(c: Context, head: unknown) {
   return (
     c.rc.pol.lp.required ||
@@ -84,7 +84,12 @@ function advice(c: Context, [n, row]: Pair, targets: readonly Pair[] | null): ne
       defer("indirect delta recovery");
     // empty_delta_resolution_action names the row's own claim, which a review-only ref keeps unflattened.
     const own = { ...spec, repo: String(row.repo), ref: String(row.ref), delta: null };
-    const resolves = issue.endsWith(" is empty") ? ids : [];
+    const base = String(row.base);
+    const resolves =
+      issue.endsWith(" is empty") ||
+      preserves(rc.git, { base, head: from }, { base, head }, c.probe)
+        ? ids
+        : [];
     const full = rev.reviewFixCommand({ ...rc.a, cmd: "review-round" }, { ...own, resolves });
     const message =
       issue +
@@ -197,8 +202,8 @@ function sameBase(
   rows: Rows,
   matching: readonly Pair[],
   target: { base: string; head: string },
-  probe: boolean,
 ): Pair[] {
+  const { probe } = c;
   const numbered = rows.map((r, i): Pair => [i + 1, r]);
   const other = numbered.filter(([, r]) => r.base !== target.base);
   if (!other.length) return numbered;
@@ -245,8 +250,8 @@ export function landing(
   const { head } = target;
   if (rows.some((r) => rev.runKey(r.run_id) === undefined)) defer("missing delta run");
   const options = rc.pol.lp.options as unknown as Options;
-  const context = { rc, options, lines };
-  const c = { ...context, rows: sameBase(context, rows, matching, target, probe) };
+  const context = { rc, options, lines, probe };
+  const c = { ...context, rows: sameBase(context, rows, matching, target) };
   const directIssue = checkSpans(c, head);
   if (directIssue && c.rows.length !== rows.length) defer("cross-base delta");
   if (matching.some(([, r]) => r.head !== head) && !directIssue) defer("carried delta");
