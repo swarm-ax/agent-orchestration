@@ -44,6 +44,8 @@ export type RankCall = {
   overrideBaseline?: boolean;
   /** Ends the command when no offer meets the tier; returns to leave the answer to Python. */
   onEmpty?: (offers: ReturnType<typeof scanItemOffers>) => void;
+  /** `launch`'s configured orchestrator tier and effort cap, and a floor override. */
+  ladder?: { tier: string; cap: string; floor?: number | undefined };
 };
 
 /**
@@ -212,7 +214,7 @@ export function consider(ranking: Ranking, scan: Scanned, pair: string): void {
   };
   attach(
     scan,
-    { pair, provider, model: found, id, ...calibration, effort, rated, key, serviceTier },
+    { pair, provider, model: found, id, ...calibration, effort, rated, blocked, key, serviceTier },
     read,
     state,
     policy,
@@ -241,12 +243,12 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
   const base = Math.min(4, COMPLEXITY.indexOf(call.complexity) + 1 + bump);
   const rt =
     call.coordination !== undefined
-      ? `T${Number(call.coordination) + 1}`
+      ? (call.ladder?.tier ?? `T${Number(call.coordination) + 1}`)
       : `T${Math.min(4, base + (implementing ? 0 : bump))}`;
   const floors = models.tierFloors(assets);
-  const floor = Number(floors.get(rt));
+  const floor = call.ladder?.floor ?? Number(floors.get(rt));
   const context: Context = {
-    ...(call.coordination !== undefined ? { ladderCap: "high" } : {}),
+    ...(call.coordination !== undefined ? { ladderCap: call.ladder?.cap ?? "high" } : {}),
     assets,
     unreadableOffer: call.unreadableOffer,
     floor,

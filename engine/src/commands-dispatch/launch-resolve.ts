@@ -1,4 +1,4 @@
-import { rankLadder } from "../commands-routing/ladder-rank.ts";
+import { rankLaunchLadder } from "../commands-routing/launch-ladder.ts";
 import { candRef, offerRef } from "../commands-routing/rank.ts";
 import { rankReviewer, sameFamily } from "../commands-routing/reviewer-rank.ts";
 import { loadSelectHost, type SelectHost } from "../commands-routing/select-host.ts";
@@ -61,6 +61,8 @@ type OfferFields = {
   candidates: readonly string[];
   sameRungs?: readonly string[];
   switchRung?: string | undefined;
+  maxEscalations?: number;
+  unflaggedFindings?: number;
   reviewerStage?: 1 | 2 | 3;
   reviewerTier?: string | undefined;
   nativeReview?: boolean | undefined;
@@ -173,7 +175,7 @@ function buildOffer(ctx: ResolveCtx, fields: OfferFields): LaunchResolveResult {
     rubricStr: info.rubricStr,
     sameRungs: fields.sameRungs ?? [],
     switchRung: fields.switchRung,
-    maxEscalations: 2,
+    maxEscalations: fields.maxEscalations ?? 2,
     preNotes,
   };
 }
@@ -183,27 +185,27 @@ function resolveOrchestrator(
   avail: readonly string[],
   ctx: ResolveCtx,
 ): LaunchResolveResult {
-  const { spec, env } = input;
+  const { spec } = input;
   const { complexity, risk, orchTier } = ctx.info;
-  if (spec.ladder !== undefined && spec.ladder !== "auto") deferNow("explicit orchestrator ladder");
-  if (spec.caps.maxEscalations !== undefined) deferNow("explicit max_escalations");
   const coord = spec.rubric.coordination;
   if (avail.length === 0)
     return noDispatch(
       `select --role orchestrator --coordination ${coord} --available ${ctx.availArg}`,
       ctx.preNotes,
     );
-  const ladder = rankLadder(
-    { coordination: String(coord), risk, ignored: [], pairs: avail },
-    toRoutingEnv(env),
-    ctx.harness,
+  const ladder = rankLaunchLadder(
+    {
+      coordination: String(coord),
+      risk,
+      pairs: avail,
+      ladder: spec.ladder,
+      maxEscalations: spec.caps.maxEscalations,
+    },
     ctx.host,
   );
-  const chosen = ladder.rungs[0] ?? deferNow("missing orchestrator rung");
-  const sameRungs = ladder.rungs
-    .filter((r) => r.row.provider === chosen.row.provider)
-    .map((r) => candRef(r.row, r.effort));
-  const sw = ladder.rungs.find((r) => r.row.provider !== chosen.row.provider);
+  const chosen = ladder.same[0] ?? deferNow("missing orchestrator rung");
+  const sameRungs = ladder.same.map((r) => candRef(r.row, r.effort));
+  const sw = ladder.switchRung;
   return ctx.finish({
     provider: chosen.row.provider,
     model: modelOf(chosen.row.pair),
@@ -214,6 +216,8 @@ function resolveOrchestrator(
     roleHeading: `role: orchestrator · ${complexity}/${risk} · tier ${orchTier} (coordination ${coord})`,
     sameRungs,
     switchRung: sw ? candRef(sw.row, sw.effort) : undefined,
+    maxEscalations: ladder.maxEscalations,
+    unflaggedFindings: ladder.unflaggedFindings,
     notes: ladder.notes,
     candidates: sameRungs,
   });
@@ -343,7 +347,7 @@ export function resolveLaunchModel(input: LaunchResolveInput): LaunchResolveResu
       spec.repo ?? "",
       undefined,
       {
-        untracked: { harness },
+        untracked: { harness, ownOrchestratorPrefs: true },
       },
     );
     if (host.pendingDefer !== undefined) deferNow(host.pendingDefer);
