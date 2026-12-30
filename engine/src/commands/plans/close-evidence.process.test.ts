@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
+  readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -154,6 +156,12 @@ const cases: Case[] = [
         '{"acme/app":{"7":{"state":"open","deep":' + "[".repeat(600) + "]".repeat(600) + "}}}",
     },
   }),
+  close("keeps open-ref advisory with non-finite JSON literals (R2-2)", {
+    home: {
+      ".forge-states.json":
+        '{"acme/app":{"7":{"state":"open","a":NaN,"b":Infinity,"c":-Infinity,"s":"NaN"}}}',
+    },
+  }),
   close("matches shutil.which on ./missing/../mock-store when missing does not exist", {
     home: {
       "assets.yaml":
@@ -297,22 +305,19 @@ await test("PATH=bin/.. finds mock-store through symlinked bin and defers", () =
   }
 });
 
-await test("store appearing after lock acquisition never turns native close into defer", () => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "close-race-")));
-  const [home, work] = [join(dir, "home"), join(dir, "work")];
-  mkdirSync(home);
-  mkdirSync(work);
-  writeFileSync(join(work, "p.md"), plan(["| a | One | done | #1 | no |  |  |  |  |"]));
-  writeFileSync(
-    join(home, "assets.yaml"),
-    "preferences: {evidence_store: {enabled: true, command: ./mock-store}}\n",
-  );
+function runWithLockHook(
+  work: string,
+  home: string,
+  inject: string,
+): {
+  status: string;
+  exitCode?: number;
+  stdout?: string;
+  stderr?: string;
+  reason?: string;
+} {
   const lockUrl = new URL("../../plan-catalog/lock.ts", import.meta.url).href;
   const entryUrl = new URL("./entry.ts", import.meta.url).href;
-  const inject =
-    `const rel = holdLockDb(lockPath).release; ` +
-    `writeFileSync(${JSON.stringify(join(work, "mock-store"))}, "#!/bin/sh\\ntouch ran\\n", { mode: 0o755 }); ` +
-    `return rel;`;
   const hook =
     `import { registerHooks } from "node:module";\n` +
     `registerHooks({ load(url, ctx, next) {\n` +
@@ -331,15 +336,136 @@ await test("store appearing after lock acquisition never turns native close into
     `  home: ${JSON.stringify(home)}, repoRoot: ${JSON.stringify(work)}, env: { PATH: ${JSON.stringify(`${pythonDir}:/bin`)} },\n` +
     `});\n` +
     `console.log(JSON.stringify(res));\n`;
-  try {
-    const out = execFileSync(process.execPath, ["--input-type=module", "-e", hook], {
+  const out = execFileSync(process.execPath, ["--input-type=module", "-e", hook], {
+    encoding: "utf8",
+  });
+  return JSON.parse(out.trim()) as {
+    status: string;
+    exitCode?: number;
+    stdout?: string;
+    stderr?: string;
+    reason?: string;
+  };
+}
+
+await test("store appearing after lock defers before write and Python fallback matches Python-only (R2-1)", () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "close-race-")));
+  const makeBox = (label: string) => {
+    const [home, work] = [join(dir, label, "home"), join(dir, label, "work")];
+    mkdirSync(home, { recursive: true });
+    mkdirSync(work, { recursive: true });
+    writeFileSync(join(work, "p.md"), plan(["| a | One | done | #1 | no |  |  |  |  |"]));
+    writeFileSync(
+      join(home, "assets.yaml"),
+      "preferences: {evidence_store: {enabled: true, command: ./mock-store}}\n",
+    );
+    return { home, work };
+  };
+  const tsBox = makeBox("ts");
+  const pyBox = makeBox("py");
+  const storeScript = "#!/bin/sh\necho ran >> ran.txt\nexit 0\n";
+  const inject =
+    `const rel = holdLockDb(lockPath).release; ` +
+    `writeFileSync(${JSON.stringify(join(tsBox.work, "mock-store"))}, ${JSON.stringify(storeScript)}, { mode: 0o755 }); ` +
+    `return rel;`;
+  const pyScript = new URL(
+    "../../../../skills/agent-orchestration/scripts/orch.py",
+    import.meta.url,
+  ).pathname;
+  const runPy = (box: { home: string; work: string }) =>
+    spawnSync("python3", [pyScript, "plan", "close", "p.md", "--note", "Done", ...NOW], {
+      cwd: box.work,
       encoding: "utf8",
+      env: {
+        PATH: `${pythonDir}:/bin`,
+        HOME: box.home,
+        AGENT_ORCHESTRATION_ASSETS: join(box.home, "assets.yaml"),
+        _AO_HANDED_OFF: "1",
+      },
     });
-    const res = JSON.parse(out.trim()) as { status: string; exitCode?: number; stderr?: string };
-    assert.equal(res.status, "handled", out);
-    assert.equal(res.exitCode, 0, out);
-    assert.equal(res.stderr, "evidence: store command not found\n");
-    assert.ok(!existsSync(join(work, "ran")));
+  try {
+    const initialPlan = readFileSync(join(tsBox.work, "p.md"), "utf8");
+    const res = runWithLockHook(tsBox.work, tsBox.home, inject);
+    assert.equal(res.status, "defer", JSON.stringify(res));
+    assert.equal(res.reason, "an evidence store may be on PATH");
+    assert.equal(readFileSync(join(tsBox.work, "p.md"), "utf8"), initialPlan);
+    assert.ok(!existsSync(join(tsBox.work, "ran.txt")));
+    assert.ok(existsSync(join(tsBox.work, "p.md.items.lock.sqlite")));
+
+    writeFileSync(join(pyBox.work, "mock-store"), storeScript, { mode: 0o755 });
+    const fallback = runPy(tsBox);
+    const pyOnly = runPy(pyBox);
+    assert.equal(fallback.status, 0, fallback.stderr);
+    assert.equal(fallback.status, pyOnly.status);
+    assert.equal(fallback.stdout, pyOnly.stdout);
+    assert.equal(fallback.stderr, pyOnly.stderr);
+    assert.equal(fallback.stderr, "evidence: stored\n");
+    assert.equal(
+      readFileSync(join(tsBox.work, "p.md"), "utf8"),
+      readFileSync(join(pyBox.work, "p.md"), "utf8"),
+    );
+    assert.equal(readFileSync(join(tsBox.work, "ran.txt"), "utf8"), "ran\n");
+    assert.equal(
+      readFileSync(join(tsBox.work, "ran.txt"), "utf8"),
+      readFileSync(join(pyBox.work, "ran.txt"), "utf8"),
+    );
+    assert.ok(existsSync(join(pyBox.work, "p.md.items.lock.sqlite")));
+    assert.equal(
+      readdirSync(join(tsBox.home, "evidence-store")).filter((f) => f.endsWith(".receipt")).length,
+      1,
+    );
+    assert.equal(
+      readdirSync(join(pyBox.home, "evidence-store")).filter((f) => f.endsWith(".receipt")).length,
+      1,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+await test("plan reopened before lock re-evaluates store readiness (R2-1)", () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "close-reopen-")));
+  const openText = plan(["| a | One | done | #1 | no |  |  |  |  |"]);
+  const closedText = plan(
+    ["| a | One | done | #1 | no |  |  |  |  |"],
+    ["Owner thread: t-1", "<!-- orch:closed 2026-01-02T03:04:05+00:00 -->"],
+  );
+  const setup = (label: string, withStore: boolean) => {
+    const [home, work] = [join(dir, label, "home"), join(dir, label, "work")];
+    mkdirSync(home, { recursive: true });
+    mkdirSync(work, { recursive: true });
+    writeFileSync(join(work, "p.md"), closedText);
+    writeFileSync(
+      join(home, "assets.yaml"),
+      "preferences: {evidence_store: {enabled: true, command: ./mock-store}}\n",
+    );
+    if (withStore)
+      writeFileSync(join(work, "mock-store"), "#!/bin/sh\necho ran >> ran.txt\nexit 0\n", {
+        mode: 0o755,
+      });
+    return { home, work };
+  };
+  try {
+    const withExec = setup("exec", true);
+    const reopenExec =
+      `const rel = holdLockDb(lockPath).release; ` +
+      `writeFileSync(${JSON.stringify(join(withExec.work, "p.md"))}, ${JSON.stringify(openText)}); ` +
+      `return rel;`;
+    const r1 = runWithLockHook(withExec.work, withExec.home, reopenExec);
+    assert.equal(r1.status, "defer", JSON.stringify(r1));
+    assert.equal(readFileSync(join(withExec.work, "p.md"), "utf8"), openText);
+    assert.ok(!existsSync(join(withExec.work, "ran.txt")));
+
+    const noExec = setup("missing", false);
+    const reopenMissing =
+      `const rel = holdLockDb(lockPath).release; ` +
+      `writeFileSync(${JSON.stringify(join(noExec.work, "p.md"))}, ${JSON.stringify(openText)}); ` +
+      `return rel;`;
+    const r2 = runWithLockHook(noExec.work, noExec.home, reopenMissing);
+    assert.equal(r2.status, "handled", JSON.stringify(r2));
+    assert.equal(r2.exitCode, 0, JSON.stringify(r2));
+    assert.equal(r2.stderr, "evidence: store command not found\n");
+    assert.ok(readFileSync(join(noExec.work, "p.md"), "utf8").includes("<!-- orch:closed"));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

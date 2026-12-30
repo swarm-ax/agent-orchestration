@@ -1,5 +1,6 @@
 import { strictUtf8 } from "../../backlog/source-json.ts";
 import { pyStrip } from "../../commands-plans/types.ts";
+import { pythonRegex } from "../../parity/regex.ts";
 import { casefold, type StatePrefixes } from "../../plan-catalog/states.ts";
 import {
   closeSync,
@@ -19,6 +20,18 @@ export { forgeRepo };
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+const NONFINITE = pythonRegex(String.raw`"(?:[^"\\]|\\.)*"|-?Infinity|NaN`, "g");
+
+function parseCacheJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    const fixed = text.replaceAll(NONFINITE, (token) => (token.startsWith('"') ? token : "null"));
+    return fixed === text ? undefined : JSON.parse(fixed);
+  }
+}
+
 /** Read-only `_read_forge_cache`: returns `undefined` on absent, non-regular, unreadable, or non-object JSON. */
 function readForgeCache(env: PlansEnv): Record<string, unknown> | undefined {
   const path = forgeCachePath(env.cwd, env.assetsPath);
@@ -27,8 +40,8 @@ function readForgeCache(env: PlansEnv): Record<string, unknown> | undefined {
     const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
     try {
       if (!fstatSync(fd).isFile()) return undefined;
-      // Uses native JSON.parse so unused big integers or deep nesting never trigger defensive defers.
-      const parsed: unknown = JSON.parse(strictUtf8(readDescriptor(fd)));
+      // Uses native JSON.parse (+ non-finite fallback) so big ints and deep nesting never defer.
+      const parsed: unknown = parseCacheJson(strictUtf8(readDescriptor(fd)));
       return isRecord(parsed) ? parsed : undefined;
     } finally {
       closeSync(fd);

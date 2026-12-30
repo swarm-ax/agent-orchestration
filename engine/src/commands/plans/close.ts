@@ -100,18 +100,14 @@ function closing(
   outcome: string,
   stamp: string,
 ) {
-  let first = true;
-  let notice: string | undefined;
   return (plan: Plan): Edit => {
     const layout = itemsLayout(plan);
     if (layout === undefined || layout.rows.some((row) => !row.wide))
       return { result: handled(1, ["action: repair the Items table before closing this plan"]) };
     const closed = isClosed(plan);
-    // Decide store availability only during editPlan's pre-lock preview (#3000): never defer after locking.
-    if (first) {
-      first = false;
-      if (!closed) notice = checkEvidence(env, options.evidence);
-    }
+    // Re-evaluated pre-lock and under lock before any write (#3000 layer 2) so a store appearing
+    // or plan reopened before locking defers cleanly for Python to submit evidence.
+    const notice = closed ? undefined : checkEvidence(env, options.evidence);
     const items = new Set(layout.rows.map((row) => row.id));
     const retired = retireDispatches(plan.path, items);
     const adviceText =
