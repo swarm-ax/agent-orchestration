@@ -1,3 +1,4 @@
+import { pyRepr } from "../../core/entry.ts";
 import { opaqueArgument } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { skillFile } from "../../skill-dir.ts";
@@ -25,6 +26,15 @@ const spec = (command: string, names: string[]): Spec => ({
 /** `shlex.quote`, for the `--plans-dir` value the oracle echoes. */
 export const quoted = (text: string): string =>
   SHELL_SAFE.test(text) ? text : `'${text.replaceAll("'", `'"'"'`)}'`;
+
+export function invalidPause(path: string): never {
+  return finish(
+    handled(1, [
+      `error: cannot check owner pause scope in ${pyRepr(path)}`,
+      `action: \${EDITOR:-vi} ${quoted(path)}`,
+    ]),
+  );
+}
 
 function argumentError(command: string, problem: string): never {
   const cli = quoted(skillFile("scripts/orch.py"));

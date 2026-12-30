@@ -1,7 +1,6 @@
 import { basename } from "node:path";
 
-import { pyStrip } from "../../commands-plans/types.ts";
-import { pyRepr } from "../../core/entry.ts";
+import { absent, pyStrip } from "../../commands-plans/types.ts";
 import { pyPrintable, utf8 } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import {
@@ -15,9 +14,8 @@ import {
   stripUrlCredentials,
 } from "../../plan-catalog/pauses.ts";
 import { readRegularFile, lstatSync } from "../../regular-file.ts";
-import { deferNow, finish, handled } from "../shared/result.ts";
-import { isAbsent } from "../shared/sandbox.ts";
-import { quoted } from "./hold-args.ts";
+import { deferNow } from "../shared/result.ts";
+import { invalidPause } from "./hold-args.ts";
 import { rstrip, type Plan } from "./plan-file.ts";
 import { itemsLayout, unescape, type Layout, type Row } from "./table.ts";
 
@@ -143,15 +141,6 @@ function parseRecordJson(text: string): unknown {
   }
 }
 
-function invalidPause(path: string): never {
-  return finish(
-    handled(1, [
-      `error: cannot check owner pause scope in ${pyRepr(path)}`,
-      `action: \${EDITOR:-vi} ${quoted(path)}`,
-    ]),
-  );
-}
-
 /** `json.dumps(records, ensure_ascii=True)` with `--` written as `\u002d\u002d`. */
 function dumpRecords(records: Records): string {
   const quote = (text: string): string => {
@@ -187,7 +176,7 @@ export function threadsOf(layout: Layout | undefined): (row: Row) => string[] {
 /** Reads `<plan>.threads.json` if present; empty snapshot when absent. */
 export function readPauseSnapshot(planPath: string): PauseSnapshot {
   const path = withoutMd(planPath) + ".threads.json";
-  if (isAbsent(path)) return { ownerThread: undefined, threads: new Map() };
+  if (absent(path)) return { ownerThread: undefined, threads: new Map() };
   const info = lstatSync(path);
   if (!info.isFile() || info.size > MAX_BYTES) deferNow("a pause lists child threads");
   let parsed: unknown;
@@ -560,7 +549,7 @@ function request(key: string, record: unknown): Request | undefined {
 
 export function readReceipts(plan: string): Record<string, unknown> {
   const path = `${plan}.dispatch.json`;
-  if (isAbsent(path)) return {};
+  if (absent(path)) return {};
   const info = lstatSync(path);
   if (!info.isFile() || info.size > MAX_BYTES) deferNow("dispatch receipts are not a plain file");
   let parsed: unknown;

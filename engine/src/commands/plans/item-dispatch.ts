@@ -32,6 +32,7 @@ import {
   type PlansEnv,
 } from "./plan-file.ts";
 import { holdOf, pauseScope, pendingRequests, readRecords } from "./records.ts";
+export { retireDispatches } from "./completion-receipts.ts";
 export { completeEvent } from "./item-complete.ts";
 
 const SPEC: Spec = {
