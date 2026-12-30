@@ -11,6 +11,7 @@ import { loadSelectHost, type SelectHost } from "./select-host.ts";
 import type { SelectInputs } from "./select-journal.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
+const LADDER_KEYS = new Set(["ladder", "tiers", "max_effort"]);
 const CAPS = ["escalation.max", "orchestrator.max_escalations"];
 const THRESHOLDS = ["escalation.findings", "orchestrator.unflagged_findings"];
 
@@ -29,7 +30,7 @@ function copyMapping(source: YamlMap): YamlMap {
 }
 
 /** Leaves out the values this file validates, so that the assets check reads only the rest. */
-function project(assets: YamlMap): YamlMap {
+function project(assets: YamlMap, orchestrator: boolean): YamlMap {
   const view = new Map(assets);
   const providers = assets.get("providers");
   if (Array.isArray(providers))
@@ -59,6 +60,7 @@ function project(assets: YamlMap): YamlMap {
     const rest: YamlMap = new Map();
     if (section instanceof Map)
       section.forEach((value, key) => {
+        if (orchestrator && name === "orchestrator" && LADDER_KEYS.has(key)) return;
         if (!valid(`${name}.${key}`, value)) rest.set(key, value);
       });
     copy.set(name, section instanceof Map ? rest : section);
@@ -67,8 +69,15 @@ function project(assets: YamlMap): YamlMap {
   return checked;
 }
 
-export const loadEscalationHost = (env: RoutingEnv, inputs: SelectInputs): SelectHost =>
-  loadSelectHost(env, "", undefined, { inputs, project });
+export const loadEscalationHost = (
+  env: RoutingEnv,
+  inputs: SelectInputs,
+  role: string,
+): SelectHost =>
+  loadSelectHost(env, "", undefined, {
+    inputs,
+    project: (assets) => project(assets, role === "orchestrator"),
+  });
 
 export type EscalationPolicy = { cap: number; threshold: number };
 
@@ -84,9 +93,6 @@ export function escalationPolicy(assets: YamlMap, role: string): EscalationPolic
       deferNow("conditional escalation grant");
   }
   const at = role === "orchestrator" ? 1 : 0;
-  const own = ["ladder", "tiers", "max_effort"].map((key) => `orchestrator.${key}`);
-  if (at === 1 && own.some((key) => preference(assets, key) !== undefined))
-    deferNow("configured orchestrator ladder");
   return {
     cap: preferenceNumber(assets, CAPS[at] ?? "", 2),
     threshold: preferenceNumber(assets, THRESHOLDS[at] ?? "", 3),
