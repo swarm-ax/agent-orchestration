@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { pyDumps } from "../landing/forge/executable.ts";
+import type { PyJson } from "../landing/forge/py-json.ts";
 import { byCodePoint } from "../landing/forge/py-value.ts";
 import { instant } from "../ledger/gate-rows.ts";
 import { deferNow } from "../shared/result.ts";
@@ -42,7 +43,7 @@ export function rejectedIds(raw: string): Set<string> | undefined {
 }
 
 export const dumpRejected = (keys: ReadonlySet<string>): string =>
-  pyDumps([...keys].sort(byCodePoint));
+  pyDumps([...keys].sort(byCodePoint).map((key): PyJson => key));
 
 export const questionSince = (asked: string): number =>
   asked === "" ? -Infinity : (instant(asked)?.micros ?? deferNow("unsupported question timestamp"));
