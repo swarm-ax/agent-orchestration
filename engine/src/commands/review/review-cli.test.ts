@@ -269,7 +269,11 @@ void test("the Repo-name and checkout checks come after the assets are read", ()
   );
   assert.deepEqual(calls, [["readAssets"]]);
   assert.equal(preLedger(args({ repo: " o-r\t" }), seen().hooks).kind, "round");
-  assert.throws(() => preLedger(args({ repo: "ő/r" }), seen().hooks), Defer);
+  assert.deepEqual(
+    preLedger(args({ repo: "ő/r" }), seen().hooks),
+    action(1, "pass a canonical name with --repo-name and a checkout with --repo-dir"),
+  );
+  assert.equal(preLedger(args({ repo: "équipe.一-²" }), seen().hooks).kind, "round");
   assert.throws(() => preLedger(args({ repo: ".." }), seen({ assets: "raise" }).hooks), {
     message: "assets",
   });
