@@ -390,7 +390,9 @@ const cases: Case[] = [
     .map((flags) => d(`unsupported ${flags.split(" ")[0]}`, [sel({}, ...flags.split(" "))])),
   c("full on an unreferenced select", [sel({}, "--full")]),
   c("catalog unused by an unreferenced select", [sel({}, "--catalog", "c.yaml")]),
-  c("revert derives the repo outside a checkout", [["log", "--event", "revert", "--ref", "x"]]),
+  c("revert derives the repo outside a checkout", [
+    ["log", "--event", "revert", "--ref", "x", "--now", "2026-01-01T00:00:00+00:00"],
+  ]),
   c("a bad choice for --risk", [sel({ risk: "extreme" })]),
   c("a bad choice for --role", [sel({ role: "boss" })]),
   d("a handback outcome", [fin({ outcome: "incomplete" })]),

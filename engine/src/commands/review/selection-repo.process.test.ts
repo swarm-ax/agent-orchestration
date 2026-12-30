@@ -25,6 +25,22 @@ interface Case {
   readonly comparePython?: boolean;
   readonly expected?: "refuse" | "defer" | "Repo-name needs Python";
 }
+function compareOracle(
+  scenario: Case,
+  result: ReturnType<typeof runReviewRoundCommand>,
+  row: typeof BOUND,
+  python: (ReturnType<typeof runPython> & { row: typeof BOUND }) | undefined,
+): void {
+  if (scenario.comparePython !== true) return;
+  assert.ok(python !== undefined && result.status === "handled");
+  assert.equal(result.exitCode, python.rc);
+  assert.equal(result.stdout, python.stdout);
+  const lineage = "lineage: v1 r1 without cross-PR lineage (AO_NO_DAEMON=1 turns lineage off)\n";
+  assert.equal(result.stderr, python.stderr + lineage);
+  const stable = ({ idempotency_key: _key, ...entry }: Record<string, unknown>) => entry;
+  assert.deepEqual(stable(row), stable(python.row));
+}
+
 const origins = {
   "HTTPS origin": "https://example.invalid/owner/demo.git",
   "SSH origin with port": "ssh://git@example.invalid:2222/owner/demo.git",
@@ -123,19 +139,26 @@ const cases: Readonly<Record<string, Case>> = {
     origin: "https://example.invalid/owner/UNKNOWN.git",
     boundRepo: "UNKNOWN",
   },
-  "non-ASCII origin defers": {
+  "non-ASCII origin resolves through its alias": {
     origin: "https://example.invalid/owner/café.git",
-    expected: "defer",
+    assets: "preferences: {ledger: {repo_aliases: {café: demo}}}\n",
+    comparePython: true,
   },
-  "percent-encoded non-ASCII origin defers": {
+  "percent-encoded non-ASCII origin resolves through its alias": {
     origin: "https://example.invalid/owner/caf%C3%A9.git",
-    expected: "defer",
+    assets: "preferences: {ledger: {repo_aliases: {café: demo}}}\n",
+    comparePython: true,
   },
-  "invalid percent-encoding defers": {
+  "an unknown percent escape stays literal in the repository alias": {
     origin: "https://example.invalid/owner/demo%XY.git",
-    expected: "defer",
+    assets: "preferences: {ledger: {repo_aliases: {'demo%XY': demo}}}\n",
+    comparePython: true,
   },
-  "non-ASCII checkout directory defers": { checkout: "café", expected: "defer" },
+  "non-ASCII checkout directory resolves through its alias": {
+    checkout: "café",
+    assets: "preferences: {ledger: {repo_aliases: {café: demo}}}\n",
+    comparePython: true,
+  },
   "Unicode policy Repo-name rejects a mismatched receipt": { policy: "café", expected: "refuse" },
   "Unicode policy Repo-name maps to the selected repository": {
     policy: "café",
@@ -263,8 +286,9 @@ for (const [label, scenario] of [...Object.entries(cases), ...originCases]) {
       ) as typeof BOUND;
       assert.equal(row.repo, boundRepo);
       assert.equal(row.event, "review-round");
+      return { ...py, stdout: py.stdout.replaceAll(oracle, path), row };
     }
-    checkPythonProject();
+    const python = checkPythonProject();
     const result = runReviewRoundCommand(args, {
       cwd,
       env: scenario.gitIndex === true ? { ...env, GIT_INDEX_FILE: join(dir, "index") } : env,
@@ -289,6 +313,7 @@ for (const [label, scenario] of [...Object.entries(cases), ...originCases]) {
       assert.equal(row.event, "review-round");
       assert.equal(row.repo, scenario.recordedRepo ?? boundRepo);
       assert.equal(row.run_id, BOUND.worker_run);
+      compareOracle(scenario, result, row, python);
     }
   });
 }
