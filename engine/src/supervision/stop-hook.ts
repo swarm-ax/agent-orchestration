@@ -3,13 +3,11 @@
 // ready-work rules for owned plans and their dispatch receipts.
 // Coordinator-linked plans answer `{}` until a follow-up PR adds them.
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
 
 import { assetsPath, loadAssets } from "../core/assets.ts";
 import { readStdin } from "../lifecycle-stdin.ts";
 import { observe } from "./classify.ts";
-import { fleetSettings } from "./fleet-settings.ts";
-import { readPlans, reservedItems, withReserved } from "./plans.ts";
+import { reservedItems, withReserved } from "./plans.ts";
 import {
   hasAvailableProvider,
   pendingResumeRefs,
@@ -24,6 +22,7 @@ import {
   recordOutcome,
   type Continuation,
 } from "./stop-hook-counters.ts";
+import { loadOwnedPlans, stopRefresh } from "./stop-hook-plans.ts";
 
 const MAX_PAYLOAD_BYTES = 256 * 1024;
 const SNAPSHOT_TIMEOUT_SECONDS = 8;
@@ -43,7 +42,6 @@ const STOP_TERMS = ["error", "cancel", "interrupt", "fail", "timeout", "abort"];
 type Harness = "claude" | "codex" | "antigravity";
 type Env = Readonly<Record<string, string | undefined>>;
 type ObserveInput = Parameters<typeof observe>[0]["input"];
-type Plan = ObserveInput["plans"][number];
 type ConvRow = ObserveInput["threads"][number];
 type Assets = Parameters<typeof tickSettings>[0];
 
@@ -116,32 +114,6 @@ function canContinue(row: SnapshotThread): boolean {
     row.children.every((child) => TERMINAL_CHILD_STATUSES.has(String(child.status))) &&
     row.pendingTasks.every(isExternalTask)
   );
-}
-
-function loadOwnedPlans(
-  assetsFile: string,
-  assets: Assets,
-  env: Env,
-  home: string,
-  maxChars: number,
-  threadId: string,
-): { path: string; plan: Plan; bytes: Buffer }[] {
-  const fleet = fleetSettings(assets, assetsFile, env, home);
-  const dirs =
-    !("error" in fleet) && fleet.plansDirs.length > 0
-      ? fleet.plansDirs
-      : [join(dirname(assetsFile), "plans")];
-  const plans: { path: string; plan: Plan; bytes: Buffer }[] = [];
-  for (const dir of dirs) {
-    try {
-      readPlans(dir, maxChars, home, (plan, path, bytes) => {
-        if (plan.owner === threadId) plans.push({ path, plan, bytes });
-      });
-    } catch {
-      // Skip unreadable dirs; fail-open.
-    }
-  }
-  return plans;
 }
 
 async function readHookPayload(): Promise<Record<string, unknown> | undefined> {
@@ -236,6 +208,17 @@ export async function runStopHookCli(
     stdout(formatStatus(cPath));
     return 0;
   }
+  return runStopBoundary(parsed.harness, env, home, cPath, stdout, clock);
+}
+
+async function runStopBoundary(
+  explicitHarness: Harness | undefined,
+  env: Env,
+  home: string,
+  cPath: string,
+  stdout: (text: string) => void,
+  clock: () => number,
+): Promise<number> {
   const nowMs = clock();
   const nowIso = new Date(nowMs).toISOString();
   const finish = (outcome: "fast_exit" | "snapshot_failure" | "quiet") => {
@@ -244,12 +227,18 @@ export async function runStopHookCli(
     return 0;
   };
   if (env.AO_HOOK_STOP === "off") return finish("fast_exit");
-  const threadId = env.T3CODE_THREAD_ID?.trim() ?? "";
-  if (threadId === "") return finish("fast_exit");
   const payload = await readHookPayload();
   if (payload === undefined || isFastExitPayload(payload)) return finish("fast_exit");
-  const harness: Harness =
-    parsed.harness ?? (Object.hasOwn(payload, "continuationActive") ? "antigravity" : "claude");
+  const harness = explicitHarness ?? inferHarness(payload, env);
+  const refresh = stopRefresh(env, home, payload, harness, nowIso);
+  if (refresh?.prepared === true) {
+    recordOutcome(cPath, nowIso, "quiet");
+    stdout(JSON.stringify({ decision: STOP_DECISION[harness], reason: refresh.action }) + "\n");
+    return 0;
+  }
+  if (refresh !== undefined) process.stderr.write(refresh.action + "\n");
+  const threadId = env.T3CODE_THREAD_ID?.trim() ?? "";
+  if (threadId === "") return finish("fast_exit");
   const config = loadEligibleConfig(env, home, nowMs);
   if (config === undefined) return finish("fast_exit");
   const snap = runSnapshotCommand(config.snapshot, env, clock, SNAPSHOT_TIMEOUT_SECONDS, [
@@ -272,4 +261,9 @@ export async function runStopHookCli(
     }) + "\n",
   );
   return 0;
+}
+
+function inferHarness(payload: Record<string, unknown>, env: Env): Harness {
+  if (Object.hasOwn(payload, "continuationActive")) return "antigravity";
+  return (env.CODEX_THREAD_ID?.trim() ?? "") !== "" ? "codex" : "claude";
 }

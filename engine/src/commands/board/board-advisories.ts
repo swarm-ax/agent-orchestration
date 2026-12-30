@@ -3,10 +3,10 @@
 // left, and no thread gets a surface rule.
 import { dirname, join, resolve } from "node:path";
 
+import { contextSignals, prepareContextRefresh } from "../../supervision/context-refresh.ts";
 import { shellQuote } from "../../supervision/text.ts";
 import { capActions, histories } from "../review/board-caps.ts";
 import { readAssetsFile } from "../review/node-round-helpers.ts";
-import type { ReviewOptions } from "../review/outcome.ts";
 import { reviewOptions } from "../review/round-options.ts";
 import { projectOptions } from "../review/round-policy.ts";
 import { checkoutRoot } from "../selection/io.ts";
@@ -27,7 +27,7 @@ export function reviewAdvisories(env: Host, assets: string | true | undefined): 
     projectOptions(checkoutRoot(env.cwd, vars), false),
   );
   // A literal of the reader's own type: handing the wider record on would copy it natively.
-  const options: ReviewOptions = {
+  const options: Parameters<typeof capActions>[2] = {
     max_rounds: policy.max_rounds,
     stop_on_regression: policy.stop_on_regression,
     after_cap_blocking: policy.after_cap_blocking,
@@ -46,4 +46,22 @@ export function reviewAdvisories(env: Host, assets: string | true | undefined): 
       if (hasLoneSurrogate(action)) deferNow("board review advisory text needs Python");
       return "advisory: " + action;
     });
+}
+
+export function contextNotes(
+  host: Host & { home: string },
+  ownedPlans: (thread: string) => readonly string[],
+  now: string,
+): string[] {
+  const env = host.env ?? process.env;
+  const signals = contextSignals(env);
+  const thread = signals.thread;
+  if (thread === undefined) return [];
+  const refresh = prepareContextRefresh(
+    { ...host, assetsPath: resolve(host.cwd, host.assetsPath), env },
+    signals,
+    () => ownedPlans(thread),
+    now,
+  );
+  return refresh === undefined ? [] : [refresh.action];
 }
