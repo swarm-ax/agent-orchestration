@@ -71,15 +71,21 @@ export function countersPath(
 const safeCount = (v: unknown): number =>
   typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : 0;
 
-function readCounters(path: string): Counters {
+function readCounters(path: string): Counters | undefined {
   try {
     const got = readRegular(path, MAX_COUNTERS_BYTES);
-    if ("skip" in got) return emptyCounters();
+    if ("skip" in got) return undefined;
     const raw: unknown = JSON.parse(got.bytes.toString("utf8"));
-    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return emptyCounters();
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
     const row = raw as Record<string, unknown>;
     const stamp = row.last_invocation_at;
     const recent = row.recent_continuations;
+    // Counters written before the cooldown was introduced have no continuation map.
+    if (
+      recent !== undefined &&
+      (typeof recent !== "object" || recent === null || Array.isArray(recent))
+    )
+      return undefined;
     return {
       invocations: safeCount(row.invocations),
       fast_exits: safeCount(row.fast_exits),
@@ -87,13 +93,10 @@ function readCounters(path: string): Counters {
       continuations_emitted: safeCount(row.continuations_emitted),
       last_invocation_at:
         typeof stamp === "string" && parseInstant(stamp) !== undefined ? stamp : null,
-      recent_continuations:
-        typeof recent === "object" && recent !== null && !Array.isArray(recent)
-          ? (recent as Record<string, unknown>)
-          : {},
+      recent_continuations: (recent as Record<string, unknown> | undefined) ?? {},
     };
-  } catch {
-    return emptyCounters();
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? emptyCounters() : undefined;
   }
 }
 
@@ -157,16 +160,13 @@ export function recordOutcome(path: string, nowIso: string, outcome: HookOutcome
   if (!acquireLock(lockPath)) return false;
   try {
     const next = readCounters(path);
+    if (next === undefined) return false;
     const now = Date.parse(nowIso);
     for (const [key, stamp] of Object.entries(next.recent_continuations)) {
-      if (
-        key.length !== 64 ||
-        typeof stamp !== "number" ||
-        !Number.isSafeInteger(stamp) ||
-        now - stamp >= CONTINUATION_COOLDOWN_MS
-      ) {
-        delete next.recent_continuations[key];
+      if (key.length !== 64 || typeof stamp !== "number" || !Number.isSafeInteger(stamp)) {
+        return false;
       }
+      if (now - stamp >= CONTINUATION_COOLDOWN_MS) delete next.recent_continuations[key];
     }
     next.invocations += 1;
     let claimed = false;
@@ -198,6 +198,6 @@ export function recordOutcome(path: string, nowIso: string, outcome: HookOutcome
 }
 
 export function formatStatus(path: string): string {
-  const c = readCounters(path);
+  const c = readCounters(path) ?? emptyCounters();
   return `invocations: ${c.invocations}\nfast_exits: ${c.fast_exits}\nsnapshot_failures: ${c.snapshot_failures}\ncontinuations_emitted: ${c.continuations_emitted}\nlast_invocation_at: ${c.last_invocation_at ?? "none"}\n`;
 }

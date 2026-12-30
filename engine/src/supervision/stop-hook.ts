@@ -104,7 +104,7 @@ function isFastExitPayload(payload: Record<string, unknown>): boolean {
 function isExternalTask(task: SnapshotThread["pendingTasks"][number]): boolean {
   return (
     task.kind === "monitor" &&
-    !(typeof task.childThreadId === "string" && task.childThreadId !== "")
+    (task.childThreadId === undefined || task.childThreadId === null || task.childThreadId === "")
   );
 }
 

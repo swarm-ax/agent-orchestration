@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import process from "node:process";
 import test from "node:test";
@@ -15,6 +15,58 @@ import {
 } from "./fixtures/stop-hook.ts";
 
 const runHook = hookRunner(spawnSync);
+
+void test("invalid counters stay quiet and intact while missing counters allow one notice", async (t) => {
+  const cases = [
+    { name: "corrupt", contents: "{" },
+    { name: "array", contents: "[]" },
+    { name: "null", contents: "null" },
+    { name: "invalid cooldown map", contents: '{"recent_continuations":null}' },
+    // A chmod test requires a user whose access is subject to mode bits.
+    ...(process.getuid?.() === 0 ? [] : [{ name: "unreadable", contents: "{}", mode: 0 }]),
+    { name: "oversized", contents: "{}" + " ".repeat(64 * 1024) },
+    { name: "directory" },
+    { name: "missing" },
+  ];
+  for (const { name, contents, mode } of cases) {
+    await t.test(name, (subtest) => {
+      const { dir, configDir, plansDir, stateDir, env } = makeEnv(subtest, {
+        plan: OWN_PLAN_READY,
+      });
+      const snapshot = contractJson("t-owner-1", { status: "running", pendingTasks: [] });
+      const cmd = writeStubSnapshot(dir, `process.stdout.write(${JSON.stringify(snapshot)});`);
+      writeFileSync(join(configDir, "assets.yaml"), assetsYaml(plansDir, cmd));
+      const counterDir = join(stateDir, "agent-orchestration");
+      const counterFile = join(counterDir, "hook-stop-counters.json");
+      mkdirSync(counterDir);
+      if (contents !== undefined) writeFileSync(counterFile, contents, { mode });
+      if (name === "directory") mkdirSync(counterFile);
+
+      const res = runHook(env, "{}");
+      assert.equal(res.status, 0, res.stderr);
+      if (name === "missing") {
+        assert.deepEqual(JSON.parse(res.stdout), {
+          decision: "block",
+          reason: "Ready work remains: I2. Continue with it before waiting.",
+        });
+        const repeat = runHook(env, "{}");
+        assert.equal(repeat.status, 0, repeat.stderr);
+        assert.equal(repeat.stdout, "{}\n");
+        return;
+      }
+      assert.equal(res.stdout, "{}\n");
+      if (contents === undefined) {
+        assert.ok(lstatSync(counterFile).isDirectory());
+      } else {
+        if (mode === 0) {
+          assert.equal(lstatSync(counterFile).mode & 0o777, 0);
+          chmodSync(counterFile, 0o600);
+        }
+        assert.equal(readFileSync(counterFile, "utf8"), contents);
+      }
+    });
+  }
+});
 
 void test("running, waiting, idle and completed snapshots can continue with only monitors or no tasks", (t) => {
   const { dir, configDir, plansDir, env } = makeEnv(t, { plan: OWN_PLAN_READY });

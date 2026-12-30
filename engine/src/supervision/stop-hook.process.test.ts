@@ -315,6 +315,7 @@ void test("non-monitor or childThreadId tasks, blockedOnWait, waitingForInput, a
     { pendingTasks: [{ id: "m-1", kind: "command" }] },
     { pendingTasks: [{ id: "m-1", awaited: true }] },
     { pendingTasks: [{ id: "m-1", kind: "monitor", childThreadId: "t-child", awaited: true }] },
+    { pendingTasks: [{ id: "m-1", kind: "monitor", childThreadId: 123 }] },
     { blockedOnWait: true },
     { waitingForInput: true },
     { children: [{ id: "c-1", status: "starting" }] },
