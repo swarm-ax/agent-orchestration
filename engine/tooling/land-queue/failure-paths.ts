@@ -8,22 +8,36 @@ const MAX_LINE = 8192;
 // Removing terminal escape sequences must not join two otherwise unrelated path fragments.
 function clean(text: string): string {
   // oxlint-disable-next-line no-control-regex -- Terminal control sequences must be removed
-  return text.replaceAll(/\x1b\[[0-?]*[ -/]*[@-~]/gu, "")
-    // oxlint-disable-next-line no-control-regex -- Terminal control sequences must be removed
-    .replaceAll(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)/gu, " ")
-    // oxlint-disable-next-line no-control-regex -- Terminal control sequences must be removed
-    .replaceAll(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/gu, " ");
+  return (
+    text
+      .replaceAll(/\x1b\[[0-?]*[ -/]*[@-~]/gu, "")
+      // oxlint-disable-next-line no-control-regex -- Terminal control sequences must be removed
+      .replaceAll(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)/gu, " ")
+      // oxlint-disable-next-line no-control-regex -- Terminal control sequences must be removed
+      .replaceAll(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/gu, " ")
+  );
 }
 
 function resolvePath(raw: string, repoPaths: ReadonlySet<string>): string | null | undefined {
-  let path = clean(raw).trim().replace(/^file:\/\//u, "").replaceAll("\\", "/");
+  let path = clean(raw)
+    .trim()
+    .replace(/^file:\/\//u, "")
+    .replaceAll("\\", "/");
   path = path.replace(/^(?:\.\/)+/u, "");
   const parts = path.split("/");
-  if (parts.includes("..") || parts.includes("node_modules") || parts.includes("") && !path.startsWith("/")) return undefined;
+  if (
+    parts.includes("..") ||
+    parts.includes("node_modules") ||
+    (parts.includes("") && !path.startsWith("/"))
+  )
+    return undefined;
   if (repoPaths.has(path)) return path;
   let found: string | undefined;
   for (const candidate of repoPaths) {
-    if (candidate.endsWith(`/${path}`) || (path.startsWith("/") && path.endsWith(`/${candidate}`))) {
+    if (
+      candidate.endsWith(`/${path}`) ||
+      (path.startsWith("/") && path.endsWith(`/${candidate}`))
+    ) {
       if (found !== undefined && found !== candidate) return null;
       found = candidate;
     }
@@ -70,7 +84,8 @@ export function extractFailurePaths(
     }
   }
   for (const annotation of annotations) {
-    if (annotation.annotation_level === "failure" && annotation.path !== ".github") add(annotation.path, primary);
+    if (annotation.annotation_level === "failure" && annotation.path !== ".github")
+      add(annotation.path, primary);
   }
   for (const annotation of annotations) {
     if (annotation.annotation_level === "failure") {

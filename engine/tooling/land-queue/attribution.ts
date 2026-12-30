@@ -1,7 +1,11 @@
 import type { FailurePaths } from "./failure-paths.ts";
 
 /** parentNumbers contains direct in-batch stack dependencies, including multiple parents. */
-export type PullFiles = { number: number; files: ReadonlySet<string>; parentNumbers?: readonly number[] };
+export type PullFiles = {
+  number: number;
+  files: ReadonlySet<string>;
+  parentNumbers?: readonly number[];
+};
 export type Attribution =
   | { suspects: number[]; reason: null }
   | { suspects: []; reason: "ambiguous" | "no-match" | "all-suspect" };
@@ -25,28 +29,45 @@ export function attributeFailure(paths: FailurePaths, pulls: readonly PullFiles[
   while (changed) {
     changed = false;
     for (const pull of pulls) {
-      if (!suspects.has(pull.number) && pull.parentNumbers?.some((number) => suspects.has(number)) === true) {
+      if (
+        !suspects.has(pull.number) &&
+        pull.parentNumbers?.some((number) => suspects.has(number)) === true
+      ) {
         suspects.add(pull.number);
         changed = true;
       }
     }
   }
   if (suspects.size === pulls.length) return { suspects: [], reason: "all-suspect" };
-  return { suspects: pulls.filter((pull) => suspects.has(pull.number)).map((pull) => pull.number), reason: null };
+  return {
+    suspects: pulls.filter((pull) => suspects.has(pull.number)).map((pull) => pull.number),
+    reason: null,
+  };
 }
 
 /** A partition hint only. The caller must validate subset tips and run the normal CI proof. */
 export function planAttributedBisect(
-  paths: FailurePaths, pulls: readonly PullFiles[], depth: number, maxBisectDepth = 5,
+  paths: FailurePaths,
+  pulls: readonly PullFiles[],
+  depth: number,
+  maxBisectDepth = 5,
 ): AttributedBisect {
-  if (!Number.isSafeInteger(depth) || depth < 0 || !Number.isSafeInteger(maxBisectDepth) || maxBisectDepth < 1)
+  if (
+    !Number.isSafeInteger(depth) ||
+    depth < 0 ||
+    !Number.isSafeInteger(maxBisectDepth) ||
+    maxBisectDepth < 1
+  )
     throw new RangeError("invalid bisect depth");
   const attribution = attributeFailure(paths, pulls);
   if (attribution.reason !== null) return { left: null, right: null, reason: attribution.reason };
   const suspects = new Set(attribution.suspects);
   const left = pulls.filter((pull) => !suspects.has(pull.number));
   const right = pulls.filter((pull) => suspects.has(pull.number));
-  if (depth >= maxBisectDepth || Math.max(left.length, right.length) > 2 ** (maxBisectDepth - depth - 1))
+  if (
+    depth >= maxBisectDepth ||
+    Math.max(left.length, right.length) > 2 ** (maxBisectDepth - depth - 1)
+  )
     return { left: null, right: null, reason: "depth-bound" };
   return { left, right, reason: null };
 }
