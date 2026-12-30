@@ -107,7 +107,12 @@ function listAt(map: YamlMap, key: string): YamlValue[] {
   if (!map.has(key)) map.set(key, []);
   const value = map.get(key);
   if (!Array.isArray(value))
-    return finish(handled(1, [`action: make ${key} a list in assets.yaml and rerun`]));
+    return finish(
+      handled(1, [
+        `error: ${key} must be a list`,
+        `action: make ${key} a list in assets.yaml and rerun`,
+      ]),
+    );
   return value;
 }
 
@@ -115,7 +120,12 @@ function mapAt(map: YamlMap, key: string): YamlMap {
   if (!map.has(key)) map.set(key, new Map());
   const value = map.get(key);
   if (!(value instanceof Map))
-    return finish(handled(1, [`action: make ${key} a mapping in assets.yaml and rerun`]));
+    return finish(
+      handled(1, [
+        `error: ${key} must be a mapping`,
+        `action: make ${key} a mapping in assets.yaml and rerun`,
+      ]),
+    );
   return value;
 }
 

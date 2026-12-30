@@ -4,6 +4,7 @@ import { preference, type YamlMap, type YamlValue } from "../core/entry.ts";
 import { HARNESS_ID } from "../host/text.ts";
 import { requireNoOwnerDecision } from "./owner-answer.ts";
 import { planGate } from "./plan-gate.ts";
+import { followupEntries, projectFollowups } from "./select-followups.ts";
 import { heldItem, selectHold } from "./select-holds.ts";
 import { loadSelectHost, type SelectHost } from "./select-host.ts";
 import { deferNow, lockBudget, type RoutingEnv, withoutPython } from "./types.ts";
@@ -64,9 +65,7 @@ export function projectSelectionAssets(assets: YamlMap): YamlMap {
 }
 
 function requireQuietFollowups(host: SelectHost): void {
-  const entries = host.assets.get("followups");
-  for (const entry of Array.isArray(entries) ? entries : []) {
-    if (!(entry instanceof Map)) deferNow("invalid follow-up");
+  for (const entry of followupEntries(host.assets)) {
     const value = entry.get("after");
     const after = typeof value === "string" && stamped(value) ? Date.parse(value) : Number.NaN;
     if (entry.get("kind") === "resume" && entry.get("on_recovery") !== true && after > host.now.ms)
@@ -119,7 +118,9 @@ export function implementerHost(
   plan: string,
   ref: string,
 ): SelectHost & { passed?: () => void } {
-  const host = loadSelectHost(env, "", undefined, { project: projectSelectionAssets });
+  const host = loadSelectHost(env, "", undefined, {
+    project: (assets) => projectFollowups(projectSelectionAssets(assets)),
+  });
   requireQuietFollowups(host);
   if (preference(host.assets, "history") !== undefined) deferNow("configured implementer history");
   const grants = preference(host.assets, "approved_emergency");

@@ -59,7 +59,7 @@ export function quotaHold(offers: Offers, call: RankCall, host: SelectHost): Quo
       : fmtOff(found.reset.ms + RESUME_MARGIN_MS, found.reset.off);
   return {
     notes,
-    tail: [...scan.granted, ...ledgerLines(host)],
+    tail: [...scan.granted, ...ledgerLines(host, call.untracked === true)],
     needs: found.needs,
     after,
     until: `hold ${reviewing ? "the review " : ""}until ${after ?? "the earliest reset (time unknown)"}`,
@@ -73,7 +73,7 @@ export function untrackedQuotaHold(
   host: SelectHost,
   env: RoutingEnv,
 ): RoutingResult | undefined {
-  const hold = quotaHold(offers, call, host);
+  const hold = quotaHold(offers, { ...call, untracked: true }, host);
   if (hold === undefined) return undefined;
   if (env.env.TZ !== process.env.TZ) deferNow("the time zone needs Python");
   if (!host.journal.verify()) deferNow("the host changed meanwhile");

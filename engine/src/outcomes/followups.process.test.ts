@@ -6,7 +6,7 @@ import test, { after } from "node:test";
 
 import { pythonRegex } from "../parity/regex.ts";
 import { Defer, type Now } from "../reviewer-selection/entry.ts";
-import { dueFollowups, staleNote } from "./entry.ts";
+import { dueFollowups, staleNote } from "./followups.ts";
 import { asYaml, catalogOf, python } from "./synthetic.test.ts";
 
 // Differential parity: Python's `due_followups`, `_due_lines` and stale count against the port.
@@ -213,10 +213,7 @@ void test("weekly and Unicode follow-ups keep their readiness and expiry rules",
   ]);
   const stale = asYaml({ followups: [{ ...entry, recorded_at: "2026-W49-2", seen_at: 7 }] });
   assert.match(staleNote(stale, now) ?? "", pythonRegex("1 stale"));
-  assert.throws(
-    () => staleNote(asYaml({ followups: "broken" }), now),
-    pythonRegex("action: .*followups"),
-  );
+  assert.equal(staleNote(asYaml({ followups: "broken" }), now), undefined);
   const malformed = asYaml({ followups: [{ ...entry, needs: 123 }] });
   assert.throws(() => dueFollowups(own, malformed, offered, now), pythonRegex("action: .*need"));
 });

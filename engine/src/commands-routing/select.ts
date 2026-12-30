@@ -263,9 +263,7 @@ function selectWithOffers(
   const res = guarded(() => evaluateSelection(flags, request, resolved, env), request.argv);
   // A retry may have replaced the context. Never print a note on defer.
   const { note } = resolved.context;
-  return note !== "" && res.kind === "handled"
-    ? { kind: "handled", exitCode: res.exitCode, stdout: res.stdout, stderr: note + res.stderr }
-    : res;
+  return note !== "" && res.kind === "handled" ? { ...res, stderr: note + res.stderr } : res;
 }
 
 function implementerForm(flags: Flags, resolved: Offers, env: RoutingEnv): RoutingResult {
@@ -313,7 +311,7 @@ function routeSelect(argv: readonly string[], host: RoutingEnv): RoutingResult {
     const refreshed = resolveSelectOffers(flags, request, env, staged);
     if ("held" in refreshed) return deferNow("captured discovery cannot be admitted");
     const result = selectWithOffers(flags, request, refreshed, env);
-    if (result.kind === "defer") return result;
+    if (result.kind === "defer" || result.skipCacheWrite === true) return result;
     if (!("held" in resolveSelectOffers(flags, request, env)))
       return deferNow("discovery was refreshed concurrently");
     commitSelectDiscovery(staged);

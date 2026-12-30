@@ -8,7 +8,7 @@ import {
   type LockMeter,
   type ReviewsLockBudget,
 } from "../commands/review/reviews-lock.ts";
-import { Deferral as CommandDeferral } from "../commands/shared/result.ts";
+import { Deferral as CommandDeferral, finishedResult } from "../commands/shared/result.ts";
 import { selectLockAction } from "./select-lock-action.ts";
 
 /** What the discovery bridge would pass to Python and print before its answer. */
@@ -73,7 +73,7 @@ export function withLockBudget(
 
 /** `defer` means: run the Python oracle (fail closed, never a guess). */
 export type RoutingResult =
-  | { kind: "handled"; exitCode: number; stdout: string; stderr: string }
+  | { kind: "handled"; exitCode: number; stdout: string; stderr: string; skipCacheWrite?: true }
   | { kind: "defer"; reason: string };
 
 class Deferral extends CommandDeferral {}
@@ -100,7 +100,10 @@ export const isConflict = (error: unknown): boolean => error instanceof Conflict
 /** What a broad catch must rethrow: a conflict may be retried, and a spent lock budget must not
  * become a defer. A decided result must reach `guarded`. */
 export const mustSurface = (error: unknown): boolean =>
-  isConflict(error) || error instanceof ReviewsLockTimeoutError || error instanceof Finished;
+  isConflict(error) ||
+  error instanceof ReviewsLockTimeoutError ||
+  error instanceof Finished ||
+  finishedResult(error) !== undefined;
 
 /** Ends the command with a decided result from anywhere below `guarded`. */
 export function finish(result: RoutingResult): never {
@@ -113,6 +116,15 @@ export function guarded(run: () => RoutingResult, selectArgv?: readonly string[]
   } catch (error) {
     if (error instanceof CommandDeferral) return { kind: "defer", reason: error.message };
     if (error instanceof Finished) return error.result;
+    const finished = finishedResult(error);
+    if (finished?.status === "handled")
+      return {
+        kind: "handled",
+        exitCode: finished.exitCode,
+        stdout: finished.stdout,
+        stderr: finished.stderr,
+        skipCacheWrite: true,
+      };
     // Python would queue on the same lock and hold it for seconds: fail closed instead.
     if (error instanceof ReviewsLockTimeoutError)
       return handled(1, [action(selectLockAction(error, selectArgv ?? []))]);

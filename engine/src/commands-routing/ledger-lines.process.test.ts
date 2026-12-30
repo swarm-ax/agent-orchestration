@@ -1,5 +1,5 @@
 // Differential of `ledgerLines` against what `orch.py select --role reviewer` prints from
-// follow-ups. No command reaches it yet, so this test is its only caller.
+// follow-ups and a tracked select refusal through the command wire.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -160,7 +160,7 @@ void test("the reviewer's follow-up lines equal Python's", () => {
 const approval = (entry: string): string =>
   [...HEAD, "preferences:", "  approved_emergency:", `    - ${entry}`, ""].join("\n");
 
-void test("pending resets defer and malformed follow-ups defer with a repair action", () => {
+void test("pending resets defer and iterable legacy follow-ups are ignored", () => {
   for (const until of ["next-reset", "reset", "reset:weekly"]) {
     const text = approval(`{ target: "gpt-6-2-sol@max", until: "${until}" }`);
     assert.deepEqual(engine(text), { deferred: "ledger lines: a pending approval" }, until);
@@ -177,8 +177,25 @@ void test("pending resets defer and malformed follow-ups defer with a repair act
   const bound = approval('{ target: "gpt-6-2-sol@max", until: next-reset, bound: [] }');
   assert.deepEqual(engine(bound), { lines: [] });
   const mapped = [...HEAD, "followups:", "  a: 1", ""].join("\n");
-  assert.deepEqual(engine(mapped), {
-    deferred:
-      "ledger lines: invalid followups value\naction: make followups a list in assets.yaml and rerun",
-  });
+  const legacy = [
+    [mapped, []],
+    [[...HEAD, "followups: broken", ""].join("\n"), []],
+    [
+      [...HEAD, "followups:", "  - recorded_at: 20261201", ""].join("\n"),
+      ["note: 1 stale follow-up(s); run orch.py followups --stale"],
+    ],
+  ] as const;
+  const replies = oracle(legacy.map(([assets]) => ({ assets, args: [...ARGS, ...REVIEWER] })));
+  for (const [index, [assets, lines]] of legacy.entries()) {
+    const reply = replies[index] ?? [];
+    assert.ok(
+      reply.some((line) => line.startsWith("action: dispatch reviewer")),
+      reply.join("\n"),
+    );
+    assert.deepEqual(
+      reply.filter((line) => FOLLOWUP.test(line)),
+      lines,
+    );
+    assert.deepEqual(engine(assets), { lines });
+  }
 });

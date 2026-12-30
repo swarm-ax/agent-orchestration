@@ -209,9 +209,9 @@ void test("malformed cooldown configuration holds with an assets repair action",
       until: "2026-12-10T15:00:00Z",
     },
   ];
-  for (const [groups, action] of [
-    ["broken", "make groups a list"],
-    [[{ name: "gpt-6-2-sol", exhausted_models: [] }], "make exhausted_models a mapping"],
+  for (const [groups, key, form] of [
+    ["broken", "groups", "list"],
+    [[{ name: "gpt-6-2-sol", exhausted_models: [] }], "exhausted_models", "mapping"],
   ] as const) {
     const assets = asYaml({ providers: [{ id: "codex", groups }] });
     const output = guarded(() => {
@@ -220,6 +220,9 @@ void test("malformed cooldown configuration holds with an assets repair action",
     });
     assert.equal(output.kind, "handled");
     assert.equal(output.exitCode, 1);
-    assert.equal(output.stdout, `action: ${action} in assets.yaml and rerun\n`);
+    assert.equal(
+      output.stdout,
+      `error: ${key} must be a ${form}\naction: make ${key} a ${form} in assets.yaml and rerun\n`,
+    );
   }
 });

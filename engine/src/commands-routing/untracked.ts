@@ -64,7 +64,7 @@ export function selectRanked(
       return handled(0, [
         ...(given.explicit ? REPORT_CONTRACT : []),
         ...pick.notes,
-        ...ledgerLines(host),
+        ...ledgerLines(host, true),
         action(pick.action),
       ]);
     }
@@ -81,7 +81,7 @@ export function selectLadder(
 ): RoutingResult {
   return untracked(env, harness, failOnLow, (host) => {
     const { lines, act } = rankLadder(given, env, harness, host);
-    return handled(0, [...lines, ...ledgerLines(host), action(act)]);
+    return handled(0, [...lines, ...ledgerLines(host, true), action(act)]);
   });
 }
 

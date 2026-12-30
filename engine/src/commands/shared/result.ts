@@ -28,6 +28,13 @@ export function finish(result: CommandResult): never {
   throw new Finished(result);
 }
 
+export const finishedResult = (error: unknown): CommandResult | undefined =>
+  error instanceof Finished ? error.result : undefined;
+
+export function refuseInput(problem: string, repair: string): never {
+  return finish(handled(1, ["error: " + problem, "action: " + repair]));
+}
+
 export function guarded(run: () => CommandResult, failureReason?: string): CommandResult {
   try {
     return run();

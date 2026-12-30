@@ -1,8 +1,8 @@
 // The `followup due:` lines and the stale count `select` prints: `due_followups`, `_due_lines` and
 // `_expired_followup` of orch_followups.py. Emergency approvals and an undated entry, which Python
 // stamps on the assets, raise Defer.
-import { isWholeDecimal, preference } from "../core/assets.ts";
-import type { YamlMap } from "../core/yaml.ts";
+import { refuseInput } from "../commands/shared/result.ts";
+import { isWholeDecimal, preference, type YamlMap, type YamlValue } from "../core/entry.ts";
 import { truthy, type Catalog } from "../reviewer-selection/catalog.ts";
 import { checkView } from "../reviewer-selection/exposed.ts";
 import { parseTime, type Now } from "../reviewer-selection/quota.ts";
@@ -21,14 +21,19 @@ function defer(what: string): never {
   throw new Defer(`follow-ups: ${what}`);
 }
 
+export function nonIterableFollowups(value: YamlValue | undefined): boolean {
+  return (typeof value === "number" || typeof value === "boolean") && truthy(value);
+}
+
 export function followupEntries(assets: YamlMap): YamlMap[] {
   const list = assets.get("followups");
-  if (!truthy(list)) return [];
-  if (!Array.isArray(list))
-    throw new Error(
-      "invalid followups value\naction: make followups a list in assets.yaml and rerun",
+  // Python iterates strings and mappings, then ignores their non-mapping elements.
+  if (nonIterableFollowups(list))
+    return refuseInput(
+      "followups is not iterable",
+      "make followups a list in assets.yaml and rerun",
     );
-  return list.filter((entry): entry is YamlMap => entry instanceof Map);
+  return Array.isArray(list) ? list.filter((entry): entry is YamlMap => entry instanceof Map) : [];
 }
 
 /** `_expired_followup`: older than `followups.expire_after_days` by its newest date. */
@@ -41,7 +46,7 @@ export function expired(entry: YamlMap, assets: YamlMap, now: Now): boolean {
   const days = whole ? own : 7;
   let stamp: number | undefined;
   for (const key of ["recorded_at", "after", "seen_at"]) {
-    const at = stampOf(entry.get(key));
+    const at = stampOf(entry.get(key), isWholeDecimal(entry, key));
     if (at !== undefined && (stamp === undefined || at > stamp)) stamp = at;
   }
   if (stamp === undefined) return defer("an undated entry, which Python stamps");
