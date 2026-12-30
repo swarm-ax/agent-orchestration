@@ -90,7 +90,8 @@ export function locateNamed(env: PlansEnv, name: string, opaque = false): string
 }
 
 /** Resolve links before applying parent segments, even when a link target is missing. */
-function resolveMissing(path: string, prefix = "/", active = new Set<string>()): string {
+function resolveMissing(path: string, base = "/", active = new Set<string>()): string {
+  let prefix = base;
   for (const part of path.split("/")) {
     if (part === "" || part === ".") continue;
     if (part === "..") {
