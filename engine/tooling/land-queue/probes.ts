@@ -1,3 +1,4 @@
+export { AGGREGATES } from "./actions.ts";
 export { planAttributedBisect } from "./attribution.ts";
 export { extractFailurePaths } from "./failure-paths.ts";
 import type { PullFiles } from "./attribution.ts";
@@ -5,6 +6,7 @@ import { canBisectInParallel } from "./bisect.ts";
 import { git } from "./git-ops.ts";
 import { planBatch } from "./planner.ts";
 import type { Lane, Own, QueueWal } from "./state.ts";
+import { DEFAULT_CONFIG } from "./types.ts";
 import type { BatchEntry, BisectStep, PullSnapshot } from "./types.ts";
 
 type Probe = Extract<BisectStep, { kind: "probe" }>;
@@ -72,7 +74,13 @@ export function attributionFiles(
       const baseCommit = git(repo, ["merge-base", base, headSha]);
       const pull = pulls.find((item) => item.number === number && item.headSha === headSha);
       if (!pull) throw new Error("pull changed");
-      const parent = pulls.find((item) => item.headRef === pull.baseRef);
+      const parent = pulls.find(
+        (item) =>
+          pull.baseRef !== DEFAULT_CONFIG.defaultBranch &&
+          item.state === "OPEN" &&
+          !item.isFork &&
+          item.headRef === pull.baseRef,
+      );
       return {
         number,
         files: new Set(paths(["diff", "--name-only", "-z", baseCommit, headSha])),
@@ -90,9 +98,10 @@ export function subsetTip(
   baseSha: string,
   entries: readonly BatchEntry[],
   pulls: PullSnapshot[],
+  plan: typeof planBatch = planBatch,
 ): string | undefined {
   try {
-    const planned = planBatch({
+    const planned = plan({
       repo,
       baseSha,
       pulls: labelOnly(
@@ -102,7 +111,7 @@ export function subsetTip(
     });
     const names = (items: readonly BatchEntry[]) =>
       items.map(({ number, headSha }) => `${number}:${headSha}`).join();
-    return names(planned.entries) === names(entries) ? planned.tipSha : undefined;
+    return names(planned.entries) === names(entries) ? planned.mergeTipSha : undefined;
   } catch {
     return undefined;
   }

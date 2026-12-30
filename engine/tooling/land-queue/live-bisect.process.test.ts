@@ -583,3 +583,42 @@ void test("a failed git evidence read cannot produce an attribution", async (t) 
   const { attributionFiles } = await import("./probes.ts");
   assert.equal(attributionFiles(f.repo, "missing", "missing", [], []), undefined);
 });
+
+void test("log fallback skips aggregate jobs and isolates the matching pull", async (t) => {
+  const f = liveFixture(t);
+  for (let n = 1; n <= 4; n++) f.open(n, { file: `src/file${n}.ts` });
+  await f.plan(10);
+  const requested: number[] = [];
+  f.deps.actions.jobLogTail = (id) => {
+    requested.push(id);
+    return Promise.resolve("src/file3.ts:5:1 error");
+  };
+  f.fail(job({ name: "typescript / typescript", id: 11 }), job({ id: 12 }));
+  const result = await f.finalize(10, RED);
+  assert.deepEqual(requested, [12]);
+  assert.match(result, /bisect attribution: suspect #3/u);
+  assert.deepEqual(
+    probesOf(f).map(([, lane, prs]) => [lane, prs]),
+    [
+      ["0", "1,2,4"],
+      ["1", "3"],
+    ],
+  );
+  assertBlameless(f);
+});
+
+void test("subset uses the merge tip when the planned candidate is sealed", async (t) => {
+  const f = liveFixture(t);
+  f.open(1);
+  f.open(2);
+  await f.plan(10);
+  const { planBatch } = await import("./planner.ts");
+  const { subsetTip } = await import("./probes.ts");
+  const base = f.active().baseSha;
+  const planned = planBatch({ repo: f.repo, baseSha: base, pulls: f.pulls });
+  const seal = "e".repeat(40);
+  assert.equal(
+    subsetTip(f.repo, base, planned.entries, f.pulls, () => ({ ...planned, tipSha: seal })),
+    planned.mergeTipSha,
+  );
+});

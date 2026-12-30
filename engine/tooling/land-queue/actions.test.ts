@@ -302,3 +302,20 @@ void test("masks passed secrets, authorization headers and token shapes", () => 
   const log = "basic checks of #1 failed: Process completed with exit code 137.";
   assert.equal(scrub(log, [""]), log);
 });
+
+void test("job log tail keeps the last 256 KiB across streamed chunks", async () => {
+  const chunks = ["a".repeat(180000), "b".repeat(180000), "ending"];
+  const actions = createActions("o/r", "token", () =>
+    Promise.resolve(
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            for (const chunk of chunks) controller.enqueue(new TextEncoder().encode(chunk));
+            controller.close();
+          },
+        }),
+      ),
+    ),
+  );
+  assert.equal(await actions.jobLogTail?.(3), chunks.join("").slice(-256 * 1024));
+});

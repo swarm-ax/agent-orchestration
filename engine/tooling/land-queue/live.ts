@@ -251,9 +251,14 @@ async function dispatchStep(cycle: Cycle, baseSha: string, step: ProbeStep, suff
   return dispatchNext(cycle, right, "-R");
 }
 
-async function dispatchHalves(cycle: Cycle, wal: ActiveWal, refSha: Sha, step: ProbeStep) {
-  const { repo, github, steps } = cycle;
-  const pulls = steps.selectPulls(await github.openPulls(), wal, []);
+async function dispatchHalves(
+  cycle: Cycle,
+  wal: ActiveWal,
+  refSha: Sha,
+  step: ProbeStep,
+  pulls: PullSnapshot[],
+) {
+  const { repo } = cycle;
   const suffixTip = probes.independentSuffix(repo, wal.baseSha, step, pulls);
   await abandon(cycle, wal, refSha);
   return dispatchStep(cycle, wal.baseSha, step, suffixTip);
@@ -311,15 +316,20 @@ async function reject(
   }
   if (step.kind === "probe") {
     let chosen = step;
+    const pulls = cycle.steps.selectPulls(await github.openPulls(), wal, []);
     try {
-      const pulls = cycle.steps.selectPulls(await github.openPulls(), wal, []);
       const evidence = probes.attributionFiles(repo, wal.baseSha, wal.candidateSha, entries, pulls);
       if (!evidence || jobs.some((job) => job.annotationsUnavailable))
         throw new Error("evidence unavailable");
       const annotations = jobs.flatMap((job) => job.annotations ?? []);
       let paths = probes.extractFailurePaths(annotations, evidence.tree);
       if (!paths.ambiguous && paths.primary.length + paths.secondary.length === 0) {
-        const job = jobs.find((item) => item.conclusion === "failure" && item.id !== undefined);
+        const job = jobs.find(
+          (item) =>
+            item.conclusion === "failure" &&
+            item.id !== undefined &&
+            !probes.AGGREGATES.includes(item.name),
+        );
         if (job?.id !== undefined && cycle.actions.jobLogTail)
           paths = probes.extractFailurePaths(
             annotations,
@@ -345,7 +355,7 @@ async function reject(
     } catch {
       log.push("bisect attribution fallback: evidence unavailable");
     }
-    return dispatchHalves(cycle, wal, refSha, chosen);
+    return dispatchHalves(cycle, wal, refSha, chosen, pulls);
   }
   const requeueCounts = { ...wal.requeueCounts };
   const judged = new Set(wal.pulls.map(keyOf));

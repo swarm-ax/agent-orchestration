@@ -3,7 +3,10 @@ import { redact } from "./git-ops.ts";
 import type { StepObservation } from "./types.ts";
 
 const API = "https://api.github.com";
-const AGGREGATES = ["typescript / typescript", "native-engine / Native engine (ubuntu-22.04)"];
+export const AGGREGATES = [
+  "typescript / typescript",
+  "native-engine / Native engine (ubuntu-22.04)",
+];
 const LOST = /lost communication|received a shutdown signal|not acquired by Runner|No space left/iu;
 const FINE = [null, "success", "skipped", "neutral"];
 // The steps of engine-build.yml that compile or check the candidate. Any other step of that workflow
@@ -93,16 +96,26 @@ export function createActions(slug: string, token: string, transport: Transport 
       });
       if (!response.ok || response.body === null) throw new Error("job log unavailable");
       const reader = response.body.getReader();
-      let tail = new Uint8Array(0);
+      const size = 256 * 1024;
+      const tail = new Uint8Array(size);
+      let written = 0;
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
-        const chunk = new Uint8Array(tail.length + value.length);
-        chunk.set(tail);
-        chunk.set(value, tail.length);
-        tail = chunk.slice(-256 * 1024);
+        const bytes = value.subarray(Math.max(0, value.length - size));
+        const start = (written + value.length - bytes.length) % size;
+        const first = Math.min(bytes.length, size - start);
+        tail.set(bytes.subarray(0, first), start);
+        tail.set(bytes.subarray(first), 0);
+        written += value.length;
       }
-      return new TextDecoder().decode(tail);
+      const start = written >= size ? written % size : 0;
+      const length = Math.min(written, size);
+      const decoder = new TextDecoder();
+      return (
+        decoder.decode(tail.subarray(start, Math.min(size, start + length)), { stream: true }) +
+        decoder.decode(tail.subarray(0, Math.max(0, start + length - size)))
+      );
     },
     async badJobs(id) {
       const url = `${repo}/actions/runs/${id}/jobs?filter=latest&per_page=100`;
