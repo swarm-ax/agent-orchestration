@@ -36,7 +36,7 @@ import {
   written,
 } from "./keyed-gates-fixture.test.ts";
 import { gateCall } from "./keyed-gates.ts";
-import { markWrite } from "./wrote.ts";
+import { markWrite, recordForgeRange } from "./wrote.ts";
 
 // What a keyed gate records, and when a stored success may be returned again (#618 B2c).
 const recorded = "review-round --ref beds --run-id rev-1 --result clean --evidence diff-ok"
@@ -224,6 +224,18 @@ void test("a write while a stored success is checked aborts before it lands", ()
     assert.throws(() => gate.revalidate(stored, undefined), { message }, command);
     assert.equal(existsSync(late), false, command);
   }
+});
+
+void test("the forge range of one call is not in the next call's receipt", () => {
+  const ranges = [{ head: "a" }, undefined];
+  const seen = ranges.map((read) => {
+    const gate = gateCall("scope", ["--base", fx.base], { cwd: fx.repo, env }, () => {
+      if (read !== undefined) recordForgeRange(read);
+      return { status: "handled", exitCode: 0, stdout: "", stderr: "" };
+    });
+    return gate?.run("ledger")?.forge_range;
+  });
+  assert.deepEqual(seen, ranges);
 });
 
 void test("a review-round replay stands below the cap and defers on a cap decision", () => {

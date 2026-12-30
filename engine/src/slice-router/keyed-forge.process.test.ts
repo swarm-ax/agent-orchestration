@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { after, test } from "node:test";
 
 import {
@@ -70,7 +70,7 @@ const CASES: Record<string, Case> = {
     status: 0,
   },
   "a preflight through a path with ..": {
-    args: [...adapted, "--write-receipt", join(state, "x", "..", "pr.json")],
+    args: [...adapted, "--write-receipt", `${state}/../${basename(state)}/pr.json`],
     before: approve,
     status: 0,
   },
