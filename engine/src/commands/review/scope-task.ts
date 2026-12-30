@@ -1,12 +1,13 @@
 import { resolve } from "node:path";
 
 import { assetsPath, preference, isWholeDecimal } from "../../core/assets.ts";
-import { pythonRegex } from "../../parity/regex.ts";
+import { effectiveAssets } from "../../host/harness-view.ts";
+import { effectiveHarness } from "../../reviewer-selection/provider-view.ts";
 import { pyIsPrintable } from "../landing/forge/forge-text.ts";
-import { toplevel } from "../ledger/log-repo.ts";
 import { handled, type CommandResult } from "../shared/result.ts";
+import { selectedPolicy, toplevel } from "./node-round-adapters.ts";
 import { named, readAssetsFile, type Row } from "./node-round-helpers.ts";
-import { selectedPolicy, typed } from "./round-policy.ts";
+import { pythonRegex, typed } from "./round-adapters.ts";
 import type { ScopeCommandContext } from "./scope-cli.ts";
 
 const defer = (reason: string): CommandResult => ({ status: "defer", reason });
@@ -62,7 +63,8 @@ function taskAssets(a: Row, ctx: ScopeCommandContext) {
     ctx.cwd,
     named(a.assets) ?? assetsPath(ctx.env, ctx.home ?? ctx.env.HOME ?? ""),
   );
-  return readAssetsFile(path, true).map;
+  const harness = effectiveHarness(ctx.env, a.current_harness);
+  return effectiveAssets(readAssetsFile(path, true).map, harness).assets;
 }
 
 const positive = (v: unknown): v is number =>

@@ -204,7 +204,34 @@ for (const [phase, reason, argv, cwd = plain, overrides = {}] of CASES)
 
 const oracle = new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url)
   .pathname;
-const native: [string, string[], string][] = [
+const harnessBrief = [
+  ...brief,
+  "--assets",
+  file(
+    "harness.yaml",
+    `preferences:
+  owner_language: en
+  tick:
+    interval_minutes: 15
+harnesses:
+  codex:
+    preferences:
+      owner_language: fr
+      tick:
+        interval_minutes: 25
+      surface:
+        delegate_high_risk: true
+    routines:
+      tick:
+        interval_minutes: 20
+`,
+  ),
+];
+const codex = { CODEX_THREAD_ID: "t-123" };
+const native: [string, string[], string, typeof codex?][] = [
+  ["harness language and interval", harnessBrief, delegatedRepo, codex],
+  ["harness delegation without Surface", harnessBrief, plain, codex],
+  ["inactive harness", harnessBrief, plain],
   ["incomplete", [...HEAD, "--task", "implementation"], plain],
   ["malformed", brief, repository("nope", surface("nope"))],
   [
@@ -229,15 +256,21 @@ const native: [string, string[], string][] = [
   ["nonprinting", brief.with(-1, "a\u00a0b"), delegatedRepo],
   ["criss-cross", ["--base", criss.base, "--head", criss.head], criss.dir],
 ];
-for (const [name, argv, cwd] of native)
+for (const [name, argv, cwd, caller] of native)
   void test(`scope matches Python without writes: ${name}`, () => {
     const before = tree(box);
     const py = spawnSync("python3", [oracle, "scope", ...argv], {
       cwd,
-      env: { ...env, LANG: "C.UTF-8", AO_ENGINE: "python", PYTHONDONTWRITEBYTECODE: "1" },
+      env: {
+        ...env,
+        ...caller,
+        LANG: "C.UTF-8",
+        AO_ENGINE: "python",
+        PYTHONDONTWRITEBYTECODE: "1",
+      },
       encoding: "utf8",
     });
-    assert.deepEqual(runScopeCommand(argv, { cwd, env: { ...env, AO_ENGINE: "ts" } }), {
+    assert.deepEqual(runScopeCommand(argv, { cwd, env: { ...env, ...caller, AO_ENGINE: "ts" } }), {
       status: "handled",
       exitCode: py.status,
       stdout: py.stdout,
