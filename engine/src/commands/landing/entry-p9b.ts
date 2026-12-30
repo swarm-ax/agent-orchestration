@@ -159,8 +159,11 @@ export function landCheckNamespace(
 }
 
 /** A plain answer would skip the key's receipt, and `--status` answers before any input is read. */
-function parseUnkeyed(...[argv, env]: Parameters<typeof parseLandCheck>) {
-  const keyed = { status: "defer", reason: "--idempotency-key" } as const;
+function parseUnkeyed(
+  argv: readonly string[],
+  env: { readonly cwd: string; readonly home: string | undefined },
+): ReturnType<typeof parseLandCheck> {
+  const keyed = { status: "defer" as const, reason: "--idempotency-key" };
   if (argv.some((arg) => arg === "--idempotency-key" || arg.startsWith("--idempotency-key=")))
     return keyed;
   const parsed = parseLandCheck(argv, env);
