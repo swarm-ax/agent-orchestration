@@ -372,10 +372,10 @@ void test("real-shape non-ASCII assets defer even with an ASCII preference", () 
     assets: "# café\npreferences:\n  prod_changes: delegate\n",
     reason: "assets need plain ASCII",
   }));
-void test("real-shape valid bracket pattern is left to Python fnmatch", () =>
+void test("real-shape valid bracket pattern matches without Python", () =>
   scenario([...target, "--plan-exception"], {
     policy: "- Prod: host-[ab]\n",
-    reason: "prod-check complex Prod pattern",
+    action: "delegate with production scope",
   }));
 void test("real-shape path separator and question mark matching", () =>
   scenario(["--repo-dir", ".", "--target", "deploy\\live\\new\\app"], {
