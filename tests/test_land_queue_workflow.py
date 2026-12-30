@@ -270,7 +270,7 @@ class LandQueuePreflight(unittest.TestCase):
                 self.assertFalse(runs(prefix + name), prefix + name)
         for suffix in ("", "-preflight"):
             self.assertFalse(runs(f".github/workflows/land-queue{suffix}.yml"))
-        self.assertTrue(runs("engine/src/queue.ts"))
+        self.assertTrue(runs("app/src/queue.ts"))
         self.assertTrue(runs("package.json", ""))
         self.assertTrue(runs("package.json", head))
 
