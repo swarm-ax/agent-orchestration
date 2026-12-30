@@ -828,7 +828,7 @@ function run(
     ? runClassify(argv, env)
     : spec.kind === "surface"
       ? runSurface(argv, { ...env, env: processEnv })
-      : runPolicy(argv, env);
+      : runPolicy(argv, { ...env, env: processEnv });
 }
 
 for (const spec of cases) {
