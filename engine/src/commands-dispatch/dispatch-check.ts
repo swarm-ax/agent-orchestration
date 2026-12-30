@@ -178,6 +178,60 @@ function withDispatchOptions(
   return assetsPath === undefined ? defaultEnv : { ...defaultEnv, assetsPath };
 }
 
+function directFlagArgs(args: ReturnType<typeof readArgs>, ref: string): void {
+  earlyArgDefers(args, ref);
+  if (observation.some((name) => flagValue(args, name) === "")) deferNow("empty value");
+}
+
+function canRunDirectFlags(
+  args: ReturnType<typeof readArgs>,
+  plain: boolean,
+  rung: string | undefined,
+  ref: string | undefined,
+  expected: string | undefined,
+): boolean {
+  return (
+    !plain &&
+    rung === undefined &&
+    args.positionals.length === 0 &&
+    ref !== undefined &&
+    expected !== undefined &&
+    !args.flags.has("--observed") &&
+    !args.flags.has("--final-review")
+  );
+}
+
+function expectedCheck(
+  args: ReturnType<typeof readArgs>,
+  env: DispatchEnv,
+  hooks?: DispatchHooks,
+): DispatchResult {
+  const ref = flagValue(args, "--ref");
+  const expected = flagValue(args, "--expected");
+  const plain = [...args.flags.keys()].every(
+    (name) => name === "--ref" || name === "--expected" || name === "--full" || name === "--assets",
+  );
+  const rung = plainExpected(args, ref, expected);
+  if (canRunDirectFlags(args, plain, rung, ref, expected) && ref !== undefined) {
+    directFlagArgs(args, ref);
+    return withArchiveMemo(() => directObserved(args, finalCheckout(args, env), hooks));
+  }
+  if (!plain && rung === undefined) deferNow("an observation records a gate");
+  if (args.positionals.length > 0 || ref === undefined || expected === undefined) {
+    deferNow("argparse decides");
+  }
+  if (rung !== undefined && !pristine(env)) return expectedObservation(args, ref, rung, env);
+  if (!plain) deferNow("an observation records a gate");
+  if (!pristine(env)) deferNow("state on disk");
+  if (!isAscii(ref)) deferNow("non-ASCII ref");
+  if (pyStrip(ref) === "" || !isPrintable(ref)) {
+    return handled(1, [action("pass a single-line item label with --ref")]);
+  }
+  const refusal = expectedRefusal(expected, env);
+  if (refusal === undefined) deferNow("well-formed expected records a gate");
+  return handled(1, [action(refusal)]);
+}
+
 export function runDispatchCheck(
   argv: readonly string[],
   defaultEnv: DispatchEnv,
@@ -199,27 +253,7 @@ export function runDispatchCheck(
       exclusiveObservation(args);
       return withArchiveMemo(() => directObserved(args, finalCheckout(args, env), hooks));
     }
-    const ref = flagValue(args, "--ref");
-    const expected = flagValue(args, "--expected");
-    const plain = [...args.flags.keys()].every(
-      (name) =>
-        name === "--ref" || name === "--expected" || name === "--full" || name === "--assets",
-    );
-    const rung = plainExpected(args, ref, expected);
-    if (!plain && rung === undefined) deferNow("an observation records a gate");
-    if (args.positionals.length > 0 || ref === undefined || expected === undefined) {
-      deferNow("argparse decides");
-    }
-    if (rung !== undefined && !pristine(env)) return expectedObservation(args, ref, rung, env);
-    if (!plain) deferNow("an observation records a gate");
-    if (!pristine(env)) deferNow("state on disk");
-    if (!isAscii(ref)) deferNow("non-ASCII ref");
-    if (pyStrip(ref) === "" || !isPrintable(ref)) {
-      return handled(1, [action("pass a single-line item label with --ref")]);
-    }
-    const refusal = expectedRefusal(expected, env);
-    if (refusal === undefined) deferNow("well-formed expected records a gate");
-    return handled(1, [action(refusal)]);
+    return expectedCheck(args, env, hooks);
   });
   return parsed.advisory ? withRefAdvisory(result) : result;
 }
