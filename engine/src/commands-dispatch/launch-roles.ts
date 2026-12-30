@@ -127,7 +127,8 @@ function itemAction(
 
 function planHandoffLine(planPath: string, multiItem: boolean, env: DispatchEnv): string {
   const flag = multiItem ? "--multi-item" : "--check-plan";
-  return `resume: run ${itemAction("handoff", planPath, [flag], env)} and follow its action`;
+  const flags = env.plansDir === undefined ? [flag] : [flag, "--plans-dir", env.plansDir];
+  return `resume: run ${itemAction("handoff", planPath, flags, env)} and follow its action`;
 }
 
 function multiItemPlanLines(planPath: string, env: DispatchEnv): string[] {

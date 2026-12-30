@@ -18,6 +18,12 @@ export type DispatchEnv = {
   cwd: string;
   /** assets.yaml (`$AGENT_ORCHESTRATION_ASSETS` or the per-user default). */
   assetsPath: string;
+  /** `--assets` as typed, which printed retry commands repeat. */
+  assetsFlag?: string | undefined;
+  /** `launch --plans-dir`, the board root in place of `plans/` next to assets. */
+  plansDir?: string | undefined;
+  /** `launch --no-probe`: Python then never opens the probe's assets lock. */
+  skipProbe?: boolean | undefined;
   /** Git top level of `cwd`, or `cwd` itself outside a repository. */
   repoRoot: string;
   /** The caller's variables; without them a verdict, which records, defers. */

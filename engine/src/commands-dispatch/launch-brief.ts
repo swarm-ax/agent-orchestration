@@ -34,6 +34,8 @@ export function missingSpecFile(spec: string, base: string, env: DispatchEnv): b
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 export const repairBriefEngine = "restore the matching brief engine and rerun launch";
+/** The item label as a compiled brief prints it, quoted as `shlex.quote` does. */
+export const briefRef = (ref: string): string => shellQuote(ref);
 
 /** Pathlib keeps parent segments and preserves exactly two leading slashes. */
 function briefPath(text: string): string {

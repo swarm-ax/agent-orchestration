@@ -3,7 +3,7 @@ import { briefStream } from "../brief.ts";
 import { aliasRepo, repoAliases, validRepoName } from "../commands/landing/identity.ts";
 import { checkoutPolicy, logCheckoutRepo } from "../commands/ledger/log-repo.ts";
 import { preference, type YamlMap } from "../core/entry.ts";
-import { repairBriefEngine, waitTable } from "./launch-brief.ts";
+import { briefRef, repairBriefEngine, waitTable } from "./launch-brief.ts";
 import { coordinator } from "./launch-discovery.ts";
 import {
   receipt,
@@ -34,6 +34,9 @@ export type BriefOptions = {
   paths: readonly string[];
   phase?: string | undefined;
   ref?: string | undefined;
+  parent?: string | undefined;
+  docReview?: boolean | undefined;
+  reviewRequired?: boolean | undefined;
   clock?: LaunchClock | undefined;
   ledger?: string | undefined;
 };
@@ -101,7 +104,7 @@ export function compileLaunch(
   };
   if (repo === undefined || repo === "")
     return fail("set Repo-name in repository policy before compiling a dispatch brief");
-  const file = selectionLedger(env, ref, options.ledger);
+  const file = selectionLedger(env, { ref, repo, repoDir: input.repoDir }, options.ledger);
   const publishMode = fields.get("Publish-mode");
   const reviewOptions = compiledReviewOptions(fields.get("Review-options"));
   if (
@@ -127,16 +130,17 @@ export function compileLaunch(
     header,
     harness: r.harness,
     textPayload: r.harness !== "t3" && r.harness !== "codex",
-    parent: coordinator(env, options.capabilities),
+    parent: options.parent ?? coordinator(env, options.capabilities),
     waitTable: wait.text,
     selection: r.ref,
     acks:
       acks === "true" || acks === "false"
         ? acks === "true"
         : preference(assets, "report_acks") === true,
-    ref,
+    ref: briefRef(ref),
     phase: options.phase,
-    reviewRequired: true,
+    docs: options.docReview,
+    reviewRequired: options.reviewRequired !== false,
     selfReview,
     policy,
     publishMode,

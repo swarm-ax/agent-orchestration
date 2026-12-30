@@ -81,16 +81,31 @@ function runSpecLaunch(
       language: flagOf(flags, "--conversation-language"),
       phase: flagOf(flags, "--phase"),
       ref: optional("--ref"),
+      parent: args.parent,
+      docReview: args.docReview,
+      reviewRequired: flagOf(flags, "--review-required") !== "no",
       clock,
       ledger,
     },
   );
 }
 
-export function runLaunch(argv: readonly string[], env: DispatchEnv): DispatchResult {
+/** The environment `--assets`, `--plans-dir` and `--no-probe` select. */
+function flaggedEnv(args: ReturnType<typeof parseLaunchArgs>, env: DispatchEnv): DispatchEnv {
+  return {
+    ...env,
+    assetsPath: args.assets ?? env.assetsPath,
+    assetsFlag: args.assets,
+    plansDir: args.plansDir,
+    skipProbe: args.flags.has("--no-probe"),
+  };
+}
+
+export function runLaunch(argv: readonly string[], outer: DispatchEnv): DispatchResult {
   return guarded(() => {
     const args = parseLaunchArgs(argv);
     const { flags, positionals } = args;
+    const env = flaggedEnv(args, outer);
     const check = flagOf(flags, "--check-brief");
     const role = flagOf(flags, "--brief-role");
     const printing = flags.has("--print-brief");

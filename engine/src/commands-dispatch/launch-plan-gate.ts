@@ -32,7 +32,7 @@ export function checkLaunchPlan(
 
   if (planPath === undefined) {
     if (ref === "" && thread === "") return { notes: [] };
-    const folder = join(dirname(resolve(env.cwd, env.assetsPath)), "plans");
+    const folder = env.plansDir ?? join(dirname(resolve(env.cwd, env.assetsPath)), "plans");
     const found = scanPauses(folder, ref, thread);
     const notes = found.unreadable
       .slice(0, 10)
@@ -70,6 +70,7 @@ function managedPlanProblems(
 ): string[] | undefined {
   const args = multiItem ? ["--multi-item", planPath] : [planPath];
   if (env.assetsPath !== "") args.push("--assets", env.assetsPath);
+  if (env.plansDir !== undefined) args.push("--plans-dir", env.plansDir);
   const checked = runPlanCheck(args, { ...env, home, env: env.env ?? {} });
   if (checked.status === "defer") deferNow(checked.reason);
   const lines = checked.stdout.slice(0, -1).split("\n");

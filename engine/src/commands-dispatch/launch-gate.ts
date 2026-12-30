@@ -36,7 +36,7 @@ function readGateState(gatesIndex: string): Record<string, GateEntry> | undefine
   }
 }
 
-type GateEnv = { cwd?: string; assetsPath: string };
+type GateEnv = { cwd?: string; assetsPath: string; skipProbe?: boolean | undefined };
 
 /** The gate index this launch resolves against, and the suffix of its spec's gate key. */
 export function resolveGateTarget(
@@ -87,6 +87,7 @@ export function launchGateLedger(
 
 /** The static probe in Python opens this lock even if Codex rejects the resolved offer. */
 export function finishStaticProbe(env: GateEnv): void {
+  if (env.skipProbe === true) return;
   withAssetsLock(resolve(env.cwd ?? process.cwd(), env.assetsPath), () => undefined);
 }
 

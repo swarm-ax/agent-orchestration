@@ -1,6 +1,6 @@
 import { dirname, join, resolve } from "node:path";
 
-import { refIdentity, safeRef } from "../commands/ledger/attempt.ts";
+import { portedRef, refIdentity, safeRef } from "../commands/ledger/attempt.ts";
 import { localStamp } from "../commands/ledger/clock.ts";
 import {
   AppendFailed,
@@ -13,6 +13,7 @@ import {
 import { skillVersion } from "../commands/ops/usage-store.ts";
 import { readableLaunchLock } from "./launch-lock-state.ts";
 import {
+  admitNumberedRef,
   buildSelectReceiptRow,
   cleanupStaleLaunchPayloads,
   formatCompiledLaunchOutput,
@@ -38,14 +39,21 @@ export type Compiled = {
   record?: (outPath: string, writePayload: () => void, finishProbe: () => void) => DispatchResult;
 };
 
-export function selectionLedger(env: DispatchEnv, ref: string, explicitLedger?: string): string {
-  if (!safeRef(ref)) deferNow("compiled launch needs Python ref identity");
-  return ledgerPath(
+export function selectionLedger(
+  env: DispatchEnv,
+  item: { ref: string; repo: string; repoDir: string },
+  explicitLedger?: string,
+): string {
+  const { ref } = item;
+  if (!portedRef(ref)) deferNow("compiled launch needs Python ref identity");
+  const file = ledgerPath(
     explicitLedger === undefined
       ? join(dirname(resolve(env.cwd, env.assetsPath)), "ledger.jsonl")
       : resolve(env.cwd, explicitLedger),
     true,
   );
+  if (!safeRef(ref)) admitNumberedRef(env, item, file);
+  return file;
 }
 export function failedLaunch(specAbs: string, harness: string, message: string): DispatchResult {
   return handled(1, [...cleanupStaleLaunchPayloads(specAbs, harness), action(message)]);
@@ -147,7 +155,13 @@ export function receipt(
       isCodex: r.isCodex,
       plain: r.harness !== "t3" && r.harness !== "codex",
       selectionId: runId,
-      verifyCommand: formatDispatchCheckCommand(ref, runId, r.harness, explicitLedger),
+      verifyCommand: formatDispatchCheckCommand(
+        ref,
+        runId,
+        r.harness,
+        explicitLedger,
+        env.assetsFlag,
+      ),
     });
     return handled(0, report.stdout, report.stderr);
   };
