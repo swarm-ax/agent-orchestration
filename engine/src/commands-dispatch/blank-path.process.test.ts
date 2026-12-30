@@ -9,7 +9,7 @@ import { runDispatchCheck } from "./entry.ts";
 
 const oracle = resolve("../skills/agent-orchestration/scripts/orch.py");
 
-void test("blank dispatch paths defer to the Python parser before any write", () => {
+void test("blank dispatch paths match the Python error before any write", () => {
   const root = mkdtempSync(join(tmpdir(), "ao-blank-path-"));
   try {
     const work = join(root, "work");
@@ -33,7 +33,7 @@ void test("blank dispatch paths defer to the Python parser before any write", ()
         assetsPath: env.AGENT_ORCHESTRATION_ASSETS,
         env,
       }).status,
-      "defer",
+      "handled",
     );
     for (const form of forms)
       for (const flag of ["--ledger", "--assets", "--catalog", "--repo-dir"]) {
@@ -57,7 +57,16 @@ void test("blank dispatch paths defer to the Python parser before any write", ()
               assetsPath: env.AGENT_ORCHESTRATION_ASSETS,
               env,
             });
-            assert.equal(result.status, "defer", JSON.stringify(args));
+            assert.deepEqual(
+              result,
+              {
+                status: "handled",
+                exitCode: py.status,
+                stdout: py.stdout,
+                stderr: py.stderr,
+              },
+              JSON.stringify(args),
+            );
             assert.deepEqual(readdirSync(work), [], JSON.stringify(args));
           }
         }

@@ -4,7 +4,6 @@ import { dirname, join, resolve } from "node:path";
 import { isAscii, isProviderModelEffort, serviceTiers } from "./pycompat.ts";
 import { deferNow, type DispatchEnv } from "./result.ts";
 
-export { checkContextChoices, contextFlags } from "./expected-context.ts";
 export { expectedObservation, plainExpected } from "./expected-observation.ts";
 
 const missing = (path: string): boolean => {
