@@ -173,10 +173,7 @@ function runReject(parsed: Args, env: PlansEnv, plansDir: string | undefined): C
     deferNow("missing plan or item for decide --reject");
   if (!meta.ITEM_ID.test(item)) return handled(1, ["action: pass an existing item ID"]);
   if (parsed.flags.has("--source") || parsed.positionals.length > 2)
-    return handled(1, [
-      "error: decide --reject accepts only a plan and an item",
-      "action: pass only a plan and item with decide --reject",
-    ]);
+    return handled(1, ["action: pass only a plan and item with decide --reject"]);
   if (!plainName(name) || isExplicitPathPlan(name))
     deferNow("path-like or non-plain plan argument for decide --reject needs Python");
   const host = meta.itemHost(env);

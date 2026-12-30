@@ -303,10 +303,7 @@ function readItem(host: m.Host, plan: Plan, env: PlansEnv, sel: string): Command
     return handled(1, [m.missingItem(sel, plan.path, env.home, title)]);
   }
   if (!found.row.wide)
-    return handled(1, [
-      "error: item row has a different number of cells than its header",
-      "action: use a readable item row or pass --new to create it",
-    ]);
+    return handled(1, ["action: use a readable item row or pass --new to create it"]);
   const threads = m.afterIds(m.cellOf(found.row, extra, "threads"));
   const tags = storedTags(m.cellOf(found.row, extra, "thread_harnesses"), threads);
   const decisions = m.parseDecisions(m.cellOf(found.row, extra, "decisions"));

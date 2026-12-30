@@ -342,6 +342,20 @@ const cases: Case[] = [
     links: { "home/plans/p.md": "store/señal/p.md" },
   },
   {
+    name: "ready refuses a missing plan after an absolute dangling link and parent segment",
+    command: "item",
+    args: ["ready", "dangling/../p.md"],
+    files: local(childless),
+    raw: { "work/dangling": "/no/such/target/xyz" },
+  },
+  {
+    name: "ready finds the plan beside a dangling link target",
+    command: "item",
+    args: ["ready", "dangling/../p.md"],
+    files: { ...assets, "work/sub/p.md": childless },
+    raw: { "work/dangling": "sub/missing" },
+  },
+  {
     name: "a dangling link in the plans directory",
     command: "pause",
     args: pause,

@@ -90,6 +90,7 @@ const cases: Case[] = [
   one("read a missing row", ["zz"], base),
   one("read a missing generated row", ["i-0123abcd"], base),
   one("read a missing title", ["Brand new"], base),
+  one("read the short row itself", ["b"], plan([row("a", "A"), "| b | B |"])),
   one("read beside a short row", ["a"], plan([row("a", "A"), "| b | B |"]), {}),
   one("read a row whose ID the port does not model", ["_a"], plan([row("_a", "A")]), {}),
   one("read under a non-UTF-8 Python output defers", ["a"], base, {

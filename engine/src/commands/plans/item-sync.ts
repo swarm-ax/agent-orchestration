@@ -211,10 +211,7 @@ export function runSync(planName: string, rest: readonly string[], env: p.PlansE
   const rawOwner = flags.get("--owner-thread");
   if (flags.has("--owner-thread") && (typeof rawOwner !== "string" || !m.isThreadId(rawOwner)))
     return handled(1, ["action: pass a valid owning conversation ID with --owner-thread"]);
-  if (path === undefined)
-    return p.plainName(planName)
-      ? handled(1, ["action: use a readable plan file and grant write access for item updates"])
-      : p.unreadableItem();
+  if (path === undefined) return p.unreadableItem();
   const plan = p.viewPlan(path, env.env);
   if (plan.span === undefined || t.isClosed(plan))
     return handled(1, ["action: use an open plan with a Current state section"]);

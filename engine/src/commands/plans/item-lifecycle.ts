@@ -132,13 +132,7 @@ function readJsonFile(raw: string, env: PlansEnv): unknown {
   if (typeof read !== "string" && read.length > MAX_BYTES)
     return deferNow("lifecycle input unreadable");
   const text = textOf(read, MAX_BYTES);
-  if (text === undefined)
-    return finish(
-      handled(1, [
-        "error: lifecycle input is not readable",
-        "action: use a readable plan file and grant write access for item updates",
-      ]),
-    );
+  if (text === undefined) return finish(unreadableItem());
   try {
     return JSON.parse(text);
   } catch {
@@ -162,8 +156,7 @@ function validSnapshotThread(t: unknown): t is RawObject {
 }
 
 const SIGNAL_NAME = m.pythonRegex(String.raw`^[\w.-]+\Z`);
-const badSnapshot = (): CommandResult =>
-  handled(1, ["error: invalid thread snapshot", "action: repair invalid thread snapshot"]);
+const badSnapshot = (): CommandResult => handled(1, ["action: repair invalid thread snapshot"]);
 
 function snapshotRowsValid(raw: RawObject, threads: readonly unknown[]): boolean {
   const ids = new Set<string>();

@@ -4,10 +4,11 @@ import {
   constants,
   fstatSync,
   openSync,
+  readlinkSync,
   readSync,
   realpathSync,
 } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 import type { PlansEnv as PlansBase } from "../../commands-plans/types.ts";
 import {
@@ -88,9 +89,8 @@ export function locateNamed(env: PlansEnv, name: string, opaque = false): string
   return planAt(resolve(dirname(resolve(env.cwd, env.assetsPath)), "plans", file), opaqueEnv);
 }
 
-/** realpath resolves missing segments lexically and follows each existing prefix. */
-function resolveMissing(path: string): string {
-  let prefix = "/";
+/** Resolve links before applying parent segments, even when a link target is missing. */
+function resolveMissing(path: string, prefix = "/", active = new Set<string>()): string {
   for (const part of path.split("/")) {
     if (part === "" || part === ".") continue;
     if (part === "..") {
@@ -98,7 +98,20 @@ function resolveMissing(path: string): string {
       continue;
     }
     const next = join(prefix, part);
-    prefix = isAbsent(next) ? next : realpathSync.native(next);
+    prefix = next;
+    if (active.has(next)) continue;
+    let target: string;
+    try {
+      target = readlinkSync(next);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "EINVAL" || code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP")
+        continue;
+      throw error;
+    }
+    active.add(next);
+    prefix = resolveMissing(target, isAbsolute(target) ? "/" : dirname(next), active);
+    active.delete(next);
   }
   return prefix;
 }
@@ -113,18 +126,13 @@ export function locateItem(env: PlansEnv, name: string): string | undefined {
     expanded.includes("/") || !isAbsent(here)
       ? here
       : join(dirname(resolve(env.cwd, env.assetsPath)), "plans", file);
-  const path =
-    planTarget(target) ??
-    (target.split("/").includes("..") ? planTarget(resolveMissing(target)) : undefined);
+  const path = planTarget(target.split("/").includes("..") ? resolveMissing(target) : target);
   if (path !== undefined) printable(path, env.env);
   return path;
 }
 
 export const unreadableItem = (): CommandResult =>
-  handled(1, [
-    "error: item plan is not readable",
-    "action: use a readable plan file and grant write access for item updates",
-  ]);
+  handled(1, ["action: use a readable plan file and grant write access for item updates"]);
 
 /**
  * `_item_path(slug) == realpath(plan)`: a name that exists beside the caller is that file, any
@@ -243,7 +251,7 @@ export function editPlan(
   }
   let release: () => void;
   try {
-    if (preview.lines !== undefined || preview.commit !== undefined) checkLockPath(path);
+    checkLockPath(path);
     release = holdPlanLock(path, env.env);
   } catch {
     return deferNow("plan lock is busy, a link, a special file or not private");

@@ -129,6 +129,7 @@ const fresh = (
     state: pending,
     owner: "no",
     note: "",
+    legacyLabel: title,
     cells: [],
     line: -1,
     wide: true,
