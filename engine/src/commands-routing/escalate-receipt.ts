@@ -9,6 +9,7 @@ export type RecordCall = {
   call: {
     role: string;
     ref: string;
+    printed: string;
     complexity: string;
     risk: string;
     cause: string;
@@ -94,7 +95,7 @@ export function escalationFollow(given: RecordCall, run: string): string {
   const command = orchCommand(
     givenPaths,
     "dispatch-check",
-    [...selection, "--ref", given.call.ref, "--resumed"],
+    [...selection, "--ref", given.call.printed, "--resumed"],
     preserve,
   );
   return `; verify with ${command} --observed "$DISPATCH_OBSERVATION"; continue and re-review after the change`;
