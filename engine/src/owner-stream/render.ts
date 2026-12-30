@@ -13,6 +13,7 @@ export type RenderOptions = {
   stateRoot: string;
   key: string;
   inlineTokenLimit?: number;
+  inlineCharLimit?: number;
 };
 export type RenderResult = { text: string; truncated: boolean; handoffPath?: string };
 const tokens = (text: string): number => Math.ceil(Buffer.byteLength(text, "utf8") / 4);
@@ -46,7 +47,9 @@ export function render(options: RenderOptions): RenderResult {
   const fixed = [advisory, ...standing, options.handoff].filter(Boolean).join("\n");
   const full = [fixed, ...entries].filter(Boolean).join("\n");
   const limit = options.inlineTokenLimit ?? 4000;
-  if (tokens(full) <= limit) return { text: full, truncated: false };
+  const fits = (text: string) =>
+    tokens(text) <= limit && text.length <= (options.inlineCharLimit ?? Infinity);
+  if (fits(full)) return { text: full, truncated: false };
   if (!pythonRegex("^[a-zA-Z0-9_-]+$").test(options.key))
     throw new Error(
       "Invalid owner-stream key.\naction: Use only letters, digits, underscores and hyphens.",
@@ -54,10 +57,26 @@ export function render(options: RenderOptions): RenderResult {
   const path = join(options.stateRoot, "owner-stream", `${options.key}.handoff.md`);
   writePrivate(path, full);
   const header = `TRUNCATED_INLINE\nadvisory: Full owner-stream package saved to ${path}.\naction: Read ${path} and update standing_files.\n`;
+  const questionLines: string[] = [];
+  let inQuestions = false;
+  for (const line of options.handoff.split("\n")) {
+    if (pythonRegex("^#{1,6}\\s+open questions", "i").test(line)) inQuestions = true;
+    else if (pythonRegex("^#{1,6}\\s+").test(line)) inQuestions = false;
+    if (inQuestions || pythonRegex("[?¿]").test(line)) questionLines.push(line);
+  }
+  const questions = questionLines.join("\n");
+  if (!fits([header, entries.at(-1) ?? "", questions].join("\n")))
+    throw new Error(
+      `Inline limit cannot fit the latest message and open questions.\naction: Increase the inline limit or read ${path}.`,
+    );
   const selected: string[] = [];
   for (const entry of entries.toReversed()) {
-    if (tokens([header, ...selected, entry].join("\n")) > limit) break;
+    if (!fits([header, ...selected, entry, questions].join("\n"))) break;
     selected.unshift(entry);
   }
-  return { text: [header, ...selected].join("\n"), truncated: true, handoffPath: path };
+  return {
+    text: [header, ...selected, questions].filter(Boolean).join("\n"),
+    truncated: true,
+    handoffPath: path,
+  };
 }

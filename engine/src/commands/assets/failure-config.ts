@@ -5,9 +5,10 @@ import { ledgerLines } from "../ledger/reader.ts";
 import { parseJson } from "../selection/io.ts";
 import { deferNow } from "../shared/result.ts";
 import { ledgerRefKey } from "./failure-ledger.ts";
+import { failureRegex, InvalidFailureRegex } from "./failure-regex.ts";
 import { isValidZone, parseResetZoned, type ResetStamp } from "./failure-reset.ts";
 
-export { parseResetZoned, type ResetStamp };
+export { failureRegex, parseResetZoned, type ResetStamp };
 export type KnownEntry = {
   readonly pattern: RegExp;
   readonly regexText: string;
@@ -25,21 +26,6 @@ export const RETRO_RE: RegExp = re(
 );
 const NAIVE_TS_RE = re(String.raw`^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?\Z`);
 const WS_CHAR_RE = re(String.raw`\s`);
-const GLOBAL_FLAGS = re(String.raw`^\(\?([imsu]+)\)`);
-
-export function failureRegex(source: string, flags = "", full = false): RegExp {
-  let body = source;
-  let prefix = GLOBAL_FLAGS.exec(body);
-  const modes = new Set(flags);
-  while (prefix !== null) {
-    for (const flag of prefix[1] ?? "") modes.add(flag);
-    body = body.slice(prefix[0].length);
-    prefix = GLOBAL_FLAGS.exec(body);
-  }
-  const regexFlags = [...modes].join("");
-  const pattern = re(body, regexFlags);
-  return full ? re(String.raw`\A(?:${body})\Z`, regexFlags) : pattern;
-}
 const isInt = (v: unknown, min = 0, max = Number.MAX_SAFE_INTEGER): v is number =>
   typeof v === "number" && Number.isInteger(v) && v >= min && v <= max;
 const isObj = (v: unknown): v is Record<string, unknown> =>
@@ -123,7 +109,8 @@ function parseKnownItem(item: string, rerun: string): KnownEntry | "free" | "err
   if (rx === "" || cmd === "") return "err";
   try {
     return { pattern: failureRegex(rx, "i"), regexText: rx, action: cmd };
-  } catch {
+  } catch (error) {
+    if (error instanceof InvalidFailureRegex) return "err";
     return deferNow("repo Known failures regex needs Python");
   }
 }

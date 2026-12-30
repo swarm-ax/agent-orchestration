@@ -1,0 +1,283 @@
+// `scope --ref` labels that Python files under a cleaned key with a local identity.
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+  copyFileSync,
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { after, test } from "node:test";
+
+import { tree } from "../../slice-router/host-shape/tree.ts";
+import { underReviewsLock } from "./reviews-lock.ts";
+import { runScopeCommand } from "./scope-cli.ts";
+
+const scripts = resolve(import.meta.dirname, "../../../../skills/agent-orchestration/scripts");
+const box = mkdtempSync(join(tmpdir(), "ao-scope-ref-"));
+after(() => rmSync(box, { recursive: true, force: true }));
+const home = join(box, "home");
+const repo = join(box, "widget");
+mkdirSync(home);
+mkdirSync(repo);
+const env = {
+  PATH: process.env.PATH ?? "",
+  HOME: home,
+  XDG_STATE_HOME: join(home, "state"),
+  AO_HOST_ID: "fixture",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_AUTHOR_NAME: "f",
+  GIT_AUTHOR_EMAIL: "f@example.invalid",
+  GIT_COMMITTER_NAME: "f",
+  GIT_COMMITTER_EMAIL: "f@example.invalid",
+};
+const git = (...args: string[]) =>
+  execFileSync("git", args, { cwd: repo, env, encoding: "utf8" }).trim();
+git("init", "-q", "-b", "main", "--template=");
+git("commit", "-q", "--allow-empty", "-m", "base");
+const base = git("rev-parse", "HEAD");
+git("commit", "-q", "--allow-empty", "-m", "head");
+const head = git("rev-parse", "HEAD");
+git("remote", "add", "origin", "https://github.com/acme/widget.git");
+
+let boxes = 0;
+function run(ref: string, ledger: string, effort = "high") {
+  const argv = [
+    "--base",
+    base,
+    "--head",
+    head,
+    "--ref",
+    ref,
+    "--ledger",
+    ledger,
+    "--now",
+    "2026-12-01T00:00:00Z",
+    "--author-role",
+    "implementer",
+    "--author",
+    `claude:claude-opus-5-5@${effort}`,
+  ];
+  return { argv, result: runScopeCommand(argv, { cwd: repo, env }) };
+}
+function seeded(rows: readonly object[], locked = true): string {
+  const path = join(box, `ledger-${String(boxes++)}.jsonl`);
+  writeFileSync(path, rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
+  if (locked) underReviewsLock(realpathSync(path), undefined, () => undefined);
+  // The write lock is the same one-table guard database.
+  if (locked) copyFileSync(`${path}.reviews.lock.sqlite`, `${path}.write.lock.sqlite`);
+  return path;
+}
+type Row = Record<string, unknown>;
+const rows = (path: string): Row[] =>
+  readFileSync(path, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as Row);
+
+const local = (id: string) => ({ version: 1, kind: "local", namespace: "widget", local_id: id });
+const WIRED: readonly (readonly [string, string, object])[] = [
+  ["item 1", "item-1", local("item 1")],
+  ["wave 3 retro", "wave-3-retro", local("wave 3 retro")],
+  ["my_task b-2", "my_task-b-2", local("my_task b-2")],
+];
+
+for (const [ref, filed, identity] of WIRED)
+  void test(`scope files --ref ${ref} as ${filed}`, () => {
+    const path = seeded([]);
+    const { result } = run(ref, path);
+    assert.equal(result.status, "handled", JSON.stringify(result));
+    assert.equal(
+      result.stdout,
+      `implementation receipt: ${filed} ${base}..${head}; implementer anthropic\naction: ok\n`,
+    );
+    const [row, ...more] = rows(path);
+    assert.deepEqual([more.length, row?.ref, row?.ref_identity], [0, filed, identity]);
+  });
+
+void test("scope repeats a plain label once and refuses another author", () => {
+  const path = seeded([]);
+  const first = run("item 1", path).result;
+  assert.deepEqual(run("item 1", path).result, first);
+  const other = run("item 1", path, "low").result;
+  assert.equal(other.status === "handled" && other.exitCode, 1);
+  assert.equal(rows(path).length, 1);
+});
+
+const receipt = (ref: string, identity?: object, event = "implementation") => ({
+  event,
+  repo: "widget",
+  ref,
+  base,
+  head,
+  ...(identity === undefined ? {} : { ref_identity: identity }),
+});
+const ITEM = "github.com/acme/widget#12";
+const forge = {
+  version: 1,
+  authority: "github.com",
+  repo_path: "acme/widget",
+  kind: "pr",
+  item_id: "12",
+  proof: { fetch: "github.com/acme/widget" },
+};
+const capped = [{ ...receipt(ITEM, forge, "review-cap"), decision: "close-and-redesign" }];
+const planned = [
+  receipt("topic", local("topic")),
+  { ...receipt("topic", local("topic"), "review-round"), result: "clean" },
+];
+// Spellings Python may read as a forge item, or whose repeat it does not recognise.
+const UNPROVEN = [
+  "acme/widget/pull/12",
+  "acme/widget/issues/12",
+  "acme-widget-pull-12",
+  "acme widget pull 12",
+  "a pull b",
+  "a_b issues",
+  "item",
+  "acme/widget",
+  "fix/x",
+  "a\\b",
+  "github.com widget",
+  "x@y",
+  "a?b",
+  "fix:x",
+  "v1.2 rc",
+  "a  b",
+  "é x",
+  "a\u00a0b",
+  "a\u200bb",
+  "a\tb",
+  " pad ",
+  "x#1",
+  "#12",
+  "12",
+  "pr-3",
+  "PR 3",
+  "acme/widget#4",
+  "x".repeat(64),
+];
+const DEFERRED: readonly (readonly [string, readonly object[]])[] = [
+  ["a b", [receipt("a-b", local("a b c"))]],
+  ["a-b", [receipt("a-b", local("a b"))]],
+  ["a b", [receipt("a-b")]],
+  ["a b", [receipt("a b")]],
+  ["a b", [receipt("old", local("a b"))]],
+  ["a-b", [receipt("a b", undefined, "review-cap")]],
+  ["a b", [receipt("a_b", local("a//b"), "review-round")]],
+  ...UNPROVEN.flatMap((ref) => [[], capped, planned].map((history) => [ref, history] as const)),
+];
+void test("scope defers unmodelled and colliding spellings without writing", () => {
+  for (const [ref, seed] of DEFERRED) {
+    const path = seeded(seed);
+    const before = readFileSync(path, "utf8");
+    assert.equal(run(ref, path).result.status, "defer", JSON.stringify(ref));
+    assert.equal(readFileSync(path, "utf8"), before, ref);
+  }
+});
+
+const DRIVER = String.raw`
+import contextlib, io, json, sys, uuid
+sys.path.insert(0, sys.argv[1])
+uuid.uuid4 = lambda: uuid.UUID(hex="0" * 32)
+import orch
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    code = orch.main(json.loads(sys.argv[2]))
+sys.stdout.write(json.dumps([code, out.getvalue()]))
+`;
+
+const HISTORY: readonly (readonly object[])[] = [
+  [],
+  [receipt("topic", local("topic")), receipt("topic", local("topic"), "review-round")],
+  [receipt("legacy", undefined, "select"), receipt("#7", undefined, "review-round")],
+  [receipt("a-b", local("a-b"), "review-round"), receipt("pr-9", undefined, "complete")],
+];
+
+function python(argv: readonly string[]): unknown {
+  const py = spawnSync("python3", ["-c", DRIVER, scripts, JSON.stringify(["scope", ...argv])], {
+    cwd: repo,
+    env: { ...env, AO_ENGINE: "python" },
+    encoding: "utf8",
+  });
+  assert.equal(py.status, 0, py.stderr);
+  return JSON.parse(py.stdout) as unknown;
+}
+const stable = (all: Row[]) => all.map((row) => ({ ...row, idempotency_key: undefined }));
+
+void test("every label the port answers matches Python, first and repeated, over history", () => {
+  let handled = 0;
+  for (const ref of [...WIRED.map(([label]) => label), ...UNPROVEN])
+    for (const history of [...HISTORY, capped, planned]) {
+      const path = seeded(history);
+      const { argv, result } = run(ref, path);
+      if (result.status === "defer") continue;
+      handled++;
+      const again = run(ref, path).result;
+      const written = rows(path).slice(history.length);
+      writeFileSync(path, history.map((row) => `${JSON.stringify(row)}\n`).join(""));
+      const got = [result, again].map((one) =>
+        one.status === "handled" ? [one.exitCode, one.stdout] : [],
+      );
+      assert.deepEqual(got, [python(argv), python(argv)], `${JSON.stringify(ref)} ${path}`);
+      assert.deepEqual(stable(written), stable(rows(path).slice(history.length)), ref);
+    }
+  assert.ok(handled >= WIRED.length * 4, String(handled));
+});
+
+void test("new ledger and missing, uninitialised, WAL and orphan sidecar locks are handled", () => {
+  for (const kind of ["new ledger", "missing", "uninitialised", "WAL", "orphan"]) {
+    const path =
+      kind === "new ledger" ? join(box, `absent-${String(boxes++)}.jsonl`) : seeded([], false);
+    const lock = `${path}.reviews.lock.sqlite`;
+    if (kind === "uninitialised") writeFileSync(lock, "", { mode: 0o600 });
+    if (kind === "WAL") {
+      underReviewsLock(realpathSync(path), undefined, () => undefined);
+      const db = new DatabaseSync(lock);
+      db.exec("PRAGMA journal_mode=WAL");
+      db.close();
+      chmodSync(lock, 0o600);
+    }
+    if (kind === "orphan") writeFileSync(`${lock}-wal`, "", { mode: 0o600 });
+    assert.equal(run("item 1", path).result.status, "handled", kind);
+    assert.equal(rows(path)[0]?.ref, "item-1", kind);
+  }
+});
+
+void test("unsafe lock sidecars defer before any file is changed", () => {
+  for (const lock of ["reviews", "write"]) {
+    const path = seeded([], false);
+    const sidecar = `${path}.${lock}.lock.sqlite-wal`;
+    writeFileSync(sidecar, "unsafe", { mode: 0o644 });
+    chmodSync(sidecar, 0o644);
+    const before = tree(box);
+    const { argv, result } = run("item 1", path);
+    const typed = [...argv];
+    assert.equal(result.status, "defer");
+    assert.deepEqual(argv, typed);
+    assert.deepEqual(tree(box), before);
+  }
+});
+
+void test("collision and unsupported rotation defer without creating a lock", () => {
+  for (const kind of ["collision", "rotation", "rollup"]) {
+    const path = seeded(kind === "collision" ? [receipt("a-b", local("a-b"))] : [], false);
+    if (kind === "rotation") writeFileSync(`${path}.order`, "segment");
+    if (kind === "rollup") {
+      writeFileSync(path, "\n".repeat(2 * 1024 * 1024));
+      writeFileSync(`${path}.rollup`, "");
+    }
+    const before = tree(box);
+    const { result } = run("a b", path);
+    assert.equal(result.status, "defer", kind);
+    assert.deepEqual(tree(box), before, kind);
+  }
+});

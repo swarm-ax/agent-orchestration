@@ -20,7 +20,7 @@ export type Parsed = {
   runId: string | undefined;
   now: string | undefined;
   known: string[];
-  readOriginalSelect: (() => string[] | string) | undefined;
+  readOriginalSelect: ((env: NodeJS.ProcessEnv) => string[] | string) | undefined;
   dryRun: boolean;
   longRunning: boolean;
   full: boolean;
@@ -233,7 +233,7 @@ export function parseArgs(argv: readonly string[]): Parsed {
     runId: vals.get("--run-id"),
     now: vals.get("--now"),
     known,
-    readOriginalSelect: select === undefined ? undefined : () => originalSelect(select),
+    readOriginalSelect: select === undefined ? undefined : (env) => originalSelect(select, env),
     dryRun: flags.has("--dry-run"),
     longRunning: flags.has("--long-running"),
     full: flags.has("--full"),
