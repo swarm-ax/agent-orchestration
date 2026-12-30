@@ -3,6 +3,7 @@ import { test } from "node:test";
 
 import { backlogPreferences, issueFields, itemConfig, priorityConfig } from "./config.ts";
 import oracle from "./fixtures/scoring.json" with { type: "json" };
+import { extractGithubStates } from "./forge-cache.ts";
 import { UnsupportedBacklog } from "./identity.ts";
 import { ranked, type ScoreItem } from "./score.ts";
 
@@ -197,4 +198,28 @@ void test("dispatch guards and configured severity precede ties only when enable
     status: "unsupported",
     reason: "score or decay outside supported range",
   });
+});
+
+void test("cache extracts only supported unambiguous fields from GraphQL nodes", () => {
+  const nodes = {
+    r7: {
+      issueState: "OPEN",
+      body: "Priority: P3\nReach: skill\nRecurs: by-design\nEffort: S\nsecret prose",
+    },
+  };
+  const observations = extractGithubStates(nodes, [7]);
+  assert.deepEqual(observations[7]?.priority_fields, {
+    priority: "p3",
+    reach: "skill",
+    recurs: "by-design",
+    effort: "s",
+  });
+  assert.equal(JSON.stringify(observations).includes("secret prose"), false);
+  assert.deepEqual([...issueFields("Priority: P3\nPriority: P0")], []);
+});
+
+void test("partial policy thresholds inherit other custom asset thresholds", () => {
+  const assets = "preferences:\n  priority: {thresholds: {P0: 30, P1: 15, P2: 5}}\n";
+  const cfg = priorityConfig(assets, '{"thresholds":{"P2":4}}');
+  assert.deepEqual(cfg.thresholds, { P0: 30, P1: 15, P2: 4 });
 });

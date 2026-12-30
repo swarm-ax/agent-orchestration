@@ -77,9 +77,12 @@ def commands():
         ACTIVE_LEDGER_SELECT: select,
         "board": ["board", "--plans-dir", "decision-plans", *clock],
         "item": ["item", "perf-plan.md", "a", "--state", "in progress", *clock],
+        "item sync": ["item", "sync", "perf-plan.md", *clock],
+        "tick": ["tick", "perf-plan.threads.json"],
         "report": ["report", "--ledger", "ledger.jsonl", "--event", "perf-event", "--kind", "update"],
         "land-check": ["land-check", "--ref", "fixture", "--risk", "low", "--available", AVAILABLE],
         "plan-check": ["plan-check", "plan-bounded.md"],
+        "check": ["check", "--assets", "quota.yaml", "--available", AVAILABLE],
         "hook": ["hook", "probe"],
     }
 
@@ -107,6 +110,11 @@ Owner thread: t-1
 ## History
 - Start
 """
+BENCH_THREADS = json.dumps({
+    "repo": "fixture",
+    "owner_thread": "t-1",
+    "threads": [{"id": "t-1", "ref": "a", "state": "running", "role": "implementer"}],
+}) + "\n"
 DEFAULT_BASE = "origin/main"
 CI_WEIGHT_REFRESH = ("after a full validate run, refresh weights with python3 -I tools/performance.py "
                      "--record-weights-from-ci <run-id of a green full validate run for this commit>")
@@ -115,16 +123,23 @@ CI_WEIGHT_REFRESH = ("after a full validate run, refresh weights with python3 -I
 def measure_sample(entry, inputs, name, argv, *, cache=None):
     with tempfile.TemporaryDirectory(prefix="ao-perf-") as tmp:
         work = Path(tmp) / "work"
-        shutil.copytree(inputs, work)
+        if name == "tick":
+            work.mkdir()
+        else:
+            shutil.copytree(inputs, work)
         home = Path(tmp) / "home"
         home.mkdir()
         path = ""
-        if name in {"select", "item", "land-check"}:
+        if name in {"select", "item", "item sync", "land-check"}:
             path = checkout_fixture(work, home)
-        if name in {"select", "land-check"}:
+        if name in {"select", "land-check", "check"}:
             (work / "quota.yaml").write_text("preferences: {}\n", encoding="utf-8")
-        if name == "item":
+        if name in {"item", "item sync", "tick"}:
             (work / "perf-plan.md").write_text(BENCH_PLAN, encoding="utf-8")
+        if name == "tick":
+            (work / "perf-plan.threads.json").write_text(BENCH_THREADS, encoding="utf-8")
+            (home / "assets.yaml").write_text("preferences: {}\n", encoding="utf-8")
+            (home / "ledger.jsonl").write_text("", encoding="utf-8")
         if name == "land-check":
             argv = [*argv, "--base", landing_base(work, home, path)]
         return measure_cli(entry, work, home, name, argv, path=path, cache=cache)
@@ -175,7 +190,7 @@ def benchmark_node_executable(root):
 
 
 def measure_cli(entry, work, home, name, argv, *, path="", cache=None):
-    assets = home / "assets.yaml" if name == "board" else work / "quota.yaml"
+    assets = home / "assets.yaml" if name in {"board", "tick"} else work / "quota.yaml"
     env = {
         "HOME": str(home), "USERPROFILE": str(home), "XDG_CONFIG_HOME": str(home),
         "AGENT_ORCHESTRATION_ASSETS": str(assets), "LANG": "C.UTF-8", "NO_COLOR": "1", "PATH": path,

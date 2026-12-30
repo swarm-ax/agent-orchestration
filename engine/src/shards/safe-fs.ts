@@ -44,6 +44,8 @@ export interface ShardFs {
   close(handle: number): void;
   /** Names of child directories, or none when `path` is missing. */
   directories(path: string): string[];
+  /** Optional: names of child regular files, or none when `path` is missing. */
+  files?(path: string): string[];
   /**
    * Run `critical` holding the exclusive lock DB at `path`, waiting at most `lockTimeoutMs`.
    * `expected` is what withPrivate() verified; after opening the DB, the adapter must throw
@@ -59,7 +61,7 @@ export function unsafe(path: string, why: string, action: string): UnsafeShardPa
   return new UnsafeShardPath(`Unsafe shard path ${path}: ${why}; action: ${action}`);
 }
 
-function checkDir(fs: ShardFs, path: string): void {
+export function checkDir(fs: ShardFs, path: string): void {
   const info = fs.lstat(path);
   if (info?.kind !== "directory") throw unsafe(path, "not a directory", `rm ${path}`);
   if (info.uid !== fs.uid) throw unsafe(path, "owned by another user", `rm -r ${path}`);

@@ -181,6 +181,26 @@ void test("the daily cap holds a new group, and a P0 filing is exempt", () => {
   });
 });
 
+void test("held groups sort by severity before ref and cap the list at 10", () => {
+  withBox((box) => {
+    const full = [counted("1", "08"), counted("2", "09"), counted("3", "10")];
+    const heldRows = [
+      row("dispatch-hold", "z", "2026-12-20T11:50:00-05:00", { severity: "P2" }),
+      ...Array.from({ length: 10 }, (_, i) =>
+        row("dispatch-hold", `a-${String(i).padStart(2, "0")}`, "2026-12-20T11:51:00-05:00", {
+          severity: i % 2 === 0 ? "P3" : "P2",
+        }),
+      ),
+    ];
+    const out = same(box, [...full, ...heldRows], "--dispatch", "12");
+    check(
+      out,
+      1,
+      "cap holds in priority order: a-01 (P2), a-03 (P2), a-05 (P2), a-07 (P2), a-09 (P2), z (P2), 12 (P3), a-00 (P3), a-02 (P3), a-04 (P3), … 2 more (rerun with --full)",
+    );
+  });
+});
+
 void test("unsupported forms and states defer before any lock or write", () => {
   withBox((box) => {
     const dispatch = ["--repo", "demo", "--dispatch", "12", "--now", NOW];
@@ -274,7 +294,7 @@ async function whileLocked(box: Box, argv: string[], meanwhile: () => void): Pro
 }
 
 void test(
-  "a second group held while waiting for the lock defers without writing",
+  "a second group held while waiting for the lock reports held groups in priority order",
   { skip: process.platform !== "linux" },
   async () => {
     const root = mkdtempSync(join(tmpdir(), "retro-dispatch-wait-"));
@@ -285,8 +305,10 @@ void test(
       seed(box, full);
       const argv = ["--repo", "demo", "--dispatch", "12", "--now", NOW];
       const out = await whileLocked(box, argv, () => seed(box, [...full, second]));
-      assert.equal((JSON.parse(out) as { status: string }).status, "defer", out);
-      assert.equal(text(box.ledger).split("\n").length - 1, full.length + 1);
+      const parsed = JSON.parse(out) as { status: string; stdout: string };
+      assert.equal(parsed.status, "handled", out);
+      assert.ok(parsed.stdout.includes("cap holds in priority order: 12 (P3), 13 (P3)"), out);
+      assert.equal(text(box.ledger).split("\n").length - 1, full.length + 2);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -303,5 +325,88 @@ void test("without --now a reservation expires within the current second", (t) =
     assert.ok(got.status === "handled", got.status);
     assert.ok(got.stdout.includes("dispatch 12 (reserved"), got.stdout);
     assert.equal(text(box.ledger).split("\n").length - 1, 2);
+  });
+});
+
+void test("signature conflict writes a dispatch-hold row matching Python", () => {
+  withBox((box) => {
+    const owned = [held("12", { signature: "gate:review:timeout", claim: "c-1" })];
+    check(
+      same(box, owned, "--dispatch", "13", "--signature", "gate:review:timeout", "--claim", "c-2"),
+      1,
+      "hold 13; 12 owns this cause;",
+    );
+  });
+});
+
+void test("invalid --signature exits 1 with Python's action message and writes nothing", () => {
+  withBox((box) => {
+    seed(box, []);
+    const before = readdirSync(box.cfg).sort();
+    const ts = port(box, [
+      "--repo",
+      "demo",
+      "--dispatch",
+      "13",
+      "--signature",
+      "foo",
+      "--now",
+      NOW,
+    ]);
+    assert.equal(ts.status, "handled");
+    assert.equal(ts.exitCode, 1);
+    assert.deepEqual(readdirSync(box.cfg).sort(), before);
+    check(
+      same(box, [], "--dispatch", "13", "--signature", "foo"),
+      0,
+      "action: correct --issue-body or --signature and rerun retro-check --dispatch (pass a valid kind:source:reason with --signature)",
+    );
+  });
+});
+
+void test("dispatch-hold dedupe compares signature and reservation_conflict", () => {
+  withBox((box) => {
+    const sig = "gate:review:timeout";
+    const full = [counted("1", "08"), counted("2", "09"), counted("3", "10")];
+    const owned = [held("12", { signature: sig, claim: "c-1" })];
+    // (a) repeated same signature conflict -> no extra row written
+    const priorConflict = row("dispatch-hold", "13", "2026-12-20T11:50:00-05:00", {
+      signature: sig,
+      reservation_conflict: true,
+      severity: "P3",
+      claim: "c-2",
+      hold_dedupe_minutes: 60,
+    });
+    check(
+      same(
+        box,
+        [...owned, priorConflict],
+        "--dispatch",
+        "13",
+        "--signature",
+        sig,
+        "--claim",
+        "c-2",
+      ),
+      0,
+      "hold 13; 12 owns this cause;",
+    );
+    // (b) repeated same quota hold with --signature -> no extra row written
+    const priorSigHold = row("dispatch-hold", "14", "2026-12-20T11:50:00-05:00", {
+      signature: sig,
+      severity: "P3",
+      hold_dedupe_minutes: 60,
+    });
+    check(same(box, [...full, priorSigHold], "--dispatch", "14", "--signature", sig), 0, "hold 14");
+    // (c) hold without signature followed by hold with --signature -> writes the row with signature
+    const priorPlainHold = row("dispatch-hold", "15", "2026-12-20T11:50:00-05:00", {
+      severity: "P3",
+      hold_dedupe_minutes: 60,
+    });
+    check(
+      same(box, [...full, priorPlainHold], "--dispatch", "15", "--signature", sig),
+      1,
+      "hold 15",
+    );
   });
 });

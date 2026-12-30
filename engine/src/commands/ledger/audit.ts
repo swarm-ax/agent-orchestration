@@ -2,13 +2,14 @@
 // orch_ledger_audit.py. Anything Python could answer differently defers.
 import { preference, type YamlMap } from "../../core/entry.ts";
 import { strip as pyStrip } from "../../core/yaml.ts";
-import { entriesOf, retention, type Row } from "../../host/ledger.ts";
+import { parseEntryLine, retention, type Row } from "../../host/ledger.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { deferNow } from "../shared/result.ts";
 import { createReceiptScan, receiptTtlHours, rowStampUs } from "./audit-receipts.ts";
 import { snapshotAttempts } from "./audit-snapshots.ts";
 import { flagStamp } from "./clock.ts";
+import { ledgerLines } from "./reader.ts";
 
 export { receiptTtlHours };
 
@@ -222,7 +223,7 @@ export type AuditOptions = {
 
 /** The lines `ledger-check` prints for the ledger in `folder`. */
 export function auditLines(
-  folder: string,
+  ledger: string,
   now: Date,
   full: boolean,
   options: AuditOptions = {},
@@ -243,7 +244,9 @@ export function auditLines(
           return name !== undefined && repoKey(name) === filterRepo;
         },
   );
-  for (const [pos, row] of entriesOf(folder)) {
+  for (const { pos, text } of ledgerLines(ledger)) {
+    const row = parseEntryLine(text, false);
+    if (row === undefined) continue;
     receipts.add(pos, row);
     const { event } = row;
     if (typeof event === "string" && REPO_OPTIONAL.includes(event)) continue;

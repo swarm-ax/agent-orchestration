@@ -1,9 +1,10 @@
 import os
+import subprocess
 import tempfile
 import unittest
 
-from tests._isolation import isolate_module
-from tests._orch_test_support import _Args, _git, _run, orch
+from tests._isolation import isolate_module, run_cli
+from tests._orch_test_support import ORCH, _Args, _git, _run, orch
 
 setUpModule = isolate_module
 
@@ -11,9 +12,18 @@ setUpModule = isolate_module
 def _scope(root, **kw):
     base = dict(repo=root, base="main", max_files=None, max_lines=None, expect=None, full=True)
     base.update(kw)
-    rc, out = _run(orch.scope_cmd, _Args(**base))
-    lines = out.rstrip("\n").split("\n")
-    return rc, {k: v for k, _, v in (ln.partition(": ") for ln in lines)}, lines
+    args = ["scope", "--repo", base["repo"], "--base", base["base"]]
+    if base["max_files"] is not None:
+        args += ["--max-files", str(base["max_files"])]
+    if base["max_lines"] is not None:
+        args += ["--max-lines", str(base["max_lines"])]
+    if base["expect"]:
+        args += ["--expect", *base["expect"]]
+    if base["full"]:
+        args.append("--full")
+    p = run_cli(ORCH, *args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+    lines = p.stdout.rstrip("\n").split("\n")
+    return p.returncode, {k: v for k, _, v in (ln.partition(": ") for ln in lines)}, lines
 
 
 class TestScopeCommand(unittest.TestCase):

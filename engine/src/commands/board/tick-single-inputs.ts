@@ -2,7 +2,6 @@
 import { join } from "node:path";
 
 import { preference } from "../../core/assets.ts";
-import { entriesOf } from "../../host/ledger.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { suspiciousRepo } from "../landing/review-linked-gate.ts";
 import { deferNow } from "../selection/types.ts";
@@ -17,7 +16,7 @@ const OPEN = ["running", "waiting", "idle"];
 const ROLES = ["implementer", "reviewer", "orchestrator"];
 
 export type Thread = { id: string; ref: string; state: string; role: string };
-export type Snapshot = { owner: string; threads: Thread[] };
+export type Snapshot = { repo: string; owner: string; threads: Thread[] };
 function exact(value: unknown, keys: readonly string[]): Record<string, unknown> {
   if (!isMap(value) || Object.keys(value).sort().join() !== [...keys].sort().join())
     return deferNow("thread snapshot needs Python");
@@ -33,7 +32,8 @@ function word(value: unknown): string {
 /** Only the keys `repo`, `owner_thread` and `threads` of `id`, `ref`, `state` and `role`. */
 export function readThreads(path: string): Snapshot {
   const data = exact(readJson(path), ["repo", "owner_thread", "threads"]);
-  if (suspiciousRepo(word(own(data, "repo")))) deferNow("an invalid repo needs Python");
+  const repo = word(own(data, "repo"));
+  if (suspiciousRepo(repo)) deferNow("an invalid repo needs Python");
   const rows = own(data, "threads");
   if (!Array.isArray(rows)) return deferNow("thread snapshot needs Python");
   const threads = (rows as unknown[]).map((row) => {
@@ -51,10 +51,10 @@ export function readThreads(path: string): Snapshot {
   const owner = word(own(data, "owner_thread"));
   const ids = new Set(threads.map((thread) => thread.id));
   if (ids.size !== threads.length || !ids.has(owner)) deferNow("thread snapshot needs Python");
-  return { owner, threads };
+  return { repo, owner, threads };
 }
 
-/** Preferences and ledger history that would change the tick's clock, review advice or plan age. */
+/** Preferences that would change the tick's clock, review rules or board defaults. */
 export function requireDefaults(host: TickHost): void {
   const assets = host.assets ?? deferNow("snapshot or plan present");
   if (["tick", "review"].some((key) => preference(assets.raw, key) !== undefined))
@@ -67,12 +67,4 @@ export function requireDefaults(host: TickHost): void {
   }
   const ledger = join(host.dir, "ledger.jsonl");
   if (absent(ledger)) deferNow("ledger is absent");
-  let rounds = 0;
-  for (const [, row] of entriesOf(host.dir, undefined, true)) {
-    if (row["event"] === "review-cap") deferNow("review cap history needs Python");
-    if (row["event"] !== "review-round") continue;
-    rounds++;
-    if (row["result"] !== "clean" || "implementer" in row || "cap_decision" in row || rounds > 1)
-      deferNow("review history needs Python");
-  }
 }

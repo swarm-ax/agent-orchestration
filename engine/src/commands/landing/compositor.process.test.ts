@@ -151,16 +151,23 @@ def op_check(c):
             return 3
     gate, a, buf = Gate(), make_ns({"ref": "PR-1", "risk": "low", "ledger": "/tmp/l.jsonl"}), io.StringIO()
     rtr, snap_m, cap_m = core._sibling_module("orch_identity_shadow_router"), core._sibling_module("orch_ledger_snapshot"), core._sibling_module("orch_review_cap")
-    orig = (lc._landing_inputs, lc._landing_policy, lc._checked_reviews, base_mod.reviews_lock, base_mod.ledger_revision, cap_m.refresh_locked_scope, rtr.admission_hold, rtr.observe_landing_gate, snap_m.ledger_snapshot)
+    orig = (lc._landing_inputs, lc._landing_policy, lc._checked_reviews, base_mod.bounded_file_lock, base_mod.ledger_revision, cap_m.refresh_locked_scope, rtr.admission_hold, rtr.observe_landing_gate, snap_m.ledger_snapshot)
     class Snap:
         _loaded = False
         _revision = None
+        changed, scope = c["snap_changed"], c["scope_ref"]
         def refresh_if_changed(self, _s): return c["snap_changed"]
-        def advance_if_unaffected(self, _s, _inv=None): return not c["snap_changed"]
-        def invalidate(self): pass
+        def _current_revision(self, _s): return None
+        def advance_if_unaffected(self, _s, _inv=None): return not self.changed
+        def invalidate(self): self.changed = False
         def ensure_loaded(self, _s): self._revision = base_mod.ledger_revision(_s)
+    snap = Snap()
+    def scope(_c, _inv=None):
+        # One change seen after the wait, as the port models it: the next attempt is stable.
+        seen, snap.scope = snap.scope, False
+        return seen
     @contextlib.contextmanager
-    def fs(_p): yield Snap()
+    def fs(_p): yield snap
     @contextlib.contextmanager
     def fl(*_a, **_k):
         if c["lock_err"] == "timeout": raise TimeoutError("budget")
@@ -175,11 +182,11 @@ def op_check(c):
         print("action: land now"); return 0
     try:
         lc._landing_inputs, lc._landing_policy, lc._checked_reviews = fi, fp, fc
-        base_mod.reviews_lock, base_mod.ledger_revision = fl, (lambda _s: "rev-x")
-        cap_m.refresh_locked_scope, rtr.admission_hold, rtr.observe_landing_gate, snap_m.ledger_snapshot = (lambda _c, _inv=None: c["scope_ref"]), (lambda *_a, **_k: c["admit_hold"]), (lambda _c, _a, _p, _pol, rc: rc), fs
+        base_mod.bounded_file_lock, base_mod.ledger_revision = fl, (lambda _s: "rev-x")
+        cap_m.refresh_locked_scope, rtr.admission_hold, rtr.observe_landing_gate, snap_m.ledger_snapshot = scope, (lambda *_a, **_k: c["admit_hold"]), (lambda _c, _a, _p, _pol, rc: rc), fs
         with contextlib.redirect_stdout(buf): rc = lc._check_landing(core, a)
     finally:
-        (lc._landing_inputs, lc._landing_policy, lc._checked_reviews, base_mod.reviews_lock, base_mod.ledger_revision, cap_m.refresh_locked_scope, rtr.admission_hold, rtr.observe_landing_gate, snap_m.ledger_snapshot) = orig
+        (lc._landing_inputs, lc._landing_policy, lc._checked_reviews, base_mod.bounded_file_lock, base_mod.ledger_revision, cap_m.refresh_locked_scope, rtr.admission_hold, rtr.observe_landing_gate, snap_m.ledger_snapshot) = orig
     return [rc, buf.getvalue().splitlines(), vars(a).get("_last_hold_reason"), vars(a).get("_landing_evidence_revision")]
 
 OPS = {"cmd": op_cmd, "proj": op_proj, "rem": op_rem, "one": op_one, "checked": op_checked, "reval": op_reval, "check": op_check}

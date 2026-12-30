@@ -268,6 +268,7 @@ void test("a missing plans dir is a note; the other dirs still run", () => {
       result.notes.filter((note) => !note.startsWith("rebuilt the plan index")),
       [
         `plans dir ${a} does not exist; create it or remove it from preferences.fleet.supervisor_plans_dirs`,
+        `${b}: delivery-command-missing: 1 envelope(s) wait in .supervision.envelopes.jsonl; set preferences.supervision.delivery_command`,
       ],
     );
     assert.equal(result.envelopes.length, 1);

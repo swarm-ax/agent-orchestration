@@ -49,7 +49,7 @@ def coordinates(core, a, root, repo, ref):
 
 
 def _changed(observation, prior, base, head):
-    result = observation.transition(prior, base, head)
+    result = observation.transition(prior, base, head, allow_union_conflict=True)
     if result.error:
         raise ValueError(f"missing {result.error.missing} for {' '.join(result.error.endpoints)}; {result.error.recovery} and retry")
     return result.kind == "patch-changed"

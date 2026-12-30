@@ -214,8 +214,10 @@ void test("the next turn completes a batch that landed before a crash", async (t
   f.store({ requeueCounts });
   f.before.set("retarget 2", () => {
     f.before.clear();
+    let reads = 0;
+    // The first read is the check before the push; the crash comes after the push.
     f.before.set("openPulls", () => {
-      throw new Error("crash");
+      if (++reads > 1) throw new Error("crash");
     });
   });
   await assert.rejects(f.finalize(10), /crash/u);
@@ -315,6 +317,31 @@ void test("exit 137 reruns the failed jobs once and then backs off", async (t) =
   assert.deepEqual(f.active().requeueCounts, {});
 });
 
+void test("a step-less timeout retries and backs off while a failed step bisects", async (t) => {
+  const f = liveFixture(t);
+  f.open(1);
+  f.open(2);
+  await f.plan(10);
+  const notes = [
+    "The job has exceeded the maximum execution time of 15m0s",
+    "The operation was canceled.",
+  ];
+  const hung = { name: "typescript / ts-bridge", conclusion: "cancelled", notes };
+  f.fail(job({ ...hung, steps: [] }));
+  assert.match(await f.finalize(10, RED), /^RETRY.*no pull is blamed/u);
+  f.runs.set(10, DONE);
+  await f.plan(11);
+  assert.match(await f.finalize(10, RED, { runAttempt: 2 }), /^BACKOFF/u);
+  assert.equal(count(f, /^unlabel|^comment/u), 0);
+  assert.deepEqual(f.active().requeueCounts, {});
+  f.runs.set(10, { status: "completed", run_attempt: 2 });
+  f.advance(300_000);
+  assert.equal((await f.plan(12)).outputs["batch_id"], "b12");
+  assert.equal(count(f, /^rerun/u), 1);
+  f.fail(job({ ...hung, steps: [{ name: "Tests", conclusion: "failure" }] }));
+  assert.match(await f.finalize(12, RED), /bisect: probe/u);
+});
+
 void test("a refused rerun is replanned", async (t) => {
   const f = liveFixture(t);
   f.open(1);
@@ -327,7 +354,7 @@ void test("a refused rerun is replanned", async (t) => {
   assert.equal((await f.plan(11)).outputs["batch_id"], "b11");
 });
 
-void test("a failed batch of two probes its prefix, ejects the culprit and its children", async (t) => {
+void test("a failed batch of two probes both halves, ejects the culprit and its children", async (t) => {
   const f = liveFixture(t);
   const { headSha } = f.open(1);
   f.open(2);
@@ -336,13 +363,21 @@ void test("a failed batch of two probes its prefix, ejects the culprit and its c
   f.open(4, { baseRef: "b1", labels: [] });
   const { baseSha, candidateSha } = f.active();
   f.fail(job({ name: "typescript / ts-bridge app-secret" }));
-  assert.match(await f.finalize(10, RED), /bisect: probe [0-9a-f]{40} with prefix #1$/mu);
+  assert.match(
+    await f.finalize(10, RED),
+    /bisect: probe [0-9a-f]{40} with prefix #1\nbisect: probe [0-9a-f]{40} with suffix #2 in parallel$/u,
+  );
   assertIdle(f);
   assert.deepEqual(f.labelled(), [1, 2, 3]);
   const probe_tree = f.git("rev-parse", `${candidateSha}~1^{tree}`);
-  const pins = { bisect_depth: "1", base_sha: baseSha, probe_tree };
-  const inputs = { batch_id: "n10-1", pr_numbers: "1", ...pins };
-  assert.deepEqual(f.dispatches, [{ batchId: "n10-1", inputs }]);
+  const pins = { bisect_depth: "1", base_sha: baseSha };
+  const left = { batch_id: "n10-1-L", lane: "0", pr_numbers: "1", ...pins, probe_tree };
+  const alone = f.git("merge-tree", "--write-tree", baseSha, "b2");
+  const right = { batch_id: "n10-1-R", lane: "1", pr_numbers: "2", ...pins, probe_tree: alone };
+  assert.deepEqual(f.dispatches, [
+    { batchId: "n10-1-L", inputs: left },
+    { batchId: "n10-1-R", inputs: right },
+  ]);
 
   const { batchId, prNumbers, bisectDepth } = await f.probe(11);
   assert.deepEqual(
@@ -358,9 +393,9 @@ void test("a failed batch of two probes its prefix, ejects the culprit and its c
     [1, 3],
   );
   const [first] = f.comments;
-  assert.equal(first?.key, `1:${headSha}:n10-1`);
+  assert.equal(first?.key, `1:${headSha}:n10-1-L`);
   assert.match(first.body, /functional-defect[^]*ts-bridge \*\*\*: Tests[^]*Job: https:.*job\/1$/u);
-  assert.equal(f.dispatches.length, 2);
+  assert.equal(f.dispatches.length, 3);
 });
 
 void test("a green probe lands its prefix and keeps the suffix queued", async (t) => {

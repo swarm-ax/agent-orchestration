@@ -1,15 +1,24 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
+import {
+  ALWAYS_IRRELEVANT_EVENTS,
+  captureLedgerRevision,
+  createReadJournal,
+  rereadOnce,
+  unaffectedTail,
+  type ReadJournal,
+} from "./entry-e1.ts";
 import * as w from "./identity-witnesses.ts";
 import * as io from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
 import { portedLocalRef } from "./node-round-io.ts";
-import { createReadJournal, type ReadJournal } from "./read-journal.ts";
-import type { Git } from "./refs.ts";
-import { expandUser, isAscii } from "./report-text.ts";
+import { readReviewLines, type PrepareReview } from "./record-snapshot.ts";
+import { checkoutPath, isAscii } from "./report-text.ts";
 import * as ad from "./round-adapters.ts";
 
+type Git = ReturnType<typeof ad.checkoutGit>;
+const ROUND_GIT = { mode: "refs", requireFullHistory: true, semanticConfig: true } as const;
 const number = ad.pythonRegex(String.raw`^(?:pr[-_ #]+|#)?([0-9]+)\Z`, "i");
 const routes = "(?:pull-requests|pulls?|issues|merge_requests)";
 const excluded = ad.pythonRegex(String.raw`[@?]|-${routes}-|/${routes}(?:/|\Z)`, "i");
@@ -55,7 +64,7 @@ function load(journal: ReadJournal, path: string, env: h.Env, named: unknown) {
   const file = journal.readFile(path);
   if (file.kind === "dangling") return h.defer("unreadable assets");
   const text = file.kind === "file" ? decoder().decode(file.bytes) : "";
-  const parsed = ad.parseAssets(text, path);
+  const parsed = ad.parseAssets(text, path, undefined, true);
   if (!parsed.ok) return h.defer("invalid assets");
   if (parsed.assets.has("harnesses")) h.defer("harness overlays");
   const map = ad.harnessAliases(parsed.assets, env, named);
@@ -66,36 +75,50 @@ function load(journal: ReadJournal, path: string, env: h.Env, named: unknown) {
   return { map, text };
 }
 
-function scan(journal: ReadJournal, path: string, visit: (row: ad.PyObject) => void) {
-  journal.scanLedger(path, (view) => {
-    for (const segment of view.archives) {
-      const archived = journal.readFile(segment);
-      if (archived.kind !== "file") return h.defer("archive changed");
-      scanLines(segment, [archived.bytes], visit);
-    }
-    scanLines(path, view.readActiveChunks(), visit);
-  });
-}
-
-function scanLines(path: string, chunks: Iterable<Uint8Array>, visit: (row: ad.PyObject) => void) {
-  const utf8 = decoder();
-  let first = true;
-  const line = (text: string) => {
-    if (text.includes("\r")) h.defer("ledger has carriage returns");
-    if (first && text.startsWith("\ufeff")) ad.rejectMalformed(path, 1);
-    first = false;
-    if (ad.strip(text) === "") return;
-    const row = ad.pyJsonLoads(text, true);
+function visitLines(lines: Parameters<PrepareReview>[0], visit: (row: ad.PyObject) => void) {
+  for (const { segment, number: line, text } of lines) {
+    if (text.startsWith("\ufeff")) ad.rejectMalformed(segment, line);
+    if (ad.strip(text) === "") continue;
+    const row = ad.historyRow(text, segment, line);
     if (!ad.isDict(row)) return h.defer("malformed review ledger");
     visit(row);
-  };
-  let pending = "";
-  for (const bytes of chunks) {
-    const lines = (pending + utf8.decode(bytes, { stream: true })).split("\n");
-    pending = lines.pop() ?? "";
-    for (const text of lines) line(text);
   }
-  line(pending + utf8.decode());
+}
+
+function scan(
+  path: string,
+  env: h.Env,
+  save: boolean,
+  visit: (row: ad.PyObject) => void,
+): () => boolean {
+  const journal = createReadJournal();
+  const invalidates = (row: Readonly<Record<string, unknown>>) =>
+    !ALWAYS_IRRELEVANT_EVENTS.has(row.event as string);
+  const captured = journal.scanLedger(
+    path,
+    (view) => {
+      const before = captureLedgerRevision(view.real);
+      const read = readReviewLines(view, env, save);
+      // The reader folds CRLF into LF; admission still leaves such a ledger to Python.
+      if (read.carriage) h.defer("ledger has carriage returns");
+      visitLines(read.lines, visit);
+      return { real: view.real, before };
+    },
+    { onRacyLargeArchive: () => undefined },
+  );
+  if (!journal.verify({ invalidates })) h.defer("the ledger changed meanwhile");
+  if (!save) return () => journal.verify({ invalidates });
+  const { before, real } = captured;
+  return () => unaffectedTail(before, captureLedgerRevision(real), real, invalidates);
+}
+
+function sameParent(path: string, parent: string): boolean {
+  try {
+    return realpathSync.native(dirname(path)) === parent;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
 }
 
 function verified(id: ReturnType<ad.PyObject["get"]>, ref: NonNullable<RoundRef["forge"]>) {
@@ -145,7 +168,7 @@ function outsideScope(row: ad.PyObject) {
   if (skill && (event === "review-round" || event === "self-review" || event === "review-cap"))
     unported();
   if (event === "identity-correction") {
-    if (typeof row.get("row_digest") === "string") unported();
+    if (typeof row.get("row_digest") === "string" && !h.withoutPython()) unported();
     return true;
   }
   return skill || event === "gate" || event === "usage" || event === "quota-sample";
@@ -159,7 +182,7 @@ const linked = (
 const planSha = (value: unknown) => ad.strip(h.named(value) ?? "").toLowerCase();
 function planIndex(aliases: ad.Aliases) {
   const implementations = new Set<string>();
-  const bases = new Set<string>();
+  const bases = new Map<string, string>(); // to the first plan reviewed on it
   function visit(row: ad.PyObject, label: string) {
     const base = planSha(row.get("base"));
     const head = planSha(row.get("head"));
@@ -171,12 +194,14 @@ function planIndex(aliases: ad.Aliases) {
     } else if (label.length === 64 || ad.forgeRef(label) || number.test(label)) return;
     const key = JSON.stringify([ledgerProject(row.get("repo"), aliases), local, base]);
     if (row.get("event") === "implementation") implementations.add(key);
-    else if (row.get("event") === "review-round" && implementations.has(key)) bases.add(base);
+    else if (row.get("event") === "review-round" && implementations.has(key)) {
+      if (!bases.has(base)) bases.set(base, local ?? label);
+    }
   }
   return { visit, bases };
 }
 
-function checkTips(git: Git, root: string, bases?: Set<string>) {
+function checkTips(git: Git, root: string, bases?: Map<string, string>) {
   const reason = "target tip requires network or unported policy";
   const tips = new Set<string>();
   for (const remote of ad.remoteNames(git)) {
@@ -189,7 +214,8 @@ function checkTips(git: Git, root: string, bases?: Set<string>) {
     tips.add(ad.strip(tip.text));
   }
   for (const tip of tips) {
-    if (tips.size === 1 && bases?.has(tip) === true) unported();
+    if (tips.size === 1 && bases?.has(tip) === true)
+      h.defer(h.localPlan("unported review history", bases.get(tip)));
     const policy = ad.policyAtCommit(root, tip, git);
     if (policy.errors.length > 0 || policy.invalidFields.size > 0) h.defer(reason);
     if (ad.policyCompatibility(policy) !== undefined) h.defer(reason);
@@ -211,7 +237,14 @@ function shadowCandidate(ref: RoundRef, label: string, id: ReturnType<ad.PyObjec
   );
 }
 
-function history(journal: ReadJournal, path: string, a: h.Row, ref: RoundRef, aliases: ad.Aliases) {
+function history(
+  env: h.Env,
+  path: string,
+  a: h.Row,
+  ref: RoundRef,
+  aliases: ad.Aliases,
+  lines?: Parameters<PrepareReview>[0],
+) {
   const plans = planIndex(aliases);
   const request = w.discoverRowKeys({}, ref.raw);
   const projects = io.sameRefProjects(ref.raw, aliases);
@@ -248,8 +281,10 @@ function history(journal: ReadJournal, path: string, a: h.Row, ref: RoundRef, al
     validateIdentity(ref, row, aliases);
   };
   let hold: string | undefined;
+  let verifyLedger = () => true;
   try {
-    scan(journal, path, visit);
+    if (lines === undefined) verifyLedger = scan(path, env, a.brief !== true, visit);
+    else visitLines(lines, visit);
   } catch (error) {
     if (!(error instanceof io.MalformedRowError)) throw error;
     if (ref.raw === "" || ad.inspectsTarget(a)) return h.defer("malformed review ledger");
@@ -257,13 +292,19 @@ function history(journal: ReadJournal, path: string, a: h.Row, ref: RoundRef, al
   }
   const base = h.named(a.base)?.toLowerCase();
   const overlaps = base !== undefined && (!io.isCommitSha(base) || plans.bases.has(base));
-  if (plans.bases.size > 0 && (!ref.forge || overlaps)) unported();
+  if (plans.bases.size > 0 && (!ref.forge || overlaps))
+    h.defer(
+      h.localPlan(
+        "unported review history",
+        plans.bases.get(base ?? "") ?? [...plans.bases][0]?.[1],
+      ),
+    );
   const admissionHold = (repo: string, names: io.History) => {
     if (!projects.onlyDisjoint(repo, names)) h.defer("cross-project ref requires Python admission");
     return hold;
   };
   const bases = base === undefined && !h.isSet(a.head) ? plans.bases : undefined;
-  return { hold, admissionHold, bases };
+  return { hold, admissionHold, bases, verifyLedger };
 }
 
 function verifyForge(forge: NonNullable<RoundRef["forge"]>, git: Git) {
@@ -289,10 +330,13 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
   const assets = load(journal, ap, env, a.current_harness);
   if (statSync(dirname(path), { throwIfNoEntry: false })?.isDirectory() !== true)
     h.defer("missing review ledger directory");
+  const parent = realpathSync.native(dirname(path));
   const aliases = ad.repoAliases(assets.map);
-  const { hold, admissionHold, bases } = history(journal, path, a, ref, aliases);
+  const { hold, admissionHold, bases, verifyLedger } = rereadOnce(() =>
+    history(env, path, a, ref, aliases),
+  );
   const root = h.isStr(a.repo_dir)
-    ? resolve(cwd, expandUser(a.repo_dir, env.HOME))
+    ? checkoutPath(a.repo_dir, cwd, env.HOME)
     : (io.toplevel({ cwd, env }) ?? cwd);
   const policy = ad.loadPolicy(root, (file) => {
     const read = journal.readFile(join(root, file));
@@ -317,16 +361,46 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
     if (hold !== undefined || (!ref.forge && a.self_review === true)) return undefined;
     const top = existsSync(join(root, ".git")) ? root : io.toplevel({ cwd: root, env });
     if (top === undefined) return h.defer("unsupported review inputs");
-    ad.watchPlainGit(journal, top, env, { mode: "refs", requireFullHistory: true });
+    ad.watchPlainGit(journal, top, env, ROUND_GIT);
     if (a.self_review !== true || (bases?.size ?? 0) > 0) checkTips(git, root, bases);
     return ref.forge ? verifyForge(ref.forge, git) : undefined;
   }
   const identity = inspectGit();
+  let current = verifyLedger;
+  const prepare = (
+    repo: string,
+    lines: Parameters<PrepareReview>[0],
+    fresh: () => boolean,
+  ): void => {
+    const [latest, held] = h.rechecked(() => {
+      const seen = history(env, path, a, ref, aliases, lines);
+      return [seen, seen.admissionHold(ad.aliasRepo(repo, aliases) ?? repo, names)] as const;
+    });
+    if (
+      held !== undefined ||
+      latest.bases?.size !== bases?.size ||
+      (latest.bases !== undefined &&
+        [...latest.bases.keys()].some((base) => bases?.has(base) !== true))
+    )
+      throw new h.Changed("review inputs changed");
+    current = fresh;
+  };
   const verify = (): undefined => {
-    if (!journal.verify({ invalidates: () => true })) throw new h.Changed("review inputs changed");
+    if (!sameParent(path, parent) || !current() || !journal.verify())
+      throw new h.Changed("review inputs changed");
   };
   const heldRepo = hold === undefined ? undefined : project;
-  return { root, assets, admissionHold: admit, git, identity, verify, label: ref.label, heldRepo };
+  return {
+    root,
+    assets,
+    admissionHold: admit,
+    git,
+    identity,
+    verify,
+    prepare,
+    label: ref.label,
+    heldRepo,
+  };
 }
 export type Admission = ReturnType<typeof inspectRound>;
 export const admitRound: typeof inspectRound = inspectRound;

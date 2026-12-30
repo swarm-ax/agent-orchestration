@@ -15,10 +15,11 @@ export function selectCorrection(target: Target, input: Replay): SelectCorrectio
   const { max_rounds, round_counting } = budget;
   const { range } = input;
   return (rounds, subject, caps, ledger) => {
-    if (rounds.some((row) => row.has("cap_decision") || row.has("cap_cycle"))) return unsupported();
     const history = budgetHistory(rounds, subject, ledger);
     const counts = numberedRounds(history, { round_counting });
-    const spend = history.find((_, i) => (counts[i] ?? 0) >= max_rounds);
+    const spend = history.find(
+      (row, i) => !truthy(row.cap_decision) && (counts[i] ?? 0) >= max_rounds,
+    );
     if (!spend) return undefined;
     if (
       !target.fresh ||
@@ -32,7 +33,7 @@ export function selectCorrection(target: Target, input: Replay): SelectCorrectio
     if (run === undefined || ![spend.base, spend.head, spend.implementer].every(truthy))
       return "restore the ordinary review that exhausted max_rounds with its full range and implementer, then retry";
     try {
-      return replay(input, spend, run, caps, subject.repo);
+      return replay(input, spend, run, caps, subject.repo, budget, history);
     } catch (error) {
       if (error instanceof PyValueError) return error.message;
       throw error;

@@ -47,7 +47,7 @@ export interface IdentityPorts {
   /** `_opt_str(a, "assets") or def_assets()`: the local catalog sits next to it. */
   readonly ap: string;
   /** `core._assets_at(ap)`, read again for its providers. */
-  readonly assets: () => ReadonlyMap<string, unknown>;
+  readonly assets: Parameters<typeof configuredPools>[0];
   /** `_review_fix_command(a, repo_dir, repo, ref, base, head)`. */
   readonly fixCommand: (base: unknown, head: unknown) => string;
 }

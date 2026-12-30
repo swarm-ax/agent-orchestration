@@ -77,6 +77,7 @@ const cases = [
     plans: [plan("t-1", reports)],
     env: { AGENT_ORCHESTRATION_HARNESS: "codex", CODEX_THREAD_ID: "codex-1" },
   },
+  { name: "owned coordinator", plans: [plan("t-1", reports)] },
   { name: "phase effort disabled", plans: [plan("t-1")], extra: phase },
 ];
 
@@ -100,13 +101,6 @@ for (const { name, plans, env, extra = [] } of cases)
     });
 
 const unsupported = [
-  {
-    name: "owned coordinator",
-    plans: [plan("t-1", reports)],
-    extra: [],
-    code: 0,
-    oracleText: "ask coordinator parent",
-  },
   {
     name: "unpaired phase",
     plans: [],

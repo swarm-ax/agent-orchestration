@@ -1,5 +1,6 @@
 tell() {
   if [ -n "${node_need:-}" ]; then
+    # shellcheck disable=SC2154 # The entry point supplies scripts.
     printf 'action: %s; %s. Run sh "%s/orch" install on a connected host or follow references/no-python.md\n' "$1" "$node_need" "$scripts" >&2
   else
     printf 'action: %s. Run sh "%s/orch" install on a connected host or follow references/no-python.md\n' "$1" "$scripts" >&2
@@ -13,6 +14,29 @@ manual() {
   exit 1
 }
 
+# A signed engine that cannot be had fails closed: the engine of another
+# fingerprint never runs in its place. No binary is known yet, so the health
+# record's sha256 holds the fingerprint.
+unsigned() {  # reason note action
+  if "$held"; then
+    if [ -n "$id" ]; then version=$(skill_version) target=$host sha=$id; fi
+    outcome "$1"
+  fi
+  printf 'note: %s\naction: %s\n' "$2" "$3" >&2
+  exit 1
+}
+
+rejected() {
+  unsigned provenance "signed engine verification failed for fingerprint $(short_id) (${why:-no usable engine in the signed answer})" \
+    "do not bypass verification; inspect the release attestation or update the skill copy and retry sh \"$scripts/orch\" install"
+}
+
+short_id() { printf '%s' "${id%"${id#????????????}"}"; }
+
+skill_version() {
+  sed -n '1{/^---$/!q;};1d;/^---$/q;s/^  version: *"\([0-9.]*\)" *$/\1/p' "$skill/SKILL.md" 2>/dev/null | sed 1q
+}
+
 # The last outcome of an install that held the lock, as `board` reads it. A
 # failed background install also waits 10 minutes, then 1 hour, and its first
 # failure leaves .told for one later call to report.
@@ -22,15 +46,25 @@ outcome() {
     set -- installed native null
   else
     if "$background" && now=$(date +%s); then
-      printf '%s %s %s\n' $((now + (count ? 3600 : 600))) $((count + 1)) "$1" >"${pending:-$entry}/.retry"
-      [ "$count" != 0 ] || : >"${pending:-$entry}/.told"
+      if [ "$1" = not_published ]; then
+        # Publication takes minutes: retry soon, and leave nothing to report,
+        # not even an earlier failure.
+        rm -f "${pending:-$entry}/.told"
+        printf '%s %s %s\n' $((now + 300)) "$count" "$1" >"${pending:-$entry}/.retry"
+      else
+        printf '%s %s %s\n' $((now + (count ? 3600 : 600))) $((count + 1)) "$1" >"${pending:-$entry}/.retry"
+        [ "$count" != 0 ] || : >"${pending:-$entry}/.told"
+      fi
     fi
     set -- fallback python "\"$1\""
   fi
   [ -n "$target" ] || return 0
   # The record is about the native engine: `board` accepts no other target.
   [ "$target" != node-bundle ] || signed_row "$host" && [ "$target" != node-bundle ] || return 0
-  stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ) && health=$(mktemp "$cache/orch.tmp.XXXXXXXX") || return 0
+  stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ) || return 0
+  # shellcheck disable=SC2154 # The entry point supplies cache.
+  health=$(mktemp "$cache/orch.tmp.XXXXXXXX") || return 0
+  # shellcheck disable=SC2015 # Either the health record write or its publication can fail.
   printf '{"schema":1,"status":"%s","engine":"%s","reason":%s,"version":"%s","target":"%s","sha256":"%s","updated_at":"%s"}\n' \
     "$1" "$2" "$3" "$version" "$target" "$sha" "$stamp" >"$health" && mv -f "$health" "$cache/native.health.json" ||
     rm -f "$health"
@@ -50,7 +84,7 @@ due() {
 }
 
 read_assets_runtime() {
-  choice= engine_pin= what= edit='Make it a readable file' setting=preferences.runtime.engine_install
+  choice='' engine_pin='' what='' edit='Make it a readable file' setting=preferences.runtime.engine_install
   assets=${AGENT_ORCHESTRATION_ASSETS:-${HOME:+$HOME/.config/agent-orchestration/assets.yaml}}
   if [ -z "$assets" ]; then what=assets.yaml edit='Set HOME or AGENT_ORCHESTRATION_ASSETS'; return 1; fi
   [ -e "$assets" ] || [ -h "$assets" ] || return 0
@@ -67,7 +101,7 @@ read_assets_runtime() {
   # a pattern over a long line takes quadratic time.
   ascii=' !"#$%&'\''()*+,./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\]^_`abcdefghijklmnopqrstuvwxyz{|}~-'
   case $- in *f*) glob= ;; *) glob=1; set -f ;; esac
-  seen= bad= IFS='
+  seen='' bad='' IFS='
 '
   for line in $lines; do
     text=${line#*:}
@@ -112,7 +146,7 @@ read_assets_runtime() {
 # `engine: python` forbids it; so does any line naming either word that is not
 # such a plain line or a comment, which sets what and edit for `check`.
 wanted() {
-  choice= engine_pin= what= edit='Make it a readable file' setting=preferences.runtime.engine_install
+  choice='' engine_pin='' what='' edit='Make it a readable file' setting=preferences.runtime.engine_install
   case ${AO_ENGINE_INSTALL:-} in
     auto) return 0 ;;
     ask|off) choice=$AO_ENGINE_INSTALL setting=AO_ENGINE_INSTALL; return 1 ;;
@@ -126,12 +160,15 @@ python_pinned() {
   [ "$engine_pin" = python ]
 }
 
-# The Node bundle to run: with AO_ENGINE_FINGERPRINT the verified one of the signed
-# record, else the scripts/engine.mjs of the skill.
+# The signed engine is the default; AO_ENGINE_FINGERPRINT=0 leaves only engine.txt.
+signed_on() { [ "${AO_ENGINE_FINGERPRINT:-}" != 0 ]; }
+
+# The Node bundle to run: the verified one of the signed record, else a
+# scripts/engine.mjs that an older skill or a fixture carries.
 has_bundle() {
   if [ -z "$bundle" ]; then
     bundle=$scripts/engine.mjs
-    case ${AO_ENGINE_FINGERPRINT:-} in 1|require) bundle=$(signed_bundle) || bundle=$scripts/engine.mjs ;; esac
+    if signed_on; then bundle=$(signed_bundle) || bundle=$scripts/engine.mjs; fi
   fi
   [ -f "$bundle" ] && [ -r "$bundle" ] && [ -s "$bundle" ]
 }
@@ -145,7 +182,7 @@ signed_bundle() {
 # linking node:sqlite with an unclear error. AO_NODE overrides node when it is
 # an absolute path to a usable executable; otherwise it is ignored.
 node_ok() {
-  node_bin= node_ver= node_need=
+  node_bin='' node_ver='' node_need=''
   has_bundle && node_26
 }
 
@@ -154,7 +191,7 @@ node_26() {
 }
 
 node_at_least() {
-  node_bin= node_ver= node_need= node_reason=
+  node_bin='' node_ver='' node_need='' node_reason=''
   if [ -n "${AO_NODE:-}" ]; then
     case $AO_NODE in /*) if usable "$AO_NODE"; then node_bin=$AO_NODE; fi ;; esac
   fi
@@ -195,6 +232,7 @@ run_node_exec() {
   export _AO_NODE_REASON="$1"
   [ "$1" != disabled ] || unset AO_NATIVE
   shift
+  # shellcheck disable=SC2154 # The entry point supplies root.
   if [ -f "$root/engine/bridge.py" ] || [ -f "$root/engine/src/cli.ts" ]; then
     AO_ENGINE_DIR=$root/engine
     export AO_ENGINE_DIR
@@ -241,8 +279,7 @@ try_node_miss() {
       else
         if due; then ready=true; else ready=false; fi
         if [ -f "${pending:-$entry}/.told" ] && rm "${pending:-$entry}/.told" 2>/dev/null; then
-          case $reason in ''|*[!a-z_]*) reason=error ;; esac
-          tell "the background engine download failed ($reason)"
+          tell "$(failure)"
         fi
         if "$ready"; then
           probe=true
@@ -258,6 +295,7 @@ try_node_miss() {
           case $reason in
             offline) node_reason=offline ;;
             sandbox) node_reason=sandbox ;;
+            not_published) node_reason=absent ;;
             *) node_reason=blocked ;;
           esac
         fi
@@ -271,7 +309,11 @@ try_node_miss() {
 # reports the missing engine, as the one that removes .told reports a failure.
 # It prepares the cache folders as an install would.
 asked() {
-  [ ! -e "${pending:-$entry}/.asked" ] && (umask 077; install=true probe=false; safe_install_cache && set -C && : >"${pending:-$entry}/.asked") 2>/dev/null
+  [ ! -e "${pending:-$entry}/.asked" ] && (umask 077; prepare_asked && set -C && : >"${pending:-$entry}/.asked") 2>/dev/null
+}
+
+prepare_asked() {
+  install=true probe=false safe_install_cache
 }
 
 # A miss: start one detached install and let the fallback answer at once. No
@@ -298,14 +340,17 @@ background() {
   fi
   if due; then ready=true; else ready=false; fi
   if [ -f "${pending:-$entry}/.told" ] && rm "${pending:-$entry}/.told" 2>/dev/null; then
-    case $reason in ''|*[!a-z_]*) reason=error ;; esac
-    tell "the background engine download failed ($reason)"
+    tell "$(failure)"
   fi
   "$ready" || return 0
   # A live install holds the lock: a later miss starts nothing until it is old.
   if [ -e "${pending:-$entry}/.install" ] && ! stale "${pending:-$entry}/.install"; then bg_started=true; return 0; fi
   probe=true
   safe_install_cache 2>/dev/null || return 0
+  if lacks_node; then
+    [ "$1" != check ] || tell "$(failure)"
+    return 0
+  fi
   bg_started=true
   # Python closes every inherited descriptor above 2 (sh can name only 0-9) and
   # starts a session of its own, so no harness pipe or wrapper's flock waits for
@@ -348,12 +393,30 @@ nap() {
   fi
 }
 
+# What to tell about the last background failure in $reason.
+failure() {
+  case $reason in
+    (node_missing|node_too_old) printf '%s: %s' "$reason" "$node_first" ;;
+    (not_published) printf 'no signed engine is published yet for this skill copy' ;;
+    (''|*[!a-z_]*) printf 'the background engine download failed (error)' ;;
+    (*) printf 'the background engine download failed (%s)' "$reason" ;;
+  esac
+}
+node_first='Node 18+ is required to verify the signed engine on first install; install Node 18+ or set AO_NODE=/path/to/node'
+
+# Whether the install of a signed engine would stop for lack of Node 18+. Asked
+# before it starts, so that no .retry delays the call after Node is installed.
+lacks_node() {
+  [ -n "$pending" ] && ! legacy_pin || return 1
+  reason=$(node_at_least 18 || printf '%s' "$node_reason")
+  [ -n "$reason" ]
+}
+
 # Clear .told when reporting a failed background install so a later fallback
 # call does not repeat it.
 report_failed() {
   rm -f "${pending:-$entry}/.told" 2>/dev/null || :
-  case $reason in ''|*[!a-z_]*) reason=error ;; esac
-  manual "the background engine download failed ($reason)"
+  manual "$(failure)"
 }
 
 # Detach the shared install into its own session (or process group without
@@ -396,6 +459,7 @@ wait_install() {
   probe=true
   safe_install_cache 2>/dev/null || manual "Python is unavailable; ${problem:-choose a private, owned absolute AO_BIN_CACHE_DIR without symlinks}"
   if [ ! -e "${pending:-$entry}/.install" ] || stale "${pending:-$entry}/.install"; then
+    ! lacks_node || manual "$(failure)"
     spawn_install
   fi
   wait_seconds=${AO_ENGINE_WAIT_SECONDS:-60}
@@ -426,9 +490,10 @@ wait_install() {
 # existing entries. The cache itself and everything below must be ours.
 trusted() {
   [ ! -h "$1" ] || return 1
+  # shellcheck disable=SC2154 # The entry point supplies os.
   case $os in
     Darwin) info=$(stat -f '%u %Lp' "$1") || return 1 ;;
-    *) info=$(stat -c '%u %a' "$1") || return 1 ;;
+    *) info=$(stat -c '%u %a' "$1") || return 1 ;; # portable-shell: GNU stat branch
   esac
   permissions "$1" "$2" "${info% *}" "${info#* }"
 }
@@ -452,6 +517,7 @@ permissions() {
 # is named agent-orchestration or lies below one. A parent such as ~/.cache, a
 # link or another owner's folder is still refused, and the binary is hashed again.
 private() {
+  # shellcheck disable=SC3067 # Supported launcher shells implement test -O.
   { [ "$install" = true ] || "$probe"; } && [ ! -h "$1" ] && [ -O "$1" ] || return 1
   case $1 in */agent-orchestration|*/agent-orchestration/*) "$probe" || chmod go-w "$1" 2>/dev/null ;; *) return 1 ;; esac
 }
@@ -505,8 +571,8 @@ metadata() {
   case $os in
     Darwin) stat -f '%u %Lp %d %i %z %Fm %Fc' "$@" ;;
     *) fmt='%u %a %d %i %s %y %z'
-       if command -v busybox >/dev/null; then TZ=UTC0 exec busybox stat -c "$fmt" "$@"
-       else TZ=UTC0 exec stat -c "$fmt" "$@"; fi ;;
+       if command -v busybox >/dev/null; then TZ=UTC0 exec busybox stat -c "$fmt" "$@" # portable-shell: GNU stat branch
+       else TZ=UTC0 exec stat -c "$fmt" "$@"; fi ;; # portable-shell: GNU stat branch
   esac
 }
 
@@ -522,6 +588,7 @@ verified() {
     set -- "$@" "$dir"
     dir=${dir%/*}
   done
+  # shellcheck disable=SC3067 # Supported launcher shells implement test -O.
   [ -O "$marker" ] || return 1
   rows=$(metadata "$@") || return 1
   uid=${rows%% *}
@@ -543,12 +610,16 @@ verified() {
   IFS= read -r actual <"$marker" && [ "$actual" = "$expected" ]
 }
 
-digest_ok() {
+portable_sha256() {
   if command -v sha256sum >/dev/null; then
-    sum=$(sha256sum <"$1") || return 1
+    sha256sum
   else
-    sum=$(shasum -a 256 <"$1") || return 1
+    shasum -a 256
   fi
+}
+
+digest_ok() {
+  sum=$(portable_sha256 <"$1") || return 1
   [ "${sum%% *}" = "$sha" ] || return 1
   [ -z "$bytes" ] || [ "$(($(wc -c <"$1")))" -eq "$bytes" ]
 }
@@ -564,10 +635,11 @@ publish_pin() {
 
   # Two installers can both decide to rename. If a late marker describes
   # a displaced inode, refresh it from the installed file without downloading.
-  for publication in 1 2 3 4; do
+  for _publication in 1 2 3 4; do
     usable "$native" && trusted "$native" private || return 1
     identity=$(metadata "$native") && digest_ok "$native" || return 1
     tmp=$(mktemp "$entry/.verified.XXXXXXXX") || manual 'cannot create marker' sandbox
+    # shellcheck disable=SC2015 # Any marker write or publication failure needs the same diagnostic.
     printf '%s %s\n' "$sha" "$identity" >"$tmp" && [ ! -d "$marker" ] &&
       mv -f "$tmp" "$marker" || manual 'cannot publish marker' sandbox
     verified && return 0
@@ -617,8 +689,10 @@ fetch_pin() {
     tmp=$tmp.mjs
     mv -f "$staged" "$tmp" || { rm -f "$staged"; manual 'cannot stage the Node bundle' sandbox; }
   fi
+  # shellcheck disable=SC2015 # Both preparation and the self-check must succeed.
   chmod 700 "$tmp" && self_check "$tmp" >/dev/null || manual 'engine self-check failed' skew
   check_sources "$tmp"
+  # shellcheck disable=SC2015 # Both verification and publication must succeed.
   digest_ok "$tmp" && publish_pin || manual 'cannot publish the verified engine' sandbox
 }
 
@@ -655,7 +729,7 @@ take_install_lock() {
   token=$$.$suffix
   trap 'if [ -n "$tmp" ]; then rm -f "$tmp"; fi; if "$held"; then lock_release; fi' EXIT
   trap 'exit 1' HUP INT TERM
-  for attempt in 1 2 3 4; do
+  for _attempt in 1 2 3 4; do
     if lock_create || lock_takeover; then held=true; break; fi
     ! "$background" || exit 0  # a second background caller leaves at once
     sleep 1
@@ -682,10 +756,12 @@ install_pin() {
     signed_row "$host"
   fi
   node_need=
+  # shellcheck disable=SC2015 # Either the allocation or write can fail.
   record=$(mktemp "$entry/skill.XXXXXXXX") && printf '%s\n' "${scripts%/*}" >"$record" ||
     manual 'cannot record the requesting skill folder' sandbox
   # Last, so that a failed install keeps the signed engine in use before it.
   if [ -n "$source_hash" ]; then
+    # shellcheck disable=SC2015 # Any allocation, write, or publication failure needs the same diagnostic.
     tmp=$(mktemp "$cache/orch.tmp.XXXXXXXX") &&
       printf '%s\n' "$answer" | while read -r row; do printf '%s\n' "${row% *}"; done >"$tmp" &&
       [ ! -d "$cache/identity-$id" ] && mv -f "$tmp" "$cache/identity-$id" || manual 'cannot record the signed engine' sandbox
@@ -698,28 +774,47 @@ install_pin() {
 # The engine identity of this folder: SHA-256 of the version in SKILL.md and the
 # sorted marker names, one per line, as skillFingerprint in fingerprint.ts.
 skill_identity() {
+  # Every call of the engine runs this, so only the hash starts a program.
   id=$(
-    cd "$skill" || exit 1
-    skill_version=$(sed -n '1{/^---$/!q;};1d;/^---$/q;s/^  version: *"\([0-9.]*\)" *$/\1/p' SKILL.md 2>/dev/null | sed 1q)
+    cd "$skill" 2>/dev/null && [ -r SKILL.md ] || exit 1
+    LC_ALL=C  # the order of the glob
+    skill_version=
+    {
+      IFS= read -r line && [ "$line" = --- ] || exit 1
+      while IFS= read -r line && [ "$line" != --- ]; do
+        case $line in ('  version:'*'"'*'"'*) ;; (*) continue ;; esac
+        line=${line#'  version:'}
+        line=${line#"${line%%[! ]*}"}
+        line=${line%"${line##*[! ]}"}
+        case $line in ('"'*'"') ;; (*) continue ;; esac
+        line=${line#'"'}
+        line=${line%'"'}
+        case $line in (''|*[!0-9.]*) ;; (*) skill_version=$line; break ;; esac
+      done
+    } <SKILL.md
     [ -n "$skill_version" ] || exit 1
     {
       printf '%s\n' "$skill_version"
       [ -h engine-changes ] || for file in engine-changes/*; do
         name=${file#*/}
-        # The sh of macOS (bash 3.2) ends this substitution at an unpaired parenthesis.
+        # On macOS, bash 3.2 ends this substitution at an unpaired parenthesis.
         case $name in (*[!0-9a-f]*) continue ;; esac
         [ "${#name}" -ge 12 ] && [ "${#name}" -le 64 ] || continue
         [ -f "$file" ] && [ ! -h "$file" ] && [ ! -s "$file" ] || continue
         printf '%s\n' "$name"
-      done | LC_ALL=C sort
+      done
     } | if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi
   ) && id=${id%% *} && [ "${#id}" = 64 ]
 }
 
 # Set answer from the record of this folder, which holds no sizes.
 read_record() {
-  skill_identity && [ -f "$cache/identity-$id" ] && [ ! -h "$cache/identity-$id" ] &&
-    [ -O "$cache/identity-$id" ] && answer=$(cat "$cache/identity-$id")
+  # shellcheck disable=SC3067 # Supported launcher shells implement test -O.
+  { [ -n "$id" ] || skill_identity; } && [ -f "$cache/identity-$id" ] && [ ! -h "$cache/identity-$id" ] &&
+    [ -O "$cache/identity-$id" ] || return 1
+  answer=
+  while read -r row; do answer="$answer$row
+"; done <"$cache/identity-$id"
 }
 
 # Select the row of target $1 in $answer: <version> <target> <sha256> <source_hash>,
@@ -755,7 +850,38 @@ resolve_rows() {
     node_need=
     return 5
   fi
-  answer=$("$node_bin" "$resolver" "$skill" "$id" </dev/null)
+  answered=0
+  ask_resolver || answered=$?
+  # One short retry for a network blip, only where someone waits for the install.
+  if [ "$answered" = 4 ] && ! "$background" && ! legacy_pin && ! cached_signed; then
+    sleep 2
+    answered=0
+    ask_resolver || answered=$?
+  fi
+  return "$answered"
+}
+
+# Whether the record of this folder names a verified engine already here.
+cached_signed() (
+  # shellcheck disable=SC2030 # Only this subshell reads rows without sizes.
+  install=false
+  read_record && signed_row "$host" && verified 2>/dev/null
+)
+
+# Sets answer from the rows of a success, or why from the first line of a failure.
+ask_resolver() {
+  why=
+  said=$("$node_bin" "$resolver" "$skill" "$id" </dev/null 2>&1) || {
+    status=$?
+    case $said in
+      *'orch: engine fingerprint: '*)
+        why=${said#*'orch: engine fingerprint: '}
+        why=${why%%'
+'*} ;;
+    esac
+    return "$status"
+  }
+  answer=$(printf '%s\n' "$said" | grep '^[0-9]') || answer=
 }
 
 no_build() {
@@ -769,12 +895,33 @@ run_signed_cached() {
   run_native "$cached" "$@"
 }
 
+# Whether $version and $sha of an engine.txt row are well formed.
+valid_pin() {
+  case $version in ''|.|..|*[!0-9.]*) return 1 ;; esac
+  case $sha in *[!a-f0-9]*) return 1 ;; esac
+  [ "${#sha}" = 64 ]
+}
+
+# Whether an install without a signed answer may use an engine.txt beside the
+# launcher: its first row for this host must be usable, as main requires.
+legacy_pin() {
+  [ "${AO_ENGINE_FINGERPRINT:-}" != require ] && [ "$host" != node-bundle ] && [ -r "$scripts/engine.txt" ] || return 1
+  (
+    while read -r version target sha; do
+      [ "$target" != "$host" ] || { valid_pin; exit; }
+    done <"$scripts/engine.txt"
+    exit 1
+  )
+}
+
 # Normal calls only read the signed record. On a miss the detached installer
 # resolves it under the same identity lock that the waiter observes.
 signed_engine() {
+  # shellcheck disable=SC2031 # cached_signed changes only its own copy.
   if [ "$install" = false ]; then
+    skill_identity || { id=; return 0; }
     run_signed_cached "$@"
-    skill_identity && pending=$cache/signed/$id
+    pending=$cache/signed/$id
     return 0
   fi
   if "$background" && skill_identity; then
@@ -794,7 +941,7 @@ signed_engine() {
       printf 'ok: the signed engine is already installed\n'
       exit 0
     fi
-    if [ "$AO_ENGINE_FINGERPRINT" != require ] && [ "$host" != node-bundle ] && [ -r "$scripts/engine.txt" ]; then
+    if legacy_pin; then
       printf 'orch: %s (found: %s); using engine.txt\n' "$node_reason" "$node_ver" >&2
       return 0
     fi
@@ -808,25 +955,26 @@ signed_engine() {
       printf 'ok: the signed engine is already installed; the network gave no answer\n'
       exit 0
     fi
-    [ "$AO_ENGINE_FINGERPRINT" != require ] && [ "$host" != node-bundle ] && [ -r "$scripts/engine.txt" ] ||
-      unreachable 'the signed engine answer of this skill folder'
+    legacy_pin || unsigned offline "cannot reach GitHub to verify the signed engine (${why:-no detail from the resolver})" \
+      "check network access and run sh \"$scripts/orch\" install (once cached, orch runs offline)"
     printf 'orch: the network gave no signed engine; using engine.txt\n' >&2
     return 0
   fi
   if [ "$resolved" = 3 ]; then
-    [ "$AO_ENGINE_FINGERPRINT" != require ] || manual 'no signed engine is available for this skill folder'
-    [ "$host" != node-bundle ] || no_build
+    legacy_pin || unsigned not_published "no signed engine is published yet for this skill copy (version $(skill_version), fingerprint $(short_id))" \
+      "wait a few minutes for engine publication to finish and run sh \"$scripts/orch\" install, or run npx skills update agent-orchestration to fetch a published copy"
     printf 'orch: no signed engine for this skill folder; using engine.txt\n' >&2
     return 0
   fi
-  [ "$resolved" = 0 ] && signed_row "$host" || manual 'the signed engine answer for this skill folder was rejected'
+  # shellcheck disable=SC2015 # Either a failed lookup or an invalid row requires the same diagnostic.
+  [ "$resolved" = 0 ] && signed_row "$host" || rejected
   pending=$cache/signed/$id
   safe_cache 2>/dev/null || manual "${problem:-choose a private, owned absolute AO_BIN_CACHE_DIR without symlinks}"
   install_pin
 }
 
 # Commands the engine answers for everyone; delete one here to give it back to Python.
-RELEASED='check item log snapshot'
+RELEASED='check item log snapshot select'
 # Commands only the engine has: never handed to Python.
 ENGINE_ONLY='discover review-pack'
 
@@ -877,10 +1025,11 @@ skill_main() {
     (skill_dispatch "$@") >/dev/null 2>&1 || :
     exit 0
   fi
-  case ${1:-}:${2:-}:${AO_ENGINE_FINGERPRINT:-} in
-    install:--background:1|install:--background:require) skill_dispatch "$@" >/dev/null 2>&1 ;;
-    *) skill_dispatch "$@" ;;
-  esac
+  if [ "${1:-}:${2:-}" = install:--background ]; then
+    skill_dispatch "$@" >/dev/null 2>&1
+  else
+    skill_dispatch "$@"
+  fi
 }
 
 skill_dispatch() {
@@ -896,7 +1045,7 @@ skill_dispatch() {
   skill=${scripts%/*}
   install=false
   bundle=
-  source_hash= bytes= pending= entry= native= target=
+  id='' source_hash='' bytes='' pending='' entry='' native='' target=''
   if [ -n "${1:-}" ] && [ -n "$ENGINE_ONLY" ]; then
     case $1 in *' '*) ;; *) case " $ENGINE_ONLY " in *" $1 "*) engine_only=true ;; esac ;; esac
   fi
@@ -908,6 +1057,7 @@ skill_dispatch() {
     what=
     if [ "${AO_ENGINE:-}" = python ] || python_pinned; then engine_only_fail pin; fi
   fi
+  # shellcheck disable=SC2154 # The entry point supplies platform.
   arch=${platform#* }
   host=
   case "$os-$arch" in
@@ -916,7 +1066,7 @@ skill_dispatch() {
     Darwin-arm64) host=darwin-arm64 ;;
     *)
       if [ "${1:-}" = install ]; then
-        case ${AO_ENGINE_FINGERPRINT:-} in 1|require) node_26 && host=node-bundle ;; esac
+        if signed_on && node_26; then host=node-bundle; fi
         if [ -z "$host" ]; then
           [ "${AO_ENGINE_FINGERPRINT:-}" != require ] || manual "no engine build for $os $arch"
           no_build
@@ -972,14 +1122,12 @@ skill_dispatch() {
     fi
   fi
   problem=
-  case ${AO_ENGINE_FINGERPRINT:-} in 1|require) signed_engine "$@" ;; esac
+  if signed_on; then signed_engine "$@"; fi
   had_pin=false
-  if [ -r "$scripts/engine.txt" ]; then
+  if [ "${AO_ENGINE_FINGERPRINT:-}" != require ] && [ -r "$scripts/engine.txt" ]; then
     while read -r version target sha <&3; do
       [ "$target" = "$host" ] || continue
-      case $version in ''|.|..|*[!0-9.]*) break ;; esac
-      case $sha in *[!a-f0-9]*) break ;; esac
-      [ "${#sha}" = 64 ] || break
+      valid_pin || break
       had_pin=true
       entry=$cache/$version/$target-${sha%"${sha#????????????}"}
       native=$entry/orch
@@ -1006,7 +1154,7 @@ skill_dispatch() {
       break
     done 3<"$scripts/engine.txt"
   fi
-  [ "$install" = false ] || manual 'no engine pin for this host'
+  [ "$install" = false ] || manual 'no engine for this host; unset AO_ENGINE_FINGERPRINT to install the signed engine'
   if [ -n "$pending" ] && ! "$had_pin" && ! "$required"; then engine_miss "$@"; fi
   [ "$required" = false ] || manual 'AO_NATIVE=require needs a verified engine'
   if "$engine_only"; then

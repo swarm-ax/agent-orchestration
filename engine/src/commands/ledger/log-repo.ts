@@ -217,10 +217,17 @@ export function reviewCheckoutRepo(
   return path === undefined ? undefined : derivedName(path, alias);
 }
 
-/** The policy, origin, common Git directory and directory basename of an explicit checkout. */
-export function logCheckoutRepo(where: Where, alias: (name: string) => string): string | undefined {
-  const named = policyAt(where.cwd).fields.get("Repo-name");
-  if (named !== undefined)
+/**
+ * The policy, origin, common Git directory and directory basename of an explicit checkout. A caller
+ * that already read the policy passes it, errors included: Python ignores an invalid `Repo-name`.
+ */
+export function logCheckoutRepo(
+  where: Where,
+  alias: (name: string) => string,
+  policy = policyAt(where.cwd),
+): string | undefined {
+  const named = policy.fields.get("Repo-name");
+  if (named !== undefined && !(policy.typed && !validRepoName(named)))
     return REPO.test(named) ? alias(named) : deferNow("Repo-name needs Python");
   const lookup: LookupAlias = (name) => {
     const mapped = alias(name);

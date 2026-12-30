@@ -211,7 +211,7 @@ void test("F3: check --available @pairs.txt with subset and one sibling matches 
   });
 });
 
-void test("B2b: runCheck does not write the discovery cache before deferring to Python", () => {
+void test("B2b: runCheck does not write the discovery cache before returning", () => {
   withTemp((dir) => {
     const assetsPath = join(dir, "assets.yaml");
     const capPath = join(dir, "cap.json");
@@ -224,7 +224,8 @@ void test("B2b: runCheck does not write the discovery cache before deferring to 
       cwd: dir,
       env,
     });
-    assert.equal(res.status, "defer");
+    assert.equal(res.status, "handled");
+    assert.equal(res.exitCode, 0);
     assert.equal(readDiscoveryCache(cachePath), undefined);
   });
 });

@@ -56,7 +56,10 @@ function sandbox(t: TestContext, adapterBody: string) {
 const adapter = `[ "$*" = 'debug models' ] || exit 1
 printf '%s' '{"models":[{"slug":"gpt-6-2-sol","visibility":"list"}]}'`;
 
-function runNative(argv: string[], options: ReturnType<typeof sandbox>["options"]) {
+function runNative(
+  argv: string[],
+  options: Omit<ReturnType<typeof sandbox>["options"], "env"> & { env: NodeJS.ProcessEnv },
+) {
   return spawnSync(
     process.execPath,
     [
@@ -93,7 +96,7 @@ for (const initial of ["missing", "stale"]) {
     const expected = spawnSync(
       "python3",
       ["-I", oracle.pathname, ...args, "--available", `@${box.cache}`],
-      box.options,
+      { ...box.options, env: { ...box.options.env, _AO_HANDED_OFF: "1" } },
     );
     assert.deepEqual(
       [actual.status, actual.stdout, actual.stderr],
@@ -193,7 +196,7 @@ ${adapter}`,
     const expected = spawnSync(
       "python3",
       ["-I", oracle.pathname, ...selectArgs, "--available", `@${box.cache}`],
-      options,
+      { ...options, env: { ...options.env, _AO_HANDED_OFF: "1" } },
     );
     assert.deepEqual(
       [actual.status, actual.stdout, actual.stderr],
@@ -252,4 +255,25 @@ void test("failed CLI refresh uses a verified snapshot once per hour without pub
   assert.deepEqual([first.status, first.stderr], [0, "note: using stale codex discovery cache\n"]);
   assert.equal(runNative(args, box.options).stderr, "");
   assert.equal(readDiscoveryCache(box.cache)?.captured_at, cache.captured_at);
+});
+
+void test("native select refreshes a fresh T3 ACP capture when its export changes", (t) => {
+  const box = sandbox(t, adapter);
+  const file = join(box.options.cwd, "export.json");
+  const env = {
+    ...box.options.env,
+    AGENT_ORCHESTRATION_HARNESS: undefined,
+    T3_ACP_MCP_ENDPOINT: "http://localhost",
+    T3_ACP_MCP_NODE: "fixture",
+    AO_HARNESS_DISCOVERY_FILE: file,
+  };
+  for (const model of ["gpt-6-2-sol", "gpt-6-1-terra"]) {
+    writeFileSync(
+      file,
+      JSON.stringify({ providers: [{ id: "codex", canRunChildTask: true, models: [model] }] }),
+    );
+    const actual = runNative(args, { ...box.options, env });
+    assert.equal(actual.status, 0, actual.stdout + actual.stderr);
+    assert.deepEqual(readDiscoveryCache(box.cache)?.pairs, [`codex:${model}`]);
+  }
 });

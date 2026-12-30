@@ -1,19 +1,33 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { TestContext } from "node:test";
 
 import { GREEN, OOM, T0 } from "./coordinator-harness.process.test.ts";
 import { sharedSteps, type Input } from "./coordinator.ts";
 import { finalizeLiveCycle, planLiveCycle, type LiveDeps } from "./live.ts";
-import { readWal, writeWalCas, type ActiveWal, type QueueWal } from "./state.ts";
+import {
+  batchWriter,
+  heldBatches,
+  readWal,
+  type ActiveWal,
+  type Lane,
+  type QueueWal,
+} from "./state.ts";
 
 export const DONE = { status: "completed", run_attempt: 1 };
 type Job = typeof OOM;
 type PullSnapshot = Awaited<ReturnType<LiveDeps["github"]["pull"]>>;
-type Over = Partial<PullSnapshot> & { file?: string };
+type Over = Partial<PullSnapshot> & { file?: string; text?: string };
 type Dispatch = { batchId: string | undefined; inputs: Record<string, string> };
 type Hook = "update" | "post-update";
 type LiveFixture = Record<"repo" | "bare", string> & {
@@ -30,23 +44,26 @@ type LiveFixture = Record<"repo" | "bare", string> & {
   labelled: () => number[];
   plan: (runId: number, over?: Partial<Input>) => ReturnType<typeof planLiveCycle>;
   finalize: (runId: number, results?: Input["results"], over?: Partial<Input>) => Promise<string>;
-  probe: (runId: number) => Promise<Input>;
+  planProbe: (runId: number, lane: Lane) => ReturnType<typeof planLiveCycle>;
+  probe: (runId: number, lane?: Lane) => Promise<Input>;
   wal: () => QueueWal | null;
-  active: () => ActiveWal;
-  store: (change: Partial<ActiveWal>) => void;
+  active: (lane?: Lane) => ActiveWal;
+  lanes: () => (Lane | undefined)[];
+  store: (change: Partial<ActiveWal>, lane?: Lane) => void;
   refs: () => string[];
   tip: (ref?: string) => string;
   events: () => string[];
   forget: () => void;
   fail: (...found: Job[]) => void;
   hook: (name: Hook, body: string) => void;
-  moveMain: (file?: string) => string;
+  moveMain: (file?: string, text?: string) => string;
   advance: (ms: number) => number;
 };
 const inputOf = (command: Input["command"], runId: number): Input => ({
   command,
   runId,
   runAttempt: 1,
+  lane: 0,
   batchId: `b${runId}`,
   prNumbers: [],
   bisectDepth: 0,
@@ -72,6 +89,7 @@ export function liveFixture(t: TestContext): LiveFixture {
   const commit = (branch: string, from: string, file: string, text = `${file}\n`) => {
     run(author, "fetch", "-q", "origin");
     run(author, "checkout", "-q", "-B", branch, ...(from === "" ? [] : [`origin/${from}`]));
+    mkdirSync(dirname(join(author, file)), { recursive: true });
     writeFileSync(join(author, file), text);
     run(author, "add", file);
     run(author, "-c", "commit.gpgsign=false", "commit", "-qm", `${file} ${branch}`);
@@ -130,8 +148,9 @@ export function liveFixture(t: TestContext): LiveFixture {
   const runs: LiveFixture["runs"] = new Map();
   let clock = T0;
   let jobs: Job[] = [];
+  const held = () => heldBatches(readWal(repo, "origin").wal);
   const statusBy = (who: string) => (sha: string, status: { state: string; context: string }) => {
-    assert.equal(sha, readWal(repo, "origin").wal?.candidateSha);
+    assert.ok(held().some(({ wal }) => wal.candidateSha === sha));
     return attempt(() => act("postStatus", `status ${status.context}=${status.state} by ${who}`));
   };
   const deps: LiveDeps = {
@@ -139,6 +158,7 @@ export function liveFixture(t: TestContext): LiveFixture {
     now: () => clock,
     steps: sharedSteps,
     runUrl: "https://github.test/run",
+    workflowSha: run(bare, "rev-parse", "main"),
     clean: (text) => text.replaceAll("app-secret", "***"),
     sleep: () => Promise.resolve(act("sleep")),
     actions: {
@@ -176,6 +196,7 @@ export function liveFixture(t: TestContext): LiveFixture {
         return Promise.resolve(true);
       },
       postStatus: statusBy("app"),
+      releasePublished: () => Promise.reject(new Error("no publication was configured")),
       dispatchWorkflow: (file, ref, match, inputs) => {
         act("dispatch", `dispatch ${file} ${ref}`);
         dispatches.push({ batchId: match.batchId, inputs: inputs as Record<string, string> });
@@ -183,10 +204,23 @@ export function liveFixture(t: TestContext): LiveFixture {
       },
     },
   };
-  const active = () => {
-    const { wal } = readWal(repo, "origin");
-    assert.ok(wal !== null && wal.batchId !== null);
-    return wal;
+  const batchOn = (lane?: Lane) => {
+    const found = held().find(({ own }) => lane === undefined || own.lane === lane);
+    assert.ok(found, `no active batch on lane ${lane}`);
+    return found;
+  };
+  const probeInput = (runId: number, lane: Lane) => {
+    const { batchId = "", inputs = {} } =
+      dispatches.findLast((sent) => sent.inputs["lane"] === String(lane)) ?? {};
+    return {
+      ...inputOf("plan", runId),
+      lane,
+      batchId,
+      prNumbers: String(inputs["pr_numbers"]).split(",").map(Number),
+      bisectDepth: Number(inputs["bisect_depth"]),
+      expectedBaseSha: String(inputs["base_sha"]),
+      expectedProbeTree: String(inputs["probe_tree"]),
+    };
   };
   return {
     repo,
@@ -201,10 +235,10 @@ export function liveFixture(t: TestContext): LiveFixture {
     git: (...args) => run(bare, ...args),
     edit,
     hook,
-    open: (number, { file = `f${number}`, ...over } = {}) => {
+    open: (number, { file = `f${number}`, text = `${number}\n`, ...over } = {}) => {
       const baseRef = over.baseRef ?? "main";
       const headRef = `b${number}`;
-      const headSha = commit(headRef, baseRef, file, `${number}\n`);
+      const headSha = commit(headRef, baseRef, file, text);
       const pull: PullSnapshot = {
         number,
         title: `PR ${number}`,
@@ -227,36 +261,33 @@ export function liveFixture(t: TestContext): LiveFixture {
     labelled: () => pulls.filter((p) => p.labels.length > 0).map((p) => p.number),
     plan: (runId, over = {}) => planLiveCycle(deps, { ...inputOf("plan", runId), ...over }),
     finalize: async (runId, results = GREEN, over = {}) => {
-      const candidateSha = String(readWal(repo, "origin").wal?.candidateSha);
+      const batches = held().map(({ wal }) => wal);
+      const batch = batches.find((wal) => wal.validationRunId === runId) ?? batches[0];
+      const candidateSha = String(batch?.candidateSha);
       const input = { ...inputOf("finalize", runId), candidateSha, results, ...over };
       return (await finalizeLiveCycle(deps, input)).join("\n");
     },
-    probe: async (runId) => {
-      const { batchId = "", inputs = {} } = dispatches.at(-1) ?? {};
-      const input: Input = {
-        ...inputOf("plan", runId),
-        batchId,
-        prNumbers: String(inputs["pr_numbers"]).split(",").map(Number),
-        bisectDepth: Number(inputs["bisect_depth"]),
-        expectedBaseSha: String(inputs["base_sha"]),
-        expectedProbeTree: String(inputs["probe_tree"]),
-      };
+    planProbe: (runId, lane) => planLiveCycle(deps, probeInput(runId, lane)),
+    probe: async (runId, lane = 0) => {
+      const input = probeInput(runId, lane);
       const { outputs, lines } = await planLiveCycle(deps, input);
       assert.equal(outputs["has_batch"], "true", lines.join("\n"));
       return input;
     },
     wal: () => readWal(repo, "origin").wal,
-    active,
-    store: (change) => {
+    active: (lane) => batchOn(lane).wal,
+    lanes: () => held().map(({ own }) => own.lane),
+    store: (change, lane) => {
       const { refSha } = readWal(repo, "origin");
-      writeWalCas(repo, "origin", { ...active(), ...change }, refSha);
+      const { wal, own } = batchOn(lane);
+      batchWriter(repo, "origin", own)({ ...wal, ...change }, refSha);
     },
     refs: () => run(bare, "for-each-ref", "--format=%(refname:short)", "refs/heads").split("\n"),
     tip: (ref = "main") => run(bare, "rev-parse", ref),
     events: () => readFileSync(journal, "utf8").split("\n").filter(Boolean),
     forget: () => writeFileSync(journal, ""),
     fail: (...found) => (jobs = found),
-    moveMain: (file = "outside") => commit("main", "main", file),
+    moveMain: (file = "outside", text) => commit("main", "main", file, text),
     advance: (ms) => (clock += ms),
   };
 }

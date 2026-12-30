@@ -126,7 +126,7 @@ function python(box: Sandbox, call: RecordedCall): { action: string; status: num
   const who = ["--role", "reviewer", "--implementer", "claude-opus-5-5", "--available", AVAILABLE];
   const done = spawnSync("python3", ["-I", orch, "select", ...who, ...args], {
     cwd: box.env.cwd,
-    env: box.env.env,
+    env: { ...box.env.env, _AO_HANDED_OFF: "1" },
     encoding: "utf8",
   });
   const line = done.stdout.split("\n").find((text) => text.startsWith("action: "));

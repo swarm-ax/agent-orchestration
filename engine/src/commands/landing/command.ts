@@ -2,6 +2,9 @@
 import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { truthy } from "../review/projection.ts";
+import { safeRef } from "../shared/flat-ref.ts";
+
+export { withoutPython } from "../shared/standalone.ts";
 
 /** Namespace attributes by Python name (`repo_name`, `_repo_spelling`); `_opt_str` ignores non-strings. */
 export type LandArgs = Readonly<Record<string, unknown>>;
@@ -41,7 +44,8 @@ export function commandRef(a: LandArgs, value: string): string {
 /** Puts back the forge URL `--ref` named where an argument after `--ref` is its ledger key. */
 function restoreRef(a: LandArgs, values: string[]): void {
   for (let index = 1; index < values.length; index++)
-    if (values[index - 1] === "--ref") values[index] = commandRef(a, values[index] ?? "");
+    if (values[index - 1] === "--ref")
+      values[index] = safeRef(commandRef(a, values[index] ?? ""), [a["repo"], a["repo_dir"]]);
 }
 
 /** `_orch_command`. */
@@ -52,7 +56,6 @@ export function orchCommand(
   preserve: readonly string[],
 ): string {
   const values = [...args];
-  restoreRef(a, values);
   let names = preserve;
   if (
     command === "followups" &&
@@ -65,6 +68,7 @@ export function orchCommand(
       name === "repo" ? (optStr(a, "_repo_spelling") ?? optStr(a, name)) : optStr(a, name);
     if (value !== undefined) values.push("--" + name.replaceAll("_", "-"), value);
   }
+  restoreRef(a, values);
   const harness = optStr(a, "current_harness");
   const selected = harness === undefined || harness === "" ? [] : ["--harness", harness];
   const argv = ["orch.py", ...selected, command, ...values];

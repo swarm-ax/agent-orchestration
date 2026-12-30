@@ -83,7 +83,8 @@ export function report(
   beforeTierActions?: (hasStalled: boolean) => void,
   itemLabels: Map<string, string> = new Map(),
 ): string[] {
-  const { threads, notes } = conversation(input.rows());
+  const { threads, notes: validationNotes } = conversation(input.rows());
+  const notes = [...(input.notes ?? []), ...validationNotes];
   const listing = notes.length > 0 && input.listing.coverage === "open" ? {} : input.listing;
   const planned = names.some(planFile);
   if (planned && names.some(legacySnapshot)) deferNow("legacy thread snapshots need Python");

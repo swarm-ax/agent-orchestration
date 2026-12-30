@@ -1,11 +1,11 @@
 // `receipts.bind` and the `ok` row of `_dispatch_result`. Under `reviews.lock.sqlite`, only the
 // gate check, read-journal verification and the bind run; relevant changes release the lock and
 // rebuild outside (at most 3 optimistic attempts + 1 serialized fallback).
-import { readFileSync } from "node:fs";
 
 import { AppendFailed } from "../commands/ledger/store.ts";
 import { skillVersion } from "../commands/ops/usage-store.ts";
 import { reviewWriter, type ReviewWrite } from "../commands/review/review-append.ts";
+import { readRegularFile } from "../regular-file.ts";
 import { saveGovernanceCache, type TailInvalidates } from "./dispatch-ledger.ts";
 import type { Accepted } from "./receipt-lookup.ts";
 import {
@@ -16,7 +16,17 @@ import {
   handled,
 } from "./result.ts";
 import { commitDispatchGate } from "./verdict-gate.ts";
-import { withDispatchLocks } from "./verdict-retro.ts";
+import {
+  withDispatchLocks,
+  requireFastLock,
+  tailChanged,
+  sameTarget,
+  trackConflict,
+  type WriteEnv,
+  metered,
+  reviewsLockBudget,
+  ReviewsLockTimeoutError,
+} from "./verdict-lock.ts";
 import { boundRow, checkRow, shadowMark, type Plan } from "./verdict-rows.ts";
 
 const MAX_ATTEMPTS = 3;
@@ -24,18 +34,32 @@ const RETRY_HOLD = "__tail_changed__";
 
 export type ReadyAttempt = {
   plan: Plan;
-  accepted: Accepted;
+  accepted: Pick<Accepted, "assets" | "assetsPath" | "view" | "journal">;
   invalidates: TailInvalidates;
 };
 export type PreparedAttempt = ReadyAttempt | DispatchResult;
-type Committed = { status: "done"; current: ReadyAttempt; write: ReviewWrite; notes: string[] };
+type Committed = {
+  checkFailed?: boolean;
+  status: "done";
+  current: ReadyAttempt;
+  write: ReviewWrite;
+  notes: string[];
+};
 type LoopOutcome = DispatchResult | Committed;
+
+function adviceLabel({ ref, identity }: Plan["subject"]): string {
+  if (!ref.includes("://")) return ref;
+  const { authority, repo_path: path, item_id: item } = identity;
+  if (typeof authority !== "string" || typeof path !== "string" || typeof item !== "string")
+    return "unverified";
+  return `${authority}/${path}#${item}`;
+}
 
 export function adviceOf({ shadow, subject }: Pick<Plan, "shadow" | "subject">): string[] {
   if (shadow === undefined) return [];
   const mark = shadowMark(shadow);
   return [
-    `advisory: ${subject.ref} (${mark.reader}) current=${mark.current} shadow=${mark.shadow}`,
+    `advisory: ${adviceLabel(subject)} (${mark.reader}) current=${mark.current} shadow=${mark.shadow}`,
   ];
 }
 
@@ -45,10 +69,14 @@ const missingTurn = (p: Plan): DispatchResult =>
     action("pass the worker turn ID in --observed or with --worker-run"),
   ]);
 
-function makeWriter({ assets, assetsPath }: Accepted, real: string, env: DispatchEnv): ReviewWrite {
+function makeWriter(
+  { assets, assetsPath }: ReadyAttempt["accepted"],
+  real: string,
+  env: DispatchEnv,
+): ReviewWrite {
   const write = reviewWriter(
     real,
-    { map: assets, text: readFileSync(assetsPath, "utf8") },
+    { map: assets, text: readRegularFile(assetsPath, "utf8") },
     { env: env.env ?? {}, skillVersion: skillVersion() },
   );
   write.check();
@@ -61,85 +89,139 @@ const verifyJournal = (cur: ReadyAttempt): boolean =>
 const appendBound = (w: ReviewWrite, cur: ReadyAttempt): boolean =>
   cur.plan.bound !== undefined ||
   w(
-    boundRow(cur.plan),
+    cur.plan.receipt === null ? (cur.plan.claim ?? tailChanged()) : boundRow(cur.plan),
     () => (verifyJournal(cur) ? undefined : RETRY_HOLD),
     undefined,
-    cur.plan.claim,
+    cur.plan.receipt === null ? undefined : cur.plan.claim,
   ) !== RETRY_HOLD;
 
 function bind(
   cur: ReadyAttempt,
   write: ReviewWrite,
-  env: DispatchEnv,
+  env: WriteEnv,
   hooks: DispatchHooks | undefined,
-): Committed | undefined {
+  beforeVerify?: () => void,
+): LoopOutcome | undefined {
+  const { stop } = cur.plan;
+  if (stop !== undefined) {
+    beforeVerify?.();
+    return verifyJournal(cur) ? handled(stop.exitCode, [action(stop.text)]) : undefined;
+  }
   const notes = commitDispatchGate(
     cur,
     env,
-    () => verifyJournal(cur) && appendBound(write, cur),
+    () => {
+      beforeVerify?.();
+      return verifyJournal(cur) && appendBound(write, cur);
+    },
     hooks?.beforeGateLock,
   );
   return notes === undefined ? undefined : { status: "done", current: cur, write, notes };
 }
 
-function commitLocked(
+// Attempt four rebuilds unlocked and verifies the cached plan only below 5 s of total wait.
+function serialized(
   initial: ReadyAttempt,
-  rebuild: (insideLock: boolean) => PreparedAttempt,
-  env: DispatchEnv,
+  rebuild: () => PreparedAttempt,
+  env: WriteEnv,
   hooks?: DispatchHooks,
 ): LoopOutcome {
-  let [cur, real] = [initial, initial.accepted.view.real];
+  const real = initial.accepted.view.real;
+  requireFastLock(env.lockBudget);
+  if (env.lockMeter !== undefined) env.lockMeter.attempts = MAX_ATTEMPTS + 1;
+  const next = rebuild();
+  if ("status" in next) return next;
+  if (!sameTarget(initial, next)) tailChanged();
+  if (next.plan.run === "") return missingTurn(next.plan);
+  const write = makeWriter(next.accepted, real, env);
+  const box: { out?: LoopOutcome | undefined } = {};
+  withDispatchLocks(real, next.plan.role === "implementer", env.lockBudget, () => {
+    requireFastLock(env.lockBudget);
+    box.out = bind(next, write, env, hooks, () => {
+      requireFastLock(env.lockBudget);
+      hooks?.onReload?.(MAX_ATTEMPTS, true);
+    });
+  });
+  if (box.out === undefined) tailChanged();
+  return box.out;
+}
+
+function directCheck(
+  cur: ReadyAttempt,
+  write: ReviewWrite,
+  env: WriteEnv,
+  hooks?: DispatchHooks,
+): Committed | undefined {
+  let checkFailed = false;
+  const append = () => {
+    try {
+      return (
+        write(checkRow(cur.plan), () => (verifyJournal(cur) ? undefined : RETRY_HOLD)) !==
+        RETRY_HOLD
+      );
+    } catch (error) {
+      if (!(error instanceof AppendFailed)) throw error;
+      checkFailed = true;
+      return true;
+    }
+  };
+  const notes = commitDispatchGate(cur, env, append, hooks?.beforeGateLock);
+  return notes === undefined
+    ? undefined
+    : { status: "done", current: cur, write, notes, checkFailed };
+}
+
+function commitLocked(
+  initial: ReadyAttempt,
+  rebuild: () => PreparedAttempt,
+  env: WriteEnv,
+  hooks?: DispatchHooks,
+): LoopOutcome {
+  let conflicts = 0;
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
     if (env.lockMeter !== undefined) env.lockMeter.attempts = attempt + 1;
-    if (attempt > 0) {
-      hooks?.onReload?.(attempt, false);
-      const next = rebuild(false);
-      if ("status" in next) return next;
-      [cur, real] = [next, next.accepted.view.real];
-    }
-    if (cur.plan.run === "") return missingTurn(cur.plan);
+    if (attempt > 0) hooks?.onReload?.(attempt, false);
+    const cur = attempt === 0 ? initial : rebuild();
+    if ("status" in cur) return cur;
+    if (cur.plan.run === "" && cur.plan.receipt !== null) return missingTurn(cur.plan);
+    const real = cur.accepted.view.real;
     const write = makeWriter(cur.accepted, real, env);
     hooks?.beforeLock?.(attempt);
     if (!verifyJournal(cur)) continue;
-    const box: { out?: Committed | undefined } = {};
-    const body = () => {
+    const box: { out?: LoopOutcome | undefined } = {};
+    if (cur.plan.receipt === null && cur.plan.slot === undefined) {
+      const committed = directCheck(cur, write, env, hooks);
+      if (committed !== undefined) return committed;
+      continue;
+    }
+    withDispatchLocks(real, cur.plan.role === "implementer", env.lockBudget, () => {
       hooks?.insideLock?.(attempt);
-      box.out = bind(cur, write, env, hooks);
-    };
-    withDispatchLocks(real, cur.plan.role === "implementer", body, env.lockMeter);
+      const tracked = trackConflict(initial, cur, () => conflicts++);
+      box.out = bind(tracked, write, env, hooks);
+    });
     if (box.out !== undefined) return box.out;
   }
-  const heldRetro = cur.plan.role === "implementer";
-  const box: { out?: LoopOutcome | undefined } = {};
-  if (env.lockMeter !== undefined) env.lockMeter.attempts = MAX_ATTEMPTS + 1;
-  const fallback = () => {
-    hooks?.onReload?.(MAX_ATTEMPTS, true);
-    const next = rebuild(true);
-    if ("status" in next) box.out = next;
-    else if (next.plan.role === "implementer" && !heldRetro) throw new Error("retro lock");
-    else if (next.accepted.view.real !== real) throw new Error("ledger moved");
-    else if (next.plan.run === "") box.out = missingTurn(next.plan);
-    else {
-      const write = makeWriter(next.accepted, real, env);
-      box.out = bind(next, write, env, hooks);
-      if (box.out === undefined) throw new Error("tail changed");
-    }
-  };
-  withDispatchLocks(real, heldRetro, fallback, env.lockMeter);
-  if (box.out === undefined) throw new Error("no outcome");
-  return box.out;
+  if (conflicts !== MAX_ATTEMPTS) tailChanged();
+  return serialized(initial, rebuild, env, hooks);
 }
 
 export function record(
   initial: ReadyAttempt,
-  rebuild: (insideLock: boolean) => PreparedAttempt,
+  rebuild: () => PreparedAttempt,
   env: DispatchEnv,
   hooks?: DispatchHooks,
 ): DispatchResult {
   let outcome: LoopOutcome;
   try {
-    outcome = commitLocked(initial, rebuild, env, hooks);
+    const lockBudget = env.lockBudget ?? reviewsLockBudget(env.env ?? {});
+    outcome = metered(lockBudget, env.lockMeter, () =>
+      commitLocked(initial, rebuild, { ...env, lockBudget }, hooks),
+    );
   } catch (error) {
+    if (error instanceof ReviewsLockTimeoutError)
+      return handled(1, [
+        action(`${error.message}; check active orch processes and rerun dispatch-check`),
+      ]);
     if (!(error instanceof AppendFailed)) throw error;
     return handled(1, [action("restore ledger access and rerun dispatch-check")]);
   }
@@ -151,9 +233,10 @@ export function record(
     missing.length === 0
       ? "dispatch-check: ok"
       : `dispatch-check: unverified (${missing.join(", ")})`;
-  let checkFailed = false;
+  let checkFailed = outcome.checkFailed === true;
   try {
-    outcome.write(checkRow(plan), () => undefined);
+    if (plan.receipt !== null || plan.slot !== undefined)
+      outcome.write(checkRow(plan), () => undefined);
   } catch {
     checkFailed = true;
   }
@@ -165,14 +248,27 @@ export function record(
       ...outcome.notes,
       action("restore ledger access and rerun the same check"),
     ]);
+  const recorded =
+    plan.adopted === undefined
+      ? []
+      : [
+          `recorded turn: ${plan.adopted}; pass this exact spelling to later --run-id and --complete-event flags`,
+        ];
   if (missing.length > 0) {
     const extra = plan.advisory === undefined ? [] : [plan.advisory];
     return handled(0, [
       ...advice,
       status,
       ...extra,
+      ...recorded,
       action("record the unverified settings in the report"),
     ]);
   }
-  return handled(0, [...advice, status, ...outcome.notes, action("none; dispatch verified")]);
+  return handled(0, [
+    ...advice,
+    status,
+    ...outcome.notes,
+    ...recorded,
+    action("none; dispatch verified"),
+  ]);
 }

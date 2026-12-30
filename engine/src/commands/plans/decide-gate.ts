@@ -15,9 +15,13 @@ export function plansHaveDecisions(
   env: PlansEnv,
   current: Plan,
   hasDecisions: (plan: Pick<Plan, "lines" | "plain" | "span">) => boolean,
+  plansDir?: string,
 ): boolean {
   if (hasDecisions(current)) return true;
-  const pdir = join(dirname(resolve(env.cwd, env.assetsPath)), "plans");
+  const pdir =
+    plansDir === undefined
+      ? join(dirname(resolve(env.cwd, env.assetsPath)), "plans")
+      : resolve(env.cwd, plansDir);
   let entries: string[];
   try {
     entries = readdirSync(pdir);

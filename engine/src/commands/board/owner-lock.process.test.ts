@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -15,11 +16,19 @@ import test from "node:test";
 
 import { guarded, handled } from "../selection/types.ts";
 import { runBoard, runSnapshot } from "./entry.ts";
-import { casCommit, casWrite, checkLockFile, findFlock, pyJson, pyRepr } from "./owner-lock.ts";
+import {
+  casCommit,
+  casWrite,
+  checkLockFile,
+  LOCK_SUFFIX,
+  pyJson,
+  pyRepr,
+  touchLock,
+} from "./owner-lock.ts";
 import { parseJson, readState } from "./read.ts";
 
 // Parity and lock tests for board-1a: AO_BUILD_* build stamps against the checkout's Python,
-// and the POSIX `flock` CAS helper (`owner-lock.ts`).
+// and the SQLite CAS helper (`owner-lock.ts`).
 const root = new URL("../../../../", import.meta.url).pathname;
 const orch = join(root, "skills/agent-orchestration/scripts/orch.py");
 const MTIME = new Date("2026-03-04T00:00:00.5Z");
@@ -213,6 +222,10 @@ void test("owner-lock pyJson, pyRepr, readState, and parseJson", () => {
       defers(() => checkLockFile(fifo)),
       "defer",
     );
+    const touched = join(box, "touched" + LOCK_SUFFIX);
+    assert.equal(existsSync(touched), false);
+    touchLock(touched);
+    assert.equal(existsSync(touched), true);
   } finally {
     rmSync(box, { recursive: true, force: true });
   }
@@ -221,22 +234,20 @@ void test("owner-lock pyJson, pyRepr, readState, and parseJson", () => {
 void test("owner-lock casWrite handles absent, match, and concurrent retry", () => {
   const box = mkdtempSync(join(tmpdir(), "board-1a-cas-"));
   try {
-    const flock = findFlock();
     const state = join(box, "state.json");
     const initial = readState(state, "{}");
-    assert.equal(casWrite(flock, state, initial, '{"a": 1}\n'), "ok");
+    assert.equal(casWrite(state, initial, '{"a": 1}\n'), "ok");
     assert.equal(readFileSync(state, "utf8"), '{"a": 1}\n');
     // Stale "absent" baseline must retry instead of overwriting.
-    assert.equal(casWrite(flock, state, initial, '{"stale": true}\n'), "retry");
+    assert.equal(casWrite(state, initial, '{"stale": true}\n'), "retry");
     assert.equal(readFileSync(state, "utf8"), '{"a": 1}\n');
     const loaded = readState(state, "{}");
-    assert.equal(casWrite(flock, state, loaded, '{"a": 2}\n'), "ok");
-    assert.equal(casWrite(flock, state, loaded, '{"stale": true}\n'), "retry");
+    assert.equal(casWrite(state, loaded, '{"a": 2}\n'), "ok");
+    assert.equal(casWrite(state, loaded, '{"stale": true}\n'), "retry");
     assert.equal(readFileSync(state, "utf8"), '{"a": 2}\n');
     // casCommit re-reads on CAS mismatch and preserves concurrent updates.
     let first = true;
     const err = casCommit(
-      flock,
       state,
       "{}",
       loaded,
@@ -257,63 +268,71 @@ void test("owner-lock casWrite handles absent, match, and concurrent retry", () 
   }
 });
 
-void test("owner-lock waits for a concurrent Python flock and merges both owners", async () => {
-  const box = mkdtempSync(join(tmpdir(), "board-1a-flock-"));
+void test("owner-lock waits for a concurrent SQLite lock and merges both owners", async () => {
+  const { waitForClose } = await import("../../../tooling/test-child.ts");
+  const box = mkdtempSync(join(tmpdir(), "board-1a-sqlite-"));
+  const lockDbUrl = new URL("../shared/lock-db.ts", import.meta.url).href;
   try {
     const state = join(box, ".skill-versions.json");
-    const lock = state + ".lock";
+    const lock = state + LOCK_SUFFIX;
     writeFileSync(state, '{"owner-0": "0.145.0"}\n');
-    const flock = findFlock();
     const raw = readState(state, "{}");
     const loaded = parseJson(raw.text);
     const holder = spawn(
-      "python3",
+      process.execPath,
       [
-        "-c",
+        "--input-type=module",
+        "-e",
         [
-          "import fcntl, json, sys, time",
-          "state, lock = sys.argv[1:3]",
-          "with open(lock, 'a+b') as fh:",
-          "  fcntl.flock(fh.fileno(), fcntl.LOCK_EX)",
-          "  print('locked', flush=True)",
-          "  time.sleep(0.25)",
-          "  with open(state, encoding='utf-8') as src: data = json.load(src)",
-          "  data['owner-py'] = '0.145.0'",
-          "  with open(state, 'w', encoding='utf-8') as dst: json.dump(data, dst, sort_keys=True); dst.write('\\n')",
+          `import { readFileSync, writeFileSync } from "node:fs";`,
+          `import { holdLockDb } from ${JSON.stringify(lockDbUrl)};`,
+          `const [state, lock] = process.argv.slice(1);`,
+          `const held = holdLockDb(lock);`,
+          `try {`,
+          `  process.stdout.write("locked\\n");`,
+          `  await new Promise((r) => setTimeout(r, 250));`,
+          `  const data = JSON.parse(readFileSync(state, "utf8"));`,
+          `  data["owner-other"] = "0.145.0";`,
+          `  writeFileSync(state, JSON.stringify(data) + "\\n");`,
+          `} finally { held.release(); }`,
         ].join("\n"),
         state,
         lock,
       ],
       { stdio: ["ignore", "pipe", "pipe"] },
     );
-    await new Promise<void>((resolveReady, rejectReady) => {
-      let buf = "";
-      holder.stdout.on("data", (chunk: Buffer) => {
-        buf += chunk.toString("utf8");
-        if (buf.includes("locked")) resolveReady();
+    let err: unknown;
+    let code: number | null;
+    try {
+      await new Promise<void>((resolveReady, rejectReady) => {
+        let buf = "";
+        holder.stdout.on("data", (chunk: Buffer) => {
+          buf += chunk.toString("utf8");
+          if (buf.includes("locked")) resolveReady();
+        });
+        holder.once("error", rejectReady);
+        holder.once("exit", (exitCode) => {
+          if (!buf.includes("locked")) rejectReady(new Error(`holder exited early: ${exitCode}`));
+        });
       });
-      holder.once("error", rejectReady);
-      holder.once("exit", (code) => {
-        if (!buf.includes("locked")) rejectReady(new Error(`holder exited early: ${code}`));
-      });
-    });
-    const err = casCommit(
-      flock,
-      state,
-      "{}",
-      raw,
-      loaded,
-      (cur) => pyJson({ ...cur, "owner-ts": "0.145.0" }, true) + "\n",
-      "failed",
-    );
-    const code = await new Promise<number | null>((resolveExit) =>
-      holder.once("exit", resolveExit),
-    );
+      err = casCommit(
+        state,
+        "{}",
+        raw,
+        loaded,
+        (cur) => pyJson({ ...cur, "owner-ts": "0.145.0" }, true) + "\n",
+        "failed",
+      );
+      ({ code } = await waitForClose(holder));
+    } finally {
+      if (holder.exitCode === null && holder.signalCode === null) holder.kill();
+      await waitForClose(holder);
+    }
     assert.equal(code, 0);
     assert.equal(err, undefined);
     assert.deepEqual(JSON.parse(readFileSync(state, "utf8")), {
       "owner-0": "0.145.0",
-      "owner-py": "0.145.0",
+      "owner-other": "0.145.0",
       "owner-ts": "0.145.0",
     });
   } finally {

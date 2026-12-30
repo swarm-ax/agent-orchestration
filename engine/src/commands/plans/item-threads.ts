@@ -1,7 +1,6 @@
 import { basename, join, relative } from "node:path";
 
 import { utf8Io } from "../../host/text.ts";
-import { pythonRegex } from "../../parity/regex.ts";
 import type { Flags, Rules } from "../shared/argv.ts";
 import { mayColourUsage } from "../shared/help.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
@@ -9,10 +8,9 @@ import { quoted } from "./hold.ts";
 import { afterIds, cellOf, isThreadId } from "./item-meta.ts";
 import { namesPlan, type Plan, type PlansEnv } from "./plan-file.ts";
 import type { Row } from "./table.ts";
+import { HARNESS_TAG, SESSION_ID, storedTags } from "./thread-tags.ts";
 
-const HARNESS_TAG = pythonRegex(String.raw`^[a-z0-9][a-z0-9._-]*\Z`);
-// What `str(uuid.UUID(value)) == value` accepts.
-const SESSION_ID = pythonRegex(String.raw`^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\Z`);
+export { storedTags };
 
 /** The `item <mode> <plan>` words. */
 export const MODES = new Set(["sync", "handoff", "ready", "lifecycle"]);
@@ -82,26 +80,6 @@ export function badThreads({ ids, harness, replace }: ThreadFlags): string | und
 /** `dict.fromkeys(t for t in a.thread if t)` as the Threads cell. */
 export const threadsCell = (ids: readonly string[]): string =>
   [...new Set(ids.filter(Boolean))].join(", ");
-
-/** The harness tags a row holds for its own threads (`_item_rows`). */
-export function storedTags(raw: string, threads: readonly string[]): Map<string, string> {
-  const tags = new Map<string, string>();
-  if (raw === "") return tags;
-  let stored: unknown;
-  try {
-    stored = JSON.parse(raw);
-  } catch {
-    // Python's reader takes `NaN` and friends, so an unread cell is not known to be empty.
-    return deferNow("invalid Thread harnesses cell");
-  }
-  if (typeof stored !== "object" || stored === null || Array.isArray(stored)) return tags;
-  const held = new Map<string, unknown>(Object.entries(stored));
-  for (const id of threads) {
-    const tag = held.get(id);
-    if (typeof tag === "string" && HARNESS_TAG.test(tag)) tags.set(id, tag);
-  }
-  return tags;
-}
 
 /** `json.dumps(tags, ensure_ascii=False)`; no tags is an empty cell. */
 const dumpTags = (tags: ReadonlyMap<string, string>): string =>

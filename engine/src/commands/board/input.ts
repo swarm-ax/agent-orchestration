@@ -10,7 +10,12 @@ type Listing = { harness?: string; coverage?: string };
 /** The raw rows of an input and the row keys the tick's guard checks before any row is parsed. */
 type Plain = { raw: readonly unknown[]; texts: readonly string[]; stamps: readonly string[] };
 /** The rows of a conversation input and its listing, or the oracle's refusal. */
-export type Rows = { rows: () => unknown[]; listing: Listing; plain: Plain };
+export type Rows = {
+  rows: () => unknown[];
+  listing: Listing;
+  plain: Plain;
+  notes?: readonly string[];
+};
 export type Input = Rows | { fault: string };
 
 /** A conversation snapshot file must be an object whose `threads` is an array. */

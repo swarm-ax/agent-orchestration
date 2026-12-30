@@ -1,13 +1,18 @@
+import { setTimeout } from "node:timers/promises";
+
 import { redact } from "./git-ops.ts";
+import { restReads, type RestWindow } from "./rest-reads.ts";
 import { DEFAULT_CONFIG as CONFIG, type PullSnapshot } from "./types.ts";
 type Options = Record<"repo" | "token", string> &
   Partial<{
     transport: (url: string, init: RequestInit) => Promise<Response>;
-    sleep: (ms: number) => Promise<unknown>;
+    sleep: (ms: number, signal?: AbortSignal) => Promise<unknown>;
     now: () => number;
     retryBudgetMs: number;
     baseDelayMs: number;
   }>;
+export type CommitStatus = Record<"state" | "context" | "description", string> &
+  Partial<Record<"target_url", string>>;
 export class GitHubError extends Error {
   readonly status: number;
   constructor(status: number, message: string) {
@@ -15,16 +20,24 @@ export class GitHubError extends Error {
     this.status = status;
   }
 }
+export class WaitDeadlineError extends Error {
+  constructor() {
+    super("land queue wait timed out");
+  }
+}
+type RestPage<T> = { data: T; link: string | null };
 type Page<T> = { nodes: T[]; pageInfo: { hasNextPage: boolean; endCursor: string } };
 type Node = Omit<PullSnapshot, "labels"> & {
   labels: { nodes: { name: string }[] };
   reviewThreads: Page<{ isResolved: boolean }>;
   timelineItems: { nodes: { createdAt: string; label: { name: string } }[] };
 };
+const UNSTARTED = ["queued", "pending", "waiting", "requested"];
 const PAGE = "pageInfo{hasNextPage endCursor}";
+const THREADS = `reviewThreads(first:100){${PAGE} nodes{isResolved}}`;
 const FIELDS = `number title body state isDraft isFork:isCrossRepository headSha:headRefOid
 headRef:headRefName baseRef:baseRefName labels(first:100){nodes{name}}
-reviewThreads(first:100){${PAGE} nodes{isResolved}}
+${THREADS}
 timelineItems(last:100,itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt label{name}}}}`;
 const OPEN = `pullRequests(states:OPEN,first:50,after:$after){${PAGE} nodes{${FIELDS}}}`;
 const inRepo = (vars: string, body: string) =>
@@ -41,66 +54,143 @@ function snapshot({ labels, reviewThreads, timelineItems, ...pull }: Node): Pull
     queuedAt: Date.parse(queued?.createdAt ?? ""),
   };
 }
+const isRateLimit = (errors: unknown) =>
+  Array.isArray(errors) &&
+  errors.some((e: { type?: unknown } | null) => /^RATE_LIMIT(?:ED)?$/u.test(String(e?.type)));
+const rateLimited = ({ status, headers }: Response, detail: string) =>
+  status === 429 ||
+  (status === 403 &&
+    (headers.has("retry-after") ||
+      headers.get("x-ratelimit-remaining") === "0" ||
+      /rate limit/iu.test(detail)));
+
 function retryHint(response: Response, detail: string, now: number): number | undefined {
   const { status, headers } = response;
   const spent = headers.get("x-ratelimit-remaining") === "0";
   const after = headers.get("retry-after");
-  const told = after !== null || spent || /rate limit/iu.test(detail);
-  const limited = status === 429 || (status === 403 && told);
-  if (status < 500 && !limited) return undefined;
+  if (status < 500 && !rateLimited(response, detail)) return undefined;
   if (after !== null)
     return /^\d+$/u.test(after) ? Number(after) * 1000 : Date.parse(after) - now || 0;
   if (spent) return Number(headers.get("x-ratelimit-reset")) * 1000 - now || 0;
   return /secondary rate/iu.test(detail) ? 60_000 : 0;
 }
+function requestTimeoutMs(timeLeft: number, retryLeft: number): number {
+  if (timeLeft <= 0) throw new WaitDeadlineError();
+  return Math.max(0, Math.min(30_000, timeLeft, retryLeft));
+}
+
 function build(options: Options) {
   const { repo, token, transport = fetch, retryBudgetMs = 240_000, baseDelayMs = 1000 } = options;
   const { now = Date.now } = options;
-  const sleep = options.sleep ?? ((ms: number) => new Promise((done) => setTimeout(done, ms)));
+  const sleep =
+    options.sleep ?? ((ms: number, signal?: AbortSignal) => setTimeout(ms, undefined, { signal }));
   const clean = (text: string) => redact(text.replaceAll(token, "***")).slice(0, 500);
   const [owner, name] = repo.split("/");
   const api = `/repos/${repo}`;
-  const cache = new Map<string, { etag: string; data: unknown }>();
-  async function request<T>(verb: string, path: string, body?: object, retry = verb !== "POST") {
+  const cache = new Map<string, RestPage<unknown> & { etag: string }>();
+  async function requestPage<T>(
+    verb: string,
+    path: string,
+    body?: object,
+    retry = verb !== "POST",
+    window?: RestWindow,
+  ): Promise<RestPage<T>> {
     const url = `https://api.github.com${path}`;
     const cached = verb === "GET" ? cache.get(url) : undefined;
     const headers = { accept: "application/vnd.github+json", authorization: `Bearer ${token}` };
     if (cached) Object.assign(headers, { "if-none-match": cached.etag });
-    const deadline = now() + retryBudgetMs;
+    const started = now();
+    const deadline = started + retryBudgetMs;
+    const readDeadline = window?.deadline ?? Infinity;
+    let attemptDeadline = deadline;
     for (let delay = baseDelayMs; ; delay = Math.min(2 * delay, 30_000)) {
-      let status = 0;
-      let detail: string;
-      let hint: number | undefined = 0;
-      try {
-        const init = { method: verb, headers, body: body ? JSON.stringify(body) : null };
-        const left = Math.max(0, Math.min(30_000, deadline - now()));
-        const response = await transport(url, { ...init, signal: AbortSignal.timeout(left) });
-        if (response.status === 304 && cached) return cached.data as T;
-        detail = await response.text();
-        ({ status } = response);
-        if (response.ok) {
-          const data: unknown = detail ? JSON.parse(detail) : null;
-          const etag = response.headers.get("etag");
-          if (verb === "GET" && etag !== null) cache.set(url, { etag, data });
-          return data as T;
-        }
-        hint = retryHint(response, detail, now());
-      } catch (error) {
-        [detail, status, hint] = [String(error), 0, 0];
-      }
+      window?.signal.throwIfAborted();
+      const current = now();
+      const timeLeft = readDeadline - current;
+      const left = requestTimeoutMs(timeLeft, attemptDeadline - current);
+      const timeout = AbortSignal.timeout(left);
+      const signal = window === undefined ? timeout : AbortSignal.any([timeout, window.signal]);
+      const init = { method: verb, headers, body: body ? JSON.stringify(body) : null, signal };
+      const result = await attempt<T>(url, init, cached);
+      window?.signal.throwIfAborted();
+      if (result.ok) return result.page;
+      const { status, detail, hint, limited } = result;
       const summary = `GitHub ${verb} ${path} failed (${status}): ${clean(detail)}`;
-      const wait = Math.max(delay, hint ?? 0);
-      const give = !retry || hint === undefined || wait >= deadline - now();
-      if (!give) await sleep(wait);
-      if (give || now() >= deadline) throw new GitHubError(status, summary);
+      if (!retry || hint === undefined) throw new GitHubError(status, summary);
+      if (window !== undefined && status === 0 && timeout.aborted && left === Math.max(0, timeLeft))
+        throw new WaitDeadlineError();
+      attemptDeadline = window !== undefined && limited ? started + 3_700_000 : deadline;
+      await pauseBeforeRetry(
+        Math.max(delay, hint),
+        attemptDeadline,
+        window,
+        new GitHubError(status, summary),
+      );
     }
   }
+  async function pauseBeforeRetry(
+    wait: number,
+    retryDeadline: number,
+    window: RestWindow | undefined,
+    error: GitHubError,
+  ) {
+    const readDeadline = window?.deadline ?? Infinity;
+    const remaining = Math.min(readDeadline, retryDeadline) - now();
+    if (wait >= remaining) {
+      if (readDeadline > retryDeadline) throw error;
+      if (remaining > 0) await sleep(remaining, window?.signal);
+      throw new WaitDeadlineError();
+    }
+    await sleep(wait, window?.signal);
+    if (now() >= readDeadline) throw new WaitDeadlineError();
+    if (now() >= retryDeadline) throw error;
+  }
+  async function attempt<T>(
+    url: string,
+    init: RequestInit,
+    cached: (RestPage<unknown> & { etag: string }) | undefined,
+  ) {
+    try {
+      const response = await transport(url, init);
+      if (response.status === 304 && cached)
+        return { ok: true, page: cached as RestPage<T> } as const;
+      const detail = await response.text();
+      if (!response.ok)
+        return {
+          ok: false,
+          status: response.status,
+          detail,
+          hint: retryHint(response, detail, now()),
+          limited: rateLimited(response, detail),
+        } as const;
+      const data: unknown = detail ? JSON.parse(detail) : null;
+      const etag = response.headers.get("etag");
+      const page = { data, link: response.headers.get("link") };
+      if (init.method === "GET") {
+        if (etag === null) cache.delete(url);
+        else cache.set(url, { ...page, etag });
+      }
+      return { ok: true, page: page as RestPage<T> } as const;
+    } catch (error) {
+      return { ok: false, status: 0, detail: String(error), hint: 0, limited: false } as const;
+    }
+  }
+  const request = async <T>(verb: string, path: string, body?: object, retry?: boolean) =>
+    (await requestPage<T>(verb, path, body, retry)).data;
   async function query<T>(text: string, variables: object): Promise<T> {
     const body = { query: text, variables: { owner, name, ...variables } };
     type Result = { data?: { repository: T }; errors?: unknown };
     const result = await request<Result>("POST", "/graphql", body, true);
     if (result.errors === undefined && result.data) return result.data.repository;
-    throw new Error(`GitHub GraphQL failed: ${clean(JSON.stringify(result.errors ?? "no data"))}`);
+    const cause = isRateLimit(result.errors) ? "failed (rate limit exhausted)" : "failed";
+    throw new Error(
+      `GitHub GraphQL ${cause}: ${clean(JSON.stringify(result.errors ?? "no data"))}`,
+    );
+  }
+  async function threads(number: number) {
+    const text = inRepo("$number:Int!", `pullRequest(number:$number){${THREADS}}`);
+    type Found = { pullRequest: Pick<Node, "reviewThreads"> };
+    return (await query<Found>(text, { number })).pullRequest.reviewThreads;
   }
   const workflowPath = (file: string, leaf: string) =>
     `${api}/actions/workflows/${encodeURIComponent(file)}/${leaf}`;
@@ -115,6 +205,8 @@ function build(options: Options) {
     throw new Error(`GitHub GET ${path} exceeded ${cap} pages`);
   }
   type Match = { batchId?: string; headSha?: string; sinceMs?: number; dispatchedAtMs?: number };
+  // `confirm` rejects to stop the dispatch; no dispatch is sent after `deadline`.
+  type Dispatch = Match & { deadline?: number; confirm?: () => Promise<void> };
   type Run = Record<"created_at" | "head_sha", string> &
     Partial<Record<"display_title" | "name", string>> & { id: number };
   async function findDispatchedRun(file: string, ref: string, match: Match) {
@@ -130,6 +222,18 @@ function build(options: Options) {
         : named(run.display_title ?? run.name ?? "").includes(batchId));
     return (await search(workflowPath(file, `runs?${filters}&`), matches, 5))?.id;
   }
+  async function wakeWorkflow(file: string, ref: string): Promise<"waiting" | "dispatched"> {
+    const path = `${workflowPath(file, "runs")}?branch=${encodeURIComponent(ref)}&per_page=20`;
+    const { workflow_runs } = await request<{ workflow_runs: { status: string }[] }>("GET", path);
+    if (workflow_runs.some(({ status }) => UNSTARTED.includes(status))) return "waiting";
+    await request("POST", workflowPath(file, "dispatches"), { ref });
+    return "dispatched";
+  }
+  const optional = <T>(path: string): Promise<T | undefined> =>
+    request<T>("GET", path).catch((error: unknown) => {
+      if (error instanceof GitHubError && error.status === 404) return undefined;
+      throw error;
+    });
   const patch = (number: number, body: object) => request("PATCH", `${api}/pulls/${number}`, body);
   const tolerate =
     (status: number, text = `(${status})`) =>
@@ -139,11 +243,20 @@ function build(options: Options) {
     };
   const remove = (path: string) => request("DELETE", path).catch(tolerate(404, "does not exist"));
   return {
+    ...restReads({
+      repo,
+      getPage: (path, window) => requestPage("GET", path, undefined, true, window),
+      threads,
+    }),
     findDispatchedRun,
-    async dispatchWorkflow(file: string, ref: string, match: Match, inputs: object) {
+    wakeWorkflow,
+    async dispatchWorkflow(file: string, ref: string, match: Dispatch, inputs: object) {
+      const { deadline = Infinity, confirm, dispatchedAtMs = -Infinity } = match;
       const existing = await findDispatchedRun(file, ref, match);
-      if (existing === undefined && now() - (match.dispatchedAtMs ?? -Infinity) >= 300_000)
-        await request("POST", workflowPath(file, "dispatches"), { ref, inputs });
+      if (existing !== undefined || now() - dispatchedAtMs < 300_000) return existing;
+      await confirm?.();
+      if (now() >= deadline) throw new Error(`${file} was not dispatched before its deadline`);
+      await request("POST", workflowPath(file, "dispatches"), { ref, inputs });
       return existing;
     },
     rerunFailedJobs: (id: number) => request("POST", `${api}/actions/runs/${id}/rerun-failed-jobs`),
@@ -174,8 +287,14 @@ function build(options: Options) {
       await request("POST", path, { body: body.includes(marker) ? body : `${marker}\n${body}` });
       return true;
     },
-    postStatus: (sha: string, status: Record<"state" | "context" | "description", string>) =>
+    postStatus: (sha: string, status: CommitStatus) =>
       request("POST", `${api}/statuses/${sha}`, status, true),
+    async releasePublished(tag: string): Promise<boolean> {
+      const found = await optional<{ draft: boolean; assets: unknown[] }>(
+        `${api}/releases/tags/${tag}`,
+      );
+      return found?.draft === false && found.assets.length === 7;
+    },
     deleteBranch: (branch: string) =>
       remove(`${api}/git/refs/heads/${encodeURIComponent(branch).replaceAll("%2F", "/")}`),
   };

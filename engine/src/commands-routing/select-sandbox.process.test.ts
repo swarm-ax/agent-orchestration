@@ -135,7 +135,7 @@ const oracle = (spec: Case, cwd: string, env: Record<string, string | undefined>
   return spawnSync(python, ["-I", orch, spec.command ?? "select", ...spec.args], {
     cwd,
     encoding: "utf8",
-    env,
+    env: { ...env, _AO_HANDED_OFF: "1" },
   });
 };
 

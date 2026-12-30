@@ -5,7 +5,7 @@ import { dirname, join, resolve } from "node:path";
 
 import { pythonRegex } from "../parity/regex.ts";
 import type { Rung as Current } from "./inputs.ts";
-import { requireUserSwitch } from "./ladder-coordinator.ts";
+import { coordinatorApproval, coordinatorTarget } from "./ladder-coordinator.ts";
 import { candRef, dispatchRef, noteLines, pickable, type Scan, type Row } from "./rank.ts";
 import type { SelectHost } from "./select-host.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
@@ -86,16 +86,17 @@ export function buildLadder(
   ignored: readonly string[] = [],
   deferRef?: string,
   select?: { host: SelectHost; harness: string; current?: Current | undefined },
-): { lines: string[]; act: string; rungs: Rung[] } {
+): { lines: string[]; notes: string[]; act: string; rungs: Rung[] } {
   const tier = TIERS[Number(coordination)] ?? deferNow("coordination");
   const start = pickable(scan);
   const same = sameProvider(scan.rows, start);
   const top = Math.max(...same.map((rung) => rung.score));
   const others = scan.rows.filter((row) => row.provider !== start.provider);
   const other = providerSwitch(others, top);
+  let target: string | undefined;
   if (other.rung) {
     if (select === undefined) requireNoPlans(env);
-    else requireUserSwitch(select.host, env, select.harness);
+    else target = coordinatorTarget(select.host, env, select.harness);
   }
   const ref = (rung: Rung) => candRef(rung.row, rung.effort);
   const lines = [
@@ -103,7 +104,11 @@ export function buildLadder(
     "ladder: " + same.map(ref).join(" -> "),
   ];
   if (other.rung)
-    lines.push(`provider switch (phase boundary, ask the user first): ${ref(other.rung)}`);
+    lines.push(
+      target === undefined
+        ? `provider switch (phase boundary, ask the user first): ${ref(other.rung)}`
+        : `provider switch (phase boundary, ask coordinator ${target} first): ${ref(other.rung)}`,
+    );
   if (ignored.length > 0)
     lines.push(`note: ignored for --role orchestrator: ${ignored.join(", ")}`);
   const notes = noteLines(scan.notes, other.note === undefined ? [] : [other.note]);
@@ -111,7 +116,12 @@ export function buildLadder(
   const body =
     deferRef === undefined
       ? "climb the ladder only on an escalation trigger (references/escalation.md)" +
-        (other.rung ? "; ask the user before the provider switch" : "")
+        (other.rung
+          ? target === undefined
+            ? "; ask the user before the provider switch"
+            : "; " +
+              coordinatorApproval(target, "approve provider switch", "stay on the current provider")
+          : "")
       : `do not defer ${deferRef}` +
         (other.rung
           ? `; ask the user before the phase-boundary provider switch to ${ref(other.rung)}`
@@ -119,6 +129,7 @@ export function buildLadder(
   const act = `launch the orchestrator on ${dispatchRef(start)}; ${body}; log it with --role orchestrator --rubric <rubric>`;
   return {
     lines: [...lines, ...(scan.advice ?? []), ...notes],
+    notes: [...(scan.advice ?? []), ...notes],
     act,
     rungs: other.rung === undefined ? same : [...same, other.rung],
   };

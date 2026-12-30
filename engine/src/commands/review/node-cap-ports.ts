@@ -6,18 +6,31 @@ import * as st from "./node-cap-step.ts";
 import * as lk from "./node-linked-port.ts";
 import * as rev from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
-import { decorateLocal, forge, portedLocalRef, reviewLine, type Gate } from "./node-round-io.ts";
+import { decorateLocal, portedLocalRef, reviewLine, type Gate } from "./node-round-io.ts";
 import {
   nodeRecordPorts,
   nodeRoundPorts,
   runNodeRecord,
   type NodeRoundOptions,
 } from "./node-round-ports.ts";
+import { validateLandArgs } from "./round-land.ts";
+
+export { deferralReason } from "./node-round-helpers.ts";
+
+export { withArchiveMemo } from "./entry-e1.ts";
+// The CLI adapter takes the lock budget from here, to stay within its import limit.
+export {
+  metered,
+  reviewsLockBudget,
+  ReviewsLockTimeoutError,
+  type LockMeter,
+} from "./reviews-lock.ts";
 
 export {
   evaluateNodeCapRecovery,
   evaluateNodeCapReplacement,
   nodeCapHistory,
+  patchHold,
 } from "./node-cap-step.ts";
 export interface NodeCapRoundOptions extends NodeRoundOptions {
   readonly linkedIssues?: readonly string[];
@@ -35,9 +48,11 @@ const emptyRetry: rev.Retry = () => "";
 
 export function deferCapFlags(a: rev.Row): void {
   h.deferKey(a);
+  if (h.isStr(a.available)) h.checkInlineAvailable(a.available);
+  if (a.land === true && validateLandArgs(a) !== undefined) return;
   for (const k of DEFER_CAP) if (h.isSet(a[k])) h.defer(`${k} is not ported`);
-  if (a.merge_from !== undefined && a.merge_from !== null) h.defer("--merge-from is not ported");
-  if (a.land === true) h.defer("--land is not ported");
+  if (a.land === true && a.merge_from !== undefined && a.merge_from !== null)
+    h.defer("--merge-from with --land is not ported");
 }
 
 function precheckDecide(t: rev.CapTurn, hc: st.HoldCtx, io: st.CapIo, o: Opts): void {
@@ -68,48 +83,22 @@ function precheckDecide(t: rev.CapTurn, hc: st.HoldCtx, io: st.CapIo, o: Opts): 
 export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
   const hc = { a: t.a, root: t.root, repo: t.repo, env: o.env, conf: o.conflictConfined };
   const io = st.capIo(t, o.cwd, o.env, o.admission);
-  let dry = false;
   let pin: ReturnType<typeof st.pinRange> | undefined;
   let patch: { value: string | undefined } | undefined;
-  const closed: { row: rev.Row; rounds: readonly rev.Row[] }[] = [];
-  const runDry = <T>(w: () => T) => {
-    dry = true;
-    try {
-      w();
-    } catch (e) {
-      if (e instanceof h.Defer || h.deferralReason(e) !== undefined) throw e;
-    } finally {
-      dry = false;
-    }
-  };
-  const checkLine = (r: rev.Row) =>
-    void reviewLine(decorateLocal(r, t.a.ref, o.admission?.identity), {
-      host: "dry",
-      key: "0".repeat(32),
-      version: h.installedVersion(),
-    });
+  let staged: (() => void) | undefined;
+  let closed: { row: rev.Row; rounds: readonly rev.Row[] } | undefined;
   return {
-    lock: (w) => {
-      precheckDecide(t, hc, io, o);
-      runDry(w);
-      closed.length = 0;
-      let out;
-      try {
-        out = st.runCapLock(t.path, io.rp, () => {
-          o.admission?.verify();
-          return w();
-        });
-      } catch (error) {
-        if (error instanceof h.Changed) throw error;
-        const why = error instanceof h.Defer ? error.message : h.deferralReason(error);
-        if (why !== undefined) {
-          throw new forge.PyValueError(
-            `review ledger state changed under lock (${why}); inspect ${t.path} and rerun review-round`,
-          );
-        }
-        throw error;
-      }
-      const hit = closed[0];
+    lock: (work) => {
+      const out = st.runCapLock(t, io, o, () => {
+        staged = undefined;
+        closed = undefined;
+        pin = undefined;
+        patch = undefined;
+        precheckDecide(t, hc, io, o);
+        const answer = work();
+        return () => (staged?.(), answer);
+      });
+      const hit = closed;
       if (hit !== undefined) {
         const { row, rounds } = hit;
         const repo = h.isStr(row.repo) ? row.repo : t.repo;
@@ -136,10 +125,14 @@ export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
     redesignRounds: (ref) => st.nodeCapHistory(t.path, t.repo, ref, io.al).rounds,
     cycleId: () => randomUUID().replaceAll("-", ""),
     append: (row, ready) => {
-      if (dry) return checkLine(row);
-      io.append(row, ready);
+      reviewLine(decorateLocal(row, t.a.ref, o.admission?.identity), {
+        host: "dry",
+        key: "0".repeat(32),
+        version: h.installedVersion(),
+      });
+      staged = () => io.append(row, ready);
       if (rev.closingRow(row))
-        closed.push({ row, rounds: st.nodeCapHistory(t.path, t.repo, t.ref, io.al).rounds });
+        closed = { row, rounds: st.nodeCapHistory(t.path, t.repo, t.ref, io.al).rounds };
     },
   };
 }
@@ -158,19 +151,19 @@ function checkLinked(i: RI, row: rev.Row, runs: Strs, o: Opts, ry: rev.Retry, na
   });
 }
 
-function precheckPatch(r: rev.Row, seen: rev.CapHistory, opts: rev.ReviewOptions): void {
-  if (r.event !== "review-round" || rev.truthy(seen.decision)) return;
-  if (r.dirty !== false || !rev.truthy(r.base) || !rev.truthy(r.head)) return;
-  const p = seen.rounds.findLast((x) => !rev.truthy(x.cap_decision));
-  const key = p !== undefined && (rev.truthy(p.patch_id) || rev.truthy(p.budget_key));
-  if (!key || !rev.truthy(p.base) || !rev.truthy(p.head)) return;
-  let capped = false;
-  try {
-    capped = rev.ordinaryBudget(seen.rounds, { ...opts }).capped;
-  } catch {
-    return;
-  }
-  if (!capped) h.defer("patch version comparison");
+function precheckEvidence(
+  inp: RI,
+  o: Opts,
+  effective: rev.Row,
+  n: number,
+  rows: readonly rev.Row[],
+  options: rev.ReviewOptions,
+): void {
+  const explicit = resList(inp.record);
+  if (explicit.length > 0 && (o.linkedIssues?.length ?? 0) > 0)
+    checkLinked(inp, effective, explicit, o, emptyRetry);
+  else if (inp.mergeFrom === undefined && effective.scope !== "merge-resolution")
+    h.validateReviewEvidence({ effective, n, rows, explicit, options, retry: emptyRetry });
 }
 
 function precheckRecord(hc: st.HoldCtx, inp: RI, o: Opts): void {
@@ -188,19 +181,15 @@ function precheckRecord(hc: st.HoldCtx, inp: RI, o: Opts): void {
   if (prev === undefined) {
     if (h.isStr(r.ref) && !o.admission?.identity && portedLocalRef(hc.a.ref, r.ref) === undefined)
       h.defer("non-local ref_identity needs Python");
-    precheckPatch(r, seen, options);
     const fin = seen.final;
     if (fin.cap_decision === "land" && st.patchHold(hc, ref, fin, r.base, r.head) === undefined)
       h.defer("selected_review is not ported");
   }
-  const [effective, explicit, rows] = [{ ...prev, ...r }, resList(r), seen.rounds];
-  const n = idx < 0 ? rows.length + 1 : idx + 1;
-  if (explicit.length > 0 && (o.linkedIssues?.length ?? 0) > 0)
-    checkLinked(inp, effective, explicit, o, emptyRetry);
-  else h.validateReviewEvidence({ effective, n, rows, explicit, options, retry: emptyRetry });
+  const n = idx < 0 ? seen.rounds.length + 1 : idx + 1;
+  precheckEvidence(inp, o, { ...prev, ...r }, n, seen.rounds, options);
 }
 
-function capFlow(hc: st.HoldCtx, inp: RI, retry: rev.Retry, names: SSet): rev.CapHooks {
+export function capFlow(hc: st.HoldCtx, inp: RI, retry: rev.Retry, names: SSet): rev.CapHooks {
   const key = (l: unknown) => rev.capRefKey(l) ?? null;
   const ar = { strict: true, roles: ["implementer", "orchestrator"], key };
   return {
@@ -212,10 +201,7 @@ function capFlow(hc: st.HoldCtx, inp: RI, retry: rev.Retry, names: SSet): rev.Ca
         ? `run ${cmd}, then report it to the user with the evidence`
         : `run ${cmd}`;
     },
-    history: () => st.nodeCapHistory(inp.path, hc.repo, inp.record.ref, inp.aliases),
-    checkCapRebase: (row, fin) =>
-      st.patchHold(hc, String(row.ref), fin, row.base, row.head) ??
-      `run ${st.capCmd(hc.a, row.ref, row.repo, hc.root, "--close-and-redesign")}`,
+    checkCapRebase: (row, fin, rounds) => st.checkCapRebase(hc, row, fin, rounds),
     capRuns: () => h.reviewAuthorRuns(inp.path, inp.record.ref, names, inp.aliases, ar),
   };
 }
@@ -230,7 +216,6 @@ export function nodeRoundCapPorts(a: rev.Row, o: Opts): rev.RoundPorts<Gate> {
     record: (inp, ctx) => {
       const repo = h.isStr(inp.record.repo) ? inp.record.repo : "";
       const hc = { a, root: ctx.repoDir, repo, env: o.env, conf: o.conflictConfined };
-      precheckRecord(hc, inp, o);
       const names = new Set<string>([repo]);
       const track = (xs: Iterable<string>) => [...xs].map((n) => (names.add(n), n));
       const p = { a, repoDir: ctx.repoDir, repo, assets: ctx.assets, ...o, retry: ctx.retry };
@@ -244,10 +229,13 @@ export function nodeRoundCapPorts(a: rev.Row, o: Opts): rev.RoundPorts<Gate> {
       const cap = capFlow(hc, inp, ctx.retry, names);
       return runNodeRecord(inp, {
         ...br,
+        preflight: (lines, current) => {
+          br.preflight?.(lines, current);
+          precheckRecord(hc, inp, o);
+        },
         checkoutIdentity: (id) => track(br.checkoutIdentity(id)),
         refRows: (ns) => (track(ns), track(br.refRows(ns))),
         cap: ctx.lineageStart === undefined ? cap : { ...cap, lineageStart: ctx.lineageStart },
-        redesignRounds: () => st.nodeCapHistory(inp.path, repo, inp.record.ref, inp.aliases).rounds,
         tail: { ...br.tail, evidence },
       });
     },

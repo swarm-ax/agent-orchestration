@@ -2,7 +2,7 @@ import { pyStrip, shellQuote } from "../commands-dispatch/pycompat.ts";
 // What a reviewer `select` records for a pick: the rows of `receipt_row` and `record_floor`, the
 // rubric they carry and the bind suffix of the action.
 import { orchCommand } from "../commands/landing/command.ts";
-import type { PyJson, PyObject } from "../commands/landing/forge/py-json.ts";
+import { PyFloat, PyInt, type PyJson, type PyObject } from "../commands/landing/forge/py-json.ts";
 import { ledgerRefKey } from "../commands/review/ledger-fields.ts";
 import type { Row } from "../commands/review/projection.ts";
 import { pythonRegex } from "../parity/regex.ts";
@@ -14,6 +14,8 @@ import { deferNow, type SelectContext } from "./types.ts";
 export type RecordedCall = {
   context?: SelectContext;
   range?: ReviewRange | undefined;
+  paths?: string[];
+  surfaceRule?: string;
   trackedImplementer?: true;
   orchestrator?: true;
   complexity: string;
@@ -36,8 +38,8 @@ export type RecordedPick = {
   /** `Map`s as Python writes them, so that a float stays a float. */
   scoreBreakdown: PyObject;
   provisional: boolean;
-  /** `_dispatch_quota`'s exclusion counts, on every receipt; often empty. */
-  quotaReasonMask: PyObject;
+  /** `_dispatch_quota`'s exclusion counts; omitted when quota collection is absent. */
+  quotaReasonMask?: PyObject | undefined;
   /** The action line before the bind suffix. */
   action: string;
   /** Set when Python would also record a follow-up in the assets. */
@@ -45,6 +47,7 @@ export type RecordedPick = {
   /** Set when the cap advisory about another repository's round is printed. */
   overrideMetadata?: { overrideReason: string; preOverridePick?: string } | undefined;
   shadowed?: boolean;
+  capMarks?: readonly string[] | undefined;
 };
 
 /** When and where the rows are written, and the identity of their ref. */
@@ -54,15 +57,29 @@ export type Stamp = {
   identity: PyObject;
   shadowed: boolean;
   scopeShadowed?: boolean;
+  capMarks?: readonly string[] | undefined;
 };
 
 const SCORES = ["size", "uncertainty", "deps", "consequences", "verification", "coordination"];
 const ITEM = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9_.:-]*\Z`);
+const QUOTA_REASON_KEYS: readonly string[] = ["exhausted", "capacity", "capped", "over_pace"];
+const QUOTA_REASON_SET = new Set<string>(QUOTA_REASON_KEYS);
 
 /** `decorate`: the identity of the ref, then the mark of the cap advisory. */
-function decorated(row: Map<string, PyJson>, { identity, shadowed, scopeShadowed }: Stamp): Row {
+function decorated(
+  row: Map<string, PyJson>,
+  { identity, shadowed, scopeShadowed, capMarks }: Stamp,
+): Row {
   row.set("ref_identity", identity);
   const marks: PyJson[] = [];
+  for (const current of capMarks ?? [])
+    marks.push(
+      new Map<string, PyJson>([
+        ["reader", "cap"],
+        ["current", current],
+        ["shadow", "unresolved"],
+      ]),
+    );
   for (const reader of [shadowed ? "cap" : "", scopeShadowed === true ? "scope" : ""]) {
     if (!reader) continue;
     const mark = new Map<string, PyJson>([
@@ -139,16 +156,26 @@ export function receiptRow(
     }
     if (call.range.reservation) row.set("cycle", call.range.reservation.get("cycle") ?? null);
   }
+  recordOverride(row, pick);
+  recordTelemetry(row, call, pick);
+  if (call.surfaceRule !== undefined) row.set("surface_rule", call.surfaceRule);
+  return decorated(row, stamp);
+}
+
+function recordTelemetry(row: Map<string, PyJson>, call: RecordedCall, pick: RecordedPick): void {
+  const shape = taskShape(call.orchestrator ? "" : call.risk, call.paths);
+  if (shape.size > 0) row.set("task_shape", shape);
+  if (pick.quotaReasonMask !== undefined)
+    row.set("quota_reason_mask", normalizeQuotaReasonMask(pick.quotaReasonMask));
+}
+
+function recordOverride(row: Map<string, PyJson>, pick: RecordedPick): void {
   if (pick.overrideMetadata !== undefined) {
     row.set("override", true);
     row.set("override_reason", pick.overrideMetadata.overrideReason);
     if (pick.overrideMetadata.preOverridePick !== undefined)
       row.set("pre_override_pick", pick.overrideMetadata.preOverridePick);
   }
-  if (!call.orchestrator)
-    row.set("task_shape", new Map<string, PyJson>([["touches_high_risk", risk === "high"]]));
-  row.set("quota_reason_mask", pick.quotaReasonMask);
-  return decorated(row, stamp);
 }
 
 export function reservationRow(call: RecordedCall, stamp: Stamp, run?: string): Row | undefined {
@@ -184,23 +211,18 @@ export function boundAction(action: string, run: string, call?: RecordedCall): s
   const firm = action.replaceAll("; mark it provisional (log --provisional)", "");
   if (call?.range?.final === true) {
     const { base, head } = call.range;
-    const dir =
-      call.repoDir !== undefined && call.repoDir !== "" ? ["--repo-dir", call.repoDir] : [];
     const bind = orchCommand(
-      { ref: call.ref, current_harness: call.context?.actionHarness ?? "" },
-      "dispatch-check",
-      [
-        "--final-review",
-        "--ref",
-        call.ref,
-        "--selection=" + run,
-        ...dir,
-        "--base",
+      {
+        ref: call.ref,
+        current_harness: call.context?.actionHarness ?? "",
+        repo_dir: call.repoDir === "" ? undefined : call.repoDir,
+        assets: call.context?.actionAssets,
         base,
-        "--head",
         head,
-      ],
-      [],
+      },
+      "dispatch-check",
+      ["--final-review", "--ref", call.ref, "--selection=" + run],
+      ["repo_dir", "assets", "base", "head"],
     );
     const prefix = "review-" + head + "-";
     const suffix = run.startsWith(prefix) ? run.slice(prefix.length) : run;
@@ -210,4 +232,70 @@ export function boundAction(action: string, run: string, call?: RecordedCall): s
     return firm + "; bind its run with " + bind + " --observed " + observed;
   }
   return `${firm}; bind its run with ${command} ...`;
+}
+
+function normalizeQuotaReasonMask(mask: PyObject): PyObject {
+  for (const key of mask.keys()) {
+    if (!QUOTA_REASON_SET.has(key)) return deferNow("invalid quota_reason_mask needs Python");
+  }
+  const normalized = new Map<string, PyJson>();
+  for (const key of QUOTA_REASON_KEYS) {
+    const raw = mask.has(key) ? mask.get(key) : 0;
+    if (typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0) {
+      normalized.set(key, raw);
+    } else if (raw instanceof PyInt) {
+      const value = BigInt(raw.toString());
+      if (value < 0n || value > BigInt(Number.MAX_SAFE_INTEGER))
+        return deferNow("invalid quota_reason_mask needs Python");
+      normalized.set(key, Number(value));
+    } else {
+      return deferNow("invalid quota_reason_mask needs Python");
+    }
+  }
+  return normalized;
+}
+
+/** Matches Python's `PurePosixPath(path.replace("\\", "/"))`. */
+function normalizePosixPath(raw: string): string {
+  const posix = raw.replaceAll("\\", "/");
+  let leading = 0;
+  while (posix.charAt(leading) === "/") leading++;
+  const prefix = leading === 2 ? "//" : leading >= 1 ? "/" : "";
+  const joined = posix
+    .split("/")
+    .filter((p) => p !== "" && p !== ".")
+    .join("/");
+  if (prefix !== "") return prefix + joined;
+  return joined === "" ? "." : joined;
+}
+
+/** Task features for receipts without persisting raw path strings. */
+function taskShape(risk: string, paths?: string[]): PyObject {
+  const shape = new Map<string, PyJson>();
+  if (risk !== "") shape.set("touches_high_risk", risk === "high");
+  if (paths === undefined || paths.length === 0) return shape;
+  const files = new Set(paths.map(normalizePosixPath));
+  const suffixes = new Set<string>();
+  let tests = 0;
+  for (const file of files) {
+    const parts = file.toLowerCase().split("/");
+    const name = parts.pop() ?? "";
+    const dot = name.lastIndexOf(".");
+    const stem = dot > 0 ? name.slice(0, dot) : name;
+    if (dot > 0) suffixes.add(name.slice(dot));
+    if (
+      parts.some((part) => ["test", "tests", "__tests__"].includes(part)) ||
+      stem.startsWith("test_") ||
+      ["_test", ".test", ".spec"].some((end) => stem.endsWith(end))
+    )
+      tests++;
+  }
+  shape.set("files_log2", new PyFloat(Math.round(Math.log2(files.size) * 100) / 100));
+  shape.set("test_ratio", new PyFloat(tests / files.size));
+  shape.set(
+    "lang_ts",
+    [".ts", ".tsx", ".mts", ".cts"].some((ext) => suffixes.has(ext)),
+  );
+  shape.set("lang_py", suffixes.has(".py") || suffixes.has(".pyi"));
+  return shape;
 }

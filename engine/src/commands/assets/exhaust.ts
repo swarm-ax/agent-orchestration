@@ -13,6 +13,7 @@ import {
   redirect,
   selectionFlags,
   validateSelection,
+  expandAvailable,
   prepareExhaustLines,
   parseExhaustArgs,
   resolvePoolId,
@@ -290,6 +291,7 @@ const runMeta = (
 
 function prepareExhaust(argv: readonly string[], env: ExhaustEnv) {
   const args = parseExhaustArgs(argv);
+  const admit = exhaustReader(env.env, expandAvailable(args.vals, env));
   const rawNow = args.vals.get("--now");
   if (rawNow === undefined && env.env.TZ !== process.env.TZ) deferNow("TZ mismatch");
   const ts = rawNow === undefined ? R.localStamp(env.now?.() ?? new Date()) : R.flagStamp(rawNow);
@@ -300,7 +302,6 @@ function prepareExhaust(argv: readonly string[], env: ExhaustEnv) {
   const invalid = validateSelection(args.vals);
   if (invalid !== undefined) finish(handled(1, invalid));
   const original = L.readPre(ap);
-  const admit = exhaustReader(env.env);
   const preAssets = admit(prepareExhaustLines(original, now.ts));
   if (R.badModels(preAssets)) deferNow("model preferences need Python");
   const selecting = selectionFlags(args.vals);

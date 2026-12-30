@@ -1,11 +1,20 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 
 import { parseTable } from "./boundary.ts";
 import { emptyItem, nextClock } from "./entry.ts";
 import type { PlanItem, PlanState } from "./entry.ts";
 import { importTable } from "./projection.ts";
-import { blankIndentedHeadings, extractPlanRepo, lookupByRef } from "./queries.ts";
+import {
+  blankIndentedHeadings,
+  extractPlanRepo,
+  lookupByRef,
+  validateItemMarkersNoBom,
+  validateSingleCurrentState,
+} from "./queries.ts";
 
 const clock = nextClock("test", 10);
 // Scan growth is checked as the ratio of the CPU time of an input to that of 1/SCAN_STEP of it. A linear scan costs
@@ -438,5 +447,71 @@ void test("non-GitHub URLs, ports, spoofed hosts, and NBSP vs BOM/ZWSP match Pyt
         `${SCAN_STEP}x the input took ${ratio.toFixed(1)}x the CPU on ${sample.slice(0, 40)}`,
       );
     }
+  }
+});
+
+const D3_STEP = 16;
+const D3_RATIO_LIMIT = 45;
+
+void test("plan with repeated reference and long definition is read in linear time", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orch-d3-scale-"));
+  const writePlan = (size: number): string => {
+    const path = join(dir, `d3_scale_${size}.md`);
+    const content = [
+      "# Plan",
+      "",
+      "## Current state",
+      "Repo: other/beta",
+      "<!-- orch:items:start -->",
+      "| ID | Item | State | PR / issue | Needs owner | Depends on | Notes | Threads |",
+      "| --- | --- | --- | --- | --- | --- | --- | --- |",
+      `| a | Work | pending | ${"[x] ".repeat(4000 * size)} | no | | | |`,
+      "<!-- orch:items:end -->",
+      "",
+      `[x]: https://gitlab/team/${"a".repeat(4000 * size)}`,
+      "",
+    ].join("\n");
+    writeFileSync(path, content, "utf8");
+    return path;
+  };
+  const scan = (path: string): number => {
+    const start = process.threadCpuUsage();
+    const bytes = readFileSync(path);
+    const text = bytes.toString("utf8");
+    validateItemMarkersNoBom(text);
+    validateSingleCurrentState(text);
+    const table = parseTable(Buffer.from(blankIndentedHeadings(text), "utf8"));
+    assert.ok(table);
+    const defaultRepo = extractPlanRepo(text);
+    const matches = lookupByRef(
+      importTable(table, clock),
+      "acme/alpha#42",
+      [...table.rows.keys()],
+      defaultRepo,
+    ).matches;
+    const used = process.threadCpuUsage(start);
+    assert.deepEqual(matches, []);
+    return (used.user + used.system) / 1000;
+  };
+  try {
+    const smallPath = writePlan(1);
+    const fullPath = writePlan(D3_STEP);
+    let smallMs = Infinity;
+    let fullMs = Infinity;
+    for (let run = 0; run < 3; run += 1) {
+      smallMs = Math.min(smallMs, scan(smallPath));
+      fullMs = Math.min(fullMs, scan(fullPath));
+      if (fullMs > 1000) break;
+    }
+    assert.ok(fullMs < 1000, `d3 plan read used ${(fullMs / 1000).toFixed(3)}s CPU: not linear`);
+    if (fullMs >= SCAN_MIN_CPU_MS) {
+      const ratio = fullMs / Math.max(smallMs, 0.1);
+      assert.ok(
+        ratio < D3_RATIO_LIMIT,
+        `${D3_STEP}x the d3 plan took ${ratio.toFixed(1)}x the CPU`,
+      );
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

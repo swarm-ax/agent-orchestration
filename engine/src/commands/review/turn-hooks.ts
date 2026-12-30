@@ -1,8 +1,14 @@
 // #617 P4b: `_review_author_runs`, `validate_review_evidence`, and silent pre-write defer guards.
 import { aliasRepo, type Aliases } from "../landing/identity.ts";
 import { entryRole, ledgerRefKey } from "./ledger-fields.ts";
-import { reviewEntries } from "./ledger-read.ts";
-import { reviewOutcome, type ReviewOptions } from "./outcome.ts";
+import { attachManifest } from "./manifest.ts";
+import {
+  reviewEntries,
+  reviewOutcome,
+  validateMergeEvidence,
+  type MergeEvidenceContext,
+  type ReviewOptions,
+} from "./merge-evidence.ts";
 import { truthy, type Row } from "./projection.ts";
 import type { TailHooks } from "./record-review.ts";
 import type { ReaderShadowMatch } from "./ref-rows.ts";
@@ -22,6 +28,7 @@ export type EvidenceInput = {
   explicit: readonly string[];
   options: ReviewOptions;
   retry: Retry;
+  merge?: MergeEvidenceContext | undefined;
 };
 const defer = (msg: string): never => {
   throw new Defer(msg);
@@ -65,6 +72,8 @@ export function reviewAuthorRuns(
 
 export function validateReviewEvidence(i: EvidenceInput): string | undefined {
   const { effective: e, n, rows, explicit, options, retry } = i;
+  if (e.scope === "merge-resolution" && i.merge !== undefined)
+    return validateMergeEvidence(e, n, rows, explicit, options, retry, i.merge);
   if (["scope", "old_base", "old_head"].some((k) => Object.hasOwn(e, k)))
     defer("range-diff evidence verification is not ported");
   if (!explicit.length) return undefined;
@@ -83,16 +92,18 @@ export function validateReviewEvidence(i: EvidenceInput): string | undefined {
 
 export function deferUnsupportedRound(a: Row): void {
   if (truthy(a.adjudicate)) defer("--adjudicate is not ported");
-  if (a.merge_from !== undefined && a.merge_from !== null) defer("--merge-from is not ported");
-  if (truthy(a.dirty)) defer("dirty first-round manifest is not ported");
 }
 
 export const nodeTailHooks = (i: {
   adjudicate: boolean;
   validateEvidence: TailHooks["evidence"];
+  repoDir?: string;
+  env?: Readonly<Record<string, string | undefined>>;
+  ci?: TailHooks["ci"];
 }): TailHooks => ({
   adjudications: () => (i.adjudicate ? defer("--adjudicate is not ported") : []),
   evidence: i.validateEvidence,
-  manifest: () => defer("dirty first-round manifest is not ported"),
-  ci: () => defer("review CI read is not ported"),
+  manifest: (effective) =>
+    i.repoDir === undefined ? {} : attachManifest(i.repoDir, effective, i.env),
+  ci: i.ci ?? (() => defer("review CI read is not ported")),
 });

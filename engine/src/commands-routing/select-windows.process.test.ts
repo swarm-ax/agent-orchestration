@@ -173,6 +173,7 @@ void test("ranking with a lower effective task floor downshifts the winner", () 
       resolve,
       now: { ms, offsetMinutes: 0 },
       plansDir: "",
+      ledger: "",
       rows: [],
       pending: [],
       unranked: [],

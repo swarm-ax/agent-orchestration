@@ -13,6 +13,7 @@ void test("parses the workflow command lines", () => {
     command: "plan",
     runId: 9,
     runAttempt: 2,
+    lane: 0,
     batchId: "9-2",
     prNumbers: [],
     bisectDepth: 0,
@@ -31,6 +32,7 @@ void test("parses the workflow command lines", () => {
     command: "finalize",
     runId: 9,
     runAttempt: 1,
+    lane: 0,
     batchId: "s1",
     prNumbers: [101, 102],
     bisectDepth: 1,
@@ -39,6 +41,7 @@ void test("parses the workflow command lines", () => {
     expectedProbeTree: "",
     results: { validate: "success", typescript: "failure", "native-engine": "cancelled" },
   });
+  assert.equal(parseCommand([...empty, "--lane=1"], 9, "2").lane, 1);
   assert.throws(() => parseCommand([...finalize, ...results.slice(1)], 9, "1"), /validate/u);
   assert.throws(() => parseCommand(["finalize", ...args, ...results], 9, "1"), /candidate-sha/u);
 });
@@ -64,6 +67,8 @@ void test("rejects every mode but shadow and every unsafe input", () => {
     plan("--pr-numbers=1;id"),
     plan("--pr-numbers=0"),
     plan("--bisect-depth=5"),
+    plan("--lane=2"),
+    plan("--lane=01"),
     plan("--bisect-depth=-1"),
     plan("--expected-base-sha=main"),
     plan("--expected-probe-tree=main^{tree}"),

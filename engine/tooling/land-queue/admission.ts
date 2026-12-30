@@ -28,15 +28,23 @@ function rejection(pull: PullSnapshot, config: QueueConfig): string | undefined 
   return undefined;
 }
 
-function parentsOf(
-  child: PullSnapshot,
-  pulls: readonly PullSnapshot[],
-  defaultBranch: string,
-): PullSnapshot[] {
+type Link = Pick<PullSnapshot, "state" | "isFork" | "headRef" | "baseRef">;
+function parentsOf<P extends Link>(child: Link, pulls: readonly P[], defaultBranch: string): P[] {
   return pulls.filter(
     ({ state, isFork, headRef }) =>
       child.baseRef !== defaultBranch && state === "OPEN" && !isFork && headRef === child.baseRef,
   );
+}
+
+export function withAncestors<P extends Link>(
+  pulls: readonly P[],
+  open: readonly P[],
+  defaultBranch: string = DEFAULT_CONFIG.defaultBranch,
+): P[] {
+  const found = new Set(pulls);
+  for (const pull of found)
+    for (const parent of parentsOf(pull, open, defaultBranch)) found.add(parent);
+  return [...found];
 }
 
 export function admit(

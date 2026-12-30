@@ -56,7 +56,7 @@ class GateDiffPaths(unittest.TestCase):
             f"{gates.STORIES}/candidate-manifest-bind.json",
             f"{gates.behaviour.FIXTURES}/inputs/pools.yaml",
             "tools/gate_diff.py", "tools/gate_diff_paths.py", "tools/gate_diff_worker.py",
-            "tools/behaviour.py", "tools/gate_observations.py", "tools/repo_common.py",
+            "tools/behaviour.py", "tools/behaviour_git.py", "tools/gate_observations.py", "tools/repo_common.py",
             "tools/repo_golden.py", "tools/suite_weights.py",
         ):
             with self.subTest(path=path):
@@ -67,7 +67,8 @@ class GateDiffPaths(unittest.TestCase):
         paths = (f"{gates.SKILL}/scripts/orch_core.py", f"{gates.SKILL}/assets/assets.example.yaml",
                  "catalog.yaml", f"{gates.SKILL}/catalog.yaml", f"{gates.STORIES}/candidate-manifest-bind.json",
                  f"{gates.behaviour.FIXTURES}/inputs/pools.yaml", "tools/gate_diff.py",
-                 "tools/gate_diff_worker.py", "tools/behaviour.py")
+                 "tools/gate_diff_worker.py", "tools/behaviour.py",
+                 "tools/behaviour_git.py")
         for path in paths:
             with self.subTest(path=path), patch.dict(os.environ, CI=""):
                 root = self.diverged_branch((path,))

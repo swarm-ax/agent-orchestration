@@ -28,8 +28,7 @@ PHASE = "phase"
 INPUT = "input"
 ALL = (REF, RUN, ORDER, PHASE, INPUT)
 MODULES = {
-    **dict.fromkeys(("orch_repo_identity", "orch_item_refs", "orch_review_identity_reporting",
-                     "orch_forge", "orch_scope", "orch_landing", "orch_landing_once"), (REF,)),
+    **dict.fromkeys(("orch_item_refs", "orch_forge", "orch_scope", "orch_landing", "orch_landing_once"), (REF,)),
     "orch_harness": (RUN,),
     **dict.fromkeys(("orch_selection_receipts", "orch_dispatch_reviewer", "orch_review_candidate"), (REF, RUN, ORDER)),
     "orch_dispatch_select": (REF, RUN, ORDER, INPUT),
@@ -223,9 +222,16 @@ def call_worker(script, *args, **kwargs):
     return subprocess.run([sys.executable, *argv], **kwargs)
 
 
+def _is_engine_tree(tree):
+    return (not (tree / gates.behaviour.PYTHON_ENTRY).is_file()
+            and (tree / gates.behaviour.ENGINE_ENTRY).is_file())
+
+
 def replay_prefixes(root, tree, story, *, invoke=None):
+    if invoke is None and not _is_engine_tree(tree):
+        invoke = call_worker
     try:
-        return gates.replay_story(root, tree, story, invoke=invoke or call_worker)
+        return gates.replay_story(root, tree, story, invoke=invoke)
     except gates.ReplayError as exc:
         return [*exc.rows, {REPLAY_ERROR: exc.detail}]
 
@@ -239,6 +245,9 @@ def seed_profiles(root, trees):
     def profile(case):
         tree, (name, story) = case
         modules = set()
+        if _is_engine_tree(tree):
+            rows = replay_prefixes(root, tree, story)
+            return (tree, json.dumps(story, sort_keys=True)), name, rows, modules
 
         def invoke(script, *args, cwd, **kwargs):
             report = cwd / "gate-profile.txt"

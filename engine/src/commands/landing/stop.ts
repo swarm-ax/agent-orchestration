@@ -21,7 +21,8 @@ export type LandingStop = {
 /** What the gate records a hold under, once the repository identity is known. */
 export type GateContext = {
   readonly repo: string | null;
-  readonly now: Date;
+  /** Epoch milliseconds; no gate record reads an offset from here. */
+  readonly now: number;
   readonly grants: Readonly<Record<string, string>>;
 };
 

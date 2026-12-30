@@ -42,7 +42,7 @@ export function reviewAdvisories(env: Host, assets: string | true | undefined): 
     return words.map(shellQuote).join(" ");
   };
   return found
-    .flatMap(([ref, history]) => capActions(ref, history, options, command))
+    .flatMap(([ref, history]) => capActions(ref, history, options, command, env))
     .map((action) =>
       unprintable.test(action)
         ? deferNow("board review advisory text needs Python")

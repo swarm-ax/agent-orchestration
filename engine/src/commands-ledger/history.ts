@@ -94,7 +94,7 @@ export function runHistory(argv: readonly string[], env: LedgerEnv): LedgerComma
     if (flags.has("--gates")) return gateView(flags, source);
     if (flags.has("--since") || flags.has("--repo"))
       refuse("use --since with history --gates or --compare, and --repo with --gates");
-    if (usage) return usageView(flags, source.folder);
+    if (usage) return usageView(flags, source.folder, () => source.checkTiers());
     if (flags.has("--context")) return contextView(flags, source, env);
     if (flags.has("--hide-amounts")) refuse("use --hide-amounts with history --usage or --context");
     const { code, lines } = listHistory(source, {

@@ -1,5 +1,6 @@
 import os
 import shlex
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -9,7 +10,7 @@ if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
 from tests._isolation import isolate_module, run_cli  # noqa: E402
-from tests._orch_test_support import ORCH, _Args, _write, orch, _run_orch  # noqa: E402
+from tests._orch_test_support import ORCH, _write, orch  # noqa: E402
 
 setUpModule = isolate_module
 
@@ -27,9 +28,13 @@ class TestPlanCheck(unittest.TestCase):
         return path
 
     def _check(self, path, **kw):
-        args = dict(plan=path, max_lines=150, max_kb=40, full=False)
+        args = dict(max_lines=150, max_kb=40, full=False)
         args.update(kw)
-        return _run_orch(orch.plan_check_cmd, _Args(**args))
+        cli = ["plan-check", path, "--max-lines", str(args["max_lines"]), "--max-kb", str(args["max_kb"])]
+        if args["full"]:
+            cli.append("--full")
+        p = run_cli(ORCH, *cli, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+        return p.returncode, p.stdout
 
     def test_bounded_plan_passes(self):
         path = self._plan("# Queue\n\n## Current state\n- PR 12 open\n\n## Remaining batches\n- b2\n")

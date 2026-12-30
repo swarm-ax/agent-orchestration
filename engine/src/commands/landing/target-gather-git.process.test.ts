@@ -22,8 +22,14 @@ import { after, test } from "node:test";
 import { spawnExec } from "../../core/entry.ts";
 import { reviewGit } from "../review/refs.ts";
 import { canon } from "./policy-oracle.process.test.ts";
-import { local as fake, python, REAL_ENV } from "./target-gather-oracle.process.test.ts";
-import type { GatherCell, Op, PolicyCell } from "./target-gather-oracle.process.test.ts";
+import {
+  local as fake,
+  python,
+  REAL_ENV,
+  type GatherCell,
+  type Op,
+  type PolicyCell,
+} from "./target-gather-oracle.process.test.ts";
 
 const top = mkdtempSync(join(tmpdir(), "ao-gather-git-"));
 after(() => rmSync(top, { recursive: true, force: true }));
@@ -162,7 +168,6 @@ void test(title, { skip }, () => {
     path(`${top}/\udcff`),
     path(`${top}/\ud800`),
     path(`${top}/a\u0000b`),
-    on(raw),
     on(bad),
   ];
   const same: Op[] = [
@@ -170,6 +175,7 @@ void test(title, { skip }, () => {
     branch("\ufffd"),
     branch("é"),
     on(y),
+    on(raw),
     on(replaced),
     on(lazy),
     on(x, { a: { head: "\ud800" } }),
@@ -189,7 +195,6 @@ void test(title, { skip }, () => {
     `"head":"${x.head}"`,
     unreadable("UnicodeEncodeError"),
     unreadable("ValueError: embedded null byte"),
-    `"remote":"origin"`,
     unreadable("UnicodeDecodeError"),
   ];
   for (const [at, op] of differ.entries()) {

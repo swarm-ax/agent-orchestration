@@ -31,10 +31,41 @@ await runCases([
     { files },
   ),
   snap("T3 full with invalid page", [...t3, "--full"], { files: { "page.json": "{" } }),
-  snap("T3 unsupported option defers", [...t3, "--now", "2026-12-05T06:00:00Z", "--unexpected"], {
-    files,
-    defers: true,
-  }),
+  snap(
+    "T3 unsupported option with now matches Python",
+    [...t3, "--now", "2026-12-05T06:00:00Z", "--unexpected"],
+    {
+      files,
+    },
+  ),
+  ...[
+    ["--now", "2026-12-05T06:00:00Z"],
+    ["--now", "2026-12-05T06:00:00+05:30"],
+    ["--now", "2026-12-05"],
+    ["--now", "2026-12-05T06:00:00"],
+    ["--now", "not-a-timestamp"],
+    ["--now="],
+    ["--now", ""],
+    ["--now", "   "],
+    ["--now", "2026-12-05T06:00:00Z", "--now", ""],
+    ["--now=2026-12-05T06:00:00Z"],
+    ["--now", "2026-12-05T06:00:00Z", "--now", "2026-12-06T06:00:00Z"],
+    ["--now", "bad", "--now", "2026-12-06T06:00:00Z"],
+    ["--now", "-1"],
+    ["--now"],
+    ["--now", "--help"],
+    ["--now", "--full"],
+    ["--unexpected", "--now", "2026-12-05T06:00:00Z"],
+    ["--now=", "--unexpected"],
+  ].map((flags) => snap(`T3 now edge ${flags.join(" ")}`, [...t3, ...flags], { files })),
+  snap(
+    "T3 now with missing listing and unknown flag",
+    ["--from", "t3", "--now", "2026-12-05T06:00:00Z", "--unexpected"],
+    {
+      files,
+    },
+  ),
+  snap("T3 empty now with missing listing", ["--from", "t3", "--now="], { files }),
   ...[t3, codex].flatMap((args) => [
     snap(`${args[1]} repo takes precedence`, [...args, "--repo", "project", ...out], {
       files: {

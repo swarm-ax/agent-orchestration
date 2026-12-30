@@ -90,6 +90,11 @@ export function runFailureCommand(argv: readonly string[], env: fa.FailureEnv): 
       p.assets === undefined ? env.assetsPath : fa.resolveFrom(env.cwd, p.assets),
     ];
     const repoDir = fa.resolveRepoDir(env.cwd, p.repo, env.env);
+    if ((p.ref ?? "") === "")
+      return res.handled(1, [
+        "error: --ref <item> is required (a short label, no paths)",
+        "action: rerun failure with --ref <item>",
+      ]);
     const loaded = fp.loadPolicyKnown(
       p.known,
       p.repo,
@@ -104,7 +109,18 @@ export function runFailureCommand(argv: readonly string[], env: fa.FailureEnv): 
     const named = namedLedger(p.ledger ?? "", env.cwd);
     const target = named === undefined ? ledgerBeside(view, true) : ledgerAt(view, named);
     const pool = fp.providerConfig(view.assets, view.pool, p.provider);
-    const ctx: fp.Ctx = { env, view, p, pool, now, file: assetsPath, disp: dispAssets, text, ref };
+    const ctx: fp.Ctx = {
+      env,
+      view,
+      p,
+      pool,
+      now,
+      file: assetsPath,
+      disp: dispAssets,
+      text,
+      ref,
+      ...(p.catalog === undefined ? {} : { catalog: fa.catalogFrom(env.cwd, p.catalog) }),
+    };
     const [clsRes, family] = fp.classify(ctx, known);
     const [evidence, capped] = [
       fa.failureEvidence(p.message, text),
@@ -142,7 +158,9 @@ export function runFailureCommand(argv: readonly string[], env: fa.FailureEnv): 
           full: p.full,
           unreadable: bad,
           assetsPath: dispAssets,
-          ...(readOriginalSelect === undefined ? {} : { readOriginalSelect }),
+          ...(readOriginalSelect === undefined
+            ? {}
+            : { readOriginalSelect: () => readOriginalSelect(env.env) }),
         }),
         skipNote,
       );

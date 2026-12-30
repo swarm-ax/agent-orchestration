@@ -1,5 +1,4 @@
 import { closeSync } from "node:fs";
-import { join } from "node:path";
 
 import {
   linesOf,
@@ -129,12 +128,11 @@ function readRows(
 }
 
 export function loadSelectLedger(
-  folder: string,
+  ledger: string,
   env: RoutingEnv["env"],
   journal: ReadJournal,
   afterRead?: () => void,
 ): LoadedLedger {
-  const ledger = join(folder, "ledger.jsonl");
   const direct = env["PYTHONINTMAXSTRDIGITS"] !== undefined;
   let pendingDefer: string | undefined;
   const defer = (reason: string) => {

@@ -272,7 +272,7 @@ async function compare(spec: Case): Promise<void> {
 
     const expected = spawnSync("python3", ["-IB", ORCH, "select", ...ARGS], {
       cwd: oracle.cwd,
-      env: oracle.env,
+      env: { ...oracle.env, _AO_HANDED_OFF: "1" },
       encoding: "utf8",
       timeout: 60_000,
     });

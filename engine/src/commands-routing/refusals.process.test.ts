@@ -208,7 +208,6 @@ const deferred: Case[] = [
   quiet("a manual reset", "manual_reset: true"),
   quiet("a bad effort", "efforts: [huge]"),
   dfr("a pool busy quota group", [...verdict, "--pool-busy", "codex/g=1,zz=1"]),
-  dfr("an empty pool flag", [...verdict, "--pool-busy="]),
   esc("a rung is a decision", { more: worker }),
   esc("an equivalent spelling is offered", { current: "codex/GPT-6.2 Sol@high", more: worker }),
   esc("reviewer decision", reviewer),

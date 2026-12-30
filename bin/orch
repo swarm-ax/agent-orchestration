@@ -68,6 +68,7 @@ if [ "${here##*/}" = bin ]; then
 fi
 
 if ! "$checkout" || [ -f "$scripts/orch" ]; then
+  # shellcheck disable=SC1091 # The launcher path is resolved from the entry point.
   . "$scripts/orch-launcher.sh"
 fi
 if ! "$checkout"; then
@@ -75,7 +76,7 @@ if ! "$checkout"; then
 elif [ -f "$scripts/orch" ]; then
   case ${1:-}:${2:-}:${AO_NATIVE:-} in
     install:--background:*)
-      case ${AO_ENGINE_FINGERPRINT:-} in 1|require) skill_main "$@" ;; esac ;;
+      ! signed_on || skill_main "$@" ;;
     install:?*:*|gc:*:*|--self-check:*:require) ;;
     *) [ "${AO_ENGINE:-}" = node ] || skill_main "$@" ;;
   esac

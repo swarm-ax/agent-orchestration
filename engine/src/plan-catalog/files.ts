@@ -28,6 +28,8 @@ function fingerprint(info: FileStat): string {
   return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.mode}`;
 }
 
+const STABLE_READ_ATTEMPTS = 4;
+
 export function readStable(
   path: string,
   readBytes: ReadBytes,
@@ -40,6 +42,25 @@ export function readStable(
   if (!after.isFile() || stamp !== fingerprint(after) || BigInt(bytes.length) !== before.size)
     throw new Error("Markdown changed while being read");
   return { bytes, stamp, mode: Number(before.mode & 0o7777n) };
+}
+
+export function readStableRetry(
+  path: string,
+  readBytes: ReadBytes,
+  attempts = STABLE_READ_ATTEMPTS,
+): ReturnType<typeof readStable> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return readStable(path, readBytes);
+    } catch (error) {
+      if (
+        attempt >= attempts ||
+        !(error instanceof Error) ||
+        error.message !== "Markdown changed while being read"
+      )
+        throw error;
+    }
+  }
 }
 
 export function replaceChecked(
@@ -116,7 +137,7 @@ export function scanDirectory(
     if (previous?.stamp === stamp) {
       entries.push({ name, kind: kindOf(previous.kind) });
     } else {
-      const file = readStable(path, readBytes);
+      const file = readStableRetry(path, readBytes);
       const kind = classify(file.bytes);
       store.run(name, file.stamp, kind);
       entries.push({ name, kind });

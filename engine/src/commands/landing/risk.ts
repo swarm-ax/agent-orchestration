@@ -1,8 +1,8 @@
 // `_landing_high_risk` (orch_landing_policy.py): whether the range the landing merges touches a High risk
 // rule of the target policy. The matcher and the diff reader are the review ones (`review/risk-paths.ts`).
+import { shown } from "../../supervision/text.ts";
 import { isMap, truthy } from "../review/projection.ts";
-import { reviewCommit } from "../review/refs.ts";
-import type { Git } from "../review/refs.ts";
+import { reviewCommit, type Git } from "../review/refs.ts";
 import { Defer } from "../review/report-text.ts";
 import {
   changedPaths,
@@ -10,11 +10,11 @@ import {
   riskPathMatcher,
   UnclassifiedDiff,
   UndecodablePath,
+  type HighRiskInput,
+  type HighRiskRule,
 } from "../review/risk-paths.ts";
-import type { HighRiskInput, HighRiskRule } from "../review/risk-paths.ts";
-import { landCheckCommand, named, optStr } from "./command.ts";
-import type { LandArgs } from "./command.ts";
-import type { Json, JsonObject } from "./ports.ts";
+import { landCheckCommand, named, optStr, type LandArgs } from "./command.ts";
+import type { Json, JsonObject, Target } from "./ports.ts";
 import { LandingError } from "./stop.ts";
 
 const KINDS: readonly string[] = ["glob", "source", "class"];
@@ -75,4 +75,51 @@ export function landingHighRisk(a: LandArgs, git: Git, policy: JsonObject): bool
       throw new LandingError("restore access to the committed diff and rerun the command");
     throw error;
   }
+}
+
+/**
+ * `orch_gate_target.promote`: raise `a.risk` when a known target tip's High risk rules match the
+ * reviewed diff or cannot classify it. An invalid target policy or range error is discarded and never promotes.
+ */
+export function promoteTarget(
+  a: Record<string, unknown>,
+  target: Target | null,
+  git: Git,
+  base: string | null,
+  head: string | null,
+  emit: (line: string) => void,
+): boolean {
+  if (
+    !truthy(base) ||
+    !truthy(head) ||
+    target === null ||
+    !truthy(target.tip) ||
+    target.error !== "" ||
+    target.rangeError !== ""
+  )
+    return false;
+  try {
+    const rules = highRiskRules(target.policy);
+    if (riskPathMatcher({ rules }) === undefined) return false;
+    const input: HighRiskInput = {
+      rules,
+      autoActivatingExclude: exclusions(target.policy, rules),
+    };
+    if (classifyHighRisk(input, changedPaths(git, base as string, head as string)).risk !== "high")
+      return false;
+    if (optStr(a, "risk") !== "high") emit("risk promoted to high by target High risk rules");
+  } catch (error) {
+    if (error instanceof Defer) throw error;
+    const detail =
+      error instanceof UndecodablePath || error instanceof UnclassifiedDiff
+        ? error.message
+        : error instanceof Error
+          ? `${error.name}: ${error.message}`
+          : String(error);
+    emit(
+      `warning: cannot classify the reviewed diff with target High risk rules (${shown(detail, 120)}); treating risk as high`,
+    );
+  }
+  a["risk"] = "high";
+  return true;
 }

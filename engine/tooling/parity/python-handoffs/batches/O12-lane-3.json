@@ -1,0 +1,5 @@
+{
+  "batch": "O12",
+  "owner": "lane-3",
+  "paths": ["commands/plans/hold.ts", "commands/plans/pause-targets.ts"]
+}

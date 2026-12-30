@@ -13,6 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 
 import {
@@ -27,7 +28,6 @@ import {
 } from "./entry.ts";
 import { readRecords } from "./record.ts";
 import { due } from "./shadow.ts";
-import { approved } from "./stages.ts";
 import { runNodePorted } from "./wire-node.ts";
 
 const cli = new URL("../cli.ts", import.meta.url).pathname;
@@ -96,18 +96,14 @@ const readRows = (ledger: string): Record<string, unknown>[] =>
         .filter((l) => l !== "")
         .map((l) => JSON.parse(l) as Record<string, unknown>);
 
-void test("review-round remains on Node by default and outside hybrid activation", () => {
+void test("review-round routes natively by default and remains outside hybrid activation", () => {
   assert.ok(PORTED_COMMANDS.includes("review-round"), "PORTED_COMMANDS must include review-round");
   assert.ok(
     (SLICE_B_COMMANDS as readonly string[]).includes("review-round"),
     "SLICE_B_COMMANDS must include review-round",
   );
   assert.equal(isSliceB("review-round"), true);
-  assert.ok(
-    NODE_SLICES.includes("review-round"),
-    "NODE_SLICES must include review-round for forms that need the Node port",
-  );
-  assert.equal(NODE_SLICES.includes("scope"), false, "scope stays native");
+  assert.deepEqual([...NODE_SLICES], [], "NODE_SLICES must be empty once review-round is native");
   const tsAssets = { preferences: { runtime: { engine: "ts" } } };
   const both = routeCommand("review-round", {
     assets: tsAssets,
@@ -115,8 +111,7 @@ void test("review-round remains on Node by default and outside hybrid activation
     nativeAvailable: true,
     nodeAvailable: true,
   });
-  assert.equal(both.runtime, "node");
-  assert.ok(both.reason.includes("node_slices"), both.reason);
+  assert.equal(both.runtime, "native");
   const forcedNative = routeCommand("review-round", {
     assets: {
       preferences: { runtime: { engine: "ts", slice_overrides: { "review-round": "native" } } },
@@ -125,16 +120,14 @@ void test("review-round remains on Node by default and outside hybrid activation
     nativeAvailable: true,
     nodeAvailable: true,
   });
-  assert.equal(forcedNative.runtime, "node");
-  assert.ok(forcedNative.reason.includes("node_slices"), forcedNative.reason);
+  assert.equal(forcedNative.runtime, "native");
   const nativeOnly = routeCommand("review-round", {
     assets: tsAssets,
     env: {},
     nativeAvailable: true,
     nodeAvailable: false,
   });
-  assert.equal(nativeOnly.runtime, "python-bridge");
-  assert.ok(nativeOnly.reason.includes("node_slices"), nativeOnly.reason);
+  assert.equal(nativeOnly.runtime, "native");
   assert.equal(
     routeCommand("scope", {
       assets: tsAssets,
@@ -144,7 +137,6 @@ void test("review-round remains on Node by default and outside hybrid activation
     }).runtime,
     "native",
   );
-  assert.equal(approved(["review-round", "--self", "--ref", "PR-1", "--run-id", "s1"]), false);
   assert.equal(
     due(
       { HOME: box, XDG_STATE_HOME: join(box, "shadow-state"), AO_ENGINE_SHADOW: "1" },
@@ -347,6 +339,7 @@ await test("Architect Check #66: two-write fail-closed guard stops after ledger.
     hook,
     `import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 const mode = process.env.RR_FAULT ?? "";
@@ -418,17 +411,31 @@ if (mode === "post-gates") {
         RR_FAULT: mode,
       },
     });
-    assert.equal(done.status, 1, `${mode}: expected exit 1, got ${done.status}: ${done.stderr}`);
+    if (mode === "post-gates") {
+      assert.equal(done.status, 0, `${mode}: expected exit 0, got ${done.status}: ${done.stderr}`);
+      assert.ok(
+        done.stdout.includes(
+          "note: gate telemetry could not be recorded; restore the local ledger and gate index\n",
+        ),
+        `${mode}: missing gate telemetry warning: ${done.stdout}`,
+      );
+      assert.ok(
+        done.stdout.includes("action: fix the findings and re-review the delta\n"),
+        `${mode}: missing action line: ${done.stdout}`,
+      );
+    } else {
+      assert.equal(done.status, 1, `${mode}: expected exit 1, got ${done.status}: ${done.stderr}`);
+      assert.ok(
+        done.stderr.includes(`error: engine failed after writing `) &&
+          done.stderr.includes(expectSuffix),
+        `${mode}: missing write-guard error naming ${expectSuffix}: ${done.stderr}`,
+      );
+      assert.ok(
+        done.stderr.includes(`action: run tail -n 5 `) && done.stderr.includes(expectSuffix),
+        `${mode}: missing action check for ${expectSuffix}: ${done.stderr}`,
+      );
+    }
     assert.equal(existsSync(pyMark), false, `${mode}: Python must NEVER start after write`);
-    assert.ok(
-      done.stderr.includes(`error: engine failed after writing `) &&
-        done.stderr.includes(expectSuffix),
-      `${mode}: missing write-guard error naming ${expectSuffix}: ${done.stderr}`,
-    );
-    assert.ok(
-      done.stderr.includes(`action: run tail -n 5 `) && done.stderr.includes(expectSuffix),
-      `${mode}: missing action check for ${expectSuffix}: ${done.stderr}`,
-    );
     assert.equal(
       readRows(sb.ledger).filter((r) => r.event === "review-round").length,
       1,
@@ -441,3 +448,156 @@ if (mode === "post-gates") {
     );
   }
 });
+
+await test("review-round exhausts its 30 s budget without Python or ledger writes", async (t) => {
+  const repo = makeRepo("lock-budget");
+  const sb = makeSandbox("lock-budget");
+  const lock = sb.ledger + ".reviews.lock.sqlite";
+  writeFileSync(lock, "", { mode: 0o600 });
+  const db = new DatabaseSync(lock);
+  db.exec("BEGIN IMMEDIATE");
+  let waited = 0;
+  let stdout = "";
+  let bridge = 0;
+  t.mock.method(performance, "now", () => waited);
+  t.mock.method(Atomics, "wait", () => {
+    if (waited === 30_000) db.exec("ROLLBACK");
+    waited += 1000;
+    return "timed-out";
+  });
+  try {
+    const rc = await runNodePorted(
+      [
+        "review-round",
+        "--self",
+        "--ref",
+        "PR-12",
+        "--run-id",
+        "s1",
+        "--ledger",
+        sb.ledger,
+        "--repo-dir",
+        repo.dir,
+        "--now",
+        "2026-12-25T10:00:00Z",
+      ],
+      {
+        env: { ...sb.env, AO_ENGINE: "ts" },
+        cwd: repo.dir,
+        stdout: (s) => (stdout += s),
+        stderr: (s) => assert.fail(s),
+        follow: new Map([["review-round", () => Promise.resolve(++bridge)]]),
+      },
+    );
+    assert.equal(rc, 1);
+    assert.equal(
+      stdout,
+      `action: reviews lock busy for >30s (${lock}); check active orch processes and rerun review-round\n`,
+    );
+    assert.equal(bridge, 0);
+    assert.equal(readFileSync(sb.ledger, "utf8"), "");
+  } finally {
+    db.close();
+  }
+});
+
+void test("non-git self-review keeps the native local path", () => {
+  const sb = makeSandbox("non-git-self");
+  writeFileSync(join(sb.home, "AGENTS.md"), "## Orchestration\n- Repo-name: demo\n");
+  const result = dispatchSliceB(
+    "review-round",
+    ["--self", "--ref", "topic", "--run-id", "s1", "--repo", "demo"].concat([
+      "--repo-dir",
+      sb.home,
+      "--ledger",
+      sb.ledger,
+    ]),
+    {
+      cwd: sb.home,
+      route: {
+        assets: { preferences: { runtime: { engine: "ts" } } },
+        env: sb.env,
+        nativeAvailable: false,
+        nodeAvailable: true,
+      },
+    },
+  );
+  assert.equal(result.status, "handled", JSON.stringify(result));
+  assert.equal(readRows(sb.ledger).length, 1);
+});
+
+for (const scenario of ["unrelated", "retry", "contended"] as const) {
+  void test(`review-round keeps scoped admission on ${scenario} lock acquisition`, (t) => {
+    const repo = makeRepo(scenario);
+    const sb = makeSandbox(scenario);
+    let locks = 0;
+    let time = 0;
+    const rawExec = Object.getOwnPropertyDescriptor(DatabaseSync.prototype, "exec")?.value as (
+      this: DatabaseSync,
+      sql: string,
+    ) => void;
+    const exec = (db: DatabaseSync, sql: string) => rawExec.call(db, sql);
+    t.mock.method(performance, "now", () => time);
+    t.mock.method(Atomics, "wait", () => ((time += 5000), "timed-out"));
+    const db = new DatabaseSync(sb.ledger + ".reviews.lock.sqlite");
+    chmodSync(sb.ledger + ".reviews.lock.sqlite", 0o600);
+    exec(db, "BEGIN IMMEDIATE");
+    const wait = Atomics.wait;
+    t.mock.method(Atomics, "wait", (...args: Parameters<typeof Atomics.wait>) => {
+      exec(db, "ROLLBACK");
+      return wait(...args);
+    });
+    t.mock.method(DatabaseSync.prototype, "exec", function (this: DatabaseSync, sql: string) {
+      exec(this, sql);
+      if (sql === "BEGIN IMMEDIATE" && this.location()?.endsWith(".reviews.lock.sqlite") === true) {
+        locks++;
+        if (locks === 1 || scenario === "contended") {
+          const row = {
+            event: "select",
+            role: "reviewer",
+            repo: scenario === "unrelated" ? "elsewhere" : "demo",
+            ref: scenario === "unrelated" ? "PR-99" : "topic",
+            run_id: `race-${locks}`,
+          };
+          writeFileSync(sb.ledger, JSON.stringify(row) + "\n", { flag: "a" });
+        }
+      }
+    });
+    try {
+      const result = dispatchSliceB(
+        "review-round",
+        [
+          "--self",
+          "--ref",
+          "topic",
+          "--run-id",
+          "s1",
+          "--repo-dir",
+          repo.dir,
+          "--ledger",
+          sb.ledger,
+        ],
+        {
+          cwd: repo.dir,
+          route: {
+            assets: { preferences: { runtime: { engine: "ts" } } },
+            env: sb.env,
+            nativeAvailable: false,
+            nodeAvailable: true,
+          },
+        },
+      );
+      if (scenario === "contended") {
+        assert.equal(result.status, "defer", JSON.stringify(result));
+        assert.equal(result.reason, "the ledger changed meanwhile");
+        assert.equal(locks, 3);
+      } else {
+        assert.equal(result.status, "handled", JSON.stringify(result));
+        assert.equal(result.exitCode, 0, result.stdout);
+        assert.equal(locks, scenario === "retry" ? 2 : 1);
+      }
+    } finally {
+      db.close();
+    }
+  });
+}

@@ -1,15 +1,18 @@
 // The `Prod-remote` of the default branch names another remote: its policy is the target's.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import process from "node:process";
 import test from "node:test";
 
+import { setRpcNoStdin } from "../stdin-handover.ts";
 import { readArgs } from "./result.ts";
-import { requireNoCorrection } from "./verdict-correction.ts";
+import { targetCorrection } from "./verdict-correction.ts";
+import { recordedCycle } from "./verdict-final-cycle.ts";
 
-const PROD = "## Orchestration\n\n- Repo-name: r\n- Prod-remote: upstream\n";
+const PLAIN = "## Orchestration\n\n- Repo-name: r\n";
+const PROD = `${PLAIN}- Prod-remote: upstream\n`;
 const ONCE = '- Review-options: {"post_cap_fix_review": "once"}\n';
 
 void test("the Prod-remote target's policy is read", () => {
@@ -35,17 +38,92 @@ void test("the Prod-remote target's policy is read", () => {
     git("remote", "add", "upstream", "git@github.com:o/up.git");
     const base = commit(PROD);
     tracked("origin");
-    commit(PROD + ONCE);
+    commit(PLAIN + ONCE);
     tracked("upstream");
     git("checkout", "-q", "--detach", base);
-    const head = commit("## Orchestration\n\n- Repo-name: r\n");
+    const head = commit(PLAIN);
     const args = ["--ref", "task-1", "--base", base, "--head", head];
     const where = { cwd: work, repoRoot: work, assetsPath: join(work, "assets.yaml"), env };
     const parsed = readArgs(args, ["--ref", "--base", "--head"], []);
-    assert.throws(() => requireNoCorrection(new Map(), where, parsed), {
-      message: "target policy needs Python",
+    assert.throws(() => targetCorrection(new Map(), where, parsed), {
+      message: "the Prod-remote target is unknown",
+    });
+    const confirmed = new Map([["preferences", new Map([["prod_remote", "upstream"]])]]);
+    const { tip, once } = targetCorrection(confirmed, where, parsed);
+    assert.equal(tip, git("rev-parse", "refs/remotes/upstream/main"));
+    assert.deepEqual(once?.policy["Review-options"], { post_cap_fix_review: "once" });
+    git("checkout", "-q", "--detach", base);
+    commit(PROD + ONCE);
+    tracked("origin");
+    assert.throws(() => targetCorrection(new Map(), where, parsed), {
+      message: "the Prod-remote target is unknown",
+    });
+    assert.equal(targetCorrection(confirmed, where, parsed).tip, tip);
+    // A target that names itself confirms the redirect without a preference.
+    commit(PROD + ONCE);
+    tracked("upstream");
+    const own = targetCorrection(new Map(), where, parsed);
+    assert.equal(own.tip, git("rev-parse", "refs/remotes/upstream/main"));
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+void test("the correction check refuses a special checkout policy", () => {
+  const work = mkdtempSync("/tmp/dispatch-special-");
+  const env = { PATH: process.env.PATH, HOME: work };
+  const git = (...args: string[]): string => {
+    const all = ["-C", work, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args];
+    return spawnSync("git", all, { env, encoding: "utf8" }).stdout.trim();
+  };
+  const prior = setRpcNoStdin(true);
+  try {
+    git("init", "-q");
+    git("remote", "add", "origin", "git@github.com:o/r.git");
+    writeFileSync(join(work, "AGENTS.md"), "## Orchestration\n\n- Repo-name: r\n");
+    git("add", "AGENTS.md");
+    git("commit", "-qm", "policy");
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+    const head = git("rev-parse", "HEAD");
+    rmSync(join(work, "AGENTS.md"));
+    // A character device reads as empty, so only the descriptor check can refuse it.
+    symlinkSync("/dev/null", join(work, "AGENTS.md"));
+    const where = { cwd: work, repoRoot: work, assetsPath: join(work, "assets.yaml"), env };
+    const args = ["--ref", "task-1", "--base", head, "--head", head];
+    const parsed = readArgs(args, ["--ref", "--base", "--head"], []);
+    assert.throws(() => targetCorrection(new Map(), where, parsed), {
+      message: "unreadable repo policy",
     });
   } finally {
+    setRpcNoStdin(prior);
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+void test("the recorded correction cycle refuses special assets", () => {
+  const work = mkdtempSync("/tmp/dispatch-cycle-");
+  const assetsPath = join(work, "assets.yaml");
+  // A character device reads as empty, so only the descriptor check can refuse it.
+  symlinkSync("/dev/null", assetsPath);
+  const prior = setRpcNoStdin(true);
+  const target = { error: "", rangeError: "", fresh: true, policy: {}, capPolicy: {} };
+  const history = { caps: [], rounds: [], repo: "o/r", ref: "beds" };
+  const source = { assets: new Map(), assetsPath };
+  try {
+    assert.throws(
+      () =>
+        recordedCycle(
+          target as unknown as Parameters<typeof recordedCycle>[0],
+          { base: "a", head: "b" } as Parameters<typeof recordedCycle>[1],
+          history,
+          source,
+          { cwd: work, repoRoot: work, assetsPath: source.assetsPath, env: {} },
+        ),
+      { code: "EINVAL" },
+    );
+  } finally {
+    setRpcNoStdin(prior);
     rmSync(work, { recursive: true, force: true });
   }
 });

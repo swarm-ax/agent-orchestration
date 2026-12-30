@@ -4,11 +4,12 @@ import { pyJsonLoads, type PyObject } from "../commands/landing/forge/py-json.ts
 import { cleanRef } from "../projection/clean-ref.ts";
 import { rowToPyObject } from "./dispatch-ledger.ts";
 import { type Accepted, type BoundSelect, isRunId } from "./receipt-lookup.ts";
-import { deferNow, type DispatchEnv, flagValue, type readArgs } from "./result.ts";
+import { deferNow, type DispatchEnv, flagValue, type readArgs, withoutPython } from "./result.ts";
 import { type BudgetOptions, requireUnderCap } from "./verdict-holds.ts";
 import { finalRange } from "./verdict-range.ts";
 import { buildDispatchInvalidates, checkRetroEntries } from "./verdict-retro.ts";
 import {
+  boundCandidate,
   type DispatchRole,
   dispatchRole,
   requireFirstShorthandBind,
@@ -29,44 +30,26 @@ import {
   sameIdentity,
   selectHistoryRow,
   selectAncestors,
-  subjectOf,
+  dispatchSubjectOf,
   type Subject,
 } from "./verdict-subject.ts";
 
+export { observedIdentity } from "./observed-identity.ts";
 export { contextMismatch } from "./expected-context.ts";
 export { buildDispatchInvalidates, checkRetroEntries };
 export { selectAncestors };
-export type BoundGuard = { workerRun: string };
-
-function boundCandidate(
-  accepted: Accepted,
-  ref: string,
-  isFinal: boolean,
-): BoundSelect | undefined {
-  if (accepted.selectCount === 0) return undefined;
-  if (accepted.selectCount > 1) deferNow("receipt bound");
-  const bound = accepted.bound ?? deferNow("receipt bound");
-  if (isFinal) deferNow("bound final review");
-  if (bound.row.exact_run !== true) deferNow("legacy binding");
-  if (typeof bound.row.worker_run !== "string" || !isRunId(bound.row.worker_run))
-    deferNow("legacy binding");
-  if (bound.row.ref_shadow !== undefined) deferNow("receipt shadow needs Python");
-  if (Object.hasOwn(bound.row, "worker") && bound.row.worker !== null)
-    deferNow("bound receipt carries worker");
-  if (bound.row.ref !== cleanRef(ref) || bound.row.repo !== accepted.row.repo)
-    deferNow("receipt already bound");
-  return bound;
-}
+export type BoundGuard = { workerRun: string; legacy: boolean; worker: string | undefined };
 
 function checkedRun(
   prior: BoundSelect | undefined,
   supplied: string | undefined,
   allowMissing: boolean,
+  observed: boolean,
 ): string {
   const run = supplied ?? (typeof prior?.row.worker_run === "string" ? prior.row.worker_run : "");
   // These paths report a missing turn after checking the receipt and settings.
   if (!isRunId(run) && !(allowMissing && supplied === undefined)) deferNow("worker run");
-  if (prior !== undefined && prior.row.worker_run !== run)
+  if (!observed && prior !== undefined && prior.row.worker_run !== run)
     deferNow("worker run conflicts with bound receipt");
   return run;
 }
@@ -81,7 +64,7 @@ function unverifiedIdentity(row: Accepted["row"]): boolean {
   );
 }
 
-function workerSubject(
+export function workerSubject(
   ref: string,
   repo: string,
   assets: Accepted["assets"],
@@ -89,8 +72,18 @@ function workerSubject(
   ancestry: ReturnType<typeof selectAncestors>,
 ): Subject {
   return PULL.exec(ref) !== null || PULL_URL.exec(ref) !== null
-    ? subjectOf(ref, repo, assets, where, ancestry.evidence)
+    ? dispatchSubjectOf(ref, repo, assets, where, ancestry.evidence)
     : localSubjectOf(ref, repo, assets, where);
+}
+
+function boundGuard(prior: BoundSelect | undefined): BoundGuard | undefined {
+  if (prior === undefined) return undefined;
+  const worker = typeof prior.row.worker === "string" ? prior.row.worker : undefined;
+  return {
+    workerRun: prior.row.worker_run as string,
+    legacy: prior.row.exact_run !== true,
+    worker,
+  };
 }
 
 /** The receipt, ref and run of a supported dispatch. */
@@ -108,7 +101,7 @@ export function requireAttempt(
   ancestry: ReturnType<typeof selectAncestors>;
   ancestryTip: { value?: string };
 } {
-  const { row } = accepted;
+  const { row, assets, journal } = accepted;
   const role = dispatchRole(row);
   const orchestrator = role === "orchestrator";
   const shorthand = row.exact_shorthand === true;
@@ -119,23 +112,20 @@ export function requireAttempt(
   const repo = typeof row.repo === "string" ? row.repo : deferNow("receipt repository");
   if (row.ref !== cleanRef(ref)) deferNow("the receipt names another ref");
   if (!shorthand && unverifiedIdentity(row)) deferNow("unverified receipt");
-  const prior = boundCandidate(accepted, ref, range !== undefined);
+  const observed = args.flags.has("--observed");
+  const prior = boundCandidate(accepted, ref, range !== undefined, observed);
   const run = checkedRun(
     prior,
     flagValue(args, "--worker-run"),
     range !== undefined || orchestrator,
+    observed,
   );
   // `--repo-dir` names the checkout Git reads; the paths of the call stay relative to `cwd`.
   const where = args.flags.has("--repo-dir") ? { ...env, cwd: env.repoRoot } : env;
   const ancestryTip: { value?: string } = {};
-  const ancestry = selectAncestors(
-    { cwd: env.repoRoot, env: env.env ?? deferNow("no environment") },
-    accepted.assets,
-    () => ancestryTip.value,
-  );
-  const workerScope = shorthand
-    ? undefined
-    : workerSubject(ref, repo, accepted.assets, where, ancestry);
+  const root = { cwd: env.repoRoot, env: env.env ?? deferNow("no environment") };
+  const ancestry = selectAncestors(root, assets, () => ancestryTip.value, journal);
+  const workerScope = shorthand ? undefined : workerSubject(ref, repo, assets, where, ancestry);
   const identity = workerScope === undefined ? shorthandIdentity(ref) : workerScope.identity;
   if (orchestrator && run.includes("%")) deferNow("an encoded worker turn");
   if (prior !== undefined && !sameIdentity(prior.row.ref_identity, identity))
@@ -144,7 +134,7 @@ export function requireAttempt(
     accepted.line !== undefined
       ? (pyJsonLoads(accepted.line) as PyObject)
       : rowToPyObject(accepted.row);
-  const bound = prior === undefined ? undefined : { workerRun: prior.row.worker_run as string };
+  const bound = boundGuard(prior);
   return {
     role,
     subject: { repo, ref, identity },
@@ -263,12 +253,13 @@ function validBoundRow(
   subject: Subject,
   bound: BoundGuard | undefined,
 ): boolean {
+  const rowWorker = row.worker === null ? undefined : row.worker;
   return (
     bound !== undefined &&
-    row.exact_run === true &&
+    (row.exact_run !== true) === bound.legacy &&
     row.worker_run === bound.workerRun &&
     row.ref_shadow === undefined &&
-    (!Object.hasOwn(row, "worker") || row.worker === null) &&
+    rowWorker === bound.worker &&
     row.repo === subject.repo &&
     row.ref === cleanRef(subject.ref) &&
     sameIdentity(row.ref_identity, subject.identity)
@@ -337,6 +328,7 @@ export function scanItem(
   allowSameOther = false,
   bound?: BoundGuard,
   acceptsCap?: CapMatcher,
+  numbered?: (row: Record<string, unknown>) => History,
 ): Scan {
   const rounds: PyObject[] = [];
   // An identity correction can make another repository's row stand for this pull request.
@@ -349,10 +341,20 @@ export function scanItem(
   for (const source of rows) {
     const row = ledgerObject(source);
     boundSeen = checkBoundSeen(row, run, subject, bound, boundSeen);
-    corrected ||= row.event === "identity-correction";
+    if (row.event === "identity-correction") {
+      // The correction flow is retired without Python, so its rows are passed over.
+      if (withoutPython()) continue;
+      corrected = true;
+    }
     if (signal(row)) continue;
     if (!spelled(row, subject.names)) continue;
     noteOwn(row, sameRepo(row.repo, subject), doubts);
+    const proven = selecting ? numbered?.(row) : undefined;
+    if (proven !== undefined) {
+      skipped = true;
+      doubts.add(proven);
+      continue;
+    }
     const advised = subject.elsewhere(row, selecting);
     if (advised !== undefined) {
       skipped = true;

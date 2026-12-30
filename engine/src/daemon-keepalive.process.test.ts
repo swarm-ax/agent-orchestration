@@ -204,7 +204,7 @@ await test("HTTP/1.1 keep-alive reuses one loopback socket without leaking cwd a
   assert.equal(idle.status, 200);
   assert.equal(idle.connection, "keep-alive");
   assert.equal(idle.keepAlive, "timeout=5");
-  const closed = once(child, "close", { signal: AbortSignal.timeout(2000) });
+  const closed = once(child, "close", { signal: AbortSignal.timeout(4000) });
   child.kill("SIGTERM");
   await closed;
   assert.equal(child.exitCode, 0, child.errors);

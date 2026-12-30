@@ -11,7 +11,7 @@ import type { LineageStart } from "./lineage-round.ts";
 import { annotateRound, checkDivergence } from "./new-round.ts";
 import type { HygieneDelta } from "./new-round.ts";
 import { correctionEnabled, ordinaryBudget } from "./outcome.ts";
-import type { OrdinaryBudget, ReviewOptions } from "./outcome.ts";
+import type { OrdinaryBudget } from "./outcome.ts";
 import { recordPatch } from "./patch.ts";
 import type { PatchHooks } from "./patch.ts";
 import { truthy } from "./projection.ts";
@@ -119,7 +119,11 @@ export function requireCoordinates(
 /** `ordinary_budget`, or the policy repair it asks for. */
 function budget(rounds: readonly Row[], options: Row): OrdinaryBudget | string {
   try {
-    return ordinaryBudget(rounds, options as unknown as ReviewOptions);
+    return ordinaryBudget(rounds, {
+      max_rounds: options.max_rounds as number,
+      round_counting:
+        typeof options.round_counting === "string" ? options.round_counting : undefined,
+    });
   } catch (error) {
     if (error instanceof TypeError || !(error instanceof Error)) throw error;
     return error.message;
@@ -162,8 +166,10 @@ function decided(row: Row, seen: CapHistory, options: Row, hooks: CapHooks): Cap
       if (held !== undefined) return invalid(held);
     } else if (truthy(decision.cap_v1)) return invalid(CORRECTION_DISABLED);
   }
+  const closeRound = seen.rounds.findLast((r) => r.cap_decision === "close-and-redesign");
+  if (closeRound !== undefined) final = closeRound;
   let next = row;
-  if (final.cap_decision === "land") {
+  if (decision.decision !== "close-and-redesign" && final.cap_decision === "land") {
     const rebased = hooks.checkCapRebase(next, final, seen.rounds);
     if (typeof rebased === "string") return invalid(rebased);
     next = { ...next, ...rebased };

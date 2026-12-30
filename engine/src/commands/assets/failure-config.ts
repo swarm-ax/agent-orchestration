@@ -1,12 +1,14 @@
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { trimNoBom as pyStrip } from "../../plan-catalog/queries.ts";
 import { ledgerLines } from "../ledger/reader.ts";
 import { parseJson } from "../selection/io.ts";
 import { deferNow } from "../shared/result.ts";
 import { ledgerRefKey } from "./failure-ledger.ts";
+import { failureRegex, InvalidFailureRegex } from "./failure-regex.ts";
 import { isValidZone, parseResetZoned, type ResetStamp } from "./failure-reset.ts";
 
-export { parseResetZoned, type ResetStamp };
+export { failureRegex, parseResetZoned, type ResetStamp };
 export type KnownEntry = {
   readonly pattern: RegExp;
   readonly regexText: string;
@@ -30,6 +32,12 @@ const isObj = (v: unknown): v is Record<string, unknown> =>
   v !== null && typeof v === "object" && !Array.isArray(v);
 const isBool = (v: unknown): boolean => typeof v === "boolean";
 const isPos = (v: unknown): boolean => isInt(v, 1, MAX_INT);
+const asNum = (v: unknown): number | undefined => {
+  if (typeof v === "number") return v;
+  if (isObj(v) && Object.keys(v).length === 1 && typeof v["\u0000float"] === "number")
+    return v["\u0000float"];
+  return undefined;
+};
 
 type Split = { buf: string; p: number; b: number; t: boolean; rx: boolean; s: boolean };
 
@@ -55,7 +63,8 @@ function splitPolicyItems(text: string): string[] {
       st.t = c !== "`";
     } else if (st.s && c === "/") [st.rx, st.s, st.buf] = [true, false, st.buf + c];
     else if (c === ";" && st.p === 0 && st.b === 0) {
-      if (st.buf.trim() !== "") out.push(st.buf.trim());
+      const item = pyStrip(st.buf);
+      if (item !== "") out.push(item);
       [st.buf, st.s] = ["", true];
     } else {
       bump(c, st);
@@ -63,7 +72,8 @@ function splitPolicyItems(text: string): string[] {
       st.buf += c;
     }
   }
-  return st.buf.trim() !== "" ? [...out, st.buf.trim()] : out;
+  const tail = pyStrip(st.buf);
+  return tail !== "" ? [...out, tail] : out;
 }
 
 const closeSlash = (s: string): number => {
@@ -80,26 +90,27 @@ const closeSlash = (s: string): number => {
 const knownCmd = (rhs: string, rerun: string): string => {
   if (rhs === "rerun") return rerun;
   const inner = rhs.slice(1, -1);
-  return rhs.startsWith("`") && rhs.endsWith("`") && !inner.includes("`") ? inner.trim() : "";
+  return rhs.startsWith("`") && rhs.endsWith("`") && !inner.includes("`") ? pyStrip(inner) : "";
 };
 
 function parseKnownItem(item: string, rerun: string): KnownEntry | "free" | "err" {
-  const s = item.trim();
+  const s = pyStrip(item);
   const cl = closeSlash(s);
-  const rest = cl < 0 ? s : s.slice(cl + 1).trim();
+  const rest = cl < 0 ? s : pyStrip(s.slice(cl + 1));
   const idx = rest.indexOf("=>");
   if (idx < 0) return "free";
-  const lhs = cl < 0 ? rest.slice(0, idx).trim() : s.slice(0, cl + 1);
-  const flags = cl < 0 ? "" : rest.slice(0, idx).trim();
+  const lhs = cl < 0 ? pyStrip(rest.slice(0, idx)) : s.slice(0, cl + 1);
+  const flags = cl < 0 ? "" : pyStrip(rest.slice(0, idx));
   if (flags !== "" || !lhs.startsWith("/") || !lhs.endsWith("/") || lhs.length < 3) return "err";
   const [rx, cmd] = [
     lhs.slice(1, -1).replaceAll("\\/", "/"),
-    knownCmd(rest.slice(idx + 2).trim(), rerun),
+    knownCmd(pyStrip(rest.slice(idx + 2)), rerun),
   ];
   if (rx === "" || cmd === "") return "err";
   try {
-    return { pattern: re(rx, "i"), regexText: rx, action: cmd };
-  } catch {
+    return { pattern: failureRegex(rx, "i"), regexText: rx, action: cmd };
+  } catch (error) {
+    if (error instanceof InvalidFailureRegex) return "err";
     return deferNow("repo Known failures regex needs Python");
   }
 }
@@ -143,14 +154,15 @@ export function parsePolicyRefusal(raw: string | undefined): Record<string, unkn
   return out;
 }
 
-export function parsePolicyLedger(raw: string | undefined): {
-  category?: string;
-  severity?: string;
-} {
+export function parsePolicyLedgerMap(raw: string | undefined): Record<string, unknown> | undefined {
   const isTz = (v: unknown) =>
     typeof v === "string" && (v === "local" || v === "UTC" || isValidZone(v));
-  const obj = checkMap(raw, {
-    daily_min_ratio: (v) => typeof v === "number" && v >= 0 && v <= 1,
+  const isRatio = (v: unknown): boolean => {
+    const n = asNum(v);
+    return n !== undefined && n >= 0 && n <= 1;
+  };
+  return checkMap(raw, {
+    daily_min_ratio: isRatio,
     daily_min_baseline_rows: isPos,
     daily_timezone: isTz,
     friction_default_category: (v) => typeof v === "string" && RETRO_RE.test(v),
@@ -159,6 +171,13 @@ export function parsePolicyLedger(raw: string | undefined): {
     usage_source_bytes: isPos,
     usage_max_rows: isPos,
   });
+}
+
+export function parsePolicyLedger(raw: string | undefined): {
+  category?: string;
+  severity?: string;
+} {
+  const obj = parsePolicyLedgerMap(raw);
   if (obj === undefined) return {};
   const [cat, sev] = [obj.friction_default_category, obj.friction_default_severity];
   return {

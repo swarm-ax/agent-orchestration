@@ -1,4 +1,3 @@
-import { realpathSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 
 import { requireNoPlanTransfer } from "../commands-routing/select-subject.ts";
@@ -7,7 +6,14 @@ import { repoOf, toplevel } from "../commands/ledger/log-repo.ts";
 import { hasDroppedGitStateEnv, preference, type YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
-import { type DispatchLedgerView, type ReadJournal, watchDispatchGit } from "./dispatch-ledger.ts";
+import {
+  type DispatchLedgerView,
+  type ReadJournal,
+  transfersSet,
+  watchDispatchGit,
+  withoutPython,
+} from "./dispatch-ledger.ts";
+import { foreignShorthand, sameCheckoutPath } from "./shorthand-locality.ts";
 import {
   CONTROLS,
   hasParentLink,
@@ -118,32 +124,6 @@ function labelMatches(
   });
 }
 
-// A report with only these fields cannot spend review budget, bind the receipt,
-// introduce checkout evidence, or carry a correction. Unknown fields defer.
-const REPORT_FIELDS = new Set(["event", "ts", "repo", "ref", "ref_identity", "run_id"]);
-const SIMPLE_REPO = pythonRegex(String.raw`^[A-Za-z0-9_.-]+\Z`);
-const SIMPLE_NUMBER = pythonRegex(String.raw`^#?([1-9][0-9]*)\Z`);
-
-function harmlessOtherReport(
-  entry: Record<string, unknown>,
-  receipt: ScopeReceipt["row"],
-  assets: YamlMap,
-): boolean {
-  if (entry.event !== "report" || Object.keys(entry).some((key) => !REPORT_FIELDS.has(key)))
-    return false;
-  if (typeof entry.repo !== "string" || !SIMPLE_REPO.test(entry.repo)) return false;
-  if (typeof receipt.repo !== "string" || !SIMPLE_REPO.test(receipt.repo)) return false;
-  const aliases = repoAliases(assets);
-  const name = (repo: string): string => (aliasRepo(repo, aliases) ?? repo).toLowerCase();
-  if (name(entry.repo) === name(receipt.repo)) return false;
-  if (typeof entry.ref !== "string") return false;
-  const number = SIMPLE_NUMBER.exec(entry.ref)?.[1];
-  if (number === undefined) return false;
-  if (entry.ts !== undefined && typeof entry.ts !== "string") return false;
-  if (entry.run_id !== undefined && typeof entry.run_id !== "string") return false;
-  return entry.ref_identity === undefined || sameIdentity(entry.ref_identity, unverified(number));
-}
-
 const INERT_EVENTS = new Set([
   "select-receipt",
   "select",
@@ -184,15 +164,18 @@ function implementationRow(entry: Record<string, unknown>): Record<string, unkno
 function scanScopeLedger(
   view: DispatchLedgerView,
   receipt: ScopeReceipt["row"],
-  assets: YamlMap,
   ref: string,
   inProject: () => boolean,
+  foreign: (entry: Record<string, unknown>) => boolean,
 ): Record<string, unknown>[] {
   if (view.malformed !== 0) defer("ledger line needs Python");
   const matches = refMatcher(ref);
   const implementations: Record<string, unknown>[] = [];
   for (const { row: entry } of view.entries) {
-    if (entry.event === "identity-correction") defer("identity corrections need Python");
+    if (entry.event === "identity-correction") {
+      if (!withoutPython()) defer("identity corrections need Python");
+      continue;
+    }
     // No Python reader decides by a well-formed mark, so the row passes the checks any row does.
     if (entry.ref_shadow !== undefined && !wellFormedShadow(entry.ref_shadow))
       defer("ledger shadow needs Python");
@@ -206,7 +189,8 @@ function scanScopeLedger(
       defer("ledger label needs Python");
     if (labelMatches(entry.ref, labels, matches)) {
       if (inertRow(entry, receipt, inProject)) continue;
-      if (receipt.ref !== ref && harmlessOtherReport(entry, receipt, assets)) continue;
+      // Keep scanning: another row sharing this number can supply locality itself.
+      if (foreign(entry)) continue;
       defer("other rows name the requested item");
     }
     if (entry.event === "implementation") implementations.push(implementationRow(entry));
@@ -251,29 +235,40 @@ function checkShorthandScope(
   ref: string,
   accepted: ScopeReceipt,
   env: ScopeEnv,
+  namedCheckout: boolean,
 ): ShorthandScopeDecision {
   const { row, assets, view } = accepted;
   if (row.exact_shorthand !== true) return { status: "allow" };
   requirePlainShorthand(row, ref);
   if (!PLAIN_REF.test(ref) || FLATTENED_ROUTE.test(ref)) defer("ref spelling needs Python");
   if ((row.base ?? null) !== null || (row.head ?? null) !== null) defer("a final range receipt");
-  if (preference(assets, "review.repo_transfers") !== undefined) defer("repository transfers");
+  if (transfersSet(preference(assets, "review.repo_transfers"))) defer("repository transfers");
   const vars = env.env ?? defer("no environment");
   requirePlainGitEnv(vars);
   if (hasDoubtfulTrimPath(env.cwd) || hasDoubtfulTrimPath(env.repoRoot))
     defer("checkout path needs Python");
-  const where = { cwd: env.cwd, env: vars };
+  const where = { cwd: namedCheckout ? resolve(env.cwd, env.repoRoot) : env.cwd, env: vars };
   const top = toplevel(where);
   watchCheckout(accepted, env, vars);
-  if (
-    realpathSync.native(top ?? resolve(env.cwd)) !==
-    realpathSync.native(resolve(env.cwd, env.repoRoot))
-  )
+  if (!sameCheckoutPath(top ?? resolve(where.cwd), resolve(env.cwd, env.repoRoot)))
     defer("checkout root needs Python");
   const aliases = repoAliases(assets);
   const alias = (name: string): string => aliasRepo(name, aliases) ?? name;
-  const inProject = (): boolean => repoOf("", where, alias) === row.repo;
-  const implementations = scanScopeLedger(view, row, assets, ref, inProject);
+  let matchesCheckout: boolean | undefined;
+  const inProject = (): boolean => (matchesCheckout ??= repoOf("", where, alias) === row.repo);
+  const foreign = foreignShorthand(
+    row,
+    aliases,
+    { ...where, cwd: top ?? where.cwd },
+    accepted.journal,
+  );
+  const otherRepo = (entry: Record<string, unknown>): boolean =>
+    top === where.cwd &&
+    SHORT_NUMBER.test(ref) &&
+    preference(assets, "review.legacy_item_refs") === undefined &&
+    inProject() &&
+    foreign(entry);
+  const implementations = scanScopeLedger(view, row, ref, inProject, otherRepo);
   if (implementations.length > 0) requireNoPlanTransfer(implementations, where);
   if (row.ref !== ref) return { status: "refuse", message: SCOPE_REFUSAL };
   return inProject() ? { status: "allow" } : { status: "refuse", message: SCOPE_REFUSAL };
@@ -289,9 +284,10 @@ export function shorthandScope(
   ref: string,
   accepted: ScopeReceipt,
   env: ScopeEnv,
+  namedCheckout = false,
 ): ShorthandScopeDecision {
   try {
-    return checkShorthandScope(ref, accepted, env);
+    return checkShorthandScope(ref, accepted, env, namedCheckout);
   } catch (error) {
     return {
       status: "defer",

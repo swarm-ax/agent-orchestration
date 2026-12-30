@@ -54,7 +54,7 @@ type Case = {
   unreadable?: boolean;
   policy?: string;
   resolution?: string;
-  hold?: boolean;
+  hold?: "deferred" | "recorded";
 };
 
 function pending(ref: string, gate = "surface"): Record<string, object> {
@@ -154,13 +154,18 @@ const cases: Case[] = [
       args: ["--plan-exception"],
       policy: production + "- Prod-changes: ask\n",
     },
-    { name: "unverified landing", args: ["--landed"], policy: production },
-  ].map(({ name, args, policy }): Case => ({
-    name: `prod-check defers a hold for ${name}`,
+    {
+      name: "unverified landing",
+      args: ["--landed"],
+      policy: production,
+      hold: "deferred" as const,
+    },
+  ].map(({ name, args, policy, hold }): Case => ({
+    name: `prod-check ${hold ?? "recorded"} hold for ${name}`,
     args: [...target, ...args],
     policy,
     state: prodPending,
-    hold: true,
+    hold: hold ?? "recorded",
   })),
   {
     name: "prod-check preserves the escaped checkout-derived gate scope",
@@ -176,7 +181,7 @@ const cases: Case[] = [
     name: "prod-check defers Git location overrides before reading the child policy",
     args: target,
     checkout: "common-dir",
-    hold: true,
+    hold: "deferred",
     state: prodPending,
   },
   {
@@ -300,7 +305,7 @@ function assertOracleFixture(
   state: (string | null)[],
   before: (string | null)[],
 ): void {
-  if (entry.checkout === "common-dir" || entry.hold === true) assert.equal(status, 3, stderr);
+  if (entry.checkout === "common-dir" || entry.hold !== undefined) assert.equal(status, 3, stderr);
   if (entry.checkout === "escaped-origin") {
     assert.equal(status, 0, stderr);
     const prod = entry.args[0] === "prod-check";
@@ -390,7 +395,7 @@ for (const entry of cases) {
       if (held !== undefined) assert.equal(await held.finished, 0);
       if (entry.unreadable === true) chmodSync(index, 0o600);
       const state = snapshot();
-      if (entry.link === true || entry.unreadable === true || entry.hold === true) {
+      if (entry.link === true || entry.unreadable === true || entry.hold === "deferred") {
         assert.deepEqual(Object.keys(actual).sort(), ["reason", "status"]);
         assert.equal(actual.status, "defer");
         if (entry.checkout === "common-dir")

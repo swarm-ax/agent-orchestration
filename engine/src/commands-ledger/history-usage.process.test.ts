@@ -64,13 +64,58 @@ const matching: [string, string[], Record<string, string>][] = [
   ["full model list", ["--by", "model", "--full"], { [active]: manyModels }],
   ["zero last", ["--last", "0"], files],
   ["unsupported grouping", ["--by", "model,effort"], files],
+  [
+    "tier without provider",
+    [],
+    { [active]: usage({ service_tier: "fast", tier_thread: "thread-1" }) },
+  ],
+  [
+    "standard service tier",
+    [],
+    { [active]: usage({ provider: "codex", service_tier: "default", tier_thread: "thread-1" }) },
+  ],
+  [
+    "blank service tier",
+    [],
+    { [active]: usage({ provider: "codex", service_tier: "  ", tier_thread: "thread-1" }) },
+  ],
+  [
+    "fast service tier without tier_thread",
+    [],
+    { [active]: usage({ provider: "codex", service_tier: "fast" }) },
+  ],
 ];
 
 const deferred: [string, Record<string, string>][] = [
   ["strict malformed archive", { ...files, [archive]: "[]\n" }],
   ["runtime evidence", { [active]: '{"event":"runtime-evidence"}\n' }],
-  ["tier actions", { [active]: usage({ service_tier: "fast", tier_thread: "thread-1" }) }],
   ["integers outside the safe range", { [active]: usage({ usage: { usd: { value: 2 ** 53 } } }) }],
+  [
+    "local quirks that change the standard tiers",
+    {
+      "assets.yaml": "providers: []\n",
+      "catalog.local.yaml": "quirks:\n  codex: {standard_service_tiers: [flex]}\n",
+      [active]: usage({
+        role: "implementer",
+        provider: "codex",
+        service_tier: "default",
+        tier_thread: "thread-1",
+      }),
+    },
+  ],
+  [
+    "broken local catalog beside a service_tier row",
+    {
+      "assets.yaml": "providers: []\n",
+      "catalog.local.yaml": "index_versions: 1\n",
+      [active]: usage({
+        role: "implementer",
+        provider: "codex",
+        service_tier: "default",
+        tier_thread: "thread-1",
+      }),
+    },
+  ],
 ];
 
 function withLedger(

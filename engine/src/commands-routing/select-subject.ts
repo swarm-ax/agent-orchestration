@@ -8,14 +8,14 @@ import {
   type Subject,
 } from "../commands-dispatch/verdict-subject.ts";
 import { aliasRepo, repoAliases } from "../commands/landing/identity.ts";
-import { portedRef, refIdentity } from "../commands/ledger/attempt.ts";
 import { git } from "../commands/ledger/log-repo.ts";
 import { preference } from "../core/entry.ts";
 import { strip, type YamlMap } from "../core/yaml.ts";
 import { otherItems, type OtherItemEvidence } from "../host/other-items.ts";
 import type { Row } from "../outcomes/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { deferNow, type RoutingEnv } from "./types.ts";
+import { selectRef } from "./select-claim.ts";
+import { deferNow, localPlan, type RoutingEnv, transfersSet } from "./types.ts";
 
 // The refs Python reads a number from: `7`, `#7`, `pr-7` and `name#7`.
 const CLAIM = pythonRegex(String.raw`^(?:pr[-_ #]*|#|[\w./-]+#)?0*([0-9]+)\Z`, "i");
@@ -26,7 +26,18 @@ const ODD = pythonRegex(String.raw`^(?:pr[0-9]|#?0|item\Z)`, "i");
 
 type Where = Parameters<typeof git>[0];
 
-export type Item = Subject & { number: string | undefined };
+export type Item = Subject & { number: string | undefined; claimItem?: string };
+
+export function requireClaimHistory(
+  item: Item,
+  rows: readonly Row[],
+  ranged: boolean | undefined,
+): void {
+  if (item.claimItem === undefined) return;
+  if (ranged !== undefined) deferNow("a non-numeric claim with a review range needs Python");
+  if (rows.some((row) => row["event"] === "identity-correction"))
+    deferNow("identity corrections need Python");
+}
 
 function checkoutRemotes(where: Where): ReadonlySet<string> | undefined {
   const listed = git(where, ["remote"]);
@@ -52,17 +63,29 @@ export function itemOf(
   evidence: OtherItemEvidence,
 ): Item {
   // A transfer lets another repository's rows count for this one.
-  if (preference(assets, "review.repo_transfers") !== undefined) deferNow("repository transfers");
+  if (transfersSet(preference(assets, "review.repo_transfers"))) deferNow("repository transfers");
   const pull = PULL.exec(ref);
   if (pull !== null) {
     const subject = subjectOf(ref, repo, assets, { ...env, cwd: where.cwd }, evidence);
     return { ...subject, number: pull[2] };
   }
-  if (!portedRef(ref)) deferNow("ref form needs the claim rules");
-  if (ODD.test(ref)) deferNow("a ref Python reads another way");
-  const identity: Record<string, unknown> = refIdentity(repo, ref);
-  const number = CLAIM.exec(ref)?.[1];
+  const { identity, claimItem } = selectRef(ref, repo, where);
   const aliases = repoAliases(assets);
+  if (claimItem !== undefined) {
+    const label = claimItem.toLowerCase();
+    return {
+      ref,
+      repo,
+      number: undefined,
+      claimItem,
+      aliases,
+      identity,
+      names: (held) => held.toLowerCase().includes(label),
+      elsewhere: () => deferNow("other rows name the pull request"),
+    };
+  }
+  if (ODD.test(ref)) deferNow("a ref Python reads another way");
+  const number = CLAIM.exec(ref)?.[1];
   const alias = (name: string): string => aliasRepo(name, aliases) ?? name;
   if (number !== undefined) {
     let remotes: ReadonlySet<string> | undefined;
@@ -125,12 +148,20 @@ export function deferPlanChain(
   const implemented = headsFrom(rows, "implementation", tip);
   if (implemented.length === 0) return;
   const reviewed = headsFrom(rows, "review-round", tip).filter((head) => within(head, "HEAD"));
-  if (reviewed.some((head) => implemented.some((first) => within(first, head))))
-    deferNow(PLAN_MOVES);
+  for (const head of reviewed) {
+    const moved = implemented.find((first) => within(first, head));
+    if (moved === undefined) continue;
+    const mover = rows.find(
+      (row) =>
+        row["event"] === "implementation" && sha(row["base"]) === tip && sha(row["head"]) === moved,
+    );
+    deferNow(localPlan(PLAN_MOVES, mover?.["ref"]));
+  }
 }
 
 export function requireNoPlanTransfer(rows: readonly Row[], where: Where): void {
   const tip = transferTip(where);
   const moves = (row: Row): boolean => row["event"] === "implementation" && row["base"] === tip;
-  if (tip !== undefined && rows.some(moves)) deferNow(PLAN_MOVES);
+  const mover = tip === undefined ? undefined : rows.find(moves);
+  if (mover !== undefined) deferNow(localPlan(PLAN_MOVES, mover["ref"]));
 }

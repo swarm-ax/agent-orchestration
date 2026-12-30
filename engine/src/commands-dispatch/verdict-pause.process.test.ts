@@ -1,7 +1,28 @@
-import { paused, runCases } from "./verdict-harness.process.test.ts";
+import { flags, lines, paused, receipt, runCases } from "./verdict-harness.process.test.ts";
 
 // Which paused plans leave the verdict to Python.
 await runCases([
+  // U+16EA0 is a letter only in Node's newer Unicode, so each reader picks another ref column.
+  {
+    name: "a header that only one reader splits at a word boundary",
+    args: flags({ "--ref": "item-7" }),
+    ledger: lines(
+      receipt({
+        ref: "item-7",
+        role: "implementer",
+        ref_identity: { version: 1, kind: "local", namespace: "r", local_id: "item-7" },
+      }),
+    ),
+    files: {
+      "plans/p.md": `## Current state
+| ID | Item | State | \u{16ea0}ref | PR / issue | Needs owner |
+| A | Work | pending | item-7 | other | |
+<!-- orch:paused {"item A":"wait"} -->
+`,
+    },
+    defers: true,
+    refused: true,
+  },
   { name: "a plan pausing another pull request", files: paused("ref o/r#13", "#13") },
   { name: "another row lists it", files: paused("ref o/r#13", "#12") },
   { name: "a plan pausing another bare number", files: paused("ref #13", "#13") },

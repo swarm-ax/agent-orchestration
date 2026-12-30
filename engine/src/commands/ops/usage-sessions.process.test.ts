@@ -232,9 +232,14 @@ const deferred: Scenario[] = [
     files: { "work/export.json": `{"threads":[],"extra":${value}}` },
     args: ["--from", "t3", "--input", "export.json"],
   })),
-  ...[["--since", "2026-12-01T00:00:00Z"], ["--skip-incomplete"], ["--map-from", "x"]].map(
-    (args) => ({ name: args.join(" "), files: session(request("a")), args: [...BASE, ...args] }),
-  ),
+  ...[
+    ["--since", "2026-12-01T00:00:00Z"],
+    ["--map-from", "x"],
+  ].map((args) => ({
+    name: args.join(" "),
+    files: session(request("a")),
+    args: [...BASE, ...args],
+  })),
   ...["", "   "].map((path) => ({
     name: `--map-from t3 with ${path === "" ? "empty" : "whitespace"} path and telemetry disabled`,
     files: {

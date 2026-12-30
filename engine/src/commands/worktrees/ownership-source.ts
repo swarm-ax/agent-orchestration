@@ -1,7 +1,8 @@
-import { closeSync, readFileSync, realpathSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { closeSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, resolve } from "node:path";
 
-import { preference, type AssetsLoad } from "../../core/assets.ts";
+import { assetsPath, loadAssets, preference, type AssetsLoad } from "../../core/assets.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { defaultStatePrefixes, type StatePrefixes } from "../../plan-catalog/states.ts";
 import { openSegment } from "../ledger/reader.ts";
@@ -35,6 +36,14 @@ export function bytes(path: string): Buffer {
   } finally {
     closeSync(segment.fd);
   }
+}
+/** The assets file in use, beside which the ledger and plans live, and its content. */
+export function ownershipAssets(): { file: string; config: AssetsLoad } {
+  const file = resolve(assetsPath(process.env, homedir()));
+  const config = loadAssets(file, (path) =>
+    lstatSync(path, { throwIfNoEntry: false }) === undefined ? undefined : bytes(path),
+  );
+  return { file, config };
 }
 function prClaim(value: unknown, repo: string): PR {
   const { forge, repo: named, id, head_sha } = object(value);

@@ -126,10 +126,11 @@ export const local: Record<string, (...args: unknown[]) => unknown> = {
         snapshot: snapshot(spec.snapshot),
       },
       {
-        entries: function* () {
+        entries: () => {
           events.push(["entries", true]);
-          for (const [position, row] of spec.entries as Positioned<number>[])
-            yield [position, json(row)] as const;
+          return (spec.entries as Positioned<number>[]).map<Positioned<number>>(
+            ([position, row]) => [position, json<Row>(row)],
+          );
         },
         shadowMatch: (_row, admitted) => admitted,
         redesignRounds: () => (

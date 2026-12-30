@@ -165,6 +165,9 @@ const LAND_ROWS = tok(
   "--harness=codex land-check --ref=PR-42 --risk=high --full --plan --base a --head b --attestation att.json",
   "land-check --ref PR-42 --risk low --repo .",
   "land-check --ref PR-42 --risk low --repo-dir .",
+  "land-check --ref PR-42 --risk low --repo org/app --repo-dir .",
+  "land-check --ref PR-42 --risk low --repo-dir org/app --repo .",
+  "land-check --ref PR-42 --risk low --repo=org/app --repo ./sub",
   "land-check --ref PR-42 --risk low --repo ~/repo",
   "land-check --ref PR-42 --risk low --adapter github --target github.com/o/r#42 --write-receipt w.json",
   "land-check --ref PR-42 --risk low --forge-state fs.json --receipt r.json --operation queue",
@@ -301,7 +304,7 @@ void test("edge and invalid forms defer without stdout or stderr", () => {
         "land-check --ref PR-1 --risk low --operation bad",
         "land-check --ref PR-1 --risk low --queue-confirmation bad",
         "land-check --ref PR-1 --risk low --merge-method bad",
-        "land-check --ref PR-1 --risk low --repo . --repo-dir .",
+        "land-check --ref PR-1 --risk low --risk low",
       ),
     ),
   ];

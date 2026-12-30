@@ -1,0 +1,5 @@
+{
+  "batch": "O7",
+  "owner": "lane-8",
+  "paths": ["commands/ops/check*"]
+}

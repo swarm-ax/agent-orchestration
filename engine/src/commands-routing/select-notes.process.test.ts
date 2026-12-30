@@ -120,6 +120,21 @@ await compare(
       "--coordination",
       "1",
     ]),
+    row(
+      "spare quota",
+      "advisory: quota pacing projects spare",
+      fixed,
+      sol,
+      assets(
+        pool(
+          "codex",
+          "window: 7d",
+          "used_percent: 12",
+          "observed_at: 2026-01-01T01:59:00Z",
+          "resets_at: 2026-01-01T03:00:00Z",
+        ),
+      ),
+    ),
   ],
   [
     {
@@ -251,21 +266,6 @@ await compare(
       skip("risk: [high]") +
         "followups:\n  - {kind: resume, ref: older, needs: T2, recorded_at: 2001-01-01T00:00:00Z}\n",
     ),
-    row(
-      "spare quota",
-      "advisory: quota pacing projects spare",
-      fixed,
-      sol,
-      assets(
-        pool(
-          "codex",
-          "window: 7d",
-          "used_percent: 12",
-          "observed_at: 2026-01-01T01:59:00Z",
-          "resets_at: 2026-01-01T03:00:00Z",
-        ),
-      ),
-    ),
     {
       ...row(
         "measured cost",
@@ -274,10 +274,6 @@ await compare(
         "claude:gpt-6-2-sol," + sol,
       ),
       home: ledger(measured),
-    },
-    {
-      ...row("calibration coverage", "note: calibration coverage", fixed),
-      home: ledger(measured.map((r) => (r.event === "complete" ? { ...r, outcome: "rework" } : r))),
     },
     quarantine("failure", []),
     quarantine("friction", ["--surface-rule", "stacked"]),

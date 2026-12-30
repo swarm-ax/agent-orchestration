@@ -24,6 +24,7 @@ import {
   type Case,
   foreignAnswers,
   foreignDefers,
+  namedRepoAnswers,
   ownerAnswers,
   ownerDefers,
   otherAnswers,
@@ -246,7 +247,7 @@ function both(spec: Case) {
       for (const copy of [box, port]) chmodSync(join(copy.root, "other/AGENTS.md"), 0);
     const done = runOrchPython(["select", ...args], {
       cwd: box.env.cwd,
-      env: box.env.env,
+      env: { ...box.env.env, _AO_HANDED_OFF: "1" },
       timeoutMs: 60_000,
     });
     const before = ledger(port);
@@ -258,7 +259,7 @@ function both(spec: Case) {
       python: {
         code: done.status,
         stderr: done.stderr,
-        stdout: masked(done.stdout.replaceAll(box.env.cwd, port.env.cwd)),
+        stdout: masked(done.stdout.replaceAll(`${box.root}/`, `${port.root}/`)),
         ledger: ledger(box),
       },
       result,
@@ -297,6 +298,7 @@ const planned = (head: string, base: string): Row => {
 const PREFIXES = "preferences:\n  board:\n    state_prefixes:\n      needs-owner: [decide]\n";
 export const answered: readonly Case[] = [
   ...foreignAnswers,
+  ...namedRepoAnswers(ASSETS),
   ...ownerAnswers,
   ...grantPreviews,
   { name: "a question for the owner", plan: planOf("yes: ship it?", "pending") },
@@ -344,6 +346,7 @@ export const answered: readonly Case[] = [
     ["for one of its efforts", granting("claude-fable-5-2@max")],
     ["for a pool's models", granting('"claude:*"')],
     ["for another pool's models", granting('"gm:*"')],
+    ["past its date", granting("{target: claude-fable-5-2, until: 2026-01-01T00:00:00+00:00}")],
     ["on this call", granting("{target: claude-fable-5-2, when: {risk: [low]}}")],
     ["off this call", granting(`{target: claude-fable-5-2, when: ${HARD}}`)],
     ["Python drops", granting("claude-fable-9", "{target: claude-fable-5-2, tier: fast}")],
@@ -518,8 +521,8 @@ const deferred: ReadonlyArray<Case & { reason: string }> = [
     reason: "a local plan may move its rounds here",
   })),
   {
-    name: "an expired approval",
-    assets: granting("{target: claude-fable-5-2, until: 2026-01-01T00:00:00+00:00}"),
+    name: "an approval until a reset",
+    assets: granting("{target: claude-fable-5-2, until: next-reset}"),
     reason: "a pending grant",
   },
   {

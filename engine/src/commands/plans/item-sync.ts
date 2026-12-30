@@ -15,6 +15,7 @@ const SPEC: Spec = {
   valued: { "--now": null, "--owner-thread": null },
   switches: ["--apply", "--receipt", "--full"],
   required: [],
+  lastWins: ["--now", "--owner-thread", "--apply", "--receipt", "--full"],
 };
 const NOTE = "note: forge reconciliation incomplete (unresolved refs or unavailable access)";
 const ENV_KEYS = ["T3CODE_THREAD_ID", "CODEX_THREAD_ID", "AGENT_ORCHESTRATION_HARNESS"];

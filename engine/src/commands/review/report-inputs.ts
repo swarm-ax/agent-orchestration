@@ -22,7 +22,7 @@ export const UNKNOWN_RUNG = "<provider:model@effort>";
 
 export interface InputHooks {
   /** `iter_entries(strict=True)`: each row with its ledger position. */
-  readonly entries: () => Iterable<Positioned<number>>;
+  readonly entries: () => readonly Positioned<number>[];
   /** The identity router's `compare_row(change, row, admitted, reader, repo)`. */
   readonly shadowMatch: (row: Row, admitted: boolean, reader: string) => boolean;
   /** `redesign_rounds(core, path, assets, repo, ref)`. */

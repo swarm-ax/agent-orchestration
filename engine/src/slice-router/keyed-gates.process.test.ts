@@ -100,8 +100,8 @@ for (const python of [true, false])
       result: "findings",
       ts: "2026-12-26T10:00:00Z",
     });
-    // The plan needs review recovery now, which Node leaves to Python.
-    assert.deepEqual(call(false, args), DEFERRED);
+    // A stored plan records nothing, so both engines return it even when recovery is due.
+    assert.deepEqual(call(false, args), first);
     assert.deepEqual(call(true, args), first);
   });
 

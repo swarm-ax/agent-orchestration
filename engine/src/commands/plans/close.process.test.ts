@@ -359,6 +359,8 @@ for (const stamp of [
   "2026-02-03T04:05:60Z",
   "2026-02-03T04:05:06+24:00",
   "0999-02-03T04:05:06Z",
+  "1000-01-01T00:00:00+01:00",
+  "9999-12-31T23:59:59-01:00",
   "garbage",
   "20260203T040506Z",
 ])
@@ -368,6 +370,16 @@ for (const stamp of [
       defers: true,
     }),
   );
+cases.push(
+  close("repeated --note uses last value", ["--note", "y"]),
+  close("repeated --outcome uses last value", ["--outcome", "done", "--outcome", "dropped"]),
+  close(
+    "repeated --outcome invalid then valid defers",
+    ["--outcome", "bogus", "--outcome", "done"],
+    { defers: true },
+  ),
+  close("repeated --now uses last value", ["--now", "garbage", ...NOW]),
+);
 // Flags and spellings the port leaves to argparse.
 for (const extra of [
   ["--repo", "."],
@@ -376,8 +388,6 @@ for (const extra of [
   ["--full"],
   ["extra"],
   ["--outcome", "bogus"],
-  ["--note", "y"],
-  ["--outcome", "done", "--outcome", "done"],
   ["--no"],
   ["--help"],
   ["--note", "-x"],

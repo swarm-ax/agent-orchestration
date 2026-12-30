@@ -4,6 +4,7 @@ import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { truthy } from "../review/projection.ts";
 import { Defer, isAscii } from "../review/report-text.ts";
 import type { JsonObject, Target } from "./ports.ts";
+import { hasNonEscapeSurrogate, renamedRemote, shellWord, shownRemote } from "./remote-name.ts";
 
 /** `orch_gate_target.Facts`: what Git says about one remote's target branch; `policy` is parsed. */
 export type TargetFacts = {
@@ -302,15 +303,27 @@ export function projectRemote(input: RemoteInput): Target | string {
   if (names.length === 0) return noRemote(input, warnings);
   if (remote === null || remote === "") {
     const shown = matches.length > 0 ? matches : names;
-    // `_shown_remote` escapes bytes that are not UTF-8; such a name defers.
-    if (!shown.every((name) => name.isWellFormed())) throw new Defer("remote name is not UTF-8");
+    if (shown.some(hasNonEscapeSurrogate)) throw new Defer("remote name is not UTF-8");
     return unknownRemote(
       head,
-      `set preferences.prod_remote to one of ${shown.join(", ")}`,
+      `set preferences.prod_remote to one of ${shown.map(shownRemote).join(", ")}`,
       warnings,
     );
   }
-  if (!remote.isWellFormed()) throw new Defer("remote name is not UTF-8");
+  if (!remote.isWellFormed()) {
+    if (hasNonEscapeSurrogate(remote)) throw new Defer("remote name is not UTF-8");
+    const fix = `${gitFix(input.root, ["remote", "rename"])} ${shellWord(remote)} ${shellQuote(renamedRemote(remote, names))}`;
+    const reason = `the name of remote ${shownRemote(remote)} is not valid UTF-8`;
+    return Object.assign({}, blankTarget(null, head, null), {
+      kind: "remote",
+      reason,
+      fix,
+      warnings: [
+        ...warnings,
+        `target remote unknown; ${reason}, so the checkout policy applies; run ${fix}`,
+      ],
+    });
+  }
   if (input.unresolved) return projectHead(remote, input.root, ...input.unresolved);
   const facts = input.facts.get(remote);
   if (facts === undefined) return remote;

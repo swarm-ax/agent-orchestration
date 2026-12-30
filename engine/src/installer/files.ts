@@ -13,6 +13,10 @@ export const codeOf = (error: unknown): string =>
 export const sha256 = (bytes: Uint8Array): string =>
   createHash("sha256").update(bytes).digest("hex");
 
+/** Removes a private scratch directory this process created. It is never state. */
+export const removeScratch = (dir: string): void =>
+  fs.rmSync(dir, { recursive: true, force: true });
+
 export const stagePath = (dir: string): string => join(dir, STAGE_PREFIX + randomUUID());
 
 export function syncDir(path: string): void {
@@ -35,11 +39,16 @@ export function writeStaged(path: string, bytes: string | Uint8Array, mode: numb
   }
 }
 
-/** Replaces `<dir>/<name>` (mode 0600) through a synced staged file, then syncs the directory. */
-export function replaceFile(dir: string, name: string, text: string): void {
+/** Replaces `<dir>/<name>` through a synced staged file, then syncs the directory. */
+export function replaceFile(
+  dir: string,
+  name: string,
+  bytes: string | Uint8Array,
+  mode = 0o600,
+): void {
   const staged = stagePath(dir);
   try {
-    writeStaged(staged, text, 0o600);
+    writeStaged(staged, bytes, mode);
     fs.renameSync(staged, join(dir, name));
   } finally {
     fs.rmSync(staged, { force: true });

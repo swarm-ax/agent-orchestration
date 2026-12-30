@@ -6,6 +6,7 @@ from contextlib import ExitStack, contextmanager
 from hashlib import sha256
 import json
 import os
+import random
 import re
 import subprocess
 import time
@@ -336,6 +337,12 @@ class LandingLockUnusable(OSError):
     """A landing lock file that cannot be opened or locked; a held one is waited for instead."""
 
 
+class LandingLockBusy(LandingLockUnusable):
+    """No lock within the ceiling, or no unchanged ledger within the attempts; the message is the action."""
+
+    is_action = True
+
+
 def lock_file_path(directory, name):
     """`name` in the real `directory`, or in its nearest ancestor where SQLite can open it (504 bytes: 512 less `-journal`)."""
     while len(os.fsencode(path := os.path.join(directory, name))) > 504:
@@ -373,20 +380,44 @@ def reviews_lock_path(ledger_path):
     return lock_file_path(os.path.dirname(real), f"reviews.{sha256(os.fsencode(real)).hexdigest()}.lock.sqlite")
 
 
-def reviews_lock(core, ledger_path, deadline=None):
-    """The ledger's reviews lock, shared with the engine and waited for as `bounded_file_lock` waits."""
-    return bounded_file_lock(core, reviews_lock_path(ledger_path), deadline)
+def reviews_lock(core, ledger_path, deadline=None, snapshot=None):
+    """The ledger's reviews lock, shared with the engine and waited for as `bounded_file_lock` waits.
+
+    `snapshot`, as `(snap, store, invalidates, reload)`, holds it only on an unchanged ledger."""
+    path = reviews_lock_path(ledger_path)
+    return bounded_file_lock(core, path, deadline) if snapshot is None else _unchanged_lock(core, path, deadline, *snapshot)
+
+
+@contextmanager
+def _unchanged_lock(core, path, deadline, snap, store, invalidates, reload):
+    """A change seen after the wait is reloaded outside the lock. Yields None, or `reload`'s hold code."""
+    for _ in range(8):
+        with ExitStack() as held:
+            held.enter_context(bounded_file_lock(core, path, deadline))
+            inv = invalidates()
+            if (not core._sibling_module("orch_review_cap").refresh_locked_scope(core, inv)
+                    and (snap._current_revision(store) == snap._revision or snap.advance_if_unaffected(store, inv))):
+                yield None
+                return
+        snap.invalidate()
+        snap.ensure_loaded(store)
+        if (hold := reload()) is not None:
+            yield hold
+            return
+    raise LandingLockBusy("rerun the command; review ledger changed continuously")
 
 
 @contextmanager
 def bounded_file_lock(core, path, deadline=None):
-    """Exclusive lock; a `.lock.sqlite` one is polled every 50 ms and, as `flock` was, waited for unless `deadline` bounds it."""
+    """Exclusive lock; a `.lock.sqlite` one is polled with jittered backoff, up to `deadline` or else a 60 s ceiling."""
     sqlite = path.endswith(".lock.sqlite")
     if deadline is None and not sqlite:
         with core._file_lock(path):
             yield
         return
     lock = core._sqlite_lock if sqlite else core._file_lock
+    raw = (os.environ.get("AO_REVIEWS_LOCK_TIMEOUT_MS") or "").strip()
+    pause, ceiling = 0.01, time.monotonic() + (int(raw) if raw.isascii() and raw.isdigit() and int(raw) > 0 else 60_000) / 1000
     while True:
         with ExitStack() as held:
             try:
@@ -398,10 +429,13 @@ def bounded_file_lock(core, path, deadline=None):
             if acquired:
                 yield
                 return
-        remaining = 0.05 if deadline is None else deadline - time.monotonic()
+        remaining = (ceiling if deadline is None else deadline) - time.monotonic()
         if remaining <= 0:
+            if deadline is None:
+                raise LandingLockBusy(f"wait for the orch process holding {path}, then rerun; the lock stayed busy")
             raise TimeoutError("wait-checks budget expired while waiting for lock")
-        time.sleep(min(0.05, remaining))
+        time.sleep(min(pause * random.uniform(0.75, 1.25), remaining))
+        pause = min(pause * 2, 0.1)
 
 
 def attempt_marker_path(ledger_path, adapter, target, base_ref, head, operation):
@@ -509,9 +543,9 @@ def append_merge_chain_checked(core, a, policy, gate, decision, evidence):
             core, a, policy.ledger_path, deadline=vars(a).get("_wait_checks_deadline"), on_stable=do_append,
         ):
             return hold_rc
-    except (OSError, UnicodeError, ValueError):
-        return gate.hold("merge-chain-ledger", f"hold landing; restore write access to {policy.ledger_path}, "
-                         "then rerun land-check with the same range")
+    except (OSError, UnicodeError, ValueError) as exc:
+        return gate.hold("merge-chain-ledger", f"hold landing; {exc}" if isinstance(exc, LandingLockBusy) else
+                         f"hold landing; restore write access to {policy.ledger_path}, then rerun land-check with the same range")
     for sha in (appended_chain[0] or {}).get("merges", ()):
         gate.defer_reminder(lambda _, sha=sha: f"chained merge {sha}")
     return None

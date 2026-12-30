@@ -1,18 +1,32 @@
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { parseArgs, unhintedFlag, type Parsed, type Spec } from "./argv.ts";
-import { plainAssets, rejected } from "./check-data.ts";
+import { escalationPreferences, plainAssets, rejected, transferring } from "./check-data.ts";
 import { ghWarning, plainAccounts, plainPolicy, recentInstall } from "./check-host.ts";
-import { localCatalog, type LocalCatalog } from "./check-local.ts";
+import {
+  baseLineage,
+  localCatalog,
+  offeredVouching,
+  checkClock,
+  plainBaseCatalog,
+  plainCatalogRules,
+  routingCatalogFresh,
+  type LocalCatalog,
+} from "./check-local.ts";
 import {
   availabilityLines,
   availableAssets,
   availablePairs,
+  catalogHygiene,
+  discoveryDriftLines,
+  expandDiscovery,
   plainCatalog,
   preferenceWarnings,
+  readDiscoveryText,
+  type DiscoveryDiff,
 } from "./check-notes.ts";
 import { alternateCheckAssets, runtimeNotes, type RuntimeOptions } from "./check-runtime.ts";
-import { mapping, pinned } from "./check-yaml.ts";
-import { assetsFile, fromCwd, readBounded, skillFile, textOf } from "./files.ts";
+import { bundledExample, mapping, plainMapping } from "./check-yaml.ts";
+import { assetsFile, fromCwd, readIfPresent, skillFile } from "./files.ts";
 import { opsResult, words, type OpsCommandResult, type OpsContext } from "./result.ts";
 
 const SPEC: Spec = {
@@ -23,17 +37,12 @@ const SPEC: Spec = {
   paths: words("--assets --catalog --lockfile --previous-discovery"),
 };
 const MAX_LIST = 1 << 20;
-// Update with the files; the date is the oldest catalog index plus the days before it draws a note.
-const CATALOG_SHA = "82e0c58e3ac6274372b791fc672017bd47925f5fd754a3d979f05dfd7d96184c";
-const EXAMPLE_SHA = "770c7e61f94f5162c72b0b7ee1d80b2599760d60b812bfac237381ca71b2ae31";
-const FRESH_UNTIL = Date.parse("2026-11-20T00:00:00Z") + 89 * 86_400_000;
 type Yaml = ReturnType<typeof mapping>;
 type Checked = { assets: Yaml; catalog: Yaml; local: LocalCatalog | undefined };
 type CheckContext = OpsContext & { runtimeOptions?: RuntimeOptions };
 
 /**
- * The assets and merged catalog `check` reads, for an assets file it finds nothing to say about;
- * anything else defers.
+ * The validated assets and merged catalog shared by `check` and the routing commands.
  */
 export function checkedAssets(
   full: string,
@@ -43,16 +52,28 @@ export function checkedAssets(
   read?: (path: string, max: number) => string | undefined,
   preloaded?: Yaml,
   hasOffers = false,
+  catalogPath = skillFile("catalog.yaml"),
+  validateEscalation = false,
 ): Checked {
   const assets =
     preloaded ?? mapping(full, "catalog and assets checks need Python", MAX_LIST, true, read);
   const checked = project?.(assets) ?? assets;
-  const shipped = pinned("catalog.yaml", CATALOG_SHA, MAX_LIST);
-  const local = localCatalog(full, now, every, MAX_LIST, read, hasOffers);
+  const catalogText =
+    readIfPresent(catalogPath, MAX_LIST) ?? deferNow("catalog and assets checks need Python");
+  const shipped = plainMapping(catalogText, true, false, true);
+  const routingNow = validateEscalation ? undefined : now;
+  const local = localCatalog(full, every, MAX_LIST, read, hasOffers, catalogPath, routingNow);
   const catalog = local?.catalog ?? shipped;
-  const example = pinned("assets/assets.example.yaml", EXAMPLE_SHA, MAX_LIST);
-  if (!plainAssets(checked, example, catalog)) deferNow("the assets file needs the full check");
-  if (local === undefined && now >= FRESH_UNTIL) deferNow("a catalog index is stale");
+  const example = bundledExample();
+  if (!plainCatalogRules(catalog)) deferNow("the catalog needs Python's report");
+  if (!plainBaseCatalog(shipped, routingNow)) deferNow("the catalog needs Python's report");
+  const safe = validateEscalation ? escalationPreferences(checked).assets : checked;
+  if (!plainAssets(safe, example, catalog))
+    deferNow(
+      transferring(assets) ? "repository transfers" : "the assets file needs the full check",
+    );
+  if (routingNow !== undefined && local === undefined && !routingCatalogFresh(shipped, routingNow))
+    deferNow("a catalog index is stale");
   return { assets, catalog, local };
 }
 
@@ -61,40 +82,56 @@ function cleanCheck(
   ctx: CheckContext,
   preloaded?: Yaml,
   pairs?: readonly string[],
+  drift?: DiscoveryDiff,
 ): SelectionResult {
-  if (["--now", "--catalog"].some((flag) => flags.has(flag))) deferNow("these flags need Python");
-  const now = ctx.now?.() ?? Date.now();
+  const { now, day } = checkClock(flags.get("--now"), ctx.now?.() ?? Date.now());
+  const every = on.has("--full");
   const path = assetsFile(ctx, flags.get("--assets"));
   const full = fromCwd(ctx.cwd, path);
+  const catalogFlag = flags.get("--catalog");
+  const catalogPath =
+    catalogFlag === undefined ? skillFile("catalog.yaml") : fromCwd(ctx.cwd, catalogFlag);
   const { assets, catalog, local } = checkedAssets(
     full,
     now,
-    on.has("--full"),
+    every,
     availableAssets,
     undefined,
     preloaded,
     (pairs?.length ?? 0) > 0,
+    catalogPath,
+    true,
   );
-  const warnings = preferenceWarnings(assets, catalog, path, on.has("--full"));
+  // Defers on an approval Python reports as an error, before the errors below are counted.
+  const hygiene = catalogHygiene(pairs, assets, catalog, day, every);
+  const warnings = preferenceWarnings(assets, catalog, path, every, hygiene);
+  const errors = escalationPreferences(assets).errors;
+  if (errors.length > 0)
+    return handled(1, [
+      ...errors.map((error) => `error: ${error}`),
+      `error: ${String(errors.length)} problem(s); action: fix the entries above in catalog.yaml or assets.yaml and rerun check`,
+    ]);
   const notes = runtimeNotes(assets.get("preferences"), ctx.env, undefined, ctx.runtimeOptions);
   const discovery =
-    pairs === undefined
-      ? []
-      : availabilityLines(pairs, assets, catalog, local?.ids ?? [], on.has("--full"));
+    pairs === undefined ? [] : availabilityLines(pairs, assets, catalog, local?.ids ?? [], every);
+  const driftLines = discoveryDriftLines(drift, every);
+  const vouching = offeredVouching(local, assets, pairs, every, ctx.env);
   if (!(
-    plainAccounts(ctx, assets.get("providers") ?? [], true) &&
+    plainAccounts(ctx, assets.get("providers") ?? [], true, catalog) &&
     recentInstall(ctx, flags.get("--lockfile"), now) &&
     plainPolicy(ctx)
   ))
     return deferNow("host report");
   const gh = ghWarning(ctx);
-  if (pairs === undefined && gh.length > 0) return deferNow("host report");
   const ok = "ok: catalog and assets valid";
+  const lineage = local?.lineage ?? baseLineage(catalog, every);
   const lines = [
     ...(local?.warnings ?? []),
+    ...vouching,
     ...gh,
     ...discovery,
-    ...(local?.lineage ?? []),
+    ...lineage,
+    ...driftLines,
     ...warnings,
     ok,
     ...notes,
@@ -151,11 +188,12 @@ export function runCheck(argv: readonly string[], ctx: CheckContext): OpsCommand
     }
     const path = available.slice(1).trimStart();
     if (path === "") return rejected("--available", "@");
-    const read = readBounded(fromCwd(ctx.cwd, path), MAX_LIST);
-    const unreadable = read === "directory" || read === "error";
-    const garbled = typeof read !== "string" && read.length <= MAX_LIST;
-    if (unreadable || (garbled && textOf(read, MAX_LIST) === undefined))
-      return rejected("--available", path);
-    return deferNow("a readable discovery file continues into the full check");
+    const text = readDiscoveryText(ctx, path, "--available", MAX_LIST);
+    if (typeof text !== "string") return text;
+    const expanded = expandDiscovery(ctx, path, text, previous, MAX_LIST);
+    if ("kind" in expanded) return expanded;
+    return plainCatalog(() =>
+      cleanCheck(parsed, ctx, preloaded, availablePairs(expanded.pairs.join(",")), expanded.drift),
+    );
   });
 }

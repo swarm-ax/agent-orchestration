@@ -471,8 +471,8 @@ class MissPath(unittest.TestCase):
                     self.sha = hashlib.sha256(broken).hexdigest()
                     (self.scripts / "engine.txt").write_text(f"1.2.3 {base.TARGET} {self.sha}\n")
                     self.entry = self.entry.with_name(f"{base.TARGET}-{self.sha[:12]}")
-                stdout, stderr, code = self.call("install", "--background", **env)  # its own output is /dev/null
-                self.assertEqual((stdout, code, stderr.count(b"action:")), (b"", 1, 1), stderr)
+                stdout, stderr, code = self.call("install", "--background", **env)
+                self.assertEqual((stdout, code, stderr), (b"", 1, b""))  # its own output is /dev/null
                 self.assertTrue((self.entry / ".retry").read_text().endswith(f" 1 {reason}\n"))
                 self.assertEqual(self.health(), self.release(status="fallback", engine="python", reason=reason))
                 self.assertEqual(self.leftovers(), [".retry", ".told"])

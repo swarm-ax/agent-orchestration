@@ -5,7 +5,7 @@ import process from "node:process";
 
 import { localStamp } from "../commands/ledger/clock.ts";
 import { GATE_RECORD_WARNING, planGate } from "./plan-gate.ts";
-export { GATE_RECORD_WARNING };
+export { GATE_RECORD_WARNING, runInputs };
 import { identityOf, repoNamer, requireRoot } from "./record-identity.ts";
 import { boundAction, floorRow, receiptRow, reservationRow } from "./record-rows.ts";
 import type { RecordedCall, RecordedPick } from "./record-rows.ts";
@@ -19,6 +19,10 @@ export type Recorded = { action: string; failed?: true; gateWarning?: true };
 
 const recordedOutcome = (action: string, gateWarning: boolean): Recorded =>
   gateWarning ? { action, gateWarning: true } : { action };
+
+/** The `ts` of the rows, in the offset of an explicit `--now`. */
+const stampText = (host: SelectHost, env: RoutingEnv): string =>
+  env.clock?.stamp ?? localStamp(new Date(host.now.ms));
 
 function write(
   call: RecordedCall,
@@ -56,12 +60,12 @@ function write(
     return recordedOutcome(pick.action, pass());
   }
   const identity = identityOf(call.ref, repo, host.assets, { ...env, cwd: where.cwd });
-  const now = localStamp(new Date(host.now.ms));
   const stamp = {
-    now,
+    now: stampText(host, env),
     repo,
     identity,
     shadowed: pick.shadowed === true,
+    capMarks: pick.capMarks,
     scopeShadowed: call.range?.scopeShadowed === true,
   };
   const gatesIndex = requireNoPendingGate(host.journal, ledger, call.ref, () => named(""));

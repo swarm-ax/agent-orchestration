@@ -63,5 +63,6 @@ export function loadDeferHost(
     unranked: [],
     pending: [],
     plansDir: join(folder, "plans"),
+    ledger: join(folder, "ledger.jsonl"),
   };
 }

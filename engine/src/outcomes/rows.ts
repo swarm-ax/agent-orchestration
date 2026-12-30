@@ -3,6 +3,7 @@ import { aliasRepo } from "../commands/landing/identity.ts";
 // The ledger rows of the outcome join: `_compact` of orch_selection_history.py and its field readers.
 import { entryRole, ledgerRefKey } from "../commands/review/ledger-fields.ts";
 import { deferNow } from "../commands/shared/result.ts";
+import { withoutPython } from "../commands/shared/standalone.ts";
 import { strip } from "../core/yaml.ts";
 import { parseInstant } from "../supervision/text.ts";
 
@@ -50,11 +51,16 @@ const pick = (row: Row, keys: string): Row => {
   return Object.fromEntries(kept.map((key) => [key, row[key]]));
 };
 
+/** Without Python the correction flow is retired, so its row takes no part. */
+const correction = (): undefined => {
+  if (!withoutPython()) deferNow("identity corrections need Python");
+};
+
 /** `_compact`: the row Python ranks and gives a position, also when the join ignores it. */
 export function outcomeRow(row: Row): Row | undefined {
   const { event } = row;
   // Corrections rewrite the identity of earlier rows; the engine does not replay them.
-  if (event === "identity-correction") return deferNow("identity corrections need Python");
+  if (event === "identity-correction") return correction();
   if (FAILURES.includes(event) && CAPABILITY.some((key) => key in row))
     return deferNow("capability evidence needs Python");
   if (WHOLE.includes(event) || (event === "select" && row.role === "reviewer" && truthy(row.base)))

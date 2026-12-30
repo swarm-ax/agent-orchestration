@@ -109,6 +109,14 @@ export class MemoryFs implements ShardFs {
     return names;
   }
 
+  files(path: string): string[] {
+    const names: string[] = [];
+    for (const [key, node] of this.nodes)
+      if (node.kind === "file" && key.startsWith(`${path}/`))
+        if (!key.slice(path.length + 1).includes("/")) names.push(key.slice(path.length + 1));
+    return names;
+  }
+
   lock<T>(path: string, expected: FileInfo, _: unknown, critical: () => T): T {
     this.locks++;
     this.beforeLock(path);

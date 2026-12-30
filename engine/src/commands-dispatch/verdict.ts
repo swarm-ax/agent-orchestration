@@ -6,24 +6,41 @@ import type { Accepted } from "./receipt-lookup.ts";
 import {
   action,
   deferNow,
+  deferKeepingReason,
   type DispatchEnv,
   type DispatchHooks,
   type DispatchResult,
   flagValue,
   handled,
+  transfersSet,
   type readArgs,
 } from "./result.ts";
-import { finalSlot, mismatchedImplementerRange, otherRef, shadowOf } from "./verdict-final.ts";
-import { budgetOptions, precheckDispatchGate } from "./verdict-holds.ts";
-import { type FileObservation, observationAdvisory, verified } from "./verdict-settings.ts";
+import {
+  type FinalHistory,
+  finalSlot,
+  mismatchedImplementerRange,
+  otherRef,
+  ownPolicy,
+  shadowOf,
+} from "./verdict-final.ts";
+import { budgetOptions, precheckDispatchGate, reviewCapHold } from "./verdict-holds.ts";
+import {
+  type FileObservation,
+  observedFlags,
+  observationAdvisory,
+  verified,
+} from "./verdict-settings.ts";
 import { stampAndHarness } from "./verdict-stamp.ts";
 import {
   buildDispatchInvalidates,
   checkRetroEntries,
   contextMismatch,
+  observedIdentity,
   requireAttempt,
 } from "./verdict-state.ts";
 import { adviceOf, record, type PreparedAttempt, type ReadyAttempt } from "./verdict-write.ts";
+
+export { directObserved } from "./direct-observed.ts";
 
 type Args = ReturnType<typeof readArgs>;
 
@@ -39,6 +56,15 @@ function requireUnshadowed(args: Args, bound: unknown, shadowed: boolean): void 
   if ((flagValue(args, "--repo-name")?.trim() ?? "") !== "") deferNow("repo name");
 }
 
+/** Whether the checkout's review options apply to the receipt's repository. */
+function reviewProject(args: Args, repo: unknown, assets: Accepted["assets"], env: DispatchEnv) {
+  // A final review also reads the checkout's correction policy, so `--repo-dir` does not make
+  // another repository's receipt the checkout's own.
+  if (args.flags.has("--final-review") && !ownPolicy(repo, assets, env, false))
+    deferNow("the receipt is for another repository");
+  return ownPolicy(repo, assets, env, args.flags.has("--repo-dir"));
+}
+
 function checkDispatchHistory(
   args: Args,
   accepted: Accepted,
@@ -46,8 +72,8 @@ function checkDispatchHistory(
   env: DispatchEnv,
   now: string,
   slot: ReturnType<typeof finalSlot>,
-  insideLock: boolean,
-): ReturnType<typeof shadowOf> {
+  project: boolean,
+): FinalHistory | DispatchResult {
   const { assets, row, view, journal } = accepted;
   const retro = (): void => {
     if (checked.role === "implementer")
@@ -57,22 +83,88 @@ function checkDispatchHistory(
     retro();
     return { shadowed: false, rounds: [] };
   }
+  const options = budgetOptions(assets, env, project);
   const history = shadowOf(
     view.entries.map(({ row: r, text }) => ({ row: r, text })),
     row.run_id,
     checked.workerScope,
-    budgetOptions(assets, env),
+    options,
     slot,
     now,
     checked.bound,
   );
-  // Object lookups have no journal in dispatch. Rebuild under the lock instead of
-  // allowing an optimistic decision to cross it with unverified object reads.
-  if (checked.ancestry.readObjects() && !insideLock) journal.addCheck(() => false);
   journal.addCheck(checked.ancestry.unchanged);
   requireUnshadowed(args, checked.bound, history.shadowed);
+  if (slot.slot === undefined) {
+    const { repo, ref } = checked.subject;
+    const advice = adviceOf({
+      shadow: history.shadowed ? "cap" : undefined,
+      subject: checked.subject,
+    });
+    const hold = reviewCapHold(args, history.rounds, { repo, ref }, options, env, advice);
+    if (hold !== undefined) {
+      if (!checked.ancestry.unchanged()) deferNow("Git ancestry changed during dispatch-check");
+      return hold;
+    }
+  }
   retro();
   return history;
+}
+
+function invalidation(
+  accepted: Accepted,
+  checked: ReturnType<typeof requireAttempt>,
+  rounds: ReturnType<typeof shadowOf>["rounds"],
+  wholeLedger: boolean,
+): TailInvalidates {
+  const { assets, row } = accepted;
+  return wholeLedger
+    ? () => true
+    : buildDispatchInvalidates(
+        assets,
+        row,
+        checked.subject.repo,
+        checked.subject.ref,
+        [row.run_id, checked.run, checked.bound?.workerRun],
+        rounds,
+      );
+}
+
+/** Python holds a recorded final review, then reports identity differences, then the context flags. */
+function historyRefusal(
+  args: Args,
+  row: Accepted["row"],
+  stop: FinalHistory["stop"],
+  advice: string[],
+): DispatchResult | undefined {
+  if (stop?.locked === false) return handled(stop.exitCode, [...advice, action(stop.text)]);
+  const mismatch = contextMismatch(args, row);
+  return mismatch === undefined ? undefined : handled(1, [...advice, action(mismatch)]);
+}
+
+function boundWorkerMismatch(
+  bound: ReturnType<typeof requireAttempt>["bound"],
+  file: FileObservation | undefined,
+  advice: string[],
+): DispatchResult | undefined {
+  const boundWorker = bound?.worker ?? "";
+  const fileWorker = file?.worker ?? "";
+  return boundWorker !== "" && fileWorker !== "" && fileWorker !== boundWorker
+    ? handled(1, [...advice, action("use an observation for the recorded worker and run")])
+    : undefined;
+}
+
+function advisoryFor(
+  harness: string,
+  settings: ReturnType<typeof verified>,
+  run: string,
+  boundWorker: string | undefined,
+  fileWorker: string | undefined,
+): string | undefined {
+  if (harness !== "t3" || settings.missing.length === 0) return undefined;
+  const worker =
+    fileWorker !== undefined && fileWorker !== "" ? fileWorker : (boundWorker ?? fileWorker);
+  return observationAdvisory(settings, run, worker);
 }
 
 function decide(
@@ -80,24 +172,24 @@ function decide(
   accepted: Accepted,
   env: DispatchEnv,
   file?: FileObservation,
-  insideLock = false,
 ): PreparedAttempt {
   const vars = env.env ?? deferNow("no environment");
   if (accepted.row.role !== "orchestrator")
     watchDispatchGit(accepted.journal, env.cwd, env.repoRoot, vars);
   const checked = requireAttempt(args, accepted, env);
   const { assets, assetsPath, row, view, journal } = accepted;
-  if (preference(assets, "review.repo_transfers") !== undefined) deferNow("repository transfers");
-  const observed = {
-    provider: flagValue(args, "--provider"),
-    model: flagValue(args, "--model"),
-    effort: flagValue(args, "--effort"),
-    tier: flagValue(args, "--service-tier"),
-    executed: flagValue(args, "--executed-model"),
-  };
+  if (transfersSet(preference(assets, "review.repo_transfers"))) deferNow("repository transfers");
+  const project = reviewProject(args, row.repo, assets, env);
   const { now, harness, aliasHarness } = stampAndHarness(args, vars, env.cwd, assetsPath);
-  const settings = verified(row, observed, assets, assetsPath, file?.catalog, aliasHarness);
-  const slot = finalSlot(args, checked.run, assets, env, checked.ancestryTip);
+  const settings = verified(
+    row,
+    observedFlags(args),
+    assets,
+    assetsPath,
+    file?.catalog,
+    aliasHarness,
+  );
+  const final = finalSlot(args, checked.run, accepted, env, checked.ancestryTip);
   if (checked.subject.ref.length > 160) deferNow("an advisory would shorten the ref");
   watchGatesIndex(journal, view.real, {
     gate: "dispatch-check",
@@ -106,26 +198,20 @@ function decide(
   });
   precheckDispatchGate(view.real, checked.subject.repo, checked.subject.ref);
   if (view.malformed !== 0) deferNow("ledger line needs Python");
-  const { shadowed, rounds, claim } = checkDispatchHistory(
-    args,
-    accepted,
-    checked,
-    env,
-    now,
-    slot,
-    insideLock,
-  );
+  const history = checkDispatchHistory(args, accepted, checked, env, now, final, project);
+  if ("status" in history) return history;
+  const { shadowed, rounds, claim, stop } = history;
   const shorthand = row.exact_shorthand === true;
   const shadow = shorthand ? "dispatch" : shadowed ? "cap" : undefined;
-  const mismatch = contextMismatch(args, row);
-  // Python reports identity differences before comparing the context flags.
-  if (mismatch !== undefined)
-    return handled(1, [...adviceOf({ shadow, subject: checked.subject }), action(mismatch)]);
+  const refusalAdvice = adviceOf({ shadow, subject: checked.subject });
+  const refused = historyRefusal(args, row, stop, refusalAdvice);
+  if (refused !== undefined) return refused;
+  const workerMismatch = boundWorkerMismatch(checked.bound, file, refusalAdvice);
+  if (workerMismatch !== undefined) return workerMismatch;
+  const { refusal, adopted } = observedIdentity(file, checked.run, checked.bound, accepted);
+  if (refusal !== undefined) return handled(1, [...refusalAdvice, action(refusal)]);
   const worker = file?.worker;
-  const advisory =
-    harness === "t3" && settings.missing.length > 0
-      ? observationAdvisory(settings, checked.run, worker)
-      : undefined;
+  const advisory = advisoryFor(harness, settings, checked.run, checked.bound?.worker, worker);
   const plan: ReadyAttempt["plan"] = {
     role: checked.role,
     now,
@@ -133,33 +219,24 @@ function decide(
     receipt: checked.receipt,
     settings,
     run: checked.run,
-    ...(worker === undefined ? {} : { worker }),
+    adopted,
+    worker,
     harness,
     shadow,
-    slot,
+    slot: final.slot,
+    stop,
     ...(claim === undefined ? {} : { claim }),
-    ...(checked.bound === undefined ? {} : { bound: checked.bound }),
+    bound: checked.bound,
     ...(advisory === undefined ? {} : { advisory }),
   };
-  const invalidates: TailInvalidates =
-    // Shorthand admission scans the whole ledger, including unrelated repositories.
-    shorthand
-      ? () => true
-      : buildDispatchInvalidates(
-          assets,
-          row,
-          checked.subject.repo,
-          checked.subject.ref,
-          [row.run_id, checked.run, checked.bound?.workerRun],
-          rounds,
-        );
+  const invalidates = invalidation(accepted, checked, rounds, shorthand || adopted !== undefined);
   return { plan, accepted, invalidates };
 }
 
 export function runVerdict(
   first: LoadedAttempt,
   env: DispatchEnv,
-  reload: (insideLock: boolean) => LoadedAttempt | DispatchResult,
+  reload: () => LoadedAttempt | DispatchResult,
   hooks?: DispatchHooks,
 ): DispatchResult {
   try {
@@ -171,16 +248,17 @@ export function runVerdict(
     if ("status" in initial) return initial;
     return record(
       initial,
-      (insideLock): PreparedAttempt => {
-        const next = reload(insideLock);
-        return "status" in next
-          ? next
-          : decide(next.args, next.accepted, env, next.file, insideLock);
+      (): PreparedAttempt => {
+        const next = reload();
+        return "status" in next ? next : decide(next.args, next.accepted, env, next.file);
       },
       env,
       hooks,
     );
   } catch (error) {
-    return deferNow(error instanceof Error ? error.message : "the verdict needs Python");
+    return deferKeepingReason(
+      error,
+      error instanceof Error ? error.message : "the verdict needs Python",
+    );
   }
 }

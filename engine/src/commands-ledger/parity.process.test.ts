@@ -155,7 +155,7 @@ const cases: Case[] = [
   c("stdin report", [...known, "--report", "-"], later),
   c("report path needs quoting", [...known, "--report", "a b.md"]),
   c("ref needs quoting", ["handback", "--ref", "a#1", "--report", "r.md"]),
-  c("blank ref", ["handback", "--ref", " "], later),
+  c("blank ref", ["handback", "--ref", " "]),
   c("path-like ref", ["handback", "--ref", "../x", "--query", "errors"], later),
   c("checkout flag", [...known, "--query", "errors", "--repo-dir", "."], later),
   c("query with a ledger", [...known, "--query", "errors"], {

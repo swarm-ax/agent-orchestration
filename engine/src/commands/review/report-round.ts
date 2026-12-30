@@ -14,7 +14,14 @@ import { truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
 import { reportRecordedCap } from "./report-cap.ts";
 import type { CapBundle, CapSnapshot } from "./report-cap.ts";
-import { ACTION, capAction, followupDisposition, projectedTotals } from "./report-lines.ts";
+import {
+  ACTION,
+  capAction,
+  capCommand,
+  followupDisposition,
+  projectedTotals,
+} from "./report-lines.ts";
+export { capCommand };
 import type { Print } from "./report-lines.ts";
 import * as text from "./report-lines.ts";
 import { direct, held } from "./report-text.ts";
@@ -124,11 +131,19 @@ export function reportReviewRound(input: RoundReport, port: RoundPort): number {
   const { print } = port;
   if (truthy(a.self_review)) return selfReview(input, print);
   const { ciRetry, ciAction } = preamble(input, port);
-  const outcome = reviewOutcome(recorded, n, options);
+  const outcome = reviewOutcome(recorded, n, {
+    max_rounds: options.max_rounds,
+    stop_on_regression: options.stop_on_regression,
+    after_cap_blocking: options.after_cap_blocking,
+    block_followups_before_cap: options.block_followups_before_cap,
+    round_counting: options.round_counting,
+    block_other_in_delta: options.block_other_in_delta,
+  });
   port.observe(outcome === "clean");
   const escalation = (action: string) =>
     outcome !== "clean" && (outcome === "redesign" || total >= threshold)
-      ? action + text.escalateStep(commandRef(a, ref), input.rung, total, threshold)
+      ? action +
+        text.escalateStep(commandRef(a, ref), input.rung, total, threshold, [a.repo_dir, a.repo])
       : action;
   const withCiFixes = (action: string) =>
     (outcome === "redesign" ? [action, ...ci.fixes] : [...ci.fixes, action]).join("; ");

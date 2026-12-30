@@ -7,14 +7,16 @@ export type PullSnapshot = Record<"title" | "body" | "headSha" | "headRef" | "ba
 
 export const DEFAULT_CONFIG = {
   defaultBranch: "main",
-  maxBatch: 10,
-  urgentMaxBatch: 3,
+  maxBatch: 16,
+  urgentMaxBatch: 8,
   maxRequeues: 3,
   maxBisectDepth: 4,
   holdLabels: ["hold", "parked", "on-hold", "do-not-merge"] as readonly string[],
   landLabel: "land",
   urgentLabel: "land-urgent",
   requiredSuites: ["validate", "typescript", "native-engine"] as readonly string[],
+  // Judged like a required suite when it runs; a skipped one blocks nothing.
+  optionalSuites: ["engine-build"] as readonly string[],
 };
 
 export type QueueConfig = typeof DEFAULT_CONFIG;
@@ -87,3 +89,9 @@ export type BisectOutcome = { nextEntries: readonly BatchEntry[]; nextDepth: num
       cascaded: Descendant[];
     }
 );
+
+/** What the queue knows about the engine of its candidate; empty strings for what it does not. */
+export type Prebuilt = Record<"sourceHash" | "artifact" | "digest", string> & {
+  /** The candidate's content cannot be hashed: it is split or ejected, never certified. */
+  defect?: boolean;
+};

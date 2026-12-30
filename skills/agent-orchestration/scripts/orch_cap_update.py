@@ -15,12 +15,12 @@ def patch_hold_detail(core, a, root, repo, ref, final, base, head):
                                    preserve=("assets", "catalog", "ledger", "available"))
         return "post-cap-base-includes-reviewed-head", f"the supplied base includes the reviewed head, so recover the full range with {retry}"
     observation = core._sibling_module("orch_gate_version_io").VersionObservation(core, root, ref)
-    result = observation.transition(final, base, head)
+    result = observation.transition(final, base, head, allow_union_conflict=True)
     if result.error:
         retry = cap.cap_command(core, a, ref, repo, root, "--base", base, "--head", head)
         return ("post-cap-range-unavailable",
                 f"missing {result.error.missing} for {' '.join(result.error.endpoints)}; {result.error.recovery}; retry {retry}")
-    if result.kind == "base-update-preserving-patch" and result.head_moved:
+    if result.kind in ("base-update-preserving-patch", "base-update-union-conflict") and result.head_moved:
         return None
     before, after = {}, {}
     original = core._review_patch_id(root, final["base"], final["head"], files=before)
@@ -49,7 +49,7 @@ def _verified_automatic_merge(core, root, merge, parents):
         return False
 
 
-def authors(core, root, path, repo, ref, aliases, final, base, head, *, a=None):
+def authors(core, root, path, repo, ref, aliases, final, base, head, *, a=None, include_rebases=False):
     original = _commits(core, root, final["base"], final["head"])
     current = _commits(core, root, base, head)
     commits = original.keys() | current.keys()
@@ -61,6 +61,18 @@ def authors(core, root, path, repo, ref, aliases, final, base, head, *, a=None):
         core, "cap_update", rows, path=path, repo=repo, ref=ref, repo_dir=root,
     )
     models = {final["implementer"]}
+    if include_rebases:
+        seen_ranges = {(final["base"], final["head"]), (base, head)}
+        for row in rows:
+            if (row["event"] == "review-round" and row.get("full_rebase") is True
+                    and row.get("cap_decision") in ("land", "close-and-redesign")):
+                models.add(row.get("implementer"))
+                rb, rh = row.get("base"), row.get("head")
+                if (isinstance(rb, str) and isinstance(rh, str)
+                        and core.COMMIT_SHA.fullmatch(rb) and core.COMMIT_SHA.fullmatch(rh)
+                        and (rb, rh) not in seen_ranges):
+                    seen_ranges.add((rb, rh))
+                    commits |= _commits(core, root, rb, rh).keys()
     scoped = {}
     for row in rows:
         event = row["event"]
@@ -152,6 +164,20 @@ def require_coordinates(core, args, row, retry):
     core._sibling_module("orch_review_inputs").review_head(core, args._coordinates.head)
     if not args._coordinates.base:
         raise ValueError("record the complete final range with " + retry(row, ()))
+
+
+def blocking_rebase(row, blocking_classes):
+    return bool(row.get("unexecuted")) or (
+        row["result"] != "clean" and (row["result"] in ("regression", "design-gap")
+                                      or not row.get("finding_classes")
+                                      or any(k in blocking_classes for k in row["finding_classes"]))
+    )
+
+
+def report_closed_rebase(core, a, ref, repo, root):
+    cap = core._sibling_module("orch_review_cap")
+    core._action("review findings require redesign; run " + cap.close_cap_command(core, a, ref, repo, root))
+    return 1
 
 
 def recover_pin(core, a, root, repo, ref, decision, pending):

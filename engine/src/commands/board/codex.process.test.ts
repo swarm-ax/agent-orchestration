@@ -46,12 +46,185 @@ await runCases([
     clock: true,
     mutates: true,
   }),
-  tick("Codex error event defers", ["--plans-dir", "p", "--from", "codex", "events.jsonl"], {
+  tick("Codex error event", ["--plans-dir", "p", "--from", "codex", "events.jsonl"], {
     dirs: ["p"],
     files: { "events.jsonl": meta + '{"type":"event_msg","payload":{"type":"error"}}\n' },
-    defers: true,
-    reason: "Codex errors need Python",
+    clock: true,
+    mutates: true,
   }),
+  tick(
+    "Codex running quota error with explicit reset_at",
+    ["--plans-dir", "p", "--from", "codex", "events.jsonl"],
+    {
+      files: {
+        "p/plan.md": activePlan,
+        "events.jsonl":
+          meta +
+          '{"timestamp":"2026-12-01T10:00:00Z","type":"event_msg","payload":{"type":"task_started","turn_id":"a"}}\n' +
+          '{"timestamp":"2026-12-01T10:01:00Z","type":"event_msg","payload":{"type":"error","turn_id":"a","codex_error_info":"usage_limit_exceeded","reset_at":"2026-12-02T10:00:00Z"}}\n',
+      },
+      clock: true,
+      mutates: true,
+    },
+  ),
+  tick(
+    "Codex running quota error with relative reset",
+    ["--plans-dir", "p", "--from", "codex", "events.jsonl"],
+    {
+      files: {
+        "p/plan.md": activePlan,
+        "events.jsonl":
+          meta +
+          '{"timestamp":"2026-12-01T10:00:00Z","type":"event_msg","payload":{"type":"task_started","turn_id":"a"}}\n' +
+          '{"timestamp":"2026-12-01T10:01:00Z","type":"event_msg","payload":{"type":"error","turn_id":"a","message":"Usage limit reached. Resets in 15m"}}\n',
+      },
+      clock: true,
+      mutates: true,
+    },
+  ),
+  tick(
+    "Codex running non-quota error reports failed",
+    ["--plans-dir", "p", "--from", "codex", "events.jsonl"],
+    {
+      files: {
+        "p/plan.md": activePlan,
+        "events.jsonl":
+          meta +
+          '{"timestamp":"2026-12-01T10:00:00Z","type":"event_msg","payload":{"type":"task_started","turn_id":"a"}}\n' +
+          '{"timestamp":"2026-12-01T10:01:00Z","type":"event_msg","payload":{"type":"error","turn_id":"a","message":"unexpected crash"}}\n',
+      },
+      clock: true,
+      mutates: true,
+    },
+  ),
+  tick(
+    "Codex completion error replaces earlier failure",
+    ["--plans-dir", "p", "--from", "codex", "events.jsonl"],
+    {
+      files: {
+        "p/plan.md": activePlan,
+        "events.jsonl":
+          meta +
+          '{"timestamp":"2026-12-01T10:00:00Z","type":"event_msg","payload":{"type":"task_started","turn_id":"a"}}\n' +
+          '{"timestamp":"2026-12-01T10:01:00Z","type":"event_msg","payload":{"type":"error","turn_id":"a","message":"Oops"}}\n' +
+          '{"timestamp":"2026-12-01T10:02:00Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"a","error":{"codex_error_info":"usage_limit_exceeded","reset_at":"2026-12-02T10:00:00Z"}}}\n',
+      },
+      clock: true,
+      mutates: true,
+    },
+  ),
+  tick(
+    "Codex non-string abort reason reports interrupted",
+    ["--plans-dir", "p", "--from", "codex", "events.jsonl"],
+    {
+      files: {
+        "p/plan.md": activePlan,
+        "events.jsonl":
+          meta +
+          '{"timestamp":"2026-12-01T10:00:00Z","type":"event_msg","payload":{"type":"task_started","turn_id":"a"}}\n' +
+          '{"timestamp":"2026-12-01T10:01:00Z","type":"event_msg","payload":{"type":"turn_aborted","turn_id":"a","reason":123}}\n',
+      },
+      clock: true,
+      mutates: true,
+    },
+  ),
+  tick("Codex UTF-8 non-ASCII rollout", ["--plans-dir", "p", "--from", "codex", "events.jsonl"], {
+    files: {
+      "p/plan.md": activePlan,
+      "events.jsonl":
+        meta +
+        '{"timestamp":"2026-12-01T10:00:00Z","type":"event_msg","payload":{"type":"task_started","turn_id":"a"}}\n' +
+        '{"timestamp":"2026-12-01T10:01:00Z","type":"event_msg","payload":{"type":"error","turn_id":"a","message":"áéíóúñ—«» Quota reached. Try again in 5m."}}\n',
+    },
+    clock: true,
+    mutates: true,
+  }),
+  tick(
+    "Codex sessions with invalid rollout skips it and emits note",
+    ["--plans-dir", "p", "--from", "codex", "sessions"],
+    {
+      files: {
+        "p/plan.md": activePlan,
+        [`sessions/${rollout}`]: completed,
+        [`sessions/rollout-2026-12-01T10-00-00-${threadId}_bad.jsonl`]: "not JSON\n",
+      },
+      clock: true,
+      mutates: true,
+    },
+  ),
+  tick(
+    "Codex skipped rollout clears open coverage for absent planned thread",
+    ["--plans-dir", "p", "--from", "codex", "sessions"],
+    {
+      files: {
+        "p/plan.md": [
+          "# Plan",
+          "",
+          "## Current state",
+          "",
+          "- Owner thread: t-1",
+          "",
+          "### Items",
+          "| ID | Item | State | Needs owner | Threads | Thread harnesses |",
+          "| --- | --- | --- | --- | --- | --- |",
+          `| item-1 | Active | running | no | ${threadId} | {} |`,
+          '| item-2 | Absent | running | no | 018f2222-2222-7222-8222-222222222222 | {"018f2222-2222-7222-8222-222222222222": "codex"} |',
+          "",
+        ].join("\n"),
+        [`sessions/${rollout}`]: completed,
+        [`sessions/rollout-2026-12-01T10-00-00-${threadId}_bad.jsonl`]: "not JSON\n",
+      },
+      clock: true,
+      mutates: true,
+    },
+  ),
+  tick(
+    "Codex skipped rollout note precedes duplicate-ID validation note",
+    ["--plans-dir", "p", "--from", "codex", "sessions"],
+    {
+      files: {
+        "p/plan.md": activePlan,
+        [`sessions/${rollout}`]: completed,
+        [`sessions/rollout-2026-12-01T10-00-00-${threadId}_dup.jsonl`]: completed,
+        [`sessions/rollout-2026-12-01T10-00-00-${threadId}_bad.jsonl`]: "not JSON\n",
+      },
+      clock: true,
+      mutates: true,
+    },
+  ),
+  tick(
+    "Codex UTF-16LE rollout without BOM defers",
+    ["--plans-dir", "p", "--from", "codex", "sessions"],
+    {
+      files: {
+        "p/plan.md": activePlan,
+        [`sessions/${rollout}`]: Buffer.from(
+          `{"type":"session_meta","payload":{"id":"${threadId}"}}`,
+          "utf16le",
+        ).toString("latin1"),
+      },
+      defers: true,
+      reason: "Codex rollout encoding needs Python",
+    },
+  ),
+  tick(
+    "Codex UTF-16LE line after UTF-8 lines defers",
+    ["--plans-dir", "p", "--from", "codex", "sessions"],
+    {
+      files: {
+        "p/plan.md": activePlan,
+        [`sessions/${rollout}`]:
+          meta +
+          '{"timestamp":"2026-12-01T10:00:00Z","type":"event_msg","payload":{"type":"task_started","turn_id":"a"}}\n' +
+          Buffer.from(
+            '{"timestamp":"2026-12-01T10:05:00Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"a"}}',
+            "utf16le",
+          ).toString("latin1"),
+      },
+      defers: true,
+      reason: "Codex rollout encoding needs Python",
+    },
+  ),
   tick(
     "Codex nonempty sessions directory filters rollouts",
     ["--plans-dir", "p", "--from", "codex", "sessions"],

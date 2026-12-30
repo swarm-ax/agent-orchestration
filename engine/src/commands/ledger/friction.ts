@@ -38,7 +38,7 @@ const ALLOWED = {
     "--component",
     "--ledger",
   ]),
-  revert: new Set([...COMMON, "--pr-head", "--revert-sha"]),
+  revert: new Set([...COMMON, "--pr-head", "--revert-sha", "--ledger"]),
 };
 /** Appends one row beside the assets file, under the same checks as an attempt row. */
 function append(
@@ -189,17 +189,29 @@ export function logRevert(flags: Flags, env: LedgerMutationEnv, checkout: Where)
     const value = text(flags, `--${key.replace("_", "-")}`);
     if (value !== "") shas[key] = SHA.test(value) ? value.toLowerCase() : deferNow("commit SHA");
   }
-  const note = text(flags, "--note");
+  const { note, changed } = cleanNote(text(flags, "--note"));
   const assets = logAssets(env.cwd, env.assetsPath, env.env, true);
   const { repo, unknown } = noteRepo(flags, checkout, assets);
-  append(flags, env, assets, false, (ts) => ({
-    ts,
-    event: "revert",
-    repo,
-    ref,
-    ...shas,
-    ...(flags.has("--note") ? { note } : {}),
-    ref_identity: refIdentity(repo, ref),
-  }));
-  return handled(0, [...(unknown ? [UNKNOWN_REPO] : []), `ok: logged revert for ${repo}`]);
+  const ledger = namedLedger(text(flags, "--ledger"), env.cwd);
+  append(
+    flags,
+    env,
+    assets,
+    false,
+    (ts) => ({
+      ts,
+      event: "revert",
+      repo,
+      ref,
+      ...shas,
+      ...(flags.has("--note") ? { note } : {}),
+      ref_identity: refIdentity(repo, ref),
+    }),
+    ledger,
+  );
+  return handled(0, [
+    ...(unknown ? [UNKNOWN_REPO] : []),
+    ...(changed ? [REDACTED] : []),
+    `ok: logged revert for ${repo}`,
+  ]);
 }

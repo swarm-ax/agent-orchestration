@@ -126,6 +126,10 @@ function consumeExtend(
   return next;
 }
 
+/** `land-check` reads the last of `--repo` and `--repo-dir`, as argparse does for any `store`. */
+const lastWins = (action: Action, ns: Namespace) =>
+  ns["cmd"] === "land-check" && action.dest === "repo";
+
 function consumeAction(
   action: Action,
   ns: Namespace,
@@ -136,7 +140,7 @@ function consumeAction(
 ): number {
   const repeatable =
     action.kind === "append" || action.kind === "extend" || action.kind === "append_opt";
-  if (!repeatable && seen.has(action.dest)) deferNow("repeated flag");
+  if (!repeatable && !lastWins(action, ns) && seen.has(action.dest)) deferNow("repeated flag");
   seen.add(action.dest);
   if (action.kind === "store_true") {
     if (inline !== undefined) deferNow("flag takes no value");

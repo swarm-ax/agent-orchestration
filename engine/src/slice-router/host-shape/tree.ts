@@ -17,6 +17,8 @@ import { fileURLToPath } from "node:url";
 import { guardDefer, isWriteGuardOutput } from "../../../tooling/parity/write-guard.ts";
 import { backlogMicros } from "../../backlog/timestamp.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { lineageDump } from "./lineage-dump.ts";
+import { isLaunchCommand, maskLaunchClientRequestIds } from "./scrub-launch.ts";
 
 export { guardDefer };
 
@@ -37,6 +39,15 @@ export function tree(dir: string): Tree {
   };
   visit(dir, ".");
   return found;
+}
+
+/**
+ * `tree` without the permanent lock files and their SQLite sidecars. Only for a defer after a race
+ * under the lock (#3000); every other defer compares the whole `tree`.
+ */
+export function stateTree(dir: string): Tree {
+  const lock = pythonRegex(String.raw`\.lock(?:\.sqlite)?(?:-wal|-shm|-journal)?$`);
+  return Object.fromEntries(Object.entries(tree(dir)).filter(([name]) => lock.exec(name) === null));
 }
 
 /**
@@ -216,7 +227,12 @@ export function comparableFile(name: string, text: string, ran: Ran): string {
       return text.replace('"at":' + at, '"at":<time>');
     return text;
   }
-  if (!name.endsWith(".lock.sqlite")) return scrub(text, ran);
+  if (name.endsWith("/lineage.db")) return lineageDump(text, ran);
+  if (!name.endsWith(".lock.sqlite")) {
+    return name.endsWith(".payload.json") && isLaunchCommand(ran.args)
+      ? maskLaunchClientRequestIds(text, ran, (rest) => scrub(rest, ran))
+      : scrub(text, ran);
+  }
   const start = text.indexOf("SQLite format 3");
   if (start === -1) return text;
   const version = Buffer.from(text.slice(start + 96, start + 100), "latin1");
@@ -374,8 +390,13 @@ export function buildHost(box: string, now: string, path: string): { base: strin
   const boardMtime = 1_796_083_200;
   utimesSync(boardPlan, boardMtime, boardMtime);
   const state = join(home, ".config/agent-orchestration");
+  // A page dates each plan by its mtime, so every copy gets one. It is ahead of `now`: the age of
+  // a plan stays 0, as of a fresh copy, whenever each engine runs.
+  const plans = join(state, "plans");
   // Made here: the compiler comparison rejects a committed link among the engine sources.
   symlinkSync("../../../notes/shared-plan.md", join(state, "plans/irrigation.md"));
+  const ahead = Date.parse(now) / 1000 + 86_400;
+  for (const name of readdirSync(plans)) utimesSync(join(plans, name), ahead, ahead);
   const ledger = join(state, "ledger.jsonl");
   const rows = readFileSync(ledger, "utf8").replaceAll("{box}", box).replaceAll("{now}", now);
   writeFileSync(ledger, rows);

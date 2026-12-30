@@ -18,7 +18,7 @@ export function replayGit(
       typeof row.head !== "string" ||
       !isCommitSha(row.head) ||
       uniqueMergeBase(git, base, row.head) !== base ||
-      truthy(row.worker_run) ||
+      (row === spend && truthy(row.worker_run)) ||
       (row.cycle !== undefined && typeof row.cycle !== "string")
     )
       return unsupported();

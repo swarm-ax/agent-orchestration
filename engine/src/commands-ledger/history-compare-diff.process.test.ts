@@ -92,6 +92,14 @@ const cases: Case[] = [
     "model-a@high,model-a@low",
     [...shared, ...turn(9, "model-a", { effort: "low" })],
   ],
+  [
+    "code point order",
+    PAIR,
+    ["🚀", "\ue000"].flatMap((risk, i) => [
+      ...turn(i * 2, "model-a", { risk }),
+      ...turn(i * 2 + 1, "model-b", { risk }),
+    ]),
+  ],
   ["unicode selectors", "módelo-a,模型-b", [...turn(1, "módelo-a"), ...turn(2, "模型-b")]],
   ["since inclusive with offset", PAIR, shared, ["--since", "2026-12-01T11:00:07.500000+01:00"]],
   ["since excludes a microsecond before", PAIR, shared, ["--since", "2026-12-01T10:00:07.500001Z"]],
@@ -157,7 +165,7 @@ function inBox(rows: Row[], run: (folder: string, env: Record<string, string>) =
 function oracle(folder: string, env: Record<string, string>, args: string[]) {
   return spawnSync("python3", ["-I", decodeURIComponent(ORCH.pathname), "history", ...args], {
     cwd: folder,
-    env,
+    env: { ...env, _AO_HANDED_OFF: "1" },
     encoding: "utf8",
     timeout: 10_000,
   });

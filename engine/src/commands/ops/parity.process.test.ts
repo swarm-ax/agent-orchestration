@@ -331,7 +331,6 @@ const cases: Case[] = [
   }),
   usage("telemetry on with comment", ["--from", "manual"], {
     files: prefs("ledger:", "  usage_enabled: true # note"),
-    defers: true,
   }),
   usage("assets tab indented", ["--from", "manual"], {
     files: assets("preferences:\n\tledger: 1\n"),
@@ -347,7 +346,6 @@ const cases: Case[] = [
   }),
   usage("telemetry on", ["--from", "manual"], {
     files: prefs("ledger:", "  usage_enabled: true"),
-    defers: true,
   }),
   usage("providers overlay", ["--from", "manual"], {
     files: { "home/.config/agent-orchestration/assets.yaml": "providers:\n  - id: a\n" },
@@ -386,9 +384,7 @@ harnesses:
     fifos: ["work/pipe"],
     defers: true,
   }),
-  usage("both refresh flags", ["--from", "manual", "--refresh", "--refresh-from", "x:y"], {
-    defers: true,
-  }),
+  usage("both refresh flags", ["--from", "manual", "--refresh", "--refresh-from", "x:y"]),
   usage("repo checkout", ["--from", "manual", "--repo", "."], { defers: true }),
   usage("map-from", ["--from", "claude", "--map-from", "t3", "x"]),
   usage("idempotency key", ["--from", "manual", "--idempotency-key", "k"], { defers: true }),

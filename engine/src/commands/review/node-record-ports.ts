@@ -2,11 +2,11 @@
 import { mkdirSync } from "node:fs";
 
 import { checkoutIdentity } from "./checkout-identity.ts";
-import { nodeCapHooks } from "./node-cap-hooks.ts";
+import { inputGit, nodeCapHistory, nodeCapHooks } from "./node-cap-hooks.ts";
 import * as ad from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
 import * as io from "./node-round-io.ts";
-import type { ReviewOptions } from "./outcome.ts";
+import { reconcileMergedLineage } from "./reconcile-merged.ts";
 import {
   recordReview,
   type RecordInput,
@@ -18,15 +18,15 @@ import { reviewHistoryContext } from "./review-context.ts";
 
 let dryRecord = false;
 
+type Reconciling = RecordPorts & { readonly reconcile?: (dry?: RecordedTurn) => void };
+
 function memoizeCheckout(ports: RecordPorts): RecordPorts {
   const ids = new Map<string, ReturnType<RecordPorts["checkoutIdentity"]>>();
   const patches = new Map<string, ReturnType<RecordPorts["cap"]["patch"]["patchId"]>>();
-  let refs: string[] | undefined;
   let head: { v: ReturnType<RecordPorts["turn"]["checkoutHead"]> } | undefined;
   let policy: { v: ReturnType<RecordPorts["cap"]["roundPolicy"]> } | undefined;
   return {
     ...ports,
-    refRows: (names) => (refs ??= [...ports.refRows(names)]),
     checkoutIdentity: (rev) => {
       const k = typeof rev === "string" ? rev : "\0";
       const hit = ids.get(k);
@@ -55,23 +55,24 @@ function memoizeCheckout(ports: RecordPorts): RecordPorts {
 }
 
 /** Preflight before makedirs/lock so no Defer follows folder creation (Check #64). */
-export function runNodeRecord(inp: RecordInput, ports: RecordPorts): RecordedTurn {
+export function runNodeRecord(inp: RecordInput, ports: Reconciling): RecordedTurn {
   const cached = memoizeCheckout(ports);
   const dryWrite = Object.assign(
-    (row: h.Row) => (
-      io.reviewLine(row, { host: "dry", key: "0".repeat(32), version: h.installedVersion() }),
-      undefined
-    ),
+    // A block, not a comma expression: scriptc 0.5.2 fails internally on the latter.
+    (row: h.Row): ReturnType<RecordPorts["write"]> => {
+      io.reviewLine(row, { host: "dry", key: "0".repeat(32), version: h.installedVersion() });
+      return undefined;
+    },
     { check: ports.write.check },
   );
   const noLock = {
     locks: { lock: <T>(_p: string, w: () => T) => w() },
-    realpath: (f: string) => f,
     makedirs: () => undefined,
   };
   dryRecord = true;
+  let dry: RecordedTurn | undefined;
   try {
-    recordReview(
+    dry = recordReview(
       { ...inp, beforeWrite: () => undefined },
       {
         ...cached,
@@ -85,11 +86,13 @@ export function runNodeRecord(inp: RecordInput, ports: RecordPorts): RecordedTur
   } finally {
     dryRecord = false;
   }
+  ports.reconcile?.(dry); // Before the reviews lock.
   try {
     return recordReview(inp, cached);
   } catch (error) {
     if (error instanceof h.Changed) throw error;
     const why = error instanceof h.Defer ? error.message : h.deferralReason(error);
+    if (why === "the ledger changed meanwhile") throw error;
     if (why !== undefined) {
       return {
         kind: "invalid",
@@ -99,10 +102,65 @@ export function runNodeRecord(inp: RecordInput, ports: RecordPorts): RecordedTur
     throw error;
   }
 }
+function recordReviewCi(
+  a: h.Row,
+  files: ReturnType<typeof io.forge.nodeStateFiles>,
+  env: h.Env,
+): RecordPorts["tail"]["ci"] {
+  return (eff, emit) => {
+    const forgeState = h.named(a.forge_state) ?? null;
+    if (ad.truthy(eff.candidate_sha256)) {
+      if (forgeState !== null) emit("advisory: verify forge CI on the resulting commit");
+      return { failed: [], fixes: [] };
+    }
+    const read = io.forge.reviewForgeCi(
+      files,
+      env,
+      forgeState,
+      h.isStr(eff.ref) ? eff.ref : "",
+      h.named(eff.head) ?? null,
+      emit,
+    );
+    if (read.redCi !== null) {
+      if (eff.red_ci !== undefined && eff.red_ci !== null && eff.red_ci !== read.redCi) {
+        return `use the original CI result for review ${String(eff.run_id)} or pass a new reviewer turn ID`;
+      }
+      return { failed: read.failed, fixes: read.fixes, fields: { red_ci: read.redCi } };
+    }
+    return { failed: read.failed, fixes: read.fixes };
+  };
+}
+
+function targetFields(t: NonNullable<RecordInput["target"]>): h.Row {
+  return {
+    reviewable: t.reviewable,
+    tip: t.tip ?? null,
+    skillHold: t.skillHold ?? null,
+    policy: t.policy,
+    version: t.version ?? null,
+  };
+}
+
+function isSameTarget(
+  initial: RecordInput["target"],
+  a: h.Row,
+  dir: string,
+  assets: h.RoundAssets,
+  env: h.Env,
+  cached?: ad.Git,
+): boolean {
+  if (initial === undefined) return false;
+  const now = io.nodeTarget(a, dir, assets, env, () => undefined, cached);
+  return initial.gathered !== undefined && now.gathered !== undefined
+    ? ad.pyEquals(initial.gathered, now.gathered)
+    : ad.pyEquals(targetFields(initial), targetFields(now));
+}
+
 export function nodeRecordPorts(
   inp: RecordInput,
   o: {
     admission?: h.Admission;
+    lockBudget?: import("./reviews-lock.ts").ReviewsLockBudget;
     a: h.Row;
     repoDir: string;
     repo: string;
@@ -112,26 +170,51 @@ export function nodeRecordPorts(
     print: h.Print;
     retry: (r: h.Row, runs: readonly string[]) => string;
   },
-): RecordPorts {
+): Reconciling {
   const { a, repoDir: dir, repo, assets, env, cwd, print, retry } = o;
-  const [git, files] = [io.checkoutGit({ cwd: dir, env }), io.forge.nodeStateFiles(cwd)];
+  const [git, batchGit, files] = [
+    io.checkoutGit({ cwd: dir, env }),
+    inputGit(dir, env),
+    io.forge.nodeStateFiles(cwd),
+  ];
+  const historyLines: string[] = [];
   let seen = new Set<string>([repo]);
+  const ap = h.named(a.assets) ?? ad.assetsPath(env, env.HOME ?? "");
   const ev: RecordPorts["tail"]["evidence"] = (eff, t, v) =>
     h.validateReviewEvidence({
       effective: eff,
       n: t.n,
       rows: v.rows,
       explicit: Array.isArray(t.record.resolves) ? (t.record.resolves as string[]) : [],
-      options: inp.options as unknown as ReviewOptions,
+      options: inp.options as unknown as ad.ReviewOptions,
       retry,
+      merge: {
+        git,
+        repoDir: dir,
+        path: inp.path,
+        aliases: inp.aliases,
+        implementerRuns: t.implementers,
+        orchestratorRuns: () =>
+          h.reviewAuthorRuns(inp.path, eff.ref, seen, inp.aliases, {
+            strict: true,
+            roles: ["orchestrator"],
+          }),
+        preserves: (source, target) => ad.preservesPatch(git, source, target),
+        requested: t.requested,
+        a,
+        ap,
+        env,
+        chainAutomaticMerges: h.isSet(inp.options.chain_automatic_merges),
+        crossFamilyHighRisk: h.isSet(inp.options.cross_family_high_risk),
+      },
     });
-  const tail = {
-    ...h.nodeTailHooks({ adjudicate: inp.adjudicate, validateEvidence: ev }),
-    ci: (eff: h.Row) =>
-      h.isSet(a.forge_state) || h.isSet(eff.candidate_sha256)
-        ? h.defer("review CI read is not ported")
-        : { failed: [], fixes: [] },
-  };
+  const tail = h.nodeTailHooks({
+    adjudicate: inp.adjudicate,
+    validateEvidence: ev,
+    repoDir: dir,
+    env,
+    ci: recordReviewCi(a, files, env),
+  });
   const turn: RecordPorts["turn"] = {
     retry,
     checkoutHead: () => ad.reviewCommit(git, "HEAD"),
@@ -148,21 +231,59 @@ export function nodeRecordPorts(
           commandArgs: a,
         },
         (line) => {
-          if (!dryRecord) print(line);
+          if (!dryRecord) historyLines.push(line);
         },
       ),
     implementerRuns: () =>
       h.reviewAuthorRuns(inp.path, inp.record.ref, seen, inp.aliases, { strict: true }),
-    fullCoverage: () => h.defer("delta coverage check is not ported"),
-    bindCandidate: () => h.defer("staged candidates are not ported"),
-    mergeRequest: () => h.defer("--merge-from is not ported"),
-    sameTarget: () => h.defer("target recheck is not ported"),
+    fullCoverage: (earlier, base, delta) => {
+      const checkCoverage = ad.hasFullCoverage;
+      return checkCoverage(
+        earlier.map((row, idx) => [idx + 1, row] as const),
+        base,
+        delta,
+      );
+    },
+    bindCandidate: (record, previous) => ad.bindStaged(batchGit, record, previous),
+    mergeRequest: (record) => ad.mergeRequest(git, dir, record, a),
+    sameTarget: () => isSameTarget(inp.target, a, dir, assets, env, o.admission?.git),
+  };
+  let loaded: ReturnType<RecordPorts["entries"]> = [];
+  const entries: RecordPorts["entries"] = () =>
+    (loaded = [
+      ...ad.reviewEntries(inp.path, {
+        events: ["review-round", "self-review", "escalate", "select"],
+        strict: true,
+      }),
+    ]);
+  const [ledgerPath, assetsPath] = [h.named(a.ledger), h.named(a.assets)];
+  const target = {
+    cwd,
+    ...(ledgerPath === undefined ? {} : { ledgerPath }),
+    ...(assetsPath === undefined ? {} : { assetsPath }),
   };
   return {
+    reconcile: (dry) =>
+      reconcileMergedLineage({
+        dry,
+        tip: inp.target?.tip,
+        env,
+        repoDir: dir,
+        target,
+        entries: () => loaded,
+        aliases: () => io.repoAliases(assets.map),
+      }),
+    env,
+    ...(o.lockBudget === undefined ? {} : { locks: o.lockBudget }),
     repoTransfers: h.preference(assets.map, "review.repo_transfers"),
     legacyItemRefs: h.preference(assets.map, "review.legacy_item_refs"),
     realpath: (f) => files.realpath(f),
     makedirs: (d) => mkdirSync(d, { recursive: true }),
+    preflight: (lines, current) => {
+      historyLines.length = 0;
+      o.admission?.prepare(repo, lines, current);
+    },
+    accepted: () => historyLines.splice(0).forEach(print),
     refresh: o.admission?.verify ?? (() => undefined),
     checkoutIdentity: (rev) => {
       const ids = checkoutIdentity(
@@ -179,19 +300,18 @@ export function nodeRecordPorts(
       seen = new Set([...seen, ...copy]);
       return [...copy].filter((n) => !names.has(n));
     },
-    entries: () => [
-      ...ad.reviewEntries(inp.path, {
-        events: ["review-round", "self-review", "escalate", "select"],
-        strict: true,
-      }),
-    ],
+    entries,
     shadowMatch: (_r, ok) => ok,
     turn,
     cap: nodeCapHooks(a, dir, repo, inp, env, retry),
     tail,
-    redesignRounds: () => h.defer("redesign rounds are handled in P5"),
+    redesignRounds: () => nodeCapHistory(inp.path, repo, inp.record.ref, inp.aliases).rounds,
     decorate: (row) => io.decorateLocal(row, a.ref, o.admission?.identity),
     admit: o.admission?.verify ?? (() => undefined),
-    write: io.reviewWriter(inp.path, assets, { env, skillVersion: h.installedVersion() }),
+    write: io.reviewWriter(
+      inp.path,
+      { map: assets.map, text: assets.text },
+      { env, skillVersion: h.installedVersion() },
+    ),
   };
 }

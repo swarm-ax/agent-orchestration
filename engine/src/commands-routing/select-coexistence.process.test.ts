@@ -221,7 +221,11 @@ await test("§6.2 mixed Python and TS select coexistence on shared ledger and re
           "--run-id",
           "auto",
         ];
-        const child = spawn("python3", argv, { cwd: box.work, env: box.env.env, stdio: "ignore" });
+        const child = spawn("python3", argv, {
+          cwd: box.work,
+          env: { ...box.env.env, _AO_HANDED_OFF: "1" },
+          stdio: "ignore",
+        });
         child.once("error", reject);
         child.once("close", (code) => resolve(code));
       });
@@ -266,7 +270,7 @@ function gitCmd(cwd: string, env: RoutingEnv["env"], args: string[], input?: str
 function pySelectCode(work: string, env: RoutingEnv["env"], argv: readonly string[]): number {
   const res = spawnSync("python3", ["-S", ORCH_PY, "select", ...argv], {
     cwd: work,
-    env,
+    env: { ...env, _AO_HANDED_OFF: "1" },
     encoding: "utf8",
   });
   return res.status ?? -1;

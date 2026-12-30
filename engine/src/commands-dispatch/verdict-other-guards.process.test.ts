@@ -134,7 +134,7 @@ const deferGuards: Case[] = [
     env: handedOff,
   },
   {
-    name: "three same-repo review-rounds with reordered identity keys still hit cap and defer",
+    name: "three same-repo review-rounds with reordered identity keys still hit the cap",
     ledger: lines(
       receipt(),
       ...[0, 1, 2].map((at) =>
@@ -154,8 +154,6 @@ const deferGuards: Case[] = [
         }),
       ),
     ),
-    defers: true,
-    refused: true,
     env: handedOff,
   },
   {

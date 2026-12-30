@@ -14,6 +14,9 @@ const NIGHTLY_YML = readFileSync(
 const MERGE_QUEUE_RULESET = JSON.parse(
   readFileSync(join(REPO_ROOT, ".github/rulesets/main-merge-queue.json"), "utf8"),
 ) as {
+  readonly enforcement: string;
+  readonly bypass_actors: readonly unknown[];
+  readonly conditions: { readonly ref_name: { readonly include: readonly string[] } };
   readonly rules: readonly {
     readonly type: string;
     readonly parameters?: Record<string, unknown>;
@@ -225,11 +228,29 @@ await test("validate.yml Select unit tests uses positive allowlist on merge_grou
   }
 });
 
-await test("main merge queue ruleset enforces grouping_strategy ALLGREEN required for selective merge_group shards", () => {
-  const queueRule = MERGE_QUEUE_RULESET.rules.find((rule) => rule.type === "merge_queue");
-  assert.ok(queueRule !== undefined, "merge_queue rule missing from main-merge-queue.json");
-  assert.equal(queueRule.parameters?.grouping_strategy, "ALLGREEN");
-  assert.match(VALIDATE_YML, /grouping_strategy:\s*ALLGREEN/u);
+await test("main merge queue ruleset enforces ao-land-queue required checks without bypass or merge_queue", () => {
+  assert.equal(MERGE_QUEUE_RULESET.enforcement, "active");
+  assert.deepEqual(MERGE_QUEUE_RULESET.bypass_actors, []);
+  assert.ok(MERGE_QUEUE_RULESET.conditions.ref_name.include.includes("refs/heads/main"));
+  const ruleTypes = MERGE_QUEUE_RULESET.rules.map((rule) => rule.type);
+  assert.ok(ruleTypes.includes("deletion"), "deletion rule missing from main-merge-queue.json");
+  assert.ok(
+    ruleTypes.includes("non_fast_forward"),
+    "non_fast_forward rule missing from main-merge-queue.json",
+  );
+  assert.ok(!ruleTypes.includes("merge_queue"), "merge_queue rule must be removed");
+  const statusRule = MERGE_QUEUE_RULESET.rules.find(
+    (rule) => rule.type === "required_status_checks",
+  );
+  assert.ok(
+    statusRule?.parameters !== undefined,
+    "required_status_checks rule missing from main-merge-queue.json",
+  );
+  assert.equal(statusRule.parameters.strict_required_status_checks_policy, false);
+  assert.deepEqual(statusRule.parameters.required_status_checks, [
+    { context: "ao-land-verified", integration_id: 15368 },
+    { context: "ao-land-certified", integration_id: 6437517 },
+  ]);
 });
 
 await test("validate.yml Select unit tests forces --all when a guarded file is renamed out of skills/", () => {

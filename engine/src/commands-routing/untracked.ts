@@ -1,11 +1,12 @@
 import * as models from "../reviewer-selection/entry.ts";
 import { rankLadder, type Ladder } from "./ladder-rank.ts";
 import { ledgerLines } from "./ledger-lines.ts";
+import { untrackedQuotaHold } from "./quota-hold.ts";
 import { REPORT_CONTRACT, type Selection } from "./rank.ts";
 import { rankReviewer, type RankCall } from "./reviewer-rank.ts";
 import { loadSelectHost, type SelectHost } from "./select-host.ts";
 import { rankTracked } from "./tracked-rank.ts";
-import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
+import { action, deferNow, finish, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
 
 /** On this host there are no low pools to omit or exhausted pools to wait for. */
 function requireFailOnLowInert(host: SelectHost): void {
@@ -52,10 +53,14 @@ export function selectRanked(
   failOnLow = false,
 ): RoutingResult {
   return untracked(env, harness, failOnLow, (host) => {
-    const call: RankCall = { ...given, available: given.pairs, untracked: true };
+    const asked = { ...given, available: given.pairs };
+    const onEmpty: RankCall["onEmpty"] = (offers) => {
+      const hold = untrackedQuotaHold(offers, asked, host, env);
+      if (hold !== undefined) finish(hold);
+    };
+    const call: RankCall = { ...asked, untracked: true, onEmpty };
     if (given.role === "reviewer") {
       const pick = rankReviewer(call, host);
-      if (pick.stage !== 1) deferNow("no reviewer meets the tier");
       return handled(0, [
         ...(given.explicit ? REPORT_CONTRACT : []),
         ...pick.notes,

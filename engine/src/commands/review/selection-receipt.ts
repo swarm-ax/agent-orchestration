@@ -2,10 +2,10 @@
 // orch_selection_receipts with `_valid_receipt`, `_ttl` and `_stale`, over the review ledger. Read
 // only, it answers the one receipt and the first `select` row that binds a worker run to it, or
 // raises the fixed text of Python's ValueError. A ledger Python alone reads or cannot read, a
-// timestamp in any form but the one `select` writes, a TTL the YAML reader cannot tell from a
-// float, and text outside ASCII defer.
+// timestamp in any form but the one `select` writes, and text outside ASCII defer. `assets` must
+// come from a loader that tracks decimal spellings, so a TTL of `24.0` is refused as in Python.
 import { isAscii, isPrintable, serviceTiers } from "../../commands-dispatch/pycompat.ts";
-import { preference } from "../../core/assets.ts";
+import { isWholeDecimal, preference } from "../../core/assets.ts";
 import type { YamlMap } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { PyValueError } from "../landing/forge/errors.ts";
@@ -147,8 +147,12 @@ function validReceipt(row: PyObject): boolean {
 function ttl(assets: YamlMap): number {
   const hours = preference(assets, "selection.receipt_ttl_hours");
   if (hours === undefined) return 24;
-  // The YAML reader reads both 24 and 24.0 as 24, which Python's int check tells apart.
-  if (typeof hours === "number") throw new Defer("a set receipt TTL may be a float");
+  const selection = preference(assets, "selection");
+  // `_POSITIVE_INT`: an int from 1 to 2**31 - 1, which a float such as 24.0 is not.
+  const positive =
+    typeof hours === "number" && Number.isInteger(hours) && hours > 0 && hours < 2 ** 31;
+  if (positive && selection instanceof Map && !isWholeDecimal(selection, "receipt_ttl_hours"))
+    return hours;
   throw new PyValueError(TTL);
 }
 

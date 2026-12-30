@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -67,10 +68,10 @@ class StageTests(unittest.TestCase):
         package = self.out / 'node_modules/@swarm-ax' / name / 'bin'
         package.mkdir(parents=True)
         shutil.copy2(self.assets / name, package / 'orch')
-        result = subprocess.run(['node', str(self.out / 'bin/orch'), 'hello', 'two words'], capture_output=True, text=True)
+        result = subprocess.run([str(self.out / 'bin/orch'), 'hello', 'two words'], capture_output=True, text=True)
         self.assertEqual((result.returncode, result.stdout), (7, 'hello\ntwo words\n'))
         (package / 'orch').unlink()
-        result = subprocess.run(['node', str(self.out / 'bin/orch')], capture_output=True, text=True)
+        result = subprocess.run([str(self.out / 'bin/orch')], capture_output=True, text=True)
         self.assertEqual(result.returncode, 1)
         self.assertIn('Missing optional package', result.stderr)
 
@@ -92,14 +93,12 @@ class StageTests(unittest.TestCase):
         link.symlink_to('../lib/node_modules/@swarm-ax/agent-orchestration/bin/orch')
         result = subprocess.run([str(link), 'hello', 'two words'], capture_output=True, text=True)
         self.assertEqual((result.returncode, result.stdout), (7, 'hello\ntwo words\n'), result.stderr)
-        script = "Object.defineProperty(process,'platform',{value:'win32'}); require(process.argv[1])"
-        result = subprocess.run(['node', '-e', script, str(link)], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 1)
-        self.assertIn('Unsupported platform', result.stderr)
-
     @unittest.skipUnless(shutil.which('node'), 'node unavailable')
     def test_unsupported(self):
-        script = "Object.defineProperty(process,'platform',{value:'win32'}); require(process.argv[1])"
-        result = subprocess.run(['node', '-e', script, str(npm_stage.ROOT / 'engine/npm/bin/orch')], capture_output=True, text=True)
+        override = self.root / 'platform.cjs'
+        override.write_text("Object.defineProperty(process, 'platform', {value: 'win32'});")
+        env = os.environ | {'NODE_OPTIONS': f'--require "{override}"'}
+        launcher = npm_stage.ROOT / 'engine/npm/bin/orch'
+        result = subprocess.run([str(launcher)], env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 1)
         self.assertIn('Unsupported platform', result.stderr)

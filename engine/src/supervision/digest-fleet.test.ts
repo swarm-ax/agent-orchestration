@@ -47,13 +47,15 @@ function digest(rows: DigestRow[], over: Partial<DigestInput> = {}) {
 
 const worstThread = (index: number) => `${String(index).padStart(4, "0")}${"t".repeat(196)}`;
 
+const BASELINE_KINDS = DIGEST_KINDS.filter((kind) => kind !== "waiting-external");
+
 function fleetRows(repos: number, perRepo: number, worst: boolean): DigestRow[] {
   const rows: DigestRow[] = [];
   for (let index = 0; index < repos; index++)
     for (let item = 0; item < perRepo; item++)
       rows.push(
         row({
-          kind: DIGEST_KINDS[(index + item) % DIGEST_KINDS.length] ?? "stalled",
+          kind: BASELINE_KINDS[(index + item) % BASELINE_KINDS.length] ?? "stalled",
           new: true,
           deferred: worst,
           repo: worst

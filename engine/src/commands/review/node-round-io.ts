@@ -4,7 +4,12 @@ import * as forge from "../landing/forge/entry.ts";
 import { refShadow } from "../landing/ref-shadow.ts";
 import { plainLabel, portedRef, refIdentity } from "../ledger/attempt.ts";
 import { instant } from "../ledger/gate-rows.ts";
-import { recordGate, type Gate, type GatePorts } from "../ledger/gate-state.ts";
+import {
+  GATE_RECORD_WARNING,
+  recordGate,
+  type Gate,
+  type GatePorts,
+} from "../ledger/gate-state.ts";
 import { AppendFailed } from "../ledger/store.ts";
 import * as h from "./node-round-helpers.ts";
 import { checkoutGit, nodeTarget } from "./node-round-target.ts";
@@ -14,6 +19,7 @@ export {
   aliasRepo,
   checkoutGit,
   forge,
+  GATE_RECORD_WARNING,
   nodeTarget,
   recordGate,
   repoAliases,

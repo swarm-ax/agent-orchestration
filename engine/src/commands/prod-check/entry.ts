@@ -2,7 +2,7 @@ import { hasDroppedGitStateEnv, preference, type Policy } from "../../core/entry
 import { strip } from "../../core/yaml.ts";
 import { utf8Io } from "../../host/text.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
-import type { Instant } from "../../supervision/text.ts";
+import { shellQuote, type Instant } from "../../supervision/text.ts";
 import { parseFlagsWith, type Flags } from "../shared/argv.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
 import { gateClock, gatePass, text, timestamp } from "./gate-pass.ts";
@@ -38,7 +38,6 @@ const spec = {
 };
 
 const answer = (code: number, action: string) => handled(code, [`action: ${action}`]);
-const hold = (reason: string): never => deferNow(reason);
 
 function checkPathOptions(flags: Flags): void {
   for (const name of ["--target", "--assets", "--repo", "--repo-dir"]) {
@@ -57,52 +56,56 @@ function production(
   incident: string,
   until: Instant | undefined,
 ): CommandResult {
-  if (!flags.has("--landed") && !flags.has("--plan-exception") && incident === "")
-    return hold("prod-check pending-land writes gate telemetry");
-
   const assets = productionAssets(scope.assetsPath, scope);
   const windowMode =
     policy.fields.get("Prod-window-override") ?? preference(assets, "prod_window_override");
+  const mode = policy.fields.get("Prod-changes") ?? preference(assets, "prod_changes");
   const clock = gateClock(flags);
+  const proof: string[] = [];
+  const finish = (code: number, action: string, held?: { reason: string; policy: Policy }) => {
+    const inputs = { mode, windowMode, incident, until };
+    const notes = gatePass(flags, scope, repo, prod, clock, inputs, held);
+    return handled(code, [...proof, ...notes, `action: ${action}`]);
+  };
+  const hold = (reason: string, action: string) => finish(3, action, { reason, policy });
+
+  if (!flags.has("--landed") && !flags.has("--plan-exception") && incident === "")
+    return hold(
+      "pending-land",
+      "wait for the carrying PR to land or record an explicit plan exception",
+    );
+  if (flags.has("--landed")) {
+    const landed = verifiedRemote(
+      repo,
+      scope.env,
+      text(flags, "--revision") ?? "HEAD",
+      text(flags, "--remote"),
+      policy.fields.get("Prod-remote"),
+      preference(assets, "prod_remote"),
+    );
+    proof.push(landed.line);
+    if (!landed.ok) return hold("landed-unverified", landed.action);
+  }
   if (
     until !== undefined &&
     windowMode !== "allow" &&
     !flags.has("--window-approved") &&
     clock().micros < until.micros
-  )
-    return hold("prod-check observation-window writes gate telemetry");
-  const mode = policy.fields.get("Prod-changes") ?? preference(assets, "prod_changes");
+  ) {
+    const end = until.iso.slice(0, 19) + until.iso.slice(-6);
+    return hold(
+      "observation-window",
+      `observe until ${end} or ask the owner to shorten the window`,
+    );
+  }
   if (mode === "ask" && !flags.has("--change-approved"))
-    return hold("prod-check prod-approval writes gate telemetry");
-  const action =
+    return hold("prod-approval", "ask the owner to authorize the production change");
+  return finish(
+    0,
     mode === "direct-on-incident" && incident !== ""
       ? `act directly within incident ${cleanRef(incident)} and log the change`
-      : "delegate with production scope, rollback, and required evidence";
-  const landed = flags.has("--landed")
-    ? verifiedRemote(
-        repo,
-        scope.env,
-        text(flags, "--revision") ?? "HEAD",
-        text(flags, "--remote"),
-        policy.fields.get("Prod-remote"),
-        preference(assets, "prod_remote"),
-      )
-    : undefined;
-  if (landed !== undefined && !landed.ok) {
-    const notes = gatePass(
-      flags,
-      scope,
-      repo,
-      prod,
-      clock,
-      { mode, windowMode, incident, until },
-      "landed-unverified",
-    );
-    return handled(3, [landed.line, ...notes, `action: ${landed.action}`]);
-  }
-  const proof = landed === undefined ? [] : [landed.line];
-  const notes = gatePass(flags, scope, repo, prod, clock, { mode, windowMode, incident, until });
-  return handled(0, [...proof, ...notes, `action: ${action}`]);
+      : "delegate with production scope, rollback, and required evidence",
+  );
 }
 
 function splitLedgerFlag(argv: readonly string[]): { clean: string[]; unknown: string[] } {
@@ -157,7 +160,7 @@ function resolveRepoPolicy(
   return { repo, policy };
 }
 
-/** Holds stay with the oracle. Passing decisions can resolve a pending gate. */
+/** Every decision and its gate telemetry; inputs the engine cannot read exactly defer first. */
 export function runProdCheck(argv: readonly string[], scope: Scope): CommandResult {
   return guarded(() => {
     utf8Io(scope.env);
@@ -180,9 +183,15 @@ export function runProdCheck(argv: readonly string[], scope: Scope): CommandResu
       return answer(1, "pass an ISO timestamp with a UTC offset to --observation-until");
 
     const { repo, policy } = resolveRepoPolicy(initialRepo, selected !== undefined, scope.env);
-    if (policy.errors.length > 0) return hold("prod-check prod-policy writes gate telemetry");
     const assets = text(flags, "--assets") ?? scope.assetsPath;
     const gateScope = { ...scope, assetsPath: assetPath(cwd, assets) };
+    if (policy.errors.length > 0) {
+      const held = { reason: "prod-policy", policy };
+      const notes = gatePass(flags, gateScope, repo, undefined, gateClock(flags), undefined, held);
+      const repair = `orch.py policy --check --repo-dir ${shellQuote(repo)}`;
+      const action = `repair repo policy with ${repair} before classifying this target`;
+      return handled(3, [...notes, `action: ${action}`]);
+    }
     const target = text(flags, "--target") ?? "";
     const prod = patterns(policy.fields.get("Prod") ?? "");
     if (!prod.some((glob) => targetMatches(target, glob))) {

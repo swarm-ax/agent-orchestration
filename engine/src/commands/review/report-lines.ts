@@ -6,6 +6,7 @@
 import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { optStr, orchCommand } from "../landing/command.ts";
 import type { LandArgs } from "../landing/command.ts";
+import { safeRef } from "../shared/flat-ref.ts";
 import { isMap, projectedCounts, truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
 import { Defer } from "./report-text.ts";
@@ -114,22 +115,39 @@ export function redesignAction(a: LandArgs, ref: string): string {
 }
 
 /** The implementer escalation `_report_review_round` appends after rework or blocking findings. */
-export function escalateStep(ref: string, rung: unknown, total: number, threshold: number): string {
+export function escalateStep(
+  ref: string,
+  rung: unknown,
+  total: number,
+  threshold: number,
+  dirs: readonly unknown[] = [],
+): string {
   if (typeof rung !== "string")
     throw new PythonRaises("the rung is not a string", "AttributeError");
   const current = rung.startsWith("<") ? rung : shellQuote(rung);
   const cause = total >= threshold ? `findings --findings ${total}` : "rework";
   return (
-    `; run orch.py escalate --role implementer --ref ${shellQuote(ref)} --current ${current} ` +
+    `; run orch.py escalate --role implementer --ref ${shellQuote(safeRef(ref, dirs))} --current ${current} ` +
     `--cause ${cause} --available <provider:model,...> --complexity <complexity> --risk <risk>`
   );
 }
 
-/** `cap_command(core, a, ref, repo, root)`. */
-export function capCommand(a: LandArgs, ref: unknown, repo: unknown, root?: unknown): string {
+/** `cap_command(core, a, ref, repo, root, *range_args)`. */
+export function capCommand(
+  a: LandArgs,
+  ref: unknown,
+  repo: unknown,
+  root?: unknown,
+  ...extra: string[]
+): string {
   const named = truthy(repo) ? ["--repo-name", shown(repo)] : [];
   const dir = truthy(root) ? ["--repo-dir", shown(root)] : [];
-  return orchCommand(a, "review-round", ["--cap", "--ref", shown(ref), ...named, ...dir], FILES);
+  return orchCommand(
+    a,
+    "review-round",
+    ["--cap", "--ref", shown(ref), ...named, ...dir, ...extra],
+    FILES,
+  );
 }
 
 /** `cap_action(core, a, ref, repo, options, root)`. */

@@ -77,12 +77,7 @@ export function calibrationInputs(
 ): Inputs {
   const { assets, file, env } = source;
   const settings = calibrationSettings(assets);
-  if (
-    settings.prior < 0.001 ||
-    settings.halfLife < 0.001 ||
-    settings.scale > 1000 ||
-    settings.exclude.some((name) => !printableName(name))
-  )
+  if (settings.exclude.some((name) => !printableName(name)))
     deferNow("calibration numeric settings need Python");
   const ledger = namedLedger(ledgerPath, input.cwd);
   const catalog = openCatalog(
@@ -106,6 +101,7 @@ export function calibrationInputs(
   const pool = (provider: string): string => {
     const id = source.pool(provider);
     if (
+      assets.has("harnesses") &&
       Array.isArray(providers) &&
       providers.length > 0 &&
       !providers.some((row) => row instanceof Map && row.get("id") === id)

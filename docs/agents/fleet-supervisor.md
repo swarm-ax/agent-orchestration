@@ -53,6 +53,8 @@ The tests assert these differences, so a change on either side fails them.
 | Case | `orch.py tick` | Engine | Why |
 | --- | --- | --- | --- |
 | The plan's own Owner thread is an item's finished worker (#498) | `finished-unreported` | `self-assigned`: reconcile the item with its next milestone | There is no child result to collect, so asking for one misleads the owner. |
+| A T3 thread has raw status `waiting`, `blockedOnThreadWait !== true`, and every pending task has an explicit non-empty string `kind` | omitted (no `waiting_on` field) | snapshot emits `waiting_on: "work"` when any task is `subagent` or has a non-empty `childThreadId`, and `waiting_on: "external"` only when every task is `monitor`; omitted otherwise | Lets later slices distinguish external waits from child work while keeping legacy and no-`kind` snapshots byte-identical. |
+| A lane waits only on external events (`waiting_on: "external"`) for 15 minutes (20 for a single open coordinator row) | not emitted (no `waiting_on` field) | non-fleet `tick` only until slice 4 (`supervise-dir.ts` and `digest-dir.ts` do not pass `assets`, so with `preferences.fleet.supervisor: on` it never fires): emits `waiting-external`, one advisory line per `(thread, last_activity_at)` (deduped across days) when ready work exists (matching `item ready`) or the thread has open coordinator rows, no structured plan-level pause or unexpired pending `resume` followup is active, and at least one usable provider is not exhausted | Keeps lanes from idling on monitors/PR watches while independent work is ready; omitted when the harness supplies no explicit `kind` on every task so snapshots stay byte-identical. |
 | Plan without `Owner thread` | `orchestrator: unassigned` block for the caller to route | `tick`: an envelope with `recipient: null`. `supervise`: no envelope; the digest lists an `owner-missing` row | The supervisor wakes only owners. An ownerless plan has nobody to wake, so the pulled digest carries it. Both sides still claim the block. |
 | Unparsed plan | nothing on stdout | a stderr note and a digest row; no envelope | Neither side wakes anyone. The engine names the plan so that someone repairs it. |
 | Clock more than 5 minutes behind the dir's last `observed_at` | evaluates | `supervise` skips that dir until the clock catches up | This keeps observations in order. Python has no counterpart, so the replay does not cover it. |
@@ -123,6 +125,57 @@ A single `supervise` run is not faster than `orch.py tick`. The saving is on
 the LLM side: the routine stops reading and routing the tick text, and it sends
 nothing on a quiet hour.
 
+## Delivery and snapshot commands
+
+Both are keys under `preferences.supervision`, default `null`: an argv list of 1
+to 32 non-empty printable strings, never a shell string. The command gets only
+`PATH`, `HOME`, `LANG`, `LC_ALL`, `TMPDIR` and `XDG_RUNTIME_DIR`. Failure reasons
+never repeat its output.
+
+| Key | Meaning |
+| --- | --- |
+| `delivery_command` | Gets one envelope JSON on stdin; non-zero exit or 30 s timeout means not delivered |
+| `snapshot_command` | Prints the snapshot contract on stdout within 20 s; `takenAt` within 300 s of now |
+
+`orch hook stop` calls `snapshot_command` with `--thread <id>` (8 s deadline); no supervisor tick calls it yet (#1580).
+
+**Single thread.** A caller that only needs one thread runs the same argv with
+`--thread <id>` appended. The command prints the same contract with at most that
+thread. It fails open: a missing or failed command, a defective document, or no
+row for `<id>` reads as "unknown", never as an error for the caller.
+
+**Delivery guarantee: at least once, in order.** A fleet supervisor run drains
+the dir's outbox (`.1`, then the current file) under the tick lock.
+`.supervision.delivery-cursor.json` advances only after a delivery succeeds. A
+failed delivery is retried next run and holds back the envelopes after it. A
+crash between the send and the cursor write, or a damaged cursor, sends an
+envelope again, so the receiver drops duplicates by the envelope `id`. A fully
+delivered `.1` is removed. A line without an envelope `id` is moved to
+`.supervision.rejected.jsonl`. A run stops starting deliveries after 60 seconds;
+the next run continues.
+
+**Snapshot contract:** `{"schema": 1, "takenAt": <ISO with offset>, "source":
+{"kind", "version", "complete": true}, "threads": [{"id", "status",
+"updatedAt"?, "parentId"?, "blockedOnWait"?, "waitingForInput"?,
+"pendingTasks"?: [{"id", "awaited"?, "kind"?, "childThreadId"?}],
+"children"?: [{"id", "status"}]}]}`. A null or absent flag is unknown and reads
+as false. `orch hook stop` treats a thread as waiting only on external work
+when every pending task has `"kind": "monitor"` and no non-empty
+`"childThreadId"`, and every child has a terminal status (`idle`, `completed`,
+`failed`, `interrupted`, `cancelled`, `rolled_back`); absent or unknown `kind`
+or child `status` stays quiet. This is not the `.conversations.snapshot.json`
+format that `tick` reads.
+
+| Code | Meaning |
+| --- | --- |
+| `snapshot-command-missing`, `snapshot-command-invalid` | The key is unset, or not an argv list |
+| `snapshot-timeout`, `snapshot-exit`, `snapshot-output-too-large` | The command missed its deadline, failed, or printed over 8 MiB |
+| `snapshot-invalid-json`, `snapshot-invalid-shape`, `snapshot-schema-mismatch` | Stdout does not follow the contract |
+| `snapshot-incomplete`, `snapshot-stale` | `complete` is not `true`, or `takenAt` is missing or too far from now |
+| `delivery-command-missing`, `delivery-command-invalid` | Envelopes wait; nothing is sent or removed |
+| `delivery-timeout`, `delivery-exit`, `delivery-output-too-large` | Not delivered; retried next run |
+| `outbox-unreadable`, `outbox-cursor-invalid`, `outbox-bad-line` | A state file is a link, FIFO or over 64 MiB (an unreadable outbox or cursor sends nothing; an unwritable rejected file holds the cursor, so later envelopes are sent again each run until it is repaired); the cursor was damaged; a line was set aside |
+
 ## Cutover from an LLM-driven tick
 
 This is the generic route. Keep the existing `assets.yaml` values: plans dirs,
@@ -131,16 +184,18 @@ This is the generic route. Keep the existing `assets.yaml` values: plans dirs,
 Two gaps decide who drives the supervisor:
 
 - **Delivery.** A run prints each envelope it claims once, on stdout. It also
-  appends the envelope to the dir's `.supervision.envelopes.jsonl`. No command
-  reads that outbox yet; a route adapter is future work. A run whose stdout
-  nobody forwards, such as a timer run, still appends its envelopes to the
-  outbox. Whether its stdout is kept anywhere else depends on the scheduler;
-  the cron entry discards it (`>/dev/null`).
+  appends the envelope to the dir's `.supervision.envelopes.jsonl`. A supervisor
+  run also [delivers that outbox](#delivery-and-snapshot-commands) when
+  `preferences.supervision.delivery_command` is set. Without it, a run whose
+  stdout nobody forwards, such as a timer run, only appends to the outbox.
+  Whether its stdout is kept anywhere else depends on the scheduler; the cron
+  entry discards it (`>/dev/null`).
 - **Snapshot.** Some harnesses list conversations only through a tool call
   inside an LLM turn. There, that turn is the only producer of fresh snapshots.
 
-So, until a route adapter exists, run `supervise` in the turn that forwards its
-output. Install the timer only where something forwards the outbox.
+So, until a delivery command is configured, run `supervise` in the turn that
+forwards its output. Install the timer only where something forwards or delivers
+the outbox.
 
 1. **Snapshot.** Make the producer write `<plans dir>/.conversations.snapshot.json`;
    see [conversation snapshot](../../skills/agent-orchestration/references/conversation-snapshot.md).
@@ -236,3 +291,189 @@ output. Install the timer only where something forwards the outbox.
 
    Python's tick does not read the engine's claims. On the rollback day it may
    route a block the engine already claimed, once.
+
+## Event-driven Stop hook (`orch hook stop`)
+
+`orch hook stop` runs when a harness turn ends. It reads the harness payload on
+stdin and prints one JSON line, always exiting 0 (fail-open). Fast exits
+(missing `T3CODE_THREAD_ID`, `AO_HOOK_STOP=off`, `snapshot_command` unconfigured,
+continuation guard active, error/cancelled/interrupted `terminationReason`, or
+Antigravity `fullyIdle === false`) print `{}` without calling the snapshot.
+
+Otherwise it invokes `preferences.supervision.snapshot_command` with
+`--thread <id>` (8 s hard budget) and checks every plan owned by the thread
+(reading plans directly with `readPlans`, so it never writes
+`.supervision.index.json`, and applying each plan file's dispatch receipts via
+`reservedItems`/`withReserved`). Coordinator-linked (non-owner) plans currently
+answer `{}` and are tracked as a follow-up. When every child has a terminal
+status (`idle`, `completed`, `failed`, `interrupted`, `cancelled`,
+`rolled_back`), every pending task has `"kind": "monitor"` and no non-empty
+`"childThreadId"` (matching `commands/board/listing.ts`), a non-exhausted
+provider exists, and independent ready work exists, it asks the harness to
+continue once:
+
+- Claude Code and Codex: `{"decision":"block","reason":"Ready work remains: <id>. Continue with it before waiting."}`
+- Antigravity: `{"decision":"continue","reason":"Ready work remains: <id>. Continue with it before waiting."}`
+
+The `reason` names only the sanitized first ready item ID—never message text,
+paths, or thread IDs. Optional flag `--harness claude|codex|antigravity`
+overrides payload-key detection.
+
+### Entry point and support check
+
+`hook stop` is served **only by the native engine executable** (built from a
+version newer than `0.151.0` containing this change) or by
+`node <repo>/engine/src/native.ts`.
+
+Do **not** install `skills/agent-orchestration/scripts/orch` (the shell
+launcher) or `python3 -S orch.py`: `hook` is not in the launcher's `RELEASED`
+set, so both hand `hook stop` to Python, which prints `hook probe` usage and
+exits `2`—ignoring `stop_hook_active` and `AO_HOOK_STOP=off`. In Claude Code,
+exit `2` blocks the Stop hook on every turn.
+
+`<cache>/current/orch` is a moving symlink: after installing another engine
+version, calling it directly can start exiting `2` on every Stop. Save this
+wrapper script to `~/.local/bin/ao-hook-stop` (`chmod 755 ~/.local/bin/ao-hook-stop`):
+
+```sh
+#!/bin/sh
+set -u
+target="${AO_HOOK_STOP_BIN:-$HOME/.cache/agent-orchestration/bin/current/orch}"
+limit="${AO_HOOK_STOP_TIMEOUT_S:-10}"
+case "$limit" in ''|0*|*[!0-9]*) limit=10 ;; esac
+[ "${#limit}" -le 6 ] || limit=10
+[ "${AO_HOOK_STOP:-on}" != off ] || { printf '{}\n'; exit 0; }
+b=$(readlink -f -- "$target" 2>/dev/null) || b=$target
+[ -n "$b" ] && [ -f "$b" ] && [ -x "$b" ] || { printf '{}\n'; exit 0; }
+if command -v timeout >/dev/null 2>&1; then tbin=timeout
+elif command -v gtimeout >/dev/null 2>&1; then tbin=gtimeout
+else printf '{}\n'; exit 0; fi
+end=$(( $(date +%s) + limit ))
+rem=$(( end - $(date +%s) ))
+[ "$rem" -gt 0 ] || { printf '{}\n'; exit 0; }
+"$tbin" -k 1 "$rem" "$b" hook stop --status </dev/null >/dev/null 2>&1 || { printf '{}\n'; exit 0; }
+rem=$(( end - $(date +%s) ))
+[ "$rem" -gt 0 ] || { printf '{}\n'; exit 0; }
+tmp=$(mktemp "${TMPDIR:-/tmp}/ao-hook-stop.XXXXXX" 2>/dev/null) || { printf '{}\n'; exit 0; }
+trap 'rm -f -- "$tmp"' EXIT HUP INT TERM
+"$tbin" -k 1 "$rem" "$b" hook stop "$@" >"$tmp" 2>/dev/null || { printf '{}\n'; exit 0; }
+out=$(cat -- "$tmp" 2>/dev/null) || { printf '{}\n'; exit 0; }
+case "$out" in
+  '{}') printf '{}\n'; exit 0 ;;
+  '{'*'}') ;;
+  *) printf '{}\n'; exit 0 ;;
+esac
+rem=$(( end - $(date +%s) ))
+[ "$rem" -gt 0 ] || { printf '{}\n'; exit 0; }
+if command -v python3 >/dev/null 2>&1; then
+  printf '%s' "$out" | "$tbin" -k 1 "$rem" python3 -S -c 'import json,sys; d=json.load(sys.stdin,parse_constant=lambda _:1/0); assert isinstance(d, dict)' >/dev/null 2>&1 || { printf '{}\n'; exit 0; }
+elif command -v node >/dev/null 2>&1; then
+  printf '%s' "$out" | "$tbin" -k 1 "$rem" node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8")); if(!d||typeof d!=="object"||Array.isArray(d)) process.exit(1);' >/dev/null 2>&1 || { printf '{}\n'; exit 0; }
+else
+  printf '{}\n'; exit 0
+fi
+printf '%s\n' "$out"
+exit 0
+```
+
+It resolves the target once (so rotating `current` between `--status` and
+`hook stop` cannot swap binaries), never interpolates the binary path into
+JSON or `sh -c` (safe for spaces and `"`), enforces a joint timeout across
+`--status`, `hook stop` (stdout goes to a temp file so a background child
+holding stdout open cannot stall capture), and output validation
+(`AO_HOOK_STOP_TIMEOUT_S`, default `10` s, requiring `timeout` or
+`gtimeout`—GNU coreutils on macOS; plus up to the 1 s `SIGKILL` grace of
+`-k 1` when a process ignores `SIGTERM`), falls back to `10` s for empty,
+leading-zero, non-decimal, or oversized timeout values, validates that stdout
+is a single finite JSON object (via `python3` or `node`), and prints `{}` with exit `0` if `AO_HOOK_STOP=off`, the binary or timeout tool is
+missing, `--status` fails, the deadline expires, `hook stop` exits non-zero, or
+output is empty or non-JSON. To pin a specific versioned binary (instead of
+`current`), edit `target='/abs/path/to/orch'` in the script using single quotes
+(escape `'` inside a path as `'\''`), or set `AO_HOOK_STOP_BIN`.
+
+Before installing, run the support check:
+
+```sh
+<orch-native> hook stop --status
+```
+
+It must exit `0` and print the 5 counter lines (`invocations: ...`). Exit `2`
+(from the launcher, Python, or an older native `orch` without `hook stop`)
+means `hook stop` is **not supported—do not install**.
+
+### Install snippets
+
+Generate the shell-escaped and JSON-encoded `command` value for your absolute
+wrapper path (safe for spaces, single quotes, and double quotes):
+
+```sh
+python3 -c 'import json,shlex,sys; w,h=sys.argv[1:3]; print(json.dumps(shlex.quote(w)+" --harness "+h))' "$HOME/.local/bin/ao-hook-stop" claude
+```
+
+Replace `claude` with `codex` or `antigravity`, and replace the wrapper path
+if installed elsewhere. Paste the full JSON string printed (including its outer
+quotes) as the `"command"` value below:
+
+- **Claude Code** (`~/.claude/settings.json` under `hooks.Stop`):
+
+  ```json
+  {
+    "hooks": {
+      "Stop": [
+        {
+          "hooks": [
+            { "type": "command", "command": "<json-encoded-command>" }
+          ]
+        }
+      ]
+    }
+  }
+  ```
+
+- **Codex** (`~/.codex/hooks.json` under `hooks.Stop`):
+
+  ```json
+  {
+    "hooks": {
+      "Stop": [
+        {
+          "hooks": [
+            { "type": "command", "command": "<json-encoded-command>" }
+          ]
+        }
+      ]
+    }
+  }
+  ```
+
+- **Antigravity** (`hooks.json`, inside a named hook definition object):
+
+  ```json
+  {
+    "orch-stop": {
+      "Stop": [
+        { "command": "<json-encoded-command>" }
+      ]
+    }
+  }
+  ```
+
+### Verify and disable
+
+- **Verify it ran:** `<orch-native> hook stop --status` prints integer counts
+  (`invocations`, `fast_exits`, `snapshot_failures`, `continuations_emitted`)
+  and `last_invocation_at` (ISO timestamp or `none`) without calling the
+  snapshot command. Updates are best-effort and serialized with a lock file
+  (1 s retry, 5 s stale expiry); counts may miss invocations when a lock timeout
+  occurs, the state directory is read-only/unwritable, or the lock path is
+  non-regular (for example a directory, symlink, or FIFO).
+- **Disable:** remove the hook entry from the harness config, or export
+  `AO_HOOK_STOP=off`.
+
+### Verification status
+
+| Harness | Status |
+| --- | --- |
+| Claude Code | verified under T3 (block-once test in real T3 threads: guard false then true, `T3CODE_THREAD_ID` present, continues once then stops) |
+| Codex | NOT verified, requires the user to approve/trust the hook (Codex skips non-managed hooks until trusted; in a real T3 Codex thread the probe logged nothing, which is consistent with that but not confirmed) |
+| Antigravity | documented behavior only (decision `continue`, `fullyIdle`, `continuationActive`, `terminationReason`), not verified live |

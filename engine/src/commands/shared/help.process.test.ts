@@ -7,7 +7,7 @@ import { runDispatchCheck } from "../../commands-dispatch/entry.ts";
 import { runLedgerCommand } from "../../commands-ledger/entry.ts";
 import { runRetroCommand } from "../../commands-retro/entry.ts";
 import { runSelect } from "../../commands-routing/entry.ts";
-import { landCheckCmd } from "../landing/node-compositor.ts";
+import { landCheckCmd } from "../landing/entry-p9b.ts";
 import { runPlansItem } from "../plans/entry.ts";
 
 const { testCliEntry } = await import("../../../tooling/test-cli-entry.ts");

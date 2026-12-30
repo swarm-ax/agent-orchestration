@@ -16,12 +16,17 @@ import {
   redact,
 } from "./git-ops.ts";
 import {
+  batchWriter,
   clearWalCas,
+  heldBatches,
   idleWal,
   readWal,
   reconcileWal,
   writeWalCas,
   type ActiveWal,
+  type ProbeSlot,
+  type ProbingWal,
+  type QueueWal,
 } from "./state.ts";
 
 function fixture(t: TestContext) {
@@ -88,7 +93,7 @@ void test("creates, updates and clears the WAL with compare-and-swap", (t) => {
   assert.throws(() => clearWalCas(repo, "origin", first));
   assert.equal(remoteRef("refs/ao-queue/state"), second);
   const stored = readWal(repo, "origin").wal;
-  assert.equal(stored?.batchId !== null && stored?.attempt, 2);
+  assert.equal(stored?.version === 1 && stored.batchId !== null && stored.attempt, 2);
   assert.equal(remoteRef("refs/heads/main"), wal.baseSha);
   clearWalCas(repo, "origin", second);
   assert.equal(remoteRef("refs/ao-queue/state"), "");
@@ -290,6 +295,110 @@ void test("rejects WAL state outside the schema", (t) => {
   const valid = { ...wal, requeueCounts: { [`1:${wal.candidateSha}`]: 0 } };
   writeWalCas(repo, "origin", valid, null);
   assert.deepEqual(readWal(repo, "origin").wal, valid);
+});
+
+const probing = (wal: ActiveWal): ProbingWal => {
+  const { requeueCounts, updatedAt, version, ...batch } = wal;
+  assert.equal(version, 1);
+  const slot = (lane: 0 | 1): ProbeSlot => {
+    const batchId = `b${lane}`;
+    return { ...batch, lane, batchId, tempBranch: `land/${batchId}`, validationRunId: 7 };
+  };
+  return { version: 2, probes: [slot(0), slot(1)], requeueCounts, updatedAt };
+};
+
+void test("stores one or two probes as version 2 and returns to version 1 when idle", (t) => {
+  const { repo, wal } = fixture(t);
+  const requeueCounts = { [`1:${wal.candidateSha}`]: 2 };
+  const pendingBisect = { pulls: [8, 9], depth: 4 };
+  const both = { ...probing({ ...wal, requeueCounts }), pendingBisect };
+  let ref = writeWalCas(repo, "origin", both, null);
+  assert.deepEqual(readWal(repo, "origin").wal, both);
+  const [left, right] = heldBatches(both);
+  assert.ok(left && right);
+  assert.deepEqual([left.own.lane, right.own.lane], [0, 1]);
+  assert.deepEqual(left.wal.requeueCounts, requeueCounts);
+  const one = batchWriter(repo, "origin", left.own)(idleWal(left.wal), ref);
+  assert.deepEqual(one.wal.version === 2 && one.wal.probes, [both.probes[1]]);
+  assert.deepEqual(one.wal.version === 2 && one.wal.pendingBisect, pendingBisect);
+  const [last] = heldBatches(readWal(repo, "origin").wal);
+  assert.ok(last);
+  const changed = batchWriter(
+    repo,
+    "origin",
+    last.own,
+  )({ ...last.wal, infraRetries: 1 }, one.refSha);
+  assert.deepEqual(changed.wal.version === 2 && changed.wal.probes, [
+    { ...both.probes[1], infraRetries: 1 },
+  ]);
+  ref = batchWriter(repo, "origin", last.own)(idleWal(last.wal), changed.refSha).refSha;
+  const idle = readWal(repo, "origin");
+  assert.deepEqual([idle.refSha, idle.wal?.version, idle.wal?.batchId], [ref, 1, null]);
+  assert.deepEqual(idle.wal?.requeueCounts, requeueCounts);
+  assert.ok(!("pendingBisect" in idle.wal));
+});
+
+void test("rejects a version 2 WAL outside the schema", (t) => {
+  const { repo, wal, remoteRef } = fixture(t);
+  const valid = probing(wal);
+  const [left, right] = valid.probes;
+  assert.ok(left && right);
+  const third = { ...left, batchId: "b3", tempBranch: "land/b3" };
+  const slots: unknown[] = [
+    [],
+    [left, { ...right, lane: 0 }],
+    [left, { ...right, batchId: left.batchId }],
+    [left, right, third],
+    [{ ...left, lane: 2 }],
+    [{ ...left, lane: "0" }],
+    [{ ...left, lane: undefined }],
+    [{ ...left, baseSha: "main" }],
+    [{ ...left, candidateSha: null }],
+    [{ ...left, tempBranch: "main" }],
+    [{ ...left, batchId: null }],
+    [{ ...left, attempt: -1 }],
+    [{ ...left, infraRetries: "0" }],
+    [{ ...left, validationRunId: null }],
+    [{ ...left, notBeforeMs: -1 }],
+    [{ ...left, pulls: [] }],
+    [{ ...left, pulls: {} }],
+    [{ ...left, pulls: [null] }],
+    [null],
+    { length: 1, 0: left },
+  ];
+  const invalid: unknown[] = [
+    ...slots.map((probes) => ({ ...valid, probes })),
+    ...[
+      null,
+      [],
+      {},
+      { pulls: [1] },
+      { depth: 1 },
+      { pulls: [], depth: 1 },
+      { pulls: 1, depth: 1 },
+      { pulls: [1, 1], depth: 1 },
+      { pulls: [0], depth: 1 },
+      { pulls: [1.5], depth: 1 },
+      { pulls: ["1"], depth: 1 },
+      { pulls: [1], depth: 0 },
+      { pulls: [1], depth: 5 },
+      { pulls: [1], depth: 1.5 },
+      { pulls: [1], depth: "1" },
+    ].map((pendingBisect) => ({ ...valid, pendingBisect })),
+    { ...valid, version: 3 },
+    { ...valid, version: 1 },
+    { ...valid, batchId: null },
+    { ...valid, updatedAt: null },
+    { ...valid, requeueCounts: { x: 1 } },
+    { ...wal, version: 2 },
+  ];
+  for (const state of invalid)
+    assert.throws(
+      () => writeWalCas(repo, "origin", state as QueueWal, null),
+      /invalid refs\/ao-queue\/state/u,
+      JSON.stringify(state),
+    );
+  assert.equal(remoteRef("refs/ao-queue/state"), "");
 });
 
 void test("calls no API for a lookalike origin", (t) => {

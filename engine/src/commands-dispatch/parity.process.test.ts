@@ -331,7 +331,7 @@ const cases: Case[] = [
   launch("abbreviated flag", ["--check", "b.txt"], { defers: true }),
   launch("repeated flag", ["--check-brief", "a", "--check-brief", "b"], { defers: true }),
   launch("dash value", ["--check-brief", "-b.txt"], { defers: true }),
-  launch("double dash", ["--", "task.launch.yaml"], { defers: true }),
+  launch("double dash", ["--", "task.launch.yaml"]),
   launch("help", ["--help"], { defers: true }),
 ];
 

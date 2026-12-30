@@ -36,6 +36,8 @@ const SPEC: Spec = {
   valued: { "--complete-event": null, "--thread": null, "--state": null, "--now": null },
   switches: [],
   required: [],
+  // `--thread` is `action="append"` in Python argparse, so it must not use `lastWins`.
+  lastWins: ["--complete-event", "--state", "--now"],
 };
 type Event = { item: string; thread: string; step: string; target: string; key: string };
 type Context = { env: PlansEnv; host: m.Host; stamp: string; event: Event };
@@ -202,9 +204,10 @@ export function completeEvent(
     return editPlan(env, path, (plan) => decide({ env, host, stamp, event }, plan), true);
   } catch (error) {
     if (error instanceof Unsupported) return deferNow("unsupported Items table");
-    const code = (error as NodeJS.ErrnoException).code;
+    const code = (error as NodeJS.ErrnoException | null)?.code;
     if (code === "EACCES" || code === "EPERM")
       return deferNow("plan unreadable for a reason other than absence");
+    if (typeof code === "string") return deferNow("completion files unreadable");
     throw error;
   }
 }

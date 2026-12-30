@@ -115,7 +115,7 @@ export class LocalShardBackend implements StorageBackend {
   }
 }
 
-/** `layout: split` (default) returns undefined: keep today's single-host ledger. */
+/** `layout: single` (default) returns undefined: keep today's single-host ledger. */
 export function shardedBackend(options: BackendOptions): StorageBackend | undefined {
   return options.settings.layout === "sharded" ? new LocalShardBackend(options) : undefined;
 }

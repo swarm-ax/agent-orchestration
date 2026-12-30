@@ -107,6 +107,48 @@ const handled: [string, string, string?, string[]?][] = [
     ),
     EXCLUDED,
   ],
+  [
+    "coordinator override",
+    models(model("gemini-pro-orchestrator-neon", ", coordinator: false", "unrated")),
+    "coordinator override ignored",
+  ],
+  [
+    "metered without prices",
+    models(model("a", ", pay_per_use: true")),
+    "pay_per_use model a lacks",
+  ],
+  [
+    "stale index",
+    "index_versions:\n  aa-v5: {retrieved: 2001-01-01}\n" + models(model("a")),
+    "active model(s)",
+  ],
+  [
+    "index without a date",
+    "index_versions:\n  aa-v5: {name: x}\n" + models(model("a")),
+    "lacks a valid retrieved",
+  ],
+  [
+    "overlapping confirmed id",
+    models(model("claude-opus-5", ", review_distinct: true").replace("acme", "anthropic")),
+    "overlapping IDs or aliases",
+  ],
+  [
+    "routed confirmed id",
+    models(model('"a/b"', ", review_distinct: true")),
+    "review_distinct ignored",
+  ],
+  ["routed refusal", models(model('"a/b"', ", review_distinct: false")), "review_distinct ignored"],
+  [
+    "text review_distinct",
+    models(model("a", ", review_distinct: yes")),
+    "non-boolean review_distinct",
+  ],
+  [
+    "offered independent models",
+    models(model("amber"), model("quartz")),
+    "if amber is a different model",
+    ["--available", "a:amber,a:quartz"],
+  ],
   ["a routed local id", models(model('"vendor:acme"')), EXCLUDED],
 ];
 
@@ -139,23 +181,9 @@ const deferred: [string, string][] = [
   ["zero context window", models(model("a", ", context_window: 0"))],
   ["impossible epoch", models(model("a", ", prior_epoch: 2026-02-30"))],
   ["coordinator text", models(model("a", ", coordinator: yes"))],
-  [
-    "coordinator override",
-    models(model("gemini-pro-orchestrator-neon", ", coordinator: false", "unrated")),
-  ],
   ["replaces itself", models(model("a", ", replaces: A"))],
   ["replaces nothing", models(model("a", ", replaces: nope"))],
   ["replaces cycle", models(model("a", ", replaces: b"), model("b", ", replaces: a"))],
-  ["metered without prices", models(model("a", ", pay_per_use: true"))],
-  ["stale index", "index_versions:\n  aa-v5: {retrieved: 2001-01-01}\n" + models(model("a"))],
-  ["index without a date", "index_versions:\n  aa-v5: {name: x}\n" + models(model("a"))],
-  [
-    "overlapping confirmed id",
-    models(model("claude-opus-5", ", review_distinct: true").replace("acme", "anthropic")),
-  ],
-  ["routed confirmed id", models(model('"a/b"', ", review_distinct: true"))],
-  ["routed refusal", models(model('"a/b"', ", review_distinct: false"))],
-  ["text review_distinct", models(model("a", ", review_distinct: yes"))],
   ["repeated local id", models(model("a"), model("A"))],
   ["bare YAML anchor", "models: &m []\n"],
 ];

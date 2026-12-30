@@ -12,6 +12,7 @@ import { outcomeRow, type Row } from "./rows.ts";
 
 const ENDED: readonly unknown[] = ["complete", "capacity-success"];
 const SUCCEEDED: readonly unknown[] = ["ok", "rework"];
+const EXPLICIT_OFFSET = pythonRegex(String.raw`(?:Z|[+-]\d\d:\d\d)\s*\Z`);
 const OFFSET = pythonRegex(String.raw`[+-](?!00:00)\d\d:\d\d\s*\Z`);
 
 function defer(what: string): never {
@@ -125,12 +126,20 @@ function poolOf(assets: YamlMap, provider: string): YamlMap {
   return added;
 }
 
-function lockModel(assets: YamlMap, lock: Lock, resolve: Resolve, now: Now): void {
+function lockModel(
+  assets: YamlMap,
+  lock: Lock,
+  resolve: Resolve,
+  now: Now,
+  requireOffset: boolean,
+): void {
   const { row } = lock;
   // Only a lock that has yet to end is live.
   const until = lock.until as number;
   const { provider, model: raw } = row as { provider: string; model: string };
   // Python stores the event's own offset; only UTC reads the same here.
+  if (requireOffset && !EXPLICIT_OFFSET.test(String(row.until)))
+    defer("a cooldown has no explicit offset");
   if (OFFSET.test(String(row.until))) defer("a cooldown ends at another offset");
   const pool = poolOf(assets, provider);
   const [model, ambiguous] = resolve(raw, true, true);
@@ -158,6 +167,7 @@ export function capacityOverlay(
   ledger: Iterable<Row>,
   resolve: Resolve,
   now: Now,
+  requireOffset = false,
 ): YamlMap {
   // The rows Python ranks, with all their keys: the join's projection drops a cooldown's.
   const rows = [...ledger].flatMap((row) => {
@@ -169,7 +179,7 @@ export function capacityOverlay(
   const active = liveCapacity(rows, resolve, now);
   if (active.length === 0) return assets;
   const locked = copy(assets) as YamlMap;
-  for (const lock of active) lockModel(locked, lock, resolve, now);
+  for (const lock of active) lockModel(locked, lock, resolve, now, requireOffset);
   return locked;
 }
 

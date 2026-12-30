@@ -554,7 +554,7 @@ await test("TypeScript-only check retains Python's numeric validation for altern
         assert.deepEqual([actual.stdout, actual.stderr], [expected.stdout, expected.stderr]);
       else {
         assert.equal(actual.stdout, "");
-        assert.equal(actual.stderr, "error: YAML needs Python\n");
+        assert.ok(actual.stderr.startsWith("error: YAML needs Python\naction: "), actual.stderr);
       }
     }
   } finally {

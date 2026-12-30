@@ -1,5 +1,5 @@
-// #617 P4b: silent defer before any write, lockfile, or output for `--adjudicate`, `--merge-from`,
-// and dirty first-round manifest through `runReviewRound` and `recordReview`.
+// #617 P4b: silent defer before any write, lockfile, or output for `--adjudicate`
+// through `runReviewRound` and `recordReview`.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -58,7 +58,7 @@ const completeCap: RecordPorts["cap"] = {
   capRuns: () => new Set(),
 };
 
-void test("adjudicate, merge-from, and dirty first-round manifest defer silently before any lockfile, write, or output", () => {
+void test("adjudicate defers silently before any lockfile, write, or output", () => {
   scratch("ao-p4b-defer-", (top) => {
     const ledger = join(top, "ledger.jsonl");
     writeFileSync(ledger, "");
@@ -95,10 +95,7 @@ void test("adjudicate, merge-from, and dirty first-round manifest defer silently
     };
 
     const tail = nodeTailHooks({ adjudicate: false, validateEvidence: () => undefined });
-    assert.throws(
-      () => tail.manifest({ dirty: true, result: "clean" }),
-      expectDefer("dirty first-round manifest is not ported"),
-    );
+    assert.deepEqual(tail.manifest({ dirty: true, result: "clean" }), {});
     assert.throws(
       () =>
         nodeTailHooks({ adjudicate: true, validateEvidence: () => undefined }).adjudications(
@@ -136,32 +133,6 @@ void test("adjudicate, merge-from, and dirty first-round manifest defer silently
       [
         { adjudicate: true, ref: "PR-12", run_id: "r1", result: "clean", ledger },
         "--adjudicate is not ported",
-      ],
-      [
-        {
-          merge_from: A,
-          ref: "PR-12",
-          run_id: "r1",
-          result: "clean",
-          base: A,
-          head: B,
-          evidence: ["ci"],
-          ledger,
-        },
-        "--merge-from is not ported",
-      ],
-      [
-        {
-          ref: "PR-12",
-          run_id: "r1",
-          result: "clean",
-          base: A,
-          head: B,
-          dirty: true,
-          evidence: ["ci"],
-          ledger,
-        },
-        "dirty first-round manifest is not ported",
       ],
     ];
 

@@ -54,6 +54,14 @@ const held = flags({ "--effort": "low" });
 const cases: Case[] = [
   { name: "plain verdict" },
   {
+    name: "unverified settings beside an unsafe gate lock",
+    args: flags({ "--provider": null, "--model": null, "--effort": null }),
+    files: { "ledger.jsonl.gates.json": "{}", "ledger.jsonl.gates.json.lock.sqlite": "" },
+    prepare({ work }) {
+      chmodSync(join(work, "../home/ledger.jsonl.gates.json.lock.sqlite"), 0o644);
+    },
+  },
+  {
     name: "cross-repository shadow with a missing Git object",
     history: ["r"],
     ledger: lines(
@@ -112,7 +120,7 @@ const cases: Case[] = [
   { name: "a hold without its row", before: held, rewrite: lines(receipt()), defers: true },
   { name: "invalid gate index", files: { "ledger.jsonl.gates.json": "[]" }, defers: true },
   { name: "a ref outside github.com", args: flags({ "--ref": "o/r#12" }), defers: true },
-  { name: "another repository", ledger: lines(receipt({ repo: "s" })), defers: true },
+  { name: "another repository", ledger: lines(receipt({ repo: "s" })) },
   { name: "unreadable rung tier", ledger: lines(receipt({ service_tier: "fast" })), defers: true },
   { name: "bound receipt", before: flags() },
   { name: "implementer", ledger: lines(receipt({ role: "implementer" })) },
@@ -185,15 +193,11 @@ const cases: Case[] = [
   {
     name: "rounds at the cap",
     ledger: lines(receipt(), ...rounds(3)),
-    defers: true,
-    refused: true,
   },
   {
     name: "a lower cap of the repository",
     policy: 'Review-options: {"max_rounds": 1}',
     ledger: lines(receipt(), ...rounds(1)),
-    defers: true,
-    refused: true,
   },
   {
     name: "a higher cap of the assets",
@@ -342,12 +346,12 @@ await runCases(cases);
 const reviews = reviewsLockPath;
 const writers = (ledger: string): string => `${ledger}.write.lock.sqlite`;
 const binding = { event: "select", run_id: "sel-1", ref: "x" };
-const late: [string, Fields[], (ledger: string) => string][] = [
-  ["reviews lock and sees the cap reached", rounds(3), reviews],
-  ["reviews lock and sees a binding", [binding], reviews],
-  ["writers' lock and sees a binding", [binding], writers],
+const late: [string, Fields[], (ledger: string) => string, string][] = [
+  ["reviews lock and sees the cap reached", rounds(3), reviews, "handled 3"],
+  ["reviews lock and sees a binding", [binding], reviews, "defer"],
+  ["writers' lock and sees a binding", [binding], writers, "defer"],
 ];
-for (const [name, added, lockOf] of late) {
+for (const [name, added, lockOf, outcome] of late) {
   await test(`dispatch-check verdict waits for the ${name}`, async () => {
     const base = realpathSync(mkdtempSync("/tmp/dispatch-verdict-"));
     try {
@@ -367,7 +371,8 @@ for (const [name, added, lockOf] of late) {
       const script = `import { runDispatchCheck } from ${JSON.stringify(entry)};
 import { writeFileSync } from "node:fs";
 writeFileSync(${JSON.stringify(started)}, "");
-process.stdout.write(runDispatchCheck(...${JSON.stringify(call)}).status);`;
+const out = runDispatchCheck(...${JSON.stringify(call)});
+process.stdout.write(out.status === "defer" ? "defer" : out.status + " " + out.exitCode);`;
       let child: ReturnType<typeof spawn> | undefined;
       let output = "";
       let closed: Promise<unknown> | undefined;
@@ -382,7 +387,7 @@ process.stdout.write(runDispatchCheck(...${JSON.stringify(call)}).status);`;
         appendFileSync(ledger, lines(...added));
       });
       await closed;
-      assert.equal(output, "defer");
+      assert.equal(output, outcome);
       assert.equal(
         readFileSync(ledger, "utf8"),
         lines(receipt(), ...added),

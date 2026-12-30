@@ -1,6 +1,7 @@
+import { blankPathOption } from "../commands/shared/blank-path.ts";
 import { strip } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { parseFlags, text, type Flags, type Spec } from "./argv.ts";
+import { parseFlags, text, usageError, type Flags, type Spec } from "./argv.ts";
 import { assetsPresent, requireReadablePolicy } from "./assets-shape.ts";
 import {
   offeredPairs,
@@ -11,6 +12,7 @@ import {
 } from "./inputs.ts";
 import { requirePlainPath } from "./quiet-state.ts";
 import { requireRefusalHost } from "./real-host.ts";
+import { splitSelectArgs, type SelectArgs } from "./select-argv.ts";
 import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
 
 const ROLES = ["implementer", "reviewer", "orchestrator"];
@@ -19,6 +21,7 @@ export const SELECT: Spec = {
   command: "select",
   usage: "usage: orch.py select [options] [--repo-dir DIR]",
   valued: {
+    "--assets": null,
     "--base": null,
     "--head": null,
     "--available": null,
@@ -72,7 +75,13 @@ const EXTENDED_SELECT: Spec = {
 /** Flags that require item history, checkout validation or receipts. */
 export const ITEM = ["--ref", "--repo", "--repo-dir", "--run-id"];
 
-export function parseSelectOptions(argv: readonly string[]): { flags: Flags; excluded: string[] } {
+export function parseSelectOptions(args: readonly string[]): {
+  flags: Flags;
+  excluded: string[];
+} & Pick<SelectArgs, "paths" | "clock" | "ledger"> {
+  if (blankPathOption(args, ["--assets", "--plan", "--ledger"]))
+    deferNow("an empty path needs Python");
+  const { rest: argv, paths, clock, ledger, missing } = splitSelectArgs(args, EXTENDED_SELECT);
   const extended = argv.some((arg) => EXTRA_OPTIONS.has(arg.split("=", 1)[0] ?? ""));
   const excluded: string[] = [];
   const flags = parseFlags(
@@ -80,14 +89,30 @@ export function parseSelectOptions(argv: readonly string[]): { flags: Flags; exc
     argv,
     new Map([["--exclude-provider", excluded]]),
   );
-  if (extended && !flags.has("--override") && !flags.has("--reason")) requireExtendedForm(flags);
-  return { flags, excluded };
+  if (missing !== undefined) usageError(SELECT, missing);
+  if (extended && !flags.has("--override") && !flags.has("--reason"))
+    requireExtendedForm(flags, paths);
+  // Python scopes Review-skip to `--repo-dir`, and repeats `--ledger` in a final review's commands.
+  if (
+    paths.length > 0 &&
+    (flags.has("--repo-dir") ||
+      text(flags, "--role") === "orchestrator" ||
+      (!flags.has("--override") && specialImplementer(flags)))
+  )
+    deferNow("--paths needs Python");
+  if (
+    ledger !== undefined &&
+    ["--base", "--head", "--final-review"].some((name) => flags.has(name))
+  )
+    deferNow("--ledger needs Python");
+  return { flags, excluded, paths, clock, ledger };
 }
 
-function requireExtendedForm(flags: Flags): void {
+function requireExtendedForm(flags: Flags, paths: readonly string[]): void {
   // These options have no effect before ranking. Afterwards, only the ordinary,
   // untracked path can prove a preference fallback or a below-tier choice is unused.
   if (
+    paths.length > 0 ||
     !flags.has("--available") ||
     text(flags, "--available").startsWith("@") ||
     specialImplementer(flags) ||
@@ -107,7 +132,13 @@ function requireExtendedForm(flags: Flags): void {
 
 const overrideSpelling = pythonRegex(String.raw`^[ -~]*:[ -~]*@[ -~]*\Z`);
 
-export type SelectOverride = { provider: string; model: string; effort: string; reason: string };
+export type SelectOverride = {
+  provider: string;
+  model: string;
+  effort: string;
+  reason: string;
+  implicit: boolean;
+};
 
 const OVERRIDE_EXCLUDED = [
   "--plan",
@@ -124,11 +155,10 @@ const OVERRIDE_EXCLUDED = [
   "--fail-on-low",
   "--below-tier",
   "--fallback",
-  "--surface-rule",
   "--prefer-family",
 ];
 
-/** Validated override arguments for the tracked implementer path, else `undefined`. */
+/** Validated override arguments for the tracked selection path, else `undefined`. */
 export function trackedOverride(flags: Flags): SelectOverride | undefined {
   if (!flags.has("--override") || !flags.has("--reason")) return undefined;
   const raw = text(flags, "--override");
@@ -141,19 +171,21 @@ export function trackedOverride(flags: Flags): SelectOverride | undefined {
       ? parseRung(raw)
       : undefined;
   const available = text(flags, "--available");
+  const implicit = !flags.has("--available");
+  const reviewer =
+    ["", "reviewer"].includes(text(flags, "--role")) && !!text(flags, "--implementer");
   if (
     parsed === undefined ||
     reason === "" ||
-    !trackedForm(flags) ||
+    (!trackedForm(flags) && !(reviewer && !implicit)) ||
     text(flags, "--ref").trim() === "" ||
     text(flags, "--complexity") === "" ||
     text(flags, "--risk") === "" ||
-    available === "" ||
-    available.startsWith("@") ||
+    (!implicit && available === "") ||
     OVERRIDE_EXCLUDED.some((name) => flags.has(name))
   )
     return undefined;
-  return { ...parsed, reason };
+  return { ...parsed, reason, implicit };
 }
 
 /** The override checks before selection history, ranking, or a receipt write. */
@@ -199,4 +231,33 @@ export function selectOverrideRefusal(flags: Flags, env: RoutingEnv): RoutingRes
     requireReadablePolicy(env.repoRoot || env.cwd);
   }
   return handled(1, [action(message)]);
+}
+
+export function selectEnvironment(
+  { flags, clock, ledger }: ReturnType<typeof parseSelectOptions>,
+  host: RoutingEnv,
+): RoutingEnv {
+  const assetsPath = text(flags, "--assets");
+  // One literal in declaration order: scriptc fixes the key order of this type.
+  const env: RoutingEnv = {
+    cwd: host.cwd,
+    assetsPath: assetsPath || host.assetsPath,
+    repoRoot: host.repoRoot,
+    env: host.env,
+    selectHooks: host.selectHooks,
+    selectCapture: host.selectCapture,
+    lockMeter: host.lockMeter,
+    ledgerPath: ledger,
+    clock,
+    lockBudget: host.lockBudget,
+  };
+  if (assetsPath === "." || assetsPath.endsWith("/.")) deferNow("assets path form");
+  if (assetsPath) requirePlainPath(env);
+  return env;
+}
+
+export function selectAvailable(flags: Flags): string | undefined {
+  if (flags.has("--available")) return text(flags, "--available");
+  const override = trackedOverride(flags);
+  return override === undefined ? undefined : override.provider + ":" + override.model;
 }

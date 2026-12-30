@@ -59,7 +59,7 @@ const DISPATCHED_COMMANDS: readonly string[] = [
 export const PORTED_COMMANDS: readonly string[] = DISPATCHED_COMMANDS;
 
 /** Release exclusions: ported commands kept on Node until their native compiler gaps clear. */
-export const NODE_SLICES: readonly string[] = ["review-round"];
+export const NODE_SLICES: readonly string[] = [];
 
 export type Env = Readonly<Record<string, string | undefined>>;
 
@@ -86,6 +86,7 @@ export interface RouteContext extends RuntimeOptions {
   env: Env;
   selectCapture?: SelectCapture | undefined;
   lockMeter?: LockMeter | undefined;
+  landingLock?: { meter?: LockMeter | undefined; timedOut: boolean };
   /** A working, parity-green native target exists for this host. */
   nativeAvailable: boolean;
   /** The pinned Node (Active LTS, major >= 26) and TypeScript source exist. */

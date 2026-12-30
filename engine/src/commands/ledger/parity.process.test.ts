@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -262,7 +263,7 @@ const cases: Case[] = [
   d("a control character in a value", [sel({ model: "a\tb" })]),
   d("an empty value", [sel({ model: "" })]),
   d("a value starting with a dash", [sel({ model: "-x" })]),
-  d("a repeated flag", [sel({}, "--model", "again")]),
+  c("a repeated flag", [sel({}, "--model", "again")]),
   d("an abbreviated flag", [["log", "--rep", "r"]]),
   d("a prototype name as a flag", [sel({}, "--__proto__", "x")]),
   d("a constructor flag", [sel({}, "--constructor", "x")]),
@@ -297,10 +298,35 @@ const cases: Case[] = [
   ]
     .flatMap((group) => group.split("|"))
     .map((now) => d(`--now ${now}`, [sel({ now })])),
-  d("a state-changing command that is not ported", [["report", "--event", "e", "--kind", "ack"]]),
 ];
 
 await runCases(cases);
+
+await test("a state-changing report flag that is not ported", () => {
+  const base = mkdtempSync(join(tmpdir(), "ledger-mut-"));
+  const box = join(base, "box");
+  const spec = d(
+    "report flag",
+    [["report", "--event", "e", "--kind", "ack", "--conversation-language", "es"]],
+    {
+      setup: (one) => {
+        checkout(one);
+        git(one, "remote", "add", "origin", "git@github.com:o/proj.git");
+      },
+    },
+  );
+  try {
+    const port = play(spec, box, true);
+    assert.deepEqual(port.results, [
+      { code: null, stdout: "defer", stderr: "flag needs argparse" },
+    ]);
+    assert.equal(existsSync(join(box, "home/ledger.jsonl")), false);
+    assert.equal(existsSync(join(box, "home/ledger.jsonl.reports.lock")), false);
+    assert.equal(existsSync(join(box, "home/ledger.jsonl.write.lock.sqlite")), false);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
 
 await test("a row without --now carries the local clock like the oracle", () => {
   const base = mkdtempSync(join(tmpdir(), "ledger-mut-"));

@@ -34,20 +34,16 @@ const GATES = ["select", "dispatch-check", "review-round", "land-check"];
 /** The gate rows Python still runs first; Node answers every other gate row of the manifest. */
 const GATE_DEFERS: readonly string[] = [
   "select --rubric",
-  "dispatch-check --ref item-7 --expected codex:gpt-6-2-sol@low,default",
-  "dispatch-check --ref item-7 --expected claude:claude-opus-5-5@high",
-  "dispatch-check --ref item-7 --expected claude:claude-opus-5-5@high --provider claude --model claude-opus-5-5 --effort high",
-  "land-check --ref item-7 --risk low",
+  "land-check --risk low",
   "review-round --ref item-7 --text-only",
   "review-round --ref item-7 --forge-state forge.json",
-  "review-round --ref item-7 --selection sel-fixture-1",
-  "land-check --plan --ref item-7 --risk low",
+  "land-check --ref github.com/maintainers/orchard#7 --target github.com/maintainers/orchard#7 --risk low --plan-ref item-7 --adapter github --write-receipt {box}/receipt.json",
   "land-check --ref item-7 --risk low --target github.com/maintainers/orchard#7 --adapter github --operation merge --assets absent.yaml",
 ];
 const DEFERS: Record<string, readonly string[]> = {
   board: [ARGPARSE],
   check: [ARGPARSE],
-  decide: [ARGPARSE, "flag with decide --reject needs Python"],
+  decide: [ARGPARSE],
   defer: [ARGPARSE],
   digest: [ARGPARSE],
   "dispatch-check": [ARGPARSE],
@@ -162,7 +158,9 @@ function checkKeyedForms(choice: EngineChoice) {
     const empty = dispatch(command, [...rest, "--idempotency-key="], context);
     assert.equal(empty.status, "defer", `${label} with an empty key`);
     assert.deepEqual(unlocked(), before, `${label} with an empty key`);
-    if (runKeyed(command, argv, dispatch, context) !== undefined) {
+    // Without Python a gate's own defer comes back from the keyed flow: still unanswered.
+    const keyed = runKeyed(command, argv, dispatch, context);
+    if (keyed !== undefined && keyed.status !== "defer") {
       if (!GATES.includes(command)) answered.push(label);
       shas = build();
       before = tree(box);
@@ -200,7 +198,11 @@ void test("keyed Python pins and deferred forms leave no effects with either bri
   for (const [args, runtime, diagnostic] of [
     [log, "engine: python", migration],
     [log, "slice_overrides: {log: python}", migration],
-    [["scope", "--base", ref], "", "error: scope --idempotency-key needs Python\n"],
+    [
+      ["scope", "--base", ref],
+      "",
+      "error: scope --idempotency-key needs Python\naction: this orch scope call is not ported to the engine; rerun with AO_ALLOW_PYTHON unset so Python answers\n",
+    ],
   ] as const) {
     for (const allowPython of [false, true]) {
       let stderr = "";

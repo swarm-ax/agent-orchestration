@@ -106,7 +106,8 @@ function atEnqueue(f: Fixture, change: () => void) {
 
 const identity = "identity evidence changed before admission";
 for (const noise of ["providers", "AGENTS.md", "branch", "updated", "followups"]) {
-  const ignored = noise === "updated" || noise === "followups";
+  // "branch" drops a sibling's branch section from .git/config, which no landing input reads.
+  const ignored = noise === "updated" || noise === "followups" || noise === "branch";
   for (const phase of ["wait-checks", "beforeMutate"]) {
     void test(phase + (ignored ? " ignores " : " holds on ") + noise, (t) => {
       const f = fixture(t);

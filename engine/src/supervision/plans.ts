@@ -21,9 +21,9 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 
-import { parseTable, type Table } from "../plan-catalog/boundary.ts";
+import { parseReadinessTable, pyLinesOf, type Table } from "../plan-catalog/boundary.ts";
 import { heldItems, pauseView } from "../plan-catalog/pauses.ts";
-import { blankIndentedHeadings } from "../plan-catalog/queries.ts";
+import { blankIndentedHeadings, trimNoBom } from "../plan-catalog/queries.ts";
 import { headerDrift } from "./columns.ts";
 import type { PlanInput } from "./model.ts";
 import { hold, items, owner, refState, repo } from "./plan-fields.ts";
@@ -82,7 +82,7 @@ export function readRegular(path: string, max: number): { bytes: Buffer } | { sk
 function itemsTable(text: string): { table?: Table; problem?: string } {
   let table: Table | undefined;
   try {
-    table = parseTable(Buffer.from(blankIndentedHeadings(text), "utf8"), true);
+    table = parseReadinessTable(Buffer.from(blankIndentedHeadings(text), "utf8"));
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     return { problem: reason.replace("Invalid Items table: ", "") };
@@ -90,9 +90,12 @@ function itemsTable(text: string): { table?: Table; problem?: string } {
   const drift = table === undefined ? undefined : headerDrift(table);
   if (drift !== undefined) return { problem: drift };
   if (table === undefined)
-    return text.split("\n").some((line) => line.trimStart().startsWith("|"))
+    return pyLinesOf(text).some((line) => trimNoBom(line.text).startsWith("|"))
       ? { problem: "no Items table inside a Current state section" }
       : {};
+  if (!table.columns.some((col) => col.key === "id")) {
+    return { problem: "no ID column in Items table" };
+  }
   const skipped = table.skipped ?? 0;
   const rows = `${skipped} row${skipped === 1 ? "" : "s"} wider or narrower than the header`;
   return skipped === 0 ? { table } : { table, problem: rows };
@@ -115,6 +118,7 @@ function planOf(
     slug,
     owner: span === undefined ? null : owner(view.plain, span[1], maxChars),
     holds: keys.map((key) => hold(slug, key)),
+    planHeld: view.keys.includes("plan"),
     items: rows,
     repo: span === undefined ? null : repo(view.plain, span),
   };
@@ -174,10 +178,117 @@ interface ReadPlans {
   unparsed: string[];
 }
 
+const DISPATCH_PREFIXES = ["launch-", "complete-", "milestone-"];
+const RETIRED_REASONS = new Set(["item closed", "no child found"]);
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+function isDispatchKey(key: string): boolean {
+  const prefix = DISPATCH_PREFIXES.find((p) => key.startsWith(p));
+  if (prefix === undefined || key.length !== prefix.length + 32) return false;
+  for (let i = prefix.length; i < key.length; i++) {
+    const code = key.charCodeAt(i);
+    if (!((code >= 48 && code <= 57) || (code >= 97 && code <= 102))) return false;
+  }
+  return true;
+}
+
+function isValidMilestoneFields(record: Record<string, unknown>): boolean {
+  return (
+    typeof record.report === "boolean" &&
+    isPlainObject(record.event) &&
+    isPlainObject(record.before) &&
+    isPlainObject(record.changes)
+  );
+}
+
+/** Match Python `_dispatch_receipts` validation for every receipt entry. */
+function isValidDispatchReceipt(key: string, record: unknown): record is Record<string, unknown> {
+  if (!isDispatchKey(key) || !isPlainObject(record)) return false;
+  for (const field of ["item", "step", "state"]) {
+    if (typeof record[field] !== "string") return false;
+  }
+  for (const field of ["thread", "harness", "run", "repo"]) {
+    if (Object.hasOwn(record, field) && typeof record[field] !== "string") return false;
+  }
+  if (key.startsWith("milestone-") && !isValidMilestoneFields(record)) return false;
+  if (Object.hasOwn(record, "applied") && typeof record.applied !== "boolean") return false;
+  if (
+    Object.hasOwn(record, "retired") &&
+    (typeof record.retired !== "string" || !RETIRED_REASONS.has(record.retired))
+  )
+    return false;
+  if (
+    key.startsWith("complete-") &&
+    (typeof record.target !== "string" || typeof record.thread !== "string")
+  )
+    return false;
+  return true;
+}
+
+/** Read `<planPath>.dispatch.json` following symlinks like Python `_read_json`. */
+function readDispatchBytes(dispatch: string): { bytes: Buffer } | "missing" | "unreadable" {
+  let fd: number;
+  try {
+    fd = openSync(dispatch, constants.O_RDONLY | constants.O_NONBLOCK);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "unreadable";
+  }
+  try {
+    if (!fstatSync(fd).isFile()) return "unreadable";
+    const bytes = readBounded(fd, MAX_PLAN_BYTES);
+    return bytes === undefined ? "unreadable" : { bytes };
+  } catch {
+    return "unreadable";
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Unsettled item IDs from `<planPath>.dispatch.json`, matching Python `_dispatch_receipts` + `_unsettled_dispatch`. */
+export function reservedItems(path: string): string[] | "unreadable" {
+  const read = readDispatchBytes(`${path}.dispatch.json`);
+  if (read === "missing") return [];
+  if (read === "unreadable") return "unreadable";
+  let data: unknown;
+  try {
+    data = JSON.parse(utf8.decode(read.bytes));
+  } catch {
+    return "unreadable";
+  }
+  if (!isPlainObject(data)) return "unreadable";
+  const ids = new Set<string>();
+  for (const [key, record] of Object.entries(data)) {
+    if (!isValidDispatchReceipt(key, record)) return "unreadable";
+    if (Object.hasOwn(record, "thread") || Object.hasOwn(record, "retired")) continue;
+    const item = record.item;
+    if (typeof item === "string" && item !== "") ids.add(item);
+  }
+  return [...ids];
+}
+
+/** Return `plan` with `reserved` set in `PlanInput`'s declared key order (avoids `SC6014`). */
+export function withReserved(
+  plan: PlanInput,
+  reserved: readonly string[] | "unreadable",
+): PlanInput {
+  if (reserved !== "unreadable" && reserved.length === 0) return plan;
+  return {
+    slug: plan.slug,
+    owner: plan.owner,
+    ...(plan.holds === undefined ? {} : { holds: plan.holds }),
+    ...(plan.planHeld === undefined ? {} : { planHeld: plan.planHeld }),
+    ...(reserved === "unreadable" ? { dispatchUnreadable: true } : { reserved }),
+    items: plan.items,
+    ...(plan.repo === undefined ? {} : { repo: plan.repo }),
+  };
+}
+
 /**
  * Plans in slug order. Each plan that is not a regular file, is unreadable (`pause_read_note`) or
  * whose Items table cannot be parsed in full becomes a note and an `unparsed` slug; a plan with
- * a partly read table still contributes the rows that were read.
+ * a partly read table still contributes the rows that were read. Dispatch receipts are read lazily
+ * via `reservedItems` / `readyItemIdsForPath`, never on the tick/supervise index path.
  */
 export function readPlans(dir: string, maxChars: number, home: string): ReadPlans {
   const read: ReadPlans = { plans: [], notes: [], unparsed: [] };

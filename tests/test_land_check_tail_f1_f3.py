@@ -28,10 +28,10 @@ class LandCheckTailReviewFindingsTest(LandingAdapterFixture, unittest.TestCase):
     def _run_raced_before_lock(self, ledger_path: Path, mutate, argv):
         snap_mod = orch._sibling_module("orch_ledger_snapshot")
         landing_base = orch._sibling_module("orch_landing_base")
-        orig_lock = landing_base.reviews_lock
+        orig_lock = landing_base.bounded_file_lock
         orig_ensure = snap_mod.LedgerSnapshot.ensure_loaded
         in_lock = [False]
-        locked_loads = [0]
+        locked_loads, reloads, entered = [0], [0], [False]
         injected = [False]
 
         def spy_ensure(snap_self, store):
@@ -39,23 +39,31 @@ class LandCheckTailReviewFindingsTest(LandingAdapterFixture, unittest.TestCase):
             orig_ensure(snap_self, store)
             if not was and in_lock[0]:
                 locked_loads[0] += 1
+            elif not was and entered[0]:
+                reloads[0] += 1
 
         @contextmanager
-        def spy_lock(*args, **kwargs):
+        def spy_lock(core, path, *args, **kwargs):
+            if not path.endswith(".reviews.lock.sqlite"):
+                with orig_lock(core, path, *args, **kwargs):
+                    yield
+                return
+            entered[0] = True
             if mutate and not injected[0]:
                 injected[0] = True
                 mutate(ledger_path)
             in_lock[0] = True
             try:
-                with orig_lock(*args, **kwargs):
+                with orig_lock(core, path, *args, **kwargs):
                     yield
             finally:
                 in_lock[0] = False
 
-        with mock.patch.object(landing_base, "reviews_lock", spy_lock), \
+        with mock.patch.object(landing_base, "bounded_file_lock", spy_lock), \
                 mock.patch.object(snap_mod.LedgerSnapshot, "ensure_loaded", spy_ensure):
             rc, out, err = self._run_inproc(*argv)
-        return rc, out, err, locked_loads[0]
+        self.assertEqual(locked_loads[0], 0, "the ledger was rescanned while holding the reviews lock")
+        return rc, out, err, reloads[0]
 
     def _run_raced_before_recheck(self, ledger_path: Path, mutate, argv):
         landing_base = orch._sibling_module("orch_landing_base")
@@ -154,7 +162,7 @@ class LandCheckTailReviewFindingsTest(LandingAdapterFixture, unittest.TestCase):
                 led.write_bytes(base_bytes)
                 rc_r, out_r, err_r, loads_r = self._run_raced_before_lock(led, self._append_fn(payload), land_argv(led))
                 self.assertEqual((rc_r, self._decision_line(out_r), err_r), (rc_f, self._decision_line(out_f), err_f), f"{label} raced-vs-fresh mismatch")
-                self.assertGreaterEqual(loads_r, 1, f"{label}: expected locked reload")
+                self.assertGreaterEqual(loads_r, 1, f"{label}: expected a reload")
 
                 led.write_bytes(base_bytes)
                 revals = [0]
@@ -247,9 +255,9 @@ class LandCheckTailReviewFindingsTest(LandingAdapterFixture, unittest.TestCase):
             applied_l = (self.root / "applied").exists()
             self.assertEqual((rc_l, self._decision_line(out_l), err_l, applied_l), (rc_f, self._decision_line(out_f), err_f, applied_f), f"{label} before-lock mismatch")
             if expect_reload:
-                self.assertGreaterEqual(loads_l, 1, f"{label}: expected locked reload")
+                self.assertGreaterEqual(loads_l, 1, f"{label}: expected a reload")
             else:
-                self.assertEqual(loads_l, 0, f"{label}: expected 0 locked reloads")
+                self.assertEqual(loads_l, 0, f"{label}: expected 0 reloads")
 
             led.write_bytes(seed_bytes)
             reset_markers(led)

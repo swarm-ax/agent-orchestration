@@ -121,5 +121,6 @@ void test("review-round defers before writing when a previous round holds a floa
   const before = JSON.stringify(row).slice(0, -1) + ',"elapsed_s":1.0}\n';
   writeFileSync(ledger, before);
   const state = { ...stateOf(keys.repo, keys.rows[3]?.[0] ?? ""), warning: "drift" };
-  assert.deepEqual(deferred(ns, state, { cwd, base, head }), [[], before, true]);
+  // The history is read before the lock, so the deferral never takes it.
+  assert.deepEqual(deferred(ns, state, { cwd, base, head }), [[], before, false]);
 });

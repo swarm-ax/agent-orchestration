@@ -2,6 +2,7 @@
 // `_landing_policy_body` up to the repository identity hold (cases L3.3-L3.9, L3.N1-L3.N5).
 import { strip, type YamlMap } from "../../core/yaml.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
+import type { Now } from "../../reviewer-selection/quota.ts";
 import { optStr, type LandArgs } from "./command.ts";
 import { forgeRef } from "./forge-item.ts";
 import { aliasRepo, repoAliases, repoKey, validRepoName } from "./identity.ts";
@@ -31,7 +32,7 @@ export type PolicyInput = {
 
 export type RepoIdentity = {
   readonly ref: string;
-  readonly now: Date;
+  readonly now: Now;
   readonly aliases: Aliases;
   readonly repo: string | null;
   /** `expected_repo`: the checkout's own name; `fixed_repo` is whether it is known. */
@@ -112,7 +113,7 @@ export function repoIdentity(input: PolicyInput, signal: Signal): RepoIdentity |
   if (requested !== null && !blank(expected) && requested !== expected) {
     const action = `ask the owner to decide whether to map ${strip(explicit ?? "")} to ${expected ?? ""} in preferences.ledger.repo_aliases`;
     return Object.assign({}, hold("repo-identity", action), {
-      gate: { repo: expected, now, grants: {} },
+      gate: { repo: expected, now: now.ms, grants: {} },
     });
   }
   const declared = aliasRepo(input.loaded.identity["Repo-name"], aliases);

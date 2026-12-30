@@ -19,6 +19,8 @@ function setup(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), "reviews-lock-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const state = { now: 0, waits: 0, onWait: (_waits: number): void => undefined };
+  // Integral sleep steps keep the mock clock from stalling on a sub-ULP timeout remainder.
+  t.mock.method(Math, "random", () => 0.5);
   t.mock.method(performance, "now", () => state.now);
   t.mock.method(Atomics, "wait", (_a: unknown, _i: unknown, _v: unknown, ms: number) => {
     state.now += ms;
@@ -131,7 +133,13 @@ void test("AO_REVIEWS_LOCK_TIMEOUT_MS is a positive integer, else 30 s; a deadli
   ])
     assert.equal(limit(bad), 30_000, String(bad));
   assert.deepEqual(
-    [limit(undefined, 1_000), limit("200", 1_000), limit("200", 0)],
-    [1_000, 200, 0],
+    [
+      limit(undefined, 1_000),
+      limit("200", 1_000),
+      limit("200", 0),
+      limit("200", -1),
+      limit("200", Number.NaN),
+    ],
+    [1_000, 200, 0, 0, 0],
   );
 });

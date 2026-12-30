@@ -3,6 +3,7 @@
 // and the port pick the same file, whichever way a symlink on the path shortens or lengthens it.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -124,4 +125,79 @@ void test("Python and the port name the same reviews lock, over long names, long
   assert.equal(pySplit(named ?? "")[0], root);
   assert.ok(long.startsWith(`${pySplit(deep ?? "")[0]}/`), deep);
   assert.deepEqual([short, up], [deep, plain]);
+});
+
+const LIMIT = 504;
+
+function deepDir(base: string, over: number, part = "d".repeat(60)): string {
+  let dir = base;
+  while (Buffer.byteLength(dir) <= over) dir = join(dir, part);
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function exactDir(base: string, length: number): string {
+  let dir = base;
+  while (length - Buffer.byteLength(dir) > 62) dir = join(dir, "d".repeat(60));
+  dir = join(dir, "e".repeat(length - Buffer.byteLength(dir) - 1));
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+void test("long receipt names, exact 504/505 boundaries, and sibling deep attempts stay lockable without colliding", (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "lock-paths-sibling-")));
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+  const assertLockable = (lock: string) => {
+    assert.ok(Buffer.byteLength(lock) <= LIMIT, lock);
+    holdLockDb(lock).release();
+  };
+
+  // A 175-char receipt name stays hashed beside root and opens cleanly in SQLite.
+  const longReceiptAttempt = join(root, `${"r".repeat(175)}.queue-${"0".repeat(64)}`);
+  const longReceiptLock = queueLockPath(longReceiptAttempt);
+  const digest = createHash("sha256").update(longReceiptAttempt, "utf8").digest("hex");
+  assert.equal(longReceiptLock, join(root, `land-queue.${digest}.lock.sqlite`));
+  assertLockable(longReceiptLock);
+
+  // Exact 504-byte queue lock stays beside receipt; 505-byte moves up; both open in SQLite.
+  const nameLen = Buffer.byteLength(pySplit(queueLockPath(join(root, "r")))[1]);
+  for (const [size, beside] of [
+    [LIMIT, true],
+    [LIMIT + 1, false],
+  ] as const) {
+    const dir = exactDir(join(root, String(size)), size - 1 - nameLen);
+    const lock = queueLockPath(join(dir, `r.json.queue-${"0".repeat(64)}`));
+    assert.equal(pySplit(lock)[0] === dir, beside, lock);
+    assertLockable(lock);
+  }
+
+  // Two sibling deep attempts share the nearest ancestor that fits and never collide with target lock.
+  const shared = deepDir(root, LIMIT - 61 - 88);
+  const first = join(shared, "a".repeat(60), "a".repeat(60));
+  const second = join(shared, "b".repeat(60), "b".repeat(60));
+  mkdirSync(first, { recursive: true });
+  mkdirSync(second, { recursive: true });
+  const attempts = [first, second].map((dir) => join(dir, `receipt.json.queue-${"0".repeat(64)}`));
+  const locks = attempts.map((attempt) => queueLockPath(attempt));
+  for (let i = 0; i < attempts.length; i++) {
+    const attempt = attempts[i] ?? "";
+    const lock = locks[i] ?? "";
+    const dir = pySplit(lock)[0];
+    assert.ok(attempt.startsWith(`${dir}/`), lock);
+    const child = attempt.slice(0, attempt.indexOf("/", dir.length + 1));
+    assert.ok(Buffer.byteLength(join(child, pySplit(lock)[1])) > LIMIT, lock);
+    assertLockable(lock);
+  }
+  assert.deepEqual(
+    locks.map((lock) => pySplit(lock)[0]),
+    [shared, shared],
+  );
+  const target = targetLockPath(
+    nodeStateFiles(root),
+    join(shared, "ledger.jsonl"),
+    "forge.example/team/example#7",
+  );
+  assert.equal(new Set([...locks, target]).size, 3);
 });

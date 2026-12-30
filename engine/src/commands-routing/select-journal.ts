@@ -1,11 +1,11 @@
 import { join } from "node:path";
 
 import { watchPlansDir } from "../commands-dispatch/host-watch.ts";
-import { deferOnUnsafeSidecars } from "../commands/landing/forge/node-locks.ts";
 import { reviewsLockPath } from "../commands/landing/forge/state-files.ts";
 import { LEDGER_LOCK } from "../commands/ledger/store.ts";
 import { textOf } from "../commands/ops/files.ts";
 import { createReadJournal, watchPlainGit, type ReadJournal } from "../commands/review/entry-e1.ts";
+import { deferOnUnsafeLock } from "../commands/shared/lock-db.ts";
 import { loadPolicy } from "../core/policy.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
@@ -16,7 +16,7 @@ export type SelectInputs = {
   check: () => void;
 };
 
-export function selectJournal(): SelectInputs {
+export function selectJournal(pathsRoot?: string): SelectInputs {
   const journal = createReadJournal();
   let failed = false;
   const bytes = (file: string, noFollow = false): Buffer | undefined => {
@@ -46,6 +46,11 @@ export function selectJournal(): SelectInputs {
     if (entry.kind !== "file") return deferNow("dangling input");
     return textOf(entry.bytes, max) ?? deferNow("file needs Python");
   };
+  if (pathsRoot !== undefined) {
+    const policy = loadPolicy(pathsRoot, (file) => bytes(join(pathsRoot, file), true));
+    check();
+    if (policy.fields.has("Review-skip")) deferNow("override target needs Python");
+  }
   return { journal, read, bytes, check };
 }
 
@@ -107,8 +112,8 @@ export function watchSelectPlans(journal: ReadJournal, plansDir: string): string
   }
 }
 
-/** Refuse unsafe SQLite sidecars before opening a receipt transaction. */
+/** Refuse unsafe lock files before opening a receipt transaction. */
 export function requireSafeReceiptLocks(ledger: string): void {
-  deferOnUnsafeSidecars(reviewsLockPath(ledger));
-  deferOnUnsafeSidecars(ledger + LEDGER_LOCK);
+  deferOnUnsafeLock(reviewsLockPath(ledger));
+  deferOnUnsafeLock(ledger + LEDGER_LOCK);
 }

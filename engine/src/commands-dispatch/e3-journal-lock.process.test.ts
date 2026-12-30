@@ -155,7 +155,7 @@ void test("E3 pre-lock read: disjoint ledger and git writes incur 0 reloads and 
   });
 });
 
-void test("E3 retries once on a relevant write then succeeds, and falls back after 3 conflicts", () => {
+void test("E3 retries once on a relevant write then succeeds, and skips serialization on host changes", () => {
   withBox({ name: "retry-once", ledger: lines(receipt()) }, (box, env) => {
     const ledger = join(box.home, "ledger.jsonl");
     const reloads: [number, boolean][] = [];
@@ -174,7 +174,7 @@ void test("E3 retries once on a relevant write then succeeds, and falls back aft
     assert.equal(res.exitCode, 0);
     assert.deepEqual(reloads, [[1, false]]);
     assert.equal(lockMeter.attempts, 2);
-    assert.ok(lockMeter.waitMs > 0);
+    assert.equal(lockMeter.waitMs, 0);
   });
 
   withBox({ name: "fallback-3", ledger: lines(receipt()) }, (box, env) => {
@@ -195,19 +195,17 @@ void test("E3 retries once on a relevant write then succeeds, and falls back aft
         },
       },
     );
-    assert.equal(res.status, "handled");
-    assert.equal(res.exitCode, 0);
+    assert.deepEqual(res, { status: "defer", reason: "the ledger changed meanwhile" });
     assert.deepEqual(reloads, [
       [1, false],
       [2, false],
-      [3, true],
     ]);
-    assert.equal(reads.at(-1), true, "serialized fallback must read inside lock");
-    assert.equal(lockMeter.attempts, 4);
+    assert.deepEqual(reads, [false, false, false]);
+    assert.equal(lockMeter.attempts, 3);
   });
 });
 
-void test("E3 archived receipt matches Python and never persists governance cache on defer", () => {
+void test("E3 archived receipt matches Python and never persists governance cache on a defer or hold", () => {
   const archiveName = "ledger.jsonl.archive-0000000000000001";
   const argv = flags();
   const res = withBox(
@@ -225,15 +223,20 @@ void test("E3 archived receipt matches Python and never persists governance cach
     },
   );
 
-  withBox(
-    { name: "archive-defer", ledger: "", files: { [archiveName]: lines(receipt(), ...rounds(3)) } },
-    (box, env) => {
+  const decided = round({ event: "review-cap", decision: "final-review" });
+  for (const [status, extra] of [
+    ["defer", [decided]],
+    ["handled", []],
+  ] as const) {
+    const files = { [archiveName]: lines(receipt(), ...rounds(3), ...extra) };
+    withBox({ name: `archive-${status}`, ledger: "", files }, (box, env) => {
       const cacheFile = cachePathForArchive(join(box.home, archiveName), box.env);
       const out = runHooked(argv, env);
-      assert.equal(out.status, "defer");
+      assert.equal(out.status, status);
+      if (out.status === "handled") assert.equal(out.exitCode, 3);
       if (cacheFile !== undefined) assert.equal(existsSync(cacheFile), false);
-    },
-  );
+    });
+  }
 });
 
 void test("E3 GIT_EDITOR and GIT_PAGER stay native via watchPlainGit and match Python", () => {
@@ -346,7 +349,7 @@ void test("E3 a journal defer keeps its own reason", () => {
   });
 });
 
-void test("E3 foreign row carrying commit SHAs rebuilds under the lock instead of trusting pre-lock object checks", () => {
+void test("E3 foreign commit SHAs use journaled object checks outside the lock", () => {
   withBox(
     {
       name: "foreign-sha",
@@ -365,13 +368,9 @@ void test("E3 foreign row carrying commit SHAs rebuilds under the lock instead o
       const res = runHooked(flags(), env, {
         onReload: (attempt, ser) => reloads.push([attempt, ser]),
       });
-      assert.equal(res.status, "handled");
+      assert.equal(res.status, "handled", JSON.stringify(res));
       assert.equal(res.exitCode, 0);
-      assert.equal(
-        reloads.some(([, ser]) => ser),
-        true,
-        `expected a serialized reload under reviews.lock.sqlite, got ${JSON.stringify(reloads)}`,
-      );
+      assert.deepEqual(reloads, []);
     },
   );
 });

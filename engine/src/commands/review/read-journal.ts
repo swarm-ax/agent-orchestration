@@ -154,7 +154,37 @@ function resolveTarget(abs: string): MissingSnap | TargetHit {
   if (ts === undefined) deferNow("symlink unreadable");
   return { kind: "target", ltag, link, st: ts };
 }
-export function probeFile(abs: string, maxB = DEFAULT_JOURNAL_MAX_FILE_BYTES): FileSnap {
+const CHANGED = new Set([
+  "archive changed during scan",
+  "file changed during read",
+  "file changed on open",
+  "file truncated during read",
+  "invalid archive segment",
+  "ledger changed",
+  "ledger changed before scan",
+  "ledger layout changed during scan",
+  "ledger parent appeared",
+  "ledger rewritten during scan",
+  "ledger rotated while reading",
+  "path identity changed during read",
+  "review archive disappeared",
+  "symlink changed",
+  "the ledger changed meanwhile",
+]);
+export const changedWhileRead = (error: unknown): boolean =>
+  CHANGED.has(deferralReason(error) ?? "");
+export function rereadOnce<T>(read: () => T): T {
+  try {
+    return read();
+  } catch (error) {
+    if (!changedWhileRead(error)) throw error;
+    return read();
+  }
+}
+
+export const probeFile = (abs: string, maxB = DEFAULT_JOURNAL_MAX_FILE_BYTES): FileSnap =>
+  rereadOnce(() => probeFileOnce(abs, maxB));
+function probeFileOnce(abs: string, maxB: number): FileSnap {
   const r = resolveTarget(abs);
   if (r.kind !== "target") return r;
   if (!r.st.isFile()) deferNow("not a regular file");
@@ -174,7 +204,8 @@ export function probeFile(abs: string, maxB = DEFAULT_JOURNAL_MAX_FILE_BYTES): F
     sig,
   };
 }
-export function probeDir(abs: string): DirSnap {
+export const probeDir = (abs: string): DirSnap => rereadOnce(() => probeDirOnce(abs));
+function probeDirOnce(abs: string): DirSnap {
   const r = resolveTarget(abs);
   if (r.kind !== "target") return r;
   if (!r.st.isDirectory()) deferNow("not a directory");

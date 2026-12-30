@@ -1,15 +1,23 @@
 // #617 B7a P4c: Node round helpers, strict clock, evidence_store probe, and pre-write Defer guards.
-import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 import { parseAssets, preference } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import {
+  readRegularFile,
+  accessSync,
+  constants,
+  existsSync,
+  statSync,
+} from "../../regular-file.ts";
 import { flagStamp, localStamp } from "../ledger/clock.ts";
 import { skillVersion } from "../ops/usage-store.ts";
 import { deferralReason } from "../shared/result.ts";
 import type { Row } from "./projection.ts";
 import { Defer, isAscii } from "./report-text.ts";
 import type { RoundAssets } from "./round-inputs.ts";
+
+export { stampToNow } from "../ledger/clock.ts";
 
 export { isTelemetry } from "./refs.ts";
 
@@ -81,14 +89,22 @@ export const deferKey = (a: Row): void => {
 export const deferUnsupportedFlags = (a: Row): void => {
   deferKey(a);
   for (const k of DEFER) if (isSet(a[k])) defer(`${k} is not ported`);
-  if (a.merge_from !== undefined && a.merge_from !== null) defer("--merge-from is not ported");
-  if (a.land === true) defer("--land is not ported");
   if (!isSet(a.self_review) && isSet(a.resolves)) defer("--resolves is not ported");
 };
 export const readAssetsFile = (path: string, trackDecimals = false): RoundAssets => {
-  const text = existsSync(path) ? readFileSync(path, "utf8") : "";
+  const text = existsSync(path) ? readRegularFile(path, "utf8") : "";
   const loaded = parseAssets(text, path, undefined, trackDecimals);
   return loaded.ok ? { map: loaded.assets, text } : defer("assets could not be parsed");
 };
 export class Changed extends Defer {}
+/** `run` over evidence read again after the lock: whatever it defers on means the inputs changed. */
+export function rechecked<T>(run: () => T): T {
+  try {
+    return run();
+  } catch (error) {
+    if (deferralReason(error) !== undefined) throw new Changed("review inputs changed");
+    throw error;
+  }
+}
 export type { Admission } from "./round-admission.ts";
+export { localPlan, withoutPython } from "../shared/standalone.ts";

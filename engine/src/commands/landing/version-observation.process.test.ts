@@ -17,6 +17,7 @@ import {
   type Env,
   type Repo,
 } from "./version-fixture.process.test.ts";
+import { unionCases } from "./version-union-fixture.process.test.ts";
 
 type Row = Record<string, unknown>;
 type Call = {
@@ -29,6 +30,8 @@ type Call = {
   resolved?: string;
   subject?: string;
   root?: string;
+  allowRewrite?: boolean;
+  allowUnionConflict?: boolean;
 };
 const SUBJECT = "github.com/team/example#7";
 const PYTHON = `
@@ -43,7 +46,9 @@ def run(call):
     obs.load_objects(row, prior)
     at = obs.v.VersionTarget(*call["at"]) if call.get("at") else None
     new = obs.read(row, obs.v.VersionSource("manual", row["run_id"]), target=at, resolved=call.get("resolved"))
-    return new if call["op"] == "read" or isinstance(new, obs.v.Unavailable) else obs.compare(prior, new)
+    if call["op"] == "read" or isinstance(new, obs.v.Unavailable): return new
+    return obs.compare(prior, new, allow_rewrite=bool(call.get("allowRewrite")),
+                       **({"allow_union_conflict": True} if call.get("allowUnionConflict") else {}))
 out = [attempt(lambda: run(call)) for call in data]
 `;
 function native(call: Call, root: string, env: Env): unknown {
@@ -57,7 +62,7 @@ function native(call: Call, root: string, env: Env): unknown {
   const at = call.at ? { ref: call.at[0], tip: call.at[1], remote: call.at[2] } : null;
   const source = { kind: "manual", identifier: row.run_id as string } as const;
   const now = obs.read(row, source, at, call.resolved);
-  return op === "read" || now.tag === "unavailable" ? now : obs.compare(prior, now);
+  return op === "read" || now.tag === "unavailable" ? now : obs.compare(prior, now, call);
 }
 type Shown = {
   kind?: string;
@@ -502,4 +507,92 @@ void test("seeded commit graphs compare as in Python", (t) => {
   for (const kind of ["identical", "patch-changed", "base-update-preserving-patch", "unknown"])
     assert.ok((kinds.get(kind) ?? 0) > 0, `${kind} ${JSON.stringify([...kinds])}`);
   t.diagnostic(JSON.stringify([...kinds]));
+});
+
+void test("base rewrite with allowRewrite matches Python across stacked, rollback, disjoint and error cases", (t) => {
+  const repo = repository(t);
+  const c = repo.commit;
+  const root = c({ a: LINES, p: "0\n", z: "0\n" });
+  const p2 = c({ a: LINES, p: "2\n", z: "0\n" }, c({ a: LINES, p: "1\n", z: "0\n" }, root));
+  const child = c({ a: LINES + "child\n", p: "2\n", z: "0\n" }, p2);
+  const sq = c({ a: LINES, p: "2\n", z: "1\n" }, root);
+  const rebased = c({ a: LINES + "child\n", p: "2\n", z: "1\n" }, sq);
+  const edited = c({ a: LINES + "child!\n", p: "2\n", z: "1\n" }, sq);
+  const ovB = c({ a: "other\n", p: "2\n", z: "0\n" }, root);
+  const ovH = c({ a: LINES + "child\n", p: "2\n", z: "0\n" }, ovB);
+  const mB = c({ a: LINES, p: "2\n", z: "2\n" }, c({ a: LINES, p: "0\n", z: "2\n" }, root), p2);
+  const mH = c({ a: LINES + "child\n", p: "2\n", z: "2\n" }, mB);
+  const rollH = c({ a: LINES + "child\n", p: "0\n", z: "0\n" }, root);
+  const orpB = c({ a: LINES, p: "2\n", z: "0\n" });
+  const orpH = c({ a: LINES + "child\n", p: "2\n", z: "0\n" }, orpB);
+  const row = (base: string, head: string, more: Row = {}): Row => ({
+    base,
+    head,
+    run_id: "r",
+    ...more,
+  });
+  const prior = row(p2, child);
+  const pT = row(p2, child, { version_target: ["feat/parent", p2, null] });
+  const rw = "base-rewrite-preserving-patch";
+  const cases: [
+    string,
+    string,
+    string,
+    Row,
+    [string, string, string | null] | undefined,
+    boolean,
+    string,
+  ][] = [
+    ["squash opt-in", sq, rebased, prior, undefined, true, rw],
+    ["squash default", sq, rebased, prior, undefined, false, "patch-changed"],
+    ["retarget squash opt-in", sq, rebased, pT, ["main", sq, null], true, rw],
+    ["retarget squash default", sq, rebased, pT, ["main", sq, null], false, "patch-changed"],
+    ["retarget merge opt-in", mB, mH, pT, ["main", mB, null], true, rw],
+    ["retarget merge default", mB, mH, pT, ["main", mB, null], false, "patch-changed"],
+    ["rollback", root, rollH, prior, undefined, true, "patch-changed"],
+    ["disjoint", orpB, orpH, prior, undefined, true, "patch-changed"],
+    ["overlap", ovB, ovH, prior, undefined, true, "patch-changed"],
+    ["1-byte edit", sq, edited, prior, undefined, true, "patch-changed"],
+  ];
+  for (const [name, b, h, pr, at, allowRewrite, expected] of cases)
+    assert.equal(
+      agree(repo, { op: "record", row: row(b, h), prior: pr, at, allowRewrite }).kind,
+      expected,
+      name,
+    );
+  assert.equal(agree(repo, { op: "preserves", row: row(sq, rebased), prior }), false);
+  const on = (w: string, then: string) => `case " $* " in *"${w}"*) ${then};; esac`;
+  const rec = (pr: Row, env?: Env) =>
+    agree(repo, { op: "record", row: row(sq, rebased), prior: pr, allowRewrite: true }, env).error
+      ?.missing;
+  assert.equal(
+    rec(prior, repo.shim("no-mb", on("--merge-base=", "exit 129"))),
+    "explicit merge-base replay",
+  );
+  assert.equal(rec(row("a".repeat(40), child)), "reviewed commits");
+  assert.equal(
+    rec(prior, repo.shim("rev-err", on(`--is-ancestor ${sq} ${p2}`, "exit 128"))),
+    "base ancestry",
+  );
+  assert.equal(
+    rec(prior, repo.shim("cm-err", on(`merge-base ${p2} ${sq}`, "exit 128"))),
+    "base ancestry",
+  );
+});
+
+void test("union conflict opt-in and rejection cases match Python", (t) => {
+  const repo = repository(t);
+  for (const { name, base, head, prior, expected, env, at } of unionCases(repo)) {
+    const row = { base, head, run_id: "updated" };
+    const options = { allowRewrite: true, allowUnionConflict: true };
+    assert.equal(
+      agree(repo, { op: "record", row, prior, at, ...options }, env).kind,
+      expected,
+      name,
+    );
+    if (expected === "base-update-union-conflict" && name !== "non-UTF8 path") {
+      assert.equal(agree(repo, { op: "record", row, prior }).kind, "patch-changed", name);
+      assert.equal(agree(repo, { op: "preserves", row, prior }), false, name);
+    }
+  }
 });

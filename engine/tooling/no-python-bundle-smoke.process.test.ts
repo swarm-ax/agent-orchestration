@@ -10,7 +10,17 @@ import { fileURLToPath } from "node:url";
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/u, "");
 const script = join(repoRoot, "engine/tooling/no-python-bundle-smoke.ts");
 const defaultLauncher = join(repoRoot, "skills/agent-orchestration/scripts/orch");
-const defaultBundle = join(repoRoot, "skills/agent-orchestration/scripts/engine.mjs");
+const buildRoot = fs.mkdtempSync(join(tmpdir(), "ao-smoke-bundle-"));
+process.on("exit", () => {
+  fs.rmSync(buildRoot, { recursive: true, force: true });
+});
+const defaultBundle = join(buildRoot, "engine.mjs");
+const build = spawnSync(process.execPath, ["tooling/build-node-bundle.ts", defaultBundle], {
+  cwd: join(repoRoot, "engine"),
+  encoding: "utf8",
+  timeout: 60_000,
+});
+assert.equal(build.status, 0, build.stderr);
 
 function makeTmp(prefix: string): string {
   return fs.mkdtempSync(join(tmpdir(), prefix));
@@ -58,7 +68,8 @@ function runSmoke(
     process.execPath,
     [
       script,
-      ...(opts.bundle === undefined ? [] : ["--bundle", opts.bundle]),
+      "--bundle",
+      opts.bundle ?? defaultBundle,
       ...(opts.launcher === undefined ? [] : ["--launcher", opts.launcher]),
     ],
     { encoding: "utf8", env, timeout: opts.timeout ?? 30_000 },
@@ -593,5 +604,3 @@ void test("contract: rejects invalid AO_SMOKE_TIMEOUT_MS and target", (t) => {
     assert.match(ctx.out, /Invalid AO_SMOKE_TIMEOUT_(?:MS|TARGET)/u);
   }
 });
-
-assert.ok(defaultBundle.endsWith("engine.mjs"));

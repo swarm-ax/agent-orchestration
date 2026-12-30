@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { spawnExec } from "../../../core/entry.ts";
+import { landCheckCmd } from "../entry-p9b.ts";
 import { runPy } from "../node-compositor-fixture.test.ts";
-import { landCheckCmd } from "../node-compositor.ts";
 
 const target = "github.com/org/demo#7";
 function withLanding(run: (fx: ReturnType<typeof landingFixture>) => void, queue = false) {

@@ -106,6 +106,21 @@ const readRows = (p: string): Row[] =>
           return rest;
         });
 
+/** A TS row without the `paths` Python never writes (#618), after checking its shape and trigger. */
+function withoutPaths({ paths, ...row }: Row): Row {
+  if (paths === undefined) return row;
+  const list = paths as string[];
+  assert.ok(
+    list.length > 0 && list.length <= 64 && list.every((p) => typeof p === "string" && p !== ""),
+  );
+  assert.deepEqual(list, [...new Set(list)].sort());
+  assert.ok(row.event === "review-round" && row.result !== "clean");
+  const classes = row.finding_classes as Record<string, number>;
+  const blocking = ["regression-vs-base", "security", "data-loss", "false-pass", "hang"];
+  assert.ok(blocking.some((kind) => (classes[kind] ?? 0) > 0));
+  return row;
+}
+
 function seedLines(bucket: number, ref: string, d: ShardData): string {
   const { base, head } = d.repo;
   const id = refIdentity("demo", ref);
@@ -300,7 +315,7 @@ function evalOp(m: OpMeta, cwd: string, py: { rc: number; stdout: string }): Eva
     py.stdout.replaceAll(m.pyLedger, "<L>"),
     tsStdout.replaceAll(m.tsLedger, "<L>"),
   ];
-  const [pyR, tsR] = [readRows(m.pyLedger), readRows(m.tsLedger)];
+  const [pyR, tsR] = [readRows(m.pyLedger), readRows(m.tsLedger).map(withoutPaths)];
   const same = tsRc === py.rc && tsN === pyN && JSON.stringify(tsR) === JSON.stringify(pyR);
   return {
     kind: "ok",

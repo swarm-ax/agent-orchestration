@@ -12,7 +12,6 @@ import { PyValueError } from "../landing/forge/errors.ts";
 import { CORRECTION_DISABLED, recordedRef } from "./cap-flow.ts";
 import type { CapHistory } from "./cap-flow.ts";
 import { correctionEnabled, ordinaryBudget } from "./outcome.ts";
-import type { ReviewOptions } from "./outcome.ts";
 import { truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
 import { capOutcome, pendingCorrection, reportCapDecision } from "./report-cap.ts";
@@ -125,7 +124,11 @@ interface Seen {
 /** `ordinary_budget`, its policy repair raised as Python's ValueError. */
 function budget(rounds: readonly Row[], options: Row) {
   try {
-    return ordinaryBudget(rounds, options as unknown as ReviewOptions);
+    return ordinaryBudget(rounds, {
+      max_rounds: options.max_rounds as number,
+      round_counting:
+        typeof options.round_counting === "string" ? options.round_counting : undefined,
+    });
   } catch (error) {
     if (error instanceof TypeError || !(error instanceof Error)) throw error;
     throw new PyValueError(error.message);
@@ -186,7 +189,9 @@ function corrected(turn: CapTurn, seen: Seen, hooks: DecideHooks): Seen | Planne
     return said(3, `run ${capCommand(turn, seen.ref)} ${range}`);
   }
   const cycle = hooks.replayCycle(seen.ref, seen.history, seen.options);
-  const { slot, final } = cycle;
+  const { slot } = cycle;
+  const closeRound = seen.history.rounds.findLast((r) => r.cap_decision === "close-and-redesign");
+  const final = closeRound ?? cycle.final;
   if (truthy(final)) {
     // Python marks a cycle changed only without a verdict; with one it would append and go on.
     if (cycle.changed) throw new Defer("a changed correction cycle has a final verdict");

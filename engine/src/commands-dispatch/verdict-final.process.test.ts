@@ -11,13 +11,15 @@ import {
   flags,
   identity,
   lines,
-  NOW,
+  paused,
+  pull,
   receipt,
   ref,
   round,
   rounds,
   runCases,
   sandbox,
+  shasOf,
   type Case,
   type Checkout,
   type Fields,
@@ -25,50 +27,6 @@ import {
 
 const ONCE = '- Review-options: {"post_cap_fix_review": "once"}\n';
 const WITH_ONCE = `## Orchestration\n\n- Repo-name: r\n${ONCE}`;
-
-/** A pull request: `base` on the default branch Python finds without asking the remote, `head` on
- * top of it. */
-function pull({ commit, git }: Checkout, policy?: string): { base: string; head: string } {
-  if (policy !== undefined) commit("AGENTS.md", policy);
-  commit("note.txt", "x");
-  git("update-ref", "refs/remotes/origin/main", "HEAD");
-  git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
-  const base = git("rev-parse", "HEAD");
-  commit("note.txt", "y");
-  return { base, head: git("rev-parse", "HEAD") };
-}
-
-/** The commits `pull` makes, which fixed dates and authors make the same in every sandbox. */
-function shasOf(built: (repo: Checkout) => { base: string; head: string } = pull): {
-  base: string;
-  head: string;
-} {
-  const folder = mkdtempSync("/tmp/dispatch-final-");
-  const env = {
-    PATH: process.env.PATH,
-    HOME: folder,
-    GIT_AUTHOR_DATE: NOW,
-    GIT_COMMITTER_DATE: NOW,
-  };
-  const git = (...args: string[]): string => {
-    const author = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
-    return spawnSync("git", ["-C", folder, ...author, ...args], {
-      env,
-      encoding: "utf8",
-    }).stdout.trim();
-  };
-  git("init", "-q");
-  const commit = (file: string, text: string): void => {
-    writeFileSync(join(folder, file), text);
-    git("add", file);
-    git("commit", "-qm", "policy", "--allow-empty");
-  };
-  try {
-    return built({ work: folder, git, commit });
-  } finally {
-    rmSync(folder, { recursive: true, force: true });
-  }
-}
 
 const EMPTY_VERSION = "## Orchestration\n\n- Repo-name: r\n- Skill-version:\n";
 const CLEAN = "## Orchestration\n\n- Repo-name: r\n";
@@ -132,6 +90,7 @@ const observed = (withRunFlag: boolean): Case => {
   });
   return made({
     name: `final review with observed T3 launch (${withRunFlag ? "explicit" : "inferred"} run)`,
+    files: { "ledger.jsonl.gates.json": "{}" },
     args: [...args, "--repo-dir", ".", "--observed", "observed.json"],
     prepare(repo) {
       fetched(repo);
@@ -141,9 +100,10 @@ const observed = (withRunFlag: boolean): Case => {
           structuredContent: {
             childRunId: withRunFlag ? "run-1" : "observed-run",
             childThreadId: "observed-worker",
+            ...(!withRunFlag ? { executedModel: "claude-opus-5-5" } : {}),
             modelSelection: {
               providerInstanceId: "claude",
-              model: "claude-opus-5-5",
+              model: withRunFlag ? "claude-opus-5-5" : undefined,
               options: [
                 { id: "effort", value: "high" },
                 { id: "fastMode", value: false },
@@ -155,6 +115,29 @@ const observed = (withRunFlag: boolean): Case => {
     },
   });
 };
+
+const directFinal = {
+  ...observed(false),
+  name: "observed final without selection",
+  ledger: lines(...rounds(3), cap()),
+  args: [
+    ...(observed(false).args ?? []).filter((value) => !["--selection", "sel-1"].includes(value)),
+    "--expected",
+    "claude:claude-opus-5-5@high",
+    "--role",
+    "reviewer",
+  ],
+};
+
+function advance({ git }: Checkout, fork: string): string {
+  const moved = git("commit-tree", `${fork}^{tree}`, "-p", fork, "-m", "advance");
+  git("update-ref", "refs/remotes/origin/main", moved);
+  return moved;
+}
+const forked = shasOf((repo) => {
+  const pulled = pull(repo);
+  return { base: advance(repo, pulled.base), head: pulled.head };
+});
 
 const urlRef = "https://github.com/o/r/pull/12";
 const urlIdentity = { ...identity, proof: { fetch: "github.com/o/r", route: "pull" } };
@@ -221,6 +204,42 @@ const cases: Case[] = [
   }),
   observed(true),
   observed(false),
+  directFinal,
+  {
+    ...directFinal,
+    name: "base Python rewrites without selection",
+    ledger: lines(...rounds(3), cap(forked)),
+    args: directFinal.args.map(
+      (value) => ({ [base]: forked.base, [head]: forked.head })[value] ?? value,
+    ),
+    prepare(repo: Checkout) {
+      directFinal.prepare?.(repo);
+      advance(repo, base);
+    },
+    defers: true,
+    refused: true,
+  },
+  {
+    ...directFinal,
+    name: "already claimed without selection",
+    ledger: lines(...rounds(3), cap({ worker_run: "other", selection: null, exact_run: true })),
+    defers: true,
+    refused: true,
+  },
+  {
+    ...directFinal,
+    name: "paused final without selection",
+    files: paused("item A", "#12"),
+    defers: true,
+    refused: true,
+  },
+  {
+    ...directFinal,
+    name: "missing final decision without selection",
+    ledger: "",
+    defers: true,
+    refused: true,
+  },
   made({ name: "a final review" }),
   made({ name: "with its repository", args: [...final(), "--repo-dir", "."] }),
   made({
@@ -466,5 +485,41 @@ await test("unmodeled URL processes match Python after deferring", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  }
+});
+
+await test("a competing final claim invalidates an unselected dispatch before it writes", () => {
+  const dir = mkdtempSync("/tmp/dispatch-final-race-");
+  try {
+    const box = sandbox(directFinal, dir);
+    const args = directFinal.args;
+    let after;
+    const result = runDispatchCheck(
+      args,
+      {
+        cwd: box.cwd,
+        repoRoot: box.work,
+        assetsPath: box.env.AGENT_ORCHESTRATION_ASSETS,
+        env: box.env,
+      },
+      {
+        beforeLock() {
+          const { status, stdout, stderr } = box.python(args);
+          assert.deepEqual(
+            { status, stdout, stderr },
+            {
+              status: 0,
+              stdout: "dispatch-check: ok\naction: none; dispatch verified\n",
+              stderr: "",
+            },
+          );
+          after = box.state();
+        },
+      },
+    );
+    assert.equal(result.status, "defer");
+    assert.deepEqual(box.state(), after);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

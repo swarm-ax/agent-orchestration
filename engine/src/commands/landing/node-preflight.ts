@@ -83,10 +83,12 @@ export function nodeMergeChainPorts(
     realpath: (p) => files.realpath(f.expandUser(p, o.env)),
     makedirs: (d) => files.makedirs(d),
     lock: (lp, w) => {
-      locks.lock<number>(lp, () => {
+      const work = (): number => {
         w();
         return 0;
-      });
+      };
+      if (rc?.recheckPorts) rc.recheckPorts.lock<number>(undefined, work);
+      else locks.lock<number>(lp, work);
     },
     recheck: (_lp, dl, s) => f.recheckLedger(rc?.a ?? {}, rc?.recheckPorts, dl ?? undefined, s),
     appendLedger,

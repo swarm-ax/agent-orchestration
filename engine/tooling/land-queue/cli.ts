@@ -1,20 +1,53 @@
 import { spawnSync } from "node:child_process";
-import { parseArgs } from "node:util";
+import { parseArgs, promisify } from "node:util";
 
-import { admit } from "./admission.ts";
-import { git, isSha } from "./git-ops.ts";
+import { admit, withAncestors } from "./admission.ts";
+import { git, isSha, redact } from "./git-ops.ts";
 import { createGitHub, type GitHub } from "./github.ts";
-import { readWal, type QueueWal } from "./state.ts";
+import { computeQueueMetrics, formatQueueMetrics, isMeasured } from "./metrics.ts";
+import {
+  DEFAULT_REQUIRED_PR_CHECKS,
+  evaluatePrChecks,
+  formatPrChecksPendingNote,
+  formatPrChecksRejection,
+} from "./pr-checks.ts";
+import { readWal, type ActiveWal, type ProbeSlot, type QueueWal } from "./state.ts";
 import { DEFAULT_CONFIG, type PullSnapshot } from "./types.ts";
-export type CliDeps = {
-  github: Pick<GitHub, "pull" | "openPulls" | "setBody" | "addLabel" | "removeLabel">;
+import { waitForQueue, type WaitDeps } from "./wait.ts";
+
+export type CliDeps = Omit<WaitDeps, "github"> & {
+  github: Pick<
+    GitHub,
+    | "pullRest"
+    | "pullStatusRest"
+    | "failureCommentsRest"
+    | "openPullsRest"
+    | "unresolvedThreadCount"
+    | "queuedAtRest"
+    | "setBody"
+    | "addLabel"
+    | "removeLabel"
+    | "wakeWorkflow"
+    | "checkRunsRest"
+    | "workflowRunsRest"
+    | "runJobsRest"
+    | "mergedPullsSinceRest"
+  >;
+  repo: string;
   readState?: (() => QueueWal | null) | undefined;
-  out: (line: string) => void;
+  requiredPrChecks?: readonly string[] | undefined;
 };
+const USAGE =
+  "usage: enqueue <pr> --head <sha> [--urgent] | withdraw <pr> | status [--json] | metrics [--hours <n>] [--json] | wait <pr>... [--head <sha>] [--interval <sec>] [--timeout <sec>] [--json]\n" +
+  "wait exit codes: merged=0 ejected=1 error=2 head-changed=3 withdrawn=4 closed=5 timeout=8";
+type RestPull = Awaited<ReturnType<GitHub["pullRest"]>>;
+const WORKFLOW = "land-queue.yml";
+const MAX_HOURS = 168;
+const JOB_READS = 6;
 const { landLabel: LAND, urgentLabel: URGENT, defaultBranch } = DEFAULT_CONFIG;
-const queueLabels = ({ labels }: PullSnapshot) =>
+const queueLabels = ({ labels }: RestPull) =>
   labels.filter((name) => [LAND, URGENT].includes(name.toLowerCase()));
-const isUrgent = ({ labels }: PullSnapshot) => labels.some((l) => l.toLowerCase() === URGENT);
+const isUrgent = ({ labels }: RestPull) => labels.some((l) => l.toLowerCase() === URGENT);
 const since = ({ queuedAt }: PullSnapshot) => (Number.isNaN(queuedAt) ? Infinity : queuedAt);
 const ghToken = () => {
   const run = spawnSync("gh", ["auth", "token", "--hostname", "github.com"], { timeout: 5_000 });
@@ -34,21 +67,58 @@ export function parseGitHubRepo(url: string): string {
   const scp = /^git@github\.com:([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/u.exec(url)?.[1];
   return scp ?? SLUG.exec(path)?.[1] ?? "";
 }
-const withRequeues = (pull: PullSnapshot, wal?: QueueWal | null): PullSnapshot => ({
-  ...pull,
-  requeueCount: wal?.requeueCounts[`${pull.number}:${pull.headSha}`] ?? 0,
-});
+const requeues = ({ number, headSha }: RestPull, wal?: QueueWal | null) =>
+  wal?.requeueCounts[`${number}:${headSha}`] ?? 0;
+async function wake(
+  { github, repo, out }: CliDeps,
+  needed = () => Promise.resolve(true),
+): Promise<number> {
+  try {
+    if ((await needed()) && (await github.wakeWorkflow(WORKFLOW, defaultBranch)) === "dispatched")
+      out(`dispatched: ${WORKFLOW} ref=${defaultBranch}`);
+    return 0;
+  } catch (error) {
+    const retry = `gh workflow run ${WORKFLOW} --repo ${repo} --ref ${defaultBranch}`;
+    out(`error: queue not woken; action: ${retry} (${redact(String(error))})`);
+    return 1;
+  }
+}
+const isIdle = (wal: QueueWal | null | undefined) =>
+  (wal ?? null) === null || wal?.batchId === null;
+const describe = (batch: ActiveWal | ProbeSlot) => {
+  const lane = "lane" in batch ? ` lane=${batch.lane}` : "";
+  const pulls = batch.pulls.flatMap((p) => (p.external ? [] : [`#${p.number}`])).join();
+  return `${batch.batchId}${lane} base=${batch.baseSha} candidate=${batch.candidateSha} run=${batch.validationRunId ?? "-"} pulls=${pulls}`;
+};
+const othersIdle = async ({ github, readState }: CliDeps, number: number) =>
+  isIdle(readState?.()) &&
+  (await github.openPullsRest()).some((o) => o.number !== number && queueLabels(o).length > 0);
 async function enqueue(deps: CliDeps, n: number, head: string, label: string) {
   const { github, readState, out } = deps;
-  const pull = withRequeues(await github.pull(n), readState?.());
+  const pull = await github.pullRest(n);
   const rest = pull.body.replaceAll(/<!--\s*ao-land-head\b(?:(?!<!--)[\s\S])*?-->/gu, "").trimEnd();
   const body = `${rest}${rest ? "\n\n" : ""}<!-- ao-land-head: ${head} -->`;
   const candidate = { ...pull, body, labels: [...pull.labels, label] };
-  const others = pull.baseRef === defaultBranch ? [] : await github.openPulls();
-  const stack = [...others.filter((other) => other.number !== n), candidate];
+  const open = pull.baseRef === defaultBranch ? [] : await github.openPullsRest();
+  const others = open.filter((other) => other.number !== n);
+  const wal = readState?.();
+  const stack: PullSnapshot[] = await Promise.all(
+    withAncestors([candidate], [...others, candidate]).map(async (item) => ({
+      ...item,
+      unresolvedThreadCount: await github.unresolvedThreadCount(item.number),
+      requeueCount: requeues(item, wal),
+      queuedAt: NaN,
+    })),
+  );
   const reason = admit(stack).ejected.find((item) => item.number === n)?.reason;
   if (reason !== undefined) {
     out(`rejected: #${n} ${reason}`);
+    return 1;
+  }
+  const required = deps.requiredPrChecks ?? DEFAULT_REQUIRED_PR_CHECKS;
+  const checks = evaluatePrChecks(await github.checkRunsRest(head), required);
+  if (checks.status === "failed") {
+    for (const line of formatPrChecksRejection(n, head, deps.repo, checks.failed)) out(line);
     return 1;
   }
   if (body !== pull.body) await github.setBody(n, body);
@@ -56,13 +126,33 @@ async function enqueue(deps: CliDeps, n: number, head: string, label: string) {
     await github.removeLabel(n, other);
   await github.addLabel(n, label);
   out(`enqueued: #${n} head=${head} label=${label}`);
-  return 0;
+  if (checks.status === "pending") out(formatPrChecksPendingNote(n, checks.pending));
+  const code = await wake(deps);
+  if (code === 0)
+    out(
+      `next: run in background: node engine/tooling/land-queue/cli.ts wait ${n} --head ${head} (stop watching #${n} in other PR-watch tools)`,
+    );
+  return code;
 }
 async function status({ github, readState, out }: CliDeps, json: boolean) {
   const wal = readState?.();
-  const pulls = (await github.openPulls()).map((pull) => withRequeues(pull, wal));
+  const open = await github.openPullsRest();
+  const labelled = open.filter((pull) => queueLabels(pull).length > 0);
+  const pulls: PullSnapshot[] = await Promise.all(
+    withAncestors(labelled, open).map(async (pull) => ({
+      ...pull,
+      unresolvedThreadCount: await github.unresolvedThreadCount(pull.number).catch(() => NaN),
+      requeueCount: requeues(pull, wal),
+      queuedAt: labelled.includes(pull) ? await github.queuedAtRest(pull.number) : NaN,
+    })),
+  );
   const { waiting, ejected } = admit(pulls);
   const reasons = new Map([...waiting, ...ejected].map((item) => [item.number, item.reason]));
+  const stateOf = ({ number, unresolvedThreadCount }: PullSnapshot) => {
+    const reason = reasons.get(number) ?? "ready";
+    const unverified = reason === "unresolved-threads" && Number.isNaN(unresolvedThreadCount);
+    return unverified ? "unverified-threads" : reason;
+  };
   const rank = (pull: PullSnapshot) => (isUrgent(pull) ? 0 : 1);
   const queued = pulls
     .filter((pull) => queueLabels(pull).length > 0)
@@ -72,22 +162,66 @@ async function status({ github, readState, out }: CliDeps, json: boolean) {
       head: pull.headSha,
       base: pull.baseRef,
       priority: isUrgent(pull) ? "urgent" : "normal",
-      state: reasons.get(pull.number) ?? "ready",
+      state: stateOf(pull),
     }));
   const batch = wal && wal.batchId !== null ? wal : null;
   if (json) {
     out(JSON.stringify({ active: wal === undefined ? "unknown" : batch, queued }));
     return 0;
   }
-  const active =
-    batch &&
-    `${batch.batchId} base=${batch.baseSha} candidate=${batch.candidateSha} run=${batch.validationRunId ?? "-"} pulls=${batch.pulls.flatMap((p) => (p.external ? [] : [`#${p.number}`])).join()}`;
-  out(`active: ${active ?? (wal === undefined ? "unknown" : "none")}`);
+  const none = wal === undefined ? "unknown" : "none";
+  if (batch === null) out(`active: ${none}`);
+  else
+    for (const item of batch.version === 2 ? batch.probes : [batch])
+      out(`active: ${describe(item)}`);
   out(`queued: ${queued.length}`);
   for (const q of queued) out(`#${q.number} ${q.priority} base=${q.base} ${q.state}`);
   return 0;
 }
+async function metrics(argv: readonly string[], { github, now = Date.now, out }: CliDeps) {
+  const { values } = parseArgs({
+    args: [...argv],
+    options: { hours: { type: "string" }, json: { type: "boolean" } },
+  });
+  const hours = Number(values.hours ?? 24);
+  if (!(hours > 0 && hours <= MAX_HOURS))
+    throw new Error(`--hours must be a number above 0 and at most ${MAX_HOURS}; ${USAGE}`);
+  const nowMs = now();
+  const startMs = nowMs - hours * 3_600_000;
+  const sinceIso = new Date(startMs).toISOString();
+  const [{ runs, truncated }, mergedPulls] = await Promise.all([
+    github.workflowRunsRest(WORKFLOW, sinceIso, new Date(nowMs).toISOString()),
+    github.mergedPullsSinceRest(sinceIso, defaultBranch),
+  ]);
+  const jobsByRunId = new Map<number, Awaited<ReturnType<GitHub["runJobsRest"]>>>();
+  const pending = runs.filter(
+    (run) => isMeasured(run, startMs, nowMs) && run.conclusion !== "skipped",
+  );
+  const read = async () => {
+    for (let run = pending.pop(); run !== undefined; run = pending.pop())
+      jobsByRunId.set(
+        run.id,
+        await github.runJobsRest(run.id).catch((error: unknown) => {
+          pending.length = 0;
+          throw error;
+        }),
+      );
+  };
+  await Promise.all(Array.from({ length: JOB_READS }, read));
+  const found = computeQueueMetrics({
+    nowMs,
+    hours,
+    runs,
+    jobsByRunId,
+    mergedPulls,
+    truncated,
+  });
+  out(values.json === true ? JSON.stringify(found) : formatQueueMetrics(found));
+  return 0;
+}
 export async function runCli(argv: readonly string[], deps: CliDeps): Promise<number> {
+  if (argv[0] === "wait") return waitForQueue(argv.slice(1), deps, USAGE);
+  if (argv[0] === "metrics") return metrics(argv.slice(1), deps);
   const { values, positionals } = parseArgs({
     args: [...argv],
     allowPositionals: true,
@@ -102,12 +236,12 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
   if (number !== undefined && command === "enqueue" && isSha(head) && json !== true)
     return enqueue(deps, number, head, urgent === true ? URGENT : LAND);
   if (number !== undefined && command === "withdraw" && flags === "") {
-    for (const label of queueLabels(await deps.github.pull(number)))
+    for (const label of queueLabels(await deps.github.pullRest(number)))
       await deps.github.removeLabel(number, label);
     deps.out(`withdrawn: #${number}`);
-    return 0;
+    return wake(deps, () => othersIdle(deps, number));
   }
-  throw new Error("usage: enqueue <pr> --head <sha> [--urgent] | withdraw <pr> | status [--json]");
+  throw new Error(USAGE);
 }
 if (import.meta.main) {
   try {
@@ -117,8 +251,11 @@ if (import.meta.main) {
     if (repo === "") throw new Error("set GITHUB_REPOSITORY or run inside a GitHub clone");
     process.exitCode = await runCli(process.argv.slice(2), {
       github: createGitHub({ repo, token }),
+      repo,
       readState: url === "origin" ? undefined : () => readWal(process.cwd(), "origin").wal,
       out: (line) => console.log(line),
+      sleep: promisify(setTimeout),
+      now: Date.now,
     });
   } catch (error) {
     console.error(`error: ${error instanceof Error ? error.message : String(error)}`);

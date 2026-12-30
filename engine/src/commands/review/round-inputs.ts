@@ -5,7 +5,12 @@
 // name, the policy and options readers, the reviewed range and what the identity reads are ports.
 import { preference } from "../../core/assets.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { PyOSError, PyUnicodeError, PyValueError } from "../landing/forge/errors.ts";
+import {
+  MergeChainVerificationError,
+  PyOSError,
+  PyUnicodeError,
+  PyValueError,
+} from "../landing/forge/errors.ts";
 import { AppendFailed } from "../ledger/store.ts";
 import { MalformedRowError } from "./ledger-read.ts";
 import type { ReviewOptions } from "./outcome.ts";
@@ -39,6 +44,8 @@ export interface RoundTarget {
     readonly head: string;
     readonly target: readonly [branch: string, tip: string, remote: string | null];
   };
+  /** The full gathered `Target` snapshot for under-lock equality rechecks. */
+  readonly gathered?: unknown;
 }
 
 export interface PolicyPorts {
@@ -154,9 +161,13 @@ export function escalationThreshold(assets: RoundAssets): number {
 const ACCESS = "restore ledger access before recording the review round";
 
 /** The action for what `_review_round`'s `except` clauses catch, or undefined to raise it. */
-export function recordFailure(error: unknown): string | undefined {
+export function recordFailure(error: unknown, print?: (line: string) => void): string | undefined {
   if (error instanceof PyOSError || error instanceof PyUnicodeError) return ACCESS;
   if (error instanceof AppendFailed) return ACCESS;
+  if (error instanceof MergeChainVerificationError) {
+    print?.(`advisory: ${error.diagnostic}`);
+    return error.message;
+  }
   if (error instanceof PyValueError || error instanceof MalformedRowError) return error.message;
   return undefined;
 }

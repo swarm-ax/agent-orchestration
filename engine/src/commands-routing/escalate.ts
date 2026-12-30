@@ -1,9 +1,9 @@
 import { resolve } from "node:path";
 
-import { strip } from "../core/yaml.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { skillFile } from "../skill-dir.ts";
 import { parseFlags, text, type Flags, type Spec } from "./argv.ts";
+import { fix, matchOffer, unpaired } from "./escalate-approved.ts";
 import { runHostedEscalation } from "./escalate-host.ts";
 import {
   badPairs,
@@ -15,14 +15,7 @@ import {
 } from "./inputs.ts";
 import { hasEscalationHost, requireQuietState } from "./quiet-state.ts";
 import { NO_OFFERS } from "./select.ts";
-import {
-  action,
-  deferNow,
-  guarded,
-  handled,
-  type RoutingEnv,
-  type RoutingResult,
-} from "./types.ts";
+import { deferNow, guarded, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
 
 const ESCALATE: Spec = {
   command: "escalate",
@@ -45,9 +38,6 @@ const ESCALATE: Spec = {
   required: ["--role", "--ref", "--current", "--cause", "--available"],
 };
 
-const fix = (problem: string, what: string): RoutingResult =>
-  handled(1, ["error: " + problem, action(`fix ${what} and rerun escalate`)]);
-
 const notInCatalog = (): RoutingResult =>
   fix(
     "--current is not a catalog provider:model@effort",
@@ -67,8 +57,9 @@ function missing(flags: Flags, catalog: models.Catalog): RoutingResult | null {
       "--findings N is required for --cause findings",
       "--findings (required for --cause findings)",
     );
-  if (flags.has("--approved") || text(flags, "--to") !== "")
-    deferNow("--approved and --to need Python");
+  const lookup = models.resolver(catalog);
+  const lone = unpaired(flags.has("--approved"), text(flags, "--to"), lookup);
+  if (lone !== undefined) return lone;
   if (role === "orchestrator")
     return text(flags, "--coordination") === ""
       ? fix(
@@ -90,28 +81,6 @@ function missing(flags: Flags, catalog: models.Catalog): RoutingResult | null {
   );
 }
 
-/** `_match_catalog_offer`: the exact route, or the one offer of that catalog model in the provider. */
-function matchOffer(
-  pairs: readonly string[],
-  lookup: models.Resolve,
-  rung: Rung,
-): "one" | "none" | "ambiguous" {
-  const offers = new Map<string, string>();
-  for (const pair of pairs) {
-    const cut = pair.indexOf(":");
-    const advertised = pair.slice(0, cut);
-    if (advertised.toLowerCase() !== rung.provider.toLowerCase()) continue;
-    const raw = strip(pair.slice(cut + 1));
-    if (advertised === rung.provider || !offers.has(raw)) offers.set(raw, pair);
-  }
-  if (offers.has(rung.model)) return "one";
-  const [model, ambiguous] = lookup(rung.model, false, true);
-  if (model === undefined) return ambiguous ? "ambiguous" : "none";
-  const matches = [...offers.keys()].filter((raw) => lookup(raw, true, true)[0] === model);
-  if (matches.length === 1) return "one";
-  return matches.length > 1 ? "ambiguous" : "none";
-}
-
 /** The refusals that need the bundled catalog; anything that passes them is a decision. */
 function catalogRefusal(
   flags: Flags,
@@ -126,12 +95,12 @@ function catalogRefusal(
     const lacking = missing(flags, catalog);
     if (lacking !== null) return lacking;
     const match = matchOffer(pairs, lookup, rung);
-    if (match === "ambiguous")
+    if (match.ambiguous)
       return fix(
         "--current pair is ambiguous",
         "--current (an exact provider:model@effort from --available)",
       );
-    return match === "none"
+    return match.pair === undefined
       ? fix(
           "--current does not match current discovery",
           "--current or run select with current discovery",

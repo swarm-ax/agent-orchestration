@@ -64,7 +64,7 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
         self.assertIn("timeout-minutes: 15\n", process)
         self.assertIn(
             "    strategy:\n      fail-fast: true\n      matrix:\n"
-            "        shard: ${{ fromJSON(needs.ts-unit-and-gates.outputs.process_shards || '[\"1/4\",\"2/4\",\"3/4\",\"4/4\"]') }}\n",
+            "        shard: ${{ fromJSON(needs.ts-unit-and-gates.outputs.process_shards || '[\"1/8\",\"2/8\",\"3/8\",\"4/8\",\"5/8\",\"6/8\",\"7/8\",\"8/8\"]') }}\n",
             process,
         )
         self.assertIn("AO_PROCESS_SHARD: ${{ matrix.shard }}", process)
@@ -74,15 +74,17 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
         self.assertIn('AO_REQUIRE_ENGINE_SANDBOX: "1"', process)
         self.assertIn("ts-process-queue", jobs)
         queue_process = jobs["ts-process-queue"]
-        self.assertEqual(re.search(r"needs: \[(.+)\]", queue_process)[1].split(", "), ["ts-selection"])
-        self.assertNotIn("ts-unit-and-gates", queue_process)
+        self.assertEqual(
+            re.search(r"needs: \[(.+)\]", queue_process)[1].split(", "), ["ts-selection", "ts-unit-and-gates"]
+        )
         self.assertIn(
-            "if: ${{ github.event_name != 'pull_request' && needs.ts-selection.outputs.run_suite != 'false' }}",
+            "if: ${{ github.event_name != 'pull_request' && needs.ts-selection.outputs.run_suite != 'false'"
+            " && needs.ts-unit-and-gates.result == 'success' }}",
             queue_process,
         )
         self.assertIn("timeout-minutes: 15\n", queue_process)
         self.assertIn(
-            '    strategy:\n      fail-fast: true\n      matrix:\n        shard: ["1/4", "2/4", "3/4", "4/4"]\n',
+            '    strategy:\n      fail-fast: true\n      matrix:\n        shard: ["1/12", "2/12", "3/12", "4/12", "5/12", "6/12", "7/12", "8/12", "9/12", "10/12", "11/12", "12/12"]\n',
             queue_process,
         )
         self.assertIn("defaults: *engine-defaults\n", queue_process)
@@ -157,7 +159,7 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
     @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "requires bash and jq from the workflow runner")
     def test_typescript_required_check_rejects_incomplete_results(self):
         suite_jobs = ("ts-unit-and-gates", "ts-bridge", "ts-process", "ts-process-queue")
-        full_shards = '["1/4","2/4","3/4","4/4"]'
+        full_shards = '["1/8","2/8","3/8","4/8","5/8","6/8","7/8","8/8"]'
         cases = []
         for event, selection, references, shards, full, unit, bridge, process, process_queue, refs in (
             ("pull_request", "true", "false", full_shards, "true", "success", "success", "success", "skipped", "skipped"),
@@ -202,7 +204,7 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "requires bash and jq from the workflow runner")
     def test_zero_shards_passes_in_pr_while_unit_failure_and_non_pr_partial_fail_closed(self):
-        full_shards = '["1/4","2/4","3/4","4/4"]'
+        full_shards = '["1/8","2/8","3/8","4/8","5/8","6/8","7/8","8/8"]'
         ok_skipped = {
             "ts-selection": {"result": "success"},
             "ts-references": {"result": "skipped"},
@@ -236,16 +238,28 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
             ("pull_request", "", "false", ok_pr_ran),
             ("pull_request", full_shards, "", ok_pr_ran),
             ("pull_request", '["1/4","2/4"]', "false", ok_pr_ran),
-            ("pull_request", '["1/5","2/5","3/5","4/5","5/5"]', "false", ok_pr_ran),
+            ("pull_request", json.dumps([f"{i}/9" for i in range(1, 10)]), "false", ok_pr_ran),
+            ("pull_request", json.dumps([f"{i}/12" for i in range(1, 13)]), "false", ok_pr_ran),
+            ("merge_group", json.dumps([f"{i}/13" for i in range(1, 14)]), "true", ok_queue_ran),
             ("pull_request", "[1,2]", "false", ok_pr_ran),
+            ("pull_request", '[] ["1/1"]', "false", ok_pr_ran),
             ("pull_request", "not-json", "false", ok_pr_ran),
         ):
             with self.subTest(rejected=(event, shards, full)):
                 self.assertNotEqual(self.run_aggregate(event, shards, full, results).returncode, 0)
 
+        for event, shards, full, results in (
+            ("pull_request", json.dumps([f"{i}/8" for i in range(1, 9)]), "true", ok_pr_ran),
+            ("merge_group", json.dumps([f"{i}/8" for i in range(1, 9)]), "true", ok_queue_ran),
+            ("merge_group", json.dumps([f"{i}/12" for i in range(1, 13)]), "true", ok_queue_ran),
+        ):
+            with self.subTest(accepted=(event, shards, full)):
+                checked = self.run_aggregate(event, shards, full, results)
+                self.assertEqual(checked.returncode, 0, checked.stderr)
+
     @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "requires bash and jq from the workflow runner")
     def test_queue_aggregator_fails_when_process_queue_or_unit_is_skipped_cancelled_or_failed(self):
-        full_shards = '["1/4","2/4","3/4","4/4"]'
+        full_shards = '["1/8","2/8","3/8","4/8","5/8","6/8","7/8","8/8"]'
         queue_green = {
             "ts-selection": {"result": "success"},
             "ts-references": {"result": "skipped"},
@@ -254,7 +268,12 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
             "ts-process": {"result": "skipped"},
             "ts-process-queue": {"result": "success"},
         }
-        for event in ("merge_group", "push"):
+        for event in ("merge_group", "push", "workflow_dispatch"):
+            with self.subTest(event=event, case="unit-failure-queue-not-started"):
+                res = {**queue_green, "ts-unit-and-gates": {"result": "failure"},
+                       "ts-process-queue": {"result": "skipped"}}
+                for shards, full in ((full_shards, "true"), ("", "")):
+                    self.assertNotEqual(self.run_aggregate(event, shards, full, res).returncode, 0)
             with self.subTest(event=event, case="green"):
                 self.assertEqual(self.run_aggregate(event, full_shards, "true", queue_green).returncode, 0)
             with self.subTest(event=event, case="process-queue-skipped"):
@@ -305,3 +324,37 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
                             self.run_aggregate(event, "", "", bad, run_suite="false", run_references=run_references).returncode,
                             0,
                         )
+
+    @unittest.skipUnless(shutil.which("git") and shutil.which("bash"), "requires bash and git from the workflow runner")
+    def test_knip_fragment_only_change_runs_the_suite(self):
+        step = self.jobs["ts-selection"].split("- name: Check whether the candidate changes suite paths\n", 1)[1]
+        script = textwrap.dedent(step.split("        run: |\n", 1)[1].split("\n      - ", 1)[0])
+        with tempfile.TemporaryDirectory() as scratch:
+            repo, output = Path(scratch, "repo"), Path(scratch, "github-output")
+            repo.mkdir()
+            env = {**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+                   "GIT_AUTHOR_NAME": "Test", "GIT_AUTHOR_EMAIL": "test@example.invalid",
+                   "GIT_COMMITTER_NAME": "Test", "GIT_COMMITTER_EMAIL": "test@example.invalid"}
+
+            def git(*args):
+                return subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True,
+                                      text=True, timeout=10).stdout.strip()
+
+            git("init", "-q")
+            git("commit", "-q", "--allow-empty", "-m", "base")
+            for changed, expected in (("docs/note.md", "false"), ("engine/knip.d/sample.json", "true")):
+                with self.subTest(changed=changed):
+                    base = git("rev-parse", "HEAD")
+                    path = repo / changed
+                    path.parent.mkdir(parents=True)
+                    path.write_text("{}\n")
+                    git("add", "-A")
+                    git("commit", "-qm", changed)
+                    output.unlink(missing_ok=True)
+                    checked = subprocess.run(
+                        ["bash", "-e", "-c", script], cwd=repo, capture_output=True, text=True, timeout=10,
+                        env={**env, "PRIOR": "", "CANDIDATE_BASE": base, "GITHUB_OUTPUT": str(output),
+                             "GITHUB_EVENT_NAME": "pull_request"},
+                    )
+                    self.assertEqual(checked.returncode, 0, checked.stderr)
+                    self.assertIn(f"run_suite={expected}\n", output.read_text())

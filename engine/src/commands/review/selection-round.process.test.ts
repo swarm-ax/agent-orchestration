@@ -171,16 +171,18 @@ const ANSWERED: readonly (readonly [readonly string[], State])[] = [
   [round(at({ ...FRESH, risk: "x" }, BINDING)), state()],
   [round(at({ ...FRESH, ts: "2026-12-20T00:00:00+00:00" })), state()],
   [round(at(FRESH)), state({ assets: TTL })],
+  // A receipt that is not a reviewer's: the fresh select.
+  [round(at({ ...FRESH, role: "implementer" }, { ...BINDING, role: "implementer" })), state()],
+  [round(at({ ...FRESH, role: "implementer" })), state()],
+  [round(at({ ...FRESH, role: "orchestrator", complexity: null, risk: null })), state()],
+  [round(at(FRESH, { ...BINDING, role: "implementer", model: "it's a model" })), state()],
+  [round(at({ ...FRESH, role: "implementer" }), "--available", "a b.txt"), state()],
   [round(bound).map((flag) => (flag === SEL ? "bad id" : flag)), state()],
 ];
-// Where Python prints a fresh select, a retry or what git decides, or the round defers once the
+// Where Python prints a retry or what git decides, or the round defers once the
 // receipt loads: TypeScript hands the whole command back. Each names what Python's answer holds.
 const RETRY = "then run orch.py review-round --repo-name r --ref v1";
 const DEFERRED: readonly (readonly [readonly string[], string])[] = [
-  [
-    round(at({ ...FRESH, role: "implementer" }, { ...BINDING, role: "implementer" })),
-    "run orch.py select --role reviewer",
-  ],
   [round(at(FRESH)), RETRY],
   [round(bound, "--run-id", "r1"), RETRY],
   [round(at(FRESH, { ...BINDING, ref: "v2" })), RETRY],
@@ -205,6 +207,8 @@ void test("a --selection round records under the receipt's worker run and review
     "receipt expired or dated in the future",
     "set preferences.selection.receipt_ttl_hours to a positive integer",
     "pass the run ID printed by select with --selection",
+    "run orch.py select --role reviewer",
+    "save current provider:model offers",
   ]);
   // None of them defers: a defer here would hide a wrong answer.
   for (const op of ops)

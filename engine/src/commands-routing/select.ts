@@ -8,6 +8,7 @@ import {
 } from "./assets-shape.ts";
 import {
   admitDiscovery,
+  withAssetsFlag,
   trackedForm,
   specialImplementer,
   badPairs,
@@ -32,6 +33,8 @@ import {
   ITEM,
   SELECT,
   parseSelectOptions,
+  selectEnvironment,
+  selectAvailable,
   selectOverrideRefusal,
   trackedOverride,
 } from "./select-options.ts";
@@ -87,7 +90,7 @@ function roleRefusal(flags: Flags, effective: string): [string, string] | undefi
 /** The flags of a tracked item call, when nothing in them is for Python to refuse or rank another way. */
 function itemCall(
   flags: Flags,
-  { pairs, discovery, inputs, range, context }: Offers,
+  { pairs, discovery, inputs, range, context, excluded, paths: resolvedPaths }: Offers,
 ): ReviewerCall | undefined {
   const role = text(flags, "--role");
   const ref = text(flags, "--ref");
@@ -95,9 +98,11 @@ function itemCall(
   const call = {
     range,
     explicit: role !== "",
+    role,
+    excluded,
     plan: flags.has("--plan") ? text(flags, "--plan") : undefined,
     available: pairs,
-    context,
+    context: { ...context, actionAssets: text(flags, "--assets") || undefined },
     discovery,
     inputs: inputs ?? deferNow("missing select inputs"),
     implementer: text(flags, "--implementer"),
@@ -111,7 +116,13 @@ function itemCall(
       : override !== undefined
         ? "auto"
         : undefined,
-    ...(override === undefined ? {} : { override }),
+    paths: resolvedPaths,
+    ...(override === undefined
+      ? {}
+      : {
+          override,
+          ...(flags.has("--surface-rule") ? { surfaceRule: text(flags, "--surface-rule") } : {}),
+        }),
     rubric: flags.has("--rubric") ? text(flags, "--rubric") : undefined,
   };
   const reviews = (role === "" || role === "reviewer") && call.implementer !== "";
@@ -155,9 +166,16 @@ function selectItem(
   return selectReviewer(initial, env, refresh);
 }
 
-type SelectRequest = { argv: readonly string[]; excluded: readonly string[] };
+type SelectRequest = {
+  available: string | undefined;
+  argv: readonly string[];
+  excluded: readonly string[];
+  paths: string[];
+};
 
 type Offers = {
+  excluded: readonly string[];
+  paths: string[];
   range: ReviewerCall["range"];
   pairs: string[];
   discovery: string[];
@@ -166,14 +184,21 @@ type Offers = {
   c6?: CrossFamilyC6Context | undefined;
 };
 
+/** Untracked calls read `--paths` too: the policy's Review-skip rules apply to every reviewer. */
+function offerInputs(flags: Flags, { paths }: SelectRequest, env: RoutingEnv) {
+  if (paths.length > 0) return selectJournal(env.repoRoot || env.cwd);
+  return ITEM.some((name) => flags.has(name)) ? selectJournal() : undefined;
+}
+
 function resolveSelectOffers(
   flags: Flags,
   request: SelectRequest,
   env: RoutingEnv,
   stagedCache?: Parameters<typeof admitDiscovery>[0]["stagedCache"],
 ): { held: RoutingResult; missingCache: boolean } | Offers {
-  const inputs = ITEM.some((name) => flags.has(name)) ? selectJournal() : undefined;
-  const explicit = flags.has("--available");
+  const inputs = offerInputs(flags, request, env);
+  const available = request.available;
+  const explicit = available !== undefined;
   const admitted = admitDiscovery({
     read: inputs?.bytes,
     readInput: inputs?.bytes,
@@ -188,7 +213,12 @@ function resolveSelectOffers(
   inputs?.check();
   if (admitted.kind === "held")
     return {
-      held: { kind: "handled", exitCode: 1, stdout: admitted.stdout, stderr: admitted.stderr },
+      held: {
+        kind: "handled",
+        exitCode: 1,
+        stdout: withAssetsFlag(admitted.stdout, text(flags, "--assets") || undefined),
+        stderr: admitted.stderr,
+      },
       missingCache: admitted.event === "hold_missing_cache",
     };
   if (!explicit && (admitted.kind !== "admitted" || admitted.pairs === undefined))
@@ -199,7 +229,7 @@ function resolveSelectOffers(
   const range = reviewRangeFlags(flags);
   const source = { capabilities: false };
   const discovery = explicit
-    ? offeredPairs(text(flags, "--available"), env, "select", offerReader(inputs), source)
+    ? offeredPairs(available, env, "select", offerReader(inputs), source)
     : admitted.kind === "admitted" && admitted.pairs !== undefined
       ? checkedDiscoveryPairs(admitted.pairs)
       : [];
@@ -214,6 +244,8 @@ function resolveSelectOffers(
       : undefined;
   return {
     pairs,
+    excluded: request.excluded,
+    paths: request.paths,
     range,
     discovery,
     inputs,
@@ -255,16 +287,21 @@ export function runSelect(argv: readonly string[], host: RoutingEnv): RoutingRes
   return withLockBudget(host, (env) => routeSelect(argv, env));
 }
 
-function routeSelect(argv: readonly string[], env: RoutingEnv): RoutingResult {
+function routeSelect(argv: readonly string[], host: RoutingEnv): RoutingResult {
   return guarded(() => {
-    const help = helpText("select", argv, env.env);
+    const last = argv.at(-1);
+    const wantsHelp = last === "--help" || last === "-h";
+    const parsed = parseSelectOptions(wantsHelp ? argv.slice(0, -1) : argv);
+    const { flags, excluded, paths } = parsed;
+    const help = wantsHelp ? helpText("select", [last], host.env) : undefined;
     if (help !== undefined) return { kind: "handled", exitCode: 0, stdout: help, stderr: "" };
-    const { flags, excluded } = parseSelectOptions(argv);
+    if (wantsHelp) deferNow("flag needs argparse");
+    const env = selectEnvironment(parsed, host);
     if (flags.has("--override") || flags.has("--reason")) {
       const refused = selectOverrideRefusal(flags, env);
       if (refused !== undefined) return refused;
     }
-    const request = { argv, excluded };
+    const request = { argv, excluded, paths, available: selectAvailable(flags) };
     const resolved = resolveSelectOffers(flags, request, env);
     if (!("held" in resolved)) return selectWithOffers(flags, request, resolved, env);
     if (!resolved.missingCache || flags.has("--available") || env.env.AO_OFFLINE === "1")
@@ -308,7 +345,8 @@ function evaluateSelection(
       env,
       resolved.context.harness,
     );
-  if (specialImplementer(flags)) return implementerForm(flags, resolved, env);
+  if (!flags.has("--override") && specialImplementer(flags))
+    return implementerForm(flags, resolved, env);
   if (flags.has("--ui")) deferNow("--ui needs Python");
   const item = itemFlag(flags, env);
   if (item !== undefined) return selectItem(item, flags, request, resolved, env);
@@ -363,7 +401,7 @@ function evaluateUntracked(flags: Flags, resolved: Offers, env: RoutingEnv): Rou
 
 function rankSelection(
   flags: Flags,
-  { pairs, context }: Offers,
+  { pairs, discovery, context }: Offers,
   env: RoutingEnv,
   present: boolean,
   effective: string,
@@ -405,6 +443,7 @@ function rankSelection(
       complexity: text(flags, "--complexity"),
       risk: text(flags, "--risk"),
       pairs,
+      discovery,
     },
     env,
     context.harness,

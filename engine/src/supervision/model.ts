@@ -3,7 +3,7 @@
 // (`.conversations.tick.json`) and replays compare without translation.
 import type { StatePrefixes } from "../plan-catalog/states.ts";
 
-/** Python `_CONVERSATION_ALERTS`, plus `self-assigned` (#498). */
+/** Python `_CONVERSATION_ALERTS`, plus `self-assigned` (#498) and `waiting-external`. */
 const ALERT_KINDS = [
   "stalled",
   "failed",
@@ -14,6 +14,7 @@ const ALERT_KINDS = [
   "self-assigned",
   "no-thread",
   "not open",
+  "waiting-external",
 ] as const;
 
 export type Classification = (typeof ALERT_KINDS)[number] | "healthy" | "slow" | "unobserved";
@@ -30,6 +31,8 @@ export interface ConversationRow {
   last_activity_at: string | null;
   wait_kind?: string | null;
   pending_background_work?: boolean;
+  /** Optional harness distinction for `status === "waiting"` (omitted when unknown). */
+  waiting_on?: "work" | "external";
   work_type?: string;
   harness?: string;
   reset_at?: string | null;
@@ -45,6 +48,10 @@ export interface PlanItemInput {
   thread_harnesses?: Readonly<Record<string, string>>;
   /** A pause record holds this item. */
   held?: boolean;
+  /** Prerequisite item IDs from the `After` column (empty entries kept to match `orch_plans.py`). */
+  after?: readonly string[];
+  /** Optional PR/issue cell used to match pending `resume` followups. */
+  prIssue?: string;
 }
 
 export interface PlanInput {
@@ -53,6 +60,12 @@ export interface PlanInput {
   owner: string | null;
   /** Texts of the plan's pause holds (`plan_holds`). */
   holds?: readonly string[];
+  /** True when a structured plan-level pause holds this plan (present on every indexed plan). */
+  planHeld?: boolean;
+  /** Item IDs with unsettled dispatch receipts in `<plan>.dispatch.json`. */
+  reserved?: readonly string[];
+  /** True when `<plan>.dispatch.json` exists but is unreadable, corrupt, or non-object. */
+  dispatchUnreadable?: boolean;
   items: readonly PlanItemInput[];
   /** The Current state `Repo:` as owner/name, or null: digest grouping only, never a decision. */
   repo?: string | null;
@@ -85,6 +98,12 @@ export interface EvaluatorInput {
   statePrefixes?: StatePrefixes;
   /** Slugs of plans the reader could not parse; any makes the tick defer to the LLM. */
   unparsed?: readonly string[];
+  /** False when every configured provider in `assets.yaml` is exhausted. */
+  hasAvailableProvider?: boolean;
+  /** Pending `followups[].ref` values where `kind === "resume"` in `assets.yaml`. */
+  resumeRefs?: ReadonlySet<string>;
+  /** Threads that own a plan anywhere in the current fleet run. */
+  fleetOwnedThreads?: ReadonlySet<string>;
 }
 
 export interface Observation {

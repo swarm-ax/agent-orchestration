@@ -274,8 +274,11 @@ const EDGES: readonly (readonly [readonly string[], string])[] = [
     ["--reviewer", "x:coord-1@high", "--implementer", "beta-two", "--head", B, "--catalog", EDGE],
     "",
   ],
-  [[...CROSS.slice(0, 2), "--implementer", "opus", "--head", B], ""],
-  [["--reviewer", "anthropic:sonnet@medium", "--implementer", "claude-opus-5-5", "--head", B], ""],
+  [[...CROSS.slice(0, 2), "--implementer", "opus-5-5", "--head", B], ""],
+  [
+    ["--reviewer", "anthropic:sonnet-5-5@medium", "--implementer", "claude-opus-5-5", "--head", B],
+    "",
+  ],
   [["--reviewer", "x:nope-model@high", "--implementer", "claude-opus-5-5", "--head", B], ""],
   [
     [
@@ -411,7 +414,7 @@ void test("the reviewer identity a review round records matches the Python oracl
     "action: --reviewer missing: pass --reviewer P:M@E from the dispatch receipt",
     "action: --reviewer 'openai:gpt-6-3-astra': pass --reviewer P:M@E",
     "action: --implementer missing: model required; copy the catalog model ID from the dispatch receipt into --implementer and rerun review-round",
-    "action: --implementer 'opus': unresolved model; replace with --implementer claude-opus-5-5 and rerun review-round",
+    "action: --implementer 'opus-5-5': unresolved model; replace with --implementer claude-opus-5-5 and rerun review-round",
     "action: --implementer 'claude-opus-5-5@beta': unresolved model; replace with --implementer claude-opus-5-5 and",
     "action: --reviewer 'x:dup@high': model required",
     '"model":"twin-rank","effort":"high"',

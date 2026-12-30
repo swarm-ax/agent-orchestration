@@ -1,14 +1,14 @@
 // B7a P9b: Node ReadJson, missingTarget, TargetReader, PreflightFacts, PolicyFacts (#617).
-import { readFileSync } from "node:fs";
 
 import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { assetsPath, loadAssets, type YamlMap } from "../../core/entry.ts";
+import { readRegularFile } from "../../regular-file.ts";
 import * as rev from "../review/entry.ts";
-import { defer, nowIso } from "../review/node-round-helpers.ts";
+import { defer, nowIso, stampToNow } from "../review/node-round-helpers.ts";
 import * as p9a from "./entry-p9a.ts";
 import * as ld from "./entry.ts";
 import * as f from "./forge/entry.ts";
-import { defaultClosing } from "./node-reviews.ts";
+import { defaultClosing, readLedger } from "./node-reviews.ts";
 import {
   defaultTipCatalog,
   nodeCheckoutGit,
@@ -114,7 +114,13 @@ export function nodePreflightFacts(o: Env, opts: NodePreflightFactsOptions): ld.
 }
 
 export type NodePolicyFactsOptions = Record<"repoDir" | "ledgerPath", string> &
-  Record<"assets" | "rawAssets", YamlMap> & { a: ld.LandArgs; targetPolicy: ld.JsonObject };
+  Record<"assets" | "rawAssets", YamlMap> & {
+    a: ld.LandArgs;
+    /** The arguments an admission hold replays, when they differ from `a`. */
+    admissionArgs?: ld.LandArgs | undefined;
+    targetPolicy: ld.JsonObject;
+    entries?: () => readonly rev.Entry[];
+  };
 
 export const logRepo = (o: Env, cwd: string, aliases: ld.Aliases): string =>
   repoOf("", { cwd, env: o.env }, (n) => ld.aliasRepo(n, aliases) ?? n);
@@ -123,8 +129,15 @@ export function nodePolicyFacts(o: Env, opts: NodePolicyFactsOptions): ld.Policy
   const { a, repoDir: d, assets: as, targetPolicy: tp, ledgerPath: lp } = opts;
   const git = nodeCheckoutGit(o, d);
   return {
-    router: p9a.minimalIdentityRouter(as, null),
-    now: () => new Date(nowIso(a["now"])),
+    router: p9a.minimalIdentityRouter(as, null, () =>
+      p9a.unnamedAdmission(
+        opts.admissionArgs ?? a,
+        opts.entries?.() ?? readLedger(lp),
+        rev.reviewOptions({ map: as, text: "" }, tp).max_rounds,
+        () => rev.projectRepoName(d),
+      ),
+    ),
+    now: () => stampToNow(nowIso(a["now"])),
     projectRepoName: () => rev.projectRepoName(d) ?? null,
     isWorkTree: () => git(["rev-parse", "--is-inside-work-tree"]).text.trim() === "true",
     logRepo: (al) => logRepo(o, d, al),
@@ -199,7 +212,7 @@ export function offersAssetsError(a: ld.LandArgs, o: Env): OffersError | undefin
   });
   const loaded = loadAssets(path, () => {
     try {
-      return readFileSync(file);
+      return readRegularFile(file);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       return undefined;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -172,13 +172,10 @@ await test("checkNodePin fails on missing files, empty bundle, wrong hash, and u
   assert.match(rUnreleased.error ?? "", /9\.9\.9.*git fetch --tags origin/u);
 });
 
-await test("repository ships a verified engine.mjs and engine-node.txt wired into CI gates", () => {
-  const real = checkNodePin(repoRoot);
-  assert.equal(real.ok, true, real.error);
-  assert.equal(
-    readFileSync(join(repoRoot, "skills/agent-orchestration/scripts/engine-node.txt"), "utf8"),
-    `${real.version} node ${real.sha256}\n`,
-  );
+await test("the skill bundles no engine and the CI gates still check a pin that comes back", () => {
+  assert.deepEqual(checkNodePin(repoRoot), { ok: true });
+  for (const name of ["engine.txt", "engine-node.txt", "engine.mjs"])
+    assert.equal(existsSync(join(repoRoot, "skills/agent-orchestration/scripts", name)), false);
 
   const fastGates = readFileSync(join(repoRoot, "engine/tooling/fast-gates.ts"), "utf8");
   assert.match(fastGates, /"node-pin-check",\s*"node tooling\/parity\/node-pin-check\.ts"/u);

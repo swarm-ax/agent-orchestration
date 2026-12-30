@@ -4,14 +4,22 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 
-import type { GitResult } from "../../core/git-exec.ts";
 import type { YamlMap } from "../../core/yaml.ts";
-import type { Git } from "../review/refs.ts";
 import { Defer } from "../review/report-text.ts";
-import { checkLandingTarget, landingHighRisk, LandingError, planReminder } from "./entry.ts";
-import type { FinalRange, Json, JsonObject, Reminder } from "./entry.ts";
+import {
+  checkLandingTarget,
+  landingHighRisk,
+  LandingError,
+  planReminder,
+  type FinalRange,
+  type Json,
+  type JsonObject,
+  type Reminder,
+} from "./entry.ts";
 import { root } from "./policy-oracle.process.test.ts";
-import { toYaml } from "./preflight-oracle.process.test.ts";
+import { fakeGit, toYaml, type GitAnswer, type GitAnswers } from "./target-fake.test.ts";
+export { fakeGit };
+export type { GitAnswer, GitAnswers };
 
 const reference = String.raw`
 import argparse, contextlib, io, json, sys, types
@@ -127,9 +135,6 @@ export function python(ops: readonly unknown[]): unknown[] {
   return JSON.parse(result.stdout) as unknown[];
 }
 
-/** `[rc, output]` from `core._git`, or `<undecodable>` for a UnicodeDecodeError. */
-export type GitAnswer = readonly [number, string] | "<undecodable>";
-export type GitAnswers = Readonly<Record<string, GitAnswer>>;
 export type RiskCell = { a: Record<string, Json>; policy: JsonObject; git: GitAnswers };
 export type TargetCell = {
   a: Record<string, Json>;
@@ -151,31 +156,6 @@ export type Op =
   | readonly ["risk", RiskCell]
   | readonly ["target", TargetCell]
   | readonly ["plan", Record<string, Json>, readonly string[], boolean];
-
-const encoder = new TextEncoder();
-const answerKey = (args: readonly string[]) => {
-  if (args[0] === "diff") return "diff";
-  if (args[0] === "rev-parse") return `rev-parse ${args.at(-1) ?? ""}`;
-  return args.join(" ");
-};
-
-/** The fake `core._git`: what the cell answers for each read, `[128, fatal]` otherwise. */
-export function fakeGit(answers: GitAnswers, calls: unknown[]): Git {
-  return (args): GitResult => {
-    calls.push(["git", ...args]);
-    const answer = answers[answerKey(args)] ?? [128, "fatal: bad object\n"];
-    if (answer === "<undecodable>")
-      return {
-        code: 0,
-        stdoutBytes: Uint8Array.of(0xff),
-        stdout: "\ufffd",
-        stderr: "",
-        text: "\ufffd",
-      };
-    const [code, text] = answer;
-    return { code, stdoutBytes: encoder.encode(text), stdout: text, stderr: "", text };
-  };
-}
 
 const produced = (reminders: readonly Reminder[]) =>
   reminders.map((reminder) => [reminder.prefix, reminder.produce()]);

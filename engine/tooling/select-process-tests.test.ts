@@ -1,17 +1,34 @@
 import assert from "node:assert/strict";
-import { globSync, readFileSync } from "node:fs";
+import {
+  globSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join, posix, resolve } from "node:path";
 import test from "node:test";
 
 import fc from "fast-check";
 
 import { extractRelativeImports } from "./engine-source-hash.ts";
+import { scratchRoot } from "./scratch-root.ts";
 import {
+  MAX_PROCESS_SHARDS,
+  MAX_SHARD_WEIGHT_BUDGET,
   MUST_ANSWER_TEST,
+  budgetAdvisory,
   TARGET_SHARD_WEIGHT,
   computeShardPlan,
+  isIgnoredPath,
   selectProcessTests,
 } from "./select-process-tests.ts";
+
+const expectedShards = (count: number) =>
+  Array.from({ length: count }, (_, index) => `${index + 1}/${count}`);
+const FULL_SHARDS = expectedShards(MAX_PROCESS_SHARDS);
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
 const ENGINE_ROOT = join(REPO_ROOT, "engine");
@@ -75,7 +92,7 @@ function forwardReachable(
 void test("real-repo table: leaf command, shared helper, test-only, docs-only, global, unknown, deleted/renamed", () => {
   const fullRef = selectProcessTests({ event: "merge_group", repoRoot: REPO_ROOT });
   assert.equal(fullRef.full, true);
-  assert.deepEqual(fullRef.shards, ["1/4", "2/4", "3/4", "4/4"]);
+  assert.deepEqual(fullRef.shards, FULL_SHARDS);
   assert.ok(fullRef.files.length > 400);
 
   const leaf = selectProcessTests({
@@ -88,7 +105,7 @@ void test("real-repo table: leaf command, shared helper, test-only, docs-only, g
   assert.ok(leaf.files.includes("src/commands/review/read-journal-host.process.test.ts"));
   assert.ok(leaf.files.includes("src/commands/review/cap-flow.process.test.ts"));
   assert.ok(leaf.files.includes(MUST_ANSWER_TEST));
-  assert.ok(leaf.shardCount >= 1 && leaf.shardCount <= 4);
+  assert.ok(leaf.shardCount >= 1 && leaf.shardCount <= MAX_PROCESS_SHARDS);
 
   const shared = selectReal({
     event: "pull_request",
@@ -99,7 +116,7 @@ void test("real-repo table: leaf command, shared helper, test-only, docs-only, g
   assert.ok(shared.files.some((file) => file.startsWith("src/commands/board/")));
   assert.ok(shared.files.some((file) => file.startsWith("src/commands/review/")));
   assert.ok(shared.files.includes(MUST_ANSWER_TEST));
-  assert.ok(shared.shardCount >= 2 && shared.shardCount <= 4);
+  assert.ok(shared.shardCount >= 2 && shared.shardCount <= MAX_PROCESS_SHARDS);
 
   const unitOnly = selectReal({
     event: "pull_request",
@@ -128,7 +145,8 @@ void test("real-repo table: leaf command, shared helper, test-only, docs-only, g
 
   const ignoredTable = (
     "README.md AGENTS.md CODING_STANDARDS.md LICENSE .gitignore ruff.toml skills-lock.json " +
-    "engine/README.md engine/.oxfmtrc.json engine/knip.json .github/pull_request_template.md " +
+    "engine/README.md engine/.oxfmtrc.json engine/knip.json engine/knip.config.ts " +
+    "engine/knip.d/README.md .github/pull_request_template.md " +
     ".github/CODEOWNERS docs/note.md changes/sample.md .agents/skills/writing-for-agents/SKILL.md " +
     ".claude-plugin/plugin.json .github/ISSUE_TEMPLATE/bug.md " +
     "tools/added-comments/engine/src/sample.ts.json " +
@@ -150,7 +168,7 @@ void test("real-repo table: leaf command, shared helper, test-only, docs-only, g
     changedPaths: ["engine/src/commands/review/read-journal.ts", ".agents/orchestration.md"],
   });
   assert.equal(leafPlusPolicy.full, true);
-  assert.deepEqual(leafPlusPolicy.shards, ["1/4", "2/4", "3/4", "4/4"]);
+  assert.deepEqual(leafPlusPolicy.shards, FULL_SHARDS);
   assert.ok(leafPlusPolicy.files.includes("src/mcp/entry.process.test.ts"));
   assert.ok(leafPlusPolicy.files.includes("src/core/policy.process.test.ts"));
 
@@ -203,6 +221,202 @@ void test("real-repo table: leaf command, shared helper, test-only, docs-only, g
   assert.deepEqual(deletedProcessTest.files, []);
 });
 
+void test("weights.d fragments select declared tests plus the selector test, even on deletion, and fail closed when malformed or nested", () => {
+  const allFiles = [
+    "src/alpha/a.process.test.ts",
+    "src/beta/b.process.test.ts",
+    "src/gamma/c.process.test.ts",
+    "src/delta/d.process.test.ts",
+    "src/epsilon/e.process.test.ts",
+    "tooling/select-process-tests.process.test.ts",
+  ];
+  const makeReader = (files: Record<string, string>) => (engineRelPath: string) => {
+    const content = files[engineRelPath];
+    if (content === undefined) {
+      const error = Object.assign(new Error(`ENOENT: ${engineRelPath}`), { code: "ENOENT" });
+      throw error;
+    }
+    return content;
+  };
+
+  const added = selectProcessTests({
+    event: "pull_request",
+    changedPaths: ["engine/tooling/test-timing/weights.d/slow.json"],
+    allFiles,
+    readSource: makeReader({
+      "tooling/test-timing/weights.d/slow.json": JSON.stringify({
+        "src/alpha/a.process.test.ts": 95,
+      }),
+    }),
+    weights: new Map([["src/alpha/a.process.test.ts", 95]]),
+  });
+  assert.equal(added.full, false);
+  assert.deepEqual(added.files, [
+    "src/alpha/a.process.test.ts",
+    "tooling/select-process-tests.process.test.ts",
+  ]);
+  assert.deepEqual(added.shards, ["1/1"]);
+
+  const deleted = selectProcessTests({
+    event: "pull_request",
+    changedPaths: ["engine/tooling/test-timing/weights.d/old.json"],
+    allFiles,
+    readSource: makeReader({}),
+    weights: new Map(),
+  });
+  assert.equal(deleted.full, false);
+  assert.deepEqual(deleted.files, ["tooling/select-process-tests.process.test.ts"]);
+  assert.deepEqual(deleted.shards, ["1/1"]);
+
+  const mixed = selectProcessTests({
+    event: "pull_request",
+    changedPaths: ["engine/src/beta/helper.ts", "engine/tooling/test-timing/weights.d/slow.json"],
+    allFiles,
+    readSource: makeReader({
+      ...Object.fromEntries(allFiles.map((file) => [file, ""])),
+      "tooling/test-timing/weights.d/slow.json": JSON.stringify({
+        "src/alpha/a.process.test.ts": 95,
+        "src/beta/b.process.test.ts": 5,
+      }),
+    }),
+    weights: new Map(),
+  });
+  assert.equal(mixed.full, false);
+  assert.deepEqual(mixed.files, [
+    "src/alpha/a.process.test.ts",
+    "src/beta/b.process.test.ts",
+    "tooling/select-process-tests.process.test.ts",
+  ]);
+
+  for (const [label, path, content] of [
+    ["invalid json", "engine/tooling/test-timing/weights.d/bad.json", "{nope"],
+    [
+      "negative weight",
+      "engine/tooling/test-timing/weights.d/neg.json",
+      '{"src/alpha/a.process.test.ts": -5}',
+    ],
+    [
+      "nested subdir",
+      "engine/tooling/test-timing/weights.d/sub/slow.json",
+      '{"src/alpha/a.process.test.ts": 95}',
+    ],
+    [
+      "dotfile",
+      "engine/tooling/test-timing/weights.d/.hidden.json",
+      '{"src/alpha/a.process.test.ts": 95}',
+    ],
+    [
+      "traversal",
+      "engine/tooling/test-timing/weights.d/../process-weights.json",
+      '{"src/alpha/a.process.test.ts": 95}',
+    ],
+    [
+      "monolithic snapshot",
+      "engine/tooling/test-timing/process-weights.json",
+      '{"src/alpha/a.process.test.ts": 95}',
+    ],
+    [
+      "native test key",
+      "engine/tooling/test-timing/weights.d/native.json",
+      '{"src/core/policy-native.process.test.ts": 95}',
+    ],
+    [
+      "exclusive test key",
+      "engine/tooling/test-timing/weights.d/exclusive.json",
+      '{"src/daemon.process.test.ts": 95}',
+    ],
+    [
+      "non-eligible key",
+      "engine/tooling/test-timing/weights.d/unknown.json",
+      '{"src/alpha/nonexistent.process.test.ts": 95}',
+    ],
+  ] as const) {
+    const res = selectProcessTests({
+      event: "pull_request",
+      changedPaths: [path],
+      allFiles,
+      readSource: makeReader({
+        [path.slice("engine/".length)]: content,
+      }),
+      weights: new Map(),
+    });
+    assert.equal(res.full, true, label);
+    assert.equal(res.files.length, allFiles.length, label);
+    assert.deepEqual(
+      res.shards,
+      expectedShards(Math.min(MAX_PROCESS_SHARDS, allFiles.length)),
+      label,
+    );
+  }
+});
+
+void test("knip.d fragments are inputs of the knip loader, and malformed knip.d paths fail closed", () => {
+  const fragment = "engine/knip.d/my-pr.json";
+  assert.equal(isIgnoredPath(fragment), false);
+  assert.equal(isIgnoredPath("engine/knip.d/README.md"), true);
+
+  const real = selectReal({ event: "pull_request", changedPaths: [fragment] });
+  assert.equal(real.full, false);
+  assert.deepEqual(real.files, []);
+
+  const unrelated = "tooling/unrelated.process.test.ts";
+  const importer = "tooling/tests/knip-consumer.process.test.ts";
+  const sources = new Map([
+    ["tooling/knip-config.ts", ""],
+    [unrelated, ""],
+    [importer, 'import "../knip-config.ts";\n'],
+  ]);
+  const select = (changedPaths: readonly string[]) =>
+    selectProcessTests({
+      event: "pull_request",
+      changedPaths,
+      allFiles: [...sources.keys()].sort(),
+      readSource: (file) => sources.get(file) ?? "",
+      weights: new Map(),
+    });
+  const consumed = select([fragment]);
+  assert.equal(consumed.full, false);
+  assert.deepEqual(consumed.files, [importer]);
+  assert.deepEqual(select(["engine/knip.d/README.md"]).files, []);
+
+  for (const path of [
+    "engine/knip.d/sub/foo.json",
+    "engine/knip.d/foo.txt",
+    "engine/knip.d/.json",
+    "engine/knip.d/.hidden.json",
+    "engine/knip.d/../knip.d/foo.json",
+  ]) {
+    assert.equal(select([path]).full, true, path);
+  }
+});
+
+void test("selectProcessTests fails closed on symlinked weights.d fragments", (t) => {
+  const repoRoot = mkdtempSync(join(scratchRoot(), "ao-select-symlink-"));
+  t.after(() => rmSync(repoRoot, { recursive: true, force: true }));
+  const weightsDir = join(repoRoot, "engine/tooling/test-timing/weights.d");
+  mkdirSync(weightsDir, { recursive: true });
+  const target = join(repoRoot, "target.json");
+  writeFileSync(target, '{"src/alpha/a.process.test.ts": 95}');
+  symlinkSync(target, join(weightsDir, "link.json"));
+
+  const allFiles = [
+    "src/alpha/a.process.test.ts",
+    "src/beta/b.process.test.ts",
+    "src/gamma/c.process.test.ts",
+    "src/delta/d.process.test.ts",
+  ];
+  const res = selectProcessTests({
+    event: "pull_request",
+    changedPaths: ["engine/tooling/test-timing/weights.d/link.json"],
+    allFiles,
+    repoRoot,
+    weights: new Map(),
+  });
+  assert.equal(res.full, true);
+  assert.equal(res.files.length, allFiles.length);
+  assert.deepEqual(res.shards, expectedShards(Math.min(MAX_PROCESS_SHARDS, allFiles.length)));
+});
+
 void test("fail-closed branches: non-PR events, missing/bad base, parse error, global inputs, unknown paths", () => {
   const fullCount = selectReal({ event: "merge_group" }).files.length;
 
@@ -213,7 +427,7 @@ void test("fail-closed branches: non-PR events, missing/bad base, parse error, g
     });
     assert.equal(result.full, true, event);
     assert.equal(result.files.length, fullCount, event);
-    assert.deepEqual(result.shards, ["1/4", "2/4", "3/4", "4/4"], event);
+    assert.deepEqual(result.shards, FULL_SHARDS, event);
   }
 
   for (const base of [
@@ -229,7 +443,7 @@ void test("fail-closed branches: non-PR events, missing/bad base, parse error, g
     });
     assert.equal(result.full, true, String(base));
     assert.equal(result.files.length, fullCount, String(base));
-    assert.deepEqual(result.shards, ["1/4", "2/4", "3/4", "4/4"], String(base));
+    assert.deepEqual(result.shards, FULL_SHARDS, String(base));
   }
 
   const globalInputs = (
@@ -253,7 +467,7 @@ void test("fail-closed branches: non-PR events, missing/bad base, parse error, g
     });
     assert.equal(result.full, true, path);
     assert.equal(result.files.length, fullCount, path);
-    assert.deepEqual(result.shards, ["1/4", "2/4", "3/4", "4/4"], path);
+    assert.deepEqual(result.shards, FULL_SHARDS, path);
   }
 
   const unknownPaths = [
@@ -274,7 +488,7 @@ void test("fail-closed branches: non-PR events, missing/bad base, parse error, g
     });
     assert.equal(result.full, true, path);
     assert.equal(result.files.length, fullCount, path);
-    assert.deepEqual(result.shards, ["1/4", "2/4", "3/4", "4/4"], path);
+    assert.deepEqual(result.shards, FULL_SHARDS, path);
   }
 
   const parseBroken = selectProcessTests({
@@ -292,7 +506,10 @@ void test("fail-closed branches: non-PR events, missing/bad base, parse error, g
   });
   assert.equal(parseBroken.full, true);
   assert.equal(parseBroken.files.length, 4);
-  assert.deepEqual(parseBroken.shards, ["1/4", "2/4", "3/4", "4/4"]);
+  assert.deepEqual(
+    parseBroken.shards,
+    expectedShards(Math.min(MAX_PROCESS_SHARDS, parseBroken.files.length)),
+  );
 });
 
 void test("reverse import closure, subtree union, and must-answer union work independently", () => {
@@ -457,8 +674,10 @@ void test("reverse import closure, subtree union, and must-answer union work ind
   }
 });
 
-void test("computeShardPlan respects 0..4 shards and 1400s shard weight boundaries", () => {
+void test("computeShardPlan respects 0..8 shards and 1400s shard weight boundaries", () => {
+  assert.equal(MAX_PROCESS_SHARDS, 8);
   assert.equal(TARGET_SHARD_WEIGHT, 1400);
+  assert.equal(MAX_SHARD_WEIGHT_BUDGET, 2000);
   const weights = new Map<string, number>([
     ["a.process.test.ts", 1400],
     ["b.process.test.ts", 0.1],
@@ -503,9 +722,19 @@ void test("computeShardPlan respects 0..4 shards and 1400s shard weight boundari
       false,
       weights,
     ).shards,
-    ["1/4", "2/4", "3/4", "4/4"],
+    ["1/6", "2/6", "3/6", "4/6", "5/6", "6/6"],
   );
   assert.deepEqual(computeShardPlan(["f.process.test.ts"], false, weights).shards, ["1/1"]);
+  const fiveFiles = Array.from({ length: 5 }, (_, i) => `s${i}.process.test.ts`);
+  assert.deepEqual(
+    computeShardPlan(fiveFiles, false, new Map(fiveFiles.map((f) => [f, 1300]))).shards,
+    ["1/5", "2/5", "3/5", "4/5", "5/5"],
+  );
+  const nineFiles = Array.from({ length: 9 }, (_, i) => `p${i}.process.test.ts`);
+  assert.deepEqual(
+    computeShardPlan(nineFiles, false, new Map(nineFiles.map((f) => [f, 1400]))).shards,
+    FULL_SHARDS,
+  );
   assert.deepEqual(
     computeShardPlan(
       ["p1.process.test.ts", "p2.process.test.ts", "p3.process.test.ts", "p4.process.test.ts"],
@@ -514,6 +743,7 @@ void test("computeShardPlan respects 0..4 shards and 1400s shard weight boundari
     ).shards,
     ["1/4", "2/4", "3/4", "4/4"],
   );
+  assert.deepEqual(computeShardPlan(nineFiles, true, new Map()).shards, FULL_SHARDS);
 });
 
 void test("property: selected set is always a superset of process tests whose imports reach any changed file", () => {
@@ -642,7 +872,7 @@ void test("a change to any input of the test runner selects every process test",
     return !(
       full &&
       files.length === every.length &&
-      shards.length === 4 &&
+      shards.length === MAX_PROCESS_SHARDS &&
       reason === `input of ${runner}`
     );
   });
@@ -681,4 +911,18 @@ void test("a change to any input of the native build selects the test of the nat
     assert.deepEqual(selectWith(importing, [listTest])(`engine/${added}`).files, [listTest]);
     assert.deepEqual(selectWith(importing, [])(`engine/${added}`).files, []);
   }
+});
+
+void test("shard budget advisory reports only an exceeded budget without blocking selection", () => {
+  const files = ["src/area/a.process.test.ts", "src/area/b.process.test.ts"];
+  const within = new Map(files.map((file) => [file, MAX_SHARD_WEIGHT_BUDGET]));
+  const over = new Map(files.map((file) => [file, MAX_SHARD_WEIGHT_BUDGET + 1]));
+  const plan = computeShardPlan(files, true, within);
+  assert.equal(budgetAdvisory(files, plan.shards, plan.totalWeight, within), undefined);
+  const result = selectProcessTests({ event: "merge_group", allFiles: files, weights: over });
+  assert.deepEqual(result.shards, ["1/2", "2/2"]);
+  assert.equal(
+    result.budgetAdvisory,
+    "maxShardWeight=2001s exceeds MAX_SHARD_WEIGHT_BUDGET=2000s; shards=2 totalWeight=4002s",
+  );
 });

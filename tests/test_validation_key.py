@@ -197,13 +197,16 @@ class Probe(unittest.TestCase):
             "merge_base_commit": {"sha": BASE}, "files": [{"filename": "change"}],
         }
         job, steps = keys.WORKFLOWS[workflow]
-        self.steps = [self.step(name) for name in (*steps, keys.UPLOAD)]
+        self.steps = [self.step(name) for name in (*steps, keys.UPLOADS.get(workflow, keys.UPLOAD))]
         if source == "pull_request" and workflow == "typescript":
             self.steps.append(self.step("Check added comments"))
         if workflow == "validate":
             self.steps.append(self.step("Check prior edit reuse") | {"conclusion": "skipped"})
         self.jobs = [{"name": job, "status": "completed", "conclusion": "success", "head_sha": source_head,
                       "steps": self.steps}]
+        self.jobs += [{"name": name, "status": "completed", "conclusion": "success", "head_sha": source_head,
+                       "steps": [self.step(step) for step in proof]}
+                      for name, proof in keys.PROOF_JOBS.get(workflow, {}).items()]
 
     def step(self, name):
         return {"name": name, "status": "completed", "conclusion": "success",
@@ -334,6 +337,30 @@ class Probe(unittest.TestCase):
         self.assertFalse(self.probe())
         self.fixture("native-engine")
         self.assertFalse(self.probe(lambda uri: {"artifacts": []} if uri.startswith("actions/artifacts?") else self.api(uri)))
+
+    def test_host_marker_needs_the_aggregate_upload_and_the_job_that_answered_the_rows(self):
+        aggregate = {"name": "Native engine (ubuntu-22.04)", "status": "completed", "conclusion": "success",
+                     "head_sha": PR, "steps": [self.step("Check native suite results"),
+                                               self.step("Upload host validation marker"),
+                                               self.step("Upload validation marker") | {"conclusion": "skipped"}]}
+        rows = aggregate | {"name": "native-linux-must-answer",
+                            "steps": [self.step("Answer must-answer rows natively")]}
+
+        def verified(jobs):
+            return keys.verified_jobs(lambda _: {"jobs": jobs, "total_count": len(jobs)}, RUN, PR, {
+                keys.WORKFLOWS["native-engine-host"][0]: dict.fromkeys(
+                    (*keys.WORKFLOWS["native-engine-host"][1], keys.UPLOADS["native-engine-host"]), "success"),
+                **keys.PROOF_JOBS["native-engine-host"],
+            })
+
+        self.assertTrue(verified([aggregate, rows]))
+        self.assertFalse(verified([aggregate]))
+        self.assertFalse(verified([aggregate, rows | {"conclusion": "skipped"}]))
+        workflow = (keys.Path(__file__).parents[1] / ".github/workflows/native-engine.yml").read_text()
+        for name in (keys.UPLOADS["native-engine-host"], "Answer must-answer rows natively",
+                     "Check native suite results"):
+            self.assertIn(f"name: {name}\n", workflow)
+        self.assertIn("\n  native-linux-must-answer:\n", workflow)
 
     def test_push_requires_exact_queue_commit_marker_and_real_build(self):
         self.fixture("native-engine", "push")

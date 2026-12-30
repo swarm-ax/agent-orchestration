@@ -248,10 +248,6 @@ const harmless: Case[] = [
 ];
 
 const deferred: Case[] = [
-  {
-    name: "a same-ref report still needs the normal dispatch path",
-    ledger: [{ event: "report", repo: "other", ref: "#5", ts: NOW }],
-  },
   ...[
     { event: "report", repo: "r", ref: "#6", cap_decision: "land" },
     { event: "report", repo: "other", ref: "#6", ref_shadow: [] },
@@ -409,12 +405,6 @@ const deferred: Case[] = [
     name: "an encoded label on another ledger row",
     ref: "#6",
     ledger: [{ event: "select", run_id: "x3", repo: "r", ref: "r#%36", ts: NOW }],
-  },
-  {
-    name: "a reviewed range",
-    ref: "#6",
-    receipt: { base: "a".repeat(40), head: "b".repeat(40) },
-    notScoped: true,
   },
   {
     name: "a receipt with only a base",

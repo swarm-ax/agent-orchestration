@@ -71,7 +71,7 @@ for (const { name, harness, signals } of sources)
           stderr: native.stderr,
         });
         const p = spawnSync("python3", ["-I", orch, ...bridge.argv], {
-          env,
+          env: { ...env, _AO_HANDED_OFF: "1" },
           cwd: b.work,
           encoding: "utf8",
           timeout: 60000,

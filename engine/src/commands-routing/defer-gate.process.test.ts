@@ -326,14 +326,9 @@ const cases: (Case & { pythonExits?: readonly number[] })[] = [
       ["2027-01-05T24:00:00Z", [0, 1]],
       ["2027-01-05T12:30:00+00:60", [0]],
       ["\uFEFF2027-01-05", [1]],
-      ["2027-02-29", [1]],
-      ["2027-04-31", [1]],
       ["20270105", [0]],
       ["2027-01-05T1230Z", [0]],
-      ["2027-01-05T12", [0]],
       ["2027-01-05T12:30:00,5Z", [0]],
-      ["2027-01-05T12:30Z", [0]],
-      ["2027-01-05T12:30:00", [0]],
     ] as const
   ).map(([after, pythonExits]) => ({
     name: `user-hold defers --after ${JSON.stringify(after)}`,
@@ -341,7 +336,20 @@ const cases: (Case & { pythonExits?: readonly number[] })[] = [
     defers: true,
     pythonExits,
   })),
-  ...["0096-02-29", "2024-02-29", "2027-01-05T00:00:00+00:00"].map((after) => ({
+  ...["2027-02-29", "2027-04-31"].map((after) => ({
+    name: `user-hold refuses --after ${after}`,
+    args: ["--ref", "PR-69", "--user-hold", "--needs", "T3", "--after", after],
+    compareFiles: true,
+    exit: 1,
+  })),
+  ...[
+    "0096-02-29",
+    "2024-02-29",
+    "2027-01-05T00:00:00+00:00",
+    "2027-01-05T12",
+    "2027-01-05T12:30Z",
+    "2027-01-05T12:30:00",
+  ].map((after) => ({
     name: `user-hold handles --after ${after}`,
     args: ["--ref", "PR-69", "--user-hold", "--needs", "T3", "--after", after],
     compareFiles: true,
@@ -800,7 +808,7 @@ for (const [label, ref, rows] of [
   });
 }
 
-await test("R2: defer --plan with missing ID and omitted selection flags defers instead of asking for flags", () => {
+await test("R2: defer --plan with missing ID and omitted selection flags reports the plan, not the flags", () => {
   const box = makeSandbox({ assets: ASSETS });
   try {
     const plansDir = join(dirname(box.assetsPath), "plans");
@@ -824,10 +832,12 @@ await test("R2: defer --plan with missing ID and omitted selection flags defers 
     );
     const args = ["--plan", "harvest", "--ref", "item-missing", "--now", NOW];
     const actual = runTs(box, args);
-    assert.equal(actual.kind, "defer", JSON.stringify(actual));
+    assert.equal(actual.kind, "handled", JSON.stringify(actual));
     const expected = runPy(box, args);
     assert.equal(expected.status, 1);
     assert.equal(expected.stdout.includes("no item item-missing"), true, expected.stdout);
+    assert.equal(actual.stdout, expected.stdout);
+    assert.equal(existsSync(box.ledgerPath), false);
   } finally {
     rmSync(box.base, { recursive: true, force: true });
   }
@@ -884,7 +894,7 @@ for (const [label, extra] of [
   ["--pool-cap 0", [...WORKER, "--available", KNOWN, "--pool-cap", "0"]],
   ["--available invalid-offer", [...WORKER, "--available", "invalid-offer"]],
 ] as const) {
-  await test(`R2: defer --plan with missing ID and ${label} defers with zero writes`, () => {
+  await test(`R2: defer --plan with missing ID and ${label} reports the plan with zero writes`, () => {
     const box = makeSandbox({ assets: ASSETS });
     try {
       const plansDir = join(dirname(box.assetsPath), "plans");
@@ -908,7 +918,8 @@ for (const [label, extra] of [
       );
       const args = ["--plan", "harvest", "--ref", "item-missing", ...extra, "--now", NOW];
       const actual = runTs(box, args);
-      assert.equal(actual.kind, "defer", JSON.stringify(actual));
+      assert.equal(actual.kind, "handled", JSON.stringify(actual));
+      assert.equal(actual.stdout, runPy(box, args).stdout);
       assert.equal(existsSync(box.ledgerPath), false);
       assert.equal(existsSync(`${box.ledgerPath}.gates.json`), false);
     } finally {

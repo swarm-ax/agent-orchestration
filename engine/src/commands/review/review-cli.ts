@@ -5,8 +5,7 @@
 // checkout, the repository name and the router run through hooks; the Python command stays
 // authoritative (not wired into cli.ts).
 import { strip } from "../../core/yaml.ts";
-import { optStr, orchCommand } from "../landing/command.ts";
-import type { LandArgs } from "../landing/command.ts";
+import { optStr, orchCommand, type LandArgs } from "../landing/command.ts";
 import { validRepoName } from "../landing/identity.ts";
 import { truthy } from "./projection.ts";
 import { Defer, expandUser } from "./report-text.ts";
@@ -16,10 +15,19 @@ import {
   REVIEW_FINDING_CLASSES,
   REVIEW_NONBLOCKING_CLASSES,
   REVIEW_RESULTS,
+  type FindingCounts,
+  type ReportItem,
 } from "./report.ts";
-import type { FindingCounts, ReportItem } from "./report.ts";
 import { runKey } from "./resolutions.ts";
+import {
+  finishAndLand,
+  validateLandArgs,
+  type LandCheckRun,
+  type LandPrecheck,
+} from "./round-land.ts";
 import { loadSelection, type SelectionPorts } from "./selection-load.ts";
+
+export { finishAndLand, type LandCheckRun, type LandPrecheck };
 
 type Args = Readonly<Record<string, unknown>>;
 /** `_load_selection`'s reads for the round's arguments (A2a's SelectionPorts); a round without
@@ -150,17 +158,8 @@ const given = (value: unknown) => value !== undefined && value !== null;
 
 /** `validate_land_args`: `--land` needs an independent round and an adapter. */
 function landHold(a: LandArgs): PreLedger | undefined {
-  if (a.land !== true) return undefined;
-  if (["self_review", ...INSPECTION].some((name) => truthy(a[name])))
-    return action(
-      1,
-      "--land requires an independent review round; remove --land or record the review round first",
-    );
-  if (truthy(optStr(a, "adapter"))) return undefined;
-  return exit(
-    3,
-    "held:adapter-required: --land requires --adapter ADAPTER; action: rerun the original review-round command with --adapter ADAPTER (or omit --land to record only)",
-  );
+  const err = validateLandArgs(a);
+  return err === undefined ? undefined : exit(err.rc, err.line);
 }
 
 /** The self-review rules: a pass records no resolutions, report or review evidence. */

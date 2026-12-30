@@ -15,7 +15,7 @@ import type { FailureEvent } from "./test-failure-reporter.ts";
 const recoveryArtifact = "swarmready-flaky-recovery.json";
 
 export function startTestRecovery(group: string | undefined): ContentionSampler | null {
-  if (group !== "process" && group !== "references") return null;
+  if (group !== "process" && group !== "references" && group !== "unit") return null;
   rmSync(recoveryArtifact, { force: true });
   const sampler = createContentionSampler();
   sampler.start();

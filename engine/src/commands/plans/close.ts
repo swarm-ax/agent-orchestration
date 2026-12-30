@@ -23,6 +23,7 @@ const SPEC: Spec = {
   valued: { "--note": null, "--outcome": ["done", "dropped"], "--now": null },
   switches: [],
   required: [],
+  lastWins: ["--note", "--outcome", "--now"],
 };
 const NOW = pythonRegex(
   String.raw`^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:Z|([+-])(\d\d):(\d\d))\Z`,
@@ -58,7 +59,10 @@ function stampOf(text: string | true | undefined): string {
   if (date === undefined || hours > 23 || minutes > 59)
     return deferNow("--now is not a valid time");
   const shift = (found[7] === "-" ? -1 : 1) * (hours * 60 + minutes) * 60_000;
-  return `${new Date(date.getTime() - shift).toISOString().slice(0, 19)}+00:00`;
+  const utc = new Date(date.getTime() - shift);
+  if (utc.getUTCFullYear() < 1000 || utc.getUTCFullYear() > 9999)
+    return deferNow("--now UTC year out of range");
+  return `${utc.toISOString().slice(0, 19)}+00:00`;
 }
 
 const list = (ids: readonly string[]): string =>

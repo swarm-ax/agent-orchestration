@@ -21,7 +21,7 @@ import {
   utf8Io,
 } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { readStable, replaceChecked } from "../../plan-catalog/files.ts";
+import { readStableRetry, replaceChecked, type readStable } from "../../plan-catalog/files.ts";
 import { holdPlanLock } from "../../plan-catalog/lock.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { isAbsent, planTarget, requireNoAssetsOrLedger } from "../shared/sandbox.ts";
@@ -152,9 +152,20 @@ function planOf(text: string): Pick<Plan, "lines" | "plain" | "span"> {
   return { lines, plain, span: stateSpan(plain) };
 }
 
+/** Bounded retry around `readStable` for pre-write plan reads; defers cleanly if mutations persist. */
+function readPlanStable(path: string): ReturnType<typeof readStable> {
+  try {
+    return readStableRetry(path, readBounded);
+  } catch (error) {
+    if (error instanceof Error && error.message === "Markdown changed while being read")
+      deferNow("plan changed");
+    throw error;
+  }
+}
+
 /** A plan as the oracle reads it: strict UTF-8 inside the host layer's opaque set. */
 export function viewPlan(path: string, locale?: PlansEnv["env"]): Plan {
-  const base = readStable(path, readBounded);
+  const base = readPlanStable(path);
   const text = opaqueText(base.bytes, "plan");
   if (locale !== undefined) printable(text, locale);
   return { path, base, ...planOf(text) };
@@ -176,7 +187,7 @@ const WORD = pythonRegex(
  * changes shape and no cell changes value; those characters are only set aside to admit the rest.
  */
 export function scanPlan(path: string): Plan {
-  const base = readStable(path, readBounded);
+  const base = readPlanStable(path);
   const text = utf8.decode(base.bytes);
   opaqueText(Buffer.from(text.replace(SYMBOL, "~").replace(WORD, "_"), "utf8"), "plan");
   return { path, base, ...planOf(text) };

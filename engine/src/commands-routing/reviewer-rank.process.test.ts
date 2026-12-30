@@ -261,6 +261,7 @@ function python(spec: Case, home: string) {
       HOME: home,
       AGENT_ORCHESTRATION_ASSETS: join(home, "assets.yaml"),
       PYTHONDONTWRITEBYTECODE: "1",
+      _AO_HANDED_OFF: "1",
     },
   });
   const rows = readFileSync(join(home, "ledger.jsonl"), "utf8").trim().split("\n");

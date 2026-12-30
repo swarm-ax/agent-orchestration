@@ -1,0 +1,207 @@
+name: Engine build
+# The one build of the engine, shared by engine-publish.yml and engine-release.yml. It reads no secret
+# and writes nothing to the repository. Its artifact belongs to the run of the caller.
+on:
+  workflow_call:
+    inputs:
+      sha: { description: Commit to build, type: string, required: true }
+      source_hash: { description: Source hash of that commit, type: string, required: true }
+      manifest: { description: Also assemble the engine-src files and manifest.json, type: boolean, default: true }
+      upload: { description: Transfer the assembled files as engine-assets, type: boolean, default: false }
+    outputs:
+      linux_x64: { value: "${{ jobs.build.outputs.linux_x64 }}" }
+      linux_arm64: { value: "${{ jobs.build.outputs.linux_arm64 }}" }
+      darwin_arm64: { value: "${{ jobs.build.outputs.darwin_arm64 }}" }
+      digest: { value: "${{ jobs.engine-assemble.outputs.digest }}" }
+      artifact: { value: "${{ jobs.engine-assemble.outputs.artifact }}" }
+
+permissions: { contents: read }
+
+jobs:
+  # Three legs build one commit in parallel. A leg lowers its own input, because engine/src checks
+  # process.platform for daemon paths and Linux-only FIFO handling.
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    permissions: { contents: read }
+    strategy:
+      matrix:
+        build: [linux-x64, linux-arm64, darwin-arm64]
+    env:
+      BUILD: ${{ matrix.build }}
+      SOURCE_HASH: ${{ inputs.source_hash }}
+    outputs:
+      linux_x64: ${{ steps.sums.outputs.linux_x64 }}
+      linux_arm64: ${{ steps.sums.outputs.linux_arm64 }}
+      darwin_arm64: ${{ steps.sums.outputs.darwin_arm64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: engine/package.json
+      - run: bash scripts/worktree-setup.sh
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the cross-build tools
+        run: |
+          venv="$RUNNER_TEMP/native-venv"
+          python3 -m venv "$venv"
+          "$venv/bin/python" -m pip install ziglang==0.16.0
+          zig_path=$(cd "$venv" && find lib -path '*/ziglang/zig' -type f)
+          ln -sfn "../$zig_path" "$venv/bin/zig"
+          printf '%s\n' "$venv/bin" >> "$GITHUB_PATH"
+          pnpm -C engine setup:cross
+      # The Zig linker signs darwin-arm64 ad hoc, which is what Apple silicon needs to run it.
+      - name: Build the targets of this leg
+        shell: bash
+        working-directory: engine
+        env: &assets { ASSETS: "${{ runner.temp }}/engine-assets" }
+        run: |
+          export PATH="$PWD/node_modules/.bin:$PATH"
+          export ZIG_GLOBAL_CACHE_DIR="$RUNNER_TEMP/zig-global"
+          export SCRIPTC_CACHE_DIR="$RUNNER_TEMP/scriptc-cache"
+          lowered="$RUNNER_TEMP/native.lowered"
+          trap 'rm -f -- "$lowered"; rm -rf -- "$SCRIPTC_CACHE_DIR"' EXIT
+          rm -rf -- "$SCRIPTC_CACHE_DIR"
+          mkdir -- "$SCRIPTC_CACHE_DIR"
+          mkdir "$ASSETS"
+          source_hash="${SOURCE_HASH:?}"
+          export AO_BUILD_SOURCE_HASH="$source_hash"
+          # Use native-build.ts for release (-O2), stamp and header checks.
+          coverage="$RUNNER_TEMP/native-coverage.digest"
+          case "$BUILD" in
+            linux-x64)
+              node tooling/native-build.ts linux-x64-gnu "$ASSETS/agent-orchestration-linux-x64-gnu" \
+                --coverage-out "$coverage" --emit-lowered "$lowered"
+              node tooling/native-build.ts linux-x64-musl "$ASSETS/agent-orchestration-linux-x64-musl" \
+                --skip-coverage "$coverage" --from-lowered "$lowered"
+              node tooling/build-node-bundle.ts "$ASSETS/agent-orchestration-node.mjs"
+              ;;
+            linux-arm64)
+              node tooling/native-build.ts linux-arm64-gnu "$ASSETS/agent-orchestration-linux-arm64-gnu" \
+                --coverage-out "$coverage" --emit-lowered "$lowered"
+              node tooling/native-build.ts linux-arm64-musl "$ASSETS/agent-orchestration-linux-arm64-musl" \
+                --skip-coverage "$coverage" --from-lowered "$lowered"
+              ;;
+            darwin-arm64)
+              node tooling/native-build.ts darwin-arm64 "$ASSETS/agent-orchestration-darwin-arm64"
+              ;;
+            *) echo "::error::Unknown build $BUILD" >&2; exit 1 ;;
+          esac
+      - name: Verify executable identities and smoke-test musl and Node
+        if: matrix.build == 'linux-x64'
+        shell: bash
+        working-directory: engine
+        env: *assets
+        run: |
+          check_identity() {
+            local clean spoofed
+            clean=$(env -i "$@" --self-check)
+            spoofed=$(COMPILED_ENGINE_SOURCE_HASH=spoof AO_BUILD_SOURCE_HASH=spoof AO_BUILD_ENGINE_VERSION=spoof AO_BUILD_SOURCE_TREE=spoof "$@" --self-check)
+            [[ "$clean" == "$spoofed" ]] || { echo "::error::The environment changes --self-check"; exit 1; }
+            jq -se --arg hash "$SOURCE_HASH" \
+              'length == 1 and .[0].schema == 2 and .[0].source_hash == $hash' <<< "$clean"
+          }
+          musl="$ASSETS/agent-orchestration-linux-x64-musl"
+          bundle="$ASSETS/agent-orchestration-node.mjs"
+          node_bin=$(command -v node)
+          check_identity "$ASSETS/agent-orchestration-linux-x64-gnu"
+          check_identity "$musl"
+          check_identity "$node_bin" "$bundle"
+          wrapper="$RUNNER_TEMP/orch-node"
+          printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$node_bin" "$bundle" > "$wrapper"
+          chmod 0755 "$wrapper"
+          TMPDIR=/tmp node tooling/parity/must-native.ts "$musl" --no-hide-source --musl-smoke
+          TMPDIR=/tmp node tooling/parity/must-native.ts "$wrapper" --no-hide-source --musl-smoke
+      - name: Record the checksums of this leg
+        id: sums
+        shell: bash
+        env: *assets
+        run: |
+          cd "$ASSETS" || exit 1
+          echo "${BUILD//-/_}=$(sha256sum agent-orchestration-* | base64 -w0)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-build-${{ matrix.build }}
+          path: ${{ runner.temp }}/engine-assets/*
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true
+
+  engine-assemble:
+    needs: build
+    if: inputs.manifest
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions: { contents: read, actions: read }
+    outputs:
+      digest: ${{ steps.assets.outputs.digest }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Collect the files of the three legs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSETS: ${{ runner.temp }}/engine-assets
+          LINUX_X64: ${{ needs.build.outputs.linux_x64 }}
+          LINUX_ARM64: ${{ needs.build.outputs.linux_arm64 }}
+          DARWIN_ARM64: ${{ needs.build.outputs.darwin_arm64 }}
+        run: |
+          mkdir -- "$ASSETS"
+          sums="$RUNNER_TEMP/engine-assets.sha256"
+          for leg in linux-x64 linux-arm64 darwin-arm64; do
+            gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "engine-build-$leg" --dir "$ASSETS"
+            name="${leg//-/_}"
+            name="${name^^}"
+            base64 -d <<< "${!name}" >> "$sums"
+          done
+          cd "$ASSETS" || exit 1
+          [[ $(find . -mindepth 1 -printf . | wc -c) == 6 && $(wc -l < "$sums") == 6 ]] || { echo "::error::Expected six built files with checksums" >&2; exit 1; }
+          sha256sum --check --strict "$sums"
+      - name: Write verified content manifest
+        id: assets
+        shell: bash
+        env:
+          ASSETS: ${{ runner.temp }}/engine-assets
+          SOURCE_HASH: ${{ inputs.source_hash }}
+          TARGET_SHA: ${{ inputs.sha }}
+        run: |
+          # Schema 2 retains the historical run ID field for the producing workflow.
+          tag="engine-src-$SOURCE_HASH"
+          node engine/tooling/release/content-manifest.ts "$SOURCE_HASH" "$TARGET_SHA" "$GITHUB_RUN_ID" \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$tag" "$ASSETS"
+          {
+            echo '### Verified engine publication preview (dry run unless live publishing is enabled)'
+            echo '```json'
+            cat "$ASSETS/manifest.json"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          cd "$ASSETS" || exit 1
+          digest=$(sha256sum manifest.json agent-orchestration-* | sha256sum | cut -d' ' -f1)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Transfer verified assets for live publication
+        id: upload
+        if: inputs.upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engine-assets
+          path: ${{ runner.temp }}/engine-assets/*
+          retention-days: 1
+          if-no-files-found: error
+          overwrite: true

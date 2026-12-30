@@ -22,10 +22,13 @@ import * as p9a from "./entry-p9a.ts";
 import * as ld from "./entry.ts";
 import * as f from "./forge/entry.ts";
 import {
+  benignOwn,
+  localPlan,
+  withoutPython,
   observeClaim,
   loadCat,
-  nowOf,
   stopHold,
+  foreignRows,
   type Catalog,
   type RC,
 } from "./node-review-context.ts";
@@ -34,9 +37,10 @@ export { precheckPolicy, reviewOnlyForgeRef } from "./complex-ref.ts";
 import { authorRuns, receiptFor, ledgerRefKey, scopeRows } from "./review-authors.ts";
 export { validatedOwners } from "./legacy-owners.ts";
 export { ledgerNames, legacyCheck } from "./legacy-checkout.ts";
-export { governanceSnapshot, watchInputs } from "./governance.ts";
+export { governanceSnapshot, ledgerRefKey, watchInputs } from "./governance.ts";
 export { planFollowups, planRetro } from "./entry-p8b.ts";
 export { checkRanges } from "./entry-p6b.ts";
+export { transfersSet } from "../shared/standalone.ts";
 export { protocolReminder, protocolSelectionCheck } from "./protocol-advisories.ts";
 type Row = rev.Row;
 type Emit = (l: string) => void;
@@ -91,6 +95,7 @@ function skipEntry(r: Row, p: LP): boolean {
   if (r.event === "identity-correction") defer("identity-correction");
   if (rev.isTelemetry(r.event) || r.event === "friction" || r.ref === undefined || r.ref === null)
     return true;
+  if (withoutPython() && benignOwn(r, p)) return true;
   if (!ld.parseForgeItem(p.ref) || p.repo === null || ld.aliasRepo(r.repo, p.aliases) !== p.repo)
     return false;
   const leg = r.ref === p.legacyItem?.ref && p.trustedNames.has(p.repo) && LEG_EV.has(r.event);
@@ -121,7 +126,7 @@ export function entryCheck(
   cl?: boolean,
   issues: readonly string[] = [],
   later?: (check: () => void) => void,
-): (r: Row) => void {
+): (r: Row, tail?: boolean) => void {
   const { ref, signal, approvalAssets } = p;
   const [base, head] = precheckPolicy(a, { ref, signal, approvalAssets }, git, env, cl);
   const raw = reviewOnlyForgeRef(a, ref);
@@ -146,14 +151,16 @@ export function entryCheck(
     }
     return (alt && AUTH_EV.has(r.event)) || (r.event === "review-round" && (alt || other));
   };
-  return (r) => {
+  return (r, tail) => {
+    // The correction flow is retired without Python, so its rows are passed over.
+    if (withoutPython() && r.event === "identity-correction") return;
     // Another repository can flatten to the same ref, so only a verified identity proves the row.
     const own = ownVerifiedNonReviewRow(r, sp);
     const read = !rev.isTelemetry(r.event) && r.event !== "friction";
     if (raw !== undefined && r.ref === ref && read && !own)
       defer("flattened review-only forge ref");
-    if (foreignNumber(r, sp, git)) return;
-    if (possiblePlan(r, p, base)) defer("local plan");
+    if (foreignNumber(r, sp, tail === true ? undefined : git)) return;
+    if (possiblePlan(r, p, base)) defer(localPlan("local plan", r.ref));
     const check = checkIdentity(r, sp, () => {
       if (skipEntry(r, sp) || own) return;
       const row = raw !== undefined && r.ref === raw ? { ...r, ref: p.ref } : r;
@@ -261,8 +268,10 @@ export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
       landingReview: (rows, allow) => {
         if (prepared && (rows.length > 0 || allow)) {
           const check = entryCheck(a, p, rc.git, rc.o.env, false, prepared.state.linked_issues);
+          const foreign = foreignRows(a, p, prepared.state.linked_issues ?? []);
           for (const [, raw] of entries())
-            if (planRef === undefined || raw.get("ref") !== planRef)
+            if (foreign(raw)) rev.checkReviewRow(raw);
+            else if (planRef === undefined || raw.get("ref") !== planRef)
               check(rev.reviewRow(raw, { allowFloat: true }));
         }
         return matchRange(rc, rows, allow);
@@ -274,6 +283,7 @@ export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
           p6b
             .recoveryCommands(rc, { ...q })
             .map(({ text }): { text: string; steps?: string[] } => ({ text })),
+        ...(rc.pre.gate.planAdvice ? { reviewAdvisory: rc.pre.gate.planAdvice } : {}),
       },
     },
   });
@@ -288,7 +298,7 @@ export function nodeReviewApproval(rc: RC, ev: RevEv, cr: Str, em: Emit): RevApp
   const { replay, repoDir, clearing, prepared, gateInputs, assets } = pre;
   const [cat, re] = [(ev.catalog as Catalog | null) ?? null, new Set(ev.rebaseErrors.keys())];
   const evidence = { ...ev, catalog: cat, rebaseErrors: re, chain: chainOf(ev) };
-  const policy = { ...p, parsed, assets, now: nowOf(p.now) };
+  const policy = { ...p, parsed, assets };
   const i1 = { a, replay, repoDir, clearing, item: prepared?.item ?? null, gateInputs };
   const entries = rc.entries ?? readLedger(rc.pol.ledgerPath);
   const io1 = {
@@ -307,6 +317,11 @@ export function nodeReviewApproval(rc: RC, ev: RevEv, cr: Str, em: Emit): RevApp
   );
   if (!("rc" in out)) return out;
   if (out.recovery !== undefined) a["_landing_recovery"] = out.recovery;
+  // Python prints this one hold's action itself, so a plan's gate never keeps it.
+  if (a["plan"] === true && out.reason === "review-required") {
+    rc.o.out(`action: ${out.action}`);
+    return pre.gate.hold(out.reason, undefined, true, em);
+  }
   return pre.gate.hold(out.reason, out.action, true, em);
 }
 
@@ -325,7 +340,7 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
   const mr = f.mergedResult({ ...m0, env: o.env, cwd: o.cwd, probe: o.probe ?? f.probeGh });
   const harness = ld.effectiveHarness(o.env, a["current_harness"]);
   const p0 = { ...p, parsed, assets, harness };
-  const policy = { ...p0, ledgerPath: lp, now: nowOf(p.now), targetPolicy: parsed };
+  const policy = { ...p0, ledgerPath: lp, targetPolicy: parsed };
   const { rows, ready, available, disclosureRows } = ev;
   const e1 = { rows, ready, chain, available, disclosureRows };
   const evidence = { ...e1, catalog: ev.catalog ?? null, head: ev.head };

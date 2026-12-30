@@ -13,7 +13,15 @@ import {
 } from "../shared/result.ts";
 import { admitAssetsMapping, resolvePoolId } from "./admit.ts";
 import { editFollowups } from "./followups-edit.ts";
-import { clearProvider, cloneMap, has, isMap, strOf, type ProbeCtx } from "./probe-merge.ts";
+import {
+  clearProvider,
+  cloneMap,
+  has,
+  hasInvalidGroupValues,
+  isMap,
+  strOf,
+  type ProbeCtx,
+} from "./probe-merge.ts";
 import { finalizeAssetsText, prepareAssetsLines } from "./provider-edit.ts";
 import { assetsChangedAction, formatStatusNow, type StatusCommandOptions } from "./status.ts";
 import {
@@ -129,25 +137,6 @@ function inferKind(pool: YamlMap): string | undefined {
   if (pool.get("pay_per_use") === true) return undefined;
   const id = (strOf(pool, "id") ?? "").toLowerCase();
   return id === "antigravity" || id === "claude" || id === "codex" ? id : undefined;
-}
-
-export function hasInvalidGroupValues(providers: readonly YamlMap[]): boolean {
-  for (const p of providers) {
-    const groups = p.get("groups");
-    if (!Array.isArray(groups)) continue;
-    for (const g of groups) {
-      if (!isMap(g)) continue;
-      const name = g.get("name");
-      if (name !== undefined && name !== null && typeof name !== "string") return true;
-      if (!has(typeof name === "string" ? name : undefined)) continue;
-      const pct = g.get("used_percent");
-      if (pct !== undefined && pct !== null && (typeof pct !== "number" || !Number.isFinite(pct)))
-        return true;
-      const models = g.get("models");
-      if (Array.isArray(models) && models.some((m) => typeof m !== "string")) return true;
-    }
-  }
-  return false;
 }
 
 const READY_PREFIX = ["provider:", "tier:", "family:", "!"];

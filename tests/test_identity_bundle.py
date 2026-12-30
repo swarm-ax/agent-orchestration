@@ -33,7 +33,7 @@ class LockedRefresh(ReceiptFixture):
     @contextmanager
     def changing_refs(self):
         landing = orch._sibling_module("orch_landing_base")
-        lock = landing.reviews_lock
+        lock = landing.bounded_file_lock
         rounds = orch._sibling_module("orch_review_rounds")
         read = rounds._review_rows
         self.history = []
@@ -49,11 +49,12 @@ class LockedRefresh(ReceiptFixture):
         @contextmanager
         def changed(*args, **kwargs):
             with lock(*args, **kwargs):
-                packed.write_text("# pack-refs with: peeled\n")
+                if not packed.exists():  # one ref change seen after a wait, not one per attempt
+                    packed.write_text("# pack-refs with: peeled\n")
                 with patch.object(rounds, "_review_rows", capture):
                     yield
 
-        with patch.object(landing, "reviews_lock", changed), patch.object(orch, "_reviews_lock", lambda path: changed(orch, path)):
+        with patch.object(landing, "bounded_file_lock", changed):
             yield
         self.assertTrue(packed.exists())
 

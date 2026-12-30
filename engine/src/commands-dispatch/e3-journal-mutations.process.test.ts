@@ -138,10 +138,24 @@ void test("L1/L3/L6: truncate-to-0, truncate+regrow+usage, and prefix rewrite+us
   });
 });
 
+function assertReloaded(
+  res: ReturnType<typeof runHooked>,
+  tc: { name: string; held?: true },
+  { box, argv, ledger }: { box: Sandbox; argv: string[]; ledger: string },
+): void {
+  assert.equal(res.status, tc.held === true ? "handled" : "defer", tc.name);
+  if (res.status !== "handled") return;
+  assert.equal(readFileSync(ledger, "utf8").includes('"event":"dispatch-check"'), false, tc.name);
+  const py = box.python(argv);
+  assert.equal(py.status, 3, tc.name);
+  assert.deepEqual([res.exitCode, res.stdout, res.stderr], [py.status, py.stdout, py.stderr]);
+}
+
 void test("L15/L8/relevant writes: malformed tail, rotation, cap hit, and retro hold invalidate", () => {
   const cases: {
     name: string;
     role?: "implementer";
+    held?: true;
     mutate: (box: Sandbox, ledger: string) => void;
   }[] = [
     {
@@ -154,6 +168,7 @@ void test("L15/L8/relevant writes: malformed tail, rotation, cap hit, and retro 
     },
     {
       name: "rotation to .archive-0000000000000001 + cap hit",
+      held: true,
       mutate: (_b, ledger) => {
         renameSync(ledger, `${ledger}.archive-0000000000000001`);
         writeFileSync(ledger, lines(...rounds(3)));
@@ -161,6 +176,7 @@ void test("L15/L8/relevant writes: malformed tail, rotation, cap hit, and retro 
     },
     {
       name: "concurrent review-round hitting cap",
+      held: true,
       mutate: (_b, ledger) => appendFileSync(ledger, lines(...rounds(3))),
     },
     {
@@ -186,41 +202,44 @@ void test("L15/L8/relevant writes: malformed tail, rotation, cap hit, and retro 
         },
       });
       assert.ok(reloads.length >= 1, `${tc.name}: must reload`);
-      assert.equal(res.status, "defer", `${tc.name}: must defer`);
+      assertReloaded(res, tc, { box, argv, ledger });
     });
   }
 });
 
-void test("side files and symlink repoints under lock invalidate journal and defer", () => {
-  const sideCases: { name: string; mutate: (box: Sandbox, ledger: string) => void }[] = [
-    {
-      name: "assets.yaml lowered max_rounds",
-      mutate: (b) =>
-        writeFileSync(
-          join(b.home, "assets.yaml"),
-          assets.replace("preferences:\n", "preferences:\n  review:\n    max_rounds: 1\n"),
-        ),
-    },
-    {
-      name: "paused plan added under plans/",
-      mutate: (b) => {
-        mkdirSync(join(b.home, "plans"), { recursive: true });
-        for (const [rel, body] of Object.entries(paused("ref o/r#12", "#12")))
-          writeFileSync(join(b.home, rel), body);
+void test("side files and symlink repoints under lock invalidate journal and defer or hold", () => {
+  const sideCases: { name: string; held?: true; mutate: (box: Sandbox, ledger: string) => void }[] =
+    [
+      {
+        name: "assets.yaml lowered max_rounds",
+        held: true,
+        mutate: (b) =>
+          writeFileSync(
+            join(b.home, "assets.yaml"),
+            assets.replace("preferences:\n", "preferences:\n  review:\n    max_rounds: 1\n"),
+          ),
       },
-    },
-    {
-      name: "symlinked ledger parent dir repointed to capped dir",
-      mutate: (b) => {
-        const alt = join(b.home, "alt-dir");
-        mkdirSync(alt, { recursive: true });
-        writeFileSync(join(alt, "ledger.jsonl"), lines(receipt(), ...rounds(3)));
-        const link = join(b.home, "live-dir");
-        unlinkSync(link);
-        symlinkSync(alt, link);
+      {
+        name: "paused plan added under plans/",
+        mutate: (b) => {
+          mkdirSync(join(b.home, "plans"), { recursive: true });
+          for (const [rel, body] of Object.entries(paused("ref o/r#12", "#12")))
+            writeFileSync(join(b.home, rel), body);
+        },
       },
-    },
-  ];
+      {
+        name: "symlinked ledger parent dir repointed to capped dir",
+        held: true,
+        mutate: (b) => {
+          const alt = join(b.home, "alt-dir");
+          mkdirSync(alt, { recursive: true });
+          writeFileSync(join(alt, "ledger.jsonl"), lines(receipt(), ...rounds(3)));
+          const link = join(b.home, "live-dir");
+          unlinkSync(link);
+          symlinkSync(alt, link);
+        },
+      },
+    ];
   for (const tc of sideCases) {
     const initial = lines(receipt(), ...rounds(1));
     withBox({ name: tc.name, ledger: initial }, (box, env) => {
@@ -243,7 +262,7 @@ void test("side files and symlink repoints under lock invalidate journal and def
         },
       });
       assert.ok(reloads.length >= 1, `${tc.name}: must reload`);
-      assert.equal(res.status, "defer", `${tc.name}: must defer`);
+      assertReloaded(res, tc, { box, argv, ledger });
     });
   }
 });

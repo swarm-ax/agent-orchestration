@@ -156,27 +156,23 @@ const recorded: Spec[] = [
     plans: { "t.md": plan([row("t1", "fix up")]) },
     args: ["--full"],
   },
-];
-
-const unported: Spec[] = [
   {
     name: "a linked plan beside a pending decision",
     plans: { "a.md": decided([asks("a1")]) },
     links: { "b.md": "a.md" },
-    defers: "linked plans need Python",
   },
   {
-    name: "a decision entry that is not flat",
-    plans: { "a.md": decided([asks("a1", { decisions: [{ ...said("x"), n: 1.5 }] })]) },
-    defers: "decision entry needs Python",
-  },
-  {
-    name: "a decision entry with index-like keys",
+    name: "two open linked plans sharing a ref with a third plan",
     plans: {
-      "a.md": decided([asks("a1", { decisions: [{ ...said("x"), "9": "a", "10": "b" }] })]),
+      "a.md": decided([asks("a1", { ref: "acme/widgets#7" })]),
+      "c.md": decided([asks("c1", { ref: "acme/widgets#7" })]),
     },
-    defers: "decision entry needs Python",
+    links: { "b.md": "a.md" },
+    python: "also: b/a1",
   },
+];
+
+const unported: Spec[] = [
   {
     name: "a decision cell only Python parses",
     plans: { "a.md": decided([asks("a1", { decisions: "[NaN]" })]) },

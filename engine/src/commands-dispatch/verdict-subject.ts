@@ -1,4 +1,4 @@
-import { aliasRepo, type Aliases, repoAliases } from "../commands/landing/identity.ts";
+import { aliasRepo, type Aliases, repoAliases, repoKey } from "../commands/landing/identity.ts";
 import { safeRef } from "../commands/ledger/attempt.ts";
 import { git, repoOf } from "../commands/ledger/log-repo.ts";
 import type { YamlMap } from "../core/entry.ts";
@@ -54,6 +54,31 @@ export type Subject = {
   unverifiedReceipt?: (row: Record<string, unknown>) => boolean;
 };
 
+/** Whether Python records the receipt's repository unchanged: `_alias_repo(_repo_key(repo))`. */
+export const canonicalRepo = (repo: string, aliases: Aliases): boolean =>
+  aliasRepo(repoKey(repo), aliases) === repo;
+
+/** A receipt of another repository than the checkout's is served as Python serves it, under the
+ * receipt's own name. Python renames a path, padded or aliased one in the row, which is not
+ * modelled. */
+function requireCanonicalRepo(repo: string, aliases: Aliases): void {
+  if (!canonicalRepo(repo, aliases)) deferNow("the receipt is for another repository");
+}
+
+/** Whether Python applies the checkout's `Review-options` to the receipt's repository: it is the
+ * checkout's own, or `--repo-dir` names that checkout. */
+export function ownPolicy(
+  repo: unknown,
+  assets: YamlMap,
+  env: DispatchEnv,
+  repoDir: boolean,
+): boolean {
+  if (repoDir) return true;
+  const where = { cwd: env.repoRoot, env: env.env ?? deferNow("no environment") };
+  const aliases = repoAliases(assets);
+  return repoOf("", where, (name) => aliasRepo(name, aliases) ?? name) === repo;
+}
+
 /** The labels that spell the number, leading zeros and all. */
 export function numbered(number: string): (label: string) => boolean {
   const spelled = pythonRegex(String.raw`(?<![0-9])0*${number}(?![0-9])`);
@@ -78,7 +103,7 @@ export function subjectOf(
   const where = { cwd: env.cwd, env: env.env ?? deferNow("no environment") };
   const aliases = repoAliases(assets);
   const alias = (name: string): string => aliasRepo(name, aliases) ?? name;
-  if (repoOf("", where, alias) !== repo) deferNow("the receipt is for another repository");
+  requireCanonicalRepo(repo, aliases);
   const spellings = ["https://github.com/", "git@github.com:", "ssh://git@github.com/"];
   const wanted = spellings.flatMap((prefix) => [prefix + path, `${prefix}${path}.git`]);
   const names = git(where, ["remote"])
@@ -115,17 +140,28 @@ export function subjectOf(
   };
 }
 
+/** `subjectOf` for `dispatch-check`: Python's claim strips a `.git` suffix from either spelling. */
+export function dispatchSubjectOf(
+  ref: string,
+  repo: string,
+  assets: YamlMap,
+  env: DispatchEnv,
+  evidence?: OtherItemEvidence,
+): Subject {
+  if (PULL.exec(ref)?.[1]?.endsWith(".git") === true) deferNow("ref form needs the claim rules");
+  return subjectOf(ref, repo, assets, env, evidence);
+}
+
 export function localSubjectOf(
   ref: string,
   repo: string,
   assets: YamlMap,
   env: DispatchEnv,
 ): Subject {
+  if (env.env === undefined) deferNow("no environment");
   if (!safeRef(ref) || ODD.test(ref)) deferNow("ref form needs the claim rules");
-  const where = { cwd: env.cwd, env: env.env ?? deferNow("no environment") };
   const aliases = repoAliases(assets);
-  const alias = (name: string): string => aliasRepo(name, aliases) ?? name;
-  if (repoOf("", where, alias) !== repo) deferNow("the receipt is for another repository");
+  requireCanonicalRepo(repo, aliases);
   const identity = { version: 1, kind: "local", namespace: repo, local_id: ref };
   const folded = ref.toLowerCase();
   const names = (label: string): boolean =>

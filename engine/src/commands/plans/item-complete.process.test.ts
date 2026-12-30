@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -127,6 +128,42 @@ await runCases([
       ),
     },
   }),
+  complete("repeated --complete-event, --state, and --now use last values", undefined, [], {
+    args: [
+      "p.md",
+      "a",
+      "--complete-event",
+      "old",
+      "--complete-event",
+      "r",
+      "--thread",
+      "child",
+      "--state",
+      "pending",
+      "--state",
+      "done",
+      "--now",
+      "garbage",
+      ...NOW,
+    ],
+  }),
+  complete("repeated --thread still defers because argparse appends it", undefined, [], {
+    args: [
+      "p.md",
+      "a",
+      "--complete-event",
+      "r",
+      "--thread",
+      "child",
+      "--thread",
+      "other",
+      "--state",
+      "done",
+      ...NOW,
+    ],
+    defers: true,
+    reason: "repeated flag",
+  }),
 ]);
 
 void test("Python and TypeScript completions preserve both rows and both receipts", async () => {
@@ -205,6 +242,24 @@ void test("unreadable completion plan defers before locking", () => {
     assert.equal(result.status, "defer");
     assert.equal(result.reason.startsWith("handler failed:"), false);
     assert.deepEqual(readdirSync(cwd), ["p.md"]);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+void test("completion plan symlink loop defers instead of failing handler", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "complete-eloop-"));
+  try {
+    symlinkSync(join(cwd, "p.md"), join(cwd, "p.md"));
+    const result = runPlansItem(complete("eloop").args, {
+      cwd,
+      home: cwd,
+      assetsPath: join(cwd, "assets.yaml"),
+      repoRoot: cwd,
+      env: {},
+    });
+    assert.equal(result.status, "defer");
+    assert.equal(result.reason.startsWith("handler failed:"), false);
   } finally {
     rmSync(cwd, { recursive: true, force: true });
   }

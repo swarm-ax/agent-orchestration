@@ -138,7 +138,8 @@ for (const kind of ["cap lock", "cap append", "record lock", "memoized rows"]) {
         },
       });
       assert.equal(rc, 0);
-      assert.equal(reads, 1);
+      // One per pass, dry and real: each reads its own ledger snapshot.
+      assert.equal(reads, 2);
     } else {
       assert.throws(() => runReviewRound(a, ports), { message: "review inputs changed" });
       assert.deepEqual(readFileSync(tsLedger), before);

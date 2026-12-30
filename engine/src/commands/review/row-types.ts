@@ -52,17 +52,38 @@ function plain(value: PyJson, allowFloat: boolean): unknown {
   const out: Record<string, unknown> = {};
   value.forEach((item, key) => {
     if (indexKey(key)) throw new Defer("a review row holds an integer-like key");
-    put(out, key, plain(item, allowFloat));
+    const next = plain(item, allowFloat);
+    if (key === "__proto__") put(out, key, next);
+    else out[key] = next;
   });
   return out;
 }
 
 /** Canonical fields or `Defer`. Only read-only checks may opt in to preserving extra PyFloats. */
 export function reviewRow(row: PyObject, { allowFloat = false } = {}): Row {
+  checkFields(row);
+  return plain(row, allowFloat) as Row;
+}
+
+function checkFields(row: PyObject): void {
   for (const [key, check] of Array.from(FIELDS)) {
     const value = row.get(key);
     if (value !== undefined && value !== null && !check(value))
       throw new Defer(`review row field ${key} is not canonical`);
   }
-  return plain(row, allowFloat) as Row;
+}
+
+function checkKeys(value: PyJson): void {
+  if (isList(value)) return value.forEach(checkKeys);
+  if (!isDict(value)) return;
+  value.forEach((item, key) => {
+    if (indexKey(key)) throw new Defer("a review row holds an integer-like key");
+    checkKeys(item);
+  });
+}
+
+/** Defers exactly where `reviewRow` with floats allowed does, without copying the row. */
+export function checkReviewRow(row: PyObject): void {
+  checkFields(row);
+  checkKeys(row);
 }

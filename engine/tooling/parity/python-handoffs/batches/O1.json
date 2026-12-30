@@ -1,0 +1,5 @@
+{
+  "batch": "O1",
+  "owner": "waves",
+  "paths": ["commands/assets/exhaust*"]
+}

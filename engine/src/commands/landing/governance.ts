@@ -3,11 +3,11 @@ import { preference } from "../../core/assets.ts";
 import { strip } from "../../core/yaml.ts";
 import { streamLedgerLines } from "../ledger/reader.ts";
 import * as guard from "../review/entry-e1.ts";
-import { capRefKey, historical, roundEvidence, runKey } from "../review/entry.ts";
-import { defer, wrapDefer } from "../review/node-round-helpers.ts";
-import { reviewRow } from "../review/row-types.ts";
+import * as rev from "../review/entry.ts";
+import { Defer, defer, wrapDefer } from "../review/node-round-helpers.ts";
 import { reviewOnlyForgeRef } from "./complex-ref.ts";
 import { aliasRepo, type LandingPolicy } from "./entry.ts";
+import { foreignRows } from "./foreign-row.ts";
 import * as f from "./forge/entry.ts";
 
 export { ledgerRefKey, entryRole } from "../review/ledger-fields.ts";
@@ -93,7 +93,7 @@ function readGovernanceLedger(scan: guard.LedgerScan, env: Env): Batch {
   return { entries, pending: batch.pending };
 }
 
-type CheckRow = (row: guard.TailRow) => void;
+type CheckRow = (row: guard.TailRow, tail?: boolean) => void;
 type Scope = {
   a: Ns;
   p: LandingPolicy;
@@ -105,14 +105,28 @@ type Scope = {
 /** A round or decision that spends the same cap, even under a label no other gate relates to it. */
 function sharesCap(p: LandingPolicy, row: guard.TailRow): boolean {
   if (row.event !== "review-round" && row.event !== "review-cap") return false;
-  const key = capRefKey(row.ref);
-  return key !== undefined && key === capRefKey(p.ref);
+  const key = rev.capRefKey(row.ref);
+  return key !== undefined && key === rev.capRefKey(p.ref);
 }
 function ownRound(p: LandingPolicy, row: guard.TailRow) {
   if (row.event !== "review-round" || (row.ref !== p.ref && row.ref !== p.legacyItem?.ref))
     return false;
   const repo = aliasRepo(row.repo, p.aliases);
   return repo !== null && p.names.has(repo);
+}
+/** `inScope` for one row; most rows share their ref and repository, so keep those answers. */
+function scopeMemo(inScope: guard.TailInvalidates): (r: f.PyObject) => boolean {
+  const seen = new Map<string, boolean>();
+  return (r) => {
+    const [ref, repo, linked] = [r.get("ref"), r.get("repo"), r.get("linked_issues")];
+    const row = { event: "review-round", ref, repo, linked_issues: linked };
+    if (typeof ref !== "string" || typeof repo !== "string" || linked !== undefined)
+      return inScope(row);
+    const key = JSON.stringify([ref, repo]);
+    let answer = seen.get(key);
+    if (answer === undefined) seen.set(key, (answer = inScope(row)));
+    return answer;
+  };
 }
 function predicate(scope: Scope, entries: Entry[]): guard.TailInvalidates {
   const { a, p, issues, check } = scope;
@@ -126,7 +140,8 @@ function predicate(scope: Scope, entries: Entry[]): guard.TailInvalidates {
     repoTransfers: preference(p.approvalAssets, "review.repo_transfers"),
     legacyItemRefs: preference(p.approvalAssets, "review.legacy_item_refs"),
   };
-  const inScope = guard.createInvalidates(target);
+  const inScope = scopeMemo(guard.createInvalidates(target));
+  const foreign = foreignRows(a, p, issues);
   const runs = new Set<string>();
   const add = (v: unknown) => {
     if (typeof v === "string") runs.add(v);
@@ -136,24 +151,19 @@ function predicate(scope: Scope, entries: Entry[]): guard.TailInvalidates {
   const rounds = new Map<string, guard.TailRow>();
   const matched: (readonly [number, guard.TailRow])[] = [];
   for (const [position, r] of entries) {
-    const row = reviewRow(r, { allowFloat: true });
-    check(row);
-    // Python reads a review-only ref flattened, so its rows meet the policy ref in that form.
-    const own = raw !== undefined && row.ref === raw ? { ...row, ref: p.ref } : row;
-    if (ownRound(p, own)) matched.push([position, own]);
-    if (
-      !inScope({
-        event: "review-round",
-        ref: r.get("ref"),
-        repo: r.get("repo"),
-        linked_issues: r.get("linked_issues"),
-      })
-    )
-      continue;
+    if (foreign(r)) rev.checkReviewRow(r);
+    else {
+      const row = rev.reviewRow(r, { allowFloat: true });
+      check(row);
+      // Python reads a review-only ref flattened, so its rows meet the policy ref in that form.
+      const own = raw !== undefined && row.ref === raw ? { ...row, ref: p.ref } : row;
+      if (ownRound(p, own)) matched.push([position, own]);
+    }
+    if (!inScope(r)) continue;
     for (const k of ["run_id", "worker_run", "selection", "review_run"]) add(r.get(k));
   }
-  for (const [pos, row] of historical(matched, { evidence: roundEvidence }))
-    rounds.set(JSON.stringify([row.ref, runKey(row.run_id) ?? pos]), row);
+  for (const [pos, row] of rev.historical(matched, { evidence: rev.roundEvidence }))
+    rounds.set(JSON.stringify([row.ref, rev.runKey(row.run_id) ?? pos]), row);
   scope.checkRanges?.([...rounds.values()], entries);
   const invalidates = guard.createInvalidates({ ...target, targetRunIds: [...runs] });
   return (row) => {
@@ -167,7 +177,13 @@ function predicate(scope: Scope, entries: Entry[]): guard.TailInvalidates {
     if (!guard.ALWAYS_IRRELEVANT_EVENTS.has(String(row.event))) {
       const value = projectedValue(row);
       if (!f.isDict(value)) return true;
-      check(reviewRow(value, { allowFloat: true }));
+      // A row needing Git or deeper validation is checked after releasing the lock.
+      try {
+        check(rev.reviewRow(value, { allowFloat: true }), true);
+      } catch (error) {
+        if (error instanceof Defer) return true;
+        throw error;
+      }
     }
     return false;
   };
@@ -196,10 +212,13 @@ export function governanceSnapshot(path: string, env: Env): Snapshot {
   const revision = () => ++sequence;
   const reloadUnlocked = () => {
     invalidate();
-    const journal = guard.createReadJournal();
-    let batch: Batch;
+    const scanOnce = () => {
+      const journal = guard.createReadJournal();
+      return { ...journal.scanLedger(path, (scan) => readGovernanceLedger(scan, env)), journal };
+    };
+    let batch: Omit<View, "invalidates">;
     try {
-      batch = wrapDefer(() => journal.scanLedger(path, (scan) => readGovernanceLedger(scan, env)));
+      batch = wrapDefer(() => guard.rereadOnce(scanOnce));
     } catch (e) {
       if (e instanceof Error && ("code" in e || e.constructor === Error || e instanceof RangeError))
         return defer("unreadable governance ledger");
@@ -209,7 +228,6 @@ export function governanceSnapshot(path: string, env: Env): Snapshot {
     if (scope) scope.checkNames(entries);
     view = {
       ...batch,
-      journal,
       invalidates: scope ? predicate(scope, entries) : () => true,
     };
     return revision();
@@ -257,8 +275,10 @@ export function watchInputs(
   inputs: string[],
   env: Env,
   forgeTarget = false,
+  sameAssets?: () => boolean,
 ): () => void {
   const journal = guard.createReadJournal();
+  if (sameAssets !== undefined) journal.addCheck(sameAssets);
   for (const path of [
     ...inputs,
     f.pyJoin(root, "AGENTS.md"),
@@ -267,8 +287,9 @@ export function watchInputs(
     wrapDefer(() => journal.readFile(path));
   try {
     // Local landings resolve mutable branch and remote refs during preflight.
-    if (forgeTarget) guard.watchPlainGit(journal, root, env, { mode: "identity" });
-    else guard.watchPlainGit(journal, root, env);
+    const semantic = { semanticConfig: true };
+    if (forgeTarget) guard.watchPlainGit(journal, root, env, { ...semantic, mode: "identity" });
+    else guard.watchPlainGit(journal, root, env, semantic);
   } catch {
     // Earlier argument and policy errors still take precedence over the lock check.
     return () => defer("unsupported Git checkout");

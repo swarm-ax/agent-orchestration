@@ -1,10 +1,13 @@
 // `_codex_turns` of a rollout (orch_usage.py), and the session readings it shares with the Claude
 // parser. Anything the two languages could read differently defers the run.
 import { pythonRegex } from "../../parity/regex.ts";
+import { floatRepr } from "../landing/forge/py-json.ts";
 import { parseJson } from "../selection/io.ts";
 import { deferNow } from "../selection/types.ts";
 import { textOf } from "./files.ts";
 import { words } from "./result.ts";
+
+export { floatRepr };
 
 export type Obj = Record<string, unknown>;
 export type Observation = {
@@ -15,6 +18,7 @@ export type Observation = {
   tier: unknown;
   started?: unknown;
   window?: number | undefined;
+  sidechain?: boolean;
   metrics: Record<string, number | undefined>;
 };
 
@@ -35,24 +39,37 @@ export function metric(value: unknown, min = 0): number | undefined {
   return value <= Number.MAX_SAFE_INTEGER ? value : deferNow("a counter needs Python integers");
 }
 
-type Instant = { iso: string; ms: number; micros: number };
+export type Instant = { iso: string; ms: number; micros: number };
+export type RecordEvidence = (
+  session: unknown,
+  cwd: unknown,
+  model: unknown,
+  when: unknown,
+) => void;
 
-/** `_stamp(value)`, as its `isoformat()` and its instant; a naive or odd text defers. */
-export function stampOf(value: unknown): Instant | undefined {
+/** `_stamp(value)` without deferring: returns `undefined` for non-ISO or naive timestamps. */
+export function tryStampOf(value: unknown): Instant | undefined {
   if (typeof value !== "string") return undefined;
-  const [, clock = "", fraction = "", zone = ""] =
-    STAMP.exec(value) ?? deferNow("a timestamp needs Python");
+  const match = STAMP.exec(value);
+  if (match === null) return undefined;
+  const [, clock = "", fraction = "", zone = ""] = match;
   const seconds = Date.parse(`${clock}Z`);
   if (
     clock.startsWith("0000") ||
     Number.isNaN(seconds) ||
     !new Date(seconds).toISOString().startsWith(clock)
   )
-    return deferNow("a timestamp needs Python");
+    return undefined;
   const micros = Number(fraction.slice(1).padEnd(6, "0"));
   const offset = zone === "Z" || zone === "-00:00" ? "+00:00" : zone;
   const tail = micros === 0 ? "" : `.${String(micros).padStart(6, "0")}`;
   return { iso: `${clock}${tail}${offset}`, ms: Date.parse(`${clock}${offset}`), micros };
+}
+
+/** `_stamp(value)`, as its `isoformat()` and its instant; a naive or odd text defers. */
+export function stampOf(value: unknown): Instant | undefined {
+  if (typeof value !== "string") return undefined;
+  return tryStampOf(value) ?? deferNow("a timestamp needs Python");
 }
 
 /** `_duration`: whole milliseconds, rounded down; a negative span is unknown. */
@@ -100,7 +117,13 @@ function delta(current?: number, previous?: number, last?: number): number | und
   return current === last ? current : undefined;
 }
 
-function observe(turn: Turn, row: Obj, payload: Obj, thread: unknown): Observation {
+function observe(
+  turn: Turn,
+  row: Obj,
+  payload: Obj,
+  thread: unknown,
+  sidechain: boolean,
+): Observation {
   const [input, output, cached, written] = turn.totals ?? [];
   return {
     run: turn.id,
@@ -110,6 +133,7 @@ function observe(turn: Turn, row: Obj, payload: Obj, thread: unknown): Observati
     tier: turn.tier,
     started: turn.started,
     window: turn.window,
+    sidechain,
     metrics: {
       input_tokens: input,
       output_tokens: output,
@@ -146,29 +170,50 @@ function countTokens(turn: Turn | undefined, info: Obj, previous?: Counters): Co
   return next;
 }
 
+function startTurn(
+  payload: Obj,
+  started: unknown,
+  tier: unknown,
+  thread: unknown,
+  cwd: unknown,
+  subagent: boolean,
+  record?: RecordEvidence,
+): Turn | undefined {
+  const id = turnId(payload.turn_id);
+  const window = metric(payload.model_context_window, 1);
+  if (id === undefined || id === "") return undefined;
+  if (record !== undefined && !subagent) {
+    // An exact session can reserve its window before model evidence arrives.
+    record(thread, cwd, undefined, started);
+  }
+  return { id, started, tier, window, model: null, totals: undefined, latest: {} };
+}
+
 /** `_codex_turns`: one observation per completed turn, from cumulative token counts. */
-export function codexTurns(rows: Obj[]): Observation[] {
+export function codexTurns(rows: Obj[], record?: RecordEvidence): Observation[] {
   const out: Observation[] = [];
   let turn: Turn | undefined;
   let previous: Counters | undefined;
   let thread: unknown;
+  let cwd: unknown;
   let tier: unknown;
+  let subagent = false;
   for (const row of rows) {
     const payload = map(row.payload);
-    if (row.type === "session_meta") thread = payload.id;
-    if (row.type === "turn_context" && turn !== undefined && turnId(payload.turn_id) === turn.id)
+    if (row.type === "session_meta") {
+      thread = payload.id;
+      cwd = payload.cwd;
+      subagent = Object.hasOwn(map(payload.source), "subagent");
+    }
+    if (row.type === "turn_context" && turn !== undefined && turnId(payload.turn_id) === turn.id) {
       turn.model = payload.model;
+      if (record !== undefined && !subagent) record(thread, cwd, turn.model, turn.started);
+    }
     if (row.type !== "event_msg") continue;
     const kind = payload.type;
     if (kind === "thread_settings_applied") tier = map(payload.thread_settings).service_tier;
     else if (kind === "task_started" || kind === "turn_started") {
-      const id = turnId(payload.turn_id);
-      const window = metric(payload.model_context_window, 1);
-      const started = row.timestamp;
-      turn =
-        id !== undefined && id !== ""
-          ? { id, started, tier, window, model: null, totals: undefined, latest: {} }
-          : undefined;
+      turn = startTurn(payload, row.timestamp, tier, thread, cwd, subagent, record);
     } else if (kind === "token_count") {
       const info = map(payload.info);
       if (Object.keys(info).length > 0) previous = countTokens(turn, info, previous);
@@ -178,7 +223,7 @@ export function codexTurns(rows: Obj[]): Observation[] {
       turn !== undefined &&
       turnId(payload.turn_id) === turn.id
     ) {
-      out.push(observe(turn, row, payload, thread));
+      out.push(observe(turn, row, payload, thread, subagent));
       turn = undefined;
     }
   }

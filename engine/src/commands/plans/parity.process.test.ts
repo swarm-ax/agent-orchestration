@@ -170,7 +170,6 @@ const cases: Case[] = [
   resume("an item without an exact hold", [...P, "--item", "a"], { defers: true }),
   resume("an item with another item hold", [...P, "--item", "a"], {
     files: { "p.md": state([mark('{"item a": "waiting", "item b": "other"}')]) },
-    defers: true,
   }),
   resume("with = form", ["--plan=p.md"]),
   resume("a plan that is not paused", P, { files: { "p.md": plain } }),
@@ -278,15 +277,26 @@ for (const [what, record] of [
 cases.push(
   resume("another scope is paused", P, {
     files: { "p.md": state([mark('{"item a": "x"}')]) },
-    defers: true,
   }),
   resume("leaving a ref pause", P, {
     files: { "p.md": state([mark('{"plan": "x", "ref #4": "y"}')]) },
   }),
 );
+cases.push(
+  pause("repeated --reason uses last value", [...P, "--reason", "r", "--reason", "s"]),
+  pause(
+    "repeated --reason non-ASCII then ASCII defers",
+    [...P, "--reason", "caf\u00e9", "--reason", "s"],
+    { defers: true },
+  ),
+  pause("repeated --plan uses last value", ["--plan", "missing.md", ...P, "--reason", "r"]),
+  resume("repeated --plan uses last value", ["--plan", "missing.md", ...P]),
+  resume("repeated --item uses last value", [...P, "--item", "b", "--item", "a"], {
+    files: { "p.md": state([mark('{"item a": "waiting"}')]) },
+  }),
+);
 for (const args of [
   [...P, "--reason", "r", "--item", "a"],
-  [...P, "--reason", "r", "--ref", "#4"],
   [...P, "--reason", "r", "--plans-dir", "d"],
   [...P, "--reason", "r", "--assets", "x"],
   [...P, "--reason", "r", "--now", "2026-01-01"],
@@ -296,7 +306,6 @@ for (const args of [
   ["--pla", "p.md", "--reason", "r"],
   [...P, "--reason", "r", "extra"],
   [...P, "--reason", "-r"],
-  [...P, "--reason", "r", "--reason", "s"],
   [...P, "--plan", "q", "--reason", "r"],
   [...P],
   ["--reason", "r"],
@@ -305,13 +314,7 @@ for (const args of [
   ["--help"],
 ])
   cases.push(pause(`flags ${JSON.stringify(args)}`, args, { defers: true }));
-for (const args of [
-  [...P, "--reason", "r"],
-  [...P, "--ref", "#4"],
-  [...P, "--plans-dir", "d"],
-  ["--plan", "p.md", "--plan", "p.md"],
-  [],
-])
+for (const args of [[...P, "--reason", "r"], [...P, "--plans-dir", "d"], []])
   cases.push(resume(`flags ${JSON.stringify(args)}`, args, { defers: true }));
 for (const args of [
   ["reopen"],

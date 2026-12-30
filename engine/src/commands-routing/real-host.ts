@@ -1,7 +1,7 @@
 // What `select` and `defer` read on a host with assets.yaml before they refuse their arguments:
 // the pause scan, the assets checks, the local catalog, the repository policy and the ledger file.
 import { lstatSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 
 import { isAbsent } from "../commands/shared/sandbox.ts";
 import { openAssets } from "../host/assets.ts";
@@ -10,7 +10,7 @@ import { requireReadablePolicy } from "./assets-shape.ts";
 import { requireNoPause } from "./pause-scan.ts";
 import { requireQuietAssets } from "./quiet-assets.ts";
 import { requirePlainPath } from "./quiet-state.ts";
-import { deferNow, type RoutingEnv } from "./types.ts";
+import { deferNow, ledgerFile, type RoutingEnv } from "./types.ts";
 
 /**
  * Defers unless Python reaches the argument refusals in silence. `pairs` are the offers it reads
@@ -32,7 +32,7 @@ export function requireRefusalHost(
       if (env.repoRoot === "") deferNow("checkout root");
       requireReadablePolicy(env.repoRoot);
     }
-    const ledger = join(dirname(path), "ledger.jsonl");
+    const ledger = ledgerFile(env, dirname(path));
     if (!isAbsent(ledger) && !lstatSync(ledger).isFile())
       deferNow("the ledger is not a plain file");
     if ((also.pausedRef ?? "") !== "") requireNoPause(dirname(path), also.pausedRef ?? "");

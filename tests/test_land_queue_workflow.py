@@ -1,10 +1,7 @@
-"""Contract tests for the shadow and live land queue: isolation of the App token, the job graph and the trigger."""
+"""Contract tests for the shadow and live land queue: isolation of the App token, the job graph and the triggers."""
 
-import os
 from pathlib import Path
 import re
-import subprocess
-import tempfile
 import textwrap
 import unittest
 
@@ -17,6 +14,7 @@ CONTROL = ("plan", "finalize", "certify-and-land")
 FINAL = CONTROL[1:]
 ENABLED = ("(vars.LAND_QUEUE_LIVE == 'true' || vars.LAND_QUEUE_SHADOW == 'true')", "vars.LAND_QUEUE_PAUSED != 'true'")
 LIVE = "${{ vars.LAND_QUEUE_LIVE == 'true' && 'live' || 'shadow' }}"
+LANE = "${{ inputs.lane == '1' && '1' || '0' }}"
 LEAST = "    permissions: { actions: read, contents: read }\n"
 
 
@@ -38,6 +36,12 @@ def scripts(text):
     return [match[2] for match in re.finditer(r"(?m)^( +)run:((?:.*\n)(?:\1 +.*\n)*)", text)]
 
 
+def coordinator(body):
+    """The one coordinator command of a control job."""
+    [script] = [script for script in scripts(body) if "coordinator.ts" in script]
+    return script
+
+
 class LandQueueWorkflow(unittest.TestCase):
     def setUp(self):
         self.text = read("land-queue")
@@ -49,17 +53,34 @@ class LandQueueWorkflow(unittest.TestCase):
         triggers = self.text.split("\non:\n", 1)[1].split("\n\n", 1)[0]
         self.assertEqual(re.findall(r"(?m)^  (\w+):", triggers), ["workflow_dispatch", "schedule"])
         self.assertEqual(re.findall(r"(?m)^      (\w+):", triggers), ["batch_id", "pr_numbers", "bisect_depth",
-                                                                      "base_sha", "probe_tree"])
-        self.assertIn('[{ cron: "*/5 * * * *" }]', triggers)
-        self.assertIn("\nconcurrency: { group: ao-land-queue-main, cancel-in-progress: false }\n", self.text)
-        self.assertNotIn("cancel-in-progress: true", self.text)
+                                                                      "base_sha", "probe_tree", "lane"])
+        self.assertIn('      lane: { type: string, default: "0", description: "Physical validation lane (0 or 1)" }\n', triggers)
+        self.assertIn('[{ cron: "2-57/5 * * * *" }]', triggers)
+        self.assertIn(f'\nconcurrency: {{ group: "ao-land-queue-lane-{LANE}", cancel-in-progress: false }}\n', self.text)
+        self.assertEqual(self.text.count("cancel-in-progress: true"), 0)
+
+    def test_only_control_jobs_share_the_state_group(self):
+        """Two lanes with one control job each never evict a waiting certify-and-land; validation stays parallel."""
+        state = "    concurrency: { group: ao-land-queue-state, cancel-in-progress: false }\n"
+        for name, body in self.jobs.items():
+            with self.subTest(job=name):
+                self.assertEqual(body.count("concurrency:"), int(name in CONTROL))
+                self.assertEqual(body.count(state), int(name in CONTROL))
+
+    def test_every_control_job_gets_a_lane_of_zero_or_one(self):
+        self.assertEqual(self.text.count("inputs.lane"), 3)
+        for name in ("plan", "finalize"):
+            self.assertIn(f"          LANE: {LANE}\n", self.jobs[name])
+        for name in CONTROL:
+            self.assertIn('--lane="$LANE"', coordinator(self.jobs[name]))
 
     def test_job_graph(self):
-        self.assertEqual(set(self.jobs), {*CONTROL, *SUITES})
+        self.assertEqual(set(self.jobs), {*CONTROL, *SUITES, "engine-build"})
         for suite in SUITES:
             self.assertIn("    needs: [plan]\n    if: needs.plan.outputs.has_batch == 'true'\n", self.jobs[suite])
-        for name in FINAL:
-            self.assertIn("    needs: [plan, validate, typescript, native-engine]\n", self.jobs[name])
+        self.assertIn("    needs: [plan, validate, typescript, native-engine]\n", self.jobs["finalize"])
+        self.assertIn("    needs: [plan, validate, typescript, native-engine, engine-build]\n",
+                      self.jobs["certify-and-land"])
         for suite in SUITES:
             self.assertIn("${{ needs.%s.result }}" % suite, self.jobs["finalize"])
         self.assertIn("        env: &verdict\n", self.jobs["finalize"])
@@ -78,9 +99,9 @@ class LandQueueWorkflow(unittest.TestCase):
 
     def test_a_bisection_probe_is_pinned_to_its_base_and_tree(self):
         self.assertIn("          EXPECTED_BASE_SHA: ${{ inputs.base_sha }}\n", self.jobs["plan"])
-        self.assertIn('--expected-base-sha="$EXPECTED_BASE_SHA"', scripts(self.jobs["plan"])[0])
+        self.assertIn('--expected-base-sha="$EXPECTED_BASE_SHA"', coordinator(self.jobs["plan"]))
         self.assertIn("          PROBE_TREE: ${{ inputs.probe_tree }}\n", self.jobs["plan"])
-        self.assertIn('--expected-probe-tree="$PROBE_TREE"', scripts(self.jobs["plan"])[0])
+        self.assertIn('--expected-probe-tree="$PROBE_TREE"', coordinator(self.jobs["plan"]))
 
     def test_validation_jobs_get_no_environment_secret_or_token(self):
         self.assertIn("\npermissions: {}\n", self.text)
@@ -115,15 +136,35 @@ class LandQueueWorkflow(unittest.TestCase):
                 for line in ("app-id: ${{ vars.LAND_APP_ID }}", "private-key: ${{ secrets.LAND_APP_PRIVATE_KEY }}",
                              "repositories: ${{ github.event.repository.name }}"):
                     self.assertIn(f"          {line}\n", body)
-                self.assertIn("    timeout-minutes: 10\n", body)
+                self.assertIn(f"    timeout-minutes: {15 if name == 'certify-and-land' else 10}", body)
                 self.assertIn(f"coordinator.ts {commands[name]} ", body)
-                self.assertEqual(len(scripts(body)), 1)
+                self.assertEqual(len(scripts(body)), 3 if name == "plan" else 1)
+
+    def test_the_engine_build_runs_candidate_code_without_any_credential(self):
+        body = self.jobs["engine-build"]
+        self.assertEqual(re.findall(r"(?m)^    ([\w-]+):", body), ["needs", "if", "permissions", "uses", "with"])
+        self.assertIn("    if: needs.plan.outputs.engine_build == 'true'\n", body)
+        self.assertNotRegex(body, r"environment|secrets|token")
+        plan = self.jobs["plan"]
+        order = [plan.index(part) for part in (
+            "actions/create-github-app-token@", "coordinator.ts plan", "uses: pnpm/action-setup@",
+            "pnpm -C engine install --frozen-lockfile --ignore-scripts", "engine-publication.ts")]
+        self.assertEqual(order, sorted(order))
+        self.assertIn("        if: &publishing >-\n          steps.plan.outputs.has_batch == 'true' && "
+                      "vars.LAND_QUEUE_LIVE == 'true' &&\n          vars.ENGINE_PUBLISH_LIVE == 'true'\n", plan)
+        self.assertEqual(plan.count("if: *publishing\n"), 2)
+        self.assertIn("      hash_defect: ${{ steps.engine.outputs.hash_defect }}\n", plan)
+        self.assertIn("      HASH_DEFECT: ${{ needs.plan.outputs.hash_defect }}\n", self.jobs["certify-and-land"])
+        self.assertIn('--hash-defect="$HASH_DEFECT"', coordinator(self.jobs["certify-and-land"]))
+        hashing = plan.split("      - name: Compute the candidate source hash\n", 1)[1]
+        self.assertIn("          GH_TOKEN: ${{ github.token }}\n", hashing)
+        self.assertNotIn("steps.app", hashing)
 
     def test_only_the_live_job_token_can_write_and_only_statuses(self):
         granted = {name: re.search(r"(?m)^    permissions: (\{.*?\})", body)[1] for name, body in self.jobs.items()}
         reads = "{ actions: read, contents: read }"
         self.assertEqual(granted, {
-            **dict.fromkeys(("plan", *SUITES), reads),
+            **dict.fromkeys(("plan", *SUITES, "engine-build"), reads),
             "finalize": "{ actions: read, checks: read, contents: read }",
             "certify-and-land": "{ actions: read, checks: read, contents: read, statuses: write }",
         })
@@ -139,70 +180,15 @@ class LandQueueWorkflow(unittest.TestCase):
             ("actions", "contents", "pull-requests", "statuses", "workflows"), "write"))
 
     def test_every_action_is_pinned_and_no_expression_reaches_a_shell(self):
-        for name in ("land-queue", "land-queue-trigger"):
-            text = read(name)
-            for action in re.findall(r"(?m)^\s*(?:- )?uses: (\S+)", text):
-                self.assertRegex(action, r"^(?:\./\.github/workflows/[\w-]+\.yml|[^@]+@[0-9a-f]{40})$")
-            self.assertTrue(scripts(text))
-            for script in scripts(text):
-                self.assertNotIn("${{", script)
-            self.assertNotIn("continue-on-error", text)
+        for action in re.findall(r"(?m)^\s*(?:- )?uses: (\S+)", self.text):
+            self.assertRegex(action, r"^(?:\./\.github/workflows/[\w-]+\.yml|[^@]+@[0-9a-f]{40})$")
+        self.assertTrue(scripts(self.text))
+        for script in scripts(self.text):
+            self.assertNotIn("${{", script)
+        self.assertNotIn("continue-on-error", self.text)
 
-
-class LandQueueTrigger(unittest.TestCase):
-    def setUp(self):
-        self.text = read("land-queue-trigger")
-        self.job = jobs(self.text)["dispatch"]
-
-    def test_only_a_same_repository_land_label_dispatches(self):
-        self.assertRegex(self.text, r"\n  pull_request_target:.*\n    types: \[labeled\]\n    branches: \[main\]\n")
-        self.assertIn("\npermissions: { actions: write, contents: read }\n\n", self.text)
-        self.assertEqual(condition(self.job), " && ".join((
-            *ENABLED,
-            "(github.event.label.name == 'land' || github.event.label.name == 'land-urgent')",
-            "!github.event.pull_request.head.repo.fork",
-            "github.event.pull_request.head.repo.full_name == github.repository",
-        )))
-
-    def test_it_never_checks_out_or_runs_pull_request_code(self):
-        self.assertNotIn("uses:", self.text)
-        self.assertNotIn("secrets.", self.text)
-        self.assertEqual(re.findall(r"\$\{\{ (.*?) \}\}", self.text), ["github.token"])
-
-    def dispatch(self, *statuses, broken=False):
-        """Run the step with a fake gh that applies the real --jq filter."""
-        script = textwrap.dedent(scripts(self.text)[0].split("|\n", 1)[1])
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            rows = ", ".join('{"status": "%s"}' % status for status in statuses)
-            (root / "runs.json").write_text('{"workflow_runs": [%s]}' % rows, encoding="utf-8")
-            fake = root / "gh"
-            fake.write_text(textwrap.dedent("""\
-                #!/usr/bin/env bash
-                echo "$*" >> "$FAKE/calls"
-                [ -z "$BROKEN" ] || exit 1
-                [ "$3" = GET ] || exit 0
-                jq -r "${@: -1}" "$FAKE/runs.json"
-                """), encoding="utf-8")
-            fake.chmod(0o755)
-            env = {**os.environ, "PATH": f"{root}:{os.environ['PATH']}", "FAKE": tmp,
-                   "BROKEN": "1" if broken else "", "GITHUB_REPOSITORY": "o/r"}
-            done = subprocess.run(["bash", "-e", "-c", script], env=env, capture_output=True, text=True)
-            return done.returncode, (root / "calls").read_text(encoding="utf-8").splitlines()
-
-    def test_bursts_dispatch_one_waiting_run(self):
-        posted = "api -X POST repos/o/r/actions/workflows/land-queue.yml/dispatches -f ref=main"
-        for statuses in ((), ("completed",), ("in_progress", "completed")):
-            code, calls = self.dispatch(*statuses)
-            self.assertEqual((code, calls[1:]), (0, [posted]), statuses)
-        for waiting in ("queued", "pending", "waiting", "requested"):
-            code, calls = self.dispatch("in_progress", waiting)
-            self.assertEqual((code, len(calls)), (0, 1), waiting)
-
-    def test_a_failed_lookup_fails_the_step_without_dispatching(self):
-        code, calls = self.dispatch(broken=True)
-        self.assertNotEqual(code, 0)
-        self.assertEqual(len(calls), 1)
+    def test_no_label_trigger_workflow(self):
+        self.assertFalse((WORKFLOWS / "land-queue-trigger.yml").exists())
 
 
 if __name__ == "__main__":

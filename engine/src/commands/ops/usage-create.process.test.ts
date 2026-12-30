@@ -48,7 +48,7 @@ await test("usage marks only the create retry and appends to an existing ledger 
     resetWrite();
     box.opens.length = 0;
     const rows = [{ key: "two", line: () => '{"second":true}\n' }];
-    assert.equal(appendBulk(box.ledger, box.env, rows, 10), 1);
+    assert.equal(appendBulk(box.ledger, box.env, rows, 10).added, 1);
     assert.deepEqual(box.opens, [
       [false, false],
       [false, false],

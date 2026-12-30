@@ -2,7 +2,7 @@
 
 import unittest
 
-from tests.test_native_cross_job import WORKFLOW, workflow_jobs
+from tests.test_native_cross_job import TEST_JOBS, WORKFLOW, job_steps, workflow_jobs
 
 
 class NativeMergeGroupArtifacts(unittest.TestCase):
@@ -16,13 +16,17 @@ class NativeMergeGroupArtifacts(unittest.TestCase):
         self.assertEqual(self.text.count("permissions:"), 1)
         for forbidden in (": write", "id-token:", "attest", "engine-assets", "secrets."):
             self.assertNotIn(forbidden, self.text)
-        self.assertEqual(self.text.count("actions/upload-artifact@"), 2)
+        self.assertEqual(self.text.count("actions/upload-artifact@"), 3)
 
-        host_compute, host_upload = self.jobs["native-linux-host"].split("id: host-key\n")[1].split("\n      - ")
-        self.assertIn("if: github.event_name == 'pull_request'", host_compute)
+        for job in ("native-linux-host", *TEST_JOBS):
+            self.assertNotIn("host-key", self.jobs[job])
+        host_compute, host_upload = self.jobs["native"].split("id: host-key\n")[1].split("\n      - ")
+        self.assertIn("needs.native-selection.outputs.run_host == 'true' && github.event_name == 'pull_request'",
+                      host_compute)
         self.assertNotIn("merge_group", host_compute)
         self.assertIn("BASE_SHA: ${{ github.event.pull_request.base.sha }}", host_compute)
-        self.assertIn("if: steps.host-key.outputs.marker != ''", host_upload)
+        self.assertIn("if: steps.host-key.outputs.marker != '' && steps.results.outcome == 'success'", host_upload)
+        self.assertIn("name: Upload host validation marker\n", host_upload)
         self.assertIn("path: ${{ runner.temp }}/validation-key.txt", host_upload)
 
         marker_if = (
@@ -30,11 +34,16 @@ class NativeMergeGroupArtifacts(unittest.TestCase):
             "needs.native-selection.outputs.run_host == 'true' && "
             "(github.event_name == 'pull_request' || github.event_name == 'merge_group')"
         )
-        _results, checkout, setup_python, validation_compute, validation_upload = (
-            self.jobs["native"].split("\n      - ")[1:]
+        setup_if = (
+            "if: needs.native-selection.outputs.run_host == 'true' && (github.event_name == 'pull_request' || "
+            "(github.event_name == 'merge_group' && needs.native-selection.outputs.run_suite == 'true'))"
         )
-        for step in (checkout, setup_python, validation_compute):
-            self.assertIn(marker_if, step)
+        _results, checkout, setup_python, validation_compute, validation_upload = (
+            self.jobs["native"].split("\n      - ")[1:6]
+        )
+        for step in (checkout, setup_python):
+            self.assertIn(setup_if, step)
+        self.assertIn(marker_if, validation_compute)
         self.assertIn("id: validation-key\n", validation_compute)
         self.assertIn(
             "BASE_SHA: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha || github.event.before }}",
@@ -54,13 +63,15 @@ class NativeMergeGroupArtifacts(unittest.TestCase):
                 self.assertIn("steps.prior-validation.outputs.verified != 'true'", step)
 
     def test_optional_marker_steps_cannot_time_out_a_verified_check(self):
-        self.assertIn("\n    timeout-minutes: 25\n", self.jobs["native-linux-host"])
+        for job in ("native-linux-host", *TEST_JOBS):
+            self.assertIn("\n    timeout-minutes: 25\n", self.jobs[job])
         native = self.jobs["native"]
-        self.assertIn("\n    timeout-minutes: 10\n", native)
-        results, checkout, setup_python, compute, upload = native.split("\n      - ")[1:]
+        self.assertIn("\n    timeout-minutes: 15\n", native)
+        results, checkout, setup_python, compute, upload, host_compute, host_upload = native.split("\n      - ")[1:]
         self.assertIn("name: Check native suite results\n", results)
         self.assertNotIn("continue-on-error", results)
-        for step, minutes in ((checkout, 2), (setup_python, 2), (compute, 1), (upload, 2)):
+        for step, minutes in ((checkout, 2), (setup_python, 2), (compute, 1), (upload, 2), (host_compute, 1),
+                              (host_upload, 2)):
             self.assertIn("\n        continue-on-error: true\n", step)
             self.assertRegex(step, rf"\n        timeout-minutes: {minutes}(\n|$)")
             self.assertNotIn("always()", step)
@@ -71,7 +82,7 @@ class NativeMergeGroupArtifacts(unittest.TestCase):
         self.assertRegex(compute, r"\n        if: .* && steps\.marker-python\.outcome == 'success'\n")
 
     def test_host_keeps_release_build_and_parity(self):
-        host = self.jobs["native-linux-host"]
+        host = "".join(step for job in ("native-linux-host", *TEST_JOBS) for step in job_steps(self.text, job))
         for command in ("scriptc coverage", 'node tooling/native-build.ts "$NATIVE_TARGET"',
                         "tooling/parity/must-native.ts", "native-safe:", "tooling/parity/installed-dispatch.ts"):
             self.assertIn(command, host)

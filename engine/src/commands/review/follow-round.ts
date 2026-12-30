@@ -73,7 +73,7 @@ function dotted(path: string): boolean {
 function stamp(ledger: string): string | undefined {
   try {
     const info = statSync(ledger, { bigint: true, throwIfNoEntry: false });
-    return info === undefined ? "" : [info.dev, info.ino, info.size, info.mtimeNs].join(":");
+    return info === undefined ? "" : `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}`;
   } catch {
     return undefined;
   }
@@ -116,7 +116,7 @@ function target(argv: readonly string[], ctx: FollowContext): Target | undefined
   if (repoDir === undefined || explicit === "") return undefined;
   const repo = repoOf(explicit ?? "", { cwd: repoDir, env });
   const runId = nonEmpty(found.get("--run-id"));
-  const invocation = runId === undefined ? { repo, ref } : { repo, ref, runId };
+  const invocation: BridgeInvocation = { repo, ref, runId };
   return { ledger: resolve(cwd, ledger), repoDir, invocation };
 }
 

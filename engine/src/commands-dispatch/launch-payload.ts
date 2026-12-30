@@ -15,6 +15,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { removeMarkedFile, writeAtomic } from "../commands/board/snapshot.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { pyStrip, shellQuote } from "./pycompat.ts";
+export { formatDispatchCheckCommand, validatePayloadTarget } from "./launch-target.ts";
 /** @public Shared with upcoming LN-5 compiled launch and tests. */
 export const PLAIN_PAYLOAD_MARKER = "<!-- orch.py launch payload -->";
 const SPEC_EXTENSIONS = [".launch.yaml", ".launch.yml", ".yaml", ".yml"] as const;
@@ -83,7 +84,7 @@ function cleanRef(ref: string): string {
 }
 const isExactShorthand = (ref: string): boolean =>
   ref.startsWith("#") && ITEM_RE.test(ref.slice(1)) && cleanRef(ref) === ref;
-function safeRealPath(path: string): string {
+export function safeRealPath(path: string): string {
   let cur = resolve(path);
   const tail: string[] = [];
   for (;;) {
@@ -404,29 +405,28 @@ function checkPathSymlinks(target: string): PrivateWriteResult | undefined {
 }
 /** Remove stale generated payloads for an invalid spec, matching Python `_cleanup_launch_outputs`. */
 export function cleanupStaleLaunchPayloads(specAbs: string, cliHarness?: string): string[] {
-  const notes: string[] = [];
   const modes = cliHarness !== undefined && cliHarness !== "" ? [cliHarness] : ["t3", "text"];
-  for (const mode of modes) {
-    const outPath = defaultPayloadPath(specAbs, mode);
-    let fd: number | undefined;
-    try {
-      fd = openSync(outPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-      const st = fstatSync(fd);
-      if (!st.isFile() || !isLaunchPayloadText(readFileSync(fd, "utf8"))) continue;
-      const cur = lstatSync(outPath);
-      if (cur.isSymbolicLink() || cur.dev !== st.dev || cur.ino !== st.ino) continue;
-      if (removeMarkedFile(outPath)) notes.push(`note: removed stale payload ${outPath}`);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ELOOP" && isLaunchPayloadFile(outPath)) {
-        notes.push(
-          `warning: stale payload at ${outPath} is a symlink; remove or replace it before dispatch`,
-        );
-      }
-    } finally {
-      if (fd !== undefined) closeSync(fd);
-    }
+  return modes.flatMap((mode) => cleanupLaunchPayload(defaultPayloadPath(specAbs, mode)));
+}
+
+export function cleanupLaunchPayload(path: string, display: string = path): string[] {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const st = fstatSync(fd);
+    if (!st.isFile() || !isLaunchPayloadText(readFileSync(fd, "utf8"))) return [];
+    const cur = lstatSync(path);
+    if (cur.isSymbolicLink() || cur.dev !== st.dev || cur.ino !== st.ino) return [];
+    if (removeMarkedFile(path)) return [`note: removed stale payload ${display}`];
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ELOOP" && isLaunchPayloadFile(path))
+      return [
+        `warning: stale payload at ${display} is a symlink; remove or replace it before dispatch`,
+      ];
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
-  return notes;
+  return [];
 }
 
 /** Write a launch payload atomically, preserving existing file mode (new files use 0o666 & ~umask). */

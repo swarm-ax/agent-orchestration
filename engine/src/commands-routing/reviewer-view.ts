@@ -1,12 +1,12 @@
 // The host settings a reviewer ranking reads only in their plain form: the harness view of the pools
 // (`orch_harness.py`) with global provider aliases, and the default preferences.
-import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { PyFloat, type PyObject } from "../commands/landing/forge/py-json.ts";
 import { preference, type YamlMap } from "../core/entry.ts";
 import type { Row } from "../outcomes/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
+import { readRegularFile, existsSync } from "../regular-file.ts";
 import { Defer, viewed as providerView, type View } from "../reviewer-selection/entry.ts";
 import { skillFile } from "../skill-dir.ts";
 import { emergencyGrants } from "./reviewer-grants.ts";
@@ -30,7 +30,7 @@ export function viewed(assets: YamlMap, rows: readonly Row[]): View {
 function writtenAsDecimal(value: number, plansDir: string): boolean {
   const literal = pythonRegex(String.raw`(?<![0-9.])${value}\.0+(?![0-9])`);
   const files = [skillFile("catalog.yaml"), join(dirname(plansDir), "catalog.local.yaml")];
-  return files.some((file) => existsSync(file) && literal.test(readFileSync(file, "utf8")));
+  return files.some((file) => existsSync(file) && literal.test(readRegularFile(file, "utf8")));
 }
 
 function requireRankingPreferences(assets: YamlMap, handbacks: boolean): void {

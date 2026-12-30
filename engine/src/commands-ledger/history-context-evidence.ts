@@ -19,6 +19,15 @@ const EVENT_TIME = pythonRegex(
   String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])\Z`,
 );
 const STANDARD = new Set(["default", "standard", "auto"]);
+const CACHE_WRITE = "cache_write_input_tokens";
+export const COST_METRICS = [
+  "total input",
+  "uncached input",
+  "cached input",
+  "cache write",
+  "output",
+  "estimated USD",
+] as const;
 const SELECTORS: Record<string, [number, string]> = {
   "review-round": [1, "result:findings:1 result:regression:1 result:design-gap:1"],
   escalate: [1, "cause:rework:1 cause:findings:1"],
@@ -37,6 +46,27 @@ const obj = (v: unknown): Row =>
 export const metric = (v: unknown, min = 0): number | undefined => {
   if (typeof v !== "number" || !Number.isInteger(v) || v < min) return undefined;
   return v <= Number.MAX_SAFE_INTEGER ? v : deferNow("a counter needs Python integers");
+};
+const rate = (v: unknown): number | undefined => {
+  const n =
+    typeof v === "number"
+      ? v
+      : typeof v === "object" && v !== null && !Array.isArray(v) && Object.hasOwn(v, "\u0000float")
+        ? (v as Record<string, unknown>)["\u0000float"]
+        : undefined;
+  if (typeof n !== "number" || !Number.isFinite(n) || n < 0) return undefined;
+  return n <= Number.MAX_SAFE_INTEGER ? n : deferNow("a USD amount needs Python");
+};
+const costValue = (usage: Row, key: string): number | undefined => {
+  const raw = obj(usage[key]).value;
+  return key === "usd" ? rate(raw) : metric(raw);
+};
+const uncached = (usage: Row): number | undefined => {
+  const total = metric(obj(usage.input_tokens).value);
+  const cached = metric(obj(usage.cached_input_tokens).value);
+  return total !== undefined && cached !== undefined && cached <= total
+    ? total - cached
+    : undefined;
 };
 export const seconds = (v: unknown): number | undefined => {
   const p = instant(v);
@@ -77,6 +107,9 @@ export type UsageRow = {
   ids: [thread: string | null, ref: string | null, repo: string | null];
   quality: (number | undefined)[];
   refresh: boolean;
+  runKey: string | null;
+  refreshFrom: string | null;
+  costs: (number | undefined)[];
   tier: 0 | 1 | 2;
 };
 type QEvent = [number, string | null, string | null, string | null, number, number];
@@ -105,6 +138,16 @@ function projectUsage(
     ids: [idOf(row.thread_key), ref, canonRepo(idOf(row.repo), aliases)],
     quality: SIGNAL_KEYS.map((k) => metric(rawQ[k])),
     refresh: row.refresh === true,
+    runKey: typeof row.run_key === "string" ? row.run_key : null,
+    refreshFrom: typeof row.refresh_from === "string" ? row.refresh_from : null,
+    costs: [
+      costValue(usage, "input_tokens"),
+      uncached(usage),
+      costValue(usage, "cached_input_tokens"),
+      costValue(usage, CACHE_WRITE),
+      costValue(usage, "output_tokens"),
+      costValue(usage, "usd"),
+    ],
     tier: fast ? 2 : Object.hasOwn(row, "service_tier") ? 1 : 0,
   };
 }
@@ -189,7 +232,6 @@ export function requireModelled(
     if (plans !== undefined && events.some((e) => e[1] === null && e[3] !== null && e[2] !== null))
       deferNow("plan owners need Python");
   }
-  if (rows.some((r) => r.refresh)) deferNow("refresh comparisons need Python");
   if (rows.some((r) => r.tier === 2)) deferNow("a fast service tier needs Python");
   if (rows.some((r) => r.tier === 1)) checkTiers();
 }
@@ -250,6 +292,7 @@ function eventLine(
   bucket: string,
   signals: BucketIntervals | undefined,
   recorded: ReadonlyMap<string, Recorded[]>,
+  windowSeconds: number,
 ): string {
   const rates = SIGNAL_NAMES.map((name, i) => {
     const ranges = signals?.[i];
@@ -264,7 +307,7 @@ function eventLine(
         stop = Math.max(stop, firstAt(events, start, eventStamp));
         for (
           let event = events[stop];
-          event !== undefined && event.stamp <= start + WINDOW_SECONDS;
+          event !== undefined && event.stamp <= start + windowSeconds;
           event = events[++stop]
         ) {
           matched.set(event.id, event.positive);
@@ -283,9 +326,10 @@ function matchWindow(
   { recorded, positives }: ReturnType<typeof indexEvents>,
   output: Derived,
   intervals: BucketIntervals | undefined,
+  windowSeconds: number,
 ): number {
   let mask = 0;
-  const end = start + WINDOW_SECONDS;
+  const end = start + windowSeconds;
   for (let i = 0; i < 3; i++)
     for (const scope of scopes) {
       const key = `${scope}\0${i}`;
@@ -310,6 +354,7 @@ export function derivedQuality(
   { rows, events, refRepos }: Evidence,
   now: number,
   eventBuckets?: readonly string[],
+  windowSeconds = WINDOW_SECONDS,
 ): Derived {
   const index = indexEvents(events, now);
   const output: Derived = {
@@ -331,13 +376,13 @@ export function derivedQuality(
     if (scopes.length === 0) output.unlinked++;
     const start = row.observedAt;
     output.masks.push(
-      start !== undefined && scopes.length > 0 && WINDOW_SECONDS <= now - start
-        ? matchWindow(scopes, start, index, output, bucketIntervals)
+      start !== undefined && scopes.length > 0 && windowSeconds <= now - start
+        ? matchWindow(scopes, start, index, output, bucketIntervals, windowSeconds)
         : 0,
     );
   }
   output.eventLines = [...intervals.keys()]
     .sort()
-    .map((bucket) => eventLine(bucket, intervals.get(bucket), index.recorded));
+    .map((bucket) => eventLine(bucket, intervals.get(bucket), index.recorded, windowSeconds));
   return output;
 }

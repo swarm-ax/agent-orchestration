@@ -10,7 +10,7 @@ import { isDict, type PyJson, type PyObject } from "./py-json.ts";
 import { dictGet, pyEq, pyStr, pyTruthy } from "./py-value.ts";
 import type { StatusPorts } from "./queue-ports.ts";
 import * as text from "./queue-text.ts";
-import { closeLineage } from "./receipt-closing.ts";
+import { adviceAfterMerge, closeLineage } from "./receipt-closing.ts";
 
 const ALONE =
   "use --status --adapter ADAPTER --target ITEM --ref ITEM --risk LEVEL --receipt FILE alone";
@@ -123,8 +123,10 @@ function answer(ports: StatusPorts, seen: Seen, found: Answer, result: PyJson): 
   if (pyTruthy(checksError)) ports.out(`note: GitHub checks unreadable: ${pyStr(checksError)}`);
   const [status, sha, reason] = [result.get("status"), result.get("sha"), result.get("reason")];
   if (status === "merged" && typeof sha === "string" && markers.COMMIT_SHA.test(sha)) {
-    const advice = ports.landingAdvice(a, field(state, "head"), found.advice);
     closeLineage(ports.closing, item, saved, ports.out);
+    const advice = adviceAfterMerge(() =>
+      ports.landingAdvice(a, field(state, "head"), found.advice),
+    );
     return `merged at ${sha}; ${text.fetchAll(root)}${advice}`;
   }
   if (status === "not admitted") return notAdmitted(seen, state, saved, result);

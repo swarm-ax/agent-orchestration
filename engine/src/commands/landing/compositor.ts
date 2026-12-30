@@ -7,7 +7,7 @@ import { Defer } from "../review/report-text.ts";
 import * as cr from "./compositor-report.ts";
 import * as ld from "./entry.ts";
 import { PyOSError } from "./forge/errors.ts";
-import type { RecheckPorts } from "./forge/recheck.ts";
+import { LANDING_RECHECK_ATTEMPTS, type RecheckPorts } from "./forge/recheck.ts";
 import { PyTimeoutError } from "./forge/state-files.ts";
 import { waitChecksConfig } from "./forge/wait-checks.ts";
 
@@ -26,6 +26,7 @@ type CapPair = readonly [Str, Range];
 export type CompositorGate = cr.CheckedReviewsGate & {
   lastReason: Str;
   setInputs?: (inputs: Ns | undefined) => void;
+  planAdvice?: (action: string, steps: readonly string[]) => void;
   hold: (reason: string, action?: Str, record?: boolean) => number;
 };
 export type CompositorPreflight = {
@@ -34,11 +35,15 @@ export type CompositorPreflight = {
   readonly clearing: boolean;
   readonly item: ld.ForgeItem | null;
   readonly prepared: Prep | null;
+  readonly li?: ld.LandingInputs;
+  readonly repoDir?: string;
 };
 export type CompositorPolicy = {
   readonly assets: YamlMap;
   readonly repo: Str;
   readonly ledgerPath: string;
+  readonly fixedRepo?: boolean;
+  readonly router?: ld.IdentityRouter;
 };
 export type SnapshotHandle = Record<"invalidate" | "ensureLoaded", () => void> & {
   readonly refreshIfChanged: () => boolean;
@@ -56,6 +61,7 @@ export type CompositorPorts<E = unknown, A = unknown> = {
   readonly withSnapshot: <T>(path: string, work: (snap: SnapshotHandle) => T) => T;
   readonly landingInputs: (a: Ns, emit?: Emit) => Pre | number;
   readonly landingPolicy: (a: Ns, pre: Pre, emit?: Emit) => Pol | number;
+  readonly planPolicy?: (pol: Pol) => ld.LandingPolicy;
   readonly precheck?: (ctx: Ctx) => void;
   readonly reportGithubCi?: (
     replay: ld.LandArgs,
@@ -112,6 +118,12 @@ export function decideReviews<E, A>(ctx: Ctx, p: Ports<E, A>, emit: Emit): numbe
   return p.approvedLanding(ctx, ev, app, [capR, capF], emit);
 }
 
+function admissionHold<E, A>(pol: Pol, p: Ports<E, A>): Str {
+  return pol.fixedRepo === false && pol.router
+    ? pol.router.admissionHold(null)
+    : p.admissionHold(pol.repo, pol.ledgerPath);
+}
+
 /** `orch_landing_check._revalidate_ledger_decision` (Architect #52 point 3). */
 export function revalidateLedgerDecision<E, A>(
   ctx: Ctx,
@@ -119,7 +131,7 @@ export function revalidateLedgerDecision<E, A>(
   emit: Emit = p.out,
 ): ld.LandingStop | null {
   const [a, pre, pol] = ctx;
-  const msg = p.admissionHold(pol.repo, pol.ledgerPath);
+  const msg = admissionHold(pol, p);
   if (msg !== null && msg !== "") {
     emit(`action: ${msg}`);
     return heldStop(noteHold(a, "review-identity", 3), "review-identity");
@@ -172,7 +184,7 @@ function lockSnap<E, A>(
     p.prepareReviewsLockDir?.(pol.ledgerPath);
     snap.ensureLoaded();
     const { advanceIfUnaffected, reloadUnlocked } = p.recheck;
-    for (let attempt = 0; attempt < 8; attempt++) {
+    for (let attempt = 0; attempt < LANDING_RECHECK_ATTEMPTS; attempt++) {
       const stable = p.recheck.lock(dl, () => {
         if (p.refreshLockedScope()) return false;
         const current = p.recheck.revision();
@@ -184,7 +196,7 @@ function lockSnap<E, A>(
       if (stable) return null;
       if (reloadUnlocked) reloadUnlocked();
       else snap.invalidate();
-      const msg = p.admissionHold(pol.repo, pol.ledgerPath);
+      const msg = admissionHold(pol, p);
       if (msg !== null && msg !== "")
         return (p.out(`action: ${msg}`), noteHold(a, "review-identity", 3));
       if (!reloadUnlocked) {
@@ -257,6 +269,11 @@ export function checkLanding<E, A>(a: Ns, p: Ports<E, A>): number {
 
 /** `orch_landing_check.land_check_cmd`: top-level `land-check` dispatch. */
 export function landCheckCmd<E, A>(a: Ns, p: Ports<E, A>, discover?: (a: Ns) => number): number {
+  // Lock reloads and one-call passes read the same archives again.
+  return ld.withArchiveMemo(() => dispatchLandCheck(a, p, discover));
+}
+
+function dispatchLandCheck<E, A>(a: Ns, p: Ports<E, A>, discover?: (a: Ns) => number): number {
   const qc = ld.queueConfirmationStop(a);
   if (qc !== undefined) {
     if (qc.action !== null) p.out(`action: ${qc.action}`);

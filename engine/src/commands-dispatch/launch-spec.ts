@@ -8,9 +8,9 @@ import { parsePme } from "../commands/review/ledger-fields.ts";
 import { pyRepr } from "../core/policy-text.ts";
 import { parseYaml, strip, type YamlMap, type YamlValue } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { type Catalog, resolveImplementer } from "../reviewer-selection/entry.ts";
+import { loadCatalog, type Catalog, resolveImplementer } from "../reviewer-selection/entry.ts";
 import { isPrintable } from "./pycompat.ts";
-import { deferNow } from "./result.ts";
+import { deferNow, deferKeepingReason } from "./result.ts";
 
 export type LaunchRubric = {
   size: number;
@@ -21,7 +21,7 @@ export type LaunchRubric = {
   coordination: number;
 };
 
-export type LaunchWorkspace = {
+type LaunchWorkspace = {
   strategy: "root" | "worktree" | "existing_worktree";
   present: boolean;
   base?: string;
@@ -379,7 +379,7 @@ function buildParsedSpec(
     available: readAvailableList(spec, cliAvailable),
     workspace: readWorkspace(spec),
     caps: readCaps(spec),
-    plan: isText(rawPlan) ? strip(rawPlan) : undefined,
+    plan: typeof rawPlan === "string" ? rawPlan : undefined,
     multiItem: Boolean(rawMulti),
   };
 }
@@ -409,4 +409,20 @@ export function readLaunchSpec(
   planProblems(spec, errors);
   if (errors.length > 0) return { errors };
   return buildParsedSpec(path, spec, briefText, cliAvailable);
+}
+
+export function readCatalogSpec(
+  path: string,
+  cwd: string,
+  catalogPath: string,
+  assetsPath: string,
+  available?: string,
+): LaunchSpec {
+  let catalog;
+  try {
+    catalog = loadCatalog(catalogPath, assetsPath);
+  } catch (error) {
+    return deferKeepingReason(error, "the catalog needs Python");
+  }
+  return readLaunchSpec(path, cwd, catalog, available);
 }

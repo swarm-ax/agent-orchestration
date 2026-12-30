@@ -240,7 +240,7 @@ const degraded = (state: string): void => {
   writeCalls(
     state,
     at.slice(0, 10),
-    ["log", "select"].flatMap((command) =>
+    ["log", "dispatch-check"].flatMap((command) =>
       Array.from({ length: 20 }, () => deferRow(command, "flag needs argparse", at)),
     ),
   );
@@ -270,7 +270,7 @@ await test("board and check print the advisory on stderr, keeping stdout and the
       });
       assert.deepEqual([code, out], [0, "ok\n"]);
       assert.equal(err.includes("released engine command log"), true, err);
-      assert.equal(err.includes("select"), false, err);
+      assert.equal(err.includes("dispatch-check"), false, err);
     }
   });
 });

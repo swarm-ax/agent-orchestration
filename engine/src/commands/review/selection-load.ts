@@ -1,8 +1,8 @@
 // `_load_selection` (orch_review_rounds; A2a, Part of #617): the worker run and the reviewer a
 // review round's `--selection` receipt binds, read before the round records anything, with
-// `orch_review_models.bound_reviewer`. Read only. What Python prints instead of a binding defers
-// before any effect: the fresh select a non-reviewer receipt asks for (`fresh_reviewer`), the
-// dispatch-check and retry an unbound or mismatched receipt asks for (`retry_dispatch`,
+// `orch_review_models.bound_reviewer`, and the fresh select a non-reviewer receipt asks for
+// (`fresh_reviewer`). Read only. What else Python prints instead of a binding defers before any
+// effect: the dispatch-check and retry an unbound or mismatched receipt asks for (`retry_dispatch`,
 // `retry_args`), a range only git matches, the identity router's admission and lookup observer, and
 // any text Python would print from an error (a path, a YAML or catalog read).
 import type { YamlMap } from "../../core/yaml.ts";
@@ -18,6 +18,7 @@ import {
 } from "../../reviewer-selection/entry.ts";
 import { PyValueError } from "../landing/forge/errors.ts";
 import { pyTruthy } from "../landing/forge/py-value.ts";
+import { freshReviewer } from "./fresh-reviewer.ts";
 import { Defer } from "./report-text.ts";
 import { catalogFile, parsePme } from "./review-identity.ts";
 import { lookup, type Lookup } from "./selection-receipt.ts";
@@ -111,7 +112,7 @@ function binding(
   ports: SelectionPorts,
 ): PyObject {
   if (receipt.get("role") !== "reviewer" || (bound && field(bound, "role") !== "reviewer"))
-    throw new Defer("fresh_reviewer prints a fresh select");
+    throw new PyValueError(freshReviewer(a, { receipt, bound }));
   if (bound === undefined || named(a.run_id) !== undefined || named(a.reviewer) !== undefined)
     throw new Defer("retry_dispatch prints a dispatch-check and a retry");
   const ref = field(bound, "ref");

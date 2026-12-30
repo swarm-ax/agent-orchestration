@@ -4,9 +4,18 @@
 import type { PyJson } from "../commands/landing/forge/py-json.ts";
 import { ledgerLines } from "./ledger-lines.ts";
 import { REPORT_CONTRACT } from "./rank.ts";
-import { GATE_RECORD_WARNING, lockCapHold, recordSelection } from "./record-selection.ts";
-import { runInputs } from "./record-state.ts";
-import { rankReviewer, reviewerItemC6, type CrossFamilyC6Context } from "./reviewer-rank.ts";
+import {
+  GATE_RECORD_WARNING,
+  lockCapHold,
+  recordSelection,
+  runInputs,
+} from "./record-selection.ts";
+import {
+  rankReviewer,
+  reviewerItemC6,
+  type CrossFamilyC6Context,
+  type RankCall,
+} from "./reviewer-rank.ts";
 import {
   prepareRange,
   type ReviewRange,
@@ -15,10 +24,12 @@ import {
   type SelectInputs,
 } from "./select-early.ts";
 import { saveArchiveCache, withArchiveMemo } from "./select-ledger.ts";
+import { trackedQuotaHold } from "./select-quota-hold.ts";
 import { rankOverride, rankTracked, type SelectOverride } from "./tracked-override.ts";
 import {
   action,
   deferNow,
+  finish,
   handled,
   isConflict,
   type SelectContext,
@@ -30,6 +41,8 @@ export type ReviewerCall = {
   range?: ReviewRange | undefined;
   /** An explicit reviewer role adds the report contract. */
   explicit: boolean;
+  role: string;
+  excluded: readonly string[];
   trackedImplementer?: true;
   context: SelectContext;
   plan?: string | undefined;
@@ -44,6 +57,8 @@ export type ReviewerCall = {
   repoDir: string;
   runId: string | undefined;
   rubric: string | undefined;
+  paths?: string[];
+  surfaceRule?: string;
   override?: SelectOverride | undefined;
   c6?: CrossFamilyC6Context | undefined;
 };
@@ -59,29 +74,51 @@ const SCOPE_EVENTS = new Set<unknown>([
   "self-review",
 ]);
 
+function observeScopeShadow(
+  initialRef: string,
+  host: Parameters<typeof selectHold>[1],
+  at: Awaited<ReturnType<typeof loadHeldHost>>["at"],
+  prepared: ReturnType<typeof prepareRange>,
+  held: ReturnType<typeof selectHold>,
+): void {
+  // Python's orch_cap_update.authors() scans all 5 legacy scope events via
+  // orch_scope._scope_receipts(), adding a scope mark to ref_shadow on both rows
+  // (for both new reservations and pending_correction's _range_implementer call).
+  const reserving = prepared.call.range?.reservation !== undefined;
+  if (!reserving && held.hold?.startsWith("worker ") !== true) return;
+  if (!at) deferNow("final review correction policy");
+  let scopeShadowed = false;
+  for (const row of host.rows) {
+    if (!SCOPE_EVENTS.has(row["event"]) || row["repo"] === at.repo) continue;
+    if (at.item.elsewhere(row, false) !== true) continue;
+    if (
+      Object.hasOwn(row, "ref_shadow") ||
+      Object.hasOwn(row, "scope") ||
+      Object.hasOwn(row, "ref_identity")
+    )
+      deferNow("final review correction policy");
+    scopeShadowed = true;
+    if (reserving && prepared.call.range !== undefined) prepared.call.range.scopeShadowed = true;
+  }
+  if (scopeShadowed && held.shadowed !== true)
+    held.advisories.push(`advisory: ${initialRef} (scope) current=distinct shadow=unresolved`);
+}
+
 function reviewInputs(initial: ReviewerCall, env: RoutingEnv) {
   const { host, at } = loadHeldHost(initial, env);
   const prepared = prepareRange(initial, host, at?.root ?? env.repoRoot, env);
-  const counted = { ...prepared.call, adjudicated: true as const };
+  const counted = {
+    ref: prepared.call.ref,
+    repo: prepared.call.repo,
+    repoDir: prepared.call.repoDir,
+    context: prepared.call.context,
+    ...(prepared.call.trackedImplementer === true ? { trackedImplementer: true as const } : {}),
+    rangeFinal: prepared.call.range?.final,
+    rangeHead: prepared.call.range?.head,
+    adjudicated: true as const,
+  };
   const held = selectHold(counted, host, env, at, prepared.correction);
-  // Python's orch_cap_update.authors() scans all 5 legacy scope events via
-  // orch_scope._scope_receipts(), adding a scope mark to ref_shadow on both rows.
-  if (prepared.call.range?.reservation) {
-    if (!at) deferNow("final review correction policy");
-    for (const row of host.rows) {
-      if (!SCOPE_EVENTS.has(row["event"]) || row["repo"] === at.repo) continue;
-      if (at.item.elsewhere(row, false) !== true) continue;
-      if (
-        Object.hasOwn(row, "ref_shadow") ||
-        Object.hasOwn(row, "scope") ||
-        Object.hasOwn(row, "ref_identity")
-      )
-        deferNow("final review correction policy");
-      prepared.call.range.scopeShadowed = true;
-    }
-    if (prepared.call.range.scopeShadowed && held.shadowed !== true)
-      held.advisories.push(`advisory: ${initial.ref} (scope) current=distinct shadow=unresolved`);
-  }
+  observeScopeShadow(initial.ref, host, at, prepared, held);
   held.advisories.unshift(...prepared.lines);
   return { host, at, prepared, held };
 }
@@ -92,6 +129,8 @@ function capHoldResult(
   prepared: ReturnType<typeof prepareRange>,
   env: RoutingEnv,
 ): RoutingResult {
+  // The hold's commands repeat --ledger.
+  if (env.ledgerPath !== undefined) deferNow("--ledger hold needs Python");
   if (prepared.call.range && !host.journal.verify())
     deferNow("review inputs changed during select");
   if (!host.journal.directoryUnchanged(host.plansDir)) deferNow("plan changed");
@@ -110,11 +149,16 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
   }
   const call = prepared.filter();
   runInputs(call, host);
-  const pick = call.trackedImplementer
-    ? call.override !== undefined
+  const onEmpty: RankCall["onEmpty"] = (offers) => {
+    const hold = trackedQuotaHold(offers, call, host, env, held);
+    if (hold !== undefined) finish(hold);
+  };
+  const pick =
+    call.override !== undefined
       ? rankOverride({ ...call, override: call.override }, host, call.context.harness)
-      : rankTracked(call, host, call.context.harness)
-    : rankReviewer(call, host);
+      : call.trackedImplementer
+        ? rankTracked({ ...call, onEmpty }, host, call.context.harness)
+        : rankReviewer({ ...call, onEmpty }, host);
   if (pick.stage !== undefined && pick.stage > 1 && call.c6 !== undefined) {
     const c6Hold = reviewerItemC6(call.c6, host, call);
     // No receipt follows a C6 hold. Even a concurrent plan change must not bypass it via Python.
@@ -139,6 +183,7 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
     followup: pick.followup,
     overrideMetadata: "overrideMetadata" in pick ? pick.overrideMetadata : undefined,
     shadowed: held.shadowed === true,
+    capMarks: held.capMarks,
   };
   const recorded = recordSelection(call, host, chosen, env, {
     item: at?.item,
@@ -155,6 +200,7 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
   return handled(0, [
     ...held.advisories,
     ...contract,
+    ...surfaceLines(call.surfaceRule),
     ...pick.notes,
     ...selection,
     ...gateNote,
@@ -181,4 +227,10 @@ export function selectReviewer(
       current = next?.call ?? current;
     }
   });
+}
+
+function surfaceLines(rule?: string): string[] {
+  if (rule === undefined || rule === "") return [];
+  const surface = ["bounded-work", "harness"].includes(rule) ? "subagent" : "conversation";
+  return [`surface: ${surface} (${rule})`];
 }

@@ -1,0 +1,10 @@
+{
+  "batch": "O12",
+  "owner": "lane-1",
+  "paths": [
+    "commands/plans/item*",
+    "commands/plans/dispatch-*",
+    "commands/plans/records.ts",
+    "commands/plans/close*"
+  ]
+}

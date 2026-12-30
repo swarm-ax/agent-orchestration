@@ -201,11 +201,10 @@ const cases: Case[] = [
     defers: "child threads",
   },
   {
-    name: "pause with a non-owner child defers before locking",
+    name: "pause with a non-owner child",
     command: "pause",
     args: localPause,
     files: local(ownerOnly.replace("| t-1 |", "| t-2 |")),
-    defers: "child threads",
   },
   {
     name: "pause with active emergency approvals defers before locking",

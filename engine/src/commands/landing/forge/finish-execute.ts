@@ -18,7 +18,7 @@ import { heldOutput } from "./forge-text.ts";
 import { defaultLedger, targetLockPath } from "./markers.ts";
 import { lineageNote } from "./merged-lineage.ts";
 import { at } from "./py-value.ts";
-import { closeLineage } from "./receipt-closing.ts";
+import { adviceAfterMerge, closeLineage } from "./receipt-closing.ts";
 
 /** `LedgerRecheckHold`: the ledger recheck held just before the queue mutation. */
 class RecheckHold extends Error {
@@ -110,7 +110,8 @@ export function executeQueueOrMerge(
   const regime = plan.useQueue ? plan.regime : "auto";
   if (typeof regime !== "string") throw new Defer("a merge_queue_checks policy that is not text");
   const ledger = defaultLedger(files, a, context);
-  return locks.lock(targetLockPath(files, ledger, at(current, "target")), () => {
+  const landed = { done: false };
+  const action = locks.lock(targetLockPath(files, ledger, at(current, "target")), () => {
     const live = liveRange(ports, a, preflight, plan, { fresh: commands.fresh, status });
     const stop = ports.recheck(a, ledger);
     if (stop !== null) return stop;
@@ -147,8 +148,11 @@ export function executeQueueOrMerge(
         ports.queue.out(lineageNote("the closing failed"));
       }
     }
-    const done = (operation === "queue" ? "queued" : "merged") + plan.suffix;
-    // The plan read the advice for every merge.
-    return plan.advice === null ? done : done + ports.landingAdvice(a, head, plan.advice);
+    landed.done = true;
+    return (operation === "queue" ? "queued" : "merged") + plan.suffix;
   });
+  // The advice runs with the lock released. The plan read it for every merge.
+  const { advice } = plan;
+  if (!landed.done || typeof action !== "string" || advice === null) return action;
+  return action + adviceAfterMerge(() => ports.landingAdvice(a, head, advice));
 }

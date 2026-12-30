@@ -279,8 +279,10 @@ class TestRelease(unittest.TestCase):
                 return _release_forge.NATIVE_RULES
             if (response := queue(argv) if queue else _release_forge.waiting_queue(root, argv)) is not None:
                 return response
-            if argv[:3] in (["env", "GOLDEN_UPDATE=1", sys.executable], ["gh", "pr", "list"]):
+            if argv[:3] == ["env", "GOLDEN_UPDATE=1", sys.executable]:
                 return 0, ""
+            if _release_forge.lists_pulls(argv):
+                return 0, "[[]]"
             if argv[:3] == ["gh", "pr", "create"]:
                 return (1, "HTTP 502") if fail_pr else (0, "https://github.com/acme/widgets/pull/1\n")
             if argv[:3] == ["gh", "release", "view"]:

@@ -9,10 +9,12 @@ import * as live from "./live.ts";
 import { isQueueLabel, keyOf, list, MAIN, REMOTE, SHADOW, WORKFLOW } from "./live.ts";
 import { planBatch } from "./planner.ts";
 import * as state from "./state.ts";
-import type { ActiveWal, QueueWal, WalPull } from "./state.ts";
-import { DEFAULT_CONFIG as CONFIG, type AdmittedPull, type PullSnapshot } from "./types.ts";
+import type { ActiveWal, Lane, QueueWal, SaveBatch, WalPull } from "./state.ts";
+import { DEFAULT_CONFIG as CONFIG } from "./types.ts";
+import type { AdmittedPull, Prebuilt, PullSnapshot } from "./types.ts";
 const FLAGS =
-  "mode batch-id pr-numbers bisect-depth candidate-sha expected-base-sha expected-probe-tree";
+  "mode lane batch-id pr-numbers bisect-depth candidate-sha expected-base-sha expected-probe-tree " +
+  "engine-publish source-hash hash-defect prebuilt-artifact prebuilt-digest";
 const BATCH_ID_RE = /^[A-Za-z0-9][\w-]{0,63}$/u;
 export type Deps = {
   repo: string;
@@ -22,7 +24,14 @@ export type Deps = {
 };
 type Ids = "batchId" | "candidateSha" | "expectedBaseSha" | "expectedProbeTree";
 export type Input = Record<"runId" | "runAttempt" | "bisectDepth", number> &
-  Record<Ids, string> & { command: "plan" | "finalize"; prNumbers: number[]; results: Results };
+  Record<Ids, string> & {
+    command: "plan" | "finalize";
+    lane: Lane;
+    prNumbers: number[];
+    results: Results;
+    /** Set when the queue publishes the engine before it lands. */
+    engine?: Prebuilt;
+  };
 export type Plan = { outputs: Record<string, string>; lines: string[] };
 type Sha = string | null;
 type State = { wal: (QueueWal & { shadowJudged?: string[] }) | null; refSha: Sha };
@@ -116,6 +125,7 @@ export async function planShadowCycle(deps: Deps, input: Input): Promise<Plan> {
   const { runId, prNumbers, expectedBaseSha, expectedProbeTree } = input;
   const none = (...lines: string[]): Plan => ({ outputs: { has_batch: "false" }, lines });
   let { wal, refSha }: State = state.readWal(repo, REMOTE);
+  if (wal?.version === 2) return none("live bisection probes are still active");
   if (wal !== null && wal.batchId !== null) {
     const wait = await recover(deps, wal, runId);
     if (wait !== undefined) return none(wait);
@@ -147,10 +157,12 @@ type Draft = State &
   Pick<Plan, "lines"> & { prefix: string; pulls: PullSnapshot[] } & {
     batch: ReturnType<typeof planBatch>;
     extra?: { shadowJudged: string[] };
+    save?: SaveBatch;
   };
 function launch({ repo, now }: Pick<Deps, "repo" | "now">, input: Input, draft: Draft): Plan {
   const { runId, runAttempt, batchId } = input;
   const { prefix, wal, pulls, lines, extra } = draft;
+  const { save = state.batchWriter(repo, REMOTE, { siblings: [] }) } = draft;
   const { baseSha, entries, tipSha } = draft.batch;
   const open = new Map(pulls.map((pull) => [judgedKey(baseSha, pull), pull.baseRef]));
   const tempBranch = `${prefix}${batchId}`;
@@ -164,10 +176,10 @@ function launch({ repo, now }: Pick<Deps, "repo" | "now">, input: Input, draft: 
   const counts = { attempt: runAttempt, infraRetries: 0, updatedAt: now(), ...extra };
   const requeueCounts = wal?.requeueCounts ?? {};
   const next: ActiveWal = { version: 1, ...ids, ...counts, pulls: walPulls, requeueCounts };
-  const refSha = state.writeWalCas(repo, REMOTE, next, draft.refSha);
+  const { refSha } = save(next, draft.refSha);
   const pushed = pushRef(repo, `${tipSha}:${ref}`, `${ref}:`, /^!\t.*\t\[(?:remote )?rejected\]/mu);
   if (!/^\*\t/mu.test(pushed)) {
-    state.writeWalCas(repo, REMOTE, Object.assign(state.idleWal(next), extra), refSha);
+    save(Object.assign(state.idleWal(next), extra), refSha);
     throw new Error(`${tempBranch} already exists or was refused: ${pushed}`);
   }
   const outputs = { batch_id: batchId, base_sha: baseSha, candidate_sha: tipSha };
@@ -210,7 +222,11 @@ function bisectLines(repo: string, wal: ActiveWal, depth: number): string[] {
   ];
 }
 async function judge({ actions, now }: Deps, wal: ActiveWal, { runId, results }: Input) {
-  const green = CONFIG.requiredSuites.every((suite) => results[suite] === "success");
+  const green =
+    CONFIG.requiredSuites.every((suite) => results[suite] === "success") &&
+    CONFIG.optionalSuites.every((suite) =>
+      [undefined, "success", "skipped"].includes(results[suite]),
+    );
   const jobs = green ? [] : await actions.badJobs(runId);
   const { infraRetries, pulls } = wal;
   const [steps, nowMs] = [observeJobs(results, jobs), now()];
@@ -267,7 +283,7 @@ export function parseCommand(
   mode = "shadow",
 ): Input {
   const [command, ...args] = argv;
-  const names = [...FLAGS.split(" "), ...CONFIG.requiredSuites];
+  const names = [...FLAGS.split(" "), ...CONFIG.requiredSuites, ...CONFIG.optionalSuites];
   if (!args.every((arg) => names.some((name) => arg.startsWith(`--${name}=`))))
     throw new Error(`use only --name=value with ${names.join()}`);
   const read = (name: string, valid: RegExp, fallback = "") => {
@@ -284,9 +300,22 @@ export function parseCommand(
   const csv = read("pr-numbers", /^(?:[1-9]\d{0,8}(?:, ?[1-9]\d{0,8})*)?$/u);
   const optionalSha = /^(?:[0-9a-f]{40})?$/u;
   const result = final ? /^(?:success|failure|cancelled|skipped)$/u : /^$/u;
-  const results = CONFIG.requiredSuites.map((suite) => [suite, read(suite, result)]);
+  const results = [
+    ...CONFIG.requiredSuites.map((suite) => [suite, read(suite, result)]),
+    ...CONFIG.optionalSuites
+      .map((suite) => [suite, read(suite, /^(?:success|failure|cancelled|skipped)?$/u)])
+      .filter(([, value]) => value !== ""),
+  ];
+  const engine = {
+    sourceHash: read("source-hash", /^(?:[0-9a-f]{64})?$/u),
+    artifact: read("prebuilt-artifact", /^(?:[1-9]\d{0,19})?$/u),
+    digest: read("prebuilt-digest", /^(?:[0-9a-f]{64})?$/u),
+    ...(read("hash-defect", /^(?:true)?$/u) === "true" && { defect: true }),
+  };
   return {
+    ...(read("engine-publish", /^(?:true|false)?$/u) === "true" ? { engine } : {}),
     command,
+    lane: read("lane", /^[01]$/u, "0") === "1" ? 1 : 0,
     runId,
     runAttempt: Number(attempt),
     batchId: read("batch-id", BATCH_ID_RE, `${runId}-${attempt}`),
@@ -321,6 +350,7 @@ async function main(env: NodeJS.ProcessEnv, secrets: string[], basic: string) {
     actions: createActions(slug, actionsToken),
     actionsStatus: createGitHub({ repo: slug, token: actionsToken }),
     runUrl: `https://github.com/${slug}/actions/runs/${runId}`,
+    workflowSha: env["GITHUB_SHA"] ?? "",
     clean: (text) => scrub(text, secrets),
     sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
   };

@@ -53,6 +53,12 @@ function plain(value: PyJson): Json {
   return Object.fromEntries(entries);
 }
 
+/** The JSON value `toPy` turns back into `value`, or a deferral when no plain object can hold it. */
+export function toJson(value: PyJson): Json {
+  if (reordered(value)) throw new Defer("a JSON object whose key order JavaScript changes");
+  return plain(value);
+}
+
 /** The checked read as the core's range: the range check made its fields text, a bool and refs. */
 export function rangeOf(read: PyObject): ForgeRange {
   const text = (key: string): string => {
@@ -67,9 +73,7 @@ export function rangeOf(read: PyObject): ForgeRange {
   const range: Record<string, Json> = Object.fromEntries(fields);
   for (const key of ["draft", "checks", "merge_queue", "linked_issues"]) {
     const value = read.get(key) ?? null;
-    // A plain object lists an index key first.
-    if (reordered(value)) throw new Defer("a JSON object whose key order JavaScript changes");
-    if (read.has(key)) range[key] = plain(value);
+    if (read.has(key)) range[key] = toJson(value);
   }
   const body = read.get("body");
   if (body !== undefined && typeof body !== "string") throw new Defer("a body that is not text");

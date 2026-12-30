@@ -297,7 +297,7 @@ function factsFor(c: Cell, ns: LandArgs, calls: unknown[]): PolicyFacts {
           ? null
           : { resolvedProject: c.bundle.resolved, labelConflict: c.bundle.conflict },
     },
-    now: () => new Date(String(ns["now"])),
+    now: () => ({ ms: Date.parse(String(ns["now"])), offsetMinutes: 0 }),
     projectRepoName: () => {
       if (c.project === "<error>") return null;
       const name = c.project["Repo-name"];
@@ -336,9 +336,7 @@ function factsFor(c: Cell, ns: LandArgs, calls: unknown[]): PolicyFacts {
 }
 
 const gateOf = (held: LandingStop) =>
-  held.gate === undefined
-    ? [UNSET, UNSET, {}]
-    : [held.gate.repo, held.gate.now.getTime(), held.gate.grants];
+  held.gate === undefined ? [UNSET, UNSET, {}] : [held.gate.repo, held.gate.now, held.gate.grants];
 
 function policyOutcome(ns: LandArgs, c: Cell): unknown {
   const receipt = usesLandingForge(ns);
@@ -382,7 +380,7 @@ function policyOutcome(ns: LandArgs, c: Cell): unknown {
     attestation: result.attestation,
     adapter: result.adapterAttestation,
     ref: result.ref,
-    now: result.now.getTime(),
+    now: result.now.ms,
     aliases: Object.fromEntries(result.aliases),
     repo: result.repo,
     fixed: result.fixedRepo,
@@ -393,7 +391,7 @@ function policyOutcome(ns: LandArgs, c: Cell): unknown {
     options: result.options,
     required: result.required,
     queue: result.queue,
-    gate: [result.gate.repo, result.gate.now.getTime(), result.gate.grants],
+    gate: [result.gate.repo, result.gate.now, result.gate.grants],
   };
   return ["policy", fields, lines, null, calls];
 }

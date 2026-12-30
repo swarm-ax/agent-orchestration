@@ -33,6 +33,7 @@ from .repo_identity_boundary import check_identity_boundary
 from .repo_hot_path import check_hot_path
 from .repo_policy import load_repo_policy
 from .repo_lint import LIMITS, limits_for, line_count, load_config
+from .repo_shell import check_portable_shell
 from .repo_suite_cpu import check_suite_cpu
 from .repo_terms import installed_version, minimum_version
 from .repo_versions import check_versions
@@ -339,6 +340,7 @@ def check_python_sources(root, report):
 def run_checks(root, base=None, run=sh, terms_file=None, *, merge_group=False):
     report = Report()
     check_launcher(root, report)
+    check_portable_shell(root, report)
     md_files = list_md(root)
     texts = {}
     for rel in md_files:

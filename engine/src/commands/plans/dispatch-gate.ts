@@ -19,7 +19,16 @@ function gate(t: Target, reason?: string, manual?: string) {
       (r): PyJson =>
         new Map<string, PyJson>(
           Object.entries(r).flatMap(([key, value]): [string, PyJson][] =>
-            value === undefined ? [] : [[key, value]],
+            value === undefined
+              ? []
+              : [
+                  [
+                    key,
+                    typeof value === "object"
+                      ? new Map<string, PyJson>(Object.entries(value))
+                      : value,
+                  ],
+                ],
           ),
         ),
     );
@@ -43,6 +52,12 @@ function gate(t: Target, reason?: string, manual?: string) {
       ["receipts", entries],
     ]),
   });
+}
+
+export { GATE_RECORD_WARNING };
+
+export function preparePassGate(t: Target): (() => string[]) | undefined {
+  return t.host.gateLedger === undefined ? undefined : gate(t);
 }
 
 export function outcome(

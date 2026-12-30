@@ -19,6 +19,7 @@ import { BUNDLE_OPTIONS, bundleSource, hasCheckoutPath } from "./build-node-bund
 
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 const workflowPath = join(repoRoot, ".github", "workflows", "engine-release.yml");
+const builderPath = join(repoRoot, ".github", "workflows", "engine-build.yml");
 
 function makeEngineFixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), "ao-bundle-identity-"));
@@ -230,8 +231,8 @@ await test("resolveBuildStamp validates inputs and falls back to inputDigest out
   );
 });
 
-await test("engine-release.yml isolates the native build's scriptc cache", () => {
-  const workflow = readFileSync(workflowPath, "utf8");
+await test("engine-build.yml isolates the native build's scriptc cache", () => {
+  const workflow = readFileSync(builderPath, "utf8");
   const buildStep =
     workflow.split("- name: Build the targets of this leg")[1]?.split("\n      - name:")[0] ?? "";
   assert.match(
@@ -252,10 +253,17 @@ await test("engine-release.yml builds, self-checks, attests, manifests, and publ
     /\n  release:\n[\s\S]*    permissions: \{ contents: write, id-token: write, attestations: write, actions: read \}\n/u,
   );
 
-  const buildIdx = workflow.indexOf(
-    'node tooling/build-node-bundle.ts "$ASSETS/agent-orchestration-node.mjs"',
+  assert.match(
+    jobs,
+    /\n  build:\n(?: {4}.*\n)*? {4}uses: \.\/\.github\/workflows\/engine-build\.yml(?: #.*)?\n/u,
+    "engine-release.yml must call the shared build",
   );
-  assert.ok(buildIdx > 0, "missing build-node-bundle.ts step in engine-release.yml");
+  assert.match(jobs, /\n  assemble:\n {4}needs: \[check, build\]\n/u);
+  assert.match(
+    readFileSync(builderPath, "utf8"),
+    /node tooling\/build-node-bundle\.ts "\$ASSETS\/agent-orchestration-node\.mjs"/u,
+    "missing build-node-bundle.ts step in engine-build.yml",
+  );
 
   const checkStep =
     workflow
@@ -282,13 +290,14 @@ await test("engine-release.yml builds, self-checks, attests, manifests, and publ
   );
 
   const manifestIdx = workflow.indexOf('--node "$ASSETS/agent-orchestration-node.mjs"');
-  assert.ok(manifestIdx > buildIdx, "release-manifest.ts must receive --node after bundle build");
+  const assembleIdx = workflow.indexOf("\n  assemble:\n");
+  assert.ok(manifestIdx > assembleIdx, "release-manifest.ts must receive --node in assemble");
 
   const attestStep =
     workflow.split("- name: Attest the build provenance")[1]?.split("\n      - name:")[0] ?? "";
   assert.ok(attestStep.length > 0, "missing Attest the build provenance step");
   const attestIdx = workflow.indexOf("- name: Attest the build provenance");
-  assert.ok(attestIdx > buildIdx, "attestation must run after bundle build");
+  assert.ok(attestIdx > manifestIdx, "attestation must run after the manifest");
   const subjectMatch = /subject-path:\s*(.+)/u.exec(attestStep);
   assert.ok(subjectMatch !== null, "missing subject-path in attestation step");
   const subjectPath = (subjectMatch[1] ?? "").trim();

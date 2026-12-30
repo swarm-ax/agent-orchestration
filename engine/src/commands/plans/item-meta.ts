@@ -43,8 +43,14 @@ type Opt = string | undefined;
 export type DecisionEntry = { at: string; text: string; source: string | null; question: Opt };
 export const shown = (name: string, n = 80): string =>
   name.length <= n ? name : `${name.slice(0, n - 1)}\u2026`;
+const shownPoints = (name: string, n: number): string => {
+  const chars = Array.from(name);
+  return chars.length <= n ? name : `${chars.slice(0, n - 1).join("")}\u2026`;
+};
 const threadText = (v: string): boolean => v.length > 0 && pyPrintable(v) && !SPACE_OR_SEP.test(v);
 export const isThreadId = (v: string): boolean => v.length <= 200 && threadText(v);
+export const isThreadIdWithin = (v: string, max: number): boolean =>
+  Array.from(v).length <= max && threadText(v);
 export const afterIds = (v: string): string[] =>
   v === "" ? [] : v.split(",").map((p) => pyStrip(p));
 const num = (s: string | undefined): number => Number(s ?? 0);
@@ -128,10 +134,7 @@ export function findPlanOwner(plan: Plan, max?: number): string | undefined {
   let cleaned = values.length === 1 ? (values[0] ?? "") : "";
   while (cleaned.startsWith("`")) cleaned = cleaned.slice(1);
   while (cleaned.endsWith("`")) cleaned = cleaned.slice(0, -1);
-  const valid =
-    max === undefined
-      ? isThreadId(cleaned)
-      : Array.from(cleaned).length <= max && threadText(cleaned);
+  const valid = max === undefined ? isThreadId(cleaned) : isThreadIdWithin(cleaned, max);
   return cleaned !== "<owning-thread-id>" && valid ? cleaned : undefined;
 }
 
@@ -173,8 +176,7 @@ export function safePath(path: string, home: string): string {
 
 /**
  * `_item_target`'s refusal of a row `path` does not hold. A title is a row Python adds, unless
- * `title` refuses it (the `--json` read). `_shown` counts code points, which match UTF-16 units
- * only without astral letters.
+ * `title` refuses it (the `--json` read). `_shown` counts code points (`shownPoints`).
  */
 export function missingItem(sel: string, path: string, home: string, title?: string): string {
   const hint = GENERATED_ID.test(sel)
@@ -183,10 +185,9 @@ export function missingItem(sel: string, path: string, home: string, title?: str
       ? "pass --new to orch.py item to create it"
       : undefined;
   if (hint === undefined) return title ?? deferNow("missing item needs Python");
+  if (home === "") deferNow("missing item needs Python");
   const where = safePath(path, home);
-  if (home === "" || Array.from(where).length !== where.length)
-    deferNow("missing item needs Python");
-  return `action: no item ${shown(sel, 60)} in ${shown(where, 100)}; ${hint}`;
+  return `action: no item ${shownPoints(sel, 60)} in ${shownPoints(where, 100)}; ${hint}`;
 }
 
 /**

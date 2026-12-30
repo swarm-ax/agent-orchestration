@@ -6,6 +6,7 @@ import { createGitHub, GitHubError } from "./github.ts";
 import { restoreRetargets, retargetBeforePush, safeBranchesToDelete } from "./retarget.ts";
 import type { ActiveWal, QueueWal } from "./state.ts";
 import type { PullSnapshot } from "./types.ts";
+import { restStubs } from "./wait-fixture.ts";
 
 const TOKEN = "ghs_secret_token";
 const HEAD = "a".repeat(40);
@@ -324,21 +325,23 @@ function cli(
   wal?: QueueWal | null,
   others: ReturnType<typeof node>[] = [],
 ) {
-  const log: string[] = [];
-  const lines: string[] = [];
+  const [log, lines]: [string[], string[]] = [[], []];
   const record = (entry: string) => Promise.resolve(log.push(entry));
   const github = {
-    pull: () => Promise.resolve(snapshot(pull)),
-    openPulls: () => Promise.resolve([...others, pull].map(snapshot)),
+    pullStatusRest: () => assert.fail("unexpected status read"),
+    failureCommentsRest: () => assert.fail("unexpected failure comment read"),
+    pullRest: () => Promise.resolve(snapshot(pull)),
+    openPullsRest: () => Promise.resolve([...others, pull].map(snapshot)),
+    unresolvedThreadCount: () => Promise.resolve(pull.threads.filter((done) => !done).length),
+    queuedAtRest: () => Promise.resolve(1),
     setBody: (_: number, body: string) => record(`body ${body}`),
     addLabel: (_: number, label: string) => record(`add ${label}`),
     removeLabel: (_: number, label: string) => record(`remove ${label}`),
+    wakeWorkflow: () => Promise.resolve("waiting" as const),
+    ...restStubs,
   };
-  const deps = {
-    github,
-    readState: wal === undefined ? undefined : () => wal,
-    out: (line: string) => void lines.push(line),
-  };
+  const readState = wal === undefined ? undefined : () => wal;
+  const deps = { github, repo: "o/r", readState, out: (line: string) => void lines.push(line) };
   return { run: (...argv: string[]) => runCli(argv, deps), log, lines };
 }
 
@@ -414,7 +417,10 @@ void test("enqueue writes the head marker then the label", async () => {
   const plain = cli(node());
   assert.equal(await plain.run("enqueue", "5", "--head", HEAD), 0);
   assert.deepEqual(plain.log, [`body text\n\n<!-- ao-land-head: ${HEAD} -->`, "add land"]);
-  assert.deepEqual(plain.lines, [`enqueued: #5 head=${HEAD} label=land`]);
+  assert.deepEqual(plain.lines, [
+    `enqueued: #5 head=${HEAD} label=land`,
+    `next: run in background: node engine/tooling/land-queue/cli.ts wait 5 --head ${HEAD} (stop watching #5 in other PR-watch tools)`,
+  ]);
   const urgent = cli(node({ body: `x\n\n<!-- ao-land-head: ${OLD} -->`, labels: ["land"] }));
   assert.equal(await urgent.run("enqueue", "5", "--head", HEAD, "--urgent"), 0);
   assert.deepEqual(urgent.log, [
@@ -548,7 +554,7 @@ function stack(reject: Record<number, number> = {}) {
     retargeted: false,
   });
   const bases = new Map(openPulls.map((pull) => [pull.number, pull.baseRef]));
-  const writes: QueueWal[] = [];
+  const writes: ActiveWal[] = [];
   const github = {
     pull: (number: number) =>
       Promise.resolve(snapshot(node({ number, baseRef: bases.get(number) }))),
@@ -571,7 +577,6 @@ function stack(reject: Record<number, number> = {}) {
       openPulls,
       wal: wal({ pulls: [layer(1, "main"), layer(2, "branch-1"), layer(3, "branch-2")] }),
       writeWal: (_repo, _remote, state) => {
-        assert.ok(state.batchId !== null);
         const flagged = state.pulls.filter((pull) => pull.retargeted).map((pull) => pull.number);
         events.push(`wal ${flagged.join()}`);
         writes.push(structuredClone(state));

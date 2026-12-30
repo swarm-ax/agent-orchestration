@@ -161,7 +161,7 @@ export function namedLedger(given: string, cwd: string): string | undefined {
 }
 
 function readLogMapping(content: string, path: string, scoped: boolean): YamlMap {
-  const loaded = scoped ? parseAssets(content, path, undefined, false, true) : undefined;
+  const loaded = scoped ? parseAssets(content, path, undefined, true, true) : undefined;
   const raw =
     loaded === undefined
       ? parseYaml(content, { pythonNumerals: true })

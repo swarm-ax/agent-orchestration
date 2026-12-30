@@ -1,18 +1,10 @@
-/**
- * The CLI end of the slice router: runs a Slice A or Slice C command in TypeScript when the
- * settings opt in, and returns `undefined` to hand work to an enabled Python bridge. The default
- * engine is `python`, so a host without `preferences.runtime.engine` or `AO_ENGINE` changes nothing:
- * nothing past the assets file is read, no handler module is loaded and nothing is written. A
- * followed command (`review-round` on Node, #617) stays Python's: its hook runs Python itself and
- * then completes what TypeScript adds after it, or returns `undefined` so `main` runs Python alone.
- * Under `hybrid`, a sampled call of a write-free form is answered by Python and compared (`shadow.ts`);
- * an uncompared call gets the engine's answer only for a proven form (`stages.ts`).
- */
+// The CLI router loads TypeScript handlers only when the settings opt in. Python is the default.
+// Hybrid samples write-free forms for comparison and uses the engine answer for proven forms.
 import { writeSync } from "node:fs";
 
 import type { ReadBytes } from "../core/entry.ts";
 import { captureDispatch, type Captured } from "../dispatcher.ts";
-import { deferHealthNote, failureNote, discoveryOutput } from "./failure-note.ts";
+import { deferHealthNote, failureNote, discoveryOutput, deferredRefusal } from "./failure-note.ts";
 import {
   LockMeter,
   noteHandlerError,
@@ -211,23 +203,71 @@ function refuse(options: WireOptions, reason: string): number {
   return 1;
 }
 
-function noteFailure(options: WireOptions, env: Env, command: string): void {
-  const message = failureNote(env, command);
-  if (message === undefined) return;
+function refuseDeferred(
+  options: WireOptions,
+  [command = "", ...argv]: readonly string[],
+  reason: string,
+): number {
+  const { code, text } = deferredRefusal(command, argv, reason);
+  write(options.stderr, process.stderr, text);
+  return code;
+}
+
+function emitNote(options: WireOptions, text: string): void {
+  if (text === "") return;
   try {
-    if (options.stderr === undefined) note(message);
-    else write(options.stderr, process.stderr, message);
+    if (options.stderr === undefined) note(text);
+    else write(options.stderr, process.stderr, text);
   } catch {
     return;
   }
 }
 
+function noteFailure(options: WireOptions, env: Env, command: string): void {
+  const message = failureNote(env, command);
+  if (message === undefined) return;
+  emitNote(options, message);
+}
+
 /** Printed after the answer, so a shadow comparison never sees it. */
 function healthAdvice(options: WireOptions, env: Env, command: string): void {
   if (command !== "check" && command !== "board") return;
-  const advice = deferHealthNote(env);
-  if (advice !== "") write(options.stderr, process.stderr, advice);
+  emitNote(options, deferHealthNote(env));
 }
+
+function finishCheck(
+  argv: readonly string[],
+  options: WireOptions,
+  env: Env,
+  cwd: string,
+  exitCode: number,
+): void {
+  if (argv[0] === "check" && exitCode === 0)
+    emitNote(options, discoveryOutput(argv, env, cwd, 0, ""));
+}
+
+function writeAnswer(
+  argv: readonly string[],
+  options: WireOptions,
+  env: Env,
+  cwd: string,
+  result: Extract<Dispatched, { status: "handled" }>,
+): void {
+  write(options.stdout, process.stdout, result.stdout);
+  if (argv[0] === "check") {
+    write(options.stderr, process.stderr, result.stderr);
+    finishCheck(argv, options, env, cwd, result.exitCode);
+  } else {
+    write(
+      options.stderr,
+      process.stderr,
+      discoveryOutput(argv, env, cwd, result.exitCode, result.stderr),
+    );
+  }
+}
+
+const canCompare = (call: Call): boolean =>
+  call.shadow && call.route.landingLock?.timedOut !== true;
 
 /** Runs a ported command and prints the engine's answer, or Python's when it is compared. */
 async function answer(
@@ -264,7 +304,7 @@ async function answer(
       const handlerFailed = result.reason.startsWith("handler failed:");
       const info = handlerFailed ? takeHandlerError() : undefined;
       if (blocked !== undefined) return stopAfterWrite(options, record, blocked);
-      if (options.allowPython === false) return refuse(options, result.reason);
+      if (options.allowPython === false) return refuseDeferred(options, argv, result.reason);
       if (handlerFailed) noteFailure(options, env, command);
       if (call.shadow) countRun(env, command, ms, 0);
       record({
@@ -273,10 +313,11 @@ async function answer(
       });
       return undefined;
     }
-    if (call.shadow) {
+    if (canCompare(call)) {
       if (blocked !== undefined) return stopAfterWrite(options, record, blocked);
       const done = shadowCall(argv, options, { env, cwd, engine: { ...result, ms } }, call.py);
       if (done !== undefined) {
+        finishCheck(argv, options, env, cwd, done.exit);
         healthAdvice(options, env, command);
         record({ exit: done.exit, ms, shadow: done.verdict });
         return done.exit;
@@ -286,12 +327,7 @@ async function answer(
         return undefined;
       }
     }
-    write(options.stdout, process.stdout, result.stdout);
-    write(
-      options.stderr,
-      process.stderr,
-      discoveryOutput(argv, env, cwd, result.exitCode, result.stderr),
-    );
+    writeAnswer(argv, options, env, cwd, result);
     if (options.allowPython !== false) healthAdvice(options, env, command);
     record({ exit: result.exitCode });
     return result.exitCode;
@@ -301,10 +337,7 @@ async function answer(
   }
 }
 
-/**
- * Whether the engine may answer this call, whether it is compared, and how it is recorded. Only
- * `hybrid` records, and there only proven forms of an approved stage are answered.
- */
+/** The answer, comparison, and recording policy for one call. */
 function gate(
   argv: readonly string[],
   options: WireOptions,

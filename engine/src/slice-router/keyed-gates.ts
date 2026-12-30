@@ -11,7 +11,13 @@ import { detectDiscoveryHarness } from "../host/discovery.ts";
 import { opaqueArgument } from "../host/text.ts";
 import { askNewKey, type KeyedGate, type KeyedRun } from "../rpc-idempotency.ts";
 import { given, stands } from "./keyed-stands.ts";
-import { recordedOutputs, resetWrite, withBeforeWrite, writeTargets } from "./wrote.ts";
+import {
+  beforeEffects,
+  recordedOutputs,
+  resetWrite,
+  withBeforeWrite,
+  writeTargets,
+} from "./wrote.ts";
 
 type Ns = Readonly<Record<string, unknown>>;
 type Caller = Parameters<KeyedRun>[2];
@@ -84,7 +90,7 @@ export function gateCall(
   argv: readonly string[],
   caller: Caller,
   run: KeyedRun,
-): KeyedGate | undefined {
+): (KeyedGate & { probe?: () => ReturnType<KeyedRun> | undefined }) | undefined {
   const parsed = parseGate(command, [command, ...argv], { cwd: caller.cwd, home: caller.env.HOME });
   if (parsed.status !== "ok" || hiddenHarness(parsed.namespace, caller)) return undefined;
   for (const value of argv) opaqueArgument(value, caller.env);
@@ -102,6 +108,8 @@ export function gateCall(
       Object.entries(ns).filter(([name]) => !name.startsWith("_") && name !== "idempotency_key"),
     ),
     run: (ledger) => (forge ? undefined : first(() => run(command, argv, caller), ledger)),
+    // A forge call is Python's, and none of it may be tried ahead of the store.
+    ...(forge ? {} : { probe: () => beforeEffects(() => run(command, argv, caller)) }),
     revalidate: (previous, range) =>
       previous.status !== 0 || !given(ns.ref)
         ? previous

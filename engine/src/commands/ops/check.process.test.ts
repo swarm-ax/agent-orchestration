@@ -10,6 +10,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -131,15 +132,31 @@ const cases: Case[] = [
     ...assets(""),
     files: { "work/a.yaml": "", "work/catalog.local.yaml": "models: []\n" },
   }),
-  deferred("another catalog", { args: ["--assets", example, "--catalog", "x.yaml"] }),
+  handled("another catalog with missing file defers", {
+    args: ["--assets", example, "--catalog", "x.yaml"],
+    defers: true,
+  }),
   handled("available pairs", { args: ["--assets", example, "--available", "a:b"] }),
-  deferred("--now", { args: ["--assets", example, "--now", "2030-01-01T00:00:00+00:00"] }),
+  handled("invalid --now falls back to clock", {
+    args: ["--assets", example, "--now", "not-a-date"],
+  }),
+  handled("--now stale index", {
+    args: ["--assets", example, "--now", "2030-01-01T00:00:00+00:00"],
+  }),
   deferred("engine override", host({}, { env: { AO_ENGINE: "ts" } })),
   deferred("native override", host({}, { env: { AO_NATIVE: "0" } })),
   deferred("stale install record", host(lock("2001-01-01T00:00:00+00:00"))),
   deferred("fast codex tier", host({ "home/.codex/config.toml": 'service_tier = "fast"\n' })),
   deferred("fast claude mode", host({ "home/.claude/settings.json": '{"fastMode": true}' })),
-  deferred("old gh", host({}, { oldGh: true })),
+  handled("old gh", host({}, { oldGh: true })),
+  handled("old gh with --full", {
+    ...host({}, { oldGh: true }),
+    args: ["--assets", example, "--full"],
+  }),
+  handled("old gh with --available", {
+    ...host({}, { oldGh: true }),
+    args: ["--assets", example, "--available", "claude:claude-opus-5-5"],
+  }),
   deferred(
     "auto-activating policy",
     host({ "work/AGENTS.md": "## Orchestration\n\n- High risk: class:auto-activating\n" }),
@@ -252,7 +269,8 @@ await test("F1 every numeric rule requires a finite value", () => {
   }
 });
 
-// The handler reads the distributed files beside itself, so tampering needs a copy of the tree.
+// The handler reads catalog.yaml beside itself, so tampering needs a copy of the tree.
+// assets/assets.example.yaml is bundled and must not defer when changed, missing, or unreadable.
 for (const file of [undefined, "catalog.yaml", "assets/assets.example.yaml"]) {
   await test(`F6 a distributed ${file ?? "tree left intact"} is pinned`, async () => {
     const dir = mkdtempSync(join(tmpdir(), "check-pin-"));
@@ -272,31 +290,341 @@ for (const file of [undefined, "catalog.yaml", "assets/assets.example.yaml"]) {
       const { runOpsCommand: copied } = (await import(entry)) as typeof import("./entry.ts");
       const env = { HOME: dir, PATH: process.env.PATH ?? "" };
       const port = copied("check", ["--assets", example], { cwd: dir, env });
-      assert.equal(port.status, file === undefined ? "handled" : "defer", JSON.stringify(port));
+      assert.equal(
+        port.status,
+        file === "catalog.yaml" ? "defer" : "handled",
+        JSON.stringify(port),
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 }
 
-await test("F6 the pinned freshness date follows the oldest catalog index", () => {
-  const catalog = readFileSync(join(root, "skills/agent-orchestration/catalog.yaml"), "utf8");
-  const retrieved = catalog
-    .split("retrieved: ")
-    .slice(1)
-    .map((part) => part.slice(0, 10))
-    .toSorted((a, b) => a.localeCompare(b));
-  const [oldest] = retrieved;
+for (const mode of ["changed", "missing", "unreadable", "directory"] as const) {
+  await test(`check answers natively when checkout assets.example.yaml is ${mode}`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "check-example-"));
+    const skillExample = join(dir, "skills/agent-orchestration/assets/assets.example.yaml");
+    try {
+      for (const path of ["engine/src", "engine/package.json", "skills/agent-orchestration"])
+        cpSync(join(root, path), join(dir, path), { recursive: true });
+      if (mode === "changed") appendFileSync(skillExample, "# local edit\n");
+      else if (mode === "missing") unlinkSync(skillExample);
+      else if (mode === "unreadable") chmodSync(skillExample, 0o000);
+      else {
+        unlinkSync(skillExample);
+        mkdirSync(skillExample);
+      }
+      const entry = join(dir, "engine/src/commands/ops/entry.ts");
+      const { runOpsCommand: copied } = (await import(entry)) as typeof import("./entry.ts");
+      const env = { HOME: dir, PATH: process.env.PATH ?? "" };
+      const copiedOrch = join(dir, "skills/agent-orchestration/scripts/orch.py");
+      const assetsWithRetired = join(dir, "retired.yaml");
+      writeFileSync(
+        assetsWithRetired,
+        "preferences:\n  rebalance: off\n  ledger:\n    usage_rotate_bytes: 33554432\n",
+      );
+      const retiredWarning =
+        "warning: retired keys will stop applying; remove from the assets YAML " +
+        "(and any mapping left empty): preferences.ledger.usage_rotate_bytes, preferences.rebalance\n";
+      for (const [label, target, extra] of [
+        ["clean example copy", example, ""],
+        ["retired keys", assetsWithRetired, retiredWarning],
+      ] as const) {
+        const port = copied("check", ["--assets", target], { cwd: dir, env });
+        const run = spawnSync("python3", ["-I", copiedOrch, "check", "--assets", target], {
+          cwd: dir,
+          env: { ...env, _AO_HANDED_OFF: "1" },
+          encoding: "utf8",
+          timeout: 30_000,
+        });
+        assert.deepEqual(
+          port,
+          {
+            status: "handled",
+            exitCode: run.status,
+            stdout: run.stdout.replace(OK, `${extra}${OK}`),
+            stderr: run.stderr,
+          },
+          `${mode}: ${label}`,
+        );
+      }
+    } finally {
+      if (mode === "unreadable") chmodSync(skillExample, 0o644);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+await test("bundled ASSETS_EXAMPLE_YAML matches skills/agent-orchestration/assets/assets.example.yaml", async () => {
+  const { ASSETS_EXAMPLE_YAML } = await import("./check-example.ts");
+  assert.equal(
+    ASSETS_EXAMPLE_YAML,
+    shipped,
+    "check-example.ts is out of date with skills/agent-orchestration/assets/assets.example.yaml; regenerate it",
+  );
+});
+
+await test("NP-0a modified valid catalog.yaml is handled natively without SHA pin", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "check-live-catalog-"));
+  try {
+    for (const path of ["engine/src", "engine/package.json", "skills/agent-orchestration"])
+      cpSync(join(root, path), join(dir, path), { recursive: true });
+    const catalogPath = join(dir, "skills/agent-orchestration/catalog.yaml");
+    const updated = `${readFileSync(catalogPath, "utf8")}\n# live catalog update\n`;
+    writeFileSync(catalogPath, updated);
+    const entry = join(dir, "engine/src/commands/ops/entry.ts");
+    const { runOpsCommand: copied } = (await import(entry)) as typeof import("./entry.ts");
+    const env = { HOME: dir, PATH: process.env.PATH ?? "" };
+    const port = copied("check", ["--assets", example], { cwd: dir, env });
+    const run = spawnSync(
+      "python3",
+      ["-I", join(dir, "skills/agent-orchestration/scripts/orch.py"), "check", "--assets", example],
+      { cwd: dir, env: { ...env, _AO_HANDED_OFF: "1" }, encoding: "utf8", timeout: 30_000 },
+    );
+    assert.deepEqual(port, {
+      status: "handled",
+      exitCode: run.status,
+      stdout: run.stdout,
+      stderr: run.stderr,
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+await test("NP-0a --catalog custom valid, missing, unreadable, malformed, and invalid", () => {
+  const dir = mkdtempSync(join(tmpdir(), "check-custom-catalog-"));
+  const env = { HOME: dir, PATH: process.env.PATH ?? "" };
+  const liveCatalog = readFileSync(join(root, "skills/agent-orchestration/catalog.yaml"), "utf8");
+  const today = new Date().toISOString().slice(0, 10);
+  const freshCatalog = liveCatalog
+    .replaceAll("retrieved: 2026-12-11", `retrieved: ${today}`)
+    .replaceAll("retrieved: 2026-11-20", `retrieved: ${today}`);
+  try {
+    writeFileSync(join(dir, "fresh.yaml"), freshCatalog);
+    writeFileSync(join(dir, "bad-model.yaml"), "models:\n  - {id: bad-only}\n");
+    writeFileSync(join(dir, "list.yaml"), "- a\n");
+    writeFileSync(join(dir, "malformed.yaml"), ": [\n");
+    writeFileSync(join(dir, "bad-quirk.yaml"), "quirks:\n  claude: {fast_quota_multiplier: -1}\n");
+    writeFileSync(join(dir, "unreadable.yaml"), freshCatalog);
+    chmodSync(join(dir, "unreadable.yaml"), 0o000);
+
+    const checkBoth = (file: string, extra: string[] = []) => {
+      const args = ["--assets", example, "--catalog", file, ...extra];
+      const port = runOpsCommand("check", args, { cwd: dir, env });
+      const run = spawnSync("python3", ["-I", orch, "check", ...args], {
+        cwd: dir,
+        env: { ...env, _AO_HANDED_OFF: "1" },
+        encoding: "utf8",
+        timeout: 30_000,
+      });
+      return { port, run };
+    };
+
+    const valid = checkBoth("fresh.yaml", ["--now", `${today}T12:00:00+00:00`]);
+    assert.deepEqual(valid.port, {
+      status: "handled",
+      exitCode: valid.run.status,
+      stdout: valid.run.stdout,
+      stderr: valid.run.stderr,
+    });
+
+    // Freshness uses the custom catalog's retrieved date (2026-11-20 is no longer hardcoded).
+    const laterDate = new Date(Date.parse(`${today}T00:00:00Z`) + 80 * 86_400_000)
+      .toISOString()
+      .slice(0, 10);
+    const later = checkBoth("fresh.yaml", ["--now", `${laterDate}T00:00:00Z`]);
+    assert.equal(later.port.status, "handled", JSON.stringify(later.port));
+    assert.deepEqual(later.port, {
+      status: "handled",
+      exitCode: later.run.status,
+      stdout: later.run.stdout,
+      stderr: later.run.stderr,
+    });
+
+    const staleDate = new Date(Date.parse(`${today}T00:00:00Z`) + 95 * 86_400_000)
+      .toISOString()
+      .slice(0, 10);
+    const stale = checkBoth("fresh.yaml", ["--now", `${staleDate}T00:00:00Z`]);
+    assert.deepEqual(stale.port, {
+      status: "handled",
+      exitCode: stale.run.status,
+      stdout: stale.run.stdout,
+      stderr: stale.run.stderr,
+    });
+    assert.equal(stale.run.status, 0);
+    assert.ok(stale.run.stdout.includes("catalog index source "), stale.run.stdout);
+    assert.ok(stale.run.stdout.includes("d old (>90d;"), stale.run.stdout);
+
+    for (const file of [
+      "missing.yaml",
+      "bad-model.yaml",
+      "list.yaml",
+      "malformed.yaml",
+      "bad-quirk.yaml",
+      "unreadable.yaml",
+    ]) {
+      const { port, run } = checkBoth(file);
+      assert.equal(port.status, "defer", `${file}: ${JSON.stringify(port)}`);
+      if (file === "malformed.yaml") assert.equal(run.status, 0);
+      else assert.equal(run.status, 1, `${file}: expected rc=1, got ${run.status}`);
+    }
+  } finally {
+    try {
+      chmodSync(join(dir, "unreadable.yaml"), 0o600);
+    } catch {
+      // ignore if already removed
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+await test("NP-0a --now handles fresh ISO, date-only, naive, and invalid timestamps", () => {
+  const dir = mkdtempSync(join(tmpdir(), "check-now-"));
+  const env = { HOME: dir, PATH: process.env.PATH ?? "" };
+  try {
+    for (const value of [
+      "2026-12-15T12:00:00+00:00",
+      "2026-12-15T12:00:00Z",
+      "2026-12-15",
+      "2026-12-15T12:00:00",
+      "not-a-date",
+    ]) {
+      const args = ["--assets", example, "--now", value];
+      const port = runOpsCommand("check", args, { cwd: dir, env });
+      const run = spawnSync("python3", ["-I", orch, "check", ...args], {
+        cwd: dir,
+        env: { ...env, _AO_HANDED_OFF: "1" },
+        encoding: "utf8",
+        timeout: 30_000,
+      });
+      assert.deepEqual(
+        port,
+        {
+          status: "handled",
+          exitCode: run.status,
+          stdout: run.stdout,
+          stderr: run.stderr,
+        },
+        value,
+      );
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+await test("catalog index age uses the date in --now and the configured threshold", () => {
   const dir = mkdtempSync(join(tmpdir(), "check-fresh-"));
   try {
-    for (const [days, status] of [
-      [88, "handled"],
-      [89, "defer"],
+    writeFileSync(
+      join(dir, "catalog.yaml"),
+      "index_versions: {test: {retrieved: '2026-01-01'}}\n" +
+        "models: [{id: quartz, name: Quartz, family: quarry, cost: cheap, rating: rated, scores: {high: 30}, source: test}]\n",
+    );
+    for (const [days, when, warning] of [
+      [1, "2026-01-02T23:59:59-08:00", false],
+      [1, "2026-01-03T00:00:00+08:00", true],
+      [0, "2027-01-01", false],
     ] as const) {
-      const now = () => Date.parse(`${oldest}T00:00:00Z`) + days * 86_400_000;
+      writeFileSync(join(dir, "a.yaml"), `preferences: {catalog: {stale_days: ${String(days)}}}\n`);
       const env = { HOME: dir, PATH: process.env.PATH ?? "" };
-      const port = runOpsCommand("check", ["--assets", example], { cwd: dir, env, now });
-      assert.equal(port.status, status);
+      const argv = ["--assets", "a.yaml", "--catalog", "catalog.yaml", "--now", when];
+      const port = runOpsCommand("check", argv, { cwd: dir, env });
+      const run = spawnSync("python3", ["-B", "-I", orch, "check", ...argv], {
+        cwd: dir,
+        env: { ...env, _AO_HANDED_OFF: "1" },
+        encoding: "utf8",
+        timeout: 10_000,
+      });
+      assert.deepEqual(port, {
+        status: "handled",
+        exitCode: run.status,
+        stdout: run.stdout,
+        stderr: run.stderr,
+      });
+      assert.equal(run.stdout.includes("catalog index source test"), warning);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+await test("NP-0a r1 unsafe refusal regexes, dup base+local, non-iterable models, base lineage", () => {
+  const dir = mkdtempSync(join(tmpdir(), "check-np0a-r1-"));
+  const env = { HOME: dir, PATH: process.env.PATH ?? "" };
+  const py = (args: string[]) =>
+    spawnSync("python3", ["-I", orch, "check", ...args], {
+      cwd: dir,
+      env: { ...env, _AO_HANDED_OFF: "1" },
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+  try {
+    const bad = [
+      "(?<n>a)",
+      String.raw`(?<n>a)\k<n>`,
+      String.raw`\p{L}`,
+      String.raw`\P{Lu}`,
+      String.raw`[\p{L}]`,
+      "(?<=a+)b",
+      "(?<=a|bc)d",
+      "(?<!a*)b",
+      String.raw`\u{41}`,
+      String.raw`\cA`,
+      "(?P<a>x)|(?P<a>y)",
+      "(?<a>x)|(?<a>y)",
+      "a{99999999999}",
+      "[[a]",
+    ];
+    for (const [i, pat] of bad.entries()) {
+      const f = `re-${String(i)}.yaml`;
+      writeFileSync(
+        join(dir, f),
+        `refusal_patterns:\n  "*": [${JSON.stringify(pat)}]\nmodels: []\n`,
+      );
+      const port = runOpsCommand("check", ["--assets", example, "--catalog", f], { cwd: dir, env });
+      assert.equal(port.status, "defer", `${pat}: ${JSON.stringify(port)}`);
+    }
+    writeFileSync(join(dir, "a.yaml"), "");
+    writeFileSync(join(dir, "catalog.local.yaml"), "models: []\n");
+    writeFileSync(
+      join(dir, "dup.yaml"),
+      "models:\n  - {id: d, name: D, family: f, cost: cheap, rating: unrated}\n  - {id: d, name: D, family: f, cost: cheap, rating: unrated}\n",
+    );
+    const dupArgs = ["--assets", "a.yaml", "--catalog", "dup.yaml"];
+    assert.equal(runOpsCommand("check", dupArgs, { cwd: dir, env }).status, "defer");
+    assert.equal(py(dupArgs).status, 1);
+    for (const [i, line] of [
+      "models:",
+      "models: ~",
+      "models: null",
+      "models: 0",
+      "models: false",
+    ].entries()) {
+      const f = `m-${String(i)}.yaml`;
+      writeFileSync(join(dir, f), `${line}\n`);
+      const args = ["--assets", example, "--catalog", f];
+      assert.equal(runOpsCommand("check", args, { cwd: dir, env }).status, "defer", line);
+      assert.equal(py(args).status, 1, line);
+    }
+    rmSync(join(dir, "catalog.local.yaml"));
+    writeFileSync(
+      join(dir, "lin.yaml"),
+      "models:\n  - {id: old-m, name: Old, family: f, cost: cheap, rating: unrated}\n  - {id: new-m, name: New, family: f, cost: cheap, rating: unrated, replaces: old-m}\n",
+    );
+    for (const extra of [[], ["--full"]]) {
+      const args = ["--assets", "a.yaml", "--catalog", "lin.yaml", ...extra];
+      const port = runOpsCommand("check", args, { cwd: dir, env });
+      const run = py(args);
+      assert.deepEqual(port, {
+        status: "handled",
+        exitCode: run.status,
+        stdout: run.stdout,
+        stderr: run.stderr,
+      });
+      assert.ok(run.stdout.includes("catalog lineage: new-m replaces old-m"), run.stdout);
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -344,3 +672,112 @@ for (const row of [
     }
   });
 }
+
+void test("check defers when codex service_tier is outside catalog standard_service_tiers", () => {
+  const tierCases: { name: string; quirks: string; tier: string }[] = [
+    { name: "missing quirks rejects flex", quirks: "", tier: "flex" },
+    {
+      name: "restricted quirks rejects standard",
+      quirks: "quirks:\n  codex:\n    standard_service_tiers: [default]\n",
+      tier: "standard",
+    },
+    {
+      name: "restricted quirks rejects auto",
+      quirks: "quirks:\n  codex:\n    standard_service_tiers: [default]\n",
+      tier: "auto",
+    },
+    {
+      name: "restricted quirks rejects flex",
+      quirks: "quirks:\n  codex:\n    standard_service_tiers: [default]\n",
+      tier: "flex",
+    },
+  ];
+  for (const tc of tierCases) {
+    const dir = mkdtempSync(join(tmpdir(), "check-tier-"));
+    try {
+      lay(dir, {
+        name: "tier",
+        files: {
+          "home/.codex/config.toml": `service_tier = "${tc.tier}"\n`,
+          "work/assets.yaml": "providers:\n  - {id: codex}\n",
+          "work/catalog.yaml": `${tc.quirks}models: []\n`,
+        },
+      });
+      const home = join(dir, "home");
+      const work = join(dir, "work");
+      const got = runOpsCommand(
+        "check",
+        ["--assets", join(work, "assets.yaml"), "--catalog", join(work, "catalog.yaml")],
+        { cwd: work, env: { HOME: home } },
+      );
+      assert.equal(got.status, "defer", `${tc.name}: ${JSON.stringify(got)}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+void test("check matches Python for provider-scoped, family, and empty standard_service_tiers", () => {
+  const parityCases: { name: string; provider: string; quirks: string; tier: string }[] = [
+    {
+      name: "provider id overrides codex quirk for flex",
+      provider: "{id: work, probe: {kind: codex}}",
+      quirks:
+        "quirks:\n  codex:\n    standard_service_tiers: [default, flex]\n  work:\n    standard_service_tiers: [default]\n",
+      tier: "flex",
+    },
+    {
+      name: "provider id restricts standard",
+      provider: "{id: work, probe: {kind: codex}}",
+      quirks: "quirks:\n  work:\n    standard_service_tiers: [default]\n",
+      tier: "standard",
+    },
+    {
+      name: "family openai quirk restricts codex standard",
+      provider: "{id: codex}",
+      quirks: "quirks:\n  openai:\n    standard_service_tiers: [default]\n",
+      tier: "standard",
+    },
+    {
+      name: "empty list treats default as fast",
+      provider: "{id: codex}",
+      quirks: "quirks:\n  codex:\n    standard_service_tiers: []\n",
+      tier: "default",
+    },
+    {
+      name: "empty list treats standard as fast",
+      provider: "{id: codex}",
+      quirks: "quirks:\n  codex:\n    standard_service_tiers: []\n",
+      tier: "standard",
+    },
+  ];
+  for (const tc of parityCases) {
+    const dir = mkdtempSync(join(tmpdir(), "check-tier-parity-"));
+    try {
+      const env = lay(dir, {
+        name: tc.name,
+        files: {
+          "home/.codex/config.toml": `service_tier = "${tc.tier}"\n`,
+          "work/assets.yaml": `providers:\n  - ${tc.provider}\n`,
+          "work/catalog.yaml": `${tc.quirks}models: []\n`,
+        },
+      });
+      const work = join(dir, "work");
+      const args = ["--assets", join(work, "assets.yaml"), "--catalog", join(work, "catalog.yaml")];
+      const port = runOpsCommand("check", args, { cwd: work, env });
+      const run = spawnSync("python3", ["-I", orch, "check", ...args], {
+        cwd: work,
+        env: { ...env, _AO_HANDED_OFF: "1" },
+        encoding: "utf8",
+        timeout: 30_000,
+      });
+      assert.equal(port.status, "defer", `${tc.name}: ${JSON.stringify(port)}`);
+      assert.ok(
+        run.stdout.includes("service_tier to default (unapproved fast tier"),
+        `${tc.name}: expected Python unapproved fast tier action, got: ${run.stdout}`,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});

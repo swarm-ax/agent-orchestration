@@ -3,7 +3,7 @@ import { unverified } from "../commands/ledger/attempt.ts";
 import type { Row } from "../commands/review/projection.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { rowToPyObject } from "./dispatch-ledger.ts";
-import type { Slot } from "./verdict-range.ts";
+import type { Slot, Stop } from "./verdict-range.ts";
 import type { DispatchRole } from "./verdict-role.ts";
 import type { verified } from "./verdict-settings.ts";
 import type { BoundGuard } from "./verdict-state.ts";
@@ -13,19 +13,22 @@ export type Plan = {
   role: DispatchRole;
   now: string;
   subject: Pick<Subject, "repo" | "ref" | "identity">;
-  receipt: PyObject;
+  receipt: PyObject | null;
   settings: ReturnType<typeof verified>;
   run: string;
-  worker?: string;
+  worker?: string | undefined;
+  adopted?: string | undefined;
   harness: string;
   /** The final review this dispatch claims. */
   slot: Slot | undefined;
   /** The bound `review-cap` claim row for a final review, when claiming an unbound slot. */
   claim?: Row | undefined;
+  /** Why the slot refuses this dispatch, answered under the reviews lock. */
+  stop?: Stop | undefined;
   /** The reader whose identity comparison produces an advisory and marks both rows. */
   shadow: "cap" | "dispatch" | undefined;
   /** Set when replaying a receipt already bound to this turn. */
-  bound?: BoundGuard;
+  bound?: BoundGuard | undefined;
   /** The `t3` observation advisory for an `unverified` verdict. */
   advisory?: string;
 };
@@ -54,6 +57,7 @@ export function markShadow(
 
 /** Built on the parsed receipt, so that its floats stay floats. */
 export function boundRow({ receipt, now, settings, run, worker, shadow }: Plan): Row {
+  if (receipt === null) throw new Error("no receipt to bind");
   const { provider, model, effort, executed, requested, missing } = settings;
   const isOk = missing.length === 0;
   const writtenProvider = isOk ? provider : requested.provider;
@@ -84,7 +88,7 @@ export function boundRow({ receipt, now, settings, run, worker, shadow }: Plan):
       shadow === "dispatch" && !receipt.has("ref_identity")
         ? rowToPyObject(unverified(""))
         : receipt.get("ref_identity"),
-    ...(isOk
+    ...(isOk && run !== ""
       ? { effective: `${provider}:${model}@${effort}`, effective_service_tier: "default" }
       : {}),
     ...(worker === undefined ? {} : { worker }),
@@ -108,12 +112,12 @@ export function checkRow(plan: Plan): Row {
     result: isOk ? "ok" : "unverified",
     mismatches: [],
     missing: [...missing],
-    ...(isOk
+    ...(isOk && run !== ""
       ? {
           run_id: run,
           effective: `${provider}:${model}@${effort}`,
-          exact_run: true,
-          ...(executed === null ? {} : { executed_model: executed }),
+          ...(plan.bound?.legacy === true ? {} : { exact_run: true }),
+          ...(executed === null || plan.receipt === null ? {} : { executed_model: executed }),
         }
       : {}),
     ...(["unknown", "unverified"].includes(harness.toLowerCase()) ? {} : { harness }),

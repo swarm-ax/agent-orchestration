@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  rmdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -122,6 +123,50 @@ export type Checkout = {
   commit: (file: string, text: string) => void;
 };
 
+/** A pull request: `base` on the default branch Python finds without asking the remote, `head` on
+ * top of it. */
+export function pull({ commit, git }: Checkout, policy?: string): { base: string; head: string } {
+  if (policy !== undefined) commit("AGENTS.md", policy);
+  commit("note.txt", "x");
+  git("update-ref", "refs/remotes/origin/main", "HEAD");
+  git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  const base = git("rev-parse", "HEAD");
+  commit("note.txt", "y");
+  return { base, head: git("rev-parse", "HEAD") };
+}
+
+/** The commits `pull` makes, which fixed dates and authors make the same in every sandbox. */
+export function shasOf(built: (repo: Checkout) => { base: string; head: string } = pull): {
+  base: string;
+  head: string;
+} {
+  const folder = mkdtempSync("/tmp/dispatch-final-");
+  const env = {
+    PATH: process.env.PATH,
+    HOME: folder,
+    GIT_AUTHOR_DATE: NOW,
+    GIT_COMMITTER_DATE: NOW,
+  };
+  const git = (...args: string[]): string => {
+    const author = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+    return spawnSync("git", ["-C", folder, ...author, ...args], {
+      env,
+      encoding: "utf8",
+    }).stdout.trim();
+  };
+  git("init", "-q");
+  const commit = (file: string, text: string): void => {
+    writeFileSync(join(folder, file), text);
+    git("add", file);
+    git("commit", "-qm", "policy", "--allow-empty");
+  };
+  try {
+    return built({ work: folder, git, commit });
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+
 export type Case = {
   name: string;
   args?: string[];
@@ -135,6 +180,8 @@ export type Case = {
   oracleOnlyCache?: "selection" | "identity";
   /** orch.py, run on the same sandbox, does not pass the call either. */
   refused?: boolean;
+  oracleOutput?: RegExp;
+  oracleExitCode?: number;
   env?: Record<string, string>;
   /** The policy's `Repo-name` (`r`). */
   repoName?: string;
@@ -212,6 +259,8 @@ export function sandbox(spec: Case, base: string): Sandbox {
   };
   const git = (...args: string[]) => assert.equal(spawnSync("git", args, { env }).status, 0);
   git("init", "-q", work);
+  // A newly created pack directory is deliberately too recent for journaled object reads.
+  rmdirSync(join(work, ".git/objects/pack"));
   git("-C", work, "remote", "add", "origin", spec.remote ?? "https://github.com/o/r.git");
   const policy = spec.policy === undefined ? "" : `- ${spec.policy}\n`;
   const text = (name: string): string => `## Orchestration\n\n- Repo-name: ${name}\n${policy}`;
@@ -295,17 +344,23 @@ export async function runCases(cases: readonly Case[]): Promise<void> {
         if (spec.defers === true) {
           assert.equal(actual.status, "defer", JSON.stringify(actual));
           assert.deepEqual(engine.state(), before, "a defer writes nothing");
-          if (spec.refused === true)
-            assert.equal(oracle.python(args).stdout.includes("dispatch-check: ok"), false);
+          if (spec.refused === true || spec.oracleOutput !== undefined) {
+            const { stdout } = oracle.python(args);
+            if (spec.refused === true) assert.equal(stdout.includes("dispatch-check: ok"), false);
+            if (spec.oracleOutput !== undefined) assert.match(stdout, spec.oracleOutput);
+          }
           return;
         }
         const expected = oracle.python(args);
+        if (spec.oracleOutput !== undefined) assert.match(expected.stdout, spec.oracleOutput);
+        if (spec.oracleExitCode !== undefined) assert.equal(expected.status, spec.oracleExitCode);
         assert.equal(
           actual.status,
           "handled",
           JSON.stringify({ actual, python: expected.stdout, exit: expected.status }),
         );
-        assert.equal(actual.stdout, expected.stdout, expected.stderr);
+        const printed = expected.stdout.replaceAll(join(base, "b"), join(base, "a"));
+        assert.equal(actual.stdout, printed, expected.stderr);
         assert.equal(actual.exitCode, expected.status);
         assert.equal(actual.stderr, expected.stderr);
         assert.equal(expected.stderr, "");

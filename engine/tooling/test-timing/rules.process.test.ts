@@ -86,8 +86,7 @@ function checkDiagnostics(diagnostics: Array<{ code: string; filename: string }>
     diagnostics.filter((item) => basename(item.filename) === file).map((item) => item.code);
   const contains = (file: string, rule: string) =>
     assert.ok(codes(file).includes(`test-timing(${rule})`), `${file}: ${rule}`);
-  for (const rule of ["no-short-runtime-timeouts", "no-skipped-node-tests"])
-    contains("node-alias.test.ts", rule);
+  contains("node-alias.test.ts", "no-skipped-node-tests");
   for (const rule of [
     "no-real-time-sleeps",
     "no-long-fixed-sleeps",
@@ -108,7 +107,6 @@ function checkDiagnostics(diagnostics: Array<{ code: string; filename: string }>
       .length,
     9,
   );
-  contains("behaviour-regression.test.ts", "no-fixed-listen-ports");
 }
 
 void test("exemptions suppress only matching findings and warn when invalid or stale", (t) => {

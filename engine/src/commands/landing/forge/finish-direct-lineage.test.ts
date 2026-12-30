@@ -16,8 +16,9 @@ import {
   SAVED,
   setup,
 } from "./finish-fakes.test.ts";
+import { INSPECT } from "./worktree-advice.ts";
 
-function run(operation = "merge", enqueue = false, failure = "") {
+function run(operation = "merge", enqueue = false, failure = "", advice?: () => string) {
   const calls: string[] = [];
   const { ports, lines } = setup({
     forge: (op: string) => {
@@ -53,7 +54,22 @@ function run(operation = "merge", enqueue = false, failure = "") {
     attestation: null,
     admission,
   };
-  const got = finishLanding({ ...ports, closing }, a, pre, input);
+  const { queue } = ports;
+  const locks: typeof queue.locks = {
+    ...queue.locks,
+    lock: (path, work) => {
+      const result = queue.locks.lock(path, work);
+      calls.push("unlocked");
+      return result;
+    },
+  };
+  const landingAdvice: typeof ports.landingAdvice = (...args) => {
+    if (advice === undefined) return ports.landingAdvice(...args);
+    calls.push("advice");
+    return advice();
+  };
+  const faked = { ...ports, queue: { ...queue, locks }, closing, landingAdvice };
+  const got = finishLanding(faked, a, pre, input);
   return { calls, lines, got };
 }
 void test("direct merge closes the reviewed receipt only after the forge succeeds", () => {
@@ -68,7 +84,13 @@ void test("direct merge closes the reviewed receipt only after the forge succeed
     R,
     "github.com/o/r#1",
     "github.com/o/r#2",
+    "unlocked",
   ]);
+});
+void test("CRA 1: the advice runs after the closing and the unlock, and its failure keeps the merge", () => {
+  const { calls, got } = run("merge", false, "", () => assert.fail("advice failed"));
+  assert.deepEqual(got, passed(`merged${INSPECT}`));
+  assert.deepEqual(calls.slice(-3), ["github.com/o/r#2", "unlocked", "advice"]);
 });
 void test("failed forge merge skips closing", () => {
   assert.deepEqual(run("merge", false, "forge").calls, ["read", "merge"]);
@@ -81,6 +103,6 @@ void test("recorder exceptions preserve the merge and print one safe note", () =
   assert.ok(!lines.join("").includes("private details"));
 });
 void test("neither queue path closes a PR on enqueue", () => {
-  assert.deepEqual(run("queue").calls, ["read", "queue"]);
-  assert.deepEqual(run("merge", true).calls, ["read"]);
+  assert.deepEqual(run("queue").calls, ["read", "queue", "unlocked"]);
+  assert.deepEqual(run("merge", true).calls, ["read", "unlocked"]);
 });

@@ -61,6 +61,20 @@ const SPEC: Spec = {
   required: [],
   exclusive: [["--needs-owner", "--no-needs-owner"]],
   dash: ["--ref"],
+  // `--ref` is excluded because argparse's type runs credential stripping on every occurrence.
+  lastWins: [
+    "--state",
+    "--note",
+    "--after",
+    "--thread-harness",
+    "--replace-thread",
+    "--now",
+    "--needs-owner",
+    "--owner-thread",
+    "--no-needs-owner",
+    "--new",
+    "--json",
+  ],
 };
 
 function ownerAction(plan: Plan, env: PlansEnv, decision: string, owner?: string): string {
@@ -108,6 +122,10 @@ function stateEffects(host: m.Host, plan: Plan, row: Row, nextKind: string | und
   return host.ledger && !wasDone;
 }
 
+/** Default pending state when `--new` is passed or `sel` is a title (not an `ITEM_ID`). */
+const pendingFor = (host: m.Host, sel: string, creates: boolean): string | undefined =>
+  creates || !m.ITEM_ID.test(sel) ? (host.prefixes.pending?.[0] ?? "pending") : undefined;
+
 function validateItem(
   host: m.Host,
   plan: Plan,
@@ -119,8 +137,7 @@ function validateItem(
   columns: ReadonlyMap<string, number>,
   home: string,
 ) {
-  const pending = creates ? (host.prefixes.pending?.[0] ?? "pending") : undefined;
-  const found = m.findMatch(layout, sel, pending);
+  const found = m.findMatch(layout, sel, pendingFor(host, sel, creates));
   if (found === "ambiguous") return { result: handled(1, ["action: use a unique item ID"]) };
   if (found === "missing") return { result: handled(1, [m.missingItem(sel, plan.path, home)]) };
   const state = changes.get("state");

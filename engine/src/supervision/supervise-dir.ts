@@ -61,6 +61,8 @@ export interface Context {
   owner: string;
   /** The clock (`options.clock`) when the run started. */
   started: number;
+  /** Deliver the dir's outbox; `fresh` when this run added to it. */
+  drain: (dir: string, fresh: boolean) => void;
   run: FleetRun;
 }
 
@@ -151,7 +153,12 @@ function superviseDir(dir: string, real: string, ctx: Context): void {
   let expected = before;
   const failures = run.errors.length;
   try {
-    const ran = underLock(dir, () => tickDir(dir, ctx));
+    const ran = underLock(dir, () => {
+      const sent = run.envelopes.length;
+      const stamp = tickDir(dir, ctx);
+      ctx.drain(dir, run.envelopes.length > sent);
+      return stamp;
+    });
     if (ran === "busy" || ran === "missing") outcome = "aborted";
     else if (ran === "unwritable") run.errors.push(`${dir}: make it a writable directory`);
     else [outcome, expected] = [run.errors.length > failures ? "failed" : "ok", ran];

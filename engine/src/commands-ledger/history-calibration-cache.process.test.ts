@@ -66,7 +66,7 @@ for (const mode of [
       PATH: process.env.PATH ?? "",
       AGENT_ORCHESTRATION_ASSETS: assetsPath,
     };
-    const uncached = { ...env, AO_LEDGER_CACHE: "0" };
+    const uncached = { ...env, AO_LEDGER_CACHE: "0", _AO_HANDED_OFF: "1" };
     const before = snapshot(cwd);
     const expected = spawnSync("python3", ["-I", oracle.pathname, "history", ...args], {
       cwd,

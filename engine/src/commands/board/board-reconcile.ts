@@ -34,7 +34,8 @@ function summarizeViews(
   pending: string,
 ) {
   const lagIdsByPlan = new Map<string, Set<string>>(),
-    openDonePlans = new Set<string>();
+    openDonePlans = new Set<string>(),
+    incompletePlans = new Set<string>();
   let anyIncomplete = false;
   const openNotes: string[] = [],
     nudgeLines: string[] = [];
@@ -45,6 +46,7 @@ function summarizeViews(
       res.lagging.filter((x) => !v.plan.held.has(x.row.id)).map((x) => x.row.id),
     );
     lagIdsByPlan.set(slug, lagIds);
+    if (res.incomplete) incompletePlans.add(slug);
     anyIncomplete ||= res.incomplete;
     for (const { row, refs } of res.openDone) {
       openDonePlans.add(slug);
@@ -60,13 +62,13 @@ function summarizeViews(
       );
     }
   }
-  return { lagIdsByPlan, openDonePlans, anyIncomplete, openNotes, nudgeLines };
+  return { lagIdsByPlan, openDonePlans, incompletePlans, anyIncomplete, openNotes, nudgeLines };
 }
 
 export const makeBoardReconcile = (
   env: { cwd: string; assetsPath: string; env?: NodeJS.ProcessEnv },
   flags: Flags,
-  nudgeExists: boolean,
+  _nudgeExists: boolean,
   assetsRaw: Parameters<typeof rf.forgeOpts>[0] | undefined,
   folded: Parameters<typeof collectBoardRows>[2],
   pending: string,
@@ -114,8 +116,6 @@ export const makeBoardReconcile = (
         if (createdMicros(rf.map(rf.map(pre.get(repo)).get(String(n))).get("created_at")) === null)
           rf.deferNow("a cached issue creation time needs Python");
     });
-    if (nudgeExists && views.some((v) => v.plan.owner !== null))
-      rf.deferNow("nudge state needs Python");
     const flow = rf.planFlow(fctx, pre, flowRecs, explicitRaw, instant.micros, opts);
     // Every query and date the report reads is admitted before the first write.
     const signatures =
@@ -142,6 +142,7 @@ export const makeBoardReconcile = (
     return {
       lagIdsByPlan: out.lagIdsByPlan,
       openDonePlans: out.openDonePlans,
+      incompletePlans: out.incompletePlans,
       notes: [
         ...(out.anyIncomplete ? [NOTE] : []),
         ...cap(out.openNotes, full),

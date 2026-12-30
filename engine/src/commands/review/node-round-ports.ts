@@ -13,11 +13,14 @@ export { nodeGatePorts, nodeTarget } from "./node-round-io.ts";
 export { nodeRecordPorts, runNodeRecord };
 export { nowIso, reportStorePossible } from "./node-round-helpers.ts";
 export interface NodeRoundOptions {
+  readonly lockBudget?: import("./reviews-lock.ts").ReviewsLockBudget;
   readonly admission?: import("./round-admission.ts").Admission;
   readonly env: h.Env;
   readonly cwd: string;
   readonly print: h.Print;
   readonly warn?: h.Print;
+  readonly precheckLand?: ad.RoundPorts<io.Gate>["precheckLand"];
+  readonly landCheck?: ad.RoundPorts<io.Gate>["landCheck"];
 }
 export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<io.Gate> {
   const { env, cwd, print, admission } = opts;
@@ -31,6 +34,26 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
   const ledgerPath = h.named(a.ledger);
   const ledger = () => ledgerPath ?? ledgerFor(ap());
   let last: h.RoundAssets = { map: new Map(), text: "" };
+  let lastGateReason: string | undefined;
+  const recordGateSafe = (
+    gates: ReturnType<typeof io.nodeGatePorts>,
+    data: io.Gate,
+    hold: Parameters<typeof io.recordGate>[2],
+  ) => {
+    try {
+      io.recordGate(gates, data, hold);
+    } catch (error) {
+      if (!(error instanceof h.Defer) && h.deferralReason(error) === undefined) throw error;
+      gates.print(io.GATE_RECORD_WARNING);
+    }
+  };
+  // Admission's assets have their own layout: copy them on both runtimes.
+  const read = (path: string, trackDecimals: boolean): h.RoundAssets => {
+    const held = admission?.assets;
+    return held === undefined
+      ? h.readAssetsFile(path, trackDecimals)
+      : { map: held.map, text: held.text };
+  };
   return {
     print,
     home: env.HOME,
@@ -39,7 +62,7 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
     isDir: (p) => statSync(p, { throwIfNoEntry: false })?.isDirectory() === true,
     defaultRepoDir: () => admission?.root ?? h.wrapDefer(() => ad.toplevel({ cwd, env }) ?? cwd),
     compatibility: (root) => (h.deferUnsupportedFlags(a), ad.compatibility(root)),
-    assets: (p) => (last = admission?.assets ?? h.readAssetsFile(p)),
+    assets: (p) => (last = read(p, false)),
     target: (root, s, out) => io.nodeTarget(a, root, s, env, out ?? print, admission?.git),
     range: ad.checkoutRange(env),
     logRepo: (root, s) =>
@@ -106,8 +129,10 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
       retryAfter: null,
       grants: new Map(),
     }),
-    hold: (gate, reason) =>
-      io.recordGate(io.nodeGatePorts(ledger(), last, env, cwd, print), gate, { reason }),
+    hold: (gate, reason) => {
+      lastGateReason = reason;
+      recordGateSafe(io.nodeGatePorts(ledger(), last, env, cwd, print), gate, { reason });
+    },
     projectOptions: ad.projectOptions,
     reviewOptions: ad.reviewOptions,
     checkoutRef: (root, ref) =>
@@ -139,7 +164,7 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
       const g = (inputs: unknown, manual?: string) => ({
         ...gate,
         inputs: () => io.forge.toPy(inputs as never),
-        ...(manual === undefined ? {} : { manual }),
+        manual,
       });
       return ad.finishRecording(
         { ...input, bundle: () => undefined },
@@ -148,11 +173,20 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
           write: out.write,
           fixRetry: retries.fixRetry,
           observe: () => undefined,
-          hold: (reason, inputs) => io.recordGate(gates, g(inputs), { reason }),
-          passed: (inputs, manual) => io.recordGate(gates, g(inputs, manual), null),
+          hold: (reason, inputs) => {
+            lastGateReason = reason;
+            recordGateSafe(gates, g(inputs), { reason });
+          },
+          passed: (inputs, manual) => {
+            lastGateReason = undefined;
+            recordGateSafe(gates, g(inputs, manual), null);
+          },
         },
       );
     },
+    gateLastReason: () => lastGateReason,
+    ...(opts.precheckLand === undefined ? {} : { precheckLand: opts.precheckLand }),
+    ...(opts.landCheck === undefined ? {} : { landCheck: opts.landCheck }),
     lineage: ad.roundLineage(env, () => Date.now(), opts.warn ?? (() => undefined), {
       ...(ledgerPath === undefined ? {} : { ledgerPath }),
       ...(explicitAssets === undefined ? {} : { assetsPath: explicitAssets }),
@@ -161,7 +195,7 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
     selection: (_args, root) => ({
       ap: ap(),
       ledger: ledger(),
-      assets: () => (last = admission?.assets ?? h.readAssetsFile(ap())).map,
+      assets: () => (last = read(ap(), true)).map,
       now: () => io.parseStamp(h.nowIso(a.now)).micros,
       identity: () => false,
       matchesRepo: (binding, receipt, assets) =>

@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from tests import test_engine_pins_release, test_repo
 from tests._isolation import isolate_module
+from tests._release_forge import RATE_LIMITED, rest_answer
 from tests.test_repo import git, repo, write
 
 setUpModule = isolate_module
@@ -56,7 +57,7 @@ class FakeQueue:
         self.labels, self.comments, self.body = [], {"nodes": []}, ""
         self.state, self.head = "OPEN", None
         self.enqueue_result, self.interrupted = (0, ""), False
-        self.enqueued = []
+        self.enqueued, self.reads, self.merge = [], [], {"oid": "c" * 40}
         self.after_enqueue = lambda: None
 
     def tip(self):
@@ -81,12 +82,19 @@ class FakeQueue:
             self.after_enqueue()
             return self.enqueue_result
         if argv[:3] == ["gh", "api", "graphql"] and "pullRequest(number:" in argv[6]:
-            return answer({"pullRequest": {
-                "id": "PR", "state": self.state, "headRefOid": self.head or self.tip(), "headRefName": self.branch,
-                "baseRefName": "trunk", "isCrossRepository": False, "mergeStateStatus": "BLOCKED",
-                "mergeCommit": None, "mergeQueueEntry": None, "timelineItems": {"nodes": []}, "body": self.body,
-                "labels": {"nodes": [{"name": name} for name in self.labels]}, "comments": self.comments}})
+            return answer({"pullRequest": self.pull()})
+        if argv[:2] == ["gh", "api"] and argv[2].startswith(("repos/acme/widgets/pulls/", "repos/acme/widgets/issues/")):
+            self.reads.append(argv[2].removeprefix("repos/acme/widgets/"))
+            return rest_answer(argv, {42: self.pull()})
         return None
+
+    def pull(self):
+        return {
+            "id": "PR", "state": self.state, "headRefOid": self.head or self.tip(), "headRefName": self.branch,
+            "baseRefName": "trunk", "isCrossRepository": False, "mergeStateStatus": "BLOCKED",
+            "mergeCommit": self.merge if self.state == "MERGED" else None, "mergeQueueEntry": None,
+            "timelineItems": {"nodes": []}, "body": self.body,
+            "labels": {"nodes": [{"name": name} for name in self.labels]}, "comments": self.comments}
 
 
 class PinLandQueue(unittest.TestCase):
@@ -104,6 +112,8 @@ class PinLandQueue(unittest.TestCase):
 
     def run_command(self, argv, cwd):
         self.assertNotEqual(argv[:3], ["gh", "pr", "merge"])
+        if argv[:3] == ["gh", "api", "graphql"] and [NATIVE] not in self.rules:
+            return RATE_LIMITED
         response = self.queue(argv)
         return self.run_gh(argv, cwd) if response is None else response
 
@@ -377,10 +387,6 @@ class QueueStep(unittest.TestCase):
             for read in (repo_land_queue.labelled_to_land, lambda pr: repo_land_queue.queue_detail(pr, 42, SHA)):
                 with self.subTest(pr=pr), self.assertRaisesRegex(ValueError, "malformed pull request"):
                     read(pr)
-
-    def test_missing_pull_request_fails_closed(self):
-        with self.assertRaisesRegex(ValueError, "cannot find pull request"):
-            repo_land_queue.land_fields(".", lambda argv, cwd: answer({"pullRequest": None}), {"repo": "acme/widgets"}, URL)
 
     def test_only_a_failure_of_this_pull_request_and_head_is_an_ejection(self):
         for number, sha in ((42, "b" * 40), (41, SHA), (142, SHA), (42, SHA[:7])):

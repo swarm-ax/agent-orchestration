@@ -3,16 +3,19 @@ import { helpText } from "../commands/shared/help.ts";
 import {
   checkContextChoices,
   contextFlags,
+  expectedObservation,
   expectedRefusal,
+  plainExpected,
   pristine,
 } from "./expected-refusal.ts";
-import { exclusiveObservation, normalizeObserved } from "./observed.ts";
+import { exclusiveObservation, normalizeObserved, requireBinding } from "./observed.ts";
 import { isAscii, isPrintable, pyStrip } from "./pycompat.ts";
 import {
   openDispatchJournal,
   prepareReceiptInput,
   readReceipt,
   receiptAssets,
+  rereadOnce,
   withArchiveMemo,
 } from "./receipt-lookup.ts";
 import {
@@ -28,8 +31,14 @@ import {
   readArgs,
 } from "./result.ts";
 import { matchesRepoName, shorthandScope } from "./shorthand-scope.ts";
-import { finalCheckout, finalFlags, mismatchedImplementerRange } from "./verdict-final.ts";
-import { runVerdict, type LoadedAttempt } from "./verdict.ts";
+import {
+  finalCheckout,
+  finalFlags,
+  mismatchedImplementerRange,
+  rangeRetry,
+  unprovenForeignPull,
+} from "./verdict-final.ts";
+import { directObserved, runVerdict, type LoadedAttempt } from "./verdict.ts";
 
 const observation = [
   "--worker-run",
@@ -60,6 +69,21 @@ function earlyArgDefers(args: ReturnType<typeof readArgs>, ref: string): void {
     deferNow("a service tier other than default");
 }
 
+function refusedRef(
+  ref: string,
+  found: Parameters<typeof unprovenForeignPull>[1],
+  checkout: DispatchEnv,
+  repoDir: boolean,
+): DispatchResult | undefined {
+  // `--repo-dir` names the checkout whose remotes would prove the ref.
+  const proving = repoDir ? { ...checkout, cwd: checkout.repoRoot } : checkout;
+  const unproven = unprovenForeignPull(ref, found, proving);
+  if (unproven !== undefined) return unproven;
+  const scoped = shorthandScope(ref, found, checkout, repoDir);
+  if (scoped.status === "defer") deferNow(scoped.reason);
+  return scoped.status === "refuse" ? handled(1, [action(scoped.message)]) : undefined;
+}
+
 function selectionRefusal(
   args: ReturnType<typeof readArgs>,
   env: DispatchEnv,
@@ -87,13 +111,14 @@ function selectionRefusal(
   const rawObs = flagValue(args, "--observed");
   const rawRepo = flagValue(args, "--repo-name");
   const repoName = rawRepo === undefined || rawRepo === "" ? undefined : rawRepo;
+  const inferred = rawObs !== undefined && !args.flags.has("--worker-run");
   const checkRangeFirst =
     args.flags.has("--final-review") &&
     args.flags.has("--worker-run") &&
     rawObs !== undefined &&
     rawObs !== "-" &&
     repoName === undefined;
-  const loadAttempt = (insideLock: boolean): LoadedAttempt | DispatchResult => {
+  const loadAttempt = (): LoadedAttempt | DispatchResult => {
     const attemptArgs = { flags: new Map(args.flags), positionals: args.positionals };
     let found: ReturnType<typeof readReceipt>;
     let file: ReturnType<typeof normalizeObserved>;
@@ -102,8 +127,8 @@ function selectionRefusal(
       const journal = openDispatchJournal(prepared, checkout, rawObs === "-" ? undefined : rawObs);
       assets = receiptAssets(checkout, prepared.assetsPath);
       if (!checkRangeFirst)
-        file = normalizeObserved(attemptArgs, checkout, assets, prepared.assetsPath);
-      found = readReceipt(input, prepared, assets, journal, checkout, insideLock, hooks);
+        file = normalizeObserved(attemptArgs, checkout, assets, prepared.assetsPath, inferred);
+      found = readReceipt(input, prepared, assets, journal, checkout, false, hooks);
       if (checkRangeFirst) {
         // Python refuses an incompatible receipt range before decoding the observation.
         if (typeof found !== "string") {
@@ -117,6 +142,12 @@ function selectionRefusal(
     }
     if (typeof found === "string")
       return repoName === undefined ? handled(1, [action(found)]) : deferNow("repo name");
+    requireBinding(found, file, inferred);
+    const unranged = rangeRetry(attemptArgs, found);
+    if (unranged !== undefined) {
+      if (inferred && found.selectCount !== 0) deferNow("observed binding needs Python");
+      return unranged;
+    }
     if (
       found.row.role === "orchestrator" &&
       (found.row.exact_shorthand !== true || attemptArgs.flags.has("--final-review"))
@@ -128,13 +159,12 @@ function selectionRefusal(
         deferNow("the receipt is for another repository");
     }
     if (!attemptArgs.flags.has("--final-review")) {
-      const scoped = shorthandScope(ref, found, checkout);
-      if (scoped.status === "defer") deferNow(scoped.reason);
-      if (scoped.status === "refuse") return handled(1, [action(scoped.message)]);
+      const refusal = refusedRef(ref, found, checkout, attemptArgs.flags.has("--repo-dir"));
+      if (refusal !== undefined) return refusal;
     }
     return { args: attemptArgs, accepted: found, file };
   };
-  const first = loadAttempt(false);
+  const first = rereadOnce(loadAttempt);
   if ("status" in first) return first;
   return runVerdict(first, checkout, loadAttempt, hooks);
 }
@@ -167,16 +197,27 @@ export function runDispatchCheck(
     if (args.flags.has("--selection"))
       return withArchiveMemo(() => selectionRefusal(args, env, hooks));
     if (
-      [...args.flags.keys()].some(
-        (name) => name !== "--ref" && name !== "--expected" && name !== "--full",
-      )
-    )
-      deferNow("an observation records a gate");
+      args.flags.has("--observed") &&
+      args.flags.has("--expected") &&
+      !args.flags.has("--worker-run")
+    ) {
+      checkContextChoices(args);
+      earlyArgDefers(args, flagValue(args, "--ref") ?? "");
+      exclusiveObservation(args);
+      return withArchiveMemo(() => directObserved(args, finalCheckout(args, env), hooks));
+    }
     const ref = flagValue(args, "--ref");
     const expected = flagValue(args, "--expected");
+    const plain = [...args.flags.keys()].every(
+      (name) => name === "--ref" || name === "--expected" || name === "--full",
+    );
+    const rung = plainExpected(args, ref, expected);
+    if (!plain && rung === undefined) deferNow("an observation records a gate");
     if (args.positionals.length > 0 || ref === undefined || expected === undefined) {
       deferNow("argparse decides");
     }
+    if (rung !== undefined && !pristine(env)) return expectedObservation(args, ref, rung, env);
+    if (!plain) deferNow("an observation records a gate");
     if (!pristine(env)) deferNow("state on disk");
     if (!isAscii(ref)) deferNow("non-ASCII ref");
     if (pyStrip(ref) === "" || !isPrintable(ref)) {

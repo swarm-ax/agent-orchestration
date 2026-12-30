@@ -13,6 +13,7 @@ import {
   provenRound,
   pythonSelect,
   taken,
+  withdrawHold,
   type Answer,
   type Box,
 } from "../../tooling/parity/select-journal-fixture.ts";
@@ -160,7 +161,7 @@ type Case = {
   before?: Change;
   offer?: string;
   /** `answer`: native dispatches as Python does. `hold`: it holds as Python does, with exit 3. */
-  expect: "answer" | "hold" | PythonOnly;
+  expect: "answer" | "hold" | "wait" | PythonOnly;
   /** Native does not depend on the changed input, so it does not reread. */
   ignored?: true;
 };
@@ -296,7 +297,7 @@ const cases: Case[] = [
   {
     name: "exhausted provider, no other",
     change: codexRow("exhausted"),
-    expect: { reason: "no reviewer meets the tier", exit: 4 },
+    expect: "wait",
   },
   {
     name: "exhausted provider, other offer",
@@ -468,6 +469,12 @@ function requireFresh(expect: Case["expect"], result: Native, fresh: Answer): vo
     assert.deepEqual(fresh.rows, []);
     return;
   }
+  if (expect === "wait") {
+    assert.equal(fresh.exit, 4, fresh.stdout + fresh.stderr);
+    assert.ok(fresh.stdout.includes("; follow-up recorded: schedule its wakeup"), fresh.stdout);
+    assert.equal(fresh.rows.length, 1);
+    return;
+  }
   const paused = typeof expect !== "string" && expect.paused === true;
   assert.equal(fresh.exit, 0, fresh.stdout + fresh.stderr);
   const verb = paused ? "action: hold " : "action: dispatch reviewer ";
@@ -487,10 +494,12 @@ for (const { name, change, before, offer, expect, ignored } of cases)
         const unread = ignored === true && point !== "reload" && !second;
         assert.equal(reloads, unread ? 0 : second && ignored !== true ? 2 : 1);
         resetWrite();
+        if (expect === "wait") withdrawHold(b);
         assert.deepEqual(
           result,
           native(b, () => start, runSelect(args, b.env)),
         );
+        if (expect === "wait") withdrawHold(b);
         const p = pythonSelect(b, args);
         const { status: exit, stdout, stderr } = p;
         requireFresh(expect, result, taken(b, start, { exit, stdout, stderr }));

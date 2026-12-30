@@ -1,32 +1,28 @@
 import cli from "../contracts/cli-v1.json" with { type: "json" };
-import { floatRepr } from "./commands/landing/forge/py-json.ts";
 import { blankPathOption } from "./commands/shared/blank-path.ts";
 import { helpText, mayColourUsage } from "./commands/shared/help.ts";
 import { parseScope } from "./commands/shared/namespace.ts";
+import { decode } from "./commands/shared/rpc-decode.ts";
 import { record } from "./contracts.ts";
-import { pythonRegex } from "./parity/regex.ts";
 import {
-  directory,
   encode,
   deferOptions,
   keyedCommands,
-  keyedMutation,
   validFrictionPrefix,
   validKey,
 } from "./rpc-idempotency.ts";
+import { directory, resetWrite, writeGuard, withCallerProcessState } from "./rpc-process-state.ts";
 import * as slices from "./slice-router/entry.ts";
-import { resetWrite, writeGuard } from "./slice-router/wrote.ts";
+import {
+  type Permit,
+  rpcHandler,
+  rpcMutation,
+  keyedGates,
+  takeKey,
+} from "./slice-router/rpc-gates.ts";
 
-const sliceA = new Set<string>(slices.SLICE_A_COMMANDS);
-const floating = pythonRegex("[.eE]");
-const tokens = pythonRegex(
-  String.raw`"(?:[^"\x5c]|\x5c.)*"|-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?`,
-  "g",
-);
 const readOnly = new Set(["severity", "classify", "surface", "history", "plan-check", "backlog"]);
 const supported = new Set([...readOnly, "scope", "policy", "check", "item", "log", "snapshot"]);
-const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-type Permit = (command: string, argv: readonly string[]) => boolean;
 type Caller = { cwd: string; env: NodeJS.ProcessEnv; permit?: Permit };
 type Reply = { jsonrpc: string; id: unknown; result?: unknown; error?: unknown };
 const error = (id: unknown, code: number, message: string, data?: string): Reply => ({
@@ -45,38 +41,6 @@ function usageError(id: unknown, data: string, caller: Caller): Reply | typeof d
   return (caller.env.NO_COLOR ?? "") === "" && mayColourUsage(caller.env)
     ? defer
     : paramsError(id, data);
-}
-
-// Count overflow even behind duplicate keys. Python discards only overflows that
-// survive decoding as the immediate id of a top-level request.
-function decode(raw: Uint8Array): unknown {
-  const text = decoder.decode(raw);
-  let rejected = 0;
-  for (const match of text.matchAll(tokens)) {
-    const token = match[0];
-    if (!token.startsWith('"') && overflow(token)) rejected++;
-  }
-  const bad = Symbol();
-  const request: unknown = JSON.parse(
-    text,
-    (_key: string, value: unknown, ctx: { source?: string }) => {
-      if (typeof value !== "number") return value;
-      const token = ctx.source ?? "";
-      if (overflow(token)) return bad;
-      if (!Number.isFinite(value)) return nullId;
-      return JSON.rawJSON(floating.test(token) ? floatRepr(value) : token === "-0" ? "0" : token);
-    },
-  );
-  const items: unknown[] = Array.isArray(request) ? request : [request];
-  for (const item of items) if (record(item) && item.id === bad) rejected--;
-  if (rejected !== 0) throw new SyntaxError();
-  return request;
-}
-const nullId = Symbol("integer id outside float range");
-function overflow(token: string): boolean {
-  return floating.test(token)
-    ? !Number.isFinite(Number(token))
-    : token.length > 4300 + Number(token.startsWith("-"));
 }
 
 function admit(
@@ -116,11 +80,7 @@ function invoke(
     nativeAvailable: false,
     nodeAvailable: true,
   };
-  const handler = sliceA.has(command)
-    ? slices.dispatchSliceA
-    : command === "scope"
-      ? slices.dispatchSliceB
-      : slices.dispatchSliceC;
+  const handler = rpcHandler(command);
   resetWrite();
   try {
     const result = handler(command, argv, { cwd: caller.cwd, route });
@@ -145,6 +105,12 @@ function validArgs(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((arg: unknown) => typeof arg === "string");
 }
 
+const known = (c: unknown): c is string => typeof c === "string" && Object.hasOwn(cli.orch, c);
+
+// A refused flattened `--ref` must be answered here: a deferral would let Python write it.
+const refused = new WeakSet<object>();
+const refuse = (reply: Reply): Reply => (refused.add(reply), reply);
+
 function prepare(
   method: string,
   params: unknown,
@@ -160,13 +126,10 @@ function prepare(
   )
     return paramsError(id);
   const { command, argv = [], harness = null } = params;
-  if (
-    typeof command !== "string" ||
-    !Object.hasOwn(cli.orch, command) ||
-    !validArgs(argv) ||
-    (harness !== null && typeof harness !== "string")
-  )
+  if (!known(command) || !validArgs(argv) || (harness !== null && typeof harness !== "string"))
     return paramsError(id);
+  const flat = slices.flatRefRefusal([command, ...argv], caller);
+  if (flat !== undefined) return refuse(paramsError(id, flat));
   if (caller.permit?.(command, argv) === false) return defer;
   if (harness?.startsWith("--") === true)
     return paramsError(
@@ -180,7 +143,7 @@ function prepare(
 
 function withHarness(caller: Caller, harness: string | null): Caller {
   if (harness === null || harness.trim() === "") return caller;
-  return { cwd: caller.cwd, env: { ...caller.env, AGENT_ORCHESTRATION_HARNESS: harness } };
+  return { ...caller, env: { ...caller.env, AGENT_ORCHESTRATION_HARNESS: harness } };
 }
 
 function snapshotPathError(argv: string[], id: unknown): Reply | typeof defer | undefined {
@@ -247,7 +210,8 @@ function keyedAction(
   index: number,
   key: string | undefined,
 ): Action {
-  if (command !== "operator-turn" && !keyedCommands.has(command)) return defer;
+  if (command !== "operator-turn" && !keyedCommands.has(command) && !keyedGates.has(command))
+    return defer;
   const previous = argv[index - 1] ?? "";
   if (previous.startsWith("--") && !previous.includes("=")) {
     if (command !== "log" || previous !== "--note") return defer;
@@ -260,7 +224,11 @@ function keyedAction(
   const separate = argv[index] === "--idempotency-key";
   if (key === undefined || (separate && key.startsWith("-"))) return defer;
   return () => {
-    const reply = keyedMutation(command, argv.toSpliced(index, separate ? 2 : 1), caller, key);
+    const rest = keyedGates.has(command)
+      ? takeKey(argv, true)?.rest
+      : argv.toSpliced(index, separate ? 2 : 1);
+    if (!rest) return defer;
+    const reply = rpcMutation(command, rest, caller, key);
     if (!reply) return defer;
     if ("result" in reply) return { jsonrpc: "2.0", id, result: reply.result };
     return reply.code === -32603
@@ -324,26 +292,35 @@ function step(item: unknown, caller: Caller | undefined, batch: boolean): Step {
   const action = caller
     ? prepare(method, params, id, caller, batch)
     : error(id, -32602, "Invalid cwd");
-  return { action, notify: !Object.hasOwn(item, "id"), id, mutation: method === "mutate" };
+  const mutation = method === "mutate" && !(typeof action === "object" && refused.has(action));
+  return { action, notify: !Object.hasOwn(item, "id"), id, mutation };
 }
+
+const notRun = (id: unknown): Reply =>
+  error(id, -32000, "Not run: the batch holds a refused --ref; send this request on its own");
 
 // A handler can still defer after inspecting its host. Until every item can
 // be preflighted, never start a mutation alongside another batch item.
 function execute(request: unknown, caller: Caller | undefined): string | undefined {
   const batch = Array.isArray(request) && request.length > 0;
   const steps = (batch ? request : [request]).map((item: unknown) => step(item, caller, batch));
-  if (steps.some((entry) => entry.action === defer || (steps.length > 1 && entry.mutation)))
-    return undefined;
+  const held = steps.some(({ action }) => typeof action === "object" && refused.has(action));
+  const blocked = steps.some((e) => e.action === defer || (steps.length > 1 && e.mutation));
+  if (blocked && !held) return undefined;
   const replies: Reply[] = [];
 
-  for (const { action, notify, id } of steps) {
+  for (const { action, notify, id, mutation } of steps) {
     let response: Reply | typeof defer;
     try {
-      response = typeof action === "function" ? action() : action;
+      const unsafe = held && (mutation || action === defer);
+      response = unsafe ? notRun(id) : typeof action === "function" ? action() : action;
     } catch {
       response = failure(id);
     }
-    if (response === defer) return undefined;
+    if (response === defer) {
+      if (!held) return undefined;
+      response = notRun(id);
+    }
     if (!notify) replies.push(response);
   }
   return replies.length === 0 ? "" : encode(batch ? replies : replies[0]);
@@ -387,11 +364,8 @@ export function executeRpc(
     return encode(error(null, -32700, "Parse error"));
   }
   const caller = resolveCaller(context);
-  const mask = caller?.mask;
-  const previous = typeof mask === "number" ? process.umask(mask) : undefined;
-  try {
-    return execute(request, caller && permit ? { ...caller, permit } : caller);
-  } finally {
-    if (previous !== undefined) process.umask(previous);
-  }
+  if (!caller) return execute(request, undefined);
+  return withCallerProcessState(caller, (valid) =>
+    execute(request, valid ? (permit ? { ...caller, permit } : caller) : undefined),
+  );
 }

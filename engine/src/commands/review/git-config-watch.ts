@@ -29,7 +29,8 @@ function plain(path: string) {
   return file;
 }
 
-function config(path: string) {
+// The config without its branch sections, which no landing input reads. Defers when unsure.
+export function gitConfigSemantic(path: string): string | undefined {
   const file = plain(path);
   if (!file) return;
   const lines: string[] = [];
@@ -49,12 +50,17 @@ function config(path: string) {
   return lines.join("\n");
 }
 
-export function watchGitConfigSemantic(journal: ReadJournal, common: string, git: string): void {
+export function watchGitConfigSemantic(
+  journal: ReadJournal,
+  common: string,
+  git: string,
+): string[] {
   const path = join(common, "config");
   const worktree = join(git, "config.worktree");
-  const expected = config(path);
+  const expected = gitConfigSemantic(path);
   const hash = plain(worktree)?.hash;
-  journal.addCheck(() => config(path) === expected && plain(worktree)?.hash === hash);
+  journal.addCheck(() => gitConfigSemantic(path) === expected && plain(worktree)?.hash === hash);
+  return [...(expected === undefined ? [] : [path]), ...(hash === undefined ? [] : [worktree])];
 }
 
 function packedRefs(file: ReturnType<typeof plain>, targets: ReadonlySet<string>) {

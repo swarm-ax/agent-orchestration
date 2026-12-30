@@ -26,3 +26,39 @@ await test("unrelated plain refs pass, while possible matches defer", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+await test("a ref-only check stays held when its answer is in doubt", () => {
+  const dir = mkdtempSync("/tmp/pause-check-");
+  const plan = (header: string, cell: string, records: Record<string, string>): void => {
+    writeFileSync(
+      join(dir, "p.md"),
+      [
+        "## Current state",
+        `| ${header} | Item | State | PR / issue | Needs owner |`,
+        "| --- | --- | --- | --- | --- |",
+        `| A | Work | pending | ${cell} | |`,
+        `<!-- orch:paused ${JSON.stringify(records)} -->`,
+      ].join("\n"),
+    );
+  };
+  const check = (): void =>
+    requireNoPause(dir, "task-beta", undefined, "task-beta", undefined, undefined, true);
+  const held = { message: "a plan may pause this ref" };
+  try {
+    plan("ID", "task-beta", { "item Z": "wait" });
+    assert.doesNotThrow(check);
+    // A cell or a record key that Python could strip or split another way.
+    plan("ID", "task-beta\u00a0later", { "item A": "wait" });
+    assert.throws(check, held);
+    plan("ID", "task-beta", { "ref task-beta\u0085": "wait" });
+    assert.throws(check, held);
+    // No ID column: Python mints the IDs.
+    plan("Code", "task-beta", { "item Z": "wait" });
+    assert.throws(check, held);
+    // A bare number can be the row's repository's.
+    plan("ID", "task-beta o/r#7", { "ref #7": "wait" });
+    assert.throws(check, held);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

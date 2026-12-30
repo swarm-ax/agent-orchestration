@@ -1,12 +1,23 @@
-// Pure model resolution for `orch launch` (LN-2, #618): role-based ranking over `commands-routing`.
-// Never writes payloads, gates, or ledger rows; unported edge cases fail closed via `deferNow`.
 import { rankLadder } from "../commands-routing/ladder-rank.ts";
-import { rankReviewer } from "../commands-routing/reviewer-rank.ts";
+import { candRef, offerRef } from "../commands-routing/rank.ts";
+import { rankReviewer, sameFamily } from "../commands-routing/reviewer-rank.ts";
 import { loadSelectHost, type SelectHost } from "../commands-routing/select-host.ts";
 import { rankImplementer } from "../commands-routing/tracked-rank.ts";
-import type { RoutingEnv } from "../commands-routing/types.ts";
-import { Defer, resolveImplementer, tierFloors } from "../reviewer-selection/entry.ts";
+// Pure model resolution for `orch launch` (LN-2, #618): role-based ranking over `commands-routing`.
+// Never writes payloads, gates, or ledger rows; unported edge cases fail closed via `deferNow`.
 import {
+  catalogModels,
+  Defer,
+  exposedModels,
+  families,
+  pools,
+  providerConfig,
+  resolveImplementer,
+  tierFloors,
+  type Catalog,
+} from "../reviewer-selection/entry.ts";
+import {
+  capabilityOf,
   classifyRubric,
   COMPLEXITIES,
   effortOptionKey,
@@ -24,6 +35,8 @@ import { deferNow, type DispatchEnv } from "./result.ts";
 export { classifyRubric, effortOptionKey, t3SelectionOptions };
 export { resolveLaunchHarness };
 
+type RoutingEnv = Parameters<typeof loadSelectHost>[0];
+type RoutingClock = NonNullable<RoutingEnv["clock"]>;
 type LaunchResolveInput = {
   spec: ParsedLaunchSpec;
   env: DispatchEnv;
@@ -32,11 +45,15 @@ type LaunchResolveInput = {
   excludeProviders?: readonly string[] | undefined;
   noProbe?: boolean | undefined;
   briefOutput?: boolean | undefined;
+  clock?: RoutingClock | undefined;
+  ledger?: string | undefined;
 };
 type OfferFields = {
   provider: string;
   model: string;
   catalogId: string;
+  capability?: number;
+  measuredCost?: readonly number[] | undefined;
   effort: string;
   poolId: string;
   roleHeading: string;
@@ -45,12 +62,17 @@ type OfferFields = {
   sameRungs?: readonly string[];
   switchRung?: string | undefined;
   reviewerStage?: 1 | 2 | 3;
+  reviewerTier?: string | undefined;
+  nativeReview?: boolean | undefined;
 };
 type LaunchOffer = OfferFields &
   Omit<RubricInfo, "total"> & {
     kind: "resolved";
     serviceTier: "default";
+    codexModelFamily: string | undefined;
+    codexPool: Catalog | undefined;
     ref: string;
+    displayRef: string;
     harness: string;
     isCodex: boolean;
     effortKey: string | undefined;
@@ -80,12 +102,14 @@ type ResolveCtx = Pick<LaunchOffer, "harness" | "isCodex" | "preNotes"> & {
 
 const modelOf = (pair: string): string => pyStrip(pair.slice(pair.indexOf(":") + 1));
 const rungText = (p: string, pair: string, e: string): string => `${p}:${modelOf(pair)}@${e}`;
-const toRoutingEnv = (env: DispatchEnv): RoutingEnv => ({
+const toRoutingEnv = (env: DispatchEnv, clock?: RoutingClock, ledger?: string): RoutingEnv => ({
   cwd: env.cwd,
   assetsPath: env.assetsPath,
   repoRoot: env.repoRoot,
   env: env.env ?? {},
   selectCapture: undefined,
+  ledgerPath: ledger,
+  clock,
 });
 const noDispatch = (selCmd: string, preNotes: string[]): LaunchResolveRefusal => ({
   kind: "no-dispatchable-model",
@@ -95,6 +119,13 @@ const noDispatch = (selCmd: string, preNotes: string[]): LaunchResolveRefusal =>
   preNotes,
   notes: [],
 });
+
+function modelFamily(catalog: Catalog, id: string): string | undefined {
+  const family = catalogModels(catalog)
+    .find((model) => model.get("id") === id)
+    ?.get("family");
+  return typeof family === "string" ? family : undefined;
+}
 
 function buildOffer(ctx: ResolveCtx, fields: OfferFields): LaunchResolveResult {
   const { host, harness, isCodex, briefOutput, info, preNotes } = ctx;
@@ -128,7 +159,10 @@ function buildOffer(ctx: ResolveCtx, fields: OfferFields): LaunchResolveResult {
     kind: "resolved",
     ...fields,
     serviceTier: "default",
+    codexModelFamily: isCodex ? modelFamily(host.catalog, fields.catalogId) : undefined,
+    codexPool: isCodex ? providerConfig(pools(host.assets), fields.provider) : undefined,
     ref: `${fields.provider}:${fields.model}@${fields.effort}`,
+    displayRef: offerRef(fields.provider, fields.model, fields.effort),
     harness,
     isCodex,
     effortKey,
@@ -168,70 +202,52 @@ function resolveOrchestrator(
   const chosen = ladder.rungs[0] ?? deferNow("missing orchestrator rung");
   const sameRungs = ladder.rungs
     .filter((r) => r.row.provider === chosen.row.provider)
-    .map((r) => rungText(r.row.provider, r.row.pair, r.effort));
+    .map((r) => candRef(r.row, r.effort));
   const sw = ladder.rungs.find((r) => r.row.provider !== chosen.row.provider);
   return ctx.finish({
     provider: chosen.row.provider,
     model: modelOf(chosen.row.pair),
     catalogId: chosen.row.id,
+    capability: chosen.score,
     effort: chosen.effort,
     poolId: chosen.row.pool,
     roleHeading: `role: orchestrator · ${complexity}/${risk} · tier ${orchTier} (coordination ${coord})`,
     sameRungs,
-    switchRung: sw ? rungText(sw.row.provider, sw.row.pair, sw.effort) : undefined,
-    notes: ladder.lines,
+    switchRung: sw ? candRef(sw.row, sw.effort) : undefined,
+    notes: ladder.notes,
     candidates: sameRungs,
   });
 }
 
-function resolveWorker(
+function resolveReviewer(
   spec: ParsedLaunchSpec,
   avail: readonly string[],
   ctx: ResolveCtx,
+  cliAvailable: string | undefined,
 ): LaunchResolveResult {
   const { complexity, risk } = ctx.info;
   const bump = risk === "high" ? 1 : 0;
-  if (spec.role === "implementer") {
-    const ranked =
-      avail.length === 0
-        ? undefined
-        : rankImplementer(
-            { available: avail, implementer: "", complexity, risk, untracked: true },
-            ctx.host,
-            ctx.harness,
-          );
-    if (ranked === undefined)
-      return noDispatch(
-        `select --complexity ${complexity} --risk ${risk} --available ${ctx.availArg}`,
-        ctx.preNotes,
-      );
-    const tier = `T${Math.min(4, COMPLEXITIES.indexOf(complexity) + 1 + bump)}`;
-    if (!tierFloors(ctx.host.assets).has(tier)) deferNow("unknown implementer tier");
-    const { row } = ranked;
-    return ctx.finish({
-      provider: row.provider,
-      model: modelOf(row.pair),
-      catalogId: row.id,
-      effort: row.effort,
-      poolId: ranked.poolId(row.provider),
-      roleHeading: `role: implementer · ${complexity}/${risk} · tier ${tier}`,
-      notes: ranked.notes,
-      candidates: ranked.rows.map((r) => rungText(r.provider, r.pair, r.effort)),
-    });
-  }
-  if (spec.compiled) deferNow("compiled reviewer path filtering");
   if (spec.implementer === undefined) deferNow("missing reviewer implementer");
   const implModel = resolveImplementer(ctx.host.catalog, spec.implementer);
   if (implModel === undefined) deferNow("unknown implementer");
-  if (avail.length === 0)
-    return noDispatch(
-      `select --role reviewer --complexity ${complexity} --risk ${risk} --implementer ${spec.implementer} --available ${ctx.availArg}`,
-      ctx.preNotes,
-    );
+  const cliList =
+    cliAvailable === undefined
+      ? undefined
+      : cliAvailable
+          .split(",")
+          .map(pyStrip)
+          .filter((pair) => pair !== "");
+  const exposed =
+    cliList === undefined ? undefined : exposedModels(ctx.host.catalog, ctx.host.assets, cliList);
+  const nativeReview = exposed !== undefined && families(exposed).size === 1;
+  const known = exposed === undefined || exposed.includes(implModel);
+  const implId = implModel.get("id") as string;
+  // Python also records a held gate for this refusal.
+  if (avail.length === 0) deferNow("Review-skip removed every offer");
   const pick = rankReviewer(
     {
       available: avail,
-      discovery: avail,
+      discovery: cliList ?? avail,
       implementer: spec.implementer,
       complexity,
       risk,
@@ -239,21 +255,68 @@ function resolveWorker(
     },
     ctx.host,
   );
-  if (pick.stage !== 1) deferNow("below-tier or same-family reviewer fallback");
+  if (pick.hasSkipNotes === true) deferNow("reviewer skip notes need Python");
   const at = pick.rung.lastIndexOf("@");
   const colon = at > 0 ? pick.rung.slice(0, at).indexOf(":") : -1;
   if (at <= 0 || colon <= 0) deferNow("malformed resolved rung");
   const rt = `T${Math.min(4, COMPLEXITIES.indexOf(complexity) + 1 + bump + bump)}`;
+  const dropped = new Set([
+    ...sameFamily(pick.stage, false, rt),
+    ...sameFamily(pick.stage, true, rt),
+  ]);
+  const implLabel = known ? implId : "previous implementation";
   return ctx.finish({
     provider: pick.rung.slice(0, colon),
     model: pick.rung.slice(colon + 1, at),
     catalogId: pick.catalogId,
+    capability: capabilityOf(pick.scoreBreakdown.get(pick.rung)),
     effort: pick.effort,
     poolId: pick.poolId,
-    roleHeading: `role: reviewer · ${complexity}/${risk} · tier ${rt} (implementer ${implModel.get("id") as string})`,
-    notes: pick.notes,
+    roleHeading: `role: reviewer · ${complexity}/${risk} · tier ${rt} (implementer ${implLabel})`,
+    notes: pick.notes.filter((note) => !dropped.has(note)),
     reviewerStage: pick.stage,
+    reviewerTier: rt,
+    nativeReview,
     candidates: pick.candidates,
+  });
+}
+
+function resolveWorker(
+  spec: ParsedLaunchSpec,
+  avail: readonly string[],
+  ctx: ResolveCtx,
+  cliAvailable: string | undefined,
+): LaunchResolveResult {
+  const { complexity, risk } = ctx.info;
+  const bump = risk === "high" ? 1 : 0;
+  if (spec.role !== "implementer") return resolveReviewer(spec, avail, ctx, cliAvailable);
+  const ranked =
+    avail.length === 0
+      ? undefined
+      : rankImplementer(
+          { available: avail, implementer: "", complexity, risk, untracked: true },
+          ctx.host,
+          ctx.harness,
+        );
+  if (ranked === undefined)
+    return noDispatch(
+      `select --complexity ${complexity} --risk ${risk} --available ${ctx.availArg}`,
+      ctx.preNotes,
+    );
+  const tier = `T${Math.min(4, COMPLEXITIES.indexOf(complexity) + 1 + bump)}`;
+  if (!tierFloors(ctx.host.assets).has(tier)) deferNow("unknown implementer tier");
+  const { row } = ranked;
+  return ctx.finish({
+    provider: row.provider,
+    model: modelOf(row.pair),
+    catalogId: row.id,
+    capability: row.key[11] as number,
+    measuredCost: ranked.measured.get(row),
+    effort: row.effort,
+    poolId: ranked.poolId(row.provider),
+    roleHeading: `role: implementer · ${complexity}/${risk} · tier ${tier}`,
+    notes: ranked.notes,
+    candidates: ranked.rows.map((r) => rungText(r.provider, r.pair, r.effort)),
   });
 }
 
@@ -275,9 +338,14 @@ export function resolveLaunchModel(input: LaunchResolveInput): LaunchResolveResu
   if (!noProbe) deferNow("probe runs before launch resolution");
   if (env.repoRoot === "") deferNow("checkout root");
   try {
-    const host = loadSelectHost(toRoutingEnv(env), spec.repo ?? "", undefined, {
-      untracked: { harness },
-    });
+    const host = loadSelectHost(
+      toRoutingEnv(env, input.clock, input.ledger),
+      spec.repo ?? "",
+      undefined,
+      {
+        untracked: { harness },
+      },
+    );
     if (host.pendingDefer !== undefined) deferNow(host.pendingDefer);
     const excluded = new Set(excludeProviders);
     const avail = raw.filter((pair) => !excluded.has(pair.slice(0, pair.indexOf(":"))));
@@ -301,7 +369,7 @@ export function resolveLaunchModel(input: LaunchResolveInput): LaunchResolveResu
     ];
     if (ignored.length > 0)
       preNotes.push(`note: ignored for role ${spec.role}: ${ignored.join(", ")}`);
-    return resolveWorker(spec, avail, ctx);
+    return resolveWorker(spec, avail, ctx, cliAvailable);
   } catch (error) {
     if (error instanceof Defer) return deferNow(error.message);
     throw error;

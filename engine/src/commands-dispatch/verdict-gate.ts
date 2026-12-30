@@ -1,11 +1,13 @@
-import { readFileSync } from "node:fs";
-
 import {
   gatePorts,
   GATE_RECORD_WARNING,
   parseGateStamp,
   recordGate,
 } from "../commands-routing/defer-gate-io.ts";
+import type { PyJson } from "../commands/landing/forge/py-json.ts";
+import type { Gate } from "../commands/ledger/gate-state.ts";
+import type { ReviewsLockBudget } from "../commands/review/reviews-lock.ts";
+import { readRegularFile } from "../regular-file.ts";
 import { deferNow, type DispatchEnv } from "./result.ts";
 import { precheckDispatchGate, requireNoHold } from "./verdict-holds.ts";
 import type { ReadyAttempt } from "./verdict-write.ts";
@@ -13,7 +15,7 @@ import type { ReadyAttempt } from "./verdict-write.ts";
 /** Called with the reviews lock held. An existing index also takes the shared gate lock. */
 export function commitDispatchGate(
   { accepted, plan }: ReadyAttempt,
-  env: DispatchEnv,
+  env: DispatchEnv & { lockBudget: ReviewsLockBudget },
   bind: () => boolean,
   beforeGateLock?: () => void,
 ): string[] | undefined {
@@ -26,25 +28,36 @@ export function commitDispatchGate(
   const notes: string[] = [];
   const ports = gatePorts(
     view.real,
-    { map: assets, text: readFileSync(assetsPath, "utf8") },
+    { map: assets, text: readRegularFile(assetsPath, "utf8") },
     env.cwd,
     env.env ?? deferNow("no environment"),
     notes,
-    beforeGateLock,
   );
+  // recordGate normally polls tryLock on a separate deadline. Spend the command's
+  // remaining wait here instead, before recordGate can bind or update the index.
+  ports.locks = {
+    ...ports.locks,
+    tryLock: (path, work) => {
+      beforeGateLock?.();
+      return { value: env.lockBudget.lock(path, work) };
+    },
+  };
   const state = { bound: false };
+  const gate: Gate = {
+    gate: "dispatch-check",
+    label: ref,
+    repo: () => repo,
+    now: () => now,
+    inputs: () => null,
+    inputDigest: undefined,
+    retryAfter: null,
+    grants: new Map<string, PyJson>(),
+    manual: undefined,
+  };
   try {
     recordGate(
       { ...ports, checkIndex: (index) => requireNoHold(index, repo, ref) },
-      {
-        gate: "dispatch-check",
-        label: ref,
-        repo: () => repo,
-        now: () => now,
-        inputs: () => null,
-        retryAfter: null,
-        grants: new Map(),
-      },
+      gate,
       null,
       () => (state.bound = bind()),
     );

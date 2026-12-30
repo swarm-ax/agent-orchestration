@@ -18,7 +18,43 @@ const LEGACY_PR_URL = pythonRegex(
 const POSITIVE = pythonRegex(String.raw`^[1-9][0-9]*\Z`);
 const NUMBERED = pythonRegex(String.raw`^(?:pr-|#)?[0-9]+\Z`, "i");
 const DIGITS = pythonRegex(String.raw`^[0-9]+\Z`);
+const SHORT_POLICY = pythonRegex(String.raw`^(?:#|pr[-_ #]+)([1-9][0-9]*)\Z`, "i");
+const LEGACY_QUALIFIED = pythonRegex(
+  String.raw`^([A-Za-z0-9_.~-]+(?:/[A-Za-z0-9_.~-]+)+)#([A-Za-z0-9][A-Za-z0-9_.:-]*)\Z`,
+);
 const UNICODE = "Python's Unicode case folding decides this ref label";
+
+export type PolicyScope = "canonical" | "possible" | "unrelated" | "unscoped";
+
+/** `ForgeItem.policy_scope(ref)` (orch_forge.py): classifies a ref relative to `item`. */
+export function policyScope(item: ForgeItem, ref: string): PolicyScope {
+  if (!isAscii(ref)) throw new Defer(UNICODE);
+  const target = forgeRef(item);
+  if (ref === target) return "canonical";
+  const folded = policyKey(item).toLowerCase();
+  const possible = (key: string): PolicyScope =>
+    key.toLowerCase() === folded ? "possible" : "unrelated";
+  const urlKey = legacyPrUrlKey(ref);
+  if (urlKey !== null) return possible(urlKey);
+  const slash = ref.indexOf("/");
+  const host = item.repo.slice(0, item.repo.indexOf("/"));
+  if (slash >= 0 && ref.slice(0, slash).toLowerCase() === host.toLowerCase()) {
+    const hosted = parseForgeItem(`${host}${ref.slice(slash)}`);
+    if (hosted !== undefined) return possible(policyKey(hosted));
+  }
+  const qualified = LEGACY_QUALIFIED.exec(ref);
+  if (qualified !== null) {
+    const repo = policyForgeRepo(`${host}/${qualified[1] ?? ""}`, "443");
+    return possible(`${repo}#${qualified[2] ?? ""}`);
+  }
+  const canonical = parseForgeItem(ref);
+  if (canonical !== undefined) return possible(policyKey(canonical));
+  const short = SHORT_POLICY.exec(ref);
+  if (short !== null)
+    return DIGITS.test(item.itemId) && short[1] !== item.itemId ? "unrelated" : "possible";
+  if (ref !== "" && cleanRef(ref) === cleanRef(target)) return "possible";
+  return "unscoped";
+}
 
 /** `_legacy_pr_url_key`: a pull request URL's policy key, `REPO#ITEM`, or null. */
 export function legacyPrUrlKey(ref: string): string | null {

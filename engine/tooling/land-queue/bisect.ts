@@ -23,6 +23,20 @@ export function planBisect(
   };
 }
 
+export function canBisectInParallel(
+  prefix: readonly BatchEntry[],
+  suffix: readonly BatchEntry[],
+  allPulls: readonly PullSnapshot[],
+  defaultBranch: string = DEFAULT_CONFIG.defaultBranch,
+): boolean {
+  if (prefix.length === 0 || suffix.length === 0) return false;
+  const roots = prefix.map((entry) => entry.number);
+  const stacked = new Set(
+    cascadeDescendants(roots, allPulls, defaultBranch).map((item) => item.number),
+  );
+  return !suffix.some((entry) => stacked.has(entry.number));
+}
+
 export function resolveBisectProbe(
   probe: Extract<BisectStep, { kind: "probe" }>,
   passed: boolean,

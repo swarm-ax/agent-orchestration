@@ -5,6 +5,7 @@ import {
   lstatSync,
   openSync,
   opendirSync,
+  statSync,
   readdirSync,
   type Dir,
 } from "node:fs";
@@ -116,14 +117,48 @@ export function safePath(env: BoardEnv, path: string): string {
   return shown;
 }
 
+/** A file's identity and change times; empty when it cannot be had: its reader then decides. */
+export function stampOf(path: string): string {
+  try {
+    const at = statSync(path, { bigint: true });
+    return `${at.dev}:${at.ino}:${at.size}:${at.mtimeNs}:${at.ctimeNs}`;
+  } catch {
+    return "";
+  }
+}
+
+/** Every plan file with its identity and change times, to tell whether one changed. */
+export function planStamps(pdir: string): string {
+  return (plansEntries(pdir) ?? [])
+    .filter(planFile)
+    .sort()
+    .map((name) => `${name}/${stampOf(join(pdir, name))}`)
+    .join("/");
+}
+
+/**
+ * `datetime.fromtimestamp(st_mtime)` in seconds: `st_mtime` is the nearest double, and its
+ * fraction rounds half to even at the microsecond.
+ */
+function pythonMtime(ns: bigint): number {
+  // `st_mtime` adds the nanoseconds to the second below the instant, before the epoch too.
+  const nanos = ((ns % 1_000_000_000n) + 1_000_000_000n) % 1_000_000_000n;
+  const stamp = Number((ns - nanos) / 1_000_000_000n) + 1e-9 * Number(nanos);
+  const whole = Math.trunc(stamp);
+  const scaled = (stamp - whole) * 1e6;
+  let micros = Math.round(scaled);
+  if (micros - scaled === 0.5 && micros % 2 !== 0) micros -= 1;
+  return whole + micros / 1e6;
+}
+
 /** Content and modification time (seconds) from one descriptor, never a link or FIFO. */
 export function planSnapshot(path: string, maxBytes: number): { bytes: Buffer; mtime: number } {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    const info = fstatSync(fd);
+    const info = fstatSync(fd, { bigint: true });
     const bytes = info.isFile() ? readBounded(fd, maxBytes) : undefined;
     if (bytes === undefined) return deferNow("plan is not a small regular file");
-    return { bytes, mtime: info.mtimeMs / 1000 };
+    return { bytes, mtime: pythonMtime(info.mtimeNs) };
   } finally {
     closeSync(fd);
   }

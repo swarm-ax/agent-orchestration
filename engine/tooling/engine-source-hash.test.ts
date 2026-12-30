@@ -553,20 +553,14 @@ function assertReleaseCmdPins(rel: string, releaseText: string): void {
   }
 }
 
-void test("real engine-release.yml yields non-empty values for every RELEASE_PINS command rule", () => {
-  const repoRoot = resolve(import.meta.dirname, "../..");
-  const rel = ".github/workflows/engine-release.yml";
-  assertReleaseCmdPins(rel, readFileSync(resolve(repoRoot, rel), "utf8"));
-});
-
-void test("engine-publish.yml build pins contribute to source_hash", () => {
-  const path = ".github/workflows/engine-publish.yml";
+void test("engine-build.yml build pins contribute to source_hash", () => {
+  const path = ".github/workflows/engine-build.yml";
   const workflow = readFileSync(resolve(import.meta.dirname, "../..", path), "utf8");
   assertReleaseCmdPins(path, workflow);
   const zigBump = workflow.replace(/\bziglang==[^\s]+/u, "ziglang==different-version");
   const sourceHash = computeSourceHash(snapshotOf({ [path]: workflow })).fullHash;
   assert.notEqual(computeSourceHash(snapshotOf({ [path]: zigBump })).fullHash, sourceHash);
-  const renamed = workflow.replace("name: Publish verified engine", "name: Verify engine");
+  const renamed = workflow.replace("name: Engine build", "name: Build engine");
   assert.equal(computeSourceHash(snapshotOf({ [path]: renamed })).fullHash, sourceHash);
 });
 

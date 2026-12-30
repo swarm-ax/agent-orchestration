@@ -3,7 +3,6 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
-import { forgeMatches } from "../../plan-catalog/pauses.ts";
 import { parseInstant, pyDumps } from "../../supervision/text.ts";
 import type { SelectionResult } from "../selection/types.ts";
 import type { Row } from "./board-plans.ts";
@@ -11,7 +10,9 @@ import { isMap, own, type Json } from "./listing.ts";
 import * as lock from "./owner-lock.ts";
 import { parseJson, readState } from "./read.ts";
 
+export { DEFAULT_ASSETS } from "../../core/assets.ts";
 export { skillVersionNotes, type OwnerOpts } from "./skill-version.ts";
+export { prepareNudgeQualityLedger, type NudgeQualityLedger } from "./board-nudge-quality.ts";
 
 const DAY = pythonRegex(String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}\Z`);
 const SHA256 = pythonRegex(String.raw`^[0-9a-f]{64}\Z`);
@@ -31,16 +32,6 @@ const stamped = (v: unknown): number | undefined => {
   const at = parseInstant(v);
   return at?.offset === true ? at.micros / 1e6 : undefined;
 };
-
-export const hasQualifiedRef = (rows: readonly Row[]): boolean =>
-  rows.some(
-    (r) =>
-      r.group !== "done" &&
-      forgeMatches(r.ref).hits.some(
-        ({ m }) =>
-          m[2] !== undefined || (m[1] !== undefined && !m[0].toLowerCase().includes("/pull/")),
-      ),
-  );
 
 function checkState(loaded: unknown, mine: string, path: string) {
   const [r, err] = [lock.pyRepr, (msg: string) => lock.failResult(`${msg} in ${path}`)];
@@ -68,10 +59,11 @@ export function prepareDelivery(
   nowIso: string,
   opts: { mine: string; reminderHours: number },
   limit: number | undefined,
-): { kind: "ok"; commit: () => DelOut } | { kind: "exit"; result: SelectionResult } {
-  const flock = lock.findFlock();
+):
+  | { kind: "ok"; preview: DelOk; commit: () => DelOut }
+  | { kind: "exit"; result: SelectionResult } {
   const path = join(pdir, ".board-nudges.json");
-  lock.checkLockFile(path + ".lock");
+  lock.checkLockFile(path + lock.LOCK_SUFFIX);
   const raw = readState(path, '{"days": {}}');
   const loaded = parseJson(raw.text);
   let body: string | undefined;
@@ -118,7 +110,7 @@ export function prepareDelivery(
     return { kind: "ok", due: dueList.length, unchanged, dueRows, reportedRows, error: undefined };
   };
   const first = compute(loaded);
-  if (first.kind === "exit") return (lock.touchLock(flock, path + ".lock"), first);
+  if (first.kind === "exit") return (lock.touchLock(path + lock.LOCK_SUFFIX), first);
   const err = "Permission denied or write failed";
   const commit = (): DelOut => {
     let [fresh, last]: [DelOut, DelOk] = [first, first];
@@ -126,8 +118,8 @@ export function prepareDelivery(
       (fresh = compute(cur)),
       fresh.kind === "ok" ? ((last = fresh), body) : undefined
     );
-    const e = lock.casCommit(flock, path, '{"days": {}}', raw, loaded, next, err);
+    const e = lock.casCommit(path, '{"days": {}}', raw, loaded, next, err);
     return e === undefined ? fresh : ((last.error = e), last);
   };
-  return { kind: "ok", commit };
+  return { kind: "ok", preview: first, commit };
 }

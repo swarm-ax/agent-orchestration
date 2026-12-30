@@ -7,7 +7,7 @@ import { freshContextEligible } from "../review/review-models.ts";
 import { authors, updatedRangeAction } from "./cap-eligibility.ts";
 import * as ld from "./entry.ts";
 import { PyValueError } from "./forge/errors.ts";
-import { loadCat, nowOf, type RC } from "./node-reviews.ts";
+import { loadCat, type RC } from "./node-reviews.ts";
 import { scopeRows } from "./review-authors.ts";
 
 type Row = rev.Row;
@@ -51,7 +51,7 @@ function binding(rc: RC, row: Row, final: Row, matches: (model: string) => boole
   return undefined;
 }
 
-function selectedReview(rc: RC, row: Row, final: Row) {
+export function selectedReview(rc: RC, row: Row, final: Row): boolean {
   const { lp, ledgerPath } = rc.pol;
   const { options, aliases } = lp;
   if (
@@ -63,7 +63,7 @@ function selectedReview(rc: RC, row: Row, final: Row) {
   )
     return false;
   if (row.repo !== lp.repo) throw new Defer("cap author scope");
-  const { names, primary } = authors(rc, final, row);
+  const { names, primary } = authors(rc, final, row, true);
   const runs = rev.reviewAuthorRuns(ledgerPath, row.ref, new Set([String(row.repo)]), aliases, {
     strict: true,
     roles: ["implementer", "orchestrator"],
@@ -103,7 +103,7 @@ function independent(
   const floor = models.authorFloor(catalog, assets, author.get("id"), risk, bound.complexity);
   const exposed = new Set(models.families(offered));
   const usable = new Set(
-    models.families(models.usableModels(catalog, assets, offers, nowOf(lp.now), floor, poolId)),
+    models.families(models.usableModels(catalog, assets, offers, lp.now, floor, poolId)),
   );
   const families = new Set<string>();
   let excluded = false;
@@ -161,7 +161,7 @@ export function updateRange(
     assets,
     options,
     parsed,
-    now: nowOf(lp.now),
+    now: lp.now,
     catalogPath: rev.catalogFile(rc.pre.catalogPath),
     assetsPath,
   };

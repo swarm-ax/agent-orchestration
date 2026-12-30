@@ -181,6 +181,11 @@ void test("B2.1-B2.10 review outcomes follow the first matching rule", () => {
   assert.equal(outcome(followUp, 1, { block_followups_before_cap: true }), "continue");
   assert.equal(outcome({ result: "findings", finding_classes: { other: 1 } }), "continue");
   assert.equal(outcome({ result: "findings", finding_classes: { other: 1 } }, 3), "nonblocking");
+  const deltaOther = { result: "findings", finding_classes: { other: 1 }, delta_from: sha("a") };
+  const deltaOpts = { max_rounds: 3, after_cap_blocking: [] as string[] };
+  assert.equal(outcome(deltaOther, 2, deltaOpts), "nonblocking");
+  assert.equal(outcome(deltaOther, 2, { ...deltaOpts, block_other_in_delta: true }), "continue");
+  assert.equal(outcome(deltaOther, 3, { ...deltaOpts, block_other_in_delta: true }), "nonblocking");
   const other = { result: "findings", finding_classes: { other: 1 } };
   assert.equal(outcome(other, 3, { after_cap_blocking: ["other"] }), "redesign");
   assert.equal(outcome({ result: "clean", finding_classes: { bogus: 1 } }), "nonblocking");
@@ -270,6 +275,15 @@ void test("B5.5-B5.8, B5.10 resolution issues", () => {
   );
   assert.equal(
     issue(findings, { ...security, cap_decision: "close-and-redesign" }),
+    "outcome redesign requires a clean independent review",
+  );
+  assert.equal(
+    resolutionIssue(
+      { result: "findings", finding_classes: { "follow-up": 1 } },
+      { result: "findings", finding_classes: { security: 1 } },
+      1,
+      { max_rounds: 1, stop_on_regression: true, after_cap_blocking: ["security"] },
+    ),
     "outcome redesign requires a clean independent review",
   );
   assert.equal(

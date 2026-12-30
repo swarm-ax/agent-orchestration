@@ -140,10 +140,11 @@ void test("differential: --operation queue and --status with global provider ali
         receipt: readFileSync(tsR),
       });
       const before = files();
-      assert.deepEqual(landCheckCmd(args, { cwd: fx.repo, env: fx.env }), {
-        status: "defer",
-        reason: "merged status needs readable assets",
-      });
+      const got = landCheckCmd(args, { cwd: fx.repo, env: fx.env });
+      // The merge stands: unreadable assets cost the advice, never the exit code.
+      assert.ok(got.status === "handled", JSON.stringify(got));
+      assert.equal(got.exitCode, 0);
+      assert.ok(got.stdout.endsWith("; inspect worktrees with orch.py worktrees\n"), got.stdout);
       assert.deepEqual(files(), before);
     }
   } finally {

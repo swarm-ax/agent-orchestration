@@ -40,7 +40,7 @@ function open(scan: Scan, canon: string, provider: string, mid: string, closed: 
 }
 
 /** A group with nothing but individual locks, which is never a pool. */
-const carriesLocks = (group: YamlMap): boolean =>
+export const carriesLocks = (group: YamlMap): boolean =>
   truthy(group.get("exhausted_models")) && !POOL_DATA.some((key) => group.has(key));
 
 const canonOf = (scan: Scan, provider: string): string => scan.poolId?.(provider) ?? provider;

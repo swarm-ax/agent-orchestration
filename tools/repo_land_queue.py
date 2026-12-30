@@ -7,6 +7,7 @@ import shlex
 from urllib.parse import quote
 
 from .repo_common import VERSIONS_PATH
+from .repo_github_rest import read_comments, read_pull
 from .repo_versions import changed_paths, commit_parents, is_ancestor, mechanical_release, release_cut, release_plan
 
 NATIVE_QUEUE = "native"
@@ -19,9 +20,6 @@ HOLD_LABELS = {"hold", "parked", "on-hold", "do-not-merge"}
 LANDED = "landed; awaiting GitHub's merge status"
 CONFLICT = re.compile(r"\b(?:(?:main|base|merge)[ -]conflict|conflicts-with-base)\b", re.I)
 HEAD_MARKER = re.compile(r"<!--\s*ao-land-head\b.*?(?:-->|\Z)", re.S)
-LAND_QUERY = """query($owner:String!, $name:String!, $number:Int!) { repository(owner:$owner, name:$name) {
-  pullRequest(number:$number) { body labels(first:100) { nodes { name } }
-    comments(last:100) { nodes { body author { __typename } } } } } }"""
 
 
 class LandQueueEjected(ValueError):
@@ -87,14 +85,35 @@ def engine_node(root):
     return str(node) if node.is_file() else "node"
 
 
-def land_fields(root, run, state, url):
-    """The body, labels and comments that ao-land-queue keeps its state in."""
-    from .repo_release import release_graphql
+def read_land_pull(root, run, repo, number):
+    """The pull request without GraphQL; one that ao-land-queue holds gets a `mergeQueueEntry`, as in the native queue."""
+    pr = read_pull(root, run, repo, number)
+    if pr and pr["state"] == "OPEN" and labelled_to_land(pr) and marked_to_land(pr, pr["headRefOid"]):
+        pr["mergeQueueEntry"] = {"id": LAND_QUEUE}
+    return pr
 
-    owner, name, number = *state["repo"].split("/"), int(url.rsplit("/", 1)[1])
-    pr = release_graphql(root, run, LAND_QUERY, owner=owner, name=name, number=number)["repository"]["pullRequest"]
-    if not isinstance(pr, dict):
-        raise ValueError(f"GitHub cannot find pull request {url}; action: retry the release")
+
+def read_land_comments(root, run, state, url, pr):
+    """Add the comments, where the queue reports failures, unless the pull request is merged or still labelled."""
+    if pr["state"] != "MERGED" and (pr["state"] == "CLOSED" or not labelled_to_land(pr)):
+        pr["comments"] = {"nodes": read_comments(root, run, state["repo"], int(url.rsplit("/", 1)[1]))}
+
+
+def poll_pull(root, run, state, active, **options):
+    """Select the live queue, then read the pull request through the API that queue needs.
+
+    Unclear rules stop only an open pull request: a finished one no longer depends on them.
+    """
+    from .repo_release import release_pr_status
+
+    unclear = None
+    try:
+        state["queue"] = select_queue(root, run, state["repo"], state["branch"])
+    except ValueError as exc:
+        unclear = exc
+    pr = release_pr_status(root, run, state, active, **options)
+    if unclear and pr["state"] == "OPEN":
+        raise unclear
     return pr
 
 
@@ -209,23 +228,21 @@ def adopt_release(root, run, state, active, base):
 
 
 def observe_queue(root, run, state, active, pr, base):
-    """Select the live queue for one poll of the open release PR and drop the other queue's saved state.
+    """Drop the other queue's saved state on one poll of the open release PR and return the base to compare with.
 
-    A pull request held by ao-land-queue gets a `mergeQueueEntry`, as GitHub reports its own queue. Its base is fetched
-    each time, also on the first native poll after a cutover: the queue may already have pushed the release.
+    ao-land-queue needs a fresh base each time, also on the first native poll after a cutover: the queue may already
+    have pushed the release.
     """
     from .repo_release import fetch_release_base, save_queue_release
 
-    queue = state["queue"] = select_queue(root, run, state["repo"], state["branch"])
+    queue = state["queue"]
     if queue == LAND_QUEUE or active.get("land_admitted"):
         base = fetch_release_base(root, run, state["branch"])
     stale = ("enqueued_at", "acknowledged_reason") if queue == LAND_QUEUE else ("land_admitted",)
     if [key for key in stale if active.pop(key, None)]:
         save_queue_release(root, run, active)
     if queue == LAND_QUEUE:
-        pr.update(land_fields(root, run, state, active["url"]))
-        held = labelled_to_land(pr) and marked_to_land(pr, active["sha"])
-        pr["mergeQueueEntry"] = {"id": LAND_QUEUE} if held else None
+        read_land_comments(root, run, state, active["url"], pr)
     return base
 
 

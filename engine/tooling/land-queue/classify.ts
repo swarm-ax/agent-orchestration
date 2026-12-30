@@ -9,7 +9,8 @@ function stepClass(step: T.StepObservation): T.FailureClass {
   const intermittent = step.intermittentTests ?? [];
   const named = failed.length + intermittent.length > 0;
   if (step.infrastructure === true || step.conclusion === "cancelled") return "infrastructure";
-  if (!named && (step.oom === true || step.exitCode === 137)) return "environment";
+  const starved = step.conclusion === "timed_out" || step.oom === true || step.exitCode === 137;
+  if (!named && starved) return "environment";
   const known = named && failed.every((test) => intermittent.includes(test));
   return known ? "intermittent-test" : "functional-defect";
 }
@@ -19,7 +20,11 @@ export function classifyFailure(observation: T.FailureObservation): T.FailureDec
   requireInt("batchSize", batchSize, 1);
   requireInt("infraRetries", infraRetries, 0);
   requireInt("maxInfraRetries", maxInfraRetries, 0);
-  const suites = steps.filter((step) => step.role === "suite");
+  const { optionalSuites } = DEFAULT_CONFIG;
+  const suites = steps.filter(
+    ({ role, suite, conclusion }) =>
+      role === "suite" && !(conclusion === "skipped" && optionalSuites.includes(suite)),
+  );
   const required = observation.requiredSuites ?? DEFAULT_CONFIG.requiredSuites;
   const complete = required.every((name) => suites.some((step) => step.suite === name));
   if (complete && suites.length > 0 && suites.every((step) => step.conclusion === "success"))

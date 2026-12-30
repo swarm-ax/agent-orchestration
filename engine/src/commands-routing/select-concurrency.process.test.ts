@@ -364,7 +364,7 @@ await test("same explicit --run-id twice concurrently fails closed with one row 
     // Verify Python-equivalent outcome on the resulting ledger.
     const py = spawnSync("python3", ["-S", ORCH_PY, "select", ...args], {
       cwd: box.env.cwd,
-      env: box.env.env,
+      env: { ...box.env.env, _AO_HANDED_OFF: "1" },
       encoding: "utf8",
     });
     assert.equal(py.status, 1, `expected Python to refuse duplicate run_id with exit 1`);

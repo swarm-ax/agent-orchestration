@@ -44,7 +44,7 @@ export function planRetro(
       option: "advise_on_land",
       assets: { assets: policy.assets, text, repoKey },
       project: retroOptions(policy.parsed),
-      now: now.getTime(),
+      now: now.ms,
       state: (routes) => stateFrom(entries, repo, routes),
     }),
   );

@@ -1,0 +1,112 @@
+// Autonomous unit tests for `delta-ranges.ts` (`preserves` rejects invalid/missing/symbolic SHAs).
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+
+import { checkoutGit } from "../../review-pack/hermetic-git.ts";
+import { landing, preserves } from "./delta-ranges.ts";
+import { LandingError } from "./stop.ts";
+
+const GIT_ENV = {
+  ...process.env,
+  GIT_AUTHOR_NAME: "Test",
+  GIT_AUTHOR_EMAIL: "test@example.invalid",
+  GIT_COMMITTER_NAME: "Test",
+  GIT_COMMITTER_EMAIL: "test@example.invalid",
+};
+
+void test("preserves rejects invalid, missing, and symbolic identical SHAs and accepts real commits", () => {
+  const dir = mkdtempSync(join(tmpdir(), "delta-ranges-"));
+  try {
+    const run = (...args: string[]) =>
+      execFileSync("git", ["-C", dir, ...args], { env: GIT_ENV, encoding: "utf8" }).trim();
+    run("init", "-q", "-b", "main");
+    writeFileSync(join(dir, "index.txt"), "base\n");
+    run("add", "index.txt");
+    run("commit", "-qm", "base");
+    const base = run("rev-parse", "HEAD");
+    writeFileSync(join(dir, "index.txt"), "head\n");
+    run("commit", "-qam", "head");
+    const head = run("rev-parse", "HEAD");
+
+    const git = checkoutGit({ cwd: dir, env: GIT_ENV });
+    assert.equal(preserves(git, { base, head: "broken!" }, { base, head: "broken!" }), false);
+    assert.equal(
+      preserves(git, { base, head: "1".repeat(40) }, { base, head: "1".repeat(40) }),
+      false,
+    );
+    assert.equal(preserves(git, { base, head: "HEAD" }, { base, head: "HEAD" }), false);
+    assert.equal(preserves(git, { base, head }, { base, head }), true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+void test("delta predecessor walk terminates on a 1,100-round chain containing a cycle", () => {
+  const base = "0".repeat(40);
+  const heads = Array.from({ length: 1100 }, (_, n) => (n + 1).toString(16).padStart(40, "0"));
+  const rows: Record<string, unknown>[] = heads.map((head, n) => ({
+    base,
+    head,
+    dirty: false,
+    result: "clean",
+    run_id: `round-${n}`,
+    ...(n > 0 ? { delta_from: heads[n - 1] } : {}),
+  }));
+  rows.splice(2, 0, { ...rows[0], run_id: "cycle", delta_from: heads[1] });
+  const late: Record<string, unknown> = {
+    ...rows[0],
+    run_id: "late",
+    result: "findings",
+    finding_classes: { security: 1 },
+  };
+  const allRows = [...rows, late];
+  const lastRow = rows[rows.length - 1] as Record<string, unknown>;
+  const git = (args: readonly string[]) => {
+    const out = (text: string, code = 0) => ({
+      code,
+      text,
+      stdout: text,
+      stderr: "",
+      stdoutBytes: Buffer.from(text),
+    });
+    if (args[0] === "rev-list" && args.includes("--first-parent")) {
+      const [from, to] = (args.at(-1) ?? "").split("..");
+      return out(`${to} ${from}\n`);
+    }
+    if (args[0] === "diff" && args.includes("--quiet")) return out("", 1);
+    if (args[0] === "rev-list" && args.includes("--ancestry-path")) {
+      const [, to] = (args.at(-1) ?? "").split("..");
+      return out(`${to}\n`);
+    }
+    return out("");
+  };
+  const rc = {
+    a: {},
+    git,
+    pre: { repoDir: "/repo" },
+    pol: {
+      lp: {
+        repo: "example",
+        ref: "github.com/org/example#42",
+        required: false,
+        options: { max_rounds: 2, after_cap_blocking: ["security"], stop_on_regression: true },
+      },
+    },
+  } as unknown as Parameters<typeof landing>[0];
+  assert.throws(
+    () =>
+      landing(
+        rc,
+        allRows,
+        [[rows.length, lastRow]],
+        { base, head: heads[heads.length - 1] as string },
+        [],
+        false,
+      ),
+    (err: unknown) => err instanceof LandingError && err.message.includes("--resolves late"),
+  );
+});

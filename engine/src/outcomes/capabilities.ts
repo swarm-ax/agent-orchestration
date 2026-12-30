@@ -294,3 +294,200 @@ export function probeCapabilityLines(
     ? lines
     : [...lines.slice(0, CAP), more(lines.length - CAP)];
 }
+
+export type DiscoveryOptionDiff = {
+  model: string;
+  before: string[] | null;
+  after: string[] | null;
+};
+
+export type DiscoveryDiff = {
+  new_models: string[];
+  removed_models: string[];
+  changed_efforts: DiscoveryOptionDiff[];
+  changed_tiers: DiscoveryOptionDiff[];
+  broken_fields: CapabilityField[];
+};
+
+const discoveryMap = (value: unknown): RowRecord => asRecord(value) ?? {};
+export const isPyTruthy = (v: unknown): boolean => {
+  if (v === undefined || v === null || v === false || v === 0 || v === "") return false;
+  if (Array.isArray(v)) return v.length > 0;
+  const rec = asRecord(v);
+  return rec === undefined || Object.keys(rec).length > 0;
+};
+const pyOr = (a: unknown, b: unknown): unknown => (isPyTruthy(a) ? a : b);
+
+function discoveryOptions(
+  record: RowRecord,
+  keys: readonly string[],
+  itemKey: string,
+): string[] | null {
+  for (const key of keys) {
+    const values = own(record, key);
+    if (!Array.isArray(values)) continue;
+    const names = new Set<string>();
+    for (const item of values) {
+      const rec = asRecord(item);
+      const label = labelOf(rec !== undefined ? own(rec, itemKey) : item);
+      if (label !== null) names.add(label);
+    }
+    return [...names].toSorted(compareText);
+  }
+  return null;
+}
+
+function discoveryPayload(snapshot: unknown): readonly [RowRecord, RowRecord] {
+  const outer = discoveryMap(snapshot);
+  const raw = Object.hasOwn(outer, "discovery") ? own(outer, "discovery") : snapshot;
+  return [Array.isArray(raw) ? { models: raw } : discoveryMap(raw), outer];
+}
+
+function modelEntries(payload: RowRecord): readonly unknown[] | null {
+  const candidates = [
+    own(discoveryMap(own(payload, "result")), "data"),
+    own(payload, "data"),
+    own(payload, "models"),
+  ];
+  return candidates.find(Array.isArray) ?? null;
+}
+
+function modelLabel(entry: unknown): string | null {
+  const rec = asRecord(entry);
+  if (rec === undefined) return labelOf(entry);
+  return labelOf(Object.keys(rec).length > 0 ? pyOr(own(rec, "id"), own(rec, "model")) : entry);
+}
+
+type DiscoveryEntry = readonly [string[] | null, string[] | null];
+
+function parseDiscovery(snapshot: unknown): readonly [Map<string, DiscoveryEntry>, RowRecord] {
+  const [payload, outer] = discoveryPayload(snapshot);
+  const rawFields = Object.hasOwn(payload, "fields")
+    ? own(payload, "fields")
+    : own(outer, "fields");
+  const fields = discoveryMap(rawFields);
+  const providers = own(payload, "providers");
+  const groups: readonly (readonly [unknown, unknown])[] = Array.isArray(providers)
+    ? providers
+        .filter((p) => asRecord(p) !== undefined)
+        .map((p) => {
+          const rec = p as RowRecord;
+          return [
+            pyOr(own(rec, "providerInstanceId"), own(rec, "id")),
+            own(rec, "models"),
+          ] as const;
+        })
+    : [[null, modelEntries(payload)]];
+  const models = new Map<string, DiscoveryEntry>();
+  for (const [provider, entries] of groups) {
+    if (!Array.isArray(entries)) continue;
+    const providerId = labelOf(provider);
+    for (const entry of entries) {
+      const rec = discoveryMap(entry);
+      const model = modelLabel(entry);
+      if (model === null || own(rec, "hidden") === true) continue;
+      const name = providerId !== null ? `${providerId}:${model}` : model;
+      models.set(name, [
+        discoveryOptions(rec, ["efforts", "supportedReasoningEfforts"], "reasoningEffort"),
+        discoveryOptions(rec, ["service_tiers", "serviceTiers"], "id"),
+      ]);
+    }
+  }
+  return [models, fields];
+}
+
+const sameOptions = (a: string[] | null, b: string[] | null): boolean =>
+  a === null || b === null ? a === b : a.length === b.length && a.every((v, i) => v === b[i]);
+
+/** Exact parity with Python `orch_capabilities.diff_discovery(expected, live)`. */
+export function diffDiscovery(expected: unknown, live: unknown): DiscoveryDiff {
+  const [before, expectedFields] = parseDiscovery(expected);
+  const [after, liveFields] = parseDiscovery(live);
+  const changedEfforts: DiscoveryOptionDiff[] = [];
+  const changedTiers: DiscoveryOptionDiff[] = [];
+  const common = [...before.keys()].filter((k) => after.has(k)).toSorted(compareText);
+  for (const model of common) {
+    const prev = before.get(model);
+    const next = after.get(model);
+    if (prev === undefined || next === undefined) continue;
+    if (!sameOptions(prev[0], next[0]))
+      changedEfforts.push({ model, before: prev[0], after: next[0] });
+    if (!sameOptions(prev[1], next[1]))
+      changedTiers.push({ model, before: prev[1], after: next[1] });
+  }
+  return {
+    new_models: [...after.keys()].filter((k) => !before.has(k)).toSorted(compareText),
+    removed_models: [...before.keys()].filter((k) => !after.has(k)).toSorted(compareText),
+    changed_efforts: changedEfforts,
+    changed_tiers: changedTiers,
+    broken_fields: CAPABILITY_FIELDS.filter(
+      (f) => own(expectedFields, f) === true && own(liveFields, f) !== true,
+    ).toSorted(compareText),
+  };
+}
+
+export type LoadDiscoveryResult = { ok: true; snapshot: unknown } | { ok: false; error: string };
+
+const hasJsonSuffix = (path: string): boolean => {
+  const base = path.slice(path.lastIndexOf("/") + 1);
+  const dot = base.lastIndexOf(".");
+  return dot > 0 && base.slice(dot).toLowerCase() === ".json";
+};
+
+/**
+ * Strict-JSON parity with Python `orch_capabilities.load_discovery(path, text=..., allow_pairs=...)`.
+ * Non-standard JSON tokens (`NaN`, `Infinity`) fail to parse here; CLI callers defer them to Python.
+ */
+export function loadDiscovery(path: string, text: string, allowPairs = false): LoadDiscoveryResult {
+  if (path.trim() === "") return { ok: false, error: "@" };
+  let snapshot: unknown;
+  try {
+    snapshot = JSON.parse(text);
+  } catch {
+    const first = text.trimStart()[0];
+    if (allowPairs && !hasJsonSuffix(path) && first !== "{" && first !== "[")
+      return { ok: true, snapshot: null };
+    return { ok: false, error: `${path} (not valid JSON)` };
+  }
+  if (typeof snapshot !== "object" || snapshot === null)
+    return { ok: false, error: `${path} (expected a JSON object or array)` };
+  const [payload] = discoveryPayload(snapshot);
+  if (Array.isArray(own(payload, "providers"))) return { ok: true, snapshot };
+  const models = modelEntries(payload);
+  if (models === null || models.some((entry) => modelLabel(entry) === null)) {
+    return {
+      ok: false,
+      error: `${path} (expected a discovery payload with a providers or models list)`,
+    };
+  }
+  return { ok: true, snapshot };
+}
+
+/** True iff the capture uses the T3 `providers` list shape. */
+export const isT3Discovery = (snapshot: unknown): boolean =>
+  Array.isArray(own(discoveryPayload(snapshot)[0], "providers"));
+
+/** Exact parity with Python `orch_capabilities.discovery_pairs(snapshot, provider_allowed=...)`. */
+export function discoveryPairs(
+  snapshot: unknown,
+  providerAllowed: (provider: RowRecord) => boolean,
+): string[] {
+  const [payload, outer] = discoveryPayload(snapshot);
+  const providers = own(payload, "providers");
+  const [models] = parseDiscovery(snapshot);
+  if (Array.isArray(providers)) {
+    const allowed = new Set<string>();
+    for (const entry of providers) {
+      const rec = asRecord(entry);
+      if (rec === undefined) continue;
+      const id = labelOf(pyOr(own(rec, "providerInstanceId"), own(rec, "id")));
+      if (id !== null && providerAllowed(rec)) allowed.add(id);
+    }
+    return [...models.keys()].filter((pair) => {
+      const cut = pair.indexOf(":");
+      return allowed.has(cut < 0 ? pair : pair.slice(0, cut));
+    });
+  }
+  const provider = labelOf(pyOr(own(payload, "provider"), own(outer, "provider"))) ?? "codex";
+  return [...models.keys()].map((model) => `${provider}:${model}`);
+}

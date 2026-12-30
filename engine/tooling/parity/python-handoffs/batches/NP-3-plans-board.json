@@ -1,0 +1,5 @@
+{
+  "batch": "NP-3",
+  "owner": "lane-3",
+  "paths": ["commands/plans/", "commands-plans/", "commands/board/", "backlog/"]
+}

@@ -62,7 +62,8 @@ export function emergencyAccess(active: readonly string[], catalog: Catalog): Ac
   };
 }
 
-function unexpired(entry: YamlMap, until: YamlValue | undefined, now: Now): boolean {
+/** Whether a dated `until` is still ahead of `now`; a spelling Python drops is not. */
+export function unexpired(entry: YamlMap, until: YamlValue | undefined, now: Now): boolean {
   if (until === "next-reset" && entry.has("bound"))
     throw new Defer("reviewer selection: a reset-bound emergency approval");
   if (typeof until !== "string" || until.trim() !== until) return false;

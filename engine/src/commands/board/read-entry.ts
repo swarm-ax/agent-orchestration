@@ -4,7 +4,7 @@
  */
 import { guarded, type SelectionResult } from "../selection/types.ts";
 import { noteHandlerError } from "../shared/handler-error.ts";
-import { boardModels, isBoardModelsArgv } from "./board-models.ts";
+import { boardModels, boardModelsNoPythonStub, isBoardModelsArgv } from "./board-models.ts";
 import { runBoardCommand } from "./board.ts";
 import type { BoardEnv } from "./sandbox.ts";
 import { runSnapshotCommand } from "./snapshot.ts";
@@ -36,10 +36,19 @@ export function settle(
   }
 }
 
+const hasModelsFlag = (argv: readonly string[]): boolean => {
+  const end = argv.indexOf("--");
+  return (end === -1 ? argv : argv.slice(0, end)).includes("--models");
+};
+
 export const runBoard = (argv: readonly string[], env: BoardEnv): BoardCommandResult =>
   settle(
     (args, boardEnv) =>
-      isBoardModelsArgv(args) ? boardModels(boardEnv) : runBoardCommand(args, boardEnv),
+      isBoardModelsArgv(args)
+        ? boardModels(boardEnv)
+        : (boardEnv.env ?? process.env).AO_ALLOW_PYTHON === "0" && hasModelsFlag(args)
+          ? boardModelsNoPythonStub("this models view needs Python")
+          : runBoardCommand(args, boardEnv),
     argv,
     env,
   );

@@ -93,7 +93,16 @@ void test("A2 header lines: misplaced ITEMS and UNEXECUTED, ignored keys, duplic
 
 void test("A3 verdict and FINDINGS counts", () => {
   invalid("VERDICT: Clean\n", verdicts, ["VERDICT: findings", one]);
-  ok("VERDICT: clean\nFINDINGS: NONE\n", {});
+  for (const findings of ["none", "None", "NONE", ""]) {
+    for (const itemsHeader of ["", "\nITEMS:"]) {
+      const outcome = parse(`VERDICT: clean\nFINDINGS: ${findings}${itemsHeader}`);
+      assert.equal(outcome.kind, "report", JSON.stringify(outcome));
+      assert.equal(outcome.result, "clean");
+      assert.deepEqual(outcome.counts, {});
+      assert.deepEqual(outcome.items, []);
+      assert.deepEqual(outcome.unexecuted, []);
+    }
+  }
   for (const token of ["blocking=x", "nit=1 nit=2", "blocking=+1", "important=", "nit"])
     invalid(`VERDICT: findings\nFINDINGS: ${token}\n`, severity, ["VERDICT: findings", one]);
   ok("VERDICT: findings\nFINDINGS: security=0 security=1_0 data-loss=+2 hang hang=2\n", {

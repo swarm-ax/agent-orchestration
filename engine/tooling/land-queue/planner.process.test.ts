@@ -7,7 +7,7 @@ import { test, type TestContext } from "node:test";
 
 import { planBisect } from "./bisect.ts";
 import { planBatch } from "./planner.ts";
-import type { PullSnapshot } from "./types.ts";
+import { DEFAULT_CONFIG, type PullSnapshot, type QueueConfig } from "./types.ts";
 
 function fixture(t: TestContext) {
   const repo = mkdtempSync(join(tmpdir(), "land-queue-"));
@@ -57,7 +57,8 @@ function fixture(t: TestContext) {
       queuedAt: number,
     };
   };
-  const plan = (pulls: PullSnapshot[], baseSha = root) => planBatch({ repo, baseSha, pulls });
+  const plan = (pulls: PullSnapshot[], baseSha = root, config?: QueueConfig) =>
+    planBatch({ repo, baseSha, pulls, ...(config ? { config } : {}) });
   const isAncestor = (sha: string, of: string) =>
     git("merge-base", "--all", sha, of).split("\n").includes(sha);
   const files = (sha: string) => git("ls-tree", "--name-only", sha).split("\n");
@@ -178,13 +179,110 @@ void test("ejects unmergeable heads with their stacks and plans the rest", (t) =
 
 void test("lists admitted pulls left out by the batch cap", (t) => {
   const { pull, plan } = fixture(t);
-  const urgent = { ...pull(5), labels: ["land-urgent"] };
-  const result = plan([pull(1), pull(2), pull(3), urgent]);
+  const urgent = { ...pull(10), labels: ["land-urgent"] };
+  const normals = Array.from({ length: 8 }, (_, index) => pull(index + 1));
+  const result = plan([...normals, urgent]);
   assert.deepEqual(
     result.entries.map((entry) => entry.number),
-    [5, 1, 2],
+    [10, 1, 2, 3, 4, 5, 6, 7],
   );
-  assert.deepEqual(result.overCap, [3]);
+  assert.deepEqual(result.overCap, [8]);
+});
+
+void test("backfills slots freed by a base conflict up to the batch cap", (t) => {
+  const { commit, pull, plan } = fixture(t);
+  const config = { ...DEFAULT_CONFIG, maxBatch: 3 };
+  const pulls = [pull(1), pull(2, "shared.txt"), pull(3), pull(4), pull(5)];
+  const result = plan(pulls, commit("shared.txt", "main moved\n"), config);
+  assert.deepEqual(
+    result.entries.map((entry) => entry.number),
+    [1, 3, 4],
+  );
+  assert.deepEqual(result.conflicts, [
+    { number: 2, action: "eject", reason: "conflicts-with-base", files: ["shared.txt"] },
+  ]);
+  assert.deepEqual(result.overCap, [5]);
+});
+
+void test("backfills slots freed by a batch conflict and its cascaded child", (t) => {
+  const { root, pull, plan } = fixture(t);
+  const config = { ...DEFAULT_CONFIG, maxBatch: 3 };
+  const pulls = [
+    pull(1, "shared.txt"),
+    pull(2, "shared.txt"),
+    pull(3, "f3.txt", "branch-2"),
+    pull(4),
+    pull(5),
+    pull(6),
+  ];
+  const result = plan(pulls, root, config);
+  assert.deepEqual(
+    result.entries.map((entry) => entry.number),
+    [1, 4, 5],
+  );
+  assert.deepEqual(result.conflicts, [
+    { number: 2, action: "defer", reason: "conflicts-with-batch", files: ["shared.txt"] },
+    { number: 3, action: "defer", reason: "ancestor-defer:#2", files: [] },
+  ]);
+  assert.deepEqual(result.overCap, [6]);
+});
+
+void test("backfills slots freed by a carried pull and its cascaded child", (t) => {
+  const { root, pull, plan } = fixture(t);
+  const config = { ...DEFAULT_CONFIG, maxBatch: 3 };
+  const inner = { ...pull(2), queuedAt: 2 };
+  const outer = { ...pull(1, "f1.txt", "main", inner.headSha), queuedAt: 1 };
+  const child = pull(3, "f3.txt", "branch-2");
+  const result = plan([outer, inner, child, pull(4), pull(5), pull(6)], root, config);
+  assert.deepEqual(
+    result.entries.map((entry) => entry.number),
+    [1, 4, 5],
+  );
+  assert.deepEqual(result.conflicts, [
+    { number: 2, action: "carried", reason: "carried-by-batch:#1", files: [] },
+    { number: 3, action: "defer", reason: "ancestor-carried:#2", files: [] },
+  ]);
+  assert.deepEqual(result.overCap, [6]);
+});
+
+void test("leaves an oversized stack whole in overCap and fills the last slot with a later single", (t) => {
+  const { root, pull, plan } = fixture(t);
+  const config = { ...DEFAULT_CONFIG, maxBatch: 3 };
+  const pulls = [pull(1), pull(2), pull(3), pull(4, "f4.txt", "branch-3"), pull(5), pull(6)];
+  const result = plan(pulls, root, config);
+  assert.deepEqual(
+    result.entries.map((entry) => entry.number),
+    [1, 2, 5],
+  );
+  assert.deepEqual(result.conflicts, []);
+  assert.deepEqual(result.overCap, [3, 4, 6]);
+});
+
+void test("cascades a root conflict in a stack taller than the cap and backfills from the next unit", (t) => {
+  const { commit, pull, plan } = fixture(t);
+  const config = { ...DEFAULT_CONFIG, maxBatch: 3 };
+  const pulls = [
+    pull(1, "shared.txt"),
+    pull(2, "f2.txt", "branch-1"),
+    pull(3, "f3.txt", "branch-2"),
+    pull(4, "f4.txt", "branch-3"),
+    pull(5),
+    pull(6),
+    pull(7),
+    pull(8),
+  ];
+  const result = plan(pulls, commit("shared.txt", "main moved\n"), config);
+  assert.deepEqual(
+    result.entries.map((entry) => entry.number),
+    [5, 6, 7],
+  );
+  assert.deepEqual(result.conflicts, [
+    { number: 1, action: "eject", reason: "conflicts-with-base", files: ["shared.txt"] },
+    { number: 2, action: "eject", reason: "ancestor-eject:#1", files: [] },
+    { number: 3, action: "eject", reason: "ancestor-eject:#1", files: [] },
+    { number: 4, action: "eject", reason: "ancestor-eject:#1", files: [] },
+  ]);
+  assert.deepEqual(result.overCap, [8]);
 });
 
 void test("ejects heads already in the base and marks ones the batch carries", (t) => {

@@ -3,10 +3,9 @@ import { readSync } from "node:fs";
 import process from "node:process";
 
 import type { SelectCapture } from "./commands/ops/discover.ts";
-import { standaloneHelpText } from "./commands/shared/standalone-help.ts";
+import { earlyAnswer } from "./commands/shared/early-answer.ts";
 import { dispatch, dispatchAndWait } from "./dispatcher.ts";
 import { contractStream } from "./encoding.ts";
-import { pythonOutputIsUtf8 } from "./host/text.ts";
 import { reviewStream } from "./reviews.ts";
 import { prepareBridgeArgv } from "./slice-router/bridge-discovery.ts";
 
@@ -58,6 +57,18 @@ async function lifecycleHook(): Promise<number> {
     // Fail open: a receiver failure never blocks the session.
   }
   return 0;
+}
+
+// `hook stop [--harness claude|codex|antigravity] [--status] < event.json`: AO_HOOK_STOP=off
+// skips all work. Always prints one JSON line (except --status) and exits 0 (fail-open).
+async function stopHook(): Promise<number> {
+  try {
+    const { runStopHookCli } = await import("./supervision/stop-hook.ts");
+    return await runStopHookCli(process.argv.slice(4), process.env);
+  } catch {
+    process.stdout.write("{}\n");
+    return 0;
+  }
 }
 
 // `hook pre-tool-use < event.json`: AO_CMD_GUARD=0 skips all work. Exit 2 blocks the call, so
@@ -123,11 +134,8 @@ async function runCommand(
     | undefined,
   native: boolean | undefined,
 ): Promise<number | undefined> {
-  const help = standaloneHelpText(argv);
-  if (help !== undefined && pythonOutputIsUtf8(process.env)) {
-    process.stdout.write(help);
-    return 0;
-  }
+  const early = earlyAnswer(argv);
+  if (early !== undefined) return early;
   const selectCapture = argv[0] === "select" ? {} : undefined;
   const done = await ported?.(argv, selectCapture);
   if (done !== undefined) return done;
@@ -205,6 +213,7 @@ function hook(): number | Promise<number> {
   const subcommand = process.argv[3];
   // Harness hooks: each loads its module lazily and always exits 0 unless the guard blocks (2).
   if (subcommand === "lifecycle") return lifecycleHook();
+  if (subcommand === "stop") return stopHook();
   if (subcommand === "pre-tool-use") return preToolUseHook();
   if (process.argv.length === 4) {
     if (subcommand === "probe") return probe();

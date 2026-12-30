@@ -3,6 +3,7 @@ import { join } from "node:path";
 
 import { strip, type YamlMap, type YamlValue } from "../../core/yaml.ts";
 import { parseTime, type Now } from "../../reviewer-selection/quota.ts";
+import { expandUser as sharedExpandUser } from "../shared/paths.ts";
 import { deferNow } from "../shared/result.ts";
 import { clearProvider, has, isMap, strOf } from "./probe-merge.ts";
 import * as sh from "./probe-sample-helpers.ts";
@@ -93,15 +94,13 @@ export function parseLiveProbeNow(raw: string | undefined, env: Env): { iso: str
   const s = iso.slice(-6, -5) === "-" ? -1 : 1;
   const off = s * (Number(iso.slice(-5, -3)) * 60 + Number(iso.slice(-2)));
   const ms = parseTime(iso, { ms: 0, offsetMinutes: off });
-  return ms === undefined ? deferNow("--now invalid") : { iso, now: { ms, offsetMinutes: off } };
+  if (ms === undefined) return deferNow("--now invalid");
+  const now: Now = { ms: Number(ms), offsetMinutes: off };
+  return { iso, now };
 }
 
 export function expandUser(raw: string, home: string): string {
-  if (!raw.startsWith("~")) return raw;
-  if (raw !== "~" && !raw.startsWith("~/")) deferNow("tilde");
-  let base = home;
-  while (base.endsWith("/")) base = base.slice(0, -1);
-  return `${base}${raw.slice(1)}` || "/";
+  return sharedExpandUser(raw, home) ?? deferNow("tilde");
 }
 
 export function yamlToPlain(v: YamlValue | undefined): unknown {

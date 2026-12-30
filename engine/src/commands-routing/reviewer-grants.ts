@@ -1,9 +1,15 @@
 // The emergency approvals as `orch_approvals.py` reads them for a reviewer: a standing grant, or one
-// conditioned on the call's complexity and risk, which prints a note when it does not apply. A grant
-// with an expiry or another condition defers; a standing one Python would drop grants nothing.
+// conditioned on the call's complexity and risk, which prints a note when it does not apply. Either
+// may end at a date; until a reset, or on another condition, it defers. One Python would drop grants
+// nothing.
 import { preference } from "../core/assets.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
-import { emergencyAccess, emergencyTarget } from "../reviewer-selection/emergency-grants.ts";
+import { pythonRegex } from "../parity/regex.ts";
+import {
+  emergencyAccess,
+  emergencyTarget,
+  unexpired,
+} from "../reviewer-selection/emergency-grants.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { deferNow } from "./types.ts";
 
@@ -12,7 +18,9 @@ const CHOICES: Record<string, readonly string[]> = {
   risk: ["low", "medium", "high"],
 };
 
-type Call = { complexity: string; risk: string };
+const YEAR = pythonRegex("^[0-9]{4}-");
+
+type Call = { complexity: string; risk: string; now: models.Now };
 
 export type Grants = {
   /** `_emergency_access` of a model one pool offers: whether the model may be picked, and the
@@ -51,10 +59,18 @@ function mismatch(when: YamlValue | undefined, call: Call): string | undefined {
   return undefined;
 }
 
+/** Whether a grant's date has passed, which Python drops without a note. */
+function lapsed(entry: YamlValue, now: models.Now): boolean {
+  if (!(entry instanceof Map) || !entry.has("until")) return false;
+  const until = entry.get("until");
+  if (typeof until !== "string" || !YEAR.test(until)) return deferNow("a pending grant");
+  return !unexpired(entry, until, now);
+}
+
 /** The target of a grant without a condition, or `undefined` where Python drops the entry. */
 function standing(entry: YamlValue, valid: (target: string) => boolean): string | undefined {
-  if (entry instanceof Map && entry.has("until")) deferNow("a pending grant");
-  if (entry instanceof Map && [...entry.keys()].some((key) => key !== "target")) return undefined;
+  if (entry instanceof Map && [...entry.keys()].some((key) => key !== "target" && key !== "until"))
+    return undefined;
   const target = entry instanceof Map ? entry.get("target") : entry;
   if (typeof target !== "string") return undefined;
   return valid(target) ? target : undefined;
@@ -67,12 +83,13 @@ export function emergencyGrants(assets: YamlMap, catalog: models.Catalog, call: 
   const targetOf = emergencyTarget(catalog);
   const off: { model: string; note: string }[] = [];
   for (const entry of entries) {
+    if (lapsed(entry, call.now)) continue;
     if (!(entry instanceof Map) || !entry.has("when")) {
       const target = standing(entry, targetOf.valid);
       if (target !== undefined) active.push(target);
       continue;
     }
-    if ([...entry.keys()].some((key) => key !== "target" && key !== "when"))
+    if ([...entry.keys()].some((key) => !["target", "when", "until"].includes(key)))
       deferNow("a pending grant");
     const target = entry.get("target");
     if (typeof target !== "string") return deferNow("a conditional grant target");

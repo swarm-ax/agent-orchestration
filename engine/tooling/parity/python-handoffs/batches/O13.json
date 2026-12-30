@@ -1,0 +1,10 @@
+{
+  "batch": "O13",
+  "owner": "lane-3",
+  "paths": [
+    "commands/board/board*",
+    "commands/board/issue-flow*",
+    "commands/board/nudge.ts",
+    "commands/board/friction-signal.ts"
+  ]
+}

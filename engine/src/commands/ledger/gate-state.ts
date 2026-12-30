@@ -1,11 +1,18 @@
 // `orch_gate_state.py` records and `<ledger>.gates.json`. The index lock is the SQLite lock file Python shares (`gatesLockPath`).
-import { closeSync, constants, fstatSync, openSync, readFileSync, statSync } from "node:fs";
 
 import { pythonRegex } from "../../parity/regex.ts";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  readDescriptor,
+  statSync,
+  readRegularFile,
+} from "../../regular-file.ts";
 import { JsonDecodeError, PyOSError } from "../landing/forge/errors.ts";
 import { pyDumpsCompact as compact } from "../landing/forge/executable.ts";
-import { isDict, pyJsonLoads } from "../landing/forge/py-json.ts";
-import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
+import { isDict, pyJsonLoads, type PyJson, type PyObject } from "../landing/forge/py-json.ts";
 import { sameItem, sortedText } from "../landing/forge/py-value.ts";
 import {
   boundedLock,
@@ -16,7 +23,7 @@ import {
   type SleepClock,
   type StateFiles,
 } from "../landing/forge/state-files.ts";
-import { deferNow } from "../shared/result.ts";
+import { Deferral, deferNow } from "../shared/result.ts";
 import {
   appendGate,
   gateDigest,
@@ -50,7 +57,7 @@ function readPlainIndex(index: string): Buffer {
     const info = fstatSync(fd);
     if (!info.isFile() || (info.mode & 0o444) === 0)
       deferNow("gate index is not a readable plain file");
-    return readFileSync(fd);
+    return readDescriptor(fd);
   } finally {
     closeSync(fd);
   }
@@ -64,7 +71,7 @@ function load(index: string, plain: boolean): PyJson | undefined {
     else {
       const info = statSync(index);
       if (!info.isFile() && !info.isDirectory()) deferNow("gate index is not a plain file");
-      bytes = readFileSync(index);
+      bytes = readRegularFile(index);
     }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
@@ -154,13 +161,14 @@ function withState(
     if (!isDict(entries) || state.size !== entries.size)
       ports.print("note: invalid gate index entries ignored");
     work(state);
-    if (state.size === 0) {
-      try {
-        files.unlink(index);
-      } catch (error) {
-        if (!(error instanceof PyFileNotFoundError)) throw error;
-      }
-    } else if (!sameItem(state, entries)) files.atomicText(index, `${compact(state)}\n`);
+    try {
+      if (state.size === 0) files.unlink(index);
+      else if (!sameItem(state, entries)) files.atomicText(index, `${compact(state)}\n`);
+    } catch (error) {
+      // The row may be on disk, so an errno `files` would defer on is Python's telemetry warning.
+      if (error instanceof Deferral) throw new PyOSError(error.message);
+      if (state.size > 0 || !(error instanceof PyFileNotFoundError)) throw error;
+    }
     return true;
   });
 }
@@ -188,10 +196,10 @@ export type Gate = {
   repo: () => string;
   now: () => { stamp: string; micros: number };
   inputs: () => PyJson;
-  inputDigest?: string;
+  inputDigest?: string | undefined;
   retryAfter: string | null;
   grants: PyObject;
-  manual?: string; // `passed(manual=...)`
+  manual?: string | undefined; // `passed(manual=...)`
 };
 
 function resolution(gate: Gate, previous: PyObject, current: string | null, now: number): string {

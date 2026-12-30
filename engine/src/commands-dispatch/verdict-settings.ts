@@ -8,7 +8,7 @@ import { resolver } from "../reviewer-selection/resolve.ts";
 import { modelSnapshotBase } from "../reviewer-selection/text.ts";
 import { skillFile } from "../skill-dir.ts";
 import { isAscii, isPrintable, pyStrip } from "./pycompat.ts";
-import { deferNow } from "./result.ts";
+import { deferNow, flagValue, type readArgs } from "./result.ts";
 
 const RUNG = pythonRegex(
   String.raw`^([A-Za-z0-9._-]+):([^@\s]+)@(none|low|medium|high|xhigh|max|ultra)\Z`,
@@ -32,7 +32,23 @@ export type Observed = Record<
   string | undefined
 >;
 
-export type FileObservation = { worker: string | undefined; catalog: Catalog };
+export function observedFlags(args: ReturnType<typeof readArgs>): Observed {
+  return {
+    provider: flagValue(args, "--provider"),
+    model: flagValue(args, "--model"),
+    effort: flagValue(args, "--effort"),
+    tier: flagValue(args, "--service-tier"),
+    executed: flagValue(args, "--executed-model"),
+  };
+}
+
+export type FileObservation = {
+  run: string | undefined;
+  supplied: string | undefined;
+  relaxed: boolean;
+  worker: string | undefined;
+  catalog: Catalog;
+};
 
 export type VerifiedSettings = {
   provider: string;

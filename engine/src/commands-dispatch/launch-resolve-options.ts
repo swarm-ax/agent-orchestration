@@ -2,6 +2,7 @@
 // offer validation for `orch launch` (LN-2, #618). Never reads or writes host state.
 import { badPairs } from "../commands-routing/inputs.ts";
 import type { SelectHost } from "../commands-routing/select-host.ts";
+import { PyFloat, type PyObject } from "../commands/landing/forge/py-json.ts";
 import { providerQuirk, UNPROVEN } from "../host/quirks.ts";
 import { pools, providerConfig, type Catalog } from "../reviewer-selection/entry.ts";
 import type { LaunchRubric } from "./launch-spec.ts";
@@ -138,4 +139,11 @@ export function validateRawOffers(
   }
   if (raw.length === 0) deferNow("available offers need validation");
   return raw;
+}
+
+/** The `capability` of one `score_breakdown` entry. */
+export function capabilityOf(scores: PyObject | undefined): number {
+  const score = scores?.get("capability");
+  if (score instanceof PyFloat) return score.value;
+  return typeof score === "number" ? score : deferNow("reviewer score needs Python");
 }

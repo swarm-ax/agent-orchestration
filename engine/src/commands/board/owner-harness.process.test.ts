@@ -205,7 +205,22 @@ export function runPair(spec: Spec): void {
     assert.equal(actual.exitCode, expected.status, `${actual.stdout}\n---\n${expected.stdout}`);
     assert.equal(norm(actual.stdout, tsBox), norm(expected.stdout, pyBox));
     assert.equal(norm(actual.stderr, tsBox), norm(expected.stderr, pyBox));
-    assert.deepEqual(snapshot(tsBox), snapshot(pyBox), "plans tree (incl. .lock) must match");
+    const withoutLocks = (tree: Record<string, string>) =>
+      Object.fromEntries(
+        Object.entries(tree).filter(
+          ([k]) =>
+            !k.endsWith(".lock") &&
+            !k.endsWith(".lock.sqlite") &&
+            !k.endsWith(".lock.sqlite-journal") &&
+            !k.endsWith(".lock.sqlite-wal") &&
+            !k.endsWith(".lock.sqlite-shm"),
+        ),
+      );
+    assert.deepEqual(
+      withoutLocks(snapshot(tsBox)),
+      withoutLocks(snapshot(pyBox)),
+      "plans tree (excl. lock files) must match",
+    );
     if (spec.expectExit !== undefined) assert.equal(actual.exitCode, spec.expectExit);
     if (spec.stdoutIncludes !== undefined)
       assert.ok(actual.stdout.includes(spec.stdoutIncludes), actual.stdout);

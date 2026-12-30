@@ -64,6 +64,29 @@ const denied = (_work: string, sandbox: string) => {
 };
 
 const cases: Case[] = [
+  ...[[], ["--full"], ["--check"], ["--review-required", "yes"]].flatMap((mode) =>
+    [["--repo-dir", "."], ["--repo-dir=."]].map((repo) => ({
+      name: `checkout alias ${repo.join(" ")} ${mode.join(" ")}`,
+      files: LINKED,
+      args: [...repo, ...mode],
+      says: mode.includes("--check") ? VALID : "",
+      exits: 0,
+    })),
+  ),
+  {
+    name: "checkout alias with a missing directory defers without writes",
+    args: ["--repo-dir", "missing"],
+    says: "",
+    exits: 2,
+    defers: "--repo is not a directory",
+  },
+  {
+    name: "checkout aliases repeated defer without writes",
+    args: ["--repo", ".", "--repo-dir", "."],
+    says: "",
+    exits: 0,
+    defers: "repeated flag",
+  },
   catalog("readable", "models:\n  - id: local-1\n    family: other\n", {
     says: VALID,
     exits: 0,

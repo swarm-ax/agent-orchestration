@@ -421,6 +421,98 @@ class UnitShards(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(self.selected(path, "tests/test_alpha.py"), self.all_shards)
 
+    def test_tooling_prefix_standalone_and_explicit_overrides(self):
+        engine = "eng" + "ine"
+        for standalone in (f"{engine}/tooling/new-helper.ts", f"{engine}/tooling/nested/new.test.ts"):
+            with self.subTest(standalone=standalone):
+                self.assertEqual(unit_shards.engine_tests(standalone), set())
+                self.assertEqual(self.selected(standalone), [])
+        for path, expected in (
+            (f"{engine}/tooling/land-queue/cli.ts", {"test_release_land_queue"}),
+            (f"{engine}/tooling/engine-marker.ts", unit_shards.MARKER_TESTS),
+            (f"{engine}/tooling/bridge_checks.py", {"test_engine_workflow", "test_engine_oracle"}),
+            (f"{engine}/tooling/projection-parity.ts", {"test_projection_vectors", "test_runtime_evidence"}),
+            (f"{engine}/tooling/guard/run.sh", {"test_repo"}),
+        ):
+            with self.subTest(override=path):
+                self.assertEqual(unit_shards.engine_tests(path), expected)
+        self.assertFalse(unit_shards.engine_reader_covered("tools/new.py", f"{engine}/tooling/new-helper.ts"))
+        for unknown in (f"{engine}/src/unknown.ts", f"{engine}/unknown.ts"):
+            with self.subTest(unknown=unknown):
+                self.assertIsNone(unit_shards.engine_tests(unknown))
+
+    def test_parallel_tooling_and_knip_fragment_prs_merge_cleanly(self):
+        engine = "eng" + "ine"
+        git_env = {
+            **os.environ,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_AUTHOR_NAME": "t",
+            "GIT_AUTHOR_EMAIL": "t@example.invalid",
+            "GIT_COMMITTER_NAME": "t",
+            "GIT_COMMITTER_EMAIL": "t@example.invalid",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+
+            def git(*args, check=True):
+                return subprocess.run(
+                    ["git", "-C", repo, *args],
+                    env=git_env,
+                    check=check,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+
+            git("init", "-q", "-b", "main")
+            (repo / "tools").mkdir()
+            (repo / engine / "knip.d").mkdir(parents=True)
+            (repo / "tools/unit_shards.py").write_text("# base\n", encoding="utf-8")
+            (repo / engine / "knip.json").write_text("{}\n", encoding="utf-8")
+            git("add", "-A")
+            git("commit", "-qm", "base")
+
+            git("checkout", "-q", "-b", "pr-a", "main")
+            (repo / engine / "tooling").mkdir(parents=True, exist_ok=True)
+            (repo / engine / "knip.d").mkdir(parents=True, exist_ok=True)
+            (repo / engine / "tooling/pr-a.ts").write_text("export const a = 1;\n", encoding="utf-8")
+            (repo / engine / "knip.d/pr-a.json").write_text(
+                json.dumps({"entry": ["tooling/pr-a.ts!"]}) + "\n", encoding="utf-8"
+            )
+            git("add", "-A")
+            git("commit", "-qm", "pr-a")
+
+            git("checkout", "-q", "-b", "pr-b", "main")
+            (repo / engine / "tooling").mkdir(parents=True, exist_ok=True)
+            (repo / engine / "knip.d").mkdir(parents=True, exist_ok=True)
+            (repo / engine / "tooling/pr-b.ts").write_text("export const b = 2;\n", encoding="utf-8")
+            (repo / engine / "knip.d/pr-b.json").write_text(
+                json.dumps({"entry": ["tooling/pr-b.ts!"]}) + "\n", encoding="utf-8"
+            )
+            git("add", "-A")
+            git("commit", "-qm", "pr-b")
+
+            merged = git("merge-tree", "--write-tree", "pr-a", "pr-b", check=False)
+            self.assertEqual(merged.returncode, 0, merged.stdout + merged.stderr)
+            merged_tree = merged.stdout.strip().splitlines()[0]
+            merged_files = set(git("ls-tree", "-r", "--name-only", merged_tree).stdout.splitlines())
+            added_paths = (
+                f"{engine}/tooling/pr-a.ts",
+                f"{engine}/tooling/pr-b.ts",
+                f"{engine}/knip.d/pr-a.json",
+                f"{engine}/knip.d/pr-b.json",
+            )
+            self.assertLessEqual(set(added_paths), merged_files)
+            hotspots = {"tools/unit_shards.py", f"{engine}/knip.json"}
+            for branch in ("pr-a", "pr-b"):
+                changed = set(git("diff", "--name-only", "main", branch).stdout.splitlines())
+                self.assertEqual(changed & hotspots, set(), branch)
+            for path in added_paths:
+                with self.subTest(path=path):
+                    self.assertEqual(unit_shards.engine_tests(path), set())
+                    self.assertEqual(self.selected(path), [])
+
     def test_metadata_and_gate_fixtures_use_audited_modules(self):
         for path, modules in (
             (".claude-plugin/plugin.json", unit_shards.RELEASE_TESTS),

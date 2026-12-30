@@ -18,7 +18,7 @@ import { REVIEW_OPTION_CHECKS } from "./round-options.ts";
 /** The `Review-options` globs, whose checks need the High risk parser. */
 const GLOBS = ["auto_activating_exclude", "hygiene_paths"];
 /** The keys of orch_policy_schema's `_PROCESS_MAPS`, and the nested options `project_options` keeps. */
-const PROCESS_MAPS: Readonly<Record<string, string>> = {
+export const PROCESS_MAPS: Readonly<Record<string, string>> = {
   Context: "refresh_tokens refresh_percent",
   Usage: "flag_unapproved_fast",
   Ledger:
@@ -45,7 +45,7 @@ const PROCESS_MAPS: Readonly<Record<string, string>> = {
     "max_groups_per_day min_gap_hours bypass_severity reservation_hours hold_dedupe_minutes " +
     "cap_exempt_severity",
 };
-const NESTED: Readonly<Record<string, string>> = {
+export const NESTED: Readonly<Record<string, string>> = {
   "Board.state_prefixes": "needs-owner in-progress pending done blocked",
   "Priority.thresholds": "P0 P1 P2",
   "Supervision.child_health": "window_hours cap_closures repeat_friction escalations",
@@ -181,12 +181,20 @@ export function projectOptions(root: string, strict: boolean): Readonly<Record<s
 
 const VERSION = pythonRegex(String.raw`\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z`);
 /** `installed_version`: components compared by digit count, then as text. */
-const version = (text: string): readonly string[] | undefined =>
+export const version = (text: string): readonly string[] | undefined =>
   VERSION.exec(text)
     ?.slice(1)
     .map((part) => `${String(part.length).padStart(4, "0")}:${part}`);
-const older = (left: readonly string[], right: readonly string[]): boolean =>
+export const older = (left: readonly string[], right: readonly string[]): boolean =>
   left.join(" ") < right.join(" ");
+
+export function repairMinimum(policy: Policy): string {
+  const source = policy.source ?? "AGENTS.md";
+  const edit = policy.fields.has("Skill-version")
+    ? "replace the Skill-version declaration with one"
+    : "keep one";
+  return `edit ${source}: ${edit} '- Skill-version: >=X.Y.Z' line using the required release numbers`;
+}
 
 /** `report_compatibility(root, gate=True)`: the hold, else undefined; it prints no warning here. */
 export function compatibility(root: string, env?: NodeJS.ProcessEnv): string | undefined {
@@ -204,11 +212,7 @@ export function policyCompatibility(policy: Policy): string | undefined {
     policy.invalidFields.has("Skill-version") ||
     (declared !== undefined && minimum === undefined)
   ) {
-    const source = policy.source ?? "AGENTS.md";
-    const edit = policy.fields.has("Skill-version")
-      ? "replace the Skill-version declaration with one"
-      : "keep one";
-    return `edit ${source}: ${edit} '- Skill-version: >=X.Y.Z' line using the required release numbers`;
+    return repairMinimum(policy);
   }
   if (minimum === undefined) return undefined;
   const installed = version(orDefer(skillVersion, "the installed version needs Python"));

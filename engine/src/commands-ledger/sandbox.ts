@@ -1,7 +1,8 @@
+import { statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
 import { isAbsent, requireNoAssetsOrLedger } from "../commands/shared/sandbox.ts";
-import type { LedgerEnv } from "./types.ts";
+import { deferNow, type LedgerEnv } from "./types.ts";
 
 export { isAbsent };
 
@@ -23,3 +24,16 @@ export function isMissingPath(env: LedgerEnv, path: string): boolean {
 
 /** `resolve` drops `x/..` as text; the oracle opens the path, where `x` may be a link or absent. */
 export const climbs = (path: string): boolean => path.split("/").includes("..");
+
+/** True when a directory flag names a missing or non-directory path; `~`, `..`, and I/O errors defer. */
+export function isInvalidDir(env: LedgerEnv, dir: string, label: string): boolean {
+  if (dir === "") return false;
+  if (dir.startsWith("~") || climbs(dir)) deferNow(`${label} needs Python`);
+  try {
+    return !statSync(resolve(env.cwd, dir)).isDirectory();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return true;
+    return deferNow(`${label} unreadable`);
+  }
+}

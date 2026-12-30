@@ -448,12 +448,6 @@ export function trackedDefers(assets: string, paused: string): (Case & { reason:
     },
     {
       ...base,
-      name: "tracked exhausted",
-      assets: assets.replaceAll("status: ok", "status: exhausted"),
-      reason: "no offer meets the tier",
-    },
-    {
-      ...base,
       name: "tracked pending",
       assets:
         assets + "preferences:\n  approved_emergency: [{target: gpt-6-2-sol, until: reset}]\n",

@@ -63,11 +63,9 @@ void test("SLICE_B_COMMANDS contains scope and review-round and PORTED_COMMANDS 
   assert.ok(PORTED_COMMANDS.includes("scope"));
   assert.ok(PORTED_COMMANDS.includes("review-round"));
   assert.equal(isSliceBNative("scope"), true);
-  assert.equal(isSliceBNative("review-round"), false);
-  assert.deepEqual(dispatchSliceBNative("review-round", ["--ref", "PR-1"], ctx()), {
-    status: "defer",
-    reason: "not carried by the native binary",
-  });
+  assert.equal(isSliceBNative("review-round"), true);
+  assert.equal(isSliceBNative("select"), false);
+  assert.equal(dispatchSliceBNative("review-round", ["--help"], ctx()).status, "handled");
   assert.deepEqual(dispatchSliceBNative("scope", ["--base", repo.base], ctx()), {
     status: "handled",
     exitCode: 0,
@@ -76,7 +74,7 @@ void test("SLICE_B_COMMANDS contains scope and review-round and PORTED_COMMANDS 
   });
 });
 
-void test("native review-round only answers a plain text inspection and respects runtime pins", () => {
+void test("native review-round answers text inspection, delegates other forms, and respects runtime pins", () => {
   const command = "review-round";
   const native = ctx({ nodeAvailable: false });
   const forms = [
@@ -99,7 +97,7 @@ void test("native review-round only answers a plain text inspection and respects
     ["--ref", "PR-1", "--text-only", "--selection", "selection-1"],
     ["--ref", "PR-1", "--text-only", "--run-id", "review-1"],
   ]) {
-    assert.equal(isSliceBNative(command, argv), false);
+    assert.equal(isSliceBNative(command, argv), true);
     assert.equal(dispatchSliceBNative(command, argv, native).status, "defer");
   }
   for (const pin of ["python", "node"]) {

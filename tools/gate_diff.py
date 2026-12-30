@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 import zipfile
 
-from . import behaviour, gate_diff_worker, gate_observations
+from . import behaviour, behaviour_git, gate_diff_worker, gate_observations
 from .gate_diff_paths import SKILL, STORIES, git, replay_needed as replay_needed, replay_path as replay_path
 from .repo_golden import action_parts
 
@@ -98,7 +98,12 @@ class History:
         ancestor = self.commit_history(story, policy)
         behaviour.fixture_target(self.repo, self.env, self.base, configure=False)
         topology = story["topology"]
-        self.names = {topology["merge_base"]: self.base, topology["head"]: self.head}
+        self.names = {}
+        if union := topology.get("union_rebase"):
+            versions = behaviour_git.fixture_union_rebase(self.repo, self.env, self.base)
+            self.base, self.head = versions["old_base"], versions["old_head"]
+            self.names.update({name: versions[field] for field, name in union.items()})
+        self.names.update({topology["merge_base"]: self.base, topology["head"]: self.head})
         if ancestor:
             self.names["A"] = ancestor
         self.ref = story["ref"]
@@ -238,6 +243,9 @@ class History:
         elif kind == "automatic-merge":
             updates = behaviour.fixture_automatic_merges(self.repo, self.env, self.base, self.head, event.get("count", 1))
             self.base, self.head = updates[-1]
+        elif kind == "rebase" and event.get("defined_range"):
+            self.base = self.names[event["base"]]
+            self.git("checkout", "--detach", self.names[event["head"]])
         elif kind == "rebase":
             self.git("checkout", "--detach", self.base)
             path = self.repo / event["base"]
@@ -559,7 +567,8 @@ def replay_story(root, tree, story, *, existing=False, invoke=None, baseline=Non
 
 
 def behaviour_scenarios(root, *, invoke=None):
-    paths = (root / STORIES / (name + ".json") for name in ("rebased-resolves", "finding-adjudication", "candidate-manifest-bind"))
+    names = ("rebased-resolves", "finding-adjudication", "candidate-manifest-bind", "post-cap-union-conflict")
+    paths = (root / STORIES / (name + ".json") for name in names)
     return [(path.stem, behaviour_scenario(root, path, invoke=invoke)) for path in paths if path.is_file()]
 
 

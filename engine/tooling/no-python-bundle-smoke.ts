@@ -1,4 +1,4 @@
-// Runs the committed Node fallback bundle where no Python interpreter exists (#842 N5).
+// Runs a Node fallback bundle (build-node-bundle.ts) where no Python interpreter exists (#842 N5).
 // Self-check verifies interpreter absence first; snapshots verify no writes outside sandbox HOME.
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import * as fs from "node:fs";
@@ -19,7 +19,7 @@ import {
 } from "./no-python-bundle-smoke-cases.ts";
 
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/u, "");
-const USAGE = "Usage: node engine/tooling/no-python-bundle-smoke.ts [--bundle P] [--launcher P]";
+const USAGE = "Usage: node engine/tooling/no-python-bundle-smoke.ts --bundle P [--launcher P]";
 const MIN_TOOLS =
   "sh bash dirname readlink uname stat cat grep sed awk cut tr wc mktemp mv rm mkdir rmdir chmod cp ln touch date find env id busybox sha256sum shasum sleep head tail";
 const DEFAULT_TIMEOUT_MS = 20_000;
@@ -63,7 +63,7 @@ function timeoutFor(timeouts: TimeoutConfig, scope: string): number {
 
 function parseArgs(argv: readonly string[]): { bundle: string; launcher: string; help: boolean } {
   const res = {
-    bundle: join(repoRoot, "skills/agent-orchestration/scripts/engine.mjs"),
+    bundle: "",
     launcher: join(repoRoot, "skills/agent-orchestration/scripts/orch"),
     help: argv.includes("--help") || argv.includes("-h"),
   };
@@ -73,6 +73,7 @@ function parseArgs(argv: readonly string[]): { bundle: string; launcher: string;
       throw new Error(`Invalid arg\n${USAGE}`);
     res[a === "--bundle" ? "bundle" : "launcher"] = resolve(v);
   }
+  if (!res.help && res.bundle === "") throw new Error(`--bundle is required\n${USAGE}`);
   return res;
 }
 

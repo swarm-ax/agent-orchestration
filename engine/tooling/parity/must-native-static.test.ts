@@ -53,9 +53,9 @@ void test("known native wiring and gap rows stay consistent", () => {
 });
 
 void test("a new handled form excluded from native needs a gap", () => {
-  const row = { args: ["review-round", "--new-form"], expect: "handled" };
+  const row = { args: ["unwired-command", "--new-form"], expect: "handled" };
   assert.deepEqual(problems([...readRows(), row], readGaps()), [
-    'missing gap: ["review-round","--new-form"]',
+    'missing gap: ["unwired-command","--new-form"]',
   ]);
 });
 

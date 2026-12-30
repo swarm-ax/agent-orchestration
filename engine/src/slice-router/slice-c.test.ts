@@ -396,10 +396,13 @@ void test("an explicit assets path reaches the ops handlers; a --assets flag sti
     const usage = (argv: string[], over: Partial<SliceCContext>) =>
       dispatchSliceC("usage", ["--from", "manual", ...argv], ctx(over));
     // route.env points at a.yaml (telemetry off); the explicit path says on, so the handler gets past
-    // the telemetry check and defers on the missing run identity.
+    // the telemetry check and handles the missing run identity.
     assert.deepEqual(usage([], { assetsPath: on }), {
-      status: "defer",
-      reason: "the run identity needs Python",
+      status: "handled",
+      exitCode: 1,
+      stdout:
+        "action: pass --run-id and --role for a single run, --sessions for bulk Claude or Codex, or --input without --run-id for bulk T3\n",
+      stderr: "",
     });
     assert.equal(usage([], {}).status, "handled");
     assert.equal(usage(["--assets", join(dir, "a.yaml")], { assetsPath: on }).status, "handled");
@@ -415,7 +418,8 @@ void test("an explicit assets path reaches the ops handlers; a --assets flag sti
       cwd: dir,
       assetsPath: on,
     });
-    assert.equal(kept.status, "defer");
+    assert.equal(kept.status, "handled");
+    assert.equal(kept.exitCode, 1);
   });
 });
 

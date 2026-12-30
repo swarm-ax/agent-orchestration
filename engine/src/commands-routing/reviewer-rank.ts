@@ -12,15 +12,16 @@ import {
   catalogSkip,
   COSTS,
   dispatchRef,
-  EFFORTS,
   POLICIES,
+  precedence,
   quota,
   type Context,
   type Row,
   type Scan,
 } from "./rank.ts";
 import { sameFamily, stageOf, supersede } from "./reviewer-identity.ts";
-import { nextReset, pacing, partitions } from "./reviewer-pacing.ts";
+export { sameFamily };
+import { pacing, partitions } from "./reviewer-pacing.ts";
 import { requireDefaults, scores, spendsSpare, viewed, type View } from "./reviewer-view.ts";
 import type { SelectHost } from "./select-host.ts";
 import { deferNow } from "./types.ts";
@@ -36,6 +37,10 @@ export type RankCall = {
   coordination?: string;
   taskFloor?: number;
   untracked?: boolean;
+  /** Only ranking-context notes survive replacement of the baseline pick. */
+  overrideBaseline?: boolean;
+  /** Ends the command when no offer meets the tier; returns to leave the answer to Python. */
+  onEmpty?: (offers: ReturnType<typeof scanItemOffers>) => void;
 };
 
 /**
@@ -60,6 +65,7 @@ export type Pick = {
   notes: string[];
   action: string;
   hasCooldown?: boolean;
+  hasSkipNotes?: boolean;
 };
 
 /** `selection_exclusions` lists every reason, counted or not. */
@@ -122,28 +128,6 @@ function exclude(scan: Scanned, category: string, offer: Excluded): void {
   scan.excluded.set(category, seen.add(JSON.stringify([id, group])));
 }
 
-type Sorted = {
-  group: YamlMap | undefined;
-  policy: string;
-  state: string;
-  nearFloor: boolean;
-  cost: number;
-  best: { effort: string; score: number };
-};
-
-/** `_precedence_key` with no adjustment, which only calibration or `quota.pacing: on` adds. */
-function precedence(context: Context, found: Model, pool: YamlMap, offer: Sorted): number[] {
-  const { group, policy, state, nearFloor, cost, best } = offer;
-  const low = state === "low" && context.paced && pool.get("manual_reset") !== true;
-  const weak = context.paced && (found.get("confidence") === "low" || nearFloor);
-  const ending = models.modelPolicy(pool, "", undefined, group, context.avoid) === "ending";
-  // ui, family, low quota, weak, policy, evidence, expiring, cost, effort, reset, superseded, score.
-  const key = [0, 0, Number(low), Number(weak), POLICIES.indexOf(policy), 0, 1, cost];
-  key.push(EFFORTS.indexOf(best.effort), nextReset(pool, group, ending, context.now), 0);
-  key.push(best.score);
-  return key;
-}
-
 type Eligible = NonNullable<ReturnType<typeof quota>> & {
   provider: string;
   mid: string;
@@ -199,9 +183,6 @@ export function consider(ranking: Ranking, scan: Scanned, pair: string): void {
   const offer = eligible(ranking, scan, pair);
   if (offer === undefined) return;
   const { provider, mid, found, pool, group, state } = offer;
-
-  if (ranking.untracked !== true && ranking.author === undefined && state !== "ok")
-    deferNow("implementer quota status");
   const spare = spendsSpare(context.assets, pool);
   const cost = COSTS.indexOf(found.get("cost") as string);
   if (cost < 0) deferNow("model cost");
@@ -243,7 +224,7 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
   const { assets: given, shared, poolId, rows } = viewed(host.assets, host.rows);
   models.checkView(given);
   const worker = implementing && call.coordination === undefined;
-  const task = { complexity: call.complexity, risk: call.risk };
+  const task = { complexity: call.complexity, risk: call.risk, now };
   const grants = requireDefaults(given, catalog, task, call.untracked, worker);
   const assets = cooled(given, rows, resolve, now);
   const hasCooldown = assets !== given;
@@ -269,7 +250,10 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
     avoid: models.avoidMatch(assets, resolve),
     author,
   };
-  const granted = grants.resetNotes(call.available, shared, resolve);
+  const granted =
+    call.overrideBaseline === true
+      ? new Set<string>()
+      : grants.resetNotes(call.available, shared, resolve);
   if (author !== undefined)
     for (const line of grants.skipped(author.get("id") as string)) granted.add(line);
   const previewGrants: PreviewGrant[] = [];
@@ -305,6 +289,18 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
   };
 }
 
+export function overrideOffers(
+  call: RankCall,
+  host: SelectHost,
+): ReturnType<typeof scanItemOffers> {
+  const result = scanItemOffers(call, host, call.implementer === "");
+  const row = result.scan.rows[0];
+  // A cross-family reviewer cannot weaken the baseline's independence.
+  if (result.author !== undefined && (row === undefined || stageOf(result.author, row.model) !== 1))
+    deferNow("override target needs Python");
+  return result;
+}
+
 export function implementerOffers(
   call: RankCall,
   host: SelectHost,
@@ -314,11 +310,8 @@ export function implementerOffers(
 
 function rank(call: RankCall, host: SelectHost): Pick {
   const { catalog } = host;
-  const { author, shared, poolId, assets, rt, hasCooldown, scan, meet } = scanItemOffers(
-    call,
-    host,
-    false,
-  );
+  const offers = scanItemOffers(call, host, false);
+  const { author, shared, poolId, assets, rt, hasCooldown, scan, meet } = offers;
   if (author === undefined) return deferNow("unknown implementer");
   const sorted = [...meet];
   const order = (rows: Row[]) => {
@@ -357,16 +350,23 @@ function rank(call: RankCall, host: SelectHost): Pick {
       scoreBreakdown,
       provisional: false,
       quotaReasonMask: mask,
-      notes: [
-        ...spareAdvisory(scan, winner?.pair === row.pair ? paceAdvice(meet, row, order) : []),
-        ...noteLines(scan.notes.filter(([, why]) => why.startsWith("over pace: "))),
-        ...sameFamily(stage, native, rt),
-        ...scan.granted,
-      ],
+      notes:
+        call.overrideBaseline === true
+          ? [...scan.granted]
+          : [
+              ...spareAdvisory(scan, winner?.pair === row.pair ? paceAdvice(meet, row, order) : []),
+              ...noteLines(scan.notes.filter(([, why]) => why.startsWith("over pace: "))),
+              ...sameFamily(stage, native, rt),
+              ...scan.granted,
+            ],
       action: `dispatch reviewer ${dispatchRef(row)} now${fresh}`,
       ...(hasCooldown ? { hasCooldown } : {}),
+      ...(scan.notes.some(([, why]) => !why.startsWith("over pace: "))
+        ? { hasSkipNotes: true }
+        : {}),
     };
   }
+  call.onEmpty?.(offers);
   return deferNow("no reviewer meets the tier");
 }
 

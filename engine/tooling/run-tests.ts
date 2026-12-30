@@ -18,6 +18,7 @@ import {
 } from "./run-test-files.ts";
 import { withScratchDir } from "./scratch-dir.ts";
 import { recoverTestFiles, startTestRecovery, type FileResult } from "./test-recovery.ts";
+import { loadProcessWeights } from "./test-timing/process-weights.ts";
 
 const ENGINE_TEST_SCRATCH_BYTES = 256 * 2 ** 20;
 
@@ -81,10 +82,24 @@ export const EXCLUSIVE_TESTS = new Set([
 export const DEFAULT_PROCESS_WEIGHT = 4;
 // Hosted CI duration estimates in seconds, keyed by engine-relative test path.
 // Durations that round to zero use 0.1 s so these files contribute to shard balance.
-const processWeightSeconds = JSON.parse(
-  readFileSync(new URL("./test-timing/process-weights.json", import.meta.url), "utf8"),
-) as Record<string, number>;
-export const processWeights = new Map(Object.entries(processWeightSeconds));
+let loadedProcessWeights: Map<string, number> | undefined;
+function getProcessWeights(): Map<string, number> {
+  loadedProcessWeights ??= loadProcessWeights(undefined, {
+    disallowedKeys: new Set([...NATIVE_TESTS, ...EXCLUSIVE_TESTS]),
+  }).weights;
+  return loadedProcessWeights;
+}
+export const processWeights: Map<string, number> = new Proxy(new Map<string, number>(), {
+  get(_target, prop) {
+    const map = getProcessWeights();
+    const value: unknown = Reflect.get(map, prop, map);
+    if (typeof value === "function") {
+      return (...args: unknown[]) =>
+        Reflect.apply(value as (...inner: unknown[]) => unknown, map, args);
+    }
+    return value;
+  },
+});
 
 function processWeight(path: string): number {
   return processWeights.get(normalizeEnginePath(path)) ?? DEFAULT_PROCESS_WEIGHT;
@@ -119,7 +134,12 @@ export function processShard(paths: string[], shard: string | undefined): string
   // The input is sorted by path; stable sorting and first-bucket ties keep the split repeatable.
   weighted.sort((a, b) => b.weight - a.weight);
   for (const { path, weight } of weighted) {
-    const bucket = buckets.reduce((best, next) => (next.weight < best.weight ? next : best));
+    const bucket = buckets.reduce((best, next) =>
+      next.weight < best.weight ||
+      (next.weight === best.weight && next.paths.length < best.paths.length)
+        ? next
+        : best,
+    );
     bucket.paths.push(path);
     bucket.weight += weight;
   }
@@ -226,6 +246,9 @@ async function withTestSession(
     withScratchDir("ao-engine-", ENGINE_TEST_SCRATCH_BYTES, async (scratch) => {
       const env = {
         ...process.env,
+        T3_ACP_MCP_ENDPOINT: undefined,
+        T3_ACP_MCP_NODE: undefined,
+        T3_ACP_MCP_CALL: undefined,
         PATH: keepEngineBin ? process.env.PATH : testPath(process.env.PATH),
         // A harness may export its own engine choice; a test names the engine it needs.
         AO_ENGINE: undefined,
@@ -290,6 +313,8 @@ async function runTests(values: GroupArgs) {
           logDuration,
           sampler !== null,
           ledgerBurstTest,
+          false,
+          label !== "unit",
         );
         failed.push(...results.filter((result) => result.failed));
         if (logDuration && Date.now() - started >= 420_000) {

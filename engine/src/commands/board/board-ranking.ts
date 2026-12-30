@@ -105,11 +105,11 @@ function recurringItems(
         : `${repo ?? "None"}#${n}`;
       return recurringItem(label, item, item.score, false);
     });
-  for (const [signature, signal] of signals) {
-    if (signal.windowCount < (signal.closedRef ? 1 : Math.min(2, threshold))) continue;
+  signals.forEach((signal, signature) => {
+    if (signal.windowCount < (signal.closedRef ? 1 : Math.min(2, threshold))) return;
     const score = weightedEvidence(weights, signal.recurrence, 0, 0, 0);
     result.push(recurringItem(signature, signal, score, true));
-  }
+  });
   return result.sort(
     (a, b) =>
       b.score - a.score ||
@@ -291,7 +291,11 @@ export function boardRanking(input: BoardRankingInput): BoardRankingResult {
       deferNow("board ranking plan states need Python");
     const cache = decodeForgeCache(input.forgeCache, input.now, config.prefs.forgeCacheTtlSeconds);
     const repo = forgeRepo(input.flags?.repo ?? null) ?? "";
-    const identity = new BacklogIdentity(repo, config.aliases, cache.states);
+    const identity = new BacklogIdentity(
+      repo,
+      config.aliases,
+      cache.states.map((s) => ({ repo: s.repo, number: s.number, state: s.state, fresh: s.fresh })),
+    );
     return projectRanking(input, config, cache, identity);
   } catch (error) {
     if (error instanceof UnsupportedBacklog) deferNow(error.message);

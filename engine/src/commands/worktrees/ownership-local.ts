@@ -1,27 +1,24 @@
-import { lstatSync, readdirSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { loadAssets, type AssetsLoad } from "../../core/assets.ts";
+import type { AssetsLoad } from "../../core/assets.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import {
+  cells as tableCells,
   currentHeading,
   decode,
+  endMarker,
+  itemId,
   parseTable,
+  startMarker,
   visiblePlanLines,
+  type Table,
 } from "../../plan-catalog/boundary.ts";
 import { readReceipts } from "../../plan-catalog/receipts.ts";
 import { stateKind, type StatePrefixes } from "../../plan-catalog/states.ts";
 import { aliasRepo, repoAliases, type Aliases } from "../landing/identity.ts";
-import { ledgerLines } from "../ledger/reader.ts";
-import {
-  bytes,
-  locators,
-  object,
-  planPrefixes,
-  text,
-  type Claim,
-  type Row,
-} from "./ownership-source.ts";
+import { proseLines } from "./ownership-prose.ts";
+import { bytes, locators, planPrefixes, text, type Claim, type Row } from "./ownership-source.ts";
 
 const repoHeader = pythonRegex(
   String.raw`^[ \t]*(?:[-*] )?(?:repo|repository|forge repo):[ \t]*(.*)$`,
@@ -30,7 +27,16 @@ const repoHeader = pythonRegex(
 const pullUrl = pythonRegex(
   String.raw`https?://([^/]+)/(.+?)/(?:pull|-/merge_requests)/([1-9]\d*)\b`,
 );
+const forgeUrl = pythonRegex(
+  String.raw`https?://([^/\s]+)/([^\s)\]|,]+?)/(?:pull|issues|-/issues|-/merge_requests)/[1-9]\d*`,
+  "g",
+);
 const receiptSuffix = ".dispatch.json";
+const nextFailure = "\nownership: plans: ";
+// Indented code: its `Repo:` lines, links and markers are examples.
+const indented = pythonRegex(String.raw`^(?: {4}| {0,3}\t)`);
+// A marker comment on its own line, even a malformed one; prose quotes and code blocks are not.
+const standaloneMarker = pythonRegex(String.raw`^ {0,3}<!--\s*orch:items\b`);
 function belongs(value: unknown, repo: string): boolean {
   if (!text(value)) return true;
   const name = value
@@ -40,7 +46,7 @@ function belongs(value: unknown, repo: string): boolean {
   return [repo.toLowerCase(), parts.slice(1).join("/"), parts.at(-1)].includes(name);
 }
 const repoSuffix = pythonRegex(String.raw`(?:\.git)?/+\Z|\.git\Z`);
-function repoMatcher(repository: string, aliases: Aliases): (value: unknown) => boolean {
+export function repoMatcher(repository: string, aliases: Aliases): (value: unknown) => boolean {
   const repo = repository.replace(repoSuffix, "");
   const target = aliasRepo(repo, aliases) ?? repo;
   return (value) => {
@@ -53,13 +59,15 @@ function repoMatcher(repository: string, aliases: Aliases): (value: unknown) => 
     );
   };
 }
-function activeClaims(rows: Row[], id: string, repo: string): Claim[] {
-  const located = rows.filter(({ path, admin_dir, branch, pr }) =>
+export const located = (rows: Row[]): Row[] =>
+  rows.filter(({ path, admin_dir, branch, pr }) =>
     [path, admin_dir, branch, pr].some((value) => value !== undefined),
   );
-  if (located.length === 0) throw new Error("no verified ownership locator");
-  return located.flatMap((row) => locators(row, id, "active", repo));
-}
+export const activeClaims = (rows: Row[], id: string, repo: string): Claim[] =>
+  rows.flatMap((row) => locators(row, id, "active", repo));
+export const reason = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+export const note = (message: string): boolean => process.stderr.write(`ownership: ${message}\n`);
 const repoToken = pythonRegex(
   String.raw`^(?:(?:https?|ssh|git)://(?:[^/@\s]+@)?|[^@/\s]+@)?([a-z0-9._-]+(?:(?:/|:)[a-z0-9][a-z0-9._-]*)*)/?\Z`,
   "i",
@@ -73,32 +81,210 @@ function planRepoMatches(raw: string, matches: (named: string) => boolean): bool
     if (!text(name)) throw new Error("invalid plan repository");
     return unquoted.includes("://") ? name : name.replace(":", "/");
   });
-  return names.some((name) => !name.includes("/") || matches(name));
+  return names.some(matches);
 }
-export function ownershipAssets(file: string): AssetsLoad {
-  return loadAssets(file, (path) =>
-    lstatSync(path, { throwIfNoEntry: false }) === undefined ? undefined : bytes(path),
-  );
-}
-function planFile(
-  path: string,
-  repo: string,
-  prefixes: StatePrefixes,
+/** Whether the plan's `Repo:` lines name this repository; `undefined` without any such line. */
+function namesThisRepo(
+  visible: string[],
   matches: (named: string) => boolean,
-): Claim[] {
-  const input = bytes(path);
+): boolean | undefined {
+  const table = visible.findIndex((line) => line.trimStart().startsWith("|"));
+  const headers = (lines: string[]) =>
+    [...lines.join("\n").matchAll(repoHeader)].map((found) => found[1] ?? "");
+  const top = headers(table < 0 ? visible : visible.slice(0, table));
+  if (top.length > 0) {
+    const named = top.map((raw) => planRepoMatches(raw, matches));
+    if (!named.includes(true)) return false;
+    if (top.length > 1) throw new Error("ambiguous plan repository");
+    return true;
+  }
+  // A late line may be prose: one that names no repository says nothing.
+  const late = headers(visible).flatMap((raw) => {
+    try {
+      return [planRepoMatches(raw, matches)];
+    } catch {
+      return [];
+    }
+  });
+  return late.length === 0 ? undefined : late.includes(true);
+}
+/**
+ * A plan's bytes; a link is followed only between this user's own entries.
+ * @public
+ */
+export function planBytes(path: string, uid = process.getuid?.()): Buffer {
+  const link = lstatSync(path);
+  if (!link.isSymbolicLink()) return bytes(path);
+  const target = realpathSync(path);
+  const file = statSync(target);
+  if (link.uid !== uid || file.uid !== uid || !file.isFile() || (file.mode & 0o022) !== 0)
+    throw new Error("unsafe plan symlink: need this user's link to their unshared regular file");
+  return bytes(target);
+}
+/** The first line whose prefix of the plan already fails the same way. */
+function tableLine(plan: string, failure: string): number {
+  const lines = plan.split("\n");
+  const found = lines.findIndex((_, i) => {
+    try {
+      parseTable(Buffer.from(lines.slice(0, i + 1).join("\n")));
+      return false;
+    } catch (error) {
+      return reason(error) === failure;
+    }
+  });
+  return found + 1 || 1;
+}
+type RowFailure = { line: number; message: string };
+type ItemRow = { id: string; cells: string[]; line?: number };
+/**
+ * Every data row the strict reader would refuse, not only the first, and every row of the header's
+ * width, which the lenient table drops when its ID repeats.
+ */
+function rowFailures({ source, start, end, columns }: Table) {
+  const at = columns.findIndex(({ key }) => key === "id");
+  const lines = source.slice(start, end).split("\n");
+  const header = lines.findIndex((row) => row.trimStart().startsWith("|"));
+  const first = source.slice(0, start).split("\n").length + header + 2;
+  const seen = new Set<string>();
+  const failures: RowFailure[] = [];
+  const rows: ItemRow[] = [];
+  for (const [i, raw] of lines.slice(header + 2).entries()) {
+    if (!raw.trimStart().startsWith("|")) break;
+    const row = tableCells(raw);
+    const id = decode(row[at] ?? "");
+    let message: string | undefined;
+    if (row.length !== columns.length) message = "row width differs from header";
+    else if (!itemId.test(id)) message = `invalid item ID ${JSON.stringify(id)}`;
+    else if (seen.has(id)) message = `duplicate item ID ${id}`;
+    if (row.length === columns.length) {
+      seen.add(id);
+      rows.push({ id, cells: row, line: first + i });
+    }
+    if (message !== undefined)
+      failures.push({ line: first + i, message: `Invalid Items table: ${message}` });
+  }
+  return { bad: failures, rows };
+}
+/** The table, its rows and every bad one; throws when the table itself cannot be read. */
+function readTable(
+  path: string,
+  input: Buffer,
+): { table?: Table; bad: RowFailure[]; rows?: ItemRow[] } {
+  try {
+    const table = parseTable(input);
+    return table === undefined ? { bad: [] } : { table, bad: [] };
+  } catch (error) {
+    let lenient: Table | undefined;
+    try {
+      lenient = parseTable(input, true);
+    } catch {
+      lenient = undefined;
+    }
+    if (lenient !== undefined) {
+      const found = rowFailures(lenient);
+      if (found.bad.length > 0) return { table: lenient, ...found };
+    }
+    const line = tableLine(input.toString("utf8"), reason(error));
+    throw new Error(`${path}:${line}: ${reason(error)}`);
+  }
+}
+/** The 1-based line of an item's row, searched from the Items table's first data row. */
+function itemLine({ source, start, columns }: Table, id: string): number {
+  const at = columns.findIndex(({ key }) => key === "id");
+  const first = source.slice(0, start).split("\n").length + 1;
+  const found = source
+    .split("\n")
+    .findIndex((row, i) => i >= first && decode(tableCells(row)[at] ?? "") === id);
+  return found + 1 || 1;
+}
+/** What only the caller knows: this checkout's names, and a valid export's session IDs. */
+export type PlanHost = {
+  mentions: (content: string) => boolean;
+  ids: ReadonlySet<string> | undefined;
+};
+type PlanContext = PlanHost & {
+  repo: string;
+  prefixes: StatePrefixes;
+  matches: (named: string) => boolean;
+};
+/** Where a plan without `Repo:` belongs, from its links: `elsewhere` only if nothing names us. */
+function attribution(
+  plan: string,
+  receipts: string,
+  { matches, mentions }: PlanContext,
+): "here" | "elsewhere" | "ambiguous" {
+  const links = (content: string) =>
+    [...content.matchAll(forgeUrl)].map(([, host, project]) => `${host}/${project}`);
+  if (!links(`${plan}\n${receipts}`).some((link) => !matches(link))) return "here";
+  // Code examples neither move a plan here nor out of here: only its prose and receipts do.
+  const prose = proseLines(plan).join("\n");
+  const named = `${prose}\n${receipts}`;
+  const elsewhere = links(prose).length > 0 && !links(named).some(matches) && !mentions(named);
+  return elsewhere ? "elsewhere" : "ambiguous";
+}
+// Open work that nobody is running yet: it has no checkout to protect.
+const idle = new Set(["pending", "blocked", "needs-owner"]);
+function planFile(path: string, context: PlanContext): Claim[] {
+  const { matches } = context;
+  const input = planBytes(path);
   const receipt = lstatSync(path + receiptSuffix, { throwIfNoEntry: false });
   const plan = new TextDecoder("utf-8", { fatal: true }).decode(input);
   const visible = visiblePlanLines(plan);
+  const prose = visible.filter((line) => !indented.test(line));
   const current = visible.some((line) => currentHeading.test(line));
-  if (current || receipt !== undefined) {
-    const items = visible.findIndex((line) => line.trimStart().startsWith("|"));
-    const header = (items < 0 ? visible : visible.slice(0, items)).join("\n");
-    const names = [...header.matchAll(repoHeader)];
-    if (names.length > 1) throw new Error("ambiguous plan repository");
-    if (names[0] !== undefined && !planRepoMatches(names[0][1] ?? "", matches)) return [];
+  const marked = () =>
+    prose.some(
+      (line) => standaloneMarker.test(line) || [startMarker, endMarker].includes(line.trim()),
+    );
+  // A note or report: without the section or a marker line it cannot hold an Items table.
+  if (!current && receipt === undefined && !marked()) return [];
+  const named = namesThisRepo(prose, matches);
+  if (named === false) return [];
+  if (named === true) return itemClaims(path, input, current, context);
+  const receipts = receipt?.isFile() === true ? bytes(path + receiptSuffix).toString("utf8") : "";
+  const where = attribution(plan, receipts, context);
+  if (where === "elsewhere") {
+    note(`plans: skipped another repository's plan ${path}`);
+    return [];
   }
-  const table = parseTable(input);
+  const action = `action: add a \`Repo:\` line above the first table of ${path}`;
+  try {
+    const claims = itemClaims(path, input, current, context);
+    if (where === "ambiguous") note(`plans: ${path}: counted, its links are mixed; ${action}`);
+    return claims;
+  } catch (error) {
+    if (where === "here") throw error;
+    throw new Error(`${reason(error)}; ${action}`);
+  }
+}
+/** An active item without a locator: the export decides only if it lists all of its threads. */
+function unlocated(
+  { at, path, id }: { at: string; path: string; id: string },
+  named: string[],
+  listed: ReadonlySet<string> | undefined,
+): void {
+  const threads = [...new Set(named.map((thread) => thread.trim()))].filter(
+    (thread) => thread !== "",
+  );
+  const missing = `active item ${id} has no ownership locator`;
+  const unlisted = threads.filter((thread) => listed?.has(thread) !== true);
+  if (threads.length > 0 && unlisted.length === 0) {
+    note(`plans: ${at}: ${missing}; the sessions export decides for its threads`);
+    return;
+  }
+  const without =
+    threads.length === 0
+      ? "no thread"
+      : `thread ${unlisted.join(", ")} is not in ${listed === undefined ? "a valid" : "the"} sessions export`;
+  throw new Error(
+    `${missing} and ${without}; action: add a Branch or path to item ${id} in ${path}, ` +
+      "or list its thread in Threads and pass a current --sessions-file that has it",
+  );
+}
+function itemClaims(path: string, input: Buffer, current: boolean, context: PlanContext): Claim[] {
+  const { repo, prefixes, matches } = context;
+  const receipt = lstatSync(path + receiptSuffix, { throwIfNoEntry: false });
+  const { table, bad, rows: read } = readTable(path, input);
   if (table === undefined) {
     if (receipt !== undefined || current) throw new Error("missing Items table");
     return [];
@@ -106,76 +292,84 @@ function planFile(
   if (receipt !== undefined && !receipt.isFile()) throw new Error("unreadable plan receipts");
   const receipts = [...readReceipts(path).values()].filter((row) => row.retired === undefined);
   for (const { item } of receipts)
-    if (!text(item) || !table.rows.has(item)) throw new Error("receipt without a plan item");
+    // A bad row may be the receipt's own item: its row failure says what to fix.
+    if (!text(item) || (!table.rows.has(item) && bad.length === 0))
+      throw new Error("receipt without a plan item");
   const fields = table.columns.map(({ key, name }) => key ?? name.toLowerCase());
-  return [...table.rows].flatMap(([id, cells]) => {
+  const failures = bad.map(({ line, message }) => ({
+    line,
+    message: `${message}; action: fix line ${line} of ${path}`,
+  }));
+  const items: ItemRow[] = read ?? [];
+  if (read === undefined)
+    for (const id of table.rows.keys()) items.push({ id, cells: table.rows.get(id) ?? [] });
+  const claims = items.flatMap(({ id, cells, line }) => {
+    const lineOf = () => line ?? itemLine(table, id);
     const field = (key: string) => decode(cells[fields.indexOf(key)] ?? "");
-    if (!text(field("state"))) throw new Error("missing item state");
-    if (stateKind(field("state"), prefixes) === "done") return [];
-    const [, forge, project, number] = pullUrl.exec(field("prIssue")) ?? [];
-    const head_sha = field("head sha");
-    const pr =
-      forge !== undefined && text(head_sha) ? { forge, repo, id: number, head_sha } : undefined;
-    if (pr !== undefined && !matches(`${pr.forge}/${project ?? ""}`))
-      throw new Error("ambiguous plan PR");
-    const anchors = receipts.filter((row) => row.item === id);
-    const row: Row = {};
-    for (const key of ["path", "admin_dir", "branch"]) if (text(field(key))) row[key] = field(key);
-    return activeClaims([...anchors, { ...row, pr }], id, repo);
+    try {
+      if (!text(field("state"))) throw new Error("missing item state");
+      const kind = stateKind(field("state"), prefixes);
+      if (kind === "done") return [];
+      const [, forge, project, number] = pullUrl.exec(field("prIssue")) ?? [];
+      const head_sha = field("head sha");
+      const pr =
+        forge !== undefined && text(head_sha) ? { forge, repo, id: number, head_sha } : undefined;
+      if (pr !== undefined && !matches(`${pr.forge}/${project ?? ""}`))
+        throw new Error("ambiguous plan PR");
+      const anchors = receipts.filter((row) => row.item === id);
+      const row: Row = {};
+      for (const key of ["path", "admin_dir", "branch"])
+        if (text(field(key))) row[key] = field(key);
+      const rows = located([...anchors, { ...row, pr }]);
+      const running = anchors.length > 0 || !idle.has(kind ?? "");
+      if (rows.length === 0 && running) {
+        const threads = field("threads").split(",");
+        for (const { thread } of anchors) if (text(thread)) threads.push(thread);
+        const at = `${path}:${lineOf()}`;
+        unlocated({ at, path, id }, threads, context.ids);
+      }
+      return activeClaims(rows, id, repo);
+    } catch (error) {
+      const message = reason(error);
+      const action = message.includes("action:") ? "" : `; action: fix item ${id} in ${path}`;
+      failures.push({ line: lineOf(), message: `${message}${action}` });
+      return [];
+    }
   });
+  if (failures.length > 0) {
+    failures.sort((a, b) => a.line - b.line);
+    const found = failures.map(({ line, message }) => `${path}:${line}: ${message}`);
+    throw new Error(found.join(nextFailure));
+  }
+  return claims;
 }
-export function planClaims(file: string, repo: string, config: AssetsLoad): Claim[] {
+export function planClaims(
+  file: string,
+  repo: string,
+  config: AssetsLoad,
+  host: PlanHost,
+): Claim[] {
   const prefixes = planPrefixes(config);
   if (!config.ok) throw new Error("unreadable assets");
   const matches = repoMatcher(repo, repoAliases(config.assets));
   const dir = join(dirname(file), "plans");
   const names = new Set(readdirSync(dir).sort());
+  const failures: string[] = [];
   for (const name of names)
     if (name.endsWith(receiptSuffix) && !names.has(name.slice(0, -receiptSuffix.length)))
-      throw new Error("orphan plan receipt");
-  return [...names]
+      failures.push(`${join(dir, name)}:1: orphan plan receipt`);
+  const claims = [...names]
     .filter((name) => name.endsWith(".md"))
-    .flatMap((name) => planFile(join(dir, name), repo, prefixes, matches));
-}
-
-function ledgerLocator(row: Row, ref: Row, repo: string): Row {
-  const head_sha = row.head_sha ?? row.head;
-  const pr =
-    ref.kind === "pr" && text(head_sha)
-      ? { forge: ref.authority, repo, id: ref.item_id, head_sha }
-      : undefined;
-  return {
-    path: row.path ?? row.worktree_path ?? row.cwd,
-    admin_dir: row.admin_dir,
-    branch: row.branch,
-    pr: row.pr ?? pr,
-  };
-}
-const events = new Set(["select-receipt", "dispatch-check", "review-round", "complete"]);
-export function ledgerClaims(assets: string, repo: string, config: AssetsLoad): Claim[] {
-  if (!config.ok) throw new Error("unreadable assets");
-  const matches = repoMatcher(repo, repoAliases(config.assets));
-  const file = join(dirname(assets), "ledger.jsonl");
-  if (!lstatSync(file).isFile()) throw new Error("unreadable ledger");
-  const attempts = new Map<string, Row[]>();
-  for (const { text: line, pos } of ledgerLines(file, { stable: true })) {
-    if (line.trim() === "") continue;
-    const row = object(JSON.parse(line));
-    if (!text(row.event)) throw new Error("bad ledger event");
-    if (!events.has(row.event)) continue;
-    const ref = row.ref_identity === undefined ? {} : object(row.ref_identity);
-    const { authority, repo_path } = ref;
-    const named = text(authority) && text(repo_path) ? `${authority}/${repo_path}` : row.repo;
-    if (!matches(named)) continue;
-    const id = text(row.run_id) ? row.run_id : undefined;
-    if (row.event === "complete") {
-      if (id !== undefined && text(named) && row.outcome === "ok") attempts.delete(id);
-      continue;
-    }
-    const key = id ?? `ledger:${pos}`;
-    const rows = attempts.get(key) ?? [];
-    rows.push(ledgerLocator(row, ref, repo));
-    attempts.set(key, rows);
-  }
-  return [...attempts].flatMap(([id, rows]) => activeClaims(rows, id, repo));
+    .flatMap((name) => {
+      const path = join(dir, name);
+      try {
+        return planFile(path, { ...host, repo, prefixes, matches });
+      } catch (error) {
+        const message = reason(error);
+        failures.push(message.startsWith(`${path}:`) ? message : `${path}:1: ${message}`);
+        return [];
+      }
+    });
+  if (failures.length > 0) throw new Error(failures.join(nextFailure));
+  return claims;
 }

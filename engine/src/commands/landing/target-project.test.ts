@@ -13,12 +13,12 @@ import {
   projectHead,
   projectRemote,
   projectTarget,
+  promoteTarget,
   remoteChoice,
 } from "./entry.ts";
 import type { LandArgs, Target, TargetFacts } from "./entry.ts";
-import { sha } from "./preflight-oracle.process.test.ts";
-import { fakeGit } from "./target-check-oracle.process.test.ts";
-import type { GitAnswers } from "./target-check-oracle.process.test.ts";
+import { fakeGit, sha } from "./target-fake.test.ts";
+import type { GitAnswers } from "./target-fake.test.ts";
 
 const [B, H, T, D] = [sha("b"), sha("a"), sha("c"), sha("d")];
 const FACTS: TargetFacts = {
@@ -147,10 +147,25 @@ void test("T-R0-T-R5: no remote, no choice, a bad name, an unresolved head, miss
   assert.equal(asTarget(remote({ names: [] })).setup, "");
   const choice = asTarget(remote({ names: ["up", "fork"] }));
   assert.equal(choice.reason, "set preferences.prod_remote to one of up, fork");
-  assert.throws(() => remote({ names: ["up", "\udcff"] }), Defer);
-  assert.throws(() => remote({ names: ["\udcff"] }), Defer);
+  assert.throws(() => remote({ names: ["up", "\ud800"] }), Defer);
+  assert.throws(() => remote({ names: ["\ud800"] }), Defer);
   assert.equal(asTarget(remote({ unresolved: ["x", "other"] })).kind, "unresolved");
   assert.equal(remote({ facts: new Map() }), "origin");
+});
+
+void test("T-R: a non-UTF-8 remote name keeps other remotes and names an exact rename fix", () => {
+  const bad = "other\udcff";
+  assert.equal(remote({ names: ["origin", bad], facts: new Map() }), "origin");
+  const sole = asTarget(remote({ names: [bad], root: "a checkout" }));
+  assert.deepEqual([sole.kind, sole.remote, sole.fresh], ["remote", null, false]);
+  assert.equal(sole.fix, "git -C 'a checkout' remote rename \"$(printf 'other\\377')\" other");
+  const warning = sole.warnings[0] ?? "";
+  assert.ok(warning.includes("the name of remote other\\xff is not valid UTF-8"), warning);
+  assert.ok(warning.includes(sole.fix), warning);
+  const collide = asTarget(remote({ names: [bad, "other"], matches: [bad], root: "a checkout" }));
+  assert.equal(collide.fix.split(" ").at(-1), "other-2");
+  const ambiguous = asTarget(remote({ names: ["upstream", bad], root: "/r" }));
+  assert.equal(ambiguous.reason, "set preferences.prod_remote to one of upstream, other\\xff");
 });
 
 void test("T-R6-T-R10: the anchored remote's Prod-remote redirect", () => {
@@ -358,4 +373,83 @@ void test("T-S: long hold steps print their commands on their own lines", () => 
     "hold landing; r; run the setup command above and, only if it succeeds, the retry command above",
   );
   assert.deepEqual(lines.slice(1), ["setup: s", `retry: ${long}`]);
+});
+
+void test("promoteTarget: a discarded target policy never promotes", () => {
+  const target: Target = {
+    ...blankTarget("origin", H, B),
+    tip: T,
+    fresh: true,
+    policy: { "High risk": [{ kind: "glob", value: "index.txt" }] },
+  };
+  for (const discarded of [
+    { ...target, error: "repair Review-options in repo policy" },
+    { ...target, rangeError: `--base ${B} and --head ${H} have no unique merge base` },
+  ]) {
+    const a: LandArgs = { risk: "low" };
+    const lines: string[] = [];
+    const calls: unknown[] = [];
+    assert.equal(
+      promoteTarget(a, discarded, fakeGit({}, calls), B, H, (line) => lines.push(line)),
+      false,
+    );
+    assert.deepEqual([a["risk"], lines, calls], ["low", [], []]);
+  }
+});
+
+void test("promoteTarget: an unclassified diff counts as high risk and warns", () => {
+  const target: Target = {
+    ...blankTarget("origin", H, B),
+    tip: T,
+    fresh: true,
+    policy: { "High risk": [{ kind: "glob", value: "index.txt" }] },
+  };
+  const osError = Object.assign(new Error("git is missing"), { name: "OSError" });
+  const cases = [
+    {
+      name: "undecodable",
+      git: fakeGit({ diff: "<undecodable>" }, []),
+      detail: "not valid UTF-8",
+    },
+    {
+      name: "git-failed",
+      git: fakeGit({ diff: [128, "fatal: bad object\n"] }, []),
+      detail: "git cannot read the committed diff",
+    },
+    {
+      name: "os-error",
+      git: () => {
+        throw osError;
+      },
+      detail: "OSError: git is missing",
+    },
+  ];
+  for (const item of cases) {
+    const a: LandArgs = { risk: "low" };
+    const lines: string[] = [];
+    assert.equal(
+      promoteTarget(a, target, item.git, B, H, (line) => lines.push(line)),
+      true,
+      item.name,
+    );
+    assert.equal(a["risk"], "high", item.name);
+    const out = lines.join("\n");
+    assert.ok(out.includes("cannot classify the reviewed diff with target High risk rules"), out);
+    assert.ok(out.includes(item.detail), out);
+    assert.ok(!out.includes("risk promoted"), out);
+  }
+  const a: LandArgs = { risk: "low" };
+  const lines: string[] = [];
+  const matched = fakeGit(
+    { diff: [0, `:100644 100644 ${sha("1")} ${sha("2")} M\0index.txt\0`] },
+    [],
+  );
+  assert.equal(
+    promoteTarget(a, target, matched, B, H, (line) => lines.push(line)),
+    true,
+  );
+  assert.deepEqual(
+    [a["risk"], lines],
+    ["high", ["risk promoted to high by target High risk rules"]],
+  );
 });

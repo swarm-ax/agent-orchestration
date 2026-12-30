@@ -40,7 +40,7 @@ export function dispatchSliceB(
     const base = { cwd: ctx.cwd, env: ctx.route.env, home: ctx.home ?? ctx.route.env.HOME };
     if (command === "review-round") {
       if (isReviewRoundText(argv)) return runReviewRoundText(base);
-      return runReviewRoundCommand(argv, base);
+      return runReviewRoundCommand(argv, { ...base, lockMeter: ctx.route.lockMeter });
     }
     return runScopeCommand(argv, { ...base, exec: ctx.exec });
   } catch (error) {

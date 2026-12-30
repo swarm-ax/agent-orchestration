@@ -49,7 +49,7 @@ const NON_CAP_WORK_EVENTS = new Set<unknown>([
   "handback-receipt",
 ]);
 
-function selectionNotice(row: Record<string, unknown>): boolean | undefined {
+export function selectionNotice(row: Record<string, unknown>): boolean | undefined {
   if (!plainForeign(row)) return;
   if (row.event === "review-round" || row.event === "review-cap") return true;
   return NON_CAP_WORK_EVENTS.has(row.event) ? false : undefined;

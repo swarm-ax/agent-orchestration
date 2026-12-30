@@ -50,13 +50,13 @@ in either place wins.
 `ts` asks the engine for every command. `hybrid` asks it only for the forms of approved cutover
 stages (`stages.ts`), and runs every other command or form, followed commands included, on the bridge
 as `python` does. Stage 1 (`classify`, `policy` without `--check`, `plan-check`,
-`operator-turn status`) and the released commands `check`, `item`, `log` and `dispatch-check` are
+`operator-turn status`) and the released commands `check`, `item`, `log`, `snapshot` and `select` are
 approved. A `slice_overrides` entry of `python` moves one command back (including on
 `AO_ENGINE=hybrid` hosts).
 Until a form has either 50 shadow comparisons with 0 differences or a replay of all distinct real
 calls from a declared window with 0 differences and 0 defer-after-write, Python answers its calls,
 compared or not: the proven forms are the constant `PROVEN` in `stages.ts` (`check`, `item`,
-`log`, `dispatch-check`). An uncompared call of any other form goes straight to Python without
+`log`, `dispatch-check`, `snapshot`, `select`). An uncompared call of any other form goes straight to Python without
 starting the handler.
 A form is added only by a PR that cites its counts (from `shadow-counts.ts` or the replay report,
 noting any real-call count below 50 under accepted risk); nothing is promoted at run time. `ts` is
@@ -352,7 +352,8 @@ a facet returns a value it models exactly or defers, and writers keep their own 
   answered only for an `ok` verdict (`commands-dispatch/verdict.ts`): an unbound, range-less reviewer
   receipt of a `github.com/owner/repo#N` ref a fetch remote names, under the review cap with no cap
   decision, with the observed settings matching at the default tier and no held `dispatch-check`. It writes the `select`
-  and `dispatch-check` rows Python writes. The skill's friction rows do not count against it, nor another
+  and `dispatch-check` rows Python writes. At the review cap, with no cap decision, a reviewer or
+  implementer call prints Python's `review-round --cap` hold (exit 3) and writes nothing. The skill's friction rows do not count against it, nor another
   repository's bare-ref rows under the same number, unless this checkout declared that name or holds
   their commits, or the row is a cap decision. Everything else defers.
 - `log`, `dispatch-check` and `retro-check` answer a lone `--help` or `-h` (for `log`, also after

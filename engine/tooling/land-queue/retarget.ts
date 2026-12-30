@@ -3,6 +3,7 @@ import { GitHubError, type GitHub } from "./github.ts";
 import { writeWalCas, type ActiveWal, type WalPull } from "./state.ts";
 import type { Descendant, PullSnapshot } from "./types.ts";
 type Retargeter = Pick<GitHub, "pull" | "retarget">;
+type WriteWal = (repo: string, remote: string, wal: ActiveWal, old: string | null) => string;
 type Outcome = { ok: boolean; failedPr?: number; cascaded?: Descendant[] };
 type Retargeted = Outcome & { wal: ActiveWal; refSha: string };
 export async function restoreRetargets(
@@ -25,7 +26,7 @@ export async function retargetBeforePush(
     wal: ActiveWal;
     refSha: string | null;
     openPulls: readonly PullSnapshot[];
-    writeWal?: typeof writeWalCas;
+    writeWal?: WriteWal;
   },
 ): Promise<Retargeted> {
   const { github, repo, remote, defaultBranch, openPulls, writeWal = writeWalCas } = input;

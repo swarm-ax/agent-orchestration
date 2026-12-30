@@ -63,8 +63,8 @@ export function prepareRange(
   const policy = target.fresh ? target.policy : {};
   const harness = call.context.harness;
   const options = reviewOptions({ map: host.assets, text: "", harness }, policy);
-  const correction = selectCorrection(target, { range, host, env, call, root });
   const promoted = { ...call, range, risk: matched ? "high" : call.risk };
+  const correction = selectCorrection(target, { range, host, env, call: promoted, root });
   return {
     call: promoted,
     lines,

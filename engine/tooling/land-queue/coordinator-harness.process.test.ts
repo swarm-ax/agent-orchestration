@@ -59,6 +59,7 @@ const inputOf = (command: Input["command"], runId: number): Input => ({
   command,
   runId,
   runAttempt: 1,
+  lane: 0,
   batchId: `s${runId}`,
   prNumbers: [],
   bisectDepth: 0,
@@ -148,7 +149,8 @@ export function fixture(t: TestContext): Fixture {
     over: Partial<Input> = {},
   ) => planShadowCycle(deps, { ...inputOf("plan", runId), prNumbers, bisectDepth, ...over });
   const finalize = (runId: number, results: Results, over: Partial<Input> = {}) => {
-    const candidateSha = String(readWal(repo, "origin").wal?.candidateSha);
+    const { wal } = readWal(repo, "origin");
+    const candidateSha = String(wal?.version === 1 && wal.candidateSha);
     const input = inputOf("finalize", runId);
     return finalizeShadowCycle(deps, { ...input, candidateSha, results, ...over });
   };
@@ -178,17 +180,17 @@ export function fixture(t: TestContext): Fixture {
     wal: () => readWal(repo, "origin").wal,
     active: () => {
       const { wal } = readWal(repo, "origin");
-      assert.ok(wal !== null && wal.batchId !== null);
+      assert.ok(wal?.version === 1 && wal.batchId !== null);
       return wal;
     },
     store: (change: Partial<ActiveWal>) => {
       const { wal, refSha } = readWal(repo, "origin");
-      assert.ok(wal !== null && wal.batchId !== null);
+      assert.ok(wal?.version === 1 && wal.batchId !== null);
       writeWalCas(repo, "origin", { ...wal, ...change }, refSha);
     },
     numbers: () => {
       const { wal } = readWal(repo, "origin");
-      return wal?.pulls.map((pull) => pull.number);
+      return wal?.version === 1 ? wal.pulls.map((pull) => pull.number) : undefined;
     },
     branches: () => refsOf("refs/heads/land"),
     tipOf: (branch: string) => run(bare, "rev-parse", branch),

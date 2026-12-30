@@ -18,9 +18,8 @@ import {
 } from "./entry.ts";
 import type { GatherInput, TargetPorts, TipPolicy } from "./entry.ts";
 import { PyOSError, PyValueError } from "./forge/errors.ts";
-import { sha } from "./preflight-oracle.process.test.ts";
-import { fakeGit } from "./target-check-oracle.process.test.ts";
-import type { GitAnswers } from "./target-check-oracle.process.test.ts";
+import { fakeGit, sha } from "./target-fake.test.ts";
+import type { GitAnswers } from "./target-fake.test.ts";
 
 const [B, H, T, F] = [sha("b"), sha("a"), sha("c"), sha("d")];
 const LOADED: TipPolicy = {
@@ -63,7 +62,7 @@ const input = (answers: GitAnswers = {}, ports: Partial<TargetPorts> = {}): Gath
 });
 const range = { head: H, base: null, baseRef: null, authority: null, detail: false };
 
-void test("T-G4: git remote lines; a failed or timed-out read and bytes that are not UTF-8 defer", () => {
+void test("T-G4: git remote lines; failed reads defer, non-UTF-8 bytes stay surrogate-escaped", () => {
   assert.deepEqual(remoteNames(fakeGit({ remote: [0, "origin\r\nup\n\nfork\r"] }, [])), [
     "origin",
     "up",
@@ -76,7 +75,13 @@ void test("T-G4: git remote lines; a failed or timed-out read and bytes that are
   assert.throws(failed(127, "No such file"), Defer);
   assert.throws(failed(124, "git timed out"), { message: "git remote timed out" });
   assert.throws(failed(124, "git timed out"), Defer);
-  assert.throws(() => remoteNames(fakeGit({ remote: "<undecodable>" }, [])), Defer);
+  const mixed = Uint8Array.from([
+    ..."origin\nother".split("").map((c) => c.charCodeAt(0)),
+    0xff,
+    0x0a,
+  ]);
+  assert.deepEqual(remoteNames(fakeGit({ remote: [0, mixed] }, [])), ["origin", "other\udcff"]);
+  assert.deepEqual(remoteNames(fakeGit({ remote: "<undecodable>" }, [])), ["\udcff"]);
 });
 
 void test("T-G12: a --head that is not a commit is empty, other, absent, a tree or a blob", () => {
@@ -195,7 +200,34 @@ void test("T-G13: a timeout and other port errors become an unknown target; a de
     "target unknown: target facts are unreadable (RuntimeError: boom), so the checkout policy applies",
   ]);
   assert.equal(failed.timedOut, false);
-  assert.throws(() => gatherTarget(input({ remote: "<undecodable>" })), Defer);
+  const rawOnly = gatherTarget(input({ remote: "<undecodable>" }));
+  assert.deepEqual([rawOnly.kind, rawOnly.remote, rawOnly.fresh], ["remote", null, false]);
+  assert.ok(rawOnly.fix.includes("remote rename \"$(printf '\\377')\" remote"), rawOnly.fix);
+  const withOrigin = Uint8Array.from([
+    ..."origin\nother".split("").map((c) => c.charCodeAt(0)),
+    0xff,
+    0x0a,
+  ]);
+  const kept = gatherTarget(input({ remote: [0, withOrigin] }));
+  assert.deepEqual([kept.remote, kept.fresh, kept.kind], ["origin", true, ""]);
+});
+
+void test("T-G: missing target objects name a refetch that restores them for full and partial clones", () => {
+  for (const partial of [false, true]) {
+    const promisor: GitAnswers = partial
+      ? { "config --bool --get remote.origin.promisor": [0, "true\n"] }
+      : {};
+    const missing = gatherTarget(input(promisor, { tipPolicy: () => null }));
+    assert.deepEqual(
+      [missing.kind, missing.remote, missing.branch, missing.tip, missing.fresh],
+      ["unreadable", "origin", "main", null, false],
+    );
+    assert.ok(missing.fix.includes("fetch --refetch origin main"), missing.fix);
+    assert.equal(missing.fix.includes("partialclonefilter="), partial, missing.fix);
+    assert.ok(missing.warnings[0]?.includes(missing.fix) === true, missing.warnings[0] ?? "");
+    const restored = gatherTarget(input(promisor, { tipPolicy: () => LOADED }));
+    assert.equal(restored.fresh, true);
+  }
 });
 
 void test("T-G10: a contained head carries the cap policy; an explicit --base Git cannot verify is a range error", () => {
