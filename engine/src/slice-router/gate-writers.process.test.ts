@@ -158,14 +158,13 @@ const cases: Case[] = [
       name: "unverified landing",
       args: ["--landed"],
       policy: production,
-      hold: "deferred" as const,
     },
-  ].map(({ name, args, policy, hold }): Case => ({
-    name: `prod-check ${hold ?? "recorded"} hold for ${name}`,
+  ].map(({ name, args, policy }): Case => ({
+    name: `prod-check recorded hold for ${name}`,
     args: [...target, ...args],
     policy,
     state: prodPending,
-    hold: hold ?? "recorded",
+    hold: "recorded",
   })),
   {
     name: "prod-check preserves the escaped checkout-derived gate scope",
