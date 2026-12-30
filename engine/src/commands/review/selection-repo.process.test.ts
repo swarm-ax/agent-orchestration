@@ -22,6 +22,7 @@ interface Case {
   readonly nonGit?: boolean;
   readonly assets?: string;
   readonly recordedRepo?: string;
+  readonly comparePython?: boolean;
   readonly expected?: "refuse" | "defer" | "Repo-name needs Python";
 }
 const origins = {
@@ -88,11 +89,11 @@ const cases: Readonly<Record<string, Case>> = {
     receiptRepo: "foreign",
     expected: "defer",
   },
-  "unsupported alias precedence defers": {
+  "an astral alias does not authorize a foreign receipt": {
     policy: "demo",
     receiptRepo: "foreign",
     assets: "preferences:\n  ledger:\n    repo_aliases:\n      '🚀': demo\n",
-    expected: "defer",
+    expected: "refuse",
   },
   "foreign provisional receipt and local binding": {
     policy: "demo",
@@ -135,7 +136,17 @@ const cases: Readonly<Record<string, Case>> = {
     expected: "defer",
   },
   "non-ASCII checkout directory defers": { checkout: "café", expected: "defer" },
-  "non-ASCII policy Repo-name defers": { policy: "café", expected: "defer" },
+  "Unicode policy Repo-name rejects a mismatched receipt": { policy: "café", expected: "refuse" },
+  "Unicode policy Repo-name maps to the selected repository": {
+    policy: "café",
+    assets: "preferences:\n  ledger:\n    repo_aliases:\n      café: demo\n",
+    comparePython: true,
+  },
+  "an astral alias preserves a matching selection": {
+    policy: "demo",
+    assets: "preferences:\n  ledger:\n    repo_aliases:\n      '🚀': demo\n",
+    comparePython: true,
+  },
 };
 
 const originCases = Object.entries(origins).flatMap(([label, origin]): [string, Case][] => [
@@ -233,7 +244,12 @@ for (const [label, scenario] of [...Object.entries(cases), ...originCases]) {
       ...(scenario.explicit === undefined ? [] : ["--repo-name", scenario.explicit]),
     ];
     function checkPythonProject() {
-      if (scenario.nonGit !== true && scenario.subdirectory === undefined) return;
+      if (
+        scenario.nonGit !== true &&
+        scenario.subdirectory === undefined &&
+        scenario.comparePython !== true
+      )
+        return;
       const oracle = join(dir, "oracle.jsonl");
       writeFileSync(oracle, before);
       const py = runPython(

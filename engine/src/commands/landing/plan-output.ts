@@ -111,8 +111,12 @@ export function staleUpdate(
   if (git(["merge-base", "--is-ancestor", tip, target[1]]).code !== 1) return null;
   if (queue) return null;
   const loaded = policyAtCommit(repoDir, tip, git);
-  if (loaded.errors.length > 0 || loaded.fields.has("Merged-result check")) return null;
-  if (loaded.invalidFields.size > 0) throw new Defer("land-check --plan stale policy");
+  if (
+    loaded.errors.length > 0 ||
+    loaded.invalidFields.size > 0 ||
+    loaded.fields.has("Merged-result check")
+  )
+    return null;
   if (reviewCommit(git, "HEAD") !== target[1]) return null;
   const prefix = ["git", "-C", repoDir];
   const check = [...prefix, "rev-parse", "HEAD"].map(shellQuote).join(" ");
