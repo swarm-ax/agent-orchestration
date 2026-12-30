@@ -7,7 +7,7 @@ import { parseYaml, type YamlValue } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { readRegularFile } from "../regular-file.ts";
 export { requirePlainPath } from "./quiet-state.ts";
-import { deferNow, type RoutingEnv } from "./types.ts";
+import { deferNow } from "./types.ts";
 
 const wholeDecimal = pythonRegex(String.raw`\.0+\Z`);
 const utf8 = new TextDecoder("utf-8", { fatal: true });
@@ -64,7 +64,7 @@ function requireCatalog(path: string): void {
     deferNow("the --catalog file needs Python");
 }
 
-export type Alternates = Pick<RoutingEnv, "catalogPath" | "plansDir">;
+type Alternates = { catalogPath: string | undefined; plansDir: string | undefined };
 
 /**
  * The paths as `select` reads them, unset when they name what it reads anyway. `""` reads as absent.
@@ -75,21 +75,24 @@ export function alternates(
   cwd: string,
   assetsPath: string,
 ): Alternates {
-  const found: Alternates = {};
+  let catalogPath: string | undefined;
   if (catalog !== "") {
     if (catalog.split("/").includes("..") || catalog.endsWith("/")) deferNow("catalog path form");
-    found.catalogPath = resolve(cwd, catalog);
-    requireCatalog(found.catalogPath);
+    catalogPath = resolve(cwd, catalog);
+    requireCatalog(catalogPath);
   }
-  if (plans === "") return found;
+  return { catalogPath, plansDir: otherPlansDir(plans, cwd, assetsPath) };
+}
+
+function otherPlansDir(plans: string, cwd: string, assetsPath: string): string | undefined {
+  if (plans === "") return undefined;
   // Python expands a `~`, and a `..` after a link names another folder for it.
   if (plans.startsWith("~") || plans.split("/").includes("..")) deferNow("plans path form");
   const folder = resolve(cwd, plans);
   const usual = dirname(resolve(cwd, assetsPath));
-  if (folder === join(usual, "plans")) return found;
-  const local = join(usual, "catalog.local.yaml");
+  if (folder === join(usual, "plans")) return undefined;
   // The receipt's own decimal check looks for the local catalog beside the plans folder.
-  if (existsSync(local)) deferNow("a local catalog beside another plans folder");
-  found.plansDir = folder;
-  return found;
+  if (existsSync(join(usual, "catalog.local.yaml")))
+    deferNow("a local catalog beside another plans folder");
+  return folder;
 }

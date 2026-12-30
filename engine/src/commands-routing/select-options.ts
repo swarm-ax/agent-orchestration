@@ -249,6 +249,12 @@ export function selectEnvironment(
   host: RoutingEnv,
 ): RoutingEnv {
   const assetsPath = text(flags, "--assets");
+  const other = alternates(
+    text(flags, "--catalog"),
+    text(flags, "--plans-dir"),
+    host.cwd,
+    assetsPath || host.assetsPath,
+  );
   // One literal in declaration order: scriptc fixes the key order of this type.
   const env: RoutingEnv = {
     cwd: host.cwd,
@@ -258,18 +264,14 @@ export function selectEnvironment(
     selectHooks: host.selectHooks,
     selectCapture: host.selectCapture,
     lockMeter: host.lockMeter,
+    catalogPath: other.catalogPath,
+    plansDir: other.plansDir,
     ledgerPath: ledger,
     clock,
     lockBudget: host.lockBudget,
   };
   if (assetsPath === "." || assetsPath.endsWith("/.")) deferNow("assets path form");
   if (assetsPath) requirePlainPath(env);
-  const other = alternates(
-    text(flags, "--catalog"),
-    text(flags, "--plans-dir"),
-    env.cwd,
-    env.assetsPath,
-  );
   // A plan or an override is resolved against the usual folder here; Python may look elsewhere.
   if (
     other.plansDir !== undefined &&
@@ -280,7 +282,7 @@ export function selectEnvironment(
   // Discovery capture and its cache read the shipped catalog.
   if (other.catalogPath !== undefined && !flags.has("--available") && !flags.has("--override"))
     deferNow("--catalog needs explicit offers");
-  return { ...env, ...other };
+  return env;
 }
 
 export function selectAvailable(flags: Flags): string | undefined {
