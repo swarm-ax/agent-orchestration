@@ -62,7 +62,7 @@ function parity(spec: Scenario, steps: Step[]): void {
     const ts = sandbox(spec);
     try {
       for (const { args, exit = 0, archive } of steps) {
-        if (archive) {
+        if (archive === true) {
           for (const root of [py, ts])
             renameSync(join(root, LEDGER), join(root, LEDGER + ".archive-0000000000000001"));
         }

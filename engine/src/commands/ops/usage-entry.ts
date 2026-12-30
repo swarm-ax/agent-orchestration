@@ -30,11 +30,8 @@ const ASCII = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
 const PROVIDER = pythonRegex(String.raw`^[A-Za-z0-9._/-]{1,200}\Z`);
 const DRIVER = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z`);
 
-export type UsageObservation = Observation & {
-  provider?: unknown;
-  driver?: unknown;
-  requested?: unknown;
-};
+export type UsageObservation = Pick<Observation, "run" | "metrics"> &
+  Partial<Observation & Record<"provider" | "driver" | "requested", unknown>>;
 
 const validText = (value: unknown, pattern: RegExp): string | undefined =>
   typeof value === "string" && pattern.test(value) ? value : undefined;
@@ -62,21 +59,20 @@ export function lookupIn(assets: string, catalog = skillFile("catalog.yaml")): L
   };
 }
 
-const field = (value: number | undefined): Obj =>
-  value === undefined ? { provenance: "unknown" } : { value, provenance: "observed" };
+const field = (value: number | undefined, provenance = "observed"): Obj =>
+  value === undefined ? { provenance: "unknown" } : { value, provenance };
 
-function tierFields(seen: Observation, thread?: unknown): Obj {
+function tierFields(seen: UsageObservation, thread?: unknown): Obj {
   if (typeof seen.tier !== "string") return {};
   if (!ASCII.test(seen.tier) || seen.tier.length > 200) return deferNow("a tier needs Python");
   const tier = seen.tier.trim();
   if (tier === "") return {};
-  const started = stampOf(seen.started);
   const identity = thread !== undefined && thread !== "" ? thread : seen.thread;
   const tierThread = typeof identity === "string" && RUN.test(identity) ? identity : undefined;
   return {
     service_tier: tier,
-    ...(started === undefined ? {} : { tier_observed_at: started.iso }),
-    ...(tierThread === undefined ? {} : { tier_thread: tierThread }),
+    tier_observed_at: stampOf(seen.started)?.iso,
+    tier_thread: tierThread,
   };
 }
 
@@ -129,7 +125,7 @@ function costOf(usage: Obj, prices: unknown): number | undefined {
 }
 
 function buildUsage(
-  seen: Observation,
+  seen: UsageObservation,
   model: string | undefined,
   lookup: Lookup,
   estimates: Readonly<Record<string, number>> = {},
@@ -150,9 +146,7 @@ function buildUsage(
   const usage: Obj = Object.fromEntries(
     USAGE_METRICS.map((name) => [
       name,
-      metrics[name] === undefined && estimates[name] !== undefined
-        ? { value: estimates[name], provenance: "estimated" }
-        : field(metrics[name]),
+      metrics[name] === undefined ? field(estimates[name], "estimated") : field(metrics[name]),
     ]),
   );
   const seenWindow = seen.window ?? window;
@@ -174,11 +168,7 @@ function threadKeyOf(value: unknown): string | undefined {
 
 function orchestratorFields(role: string, attr: ThreadAttr | undefined, identity: unknown): Obj {
   if (role !== "orchestrator") return {};
-  const tk = threadKeyOf(identity);
-  return {
-    ...(tk === undefined ? {} : { thread_key: tk }),
-    ...(attr?.repo === undefined || attr.repo === "" ? {} : { repo: attr.repo }),
-  };
+  return { thread_key: threadKeyOf(identity), repo: attr?.repo === "" ? undefined : attr?.repo };
 }
 
 export function entryOf(

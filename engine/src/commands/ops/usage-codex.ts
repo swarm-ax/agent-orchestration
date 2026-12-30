@@ -8,7 +8,7 @@ import { runKey } from "../shared/run-id.ts";
 import { textOf } from "./files.ts";
 import { words } from "./result.ts";
 
-export { floatRepr };
+export { deferNow, floatRepr, parseJson };
 export { Deferral } from "../shared/result.ts";
 
 /** Validate decoded characters but hash the exact spelling supplied by the harness. */

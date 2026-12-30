@@ -33,6 +33,8 @@ import {
   type ThreadAttr,
 } from "./usage-store.ts";
 
+export { entryOf, lookupIn, MODEL, USAGE_METRICS } from "./usage-entry.ts";
+export { singleObservation, t3Observations } from "./usage-input.ts";
 export { importAntigravity } from "./usage-antigravity.ts";
 export { floatRepr, tryStampOf, stampOf, validRunId, type Instant } from "./usage-codex.ts";
 

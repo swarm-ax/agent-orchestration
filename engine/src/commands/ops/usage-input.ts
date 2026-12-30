@@ -1,12 +1,21 @@
 import { lstatSync } from "node:fs";
 
 import { shellQuote } from "../../commands-dispatch/pycompat.ts";
-import { parseJson } from "../selection/io.ts";
-import { deferNow } from "../selection/types.ts";
+import { pythonRegex } from "../../parity/regex.ts";
+import { truthy } from "../retro/ledger.ts";
 import { runKey } from "../shared/run-id.ts";
 import { fromCwd, textOf } from "./files.ts";
 import { finish } from "./result.ts";
-import { codexTurns, map, metric, rowsOf, stampOf, type Obj } from "./usage-codex.ts";
+import {
+  codexTurns,
+  deferNow,
+  map,
+  metric,
+  parseJson,
+  rowsOf,
+  stampOf,
+  type Obj,
+} from "./usage-codex.ts";
 import type { UsageObservation } from "./usage-entry.ts";
 import { readPlain } from "./usage-store.ts";
 
@@ -23,30 +32,30 @@ const T3_FIELDS = [
 function sourceBytes(cwd: string, input: string, limit: number, bulk = false): Buffer {
   const path = fromCwd(cwd, input);
   const stat = lstatSync(path, { throwIfNoEntry: false });
-  if (!stat?.isFile()) deferNow("a source file needs Python");
-  if (stat.size > limit) {
-    if (bulk) deferNow("a source file is too large to read here");
-    finish(1, [
-      "action: use a smaller source file or adjust preferences.ledger.usage_source_bytes",
-    ]);
-  }
-  return readPlain(path, stat.size) ?? deferNow("a source file disappeared");
+  if (stat?.isFile() !== true) deferNow("a source file needs Python");
+  if (stat.size <= limit)
+    return readPlain(path, stat.size) ?? deferNow("a source file disappeared");
+  if (bulk) return deferNow("a source file is too large to read here");
+  return finish(1, [
+    "action: use a smaller source file or adjust preferences.ledger.usage_source_bytes",
+  ]);
 }
 
 function legacyImport(bytes: Buffer, input: string): never {
   const text = textOf(bytes, bytes.length) ?? deferNow("ledger import input is not UTF-8");
   const first = map(
-    parseJson(text.split("\n").find((line) => !/^[\t\v\f\r ]*$/u.test(line)) ?? ""),
+    parseJson(
+      text.split("\n").find((line) => !pythonRegex(String.raw`^[\t\v\f\r ]*\Z`).test(line)) ?? "",
+    ),
   );
   if (
-    Object.hasOwn(first, "event") &&
-    (Object.hasOwn(first, "ts") || Object.hasOwn(first, "run_key"))
-  ) {
-    finish(1, [
-      `action: old-layout ledger imports are unsupported; inspect the source with orch.py history --ledger ${shellQuote(input)}`,
-    ]);
-  }
-  return deferNow("split ledger import needs Python");
+    !Object.hasOwn(first, "event") ||
+    !(Object.hasOwn(first, "ts") || Object.hasOwn(first, "run_key"))
+  )
+    return deferNow("split ledger import needs Python");
+  return finish(1, [
+    `action: old-layout ledger imports are unsupported; inspect the source with orch.py history --ledger ${shellQuote(input)}`,
+  ]);
 }
 
 function t3Observation(thread: unknown, run: Obj): UsageObservation {
@@ -61,16 +70,16 @@ function t3Observation(thread: unknown, run: Obj): UsageObservation {
   }
   return {
     run: runKey(run.runId),
-    thread: run.threadId || thread,
+    thread: [run.threadId, thread].find(truthy),
     ended: run.completedAt,
     started: run.startedAt,
     metrics,
     model: run.executedModel,
     window: metric(usage.contextWindow, 1),
     requested: run.model,
-    tier: run.effectiveServiceTier || usage.serviceTier || run.serviceTier,
+    tier: [run.effectiveServiceTier, usage.serviceTier, run.serviceTier].find(truthy),
     provider: run.providerInstanceId,
-    driver: run.providerDriverKind || run.driverKind,
+    driver: [run.providerDriverKind, run.driverKind].find(truthy),
   };
 }
 
@@ -78,7 +87,9 @@ function t3Runs(bytes: Buffer): { thread: unknown; run: Obj }[] {
   const text = textOf(bytes, bytes.length) ?? deferNow("T3 export is not UTF-8");
   // JSON.parse can read deeper containers than Python.
   let depth = 0;
-  for (const [token] of text.matchAll(/"(?:[^"\\]|\\[\s\S])*"|[{}\[\]]/gu)) {
+  for (const [token] of text.matchAll(
+    pythonRegex(String.raw`"(?:[^"\\]|\\.)*"|[{}\x5b\x5d]`, "gs"),
+  )) {
     if (token === "{" || token === "[") {
       if (++depth >= 900) deferNow("T3 export nesting needs Python");
     } else if (token === "}" || token === "]") depth--;
@@ -89,7 +100,7 @@ function t3Runs(bytes: Buffer): { thread: unknown; run: Obj }[] {
     deferNow("T3 export needs Python");
   const threads: unknown[] = Array.isArray(payload.threads) ? payload.threads : [];
   return [payload, ...threads.map(map)].flatMap((node) => {
-    const thread = node.threadId || map(node.thread).threadId;
+    const thread = [node.threadId, map(node.thread).threadId].find(truthy);
     return Array.isArray(node.recentRuns)
       ? node.recentRuns.map((run: unknown) => ({ thread, run: map(run) }))
       : [];
@@ -113,14 +124,7 @@ export function singleObservation(
 ): UsageObservation {
   if (source === "manual") {
     if (input !== undefined) deferNow("the input does not match the single-run source");
-    return {
-      run: id,
-      thread: undefined,
-      ended: undefined,
-      model: undefined,
-      tier: undefined,
-      metrics: {},
-    };
+    return { run: id, metrics: {} };
   }
   if (input === undefined) {
     if (source === "codex") deferNow("the input does not match the single-run source");

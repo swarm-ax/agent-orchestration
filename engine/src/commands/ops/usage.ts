@@ -2,16 +2,16 @@ import { createHash, randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 
 import { preference, type YamlMap } from "../../core/entry.ts";
-import { poolsOf } from "../../host/assets.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { parseArgs, plain, type Parsed, type Spec } from "./argv.ts";
-import { fromCwd } from "./files.ts";
 import { opsResult, words, type OpsCommandResult, type OpsContext } from "./result.ts";
 import {
   boundOf,
   checkUsageLedger,
   flagStamp,
+  fromCwd,
+  poolsOf,
   plansDirOf,
   readUsageAssets,
   requirePlainPaths,
@@ -19,9 +19,13 @@ import {
   type UsagePolicy,
   workspace,
 } from "./usage-config.ts";
-import { entryOf, lookupIn, MODEL, USAGE_METRICS } from "./usage-entry.ts";
-import { singleObservation, t3Observations } from "./usage-input.ts";
 import {
+  entryOf,
+  lookupIn,
+  MODEL,
+  USAGE_METRICS,
+  singleObservation,
+  t3Observations,
   floatRepr,
   importAntigravity,
   mappedSessionRows,
@@ -555,8 +559,8 @@ function recordSingle(
   const space = workspace(flags, ctx, assetsArg, false);
   const validated = validateSingleRun(parsed, from);
   if ("kind" in validated) return validated;
-  const model = flags.get("--model");
-  if (model && !MODEL.test(model)) return deferNow("model ID needs Python");
+  const model = flags.get("--model") ?? "";
+  if (model !== "" && !MODEL.test(model)) return deferNow("model ID needs Python");
   const run = flags.get("--run-id") ?? "";
   const limit = boundOf(assets, "usage_source_bytes", SOURCE_BYTES, policy);
   const input = flags.get("--input");
@@ -580,7 +584,7 @@ function recordSingle(
   )
     deferNow("session tiers need the configured provider");
   const body = entryOf(from, run, seen, lookupOf(flags, ctx, assetsArg), attr, false, undefined, {
-    model: model || undefined,
+    model: model === "" ? undefined : model,
     estimates,
   }).body;
   Object.assign(body, {

@@ -12,12 +12,11 @@ import {
 import { isWholeDecimal } from "../../core/yaml-decimals.ts";
 import { effectivePreferences, poolsOf } from "../../host/assets.ts";
 import { flagStamp, localStamp } from "../ledger/clock.ts";
-export { flagStamp };
-import { parseJson } from "../selection/io.ts";
+export { flagStamp, fromCwd, poolsOf };
+import { parsePolicyJsonObject } from "../selection/io.ts";
 import { deferNow } from "../selection/types.ts";
 import { assetsFile, checkoutRoot, fromCwd, readIfPresent } from "./files.ts";
 import { words, type OpsContext } from "./result.ts";
-import { map } from "./usage-codex.ts";
 import { physical, readPlain, requireQuietPlans, skillVersion } from "./usage-store.ts";
 
 const strictText = new TextDecoder("utf-8", { fatal: true });
@@ -60,11 +59,9 @@ export function usagePolicy(ctx: OpsContext): UsagePolicy {
   if (policy.errors.length > 0) deferNow("the checkout ledger policy needs Python");
   const raw = policy.fields.get("Ledger");
   if (raw === undefined) return {};
-  const parsed = parseJson(raw);
-  if (parsed === undefined || parsed !== map(parsed))
-    deferNow("the checkout ledger policy needs Python");
+  const parsed = parsePolicyJsonObject(raw) ?? deferNow("the checkout ledger policy needs Python");
   const result: UsagePolicy = {};
-  for (const [key, value] of Object.entries(map(parsed))) {
+  for (const [key, value] of parsed) {
     if (key === "usage_enabled" && typeof value === "boolean") result[key] = value;
     else if (
       (key === "usage_max_rows" || key === "usage_source_bytes") &&
