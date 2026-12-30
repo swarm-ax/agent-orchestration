@@ -175,7 +175,12 @@ function ladderProblems(spec: YamlMap, errors: string[]): void {
   }
 }
 
-function implementerProblems(spec: YamlMap, catalog: Catalog, errors: string[]): void {
+function implementerProblems(
+  spec: YamlMap,
+  catalog: Catalog,
+  cliAvailable: string | undefined,
+  errors: string[],
+): void {
   const implementer = spec.get("implementer");
   if (spec.get("role") !== "reviewer") {
     textProblem(implementer, "implementer", errors);
@@ -185,8 +190,10 @@ function implementerProblems(spec: YamlMap, catalog: Catalog, errors: string[]):
     errors.push("implementer: required for role reviewer");
     return;
   }
-  if (resolveImplementer(catalog, implementer) === undefined)
-    errors.push(`implementer: ${pyRepr(implementer)} is not in catalog.yaml`);
+  if (resolveImplementer(catalog, implementer) === undefined) {
+    const named = cliAvailable === undefined ? `${pyRepr(implementer)} is` : "model is";
+    errors.push(`implementer: ${named} not in catalog.yaml`);
+  }
 }
 
 function availableProblems(
@@ -403,7 +410,7 @@ export function readLaunchSpec(
   const briefText = briefProblems(spec, dirname(resolve(cwd, path)), errors);
   rubricProblems(spec, errors);
   ladderProblems(spec, errors);
-  implementerProblems(spec, catalog, errors);
+  implementerProblems(spec, catalog, cliAvailable, errors);
   availableProblems(spec, cliAvailable, errors);
   workspaceProblems(spec, errors);
   capProblems(spec, errors);

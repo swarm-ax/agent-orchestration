@@ -1,5 +1,6 @@
 import { readFileSync, statSync } from "node:fs";
 
+import { requireValidAssets } from "../commands-routing/select-host.ts";
 import { detectHarness } from "../commands/assets/provider-aliases.ts";
 import { pyJoin } from "../commands/shared/paths.ts";
 import { loadAssets, pyRepr, strip } from "../core/entry.ts";
@@ -28,6 +29,15 @@ function offerFile(path: string, env: DispatchEnv): ReturnType<typeof parseAvail
   return parseAvailableFileContent(path, text);
 }
 
+function readOptional(file: string): Buffer | undefined {
+  try {
+    return readFileSync(file);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
 export function launchDiscovery(
   raw: string | undefined,
   printing: boolean,
@@ -46,20 +56,17 @@ export function launchDiscovery(
     ];
     return printing ? handled(1, [], lines) : handled(1, lines);
   }
-  const loaded = loadAssets(
-    env.assetsPath,
-    (file) => {
-      try {
-        return readFileSync(file);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-        throw error;
-      }
-    },
-    true,
-  );
+  const loaded = loadAssets(env.assetsPath, readOptional, true);
   if (!loaded.ok) deferNow("launch discovery needs assets validation");
-  const view = effectiveAssets(loaded.assets, detectHarness(env.env ?? {}, parsed.capabilities));
+  const harness = detectHarness(env.env ?? {}, parsed.capabilities);
+  // Python validates the whole file here; only a file that passes is answered natively.
+  try {
+    const routing = { cwd: env.cwd, assetsPath: env.assetsPath, env: env.env ?? {}, repoRoot: "" };
+    requireValidAssets(routing, harness ?? "");
+  } catch {
+    deferNow("launch discovery needs assets validation");
+  }
+  const view = effectiveAssets(loaded.assets, harness);
   return { available: view.offers(parsed.pairs).join(","), capabilities: parsed.capabilities };
 }
 

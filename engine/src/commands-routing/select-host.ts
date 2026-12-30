@@ -116,6 +116,13 @@ function loadCheckedAssets(
   return checkedAssets(path, 0, false, project, inputs.read);
 }
 
+/** `assets` passes the validation a reviewer `select` applies, or this throws. */
+export function requireValidAssets(env: RoutingEnv, harness: string): void {
+  if (!assetsPresent(env)) return;
+  const path = absolute(env.cwd, env.assetsPath);
+  untrackedAssets(path, selectJournal(), { harness }, env.env);
+}
+
 function read(
   env: RoutingEnv,
   repoDir: string,
