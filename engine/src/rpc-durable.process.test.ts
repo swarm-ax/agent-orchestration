@@ -11,6 +11,7 @@ import {
   env,
   flags,
   frame,
+  home,
   ledger,
   log,
   nodeArgs,
@@ -250,21 +251,7 @@ void test("bare invalid idempotency key under durable reports key format action"
 });
 
 void test("first ledger fsync EIO keeps durable recovery and same-key replay across RPC modes", () => {
-  const hook = `import fs from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
-const sync = fs.fsyncSync;
-fs.fsyncSync = (fd) => {
-  const file = process.env.AO_FAIL_FSYNC;
-  if (file !== undefined && fs.existsSync(file)) {
-    const want = fs.statSync(file);
-    const got = fs.fstatSync(fd);
-    if (got.dev === want.dev && got.ino === want.ino)
-      throw Object.assign(new Error("EIO: i/o error, fsync"), { code: "EIO" });
-  }
-  return sync(fd);
-};
-syncBuiltinESMExports();`;
-  const preload = ["--import", "data:text/javascript," + encodeURIComponent(hook)];
+  const preload = ["--import", "data:text/javascript," + encodeURIComponent(fsyncEioHook)];
   const cli = nodeArgs()[0] ?? "";
   const invoke = (args: string[], input: string, fail: boolean) => {
     const extra = {
@@ -320,9 +307,9 @@ syncBuiltinESMExports();`;
 
 const fsyncEioHook = `import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
+const file = process.env.AO_FAIL_FSYNC;
 const sync = fs.fsyncSync;
 fs.fsyncSync = (fd) => {
-  const file = process.env.AO_FAIL_FSYNC;
   if (file !== undefined && fs.existsSync(file)) {
     const want = fs.statSync(file);
     const got = fs.fstatSync(fd);
@@ -507,4 +494,30 @@ void test("unkeyed durable rotation still fsyncs directory and fails on director
     t.mock.restoreAll();
     syncBuiltinESMExports();
   }
+});
+
+function snapshotTree(dir: string): Record<string, string | null> {
+  const out: Record<string, string | null> = {};
+  for (const name of fs.readdirSync(dir).sort()) {
+    const path = `${dir}/${name}`;
+    const info = fs.lstatSync(path);
+    if (info.isDirectory()) {
+      out[name] = null;
+      for (const [sub, value] of Object.entries(snapshotTree(path))) out[`${name}/${sub}`] = value;
+    } else out[name] = fs.readFileSync(path).toString("base64");
+  }
+  return out;
+}
+
+void test("durable deferred review probe leaves even cacheable archives untouched", (t) => {
+  configure("on");
+  const now = Date.now() + 10_000;
+  t.mock.method(Date, "now", () => now);
+  const before = snapshotTree(home);
+  const call = request("review-round", ["--ref", "item-7"], "K_PROBE");
+  assert.equal(
+    executeRpc(Buffer.from(JSON.stringify(call)), { cwd, env, umask: 0o077 }, { durable: true }),
+    undefined,
+  );
+  assert.deepEqual(snapshotTree(home), before);
 });
