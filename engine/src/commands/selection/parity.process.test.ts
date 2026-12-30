@@ -50,6 +50,8 @@ type Case = {
   /** Symbolic links below the working directory: path -> target. */
   links?: Record<string, string>;
   defers?: boolean;
+  /** A native refusal gives its own diagnostic and must match Python’s failing exit status. */
+  nativeRefusal?: boolean;
   /** A surface approval hold writes one ledger row and its gate index. */
   writesHold?: boolean;
   /** The exit code Python ends a deferred call with. */
@@ -439,6 +441,7 @@ const cases: Case[] = [
       links: { link: "target/child" },
     },
   ),
+  surface("invalid Unicode --repo", ["--repo", "café/β"], { nativeRefusal: true }),
   surface("repo hold records a ledger row", ["--repo", "other"], {
     files: policy("- Repo-name: demo"),
     writesHold: true,
@@ -463,7 +466,7 @@ const cases: Case[] = [
   surface("minus-inf hours", ["--expected-hours", "-inf"], { defers: true }),
   surface("empty phases", ["--phases="], { defers: true }),
   surface("empty children", ["--children="], { defers: true }),
-  surface("empty expected hours", ["--expected-hours="], { defers: true }),
+  surface("empty expected hours", ["--expected-hours="], { nativeRefusal: true }),
   surface("dangling policy link", ["--phases", "3", "--approved"], {
     links: { ".agents/orchestration.md": "missing.md" },
   }),
@@ -573,8 +576,8 @@ const cases: Case[] = [
   surface("padded dot hours", ["--expected-hours", " .5 "]),
   surface("infinite hours", ["--expected-hours", "inf"]),
   surface("overflowing hours", ["--expected-hours", "1e999"]),
-  surface("word hours", ["--expected-hours", "soon"], { defers: true }),
-  surface("trailing underscore hours", ["--expected-hours", "1_"], { defers: true }),
+  surface("word hours", ["--expected-hours", "soon"], { nativeRefusal: true }),
+  surface("trailing underscore hours", ["--expected-hours", "1_"], { nativeRefusal: true }),
   surface("exponent after dash", ["--expected-hours", "-1e3"], { defers: true }),
   surface("float Surface count", [], {
     files: policy('- Surface: {"orchestrator_min_phases": 3.0}'),
@@ -909,9 +912,16 @@ for (const spec of cases) {
         return;
       }
       assert.equal(actual.kind, "handled", JSON.stringify(actual));
-      assert.equal(actual.stdout, expected.stdout);
-      assert.equal(actual.stderr, expected.stderr);
       assert.equal(actual.exitCode, expected.status);
+      if (spec.nativeRefusal === true) {
+        assert.ok((expected.status ?? 0) > 0, "Python must refuse the same arguments");
+        const lines = (actual.stdout + actual.stderr).split("\n");
+        for (const prefix of ["error: ", "action: "])
+          assert.ok(lines.some((line) => line.startsWith(prefix) && line.length > prefix.length));
+      } else {
+        assert.equal(actual.stdout, expected.stdout);
+        assert.equal(actual.stderr, expected.stderr);
+      }
       if (writesHold) assert.deepEqual(actualHold, takeHold(home), "surface hold differs");
       assert.deepEqual(state(), before, "oracle made unexpected writes");
     } finally {
