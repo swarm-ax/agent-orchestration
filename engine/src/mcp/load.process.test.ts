@@ -22,23 +22,22 @@ import { remote, runtimePath, socketPath } from "../daemon-checkout.ts";
 //   ledger write must reach all 1,000 streams as a notification, so open sockets with no live
 //   subscription behind them cannot pass.
 // - Memory: the daemon's RssAnon increase from 1,000 listeners plus the measured calls, over the
-//   warmed-up baseline, must stay at or under 48 MB. With default V8 flags, Node 26 can
+//   warmed-up baseline, must stay at or under 40 MiB. With default V8 flags, Node 26 can
 //   opportunistically double new_space from 32 MB to 64 MB during the 300-call burst and keep
 //   those pages committed in RssAnon even after a full mark-compact drops live heapUsed back to
-//   ~29-32 MB (so the old 64 MB budget left ~32 MB of slack on default flags, and would hide a
-//   one-shot 40 MiB leak once the arena is capped). The test caps the daemon's semi-space at
-//   16 MB (32 MB total new_space) and lowers the budget to 48 MB to track the cap: normal capped
-//   runs stayed at or under 26.6 MB, leaving >= 21.4 MB headroom, while a one-shot 40 MiB leak
-//   hits ~58 MB and fails. The absolute 64 MB in #624 cannot be met by a Node daemon: Node, type
-//   stripping and JIT already take about 56 MB before any listener. The absolute figure belongs
-//   to the native build (W3-02); both values are printed.
+//   ~29-32 MB. The test caps the daemon's semi-space at 16 MB (2 x 16 = 32 MB total new_space)
+//   and lowers the budget to 40 MiB (cap + ~30 MB live heap + noise): normal capped runs stayed
+//   at ~15.8-26.6 MiB, leaving >= 13.4 MiB headroom, while a one-shot 30 MiB leak hits
+//   ~46.9-49.9 MiB and fails. The absolute 64 MB in #624 cannot be met by a Node daemon: Node,
+//   type stripping and JIT already take about 56 MB before any listener. The absolute figure
+//   belongs to the native build (W3-02); both values are printed.
 const listeners = 1000;
 const calls = 300;
 const window = 8;
 const localP95Ms = 2;
 const ciP95Ms = 20;
 const maxP95Ms = (process.env.CI ?? "") === "" ? localP95Ms : ciP95Ms;
-const maxRssAnonIncreaseMb = 48;
+const maxRssAnonIncreaseMb = 40;
 const maxSemiSpaceMb = 16;
 // The test process holds every stream plus a full burst of sockets, and the daemon as many.
 const minOpenFiles = 2500;
