@@ -11,6 +11,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { shellQuote } from "../../supervision/text.ts";
 import { canonicalHelp } from "../shared/canonical-help.ts";
 import { githubRepoOf } from "./github-repo.ts";
+import { sessionsCommandEnv } from "./ownership-sessions.ts";
 import {
   retireWorktrees,
   type RetireReport,
@@ -20,7 +21,7 @@ import {
 import { staleOverride } from "./worktree-policy.ts";
 
 const usage =
-  "usage: orch worktrees [--repo DIR] [--retire] [--branch BRANCH | --path DIR] [--adapter github]";
+  "usage: orch worktrees [--repo DIR] [--retire] [--branch BRANCH | --path DIR] [--adapter github] [--sessions-file PATH]";
 const control = pythonRegex(String.raw`[\x00-\x1f\x7f]`);
 const options = {
   repo: { type: "string" },
@@ -29,6 +30,7 @@ const options = {
   branch: { type: "string" },
   path: { type: "string" },
   adapter: { type: "string" },
+  "sessions-file": { type: "string" },
   assets: { type: "string" },
   full: { type: "boolean" },
   help: { type: "boolean", short: "h" },
@@ -65,7 +67,16 @@ function objection(values: Values): string | undefined {
     return "action: pass --branch or --path, not both";
   if (adapter !== undefined && adapter !== "github")
     return "action: pass --adapter github or omit --adapter";
-  if ([values.repo, values["repo-dir"], branch, path, values.assets].includes(""))
+  if (
+    [
+      values.repo,
+      values["repo-dir"],
+      branch,
+      path,
+      values.assets,
+      values["sessions-file"],
+    ].includes("")
+  )
     return "action: pass a non-empty value or omit the flag";
   if (Object.keys(process.env).some((key) => isGitStateEnv(key)))
     return "action: unset GIT_DIR, GIT_WORK_TREE and other git state variables, then rerun";
@@ -90,6 +101,8 @@ function requestOf(args: string[]): Parsed {
   };
   if (branch !== undefined) request.branch = branch;
   if (path !== undefined) request.path = resolve(path);
+  const sessionsFile = values["sessions-file"];
+  if (sessionsFile !== undefined) request.sessionsFile = resolve(sessionsFile);
   if (values.adapter === "github") {
     const githubRepo = githubRepoOf(repoDir, process.env);
     if (githubRepo === undefined)
@@ -109,7 +122,10 @@ export async function runWorktrees(args: string[]): Promise<number> {
     return 2;
   }
   if (request === "help") {
-    process.stdout.write(canonicalHelp("worktrees", ["--help"]) ?? usage + "\n");
+    process.stdout.write(
+      (canonicalHelp("worktrees", ["--help"]) ?? usage + "\n") +
+        `\n--sessions-file PATH    read a sessions snapshot instead of running ${sessionsCommandEnv} (JSON argv)\n`,
+    );
     return 0;
   }
   if ("usageAction" in request) {

@@ -78,6 +78,32 @@ void test("orch worktrees --adapter github names the origin repository", (t) => 
   assert.ok(other.stderr.includes("needs an origin on github.com"), other.stderr);
 });
 
+void test("orch worktrees requires sessions from a file or the configured command", (t) => {
+  const host = fakeHost(
+    t,
+    `
+    while [ "$#" -gt 1 ] && [ "$1" != "--ownership" ]; do shift; done
+    cat "$2" > "$CALLS.ownership"
+    ${answers([])}
+  `,
+  );
+  for (const file of [true, false]) {
+    const args = file ? ["--sessions-file", "../sessions.json"] : [];
+    const result = orch(host, args, { AO_WORKTREES_SESSIONS_COMMAND: '["exporter"]' });
+    assert.equal(result.status, 0, result.stderr);
+    const { command, requiredSources } = JSON.parse(
+      fs.readFileSync(join(host.top, "calls.ownership"), "utf8"),
+    ) as { command: string[]; requiredSources: string[] };
+    assert.deepEqual(requiredSources, ["plans", "ledger", "sessions"]);
+    assert.equal(command.includes("--sessions-file"), file);
+    if (file)
+      assert.equal(
+        command[command.indexOf("--sessions-file") + 1],
+        join(host.top, "sessions.json"),
+      );
+  }
+});
+
 void test("orch worktrees refuses unusable arguments before any call", (t) => {
   const host = fakeHost(t, answers([]));
   for (const args of [

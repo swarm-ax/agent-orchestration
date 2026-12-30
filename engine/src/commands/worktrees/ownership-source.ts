@@ -58,14 +58,21 @@ function prClaim(value: unknown, repo: string): PR {
     throw new Error("invalid ownership PR");
   return { forge, repo, id, head_sha };
 }
-function canonicalPath(path: unknown, gone: boolean): string | undefined {
+function canonicalPath(
+  path: unknown,
+  gone: boolean,
+  onMissing?: (path: string) => void,
+): string | undefined {
   if (!text(path) || !isAbsolute(path)) throw new Error("invalid ownership path");
   try {
     const resolved = realpathSync(path);
     if (!text(resolved)) throw new Error("invalid canonical path");
     return resolved;
   } catch (error) {
-    if (gone && (error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    if ((gone || onMissing !== undefined) && (error as NodeJS.ErrnoException).code === "ENOENT") {
+      onMissing?.(path);
+      return undefined;
+    }
     throw error;
   }
 }
@@ -78,11 +85,18 @@ export function locators(
   owner_ref: string,
   state: "active" | "clear",
   repo: string,
+  missingPath?: (path: string) => void,
 ): Claim[] {
   const claims: Claim[] = [];
+  let gone = false;
   for (const key of ["path", "admin_dir"] as const) {
     if (row[key] === undefined) continue;
-    const path = canonicalPath(row[key], state === "clear");
+    const path = canonicalPath(
+      row[key],
+      state === "clear",
+      key === "path" ? missingPath : undefined,
+    );
+    if (key === "path" && path === undefined) gone = true;
     if (path !== undefined)
       claims.push(
         key === "path" ? { owner_ref, state, path } : { owner_ref, state, admin_dir: path },
@@ -95,7 +109,8 @@ export function locators(
     claims.push({ owner_ref, state, branch });
   }
   if (row.pr !== undefined) claims.push({ owner_ref, state, pr: prClaim(row.pr, repo) });
-  if (state === "active" && claims.length === 0) throw new Error("no verified ownership locator");
+  if (state === "active" && claims.length === 0 && !gone)
+    throw new Error("no verified ownership locator");
   return claims;
 }
 
