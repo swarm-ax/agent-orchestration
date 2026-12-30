@@ -28,19 +28,23 @@ export type FactReader = {
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
-const noFacts = (remote: string, base: string | null): TargetFacts => ({
+const initialFacts = (
+  remote: string,
+  base: string | null,
+  branchFacts?: Pick<TargetFacts, "branch" | "named" | "tip" | "local" | "authority">,
+): TargetFacts => ({
   remote,
-  branch: null,
-  named: false,
-  tip: null,
+  branch: branchFacts?.branch ?? null,
+  named: branchFacts?.named ?? false,
+  tip: branchFacts?.tip ?? null,
   base,
   containsBase: false,
   containsHead: false,
   baseOnHead: false,
   policy: {},
   error: "",
-  local: null,
-  authority: null,
+  local: branchFacts?.local ?? null,
+  authority: branchFacts?.authority ?? null,
   compatibilityWarnings: [],
   skillHold: null,
   refetch: "",
@@ -192,7 +196,7 @@ export function gatherFacts(reader: FactReader, remote: string, range: GatherRan
   const { git } = reader;
   const { head, baseRef } = range;
   const { branch, authority } = located(reader, remote, range);
-  if (branch === "") return noFacts(remote, range.base);
+  if (branch === "") return initialFacts(remote, range.base);
   const commit = `refs/remotes/${remote}/${branch}^{commit}`;
   const out = git(["rev-parse", "--verify", "--quiet", "--end-of-options", commit]);
   const local = out.code === 0 && isCommitSha(strip(out.text)) ? strip(out.text) : null;
@@ -200,7 +204,7 @@ export function gatherFacts(reader: FactReader, remote: string, range: GatherRan
     authority === null || authority === "" ? undefined : reviewCommit(git, authority);
   const tip = authorized ?? local;
   const named = baseRef !== null && baseRef !== "";
-  const facts = { ...noFacts(remote, range.base), branch, named, tip, local, authority };
+  const facts = initialFacts(remote, range.base, { branch, named, tip, local, authority });
   if (tip === null) return facts;
   let { base } = range;
   let [containsBase, baseOnHead] = [false, true];
@@ -212,7 +216,7 @@ export function gatherFacts(reader: FactReader, remote: string, range: GatherRan
     baseOnHead = head === null || ancestor(git, base, head);
   }
   const containsHead = head !== null && ancestor(git, head, tip);
-  const read = { ...facts, base, containsBase, baseOnHead, containsHead };
+  const read: TargetFacts = { ...facts, base, containsBase, baseOnHead, containsHead };
   const loaded = reader.ports.tipPolicy(tip);
   if (loaded === null) return { ...read, refetch: refetch(reader, remote, branch) };
   const error = policyError(loaded, range.detail);
