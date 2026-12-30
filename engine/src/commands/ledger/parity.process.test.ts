@@ -571,19 +571,20 @@ await test("a row without --now carries the local clock like the oracle", () => 
   }
 });
 
-await test("the dispatcher answers the six ledger commands and defers every other command", () => {
+await runCases(
+  ["log", "history", "report", "ledger-check", "handback", "digest"].map((command) =>
+    c(`dispatcher diagnoses unknown flags for ${command}`, [[command, "--no-such-flag"]]),
+  ),
+);
+
+await test("the dispatcher defers other commands and invalid skill versions", () => {
   const input = (env: Record<string, string>): LedgerMutationEnv => ({
     cwd: tmpdir(),
     assetsPath: join(tmpdir(), "no-such-dir", "assets.yaml"),
     env,
     skillVersion,
   });
-  for (const command of ["log", "history", "report", "ledger-check", "handback", "digest", "plan"])
-    assert.equal(
-      runLedgerMutation(command, ["--no-such-flag"], input({})).status,
-      "defer",
-      command,
-    );
+  assert.equal(runLedgerMutation("plan", ["--no-such-flag"], input({})).status, "defer");
   const bad = { ...input({}), skillVersion: "v1" };
   assert.equal(runLedgerMutation("log", sel().slice(1), bad).status, "defer");
 });
