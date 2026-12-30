@@ -66,8 +66,8 @@ export function evidenceSpec(configured: unknown): EvidenceSpec {
 
 function isExecutable(path: string): boolean {
   try {
-    if (!statSync(path).isFile()) return false;
-    accessSync(path, constants.X_OK);
+    if (statSync(path).isDirectory()) return false;
+    accessSync(path, constants.F_OK | constants.X_OK);
     return true;
   } catch {
     return false;

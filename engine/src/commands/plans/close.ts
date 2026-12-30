@@ -105,9 +105,6 @@ function closing(
     if (layout === undefined || layout.rows.some((row) => !row.wide))
       return { result: handled(1, ["action: repair the Items table before closing this plan"]) };
     const closed = isClosed(plan);
-    // Re-evaluated pre-lock and under lock before any write (#3000 layer 2) so a store appearing
-    // or plan reopened before locking defers cleanly for Python to submit evidence.
-    const notice = closed ? undefined : checkEvidence(env, options.evidence);
     const items = new Set(layout.rows.map((row) => row.id));
     const retired = retireDispatches(plan.path, items);
     const adviceText =
@@ -148,6 +145,9 @@ function closing(
       options.prefixes.done?.[0] ?? "done",
     );
     const lines = render(plan, layout, changed, stamp, note, options);
+    // Checked after cache read and render (layer-1 pre-lock), then again immediately before
+    // markWrite() via beforeWrite (#3000 layer 2) with zero IO between that check and markWrite().
+    const notice = checkEvidence(env, options.evidence);
     return {
       result: handled(
         0,
@@ -155,6 +155,7 @@ function closing(
         notice,
       ),
       lines,
+      beforeWrite: () => void checkEvidence(env, options.evidence),
       commit: retired.commit,
     };
   };
