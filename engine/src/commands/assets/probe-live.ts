@@ -323,6 +323,7 @@ function loadPreflight(argv: readonly string[], o?: LiveProbeOptions) {
   const given = p.assets ?? assetsPath(env, home);
   const raw = h.callerPath(cwd, given);
   const ledger = p.ledger === undefined ? undefined : h.callerPath(cwd, p.ledger);
+  const catalog = p.catalog === undefined ? undefined : h.callerPath(cwd, p.catalog);
   const preText = readProbeAssets(raw, ops, p.init);
   const a = preText === undefined ? new Map<string, YamlValue>() : h.admitProbe(preText, harness);
   return {
@@ -332,7 +333,7 @@ function loadPreflight(argv: readonly string[], o?: LiveProbeOptions) {
     harness,
     given,
     targeted,
-    p: { ...p, ledger },
+    p: { ...p, ledger, catalog },
     nowIso,
     now,
     ops,
@@ -358,7 +359,8 @@ export function runLiveProbeCommand(
     const cacheTtl = typeof ttl === "number" && Number.isFinite(ttl) && ttl >= 0 ? ttl : 300;
     const cacheDir = join(dirname(resolve(raw)), "usage-cache");
     const samplers =
-      options?.samplers ?? defaults.defaultSamplers(env, raw, existed || p.init, pre.targeted);
+      options?.samplers ??
+      defaults.defaultSamplers(env, raw, existed || p.init, pre.targeted, p.catalog);
     const local = pre.targeted
       ? h.localSamplers(samplers, pre.cwd, claudeDirOf(pre), pre.ops)
       : samplers;

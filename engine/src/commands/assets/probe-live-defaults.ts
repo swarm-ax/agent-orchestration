@@ -38,6 +38,7 @@ export function defaultSamplers(
   assets: string,
   saved: boolean,
   localOnly = false,
+  catalogPath?: string,
 ): ProbeSamplers {
   const local: ProbeSamplers = { codex: (cfg, now, context) => probeCodex(cfg, now, context, env) };
   if (localOnly) return local;
@@ -45,11 +46,11 @@ export function defaultSamplers(
     ...local,
     claude: (cfg, now, context) => probeClaude(cfg, now, context, { env }),
     antigravity: (cfg, now, context) => {
-      const path = skillFile("catalog.yaml");
+      const path = catalogPath ?? skillFile("catalog.yaml");
       // Python seeds new assets in an empty location for unsaved probes.
       const catalog = existsSync(path)
         ? yamlToPlain(loadCatalog(path, assets, saved ? undefined : () => undefined))
-        : undefined;
+        : { models: [] };
       return probeAntigravity(cfg, now, context, { env, catalog });
     },
   };

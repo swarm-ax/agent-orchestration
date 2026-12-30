@@ -5,6 +5,7 @@ import { strip, type YamlMap, type YamlValue } from "../../core/yaml.ts";
 import { parseTime, type Now } from "../../reviewer-selection/quota.ts";
 import { expandUser as sharedExpandUser } from "../shared/paths.ts";
 import { deferNow, finish, handled } from "../shared/result.ts";
+import { probeHelpCommand } from "./probe-caller.ts";
 import { clearProvider, has, isMap, strOf } from "./probe-merge.ts";
 import * as sh from "./probe-sample-helpers.ts";
 import { mergeAccountSample, mergeGroupSample } from "./probe-sample-merge.ts";
@@ -14,6 +15,7 @@ type Rec = Readonly<Record<string, unknown>>;
 export type Env = Readonly<Record<string, string | undefined>>;
 export type ParsedLiveProbe = {
   readonly assets: string | undefined;
+  readonly catalog: string | undefined;
   readonly now: string | undefined;
   readonly available: string[] | undefined;
   readonly provider: string | undefined;
@@ -48,7 +50,7 @@ export { clearProvider, has, isMap, mergeAccountSample, mergeGroupSample };
 export { strOf };
 
 const BOOLS = new Set(["--init", "--fresh", "--full"]);
-const STRS = new Set(["--assets", "--now", "--provider", "--ledger", "--available"]);
+const STRS = new Set(["--assets", "--catalog", "--now", "--provider", "--ledger", "--available"]);
 const BUILTIN = new Set(["antigravity", "claude", "codex"]);
 function invalidArgs(): never {
   return finish(
@@ -85,11 +87,20 @@ export function parseLiveProbeArgv(argv: readonly string[]): ParsedLiveProbe {
     // argparse's classification of dash-prefixed values varies across Python versions.
     if (eq < 0 && v.startsWith("-")) deferNow("flag");
     if ((f === "--assets" || f === "--ledger") && strip(v) === "") invalidArgs();
+    if (f === "--catalog" && strip(v) === "") {
+      finish(
+        handled(1, [
+          "error: --catalog requires a non-empty path",
+          `error: 1 problem(s); action: supply a non-empty path to --catalog; see ${probeHelpCommand()}`,
+        ]),
+      );
+    }
     s.set(f, v);
   }
   return {
     available: parseOffers(s.get("--available")),
     assets: s.get("--assets"),
+    catalog: s.get("--catalog"),
     now: s.get("--now"),
     provider: s.get("--provider"),
     ledger: s.get("--ledger"),
