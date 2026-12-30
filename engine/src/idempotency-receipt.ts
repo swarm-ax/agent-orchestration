@@ -36,7 +36,10 @@ export type Receipt = {
   range: PyJson | undefined;
 };
 /** `message` is the text Python's CLI prints after `action: `. */
-export type Outcome = { result: Output } | { code: -32000 | -32603; message: string } | undefined;
+export type Outcome =
+  | { result: Output }
+  | { code: -32000 | -32603; message: string; durable?: boolean | undefined }
+  | undefined;
 export type Completion = { result: Output } & Outputs;
 /** Whether a stored result still stands: it, the hold that replaces it, or `undefined` for Python. */
 export type Revalidate = (previous: Output, range: unknown) => Output | undefined;
@@ -193,10 +196,14 @@ export function settle(
     const standing = revalidate(existing.result, range);
     return standing && { result: standing };
   }
-  const output = withBeforeWrite(() => {
-    slot.write(receiptText(reservation), false);
-    state.published = true;
-  }, invoke);
+  const output = withBeforeWrite(
+    () => {
+      slot.write(receiptText(reservation), false);
+      state.published = true;
+    },
+    invoke,
+    durable !== undefined,
+  );
   if (!output) return state.published ? { code: -32603, message: INTERRUPTED } : undefined;
   slot.write(receiptText({ ...reservation, ...output }), true);
   state.published = true;
@@ -211,7 +218,8 @@ export function attempt(run: (state: { published: boolean }) => Outcome): Outcom
   try {
     return run(state);
   } catch (error) {
-    if (error instanceof DurableError) return refused(error.message);
+    if (error instanceof DurableError)
+      return { code: -32000, message: error.message, durable: true };
     return state.published ? { code: -32603, message: INTERRUPTED } : undefined;
   }
 }

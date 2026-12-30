@@ -12,14 +12,16 @@ export async function workerProcess(
   backend: "python" | "ts",
   python = "python3",
 ): Promise<Worker> {
-  if (backend === "ts" && !config.durable) {
+  if (backend === "ts") {
     const { executeRpc } = await import("./rpc-executor.ts");
     return {
       alive: () => true,
       dispatch: (line) => {
         const i = line.indexOf("\t");
         const ctx: unknown = JSON.parse(line.slice(0, i));
-        return Promise.resolve(executeRpc(Buffer.from(line.slice(i + 1)), ctx));
+        return Promise.resolve(
+          executeRpc(Buffer.from(line.slice(i + 1)), ctx, { durable: config.durable }),
+        );
       },
       close: () => undefined,
     };
