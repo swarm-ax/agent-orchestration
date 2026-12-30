@@ -227,8 +227,22 @@ harnesses:
 `,
   ),
 ];
+const duplicates = "providers:\n  - id: codex\n  - id: CODEX\n";
+const duplicateBrief = [...brief, "--assets", file("duplicate.yaml", duplicates)];
+const duplicateScoped = [
+  ...brief,
+  "--assets",
+  file(
+    "duplicate-scoped.yaml",
+    duplicates + "harnesses:\n  codex:\n    preferences:\n      owner_language: fr\n",
+  ),
+];
 const codex = { CODEX_THREAD_ID: "t-123" };
 const native: [string, string[], string, typeof codex?][] = [
+  ["duplicate providers", duplicateBrief, plain],
+  ["duplicate providers with Surface", duplicateBrief, delegatedRepo],
+  ["duplicate providers with harness", duplicateScoped, plain, codex],
+  ["duplicate providers with Surface and harness", duplicateScoped, delegatedRepo, codex],
   ["harness language and interval", harnessBrief, delegatedRepo, codex],
   ["harness delegation without Surface", harnessBrief, plain, codex],
   ["inactive harness", harnessBrief, plain],

@@ -1,17 +1,20 @@
 import { resolve } from "node:path";
 
 import { assetsPath, preference, isWholeDecimal } from "../../core/assets.ts";
+import { pyRepr } from "../../core/policy-text.ts";
 import { effectiveAssets } from "../../host/harness-view.ts";
+import { casefold } from "../../plan-catalog/states.ts";
 import { effectiveHarness } from "../../reviewer-selection/provider-view.ts";
-import { pyIsPrintable } from "../landing/forge/forge-text.ts";
 import { handled, type CommandResult } from "../shared/result.ts";
 import { selectedPolicy, toplevel } from "./node-round-adapters.ts";
-import { named, readAssetsFile, type Row } from "./node-round-helpers.ts";
+import { named, readAssetsFile, type Env, type Row } from "./node-round-helpers.ts";
 import { pythonRegex, typed } from "./round-adapters.ts";
-import type { ScopeCommandContext } from "./scope-cli.ts";
+
+type ScopeCommandContext = { cwd: string; home?: string | undefined; env: Env };
 
 const defer = (reason: string): CommandResult => ({ status: "defer", reason });
 
+const unprintable = pythonRegex(String.raw`[\p{C}\p{Zl}\p{Zp}]|(?! )\p{Zs}`);
 const language = pythonRegex(String.raw`^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z`);
 
 function ownerLanguage(config: ReturnType<typeof taskAssets>, tag: string | undefined) {
@@ -28,7 +31,7 @@ function brief(
 ): CommandResult {
   const outcome = named(a.outcome) ?? "";
   const stop = named(a.stop) ?? "";
-  if ([outcome, stop].some((value) => value.trim() === "" || !pyIsPrintable(value)))
+  if ([outcome, stop].some((value) => value.trim() === "" || unprintable.test(value)))
     return handled(1, [
       "action: pass a one-line --outcome and --stop criterion for the implementation brief",
     ]);
@@ -67,6 +70,21 @@ function taskAssets(a: Row, ctx: ScopeCommandContext) {
   return effectiveAssets(readAssetsFile(path, true).map, harness).assets;
 }
 
+/** HarnessAssets records the first repeated pool ID, in its original spelling. */
+function duplicateProvider(config: ReturnType<typeof taskAssets>): string | undefined {
+  const providers = config.get("providers");
+  if (!Array.isArray(providers)) return undefined;
+  const seen = new Set<string>();
+  for (const pool of providers) {
+    const id = pool instanceof Map ? pool.get("id") : undefined;
+    if (typeof id !== "string" || id === "") continue;
+    const key = casefold(id);
+    if (seen.has(key)) return id;
+    seen.add(key);
+  }
+  return undefined;
+}
+
 const positive = (v: unknown): v is number =>
   typeof v === "number" && Number.isInteger(v) && v > 0 && v < 2 ** 31;
 
@@ -85,11 +103,17 @@ export function routeTask(
 
 function highRisk(a: Row, root: string, ctx: ScopeCommandContext): CommandResult | undefined {
   try {
+    const config = taskAssets(a, ctx);
+    const duplicate = duplicateProvider(config);
+    if (duplicate !== undefined)
+      return handled(1, [
+        `action: duplicate canonical provider ID ${pyRepr(duplicate)} in assets.yaml; ` +
+          "merge entries, keep the most restrictive state, and retry",
+      ]);
     const top = toplevel({ cwd: root, env: ctx.env }) ?? root;
     const policy = selectedPolicy(top, false, { ...ctx.env })[1];
     const raw = policy.fields.get("Surface");
     const surface = raw === undefined ? undefined : typed("Surface", raw);
-    const config = taskAssets(a, ctx);
     if (
       policy.invalidFields.has("Surface") ||
       (raw !== undefined && !surface) ||
