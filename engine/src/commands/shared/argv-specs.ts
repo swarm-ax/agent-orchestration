@@ -190,8 +190,6 @@ export function projectArgs(
   occurrences: readonly [string, string | true, string][],
 ): Args {
   const repeated = new Map<string, string[]>();
-  if (spec.command === "item" && occurrences.filter(([name]) => name === "--thread").length > 1)
-    deferNow("repeated flag");
   for (const [name, value, token] of occurrences) {
     rules.token(token);
     if (value === true) {

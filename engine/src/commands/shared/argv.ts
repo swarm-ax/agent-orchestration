@@ -5,7 +5,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { skillFile } from "../../skill-dir.ts";
 import { shellQuote } from "../../supervision/text.ts";
 import { syntax, projectArgs, actionLabel } from "./argv-specs.ts";
-import { helpText } from "./help.ts";
+import { helpText, mayColourUsage } from "./help.ts";
 import { deferNow, finish, finishedResult, handled } from "./result.ts";
 
 export type Spec = {
@@ -64,9 +64,14 @@ const BLANK_RE = pythonRegex(String.raw`^\s*\Z`);
 export { closestMatch };
 
 /** Validate the original invocation before a handler removes positionals or splits modes. */
-export function validateSyntax(command: string, argv: readonly string[]): Parsed | undefined {
+export function validateSyntax(
+  command: string,
+  argv: readonly string[],
+  env?: Parameters<typeof helpText>[2],
+): Parsed {
   const spec = syntax[command];
-  return spec === undefined ? undefined : readSyntax(spec, argv);
+  if (spec === undefined || mayColourUsage(env)) deferNow("argparse words this refusal");
+  return readSyntax(spec, argv);
 }
 
 function readSyntax(spec: ArgparseSpec, argv: readonly string[]) {
@@ -159,19 +164,10 @@ function checkPath(spec: ArgparseSpec, flag: string, value: string): void {
 function example(spec: ArgparseSpec, args: string[]): string {
   try {
     const parsed = parseArgparse({ ...spec, validating: true }, args);
-    if (!parsed.help)
-      return (
-        "\ncorrected example: " +
-        [
-          "python3",
-          skillFile("scripts/orch.py"),
-          ...(spec.prefix ?? []),
-          spec.command,
-          ...parsed.safe,
-        ]
-          .map(shellQuote)
-          .join(" ")
-      );
+    if (parsed.help) return "";
+    const command = [...(spec.prefix ?? []), spec.command, ...parsed.safe];
+    const line = ["python3", skillFile("scripts/orch.py"), ...command].map(shellQuote).join(" ");
+    return "\ncorrected example: " + line;
   } catch (error) {
     if (!finishedResult(error)) throw error;
   }

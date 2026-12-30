@@ -147,7 +147,7 @@ await runCases([
       ...NOW,
     ],
   }),
-  complete("repeated --thread still defers because argparse appends it", undefined, [], {
+  complete("repeated --thread matches Python", undefined, [], {
     args: [
       "p.md",
       "a",
@@ -161,8 +161,6 @@ await runCases([
       "done",
       ...NOW,
     ],
-    defers: true,
-    reason: "repeated flag",
   }),
 ]);
 

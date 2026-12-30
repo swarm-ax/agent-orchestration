@@ -1,5 +1,9 @@
 import type { LockMeter, ReviewsLockBudget } from "../commands/review/reviews-lock.ts";
-import { Deferral as CommandDeferral, deferralReason } from "../commands/shared/result.ts";
+import {
+  Deferral as CommandDeferral,
+  deferralReason,
+  finishedResult,
+} from "../commands/shared/result.ts";
 
 /** Optional instrumentation hooks for tests (no CLI flags or user-facing behavior). */
 export type DispatchHooks = {
@@ -49,6 +53,8 @@ export function guarded(run: () => DispatchResult): DispatchResult {
   try {
     return run();
   } catch (error) {
+    const result = finishedResult(error);
+    if (result !== undefined) return result;
     if (isDeferral(error)) return { status: "defer", reason: error.message };
     throw error;
   }
