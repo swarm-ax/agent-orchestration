@@ -175,10 +175,9 @@ export async function planLiveCycle(deps: LiveDeps, input: Input): Promise<Plan>
   const open = await github.openPulls();
   const selected = steps.selectPulls(open, turn.wal, []);
   const candidates = probing ? probes.labelOnly(selected, prNumbers) : selected;
-  const pulls = await withPrCheckDecisions(candidates, github, deps.now);
-  const queued = new Set(pulls.filter((p) => queueLabels(p).length > 0).map((p) => p.number));
+  const queued = new Set(candidates.filter((p) => queueLabels(p).length > 0).map((p) => p.number));
   if (queued.size === 0) return none("no queued pull requests");
-  const { admitted } = admit(pulls);
+  const { admitted } = admit(candidates);
   const heads = admitted.map(({ pull }) => pull.headSha);
   const baseSha = fetchBaseAndHeads(repo, REMOTE, MAIN, heads);
   if (expectedBaseSha !== "" && baseSha !== expectedBaseSha)
@@ -186,8 +185,11 @@ export async function planLiveCycle(deps: LiveDeps, input: Input): Promise<Plan>
   const decisions = await reviewDecisions(github, repo, baseSha, admitted);
   const blocked = new Set(decisions.map(({ number }) => number));
   // Preserve branch links so children wait on blocked parents, even on a transient read failure.
-  const eligible = pulls.map((pull) => (blocked.has(pull.number) ? { ...pull, labels: [] } : pull));
-  const batch = steps.planUnjudged(repo, baseSha, eligible, [], deps.sealEnabled);
+  const unblocked = candidates.map((pull) =>
+    blocked.has(pull.number) ? { ...pull, labels: [] } : pull,
+  );
+  const pulls = await withPrCheckDecisions(unblocked, github, deps.now, probing);
+  const batch = steps.planUnjudged(repo, baseSha, pulls, [], deps.sealEnabled);
   batch.ejected = batch.ejected.filter(({ number }) => !blocked.has(number));
   for (const { number, reason, defer } of decisions)
     (defer ? batch.waiting : batch.ejected).push({ number, reason });

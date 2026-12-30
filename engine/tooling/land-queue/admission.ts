@@ -159,7 +159,9 @@ export async function withPrCheckDecisions(
   candidates: readonly PullSnapshot[],
   github: Pick<GitHub, "checkRunsRest">,
   now: () => number,
+  skip = false,
 ): Promise<PullSnapshot[]> {
+  if (skip) return [...candidates];
   const eligible = new Set(admit(candidates).admitted.map(({ pull }) => pull.number));
   const pulls: PullSnapshot[] = [];
   for (const pull of candidates) {

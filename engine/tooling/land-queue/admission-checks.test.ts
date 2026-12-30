@@ -23,13 +23,21 @@ const pull: PullSnapshot = {
   state: "OPEN",
   labels: ["land"],
 };
-const run = (conclusion: string | null, status = "completed"): CheckRunSnapshot => ({
+const MIN = 60_000;
+const iso = (ms: number) => new Date(ms).toISOString();
+const run = (
+  conclusion: string | null,
+  status = "completed",
+  over: Partial<CheckRunSnapshot> = {},
+): CheckRunSnapshot => ({
   id: 1,
   name: "ci",
   status,
   conclusion,
+  startedAt: null,
   completedAt: null,
   htmlUrl: null,
+  ...over,
 });
 const decide = (runs: CheckRunSnapshot[], queuedAt = pull.queuedAt) =>
   checkAdmission({ ...pull, queuedAt }, () => Promise.resolve(runs), now, ["ci"]);
@@ -44,17 +52,45 @@ void test("required checks admit success and eject each terminal non-success", a
     "timed_out",
     "action_required",
   ]) {
-    const decision = await decide([run(conclusion)]);
+    const decision = await decide([
+      run(conclusion, "completed", { htmlUrl: "https://github.com/o/r/actions/runs/42" }),
+    ]);
     assert.equal(decision.kind, "eject");
     assert.match(decision.reason, new RegExp(conclusion, "u"));
+    assert.match(decision.reason, /enqueue 1 --head/u);
+    if (conclusion === "failure") assert.match(decision.reason, /gh run rerun 42 --failed/u);
   }
 });
 void test("pending or missing checks wait until the 45 minute boundary", async () => {
   for (const runs of [[], [run(null, "in_progress")], [run(null, "queued")]]) {
     assert.equal((await decide(runs, now - 2_699_999)).kind, "wait");
-    assert.equal((await decide(runs, now - 2_700_000)).kind, "eject");
+    const expired = await decide(runs, now - 2_700_000);
+    assert.equal(expired.kind, "eject");
+    assert.doesNotMatch(expired.reason, /queue will wait/u);
+    assert.match(expired.reason, /enqueue 1 --head/u);
     assert.equal((await decide(runs, NaN)).kind, "wait");
   }
+});
+void test("grace anchor advances to relaunched check startedAt or head completedAt", async () => {
+  const oldQueuedAt = now - 50 * MIN;
+  const relaunched = [run(null, "in_progress", { startedAt: iso(now - 2 * MIN) })];
+  assert.equal((await decide(relaunched, oldQueuedAt)).kind, "wait");
+  const staleStarted = [run(null, "in_progress", { startedAt: iso(now - 46 * MIN) })];
+  assert.equal((await decide(staleStarted, oldQueuedAt)).kind, "eject");
+
+  const otherDone = run("success", "completed", {
+    id: 2,
+    name: "other",
+    completedAt: iso(now - 2 * MIN),
+  });
+  const queuedAfterDone = [run(null, "queued"), otherDone];
+  assert.equal((await decide(queuedAfterDone, oldQueuedAt)).kind, "wait");
+  assert.equal((await decide([otherDone], oldQueuedAt)).kind, "wait");
+
+  const oldDone = { ...otherDone, completedAt: iso(now - 46 * MIN) };
+  assert.equal((await decide([run(null, "queued"), oldDone], oldQueuedAt)).kind, "eject");
+  assert.equal((await decide([oldDone], oldQueuedAt)).kind, "eject");
+  assert.equal((await decide(relaunched, NaN)).kind, "wait");
 });
 void test("read errors defer even after the deadline and failed reasons are sanitized", async () => {
   assert.equal(
