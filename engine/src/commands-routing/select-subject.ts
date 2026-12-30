@@ -3,6 +3,7 @@
 import {
   parseGithubRemote,
   numbered,
+  plainSelectIgnore,
   PULL,
   subjectOf,
   type Subject,
@@ -81,7 +82,10 @@ export function itemOf(
       aliases,
       identity,
       names: (held) => held.toLowerCase().includes(label),
-      elsewhere: () => deferNow("other rows name the pull request"),
+      elsewhere: (row, selecting = false) =>
+        selecting && plainSelectIgnore(row, { ref, repo, aliases, identity })
+          ? false
+          : deferNow("other rows name the pull request"),
     };
   }
   if (ODD.test(ref)) deferNow("a ref Python reads another way");

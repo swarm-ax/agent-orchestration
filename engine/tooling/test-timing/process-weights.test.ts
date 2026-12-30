@@ -166,7 +166,7 @@ void test("loadProcessWeights tolerates missing weights.d, merges sorted fragmen
   assert.throws(
     () =>
       loadProcessWeights(disallowedDir, {
-        disallowedKeys: new Set(["src/core/policy-native.process.test.ts"]),
+        isAllowedKey: (key) => key !== "src/core/policy-native.process.test.ts",
       }),
     /src\/core\/policy-native\.process\.test\.ts/u,
   );
