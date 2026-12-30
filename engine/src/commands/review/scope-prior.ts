@@ -9,7 +9,7 @@ import { LEDGER_LOCK } from "../ledger/store.ts";
 import { deferOnUnsafeLock } from "../shared/lock-db.ts";
 import { reviewEntries, type Entry } from "./ledger-read.ts";
 import * as h from "./node-round-helpers.ts";
-import { hasOuterSpace, normItem, sameIdentity, type ResolvedScopeRef } from "./scope-ref.ts";
+import { normItem, sameIdentity, strip, type ResolvedScopeRef } from "./scope-ref.ts";
 
 export { inputAdvisory, resolveScopeInput, shQuote } from "./scope-ref.ts";
 
@@ -43,8 +43,8 @@ export type PriorResult =
 const UNPROVEN = pythonRegex(String.raw`pull|issue|merge_request|^item\Z|[@?]|[^\x20-\x7e]`, "i");
 const SHORT_NUM = pythonRegex(String.raw`\A(?:pr[-_ #]+|#)?([0-9]+)\Z`, "i");
 const isUnproven = (raw: string, ref: string): boolean =>
-  UNPROVEN.test(ref) || UNPROVEN.test(raw) || hasOuterSpace(raw);
-const norm = (v: unknown): string => (h.isStr(v) ? v.trim().toLowerCase() : "");
+  UNPROVEN.test(ref) || UNPROVEN.test(raw) || strip(raw) !== raw;
+const norm = (v: unknown): string => (h.isStr(v) ? strip(v).toLowerCase() : "");
 const ID_REPO: CanonRepo = (raw) => (typeof raw === "string" ? raw : null);
 const names = (name: unknown, raw: string, key: string): boolean =>
   h.isStr(name) && (name === raw || cleanRef(name) === key);

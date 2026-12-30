@@ -733,3 +733,45 @@ void test("r2 plan_refsw parity: uppercase SHA, prior PR receipt, duplicate loca
   assert.ok(pyOut.includes("name the canonical project"), pyOut);
   assert.equal(readFileSync(dupPath, "utf8"), dupBefore);
 });
+
+void test("r3 norm() matches Python str.strip() for U+0085 and U+FEFF on local review-round base", () => {
+  const noPy = { ...env, AO_ENGINE: "ts", AO_ALLOW_PYTHON: "0" };
+  const makeArgv = (path: string) => [
+    "--base",
+    base,
+    "--head",
+    head,
+    "--ref",
+    ITEM,
+    "--ledger",
+    path,
+    "--now",
+    "2026-12-01T00:00:00Z",
+    "--author-role",
+    "implementer",
+    "--author",
+    "claude:claude-opus-5-5@high",
+  ];
+  for (const [label, prefix, code] of [
+    ["U+0085 stripped", "\u0085", 3],
+    ["U+FEFF kept", "\ufeff", 0],
+  ] as const) {
+    const seed = [
+      receipt("topic", local("topic")),
+      {
+        ...receipt("topic", local("topic"), "review-round"),
+        base: `${prefix}${base}`,
+        result: "clean",
+      },
+    ];
+    const path = seeded(seed);
+    const before = seed.map((r) => `${JSON.stringify(r)}\n`).join("");
+    const res = runScopeCommand(makeArgv(path), { cwd: repo, env: noPy });
+    assert.equal(res.status, "handled", label);
+    assert.equal(res.exitCode, code, label);
+    const written = rows(path).slice(seed.length);
+    writeFileSync(path, before);
+    assert.deepEqual([res.exitCode, res.stdout], python(makeArgv(path)), label);
+    assert.deepEqual(stable(written), stable(rows(path).slice(seed.length)), label);
+  }
+});
