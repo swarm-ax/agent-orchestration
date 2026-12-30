@@ -1,17 +1,17 @@
 import cli from "../contracts/cli-v1.json" with { type: "json" };
-import { blankPathOption } from "./commands/shared/blank-path.ts";
 import { helpText, mayColourUsage } from "./commands/shared/help.ts";
 import { parseScope } from "./commands/shared/namespace.ts";
 import { decode } from "./commands/shared/rpc-decode.ts";
 import { record } from "./contracts.ts";
 import {
-  encode,
-  deferOptions,
-  invalidKeyMessage,
-  keyedCommands,
-  validFrictionPrefix,
-  validKey,
-} from "./rpc-idempotency.ts";
+  blankPathOption,
+  invalidSoleKey,
+  pipeBoardAction,
+  pipeKeyedHelp,
+  pipeRefusal,
+  pipeSnapshotBlankPath,
+} from "./pipe/rpc-pipe.ts";
+import { encode, deferOptions, keyedCommands, validFrictionPrefix } from "./rpc-idempotency.ts";
 import { directory, resetWrite, writeGuard, withCallerProcessState } from "./rpc-process-state.ts";
 import * as slices from "./slice-router/entry.ts";
 import {
@@ -161,66 +161,6 @@ function withHarness(caller: Caller, harness: string | null): Caller {
   return { ...caller, env: { ...caller.env, AGENT_ORCHESTRATION_HARNESS: harness } };
 }
 
-function pipeKeyedHelp(
-  command: string,
-  argv: readonly string[],
-  id: unknown,
-  caller: Caller,
-  method: string,
-  harness: string | null,
-): Reply | undefined {
-  if (caller.pipe !== true || method !== "mutate" || harness !== null) return undefined;
-  const flag = "--idempotency-key";
-  const match = (arg: string) => arg === flag || arg.startsWith(flag + "=");
-  const index = argv.findIndex(match);
-  if (index === -1 || index !== argv.findLastIndex(match)) return undefined;
-  const next = argv[index + 1];
-  const drop = argv[index] === flag && next !== "--help" && next !== "-h" ? 2 : 1;
-  const rest = argv.toSpliced(index, drop);
-  if (rest.length !== 1 || (rest[0] !== "--help" && rest[0] !== "-h")) return undefined;
-  const stdout = helpText(command, rest, caller.env);
-  return stdout === undefined
-    ? undefined
-    : { jsonrpc: "2.0", id, result: { status: 0, stdout, stderr: "", writes: false } };
-}
-
-function pipeRefusal(id: unknown, message: string): Reply {
-  return {
-    jsonrpc: "2.0",
-    id,
-    result: { status: 1, stdout: "action: " + message + "\n", stderr: "" },
-  };
-}
-
-function pipeSnapshotBlankPath(
-  command: string,
-  argv: string[],
-  id: unknown,
-  caller: Caller,
-  keyed: boolean,
-): Action | undefined {
-  if (
-    caller.pipe !== true ||
-    command !== "snapshot" ||
-    !blankPathOption(argv, ["--out", "--assets", "--repo", "--repo-dir"])
-  )
-    return undefined;
-  if (!keyed) return () => invoke(command, argv, id, caller);
-  const taken = takeKey(argv, false);
-  if (!taken) return defer;
-  return () => {
-    const out = invoke(command, taken.rest, id, caller);
-    return typeof out === "object" &&
-      "result" in out &&
-      record(out.result) &&
-      out.result.status === 1 &&
-      typeof out.result.stdout === "string" &&
-      out.result.stdout.startsWith("error: ")
-      ? out
-      : defer;
-  };
-}
-
 function snapshotPathError(argv: string[], id: unknown): Reply | typeof defer | undefined {
   if (!blankPathOption(argv, ["--out", "--assets", "--repo", "--repo-dir"])) return undefined;
   // Only answer when no earlier option can change argparse's first error.
@@ -314,40 +254,6 @@ function keyedAction(
   };
 }
 
-function invalidSoleKey(
-  command: string,
-  argv: readonly string[],
-  id: unknown,
-  caller: Caller,
-  index: number,
-  flag: string | undefined,
-  key: string | undefined,
-): Reply | undefined {
-  if (
-    key === undefined ||
-    index !== 0 ||
-    argv.length !== (flag === "--idempotency-key" ? 2 : 1) ||
-    !["severity", "policy", "check", "log"].includes(command) ||
-    validKey.test(key)
-  )
-    return undefined;
-  return caller.pipe === true
-    ? pipeRefusal(id, invalidKeyMessage)
-    : error(id, -32000, "Command could not complete; check inputs and local state");
-}
-
-function pipeBoardAction(
-  command: string,
-  argv: string[],
-  id: unknown,
-  caller: Caller,
-): Action | undefined {
-  if (caller.pipe !== true || command !== "board") return undefined;
-  return admit(command, argv, id, caller) === true
-    ? () => invoke(command, argv, id, caller)
-    : undefined;
-}
-
 function commandAction(
   command: string,
   argv: string[],
@@ -379,12 +285,19 @@ function commandAction(
     if (typeof allowed !== "boolean") return allowed;
     if (!allowed || keyed) return error(id, -32602, "Use mutate for commands that can write state");
   }
-  const blankSnapshot = pipeSnapshotBlankPath(command, argv, id, caller, keyed);
+  const blankSnapshot = pipeSnapshotBlankPath(command, argv, caller, keyed, defer, (args) =>
+    invoke(command, args, id, caller),
+  );
   if (blankSnapshot !== undefined) return blankSnapshot;
   const badKey = invalidSoleKey(command, argv, id, caller, index, flag, key);
   if (badKey !== undefined) return badKey;
   if (keyed) return keyedAction(command, argv, caller, id, index, key);
-  const board = pipeBoardAction(command, argv, id, caller);
+  const board = pipeBoardAction(
+    command,
+    caller,
+    () => admit(command, argv, id, caller) === true,
+    () => invoke(command, argv, id, caller),
+  );
   if (board !== undefined) return board;
   // Even a surface query can record a gate when an index exists.
   if (command === "surface" || !supported.has(command)) return defer;
