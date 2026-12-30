@@ -4,7 +4,13 @@ import { createActions, scrub, type Actions, type Results } from "./actions.ts";
 import { admit } from "./admission.ts";
 import { fetchBaseAndHeads, git } from "./git-ops.ts";
 import { createGitHub, GitHubError, type GitHub } from "./github.ts";
-import { finalizeFailedBatch, formatFailureSummary, judge, parseResults } from "./judge.ts";
+import {
+  finalizeFailedBatch,
+  formatFailureSummary,
+  judge,
+  parseResults,
+  type Verdict,
+} from "./judge.ts";
 import * as live from "./live.ts";
 import { isQueueLabel, keyOf, list, MAIN, REMOTE, SHADOW, WORKFLOW } from "./live.ts";
 import { planBatch } from "./planner.ts";
@@ -232,7 +238,11 @@ function bisectLines(repo: string, wal: ActiveWal, depth: number): string[] {
     `next: gh workflow run ${WORKFLOW} ${batch} ${pins}`,
   ];
 }
-export async function finalizeShadowCycle(deps: Deps, input: Input): Promise<string[]> {
+export async function finalizeShadowCycle(
+  deps: Deps,
+  input: Input,
+  prior?: Verdict,
+): Promise<string[]> {
   const { repo } = deps;
   const { runId, batchId, candidateSha, prNumbers, bisectDepth } = input;
   const { wal, refSha }: State = state.readWal(repo, REMOTE);
@@ -240,7 +250,7 @@ export async function finalizeShadowCycle(deps: Deps, input: Input): Promise<str
   if (!ours || wal.validationRunId !== runId || !wal.tempBranch.startsWith(SHADOW))
     return [`batch ${batchId} is no longer active; nothing to do`];
   const { infraRetries, pulls } = wal;
-  const { decision, failed, jobUrl, nowMs } = await judge(deps, wal, input);
+  const { decision, failed, jobUrl, nowMs } = prior ?? (await judge(deps, wal, input));
   const earlier = wal.shadowJudged ?? [];
   const judged = [...earlier, ...pulls.map((pull) => judgedKey(wal.baseSha, pull))];
   const name = `batch ${batchId} (${list(pulls)})`;
@@ -353,7 +363,7 @@ async function main(env: NodeJS.ProcessEnv, secrets: string[], basic: string) {
   const plan = mode === "live" ? live.planLiveCycle : planShadowCycle;
   const finalizeCycle = mode === "live" ? live.finalizeLiveCycle : finalizeShadowCycle;
   const finalize = async () => {
-    const run = () => finalizeCycle(deps, input);
+    const run = (verdict?: Verdict) => finalizeCycle(deps, input, verdict);
     const red = Object.values(input.results).some((r) => r === "failure" || r === "cancelled");
     if (!red) return { lines: await run(), cancel: false };
     const prefix = mode === "live" ? LIVE : SHADOW;

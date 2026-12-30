@@ -23,8 +23,8 @@ function runHook(
     ...extra,
   ];
   const input = parseCommand(argv, 10, "1", "live");
-  return finalizeFailedBatch(f.wal(), input, "land/batch-", f.deps, () =>
-    finalizeLiveCycle(f.deps, input),
+  return finalizeFailedBatch(f.wal(), input, "land/batch-", f.deps, (verdict) =>
+    finalizeLiveCycle(f.deps, input, verdict),
   );
 }
 
@@ -65,4 +65,23 @@ void test("early hooks bisect once on defects and defer to certify-and-land on i
   assert.equal(retry.cancel, false);
   assert.equal(infra.active().infraRetries, 1);
   assert.equal(infra.dispatches.length, 1);
+});
+
+void test("early hook reads badJobs once so a flaking second read cannot pair RETRY with cancel", async (t) => {
+  const f = liveFixture(t);
+  f.open(1);
+  f.open(2);
+  await f.plan(10);
+  const { batchId, candidateSha } = f.active();
+  let reads = 0;
+  f.deps.actions.badJobs = () => {
+    reads++;
+    return Promise.resolve(reads === 1 ? [job({ name: "typescript / check" })] : [OOM]);
+  };
+  const outcome = await runHook(f, batchId, candidateSha, ["--failed-suite=typescript"]);
+  assert.equal(reads, 1);
+  assert.equal(outcome.cancel, true);
+  assert.equal(f.wal()?.batchId, null);
+  assert.ok(f.dispatches.length > 0);
+  assert.doesNotMatch(outcome.lines.join("\n"), /RETRY|BACKOFF/u);
 });

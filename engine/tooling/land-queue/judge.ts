@@ -8,7 +8,7 @@ import { DEFAULT_CONFIG as CONFIG, type FailureDecision } from "./types.ts";
 export { formatFailureSummary } from "./classify.ts";
 const SUITES = [...CONFIG.requiredSuites, ...CONFIG.optionalSuites];
 
-type Verdict = {
+export type Verdict = {
   decision: FailureDecision;
   failed: string[];
   jobUrl: string;
@@ -68,7 +68,7 @@ export async function finalizeFailedBatch(
   input: Input,
   prefix: "land/batch-" | "land/shadow-",
   deps: Pick<Deps, "actions" | "now">,
-  finalize: () => Promise<string[]>,
+  finalize: (verdict?: Verdict) => Promise<string[]>,
 ): Promise<{ lines: string[]; cancel: boolean }> {
   const { batchId, candidateSha, runId, runAttempt, failedSuite } = input;
   const { wal } =
@@ -91,17 +91,19 @@ export async function finalizeFailedBatch(
     (runAttempt === expectedAttempt && (wal.notBeforeMs ?? 0) > 0)
   )
     return { lines: [`batch ${batchId} already judged in attempt ${runAttempt}`], cancel: false };
+  let verdict: Verdict | undefined;
   if (failedSuite !== undefined) {
     if (runAttempt !== expectedAttempt)
       return { lines: ["manual rerun: the final judge will use all suite results"], cancel: false };
-    const { decision } = await judge(deps, wal, input);
+    verdict = await judge(deps, wal, input);
+    const { decision } = verdict;
     if (decision.action !== "bisect" && decision.action !== "eject") {
       const detail =
         decision.action === "pass" ? "pass" : `${decision.action} (${decision.failureClass})`;
       return { lines: [`${failedSuite}: ${detail}; deferring to the final judge`], cancel: false };
     }
   }
-  return { lines: await finalize(), cancel: failedSuite !== undefined };
+  return { lines: await finalize(verdict), cancel: failedSuite !== undefined };
 }
 
 export function parseResults(
