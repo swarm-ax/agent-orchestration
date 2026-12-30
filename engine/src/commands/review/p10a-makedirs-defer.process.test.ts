@@ -211,7 +211,7 @@ void test("Architect Check #64: nodeRoundPorts defers --rebase-from before maked
   );
 });
 
-void test("Architect Check #64: candidate_sha256 replay runs natively and non-ASCII select Defer leaves no lockfile or writes", () => {
+void test("Architect Check #64: candidate replay and Unicode selection run natively, adjudicated history defers before writes", () => {
   const repo = makeRepo("late-defers");
   // Case A: replay of a row carrying candidate_sha256 runs tail.ci natively without deferring.
   const sbCand = makeEnv("cand-defer");
@@ -272,7 +272,7 @@ void test("Architect Check #64: candidate_sha256 replay runs natively and non-AS
     JSON.stringify(candOut),
   );
 
-  // Case B: non-ASCII select row triggers reportInputs -> rungModel Defer inside recordReview.
+  // Case B: adjudicated history defers before the lock, even alongside a Unicode selection.
   const sbRung = makeEnv("rung-defer");
   const rungLedger = join(sbRung.cfg, "ledger.jsonl");
   const rungSeed = `${JSON.stringify({
@@ -283,7 +283,19 @@ void test("Architect Check #64: candidate_sha256 replay runs natively and non-AS
     effective: "claude:modël@high",
     ts: "2026-12-25T09:00:00+00:00",
   })}\n`;
-  writeFileSync(rungLedger, rungSeed);
+  const adjudicated =
+    rungSeed +
+    JSON.stringify({
+      event: "review-round",
+      repo: "demo",
+      ref: "PR-67",
+      run_id: "prior",
+      role: "reviewer",
+      result: "findings",
+      adjudication_ids: ["adj-1"],
+    }) +
+    "\n";
+  writeFileSync(rungLedger, adjudicated);
   const rungNs = parsedNs(
     [
       "--ref",
@@ -315,18 +327,19 @@ void test("Architect Check #64: candidate_sha256 replay runs natively and non-AS
     return origMkdir(p, opts);
   }) as typeof fs.mkdirSync;
   syncBuiltinESMExports();
+  const run = () =>
+    rev.runReviewRound(
+      { ...rungNs },
+      rev.nodeRoundCapPorts(rungNs, {
+        env: sbRung.env,
+        cwd: repo.cwd,
+        print: (l: string) => rungOut.push(l),
+      }),
+    );
   try {
     assert.throws(
-      () =>
-        rev.runReviewRound(
-          rungNs,
-          rev.nodeRoundCapPorts(rungNs, {
-            env: sbRung.env,
-            cwd: repo.cwd,
-            print: (l: string) => rungOut.push(l),
-          }),
-        ),
-      Defer,
+      run,
+      (error) => error instanceof Defer && error.message === "adjudicated rounds need history",
     );
   } finally {
     fs.mkdirSync = origMkdir;
@@ -336,12 +349,21 @@ void test("Architect Check #64: candidate_sha256 replay runs natively and non-AS
     [
       rungOut.length,
       rungMkdirCalls.length,
-      readFileSync(rungLedger, "utf8") === rungSeed,
+      readFileSync(rungLedger, "utf8") === adjudicated,
       existsSync(`${rungLedger}.reviews.lock.sqlite`),
     ],
     [0, 0, true, false],
-    "non-ASCII select rung Defer must not call makedirs, create reviews lockfile, or write",
+    "adjudicated history must not call makedirs, create the reviews lockfile, or write",
   );
+
+  // With only the Unicode selection, record the review natively.
+  writeFileSync(rungLedger, rungSeed);
+  assert.equal(run(), 0, rungOut.join("\n"));
+  const recorded = readFileSync(rungLedger, "utf8");
+  assert.ok(recorded.startsWith(rungSeed));
+  const row = JSON.parse(recorded.slice(rungSeed.length)) as rev.Row;
+  assert.equal(row.event, "review-round");
+  assert.equal(row.run_id, "r1");
 });
 
 void test("Architect Check #66: --cap pre-lock Defer creates 0 dirs and 0 lockfiles", () => {

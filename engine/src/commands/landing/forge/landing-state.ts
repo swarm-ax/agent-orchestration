@@ -4,7 +4,7 @@
 import { shellQuote } from "../../../commands-dispatch/pycompat.ts";
 import type { ForgeItem } from "../forge-item.ts";
 import { HEX_OID } from "./blobs.ts";
-import { LandingInvariant, PyTypeError, PyValueError } from "./errors.ts";
+import { PyTypeError, PyValueError } from "./errors.ts";
 import { graphql } from "./gh.ts";
 import type { GhContext, GhOptions, Variables } from "./gh.ts";
 import { isDict, isList } from "./py-json.ts";
@@ -137,11 +137,11 @@ export function githubLandingState(
 function repoParts(item: ForgeItem): [string, string, string] {
   const [host = "", owner = "", name, ...rest] = item.repo.split("/");
   if (name === undefined)
-    throw new LandingInvariant(
+    throw new PyValueError(
       `not enough values to unpack (expected 3, got ${item.repo.split("/").length})`,
     );
   if (rest.length > 0)
-    throw new LandingInvariant(`too many values to unpack (expected 3, got ${3 + rest.length})`);
+    throw new PyValueError(`too many values to unpack (expected 3, got ${3 + rest.length})`);
   return [host, owner, name];
 }
 

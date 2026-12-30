@@ -86,6 +86,16 @@ export function rangeOf(read: PyObject): ForgeRange {
   return range as ForgeRange;
 }
 
+// Only repository unpacking can raise ValueError outside the queue read's recovery block.
+function queueInput<T>(read: () => T): T {
+  try {
+    return read();
+  } catch (error) {
+    if (!(error instanceof PyValueError)) throw error;
+    throw new LandingInvariant(error.message);
+  }
+}
+
 /** The forge behind `a`'s `--adapter` or `--forge-state`. */
 export function landingAdapter(ports: ForgePorts, a: LandArgs): LandingAdapter {
   return {
@@ -105,8 +115,8 @@ export function landingAdapter(ports: ForgePorts, a: LandArgs): LandingAdapter {
       const deadline = a["_wait_checks_deadline"] ?? undefined;
       if (deadline !== undefined && typeof deadline !== "number")
         throw new LandingInvariant("expected a numeric wait-checks deadline");
-      return githubQueue(ports.gh, item, branch, deadline);
+      return queueInput(() => githubQueue(ports.gh, item, branch, deadline));
     },
-    queueRecovery,
+    queueRecovery: (item, branch) => queueInput(() => queueRecovery(item, branch)),
   };
 }

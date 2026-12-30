@@ -186,6 +186,9 @@ void test("queue detects the branch's merge queue with the wait-checks deadline"
     { gh: {} as GhContext, readFile: () => new Uint8Array(), home: undefined },
     a,
   );
+  const malformed = { repo: "o/r", itemId: "7" };
+  assert.throws(() => adapter.queue(malformed, "é"), LandingInvariant);
+  assert.throws(() => adapter.queueRecovery(malformed, "é"), LandingInvariant);
   assert.equal(adapter.queueRecovery(TARGET_ITEM, "main"), queueRecovery(TARGET_ITEM, "main"));
 });
 
