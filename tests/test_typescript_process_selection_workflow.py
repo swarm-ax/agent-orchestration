@@ -86,7 +86,7 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
             " && needs.ts-unit-and-gates.result == 'success' }}",
             queue_process,
         )
-        self.assertIn("timeout-minutes: 15\n", queue_process)
+        self.assertIn("timeout-minutes: 35\n", queue_process)
         self.assertIn(
             "    strategy:\n      fail-fast: true\n      matrix:\n"
             "        shard: ${{ fromJSON(needs.ts-unit-and-gates.outputs.queue_shards || '"
