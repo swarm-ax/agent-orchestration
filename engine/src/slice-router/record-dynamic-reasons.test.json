@@ -23,7 +23,6 @@
   "src/commands/assets/lock.ts `Assets lock is unusable (${lockPath}): ${detail}`",
   "src/commands/assets/probe-live-args.ts `sampler '${kind}'`",
   "src/commands/assets/probe-sample-match.ts `missing ${k}`",
-  "src/commands/assets/probe-write.ts `${name} defers to Python`",
   "src/commands/assets/transaction.ts `Assets path is not accessible (${code ?? \"error\"}): ${path}`",
   "src/commands/assets/transaction.ts `Assets target does not exist: ${realPath}`",
   "src/commands/assets/transaction.ts `Assets target does not exist: ${targetPath}`",
