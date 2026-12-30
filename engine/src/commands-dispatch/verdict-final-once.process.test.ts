@@ -383,3 +383,53 @@ await runCases([
     oracleOutput: pythonRegex("review-round --cap"),
   }),
 ]);
+
+// Python folds an encoded turn onto a legacy decoded spelling over the rounds and the `review-cap`
+// rows together, so a mix of the two is its answer. Exact rows alone never fold.
+const legacy = (row: Fields, over: Fields = {}): Fields => ({
+  ...row,
+  exact_run: undefined,
+  ...over,
+});
+const OK = pythonRegex("dispatch-check: ok");
+const earlier = cap({
+  head: once.first,
+  worker_run: "run-00",
+  selection: "sel-previous",
+  exact_run: true,
+});
+const encoded = (name: string, ledger: string, oracleOutput: RegExp): Case =>
+  made({ name: `encoded turn, ${name}`, ledger, oracleOutput, defers: true });
+const aliased = (over: Fields): string =>
+  turns(legacy(one), { ...one, run_id: "run%2D00" }, two, three, earlier, v1(over));
+await runCases([
+  encoded(
+    "a legacy verdict beside an exact spelling of its turn",
+    bound(
+      legacy(verdict()),
+      verdict({
+        run_id: "run%2D1",
+        cap_decision: undefined,
+        cap_cycle: undefined,
+        cap_selection: undefined,
+      }),
+    ),
+    pythonRegex("recorded final verdict"),
+  ),
+  encoded("an exact cap turn keeps two rounds apart", aliased({}), SPEND),
+  encoded("the spend of the rounds Python keeps apart", aliased({ spend_run: "run-10" }), OK),
+  encoded(
+    "a legacy cap turn beside exact rounds",
+    turns(
+      ...spent,
+      { ...cap({ head: once.first }), worker_run: "run%2D9", selection: "sel-9" },
+      v1(),
+    ),
+    pythonRegex("."),
+  ),
+  // An unclaimed reservation names no turn: exact rounds stay native beside it.
+  passes(
+    "exact encoded rounds: binds",
+    turns({ ...one, run_id: "run%2D00" }, two, amended(two), three, v1()),
+  ),
+]);
