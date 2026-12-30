@@ -1,6 +1,7 @@
 // argparse's refusal of one `log` flag value, byte for byte, and `difflib`'s closest match. A choice
 // with a close match makes argparse print the path orch.py was started with, so it defers.
 import { pyRepr } from "../../core/entry.ts";
+import { closestMatch as closestShortChoice } from "../../parity/difflib.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { skillFile } from "../../skill-dir.ts";
 import { shellQuote } from "../../supervision/text.ts";
@@ -43,52 +44,15 @@ const PRINTABLE = pythonRegex(String.raw`^[\x20-\x7e]+\Z`);
 /** Text Python's `int()` takes; the ASCII whitespace it strips is the space alone here. */
 const INT = pythonRegex(String.raw`^ *[+-]?[0-9](?:_?[0-9])* *\Z`);
 
-/** `difflib.SequenceMatcher(None, a, b)`: the characters in matching blocks, without autojunk. */
-function matched(a: string, b: string): number {
-  let best = 0;
-  let [atA, atB] = [0, 0];
-  let runs = new Map<number, number>();
-  for (let i = 0; i < a.length; i++) {
-    const next = new Map<number, number>();
-    for (let j = 0; j < b.length; j++) {
-      if (a[i] !== b[j]) continue;
-      const size = (runs.get(j - 1) ?? 0) + 1;
-      next.set(j, size);
-      if (size > best) [best, atA, atB] = [size, i - size + 1, j - size + 1];
-    }
-    runs = next;
-  }
-  if (best === 0) return 0;
-  return (
-    best +
-    matched(a.slice(0, atA), b.slice(0, atB)) +
-    matched(a.slice(atA + best), b.slice(atB + best))
-  );
-}
-
-/** `get_close_matches(word, choices, n=1)`: ratio 0.6 or better, ties to the larger string. */
 export function closestMatch(
   word: string,
   choices: readonly string[],
   cutoff = 0.6,
   requireUnique = false,
 ): string | undefined {
-  // From 200 characters on, difflib discards popular characters.
+  // Preserve the log parser's boundary for long inputs.
   if (word.length >= 200) deferNow("value too long to match");
-  let found: [number, string] | undefined;
-  let tied = false;
-  for (const choice of choices) {
-    const score = (2 * matched(choice, word)) / (choice.length + word.length);
-    if (score < cutoff) continue;
-    if (found === undefined || score > found[0]) {
-      found = [score, choice];
-      tied = false;
-    } else if (score === found[0]) {
-      tied = true;
-      if (choice > found[1]) found = [score, choice];
-    }
-  }
-  return requireUnique && tied ? undefined : found?.[1];
+  return closestShortChoice(word, choices, cutoff, requireUnique);
 }
 
 type Pair = [string, string];
