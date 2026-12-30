@@ -320,6 +320,16 @@ for (const [label, yaml, expected] of [
     "preferences: {prod_remote: 9007199254740993.0}\n",
     "remote 9007199254740992.0 unavailable",
   ],
+  [
+    "unsafe integer with unrelated unsafe integer",
+    "preferences: {prod_remote: 9007199254740993, board: {thread_id_max_chars: 9007199254740995}}\n",
+    "remote 9007199254740993 unavailable",
+  ],
+  [
+    "nested prod_remote shadowed in sibling mapping",
+    "preferences:\n  board:\n    prod_remote: 9007199254740999\n  prod_remote: [9007199254740993.0, 9007199254740995]\n",
+    "remote [9007199254740992.0, 9007199254740995] unavailable",
+  ],
 ] as const) {
   void test(`non-matching preferences.prod_remote ${label} holds identically`, () =>
     withPair(

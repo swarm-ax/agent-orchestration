@@ -7,62 +7,68 @@ import { readRegularFile } from "../../regular-file.ts";
 import { PyFloat, PyInt } from "../landing/forge/py-json.ts";
 import { deferNow } from "../shared/result.ts";
 
-function unsafeIntTokens(cwd: string, path: string, expected: number): string[] {
+type NumberSlots = WeakMap<object, Map<string, string>>;
+
+function readNumericSlots(cwd: string, path: string): { prefs: YamlMap; slots: NumberSlots } {
   const text = assetsText(readRegularFile(resolve(cwd, path)));
-  const tokens: string[] = [];
+  const slots: NumberSlots = new WeakMap();
   const state = { discarded: false };
-  parseYaml(text, {
+  const root = parseYaml(text, {
     plain: plainNode,
-    number: (token) => {
-      if (!token.includes(".") && !Number.isSafeInteger(Number(token))) tokens.push(token);
+    numberSlot: (parent, key, raw) => {
+      let row = slots.get(parent);
+      if (row === undefined) {
+        row = new Map();
+        slots.set(parent, row);
+      }
+      row.set(key, raw);
     },
     discarded: () => {
       state.discarded = true;
     },
   });
-  if (state.discarded || tokens.length !== expected)
+  const prefs = root instanceof Map ? root.get("preferences") : undefined;
+  if (state.discarded || !(prefs instanceof Map) || !prefs.has("prod_remote"))
     return deferNow("prod-check unsafe integer prod_remote needs Python");
-  return tokens;
+  return { prefs, slots };
 }
 
-function countUnsafeInts(parent: object, key: string, item: YamlValue): number {
+function hasUnsafeInt(parent: object, key: string, item: YamlValue): boolean {
   if (typeof item === "number") {
     if (!Number.isFinite(item))
       return deferNow("prod-check non-finite numeric prod_remote needs Python");
-    return Number.isInteger(item) && !Number.isSafeInteger(item) && !isWholeDecimal(parent, key)
-      ? 1
-      : 0;
+    return Number.isInteger(item) && !Number.isSafeInteger(item) && !isWholeDecimal(parent, key);
   }
-  if (Array.isArray(item)) {
-    let total = 0;
-    for (let i = 0; i < item.length; i++)
-      total += countUnsafeInts(item, String(i), item[i] ?? null);
-    return total;
-  }
+  if (Array.isArray(item)) return item.some((el, i) => hasUnsafeInt(item, String(i), el ?? null));
   if (item instanceof Map) {
-    let total = 0;
+    let found = false;
     item.forEach((v, k) => {
-      total += countUnsafeInts(item, k, v);
+      if (hasUnsafeInt(item, k, v)) found = true;
     });
-    return total;
+    return found;
   }
-  return 0;
+  return false;
 }
 
-function wrapPyValue(parent: object, key: string, item: YamlValue, nextInt: () => string): unknown {
+function wrapPyValue(parent: object, key: string, item: YamlValue, slots?: NumberSlots): unknown {
   if (typeof item === "number") {
-    if (isWholeDecimal(parent, key) || !Number.isInteger(item)) return new PyFloat(item);
-    if (Number.isSafeInteger(item)) return item;
-    const token = nextInt();
-    if (token.replace("-", "").length > 640)
+    if (!Number.isFinite(item))
+      return deferNow("prod-check non-finite numeric prod_remote needs Python");
+    const raw = slots?.get(parent)?.get(key);
+    if (slots !== undefined && raw === undefined)
       return deferNow("prod-check unsafe integer prod_remote needs Python");
-    return new PyInt(BigInt(token));
+    const decimal = raw !== undefined ? raw.includes(".") : isWholeDecimal(parent, key);
+    if (decimal || !Number.isInteger(item)) return new PyFloat(item);
+    if (Number.isSafeInteger(item)) return item;
+    if (raw === undefined || raw.replace("-", "").length > 640)
+      return deferNow("prod-check unsafe integer prod_remote needs Python");
+    return new PyInt(BigInt(raw));
   }
-  if (Array.isArray(item)) return item.map((el, i) => wrapPyValue(item, String(i), el, nextInt));
+  if (Array.isArray(item)) return item.map((el, i) => wrapPyValue(item, String(i), el, slots));
   if (item instanceof Map) {
     const out = new Map<string, unknown>();
     item.forEach((v, k) => {
-      out.set(k, wrapPyValue(item, k, v, nextInt));
+      out.set(k, wrapPyValue(item, k, v, slots));
     });
     return out;
   }
@@ -74,12 +80,12 @@ export function prodRemoteValue(assets: YamlMap, cwd: string, path: string): unk
   const prefs = assets.get("preferences");
   if (!(prefs instanceof Map) || !prefs.has("prod_remote")) return undefined;
   const raw = prefs.get("prod_remote") ?? null;
-  const expected = countUnsafeInts(prefs, "prod_remote", raw);
-  const tokens = expected === 0 ? [] : unsafeIntTokens(cwd, path, expected);
-  let cursor = 0;
-  return wrapPyValue(prefs, "prod_remote", raw, () => {
-    const token = tokens[cursor++];
-    if (token === undefined) return deferNow("prod-check unsafe integer prod_remote needs Python");
-    return token;
-  });
+  if (!hasUnsafeInt(prefs, "prod_remote", raw)) return wrapPyValue(prefs, "prod_remote", raw);
+  const parsed = readNumericSlots(cwd, path);
+  return wrapPyValue(
+    parsed.prefs,
+    "prod_remote",
+    parsed.prefs.get("prod_remote") ?? null,
+    parsed.slots,
+  );
 }
