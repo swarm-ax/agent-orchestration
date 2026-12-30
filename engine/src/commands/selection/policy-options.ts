@@ -3,6 +3,7 @@ import { pyPrintable } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { casefold } from "../../plan-catalog/states.ts";
 import { shellWords } from "../shared/shell-words.ts";
+import { deferNow } from "./types.ts";
 
 const edges = pythonRegex(String.raw`^\s+|(?<!\s)\s+$`);
 const strip = (text: string) => text.split(edges).join("");
@@ -36,7 +37,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 const forgeRepoPattern = pythonRegex(String.raw`^[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+\Z`, "i");
 const harnessScopeName = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
-const isAlnumStart = pythonRegex(String.raw`^[A-Za-z0-9]`);
+const isAlnumStart = pythonRegex(String.raw`^[A-Za-z0-9\xc0-\xd6\xd8-\xf6\xf8-\xff]`);
 
 const BOARD_PREFIXES: Readonly<Record<string, readonly string[]>> = {
   "needs-owner": ["needs owner", "needs-owner", "owner decision"],
@@ -98,10 +99,14 @@ export function validStatePrefixes(value: unknown): boolean {
         typeof prefix !== "string" ||
         prefix === "" ||
         prefix !== strip(prefix) ||
-        !pyPrintable(prefix) ||
-        !isAlnumStart.test(prefix)
+        !pyPrintable(prefix)
       )
         return false;
+      if (!isAlnumStart.test(prefix)) {
+        if ((prefix.codePointAt(0) ?? 0) > 0x7f)
+          deferNow("Board state_prefixes leading Unicode character");
+        return false;
+      }
     }
   }
   const merged = { ...BOARD_PREFIXES, ...(value as Record<string, readonly string[]>) };

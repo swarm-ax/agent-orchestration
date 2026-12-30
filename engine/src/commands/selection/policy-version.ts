@@ -37,17 +37,17 @@ export function dropUnknown(
     const nested = NESTED[`${field}.${option}`];
     if (nested !== undefined) kept[option] = keep(value, nested, [option]);
     else if (field === "Review-options" && option === "by_harness") {
-      const projected: Record<string, unknown> = {};
+      const entries: [string, unknown][] = [];
       for (const [name, options] of Object.entries(value)) {
         if (!isMap(options)) {
-          projected[name] = options;
+          entries.push([name, options]);
           continue;
         }
         const inner = keep(options, "cross_family_high_risk", [option, name]);
         if (Object.keys(inner).length > 0 || Object.keys(options).length === 0)
-          projected[name] = inner;
+          entries.push([name, inner]);
       }
-      kept[option] = projected;
+      kept[option] = Object.fromEntries(entries);
     }
   }
   const prefixes = kept.state_prefixes;

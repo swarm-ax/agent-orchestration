@@ -34,6 +34,11 @@ const CASES: readonly [string, string][] = [
   ["Board state_prefixes valid", '- Board: {"state_prefixes":{"pending":["Queued-next"]}}\n'],
   ["Board state_prefixes duplicate", '- Board: {"state_prefixes":{"pending":["done"]}}\n'],
   [
+    "Board state_prefixes Latin-1 uppercase",
+    '- Board: {"state_prefixes":{"pending":["Última"]}}\n',
+  ],
+  ["Board state_prefixes Latin-1 lowercase", '- Board: {"state_prefixes":{"pending":["éa"]}}\n'],
+  [
     "Review-options full valid",
     '- Review-options: {"auto_activating_exclude":["docs/**"],"hygiene_paths":["tests/**"],"cross_family_high_risk":"strict","by_harness":{"codex":{"cross_family_high_risk":true}}}\n',
   ],
@@ -74,7 +79,7 @@ for (const [name, field] of CASES)
       const before = snapshot(dir);
       const py = spawnSync("python3", [orch, "policy", "--check", "--assets", assets], {
         cwd: dir,
-        env,
+        env: { ...env, AO_ENGINE: "python", AO_NATIVE: "0", AO_OFFLINE: "1" },
         encoding: "utf8",
       });
       const afterPy = snapshot(dir);
@@ -94,6 +99,38 @@ for (const [name, field] of CASES)
     }
   });
 
+void test("Review-options by_harness __proto__ is not dropped and matches Python exit 1", () => {
+  const dir = mkdtempSync(join(tmpdir(), "policy-fields-proto-"));
+  try {
+    const assets = join(dir, "assets.yaml");
+    writeFileSync(assets, "version: 1\n");
+    mkdirSync(join(dir, ".agents"));
+    writeFileSync(
+      join(dir, ".agents/orchestration.md"),
+      '- Review-options: {"by_harness":{"__proto__":5}}\n',
+    );
+    const env = { ...process.env, HOME: dir, LANG: "C.UTF-8", AO_LEDGER_CACHE: "0" };
+    const py = spawnSync("python3", [orch, "policy", "--check", "--assets", assets], {
+      cwd: dir,
+      env: { ...env, AO_ENGINE: "python", AO_NATIVE: "0", AO_OFFLINE: "1" },
+      encoding: "utf8",
+    });
+    const ts = spawnSync(process.execPath, [cli, "policy", "--check", "--assets", assets], {
+      cwd: dir,
+      env: { ...env, AO_ENGINE: "ts", AO_ALLOW_PYTHON: "0" },
+      encoding: "utf8",
+    });
+    assert.equal(py.status, 1);
+    assert.equal(ts.status, 1);
+    assert.ok(
+      ts.stderr.includes("error: strict policy options"),
+      `unexpected stderr: ${ts.stderr}`,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 void test("highRiskItems and dispatchPolicyField accept safe character classes with ._-", () => {
   const value = "src/[a-z0-9_-].ts; lib/[._]*.py";
   assert.deepEqual(highRiskItems(value, "."), [
@@ -102,3 +139,35 @@ void test("highRiskItems and dispatchPolicyField accept safe character classes w
   ]);
   assert.deepEqual(dispatchPolicyField("High risk", value, "."), { errors: [] });
 });
+
+for (const word of ["Última", "éa"])
+  for (const mode of [["--check"], [], ["--full"]] as const)
+    void test(`Board state_prefixes Latin-1 ${word} matches Python for policy ${mode.join(" ") || "(default)"}`, () => {
+      const dir = mkdtempSync(join(tmpdir(), "policy-fields-latin1-"));
+      try {
+        const assets = join(dir, "assets.yaml");
+        writeFileSync(assets, "version: 1\n");
+        mkdirSync(join(dir, ".agents"));
+        writeFileSync(
+          join(dir, ".agents/orchestration.md"),
+          `- Board: {"state_prefixes":{"pending":["${word}"]}}\n`,
+        );
+        const env = { ...process.env, HOME: dir, LANG: "C.UTF-8", AO_LEDGER_CACHE: "0" };
+        const py = spawnSync("python3", [orch, "policy", ...mode, "--assets", assets], {
+          cwd: dir,
+          env: { ...env, AO_ENGINE: "python", AO_NATIVE: "0", AO_OFFLINE: "1" },
+          encoding: "utf8",
+        });
+        const ts = spawnSync(process.execPath, [cli, "policy", ...mode, "--assets", assets], {
+          cwd: dir,
+          env: { ...env, AO_ENGINE: "ts", AO_ALLOW_PYTHON: "0" },
+          encoding: "utf8",
+        });
+        assert.equal(ts.status, 0);
+        assert.equal(ts.status, py.status, `exit mismatch\nts: ${ts.stderr}\npy: ${py.stderr}`);
+        assert.equal(ts.stdout, py.stdout, "stdout mismatch");
+        assert.equal(ts.stderr, py.stderr, "stderr mismatch");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
