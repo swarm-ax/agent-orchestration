@@ -129,7 +129,7 @@ void test("H6 H7: a verified, malformed or contradictory identity defers before 
   assert.ok(!fs.existsSync(join(dirname(path), ".reviews.lock.sqlite")));
 });
 void test("H8 H11: exact clean range, row shape, evidence and raw provenance required", (t) => {
-  const { deferred, row, invoke } = fixture(t);
+  const { row, invoke, receipt } = fixture(t);
   for (const change of [{ head: row.base }, { base: row.head }, { base: null }])
     assert.equal(invoke([{ ...row, ...change }]).status, "defer");
   for (const change of [
@@ -140,8 +140,12 @@ void test("H8 H11: exact clean range, row shape, evidence and raw provenance req
     { resolves: null },
     { delta_from: row.base },
     { candidate_sha256: row.head },
-  ])
-    deferred([{ ...row, ...change }]);
+  ]) {
+    const result = invoke([{ ...row, ...change }]);
+    assert.equal(result.status, "handled", JSON.stringify({ change, result }));
+    assert.equal(result.exitCode, 3, result.stdout);
+    assert.ok(!fs.existsSync(receipt));
+  }
   const injected = invoke([{ ...row, _adjudications: [] }]);
   assert.deepEqual(injected, { status: "defer", reason: "cap history" });
 });
@@ -256,8 +260,12 @@ void test("H9: exact implementation receipts on both labels enable only independ
 });
 
 void test("H10: replaying the same legacy run cannot hide findings", (t) => {
-  const { deferred, row } = fixture(t);
-  deferred([{ ...row, result: "findings", finding_classes: { correctness: 1 } }, row]);
+  const { invoke, row, receipt } = fixture(t);
+  const result = invoke([{ ...row, result: "findings", finding_classes: { correctness: 1 } }, row]);
+  assert.equal(result.status, "handled");
+  assert.equal(result.exitCode, 3);
+  assert.ok(result.stdout.includes("reconcile conflicting legacy review rounds"));
+  assert.ok(!fs.existsSync(receipt));
 });
 
 void test("E2: a legacy blocker appended after reading the snapshot invalidates approval", (t) => {

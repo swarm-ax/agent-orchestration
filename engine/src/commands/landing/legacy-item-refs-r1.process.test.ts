@@ -35,7 +35,7 @@ for (const change of [
   });
 }
 void test("F2: replay cannot change the same-family reviewer into another family", (t) => {
-  const { row, deferred } = fixture(t);
+  const { row, invoke, receipt } = fixture(t);
   const author = {
     event: "implementation",
     repo: "demo",
@@ -55,7 +55,7 @@ void test("F2: replay cannot change the same-family reviewer into another family
     implementer: "alpha-one",
     author_family: "alpha",
   };
-  deferred(
+  const result = invoke(
     [
       author,
       {
@@ -77,6 +77,10 @@ void test("F2: replay cannot change the same-family reviewer into another family
     "base",
     "high",
   );
+  assert.equal(result.status, "handled");
+  assert.equal(result.exitCode, 3);
+  assert.ok(result.stdout.includes("reconcile conflicting legacy review rounds"));
+  assert.ok(!fs.existsSync(receipt));
 });
 void test("F3: overlay rejection is recorded as association-scope", (t) => {
   const { row, held, path } = fixture(t);

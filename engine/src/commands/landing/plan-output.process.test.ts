@@ -13,8 +13,10 @@ import {
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
-import { landCheckCmd } from "./entry-p9b.ts";
+import { landCheckCmd, nodeCompositorPorts } from "./entry-p9b.ts";
 import { appendRow, cleanRow, git, makeRepoFixture } from "./node-compositor-fixture.test.ts";
+import { nodeCheckoutGit } from "./node-facts.ts";
+import { planDiscovery } from "./plan-discovery.ts";
 
 const cli = new URL("../../cli.ts", import.meta.url).pathname;
 const POLICY = "## Orchestration\n- Repo-name: demo\n- Land: squash merge\n";
@@ -487,4 +489,94 @@ void test("land-check --plan leaves a forge ref with a related review round to P
       event: "review-round",
       ...FINDINGS,
     });
+});
+
+void test("non-list provider settings expose no harness aliases in a read-only plan", (t) => {
+  const fx = fixture(t);
+  fx.resetWork();
+  writeFileSync(fx.assets, "providers: {alias: demo}\n");
+  assertPlanParity(
+    fx,
+    "provider map",
+    fx.baseArgs("item-7", ["--base", fx.base, "--head", fx.head]),
+    0,
+    "review plan:",
+  );
+});
+
+function planner(t: TestContext) {
+  const checkout = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Land: squash merge\n");
+  const { dir, repo, env, assets, base, head } = checkout;
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const ledger = join(dir, "ledger.jsonl");
+  writeFileSync(ledger, "");
+  const args = { repo, assets, base, head, ledger, plan: true, risk: "low", ref: "item-7" };
+  const lines: string[] = [];
+  const o = { cwd: repo, env, out: (line: string) => void lines.push(line) };
+  // Exercise the planner independently of the CLI's earlier dirty-row admission guard.
+  const ports = { ...nodeCompositorPorts(o), precheck: () => undefined };
+  const run = (overrides: Partial<typeof ports> = {}) => {
+    lines.length = 0;
+    const code = planDiscovery(args, { ...ports, ...overrides }, (root) =>
+      nodeCheckoutGit(o, root),
+    );
+    return { code, text: lines.join("\n") };
+  };
+  return { args, ports, run };
+}
+
+void test("candidate advice checks the staged tree and preserves the original round order", (t) => {
+  const {
+    args: { repo, ledger, base, head, ref },
+    run,
+  } = planner(t);
+  const stage = (value: string) => {
+    writeFileSync(join(repo, "feat.txt"), value);
+    git(repo, ["add", "feat.txt"]);
+  };
+  stage("candidate\n");
+  const tree = git(repo, ["write-tree"]);
+  const prior = cleanRow(ref, base, head, "prior");
+  appendRow(ledger, prior);
+  appendRow(ledger, {
+    ...cleanRow(ref, base, tree, "candidate"),
+    dirty: true,
+    candidate_parent: head,
+    candidate_sha256: "a".repeat(64),
+    role: "reviewer",
+  });
+  appendRow(ledger, prior);
+  const result = run();
+  assert.equal(result.code, 0);
+  assert.ok(
+    result.text.includes('test "$(git write-tree)" = ' + tree + " && git commit"),
+    result.text,
+  );
+  assert.equal(git(repo, ["rev-parse", "HEAD"]), head);
+  stage("different\n");
+  assert.ok(run().text.includes("clean checkout"));
+});
+
+void test("an inferred project with review history holds before review", (t) => {
+  const { ports, run, args } = planner(t);
+  appendRow(args.ledger, cleanRow(args.ref, args.base, args.head, "prior"));
+  const policy = ports.planPolicy;
+  assert.ok(policy);
+  const result = run({
+    planPolicy: (pol) => ({ ...policy(pol), required: true, fixedRepo: false }),
+  });
+  assert.equal(result.code, 3);
+  assert.ok(result.text.includes('--repo-name "$CANONICAL_PROJECT"'));
+});
+
+void test("scope advice schedules a fresh plan before verification", (t) => {
+  const { run } = planner(t);
+  const result = run({
+    reviewEvidence: ([, pre]) => {
+      pre.gate.planAdvice?.("record scope", ["orch.py scope --ref item-7"]);
+      return 3;
+    },
+  });
+  assert.equal(result.code, 0);
+  assert.ok(result.text.includes("2. orch.py land-check --plan"), result.text);
 });

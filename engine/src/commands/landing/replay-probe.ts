@@ -71,6 +71,11 @@ function checkMergeAttributes(git: rev.Git, old: Range, next: Range, path: strin
     const flags = source === "" ? [] : ["--source=" + source];
     const attr = git(["check-attr", ...flags, "-z", "merge", "--", path]);
     const prefix = path + "\0merge\0";
+    // An explicit text driver can be overridden in Git config.
+    if (attr.code === 0 && attr.stdout === prefix + "text\0") {
+      const driver = git(["config", "--get", "merge.text.driver"]);
+      if (driver.code === 1 && driver.stderr === "") continue;
+    }
     if (
       attr.code !== 0 ||
       (attr.stdout !== prefix + "unspecified\0" && attr.stdout !== prefix + "set\0")
