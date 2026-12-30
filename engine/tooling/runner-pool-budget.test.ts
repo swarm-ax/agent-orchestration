@@ -86,15 +86,29 @@ void test("two busy lanes with a busy peer stay inside the fair share", () => {
 
 void test("fixed jobs that have not started are reserved once", () => {
   assert.equal(budget(0, 40), budget(FIXED_LANE_JOBS, 40));
-  assert.equal(budget(FIXED_LANE_JOBS + 3, 40), 9);
+  assert.equal(budget(FIXED_LANE_JOBS, 40), 9);
 });
 
-void test("a saturated pool keeps the timeout floor", () => {
+void test("a second lane that is still starting keeps this lane at six shards", () => {
+  assert.equal(budget(9, 40), MAX_TWO_LANE_SHARDS);
+  // Above six, the free slots must cover both lanes in full.
+  assert.equal(budget(9, 14), 9);
+  assert.equal(budget(9, 5), MAX_QUEUE_SHARDS);
+});
+
+void test("the budget never takes the lane past the fair share", () => {
+  for (let own = FIXED_LANE_JOBS; own <= FAIR_SHARE - 2; own++) {
+    const shards = selectQueueProcessShards(QUEUE_WEIGHT, budget(own, 40));
+    assert.ok(own + shards <= FAIR_SHARE, `own=${own} shards=${shards}`);
+  }
+  assert.equal(selectQueueProcessShards(QUEUE_WEIGHT, budget(25, 40)), 5);
+});
+
+void test("a saturated pool keeps only the two shard minimum", () => {
   const cap = budget(200, 200);
   assert.equal(cap, 2);
   assert.equal(selectQueueProcessShards(100, cap), 2);
-  assert.equal(selectQueueProcessShards(QUEUE_WEIGHT, cap), 6);
-  assert.equal(selectQueueProcessShards(30_000, cap), MAX_QUEUE_SHARDS);
+  assert.equal(selectQueueProcessShards(QUEUE_WEIGHT, cap), 2);
 });
 
 void test("an idle peer allows twelve shards outside the burst reserve", () => {

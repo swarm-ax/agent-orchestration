@@ -378,7 +378,7 @@ jobs:
       diff_base: ${{ steps.diff-base.outputs.sha }}
       process_shards: ${{ steps.process-selection.outputs.shards }}
       process_full: ${{ steps.process-selection.outputs.full }}
-      queue_shards: ${{ github.event_name != 'pull_request' && steps.process-selection.outputs.shards || '[]' }}
+      queue_shards: ${{ github.event_name != 'pull_request' && steps.process-selection.outputs.shards || '' }}
     steps:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -662,6 +662,10 @@ jobs:
                 shards=$PROCESS_SHARDS min_shards=1 max_shards=8
               else
                 shards=$QUEUE_SHARDS min_shards=2 max_shards=12
+                # The ts-process-queue matrix uses this same fallback for an empty output.
+                if [ -z "$shards" ]; then
+                  shards='["1/12","2/12","3/12","4/12","5/12","6/12","7/12","8/12","9/12","10/12","11/12","12/12"]'
+                fi
               fi
               if [ "$shards" = '[]' ]; then
                 if [ "$PROCESS_FULL" != false ] || [ "$EVENT_NAME" != pull_request ]; then

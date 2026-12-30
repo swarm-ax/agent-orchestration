@@ -70,7 +70,7 @@ const IGNORED_PREFIXES = (
 
 export type ProcessSelectionOptions = {
   event: string;
-  queue?: { maxShards: number } | undefined;
+  queue?: { maxShards: number; weightsUnknown?: boolean } | undefined;
   base?: string | undefined;
   changedPaths?: readonly string[] | undefined;
   allFiles?: readonly string[] | undefined;
@@ -181,24 +181,29 @@ export function subtreeTests(engineRelPath: string, candidates: readonly string[
   return [];
 }
 
+/** The pool budget is a strict ceiling: machine limits win over the timeout estimate. */
 export function selectQueueProcessShards(
   totalWeight: number,
   maxShards = MAX_QUEUE_SHARDS,
 ): number {
   const ideal = Math.ceil(totalWeight / TARGET_QUEUE);
+  return Math.min(MAX_QUEUE_SHARDS, Math.max(MIN_QUEUE_SHARDS, Math.min(ideal, maxShards)));
+}
+
+export function queueTimeoutAdvisory(totalWeight: number, maxShards: number): string | undefined {
   // Allow 15% imbalance at 3.85 effective workers and 11 minutes of execution.
-  const timeoutFloor = Math.ceil((totalWeight * 1.15) / (3.85 * 660));
-  return Math.min(
-    MAX_QUEUE_SHARDS,
-    Math.max(MIN_QUEUE_SHARDS, timeoutFloor, Math.min(ideal, maxShards)),
-  );
+  const needed = Math.ceil((totalWeight * 1.15) / (3.85 * 660));
+  const allowed = Math.min(MAX_QUEUE_SHARDS, Math.max(MIN_QUEUE_SHARDS, maxShards));
+  return allowed < needed
+    ? `Queue suite weight ${totalWeight}s needs ${needed} shards to avoid the job timeout, but the runner pool budget allows ${allowed}. If shards time out, retry when the pool is less busy or reduce process test weights.`
+    : undefined;
 }
 
 export function computeShardPlan(
   files: readonly string[],
   full: boolean,
   weights: ReadonlyMap<string, number> = processWeights,
-  queue?: ProcessSelectionOptions["queue"] | "unknown-weight",
+  queue?: ProcessSelectionOptions["queue"],
 ): { shards: string[]; shardCount: number; totalWeight: number } {
   if (files.length === 0) return { shards: [], shardCount: 0, totalWeight: 0 };
   const rawWeight = files.reduce(
@@ -210,9 +215,11 @@ export function computeShardPlan(
     ? MAX_PROCESS_SHARDS
     : Math.max(1, Math.ceil(rawWeight / TARGET_SHARD_WEIGHT));
   let shardCount = Math.min(MAX_PROCESS_SHARDS, files.length, prShards);
-  // Without reliable weights there is no safe basis for shrinking the queue.
-  if (queue === "unknown-weight") shardCount = MAX_QUEUE_SHARDS;
-  else if (queue) shardCount = selectQueueProcessShards(rawWeight, queue.maxShards);
+  if (queue) {
+    // Without reliable weights only the pool budget may shrink the queue.
+    const queueWeight = queue.weightsUnknown === true ? Infinity : rawWeight;
+    shardCount = selectQueueProcessShards(queueWeight, queue.maxShards);
+  }
   return {
     shards: Array.from({ length: shardCount }, (_, index) => `${index + 1}/${shardCount}`),
     shardCount,
@@ -279,7 +286,7 @@ function buildResult(
   full: boolean,
   reason: string,
   weights: ReadonlyMap<string, number>,
-  queue?: ProcessSelectionOptions["queue"] | "unknown-weight",
+  queue?: ProcessSelectionOptions["queue"],
 ): ProcessSelectionResult {
   const plan = computeShardPlan(files, full, weights, queue);
   const advisory = budgetAdvisory(files, plan.shards, plan.totalWeight, weights);
@@ -529,7 +536,7 @@ export function selectProcessTests(options: ProcessSelectionOptions): ProcessSel
       true,
       loadedWeights.reason,
       new Map(),
-      options.queue && "unknown-weight",
+      options.queue && { ...options.queue, weightsUnknown: true },
     );
   }
   const weights = loadedWeights.weights;
@@ -622,7 +629,7 @@ async function runCli(): Promise<void> {
       true,
       `selector error: ${String(error)}`,
       new Map(),
-      queue && "unknown-weight",
+      queue && { ...queue, weightsUnknown: true },
     );
   }
   if (queue && result.shardCount >= CAPACITY_WARNING_SHARDS) {
@@ -630,6 +637,8 @@ async function runCli(): Promise<void> {
       `::warning::Queue capacity: ${result.shardCount} shards for ${result.totalWeight}s. Review runner capacity and process test weights.`,
     );
   }
+  const timeoutAdvisory = queue && queueTimeoutAdvisory(result.totalWeight, queue.maxShards);
+  if (timeoutAdvisory !== undefined) console.warn(`::warning::${timeoutAdvisory}`);
   if (result.budgetAdvisory !== undefined) console.warn(`advisory: ${result.budgetAdvisory}`);
   const errPrefix = [
     "missing ",

@@ -334,7 +334,7 @@ void test("CLI emits a budget advisory without failing", (t) => {
   );
 });
 
-void test("queue CLI warns at eight shards and honors the timeout floor", (t) => {
+void test("queue CLI warns at eight shards and when the pool budget is below the timeout floor", (t) => {
   const { root } = setupTempSelectorRepo(t, "ao-select-queue-");
   const entries = Array.from({ length: 20 }, (_, i) => [
     `src/area/queue-${i}.process.test.ts`,
@@ -347,7 +347,8 @@ void test("queue CLI warns at eight shards and honors the timeout floor", (t) =>
     JSON.stringify(Object.fromEntries(entries)),
   );
   for (const [cap, expected] of [
-    [2, 6],
+    [2, 2],
+    [5, 5],
     [7, 7],
     [8, 8],
     [9, 9],
@@ -367,6 +368,7 @@ void test("queue CLI warns at eight shards and honors the timeout floor", (t) =>
     const result = JSON.parse(proc.stdout) as { shardCount: number };
     assert.equal(result.shardCount, expected);
     assert.equal(proc.stderr.includes("::warning::Queue capacity"), expected >= 8);
+    assert.equal(proc.stderr.includes("::warning::Queue suite weight"), expected < 6);
   }
 });
 

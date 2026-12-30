@@ -36,7 +36,10 @@ export function decideQueueShards(
     return { maxShards: MAX_TWO_LANE_SHARDS, degradedReason: decision.degradedReason ?? "unknown" };
   }
   // maxTwoLaneShards only informs allowSecondLane. Shards above it must leave room for another lane.
-  const besideSecondLane = decision.availableSlots - fixedLaneJobs - SECOND_LANE_COST;
+  // Extra own demand can be a lane still starting its fixed jobs, so a shared pool reserves both lanes in full.
+  const sharedPool = snapshot.ownDemand > FIXED_LANE_JOBS && snapshot.peerDemand > 0;
+  const besideSecondLane =
+    decision.availableSlots - (sharedPool ? FIXED_LANE_JOBS : fixedLaneJobs) - SECOND_LANE_COST;
   return {
     maxShards: Math.min(
       decision.recommendedShards,

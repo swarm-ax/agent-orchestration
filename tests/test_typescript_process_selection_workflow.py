@@ -47,7 +47,7 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
             "diff_base: ${{ steps.diff-base.outputs.sha }}",
             "process_shards: ${{ steps.process-selection.outputs.shards }}",
             "process_full: ${{ steps.process-selection.outputs.full }}",
-            "queue_shards: ${{ github.event_name != 'pull_request' && steps.process-selection.outputs.shards || '[]' }}",
+            "queue_shards: ${{ github.event_name != 'pull_request' && steps.process-selection.outputs.shards || '' }}",
             "RUNNER_POOL_CONFIG: .github/runner-pool.json",
             "GH_TOKEN: ${{ github.event_name != 'pull_request' && github.token || '' }}",
         ):
@@ -279,13 +279,22 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
         }
         for queue_shards, expected in (
             *((shards(count), True) for count in range(2, 13)),
-            (shards(1), False), (shards(13), False), ("[]", False), ("", False), ('["1/3","2/3"]', False),
+            ("", True),
+            (shards(1), False), (shards(13), False), ("[]", False), (" ", False), ('["1/3","2/3"]', False),
+            ("not-json", False), ("null", False), ('[] ["1/2","2/2"]', False),
         ):
             with self.subTest(queue_shards=queue_shards):
                 checked = self.run_aggregate("merge_group", shards(8), "true", green, queue_shards=queue_shards)
                 self.assertEqual(checked.returncode == 0, expected, checked.stderr)
+        fallback = re.search(r"outputs\.queue_shards \|\| '([^']+)'", self.jobs["ts-process-queue"])[1]
+        self.assertEqual(json.loads(fallback), json.loads(shards(12)))
+        self.assertIn(f"shards='{fallback}'\n", self.check_script)
+        for result in ("skipped", "failure"):
+            broken = {**green, "ts-process-queue": {"result": result}}
+            checked = self.run_aggregate("merge_group", "", "true", broken, queue_shards="")
+            self.assertNotEqual(checked.returncode, 0)
         pull_request = {**green, "ts-process": {"result": "success"}, "ts-process-queue": {"result": "skipped"}}
-        checked = self.run_aggregate("pull_request", shards(1), "false", pull_request, queue_shards="[]")
+        checked = self.run_aggregate("pull_request", shards(1), "false", pull_request, queue_shards="")
         self.assertEqual(checked.returncode, 0, checked.stderr)
 
     @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "requires bash and jq from the workflow runner")
