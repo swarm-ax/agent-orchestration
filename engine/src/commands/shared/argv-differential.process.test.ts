@@ -85,6 +85,7 @@ await test("seeded command syntax matches orch.py without executing valid inputs
   const result = spawnSync("python3", ["-I", "-B", "-c", oracle, script], {
     encoding: "utf8",
     input: JSON.stringify(cases),
+    env: { ...process.env, _AO_HANDED_OFF: "1" },
     timeout: 60000,
     maxBuffer: 8 * 1024 * 1024,
   });
