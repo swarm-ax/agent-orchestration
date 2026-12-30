@@ -248,7 +248,6 @@ await test("refuse or defer before lock (F6, F8, layout, selection, host-id)", (
       const { result, guard } = runInWriteScope(() => runExhaust(argv, makeEnv(sb, extra)));
       if (
         [
-          "--idempotency-key",
           "provider trailing space (F8)",
           "F6 10:70",
           "F6 10:00:75",
@@ -351,6 +350,14 @@ await test("routing deferral under the assets lock returns an explicit retry", (
 await test("canonical input refusals occur before writes or locks", async (t) => {
   const cases: { name: string; args: string[]; yaml?: string }[] = [
     { name: "unknown flag", args: ["claude", "quota", "--unknown"] },
+    ...[
+      "--idempotency-key",
+      "--idempotency-key=k",
+      "--idempotency-key=",
+      "--idempotency-k",
+      "--help",
+      "-h",
+    ].map((flag) => ({ name: `python flag ${flag}`, args: ["claude", "quota", flag] })),
     {
       name: "comp flag",
       args: [
@@ -400,7 +407,8 @@ await test("canonical input refusals occur before writes or locks", async (t) =>
             "replacement character",
             "non-ascii offer",
             "reserved sample marker",
-          ].includes(tc.name)
+          ].includes(tc.name) ||
+          tc.name.startsWith("python flag ")
         )
           assert.equal(result.status, "defer");
         else assert.deepEqual(result, CANONICAL);
