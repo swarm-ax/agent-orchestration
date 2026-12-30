@@ -72,6 +72,7 @@ function activeConversationItems(
 
 function normalizeObservedAt(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
+  if (value.startsWith("0000")) return undefined;
   const parsed = parseInstant(value);
   if (parsed === undefined || !parsed.offset) return undefined;
   if (!OFFSET.test(value)) deferNow("observed_at form needs Python");

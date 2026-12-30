@@ -193,6 +193,16 @@ const cases: Spec[] = [
       }),
     ),
   })),
+  {
+    name: "conversation year 0000 with compact offset",
+    args: ["--json", ...SOON],
+    files: state(
+      JSON.stringify({
+        observed_at: "0000-03-04T00:00:00+0000",
+        alerts: [{ plan: "alpha", item: "a1", thread: null, classification: "stalled" }],
+      }),
+    ),
+  },
   { name: "nudge offer", args: LATER },
   { name: "JSON", args: ["--json", ...SOON] },
   { name: "JSON exceptions", args: ["--json", "--exceptions", ...SOON] },
