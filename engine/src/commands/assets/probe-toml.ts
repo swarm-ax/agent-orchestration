@@ -3,7 +3,11 @@ import { pythonRegex } from "../../parity/regex.ts";
 
 const BAD_FILE_CHAR = pythonRegex(String.raw`[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u00a0]`, "u");
 const BARE_IDENT = pythonRegex(String.raw`^[A-Za-z0-9_-]+\Z`);
-const STRICT_INT = pythonRegex(String.raw`^[+-]?(?:0|[1-9][0-9]*)\Z`);
+const STRICT_INT = pythonRegex(String.raw`^[+-]?(?:0|[1-9](?:_?[0-9])*)\Z`);
+const STRICT_FLOAT = pythonRegex(
+  String.raw`^[+-]?(?:0|[1-9](?:_?[0-9])*)\.[0-9](?:_?[0-9])*(?:[eE][+-]?[0-9](?:_?[0-9])*)?\Z`,
+);
+const LOCAL_DATE = pythonRegex(String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}\Z`);
 const UNICODE_ESCAPE = pythonRegex(String.raw`(?:^|[^\\])(?:\\\\)*\\[uUx]`);
 
 export type TomlTierResult =
@@ -20,6 +24,7 @@ type State = {
   rootTier: string | undefined;
   readonly profileTiers: Map<string, string>;
   readonly explicitTables: Set<string>;
+  readonly arrayTables: Set<string>;
   readonly dottedTables: Set<string>;
   readonly definedTables: Set<string>;
   readonly scalarPaths: Set<string>;
@@ -136,6 +141,17 @@ function parseInlineTable(s: string, start: number): ParseRes<null> {
   return undefined;
 }
 
+function isValidLocalDate(tok: string): boolean {
+  if (!LOCAL_DATE.test(tok)) return false;
+  const y = Number(tok.slice(0, 4));
+  const m = Number(tok.slice(5, 7));
+  const d = Number(tok.slice(8, 10));
+  if (m < 1 || m > 12 || d < 1) return false;
+  const isLeap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+  const days = [31, isLeap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  return d <= (days[m - 1] ?? 0);
+}
+
 function parseValue(s: string, start: number): ParseRes<string | null> {
   const i = skipWs(s, start);
   const ch = s[i];
@@ -146,7 +162,13 @@ function parseValue(s: string, start: number): ParseRes<string | null> {
   let j = i;
   while (j < s.length && !",]} \t".includes(s[j] ?? "")) j++;
   const tok = s.slice(i, j);
-  if (tok === "true" || tok === "false" || STRICT_INT.test(tok))
+  if (
+    tok === "true" ||
+    tok === "false" ||
+    STRICT_INT.test(tok) ||
+    STRICT_FLOAT.test(tok) ||
+    isValidLocalDate(tok)
+  )
     return { ok: true, value: null, end: j };
   return undefined;
 }
@@ -173,27 +195,75 @@ function keySet(state: State, id: string): Set<string> {
   return keys;
 }
 
+function hasScalarAncestor(state: State, segs: readonly string[]): boolean {
+  return segs.slice(0, -1).some((_, idx) => state.scalarPaths.has(pathId(segs.slice(0, idx + 1))));
+}
+
+function recordPrefixes(state: State, segs: readonly string[]): void {
+  // Record implicit ancestor prefixes in definedTables (not explicitTables) to catch overwrites.
+  for (let idx = 1; idx <= segs.length; idx++) state.definedTables.add(pathId(segs.slice(0, idx)));
+}
+
+function clearDescendants(state: State, segs: readonly string[]): void {
+  const id = pathId(segs);
+  const prefix = `${id.slice(0, -1)},`;
+  for (const set of [
+    state.explicitTables,
+    state.arrayTables,
+    state.dottedTables,
+    state.definedTables,
+    state.scalarPaths,
+  ]) {
+    for (const key of set) if (key.startsWith(prefix)) set.delete(key);
+  }
+  for (const key of state.tableKeys.keys()) {
+    if (key === id || key.startsWith(prefix)) state.tableKeys.delete(key);
+  }
+}
+
+function applyArrayHeader(state: State, code: string): LineStatus {
+  if (!code.endsWith("]]") || code.length < 5) return "defer";
+  const parsed = parseKeyPath(code, 2, "]");
+  if (parsed === undefined || parsed.end !== code.length - 2) return "defer";
+  const segs = parsed.value;
+  if (segs.includes("profiles")) return "defer";
+  const id = pathId(segs);
+  const definedNonArray = state.definedTables.has(id) && !state.arrayTables.has(id);
+  if (
+    state.explicitTables.has(id) ||
+    state.dottedTables.has(id) ||
+    state.scalarPaths.has(id) ||
+    definedNonArray ||
+    hasScalarAncestor(state, segs)
+  )
+    return "invalid";
+  clearDescendants(state, segs);
+  state.arrayTables.add(id);
+  recordPrefixes(state, segs);
+  state.tableSegs = segs;
+  state.section = "other";
+  return "ok";
+}
+
 function applyHeader(state: State, code: string): LineStatus {
-  if (!code.endsWith("]") || code.startsWith("[[")) return "defer";
+  if (code.startsWith("[[")) return applyArrayHeader(state, code);
+  if (!code.endsWith("]")) return "defer";
   const parsed = parseKeyPath(code, 1, "]");
   if (parsed === undefined || parsed.end !== code.length - 1) return "defer";
   const segs = parsed.value;
   if (segs.slice(1).includes("profiles") || (segs[0] === "profiles" && segs.length > 2))
     return "defer";
   const id = pathId(segs);
-  const hasScalarAncestor = segs
-    .slice(0, -1)
-    .some((_, idx) => state.scalarPaths.has(pathId(segs.slice(0, idx + 1))));
   if (
     state.explicitTables.has(id) ||
+    state.arrayTables.has(id) ||
     state.dottedTables.has(id) ||
     state.scalarPaths.has(id) ||
-    hasScalarAncestor
+    hasScalarAncestor(state, segs)
   )
     return "invalid";
   state.explicitTables.add(id);
-  // Record implicit ancestor prefixes in definedTables (not explicitTables) to catch overwrites.
-  for (let idx = 1; idx <= segs.length; idx++) state.definedTables.add(pathId(segs.slice(0, idx)));
+  recordPrefixes(state, segs);
   state.tableSegs = segs;
   state.section =
     segs[0] === "profiles" && segs.length === 2 ? { profile: segs[1] ?? "" } : "other";
@@ -205,7 +275,12 @@ function recordKeyPath(state: State, parts: readonly string[]): LineStatus {
   for (const seg of parts.slice(0, -1)) {
     const next = [...segs, seg];
     const nextId = pathId(next);
-    if (state.scalarPaths.has(nextId) || state.explicitTables.has(nextId)) return "invalid";
+    if (
+      state.scalarPaths.has(nextId) ||
+      state.explicitTables.has(nextId) ||
+      state.arrayTables.has(nextId)
+    )
+      return "invalid";
     keySet(state, pathId(segs)).add(seg);
     state.definedTables.add(nextId);
     state.dottedTables.add(nextId);
@@ -241,7 +316,7 @@ function applyAssignment(state: State, code: string): LineStatus {
       state.profileTiers.set(state.section.profile, val.value);
     return "ok";
   }
-  return name === "profiles" || name === "profile" ? "defer" : "ok";
+  return state.section === "root" && name === "profiles" ? "defer" : "ok";
 }
 
 function hasLoneCr(raw: string): boolean {
@@ -267,6 +342,7 @@ export function inspectCodexToml(raw: string): TomlTierResult {
     rootTier: undefined,
     profileTiers: new Map(),
     explicitTables: new Set(),
+    arrayTables: new Set(),
     dottedTables: new Set(),
     definedTables: new Set(),
     scalarPaths: new Set(),

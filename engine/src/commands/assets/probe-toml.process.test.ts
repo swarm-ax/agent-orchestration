@@ -240,6 +240,83 @@ void test("F6b Unicode whitespace: 5 non-ASCII spaces defer cleanly instead of b
   }
 });
 
+void test("F1 round 1: 5 valid Codex config.toml shapes answer natively with rc=0 matching Python", (t) => {
+  const cases: readonly [string, string][] = [
+    ["mcp_servers float startup_timeout_sec", "[mcp_servers.x]\nstartup_timeout_sec = 10.0\n"],
+    ["underscored int model_context_window", "model_context_window = 1_000_000\n"],
+    [
+      "array-of-tables [[skills.config]]",
+      '[[skills.config]]\npath = "/a"\nenabled = true\n[[skills.config]]\npath = "/b"\nenabled = false\n',
+    ],
+    [
+      "unrelated profile key under nested table",
+      '[model_providers.amazon-bedrock.aws]\nprofile = "corp"\n',
+    ],
+    ["calendar-valid local date in [notice]", "[notice]\nd = 2026-01-01\n"],
+  ];
+  for (const [label, toml] of cases) {
+    assert.deepEqual(inspectCodexToml(toml), { kind: "none" }, `F1 ${label}: inspectCodexToml`);
+    for (const [modeLabel, extra] of [
+      ["without approval", ""],
+      ["with expired approval", expiredApproval],
+    ] as const) {
+      const files: Record<string, string> = {
+        "assets.yaml": singleCodexAssets(extra),
+        "codex-home/config.toml": toml,
+      };
+      const dirPy = sandbox(t, files);
+      const dirTs = sandbox(t, files);
+      const argv = (d: string) => [
+        "--assets",
+        join(d, "assets.yaml"),
+        "--now",
+        NOW,
+        "--provider",
+        "none",
+      ];
+      const py = runMode("python", dirPy, argv(dirPy));
+      const ts = runMode("ts", dirTs, argv(dirTs));
+      assert.equal(ts.exitCode, 0, `F1 ${label} (${modeLabel}): expected native rc=0`);
+      assert.equal(py.exitCode, 0, `F1 ${label} (${modeLabel}): python rc=0`);
+      assert.equal(
+        ts.stdout.replaceAll(dirTs, "<D>"),
+        py.stdout.replaceAll(dirPy, "<D>"),
+        `F1 ${label} (${modeLabel}): stdout`,
+      );
+      assert.equal(
+        ts.stderr.replaceAll(dirTs, "<D>"),
+        py.stderr.replaceAll(dirPy, "<D>"),
+        `F1 ${label} (${modeLabel}): stderr`,
+      );
+      assert.equal(
+        ts.assets?.replaceAll(dirTs, "<D>"),
+        py.assets?.replaceAll(dirPy, "<D>"),
+        `F1 ${label} (${modeLabel}): assets.yaml`,
+      );
+    }
+  }
+});
+
+void test("F1 round 1 negatives: invalid dates, numbers, and [[a]]/[a] conflicts never return value", (t) => {
+  const cases: readonly [string, string][] = [
+    ["invalid month 2020-13-01", 'service_tier = "priority"\nd = 2020-13-01\n'],
+    ["non-leap 2021-02-29", 'service_tier = "priority"\nd = 2021-02-29\n'],
+    ["double underscore int 1__0", 'service_tier = "priority"\nn = 1__0\n'],
+    ["underscore before dot 1_.0", 'service_tier = "priority"\nf = 1_.0\n'],
+    ["leading zero float 01.0", 'service_tier = "priority"\nf = 01.0\n'],
+    ["[[a]] then [a] conflict", 'service_tier = "priority"\n[[a]]\n[a]\n'],
+    ["[a] then [[a]] conflict", 'service_tier = "priority"\n[a]\n[[a]]\n'],
+  ];
+  for (const [label, toml] of cases) {
+    assert.notEqual(
+      inspectCodexToml(toml).kind,
+      "value",
+      `F1 negative ${label}: must not accept as valid value`,
+    );
+    checkCliCase(t, `F1 negative ${label}`, toml);
+  }
+});
+
 void test("generated differential test: 2000 seeded TOML cases vs Python tomllib", () => {
   let seed = 0x5eed1237;
   const next = (n: number): number => {
@@ -264,6 +341,12 @@ void test("generated differential test: 2000 seeded TOML cases vs Python tomllib
     "[a..b]",
     "[a b]",
     "[é]",
+    "[[a]]",
+    "[[a.b]]",
+    "[[a.b.c]]",
+    "[[skills.config]]",
+    "[[profiles]]",
+    "[[profiles.a]]",
   ];
   const keys = [
     "a",
@@ -286,6 +369,25 @@ void test("generated differential test: 2000 seeded TOML cases vs Python tomllib
     "'priority'",
     "1",
     "01",
+    "1_000_000",
+    "1__0",
+    "_1",
+    "1_",
+    "0_0",
+    "10.0",
+    "1_0.2_5e-02",
+    "1_.0",
+    "1._0",
+    "01.0",
+    "1.",
+    ".1",
+    "inf",
+    "nan",
+    "2026-01-01",
+    "2020-02-29",
+    "2021-02-29",
+    "2020-13-01",
+    "2020-04-31",
     "true",
     "True",
     "[]",
