@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -238,6 +239,7 @@ const cases: Case[] = [
     tz: "GMT0",
     now: "2026-03-02T12:00:00",
     home: { "ledger.jsonl": lines(receipt({ ts: "2026-03-01T11:30:00Z" })) },
+    ...(existsSync("/usr/share/zoneinfo/GMT0") ? {} : { defers: true, reason: "timestamp form" }),
   },
   {
     name: "--now naive with IANA alias TZ=CST6CDT works natively (24h30m expired)",
@@ -248,6 +250,9 @@ const cases: Case[] = [
         receipt({ ts: tzUtc(cstOffsetMin, "2026-03-02T12:00:00", -24 * 60 - 30) }),
       ),
     },
+    ...(existsSync("/usr/share/zoneinfo/CST6CDT")
+      ? {}
+      : { defers: true, reason: "timestamp form" }),
   },
   {
     name: "--now naive summer time uses current America/New_York offset (30m fresh)",
