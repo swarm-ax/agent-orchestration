@@ -3,6 +3,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 
 import { parseAssets, preference } from "./core/assets.ts";
 import { pythonRegex } from "./parity/regex.ts";
+import { readRegularFile } from "./regular-file.ts";
 
 export type TrackedFile = { path: string; transient: boolean };
 /** What a completed mutation wrote: ledger streams (with their segments) and whole files. */
@@ -93,7 +94,7 @@ function outputsOf(outputs: RecordedOutputs | undefined, ledger: string): Output
 
 /** `daemon.durability` as `_read_durability` tells it; `undefined` for a value Python must judge. */
 export function durability(path: string): "on" | "off" | undefined {
-  const text = fs.readFileSync(path, "utf8");
+  const text = readRegularFile(path, "utf8");
   if (!text.includes("durability")) return "off";
   const loaded = parseAssets(text, path);
   const setting = loaded.ok ? (preference(loaded.assets, "daemon.durability") ?? "off") : undefined;

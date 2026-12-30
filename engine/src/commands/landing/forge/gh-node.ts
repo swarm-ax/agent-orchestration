@@ -1,6 +1,7 @@
 // Node's `GhContext.probe` and `plain` (reviews r1 F2, r2 R2a, R2b, r3 R3a).
 import * as fs from "node:fs";
 
+import { openRegularFile } from "../../../regular-file.ts";
 import type { Launch } from "./gh.ts";
 
 const NATIVE_HEADERS = new Map([
@@ -15,7 +16,7 @@ function head(file: string): string {
   const bytes = Buffer.alloc(128);
   let fd: number | undefined;
   try {
-    fd = fs.openSync(file, "r");
+    fd = openRegularFile(file);
     fs.readSync(fd, bytes);
     return bytes.toString("latin1");
   } catch {

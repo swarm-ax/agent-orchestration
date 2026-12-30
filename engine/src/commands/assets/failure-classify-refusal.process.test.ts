@@ -15,7 +15,7 @@ import { basename, dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 
 import { pythonRegex } from "../../parity/regex.ts";
-import { deferralReason } from "../shared/result.ts";
+import { guarded, handled } from "../shared/result.ts";
 import {
   capabilityFailure,
   cfg,
@@ -93,18 +93,6 @@ function sandbox(t: TestContext): {
   return { dir, home, ledger: join(home, "ledger.jsonl"), assetsPath, env };
 }
 
-function expectDefer(fn: () => unknown, match?: RegExp): void {
-  let caught: unknown;
-  try {
-    fn();
-  } catch (err) {
-    caught = err;
-  }
-  const reason = deferralReason(caught);
-  assert.ok(reason !== undefined, `expected deferral, got ${String(caught)}`);
-  if (match !== undefined) assert.match(reason, match);
-}
-
 await test("constants and parseKnown match Python orch_failure.py", () => {
   assert.deepEqual(RETRY_CLASSES, ["context-cap", "tool", "unknown"]);
   assert.equal(MAX_RETRIES, 2);
@@ -125,7 +113,6 @@ await test("constants and parseKnown match Python orch_failure.py", () => {
   assert.throws(() => parseKnown(["missing-sep"]), pythonRegex("--known needs REGEX=>ACTION"));
   assert.throws(() => parseKnown(["=>action"]), pythonRegex("--known needs REGEX=>ACTION"));
   assert.throws(() => parseKnown(["pat=>   "]), pythonRegex("--known needs REGEX=>ACTION"));
-  expectDefer(() => parseKnown(["[unclosed=>act"]), pythonRegex("--known regex needs Python"));
   assert.equal(parseKnown(["(?i)foo=>bar"])[0]?.pattern.test("FOO"), true);
 });
 
@@ -265,18 +252,15 @@ await test("refusalSelectors and compileRefusalPatterns match selector precedenc
   const res = classifyFailure("code=provider_pat", NOW_MS, { refusals: compiled });
   assert.equal(res.cls, "refusal");
 
-  for (const bad of ["(?x)a b", "a{,3}", "[bad-regex"]) {
+  for (const bad of ["(?>a)b", "a++b"]) {
     const badCat: CatMap = new Map([["refusal_patterns", new Map([["*", [bad]]])]]);
-    expectDefer(
-      () =>
-        compileRefusalPatterns(
-          badCat,
-          undefined,
-          refusalSelectors(undefined, "x", undefined),
-          false,
-        ),
-      pythonRegex("refusal pattern needs Python"),
-    );
+    const result = guarded(() => {
+      compileRefusalPatterns(badCat, undefined, refusalSelectors(undefined, "x", undefined), false);
+      return handled(0, []);
+    });
+    assert.equal(result.status, "handled");
+    assert.equal(result.exitCode, 1);
+    assert.ok(result.stdout.includes(`unsupported refusal pattern '${bad}'`));
   }
 });
 
@@ -484,19 +468,13 @@ print(json.dumps({
   assert.equal(existsSync(dryLedger), false);
   assert.equal(existsSync(refusalsLockPath(dryLedger)), false);
 
-  // Defer-before-lock (F3): corrupt JSON, non-object row, CR, invalid skillVersion, missing host-id create NO lockfile
-  for (const [name, content] of [
-    ["corrupt.jsonl", "{bad json\n"],
-    ["nonobj.jsonl", "[1,2,3]\n"],
-    ["cr.jsonl", '{"event":"friction"}\r'],
-  ] as const) {
-    const p = join(box.home, name);
-    writeFileSync(p, content);
-    const res = handleRefusalFailure({ ...baseInput, ledgerReal: p });
-    assert.equal(res.status, "defer", name);
-    assert.equal(readFileSync(p, "utf8"), content, name);
-    assert.equal(existsSync(refusalsLockPath(p)), false, `${name} lockfile`);
-  }
+  // Unsupported ledger framing still defers before taking the lock.
+  const crLedger = join(box.home, "cr.jsonl");
+  const crContent = '{"event":"friction"}\r';
+  writeFileSync(crLedger, crContent);
+  assert.equal(handleRefusalFailure({ ...baseInput, ledgerReal: crLedger }).status, "defer");
+  assert.equal(readFileSync(crLedger, "utf8"), crContent);
+  assert.equal(existsSync(refusalsLockPath(crLedger)), false);
   const badVerLedger = join(box.home, "badver.jsonl");
   assert.equal(
     handleRefusalFailure({

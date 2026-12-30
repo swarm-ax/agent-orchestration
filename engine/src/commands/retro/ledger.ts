@@ -1,6 +1,8 @@
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 
 import { pythonRegex } from "../../parity/regex.ts";
+import { cleanRef } from "../../projection/clean-ref.ts";
+import { ledgerLines } from "../ledger/reader.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
 
@@ -75,6 +77,50 @@ export function parseRows(text: string): Row[] {
   return rows;
 }
 
+// A retro may span rotations. Replay numbered archives in ledger order, including
+// releases that supersede an archived confirmation. Only retain report events.
+export function reportRows(ledger: string, events: readonly string[]): Row[] {
+  const rows: Row[] = [];
+  for (const { text } of ledgerLines(ledger, { stable: true, events })) {
+    for (const row of parseRows(text)) {
+      if (typeof row.event === "string" && events.includes(row.event)) rows.push(row);
+    }
+  }
+  return rows;
+}
+
+// Python joins dispatches and releases on _clean_ref, including path basenames.
+export function dispatchRef(raw: string): string {
+  return cleanRef(raw) ?? "item";
+}
+
+const SHORT = pythonRegex(String.raw`^(?:pr[-_#]+|#)?([0-9]+)\Z`, "i");
+const LOCAL_PR = pythonRegex(String.raw`^pr-[1-9][0-9]*\Z`, "i");
+const ITEM = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9_.:-]*\Z`);
+const CLAIM = pythonRegex(String.raw`^[A-Za-z0-9_.-]+\Z`);
+const URL_LABEL = pythonRegex(String.raw`^https?:-`, "i");
+
+// decorate() resolves the stored _clean_ref label with no remotes. Slashes and
+// whitespace have already been removed, so a forge claim cannot be verified.
+export function dispatchIdentity(repo: string, ref: string): Row {
+  const local = { version: 1, kind: "local", namespace: repo, local_id: ref };
+  if (LOCAL_PR.test(ref)) return { ...local, external: "unverified" };
+  const short = SHORT.exec(ref);
+  const split = ref.lastIndexOf("#");
+  if (!short && split < 0 && !URL_LABEL.test(ref)) return local;
+  const suffix = ref.slice(split + 1);
+  const qualified = !short && split > 0 && ITEM.test(suffix);
+  const raw = qualified ? ref.slice(0, split) : "";
+  const name = raw.endsWith(".git") ? raw.slice(0, -4) : raw;
+  return {
+    version: 1,
+    kind: "unverified",
+    item_kind: short && ref.slice(0, 2).toLowerCase() === "pr" ? "pr" : "unknown",
+    item_id: short?.[1] ?? (qualified ? suffix : ""),
+    claim: CLAIM.test(name) ? name : "",
+  };
+}
+
 function sameClaim(open: Row | undefined, row: Row): boolean {
   const [one, two] = [open === undefined ? undefined : get(open, "claim"), get(row, "claim")];
   if (typeof one === "string" || typeof two === "string") return one === two;
@@ -93,16 +139,25 @@ function checkDeferred(row: Row): void {
 
 /** The `start` row of the retro that is still open for `repo` (`_retro_state`'s marker). */
 export function openRetro(rows: readonly Row[], repo: string): Row | undefined {
+  return retroWindow(rows, repo).open;
+}
+
+export function retroWindow(
+  rows: readonly Row[],
+  repo: string,
+): { open: Row | undefined; since: unknown } {
+  let since: unknown;
   let open: Row | undefined;
   for (const row of rows) {
     if (get(row, "event") !== "retro" || get(row, "repo") !== repo) continue;
     if (get(row, "phase") === "start") open = row;
     else if (sameClaim(open, row)) {
       checkDeferred(row);
+      since = truthy(open?.ts) ? open?.ts : row.ts;
       open = undefined;
     }
   }
-  return open;
+  return { open, since };
 }
 
 /** `filing` rows of `repo` by reference; a later row replaces an earlier one. */

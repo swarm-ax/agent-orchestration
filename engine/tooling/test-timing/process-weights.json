@@ -783,6 +783,7 @@
   "src/slice-router/record.process.test.ts": 6.1,
   "src/slice-router/review-round-activation.process.test.ts": 6.1,
   "src/slice-router/review-round-lock.process.test.ts": 2.8,
+  "src/slice-router/rpc-scope.process.test.ts": 243,
   "src/slice-router/shadow.process.test.ts": 16.5,
   "src/slice-router/slice-a.process.test.ts": 7.6,
   "src/slice-router/slice-c.process.test.ts": 17.4,

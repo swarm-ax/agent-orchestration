@@ -425,6 +425,7 @@ void test("land-check --plan leaves an unverified project identity to Python", (
   const argv = fx.baseArgs("item-7", ["--base", fx.base, "--head", fx.head]);
   argv[argv.indexOf("low")] = "high";
   assertPlanDefers(fx, "inferred identity", argv, "canonical");
+  assert.equal(fx.run("python", argv).exitCode, 1);
 });
 
 void test("land-check --plan holds an unnamed project with the arguments as given", (t) => {
@@ -487,4 +488,33 @@ void test("land-check --plan leaves a forge ref with a related review round to P
       event: "review-round",
       ...FINDINGS,
     });
+});
+
+void test("non-list provider settings expose no harness aliases in a read-only plan", (t) => {
+  const fx = fixture(t);
+  fx.resetWork();
+  writeFileSync(fx.assets, "providers: {alias: demo}\n");
+  assertPlanParity(
+    fx,
+    "provider map",
+    fx.baseArgs("item-7", ["--base", fx.base, "--head", fx.head]),
+    0,
+    "review plan:",
+  );
+});
+
+void test("unrelated rows in the inferred repository do not block a required review plan", (t) => {
+  const fx = fixture(t, UNNAMED);
+  writeFileSync(fx.assets, STRICT);
+  const argv = fx.baseArgs("item-7", ["--base", fx.base, "--head", fx.head]);
+  argv[argv.indexOf("low")] = "high";
+  for (const row of [
+    { event: "friction", repo: "demo", ref: "other" },
+    { event: "complete", repo: "demo", ref: "other" },
+    cleanRow("other", fx.head, fx.head, "elsewhere"),
+  ]) {
+    fx.resetWork();
+    appendRow(fx.ledger, row);
+    assertPlanParity(fx, String(row.event), argv, 0, "review plan:");
+  }
 });

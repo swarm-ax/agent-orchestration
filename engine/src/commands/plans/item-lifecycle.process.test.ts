@@ -236,7 +236,7 @@ await runCases([
     defers: true,
   },
   {
-    name: "lifecycle defer matched unsettled request",
+    name: "lifecycle applies matched unsettled request milestone",
     args: ["lifecycle", "p.md", "--event-file", "e.json", ...NOW],
     files: {
       ...basePlan,
@@ -254,7 +254,6 @@ await runCases([
         note: "progress",
       }),
     },
-    defers: true,
   },
   {
     name: "lifecycle rejects suspicious snapshot repo",

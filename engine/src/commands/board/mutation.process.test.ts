@@ -423,7 +423,6 @@ const cases: Case[] = [
   snap("a listing that is a socket-like device", ["--from", "t3", "/dev/null"], { defers: true }),
   snap("positionals split by out", ["--from", "t3", "l.json", "--out", "o.json", "extra"], {
     ...files(one),
-    defers: true,
   }),
 ];
 if (!root)

@@ -4,11 +4,10 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { YamlMap } from "../../core/yaml.ts";
 import { loadCatalog } from "../../reviewer-selection/entry.ts";
 import { skillFile } from "../../skill-dir.ts";
-import { deferNow, handled, type CommandResult } from "../shared/result.ts";
+import { deferNow } from "../shared/result.ts";
 import { admitAssetsMapping } from "./admit.ts";
 import { detectHarness, scopedProviders } from "./followups-actions.ts";
-import { AssetsContentionError, withAssetsLock } from "./lock.ts";
-import { approvalsInert, checkFollowups, hasInvalidGroupValues } from "./probe-inert.ts";
+import { checkFollowups, hasInvalidGroupValues } from "./probe-inert.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -58,13 +57,11 @@ export function capabilityAssets(
   text: string,
   path: string,
   env: Env,
-  nowMs: number,
   home?: string,
 ): { assets: YamlMap; notices: string[] } {
   const harness = detectHarness(env);
   const assets = admitAssetsMapping(text, (a) => scopedProviders(a, harness));
-  checkFollowups(assets, harness, false);
-  if (!approvalsInert(assets, nowMs)) deferNow("probe follow-ups or approvals need Python");
+  checkFollowups(assets, harness, false, true);
   loadCatalog(skillFile("catalog.yaml"), path);
   const notices: string[] = [];
   const providers = assets.get("providers");
@@ -75,15 +72,6 @@ export function capabilityAssets(
       if (line !== undefined) notices.push(line);
     }
   return { assets, notices };
-}
-
-export function lockMissingAccounts(path: string, result: CommandResult): CommandResult {
-  try {
-    return withAssetsLock(path, () => result);
-  } catch (e) {
-    if (e instanceof AssetsContentionError) return handled(1, [e.actionLine]);
-    return handled(1, ["action: check assets lock access and rerun probe"]);
-  }
 }
 
 const STANDARD_TIERS = new Set(["default", "standard", "auto"]);

@@ -9,7 +9,9 @@ Use [harness settings](harness-settings.md) for shared provider aliases, exposed
 ## Capture discovery
 
 1. **Capture**: Run the engine command `discover --capture` through `scripts/orch` for a CLI adapter or declared profile. Where a PostToolUse hook is configured, an unfiltered `orchestrator_capabilities` call captures its response automatically. When the harness saves a response to disk, register it with `discover --from <file>` through the same launcher. Follow the command's `action:` on error.
-2. **Use**: Pass `--available @<file>` with the cache path printed by `discover`, or with the original discovery file, to commands that need explicit discovery. With cache-aware routing, omit `--available` to reuse the current cache; follow the command's `action:` when it asks for a refresh. Use complete `provider:model` pairs only when the harness offers neither capture nor a machine-readable file. A Python pin can consume the harness file directly as `--available @<file>`.
+2. **Use**: Run commands through `scripts/orch` and follow their `action:` lines. On a missing or stale cache or a refresh action, capture again as in step 1 and rerun. If two fresh captures conflict, inspect the printed paths and follow the printed rerun command for the dispatch host.
+
+**Manual route**: If the harness cannot capture discovery, pass its machine-readable response as `--available @<file>`; if it has no file, pass its complete discovered `provider:model` pairs as `--available <pairs>`. Direct `orch.py` needs this input for commands requiring discovery, including `defer`; a Python-pinned launcher without a discovery cache does too. Restore launcher discovery or supply the input and rerun.
 
 *Done when*: the command consumes the captured response or a complete fallback, and `check` has identified any catalog entries requiring research.
 

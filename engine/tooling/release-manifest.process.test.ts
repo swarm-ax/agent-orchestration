@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
-import { detectTarget, hostInfo, parseManifest } from "../src/installer/manifest.ts";
+import { detectTarget, hostInfo, parseManifest } from "../src/installer/host-info.ts";
 import { TARGETS } from "./release-manifest.ts";
 
 const generator = new URL("./release-manifest.ts", import.meta.url).pathname;

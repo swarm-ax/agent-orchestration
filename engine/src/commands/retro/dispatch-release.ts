@@ -9,10 +9,10 @@ import {
 } from "../../commands-retro/types.ts";
 import { stampOf } from "../ledger/common.ts";
 import { hasSteeringEnv, requirePlainAssets, requirePlainPolicy } from "./deferred-guards.ts";
-import { cleanRef, PLAIN_REPO, requireCleanArchives, resolveAssets } from "./deferred.ts";
+import { PLAIN_REPO, requireCleanArchives, resolveAssets } from "./deferred.ts";
 import { active, snapshot } from "./dispatch-decide.ts";
 import { prepareRetroWrite, withRetroLock } from "./dispatch.ts";
-import { get, parseRows, readLedger, type Row } from "./ledger.ts";
+import { dispatchIdentity, dispatchRef, get, parseRows, readLedger, type Row } from "./ledger.ts";
 import { isIllegalTransition, updated } from "./reservations.ts";
 
 const DISPATCH_EVENTS = new Set(["dispatch", "dispatch-exempt", "dispatch-hold"]);
@@ -86,7 +86,6 @@ export function runReleaseDispatch(argv: readonly string[], env: RetroEnv): Retr
   const flags = parseFlags(RELEASE_SPEC, argv);
   const dispatch = flagText(flags, "--dispatch");
   if (dispatch === undefined || !flags.has("--release")) deferNow("not a dispatch release");
-  if (dispatch.includes("/")) deferNow("dispatch ref contains path separator");
   if (hasSteeringEnv(env.env)) deferNow("steering variable");
   const repo = flagText(flags, "--repo") ?? "";
   if (!PLAIN_REPO.test(repo)) deferNow("repository name needs normalising");
@@ -96,13 +95,19 @@ export function runReleaseDispatch(argv: readonly string[], env: RetroEnv): Retr
   const dir = dirname(assetsPath);
   const archivesBefore = requireCleanArchives(dir, DISPATCH_EVENTS);
   const ledger = join(dir, "ledger.jsonl");
-  const ref = cleanRef(dispatch);
+  const ref = dispatchRef(dispatch);
   const claim = flagText(flags, "--claim");
   const signature = flagText(flags, "--signature");
   const before = readLedger(ledger);
   if (before === undefined) deferNow("ledger absent");
   const clock0 = nowFromFlags(flags, env);
-  findReleaseMatch(parseRows(before), repo, ref, claim, signature, clock0.now);
+  const prior = findReleaseMatch(parseRows(before), repo, ref, claim, signature, clock0.now);
+  // Validate the writer before creating the lock. Only a newly arrived reservation
+  // can require a writer we did not already prepare.
+  const prepared =
+    prior?.reservation_state === "reserved" || prior?.reservation_state === "confirmed"
+      ? prepareRetroWrite(env, ledger)
+      : undefined;
   return withRetroLock(env, ledger, () => {
     const archivesAfter = requireCleanArchives(dir, DISPATCH_EVENTS);
     if (
@@ -120,9 +125,13 @@ export function runReleaseDispatch(argv: readonly string[], env: RetroEnv): Retr
       return handled(0, [`ok: dispatch reservation for ${ref} already expired`]);
     if (match.reservation_state === "released")
       return handled(0, [`ok: released dispatch reservation for ${ref}`]);
-    const write = prepareRetroWrite(env, ledger);
+    const write = prepared ?? prepareRetroWrite(env, ledger);
     try {
-      write(result);
+      write(
+        Object.hasOwn(result, "ref_identity") || result.component === "skill:agent-orchestration"
+          ? result
+          : { ...result, ref_identity: dispatchIdentity(repo, ref) },
+      );
     } catch {
       return handled(1, [RESTORE]);
     }

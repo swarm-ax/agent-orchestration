@@ -44,24 +44,21 @@ function liveRow(text: string): f.PyJson | undefined {
   return f.pyJsonLoads(text, true);
 }
 
+function ledgerObject(value: f.PyJson): f.PyObject {
+  if (!f.isDict(value)) throw new rev.MalformedRowError("malformed ledger row");
+  return value;
+}
+
 function scanLive(scan: guard.LedgerScan, entries: Entry[], seen: { pos: number }): void {
-  try {
-    for (const text of streamLedgerLines(scan.readActiveChunks(), (_kind, reason) =>
-      defer(reason),
-    )) {
-      const pos = seen.pos++;
-      if (strip(text) === "") continue;
-      const row = liveRow(text);
-      if (row === undefined) continue;
-      if (!f.isDict(row)) return defer("malformed ledger row");
-      const event = row.get("event");
-      if (typeof event !== "string" || !guard.ALWAYS_IRRELEVANT_EVENTS.has(event))
-        entries.push([pos, row]);
-    }
-  } catch (e) {
-    if (e instanceof f.JsonDecodeError || e instanceof f.DupKeyError)
-      return defer("malformed ledger row");
-    throw e;
+  for (const text of streamLedgerLines(scan.readActiveChunks())) {
+    const pos = seen.pos++;
+    if (strip(text) === "") continue;
+    const value = liveRow(text);
+    if (value === undefined) continue;
+    const row = ledgerObject(value);
+    const event = row.get("event");
+    if (typeof event !== "string" || !guard.ALWAYS_IRRELEVANT_EVENTS.has(event))
+      entries.push([pos, row]);
   }
 }
 
@@ -82,12 +79,11 @@ function projectedValue(value: unknown, live = false): f.PyJson {
 
 function readGovernanceLedger(scan: guard.LedgerScan, env: Env): Batch {
   const batch = guard.loadGovernanceArchives(scan.archives, env, { stopOnInvalid: true });
-  if (batch.firstMalformed !== null) return defer("malformed ledger row");
-  const entries: Entry[] = batch.entries.map(([pos, row]) => {
-    const value = projectedValue(row);
-    if (!f.isDict(value)) return defer("malformed ledger row");
-    return [pos, value];
-  });
+  if (batch.firstMalformed !== null) throw new rev.MalformedRowError("malformed ledger row");
+  const entries: Entry[] = batch.entries.map(([pos, row]) => [
+    pos,
+    ledgerObject(projectedValue(row)),
+  ]);
   const seen = { pos: batch.lineCount };
   scanLive(scan, entries, seen);
   return { entries, pending: batch.pending };
@@ -220,6 +216,12 @@ export function governanceSnapshot(path: string, env: Env): Snapshot {
     try {
       batch = wrapDefer(() => guard.rereadOnce(scanOnce));
     } catch (e) {
+      if (
+        e instanceof rev.MalformedRowError ||
+        e instanceof f.JsonDecodeError ||
+        e instanceof f.DupKeyError
+      )
+        return defer("malformed ledger row");
       if (e instanceof Error && ("code" in e || e.constructor === Error || e instanceof RangeError))
         return defer("unreadable governance ledger");
       throw e;

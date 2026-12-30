@@ -82,7 +82,7 @@ export const threadsCell = (ids: readonly string[]): string =>
   [...new Set(ids.filter(Boolean))].join(", ");
 
 /** `json.dumps(tags, ensure_ascii=False)`; no tags is an empty cell. */
-const dumpTags = (tags: ReadonlyMap<string, string>): string =>
+export const dumpTags = (tags: ReadonlyMap<string, string>): string =>
   tags.size === 0
     ? ""
     : `{${[...tags].map(([id, tag]) => `${JSON.stringify(id)}: ${JSON.stringify(tag)}`).join(", ")}}`;

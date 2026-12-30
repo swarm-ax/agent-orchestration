@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-
 import type { Accepted } from "../../commands-dispatch/receipt-lookup.ts";
 import type { DispatchEnv } from "../../commands-dispatch/result.ts";
 import { commitDispatchGate } from "../../commands-dispatch/verdict-gate.ts";
@@ -8,6 +6,7 @@ import {
   checkRow,
   type Plan as VerdictPlan,
 } from "../../commands-dispatch/verdict-rows.ts";
+import { readRegularFile } from "../../regular-file.ts";
 import { skillVersion } from "../ops/usage-store.ts";
 import { reviewWriter } from "../review/review-append.ts";
 import { reviewsLockBudget } from "../review/reviews-lock.ts";
@@ -41,7 +40,7 @@ export function bindSelection(
 ): { ok: true; notes: string[]; writeCheck: () => boolean } | { ok: false; error: CommandResult } {
   const { accepted, plan, invalidates, env } = sel;
   const real = accepted.view.real;
-  const assetsText = readFileSync(accepted.assetsPath, "utf8");
+  const assetsText = readRegularFile(accepted.assetsPath, "utf8");
   const writer = reviewWriter(
     real,
     { map: accepted.assets, text: assetsText },

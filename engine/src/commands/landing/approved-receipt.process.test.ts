@@ -282,3 +282,40 @@ void test("differential: 1,600 seeded adj + merge-chain ops match Python with 0 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+void test("invalid merge chains hold before setup or, when replaced under lock, before append", () => {
+  const calls: string[] = [];
+  const ports: MergeChainPorts = {
+    realpath: (path) => path,
+    makedirs: () => void calls.push("mkdir"),
+    lock: (_, write) => {
+      calls.push("lock");
+      write();
+    },
+    recheck: () => assert.fail("unexpected recheck"),
+    appendLedger: () => assert.fail("invalid append"),
+    ledgerRevision: () => assert.fail("invalid revision"),
+  };
+  const input = {
+    a: {},
+    ledgerPath: "/ledger",
+    repo: "repo",
+    ref: "pr",
+    now: NOW,
+    head: HEADS[0],
+    attempt: null,
+    chain: { merges: ["m"] },
+    defer: () => assert.fail("unexpected reminder"),
+  };
+  const bad: ChainState = [{ merges: [42] }, HEADS[0], null];
+  for (const state of [bad, [null], [null, 1, null], [null, HEADS[0], false]]) {
+    const a = { _revalidated_chain_state: state };
+    assert.equal(appendMergeChainChecked({ ...input, a }, ports)?.rc, 3);
+  }
+  assert.deepEqual(calls, []);
+  assert.equal(
+    appendMergeChainChecked({ ...input, revalidatedChainState: () => bad }, ports)?.rc,
+    3,
+  );
+  assert.deepEqual(calls, ["mkdir", "lock"]);
+});

@@ -1,9 +1,9 @@
 // B7a P9a: Node GhContext, F1 gh retry, minimal IdentityRouter, LandingAdapter, LocalGit (#617).
-import { readFileSync } from "node:fs";
 
 import { preference, preferenceBoolean, spawnUtf8Exec } from "../../core/entry.ts";
 import type { Exec, ExecOutcome, ExecRequest } from "../../core/git-exec.ts";
 import type { YamlMap } from "../../core/yaml.ts";
+import { readRegularFile } from "../../regular-file.ts";
 import { Defer } from "../review/report-text.ts";
 import type * as ld from "./entry.ts";
 import * as f from "./forge/entry.ts";
@@ -97,7 +97,7 @@ export const nodeForgePorts = (o: NodeGhOptions, gh: f.GhContext): f.ForgePorts 
   home: o.env["HOME"],
   readFile: (p) => {
     try {
-      return readFileSync(f.pyJoin(o.cwd, p));
+      return readRegularFile(f.pyJoin(o.cwd, p));
     } catch (e) {
       throw new f.PyOSError(e instanceof Error ? e.message : String(e));
     }

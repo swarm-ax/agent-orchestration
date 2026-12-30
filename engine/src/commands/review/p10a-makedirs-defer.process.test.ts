@@ -346,11 +346,11 @@ void test("Architect Check #64: candidate_sha256 replay runs natively and non-AS
 
 void test("Architect Check #66: --cap pre-lock Defer creates 0 dirs and 0 lockfiles", () => {
   const repo = makeRepo("cap-prelock");
-  const sb = makeEnv("cap-prelock", "preferences:\n  review:\n    post_cap_fix_review: once\n");
+  const sb = makeEnv("cap-prelock", "preferences:\n  review:\n    max_rounds: 1\n");
   const missingDir = join(TEMP, "uncreated-cap-prelock");
   const ledger = join(missingDir, "nested/ledger.jsonl");
   const ns = parsedNs(
-    ["--cap", "--ref", "PR-68", "--repo-dir", repo.cwd, "--ledger", ledger],
+    ["--cap", "--ref", "github.com/acme/demo#68", "--repo-dir", repo.cwd, "--ledger", ledger],
     repo.cwd,
     sb.home,
   );

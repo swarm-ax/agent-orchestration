@@ -58,6 +58,7 @@ void test("each conclusion or state maps to Python's _CHECK_STATUS", () => {
   const keys = [
     ["BOGUS", "'BOGUS'"],
     ["success", "'success'"],
+    ["—", "'—'"],
     [1, "1"],
     [true, "True"],
     [1.5, "1.5"],

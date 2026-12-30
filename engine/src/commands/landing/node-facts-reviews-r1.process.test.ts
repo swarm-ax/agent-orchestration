@@ -248,7 +248,7 @@ void test("F1: followups pass the read-only ledger precheck while clear-followup
   }
 });
 
-void test("F2 & F3 differential: corrupt ledger, repo: null findings, and foreign repo under Repo-name hold in Python and Defer pre-lock in TS", () => {
+void test("F2 & F3 differential: corrupt ledger, repo: null findings, and foreign repo under Repo-name hold in Python and fail pre-lock in TS", () => {
   const fx = makeFixture("## Orchestration\n- Repo-name: demo\n- Land: squash merge\n");
   try {
     const assetsPath = join(fx.dir, "state/assets-f23.yaml");
@@ -299,7 +299,13 @@ void test("F2 & F3 differential: corrupt ledger, repo: null findings, and foreig
         ledger: tsL,
       };
       const built = buildPolicy(fx, assetsPath, tsL, a);
-      assert.throws(() => precheckEntries(tsL, a, built.lp, built.git), Defer);
+      assert.throws(
+        () => precheckEntries(tsL, a, built.lp, built.git),
+        label.startsWith("corrupt")
+          ? (e: unknown) =>
+              e instanceof Error && e.message.includes("repair malformed review ledger row")
+          : Defer,
+      );
       assert.deepEqual(readdirSync(tsDir), ["ledger.jsonl"]);
     }
   } finally {

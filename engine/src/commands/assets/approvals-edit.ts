@@ -85,7 +85,7 @@ export function writeApprovalLists(
   const child = next.findIndex((l, i) => i > start && strip(stripComment(l)) !== "");
   if (child === -1) deferNow("empty preferences section");
   const indent = leadingIndent(next[child] ?? "");
-  for (const [key, values] of updates) {
+  for (const [key, values] of Array.from(updates)) {
     const [field, end] = fieldSpan(next, child, indent, key);
     const label = `${" ".repeat(indent)}${key}`;
     const original = next[field] ?? "";

@@ -44,6 +44,11 @@ function requireRegularOrAbsent(path: string): void {
  */
 export function quietSpot(env: RetroEnv): Spot {
   if (Object.keys(env.env ?? {}).some((key) => STEERING.test(key))) deferNow("steering variable");
+  return quietFiles(env);
+}
+
+/** Filesystem checks shared by callers that have already checked steering variables. */
+function quietFiles(env: RetroEnv): Spot {
   if (env.assetsPath === "" || env.assetsPath.startsWith("~"))
     deferNow("assets path needs expansion");
   const assets = resolve(env.cwd, env.assetsPath);
@@ -61,6 +66,21 @@ export function quietSpot(env: RetroEnv): Spot {
   const ledger = join(dir, "ledger.jsonl");
   const lock = realPathOf(ledger) + ".retro.lock.sqlite";
   requireRegularOrAbsent(ledger);
-  requireRegularOrAbsent(lock);
+  deferOnUnsafeLock(lock);
   return { dir, ledger, lock };
+}
+
+function deferOnUnsafeLock(lock: string): void {
+  for (const suffix of ["", "-wal", "-shm", "-journal"]) {
+    const file = lstatSync(lock + suffix, { throwIfNoEntry: false });
+    if (file && (!file.isFile() || (file.mode & 0o7777) !== 0o600))
+      deferNow("unsafe retro lock or sidecar");
+  }
+}
+
+export function upstreamLock(env: RetroEnv, assets: string, ledger: string): string {
+  if (isAbsent(assets)) return quietFiles(env).lock;
+  const lock = realPathOf(ledger) + ".retro.lock.sqlite";
+  deferOnUnsafeLock(lock);
+  return lock;
 }

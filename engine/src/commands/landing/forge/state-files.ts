@@ -4,6 +4,7 @@ import { createHash, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 
 import { pyRepr } from "../../../core/policy-text.ts";
+import { readRegularFile } from "../../../regular-file.ts";
 import { markWrite } from "../../../slice-router/wrote.ts";
 import { Defer } from "../../review/report-text.ts";
 import { expandUser as sharedExpandUser, pyJoin, pyNormpath } from "../../shared/paths.ts";
@@ -197,7 +198,7 @@ export function nodeStateFiles(cwd: string = process.cwd()): StateFiles {
     }
   };
   return {
-    readJson: (path) => pyJsonLoads(decode(fsCall(() => fs.readFileSync(at(path)), path))),
+    readJson: (path) => pyJsonLoads(decode(fsCall(() => readRegularFile(at(path)), path))),
     atomicText: (path, text) => {
       const temp = pyJoin(pySplit(abspath(path))[0], `.orch-${randomBytes(6).toString("hex")}`);
       const fd = fsCall(() => fs.openSync(temp, "wx", 0o600), temp);

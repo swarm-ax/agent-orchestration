@@ -68,7 +68,7 @@ export function scopeReceipt(
     if (preference(config.map, "review.repo_transfers") !== undefined)
       return defer("scope repo transfers");
     const path = resolve(ctx.cwd, h.named(a.ledger) ?? join(dirname(ap), "ledger.jsonl"));
-    return recordScope(path, config, ctx.env, row, a.now, lines);
+    return recordScope(path, config, { cwd: root, env: ctx.env }, row, a.now, lines);
   } catch {
     return defer("scope author configuration");
   }

@@ -232,22 +232,29 @@ void test("board --publish --reconcile matches Python output and payload", () =>
   }
 });
 
-void test("board --publish defers before writing for an unowned overdue plan >= 10,000h", () => {
+void test("board --publish publishes an unowned overdue plan >= 10,000h", () => {
   const { box, pdir, assets, env } = makeBox();
   try {
     const planPath = join(pdir, "p.md");
     writeFileSync(planPath, plan([row("p1", "pending", "#12")]));
     const oldTime = new Date("2025-01-01T00:00:00Z");
     utimesSync(planPath, oldTime, oldTime);
-    const target = join(box, "out.json");
-    const ts = runBoard(["--publish", target, "--plans-dir", pdir, "--now", NOW], {
+    const tsTarget = join(box, "ts-board.json");
+    const pyTarget = join(box, "py-board.json");
+    const baseArgs = ["--plans-dir", pdir, "--now", NOW];
+    const ts = runBoard(["--publish", tsTarget, ...baseArgs], {
       cwd: box,
       assetsPath: assets,
       home: box,
       env,
     });
-    assert.equal(ts.status, "defer", JSON.stringify(ts));
-    assert.equal(existsSync(target), false);
+    const py = runPy(["--publish", pyTarget, ...baseArgs], box, env);
+    assert.equal(ts.status, "handled", JSON.stringify(ts));
+    assert.equal(ts.exitCode, 0);
+    assert.equal(py.status, 0);
+    assert.equal(ts.stdout, py.stdout);
+    assert.equal(ts.stderr, py.stderr);
+    assert.equal(readFileSync(tsTarget, "utf8"), readFileSync(pyTarget, "utf8"));
   } finally {
     rmSync(box, { recursive: true, force: true });
   }

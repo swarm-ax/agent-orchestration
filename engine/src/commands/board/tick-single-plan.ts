@@ -17,7 +17,7 @@ import {
 import { isClosed, itemsLayout, stateKind } from "../plans/table.ts";
 import { deferNow } from "../selection/types.ts";
 import type { TickHost, Time } from "./state.ts";
-import { PLAIN, type Snapshot, type Thread } from "./tick-single-inputs.ts";
+import type { Snapshot, Thread } from "./tick-single-inputs.ts";
 
 const STALE_SECONDS = 24 * 3600;
 
@@ -119,7 +119,6 @@ export function managedTick(
     .map((row) => row.id)
     .sort();
   if (ids.length === 0) return { finished: false, pending: pendingDispatch, key: undefined };
-  if (ids.some((id) => !PLAIN.test(id))) deferNow("item id needs Python");
   const workers = threads
     .filter((t) => t.role !== "orchestrator")
     .map((t): string[] => [t.id, t.state])

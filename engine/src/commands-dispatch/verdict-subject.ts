@@ -4,6 +4,8 @@ import { git, repoOf } from "../commands/ledger/log-repo.ts";
 import type { YamlMap } from "../core/entry.ts";
 import {
   classifyOwnRow,
+  CONTROLS,
+  hasParentLink,
   isPlainUnverifiedReceipt,
   parseGithubRemote,
   sameIdentity,
@@ -11,11 +13,12 @@ import {
 import { otherItems, type OtherItemEvidence } from "../host/other-items.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
+import type { Accepted } from "./receipt-lookup.ts";
 import { deferNow, type DispatchEnv } from "./result.ts";
 
 export { aliasRepo };
 export { sameIdentity, parseGithubRemote };
-export { CONTROLS, hasParentLink } from "../host/other-identity.ts";
+export { CONTROLS, hasParentLink };
 export { unverified } from "../commands/ledger/attempt.ts";
 export { selectHistoryRow, type History, wellFormedShadow } from "../host/select-history.ts";
 export { noteElsewhere, noteOwn, requireSettled } from "../host/select-doubt.ts";
@@ -36,6 +39,8 @@ export const PULL_URL = pythonRegex(
 );
 
 export type Subject = {
+  /** Scan and invalidate the entire ledger when the identity is not a numeric pull request. */
+  conservative?: true;
   trackedImplementer?: true;
   ref: string;
   repo: string;
@@ -83,6 +88,81 @@ export function ownPolicy(
 export function numbered(number: string): (label: string) => boolean {
   const spelled = pythonRegex(String.raw`(?<![0-9])0*${number}(?![0-9])`);
   return (label) => spelled.test(label);
+}
+
+const SUFFIXED_FORGE = pythonRegex(
+  String.raw`^(github\.com/[a-z0-9-]+/[a-z0-9_.-]+)#([1-9][0-9]*-[A-Za-z0-9][A-Za-z0-9_.:-]*)\Z`,
+);
+
+export function suffixedSubject(
+  ref: string,
+  repo: string,
+  accepted: Accepted,
+  env: DispatchEnv,
+): Subject | undefined {
+  const { row, view, assets } = accepted;
+  if (!canonicalRepo(repo, repoAliases(assets))) return undefined;
+  const match = SUFFIXED_FORGE.exec(ref);
+  if (match === null) return undefined;
+  const [, name = "", item = ""] = match;
+  const prefix = numbered(item.split("-")[0] ?? "");
+  const names = (label: string): boolean =>
+    label.toLowerCase().includes(item.toLowerCase()) || prefix(label);
+  const strings = (value: unknown): string[] =>
+    typeof value === "string"
+      ? [value]
+      : typeof value === "object" && value !== null
+        ? Object.values(value).flatMap(strings)
+        : [];
+  if (
+    view.entries.some(
+      ({ row: entry }) =>
+        entry.event === "identity-correction" ||
+        ((strings(entry).some(names) ||
+          (entry.ref !== undefined && typeof entry.ref !== "string")) &&
+          (entry.ref_shadow !== undefined ||
+            hasParentLink(entry) ||
+            CONTROLS.some((key) => Boolean(entry[key])) ||
+            (Array.isArray(entry.linked_issues) && entry.linked_issues.length > 0))),
+    )
+  )
+    return undefined;
+  if (item.endsWith("-")) return undefined;
+  const claim = name.endsWith(".git") ? name.slice(0, -4) : name;
+  const path = claim.slice("github.com/".length);
+  if (path.split("/").some((part) => part === "" || part === "." || part === ".."))
+    return undefined;
+  const unverified = { version: 1, kind: "unverified", item_kind: "unknown", item_id: item, claim };
+  const proved = {
+    version: 1,
+    authority: "github.com",
+    repo_path: path,
+    kind: "pr",
+    item_id: item,
+    proof: { fetch: claim },
+  };
+  const identity = sameIdentity(row.ref_identity, unverified) ? unverified : proved;
+  if (!sameIdentity(row.ref_identity, identity)) return undefined;
+  if (identity.kind === "pr") {
+    if (env.env === undefined) return undefined;
+    const where = { cwd: env.cwd, env: env.env };
+    const remotes = git(where, ["remote"]);
+    if (remotes.code !== 0) return undefined;
+    const urls = ["https://github.com/", "git@github.com:", "ssh://git@github.com/"].flatMap(
+      (transport) => [transport + path, `${transport}${path}.git`],
+    );
+    if (
+      !remotes.stdout
+        .split("\n")
+        .filter(Boolean)
+        .some((remote) => {
+          const result = git(where, ["remote", "get-url", "--", remote]);
+          return result.code === 0 && urls.includes(result.stdout.trim());
+        })
+    )
+      return undefined;
+  }
+  return { ref, repo, identity, conservative: true, names, elsewhere: () => undefined };
 }
 
 export function subjectOf(
