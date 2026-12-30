@@ -140,10 +140,140 @@ function mayEqual(path: string, text: string, keys: readonly string[], ref: stri
 }
 
 const BARE = pythonRegex(String.raw`^#[1-9][0-9]{0,8}\Z`);
+const ISSUE_URL = pythonRegex(
+  String.raw`^https://github\.com/([a-z0-9-]+/[a-z0-9_.-]+)/issues/([1-9][0-9]{0,8})\Z`,
+);
+const SHORT_FORGE = pythonRegex(String.raw`^[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+#([1-9][0-9]{0,8})\Z`);
+const PLAN_REF = pythonRegex(String.raw`^plan:[A-Za-z0-9][A-Za-z0-9_.:-]*\Z`);
 const FIELD_CONTROL = pythonRegex(String.raw`[\x1c-\x1f]`);
+const SUSPICIOUS_REPO = pythonRegex(
+  String.raw`[/\\]|^\.|^t3-[a-f0-9]{6,}$|^wt(?:-|$)|-[a-f0-9]{8,}$`,
+  "i",
+);
+const WORK_TYPE = pythonRegex(String.raw`^[a-z][a-z0-9_-]*\Z`);
+const SNAPSHOT_STATES = new Set([
+  "queued",
+  "running",
+  "waiting",
+  "idle",
+  "held",
+  "quota",
+  "closed",
+  "complete",
+  "completed",
+  "done",
+  "landed",
+  "merged",
+  "cancelled",
+  "canceled",
+  "aborted",
+]);
+const SNAPSHOT_ROLES = new Set(["implementer", "reviewer", "orchestrator"]);
+const SNAPSHOT_WAIT_KINDS = new Set(["command", "approval", "provider-reset"]);
+
+function refNumberOf(ref: string): string | undefined {
+  return (
+    PULL.exec(ref)?.[2] ??
+    PULL_URL.exec(ref)?.[2] ??
+    ISSUE_URL.exec(ref)?.[2] ??
+    SHORT_FORGE.exec(ref)?.[1] ??
+    BARE.exec(ref)?.[1]
+  );
+}
 
 function isScopeRef(ref: string): boolean {
-  return OPAQUE.test(ref) || PULL.test(ref) || PULL_URL.test(ref) || BARE.test(ref);
+  return (
+    OPAQUE.test(ref) ||
+    PULL.test(ref) ||
+    PULL_URL.test(ref) ||
+    ISSUE_URL.test(ref) ||
+    SHORT_FORGE.test(ref) ||
+    PLAN_REF.test(ref) ||
+    BARE.test(ref)
+  );
+}
+
+/** Strict subset of Python `_snapshot_data`: returns `undefined` on any error or uncertain shape. */
+function snapshotRefs(snapshotPath: string, journal?: ReadJournal): readonly string[] | undefined {
+  let raw: string;
+  try {
+    if (journal !== undefined) {
+      const read = journal.readFile(snapshotPath);
+      if (read.kind === "absent") return [];
+      if (read.kind !== "file") return undefined;
+      raw = utf8.decode(read.bytes);
+    } else {
+      const info = lstatSync(snapshotPath, { throwIfNoEntry: false });
+      if (info === undefined) return [];
+      if (!info.isFile()) return undefined;
+      raw = utf8.decode(readRegularFile(snapshotPath));
+    }
+  } catch {
+    return undefined;
+  }
+  let data: unknown;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (typeof data !== "object" || data === null || Array.isArray(data)) return undefined;
+  const record = data as Record<string, unknown>;
+  if (
+    typeof record.repo !== "string" ||
+    record.repo === "" ||
+    record.repo === "unknown" ||
+    !PRINTABLE.test(record.repo) ||
+    SUSPICIOUS_REPO.test(record.repo)
+  )
+    return undefined;
+  if (!Array.isArray(record.threads)) return undefined;
+  if ("signals" in record && (!Array.isArray(record.signals) || record.signals.length !== 0))
+    return undefined;
+  const ids = new Set<string>();
+  const refs: string[] = [];
+  for (const item of record.threads) {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) return undefined;
+    const t = item as Record<string, unknown>;
+    if (
+      typeof t.id !== "string" ||
+      typeof t.ref !== "string" ||
+      typeof t.state !== "string" ||
+      typeof t.role !== "string" ||
+      !PRINTABLE.test(t.id) ||
+      !PRINTABLE.test(t.ref) ||
+      t.id.trim() === "" ||
+      t.ref.trim() === "" ||
+      !SNAPSHOT_STATES.has(t.state) ||
+      !SNAPSHOT_ROLES.has(t.role)
+    )
+      return undefined;
+    if ("work_type" in t && (typeof t.work_type !== "string" || !WORK_TYPE.test(t.work_type)))
+      return undefined;
+    if (
+      "wait_kind" in t &&
+      (typeof t.wait_kind !== "string" || !SNAPSHOT_WAIT_KINDS.has(t.wait_kind))
+    )
+      return undefined;
+    if ("notifies" in t && typeof t.notifies !== "boolean") return undefined;
+    if ("pending_work" in t && typeof t.pending_work !== "boolean") return undefined;
+    if (ids.has(t.id)) return undefined;
+    ids.add(t.id);
+    refs.push(t.ref);
+  }
+  if (
+    "owner_thread" in record &&
+    (typeof record.owner_thread !== "string" || !ids.has(record.owner_thread))
+  )
+    return undefined;
+  return refs;
+}
+
+function refMatches(query: string, ref: string, bare: boolean, candidate: string): boolean {
+  return (
+    sameRef(query, candidate) ||
+    (bare && candidate.endsWith(ref) && candidate.indexOf("#") === candidate.length - ref.length)
+  );
 }
 
 function scopeMayHold(
@@ -157,9 +287,7 @@ function scopeMayHold(
   // A bare dispatch ref may have a repository override at the entry point. Keep every
   // possible scope for its number, including a repository alias used as a literal key.
   const bare = isBareRefNumber(ref);
-  const matches = (candidate: string): boolean =>
-    sameRef(query, candidate) ||
-    (bare && candidate.endsWith(ref) && candidate.indexOf("#") === candidate.length - ref.length);
+  const matches = (candidate: string): boolean => refMatches(query, ref, bare, candidate);
   const matched = new Set<string>();
   const refColumn = layout?.columns.get("ref") ?? -1;
   for (const row of layout?.rows ?? []) {
@@ -187,6 +315,7 @@ function clearOfRef(
   keys: readonly string[],
   ref: string,
   own: boolean,
+  journal?: ReadJournal,
 ): boolean {
   if (!isScopeRef(ref) || !keys.every((key) => PRINTABLE.test(key))) return false;
   // Field indentation uses Python whitespace when discovering the plan's repository.
@@ -194,13 +323,19 @@ function clearOfRef(
   const wholePlan = keys.includes("plan");
   if (own && wholePlan) return false;
   try {
-    if (lstatSync(`${path.slice(0, -".md".length)}.threads.json`, { throwIfNoEntry: false }))
-      return false;
+    const threads = snapshotRefs(`${path.slice(0, -".md".length)}.threads.json`, journal);
+    if (threads === undefined) return false;
     const plan = scanPlanText(text);
     const layout = itemsLayout(plan);
     if (layout && (!layout.columns.has("id") || !layout.head.every((cell) => PRINTABLE.test(cell))))
       return false;
     const repo = pauseRepoOf(plan.plain, plan.span);
+    if (threads.length > 0) {
+      const query = refKey(ref, repo);
+      const bare = isBareRefNumber(ref);
+      if (threads.some((childRef) => refMatches(query, ref, bare, refKey(childRef, repo))))
+        return false;
+    }
     return !scopeMayHold(layout, keys, ref, repo, wholePlan);
   } catch {
     return false;
@@ -225,6 +360,10 @@ export function requireNoPause(
   const unnamed = (named ?? wanted) === undefined;
   const spelled = (text: string): boolean =>
     named?.test(text) ?? (wanted !== undefined && text.toLowerCase().includes(wanted));
+  const effectiveRefOnly =
+    refOnly ||
+    ((number === undefined || number === refNumberOf(ref)) &&
+      (label === undefined || label === ref));
   const check = ({ name, path, text }: ReturnType<typeof planTexts>[number]) => {
     if (!MARKER_LINE.test(text)) return;
     let keys: string[];
@@ -242,8 +381,8 @@ export function requireNoPause(
     )
       return;
     const own = ref === name.slice(0, -".md".length);
-    const held = refOnly
-      ? !clearOfRef(path, text, keys, ref, own)
+    const held = effectiveRefOnly
+      ? !clearOfRef(path, text, keys, ref, own, journal)
       : own ||
         (unnamed
           ? mayEqual(path, text, keys, ref)
