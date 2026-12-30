@@ -78,6 +78,13 @@ function checkEventFlags(flags: Flags, env: LedgerMutationEnv, event: string): v
   }
 }
 
+/** `env` with the assets file `--assets` names; Python opens it as given: no `~` expansion. */
+function withAssets(flags: Flags, env: LedgerMutationEnv): LedgerMutationEnv {
+  const assets = text(flags, "--assets");
+  if (assets.startsWith("~")) deferNow("assets path needs Python");
+  return assets === "" ? env : { ...env, assetsPath: assets };
+}
+
 /** Append an attempt or note to the ledger. A failed completion with a stage appends its signal in the same write. */
 export function runLogMutation(argv: readonly string[], input: LedgerMutationEnv): CommandResult {
   return guarded(() => {
@@ -85,10 +92,7 @@ export function runLogMutation(argv: readonly string[], input: LedgerMutationEnv
     const flags = parseLog(LOG, argv, input.env, (name, value) => {
       if (name === "--findings" || name === "--unflagged") count(value);
     });
-    const assets = text(flags, "--assets");
-    // Python opens the name as given: it expands no `~`.
-    if (assets.startsWith("~")) deferNow("assets path needs Python");
-    const env = assets === "" ? input : { ...input, assetsPath: assets };
+    const env = withAssets(flags, input);
     const outcome = text(flags, "--outcome");
     const event = text(flags, "--event") || (outcome === "" ? "select" : "complete");
     if (flags.has("--failure-stage") && (event !== "complete" || outcome !== "failed"))

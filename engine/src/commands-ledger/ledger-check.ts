@@ -19,9 +19,8 @@ import {
   requirePlainLock,
 } from "../commands/ledger/lock-probe.ts";
 import { hasOddArchive, LEDGER_LOCK } from "../commands/ledger/store.ts";
-import { blankPathOption } from "../commands/shared/blank-path.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
-import { parseFlags, text, type Spec } from "./argv.ts";
+import { parseLocated, text, type Spec } from "./location.ts";
 import { requireEmptySandbox } from "./sandbox.ts";
 import { deferNow, guarded, handled, type LedgerCommandResult, type LedgerEnv } from "./types.ts";
 
@@ -38,9 +37,6 @@ const LEDGER_CHECK: Spec = {
   switches: ["--full", "--repair", "--migrate"],
   required: [],
 };
-/** Declared so the parser knows them; what they change is Python's. */
-const UNPORTED = ["--repo-dir", "--plans-dir", "--repair", "--migrate"];
-
 /**
  * The ledger's folder and audit options, once nothing in it would make Python write, repair or read
  * more: every segment has a canonical name and the active file is not due to rotate. Python takes
@@ -93,14 +89,8 @@ function auditedFolder(
 
 export function runLedgerCheck(argv: readonly string[], input: LedgerEnv): LedgerCommandResult {
   return guarded(() => {
-    if (blankPathOption(argv, ["--assets", "--ledger"])) deferNow("blank path needs Python");
-    const flags = parseFlags(LEDGER_CHECK, argv);
-    const unported = UNPORTED.find((name) => flags.has(name));
-    if (unported !== undefined) deferNow(`${unported} needs Python`);
-    const given = text(flags, "--assets");
-    // Python opens the name as given: it expands no `~`.
-    if (given.startsWith("~")) deferNow("assets path needs Python");
-    const env = given === "" ? input : { ...input, assetsPath: given };
+    const unported = "--repo-dir --plans-dir --repair --migrate";
+    const { flags, env } = parseLocated(LEDGER_CHECK, argv, input, unported);
     const now = auditTime(text(flags, "--now"));
     const repoArg = text(flags, "--repo");
     const folder = dirname(resolve(env.cwd, env.assetsPath));

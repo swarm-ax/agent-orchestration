@@ -7,12 +7,16 @@
 import { resolve } from "node:path";
 
 import { safeRef } from "../commands/ledger/attempt.ts";
-import { flagStamp } from "../commands/ledger/clock.ts";
-import { SKIP_NOTE, unlocatedNow } from "../commands/ledger/common.ts";
-import { blankPathOption } from "../commands/shared/blank-path.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
-import { shellQuote } from "../supervision/text.ts";
-import { parseFlags, text, type Spec } from "./argv.ts";
+import {
+  parseLocated,
+  text,
+  type Spec,
+  flagStamp,
+  keptAssets,
+  SKIP_NOTE,
+  unlocatedNow,
+} from "./location.ts";
 import { configuredReportContext, defaultReportContext } from "./report-host.ts";
 import { recordedReport, recordReport, reportLedger } from "./report-lock.ts";
 import { climbs } from "./sandbox.ts";
@@ -45,10 +49,6 @@ const REPORT: Spec = {
   required: ["--event", "--kind"],
 };
 
-/** Declared so the parser knows them; what they change is Python's. */
-const UNPORTED =
-  "--available --repo --repo-dir --conversation-language --plan --item --state --full".split(" ");
-
 const BOARD_HINT = "run orch.py board --mine '<your-thread-id>'";
 
 function formatAction(
@@ -60,19 +60,15 @@ function formatAction(
 ): string {
   if (seen || silent) return "action: none";
   const report = `report once in ${language}`;
-  // Python repeats a given `--assets` in the board command it prints.
-  const kept = assets === "" ? "" : ` --assets ${shellQuote(assets)}`;
-  return kind === "update" ? `action: ${report}; then ${BOARD_HINT}${kept}` : `action: ${report}`;
+  if (kind !== "update") return `action: ${report}`;
+  return `action: ${report}; then ${BOARD_HINT}${keptAssets(assets)}`;
 }
 
 export function runReport(argv: readonly string[], input: LedgerEnv): LedgerCommandResult {
   return guarded(() => {
-    if (blankPathOption(argv, ["--assets", "--ledger"])) deferNow("blank path needs Python");
-    const flags = parseFlags(REPORT, argv);
-    const unported = UNPORTED.find((name) => flags.has(name));
-    if (unported !== undefined) deferNow(`${unported} needs Python`);
-    const given = text(flags, "--assets");
-    const env = given === "" ? input : { ...input, assetsPath: given };
+    const unported =
+      "--available --repo --repo-dir --conversation-language --plan --item --state --full";
+    const { flags, env, given } = parseLocated(REPORT, argv, input, unported);
     const assets = resolve(env.cwd, env.assetsPath);
     if (env.assetsPath.startsWith("~") || env.assetsPath.startsWith("//") || climbs(env.assetsPath))
       deferNow("assets path needs Python");

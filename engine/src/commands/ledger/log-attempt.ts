@@ -1,6 +1,6 @@
 // One `log` select or complete: what it takes from the ledger, its rungs and its row.
-import { deferNow, handled, type CommandResult } from "../shared/result.ts";
-import { sealParts, SKIP_NOTE, unlocatedNow, type LedgerMutationEnv } from "./common.ts";
+import type { CommandResult } from "../shared/result.ts";
+import { sealParts, type LedgerMutationEnv } from "./common.ts";
 import { failureSignal } from "./log-item.ts";
 import { handbackCheck, receiptOf, refuseRun, safeAttemptTarget, tierOf } from "./log-receipt.ts";
 import type { LogCheckout } from "./log-repo.ts";
@@ -46,10 +46,6 @@ export function logAttempt(
     ...(signal === undefined ? {} : { friction_signature: signal.signature }),
     ...(ref !== "" && prior === undefined ? { ref_identity: item.own } : {}),
   };
-  if (unlocatedNow(flags, env)) {
-    if (handback !== undefined) deferNow("handback without a ledger location");
-    return handled(0, [SKIP_NOTE, `ok: skipped ${event} write`]);
-  }
   const seal = sealParts(env);
   const warnings = event === "complete" && ref !== "" ? warningsOf(attempt, item.ref, role) : [];
   if (rungs.warning !== undefined) warnings.push(rungs.warning);

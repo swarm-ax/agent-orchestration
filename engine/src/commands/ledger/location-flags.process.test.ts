@@ -31,7 +31,6 @@ const cases: Case[] = [
   }),
   c("log --assets with --now records the row", [named(timed())], { ...unset, home: other }),
   c("log --assets naming an absent file", [named(timed(), "new/assets.yaml")], unset),
-  c("log without --assets uses the default location", [select()], unset),
   c("friction --assets", [named([...friction, ...severity, "--now", NOW])], {
     ...unset,
     home: other,

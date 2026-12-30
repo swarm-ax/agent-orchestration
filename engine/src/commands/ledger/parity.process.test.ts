@@ -584,7 +584,6 @@ await test("the dispatcher answers the six ledger commands and defers every othe
       "defer",
       command,
     );
-  const located = { [ASSETS]: join(tmpdir(), "no-such-dir", "assets.yaml") };
-  const bad = { ...input(located), skillVersion: "v1" };
+  const bad = { ...input({}), skillVersion: "v1" };
   assert.equal(runLedgerMutation("log", sel().slice(1), bad).status, "defer");
 });
