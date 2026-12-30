@@ -211,3 +211,26 @@ void test("a transcript boundary rearms refresh without counting the previous ep
   assert.equal(box.stop({ transcript_path: transcript }), "{}\n");
   assert.equal(readdirSync(box.capsuleDir).length, 2);
 });
+
+void test("a blank T3 thread ID uses the Codex refresh action", (t) => {
+  const box = fixture(t);
+  const output = box.stop(
+    { compaction_warning: true },
+    {
+      T3CODE_THREAD_ID: "",
+      CODEX_THREAD_ID: "t-owner",
+    },
+  );
+  assert.doesNotMatch(output, pythonRegex("action: t3_thread_send"));
+  assert.match(output, pythonRegex("action: use the harness context reset"));
+  box.marker();
+});
+
+void test("oversize plans report the capsule size limit without publishing a partial capsule", (t) => {
+  const box = fixture(t);
+  writeFileSync(box.file, plan + "\n## Notes\n\n" + "x".repeat(40 * 1024) + "\n");
+  const warning = box.stopWarning({ compaction_warning: true });
+  assert.doesNotMatch(warning, pythonRegex("run orch plan-check --multi-item"));
+  assert.match(warning, pythonRegex("^action: .*40 KiB.*capsule", "m"));
+  assert.equal(existsSync(box.capsuleDir), false);
+});

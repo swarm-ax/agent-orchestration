@@ -99,21 +99,27 @@ function readMetrics(signals: Signals) {
   }
 }
 
+const PLAN_LIMIT = 40 * 1024;
+const PLAN_CHECK_ACTION =
+  "action: run orch plan-check --multi-item on each owned plan and repair the reported issues";
+
+function planReadAction(skip: string): string {
+  return skip === `larger than ${PLAN_LIMIT} bytes`
+    ? "action: move plan history to a linked file so each owned plan fits the 40 KiB capsule limit"
+    : PLAN_CHECK_ACTION;
+}
+
 function checkedPlan(path: string, host: RefreshHost) {
-  const before = readRegular(path, 40 * 1024);
+  const before = readRegular(path, PLAN_LIMIT);
+  if ("skip" in before) return planReadAction(before.skip);
   const checked = runPlanCheck([path, "--multi-item", "--plans-dir", dirname(path)], {
     ...host,
     repoRoot: host.cwd,
   });
-  const after = readRegular(path, 40 * 1024);
-  if (
-    checked.status !== "handled" ||
-    checked.exitCode !== 0 ||
-    !("bytes" in before) ||
-    !("bytes" in after) ||
-    !before.bytes.equals(after.bytes)
-  )
-    return undefined;
+  const after = readRegular(path, PLAN_LIMIT);
+  if ("skip" in after) return planReadAction(after.skip);
+  if (checked.status !== "handled" || checked.exitCode !== 0 || !before.bytes.equals(after.bytes))
+    return PLAN_CHECK_ACTION;
   return { path, text: new TextDecoder("utf-8", { fatal: true }).decode(after.bytes) };
 }
 
@@ -138,7 +144,7 @@ function publishCapsule(path: string, capsule: string): boolean {
 
 function refreshAction(host: RefreshHost, thread: string, path: string): string {
   const message = `Resume from the private context capsule at ${JSON.stringify(path)}. Read it locally and reload the live plans. Keep capsule contents out of shared logs.`;
-  if (host.env.T3CODE_THREAD_ID !== undefined) {
+  if (text(host.env.T3CODE_THREAD_ID) !== undefined) {
     return (
       "action: t3_thread_send " +
       JSON.stringify({
@@ -209,11 +215,12 @@ export function prepareContextRefresh(
       return metrics?.warning === undefined ? undefined : advisory(metrics.warning);
     const path = markerPath(host, signals, refreshOffset(metrics));
     if (lstatSync(path, { throwIfNoEntry: false }) !== undefined) return undefined;
-    const plans = paths.map((plan) => checkedPlan(resolve(host.cwd, plan), host));
-    if (plans.some((plan) => plan === undefined))
-      return advisory(
-        "action: run orch plan-check --multi-item on each owned plan and repair the reported issues",
-      );
+    const plans = [];
+    for (const planPath of paths) {
+      const plan = checkedPlan(resolve(host.cwd, planPath), host);
+      if (typeof plan === "string") return advisory(plan);
+      plans.push(plan);
+    }
     const capsule = {
       refresh: true,
       reason: decision.reason,
