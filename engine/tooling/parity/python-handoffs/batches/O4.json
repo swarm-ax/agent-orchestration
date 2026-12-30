@@ -1,5 +1,6 @@
 {
   "batch": "O4",
   "owner": "waves",
-  "paths": ["commands-dispatch/launch*"]
+  "paths": ["commands-dispatch/launch*"],
+  "done": true
 }
