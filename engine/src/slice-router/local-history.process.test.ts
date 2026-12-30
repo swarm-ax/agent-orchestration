@@ -554,3 +554,35 @@ for (const source of ["header", "origin"]) {
     assert.equal(readFileSync(tsLedger, "utf8"), seed);
   });
 }
+
+for (const [scenario, message] of [
+  ["missing items", "restore the original review items"],
+  ["malformed event", "restore malformed adjudication evidence"],
+  ["receipt flags", "action: run "],
+] as const) {
+  void test(`legacy PR cap advisory follows the history read for ${scenario}`, async () => {
+    const { cwd, base, head } = makeRepo();
+    const { assets, tsLedger, env } = makeBox();
+    const ref = "PR-7";
+    const row = { ...cleanRow(ref, base, head, "prior"), repo: "widget", adjudication_ids: ["a1"] };
+    const seed =
+      JSON.stringify(row) +
+      "\n" +
+      (scenario === "malformed event" ? '{"event":"ReviewFindingAdjudicated","data":{}}\n' : "");
+    const args = ["--cap", "--ref", ref, "--assets", assets, "--ledger", tsLedger, "--now", NOW];
+    if (scenario === "receipt flags") args.push("--result", "clean");
+    writeFileSync(tsLedger, seed);
+    const py = runPython(cwd, args, env);
+    assert.equal(py.rc, 1, py.stdout);
+    assert.equal(
+      py.stdout.startsWith("advisory: PR-7 (cap) current=same shadow=unresolved\n"),
+      scenario !== "receipt flags",
+      py.stdout,
+    );
+    assert.ok(py.stdout.includes(message), py.stdout);
+    writeFileSync(tsLedger, seed);
+    const ts = await native(["review-round", ...args], cwd, env);
+    assert.deepEqual(ts, { exitCode: py.rc, stdout: py.stdout, stderr: "" });
+    assert.equal(readFileSync(tsLedger, "utf8"), seed);
+  });
+}
