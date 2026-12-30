@@ -91,7 +91,7 @@ export function dispatchSliceA(
     if (typeof env === "string") return defer(env);
     if (command === "select") env.repoRoot = ctx.repoRoot ?? checkoutRoot(ctx) ?? "";
     return normalize(
-      HANDLERS[command as SliceACommand](argv, env, ctx.route.env, ctx.route.policyHarness),
+      HANDLERS[command as SliceACommand](argv, env, ctx.route.env, ctx.policyHarness),
     );
   } catch (error) {
     noteHandlerError(error);

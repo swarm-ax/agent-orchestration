@@ -49,7 +49,12 @@ type Dispatched =
 export type Dispatch = (
   command: string,
   argv: readonly string[],
-  ctx: { route: RouteContext; cwd: string; assetsPath?: string },
+  ctx: {
+    route: RouteContext;
+    cwd: string;
+    assetsPath?: string;
+    policyHarness?: string | undefined;
+  },
 ) => Dispatched;
 /** A followed command's hook: Python's exit code once it ran, or `undefined` before it runs. */
 export type Follow = (
@@ -133,6 +138,7 @@ interface Call {
   env: Env;
   cwd: string;
   assetsPath?: string;
+  policyHarness?: string | undefined;
   answers: boolean;
   shadow: boolean;
   /** Why the call is Python's when the engine may not answer it. */
@@ -145,13 +151,16 @@ interface Call {
 async function timed(
   options: WireOptions,
   [command = "", ...argv]: readonly string[],
-  { route, cwd, assetsPath, answers }: Call,
+  { route, cwd, assetsPath, policyHarness, answers }: Call,
 ): Promise<{ result: Dispatched; ms: number } | undefined> {
   try {
     const dispatch = await options.load(command, argv);
     const before = Date.now();
     resetHandlerError();
-    const context = assetsPath === undefined ? { route, cwd } : { route, cwd, assetsPath };
+    const context =
+      assetsPath === undefined
+        ? { route, cwd, policyHarness }
+        : { route, cwd, assetsPath, policyHarness };
     const result = dispatch(command, argv, context);
     return { result, ms: Date.now() - before };
   } catch (error) {
@@ -413,10 +422,7 @@ async function withoutPython(original: readonly string[], options: WireOptions):
   const path = knownAssetsPath(env);
   const loaded = wireAssets(path, options.read ?? readFile);
   if ("error" in loaded) return refuse(options, loaded.error);
-  const route: RouteContext = {
-    ...routeContext(loaded.assets, env, options),
-    policyHarness: harness,
-  };
+  const route = routeContext(loaded.assets, env, options);
   const chosen = routeCommand(argv[0] ?? "", route);
   warnStaleOverride(chosen.warnings, options);
   if (chosen.runtime === "unavailable") return refuse(options, chosen.reason);
@@ -424,6 +430,7 @@ async function withoutPython(original: readonly string[], options: WireOptions):
     route,
     env,
     cwd,
+    policyHarness: harness,
     answers: true,
     shadow: false,
     held: "",

@@ -18,6 +18,7 @@ export interface SliceAContext {
   cwd: string;
   home?: string;
   assetsPath?: string;
+  policyHarness?: string | undefined;
   repoRoot?: string;
   exec?: Exec;
 }
