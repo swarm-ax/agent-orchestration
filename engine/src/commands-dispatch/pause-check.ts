@@ -1,5 +1,3 @@
-import { join } from "node:path";
-
 import { planFile, plansEntries } from "../commands/board/sandbox.ts";
 import { scanPlan, scanPlanText } from "../commands/plans/plan-file.ts";
 import { itemsLayout, unescape, type Layout } from "../commands/plans/table.ts";
@@ -12,9 +10,10 @@ import {
   refKey,
   sameRef,
 } from "../plan-catalog/pauses.ts";
-import { existsSync, lstatSync, readRegularFile, realpathSync, statSync } from "../regular-file.ts";
+import { existsSync, readRegularFile, realpathSync, statSync } from "../regular-file.ts";
 import { watchPlansDir, type ReadJournal } from "./host-watch.ts";
 import { deferNow } from "./result.ts";
+import { snapshotRefs } from "./thread-snapshot.ts";
 import { PULL, PULL_URL } from "./verdict-subject.ts";
 
 const MARKER = "<!-- orch:paused ";
@@ -61,7 +60,7 @@ export function planTexts(
   if (dir?.kind === "dangling") return deferNow("unreadable plans folder");
   const names = dir === undefined ? plansEntries(folder) : dir.kind === "dir" ? dir.entries : [];
   for (const name of names?.filter(planFile) ?? []) {
-    const path = join(folder, name);
+    const path = folder.endsWith("/") ? `${folder}${name}` : `${folder}/${name}`;
     const read = journal?.readFile(path);
     if (read !== undefined && read.kind !== "file") deferNow("plan changed");
     let text: string | undefined;
@@ -146,30 +145,6 @@ const ISSUE_URL = pythonRegex(
 const SHORT_FORGE = pythonRegex(String.raw`^[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+#([1-9][0-9]{0,8})\Z`);
 const PLAN_REF = pythonRegex(String.raw`^plan:[A-Za-z0-9][A-Za-z0-9_.:-]*\Z`);
 const FIELD_CONTROL = pythonRegex(String.raw`[\x1c-\x1f]`);
-const SUSPICIOUS_REPO = pythonRegex(
-  String.raw`[/\\]|^\.|^t3-[a-f0-9]{6,}$|^wt(?:-|$)|-[a-f0-9]{8,}$`,
-  "i",
-);
-const WORK_TYPE = pythonRegex(String.raw`^[a-z][a-z0-9_-]*\Z`);
-const SNAPSHOT_STATES = new Set([
-  "queued",
-  "running",
-  "waiting",
-  "idle",
-  "held",
-  "quota",
-  "closed",
-  "complete",
-  "completed",
-  "done",
-  "landed",
-  "merged",
-  "cancelled",
-  "canceled",
-  "aborted",
-]);
-const SNAPSHOT_ROLES = new Set(["implementer", "reviewer", "orchestrator"]);
-const SNAPSHOT_WAIT_KINDS = new Set(["command", "approval", "provider-reset"]);
 
 function refNumberOf(ref: string): string | undefined {
   return (
@@ -191,82 +166,6 @@ function isScopeRef(ref: string): boolean {
     PLAN_REF.test(ref) ||
     BARE.test(ref)
   );
-}
-
-/** Strict subset of Python `_snapshot_data`: returns `undefined` on any error or uncertain shape. */
-function snapshotRefs(snapshotPath: string, journal?: ReadJournal): readonly string[] | undefined {
-  let raw: string;
-  try {
-    if (journal !== undefined) {
-      const read = journal.readFile(snapshotPath);
-      if (read.kind === "absent") return [];
-      if (read.kind !== "file") return undefined;
-      raw = utf8.decode(read.bytes);
-    } else {
-      const info = lstatSync(snapshotPath, { throwIfNoEntry: false });
-      if (info === undefined) return [];
-      if (!info.isFile()) return undefined;
-      raw = utf8.decode(readRegularFile(snapshotPath));
-    }
-  } catch {
-    return undefined;
-  }
-  let data: unknown;
-  try {
-    data = JSON.parse(raw);
-  } catch {
-    return undefined;
-  }
-  if (typeof data !== "object" || data === null || Array.isArray(data)) return undefined;
-  const record = data as Record<string, unknown>;
-  if (
-    typeof record.repo !== "string" ||
-    record.repo === "" ||
-    record.repo === "unknown" ||
-    !PRINTABLE.test(record.repo) ||
-    SUSPICIOUS_REPO.test(record.repo)
-  )
-    return undefined;
-  if (!Array.isArray(record.threads)) return undefined;
-  if ("signals" in record && (!Array.isArray(record.signals) || record.signals.length !== 0))
-    return undefined;
-  const ids = new Set<string>();
-  const refs: string[] = [];
-  for (const item of record.threads) {
-    if (typeof item !== "object" || item === null || Array.isArray(item)) return undefined;
-    const t = item as Record<string, unknown>;
-    if (
-      typeof t.id !== "string" ||
-      typeof t.ref !== "string" ||
-      typeof t.state !== "string" ||
-      typeof t.role !== "string" ||
-      !PRINTABLE.test(t.id) ||
-      !PRINTABLE.test(t.ref) ||
-      t.id.trim() === "" ||
-      t.ref.trim() === "" ||
-      !SNAPSHOT_STATES.has(t.state) ||
-      !SNAPSHOT_ROLES.has(t.role)
-    )
-      return undefined;
-    if ("work_type" in t && (typeof t.work_type !== "string" || !WORK_TYPE.test(t.work_type)))
-      return undefined;
-    if (
-      "wait_kind" in t &&
-      (typeof t.wait_kind !== "string" || !SNAPSHOT_WAIT_KINDS.has(t.wait_kind))
-    )
-      return undefined;
-    if ("notifies" in t && typeof t.notifies !== "boolean") return undefined;
-    if ("pending_work" in t && typeof t.pending_work !== "boolean") return undefined;
-    if (ids.has(t.id)) return undefined;
-    ids.add(t.id);
-    refs.push(t.ref);
-  }
-  if (
-    "owner_thread" in record &&
-    (typeof record.owner_thread !== "string" || !ids.has(record.owner_thread))
-  )
-    return undefined;
-  return refs;
 }
 
 function refMatches(query: string, ref: string, bare: boolean, candidate: string): boolean {
