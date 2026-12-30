@@ -6,7 +6,13 @@ import { DEFAULT_CONFIG as CONFIG, type FailureDecision } from "./types.ts";
 
 export { formatFailureSummary } from "./classify.ts";
 
-type Verdict = { decision: FailureDecision; failed: string[]; jobUrl: string; nowMs: number };
+type Verdict = {
+  decision: FailureDecision;
+  failed: string[];
+  jobUrl: string;
+  nowMs: number;
+  jobs: Job[];
+};
 
 function candidateCheck(job: Job) {
   return (

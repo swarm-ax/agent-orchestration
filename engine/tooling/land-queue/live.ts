@@ -31,7 +31,6 @@ export const isQueueLabel = (name: string): boolean =>
   [CONFIG.landLabel, CONFIG.urgentLabel].includes(name.toLowerCase());
 const queueLabels = (pull: PullSnapshot) => pull.labels.filter(isQueueLabel);
 const membersOf = (wal: ActiveWal) => wal.pulls.filter((pull) => pull.external !== true);
-
 async function bestEffort({ log }: Cycle, what: string, work: () => unknown) {
   try {
     await work();
@@ -39,7 +38,6 @@ async function bestEffort({ log }: Cycle, what: string, work: () => unknown) {
     log.push(`- could not ${what}: ${String(error)}`);
   }
 }
-
 async function eject(cycle: Cycle, open: PullSnapshot[], reasons: Reasons, jobUrl: string) {
   const { github, input, log, clean } = cycle;
   for (const pull of open) {
@@ -59,7 +57,6 @@ async function eject(cycle: Cycle, open: PullSnapshot[], reasons: Reasons, jobUr
 
 const save = ({ repo, own }: Cycle, wal: ActiveWal | state.IdleWal, refSha: Sha) =>
   state.batchWriter(repo, REMOTE, own)(wal, refSha);
-
 async function dispatchNext(cycle: Cycle, inputs: Record<string, string> = {}, half = "") {
   const { github, input } = cycle;
   const batchId = `n${input.runId}-${input.runAttempt}${half}`;
@@ -67,7 +64,6 @@ async function dispatchNext(cycle: Cycle, inputs: Record<string, string> = {}, h
     github.dispatchWorkflow(WORKFLOW, MAIN, { batchId }, { batch_id: batchId, ...inputs }),
   );
 }
-
 async function continueQueue(cycle: Cycle, handled: ReadonlySet<number>, wal: ActiveWal) {
   const { siblings, pendingBisect } = cycle.own;
   if (siblings.length > 0) return;
