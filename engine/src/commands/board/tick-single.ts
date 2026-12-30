@@ -44,6 +44,7 @@ export function singleTick(env: BoardEnv, parsed: Parsed): SelectionResult {
       return handled(1, [
         "error: 1 problem(s); action: restore access to valid tick and thread state files",
       ]);
+    if (seen.kind === "error") return handled(1, [`error: 1 problem(s); action: ${seen.message}`]);
     const notes = advisory === undefined ? [] : ["note: " + advisory];
     const withHealth = (decision: string): string => {
       const advice = seen.health.action;
