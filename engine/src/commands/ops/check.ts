@@ -40,6 +40,7 @@ const SPEC: Spec = {
 };
 const MAX_LIST = 1 << 20;
 type Yaml = ReturnType<typeof mapping>;
+type YamlValue = Parameters<Yaml["set"]>[1];
 type Checked = { assets: Yaml; catalog: Yaml; local: LocalCatalog | undefined };
 type CheckContext = OpsContext & { runtimeOptions?: RuntimeOptions };
 
@@ -47,9 +48,12 @@ function reportAssets(checked: Yaml): Yaml {
   const safe = escalationPreferences(checked).assets;
   const prefs = safe.get("preferences");
   if (!(prefs instanceof Map)) return safe;
-  const copy = new Map(prefs);
+  const copy = new Map<string, YamlValue>();
+  for (const [key, value] of Array.from(prefs)) copy.set(key, value);
   copy.delete("approved_fast");
-  return new Map(safe).set("preferences", copy);
+  const assets = new Map<string, YamlValue>();
+  for (const [key, value] of Array.from(safe)) assets.set(key, value);
+  return assets.set("preferences", copy);
 }
 
 function reportErrors(assets: Yaml, catalog: Yaml, path: string): string[] {
