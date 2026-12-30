@@ -15,3 +15,4 @@ export { REVIEW_OPTION_CHECKS } from "./round-options.ts";
 export type { Git } from "./refs.ts";
 export { watchPlainGit } from "./git-watch.ts";
 export { policyAtCommit } from "./policy-at-commit.ts";
+export { observationOnly } from "../shared/observation-row.ts";
