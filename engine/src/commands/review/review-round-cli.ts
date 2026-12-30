@@ -72,7 +72,7 @@ export function runReviewRoundCommand(
             ),
         }),
       );
-      if (parsed.namespace.cap === true && admission.capShadow && exitCode !== 1)
+      if (parsed.namespace.cap === true && admission.capShadow.advisory && exitCode !== 1)
         out.unshift(`advisory: ${admission.label} (cap) current=same shadow=unresolved`);
       return {
         status: "handled",

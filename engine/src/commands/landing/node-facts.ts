@@ -235,19 +235,23 @@ export function foreignHistory(
     ([, row]) =>
       row.get("component") !== "skill:agent-orchestration" &&
       row.get("ref") === ref &&
-      ld.aliasRepo(row.get("repo"), aliases) === expected &&
       !["usage", "gate", "quota-sample"].some((event) => event === row.get("event")),
   );
   if (conflicts.length === 0) return undefined;
   // Deduplication, controlling decisions and spend at the limit require the full count view.
   const limit = rev.reviewOptions({ map: pre.assets, text: "" }, pre.policy).max_rounds;
-  if (conflicts.length !== 1 || conflicts[0]?.[1].get("event") !== "review-round" || limit <= 1)
+  const only = conflicts[0]?.[1];
+  if (
+    conflicts.length !== 1 ||
+    only?.get("event") !== "review-round" ||
+    ld.aliasRepo(only.get("repo"), aliases) !== expected ||
+    ld.aliasRepo(rev.projectRepoName(pre.repoDir), aliases) !== expected ||
+    limit <= 1
+  )
     return defer("unported review history");
-  if (ld.aliasRepo(rev.projectRepoName(pre.repoDir), aliases) === expected) {
-    const projects = new Set([expected]);
-    for (const name of aliases.keys()) if (aliases.get(name) === expected) projects.add(name);
-    emit("verified projects: " + [...projects].sort().map(shellQuote).join(", "));
-  }
+  const projects = new Set([expected]);
+  for (const name of aliases.keys()) if (aliases.get(name) === expected) projects.add(name);
+  emit("verified projects: " + [...projects].sort().map(shellQuote).join(", "));
   const root = shellQuote(ld.optStr(a, "_repo_spelling") ?? pre.repoDir);
   const risk = shellQuote(ld.optStr(a, "risk") ?? "low");
   const ledger = shellQuote(ld.optStr(a, "ledger") ?? pre.ledgerPath);

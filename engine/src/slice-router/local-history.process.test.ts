@@ -210,7 +210,8 @@ void test("recording the same numbered review again preserves the original evide
   assert.equal(py.rc, 0, py.stdout);
   assert.deepEqual(readFileSync(tsLedger), prior);
   const ts = await native(["review-round", ...args], cwd, env);
-  assert.deepEqual(ts, { exitCode: py.rc, stdout: py.stdout, stderr: "" });
+  assert.equal(ts.exitCode, 1);
+  assert.ok(ts.stderr.includes("unported review history"));
   assert.deepEqual(readFileSync(tsLedger), prior);
 });
 
@@ -283,7 +284,13 @@ for (const declared of [true, false]) {
         assert.ok(py.stdout.includes("--ledger ../ledger.jsonl"), py.stdout);
         assert.equal(py.exitCode, invocation.includes("--plan") ? 0 : 3, py.stdout);
         writeFileSync(ledger, seed);
-        assert.deepEqual(await native(["land-check", ...invocation], repo, env), py);
+        const ts = await native(["land-check", ...invocation], repo, env);
+        if (declared) assert.deepEqual(ts, py);
+        else {
+          assert.equal(ts.exitCode, 1);
+          assert.ok(ts.stderr.includes("unported review history"));
+          assert.equal(ts.stdout, "");
+        }
         assert.equal(readFileSync(ledger, "utf8"), seed);
       }
     },
@@ -313,6 +320,12 @@ void test("spent and capped conflicts defer before recording a gate", async (t) 
   const round = { ...cleanRow(ref, base, head, "one"), result: "findings" };
   for (const rows of [
     [round, { ...round, event: "review-cap", decision: "final-review" }],
+    [round, { ...round, repo: "other", event: "review-cap", decision: "final-review" }],
+    [
+      round,
+      { ...round, repo: "other", run_id: "two" },
+      { ...round, repo: "other", run_id: "three" },
+    ],
     [round],
   ]) {
     if (rows.length === 1) writeFileSync(assets, "preferences: {review: {max_rounds: 1}}\n");
@@ -366,6 +379,89 @@ void test("legacy and aliased PR claim writes defer before losing Python shadow 
     assert.equal(py.rc, 0, py.stdout);
     assert.ok(py.stdout.includes("shadow=unresolved"), py.stdout);
     assert.ok(readFileSync(tsLedger, "utf8").includes('"ref_shadow"'));
+    writeFileSync(tsLedger, seed);
+    const ts = await native(["review-round", ...args], cwd, env);
+    assert.equal(ts.exitCode, 1, ts.stdout);
+    assert.ok(ts.stderr.includes("unported review history"), ts.stderr);
+    assert.equal(readFileSync(tsLedger, "utf8"), seed);
+  }
+});
+
+void test("a basename and absent commits cannot establish a local project", async (t) => {
+  const fx = makeRepoFixture();
+  t.after(() => rmSync(fx.dir, { recursive: true, force: true }));
+  const { repo, assets, env } = fx;
+  const ledger = join(fx.dir, "ledger.jsonl");
+  const ref = "EX-1";
+  const seed = JSON.stringify(cleanRow(ref, "a".repeat(40), "b".repeat(40), "one")) + "\n";
+  const args = [
+    "--repo",
+    repo,
+    "--ref",
+    ref,
+    "--repo-name",
+    "other",
+    "--risk",
+    "low",
+    "--assets",
+    assets,
+    "--ledger",
+    ledger,
+  ];
+  writeFileSync(ledger, seed);
+  const py = runPy(args, repo, env);
+  assert.ok(!py.stdout.includes("$CANONICAL_PROJECT"), py.stdout);
+  writeFileSync(ledger, seed);
+  const ts = await native(["land-check", ...args], repo, env);
+  assert.equal(ts.exitCode, 1, ts.stdout);
+  assert.equal(ts.stdout, "");
+  assert.ok(ts.stderr.includes("unported review history"), ts.stderr);
+  assert.equal(readFileSync(ledger, "utf8"), seed);
+});
+
+void test("repeated PR claims need shadow metadata even without an advisory", async () => {
+  const { cwd, base, head } = makeRepo();
+  const { assets, tsLedger, env } = makeBox(
+    "preferences: {review: {max_rounds: 1, on_cap: final-review}}\n",
+  );
+  const ref = "PR-7";
+  const repo = "widget";
+  const id = { version: 1, kind: "local", namespace: repo, local_id: ref, external: "unverified" };
+  const seed =
+    JSON.stringify({
+      ...cleanRow(ref, base, head, "prior"),
+      repo,
+      ref_identity: id,
+      result: "findings",
+    }) + "\n";
+  for (const cap of [false, true]) {
+    if (!cap) writeFileSync(assets, "preferences: {review: {max_rounds: 3}}\n");
+    else writeFileSync(assets, "preferences: {review: {max_rounds: 1, on_cap: final-review}}\n");
+    const flags = cap
+      ? ["--cap"]
+      : ["--run-id", "next", "--result", "findings", "--evidence", "tests:passed"];
+    const args = [
+      "--ref",
+      ref,
+      ...flags,
+      "--base",
+      base,
+      "--head",
+      head,
+      "--assets",
+      assets,
+      "--ledger",
+      tsLedger,
+      "--now",
+      NOW,
+    ];
+    writeFileSync(tsLedger, seed);
+    const py = runPython(cwd, args, env);
+    assert.equal(py.rc, 0, py.stdout);
+    assert.ok(!py.stdout.includes("shadow=unresolved"), py.stdout);
+    const written = readFileSync(tsLedger, "utf8").slice(seed.length);
+    assert.ok(written.includes('"ref_shadow"'), written);
+    assert.ok(written.includes(cap ? "review-cap" : "review-round"), written);
     writeFileSync(tsLedger, seed);
     const ts = await native(["review-round", ...args], cwd, env);
     assert.equal(ts.exitCode, 1, ts.stdout);
