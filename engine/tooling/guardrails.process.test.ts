@@ -73,6 +73,8 @@ void test("headroom warns only above ninety percent", (t) => {
     headroom(root, ["engine/large.ts"])[0] ?? "",
     /engine\/large.ts: 361 lines, limit 400; action: split/u,
   );
+  writeFileSync(join(engine, "helper.fixture.ts"), "x\n".repeat(541));
+  assert.match(headroom(root, ["engine/helper.fixture.ts"])[0] ?? "", /limit 600/u);
   assert.deepEqual(headroom(root, []), []);
 });
 

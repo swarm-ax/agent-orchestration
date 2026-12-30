@@ -12,7 +12,7 @@ import {
   ROOT,
   scratch,
   type Files,
-} from "./scratch-repo.process.test.ts";
+} from "./scratch-repo.fixture.ts";
 
 const oracle = String.raw`
 import json, sys

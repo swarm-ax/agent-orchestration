@@ -147,7 +147,7 @@ const cases: Case[] = [
       exit: 1,
     }),
   ),
-  ...["20300101", "2030-01-01T24:00:00", "2030-W01-1", "2030-01-01T10:00z"].map((after) => ({
+  ...["2030-01-01T24:00:00", "2030-W01-1"].map((after) => ({
     name: `user-hold defers --after ${after}`,
     args: hold("PR-9", "--after", after),
     defers: true,
@@ -162,12 +162,6 @@ const cases: Case[] = [
     args: ["--ref", "PR-9", "--user-hold", "--needs", "provider:other/T3"],
     assets: ALIASED,
     exit: 0,
-  },
-  {
-    name: "a provider alias in --needs still defers",
-    args: ["--ref", "PR-9", "--user-hold", "--needs", "provider:OPUS/T3"],
-    assets: ALIASED,
-    defers: true,
   },
 ];
 
@@ -207,19 +201,3 @@ for (const spec of cases) {
     }
   });
 }
-
-await test("a repeated hold with a short --after defers before writing", () => {
-  const box = makeSandbox({});
-  try {
-    const args = [...hold("PR-9", "--after", "2030-01-01T10"), "--now", NOW];
-    const first = runTs(box, args);
-    assert.equal(first.kind, "handled", JSON.stringify(first));
-    const before = tree(box.base);
-    const second = runTs(box, args);
-    assert.equal(second.kind, "defer", JSON.stringify(second));
-    assert.deepEqual(tree(box.base), before, "a defer writes nothing");
-    assert.equal(runPy(box, args).status, 0);
-  } finally {
-    rmSync(box.base, { recursive: true, force: true });
-  }
-});

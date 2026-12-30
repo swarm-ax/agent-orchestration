@@ -25,7 +25,9 @@ import {
   sessionsRoot,
   validRunId,
   tryStampOf,
-  type SessionRow,
+  type Captured,
+  stampOf,
+  type Instant,
   type Source,
 } from "./usage-sessions.ts";
 import {
@@ -58,7 +60,9 @@ const SPEC: Spec = {
   exclusive: [words("--refresh --refresh-from")],
 };
 /** The only flags a bulk session capture takes here. */
-const BULK = words("--from --sessions --ledger --assets --now --plans-dir --full");
+const BULK = words(
+  "--from --sessions --ledger --assets --now --plans-dir --full --input --since --skip-incomplete",
+);
 const SOURCE_BYTES = 64 * 1024 * 1024;
 const MAX_ROWS = 10_000;
 /** Flags that read a source, a catalog or a plan, or that are unsupported in manual capture. */
@@ -245,14 +249,11 @@ function doubleQuote(value: string): string {
   return `"${out}"`;
 }
 
-function replayAction(
-  source: Source,
-  mapFrom: readonly string[],
-  flags: ReadonlyMap<string, string>,
-): string {
+function replayAction(source: Source, mapFrom: readonly string[], parsed: Parsed): string {
   const parts = ["usage", "--from", source, "--map-from", ...mapFrom];
-  for (const name of words("--sessions --assets --plans-dir --now")) {
-    const value = flags.get(name);
+  if (parsed.on.has("--skip-incomplete")) parts.push("--skip-incomplete");
+  for (const name of words("--sessions --since --assets --plans-dir --now")) {
+    const value = parsed.flags.get(name);
     if (value !== undefined) parts.push(name, value);
   }
   const cmd = `sh ${doubleQuote(orchScriptPath())} ${parts.map(shellQuote).join(" ")}`;
@@ -262,9 +263,9 @@ function replayAction(
 function formatBulkResult(
   source: Source,
   mapFrom: readonly string[] | undefined,
-  flags: ReadonlyMap<string, string>,
+  parsed: Parsed,
   stats: BulkStats,
-  invalid: number,
+  { invalid, undated }: Captured,
 ): SelectionResult {
   const duplicates =
     mapFrom !== undefined ? stats.alreadyRecorded : stats.alreadyRecorded + stats.inputDuplicates;
@@ -275,22 +276,31 @@ function formatBulkResult(
       parts.push(`${stats.inputDuplicates} duplicate input row(s) skipped`);
   }
   if (invalid > 0) parts.push(`${invalid} invalid ID(s)`);
+  if (undated > 0)
+    parts.push(`${undated} without a ${source === "claude" ? "response" : "terminal"} timestamp`);
   const action =
     mapFrom !== undefined && stats.alreadyRecorded > 0
-      ? replayAction(source, mapFrom, flags)
+      ? replayAction(source, mapFrom, parsed)
       : "action: none";
   return handled(0, [`usage: ${parts.join(", ")}`, action]);
 }
 
+type DirectoryMode = {
+  source: Source;
+  since: Instant | undefined;
+  mapFrom: readonly string[] | undefined;
+};
+type BulkMode = DirectoryMode | { source: "t3"; input: string };
+
 function captureMapped(
-  source: Source,
+  { source, since }: DirectoryMode,
   flags: ReadonlyMap<string, string>,
   ctx: OpsContext,
   assetsArg: string,
   assets: YamlMap,
   mapFrom: readonly string[],
   limit: number,
-): { rows: SessionRow[]; invalid: number } | SelectionResult {
+): Captured | SelectionResult {
   const root = sessionsRoot(flags.get("--sessions"), ctx);
   const evidence = loadMapFrom(ctx.cwd, mapFrom, limit, tryStampOf);
   if (evidence.explicit.size === 0 && evidence.windowsByKey.size === 0) {
@@ -313,7 +323,13 @@ function captureMapped(
     if (known.length === 1 && known[0] !== undefined) aliases.set(session, known[0]);
   });
   return mappedSessionRows(
-    { source, root, limit, assets: resolve(ctx.cwd, assetsArg) },
+    {
+      source,
+      root,
+      limit,
+      since,
+      assets: resolve(ctx.cwd, assetsArg),
+    },
     aliases,
     native,
     mapped,
@@ -362,28 +378,33 @@ function checkBulkMode(
   assetsArg: string,
   source: Source | "t3" | "manual",
   mapFrom: readonly string[] | undefined,
-): SelectionResult | undefined {
+): SelectionResult | BulkMode {
   const since = flags.get("--since");
-  if (since !== undefined) {
-    if (source === "manual" || source === "t3" || !ISO_START.test(since)) {
-      ensureBulkLedger(flags, ctx, assetsArg);
-      return handled(1, [
-        "action: pass an ISO timestamp with a UTC offset to --since for bulk Claude or Codex",
-      ]);
-    }
-    deferNow("session options need Python");
+  if (since !== undefined && (source === "manual" || source === "t3" || !ISO_START.test(since))) {
+    ensureBulkLedger(flags, ctx, assetsArg);
+    return handled(1, [
+      "action: pass an ISO timestamp with a UTC offset to --since for bulk Claude or Codex",
+    ]);
   }
-  if (mapFrom !== undefined && (source === "manual" || source === "t3")) {
+  const cutoff = stampOf(since);
+  const input = flags.get("--input");
+  if (mapFrom !== undefined && (source === "manual" || source === "t3" || input !== undefined)) {
     ensureBulkLedger(flags, ctx, assetsArg);
     return handled(1, ["action: use --map-from only with bulk Claude or Codex session capture"]);
   }
-  if (source === "manual" || (source === "t3" && flags.has("--sessions"))) {
+  if (source === "t3" && input !== undefined && input !== "" && !flags.has("--sessions"))
+    return { source, input };
+  if (source === "manual" || source === "t3" || input !== undefined) {
     ensureBulkLedger(flags, ctx, assetsArg);
     return handled(1, [
       "action: use --from claude or codex with --sessions DIR, or --from t3 --input FILE for bulk capture",
     ]);
   }
-  return undefined;
+  if (source === "codex" && !flags.has("--sessions")) {
+    ensureBulkLedger(flags, ctx, assetsArg);
+    return handled(1, ["action: pass a readable sessions directory with --sessions"]);
+  }
+  return { source, since: cutoff, mapFrom };
 }
 
 function recordSessions(
@@ -395,13 +416,8 @@ function recordSessions(
   mapFrom: readonly string[] | undefined,
 ): SelectionResult {
   const { flags, on } = parsed;
-  const allowed = source === "t3" ? [...BULK, "--input"] : [...BULK, "--since"];
   const given = [...flags.keys(), ...on];
-  if (
-    given.some(
-      (name) => name !== "--since" && !allowed.includes(name) && !BULK_CONFLICT.includes(name),
-    )
-  )
+  if (given.some((name) => !BULK.includes(name) && !BULK_CONFLICT.includes(name)))
     deferNow("only a plain bulk session capture is decided here");
   // Python reaches this refusal through the ledger write path, which creates a missing ledger
   // directory or host-id and reads the ledger before iterating bulk_entries.
@@ -413,34 +429,28 @@ function recordSessions(
       "action: omit --run-id, --role, --ref, --model, --estimate, --quality and refresh flags for bulk capture",
     ]);
   }
-  const refusal = checkBulkMode(flags, ctx, assetsArg, source, mapFrom);
-  if (refusal !== undefined) return refusal;
-  if (source === "manual") deferNow("only a plain bulk session capture is decided here");
+  const mode = checkBulkMode(flags, ctx, assetsArg, source, mapFrom);
+  if ("kind" in mode) return mode;
   requirePlainPaths(flags, ctx);
   const limit = boundOf(assets, "usage_source_bytes", SOURCE_BYTES);
-  let captured: { rows: SessionRow[]; invalid: number };
-  if (mapFrom !== undefined) {
-    if (source === "t3") deferNow("--map-from needs Python");
-    const result = captureMapped(source, flags, ctx, assetsArg, assets, mapFrom, limit);
+  let captured: Captured;
+  if (mode.source === "t3") {
+    emptyExport(ctx.cwd, mode.input, limit);
+    captured = { rows: [], invalid: 0, undated: 0 };
+  } else if (mode.mapFrom !== undefined) {
+    const result = captureMapped(mode, flags, ctx, assetsArg, assets, mode.mapFrom, limit);
     if (!("rows" in result)) return result;
     captured = result;
   } else {
-    const input = flags.get("--input");
-    if (source === "t3") {
-      if (input === undefined || flags.has("--sessions")) deferNow("T3 source needs Python");
-      emptyExport(ctx.cwd, input, limit);
-    }
-    captured =
-      source === "t3"
-        ? { rows: [], invalid: 0 }
-        : sessionRows({
-            source,
-            root: sessionsRoot(flags.get("--sessions"), ctx),
-            limit,
-            assets: resolve(ctx.cwd, assetsArg),
-          });
+    captured = sessionRows({
+      source: mode.source,
+      root: sessionsRoot(flags.get("--sessions"), ctx),
+      limit,
+      since: mode.since,
+      assets: resolve(ctx.cwd, assetsArg),
+    });
   }
-  const { rows, invalid } = captured;
+  const { rows } = captured;
   const providers = assets.get("providers");
   if (
     Array.isArray(providers) &&
@@ -462,7 +472,13 @@ function recordSessions(
       bulk,
       boundOf(assets, "usage_max_rows", MAX_ROWS),
     );
-    return formatBulkResult(source === "t3" ? "claude" : source, mapFrom, flags, stats, invalid);
+    return formatBulkResult(
+      mode.source === "t3" ? "claude" : mode.source,
+      mapFrom,
+      parsed,
+      stats,
+      captured,
+    );
   });
 }
 

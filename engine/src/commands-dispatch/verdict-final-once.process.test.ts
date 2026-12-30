@@ -230,6 +230,16 @@ await runCases([
     }),
     oracleExitCode: 3,
   }),
+  made({
+    name: "once, a worker bound to a prior reservation needs a fresh turn",
+    ledger: unclaimed(
+      cap({ head: once.first }),
+      cap({ head: once.first, worker_run: "run-1", selection: "sel-previous", exact_run: true }),
+      v1(),
+    ),
+    oracleExitCode: 3,
+    oracleOutput: pythonRegex("fresh selection and worker IDs"),
+  }),
   // After the verdict.
   made({ name: "once, a landed verdict holds", ledger: bound(verdict()), oracleExitCode: 3 }),
   made({
@@ -254,9 +264,10 @@ await runCases([
     oracleOutput: pythonRegex("restore the bound final verdict"),
   }),
   made({
-    name: "once, under the cap stays Python's",
+    name: "once, under the cap with a versioned reservation prints the recovery action",
     ledger: lines(ranged(), spent[0] ?? {}, v1()),
-    defers: true,
+    oracleExitCode: 3,
+    oracleOutput: pythonRegex("restore post_cap_fix_review to once"),
   }),
   made({
     name: "once, a close decision stays Python's",

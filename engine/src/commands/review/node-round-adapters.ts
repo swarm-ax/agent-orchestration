@@ -1,14 +1,23 @@
 // #617 B7a P4c/P10a: thin adapter facade for review-round ports (keeps module dependency counts small).
 export { shellQuote } from "../../commands-dispatch/pycompat.ts";
 export { assetsPath } from "../../core/entry.ts";
+export { reconcileAdjudicatedVerdict } from "../../review-budget/verdict-reconcile.ts";
+export { attach, readAdjudicationRows } from "./review-adjudicate.ts";
 export { cleanRef } from "../../projection/clean-ref.ts";
 export { loadCatalog, type Catalog } from "../../reviewer-selection/entry.ts";
+export { CAP_FIELDS } from "../landing/cap-reservations.ts";
 export { PyValueError } from "../landing/forge/errors.ts";
 export { instant } from "../ledger/gate-rows.ts";
 export { repoOf, reviewCheckoutRepo, toplevel } from "../ledger/log-repo.ts";
 export { bindStaged } from "./candidate.ts";
 export { capTurn, type CorrectionCycle, type DecideHooks } from "./cap-decide.ts";
-export { recordedRef, type CapHistory, type CapHooks, type Cycle } from "./cap-flow.ts";
+export {
+  CORRECTION_DISABLED,
+  recordedRef,
+  type CapHistory,
+  type CapHooks,
+  type Cycle,
+} from "./cap-flow.ts";
 export { hasFullCoverage } from "./coverage.ts";
 export { isHygieneDelta } from "./hygiene-delta.ts";
 export { entryRole, parsePme } from "./ledger-fields.ts";

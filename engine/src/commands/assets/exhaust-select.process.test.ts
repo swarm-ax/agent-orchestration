@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -74,10 +74,18 @@ await test("exhaust redirects like the isolated Python oracle", async (t) => {
     message?: string;
     untouched?: boolean;
     oracleNeeds?: string;
+    policyDirectory?: string;
     action?: string;
     defer?: boolean;
     now?: string;
   }[] = [
+    ...["AGENTS.md", ".agents/orchestration.md"].map((policyDirectory) => ({
+      name: `an unreadable ${policyDirectory} still records exhaustion`,
+      flags: [...SELECT, "--model", "claude-sonnet-5-5"],
+      message: "Individual quota reached; resets in 1h",
+      policyDirectory,
+      rc: 0,
+    })),
     ...[
       ["2026-12-25T11:00:00+00:00", false],
       ["2026-12-25T11:00:00Z", false],
@@ -279,6 +287,9 @@ await test("exhaust redirects like the isolated Python oracle", async (t) => {
         "demo",
       ];
       try {
+        if (entry.policyDirectory !== undefined)
+          for (const box of [py, ts])
+            mkdirSync(join(box.cwd, entry.policyDirectory), { recursive: true });
         for (let attempt = 0; attempt < 2; attempt += 1) {
           const oracle = spawnSync(
             "python3",

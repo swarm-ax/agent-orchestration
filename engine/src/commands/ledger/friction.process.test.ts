@@ -162,12 +162,12 @@ const cases: Case[] = [
   d("friction leaves Unicode issue repository matching to Python", [
     rub({}, "--issue", "owner/K#7"),
   ]),
-  d("friction without a repo", [rub({ repo: null })]),
-  ...["a/b", "o/widget/", "/x/y/widget"].map((repo) =>
+  c("friction without a repo", [rub({ repo: null })]),
+  ...["a/b", "o/widget/", "/x/y/widget", "a/b/..", "./b", "a\\b"].map((repo) =>
     c(`friction repo ${JSON.stringify(repo)}`, [rub({ repo })]),
   ),
-  ...[".hidden", "o/.hidden", "a/b/..", "./b", "a\\b", "o/a b", "/", "a b", "a".repeat(81)].map(
-    (repo) => d(`friction repo ${JSON.stringify(repo)}`, [rub({ repo })]),
+  ...[".hidden", "o/.hidden", "o/a b", "/", "a b", "a".repeat(81)].map((repo) =>
+    d(`friction repo ${JSON.stringify(repo)}`, [rub({ repo })]),
   ),
   ...[
     ["--complexity", "trivial"],
@@ -195,7 +195,9 @@ const cases: Case[] = [
     ["--unlinked"],
     ["--component", "project"],
   ].map((flags) => c(`a select with ${flags[0] ?? ""}`, [pick({}, ...flags)])),
-  d("a revert is not ported", [["log", "--event", "revert", "--ref", "x"]]),
+  c("revert derives the repo outside a checkout", [
+    ["log", "--event", "revert", "--ref", "x", "--now", "2026-01-01T00:00:00+00:00"],
+  ]),
   d("a retro is not ported", [["log", "--event", "retro", "--repo", "r"]]),
   // defer: state around the write, for the friction and the ref routes alike
   ...routes.flatMap(({ name, run, more, anchored, also }) => [

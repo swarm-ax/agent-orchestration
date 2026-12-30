@@ -31,7 +31,7 @@ async function batch(
   for (const [path, text] of Object.entries(skill)) f.moveMain(path, text);
   arrange(f);
   f.open(1, { file });
-  await f.plan(10);
+  const plan = await f.plan(10);
   f.deps.sleep = (ms) => Promise.resolve(void f.advance(ms));
   const { github, actions } = f.deps;
   const post = github.postStatus;
@@ -63,7 +63,7 @@ async function batch(
           : { status: "completed", run_attempt: 1, conclusion: state.conclusion },
     );
   const published = () => f.dispatches.filter((sent) => sent.inputs["request_id"] !== undefined);
-  return { f, state, statuses, published };
+  return { f, state, statuses, published, plan };
 }
 
 void test("a published release is still dispatched, then lands on the run's success", async (t) => {
@@ -262,10 +262,16 @@ void test("a run with older build workflows reuses a release without its artifac
 });
 
 void test("a candidate that cannot be hashed is split until its pull is ejected", async (t) => {
-  const { f, published } = await batch(t, {}, "f1", (fixture) => {
+  const { f, published, plan } = await batch(t, {}, "f1", (fixture) => {
+    fixture.deps.sealEnabled = true;
     fixture.moveMain("engine/src/native.ts", "export {};\n");
     fixture.open(2, { file: "engine/src/native.ts", text: "const = ;\n" });
   });
+  assert.equal(plan.outputs["has_batch"], "true");
+  assert.match(
+    plan.lines.join("\n"),
+    /Seal skipped for #[^\n]*parse error in engine\/src\/native\.ts[^\n]*\naction: fix the reported source/u,
+  );
   const main = f.tip();
   // What the plan step and the certification job make of one candidate.
   const engineOf = (lane?: 0 | 1) => {
@@ -298,6 +304,7 @@ void test("a candidate that cannot be hashed is split until its pull is ejected"
     engine: engineOf(0),
   });
   assert.equal(f.tip(), healthy);
+  assert.equal(f.wal()?.batchId, null);
 });
 
 void test("eligibility lost during the run lookup sends no dispatch", async (t) => {

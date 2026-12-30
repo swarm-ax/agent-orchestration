@@ -4,6 +4,8 @@
 // and none may match `High risk` (explicit globs, `source:`, or `class:auto-activating`).
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { isPrintableText } from "../landing/forge/forge-text.ts";
+import { splitItems } from "../selection/policy-fields.ts";
 import { globMatch, globRegExp } from "./glob.ts";
 import { isMap, type Row } from "./projection.ts";
 import { isSafeRef, type Git } from "./refs.ts";
@@ -21,9 +23,10 @@ const DIFF_ARGS =
   "diff --raw --no-renames --no-ext-diff --no-textconv --ignore-submodules=none -z".split(" ");
 const UTF8_FATAL = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
+const MD_LINK = pythonRegex(String.raw`!?\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)`);
 const CONTROL_OR_SPACE = pythonRegex(String.raw`[\x00-\x1f\x7f\s]`);
 const BAD_PREFIXES = ["./", "!", "/", "~"];
-const BAD_SUBSTRINGS = ["\\", "//", "***", ":", "{", "}", ";", ",", "[]"];
+const BAD_SUBSTRINGS = ["\\", "//", "***", ":", "{", "}", ",", "[]"];
 
 export interface HygieneDeltaOptions {
   readonly highRiskPatterns?: string | readonly string[];
@@ -141,6 +144,7 @@ function validHygieneGlob(glob: unknown): boolean {
   if (BAD_PREFIXES.some((prefix) => glob.startsWith(prefix))) return false;
   if (BAD_SUBSTRINGS.some((part) => glob.includes(part))) return false;
   if (CONTROL_OR_SPACE.test(glob) || hasNegatedGlobClass(glob)) return false;
+  if (!isPrintableText(glob) || MD_LINK.test(glob) || splitItems(glob)[0] !== glob) return false;
   const parts = glob.split("/");
   if (parts.includes(".") || parts.includes("..") || !hasBalancedBrackets(glob)) return false;
   try {

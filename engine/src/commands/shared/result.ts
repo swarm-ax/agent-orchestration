@@ -19,6 +19,9 @@ class Finished extends Error {
 export const deferralReason = (error: unknown): string | undefined =>
   error instanceof Deferral ? error.message : undefined;
 
+export const finishedResult = (error: unknown): CommandResult | undefined =>
+  error instanceof Finished ? error.result : undefined;
+
 export function deferNow(reason: string): never {
   throw new Deferral(reason);
 }

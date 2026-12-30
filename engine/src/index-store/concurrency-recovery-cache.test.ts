@@ -7,12 +7,7 @@ import { runLedgerCommand } from "../commands-ledger/entry.ts";
 import { loadSelectLedger } from "../commands-routing/select-ledger.ts";
 import { appendLine } from "../commands/ledger/store.ts";
 import { createReadJournal } from "../commands/review/read-journal.ts";
-import {
-  assertHandled,
-  context,
-  paths,
-  sandbox,
-} from "./concurrency-recovery-fixture.process.test.ts";
+import { assertHandled, context, paths, sandbox } from "./concurrency-recovery-fixture.fixture.ts";
 import { appendDedup, row } from "./concurrency-recovery-writer.test.ts";
 
 await test("selection reads the canonical active ledger after a stale legacy cache arrives", (t) => {

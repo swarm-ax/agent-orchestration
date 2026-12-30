@@ -421,6 +421,8 @@ ENGINE_STANDALONE = {
         "tools-cli-reviewers",
         "tools-cli-spec",
     )},
+    "src/env-backend.ts",
+    "src/rpc-backend.ts",
     "src/regular-file.ts",
     "src/rpc-process-state.ts",
 }

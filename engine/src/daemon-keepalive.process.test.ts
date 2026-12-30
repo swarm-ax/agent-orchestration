@@ -354,6 +354,7 @@ await test("HTTP cwd validation rejects surrogates and malformed RPC without 502
 
 await test("HTTP rejects malformed reply containing both result and error missing message with 502", async (t) => {
   const { dir, start } = isolate(t);
+  process.env.AO_DAEMON_BACKEND = "python";
   writeFileSync(
     dir + "/engine/bridge.py",
     'import sys\nfor line in sys.stdin: print(\'{"jsonrpc":"2.0","id":1,"result":{"pid":1,"engine_version":"x"},"error":{"code":-32600}}\',flush=True)\n',

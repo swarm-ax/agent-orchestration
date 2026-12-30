@@ -1,8 +1,9 @@
 import { aliasRepo, type Aliases, repoAliases, repoKey } from "../commands/landing/identity.ts";
 import { safeRef } from "../commands/ledger/attempt.ts";
 import { git, repoOf } from "../commands/ledger/log-repo.ts";
-import type { YamlMap } from "../core/entry.ts";
+import { preference, type YamlMap } from "../core/entry.ts";
 import {
+  ambiguousPath,
   classifyOwnRow,
   CONTROLS,
   hasParentLink,
@@ -14,20 +15,25 @@ import { otherItems, type OtherItemEvidence } from "../host/other-items.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import type { Accepted } from "./receipt-lookup.ts";
-import { deferNow, type DispatchEnv } from "./result.ts";
+import { deferNow, type DispatchEnv, transfersSet } from "./result.ts";
 
 export { aliasRepo };
 export { sameIdentity, parseGithubRemote };
 export { CONTROLS, hasParentLink };
 export { unverified } from "../commands/ledger/attempt.ts";
 export { selectHistoryRow, type History, wellFormedShadow } from "../host/select-history.ts";
-export { noteElsewhere, noteOwn, requireSettled } from "../host/select-doubt.ts";
+export { dispatchReviewRow, noteElsewhere, noteOwn, requireSettled } from "../host/select-doubt.ts";
 export { selectAncestors } from "../commands-routing/select-ancestors.ts";
 
 const ODD = pythonRegex(
   String.raw`^(?:pr[0-9]|#?0|item\Z)|-(?:pull-requests|pulls?|merge_requests|issues)-`,
   "i",
 );
+
+const PLAN = pythonRegex(String.raw`^plan:[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,57}[A-Za-z0-9_.])?\Z`);
+
+/** A plan label that both the claim rules and the ledger keep as typed. */
+export const localPlanRef = (ref: string): boolean => PLAN.test(ref);
 
 // A lowercase github.com ref: the one spelling that needs no normalising to name its pull request.
 export const PULL = pythonRegex(
@@ -57,6 +63,7 @@ export type Subject = {
   ) => boolean | "tentative" | undefined;
   sameRow?: (row: Record<string, unknown>) => boolean;
   unverifiedReceipt?: (row: Record<string, unknown>) => boolean;
+  numberedReview?: { path: string; number: string };
 };
 
 /** Whether Python records the receipt's repository unchanged: `_alias_repo(_repo_key(repo))`. */
@@ -229,7 +236,19 @@ export function dispatchSubjectOf(
   evidence?: OtherItemEvidence,
 ): Subject {
   if (PULL.exec(ref)?.[1]?.endsWith(".git") === true) deferNow("ref form needs the claim rules");
-  return subjectOf(ref, repo, assets, env, evidence);
+  const subject = subjectOf(ref, repo, assets, env, evidence);
+  const match = PULL.exec(ref);
+  const [, path, number] = match ?? [];
+  if (
+    path === undefined ||
+    number === undefined ||
+    ambiguousPath(path) ||
+    ref.length >= 64 ||
+    transfersSet(preference(assets, "review.repo_transfers")) ||
+    preference(assets, "review.legacy_item_refs") !== undefined
+  )
+    return subject;
+  return { ...subject, numberedReview: { path, number } };
 }
 
 export function localSubjectOf(
@@ -239,7 +258,8 @@ export function localSubjectOf(
   env: DispatchEnv,
 ): Subject {
   if (env.env === undefined) deferNow("no environment");
-  if (!safeRef(ref) || ODD.test(ref)) deferNow("ref form needs the claim rules");
+  if (!(safeRef(ref) || localPlanRef(ref)) || ODD.test(ref))
+    deferNow("ref form needs the claim rules");
   const aliases = repoAliases(assets);
   requireCanonicalRepo(repo, aliases);
   const identity = { version: 1, kind: "local", namespace: repo, local_id: ref };

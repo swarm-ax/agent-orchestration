@@ -1,7 +1,7 @@
 import { realpathSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { strip, type YamlMap } from "../../core/yaml.ts";
+import { strip, type YamlMap, type YamlOptions } from "../../core/yaml.ts";
 import { openAssets } from "../../host/assets.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { pyNormpath } from "../landing/forge/state-files.ts";
@@ -91,9 +91,22 @@ export function targetMatches(name: string, raw: string): boolean {
   return cursor === glob.length;
 }
 
-export function productionAssets(path: string, scope: Scope): YamlMap {
-  if (isAbsent(path)) return new Map();
-  return openAssets({ cwd: scope.cwd, assetsPath: path, env: scope.env }, true).raw;
+export type ProductionAssets = { map: YamlMap; text: string };
+
+export function productionAssetsSnapshot(
+  path: string,
+  scope: Scope,
+  hooks?: Pick<YamlOptions, "numberSlot" | "discarded">,
+): ProductionAssets {
+  if (isAbsent(path)) return { map: new Map(), text: "" };
+  let text = "";
+  const map = openAssets({ cwd: scope.cwd, assetsPath: path, env: scope.env }, true, true, {
+    ...hooks,
+    onText: (value) => {
+      text = value;
+    },
+  }).raw;
+  return { map, text };
 }
 
 export function workingDirectory(scope: Scope): string {

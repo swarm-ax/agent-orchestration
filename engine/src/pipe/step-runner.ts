@@ -7,8 +7,7 @@ import { blankPathOption } from "../commands/shared/blank-path.ts";
 import { isRpcResponse } from "../contracts.ts";
 import { bridge, lossy, lossyEnvironment } from "../dispatcher.ts";
 import { exitStatus } from "../exit-status.ts";
-import { routeCommand } from "../slice-router/router.ts";
-import { optedIn, readFile } from "../slice-router/wire-assets.ts";
+import { permits } from "../rpc-backend.ts";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_BUFFER = 1024 * 1024;
@@ -44,41 +43,6 @@ function workerOutput(child: import("node:child_process").SpawnSyncReturns<strin
   };
 }
 
-function allowsNode(command: string, argv: string[], env: NodeJS.ProcessEnv): boolean {
-  const options = { defaultEngine: "ts" } as const;
-  const loaded = optedIn(argv, env, readFile, options);
-  if (loaded === undefined) return false;
-  return (
-    routeCommand(command, {
-      ...options,
-      assets: loaded.assets,
-      env,
-      nativeAvailable: false,
-      nodeAvailable: true,
-    }).runtime === "node"
-  );
-}
-
-function eligible(command: string, args: string[], env: NodeJS.ProcessEnv): boolean {
-  // Both child streams are pipes. Isolated Python ignores PYTHON_COLORS and
-  // honors NO_COLOR before FORCE_COLOR, including on parser failures.
-  if ((env.FORCE_COLOR ?? "") !== "" && (env.NO_COLOR ?? "") === "") return false;
-  if (!allowsNode(command, args, env)) return false;
-  // A step-specific assets file can add a pin but cannot undo a caller's rollback.
-  for (const [i, arg] of args.entries()) {
-    if (arg === "--") break;
-    if (arg !== "--assets" && !arg.startsWith("--assets=")) continue;
-    const path = arg === "--assets" ? args[i + 1] : arg.slice("--assets=".length);
-    if (
-      path === undefined ||
-      path === "" ||
-      !allowsNode(command, args, { ...env, AGENT_ORCHESTRATION_ASSETS: path })
-    )
-      return false;
-  }
-  return true;
-}
-
 function canDispatch(command: string, args: readonly string[]): boolean {
   // RPC drops CLI diagnostics for unknown commands, keyed refusals and blank
   // snapshot paths. Decide before dispatch because a worker may commit a write.
@@ -96,7 +60,7 @@ export function defaultRunner(
   argv: string[],
   env: NodeJS.ProcessEnv = process.env,
   timeoutMs = DEFAULT_TIMEOUT_MS,
-  backend: "python" | "ts" = "python",
+  backend: "python" | "ts" = "ts",
 ): RawStepOutput {
   if (argv.some(lossy) || lossyEnvironment())
     return { exitCode: 2, stdout: "", stderr: "action: use UTF-8 arguments without U+FFFD" };
@@ -105,7 +69,7 @@ export function defaultRunner(
     backend === "ts" &&
     command !== undefined &&
     canDispatch(command, args) &&
-    eligible(command, args, env);
+    permits(command, args, env);
   const params = { command, argv: args };
   const deadline = performance.now() + timeoutMs;
   const child = spawnSync(
@@ -136,7 +100,7 @@ export function defaultRunner(
     const left = timeoutMs === 0 ? 0 : Math.floor(deadline - performance.now());
     if (timeoutMs !== 0 && left <= 0)
       return { exitCode: 124, stdout: "", stderr: "action: step timed out" };
-    return defaultRunner(argv, env, left);
+    return defaultRunner(argv, env, left, "python");
   }
   return {
     exitCode: exitStatus(child.status, child.signal),

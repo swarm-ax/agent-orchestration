@@ -57,6 +57,10 @@ export function markShadow(
   row.set("ref_shadow", [shadow]);
 }
 
+export function inheritLegacyCapIdentity(claim: Map<string, PyJson>): void {
+  if (!claim.has("ref_identity")) claim.set("ref_identity", rowToPyObject(unverified("")));
+}
+
 /** Built on the parsed receipt, so that its floats stay floats. */
 export function boundRow({ receipt, now, settings, run, worker, shadow }: Plan): Row {
   if (receipt === null) throw new Error("no receipt to bind");

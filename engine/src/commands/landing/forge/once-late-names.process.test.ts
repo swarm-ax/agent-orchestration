@@ -14,7 +14,7 @@ import { compare, github, UNSTABLE } from "./once-compare-harness.process.test.t
 import type { Compared } from "./once-compare-harness.process.test.ts";
 import { ONCE_CALLS, onceOperations } from "./once-harness.process.test.ts";
 import type { OnceOp } from "./once-harness.process.test.ts";
-import { RARE_NAME } from "./unicode-checks-harness.process.test.ts";
+import { RARE_NAME } from "./unicode-checks-harness.fixture.ts";
 
 const ANSWERS = { A: RARE_NAME, B: "\u200b flaky e2e" } as const;
 type Answer = keyof typeof ANSWERS;

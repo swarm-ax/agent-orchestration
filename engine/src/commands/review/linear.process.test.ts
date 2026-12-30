@@ -7,8 +7,8 @@ import { test } from "node:test";
 import { pythonRegex } from "../../parity/regex.ts";
 import { checkDivergence, checkFinalReview } from "./entry.ts";
 import { Defer } from "./report-text.ts";
-import { RATIO, assertLinear, counted, work } from "./work.process.test.ts";
-import type { Shape } from "./work.process.test.ts";
+import { RATIO, assertLinear, counted, work } from "./work.fixture.ts";
+import type { Shape } from "./work.fixture.ts";
 
 const n = 1 << 14;
 /** 0 to m - 1, built with `push`, which the counter never wraps, so each shape picks what counts. */

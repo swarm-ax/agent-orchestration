@@ -2,13 +2,15 @@
 import { detectHarness, effectivePreference } from "../commands/assets/followups-actions.ts";
 import { editFollowups } from "../commands/assets/followups-edit.ts";
 import { localStamp } from "../commands/ledger/clock.ts";
-import { recordResumeFollowup } from "./defer-hold-io.ts";
+import { prepareResumeFollowup } from "./defer-hold-io.ts";
 import { recordQuotaGate, withQuotaHoldLocks, type QuotaHoldTarget } from "./quota-hold-locks.ts";
 import type { QuotaHold } from "./quota-hold.ts";
 import { precheckFollowupLock } from "./select-lock-preflight.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
-type Written = Pick<ReturnType<typeof recordResumeFollowup>, "status" | "line"> & {
+type Written = {
+  status: "in_place" | "recorded";
+  line: string;
   gateNotes: string[];
 };
 
@@ -32,21 +34,20 @@ export function writeQuotaHold(target: QuotaHoldTarget, hold: QuotaHold, env: Ro
   const stamp = localStamp(new Date(target.nowMs));
   const refusal = followupRefusal(assets, env, stamp);
   if (refusal !== undefined) deferNow(refusal);
+  const edit = prepareResumeFollowup(env, assets.map, assets.text, {
+    ref,
+    needs,
+    after,
+    stamp,
+    onRecovery: true,
+    argv: [],
+    poolId: (id) => id,
+  });
   return withQuotaHoldLocks(target, env, stamp, (real, now) => {
-    const written = recordResumeFollowup(
-      env,
-      assets.map,
-      assets.text,
-      ref,
-      needs,
-      after,
-      true,
-      stamp,
-      [],
-    );
+    edit.commit();
     const gateNotes = recordQuotaGate(
       real,
-      written.assets,
+      edit.assets,
       env,
       target.capMarks,
       {
@@ -59,8 +60,8 @@ export function writeQuotaHold(target: QuotaHoldTarget, hold: QuotaHold, env: Ro
         retryAfter: after ?? null,
         grants: new Map(),
       },
-      { reason: "hold", followups: after === undefined ? [] : written.followups },
+      { reason: "hold", followups: after === undefined ? [] : edit.followups },
     );
-    return { status: written.status, line: written.line, gateNotes };
+    return { status: edit.inPlace ? "in_place" : "recorded", line: edit.line, gateNotes };
   });
 }

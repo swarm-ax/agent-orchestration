@@ -65,7 +65,7 @@ const IGNORED_FILES = new Set(
 
 const IGNORED_PREFIXES = (
   "docs/ changes/ .agents/ .claude-plugin/ .github/ISSUE_TEMPLATE/ " +
-  "tools/added-comments/ skills/agent-orchestration/engine-changes/"
+  "tools/added-comments/ skills/agent-orchestration/engine-changes/ .swarmready/config-ratchet/"
 ).split(" ");
 
 export type ProcessSelectionOptions = {
@@ -397,6 +397,14 @@ function classifyChangedPaths(
     const path = normalizeRepoPath(entry);
     if (path === "") continue;
     if (isGlobalInput(path)) return { ok: false, reason: `global input: ${path}` };
+    if (path === ".github/workflows/native-engine.yml") {
+      loaderInputs.add(BUILD_LIST_TEST);
+      continue;
+    }
+    if (path === "engine/tooling/test-timing/process-weights.json") {
+      loaderInputs.add(SELECTOR_TEST);
+      continue;
+    }
     if (isJsonFragmentPath(path, WEIGHTS_FRAGMENT_PREFIX)) {
       weightFragments.push(path);
       continue;

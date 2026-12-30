@@ -59,7 +59,34 @@ const local = (text: string): Files => ({
   ...session(request("a")),
   [`${CFG}catalog.local.yaml`]: text,
 });
+const cutoff = ["--since", "2026-12-20T10:00:00.123+01:00"];
+const dated = session(
+  request("early", { timestamp: "2026-12-20T09:00:00.122999Z" }),
+  request("equal"),
+  request("late", { timestamp: "2026-12-20T09:00:00.123001Z" }),
+  request("missing", { timestamp: undefined }),
+);
+await test("since includes equality and counts missing response times", () => {
+  const spec = { name: "cutoff", files: dated };
+  const dir = sandbox(spec);
+  try {
+    const result = port(dir, spec, [...BASE, ...cutoff]);
+    assert.equal(result.status, "handled");
+    assert.equal(
+      result.stdout,
+      "usage: 2 recorded, 0 already recorded, 1 without a response timestamp\naction: none\n",
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 const handled: Scenario[] = [
+  {
+    name: "Claude since compares offset instants at microsecond precision",
+    files: dated,
+    args: cutoff,
+    runs: 2,
+  },
   {
     name: "Claude CRLF and blank lines",
     files: session("\r\n" + request("a").replaceAll("\n", "\r\n")),
@@ -237,7 +264,7 @@ const deferred: Scenario[] = [
     args: ["--from", "t3", "--input", "export.json"],
   })),
   ...[
-    ["--since", "2026-12-01T00:00:00Z"],
+    ["--since", "20261201T000000Z"],
     ["--map-from", "x"],
   ].map((args) => ({
     name: args.join(" "),

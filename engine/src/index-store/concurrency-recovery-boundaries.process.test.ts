@@ -14,7 +14,7 @@ import {
   startWriter,
   TIMEOUT,
   type Resource,
-} from "./concurrency-recovery-fixture.process.test.ts";
+} from "./concurrency-recovery-fixture.fixture.ts";
 import { writeResource } from "./concurrency-recovery-writer.test.ts";
 
 const PLAN = `# Fixture plan

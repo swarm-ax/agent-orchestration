@@ -8,7 +8,7 @@ import { test, type TestContext } from "node:test";
 import { releaseCommit } from "./commit.ts";
 import { Busy, githubActions } from "./forge.ts";
 import { planRelease } from "./plan.ts";
-import { fakeEngine, short, world, type World } from "./world.process.test.ts";
+import { fakeEngine, short, world, type World } from "./world.fixture.ts";
 
 const SCRIPT = new URL("../release.ts", import.meta.url).pathname;
 const API = "repos/{owner}/{repo}/actions";

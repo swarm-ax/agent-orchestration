@@ -21,7 +21,7 @@ import {
   scratch,
   type Files,
   type Scratch,
-} from "./scratch-repo.process.test.ts";
+} from "./scratch-repo.fixture.ts";
 
 export const GITHUB = "acme/widgets";
 const SCRIPTS = "skills/agent-orchestration/scripts";

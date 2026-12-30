@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { validPrefixes } from "../commands/plans/state-prefixes.ts";
 import { deferNow } from "../commands/shared/result.ts";
 import { parseAssets, preference } from "../core/assets.ts";
-import { strip, type YamlMap, type YamlValue } from "../core/yaml.ts";
+import { strip, type YamlMap, type YamlOptions, type YamlValue } from "../core/yaml.ts";
 import { casefold, defaultStatePrefixes, fold } from "../plan-catalog/states.ts";
 import { readRegularFile, lstatSync } from "../regular-file.ts";
 import { callerLookup } from "./harness-view.ts";
@@ -73,18 +73,23 @@ export function poolsOf(value: YamlValue | undefined): Pool[] {
 }
 
 type AssetsInput = HostInput & { allowMalformedRepoAliases?: boolean };
+type AssetsHooks = Pick<YamlOptions, "numberSlot" | "discarded"> & {
+  onText?: (text: string) => void;
+};
 
 export function openAssets(
   input: AssetsInput,
   asciiOnly = false,
   trackDecimals = false,
+  hooks?: AssetsHooks,
 ): AssetsView {
   const path = resolve(input.cwd, input.assetsPath);
   const info = lstatSync(path);
   if (!info.isFile() || info.size > MAX_BYTES) deferNow("assets file is a link or special file");
   const text = assetsText(readRegularFile(path));
   if (asciiOnly && !ASCII.test(text)) deferNow("assets need plain ASCII");
-  const loaded = parseAssets(text, path, plainNode, trackDecimals);
+  hooks?.onText?.(text);
+  const loaded = parseAssets(text, path, plainNode, trackDecimals, false, hooks);
   if (!loaded.ok) return deferNow("assets are not a mapping");
   return assetView(input, loaded.assets);
 }

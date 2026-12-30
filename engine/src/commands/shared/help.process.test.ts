@@ -138,17 +138,26 @@ for (const command of commands) {
       assert.equal(engine(command, ["--help"], vars).status, "defer", JSON.stringify(vars));
     assert.equal(engine(command, ["--help"], {}, true).status, "defer", "terminal");
     for (const argv of [
-      ["--full", "--help"],
+      ...(command === "log" || command === "retro-check" ? [] : [["--full", "--help"]]),
       ...(command === "land-check" ? [["--ref", "PR-1", "--help"]] : []),
-      ["--help", "--full"],
-      ...(command === "item" ? [] : [["--help", "extra"]]),
-      ["--help", "--help"],
-      ...(command === "select" ? [] : [["--he"]]),
-      ["--help=1"],
+      ...(command === "log" || command === "retro-check" ? [] : [["--help", "--full"]]),
+      ...(command === "item" || command === "retro-check" ? [] : [["--help", "extra"]]),
+      ...(command === "retro-check" ? [] : [["--help", "--help"]]),
+      ...(command === "select" || command === "retro-check" ? [] : [["--he"]]),
+      ...(command === "retro-check" ? [] : [["--help=1"]]),
     ])
       assert.equal(engine(command, argv).status, "defer", argv.join(" "));
   });
 }
+
+void test("log and retro-check --full --help and --help --full match Python's bytes", () => {
+  for (const command of ["log", "retro-check"] as const)
+    for (const argv of [
+      ["--full", "--help"],
+      ["--help", "--full"],
+    ])
+      assert.deepEqual(engine(command, argv), python(command, argv, {}));
+});
 
 void test("select --he is ambiguous between --help and --head", () => {
   const argv = ["--he"];

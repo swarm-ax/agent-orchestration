@@ -6,6 +6,7 @@ on:
     inputs:
       sha: { description: Commit to build, type: string, required: true }
       source_hash: { description: Source hash of that commit, type: string, required: true }
+      restore_cache: { description: Restore the read-only Zig global cache, type: boolean, default: true }
       manifest: { description: Also assemble the engine-src files and manifest.json, type: boolean, default: true }
       upload: { description: Transfer the assembled files as engine-assets, type: boolean, default: false }
     outputs:
@@ -39,6 +40,16 @@ jobs:
         with:
           ref: ${{ inputs.sha }}
           persist-credentials: false
+      - name: Restore Zig global cache
+        id: zig-cache
+        if: inputs.restore_cache
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/zig-global
+          key: engine-build-zig-ubuntu-22.04-${{ runner.arch }}-${{ matrix.build }}-ziglang-0.16.0-${{ hashFiles('engine/**/pnpm-lock.yaml', 'engine/package.json', 'engine/tooling/native-build.ts', '.nvmrc') }}-${{ inputs.source_hash }}
+          restore-keys: |
+            engine-build-zig-ubuntu-22.04-${{ runner.arch }}-${{ matrix.build }}-ziglang-0.16.0-${{ hashFiles('engine/**/pnpm-lock.yaml', 'engine/package.json', 'engine/tooling/native-build.ts', '.nvmrc') }}-
+            engine-build-zig-ubuntu-22.04-${{ runner.arch }}-${{ matrix.build }}-ziglang-0.16.0-
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
@@ -135,6 +146,15 @@ jobs:
           retention-days: 1
           if-no-files-found: error
           overwrite: true
+      # Queue dispatches can also run on main, but build a candidate SHA.
+      - name: Save Zig global cache for the pushed main commit
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.sha == github.sha &&
+          steps.zig-cache.outputs.cache-primary-key != '' && steps.zig-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/zig-global
+          key: ${{ steps.zig-cache.outputs.cache-primary-key }}
 
   engine-assemble:
     needs: build

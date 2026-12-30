@@ -5,10 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 
-import type { Exec, ExecOutcome } from "../../core/git-exec.ts";
-import type { ForgeContext } from "./forge-gh.ts";
+import type { ForgeContext } from "../../src/commands/plans/forge-gh.ts";
+import type { Exec, ExecOutcome } from "../../src/core/git-exec.ts";
 
-export { Deferral } from "../shared/result.ts";
+export { Deferral } from "../../src/commands/shared/result.ts";
 
 export const NOW = { micros: Date.UTC(2026, 11, 28, 12) * 1000, iso: "2026-12-28T12:00:00+00:00" };
 export const OPTIONS = { ttlSeconds: 1800, batchSize: 100, timeoutSeconds: 20 };

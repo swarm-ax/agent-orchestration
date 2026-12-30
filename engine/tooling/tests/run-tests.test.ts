@@ -329,37 +329,15 @@ void test("local test and lint defaults preserve CI commands and explicit concur
   assert.equal(run("", "", "--lint"), "nice 10\noxlint --deny-warnings --threads=4 .\n");
 });
 
-void test("the ledger burst waits for the other files in its shard", (t) => {
-  const cwd = mkdtempSync(join(scratchRoot(), "ao-runner-burst-"));
-  t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  writeFileSync(join(cwd, "package.json"), '{"type":"module"}');
+void test("the ledger burst is exclusive and has no process shard weight", () => {
   const burst = "src/commands/ledger/burst-128.process.test.ts";
-  mkdirSync(join(cwd, "src/commands/ledger"), { recursive: true });
-  writeFileSync(
-    join(cwd, burst),
-    `import assert from "node:assert/strict";
-     import { existsSync } from "node:fs";
-     assert.ok(existsSync("first.done") && existsSync("second.done"));`,
-  );
-  for (const name of ["first", "second"])
-    writeFileSync(
-      join(cwd, name + ".process.test.ts"),
-      `import { writeFileSync } from "node:fs";
-       writeFileSync(${JSON.stringify(name + ".done")}, "");`,
-    );
-  const output = execFileSync(process.execPath, [runner, "--group", "process", "--shard", "1/1"], {
-    cwd,
-    encoding: "utf8",
-    env: { ...process.env, NODE_TEST_CONTEXT: undefined, AO_ENGINE_TEST_CONCURRENCY: "2" },
-  });
-  const files = [...output.matchAll(/^process-file-duration (\S+) \d+ms$/gmu)].map(
-    (match) => match[1],
-  );
-  assert.deepEqual(
-    new Set(files.slice(0, 2)),
-    new Set(["first.process.test.ts", "second.process.test.ts"]),
-  );
-  assert.equal(files[2], burst);
+  assert.equal(EXCLUSIVE_TESTS.has(burst), true);
+  assert.equal(processWeights.has(burst), false);
+  const exclusive = selectTestGroups({ group: "exclusive" }, engineRoot);
+  assert.equal(exclusive[0]?.[2], 1);
+  assert.ok(exclusive[0][1].includes(burst));
+  const process = selectTestGroups({ group: "process", shard: "1/1" }, engineRoot);
+  assert.equal(process[0]?.[1].includes(burst), false);
 });
 
 void test("the bridge, process and exclusive tests omit the engine CLI shim directory", (t) => {

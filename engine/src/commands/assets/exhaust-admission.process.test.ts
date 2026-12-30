@@ -170,7 +170,7 @@ await test("defer-before-lock (F6, F8, layout, selection, host-id)", () => {
       argv: ["claude", "resets in 1h", "--idempotency-key", "abc", "--repo", "demo"],
     },
     {
-      name: "selection with unsupported repository state",
+      name: "selection with an explicit repo outside the plain-name grammar",
       yaml: BASIC,
       argv: [
         "claude",
@@ -180,6 +180,8 @@ await test("defer-before-lock (F6, F8, layout, selection, host-id)", () => {
         "1",
         "--available",
         "codex:gpt-5",
+        "--repo",
+        ".hidden",
       ],
     },
     {
@@ -281,12 +283,13 @@ await test("read-only ledger defers before lock K", () => {
 await test("routing deferral under the assets lock returns an explicit retry", () => {
   const yaml = BASIC.replace("    aliases: [cx]\n", "");
   const sb = makeSandbox(yaml);
+  const concurrentRow = '{"event":"unsupported-test-event"}\n';
   try {
     const base = nodeAssetsFileOps();
     const ops = {
       ...base,
       readFile: (path: string) => {
-        if (path === sb.assets) mkdirSync(join(sb.root, "AGENTS.md"), { recursive: true });
+        if (path === sb.assets) writeFileSync(sb.ledger, concurrentRow);
         return base.readFile(path);
       },
     };
@@ -317,7 +320,7 @@ await test("routing deferral under the assets lock returns an explicit retry", (
     assert.equal(result.stdout.startsWith("action: assets changed during write"), true);
     assert.equal(guard, undefined);
     assert.equal(readFileSync(sb.assets, "utf8"), yaml);
-    assert.equal(existsSync(sb.ledger), false);
+    assert.equal(readFileSync(sb.ledger, "utf8"), concurrentRow);
   } finally {
     sb.cleanup();
   }

@@ -11,7 +11,7 @@ import { checked, invalid, same } from "../landing/cap-reservations.ts";
 import { activeCapBinding, transitionCap, type CapFacts } from "../landing/cap-state.ts";
 import { optStr, type Target } from "../landing/entry.ts";
 import {
-  collectAuthors,
+  correctionAuthors,
   defer,
   isStr,
   resolveCatalogPaths,
@@ -95,7 +95,7 @@ function validateBoundReceipt(
   if (!hasFields)
     return "restore the bound reviewer's model, provider, effort and author, then rerun land-check";
   const { slot } = cycle;
-  const authors = collectAuthors(
+  const authors = correctionAuthors(
     ctx,
     git,
     String(row.ref),

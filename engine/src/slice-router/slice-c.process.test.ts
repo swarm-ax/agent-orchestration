@@ -168,15 +168,27 @@ const specs: Spec[] = [
     host: true,
     wrote: '"severity":"P3"',
   }),
-  dfr(
+  mut(
     "log --event friction without --repo",
-    "repository name needs the derivation rules",
-    [["log", "--event", "friction", "--ref", "x", "--note", "n"]],
-    { host: true, oracleWrites: true },
+    [
+      [
+        "log",
+        "--event",
+        "friction",
+        "--ref",
+        "x",
+        "--note",
+        "n",
+        ...words("--now 2026-01-01T00:00:00+00:00"),
+      ],
+    ],
+    { host: true, wrote: '"event":"friction"' },
   ),
-  dfr("log --event revert", "repository name needs the derivation rules", [
-    ["log", "--event", "revert", "--ref", "x"],
-  ]),
+  mut(
+    "log --event revert without --repo",
+    [["log", "--event", "revert", "--ref", "x", ...words("--now 2026-01-01T00:00:00+00:00")]],
+    { host: true, wrote: '"event":"revert"' },
+  ),
   mut(
     "log --event revert with --repo",
     [
@@ -220,12 +232,9 @@ const specs: Spec[] = [
   ro("handback of a report without status", [["handback", "--ref", "x", "--report", "r.md"]], {
     work: { "r.md": "text\n" },
   }),
-  dfr(
-    "handback of a blocked report",
-    "report present",
-    [["handback", "--ref", "x", "--report", "r.md"]],
-    { work: { "r.md": "STATUS: BLOCKED\n" } },
-  ),
+  ro("handback of a blocked report", [["handback", "--ref", "x", "--report", "r.md"]], {
+    work: { "r.md": "STATUS: BLOCKED\n" },
+  }),
   // Board: snapshot --from t3 and a batch tick over a plans folder write; board is a read.
   ro("snapshot --from t3 prints", [["snapshot", "--from", "t3", "l.json"]], { work: L }),
   mut("snapshot --from t3 --out", [["snapshot", "--from", "t3", "l.json", "--out", "s.json"]], {

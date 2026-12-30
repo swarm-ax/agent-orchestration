@@ -7,12 +7,7 @@ import { appendLocked } from "../commands/ledger/store.ts";
 import { runUsage } from "../commands/ops/usage.ts";
 import { runPlansItem } from "../commands/plans/item.ts";
 import { ledgerEntries } from "../commands/review/ledger-read.ts";
-import {
-  context,
-  paths,
-  TIMEOUT,
-  type Resource,
-} from "./concurrency-recovery-fixture.process.test.ts";
+import { context, paths, TIMEOUT, type Resource } from "./concurrency-recovery-fixture.fixture.ts";
 import { busy } from "./locks.ts";
 
 const NOW = "2026-11-20T21:00:00Z";

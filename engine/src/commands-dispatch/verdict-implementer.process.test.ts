@@ -306,6 +306,7 @@ for (const [label, row] of [
 for (const [label, targetRef] of [
   ["github PR ref", ref],
   ["local safe ref", "item-7"],
+  ["local plan ref", "plan:need-match-parity"],
 ] as const) {
   await test(`Python select followed by engine implementer verdict (${label})`, () => {
     const base = realpathSync(mkdtempSync("/tmp/dispatch-imp-select-"));

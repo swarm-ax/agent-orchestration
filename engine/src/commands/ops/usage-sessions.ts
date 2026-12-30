@@ -17,6 +17,7 @@ import {
   stampOf,
   validRunId,
   tryStampOf,
+  type Instant,
   type Obj,
   type Observation,
   type RecordEvidence,
@@ -25,6 +26,7 @@ import {
   MAPPED_USAGE_SPOOL_BYTES,
   MappedUsageSpool,
   stampInWindow,
+  stampBeforeOrEq,
   type AttrFn,
   type MapFromEvidence,
   type SessionWindow,
@@ -32,16 +34,22 @@ import {
 } from "./usage-store.ts";
 
 export { importAntigravity } from "./usage-antigravity.ts";
-export { floatRepr, tryStampOf, validRunId } from "./usage-codex.ts";
+export { floatRepr, tryStampOf, stampOf, validRunId, type Instant } from "./usage-codex.ts";
 
-export type SessionRow = {
+type SessionRow = {
   key: string;
   body: Record<string, unknown>;
   usedMapping?: boolean;
   isUnknown?: boolean;
 };
 export type Source = "claude" | "codex";
-export type Capture = { source: Source; root: string; limit: number; assets: string };
+export type Capture = {
+  source: Source;
+  root: string;
+  limit: number;
+  assets: string;
+  since?: Instant | undefined;
+};
 const METRICS = words(
   "input_tokens output_tokens cached_input_tokens cache_write_input_tokens duration_ms context_input_tokens context_cached_input_tokens",
 );
@@ -341,21 +349,43 @@ function readSession(path: string, limit: number): Buffer {
   }
 }
 
-/** Every row the sessions under `root` hold, in capture order, and how many have no usable ID. */
-export function sessionRows(capture: Capture): { rows: SessionRow[]; invalid: number } {
+type Skipped = { invalid: number; undated: number };
+export type Captured = Skipped & { rows: SessionRow[] };
+
+// Python checks IDs before timestamps. For mapped capture the entire transcript must
+// contribute matching evidence, even when only recent observations reach the ledger.
+function includeObservation(
+  seen: Observation,
+  since: Instant | undefined,
+  counts: Skipped,
+): seen is Observation & { run: string } {
+  if (!validRunId(seen.run)) {
+    counts.invalid++;
+    return false;
+  }
+  if (since === undefined) return true;
+  const ended = stampOf(seen.ended);
+  if (ended === undefined) {
+    counts.undated++;
+    return false;
+  }
+  return stampBeforeOrEq(since, ended);
+}
+
+export function sessionRows(capture: Capture): Captured {
   const { source, root, limit, assets } = capture;
   const claude = source === "claude";
   const lookup = lookupIn(assets);
   const rows: SessionRow[] = [];
-  let invalid = 0;
+  const counts = { invalid: 0, undated: 0 };
   for (const path of sessionFiles(root, claude ? "" : "rollout-")) {
     const read = rowsOf(readSession(path, limit));
     for (const seen of claude ? claudeRequests(read) : codexTurns(read)) {
-      if (!validRunId(seen.run)) invalid++;
-      else rows.push(entryOf(source, seen.run, seen, lookup));
+      if (includeObservation(seen, capture.since, counts))
+        rows.push(entryOf(source, seen.run, seen, lookup));
     }
   }
-  return { rows, invalid };
+  return { rows, ...counts };
 }
 
 function resolveMappedAttr(
@@ -464,7 +494,7 @@ export function mappedSessionRows(
   mappedAttr: AttrFn,
   spoolMaxBytes = MAPPED_USAGE_SPOOL_BYTES,
   evidence?: MapFromEvidence,
-): { rows: SessionRow[]; invalid: number } {
+): Captured {
   const { source, root, limit, assets } = capture;
   const claude = source === "claude";
   const lookup = lookupIn(assets);
@@ -477,7 +507,7 @@ export function mappedSessionRows(
           recordWindowMatch(evidence, matches, occupied, session, cwd, model, when)
       : undefined;
   try {
-    let invalid = 0;
+    const counts = { invalid: 0, undated: 0 };
     for (const path of sessionFiles(root, claude ? "" : "rollout-")) {
       const read = rowsOf(readSession(path, limit));
       for (const seen of claude ? claudeRequests(read, record) : codexTurns(read, record)) {
@@ -489,10 +519,7 @@ export function mappedSessionRows(
     const rows: SessionRow[] = [];
     for (const line of spool.readLines()) {
       const seen = JSON.parse(line) as Observation;
-      if (!validRunId(seen.run)) {
-        invalid++;
-        continue;
-      }
+      if (!includeObservation(seen, capture.since, counts)) continue;
       const { attr, usedMapping, alias } = resolveMappedAttr(
         source,
         seen,
@@ -502,7 +529,7 @@ export function mappedSessionRows(
       );
       rows.push(entryOf(source, seen.run, seen, lookup, attr, usedMapping, alias));
     }
-    return { rows, invalid };
+    return { rows, ...counts };
   } finally {
     spool.close();
   }
