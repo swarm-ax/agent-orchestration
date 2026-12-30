@@ -107,7 +107,13 @@ function isTzif(path: string): boolean {
   try {
     fd = openSync(path, "r");
     const header = Buffer.allocUnsafe(4);
-    return readSync(fd, header, 0, 4, 0) === 4 && header.toString("ascii") === "TZif";
+    return (
+      readSync(fd, header, 0, 4, 0) === 4 &&
+      header[0] === 0x54 &&
+      header[1] === 0x5a &&
+      header[2] === 0x69 &&
+      header[3] === 0x66
+    );
   } catch {
     return false;
   } finally {
