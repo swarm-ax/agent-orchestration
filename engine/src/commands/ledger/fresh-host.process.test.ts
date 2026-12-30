@@ -33,7 +33,6 @@ const skillVersion =
     .replace('"', "") ?? "";
 if (skillVersion === "") throw new Error("metadata.version not found in SKILL.md");
 const GENERATED_ID = pythonRegex("[a-f0-9]{32}", "g");
-const ALREADY_LOGGED = pythonRegex("already logged");
 const HEX32 = pythonRegex(String.raw`^[0-9a-f]{32}\Z`);
 const root0 = typeof process.getuid === "function" && process.getuid() === 0;
 const WHEN = ["--now", "2026-01-01T00:00:00+00:00"];
@@ -450,59 +449,6 @@ await test("Python host identities preserve Unicode and explicit overrides", () 
       tsBox.cleanup();
       pyBox.cleanup();
     }
-  }
-});
-
-await test("a duplicate managed log creates the host identity without appending", () => {
-  const pyBox = makeBox();
-  const tsBox = makeBox();
-  try {
-    const ref = "orch-1234567890abcdef12345678";
-    const row = JSON.stringify({ event: "select", repo: "demo", role: "orchestrator", ref }) + "\n";
-    const args = [
-      ...SEL.slice(0, SEL.indexOf("--role")),
-      "--role",
-      "orchestrator",
-      "--ref",
-      ref,
-      ...WHEN,
-    ];
-    const setup = (box: ReturnType<typeof makeBox>) => {
-      const assets = join(box.home, "assets.yaml");
-      writeFileSync(join(box.home, "ledger.jsonl"), row);
-      return { assets, env: baseEnv(box.home, assets) };
-    };
-    const py = setup(pyBox);
-    const oracle = runPy(["log", ...args], pyBox.work, py.env);
-    assert.equal(oracle.status, 0, oracle.stderr);
-    assert.match(oracle.stdout, ALREADY_LOGGED);
-    assert.equal(readFileSync(join(pyBox.home, "ledger.jsonl"), "utf8"), row);
-    assert.match(
-      readFileSync(join(pyBox.home, ".local/state/agent-orchestration/host-id"), "utf8").trim(),
-      HEX32,
-    );
-
-    const ts = setup(tsBox);
-    const native = runLogMutation(args, {
-      cwd: tsBox.work,
-      assetsPath: ts.assets,
-      env: ts.env,
-      skillVersion,
-    });
-    assert.equal(native.status, "handled", JSON.stringify(native));
-    assert.deepEqual(
-      [native.exitCode, native.stdout, native.stderr],
-      [oracle.status, oracle.stdout, oracle.stderr],
-    );
-    assert.equal(readFileSync(join(tsBox.home, "ledger.jsonl"), "utf8"), row);
-    assert.match(
-      readFileSync(join(tsBox.home, ".local/state/agent-orchestration/host-id"), "utf8").trim(),
-      HEX32,
-    );
-    assert.deepEqual(snapshotTree(tsBox.home), snapshotTree(pyBox.home));
-  } finally {
-    tsBox.cleanup();
-    pyBox.cleanup();
   }
 });
 

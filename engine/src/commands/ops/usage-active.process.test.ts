@@ -87,6 +87,9 @@ const ok = (name: string, steps: string[][], more: Partial<Scenario> = {}): Scen
 const each = <T>(items: T[], make: (item: T) => Scenario): Scenario[] => items.map(make);
 
 const handled: Scenario[] = [
+  ok("a host identity with spaces", [run("r1")], {
+    files: { [`${STATE}host-id`]: "a b\n" },
+  }),
   ok("a first capture", [U()]),
   ok("the same capture twice is recorded once", [U(), U()]),
   ok("two runs, then the first again", [U(), run("r2"), run("r1")]),

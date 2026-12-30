@@ -199,7 +199,7 @@ const cases: Case[] = [
   d("a retro is not ported", [["log", "--event", "retro", "--repo", "r"]]),
   // defer: state around the write, for the friction and the ref routes alike
   ...routes.flatMap(({ name, run, more, anchored, also }) => [
-    d(`${name}: a bad AO_HOST_ID`, [run], { ...more, env: () => ({ AO_HOST_ID: "a b" }) }),
+    c(`${name}: an AO_HOST_ID with spaces`, [run], { ...more, env: () => ({ AO_HOST_ID: "a b" }) }),
     d(`${name}: a ledger that is a dangling link`, [run], {
       setup: (box) => symlinkSync("gone", join(box.home, "ledger.jsonl")),
     }),

@@ -105,7 +105,7 @@ const cases: Case[] = [
   d("a managed phase over a truncated row, before any lock exists", [phase()], {
     ...ledger('{"event":"select", "ref":'),
   }),
-  d("a replayed managed phase on a host without an id", [phase()], {
+  c("a replayed managed phase on a host without an id", [phase()], {
     ...ledger(line({ event: "select", ref: PHASE, role: "orchestrator" })),
     state: false,
   }),

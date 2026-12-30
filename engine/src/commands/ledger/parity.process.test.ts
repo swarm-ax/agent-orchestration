@@ -170,12 +170,12 @@ const cases: Case[] = [
   c("a missing checkout", [["log", "--repo-dir", "no/such"]]),
   c("select with an explicit checkout directory", [sel({}, "--repo-dir", ".")]),
   c("select into an alternate ledger", [sel({}, "--ledger", "l.jsonl")]),
+  c("a host identity with a space", [sel()], { state: "two words\n" }),
+  c("two lines of host identity", [sel()], { state: "abc\ndef\n" }),
+  c("a host identity longer than 128 bytes", [sel()], { state: "a".repeat(129) + "\n" }),
+  c("a non-ASCII host identity", [sel()], { state: "caf\u00e9\n" }),
   // fail closed: host identity
-  d("a host identity with a space", [sel()], { state: "two words\n" }),
   d("an empty host identity", [sel()], { state: "" }),
-  d("two lines of host identity", [sel()], { state: "abc\ndef\n" }),
-  d("a host identity that is too long", [sel()], { state: "a".repeat(129) + "\n" }),
-  d("a non-ASCII host identity", [sel()], { state: "caf\u00e9\n" }),
   d("a host identity that is a directory", [sel()], {
     state: false,
     setup: (box) =>
@@ -195,7 +195,7 @@ const cases: Case[] = [
       symlinkSync("gone", join(box.home, ".local/state/agent-orchestration/host-id"));
     },
   }),
-  d("a bad AO_HOST_ID", [sel()], { env: () => ({ AO_HOST_ID: "a b" }) }),
+  c("an AO_HOST_ID with spaces", [sel()], { env: () => ({ AO_HOST_ID: "a b" }) }),
   d("a relative XDG_STATE_HOME", [sel()], { env: () => ({ XDG_STATE_HOME: "rel" }) }),
   d("no HOME at all", [sel()], { unset: ["HOME"], state: false }),
   // fail closed: assets and ledger state

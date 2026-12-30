@@ -30,8 +30,8 @@ export const rx = (source: TemplateStringsArray): RegExp => pythonRegex(source.r
 
 // Differential parity: every handled case replays the same sandbox twice at the same path, once
 // with the real orch.py and once with the TS port, and compares the exit code, stdout, stderr and
-// the whole tree (type, mode, bytes) afterwards. Only the random idempotency keys are normalized
-// (shape and uniqueness are asserted). `defer` cases must leave the sandbox byte for byte intact.
+// the whole tree (type, mode, bytes) afterwards. Random idempotency keys and newly generated
+// host identities are normalized after checking their shape. `defer` cases must leave the sandbox byte for byte intact.
 export const root = new URL("../../../../", import.meta.url).pathname;
 export const oracle = process.env.ORCH_BIN ?? "";
 export const orch =
@@ -233,6 +233,17 @@ export function normalize(files: Record<string, string>): Record<string, string>
   return out;
 }
 
+function normalizeFreshHost(files: Record<string, string>): Record<string, string> {
+  const path = "home/.local/state/agent-orchestration/host-id";
+  const contents = files[path];
+  if (contents === undefined) return files;
+  const id = rx`^file 600 ([0-9a-f]{32})\n\Z`.exec(contents)?.[1];
+  assert.ok(id !== undefined, "a fresh host id is a private UUID without hyphens");
+  return Object.fromEntries(
+    Object.entries(files).map(([name, body]) => [name, body.replaceAll(id, "<host>")]),
+  );
+}
+
 export function ledgerText(files: Record<string, string>): string {
   return (files["home/ledger.jsonl"] ?? "").replace(rx`^file [0-7]+ `, "");
 }
@@ -298,7 +309,9 @@ export async function runCases(cases: readonly Case[]): Promise<void> {
         }
         const python = play(spec, box, false);
         assert.deepEqual(port.results, python.results);
-        assert.deepEqual(normalize(port.files), normalize(python.files));
+        const snapshot = (outcome: typeof port): Record<string, string> =>
+          normalize(spec.state === false ? normalizeFreshHost(outcome.files) : outcome.files);
+        assert.deepEqual(snapshot(port), snapshot(python));
         if (spec.has !== undefined) assert.match(ledgerText(python.files), spec.has);
       } finally {
         reset(box);
