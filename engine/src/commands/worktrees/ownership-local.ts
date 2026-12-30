@@ -201,6 +201,7 @@ function itemLine({ source, start, columns }: Table, id: string): number {
 export type PlanHost = {
   mentions: (content: string) => boolean;
   ids: ReadonlySet<string> | undefined;
+  request?: Set<string>;
 };
 type PlanContext = PlanHost & {
   repo: string;
@@ -261,7 +262,7 @@ function planFile(path: string, context: PlanContext): Claim[] {
 function unlocated(
   { at, path, id }: { at: string; path: string; id: string },
   named: string[],
-  listed: ReadonlySet<string> | undefined,
+  { ids: listed, request }: PlanHost,
 ): void {
   const threads = [...new Set(named.map((thread) => thread.trim()))].filter(
     (thread) => thread !== "",
@@ -270,6 +271,10 @@ function unlocated(
   const unlisted = threads.filter((thread) => listed?.has(thread) !== true);
   if (threads.length > 0 && unlisted.length === 0) {
     note(`plans: ${at}: ${missing}; the sessions export decides for its threads`);
+    return;
+  }
+  if (threads.length > 0 && request !== undefined) {
+    for (const thread of unlisted) request.add(thread);
     return;
   }
   const without =
@@ -326,7 +331,7 @@ function itemClaims(path: string, input: Buffer, current: boolean, context: Plan
         const threads = field("threads").split(",");
         for (const { thread } of anchors) if (text(thread)) threads.push(thread);
         const at = `${path}:${lineOf()}`;
-        unlocated({ at, path, id }, threads, context.ids);
+        unlocated({ at, path, id }, threads, context);
       }
       return activeClaims(rows, id, repo);
     } catch (error) {

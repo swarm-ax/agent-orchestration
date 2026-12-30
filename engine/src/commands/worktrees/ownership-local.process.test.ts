@@ -158,16 +158,16 @@ void test("ownership claims a located run or receipt worker and stays complete",
   ]);
 });
 
-void test("recent open unlocated runs keep even a valid export incomplete", (t) => {
+void test("recent open unlocated runs protect unclaimed checkouts", (t) => {
   const fx = fixture(t);
   writeLedger(fx.ledger, [{ ...dispatch, role: "reviewer", ts: ago(0) }]);
   fx.exportSessions([]);
   const run = spawnOrch(fx, "--sessions-file", fx.sessions);
   const snapshot = JSON.parse(run.stdout) as Snapshot;
-  assert.equal(snapshot.complete, false);
+  assert.equal(snapshot.complete, true);
   assert.ok(snapshot.sources.every(({ status }) => status === "ok"));
   assert.ok(run.stderr.includes("unlocated_omitted=1 "), run.stderr);
-  assert.ok(run.stderr.includes('unclaimed: "unknown"'), run.stderr);
+  assert.equal(snapshot.unclaimed, "unknown");
   writeLedger(fx.ledger, [{ ...dispatch, ts: ago(25) }]);
   assert.equal(completeness(fx, "--sessions-file", fx.sessions), true);
   for (const invalid of [{ observed_at: ago(1) }, { complete: false }]) {
@@ -187,18 +187,18 @@ void test("ownership keeps a quota-paused reviewer's worktree claimed, with or w
   assert.deepEqual((JSON.parse(fx.orch()) as Snapshot).claims, [claim]);
   fx.exportSessions([{ id: "w", state: "quota-blocked", path: fx.repo }]);
   const output = JSON.parse(fx.orch("--sessions-file", fx.sessions)) as Snapshot;
-  assert.equal(output.complete, false);
+  assert.equal(output.complete, true);
   assert.deepEqual(output.claims[0], claim);
 });
 
-void test("ownership without an export blocks only on unlocated runs under 24 h", (t) => {
+void test("ownership without an export keeps unattributed worktrees on unlocated runs under 24 h", (t) => {
   const fx = fixture(t);
   writeLedger(fx.ledger, [{ ...dispatch, ts: ago(23) }]);
   const run = spawnOrch(fx);
-  assert.equal((JSON.parse(run.stdout) as Snapshot).complete, false);
-  assert.ok(run.stderr.includes(`ledger: ${fx.ledger}:1: open attempt w has no`), run.stderr);
+  assert.equal((JSON.parse(run.stdout) as Snapshot).complete, true);
+  assert.equal((JSON.parse(run.stdout) as Snapshot).unclaimed, "unknown");
   writeLedger(fx.ledger, [{ ...dispatch, ts: ago(24.1) }]);
-  assert.equal(completeness(fx), true);
+  assert.equal((JSON.parse(fx.orch()) as Snapshot).unclaimed, "clear");
 });
 
 void test("ownership lifts an implementer's block on a later completion of its ref", (t) => {
@@ -206,7 +206,7 @@ void test("ownership lifts an implementer's block on a later completion of its r
   const done = { event: "complete", repo: "repo", ref: "#1", role: "implementer", outcome: "ok" };
   const opened = { ...dispatch, run_id: undefined, ref: "#1", ts: ago(0) };
   writeLedger(fx.ledger, [opened, done]);
-  assert.equal(completeness(fx), true);
+  assert.equal((JSON.parse(fx.orch()) as Snapshot).unclaimed, "clear");
   for (const rows of [
     [done, opened],
     [{ ...opened, role: "reviewer" }, done],
@@ -214,7 +214,7 @@ void test("ownership lifts an implementer's block on a later completion of its r
     [opened, { ...done, outcome: "quota" }],
   ]) {
     writeLedger(fx.ledger, rows);
-    assert.equal(completeness(fx), false);
+    assert.equal((JSON.parse(fx.orch()) as Snapshot).unclaimed, "unknown");
   }
 });
 

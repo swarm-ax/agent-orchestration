@@ -119,9 +119,9 @@ void test("ownership lets a complete without run_id end no named run", (t) => {
   const open = { event: "dispatch-check", result: "ok", repo: "repo", ref: "#1", ts: ago(0) };
   const done = { event: "complete", repo: "repo", ref: "#1", outcome: "ok" };
   writeLedger(fx, [{ ...open, run_id: "w" }, done]);
-  assert.equal(run(fx).output.complete, false);
+  assert.equal(run(fx).output.unclaimed, "unknown");
   writeLedger(fx, [open, done]);
-  assert.equal(run(fx).output.complete, true);
+  assert.equal(run(fx).output.unclaimed, "clear");
 });
 
 void test("ownership opens nothing for an unverified select and its check", (t) => {
@@ -161,7 +161,6 @@ void test("ownership omits an unlocated run aged exactly 24 h", (t) => {
   assert.deepEqual(ledgerClaims(fx.env.AGENT_ORCHESTRATION_ASSETS, "/x/repo", config), {
     claims: [],
     recentUnlocated: 0,
-    first: undefined,
   });
 });
 
@@ -176,7 +175,7 @@ void test("ownership leaves an unlocated item to a valid export that lists its t
   assert.equal(run(fx).output.complete, false);
   fx.exportSessions(listed);
   const covered = run(fx, "--sessions-file", fx.sessions);
-  assert.equal(covered.output.complete, false, covered.stderr);
+  assert.equal(covered.output.complete, true, covered.stderr);
   assert.deepEqual(covered.output.sources[0], { id: "plans", status: "ok" });
   assert.ok(covered.stderr.includes(`plans: ${plan}:4: active item a has no`), covered.stderr);
   fx.exportSessions(listed, { complete: false });
