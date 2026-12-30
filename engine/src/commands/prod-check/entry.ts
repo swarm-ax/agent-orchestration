@@ -17,7 +17,7 @@ import {
   workingDirectory,
   type Scope,
 } from "./host.ts";
-import { ledgerRefusal, rootOf, verifiedRemote } from "./landed.ts";
+import { ledgerRefusal, prodRemoteValue, rootOf, verifiedRemote } from "./landed.ts";
 
 const spec = {
   command: "prod-check",
@@ -75,13 +75,17 @@ function production(
       "wait for the carrying PR to land or record an explicit plan exception",
     );
   if (flags.has("--landed")) {
+    const cliRemote = text(flags, "--remote");
+    const policyRemote = policy.fields.get("Prod-remote");
     const landed = verifiedRemote(
       repo,
       scope.env,
       text(flags, "--revision") ?? "HEAD",
-      text(flags, "--remote"),
-      policy.fields.get("Prod-remote"),
-      preference(assets, "prod_remote"),
+      cliRemote,
+      policyRemote,
+      cliRemote === undefined && policyRemote === undefined
+        ? prodRemoteValue(assets, scope.cwd, scope.assetsPath)
+        : undefined,
     );
     proof.push(landed.line);
     if (!landed.ok) return hold("landed-unverified", landed.action);

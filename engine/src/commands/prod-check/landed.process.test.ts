@@ -301,6 +301,25 @@ for (const [label, yaml, expected] of [
   ["integer", "preferences: {prod_remote: 123}\n", "remote 123 unavailable"],
   ["boolean", "preferences: {prod_remote: true}\n", "remote True unavailable"],
   ["list", "preferences: {prod_remote: [a, b]}\n", "remote ['a', 'b'] unavailable"],
+  ["float", "preferences: {prod_remote: 1.25}\n", "remote 1.25 unavailable"],
+  ["float list", "preferences: {prod_remote: [1.25]}\n", "remote [1.25] unavailable"],
+  ["whole float", "preferences: {prod_remote: 1.0}\n", "remote 1.0 unavailable"],
+  ["negative zero float", "preferences: {prod_remote: -0.0}\n", "remote -0.0 unavailable"],
+  [
+    "unsafe integer",
+    "preferences: {prod_remote: 9007199254740993}\n",
+    "remote 9007199254740993 unavailable",
+  ],
+  [
+    "nested numeric dict",
+    "preferences: {prod_remote: {a: 1.0, b: [1.25, 9007199254740993]}}\n",
+    "remote {'a': 1.0, 'b': [1.25, 9007199254740993]} unavailable",
+  ],
+  [
+    "large whole float",
+    "preferences: {prod_remote: 9007199254740993.0}\n",
+    "remote 9007199254740992.0 unavailable",
+  ],
 ] as const) {
   void test(`non-matching preferences.prod_remote ${label} holds identically`, () =>
     withPair(
