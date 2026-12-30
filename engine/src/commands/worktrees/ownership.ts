@@ -241,6 +241,7 @@ function emit(dir: string, sessions: string | undefined): void {
   const host = {
     mentions: checkoutMentions(dir, repo),
     ids: live?.ids,
+    unattributed: new Set<string>(),
     ...(live !== undefined && sessions === undefined ? { request } : {}),
   };
   collect("plans", () => {
@@ -279,7 +280,7 @@ function emit(dir: string, sessions: string | undefined): void {
       return live.claims;
     });
   const active = live?.active ?? 0;
-  const idle = active === 0 && recentUnlocated === 0;
+  const idle = active === 0 && recentUnlocated === 0 && host.unattributed.size === 0;
   const supported = supportsOwnership(dir);
   if (!supported)
     process.stderr.write(
@@ -310,7 +311,7 @@ export function runOwnership(args: string[]): number {
     });
     if (values.help === true) {
       process.stdout.write(`${usage}
-Plans and ledger are read alongside assets. An active plan item needs a Branch or path, unless a valid export lists all its threads. Active sessions and open ledger runs under 24 h old without a locator protect unattributed checkouts. Sessions require a complete, repository-scoped export less than 15 minutes old.
+Plans and ledger are read alongside assets. An active plan item without a Branch or path needs a valid export listing all its threads; one that names no thread only keeps unclaimed checkouts protected. Active sessions and open ledger runs under 24 h old without a locator protect unattributed checkouts. Sessions require a complete, repository-scoped export less than 15 minutes old.
 Use --sessions-file PATH to preview a saved export. For retirement, set ${sessionsCommandEnv} to a JSON argv array that produces a fresh observation on each call. The exporter receives --repo-dir DIR --json and repeats with --thread-id ID for each missing plan thread. Each call is stopped after ${timeoutEnv} milliseconds (default 60000).
 Sessions export (plain JSON or in data of a successful SwarmReady v1 envelope): {repo, complete, observed_at, sessions: [{id, state, settled?, resumable?, retry?, run?, pendingBackgroundTasks?, checkout?: "none", path?, admin_dir?, branch?, pr?}]}.
 `);

@@ -217,10 +217,42 @@ void test("pinned sessions and retirement preview agree on local, external and u
   // 10. An unresolvable plan overrides even an explicit clear.
   sessions.reset();
   sessions.add("w", "local", w, true);
-  for (const id of ["missing", ""]) {
-    plan(id);
-    const failed = await check("clear", clear, false);
-    failed(w, unknown);
-    failed(shell, unknown);
+  plan("missing");
+  const failed = await check("clear", clear, false);
+  failed(w, unknown);
+  failed(shell, unknown);
+});
+
+void test("an item naming no branch or thread only protects unattributed checkouts", async (t) => {
+  const fx = fixture(t);
+  if (process.platform === "linux" && fx.root.startsWith("/tmp/")) {
+    const state = mkdtempSync(join(homedir(), ".orch-ownership-"));
+    t.after(() => rmSync(state, { recursive: true, force: true }));
+    fx.env.XDG_STATE_HOME = state;
   }
+  const w = join(fx.root, "linked"),
+    shell = join(fx.root, "shell"),
+    planned = join(fx.root, "planned");
+  fx.git("worktree", "add", "-b", "topic", w);
+  fx.git("worktree", "add", "-b", "foo", shell);
+  fx.git("worktree", "add", "-b", "planned", planned);
+  const sessions = store(fx);
+  t.after(() => sessions.db.close());
+  const inspect = preview(fx);
+  sessions.add("w", "local", w, true, "topic");
+  writeFileSync(
+    join(fx.plans, "work.md"),
+    "## Current state\n| ID | State | Branch |\n| --- | --- | --- |\n" +
+      "| a | in progress | |\n| b | in progress | planned |\n",
+  );
+  const snapshot = JSON.parse(fx.orch()) as Snapshot;
+  assert.deepEqual([snapshot.complete, snapshot.unclaimed], [true, "unknown"]);
+  assert.deepEqual(snapshot.claims, [
+    { owner_ref: "b", state: "active", branch: "refs/heads/planned" },
+    { owner_ref: "w", state: "clear", path: w },
+  ]);
+  const check = await inspect(snapshot);
+  check(planned, "active-orchestration-owner");
+  check(shell, "unknown-orchestration-owner");
+  check(w, "eligible");
 });
