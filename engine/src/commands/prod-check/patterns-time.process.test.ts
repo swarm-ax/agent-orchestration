@@ -6,6 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { targetMatches } from "./host.ts";
+import { timestamp } from "./time.ts";
 
 const oracle = new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url)
   .pathname;
@@ -185,6 +186,20 @@ const cases: Case[] = [
     action: "delegate with production scope",
   },
   {
+    name: "a distant observation end with an exact microsecond value still holds",
+    policy: prod,
+    flags: window("2026-12-20T12:00Z", "9999-01-01T00:00:00.000064Z"),
+    code: 3,
+    action: "observe until 9999-01-01T00:00:00+00:00",
+  },
+  {
+    name: "distant explicit now compares accurately when no gate needs recording",
+    policy: prod,
+    flags: window("9999-01-01T00:00:00.000064Z", "9999-01-01T00:00:00Z"),
+    code: 0,
+    action: "delegate with production scope",
+  },
+  {
     name: "an invalid observation time rejects before the decision",
     policy: prod,
     flags: window(present[1] ?? "", "2026-12-20T25:00:00Z"),
@@ -223,4 +238,10 @@ print(json.dumps([fnmatch.fnmatchcase(host.rstrip(".").lower(), pat.rstrip(".").
     pairs.map(([host, pattern]) => targetMatches(host, pattern)),
     JSON.parse(result.stdout),
   );
+});
+
+void test("an unrepresentable microsecond still defers before comparing the window", () => {
+  assert.throws(() => timestamp("9999-01-01T00:00:00.000001Z"), {
+    message: "prod-check timestamp outside microsecond range",
+  });
 });

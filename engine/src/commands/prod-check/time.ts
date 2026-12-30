@@ -99,8 +99,11 @@ function instant(raw: string, defaultZone?: string): Instant | undefined {
   if (offset.hasSeconds) return deferNow("UTC offset with seconds");
   const abs = Math.abs(offset.minutes);
   const isoZone = `${offset.minutes < 0 ? "-" : "+"}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`;
-  const value = (whole.micros / 1000 - offset.minutes * 60_000) * 1000 + clock.fraction;
-  if (!Number.isSafeInteger(value))
+  // Whole seconds are exact throughout datetime's range: 1,000,000 is divisible by 64.
+  // Keep distant instants only if the final addition preserves every fractional digit.
+  const shifted = (whole.micros / 1000 - offset.minutes * 60_000) * 1000;
+  const value = shifted + clock.fraction;
+  if (value - shifted !== clock.fraction)
     return deferNow("prod-check timestamp outside microsecond range");
   const fraction = clock.fraction === 0 ? "" : "." + String(clock.fraction).padStart(6, "0");
   return {
