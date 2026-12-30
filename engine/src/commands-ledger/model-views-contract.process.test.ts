@@ -187,10 +187,14 @@ void test("model-views-v1.json records row 2 deferred-stub metadata for #533", (
   assert.equal(contract.constants.open_e, 10);
   assert.equal(contract.constants.open_n, 15);
   assert.deepEqual(contract.constants.scores, [1.0, 0.5, 0.0]);
-  assert.ok(contract.model_events.includes("model-open"));
-  assert.ok(contract.model_events.includes("model-rollback"));
-  assert.ok(contract.model_events.includes("model-snapshot"));
-  assert.ok(contract.model_events.includes("model-drift"));
+  assert.deepEqual(contract.model_events, [
+    "model-open",
+    "model-rollback",
+    "model-snapshot",
+    "model-drift",
+    "capability-quarantine",
+    "effort-promotion",
+  ]);
   assert.ok(contract.top_level_keys.includes("strata"));
   assert.ok(contract.stratum_keys.includes("gate"));
   assert.ok(contract.gate_keys.includes("status"));

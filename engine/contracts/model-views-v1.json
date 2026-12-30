@@ -12,7 +12,14 @@
     "format": 6,
     "scores": [1.0, 0.5, 0.0]
   },
-  "model_events": ["model-open", "model-rollback", "model-snapshot", "model-drift"],
+  "model_events": [
+    "model-open",
+    "model-rollback",
+    "model-snapshot",
+    "model-drift",
+    "capability-quarantine",
+    "effort-promotion"
+  ],
   "tolerance": 1e-9,
   "top_level_keys": ["schema", "as_of", "global_e_value", "strata", "empty_strata", "events"],
   "optional_top_level_keys": ["capabilities"],
