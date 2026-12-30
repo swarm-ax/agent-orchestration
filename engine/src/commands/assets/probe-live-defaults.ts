@@ -13,10 +13,14 @@ import { probeCodex } from "./probe-sampler-codex.ts";
 export { appendQuotaSamples, preflightQuotaSamples } from "./probe-sample-sink.ts";
 
 export function loadCatalogOrEmpty(
-  catalogPath: string,
+  catalogPath: string | undefined,
   assetsPath: string,
+  saved = true,
 ): ReturnType<typeof loadCatalog> {
-  return existsSync(catalogPath) ? loadCatalog(catalogPath, assetsPath) : new Map([["models", []]]);
+  const path = catalogPath ?? skillFile("catalog.yaml");
+  return existsSync(path)
+    ? loadCatalog(path, assetsPath, saved ? undefined : () => undefined)
+    : new Map([["models", []]]);
 }
 
 export function environmentProbes(env: Env, cwd = process.cwd()): EnvProbes {

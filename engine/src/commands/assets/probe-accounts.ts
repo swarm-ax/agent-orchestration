@@ -116,10 +116,44 @@ function hasBom(bytes: Buffer): boolean {
   );
 }
 
-function isNonStandardTier(tier: string | undefined): boolean {
+function isNonStandardTier(
+  tier: string | undefined,
+  standardTiers: ReadonlySet<string> = STANDARD_TIERS,
+): boolean {
   if (tier === undefined || tier.trim() === "") return false;
-  return !STANDARD_TIERS.has(tier.trim().toLowerCase());
+  return !standardTiers.has(tier.trim().toLowerCase());
 }
+
+export function isPyPrintable(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x20 || code > 0x7e) return false;
+  }
+  return true;
+}
+
+export function pyAsciiInner(text: string): string {
+  const useDouble = text.includes("'") && !text.includes('"');
+  let out = "";
+  for (const ch of text) {
+    const cp = ch.codePointAt(0) ?? 0;
+    if (ch === "\\") out += "\\\\";
+    else if (ch === "\t") out += "\\t";
+    else if (ch === "\n") out += "\\n";
+    else if (ch === "\r") out += "\\r";
+    else if (ch === "'" && !useDouble) out += "\\'";
+    else if (ch === '"' && useDouble) out += '\\"';
+    else if (cp < 0x20 || (cp >= 0x7f && cp <= 0xff))
+      out += `\\x${cp.toString(16).padStart(2, "0")}`;
+    else if (cp <= 0x7e) out += ch;
+    else if (cp <= 0xffff) out += `\\u${cp.toString(16).padStart(4, "0")}`;
+    else out += `\\U${cp.toString(16).padStart(8, "0")}`;
+  }
+  return out;
+}
+
+export const pyShown = (text: string, n: number): string =>
+  text.length <= n ? text : `${text.slice(0, n - 1)}…`;
 
 type TomlSection = "root" | "other" | { profile: string };
 type TomlState = {
@@ -127,6 +161,7 @@ type TomlState = {
   selectedProfile: string | undefined;
   rootTier: string | undefined;
   readonly profileTiers: Map<string, string>;
+  readonly profileHeaders: Set<string>;
 };
 
 function scanTomlCode(line: string): { code: string; balanced: boolean } {
@@ -196,32 +231,50 @@ function parseTomlSection(code: string): TomlSection | undefined {
   return inner.includes("profiles") ? undefined : "other";
 }
 
-function applyTomlLine(state: TomlState, line: string): boolean {
+type TomlLineStatus = "ok" | "invalid" | "defer";
+
+function setTomlTarget(state: TomlState, key: string, value: string): TomlLineStatus {
+  if (state.section === "root" && key === "profile") {
+    if (state.selectedProfile !== undefined) return "invalid";
+    state.selectedProfile = value;
+    return "ok";
+  }
+  if (state.section === "root") {
+    if (state.rootTier !== undefined) return "invalid";
+    state.rootTier = value;
+    return "ok";
+  }
+  if (typeof state.section === "object") {
+    if (state.profileTiers.has(state.section.profile)) return "invalid";
+    state.profileTiers.set(state.section.profile, value);
+  }
+  return "ok";
+}
+
+function applyTomlLine(state: TomlState, line: string): TomlLineStatus {
   const { code, balanced } = scanTomlCode(line);
-  if (!balanced) return false;
-  if (!code) return true;
+  if (!balanced) return "defer";
+  if (!code) return "ok";
   if (code.startsWith("[")) {
     const section = parseTomlSection(code);
-    if (section === undefined) return false;
+    if (section === undefined) return "defer";
+    if (typeof section === "object") {
+      if (state.profileHeaders.has(section.profile)) return "invalid";
+      state.profileHeaders.add(section.profile);
+    }
     state.section = section;
-    return true;
+    return "ok";
   }
   const eq = code.indexOf("=");
-  if (eq <= 0) return false;
+  if (eq <= 0) return "defer";
   const key = code.slice(0, eq).trim();
-  if (!isBareIdent(key)) return false;
+  if (!isBareIdent(key)) return "defer";
   const rhs = code.slice(eq + 1).trim();
-  const isTarget = key === "service_tier" || (state.section === "root" && key === "profile");
-  if (isTarget) {
+  if (key === "service_tier" || (state.section === "root" && key === "profile")) {
     const value = parseTomlStringValue(rhs);
-    if (value === undefined) return false;
-    if (state.section === "root" && key === "profile") state.selectedProfile = value;
-    else if (state.section === "root") state.rootTier = value;
-    else if (typeof state.section === "object")
-      state.profileTiers.set(state.section.profile, value);
-    return true;
+    return value === undefined ? "defer" : setTomlTarget(state, key, value);
   }
-  return !rhs.includes("service_tier") && !rhs.includes("profiles.");
+  return !rhs.includes("service_tier") && !rhs.includes("profiles.") ? "ok" : "defer";
 }
 
 function hasTomlUnicodeEscape(raw: string): boolean {
@@ -246,7 +299,7 @@ export type FastTierInspection =
       readonly tier: string;
     };
 
-function inspectCodexFastTier(raw: string): FastTierInspection {
+function inspectCodexFastTier(raw: string, standardTiers: ReadonlySet<string>): FastTierInspection {
   if (raw.includes('"""') || raw.includes("'''") || hasTomlUnicodeEscape(raw))
     return { kind: "defer" };
   const state: TomlState = {
@@ -254,24 +307,29 @@ function inspectCodexFastTier(raw: string): FastTierInspection {
     selectedProfile: undefined,
     rootTier: undefined,
     profileTiers: new Map(),
+    profileHeaders: new Set(),
   };
   for (const line of raw.split("\n")) {
-    if (!applyTomlLine(state, line)) return { kind: "defer" };
+    const status = applyTomlLine(state, line);
+    if (status === "invalid") return { kind: "none" };
+    if (status === "defer") return { kind: "defer" };
   }
   const selected = state.selectedProfile;
   const profileTier = selected !== undefined ? state.profileTiers.get(selected) : undefined;
   const activeTier = profileTier ?? state.rootTier;
-  if (activeTier === undefined || !isNonStandardTier(activeTier)) return { kind: "none" };
-  if (profileTier !== undefined && selected !== undefined && selected.length > 50)
-    return { kind: "defer" };
+  if (activeTier === undefined || !isNonStandardTier(activeTier, standardTiers))
+    return { kind: "none" };
   const field =
     profileTier !== undefined && selected !== undefined
-      ? `profiles.${selected}.service_tier`
+      ? `profiles.${pyShown(isPyPrintable(selected) ? selected : pyAsciiInner(selected), 50)}.service_tier`
       : "service_tier";
   return { kind: "fast", field, standard: "default", tier: activeTier };
 }
 
-function inspectClaudeFastTier(bytes: Buffer): FastTierInspection {
+function inspectClaudeFastTier(
+  bytes: Buffer,
+  standardTiers: ReadonlySet<string>,
+): FastTierInspection {
   if (hasBom(bytes)) return { kind: "defer" };
   try {
     const parsed: unknown = JSON.parse(UTF8_FATAL.decode(bytes));
@@ -279,7 +337,8 @@ function inspectClaudeFastTier(bytes: Buffer): FastTierInspection {
       parsed !== null &&
       typeof parsed === "object" &&
       !Array.isArray(parsed) &&
-      (parsed as Record<string, unknown>).fastMode === true
+      (parsed as Record<string, unknown>).fastMode === true &&
+      isNonStandardTier("fast", standardTiers)
     )
       return { kind: "fast", field: "fastMode", standard: "false", tier: "fast" };
     return { kind: "none" };
@@ -288,19 +347,27 @@ function inspectClaudeFastTier(bytes: Buffer): FastTierInspection {
   }
 }
 
+export type InspectFastTierOptions = {
+  readonly standardTiers?: ReadonlySet<string>;
+  readonly skipLocalQuirksCheck?: boolean;
+};
+
 /** Inspect a Codex/Claude config file for a non-standard fast tier (matches `_fast_provider_defaults`). */
 export function inspectFastTierDefault(
   path: string,
   backend: "codex" | "claude",
   assetsPath?: string,
+  options?: InspectFastTierOptions,
 ): FastTierInspection {
-  if (hasLocalCatalogQuirks(assetsPath)) return { kind: "defer" };
+  if (options?.skipLocalQuirksCheck !== true && hasLocalCatalogQuirks(assetsPath))
+    return { kind: "defer" };
   const read = readFastTierBytes(path);
   if (read.kind === "missing") return { kind: "none" };
   if (read.kind === "error") return { kind: "defer" };
-  if (backend === "claude") return inspectClaudeFastTier(read.bytes);
+  const standardTiers = options?.standardTiers ?? STANDARD_TIERS;
+  if (backend === "claude") return inspectClaudeFastTier(read.bytes, standardTiers);
   try {
-    return inspectCodexFastTier(UTF8_FATAL.decode(read.bytes));
+    return inspectCodexFastTier(UTF8_FATAL.decode(read.bytes), standardTiers);
   } catch {
     return { kind: "defer" };
   }

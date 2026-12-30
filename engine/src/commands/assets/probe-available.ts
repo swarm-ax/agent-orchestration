@@ -16,8 +16,8 @@ import { environmentProbes } from "./probe-live-defaults.ts";
 import { has, strOf } from "./probe-merge.ts";
 export {
   detectFastTierDefaults,
-  fastDefaultActions,
-  formatTierActions,
+  fastDefaultReport,
+  formatTierOutput,
   preserveFastPools,
   resolvePoolId,
   type FastTierDefault,
@@ -87,7 +87,7 @@ export function probeFollowups(a: YamlMap, st: Scope): Summary {
       harness: st.harness,
       available: offers,
       assetsPath: st.raw,
-      catalog: "",
+      catalog: st.p.catalog ?? "",
       plans: join(dirname(st.raw), "plans"),
       nowMs: st.now.ms,
       nowIso: st.nowIso,

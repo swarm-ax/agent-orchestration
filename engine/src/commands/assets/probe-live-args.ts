@@ -5,6 +5,7 @@ import { strip, type YamlMap, type YamlValue } from "../../core/yaml.ts";
 import { parseTime, type Now } from "../../reviewer-selection/quota.ts";
 import { expandUser as sharedExpandUser } from "../shared/paths.ts";
 import { deferNow, finish, handled } from "../shared/result.ts";
+import { probeHelpCommand } from "./probe-caller.ts";
 import { clearProvider, has, isMap, strOf } from "./probe-merge.ts";
 import * as sh from "./probe-sample-helpers.ts";
 import { mergeAccountSample, mergeGroupSample } from "./probe-sample-merge.ts";
@@ -86,6 +87,14 @@ export function parseLiveProbeArgv(argv: readonly string[]): ParsedLiveProbe {
     // argparse's classification of dash-prefixed values varies across Python versions.
     if (eq < 0 && v.startsWith("-")) deferNow("flag");
     if ((f === "--assets" || f === "--ledger") && strip(v) === "") invalidArgs();
+    if (f === "--catalog" && strip(v) === "") {
+      finish(
+        handled(1, [
+          "error: --catalog requires a non-empty path",
+          `error: 1 problem(s); action: supply a non-empty path to --catalog; see ${probeHelpCommand()}`,
+        ]),
+      );
+    }
     s.set(f, v);
   }
   return {

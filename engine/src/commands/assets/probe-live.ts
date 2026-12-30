@@ -48,6 +48,7 @@ function checkDefer(
   ps: readonly YamlMap[],
   r: Pre,
   existed: boolean,
+  catalog: ReturnType<typeof defaults.loadCatalogOrEmpty>,
 ): discovery.FastTierDefault[] {
   h.checkFollowups(a, r.harness, r.p.available !== undefined, true);
   if (existed) {
@@ -56,8 +57,16 @@ function checkDefer(
       if (Array.isArray(gs) && gs.some(badGroup)) res.deferNow("bad group");
     }
   }
-  const fastDefaults = discovery.detectFastTierDefaults(a, r.env, r.home, r.cwd, r.raw, r.ops);
-  discovery.fastDefaultActions(fastDefaults, a, r.now.ms);
+  const fastDefaults = discovery.detectFastTierDefaults(
+    a,
+    r.env,
+    r.home,
+    r.cwd,
+    r.raw,
+    r.ops,
+    catalog,
+  );
+  discovery.fastDefaultReport(fastDefaults, a, r.now.ms);
   return fastDefaults;
 }
 
@@ -145,10 +154,11 @@ function applyPlan(
   const a = exists ? h.admitProbe(base ?? "", st.harness) : new Map<string, YamlValue>();
   checkSamplePreferences(a, base, st);
   const ps = discovery.visible(a, listP(a), st);
+  const catalog = defaults.loadCatalogOrEmpty(st.p.catalog, st.raw, exists || st.p.init);
   const fastDefaults = exists
-    ? checkDefer(a, ps, st, true)
-    : discovery.detectFastTierDefaults(a, st.env, st.home, st.cwd, st.raw, st.ops);
-  const restoreActions = discovery.fastDefaultActions(fastDefaults, a, st.now.ms);
+    ? checkDefer(a, ps, st, true, catalog)
+    : discovery.detectFastTierDefaults(a, st.env, st.home, st.cwd, st.raw, st.ops, catalog);
+  const fastReport = discovery.fastDefaultReport(fastDefaults, a, st.now.ms);
   const preserveFast = discovery.preserveFastPools(a, fastDefaults);
   const refreshed = prepared ?? refreshApprovals(exists ? base : undefined, a, st, preserveFast);
   let next = refreshed.lines;
@@ -174,7 +184,7 @@ function applyPlan(
   return {
     bytes: body === undefined && text === merged ? undefined : Buffer.from(text, "utf8"),
     emits,
-    restoreActions,
+    fastReport,
     summary: discovery.probeFollowups(
       st.p.available === undefined ? a : h.admitProbe(text, st.harness),
       st,
@@ -233,7 +243,7 @@ function commitLive(
       note,
       ...h.formatProbeOutput(dry.emits, st.p.full),
       ...dry.summary.lines,
-      ...discovery.formatTierActions(dry.restoreActions, decision),
+      ...discovery.formatTierOutput(dry.fastReport, decision, st.p.full),
     ]);
   }
   const rerun = o?.rerunArgv ?? ["orch.py", "probe", ...argv];
@@ -274,7 +284,7 @@ function commitLive(
   return res.handled(out.worst, [
     ...h.formatProbeOutput(emits, st.p.full),
     ...out.summary.lines,
-    ...discovery.formatTierActions(out.restoreActions, decision),
+    ...discovery.formatTierOutput(out.fastReport, decision, st.p.full),
   ]);
 }
 
@@ -334,7 +344,8 @@ export function runLiveProbeCommand(
     const pre = loadPreflight(argv, options);
     const { env, p, now, raw, preText, existed, a } = pre;
     const { ps, targets } = discovery.resolveTargets(pre, listP(a), options);
-    const fastDefaults = checkDefer(a, ps, pre, existed);
+    const catalog = defaults.loadCatalogOrEmpty(p.catalog, raw, existed || p.init);
+    const fastDefaults = checkDefer(a, ps, pre, existed, catalog);
     const refreshed = refreshApprovals(
       preText,
       a,
