@@ -1,5 +1,3 @@
-// B7a P9b: real Node CompositorPorts factory and top-level `landCheckCmd(argv, opts)` (#617).
-
 import { spawnUtf8Exec } from "../../core/entry.ts";
 import { readRegularFile, existsSync, statSync } from "../../regular-file.ts";
 import * as rh from "../review/node-round-helpers.ts";
@@ -283,8 +281,7 @@ export function nodeCompositorPorts(
         legacyItemRefs: () => pre.owners,
       };
       const inputs = { a, assets, rawAssets, policy, adapter, readJson, emit, facts };
-      const { invalid, identity: namePolicy } = li.loaded;
-      const loaded = { invalid, identity: namePolicy };
+      const loaded = { invalid: li.loaded.invalid, identity: li.loaded.identity };
       const res = ld.landingPolicy({ ...li, ...inputs, loaded });
       if ("rc" in res) {
         if (res.lastReason === "repo-identity" && ld.named(a, "plan_ref"))
