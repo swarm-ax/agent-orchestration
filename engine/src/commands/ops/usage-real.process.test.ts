@@ -174,6 +174,14 @@ parity(
 
 parity(
   {
+    name: "bulk T3 handles an empty export with a UTF-8 BOM",
+    files: { "work/export.json": '\uFEFF{"recentRuns":[]}' },
+  },
+  [{ args: T3 }],
+);
+
+parity(
+  {
     name: "checkout policy can disable usage before reading the source",
     files: { "work/AGENTS.md": '## Orchestration\n- Ledger: {"usage_enabled": false}\n' },
   },

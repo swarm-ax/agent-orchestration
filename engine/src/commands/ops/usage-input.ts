@@ -15,8 +15,8 @@ import {
   rowsOf,
   stampOf,
   type Obj,
+  type Observation,
 } from "./usage-codex.ts";
-import type { UsageObservation } from "./usage-entry.ts";
 import { readPlain } from "./usage-store.ts";
 
 const TERMINAL = new Set(["completed", "failed", "interrupted", "cancelled", "rolled_back"]);
@@ -58,7 +58,7 @@ function legacyImport(bytes: Buffer, input: string): never {
   ]);
 }
 
-function t3Observation(thread: unknown, run: Obj): UsageObservation {
+function t3Observation(thread: unknown, run: Obj): Observation {
   const usage = map(run.usage);
   const metrics = Object.fromEntries(T3_FIELDS.map(([key, name]) => [key, metric(usage[name])]));
   if (metrics.duration_ms === undefined) {
@@ -84,7 +84,8 @@ function t3Observation(thread: unknown, run: Obj): UsageObservation {
 }
 
 function t3Runs(bytes: Buffer): { thread: unknown; run: Obj }[] {
-  const text = textOf(bytes, bytes.length) ?? deferNow("T3 export is not UTF-8");
+  const decoded = textOf(bytes, bytes.length) ?? deferNow("T3 export is not UTF-8");
+  const text = decoded.startsWith("\uFEFF") ? decoded.slice(1) : decoded;
   // JSON.parse can read deeper containers than Python.
   let depth = 0;
   for (const [token] of text.matchAll(
@@ -107,7 +108,7 @@ function t3Runs(bytes: Buffer): { thread: unknown; run: Obj }[] {
   });
 }
 
-export function t3Observations(cwd: string, input: string, limit: number): UsageObservation[] {
+export function t3Observations(cwd: string, input: string, limit: number): Observation[] {
   const bytes = sourceBytes(cwd, input, limit, true);
   return t3Runs(bytes)
     .filter(({ run }) => typeof run.status === "string" && TERMINAL.has(run.status))
@@ -121,7 +122,7 @@ export function singleObservation(
   limit: number,
   id: string,
   splitImport: boolean,
-): UsageObservation {
+): Observation {
   if (source === "manual") {
     if (input !== undefined) deferNow("the input does not match the single-run source");
     return { run: id, metrics: {} };
@@ -133,8 +134,6 @@ export function singleObservation(
   const bytes = sourceBytes(cwd, input, limit);
   if (splitImport) legacyImport(bytes, input);
   if (source === "t3") return deferNow("single T3 observation needs Python");
-  return (
-    codexTurns(rowsOf(bytes)).find((seen) => seen.run === id) ??
-    deferNow("Codex rollout lacks the requested terminal turn")
-  );
+  const turn = codexTurns(rowsOf(bytes)).find((seen) => seen.run === id);
+  return turn ?? deferNow("Codex rollout lacks the requested terminal turn");
 }

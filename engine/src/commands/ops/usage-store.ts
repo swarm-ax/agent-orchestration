@@ -864,12 +864,13 @@ function batch(
   }
   const size = added.reduce((sum, line) => sum + Buffer.byteLength(line), bytes.length);
   if (size >= ROTATE_BYTES) return deferNow("the capture would rotate the ledger");
-  const stats = { added: added.length, alreadyRecorded, inputDuplicates, matched, unknown };
-  return {
+  const result: Batch = {
     added,
     fresh: bytes.length === 0,
-    stats: overLimit ? { ...stats, overLimit: true } : stats,
+    stats: { added: added.length, alreadyRecorded, inputDuplicates, matched, unknown },
   };
+  if (overLimit) result.stats.overLimit = true;
+  return result;
 }
 
 /** Confirms a plain, readable single-layout ledger and host identity already exist on disk. */

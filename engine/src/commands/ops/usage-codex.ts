@@ -19,10 +19,13 @@ export function validRunId(value: unknown): value is string {
 export type Obj = Record<string, unknown>;
 export type Observation = {
   run: string | undefined;
-  thread: unknown;
-  ended: unknown;
-  model: unknown;
-  tier: unknown;
+  thread?: unknown;
+  ended?: unknown;
+  model?: unknown;
+  tier?: unknown;
+  provider?: unknown;
+  driver?: unknown;
+  requested?: unknown;
   started?: unknown;
   window?: number | undefined;
   sidechain?: boolean;

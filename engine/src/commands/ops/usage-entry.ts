@@ -30,9 +30,6 @@ const ASCII = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
 const PROVIDER = pythonRegex(String.raw`^[A-Za-z0-9._/-]{1,200}\Z`);
 const DRIVER = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z`);
 
-export type UsageObservation = Pick<Observation, "run" | "metrics"> &
-  Partial<Observation & Record<"provider" | "driver" | "requested", unknown>>;
-
 const validText = (value: unknown, pattern: RegExp): string | undefined =>
   typeof value === "string" && pattern.test(value) ? value : undefined;
 
@@ -62,7 +59,7 @@ export function lookupIn(assets: string, catalog = skillFile("catalog.yaml")): L
 const field = (value: number | undefined, provenance = "observed"): Obj =>
   value === undefined ? { provenance: "unknown" } : { value, provenance };
 
-function tierFields(seen: UsageObservation, thread?: unknown): Obj {
+function tierFields(seen: Observation, thread?: unknown): Obj {
   if (typeof seen.tier !== "string") return {};
   if (!ASCII.test(seen.tier) || seen.tier.length > 200) return deferNow("a tier needs Python");
   const tier = seen.tier.trim();
@@ -76,11 +73,7 @@ function tierFields(seen: UsageObservation, thread?: unknown): Obj {
   };
 }
 
-const PRICE_KEYS: readonly string[] = [
-  "uncached_input_tokens",
-  "cached_input_tokens",
-  "output_tokens",
-];
+const PRICE_KEYS = ["uncached_input_tokens", "cached_input_tokens", "output_tokens"];
 const CACHE_WRITE_KEY = "cache_write_input_tokens";
 const MAX_RATE = 2 ** 63 - 1;
 
@@ -125,7 +118,7 @@ function costOf(usage: Obj, prices: unknown): number | undefined {
 }
 
 function buildUsage(
-  seen: UsageObservation,
+  seen: Observation,
   model: string | undefined,
   lookup: Lookup,
   estimates: Readonly<Record<string, number>> = {},
@@ -174,7 +167,7 @@ function orchestratorFields(role: string, attr: ThreadAttr | undefined, identity
 export function entryOf(
   source: Source | "t3" | "manual",
   run: string,
-  seen: UsageObservation,
+  seen: Observation,
   lookup: Lookup,
   attr?: ThreadAttr,
   usedMapping = false,

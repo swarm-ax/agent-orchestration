@@ -42,7 +42,7 @@ export function readUsageAssets(
   return { assetsArg, raw, assets };
 }
 
-export type UsageBounds = { usage_source_bytes?: number; usage_max_rows?: number };
+type UsageBounds = { usage_source_bytes?: number; usage_max_rows?: number };
 export type UsagePolicy = UsageBounds & { usage_enabled?: boolean };
 
 /** The checkout can disable telemetry or lower one of the user's capture limits. */
@@ -61,7 +61,7 @@ export function usagePolicy(ctx: OpsContext): UsagePolicy {
   if (raw === undefined) return {};
   const parsed = parsePolicyJsonObject(raw) ?? deferNow("the checkout ledger policy needs Python");
   const result: UsagePolicy = {};
-  for (const [key, value] of parsed) {
+  parsed.forEach((value, key) => {
     if (key === "usage_enabled" && typeof value === "boolean") result[key] = value;
     else if (
       (key === "usage_max_rows" || key === "usage_source_bytes") &&
@@ -71,7 +71,7 @@ export function usagePolicy(ctx: OpsContext): UsagePolicy {
     )
       result[key] = value;
     else deferNow("the checkout ledger policy needs Python");
-  }
+  });
   return result;
 }
 
@@ -109,7 +109,7 @@ export function boundOf(
   assets: YamlMap,
   key: keyof UsageBounds,
   fallback: number,
-  policy?: UsageBounds,
+  policy?: UsagePolicy,
 ): number {
   const ledger = preference(assets, "ledger");
   const value = ledger instanceof Map && !isWholeDecimal(ledger, key) ? ledger.get(key) : undefined;
