@@ -132,14 +132,33 @@ for (const local of [false, true]) {
   });
 }
 
-for (const [name, assets, catalog] of [
-  ["provider aliases", "providers: [{id: pool, aliases: [invalid alias]}]"],
-  ["harnesses", "harnesses: {codex: {}}"],
-  ["invalid map aliases", "providers: [{id: pool, aliases: {codex: 5}}]"],
-  ["invalid catalog", "", "[invalid]"],
+const fixAliases = "fix provider aliases in assets.yaml so each name identifies one pool";
+for (const [name, assets, catalog, refusal] of [
+  [
+    "invalid global aliases",
+    "providers: [{id: pool, aliases: [invalid alias]}]",
+    undefined,
+    ["an invalid provider alias", fixAliases],
+  ],
+  ["harness overlays", "harnesses: {codex: {}}"],
+  [
+    "invalid scoped aliases",
+    "providers: [{id: pool, aliases: {codex: 5}}]",
+    undefined,
+    ["invalid provider aliases", fixAliases],
+  ],
+  [
+    "invalid catalog",
+    "",
+    "[invalid]",
+    [
+      "the catalog is not a mapping",
+      "fix the field in catalog.yaml or catalog.local.yaml and retry",
+    ],
+  ],
   ["worktree retirement", "preferences: {worktrees: {retire: auto}}"],
 ] as const) {
-  void test(`unsupported ${name} defers without output or a reviews lock`, (t) => {
+  void test(`no reviews lock for ${refusal === undefined ? "deferred" : "refused"} preflight: ${name}`, (t) => {
     const fx = fixture(t);
     writeFileSync(fx.assets, assets);
     if (catalog) writeFileSync(fx.catalog, catalog);
@@ -160,7 +179,18 @@ for (const [name, assets, catalog] of [
     const before = files();
     const result = fx.node(options);
     assert.deepEqual(files(), before);
-    assert.deepEqual(result, { exitCode: 77, stdout: "", stderr: "" });
+    assert.equal(readFileSync(fx.ledger, "utf8"), fx.row);
+    if (refusal === undefined) {
+      assert.deepEqual(result, { exitCode: 77, stdout: "", stderr: "" });
+    } else {
+      const [reason, action] = refusal;
+      assert.equal(result.exitCode, 1, result.stderr);
+      assert.equal(result.stdout, "");
+      assert.ok(
+        result.stderr.includes(`TypeError: reviewer selection: ${reason}\naction: ${action}\n`),
+        result.stderr,
+      );
+    }
   });
 }
 
