@@ -40,13 +40,13 @@ function readConditions(raw: YamlValue | undefined): Map<Condition, string[]> | 
     if (!Object.hasOwn(CONDITIONS, key)) return undefined;
     const condition = key as Condition;
     const choices: readonly string[] = CONDITIONS[condition];
-    if (
-      !Array.isArray(list) ||
-      !list.length ||
-      !list.every((value): value is string => typeof value === "string" && choices.includes(value))
-    )
-      return undefined;
-    when.set(condition, list);
+    if (!Array.isArray(list) || list.length === 0) return undefined;
+    const accepted: string[] = [];
+    for (const value of list) {
+      if (typeof value !== "string" || !choices.includes(value)) return undefined;
+      accepted.push(value);
+    }
+    when.set(condition, accepted);
   }
   return when;
 }
@@ -57,17 +57,20 @@ function currentGrant(entry: YamlMap, until: YamlValue | undefined, now: Now): b
 }
 
 function readGrant(entry: YamlValue, now: Now): Grant | undefined {
-  const map = entry instanceof Map ? entry : new Map([["target", entry]]);
-  const target = map.get("target");
+  if (typeof entry === "string" && PROVIDER_ID.test(entry))
+    return { target: entry, tier: "fast", when: new Map() };
+  if (!(entry instanceof Map)) return undefined;
+  const target = entry.get("target");
   if (typeof target !== "string" || !PROVIDER_ID.test(target)) return undefined;
-  const tier = map.has("tier") ? map.get("tier") : "fast";
+  const tier = entry.has("tier") ? entry.get("tier") : "fast";
   if (tier !== "fast" && tier !== "ultrafast") return undefined;
-  const until = map.get("until");
-  if (until === "next-reset" && map.has("bound")) deferNow("a pending grant");
-  if ([...map.keys()].some((key) => !["target", "tier", "until", "when"].includes(key)))
+  const until = entry.get("until");
+  if (until === "next-reset" && entry.has("bound")) deferNow("a pending grant");
+  if ([...entry.keys()].some((key) => !["target", "tier", "until", "when"].includes(key)))
     return undefined;
-  const when = readConditions(map.get("when"));
-  if (when === undefined || (map.has("until") && !currentGrant(map, until, now))) return undefined;
+  const when = readConditions(entry.get("when"));
+  if (when === undefined || (entry.has("until") && !currentGrant(entry, until, now)))
+    return undefined;
   return { target, tier, when };
 }
 
@@ -90,7 +93,7 @@ function mismatch(grant: Grant, task: Task): string | undefined {
 function multiplier(catalog: YamlMap, pool: YamlMap, provider: string, canonical: string) {
   const probe = inferProbe(pool, canonical);
   if (probe === UNPROVEN) deferNow("a fast service tier");
-  const backend = probe?.get("kind");
+  const backend = probe instanceof Map ? probe.get("kind") : undefined;
   const quirks = catalog.get("quirks");
   if (!(quirks instanceof Map)) return undefined;
   for (const key of [provider, canonical, backend]) {

@@ -262,8 +262,8 @@ export function requireRankScalars(
   }
   // The untracked select ranker evaluates these grants against the actual call.
   if (selectParity && prefs instanceof Map && prefs.has("approved_fast")) {
-    const copy = new Map(prefs);
-    copy.delete("approved_fast");
+    const copy: YamlMap = new Map();
+    for (const [key, value] of prefs) if (key !== "approved_fast") copy.set(key, value);
     checked.set("preferences", copy);
   }
   return checked;
