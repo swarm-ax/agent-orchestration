@@ -498,7 +498,7 @@ for (const [name, model, effort, prefs, exit] of [
           expected,
         );
       } else {
-        assert.match(result.stdout, /^error: override target is not eligible\n/);
+        assert.ok(result.stdout.startsWith("error: override target is not eligible\n"));
         assert.equal(readFileSync(box.ledger, "utf8"), "");
       }
     }));

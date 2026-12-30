@@ -343,7 +343,7 @@ for (const [name, file, kind, withAssets, exit] of [
       );
       assert.ifError(oracle.error);
       assert.equal(oracle.status, exit, oracle.stdout + oracle.stderr);
-      if (exit === 1) assert.match(oracle.stdout, /policy --check/);
+      if (exit === 1) assert.ok(oracle.stdout.includes("policy --check"));
       const answer = dispatchSliceA("select", argv, {
         cwd: sandbox,
         repoRoot: withAssets ? sandbox : "",
