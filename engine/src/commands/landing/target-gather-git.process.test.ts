@@ -159,7 +159,9 @@ const path = (root: string) => on(x, { root, state: { base_ref: "main", base: x.
 
 const title =
   "arguments and output Node cannot pass to Git as Python does defer; the rest match real Git";
-void test(title, { skip }, () => {
+void test(title, (t) => {
+  // capability: Git must support the files ref format
+  if (skip !== false) return t.skip(skip);
   const differ: Op[] = [
     branch("\ud800"),
     branch("a\u0000b"),

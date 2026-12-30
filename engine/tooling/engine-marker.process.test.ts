@@ -344,6 +344,99 @@ void test("a land-queue batch of two engine PRs is checked against origin/main",
   }
 });
 
+void test("a sealed batch holds exactly the marker of its engine, whatever its pull requests carried", (t) => {
+  const root = initFixtureRepo(t);
+  const dir = "skills/agent-orchestration/engine-changes";
+  writeFiles(root, { [`${dir}/${"a".repeat(16)}`]: "" });
+  git(root, "add", ".");
+  git(root, "commit", "-qm", "legacy marker on main");
+  const base = git(root, "rev-parse", "HEAD");
+  const branch = (name: string, files: Record<string, string>) => {
+    git(root, "checkout", "-qb", name, base);
+    writeFiles(root, files);
+    git(root, "add", ".");
+    git(root, "commit", "-qm", name);
+  };
+  branch("pr/one", {
+    "engine/src/main.ts": 'export const main = () => "one";\n',
+    [`${dir}/${"1".repeat(16)}`]: "",
+  });
+  branch("pr/two", { "engine/src/native.ts": "void 2;\n", [`${dir}/${"2".repeat(16)}`]: "" });
+  branch("pr/docs", { "docs/one.md": "one\n" });
+  branch("pr/rules", { "engine/tooling/engine-source-hash.ts": "export const rules = 2;\n" });
+
+  const land = (...names: string[]) => {
+    git(root, "checkout", "-q", "--detach", base);
+    for (const name of names) git(root, "merge", "-q", "--no-ff", "-m", name, name);
+  };
+  const seal = (files: Record<string, string>) => {
+    rmSync(join(root, dir), { recursive: true, force: true });
+    writeFiles(root, files);
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", "seal");
+  };
+  const marker = (name: string) => ({ [`${dir}/${name}`]: "" });
+  const full = () => evaluateMarker(root, { baseRef: base }).headFullHash;
+  const check = () =>
+    runEngineMarker(root, { check: true, mergeGroup: true, baseRef: base, headRef: "HEAD" });
+  const rejected = /must hold only .*engine-changes\/[0-9a-f]{64}, as an empty file/u;
+  const notSeal = /is not a seal/u;
+
+  for (const names of [["pr/one", "pr/two"], ["pr/one"], ["pr/docs"]]) {
+    land(...names);
+    const hash = full();
+    seal(marker(hash));
+    assert.deepEqual(check(), { exitCode: 0, output: "" }, names.join());
+  }
+
+  const cases: [string, (hash: string) => Record<string, string>, RegExp][] = [
+    ["another hash", () => marker("b".repeat(64)), rejected],
+    ["short name", (hash) => marker(hash.slice(0, 16)), rejected],
+    ["second marker", (hash) => ({ ...marker(hash), ...marker("c".repeat(64)) }), rejected],
+    ["one byte outside", (hash) => ({ ...marker(hash), "README.md": "x" }), notSeal],
+    ["non-empty marker", (hash) => ({ [`${dir}/${hash}`]: "x" }), notSeal],
+    ["non-hex name", () => marker("not-hex"), notSeal],
+  ];
+  for (const [label, files, message] of cases) {
+    land("pr/one", "pr/two");
+    seal(files(full()));
+    const checked = check();
+    assert.equal(checked.exitCode, 1, label);
+    assert.match(checked.output, message, label);
+  }
+  land("pr/one", "pr/two");
+  rmSync(join(root, dir), { recursive: true, force: true });
+  mkdirSync(join(root, dir), { recursive: true });
+  symlinkSync("../SKILL.md", join(root, dir, full()));
+  git(root, "add", "-A");
+  git(root, "commit", "-qm", "symlink seal");
+  assert.match(check().output, notSeal);
+
+  land("pr/rules", "pr/one");
+  seal(marker("d".repeat(64)));
+  assert.equal(check().exitCode, 0);
+  land("pr/rules", "pr/one");
+  seal(marker("d".repeat(16)));
+  assert.equal(check().exitCode, 1);
+
+  for (const names of [["pr/one", "pr/two"], ["pr/docs"]]) {
+    const tails: [string, Record<string, string>][] = [
+      ["two seals", marker("e".repeat(64))],
+      ["seal then commit", { "README.md": "late\n" }],
+    ];
+    for (const [label, second] of tails) {
+      land(...names);
+      seal(marker(full()));
+      writeFiles(root, second);
+      git(root, "add", "-A");
+      git(root, "commit", "-qm", label);
+      const checked = check();
+      assert.equal(checked.exitCode, 1, `${names.join()}: ${label}`);
+      assert.match(checked.output, /^malformed batch tail: 2 one-parent commits/u, label);
+    }
+  }
+});
+
 void test("a merge_group batch needs a marker from every engine PR; other shapes keep the single range", (t) => {
   const root = initFixtureRepo(t);
   const base = git(root, "rev-parse", "HEAD");

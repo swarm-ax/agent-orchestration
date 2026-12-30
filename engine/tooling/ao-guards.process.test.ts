@@ -79,6 +79,10 @@ const engineCases = {
     "import { createServer } from 'node:http';\ncreateServer().listen(0);\n",
     "import { createServer } from 'node:http';\ncreateServer().listen(3000);\n",
   ),
+  "swarmready/no-skipped-node-tests": timingCase(
+    "import test from 'node:test';\nvoid test('fixture', () => {});",
+    "import test from 'node:test';\nvoid test.skip('fixture', () => {});",
+  ),
   "swarmready/no-wall-clock-assertions": timingCase(
     "import assert from 'node:assert/strict';\nassert.equal(1, 1);\n",
     "import assert from 'node:assert/strict';\nconst start = Date.now();\nassert.ok(Date.now() - start < 100);\n",
@@ -106,10 +110,6 @@ const timingCases = {
   "test-timing/no-real-time-sleeps": timingCase(
     "queueMicrotask(callback);",
     "setTimeout(callback, 10);",
-  ),
-  "test-timing/no-skipped-node-tests": timingCase(
-    "import test from 'node:test';\ntest('fixture', () => {});",
-    "import test from 'node:test';\ntest.skip('fixture', () => {});",
   ),
   "test-timing/no-unit-child-processes": timingCase(
     "import { existsSync } from 'node:fs';",
@@ -146,6 +146,14 @@ void test("engine lint policy covers new source files", (t) => {
               "assert.ok(Date.now() - start < 100);\n",
           },
         },
+        {
+          files: {
+            "leaf.test.ts":
+              "import test from 'node:test';\n" +
+              "// oxlint-disable-next-line swarmready/no-skipped-node-tests -- fixture\n" +
+              "test.skip('fixture', () => {});\n",
+          },
+        },
         ...rules.map((rule) => ({
           files: { "leaf.ts": `// oxlint-disable-next-line ${rule} -- fixture\n${leaf}` },
         })),
@@ -157,7 +165,7 @@ void test("engine lint policy covers new source files", (t) => {
         },
         { files: { "leaf.ts": "/* oxlint-disable */\n" } },
         { files: { "leaf.ts": "/* eslint-disable */\n" } },
-        { files: { "leaf.ts": "/* eslint-disable-line\n test-timing/no-skipped-node-tests */\n" } },
+        { files: { "leaf.ts": "/* eslint-disable-line\n swarmready/no-skipped-node-tests */\n" } },
         {
           files: { "leaf.ts": "// eslint-disable-next-line swarmready/descriptor-lock-identity\n" },
         },

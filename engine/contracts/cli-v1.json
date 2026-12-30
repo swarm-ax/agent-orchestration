@@ -835,6 +835,7 @@
       "--full",
       "--idempotency-key",
       "--now",
+      "--path",
       "--repo",
       "--repo-dir",
       "--retire"

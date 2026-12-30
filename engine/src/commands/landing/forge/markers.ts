@@ -6,7 +6,7 @@ import { pythonRegex } from "../../../parity/regex.ts";
 import { Defer } from "../../review/report-text.ts";
 import type { LandArgs } from "../command.ts";
 import { PyOSError, PyUnicodeError, PyValueError } from "./errors.ts";
-import { pyDumps } from "./executable.ts";
+import { pyDumps, pyDumpsCompact } from "./executable.ts";
 import { isDict, isList } from "./py-json.ts";
 import type { PyJson, PyObject } from "./py-json.ts";
 import { at, byCodePoint, pyEq, pyStr, pyTruthy } from "./py-value.ts";
@@ -39,6 +39,10 @@ function sortKeys(value: PyJson): PyJson {
 
 /** `json.dumps(value, sort_keys=True)`. */
 export const sortedDumps = (value: PyJson): string => pyDumps(sortKeys(value));
+
+/** SHA-256 of `json.dumps(value, sort_keys=True, separators=(",", ":"))`. */
+export const sortedCompactDigest = (value: PyJson): string =>
+  sha256(pyDumpsCompact(sortKeys(value)));
 
 const lone = (code = 0) => code >= 0xd800 && code <= 0xdfff;
 

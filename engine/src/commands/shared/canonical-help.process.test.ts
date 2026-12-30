@@ -26,7 +26,6 @@ const commands = [
   "report",
   "scope",
   "usage",
-  "worktrees",
 ] as const;
 // `--idempotency-key` and friends are parsed but hidden from help; the contract records them.
 const hidden: Record<(typeof commands)[number], readonly string[]> = {
@@ -39,7 +38,6 @@ const hidden: Record<(typeof commands)[number], readonly string[]> = {
   report: ["--idempotency-key"],
   scope: ["--idempotency-key", "--ledger", "--now"],
   usage: ["--idempotency-key", "--ledger", "--now"],
-  worktrees: ["--idempotency-key"],
 };
 const flagPattern = pythonRegex("--[a-z-]+", "g");
 const columns = pythonRegex(" {2,}");
@@ -112,4 +110,13 @@ const refused: readonly (readonly [string, readonly string[], string])[] = [
 void test("other forms have no canonical help", () => {
   for (const [command, argv, reason] of refused)
     assert.equal(canonicalHelp(command, argv), undefined, reason);
+});
+
+void test("worktrees help lists the engine-only command's flags, as cli-v1.json records them", () => {
+  const listed = (canonicalHelp("worktrees", ["--help"]) ?? "")
+    .split("\n")
+    .filter((line) => line.startsWith("  -"))
+    .flatMap((line) => line.trim().split(columns, 1)[0]?.match(flagPattern) ?? [])
+    .filter((flag) => flag !== "--help");
+  assert.deepEqual([...new Set([...listed, "--idempotency-key"])].sort(), contract.orch.worktrees);
 });

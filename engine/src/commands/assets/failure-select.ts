@@ -1,10 +1,10 @@
 import { isAscii } from "../../commands-dispatch/pycompat.ts";
 import { trimNoBom as pyStrip } from "../../plan-catalog/queries.ts";
-export { isAscii, pyStrip };
+export { pyStrip };
 import { pythonRegex } from "../../parity/regex.ts";
 import { stripUrlCredentials } from "../../plan-catalog/ref-credentials.ts";
 import { helpText } from "../shared/help.ts";
-import { deferNow, finish, handled } from "../shared/result.ts";
+import { finish, handled } from "../shared/result.ts";
 import { shellWords } from "../shared/shell-words.ts";
 import type { FailureEnv } from "./failure-args.ts";
 
@@ -182,8 +182,10 @@ function validSwitch(
   // Argparse treats a short help cluster (like -hx) as help, even if its tail contains '='.
   if (attached && (!word.startsWith("-h") || word.startsWith("-h="))) return false;
   if (name === "--help") {
-    const text = helpText("select", ["--help"], env);
-    if (text === undefined) deferNow("--select help output needs Python for this environment");
+    const text =
+      helpText("select", ["--help"], env) ??
+      helpText("select", ["--help"], { LANG: "C.UTF-8" }) ??
+      "usage: orch select [options]\n";
     finish({
       status: "handled",
       exitCode: 1,

@@ -180,45 +180,45 @@ const expired = JSON.stringify({
   token_sha256: "0".repeat(64),
 });
 
-void describe(
-  "an audit write that fails changes no lease",
-  { skip: !ULIMIT && "ulimit -f is unavailable in bash here, so these cases did not run" },
-  () => {
-    for (const [size, how] of [
-      [1024, "fails outright"],
-      [1000, "is cut short"],
-    ] as const)
-      void test(`a takeover whose audit append ${how} leaves the lease and the log as they were`, () => {
-        const { dir, done } = scratch();
-        try {
-          mkdirSync(dir, { mode: 0o700 });
-          const { state, audit } = turnPaths(dir, RESOURCE);
-          writeFileSync(state, expired + "\n");
-          writeFileSync(audit, padded(size));
-          const out = limited(`turn.acquireTurn(${JSON.stringify(request(dir))})`);
-          assert.ok(out.startsWith(`TurnError: could not write the audit log ${audit}`), out);
-          assert.equal(readFileSync(state, "utf8"), expired + "\n");
-          assert.equal(readFileSync(audit, "utf8"), padded(size), "no torn row is left behind");
-        } finally {
-          done();
-        }
-      });
-
-    void test("a failed turn whose audit append fails keeps its lease", () => {
+void describe("an audit write that fails changes no lease", () => {
+  for (const [size, how] of [
+    [1024, "fails outright"],
+    [1000, "is cut short"],
+  ] as const)
+    void test(`a takeover whose audit append ${how} leaves the lease and the log as they were`, (t) => {
+      // capability: the shell must support file size limits
+      if (!ULIMIT) return t.skip("ulimit -f is unavailable in bash here");
       const { dir, done } = scratch();
       try {
-        const held = acquireTurn(request(dir));
-        assert.ok("turn" in held);
+        mkdirSync(dir, { mode: 0o700 });
         const { state, audit } = turnPaths(dir, RESOURCE);
-        writeFileSync(audit, padded(1024));
-        const out = limited(
-          `turn.releaseTurn(${JSON.stringify(held.turn)}, "failed", null, Date.now())`,
-        );
+        writeFileSync(state, expired + "\n");
+        writeFileSync(audit, padded(size));
+        const out = limited(`turn.acquireTurn(${JSON.stringify(request(dir))})`);
         assert.ok(out.startsWith(`TurnError: could not write the audit log ${audit}`), out);
-        assert.ok(existsSync(state), "Python's order: audit first, then remove the lease");
+        assert.equal(readFileSync(state, "utf8"), expired + "\n");
+        assert.equal(readFileSync(audit, "utf8"), padded(size), "no torn row is left behind");
       } finally {
         done();
       }
     });
-  },
-);
+
+  void test("a failed turn whose audit append fails keeps its lease", (t) => {
+    // capability: the shell must support file size limits
+    if (!ULIMIT) return t.skip("ulimit -f is unavailable in bash here");
+    const { dir, done } = scratch();
+    try {
+      const held = acquireTurn(request(dir));
+      assert.ok("turn" in held);
+      const { state, audit } = turnPaths(dir, RESOURCE);
+      writeFileSync(audit, padded(1024));
+      const out = limited(
+        `turn.releaseTurn(${JSON.stringify(held.turn)}, "failed", null, Date.now())`,
+      );
+      assert.ok(out.startsWith(`TurnError: could not write the audit log ${audit}`), out);
+      assert.ok(existsSync(state), "Python's order: audit first, then remove the lease");
+    } finally {
+      done();
+    }
+  });
+});

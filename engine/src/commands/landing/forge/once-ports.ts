@@ -47,3 +47,4 @@ export interface OneCallInput {
   /** Where `a._admission_path` keeps the admitted range. */
   readonly admission: Admission;
 }
+export { adviceAfterMerge } from "./receipt-closing.ts";

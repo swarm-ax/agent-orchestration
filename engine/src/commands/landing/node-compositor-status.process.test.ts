@@ -144,7 +144,7 @@ void test("differential: --operation queue and --status with global provider ali
       // The merge stands: unreadable assets cost the advice, never the exit code.
       assert.ok(got.status === "handled", JSON.stringify(got));
       assert.equal(got.exitCode, 0);
-      assert.ok(got.stdout.endsWith("; inspect worktrees with orch.py worktrees\n"), got.stdout);
+      assert.ok(got.stdout.endsWith("; inspect worktrees with orch worktrees\n"), got.stdout);
       assert.deepEqual(files(), before);
     }
   } finally {
