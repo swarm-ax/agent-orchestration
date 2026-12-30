@@ -225,7 +225,7 @@ export function planHold({ plan, base, head }: Overlap, a: Args, at: HoldAt): Pl
     const key = ad.repoKey(at.declared);
     const own = at.aliases.get(key) ?? key;
     const names = new Set([own]);
-    for (const [name, target] of at.aliases) if (target === own) names.add(name);
+    for (const name of at.aliases.keys()) if (at.aliases.get(name) === own) names.add(name);
     const sorted = [...names].sort(ad.compareCodePoints);
     data.push("verified projects: " + sorted.map(ad.shellQuote).join(", "));
   }
