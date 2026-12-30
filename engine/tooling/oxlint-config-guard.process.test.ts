@@ -75,6 +75,10 @@ function fixture(t: import("node:test").TestContext): { root: string; config: Co
     symlinkSync(join(engine, name), join(root, "engine", name), "dir");
   const config = JSON.parse(readFileSync(join(engine, ".oxlintrc.json"), "utf8")) as Config;
   writeFileSync(join(root, "engine/.oxlintrc.json"), JSON.stringify(config));
+  // The guard lists the TypeScript program; the symlinked tooling stays out of it.
+  writeFileSync(join(root, "engine/tsconfig.json"), '{"include":["*.ts","src/**/*.ts"]}');
+  mkdirSync(join(root, "engine/src"));
+  writeFileSync(join(root, "engine/src/main.ts"), "export const main = 1;\n");
   commit(root);
   return { root, config };
 }
@@ -172,4 +176,17 @@ void test("guard rejects anything that hides a tracked source from oxlint type-c
     assert.ok(result.stderr.includes("Oxlint skips") && result.stderr.includes(source), pattern);
     rmSync(join(root, file));
   }
+});
+
+void test("guard rejects a TypeScript program file outside what oxlint lints", (t) => {
+  const { root } = fixture(t);
+  writeFileSync(join(root, "shared.d.ts"), "export interface Shared { name: MissingType }\n");
+  writeFileSync(
+    join(root, "engine/src/main.ts"),
+    'import type { Shared } from "../../shared";\nexport const main: Shared[] = [];\n',
+  );
+  commit(root);
+  const result = run(root, guard);
+  assert.equal(result.status, 1);
+  assert.ok(result.stderr.includes("not type-check them: shared.d.ts."), result.stderr);
 });

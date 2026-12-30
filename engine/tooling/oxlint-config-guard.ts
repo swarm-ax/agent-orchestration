@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, join, relative, resolve, sep } from "node:path";
 
 // Provisional until swarm-ax/swarmready#304 (nested configs) and swarm-ax/swarmready#305 (type options).
 const root = execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim();
@@ -43,24 +43,35 @@ for (const option of ["typeAware", "typeCheck"] as const) {
 if (JSON.stringify(config.ignorePatterns) !== '["**/node_modules/**"]')
   throw new Error('engine/.oxlintrc.json: set ignorePatterns to ["**/node_modules/**"].');
 // Oxlint names the files it will lint; git's reading of ignore rules differs (e.g. braces).
-const linted = new Set(
-  execFileSync(
+const engineDir = join(root, "engine");
+function listFiles(bin: string, ...args: string[]): string[] {
+  return execFileSync(
     process.execPath,
-    [join(import.meta.dirname, "../node_modules/oxlint/bin/oxlint"), "--debug=files", "."],
-    { cwd: join(root, "engine"), encoding: "utf8", maxBuffer: 8 * 1024 * 1024 },
+    [join(import.meta.dirname, "../node_modules", bin), ...args],
+    { cwd: engineDir, encoding: "utf8", maxBuffer: 8 * 1024 * 1024 },
   )
     .split(/\r?\n/u)
-    .map((path) => `engine/${path.replaceAll("\\", "/")}`),
+    .filter(Boolean)
+    .map((path) => resolve(engineDir, path));
+}
+const linted = new Set(listFiles("oxlint/bin/oxlint", "--debug=files", "."));
+// The TypeScript program also reaches files outside engine/ through imports.
+const program = listFiles("tsrs/bin/tsrs", "--listFilesOnly").filter(
+  (path) => !path.endsWith(".json"),
 );
-const skipped = execFileSync("git", ["-C", root, "ls-files", "-z", "--cached", "--", "engine/"], {
+const tracked = execFileSync("git", ["-C", root, "ls-files", "-z", "--cached", "--", "engine/"], {
   encoding: "utf8",
 })
   .split("\0")
-  .filter((path) => /\.[cm]?[jt]sx?$/u.test(path) && !path.includes("/node_modules/"))
-  .filter((path) => !linted.has(path) && existsSync(join(root, path)));
+  .filter((path) => /\.[cm]?[jt]sx?$/u.test(path))
+  .map((path) => join(root, path))
+  .filter((path) => existsSync(path));
+const skipped = [...new Set([...tracked, ...program])]
+  .filter((path) => !path.split(sep).includes("node_modules") && !linted.has(path))
+  .map((path) => relative(root, path));
 if (skipped.length)
   throw new Error(
-    `Oxlint skips these tracked sources, so it does not type-check them: ${skipped.join(", ")}. Remove the matching .gitignore or .eslintignore rule.`,
+    `Oxlint skips these sources, so it does not type-check them: ${skipped.join(", ")}. Remove the matching .gitignore or .eslintignore rule, or keep imported sources under engine/.`,
   );
 
 const allowed = new Map<string, string>();
