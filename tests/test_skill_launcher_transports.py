@@ -141,6 +141,19 @@ class NodeOnlyTransports(unittest.TestCase):
                 self.assertEqual(res.returncode, 0, f"{engine}/{cmd}: {res.stderr}")
                 self.assertEqual(res.stdout.strip(), f"python:{self.scripts / 'orch.py'} {cmd}")
 
+    def test_rpc_without_node26_still_reaches_the_native_engine(self):
+        self._put_bundle()
+        self._put_node("v22.14.0")
+        self._put_python()
+        native = self.tmp / "native" / "orch"
+        native.parent.mkdir()
+        native.write_text('#!/bin/sh\nprintf "native:%s\\n" "$*"\n')
+        native.chmod(0o755)
+        for engine in ("ts", "hybrid"):
+            res = self._run("--rpc", extra_env={"AO_ENGINE": engine, "AO_BIN_PATH": str(native)})
+            self.assertEqual(res.returncode, 0, f"{engine}: {res.stderr}")
+            self.assertEqual(res.stdout.strip(), "native:--rpc")
+
     def test_no_node26_refuses_with_allow_python_zero_or_without_python(self):
         self._put_bundle()
         self._put_node("v22.14.0")

@@ -1039,6 +1039,8 @@ node_only_dispatch() {
     run_node_exec node_only "$@"
   fi
   if [ "${AO_ALLOW_PYTHON:-}" != 0 ] && has_python; then
+    # Python serves --rpc from the engine's bridge.py, not orch.py: the usual dispatch reaches it.
+    if [ "$_cmd" = --rpc ]; then bundle=; return 0; fi
     python_cli "$@"
   fi
   if ! "$_has_entry"; then
