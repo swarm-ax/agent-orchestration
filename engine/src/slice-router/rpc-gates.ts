@@ -44,7 +44,9 @@ export function rpcMutation(
   const handler = rpcHandler(command);
   let gate;
   try {
-    gate = gateCall(command, argv, caller, (name, args) => handler(name, args, { cwd, route }));
+    gate = gateCall(command, argv, caller, (name, args, invocation) =>
+      handler(name, args, { cwd, route: { ...route, env: invocation.env } }),
+    );
   } catch {
     return;
   }

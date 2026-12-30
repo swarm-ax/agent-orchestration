@@ -100,6 +100,12 @@ export function gateCall(
     command === "land-check"
       ? landing(argv, ns, caller)
       : (previous) => (stands(command, ns, caller) ? previous : undefined);
+  // Archive reads can publish summaries without taking a ledger lock. Keep the
+  // admission probe read-only and leave the caller's cache policy for execution.
+  const probe = () =>
+    beforeEffects(() =>
+      run(command, argv, { ...caller, env: { ...caller.env, AO_LEDGER_CACHE: "0" } }),
+    );
   const refuse = () => {
     throw new Error("a stored result is checked without writing");
   };
@@ -109,7 +115,7 @@ export function gateCall(
     ),
     run: (ledger) => (forge ? undefined : first(() => run(command, argv, caller), ledger)),
     // A forge call is Python's, and none of it may be tried ahead of the store.
-    ...(forge ? {} : { probe: () => beforeEffects(() => run(command, argv, caller)) }),
+    ...(forge ? {} : { probe }),
     revalidate: (previous, range) =>
       previous.status !== 0 || !given(ns.ref)
         ? previous
