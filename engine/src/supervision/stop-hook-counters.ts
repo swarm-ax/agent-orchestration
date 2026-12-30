@@ -1,4 +1,5 @@
 // Best-effort atomic counters (lock-serialized) and safe regular-file config reads for `orch hook stop`.
+import { createHash } from "node:crypto";
 import {
   closeSync,
   constants,
@@ -17,6 +18,9 @@ import { parseInstant } from "./text.ts";
 
 const MAX_ASSETS_BYTES = 1024 * 1024;
 const MAX_COUNTERS_BYTES = 64 * 1024;
+const CONTINUATION_COOLDOWN_MS = 30 * 60_000;
+// A digest and timestamp per entry fit under the existing 64 KiB read limit.
+const MAX_RECENT_CONTINUATIONS = 512;
 const LOCK_WAIT_MS = 1000;
 const LOCK_STALE_MS = 5000;
 const SLEEPER = new Int32Array(new SharedArrayBuffer(4));
@@ -27,9 +31,11 @@ interface Counters {
   snapshot_failures: number;
   continuations_emitted: number;
   last_invocation_at: string | null;
+  recent_continuations: Record<string, unknown>;
 }
 
-export type HookOutcome = "fast_exit" | "snapshot_failure" | "continuation" | "quiet";
+export type Continuation = { id: string; path: string; bytes: Buffer };
+type HookOutcome = "fast_exit" | "snapshot_failure" | "quiet" | Continuation;
 
 const emptyCounters = (): Counters => ({
   invocations: 0,
@@ -37,6 +43,7 @@ const emptyCounters = (): Counters => ({
   snapshot_failures: 0,
   continuations_emitted: 0,
   last_invocation_at: null,
+  recent_continuations: {},
 });
 
 export function readBytes(path: string): Uint8Array | undefined {
@@ -72,6 +79,7 @@ function readCounters(path: string): Counters {
     if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return emptyCounters();
     const row = raw as Record<string, unknown>;
     const stamp = row.last_invocation_at;
+    const recent = row.recent_continuations;
     return {
       invocations: safeCount(row.invocations),
       fast_exits: safeCount(row.fast_exits),
@@ -79,13 +87,17 @@ function readCounters(path: string): Counters {
       continuations_emitted: safeCount(row.continuations_emitted),
       last_invocation_at:
         typeof stamp === "string" && parseInstant(stamp) !== undefined ? stamp : null,
+      recent_continuations:
+        typeof recent === "object" && recent !== null && !Array.isArray(recent)
+          ? (recent as Record<string, unknown>)
+          : {},
     };
   } catch {
     return emptyCounters();
   }
 }
 
-function writeCounters(path: string, counters: Counters): void {
+function writeCounters(path: string, counters: Counters): boolean {
   const tmp = `${path}.${process.pid}.${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}.tmp`;
   try {
     const fd = openSync(tmp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
@@ -95,12 +107,14 @@ function writeCounters(path: string, counters: Counters): void {
       closeSync(fd);
     }
     renameSync(tmp, path);
+    return true;
   } catch {
     try {
       rmSync(tmp, { force: true });
     } catch {
       // Best-effort cleanup; never affect hook output.
     }
+    return false;
   }
 }
 
@@ -132,22 +146,48 @@ function acquireLock(lockPath: string): boolean {
   }
 }
 
-export function recordOutcome(path: string, nowIso: string, outcome: HookOutcome): void {
+/** Claim a continuation and count it in the same locked update. */
+export function recordOutcome(path: string, nowIso: string, outcome: HookOutcome): boolean {
   const lockPath = `${path}.lock`;
   try {
     mkdirSync(dirname(path), { recursive: true });
   } catch {
-    return;
+    return false;
   }
-  if (!acquireLock(lockPath)) return;
+  if (!acquireLock(lockPath)) return false;
   try {
     const next = readCounters(path);
+    const now = Date.parse(nowIso);
+    for (const [key, stamp] of Object.entries(next.recent_continuations)) {
+      if (
+        key.length !== 64 ||
+        typeof stamp !== "number" ||
+        !Number.isSafeInteger(stamp) ||
+        now - stamp >= CONTINUATION_COOLDOWN_MS
+      ) {
+        delete next.recent_continuations[key];
+      }
+    }
     next.invocations += 1;
+    let claimed = false;
     if (outcome === "fast_exit") next.fast_exits += 1;
     else if (outcome === "snapshot_failure") next.snapshot_failures += 1;
-    else if (outcome === "continuation") next.continuations_emitted += 1;
+    else if (typeof outcome === "object") {
+      const key = createHash("sha256")
+        .update(JSON.stringify([outcome.path, outcome.id]))
+        .update(outcome.bytes)
+        .digest("hex");
+      if (
+        !Object.hasOwn(next.recent_continuations, key) &&
+        Object.keys(next.recent_continuations).length < MAX_RECENT_CONTINUATIONS
+      ) {
+        next.recent_continuations[key] = now;
+        next.continuations_emitted += 1;
+        claimed = true;
+      }
+    }
     next.last_invocation_at = nowIso;
-    writeCounters(path, next);
+    return writeCounters(path, next) && claimed;
   } finally {
     try {
       rmSync(lockPath, { force: true });
