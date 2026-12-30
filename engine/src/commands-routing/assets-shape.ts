@@ -195,8 +195,10 @@ function checkableGroups(projected: YamlMap, groups: YamlValue | undefined): voi
       checkable.push(group);
       continue;
     }
-    const copy = new Map(group);
-    copy.delete("models");
+    const copy: YamlMap = new Map();
+    group.forEach((value, key) => {
+      if (key !== "models") copy.set(key, value);
+    });
     checkable.push(copy);
   }
   projected.set("groups", checkable);
