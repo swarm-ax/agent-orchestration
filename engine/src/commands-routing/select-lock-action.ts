@@ -11,6 +11,7 @@ function procText(path: string, max = 4096): string | undefined {
   return textOf(readBounded(path, max), max)?.trim();
 }
 
+/** @public Exported for the short-read regression test with a synthetic lock table. */
 export function readLockTable(path: string): string | undefined {
   const max = 1 << 20;
   const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
