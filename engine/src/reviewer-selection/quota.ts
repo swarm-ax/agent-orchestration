@@ -79,16 +79,14 @@ function zoneOffset(zone: string): number | undefined {
 }
 
 function timeOf(date: DatePart, offset: number | undefined): number | undefined {
-  if (date.rest === "")
-    return offset === undefined ? undefined : date.ms + (date.endOfDay ? DAY - 1000 : 0) - offset;
   const time = TIME.exec(date.rest);
   if (time === null || (time.groups?.["gap"] !== undefined && (time[5]?.length ?? 6) < 6))
     return invalidTimestamp("an unsupported clock spelling");
   const [h, m, s] = [Number(time[1]), Number(time[3] ?? 0), Number(time[4] ?? 0)];
   const millis = fraction(time[5]);
-  const atMidnight = h === 24 && m === 0 && s === 0 && millis === 0;
-  if (h > 24 || (h === 24 && !atMidnight) || m > 59 || s > 59) return undefined;
-  if (atMidnight && new Date(date.ms + DAY).getUTCFullYear() > 9999) return undefined;
+  if (h > 24 || m > 59 || s > 59) return undefined;
+  if (h === 24 && (m + s + millis > 0 || new Date(date.ms + DAY).getUTCFullYear() > 9999))
+    return undefined;
   const tz = time.groups?.["zone"];
   const zone = tz === undefined ? offset : zoneOffset(tz);
   return zone === undefined ? undefined : date.ms + (h * 3600 + m * 60 + s) * 1000 + millis - zone;
@@ -97,7 +95,9 @@ function timeOf(date: DatePart, offset: number | undefined): number | undefined 
 function isoTime(text: string, offset?: number): number | undefined {
   const normalized = text.endsWith("Z") ? `${text.slice(0, -1)}+00:00` : text;
   const date = datePart(normalized);
-  return date === undefined ? undefined : timeOf(date, offset);
+  if (date === undefined) return undefined;
+  if (date.rest !== "") return timeOf(date, offset);
+  return offset === undefined ? undefined : date.ms + (date.endOfDay ? DAY - 1000 : 0) - offset;
 }
 
 /** `parse_time(s, now)`: malformed text has no reset; an exhausted scope then stays exhausted. */
