@@ -250,6 +250,25 @@ await runCases([
     },
   },
   {
+    name: "milestone relay state uses Unicode casefold matching Python",
+    args: ["lifecycle", "p.md", "--event-file", "e.json", ...NOW],
+    files: {
+      "p.md": boundPlan([
+        `| a | First | blocked: Straße | #1 | no | t-2 | {"t-2": "t3"} |  |  |  |`,
+      ]),
+      "p.md.dispatch.json": JSON.stringify(launchBound),
+      "e.json": JSON.stringify({
+        item: "a",
+        worker: "t-2",
+        harness: "t3",
+        run_id: "run-1",
+        kind: "milestone",
+        event_id: "ev-casefold",
+        state: "blocked: STRASSE",
+      }),
+    },
+  },
+  {
     name: "multi-event snapshot containing milestone defers with zero writes",
     args: ["lifecycle", "p.md", "--snapshot", "s.json", ...NOW],
     files: {
@@ -504,3 +523,72 @@ void test("milestone leaves plan untouched when pre-write receipt fails under ul
     rmSync(tsBox.dir, { recursive: true, force: true });
   }
 });
+
+for (const [label, applied, extraFiles, home, reason] of [
+  [
+    "unapplied+policy",
+    false,
+    { "AGENTS.md": '## Orchestration\n\n- Supervision: {"report_progress": "always"}\n' },
+    {},
+    "repository policy overrides Supervision options",
+  ],
+  [
+    "unapplied+unknown",
+    false,
+    {},
+    { "assets.yaml": "preferences:\n  supervision:\n    report_progress: unknown\n" },
+    "supervision.report_progress needs Python",
+  ],
+  [
+    "applied+policy",
+    true,
+    { "AGENTS.md": '## Orchestration\n\n- Supervision: {"report_progress": "always"}\n' },
+    {},
+    "repository policy overrides Supervision options",
+  ],
+  [
+    "applied+unknown",
+    true,
+    {},
+    { "assets.yaml": "preferences:\n  supervision:\n    report_progress: unknown\n" },
+    "supervision.report_progress needs Python",
+  ],
+] as const) {
+  void test(`milestone replay defers read-only on supervision config (${label})`, () => {
+    const args = ["lifecycle", "p.md", "--event-file", "e.json", ...NOW];
+    const book = {
+      ...launchBound,
+      [conflictKey]: { ...conflictBook[conflictKey], ...(applied ? { applied: true } : {}) },
+    };
+    const box = build({
+      name: `r1-${label}`,
+      args,
+      files: {
+        "p.md": boundPlan([
+          `| a | First | in progress | #1 | no | t-2 | {"t-2": "t3"} | old |  |  |`,
+        ]),
+        "p.md.dispatch.json": JSON.stringify(book),
+        "e.json": JSON.stringify(conflictEvent),
+        ...extraFiles,
+      },
+      home: { "assets.yaml": "{}\n", ...home },
+    });
+    try {
+      const before = [tree(box.home), tree(box.work)];
+      const ts = guardDefer(["item", ...args], () =>
+        runPlansItem(args, {
+          cwd: box.work,
+          assetsPath: join(box.home, "assets.yaml"),
+          home: box.home,
+          repoRoot: box.work,
+          env: { PATH: process.env.PATH ?? "", AO_HOST_ID: "fixture" },
+        }),
+      );
+      assert.equal(ts.status, "defer", JSON.stringify(ts));
+      assert.equal(ts.reason, reason, JSON.stringify(ts));
+      assert.deepEqual([tree(box.home), tree(box.work)], before);
+    } finally {
+      rmSync(box.dir, { recursive: true, force: true });
+    }
+  });
+}

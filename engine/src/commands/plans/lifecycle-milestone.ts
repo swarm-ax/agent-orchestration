@@ -1,4 +1,5 @@
 import { pythonRegex } from "../../parity/regex.ts";
+import { casefold } from "../../plan-catalog/states.ts";
 import { handled } from "../shared/result.ts";
 import { dump, save, type Book, type Receipt } from "./completion-receipts.ts";
 import { OWNER_RE } from "./dispatch-selection.ts";
@@ -49,8 +50,7 @@ const milestoneLines = (key: string, report: boolean, action: string): string[] 
   "action: " + action,
 ];
 const relayState = (state: string, blocked: boolean): string =>
-  (blocked ? state : (state.split(":", 1)[0] ?? state))
-    .toLowerCase()
+  casefold(blocked ? state : (state.split(":", 1)[0] ?? state))
     .trim()
     .replaceAll(SPACES, " ");
 
@@ -176,6 +176,7 @@ export function decideMilestone(
   now: m.Now,
   deps: MilestoneDeps,
 ): Edit {
+  const alwaysReport = progressAlways(env, host.assets);
   const { layout, extra, row, request } = match;
   const current = rowFields(match);
   const prior = book[event.key];
@@ -188,7 +189,7 @@ export function decideMilestone(
       };
     record = prior;
   } else {
-    const made = makeRecord(match, current, event, book, host, progressAlways(env, host.assets));
+    const made = makeRecord(match, current, event, book, host, alwaysReport);
     if (made.record === undefined) return { result: handled(1, ["action: " + made.refusal]) };
     record = made.record;
     before = dump(book);
