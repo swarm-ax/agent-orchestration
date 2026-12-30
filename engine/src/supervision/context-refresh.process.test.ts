@@ -50,7 +50,12 @@ function fixture(t: TestContext, assets?: string) {
     file,
     caps,
     prepare: (payload = {}, vars: NodeJS.ProcessEnv = {}, owned = [file]) => {
-      const env = { ...vars, HOME: home, XDG_STATE_HOME: state };
+      const env = {
+        AO_CONTEXT_AUTO_REFRESH: "on",
+        ...vars,
+        HOME: home,
+        XDG_STATE_HOME: state,
+      };
       return prepareContextRefresh(
         { assetsPath, cwd: home, home, env },
         contextSignals(env, { session_id: "t-owner", ...payload }, "claude"),
@@ -88,6 +93,24 @@ const claudeCalls = (count: number): string =>
       message: { usage: { input_tokens: 160_000 } },
     }),
   ).join("\n") + "\n";
+
+void test("refresh stays off unless AO_CONTEXT_AUTO_REFRESH is exactly on", (t) => {
+  const box = fixture(t);
+  const signals = [
+    { context_tokens: 360_000 },
+    { turns_since_refresh: 99 },
+    { bytes_since_refresh: 999_999 },
+    { harness_warning: true },
+  ];
+  for (const value of [undefined, "", "off", "0", "false", "ON", "1"]) {
+    for (const payload of signals) {
+      const refresh = box.prepare(payload, { AO_CONTEXT_AUTO_REFRESH: value });
+      assert.equal(refresh, undefined, `${value} ${JSON.stringify(payload)}`);
+    }
+  }
+  assert.equal(existsSync(join(box.home, "state")), false);
+  assert.equal(box.prepare({ harness_warning: true })?.prepared, true);
+});
 
 void test("a truncated Claude tail refreshes when the call count is unknown", (t) => {
   const box = fixture(t);

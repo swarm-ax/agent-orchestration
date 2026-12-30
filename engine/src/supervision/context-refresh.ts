@@ -198,6 +198,8 @@ export function prepareContextRefresh(
   ownedPlans: () => readonly string[],
   now: string,
 ): ContextRefresh | undefined {
+  // Opt-in gate for every caller. It comes first so that a disabled refresh touches nothing.
+  if (host.env.AO_CONTEXT_AUTO_REFRESH !== "on") return undefined;
   const { thread, transcript, harnessWarning, turnsSinceRefresh } = signals;
   if (thread === undefined) return undefined;
   if (
