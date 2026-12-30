@@ -3,7 +3,6 @@
 import { writeSync } from "node:fs";
 
 import { captureDispatch, type Captured } from "../dispatcher.ts";
-import { splitLeadingHarness } from "./bridge-discovery.ts";
 import { deferHealthNote, failureNote, discoveryOutput, deferredRefusal } from "./failure-note.ts";
 import {
   LockMeter,
@@ -36,6 +35,7 @@ import {
   wireAssets,
   type ReadBytes,
 } from "./wire-assets.ts";
+import { invocation, rootAnswer } from "./wire-root.ts";
 import { resetWrite, writeGuard } from "./wrote.ts";
 
 /** What the running executable is: the native binary has no Node, the Node source has no native. */
@@ -376,15 +376,25 @@ function gate(
 }
 
 function bridgeCall(
+  original: readonly string[],
   argv: readonly string[],
   command: string,
   shadow: boolean,
   options: WireOptions,
   ctx: { env: Env; cwd: string; read: ReadBytes },
 ): ReturnType<BridgeHook> {
-  if (options.beforeRun === undefined || command === "check" || (command === "select" && !shadow))
-    return { status: "run", argv: [...argv], pythonPrefix: undefined };
-  return options.beforeRun(argv, { ...ctx, stdout: options.stdout, stderr: options.stderr });
+  // Discovery caches the original call for fallback. Only Python replays its prefix.
+  const bridged =
+    options.beforeRun === undefined || command === "check" || (command === "select" && !shadow)
+      ? { status: "run" as const, argv: [...original], pythonPrefix: undefined }
+      : options.beforeRun(original, { ...ctx, stdout: options.stdout, stderr: options.stderr });
+  const offset = original.length - argv.length;
+  if (bridged.status === "exit" || offset === 0) return bridged;
+  return {
+    status: "run",
+    argv: bridged.argv.slice(offset),
+    pythonPrefix: [...(bridged.pythonPrefix ?? []), ...original.slice(0, offset)],
+  };
 }
 
 /** Routing drops the router's warnings; the one a removed command leaves is worth showing. */
@@ -393,18 +403,9 @@ function warnStaleOverride(warnings: readonly string[], options: WireOptions): v
     write(options.stderr, process.stderr, `warning: ${WORKTREES_OVERRIDE}\n`);
 }
 
-function policyInvocation(argv: readonly string[]): { argv: readonly string[]; harness?: string } {
-  const [flag, value, command] = argv;
-  if (flag?.startsWith("--harness=") === true && value === "policy")
-    return { argv: argv.slice(1), harness: flag.slice("--harness=".length) };
-  if (flag === "--harness" && value !== undefined && !value.startsWith("-") && command === "policy")
-    return { argv: argv.slice(2), harness: value };
-  return { argv };
-}
-
 async function withoutPython(original: readonly string[], options: WireOptions): Promise<number> {
-  const { argv, harness } = policyInvocation(original);
-  const env = options.env ?? process.env;
+  const parsed = invocation(original, options.env ?? process.env);
+  const { argv, env, cmd, subArgv, globalHarness } = parsed;
   const cwd = options.cwd ?? process.cwd();
   const encoding = encodingProblem(original, env);
   if (encoding !== undefined) return refuse(options, encoding);
@@ -416,10 +417,8 @@ async function withoutPython(original: readonly string[], options: WireOptions):
   }
   const path = knownAssetsPath(env);
   const read = options.read ?? readFile;
-  const { cmd, subArgv, globalHarness } = splitLeadingHarness(argv);
-  const usageEnv =
-    globalHarness === undefined ? env : { ...env, AGENT_ORCHESTRATION_HARNESS: globalHarness };
-  const pre = usageBeforeConfig(cmd ?? "", subArgv, usageEnv, cwd, path ?? "", read);
+  const pre =
+    rootAnswer(parsed) ?? usageBeforeConfig(cmd ?? "", subArgv, env, cwd, path ?? "", read);
   if (pre?.status === "handled") {
     write(options.stdout, process.stdout, pre.stdout);
     write(options.stderr, process.stderr, pre.stderr);
@@ -428,14 +427,14 @@ async function withoutPython(original: readonly string[], options: WireOptions):
   const loaded = wireAssets(path, read);
   if ("error" in loaded) return refuse(options, loaded.error);
   const route = routeContext(loaded.assets, env, options);
-  const chosen = routeCommand(argv[0] ?? "", route);
+  const chosen = routeCommand(cmd ?? "", route);
   warnStaleOverride(chosen.warnings, options);
   if (chosen.runtime === "unavailable") return refuse(options, chosen.reason);
   const result = await answer(argv, options, {
     route,
     env,
     cwd,
-    policyHarness: harness,
+    policyHarness: globalHarness,
     answers: true,
     shadow: false,
     held: "",
@@ -455,19 +454,28 @@ export async function runPorted(
   options: WireOptions,
 ): Promise<number | undefined> {
   if (options.allowPython === false) return withoutPython(argv, options);
-  const command = argv[0];
   const started = Date.now();
-  const env = options.env ?? process.env;
-  const follow = command === undefined ? undefined : options.follow?.get(command);
-  if (command === undefined || (!ported.has(command) && follow === undefined)) return undefined;
+  const base = options.env ?? process.env;
+  const parsed = invocation(argv, base);
+  const { cmd: command, env, globalHarness } = parsed;
+  const root = rootAnswer(parsed);
   const read = options.read ?? readFile;
-  const loaded = optedIn(argv, env, read, options);
+  if (root) {
+    if (optedIn(argv, base, read, options) === undefined) return undefined;
+    write(options.stdout, process.stdout, root.stdout);
+    write(options.stderr, process.stderr, root.stderr);
+    return root.exitCode;
+  }
+  if (command === undefined) return undefined;
+  const follow = options.follow?.get(command);
+  if (!ported.has(command) && follow === undefined) return undefined;
+  const loaded = optedIn(argv, base, read, options);
   if (loaded === undefined) return undefined;
   const hybrid = loaded.engine === "hybrid";
   const cwd = options.cwd ?? process.cwd();
   const followed = follow !== undefined;
   const lockMeter = new LockMeter();
-  const call = gate(argv, options, {
+  const call = gate(parsed.argv, options, {
     env,
     cwd,
     hybrid,
@@ -481,7 +489,7 @@ export async function runPorted(
     record({ defer: held });
     return undefined;
   }
-  const bridged = bridgeCall(argv, command, shadow, options, { env, cwd, read });
+  const bridged = bridgeCall(argv, parsed.argv, command, shadow, options, { env: base, cwd, read });
   if (bridged.status === "exit") return bridged.code;
   const { argv: runArgv, pythonPrefix: py } = bridged;
   if (ported.has(command)) {
@@ -489,7 +497,14 @@ export async function runPorted(
     warnStaleOverride(routeCommand(command, route).warnings, options);
     // Only `hybrid` records.
     if (hybrid) route.lockMeter = lockMeter;
-    const handled = await answer(runArgv, options, { route, env, cwd, py, ...call });
+    const handled = await answer(runArgv, options, {
+      route,
+      env,
+      cwd,
+      py,
+      policyHarness: globalHarness,
+      ...call,
+    });
     if (handled !== undefined) return handled;
   }
   return follow?.(runArgv.slice(1), { env, cwd, read, stderr: options.stderr ?? note }, py);
