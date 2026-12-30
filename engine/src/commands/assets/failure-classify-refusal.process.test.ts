@@ -406,28 +406,47 @@ await test("refusalStep and handleRefusalFailure match Python differentially (re
     full: true,
   });
 
+  const customHome = join(box.dir, "custom-host-home");
+  const hostDir = join(customHome, ".local/state/agent-orchestration");
+  mkdirSync(hostDir, { recursive: true });
+  writeFileSync(join(hostDir, "host-id"), "bad host id\n");
+  const customTsLedger = join(customHome, "ts.jsonl");
+  const customPyLedger = join(customHome, "py.jsonl");
+
   const pyOut = pyJson(
-    `import argparse, contextlib, datetime, io, json, sys
+    `import argparse, contextlib, datetime, io, json, os, sys
 sys.path.insert(0, sys.argv[1])
 import orch, orch_failure
 cfg = json.loads(sys.argv[2])
 now = datetime.datetime.fromisoformat(cfg["now"])
-def run(provider, run_id, family, full=False):
+def run(provider, run_id, family, full=False, ledger=None):
     orch._FULL = full
     a = argparse.Namespace(provider=provider, model="claude-opus-5-5", run_id=run_id, select=None, long_running=False, assets=cfg["assets"])
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        rc = orch_failure._refusal_failure(orch, a, cfg["ledger"], cfg["dir"], {}, now, "item-1", {"error_excerpt": "refused", "error_hash": "h1"}, family, True, repo="demo", role="implementer", capped=True)
+        rc = orch_failure._refusal_failure(orch, a, ledger or cfg["ledger"], cfg["dir"], {}, now, "item-1", {"error_excerpt": "refused", "error_hash": "h1"}, family, True, repo="demo", role="implementer", capped=True)
     return {"rc": rc, "stdout": buf.getvalue()}
-print(json.dumps({
+results = {
     "first": run("claude", "run-1", "anthropic"),
     "replay": run("claude", "run-1", "anthropic"),
     "mismatch": run("codex", "run-1", "anthropic"),
     "second": run("claude", "run-2", "anthropic"),
     "third": run("codex", "run-3", "openai"),
     "full": run("claude", "run-1", "anthropic", True),
-}))`,
-    { now: NOW_ISO, ledger: pyLedger, assets: box.assetsPath, dir: box.dir },
+}
+os.environ.pop("AO_HOST_ID", None)
+os.environ.pop("XDG_STATE_HOME", None)
+os.environ["HOME"] = cfg["custom_home"]
+results["custom_host"] = run("claude", "run-1", "anthropic", ledger=cfg["custom_ledger"])
+print(json.dumps(results))`,
+    {
+      now: NOW_ISO,
+      ledger: pyLedger,
+      assets: box.assetsPath,
+      dir: box.dir,
+      custom_home: customHome,
+      custom_ledger: customPyLedger,
+    },
   ) as Record<string, { rc: number; stdout: string }>;
 
   for (const [label, tsRes, pyRes] of [
@@ -485,19 +504,27 @@ print(json.dumps({
     "defer",
   );
   assert.equal(existsSync(refusalsLockPath(badVerLedger)), false);
-  const noHostHome = join(box.dir, "no-host-home");
-  mkdirSync(join(noHostHome, ".local/state/agent-orchestration"), { recursive: true });
-  writeFileSync(join(noHostHome, ".local/state/agent-orchestration/host-id"), "bad host id\n");
-  const noHostLedger = join(noHostHome, "ledger.jsonl");
-  assert.equal(
-    handleRefusalFailure({
-      ...baseInput,
-      ledgerReal: noHostLedger,
-      env: { ...box.env, env: { ...box.env.env, HOME: noHostHome } },
-    }).status,
-    "defer",
+  const expectedHost = pyOut.custom_host;
+  assert.ok(expectedHost !== undefined);
+  const actualHost = handleRefusalFailure({
+    ...baseInput,
+    ledgerReal: customTsLedger,
+    env: { ...box.env, env: { ...box.env.env, HOME: customHome } },
+  });
+  assert.equal(actualHost.status, "handled", JSON.stringify(actualHost));
+  assert.deepEqual(
+    [actualHost.exitCode, actualHost.stdout, actualHost.stderr],
+    [expectedHost.rc, expectedHost.stdout, ""],
   );
-  assert.equal(existsSync(refusalsLockPath(noHostLedger)), false);
+  const hostRow = (path: string) => {
+    const row = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+    assert.equal(row.host_id, "bad host id");
+    delete row.skill_version;
+    delete row.idempotency_key;
+    return row;
+  };
+  assert.deepEqual(hostRow(customTsLedger), hostRow(customPyLedger));
+  assert.equal(readFileSync(join(hostDir, "host-id"), "utf8"), "bad host id\n");
 
   // scanRefusals handles provider_given: null identically to omitted (F1)
   const nullGivenLedger = join(box.home, "null-given.jsonl");
