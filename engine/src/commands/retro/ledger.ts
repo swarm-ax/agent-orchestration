@@ -7,7 +7,6 @@ export type Row = Readonly<Record<string, unknown>>;
 
 const HUGE_INT = pythonRegex(String.raw`[0-9]{4000}`);
 const NOT_JSON = pythonRegex(String.raw`NaN|Infinity`);
-const NESTED = pythonRegex(String.raw`(?:[\[{][^\[{]*){200}`);
 const ISSUE_NUMBER = pythonRegex(String.raw`^[1-9][0-9]*\Z`);
 
 export const get = (row: Row, key: string): unknown =>
@@ -27,6 +26,15 @@ function decode(line: string): unknown {
   }
 }
 
+/** 200 opening brackets or more: counted, since a backtracking pattern is slow on long ledgers. */
+function nested(line: string): boolean {
+  let count = 0;
+  for (const bracket of ["[", "{"])
+    for (let at = line.indexOf(bracket); at >= 0; at = line.indexOf(bracket, at + 1))
+      if (++count >= 200) return true;
+  return false;
+}
+
 /** The JSON objects of the ledger in order; Python skips every other line the same way. */
 function parseRows(text: string): Row[] {
   if (text.includes("\r")) deferNow("ledger has carriage returns");
@@ -34,7 +42,8 @@ function parseRows(text: string): Row[] {
   if (lines.at(-1) === "") lines.pop();
   const rows: Row[] = [];
   for (const line of lines) {
-    if (HUGE_INT.test(line) || NESTED.test(line)) deferNow("row needs Python json");
+    if ((line.length >= 4000 && HUGE_INT.test(line)) || (line.length >= 200 && nested(line)))
+      deferNow("row needs Python json");
     const value = decode(line);
     if (typeof value === "object" && value !== null && !Array.isArray(value))
       rows.push(value as Row);
@@ -51,6 +60,13 @@ function* rowsOf(ledger: string, events?: readonly string[]): Generator<Row> {
       if (events === undefined || (typeof row.event === "string" && events.includes(row.event)))
         yield row;
     }
+  }
+}
+
+/** Every row of every segment with its position among all ledger lines, as Python counts them. */
+export function* positionedRows(ledger: string): Generator<readonly [number, Row]> {
+  for (const { pos, text } of ledgerLines(ledger, { stable: true })) {
+    for (const row of parseRows(text)) yield [pos, row];
   }
 }
 
@@ -100,7 +116,7 @@ export function sameClaim(open: Row | undefined, row: Row): boolean {
 }
 
 /** `set(row["deferred"] or [])` raises for numbers and nested values: that is a Python crash. */
-function checkDeferred(row: Row): void {
+export function checkDeferred(row: Row): void {
   const value = get(row, "deferred");
   const scalar = (item: unknown): boolean => item === null || typeof item !== "object";
   if (value === undefined || value === null || typeof value === "string") return;
@@ -113,7 +129,7 @@ export function openRetro(rows: readonly Row[], repo: string): Row | undefined {
   return retroWindow(rows, repo).open;
 }
 
-export function retroWindow(
+function retroWindow(
   rows: readonly Row[],
   repo: string,
 ): { open: Row | undefined; since: unknown } {
