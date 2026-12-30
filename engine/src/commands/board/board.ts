@@ -149,7 +149,7 @@ function boardReport(parsed: ReturnType<typeof parseArgs>, env: BoardEnv): Selec
   const assetsSeen = stampOf(assetsFile);
   const real = !absent(assetsFile);
   const assets = real ? requireRealHost(env, parsed) : undefined;
-  if (!real) requireQuietHost(env, pdir);
+  if (!real) requireQuietHost(env, pdir, parsed.flags.has("--reconcile"));
   const refused = refusal(parsed, flag, pdir);
   if (refused !== undefined) return refused;
   const extras =

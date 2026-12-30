@@ -53,6 +53,7 @@ type Fixture = {
   assets?: string;
   cache?: string;
   ledger?: string;
+  archivedLedger?: string;
   nudges?: string;
   forgeLock?: string;
   nudgesKind?: "dir" | "symlink";
@@ -80,6 +81,8 @@ function runPair(args: string[], fixture: Fixture) {
         mode: 0o600,
       });
     if (fixture.ledger !== undefined) writeFileSync(join(home, "ledger.jsonl"), fixture.ledger);
+    if (fixture.archivedLedger !== undefined)
+      writeFileSync(join(home, "ledger.jsonl.archive-0000000000000001"), fixture.archivedLedger);
     if (fixture.nudgesKind === "dir") mkdirSync(join(home, "plans", ".board-nudges.json"));
     else if (fixture.nudgesKind === "symlink") {
       const target = join(home, "nudges-target.json");
@@ -312,6 +315,35 @@ function assertCleanDefer(args: string[], fixture: Fixture, name: string): void 
   assert.equal(res.tsCache, fixture.cache, `${name}: cache must not be written`);
   assert.equal(res.tsLockExists, false, `${name}: lock file must not be created`);
 }
+
+void test("reconciliation defers on forge evidence in a ledger archive without assets", () => {
+  const repos = ["example/alpha", "example/beta", "example/gamma", "example/delta"];
+  const res = runPair(["--reconcile", "--now", NOW], {
+    plans: Object.fromEntries(
+      repos.map((repo, i) => [`plan-${i}.md`, plan(repo, [row("a1", "pending", "")])]),
+    ),
+    archivedLedger:
+      JSON.stringify({
+        ts: "2026-03-19T00:00:00+00:00",
+        event: "friction",
+        signature: "synthetic-signal",
+        issue: "example/alpha#42",
+      }) + "\n",
+  });
+  assert.equal(res.pyRes.status, 0, res.pyRes.stderr);
+  assert.deepEqual(
+    res.pyRes.stdout
+      .split("\n")
+      .filter((line) => line.startsWith("note: forge reconciliation incomplete for ")),
+    [...repos.sort(), "example/alpha#42"].map(
+      (ref) => `note: forge reconciliation incomplete for ${ref}`,
+    ),
+  );
+  assert.deepEqual(res.tsRes, {
+    status: "defer",
+    reason: "board reconciliation of ledger segments without assets needs Python",
+  });
+});
 
 function assertParity(args: string[], fixture: Fixture, name: string) {
   const res = runPair(args, fixture);
