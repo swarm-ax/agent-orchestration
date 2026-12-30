@@ -227,6 +227,30 @@ const DEFER_CASES: readonly {
     yaml: "providers: [{id: pool-a, aliases: 42}]\n",
     argv: ["pool-a", "resets in 2h"],
   },
+  {
+    name: "unquoted Arabic-Indic numerals ٤٢ (two rows) + pool-a",
+    yaml: "providers:\n  - id: ٤٢\n  - id: ٤٢\n  - id: pool-a\n    status: ok\n",
+    argv: ["pool-a", "resets in 2h"],
+    pyRc: 0,
+  },
+  {
+    name: 'quoted Arabic-Indic numerals "٤٢" / "٤٢" (non-Latin-1 > 0xff)',
+    yaml: 'providers:\n  - id: "٤٢"\n  - id: "٤٢"\n',
+    argv: ["pool-a", "resets in 2h"],
+    pyRc: 1,
+  },
+  {
+    name: "non-Latin-1 casefold mismatch pool-\\ua7cf / pool-\\ua7ce",
+    yaml: "providers:\n  - id: pool-\ua7cf\n  - id: pool-\ua7ce\n",
+    argv: ["pool-\ua7cf", "resets in 2h"],
+    pyRc: 0,
+  },
+  {
+    name: "non-Latin-1 repr escape pool-\\ua7ce / POOL-\\ua7ce",
+    yaml: "providers:\n  - id: pool-\ua7ce\n  - id: POOL-\ua7ce\n",
+    argv: ["pool-\ua7ce", "resets in 2h"],
+    pyRc: 1,
+  },
 ];
 
 for (const tc of DEFER_CASES) {
