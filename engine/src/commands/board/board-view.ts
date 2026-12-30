@@ -13,7 +13,7 @@ import {
   width,
 } from "../../supervision/text.ts";
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
-import type { Parsed } from "./args.ts";
+import { contextAdvisory } from "./board-advisories.ts";
 import { answersOf, type Asked } from "./board-answers.ts";
 import { itemDecisions, withProposal, type Proposal } from "./board-decisions.ts";
 import {
@@ -33,7 +33,7 @@ import {
   type OwnerOpts,
 } from "./owner-delivery.ts";
 import { absent, legacySnapshot, type BoardEnv } from "./sandbox.ts";
-import { checkBoardCaller, clock } from "./state.ts";
+import { checkBoardCaller, clock, type Parsed } from "./state.ts";
 
 const STALE_HOURS = 24;
 const CLOSE_AFTER_DAYS = 2;
@@ -173,6 +173,7 @@ type Ctx = {
   full: boolean;
   folded: StatePrefixes | undefined;
   page: RenderPage | undefined;
+  contextNote?: (() => string | undefined) | undefined;
   rec?: ReconcileResult | undefined;
   nudge?: NudgeState | undefined;
 };
@@ -511,6 +512,19 @@ export function planBoard(
       (plan) => plan.span && !plan.closed && (owner === undefined || plan.owner === owner.mine),
     )
     .map((plan) => status(ctx, plan, join(pdir, plan.slug + ".md")));
+  if (publish === undefined) {
+    ctx.contextNote = () =>
+      contextAdvisory(
+        env,
+        all
+          .filter((plan) => plan.span && !plan.closed)
+          .map((plan) => ({
+            owner: plan.owner,
+            path: join(pdir, plan.slug + ".md"),
+          })),
+        nowIso,
+      );
+  }
   if (reconcile === undefined) {
     guardNudges(ctx, views);
   }
@@ -946,6 +960,11 @@ function reportExtraNotes(ctx: Ctx, alertNote: string | undefined): string[] {
   return notes;
 }
 
+function localContextNotes(ctx: Ctx): string[] {
+  const note = ctx.contextNote?.();
+  return note === undefined ? [] : [note];
+}
+
 function report(
   ctx: Ctx,
   pdir: string,
@@ -978,7 +997,7 @@ function report(
   const nOwner = pending.length - commands.size;
   const closing = views.filter((view) => closeDue(ctx, view)).map((view) => view.plan.slug);
   const alertRead = readAlertAction(ctx, pdir, views, alertHook);
-  const extraNotes = reportExtraNotes(ctx, alertRead.note);
+
   // Compute deferrable report text before emitting or publishing so no write precedes a deferral.
   const ageLines = prepareTextReport(ctx, views, rows);
   const skipOwnerSideEffects = publish !== undefined && owner?.ackVersion === undefined;
@@ -996,6 +1015,8 @@ function report(
     alertRead.action,
     ov,
   );
+  const contextNotes = localContextNotes(ctx);
+  const extraNotes = [...reportExtraNotes(ctx, alertRead.note), ...contextNotes];
   const projection = buildProjection(
     ctx,
     all,
@@ -1050,7 +1071,7 @@ function report(
     ageLines,
     nOwner,
     advisory,
-    health,
+    { ...health, lines: [...health.lines, ...contextNotes] },
     alertLines,
     alertRead.note,
     exported?.notes ?? [],
