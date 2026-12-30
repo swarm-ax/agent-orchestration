@@ -182,10 +182,16 @@ void test("the sessions command receives the repo as argv and its timeout or fai
   const command = (mode: string) => JSON.stringify([process.execPath, stub, mode, userdata]);
   assert.equal(probe(fx, [], command("ok")).snapshot.complete, true);
   for (const mode of ["fail", "invalid", "timeout"]) {
+    if (mode === "timeout") fx.env.AO_WORKTREES_SESSIONS_TIMEOUT_MS = "1000";
     const { snapshot, stderr } = probe(fx, [], command(mode));
     failed(snapshot);
-    if (mode === "timeout") assert.ok(stderr.includes("exporter timed out"), stderr);
+    if (mode === "timeout")
+      assert.ok(stderr.includes("after 1000 ms; raise AO_WORKTREES_SESSIONS_TIMEOUT_MS"), stderr);
   }
+  fx.env.AO_WORKTREES_SESSIONS_TIMEOUT_MS = "soon";
+  const invalid = probe(fx, [], command("ok"));
+  failed(invalid.snapshot);
+  assert.ok(invalid.stderr.includes("set AO_WORKTREES_SESSIONS_TIMEOUT_MS"), invalid.stderr);
   failed(probe(fx, [], "not argv").snapshot);
   fx.exportSessions([]);
   assert.equal(probe(fx, fileArgs(fx), command("fail")).snapshot.complete, true);

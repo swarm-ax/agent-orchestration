@@ -109,6 +109,15 @@ const passed = [
   "T3_USERDATA_DIR",
 ];
 
+const timeoutEnv = "AO_WORKTREES_SESSIONS_TIMEOUT_MS";
+
+function exportTimeoutMs(): number {
+  const value = Number(process.env[timeoutEnv] ?? "60000");
+  if (!Number.isInteger(value) || value <= 0 || value > 2_147_483_647)
+    throw new Error(`set ${timeoutEnv} to a positive number of milliseconds and rerun`);
+  return value;
+}
+
 function exportSessions(dir: string, command: string, threads: string[]): string {
   const action = `fix ${sessionsCommandEnv} (a JSON argv array) and rerun`;
   let argv: string[];
@@ -118,6 +127,7 @@ function exportSessions(dir: string, command: string, threads: string[]): string
   } catch {
     throw new Error(action);
   }
+  const timeoutMs = exportTimeoutMs();
   const env: NodeJS.ProcessEnv = {};
   for (const key of passed) env[key] = process.env[key];
   const [file = "", ...args] = argv;
@@ -127,11 +137,14 @@ function exportSessions(dir: string, command: string, threads: string[]): string
     {
       cwd: dir,
       env,
-      timeoutMs: 5_000,
+      timeoutMs,
       maxBytes: 8 * 1024 * 1024,
     },
   );
-  if (result.errorCode === "ETIMEDOUT") throw new Error(`exporter timed out; ${action}`);
+  if (result.errorCode === "ETIMEDOUT")
+    throw new Error(
+      `exporter timed out after ${String(timeoutMs)} ms; raise ${timeoutEnv} and rerun`,
+    );
   if (result.status !== 0 || result.errorCode !== undefined)
     throw new Error(`exporter failed; ${action}`);
   if (result.stdout.includes("\ufffd")) throw new Error(`unreadable exporter output; ${action}`);
@@ -298,7 +311,7 @@ export function runOwnership(args: string[]): number {
     if (values.help === true) {
       process.stdout.write(`${usage}
 Plans and ledger are read alongside assets. An active plan item needs a Branch or path, unless a valid export lists all its threads. Active sessions and open ledger runs under 24 h old without a locator protect unattributed checkouts. Sessions require a complete, repository-scoped export less than 15 minutes old.
-Use --sessions-file PATH to preview a saved export. For retirement, set ${sessionsCommandEnv} to a JSON argv array that produces a fresh observation on each call. The exporter receives --repo-dir DIR --json and repeats with --thread-id ID for each missing plan thread.
+Use --sessions-file PATH to preview a saved export. For retirement, set ${sessionsCommandEnv} to a JSON argv array that produces a fresh observation on each call. The exporter receives --repo-dir DIR --json and repeats with --thread-id ID for each missing plan thread. Each call is stopped after ${timeoutEnv} milliseconds (default 60000).
 Sessions export (plain JSON or in data of a successful SwarmReady v1 envelope): {repo, complete, observed_at, sessions: [{id, state, settled?, resumable?, retry?, run?, pendingBackgroundTasks?, checkout?: "none", path?, admin_dir?, branch?, pr?}]}.
 `);
       return 0;
