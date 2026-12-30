@@ -151,3 +151,17 @@ export function repository(dir: string): string {
   const [, host, scpHost, path] = match;
   return `${host ?? scpHost}/${path?.replace(pythonRegex(String.raw`(?:\.git)?/?\Z`), "")}`.toLowerCase();
 }
+
+const networkUrl = pythonRegex(String.raw`^(?:https?|ssh|git)://[^/]+/.+\Z`);
+const unsafeCharacter = pythonRegex(String.raw`[\s\x00-\x1f\x7f-\x9f\ufffd\\@?#]`);
+
+/** Only forward a single, unrevised network URL that is safe to include in argv. */
+export function trustedOrigin(root: string, env: NodeJS.ProcessEnv): string | undefined {
+  const options = { cwd: root, env, timeoutMs: 5_000 };
+  const raw = runGit(spawnTextExec, ["config", "--get-all", "remote.origin.url"], options);
+  if (raw.code !== 0 || !raw.stdout.endsWith("\n")) return undefined;
+  const url = raw.stdout.slice(0, -1);
+  if (unsafeCharacter.test(url) || !networkUrl.test(url) || !URL.canParse(url)) return undefined;
+  const effective = runGit(spawnTextExec, ["remote", "get-url", "--all", "origin"], options);
+  return effective.code === 0 && effective.stdout === raw.stdout ? url : undefined;
+}
