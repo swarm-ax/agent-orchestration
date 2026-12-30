@@ -196,12 +196,20 @@ export function ledgerPath(ledger: string, rotates = false): string {
 }
 
 /** Every check of an append that can defer, for a writer that creates the ledger folder next. */
-export function appendPreflight(real: string): void {
+export function appendPreflight(real: string, rotateAt?: number): void {
   // SQLite needs room for `-journal` after the write lock's path and file name.
   const lock = real + LEDGER_LOCK;
   if (Buffer.byteLength(lock) > 504 || Buffer.byteLength(basename(lock)) > 247)
     deferNow("ledger name is too long for its write lock");
   ledgerPath(real, true);
+  if (
+    rotateAt !== undefined &&
+    rotateAt > 0 &&
+    (lstatSync(real, { throwIfNoEntry: false })?.size ?? 0) >= rotateAt
+  ) {
+    allow(dirname(real), constants.R_OK | constants.W_OK | constants.X_OK);
+    nextArchive(real);
+  }
 }
 
 /** Only ENOENT permits a marked create. Check the returned descriptor in either case. */
@@ -278,13 +286,11 @@ function rotate(real: string, fd: number): number {
 
 /** The ledger, opened under the lock. While it holds no row its directory entry may not be durable
  *  (just created, or left empty by a writer that never synced): sync it before the lock is released. */
-function openLedger(real: string, durable: boolean, rotateAt: number | undefined): number {
+function openLedger(real: string, durable: boolean, rotateAt: number): number {
   requireSingle(real);
   let fd = openPlain(real);
   try {
-    const limit = rotateAt ?? ROTATE_BYTES;
-    if (limit > 0 && fstatSync(fd).size >= limit)
-      fd = rotateAt === undefined ? deferNow("ledger needs rotation") : rotate(real, fd);
+    if (rotateAt > 0 && fstatSync(fd).size >= rotateAt) fd = rotate(real, fd);
     if (fstatSync(fd).size === 0 && durable) syncDirectory(dirname(real));
     return fd;
   } catch (error) {
@@ -323,7 +329,7 @@ const release = (fd: number): void => {
  * under the lock before the ledger is opened (Python's `validate_effect` in `commit`); what it
  * throws leaves the ledger untouched. `ready` runs once the ledger is open, after every check that
  * defers and right before the first byte. A ledger of `rotateAt` bytes or more is archived first (0
- * never rotates); without `rotateAt`, one due to rotate at the default size defers.
+ * never rotates).
  */
 function resolveLine(lineOf: string | (() => string)): string {
   if (typeof lineOf !== "function") return lineOf;
@@ -354,8 +360,8 @@ export function appendLocked(
   real: string,
   durable: boolean,
   decide: () => string | (() => string) | undefined,
-  guard?: () => void,
-  rotateAt?: number,
+  guard: (() => void) | undefined,
+  rotateAt: number,
 ): boolean {
   if (isAbsent(dirname(real))) {
     guard?.();
@@ -383,9 +389,9 @@ export function appendLine(
   real: string,
   lineOf: string | (() => string),
   durable: boolean,
-  guard?: () => void,
-  ready?: () => void,
-  rotateAt?: number,
+  guard: (() => void) | undefined,
+  ready: (() => void) | undefined,
+  rotateAt: number,
   locks?: LedgerLock,
 ): void {
   if (isAbsent(dirname(real))) {

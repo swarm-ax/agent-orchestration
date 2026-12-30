@@ -2,7 +2,13 @@
 // Handles implementer, reviewer, and orchestrator dispatches whose assets require no live probe.
 import { dirname, resolve } from "node:path";
 
-import { buildPayload, reportBriefPreview, slugOf, type BuiltLaunch } from "./launch-build.ts";
+import {
+  buildPayload,
+  launchRotationLimit,
+  reportBriefPreview,
+  slugOf,
+  type BuiltLaunch,
+} from "./launch-build.ts";
 import * as briefs from "./launch-compiled.ts";
 import {
   checkStaticProbe,
@@ -34,12 +40,12 @@ function finishDispatch(
   slug: string,
   env: DispatchEnv,
   options: briefs.BriefOptions,
+  rotationLimit: () => number,
   resumeGate?: string | null,
 ): DispatchResult {
   const { payload, compiled, phaseRef, repoBase } = built;
   const { path: outPath, display } = target;
-  const gate = launchGateLedger(specAbs, env, options.ledger);
-  if (gate?.needsRotation === true) deferNow("ledger needs rotation");
+  const gate = launchGateLedger(specAbs, env, rotationLimit, options.ledger);
   if (gate !== undefined && safeRealPath(gate.realLedger) === safeRealPath(outPath))
     deferNow("ledger path matches payload path");
   const writePayload = (): void => {
@@ -63,7 +69,14 @@ function finishDispatch(
     }
   }
   if (report !== undefined && (report.status === "defer" || report.exitCode !== 0)) return report;
-  const warning = finishLaunchLocks(specAbs, env, options.ledger, options.clock?.stamp, resumeGate);
+  const warning = finishLaunchLocks(
+    specAbs,
+    env,
+    rotationLimit,
+    options.ledger,
+    options.clock?.stamp,
+    resumeGate,
+  );
   if (report !== undefined) {
     if (warning === undefined) return report;
     const actionStart = report.stdout.lastIndexOf("\naction: ") + 1;
@@ -168,12 +181,24 @@ export function dispatchLaunch(
       : checkResumeGate(specAbs, env, options.ledger, () =>
           briefs.launchRepo({ fields, repoDir, env }, assets),
         );
+  const rotationLimit = () => launchRotationLimit(assets);
   const built = buildPayload(
-    { spec, r, assets, fields, slug, repoDir, env, options, specAbs },
+    { spec, r, assets, fields, slug, repoDir, env, options, specAbs, rotationLimit },
     planPath,
     target,
   );
   if (options.printBrief === true) return reportBriefPreview(built, r, env);
   if ("status" in built) return built;
-  return finishDispatch(specAbs, spec, r, built, target, slug, env, options, resumeGate);
+  return finishDispatch(
+    specAbs,
+    spec,
+    r,
+    built,
+    target,
+    slug,
+    env,
+    options,
+    rotationLimit,
+    resumeGate,
+  );
 }

@@ -3,7 +3,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { DatabaseSync } from "node:sqlite";
 
 import { runStatusCommand } from "../commands/assets/status.ts";
-import { appendLocked } from "../commands/ledger/store.ts";
+import { appendLocked, ROTATE_BYTES } from "../commands/ledger/store.ts";
 import { runUsage } from "../commands/ops/usage.ts";
 import { runPlansItem } from "../commands/plans/item.ts";
 import { ledgerEntries } from "../commands/review/ledger-read.ts";
@@ -33,19 +33,25 @@ export function row(ref: string): Record<string, string> {
 
 export function appendDedup(path: string, ref: string, beforeWrite?: () => void): boolean {
   const payload = row(ref);
-  return appendLocked(path, false, () => {
-    const seen = ledgerEntries(path, { strict: true }).some(
-      ([, entry]) =>
-        entry.get("event") === payload.event &&
-        entry.get("repo") === payload.repo &&
-        entry.get("ref") === payload.ref,
-    );
-    if (seen) return undefined;
-    return () => {
-      beforeWrite?.();
-      return JSON.stringify(payload) + "\n";
-    };
-  });
+  return appendLocked(
+    path,
+    false,
+    () => {
+      const seen = ledgerEntries(path, { strict: true }).some(
+        ([, entry]) =>
+          entry.get("event") === payload.event &&
+          entry.get("repo") === payload.repo &&
+          entry.get("ref") === payload.ref,
+      );
+      if (seen) return undefined;
+      return () => {
+        beforeWrite?.();
+        return JSON.stringify(payload) + "\n";
+      };
+    },
+    undefined,
+    ROTATE_BYTES,
+  );
 }
 
 function park(): void {
