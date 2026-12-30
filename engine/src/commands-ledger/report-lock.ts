@@ -268,10 +268,14 @@ export function recordReport(input: ReportWrite): boolean {
       () => {
         // Re-read an existing host-id inside the lock, before the duplicate branch: one removed
         // meanwhile defers instead of being recreated.
+        // An absent one is looked at again too: a file that appeared unusable defers before the
+        // ledger is opened.
         const currentHost =
-          host.value === undefined || (caller.AO_HOST_ID ?? "") !== ""
-            ? host.value
-            : readExistingHostIdValue(caller);
+          host.value === undefined
+            ? prepareHostId(caller).value
+            : (caller.AO_HOST_ID ?? "") !== ""
+              ? host.value
+              : readExistingHostIdValue(caller);
         seen = recordedReport(ledger, repo, event);
         if (missingLock) ensureReportsLock(lock);
         if (seen) return undefined;

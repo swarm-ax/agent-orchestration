@@ -438,109 +438,119 @@ conn.execute("COMMIT")
 conn.close()
 `;
 
-await test("R2: host-id removed while waiting for SQLite write lock defers without recreating it", async () => {
-  const box = sandbox();
-  try {
-    const state = join(box.dir, "state");
-    const hostDir = join(state, "agent-orchestration");
-    const hostIdFile = join(hostDir, "host-id");
-    mkdirSync(hostDir, { recursive: true });
-    writeFileSync(hostIdFile, "initial-host-id\n");
+for (const [name, initial] of [
+  ["R2: host-id removed while waiting for SQLite write lock defers without recreating it", true],
+  ["an empty host-id created while waiting for SQLite write lock defers before the ledger", false],
+] as const) {
+  await test(name, async () => {
+    const box = sandbox();
+    try {
+      const state = join(box.dir, "state");
+      const hostDir = join(state, "agent-orchestration");
+      const hostIdFile = join(hostDir, "host-id");
+      mkdirSync(hostDir, { recursive: true });
+      if (initial) writeFileSync(hostIdFile, "initial-host-id\n");
 
-    const ready = join(box.dir, "lock-ready");
-    const go = join(box.dir, "lock-go");
-    const holder = spawn(
-      "python3",
-      ["-I", "-c", HOLD_SQLITE_LOCK, `${box.ledger}.write.lock.sqlite`, ready, go],
-      { cwd: box.work, env: box.env },
-    );
-    const holderDone = new Promise<number | null>((resolve, reject) => {
-      holder.once("error", reject);
-      holder.once("close", resolve);
-    });
-    await waitForFile(ready);
+      const ready = join(box.dir, "lock-ready");
+      const go = join(box.dir, "lock-go");
+      const holder = spawn(
+        "python3",
+        ["-I", "-c", HOLD_SQLITE_LOCK, `${box.ledger}.write.lock.sqlite`, ready, go],
+        { cwd: box.work, env: box.env },
+      );
+      const holderDone = new Promise<number | null>((resolve, reject) => {
+        holder.once("error", reject);
+        holder.once("close", resolve);
+      });
+      await waitForFile(ready);
 
-    const { AO_HOST_ID: _drop, TZ: _tz, ...baseEnv } = box.env;
-    const childEnv: Record<string, string> = {
-      ...baseEnv,
-      XDG_STATE_HOME: state,
-      ...(process.env.TZ !== undefined ? { TZ: process.env.TZ } : {}),
-    };
-    const driver = `import { runLedgerMutation } from ${JSON.stringify(mutation)};
+      const { AO_HOST_ID: _drop, TZ: _tz, ...baseEnv } = box.env;
+      const childEnv: Record<string, string> = {
+        ...baseEnv,
+        XDG_STATE_HOME: state,
+        ...(process.env.TZ !== undefined ? { TZ: process.env.TZ } : {}),
+      };
+      const driver = `import { runLedgerMutation } from ${JSON.stringify(mutation)};
 const inputs = { cwd: process.cwd(), assetsPath: process.env.AGENT_ORCHESTRATION_ASSETS, env: process.env, skillVersion: "0.0.0" };
 process.stdout.write("PRE_LOCK\\n");
 process.stdout.write(JSON.stringify(runLedgerMutation("report", process.argv.slice(1), inputs)));`;
-    const tsProc = spawn(
-      process.execPath,
-      ["--input-type=module", "-e", driver, "--", "--event", "e-wait", "--kind", "ack"],
-      { cwd: box.work, env: childEnv },
-    );
-    let tsOut = "";
-    let tsErr = "";
-    let preLockResolve!: () => void;
-    let preLockReject!: (error: Error) => void;
-    let preLockDone = false;
-    const preLock = new Promise<void>((resolve, reject) => {
-      preLockResolve = () => {
-        if (!preLockDone) {
-          preLockDone = true;
-          clearTimeout(preLockTimer);
-          resolve();
-        }
-      };
-      preLockReject = (error) => {
-        if (!preLockDone) {
-          preLockDone = true;
-          clearTimeout(preLockTimer);
+      const tsProc = spawn(
+        process.execPath,
+        ["--input-type=module", "-e", driver, "--", "--event", "e-wait", "--kind", "ack"],
+        { cwd: box.work, env: childEnv },
+      );
+      let tsOut = "";
+      let tsErr = "";
+      let preLockResolve!: () => void;
+      let preLockReject!: (error: Error) => void;
+      let preLockDone = false;
+      const preLock = new Promise<void>((resolve, reject) => {
+        preLockResolve = () => {
+          if (!preLockDone) {
+            preLockDone = true;
+            clearTimeout(preLockTimer);
+            resolve();
+          }
+        };
+        preLockReject = (error) => {
+          if (!preLockDone) {
+            preLockDone = true;
+            clearTimeout(preLockTimer);
+            reject(error);
+          }
+        };
+      });
+      const preLockTimer = setTimeout(
+        () => preLockReject(new Error(`PRE_LOCK timeout: ${tsErr}`)),
+        5000,
+      );
+      tsProc.stdout.on("data", (chunk: Buffer) => {
+        tsOut += chunk.toString("utf8");
+        if (tsOut.includes("PRE_LOCK\n")) preLockResolve();
+      });
+      tsProc.stderr.on("data", (chunk: Buffer) => {
+        tsErr += chunk.toString("utf8");
+      });
+      const tsDone = new Promise<number | null>((resolve, reject) => {
+        tsProc.once("error", (error) => {
+          preLockReject(error);
           reject(error);
-        }
-      };
-    });
-    const preLockTimer = setTimeout(
-      () => preLockReject(new Error(`PRE_LOCK timeout: ${tsErr}`)),
-      5000,
-    );
-    tsProc.stdout.on("data", (chunk: Buffer) => {
-      tsOut += chunk.toString("utf8");
-      if (tsOut.includes("PRE_LOCK\n")) preLockResolve();
-    });
-    tsProc.stderr.on("data", (chunk: Buffer) => {
-      tsErr += chunk.toString("utf8");
-    });
-    const tsDone = new Promise<number | null>((resolve, reject) => {
-      tsProc.once("error", (error) => {
-        preLockReject(error);
-        reject(error);
+        });
+        tsProc.once("close", (code) => {
+          preLockReject(new Error(`child exited before PRE_LOCK (${code}): ${tsErr}`));
+          resolve(code);
+        });
       });
-      tsProc.once("close", (code) => {
-        preLockReject(new Error(`child exited before PRE_LOCK (${code}): ${tsErr}`));
-        resolve(code);
-      });
-    });
 
-    try {
-      await preLock;
-      // Give TS time to read the existing host-id and block on SQLITE_BUSY.
-      await new Promise((resolve) => setTimeout(resolve, 150));
-      rmSync(hostIdFile);
+      try {
+        await preLock;
+        // Give TS time to read the existing host-id and block on SQLITE_BUSY.
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        if (initial) rmSync(hostIdFile);
+        else writeFileSync(hostIdFile, "");
+      } finally {
+        writeFileSync(go, "");
+      }
+
+      assert.equal(await holderDone, 0);
+      assert.equal(await tsDone, 0, tsErr);
+      const jsonOut = tsOut.replace("PRE_LOCK\n", "");
+      const actual = JSON.parse(jsonOut) as Run;
+      assert.equal(actual.status, "defer", jsonOut);
+      assert.equal(actual.reason, "host id needs Python");
+      assert.equal(existsSync(hostIdFile), !initial, "must not recreate host-id");
+      assert.equal(existsSync(`${hostIdFile}.lock`), false, "must not create host-id.lock");
+      assert.equal(
+        existsSync(`${box.ledger}.reports.lock`),
+        false,
+        "must not create .reports.lock",
+      );
+      assert.equal(bytes(box), null, "must not write ledger");
     } finally {
-      writeFileSync(go, "");
+      rmSync(box.dir, { recursive: true, force: true });
     }
-
-    assert.equal(await holderDone, 0);
-    assert.equal(await tsDone, 0, tsErr);
-    const jsonOut = tsOut.replace("PRE_LOCK\n", "");
-    const actual = JSON.parse(jsonOut) as Run;
-    assert.equal(actual.status, "defer", jsonOut);
-    assert.equal(actual.reason, "host id needs Python");
-    assert.equal(existsSync(hostIdFile), false, "must not recreate host-id");
-    assert.equal(existsSync(`${hostIdFile}.lock`), false, "must not create host-id.lock");
-    assert.equal(existsSync(`${box.ledger}.reports.lock`), false, "must not create .reports.lock");
-    assert.equal(bytes(box), null, "must not write ledger");
-  } finally {
-    rmSync(box.dir, { recursive: true, force: true });
-  }
-});
+  });
+}
 
 await test("R3: harness overlay with report_acks and owner_language defers cleanly matching Python", () => {
   const overlay = [
