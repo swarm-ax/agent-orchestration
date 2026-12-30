@@ -140,6 +140,11 @@ export function otherAnswers(proven: (at: number) => Row): HistoryCase[] {
       args,
       rows: [implementation, proven(0)],
     },
+    {
+      name: "other rows: routed round with its advisory",
+      args,
+      rows: [{ ...proven(0), ...implementation, event: "review-round" }],
+    },
     { name: "other rows: verified work beside a shorthand request", rows: [implementation] },
     {
       name: "other rows: local label contained in another",
@@ -234,12 +239,6 @@ export function otherDefers(proven: (at: number) => Row): (HistoryCase & { reaso
       name: "other rows: unresolved round",
       args,
       rows: [{ ...proven(0), ref: "#7", ref_identity: short.ref_identity }],
-      reason,
-    },
-    {
-      name: "other rows: routed round needs an advisory",
-      args,
-      rows: [{ ...proven(0), ...implementation, event: "review-round" }],
       reason,
     },
     {
