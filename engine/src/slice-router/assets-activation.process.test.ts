@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { parseYaml } from "../core/yaml.ts";
@@ -102,7 +102,6 @@ void test("probe and asset writers defer unsupported forms before any lock or wr
   const initial = tree(home);
   const deferrals: [string, string[], string][] = [
     ["exhaust", ["alpha", "limit", "--unknown"], "flag --unknown"],
-    ["failure", ["boom", "--ref", "x", "--help"], "help needs Python"],
     ["followups", ["--unknown"], "unsupported flag --unknown"],
     ["probe", ["--available", "alpha"], "probe --available needs discovery"],
     ["probe", ["--capabilities", "--fresh"], "probe option needs argparse or the Python probe"],
@@ -115,13 +114,26 @@ void test("probe and asset writers defer unsupported forms before any lock or wr
   }
 });
 
+void test("failure handles help before any lock or write", (t) => {
+  const { home, assets, ctx } = fixture(t);
+  fs.writeFileSync(assets, empty);
+  fs.writeFileSync("ledger.jsonl", "{}\n");
+  const initial = tree(home);
+  const result = dispatchSliceC("failure", ["boom", "--ref", "x", "--help"], ctx);
+  assert.equal(result.status, "handled");
+  assert.equal(result.exitCode, 0);
+  assert.ok(result.stdout.startsWith("usage: scripts/orch failure "), result.stdout);
+  assert.equal(result.stderr, "");
+  assert.deepEqual(tree(home), initial);
+});
+
 const url = "https://user:synthetic-token@example.com/o/r/pull/7?token=synthetic#issuecomment-1";
-const refs: [string, string[]][] = [
-  ["failure", ["boom", "--role", "implementer", "--ref", url]],
-  ["failure", ["boom", "--role", "implementer", "--ref=" + url]],
-];
-for (const [command, argv] of refs) {
-  void test(`${command} ${argv[0]?.split("=")[0]} delegates URL redaction before locking`, (t) => {
+const cleanUrl = "https://example.com/o/r/pull/7";
+const refAdvisory = "advisory: removed URL credentials or forge query/fragment from --ref\n";
+const urlSensitiveParts = pythonRegex("user:|synthetic|issuecomment-1");
+for (const refArgs of [["--ref", url], ["--ref=" + url]]) {
+  const form = refArgs.length === 2 ? "--ref URL" : "--ref=URL";
+  void test(`failure sanitizes ${form} before logging under the ledger lock`, (t) => {
     const { home, assets, ctx } = fixture(t);
     fs.writeFileSync(
       assets,
@@ -129,15 +141,33 @@ for (const [command, argv] of refs) {
     );
     fs.writeFileSync("ledger.jsonl", "{}\n");
     const initial = tree(home);
-    const result = guardDefer([command, ...argv], () => dispatchSliceC(command, argv, ctx));
-    assert.deepEqual(result, { status: "defer", reason: "--ref URL needs Python" });
-    assert.deepEqual(tree(home), initial);
+    const ref = "https:-example.com-o-r-pull-7";
+    const result = dispatchSliceC("failure", ["boom", "--role", "implementer", ...refArgs], ctx);
+    assert.equal(result.status, "handled");
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.stderr, refAdvisory);
+    assert.equal(
+      result.stdout,
+      `log: --event complete --outcome failed --failure-class unknown --ref ${ref} --role implementer --repo ${basename(home)}\naction: retry once\n`,
+    );
+    const ledger = fs.readFileSync("ledger.jsonl", "utf8");
+    assert.doesNotMatch(result.stdout + result.stderr + ledger, urlSensitiveParts);
+    const appended = ledger.split("\n")[1];
+    assert.ok(appended !== undefined && appended !== "");
+    assert.equal(ledger, `{}\n${appended}\n`);
+    const row = JSON.parse(appended) as Record<string, unknown>;
+    assert.equal(row.ref, ref);
+    const written = tree(home);
+    const lock = written["ledger.jsonl.write.lock.sqlite"];
+    assert.ok(lock?.startsWith("file 600 SQLite format 3") === true);
+    assert.deepEqual(written, {
+      ...initial,
+      "ledger.jsonl": written["ledger.jsonl"],
+      "ledger.jsonl.write.lock.sqlite": lock,
+    });
   });
 }
 
-const cleanUrl = "https://example.com/o/r/pull/7";
-const refAdvisory = "advisory: removed URL credentials or forge query/fragment from --ref\n";
-const urlSensitiveParts = pythonRegex("user:|synthetic|issuecomment-1");
 const followupUrls = [
   {
     name: "add sanitizes the ref",
