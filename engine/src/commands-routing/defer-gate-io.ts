@@ -1,5 +1,4 @@
 // Pre-write checks, repo resolution, and gate recording for plain `orch.py defer`.
-import { lstatSync, readFileSync } from "node:fs";
 
 import { isDict, pyJsonLoads, type PyJson } from "../commands/landing/forge/py-json.ts";
 import { nodeStateFiles } from "../commands/landing/forge/state-files.ts";
@@ -8,6 +7,7 @@ import { gateLabel, gateRepoLabel, instant, validEntry } from "../commands/ledge
 import { itemRepo } from "../commands/ledger/log-repo.ts";
 import { deferralReason } from "../commands/review/node-round-helpers.ts";
 import type { YamlMap } from "../core/yaml.ts";
+import { readRegularFile, lstatSync } from "../regular-file.ts";
 import {
   checkDeferWriter,
   deferGatePorts,
@@ -48,7 +48,7 @@ export function precheckGate(t: Target, stamp: string): { stamp: string; micros:
   let loaded: PyJson;
   try {
     loaded = pyJsonLoads(
-      new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(index)),
+      new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readRegularFile(index)),
     );
   } catch {
     return now;

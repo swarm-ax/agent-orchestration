@@ -36,6 +36,21 @@ void test("matchSampleGroups falls back to a model match and leaves inputs alone
   assert.deepEqual(existing, before);
 });
 
+void test("split sample groups both inherit the previous avoid policy", () => {
+  const existing = [{ name: "Google", models: ["a", "b"], policy: "avoid" }];
+  const sample = {
+    groups: [
+      { name: "First", models: ["a"], used_percent: 1, window: "5h" },
+      { name: "Second", models: ["b"], used_percent: 1, window: "5h" },
+    ],
+  };
+  const got = matchSampleGroups(existing, sample, OPTIONS);
+  assert.deepEqual(
+    got.persisted.map((group) => group["policy"]),
+    ["avoid", "avoid"],
+  );
+});
+
 void test("preserveProviderLock keeps an error lock until a group recovers", () => {
   const provider = { status: "exhausted", exhausted_until: LATER, status_note: "limit" };
   const groups = [{ name: "G", status: "ok", used_percent: 50, window: "5h" }];

@@ -51,7 +51,6 @@ const cases = [
       "family: quarry, cost: cheap, rating: unrated",
       "family: openai, cost: cheap, rating: estimated, scores: {high: 40}",
     ),
-    defer: true,
   },
   { name: "full notes", pairs: many, body: pools + followups, local, flags: ["--full"] },
   {
@@ -73,13 +72,18 @@ const cases = [
     local:
       "index_versions: {myidx: {retrieved: '2020-01-01'}}\n" +
       local.replace("rating: unrated", "rating: estimated, scores: {high: 40}, source: myidx"),
-    defer: true,
   },
   {
     name: "native pool id shares an inferred probe",
     pairs: "claude:claude-opus-5-5",
     body: "providers:\n  - id: claude\n  - {id: work, probe: {kind: claude}}\n",
     defer: true,
+  },
+  {
+    name: "available metered provider and avoided model",
+    pairs: "metered:quartz,metered:claude-opus-5-5",
+    body: "preferences: {models: {avoid: [claude-opus-5-5]}}\nproviders: [{id: metered, policy: avoid, pay_per_use: true}]\n",
+    local,
   },
   { name: "file", pairs: "@pairs.txt", body: pools },
   { name: "non-ASCII pair", pairs: "acme:señal", body: pools, defer: true },

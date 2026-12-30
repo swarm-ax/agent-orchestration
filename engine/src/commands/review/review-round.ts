@@ -321,7 +321,7 @@ function guarded<T>(ports: Pick<RoundPorts<unknown>, "print">, run: () => T): T 
   try {
     return run();
   } catch (error) {
-    const reported = recordFailure(error);
+    const reported = recordFailure(error, ports.print);
     if (reported === undefined) throw error;
     return action(ports, 1, reported);
   }

@@ -249,6 +249,42 @@ export function recordInferredLineage(
   });
 }
 
+const PENDING_ROWS = `SELECT pr_ref, verified_head_sha AS v, MAX(created_at_ms) AS ts
+  FROM certified_blobs WHERE repo = ? AND verified_head_sha LIKE '%?' AND pr_ref <> ?
+  GROUP BY pr_ref, v ORDER BY ts DESC LIMIT ?`;
+
+export type PendingLineagePr = { readonly prRef: string; readonly head: string };
+
+/** The PRs other than `excludePrRef` with pending certifications, newest first, one row per PR
+ *  with its newest pending head, out of at most `limit` (PR, head) rows. */
+export function listPendingLineagePrs(
+  reader: StateReader,
+  repo: string,
+  excludePrRef: string,
+  limit: number,
+): PendingLineagePr[] {
+  return reader.read((db) => {
+    const found = new Map<string, PendingLineagePr>();
+    for (const { pr_ref: prRef, v } of db.prepare(PENDING_ROWS).all(repo, excludePrRef, limit)) {
+      const state = stateOf(v);
+      if (typeof prRef === "string" && state !== undefined && !found.has(prRef))
+        found.set(prRef, { prRef, head: state.head });
+    }
+    return [...found.values()];
+  });
+}
+
+/** recordInferredLineage for a merge found after the fact: in the same write transaction, a PR
+ *  that already closed at another head (a redesign) keeps that closing and its lineage id. */
+export function recordMergedLineage(store: StateStore, input: RecordInferredLineageInput): void {
+  store.tx((db): unknown => {
+    const own = rowOf(db, input.repo, input.prRef);
+    if (own === undefined || own.closed_head_sha === input.closedHeadSha)
+      recordInferredLineage(inTransaction(db, store.path), input);
+    return undefined;
+  });
+}
+
 function noLineage({ reason, detail }: Omit<Refusal, "ok">): LineageStart {
   return { status: "no-lineage", reason, detail, ...V1_R1 };
 }

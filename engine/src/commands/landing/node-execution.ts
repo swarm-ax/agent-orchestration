@@ -1,8 +1,8 @@
 // B7a P9a: Node Admission, Queue, Status, OneCall, Finish, Advice ports & reviewFix (#617).
-import { existsSync, readFileSync, statSync } from "node:fs";
 
 import { assetsPath, parseAssets, type YamlMap, type YamlValue } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { readRegularFile, existsSync, statSync } from "../../regular-file.ts";
 import * as state from "../../state-store/entry.ts";
 import { toplevel } from "../ledger/log-repo.ts";
 import { Defer, deferralReason } from "../review/node-round-helpers.ts";
@@ -66,7 +66,7 @@ export function landingReviewFix(
 export const nodeAdvicePorts = (o: nf.NodeLandingEnv): f.AdvicePorts => ({
   assets: (a) => {
     const p = optStr(a, "assets") ?? assetsPath(o.env, o.env["HOME"] ?? "");
-    const res = parseAssets(existsSync(p) ? readFileSync(p, "utf8") : "", p);
+    const res = parseAssets(existsSync(p) ? readRegularFile(p, "utf8") : "", p);
     if (!res.ok) throw new Defer("assets could not be parsed");
     return harnessAliases(res.assets, o.env, a["current_harness"]);
   },
@@ -156,7 +156,7 @@ export const nodeStatusPorts = (
     if (assets !== undefined) return assets;
     let text: string;
     try {
-      text = readFileSync(assetsFile, "utf8");
+      text = readRegularFile(assetsFile, "utf8");
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null;
       assets = new Map();

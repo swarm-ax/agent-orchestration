@@ -79,6 +79,10 @@ const engineCases = {
     "import { createServer } from 'node:http';\ncreateServer().listen(0);\n",
     "import { createServer } from 'node:http';\ncreateServer().listen(3000);\n",
   ),
+  "swarmready/no-wall-clock-assertions": timingCase(
+    "import assert from 'node:assert/strict';\nassert.equal(1, 1);\n",
+    "import assert from 'node:assert/strict';\nconst start = Date.now();\nassert.ok(Date.now() - start < 100);\n",
+  ),
   "swarmready/no-short-runtime-timeouts": timingCase(
     "import test from 'node:test';\nvoid test('fixture', { timeout: 5000 }, () => {});\n",
     "import test from 'node:test';\nvoid test('fixture', { timeout: 1000 }, () => {});\n",
@@ -111,10 +115,6 @@ const timingCases = {
     "import { existsSync } from 'node:fs';",
     "import { spawn } from 'node:child_process';",
   ),
-  "test-timing/no-wall-clock-assertions": timingCase(
-    "assert.equal(elapsed, 0);",
-    "assert.equal(Date.now(), 0);",
-  ),
 };
 
 function protectedRules(): string[] {
@@ -138,6 +138,14 @@ void test("engine lint policy covers new source files", (t) => {
         { files: { "leaf.ts": "// oxlint-disable-next-line no-debugger -- fixture\ndebugger;\n" } },
       ],
       invalid: [
+        {
+          files: {
+            "leaf.test.ts":
+              "import assert from 'node:assert/strict';\nconst start = Date.now();\n" +
+              "// oxlint-disable-next-line swarmready/no-wall-clock-assertions -- reason\n" +
+              "assert.ok(Date.now() - start < 100);\n",
+          },
+        },
         ...rules.map((rule) => ({
           files: { "leaf.ts": `// oxlint-disable-next-line ${rule} -- fixture\n${leaf}` },
         })),

@@ -2,16 +2,14 @@
 import { offeredPairs } from "../../commands-routing/inputs.ts";
 import { guarded, handled, type RoutingEnv } from "../../commands-routing/types.ts";
 import { deferNow, finish } from "../shared/result.ts";
-import { detectHarness } from "./followups-actions.ts";
 
 /** `--available @file` becomes the inline pairs before anything else reads it. */
-export function expandAvailable<T extends { vals: Map<string, string> }>(
-  args: T,
+export function expandAvailable(
+  vals: Map<string, string>,
   env: { cwd: string; assetsPath: string; env: Readonly<Record<string, string | undefined>> },
-): T {
-  const { vals } = args;
+): boolean {
   const raw = vals.get("--available") ?? "";
-  if (!raw.startsWith("@")) return args;
+  if (!raw.startsWith("@")) return false;
   const source = { capabilities: false };
   let pairs: string[] = [];
   const read = guarded(() => {
@@ -25,9 +23,6 @@ export function expandAvailable<T extends { vals: Map<string, string> }>(
     const { exitCode, stdout, stderr } = read;
     finish({ status: "handled", exitCode, stdout, stderr });
   }
-  // Python reads a capabilities file as the t3 harness when nothing else names one.
-  if (source.capabilities && (detectHarness(env.env) ?? "") === "")
-    deferNow("capabilities JSON implies harness");
   vals.set("--available", pairs.join(","));
-  return args;
+  return source.capabilities;
 }

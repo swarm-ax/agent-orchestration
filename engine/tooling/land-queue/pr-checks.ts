@@ -47,7 +47,7 @@ export function evaluatePrChecks(
 const ESCAPES =
   // oxlint-disable-next-line no-control-regex -- terminal escapes are matched by their control bytes
   /(?:\u001B\]|\u009D)[^\u0007\u001B\u009C]*(?:\u0007|\u001B\\|\u009C)?|(?:\u001B\[|\u009B)[0-?]*[ -/]*[@-~]/gu;
-const oneLine = (line: string) => {
+export const oneLine = (line: string): string => {
   const plain = line.replaceAll(ESCAPES, "").replaceAll(/[^\P{Cc}\s]/gu, "");
   return redact(plain.replaceAll(/\s+/gu, " "));
 };

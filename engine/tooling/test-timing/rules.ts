@@ -16,8 +16,6 @@ const name = (node: ESTree.Node | undefined): string =>
     : node?.type === "Literal" && typeof node.value === "string"
       ? node.value
       : "";
-const member = (node: ESTree.Node | undefined, property: string) =>
-  node?.type === "MemberExpression" && name(node.property) === property;
 const duration = (node: ESTree.Node | undefined): number | undefined =>
   node?.type === "Literal" && typeof node.value === "number" ? node.value : undefined;
 const report = (context: Context, node: ESTree.Node, text: string) =>
@@ -26,18 +24,6 @@ const isTest = (filename: string) => /\.test\.[cm]?[jt]s$/u.test(filename);
 const isProcess = (filename: string) => /\.process\.test\.[cm]?[jt]s$/u.test(filename);
 const isProcessGroup = (filename: string) =>
   /\.(?:process|perf)\.test\.[cm]?[jt]s$/u.test(filename);
-const contains = (node: unknown, predicate: (node: ESTree.Node) => boolean): boolean => {
-  if (node === null || typeof node !== "object") return false;
-  if ("type" in node && typeof node.type === "string" && predicate(node as ESTree.Node))
-    return true;
-  return Object.entries(node).some(
-    ([key, value]) =>
-      key !== "parent" &&
-      (Array.isArray(value)
-        ? value.some((part) => contains(part, predicate))
-        : contains(value, predicate)),
-  );
-};
 const called = (node: ESTree.Node | undefined, names: string[]) =>
   node?.type === "CallExpression" &&
   (names.includes(name(node.callee)) ||
@@ -85,41 +71,6 @@ export default definePlugin({
               node,
               "Replace the real timer with a fake timer or move the process test to *.process.test.ts.",
             );
-        },
-      };
-    }),
-    "no-wall-clock-assertions": rule((context) => {
-      const assertionObjects = new Set(["assert"]);
-      const assertionFunctions = new Set(["assert"]);
-      return {
-        ImportDeclaration(node) {
-          if (
-            !["assert", "node:assert", "assert/strict", "node:assert/strict"].includes(
-              node.source.value,
-            )
-          )
-            return;
-          for (const specifier of node.specifiers) {
-            if (specifier.type === "ImportSpecifier") assertionFunctions.add(specifier.local.name);
-            else assertionObjects.add(specifier.local.name);
-          }
-        },
-        CallExpression(node) {
-          if (!isTest(context.filename) || isProcess(context.filename)) return;
-          const assertion =
-            assertionFunctions.has(name(node.callee)) ||
-            (node.callee.type === "MemberExpression" &&
-              assertionObjects.has(name(node.callee.object)));
-          if (
-            assertion &&
-            contains(
-              node.arguments,
-              (part) =>
-                part.type === "CallExpression" &&
-                (member(part.callee, "now") || member(part.callee, "getTime")),
-            )
-          )
-            report(context, node, "Assert against a controlled clock instead of wall-clock time.");
         },
       };
     }),

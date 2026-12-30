@@ -695,18 +695,10 @@ void test("board --nudge defers before writing state or lock on report() defers 
       utimesSync(p, ancient, ancient);
     });
 
-    // 2. needs-owner row with nested value in Decisions.
-    assertDefersClean(root, "nested-decision", "decision entry needs Python", (pdir) => {
+    // 2. needs-owner row with a decision cell only Python parses (NaN).
+    assertDefersClean(root, "nan-decision", "decision cell needs Python", (pdir) => {
       const p = join(pdir, "n.md");
-      const entry = JSON.stringify([
-        {
-          at: "2026-03-01T10:00:00+00:00",
-          text: "x",
-          question: "pick one",
-          source: "owner-1",
-          n: 1.5,
-        },
-      ]);
+      const entry = "[NaN]";
       const rows = [
         "| ID | Item | State | PR / issue | Needs owner | Updated | Decisions | Asked at | Rejected decisions |",
         "|---|---|---|---|---|---|---|---|---|",

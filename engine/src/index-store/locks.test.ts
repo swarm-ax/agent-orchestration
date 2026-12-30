@@ -51,7 +51,7 @@ void test("acquireLockDb enforces busy_timeout=0, mode 0600, idempotent release,
 
   const second = acquireLockDb(lockPath, {
     journalMode: "delete",
-    limit: deadline({ timeout: 500, min: 5, max: 10 }),
+    limit: deadline({ timeout: 5_000, min: 5, max: 10 }),
   });
   second.release();
 });

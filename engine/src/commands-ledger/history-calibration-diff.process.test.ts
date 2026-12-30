@@ -245,7 +245,110 @@ ${margin === null ? "" : "  select:\n    tie_margin: " + margin}
     name: "receipt replay unknown pool",
     rows: [...rows, receipt(false, "02", false, "unknown")],
     extra: { "catalog.local.yaml": LOCAL, "assets.yaml": "providers:\n  - id: pool-a\n" },
-    defer: "unmapped replay provider needs Python",
+    match: pythonRegex("flip rate: 100[.]0%"),
+  });
+  const manyIds = Array.from({ length: 70 }, (_, i) => `cand-${String(i).padStart(2, "0")}`);
+  const manyCandidates = manyIds.map((id) => `pool-a:${id}@high`);
+  cases.push({
+    name: "receipt replay with more than 64 candidates",
+    rows: [
+      ...rows,
+      of("select-receipt", "02T09:00:00", {
+        role: "implementer",
+        complexity: "standard",
+        risk: "low",
+        candidates: manyCandidates,
+        rung: manyCandidates[0],
+        score_breakdown: Object.fromEntries(
+          manyCandidates.map((rung, i) => [
+            rung,
+            {
+              calibration_replay: {
+                hard: [0, 0, 0, 0, 0, 0],
+                tail: i,
+                pacing: 0,
+                emergency: false,
+              },
+            },
+          ]),
+        ),
+      }),
+    ],
+    extra: {
+      "catalog.local.yaml":
+        "models:\n" + manyIds.map((id) => `  - id: ${id}\n    cost: flat`).join("\n") + "\n",
+    },
+    match: pythonRegex("flip rate: 0[.]0% \\(0/1\\); 0 receipt\\(s\\) without replay inputs"),
+  });
+  for (const [name, receiptRows, hardA, hardB, code, pattern] of [
+    [
+      "large priority ordered",
+      rows,
+      [0, -2_000_000, 0, 0, 0, 0],
+      [0, 2_000_000, 0, 0, 0, 0],
+      0,
+      "invariant violations: 0",
+    ],
+    [
+      "large priority demoted wins",
+      rows,
+      [0, 5_000_000, 0, 0, 0, 0],
+      [1, -5_000_000, 0, 0, 0, 0],
+      0,
+      "invariant violations: 0",
+    ],
+    [
+      "large priority re-sorts inverted",
+      rows,
+      [1, -5_000_000, 0, 0, 0, 0],
+      [0, 5_000_000, 0, 0, 0, 0],
+      0,
+      "flip rate: 100[.]0% \\(1/1\\).*invariant violations: 0",
+    ],
+    [
+      "large priority inverted uncovered",
+      [],
+      [1, -5_000_000, 0, 0, 0, 0],
+      [0, 5_000_000, 0, 0, 0, 0],
+      1,
+      "invariant violations: 1",
+    ],
+  ] as const) {
+    const pair = ["pool-a:model-a@high", "pool-a:model-b@high"];
+    cases.push({
+      name: `receipt replay ${name}`,
+      rows: [
+        ...receiptRows,
+        of("select-receipt", "02T09:00:00", {
+          role: "implementer",
+          complexity: "standard",
+          risk: "low",
+          candidates: pair,
+          rung: pair[0],
+          score_breakdown: {
+            [pair[0] as string]: {
+              calibration_replay: { hard: hardA, tail: 0, pacing: 0, emergency: false },
+            },
+            [pair[1] as string]: {
+              calibration_replay: { hard: hardB, tail: 1, pacing: 0, emergency: false },
+            },
+          },
+        }),
+      ],
+      extra: { "catalog.local.yaml": LOCAL },
+      code,
+      match: pythonRegex(pattern),
+    });
+  }
+  cases.push({
+    name: "extreme positive numeric settings",
+    rows: [...mixed, receipt(false, "05")],
+    extra: {
+      "catalog.local.yaml": LOCAL,
+      "assets.yaml":
+        "preferences:\n  selection:\n    calibration_prior_weight: 0.0001\n    calibration_half_life_days: 0.0001\n    calibration_scale_per_pct: 5000\n",
+    },
+    match: pythonRegex("4 predictions; Brier"),
   });
   return cases;
 }

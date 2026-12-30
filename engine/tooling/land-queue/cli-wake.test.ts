@@ -5,7 +5,7 @@ import { runCli, type CliDeps } from "./cli.ts";
 import { createGitHub } from "./github.ts";
 import type { ProbeSlot, QueueWal } from "./state.ts";
 import type { PullSnapshot } from "./types.ts";
-import { passingCheckRuns } from "./wait-fixture.ts";
+import { restStubs } from "./wait-fixture.ts";
 
 const TOKEN = "ghs_secret_token";
 const HEAD = "a".repeat(40);
@@ -77,7 +77,7 @@ function queue({ statuses = [], fail, pulls = [pull(5)], wal }: Setup = {}) {
     addLabel: done,
     removeLabel: done,
     wakeWorkflow: actions.wakeWorkflow,
-    checkRunsRest: passingCheckRuns,
+    ...restStubs,
   };
   const readState = wal === undefined ? undefined : () => wal;
   const deps = { github, repo: "o/r", readState, out: (line: string) => void lines.push(line) };

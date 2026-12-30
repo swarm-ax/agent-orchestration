@@ -310,7 +310,7 @@ export function hashGitBlobs(root: string, oids: readonly string[], env: Env): M
 export function hashRegularFile(fsPath: string): Buffer {
   let fd: number;
   try {
-    fd = openSync(fsPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+    fd = openSync(fsPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch {
     throw new ManifestError("unreadable working-tree file");
   }

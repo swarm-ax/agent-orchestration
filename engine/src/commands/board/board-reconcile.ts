@@ -34,7 +34,8 @@ function summarizeViews(
   pending: string,
 ) {
   const lagIdsByPlan = new Map<string, Set<string>>(),
-    openDonePlans = new Set<string>();
+    openDonePlans = new Set<string>(),
+    incompletePlans = new Set<string>();
   let anyIncomplete = false;
   const openNotes: string[] = [],
     nudgeLines: string[] = [];
@@ -45,6 +46,7 @@ function summarizeViews(
       res.lagging.filter((x) => !v.plan.held.has(x.row.id)).map((x) => x.row.id),
     );
     lagIdsByPlan.set(slug, lagIds);
+    if (res.incomplete) incompletePlans.add(slug);
     anyIncomplete ||= res.incomplete;
     for (const { row, refs } of res.openDone) {
       openDonePlans.add(slug);
@@ -60,7 +62,7 @@ function summarizeViews(
       );
     }
   }
-  return { lagIdsByPlan, openDonePlans, anyIncomplete, openNotes, nudgeLines };
+  return { lagIdsByPlan, openDonePlans, incompletePlans, anyIncomplete, openNotes, nudgeLines };
 }
 
 export const makeBoardReconcile = (
@@ -140,6 +142,7 @@ export const makeBoardReconcile = (
     return {
       lagIdsByPlan: out.lagIdsByPlan,
       openDonePlans: out.openDonePlans,
+      incompletePlans: out.incompletePlans,
       notes: [
         ...(out.anyIncomplete ? [NOTE] : []),
         ...cap(out.openNotes, full),

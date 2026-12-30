@@ -1,8 +1,11 @@
+import { repoKey } from "../commands/landing/identity.ts";
 import { reviewPointer } from "../commands/review/reviewed-range.ts";
 import { helpText } from "../commands/shared/help.ts";
+import { strip } from "../core/yaml.ts";
 import { pyPrintable } from "../host/text.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { flagText, isFlagWord, parseArgs, type ArgsSpec } from "./argv.ts";
+import { shown } from "../supervision/text.ts";
+import { flagText, parseArgs, type ArgsSpec } from "./argv.ts";
 import {
   checkRepoDir,
   requireEmptySandbox,
@@ -78,17 +81,16 @@ function stripPathsOption(argv: readonly string[]): { rest: string[]; hasPaths: 
     if (token === "--paths" || token.startsWith("--paths=")) {
       if (i > 0 && Object.hasOwn(RETRO_CHECK_VALUED, argv[i - 1] ?? ""))
         deferNow("paths token follows valued flag");
+      const values: string[] = [];
       if (token === "--paths") {
-        hasPaths = true;
         while (i + 1 < argv.length) {
           const next = argv[i + 1] ?? "";
           if (next.startsWith("-")) break;
-          if (!isFlagWord(next)) deferNow("paths value needs argparse");
+          values.push(next);
           i++;
         }
-        continue;
-      }
-      if (!isFlagWord(token.slice("--paths=".length))) deferNow("paths value needs argparse");
+      } else values.push(token.slice("--paths=".length));
+      if (values.some((value) => strip(value) === "")) deferNow("paths value needs argparse");
       hasPaths = true;
       continue;
     }
@@ -200,8 +202,7 @@ export function runRetroCheck(argv: readonly string[], env: RetroEnv): RetroComm
     requireNoPathOverrides(env.cwd, get("--assets"), get("--plans-dir"));
     const ledger = get("--ledger");
     if (ledger !== undefined) requireNoLedgerOverride(env.cwd, ledger);
-    const repo = get("--repo") ?? "";
-    if (!PLAIN_REPO.test(repo)) return deferNow("repository name needs normalising");
+    const repo = shown(repoKey(get("--repo") ?? ""), 80);
     const release = flags.has("--release");
     checkMode(get, release, {
       hasNewPath: (repeated.get("--new-path")?.length ?? 0) > 0,
