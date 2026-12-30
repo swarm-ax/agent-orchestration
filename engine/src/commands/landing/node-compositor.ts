@@ -12,7 +12,6 @@ import {
   type Gate,
 } from "../review/node-round-io.ts";
 import { assetsUnchanged } from "./assets-watch.ts";
-import { checkedPorts } from "./checked-ports.ts";
 import * as p8 from "./entry-p8.ts";
 import * as ld from "./entry.ts";
 import * as nf from "./node-facts.ts";
@@ -137,7 +136,7 @@ export function nodeCompositorPorts(
   };
   const dirOf = (a: ld.LandArgs) =>
     nf.p9a.defaultRepoDir(ld.optStr(a, "repo") ?? ".", o.env, o.cwd);
-  const compositor: p8.CompositorPorts<nr.RevEv, nr.RevApp> = {
+  return {
     out: o.out,
     env: o.env,
     monotonic: () => clock.monotonic(),
@@ -388,5 +387,4 @@ export function nodeCompositorPorts(
     },
     approvedLanding: (c, ev, app, cap, em) => nr.nodeApprovedLanding(ctxOf(c), ev, app, cap, em),
   };
-  return checkedPorts(compositor);
 }

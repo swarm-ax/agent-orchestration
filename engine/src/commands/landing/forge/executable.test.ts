@@ -7,6 +7,7 @@ import type { Exec, ExecOutcome } from "../../../core/git-exec.ts";
 import { Defer } from "../../review/report-text.ts";
 import {
   isDict,
+  LandingInvariant,
   LandingRetry,
   PendingRequiredChecks,
   PyFloat,
@@ -97,7 +98,11 @@ void test("a passed deadline holds a queue or merge and times out a read (F8.10)
     // Python holds `current["head"]` as it is, or raises before the hold.
     raises(
       adapt([], operation, { deadline: 10 }, ADAPTER, [10], { current: null }).result,
-      PyTypeError,
+      LandingInvariant,
+    );
+    raises(
+      adapt([], operation, { deadline: 10 }, ADAPTER, [10], { current: {} }).result,
+      LandingInvariant,
     );
     const empty = adapt([], operation, { deadline: 10 }, ADAPTER, [10], {
       current: { ...RANGE, head: null },

@@ -8,6 +8,7 @@ import { test } from "node:test";
 import fc from "fast-check";
 
 import { parseAssets } from "../../core/assets.ts";
+import { LandingInvariant } from "../landing/forge/errors.ts";
 import { escalationThreshold, runReviewRound, type Row } from "./entry.ts";
 import { Defer } from "./report-text.ts";
 import {
@@ -502,4 +503,24 @@ void test("escalation thresholds match Python for decimal, quoted and Unicode sp
     const run = () => escalationThreshold({ map: load.ok ? load.assets : new Map(), text });
     assert.equal(run(), (answers[at] as unknown[])[1], JSON.stringify(text));
   }
+});
+
+void test("review-round rejects a landing invariant before recording", () => {
+  const out: string[] = [];
+  const ports = roundPorts({}, fixedState(), temp, out, []);
+  const rc = runReviewRound(
+    { repo_dir: temp },
+    {
+      ...ports,
+      compatibility: () => {
+        throw new LandingInvariant("invalid range");
+      },
+    },
+  );
+  assert.equal(rc, 1);
+  assert.equal(out[0], "error: invalid range");
+  assert.equal(
+    out[1],
+    "action: check the review report and review options, then rerun review-round",
+  );
 });

@@ -119,20 +119,19 @@ void test("evaluateCapRecovery defers silently on unsupported shapes before touc
     () =>
       evaluateCapRecovery(git, {
         ...baseInput,
-        final: { ...baseInput.final, unexecuted: ["caf\u00e9"] },
-      }),
-    Defer,
-  );
-  assert.throws(
-    () =>
-      evaluateCapRecovery(git, {
-        ...baseInput,
         final: { ...baseInput.final, unexecuted: "not-a-list" },
       }),
     Defer,
   );
   assert.throws(() => evaluateCapRecovery(git, { ...baseInput, ref: "PR-\u00e9" }), Defer);
   assert.equal(called, 0);
+  const result = evaluateCapRecovery(git, {
+    ...baseInput,
+    final: { ...baseInput.final, unexecuted: ["café"] },
+  });
+  assert.equal(result.kind, "hold");
+  assert.ok(result.action?.includes("missing range objects") === true);
+  assert.notEqual(called, 0);
 });
 
 void test("F1 & F7: CRLF conflict markers preserve exact EOLs and unavail shell-quotes root", () => {

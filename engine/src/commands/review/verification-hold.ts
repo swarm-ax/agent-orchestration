@@ -13,7 +13,7 @@ import { truthy, isMap } from "./projection.ts";
 import type { Row } from "./projection.ts";
 import { shown } from "./resolutions.ts";
 
-export class ReviewInputError extends LandingInvariant {}
+export { LandingInvariant };
 
 /** The gate reason the hold records. */
 export const VERIFICATION = "required-verification";
@@ -43,13 +43,13 @@ export function verificationAction(input: VerificationInput, row: Row): string {
   const raw = row.unexecuted;
   const listed = typeof raw === "string" ? Array.from(raw) : isMap(raw) ? Object.keys(raw) : raw;
   if (!Array.isArray(listed) || !listed.every((item) => typeof item === "string"))
-    throw new ReviewInputError("the unexecuted items are not a list of strings");
+    throw new LandingInvariant("the unexecuted items are not a list of strings");
   const items = [...new Set(listed)];
   const implementer = text(row, "implementer");
   const [base, head] = [text(row, "base"), text(row, "head")];
   const ranged = base !== undefined && head !== undefined;
   if (ranged && !Object.hasOwn(options, "allow_authorized_exception"))
-    throw new ReviewInputError("the options do not set allow_authorized_exception");
+    throw new LandingInvariant("the options do not set allow_authorized_exception");
   const args = ["--role", "reviewer", "--repo-dir", repoDir, "--ref", ref];
   if (ranged) args.push("--base", base, "--head", head);
   if (implementer !== undefined) args.push("--implementer", implementer);

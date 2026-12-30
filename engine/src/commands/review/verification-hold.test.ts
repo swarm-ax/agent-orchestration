@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { Row } from "./projection.ts";
-import { ReviewInputError, verificationAction } from "./verification-hold.ts";
+import { LandingInvariant, verificationAction } from "./verification-hold.ts";
 import type { VerificationInput } from "./verification-hold.ts";
 
 const [A, B] = ["a".repeat(40), "b".repeat(40)];
@@ -41,10 +41,10 @@ void test("a malformed hold fails before the fix command", () => {
   // write, so check before it.
   const asked: unknown[][] = [];
   const ranged = { unexecuted: ["lint"], base: A, head: B };
-  assert.throws(() => verificationAction(input({}, asked), ranged), ReviewInputError);
+  assert.throws(() => verificationAction(input({}, asked), ranged), LandingInvariant);
   assert.throws(
     () => verificationAction(input({}, asked), { unexecuted: ["lint", 1] }),
-    ReviewInputError,
+    LandingInvariant,
   );
   assert.deepEqual(asked, []);
   const unranged = verificationAction(input({}, asked), { unexecuted: ["lint"], head: B });

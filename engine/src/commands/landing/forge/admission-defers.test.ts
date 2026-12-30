@@ -27,6 +27,7 @@ import {
   PyTypeError,
   PyValueError,
   removedFromQueue,
+  saveAdmission,
   revalidateSettled,
   type PyJson,
 } from "./entry.ts";
@@ -176,6 +177,7 @@ void test("F15-R3: missing fields fail before the forge call", () => {
     Object.entries(GITHUB).filter(([key]) => key !== "_linked_issues"),
   );
   const cases: [LandArgs, (a: Record<string, unknown>) => Attempt][] = [
+    [A, (a) => attempt((p) => saveAdmission(p, ADMISSION, dict({ head: H })), a)],
     [
       unlinked,
       (a) => attempt((p, c) => githubOneCallState(p, c, ADMISSION, { reviewed: STATE }), a),

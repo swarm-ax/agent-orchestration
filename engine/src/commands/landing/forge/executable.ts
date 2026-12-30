@@ -4,7 +4,7 @@ import { adapterQueueRejected, isPendingChecksRejection } from "./classify.ts";
 import {
   LandingRetry,
   PendingRequiredChecks,
-  PyKeyError,
+  LandingInvariant,
   PyOSError,
   PyTypeError,
   PyValueError,
@@ -86,9 +86,9 @@ function adapterPath(adapter: string): string {
 }
 
 function pendingHold(current: PyObject | null, names: readonly string[]): PendingRequiredChecks {
-  if (current === null) throw new PyTypeError("'NoneType' object is not subscriptable");
+  if (current === null) throw new LandingInvariant("'NoneType' object is not subscriptable");
   const head = current.get("head");
-  if (head === undefined) throw new PyKeyError("'head'");
+  if (head === undefined) throw new LandingInvariant("'head'");
   return new PendingRequiredChecks(checkHead(head), names.length > 0 ? names : ["required checks"]);
 }
 

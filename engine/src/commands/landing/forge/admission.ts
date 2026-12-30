@@ -11,7 +11,7 @@ import { LandingInvariant, PyOSError, PyTypeError, PyValueError } from "./errors
 import { pyDumps } from "./executable.ts";
 import { pyIsPrintable } from "./forge-text.ts";
 import { isDict, isList, PyFloat, PyInt, type PyJson, type PyObject } from "./py-json.ts";
-import { at, pyEq, pyStr } from "./py-value.ts";
+import { pyEq, pyStr } from "./py-value.ts";
 
 /** `_LandingSettled(status)`: the forge already reports this invocation's terminal outcome. */
 export class LandingSettled extends Error {
@@ -40,7 +40,9 @@ export function saveAdmission(
   admission: Admission,
   current: PyObject,
 ): void {
-  const [head, baseRef] = [at(current, "head"), at(current, "base_ref")];
+  const [head, baseRef] = [current.get("head"), current.get("base_ref")];
+  if (head === undefined || baseRef === undefined)
+    throw new LandingInvariant("missing reviewed range fields");
   const text =
     pyDumps(
       new Map([

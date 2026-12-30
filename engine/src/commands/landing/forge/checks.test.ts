@@ -58,6 +58,7 @@ void test("each conclusion or state maps to Python's _CHECK_STATUS", () => {
   const keys = [
     ["BOGUS", "'BOGUS'"],
     ["success", "'success'"],
+    ["é", "'é'"],
     ["—", "'—'"],
     [1, "1"],
     [true, "True"],
@@ -70,7 +71,6 @@ void test("each conclusion or state maps to Python's _CHECK_STATUS", () => {
   }
   for (const conclusion of [[], {}])
     assert.ok(thrown(() => normalized([{ name: "c", conclusion }])) instanceof PyTypeError);
-  assert.throws(() => normalized([{ name: "c", conclusion: "\u00e9" }]), Defer);
 });
 
 void test("a falsy name reads the context and the state; bad names and entries raise", () => {

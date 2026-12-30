@@ -23,7 +23,7 @@ import {
 } from "./round-inputs.ts";
 import { judged, lineageRun, type RoundLineage, type StartHook } from "./round-lineage.ts";
 import { need } from "./values.ts";
-import { ReviewInputError, VERIFICATION, verificationAction } from "./verification-hold.ts";
+import { LandingInvariant, VERIFICATION, verificationAction } from "./verification-hold.ts";
 
 /** `SkillVersionHold`: the target policy needs a newer skill than this installation. */
 export class SkillVersionHold extends Error {}
@@ -376,7 +376,7 @@ export function runReviewRound<G>(a: Row, ports: RoundPorts<G>): number {
       reviewRoundCmd(a, { ...ports, print: out.print }, out),
     );
   } catch (error) {
-    if (!(error instanceof ReviewInputError)) throw error;
+    if (!(error instanceof LandingInvariant)) throw error;
     ports.print("error: " + error.message);
     return action(ports, 1, "check the review report and review options, then rerun review-round");
   }

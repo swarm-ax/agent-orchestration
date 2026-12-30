@@ -429,7 +429,7 @@ void test("github_queue reads the branch queue, null when that read fails (F5.11
   const nul = context([]);
   assert.equal(githubQueue(nul.ctx, item, "a\u0000b"), null);
   for (const repo of ["o/r", "a/b/c/d", ""])
-    raises(() => githubQueue(context([]).ctx, { repo, itemId: "7" }, "main"), PyValueError);
+    raises(() => githubQueue(context([]).ctx, { repo, itemId: "7" }, "main"), LandingInvariant);
 
   assert.equal(
     queueRecovery(item, "release/week#12+%"),
@@ -440,7 +440,7 @@ void test("github_queue reads the branch queue, null when that read fails (F5.11
     `gh api --hostname github.com graphql -f 'query=${GITHUB_QUEUE_QUERY}' -f owner=o -f name=r -f 'branch=it'"'"'s'`,
   );
   for (const repo of ["o/r", "a/b/c/d"])
-    raises(() => queueRecovery({ repo, itemId: "7" }, "main"), PyValueError);
+    raises(() => queueRecovery({ repo, itemId: "7" }, "main"), LandingInvariant);
 });
 
 void test("a policy snapshot rejects a _linked_issues list GitHub sent itself", () => {

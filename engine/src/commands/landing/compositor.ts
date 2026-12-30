@@ -6,7 +6,7 @@ import type { Entry } from "../review/ledger-read.ts";
 import { Defer } from "../review/report-text.ts";
 import * as cr from "./compositor-report.ts";
 import * as ld from "./entry.ts";
-import { PyOSError } from "./forge/errors.ts";
+import { LandingInvariant, PyOSError } from "./forge/errors.ts";
 import { LANDING_RECHECK_ATTEMPTS, type RecheckPorts } from "./forge/recheck.ts";
 import { PyTimeoutError } from "./forge/state-files.ts";
 import { waitChecksConfig } from "./forge/wait-checks.ts";
@@ -168,7 +168,7 @@ function precheckDefer<E, A>(ctx: Ctx, p: Ports<E, A>): void {
       if (typeof ev !== "number") p.reviewApproval(probe, ev, cap.recovery, quiet);
     }
   } catch (err) {
-    if (err instanceof Defer) throw err;
+    if (err instanceof Defer || err instanceof LandingInvariant) throw err;
   }
 }
 

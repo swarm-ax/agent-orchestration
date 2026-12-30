@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { test } from "node:test";
 
 import { Defer } from "../review/report-text.ts";
+import { landOneCall } from "./compositor-report.ts";
 import { landCheckCmd } from "./entry-p9b.ts";
+import { ForgeEncodingError } from "./forge/errors.ts";
 import { recheckLedger } from "./forge/recheck.ts";
 
 void test("a broken revalidation contract ends land-check locally before any ledger write", (t) => {
@@ -53,4 +55,19 @@ void test("a broken revalidation contract ends land-check locally before any led
     }).status,
     "defer",
   );
+});
+
+void test("one-call preserves an already rendered refusal", () => {
+  const lines: string[] = [];
+  const expected = new ForgeEncodingError("broken input").lines();
+  const rc = landOneCall(
+    { operation: "merge" },
+    { out: (l) => lines.push(l), reviewFix: () => assert.fail() },
+    (_, emit) => {
+      expected.forEach(emit);
+      return 1;
+    },
+  );
+  assert.equal(rc, 1);
+  assert.deepEqual(lines, expected);
 });

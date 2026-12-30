@@ -166,6 +166,13 @@ function oneCallRetry(
   return [pySplit(det).join(" ").replaceAll("; action:", ", action:"), retry];
 }
 
+function preserveOneCallOutput(rc: number, lines: readonly string[]): boolean {
+  const last = lines.at(-1) ?? "";
+  if (rc === 1) return last.startsWith("action: ") && lines.at(-2)?.startsWith("error: ") === true;
+  if (rc === 0) return last === "queued" || last === "merged";
+  return rc === 3 && last.includes("preferences.review.repo_transfers");
+}
+
 /** `orch_landing_report.land_one_call`: buffers output & args so `Defer` leaves zero side effects. */
 export function landOneCall<R extends OneCallReportPorts>(
   a: Ns,
@@ -188,13 +195,7 @@ export function landOneCall<R extends OneCallReportPorts>(
     rc = 0;
   }
   Object.assign(a, work);
-  const last = lines.at(-1);
-  const done = last === "queued" || last === "merged";
-  if (
-    last !== undefined &&
-    ((done && rc === 0) || (rc === 3 && last.includes("preferences.review.repo_transfers")))
-  )
-    return (lines.forEach(ports.out), rc);
+  if (preserveOneCallOutput(rc, lines)) return (lines.forEach(ports.out), rc);
   const pop = lines.pop() ?? "landing preflight failed";
   const s = pop.startsWith("action: ") ? pop.slice(8) : pop;
   lines.forEach(ports.out);

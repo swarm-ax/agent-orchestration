@@ -24,6 +24,7 @@ import {
 } from "./entry-p8.ts";
 import {
   executeOneCall,
+  ForgeEncodingError,
   LandingSettled,
   PyOSError,
   PyTimeoutError,
@@ -520,4 +521,40 @@ void test("the pre-lock probe cannot replace the recorder's review inputs", () =
   });
   assert.equal(landCheckCmd({ ref: "item-1", risk: "low" }, ports), 0);
   assert.deepEqual(seen, [{ reviewed: true }]);
+});
+
+void test("plan and one-call preserve invariant diagnostics before ledger writes", () => {
+  const error = new ForgeEncodingError("invalid input");
+  const fail = (): never => {
+    throw error;
+  };
+  for (const mode of ["plan", "precheck", "cap", "reportGithubCi"]) {
+    const lines: string[] = [];
+    const ports = makePorts(lines, {
+      env: { AO_ALLOW_PYTHON: "0" },
+      landingInputs: (a) =>
+        makePreflight(a, (l) => lines.push(l), {
+          prepared: {
+            item: { repo: "github.com/o/r", itemId: "12" },
+            state: {
+              repo: "github.com/o/r",
+              target: "github.com/o/r#12",
+              base: ONCE_B,
+              base_ref: "main",
+              head: ONCE_H,
+            },
+          },
+        }),
+      precheck: () => {
+        if (mode === "precheck") fail();
+      },
+      ...(mode === "cap" ? { capLandingRecovery: fail } : {}),
+      reportGithubCi: fail,
+      prepareReviewsLockDir: () => assert.fail("unexpected write"),
+    });
+    const args = mode === "plan" ? { plan: true } : { operation: "merge", adapter: "github" };
+    assert.equal(landCheckCmd(args, ports, fail), 1);
+    assert.deepEqual(lines, error.lines());
+    assert.deepEqual(ports.events, []);
+  }
 });
