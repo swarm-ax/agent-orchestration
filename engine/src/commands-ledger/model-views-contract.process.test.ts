@@ -182,7 +182,15 @@ void test("model-views-v1.json records row 2 deferred-stub metadata for #533", (
   assert.equal(contract.row, 2);
   assert.equal(contract.status, "deferred-stub");
   assert.equal(contract.tracking_issue, "#533");
+  assert.equal(contract.design_issues, "#533-#543");
   assert.equal(contract.deferred_until, "post-PR-5b");
+  assert.equal(contract.constants.open_e, 10);
+  assert.equal(contract.constants.open_n, 15);
+  assert.deepEqual(contract.constants.scores, [1.0, 0.5, 0.0]);
+  assert.ok(contract.model_events.includes("model-open"));
+  assert.ok(contract.model_events.includes("model-rollback"));
+  assert.ok(contract.model_events.includes("model-snapshot"));
+  assert.ok(contract.model_events.includes("model-drift"));
   assert.ok(contract.top_level_keys.includes("strata"));
   assert.ok(contract.stratum_keys.includes("gate"));
   assert.ok(contract.gate_keys.includes("status"));
@@ -213,10 +221,15 @@ void test("history --models emits honest #533 refusal with AO_ALLOW_PYTHON=0 and
         });
         assert.equal(refused.status, "handled", c.name);
         assert.equal(refused.exitCode, 1, c.name);
+        assert.ok(refused.stdout.includes("history --models"), c.name);
         assert.ok(refused.stdout.includes("#533"), c.name);
         assert.ok(refused.stdout.includes("post-PR-5b"), c.name);
-        assert.ok(refused.stdout.includes("action: "), c.name);
-        assert.ok(refused.stdout.includes("orch.py history --models"), c.name);
+        assert.ok(
+          refused.stdout.includes(
+            "action: use history --compare or history --calibration --check until #533 ports model views",
+          ),
+          c.name,
+        );
         assert.equal(refused.stderr, "", c.name);
 
         const deferred = runLedgerCommand("history", c.argv, { cwd: work, assetsPath, env });
@@ -247,10 +260,15 @@ void test("board --models emits honest #533 refusal with AO_ALLOW_PYTHON=0 and d
         });
         assert.equal(refused.status, "handled", c.name);
         assert.equal(refused.exitCode, 1, c.name);
+        assert.ok(refused.stdout.includes("board --models"), c.name);
         assert.ok(refused.stdout.includes("#533"), c.name);
         assert.ok(refused.stdout.includes("post-PR-5b"), c.name);
-        assert.ok(refused.stdout.includes("action: "), c.name);
-        assert.ok(refused.stdout.includes("orch.py board --models"), c.name);
+        assert.ok(
+          refused.stdout.includes(
+            "action: use history --compare or history --calibration --check until #533 ports model views",
+          ),
+          c.name,
+        );
         assert.equal(refused.stderr, "", c.name);
 
         const deferred = runBoard(c.argv, { cwd: work, assetsPath, home, env });
