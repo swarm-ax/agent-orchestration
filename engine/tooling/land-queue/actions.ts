@@ -1,4 +1,5 @@
 import { redact } from "./git-ops.ts";
+import type { FailureAnnotation } from "./failure-paths.ts";
 import type { StepObservation } from "./types.ts";
 
 const API = "https://api.github.com";
@@ -16,11 +17,12 @@ export const COMPILE_STEPS = [
 export type Results = Record<string, "success" | "failure" | "cancelled" | "skipped">;
 type Outcome = { name: string; conclusion: string | null };
 type RawJob = Outcome & { id: number; html_url: string; steps: Outcome[] };
-export type Job = Omit<RawJob, "id"> & { notes: string[]; annotationsUnavailable: boolean };
+export type Job = Omit<RawJob, "id"> & { notes: string[]; annotationsUnavailable: boolean; annotations?: FailureAnnotation[]; id?: number };
 type Run = { status: string; run_attempt: number; conclusion?: string | null };
 export type Actions = {
   run: (id: number) => Promise<Run | undefined>;
   badJobs: (id: number) => Promise<Job[]>;
+  jobLogTail?: (id: number) => Promise<string>;
 };
 type Transport = (url: string, init: RequestInit) => Promise<Response>;
 
@@ -46,16 +48,18 @@ export function createActions(slug: string, token: string, transport: Transport 
   async function annotate(job: RawJob): Promise<Job> {
     const steps = job.steps.filter(({ conclusion }) => conclusion === "failure");
     const notes: string[] = [];
+    const annotations: FailureAnnotation[] = [];
     const done = (annotationsUnavailable: boolean) => {
       const { name, conclusion, html_url } = job;
-      return { name, conclusion, html_url, steps, notes, annotationsUnavailable };
+      return { name, conclusion, html_url, steps, notes, annotationsUnavailable, annotations, id: job.id };
     };
     let url = `${repo}/check-runs/${job.id}/annotations?per_page=100`;
     try {
       for (let page = 1; page <= 10; page++) {
-        const found = await get<{ message: string }[]>(url);
+        const found = await get<FailureAnnotation[]>(url);
         if (found === undefined) break;
-        notes.push(...found.body.map(({ message }) => message));
+        notes.push(...found.body.map(({ message }) => message ?? ""));
+        annotations.push(...found.body);
         if (!found.link.includes('rel="next"')) return done(false);
         const next = /<([^<>]*)>[^,<]*rel="next"/u.exec(found.link)?.[1] ?? "";
         if (!next.startsWith(`${API}/`)) break;
@@ -68,6 +72,20 @@ export function createActions(slug: string, token: string, transport: Transport 
   }
   return {
     run: async (id) => (await get<Run>(`${repo}/actions/runs/${id}`))?.body,
+    async jobLogTail(id) {
+      const response = await transport(`${repo}/actions/jobs/${id}/logs`, { headers, signal: AbortSignal.timeout(30_000) });
+      if (!response.ok || response.body === null) throw new Error("job log unavailable");
+      const reader = response.body.getReader();
+      let tail = new Uint8Array(0);
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const chunk = new Uint8Array(tail.length + value.length);
+        chunk.set(tail); chunk.set(value, tail.length);
+        tail = chunk.slice(-256 * 1024);
+      }
+      return new TextDecoder().decode(tail);
+    },
     async badJobs(id) {
       const url = `${repo}/actions/runs/${id}/jobs?filter=latest&per_page=100`;
       const page = (await get<{ total_count: number; jobs: RawJob[] }>(url))?.body;

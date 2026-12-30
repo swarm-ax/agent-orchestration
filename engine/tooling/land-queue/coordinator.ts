@@ -232,7 +232,7 @@ async function judge({ actions, now }: Deps, wal: ActiveWal, { runId, results }:
   const [steps, nowMs] = [observeJobs(results, jobs), now()];
   const decision = classifyFailure({ steps, batchSize: pulls.length, infraRetries, nowMs });
   const failed = jobs.map((job) => `- ${job.name}: ${job.steps.map((s) => s.name).join()}`);
-  return { decision, failed, jobUrl: jobs[0]?.html_url ?? "", nowMs };
+  return { decision, failed, jobUrl: jobs[0]?.html_url ?? "", nowMs, jobs };
 }
 export async function finalizeShadowCycle(deps: Deps, input: Input): Promise<string[]> {
   const { repo } = deps;

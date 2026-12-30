@@ -223,7 +223,9 @@ type Bisection = { entries: BatchEntry[]; step: BisectStep; mainTip: string };
 export function bisectStep(repo: string, wal: ActiveWal, depth: number): Bisection {
   const mainTip = fetchBaseAndHeads(repo, REMOTE, MAIN, [wal.candidateSha]);
   const range = `${wal.baseSha}..${wal.candidateSha}`;
-  const merges = git(repo, ["rev-list", "--first-parent", "--reverse", range]).split("\n");
+  const merges = git(repo, ["rev-list", "--first-parent", "--reverse", "--parents", range])
+    .split("\n").map((line) => line.split(" ")).filter((parents) => parents.length > 2)
+    .map((parents) => parents[0] ?? "");
   if (merges.length !== wal.pulls.length) throw new Error("candidate does not match its batch");
   const entries = wal.pulls.map((pull, i) => ({ ...pull, commitSha: merges[i] ?? "" }));
   return { entries, step: planBisect(entries, depth), mainTip };
@@ -282,11 +284,11 @@ async function reBisectOnMain(cycle: Cycle, wal: ActiveWal, numbers: number[], d
 }
 
 type Verdict = Awaited<ReturnType<LiveDeps["steps"]["judge"]>>;
-async function reject(cycle: Cycle, wal: ActiveWal, refSha: Sha, { failed, jobUrl }: Verdict) {
+async function reject(cycle: Cycle, wal: ActiveWal, refSha: Sha, { failed, jobUrl, jobs }: Verdict) {
   const { repo, github, input, log, runUrl, own } = cycle;
   const title = `functional-defect in batch ${wal.batchId} (${list(wal.pulls)})`;
   log.push(`FAIL: ${title}`, ...failed);
-  const { step, mainTip } = bisectStep(repo, wal, input.bisectDepth);
+  const { entries, step, mainTip } = bisectStep(repo, wal, input.bisectDepth);
   const half = membersOf(wal).map(({ number }) => number);
   const { bisectDepth: depth } = input;
   if (wal.pulls.length > 1 && own.siblings.length > 0) {
@@ -303,7 +305,33 @@ async function reject(cycle: Cycle, wal: ActiveWal, refSha: Sha, { failed, jobUr
     if (await reBisectOnMain(cycle, wal, half, depth)) return;
     return continueQueue(cycle, new Set(), wal);
   }
-  if (step.kind === "probe") return dispatchHalves(cycle, wal, refSha, step);
+  if (step.kind === "probe") {
+    let chosen = step;
+    try {
+      const pulls = cycle.steps.selectPulls(await github.openPulls(), wal, []);
+      const evidence = probes.attributionFiles(repo, wal.baseSha, wal.candidateSha, entries, pulls);
+      if (!evidence || jobs.some((job) => job.annotationsUnavailable)) throw new Error("evidence unavailable");
+      const annotations = jobs.flatMap((job) => job.annotations ?? []);
+      let paths = probes.extractFailurePaths(annotations, evidence.tree);
+      if (!paths.ambiguous && paths.primary.length + paths.secondary.length === 0) {
+        const job = jobs.find((item) => item.conclusion === "failure" && item.id !== undefined);
+        if (job?.id !== undefined && cycle.actions.jobLogTail)
+          paths = probes.extractFailurePaths(annotations, evidence.tree, await cycle.actions.jobLogTail(job.id));
+      }
+      const partition = probes.planAttributedBisect(paths, evidence.files, depth, CONFIG.maxBisectDepth);
+      if (partition.reason === null) {
+        const left = new Set(partition.left.map(({ number }) => number));
+        const prefix = entries.filter(({ number }) => left.has(number));
+        const suffix = entries.filter(({ number }) => !left.has(number));
+        const tip = probes.subsetTip(repo, wal.baseSha, prefix, pulls);
+        if (tip === undefined) throw new Error("subset unavailable");
+        log.push(`bisect attribution: suspect ${list(suffix)}`);
+        chosen = { ...step, prefix, suffix, probeCommitSha: tip };
+      }
+      else log.push(`bisect attribution fallback: ${partition.reason}`);
+    } catch { log.push("bisect attribution fallback: evidence unavailable"); }
+    return dispatchHalves(cycle, wal, refSha, chosen);
+  }
   const requeueCounts = { ...wal.requeueCounts };
   const judged = new Set(wal.pulls.map(keyOf));
   for (const key of judged) requeueCounts[key] = (requeueCounts[key] ?? 0) + 1;
