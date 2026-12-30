@@ -8,6 +8,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { loadCatalog, norm, resolver } from "../../reviewer-selection/entry.ts";
 import { skillFile } from "../../skill-dir.ts";
 import { parsePme } from "../review/ledger-fields.ts";
+import { resolveRewrites } from "../shared/blank-path.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { logStamp, type LedgerMutationEnv } from "./common.ts";
 
@@ -22,7 +23,7 @@ function canonical(
 ): string | undefined {
   // Python loads the catalogs before it reads the rung.
   const assets = resolve(env.cwd, env.assetsPath);
-  if (catalog.split("/").includes("..")) deferNow("catalog path needs Python");
+  if (resolveRewrites(catalog)) deferNow("catalog path needs Python");
   const catalogPath = catalog === "" ? skillFile("catalog.yaml") : resolve(env.cwd, catalog);
   const resolved = resolver(loadCatalog(catalogPath, assets));
   const parsed = parsePme(value, unknown);

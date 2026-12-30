@@ -153,8 +153,16 @@ function isReportMatch(line: string, repo: string, event: string): boolean {
   return row?.event === "report" && row.repo === repo && row.ref === event;
 }
 
-/** Whether a `report` row for this repository and event is already there. */
-export function recordedReport(ledger: string, repo: string, event: string): boolean {
+/**
+ * Whether a `report` row for this repository and event is already there. `notes` are the lines
+ * already due, which a ledger that cannot be read still prints.
+ */
+export function recordedReport(
+  ledger: string,
+  repo: string,
+  event: string,
+  notes: readonly string[] = [],
+): boolean {
   let found = false;
   let segments: string[] | undefined;
   try {
@@ -194,7 +202,7 @@ export function recordedReport(ledger: string, repo: string, event: string): boo
     }
     return false;
   } catch (error) {
-    if (error instanceof LedgerReadError) finish(handled(1, [RESTORE_LEDGER]));
+    if (error instanceof LedgerReadError) finish(handled(1, [...notes, RESTORE_LEDGER]));
     throw error;
   }
 }

@@ -1,3 +1,6 @@
+import { symlinkSync } from "node:fs";
+import { join } from "node:path";
+
 import { ASSETS, args, c, d, runCases, type Case } from "./harness.process.test.ts";
 
 // `--assets` and `--now` on `log`, `report` and `ledger-check`: each handled case against the real
@@ -21,6 +24,41 @@ const at = (name: string) => (box: { home: string }) => ["--assets", `${box.home
 const named =
   (run: string[], name = "other/assets.yaml") =>
   (box: { home: string }) => [...run, ...at(name)(box)];
+
+/** `link` names `alt`; `deep` names `alt/sub`, so only the filesystem reads `deep/..` as `alt`. */
+const linked: Partial<Case> = {
+  ...unset,
+  home: {
+    "alt/assets.yaml": "preferences:\n  owner_language: es\n",
+    "alt/ledger.jsonl": line({ event: "complete", ref: "lonely" }),
+    "alt/file": "x\n",
+    "alt/sub/keep": "",
+  },
+  setup: (box) => {
+    symlinkSync("alt", join(box.home, "link"));
+    symlinkSync("alt/sub", join(box.home, "deep"));
+  },
+};
+const AUDITS = { report: report("--now", NOW), "ledger-check": check() };
+/** Shapes `path.resolve` would rewrite: the engine hands each to Python. */
+const REWRITTEN = [
+  "alt/assets.yaml/",
+  "alt/assets.yaml/.",
+  "alt/file/../assets.yaml",
+  "deep/../assets.yaml",
+];
+const shapes: Case[] = [
+  ...Object.entries(AUDITS).flatMap(([name, run]) => [
+    ...REWRITTEN.map((shape) => d(`${name} --assets ${shape}`, [named(run, shape)], linked)),
+    c(`${name} --assets through a linked directory`, [named(run, "link/assets.yaml")], linked),
+  ]),
+  c("log --assets through a linked directory", [named(timed(), "link/assets.yaml")], linked),
+  c("log --assets through a link and ..", [named(timed(), "deep/../assets.yaml")], linked),
+  d("ledger-check over a bare file/..", [named(check(), "alt/file/../assets.yaml")], {
+    ...unset,
+    home: { "alt/file": "x\n" },
+  }),
+];
 
 const cases: Case[] = [
   // log: `--assets` names the file the ledger sits beside.
@@ -81,8 +119,26 @@ const cases: Case[] = [
   }),
   d("ledger-check --assets without a value", [[...check(), "--assets"]]),
   d("ledger-check --assets blank", [check("--assets", " ")]),
+  d("log --requested with a --catalog ending in a slash", [
+    (box) => [...timed("--requested", "openai:gpt@low"), "--catalog", `${box.home}/catalog.yaml/`],
+  ]),
+  c("log without a rung never opens the catalog", [
+    (box) => [...timed(), "--catalog", `${box.home}/catalog.yaml/`],
+  ]),
+  // report: Python prints the skip note before it reads the ledger.
+  ...Object.entries({
+    "that is not JSON": "{\n",
+    "that is not ASCII": "\u00e9\n",
+    "of an unknown version": '{"version":2,"through":"0000000000000000","sources":{}}\n',
+    "naming a missing segment": '{"version":1,"through":"0000000000000000","sources":{}}\n',
+  }).map(([name, index]) =>
+    c(`report --now only with a rollup index ${name}`, [report("--now", NOW)], {
+      ...unset,
+      home: { ...reported, [`${BESIDE}/ledger.jsonl.rollup`]: index },
+    }),
+  ),
   d("ledger-check --repair", [check("--repair")]),
   d("ledger-check --plans-dir", [check("--plans-dir", "plans")]),
 ];
 
-await runCases(cases);
+await runCases([...cases, ...shapes]);

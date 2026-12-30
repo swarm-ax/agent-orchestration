@@ -230,3 +230,17 @@ await test("--assets alone names the ledger a --now row goes to", () => {
     assert.equal(out.written, 1, out.stdout);
   });
 });
+
+await test("a writer defers an assets path that ends in a slash", () => {
+  withBox((box) => {
+    const seeded = serialized([friction(), start()]);
+    writeFileSync(box.ledger, seeded);
+    writeFileSync(box.assets, "preferences: {}\n");
+    for (const tail of ["/", "/."]) {
+      const places = ["--assets", box.assets + tail, "--now", NOW];
+      const out = runFiling(["--repo", "demo", ...G, "--rows", "1", ...places], where(box));
+      assert.deepEqual(out, { status: "defer", reason: "path needs Python" });
+    }
+    assert.equal(readFileSync(box.ledger, "utf8"), seeded);
+  });
+});

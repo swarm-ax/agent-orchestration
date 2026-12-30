@@ -1,5 +1,5 @@
 // The `--assets` and `--now` handling `report` and `ledger-check` share.
-import { blankPathOption } from "../commands/shared/blank-path.ts";
+import { blankPathOption, resolveRewrites } from "../commands/shared/blank-path.ts";
 import { shellQuote } from "../supervision/text.ts";
 import { parseFlags, text, type Flags, type Spec } from "./argv.ts";
 import { deferNow, type LedgerEnv } from "./types.ts";
@@ -10,7 +10,7 @@ export { SKIP_NOTE, unlocatedNow } from "../commands/ledger/common.ts";
 
 /**
  * The parsed flags, and `env` with the assets file `--assets` names, opened as given (no `~`
- * expansion). Defers a blank path and every flag in `unported`: declared so the parser knows it,
+ * expansion). Defers a blank path, an assets path `resolve` would rewrite, and every flag in `unported`: declared so the parser knows it,
  * but what it changes is Python's.
  */
 export function parseLocated(
@@ -25,7 +25,9 @@ export function parseLocated(
   if (found !== undefined) deferNow(`${found} needs Python`);
   const given = text(flags, "--assets");
   if (given.startsWith("~")) deferNow("assets path needs Python");
-  return { flags, env: given === "" ? env : { ...env, assetsPath: given }, given };
+  const located = given === "" ? env : { ...env, assetsPath: given };
+  if (resolveRewrites(located.assetsPath)) deferNow("assets path needs Python");
+  return { flags, env: located, given };
 }
 
 /** The `--assets` Python repeats in a follow-up command it prints. */

@@ -19,7 +19,6 @@ import {
 } from "./location.ts";
 import { configuredReportContext, defaultReportContext } from "./report-host.ts";
 import { recordedReport, recordReport, reportLedger } from "./report-lock.ts";
-import { climbs } from "./sandbox.ts";
 import {
   deferNow,
   guarded,
@@ -70,7 +69,7 @@ export function runReport(argv: readonly string[], input: LedgerEnv): LedgerComm
       "--available --repo --repo-dir --conversation-language --plan --item --state --full";
     const { flags, env, given } = parseLocated(REPORT, argv, input, unported);
     const assets = resolve(env.cwd, env.assetsPath);
-    if (env.assetsPath.startsWith("~") || env.assetsPath.startsWith("//") || climbs(env.assetsPath))
+    if (env.assetsPath.startsWith("~") || env.assetsPath.startsWith("//"))
       deferNow("assets path needs Python");
     const event = text(flags, "--event");
     if (!safeRef(event)) deferNow("event id needs Python");
@@ -94,7 +93,7 @@ export function runReport(argv: readonly string[], input: LedgerEnv): LedgerComm
     const now = text(flags, "--now");
     const ts = now === "" ? undefined : flagStamp(now);
     if (unlocatedNow(flags, { env: caller })) {
-      const recorded = recordedReport(ledger, ctx.repo, event);
+      const recorded = recordedReport(ledger, ctx.repo, event, [SKIP_NOTE]);
       return handled(0, [SKIP_NOTE, formatAction(recorded, silent, kind, ctx.language, given)]);
     }
     const seen = recordReport({

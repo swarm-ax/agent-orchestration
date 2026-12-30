@@ -13,6 +13,18 @@ await register([
   c("upstream without --assets", via(), { ledger: BOUND }),
   c("upstream --assets blank", via("--assets", " ")),
   c("upstream --assets without a value", via("--assets")),
+  // Python opens the assets path as typed: a trailing `/` demands a directory there.
+  ...["alt/assets.yaml/", "alt/assets.yaml/.", "alt/file/../assets.yaml"].map((shape) =>
+    c(`upstream --assets ${shape}`, via("--assets", shape), {
+      files: { ...bound.files, "alt/assets.yaml": "preferences: {}\n", "alt/file": "x\n" },
+      ...later,
+    }),
+  ),
+  c("upstream --assets through a linked directory", via("--assets", "link/assets.yaml"), {
+    ...bound,
+    links: { work: { link: "alt" } },
+    ...later,
+  }),
   c("upstream --ledger", via("--ledger", "alt/ledger.jsonl"), later),
   c("upstream --full", via("--full"), later),
 ]);

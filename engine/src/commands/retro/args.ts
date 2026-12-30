@@ -1,7 +1,7 @@
 import { flagText, parseFlags, type Flags, type Spec } from "../../commands-retro/argv.ts";
 import { PLAIN_REPO } from "../../commands-retro/retro-check.ts";
 import { deferNow, refuse, type RetroEnv } from "../../commands-retro/types.ts";
-import { blankPathOption } from "../shared/blank-path.ts";
+import { blankPathOption, resolveRewrites } from "../shared/blank-path.ts";
 import type { Request } from "./route.ts";
 
 const RETRO_UPSTREAM: Spec = {
@@ -53,9 +53,9 @@ export function parseUpstream(argv: readonly string[]): Flags {
 /** `--assets` over the default assets file, as Python opens it: no `~` expansion. */
 export function upstreamEnv(flags: Flags, env: RetroEnv): RetroEnv {
   const given = flagText(flags, "--assets");
-  if (given === undefined) return env;
-  if (given.split("/").includes("..")) deferNow("assets path needs Python");
-  return { ...env, assetsPath: given };
+  const assetsPath = given ?? env.assetsPath;
+  if (resolveRewrites(assetsPath)) deferNow("assets path needs Python");
+  return { ...env, assetsPath };
 }
 
 /** `_retro_mode_valid` for an `--upstream` run (no dispatch, file or landing lane can be set). */
