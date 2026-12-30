@@ -439,6 +439,56 @@ const handled: [string, string[], Setup][] = [
     BY_MODEL,
     ledger(`{"event":"select","ref":"a","provider":"p","model":"m","effort":${effort}}\n`),
   ]),
+  ...[["unsafe integer", "99999999999999999999"]].map(
+    ([label, effort]): [string, string[], Setup] => [
+      `grouping with ${label}`,
+      BY_MODEL,
+      ledger(`{"event":"select","ref":"a","provider":"p","model":"m","effort":${effort}}\n`),
+    ],
+  ),
+  [
+    "grouping with non-ascii escalate from",
+    BY_MODEL,
+    ledger(line({ event: "escalate", ref: "a", from: "p:Vend/módelo@high" })),
+  ],
+  [
+    "grouping with slash alias of non-ascii model id",
+    BY_MODEL,
+    {
+      home: {
+        "assets.yaml": "providers: []\n",
+        "catalog.local.yaml": "models:\n  - id: módelo-ñ\n    aliases: [v/trial]\n",
+        "ledger.jsonl": line({ event: "escalate", ref: "a", from: "p:v/trial@high" }),
+      },
+    },
+  ],
+  [
+    "grouping with JSON mappings in ledger dimensions",
+    BY_MODEL,
+    ledger(select("a", { model: {}, provider: { "02": true, "1": [] }, effort: [null, { a: 2 }] })),
+  ],
+  [
+    "grouping uses the latest catalog mapping for an ambiguous alias in a partial rung",
+    BY_MODEL,
+    {
+      home: {
+        "catalog.local.yaml":
+          "models:\n  - id: first\n    aliases: [duplicate]\n  - id: second\n    aliases: [duplicate]\n",
+        "ledger.jsonl": select("a", { model: "duplicate", effort: true }),
+      },
+    },
+  ],
+  [
+    "grouping with a mapping cost and Python false values",
+    BY_MODEL,
+    {
+      home: {
+        "catalog.local.yaml":
+          "models:\n  - id: map-cost\n    cost: {b: [true, null], a: quoted}\n  - id: empty-cost\n    cost: {}\n",
+        "ledger.jsonl": select("a", { model: "map-cost" }) + select("b", { model: "empty-cost" }),
+      },
+    },
+  ],
   [
     "null followup kind",
     [],
@@ -497,29 +547,6 @@ const deferred: [string, string[], Setup][] = [
         "assets.yaml": "providers: []\n",
         "catalog.local.yaml": "models:\n  - id: list-cost\n    cost: [2.0]\n",
         "ledger.jsonl": select("c", { provider: "p", model: "list-cost", effort: "high" }),
-      },
-    },
-  ],
-  ...[["unsafe integer", "99999999999999999999"]].map(
-    ([label, effort]): [string, string[], Setup] => [
-      `grouping with ${label}`,
-      BY_MODEL,
-      ledger(`{"event":"select","ref":"a","provider":"p","model":"m","effort":${effort}}\n`),
-    ],
-  ),
-  [
-    "grouping with non-ascii escalate from",
-    BY_MODEL,
-    ledger(line({ event: "escalate", ref: "a", from: "p:Vend/módelo@high" })),
-  ],
-  [
-    "grouping with slash alias of non-ascii model id",
-    BY_MODEL,
-    {
-      home: {
-        "assets.yaml": "providers: []\n",
-        "catalog.local.yaml": "models:\n  - id: módelo-ñ\n    aliases: [v/trial]\n",
-        "ledger.jsonl": line({ event: "escalate", ref: "a", from: "p:v/trial@high" }),
       },
     },
   ],

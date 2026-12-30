@@ -4,11 +4,11 @@ import { join } from "node:path";
 import { plansEntries } from "../commands/board/sandbox.ts";
 import { aliasRepo, repoAliases, type Aliases } from "../commands/landing/identity.ts";
 import { instant } from "../commands/ledger/gate-rows.ts";
-import { Defer } from "../commands/review/report-text.ts";
-import { strip as pyStrip, type YamlMap } from "../core/yaml.ts";
+import { strip as pyStrip, type YamlMap, type YamlValue } from "../core/yaml.ts";
 import { entriesOf } from "../host/ledger.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
+import { requireQuietRuntime } from "./history-shared.ts";
 import { deferNow } from "./types.ts";
 
 export const SIGNAL_NAMES = ["rework", "stall", "missed notice"] as const;
@@ -28,14 +28,67 @@ export const COST_METRICS = [
   "output",
   "estimated USD",
 ] as const;
-const SELECTORS: Record<string, [number, string]> = {
-  "review-round": [1, "result:findings:1 result:regression:1 result:design-gap:1"],
-  escalate: [1, "cause:rework:1 cause:findings:1"],
-  complete: [3, "outcome:rework:1 outcome:stall:2"],
-  friction: [2, "failure_class:context-cap:2"],
-  "stalled-tick": [4, "classification:stalled:4"],
-  "board-nudge": [4, "reason:lag:4 reason:stale:4"],
-};
+const EVENT_FIELDS = new Map([
+  ["review-round", ["result"]],
+  ["escalate", ["cause"]],
+  ["complete", ["outcome"]],
+  ["friction", ["category", "severity", "failure_class"]],
+  ["stalled-tick", ["classification"]],
+  ["board-nudge", ["reason"]],
+]);
+const VALUE = pythonRegex(String.raw`^[A-Za-z0-9_-]+\Z`);
+const DEFAULT_SIGNALS: YamlMap = new Map<string, YamlValue>([
+  ["review-round.result.findings", "rework"],
+  ["review-round.result.regression", "rework"],
+  ["review-round.result.design-gap", "rework"],
+  ["escalate.cause.rework", "rework"],
+  ["escalate.cause.findings", "rework"],
+  ["complete.outcome.rework", "rework"],
+  ["complete.outcome.stall", "stall"],
+  ["friction.failure_class.context-cap", "stall"],
+  ["stalled-tick.classification.stalled", "missed_notice"],
+  ["board-nudge.reason.lag", "missed_notice"],
+]);
+
+type Rule = { bit: number; fields: [string, string][] };
+type Selectors = Map<string, { configured: number; rules: Rule[] }>;
+type Signals = { enabled: number; selectors: Selectors };
+
+function compileSignals(mapping: YamlMap): Signals | undefined {
+  let enabled = 0;
+  const selectors: Selectors = new Map();
+  for (const selector of mapping.keys()) {
+    const signal = mapping.get(selector);
+    const index = SIGNAL_KEYS.findIndex((key) => key === signal);
+    const [event = "", ...parts] = selector.split(".");
+    const allowed = EVENT_FIELDS.get(event);
+    if (index < 0 || allowed === undefined || parts.length === 0 || parts.length % 2 !== 0)
+      return undefined;
+    const fields: Rule["fields"] = [];
+    for (let i = 0; i < parts.length; i += 2) {
+      const [field = "", value = ""] = [parts[i], parts[i + 1]];
+      if (!allowed.includes(field) || !VALUE.test(value)) return undefined;
+      fields.push([field, value]);
+    }
+    const bit = 1 << index;
+    const group = selectors.get(event) ?? { configured: 0, rules: [] };
+    group.configured |= bit;
+    group.rules.push({ bit, fields });
+    selectors.set(event, group);
+    enabled |= bit;
+  }
+  return { enabled, selectors };
+}
+
+const defaults = (() => {
+  const compiled = compileSignals(DEFAULT_SIGNALS);
+  if (compiled === undefined) throw new Error("Invalid built-in history quality selectors");
+  return compiled;
+})();
+
+export function qualitySignals(value: YamlValue | undefined): Signals {
+  return (value instanceof Map ? compileSignals(value) : undefined) ?? defaults;
+}
 
 type Row = Record<string, unknown>;
 const idOf = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : null);
@@ -158,16 +211,22 @@ function qualityEvent(
   ref: string | null,
   aliases: Aliases,
   stampOf: typeof seconds,
+  selectors: Selectors,
 ): QEvent | undefined {
-  const group = event !== null && Object.hasOwn(SELECTORS, event) ? SELECTORS[event] : undefined;
+  const group = event === null ? undefined : selectors.get(event);
   const stamp = group === undefined ? undefined : stampOf(row.ts);
   if (group === undefined || stamp === undefined) return undefined;
   let matches = 0;
-  for (const rule of group[1].split(" ")) {
-    const [field = "", value = "", bit = "0"] = rule.split(":");
-    if (row[field] === value) matches |= Number(bit);
-  }
-  return [stamp, idOf(row.thread_key), canonRepo(idOf(row.repo), aliases), ref, group[0], matches];
+  for (const { bit, fields } of group.rules)
+    if (fields.every(([field, value]) => row[field] === value)) matches |= bit;
+  return [
+    stamp,
+    idOf(row.thread_key),
+    canonRepo(idOf(row.repo), aliases),
+    ref,
+    group.configured,
+    matches,
+  ];
 }
 
 function appendUsage(rows: UsageRow[], usage: UsageRow, last: number | undefined, oldest: number) {
@@ -179,23 +238,15 @@ function appendUsage(rows: UsageRow[], usage: UsageRow, last: number | undefined
   return (oldest + 1) % last;
 }
 
-function contextAliases(assets: YamlMap): Aliases {
-  try {
-    return repoAliases(assets);
-  } catch (error) {
-    if (error instanceof Defer) return deferNow(error.message);
-    throw error;
-  }
-}
-
 export function readEvidence(
   folder: string,
   assets: YamlMap,
   wanted: string,
   last?: number,
   eventView = false,
+  selectors = qualitySignals(undefined).selectors,
 ): Evidence {
-  const aliases = contextAliases(assets);
+  const aliases = repoAliases(assets);
   const found: Evidence = { rows: [], events: [], refRepos: new Map() };
   const stampOf = eventView ? eventSeconds : seconds;
   let oldest = 0;
@@ -209,13 +260,13 @@ export function readEvidence(
       found.refRepos.set(label, prev === undefined || prev === repo ? repo : null);
     }
     const event = idOf(row.event);
-    if (event === "runtime-evidence") deferNow("runtime evidence needs Python");
+    requireQuietRuntime(row);
     if (event === "usage") {
       if (row.role !== "orchestrator" || (wanted !== "" && label !== wanted)) continue;
       oldest = appendUsage(found.rows, projectUsage(row, ref, aliases, stampOf), last, oldest);
       continue;
     }
-    const q = qualityEvent(event, row, ref, aliases, stampOf);
+    const q = qualityEvent(event, row, ref, aliases, stampOf, selectors);
     if (q !== undefined) found.events.push(q);
   }
   if (oldest !== 0) found.rows = found.rows.slice(oldest).concat(found.rows.slice(0, oldest));

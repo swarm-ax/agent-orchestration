@@ -2,17 +2,18 @@ import { join } from "node:path";
 
 import { historyAssets } from "../commands/ledger/history-assets.ts";
 import { ledgerLines } from "../commands/ledger/reader.ts";
-import { entryRole, ledgerRefKey, parsePme } from "../commands/review/ledger-fields.ts";
-import { openCatalog } from "../host/catalog.ts";
+import { entryRole, ledgerRefKey } from "../commands/review/ledger-fields.ts";
 import { parseEntryLine, retention, type Row } from "../host/ledger.ts";
+import { printable } from "../host/text.ts";
 import { roundHalfEven } from "../outcomes/entry.ts";
-import { norm, resolver, type Resolve } from "../reviewer-selection/entry.ts";
 import {
-  compareCodePoints,
-  needsTierActionCheck,
-  floatRepr,
-  stringRepr,
-} from "./history-shared.ts";
+  groupCost,
+  groupRung,
+  openGroups,
+  rowRung,
+  type CatalogGroups,
+} from "./history-by-rung.ts";
+import { compareCodePoints, needsTierActionCheck } from "./history-shared.ts";
 import { deferNow, handled, type LedgerCommandResult, type LedgerEnv } from "./types.ts";
 
 const EVENTS = ["select", "complete", "escalate", "usage"];
@@ -32,113 +33,8 @@ type Group = {
   counted: number;
 };
 
-function floatNumber(value: unknown): number | undefined {
-  if (typeof value !== "object" || value === null || !("\0float" in value)) return undefined;
-  const raw = value["\0float"];
-  return typeof raw === "number" ? raw : undefined;
-}
-
-function pyNumber(value: number): string {
-  if (Number.isInteger(value)) {
-    if (!Number.isSafeInteger(value)) deferNow("grouping needs Python");
-    return String(value);
-  }
-  return floatRepr(value);
-}
-
-function pyRepr(value: unknown, inCost = false): string {
-  if (value === undefined || value === null) return "None";
-  if (typeof value === "boolean") return value ? "True" : "False";
-  if (typeof value === "string") return stringRepr(value);
-  const f = floatNumber(value);
-  if (f !== undefined) return floatRepr(f);
-  if (typeof value === "number") {
-    if (Object.is(value, -0) || (inCost && Number.isInteger(value)))
-      deferNow("grouping needs Python");
-    return pyNumber(value);
-  }
-  if (Array.isArray(value)) return `[${value.map((item) => pyRepr(item, inCost)).join(", ")}]`;
-  deferNow("grouping needs Python");
-}
-
-function pyPart(value: unknown): string {
-  if (value === undefined || value === null || value === "" || value === false || value === 0)
-    return "?";
-  if (value === true) return "True";
-  if (typeof value === "string") return value;
-  const f = floatNumber(value);
-  if (f !== undefined) return f === 0 ? "?" : floatRepr(f);
-  if (typeof value === "number") return pyNumber(value);
-  if (Array.isArray(value))
-    return value.length === 0 ? "?" : `[${value.map((item) => pyRepr(item)).join(", ")}]`;
-  deferNow("grouping needs Python");
-}
-
-function rowRung(row: Row): string {
-  return `${pyPart(row.provider)}:${pyPart(row.model)}@${pyPart(row.effort)}`;
-}
-
-function fallbackGroup(raw: string, lookup: Resolve): [string, string, string] {
-  const trimmed = raw.trim();
-  const at = trimmed.lastIndexOf("@");
-  const pair = at >= 0 ? trimmed.slice(0, at) : raw;
-  const rawEff = at >= 0 ? trimmed.slice(at + 1) : "";
-  const colon = pair.indexOf(":");
-  const rawProv = colon >= 0 ? pair.slice(0, colon) : pair;
-  const rawMid = colon >= 0 ? pair.slice(colon + 1) : "";
-  const prov = rawProv.trim() || "?";
-  const mid = rawMid.trim() || "?";
-  const eff = rawEff.trim().toLowerCase() || "?";
-  let canonMid = "?";
-  if (mid !== "?") {
-    const [matched, ambiguous] = lookup(mid, false, true);
-    const id = !ambiguous ? matched?.get("id") : undefined;
-    canonMid = norm(typeof id === "string" ? id : mid);
-  }
-  const key = `${prov === "?" ? "?" : norm(prov)}:${canonMid}@${eff}`;
-  return [key, `${prov}:${canonMid}@${eff}`, canonMid];
-}
-
-function isAscii(text: string): boolean {
-  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) >= 128) return false;
-  return true;
-}
-
-/** Port of Python's `_canon_pme(raw, catalog, key=True/False)` returning `[key, display, keyMid]`. */
-function canonPme(raw: string, lookup: Resolve): [string, string, string] | undefined {
-  const rung = isAscii(raw) ? parsePme(raw) : undefined;
-  if (rung === undefined) return undefined;
-  const [provider, rawModel, effort] = rung;
-  const [exact] = lookup(rawModel, false, true);
-  let keyMid: string;
-  let dispMid: string;
-  if (exact !== undefined) {
-    const id = exact.get("id");
-    if (typeof id !== "string") return undefined;
-    const aliases = exact.get("aliases");
-    const lowered = rawModel.toLowerCase();
-    const declaredAlias =
-      Array.isArray(aliases) &&
-      aliases.some((alias) => typeof alias === "string" && lowered === alias.toLowerCase());
-    keyMid = norm(id);
-    if ((rawModel.includes("/") || rawModel.includes(":")) && declaredAlias) {
-      if (!isAscii(id)) deferNow("grouping needs Python");
-      dispMid = lowered !== id.toLowerCase() ? rawModel : id;
-    } else {
-      dispMid = id;
-    }
-  } else if (lookup(rawModel, true, true)[0] !== undefined) {
-    keyMid = rawModel;
-    dispMid = rawModel;
-  } else {
-    keyMid = norm(rawModel);
-    dispMid = rawModel.includes("/") || rawModel.includes(":") ? rawModel : norm(rawModel);
-  }
-  return [`${norm(provider)}:${keyMid}@${effort}`, `${provider}:${dispMid}@${effort}`, keyMid];
-}
-
-function groupOf(groups: Map<string, Group>, raw: string, lookup: Resolve): Group {
-  const [key, display, model] = canonPme(raw, lookup) ?? fallbackGroup(raw, lookup);
+function groupOf(groups: Map<string, Group>, raw: string, catalog: CatalogGroups): Group {
+  const [key, display, model] = groupRung(raw, catalog);
   let group = groups.get(key);
   if (group === undefined) {
     group = {
@@ -188,27 +84,8 @@ function findingsAverage(group: Group): string {
   return (mean < 0 ? "-" : "") + fixed;
 }
 
-function pyCost(rawCost: unknown): string {
-  if (
-    rawCost === undefined ||
-    rawCost === null ||
-    rawCost === "" ||
-    rawCost === false ||
-    rawCost === 0
-  )
-    return "?";
-  if (rawCost === true) return "True";
-  if (typeof rawCost === "string") return rawCost;
-  if (Array.isArray(rawCost))
-    return rawCost.length === 0 ? "?" : `[${rawCost.map((item) => pyRepr(item, true)).join(", ")}]`;
-  if (typeof rawCost === "number" && !Number.isInteger(rawCost)) {
-    return pyPart(rawCost);
-  }
-  deferNow("grouping needs Python");
-}
-
-function render(group: Group, lookup: Resolve): string {
-  const cost = pyCost(lookup(group.model, true, true)[0]?.get("cost"));
+function render(group: Group, catalog: CatalogGroups): string {
+  const cost = groupCost(group.model, catalog);
   const rework = group.done === 0 ? "n/a" : `${roundHalfEven((100 * group.rework) / group.done)}%`;
   return (
     `${group.display}: ${group.refs.size} item(s); rework ${rework}; ` +
@@ -240,12 +117,7 @@ function countFinish({ group, finish }: Attempt): void {
   }
 }
 
-function escalatedFrom(row: Record<string, unknown>, raw: string): string {
-  if (raw !== "" && !isAscii(raw)) deferNow("grouping needs Python");
-  return raw === "" ? rowRung(row) : raw;
-}
-
-function grouping(ledger: string, lookup: Resolve, checkTiers: () => void): Group[] {
+function grouping(ledger: string, catalog: CatalogGroups, checkTiers: () => void): Group[] {
   const retain = retention();
   const groups = new Map<string, Group>();
   const open = new Map<string, Attempt>();
@@ -272,13 +144,13 @@ function grouping(ledger: string, lookup: Resolve, checkTiers: () => void): Grou
     if (ref === null) continue;
     if (row.event === "escalate" && typeof row.from === "string") {
       retain(line.length);
-      groupOf(groups, escalatedFrom(row, row.from), lookup).escalations++;
+      groupOf(groups, row.from || rowRung(row, line), catalog).escalations++;
     }
     if (row.event !== "select" && row.event !== "complete") continue;
     retain(line.length);
     let attempt = open.get(ref);
     if (row.event === "select" || attempt === undefined) {
-      const group = groupOf(groups, rowRung(row), lookup);
+      const group = groupOf(groups, rowRung(row, line), catalog);
       group.refs.add(ref);
       attempt = { group };
       attempts.push(attempt);
@@ -296,12 +168,13 @@ export function historyBy(input: LedgerEnv, full: boolean): LedgerCommandResult 
   const { cwd, assetsPath } = input;
   const env = input.env ?? {};
   const source = historyAssets(cwd, assetsPath, env, undefined, true, true);
-  const lookup = resolver(openCatalog({ cwd, assetsPath, env }));
-  const groups = grouping(join(source.folder, "ledger.jsonl"), lookup, () => source.checkTiers());
-  const lines = groups.map((group) => render(group, lookup));
+  const catalog = openGroups(cwd, assetsPath, env);
+  const groups = grouping(join(source.folder, "ledger.jsonl"), catalog, () => source.checkTiers());
+  const lines = groups.map((group) => render(group, catalog));
   if (!full && lines.length > CAP) {
     lines.length = CAP;
     lines.push(`… ${groups.length - CAP} more (rerun with --full)`);
   }
+  printable(lines.join("\n"), env);
   return handled(0, [...lines, `ok: ${groups.length} combination(s) for role implementer`]);
 }

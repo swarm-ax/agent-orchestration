@@ -50,8 +50,41 @@ const files = {
   [active]: recorded,
 };
 
+const runtime = (kind: string, seconds?: number): string =>
+  JSON.stringify({
+    event: "runtime-evidence",
+    kind,
+    id: "test-1",
+    version: "1",
+    target: "a",
+    evidence: "log",
+    seconds,
+  }) + "\n";
+
 const matching: [string, string[], Record<string, string>][] = [
+  [
+    "inactive runtime rows",
+    [],
+    {
+      [active]:
+        '{"event":"runtime-evidence"}\n' +
+        runtime("native-build", 29.5) +
+        runtime("upgrade-success") +
+        runtime("compiler-gap") +
+        runtime("unrecognised") +
+        recorded,
+    },
+  ],
   ["without usage", [], { [active]: '{"event":"select"}\n' }],
+  [
+    "integer sum past the safe integer range",
+    ["--by", "model"],
+    {
+      [active]: [Number.MAX_SAFE_INTEGER, 57, 74]
+        .map((value) => usage({ model: "big", usage: { output_tokens: { value } } }))
+        .join(""),
+    },
+  ],
   ["provenance and means", [], files],
   ["role and normalized ref", ["--role", "reviewer", "--ref", "item-7"], files],
   ["most recent rows across segments", ["--last", "4"], files],
@@ -88,7 +121,7 @@ const matching: [string, string[], Record<string, string>][] = [
 
 const deferred: [string, Record<string, string>][] = [
   ["strict malformed archive", { ...files, [archive]: "[]\n" }],
-  ["runtime evidence", { [active]: '{"event":"runtime-evidence"}\n' }],
+  ["runtime evidence that produces an advisory", { [active]: runtime("native-build", 30.5) }],
   ["integers outside the safe range", { [active]: usage({ usage: { usd: { value: 2 ** 53 } } }) }],
   [
     "local quirks that change the standard tiers",

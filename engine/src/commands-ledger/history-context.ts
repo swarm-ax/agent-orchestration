@@ -8,7 +8,7 @@ import { readRegularFile, statSync } from "../regular-file.ts";
 import { resolver, type CatalogModel, type Resolve } from "../reviewer-selection/entry.ts";
 import { text, type Flags } from "./argv.ts";
 import * as ev from "./history-context-evidence.ts";
-import { MODEL, ODD_WINDOW, formatGeneral } from "./history-shared.ts";
+import { MODEL, ODD_WINDOW, formatGeneral, integerMean } from "./history-shared.ts";
 import {
   deferNow,
   handled,
@@ -21,7 +21,8 @@ import {
 const [MINIMUM, UNKNOWN_RATIO, MAX_LOCAL] = [5, 0.5, 1024 * 1024];
 const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
 
-const average = (values: readonly number[]): string => {
+const average = (values: readonly number[], integers = true): string => {
+  if (integers) return formatGeneral(integerMean(values));
   const sum = values.reduce((a, b) => a + b, 0);
   return sum <= Number.MAX_SAFE_INTEGER
     ? formatGeneral(sum / values.length)
@@ -49,8 +50,7 @@ function modelLookup(env: LedgerEnv): (model: string) => CatalogModel | undefine
 function bucketOf(row: ev.UsageRow, window: number | undefined): string {
   if (row.tokens === undefined) return "20unknown context";
   if (window === undefined || window === 0) return "10unknown window";
-  if (row.tokens > 2 ** 50) deferNow("context past 2**50");
-  const q = Math.min(4, Math.floor((row.tokens * 4) / window));
+  const q = row.tokens >= window ? 4 : Number((BigInt(row.tokens) * 4n) / BigInt(window));
   return `0${q}${q < 4 ? `${q * 25}–<${(q + 1) * 25}%` : "≥100%"}`;
 }
 
@@ -61,6 +61,7 @@ type ContextPrefs = {
   windowMinutes: number;
   minimum: number;
   eventView: boolean;
+  enabled: number;
 };
 
 const ratioPref = (value: unknown, fallback: number): number =>
@@ -95,7 +96,8 @@ function refreshLines(rows: readonly ev.UsageRow[], hide: boolean): string[] {
       }
     }
     if (befores.length > 0) {
-      const change = hide ? "" : `: ${average(befores)} -> ${average(afters)}`;
+      const integers = name !== "estimated USD";
+      const change = hide ? "" : `: ${average(befores, integers)} -> ${average(afters, integers)}`;
       lines.push(`${name}${change} (${befores.length}/${pairs.length} pair(s))`);
     } else {
       lines.push(`${name}: unknown (0/${pairs.length} pair(s))`);
@@ -205,7 +207,9 @@ function contextLines(
       "note: cannot bucket rows without a model or stored window; recapture with the effective model",
     );
   const missing = quality.sparse.filter(
-    (i) => (quality.assessed & (1 << i)) === 0 || (derived.inRange & (1 << i)) === 0,
+    (i) =>
+      (prefs.enabled & (1 << i)) !== 0 &&
+      ((quality.assessed & (1 << i)) === 0 || (derived.inRange & (1 << i)) === 0),
   );
   if (missing.length > 0) {
     if (derived.unlinked === rows.length) deferNow("the recapture command needs Python");
@@ -234,9 +238,9 @@ export function contextView(
   const last = flags.has("--last") ? Number(text(flags, "--last")) : undefined;
   if (last !== undefined && last < 1)
     refuse("use a positive --last and use --by model only with history --usage");
-  if (preference(source.assets, "history.quality_signals") !== undefined)
-    deferNow("quality preferences need Python");
+  const signals = ev.qualitySignals(preference(source.assets, "history.quality_signals"));
   const prefs: ContextPrefs = {
+    enabled: signals.enabled,
     unknownRatio: ratioPref(
       preference(source.assets, "ledger.context_unknown_window_ratio"),
       UNKNOWN_RATIO,
@@ -265,6 +269,7 @@ export function contextView(
     text(flags, "--ref"),
     last,
     prefs.eventView,
+    signals.selectors,
   );
   if (evidence.rows.length === 0) return handled(0, ["ok: no matching usage rows"]);
   ev.requireModelled(source.folder, () => source.checkTiers(), evidence);

@@ -462,11 +462,11 @@ void test("parity: corrupt lines, odd values, and deferrals", () => {
   checkParity({ files: { "ledger.jsonl": usageRow() + "{bad json\n" } }, base, "defer");
   // Non-object JSON line defers (strict=True)
   checkParity({ files: { "ledger.jsonl": usageRow() + "[1, 2]\n" } }, base, "defer");
-  // Runtime evidence defers
+  // Incomplete runtime evidence produces no advisory
   checkParity(
     { files: { "ledger.jsonl": usageRow() + row({ ts: now, event: "runtime-evidence" }) } },
     base,
-    "defer",
+    "handled",
   );
   // Refresh row is handled natively with matched-pair comparison parity
   checkParity({ files: { "ledger.jsonl": usageRow({ refresh: true }) } }, base, "handled");
@@ -548,3 +548,38 @@ void test("parity: corrupt lines, odd values, and deferrals", () => {
   checkParity({}, [...base, "--gates"], "defer");
   checkParity({}, [...base, "--quality-events", "--no-quality-events"], "defer");
 });
+
+for (const mapping of [
+  "{}",
+  '{"friction.category.context.severity.P1":"rework","friction.category.context":"stall"}',
+  '{"friction.category.context.severity.P1":"rework","friction.extra.invalid":"missed_notice"}',
+  '{"123":"stall"}',
+  '"not a mapping"',
+]) {
+  void test(`context quality selectors match Python for ${mapping}`, () => {
+    const context = {
+      context_input_tokens: { value: 2 ** 51 + 1 },
+      context_window: { value: Number.MAX_SAFE_INTEGER },
+    };
+    checkParity(
+      {
+        files: {
+          "assets.yaml": `preferences:\n  history:\n    quality_signals: ${mapping}\n`,
+          "ledger.jsonl":
+            usageRow({ usage: context }).repeat(5) +
+            row({
+              event: "friction",
+              ts: "2026-12-01T10:05:00Z",
+              thread_key: "t-1",
+              ref: "item-1",
+              category: "context",
+              severity: "P1",
+              failure_class: "context-cap",
+            }),
+        },
+      },
+      ["--context", "--role", "orchestrator", "--quality-events", "--now", "2026-12-01T12:00:00Z"],
+      "handled",
+    );
+  });
+}

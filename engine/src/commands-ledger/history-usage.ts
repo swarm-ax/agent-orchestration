@@ -2,7 +2,13 @@
 import { entriesOf, retention, type Row } from "../host/ledger.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { text, type Flags } from "./argv.ts";
-import { MODEL, formatGeneral, needsTierActionCheck } from "./history-shared.ts";
+import {
+  MODEL,
+  formatGeneral,
+  integerMean,
+  needsTierActionCheck,
+  requireQuietRuntime,
+} from "./history-shared.ts";
 import { deferNow, handled, refuse, type LedgerCommandResult } from "./types.ts";
 
 const MODEL_FIELDS = ["input_tokens", "output_tokens", "usd"];
@@ -27,7 +33,7 @@ function usageRows(folder: string, role: string, ref: string, last: number | und
   const keep = retention();
   let oldest = 0;
   for (const [, row, chars] of entriesOf(folder, undefined, true)) {
-    if (row.event === "runtime-evidence") deferNow("runtime evidence needs Python");
+    requireQuietRuntime(row);
     if (row.event !== "usage" || (role !== "" && row.role !== role)) continue;
     if (ref !== "" && (typeof row.ref !== "string" || cleanRef(row.ref) !== ref)) continue;
     if (last === undefined || rows.length < last) {
@@ -51,20 +57,20 @@ function amount(raw: unknown, usd: boolean): number | undefined {
   return value;
 }
 
-function mean(total: number, count: number, fractional: boolean): string {
-  if (total > Number.MAX_SAFE_INTEGER) deferNow("large metric sum");
-  const average = total / count;
-  const rendered = formatGeneral(average);
-  if (fractional && count > 1) {
-    // CPython versions use either naive or compensated float sums. Round the whole error
-    // interval to one answer, accounting for every addition and the final division.
-    const error = total * Number.EPSILON * (count + 2);
-    if (
-      formatGeneral(Math.max(0, total - error) / count) !== rendered ||
-      formatGeneral((total + error) / count) !== rendered
-    )
-      deferNow("metric differs between Python sum versions");
-  }
+function mean(values: readonly number[], integers: boolean): string {
+  if (integers) return formatGeneral(integerMean(values));
+  const total = values.reduce((sum, value) => sum + value, 0);
+  const count = values.length;
+  const rendered = formatGeneral(total / count);
+  // CPython versions use either naive or compensated float sums. Round the whole error
+  // interval to one answer, accounting for every addition and the final division.
+  const error = total * Number.EPSILON * (count + 2);
+  if (
+    count > 1 &&
+    (formatGeneral(Math.max(0, total - error) / count) !== rendered ||
+      formatGeneral((total + error) / count) !== rendered)
+  )
+    deferNow("metric differs between Python sum versions");
   return rendered;
 }
 
@@ -72,8 +78,8 @@ function fieldSummary(rows: readonly Row[], key: string, hide: boolean) {
   let observed = 0;
   let estimated = 0;
   let known = 0;
-  let total = 0;
-  let fractional = false;
+  const values: number[] = [];
+  let integers = true;
   for (const usage of rows) {
     const field = mapping(usage[key]);
     if (field.provenance === "observed") observed++;
@@ -82,11 +88,11 @@ function fieldSummary(rows: readonly Row[], key: string, hide: boolean) {
     if (value === undefined) continue;
     known++;
     if (!hide) {
-      total += value;
-      fractional ||= !Number.isInteger(value);
+      values.push(value);
+      integers &&= typeof field.value === "number";
     }
   }
-  const average = !hide && known !== 0 ? `mean ${mean(total, known, fractional)}` : "";
+  const average = !hide && known !== 0 ? `mean ${mean(values, integers)}` : "";
   return { observed, estimated, known, average };
 }
 
