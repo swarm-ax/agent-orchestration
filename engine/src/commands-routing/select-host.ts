@@ -135,12 +135,13 @@ function read(
   project?: (assets: YamlMap) => YamlMap,
   untracked?: UntrackedView,
   tracked?: { harness: string },
+  assetsText?: string,
 ): SelectHost {
   const given = env.assetsPath;
   // A `..` after a symlink, or a trailing slash, names another file for Python than here.
   if (given.endsWith("/") || `${env.cwd}/${given}`.split("/").includes(".."))
     deferNow("assets path form");
-  if (!assetsPresent(env)) deferNow("no assets file");
+  if (assetsText === undefined && !assetsPresent(env)) deferNow("no assets file");
   const path = absolute(env.cwd, given);
   const roots = [env.repoRoot, repoDir === "" ? "" : absolute(env.cwd, repoDir)].filter(
     (root) => root !== "",
@@ -149,7 +150,12 @@ function read(
   checkSelectPolicies(inputs.journal, roots, captured === undefined ? undefined : env.repoRoot);
   const { journal } = inputs;
   // Time zero: Python's `select` says nothing about a stale catalog index, which `check` does.
-  const { assets, local } = loadCheckedAssets(path, inputs, project, untracked, tracked, env.env);
+  // A probe that has not saved yet ranks on the text it is about to write.
+  const view: SelectInputs =
+    assetsText === undefined
+      ? inputs
+      : { ...inputs, read: (at, max) => (at === path ? assetsText : inputs.read(at, max)) };
+  const { assets, local } = loadCheckedAssets(path, view, project, untracked, tracked, env.env);
   const watchDefer =
     !untracked && project === undefined ? watchSelectCheckouts(journal, roots, env) : undefined;
   if (!dated(assets.get("followups"))) deferNow("an undated follow-up would be written");
@@ -191,6 +197,7 @@ export function loadSelectHost(
     readonly tracked?: { harness: string };
     readonly afterRead?: () => void;
     readonly inputs?: SelectInputs;
+    readonly assetsText?: string | undefined;
   },
 ): SelectHost {
   try {
@@ -203,6 +210,7 @@ export function loadSelectHost(
       options?.project,
       options?.untracked,
       options?.tracked,
+      options?.assetsText,
     );
   } catch (error) {
     if (isFinished(error)) throw error;

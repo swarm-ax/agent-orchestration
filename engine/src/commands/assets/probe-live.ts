@@ -251,6 +251,7 @@ function commitLive(
   dry: ReturnType<typeof applyPlan>,
   argv: readonly string[],
   o?: LiveProbeOptions,
+  unsaved: () => void = () => {},
 ): res.CommandResult {
   if (!st.existed && !st.p.init) {
     const note = `[note] no assets file at ${st.given}: probing with defaults without saving (pass --init to create it)`;
@@ -283,6 +284,7 @@ function commitLive(
       txOpts,
     );
   } catch (err) {
+    unsaved();
     if (res.deferralReason(err) !== undefined || err instanceof AssetsTargetError)
       return res.handled(1, [
         `action: assets changed during write; rerun ${rerun.map(h.shellQuote).join(" ")}`,
@@ -354,44 +356,71 @@ function loadPreflight(argv: readonly string[], o?: LiveProbeOptions) {
   };
 }
 
+function sampleProbe(argv: readonly string[], options?: LiveProbeOptions) {
+  const pre = loadPreflight(argv, options);
+  const { env, p, now, raw, preText, existed, a } = pre;
+  const { ps, targets } = discovery.resolveTargets(pre, listP(a), options);
+  checkDefer(a, ps, pre, existed);
+  const refreshed = refreshApprovals(preText, a, pre);
+  const ttl = preference(a, "usage_cache_ttl_seconds");
+  const cacheTtl = typeof ttl === "number" && Number.isFinite(ttl) && ttl >= 0 ? ttl : 300;
+  const cacheDir = join(dirname(resolve(raw)), "usage-cache");
+  const samplers =
+    options?.samplers ??
+    defaults.defaultSamplers(env, raw, existed || p.init, pre.targeted, p.catalog);
+  const local = pre.targeted
+    ? h.localSamplers(samplers, pre.cwd, claudeDirOf(pre), pre.ops)
+    : samplers;
+  const { acts, samples } = h.sampleTargets(
+    targets,
+    { cacheDir, fresh: p.fresh, cacheTtl, cwd: pre.cwd },
+    now,
+    local,
+  );
+  const skipL =
+    p.now !== undefined &&
+    p.ledger === undefined &&
+    p.assets === undefined &&
+    !h.has(env.AGENT_ORCHESTRATION_ASSETS);
+  const st: Ctx = { ...pre, acts, samples };
+  const dry = applyPlan(preText, existed, st, refreshed);
+  if (samples.length > 0 && (existed || p.init)) {
+    if (skipL) res.deferNow("quota ledger");
+    if (!options?.onQuotaSamples)
+      defaults.preflightQuotaSamples(ledgerPath(pre), samples, pre.nowIso, sampleMinutes(a), env);
+  }
+  return { st, dry };
+}
+
 /** Run AC-16d3a live `probe` + `probe --init` under lock K with Check #62/#65 invariants. */
 export function runLiveProbeCommand(
   argv: readonly string[],
   options?: LiveProbeOptions,
 ): res.CommandResult {
   return res.guarded(() => {
-    const pre = loadPreflight(argv, options);
-    const { env, p, now, raw, preText, existed, a } = pre;
-    const { ps, targets } = discovery.resolveTargets(pre, listP(a), options);
-    checkDefer(a, ps, pre, existed);
-    const refreshed = refreshApprovals(preText, a, pre);
-    const ttl = preference(a, "usage_cache_ttl_seconds");
-    const cacheTtl = typeof ttl === "number" && Number.isFinite(ttl) && ttl >= 0 ? ttl : 300;
-    const cacheDir = join(dirname(resolve(raw)), "usage-cache");
-    const samplers =
-      options?.samplers ??
-      defaults.defaultSamplers(env, raw, existed || p.init, pre.targeted, p.catalog);
-    const local = pre.targeted
-      ? h.localSamplers(samplers, pre.cwd, claudeDirOf(pre), pre.ops)
-      : samplers;
-    const { acts, samples } = h.sampleTargets(
-      targets,
-      { cacheDir, fresh: p.fresh, cacheTtl, cwd: pre.cwd },
-      now,
-      local,
-    );
-    const skipL =
-      p.now !== undefined &&
-      p.ledger === undefined &&
-      p.assets === undefined &&
-      !h.has(env.AGENT_ORCHESTRATION_ASSETS);
-    const st: Ctx = { ...pre, acts, samples };
-    const dry = applyPlan(preText, existed, st, refreshed);
-    if (samples.length > 0 && (existed || p.init)) {
-      if (skipL) res.deferNow("quota ledger");
-      if (!options?.onQuotaSamples)
-        defaults.preflightQuotaSamples(ledgerPath(pre), samples, pre.nowIso, sampleMinutes(a), env);
-    }
+    const { st, dry } = sampleProbe(argv, options);
     return commitLive(st, dry, argv, options);
   });
+}
+
+/**
+ * A probe split at its write, for a caller that must decide its own result first. Sampling has
+ * run and may have filled the usage cache; the assets and the quota history are untouched.
+ * Deferrals are thrown. `commit` returns false when the assets could not be saved.
+ */
+export function prepareLiveProbe(argv: readonly string[], options?: LiveProbeOptions) {
+  const { st, dry } = sampleProbe(argv, options);
+  return {
+    exitCode: dry.worst,
+    assetsText: dry.bytes?.toString("utf8") ?? st.preText ?? "",
+    commit: (): boolean => {
+      let saved = true;
+      const result = res.guarded(() =>
+        commitLive(st, dry, argv, options, () => {
+          saved = false;
+        }),
+      );
+      return saved && result.status === "handled";
+    },
+  };
 }
