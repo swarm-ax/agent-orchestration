@@ -116,25 +116,39 @@ for (const shape of [
 }
 
 for (const flag of ["--assets", "--catalog", "--ledger"]) {
-  void test(`escalate leaves a blank ${flag} to Python's refusal and writes nothing`, (t) => {
-    const home = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "escalate-blank-"));
-    t.after(() => rmSync(home, { recursive: true, force: true }));
-    const argv = [
-      join(root, "engine/src/cli.ts"),
-      "escalate",
-      ...argsOf({ name: flag, flags: { "--available": "codex:gpt-6-2-sol", "--ref": "PR-7" } }),
-      flag,
-      "  ",
-    ];
-    const result = spawnSync(process.execPath, argv, {
-      cwd: home,
-      env: { HOME: home, PATH: process.env.PATH, AO_ENGINE: "hybrid" },
-      encoding: "utf8",
-      timeout: 15_000,
+  for (const repeated of [false, true]) {
+    const form = repeated ? "a replaced blank" : "a blank";
+    void test(`escalate leaves ${form} ${flag} to Python's refusal and writes nothing`, (t) => {
+      const home = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "escalate-blank-"));
+      t.after(() => rmSync(home, { recursive: true, force: true }));
+      const assets = join(home, "assets.yaml");
+      writeFileSync(assets, "version: 1\nproviders:\n  - id: codex\n    status: ok\n");
+      const valid = new Map([
+        ["--assets", assets],
+        ["--catalog", join(root, "skills/agent-orchestration/catalog.yaml")],
+        ["--ledger", join(home, "ledger.jsonl")],
+      ]);
+      const argv = [
+        join(root, "engine/src/cli.ts"),
+        "escalate",
+        ...argsOf({ name: flag, flags: { "--available": "codex:gpt-6-2-sol", "--ref": "PR-7" } }),
+        "--assets",
+        assets,
+        "--ledger",
+        join(home, "ledger.jsonl"),
+        `${flag}=  `,
+        ...(repeated ? [flag, valid.get(flag) ?? ""] : []),
+      ];
+      const result = spawnSync(process.execPath, argv, {
+        cwd: home,
+        env: { HOME: home, PATH: process.env.PATH, AO_ENGINE: "hybrid" },
+        encoding: "utf8",
+        timeout: 15_000,
+      });
+      assert.ifError(result.error);
+      assert.equal(result.status, 1, result.stdout + result.stderr);
+      assert.ok(result.stdout.includes(`error: ${flag} requires a non-empty path`), result.stdout);
+      assert.equal(existsSync(join(home, "ledger.jsonl")), false);
     });
-    assert.ifError(result.error);
-    assert.equal(result.status, 1, result.stdout + result.stderr);
-    assert.ok(result.stdout.includes(`error: ${flag} requires a non-empty path`), result.stdout);
-    assert.equal(existsSync(join(home, "ledger.jsonl")), false);
-  });
+  }
 }

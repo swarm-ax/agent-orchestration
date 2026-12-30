@@ -41,12 +41,13 @@ export function escalationOptions(
   argv: readonly string[],
   caller: RoutingEnv,
 ): { env: RoutingEnv; flags: Flags } {
-  const flags = parseFlags(ESCALATE, argv);
-  for (const flag of ["--assets", "--catalog", "--ledger"]) {
-    const value = flags.get(flag);
-    // Python refuses a blank path before it writes anything.
-    if (typeof value === "string" && BLANK_RE.test(value)) deferNow("escalation blank path");
-  }
+  const paths = new Map<string, string[]>(
+    ["--assets", "--catalog", "--ledger"].map((flag) => [flag, []]),
+  );
+  const flags = parseFlags(ESCALATE, argv, paths);
+  // Python refuses any blank occurrence, even one a later value replaces, and writes nothing.
+  if ([...paths.values()].flat().some((value) => BLANK_RE.test(value)))
+    deferNow("escalation blank path");
   const now = text(flags, "--now");
   const stamp = now === "" ? undefined : flagStamp(now);
   const ledger = text(flags, "--ledger");
