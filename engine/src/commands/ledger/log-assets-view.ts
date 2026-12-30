@@ -57,24 +57,19 @@ function ownPool(assets: YamlMap, provider: string): string {
   return pools(assets).find(([id]) => casefold(id) === key)?.[0] ?? provider;
 }
 
-/** A replaced name Python's messages would show as written: ASCII, within `_shown`'s 80. */
-function plainKey(name: string, key: string): string {
-  if (key !== name && (key.length > 80 || !PRINTABLE.test(key)))
-    deferNow("aliased repository name needs Python");
-  return key;
-}
-
-/** Aliases are read through the host layer, which models both kinds. */
-export function namesOf(input: HostInput, assets: YamlMap, scoped = false): Names {
-  const aliased = named(preference(assets, "ledger.repo_aliases"));
-  if (!aliased && pools(assets).every(([, pool]) => !pool.has("aliases")))
-    return { repoKey: (name) => name, pool: (id) => ownPool(assets, id) };
+/** Repository aliases use the same closure as review receipts, including cycles. */
+export function namesOf(
+  input: HostInput,
+  assets: YamlMap,
+  scoped = false,
+): Names & { aliases: ReadonlyMap<string, string> } {
+  const aliases = repoAliases(assets);
+  const repoKey = (name: string) => aliasRepo(name, aliases) ?? name;
+  if (pools(assets).every(([, pool]) => !pool.has("aliases")))
+    return { aliases, repoKey, pool: (id) => ownPool(assets, id) };
   if (input.assetsPath.split("/").includes("..")) deferNow("assets path needs Python");
   const view = scoped ? assetView(input, assets) : openAssets(input);
-  return {
-    repoKey: (name) => plainKey(name, view.repoKey(name)),
-    pool: (id) => view.canonicalProvider(id),
-  };
+  return { aliases, repoKey, pool: (id) => view.canonicalProvider(id) };
 }
 
 export function validateScopedNames(content: string, path: string, assets: YamlMap): void {

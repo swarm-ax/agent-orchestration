@@ -112,8 +112,7 @@ function readLogMapping(content: string, path: string): YamlMap {
 /**
  * The assets file next to the ledger: absent reads as empty, any surprise defers. Like Python, it
  * opens the name as given (a `..` follows the link before it) and puts the ledger beside `path`,
- * the normalized name. A `reader` takes repo and provider aliases, which the host layer must then
- * admit.
+ * the normalized name. A `reader` takes repository and provider aliases.
  */
 export function logAssets(
   cwd: string,
@@ -121,7 +120,7 @@ export function logAssets(
   env: Readonly<Record<string, string | undefined>>,
   reader = false,
   scoped = false,
-): LogAssets {
+): LogAssets & { aliases: ReadonlyMap<string, string> } {
   const input = { cwd, assetsPath: given, env };
   const view = readStorage(input, reader, scoped);
   return { ...view, ...namesOf(input, view.assets, scoped) };

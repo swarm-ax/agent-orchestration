@@ -19,6 +19,7 @@ import {
   explicitRepo,
   logCheckoutRepo,
   logNoteRepo,
+  shownRepo,
   type LogCheckout,
   type Where,
 } from "./log-repo.ts";
@@ -96,7 +97,7 @@ function issueOf(raw: string): string | undefined {
 function noteRepo(
   flags: Flags,
   checkout: Where | undefined,
-  assets: LogAssets,
+  assets: ReturnType<typeof logAssets>,
 ): { repo: string; unknown: boolean; fallback: boolean } {
   const named = text(flags, "--repo");
   if (named !== "")
@@ -105,8 +106,8 @@ function noteRepo(
     checkout === undefined
       ? { repo: undefined, fallback: false }
       : flags.has("--repo-dir")
-        ? { repo: logCheckoutRepo(checkout, assets.repoKey), fallback: false }
-        : logNoteRepo(checkout, assets.repoKey);
+        ? { repo: logCheckoutRepo(checkout, assets.aliases), fallback: false }
+        : logNoteRepo(checkout, assets.aliases);
   return {
     repo: derived.repo ?? "unknown",
     unknown: derived.repo === undefined,
@@ -191,7 +192,7 @@ export function logFriction(
     return row;
   };
   append(flags, env, assets, plain, build, ledger, fallback ? checkout : undefined);
-  return handled(0, [...notes, `ok: logged friction for ${repo}`]);
+  return handled(0, [...notes, `ok: logged friction for ${shownRepo(repo)}`]);
 }
 
 /** `log --event revert --ref X`: a note event; the caller refused a missing `--ref` earlier. */
@@ -242,6 +243,6 @@ export function logRevert(
   return handled(0, [
     ...(unknown ? [UNKNOWN_REPO] : []),
     ...(changed ? [REDACTED] : []),
-    `ok: logged revert for ${repo}`,
+    `ok: logged revert for ${shownRepo(repo)}`,
   ]);
 }

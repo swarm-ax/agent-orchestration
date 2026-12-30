@@ -94,6 +94,9 @@ for (const severity of [undefined, null, 123, true, [], {}]) {
 }
 const cases: Case[] = [
   c("an empty ledger opens a retro", [start()], { has: rx`"phase":"start","claim":"` }),
+  c("only the retro message shortens a long name", [
+    start().map((part) => (part === "r" ? "r".repeat(81) : part)),
+  ]),
   c("a second start finds it running", [start(), start()]),
   c("a ledger of friction opens a retro", [start()], ledger(three)),
   c("a live start is running", [start()], ledger(recent)),

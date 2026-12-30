@@ -158,6 +158,34 @@ providers:
         status: ok
 `;
 
+await test("exhaust records unknown when the checkout has no reliable name", () => {
+  const sandbox = () => {
+    const box = makeSandbox(BASIC);
+    const root = join(box.root, "wt-scratch");
+    mkdirSync(root);
+    return { ...box, root };
+  };
+  const py = sandbox();
+  const ts = sandbox();
+  try {
+    const argv = ["claude", "resets in 2h", "--run-id", "unnamed"];
+    const oracle = runPython(py, argv);
+    const { result } = runInWriteScope(() =>
+      runExhaust([...argv, "--assets", ts.assets, "--now", NOW], makeEnv(ts)),
+    );
+    assert.equal(result.status, "handled");
+    assert.equal(result.exitCode, oracle.exitCode);
+    assert.equal(result.stdout, oracle.stdout);
+    assert.equal(result.stderr, oracle.stderr);
+    const row = JSON.parse(readFileSync(ts.ledger, "utf8")) as Record<string, unknown>;
+    assert.equal(row.repo, "unknown");
+    assert.deepEqual(normRow(row), normRow(oracle.ledgerRows[0] ?? {}));
+  } finally {
+    py.cleanup();
+    ts.cleanup();
+  }
+});
+
 await test("reset parsing, emoji note cap (F8), and provider byte-parity", () => {
   const messages = [
     "rate limit reached; resets in 2 hours",

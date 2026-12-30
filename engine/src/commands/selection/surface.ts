@@ -149,7 +149,7 @@ export function runSurface(argv: readonly string[], env: SelectionEnv): Selectio
     const current =
       repo === ""
         ? undefined
-        : logCheckoutRepo(surfaceLocation(scope, root), (name) => name, policy, false);
+        : logCheckoutRepo(surfaceLocation(scope, root), (name) => name, policy);
     const otherRepo = otherRepository(repo, current, prefs);
     const at = (key: keyof typeof DEFAULTS) => option(prefs, project, key);
     const fires = [
