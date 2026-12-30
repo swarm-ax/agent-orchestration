@@ -7,6 +7,7 @@ import { homedir } from "node:os";
 import { assetsPath, loadAssets } from "../core/assets.ts";
 import { readStdin } from "../lifecycle-stdin.ts";
 import { observe } from "./classify.ts";
+import { canContinue, rowRefusal, SNAPSHOT_TIMEOUT_SECONDS } from "./context-refresh-gate.ts";
 import { reservedItems, withReserved } from "./plans.ts";
 import {
   hasAvailableProvider,
@@ -14,7 +15,7 @@ import {
   supervisionSettings,
   tickSettings,
 } from "./settings.ts";
-import { runSnapshotCommand, type SnapshotThread } from "./snapshot-command.ts";
+import { threadSnapshot } from "./snapshot-command.ts";
 import {
   countersPath,
   formatStatus,
@@ -25,18 +26,8 @@ import {
 import { loadOwnedPlans, stopRefresh } from "./stop-hook-plans.ts";
 
 const MAX_PAYLOAD_BYTES = 256 * 1024;
-const SNAPSHOT_TIMEOUT_SECONDS = 8;
 const BYPASS_WAIT_MS = 25 * 60_000;
 const STOP_DECISION = { claude: "block", codex: "block", antigravity: "continue" } as const;
-const STOP_RUN_STATUSES = new Set(["running", "waiting", "idle", "completed"]);
-const TERMINAL_CHILD_STATUSES = new Set([
-  "idle",
-  "completed",
-  "failed",
-  "interrupted",
-  "cancelled",
-  "rolled_back",
-]);
 const STOP_TERMS = ["error", "cancel", "interrupt", "fail", "timeout", "abort"];
 
 type Harness = "claude" | "codex" | "antigravity";
@@ -91,28 +82,6 @@ function isFastExitPayload(payload: Record<string, unknown>): boolean {
     payload.continuationActive === true ||
     payload.fullyIdle === false ||
     (typeof reason === "string" && STOP_TERMS.some((term) => reason.toLowerCase().includes(term)))
-  );
-}
-
-/**
- * Command tasks block even when awaited, because a queue wait and a running build have
- * the same snapshot shape. Once the contract distinguishes external command waits,
- * extend the kind check here to accept them while still rejecting child-linked tasks.
- */
-function isExternalTask(task: SnapshotThread["pendingTasks"][number]): boolean {
-  return (
-    task.kind === "monitor" &&
-    (task.childThreadId === undefined || task.childThreadId === null || task.childThreadId === "")
-  );
-}
-
-function canContinue(row: SnapshotThread): boolean {
-  return (
-    STOP_RUN_STATUSES.has(row.status) &&
-    !row.blockedOnWait &&
-    !row.waitingForInput &&
-    row.children.every((child) => TERMINAL_CHILD_STATUSES.has(String(child.status))) &&
-    row.pendingTasks.every(isExternalTask)
   );
 }
 
@@ -180,15 +149,24 @@ function readyItem(
   return undefined;
 }
 
-function loadEligibleConfig(env: Env, home: string, nowMs: number) {
+function loadSnapshotConfig(env: Env, home: string) {
   const file = assetsPath(env, home);
   const loaded = loadAssets(file, readBytes);
   if (!loaded.ok) return undefined;
-  const sup = supervisionSettings(loaded.assets);
-  if (sup.snapshot.command === undefined || sup.snapshot.invalid !== undefined) return undefined;
-  return hasAvailableProvider(loaded.assets, nowMs)
-    ? { file, assets: loaded.assets, snapshot: sup.snapshot }
-    : undefined;
+  const { snapshot } = supervisionSettings(loaded.assets);
+  if (snapshot.command === undefined || snapshot.invalid !== undefined) return undefined;
+  return { file, assets: loaded.assets, snapshot };
+}
+
+function liveRow(
+  config: ReturnType<typeof loadSnapshotConfig>,
+  env: Env,
+  threadId: string,
+  clock: () => number,
+) {
+  return config === undefined
+    ? "unknown"
+    : threadSnapshot(config.snapshot, env, threadId, clock, SNAPSHOT_TIMEOUT_SECONDS);
 }
 
 export async function runStopHookCli(
@@ -230,23 +208,21 @@ async function runStopBoundary(
   const payload = await readHookPayload();
   if (payload === undefined || isFastExitPayload(payload)) return finish("fast_exit");
   const harness = explicitHarness ?? inferHarness(payload, env);
-  const refresh = stopRefresh(env, home, payload, harness, nowIso);
+  const threadId = env.T3CODE_THREAD_ID?.trim() ?? "";
+  const config = threadId === "" ? undefined : loadSnapshotConfig(env, home);
+  const eligible = config !== undefined && hasAvailableProvider(config.assets, nowMs);
+  // A refresh needs the live row even when no provider is available for ready work.
+  const wanted = eligible || env.AO_CONTEXT_AUTO_REFRESH === "on";
+  const row = liveRow(wanted ? config : undefined, env, threadId, clock);
+  const refresh = stopRefresh(env, home, payload, harness, nowIso, rowRefusal(row));
   if (refresh?.prepared === true) {
     recordOutcome(cPath, nowIso, "quiet");
     stdout(JSON.stringify({ decision: STOP_DECISION[harness], reason: refresh.action }) + "\n");
     return 0;
   }
   if (refresh !== undefined) process.stderr.write(refresh.action + "\n");
-  const threadId = env.T3CODE_THREAD_ID?.trim() ?? "";
-  if (threadId === "") return finish("fast_exit");
-  const config = loadEligibleConfig(env, home, nowMs);
-  if (config === undefined) return finish("fast_exit");
-  const snap = runSnapshotCommand(config.snapshot, env, clock, SNAPSHOT_TIMEOUT_SECONDS, [
-    "--thread",
-    threadId,
-  ]);
-  const row = snap.ok ? snap.snapshot.threads.find((entry) => entry.id === threadId) : undefined;
-  if (row === undefined) return finish("snapshot_failure");
+  if (config === undefined || !eligible) return finish("fast_exit");
+  if (row === "unknown") return finish("snapshot_failure");
   if (!canContinue(row)) return finish("quiet");
   const item = readyItem(config.file, config.assets, env, home, threadId, nowMs, nowIso);
   if (item === undefined) return finish("quiet");

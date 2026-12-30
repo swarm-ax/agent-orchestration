@@ -44,6 +44,7 @@ export function stopRefresh(
   payload: Record<string, unknown>,
   harness: Harness,
   now: string,
+  refusal: string | undefined,
 ): ContextRefresh | undefined {
   const signals = contextSignals(env, payload, harness);
   const thread = signals.thread;
@@ -61,5 +62,6 @@ export function stopRefresh(
       );
     },
     now,
+    () => refusal,
   );
 }

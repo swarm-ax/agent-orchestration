@@ -7,7 +7,8 @@ import { writePrivate } from "./projector.ts";
 import type { OwnerEntry, Quality } from "./projector.ts";
 
 export type RenderOptions = {
-  entries: OwnerEntry[] & { quality?: Quality };
+  entries: OwnerEntry[];
+  quality?: Quality | undefined;
   standingFiles: string[];
   handoff: string;
   nowMs: number;
@@ -43,13 +44,13 @@ export function render(options: RenderOptions): RenderResult {
   const cutoff = mtimes.length
     ? Math.min(options.nowMs - 2 * 3_600_000, Math.max(...mtimes))
     : -Infinity;
-  const quality = options.entries.quality;
+  const quality = options.quality;
   const quarantine = options.entries.filter((e) => e.sender === "unknown");
   const status = streamStatus(quality, missing.length, quarantine.length);
-  const entries = options.entries
-    .filter((e) => e.sender !== "unknown" && (e.untimestamped === true || e.ts > cutoff))
-    .toSorted((a, b) => a.ts - b.ts)
-    .map(entryText);
+  const recent: OwnerEntry[] = options.entries.filter(
+    (e) => e.sender !== "unknown" && (e.untimestamped === true || e.ts > cutoff),
+  );
+  const entries = recent.toSorted((a, b) => a.ts - b.ts).map(entryText);
   const warnings = [...(quality?.warnings ?? []), ...missing];
   const fixed = [status, ...warnings, advisory, ...standing, options.handoff]
     .filter(Boolean)

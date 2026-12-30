@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { linkSync, lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 import { runPlanCheck } from "../commands-plans/plan-check.ts";
 import {
@@ -12,9 +12,9 @@ import {
   type ContextMetrics,
 } from "../context-budget/entry.ts";
 import { budgetConfig, count, type RefreshHost } from "./context-refresh-config.ts";
+import { liveRefusal, ownerContext } from "./context-refresh-gate.ts";
 import { readRegular } from "./plans.ts";
 import { countersPath } from "./stop-hook-counters.ts";
-import { shellQuote } from "./text.ts";
 
 type Harness = "claude" | "codex" | "antigravity";
 
@@ -142,20 +142,12 @@ function publishCapsule(path: string, capsule: string): boolean {
   }
 }
 
-function refreshAction(host: RefreshHost, thread: string, path: string): string {
+function refreshAction(thread: string, path: string): string {
   const message = `Resume from the private context capsule at ${JSON.stringify(path)}. Read it locally and reload the live plans. Keep capsule contents out of shared logs.`;
-  if (text(host.env.T3CODE_THREAD_ID) !== undefined) {
-    return (
-      "action: t3_thread_send " +
-      JSON.stringify({
-        threadId: thread,
-        freshContext: true,
-        mode: "queue",
-        message,
-      })
-    );
-  }
-  return `action: use the harness context reset, then resume with cat -- ${shellQuote(path)}`;
+  return (
+    "action: t3_thread_send " +
+    JSON.stringify({ threadId: thread, freshContext: true, mode: "queue", message })
+  );
 }
 
 function checkBudget(host: RefreshHost, signals: Signals) {
@@ -197,6 +189,7 @@ export function prepareContextRefresh(
   signals: Signals,
   ownedPlans: () => readonly string[],
   now: string,
+  live: () => string | undefined = () => liveRefusal(host),
 ): ContextRefresh | undefined {
   // Opt-in gate for every caller. It comes first so that a disabled refresh touches nothing.
   if (host.env.AO_CONTEXT_AUTO_REFRESH !== "on") return undefined;
@@ -218,6 +211,8 @@ export function prepareContextRefresh(
       return metrics?.warning === undefined ? undefined : advisory(metrics.warning);
     const path = markerPath(host, signals, refreshOffset(metrics));
     if (lstatSync(path, { throwIfNoEntry: false }) !== undefined) return undefined;
+    const owner = ownerContext(host, thread, basename(path, ".json"), live);
+    if ("action" in owner) return advisory(owner.action);
     const plans = [];
     for (const planPath of paths) {
       const plan = checkedPlan(resolve(host.cwd, planPath), host);
@@ -231,9 +226,10 @@ export function prepareContextRefresh(
       thread,
       run_id: signals.runId ?? null,
       plans,
+      owner_stream: owner.text,
     };
     return publishCapsule(path, JSON.stringify(capsule) + "\n")
-      ? { action: refreshAction(host, thread, path), prepared: true }
+      ? { action: refreshAction(thread, path), prepared: true }
       : undefined;
   } catch {
     return advisory(

@@ -135,6 +135,7 @@ function claude(role: string, content: unknown, timestamp = 1, sessionId = "sess
 function packet(dir: string, result: ReturnType<typeof project>): string {
   return render({
     entries: result.entries,
+    quality: result.quality,
     standingFiles: [],
     handoff: "",
     nowMs: 42,
@@ -295,8 +296,8 @@ void test("Claude retains supported user formats and quarantines unknown wrapper
   assert.equal(result.entries[3]?.text, "/cmd arg");
   assert.equal(result.entries[4]?.text, "[image-only]");
   assert.equal(result.entries.at(-1)?.text, "EOF command");
-  assert.equal(result.entries.quality.warnings.length, 1);
-  const diagnostic = result.entries.quality.warnings[0] ?? "";
+  assert.equal(result.quality.warnings.length, 1);
+  const diagnostic = result.quality.warnings[0] ?? "";
   assert.deepEqual(Object.keys(JSON.parse(diagnostic) as RecordValue), [
     "path",
     "line",
@@ -367,7 +368,7 @@ void test("Antigravity requires full transcript and reports truncated fields", (
   assert.match(packet(dir, rejected), pythonRegex("completeness: incomplete"));
   appendFileSync(full, JSON.stringify({ ...user, truncated_fields: ["content"] }));
   const partial = project([full], trusted);
-  assert.equal(partial.entries.quality.truncated, 1);
+  assert.equal(partial.quality.truncated, 1);
   assert.equal(partial.entries.length, 1);
 });
 
@@ -403,7 +404,7 @@ void test("streams 150,000 rows and retains a final JSON record without a newlin
   appendFileSync(file, "\n" + row);
   const appended = project([file], result);
   assert.equal(appended.entries.length, 150_001);
-  assert.equal(appended.entries.quality.corrupt, 0);
+  assert.equal(appended.quality.corrupt, 0);
 });
 
 void test("rebuilds after a partially written final record is completed", () => {
@@ -411,9 +412,9 @@ void test("rebuilds after a partially written final record is completed", () => 
   const row = JSON.stringify(claude("user", "Synthetic"));
   writeFileSync(file, row.slice(0, -3));
   const partial = project([file]);
-  assert.equal(partial.entries.quality.corrupt, 1);
+  assert.equal(partial.quality.corrupt, 1);
   appendFileSync(file, row.slice(-3));
   const complete = project([file], partial);
-  assert.equal(complete.entries.quality.corrupt, 0);
+  assert.equal(complete.quality.corrupt, 0);
   assert.equal(complete.entries[0]?.text, "Synthetic");
 });

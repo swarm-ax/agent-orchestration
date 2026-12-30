@@ -14,7 +14,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
+import { pythonRegex } from "../parity/regex.ts";
 import { contextSignals, prepareContextRefresh } from "./context-refresh.ts";
+import { SETTLED_FEED, t3Feed } from "./fixtures/stop-hook.ts";
 
 const PLAN = `# Plan
 
@@ -43,15 +45,23 @@ function fixture(t: TestContext, assets?: string) {
   const assetsPath = join(home, "assets.yaml");
   mkdirSync(plans);
   writeFileSync(file, PLAN);
+  const feed = join(home, "feed.json");
+  writeFileSync(feed, t3Feed("t-owner", SETTLED_FEED));
   if (assets !== undefined) writeFileSync(assetsPath, assets);
 
   return {
     home,
     file,
     caps,
-    prepare: (payload = {}, vars: NodeJS.ProcessEnv = {}, owned = [file]) => {
+    prepare: (
+      payload = {},
+      vars: NodeJS.ProcessEnv = {},
+      owned = [file],
+      ...liveCheck: [(() => string | undefined) | undefined] | []
+    ) => {
       const env = {
         AO_CONTEXT_AUTO_REFRESH: "on",
+        AO_CONTEXT_OWNER_STREAM: feed,
         ...vars,
         HOME: home,
         XDG_STATE_HOME: state,
@@ -61,6 +71,7 @@ function fixture(t: TestContext, assets?: string) {
         contextSignals(env, { session_id: "t-owner", ...payload }, "claude"),
         () => owned,
         NOW,
+        liveCheck.length === 0 ? () => undefined : liveCheck[0],
       );
     },
     markers: () => readdirSync(caps).map((name) => join(caps, name)),
@@ -73,7 +84,11 @@ function readCapsule(box: ReturnType<typeof fixture>, reason: string) {
   const [marker] = paths;
   assert.ok(marker !== undefined);
   assert.equal(statSync(marker).mode & 0o777, 0o600);
-  const decoded: unknown = JSON.parse(readFileSync(marker, "utf8"));
+  const { owner_stream: ownerStream, ...decoded } = JSON.parse(readFileSync(marker, "utf8")) as {
+    owner_stream: string;
+  };
+  assert.match(ownerStream, pythonRegex("completeness: complete\\nauthorship: verified"));
+  assert.match(ownerStream, pythonRegex("synthetic-private-order"));
   assert.deepEqual(decoded, {
     refresh: true,
     reason,
@@ -211,13 +226,26 @@ void test("configured fallback thresholds apply without token telemetry", (t) =>
   assert.equal(box.markers().length, 2);
 });
 
-void test("a whitespace-only T3 thread ID uses the generic harness reset action", (t) => {
+void test("without a verifiable T3 thread the default live check refuses", (t) => {
   const box = fixture(t);
   const vars = { T3CODE_THREAD_ID: " \t ", CODEX_THREAD_ID: "t-owner" };
-  const refresh = box.prepare({ reserve_warning: true, context_tokens: 1 }, vars);
-  assert.equal(refresh?.prepared, true);
-  assert.ok(refresh.action.startsWith("action: use the harness context reset"));
-  readCapsule(box, "harness_warning");
+  const refresh = box.prepare({ reserve_warning: true }, vars, [box.file], undefined);
+  assert.equal(refresh?.prepared, false);
+  assert.ok(refresh.action.startsWith("action: set T3CODE_THREAD_ID"));
+  assert.equal(existsSync(box.caps), false);
+});
+
+void test("refresh_percent cannot raise the threshold above the default token cap", (t) => {
+  for (const [window, threshold] of [
+    [1_000_000, 150_000],
+    [200_000, 150_000],
+    [100_000, 75_000],
+  ] as const) {
+    const box = fixture(t, "preferences:\n  context:\n    refresh_percent: 75\n");
+    const vars = { AO_CONTEXT_WINDOW: String(window) };
+    assert.equal(box.prepare({ context_tokens: threshold - 1 }, vars), undefined);
+    assert.equal(box.prepare({ context_tokens: threshold }, vars)?.prepared, true);
+  }
 });
 
 void test("an oversize plan reports the capsule size limit and leaves the epoch retryable", (t) => {
