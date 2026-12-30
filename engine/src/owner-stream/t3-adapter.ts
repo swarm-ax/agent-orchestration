@@ -13,26 +13,7 @@ export function t3Item(record: RecordValue): StreamItem | undefined {
     text: typeof record.text === "string" ? record.text : "",
   };
   if (record.type === "assistant_message") return { ...item, sender: "assistant" };
-  if (record.type === "user_input_request") {
-    if (record.status === undefined) return { ...item, sender: "unknown" };
-    if (record.status !== "completed") return { ...item, sender: "harness_system" };
-    const response = recordValue(record.questionAnswer);
-    const answers = response?.answers ?? record.answers;
-    const text = answers === undefined ? item.text : JSON.stringify(answers);
-    const peer = recordValue(record.answeredBy)?.threadId;
-    const sender =
-      record.answeredBy === null && text !== ""
-        ? "owner"
-        : typeof peer === "string" && peer !== ""
-          ? "peer_agent"
-          : "unknown";
-    return {
-      ...item,
-      sender,
-      text,
-      quote: JSON.stringify(response?.questionTextById ?? record.questions),
-    };
-  }
+  if (record.type === "user_input_request") return t3Answer(record, item);
   if (record.type !== "user_message") return undefined;
   const text =
     item.text ||
@@ -46,6 +27,27 @@ export function t3Item(record: RecordValue): StreamItem | undefined {
         ? record.context || undefined
         : JSON.stringify(record.context ?? undefined),
     inputIntent: typeof record.inputIntent === "string" ? record.inputIntent : undefined,
+  };
+}
+
+function t3Answer(record: RecordValue, item: Pick<StreamItem, "timestamp" | "text">): StreamItem {
+  if (record.status === undefined) return { ...item, sender: "unknown" };
+  if (record.status !== "completed") return { ...item, sender: "harness_system" };
+  const response = recordValue(record.questionAnswer);
+  const answers = response?.answers ?? record.answers;
+  const text = answers === undefined ? item.text : JSON.stringify(answers);
+  const peer = recordValue(record.answeredBy)?.threadId;
+  const sender =
+    record.answeredBy === null && text !== ""
+      ? "owner"
+      : typeof peer === "string" && peer !== ""
+        ? "peer_agent"
+        : "unknown";
+  return {
+    ...item,
+    sender,
+    text,
+    quote: JSON.stringify(response?.questionTextById ?? record.questions),
   };
 }
 

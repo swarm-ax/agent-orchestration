@@ -43,13 +43,7 @@ export function render(options: RenderOptions): RenderResult {
     : -Infinity;
   const quality = options.entries.quality;
   const quarantine = options.entries.filter((e) => e.sender === "unknown");
-  const completeness = missing.length ? "incomplete" : (quality?.completeness ?? "incomplete");
-  const authorship = quality?.authorship ?? "unverified";
-  const status = [
-    `completeness: ${completeness}\nauthorship: ${authorship}`,
-    `unknown: ${quality?.unknown ?? quarantine.length}\nskipped: ${quality?.skipped ?? 0}\ncorrupt: ${quality?.corrupt ?? 0}\ntruncated: ${quality?.truncated ?? 0}`,
-    ...(completeness === "complete" ? [] : ["WARNING: INCOMPLETE_OWNER_STREAM"]),
-  ].join("\n");
+  const status = streamStatus(quality, missing.length, quarantine.length);
   const entries = options.entries
     .filter((e) => e.sender !== "unknown" && (e.untimestamped === true || e.ts > cutoff))
     .toSorted((a, b) => a.ts - b.ts)
@@ -62,6 +56,32 @@ export function render(options: RenderOptions): RenderResult {
     ? ["# Unknown authorship quarantine", ...quarantine.map(entryText)]
     : [];
   const full = [fixed, ...entries, ...quarantined].filter(Boolean).join("\n");
+  return renderInline(options, full, entries, status, warnings);
+}
+
+function streamStatus(
+  quality: Quality | undefined,
+  missingStandingFiles: number,
+  quarantinedCount: number,
+): string {
+  const completeness = missingStandingFiles
+    ? "incomplete"
+    : (quality?.completeness ?? "incomplete");
+  const authorship = quality?.authorship ?? "unverified";
+  return [
+    `completeness: ${completeness}\nauthorship: ${authorship}`,
+    `unknown: ${quality?.unknown ?? quarantinedCount}\nskipped: ${quality?.skipped ?? 0}\ncorrupt: ${quality?.corrupt ?? 0}\ntruncated: ${quality?.truncated ?? 0}`,
+    ...(completeness === "complete" ? [] : ["WARNING: INCOMPLETE_OWNER_STREAM"]),
+  ].join("\n");
+}
+
+function renderInline(
+  options: RenderOptions,
+  full: string,
+  entries: string[],
+  status: string,
+  warnings: string[],
+): RenderResult {
   const limit = options.inlineTokenLimit ?? 4000;
   const fits = (text: string) =>
     tokens(text) <= limit && text.length <= (options.inlineCharLimit ?? Infinity);

@@ -293,17 +293,9 @@ export function project(
   return result;
 }
 
-export function projectT3(feed: unknown, maxAnchorChars = 400): Projection {
-  const result = emptyProjection();
-  const quality = result.entries.quality;
-  const page = recordValue(feed);
-  const session = recordValue(page?.thread)?.threadId;
-  if (!Array.isArray(page?.items) || typeof session !== "string") {
-    quality.corrupt++;
-    return result;
-  }
+function indexT3Items(rows: unknown[], quality: Quality): Map<number, Record<string, unknown>> {
   const items = new Map<number, Record<string, unknown>>();
-  for (const row of page.items as unknown[]) {
+  for (const row of rows) {
     const item = recordValue(row);
     const position = item?.position;
     if (item && typeof position === "number" && Number.isSafeInteger(position) && position >= 0) {
@@ -311,6 +303,16 @@ export function projectT3(feed: unknown, maxAnchorChars = 400): Projection {
       else items.set(position, item);
     } else quality.corrupt++;
   }
+  return items;
+}
+
+function collectT3Items(
+  result: Projection,
+  items: Map<number, Record<string, unknown>>,
+  session: string,
+  maxAnchorChars: number,
+): { identified: boolean; unattributed: boolean } {
+  const quality = result.entries.quality;
   let identified = false;
   let unattributed = false;
   for (const [, item] of [...items].sort(([a], [b]) => a - b)) {
@@ -325,6 +327,20 @@ export function projectT3(feed: unknown, maxAnchorChars = 400): Projection {
     if (adapted) collect(result, adapted, session, maxAnchorChars);
     else if (!t3NonMessages.has(item.type)) quality.skipped++;
   }
+  return { identified, unattributed };
+}
+
+export function projectT3(feed: unknown, maxAnchorChars = 400): Projection {
+  const result = emptyProjection();
+  const quality = result.entries.quality;
+  const page = recordValue(feed);
+  const session = recordValue(page?.thread)?.threadId;
+  if (!Array.isArray(page?.items) || typeof session !== "string") {
+    quality.corrupt++;
+    return result;
+  }
+  const items = indexT3Items(page.items, quality);
+  const { identified, unattributed } = collectT3Items(result, items, session, maxAnchorChars);
   if (page.hasMore !== false || (page.earlierPosition ?? null) !== null || !items.has(0))
     quality.warnings.push(
       "action: Read all T3 items from the beginning and fetch any truncated item text.",
