@@ -202,3 +202,43 @@ void test("short refs defer cleanly on high-risk cross_family_high_risk and cap-
   assert.deepEqual(hiRes, { status: "defer", reason: "short ref high-risk" });
   assert.deepEqual(readFileSync(ledger), before);
 });
+
+void test("consecutive land-check --plan calls in one process each emit the short-ref advisory", (t) => {
+  const fx = setup(t);
+  const ledger = join(fx.dir, "state/plan.jsonl");
+  appendRow(ledger, cleanRow("PR-17", fx.base, fx.head, "r1"));
+  const before = readFileSync(ledger);
+  const args = [
+    "--plan",
+    "--repo",
+    fx.repo,
+    "--repo-name",
+    "demo",
+    "--ref",
+    "PR-17",
+    "--risk",
+    "low",
+    "--base",
+    fx.base,
+    "--head",
+    fx.head,
+    "--assets",
+    fx.assets,
+    "--ledger",
+    ledger,
+    "--now",
+    NOW,
+  ];
+  const env = { ...fx.env, AO_ALLOW_PYTHON: "0", AO_NO_DAEMON: "1" };
+  const expected = runPy(args, fx.repo, env);
+  assert.equal(expected.exitCode, 0, JSON.stringify(expected));
+  assert.ok(
+    expected.stdout.includes("advisory: PR-17 (checkout) current=same shadow=unresolved"),
+    expected.stdout,
+  );
+  for (const call of [1, 2]) {
+    const actual = landCheckCmd(args, { cwd: fx.repo, env });
+    assert.deepEqual(actual, { status: "handled", ...expected }, `plan call #${call}`);
+  }
+  assert.deepEqual(readFileSync(ledger), before);
+});

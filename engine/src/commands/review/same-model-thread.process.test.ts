@@ -6,7 +6,8 @@ import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { PyValueError } from "../landing/forge/errors.ts";
-import { makeRepoFixture } from "../landing/node-compositor-fixture.test.ts";
+import { appendRow, makeRepoFixture } from "../landing/node-compositor-fixture.test.ts";
+import { Defer } from "./report-text.ts";
 import { reviewIdentity } from "./review-identity.ts";
 import { runReviewRoundCommand } from "./review-round-cli.ts";
 
@@ -238,4 +239,108 @@ void test("reviewIdentity honors explicit current_harness over AGENT_ORCHESTRATI
   );
   assert.equal(allowed.model, "claude-opus-5-5");
   assert.equal(allowed.relation, "same-family");
+
+  const { env: _omitted, ...noEnvPorts } = ports;
+  assert.throws(
+    () => reviewIdentity({ ...shared, run_id: "fresh-1" }, "demo", "EX-7", noEnvPorts),
+    Defer,
+  );
+});
+
+void test("same-model --selection preserves caller env through spread and refuses own thread", (t) => {
+  const rung = "claudeAgent:claude-opus-5-5@xhigh";
+  const receipt = {
+    event: "select-receipt",
+    run_id: "sel-1",
+    ts: "2026-11-20T20:00:00+00:00",
+    repo: "demo",
+    ref: "EX-7",
+    role: "reviewer",
+    complexity: "hard",
+    risk: "high",
+    provisional: true,
+    service_tier: "default",
+    rubric: null,
+    rung,
+    candidates: [rung],
+    score_breakdown: { [rung]: { capability: 3 } },
+  };
+  const bound = {
+    event: "select",
+    run_id: "sel-1",
+    worker_run: "w-1",
+    role: "reviewer",
+    repo: "demo",
+    ref: "EX-7",
+    rung,
+    ts: "2026-11-20T20:30:00+00:00",
+  };
+  const cases = [
+    { name: "own thread via --selection refused with 0 writes", thread: "w-1", wantRc: 1 },
+    { name: "fresh thread via --selection accepted", thread: "other-thread", wantRc: 0 },
+  ] as const;
+
+  for (const [idx, c] of cases.entries()) {
+    const fx = setup(t);
+    const pyLedger = join(fx.dir, `state/sel-py-${idx}.jsonl`);
+    const tsLedger = join(fx.dir, `state/sel-ts-${idx}.jsonl`);
+    for (const ledger of [pyLedger, tsLedger]) {
+      appendRow(ledger, receipt);
+      appendRow(ledger, bound);
+    }
+    const beforeBytes = readFileSync(tsLedger);
+    const env = {
+      ...fx.env,
+      AO_ALLOW_PYTHON: "0",
+      AO_DAEMON_STATE_STORE: "off",
+      T3CODE_THREAD_ID: c.thread,
+    };
+    const args = [
+      "--repo-dir",
+      fx.repo,
+      "--ref",
+      "EX-7",
+      "--selection",
+      "sel-1",
+      "--result",
+      "clean",
+      "--evidence",
+      "tests:passed",
+      "--implementer",
+      "claude-opus-5-5",
+      "--base",
+      fx.base,
+      "--head",
+      fx.head,
+      "--assets",
+      fx.assets,
+      "--catalog",
+      CATALOG,
+      "--now",
+      NOW,
+    ];
+    const py = runPyRound([...args, "--ledger", pyLedger], fx.repo, env);
+    assert.equal(py.exitCode, c.wantRc, `${c.name}: ${py.stdout}${py.stderr}`);
+    const ts = runReviewRoundCommand([...args, "--ledger", tsLedger], {
+      cwd: fx.repo,
+      env,
+      home: fx.env["HOME"],
+    });
+    assert.deepEqual(
+      ts,
+      {
+        status: "handled",
+        exitCode: py.exitCode,
+        stdout: py.stdout.replaceAll(pyLedger, tsLedger),
+        stderr: py.stderr,
+      },
+      c.name,
+    );
+    if (c.wantRc === 1) {
+      assert.deepEqual(readFileSync(tsLedger), beforeBytes, `${c.name}: must not write ledger`);
+    } else {
+      assert.deepEqual(stableRows(tsLedger), stableRows(pyLedger), c.name);
+      assert.ok(ts.stdout.includes("action: review complete"), `${c.name}: ${ts.stdout}`);
+    }
+  }
 });

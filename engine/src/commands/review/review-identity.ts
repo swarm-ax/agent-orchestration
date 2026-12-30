@@ -10,6 +10,7 @@ import { pyRepr } from "../../core/policy-text.ts";
 import { strip as pyStrip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import {
+  Defer,
   type Catalog,
   type CatalogModel,
   family,
@@ -48,7 +49,7 @@ const FRESH = "run select --role reviewer with a fresh context and rerun review-
 /** Attaches the caller environment to a parsed namespace for `reviewIdentity`. */
 export function attachIdentityEnv(a: object, env: Env): void {
   if (Object.isExtensible(a))
-    Object.defineProperty(a, IDENTITY_ENV, { value: env, configurable: true });
+    Object.defineProperty(a, IDENTITY_ENV, { value: env, enumerable: true, configurable: true });
 }
 
 function identityEnv(a: Fields): Env | undefined {
@@ -57,8 +58,7 @@ function identityEnv(a: Fields): Env | undefined {
 }
 
 /** `detect_harness` + `_harness_thread_id(200)` projected through `_runs.key`. */
-function callerThreadRun(a: Fields, env: Env | undefined): string | undefined {
-  if (env === undefined) return undefined;
+function callerThreadRun(a: Fields, env: Env): string | undefined {
   const explicit = typeof a.current_harness === "string" ? pyStrip(a.current_harness) : "";
   const envHarness = pyStrip(env.AGENT_ORCHESTRATION_HARNESS ?? "");
   const t3 = pyStrip(env.T3CODE_THREAD_ID ?? "");
@@ -238,7 +238,10 @@ export function reviewIdentity(a: Fields, repo: string, ref: string, ports: Iden
   if (!freshContextEligible(implemented, reviewed)) throw new PyValueError(DIFFERENT);
   if (sameModel(implemented, reviewed)) {
     if (!declared.has(selection[1])) throw new PyValueError(DIFFERENT);
-    const caller = callerThreadRun(a, ports.env ?? identityEnv(a));
+    const env = ports.env ?? identityEnv(a);
+    if (env === undefined)
+      throw new Defer("same-model review requires caller environment for own-thread check");
+    const caller = callerThreadRun(a, env);
     if (caller !== undefined && runKey(a.run_id) === caller) throw new PyValueError(FRESH);
   }
   const report = reportLink(a.report);
