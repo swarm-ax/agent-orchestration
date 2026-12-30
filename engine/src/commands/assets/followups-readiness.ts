@@ -1,12 +1,11 @@
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
-import { matches, textOf } from "../../outcomes/need-match.ts";
+import { matches, fieldText } from "../../outcomes/need-match.ts";
 import { carriesLocks, poolNeed, usableInPool, usableThrough } from "../../outcomes/need-offer.ts";
 import * as models from "../../reviewer-selection/entry.ts";
 import { checkView, pools, providerConfig } from "../../reviewer-selection/exposed.ts";
 import { offerModel } from "../../reviewer-selection/offers.ts";
 import { assetOffers } from "./followup-pools.ts";
 import { followupApprovalAccess } from "./followups-approvals.ts";
-import { scalarText } from "./followups-render.ts";
 
 export const offerParts = (pair: string): [string, string] => {
   const colon = pair.indexOf(":");
@@ -30,7 +29,7 @@ export function assetReadiness(
     const met = new Set<YamlMap>();
     const labels = new Set<string>();
     for (const { pool, mid, group, model: original } of offers) {
-      const provider = textOf(pool.get("id"), "a provider");
+      const provider = fieldText(pool, "id");
       const quota = providerConfig(rows, poolId(provider)) ?? pool;
       const scope = group ?? pool;
       if (met.has(scope) || closed.includes(models.scopeState(quota, now).status)) continue;
@@ -43,7 +42,9 @@ export function assetReadiness(
       met.add(scope);
       const name = group?.get("name");
       labels.add(
-        group ? `${provider} (${models.truthy(name) ? scalarText(name) : "group"})` : provider,
+        group
+          ? `${provider} (${models.truthy(name) ? fieldText(group, "name") : "group"})`
+          : provider,
       );
     }
     return [...labels];
@@ -73,11 +74,12 @@ export function readiness(
     if (models.modelPolicy(pool, mid, model, group, avoid) === "avoid") return false;
     const name = group !== undefined && realGroup(group) ? group.get("name") : undefined;
     const blocked = models.instanceBlocked(pool, grant.blocked, mid, model, scan.resolve);
-    const groupName = models.truthy(name) ? scalarText(name) : undefined;
+    const groupName =
+      group !== undefined && models.truthy(name) ? fieldText(group, "name") : undefined;
     return matches(need, { model, blocked, provider, group: groupName }, floors);
   }
   return (entry: YamlMap) => {
-    const rawNeed = models.truthy(entry.get("needs")) ? scalarText(entry.get("needs")) : "";
+    const rawNeed = models.truthy(entry.get("needs")) ? fieldText(entry, "needs") : "";
     const need = rawNeed && available !== undefined ? poolNeed(rawNeed, poolId) : rawNeed;
     const after = entry.get("after");
     const waiting =
