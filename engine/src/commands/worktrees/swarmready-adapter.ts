@@ -2,8 +2,9 @@
  * Retires worktrees through `swarmready` only. This module never removes anything itself: a
  * missing, unverified, failed or slow binary keeps every worktree it has not already retired.
  *
- * `swarmready worktree retire` mutates with `--path` or `--branch` even without `--apply`, so a
- * filtered preview uses `inventory`. macOS 0.14.2 retires one `--path` per call and nothing else.
+ * `swarmready worktree retire` previews without `--apply`, except under `--mode auto`, so every
+ * explicit retirement passes it. A filtered preview uses `inventory`, the only listing macOS has;
+ * macOS retires one `--path` per call and nothing else.
  */
 import { resolve } from "node:path";
 
@@ -112,7 +113,8 @@ function refresh(run: Run): void {
  */
 function apply(run: Run, paths: string[]): Answer {
   const groups = run.darwin ? paths.map((path) => [path]) : [paths];
-  const flags = run.darwin ? ["--process-visibility", "same-uid-visible"] : ["--apply"];
+  const flags = ["--apply"];
+  if (run.darwin) flags.push("--process-visibility", "same-uid-visible");
   // `--mode auto` keeps the checkouts that opt out of automatic retirement.
   if (run.request.mode === "auto") flags.push("--mode", "auto");
   const rows: SwarmreadyRow[] = [];

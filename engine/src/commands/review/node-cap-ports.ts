@@ -40,7 +40,7 @@ type Opts = NodeCapRoundOptions;
 type RI = rev.RecordInput;
 type Strs = readonly string[];
 type SSet = ReadonlySet<string>;
-const DEFER_CAP = "adjudicate,dirty,forge_state,brief,text_only,delta_from,rebase_from".split(",");
+const DEFER_CAP = "adjudicate,dirty,forge_state,brief,text_only".split(",");
 const asOpts = (o: rev.Row) => o as unknown as rev.ReviewOptions;
 const resList = (r: rev.Row) => (Array.isArray(r.resolves) ? (r.resolves as string[]) : []);
 const emptyRetry: rev.Retry = () => "";
@@ -161,31 +161,11 @@ function checkLinked(i: RI, row: rev.Row, runs: Strs, o: Opts, ry: rev.Retry, na
   });
 }
 
-function precheckEvidence(
-  inp: RI,
-  o: Opts,
-  effective: rev.Row,
-  n: number,
-  rows: readonly rev.Row[],
-  options: rev.ReviewOptions,
-): void {
-  const explicit = resList(inp.record);
-  if (explicit.length > 0 && (o.linkedIssues?.length ?? 0) > 0)
-    checkLinked(inp, effective, explicit, o, emptyRetry);
-  else if (inp.mergeFrom === undefined && effective.scope !== "merge-resolution")
-    h.validateReviewEvidence({ effective, n, rows, explicit, options, retry: emptyRetry });
-}
-
 function precheckRecord(hc: st.HoldCtx, inp: RI, o: Opts): void {
   const r = inp.record;
-  if (h.isSet(inp.rebaseFrom) || h.isSet(r.delta_from)) h.defer("delta/rebase is not ported");
   const seen = st.nodeCapHistory(inp.path, hc.repo, r.ref, inp.aliases);
   const idx = seen.rounds.findIndex((x) => rev.sameRun(x.run_id, r.run_id));
-  const [prev, options, ref] = [
-    idx < 0 ? undefined : seen.rounds[idx],
-    asOpts(inp.options),
-    String(r.ref),
-  ];
+  const [prev, ref] = [idx < 0 ? undefined : seen.rounds[idx], String(r.ref)];
   if (prev === undefined) {
     if (h.isStr(r.ref) && !o.admission?.identity && portedLocalRef(hc.a.ref, r.ref) === undefined)
       h.defer("non-local ref_identity needs Python");
@@ -193,8 +173,9 @@ function precheckRecord(hc: st.HoldCtx, inp: RI, o: Opts): void {
     if (fin.cap_decision === "land" && st.patchHold(hc, ref, fin, r.base, r.head) === undefined)
       h.defer("selected_review is not ported");
   }
-  const n = idx < 0 ? seen.rounds.length + 1 : idx + 1;
-  precheckEvidence(inp, o, { ...prev, ...r }, n, seen.rounds, options);
+  const explicit = resList(r);
+  if (explicit.length > 0 && (o.linkedIssues?.length ?? 0) > 0)
+    checkLinked(inp, { ...prev, ...r }, explicit, o, emptyRetry);
 }
 
 export function capFlow(

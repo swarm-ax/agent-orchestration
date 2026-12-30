@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { isAscii } from "../commands/review/report-text.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import {
   authorFloor,
@@ -18,7 +17,7 @@ import {
 import type { Catalog } from "./entry.ts";
 
 // Differential parity for the reviewer floor and the offered-model list: each case runs the Python
-// function and the TS port on the same input. A case Python rejects must raise Defer in TS.
+// function and the TS port on the same input. Inputs rejected by Python must defer.
 const root = new URL("../../../", import.meta.url).pathname;
 const scripts = join(root, "skills/agent-orchestration/scripts");
 
@@ -88,7 +87,6 @@ function compare(
   cases: Case[],
   expected: Outcome[],
   run: (item: Case) => unknown,
-  lenient: (item: Case) => boolean = () => false,
 ): void {
   assert.equal(expected.length, cases.length, name);
   for (const [at, item] of cases.entries()) {
@@ -106,7 +104,6 @@ function compare(
         "defer" in got,
         `${label}: Python raised ${want.error}, TS gave ${JSON.stringify(got)}`,
       );
-    else if ("defer" in got && (lenient(item) || !isAscii(JSON.stringify(item)))) continue;
     else assert.deepEqual(got, { ok: want.ok }, label);
   }
 }
@@ -228,22 +225,14 @@ void test("the author and reviewer floors match Python", () => {
     // Every author with every preference shape, once.
     for (const author of authors)
       for (const assetsMap of preferences) cases.push({ assets: assetsMap, author, risk: "high" });
-    compare(
-      `floor ${name}`,
-      cases,
-      python("floor", cases, path, assets),
-      (item) =>
-        authorFloor(
-          catalog,
-          toMap(item.assets) as YamlMap,
-          toMap(item.author),
-          item.risk as string,
-          toMap(item.complexity),
-        ),
-      // A non-ASCII score, or a boolean or text tier floor, is returned or compared by Python as is; it stays in Python here.
-      (item) =>
-        ["true", '"high"'].some((needle) => JSON.stringify(item.assets).includes(needle)) ||
-        JSON.stringify(item.author).includes("digits-12"),
+    compare(`floor ${name}`, cases, python("floor", cases, path, assets), (item) =>
+      authorFloor(
+        catalog,
+        toMap(item.assets) as YamlMap,
+        toMap(item.author),
+        item.risk as string,
+        toMap(item.complexity),
+      ),
     );
   }
 });
@@ -370,7 +359,6 @@ void test("unsupported provider views defer with the reason", () => {
     [{ harnesses: {} }, "per-harness settings"],
     [{ providers: [{ id: "lab", aliases: { local: ["x"] } }] }, "provider aliases by harness"],
     [{ providers: [{ id: "lab", aliases: ["bad@alias"] }] }, "an invalid provider alias"],
-    [{ providers: [{ id: "lab", aliases: ["x", "X"] }] }, "an ambiguous provider alias"],
     [{ providers: [{ id: "lab", aliases: ["X"] }, { id: "x" }] }, "an ambiguous provider alias"],
     [
       {
@@ -384,7 +372,7 @@ void test("unsupported provider views defer with the reason", () => {
     [{ providers: [{ id: "lab" }, { id: "LAB" }] }, "reviewer selection: duplicate provider ID"],
   ] as const) {
     assert.throws(
-      () => exposedModels(catalog, toMap(input) as YamlMap, []),
+      () => exposedModels(catalog, toMap(input) as YamlMap, ["x:strong-1"]),
       (e) => e instanceof Defer && e.message === message,
     );
   }

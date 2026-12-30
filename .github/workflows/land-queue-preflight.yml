@@ -1,0 +1,88 @@
+name: Land queue preflight
+on:
+  workflow_call:
+    inputs:
+      head_sha:
+        required: true
+        type: string
+      base_sha:
+        required: false
+        type: string
+
+permissions: { contents: read }
+
+jobs:
+  static:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "30"
+        with:
+          ref: ${{ inputs.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Leave toolchain and workflow changes to the full suites
+        id: guard
+        env:
+          HEAD_SHA: ${{ inputs.head_sha }}
+          BASE_SHA: ${{ inputs.base_sha }}
+        shell: bash
+        run: |
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ && "$(git rev-parse HEAD)" == "$HEAD_SHA" ]]
+          if [[ -n "$BASE_SHA" && "$BASE_SHA" != "$HEAD_SHA" ]]; then
+            [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+            git diff --name-only --no-renames -z "$BASE_SHA" "$HEAD_SHA" > "$RUNNER_TEMP/changed"
+            while IFS= read -r -d '' path; do
+              case "${path##*/}" in
+                package.json|pnpm-lock.yaml|pnpm-workspace.yaml|.npmrc|.pnpmfile.cjs|pnpmfile.cjs|.nvmrc|tsconfig.json|.oxlintrc.json|knip.config.ts) exit 0 ;;
+              esac
+              if [[ "$path" == .github/workflows/land-queue*.yml ]]; then exit 0; fi
+            done < "$RUNNER_TEMP/changed"
+          fi
+          echo "check=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.guard.outputs.check == 'true'
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: steps.guard.outputs.check == 'true'
+        with:
+          package_json_file: engine/package.json
+      - name: Match the TypeScript store and metadata cache paths
+        id: paths
+        if: steps.guard.outputs.check == 'true'
+        working-directory: engine
+        run: |
+          trap ': > "$GITHUB_ENV"; : > "$GITHUB_PATH"' EXIT
+          store=$(env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT pnpm --config.ignore-pnpmfile=true store path)
+          metadata=$(env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT pnpm --config.ignore-pnpmfile=true config get cache-dir)
+          if [ -z "$metadata" ] || [ "$metadata" = undefined ]; then
+            metadata="${XDG_CACHE_HOME:-$HOME/.cache}/pnpm"
+          fi
+          [[ "$store" != *$'\n'* && "$metadata" != *$'\n'* ]]
+          [[ "$store" != *$'\r'* && "$metadata" != *$'\r'* ]]
+          printf 'store=%s\nmetadata=%s\n' "$store" "$metadata" > "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: steps.guard.outputs.check == 'true'
+        with:
+          path: |
+            ${{ steps.paths.outputs.store }}
+            ${{ steps.paths.outputs.metadata }}
+          key: pnpm-with-metadata-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('engine/pnpm-lock.yaml', 'engine/package.json', '.nvmrc') }}
+      - name: Install dependencies
+        if: steps.guard.outputs.check == 'true'
+        run: |
+          trap ': > "$GITHUB_ENV"; : > "$GITHUB_PATH"; : > "$GITHUB_OUTPUT"' EXIT
+          env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT pnpm -C engine install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
+      # The judge only attributes failures of this step to the candidate.
+      - name: Check types and lint
+        if: steps.guard.outputs.check == 'true'
+        working-directory: engine
+        run: |
+          trap ': > "$GITHUB_ENV"; : > "$GITHUB_PATH"; : > "$GITHUB_OUTPUT"' EXIT
+          env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT pnpm --config.ignore-pnpmfile=true exec tsrs --noEmit
+          env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT pnpm --config.ignore-pnpmfile=true exec oxlint --deny-warnings .
