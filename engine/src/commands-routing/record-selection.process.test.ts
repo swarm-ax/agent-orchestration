@@ -218,6 +218,7 @@ function withCopies(spec: Case, run: (boxes: readonly [Sandbox, Sandbox, Sandbox
 }
 
 const same: readonly Case[] = [
+  { name: "a GitHub pull URL", call: { ref: "https://github.com/acme/orchard/pull/7" } },
   { name: "a plain ref" },
   { name: "a bare number ref", call: { ref: "#12" } },
   { name: "a pull request a remote proves", call: { ref: "github.com/acme/orchard#7" } },
@@ -376,11 +377,6 @@ const deferred: readonly Defer[] = [
     nested,
     reason: "a --repo-dir below the checkout root needs Python",
   })),
-  {
-    name: "a ref of another form",
-    call: { ref: "https://github.com/acme/orchard/pull/7" },
-    reason: "ref form needs the claim rules",
-  },
   {
     name: "a pull request no remote proves",
     call: { ref: "github.com/acme/grove#7" },
