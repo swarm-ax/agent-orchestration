@@ -90,7 +90,7 @@ export function runHostedEscalation(flags: Flags, env: RoutingEnv): RoutingResul
         score,
         pool,
         cross = "",
-      } = approved ?? effortStep(host, call, currentRoute(host, call, pairs), pairs);
+      } = approved ?? effortStep(host, call, currentRoute(host, call, pairs), pairs, env);
       const suffix = call.approved ? "; approved" : "";
       const line = `escalate: ${call.role} ${route.label} -> ${to.label} (cause ${call.cause}; escalation ${past.done + 1} of ${policy.cap}${suffix})`;
       const act = `${cross}switch the ${call.role} in place to ${to.label} (references/harnesses.md, Switch model in place)`;

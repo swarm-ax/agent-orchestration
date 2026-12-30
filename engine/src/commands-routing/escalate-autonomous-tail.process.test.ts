@@ -321,15 +321,14 @@ const modelSteps = new Set([
   "role-input",
   "missing-findings",
   "cap",
+  "emergency",
+  "emergency-astra",
+  "reviewer-emergency",
+  "unrated",
+  "unrated-astra",
 ]);
 
-const outOfScope: Record<string, string> = {
-  emergency: "emergency escalation needs Python",
-  "emergency-astra": "emergency escalation needs Python",
-  "reviewer-emergency": "emergency escalation needs Python",
-  unrated: "the next model needs Python: unrated current rung",
-  "unrated-astra": "the next model needs Python: unrated current rung",
-};
+const outOfScope: Record<string, string> = {};
 
 const reasons: Record<string, string> = {
   "orchestrator-ladder": "the next model or unrated rung needs Python",

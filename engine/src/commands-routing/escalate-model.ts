@@ -27,6 +27,7 @@ import {
 import { supersede } from "./reviewer-identity.ts";
 import { pacing } from "./reviewer-pacing.ts";
 import { deferNow } from "./types.ts";
+import type { RoutingEnv } from "./types.ts";
 
 function modelRank(call: Escalation, context: Context): Context {
   const paced = context.floor >= Number(models.tierFloors(context.assets).get("T3"));
@@ -111,6 +112,7 @@ function workerStep(
   call: Escalation,
   route: Current,
   pairs: readonly string[],
+  env: RoutingEnv,
 ): Step {
   const context = offerContext(host, call);
   const { resolve, emergency, floor } = context;
@@ -172,7 +174,7 @@ function workerStep(
       if (next) return stepTo(host, next.row.pair, next.row.model, next.effort);
     }
   }
-  return noEscalation(host, call, route, context, pairs, scan, score, independent);
+  return noEscalation(host, call, route, context, pairs, scan, score, independent, env);
 }
 
 export function effortStep(
@@ -180,8 +182,9 @@ export function effortStep(
   call: Escalation,
   route: Current,
   pairs: readonly string[],
+  env: RoutingEnv,
 ): Step {
   return call.role === "orchestrator"
     ? orchestratorEffortStep(host, call, route)
-    : workerStep(host, call, route, pairs);
+    : workerStep(host, call, route, pairs, env);
 }
