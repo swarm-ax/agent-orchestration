@@ -130,9 +130,32 @@ void test("status with offers validates assets before calling the queue adapter"
   }
 });
 
+for (const ref of ["PR-17", "#17"] as const) {
+  void test(`${ref} blocking hold matches Python natively including ref_shadow`, (t) => {
+    const fx = setup(t, ref);
+    const py = join(fx.dir, "state/py.jsonl");
+    const ts = join(fx.dir, "state/ts.jsonl");
+    appendRow(py, { ...fx.row, result: "blocking" });
+    appendRow(ts, { ...fx.row, result: "blocking" });
+    const expected = runPy([...fx.args, "--ledger", py], fx.repo, fx.env);
+    assert.equal(expected.exitCode, 3, JSON.stringify(expected));
+    const result = landCheckCmd([...fx.args, "--ledger", ts], fx.options);
+    assert.deepEqual(result, {
+      status: "handled",
+      ...expected,
+      stdout: expected.stdout.replaceAll(py, ts),
+    });
+    const lastShadow = (file: string): unknown =>
+      (
+        JSON.parse(readFileSync(file, "utf8").trim().split("\n").at(-1) ?? "{}") as {
+          ref_shadow?: unknown;
+        }
+      ).ref_shadow;
+    assert.deepEqual(lastShadow(ts), lastShadow(py));
+  });
+}
+
 for (const [ref, flags, reason] of [
-  ["PR-17", [], "store-or-ref"],
-  ["#17", [], "store-or-ref"],
   ["local-item", ["--clear-followup", "followup-17"], "--clear-followup"],
   ["local-item", ["--base", "HEAD~1"], "non-full --base"],
 ] as const) {

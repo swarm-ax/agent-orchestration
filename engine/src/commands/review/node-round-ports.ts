@@ -8,6 +8,7 @@ import { nodeRecordPorts, runNodeRecord } from "./node-record-ports.ts";
 import * as ad from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
 import * as io from "./node-round-io.ts";
+import { attachIdentityEnv } from "./review-identity.ts";
 
 export { nodeGatePorts, nodeTarget } from "./node-round-io.ts";
 export { nodeRecordPorts, runNodeRecord };
@@ -24,6 +25,7 @@ export interface NodeRoundOptions {
 }
 export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<io.Gate> {
   const { env, cwd, print, admission } = opts;
+  attachIdentityEnv(a, env);
   const alias = (s: h.RoundAssets) => (n: string) => io.aliasRepo(n, io.repoAliases(s.map)) ?? n;
   const selected = h.named(a.selection) !== undefined;
   // A selected round logs the identity established by the binding check.

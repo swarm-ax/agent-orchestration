@@ -84,7 +84,7 @@ export type RC = {
   chainTracker?: p9a.RevalidatedChainTracker;
 };
 
-export { nameClaim, observeClaim } from "./ref-shadow.ts";
+export { nameClaim, observeClaim, shortRefGuard } from "./ref-shadow.ts";
 export { foreignRows } from "./foreign-row.ts";
 export { localPlan, withoutPython } from "../shared/standalone.ts";
 export { benignOwn } from "./standalone-rows.ts";
