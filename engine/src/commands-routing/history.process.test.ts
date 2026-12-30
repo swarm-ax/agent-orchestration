@@ -199,6 +199,7 @@ const ranked: Case[] = [
     { ...cooling("claude", "claude-sonnet-5-5"), until: localSoon },
   ]),
   over("checks that matched", checks([])),
+  over("unattributed capability evidence", [{ event: "friction", ts: ago(1), field: "effort" }]),
   over("a cooldown a success ended", [
     cooling("claude", "claude-sonnet-5-5"),
     { ...complete(1), ts: ago(0), provider: "claude", model: "claude-sonnet-5-5" },
@@ -231,7 +232,6 @@ const deferred: Case[] = [
     python: "note: demoted",
   },
   over("an identity correction", [{ event: "identity-correction", ts: ago(1) }]),
-  over("capability evidence", [{ event: "friction", ts: ago(1), field: "effort" }]),
   { ...over("a damaged row", []), home: { "ledger.jsonl": "{\n" } },
 ];
 
