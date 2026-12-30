@@ -383,7 +383,10 @@ await test("plan queues, legacy item edits and refusals run without Python", () 
     assert.equal(existsSync(invalidPlan + ".items.lock.sqlite"), false);
     const missing = run("item", "lifecycle", "legacy.md", "--snapshot", "missing.json");
     assert.equal(missing.status, 1, missing.stderr);
-    assert.ok(missing.stdout.startsWith("error: lifecycle input is not readable\naction: "));
+    assert.equal(
+      missing.stdout,
+      "action: use a readable plan file and grant write access for item updates\n",
+    );
     assert.equal(existsSync(logPath), false);
   });
 });
