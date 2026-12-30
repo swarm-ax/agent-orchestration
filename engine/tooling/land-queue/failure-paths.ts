@@ -7,11 +7,11 @@ const MAX_LINE = 8192;
 
 // Removing terminal escape sequences must not join two otherwise unrelated path fragments.
 function clean(text: string): string {
-  // eslint-disable-next-line no-control-regex -- Terminal control sequences must be removed
+  // oxlint-disable-next-line no-control-regex -- Terminal control sequences must be removed
   return text.replaceAll(/\x1b\[[0-?]*[ -/]*[@-~]/gu, "")
-    // eslint-disable-next-line no-control-regex -- Terminal control sequences must be removed
+    // oxlint-disable-next-line no-control-regex -- Terminal control sequences must be removed
     .replaceAll(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)/gu, " ")
-    // eslint-disable-next-line no-control-regex -- Terminal control sequences must be removed
+    // oxlint-disable-next-line no-control-regex -- Terminal control sequences must be removed
     .replaceAll(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/gu, " ");
 }
 
@@ -36,7 +36,7 @@ function candidates(text: string): string[] {
   const result: string[] = [];
   for (const line of clean(text.slice(-MAX_TAIL)).split("\n")) {
     if (line.length > MAX_LINE) continue;
-    for (const token of line.split(/[\s"'<>\[\]{},]+/u)) {
+    for (const token of line.split(/[\s"'<>\u005b\u005d{},]+/u)) {
       const start = token.startsWith("file://") ? 7 : /^[A-Za-z]:[\\/]/u.test(token) ? 2 : 0;
       const separator = token.slice(start).search(/[:(]/u);
       if (separator < 0) continue;
