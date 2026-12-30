@@ -218,7 +218,7 @@ const cases: Case[] = [
   underivable("a local origin path", "/srv/git/widget.git"),
   d("no origin", [sel({ repo: null })], { setup: checkout }),
   d("no checkout", [sel({ repo: null })]),
-  d("friction with a Ledger policy", [note("--repo", "r")], {
+  c("friction with a Ledger policy", [note("--repo", "r")], {
     work: { "AGENTS.md": '## Orchestration\n\n- Ledger: {"friction_default_severity":"P1"}\n' },
     setup: checkout,
   }),

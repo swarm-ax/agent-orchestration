@@ -1,0 +1,7 @@
+{
+  "change": [
+    "protected",
+    "test-timing/no-skipped-node-tests"
+  ],
+  "reason": "FT-4c: replaced by the protected swarmready rule."
+}

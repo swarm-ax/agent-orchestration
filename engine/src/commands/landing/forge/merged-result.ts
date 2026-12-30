@@ -146,7 +146,17 @@ function gitRun(ports: MergedResultPorts, input: MergedResultInput, env: Record<
       input: empty,
     });
     if (outcome.kind === "timeout") throw new Raised(TIMEOUT);
-    if (outcome.kind === "error") throw new Defer("Python's OSError decides how git fails");
+    if (outcome.kind === "error") {
+      // subprocess.run raises OSError on spawn failure. Node-only limits such as ENOBUFS
+      // have no equivalent, so do not turn them into a failed check.
+      if (
+        ["ENOENT", "EACCES", "EAGAIN", "E2BIG", "ENOTDIR"].some(
+          (code) => outcome.message === "spawnSync git " + code,
+        )
+      )
+        throw new Raised(COULD_NOT_RUN);
+      throw new Defer("Python's OSError decides how git fails");
+    }
     if (!Number.isInteger(outcome.status))
       throw new Defer("Python numbers this signal; node cannot");
     let stdout: string;
@@ -249,6 +259,16 @@ function check(ports: MergedResultPorts, input: MergedResultInput): boolean {
   for (const text of [...input.command, input.root, input.tip, input.head])
     if (!passable(text)) throw new Defer("Python's Popen decides this argument");
   const environ = environment(ports, input.env);
+  // Decide ambiguous launches before creating the tree. Relative check paths only exist
+  // after checkout. Probe again at execution in case the filesystem changed.
+  const path = environ.get("PATH");
+  launchOf(ports.probe, ports.cwd, path, "git");
+  const file = input.command[0] ?? "";
+  if (
+    file.startsWith("/") ||
+    (!file.includes("/") && path?.split(":").every((dir) => dir.startsWith("/")) === true)
+  )
+    launchOf(ports.probe, ports.cwd, path, file);
   const directory = makeDirectory(ports, environ);
   let done: Done;
   try {

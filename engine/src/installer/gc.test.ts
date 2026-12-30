@@ -395,12 +395,14 @@ await test("a skill folder whose name is not UTF-8 still pins its release", (t) 
   const cache = sandbox(t);
   const root = sandbox(t);
   const folder = Buffer.concat([Buffer.from(`${root}/caf`), Buffer.from([0xe9])]);
+  let supported = true;
   try {
     mkdirSync(Buffer.concat([folder, Buffer.from("/scripts")]), { recursive: true });
   } catch {
-    t.skip("this file system refuses names that are not UTF-8");
-    return;
+    supported = false;
   }
+  // capability: filesystem must support non-UTF-8 names
+  if (!supported) return t.skip("this file system refuses names that are not UTF-8");
   writeFileSync(Buffer.concat([folder, Buffer.from("/scripts/engine.txt")]), pin("1.0.0"));
   const dir = recorded(cache, "1.0.0", 900);
   writeFileSync(join(dir, "skill.latin1"), Buffer.concat([folder, Buffer.from("\n")]));

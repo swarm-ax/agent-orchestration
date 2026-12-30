@@ -13,15 +13,12 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { gateStats, reportGateFriction } from "../ledger/gate-stats.ts";
 import { hasSteeringEnv, requirePlainAssets, requirePlainPolicy } from "./deferred-guards.ts";
 import { active, snapshot } from "./dispatch-decide.ts";
-import { get, retroWindow, parseRows, readLedger, type Row } from "./ledger.ts";
+import { get, retroWindow, reportRows, parseRows, readLedger, type Row } from "./ledger.ts";
 import { reportInputs, reportTime } from "./report-inputs.ts";
 
 export const PLAIN_REPO = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z`);
 
 const DISPATCH_EVENTS = new Set(["dispatch", "dispatch-exempt", "dispatch-hold"]);
-const UNSAFE_REF = pythonRegex(String.raw`[^A-Za-z0-9._#:-]+`);
-const EDGE_DASH = pythonRegex(String.raw`^-+|-+\Z`);
-
 const DAY_MS = 86_400_000;
 
 const RETRO_START_TIMEOUT_MS = 6 * 3_600_000;
@@ -31,22 +28,13 @@ function requireNoSteering(env: RetroEnv): void {
   if (hasSteeringEnv(env.env)) deferNow("steering variable");
 }
 
-export function cleanRef(ref: string): string {
-  const joined = ref.split(UNSAFE_REF).join("-");
-  return joined.split(EDGE_DASH).join("").slice(0, 64) || "item";
-}
-
 export function resolveAssets(env: RetroEnv): string {
   if (env.assetsPath === "" || env.assetsPath.startsWith("~"))
     deferNow("assets path needs expansion");
   return resolve(env.cwd, env.assetsPath);
 }
 
-export function requireCleanArchives(
-  dir: string,
-  blocked: ReadonlySet<string>,
-  gates?: Row[],
-): string[] {
+export function requireCleanArchives(dir: string, blocked: ReadonlySet<string>): string[] {
   if (lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() !== true) return [];
   const archives: string[] = [];
   for (const name of readdirSync(dir).sort()) {
@@ -62,7 +50,6 @@ export function requireCleanArchives(
     if (text === undefined) continue;
     for (const row of parseRows(text)) {
       const event = get(row, "event");
-      if (event === "gate") gates?.push(row);
       if (typeof event === "string" && blocked.has(event))
         deferNow("archive contains relevant retro event");
     }
@@ -75,7 +62,7 @@ function exemptDispatchCount(rows: readonly Row[], repo: string, now: number): n
     (row) =>
       get(row, "repo") === repo &&
       typeof get(row, "event") === "string" &&
-      DISPATCH_EVENTS.has(String(get(row, "event"))) &&
+      (row.event === "filing" || DISPATCH_EVENTS.has(String(row.event))) &&
       typeof get(row, "ref") === "string",
   );
   const latest = snapshot(events, now);
@@ -110,12 +97,12 @@ function runLiveReport(argv: readonly string[], env: RetroEnv): RetroCommandResu
   const assetsPath = resolveAssets(env);
   requirePlainAssets(assetsPath, repo);
   requirePlainPolicy(resolve(env.cwd), env.env);
-  const dir = dirname(assetsPath);
-  const history: Row[] = [];
-  requireCleanArchives(dir, new Set(["retro", "dispatch-exempt"]), history);
-  const text = readLedger(join(dir, "ledger.jsonl"));
-  if (text === undefined) deferNow("ledger absent");
-  const rows = parseRows(text);
+  const rows = reportRows(join(dirname(assetsPath), "ledger.jsonl"), [
+    "retro",
+    "gate",
+    ...DISPATCH_EVENTS,
+    "filing",
+  ]);
   const { open: marker, since } = retroWindow(rows, repo);
   if (marker === undefined) deferNow("no open retro");
   const stamp = get(marker, "ts");
@@ -124,7 +111,7 @@ function runLiveReport(argv: readonly string[], env: RetroEnv): RetroCommandResu
   if (elapsedMicros >= RETRO_START_TIMEOUT_MS * 1000) deferNow("retro start is not live");
   const exempt = exemptDispatchCount(rows, repo, now);
   const lines: string[] = [];
-  const stats = gateStats(history.concat(rows), {
+  const stats = gateStats(rows, {
     repo,
     since: backlogMicros(since),
     ref: "",

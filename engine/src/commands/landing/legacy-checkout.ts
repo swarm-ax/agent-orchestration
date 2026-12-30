@@ -111,9 +111,10 @@ function checkUnassociated(
 ): void {
   if (label !== null && legacyLabel(item, String(row.ref)) === label)
     defer("normalized legacy owner");
+  if (candidate === null) return;
   const isRound = row.event === "review-round";
-  if (isRound && candidate === "local") checkSharedCap(row, ref);
-  if (candidate !== null) defer(isRound ? "complex ref" : "unverified ref identity");
+  const cap = isRound && candidate === "local" ? sharedCapReason(row, ref) : undefined;
+  defer(cap ?? (isRound ? "complex ref" : "unverified ref identity"));
 }
 
 // Keep unresolved owner edges and ambiguous amendments on the full identity
@@ -147,11 +148,12 @@ export function legacyCheck(p: LandingPolicy): (row: rev.Row) => void {
 }
 
 // Preserve specific cap recovery reasons before returning the broader identity defer.
-function checkSharedCap(row: rev.Row, ref: string): void {
-  if (rev.capRefKey(row.ref) !== rev.capRefKey(ref)) return;
-  if (rev.truthy(row.adjudication_ids)) defer("cap adjudication history");
+function sharedCapReason(row: rev.Row, ref: string): string | undefined {
+  if (rev.capRefKey(row.ref) !== rev.capRefKey(ref)) return undefined;
+  if (rev.truthy(row.adjudication_ids)) return "cap adjudication history";
   if (rev.truthy(row.candidate_sha256) || rev.truthy(row.candidate_manifest_sha256))
-    defer("cap candidate");
+    return "cap candidate";
+  return undefined;
 }
 
 function checkAmendment(row: rev.Row, seen: Map<string, string>): void {

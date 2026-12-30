@@ -272,8 +272,21 @@ await test("deterministic execution defers leave the complete tree intact", (t) 
   });
   assert.deepEqual(tree(ctx.cwd, true), before);
   assert.equal(
-    runLaunch(["task.launch.yaml", ...NOW, "--out", "new/path.json", "--resume", "original"], ctx)
-      .status,
+    runLaunch(
+      [
+        "task.launch.yaml",
+        ...NOW,
+        "--out",
+        "new/path.json",
+        "--harness",
+        "codex",
+        "--resume",
+        "46b27a73-3e68-4aec-a356-44357cfc6365",
+        "--run-resume",
+        "continue",
+      ],
+      ctx,
+    ).status,
     "defer",
   );
   assert.deepEqual(tree(ctx.cwd, true), before);

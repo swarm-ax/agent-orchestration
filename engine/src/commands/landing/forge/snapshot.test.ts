@@ -103,14 +103,14 @@ void test("Python value operations for the snapshot: .get, iteration, ==, in and
   assert.ok(pyEq(null, undefined) && pyEq("a", "a"));
   assert.ok(!pyEq("1", 1) && !pyEq(null, 0) && !pyEq(json("[]"), json("{}")));
   assert.ok(!pyEq(new PyFloat(Number.NaN), new PyFloat(Number.NaN)), "nan != nan");
-  raises(() => pyEq(json("[1]"), json("[1]")), Defer);
-  raises(() => pyEq(json("{}"), json("{}")), Defer);
+  assert.ok(pyEq(json("[1]"), json("[true]")));
+  assert.ok(!pyEq(json('{"a":null}'), json('{"b":null}')));
   assert.ok(seenIn(true, [1]) && !seenIn("c", ["d"]));
   raises(() => seenIn(json("[]"), []), PyTypeError, "unhashable type");
   raises(() => seenIn(json("{}"), []), PyTypeError);
   assert.deepEqual(sortedText(["b", "B", "a", "\u00e9"]), ["B", "a", "b", "\u00e9"]);
-  raises(() => sortedText(["\u{1f600}", "\uffff"]), Defer);
-  raises(() => sortedText(["\udc00", "\ud800\udc00"]), Defer); // U+DC00 sorts below U+10000
+  assert.deepEqual(sortedText(["😀a", "\uffff", "😀"]), ["\uffff", "😀", "😀a"]);
+  assert.deepEqual(sortedText(["\ud800\udc00", "\udc00"]), ["\udc00", "\ud800\udc00"]); // U+DC00 sorts below U+10000
   assert.deepEqual(sortedText(["\ue000", "\udc00"]), ["\udc00", "\ue000"], "lone ones keep order");
 });
 
@@ -519,25 +519,16 @@ void test("github_closing_issues pages until the last page at the exact head and
       githubClosingIssues(context([exit(Uint8Array.from([0xff]))]).ctx, "h/o/r#1", HEAD, "main"),
     PyUnicodeError,
   );
-  raises(
-    () =>
-      githubClosingIssues(
-        context([closingPage(page([issue({ a: 1 }, 1)], false))]).ctx,
-        "h/o/r#1",
-        HEAD,
-        "main",
-      ),
-    Defer,
-  );
-  raises(
-    () =>
-      githubClosingIssues(
-        context([closingPage(page([issue("\u{1f600}/x", 1), issue("\uffff/x", 1)], false))]).ctx,
-        "h/o/r#1",
-        HEAD,
-        "main",
-      ),
-    Defer,
+  assert.deepEqual(
+    githubClosingIssues(
+      context([
+        closingPage(page([issue({ a: 1 }, 1), issue("😀/x", 1), issue("\uffff/x", 1)], false)),
+      ]).ctx,
+      "h/o/r#1",
+      HEAD,
+      "main",
+    ),
+    ["h/{'a': 1}#1", "h/\uffff/x#1", "h/😀/x#1"],
   );
   raises(
     () => githubClosingIssues(context([]).ctx, `h/o/r#${"9".repeat(17)}`, HEAD, "main"),

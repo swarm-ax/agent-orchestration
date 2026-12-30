@@ -103,16 +103,16 @@ void test("L4.4c: changed paths go through the review matcher", () => {
   assert.equal(highRisk(ARGS, auto(null), changed(".github/workflows/ci.yml")).result, true);
 });
 
-void test("L4: policy shapes the parser never writes defer", () => {
-  const defers = (policy: JsonObject) => assert.throws(() => highRisk(ARGS, policy), Defer);
-  defers({ "High risk": "src/**" });
-  defers({ "High risk": [{ kind: "regex", value: "x" }] });
-  defers({ "High risk": [{ kind: "glob", value: "x", note: 1 }] });
-  defers({ "High risk": [{ kind: "glob" }] });
-  defers({ "High risk": [{ kind: "glob", value: 5 }] });
-  defers({ "High risk": [AUTO], "Review-options": "x" });
-  defers({ "High risk": [AUTO], "Review-options": { auto_activating_exclude: "x" } });
-  defers({ "High risk": [AUTO], "Review-options": { auto_activating_exclude: null } });
+void test("L4: policy shapes the parser never writes fail closed", () => {
+  const rejects = (policy: JsonObject) => assert.throws(() => highRisk(ARGS, policy), LandingError);
+  rejects({ "High risk": "src/**" });
+  rejects({ "High risk": [{ kind: "regex", value: "x" }] });
+  rejects({ "High risk": [{ kind: "glob", value: "x", note: 1 }] });
+  rejects({ "High risk": [{ kind: "glob" }] });
+  rejects({ "High risk": [{ kind: "glob", value: 5 }] });
+  rejects({ "High risk": [AUTO], "Review-options": "x" });
+  rejects({ "High risk": [AUTO], "Review-options": { auto_activating_exclude: "x" } });
+  rejects({ "High risk": [AUTO], "Review-options": { auto_activating_exclude: null } });
   const named = { "High risk": [{ kind: "glob", value: "auto-activating" }] };
   const unused = { ...named, "Review-options": { auto_activating_exclude: "x" } };
   assert.equal(highRisk(ARGS, unused, changed("auto-activating")).result, true);

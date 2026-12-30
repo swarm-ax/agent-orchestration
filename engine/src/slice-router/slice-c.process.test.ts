@@ -278,7 +278,6 @@ const specs: Spec[] = [
       },
     },
   ),
-  ro("worktrees outside a repository", [["worktrees"]]),
   dfr("land-check --plan without an explicit range", "git remote exited 128", [
     ["land-check", "--plan", "--ref", "item-7", "--risk", "low"],
   ]),

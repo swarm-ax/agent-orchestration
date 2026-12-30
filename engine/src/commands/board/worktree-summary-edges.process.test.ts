@@ -29,6 +29,9 @@ function initRepo(dir: string, env: NodeJS.ProcessEnv): string {
   return createHash("sha256").update(common).digest("hex");
 }
 
+/** The engine names `orch worktrees`; the unchanged Python reader still names `orch.py`. */
+const engineNamed = (text: string) => text.replaceAll("orch.py worktrees", "orch worktrees");
+
 function pathKey(path: string): string {
   return createHash("sha256").update(path).digest("hex").slice(0, 16);
 }
@@ -40,7 +43,7 @@ function pyAdvisory(cwd: string, assetsPath: string, env: NodeJS.ProcessEnv): st
     encoding: "utf8",
   });
   assert.equal(out.status, 0, out.stderr);
-  const parsed = JSON.parse(out.stdout) as string | null;
+  const parsed = JSON.parse(engineNamed(out.stdout)) as string | null;
   return parsed ?? undefined;
 }
 
@@ -94,7 +97,7 @@ await test("worktree summary: mode 0300 assets folder still reads summary", () =
     assert.equal(actual, expected);
     assert.equal(
       actual,
-      "21 worktrees can be retired; from the repository checkout run orch.py worktrees --retire",
+      "21 worktrees can be retired; from the repository checkout run orch worktrees --retire",
     );
   } finally {
     chmodSync(home, 0o700);
@@ -150,9 +153,9 @@ await test("worktree summary: one-hour TTL boundary uses now strictly", () => {
     writeFileSync(assetsPath, "providers: []\n");
     const now = 2_000_000_000;
     const retireMsg =
-      "21 worktrees can be retired; from the repository checkout run orch.py worktrees --retire";
+      "21 worktrees can be retired; from the repository checkout run orch worktrees --retire";
     const refreshMsg =
-      "refresh worktree eligibility from the repository checkout with orch.py worktrees";
+      "refresh worktree eligibility from the repository checkout with orch worktrees";
     for (const [age, expected] of [
       [-1, refreshMsg],
       [0, retireMsg],
@@ -272,7 +275,7 @@ await test("tick and board emit worktree summary notes identically to Python", (
       },
     });
     assert.equal(tickActual.status, "handled", JSON.stringify(tickActual));
-    assert.equal(tickActual.stdout, tickPy.stdout);
+    assert.equal(tickActual.stdout, engineNamed(tickPy.stdout));
     assert.equal(tickActual.stderr, tickPy.stderr);
     assert.equal(tickActual.exitCode, tickPy.status);
 
@@ -289,7 +292,7 @@ await test("tick and board emit worktree summary notes identically to Python", (
       },
     });
     assert.equal(boardActual.status, "handled", JSON.stringify(boardActual));
-    assert.equal(boardActual.stdout, boardPy.stdout);
+    assert.equal(boardActual.stdout, engineNamed(boardPy.stdout));
     assert.equal(boardActual.stderr, boardPy.stderr);
     assert.equal(boardActual.exitCode, boardPy.status);
   } finally {

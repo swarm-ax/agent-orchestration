@@ -1,5 +1,9 @@
 {
   "batch": "O8",
   "owner": "lane-8",
-  "paths": ["commands/selection/surface.ts", "commands/shared/hook-help.ts"]
+  "paths": [
+    "commands/selection/surface.ts",
+    "commands/selection/surface-gate.ts",
+    "commands/shared/hook-help.ts"
+  ]
 }

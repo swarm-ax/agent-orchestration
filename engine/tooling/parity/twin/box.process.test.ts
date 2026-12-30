@@ -158,16 +158,14 @@ const holds = () =>
     );
   });
 
-void test(
-  "a side's box ends with all it started, writes only its copy, and holds only its call",
-  { skip: bwrapWorks() ? false : "needs bwrap with user namespaces" },
-  async (t) => {
-    await t.test("a side that runs past its time is killed with all it started", late);
-    await t.test("a side writes only its copy and TMPDIR, and sees its paths in /tmp", writes);
-    await t.test("a side reaches no network and no socket in /tmp or the runtime folder", reaches);
-    await t.test("a side holds only the call's environment and its own TMPDIR", holds);
-  },
-);
+void test("a side's box ends with all it started, writes only its copy, and holds only its call", async (t) => {
+  // capability: needs bwrap with user namespaces
+  if (!bwrapWorks()) return t.skip("needs bwrap with user namespaces");
+  await t.test("a side that runs past its time is killed with all it started", late);
+  await t.test("a side writes only its copy and TMPDIR, and sees its paths in /tmp", writes);
+  await t.test("a side reaches no network and no socket in /tmp or the runtime folder", reaches);
+  await t.test("a side holds only the call's environment and its own TMPDIR", holds);
+});
 
 void test("bwrap works wherever the sandbox is required", () => {
   if (process.env["AO_REQUIRE_ENGINE_SANDBOX"] === "1") assert.equal(bwrapWorks(), true, REFUSAL);

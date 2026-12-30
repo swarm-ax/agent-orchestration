@@ -14,6 +14,8 @@ export function runRoute(command: string | undefined, args: string[]): Promise<n
     return import("./commands/worktrees/ownership.ts").then(({ runOwnership }) =>
       runOwnership(args.slice(1)),
     );
+  if (command === "worktrees")
+    return import("./commands/worktrees/entry.ts").then(({ runWorktrees }) => runWorktrees(args));
   return command !== undefined && Object.hasOwn(routes, command)
     ? routes[command]?.(args)
     : undefined;

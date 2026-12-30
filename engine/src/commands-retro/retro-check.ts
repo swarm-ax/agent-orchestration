@@ -77,10 +77,10 @@ function stripPathsOption(argv: readonly string[]): { rest: string[]; hasPaths: 
   let hasPaths = false;
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i] ?? "";
-    if (token === "--") deferNow("separator needs argparse");
-    if (token === "--paths" || token.startsWith("--paths=")) {
-      if (i > 0 && Object.hasOwn(RETRO_CHECK_VALUED, argv[i - 1] ?? ""))
-        deferNow("paths token follows valued flag");
+    // Keep a missing value next to its following option. The shared parser
+    // rejects that pair and bare separators before mode validation.
+    const needsValue = Object.hasOwn(RETRO_CHECK_VALUED, argv[i - 1] ?? "");
+    if (!needsValue && (token === "--paths" || token.startsWith("--paths="))) {
       const values: string[] = [];
       if (token === "--paths") {
         while (i + 1 < argv.length) {

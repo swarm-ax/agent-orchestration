@@ -44,48 +44,6 @@ const DEV_SHM_ALLOWLIST = new Set([
 ]);
 
 const files = globSync("**/*.test.ts", { exclude: ["**/node_modules/**"] }).sort();
-const fragments = globSync("tooling/test-timing/exemptions/**/*.json").sort();
-type Exemption = {
-  path: string;
-  rule: string;
-  line: number;
-  request: string;
-  fragment: string;
-  matched: boolean;
-};
-const exemptions: Exemption[] = [];
-for (const path of fragments) {
-  try {
-    const item: unknown = JSON.parse(readFileSync(path, "utf8"));
-    if (
-      item === null ||
-      typeof item !== "object" ||
-      !("path" in item) ||
-      !("rule" in item) ||
-      !("line" in item) ||
-      !("request" in item) ||
-      typeof item.path !== "string" ||
-      !files.includes(item.path) ||
-      typeof item.rule !== "string" ||
-      typeof item.line !== "number" ||
-      !Number.isSafeInteger(item.line) ||
-      item.line < 1 ||
-      typeof item.request !== "string" ||
-      item.request.trim() === ""
-    )
-      throw new Error("invalid fragment");
-    exemptions.push({
-      path: item.path,
-      rule: item.rule,
-      line: item.line,
-      request: item.request,
-      fragment: path,
-      matched: false,
-    });
-  } catch {
-    console.warn(`test-timing: Fix or remove invalid exemption ${path}.`);
-  }
-}
 if (files.length) {
   const reportDir = mkdtempSync(join(tmpdir(), "ao-dev-shm-lint-"));
   const reportFile = join(reportDir, "findings.jsonl");
@@ -148,15 +106,8 @@ if (files.length) {
           recordDevShm(diagnostic.filename, line);
           continue;
         }
-        const exemption = exemptions.find(
-          (item) => item.path === diagnostic.filename && item.line === line && item.rule === rule,
-        );
-        if (exemption) exemption.matched = true;
-        else
-          console.warn(`${diagnostic.filename}:${line}: ${diagnostic.code}: ${diagnostic.message}`);
+        console.warn(`${diagnostic.filename}:${line}: ${diagnostic.code}: ${diagnostic.message}`);
       }
-      for (const item of exemptions)
-        if (!item.matched) console.warn(`test-timing: Remove stale exemption ${item.fragment}.`);
     }
   } finally {
     rmSync(reportDir, { recursive: true, force: true });

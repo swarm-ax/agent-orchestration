@@ -1,6 +1,5 @@
 // Pure TypeScript tests ported from tests/test_review_round_diagnostics.py.
-// The evidence index/URL/slug test is intentionally omitted here because reviewed-range.ts defers
-// non-pointer --evidence values to Python (covered in reviewed-range.process.test.ts).
+// reviewed-range.process.test.ts compares evidence redaction and labels with Python.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

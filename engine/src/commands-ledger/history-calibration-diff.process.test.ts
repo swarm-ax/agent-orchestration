@@ -771,6 +771,7 @@ type WireCase = {
   name: string;
   rows?: Row[];
   setup?: (cwd: string, assets: string) => void;
+  refusal?: string;
 };
 const unusualRung = "pool-a:módelo@high";
 const huge = "9".repeat(310);
@@ -826,6 +827,7 @@ const wireCases: WireCase[] = [
   ...["prior_weight", "half_life_days", "scale_per_pct"].map((key): WireCase => ({
     name: `overflowing calibration ${key}`,
     rows: [...turn(1, "model-a", "failed"), ...turn(2, "model-b"), receipt(false, "02")],
+    refusal: `action: set selection.calibration_${key} to a finite positive number in assets.yaml and rerun\n`,
     setup: (_cwd, assets) =>
       writeFileSync(assets, `preferences:\n  selection:\n    calibration_${key}: ${huge}\n`),
   })),
@@ -842,8 +844,9 @@ function wireSnapshot(folder: string): string[] {
     });
 }
 
-for (const { name, rows = [], setup, implicit } of wireCases) {
-  await test(`history calibration defers silently through the wire: ${name}`, async (t) => {
+for (const { name, rows = [], setup, implicit, refusal } of wireCases) {
+  const outcome = refusal === undefined ? "defers silently" : "refuses with a repair action";
+  await test(`history calibration ${outcome} through the wire: ${name}`, async (t) => {
     const base = mkdtempSync(join(tmpdir(), "calibration-wire-"));
     try {
       const cwd = write(base, 0, rows);
@@ -866,8 +869,8 @@ for (const { name, rows = [], setup, implicit } of wireCases) {
         streams.push(String(value));
       };
       const code = await runNodePorted(args, { env, cwd, stdout: collect, stderr: collect });
-      assert.equal(code, undefined);
-      assert.deepEqual(streams, []);
+      assert.equal(code, refusal === undefined ? undefined : 1);
+      assert.deepEqual(streams, refusal === undefined ? [] : [refusal]);
       assert.deepEqual(wireSnapshot(cwd), before);
       assert.deepEqual(args, ["history", ...check, ...clock]);
     } finally {

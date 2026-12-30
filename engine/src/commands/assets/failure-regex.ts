@@ -41,8 +41,8 @@ function readEscape(source: string, at: number, inClass: boolean, verbose: boole
   if (ASCII_LETTER.test(next) && !"AbBdDsSwWZzafnrtvxuUN".includes(next))
     throw new InvalidFailureRegex(source, at, `bad escape \\${next}`);
   if (verbose && "0123456789".includes(next))
-    throw new SyntaxError("Numeric escapes in verbose patterns need Python");
-  if (next === "N") throw new SyntaxError("Named Unicode characters need Python");
+    throw new SyntaxError("Numeric escapes are unsupported in verbose patterns");
+  if (next === "N") throw new SyntaxError("Named Unicode character escapes are unsupported");
   const width = HEX_WIDTH.get(next);
   if (width === undefined) return { text: "\\" + next, count: 2 };
   const digits = HEX.exec(source.slice(at + 2, at + 2 + width))?.[0] ?? "";
@@ -140,9 +140,9 @@ function normalize(source: string, flags: string): PatternParts {
     }
     const ch = source[at] ?? "";
     if (trivia && ch === "?" && state.groups.at(-1) === previousAt && state.body.endsWith("("))
-      throw new SyntaxError("Separated group prefix needs Python");
+      throw new SyntaxError("Whitespace or comments in group prefixes are unsupported");
     if (trivia && "?+".includes(ch) && "*+?}".includes(state.body.at(-1) ?? " "))
-      throw new SyntaxError("Separated repeat operators need Python");
+      throw new SyntaxError("Whitespace or comments between repeat operators are unsupported");
     trivia = false;
     previousAt = at;
     at += appendToken(source, at, state);

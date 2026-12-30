@@ -34,6 +34,7 @@ export function gateContext(
   root: string,
   named?: string,
   policy?: Parameters<typeof logCheckoutRepo>[2],
+  resolvedRepo?: string,
 ): Context {
   const missing = lstatSync(scope.assetsPath, { throwIfNoEntry: false }) === undefined;
   const assets = {
@@ -44,9 +45,10 @@ export function gateContext(
   // The checkout helper supplies the alias key. Applying repoKey again could change the scope.
   const lookup = (name: string) => aliases.get(name) ?? name;
   const repo =
-    named === undefined
+    resolvedRepo ??
+    (named === undefined
       ? logCheckoutRepo({ cwd: root, env: scope.env }, lookup, policy)
-      : lookup(repoKey(named));
+      : lookup(repoKey(named)));
   if (repo === undefined) return deferNow("repo name");
   return {
     assets,

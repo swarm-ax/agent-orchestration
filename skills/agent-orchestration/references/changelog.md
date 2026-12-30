@@ -1,5 +1,23 @@
 # Orchestrator changelog
 
+## 0.151.2
+
+- The native engine now refuses a lock database exactly where Python does (not a regular 0600 file of yours with one link), main file included, and checks it before creating or opening any lock (#618, #3000).
+- Rank native implementer and reviewer escalation offers across providers and handle exhausted upward ladders and capacity waits.
+- The native `check` command validates escalation thresholds and phase preferences for additional assets files (Part of #618).
+- Run more `exhaust` reselections natively: `--available @file`, existing resume follow-ups, due follow-ups on a worker dispatch and selection-flag refusals.
+- engine (`item lifecycle`): validate Codex session UUIDs natively, accept `milestone-<32hex>` dispatch receipts with canonical `Receipt` key ordering (`SC6014`), and apply verified terminal lifecycle events (pre-write receipt durability, pending launch retirement, successor `reserve:` advance, retro advisory, and harness-aware `Owner thread:` action) without deferring to Python (Part of #618; milestone apply follows in PR A2).
+- Answer more `defer` calls natively: `--user-hold --plan`, `--plan` followed by an argument refusal, more `--after` spellings and invalid ones, an empty `--pool-busy`, and an unaliased provider in `--needs`.
+- Native `probe` no longer hands off to Python for approval grants its refresh leaves unchanged (no `until`, or a deadline ahead), for dated follow-ups under a harness, or for a pool's own `probe.config_dir`; live `probe` also writes `seen_at` on undated follow-ups. Part of #618.
+- Render manual launch payloads at explicit output paths, support Codex profile and worktree checks, and apply repository reviewer exclusions to manual launches (#618).
+- Native `select` records non-numeric GitHub and bare shorthand claims with Python's identity rules, including fetch-remote proof where available (#618).
+- Add three auto-loaded orchestrator token-cost rules in `SKILL.md` (two-priority `interrupt` vs `digest` routing honoring `ACKS`, single background terminal wait, and batched/offloaded turns) plus the planned target context budget note in `references/supervision.md` with `context.refresh_tokens` guidance.
+- Discovery uses the dispatch host's capture in hosted sessions and asks for an explicit harness when valid captures disagree (Part of #618).
+- Handle invalid `Owner-language` and `Report-acks` policy values, unrelated policy errors, checkout policy without assets, rotated `.rollup` ledger segments, and repo/checkout resolution fallbacks natively in `report` (O10, Part of #618).
+- `tick --from codex` now answers error events, completion errors, quota resets, non-string abort reasons, UTF-8 non-ASCII rollouts, and skipped invalid rollout notes natively, matching Python (#618).
+- Handle follow-up pause associations, discovery files, URL refs, and historical archive timestamps in the native engine.
+- Use an explicit catalog with its local overlay in native failure handling, preserve selection arguments with Unicode paths and coordination values, and support leading Python regex flags in known failures and refusal patterns.
+
 ## 0.151.1
 
 - Add `waiting-external` advisory rules, provider/resume-followup guards, canonical ref matching (host, owner/repo, kind, number, labels, shorthand `o/r#N`), and cross-day claim namespace `[null, "waiting-external", thread, last_activity_at]` (#2761 slice 3; part of #618, #1580).

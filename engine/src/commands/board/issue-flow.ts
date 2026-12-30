@@ -35,6 +35,19 @@ export function flowCounts(counts: PyObject, separator: string, total = false): 
   return labels.map(part).join(separator);
 }
 
+// Python compares code points, while JS compares UTF-16 units. A shared prefix has
+// the same unit length in each string, including when a character takes two units.
+function priorityOrder(a: string, b: string): number {
+  let at = 0;
+  while (at < a.length && at < b.length) {
+    const left = a.codePointAt(at) ?? 0;
+    const right = b.codePointAt(at) ?? 0;
+    if (left !== right) return left - right;
+    at += left > 0xffff ? 2 : 1;
+  }
+  return a.length - b.length;
+}
+
 function summaryLines(repo: string, summary: PyObject): string[] {
   const totals = table(summary.get("totals"));
   const get = (key: string): number => (totals.has(key) ? whole(totals.get(key)) : 0);
@@ -43,11 +56,8 @@ function summaryLines(repo: string, summary: PyObject): string[] {
   const lines = [`issue flow ${repo} (7d): ${flowCounts(totals, " | ", true)} | net ${trend}`];
   const priorities = table(summary.get("priorities"));
   const names = [...priorities.keys()];
-  if (names.some((name) => Array.from(name).some((char) => char > "\x7f"))) {
-    deferNow("a non-ASCII priority needs Python");
-  }
   const parts = names
-    .sort()
+    .sort(priorityOrder)
     .map((name) => `${name} ${flowCounts(table(priorities.get(name)), ", ")}`);
   return parts.length === 0 ? lines : [...lines, `  priority: ${parts.join(" | ")}`];
 }
