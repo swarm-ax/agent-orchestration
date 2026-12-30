@@ -1,9 +1,16 @@
-import { lstatSync, realpathSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+} from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
 import { logAssets } from "../commands/ledger/log-assets.ts";
 import { ROTATE_BYTES } from "../commands/ledger/store.ts";
-import { readBounded } from "../commands/ops/files.ts";
 import { loadPolicy, preference, type PolicyFile, type YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { checkoutRoot, gitAnswer } from "./checkout.ts";
@@ -32,9 +39,14 @@ function readCheckoutPolicy(root: string): CheckoutPolicy {
   const read = (file: PolicyFile): Uint8Array | undefined => {
     const path = join(root, file);
     if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return undefined;
-    const body = readBounded(path, 1024 * 1024);
-    if (typeof body === "string" || body.length > 1024 * 1024) throw new Error("unreadable policy");
-    return body;
+    const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    try {
+      const info = fstatSync(fd);
+      if (!info.isFile() || (info.mode & 0o444) === 0) throw new Error("unreadable policy");
+      return readFileSync(fd);
+    } finally {
+      closeSync(fd);
+    }
   };
   const policy = loadPolicy(root, read);
   if (!policy.found) return {};

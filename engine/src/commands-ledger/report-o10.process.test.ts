@@ -455,6 +455,29 @@ await test("O10 R2: declared and derived repo names match Python validation", ()
   });
 });
 
+const largePolicyPrefix = `# ${"x".repeat(1024 * 1024)}\n`;
+for (const [file, policy, repo] of [
+  ["AGENTS.md", "", "proj"],
+  ["AGENTS.md", "## Orchestration\n- Repo-name: large-agents\n", "large-agents"],
+  [".agents/orchestration.md", "- Repo-name: large-policy\n", "large-policy"],
+] as const) {
+  await test(`NP-3: oversized ${file} records under ${repo}`, () => {
+    const opts = { files: { [file]: largePolicyPrefix + policy } };
+    let expected: Record<string, unknown> | undefined;
+    if (process.env.AO_ALLOW_PYTHON !== "0") {
+      withFixture(opts, (box) => {
+        const py = runPython(box, ["--event", "ev1", "--kind", "ack"]);
+        assert.deepEqual([py.status, py.stdout, py.stderr], [0, "action: none\n", ""]);
+        expected = normalizeRow(lastRow(box.ledger));
+      });
+    }
+    withFixture(opts, (box) => {
+      const actual = assertNativeAck(box, repo);
+      if (expected !== undefined) assert.deepEqual(actual, expected);
+    });
+  });
+}
+
 await test("NP-3: unreadable policy (directory or chmod 0) fails closed without writing", () => {
   withFixture(
     {
