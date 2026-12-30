@@ -96,6 +96,15 @@ const answers: Spec[] = [
 ];
 
 const defers: Spec[] = [
+  json("a lone high surrogate in a ref", rounds(3, { ref: "\ud800" }), {
+    defers: "board review advisory text needs Python",
+  }),
+  json("a lone low surrogate in a ref", rounds(3, { ref: "\udc00" }), {
+    defers: "board review advisory text needs Python",
+  }),
+  json("a lone surrogate in a decision", [cap({ decision: "\ud800" })], {
+    defers: "board review advisory text needs Python",
+  }),
   json("a row behind a byte order mark", [], {
     home: { "ledger.jsonl": Buffer.from(`\uFEFF${ledger(cap())}`).toString("latin1") },
     defers: "a review row starts with a byte order mark",

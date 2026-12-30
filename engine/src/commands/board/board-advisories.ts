@@ -10,6 +10,8 @@ import type { ReviewOptions } from "../review/outcome.ts";
 import { reviewOptions } from "../review/round-options.ts";
 import { projectOptions } from "../review/round-policy.ts";
 import { checkoutRoot } from "../selection/io.ts";
+import { deferNow } from "../selection/types.ts";
+import { hasLoneSurrogate } from "./board-decisions.ts";
 
 type Host = { assetsPath: string; cwd: string; env?: NodeJS.ProcessEnv | undefined };
 
@@ -40,5 +42,8 @@ export function reviewAdvisories(env: Host, assets: string | true | undefined): 
   };
   return found
     .flatMap(([ref, history]) => capActions(ref, history, options, command, env))
-    .map((action) => "advisory: " + action);
+    .map((action) => {
+      if (hasLoneSurrogate(action)) deferNow("board review advisory text needs Python");
+      return "advisory: " + action;
+    });
 }
