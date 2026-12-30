@@ -84,6 +84,11 @@ const LOCAL = (scores: string, extra = "", rating = "rated, source: aa-v5"): str
 const LETTERS = "a b c d e f g h i j k l".split(" ");
 
 const HANDLED: Case[] = [
+  { name: "models null", assets: prefs("  models: null\n") },
+  { name: "avoid non-ASCII", assets: avoid("[modèle]") },
+  { name: "avoid blank", assets: avoid('["  "]') },
+  { name: "avoid number", assets: avoid("[3]") },
+  { name: "avoid null", assets: avoid("null") },
   {
     name: "a local emergency effort that is not a list",
     local: "emergency_efforts: max\n" + LOCAL("{high: 1}"),
@@ -191,11 +196,6 @@ const REFUSED: Case[] = [
   { name: "upstream dot repo", assets: prefs("  retro:\n    upstream_auto: [a/..]\n") },
   { name: "upstream null", assets: prefs("  retro:\n    upstream_auto: null\n") },
   { name: "upstream non-ASCII", assets: prefs("  retro:\n    upstream_auto: [a/bé]\n") },
-  { name: "avoid null", assets: avoid("null") },
-  { name: "avoid number", assets: avoid("[3]") },
-  { name: "avoid blank", assets: avoid('["  "]') },
-  { name: "avoid non-ASCII", assets: avoid("[modèle]") },
-  { name: "models null", assets: prefs("  models: null\n") },
   { name: "models unknown key", assets: prefs("  models:\n    nope: []\n") },
   { name: "emergency null", assets: prefs("  approved_emergency: null\n") },
   { name: "emergency text", assets: prefs("  approved_emergency: claude\n") },

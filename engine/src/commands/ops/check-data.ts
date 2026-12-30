@@ -13,7 +13,7 @@ import {
   parseTime,
   resolveModel,
 } from "../../reviewer-selection/entry.ts";
-import { handled, type SelectionResult } from "../selection/types.ts";
+import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { withoutPython } from "../shared/standalone.ts";
 import { plainFollowups } from "./check-followups.ts";
 import { oneOf, plainPreferences, type Rule } from "./check-prefs.ts";
@@ -131,17 +131,21 @@ const slug = (value: YamlValue): string =>
     .join("-");
 
 /** `group_model_names`' keys as `model_policy_notes` compares them: the model, or its pending keys. */
-function groupKeys(group: YamlMap, catalog: YamlMap): string[] {
+function groupKeys(group: YamlMap, catalog: YamlMap, diagnostics = false): string[] {
   const models = group.get("models");
-  return (Array.isArray(models) ? models : [group.get("name") ?? ""]).flatMap((raw) => {
-    const id = resolveModel(catalog, raw)[0]?.get("id");
-    if (id !== undefined) return [slug(id)];
-    const spellings = modelSpellings(str(raw), "/");
-    return spellings.flatMap((spelling) => [norm(spelling), norm(modelSnapshotBase(spelling))]);
-  });
+  return (Array.isArray(models) && models.length > 0 ? models : [group.get("name") ?? ""]).flatMap(
+    (raw) => {
+      const id = resolveModel(catalog, raw)[0]?.get("id");
+      if (typeof id === "string") return [diagnostics ? id : slug(id)];
+      const spellings = modelSpellings(str(raw), "/");
+      return spellings
+        .flatMap((spelling) => [norm(spelling), norm(modelSnapshotBase(spelling))])
+        .filter(Boolean);
+    },
+  );
 }
 
-function separateGroups(groups: YamlValue, catalog: YamlMap): boolean {
+function separateGroups(groups: YamlValue, catalog: YamlMap, diagnostics: boolean): boolean {
   const names = new Set<string>();
   const models = new Set<string>();
   for (const group of Array.isArray(groups) ? groups : []) {
@@ -152,7 +156,7 @@ function separateGroups(groups: YamlValue, catalog: YamlMap): boolean {
     // The harness note compares the written names, so they count beside the catalog ones.
     const written = group.get("models");
     const keys = [
-      ...groupKeys(group, catalog),
+      ...(diagnostics ? [] : groupKeys(group, catalog)),
       ...(Array.isArray(written) ? written.map(slug) : []),
     ];
     if (keys.some((key) => models.has(key))) return false;
@@ -186,14 +190,19 @@ function soleAliases(pools: readonly YamlMap[]): boolean {
   return true;
 }
 
-function plainProvider(provider: YamlMap, catalog: YamlMap): boolean {
+function plainProvider(provider: YamlMap, catalog: YamlMap, diagnostics: boolean): boolean {
   if (!shaped(provider, CHECK_PROVIDER)) return false;
   // Keep this defer until configuredMetered handles empty models with Python's name fallback.
   if (provider.get("pay_per_use") === true && provider.get("policy") !== "avoid") return false;
   if (!cataloged(provider.get("model_efforts"), catalog)) return false;
-  return provider.has("id") && separateGroups(provider.get("groups") ?? [], catalog);
+  return provider.has("id") && separateGroups(provider.get("groups") ?? [], catalog, diagnostics);
 }
-export function plainAssets(assets: YamlMap, example: YamlMap, catalog: YamlMap): boolean {
+export function plainAssets(
+  assets: YamlMap,
+  example: YamlMap,
+  catalog: YamlMap,
+  diagnostics = false,
+): boolean {
   const top = ["version", "updated", "preferences", "providers", "harnesses", "followups"];
   if (![...assets.keys()].every((key) => top.includes(key))) return false;
   if (!isDeepStrictEqual(assets.get("harnesses") ?? new Map<string, YamlValue>(), new Map()))
@@ -208,10 +217,44 @@ export function plainAssets(assets: YamlMap, example: YamlMap, catalog: YamlMap)
   if (pools.length !== providers.length) return false;
   const ids = pools.map((row) => slug(row.get("id") ?? ""));
   return (
-    new Set(ids).size === ids.length &&
+    (new Set(ids).size === ids.length ||
+      (diagnostics && pools.every((pool) => PROVIDER_ID.test(str(pool.get("id")))))) &&
     soleAliases(pools) &&
-    pools.every((row) => plainProvider(row, catalog))
+    pools.every((row) => plainProvider(row, catalog, diagnostics))
   );
+}
+
+const QUOTA_FIELDS = "status used_percent window windows exhausted_until resets_at".split(" ");
+const hasReading = (group: YamlMap): boolean => QUOTA_FIELDS.some((key) => group.has(key));
+const policyOnly = (group: YamlMap): boolean =>
+  group.get("unprobed") === true || (group.has("policy") && !hasReading(group));
+
+export function groupWarnings(assets: YamlMap, catalog: YamlMap, path: string): string[] {
+  const providers = assets.get("providers");
+  const notes: string[] = [];
+  for (const pool of Array.isArray(providers) ? providers : []) {
+    if (!(pool instanceof Map)) continue;
+    const groups = pool.get("groups");
+    if (!Array.isArray(groups)) continue;
+    const active = groups.filter((group): group is YamlMap => {
+      if (!(group instanceof Map)) return false;
+      const locked = group.get("exhausted_models");
+      return !(locked instanceof Map && locked.size > 0 && !hasReading(group));
+    });
+    const sampled = active.filter((group) => !policyOnly(group));
+    for (const group of active.filter(policyOnly)) {
+      const keys = groupKeys(group, catalog, true);
+      for (const quota of sampled) {
+        if (!groupKeys(quota, catalog, true).some((key) => keys.includes(key))) continue;
+        if (!PRINTABLE.test(path)) deferNow("the assets path needs Python");
+        notes.push(
+          `${str(pool.get("id"))}: policy-only group ${pyRepr(str(group.get("name")))} overlaps probed group ${pyRepr(str(quota.get("name")))} by model name or alias; ` +
+            `move a global avoid to preferences.models.avoid or remove the overlapping spellings from the policy-only group in ${path}`,
+        );
+      }
+    }
+  }
+  return notes;
 }
 
 const PRINTABLE = pythonRegex(String.raw`^[ -~]*\Z`);
