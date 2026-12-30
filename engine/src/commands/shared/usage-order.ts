@@ -16,7 +16,7 @@ const LOG_TAIL =
   " [--repo NAME] [--repo-dir DIR] [--assets F] [--catalog F] [--ledger F] [--now ISO] [--full]" +
   TAIL;
 
-const make = (
+const build = (
   command: string,
   options: string,
   choices: Readonly<Record<string, readonly string[]>>,
@@ -38,8 +38,12 @@ const make = (
   paths: extra.paths ?? [],
   positionals: extra.positionals ?? [],
   onChoiceError: () => undefined,
+  prefix: [],
 });
 
+function make(...args: Parameters<typeof build>) {
+  return () => build(...args);
+}
 const FULL_LOG_SPEC = make(
   "log",
   "-h --help --full --assets --now --surface-rule --ledger --catalog --event --failure-stage --pr-head --revert-sha --phase --if-due --claim --repo-dir --defer-rows --closed-issue --complexity --risk --ui --surface --provider --model --effort --service-tier --reviewer --outcome --run-id --findings --unflagged --handback --repo --provisional --ref --failure-class --role --rubric --requested --effective --category --severity --note --component --issue --unlinked --idempotency-key",
@@ -119,14 +123,12 @@ export function usageBeforeConfig(
   if (!Object.hasOwn(SPECS, command)) return undefined;
   const cmd = command as keyof typeof SPECS;
   const result = guarded(() => {
-    const spec: ArgparseSpec = {
-      ...SPECS[cmd],
-      onChoiceError: (name) =>
-        cmd === "retro-check" && name === "--severity"
-          ? `\n${severityGuidance(argv, env, cwd, assetsPath, read)}`
-          : undefined,
-      prefix,
-    };
+    const spec = SPECS[cmd]();
+    spec.prefix = prefix;
+    spec.onChoiceError = (name) =>
+      cmd === "retro-check" && name === "--severity"
+        ? `\n${severityGuidance(argv, env, cwd, assetsPath, read)}`
+        : undefined;
     const { help, advisory } = parseArgparse(spec, argv);
     const text = help ? commandHelpWithSeverity(cmd, argv, env, cwd, assetsPath, read) : undefined;
     return { status: "handled", exitCode: 0, stdout: text ?? "", stderr: advisory };

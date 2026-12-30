@@ -206,13 +206,10 @@ export function projectArgs(
   return { flags, repeated, positionals };
 }
 
-export const actionLabel = (spec: ArgparseSpec, flag: string): string =>
-  flag === "--help" || flag === "-h"
-    ? "-h/--help"
-    : flag === "--repo" && spec.aliases?.["--repo-dir"] === "--repo"
-      ? "--repo/--repo-dir"
-      : ["--quality-events", "--no-quality-events"].includes(flag)
-        ? "--quality-events/--no-quality-events"
-        : ["--doc-review", "--no-doc-review"].includes(flag)
-          ? "--doc-review/--no-doc-review"
-          : flag;
+export function actionLabel(spec: ArgparseSpec, flag: string): string {
+  if (flag === "--help" || flag === "-h") return "-h/--help";
+  if (flag === "--repo" && spec.aliases?.["--repo-dir"] === flag) return "--repo/--repo-dir";
+  for (const name of ["quality-events", "doc-review"])
+    if (flag === "--" + name || flag === "--no-" + name) return `--${name}/--no-${name}`;
+  return flag;
+}

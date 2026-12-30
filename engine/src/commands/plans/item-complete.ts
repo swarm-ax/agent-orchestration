@@ -181,7 +181,8 @@ export function completeEvent(
   rest: readonly string[],
 ): CommandResult {
   const { flags, repeated } = parseArgsWith(m.argumentRules(env), SPEC, rest);
-  const step = runKey(flags.get("--complete-event"));
+  const step =
+    repeated.get("--thread")?.length === 1 ? runKey(flags.get("--complete-event")) : undefined;
   const thread = flags.get("--thread");
   const state = flags.get("--state");
   const host = m.itemHost(env);
@@ -195,11 +196,7 @@ export function completeEvent(
   )
     return deferNow("flag needs argparse");
   const target = m.pyStrip(state);
-  if (
-    repeated.get("--thread")?.length !== 1 ||
-    step === undefined ||
-    stateKind(target, host.folded) === undefined
-  )
+  if (step === undefined || stateKind(target, host.folded) === undefined)
     return handled(1, [
       "action: use --complete-event RUN with one assigned --thread and a valid --state",
     ]);

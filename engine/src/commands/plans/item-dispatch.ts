@@ -305,12 +305,11 @@ export function reserveDispatch(
     const nowRaw = flags.get("--now");
     const { local: now, stamp } = m.parseNow(nowRaw, env);
     const host = m.itemHost(env);
-    const threads = repeated.get("--thread") ?? [];
-    if (threads.length > 1) {
+    if ((repeated.get("--thread")?.length ?? 0) > 1) {
       const bad = validateDispatchFlags(host, flags, abandon);
-      return (
-        bad ??
-        refuseAction("use --dispatch STEP with an optional single --thread and in-progress --state")
+      if (bad !== undefined) return bad;
+      return refuseAction(
+        "use --dispatch STEP with an optional single --thread and in-progress --state",
       );
     }
     const binding = parseBinding(env, host, item, flags, abandon, nowRaw);

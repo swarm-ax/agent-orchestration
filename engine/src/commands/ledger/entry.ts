@@ -25,13 +25,10 @@ export function runLedgerMutation(
   )
     return { status: "defer", reason: "blank path needs Python" };
   // Python strips URL credentials from `--ref` and says so on stderr. Admit only known URL forms.
-  if (command === "log" && argv.some(isForeignUrl))
-    return (
-      usageBeforeConfig(command, argv, env.env, env.cwd, env.assetsPath) ?? {
-        status: "defer",
-        reason: "URL text needs Python",
-      }
-    );
+  if (command === "log" && argv.some(isForeignUrl)) {
+    const usage = usageBeforeConfig(command, argv, env.env, env.cwd, env.assetsPath);
+    return usage ?? { status: "defer", reason: "URL text needs Python" };
+  }
   const first = runLedgerCommand(command, argv, {
     cwd: env.cwd,
     assetsPath: env.assetsPath,
