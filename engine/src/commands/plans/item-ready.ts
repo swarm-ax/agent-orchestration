@@ -4,7 +4,7 @@ import { handoffText } from "./handoff-text.ts";
 import { holdRules } from "./hold-args.ts";
 import { graphRows, heights, project, type GraphRow } from "./item-graph.ts";
 import { jsonPage, shown } from "./item-meta.ts";
-import { locateItem, unreadableItem, viewPlan, type Plan, type PlansEnv } from "./plan-file.ts";
+import { locateItem, viewPlan, type Plan, type PlansEnv } from "./plan-file.ts";
 import { readHost, show, type ReadHost } from "./read-host.ts";
 import {
   holdOf,
@@ -54,7 +54,8 @@ export function readQueue(
   const flags = parseFlagsWith(holdRules(env), { ...SPEC, switches, lastWins: switches }, rest);
   const host = readHost(env);
   const path = locateItem(env, plan);
-  if (path === undefined) return unreadableItem();
+  if (path === undefined)
+    return refuse("use a readable plan file and grant write access for item updates", false);
   const file = viewPlan(path);
   if (file.span === undefined || isClosed(file))
     return refuse("use an open plan with a Current state section", flags.has("--json"));

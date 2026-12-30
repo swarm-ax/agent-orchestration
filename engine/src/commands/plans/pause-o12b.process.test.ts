@@ -258,6 +258,25 @@ const cases: Case[] = [
       "p.md": planWith([mark('{"item a": "x"}')]),
     },
   },
+  {
+    name: "resume item by generated ID on a legacy table without ID column",
+    command: "resume",
+    args: ["--plan", "p.md", "--item", "i-4bb48e76"],
+    files: {
+      "p.md": [
+        "# Plan",
+        "",
+        "## Current state",
+        "- Owner thread: t-owner",
+        mark('{"item i-4bb48e76": "item hold", "ref #1": "ref hold"}'),
+        "",
+        "| Item | What | PR/Issue | State | Needs owner |",
+        "| --- | --- | --- | --- | --- |",
+        "| W1 | Legacy | #1 | in progress | - |",
+        "",
+      ].join("\n"),
+    },
+  },
 ];
 
 const deferCases: Case[] = [
@@ -310,25 +329,6 @@ const deferCases: Case[] = [
           { id: "t-dup", ref: "org/repo#1", role: "implementer", state: "merged" },
         ],
       }),
-    },
-  },
-  {
-    name: "resume item defers on legacy table without ID column",
-    command: "resume",
-    args: ["--plan", "p.md", "--item", "i-4bb48e76"],
-    files: {
-      "p.md": [
-        "# Plan",
-        "",
-        "## Current state",
-        "- Owner thread: t-owner",
-        mark('{"item i-4bb48e76": "item hold", "ref #1": "ref hold"}'),
-        "",
-        "| Item | What | PR/Issue | State | Needs owner |",
-        "| --- | --- | --- | --- | --- |",
-        "| W1 | Legacy | #1 | in progress | - |",
-        "",
-      ].join("\n"),
     },
   },
 ];

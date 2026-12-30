@@ -143,7 +143,6 @@ const cases: Case[] = [
   on("a missing plan with a bad value", ["absent", "a", "--note", "x\ty"], { files: {} }),
   on("a plan name with a dot segment", ["./absent", "a", "--note", "x"], {
     files: {},
-    defers: true,
   }),
   // --- duplicate flags (last wins, matching argparse store / store_true) ---
   on("duplicate --note uses the last value", [
