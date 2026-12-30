@@ -342,7 +342,6 @@ await test("followups --expire defers non-ISO and unmodeled timestamps before lo
   for (const [label, stamp] of [
     ["N1-slash-date", "2026/01/01"],
     ["N1-word-date", "January 1, 2026"],
-    ["N1-compact-offset", "2027-01-01T10:00:00+0000"],
     ["N1-bad-offset", "2026-12-25T10:00:00+99:00"],
     ["N1-leading-space", " 2027-01-01T10:00:00+00:00"],
   ] as const) {

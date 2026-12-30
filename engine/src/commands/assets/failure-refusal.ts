@@ -6,13 +6,7 @@ import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { lockFilePath, pySplit } from "../landing/forge/state-files.ts";
 import { holdLockDb, tryLockDb } from "../shared/lock-db.ts";
-import {
-  deferNow,
-  deferralReason,
-  guarded,
-  handled,
-  type CommandResult,
-} from "../shared/result.ts";
+import { deferralReason, guarded, handled, type CommandResult } from "../shared/result.ts";
 import { runKey } from "../shared/run-id.ts";
 import { appendRow, preflightAppend, scanRefusals } from "./failure-ledger.ts";
 
@@ -139,7 +133,6 @@ export type RefusalFailureInput = {
   readonly full: boolean;
   readonly unreadable: boolean;
   readonly assetsPath: string;
-  readonly hasSelect?: boolean;
   readonly readOriginalSelect?: () => string[] | string;
   readonly lockOpts?: RefusalsLockOptions;
 };
@@ -230,8 +223,6 @@ export function handleRefusalFailure(i: RefusalFailureInput): CommandResult {
       return handled(1, [
         "action: rerun failure with the target --repo, provider instance, and valid --run-id",
       ]);
-    if (i.hasSelect === true && i.readOriginalSelect === undefined)
-      deferNow("--select needs Python");
     const original = i.readOriginalSelect?.();
     if (typeof original === "string")
       return handled(1, [

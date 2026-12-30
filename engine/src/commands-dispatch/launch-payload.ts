@@ -405,29 +405,28 @@ function checkPathSymlinks(target: string): PrivateWriteResult | undefined {
 }
 /** Remove stale generated payloads for an invalid spec, matching Python `_cleanup_launch_outputs`. */
 export function cleanupStaleLaunchPayloads(specAbs: string, cliHarness?: string): string[] {
-  const notes: string[] = [];
   const modes = cliHarness !== undefined && cliHarness !== "" ? [cliHarness] : ["t3", "text"];
-  for (const mode of modes) {
-    const outPath = defaultPayloadPath(specAbs, mode);
-    let fd: number | undefined;
-    try {
-      fd = openSync(outPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-      const st = fstatSync(fd);
-      if (!st.isFile() || !isLaunchPayloadText(readFileSync(fd, "utf8"))) continue;
-      const cur = lstatSync(outPath);
-      if (cur.isSymbolicLink() || cur.dev !== st.dev || cur.ino !== st.ino) continue;
-      if (removeMarkedFile(outPath)) notes.push(`note: removed stale payload ${outPath}`);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ELOOP" && isLaunchPayloadFile(outPath)) {
-        notes.push(
-          `warning: stale payload at ${outPath} is a symlink; remove or replace it before dispatch`,
-        );
-      }
-    } finally {
-      if (fd !== undefined) closeSync(fd);
-    }
+  return modes.flatMap((mode) => cleanupLaunchPayload(defaultPayloadPath(specAbs, mode)));
+}
+
+export function cleanupLaunchPayload(path: string, display: string = path): string[] {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const st = fstatSync(fd);
+    if (!st.isFile() || !isLaunchPayloadText(readFileSync(fd, "utf8"))) return [];
+    const cur = lstatSync(path);
+    if (cur.isSymbolicLink() || cur.dev !== st.dev || cur.ino !== st.ino) return [];
+    if (removeMarkedFile(path)) return [`note: removed stale payload ${display}`];
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ELOOP" && isLaunchPayloadFile(path))
+      return [
+        `warning: stale payload at ${display} is a symlink; remove or replace it before dispatch`,
+      ];
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
-  return notes;
+  return [];
 }
 
 /** Write a launch payload atomically, preserving existing file mode (new files use 0o666 & ~umask). */

@@ -81,6 +81,9 @@ function isoEnv(
 ): Record<string, string | undefined> {
   const out: Record<string, string | undefined> = {
     ...process.env,
+    T3_ACP_MCP_ENDPOINT: undefined,
+    T3_ACP_MCP_NODE: undefined,
+    T3_ACP_MCP_CALL: undefined,
     PATH: `${binDir}:${process.env.PATH ?? ""}`,
     HOME: dir,
     XDG_STATE_HOME: join(dir, "state"),

@@ -75,6 +75,8 @@ function pyScalarStr(value: unknown, source: string, key: string): string | unde
 
 function followupsOf(assets: YamlMap, source: string): HistoryAssets["followups"] {
   const list = assets.get("followups") ?? [];
+  // Iterating strings or mappings yields no follow-up records.
+  if (list === false || list === 0 || typeof list === "string" || list instanceof Map) return [];
   if (!Array.isArray(list)) return deferNow("followups need Python");
   return list.flatMap((entry): HistoryAssets["followups"] => {
     if (!(entry instanceof Map)) return [];
@@ -83,7 +85,7 @@ function followupsOf(assets: YamlMap, source: string): HistoryAssets["followups"
     const refText = pyScalarStr(ref, source, "ref");
     if (refText === undefined) return deferNow("followup ref needs Python's str()");
     const kind = entry.has("kind") ? entry.get("kind") : "review";
-    const kindText = pyScalarStr(kind, source, "kind");
+    const kindText = kind === null ? "None" : pyScalarStr(kind, source, "kind");
     if (kindText === undefined) return deferNow("followup kind needs Python");
     return [{ ref: cleanRef(refText) ?? "item", kind: kindText }];
   });

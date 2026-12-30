@@ -455,7 +455,7 @@ void test("failure defers on remaining fail-closed flags and empty paths", (t) =
       pyExit: 0,
     },
     {
-      name: "unported --catalog",
+      name: "missing custom catalog defers before reading the failure ledger",
       args: [
         "--ref",
         "item-1",

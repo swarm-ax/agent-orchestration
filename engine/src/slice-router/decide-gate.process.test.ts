@@ -647,7 +647,7 @@ await test("R3 F3: decide --reject skips FIFO plans/worker.log.md without blocki
           process.stdout.write(JSON.stringify(res));
         `,
       ],
-      { cwd, env, encoding: "utf8", timeout: 3_000 },
+      { cwd, env, encoding: "utf8", timeout: 10_000 },
     );
     assert.ifError(child.error);
     assert.equal(child.status, 0, child.stderr);

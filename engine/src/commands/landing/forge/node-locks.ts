@@ -5,7 +5,7 @@ import { closeSync, constants, lstatSync, openSync, readFileSync } from "node:fs
 
 import { markLock } from "../../../slice-router/wrote.ts";
 import { Defer } from "../../review/report-text.ts";
-import { tryLockDb } from "../../shared/lock-db.ts";
+import { tryLockDb, unsafeLock } from "../../shared/lock-db.ts";
 import { PyOSError } from "./errors.ts";
 import type { Locks, SleepClock } from "./state-files.ts";
 
@@ -39,23 +39,7 @@ function check(path: string): void {
       throw unusable(path, reason);
     }
   }
-  for (const suffix of ["", "-journal", "-wal", "-shm"]) {
-    const info = lstatSync(path + suffix, { throwIfNoEntry: false });
-    if (info === undefined) continue;
-    const owned = info.uid === process.getuid?.() && info.nlink === 1;
-    if (!info.isFile() || (info.mode & 0o677) !== 0o600 || !owned) throw unusable(path, UNSAFE);
-  }
-}
-
-/** Defer before any lock file exists: `check` creates the main file before it looks at sidecars. */
-export function deferOnUnsafeSidecars(path: string): void {
-  for (const suffix of ["-journal", "-wal", "-shm"]) {
-    const info = lstatSync(path + suffix, { throwIfNoEntry: false });
-    if (info === undefined) continue;
-    const owned = info.uid === process.getuid?.() && info.nlink === 1;
-    if (!info.isFile() || (info.mode & 0o677) !== 0o600 || !owned)
-      throw new Defer("Python names an unsafe lock sidecar");
-  }
+  if (unsafeLock(path)) throw unusable(path, UNSAFE);
 }
 
 // A writer may already own the database. On Linux the kernel lock table lets us

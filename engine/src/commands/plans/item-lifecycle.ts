@@ -2,7 +2,6 @@ import { fromCwd, readBounded, textOf } from "../ops/files.ts";
 import { parseFlagsWith, type Spec } from "../shared/argv.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { runKey } from "../shared/run-id.ts";
-import { receipts, type Receipt } from "./completion-receipts.ts";
 import {
   LAUNCH_KEY,
   OWNER_RE,
@@ -14,9 +13,21 @@ import {
 import * as m from "./item-meta.ts";
 import { storedTags } from "./item-threads.ts";
 import {
+  applyTerminal,
+  formatTerminalOutput,
+  receipts,
+  requireCleanGateIndex,
+  save,
+  transition,
+  type Receipt,
+} from "./lifecycle-terminal.ts";
+import {
   editPlan,
   locateNamed,
   plainName,
+  saveEdit,
+  scanPlanText,
+  viewPlan,
   type Edit,
   type Plan,
   type PlansEnv,
@@ -73,12 +84,34 @@ const BAD_EVENT_KIND =
   "action: give a terminal event its verified state or a milestone its event_id and fields or request_id";
 
 type RawObject = Record<string, unknown>;
+const CODEX_UUID_PARTS = [8, 4, 4, 4, 12] as const;
+const isHexLower = (part: string): boolean => {
+  for (let i = 0; i < part.length; i++) {
+    const ch = part[i] ?? "";
+    if (!((ch >= "0" && ch <= "9") || (ch >= "a" && ch <= "f"))) return false;
+  }
+  return true;
+};
+const isCodexUuid = (value: string): boolean => {
+  const parts = value.split("-");
+  return (
+    parts.length === CODEX_UUID_PARTS.length &&
+    CODEX_UUID_PARTS.every((len, idx) => {
+      const part = parts[idx] ?? "";
+      return part.length === len && isHexLower(part);
+    })
+  );
+};
+
 type LifecycleEvent = {
   item: string;
   worker: string;
   harness: string;
   run_id: string;
+  kind: "terminal" | "milestone";
+  state?: string | undefined;
   request_id: string;
+  key: string;
 };
 
 const isPlainObject = (v: unknown): v is RawObject =>
@@ -186,6 +219,13 @@ const hasValidStrings = (raw: RawObject): boolean =>
       (raw[k] === "" || m.pyPrintable(raw[k])),
   );
 
+const validIds = (item: string, worker: string, harness: string, runId: string): boolean =>
+  (harness !== "codex" || isCodexUuid(worker)) &&
+  m.ITEM_ID.test(item) &&
+  m.isThreadId(worker) &&
+  THREAD_HARNESS.test(harness) &&
+  runKey(runId) !== undefined;
+
 function parseEvent(
   raw: unknown,
   folded: Readonly<Record<string, readonly string[]>>,
@@ -197,14 +237,7 @@ function parseEvent(
     raw.harness as string,
     raw.run_id as string,
   ];
-  if (harness === "codex") deferNow("codex session ID check needs Python");
-  if (
-    !m.ITEM_ID.test(item) ||
-    !m.isThreadId(worker) ||
-    !THREAD_HARNESS.test(harness) ||
-    runKey(runId) === undefined
-  )
-    return handled(1, [BAD_IDS]);
+  if (!validIds(item, worker, harness, runId)) return handled(1, [BAD_IDS]);
   const changes = LIFECYCLE_FIELDS.filter((f) => hasKey(raw, f));
   const state = hasKey(raw, "state") ? m.pyStrip(raw.state as string) : undefined;
   const owner = hasKey(raw, "owner") ? m.pyStrip(raw.owner as string) : undefined;
@@ -214,7 +247,21 @@ function parseEvent(
   const eventId = typeof raw.event_id === "string" ? raw.event_id : "";
   const requestId = typeof raw.request_id === "string" ? raw.request_id : "";
   if (!validEventShape(raw, kind, changes, eventId, requestId)) return handled(1, [BAD_EVENT_KIND]);
-  return { item, worker, harness, run_id: runId, request_id: requestId };
+  const eventKind = raw.kind === "terminal" ? "terminal" : "milestone";
+  const key =
+    eventKind === "terminal"
+      ? transition("complete", item, worker, runId)
+      : transition("milestone", item, worker, harness, runId, eventId);
+  return {
+    item,
+    worker,
+    harness,
+    run_id: runId,
+    kind: eventKind,
+    state,
+    request_id: requestId,
+    key,
+  };
 }
 
 function workerMatches(
@@ -259,30 +306,129 @@ function workerMatches(
   );
 }
 
-function decide(plan: Plan, events: readonly LifecycleEvent[], home: string): Edit {
+type WriteStep = {
+  before?: string | undefined;
+  lines?: string[] | undefined;
+  after: string[];
+};
+
+type DecideState = {
+  current: Plan;
+  written: boolean;
+  steps: WriteStep[];
+  retro?: string | undefined;
+  completed: Set<string>;
+  reports: string[];
+};
+
+function stepTerminal(
+  state: DecideState,
+  event: LifecycleEvent,
+  env: PlansEnv,
+  host: m.Host,
+  stamp: string,
+  book: Record<string, Receipt>,
+  planPath: string,
+): CommandResult | undefined {
+  const layout = itemsLayout(state.current);
+  if (layout === undefined || !layout.columns.has("id") || layout.rows.some((r) => !r.wide))
+    deferNow("unsupported Items table");
+  const extra = m.extraColumns(layout);
+  const hit = m.findMatch(layout, event.item, undefined);
+  if (hit === "ambiguous") return handled(1, ["action: use a unique item ID"]);
+  if (hit === "missing") return handled(1, [m.missingItem(event.item, planPath, env.home)]);
+  if (hit.row.id !== event.item || !hit.row.wide)
+    return handled(1, ["action: apply lifecycle events using an existing item ID"]);
+  const threads = m.afterIds(m.cellOf(hit.row, extra, "threads"));
+  const tags = storedTags(m.cellOf(hit.row, extra, "thread_harnesses"), threads);
+  if (!workerMatches(event, hit.row.id, threads, tags, book)) return handled(1, [UNMATCHED_WORKER]);
+  if (event.kind !== "terminal") deferNow("lifecycle event application needs Python");
+  const res = applyTerminal(state.current, layout, extra, hit.row, event, book, host, stamp);
+  if (res.refusal !== undefined) return handled(1, ["action: " + res.refusal]);
+  if (res.before !== undefined || res.lines !== undefined || res.after.length > 0)
+    state.steps.push({ before: res.before, lines: res.lines, after: res.after });
+  if (res.lines !== undefined) {
+    state.current = { ...state.current, ...scanPlanText(res.lines.join("")) };
+    state.written = true;
+    const becameDone =
+      stateKind(event.state ?? "", host.folded) === "done" &&
+      stateKind(hit.row.state, host.folded) !== "done";
+    if (becameDone && host.ledger)
+      state.retro = m.retroAdvisor(env, host.defaultRepo, stamp)(state.current);
+  }
+  state.completed.add(event.item);
+  state.reports.push(event.key);
+  return undefined;
+}
+
+function commitSteps(
+  env: PlansEnv,
+  planPath: string,
+  steps: readonly WriteStep[],
+  output: string[],
+  write: () => CommandResult,
+): CommandResult {
+  const receiptPath = planPath + ".dispatch.json";
+  if (steps.length <= 1) {
+    const only = steps[0];
+    return save(receiptPath, only?.before, only?.after ?? [], write);
+  }
+  for (const step of steps) {
+    const stepWrite =
+      step.lines === undefined
+        ? () => handled(0, [])
+        : () =>
+            saveEdit(viewPlan(planPath, env.env), { lines: step.lines, result: handled(0, []) });
+    const res = save(receiptPath, step.before, step.after, stepWrite);
+    if (res.status !== "handled" || res.exitCode !== 0) return res;
+  }
+  return handled(0, output);
+}
+
+function decide(
+  plan: Plan,
+  events: readonly LifecycleEvent[],
+  env: PlansEnv,
+  host: ReturnType<typeof m.itemHost>,
+  stamp: string,
+): Edit {
   if (plan.span === undefined)
     return { result: handled(1, ["action: use a plan with a Current state section"]) };
   if (isClosed(plan)) return { result: handled(0, ["action: none; plan closed"]) };
   const book = receipts(plan.path);
   if (events.length === 0) return { result: handled(0, ["action: none"]) };
-  const layout = itemsLayout(plan);
-  if (layout === undefined || !layout.columns.has("id") || layout.rows.some((r) => !r.wide))
-    deferNow("unsupported Items table");
-  const extra = m.extraColumns(layout);
+  const state: DecideState = {
+    current: plan,
+    written: false,
+    steps: [],
+    completed: new Set(),
+    reports: [],
+  };
   for (const event of events) {
-    const hit = m.findMatch(layout, event.item, undefined);
-    if (hit === "ambiguous") return { result: handled(1, ["action: use a unique item ID"]) };
-    if (hit === "missing")
-      return { result: handled(1, [m.missingItem(event.item, plan.path, home)]) };
-    if (hit.row.id !== event.item || !hit.row.wide)
-      return { result: handled(1, ["action: apply lifecycle events using an existing item ID"]) };
-    const threads = m.afterIds(m.cellOf(hit.row, extra, "threads"));
-    const tags = storedTags(m.cellOf(hit.row, extra, "thread_harnesses"), threads);
-    if (workerMatches(event, hit.row.id, threads, tags, book))
-      deferNow("lifecycle event application needs Python");
-    return { result: handled(1, [UNMATCHED_WORKER]) };
+    const refusal = stepTerminal(state, event, env, host, stamp, book, plan.path);
+    if (refusal !== undefined) {
+      if (state.steps.length > 0) deferNow("lifecycle multi-event partial write needs Python");
+      return { result: refusal };
+    }
   }
-  return { result: handled(0, ["action: none"]) };
+  const output = formatTerminalOutput(
+    env,
+    host,
+    plan.path,
+    state.current,
+    book,
+    state.completed,
+    state.reports,
+    state.retro,
+    state.written,
+  );
+  if (output === undefined) deferNow("unsupported Items table");
+  requireCleanGateIndex(host.gateLedger);
+  return {
+    lines: state.steps.length === 1 ? state.steps[0]?.lines : undefined,
+    result: handled(0, output),
+    commit: (write) => commitSteps(env, plan.path, state.steps, output, write),
+  };
 }
 
 /**
@@ -299,7 +445,7 @@ export function runLifecycle(name: string, rest: readonly string[], env: PlansEn
   const snapshotFile = flags.get("--snapshot");
   if ((typeof eventFile === "string") === (typeof snapshotFile === "string"))
     return deferNow("item mode");
-  m.parseNow(flags.get("--now"), env);
+  const { stamp } = m.parseNow(flags.get("--now"), env);
   const host = m.itemHost(env);
   const raw = readJsonFile(
     typeof eventFile === "string" ? eventFile : (snapshotFile as string),
@@ -319,7 +465,7 @@ export function runLifecycle(name: string, rest: readonly string[], env: PlansEn
     return handled(1, ["action: use a readable plan file and grant write access for item updates"]);
   }
   try {
-    return editPlan(env, path, (plan) => decide(plan, events, env.home));
+    return editPlan(env, path, (plan) => decide(plan, events, env, host, stamp));
   } catch (error) {
     if (error instanceof Unsupported) deferNow("unsupported Items table");
     const code = (error as NodeJS.ErrnoException).code;

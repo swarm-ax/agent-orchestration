@@ -1,6 +1,6 @@
 // Gate index JSON I/O, locking, and row updates for `followups --done/--rekey` (#618 A5).
-import { readFileSync, statSync } from "node:fs";
 
+import { readRegularFile, statSync } from "../../regular-file.ts";
 import { JsonDecodeError } from "../landing/forge/errors.ts";
 import { pyDumpsCompact } from "../landing/forge/executable.ts";
 import { nodeLocks } from "../landing/forge/node-locks.ts";
@@ -38,7 +38,7 @@ function statPlainIndex(index: string, onError: (msg: string) => never): boolean
 
 function loadGateJson(index: string, onError: (msg: string) => never): PyJson {
   if (!statPlainIndex(index, onError)) return new Map();
-  const bytes = readFileSync(index);
+  const bytes = readRegularFile(index);
   try {
     return pyJsonLoads(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes));
   } catch (err) {

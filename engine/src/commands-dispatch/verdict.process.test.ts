@@ -54,6 +54,14 @@ const held = flags({ "--effort": "low" });
 const cases: Case[] = [
   { name: "plain verdict" },
   {
+    name: "unverified settings beside an unsafe gate lock",
+    args: flags({ "--provider": null, "--model": null, "--effort": null }),
+    files: { "ledger.jsonl.gates.json": "{}", "ledger.jsonl.gates.json.lock.sqlite": "" },
+    prepare({ work }) {
+      chmodSync(join(work, "../home/ledger.jsonl.gates.json.lock.sqlite"), 0o644);
+    },
+  },
+  {
     name: "cross-repository shadow with a missing Git object",
     history: ["r"],
     ledger: lines(

@@ -1,4 +1,5 @@
 // #617 B7a P4c/P10a: thin adapter facade for review-round ports (keeps module dependency counts small).
+export { assetsPath } from "../../core/entry.ts";
 export { cleanRef } from "../../projection/clean-ref.ts";
 export { repoOf, reviewCheckoutRepo, toplevel } from "../ledger/log-repo.ts";
 export { bindStaged } from "./candidate.ts";
@@ -8,6 +9,8 @@ export { hasFullCoverage } from "./coverage.ts";
 export { isHygieneDelta } from "./hygiene-delta.ts";
 export { LedgerAccessError, MalformedRowError, reviewEntries } from "./ledger-read.ts";
 export { linkedResolutions, linkedRows, type Recorded } from "./linked-findings.ts";
+export { mergeRequest } from "./merge-chain.ts";
+export { preservesPatch } from "./merge-evidence.ts";
 export { historical, roundEvidence, type Positioned } from "./moved.ts";
 export { correctionEnabled, refRounds, reviewOutcome, type ReviewOptions } from "./outcome.ts";
 export { isMap, truthy, type Row } from "./projection.ts";

@@ -706,12 +706,48 @@ const handledScenarios: Scenario[] = [
       ],
     ),
   },
+  {
+    name: "multi-file --map-from combines explicit occupancy and window inference across files",
+    args: [
+      "--sessions",
+      "sessions",
+      "--map-from",
+      "t3",
+      "thread.json",
+      "thread-2.json",
+      "--plans-dir",
+      "plans",
+    ],
+    files: {
+      ...mappedFiles(
+        claudeRow("req-explicit", "session-explicit", { cwd: "/repo" }) +
+          claudeRow("req-inferred", "session-inferred", { cwd: "/repo-2" }),
+        [
+          { ...baseThread, id: "thread-a", ref: "PR-1" },
+          { ...baseThread, id: "thread-b", ref: "PR-2" },
+        ],
+        [{ threadId: "thread-a", providerThreadId: "session-explicit" }],
+      ),
+      "work/thread-2.json": evidence([
+        {
+          thread: { threadId: "thread-b", worktreePath: "/repo-2" },
+          recentRuns: [
+            {
+              executedModel: "claude-opus-5-5",
+              startedAt: "2026-12-20T08:55:00Z",
+              completedAt: "2026-12-20T09:05:00Z",
+            },
+          ],
+        },
+      ]),
+    },
+  },
 ];
 
 for (const spec of handledScenarios)
   void test(spec.name, () => {
     const [py, ts] = [sandbox(spec), sandbox(spec)];
-    const args = ["--from", spec.from ?? "claude", ...NOW, ...mapArgs];
+    const args = ["--from", spec.from ?? "claude", ...NOW, ...(spec.args ?? mapArgs)];
     try {
       const expected = python(py, spec, args);
       const actual = port(ts, spec, args);

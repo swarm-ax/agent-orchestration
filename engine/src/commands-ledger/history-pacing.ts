@@ -3,13 +3,12 @@ import { flagStamp } from "../commands/ledger/clock.ts";
 import { historyAssets } from "../commands/ledger/history-assets.ts";
 import { preference, type YamlMap } from "../core/entry.ts";
 import { printable, utf8Io } from "../host/text.ts";
-import { pythonRegex } from "../parity/regex.ts";
 import { truthy } from "../reviewer-selection/entry.ts";
 import { parseFlags, text, type Spec } from "./argv.ts";
 import { checkModels } from "./history-calibration-inputs.ts";
+import { formatGeneral } from "./history-shared.ts";
 import { handled, type LedgerCommandResult, type LedgerEnv } from "./types.ts";
 
-const TRAILING_ZEROES = pythonRegex(String.raw`0+\Z`);
 const PACING: Spec = {
   command: "history",
   valued: { "--now": null },
@@ -81,22 +80,6 @@ function tiesToEvenFixed(value: number, digits: number): string {
         ? `0.${"0".repeat(digits - digitsText.length)}${digitsText}`
         : `${digitsText.slice(0, -digits)}.${digitsText.slice(-digits)}`;
   return (neg ? "-" : "") + body;
-}
-
-/** Python's `:g` formatting for positive budget amounts. */
-function formatGeneral(value: number): string {
-  if (value === 0) return "0";
-  const [mantissa = "", power = ""] = value.toExponential(5).split("e");
-  const exponent = Number(power);
-  const digits = mantissa.replace(".", "").replace(TRAILING_ZEROES, "");
-  if (exponent < -4 || exponent >= 6) {
-    const body = digits.length > 1 ? `${digits[0]}.${digits.slice(1)}` : digits;
-    const suffix = String(Math.abs(exponent)).padStart(2, "0");
-    return `${body}e${exponent < 0 ? "-" : "+"}${suffix}`;
-  }
-  if (exponent < 0) return `0.${"0".repeat(-exponent - 1)}${digits}`;
-  if (digits.length <= exponent + 1) return digits + "0".repeat(exponent + 1 - digits.length);
-  return `${digits.slice(0, exponent + 1)}.${digits.slice(exponent + 1)}`;
 }
 
 function groupRows(

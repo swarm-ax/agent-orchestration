@@ -93,16 +93,25 @@ function checkDeferred(row: Row): void {
 
 /** The `start` row of the retro that is still open for `repo` (`_retro_state`'s marker). */
 export function openRetro(rows: readonly Row[], repo: string): Row | undefined {
+  return retroWindow(rows, repo).open;
+}
+
+export function retroWindow(
+  rows: readonly Row[],
+  repo: string,
+): { open: Row | undefined; since: unknown } {
+  let since: unknown;
   let open: Row | undefined;
   for (const row of rows) {
     if (get(row, "event") !== "retro" || get(row, "repo") !== repo) continue;
     if (get(row, "phase") === "start") open = row;
     else if (sameClaim(open, row)) {
       checkDeferred(row);
+      since = truthy(open?.ts) ? open?.ts : row.ts;
       open = undefined;
     }
   }
-  return open;
+  return { open, since };
 }
 
 /** `filing` rows of `repo` by reference; a later row replaces an earlier one. */

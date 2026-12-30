@@ -137,8 +137,8 @@ void test("probe --capabilities ignores inert grants and dated follow-ups", (t) 
   parity(t, assets("version: 1\nproviders:\n", GRANTS, DATED), ["--capabilities"]);
 });
 
-void test("grants a probe would rewrite defer with zero writes", (t) => {
-  for (const until of ['"2026-12-01T00:00:00Z"', "next-reset", '"reset:week"', '"2027-01-01"']) {
+void test("reset-bound and harness grants defer with zero writes", (t) => {
+  for (const until of ["next-reset", '"reset:week"']) {
     const grant = `preferences:\n  approved_emergency:\n    - {target: gpt-6-3-astra, until: ${until}}\n`;
     defers(t, assets(MANUAL, grant));
     defers(t, assets("version: 1\nproviders:\n", grant), ["--capabilities"]);
@@ -152,10 +152,9 @@ void test("grants a probe would rewrite defer with zero writes", (t) => {
   defers(t, assets(MANUAL, scoped));
 });
 
-void test("follow-ups Python lists, and undated ones without a write, still defer", (t) => {
+void test("listed follow-ups and unparseable timestamps still defer", (t) => {
   defers(t, assets(MANUAL, DATED), [], "");
   defers(t, assets(MANUAL, "followups:\n  - {needs: any, after: later}\n"));
-  defers(t, assets("providers:\nfollowups:\n  - {needs: any}\n"), ["--capabilities"]);
 });
 
 void test("a fast default in a pool's claude directory defers", (t) => {

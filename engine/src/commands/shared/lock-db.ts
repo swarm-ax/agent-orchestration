@@ -8,31 +8,47 @@ import {
   type Settings,
 } from "../../index-store/locks.ts";
 import { markLock } from "../../slice-router/wrote.ts";
+import { Defer } from "../review/report-text.ts";
 import { deferNow } from "./result.ts";
 
 /** Python's `_sqlite_lock` waits the same 30 s and backs off by the same 1 to 10 ms (jitter in µs). */
 const WAIT: Settings = { timeout: 30_000, min: 1_000, max: 10_000 };
 
-/** SQLite grants BEGIN IMMEDIATE to every holder of a read-only file, so the owner needs both modes. */
-function requireOwnerAccess(path: string): void {
-  for (const suffix of ["", "-journal", "-wal", "-shm"]) {
-    const found = lstatSync(path + suffix, { throwIfNoEntry: false });
-    if (found !== undefined && (found.mode & 0o600) !== 0o600)
-      throw new Error("Lock database is not writable by its owner");
-  }
+export const SIDECARS = ["-journal", "-wal", "-shm"];
+
+/**
+ * Python's `_open_lock_db` refusal, read-only: the database and its sidecars must each be a regular
+ * 0600 file of ours with one link. A sidecar unlinked while it is read can report no link.
+ */
+export function unsafeLock(path: string, suffixes = ["", ...SIDECARS]): boolean {
+  return suffixes.some((suffix) => {
+    const info = lstatSync(path + suffix, { throwIfNoEntry: false });
+    if (info === undefined || (suffix !== "" && info.isFile() && info.nlink === 0)) return false;
+    const owned = info.uid === process.getuid?.() && info.nlink === 1;
+    return !info.isFile() || (info.mode & 0o677) !== 0o600 || !owned;
+  });
+}
+
+/** Call before `mkdirSync` or opening any lock, so that the defer leaves the tree as it was. */
+export function deferOnUnsafeLock(path: string, suffixes?: string[]): void {
+  if (unsafeLock(path, suffixes)) throw new Defer("Python names an unsafe lock sidecar");
+}
+
+function requireSafeLock(path: string): void {
+  if (unsafeLock(path)) throw new Error("unsafe lock database");
 }
 
 /** The exclusive lock Python's `_sqlite_lock` (orch_ledger.py) takes on the same permanent file. */
 export function holdLockDb(path: string, wait: Settings = WAIT): LockDbHandle {
   markLock();
-  requireOwnerAccess(path);
+  requireSafeLock(path);
   return acquireLockDb(path, { limit: deadline(wait), journalMode: "delete" });
 }
 
 /** One attempt at the same lock: `undefined` while another connection holds it. */
 export function tryLockDb(path: string): LockDbHandle | undefined {
   markLock();
-  requireOwnerAccess(path);
+  requireSafeLock(path);
   try {
     return acquireLockDb(path, { journalMode: "delete" });
   } catch (error) {

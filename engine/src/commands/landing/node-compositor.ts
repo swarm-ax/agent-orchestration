@@ -1,7 +1,7 @@
 // B7a P9b: real Node CompositorPorts factory and top-level `landCheckCmd(argv, opts)` (#617).
-import { existsSync, readFileSync, statSync } from "node:fs";
 
 import { spawnUtf8Exec } from "../../core/entry.ts";
+import { readRegularFile, existsSync, statSync } from "../../regular-file.ts";
 import * as rh from "../review/node-round-helpers.ts";
 import {
   forge as f,
@@ -206,7 +206,7 @@ export function nodeCompositorPorts(
       nf.p9a.minimalIdentityRouter(as.map, null);
       let repoDir = exp(ld.optStr(a, "repo") ?? ".");
       const read = nf.admissionReader(dirOf(a), () =>
-        existsSync(ap) ? readFileSync(ap, "utf8") : "",
+        existsSync(ap) ? readRegularFile(ap, "utf8") : "",
       );
       const decided: f.DecidedAssets = { decided: as.text, read: (_a) => read() };
       const { gate, grants } = makeGate(a, lp, as, () => repoDir, emit);

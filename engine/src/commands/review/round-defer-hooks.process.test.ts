@@ -1,4 +1,4 @@
-// #617 P4b: silent defer before any write, lockfile, or output for `--adjudicate` and `--merge-from`
+// #617 P4b: silent defer before any write, lockfile, or output for `--adjudicate`
 // through `runReviewRound` and `recordReview`.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -58,7 +58,7 @@ const completeCap: RecordPorts["cap"] = {
   capRuns: () => new Set(),
 };
 
-void test("adjudicate and merge-from defer silently before any lockfile, write, or output", () => {
+void test("adjudicate defers silently before any lockfile, write, or output", () => {
   scratch("ao-p4b-defer-", (top) => {
     const ledger = join(top, "ledger.jsonl");
     writeFileSync(ledger, "");
@@ -133,19 +133,6 @@ void test("adjudicate and merge-from defer silently before any lockfile, write, 
       [
         { adjudicate: true, ref: "PR-12", run_id: "r1", result: "clean", ledger },
         "--adjudicate is not ported",
-      ],
-      [
-        {
-          merge_from: A,
-          ref: "PR-12",
-          run_id: "r1",
-          result: "clean",
-          base: A,
-          head: B,
-          evidence: ["ci"],
-          ledger,
-        },
-        "--merge-from is not ported",
       ],
     ];
 
