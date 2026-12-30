@@ -125,7 +125,6 @@ await test("constants and parseKnown match Python orch_failure.py", () => {
   assert.throws(() => parseKnown(["missing-sep"]), pythonRegex("--known needs REGEX=>ACTION"));
   assert.throws(() => parseKnown(["=>action"]), pythonRegex("--known needs REGEX=>ACTION"));
   assert.throws(() => parseKnown(["pat=>   "]), pythonRegex("--known needs REGEX=>ACTION"));
-  expectDefer(() => parseKnown(["[unclosed=>act"]), pythonRegex("--known regex needs Python"));
   assert.equal(parseKnown(["(?i)foo=>bar"])[0]?.pattern.test("FOO"), true);
 });
 
@@ -265,7 +264,7 @@ await test("refusalSelectors and compileRefusalPatterns match selector precedenc
   const res = classifyFailure("code=provider_pat", NOW_MS, { refusals: compiled });
   assert.equal(res.cls, "refusal");
 
-  for (const bad of ["(?x)a b", "a{,3}", "[bad-regex"]) {
+  for (const bad of ["(?>a)b", "a++b"]) {
     const badCat: CatMap = new Map([["refusal_patterns", new Map([["*", [bad]]])]]);
     expectDefer(
       () =>

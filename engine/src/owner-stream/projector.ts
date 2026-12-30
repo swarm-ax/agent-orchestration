@@ -48,7 +48,7 @@ export function emptyProjection(): Projection {
   };
 }
 
-function outsideGit(path: string): void {
+export function outsideGit(path: string): void {
   let dir = resolve(path);
   while (!existsSync(dir)) {
     const parent = dirname(dir);
