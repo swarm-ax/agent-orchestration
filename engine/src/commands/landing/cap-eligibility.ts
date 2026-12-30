@@ -306,8 +306,9 @@ export function validate(rc: RC, spend: Row, slot: Row, row: Row, fix: boolean):
   if (row.dirty !== false || rev.truthy(row.delta_from) || rev.truthy(row.scope))
     throw new PyValueError("rerun land-check for the recorded final verdict");
   const { lp, ledgerPath } = rc.pol;
-  const authorRef = rc.pre.prepared === null ? ledgerRefKey(lp.ref) : lp.ref;
-  if (row.repo !== lp.repo || row.ref !== authorRef) throw new Defer("cap author scope");
+  const sameRef =
+    rc.pre.prepared === null ? ledgerRefKey(row.ref) === ledgerRefKey(lp.ref) : row.ref === lp.ref;
+  if (row.repo !== lp.repo || !sameRef) throw new Defer("cap author scope");
   const runs = rev.reviewAuthorRuns(ledgerPath, row.ref, new Set([String(row.repo)]), lp.aliases, {
     strict: true,
     roles,
