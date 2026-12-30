@@ -41,7 +41,7 @@ const ROUTE = rx(
 const REPO = rx(
   String.raw`^[a-z0-9][a-z0-9.-]*(?::[0-9]+)?/(?:[A-Za-z0-9_.~-]+/)*[A-Za-z0-9_.~-]+\Z`,
 );
-const PR_DASH = rx(String.raw`^PR-[1-9][0-9]*\Z`, "i");
+export const PR_DASH = rx(String.raw`^PR-[1-9][0-9]*\Z`, "i");
 const SAFE_HINT = rx(String.raw`^[A-Za-z0-9_.~-]+\Z`);
 const PATH_PREFIX = rx(String.raw`^(?:[/~\\]|\.\.?/|[A-Za-z]:[\\/])`);
 const HTTP_MANGLED = rx(String.raw`^https?:-`, "i");

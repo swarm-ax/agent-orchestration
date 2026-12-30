@@ -1095,3 +1095,78 @@ void test("r1 findings F1-F6 parity and defers with non-GitHub remote", () => {
     assert.deepEqual(stable(written), stable(rows(path).slice(seed.length)), label);
   }
 });
+
+void test("r2 findings G2 and G3: unverified repeat+plan and PR-space repeat defer to Python", () => {
+  const noPy = { ...env, AO_ENGINE: "ts", AO_ALLOW_PYTHON: "0" };
+  const makeArgv = (ref: string, path: string) => [
+    "--base",
+    base,
+    "--head",
+    head,
+    "--ref",
+    ref,
+    "--ledger",
+    path,
+    "--now",
+    "2026-12-01T00:00:00Z",
+    "--author-role",
+    "implementer",
+    "--author",
+    "claude:claude-opus-5-5@high",
+    "--full",
+  ];
+  const unvId = (claim: string, itemId: string, itemKind = "unknown") => ({
+    version: 1,
+    kind: "unverified",
+    item_kind: itemKind,
+    item_id: itemId,
+    claim,
+  });
+  const impl = (ref: string, id: object) => ({
+    ...receipt(ref, id),
+    role: "implementer",
+    provider: "claude",
+    model: "claude-opus-5-5",
+    effort: "high",
+    family: "anthropic",
+    ts: "2026-12-01T00:00:00+00:00",
+  });
+  // G2: repeating an unverified ref on the same range with a local topic plan defers (Python exits 0).
+  const g2Cases: readonly (readonly [string, string, string, string, boolean])[] = [
+    ["acme/other#12", "acme-other#12", "acme/other", "12", false],
+    ["acme/other#12", "acme-other#12", "acme/other", "12", true],
+    ["x#1", "x#1", "x", "1", false],
+    ["other.example/a/b#9", "other.example-a-b#9", "other.example/a/b", "9", false],
+    ["Team/Example#7", "Team-Example#7", "Team/Example", "7", false],
+  ];
+  for (const [ref, stored, claim, itemId, planFirst] of g2Cases) {
+    const row = impl(stored, unvId(claim, itemId));
+    const seed = planFirst ? [...planned, row] : [row, ...planned];
+    const path = seeded(seed);
+    const before = readFileSync(path, "utf8");
+    const res = runScopeCommand(makeArgv(ref, path), { cwd: repo, env: noPy });
+    assert.equal(res.status, "defer", `${ref} planFirst=${String(planFirst)}`);
+    assert.equal(readFileSync(path, "utf8"), before, ref);
+    const [pyCode, pyOut] = python(makeArgv(ref, path)) as [number, string];
+    assert.equal(pyCode, planFirst ? 3 : 0, `${ref} planFirst=${String(planFirst)}: ${pyOut}`);
+    assert.equal(readFileSync(path, "utf8"), before, ref);
+  }
+  // G3: repeating --full --ref "PR 3" against stored PR-3 defers (Python prints second advisory + shadow).
+  const pr3First = seeded([]);
+  const firstRes = runScopeCommand(makeArgv("PR 3", pr3First), { cwd: repo, env: noPy });
+  assert.equal(firstRes.status, "handled");
+  assert.equal(firstRes.exitCode, 0);
+  const firstWritten = rows(pr3First);
+  assert.equal(firstWritten[0]?.ref, "PR-3");
+  writeFileSync(pr3First, "");
+  assert.deepEqual([firstRes.exitCode, firstRes.stdout], python(makeArgv("PR 3", pr3First)));
+  assert.deepEqual(stable(firstWritten), stable(rows(pr3First)));
+
+  const pr3Before = readFileSync(pr3First, "utf8");
+  const repeatRes = runScopeCommand(makeArgv("PR 3", pr3First), { cwd: repo, env: noPy });
+  assert.equal(repeatRes.status, "defer");
+  assert.equal(readFileSync(pr3First, "utf8"), pr3Before);
+  const [pyCode, pyOut] = python(makeArgv("PR 3", pr3First)) as [number, string];
+  assert.equal(pyCode, 0, pyOut);
+  assert.ok(pyOut.includes("current=same shadow=unresolved"), pyOut);
+});
