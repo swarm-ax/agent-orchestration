@@ -29,21 +29,26 @@ export const merged = <V = PyJson>(...parts: ReadonlyMap<string, V>[]): Map<stri
   new Map(parts.flatMap((part) => [...part]));
 
 function maybeUtf32(bytes: Uint8Array): string | undefined {
-  const [a, b, c, d] = bytes;
+  if (bytes.length < 4) return undefined;
+  const a = bytes[0];
+  const b = bytes[1];
+  const c = bytes[2];
+  const d = bytes[3];
   const bom32le = a === 255 && b === 254 && c === 0 && d === 0;
   const bom32be = a === 0 && b === 0 && c === 254 && d === 255;
   const little = bom32le || (a !== 0 && b === 0 && c === 0 && d === 0);
-  if (little || bom32be || (a === 0 && b === 0 && d !== undefined)) {
+  if (little || bom32be || (a === 0 && b === 0)) {
     return decodeUtf32(bytes, little, bom32le || bom32be ? 4 : 0);
   }
   return undefined;
 }
 
 function decodeUtf32(bytes: Uint8Array, little: boolean, start: number): string {
+  if ((bytes.length - start) % 4 !== 0) return "";
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const points: string[] = [];
   try {
-    for (let at = start; at < bytes.length; at += 4)
+    for (let at = start; at + 4 <= bytes.length; at += 4)
       points.push(String.fromCodePoint(view.getUint32(at, little)));
   } catch {
     return "";
@@ -55,19 +60,19 @@ function decodeUtf32(bytes: Uint8Array, little: boolean, start: number): string 
 function decodeJsonBytes(bytes: Uint8Array): string {
   const utf32 = maybeUtf32(bytes);
   if (utf32 !== undefined) return utf32;
-  const [a, b] = bytes;
+  if (bytes.length < 2) return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  const a = bytes[0];
+  const b = bytes[1];
   const bom16 = (a === 255 && b === 254) || (a === 254 && b === 255);
   const encoding = bom16
     ? a === 255
       ? "utf-16le"
       : "utf-16be"
-    : b === undefined
-      ? "utf-8"
-      : a === 0
-        ? "utf-16be"
-        : b === 0
-          ? "utf-16le"
-          : "utf-8";
+    : a === 0
+      ? "utf-16be"
+      : b === 0
+        ? "utf-16le"
+        : "utf-8";
   return new TextDecoder(encoding, { fatal: true }).decode(bytes);
 }
 
