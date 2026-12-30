@@ -6,6 +6,7 @@ import {
   pristine,
 } from "./expected-refusal.ts";
 import { normalizeObserved, observedFile, requireBinding } from "./observed.ts";
+import { pausedHold } from "./pause-hold.ts";
 import { isAscii, isPrintable, pyStrip } from "./pycompat.ts";
 import {
   openDispatchJournal,
@@ -245,6 +246,9 @@ export function runDispatchCheck(
   const { args } = parsed;
   const result = guarded(() => {
     const env = withDispatchOptions(args, defaultEnv);
+    // Python checks the pause before it reads the receipt or the observation.
+    const held = pausedHold(args, env);
+    if (held !== undefined) return held;
     if (args.flags.has("--selection"))
       return withArchiveMemo(() => selectionRefusal(args, env, hooks));
     return expectedCheck(args, env, hooks);
