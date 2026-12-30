@@ -122,7 +122,7 @@ export function confirmScopeWin(
 
 export function setIndividualLock(tgt: FvMap, info: ModelInfo, until: string): void {
   const prev = tgt.get("exhausted_models");
-  if (prev !== undefined && prev !== null && !(prev instanceof Map)) refuseExhaust();
+  if (prev !== undefined && prev !== null && !(prev instanceof Map)) R.refuseExhaust();
   const same = modelKeys(info.rawMid, info.model);
   const next: FvMap = new Map();
   if (prev instanceof Map)
