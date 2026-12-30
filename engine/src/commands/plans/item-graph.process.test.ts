@@ -293,6 +293,18 @@ const cases: Case[] = [
       ),
     },
   }),
+  {
+    name: "item legacy empty first cell json",
+    args: ["p.md", "i-e3b0c442", "--json"],
+    files: {
+      "p.md": plan(
+        ["|  | pending | no |"],
+        ["Owner thread: t-1"],
+        "| First | State | Needs owner |",
+        "| --- | --- | --- |",
+      ),
+    },
+  },
   ready("--full defers", ["--full"], { defers: true }),
   ready("--skip defers", ["--skip", "a"], { defers: true }),
   ready("repeated --json is idempotent", ["--json", "--json"]),

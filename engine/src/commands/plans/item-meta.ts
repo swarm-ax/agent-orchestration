@@ -179,7 +179,7 @@ export function findMatch(
     return {
       row,
       created: false,
-      title: w || l || row.id,
+      title: w || (row.legacyLabel ?? (l || row.id)),
       item: [l || row.id, w].filter(Boolean).join(" "),
       legacy: w ? l : "",
     };
