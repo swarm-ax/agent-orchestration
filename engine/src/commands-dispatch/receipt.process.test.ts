@@ -301,8 +301,8 @@ const cases: Case[] = [
   },
   { name: "--repo-name", extra: ["--repo-name", "r"], defers: true },
   { name: "--final-review", extra: ["--final-review"], defers: true },
-  { name: "--expected too", extra: ["--expected", "p:m@high"], defers: true },
-  { name: "unknown role choice", extra: ["--role", "boss"], defers: true },
+  { name: "--expected too", extra: ["--expected", "p:m@high"] },
+  { name: "unknown role choice", extra: ["--role", "boss"] },
   { name: "empty observation file", extra: ["--observed", ""], defers: true },
   {
     name: "parent directory in the ledger path",

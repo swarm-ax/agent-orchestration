@@ -75,6 +75,7 @@ type Case = {
   repoRoot?: "cwd";
   defers?: boolean;
   notScoped?: boolean;
+  usageError?: string;
 };
 
 const refused: Case[] = [
@@ -273,7 +274,6 @@ const deferred: Case[] = [
   { name: "a padded ref", ref: " #5" },
   { name: "a trailing-space ref", ref: "#6 " },
   { name: "a trailing-hyphen ref", ref: "#6-" },
-  { name: "an invalid URL ref", ref: "https://[bad/a/b/issues/6", notScoped: true },
   {
     name: "a checkout folder ending in U+FEFF",
     dir: "work\ufeff",
@@ -426,6 +426,11 @@ const deferred: Case[] = [
 ];
 
 const cases: Case[] = [
+  {
+    name: "an invalid URL ref",
+    ref: "https://[bad/a/b/issues/6",
+    usageError: "invalid --ref URL; supply a valid URL without credentials",
+  },
   ...refused.map((spec) => ({ ...spec, defers: false })),
   ...harmless.map((spec) => ({ ...spec, defers: false })),
   ...allowed.map((spec) => ({ ...spec, defers: true, notScoped: true })),
@@ -531,7 +536,18 @@ for (const spec of cases) {
       assert.equal(actual.stdout, expected.stdout);
       assert.equal(actual.stderr, expected.stderr);
       assert.equal(actual.exitCode, expected.status);
-      assert.equal(expected.stdout, `action: ${scoped}\n`);
+      if (spec.usageError === undefined) {
+        assert.equal(expected.stdout, `action: ${scoped}\n`);
+      } else {
+        assert.equal(expected.status, 2);
+        assert.equal(expected.stdout, "");
+        assert.equal(
+          expected.stderr,
+          "usage: orch.py dispatch-check [options] [--repo-dir DIR]\n" +
+            `orch.py dispatch-check: error: ${spec.usageError}\n`,
+        );
+        assert.deepEqual([written(home), written(work)], before, "the oracle must not write");
+      }
     } finally {
       rmSync(sandbox, { recursive: true, force: true });
     }
