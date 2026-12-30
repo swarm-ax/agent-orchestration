@@ -125,7 +125,8 @@ function capHoldResult(
   prepared: ReturnType<typeof prepareRange>,
   env: RoutingEnv,
 ): RoutingResult {
-  // The hold's commands repeat --ledger.
+  // The hold's commands repeat --ledger and --catalog.
+  if (env.catalogPath !== undefined) deferNow("--catalog hold needs Python");
   if (env.ledgerPath !== undefined) deferNow("--ledger hold needs Python");
   if (prepared.call.range && !host.journal.verify())
     deferNow("review inputs changed during select");
@@ -156,6 +157,8 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
         ? rankTracked({ ...call, onEmpty }, host, call.context.harness)
         : rankReviewer({ ...call, onEmpty }, host);
   if (pick.stage !== undefined && pick.stage > 1 && call.c6 !== undefined) {
+    // The cross-family check reads discovery against the shipped catalog.
+    if (env.catalogPath !== undefined) deferNow("--catalog cross-family check needs Python");
     const c6Hold = reviewerItemC6(call.c6, host, call, env.env);
     // No receipt follows a C6 hold. Even a concurrent plan change must not bypass it via Python.
     if (c6Hold !== undefined) return handled(1, [...held.advisories, ...c6Hold]);

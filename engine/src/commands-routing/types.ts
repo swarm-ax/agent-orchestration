@@ -50,6 +50,10 @@ export type RoutingEnv = {
   selectCapture?: SelectCapture | undefined;
   /** For the call's record: tries, and `lockBudget`'s wait once the command ends. */
   lockMeter?: LockMeter | undefined;
+  /** `--catalog`; else the shipped catalog. */
+  catalogPath?: string | undefined;
+  /** `--plans-dir` naming another folder than `plans/` beside the assets. */
+  plansDir?: string | undefined;
   /** `--ledger`; else the ledger beside the assets. */
   ledgerPath?: string | undefined;
   /** `--now`; else the wall clock. */

@@ -232,7 +232,6 @@ const handled: Case[] = [
 
 const deferred: Case[] = [
   // Python-accepted flags not yet wired into caller specs must stay deferred, never rejected.
-  cmd("select", "--catalog stays deferred", ["--catalog", "cat.yaml"]),
   // Parsing a flag does not implement it: an accepted call keeps its deferral.
   ...DECLARED.filter(
     ([command, flag]) =>
@@ -246,10 +245,13 @@ const deferred: Case[] = [
         "--risk=low",
         "--available=claude:claude-opus-5-5",
       ]),
-      reason: "flag needs argparse",
+      // `select` reads the flag, and this file does not exist; `defer` still leaves it to Python.
+      reason:
+        command === "select" && flag.startsWith("--cat")
+          ? "the --catalog file needs Python"
+          : "flag needs argparse",
     })),
   ),
-  cmd("select", "--plans-dir stays deferred", ["--plans-dir", "plans"]),
   cmd("defer", "--catalog stays deferred", ["--ref", "X", "--catalog", "cat.yaml"]),
   // Non-forge URL query passes argv.ts with no advisory deferral; selectItem defers later.
   {

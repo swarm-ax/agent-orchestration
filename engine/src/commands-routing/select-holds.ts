@@ -297,7 +297,7 @@ function numberedHeld(
     },
     repo,
     repoDir: call.repoDir ?? "",
-    ledger: join(dirname(host.plansDir), "ledger.jsonl"),
+    ledger: join(dirname(resolve(env.cwd, env.assetsPath)), "ledger.jsonl"),
   });
   return {
     hold,

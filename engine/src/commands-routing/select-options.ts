@@ -2,6 +2,7 @@ import { blankPathOption } from "../commands/shared/blank-path.ts";
 import { strip } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { parseFlags, text, usageError, type Flags, type Spec } from "./argv.ts";
+import { alternates } from "./select-alternates.ts";
 import { assetsPresent, requireReadablePolicy } from "./assets-shape.ts";
 import {
   offeredPairs,
@@ -22,6 +23,8 @@ export const SELECT: Spec = {
   usage: "usage: orch.py select [options] [--repo-dir DIR]",
   valued: {
     "--assets": null,
+    "--catalog": null,
+    "--plans-dir": null,
     "--base": null,
     "--head": null,
     "--available": null,
@@ -262,7 +265,23 @@ export function selectEnvironment(
   };
   if (assetsPath === "." || assetsPath.endsWith("/.")) deferNow("assets path form");
   if (assetsPath) requirePlainPath(env);
-  return env;
+  const other = alternates(
+    text(flags, "--catalog"),
+    text(flags, "--plans-dir"),
+    env.cwd,
+    env.assetsPath,
+  );
+  // A plan or an override is resolved against the usual folder here; Python may look elsewhere.
+  if (
+    other.plansDir !== undefined &&
+    (["--plan", "--override", "--reason"].some((name) => flags.has(name)) ||
+      text(flags, "--available").startsWith("@"))
+  )
+    deferNow("--plans-dir needs Python");
+  // Discovery capture and its cache read the shipped catalog.
+  if (other.catalogPath !== undefined && !flags.has("--available") && !flags.has("--override"))
+    deferNow("--catalog needs explicit offers");
+  return { ...env, ...other };
 }
 
 export function selectAvailable(flags: Flags): string | undefined {

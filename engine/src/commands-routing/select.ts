@@ -388,11 +388,14 @@ function evaluateUntracked(flags: Flags, resolved: Offers, env: RoutingEnv): Rou
   const present = assetsPresent(env);
   const full = flags.has("--full");
   if (!present) {
+    // The sandbox and pause checks below read the usual plans folder.
+    if (env.plansDir !== undefined) deferNow("--plans-dir needs Python");
     requireEmptySandbox(env);
     // Without git, Python too reads the policy of the working directory.
     requireReadablePolicy(env.repoRoot || env.cwd);
   }
   const decided = (rc: number, ...lines: string[]): RoutingResult => {
+    if (env.plansDir !== undefined) deferNow("--plans-dir needs Python");
     if (present) requireRefusalHost(env, resolved.discovery, { select: true });
     return handled(rc, lines);
   };

@@ -159,9 +159,13 @@ function read(
   if (!datedFollowups(assets.get("followups"))) deferNow("an undated follow-up would be written");
   // `check` reads the pinned file unmarked; the loader marks which entries the user vouches for.
   const catalog =
-    local?.catalog ?? models.loadCatalog(skillFile("catalog.yaml"), path, () => undefined);
+    env.catalogPath !== undefined
+      ? models.loadCatalog(env.catalogPath, path, (file) => inputs.read(file, 1 << 20))
+      : (local?.catalog ?? models.loadCatalog(skillFile("catalog.yaml"), path, () => undefined));
+  // The journal vouches for the alternate file as for every other input.
+  if (env.catalogPath !== undefined) inputs.read(env.catalogPath, 1 << 20);
   const folder = dirname(path);
-  const plansDir = join(folder, "plans");
+  const plansDir = env.plansDir ?? join(folder, "plans");
   const plansDefer = watchSelectPlans(journal, plansDir);
   early?.({ assets, plansDir, journal }, watchDefer !== undefined);
   const file = ledgerFile(env, folder);
