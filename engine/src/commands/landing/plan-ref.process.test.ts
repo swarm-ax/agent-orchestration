@@ -151,6 +151,9 @@ function fixture(t: TestContext) {
     files,
     reset,
     repo,
+    base,
+    head,
+    ledger,
     run,
     calls,
     seen,
@@ -395,4 +398,99 @@ void test("planRepoIdentityHold defers malformed ref_identity and same resolvedR
     [1, row({ event: "review-round", result: "clean", dirty: false, ref_identity: "bad" })],
   ];
   assert.equal(planRepoIdentityHold(a, bad, new Map(), "other", {}), undefined);
+  const nsMismatch: readonly Entry[] = [
+    [0, impl],
+    [
+      1,
+      row({
+        event: "review-round",
+        result: "clean",
+        dirty: false,
+        ref_identity: new Map<string, PyJson>(
+          Object.entries({ version: 1, kind: "local", namespace: "other", local_id: plan }),
+        ),
+      }),
+    ],
+  ];
+  assert.equal(planRepoIdentityHold(a, nsMismatch, new Map(), "other", {}), undefined);
+});
+
+void test("land-check --plan-ref normalizes SHA whitespace and matches Python on ambiguity", (t) => {
+  const fx = fixture(t);
+  fx.reset("plan");
+  const { base, head, ledger, repo, env } = fx;
+  const idY = { version: 1, kind: "local", namespace: "demo", local_id: "plan-y" };
+  appendRow(ledger, {
+    repo: "demo",
+    ref: "plan-y",
+    base: `${base} `,
+    head: head.toUpperCase(),
+    ts: "2026-12-25T09:05:00Z",
+    ref_identity: idY,
+    event: "implementation",
+    model: "gpt-5.4",
+    role: "implementer",
+  });
+  appendRow(ledger, {
+    ...cleanRow("plan-y", `${base} `, head.toUpperCase(), "review-plan-y"),
+    ref_identity: idY,
+  });
+  const argv = fx.args(plan, fx.live);
+  const direct = landCheckCmd(argv, { cwd: repo, env });
+  const python = fx.run("python", argv);
+  assert.equal(python.exitCode, 3, python.stdout + python.stderr);
+  assert.deepEqual(direct, { status: "handled", ...python });
+});
+
+void test("land-check --plan-ref defers on prior forge implementation boundary and namespace mismatch", (t) => {
+  for (const [label, extra, expectedReason] of [
+    [
+      "prior forge implementation",
+      (base: string, head: string) => ({
+        repo: "demo",
+        ref: target,
+        base,
+        head,
+        ts: "2026-12-25T08:00:00Z",
+        event: "implementation",
+        model: "gpt-5.4",
+        role: "implementer",
+      }),
+      "plan transfer forge boundary",
+    ],
+    [
+      "ref_identity namespace mismatch",
+      (base: string, head: string) => ({
+        ...cleanRow(plan, base, head, "review-ns-mismatch"),
+        ref_identity: { version: 1, kind: "local", namespace: "other", local_id: plan },
+      }),
+      "plan transfer ledger identity",
+    ],
+  ] as const) {
+    const fx = fixture(t);
+    fx.reset(label === "prior forge implementation" ? "missing" : "plan");
+    const row = extra(fx.base, fx.head);
+    appendRow(fx.ledger, row);
+    if (label === "prior forge implementation") {
+      const id = { version: 1, kind: "local", namespace: "demo", local_id: plan };
+      appendRow(fx.ledger, {
+        repo: "demo",
+        ref: plan,
+        base: fx.base,
+        head: fx.head,
+        ts: "2026-12-25T09:00:00Z",
+        ref_identity: id,
+        event: "implementation",
+        model: "gpt-5.4",
+        role: "implementer",
+      });
+      appendRow(fx.ledger, {
+        ...cleanRow(plan, fx.base, fx.head, `review-${plan}`),
+        ref_identity: id,
+      });
+    }
+    const argv = fx.args(plan, fx.live);
+    const direct = landCheckCmd(argv, { cwd: fx.repo, env: fx.env });
+    assert.deepEqual(direct, { status: "defer", reason: expectedReason }, label);
+  }
 });

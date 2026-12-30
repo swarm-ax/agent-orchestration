@@ -291,16 +291,23 @@ void test("unnamed admission uses literal true and nonempty lists for blocking e
   }
 });
 
-void test("foreignSpendHold scopes projects to unresolved rows, trims names, and defers suspicious repos", () => {
+void test("foreignSpendHold matches Python on untrimmed names, exempt rows, missing run_id, and suspicious repos", (t) => {
+  const { check } = fixture(t);
+  const trimmed = ["run-1", "run-2", "run-3"].map((run_id, i) => ({
+    ...round,
+    repo: i === 1 ? "orchard " : "orchard",
+    run_id,
+  }));
+  assert.equal(check(trimmed).exitCode, 3);
+  const exemptOther = [
+    { ...implementation, repo: "other-project" },
+    ...["run-1", "run-2", "run-3"].map((run_id) => ({ ...round, run_id })),
+  ];
+  assert.equal(check(exemptOther).exitCode, 3);
+  const noRunId = [round, { ...round }, { ...round }];
+  check(noRunId, "unnamed landing spend limit");
   const row = (r: object) => [0, new Map(Object.entries(r))] as const;
-  const rounds = ["run-1", "run-2", "run-3"].map((run_id, i) =>
-    row({ ...round, repo: i === 1 ? "orchard " : "orchard", run_id }),
-  );
-  const exemptOther = row({ ...implementation, repo: "other-project" });
-  const hold = unnamedAdmission({ ref }, [exemptOther, ...rounds], 3, () => undefined, {
-    repoDir: "/tmp/work/repo",
-  });
-  assert.ok((hold ?? "").includes('--base "$REVIEW_BASE"'), String(hold));
+  const sameRounds = ["run-1", "run-2", "run-3"].map((run_id) => row({ ...round, run_id }));
   for (const suspicious of [
     "/tmp/work/wt-demo",
     "/tmp/work/t3-abcdef",
@@ -309,7 +316,7 @@ void test("foreignSpendHold scopes projects to unresolved rows, trims names, and
     "/tmp/work/demo-12345678",
   ]) {
     assert.throws(
-      () => unnamedAdmission({ ref }, rounds, 3, () => undefined, { repoDir: suspicious }),
+      () => unnamedAdmission({ ref }, sameRounds, 3, () => undefined, { repoDir: suspicious }),
       { message: "unnamed landing spend limit" },
       suspicious,
     );

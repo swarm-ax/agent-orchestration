@@ -123,7 +123,7 @@ function forgeAdmission(a: LandArgs, raw: string, entries: readonly Entry[]): nu
 
 function isDuplicateRun(row: Row, seenRuns: Set<string>): boolean {
   const runId = optStr(row, "run_id");
-  if (runId === undefined) return false;
+  if (runId === undefined) return true;
   if (seenRuns.has(runId)) return true;
   seenRuns.add(runId);
   return false;
@@ -160,11 +160,9 @@ function needsProject(
       if (isDuplicateRun(row, seenRuns)) duplicateRun = true;
       rounds += 1;
     }
-    if (!exempt(row)) {
-      unresolved = true;
-      const project = (optStr(row, "repo") ?? "").trim();
-      if (project !== "") projects.add(project);
-    }
+    const project = optStr(row, "repo") ?? "";
+    if (project.trim() !== "") projects.add(project);
+    if (!exempt(row)) unresolved = true;
   }
   const spendLimit = rounds >= limit;
   if (spendLimit && duplicateRun) defer("unnamed landing spend limit");

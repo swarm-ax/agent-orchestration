@@ -178,21 +178,17 @@ function isAncestor(older: string, newer: string, git?: Git): boolean {
   return git(["merge-base", "--is-ancestor", older, newer]).code === 0;
 }
 
-function isValidShaPair(base: unknown, head: unknown): base is string {
-  return (
-    typeof base === "string" &&
-    typeof head === "string" &&
-    base !== head &&
-    isCommitSha(base) &&
-    isCommitSha(head)
-  );
+function planSha(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const lowered = value.trim().toLowerCase();
+  return isCommitSha(lowered) ? lowered : undefined;
 }
 
 function localRange(row: Entry[1], aliases: Aliases) {
   const ident = localIdentity(row, aliases);
-  const [base, head] = [row.get("base"), row.get("head")];
-  if (!ident || !isValidShaPair(base, head)) return undefined;
-  return { project: ident[0], localId: ident[1], base, head: head as string };
+  const [base, head] = [planSha(row.get("base")), planSha(row.get("head"))];
+  if (!ident || base === undefined || head === undefined || base === head) return undefined;
+  return { project: ident[0], localId: ident[1], base, head };
 }
 
 function walkReviewChain(head: string, chain: readonly PlanReview[], git?: Git) {
@@ -267,9 +263,8 @@ function hasIndependentBoundary(
       continue;
     const rawRepo = row.get("repo");
     if (aliasRepo(rawRepo, aliases) !== scope.project) continue;
-    const [eBase, eHead] = [row.get("base"), row.get("head")];
-    if (typeof eBase !== "string" || typeof eHead !== "string") continue;
-    if (!isCommitSha(eBase) || !isCommitSha(eHead)) continue;
+    const [eBase, eHead] = [planSha(row.get("base")), planSha(row.get("head"))];
+    if (eBase === undefined || eHead === undefined) continue;
     if (i < scope.streamIndex || eBase !== scope.base || !isAncestor(scope.head, eHead, git))
       return true;
   }
@@ -296,7 +291,8 @@ function matchPlanCandidates(
       continue;
     if (effBase !== scope.base) continue;
     if (!isAncestor(scope.chainTip, effHead, git)) continue;
-    if (hasIndependentBoundary(entries, scope, targetRef, aliases, git)) continue;
+    if (hasIndependentBoundary(entries, scope, targetRef, aliases, git))
+      throw new Defer("plan transfer forge boundary");
     matches.push(scope);
   }
   if (matches.length <= 1) return matches;
@@ -378,7 +374,14 @@ function hasMalformedLedgerIdentity(entries: readonly Entry[]): boolean {
     if (isTelemetry(event) || event === "friction") continue;
     if (row.has("ref_identity")) {
       const id = row.get("ref_identity");
-      if (!(id instanceof Map)) return true;
+      const rawRepo = row.get("repo");
+      if (
+        !(id instanceof Map) ||
+        (id.get("kind") === "local" &&
+          typeof rawRepo === "string" &&
+          id.get("namespace") !== rawRepo)
+      )
+        return true;
     }
   }
   return false;
