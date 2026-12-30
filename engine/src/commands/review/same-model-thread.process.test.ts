@@ -8,7 +8,7 @@ import { test, type TestContext } from "node:test";
 import { PyValueError } from "../landing/forge/errors.ts";
 import { appendRow, makeRepoFixture } from "../landing/node-compositor-fixture.test.ts";
 import { Defer } from "./report-text.ts";
-import { reviewIdentity } from "./review-identity.ts";
+import { attachIdentityEnv, reviewIdentity } from "./review-identity.ts";
 import { runReviewRoundCommand } from "./review-round-cli.ts";
 
 const ROOT = resolve(import.meta.dirname, "../../../..");
@@ -245,6 +245,25 @@ void test("reviewIdentity honors explicit current_harness over AGENT_ORCHESTRATI
     () => reviewIdentity({ ...shared, run_id: "fresh-1" }, "demo", "EX-7", noEnvPorts),
     Defer,
   );
+
+  // Regression for Object.assign(a, bound) in runReviewRound when attachIdentityEnv wrote on `a`.
+  const active: Record<string, unknown> = {
+    ...shared,
+    run_id: "thread-t3-1",
+    current_harness: "t3",
+  };
+  attachIdentityEnv(active, ports.env);
+  const spread = { ...active, run_id: "thread-t3-1" };
+  assert.doesNotThrow(() => Object.assign(active, active));
+  assert.doesNotThrow(() => Object.assign(active, spread));
+  assert.throws(
+    () => reviewIdentity(active, "demo", "EX-7", noEnvPorts),
+    (err: unknown) =>
+      err instanceof PyValueError &&
+      err.message === "run select --role reviewer with a fresh context and rerun review-round",
+  );
+  const freshSpread = Object.assign(active, { ...active, run_id: "fresh-2" });
+  assert.equal(reviewIdentity(freshSpread, "demo", "EX-7", noEnvPorts).model, "claude-opus-5-5");
 });
 
 void test("same-model --selection preserves caller env through spread and refuses own thread", (t) => {

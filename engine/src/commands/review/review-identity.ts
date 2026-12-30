@@ -49,7 +49,12 @@ const FRESH = "run select --role reviewer with a fresh context and rerun review-
 /** Attaches the caller environment to a parsed namespace for `reviewIdentity`. */
 export function attachIdentityEnv(a: object, env: Env): void {
   if (Object.isExtensible(a))
-    Object.defineProperty(a, IDENTITY_ENV, { value: env, enumerable: true, configurable: true });
+    Object.defineProperty(a, IDENTITY_ENV, {
+      writable: true,
+      enumerable: true,
+      configurable: true,
+      value: env,
+    });
 }
 
 function identityEnv(a: Fields): Env | undefined {
