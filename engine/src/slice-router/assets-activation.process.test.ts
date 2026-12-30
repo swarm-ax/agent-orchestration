@@ -100,8 +100,15 @@ void test("probe and asset writers defer unsupported forms before any lock or wr
   fs.writeFileSync(assets, empty + "  - id: claude\n");
   fs.writeFileSync(join(home, "ledger.jsonl"), "{}\n");
   const initial = tree(home);
+  assert.deepEqual(dispatchSliceC("exhaust", ["alpha", "limit", "--unknown"], ctx), {
+    status: "handled",
+    exitCode: 1,
+    stdout:
+      "error: unsupported exhaust input\naction: correct the exhaust arguments or assets and rerun exhaust; nothing was recorded\n",
+    stderr: "",
+  });
+  assert.deepEqual(tree(home), initial);
   const deferrals: [string, string[], string][] = [
-    ["exhaust", ["alpha", "limit", "--unknown"], "flag --unknown"],
     ["followups", ["--unknown"], "unsupported flag --unknown"],
     ["probe", ["--available", "alpha"], "probe --available needs discovery"],
     ["probe", ["--capabilities", "--fresh"], "probe option needs argparse or the Python probe"],
