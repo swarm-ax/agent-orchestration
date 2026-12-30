@@ -7,6 +7,7 @@ import { record } from "./contracts.ts";
 import {
   encode,
   deferOptions,
+  invalidKeyMessage,
   keyedCommands,
   validFrictionPrefix,
   validKey,
@@ -89,7 +90,7 @@ function invoke(
     }
     const { exitCode: status, stdout, stderr } = result;
     if (status === 2 && stderr.startsWith("usage: ")) return paramsError(id, stderr);
-    if (argv.includes("--json"))
+    if (argv.includes("--json") && caller.pipe !== true)
       return {
         jsonrpc: "2.0",
         id,
@@ -128,6 +129,18 @@ function prepare(
   const { command, argv = [], harness = null } = params;
   if (!known(command) || !validArgs(argv) || (harness !== null && typeof harness !== "string"))
     return paramsError(id);
+  return prepareCommand(method, command, argv, harness, id, caller, batch);
+}
+
+function prepareCommand(
+  method: string,
+  command: string,
+  argv: string[],
+  harness: string | null,
+  id: unknown,
+  caller: Caller,
+  batch: boolean,
+): Action {
   const flat = slices.flatRefRefusal([command, ...argv], caller);
   if (flat !== undefined) return refuse(paramsError(id, flat));
   if (caller.permit?.(command, argv) === false) return defer;
@@ -136,6 +149,8 @@ function prepare(
       id,
       "usage: orch.py [-h] <command> ...\norch.py: error: argument --harness: expected one argument\n",
     );
+  const keyedHelp = pipeKeyedHelp(command, argv, id, caller, method, harness);
+  if (keyedHelp !== undefined) return keyedHelp;
   if (deferOptions(argv, harness, method)) return defer;
   if (batch && command === "surface") return defer;
   return commandAction(command, argv, method, id, withHarness(caller, harness));
@@ -144,6 +159,66 @@ function prepare(
 function withHarness(caller: Caller, harness: string | null): Caller {
   if (harness === null || harness.trim() === "") return caller;
   return { ...caller, env: { ...caller.env, AGENT_ORCHESTRATION_HARNESS: harness } };
+}
+
+function pipeKeyedHelp(
+  command: string,
+  argv: readonly string[],
+  id: unknown,
+  caller: Caller,
+  method: string,
+  harness: string | null,
+): Reply | undefined {
+  if (caller.pipe !== true || method !== "mutate" || harness !== null) return undefined;
+  const flag = "--idempotency-key";
+  const match = (arg: string) => arg === flag || arg.startsWith(flag + "=");
+  const index = argv.findIndex(match);
+  if (index === -1 || index !== argv.findLastIndex(match)) return undefined;
+  const next = argv[index + 1];
+  const drop = argv[index] === flag && next !== "--help" && next !== "-h" ? 2 : 1;
+  const rest = argv.toSpliced(index, drop);
+  if (rest.length !== 1 || (rest[0] !== "--help" && rest[0] !== "-h")) return undefined;
+  const stdout = helpText(command, rest, caller.env);
+  return stdout === undefined
+    ? undefined
+    : { jsonrpc: "2.0", id, result: { status: 0, stdout, stderr: "", writes: false } };
+}
+
+function pipeRefusal(id: unknown, message: string): Reply {
+  return {
+    jsonrpc: "2.0",
+    id,
+    result: { status: 1, stdout: "action: " + message + "\n", stderr: "" },
+  };
+}
+
+function pipeSnapshotBlankPath(
+  command: string,
+  argv: string[],
+  id: unknown,
+  caller: Caller,
+  keyed: boolean,
+): Action | undefined {
+  if (
+    caller.pipe !== true ||
+    command !== "snapshot" ||
+    !blankPathOption(argv, ["--out", "--assets", "--repo", "--repo-dir"])
+  )
+    return undefined;
+  if (!keyed) return () => invoke(command, argv, id, caller);
+  const taken = takeKey(argv, false);
+  if (!taken) return defer;
+  return () => {
+    const out = invoke(command, taken.rest, id, caller);
+    return typeof out === "object" &&
+      "result" in out &&
+      record(out.result) &&
+      out.result.status === 1 &&
+      typeof out.result.stdout === "string" &&
+      out.result.stdout.startsWith("error: ")
+      ? out
+      : defer;
+  };
 }
 
 function snapshotPathError(argv: string[], id: unknown): Reply | typeof defer | undefined {
@@ -199,7 +274,7 @@ function parserReply(
       "usage: orch.py snapshot [options]\norch.py snapshot: error: the following arguments are required: LISTING\n",
       caller,
     );
-  return command === "snapshot" ? snapshotPathError(argv, id) : undefined;
+  return command === "snapshot" && caller.pipe !== true ? snapshotPathError(argv, id) : undefined;
 }
 
 function keyedAction(
@@ -232,16 +307,45 @@ function keyedAction(
     if (!reply) return defer;
     if ("result" in reply) return { jsonrpc: "2.0", id, result: reply.result };
     // Only the pipe child returns CLI diagnostics. Public RPC errors stay opaque.
-    if (caller.pipe === true && keyedGates.has(command))
-      return {
-        jsonrpc: "2.0",
-        id,
-        result: { status: 1, stdout: "action: " + reply.message + "\n", stderr: "" },
-      };
+    if (caller.pipe === true) return pipeRefusal(id, reply.message);
     return reply.code === -32603
       ? failure(id)
       : error(id, -32000, "Command could not complete; check inputs and local state");
   };
+}
+
+function invalidSoleKey(
+  command: string,
+  argv: readonly string[],
+  id: unknown,
+  caller: Caller,
+  index: number,
+  flag: string | undefined,
+  key: string | undefined,
+): Reply | undefined {
+  if (
+    key === undefined ||
+    index !== 0 ||
+    argv.length !== (flag === "--idempotency-key" ? 2 : 1) ||
+    !["severity", "policy", "check", "log"].includes(command) ||
+    validKey.test(key)
+  )
+    return undefined;
+  return caller.pipe === true
+    ? pipeRefusal(id, invalidKeyMessage)
+    : error(id, -32000, "Command could not complete; check inputs and local state");
+}
+
+function pipeBoardAction(
+  command: string,
+  argv: string[],
+  id: unknown,
+  caller: Caller,
+): Action | undefined {
+  if (caller.pipe !== true || command !== "board") return undefined;
+  return admit(command, argv, id, caller) === true
+    ? () => invoke(command, argv, id, caller)
+    : undefined;
 }
 
 function commandAction(
@@ -275,15 +379,13 @@ function commandAction(
     if (typeof allowed !== "boolean") return allowed;
     if (!allowed || keyed) return error(id, -32602, "Use mutate for commands that can write state");
   }
-  if (
-    key !== undefined &&
-    index === 0 &&
-    argv.length === (flag === "--idempotency-key" ? 2 : 1) &&
-    ["severity", "policy", "check", "log"].includes(command) &&
-    !validKey.test(key)
-  )
-    return error(id, -32000, "Command could not complete; check inputs and local state");
+  const blankSnapshot = pipeSnapshotBlankPath(command, argv, id, caller, keyed);
+  if (blankSnapshot !== undefined) return blankSnapshot;
+  const badKey = invalidSoleKey(command, argv, id, caller, index, flag, key);
+  if (badKey !== undefined) return badKey;
   if (keyed) return keyedAction(command, argv, caller, id, index, key);
+  const board = pipeBoardAction(command, argv, id, caller);
+  if (board !== undefined) return board;
   // Even a surface query can record a gate when an index exists.
   if (command === "surface" || !supported.has(command)) return defer;
   return () => invoke(command, argv, id, caller);

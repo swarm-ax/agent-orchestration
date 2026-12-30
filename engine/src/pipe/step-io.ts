@@ -46,7 +46,7 @@ const FORBIDDEN: Readonly<Record<string, readonly string[]>> = {
   "review-round": ["land", "merge-method"],
 };
 // Gates whose replay `orch_idempotency.py` revalidates against current state, and only for a ref.
-export const REVALIDATED = new Set(["select", "dispatch-check", "review-round", "land-check"]);
+const REVALIDATED = new Set(["select", "dispatch-check", "review-round", "land-check"]);
 const IDEMPOTENCY_KEY = "--idempotency-key";
 
 function toArgv(operation: string, args: DagObject, key?: string): string[] {

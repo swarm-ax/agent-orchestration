@@ -65,6 +65,7 @@ export function checkCaller(vars: NodeJS.ProcessEnv, parsed: Parsed): void {
 const absolute = (value: string): boolean => value.startsWith("/");
 /** What `bin/orch` and its launcher export, with the values that leave `board_cmd` unchanged. */
 const LAUNCHER: Readonly<Record<string, (value: string) => boolean>> = {
+  AO_ALLOW_PYTHON: (value) => value === "" || value === "0" || value === "1",
   AO_ENGINE: (value) => ["", "python", "hybrid", "ts"].includes(value),
   AO_ENGINE_DIR: absolute,
   AO_PYTHON_CLI: absolute,

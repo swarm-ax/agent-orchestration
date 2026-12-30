@@ -29,7 +29,7 @@ void test("unknown pipe command preserves Python argparse streams and stops down
   assert.deepEqual(candidate, python);
 });
 
-void test("the default pipe runs help without Python and keeps keyed help on Python", (t) => {
+void test("the default pipe runs help and keyed help without Python", (t) => {
   const home = mkdtempSync(join(tmpdir(), "pipe-ts-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const env = { HOME: home, PATH: process.env.PATH };
@@ -49,7 +49,7 @@ void test("the default pipe runs help without Python and keeps keyed help on Pyt
   const fallback = executePipe(spec, { ...keyed, backend: "python" });
   assert.equal(fallback.exitCode, 0);
   assert.deepEqual(executePipe(spec, keyed), fallback);
-  assert.equal(executePipe(spec, { ...keyed, env: isolated }).exitCode, 1);
+  assert.deepEqual(executePipe(spec, { ...keyed, env: isolated }), fallback);
 });
 
 void test("a known command's usage error retains both streams without Python", (t) => {

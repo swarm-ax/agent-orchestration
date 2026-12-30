@@ -10,7 +10,7 @@ import { askNewKey, invalidKeyMessage, validKey, validRetention } from "./rpc-ke
 import { dispatchSliceC } from "./slice-router/entry.ts";
 import { recordedOutputs, resetWrite, writeGuard, writeTarget } from "./slice-router/wrote.ts";
 
-export { askNewKey, encode, validKey };
+export { askNewKey, encode, invalidKeyMessage, validKey };
 
 type Caller = { cwd: string; env: NodeJS.ProcessEnv };
 type Dispatched =

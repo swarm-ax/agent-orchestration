@@ -3,12 +3,11 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 import cli from "../../contracts/cli-v1.json" with { type: "json" };
-import { blankPathOption } from "../commands/shared/blank-path.ts";
 import { isRpcResponse } from "../contracts.ts";
+import { strip } from "../core/yaml.ts";
 import { bridge, lossy, lossyEnvironment } from "../dispatcher.ts";
 import { exitStatus } from "../exit-status.ts";
 import { permits } from "../rpc-backend.ts";
-import { REVALIDATED } from "./step-io.ts";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_BUFFER = 1024 * 1024;
@@ -44,18 +43,80 @@ function workerOutput(child: import("node:child_process").SpawnSyncReturns<strin
   };
 }
 
-function canDispatch(command: string, args: readonly string[]): boolean {
-  // RPC drops CLI diagnostics for unknown commands, non-gate keyed refusals and blank
-  // snapshot paths. Decide before dispatch because a worker may commit a write.
-  return (
-    Object.hasOwn(cli.orch, command) &&
-    !args.includes("--json") &&
-    (REVALIDATED.has(command) ||
-      !args.some((arg) => arg === "--idempotency-key" || arg.startsWith("--idempotency-key="))) &&
-    !(
-      command === "snapshot" && blankPathOption(args, ["--out", "--assets", "--repo", "--repo-dir"])
-    )
-  );
+function canDispatch(command: string): boolean {
+  // RPC drops CLI diagnostics for unknown commands. Decide before dispatch
+  // because a worker may commit a write.
+  return Object.hasOwn(cli.orch, command);
+}
+
+function permitsPipe(command: string, args: readonly string[], env: NodeJS.ProcessEnv): boolean {
+  if (permits(command, args, env)) return true;
+  if (command !== "snapshot") return false;
+  const kept: string[] = [];
+  let dropped = false;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? "";
+    if (arg === "--") {
+      kept.push(...args.slice(i));
+      break;
+    }
+    if (arg === "--assets" && args[i + 1] !== undefined && strip(args[i + 1] ?? "") === "") {
+      dropped = true;
+      i++;
+      continue;
+    }
+    if (arg.startsWith("--assets=") && strip(arg.slice("--assets=".length)) === "") {
+      dropped = true;
+      continue;
+    }
+    kept.push(arg);
+  }
+  return dropped && permits(command, kept, env);
+}
+
+function pythonBlocked(command: string | undefined, reason: string): RawStepOutput {
+  const label = command ?? "pipe";
+  return {
+    exitCode: 1,
+    stdout: "",
+    stderr:
+      `error: ${reason}\n` +
+      `action: AO_ALLOW_PYTHON=0 blocks Python fallback for orch ${label}; unset AO_ALLOW_PYTHON or use a supported TypeScript form\n`,
+  };
+}
+
+function blockedReason(command: string | undefined, backend: "python" | "ts"): string {
+  if (backend === "python") return "python backend requested";
+  if (command === undefined || !canDispatch(command))
+    return "command is not in the TypeScript CLI contract";
+  return "runtime configuration selects Python";
+}
+
+function workerResult(
+  child: import("node:child_process").SpawnSyncReturns<string>,
+  argv: string[],
+  command: string | undefined,
+  env: NodeJS.ProcessEnv,
+  timeoutMs: number,
+  deadline: number,
+): RawStepOutput {
+  if (child.status !== 0 || child.stdout !== '{"status":"defer"}\n') return workerOutput(child);
+  if (env.AO_ALLOW_PYTHON === "0") return pythonBlocked(command, "step deferred to Python");
+  const left = timeoutMs === 0 ? 0 : Math.floor(deadline - performance.now());
+  if (timeoutMs !== 0 && left <= 0)
+    return { exitCode: 124, stdout: "", stderr: "action: step timed out" };
+  return defaultRunner(argv, env, left, "python");
+}
+
+function spawnErrorOutput(error: Error, stdout: string, timeoutMs: number): RawStepOutput {
+  const code = (error as NodeJS.ErrnoException).code;
+  if (code === "ETIMEDOUT")
+    return {
+      exitCode: 124,
+      stdout,
+      stderr: `action: step timed out after ${timeoutMs}ms; clear lock or retry`,
+    };
+  return { exitCode: 1, stdout: "", stderr: error.message };
 }
 
 export function defaultRunner(
@@ -70,8 +131,10 @@ export function defaultRunner(
   const ts =
     backend === "ts" &&
     command !== undefined &&
-    canDispatch(command, args) &&
-    permits(command, args, env);
+    canDispatch(command) &&
+    permitsPipe(command, args, env);
+  if (!ts && env.AO_ALLOW_PYTHON === "0")
+    return pythonBlocked(command, blockedReason(command, backend));
   const params = { command, argv: args };
   const deadline = performance.now() + timeoutMs;
   const child = spawnSync(
@@ -87,23 +150,8 @@ export function defaultRunner(
       maxBuffer: DEFAULT_MAX_BUFFER,
     },
   );
-  if (child.error) {
-    const code = (child.error as NodeJS.ErrnoException).code;
-    if (code === "ETIMEDOUT")
-      return {
-        exitCode: 124,
-        stdout: child.stdout,
-        stderr: `action: step timed out after ${timeoutMs}ms; clear lock or retry`,
-      };
-    return { exitCode: 1, stdout: "", stderr: child.error.message };
-  }
-  if (ts) {
-    if (child.status !== 0 || child.stdout !== '{"status":"defer"}\n') return workerOutput(child);
-    const left = timeoutMs === 0 ? 0 : Math.floor(deadline - performance.now());
-    if (timeoutMs !== 0 && left <= 0)
-      return { exitCode: 124, stdout: "", stderr: "action: step timed out" };
-    return defaultRunner(argv, env, left, "python");
-  }
+  if (child.error) return spawnErrorOutput(child.error, child.stdout, timeoutMs);
+  if (ts) return workerResult(child, argv, command, env, timeoutMs, deadline);
   return {
     exitCode: exitStatus(child.status, child.signal),
     stdout: child.stdout,
