@@ -150,7 +150,7 @@ function movedRange(args: Args, row: Accepted["row"], env: DispatchEnv): boolean
     ]);
     return found.code === 0 && found.stdout.trim() === sha;
   });
-  if (commits) requireKeptBase({ base, head }, env);
+  if (commits) requireKeptBase(base, head, env);
   return true;
 }
 
