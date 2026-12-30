@@ -4,7 +4,7 @@ import { UnsupportedBacklog, type Row } from "./identity.ts";
 import { mapping, sourceJson, strictUtf8 } from "./source-json.ts";
 import { ageMicros, backlogMicros } from "./timestamp.ts";
 
-const events = new Set([
+export const BACKLOG_EVENTS: readonly string[] = [
   "friction",
   "failure",
   "complete",
@@ -24,8 +24,9 @@ const events = new Set([
   "model-drift",
   "capability-quarantine",
   "effort-promotion",
-]);
-const encodedEvents = [...events].map((event) => JSON.stringify(event));
+];
+const events = new Set<string>(BACKLOG_EVENTS);
+const encodedEvents = BACKLOG_EVENTS.map((event) => JSON.stringify(event));
 const archive = pythonRegex(String.raw`^\.archive-[0-9]{16}\Z`);
 const sequence = pythonRegex(String.raw`^[0-9]{16}\Z`);
 const breaks = pythonRegex("\r\n|\r|\n");
@@ -34,11 +35,24 @@ const nonAscii = pythonRegex(String.raw`[^\x00-\x7f]`);
 type Segment = { suffix: string; revision: string };
 type Entry = { line: number; row: Row; source: string };
 
+/** One segment: its physical line count and the lines that may be backlog rows, by offset. */
+export type SegmentLines = {
+  count: number;
+  kept: readonly (readonly [offset: number, raw: string])[];
+};
+
+/** Python's byte prefilter: only such a line can parse to a backlog row. */
+export function mayHoldEvent(raw: string): boolean {
+  return raw.includes("\\u") || encodedEvents.some((event) => raw.includes(event));
+}
+
 export type LedgerSource = {
   // Include presence-only .order and .usage.jsonl files. Fingerprint each file generation
   // and change, including the rollup index.
   inventory(): readonly Segment[];
   read(suffix: string): Uint8Array;
+  // Streams a segment, for one too large to hold whole; `undefined` leaves it to `read`.
+  lines?(suffix: string): SegmentLines | undefined;
 };
 
 function inventory(source: LedgerSource): Map<string, string> {
@@ -80,22 +94,30 @@ function decode(bytes: Uint8Array): string {
   }
 }
 
+function split(bytes: Uint8Array): SegmentLines {
+  const lines = decode(bytes).split(breaks);
+  if (lines.at(-1) === "") lines.pop();
+  const kept: [number, string][] = [];
+  lines.forEach((raw, offset) => {
+    if (mayHoldEvent(raw)) kept.push([offset, raw]);
+  });
+  return { count: lines.length, kept };
+}
+
 function collect(source: LedgerSource, files: ReadonlyMap<string, string>): Entry[] {
   const entries: Entry[] = [];
-  let line = 0;
+  let before = 0;
   for (const suffix of ordered(source, files)) {
-    const lines = decode(source.read(suffix)).split(breaks);
-    if (lines.at(-1) === "") lines.pop();
-    for (const raw of lines) {
-      line++;
-      if (!raw.includes("\\u") && !encodedEvents.some((event) => raw.includes(event))) continue;
+    const { count, kept } = source.lines?.(suffix) ?? split(source.read(suffix));
+    for (const [offset, raw] of kept) {
       if (raw[0] === "\0" || raw[1] === "\0")
         throw new UnsupportedBacklog("ledger row could use Python's alternate JSON encoding");
       // Python's bytes JSON reader recognizes a leading UTF-8 BOM on the individual row.
       const row = sourceJson(raw.startsWith("\uFEFF") ? raw.slice(1) : raw);
       if (row !== null && typeof row.event === "string" && events.has(row.event))
-        entries.push({ line, row, source: raw });
+        entries.push({ line: before + offset + 1, row, source: raw });
     }
+    before += count;
   }
   return entries;
 }

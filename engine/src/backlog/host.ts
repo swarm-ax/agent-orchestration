@@ -81,7 +81,7 @@ export function loadBacklog(
     global,
   ).enabled;
   if (plans instanceof PlanReadError) onPlanError(plans, priorityEnabled);
-  const evidence = attributeBacklog(() => backlogRows(ledger), {
+  const evidence = attributeBacklog(() => backlogRows(ledger, query.env), {
     ...config,
     repo: query.repo,
     now,

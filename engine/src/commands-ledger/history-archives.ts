@@ -12,7 +12,7 @@ import { parseEntryLine, retention, RETAINED, type Row } from "../host/ledger.ts
 import type { LedgerEnv } from "./types.ts";
 type Env = NonNullable<LedgerEnv["env"]>;
 
-function cacheAllowed(path: string, env: Env): boolean {
+export function cacheAllowed(path: string, env: Env): boolean {
   const dir = ledgerCacheDir(env);
   if (dir === undefined || env.AO_LEDGER_CACHE === "0" || env.PYTHONINTMAXSTRDIGITS !== undefined)
     return false;
