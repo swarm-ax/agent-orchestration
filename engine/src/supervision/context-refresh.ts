@@ -167,7 +167,7 @@ function checkBudget(host: RefreshHost, signals: Signals) {
     turnsSinceRefresh,
     contextTokens: signals.contextTokens ?? metrics?.contextTokens,
     contextWindow: signals.contextWindow ?? metrics?.contextWindow,
-    callsSinceRefresh: signals.calls ?? metrics?.callsSinceRefresh ?? 0,
+    callsSinceRefresh: signals.calls ?? metrics?.callsSinceRefresh,
     bytesSinceRefresh: signals.bytes ?? metrics?.bytesSinceRefresh,
     config: harnessWarning ? undefined : budgetConfig(host),
   });
@@ -184,7 +184,8 @@ function refreshOffset(metrics: ContextMetrics | undefined): number {
 }
 
 function markerPath(host: RefreshHost, signals: Signals, offset: number): string {
-  const epoch = signals.epoch ?? (offset > 0 ? [signals.transcript, offset] : null);
+  const epoch =
+    signals.epoch ?? (signals.transcript !== undefined ? [signals.transcript, offset] : null);
   const key = createHash("sha256")
     .update(JSON.stringify([signals.thread, epoch]))
     .digest("hex");

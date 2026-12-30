@@ -190,17 +190,19 @@ void test("a failed plan-check preserves the epoch for retry", (t) => {
   box.marker();
 });
 
+const claudeCalls = (count: number): string =>
+  Array.from({ length: count }, (_, id) =>
+    JSON.stringify({
+      type: "assistant",
+      requestId: String(id),
+      message: { usage: { input_tokens: 160_000 } },
+    }),
+  ).join("\n") + "\n";
+
 void test("a transcript boundary rearms refresh without counting the previous epoch's calls", (t) => {
   const box = fixture(t);
   const transcript = join(box.home, "session.jsonl");
-  const calls =
-    Array.from({ length: 25 }, (_, id) =>
-      JSON.stringify({
-        type: "assistant",
-        requestId: String(id),
-        message: { usage: { input_tokens: 150_000 } },
-      }),
-    ).join("\n") + "\n";
+  const calls = claudeCalls(25);
   writeFileSync(transcript, calls);
   assert.match(box.stop({ transcript_path: transcript }), pythonRegex("action: t3_thread_send"));
   const boundary = '{"type":"system","subtype":"compact_boundary"}\n';
@@ -233,4 +235,33 @@ void test("oversize plans report the capsule size limit without publishing a par
   assert.doesNotMatch(warning, pythonRegex("run orch plan-check --multi-item"));
   assert.match(warning, pythonRegex("^action: .*40 KiB.*capsule", "m"));
   assert.equal(existsSync(box.capsuleDir), false);
+});
+
+void test("Stop refreshes a large transcript whose tail cannot establish the call count", (t) => {
+  const box = fixture(t);
+  const transcript = join(box.home, "large.jsonl");
+  const history = JSON.stringify({ type: "user", text: "x".repeat(340 * 1024) });
+  writeFileSync(transcript, history + "\n" + claudeCalls(1));
+
+  assert.match(box.stop({ transcript_path: transcript }), pythonRegex("action: t3_thread_send"));
+  assert.match(JSON.stringify(box.marker()), pythonRegex('"reason":"threshold_reached"'));
+});
+
+void test("board refreshes from environment token telemetry without a call count", (t) => {
+  const box = fixture(t);
+  const output = box.board({ AO_CONTEXT_TOKENS: "200000", AO_CONTEXT_PROVIDER: "claude" });
+
+  assert.match(output, pythonRegex("^action: t3_thread_send", "m"));
+  assert.match(JSON.stringify(box.marker()), pythonRegex('"reason":"threshold_reached"'));
+});
+
+void test("a new transcript refreshes independently on the same thread", (t) => {
+  const box = fixture(t);
+  for (const name of ["session-1.jsonl", "session-2.jsonl"]) {
+    const transcript = join(box.home, name);
+    writeFileSync(transcript, claudeCalls(25));
+    assert.match(box.stop({ transcript_path: transcript }), pythonRegex("action: t3_thread_send"));
+    assert.equal(box.stop({ transcript_path: transcript }), "{}\n");
+  }
+  assert.equal(readdirSync(box.capsuleDir).length, 2);
 });
