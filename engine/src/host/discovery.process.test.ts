@@ -141,6 +141,13 @@ void test("F8: FIFO is stat'd before open and never opened in cache reader or @f
         env: {},
       },
     );
-    assert.deepEqual(res, { kind: "defer", reason: "discovery file is special or oversized" });
+    assert.deepEqual(res, {
+      kind: "handled",
+      exitCode: 1,
+      stdout:
+        `error: --available file ${fifo} cannot be read safely\n` +
+        "action: provide a readable regular --available file of at most 1 MiB and rerun the command\n",
+      stderr: "",
+    });
   });
 });
