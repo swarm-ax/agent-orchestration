@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
   cpSync,
+  globSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -134,10 +135,14 @@ void test("exemptions suppress only matching findings and warn when invalid or s
   writeFileSync(join(fragments, "valid.json"), JSON.stringify(item));
   writeFileSync(join(fragments, "stale.json"), JSON.stringify({ ...item, line: 2 }));
   writeFileSync(join(fragments, "invalid.json"), "{}");
-  const result = spawnSync(process.execPath, ["tooling/test-timing/lint.ts"], {
-    cwd: dir,
-    encoding: "utf8",
-  });
+  const result = spawnSync(
+    process.execPath,
+    ["tooling/test-timing/lint.ts", "exempt.test.ts", "unmatched.test.ts"],
+    {
+      cwd: dir,
+      encoding: "utf8",
+    },
+  );
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stderr, /unmatched\.test\.ts:1: test-timing\(no-real-time-sleeps\)/u);
   assert.doesNotMatch(result.stderr, /exempt\.test\.ts:1/u);
@@ -160,14 +165,18 @@ void test("no-fixed-dev-shm rejects hardcoded literals outside allowlist and all
   write("src/slice-router/shadow.test.ts", `const p = "${shm}/ao-none";\nvoid p;\n`);
   write(
     "src/commands/landing/forge/gh-path.process.test.ts",
-    `const p = "${shm}/gh-input-";\nvoid p;\n`,
+    `import test from "node:test"; const p = "${shm}/gh-input-"; test("fixture", () => void p);\n`,
   );
   write("src/comment-only.test.ts", `// TMPDIR=${shm}\n/* ${shm} */\nexport const ok = 1;\n`);
   write("src/suffix-safe.test.ts", `const p = "${shm}-backup";\nvoid p;\n`);
-  const allowedRun = spawnSync(process.execPath, ["tooling/test-timing/lint.ts"], {
-    cwd: dir,
-    encoding: "utf8",
-  });
+  const allowedRun = spawnSync(
+    process.execPath,
+    ["tooling/test-timing/lint.ts", ...globSync("src/**/*.test.ts", { cwd: dir })],
+    {
+      cwd: dir,
+      encoding: "utf8",
+    },
+  );
   assert.equal(allowedRun.status, 0, allowedRun.stderr);
   assert.doesNotMatch(allowedRun.stderr, /no-fixed-dev-shm/u);
 
@@ -185,10 +194,14 @@ void test("no-fixed-dev-shm rejects hardcoded literals outside allowlist and all
     "src/eslint-disable.test.ts",
     `// eslint-disable-next-line test-timing/no-fixed-dev-shm\nconst p = "${shm}/ao-disable-2";\nvoid p;\n`,
   );
-  const badRun = spawnSync(process.execPath, ["tooling/test-timing/lint.ts"], {
-    cwd: dir,
-    encoding: "utf8",
-  });
+  const badRun = spawnSync(
+    process.execPath,
+    ["tooling/test-timing/lint.ts", ...globSync("src/**/*.test.ts", { cwd: dir })],
+    {
+      cwd: dir,
+      encoding: "utf8",
+    },
+  );
   assert.equal(badRun.status, 1, badRun.stdout + badRun.stderr);
   for (const [file, line] of [
     ["src/bad.test.ts", 1],

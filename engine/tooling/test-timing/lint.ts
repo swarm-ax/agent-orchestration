@@ -45,7 +45,11 @@ const DEV_SHM_ALLOWLIST = new Set([
   "tooling/tests/scratch-place.test.ts",
 ]);
 
-const files = globSync("**/*.test.ts", { exclude: ["**/node_modules/**"] }).sort();
+const explicitFiles = process.argv.slice(2);
+const files =
+  explicitFiles.length > 0
+    ? explicitFiles
+    : globSync("**/*.test.ts", { exclude: ["**/node_modules/**"] }).sort();
 const fragments = globSync("tooling/test-timing/exemptions/**/*.json").sort();
 type Exemption = {
   path: string;
@@ -165,4 +169,5 @@ if (files.length) {
   }
 }
 
-if (runEmptyProcessGuard() !== 0) process.exitCode = 1;
+if (runEmptyProcessGuard(explicitFiles.length > 0 ? explicitFiles : undefined) !== 0)
+  process.exitCode = 1;

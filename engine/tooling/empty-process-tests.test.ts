@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -36,9 +36,31 @@ void test("guard checks newly added committed, staged and untracked process file
     "engine/new.process.test.ts",
     "engine/staged.process.test.ts",
   ]);
+  assert.equal(checkProcessTests(addedProcessTests(base, root).map((file) => join(root, file))), 1);
   git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "added");
   assert.deepEqual(addedProcessTests(base, root), [
     "engine/new.process.test.ts",
     "engine/staged.process.test.ts",
   ]);
+});
+
+void test("explicit files are checked without git or a candidate base", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "ao-explicit-process-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "example.process.test.ts");
+  const module = new URL("./empty-process-tests.ts", import.meta.url).href;
+  const run = () =>
+    spawnSync(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `import {runEmptyProcessGuard} from ${JSON.stringify(module)}; process.exitCode = runEmptyProcessGuard([${JSON.stringify(file)}]);`,
+      ],
+      { cwd: dir, env: { ...process.env, CANDIDATE_BASE: "", PATH: dir }, encoding: "utf8" },
+    );
+  writeFileSync(file, "export const helper = 1;\n");
+  assert.equal(run().status, 1);
+  writeFileSync(file, 'import test from "node:test"; test("ok", () => {});\n');
+  assert.equal(run().status, 0);
 });

@@ -46,8 +46,12 @@ export function checkProcessTests(files: readonly string[]): number {
   return result.status ?? 1;
 }
 
-export function runEmptyProcessGuard(): number {
+export function runEmptyProcessGuard(files?: readonly string[]): number {
   try {
+    if (files !== undefined)
+      return checkProcessTests(
+        files.filter((file) => file.endsWith(".process.test.ts")).map((file) => resolve(file)),
+      );
     const configuredBase = process.env.CANDIDATE_BASE?.trim() ?? "";
     return checkProcessTests(
       addedProcessTests(configuredBase === "" ? "origin/main" : configuredBase),
