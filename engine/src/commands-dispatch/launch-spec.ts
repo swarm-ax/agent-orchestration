@@ -21,7 +21,7 @@ export type LaunchRubric = {
   coordination: number;
 };
 
-export type LaunchWorkspace = {
+type LaunchWorkspace = {
   strategy: "root" | "worktree" | "existing_worktree";
   present: boolean;
   base?: string;

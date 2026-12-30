@@ -127,7 +127,7 @@ function followupTargets(
   for (const entry of due) {
     const text = followupField(entry, "ref");
     const id = followupField(entry, "thread");
-    if (matchingPauseScope(plan, layout, only, text, id, snapshot) === undefined) continue;
+    if (matchingPauseScope(plan, layout, only, text, id, () => snapshot) === undefined) continue;
     const kind = entry.has("kind") ? followupField(entry, "kind") : "review";
     targets.push(
       `followup due: [${kind}] ${shown(text, 100)}` +

@@ -19,7 +19,16 @@ function gate(t: Target, reason?: string, manual?: string) {
       (r): PyJson =>
         new Map<string, PyJson>(
           Object.entries(r).flatMap(([key, value]): [string, PyJson][] =>
-            value === undefined ? [] : [[key, value]],
+            value === undefined
+              ? []
+              : [
+                  [
+                    key,
+                    typeof value === "object"
+                      ? new Map<string, PyJson>(Object.entries(value))
+                      : value,
+                  ],
+                ],
           ),
         ),
     );

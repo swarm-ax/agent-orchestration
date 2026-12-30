@@ -182,7 +182,7 @@ const cases: Spec[] = [
   { name: "another folder beside the default", args: ["--plans-dir", "nowhere"], defers: true },
   { name: "plans folder that is a file", args: ["--plans-dir", "file"], defers: true },
   { name: "conversation state without alerts", args: SOON, files: state(IDLE) },
-  { name: "conversation alerts", args: SOON, files: state('{"alerts": [1]}'), defers: true },
+  { name: "conversation alerts", args: SOON, files: state('{"alerts": [1]}') },
   { name: "nudge offer", args: LATER },
   { name: "JSON", args: ["--json", ...SOON] },
   { name: "JSON exceptions", args: ["--json", "--exceptions", ...SOON] },
@@ -219,7 +219,6 @@ const cases: Spec[] = [
     name: "conversation state without an offset",
     args: SOON,
     files: state('{"alerts": [], "observed_at": "2026-03-04T00:00:00"}'),
-    defers: true,
   },
   {
     name: "a close date in year 0",

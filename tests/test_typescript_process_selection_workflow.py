@@ -84,7 +84,7 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
         )
         self.assertIn("timeout-minutes: 15\n", queue_process)
         self.assertIn(
-            '    strategy:\n      fail-fast: true\n      matrix:\n        shard: ["1/8", "2/8", "3/8", "4/8", "5/8", "6/8", "7/8", "8/8"]\n',
+            '    strategy:\n      fail-fast: true\n      matrix:\n        shard: ["1/12", "2/12", "3/12", "4/12", "5/12", "6/12", "7/12", "8/12", "9/12", "10/12", "11/12", "12/12"]\n',
             queue_process,
         )
         self.assertIn("defaults: *engine-defaults\n", queue_process)
@@ -238,12 +238,24 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
             ("pull_request", "", "false", ok_pr_ran),
             ("pull_request", full_shards, "", ok_pr_ran),
             ("pull_request", '["1/4","2/4"]', "false", ok_pr_ran),
-            ("pull_request", '["1/5","2/5","3/5","4/5","5/5"]', "false", ok_pr_ran),
+            ("pull_request", json.dumps([f"{i}/9" for i in range(1, 10)]), "false", ok_pr_ran),
+            ("pull_request", json.dumps([f"{i}/12" for i in range(1, 13)]), "false", ok_pr_ran),
+            ("merge_group", json.dumps([f"{i}/13" for i in range(1, 14)]), "true", ok_queue_ran),
             ("pull_request", "[1,2]", "false", ok_pr_ran),
+            ("pull_request", '[] ["1/1"]', "false", ok_pr_ran),
             ("pull_request", "not-json", "false", ok_pr_ran),
         ):
             with self.subTest(rejected=(event, shards, full)):
                 self.assertNotEqual(self.run_aggregate(event, shards, full, results).returncode, 0)
+
+        for event, shards, full, results in (
+            ("pull_request", json.dumps([f"{i}/8" for i in range(1, 9)]), "true", ok_pr_ran),
+            ("merge_group", json.dumps([f"{i}/8" for i in range(1, 9)]), "true", ok_queue_ran),
+            ("merge_group", json.dumps([f"{i}/12" for i in range(1, 13)]), "true", ok_queue_ran),
+        ):
+            with self.subTest(accepted=(event, shards, full)):
+                checked = self.run_aggregate(event, shards, full, results)
+                self.assertEqual(checked.returncode, 0, checked.stderr)
 
     @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "requires bash and jq from the workflow runner")
     def test_queue_aggregator_fails_when_process_queue_or_unit_is_skipped_cancelled_or_failed(self):

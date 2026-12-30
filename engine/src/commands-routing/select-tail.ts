@@ -63,6 +63,8 @@ function selectOutcomeInvalidates(row: TailRow, hasCooldown?: boolean): boolean 
 }
 
 export function selectInvalidates(t: SelectTailTarget): TailInvalidates {
+  // The readers cannot classify an appended row against a non-numeric claim yet.
+  if (t.item?.claimItem !== undefined) return () => true;
   const targetRepos = [...new Set([t.repo, t.rawRepo ?? ""].filter((r) => r !== ""))];
   if (targetRepos.length === 0) return () => true;
   const base = createInvalidates({

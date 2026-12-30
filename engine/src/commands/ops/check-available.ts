@@ -1,6 +1,6 @@
 // Inline discovery notes from check_available_notes, for assets with unambiguous aliases and no
 // harness overlays. The effective view keeps the offered provider spelling in this case.
-import { pyRepr } from "../../core/entry.ts";
+import { preference, pyRepr } from "../../core/entry.ts";
 import { strip, type YamlMap, type YamlValue } from "../../core/yaml.ts";
 import { HARNESS_ID, PROVIDER_ID } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
@@ -10,10 +10,9 @@ import {
   modelNames,
   type CatalogModel,
 } from "../../reviewer-selection/catalog.ts";
-import { pools } from "../../reviewer-selection/exposed.ts";
-import { resolver, type Resolve } from "../../reviewer-selection/resolve.ts";
-import { norm } from "../../reviewer-selection/text.ts";
+import { avoidMatch, norm, pools, resolver, type Resolve } from "../../reviewer-selection/entry.ts";
 import { deferNow } from "../selection/types.ts";
+import { calendar } from "./check-local.ts";
 
 export {
   discoveryDriftLines,
@@ -130,15 +129,122 @@ function badPair(
   return joined && !resolve(model, true, true).some(Boolean);
 }
 
-function guardHygiene(model: CatalogModel, providers: readonly YamlMap[], key: string): void {
-  const nonRatedSource = model.get("rating") !== "rated" && model.has("source");
-  const metered =
-    model.get("pay_per_use") === true ||
-    providers.some(
-      (row) => row.get("pay_per_use") === true && norm(keyText(row.get("id")) ?? "") === key,
-    );
-  if (nonRatedSource || (metered && !model.has("usage_usd_per_million")))
-    deferNow("availability-dependent catalog hygiene needs Python");
+function staleWarnings(
+  active: ReadonlySet<CatalogModel>,
+  catalog: YamlMap,
+  assets: YamlMap,
+  day: number,
+  full: boolean,
+): string[] {
+  const days = preference(assets, "catalog.stale_days") ?? 90;
+  const versions = catalog.get("index_versions");
+  if (typeof days !== "number" || days <= 0 || !(versions instanceof Map)) return [];
+  const sources = new Map<string, string[]>();
+  for (const model of active) {
+    const source = keyText(model.get("source"));
+    if (source === undefined || source === "") continue;
+    const ids = sources.get(source) ?? [];
+    ids.push(keyText(model.get("id")) ?? "");
+    sources.set(source, ids);
+  }
+  const warnings: string[] = [];
+  for (const source of [...sources.keys()].sort()) {
+    const meta = versions.get(source);
+    if (!(meta instanceof Map)) continue;
+    const ids = (sources.get(source) ?? []).toSorted();
+    const label = `${String(ids.length)} active model(s): ${(full ? ids : capped(ids)).join(", ")}`;
+    const raw = meta.get("retrieved");
+    const retrieved = calendar(raw);
+    const field = `index_versions.${source}.retrieved in catalog.yaml`;
+    if (retrieved === undefined) {
+      warnings.push(
+        `catalog index source ${source} lacks a valid retrieved YYYY-MM-DD date (${label}); update ${field}`,
+      );
+      continue;
+    }
+    const age = Math.floor((day - retrieved) / 86_400_000);
+    if (age > days)
+      warnings.push(
+        `catalog index source ${source} retrieved ${keyText(raw) ?? ""} is ${String(age)}d old (>${String(days)}d; ${label}); refresh ${field} or set preferences.catalog.stale_days: 0`,
+      );
+  }
+  return warnings;
+}
+
+function configuredMetered(providers: readonly YamlMap[]): string[] {
+  const names: string[] = [];
+  for (const pool of providers) {
+    if (pool.get("policy") === "avoid") continue;
+    const groups = pool.get("groups");
+    for (const group of Array.isArray(groups) ? groups : []) {
+      if (!(group instanceof Map) || group.get("policy") === "avoid") continue;
+      const models = group.get("models");
+      if (Array.isArray(models)) {
+        for (const name of models) if (typeof name === "string" && name !== "") names.push(name);
+      } else {
+        const name = group.get("name");
+        if (typeof name === "string" && name !== "") names.push(name);
+      }
+    }
+    const efforts = pool.get("model_efforts");
+    if (efforts instanceof Map) names.push(...efforts.keys());
+  }
+  return names;
+}
+
+/** Active index sources and price coverage use the catalog resolver without provider suffixes. */
+export function catalogHygiene(
+  pairs: readonly string[] | undefined,
+  assets: YamlMap,
+  catalog: YamlMap,
+  day: number,
+  full: boolean,
+): string[] {
+  const models = catalogModels(catalog);
+  const resolve = resolver(catalog);
+  const avoid = avoidMatch(assets, resolve);
+  const metered = pools(assets).filter((row) => row.get("pay_per_use") === true);
+  const active = new Set<CatalogModel>();
+  const missing = new Set<string>();
+  const record = (model: CatalogModel, raw: string, enabled: boolean): void => {
+    const id = keyText(model.get("id")) ?? "";
+    if (enabled && !avoid(raw) && !avoid(id) && !model.has("usage_usd_per_million"))
+      missing.add(id);
+  };
+  if (pairs !== undefined && pairs.length > 0) {
+    const names = new Set(models.flatMap(modelNames).map(norm));
+    const providers = new Set(metered.map((pool) => norm(keyText(pool.get("id")) ?? "")));
+    for (const pair of pairs) {
+      const at = pair.indexOf(":");
+      const provider = at < 0 ? "" : pair.slice(0, at);
+      const raw = pair.slice(at + 1);
+      if (badPair(pair, provider, strip(raw), names, resolve)) continue;
+      const model = resolve(raw, true, true)[0];
+      if (model === undefined || avoid(raw) || avoid(keyText(model.get("id")) ?? "")) continue;
+      active.add(model);
+      record(model, raw, model.get("pay_per_use") === true || providers.has(norm(provider)));
+    }
+  } else {
+    for (const model of models) {
+      const id = keyText(model.get("id")) ?? "";
+      if (avoid(id)) continue;
+      if (model.get("rating") === "rated" && model.has("source")) active.add(model);
+      record(model, id, model.get("pay_per_use") === true);
+    }
+    for (const raw of configuredMetered(metered)) {
+      const model = resolve(raw, true, true)[0];
+      if (model !== undefined) record(model, raw, true);
+    }
+  }
+  return [
+    ...staleWarnings(active, catalog, assets, day, full),
+    ...[...missing]
+      .sort()
+      .map(
+        (id) =>
+          `pay_per_use model ${id} lacks usage_usd_per_million; add usage_usd_per_million to ${id} in catalog.local.yaml or catalog.yaml`,
+      ),
+  ];
 }
 
 export const availablePairs = (raw: string): string[] => raw.split(",").map(strip).filter(Boolean);
@@ -183,7 +289,6 @@ export function availabilityLines(
     const seen = offered.get(key) ?? new Set<string>();
     seen.add(norm(keyText(model?.get("id")) ?? mid));
     offered.set(key, seen);
-    if (model !== undefined) guardHygiene(model, providers, key);
   }
   for (const row of providers) {
     const id = keyText(row.get("id")) ?? "";
