@@ -43,6 +43,12 @@ function briefPath(text: string): string {
   return root + parts.join("/") || ".";
 }
 
+function isContinuation(byte: number, start: number | undefined): boolean {
+  const min = start === 0xe0 ? 0xa0 : start === 0xf0 ? 0x90 : 0x80;
+  const max = start === 0xed ? 0x9f : start === 0xf4 ? 0x8f : 0xbf;
+  return byte >= min && byte <= max;
+}
+
 // The fatal decoder confirms there is an invalid sequence. Locate it to match UnicodeDecodeError.
 function invalidUtf8(bytes: Buffer): string {
   for (let at = 0; at < bytes.length;) {
@@ -62,10 +68,7 @@ function invalidUtf8(bytes: Buffer): string {
           why = "unexpected end of data";
           break;
         }
-        const first = end === at + 1;
-        const min = first && start === 0xe0 ? 0xa0 : first && start === 0xf0 ? 0x90 : 0x80;
-        const max = first && start === 0xed ? 0x9f : first && start === 0xf4 ? 0x8f : 0xbf;
-        if (next < min || next > max) break;
+        if (!isContinuation(next, end === at + 1 ? start : undefined)) break;
       }
       if (end === at + width) {
         at = end;

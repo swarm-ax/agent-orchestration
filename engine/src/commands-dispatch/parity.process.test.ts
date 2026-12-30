@@ -231,6 +231,12 @@ const cases: Case[] = [
   launch("check-brief invalid UTF-8", ["--check-brief", "b.txt"], {
     files: { "b.txt": Uint8Array.from([71, 79, 65, 76, 58, 32, 255, 10]) },
   }),
+  launch("check-brief truncated UTF-8", ["--check-brief", "b.txt"], {
+    files: { "b.txt": Uint8Array.from([71, 79, 65, 76, 58, 32, 0xf0, 0x9f]) },
+  }),
+  launch("check-brief invalid UTF-8 continuation", ["--check-brief", "b.txt"], {
+    files: { "b.txt": Uint8Array.from([71, 79, 65, 76, 58, 32, 0xf0, 0x9f, 65]) },
+  }),
   launch("check-brief path Python normalizes", ["--check-brief", "./b.txt"], {
     files: { "b.txt": partial },
   }),

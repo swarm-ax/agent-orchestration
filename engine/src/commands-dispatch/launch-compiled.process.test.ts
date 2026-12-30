@@ -104,6 +104,15 @@ function histories() {
     ].join("\n"),
   ];
 }
+const coordinatorEnv: Readonly<Record<string, Record<string, string>>> = {
+  "T3 coordinator": { T3CODE_THREAD_ID: " thread-t3 ", CODEX_THREAD_ID: "thread-codex" },
+  "Codex coordinator": {
+    T3CODE_THREAD_ID: "ignored-t3",
+    CODEX_THREAD_ID: "thread-codex",
+    AGENT_ORCHESTRATION_HARNESS: "codex",
+  },
+  "invalid coordinator": { T3CODE_THREAD_ID: "bad thread", CODEX_THREAD_ID: "thread-codex" },
+};
 for (const variant of [
   "empty",
   "findings",
@@ -121,17 +130,8 @@ for (const variant of [
   await test("compiled launch matches Python including payload and receipt: " + variant, (t) => {
     const ctx = box(t);
     const { cwd, file } = ctx;
-    const env: Record<string, string | undefined> = { ...ctx.env, AO_ENGINE: "python" };
+    const env = { ...ctx.env, AO_ENGINE: "python", ...coordinatorEnv[variant] };
     const payload = variant === "text harness" ? join(cwd, "task.payload.txt") : ctx.payload;
-    if (variant === "T3 coordinator" || variant === "invalid coordinator") {
-      env.T3CODE_THREAD_ID = variant === "T3 coordinator" ? " thread-t3 " : "bad thread";
-      env.CODEX_THREAD_ID = "thread-codex";
-    }
-    if (variant === "Codex coordinator") {
-      env.T3CODE_THREAD_ID = "ignored-t3";
-      env.CODEX_THREAD_ID = "thread-codex";
-      env.AGENT_ORCHESTRATION_HARNESS = "codex";
-    }
     if (variant === "subdirectory") {
       assert.equal(spawnSync("git", ["init", "-q"], { cwd, env }).status, 0);
       mkdirSync(join(cwd, "sub"));
