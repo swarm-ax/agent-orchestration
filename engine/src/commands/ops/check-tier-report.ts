@@ -3,7 +3,8 @@ import { basename } from "node:path";
 import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { preference } from "../../core/assets.ts";
 import { strip, type YamlMap, type YamlValue } from "../../core/yaml.ts";
-import { effectiveAssets } from "../../host/harness-view.ts";
+import { effectiveAssets, type HarnessAssets } from "../../host/harness-view.ts";
+import { openThread } from "../../host/thread.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { casefold } from "../../plan-catalog/states.ts";
 import { approvalExpiry } from "../../reviewer-selection/quota.ts";
@@ -40,11 +41,11 @@ export type DefaultTier = {
   tier: string;
 };
 
-export function tierPool(
-  assets: YamlMap,
-  provider: string,
-  view = effectiveAssets(assets, undefined),
-): YamlMap | undefined {
+export function tierView(ctx: Parameters<typeof openThread>[0], assets: YamlMap): HarnessAssets {
+  return effectiveAssets(assets, openThread(ctx).harness);
+}
+
+export function tierPool(view: HarnessAssets, provider: string): YamlMap | undefined {
   const canonical = view.canonicalProvider(provider);
   const rows = view.assets.get("providers");
   const pool = Array.isArray(rows)
@@ -117,20 +118,19 @@ export function capped(lines: string[], full: boolean): string[] {
 
 export function tierReport(
   defaults: readonly DefaultTier[],
-  assets: YamlMap,
+  view: HarnessAssets,
   now: number,
   full: boolean,
 ): { notes: string[]; actions: string[] } | undefined {
   if (defaults.length === 0) return { notes: [], actions: [] };
-  const view = effectiveAssets(assets, undefined);
   const canonicalProvider = (id: string) => view.canonicalProvider(id);
   const notes = new Set<string>();
   const actions = new Set<string>();
   for (const setting of defaults) {
     const { provider } = setting;
-    const pool = tierPool(assets, provider, view);
+    const pool = tierPool(view, provider);
     const standing = pool?.get("service_tier") === "fast" ? 1 : 0;
-    const grants = grantsFor(assets, provider, now, canonicalProvider);
+    const grants = grantsFor(view.assets, provider, now, canonicalProvider);
     if (grants === undefined) return undefined;
     const line = tierLine(setting, standing, grants);
     if (line.note !== undefined) notes.add(line.note);

@@ -22,9 +22,15 @@ import {
 } from "../selection/policy-diagnostics.ts";
 import { deferNow } from "../selection/types.ts";
 import { codexDefault } from "./check-codex-config.ts";
-import { capped, standardTier, tierPool, tierReport, type DefaultTier } from "./check-tier-report.ts";
-import { fromCwd, readIfPresent } from "./files.ts";
-import type { OpsContext } from "./result.ts";
+import {
+  capped,
+  standardTier,
+  tierPool,
+  tierReport,
+  tierView,
+  type DefaultTier,
+} from "./check-tier-report.ts";
+import { fromCwd, readIfPresent, type OpsContext } from "./files.ts";
 
 const MAX = 1 << 20;
 const set = (value: string | undefined) => (value === "" ? undefined : value);
@@ -228,8 +234,12 @@ function accountFiles(
   return { claude, codex };
 }
 
-function accountDefaults(ctx: OpsContext, assets: YamlMap, catalog: YamlMap): DefaultTier[] | null {
-  const providers = assets.get("providers");
+function accountDefaults(
+  ctx: OpsContext,
+  view: ReturnType<typeof tierView>,
+  catalog: YamlMap,
+): DefaultTier[] | null {
+  const providers = view.assets.get("providers");
   const pools = Array.isArray(providers) ? providers : [];
   const files = accountFiles(ctx, pools);
   if (files === null) return null;
@@ -244,7 +254,7 @@ function accountDefaults(ctx: OpsContext, assets: YamlMap, catalog: YamlMap): De
     accounts.push({
       path,
       provider: kind,
-      pool: tierPool(assets, kind),
+      pool: tierPool(view, kind),
     });
   }
   const defaults: DefaultTier[] = [];
@@ -286,13 +296,15 @@ function claudeDefault(
 
 export function accountTierReport(
   ctx: OpsContext,
+  assetsPath: string,
   assets: YamlMap,
   catalog: YamlMap,
   now: number,
   full: boolean,
 ): ReturnType<typeof tierReport> {
-  const defaults = accountDefaults(ctx, assets, catalog);
-  return defaults === null ? undefined : tierReport(defaults, assets, now, full);
+  const view = tierView({ cwd: ctx.cwd, assetsPath, env: ctx.env }, assets);
+  const defaults = accountDefaults(ctx, view, catalog);
+  return defaults === null ? undefined : tierReport(defaults, view, now, full);
 }
 
 const STAMP = pythonRegex(String.raw`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?(Z|\+00:00)\Z`);

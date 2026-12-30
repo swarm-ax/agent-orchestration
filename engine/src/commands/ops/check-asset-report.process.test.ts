@@ -29,6 +29,15 @@ const providers = (...rows: string[]): Partial<Case> =>
 const handled = (name: string, extra: Partial<Case>): Case => ({ name, ...extra });
 
 const cases: Case[] = [
+  handled("a different harness cannot supply standard tiers via a scoped alias", {
+    args: ["--assets", "a.yaml", "--catalog", "catalog.yaml"],
+    env: { AGENT_ORCHESTRATION_HARNESS: "t3" },
+    files: {
+      "work/a.yaml": "providers: [{id: custom, aliases: {codex: [claude]}}]\n",
+      "work/catalog.yaml": "quirks: {custom: {standard_service_tiers: [fast]}}\nmodels: []\n",
+      "home/.claude/settings.json": '{"fastMode":true}',
+    },
+  }),
   handled("default Codex account uses the canonical pool's standard tiers", {
     args: ["--assets", "a.yaml", "--catalog", "catalog.yaml"],
     files: {
@@ -218,6 +227,53 @@ for (const spec of cases) {
         stdout: run.stdout,
         stderr: run.stderr,
       });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+for (const backend of ["claude", "codex"]) {
+  await test(`check respects harness-scoped ${backend} aliases in ts and hybrid`, async () => {
+    const { testCliEntry } = await import("../../../tooling/test-cli-entry.ts");
+    const dir = mkdtempSync(join(tmpdir(), "check-alias-"));
+    try {
+      const claude = backend === "claude";
+      const env = lay(dir, {
+        name: backend,
+        env: claude ? { T3CODE_THREAD_ID: "x" } : { AGENT_ORCHESTRATION_HARNESS: "t3" },
+        files: {
+          "work/a.yaml": `providers: [{id: my-${backend}, service_tier: fast, aliases: {codex: [${backend}]}}]\n`,
+          ...(claude
+            ? { "home/.claude/settings.json": '{"fastMode":true}' }
+            : { "home/.codex/config.toml": 'service_tier = "priority"' }),
+        },
+      });
+      const cwd = join(dir, "work");
+      const args = ["check", "--assets", "a.yaml"];
+      const options = { cwd, encoding: "utf8", timeout: 30000 } as const;
+      const python = spawnSync("python3", ["-I", orch, ...args], {
+        ...options,
+        env: { ...env, _AO_HANDED_OFF: "1" },
+      });
+      assert.ok(python.stdout.includes(`unapproved fast tier for ${backend}`), python.stdout);
+      for (const engine of ["ts", "hybrid"]) {
+        const cli = spawnSync(process.execPath, [testCliEntry(), ...args], {
+          ...options,
+          env: {
+            ...env,
+            AO_ENGINE: engine,
+            AO_PYTHON_CLI: orch,
+            AO_HARNESS_DISCOVERY_FILE: "export.json",
+            PATH: "",
+          },
+        });
+        assert.deepEqual(
+          [cli.status, cli.stdout, cli.stderr],
+          [python.status, python.stdout, python.stderr],
+          engine,
+        );
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
