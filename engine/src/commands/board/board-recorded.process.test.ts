@@ -130,6 +130,53 @@ const tied =
   "preferences: {board: {state_prefixes: {done: ['fix  up'], in-progress: ['fix up']}}}\n";
 
 const recorded: Spec[] = [
+  {
+    name: "non-finite and malformed decision cells",
+    plans: {
+      "a.md": decided([
+        asks("a1", { decisions: "[NaN]" }),
+        asks("a2", { decisions: "[Infinity]" }),
+      ]),
+    },
+  },
+  ...["NaN", "Infinity", "-Infinity", "-0.0", "1e400"].map((value) => ({
+    name: `decision metadata ${value}`,
+    plans: {
+      "a.md": decided([
+        asks("a1", {
+          decisions: `[{"at":"2026-03-01T10:00:00Z","text":"Sí 🌍","question":"pick one","extra":${value}}]`,
+        }),
+      ]),
+    },
+    python: "apply:",
+  })),
+  {
+    name: "reject a decision with non-finite metadata by its Python digest",
+    plans: {
+      "a.md": decided([
+        asks("a1", {
+          decisions:
+            '[{"at":"2026-03-01T10:00:00Z","text":"Sí 🌍","question":"pick one","extra":NaN}]',
+          rejected: JSON.stringify([
+            createHash("sha256")
+              .update(
+                '["a1", {"at": "2026-03-01T10:00:00Z", "extra": NaN, "question": "pick one", "text": "Sí 🌍"}]',
+              )
+              .digest("hex"),
+          ]),
+        }),
+      ]),
+    },
+  },
+  ...["NaN", "Infinity", "-Infinity", "-0.0"].map((value) => ({
+    name: `JSON decision metadata ${value}`,
+    args: ["--json"],
+    plans: {
+      "a.md": decided([
+        asks("a1", { decisions: `[{"at":"2026-03-01T10:00:00Z","text":"ok","extra":${value}}]` }),
+      ]),
+    },
+  })),
   { name: "recorded answers", plans: answered, python: "\napply: " },
   { name: "recorded answers, full", plans: answered, args: ["--full"], python: "earlier decision" },
   {
@@ -173,11 +220,6 @@ const recorded: Spec[] = [
 ];
 
 const unported: Spec[] = [
-  {
-    name: "a decision cell only Python parses",
-    plans: { "a.md": decided([asks("a1", { decisions: "[NaN]" })]) },
-    defers: "decision cell needs Python",
-  },
   {
     name: "a ref batch size",
     assets: "preferences: {board: {forge_batch_size: 2}}\n",

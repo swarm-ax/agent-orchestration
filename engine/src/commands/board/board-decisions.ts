@@ -16,7 +16,7 @@ import {
   type PyObject,
 } from "../landing/forge/py-json.ts";
 import { deferNow } from "../selection/types.ts";
-import { BATCH, NONFINITE, seconds, type Plan, type Row } from "./board-plans.ts";
+import { BATCH, seconds, type Plan, type Row } from "./board-plans.ts";
 
 export { withProposal, type Proposal } from "./board-proposal.ts";
 
@@ -85,7 +85,6 @@ export function decisionMatches(
 
 /** A cell as `json.loads` reads it (preserving ints vs floats and dict order); undefined where it raises. */
 function load(cell: string): PyJson | undefined {
-  if (NONFINITE.test(cell)) return deferNow("decision cell needs Python");
   try {
     return pyJsonLoads(cell, false, true);
   } catch (error) {
@@ -150,6 +149,7 @@ function pyJsonString(text: string): string {
 function pyJsonSorted(value: PyJson): string {
   if (value === null || typeof value === "boolean") return JSON.stringify(value);
   if (typeof value === "number") return String(value);
+  if (value instanceof PyFloat && !Number.isFinite(value.value)) return String(value.value);
   if (value instanceof PyInt || value instanceof PyFloat) return value.toString();
   if (typeof value === "string") return pyJsonString(value);
   if (isList(value)) return `[${value.map(pyJsonSorted).join(", ")}]`;

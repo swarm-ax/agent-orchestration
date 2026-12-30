@@ -21,7 +21,7 @@ import { STATE } from "./state.ts";
 const CONVERSATION_STATE_NOTE =
   "conversation state unreadable; restore it and rerun tick --snapshot";
 
-const OFFSET = pythonRegex(String.raw`(?:Z|[+-][0-9]{2}:[0-9]{2})\Z`);
+const OFFSET = pythonRegex(String.raw`(?:Z|[+-][0-9]{2}(?::?[0-9]{2})?)\Z`);
 const ITEM_ID = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z`);
 const CONVERSATION_ALERTS = new Set([
   "stalled",
