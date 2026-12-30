@@ -196,6 +196,8 @@ export type Accepted = {
   bound?: BoundSelect;
   /** Total `select` rows sharing `run_id` with this receipt. */
   selectCount: number;
+  /** `row.exact_shorthand` was inferred by `withBareNumber`, not read from the ledger. */
+  bareNumber: boolean;
 };
 
 function lookup(
@@ -313,15 +315,8 @@ export function readReceipt(
   if (!isRunId(input.selection)) return badSelection;
   if (view.malformed === 2) deferNow("ledger line needs Python");
   const found = lookup(view.entries, input.selection, () => ttlHours(assets), nowMicros);
-  return typeof found === "string"
-    ? found
-    : {
-        ...found,
-        row: withBareNumber(found.row, input.ref),
-        assets,
-        assetsPath,
-        ledger,
-        view,
-        journal,
-      };
+  if (typeof found === "string") return found;
+  const row = withBareNumber(found.row, input.ref);
+  const bareNumber = row !== found.row;
+  return { ...found, row, bareNumber, assets, assetsPath, ledger, view, journal };
 }

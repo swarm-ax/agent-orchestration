@@ -10,7 +10,7 @@ const BARE_NUMBER = pythonRegex(String.raw`^[1-9][0-9]{0,8}\Z`);
 type Row = Readonly<Record<string, unknown>>;
 
 /** Whether the row names a bare number under the exact identity that select gives one. */
-export const isBareNumberRow = (row: Row): boolean =>
+const isBareNumberRow = (row: Row): boolean =>
   typeof row.ref === "string" &&
   BARE_NUMBER.test(row.ref) &&
   sameIdentity(row.ref_identity, unverified(row.ref));

@@ -13,7 +13,7 @@ import {
   watchDispatchGit,
   withoutPython,
 } from "./dispatch-ledger.ts";
-import { foreignShorthand, isBareNumberRow, sameCheckoutPath } from "./shorthand-locality.ts";
+import { foreignShorthand, sameCheckoutPath } from "./shorthand-locality.ts";
 import {
   CONTROLS,
   hasParentLink,
@@ -41,6 +41,7 @@ type ScopeReceipt = {
   assets: YamlMap;
   view: DispatchLedgerView;
   journal?: ReadJournal;
+  bareNumber?: boolean;
 };
 
 type ScopeEnv = {
@@ -201,10 +202,11 @@ function scanScopeLedger(
 export const shorthandIdentity = (ref: string): ReturnType<typeof unverified> =>
   unverified(NUMERIC_SHORTHAND.exec(ref)?.[1] ?? "");
 
-function requirePlainShorthand(row: ScopeReceipt["row"], requested: string): void {
+function requirePlainShorthand({ row, bareNumber }: ScopeReceipt, requested: string): void {
   if (row.role !== "orchestrator" && row.ref !== requested) return;
   const ref = row.ref;
-  if (isBareNumberRow(row)) return;
+  // No writer marks a bare number, so a marker read from the ledger stays refused below.
+  if (bareNumber === true) return;
   if (typeof ref !== "string" || !EXACT_SHORTHAND.test(ref) || cleanRef(ref) !== ref)
     defer("unrecognized exact shorthand receipt");
   if (row.ref_identity !== undefined && !sameIdentity(row.ref_identity, shorthandIdentity(ref)))
@@ -240,7 +242,7 @@ function checkShorthandScope(
 ): ShorthandScopeDecision {
   const { row, assets, view } = accepted;
   if (row.exact_shorthand !== true) return { status: "allow" };
-  requirePlainShorthand(row, ref);
+  requirePlainShorthand(accepted, ref);
   if (!PLAIN_REF.test(ref) || FLATTENED_ROUTE.test(ref)) defer("ref spelling needs Python");
   if ((row.base ?? null) !== null || (row.head ?? null) !== null) defer("a final range receipt");
   if (transfersSet(preference(assets, "review.repo_transfers"))) defer("repository transfers");

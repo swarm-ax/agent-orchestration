@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
-import { isBareNumberRow, withBareNumber } from "./bare-number.ts";
+import { withBareNumber } from "./bare-number.ts";
 import { runDispatchCheck } from "./entry.ts";
 import {
   type Case,
@@ -11,6 +12,7 @@ import {
   flags,
   lines,
   receipt,
+  root,
   runCases,
   sandbox,
 } from "./verdict-harness.process.test.ts";
@@ -20,6 +22,23 @@ import {
 const identity = { version: 1, kind: "unverified", item_kind: "unknown", item_id: "12", claim: "" };
 const selection = (over: Fields = {}): Fields =>
   receipt({ ref: "12", role: "implementer", ref_identity: identity, ...over });
+/** What `select` stores for a role: an orchestrator has no complexity or risk. */
+const roleFields = (role: string): Fields =>
+  role === "orchestrator"
+    ? {
+        role,
+        complexity: null,
+        risk: null,
+        rubric: {
+          size: 1,
+          uncertainty: 1,
+          deps: 1,
+          consequences: 1,
+          verification: 1,
+          coordination: 1,
+        },
+      }
+    : { role };
 const beside = (event: string, over: Fields = {}): Fields => ({
   event,
   ts: "2026-03-02T10:00:00+00:00",
@@ -57,16 +76,16 @@ function check(ref: string, ledger: string) {
   }
 }
 
-for (const role of ["implementer", "reviewer"]) {
+for (const role of ["implementer", "reviewer", "orchestrator"]) {
   for (const [name, others] of [
     ["alone", []],
     ["beside a finished row of the item", [beside("complete", { outcome: "ok" })]],
   ] as const) {
     await test(`dispatch-check binds a bare number like its shorthand: ${role} ${name}`, () => {
-      const bare = check("12", lines(selection({ role }), ...others));
+      const bare = check("12", lines(selection(roleFields(role)), ...others));
       const marked = check(
         "#12",
-        lines(selection({ role, ref: "#12", exact_shorthand: true }), ...others),
+        lines(selection({ ...roleFields(role), ref: "#12", exact_shorthand: true }), ...others),
       );
       assert.equal(bare.result.status, "handled", JSON.stringify(bare.result));
       assert.equal(marked.result.status, "handled", JSON.stringify(marked.result));
@@ -132,6 +151,11 @@ await runCases([
   }).map(([name, value]) =>
     refused(`with ${name}`, { ledger: lines(selection({ ref_identity: value })) }),
   ),
+  ...["implementer", "reviewer", "orchestrator"].map((role) =>
+    refused(`with a marker stored in the ledger: ${role}`, {
+      ledger: lines(selection({ ...roleFields(role), exact_shorthand: true })),
+    }),
+  ),
   refused("with a false marker", { ledger: lines(selection({ exact_shorthand: false })) }),
   refused("beside a review round", {
     ledger: lines(selection(), beside("review-round", { round: 1, outcome: "findings" })),
@@ -155,8 +179,45 @@ await test("only the receipt's own bare number is marked", () => {
     const kept = selection(over);
     assert.equal(withBareNumber(kept, ref), kept);
   }
-  const named = (ref: string) => ({ ref, ref_identity: { ...identity, item_id: ref } });
-  assert.equal(isBareNumberRow(named("123456789")), true);
+  const named = (ref: string): Fields =>
+    withBareNumber({ ref, ref_identity: { ...identity, item_id: ref } }, ref);
+  assert.equal(named("123456789").exact_shorthand, true);
   for (const ref of ["0", "012", "1234567890", "#12", "a", ""])
-    assert.equal(isBareNumberRow(named(ref)), false, ref);
+    assert.equal(named(ref).exact_shorthand, undefined, ref);
 });
+
+for (const role of ["implementer", "orchestrator"]) {
+  await test(`the CLI without Python binds a bare number and refuses a stored marker: ${role}`, () => {
+    for (const stored of [false, true]) {
+      const base = realpathSync(mkdtempSync("/tmp/dispatch-bare-cli-"));
+      try {
+        const row = selection({
+          ...roleFields(role),
+          ...(stored ? { exact_shorthand: true } : {}),
+        });
+        const side = sandbox({ name: role, ledger: lines(row) }, base);
+        const { _AO_HANDED_OFF: _handed, ...env } = side.env;
+        const cli = join(root, "engine/src/cli.ts");
+        const run = spawnSync(
+          process.execPath,
+          [cli, "dispatch-check", ...flags({ "--ref": "12" })],
+          {
+            cwd: side.cwd,
+            encoding: "utf8",
+            input: "",
+            timeout: 60_000,
+            env: { ...env, AO_ENGINE: "ts", AO_ALLOW_PYTHON: "0" },
+          },
+        );
+        const output = run.stdout + run.stderr;
+        assert.equal(run.status, stored ? 1 : 0, output);
+        assert.equal(run.stdout.includes("dispatch-check: ok"), !stored, output);
+        if (stored) assert.ok(output.includes("unrecognized exact shorthand receipt"), output);
+        const ledger = readFileSync(join(side.home, "ledger.jsonl"), "utf8");
+        assert.equal(ledger.includes('"worker_run":"run-1"'), !stored);
+      } finally {
+        rmSync(base, { recursive: true, force: true });
+      }
+    }
+  });
+}
