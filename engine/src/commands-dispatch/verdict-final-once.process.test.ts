@@ -289,3 +289,97 @@ await runCases([
     oracleExitCode: 3,
   }),
 ]);
+
+// `review-round --resolves` writes its round again, under the same `run_id`. Each case is a cycle
+// whose rounds Python folds to one row a turn before it counts them or looks for the spend.
+const [one = {}, two = {}, three = {}] = spent;
+const amended = (row: Fields, over: Fields = {}): Fields => ({
+  ...row,
+  resolves: ["run-old"],
+  resolves_added: ["run-old"],
+  resolves_amended_at: "2026-03-01T12:00:00+00:00",
+  ...over,
+});
+const turns = (...rows: Fields[]): string => lines(ranged(), ...rows);
+const findings = { result: "findings", finding_classes: { "false-pass": 1 } };
+const review = flags({ "--selection": "sel-1" });
+const SPEND = pythonRegex("restore the original spend receipt");
+const passes = (name: string, ledger: string): Case =>
+  made({ name: `amended round, ${name}`, ledger, oracleExitCode: 0 });
+const holds = (name: string, ledger: string, oracleOutput: RegExp): Case =>
+  made({ name: `amended round, ${name}`, ledger, oracleExitCode: 3, oracleOutput });
+await runCases([
+  passes("one amendment before the spend: binds", turns(one, two, amended(two), three, v1())),
+  passes(
+    "two amendments of one turn: binds",
+    turns(
+      one,
+      amended(one),
+      amended(one, { resolves: ["run-old", "run-older"] }),
+      two,
+      three,
+      v1(),
+    ),
+  ),
+  passes("each turn amended: binds", turns(...spent.flatMap((row) => [row, amended(row)]), v1())),
+  passes(
+    "another result and classes: binds",
+    turns(one, { ...two, ...findings }, amended(two, { result: "clean" }), three, v1()),
+  ),
+  passes("an earlier turn amended after the spend: binds", turns(...spent, amended(one), v1())),
+  passes("an amendment after the decision: binds", turns(...spent, v1(), amended(two))),
+  passes(
+    "the spend amended with its range: binds",
+    turns(one, two, { ...three, head: once.head }, amended(three), v1()),
+  ),
+  // Counted twice, an amended turn would make an earlier turn the spend that the decision names.
+  holds(
+    "a decision that names an earlier turn",
+    turns(one, amended(one), two, three, v1({ spend_run: "run-10" })),
+    SPEND,
+  ),
+  holds(
+    "a decision that names the amended turn",
+    turns(one, two, amended(one), three, v1({ spend_run: "run-00" })),
+    SPEND,
+  ),
+  holds(
+    "the spend's old range is not read",
+    turns(one, two, three, amended(three, { head: once.head }), v1()),
+    SPEND,
+  ),
+  holds(
+    "the spend's old implementer is not read",
+    turns(one, two, three, amended(three, { implementer: undefined }), v1()),
+    pythonRegex("restore the ordinary review that exhausted max_rounds"),
+  ),
+  holds(
+    "under the cap once folded",
+    turns(one, amended(one), two, v1()),
+    pythonRegex("restore post_cap_fix_review to once"),
+  ),
+  holds(
+    "an amended verdict is read as it stands",
+    bound(verdict(findings), amended(verdict())),
+    pythonRegex("action:"),
+  ),
+  holds(
+    "an amended verdict closes",
+    bound(verdict(), amended(verdict(blocking))),
+    pythonRegex("recorded final verdict"),
+  ),
+  // The ordinary review cap, without a final review.
+  plain.made({
+    name: "amended round, two turns leave the cap open",
+    args: review,
+    ledger: lines(receipt(), one, two, amended(two)),
+    oracleExitCode: 0,
+  }),
+  plain.made({
+    name: "amended round, three turns reach the cap",
+    args: review,
+    ledger: lines(receipt(), one, two, amended(two), three),
+    oracleExitCode: 3,
+    oracleOutput: pythonRegex("review-round --cap"),
+  }),
+]);
