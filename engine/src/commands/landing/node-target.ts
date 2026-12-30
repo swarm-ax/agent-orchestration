@@ -1,6 +1,5 @@
 // The tip policy and target reads of land-check, shared with `review-round`. It imports review leaves
 // only: `review/entry.ts` exports the round ports, which read their target here.
-import { readFileSync } from "node:fs";
 
 import {
   assetsPath,
@@ -9,6 +8,7 @@ import {
   spawnUtf8Exec,
   type YamlMap,
 } from "../../core/entry.ts";
+import { readRegularFile } from "../../regular-file.ts";
 import { defer, Defer, installedVersion } from "../review/node-round-helpers.ts";
 import * as rev from "../review/round-adapters.ts";
 import * as p9a from "./entry-p9a.ts";
@@ -29,6 +29,9 @@ type Env = p9a.NodeLandingEnv;
 type Emit = (l: string) => void;
 const PL = "Land Implement Review PR Evidence Verification Checkpoints Conversations";
 const PLAIN = new Set(PL.split(" "));
+const PROD_REMOTE = rev.pythonRegex(String.raw`^[A-Za-z0-9_][A-Za-z0-9_.-]*\Z`);
+const validProdRemote = (raw: string): boolean =>
+  PROD_REMOTE.test(raw) && !raw.includes("..") && !raw.endsWith(".");
 const CH: Record<string, string> = { "Merge-queue": "on off" };
 CH["Merge-queue-checks"] = "auto before-enqueue in-queue";
 CH["Review-attest"] = "reviewer orchestrator-with-run-id";
@@ -53,7 +56,7 @@ export const nodeReadJson =
   (raw) => {
     const abs = f.pyJoin(cwd, f.expandUser(raw, env));
     try {
-      return plain(f.pyJsonLoads(f.decode(readFileSync(abs)), true));
+      return plain(f.pyJsonLoads(f.decode(readRegularFile(abs)), true));
     } catch (e) {
       if (e instanceof f.DupKeyError) defer("dup key");
       if (e instanceof f.PyValueError || e instanceof Defer) throw e;
@@ -177,7 +180,8 @@ export function tipFields(
   for (const k of p.fields.keys()) {
     const raw = p.fields.get(k) ?? "";
     const sig = k === "Review-signal" && ld.reviewSignal(raw) !== undefined;
-    if (PLAIN.has(k) || sig || (CH[k]?.split(" ") ?? []).includes(raw)) parsed[k] = raw;
+    const prod = k === "Prod-remote" && validProdRemote(raw);
+    if (PLAIN.has(k) || sig || prod || (CH[k]?.split(" ") ?? []).includes(raw)) parsed[k] = raw;
     else if (k === "Models") {
       if (p.warnings.length > 0 || p.errors.length > 0) return defer("tip Models");
       parsed[k] = modelsField(raw, families());

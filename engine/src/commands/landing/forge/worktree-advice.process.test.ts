@@ -143,7 +143,9 @@ for op in json.load(sys.stdin):
     wt._worktree_git = given(op["refs"], op["listed"]) if "refs" in op else guarded
     a = argparse.Namespace(repo=op["repo"], assets=op["assets"], adapter=op["adapter"])
     try:
-        out.append(["ok", wt.landing_advice(core, a, op["head"])])
+        advice = wt.landing_advice(core, a, op["head"])
+        # The engine names 'orch worktrees'; unchanged Python still names 'orch.py'.
+        out.append(["ok", advice.replace("orch.py worktrees", "orch worktrees")])
     except Exception as exc:
         out.append(["raise", type(exc).__name__])
 print(json.dumps(out))
@@ -186,8 +188,15 @@ const PORTS: AdvicePorts = {
   },
   policy: (dir) => readPolicy(dir, () => [], false),
   repoDir: (directory) => checkoutRoot(directory, ENV),
+  assetsFile: (a) => String(a["assets"]),
 };
-const GIT: LocalGitPorts = { exec: spawnExec, env: ENV, clock: () => 0, gitDeadline: null };
+const GIT: LocalGitPorts = {
+  exec: spawnExec,
+  env: ENV,
+  clock: () => 0,
+  gitDeadline: null,
+  platform: "linux",
+};
 
 function operations(count: number): Op[] {
   const gen = generator(617_51);
@@ -207,6 +216,7 @@ void test("3,300 seeded worktree advices match Python's landing_advice (B5f)", (
   const seen = new Map<string, number>();
   const why = new Map<string, number>();
   let deferred = 0;
+  let retiring = 0;
   for (const [index, op] of ops.entries()) {
     const a = { repo: op.repo, assets: op.assets, adapter: op.adapter };
     let plan;
@@ -218,6 +228,11 @@ void test("3,300 seeded worktree advices match Python's landing_advice (B5f)", (
       why.set(error.message, (why.get(error.message) ?? 0) + 1);
       continue;
     }
+    // Python retires these with its own inspection; the engine asks `swarmready`.
+    if ("assetsFile" in plan) {
+      retiring += 1;
+      continue;
+    }
     const got = landingAdvice(GIT, plan, a, op.head);
     assert.deepEqual(["ok", got], expected[index], `op ${index}: ${JSON.stringify(op)}`);
     const kind = got === "" || got === INSPECT ? JSON.stringify(got) : got.split(" --branch ")[0];
@@ -226,7 +241,8 @@ void test("3,300 seeded worktree advices match Python's landing_advice (B5f)", (
   const stats = JSON.stringify([...seen]);
   assert.equal(seen.size, 3, stats);
   for (const count of seen.values()) assert.ok(count > 300, stats);
-  assert.ok(ops.length - deferred >= 3000, `compared ${ops.length - deferred}`);
+  const compared = ops.length - deferred - retiring;
+  assert.ok(compared >= 3000, `compared ${compared}`);
   assert.ok(deferred < ops.length * 0.05, `deferred ${deferred}: ${JSON.stringify([...why])}`);
   t.diagnostic(`deferred ${deferred} ${JSON.stringify([...why])}; ${stats}`);
 });

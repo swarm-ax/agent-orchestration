@@ -1,4 +1,9 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { parseSelectOptions } from "./select-options.ts";
 import { compare, plain, type Case } from "./select-sandbox.process.test.ts";
+import { guarded, handled } from "./types.ts";
 
 const offer = "codex:gpt-6-2-sol";
 const work = ["--role", "implementer", "--complexity", "standard", "--risk", "low"];
@@ -110,7 +115,6 @@ await compare(
       args,
     })),
     explicit("empty assets", ["--assets="], "requires a non-empty path"),
-    explicit("invalid surface before help", ["--surface-rule=stack", "--help"], "invalid choice"),
     explicit("missing override value", ["--override"], "expected one argument"),
     explicit(
       "missing surface value",
@@ -125,3 +129,15 @@ await compare(
     ),
   ],
 );
+
+void test("invalid surface before help is refused natively", () => {
+  const result = guarded(() => {
+    parseSelectOptions([...work, "--surface-rule=stack", "--help"]);
+    return handled(0, []);
+  });
+  assert.equal(result.kind, "handled");
+  assert.equal(result.exitCode, 2);
+  assert.ok(result.stderr.includes("argument --surface-rule: invalid choice: 'stack'"));
+  assert.ok(result.stderr.includes("valid values:"));
+  assert.equal(result.stdout, "");
+});

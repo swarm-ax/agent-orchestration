@@ -1,6 +1,7 @@
 import { lstatSync } from "node:fs";
 import { resolve } from "node:path";
 
+import { signal } from "../commands/board/friction-signal.ts";
 import { PyFloat, type PyJson } from "../commands/landing/forge/py-json.ts";
 import { localStamp } from "../commands/ledger/clock.ts";
 import { AppendFailed, ledgerPath, LEDGER_LOCK } from "../commands/ledger/store.ts";
@@ -21,6 +22,7 @@ type RecordCall = {
   repo: string;
   from: string;
   to: string;
+  canonicalTo: string;
   pool: string;
   score: unknown;
   runId: string;
@@ -71,7 +73,7 @@ function rows(given: RecordCall, now: string, run: string) {
     ["role", role],
     ["ref", ref],
     ["from", from],
-    ["to", to],
+    ["to", given.canonicalTo],
     ["cause", cause],
   ]);
   if (findings !== undefined) companion.set("findings", findings);
@@ -89,18 +91,42 @@ export function recordEscalation(
   host: SelectHost,
   env: RoutingEnv,
 ): { follow: string } | { failed: string } {
-  const ledger = ledgerOf(host);
-  const file = host.journal.readFile(resolve(env.cwd, env.assetsPath));
-  const active = lstatSync(ledger, { throwIfNoEntry: false });
-  if (file.kind !== "file" || active?.isFile() !== true || active.size === 0)
-    deferNow("escalation ledger or assets need Python");
-  if (env.env.TZ !== process.env.TZ) deferNow("the time zone needs Python");
   const run =
     runInputs({ ...given.call, runId: given.runId }, host).runId ??
     deferNow("escalation needs a run ID");
   const { receipt, companion } = rows(given, localStamp(new Date(host.now.ms)), run);
   // Both the run ID and the local ref have been checked for shell-safe spelling.
   const follow = `; verify with orch.py dispatch-check --selection ${run} --ref ${given.call.ref} --resumed --observed "$DISPATCH_OBSERVATION"; continue and re-review after the change`;
+  return appendEscalation(host, env, receipt, companion) ? { follow } : { failed: ledgerOf(host) };
+}
+
+export function recordCap(
+  host: SelectHost,
+  env: RoutingEnv,
+  repo: string,
+  ref: string,
+  role: string,
+): boolean {
+  const row = signal("escalate", ["cap", "escalate", role], localStamp(new Date(host.now.ms)), {
+    repo,
+    ref,
+    component: "skill:agent-orchestration",
+  });
+  return appendEscalation(host, env, row);
+}
+
+function appendEscalation(
+  host: SelectHost,
+  env: RoutingEnv,
+  row: Parameters<ReviewWrite>[0],
+  companion?: Parameters<ReviewWrite>[0],
+): boolean {
+  const ledger = ledgerOf(host);
+  const file = host.journal.readFile(resolve(env.cwd, env.assetsPath));
+  const active = lstatSync(ledger, { throwIfNoEntry: false });
+  if (file.kind !== "file" || active?.isFile() !== true || active.size === 0)
+    deferNow("escalation ledger or assets need Python");
+  if (env.env.TZ !== process.env.TZ) deferNow("the time zone needs Python");
   const writer = reviewWriter(
     ledger,
     { map: host.assets, text: file.bytes.toString("utf8") },
@@ -113,7 +139,7 @@ export function recordEscalation(
   const state = { began: false };
   try {
     const held = writer(
-      receipt,
+      row,
       () => (host.journal.verify() ? undefined : "escalation inputs changed"),
       () => {
         state.began = true;
@@ -130,10 +156,10 @@ export function recordEscalation(
       lockAfter?.mtimeMs !== lockBefore?.mtimeMs ||
       lockAfter?.ino !== lockBefore?.ino
     )
-      return { failed: ledger };
+      return false;
     return deferNow(error instanceof Error ? error.message : "escalation write needs Python");
   }
-  return { follow };
+  return true;
 }
 
 export function writeError(ledger: string): RoutingResult {

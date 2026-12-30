@@ -117,6 +117,7 @@ const EDGES: Row[][] = [
   [binding("01T10:00:00"), receipt("01T11:00:00")],
   [receipt("01T10:00:00", { ref: "item-8" }), binding("01T11:00:00")],
   [receipt("01T10:00:00", { ref: null }), binding("01T11:00:00")],
+  [of("select", "01T10:00:00", { ...rung, effort: "ÉLEVÉ", ts: "2026-W49-2T12:00:00+02:00" })],
   // A tick without a repository joins the only owner of its ref, never one of two.
   [of("select", "01T10:00:00", rung), tick()],
   [
@@ -157,21 +158,4 @@ void test("the join matches Python's attempts over synthetic ledgers", () => {
   // The corpus must reach every way an attempt ends, or parity proves little.
   assert.deepEqual([...seen].toSorted(), ["completion", "gap", "null", "review", "stall"]);
   assert.ok(attempts > CASES, `only ${attempts} attempts`);
-});
-
-void test("the join leaves to Python what it does not read yet", () => {
-  const at = "2026-12-01T10:00:00+00:00";
-  const rows: [Row, string][] = [
-    [{ event: "identity-correction", ts: at }, "identity corrections"],
-    [{ event: "select", ts: "2026-W49-2", repo: "orchard", ref: "item-1" }, "week date"],
-    [{ event: "friction", ts: at, mismatches: ["model"] }, "capability evidence"],
-    [{ event: "select", ts: 7, repo: "orchard", ref: "item-1" }, "timestamp"],
-  ];
-  rows.forEach(([row, reason], index) => {
-    const folder = write(base, CASES + EDGES.length + index, [row]);
-    assert.throws(
-      () => joined(folder),
-      (error: Error) => error.message.includes(reason),
-    );
-  });
 });

@@ -10,7 +10,6 @@ import * as res from "../shared/result.ts";
 import * as fc from "./failure-classify.ts";
 
 const re = (p: string, f = ""): RegExp => pythonRegex(p, f);
-const ASCII_PRINT = re(String.raw`^[\x20-\x7e]+\Z`);
 const TPM_RE = re(
   String.raw`(?<![.\w])(?:tpm|tokens?[ -]*(?:per|/)[ -]*min(?:ute)?s?|per[ -]minute[ -]tokens?)\b`,
   "i",
@@ -34,6 +33,7 @@ export type Ctx = {
   pool: YamlMap | undefined;
   now: { ts: string; ms: number; off: number };
   file: string;
+  catalog?: string;
   disp: string;
   text: string;
   ref: string;
@@ -138,7 +138,7 @@ export function classify(
   known: readonly fc.KnownEntry[],
 ): [fc.ClassifyResult, string | undefined] {
   const { env, view, p, pool, now, file } = ctx;
-  const cat = openCatalog({ cwd: env.cwd, assetsPath: file, env: env.env });
+  const cat = openCatalog({ cwd: env.cwd, assetsPath: file, env: env.env }, ctx.catalog);
   const fam =
     p.model !== undefined && p.model !== ""
       ? resolveImplementer(cat, p.model)?.get("family")
@@ -190,7 +190,6 @@ export function frictionRow(
   const h = openThread({ cwd: env.cwd, assetsPath: view.path, env: env.env }).harness;
   if (h !== undefined) row.harness = h;
   const pid = (p.provider ?? "").trim();
-  if (pid !== "" && !ASCII_PRINT.test(pid)) res.deferNow("non-ASCII provider needs Python");
   if (!["", "unknown", "unverified"].includes(pid.toLowerCase()))
     Object.assign(row, { provider: pid, provider_instance: view.pool(pid) });
   const cap = fc.capabilityFailure(cls, text);

@@ -1,20 +1,20 @@
 // `_model_matches_need` of orch_dispatch_candidates.py: whether a model offered by a pool answers
 // what a follow-up `needs`.
-import { isAscii } from "../commands/review/report-text.ts";
 import { strip, type YamlValue } from "../core/yaml.ts";
+import { casefold } from "../plan-catalog/states.ts";
 import { truthy, type CatalogModel } from "../reviewer-selection/catalog.ts";
 import { hasEffort } from "../reviewer-selection/efforts.ts";
 import { family } from "../reviewer-selection/family.ts";
-import { casefold, Defer, norm } from "../reviewer-selection/text.ts";
+import { norm } from "../reviewer-selection/text.ts";
 
 const TIERS: readonly string[] = ["T1", "T2", "T3", "T4"];
 
-function defer(what: string): never {
-  throw new Defer(`follow-ups: ${what}`);
-}
-
 export function textOf(value: YamlValue | undefined, what: string): string {
-  return typeof value === "string" && isAscii(value) ? value : defer(`${what} is not plain text`);
+  if (typeof value !== "string")
+    throw new Error(
+      `invalid follow-up text\naction: set ${what} to text in assets.yaml or the catalog and rerun`,
+    );
+  return value;
 }
 
 type Offered = {
@@ -62,7 +62,10 @@ function described(n: string, model: CatalogModel): boolean {
   if (norm(typeof id === "string" ? id : "") === norm(n)) return true;
   if (n.startsWith("family:")) return family(model) === casefold(n.slice("family:".length));
   const strengths = model.get("strengths");
-  if (truthy(strengths) && !Array.isArray(strengths)) return defer("strengths is not a list");
+  if (truthy(strengths) && !Array.isArray(strengths))
+    throw new Error(
+      "invalid model strengths\naction: make strengths a list in the catalog and rerun",
+    );
   const listed =
     Array.isArray(strengths) && strengths.some((s) => textOf(s, "a strength").toLowerCase() === n);
   return listed || family(model) === casefold(n);
@@ -77,7 +80,9 @@ export function matches(need: string, offer: Offered, floors: Map<string, YamlVa
   const tier = (n.startsWith("tier:") ? n.slice("tier:".length) : n).toUpperCase();
   if (!TIERS.includes(tier)) return described(n, offer.model);
   const floor = floors.get(tier);
-  return typeof floor === "number"
-    ? hasEffort(offer.model, floor, offer.blocked)
-    : defer("a tier floor is not a number");
+  if (typeof floor !== "number" || !Number.isFinite(floor))
+    throw new Error(
+      `invalid ${tier} floor\naction: set preferences.tier_floors.${tier} to a finite number in assets.yaml and rerun`,
+    );
+  return hasEffort(offer.model, floor, offer.blocked);
 }

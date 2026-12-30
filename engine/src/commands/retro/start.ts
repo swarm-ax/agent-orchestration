@@ -2,13 +2,14 @@
  * `orch.py log --event retro --repo R (--phase start [--if-due [--closed-issue REF]] | --claim ID)`
  * (`_log_non_attempt` and `_log_retro_marker`). The retro lock is taken as Python takes it, before
  * the ledger's write lock; the ledger is judged once without it, so a defer on its contents creates
- * no lock file, and again under it. An unsafe write lock is found with the retro lock already made,
- * as Python makes it. `--claim` closes the retro; `--defer-rows` stays with Python.
+ * no lock file, and again under it. An unsafe lock file or sidecar defers before either lock is
+ * made. `--claim` closes the retro; `--defer-rows` stays with Python.
  */
 import { randomUUID } from "node:crypto";
 
 import {
   ledgerBeside,
+  requireSafeWriteLock,
   sealParts,
   stampOf,
   writeWithHost,
@@ -17,7 +18,7 @@ import {
 } from "../ledger/common.ts";
 import { logAssets } from "../ledger/log-assets.ts";
 import { repoOf } from "../ledger/log-repo.ts";
-import { holdingLockDb } from "../shared/lock-db.ts";
+import { deferOnUnsafeLock, holdingLockDb } from "../shared/lock-db.ts";
 import { guarded, handled, type CommandResult } from "../shared/result.ts";
 import { retroArgs } from "./start-args.ts";
 import { configOf } from "./start-config.ts";
@@ -34,6 +35,8 @@ export function logRetroStart(argv: readonly string[], env: LedgerMutationEnv): 
     const ts = stampOf(flags, { ...env, now: () => clock });
     const now = flags.has("--now") ? Date.parse(ts) : clock.getTime();
     const target = ledgerBeside(assets, false);
+    requireSafeWriteLock(target);
+    deferOnUnsafeLock(`${target.real}.retro.lock.sqlite`);
     const seal = sealParts(env);
     if (claim !== undefined)
       return close(env, target, routes, { ts, event: "retro", repo, claim }, seal);

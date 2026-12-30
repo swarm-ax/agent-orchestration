@@ -294,6 +294,7 @@ const handled: [string, string[], Setup][] = [
     ["--gates", ...args],
     gates,
   ]),
+  ["gates astral gate name", ["--gates"], ledger(gate(hour(1), "🚪", "d/#1", "held"))],
   ["gates empty ledger", ["--gates"], ledger("")],
   ["gates absent ledger", ["--gates"], { home: { "assets.yaml": FOLLOWUPS } }],
   ["gates absent everything", ["--gates"], {}],
@@ -337,6 +338,14 @@ const handled: [string, string[], Setup][] = [
   ["grouping across archives with capping", BY_MODEL, GROUPED],
   ["full grouping", [...BY_MODEL, "--full"], GROUPED],
   ["empty grouping", BY_MODEL, {}],
+  [
+    "grouping orders tied effort lists by Unicode code point",
+    BY_MODEL,
+    ledger(
+      select("a", { provider: "p", model: "m", effort: ["🚀"] }) +
+        select("b", { provider: "p", model: "m", effort: ["！"] }),
+    ),
+  ],
   ["grouping with legacy incomplete model fields", BY_MODEL, rich],
   [
     "grouping with tiered implementer usage",
@@ -414,6 +423,34 @@ const handled: [string, string[], Setup][] = [
     [],
     ledger('{"event":"select","model":"m","ref":"a","x":{"ref":1},"ref":"b","model":"n"}\n'),
   ],
+  ...[
+    ["small scientific float", "1e-5"],
+    ["tiny float", "1e-7"],
+    ["decimal small float", "0.00001"],
+    ["large scientific float 1e16", "1e16"],
+    ["large scientific float 1e22", "1e22"],
+    ["negative zero in list", "[-0.0]"],
+    ["mixed quotes and astral text", JSON.stringify(["café 🚀", "a'b", "\n"])],
+    ["control char in list", JSON.stringify(["\u0001"])],
+    ["del char in list", JSON.stringify(["\u007f"])],
+    ["non-ascii string in list", JSON.stringify(["a\u00a0b"])],
+  ].map(([label, effort]): [string, string[], Setup] => [
+    `grouping with ${label}`,
+    BY_MODEL,
+    ledger(`{"event":"select","ref":"a","provider":"p","model":"m","effort":${effort}}\n`),
+  ]),
+  [
+    "null followup kind",
+    [],
+    {
+      home: { "assets.yaml": "followups:\n  - ref: PR-1\n    kind: null\n", "ledger.jsonl": RICH },
+    },
+  ],
+  [
+    "mapping followups",
+    [],
+    { home: { "assets.yaml": "followups: {ref: PR-1}\n", "ledger.jsonl": RICH } },
+  ],
   ["numeric followup", [], { home: { "assets.yaml": "followups:\n  - ref: 12\n" } }],
 ];
 
@@ -463,22 +500,13 @@ const deferred: [string, string[], Setup][] = [
       },
     },
   ],
-  ...[
-    ["small scientific float", "1e-5"],
-    ["tiny float", "1e-7"],
-    ["decimal small float", "0.00001"],
-    ["large scientific float 1e16", "1e16"],
-    ["large scientific float 1e22", "1e22"],
-    ["negative zero in list", "[-0.0]"],
-    ["unsafe integer", "99999999999999999999"],
-    ["control char in list", JSON.stringify(["\u0001"])],
-    ["del char in list", JSON.stringify(["\u007f"])],
-    ["non-ascii string in list", JSON.stringify(["a\u00a0b"])],
-  ].map(([label, effort]): [string, string[], Setup] => [
-    `grouping with ${label}`,
-    BY_MODEL,
-    ledger(`{"event":"select","ref":"a","provider":"p","model":"m","effort":${effort}}\n`),
-  ]),
+  ...[["unsafe integer", "99999999999999999999"]].map(
+    ([label, effort]): [string, string[], Setup] => [
+      `grouping with ${label}`,
+      BY_MODEL,
+      ledger(`{"event":"select","ref":"a","provider":"p","model":"m","effort":${effort}}\n`),
+    ],
+  ),
   [
     "grouping with non-ascii escalate from",
     BY_MODEL,
@@ -516,7 +544,6 @@ const deferred: [string, string[], Setup][] = [
   ["gates far since", ["--gates", "--since", "9999-01-01T00:00:00+00:00"], gates],
   ["gates fractional offset row", ["--gates"], ledger(gate(`${hour(1)}:00.5`, "g", "d/#1", "h"))],
   ["gates far row", ["--gates"], ledger(gate("9999-01-01T00:00:00Z", "g", "d/#1", "h"))],
-  ["gates astral gate name", ["--gates"], ledger(gate(hour(1), "🚪", "d/#1", "held"))],
   ["gates lone surrogate", ["--gates"], ledger(gate(hour(1), "\ud800", "d/#1", "held"))],
   [
     "gates linked ledger",

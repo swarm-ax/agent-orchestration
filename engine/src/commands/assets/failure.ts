@@ -15,12 +15,6 @@ const skipOf = (p: fa.Parsed, e: fa.FailureEnv): string | undefined =>
   `${p.ledger ?? ""}${p.assets ?? ""}${e.env.AGENT_ORCHESTRATION_ASSETS ?? ""}` === ""
     ? fp.SKIP_NOW_NOTE
     : undefined;
-const checkPaths = (argv: readonly string[]): fa.Parsed => {
-  const p = fa.parseArgs(argv);
-  if ((p.ledger ?? "x").trim() === "" || (p.repo ?? "x").trim() === "")
-    res.deferNow("empty path is an argparse error");
-  return p;
-};
 const resolveId = (
   env: fa.FailureEnv,
   repoDir: string,
@@ -78,8 +72,8 @@ const prependSkip = (out: res.CommandResult, s: string | undefined): res.Command
     : out;
 
 export function runFailureCommand(argv: readonly string[], env: fa.FailureEnv): res.CommandResult {
-  return res.guarded(() => {
-    const p = checkPaths(argv);
+  return fa.withFailureRefs(argv, (safeArgv) => {
+    const p = fa.parseArgs(safeArgv);
     const [now, text, ref] = [
       fa.nowOf(p.now, env),
       p.message.split(fp.WS_RE).filter(Boolean).join(" "),
@@ -109,7 +103,18 @@ export function runFailureCommand(argv: readonly string[], env: fa.FailureEnv): 
     const named = namedLedger(p.ledger ?? "", env.cwd);
     const target = named === undefined ? ledgerBeside(view, true) : ledgerAt(view, named);
     const pool = fp.providerConfig(view.assets, view.pool, p.provider);
-    const ctx: fp.Ctx = { env, view, p, pool, now, file: assetsPath, disp: dispAssets, text, ref };
+    const ctx: fp.Ctx = {
+      env,
+      view,
+      p,
+      pool,
+      now,
+      file: assetsPath,
+      disp: dispAssets,
+      text,
+      ref,
+      ...(p.catalog === undefined ? {} : { catalog: fa.catalogFrom(env.cwd, p.catalog) }),
+    };
     const [clsRes, family] = fp.classify(ctx, known);
     const [evidence, capped] = [
       fa.failureEvidence(p.message, text),
@@ -130,7 +135,7 @@ export function runFailureCommand(argv: readonly string[], env: fa.FailureEnv): 
           ledgerReal: target.real,
           ledgerLimit: target.rotateAt,
           env,
-          argv: ["failure", ...argv],
+          argv: ["failure", ...safeArgv],
           nowIso: now.ts,
           repo: id.repo,
           ref,
@@ -147,7 +152,9 @@ export function runFailureCommand(argv: readonly string[], env: fa.FailureEnv): 
           full: p.full,
           unreadable: bad,
           assetsPath: dispAssets,
-          ...(readOriginalSelect === undefined ? {} : { readOriginalSelect }),
+          ...(readOriginalSelect === undefined
+            ? {}
+            : { readOriginalSelect: () => readOriginalSelect(env.env) }),
         }),
         skipNote,
       );
@@ -171,7 +178,7 @@ export function runFailureCommand(argv: readonly string[], env: fa.FailureEnv): 
           fp.frictionRow(ctx, id.repo, clsRes.cls, evidence, repoLedger),
           lines,
           skipNote,
-          ["failure", ...argv],
+          ["failure", ...safeArgv],
           text,
         )
       : res.handled(0, lines);

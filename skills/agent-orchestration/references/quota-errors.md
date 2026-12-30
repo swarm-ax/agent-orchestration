@@ -1,7 +1,7 @@
 # Quota probes, thresholds, and error parsing
 
 ## Automatic probe (`scripts/orch probe`)
-Run `scripts/orch probe --available <pairs>` and follow its `action:` line. Configure the account and backend in [assets](../assets/assets.example.yaml).
+Run `scripts/orch probe` and follow its `action:` line. Configure the account and backend in [assets](../assets/assets.example.yaml).
 Use the thresholds from [assets](../assets/assets.example.yaml). For a provider marked `manual_reset: true`, a threshold-only reading stops at `low`. Record an actual limit with `scripts/orch exhaust`.
 
 ## Reactive error parsing (`scripts/orch exhaust`)

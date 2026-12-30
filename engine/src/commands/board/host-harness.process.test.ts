@@ -166,7 +166,9 @@ export function check(spec: Spec): void {
       return;
     }
     assert.equal(actual.status, "handled", JSON.stringify(actual));
-    assert.equal(actual.stdout, expected.stdout);
+    // The engine names `orch worktrees`; the unchanged Python reader still names `orch.py`.
+    const named = expected.stdout.replaceAll("orch.py worktrees", "orch worktrees");
+    assert.equal(actual.stdout, named);
     assert.equal(actual.stderr, expected.stderr);
     assert.equal(actual.exitCode, expected.status);
     assert.ok(expected.stdout.includes(spec.python ?? ""), expected.stdout);

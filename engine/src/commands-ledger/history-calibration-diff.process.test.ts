@@ -245,7 +245,110 @@ ${margin === null ? "" : "  select:\n    tie_margin: " + margin}
     name: "receipt replay unknown pool",
     rows: [...rows, receipt(false, "02", false, "unknown")],
     extra: { "catalog.local.yaml": LOCAL, "assets.yaml": "providers:\n  - id: pool-a\n" },
-    defer: "unmapped replay provider needs Python",
+    match: pythonRegex("flip rate: 100[.]0%"),
+  });
+  const manyIds = Array.from({ length: 70 }, (_, i) => `cand-${String(i).padStart(2, "0")}`);
+  const manyCandidates = manyIds.map((id) => `pool-a:${id}@high`);
+  cases.push({
+    name: "receipt replay with more than 64 candidates",
+    rows: [
+      ...rows,
+      of("select-receipt", "02T09:00:00", {
+        role: "implementer",
+        complexity: "standard",
+        risk: "low",
+        candidates: manyCandidates,
+        rung: manyCandidates[0],
+        score_breakdown: Object.fromEntries(
+          manyCandidates.map((rung, i) => [
+            rung,
+            {
+              calibration_replay: {
+                hard: [0, 0, 0, 0, 0, 0],
+                tail: i,
+                pacing: 0,
+                emergency: false,
+              },
+            },
+          ]),
+        ),
+      }),
+    ],
+    extra: {
+      "catalog.local.yaml":
+        "models:\n" + manyIds.map((id) => `  - id: ${id}\n    cost: flat`).join("\n") + "\n",
+    },
+    match: pythonRegex("flip rate: 0[.]0% \\(0/1\\); 0 receipt\\(s\\) without replay inputs"),
+  });
+  for (const [name, receiptRows, hardA, hardB, code, pattern] of [
+    [
+      "large priority ordered",
+      rows,
+      [0, -2_000_000, 0, 0, 0, 0],
+      [0, 2_000_000, 0, 0, 0, 0],
+      0,
+      "invariant violations: 0",
+    ],
+    [
+      "large priority demoted wins",
+      rows,
+      [0, 5_000_000, 0, 0, 0, 0],
+      [1, -5_000_000, 0, 0, 0, 0],
+      0,
+      "invariant violations: 0",
+    ],
+    [
+      "large priority re-sorts inverted",
+      rows,
+      [1, -5_000_000, 0, 0, 0, 0],
+      [0, 5_000_000, 0, 0, 0, 0],
+      0,
+      "flip rate: 100[.]0% \\(1/1\\).*invariant violations: 0",
+    ],
+    [
+      "large priority inverted uncovered",
+      [],
+      [1, -5_000_000, 0, 0, 0, 0],
+      [0, 5_000_000, 0, 0, 0, 0],
+      1,
+      "invariant violations: 1",
+    ],
+  ] as const) {
+    const pair = ["pool-a:model-a@high", "pool-a:model-b@high"];
+    cases.push({
+      name: `receipt replay ${name}`,
+      rows: [
+        ...receiptRows,
+        of("select-receipt", "02T09:00:00", {
+          role: "implementer",
+          complexity: "standard",
+          risk: "low",
+          candidates: pair,
+          rung: pair[0],
+          score_breakdown: {
+            [pair[0] as string]: {
+              calibration_replay: { hard: hardA, tail: 0, pacing: 0, emergency: false },
+            },
+            [pair[1] as string]: {
+              calibration_replay: { hard: hardB, tail: 1, pacing: 0, emergency: false },
+            },
+          },
+        }),
+      ],
+      extra: { "catalog.local.yaml": LOCAL },
+      code,
+      match: pythonRegex(pattern),
+    });
+  }
+  cases.push({
+    name: "extreme positive numeric settings",
+    rows: [...mixed, receipt(false, "05")],
+    extra: {
+      "catalog.local.yaml": LOCAL,
+      "assets.yaml":
+        "preferences:\n  selection:\n    calibration_prior_weight: 0.0001\n    calibration_half_life_days: 0.0001\n    calibration_scale_per_pct: 5000\n",
+    },
+    match: pythonRegex("4 predictions; Brier"),
   });
   return cases;
 }
@@ -668,6 +771,7 @@ type WireCase = {
   name: string;
   rows?: Row[];
   setup?: (cwd: string, assets: string) => void;
+  refusal?: string;
 };
 const unusualRung = "pool-a:módelo@high";
 const huge = "9".repeat(310);
@@ -723,6 +827,7 @@ const wireCases: WireCase[] = [
   ...["prior_weight", "half_life_days", "scale_per_pct"].map((key): WireCase => ({
     name: `overflowing calibration ${key}`,
     rows: [...turn(1, "model-a", "failed"), ...turn(2, "model-b"), receipt(false, "02")],
+    refusal: `action: set selection.calibration_${key} to a finite positive number in assets.yaml and rerun\n`,
     setup: (_cwd, assets) =>
       writeFileSync(assets, `preferences:\n  selection:\n    calibration_${key}: ${huge}\n`),
   })),
@@ -739,8 +844,9 @@ function wireSnapshot(folder: string): string[] {
     });
 }
 
-for (const { name, rows = [], setup, implicit } of wireCases) {
-  await test(`history calibration defers silently through the wire: ${name}`, async (t) => {
+for (const { name, rows = [], setup, implicit, refusal } of wireCases) {
+  const outcome = refusal === undefined ? "defers silently" : "refuses with a repair action";
+  await test(`history calibration ${outcome} through the wire: ${name}`, async (t) => {
     const base = mkdtempSync(join(tmpdir(), "calibration-wire-"));
     try {
       const cwd = write(base, 0, rows);
@@ -763,8 +869,8 @@ for (const { name, rows = [], setup, implicit } of wireCases) {
         streams.push(String(value));
       };
       const code = await runNodePorted(args, { env, cwd, stdout: collect, stderr: collect });
-      assert.equal(code, undefined);
-      assert.deepEqual(streams, []);
+      assert.equal(code, refusal === undefined ? undefined : 1);
+      assert.deepEqual(streams, refusal === undefined ? [] : [refusal]);
       assert.deepEqual(wireSnapshot(cwd), before);
       assert.deepEqual(args, ["history", ...check, ...clock]);
     } finally {

@@ -16,7 +16,7 @@ import { basename, dirname, join } from "node:path";
 import { pythonRegex } from "../../parity/regex.ts";
 import { markWrite, recordOutput } from "../../slice-router/wrote.ts";
 import { readBounded, textOf } from "../ops/files.ts";
-import { holdLockDb } from "../shared/lock-db.ts";
+import { deferOnUnsafeLock, holdLockDb } from "../shared/lock-db.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
 import {
@@ -28,14 +28,14 @@ import {
   prepareLedgerDir,
   resolveLedgerDir,
 } from "./host-dir.ts";
-import { archivesOf, suffixesOf } from "./reader.ts";
+import { nextArchive } from "./rotate-segment.ts";
 
 export { needsCreateCheck, prepareLedgerDir, resolveLedgerDir };
+export { hasOddArchive, rolledUp } from "./rotate-segment.ts";
 
 /** `DECISION_BYTES` in orch_ledger.py: where an active ledger rotates unless the assets say else. */
 export const ROTATE_BYTES = 2 * 1024 * 1024;
 const ID = pythonRegex(String.raw`^[A-Za-z0-9._-]{1,128}\Z`);
-const ARCHIVE = pythonRegex(String.raw`^\.archive-[0-9]{16}\Z`);
 const WRITABLE = constants.R_OK | constants.W_OK;
 
 /** Open without following a link and never blocking; modes follow the umask as Python's `a+`. */
@@ -45,6 +45,10 @@ type Env = Readonly<Record<string, string | undefined>>;
 /** The permanent lock database Python's writers hold beside the ledger they append to. The index
  *  store takes `<ledger>.lock.sqlite` while a Python writer holds this one, so the names differ. */
 export const LEDGER_LOCK = ".write.lock.sqlite";
+
+/** `log` judges its writers' lock before it makes anything, so an unsafe one leaves the tree alone. */
+export const requireSafeWriteLock = ({ real }: { real: string }): void =>
+  deferOnUnsafeLock(real + LEDGER_LOCK);
 
 /** A failure after the first byte was attempted: the row may exist, so it is never a `defer`. */
 export class AppendFailed extends Error {}
@@ -166,18 +170,10 @@ function allow(path: string, mode: number): void {
   }
 }
 
-/** Rollup files beside `real`: only Python reads or extends a ledger that retention has compacted. */
-export const rolledUp = (real: string): boolean =>
-  isAbsent(dirname(real)) ? false : suffixesOf(real).some((suffix) => suffix.startsWith(".rollup"));
-
 function requireSingle(real: string): void {
   if (!isAbsent(real + ".order") || !isAbsent(real + ".usage.jsonl"))
     deferNow("split or ordered ledger");
 }
-
-/** An archive name `segment_names` may ask to repair. */
-export const hasOddArchive = (real: string): boolean =>
-  suffixesOf(real).some((suffix) => suffix.startsWith(".archive-") && !ARCHIVE.test(suffix));
 
 /**
  * Everything Python reads before its first write; any surprise defers while nothing is written. A
@@ -261,10 +257,8 @@ function syncDirectory(folder: string): void {
  * blocks fallback once the rename is attempted.
  */
 function rotate(real: string, fd: number): number {
-  const last = Number(archivesOf(real).at(-1)?.slice(-16) ?? 0);
-  if (last >= Number.MAX_SAFE_INTEGER) deferNow("archive number needs Python");
+  const archive = nextArchive(real);
   fsyncSync(fd);
-  const archive = `${real}.archive-${String(last + 1).padStart(16, "0")}`;
   markWrite(archive);
   renameSync(real, archive);
   syncDirectory(dirname(real));

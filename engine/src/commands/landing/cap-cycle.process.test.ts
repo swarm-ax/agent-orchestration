@@ -282,3 +282,48 @@ for (const phase of ["final", "correction"])
       base,
     );
   });
+
+for (const model of ["missing", "alpha"]) {
+  void test("correction checks scope author " + model, (t) => {
+    const fx = capFixture(t, options);
+    const rows = selected(fx, fx.head, "beta");
+    const author = {
+      event: "implementation",
+      role: "implementer",
+      repo: "demo",
+      ref: fx.first.ref,
+      base: fx.base,
+      head: fx.head,
+      model,
+    };
+    fx.parity(
+      [author, ...rows],
+      model === "missing" ? 3 : 0,
+      model === "missing" ? "restore model 'missing'" : "",
+    );
+  });
+}
+
+void test("conflicting author receipts hold a pending correction", (t) => {
+  const fx = capFixture(t, options);
+  const author = {
+    event: "implementation",
+    role: "implementer",
+    repo: "demo",
+    ref: fx.first.ref,
+    base: fx.base,
+    head: fx.head,
+    model: "alpha",
+  };
+  fx.parity(
+    [author, { ...author, model: "other" }, ...fx.rounds(1), fx.cap(original)],
+    3,
+    "reconcile conflicting scope author receipts",
+  );
+});
+
+void test("missing spending commits hold with target recovery", (t) => {
+  const fx = capFixture(t, options);
+  const base = "f".repeat(40);
+  fx.parity([...fx.rounds(1, { base }), fx.cap(original)], 3, "missing reviewed commits for");
+});

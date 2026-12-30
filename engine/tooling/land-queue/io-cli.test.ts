@@ -6,7 +6,7 @@ import { createGitHub, GitHubError } from "./github.ts";
 import { restoreRetargets, retargetBeforePush, safeBranchesToDelete } from "./retarget.ts";
 import type { ActiveWal, QueueWal } from "./state.ts";
 import type { PullSnapshot } from "./types.ts";
-import { passingCheckRuns } from "./wait-fixture.ts";
+import { restStubs } from "./wait-fixture.ts";
 
 const TOKEN = "ghs_secret_token";
 const HEAD = "a".repeat(40);
@@ -338,7 +338,7 @@ function cli(
     addLabel: (_: number, label: string) => record(`add ${label}`),
     removeLabel: (_: number, label: string) => record(`remove ${label}`),
     wakeWorkflow: () => Promise.resolve("waiting" as const),
-    checkRunsRest: passingCheckRuns,
+    ...restStubs,
   };
   const readState = wal === undefined ? undefined : () => wal;
   const deps = { github, repo: "o/r", readState, out: (line: string) => void lines.push(line) };

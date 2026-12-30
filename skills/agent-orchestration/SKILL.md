@@ -4,12 +4,15 @@ description: Orchestrate coding work across subagents and models by complexity, 
 license: MIT
 compatibility: Any harness with subagents. Optional helper script requires Python 3.10+ (stdlib only).
 metadata:
-  version: "0.151.0"
+  version: "0.151.2"
 ---
 
 # Agent orchestration
 
 Act as the **orchestrator** and keep your own spend low: handle cheap checks yourself (a small diff, one key test) and delegate expensive work (implementation, deep research, large-diff summaries, review, and reading screenshots or large diffs, keeping only the verdict: `references/verification.md`).
+- **Routing (`interrupt`/`digest`)**: wake immediately for `interrupt` (owner, safety/pause, blocker, `needs-owner`); log `digest` (routine updates, unchanged state, acks unless `ACKS` asks) in `scripts/orch item`.
+- **Single terminal wait**: one background blocking wait per active PR/task (reuse child watches) exiting on `merged`/`ready-to-merge`/`failed`/`changes_requested`/`head-changed`/`closed`/`timeout`.
+- **Batch/offload**: batch independent calls; offload read-only audits (`>2` threads/files or `>4 KB`) to a fresh worker; keep verdict.
 
 Use only models exposed by the current harness. Resolve `scripts/orch` relative to the skill directory and keep the project working directory. Python is the default. Without `sh`, use `python3 scripts/orch.py`. If the helper cannot run, use [the manual workflow](references/no-python.md).
 - `~/.config/agent-orchestration/assets.yaml` (or `$AGENT_ORCHESTRATION_ASSETS`): per-user providers, quota status, preferences, and policy (`assets/assets.example.yaml`). When missing, proceed with defaults (`references/selection.md`), note it in one line, and offer to create it (`scripts/orch probe --init`).
@@ -17,7 +20,7 @@ Use only models exposed by the current harness. Resolve `scripts/orch` relative 
 Every `scripts/orch` command ends with one decision line (`action:`, `ok:`, or `error:`): follow it.
 
 ## 1. Discover (once per conversation)
-Use [captured discovery](references/harnesses.md#capture-discovery) for the catalog and selection inputs. Run `scripts/orch policy` (on `error:`, use defaults and tell the user once; `references/repo-policy.md`), then run `probe` (quota, expired lockouts, `followups`: `references/fallbacks.md`) and `check` with those inputs. Research any required model missing from the catalog or `rating: unrated` once (`references/research-unrated.md`).
+Use [captured discovery](references/harnesses.md#capture-discovery) for the catalog and selection inputs. Run `scripts/orch policy` (on `error:`, use defaults and tell the user once; `references/repo-policy.md`), then run `probe` (quota, expired lockouts, `followups`: `references/fallbacks.md`) and `check` through the launcher. Research any required model missing from the catalog or `rating: unrated` once (`references/research-unrated.md`).
 
 *Done when*: every available `provider:model` pair is mapped to the catalog, repo policy (if present) is loaded, quota status and follow-ups are checked (or noted unverified), and any needed unrated model is recorded once.
 

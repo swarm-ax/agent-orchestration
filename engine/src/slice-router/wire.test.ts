@@ -463,3 +463,13 @@ await test("runPorted passes the invoked command to load() and slice lists parti
   const expected = PORTED_COMMANDS.filter((name) => name !== "hook probe").toSorted();
   assert.deepEqual([...combined].toSorted(), expected);
 });
+
+await test("an override left for the removed worktrees command is warned about once", async () => {
+  const text =
+    "preferences:\n  runtime:\n    engine: ts\n    slice_overrides:\n      worktrees: node\n";
+  const { log, options } = harness({ read: assets(text) });
+  assert.equal(await runPorted(["classify", "--size", "1"], options), 3);
+  const warning =
+    "warning: remove preferences.runtime.slice_overrides['worktrees'] (invalid entry)\n";
+  assert.equal(log.err, warning + "err\n");
+});

@@ -242,7 +242,7 @@ function preflightTarget(
 }
 
 /** A writer's answer once it may no longer defer: it already holds lock K. */
-export const assetsChangedAction = (argv: readonly string[]): string =>
+const assetsChangedAction = (argv: readonly string[]): string =>
   `action: assets changed during write; rerun ${argv.map(quoteSingleLine).join(" ")}`;
 
 export function statusLockTimeoutMs(value: string | undefined): number | undefined {

@@ -11,8 +11,6 @@
  * decides `retro-check --upstream`), so nothing is chained here. What each command
  * decides, per subcommand and flag, is the "Slice C coverage" table in README.md.
  */
-import { readFileSync } from "node:fs";
-
 import { runPlanCheck } from "../commands-plans/entry.ts";
 import { runBoard, runSnapshot, runTick } from "../commands/board/entry.ts";
 import { runLedgerMutation } from "../commands/ledger/entry.ts";
@@ -25,6 +23,7 @@ import {
 } from "../commands/plans/entry.ts";
 import { runRetroUpstream } from "../commands/retro/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
+import { readRegularFile } from "../regular-file.ts";
 import { skillFile } from "../skill-dir.ts";
 import {
   defer,
@@ -43,7 +42,6 @@ import {
   runFailureCommand,
   ops,
   runProdCheck,
-  runWorktrees,
   status,
 } from "./slice-c-ops.ts";
 
@@ -61,7 +59,7 @@ const VERSION = pythonRegex(String.raw`^ {2}version: *"([0-9]+\.[0-9]+\.[0-9]+)"
 /** `installed_skill_version`: the `version` line of the SKILL.md front matter, if it can be read. */
 function installedVersion(): string | undefined {
   try {
-    const [first, ...lines] = readFileSync(skillFile("SKILL.md"), "utf8").split("\n");
+    const [first, ...lines] = readRegularFile(skillFile("SKILL.md"), "utf8").split("\n");
     if (first?.trim() !== "---") return undefined;
     for (const line of lines) {
       if (line.trim() === "---") break;
@@ -126,7 +124,6 @@ const HANDLERS: Record<SliceCCommand, Handler> = {
   failure: ledger("failure"),
   followups,
   probe,
-  worktrees: runWorktrees,
   "land-check": landCheck,
 };
 

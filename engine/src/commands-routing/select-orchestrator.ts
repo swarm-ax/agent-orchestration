@@ -14,6 +14,7 @@ export const SELF_REF = pythonRegex(
 );
 const FLAGS = [
   "--available",
+  "--exclude-provider",
   "--role",
   "--coordination",
   "--ref",

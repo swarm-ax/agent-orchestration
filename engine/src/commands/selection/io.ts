@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, statSync } from "node:fs";
+import { lstatSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import {
@@ -14,6 +14,9 @@ import {
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { casefold } from "../../plan-catalog/states.ts";
+import { readRegularFile } from "../../regular-file.ts";
+import { JsonDecodeError } from "../landing/forge/errors.ts";
+import { isDict, pyJsonLoads, type PyObject } from "../landing/forge/py-json.ts";
 import { deferNow } from "./types.ts";
 
 export { skillFile } from "../../skill-dir.ts";
@@ -40,7 +43,7 @@ const quoteFloats = (text: string): string =>
 /** Reads raw bytes once; missing files yield `undefined`, read errors defer cleanly. */
 function readOptionalBytes(file: string): Buffer | undefined {
   try {
-    return readFileSync(file);
+    return readRegularFile(file);
   } catch (error) {
     if (absent.has((error as NodeJS.ErrnoException).code ?? "")) return undefined;
     return deferNow("assets need Python to read");
@@ -48,7 +51,7 @@ function readOptionalBytes(file: string): Buffer | undefined {
 }
 
 function parseAssets(path: string, reader: (file: string) => Buffer | undefined): YamlMap {
-  const load = loadAssets(path, reader);
+  const load = loadAssets(path, reader, true);
   // Python's own message names the path, which the call record must not hold.
   if (!load.ok)
     return deferNow(
@@ -179,6 +182,17 @@ export function parseJson(raw: string, allowNulValues = false): unknown {
   }
 }
 
+/** A policy JSON mapping, with numbers kept as their Python types for option validation. */
+export function parsePolicyJsonObject(raw: string): PyObject | undefined {
+  try {
+    const value = pyJsonLoads(raw, false, true);
+    return isDict(value) ? value : undefined;
+  } catch (error) {
+    if (error instanceof JsonDecodeError) return undefined;
+    throw error;
+  }
+}
+
 /**
  * `.agents/orchestration.md` or the AGENTS.md section, read the way Python reads it. A read
  * Python reports as an error (dangling link, ENOTDIR, non-file, no permission, bad UTF-8) ends
@@ -196,7 +210,7 @@ export function readPolicy(
     try {
       const info = statSync(path);
       if (info.isFile() && (info.mode & 0o444) !== 0) {
-        const bytes = readFileSync(path);
+        const bytes = readRegularFile(path);
         seen?.(bytes.toString("utf8"));
         return strict ? (new TextDecoder("utf-8", { fatal: true }).decode(bytes), bytes) : bytes;
       }

@@ -59,7 +59,9 @@ export function prepareDelivery(
   nowIso: string,
   opts: { mine: string; reminderHours: number },
   limit: number | undefined,
-): { kind: "ok"; commit: () => DelOut } | { kind: "exit"; result: SelectionResult } {
+):
+  | { kind: "ok"; preview: DelOk; commit: () => DelOut }
+  | { kind: "exit"; result: SelectionResult } {
   const path = join(pdir, ".board-nudges.json");
   lock.checkLockFile(path + lock.LOCK_SUFFIX);
   const raw = readState(path, '{"days": {}}');
@@ -119,5 +121,5 @@ export function prepareDelivery(
     const e = lock.casCommit(path, '{"days": {}}', raw, loaded, next, err);
     return e === undefined ? fresh : ((last.error = e), last);
   };
-  return { kind: "ok", commit };
+  return { kind: "ok", preview: first, commit };
 }

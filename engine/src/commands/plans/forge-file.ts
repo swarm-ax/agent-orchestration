@@ -1,8 +1,8 @@
 // Where `.forge-states.json` lives, how it is read and how it is replaced under the SQLite
 // lock that Python's writers take too.
-import { readFileSync, statSync } from "node:fs";
 
 import { strictUtf8 } from "../../backlog/source-json.ts";
+import { readRegularFile, statSync } from "../../regular-file.ts";
 import { writeAtomic } from "../board/snapshot.ts";
 import { JsonDecodeError } from "../landing/forge/errors.ts";
 import { pyDumps } from "../landing/forge/executable.ts";
@@ -24,7 +24,7 @@ export function readCache(path: string): PyObject {
   let text: string;
   try {
     if (!statSync(path).isFile()) return deferNow("forge cache is not a regular file");
-    text = strictUtf8(readFileSync(path));
+    text = strictUtf8(readRegularFile(path));
   } catch (error) {
     // ENOENT with something at the path is a dangling link, which is not an empty cache.
     if ((error as NodeJS.ErrnoException).code === "ENOENT" && isAbsent(path)) return EMPTY;
@@ -46,7 +46,7 @@ export function readCache(path: string): PyObject {
 function latestCache(path: string): PyObject | undefined {
   try {
     if (!statSync(path).isFile()) return undefined;
-    const cache = pyJsonLoads(strictUtf8(readFileSync(path)), false, true);
+    const cache = pyJsonLoads(strictUtf8(readRegularFile(path)), false, true);
     return isDict(cache) ? cache : EMPTY;
   } catch (error) {
     if (error instanceof Deferral) return undefined;

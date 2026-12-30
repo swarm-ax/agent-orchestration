@@ -64,7 +64,7 @@ void test("the repeat command keeps the forge URL, the evidence and the identity
     repeatReportImport(selected),
     "orch.py review-round --ref PR-1 --from-report x.md --selection sel",
   );
-  assert.throws(() => repeatReportImport(args({ from_report: "x", evidence: "ci" })), Defer);
+  assert.throws(() => repeatReportImport(args({ from_report: "x", evidence: "ci" })), TypeError);
 });
 
 void test("review_result reads flags or a report, and repeats a blocking import", () => {

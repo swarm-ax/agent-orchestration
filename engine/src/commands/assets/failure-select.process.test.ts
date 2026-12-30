@@ -7,6 +7,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -71,14 +72,15 @@ function fixture(root: string) {
 
 type Case = {
   args: string[];
+  prepare?: (box: ReturnType<typeof fixture>) => void;
   result: RegExp;
   message?: string;
   repoFlag?: string;
   code?: number;
+  nativeError?: boolean;
   dryRun?: boolean;
   replay?: boolean;
-  defer?: RegExp;
-  pythonRows?: number;
+  blankPath?: string;
 };
 
 const ROW_KEY = pythonRegex("^[0-9a-f]{32}\\Z");
@@ -100,6 +102,9 @@ function compare(t: TestContext, c: Case): void {
   const root = mkdtempSync(join(tmpdir(), "ao-failure-select-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const [py, ts] = [fixture(join(root, "py")), fixture(join(root, "ts"))];
+  c.prepare?.(py);
+  c.prepare?.(ts);
+  const assets = readFileSync(py.env.assetsPath, "utf8");
   const args = (box: typeof py, message: string) => [
     message,
     "--ref",
@@ -129,23 +134,32 @@ function compare(t: TestContext, c: Case): void {
     assert.equal(oracle.status, c.code ?? 0, oracle.stderr);
     assert.match(oracle.stdout + oracle.stderr, c.result);
     const result = runFailureCommand(args(ts, message), ts.env);
-    assert.equal(readFileSync(ts.env.assetsPath, "utf8"), ASSETS);
-    assert.equal(readFileSync(py.env.assetsPath, "utf8"), ASSETS);
-    if (c.defer !== undefined) {
-      assert.equal(result.status, "defer", JSON.stringify(result));
-      assert.match(result.reason, c.defer);
-      assert.equal(existsSync(ts.ledger), false);
-      assert.deepEqual(
-        readdirSync(ts.home).filter((name) => name.includes(".lock")),
-        [],
-      );
-      assert.equal(snapshot(py.ledger).length, c.pythonRows ?? 0);
+    assert.equal(readFileSync(ts.env.assetsPath, "utf8"), assets);
+    assert.equal(readFileSync(py.env.assetsPath, "utf8"), assets);
+    if (c.nativeError === true) {
+      assert.equal(result.status, "handled", JSON.stringify(result));
+      assert.equal(result.exitCode, 1);
+      assert.ok(result.stdout.includes("--known regex"));
+      assert.equal(result.stderr, "");
       return;
     }
     assert.equal(result.status, "handled", JSON.stringify(result));
     assert.equal(result.exitCode, oracle.status);
-    assert.equal(result.stdout, oracle.stdout);
-    assert.equal(result.stderr, oracle.stderr);
+    if (c.blankPath !== undefined) {
+      assert.equal(oracle.stdout, "");
+      assert.ok(
+        oracle.stderr.trimEnd().endsWith(`orch_cli._EmptyPathOption: ('select', '${c.blankPath}')`),
+      );
+      assert.equal(
+        result.stdout,
+        `error: ${c.blankPath} requires a non-empty path\n` +
+          "action: rerun failure with --select set to the arguments of the original select call\n",
+      );
+      assert.equal(result.stderr, "");
+    } else {
+      assert.equal(result.stdout, oracle.stdout);
+      assert.equal(result.stderr, oracle.stderr);
+    }
     assert.deepEqual(snapshot(ts.ledger), snapshot(py.ledger));
   };
   check(c.message ?? REFUSAL);
@@ -154,8 +168,7 @@ function compare(t: TestContext, c: Case): void {
     check("different failure text");
     assert.deepEqual([readFileSync(ts.ledger), readFileSync(py.ledger)], before);
   }
-  if (c.defer !== undefined) return;
-  const noWrite = c.code === 1 || c.code === 2 || c.dryRun === true;
+  const noWrite = c.code === 1 || c.code === 2 || c.dryRun === true || c.nativeError === true;
   assert.equal(snapshot(ts.ledger).length, noWrite ? 0 : 1);
   if (noWrite)
     assert.deepEqual(
@@ -261,36 +274,246 @@ const regressionCases: Record<string, Case> = {
     result: INVALID_SELECTION,
     code: 1,
   },
-  "F2 short help with trailing text defers nested parsing": {
+  "F2 short help in a value slot is an argparse error before help": {
     args: ["--select=--available '-h bar'"],
     result: INVALID_SELECTION,
     code: 1,
-    defer: pythonRegex("--select help needs Python"),
   },
-  "F3 nested refs with URLs defer before writing": {
-    args: ["--select=" + SELECT + " --ref https://example.invalid/item?tracking=demo"],
+  "F3 a public nested ref URL is preserved": {
+    args: ["--select=" + SELECT + " --ref https://example.invalid/café?tracking=demo"],
     result: pythonRegex("action: run orch.py select"),
-    defer: pythonRegex("--select --ref URL needs Python"),
-    pythonRows: 1,
   },
-  "F4 Unicode whitespace in a nested path needs Python": {
+  "F4 a nested path with only Unicode whitespace keeps the path error": {
     args: ["--select=" + SELECT + " --paths src '\u00a0'"],
     result: EMPTY_PATH,
     code: 1,
-    defer: pythonRegex("non-ASCII|Unicode"),
+    blankPath: "--paths",
   },
-  "F4 Unicode whitespace around coordination needs Python": {
-    args: ["--select=" + SELECT + " --coordination '\u00a01\u00a0'"],
+  "F4 Unicode digits and whitespace in coordination preserve the original value": {
+    args: ["--select=" + SELECT + " --coordination '\u00a0+٠_𝟚\u00a0'"],
     result: pythonRegex("action: run orch.py select"),
-    defer: pythonRegex("non-ASCII|Unicode"),
-    pythonRows: 1,
+  },
+  "non-blank Unicode paths survive nested validation": {
+    args: ["--select=" + SELECT + " --paths 'src/café' 'tests/東京'"],
+    result: pythonRegex("action: run orch.py select"),
+  },
+  "an invalid bracketed ref URL stops before the lock": {
+    args: ["--select=" + SELECT + " --ref http://[broken/item"],
+    result: INVALID_SELECTION,
+    code: 1,
+  },
+  "a URL is sanitized for validation and preserved in the retry": {
+    args: ["--select=" + SELECT + " --ref https://github.com/example/project/pull/1?view=files"],
+    result: pythonRegex("action: run orch.py select"),
+  },
+  "attached help argument is rejected": {
+    args: ["--select=" + SELECT + " --help=yes"],
+    result: INVALID_SELECTION,
+    code: 1,
+  },
+  "actual nested help retains Python's help output and refuses to write": {
+    args: ["--select=" + SELECT + " -hx"],
+    result: pythonRegex("usage: orch.py select"),
+    code: 1,
   },
   "F5 empty path takes precedence over an earlier unknown flag": {
     args: ["--select=" + SELECT + " --bad-flag --assets ''"],
     result: EMPTY_PATH,
     code: 1,
-    defer: pythonRegex("blank --select path needs Python"),
+    blankPath: "--assets",
   },
 };
 
 for (const [name, c] of Object.entries(regressionCases)) await test(name, (t) => compare(t, c));
+
+function writeCatalog(box: ReturnType<typeof fixture>): void {
+  const catalog = "models: []\nrefusal_patterns:\n  '*': [custom_block]\n";
+  const local = "models: []\nrefusal_patterns:\n  '*': [local_block]\n";
+  writeFileSync(join(box.env.cwd, "café.yaml"), catalog);
+  writeFileSync(join(box.home, "catalog.local.yaml"), local);
+  const nested = join(box.home, "catalogs", "nested");
+  mkdirSync(nested, { recursive: true });
+  writeFileSync(join(box.home, "catalogs", "catalog.yaml"), catalog);
+  symlinkSync(nested, join(box.env.cwd, "linked"));
+}
+
+await test("an explicit Unicode catalog supplies refusal patterns before --known", (t) =>
+  compare(t, {
+    args: ["--catalog", "café.yaml", "--known", "block=>rerun", "--select=" + SELECT],
+    message: "finish_reason=custom_block",
+    result: pythonRegex("--failure-class refusal"),
+    prepare: writeCatalog,
+  }));
+
+await test("relative catalog paths follow symlinks and load the overlay beside assets", (t) =>
+  compare(t, {
+    args: ["--catalog=linked/../catalog.yaml", "--known", "block=>rerun", "--select=" + SELECT],
+    message: "finish_reason=local_block",
+    result: pythonRegex("--failure-class refusal"),
+    prepare: writeCatalog,
+  }));
+
+await test("repo Known failures honors leading Python flags and keeps the first match", (t) =>
+  compare(t, {
+    args: [],
+    message: "out of tokens",
+    result: pythonRegex("action: retry-cache"),
+    prepare: (box) =>
+      writeFileSync(
+        join(box.env.cwd, ".agents/orchestration.md"),
+        "# Orchestration\n\n- Repo-name: sample-repo\n- Known failures: /(?i)(?s)OUT OF TOKENS/ => `retry-cache`; /tokens/ => rerun\n",
+      ),
+  }));
+
+for (const url of ["http://a℀b.com/x", "http://host／x/y"]) {
+  await test(`a nested ref rejects invalid URL authority for ${url}`, (t) =>
+    compare(t, {
+      args: ["--select=" + SELECT + " --ref " + url],
+      result: INVALID_SELECTION,
+      code: 1,
+    }));
+}
+
+for (const [pattern, field] of [
+  ["foo)|(?:bar", "foo"],
+  ["a)(?:b", "ab"],
+] as const) {
+  for (const viaCatalog of [false, true]) {
+    await test(`unbalanced refusal pattern ${pattern} in ${viaCatalog ? "catalog" : "preferences"}`, (t) =>
+      compare(t, {
+        args: ["--select=" + SELECT, ...(viaCatalog ? ["--catalog", "refusals.yaml"] : [])],
+        message: "finish_reason=" + field,
+        result: pythonRegex("--failure-class unknown[^\n]*\naction: retry once"),
+        prepare: (box) => {
+          if (viaCatalog) {
+            writeFileSync(
+              join(box.env.cwd, "refusals.yaml"),
+              `models: []\nrefusal_patterns:\n  '*': ['${pattern}']\n`,
+            );
+          } else {
+            writeFileSync(box.env.assetsPath, ASSETS.replace("^policy_block$", pattern));
+          }
+        },
+      }));
+  }
+}
+
+await test("an invalid URL is rejected before nested help", (t) =>
+  compare(t, {
+    args: ["--select=--help --ref=http://host／x/y"],
+    result: INVALID_SELECTION,
+    code: 1,
+  }));
+
+await test("an ambiguous option before nested help is rejected", (t) =>
+  compare(t, {
+    args: ["--select=--a=anything --help"],
+    result: INVALID_SELECTION,
+    code: 1,
+  }));
+
+await test("a non-ASCII authority that Python accepts may be sanitized", (t) =>
+  compare(t, {
+    args: ["--select=" + SELECT + " --ref=https://café.example/item?access_token=example"],
+    result: pythonRegex("action: run orch.py select"),
+  }));
+
+await test("verbose known patterns handle whitespace, comments, and omitted repeat bounds", (t) =>
+  compare(t, {
+    args: ["--select=" + SELECT, "--known", "(?x)(?#network) e r{,2} o r # comment=>retry-cache"],
+    message: "ERROr",
+    result: pythonRegex("action: retry-cache"),
+  }));
+
+await test("an escaped newline continues a verbose comment", (t) =>
+  compare(t, {
+    args: ["--select=" + SELECT, "--known", "(?x)a # c\\\nb=>retry-cache"],
+    message: "a",
+    result: pythonRegex("action: retry-cache"),
+  }));
+
+await test("a trailing backslash in a verbose comment is an invalid escape", (t) =>
+  compare(t, {
+    args: ["--select=" + SELECT, "--known", "(?x)a # c\\=>rerun"],
+    result: pythonRegex(String.raw`bad escape \(end of pattern\) at position 9`),
+    code: 1,
+  }));
+
+await test("nested unclosed groups report the innermost group", (t) =>
+  compare(t, {
+    args: ["--select=" + SELECT, "--known", "((a=>rerun"],
+    result: pythonRegex(String.raw`missing \), unterminated subpattern at position 1`),
+    code: 1,
+  }));
+
+for (const pattern of ["(?x)( ?:a)", "((?#)?:a)"]) {
+  await test(`trivia inside the group prefix returns a native error ${pattern}`, (t) =>
+    compare(t, {
+      args: ["--select=" + SELECT, "--known", `${pattern}=>rerun`],
+      result: pythonRegex("nothing to repeat"),
+      code: 1,
+      nativeError: true,
+    }));
+}
+
+await test("verbose trivia before a quantifier on a literal opening parenthesis is allowed", (t) =>
+  compare(t, {
+    args: ["--select=" + SELECT, "--known", String.raw`(?x)(\( ?)a=>retry-cache`],
+    message: "(a",
+    result: pythonRegex("action: retry-cache"),
+  }));
+
+await test("invalid --known reports the Python diagnostic before any write", (t) =>
+  compare(t, {
+    args: ["--select=" + SELECT, "--known", "(?i)😀[unclosed=>rerun"],
+    result: pythonRegex("unterminated character set at position 5"),
+    code: 1,
+  }));
+
+await test("invalid repo known pattern leaves the other rules usable", (t) =>
+  compare(t, {
+    args: ["--select=" + SELECT],
+    message: "cache miss",
+    result: pythonRegex("repo Known failures has 1 invalid entry"),
+    prepare: (box) =>
+      writeFileSync(
+        join(box.env.cwd, ".agents/orchestration.md"),
+        "# Orchestration\n\n- Repo-name: sample-repo\n- Known failures: /[unclosed/ => rerun; /(?x)c a c h e/ => `retry-cache`\n",
+      ),
+  }));
+
+await test("verbose refusal patterns match the entire field", (t) =>
+  compare(t, {
+    args: ["--select=" + SELECT],
+    message: "finish_reason=policy_block",
+    result: pythonRegex("--failure-class refusal"),
+    prepare: (box) =>
+      writeFileSync(
+        box.env.assetsPath,
+        ASSETS.replace(
+          "^policy_block$",
+          "(?x) p o l i c y _ (?# reason) b l o c k # trailing comment",
+        ),
+      ),
+  }));
+
+await test("a verbose pattern cannot join separated digits into a hexadecimal escape", (t) =>
+  compare(t, {
+    args: ["--select=" + SELECT, "--known", String.raw`(?x)\x4 1=>rerun`],
+    result: pythonRegex(String.raw`incomplete escape \\x4 at position 4`),
+    code: 1,
+  }));
+
+await test("known patterns accept eight digit Unicode escapes", (t) =>
+  compare(t, {
+    args: ["--select=" + SELECT, "--known", String.raw`cache \U0001F680=>retry-cache`],
+    message: "cache 🚀",
+    result: pythonRegex("action: retry-cache"),
+  }));
+
+await test("invalid Python escapes in known patterns report the offending character", (t) =>
+  compare(t, {
+    args: ["--select=" + SELECT, "--known", String.raw`\q=>rerun`],
+    result: pythonRegex(String.raw`bad escape \\q at position 0`),
+    code: 1,
+  }));

@@ -166,7 +166,7 @@ void test("pendingVerification (#1769): delta, same-family, own UNEXECUTED, reba
   );
 });
 
-void test("validWaiver & applicableApprovals (F2, F3): handles YamlMap from parseYaml, value equality, short base, and non-ASCII Defer", () => {
+void test("validWaiver & applicableApprovals (F2, F3): handles YamlMap from parseYaml, value equality, short base, and Unicode", () => {
   const waiver = {
     repo: REPO,
     ref: REF,
@@ -178,8 +178,8 @@ void test("validWaiver & applicableApprovals (F2, F3): handles YamlMap from pars
   assert.equal(validWaiver(waiver), true);
   assert.equal(validWaiver({ ...waiver, base: B2.slice(0, 7) }), false);
   assert.equal(validWaiver({ ...waiver, extra: "nope" }), false);
-  assert.throws(() => validWaiver({ ...waiver, approval: "https://example.invalid/é" }), Defer);
-  assert.throws(() => validWaiver({ ...waiver, ref: "pr-é" }), Defer);
+  assert.equal(validWaiver({ ...waiver, approval: "https://example.invalid/é" }), true);
+  assert.equal(validWaiver({ ...waiver, ref: "pr-é" }), false);
 
   // F3: equal-but-distinct waiver objects match by Python value equality
   const copy = { ...waiver, verification: ["smoke"] };
@@ -307,7 +307,7 @@ void test("budgetReady & reviewDecisions: candidate binding does not mutate call
   assert.equal(res.ready.length, 1);
 
   assert.throws(() => budgetReady(rows, accepted, "other-run", "rerun cap"), LandingError);
-  assert.throws(() => budgetReady(rows, accepted, "other-run", null), Defer);
+  assert.throws(() => budgetReady(rows, accepted, "other-run", null), LandingError);
 
   const dec = reviewDecisions(
     [
@@ -327,7 +327,7 @@ void test("budgetReady & reviewDecisions: candidate binding does not mutate call
   );
 });
 
-void test("holdReviewFindings: formats inherited/blocked lines, _capped, capRecovery, rebased resolution, dirty lead, and silent Defer", () => {
+void test("holdReviewFindings: formats inherited/blocked lines, _capped, capRecovery, rebased resolution, dirty lead, and invalid labels", () => {
   const inh = round("r1", "findings", B0, H1, { finding_classes: { security: 1 } });
   const blk = round("r2", "findings", B0, H1, { finding_classes: { security: 1 } });
   const res = holdReviewFindings({
@@ -415,7 +415,7 @@ void test("holdReviewFindings: formats inherited/blocked lines, _capped, capReco
   assert.equal(capped.lines[10], "… 12 more (rerun with --full)");
   assert.equal(holdReviewFindings({ ...capBase, full: true }).lines.length, 22);
 
-  // Silent defer on non-string run_id before advisory callback runs
+  // Reject non-string run_id before advisory callback runs
   const advisoryCalls: string[] = [];
   assert.throws(
     () =>
@@ -433,7 +433,7 @@ void test("holdReviewFindings: formats inherited/blocked lines, _capped, capReco
         recoveryCommands: () => [{ text: "cmd" }],
         reviewAdvisory: (a) => advisoryCalls.push(a),
       }),
-    Defer,
+    LandingError,
   );
   assert.deepEqual(advisoryCalls, []);
 });

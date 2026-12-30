@@ -18,6 +18,7 @@ import {
   workspace,
 } from "./usage-config.ts";
 import {
+  floatRepr,
   mappedSessionRows,
   sessionRows,
   sessionsRoot,
@@ -169,18 +170,31 @@ function parseRefreshFrom(
 
 type Stamped = { ts: string; version: string };
 
+function estimatedUsd(entry: object): number | undefined {
+  if (!("usage" in entry) || typeof entry.usage !== "object" || entry.usage === null)
+    return undefined;
+  const usd = (entry.usage as Record<string, unknown>).usd;
+  if (typeof usd !== "object" || usd === null) return undefined;
+  const field = usd as Record<string, unknown>;
+  return field.provenance === "estimated" && typeof field.value === "number"
+    ? field.value
+    : undefined;
+}
+
 /** One ledger line: the entry, then what Python's store adds on write. */
 function lineOf(entry: object, stamped: Stamped, host: string): string {
   const { ts, version } = stamped;
-  return (
-    JSON.stringify({
-      ...entry,
-      ts,
-      host_id: host,
-      idempotency_key: randomUUID().replaceAll("-", ""),
-      skill_version: version,
-    }) + "\n"
-  );
+  const line = JSON.stringify({
+    ...entry,
+    ts,
+    host_id: host,
+    idempotency_key: randomUUID().replaceAll("-", ""),
+    skill_version: version,
+  });
+  const usd = estimatedUsd(entry);
+  if (usd === undefined) return `${line}\n`;
+  const needle = `"usd":{"value":${JSON.stringify(usd)},"provenance":"estimated"}`;
+  return `${line.replace(needle, `"usd":{"value":${floatRepr(usd)},"provenance":"estimated"}`)}\n`;
 }
 
 /** A failed write is final: the row may exist, so it is reported rather than handed to Python. */

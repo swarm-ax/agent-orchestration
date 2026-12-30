@@ -1,12 +1,15 @@
+import { pyRepr } from "../../core/policy-text.ts";
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { trimNoBom as pyStrip } from "../../plan-catalog/queries.ts";
 import { ledgerLines } from "../ledger/reader.ts";
 import { parseJson } from "../selection/io.ts";
-import { deferNow } from "../shared/result.ts";
+import { finish, handled } from "../shared/result.ts";
 import { ledgerRefKey } from "./failure-ledger.ts";
+import { failureRegex, InvalidFailureRegex } from "./failure-regex.ts";
 import { isValidZone, parseResetZoned, type ResetStamp } from "./failure-reset.ts";
 
-export { parseResetZoned, type ResetStamp };
+export { failureRegex, parseResetZoned, type ResetStamp };
 export type KnownEntry = {
   readonly pattern: RegExp;
   readonly regexText: string;
@@ -61,7 +64,8 @@ function splitPolicyItems(text: string): string[] {
       st.t = c !== "`";
     } else if (st.s && c === "/") [st.rx, st.s, st.buf] = [true, false, st.buf + c];
     else if (c === ";" && st.p === 0 && st.b === 0) {
-      if (st.buf.trim() !== "") out.push(st.buf.trim());
+      const item = pyStrip(st.buf);
+      if (item !== "") out.push(item);
       [st.buf, st.s] = ["", true];
     } else {
       bump(c, st);
@@ -69,7 +73,8 @@ function splitPolicyItems(text: string): string[] {
       st.buf += c;
     }
   }
-  return st.buf.trim() !== "" ? [...out, st.buf.trim()] : out;
+  const tail = pyStrip(st.buf);
+  return tail !== "" ? [...out, tail] : out;
 }
 
 const closeSlash = (s: string): number => {
@@ -86,27 +91,33 @@ const closeSlash = (s: string): number => {
 const knownCmd = (rhs: string, rerun: string): string => {
   if (rhs === "rerun") return rerun;
   const inner = rhs.slice(1, -1);
-  return rhs.startsWith("`") && rhs.endsWith("`") && !inner.includes("`") ? inner.trim() : "";
+  return rhs.startsWith("`") && rhs.endsWith("`") && !inner.includes("`") ? pyStrip(inner) : "";
 };
 
 function parseKnownItem(item: string, rerun: string): KnownEntry | "free" | "err" {
-  const s = item.trim();
+  const s = pyStrip(item);
   const cl = closeSlash(s);
-  const rest = cl < 0 ? s : s.slice(cl + 1).trim();
+  const rest = cl < 0 ? s : pyStrip(s.slice(cl + 1));
   const idx = rest.indexOf("=>");
   if (idx < 0) return "free";
-  const lhs = cl < 0 ? rest.slice(0, idx).trim() : s.slice(0, cl + 1);
-  const flags = cl < 0 ? "" : rest.slice(0, idx).trim();
+  const lhs = cl < 0 ? pyStrip(rest.slice(0, idx)) : s.slice(0, cl + 1);
+  const flags = cl < 0 ? "" : pyStrip(rest.slice(0, idx));
   if (flags !== "" || !lhs.startsWith("/") || !lhs.endsWith("/") || lhs.length < 3) return "err";
   const [rx, cmd] = [
     lhs.slice(1, -1).replaceAll("\\/", "/"),
-    knownCmd(rest.slice(idx + 2).trim(), rerun),
+    knownCmd(pyStrip(rest.slice(idx + 2)), rerun),
   ];
   if (rx === "" || cmd === "") return "err";
   try {
-    return { pattern: re(rx, "i"), regexText: rx, action: cmd };
-  } catch {
-    return deferNow("repo Known failures regex needs Python");
+    return { pattern: failureRegex(rx, "i"), regexText: rx, action: cmd };
+  } catch (error) {
+    if (error instanceof InvalidFailureRegex) return "err";
+    return finish(
+      handled(1, [
+        `error: unsupported repo Known failures pattern ${pyRepr(rx)}`,
+        "action: replace the pattern with a supported expression and rerun failure",
+      ]),
+    );
   }
 }
 

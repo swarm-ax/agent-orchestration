@@ -1,6 +1,4 @@
 // Native `followups` writer using K2a lock K and K2c line-editing primitives (#618 K4).
-import * as fs from "node:fs";
-
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import {
   deferralReason,
@@ -10,7 +8,6 @@ import {
   type CommandResult,
 } from "../shared/result.ts";
 import {
-  detectHarness,
   effectivePreference,
   formatOutcome,
   hasFloatExpireDays,
@@ -21,6 +18,7 @@ import {
 import * as fa from "./followups-archive.ts";
 import { editFollowups } from "./followups-edit.ts";
 import { clearGateFollowups, precheckGateUpdate } from "./followups-gates.ts";
+import { parseArgs, readDiscovery, withFollowupRefs, type Args } from "./followups-input.ts";
 import * as listing from "./followups-read.ts";
 import { AssetsContentionError, AssetsTargetError } from "./lock.ts";
 import {
@@ -32,14 +30,13 @@ import {
 } from "./transaction.ts";
 
 export type FollowupsOptions = {
+  readonly cwd?: string;
   readonly home?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly nowIso?: () => string;
   readonly ops?: Partial<AssetsFileOps>;
   readonly hooks?: AssetsHooks;
 };
-type Op = "add" | "done" | "rekey" | "expire" | "stale" | "restore" | "list";
-type Args = { vals: Map<string, string>; flags: Set<string>; op: Op };
 type RunState = {
   existed: boolean;
   restored: boolean;
@@ -60,12 +57,6 @@ type Ctx = listing.ListingContext & {
   archivePath: string;
   ledgerPath: string;
 };
-const VALID_KINDS = new Set(["ui-review", "preferred-review", "resume"]);
-const OPS = new Set(["--add", "--expire", "--done", "--rekey", "--stale", "--restore"]);
-const BOOL = " --add --expire --on-recovery --due --full --stale ";
-const VAL =
-  " --assets --catalog --ledger --now --done --rekey --entry --kind --ref --needs --after --plans-dir --available --restore ";
-
 class FollowupEditError extends Error {
   readonly lines: readonly string[];
   constructor(message: string, lines: readonly string[] = []) {
@@ -93,63 +84,6 @@ function stripTimes(m: YamlMap): YamlMap {
   const o: YamlMap = new Map();
   for (const [k, v] of Array.from(m)) if (k !== "recorded_at" && k !== "seen_at") o.set(k, v);
   return o;
-}
-function validateFlagValue(flag: string, val: string): void {
-  if (["--ref", "--done", "--rekey", "--restore"].includes(flag) && val.includes("://"))
-    deferNow("--ref URL needs Python");
-  if (flag === "--available" && val.trimStart().startsWith("@"))
-    deferNow("--available @file needs Python");
-  if (["--assets", "--catalog", "--ledger"].includes(flag) && val.trim() === "")
-    deferNow("empty path option needs Python");
-  if (flag === "--kind" && !VALID_KINDS.has(val)) deferNow("invalid --kind needs Python");
-}
-function readFlag(
-  argv: readonly string[],
-  i: number,
-  vals: Map<string, string>,
-  flags: Set<string>,
-  ops: string[],
-): number {
-  const tok = argv[i] ?? "";
-  const eq = tok.indexOf("=");
-  const flag = eq === -1 ? tok : tok.slice(0, eq);
-  if (BOOL.includes(` ${flag} `)) {
-    if (eq !== -1) deferNow(`unexpected value for ${flag}`);
-    flags.add(flag);
-    if (OPS.has(flag)) ops.push(flag.slice(2));
-    return i;
-  }
-  if (!VAL.includes(` ${flag} `)) deferNow(`unsupported flag ${flag}`);
-  const val = eq === -1 ? argv[i + 1] : tok.slice(eq + 1);
-  if (val === undefined || (eq === -1 && val.startsWith("-")))
-    deferNow(`option value needs Python: ${flag}`);
-  validateFlagValue(flag, val);
-  if (flag === "--needs" && val === "") vals.delete(flag);
-  else vals.set(flag, val);
-  if (OPS.has(flag)) ops.push(flag.slice(2));
-  return eq === -1 ? i + 1 : i;
-}
-function parseArgs(argv: readonly string[]): Args {
-  if (argv[0] !== "followups") deferNow("not a followups command");
-  const unknown: string[] = [];
-  const vals = new Map<string, string>();
-  const flags = new Set<string>();
-  const ops: string[] = [];
-  for (let i = 1; i < argv.length; i++) {
-    const tok = argv[i] ?? "";
-    const flag = tok.split("=")[0] ?? "";
-    if (["--archive", "--all", "--provider"].includes(flag)) {
-      unknown.push(tok);
-      while (argv[i + 1] !== undefined && argv[i + 1]?.startsWith("-") === false)
-        unknown.push(argv[++i] ?? "");
-    } else i = readFlag(argv, i, vals, flags, ops);
-  }
-  if (new Set(ops).size > 1) deferNow("conflicting followups operations");
-  if (unknown.length) listing.rejectUnknown(unknown);
-  const op = (ops[0] ?? "list") as Op;
-  if ((op === "done" || op === "restore") && vals.get(`--${op}`) === "")
-    deferNow("empty followup selector needs Python");
-  return { vals, flags, op };
 }
 function mutateAdd(
   args: Args,
@@ -345,23 +279,27 @@ function commitFollowups(
   const out = st.output ?? outcome(args, st);
   return handled(out.exitCode, [...gateLines, ...out.lines]);
 }
-function execFollowups(argv: readonly string[], options?: FollowupsOptions): CommandResult {
-  const args = parseArgs(argv);
+function execFollowups(
+  args: Args,
+  argv: readonly string[],
+  options?: FollowupsOptions,
+): CommandResult {
+  const env = options?.env ?? process.env;
+  const discovery = readDiscovery(args.vals.get("--available"), env, options?.cwd ?? process.cwd());
   const bad = validateArgs(args);
   if (bad !== undefined) return bad;
-  const env = options?.env ?? process.env;
   const paths = readCtxPaths(args, options);
-  const nowIso = fa.fmtIso(args.vals.get("--now") ?? options?.nowIso?.());
+  const clock = fa.followupClock(args.vals.get("--now") ?? options?.nowIso?.());
   const ctx: Ctx = {
     args,
     argv,
     env,
-    harness: detectHarness(env),
+    ...discovery,
     ...paths,
-    nowIso,
-    nowMs: fa.parseMs(nowIso) ?? Date.now(),
+    ...clock,
   };
-  const create = args.op === "add" || (args.op === "restore" && fs.existsSync(paths.archivePath));
+  const create =
+    args.op === "add" || (args.op === "restore" && fa.archiveExists(paths.archivePath));
   return prepareFollowups(ctx, fa.readAssetsText(paths.realPath), create, options);
 }
 function prepareFollowups(
@@ -389,5 +327,8 @@ function prepareFollowups(
   }
 }
 export function runFollowups(argv: readonly string[], options?: FollowupsOptions): CommandResult {
-  return guarded(() => execFollowups(argv, options));
+  return guarded(() => {
+    if (argv[0] !== "followups") deferNow("not a followups command");
+    return withFollowupRefs(argv, (safe) => execFollowups(parseArgs(safe), safe, options));
+  });
 }

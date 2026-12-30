@@ -5,6 +5,7 @@ import { refIdentity } from "./attempt.ts";
 import {
   ledgerAt,
   ledgerBeside,
+  requireSafeWriteLock,
   sealParts,
   stampOf,
   writeWithHost,
@@ -51,6 +52,7 @@ function append(
 ): void {
   const ts = stampOf(flags, env);
   const target = ledger === undefined ? ledgerBeside(assets, plain) : ledgerAt(assets, ledger);
+  requireSafeWriteLock(target);
   const seal = sealParts(env);
   writeWithHost(
     target,

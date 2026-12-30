@@ -6,11 +6,11 @@ import { deferNow } from "../shared/result.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
 
-export function detectHarness(env: Env): string | undefined {
+export function detectHarness(env: Env, capabilities = false): string | undefined {
   const explicit = strip(env.AGENT_ORCHESTRATION_HARNESS ?? "");
   if (explicit !== "") return explicit;
   const t3 = strip(env.T3CODE_THREAD_ID ?? "");
-  if (t3 !== "") return "t3";
+  if (capabilities || t3 !== "") return "t3";
   const codex = strip(env.CODEX_THREAD_ID ?? "");
   return codex !== "" ? "codex" : undefined;
 }

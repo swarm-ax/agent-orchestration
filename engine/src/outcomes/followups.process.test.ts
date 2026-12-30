@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
 
+import { pythonRegex } from "../parity/regex.ts";
 import { Defer, type Now } from "../reviewer-selection/entry.ts";
 import { dueFollowups, staleNote } from "./entry.ts";
 import { asYaml, catalogOf, python } from "./synthetic.test.ts";
@@ -194,7 +195,28 @@ void test("held entries print nothing, and what only Python can settle defers", 
     ],
   ]);
   const needed = asYaml({ followups: [{ ...entry, needs: "u" }] });
-  assert.throws(() => dueFollowups(letters, needed, ["codex:gpt-6-2-sol"], now), Defer);
+  assert.throws(
+    () => dueFollowups(letters, needed, ["codex:gpt-6-2-sol"], now),
+    pythonRegex("action: .*strengths"),
+  );
   const approved = asYaml({ preferences: { approved_emergency: [{}] } });
   assert.throws(() => dueFollowups(catalog, approved, [], now), Defer);
+});
+
+void test("weekly and Unicode follow-ups keep their readiness and expiry rules", () => {
+  const entry = { kind: "révision", ref: "réf", needs: "interface-é", recorded_at: "2026-W50-3" };
+  const model = { id: "m1", family: "test", strengths: ["INTERFACE-É"], scores: { high: 55 } };
+  const offered = ["codex:m1"];
+  const own = asYaml({ models: [model] });
+  assert.deepEqual(dueFollowups(own, asYaml({ followups: [entry] }), offered, now).lines(), [
+    "followup due: [révision] via codex: réf",
+  ]);
+  const stale = asYaml({ followups: [{ ...entry, recorded_at: "2026-W49-2", seen_at: 7 }] });
+  assert.match(staleNote(stale, now) ?? "", pythonRegex("1 stale"));
+  assert.throws(
+    () => staleNote(asYaml({ followups: "broken" }), now),
+    pythonRegex("action: .*followups"),
+  );
+  const malformed = asYaml({ followups: [{ ...entry, needs: 123 }] });
+  assert.throws(() => dueFollowups(own, malformed, offered, now), pythonRegex("action: .*need"));
 });

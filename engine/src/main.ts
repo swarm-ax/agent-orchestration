@@ -4,12 +4,12 @@ import process from "node:process";
 
 import type { SelectCapture } from "./commands/ops/discover.ts";
 import { earlyAnswer } from "./commands/shared/early-answer.ts";
+import { hookHelp, hookUsage } from "./commands/shared/hook-help.ts";
 import { dispatch, dispatchAndWait } from "./dispatcher.ts";
 import { contractStream } from "./encoding.ts";
 import { reviewStream } from "./reviews.ts";
 import { prepareBridgeArgv } from "./slice-router/bridge-discovery.ts";
 
-const hookUsage = "usage: python3 -S orch.py hook probe < event.json";
 const probeLimit = 16_384;
 const probeWaitMs = 5_000;
 
@@ -57,6 +57,18 @@ async function lifecycleHook(): Promise<number> {
     // Fail open: a receiver failure never blocks the session.
   }
   return 0;
+}
+
+// `hook stop [--harness claude|codex|antigravity] [--status] < event.json`: AO_HOOK_STOP=off
+// skips all work. Always prints one JSON line (except --status) and exits 0 (fail-open).
+async function stopHook(): Promise<number> {
+  try {
+    const { runStopHookCli } = await import("./supervision/stop-hook.ts");
+    return await runStopHookCli(process.argv.slice(4), process.env);
+  } catch {
+    process.stdout.write("{}\n");
+    return 0;
+  }
 }
 
 // `hook pre-tool-use < event.json`: AO_CMD_GUARD=0 skips all work. Exit 2 blocks the call, so
@@ -143,10 +155,6 @@ async function runCommand(
   return dispatch(prepared.argv, undefined, native);
 }
 
-function isHookHelp(argv: readonly string[]): boolean {
-  return argv.length === 4 && argv[2] === "hook" && ["--help", "-h"].includes(argv[3] ?? "");
-}
-
 /** `ported` runs a command in TypeScript when the settings opt in (`slice-router/wire.ts`). */
 export async function main(
   ported?: (argv: string[], selectCapture?: SelectCapture) => Promise<number | undefined>,
@@ -192,8 +200,7 @@ export async function main(
     const { rpcDispatch } = await import("./daemon-rpc.ts");
     return rpcDispatch(native);
   }
-  if (process.argv[2] !== "hook" || isHookHelp(process.argv))
-    return runCommand(process.argv.slice(2), ported, native);
+  if (process.argv[2] !== "hook") return runCommand(process.argv.slice(2), ported, native);
   return hook();
 }
 
@@ -201,9 +208,14 @@ function hook(): number | Promise<number> {
   const subcommand = process.argv[3];
   // Harness hooks: each loads its module lazily and always exits 0 unless the guard blocks (2).
   if (subcommand === "lifecycle") return lifecycleHook();
+  if (subcommand === "stop") return stopHook();
   if (subcommand === "pre-tool-use") return preToolUseHook();
   if (process.argv.length === 4) {
     if (subcommand === "probe") return probe();
+    if (subcommand === "--help" || subcommand === "-h") {
+      process.stdout.write(hookHelp.hook);
+      return 0;
+    }
   }
   console.error(hookUsage);
   return 2;
