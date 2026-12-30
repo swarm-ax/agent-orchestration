@@ -21,7 +21,7 @@ import { STATE } from "./state.ts";
 const CONVERSATION_STATE_NOTE =
   "conversation state unreadable; restore it and rerun tick --snapshot";
 
-const OFFSET = pythonRegex(String.raw`(?:Z|[+-][0-9]{2}(?::?[0-9]{2})?)\Z`);
+const OFFSET = pythonRegex(String.raw`\S(?:Z|[+-][0-9]{2}(?::?[0-9]{2})?)\Z`);
 const STANDARD_SEP = pythonRegex(String.raw`^[0-9]{4}(?:-[0-9]{2}-[0-9]{2}|[0-9]{4})[Tt ]`);
 const VALID_YEAR = pythonRegex(String.raw`^[0-9]{4}-`);
 

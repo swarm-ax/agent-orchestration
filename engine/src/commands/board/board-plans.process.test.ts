@@ -235,6 +235,27 @@ const cases: Spec[] = [
     ),
     defers: true,
   },
+  {
+    name: "conversation compact offset with milliseconds",
+    args: ["--json", ...SOON],
+    files: state(
+      JSON.stringify({
+        observed_at: "2026-03-04T00:00:00.001+0000",
+        alerts: [{ plan: "alpha", item: "a1", thread: null, classification: "stalled" }],
+      }),
+    ),
+  },
+  {
+    name: "conversation space before compact offset with milliseconds",
+    args: ["--json", ...SOON],
+    files: state(
+      JSON.stringify({
+        observed_at: "2026-03-04T00:00:00.001 +0000",
+        alerts: [{ plan: "alpha", item: "a1", thread: null, classification: "stalled" }],
+      }),
+    ),
+    defers: true,
+  },
   { name: "nudge offer", args: LATER },
   { name: "JSON", args: ["--json", ...SOON] },
   { name: "JSON exceptions", args: ["--json", "--exceptions", ...SOON] },
