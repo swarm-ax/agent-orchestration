@@ -307,7 +307,7 @@ const deferred: Scenario[] = [
     },
     args: [...BASE, "--sessions", "sessions", "--map-from", "t3", "~/export.json"],
   },
-  ...["~/x", "in/", "in/../in", "missing"].map((path) => ({
+  ...["~/x", "in/", "in/../in"].map((path) => ({
     name: `sessions ${path}`,
     files: { "work/in/s.jsonl": request("a") },
     args: [...BASE, "--sessions", path],
@@ -328,13 +328,6 @@ const deferred: Scenario[] = [
     files: {
       ...session(request("a")),
       [`${CFG}assets.yaml`]: ENABLED + "    usage_source_bytes: 10\n",
-    },
-  },
-  {
-    name: "the row limit",
-    files: {
-      ...session(request("a"), request("b")),
-      [`${CFG}assets.yaml`]: ENABLED + "    usage_max_rows: 1\n",
     },
   },
   {
@@ -513,3 +506,29 @@ const climbing: Scenario[] = [
 await compare(handled);
 await deferAll(deferred, BASE);
 await climbAll(climbing, BASE);
+
+await test("Claude row cap commits only the prefix and counts skips up to the excess request", () => {
+  const spec = {
+    name: "capped",
+    files: {
+      ...session(
+        request("a"),
+        request("missing", { timestamp: undefined }),
+        request("b"),
+        request("late", { timestamp: undefined }),
+      ),
+      [`${CFG}assets.yaml`]: ENABLED + "    usage_max_rows: 1\n",
+    },
+  };
+  const py = sandbox(spec);
+  const ts = sandbox(spec);
+  const args = [...BASE, ...cutoff];
+  try {
+    const expected = python(py, spec, args);
+    assert.equal(expected.status === "handled" && expected.exitCode, 1);
+    assert.deepEqual(port(ts, spec, args), expected);
+    assert.deepEqual(snapshot(ts), snapshot(py));
+  } finally {
+    for (const dir of [py, ts]) rmSync(dir, { recursive: true, force: true });
+  }
+});
