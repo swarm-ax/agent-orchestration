@@ -263,7 +263,14 @@ function selectWithOffers(
   const res = guarded(() => evaluateSelection(flags, request, resolved, env), request.argv);
   // A retry may have replaced the context. Never print a note on defer.
   const { note } = resolved.context;
-  return note !== "" && res.kind === "handled" ? { ...res, stderr: note + res.stderr } : res;
+  if (note === "" || res.kind !== "handled") return res;
+  return {
+    kind: "handled",
+    exitCode: res.exitCode,
+    stdout: res.stdout,
+    stderr: note + res.stderr,
+    skipCacheWrite: res.skipCacheWrite,
+  };
 }
 
 function implementerForm(flags: Flags, resolved: Offers, env: RoutingEnv): RoutingResult {

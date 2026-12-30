@@ -73,7 +73,13 @@ export function withLockBudget(
 
 /** `defer` means: run the Python oracle (fail closed, never a guess). */
 export type RoutingResult =
-  | { kind: "handled"; exitCode: number; stdout: string; stderr: string; skipCacheWrite?: true }
+  | {
+      kind: "handled";
+      exitCode: number;
+      stdout: string;
+      stderr: string;
+      skipCacheWrite?: true | undefined;
+    }
   | { kind: "defer"; reason: string };
 
 class Deferral extends CommandDeferral {}
