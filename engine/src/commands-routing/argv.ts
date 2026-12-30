@@ -343,8 +343,9 @@ export function parseFlags(
 ): Flags {
   const meta = COMMAND_OPTIONS[spec.command];
   const sanitized = sanitizeRefArgs(meta, argv, () => usageError(spec, REF_ERROR));
+  const unhandled = meta?.unhandled ?? {};
   const state: ParseState = {
-    spec,
+    spec: { ...spec, valued: { ...spec.valued, ...unhandled } },
     meta,
     argv: sanitized.argv,
     original: select?.original,
@@ -352,6 +353,7 @@ export function parseFlags(
     advisory: sanitized.advisory,
   };
   const found = runParse(state, append);
+  if (Object.keys(unhandled).some((name) => found.has(name))) deferNow("flag needs argparse");
   if (state.advisory !== "") deferNow("a URL can draw an advisory");
   return found;
 }
