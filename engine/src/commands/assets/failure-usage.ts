@@ -2,6 +2,7 @@
 import { pyRepr } from "../../core/policy-text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { stripUrlCredentials } from "../../plan-catalog/ref-credentials.ts";
+import { requirePythonKey } from "../../rpc-key-validation.ts";
 import { closestMatch } from "../ledger/log-refusals.ts";
 import { usageError } from "../shared/argv.ts";
 import { helpText } from "../shared/help.ts";
@@ -28,7 +29,7 @@ export type Parsed = {
 };
 
 const ROLES = new Set(["implementer", "reviewer", "orchestrator"]);
-const VFLAGS = new Set([
+const VALUE_FLAGS = [
   "--ref",
   "--role",
   "--repo",
@@ -41,10 +42,12 @@ const VFLAGS = new Set([
   "--known",
   "--catalog",
   "--select",
-]);
+];
+const KEY_FLAG = "--idempotency-key";
+const VFLAGS = new Set([...VALUE_FLAGS, KEY_FLAG]);
 const BFLAGS = new Set(["--dry-run", "--long-running", "--full"]);
-const VISIBLE_FLAGS: readonly string[] = [...VFLAGS, ...BFLAGS, "--help"];
-const OPTIONS: readonly string[] = [...VISIBLE_FLAGS, "--repo-dir", "--idempotency-key"];
+const VISIBLE_FLAGS: readonly string[] = [...VALUE_FLAGS, ...BFLAGS, "--help"];
+const OPTIONS: readonly string[] = [...VISIBLE_FLAGS, "--repo-dir", KEY_FLAG];
 const FAILURE_USAGE = " (scale: --full --help)";
 const ROLE_CHOICES = "implementer|reviewer|orchestrator";
 
@@ -268,6 +271,7 @@ export function parseArgs(input: readonly string[]): Parsed {
     if (pos.length > 1) extras.push(tok);
   }
   checkParsedArgs(pos, vals, extras, unknownLongs);
+  requirePythonKey(vals.get(KEY_FLAG));
   const select = vals.get("--select");
   return {
     message: pos[0] ?? "",
