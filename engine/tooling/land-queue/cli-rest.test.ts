@@ -340,6 +340,23 @@ void test("a land-check hold reaches the caller before any write", async () => {
   assert.deepEqual(f.writes, []);
 });
 
+void test("enqueue forwards the repo name and rejects it on mechanical releases", async () => {
+  const f = forge({
+    runCheck: (bin, args) => {
+      if (bin === "git") return "b".repeat(40);
+      assert.equal(args[args.indexOf("--repo-name") + 1], "canonical");
+      return "action: land now";
+    },
+  });
+  assert.equal(await f.run(...enqueue, "--repo-name", "canonical"), 0);
+  const release = forge();
+  await assert.rejects(
+    release.run(...enqueue, "--mechanical-release", "--repo-name", "canonical"),
+    /remove .*--repo-name/u,
+  );
+  assert.deepEqual(release.writes, []);
+});
+
 void test("real review receipt exposes only the cross-family bit and minimum round count", async () => {
   const f = forge({
     runCheck: () =>
