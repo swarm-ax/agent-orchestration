@@ -155,7 +155,6 @@ async function timed(
     const dispatch = await options.load(command, argv);
     const before = Date.now();
     resetHandlerError();
-    if (globalHarness !== undefined) route.globalHarness = globalHarness;
     const context = assetsPath === undefined ? { route, cwd } : { route, cwd, assetsPath };
     const result = dispatch(command, argv, context, globalHarness);
     return { result, ms: Date.now() - before };
@@ -427,7 +426,7 @@ async function withoutPython(original: readonly string[], options: WireOptions):
   }
   const loaded = wireAssets(path, read);
   if ("error" in loaded) return refuse(options, loaded.error);
-  const route = routeContext(loaded.assets, env, options);
+  const route = routeContext(loaded.assets, env, options, globalHarness);
   const chosen = routeCommand(cmd ?? "", route);
   warnStaleOverride(chosen.warnings, options);
   if (chosen.runtime === "unavailable") return refuse(options, chosen.reason);
@@ -494,7 +493,7 @@ export async function runPorted(
   if (bridged.status === "exit") return bridged.code;
   const { argv: runArgv, pythonPrefix: py } = bridged;
   if (ported.has(command)) {
-    const route = routeContext(loaded.assets, env, options);
+    const route = routeContext(loaded.assets, env, options, globalHarness);
     warnStaleOverride(routeCommand(command, route).warnings, options);
     // Only `hybrid` records.
     if (hybrid) route.lockMeter = lockMeter;

@@ -485,7 +485,7 @@ void test("select only reports hook rejections on admitted engine routes", () =>
   });
 });
 
-for (const route of ["native", "bridge"]) {
+for (const route of ["native", "prefixed", "bridge"]) {
   void test(`${route} select reports rejections unless the snapshot is fresh and admissible`, () => {
     withTemp((dir, assets) => {
       const { binDir, logFile } = makeShim(dir);
@@ -500,15 +500,27 @@ for (const route of ["native", "bridge"]) {
       const cache = discoveryCachePath({ harness: "t3", env });
       const args = ["select", "--complexity", "standard", "--risk", "low", "--assets", alternate];
       const wire = new URL("../slice-router/wire-native.ts", import.meta.url);
+      const main = new URL("../main.ts", import.meta.url);
       const invocation =
-        route === "native"
+        route === "bridge"
           ? [
               "--input-type=module",
               "--eval",
-              `import { runNativePorted } from ${JSON.stringify(wire.href)};
-          process.exitCode = (await runNativePorted(${JSON.stringify(args.slice(0, -2))})) ?? 97;`,
+              `import { main } from ${JSON.stringify(main.href)}; process.exitCode = await main();`,
+              "--",
+              CLI,
+              "--harness",
+              "t3",
+              ...args,
             ]
-          : [CLI, "--harness", "t3", ...args];
+          : route === "native"
+            ? [
+                "--input-type=module",
+                "--eval",
+                `import { runNativePorted } from ${JSON.stringify(wire.href)};
+          process.exitCode = (await runNativePorted(${JSON.stringify(args.slice(0, -2))})) ?? 97;`,
+              ]
+            : [CLI, "--harness", "t3", ...args];
       writeFileSync(assets, yaml);
       for (const scenario of [
         "fresh",
