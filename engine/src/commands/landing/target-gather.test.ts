@@ -129,7 +129,10 @@ void test("_policy: the invalid fields, the post-cap override, the detail and th
     policyError({ ...bad, invalidFields: [""], sourceRel: null }, false),
     "repair unreadable file in repo policy",
   );
-  assert.throws(() => policyError({ ...bad, invalidFields: ["é"] }, false), Defer);
+  assert.equal(
+    policyError({ ...bad, invalidFields: ["𐐀", "Ａ", "é"] }, false),
+    "repair é, Ａ, 𐐀 in repo policy",
+  );
 });
 
 void test("T-G6-T-G9: the branch, the tip, the ancestry and the policy of one remote", () => {

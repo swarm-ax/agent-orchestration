@@ -99,7 +99,7 @@ void test("T-P7-T-P9: a readable tip is stale, moved or fresh", () => {
     [fresh.kind, fresh.fresh, fresh.moved, fresh.policy],
     ["", true, false, { "Prod-remote": "up" }],
   );
-  assert.throws(() => at({ authority: "é".repeat(40) }), Defer);
+  assert.equal(at({ authority: "é".repeat(40) }).kind, "moved");
 });
 
 void test("T-H: a --head that is not a commit", () => {
@@ -147,8 +147,11 @@ void test("T-R0-T-R5: no remote, no choice, a bad name, an unresolved head, miss
   assert.equal(asTarget(remote({ names: [] })).setup, "");
   const choice = asTarget(remote({ names: ["up", "fork"] }));
   assert.equal(choice.reason, "set preferences.prod_remote to one of up, fork");
-  assert.throws(() => remote({ names: ["up", "\ud800"] }), Defer);
-  assert.throws(() => remote({ names: ["\ud800"] }), Defer);
+  for (const names of [["up", "\ud800"], ["\ud800"]]) {
+    const invalid = asTarget(remote({ names }));
+    assert.equal(invalid.fresh, false);
+    assert.ok(invalid.reason.includes("rename the remote"));
+  }
   assert.equal(asTarget(remote({ unresolved: ["x", "other"] })).kind, "unresolved");
   assert.equal(remote({ facts: new Map() }), "origin");
 });
@@ -203,10 +206,11 @@ void test("T-R6-T-R10: the anchored remote's Prod-remote redirect", () => {
     facts: facts([["origin", withProd("up")]]),
   });
   assert.equal(asTarget(preferred).remote, "origin");
-  assert.throws(
-    () => remote({ facts: facts([["origin", { ...FACTS, policy: { "Prod-remote": 3 } }]]) }),
-    Defer,
+  const invalid = asTarget(
+    remote({ facts: facts([["origin", { ...FACTS, policy: { "Prod-remote": 3 } }]]) }),
   );
+  assert.equal(invalid.fresh, false);
+  assert.equal(invalid.reason, "repair Prod-remote in repo policy");
 });
 
 void test("T-F: the redirected target keeps the anchor's warnings, error and move", () => {
