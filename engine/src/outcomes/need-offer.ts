@@ -8,7 +8,7 @@ import { offerModel } from "../reviewer-selection/offers.ts";
 import { avoidMatch, modelGroup, modelPolicy } from "../reviewer-selection/policy.ts";
 import { modelLock, providerState, scopeState, type Now } from "../reviewer-selection/quota.ts";
 import type { Resolve } from "../reviewer-selection/resolve.ts";
-import { matches, textOf } from "./need-match.ts";
+import { matches, fieldText } from "./need-match.ts";
 
 const POOL_DATA = ["status", "used_percent", "window", "windows", "exhausted_until", "resets_at"];
 
@@ -73,7 +73,7 @@ export function usableThrough(
   const group = modelGroup(pool, mid, model);
   const real = group !== undefined && !carriesLocks(group) ? group : undefined;
   const name = real?.get("name");
-  const groupName = truthy(name) ? textOf(name, "a group name") : undefined;
+  const groupName = real !== undefined && truthy(name) ? fieldText(real, "name") : undefined;
   const blocked = instanceBlocked(
     pool,
     found.grant?.blocked ?? emergencyEfforts(catalog),
@@ -124,7 +124,12 @@ export function usableInPool(
   );
   return matches(
     need,
-    { model, blocked, provider, group: truthy(name) ? textOf(name, "a group name") : undefined },
+    {
+      model,
+      blocked,
+      provider,
+      group: group !== undefined && truthy(name) ? fieldText(group, "name") : undefined,
+    },
     tierFloors(assets),
   );
 }
