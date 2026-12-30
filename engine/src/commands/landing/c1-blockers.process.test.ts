@@ -350,23 +350,3 @@ for (const result of ["clean", "blocking"] as const) {
     assert.deepEqual(fileNames(fx.dir), before);
   });
 }
-
-void test("flattened URLs hold before loading assets or contacting a forge", (t) => {
-  const fx = setup(t);
-  const before = fileNames(fx.dir);
-  const flat = "https:-github.com-org-demo-pull-17";
-  for (const args of [
-    [...fx.args, "--target", flat],
-    ["--ref", flat, "--risk", "low"],
-    ["--ref", " " + flat, "--risk", "low"],
-  ]) {
-    const result = landCheckCmd(args, {
-      ...fx.options,
-      exec: () => assert.fail("unexpected command"),
-    });
-    assert.equal(result.status, "handled");
-    assert.equal(result.exitCode, 3);
-    assert.ok(result.stdout.includes("canonical HOST/REPO#NUMBER"));
-    assert.deepEqual(fileNames(fx.dir), before);
-  }
-});

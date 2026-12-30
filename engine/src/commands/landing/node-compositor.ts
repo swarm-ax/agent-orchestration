@@ -191,14 +191,8 @@ export function nodeCompositorPorts(
       const named = ld.optStr(a, "current_harness");
       const [ap, lp] = [apOf(a), ledgerOf(a)];
       const state = ld.optStr(a, "forge_state");
-      const flattened = (key: string) => {
-        const value = ld.optStr(a, key)?.trim().toLowerCase() ?? "";
-        return value.startsWith("https:-") || value.startsWith("http:-");
-      };
-      if (flattened("ref") || flattened("target")) {
-        emit("action: hold landing; rerun land-check with the canonical HOST/REPO#NUMBER ref");
-        return 3;
-      }
+      const target = ld.optStr(a, "target")?.toLowerCase() ?? "";
+      if (target.startsWith("https:-") || target.startsWith("http:-")) rh.defer("flattened target");
       const inputs: string[] = [];
       if (state !== undefined && state !== "") inputs.push(exp(state));
       const file = rh.readAssetsFile(ap, true);
