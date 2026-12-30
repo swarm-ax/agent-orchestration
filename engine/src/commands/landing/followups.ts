@@ -80,7 +80,7 @@ export function planFollowups(ctx: FollowupContext): FollowupPlan {
   if (matches.length) decide(ctx, plan, all, matches);
   if (held.length > 0) {
     const holdRef = held[0]?.[1] ?? "";
-    const entries = all.filter((e) => followups.scalarText(e.get("ref") ?? "") === holdRef);
+    const entries = all.filter((e) => e.get("ref") === holdRef);
     const { lines, action } = holdHints(ctx, ref, holdRef, entries);
     for (const [row] of held) block(plan, row, null);
     plan.lines = lines;
@@ -168,7 +168,7 @@ export function followupPorts<G extends Pick<import("./node-review-context.ts").
   inputs: Record<string, unknown>,
   emit: (line: string) => void,
   replay?: ld.LandArgs,
-  ctx?: FollowupContext,
+  ctx?: Omit<FollowupContext, "catalog">,
 ): Pick<ApprovedLandingPorts, "followupInputs" | "followupDecision"> {
   return {
     followupInputs: (catalog) => {

@@ -116,7 +116,11 @@ const shown = (value: string, limit: number): string => {
   const points = Array.from(value);
   return points.length <= limit ? value : points.slice(0, limit - 1).join("") + "…";
 };
-function associationHint(ctx: FollowupContext, ref: string, holdRef: string): string | undefined {
+function associationHint(
+  ctx: Omit<FollowupContext, "catalog">,
+  ref: string,
+  holdRef: string,
+): string | undefined {
   const item = ctx.item ?? ld.parseForgeItem(ref);
   if (
     !item ||
@@ -132,7 +136,7 @@ function associationHint(ctx: FollowupContext, ref: string, holdRef: string): st
   return `if this is its item, add ${entry} to preferences.review.legacy_item_refs`;
 }
 export function holdHints(
-  ctx: FollowupContext,
+  ctx: Omit<FollowupContext, "catalog">,
   ref: string,
   holdRef: string,
   entries: readonly YamlMap[],

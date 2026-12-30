@@ -136,3 +136,25 @@ void test("non-forge current-task holds with clear/rekey/done hints and multiple
     plan.action?.includes("associate pending review 'current-task'; choose one entry") === true,
   );
 });
+
+void test("followup-association matches holdRef strictly without scalarText coercion", () => {
+  const assets = parseYaml(`followups:
+  - {kind: preferred-review, ref: "1", needs: "!alpha/T2"}
+  - {kind: other, ref: 1, needs: "!beta/T2"}
+`);
+  assert.ok(assets instanceof Map);
+  const plan = planFollowups({
+    a: { ref: "github.com/org/repo#1", risk: "high" },
+    assets,
+    catalog: () => new Map(),
+    item: null,
+    linked: [],
+    policy: { repo: "demo", aliases: new Map() },
+    now: { ms: 0, offsetMinutes: 0 },
+  });
+  assert.equal(plan.reason, "followup-association");
+  assert.ok(plan.hold);
+  assert.equal(plan.hold.holdRef, "1");
+  assert.equal(plan.hold.entries.length, 1);
+  assert.equal(plan.hold.entries[0]?.get("ref"), "1");
+});
