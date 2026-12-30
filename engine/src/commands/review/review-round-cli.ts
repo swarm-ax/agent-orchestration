@@ -71,6 +71,8 @@ export function runReviewRoundCommand(
           ),
       });
       const exitCode = runReviewRound(parsed.namespace, ports);
+      if (parsed.namespace.cap === true && admission.capShadow && exitCode !== 1)
+        out.unshift(`advisory: ${admission.label} (cap) current=same shadow=unresolved`);
       return {
         status: "handled",
         exitCode,

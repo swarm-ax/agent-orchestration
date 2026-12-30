@@ -222,3 +222,50 @@ export function offersAssetsError(a: ld.LandArgs, o: Env): OffersError | undefin
   if (loaded.reason === "unreadable") return failure(`action: ${loaded.message}\n`);
   return failure(`error: ${loaded.message}\nerror: 1 problem(s); action: fix ${path} and rerun\n`);
 }
+
+/** A manual override must not hide a local project's findings. Mirror format_foreign_land_hold. */
+export function foreignFindings(
+  a: ld.LandArgs,
+  pre: { repoDir: string; ledgerPath: string; assets: YamlMap },
+  expected: string | null,
+  rows: readonly rev.Entry[],
+  emit: (line: string) => void,
+): ld.LandingStop | undefined {
+  const ref = ld.optStr(a, "ref");
+  if (ref === undefined || expected === null || ld.usesLandingForge(a) || ld.given(a, "plan"))
+    return undefined;
+  const aliases = ld.repoAliases(pre.assets);
+  const conflicts = rows.some(([, row]) => {
+    if (row.get("component") === "skill:agent-orchestration") return false;
+    return (
+      row.get("ref") === ref &&
+      row.get("event") === "review-round" &&
+      row.get("result") === "findings" &&
+      ld.aliasRepo(row.get("repo"), aliases) === expected
+    );
+  });
+  if (!conflicts) return undefined;
+  const projects = new Set([expected]);
+  for (const name of aliases.keys()) if (aliases.get(name) === expected) projects.add(name);
+  emit("verified projects: " + [...projects].sort().map(shellQuote).join(", "));
+  const root = shellQuote(ld.optStr(a, "_repo_spelling") ?? pre.repoDir);
+  const risk = shellQuote(ld.optStr(a, "risk") ?? "low");
+  const ledger = shellQuote(pre.ledgerPath);
+  const catalog = shellQuote(
+    ld.optStr(a, "catalog") ??
+      f.pyJoin(f.pySplit(rev.catalogFile(undefined))[0], "scripts/../catalog.yaml"),
+  );
+  return ld.stop(
+    "hold landing; run orch.py land-check --repo " +
+      root +
+      ' --repo-name "$CANONICAL_PROJECT" --ref ' +
+      shellQuote(ref) +
+      " --risk " +
+      risk +
+      ' --base "$REVIEW_BASE" --head "$REVIEW_HEAD"' +
+      " --ledger " +
+      ledger +
+      " --catalog " +
+      catalog,
+  );
+}

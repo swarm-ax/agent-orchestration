@@ -1,5 +1,6 @@
 import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
+import { isDict, type PyObject } from "../landing/forge/py-json.ts";
 import { isMap, truthy, type Row } from "./projection.ts";
 import { isAscii } from "./report-text.ts";
 
@@ -191,5 +192,19 @@ export function sharesDirectWitness(
         (raw.includes("://") &&
           (raw.includes("?") || raw.includes("#")) &&
           ref === scopeCleanSpelling(raw))))
+  );
+}
+
+// PR-N is a local label with an unverified external claim, unlike a bare number.
+export const localPr = pythonRegex(String.raw`^pr-[1-9][0-9]{0,31}\Z`, "i");
+
+export function ownLabel(row: PyObject, raw: string, numbered: boolean): boolean {
+  const id = row.get("ref_identity");
+  return (
+    isDict(id) &&
+    id.get("version") === 1 &&
+    id.get("kind") === "local" &&
+    id.get("local_id") === raw &&
+    (numbered ? id.size === 5 && id.get("external") === "unverified" : id.size === 4)
   );
 }
