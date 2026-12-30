@@ -41,6 +41,7 @@ export { observedIdentity } from "./observed-identity.ts";
 export { contextMismatch } from "./expected-context.ts";
 export { buildDispatchInvalidates, checkRetroEntries } from "./verdict-retro.ts";
 export { selectAncestors };
+export { requireSettledOldRows } from "./verdict-subject.ts";
 export type BoundGuard = { workerRun: string; legacy: boolean; worker: string | undefined };
 
 function checkedRun(

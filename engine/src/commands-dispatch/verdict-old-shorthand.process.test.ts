@@ -1,5 +1,8 @@
+import { createHash } from "node:crypto";
+
 // Rows of the same item that an old `orch.py` stored as `#N`, with no `ref_identity`, beside a
 // receipt that names it in full: the engine against `orch.py`, and a defer for the rest.
+import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import {
   assets,
@@ -15,6 +18,7 @@ import {
   type Fields,
 } from "./verdict-harness.process.test.ts";
 
+const HELD = pythonRegex("inspect identity");
 const bare = { ref: "#12", ref_identity: undefined };
 const old = (event: string, over: Fields = {}): Fields =>
   receipt({
@@ -65,6 +69,14 @@ const ROWS: [string, Fields[]][] = [
 ];
 
 const answered: Case[] = [
+  beside("two rounds under a wider host cap", [bind(), ...rounds(2)], {
+    files: {
+      "assets.yaml": assets.replace("preferences:\n", "preferences:\n  review: {max_rounds: 5}\n"),
+    },
+  }),
+  beside("two rounds under a wider policy", [bind(), ...rounds(2)], {
+    policy: 'Review-options: {"max_rounds": 5}',
+  }),
   ...ROWS.flatMap(([name, rows]) => [beside(name, rows), implementer(name, rows)]),
   beside("old rows with --full", [bind()], { args: [...flags(), "--full"] }),
   beside("old rows with --repo-dir", [bind()], { args: flags({ "--repo-dir": "." }) }),
@@ -77,6 +89,11 @@ const answered: Case[] = [
     bind(),
     ...rounds(1).map((row) => ({ ...row, worker_run: turn, exact_run: true })),
   ]),
+  beside("one round at a policy cap of one", [bind(), ...rounds(1)], {
+    policy: 'Review-options: {"max_rounds": 1}',
+  }),
+  // Without an old row a parent link changes nothing.
+  beside("a parent link without old rows", [old("select", { ref: "#99", amends: "f".repeat(64) })]),
   beside("old rows replayed", [bind()], { before: flags() }),
   beside("old rows without settings", [bind()], {
     args: flags({ "--provider": null, "--model": null, "--effort": null, "--service-tier": null }),
@@ -108,11 +125,69 @@ const answered: Case[] = [
 
 const deferred = (name: string, rows: Fields[], spec: Partial<Case> = {}): Case =>
   beside(name, rows, { defers: true, ...spec });
-const doubts: Case[] = [
-  deferred("a mismatch beside old rows", [bind()], { args: flags({ "--effort": "low" }) }),
-  deferred("one round at a cap of one", [bind(), ...rounds(1)], {
-    policy: 'Review-options: {"max_rounds": 1}',
+const prefs = (review: string): Partial<Case> => ({
+  files: {
+    "assets.yaml": assets.replace("preferences:\n", `preferences:\n  review: ${review}\n`),
+  },
+});
+const wide = { policy: 'Review-options: {"max_rounds": 5}' };
+
+// Python's row digest: sorted keys, compact.
+const digest = (row: Fields): string =>
+  createHash("sha256")
+    .update(JSON.stringify(JSON.parse(JSON.stringify(row)), Object.keys(row).sort()))
+    .digest("hex");
+const flat = bind({ ref_identity: undefined, score_breakdown: undefined, candidates: undefined });
+const linked = ["amends", "amendment_of", "parent_digest", "parent_row_id"].flatMap((field) =>
+  ["#99", ""].map((label) =>
+    deferred(
+      `a "${label}" row whose ${field} is an old row`,
+      [flat, old("select", { ref: label, [field]: digest(flat), pinned: true }), ...rounds(1)],
+      { oracleOutput: HELD },
+    ),
+  ),
+);
+
+const spent: Case[] = [bind(), old("complete"), old("escalate")].map((row, at) =>
+  deferred(`the host's cap under a wider policy ${at}`, [row, ...rounds(3)], {
+    ...wide,
+    oracleOutput: HELD,
   }),
+);
+
+const limits: Case[] = [
+  // Python answers ok: the engine does not tell an integer cap above 3 from a float.
+  deferred("three rounds under a wider host cap", [bind(), ...rounds(3)], prefs("{max_rounds: 5}")),
+  deferred("the implementer's host cap", [bind(), ...rounds(3)], {
+    ...wide,
+    ledger: lines(receipt({ role: "implementer" }), bind(), ...rounds(3)),
+    refused: true,
+  }),
+  deferred("a host cap of two", [bind(), ...rounds(2)], {
+    ...prefs("{max_rounds: 2}"),
+    refused: true,
+  }),
+  deferred("an invalid host cap of zero", [bind(), ...rounds(3)], {
+    ...prefs("{max_rounds: 0}"),
+    ...wide,
+    refused: true,
+  }),
+  deferred("an invalid float host cap", [bind(), ...rounds(3)], {
+    ...prefs("{max_rounds: 5.0}"),
+    ...wide,
+    refused: true,
+  }),
+  deferred("another repository's rounds up to the host cap", [
+    bind(),
+    ...rounds(3).map((row) => ({ ...row, repo: "s", ref: "#12", ref_identity: undefined })),
+  ]),
+];
+
+const doubts: Case[] = [
+  ...spent,
+  ...limits,
+  ...linked,
+  deferred("a mismatch beside old rows", [bind()], { args: flags({ "--effort": "low" }) }),
   deferred("at the cap", [bind(), ...rounds(3)]),
   deferred("an old round", [old("review-round", { round: 1, outcome: "findings" }), ...rounds(1)]),
   deferred("an old cap", [old("review-cap", { decision: "final-review" })]),

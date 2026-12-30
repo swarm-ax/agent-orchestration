@@ -291,6 +291,40 @@ export function withOldRows(
   return oldRow === undefined ? subject : { ...subject, oldRow };
 }
 
+/** Python's identity admission reads an old row as unproven: it holds once the rounds reach the
+ * host's cap, `preferences.review.max_rounds` whatever the repository policy says, and it follows a
+ * parent link to that row from any label. */
+export function requireSettledOldRows(
+  { oldRow, names, repo, aliases }: Subject,
+  entries: readonly { row: Readonly<Record<string, unknown>> }[],
+  assets: YamlMap,
+): void {
+  if (oldRow === undefined || !entries.some(({ row }) => oldRow(row))) return;
+  const linked = entries.some(
+    ({ row }) =>
+      hasParentLink(row) &&
+      (typeof row.repo !== "string" || aliasRepo(row.repo, aliases ?? new Map()) === repo),
+  );
+  if (linked) deferNow("a parent link beside an old row");
+  // Every round that spells the number, of any repository, bounds Python's possible spend.
+  const spend = entries.filter(
+    ({ row }) =>
+      row.event === "review-round" &&
+      [row.ref, row.ref_identity].some((value) => spells(value, names)),
+  ).length;
+  // Python falls back to 3 for a value such as `5.0`, which reads here as a number: never above 3.
+  const written = preference(assets, "review.max_rounds") ?? 3;
+  if (typeof written !== "number" || !Number.isInteger(written) || written < 1)
+    deferNow("the pull request is at its review cap");
+  if (spend >= Math.min(written, 3)) deferNow("the pull request is at its review cap");
+}
+
+function spells(value: unknown, names: Subject["names"]): boolean {
+  if (typeof value === "string") return names(value);
+  if (typeof value !== "object" || value === null) return false;
+  return Object.values(value).some((item) => spells(item, names));
+}
+
 /** `subjectOf` for `dispatch-check`: Python's claim strips a `.git` suffix from either spelling. */
 export function dispatchSubjectOf(
   ref: string,
