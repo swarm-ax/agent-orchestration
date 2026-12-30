@@ -49,10 +49,10 @@ function reportAssets(checked: Yaml): Yaml {
   const prefs = safe.get("preferences");
   if (!(prefs instanceof Map)) return safe;
   const copy = new Map<string, YamlValue>();
-  for (const [key, value] of Array.from(prefs)) copy.set(key, value);
+  prefs.forEach((value, key) => copy.set(key, value));
   copy.delete("approved_fast");
   const assets = new Map<string, YamlValue>();
-  for (const [key, value] of Array.from(safe)) assets.set(key, value);
+  safe.forEach((value, key) => assets.set(key, value));
   return assets.set("preferences", copy);
 }
 
