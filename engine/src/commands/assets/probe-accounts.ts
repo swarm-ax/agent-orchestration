@@ -116,21 +116,6 @@ function hasBom(bytes: Buffer): boolean {
   );
 }
 
-function hasClaudeFastTier(bytes: Buffer): boolean {
-  if (hasBom(bytes)) return true;
-  try {
-    const parsed: unknown = JSON.parse(UTF8_FATAL.decode(bytes));
-    return (
-      parsed !== null &&
-      typeof parsed === "object" &&
-      !Array.isArray(parsed) &&
-      (parsed as Record<string, unknown>).fastMode === true
-    );
-  } catch {
-    return true;
-  }
-}
-
 function isNonStandardTier(tier: string | undefined): boolean {
   if (tier === undefined || tier.trim() === "") return false;
   return !STANDARD_TIERS.has(tier.trim().toLowerCase());
@@ -251,9 +236,19 @@ function hasTomlUnicodeEscape(raw: string): boolean {
   return false;
 }
 
-// Fail closed (return true) on complex/ambiguous TOML so Python's tomllib handles it.
-function hasCodexFastTier(raw: string): boolean {
-  if (raw.includes('"""') || raw.includes("'''") || hasTomlUnicodeEscape(raw)) return true;
+export type FastTierInspection =
+  | { readonly kind: "none" }
+  | { readonly kind: "defer" }
+  | {
+      readonly kind: "fast";
+      readonly field: string;
+      readonly standard: "default" | "false";
+      readonly tier: string;
+    };
+
+function inspectCodexFastTier(raw: string): FastTierInspection {
+  if (raw.includes('"""') || raw.includes("'''") || hasTomlUnicodeEscape(raw))
+    return { kind: "defer" };
   const state: TomlState = {
     section: "root",
     selectedProfile: undefined,
@@ -261,13 +256,54 @@ function hasCodexFastTier(raw: string): boolean {
     profileTiers: new Map(),
   };
   for (const line of raw.split("\n")) {
-    if (!applyTomlLine(state, line)) return true;
+    if (!applyTomlLine(state, line)) return { kind: "defer" };
   }
-  const activeTier =
-    state.selectedProfile !== undefined && state.profileTiers.has(state.selectedProfile)
-      ? state.profileTiers.get(state.selectedProfile)
-      : state.rootTier;
-  return isNonStandardTier(activeTier);
+  const selected = state.selectedProfile;
+  const profileTier = selected !== undefined ? state.profileTiers.get(selected) : undefined;
+  const activeTier = profileTier ?? state.rootTier;
+  if (activeTier === undefined || !isNonStandardTier(activeTier)) return { kind: "none" };
+  if (profileTier !== undefined && selected !== undefined && selected.length > 50)
+    return { kind: "defer" };
+  const field =
+    profileTier !== undefined && selected !== undefined
+      ? `profiles.${selected}.service_tier`
+      : "service_tier";
+  return { kind: "fast", field, standard: "default", tier: activeTier };
+}
+
+function inspectClaudeFastTier(bytes: Buffer): FastTierInspection {
+  if (hasBom(bytes)) return { kind: "defer" };
+  try {
+    const parsed: unknown = JSON.parse(UTF8_FATAL.decode(bytes));
+    if (
+      parsed !== null &&
+      typeof parsed === "object" &&
+      !Array.isArray(parsed) &&
+      (parsed as Record<string, unknown>).fastMode === true
+    )
+      return { kind: "fast", field: "fastMode", standard: "false", tier: "fast" };
+    return { kind: "none" };
+  } catch {
+    return { kind: "defer" };
+  }
+}
+
+/** Inspect a Codex/Claude config file for a non-standard fast tier (matches `_fast_provider_defaults`). */
+export function inspectFastTierDefault(
+  path: string,
+  backend: "codex" | "claude",
+  assetsPath?: string,
+): FastTierInspection {
+  if (hasLocalCatalogQuirks(assetsPath)) return { kind: "defer" };
+  const read = readFastTierBytes(path);
+  if (read.kind === "missing") return { kind: "none" };
+  if (read.kind === "error") return { kind: "defer" };
+  if (backend === "claude") return inspectClaudeFastTier(read.bytes);
+  try {
+    return inspectCodexFastTier(UTF8_FATAL.decode(read.bytes));
+  } catch {
+    return { kind: "defer" };
+  }
 }
 
 /** True when a Codex/Claude config file may set a non-standard fast tier (matches `_fast_provider_defaults`). */
@@ -276,14 +312,5 @@ export function hasFastTierDefault(
   backend: "codex" | "claude",
   assetsPath?: string,
 ): boolean {
-  if (hasLocalCatalogQuirks(assetsPath)) return true;
-  const read = readFastTierBytes(path);
-  if (read.kind === "missing") return false;
-  if (read.kind === "error") return true;
-  if (backend === "claude") return hasClaudeFastTier(read.bytes);
-  try {
-    return hasCodexFastTier(UTF8_FATAL.decode(read.bytes));
-  } catch {
-    return true;
-  }
+  return inspectFastTierDefault(path, backend, assetsPath).kind !== "none";
 }

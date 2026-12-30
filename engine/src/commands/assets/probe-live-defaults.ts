@@ -10,8 +10,14 @@ import { probeAntigravity } from "./probe-sampler-antigravity.ts";
 import { probeClaude } from "./probe-sampler-claude.ts";
 import { probeCodex } from "./probe-sampler-codex.ts";
 
-export { hasFastTierDefault } from "./probe-accounts.ts";
 export { appendQuotaSamples, preflightQuotaSamples } from "./probe-sample-sink.ts";
+
+export function loadCatalogOrEmpty(
+  catalogPath: string,
+  assetsPath: string,
+): ReturnType<typeof loadCatalog> {
+  return existsSync(catalogPath) ? loadCatalog(catalogPath, assetsPath) : new Map([["models", []]]);
+}
 
 export function environmentProbes(env: Env, cwd = process.cwd()): EnvProbes {
   const stat = (path: string) => statSync(resolve(cwd, path), { throwIfNoEntry: false });
@@ -38,6 +44,7 @@ export function defaultSamplers(
   assets: string,
   saved: boolean,
   localOnly = false,
+  catalogPath?: string,
 ): ProbeSamplers {
   const local: ProbeSamplers = { codex: (cfg, now, context) => probeCodex(cfg, now, context, env) };
   if (localOnly) return local;
@@ -45,11 +52,11 @@ export function defaultSamplers(
     ...local,
     claude: (cfg, now, context) => probeClaude(cfg, now, context, { env }),
     antigravity: (cfg, now, context) => {
-      const path = skillFile("catalog.yaml");
+      const path = catalogPath ?? skillFile("catalog.yaml");
       // Python seeds new assets in an empty location for unsaved probes.
       const catalog = existsSync(path)
         ? yamlToPlain(loadCatalog(path, assets, saved ? undefined : () => undefined))
-        : undefined;
+        : { models: [] };
       return probeAntigravity(cfg, now, context, { env, catalog });
     },
   };

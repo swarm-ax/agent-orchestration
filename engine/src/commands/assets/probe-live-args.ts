@@ -14,6 +14,7 @@ type Rec = Readonly<Record<string, unknown>>;
 export type Env = Readonly<Record<string, string | undefined>>;
 export type ParsedLiveProbe = {
   readonly assets: string | undefined;
+  readonly catalog: string | undefined;
   readonly now: string | undefined;
   readonly available: string[] | undefined;
   readonly provider: string | undefined;
@@ -48,7 +49,7 @@ export { clearProvider, has, isMap, mergeAccountSample, mergeGroupSample };
 export { strOf };
 
 const BOOLS = new Set(["--init", "--fresh", "--full"]);
-const STRS = new Set(["--assets", "--now", "--provider", "--ledger", "--available"]);
+const STRS = new Set(["--assets", "--catalog", "--now", "--provider", "--ledger", "--available"]);
 const BUILTIN = new Set(["antigravity", "claude", "codex"]);
 function invalidArgs(): never {
   return finish(
@@ -90,6 +91,7 @@ export function parseLiveProbeArgv(argv: readonly string[]): ParsedLiveProbe {
   return {
     available: parseOffers(s.get("--available")),
     assets: s.get("--assets"),
+    catalog: s.get("--catalog"),
     now: s.get("--now"),
     provider: s.get("--provider"),
     ledger: s.get("--ledger"),

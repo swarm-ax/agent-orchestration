@@ -14,6 +14,14 @@ import {
 } from "./probe-live-args.ts";
 import { environmentProbes } from "./probe-live-defaults.ts";
 import { has, strOf } from "./probe-merge.ts";
+export {
+  detectFastTierDefaults,
+  fastDefaultActions,
+  formatTierActions,
+  preserveFastPools,
+  resolvePoolId,
+  type FastTierDefault,
+} from "./probe-fast-tier.ts";
 
 type Scope = {
   p: ParsedLiveProbe;
