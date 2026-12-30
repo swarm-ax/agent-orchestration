@@ -52,6 +52,33 @@ export { strOf };
 const BOOLS = new Set(["--init", "--fresh", "--full"]);
 const STRS = new Set(["--assets", "--catalog", "--now", "--provider", "--ledger", "--available"]);
 const BUILTIN = new Set(["antigravity", "claude", "codex"]);
+const isCatalogFlagToken = (v: string): boolean => {
+  if (v.startsWith("--")) return true;
+  if (!v.startsWith("-") || v.length < 2) return false;
+  const c = v.charCodeAt(1);
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+};
+function validateCatalogArg(v: string | undefined, eq: number): string {
+  if (v === undefined || (eq < 0 && isCatalogFlagToken(v))) {
+    finish(
+      handled(
+        2,
+        [],
+        "usage: orch.py probe [options]\norch.py probe: error: argument --catalog: expected one argument\n",
+      ),
+    );
+  }
+  if (eq < 0 && v.startsWith("-")) deferNow("flag");
+  if (strip(v) === "") {
+    finish(
+      handled(1, [
+        "error: --catalog requires a non-empty path",
+        `error: 1 problem(s); action: supply a non-empty path to --catalog; see ${probeHelpCommand()}`,
+      ]),
+    );
+  }
+  return v;
+}
 function invalidArgs(): never {
   return finish(
     handled(
@@ -83,29 +110,14 @@ export function parseLiveProbeArgv(argv: readonly string[]): ParsedLiveProbe {
     const f = eq < 0 ? tok : tok.slice(0, eq);
     if (!STRS.has(f)) deferNow("flag");
     const v = eq < 0 ? argv[++i] : tok.slice(eq + 1);
-    if (v === undefined) {
-      if (f === "--catalog") {
-        finish(
-          handled(
-            2,
-            [],
-            "usage: orch.py probe [options]\norch.py probe: error: argument --catalog: expected one argument\n",
-          ),
-        );
-      }
-      invalidArgs();
+    if (f === "--catalog") {
+      s.set(f, validateCatalogArg(v, eq));
+      continue;
     }
+    if (v === undefined) invalidArgs();
     // argparse's classification of dash-prefixed values varies across Python versions.
     if (eq < 0 && v.startsWith("-")) deferNow("flag");
     if ((f === "--assets" || f === "--ledger") && strip(v) === "") invalidArgs();
-    if (f === "--catalog" && strip(v) === "") {
-      finish(
-        handled(1, [
-          "error: --catalog requires a non-empty path",
-          `error: 1 problem(s); action: supply a non-empty path to --catalog; see ${probeHelpCommand()}`,
-        ]),
-      );
-    }
     s.set(f, v);
   }
   return {

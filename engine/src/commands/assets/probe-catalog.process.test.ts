@@ -324,6 +324,11 @@ void test("case-variant --provider resolves canonically matching Python", (t) =>
     tsFail,
     "case-variant --available/--provider",
   );
+  assert.equal(
+    readFileSync(join(dirTsAvail, "assets.yaml"), "utf8"),
+    readFileSync(join(dirPy, "assets.yaml"), "utf8"),
+    "F6: updated assets.yaml must match Python byte-for-byte",
+  );
   assert.ok(readFileSync(join(dirTsAvail, "assets.yaml"), "utf8").includes("id: codex"));
   assert.ok(!readFileSync(join(dirTsAvail, "assets.yaml"), "utf8").includes("id: CODEX"));
 });
@@ -485,20 +490,27 @@ void test("F3: existing invalid --catalog defers cleanly instead of exiting 0", 
   assert.equal(readFileSync(join(dirTs, "assets.yaml"), "utf8"), before);
 });
 
-void test("F4: trailing --catalog without value matches Python stderr and exit code 2", (t) => {
-  const dirPy = sandbox(t);
-  const dirTs = sandbox(t);
-  const argv = () => ["--catalog"];
-  const ts = runLiveProbeCommand(argv(), {
-    env: envFor(dirTs),
-    home: dirTs,
-    cwd: dirTs,
-    hasAgy: () => false,
-  });
-  assertHandledMatchesPython(dirPy, dirTs, argv, ts, "F4 trailing --catalog");
-  assert.equal(ts.status, "handled");
-  assert.equal(ts.exitCode, 2);
-  assert.deepEqual(readdirSync(dirTs), []);
+void test("F4: missing or flag-like --catalog value matches Python stderr and exit code 2", (t) => {
+  for (const args of [
+    ["--catalog"],
+    ["--catalog", "--provider", "x"],
+    ["--catalog", "--full"],
+    ["--catalog", "-weird.yaml"],
+    ["--catalog", "--"],
+  ]) {
+    const dirPy = sandbox(t);
+    const dirTs = sandbox(t);
+    const ts = runLiveProbeCommand(args, {
+      env: envFor(dirTs),
+      home: dirTs,
+      cwd: dirTs,
+      hasAgy: () => false,
+    });
+    assertHandledMatchesPython(dirPy, dirTs, () => args, ts, `F4 ${JSON.stringify(args)}`);
+    assert.equal(ts.status, "handled");
+    assert.equal(ts.exitCode, 2);
+    assert.deepEqual(readdirSync(dirTs), []);
+  }
 });
 
 void test("F5: relative --catalog with parent segment (..) works from custom cwd matching Python", (t) => {
