@@ -231,6 +231,12 @@ function requireGroup(item: YamlValue, utf8: boolean): void {
   if (item.has("models") && !listOf(text)(item.get("models") ?? null)) deferNow("assets shape");
 }
 
+function withoutFastApprovals(preferences: YamlMap): YamlMap {
+  const copy: YamlMap = new Map();
+  for (const [key, value] of preferences) if (key !== "approved_fast") copy.set(key, value);
+  return copy;
+}
+
 export function requireRankScalars(
   assets: YamlMap,
   harness: string,
@@ -261,11 +267,8 @@ export function requireRankScalars(
     );
   }
   // The untracked select ranker evaluates these grants against the actual call.
-  if (selectParity && prefs instanceof Map && prefs.has("approved_fast")) {
-    const copy: YamlMap = new Map();
-    for (const [key, value] of prefs) if (key !== "approved_fast") copy.set(key, value);
-    checked.set("preferences", copy);
-  }
+  if (selectParity && prefs instanceof Map && prefs.has("approved_fast"))
+    checked.set("preferences", withoutFastApprovals(prefs));
   return checked;
 }
 
