@@ -108,7 +108,11 @@ void test("the once preference stands without a target policy", () => {
     spawnSync("git", ["-C", work, "init", "-q"], { env });
     const where = { cwd: work, repoRoot: work, assetsPath: join(work, "assets.yaml"), env };
     const sha = "a".repeat(40);
-    const parsed = readArgs(["--ref", "task-1", "--base", sha, "--head", sha], ["--ref"], []);
+    const parsed = readArgs(
+      ["--ref", "task-1", "--base", sha, "--head", sha],
+      ["--ref", "--base", "--head"],
+      [],
+    );
     const once = new Map([
       ["preferences", new Map([["review", new Map([["post_cap_fix_review", "once"]])]])],
     ]);
