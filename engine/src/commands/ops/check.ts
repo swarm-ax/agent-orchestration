@@ -9,7 +9,7 @@ import {
   rejected,
   transferring,
 } from "./check-asset-report.ts";
-import { checkPolicy, ghWarning, plainAccounts, recentInstall } from "./check-host.ts";
+import { checkPolicy, ghWarning, accountDefaults, recentInstall } from "./check-host.ts";
 import {
   baseLineage,
   localCatalog,
@@ -35,6 +35,7 @@ import {
   type DiscoveryDiff,
 } from "./check-notes.ts";
 import { alternateCheckAssets, runtimeNotes, type RuntimeOptions } from "./check-runtime.ts";
+import { tierReport } from "./check-tier-report.ts";
 import { bundledExample, mapping, plainMapping } from "./check-yaml.ts";
 import { assetsFile, fromCwd, readIfPresent, skillFile } from "./files.ts";
 import { finish, opsResult, words, type OpsCommandResult, type OpsContext } from "./result.ts";
@@ -174,14 +175,11 @@ function cleanCheck(
     pairs === undefined ? [] : availabilityLines(pairs, assets, catalog, local?.ids ?? [], every);
   const driftLines = discoveryDriftLines(drift, every);
   const vouching = offeredVouching(local, assets, pairs, every, ctx.env);
-  if (!(
-    plainAccounts(ctx, assets.get("providers") ?? [], true, catalog) &&
-    recentInstall(ctx, flags.get("--lockfile"), now)
-  ))
-    return deferNow("host report");
+  const defaults = accountDefaults(ctx, assets.get("providers") ?? [], catalog);
+  if (!recentInstall(ctx, flags.get("--lockfile"), now)) return deferNow("host report");
   const policy = policyWarning(checkPolicy(ctx));
+  const tiers = tierReport(defaults, assets, now, every);
   const gh = ghWarning(ctx);
-  const ok = "ok: catalog and assets valid";
   const lineage = local?.lineage ?? baseLineage(catalog, every);
   const lines = [
     ...(local?.warnings ?? []),
@@ -192,8 +190,10 @@ function cleanCheck(
     ...lineage,
     ...driftLines,
     ...warnings,
-    ok,
+    ...tiers.notes,
+    ...(tiers.actions.length === 0 ? ["ok: catalog and assets valid"] : []),
     ...notes,
+    ...tiers.actions,
   ];
   return handled(0, lines);
 }

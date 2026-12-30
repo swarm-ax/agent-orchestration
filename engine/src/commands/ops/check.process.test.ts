@@ -73,6 +73,22 @@ const hostShape = readFileSync(
   "utf8",
 );
 
+const tierAt = "2026-11-20T21:00:00Z";
+function poolTier(config: string, approval = "", policy = "default"): Partial<Case> {
+  const body =
+    "providers: [{id: pool-a, probe: {kind: codex, codex_home: './pool a'}, " +
+    `service_tier: ${policy}}]\n` +
+    (approval ? `preferences: {approved_fast: [${approval}]}\n` : "");
+  return {
+    args: ["--assets", "a.yaml", "--now", tierAt],
+    files: {
+      "work/a.yaml": body,
+      "work/pool a/config.toml": config,
+      "home/.codex/config.toml": 'service_tier = "unused-home-tier"\n',
+    },
+  };
+}
+
 const cases: Case[] = [
   handled("Unicode host assets", assets(hostShape)),
   handled("Unicode host assets with full output", {
@@ -109,6 +125,60 @@ const cases: Case[] = [
   handled("matching engine pin", host({}, { env: { AO_ENGINE: "python" } })),
   handled("fresh install record", host(lock(new Date().toISOString()))),
   handled("standard codex tier", host({ "home/.codex/config.toml": 'service_tier = "default"\n' })),
+  handled(
+    "pool config takes precedence over the default home",
+    poolTier('service_tier = "priority"'),
+  ),
+  handled(
+    "standing pool policy approves priority",
+    poolTier('service_tier = "priority"', "", "fast"),
+  ),
+  handled(
+    "conditional pool policy needs an active grant",
+    poolTier('service_tier = "priority"', "", "fast-when-approved"),
+  ),
+  handled(
+    "standing grant cannot cover an unknown tier",
+    poolTier('service_tier = "turbo"', "pool-a"),
+  ),
+  handled(
+    "active profile uses the approval expiry offset",
+    poolTier(
+      `profile = 'work er'\nservice_tier = "standard"\n[profiles."work er"] # active\nservice_tier = "UltraFast"\n`,
+      "{target: pool-a, tier: ultrafast, until: 2026-11-20T17:00:00.125000-05:00}",
+    ),
+  ),
+  handled(
+    "fast grant never covers ultrafast",
+    poolTier('profile = "worker"\n[profiles.worker]\nservice_tier = "ultrafast"', "pool-a"),
+  ),
+  handled(
+    "an approval ends at its deadline",
+    poolTier('service_tier = "fast"', `{target: pool-a, until: ${tierAt}}`),
+  ),
+  handled(
+    "role conditions are unavailable to check",
+    poolTier('service_tier = "fast"', "{target: pool-a, when: {role: [implementer]}}"),
+  ),
+  handled(
+    "unselected profiles do not affect the root tier",
+    poolTier('service_tier = "default"\n[profiles.worker]\nservice_tier = "fast"'),
+  ),
+  handled(
+    "duplicate TOML keys invalidate the file",
+    poolTier('service_tier = "default"\nservice_tier = "fast"'),
+  ),
+  handled("quoted TOML keys can carry escapes", poolTier(String.raw`"service\u005ftier" = "fast"`)),
+  handled("two account repairs are reported together", {
+    args: ["--assets", "a.yaml", "--now", tierAt],
+    files: {
+      "work/a.yaml":
+        "providers: [{id: first, probe: {kind: codex, codex_home: one}}, " +
+        "{id: second, probe: {kind: codex, codex_home: two}}]\n",
+      "work/one/config.toml": 'service_tier = "fast"\n',
+      "work/two/config.toml": 'service_tier = "ultrafast"\n',
+    },
+  }),
   deferred("missing assets", { args: ["--assets", "none.yaml"] }),
   deferred("no default assets", {}),
   deferred("unknown key", prefs("nope: 1")),
@@ -146,7 +216,7 @@ const cases: Case[] = [
   deferred("engine override", host({}, { env: { AO_ENGINE: "ts" } })),
   deferred("native override", host({}, { env: { AO_NATIVE: "0" } })),
   deferred("stale install record", host(lock("2001-01-01T00:00:00+00:00"))),
-  deferred("fast codex tier", host({ "home/.codex/config.toml": 'service_tier = "fast"\n' })),
+  handled("fast codex tier", host({ "home/.codex/config.toml": 'service_tier = "fast"\n' })),
   deferred("fast claude mode", host({ "home/.claude/settings.json": '{"fastMode": true}' })),
   handled("old gh", host({}, { oldGh: true })),
   handled("old gh with --full", {
@@ -673,50 +743,6 @@ for (const row of [
   });
 }
 
-void test("check defers when codex service_tier is outside catalog standard_service_tiers", () => {
-  const tierCases: { name: string; quirks: string; tier: string }[] = [
-    { name: "missing quirks rejects flex", quirks: "", tier: "flex" },
-    {
-      name: "restricted quirks rejects standard",
-      quirks: "quirks:\n  codex:\n    standard_service_tiers: [default]\n",
-      tier: "standard",
-    },
-    {
-      name: "restricted quirks rejects auto",
-      quirks: "quirks:\n  codex:\n    standard_service_tiers: [default]\n",
-      tier: "auto",
-    },
-    {
-      name: "restricted quirks rejects flex",
-      quirks: "quirks:\n  codex:\n    standard_service_tiers: [default]\n",
-      tier: "flex",
-    },
-  ];
-  for (const tc of tierCases) {
-    const dir = mkdtempSync(join(tmpdir(), "check-tier-"));
-    try {
-      lay(dir, {
-        name: "tier",
-        files: {
-          "home/.codex/config.toml": `service_tier = "${tc.tier}"\n`,
-          "work/assets.yaml": "providers:\n  - {id: codex}\n",
-          "work/catalog.yaml": `${tc.quirks}models: []\n`,
-        },
-      });
-      const home = join(dir, "home");
-      const work = join(dir, "work");
-      const got = runOpsCommand(
-        "check",
-        ["--assets", join(work, "assets.yaml"), "--catalog", join(work, "catalog.yaml")],
-        { cwd: work, env: { HOME: home } },
-      );
-      assert.equal(got.status, "defer", `${tc.name}: ${JSON.stringify(got)}`);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  }
-});
-
 void test("check matches Python for provider-scoped, family, and empty standard_service_tiers", () => {
   const parityCases: { name: string; provider: string; quirks: string; tier: string }[] = [
     {
@@ -771,7 +797,16 @@ void test("check matches Python for provider-scoped, family, and empty standard_
         encoding: "utf8",
         timeout: 30_000,
       });
-      assert.equal(port.status, "defer", `${tc.name}: ${JSON.stringify(port)}`);
+      assert.deepEqual(
+        port,
+        {
+          status: "handled",
+          exitCode: run.status,
+          stdout: run.stdout,
+          stderr: run.stderr,
+        },
+        tc.name,
+      );
       assert.ok(
         run.stdout.includes("service_tier to default (unapproved fast tier"),
         `${tc.name}: expected Python unapproved fast tier action, got: ${run.stdout}`,
