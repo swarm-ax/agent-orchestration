@@ -27,9 +27,9 @@ export type FollowupContext = {
 export type FollowupPlan = Pick<FollowupInputsResult, "holdHours" | "followups"> & {
   catalog: Row;
   lines: string[];
+  blockers: { entry: followups.PyObject; fingerprint: string; reset: string | null }[];
   action?: string;
   reason?: "review-followup-ready" | "review-followup-reset" | "followup-association";
-  blockers: { entry: followups.PyObject; fingerprint: string; reset: string | null }[];
   hold?: { ref: string; holdRef: string; entries: readonly Row[] };
 };
 const str = (e: Row, key: string, fallback = "") =>
@@ -71,9 +71,9 @@ export function planFollowups(ctx: FollowupContext): FollowupPlan {
     else if (scope === "hold") held.push(entry);
   }
   const plan: FollowupPlan = {
-    catalog: ctx.catalog(),
     holdHours: typeof pref === "number" && pref >= 0 ? pref : 4,
     followups: matches.map(receiptFollowup),
+    catalog: ctx.catalog(),
     lines: [],
     blockers: [],
   };
@@ -84,8 +84,8 @@ export function planFollowups(ctx: FollowupContext): FollowupPlan {
     const { lines, action } = holdHints(ctx, ref, holdRef, entries);
     for (const [row] of held) block(plan, row, null);
     plan.lines = lines;
-    plan.reason = "followup-association";
     plan.action = action;
+    plan.reason = "followup-association";
     plan.hold = { ref, holdRef, entries };
   }
   return plan;
@@ -137,11 +137,11 @@ function decide(ctx: FollowupContext, plan: FollowupPlan, all: Row[], matches: M
   plan.lines = details(counts, ready.length > 0, a["full"] === true);
   if (ready.length > 0) {
     plan.lines.push(selectCommand(a));
-    plan.reason = "review-followup-ready";
     plan.action = "hold landing; run the cross-family review, " + done(a, all, ready);
+    plan.reason = "review-followup-ready";
   } else if (soon) {
-    plan.reason = "review-followup-reset";
     plan.action = `hold landing until ${resetText(soon, 120_000)}; schedule a wakeup, run the cross-family review, then land; at the wakeup, rerun land-check`;
+    plan.reason = "review-followup-reset";
   } else if (later)
     plan.action = `land now; schedule a wakeup at ${resetText(later.reset, 120_000)} to run the cross-family review (needs ${later.label}), fix forward on its findings, ${done(a, all, [later.stored], "then")}`;
   else if (needs.size)
