@@ -365,6 +365,10 @@ await test("unreadable plans past the cap are summarized like Python", (t) => {
   writeOrchSpec(ctx, "match");
   for (let n = 10; n < 21; n++)
     writeFileSync(join(ctx.plans, `bad-${String(n)}.md`), Buffer.from([0xff]));
+  writeFileSync(
+    join(ctx.plans, "z-paused.md"),
+    VALID_SINGLE_PLAN + '<!-- orch:paused {"ref match": "wait"} -->\n',
+  );
   const py = pyLaunch(ctx);
   assert.equal(py.status, 0, py.stdout + py.stderr);
   assert.ok(py.stdout.includes("note: … 1 more (rerun with --full)"));
