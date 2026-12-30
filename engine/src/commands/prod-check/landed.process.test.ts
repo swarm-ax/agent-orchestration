@@ -13,7 +13,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { PyInt } from "../landing/forge/py-json.ts";
 import { runProdCheck } from "./entry.ts";
+import { productionAssets } from "./host.ts";
+import { createNumberSnapshot, prodRemoteValue } from "./remote-value.ts";
 
 process.env.TZ = "UTC";
 const ORCH = new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url)
@@ -341,3 +344,36 @@ for (const [label, yaml, expected] of [
       { exitCode: 3, includes: expected },
     ));
 }
+
+void test("prodRemoteValue uses the single openAssets snapshot even after mutation or removal", () => {
+  const root = mkdtempSync(join(tmpdir(), "prod-check-snapshot-"));
+  try {
+    const assetsPath = join(root, "assets.yaml");
+    writeFileSync(
+      assetsPath,
+      "preferences:\n  prod_changes: ask\n  prod_remote: 9007199254740993\n",
+    );
+    const scope = { cwd: root, assetsPath, env: makeEnv(root) };
+    const numbers = createNumberSnapshot();
+    const assets = productionAssets(assetsPath, scope, numbers.hooks);
+
+    // Overwrite and then remove assets.yaml before calling prodRemoteValue.
+    writeFileSync(
+      assetsPath,
+      "preferences:\n  prod_changes: delegate\n  prod_remote: 9007199254740995\n",
+    );
+    const prefs = assets.get("preferences");
+    assert.ok(prefs instanceof Map);
+    assert.equal(prefs.get("prod_changes"), "ask");
+    const mutated = prodRemoteValue(assets, numbers);
+    assert.ok(mutated instanceof PyInt);
+    assert.equal(String(mutated), "9007199254740993");
+
+    rmSync(assetsPath);
+    const removed = prodRemoteValue(assets, numbers);
+    assert.ok(removed instanceof PyInt);
+    assert.equal(String(removed), "9007199254740993");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

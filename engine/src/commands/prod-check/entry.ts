@@ -17,7 +17,13 @@ import {
   workingDirectory,
   type Scope,
 } from "./host.ts";
-import { ledgerRefusal, prodRemoteValue, rootOf, verifiedRemote } from "./landed.ts";
+import {
+  createNumberSnapshot,
+  ledgerRefusal,
+  prodRemoteValue,
+  rootOf,
+  verifiedRemote,
+} from "./landed.ts";
 
 const spec = {
   command: "prod-check",
@@ -56,7 +62,8 @@ function production(
   incident: string,
   until: Instant | undefined,
 ): CommandResult {
-  const assets = productionAssets(scope.assetsPath, scope);
+  const numbers = createNumberSnapshot();
+  const assets = productionAssets(scope.assetsPath, scope, numbers.hooks);
   const windowMode =
     policy.fields.get("Prod-window-override") ?? preference(assets, "prod_window_override");
   const mode = policy.fields.get("Prod-changes") ?? preference(assets, "prod_changes");
@@ -84,7 +91,7 @@ function production(
       cliRemote,
       policyRemote,
       cliRemote === undefined && policyRemote === undefined
-        ? prodRemoteValue(assets, scope.cwd, scope.assetsPath)
+        ? prodRemoteValue(assets, numbers)
         : undefined,
     );
     proof.push(landed.line);

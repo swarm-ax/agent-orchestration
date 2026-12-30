@@ -2,7 +2,7 @@
 // validation) in skills/agent-orchestration/scripts/orch_assets.py. I/O is injected.
 import { isWholeDecimal, markDecimal } from "./yaml-decimals.ts";
 import { parseYaml, strip } from "./yaml.ts";
-import type { YamlMap, YamlValue } from "./yaml.ts";
+import type { YamlMap, YamlOptions, YamlValue } from "./yaml.ts";
 
 /** Override: a non-empty `AGENT_ORCHESTRATION_ASSETS` names the file (empty means unset). */
 export const ASSETS_ENV = "AGENT_ORCHESTRATION_ASSETS";
@@ -37,13 +37,15 @@ export function parseAssets(
   plain?: (text: string) => void,
   trackDecimals = false,
   pythonNumerals = false,
+  hooks?: Pick<YamlOptions, "numberSlot" | "discarded">,
 ): AssetsLoad {
   const options = {
     pythonNumerals,
     ...(plain === undefined ? {} : { plain }),
     ...(trackDecimals ? { wholeDecimal: markDecimal } : {}),
+    ...hooks,
   };
-  const assets = parseYaml(text, { ...options });
+  const assets = parseYaml(text, options);
   if (assets === null) return { ok: true, assets: new Map() };
   if (assets instanceof Map) return { ok: true, assets };
   return { ok: false, reason: "not-a-mapping", message: `${path}: expected a top-level mapping` };
