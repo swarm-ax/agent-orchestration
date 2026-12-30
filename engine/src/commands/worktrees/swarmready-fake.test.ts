@@ -8,6 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 
+import pinned from "../../../contracts/swarmready-tools.json" with { type: "json" };
+
 /** PATH without any real `swarmready` (`pnpm exec` adds one). */
 export const cleanPath = (process.env.PATH ?? "/usr/bin:/bin")
   .split(":")
@@ -60,7 +62,7 @@ export function fakeHost(t: TestContext, script?: string): FakeHost {
       join(root, "package.json"),
       JSON.stringify({
         name: "@swarm-ax/swarmready-tools",
-        version: "0.18.0",
+        version: pinned.version,
         bin: { swarmready: "bin/swarmready" },
       }),
     );

@@ -164,7 +164,7 @@ function defaultBranch(root: string, env: NodeJS.ProcessEnv): string | undefined
   return name.startsWith("origin/") ? name.slice("origin/".length) : name;
 }
 
-/** Writes the two private config files into `dir` and returns the flags every call shares. */
+/** Writes the two private config files into `dir` and returns their CLI flags. */
 export function configure(
   dir: string,
   root: string,
@@ -172,15 +172,19 @@ export function configure(
   request: RetireRequest,
   env: NodeJS.ProcessEnv,
   user: Record<string, unknown>,
-): { common: string[]; userConfig: string } {
+): { common: string[]; retireArgs: string[] } {
   const write = (name: string, value: object) => {
     const path = join(dir, name);
     writeStaged(path, JSON.stringify(value) + "\n", 0o600);
     return path;
   };
   const auto = policy.retire === "auto";
+  const { linuxProcessVisibility, ...preferences } = user;
+  // Swarmready expects the exact opt-in or an absent key for strict visibility.
+  const linuxOptIn = linuxProcessVisibility === "same-uid-visible";
   const userConfig = write("user.json", {
-    ...user,
+    ...preferences,
+    ...(linuxOptIn ? { linuxProcessVisibility } : {}),
     retire: auto ? "auto" : "advise",
     autoRetireEnabled: auto && user.autoRetireEnabled !== false,
     ...(request.platform === "darwin" ? { darwinProcessVisibility: "same-uid-visible" } : {}),
@@ -214,5 +218,9 @@ export function configure(
   const branch = request.defaultBranch ?? defaultBranch(root, env);
   if (branch !== undefined) common.push("--default-branch", branch);
   if (request.githubRepo !== undefined) common.push("--github-repo", request.githubRepo);
-  return { common, userConfig };
+  const retireArgs = ["--user-config", userConfig];
+  // Swarmready only supports this opt-in for previews and explicit path retirement.
+  if (request.platform === "linux" && request.mode === "manual" && linuxOptIn)
+    retireArgs.push("--process-visibility", "same-uid-visible");
+  return { common, retireArgs };
 }
