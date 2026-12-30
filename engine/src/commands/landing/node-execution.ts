@@ -5,7 +5,7 @@ import { assetsPath, parseAssets, type YamlMap, type YamlValue } from "../../cor
 import { pythonRegex } from "../../parity/regex.ts";
 import * as state from "../../state-store/entry.ts";
 import { toplevel } from "../ledger/log-repo.ts";
-import { Defer, wrapDefer } from "../review/node-round-helpers.ts";
+import { Defer, deferralReason } from "../review/node-round-helpers.ts";
 import { readPolicy } from "../selection/io.ts";
 import { harnessAliases, optStr, orchCommand, type LandArgs } from "./entry.ts";
 import * as f from "./forge/entry.ts";
@@ -13,10 +13,20 @@ import * as nf from "./node-forge.ts";
 
 export const OWNER_LANGUAGE = pythonRegex(String.raw`^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z`);
 export const INVALID_RISK_PATH = pythonRegex(String.raw`^[/~]|[{},\\]|\s|\.\.|\*\*\*|:|\[\]|\]\(`);
+const URL_KEY = pythonRegex(String.raw`\Ahttps?:-`, "i");
 const FIX_TAIL =
   ' --from-report "$REVIEW_REPORT_FILE" --run-id "$REVIEW_RUN_ID"' +
   ' --evidence "$REVIEW_EVIDENCE" --reviewer "$REVIEWER" --implementer "$IMPLEMENTER"';
 
+const wrapDefer = <T>(work: () => T): T => {
+  try {
+    return work();
+  } catch (e) {
+    const why = e instanceof Defer ? undefined : deferralReason(e);
+    if (why !== undefined) throw new Defer(why);
+    throw e;
+  }
+};
 const txt = (v: unknown, w: string): string => {
   if (typeof v !== "string") throw new Defer(`${w} is not text`);
   return v;
@@ -38,7 +48,7 @@ export function landingReviewFix(
   head: unknown,
 ): string {
   const rt = txt(ref, "fix ref");
-  // orchCommand restores the original URL when its ledger key matches this ref.
+  if (URL_KEY.test(rt)) throw new Defer("URL ledger key requires Python _input_ref");
   const args = [
     "--repo-dir",
     dir,
@@ -161,8 +171,9 @@ export const nodeStatusPorts = (
     ...io(o),
     ...worktrees,
     landingAdvice: (args, head, plan) => {
-      // The merge is final even when its worktree settings were unreadable.
-      if (assets === undefined) return f.INSPECT;
+      // Only a confirmed merge consumes the plan. The merge stands, so unlike Python's assets
+      // error the caller's `adviceAfterMerge` turns this into the inspect hint.
+      if (assets === undefined) throw new Defer("merged status needs readable assets");
       return worktrees.landingAdvice(args, head, plan);
     },
     advicePlan: (args) => {

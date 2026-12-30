@@ -142,14 +142,6 @@ void test("differential parity against Python for landingReviewFix, F1, F3, and 
   const env: NodeJS.ProcessEnv = { ...process.env, HOME: homeDir };
   const fixCases = [
     {
-      a: { ref: "https://github.com/o/r/pull/12" },
-      repoDir: dir,
-      repo: "o/r",
-      ref: "https:-github.com-o-r-pull-12",
-      base: SHA_B,
-      head: SHA_A,
-    },
-    {
       a: { assets: join(dir, "assets.yaml") },
       repoDir: dir,
       repo: "o/r",

@@ -117,15 +117,18 @@ function checkUnassociated(
   defer(cap ?? (isRound ? "complex ref" : "unverified ref identity"));
 }
 
-// Check unresolved owners while the ledger snapshot is still read-only.
+// Keep unresolved owner edges and ambiguous amendments on the full identity
+// projection. Check them while the ledger snapshot is still read-only.
 export function legacyCheck(p: LandingPolicy): (row: rev.Row) => void {
   const item = parseForgeItem(p.ref);
   const owner = p.legacyItem;
   const label = item && owner ? legacyLabel(item, owner.ref) : null;
+  const seen = new Map<string, string>();
   return (row) => {
+    const isRound = row.event === "review-round";
     if (
       !item ||
-      (row.event !== "review-round" && !AUTH_EVENTS.has(row.event)) ||
+      (!isRound && !AUTH_EVENTS.has(row.event)) ||
       typeof row.ref !== "string" ||
       row.ref === p.ref ||
       row.ref_identity !== undefined ||
@@ -134,18 +137,13 @@ export function legacyCheck(p: LandingPolicy): (row: rev.Row) => void {
       return;
     if (foreignNumberCandidate(row, p)) return;
     const candidate = claim(row.ref, item);
-    const mapped = row.ref === owner?.ref;
-    if (
-      ((candidate !== null || mapped) && aliasRepo(row.repo, p.aliases) !== p.repo) ||
-      (mapped && (p.repo === null || !p.trustedNames.has(p.repo)))
-    )
+    if ((candidate !== null || row.ref === owner?.ref) && aliasRepo(row.repo, p.aliases) !== p.repo)
       defer("legacy project identity");
-    // landingRows validates each trusted mapped round before deduplication and holds
-    // conflicting amendments. Unassociated rows never reach that validator.
-    if (!mapped) return checkUnassociated(row, item, p.ref, label, candidate);
-    if (row.event !== "review-round" || validLegacy(row, item, p.aliases)) return;
-    // Cap recovery precedes landingRows and needs the original decision history.
-    if (hasDecision(row)) defer("legacy review provenance");
+    if (row.ref !== owner?.ref) return checkUnassociated(row, item, p.ref, label, candidate);
+    if (!isRound) return;
+    if (!validLegacy(row, item, p.aliases) && !Object.hasOwn(row, "_adjudications"))
+      defer("legacy review provenance");
+    checkAmendment(row, seen);
   };
 }
 
@@ -158,10 +156,11 @@ function sharedCapReason(row: rev.Row, ref: string): string | undefined {
   return undefined;
 }
 
-function hasDecision(row: rev.Row): boolean {
-  return (
-    Object.hasOwn(row, "cap_decision") ||
-    Object.hasOwn(row, "carb_decision") ||
-    rev.truthy(row.adjudication_ids)
-  );
+function checkAmendment(row: rev.Row, seen: Map<string, string>): void {
+  const key = rev.runKey(row.run_id);
+  if (key === undefined) return;
+  const prior = seen.get(key);
+  const encoded = JSON.stringify(row);
+  if (prior !== undefined && prior !== encoded) defer("legacy review amendment");
+  seen.set(key, encoded);
 }

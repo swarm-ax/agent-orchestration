@@ -28,11 +28,6 @@ for (const exact of [true, false]) {
         assert.deepEqual(actual, { status: "handled", ...py });
         assert.ok(expected);
         assert.deepEqual(saved, expected);
-      } else if (exact) {
-        assert.equal(actual.status, "handled");
-        assert.equal(actual.exitCode, 3, actual.stdout);
-        assert.ok(actual.stdout.includes("repair the invalid legacy review"));
-        assert.equal(saved, null);
       } else {
         assert.equal(actual.status, "defer");
         assert.equal(saved, null);

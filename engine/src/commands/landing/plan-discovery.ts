@@ -1,6 +1,7 @@
 // Read-only `land-check --plan` review-chain planner (`orch_review_plan.py`).
 import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import * as rev from "../review/entry.ts";
+import { attach } from "../review/review-adjudicate.ts";
 import { given, landCheckCommand, optStr, orchCommand, type LandArgs } from "./command.ts";
 import { formatReminders, projectLanding } from "./compositor-report.ts";
 import type { CompositorPolicy, CompositorPreflight, CompositorPorts } from "./compositor.ts";
@@ -121,6 +122,30 @@ function planRange<E extends { ready: readonly unknown[] }, A>(
   return { ready, approved, steps: update ?? steps, update, entries };
 }
 
+function candidateRounds(
+  lp: LandingPolicy,
+  entries: readonly Entry[],
+  key: (ref: unknown) => unknown,
+) {
+  const matched: rev.Positioned<number>[] = [];
+  for (const [pos, raw] of entries) {
+    if (raw.get("event") !== "review-round") continue;
+    const name = aliasRepo(raw.get("repo"), lp.aliases);
+    if (name !== null && lp.trustedNames.has(name) && key(raw.get("ref")) === key(lp.ref))
+      matched.push([pos, rev.reviewRow(raw, { allowFloat: true })]);
+  }
+  // A replacement keeps its slot. Dirty planning validates range-diff shape only
+  // on the final candidate, but requires proven adjudications on all surviving rows.
+  const rounds = new Map<string | number, rev.Row>();
+  for (const [pos, row] of rev.historical(matched, { evidence: rev.roundEvidence }))
+    rounds.set(rev.runKey(row.run_id) ?? pos, row);
+  return attach([...rounds.values()], () =>
+    entries
+      .filter(([, raw]) => raw.get("event") === "ReviewFindingAdjudicated")
+      .map(([, raw]) => rev.reviewRow(raw, { allowFloat: true })),
+  );
+}
+
 /** Only recommend committing the reviewed tree when the index still matches it. */
 function pendingAction(s: Scope, entries: readonly Entry[], key: (ref: unknown) => unknown) {
   const {
@@ -130,17 +155,9 @@ function pendingAction(s: Scope, entries: readonly Entry[], key: (ref: unknown) 
     a,
     target: [base, head],
   } = s;
-  if (lp.repo === null || lp.repo === "") return undefined;
-  const rows = rev.reviewRows(entries, {
-    repo: lp.repo,
-    ref: lp.ref,
-    aliases: lp.aliases,
-    names: lp.trustedNames,
-    event: "review-round",
-    shadowMatch: (row) =>
-      aliasRepo(row.repo, lp.aliases) === lp.repo && key(row.ref) === key(lp.ref),
-  });
-  const row = rows.kind === "rows" ? rows.rows.at(-1) : undefined;
+  const rows = candidateRounds(lp, entries, key);
+  if ("message" in rows) return { error: rows.message };
+  const row = rows.rows.at(-1);
   if (
     !row ||
     !rev.truthy(row.candidate_sha256) ||
@@ -176,6 +193,7 @@ function dirtyStop<E extends { ready: readonly unknown[] }, A>(
   const key = s.pre.item === null ? ledgerRefKey : (ref: unknown) => ref;
   if (po.hasPendingCandidate(entries, s.lp, key)) {
     const action = pendingAction(s, entries, key);
+    if (typeof action === "object") return stop(p.out, action.error, 1);
     if (action !== undefined) return stop(p.out, action, 0);
   }
   const resume = landCheckCommand(s.replay, ["--plan", "--repo", s.root], ["repo"]);
@@ -218,11 +236,6 @@ export function planDiscovery<E extends { ready: readonly unknown[] }, A>(
       );
     const git = gitAt(root);
     p.precheck?.([a, preRaw, polRaw]);
-    if (lp.required && !lp.fixedRepo && po.hasRepoRows(p.readReviewEntries(polRaw.ledgerPath), lp))
-      return stop(
-        emit,
-        `hold landing; name the canonical project and run ${planCommand(raw)} --repo-name "$CANONICAL_PROJECT"`,
-      );
     const target = planTarget(a, preRaw, git);
     if (target === null)
       return stop(
@@ -230,6 +243,35 @@ export function planDiscovery<E extends { ready: readonly unknown[] }, A>(
         "pass --base and --head for a committed range with an ancestral base, or use a fetched target",
         1,
       );
+    if (lp.required && !lp.fixedRepo) {
+      const related = p
+        .readReviewEntries(polRaw.ledgerPath)
+        .filter(
+          ([, row]) =>
+            row.get("event") === "review-round" &&
+            ledgerRefKey(row.get("ref")) === ledgerRefKey(lp.ref) &&
+            row.get("base") === target[0] &&
+            row.get("head") === target[1],
+        );
+      if (po.hasRepoRows(related, lp)) {
+        const retry = orchCommand(
+          raw,
+          "land-check",
+          [
+            "--repo",
+            optStr(raw, "_repo_spelling") ?? optStr(raw, "repo") ?? ".",
+            "--ref",
+            optStr(raw, "ref") ?? lp.ref,
+          ],
+          ["risk", "base", "head", "plan", "ledger", "catalog", "assets"],
+        );
+        return stop(
+          emit,
+          `hold landing; name the canonical project and run ${retry} --repo-name "$CANONICAL_PROJECT"`,
+          1,
+        );
+      }
+    }
     const replay = { ...raw };
     const scope: Scope = { a, replay, pre: preRaw, pol: polRaw, li, root, lp, git, target, gate };
     const status = git([
