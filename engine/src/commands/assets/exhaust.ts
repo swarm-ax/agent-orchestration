@@ -307,6 +307,9 @@ function prepareExhaust(argv: readonly string[], env: ExhaustEnv) {
   const invalid = validateSelection(args.vals);
   if (invalid !== undefined) finish(handled(1, invalid));
   const [original, selecting] = [L.readPre(ap), selectionFlags(args.vals)];
+  const catalog = args.vals.get("--catalog") ?? "";
+  const loadCatalog = () =>
+    M.loadExhaustCatalog(ap, catalog ? R.resolve(env.cwd, catalog) : undefined);
   const pre = admitExhaustPre(
     original,
     () => admit(prepareExhaustLines(original, now.ts)),
@@ -314,14 +317,15 @@ function prepareExhaust(argv: readonly string[], env: ExhaustEnv) {
     args.m,
     args.p,
     selecting,
+    args.vals,
+    loadCatalog,
   );
   if (pre.kind === "action") finish(handled(1, [pre.line]));
   const preAssets = pre.assets;
   if (R.badModels(preAssets)) deferNow("model preferences need Python");
-  const catalog = args.vals.get("--catalog") ?? "";
   const cat =
     selecting || args.vals.has("--group") || args.vals.has("--model")
-      ? M.loadExhaustCatalog(ap, catalog ? R.resolve(env.cwd, catalog) : undefined)
+      ? loadCatalog()
       : new Map<string, YamlValue>([["models", []]]);
   const run = runMeta(args.vals.get("--run-id"), env, ap, preAssets);
   if (args.vals.has("--self") && (args.vals.get("--ref") ?? "") === "")

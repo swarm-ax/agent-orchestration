@@ -41,7 +41,8 @@ const QUOTED = pythonRegex(
 
 // Quoting lets the editor admit probe percentages without dropping the Python float spelling.
 export function prepareExhaustLines(content: string | undefined, now: string): string[] {
-  const encoded = content
+  const normalized = normalizeEmptyProviders(content);
+  const encoded = normalized
     ?.split("\n")
     .map((line) => {
       if (line.includes(MARK)) deferNow("reserved sample annotation in assets");
@@ -54,7 +55,7 @@ export function prepareExhaustLines(content: string | undefined, now: string): s
       });
     })
     .join("\n");
-  return prepareAssetsLines(normalizeEmptyProviders(encoded), now);
+  return prepareAssetsLines(encoded, now);
 }
 
 export const restoreSamples = (lines: readonly string[]): string[] =>

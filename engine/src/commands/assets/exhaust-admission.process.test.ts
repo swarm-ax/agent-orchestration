@@ -250,6 +250,65 @@ await test("Row 4b: under-lock active harness scope mutation retries without wri
   }
 });
 
+await test("R2: under-lock root preferences.ledger.repo_aliases injection or edit retries without writing", () => {
+  const noAlias = BASIC.replace("    aliases: [cx]\n", "");
+  const stableBase = `${noAlias}harnesses:\n  t3:\n    preferences:\n      relative_reset_lag_minutes: 1\n`;
+  const withRootAlias = `${stableBase}preferences:\n  ledger:\n    repo_aliases: {demo: canonical-demo}\n`;
+  // Without harnesses overlay, mutating existing root repo_aliases avoids unowned host/assets.ts:99.
+  const rootOnly = `${noAlias}preferences:\n  ledger:\n    repo_aliases: {demo: canonical-demo}\n`;
+  const changedRootOnly = rootOnly.replace("canonical-demo", "other-demo");
+  for (const [label, initial, mutated] of [
+    ["inject-root-repo-alias", stableBase, withRootAlias],
+    ["mutate-root-repo-alias", rootOnly, changedRootOnly],
+  ] as const) {
+    const sb = makeSandbox(initial);
+    try {
+      const baseOps = nodeAssetsFileOps();
+      let injected = false;
+      const ops = {
+        ...baseOps,
+        readFile: (path: string) => {
+          if (!injected && path === sb.assets) {
+            injected = true;
+            writeFileSync(sb.assets, mutated, "utf8");
+          }
+          return baseOps.readFile(path);
+        },
+      };
+      const { result, guard } = runInWriteScope(() =>
+        runExhaust(
+          [
+            "claude",
+            "resets in 2h",
+            "--run-id",
+            `r2-${label}`,
+            "--repo",
+            "demo",
+            "--assets",
+            sb.assets,
+            "--now",
+            NOW,
+          ],
+          makeEnv(sb, { AGENT_ORCHESTRATION_HARNESS: "t3" }),
+          { ops },
+        ),
+      );
+      assert.equal(guard, undefined, label);
+      assert.equal(result.status, "handled", label);
+      assert.equal(result.exitCode, 1, `${label}: ${result.stdout}`);
+      assert.equal(
+        result.stdout.startsWith("action: assets changed during write; rerun "),
+        true,
+        `${label}: ${result.stdout}`,
+      );
+      assert.equal(readFileSync(sb.assets, "utf8"), mutated, label);
+      assert.equal(existsSync(sb.ledger), false, label);
+    } finally {
+      sb.cleanup();
+    }
+  }
+});
+
 await test("generated run-id line and markWrite", () => {
   const sb = makeSandbox(BASIC);
   try {
