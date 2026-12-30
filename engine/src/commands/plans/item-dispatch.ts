@@ -23,7 +23,14 @@ import { outcome } from "./dispatch-gate.ts";
 import { recordPrepared } from "./dispatch-record.ts";
 import { destination, workspace } from "./dispatch-workspace.ts";
 import * as m from "./item-meta.ts";
-import { editPlan, locateNamed, type Edit, type Plan, type PlansEnv } from "./plan-file.ts";
+import {
+  editPlan,
+  locateItem,
+  unreadableItem,
+  type Edit,
+  type Plan,
+  type PlansEnv,
+} from "./plan-file.ts";
 import { holdOf, pauseScope, pendingRequests, readRecords } from "./records.ts";
 export { completeEvent } from "./item-complete.ts";
 
@@ -299,7 +306,8 @@ export function reserveDispatch(
     const host = m.itemHost(env);
     const binding = parseBinding(env, host, item, flags, abandon, nowRaw);
     if (binding !== undefined && "status" in binding) return binding;
-    const path = locateNamed(env, name) ?? deferNow("item mode");
+    const path = locateItem(env, name);
+    if (path === undefined) return unreadableItem();
     return editPlan(env, path, (plan) =>
       decide({ env, item, step, now, stamp, host, ...binding }, plan, abandon),
     );

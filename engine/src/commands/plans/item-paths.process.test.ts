@@ -18,13 +18,8 @@ const cases: Case[] = [
   at("of a hidden plan file", ".p.md"),
   at("below two hidden directories", ".d/.e/p.md"),
   at("in a directory of two dots and a name", "..d/p.md"),
-  at("of a parent segment", "d/../p.md", { defers: true, reason: "flag needs argparse" }, "p.md"),
-  at(
-    "of a current-directory segment",
-    "./p.md",
-    { defers: true, reason: "flag needs argparse" },
-    "p.md",
-  ),
+  at("of a parent segment", "d/../p.md", {}, "p.md"),
+  at("of a current-directory segment", "./p.md", {}, "p.md"),
 ];
 
 await runCases(cases);

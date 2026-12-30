@@ -1,6 +1,7 @@
 import { basename } from "node:path";
 
 import { pyStrip } from "../../commands-plans/types.ts";
+import { pyRepr } from "../../core/entry.ts";
 import { pyPrintable, utf8 } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import {
@@ -14,8 +15,9 @@ import {
   stripUrlCredentials,
 } from "../../plan-catalog/pauses.ts";
 import { readRegularFile, lstatSync } from "../../regular-file.ts";
-import { deferNow } from "../shared/result.ts";
+import { deferNow, finish, handled } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
+import { quoted } from "./hold-args.ts";
 import { rstrip, type Plan } from "./plan-file.ts";
 import { itemsLayout, unescape, type Layout, type Row } from "./table.ts";
 
@@ -104,10 +106,7 @@ function parseSnapshotThread(entry: unknown): SnapshotThread | undefined {
 }
 
 export function pauseLayout(plan: Plan): Layout | undefined {
-  const layout = itemsLayout(plan);
-  if (layout !== undefined && !layout.columns.has("id"))
-    deferNow("a paused plan has legacy item rows");
-  return layout;
+  return itemsLayout(plan, true);
 }
 
 /**
@@ -115,7 +114,7 @@ export function pauseLayout(plan: Plan): Layout | undefined {
  * record makes the oracle raise, so it defers here; a legal one is read into an ordered map.
  */
 export function readRecords(plan: Plan): { index: number | undefined; records: Records } {
-  const [start, end] = plan.span ?? deferNow("no Current state");
+  const [start, end] = plan.span ?? [0, 0];
   const found: Array<[number, string]> = [];
   for (let at = start + 1; at < end; at++) {
     const line = rstrip(plan.plain[at] ?? "");
@@ -123,23 +122,33 @@ export function readRecords(plan: Plan): { index: number | undefined; records: R
   }
   const first = found[0];
   if (first === undefined) return { index: undefined, records: new Map() };
-  if (found.length > 1 || !first[1].endsWith(END)) deferNow("invalid pause record");
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(first[1].slice(MARKER.length, first[1].length - END.length));
-  } catch {
-    return deferNow("invalid pause record");
-  }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
-    deferNow("invalid pause record");
+  if (found.length > 1 || !first[1].endsWith(END)) return invalidPause(plan.path);
+  const parsed = parseRecordJson(first[1].slice(MARKER.length, first[1].length - END.length));
+  if (!isPlainObject(parsed)) return invalidPause(plan.path);
   const records: Records = new Map();
   for (const [key, reason] of Object.entries(parsed)) {
     const scoped = key === "plan" || key.startsWith("item ") || key.startsWith("ref ");
-    if (!scoped || typeof reason !== "string") deferNow("invalid pause record");
-    pyPrintable(key); // a `\\u` escape can name text the plan's bytes did not
+    if (!scoped || typeof reason !== "string") return invalidPause(plan.path);
     records.set(key, reason);
   }
   return { index: first[0], records };
+}
+
+function parseRecordJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+function invalidPause(path: string): never {
+  return finish(
+    handled(1, [
+      `error: cannot check owner pause scope in ${pyRepr(path)}`,
+      `action: \${EDITOR:-vi} ${quoted(path)}`,
+    ]),
+  );
 }
 
 /** `json.dumps(records, ensure_ascii=True)` with `--` written as `\u002d\u002d`. */

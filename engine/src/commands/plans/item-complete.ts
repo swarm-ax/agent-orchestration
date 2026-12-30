@@ -14,7 +14,8 @@ import { advance } from "./item-ready.ts";
 import { itemTarget } from "./item-threads.ts";
 import {
   editPlan,
-  locateNamed,
+  locateItem,
+  unreadableItem,
   scanPlanText,
   type Edit,
   type Plan,
@@ -198,7 +199,8 @@ export function completeEvent(
     return handled(1, [
       "action: use --complete-event RUN with one assigned --thread and a valid --state",
     ]);
-  const path = locateNamed(env, name) ?? deferNow("item mode");
+  const path = locateItem(env, name);
+  if (path === undefined) return unreadableItem();
   const event = { item, thread, step, target, key: transition("complete", item, thread, step) };
   try {
     return editPlan(env, path, (plan) => decide({ env, host, stamp, event }, plan), true);

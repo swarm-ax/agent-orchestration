@@ -297,15 +297,6 @@ void test("item sync defers cleanly before any write or lock on unsupported inpu
         ghReply: { "org/app": { "1": "CLOSED" } },
       },
     },
-    {
-      name: "harness env without Owner thread under --apply",
-      args: ["sync", "demo", "--apply", "--now", NOW],
-      fixture: {
-        plan: DEFAULT_PLAN.replace("- Owner thread: t-owner\n", ""),
-        extraEnv: { T3CODE_THREAD_ID: "t-env" },
-        ghReply: { "org/app": { "1": "CLOSED" } },
-      },
-    },
   ];
   for (const c of cases) {
     const box = setup(c.fixture);

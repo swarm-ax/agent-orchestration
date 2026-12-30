@@ -3,7 +3,6 @@ import {
   closeSync,
   constants,
   fstatSync,
-  lstatSync,
   openSync,
   readSync,
   realpathSync,
@@ -23,6 +22,8 @@ import {
 import { pythonRegex } from "../../parity/regex.ts";
 import { readStableRetry, replaceChecked, type readStable } from "../../plan-catalog/files.ts";
 import { holdPlanLock } from "../../plan-catalog/lock.ts";
+import { deferOnUnsafeLock } from "../shared/lock-db.ts";
+import { expandUser, pyJoin } from "../shared/paths.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { isAbsent, planTarget, requireNoAssetsOrLedger } from "../shared/sandbox.ts";
 
@@ -113,6 +114,44 @@ export function locateNamed(env: PlansEnv, name: string, opaque = false): string
   const file = name.endsWith(".md") ? name : `${name}.md`;
   return planAt(resolve(dirname(resolve(env.cwd, env.assetsPath)), "plans", file), opaqueEnv);
 }
+
+/** realpath resolves missing segments lexically and follows each existing prefix. */
+function resolveMissing(path: string): string {
+  let prefix = "/";
+  for (const part of path.split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      prefix = dirname(prefix);
+      continue;
+    }
+    const next = join(prefix, part);
+    prefix = isAbsent(next) ? next : realpathSync.native(next);
+  }
+  return prefix;
+}
+
+/** Item modes accept literal paths, including relative segments resolved by the filesystem. */
+export function locateItem(env: PlansEnv, name: string): string | undefined {
+  const expanded = expandUser(name, env.env.HOME);
+  if (expanded === undefined) return deferNow("item path requires a user home lookup");
+  const here = pyJoin(env.cwd, expanded);
+  const file = expanded.endsWith(".md") ? expanded : `${expanded}.md`;
+  const target =
+    expanded.includes("/") || !isAbsent(here)
+      ? here
+      : join(dirname(resolve(env.cwd, env.assetsPath)), "plans", file);
+  const path =
+    planTarget(target) ??
+    (target.split("/").includes("..") ? planTarget(resolveMissing(target)) : undefined);
+  if (path !== undefined) printable(path, env.env);
+  return path;
+}
+
+export const unreadableItem = (): CommandResult =>
+  handled(1, [
+    "error: item plan is not readable",
+    "action: use a readable plan file and grant write access for item updates",
+  ]);
 
 /**
  * `_item_path(slug) == realpath(plan)`: a name that exists beside the caller is that file, any
@@ -262,6 +301,7 @@ export function editPlan(
   }
   let release: () => void;
   try {
+    if (preview.lines !== undefined || preview.commit !== undefined) checkLockPath(path);
     release = holdPlanLock(path, env.env);
   } catch {
     return deferNow("plan lock is busy, a link, a special file or not private");
@@ -279,11 +319,7 @@ export function editPlan(
 export { holdPlanLock } from "../../plan-catalog/lock.ts";
 
 export function checkLockPath(planPath: string): void {
-  for (const suffix of ["", "-journal", "-wal", "-shm"]) {
-    const info = lstatSync(`${planPath}.items.lock.sqlite${suffix}`, { throwIfNoEntry: false });
-    if (info !== undefined && (!info.isFile() || (info.mode & 0o677) !== 0o600))
-      deferNow("plan lock is a link, a special file or not private");
-  }
+  deferOnUnsafeLock(planPath + ".items.lock.sqlite");
 }
 
 export function requireSyncDir(path: string): void {
