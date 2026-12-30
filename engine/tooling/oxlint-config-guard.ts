@@ -1,6 +1,6 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 
 // Provisional until swarm-ax/swarmready#304 (nested configs) and swarm-ax/swarmready#305 (type options).
@@ -42,46 +42,25 @@ for (const option of ["typeAware", "typeCheck"] as const) {
 // Oxlint does not type-check a file it skips, so nothing may hide a tracked source file from it.
 if (JSON.stringify(config.ignorePatterns) !== '["**/node_modules/**"]')
   throw new Error('engine/.oxlintrc.json: set ignorePatterns to ["**/node_modules/**"].');
-const eslintIgnores = execFileSync(
-  "git",
-  [
-    "-C",
-    root,
-    "ls-files",
-    "-z",
-    "--cached",
-    "--others",
-    "--",
-    ".eslintignore",
-    ":(glob)engine/**/.eslintignore",
-    ":(exclude,glob)**/node_modules/**",
-  ],
-  { encoding: "utf8" },
-)
-  .split("\0")
-  .filter(Boolean);
-if (eslintIgnores.length)
-  throw new Error(
-    `Remove ${eslintIgnores.join(", ")}: Oxlint skips type-checking what it ignores.`,
-  );
-const sources = execFileSync("git", ["-C", root, "ls-files", "-z", "--cached", "--", "engine/"], {
+// Oxlint names the files it will lint; git's reading of ignore rules differs (e.g. braces).
+const linted = new Set(
+  execFileSync(
+    process.execPath,
+    [join(import.meta.dirname, "../node_modules/oxlint/bin/oxlint"), "--debug=files", "."],
+    { cwd: join(root, "engine"), encoding: "utf8", maxBuffer: 8 * 1024 * 1024 },
+  )
+    .split(/\r?\n/u)
+    .map((path) => `engine/${path.replaceAll("\\", "/")}`),
+);
+const skipped = execFileSync("git", ["-C", root, "ls-files", "-z", "--cached", "--", "engine/"], {
   encoding: "utf8",
 })
   .split("\0")
-  .filter((path) => /\.[cm]?[jt]sx?$/u.test(path) && !path.includes("/node_modules/"));
-const ignored = spawnSync("git", ["-C", root, "check-ignore", "--no-index", "-z", "--stdin"], {
-  input: sources.join("\0"),
-  encoding: "utf8",
-});
-// Exit 1 means that no path is ignored.
-if (ignored.status !== 0 && ignored.status !== 1)
-  throw new Error(`git check-ignore failed: ${ignored.error?.message ?? ignored.stderr}`);
-if (ignored.status === 0)
+  .filter((path) => /\.[cm]?[jt]sx?$/u.test(path) && !path.includes("/node_modules/"))
+  .filter((path) => !linted.has(path) && existsSync(join(root, path)));
+if (skipped.length)
   throw new Error(
-    `Tracked sources are ignored, so Oxlint does not type-check them: ${ignored.stdout
-      .split("\0")
-      .filter(Boolean)
-      .join(", ")}. Remove the matching ignore rule (git check-ignore --no-index -v <path>).`,
+    `Oxlint skips these tracked sources, so it does not type-check them: ${skipped.join(", ")}. Remove the matching .gitignore or .eslintignore rule.`,
   );
 
 const allowed = new Map<string, string>();

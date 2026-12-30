@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -69,6 +69,10 @@ function fixture(t: import("node:test").TestContext): { root: string; config: Co
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, "engine"));
   git(root, "init", "-q");
+  // The guard runs oxlint in the fixture, whose config loads a preset and JS plugins.
+  writeFileSync(join(root, ".git/info/exclude"), "node_modules\ntooling\n");
+  for (const name of ["node_modules", "tooling"])
+    symlinkSync(join(engine, name), join(root, "engine", name), "dir");
   const config = JSON.parse(readFileSync(join(engine, ".oxlintrc.json"), "utf8")) as Config;
   writeFileSync(join(root, "engine/.oxlintrc.json"), JSON.stringify(config));
   commit(root);
@@ -153,14 +157,19 @@ void test("guard rejects anything that hides a tracked source from oxlint type-c
   assert.equal(result.status, 1);
   assert.ok(result.stderr.includes("set ignorePatterns"), result.stderr);
   writeFileSync(path, JSON.stringify(config));
-  for (const file of [".gitignore", "engine/.gitignore", "engine/.eslintignore"]) {
-    writeFileSync(join(root, file), file === ".gitignore" ? `/${source}\n` : "knip.config.ts\n");
+  const ignores = [
+    [".gitignore", `/${source}`],
+    ["engine/.gitignore", "knip.config.ts"],
+    ["engine/.gitignore", "{knip.config,xyz}.ts"],
+    ["engine/.gitignore", "knip.config.{js,ts}"],
+    [".eslintignore", `/${source}`],
+    ["engine/.eslintignore", "knip.config.ts"],
+  ] as const;
+  for (const [file, pattern] of ignores) {
+    writeFileSync(join(root, file), `${pattern}\n`);
     result = run(root, guard);
-    assert.equal(result.status, 1, file);
-    assert.ok(
-      result.stderr.includes(file.endsWith(".eslintignore") ? file : source),
-      result.stderr,
-    );
+    assert.equal(result.status, 1, pattern);
+    assert.ok(result.stderr.includes("Oxlint skips") && result.stderr.includes(source), pattern);
     rmSync(join(root, file));
   }
 });
