@@ -24,7 +24,8 @@ function side(name: string): string {
   const dir = join(temp, name);
   mkdirSync(dir);
   const assets = join(dir, "assets.yaml");
-  writeFileSync(assets, "preferences:\n  runtime:\n    engine: ts\n");
+  // Exercise the Python bridge through an overlay, even on a checkout with no remote HEAD.
+  writeFileSync(assets, "harnesses: {}\npreferences:\n  runtime:\n    engine: ts\n");
   return assets;
 }
 

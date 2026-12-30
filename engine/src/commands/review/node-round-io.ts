@@ -98,7 +98,11 @@ export function decorateLocal(row: h.Row, rawRef?: unknown, identity?: h.Row): h
   )
     return row;
   if (!h.isStr(label) || !h.isStr(repo)) return row;
-  if (identity) return { ...row, ref_identity: identity };
+  if (identity)
+    return {
+      ...row,
+      ref_identity: identity.kind === "local" ? { ...identity, namespace: repo } : identity,
+    };
   const id = portedLocalRef(rawRef, label);
   return id !== undefined
     ? { ...row, ref_identity: refIdentity(repo, id) }

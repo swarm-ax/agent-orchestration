@@ -53,11 +53,25 @@ const plainPath = (s: string): boolean => {
   return true;
 };
 
-export function nodeCapHistory(p: string, rp: string, rf: unknown, al: io.Aliases): rev.CapHistory {
+export function nodeCapHistory(
+  p: string,
+  rp: string,
+  rf: unknown,
+  al: io.Aliases,
+  admission?: Admission,
+): rev.CapHistory {
   const [rk, sc]: [unknown, rev.Positioned<number>[]] = [rev.capRefKey(rf), []];
   for (const [pos, raw] of rev.reviewEntries(p, { events: CAP_EV, strict: true })) {
     const r = rev.reviewRow(raw);
-    if (io.aliasRepo(r.repo, al) === rp && rev.capRefKey(r.ref) === rk) sc.push([pos, r]);
+    if (io.aliasRepo(r.repo, al) !== rp || rev.capRefKey(r.ref) !== rk) continue;
+    if (
+      admission?.eligible("cap") === false &&
+      r.event === "review-round" &&
+      r.result === "clean" &&
+      !rev.truthy(r.cap_decision)
+    )
+      continue;
+    sc.push([pos, r]);
   }
   return projectCapHistory(sc, undefined, () => rev.readAdjudicationRows(p));
 }

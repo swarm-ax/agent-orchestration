@@ -358,7 +358,7 @@ export function nodeRecordPorts(
     },
     entries,
     adjudicationHistory: () => ad.readAdjudicationRows(inp.path),
-    shadowMatch: (_r, ok) => ok,
+    shadowMatch: (_r, ok, reader) => ok && (o.admission?.eligible(reader) ?? true),
     turn,
     cap: nodeCapHooks(a, dir, repo, inp, env, retry, assets, cwd),
     tail,

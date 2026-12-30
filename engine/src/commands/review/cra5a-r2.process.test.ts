@@ -33,7 +33,7 @@ function trial(row: object, args: string[]) {
   const bytes = readFileSync(tsLedger, "utf8");
   writeFileSync(tsLedger, seed);
   const oracleCalls = gitCalls();
-  const result = runReviewRoundCommand(argv, { cwd, env });
+  const result = runReviewRoundCommand(argv, { cwd, env: { ...env, AO_ALLOW_PYTHON: "0" } });
   const defer = () => {
     assert.equal(result.status, "defer");
     assert.deepEqual(gitCalls(), oracleCalls);
@@ -63,7 +63,7 @@ for (const pad of [" ", "\u00a0"]) {
   void test("padded forge cap " + pad.charCodeAt(0), () => {
     const t = trial(review, ["--ref", pad + forge + pad, "--cap"]);
     assert.ok(t.py.stdout.includes("(0/3)"));
-    t.defer();
+    t.parity();
   });
 }
 for (const event of ["gate", "usage", "quota-sample", "identity-correction", "skill"]) {
@@ -114,3 +114,14 @@ for (const [name, id] of Object.entries({
     t.defer();
   });
 }
+
+void test("padding cannot replay a cap decision before resolving mixed identities", () => {
+  const t = trial({ ...review, event: "review-cap", decision: "close-and-redesign" }, [
+    "--ref",
+    " " + forge + " ",
+    "--cap",
+  ]);
+  assert.equal(t.py.rc, 3);
+  assert.ok(t.py.stdout.includes("inspect identity with"));
+  t.defer();
+});

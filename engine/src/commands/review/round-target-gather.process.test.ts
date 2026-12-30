@@ -120,7 +120,6 @@ function deferredUntouched(t: TestContext, shaped: Scene, reason: string): strin
   return py.stdout;
 }
 
-const TARGET = "target tip requires network or unported policy";
 const rules = (value: string) => `- High risk: ${value}\n`;
 
 void test("a valid target policy records the turn as Python does", (t) => {
@@ -198,15 +197,15 @@ void test("an unreadable raw diff warns and records high risk", (t) => {
   assert.ok(out.includes("(git cannot read the committed diff); treating risk as high"), out);
 });
 
-void test("an invalid target policy defers to Python's fallback warning", (t) => {
+void test("an invalid target policy uses Python's fallback warning", (t) => {
   const policy = rules("a.txt") + '- Review-options: {"max_rounds": "many"}\n';
-  const out = deferredUntouched(t, { policy }, "unsupported review inputs");
+  const out = handledAlike(t, { policy });
   assert.ok(!out.includes("risk promoted"), out);
   assert.ok(out.includes("the target policy is invalid, so the checkout policy applies"), out);
 });
 
-void test("an unfetched target tip defers to Python's warning", (t) => {
-  const out = deferredUntouched(
+void test("an unfetched target tip uses Python's warning", (t) => {
+  const out = handledAlike(
     t,
     {
       policy: rules("a.txt"),
@@ -215,7 +214,6 @@ void test("an unfetched target tip defers to Python's warning", (t) => {
         return [tip, commit(repo, "a.txt", "3\n")];
       },
     },
-    TARGET,
   );
   assert.ok(!out.includes("risk promoted"), out);
   assert.ok(out.includes("target origin/main is not fetched"), out);

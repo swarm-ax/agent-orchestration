@@ -173,28 +173,6 @@ void test("ID5: early defer cases run zero git spawns", () => {
         "",
       ],
       [
-        "invalid-post-cap-ordinary",
-        [
-          "--ref",
-          "github.com/acme/widget#42",
-          "--self",
-          "--run-id",
-          "r1",
-          "--now",
-          NOW,
-          "--repo-dir",
-          cwd,
-        ],
-        "preferences:\n  review:\n    post_cap_fix_review: always\n",
-        "",
-      ],
-      [
-        "invalid-post-cap-cap",
-        ["--ref", "github.com/acme/widget#42", "--cap", "--now", NOW, "--repo-dir", cwd],
-        "preferences:\n  review:\n    post_cap_fix_review: always\n",
-        "",
-      ],
-      [
         "bad-ledger-local",
         ["--ref", "feat-x", "--self", "--run-id", "r1", "--now", NOW, "--repo-dir", cwd],
         "",
@@ -315,10 +293,20 @@ void test("ID8: managed forge round runs 1 git remote across .git, trailing slas
   assert.equal(listings.length, 1, `expected 1 git remote listing, got ${listings.length}`);
 });
 
-void test("ID9: non-canonical forge spellings and --full numbered refs defer", () => {
+void test("ID9: non-canonical forge spellings and --full numbered refs match Python", () => {
   const { cwd } = makeRepo();
   for (const [ref, extra] of [
     ["acme/widget#42", []],
+    ["https://user:example@github.com/Acme/Widget/pulls/42/files?token=example", []],
+    ["http://gitlab.com/acme/team/widget/-/merge_requests/42", []],
+    ["https://github.com/acme/widget/issues/42", []],
+    ["other.org:443/acme/widget#abc", []],
+    ["widget#abc", []],
+    ["./docs/plan.md", []],
+    ["端末", []],
+    ["", []],
+    ["   ", []],
+    ["a".repeat(72), []],
     ["github.com/Acme/Widget#42", []],
     ["github.com/acme/widget.git#42", []],
     ["\ufeffgithub.com/acme/widget#42", []],
@@ -327,26 +315,35 @@ void test("ID9: non-canonical forge spellings and --full numbered refs defer", (
     ["PR-42", ["--full"]],
   ] as const) {
     const { env, assets, tsLedger } = makeBox();
-    const cli = runReviewRoundCommand(
-      [
-        "--ref",
-        ref,
-        "--self",
-        "--run-id",
-        "r1",
-        "--now",
-        NOW,
-        "--repo-dir",
-        cwd,
-        "--assets",
-        assets,
-        "--ledger",
-        tsLedger,
-        ...extra,
-      ],
-      { cwd, env, home: env.HOME },
-    );
-    assert.equal(cli.status, "defer", `expected defer for ${ref}, got ${JSON.stringify(cli)}`);
+    const args = [
+      "--ref",
+      ref,
+      "--self",
+      "--run-id",
+      "r1",
+      "--now",
+      NOW,
+      "--repo-dir",
+      cwd,
+      "--assets",
+      assets,
+      "--ledger",
+      tsLedger,
+      ...extra,
+    ];
+    const py = runPython(cwd, args, env);
+    const row = stripKey(readFileSync(tsLedger, "utf8"));
+    writeFileSync(tsLedger, "");
+    const cli = runReviewRoundCommand(args, { cwd, env: { ...env, AO_ALLOW_PYTHON: "0" } });
+    assert.equal(cli.status, "handled", JSON.stringify(cli));
+    assert.equal(cli.exitCode, py.rc);
+    assert.equal(cli.stdout, py.stdout);
+    assert.deepEqual(stripKey(readFileSync(tsLedger, "utf8")), row);
+    if (ref.includes("token="))
+      assert.equal(
+        cli.stderr,
+        "advisory: removed URL credentials or forge query/fragment from --ref\n",
+      );
   }
 });
 

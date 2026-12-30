@@ -72,10 +72,15 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
         ? boundRepo
         : h.wrapDefer(
             () =>
-              admission?.heldRepo ?? ad.repoOf(h.named(a.repo) ?? "", { cwd: root, env }, alias(s)),
+              admission?.heldRepo ??
+              (h.isStr(a.repo)
+                ? alias(s)(repoKey(a.repo))
+                : ad.reviewCheckoutRepo({ cwd: root, env }, io.repoAliases(s.map), root)),
           ),
     checkoutRepo: (root, s) =>
-      selected ? boundRepo : h.wrapDefer(() => ad.repoOf("", { cwd: root, env }, alias(s))),
+      selected
+        ? boundRepo
+        : h.wrapDefer(() => ad.reviewCheckoutRepo({ cwd: root, env }, io.repoAliases(s.map), root)),
     admissionHold: (repo, path) => {
       if (admission) return admission.admissionHold(repo);
       const raw = h.isStr(a.ref) ? a.ref : "";

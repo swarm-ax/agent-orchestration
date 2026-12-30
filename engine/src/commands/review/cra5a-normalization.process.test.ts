@@ -176,7 +176,7 @@ for (const label of ["a#b#042 ", "a#b#0042", " PR-042 ", "a/pull/7#042", "feat?x
 for (const name of [" widget ", " canon ", "widget", "canon"]) {
   void test("explicit CLI project " + JSON.stringify(name), (t) => {
     const { compare } = setup(t);
-    compare([prior], forge, [...self, "--repo-name", name], name !== name.trim());
+    compare([prior], forge, [...self, "--repo-name", name], false);
   });
 }
 
