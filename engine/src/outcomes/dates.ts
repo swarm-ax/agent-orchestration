@@ -50,12 +50,13 @@ function textStamp(value: string): number | undefined {
 }
 
 /** `_ts` in microseconds, UTC for a date with no offset. */
-export function stampOf(value: unknown): number | undefined {
+export function stampOf(value: unknown, decimal = false): number | undefined {
   if (typeof value === "string") return textStamp(value);
+  // The ledger parser wraps JSON floats, and YAML can mark integral decimal spellings.
+  if (typeof value === "object" && value !== null && Object.hasOwn(value, "\u0000float")) {
+    const floating = (value as Record<string, unknown>)["\u0000float"];
+    return typeof floating === "number" ? textStamp(floatRepr(floating)) : undefined;
+  }
   if (typeof value !== "number") return undefined;
-  // Once decoded, an integral JSON/YAML number may have been a float. Its two Python
-  // spellings can differ as ISO input (20261201 parses, 20261201.0 does not).
-  const floating = textStamp(floatRepr(value));
-  if (!Number.isInteger(value) || textStamp(String(value)) === floating) return floating;
-  throw new Error("ambiguous numeric timestamp\naction: quote the timestamp as ISO text and rerun");
+  return textStamp(decimal || !Number.isInteger(value) ? floatRepr(value) : String(value));
 }

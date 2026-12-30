@@ -11,11 +11,19 @@ import {
 } from "../../core/entry.ts";
 import { inferProbe, UNPROVEN } from "../../host/quirks.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import {
+  activationNotice,
+  compatibilityWarnings,
+  contextPolicyFields,
+  globDiagnostics,
+  globLines,
+  policyRisk,
+  settledText,
+} from "../selection/policy-diagnostics.ts";
 import { deferNow } from "../selection/types.ts";
 import { codexDefault } from "./check-codex-config.ts";
-import { tierReport, type DefaultTier } from "./check-tier-report.ts";
-import { fromCwd, readIfPresent } from "./files.ts";
-import type { OpsContext } from "./result.ts";
+import { capped, tierReport, type DefaultTier } from "./check-tier-report.ts";
+import { fromCwd, readIfPresent, type OpsContext } from "./files.ts";
 
 const MAX = 1 << 20;
 const set = (value: string | undefined) => (value === "" ? undefined : value);
@@ -107,10 +115,20 @@ function checkoutRoot(ctx: OpsContext): string {
   return git.code === 0 && existsSync(git.stdout.trim()) ? git.stdout.trim() : ctx.cwd;
 }
 
-export function checkPolicy(ctx: OpsContext): { root: string; source: string } | undefined {
+type Report = { warnings: string[]; repairs: string[]; cap?: Record<"root" | "source", string> };
+
+/** What `check` prints of the checkout's policy; `repairs` end it, `cap` has a wrong Retro option. */
+export function checkPolicy(
+  ctx: OpsContext,
+  assets: YamlMap,
+  full: boolean,
+  tiers: boolean,
+): Report {
   const root = checkoutRoot(ctx);
+  const texts: string[] = [];
   const policy = loadPolicy(root, (file) => {
     const found = readIfPresent(`${root}/${file}`, MAX);
+    if (found !== undefined) texts.push(found);
     return found === undefined ? undefined : Buffer.from(found);
   });
   if (
@@ -119,14 +137,28 @@ export function checkPolicy(ctx: OpsContext): { root: string; source: string } |
     policy.fields.has("Skill-version") ||
     str(policy.fields.get("High risk")).includes("auto-activating") ||
     !plainGlobs(policy.fields) ||
-    ![...policy.fields].every(([key, value]) => knownKeys(key, value))
+    ![...policy.fields].every(([key, value]) => knownKeys(key, value)) ||
+    policy.fields.get("Retro")?.includes("cap_exempt_severity") === true
   )
-    deferNow("host report");
-  const retro = parsed(policy.fields.get("Retro") ?? "{}");
-  if (!retro || !Object.hasOwn(retro, "cap_exempt_severity")) return undefined;
-  if (["off", "critical", "high"].includes(str(retro.cap_exempt_severity))) return undefined;
-  if (Object.keys(retro).length !== 1 || policy.source === undefined) deferNow("host report");
-  return { root, source: policy.source };
+    settledText(texts);
+  else return { warnings: [], repairs: [] };
+  const at = policy.source ?? "AGENTS.md";
+  const { unknown, review } = contextPolicyFields(policy, root);
+  const risk = policyRisk(policy.fields.get("High risk") ?? "", root, at, false);
+  const { issues, repairs } = globDiagnostics(policy.fields, at);
+  if (tiers && issues.length > 0) deferNow("service tier changes before policy repairs");
+  const fix = `repair policy globs in ${at}: list allowed characters instead of negated classes and use normalized repo-relative paths, then rerun check`;
+  return {
+    warnings: [
+      ...compatibilityWarnings(root, policy, unknown, ctx.env.HOME),
+      ...(risk.automatic ? activationNotice(assets, review, { ...ctx, assetsPath: "" }) : []),
+    ],
+    ...(policy.invalidFields.has("Retro.cap_exempt_severity") && { cap: { root, source: at } }),
+    repairs:
+      issues.length === 0
+        ? []
+        : [...globLines({ issues, repairs }, (items) => capped(items, full)), `action: ${fix}`],
+  };
 }
 
 function expanded(ctx: OpsContext, path: string): string {
@@ -243,25 +275,36 @@ export function accountTierReport(
 
 const STAMP = pythonRegex(String.raw`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?(Z|\+00:00)\Z`);
 
-export function recentInstall(ctx: OpsContext, lockfile: string | undefined, now: number): boolean {
+/** `check_install_staleness`. */
+export function staleInstalls(
+  ctx: OpsContext,
+  lockfile: string | undefined,
+  now: number,
+): string[] {
   const paths =
     lockfile === undefined
       ? [homePath(ctx, "~/.agents/.skill-lock.json"), `${ctx.cwd}/skills-lock.json`]
       : [fromCwd(ctx.cwd, lockfile)];
-  return paths.every((path) => {
-    if (!existsSync(path)) return true;
+  const notes: string[] = [];
+  for (const [index, path] of paths.entries()) {
+    if (!existsSync(path)) continue;
     const lock = parsed(readIfPresent(path, MAX) ?? "");
     const skills = lock === undefined ? undefined : fields(lock.skills ?? {});
-    if (skills === undefined) return false;
+    if (skills === undefined) return deferNow("host report");
     const record = skills["agent-orchestration"];
-    if (record === undefined) return true;
+    if (record === undefined) continue;
     const skill = fields(record);
     const stamp = str(skill?.updatedAt ?? skill?.installedAt);
     const at = STAMP.test(stamp) ? Date.parse(stamp) : Number.NaN;
     if (Number.isNaN(at) || new Date(at).toISOString().slice(0, 19) !== stamp.slice(0, 19))
-      return false;
-    return now - at <= 604_800_000;
-  });
+      deferNow("host report");
+    if (now - at <= 604_800_000) continue;
+    const [scope, flag] = index === 0 ? ["global", "-g"] : ["project", "-p"];
+    notes.push(
+      `[note] installed agent-orchestration (${scope}) last updated ${stamp.slice(0, 10)} (>7d ago); run: npx skills check ${flag} && npx skills update agent-orchestration ${flag}`,
+    );
+  }
+  return notes;
 }
 
 export function ghWarning(ctx: OpsContext): string[] {

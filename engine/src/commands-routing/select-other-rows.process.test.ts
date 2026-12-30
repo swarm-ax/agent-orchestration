@@ -16,6 +16,7 @@ function runCli(
   mode: "python" | "ts" | "hybrid",
   ref: string,
   rows: readonly (Row | string)[],
+  named = true,
 ): {
   status: number | null;
   stdout: string;
@@ -79,8 +80,8 @@ function runCli(
     ref,
     "--implementer",
     "claude:claude-opus-5-5",
-    "--ledger",
-    ledger,
+    // A cap hold is answered natively only on the default ledger, which is this same file.
+    ...(named ? ["--ledger", ledger] : []),
     "--available",
     AVAILABLE,
   ];
@@ -196,6 +197,44 @@ const acceptedCases: Array<{ name: string; ref: string; rows: readonly Row[] }> 
   },
 ];
 
+const PR_REF = "github.com/acme/orchard#7";
+const PR_LINK = "https://github.com/acme/orchard/pull/7";
+const FLAT_LINK = "https:-github.com-acme-orchard-pull-7";
+const ALIAS_MARK = [{ reader: "cap", current: "distinct", shadow: "same" }];
+
+acceptedCases.push(
+  {
+    name: "PR ref beside a round recorded under the pull URL",
+    ref: PR_REF,
+    rows: rounds(1, FLAT_LINK, PR7_URL),
+  },
+  {
+    name: "pull URL beside a round recorded under the PR ref",
+    ref: PR_LINK,
+    rows: rounds(1, PR_REF, PR7),
+  },
+  {
+    name: "pull URL beside its own round",
+    ref: PR_LINK,
+    rows: rounds(1, FLAT_LINK, PR7_URL),
+  },
+  {
+    name: "PR ref beside a pick that already carries the alias mark",
+    ref: PR_REF,
+    rows: [
+      ...rounds(1, FLAT_LINK, PR7_URL),
+      {
+        event: "select-floor",
+        repo: "orchard",
+        ref: FLAT_LINK,
+        ref_identity: PR7_URL,
+        ref_shadow: ALIAS_MARK,
+        ts: "2026-03-01T12:00:00+00:00",
+      },
+    ],
+  },
+);
+
 const appendedEvents = (before: string, after: string): Array<Record<string, unknown>> =>
   after
     .slice(before.length)
@@ -308,5 +347,95 @@ await test("claim ref with review-round still holds without Python", () => {
   const ts = runCli("ts", "#fc-2", rows);
   assert.equal(ts.status, 3, ts.stdout + ts.stderr);
   assert.ok(ts.stdout.startsWith("action: hold selection; "), ts.stdout);
+  assert.equal(ts.ledgerAfter, ts.ledgerBefore);
+});
+
+for (const [name, ref, rows] of [
+  [
+    "PR ref, last round canonical",
+    PR_REF,
+    [
+      [FLAT_LINK, PR7_URL, 2],
+      [PR_REF, PR7, 1],
+    ],
+  ],
+  ["pull URL, canonical rounds", PR_LINK, [[PR_REF, PR7, 3]]],
+  ["pull URL, its own rounds", PR_LINK, [[FLAT_LINK, PR7_URL, 3]]],
+] as Array<[string, string, Array<[string, Row, number]>]>) {
+  await test(`rounds under any spelling of the pull request use up its cap: ${name}`, () => {
+    const history = rows
+      .flatMap(([label, identity, count]) => rounds(count, label, identity))
+      .map((row, at) => ({ ...row, run_id: `run-${at}`, ts: `2026-03-01T1${at}:00:00+00:00` }));
+    const py = runCli("python", ref, history, false);
+    const ts = runCli("ts", ref, history, false);
+    assert.equal(py.status, 3, py.stdout + py.stderr);
+    assert.ok(py.stdout.includes("review-round --cap"), py.stdout);
+    assert.deepEqual([ts.status, ts.stdout, ts.stderr], [py.status, py.stdout, py.stderr]);
+    assert.equal(ts.ledgerAfter, ts.ledgerBefore);
+  });
+}
+
+const aliased = rounds(1, FLAT_LINK, PR7_URL);
+const heldBeside: Array<[string, readonly Row[]]> = [
+  [
+    "a cap decision recorded under the URL",
+    [
+      ...aliased,
+      {
+        event: "review-cap",
+        repo: "orchard",
+        ref: FLAT_LINK,
+        ref_identity: PR7_URL,
+        decision: "close-and-redesign",
+        ts: "2026-03-01T12:00:00+00:00",
+      },
+    ],
+  ],
+  [
+    "a round of the repository's former name",
+    [...aliased, ...rounds(1, "github.com/former/orchard#7", FORMER_PR7)],
+  ],
+  [
+    "a shorthand row and rounds at the cap",
+    [
+      ...rounds(3, FLAT_LINK, PR7_URL),
+      {
+        event: "friction",
+        repo: "orchard",
+        ref: "#7",
+        ref_identity: {
+          version: 1,
+          kind: "unverified",
+          item_kind: "unknown",
+          item_id: "7",
+          claim: "",
+        },
+        ts: "2026-03-01T13:00:00+00:00",
+      },
+    ],
+  ],
+];
+for (const ref of [PR_REF, PR_LINK])
+  for (const [name, rows] of heldBeside)
+    await test(`${ref} still holds without Python beside ${name}`, () => {
+      const py = runCli("python", ref, rows, false);
+      const ts = runCli("ts", ref, rows, false);
+      assert.equal(py.status, 3, py.stdout + py.stderr);
+      assert.equal(ts.status, 3, ts.stdout + ts.stderr);
+      assert.equal(ts.ledgerAfter, ts.ledgerBefore);
+    });
+
+await test("another mark on a pick beside an aliased round still holds without Python", () => {
+  const mark = [{ reader: "cap", current: "distinct", shadow: "unresolved" }];
+  const pick = {
+    event: "select-floor",
+    repo: "orchard",
+    ref: FLAT_LINK,
+    ref_identity: PR7_URL,
+    ref_shadow: mark,
+    ts: "2026-03-01T12:00:00+00:00",
+  };
+  const ts = runCli("ts", PR_REF, [...aliased, pick]);
+  assert.equal(ts.status, 3, ts.stdout + ts.stderr);
   assert.equal(ts.ledgerAfter, ts.ledgerBefore);
 });

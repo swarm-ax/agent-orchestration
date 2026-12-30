@@ -156,7 +156,6 @@ const cases: Case[] = [
     git: true,
     files: { "AGENTS.md": "# a\n", "pkg/x": "" },
     cwd: "pkg",
-    defers: true,
   },
   {
     name: "dispatch-check in a subdirectory without policy files",

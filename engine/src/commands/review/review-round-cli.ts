@@ -46,7 +46,17 @@ export function runReviewRoundCommand(
     cwd: ctx.cwd,
     home: ctx.home ?? ctx.env.HOME,
   });
-  if (parsed.status !== "ok") return parsed;
+  const withRefAdvisory = (result: ScopeCommandResult): ScopeCommandResult => {
+    if (result.status !== "handled" || safe.every((arg, i) => arg === argv[i])) return result;
+    return {
+      status: "handled",
+      exitCode: result.exitCode,
+      stdout: result.stdout,
+      stderr:
+        "advisory: removed URL credentials or forge query/fragment from --ref\n" + result.stderr,
+    };
+  };
+  if (parsed.status !== "ok") return withRefAdvisory(parsed);
   const [out, err] = [[] as string[], [] as string[]];
   const lockBudget = reviewsLockBudget(ctx.env);
   // The admission, the dry pass and the record read the same archive summaries: parse them once.
@@ -113,13 +123,5 @@ export function runReviewRoundCommand(
       throw error;
     }
   };
-  const result = withArchiveMemo(() => metered(lockBudget, ctx.lockMeter, run));
-  if (result.status !== "handled" || safe.every((arg, i) => arg === argv[i])) return result;
-  return {
-    status: "handled",
-    exitCode: result.exitCode,
-    stdout: result.stdout,
-    stderr:
-      "advisory: removed URL credentials or forge query/fragment from --ref\n" + result.stderr,
-  };
+  return withRefAdvisory(withArchiveMemo(() => metered(lockBudget, ctx.lockMeter, run)));
 }

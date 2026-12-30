@@ -1,7 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import process from "node:process";
-import { fileURLToPath } from "node:url";
 
 import { record } from "./contracts.ts";
 import { scriptsRoot } from "./daemon-checkout.ts";
@@ -15,6 +14,7 @@ import {
 import { PYTHON_UNAVAILABLE } from "./daemon-path.ts";
 import { bridge } from "./dispatcher.ts";
 import { signalGroup } from "./lifecycle-supervisor.ts";
+import { selfEntry } from "./self-entry.ts";
 
 const maxWorkersLimit = 16;
 const minTimeoutMs = 1_000;
@@ -22,7 +22,7 @@ const maxTimeoutMs = 300_000;
 const defaultMaxQueue = 16;
 const killGraceMs = 250;
 const DEFERRED_REPLY = '{"status":"defer"}';
-const workerCli = fileURLToPath(new URL("./cli.ts", import.meta.url));
+const workerCli = selfEntry();
 
 function requestSig(key: string, req: unknown): string | undefined {
   if (!record(req) || typeof req.method !== "string" || !record(req.params)) return undefined;

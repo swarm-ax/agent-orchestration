@@ -360,24 +360,22 @@ void test("CLI emits a budget advisory without failing", (t) => {
   );
 });
 
-void test("queue CLI warns at eight shards and honors the timeout floor", (t) => {
+void test("queue CLI warns at eight shards and when the pool budget is below the timeout floor", (t) => {
   const { root } = setupTempSelectorRepo(t, "ao-select-queue-");
-  const entries = Array.from({ length: 20 }, (_, i) => [
-    `src/area/queue-${i}.process.test.ts`,
-    575,
-  ]);
-  for (const [rel] of entries) writeRepoFile(root, `engine/${rel}`, "export {};\n");
-  writeRepoFile(
-    root,
-    "engine/tooling/test-timing/weights.d/queue.json",
-    JSON.stringify(Object.fromEntries(entries)),
-  );
-  for (const [cap, expected] of [
-    [2, 6],
-    [7, 7],
-    [8, 8],
-    [9, 9],
+  const files = Array.from({ length: 20 }, (_, i) => `src/area/queue-${i}.process.test.ts`);
+  for (const rel of files) writeRepoFile(root, `engine/${rel}`, "export {};\n");
+  for (const [weight, cap, expected] of [
+    [575, 2, 2],
+    [575, 7, 7],
+    [575, 8, 8],
+    [575, 9, 9],
+    [2000, 6, 6],
   ] as const) {
+    writeRepoFile(
+      root,
+      "engine/tooling/test-timing/weights.d/queue.json",
+      JSON.stringify(Object.fromEntries(files.map((file) => [file, weight]))),
+    );
     const proc = spawnSync(
       process.execPath,
       [
@@ -393,6 +391,7 @@ void test("queue CLI warns at eight shards and honors the timeout floor", (t) =>
     const result = JSON.parse(proc.stdout) as { shardCount: number };
     assert.equal(result.shardCount, expected);
     assert.equal(proc.stderr.includes("::warning::Queue capacity"), expected >= 8);
+    assert.equal(proc.stderr.includes("::warning::Queue suite weight"), weight === 2000);
   }
 });
 
@@ -407,4 +406,36 @@ void test("queue uses all twelve shards when weights cannot establish a safe flo
   assert.equal(proc.status, 0, proc.stderr);
   assert.equal((JSON.parse(proc.stdout) as { shardCount: number }).shardCount, 12);
   assert.match(proc.stderr, /process weights failed/u);
+});
+
+void test("queue events read the runner pool only when the workflow configures it", (t) => {
+  const { root } = setupTempSelectorRepo(t, "ao-select-queue-pool-");
+  const output = join(root, "github-output");
+  const run = (event: string) => {
+    writeFileSync(output, "");
+    const proc = spawnSync(
+      process.execPath,
+      [
+        join(root, "engine/tooling/select-process-tests.ts"),
+        "--event",
+        event,
+        "--github-output",
+        output,
+      ],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          RUNNER_POOL_CONFIG: ".github/runner-pool.json",
+          GH_TOKEN: "",
+        },
+      },
+    );
+    assert.equal(proc.status, 0, proc.stderr);
+    return { stderr: proc.stderr, output: readFileSync(output, "utf8") };
+  };
+  const queue = run("merge_group");
+  assert.match(queue.stderr, /::notice::Runner pool unavailable/u);
+  assert.equal(queue.output, 'shards=["1/2","2/2"]\nshard_count=2\nfull=true\n');
+  assert.doesNotMatch(run("pull_request").stderr, /Runner pool/u);
 });

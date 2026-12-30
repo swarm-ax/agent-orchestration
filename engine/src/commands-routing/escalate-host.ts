@@ -1,23 +1,12 @@
 import { text, type Flags } from "./argv.ts";
 import { approvedStep, canonicalRung, effortStep } from "./escalate-approved.ts";
 import { capAnswer, escalationReviewHold } from "./escalate-cap.ts";
+import { escalationCapOptions, escalationInputs, escalationRef } from "./escalate-environment.ts";
 import { escalationFindings, escalationHistory } from "./escalate-history.ts";
-import {
-  escalationRoute,
-  hostedOffers,
-  ignoredRoleFlags,
-  invalidOffers,
-  inputs,
-} from "./escalate-inputs.ts";
-import {
-  cooledView,
-  coolingNotes,
-  escalationPolicy,
-  loadEscalationHost,
-} from "./escalate-policy.ts";
+import { escalationRoute, ignoredRoleFlags, invalidOffers, inputs } from "./escalate-inputs.ts";
+import { cooledView, coolingNotes, escalationPolicy } from "./escalate-policy.ts";
 import { recordEscalation, writeError } from "./escalate-record.ts";
 import { heldItem } from "./select-holds.ts";
-import { selectJournal, watchSelectCheckouts } from "./select-journal.ts";
 import {
   action,
   deferNow,
@@ -38,13 +27,12 @@ const withNotes = (notes: readonly string[], result: RoutingResult): RoutingResu
         stderr: result.stderr,
       };
 
-export function runHostedEscalation(flags: Flags, env: RoutingEnv): RoutingResult {
-  if (env.repoRoot !== env.cwd) deferNow("escalation ref or checkout");
-  const journal = selectJournal();
-  const checkout = watchSelectCheckouts(journal.journal, [env.repoRoot], env);
-  if (checkout !== undefined) deferNow(checkout);
-  const pairs = hostedOffers(flags);
-  const loaded = loadEscalationHost(env, journal, text(flags, "--role"));
+export function runHostedEscalation(
+  flags: Flags,
+  env: RoutingEnv,
+  argv: readonly string[],
+): RoutingResult {
+  const { pairs, loaded } = escalationInputs(flags, env);
   if (loaded.pendingDefer !== undefined) deferNow(loaded.pendingDefer);
   const settle = (answer: RoutingResult, lines: readonly string[]): never => {
     if (!loaded.journal.verify()) deferNow("escalation inputs changed");
@@ -58,12 +46,16 @@ export function runHostedEscalation(flags: Flags, env: RoutingEnv): RoutingResul
   if (checked.refusal !== undefined) return settle(checked.refusal, []);
   const route = checked.route;
   const call = inputs(flags, route.rung);
-  const at = heldItem(call, loaded, env);
-  const { repo } = at;
+  const held = heldItem({ ...call, repo: text(flags, "--repo-name") }, loaded, env);
+  const { repo } = held;
   if (repo === "") deferNow("escalation repository");
   const policy = escalationPolicy(loaded.assets, call.role);
   const host = { ...loaded, view: cooledView(loaded, pairs, env) };
   const cooling = coolingNotes(host, pairs);
+  const full = flags.has("--full");
+  const ref = escalationRef(flags, env, repo, call.ref, held.item.number !== undefined, argv);
+  const at =
+    ref?.changed === true ? { ...held, item: { ...held.item, identity: ref.identity } } : held;
   const hold = escalationReviewHold(host, env, at, call);
   const approved = call.approved
     ? approvedStep(host, call, route, pairs, (answer) => settle(answer, cooling))
@@ -83,7 +75,7 @@ export function runHostedEscalation(flags: Flags, env: RoutingEnv): RoutingResul
       if (past.done >= policy.cap)
         return withNotes(
           past.lines,
-          capAnswer(host, env, at, call, policy.cap, hold, flags.has("--dry-run")),
+          capAnswer(host, env, at, call, policy.cap, hold, escalationCapOptions(flags, env)),
         );
       const { to, score, pool, cross = "" } = approved ?? effortStep(host, call, route, pairs, env);
       const suffix = call.approved ? "; approved" : "";
@@ -94,6 +86,7 @@ export function runHostedEscalation(flags: Flags, env: RoutingEnv): RoutingResul
         const follow = action(act + " and continue; re-review after the change");
         settle(handled(0, [...lead, "note: dry run: nothing logged", follow]), []);
       }
+      const advisory = ref?.advisory ?? [];
       const recorded = recordEscalation(
         {
           call: resolved,
@@ -104,13 +97,23 @@ export function runHostedEscalation(flags: Flags, env: RoutingEnv): RoutingResul
           pool,
           score,
           runId: flags.has("--run-id") ? text(flags, "--run-id") : "auto",
+          identity: ref?.identity ?? at.item.identity,
+          flags,
           ...(call.approved ? { approved: true } : {}),
         },
         host,
         env,
       );
-      if ("failed" in recorded) return withNotes(past.lines, writeError(recorded.failed));
-      return handled(0, [...lead, action(act + recorded.follow)]);
+      const path = text(flags, "--ledger") || host.ledger;
+      if ("failed" in recorded) return withNotes([...past.lines, ...advisory], writeError(path));
+      const detail = full ? [`logged escalate (${repo}) -> ${path}`] : [];
+      return handled(0, [
+        ...past.lines,
+        ...advisory,
+        line,
+        ...detail,
+        action(act + recorded.follow),
+      ]);
     }),
   );
 }

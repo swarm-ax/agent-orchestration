@@ -121,11 +121,7 @@ void test("Review-options by_harness __proto__ is not dropped and matches Python
       encoding: "utf8",
     });
     assert.equal(py.status, 1);
-    assert.equal(ts.status, 1);
-    assert.ok(
-      ts.stderr.includes("error: strict policy options"),
-      `unexpected stderr: ${ts.stderr}`,
-    );
+    assert.deepEqual([ts.status, ts.stdout, ts.stderr], [py.status, py.stdout, py.stderr]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

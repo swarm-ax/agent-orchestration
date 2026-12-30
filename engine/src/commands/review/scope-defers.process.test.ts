@@ -140,13 +140,6 @@ type Case = readonly [
 ];
 
 const CASES: readonly Case[] = [
-  ["parse", "flag needs argparse", [...HEAD, "--nope"]],
-  ["parse", "flag value needs argparse", ["--base"]],
-  ["parse", "extend needs argparse", [...HEAD, "--expect"]],
-  ["parse", "flag takes no value", [...HEAD, "--full=1"]],
-  ["parse", "int needs argparse", [...HEAD, "--max-files", "x"]],
-  ["parse", "invalid choice", [...HEAD, "--role", "x"]],
-  ["parse", "repeated flag", [...HEAD, ...HEAD]],
   ["parse", "blank path option", [...HEAD, "--repo", " "]],
   ["parse", "expanduser needs argparse", [...HEAD, "--repo", "~nobody"]],
   ["parse", "checkout missing or unreadable", [...HEAD, "--repo", join(box, "absent")]],

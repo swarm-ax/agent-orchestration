@@ -87,9 +87,10 @@ async function preToolUseHook(): Promise<number> {
   }
 }
 
-function selfCheck(): number {
+async function selfCheck(): Promise<number> {
   // scriptc exposes defines to commands. AO_* names would steer board, tick and snapshot to Python.
-  const sourceHash = process.env.COMPILED_ENGINE_SOURCE_HASH ?? "";
+  const { buildStamp } = await import("./build-stamp.ts");
+  const { sourceHash, engineVersion, sourceTree } = buildStamp();
   if (sourceHash !== "") {
     console.log(
       JSON.stringify({
@@ -101,8 +102,6 @@ function selfCheck(): number {
     );
     return 0;
   }
-  const engineVersion = process.env.AO_BUILD_ENGINE_VERSION ?? "";
-  const sourceTree = process.env.AO_BUILD_SOURCE_TREE ?? "";
   if (engineVersion === "" || sourceTree === "") {
     console.error(
       "self-check unavailable: binary was not built with AO_BUILD_ENGINE_VERSION and AO_BUILD_SOURCE_TREE",

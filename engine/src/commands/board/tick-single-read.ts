@@ -9,7 +9,7 @@ import { managedTick, openPlan, stalePlan } from "./tick-single-plan.ts";
 import { readReviewState } from "./tick-single-review.ts";
 import type { Seen } from "./tick-single-state.ts";
 import { targets } from "./tick-single-targets.ts";
-import { requireNoTierActions } from "./tick-tiers.ts";
+import { readTierChanges } from "./tick-tiers.ts";
 
 /** The state of the snapshot, plan, child health and review history as they are now. */
 export function readQuiet(env: BoardEnv, parsed: Parsed, host: TickHost, when: Time): Seen {
@@ -19,15 +19,23 @@ export function readQuiet(env: BoardEnv, parsed: Parsed, host: TickHost, when: T
   const open = openPlan(plan, host, snap);
   const health = readChildHealth(plan, host, snap.owner, when.stamp);
   if (open.paused) {
-    requireNoTierActions(env, host, new Set());
-    return { kind: "paused", holds: open.holds, health };
+    return {
+      kind: "paused",
+      holds: open.holds,
+      health,
+      tiers: readTierChanges(env, host, new Set()),
+    };
   }
   const managed = parsed.flags.has("--managed")
     ? managedTick(plan, open, open.threads, host)
     : undefined;
   if (managed?.finished === true || (managed === undefined && open.threads.length === 0)) {
-    requireNoTierActions(env, host, new Set());
-    return { kind: "closed", holds: open.holds, health };
+    return {
+      kind: "closed",
+      holds: open.holds,
+      health,
+      tiers: readTierChanges(env, host, new Set()),
+    };
   }
   const review = readReviewState({
     cwd: env.cwd,
@@ -39,7 +47,7 @@ export function readQuiet(env: BoardEnv, parsed: Parsed, host: TickHost, when: T
     threads: open.threads,
   });
   const stale = stalePlan(open, open.threads, when, host);
-  requireNoTierActions(env, host, new Set(open.threads.map((t) => t.id)));
+  const tiers = readTierChanges(env, host, new Set(open.threads.map((t) => t.id)));
   return {
     kind: "observed",
     threads: open.threads,
@@ -49,5 +57,6 @@ export function readQuiet(env: BoardEnv, parsed: Parsed, host: TickHost, when: T
     stale,
     review,
     health,
+    tiers,
   };
 }

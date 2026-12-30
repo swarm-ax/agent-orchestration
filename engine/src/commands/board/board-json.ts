@@ -1,8 +1,6 @@
-import { dirname, resolve } from "node:path";
-
 import { preference } from "../../core/assets.ts";
 import type { AssetsView } from "../../host/types.ts";
-import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
+import { handled, type SelectionResult } from "../selection/types.ts";
 import { blake2b8Hex } from "./blake2b8.ts";
 import { reviewAdvisories } from "./board-advisories.ts";
 import {
@@ -14,13 +12,13 @@ import {
 } from "./board-json-args.ts";
 import {
   BoardFloatError,
-  boardItem,
+  boardPlanData,
   boardJsonOutput,
   decisionHistory,
-  PyFloat,
+  planTimestamp,
 } from "./board-json-output.ts";
 import type { BoardProjection, BoardStatus } from "./board-view.ts";
-import { plansEntries, safePath, type BoardEnv } from "./sandbox.ts";
+import { safePath, type BoardEnv } from "./sandbox.ts";
 
 export { checkJsonRawArgs, hasJsonOnlyFlag } from "./board-json-args.ts";
 
@@ -228,11 +226,7 @@ type Data = {
   backlog?: readonly string[];
 };
 
-/** The page's language; a forge cache, which adds to the page, defers. */
-export function boardPageLanguage(env: BoardEnv, assets: AssetsView | undefined): string {
-  const dir = dirname(resolve(env.cwd, env.assetsPath));
-  const files = plansEntries(dir) ?? [];
-  if (files.includes(".forge-states.json")) deferNow("forge cache needs Python");
+export function boardPageLanguage(assets: AssetsView | undefined): string {
   const language = assets === undefined ? undefined : preference(assets.raw, "board.language");
   return typeof language === "string" && isBoardLanguage(language) ? language : "en";
 }
@@ -247,15 +241,7 @@ export function withBoardJsonErrors(run: () => SelectionResult): SelectionResult
   }
 }
 
-function preflightItem(
-  json: boolean,
-  view: Pick<BoardStatus, "plan">,
-  row: BoardStatus["rows"][number],
-): void {
-  const held = view.plan.held.has(row.id);
-  const hold = held ? view.plan.holds[0] : undefined;
-  if (held && (view.plan.holds.length !== 1 || hold === undefined))
-    deferNow("board JSON item hold scope needs Python");
+function preflightItem(json: boolean, row: BoardStatus["rows"][number]): void {
   const history = decisionHistory(row);
   if (json && history.length > 0) boardJsonOutput(history);
 }
@@ -266,33 +252,25 @@ export function preflightBoardItems(
   plans: readonly BoardStatus["plan"][],
   json: boolean,
   mine?: string,
-): void {
+): boolean {
+  let visible = false;
   for (const plan of plans) {
     if (!plan.span || plan.closed || (mine !== undefined && plan.owner !== mine)) continue;
-    for (const row of plan.rows ?? []) preflightItem(json, { plan }, row);
+    visible = true;
+    planTimestamp(plan.mtime);
+    for (const row of plan.rows ?? []) preflightItem(json, row);
   }
+  return visible;
 }
 
-function planJson(view: BoardStatus, asked: BoardProjection["asked"]): string {
-  const { plan } = view;
-  const updated = new Date(Math.floor(plan.mtime) * 1000).toISOString();
-  const year = Number(updated.slice(0, 4));
-  if (updated.length !== 24 || year < 1 || year > 9999 || view.age >= 1e16)
-    deferNow("board JSON timestamp needs Python");
-  return boardJsonOutput({
-    plan: plan.slug,
-    has_items: plan.rows !== undefined,
-    last_updated_at: updated.slice(0, 19) + "+00:00",
-    age_hours: new PyFloat(view.age),
-    stale: view.stale,
-    lag_count: 0,
-    owning_thread: plan.owner,
-    forge_incomplete: false,
-    nudge: null,
-    ...(plan.holds.length === 0 ? {} : { holds: plan.holds }),
-    items: view.rows.map((row) => boardItem(view, row, asked.get(row))),
-    threads: [],
-  });
+export function preflightBoardPage(
+  env: BoardEnv,
+  pdir: string,
+  assetsFlag: string | true | undefined,
+  visible: boolean,
+): readonly string[] {
+  safePath(env, pdir);
+  return visible ? reviewAdvisories(env, assetsFlag) : [];
 }
 
 export function boardPage(
@@ -301,12 +279,12 @@ export function boardPage(
   pdir: string,
   language: string,
   projection: BoardProjection,
+  reviewNotes?: readonly string[],
 ): SelectionResult {
   const {
     views,
     skipped,
     needsOwner,
-    asked,
     close,
     decision,
     advisory,
@@ -319,6 +297,8 @@ export function boardPage(
         (view) =>
           view.stale ||
           view.plan.holds.length > 0 ||
+          (projection.lagIdsByPlan?.get(view.plan.slug)?.size ?? 0) > 0 ||
+          projection.incompletePlans?.has(view.plan.slug) === true ||
           view.plan.rows === undefined ||
           close.includes(view.plan.slug) ||
           view.rows.some((row) => row.readiness === "blocked"),
@@ -341,9 +321,13 @@ export function boardPage(
       ...(extraNotes ?? []),
       ...(advisory === undefined ? [] : [advisory]),
       // Python reads them for the repositories of the listed plans, so none without a plan.
-      ...(views.length === 0 ? [] : reviewAdvisories(env, parsed.flags.get("--assets"))),
+      ...(reviewNotes ??
+        (views.length === 0 ? [] : reviewAdvisories(env, parsed.flags.get("--assets")))),
     ],
-    plans.map((view) => ({ slug: view.plan.slug, encode: () => planJson(view, asked) })),
+    plans.map((view) => ({
+      slug: view.plan.slug,
+      encode: () => boardJsonOutput(boardPlanData(view, projection)),
+    })),
     close,
     readJsonOptions(parsed.flags),
   );

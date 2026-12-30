@@ -77,6 +77,7 @@ function write(
     repo,
     identity,
     shadowed: pick.shadowed === true,
+    aliased: pick.aliased === true,
     capMarks: pick.capMarks,
     scopeShadowed: call.range?.scopeShadowed === true,
   };

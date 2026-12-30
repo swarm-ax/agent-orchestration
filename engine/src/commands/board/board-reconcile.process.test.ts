@@ -103,7 +103,7 @@ function runPair(args: string[], fixture: Fixture) {
         cwd: tsBox.work,
         assetsPath: tsBox.assetsPath,
         home: tsBox.home,
-        env: tsBox.env,
+        env: { ...tsBox.env, AO_ALLOW_PYTHON: "0" },
       }),
     );
     const pyRes = spawnSync("python3", ["-I", orch, "board", ...args], {
@@ -121,6 +121,14 @@ function runPair(args: string[], fixture: Fixture) {
       pyRes,
       tsCache: readOpt(join(tsBox.home, ".forge-states.json")),
       pyCache: readOpt(join(pyBox.home, ".forge-states.json")),
+      tsNudges:
+        fixture.nudgesKind !== undefined
+          ? undefined
+          : readOpt(join(tsBox.home, "plans", ".board-nudges.json")),
+      pyNudges:
+        fixture.nudgesKind !== undefined
+          ? undefined
+          : readOpt(join(pyBox.home, "plans", ".board-nudges.json")),
       tsLockExists: existsSync(join(tsBox.home, ".forge-states.json.lock.sqlite")),
       tsHome: tsBox.home,
       pyHome: pyBox.home,
@@ -259,14 +267,6 @@ void test("board --reconcile defers cleanly before any write or lock on unsuppor
         plans: { "a.md": plan("acme/widgets", [row("a1", "pending", "#1")]) },
       },
     },
-    {
-      name: "reconcile with --json",
-      args: ["--reconcile", "--json", "--now", NOW],
-      fixture: {
-        assets: "version: 1\n",
-        plans: { "a.md": plan("acme/widgets", [row("a1", "pending", "#1")]) },
-      },
-    },
   ];
   for (const c of cases) {
     const res = runPair(c.args, c.fixture);
@@ -313,6 +313,7 @@ function assertParity(args: string[], fixture: Fixture, name: string) {
   );
   assert.equal(res.tsRes.stderr, res.pyRes.stderr, name);
   assert.equal(res.tsCache, res.pyCache, name);
+  assert.equal(res.tsNudges, res.pyNudges, name);
   return res.pyRes.stdout;
 }
 
@@ -355,8 +356,8 @@ void test("cached Unicode priorities match Python across reconciliation writes",
   );
 });
 
-void test("board --reconcile --nudge defers without assets, before any write", () => {
-  assertCleanDefer(
+void test("board --reconcile --nudge matches Python without assets", () => {
+  assertParity(
     ["--reconcile", "--nudge", "--now", NOW],
     {
       plans: {
@@ -685,4 +686,26 @@ if (q.includes("issueOrPullRequest")) {
   const nudgeAt = out.indexOf("note: board nudge state unreadable");
   const openAt = out.indexOf("note: advisory: a done item a1 has open");
   assert.ok(forgeAt >= 0 && nudgeAt > forgeAt && openAt > nudgeAt, out);
+});
+
+void test("JSON reconciliation projects lagging rows and includes them in exceptions", () => {
+  const closed = openStates("2026-03-01T00:00:00Z").replace("OPEN", "CLOSED");
+  assertParity(
+    ["--json", "--exceptions", "--reconcile", "--now", NOW],
+    { assets: "version: 1\n", plans: ALPHA, gh: forge(closed) },
+    "JSON lag",
+  );
+});
+
+void test("JSON reconciliation claims a daily nudge for a lagging plan", () => {
+  const closed = openStates("2026-03-01T00:00:00Z").replace("OPEN", "CLOSED");
+  assertParity(
+    ["--json", "--reconcile", "--nudge", "--now", NOW],
+    {
+      assets: "version: 1\n",
+      plans: { "a.md": plan("acme/widgets", [row("a1", "pending", "#1")], "- Owner thread: t-1") },
+      gh: forge(closed),
+    },
+    "JSON lag nudge",
+  );
 });
