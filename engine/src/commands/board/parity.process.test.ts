@@ -79,11 +79,12 @@ const cases: Case[] = [
     home: { "assets.yaml": "preferences: {board: {language: fr-CA}}\n" },
   }),
   board(
-    "json defers before owner acknowledgement",
-    ["--json", "--mine", "owner-1", "--ack-version", "1.0.0"],
+    "json refuses an acknowledgement for a different skill version",
+    ["--json", "--mine", "owner-1", "--ack-version", "0.0.1"],
     {
-      home: { "plans/asked.md": OWNED },
-      defers: true,
+      home: { "plans/asked.md": "Owner thread: owner-1\n\n" + OWNED },
+      planMtime,
+      mutates: true,
     },
   ),
   board("full", ["--full"]),
