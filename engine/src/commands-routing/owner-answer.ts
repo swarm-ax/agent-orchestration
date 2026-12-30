@@ -1,7 +1,5 @@
 // _selection_owner_answer runs before the review cap. Even an older decision
 // can add a note, so leave any matching history to Python.
-import { createHash } from "node:crypto";
-
 import { watchPlansDir } from "../commands-dispatch/host-watch.ts";
 import { cellOf, extraColumns, ITEM_ID } from "../commands/plans/item-meta.ts";
 import { decisionKeys, forgeRepo, planRepo } from "../commands/plans/plan-fields.ts";
@@ -53,17 +51,13 @@ function legacyIds(layout: Layout): Map<Row, string> {
   const fields = layout.rows.map((row) => {
     const label = cellOf(row, layout.columns, "item") || unescape(row.cells[0] ?? "");
     const what = cellOf(row, layout.columns, "what");
-    return { row, key: what ? label : "", title: what || label };
+    return { row, key: what ? label : "" };
   });
   const reserved = new Set(fields.map(({ key }) => key).filter((key) => ITEM_ID.test(key)));
-  const used = new Set(reserved);
   const ids = new Map<Row, string>();
-  for (const { row, key, title } of fields) {
-    const base = `i-${createHash("sha256").update(title).digest("hex").slice(0, 8)}`;
-    let id = reserved.has(key) ? key : base;
-    if (!reserved.has(key)) for (let n = 2; used.has(id); n++) id = `${base}-${n}`;
-    ids.set(row, id);
-    used.add(id);
+  for (const { row, key } of fields) {
+    // Generated IDs are unique and avoid all reserved IDs; only equality matters here.
+    ids.set(row, reserved.has(key) ? key : `\0${row.line}`);
   }
   return ids;
 }
