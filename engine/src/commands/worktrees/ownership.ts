@@ -264,7 +264,9 @@ function emit(dir: string, sessions: string | undefined): void {
       return next;
     };
     const changed = (after: ReturnType<typeof reread>) =>
-      [...(before?.ids ?? [])].some((id) => before?.rows.get(id) !== after.rows.get(id));
+      [...(before?.ids ?? new Set<string>())].some(
+        (id) => before?.rows.get(id) !== after.rows.get(id),
+      );
     live = reread(threads);
     if (changed(live)) {
       // Threads move on a busy host, so take the pair of exports once more.
