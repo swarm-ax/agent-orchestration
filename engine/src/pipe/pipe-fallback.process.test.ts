@@ -1,16 +1,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 
+import { runKeyed } from "../slice-router/keyed-cli.ts";
 import { executePipe } from "./executor.ts";
-import { pipeFixture } from "./pipe-parity-fixture.fixture.ts";
+import { cliEntry, pipeFixture } from "./pipe-parity-fixture.fixture.ts";
 import { defaultRunner } from "./step-runner.ts";
-
-const cliEntry = fileURLToPath(new URL("../cli.ts", import.meta.url));
 
 void test("AO_ALLOW_PYTHON=0 blocks Python fallback before effects and keeps hybrid/python working when unset", (t) => {
   const deferHook = `import { appendFileSync } from "node:fs";
@@ -147,9 +145,100 @@ void test("F4: absent --state-db is not created when a step is refused", (t) => 
   assert.equal(keyed.exitCode, 1);
   assert.equal(existsSync(keyedDb), false);
   assert.equal(fx.pySpawns(), "");
+
+  // R2-F2: existing 0-byte --state-db stays 0 bytes when a keyed step is refused.
+  const emptyDb = join(fx.home, "empty.sqlite");
+  writeFileSync(emptyDb, "");
+  const emptyRefused = executePipe(
+    { steps: [{ id: "s", operation: "severity" }] },
+    { env: { ...fx.env, AO_ENGINE: "python" }, stateDbPath: emptyDb, idempotencyKey: "k" },
+  );
+  assert.equal(emptyRefused.exitCode, 1);
+  assert.equal(statSync(emptyDb).size, 0);
+
+  // R2-F2: invalid --state-db (sidecar name or missing parent) fails before mutating log step runs.
+  const fxMut = pipeFixture(t, { assetsYaml: "providers: {}\n" });
+  const mutInput = join(fxMut.home, "mut.jsonl");
+  writeFileSync(
+    mutInput,
+    JSON.stringify({
+      id: "save",
+      operation: "log",
+      args: { event: "friction", repo: "orchard", ref: "demo", note: "first" },
+    }) + "\n",
+  );
+  const tree = () =>
+    readdirSync(fxMut.home, { recursive: true })
+      .map((entry) => String(entry))
+      .filter(
+        (entry) =>
+          !entry.startsWith("bin") && entry !== "python-spawns" && entry !== "worker-spawns",
+      )
+      .sort();
+  const beforeTree = tree();
+  for (const [badDb, expectedErr] of [
+    [join(fxMut.home, "receipt-wal"), "sidecar"],
+    [join(fxMut.home, "no-such-dir", "state.db"), "does not exist"],
+  ] as const) {
+    const invalid = spawnSync(
+      process.execPath,
+      [
+        cliEntry,
+        "pipe",
+        "batch",
+        "--file",
+        mutInput,
+        "--idempotency-key",
+        "ex",
+        "--state-db",
+        badDb,
+      ],
+      { cwd: fxMut.home, env: fxMut.env, encoding: "utf8", timeout: 15_000 },
+    );
+    assert.ifError(invalid.error);
+    assert.equal(invalid.status, 2, badDb);
+    assert.ok(invalid.stderr.includes(expectedErr), invalid.stderr);
+    assert.deepEqual(tree(), beforeTree, badDb);
+    assert.equal(fxMut.workerSpawns(), 0, badDb);
+    assert.equal(fxMut.pySpawns(), "", badDb);
+  }
 });
 
-void test("F7: history --models --json refusal under AO_ALLOW_PYTHON=0 uses pipe stderr contract", (t) => {
+void test("R2-F3: keyed gate without admit callback does not invoke generic non-gate dispatch probe", (t) => {
+  for (const argv of [
+    ["--status", "--ref", "item-1", "--risk", "low"],
+    ["--operation", "merge", "--ref", "item-1", "--risk", "low"],
+  ]) {
+    const fx = pipeFixture(t);
+    let calls = 0;
+    const ctx = {
+      cwd: fx.home,
+      route: {
+        env: {
+          HOME: fx.home,
+          AO_ENGINE: "ts",
+          AGENT_ORCHESTRATION_ASSETS: join(fx.home, "assets.yaml"),
+        },
+        assets: { preferences: { runtime: { engine: "ts" } } },
+        nativeAvailable: false,
+        nodeAvailable: true,
+      },
+    };
+    const out = runKeyed(
+      "land-check",
+      [...argv, "--idempotency-key", "sample"],
+      () => {
+        calls++;
+        return { status: "defer", reason: "fixture handler" };
+      },
+      ctx,
+    );
+    assert.equal(out, undefined, JSON.stringify(argv));
+    assert.equal(calls, 0, JSON.stringify(argv));
+  }
+});
+
+void test("F7/R2-F4: model views refusal uses pipe stderr contract while lookalikes pass through untouched", (t) => {
   const fx = pipeFixture(t, { assetsYaml: "providers: {}\n" });
   const prevCwd = process.cwd();
   process.chdir(fx.home);
@@ -178,6 +267,28 @@ void test("F7: history --models --json refusal under AO_ALLOW_PYTHON=0 uses pipe
   );
   assert.equal(fx.pySpawns(), "");
   assert.equal(fx.workerSpawns(), 1);
+
+  // R2-F4: foreign action line, extra trailing line, and prefixed stdout pass through untouched.
+  const hook = `import { appendFileSync } from "node:fs";
+    if (process.argv[2] === "--rpc-worker") {
+      appendFileSync(process.env.WORKER_TRACE, "1");
+      process.stdout.write(process.env.REPLY + "\\n");
+      process.exit(0);
+    }`;
+  const fxLook = pipeFixture(t, { replyHook: hook });
+  for (const stdout of [
+    "model views unavailable without Python (x)\naction: run something else\n",
+    "model views unavailable without Python (x)\naction: unset AO_ALLOW_PYTHON (or set AO_ALLOW_PYTHON=1) and rerun orch.py history --models\nextra\n",
+    "note: prefix\nmodel views unavailable without Python (x)\naction: unset AO_ALLOW_PYTHON (or set AO_ALLOW_PYTHON=1) and rerun orch.py history --models\n",
+  ]) {
+    const reply = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      result: { status: 1, stdout, stderr: "" },
+    });
+    const out = defaultRunner(["severity"], { ...fxLook.env, REPLY: reply }, 2000);
+    assert.deepEqual(out, { exitCode: 1, stdout, stderr: "" }, stdout);
+  }
 });
 
 void test("sentinel re-entry: exact defer passes remaining deadline; non-exact never spawns Python", (t) => {

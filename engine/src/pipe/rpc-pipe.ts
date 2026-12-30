@@ -1,3 +1,4 @@
+import cli from "../../contracts/cli-v1.json" with { type: "json" };
 import { blankPathOption } from "../commands/shared/blank-path.ts";
 import { helpText } from "../commands/shared/help.ts";
 import { record } from "../contracts.ts";
@@ -26,12 +27,13 @@ export function pipeRefusal(id: unknown, message: string): Reply {
 const KEY_FLAG = "--idempotency-key";
 const isHelp = (arg: string | undefined): arg is "--help" | "-h" =>
   arg === "--help" || arg === "-h";
-const isArgparseOption = (arg: string): boolean => {
-  if (arg.startsWith("--")) return true;
-  if (!arg.startsWith("-") || arg.length === 1) return false;
-  const second = arg.charCodeAt(1);
-  return second < 48 || second > 57;
-};
+
+function isKnownOption(command: string, token: string): boolean {
+  if (isHelp(token)) return true;
+  if (!Object.hasOwn(cli.orch, command)) return false;
+  const flags: readonly string[] = cli.orch[command as keyof typeof cli.orch];
+  return flags.includes(token);
+}
 
 function helpReply(
   command: string,
@@ -45,6 +47,23 @@ function helpReply(
     : { jsonrpc: "2.0", id, result: { status: 0, stdout, stderr: "", writes: false } };
 }
 
+function helpFirstKey(
+  command: string,
+  argv: readonly string[],
+  id: unknown,
+  caller: PipeCaller,
+): Reply | undefined {
+  const first = argv[0];
+  if (!isHelp(first)) return undefined;
+  const keyToken = argv[1] ?? "";
+  if (keyToken === KEY_FLAG) {
+    if (argv.length === 2 || (argv.length === 3 && !(argv[2] ?? "").startsWith("-")))
+      return helpReply(command, first, id, caller);
+    return undefined;
+  }
+  return argv.length === 2 ? helpReply(command, first, id, caller) : undefined;
+}
+
 function leadingKeyHelp(
   command: string,
   argv: readonly string[],
@@ -54,7 +73,7 @@ function leadingKeyHelp(
   const next = argv[1];
   if ((argv[0] ?? "") !== KEY_FLAG)
     return argv.length === 2 && isHelp(next) ? helpReply(command, next, id, caller) : undefined;
-  if (next !== undefined && isArgparseOption(next) && argv.slice(1).some(isHelp)) {
+  if (next !== undefined && isKnownOption(command, next) && argv.slice(1).some(isHelp)) {
     const usage = helpText(command, ["--help"], caller.env)?.split("\n")[0];
     return usage === undefined
       ? undefined
@@ -78,12 +97,12 @@ export function pipeKeyedHelp(
   method: string,
   harness: string | null,
 ): Reply | undefined {
-  if (caller.pipe !== true || method !== "mutate" || harness !== null) return undefined;
+  if (caller.pipe !== true || method !== "mutate" || harness !== null || argv.includes("--"))
+    return undefined;
   const match = (arg: string) => arg === KEY_FLAG || arg.startsWith(KEY_FLAG + "=");
   const index = argv.findIndex(match);
   if (index === -1 || index !== argv.findLastIndex(match)) return undefined;
-  // Help came first: argparse prints help and exits 0 before validating --idempotency-key.
-  if (index === 1 && isHelp(argv[0])) return helpReply(command, argv[0], id, caller);
+  if (index === 1) return helpFirstKey(command, argv, id, caller);
   return index === 0 ? leadingKeyHelp(command, argv, id, caller) : undefined;
 }
 

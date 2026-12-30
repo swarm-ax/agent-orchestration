@@ -402,14 +402,16 @@ void test("snapshot empty-path: --out, --assets, --repo, --repo-dir (with and wi
   assert.equal(workerSpawns(), 1);
 });
 
-void test("F1: --idempotency-key before --help or --bad --help returns argparse exit 2 and halts pipe batch", (t) => {
+void test("F1/R2-F1: known option after --idempotency-key returns exit 2; ambiguous tokens defer untouched", (t) => {
   const { home, env, pySpawns, workerSpawns, resetTraces } = fixture(t, {
     assetsYaml: "providers: {}\n",
   });
   const pyEnv = { ...env, PATH: process.env.PATH, AO_ALLOW_PYTHON: undefined };
+  // Known options of `item` after --idempotency-key produce argparse exit 2 in TS and stop pipe batch.
   for (const argv of [
     ["--idempotency-key", "--help"],
-    ["--idempotency-key", "--bad", "--help"],
+    ["--idempotency-key", "-h", "--help"],
+    ["--idempotency-key", "--note", "--help"],
   ] as const) {
     const spec = { steps: [{ id: "bad", operation: "item", args: { argv: [...argv] } }] };
     const py = executePipe(spec, { env: pyEnv, backend: "python" });
@@ -424,7 +426,6 @@ void test("F1: --idempotency-key before --help or --bad --help returns argparse 
     assert.equal(pySpawns(), "");
     assert.equal(workerSpawns(), 1);
 
-    // Through cli.ts pipe batch: the invalid step stops the batch before step 2 runs.
     resetTraces();
     const input =
       [
@@ -457,6 +458,47 @@ void test("F1: --idempotency-key before --help or --bad --help returns argparse 
     assert.equal(lines[1].status, "skipped");
     assert.equal(pySpawns(), "");
     assert.equal(workerSpawns(), 1);
+  }
+
+  // Ambiguous tokens defer cleanly: Python decides when allowed, AO_ALLOW_PYTHON=0 refuses with exit 1.
+  for (const argv of [
+    ["--idempotency-key", "-.2", "--help"],
+    ["--idempotency-key", "-- x", "--help"],
+    ["--idempotency-key", "-2abc", "--help"],
+    ["--idempotency-key", "--bad", "--help"],
+    ["--idempotency-key", "--", "--help"],
+    ["--", "--idempotency-key", "--help"],
+    ["--help", "--idempotency-key", "a", "--idempotency-key", "b"],
+  ] as const) {
+    const spec = { steps: [{ id: "amb", operation: "item", args: { argv: [...argv] } }] };
+    const py = executePipe(spec, { env: pyEnv, backend: "python" });
+    resetTraces();
+    assert.deepEqual(executePipe(spec, { env: pyEnv }), py, JSON.stringify(argv));
+    assert.equal(workerSpawns(), 1, JSON.stringify(argv));
+
+    resetTraces();
+    const input =
+      [
+        JSON.stringify({ id: "first", operation: "item", args: { argv: [...argv] } }),
+        JSON.stringify({ id: "second", operation: "severity" }),
+      ].join("\n") + "\n";
+    const guarded = spawnSync(process.execPath, [cliEntry, "pipe", "batch"], {
+      cwd: home,
+      env,
+      input,
+      encoding: "utf8",
+      timeout: 15_000,
+    });
+    assert.ifError(guarded.error);
+    assert.equal(guarded.status, 1, JSON.stringify(argv));
+    const lines = guarded.stdout
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { id: string; status: string; stderr?: string });
+    assert.equal(lines[0]?.status, "failed");
+    assert.ok((lines[0].stderr ?? "").startsWith("error: step deferred to Python\n"));
+    assert.equal(lines[1]?.status, "skipped");
+    assert.equal(pySpawns(), "");
   }
 });
 

@@ -7,6 +7,7 @@ import { isRpcResponse } from "../contracts.ts";
 import { strip } from "../core/yaml.ts";
 import { bridge, lossy, lossyEnvironment } from "../dispatcher.ts";
 import { exitStatus } from "../exit-status.ts";
+import { pythonRegex } from "../parity/regex.ts";
 import { permits } from "../rpc-backend.ts";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -14,17 +15,16 @@ const DEFAULT_MAX_BUFFER = 1024 * 1024;
 const worker = fileURLToPath(new URL("../cli.ts", import.meta.url));
 type RawStepOutput = { exitCode: number; stdout: string; stderr: string };
 
-const MODEL_VIEW_REFUSAL = "model views unavailable without Python (";
-const MODEL_VIEW_ACTION =
-  "\naction: unset AO_ALLOW_PYTHON (or set AO_ALLOW_PYTHON=1) and rerun orch.py ";
+const MODEL_VIEW_REFUSAL = pythonRegex(
+  String.raw`^model views unavailable without Python \([^\n]*\)\naction: unset AO_ALLOW_PYTHON \(or set AO_ALLOW_PYTHON=1\) and rerun orch\.py (?:history|board) --models\n\Z`,
+);
 
 function normalizeModelRefusal(output: RawStepOutput, env: NodeJS.ProcessEnv): RawStepOutput {
   if (
     env.AO_ALLOW_PYTHON === "0" &&
     output.exitCode === 1 &&
     output.stderr === "" &&
-    output.stdout.startsWith(MODEL_VIEW_REFUSAL) &&
-    output.stdout.includes(MODEL_VIEW_ACTION)
+    MODEL_VIEW_REFUSAL.test(output.stdout)
   )
     return { exitCode: 1, stdout: "", stderr: "error: " + output.stdout };
   return output;
