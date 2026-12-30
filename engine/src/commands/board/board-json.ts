@@ -112,7 +112,7 @@ export function boardJsonRefusal(
     byteLength(encoded) <= limit
       ? encoded
       : JSON.stringify(omitData({}, decision, limit, code)) + "\n";
-  return { ...result, stdout };
+  return { kind: "handled", exitCode: code, stdout, stderr: result.stderr };
 }
 
 function projectFields(
