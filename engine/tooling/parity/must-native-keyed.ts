@@ -116,88 +116,113 @@ const lines = (files: Box): string =>
       .toSorted(([a], [b]) => String(a).localeCompare(String(b))),
   );
 
+type Side = { name: string; engine: Engine; env: Record<string, string> };
+type Bench = {
+  node: Side;
+  python: Side;
+  cwd: string;
+  box: string;
+  store: string;
+  reset: () => void;
+};
+type Effect = { answer: string; effect: string };
+
+/** One key in both orders: the second engine must replay the first run and write nothing. */
+function inTurn(bench: Bench, args: string[], problems: string[]): Effect {
+  const { node, python, cwd, box } = bench;
+  const label = args.join(" ");
+  const called = (side: Side): Reply => {
+    const done = launch(side.engine, args, cwd, side.env);
+    return { code: done.status, stdout: done.stdout, stderr: done.stderr };
+  };
+  const fresh: Effect[] = [];
+  for (const [first, second] of [
+    [node, python],
+    [python, node],
+  ] as const) {
+    bench.reset();
+    const before = lines(tree(box));
+    // Not `reset`, which restores the fixture: the second call must find the first's receipt.
+    const one = called(first);
+    const after = tree(box);
+    const two = called(second);
+    const answer = JSON.stringify(one);
+    fresh.push({ answer, effect: lines(after) });
+    if (lines(after) === before)
+      problems.push(`${label}: ${first.name} wrote no receipt or effect (exit ${one.code})`);
+    if (JSON.stringify(two) !== answer || state(tree(box)) !== state(after))
+      problems.push(
+        `${label}: ${second.name} did not replay ${first.name}'s receipt without writing: ${answer} then ${JSON.stringify(two)}`,
+      );
+  }
+  const [own = { answer: "", effect: "" }, oracle = own] = fresh;
+  if (own.answer !== oracle.answer || own.effect !== oracle.effect)
+    problems.push(
+      `${label}: the bundle's first run differs from Python's: ${own.answer} then ${oracle.answer}`,
+    );
+  return oracle;
+}
+
+/** Both engines at once behind the held lock: neither goes on, then they leave one effect. */
+async function atOnce(
+  bench: Bench,
+  args: string[],
+  single: Effect,
+  problems: string[],
+): Promise<void> {
+  const { node, python, cwd, box, store } = bench;
+  const label = args.join(" ");
+  bench.reset();
+  mkdirSync(store, { recursive: true, mode: 0o700 });
+  const digest = createHash("sha256")
+    .update(args.at(-1) ?? "")
+    .digest("hex");
+  const lock = join(store, `lock-${digest.slice(0, 3)}`);
+  const holder = await held(lock, node.env);
+  const racers: ReturnType<typeof started>[] = [];
+  try {
+    const before = lines(tree(box));
+    for (const side of [node, python]) racers.push(started(side.engine, args, cwd, side.env));
+    const waiting = await Promise.all(racers.map(({ child }) => reaches(child, lock)));
+    // Both have the lock file open: now give either the chance to go on without it.
+    await sleep(HOLD_MS);
+    const ran = racers.some(({ child }) => child.exitCode !== null);
+    if (waiting.includes(false) || ran || lines(tree(box)) !== before)
+      problems.push(`${label}: a keyed call did not wait for the held receipt lock`);
+    holder.stdin.end();
+    const replies = await Promise.all(racers.map(({ done }) => done));
+    const same = replies.every((reply) => JSON.stringify(reply) === single.answer);
+    if (!same || lines(tree(box)) !== single.effect)
+      problems.push(
+        `${label}: concurrent bundle and Python calls did not leave one effect: ${JSON.stringify(replies)}`,
+      );
+  } finally {
+    holder.stdin.end();
+    for (const { child } of racers) child.kill("SIGKILL");
+  }
+}
+
 /**
  * The Node bundle's replacement for `keyedStaysPython`: it may answer keyed calls itself only while
- * it shares Python's lock and receipts. Each row runs with one key in both orders, where the second
- * engine must replay the first and write nothing, then with both at once behind the held lock.
+ * it shares Python's lock and receipts.
  */
 export async function keyedSharesPython(binary: string, wrap: Wrap = unwrapped): Promise<string[]> {
   const { root, env } = setUp(wrap);
   try {
     const host = prepareHost(root, env.PATH);
-    // Otherwise `orch.py` hands a released command back to the launcher.
-    const pythonEnv = { ...env, AO_ENGINE: "python" };
-    const node = { name: "bundle", engine: wrap(stageBinary(binary, root), root), env };
-    const python = { name: "Python", engine: pythonOracle(), env: pythonEnv };
     const box = join(root, "box");
-    const cwd = join(box, "orchard");
-    const reset = () => host({ file: "true", lead: [] }, [], env);
+    const bench: Bench = {
+      node: { name: "bundle", engine: wrap(stageBinary(binary, root), root), env },
+      // Otherwise `orch.py` hands a released command back to the launcher.
+      python: { name: "Python", engine: pythonOracle(), env: { ...env, AO_ENGINE: "python" } },
+      cwd: join(box, "orchard"),
+      box,
+      store: join(env.HOME ?? "", ".config/agent-orchestration/.idempotency"),
+      reset: () => host({ file: "true", lead: [] }, [], env),
+    };
     const problems: string[] = [];
-    for (const args of KEYED_PYTHON) {
-      const label = args.join(" ");
-      const fresh: { answer: string; effect: string }[] = [];
-      const called = (side: typeof node): Reply => {
-        const done = launch(side.engine, args, cwd, side.env);
-        return { code: done.status, stdout: done.stdout, stderr: done.stderr };
-      };
-      for (const [first, second] of [
-        [node, python],
-        [python, node],
-      ] as const) {
-        reset();
-        const before = lines(tree(box));
-        // Not `host`, which restores the fixture: the second call must find the first's receipt.
-        const one = called(first);
-        const after = tree(box);
-        const two = called(second);
-        const answer = JSON.stringify(one);
-        fresh.push({ answer, effect: lines(after) });
-        if (lines(after) === before)
-          problems.push(`${label}: ${first.name} wrote no receipt or effect (exit ${one.code})`);
-        if (JSON.stringify(two) !== answer || state(tree(box)) !== state(after))
-          problems.push(
-            `${label}: ${second.name} did not replay ${first.name}'s receipt without writing: ${answer} then ${JSON.stringify(two)}`,
-          );
-      }
-      // The order above ran the bundle first, then Python first: their own first runs must agree.
-      const [own, oracle] = fresh;
-      if (own?.answer !== oracle?.answer || own?.effect !== oracle?.effect)
-        problems.push(
-          `${label}: the bundle's first run differs from Python's: ${own?.answer} then ${oracle?.answer}`,
-        );
-      const { answer, effect: single } = oracle ?? { answer: "", effect: "" };
-      reset();
-      const store = join(env.HOME ?? "", ".config/agent-orchestration/.idempotency");
-      mkdirSync(store, { recursive: true, mode: 0o700 });
-      const digest = createHash("sha256")
-        .update(args.at(-1) ?? "")
-        .digest("hex");
-      const lock = join(store, `lock-${digest.slice(0, 3)}`);
-      const holder = await held(lock, env);
-      const racers: ReturnType<typeof started>[] = [];
-      try {
-        const before = lines(tree(box));
-        for (const side of [node, python]) racers.push(started(side.engine, args, cwd, side.env));
-        const waiting = await Promise.all(racers.map(({ child }) => reaches(child, lock)));
-        // Both have the lock file open: now give either the chance to go on without it.
-        await sleep(HOLD_MS);
-        const ran = racers.some(({ child }) => child.exitCode !== null);
-        if (waiting.includes(false) || ran || lines(tree(box)) !== before)
-          problems.push(`${label}: a keyed call did not wait for the held receipt lock`);
-        holder.stdin.end();
-        const replies = await Promise.all(racers.map(({ done }) => done));
-        if (
-          replies.some((reply) => JSON.stringify(reply) !== answer) ||
-          lines(tree(box)) !== single
-        )
-          problems.push(
-            `${label}: concurrent bundle and Python calls did not leave one effect: ${JSON.stringify(replies)}`,
-          );
-      } finally {
-        holder.stdin.end();
-        for (const { child } of racers) child.kill("SIGKILL");
-      }
-    }
+    for (const args of KEYED_PYTHON)
+      await atOnce(bench, args, inTurn(bench, args, problems), problems);
     return problems;
   } finally {
     rmSync(root, { recursive: true, force: true });
