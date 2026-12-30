@@ -37,7 +37,12 @@ export function dispatchSliceB(
   if (route.runtime !== "native" && route.runtime !== "node") return defer(route.reason);
   if (!isSliceB(command)) return defer("not a Slice B command");
   try {
-    const base = { cwd: ctx.cwd, env: ctx.route.env, home: ctx.home ?? ctx.route.env.HOME };
+    const base = {
+      globalHarness: ctx.route.globalHarness,
+      cwd: ctx.cwd,
+      env: ctx.route.env,
+      home: ctx.home ?? ctx.route.env.HOME,
+    };
     if (command === "review-round") {
       if (isReviewRoundText(argv)) return runReviewRoundText(base);
       return runReviewRoundCommand(argv, { ...base, lockMeter: ctx.route.lockMeter });

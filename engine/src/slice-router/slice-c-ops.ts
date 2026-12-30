@@ -17,6 +17,7 @@ export const landCheck: Handler = (argv, { cwd, env, home, assetsPath }, ctx) =>
     ["land-check", ...argv],
     {
       cwd,
+      globalHarness: ctx.route.globalHarness,
       ...(ctx.home === undefined ? {} : { home }),
       env: ctx.home === undefined ? vars : { ...vars, HOME: home },
     },

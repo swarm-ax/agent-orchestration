@@ -275,6 +275,7 @@ export function selectContext(
   admitted: DiscoveryAdmission,
   capabilities: boolean,
   env: RoutingEnv["env"],
+  globalHarness?: string,
 ): SelectContext {
   const explicit = (env.AGENT_ORCHESTRATION_HARNESS ?? "").trim();
   const cache =
@@ -283,7 +284,7 @@ export function selectContext(
     admitted.cachePath !== undefined
       ? admitted.harness
       : undefined;
-  const actionHarness = !explicit && cache !== "t3" ? (cache ?? "") : "";
+  const actionHarness = globalHarness ?? (!explicit && cache !== "t3" ? (cache ?? "") : "");
   const t3 = capabilities || cache !== undefined || (env.T3CODE_THREAD_ID ?? "").trim() !== "";
   const harness =
     explicit || actionHarness || (t3 ? "t3" : (env.CODEX_THREAD_ID ?? "").trim() ? "codex" : "");

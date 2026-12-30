@@ -18,7 +18,12 @@ export type { NodeGhOptions, NodeLandingEnv } from "./entry-p9a.ts";
 
 type Env = nf.p9a.NodeLandingEnv;
 export type LandCheckCmdOptions = Omit<Env, "out"> &
-  Partial<{ home: string; closing: f.ClosingPorts; private: Record<string, unknown> }>;
+  Partial<{
+    globalHarness?: string | undefined;
+    home: string;
+    closing: f.ClosingPorts;
+    private: Record<string, unknown>;
+  }>;
 
 const DEFERRED_LAND_FIELDS: readonly string[] = [
   "scope",
@@ -169,7 +174,11 @@ export function landCheckCmd(
   if (argv.some((arg) => arg === "--idempotency-key" || arg.startsWith("--idempotency-key=")))
     return { status: "defer", reason: "--idempotency-key" };
   const home = opts.home ?? opts.env["HOME"];
-  const p = parseLandCheck(lead ? argv : ["land-check", ...argv], { cwd: opts.cwd, home });
+  const p = parseLandCheck(lead ? argv : ["land-check", ...argv], {
+    cwd: opts.cwd,
+    home,
+    globalHarness: opts.globalHarness,
+  });
   if (p.status !== "ok") return p;
   const lines: string[] = [];
   const co: NodeCompositorOptions = { lockMeter: observation?.meter };

@@ -255,7 +255,7 @@ function resolveSelectOffers(
     range,
     discovery,
     inputs,
-    context: selectContext(admitted, source.capabilities, env.env),
+    context: selectContext(admitted, source.capabilities, env.env, env.globalHarness),
     c6,
   };
 }

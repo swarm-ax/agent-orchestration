@@ -97,6 +97,15 @@ const durable = () =>
     read(assets).replace("preferences:", "preferences:\n  daemon:\n    durability: on"),
   );
 
+void test("Node recognizes a Python receipt with the same explicit harness", () => {
+  const first = call(true, ["--harness", "demo", ...keyed(friction)]);
+  assert.equal(first.status, 0, first.stdout + first.stderr);
+  const before = host();
+  assert.deepEqual(call(false, ["--harness=demo", ...keyed(friction)]), first);
+  assert.deepEqual(host(), before);
+  assert.equal(effects(), 1);
+});
+
 for (const { args, count } of forms)
   for (const python of isPython)
     void test(`${args[0]}: ${name(!python)} replays ${name(python)}'s keyed call`, () => {

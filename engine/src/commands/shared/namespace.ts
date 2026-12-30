@@ -28,7 +28,11 @@ import {
 import { deferNow, finish, guarded, type CommandResult } from "./result.ts";
 
 type Namespace = Record<string, unknown>;
-type NamespaceEnv = { readonly cwd?: string; readonly home?: string | undefined };
+type NamespaceEnv = {
+  readonly globalHarness?: string | undefined;
+  readonly cwd?: string;
+  readonly home?: string | undefined;
+};
 type ParsedNamespace = { status: "ok"; namespace: Readonly<Namespace> } | CommandResult;
 
 const BLANK_RE = pythonRegex(String.raw`^\s*\Z`);
@@ -40,8 +44,8 @@ const SCOPE_FLAGS = flagIndex(SCOPE_SPEC);
 const REVIEW_FLAGS = flagIndex(REVIEW_ROUND_SPEC);
 const LAND_FLAGS = flagIndex(LAND_CHECK_SPEC);
 
-function initNamespace(spec: CommandSpec, harness: string | null): Namespace {
-  const ns: Namespace = { current_harness: harness, cmd: spec.command };
+function initNamespace(spec: CommandSpec, harness: string | undefined): Namespace {
+  const ns: Namespace = { current_harness: harness ?? null, cmd: spec.command };
   for (const action of spec.actions) {
     if (action.suppress === true) continue;
     const list = action.kind === "append" && action.nullable !== true;
@@ -310,7 +314,7 @@ function parseWith(
     const ctx: ParseCtx = { spec, flags, optionNames, argv, start, env, validateExample };
     if (refNeedsArgparse(argv.slice(start), optionNames, spec.hasCheckoutAlias))
       deferNow("--ref URL needs argparse");
-    const ns = initNamespace(spec, harness);
+    const ns = initNamespace(spec, harness ?? env.globalHarness);
     const seen = new Map<string, string>();
     const extras: string[] = [];
     for (let at = start; at < argv.length; at++) {

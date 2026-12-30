@@ -15,6 +15,7 @@ export type DispatchHooks = {
 /** Inputs the caller resolves once; nothing here reads the process environment. */
 export { Defer } from "../commands/review/report-text.ts";
 export type DispatchEnv = {
+  globalHarness?: string | undefined;
   /** Callers collecting lockWaitMs can supply the command's budget. */
   lockBudget?: ReviewsLockBudget | undefined;
   cwd: string;

@@ -11,6 +11,7 @@ import { routeTask } from "./scope-task.ts";
 import { runScope, type ScopeRequest } from "./scope.ts";
 
 export interface ScopeCommandContext {
+  globalHarness?: string | undefined;
   cwd: string;
   env: Readonly<Record<string, string | undefined>>;
   home?: string | undefined;
@@ -64,7 +65,7 @@ export function runScopeCommand(
   argv: readonly string[],
   ctx: ScopeCommandContext,
 ): ScopeCommandResult {
-  const parsed = parseScope(["scope", ...argv], { cwd: ctx.cwd, home: ctx.home });
+  const parsed = parseScope(["scope", ...argv], ctx);
   if (parsed.status !== "ok") return parsed;
   const ns = parsed.namespace;
   if (ns.idempotency_key !== undefined) return defer("scope --idempotency-key needs Python");

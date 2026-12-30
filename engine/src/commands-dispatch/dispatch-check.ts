@@ -247,6 +247,8 @@ export function runDispatchCheck(
   const parsed = parseDispatchArgs(argv, defaultEnv.env);
   if ("result" in parsed) return parsed.result;
   const { args } = parsed;
+  if (defaultEnv.globalHarness !== undefined && !args.flags.has("--harness"))
+    args.flags.set("--harness", defaultEnv.globalHarness);
   const result = guarded(() => {
     const env = withDispatchOptions(args, defaultEnv);
     // Python checks the pause before it reads the receipt or the observation.

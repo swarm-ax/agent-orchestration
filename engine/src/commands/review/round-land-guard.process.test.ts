@@ -183,6 +183,15 @@ const readRows = (path: string): Record<string, unknown>[] =>
         .filter((l) => l.trim() !== "")
         .map((l) => JSON.parse(l) as Record<string, unknown>);
 
+void test("an explicit harness defers review-round --land before recording", () => {
+  const fx = makeFixture("explicit-harness");
+  const args = ["--harness", "demo", ...fx.cleanArgs("r-harness", fx.tsLedger)];
+  const result = runNative(fx.repo, args, { ...fx.env, AO_ALLOW_PYTHON: "0" });
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.ok(result.stderr.includes("--harness"), result.stderr);
+  assert.equal(readFileSync(fx.tsLedger, "utf8"), "");
+});
+
 void test("F1 pre-write defer: prior dirty round and chain_plan: advisory defer cleanly with 0 writes", () => {
   // 1) Prior dirty round + clean round 2 --land
   const fxDirty = makeFixture("prior-dirty");

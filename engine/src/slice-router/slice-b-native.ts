@@ -19,7 +19,12 @@ export function dispatchSliceBNative(
   if (!isSliceBNative(command, argv))
     return { status: "defer", reason: "not carried by the native binary" };
   try {
-    const base = { cwd: ctx.cwd, env: ctx.route.env, home: ctx.home ?? ctx.route.env.HOME };
+    const base = {
+      globalHarness: ctx.route.globalHarness,
+      cwd: ctx.cwd,
+      env: ctx.route.env,
+      home: ctx.home ?? ctx.route.env.HOME,
+    };
     if (command === "review-round") {
       if (route.runtime !== "native") return { status: "defer", reason: route.reason };
       if (isReviewRoundText(argv)) return runReviewRoundText(base);

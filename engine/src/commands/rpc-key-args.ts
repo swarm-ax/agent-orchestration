@@ -29,6 +29,7 @@ export function parseKeyedArgs(
   command: string,
   argv: string[],
   env: NodeJS.ProcessEnv,
+  globalHarness?: string,
 ): KeyedArgs | undefined {
   const ns: Record<string, unknown> = { cmd: command, full: false };
   const args = [...argv];
@@ -52,7 +53,8 @@ export function parseKeyedArgs(
     booleans = "json";
     flags = turnFlags;
   }
-  for (const name of ("current_harness assets now " + nulls).split(" ")) ns[name] = null;
+  for (const name of ("assets now " + nulls).split(" ")) ns[name] = null;
+  ns.current_harness = globalHarness ?? null;
   for (const name of booleans.split(" ")) ns[name] = false;
   const clean = argv.slice(0, argv.length - args.length);
   const turn = readFlags(args, flags, ns, clean, env);

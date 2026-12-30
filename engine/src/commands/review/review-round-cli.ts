@@ -26,7 +26,7 @@ import type { ScopeCommandContext, ScopeCommandResult } from "./scope-cli.ts";
 /** Runs `review-round` over real P4c/P5 Node ports, deferring unported routes silently. */
 export function runReviewRoundCommand(
   argv: readonly string[],
-  ctx: Pick<ScopeCommandContext, "cwd" | "env" | "home"> & {
+  ctx: Pick<ScopeCommandContext, "cwd" | "env" | "home" | "globalHarness"> & {
     lockMeter?: LockMeter | undefined;
   },
 ): ScopeCommandResult {
@@ -46,6 +46,7 @@ export function runReviewRoundCommand(
   const parsed = parseReviewRound(["review-round", ...safe], {
     cwd: ctx.cwd,
     home: ctx.home ?? ctx.env.HOME,
+    globalHarness: ctx.globalHarness,
   });
   const withRefAdvisory = (result: ScopeCommandResult): ScopeCommandResult => {
     if (result.status !== "handled" || safe.every((arg, i) => arg === argv[i])) return result;

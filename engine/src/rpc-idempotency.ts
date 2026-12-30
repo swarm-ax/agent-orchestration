@@ -25,6 +25,7 @@ import {
 export { askNewKey, encode, invalidKeyMessage, isDurableFailure, validKey };
 
 type Caller = {
+  globalHarness?: string | undefined;
   cwd: string;
   env: NodeJS.ProcessEnv;
   durable?: boolean | undefined;
@@ -130,7 +131,7 @@ export function keyedMutation(
   try {
     const parsed: KeyedArgs | undefined = gate
       ? { ns: gate.ns, clean: argv }
-      : parseKeyedArgs(command, argv, caller.env);
+      : parseKeyedArgs(command, argv, caller.env, caller.globalHarness);
     const home = caller.env.HOME;
     if (!parsed || home === undefined || !isAbsolute(home)) return;
     if (!validKey.test(key)) return { code: -32000, message: invalidKeyMessage };
