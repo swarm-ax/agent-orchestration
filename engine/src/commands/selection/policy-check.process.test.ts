@@ -28,6 +28,7 @@ type Case = {
   policy?: string[];
   assets?: string;
   harness?: string;
+  explicit?: string[];
   /** Files below the working directory. */
   files?: Record<string, string>;
   links?: Record<string, string>;
@@ -38,9 +39,7 @@ type Case = {
   says?: string;
 };
 
-const MARKUP = "assets markup needs Python";
 const STRUCTURE = "assets structure needs Python";
-const TEXT = "text needs Python";
 const LINK = "link target needs Python";
 
 const prefs = (...lines: string[]): string =>
@@ -92,7 +91,89 @@ const HOST_POLICY = [
 ];
 const HOST_FILES = { "AGENTS.md": "# Agents\n", "docs/guide.md": "x\n" };
 
+const measuredPolicy: Case[] = [
+  ...["off", "critical", "high", "Off", "none", null, false].map((value) => ({
+    name: `repository cap exemption ${JSON.stringify(value)}`,
+    policy: [`- Retro: ${JSON.stringify({ cap_exempt_severity: value })}`],
+    says: ["off", "critical", "high"].includes(String(value))
+      ? "ok: "
+      : "fix Retro.cap_exempt_severity",
+  })),
+  ...["  - Retro:", "+ Retro:", "Retro:", "| Retro:", "\ufeff- Retro:", "| Retro |"].map(
+    (line) => ({
+      name: `malformed repository declaration ${line}`,
+      files: {
+        "AGENTS.md": `## Orchestration\n${line} {"cap_exempt_severity":"off"}\n- Repo-name: demo-app\n`,
+      },
+      says: "fix the retro policy",
+    }),
+  ),
+  ...[
+    ["{refresh_tokens: null}", "disabled"],
+    ["{refresh_tokens: 75003}", "reached 75003"],
+    ["{refresh_percent: 80}", "below 80003"],
+    ["{refresh_percent: 80.0}", "warn: invalid context.refresh_percent"],
+    ["{refresh_tokens: 75003.0}", "warn: invalid context.refresh_tokens"],
+  ].map(([context, says]) => ({
+    name: `context preference ${context}`,
+    assets: `preferences: {context: ${context}}\n`,
+    args: ["--no-check", "--context-window", "100003", "--context-tokens", "75003"],
+    says: says ?? "",
+  })),
+  {
+    name: "project context warning falls back to an integer in a flow map",
+    policy: ['- Context: {"refresh_tokens":0}'],
+    assets: "preferences: {context: {refresh_tokens: 200000}}\n",
+    args: ["--no-check", "--context-tokens", "200000"],
+    says: "warn: context policy unavailable",
+  },
+  ...[
+    [
+      "tabbed active harness",
+      "harnesses:\n\tdemo:\n    preferences: {retro: {cap_exempt_severity: off}}\n",
+      "invalid indentation",
+    ],
+    [
+      "ignored active dotted key",
+      "harnesses:\n  other:\n    a: 1\n      demo.preferences.retro: {cap_exempt_severity: off}\n",
+      "invalid indentation",
+    ],
+    [
+      "inactive duplicate",
+      "harnesses: {inactive: {preferences: {retro: {cap_exempt_severity: off, cap_exempt_severity: critical}}}}\n",
+      "ok: ",
+    ],
+    [
+      "inactive over-indentation",
+      "harnesses:\n  other:\n    a: 1\n      over-indented prose\n",
+      "ok: ",
+    ],
+    [
+      "active invalid lane",
+      "harnesses: {demo: {preferences: {retro: {default_lane: null}}}}\n",
+      "fix harnesses.demo.preferences.retro.default_lane",
+    ],
+    [
+      "active override cannot mask base",
+      "preferences: {retro: {cap_exempt_severity: null}}\nharnesses: {demo: {preferences: {retro: {cap_exempt_severity: critical}}}}\n",
+      "set preferences.retro.cap_exempt_severity",
+    ],
+    [
+      "unrelated provider field",
+      "providers: [{id: example, groups: [{models: 5}]}]\nharnesses: {demo: {preferences: {retro: {cap_exempt_severity: critical}}}}\n",
+      "ok: ",
+    ],
+  ].map(([name, assets, says], index) => ({
+    name: `explicit harness: ${name}`,
+    explicit: index % 2 === 0 ? ["--harness", "demo"] : ["--harness=demo"],
+    policy: ["- Repo-name: demo-app"],
+    assets,
+    says: says ?? "",
+  })),
+];
+
 const cases: Case[] = [
+  ...measuredPolicy,
   ...(
     [
       ["Usage", '{"flag_unapproved_fast":true}', '{"flag_unapproved_fast":"yes"}'],
@@ -379,7 +460,7 @@ const cases: Case[] = [
       ["a dropped preference", "  a: 1\npreference: {}\n", "invalid indentation at preference"],
       ["tagged flow map", "preferences:\n  !x {retro: {}}\n", "unsupported flow map"],
     ] as const
-  ).map(([name, assets, says]) => ({ name: "markup: " + name, assets, says, defers: MARKUP })),
+  ).map(([name, assets, says]) => ({ name: "markup: " + name, assets, says })),
   // Nearly the same text, which Python takes without a diagnostic that asks for a repair.
   ...(
     [
@@ -393,12 +474,10 @@ const cases: Case[] = [
     name: "markup: tab indentation",
     assets: "preferences:\n\tretro: {}\n",
     says: "invalid indentation",
-    defers: TEXT,
   },
 
   codex("split key", "harnesses:\n  codex\n  : {}\n", {
     says: "invalid indentation",
-    defers: MARKUP,
   }),
   codex("a float elsewhere", "low: 5.0\n" + overlay("routines: {tick: {interval_minutes: 6}}"), {
     says: "ok: ",
@@ -435,7 +514,6 @@ const cases: Case[] = [
     name: "retro repair",
     policy: ["- Retro:"],
     says: "fix the retro policy",
-    defers: "repair line names orch.py",
   },
 ];
 
@@ -447,6 +525,19 @@ function lay(dir: string, files: Record<string, string>): void {
 }
 
 const listing = (dir: string): string[] => readdirSync(dir, { recursive: true }).map(String).sort();
+
+function standalone(argv: string[], cwd: string, env: NodeJS.ProcessEnv) {
+  const {
+    status: exitCode,
+    stdout,
+    stderr,
+  } = spawnSync(process.execPath, [join(root, "engine/src/cli.ts"), ...argv], {
+    cwd,
+    encoding: "utf8",
+    env: { ...env, AO_ALLOW_PYTHON: "0", AO_ENGINE: "ts", AO_NO_DAEMON: "1" },
+  });
+  return { kind: "handled", exitCode, stdout, stderr };
+}
 
 function check(spec: Case, sandbox: string): void {
   // A quoted directory name keeps the repair commands honest.
@@ -472,12 +563,14 @@ function check(spec: Case, sandbox: string): void {
   };
   const before = listing(sandbox);
   const given = [...argv];
-  const actual = guardDefer(["policy", ...argv], () =>
-    runPolicy(argv, { cwd: work, assetsPath: assets, env }),
-  );
+  const cli = [...(spec.explicit ?? []), "policy", ...argv];
+  const actual =
+    spec.explicit === undefined
+      ? guardDefer(cli, () => runPolicy(argv, { cwd: work, assetsPath: assets, env }))
+      : standalone(cli, work, env);
   assert.deepEqual(argv, given, "the engine leaves the arguments intact");
   assert.deepEqual(listing(sandbox), before, "the engine writes nothing");
-  const python = spawnSync("python3", ["-I", orch, "policy", ...argv], {
+  const python = spawnSync("python3", ["-I", orch, ...cli], {
     cwd: work,
     encoding: "utf8",
     env,

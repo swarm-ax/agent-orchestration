@@ -1,4 +1,4 @@
-import { lstatSync } from "node:fs";
+import { accessSync, constants, lstatSync } from "node:fs";
 
 import {
   acquireLockDb,
@@ -30,8 +30,36 @@ export function unsafeLock(path: string, suffixes = ["", ...SIDECARS]): boolean 
 }
 
 /** Call before `mkdirSync` or opening any lock, so that the defer leaves the tree as it was. */
-export function deferOnUnsafeLock(path: string, suffixes?: string[]): void {
-  if (unsafeLock(path, suffixes)) throw new Defer("Python names an unsafe lock sidecar");
+export function deferOnUnsafeLock(path: string, suffixes?: string[]): void;
+export function deferOnUnsafeLock(path: string, policy: "writable-file"): boolean;
+export function deferOnUnsafeLock(
+  path: string,
+  policy?: string[] | "writable-file",
+): boolean | void {
+  if (policy === "writable-file") {
+    const found = checkWritableLock(path);
+    if (found !== undefined) return found;
+  } else if (!unsafeLock(path, policy)) {
+    return;
+  }
+  throw new Defer(
+    policy === "writable-file"
+      ? "lock is unsafe or not writable"
+      : "Python names an unsafe lock sidecar",
+  );
+}
+
+/** A legacy lock may use the caller's umask. Return false only when the name is absent. */
+function checkWritableLock(path: string): boolean | undefined {
+  const info = lstatSync(path, { throwIfNoEntry: false });
+  if (info === undefined) return false;
+  if (!info.isFile()) return undefined;
+  try {
+    accessSync(path, constants.R_OK | constants.W_OK);
+  } catch {
+    return undefined;
+  }
+  return true;
 }
 
 function requireSafeLock(path: string): void {

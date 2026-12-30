@@ -94,6 +94,20 @@ void test("brief with a tree head and a commit base prints the candidate diff co
   assert.equal(diff?.includes(` --no-replace-objects diff ${f.base} ${head} `), true);
 });
 
+void test("brief diagnoses missing heads and candidate bases without writing", (t) => {
+  const f = fixture(t);
+  const treeHead = f.git("rev-parse", "HEAD^{tree}").toString().trim().toUpperCase();
+  for (const head of [
+    "missing",
+    "f".repeat(40),
+    f.git("rev-parse", "HEAD:.agents/orchestration.md").toString().trim(),
+  ])
+    assertBriefParity(f, [...f.args, "--head", head], 1);
+  for (const base of [[], ["--base", "HEAD"], ["--base", "f".repeat(40)]])
+    assertBriefParity(f, [...f.args, "--head", treeHead, ...base], 1);
+  assertBriefParity(f, [...f.args, "--head", "", "--base", ""], 0);
+});
+
 void test("brief defers an unresolved base without writing anything", (t) => {
   const f = fixture(t);
   const before = tree(f.box);

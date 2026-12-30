@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 
 import { preference, type YamlMap } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
@@ -19,11 +19,15 @@ import {
 } from "./usage-config.ts";
 import {
   floatRepr,
+  importAntigravity,
   mappedSessionRows,
   sessionRows,
   sessionsRoot,
+  validRunId,
   tryStampOf,
-  type SessionRow,
+  type Captured,
+  stampOf,
+  type Instant,
   type Source,
 } from "./usage-sessions.ts";
 import {
@@ -46,7 +50,7 @@ const SPEC: Spec = {
   required: ["--from"],
   paths: words("--input --sessions --plans-dir --ledger --assets --catalog"),
   choices: {
-    "--from": words("claude codex manual t3"),
+    "--from": words("claude codex manual t3 antigravity"),
     "--role": words("implementer reviewer orchestrator"),
   },
   lastWins: words(
@@ -56,7 +60,9 @@ const SPEC: Spec = {
   exclusive: [words("--refresh --refresh-from")],
 };
 /** The only flags a bulk session capture takes here. */
-const BULK = words("--from --sessions --ledger --assets --now --plans-dir --full");
+const BULK = words(
+  "--from --sessions --ledger --assets --now --plans-dir --full --input --since --skip-incomplete",
+);
 const SOURCE_BYTES = 64 * 1024 * 1024;
 const MAX_ROWS = 10_000;
 /** Flags that read a source, a catalog or a plan, or that are unsupported in manual capture. */
@@ -73,7 +79,6 @@ const TOTAL_AND_CACHE: readonly (readonly [string, string])[] = [
   ["input_tokens", "cached_input_tokens"],
   ["context_input_tokens", "context_cached_input_tokens"],
 ];
-const RUN_ID = pythonRegex(String.raw`^[A-Za-z0-9._:/-]{1,200}\Z`);
 const DIGITS = pythonRegex(String.raw`^[0-9]{1,19}\Z`);
 const ISO_START = pythonRegex(String.raw`^[0-9]{4}`);
 const FS_PATH = pythonRegex(String.raw`^(?:[/~\\]|\.\.?/|[A-Za-z]:)`);
@@ -160,8 +165,7 @@ function parseRefreshFrom(
     return handled(1, [
       "action: --refresh-from source must be codex, manual, or t3 (use SOURCE:ID)",
     ]);
-  if (runId.includes("%")) return deferNow("percent-encoded --refresh-from ID needs Python");
-  if (!RUN_ID.test(runId))
+  if (!validRunId(runId))
     return handled(1, ["action: pass --refresh-from SOURCE:ID with a valid preceding turn ID"]);
   const previous = runKeyOf(source, runId);
   if (previous === usageKey) return handled(1, ["action: link the refresh to a different run"]);
@@ -245,14 +249,11 @@ function doubleQuote(value: string): string {
   return `"${out}"`;
 }
 
-function replayAction(
-  source: Source,
-  mapFrom: readonly string[],
-  flags: ReadonlyMap<string, string>,
-): string {
+function replayAction(source: Source, mapFrom: readonly string[], parsed: Parsed): string {
   const parts = ["usage", "--from", source, "--map-from", ...mapFrom];
-  for (const name of words("--sessions --assets --plans-dir --now")) {
-    const value = flags.get(name);
+  if (parsed.on.has("--skip-incomplete")) parts.push("--skip-incomplete");
+  for (const name of words("--sessions --since --assets --plans-dir --now")) {
+    const value = parsed.flags.get(name);
     if (value !== undefined) parts.push(name, value);
   }
   const cmd = `sh ${doubleQuote(orchScriptPath())} ${parts.map(shellQuote).join(" ")}`;
@@ -262,9 +263,9 @@ function replayAction(
 function formatBulkResult(
   source: Source,
   mapFrom: readonly string[] | undefined,
-  flags: ReadonlyMap<string, string>,
+  parsed: Parsed,
   stats: BulkStats,
-  invalid: number,
+  { invalid, undated }: Captured,
 ): SelectionResult {
   const duplicates =
     mapFrom !== undefined ? stats.alreadyRecorded : stats.alreadyRecorded + stats.inputDuplicates;
@@ -275,22 +276,31 @@ function formatBulkResult(
       parts.push(`${stats.inputDuplicates} duplicate input row(s) skipped`);
   }
   if (invalid > 0) parts.push(`${invalid} invalid ID(s)`);
+  if (undated > 0)
+    parts.push(`${undated} without a ${source === "claude" ? "response" : "terminal"} timestamp`);
   const action =
     mapFrom !== undefined && stats.alreadyRecorded > 0
-      ? replayAction(source, mapFrom, flags)
+      ? replayAction(source, mapFrom, parsed)
       : "action: none";
   return handled(0, [`usage: ${parts.join(", ")}`, action]);
 }
 
+type DirectoryMode = {
+  source: Source;
+  since: Instant | undefined;
+  mapFrom: readonly string[] | undefined;
+};
+type BulkMode = DirectoryMode | { source: "t3"; input: string };
+
 function captureMapped(
-  source: Source,
+  { source, since }: DirectoryMode,
   flags: ReadonlyMap<string, string>,
   ctx: OpsContext,
   assetsArg: string,
   assets: YamlMap,
   mapFrom: readonly string[],
   limit: number,
-): { rows: SessionRow[]; invalid: number } | SelectionResult {
+): Captured | SelectionResult {
   const root = sessionsRoot(flags.get("--sessions"), ctx);
   const evidence = loadMapFrom(ctx.cwd, mapFrom, limit, tryStampOf);
   if (evidence.explicit.size === 0 && evidence.windowsByKey.size === 0) {
@@ -313,7 +323,13 @@ function captureMapped(
     if (known.length === 1 && known[0] !== undefined) aliases.set(session, known[0]);
   });
   return mappedSessionRows(
-    { source, root, limit, assets: resolve(ctx.cwd, assetsArg) },
+    {
+      source,
+      root,
+      limit,
+      since,
+      assets: resolve(ctx.cwd, assetsArg),
+    },
     aliases,
     native,
     mapped,
@@ -362,28 +378,33 @@ function checkBulkMode(
   assetsArg: string,
   source: Source | "t3" | "manual",
   mapFrom: readonly string[] | undefined,
-): SelectionResult | undefined {
+): SelectionResult | BulkMode {
   const since = flags.get("--since");
-  if (since !== undefined) {
-    if (source === "manual" || source === "t3" || !ISO_START.test(since)) {
-      ensureBulkLedger(flags, ctx, assetsArg);
-      return handled(1, [
-        "action: pass an ISO timestamp with a UTC offset to --since for bulk Claude or Codex",
-      ]);
-    }
-    deferNow("session options need Python");
+  if (since !== undefined && (source === "manual" || source === "t3" || !ISO_START.test(since))) {
+    ensureBulkLedger(flags, ctx, assetsArg);
+    return handled(1, [
+      "action: pass an ISO timestamp with a UTC offset to --since for bulk Claude or Codex",
+    ]);
   }
-  if (mapFrom !== undefined && (source === "manual" || source === "t3")) {
+  const cutoff = stampOf(since);
+  const input = flags.get("--input");
+  if (mapFrom !== undefined && (source === "manual" || source === "t3" || input !== undefined)) {
     ensureBulkLedger(flags, ctx, assetsArg);
     return handled(1, ["action: use --map-from only with bulk Claude or Codex session capture"]);
   }
-  if (source === "manual" || (source === "t3" && flags.has("--sessions"))) {
+  if (source === "t3" && input !== undefined && input !== "" && !flags.has("--sessions"))
+    return { source, input };
+  if (source === "manual" || source === "t3" || input !== undefined) {
     ensureBulkLedger(flags, ctx, assetsArg);
     return handled(1, [
       "action: use --from claude or codex with --sessions DIR, or --from t3 --input FILE for bulk capture",
     ]);
   }
-  return undefined;
+  if (source === "codex" && !flags.has("--sessions")) {
+    ensureBulkLedger(flags, ctx, assetsArg);
+    return handled(1, ["action: pass a readable sessions directory with --sessions"]);
+  }
+  return { source, since: cutoff, mapFrom };
 }
 
 function recordSessions(
@@ -395,13 +416,8 @@ function recordSessions(
   mapFrom: readonly string[] | undefined,
 ): SelectionResult {
   const { flags, on } = parsed;
-  const allowed = source === "t3" ? [...BULK, "--input"] : [...BULK, "--since"];
   const given = [...flags.keys(), ...on];
-  if (
-    given.some(
-      (name) => name !== "--since" && !allowed.includes(name) && !BULK_CONFLICT.includes(name),
-    )
-  )
+  if (given.some((name) => !BULK.includes(name) && !BULK_CONFLICT.includes(name)))
     deferNow("only a plain bulk session capture is decided here");
   // Python reaches this refusal through the ledger write path, which creates a missing ledger
   // directory or host-id and reads the ledger before iterating bulk_entries.
@@ -413,34 +429,28 @@ function recordSessions(
       "action: omit --run-id, --role, --ref, --model, --estimate, --quality and refresh flags for bulk capture",
     ]);
   }
-  const refusal = checkBulkMode(flags, ctx, assetsArg, source, mapFrom);
-  if (refusal !== undefined) return refusal;
-  if (source === "manual") deferNow("only a plain bulk session capture is decided here");
+  const mode = checkBulkMode(flags, ctx, assetsArg, source, mapFrom);
+  if ("kind" in mode) return mode;
   requirePlainPaths(flags, ctx);
   const limit = boundOf(assets, "usage_source_bytes", SOURCE_BYTES);
-  let captured: { rows: SessionRow[]; invalid: number };
-  if (mapFrom !== undefined) {
-    if (source === "t3") deferNow("--map-from needs Python");
-    const result = captureMapped(source, flags, ctx, assetsArg, assets, mapFrom, limit);
+  let captured: Captured;
+  if (mode.source === "t3") {
+    emptyExport(ctx.cwd, mode.input, limit);
+    captured = { rows: [], invalid: 0, undated: 0 };
+  } else if (mode.mapFrom !== undefined) {
+    const result = captureMapped(mode, flags, ctx, assetsArg, assets, mode.mapFrom, limit);
     if (!("rows" in result)) return result;
     captured = result;
   } else {
-    const input = flags.get("--input");
-    if (source === "t3") {
-      if (input === undefined || flags.has("--sessions")) deferNow("T3 source needs Python");
-      emptyExport(ctx.cwd, input, limit);
-    }
-    captured =
-      source === "t3"
-        ? { rows: [], invalid: 0 }
-        : sessionRows({
-            source,
-            root: sessionsRoot(flags.get("--sessions"), ctx),
-            limit,
-            assets: resolve(ctx.cwd, assetsArg),
-          });
+    captured = sessionRows({
+      source: mode.source,
+      root: sessionsRoot(flags.get("--sessions"), ctx),
+      limit,
+      since: mode.since,
+      assets: resolve(ctx.cwd, assetsArg),
+    });
   }
-  const { rows, invalid } = captured;
+  const { rows } = captured;
   const providers = assets.get("providers");
   if (
     Array.isArray(providers) &&
@@ -462,7 +472,13 @@ function recordSessions(
       bulk,
       boundOf(assets, "usage_max_rows", MAX_ROWS),
     );
-    return formatBulkResult(source === "t3" ? "claude" : source, mapFrom, flags, stats, invalid);
+    return formatBulkResult(
+      mode.source === "t3" ? "claude" : mode.source,
+      mapFrom,
+      parsed,
+      stats,
+      captured,
+    );
   });
 }
 
@@ -482,7 +498,10 @@ function validateSingleRun(parsed: Parsed, source: string): SingleRunArgs | Sele
     return handled(1, [
       "action: pass --run-id and --role for a single run, --sessions for bulk Claude or Codex, or --input without --run-id for bulk T3",
     ]);
-  if (!RUN_ID.test(runId)) deferNow("the run identity needs Python");
+  if (!validRunId(runId))
+    return handled(1, [
+      "action: pass --run-id with a turn ID of 1–200 characters matching [A-Za-z0-9._:/-]+ after up to four percent decodes (%XX)",
+    ]);
   const key = runKeyOf(source, runId);
   const previous = parseRefreshFrom(flags.get("--refresh-from"), key);
   if (typeof previous === "object") return previous;
@@ -546,6 +565,65 @@ function recordManual(parsed: Parsed, ctx: OpsContext, assetsArg: string): Selec
   });
 }
 
+function recordAntigravity(
+  parsed: Parsed,
+  ctx: OpsContext,
+  assetsArg: string,
+  assets: YamlMap,
+  mapFrom: readonly string[] | undefined,
+): SelectionResult {
+  const { flags, on } = parsed;
+  if (
+    mapFrom !== undefined ||
+    [...flags.keys(), ...on].some(
+      (name) => !words("--from --sessions --ledger --assets --now").includes(name),
+    )
+  )
+    return handled(1, [
+      "action: use --from antigravity with optional --sessions, --ledger, --assets and --now",
+    ]);
+  const home = ctx.env.HOME;
+  if (home === undefined || home === "")
+    return handled(1, [
+      "action: set HOME to the directory containing .t3 and retry usage --from antigravity",
+    ]);
+  requirePlainPaths(flags, ctx);
+  const space = workspace(flags, ctx, assetsArg, false);
+  const root = resolve(
+    ctx.cwd,
+    flags.get("--sessions") ?? join(home, ".t3/userdata/providers/antigravity"),
+  );
+  const state = join(
+    ctx.env.XDG_STATE_HOME ?? join(home, ".local/state"),
+    "agent-orchestration",
+    "usage",
+  );
+  return importAntigravity(
+    root,
+    state,
+    space.ledger,
+    ctx,
+    space.ts,
+    space.version,
+    boundOf(assets, "usage_max_rows", MAX_ROWS),
+  );
+}
+
+function isBulk(
+  from: string | undefined,
+  flags: ReadonlyMap<string, string>,
+  mapFrom: readonly string[] | undefined,
+): boolean {
+  return (
+    from === "claude" ||
+    from === "antigravity" ||
+    flags.has("--sessions") ||
+    flags.has("--since") ||
+    mapFrom !== undefined ||
+    (from === "t3" && !flags.has("--run-id") && flags.has("--input"))
+  );
+}
+
 export function runUsage(argv: readonly string[], ctx: OpsContext): OpsCommandResult {
   return opsResult((): SelectionResult => {
     deferUrlRef(argv);
@@ -556,12 +634,7 @@ export function runUsage(argv: readonly string[], ctx: OpsContext): OpsCommandRe
     const { assetsArg, raw, assets } = readUsageAssets(flags.get("--assets"), ctx);
     if (preference(assets, "ledger.usage_enabled") !== true)
       return handled(0, ["ok: usage telemetry disabled (preferences.ledger.usage_enabled)"]);
-    const bulk =
-      from === "claude" ||
-      flags.has("--sessions") ||
-      flags.has("--since") ||
-      mapFrom !== undefined ||
-      (from === "t3" && !flags.has("--run-id") && flags.has("--input"));
+    const bulk = isBulk(from, flags, mapFrom);
     requirePlainUsagePolicy(ctx);
     checkUsageLedger(raw, assets, bulk);
     if (
@@ -571,6 +644,7 @@ export function runUsage(argv: readonly string[], ctx: OpsContext): OpsCommandRe
       if (flags.get("--now") !== undefined) flagStamp(flags.get("--now") ?? "");
       return handled(1, ["action: use --skip-incomplete with bulk Claude or Codex --map-from"]);
     }
+    if (from === "antigravity") return recordAntigravity(parsed, ctx, assetsArg, assets, mapFrom);
     if (!bulk) return recordManual(parsed, ctx, assetsArg);
     if (from !== "claude" && from !== "codex" && from !== "manual" && from !== "t3")
       deferNow("invalid choice");

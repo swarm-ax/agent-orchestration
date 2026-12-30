@@ -1,10 +1,10 @@
 import { appendFileSync } from "node:fs";
 
-import { createActions, observeJobs, scrub, type Actions, type Results } from "./actions.ts";
+import { createActions, scrub, type Actions, type Results } from "./actions.ts";
 import { admit } from "./admission.ts";
-import { classifyFailure, formatFailureSummary } from "./classify.ts";
 import { fetchBaseAndHeads, git } from "./git-ops.ts";
 import { createGitHub, GitHubError, type GitHub } from "./github.ts";
+import { judge, formatFailureSummary } from "./judge.ts";
 import * as live from "./live.ts";
 import { isQueueLabel, keyOf, list, MAIN, REMOTE, SHADOW, WORKFLOW } from "./live.ts";
 import { planBatch } from "./planner.ts";
@@ -21,6 +21,7 @@ export type Deps = {
   github: Pick<GitHub, "openPulls" | "findDispatchedRun" | "rerunFailedJobs">;
   actions: Actions;
   now: () => number;
+  sealEnabled?: boolean;
 };
 type Ids = "batchId" | "candidateSha" | "expectedBaseSha" | "expectedProbeTree";
 export type Input = Record<"runId" | "runAttempt" | "bisectDepth", number> &
@@ -87,7 +88,13 @@ async function recover(deps: Deps, wal: ActiveWal, runId: number, prefix = SHADO
   }
   return `batch ${wal.batchId}: asked run ${prior} to rerun its failed jobs`;
 }
-function planUnjudged(repo: string, baseSha: string, pulls: PullSnapshot[], judged: string[]) {
+function planUnjudged(
+  repo: string,
+  baseSha: string,
+  pulls: PullSnapshot[],
+  judged: string[],
+  sealEnabled = false,
+) {
   const { admitted } = admit(pulls);
   const byNumber = new Map(admitted.map((item) => [item.pull.number, item]));
   const lineage = (item?: AdmittedPull): number[] =>
@@ -97,7 +104,7 @@ function planUnjudged(repo: string, baseSha: string, pulls: PullSnapshot[], judg
   for (;;) {
     const kept = new Set(fresh.flatMap(lineage));
     const wanted = pulls.filter(({ number }) => kept.has(number) || !byNumber.has(number));
-    const batch = planBatch({ repo, baseSha, pulls: wanted });
+    const batch = planBatch({ repo, baseSha, pulls: wanted, sealEnabled });
     const merged = new Set(batch.entries.map((entry) => entry.number));
     const failed = new Map(batch.conflicts.map((conflict) => [conflict.number, conflict]));
     const stuck =
@@ -115,6 +122,7 @@ function explain(batch: ReturnType<typeof planBatch>, queued: ReadonlySet<number
   const { conflicts, overCap } = batch;
   const refused = [...batch.waiting, ...batch.ejected].filter(({ number }) => queued.has(number));
   return [
+    ...batch.notes,
     ...refused.map(({ number, reason }) => `- #${number} not admitted: ${reason}`),
     ...conflicts.map((c) => `- #${c.number} ${c.action}: ${c.reason} ${JSON.stringify(c.files)}`),
     ...overCap.map((number) => `- #${number} is over the batch cap`),
@@ -142,7 +150,7 @@ export async function planShadowCycle(deps: Deps, input: Input): Promise<Plan> {
   const open = new Map(pulls.map((pull) => [judgedKey(baseSha, pull), pull.baseRef]));
   const shadowJudged = (wal?.shadowJudged ?? []).filter((key) => open.has(key));
   const skip = prNumbers.length === 0 ? shadowJudged : [];
-  const batch = planUnjudged(repo, baseSha, pulls, skip);
+  const batch = planUnjudged(repo, baseSha, pulls, skip, deps.sealEnabled);
   const { entries, mergeTipSha } = batch;
   lines.push(...explain(batch, queued));
   const probed =
@@ -222,19 +230,6 @@ function bisectLines(repo: string, wal: ActiveWal, depth: number): string[] {
     `next: gh workflow run ${WORKFLOW} ${batch} ${pins}`,
   ];
 }
-async function judge({ actions, now }: Deps, wal: ActiveWal, { runId, results }: Input) {
-  const green =
-    CONFIG.requiredSuites.every((suite) => results[suite] === "success") &&
-    CONFIG.optionalSuites.every((suite) =>
-      [undefined, "success", "skipped"].includes(results[suite]),
-    );
-  const jobs = green ? [] : await actions.badJobs(runId);
-  const { infraRetries, pulls } = wal;
-  const [steps, nowMs] = [observeJobs(results, jobs), now()];
-  const decision = classifyFailure({ steps, batchSize: pulls.length, infraRetries, nowMs });
-  const failed = jobs.map((job) => `- ${job.name}: ${job.steps.map((s) => s.name).join()}`);
-  return { decision, failed, jobUrl: jobs[0]?.html_url ?? "", nowMs, jobs };
-}
 export async function finalizeShadowCycle(deps: Deps, input: Input): Promise<string[]> {
   const { repo } = deps;
   const { runId, batchId, candidateSha, prNumbers, bisectDepth } = input;
@@ -284,7 +279,8 @@ export function parseCommand(
   mode = "shadow",
 ): Input {
   const [command, ...args] = argv;
-  const names = [...FLAGS.split(" "), ...CONFIG.requiredSuites, ...CONFIG.optionalSuites];
+  const optional = [...CONFIG.optionalSuites, "preflight", "preflight-base"];
+  const names = [...FLAGS.split(" "), ...CONFIG.requiredSuites, ...optional];
   if (!args.every((arg) => names.some((name) => arg.startsWith(`--${name}=`))))
     throw new Error(`use only --name=value with ${names.join()}`);
   const read = (name: string, valid: RegExp, fallback = "") => {
@@ -303,7 +299,7 @@ export function parseCommand(
   const result = final ? /^(?:success|failure|cancelled|skipped)$/u : /^$/u;
   const results = [
     ...CONFIG.requiredSuites.map((suite) => [suite, read(suite, result)]),
-    ...CONFIG.optionalSuites
+    ...optional
       .map((suite) => [suite, read(suite, /^(?:success|failure|cancelled|skipped)?$/u)])
       .filter(([, value]) => value !== ""),
   ];
@@ -348,6 +344,7 @@ async function main(env: NodeJS.ProcessEnv, secrets: string[], basic: string) {
   const actionsToken = need("ACTIONS_TOKEN");
   const deps: live.LiveDeps = {
     repo: process.cwd(),
+    sealEnabled: env["LAND_QUEUE_SEAL"] === "true",
     now: Date.now,
     steps: sharedSteps,
     github,

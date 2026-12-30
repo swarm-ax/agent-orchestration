@@ -3,17 +3,10 @@ import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { catalogModels, type Catalog, type CatalogModel } from "./catalog.ts";
 import { emergencyEfforts } from "./floors.ts";
-import { parseTime, type Now } from "./quota.ts";
+import { approvalExpiry, type Now } from "./quota.ts";
 import { Defer } from "./text.ts";
 
 const POOL_TARGET = pythonRegex(String.raw`^[A-Za-z0-9._/-]+:\*\Z`);
-const DATE = String.raw`[0-9]{4}-[0-9]{2}-[0-9]{2}`;
-const DATE_ONLY = pythonRegex(String.raw`^${DATE}\Z`);
-const EXPIRY = pythonRegex(
-  String.raw`^${DATE}[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]{1,3})?)?(?:Z|[+-][0-9]{2}:[0-9]{2})\Z`,
-);
-const DIGIT = pythonRegex(String.raw`\d`);
-
 export function emergencyTarget(catalog: Catalog): {
   model: (target: string) => string | undefined;
   valid: (target: string) => boolean;
@@ -66,15 +59,8 @@ export function emergencyAccess(active: readonly string[], catalog: Catalog): Ac
 export function unexpired(entry: YamlMap, until: YamlValue | undefined, now: Now): boolean {
   if (until === "next-reset" && entry.has("bound"))
     throw new Defer("reviewer selection: a reset-bound emergency approval");
-  if (typeof until !== "string" || until.trim() !== until) return false;
-  if (EXPIRY.test(until)) {
-    const end = parseTime(until, now);
-    return end !== undefined && now.ms < end;
-  }
-  // Compact offset forms can also name an absolute expiry in Python.
-  if (DIGIT.test(until) && !DATE_ONLY.test(until))
-    throw new Defer("reviewer selection: an unusual emergency approval expiry");
-  return false;
+  const end = approvalExpiry(until);
+  return end !== undefined && now.ms < end;
 }
 
 function standingEntry(entry: YamlMap, now: Now): boolean {

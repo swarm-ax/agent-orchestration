@@ -21,6 +21,7 @@ const record = head + row();
 const other = (text: string): Record<string, string | Uint8Array> => ({ "plans/q.md": text });
 const marked = (marker: string) => head.replace("## Current state", "## Current state\n" + marker);
 const old = marked(closed) + row("cut", history, "no");
+const unicode = ["½", "ı", "ſ", "ẞ", "\u{10400}", "\u{1D400}"];
 
 const labels: Case[] = [
   { name: "unsupported letters only in prose", plan: "\u{33479}\n" + peer },
@@ -75,26 +76,29 @@ const labels: Case[] = [
   { name: "a closed question", plan: old.replace("| no |", "| yes: Ship? |") },
   { name: "two open candidates", plan: record, home: other(peer) },
   {
+    name: "a legacy question without history",
+    plan: peer.replace("| ID |", "| Item |"),
+  },
+  {
+    name: "a legacy question with a duplicate short code",
+    plan:
+      head.replace("| ID | State", "| Item | What | State") +
+      row().replace("| A |", "| A | first |") +
+      row().replace("| A |", "| A | second |"),
+  },
+  {
+    name: "multiple legacy questions with history",
+    plan: record.replace("| ID |", "| Item |"),
+    home: other(peer.replace("| ID |", "| Item |")),
+  },
+  {
     name: "a question with unrelated history",
     plan: peer,
     home: other(old.replace("| cut |", "| other |")),
   },
 ];
 
-export const ownerAnswers: Case[] = [
-  {
-    name: "a canonical pull label absent from unsupported plans",
-    args: [...args.slice(0, -1), "github.com/acme/orchard#7"],
-    plan: "\u{33479}\n" + head + row("#7"),
-  },
-  ...labels.map((spec): Case => ({ ...spec, args })),
-  {
-    name: "a bare number without a default repository",
-    plan: head + row("#7"),
-    args: [...args.slice(0, -1), "#7"],
-  },
-];
-const misses: Deferred[] = [
+const misses: Case[] = [
   { name: "a different repository", plan: head + row("other/orchard#7") },
   {
     name: "a Markdown label hidden by its target",
@@ -103,12 +107,39 @@ const misses: Deferred[] = [
   { name: "a range over the batch limit", plan: head + row("#1-101") },
   { name: "a reversed range", plan: head + row("#8-7") },
   { name: "an overlong number", plan: head + row("#00000000007") },
-].map((spec): Deferred => ({
-  ...spec,
-  args: numbered,
-  expected: "silent",
-  reason: "ref form needs the claim rules",
-}));
+].map((spec): Case => ({ ...spec, args: numbered }));
+
+const unicodeMisses = unicode.flatMap((ch): Case[] => {
+  const label = `U+${ch.codePointAt(0)?.toString(16).toUpperCase().padStart(4, "0")}`;
+  return [
+    {
+      name: `${label} in prose around a forge decision`,
+      args: numbered,
+      plan: `# Example ${ch}\n` + marked(`Excerpt: ${ch}`) + row("#7", "") + `\n${ch}\n`,
+    },
+    {
+      name: `${label} in an opaque cell of a forge decision row`,
+      args: numbered,
+      plan: head.replace("| Threads |", "| Note |") + row("#7", "").replace("unrelated", ch),
+    },
+  ];
+});
+
+export const ownerAnswers: Case[] = [
+  {
+    name: "a canonical pull label absent from unsupported plans",
+    args: [...args.slice(0, -1), "github.com/acme/orchard#7"],
+    plan: "\u{33479}\n" + head + row("#7"),
+  },
+  ...labels.map((spec): Case => ({ ...spec, args })),
+  ...misses,
+  ...unicodeMisses,
+  {
+    name: "a bare number without a default repository",
+    plan: head + row("#7"),
+    args: [...args.slice(0, -1), "#7"],
+  },
+];
 const hold = "owner answer:";
 const note = "note: earlier decision";
 const silent = "silent";
@@ -192,6 +223,18 @@ const local: Case[] = [
   { name: "an almost closed plan", plan: marked(closed + " ") + row(), expected: hold },
 ];
 const matches: Case[] = [
+  {
+    name: "a forge answer alongside Unicode in prose, notes, and decision text",
+    args: numbered,
+    plan:
+      `Excerpt: ${unicode.join("")}\n` +
+      head.replace("| Threads |", "| Note |") +
+      row("#7", JSON.stringify([{ ...answer, text: unicode.join("") }])).replace(
+        "unrelated",
+        unicode.join(""),
+      ),
+    expected: hold,
+  },
   ...local.map((spec): Case => ({ ...spec, args })),
   ...[
     "#1-100",
@@ -219,7 +262,6 @@ export const ownerDefers: Deferred[] = [
     ...spec,
     reason: "an owner decision may be open for this ref",
   })),
-  ...misses,
   {
     name: "the exact canonical pull label despite unrelated prose",
     args: [...args.slice(0, -1), "github.com/acme/orchard#7"],
@@ -256,11 +298,25 @@ export const ownerDefers: Deferred[] = [
     reason: "a plan that names this ref needs Python",
   },
   {
+    name: "dotless i in the issue URL path",
+    args: numbered,
+    plan: head + row("https://github.com/acme/orchard/ıssues/7"),
+    expected: hold,
+    reason: "a plan that names this ref needs Python",
+  },
+  {
+    name: "dotless i in the Repo field of a bare-number decision",
+    args: numbered,
+    plan: head.replace("Repo: acme/orchard", "Repo: ı/orchard") + row("#7"),
+    expected: silent,
+    reason: "a plan that names this ref needs Python",
+  },
+  {
     name: "a legacy ID with history",
     args,
     plan: record.replace("| ID |", "| Item |"),
     expected: hold,
-    reason: "a plan that names this ref needs Python",
+    reason: "an owner decision may be open for this ref",
   },
   {
     name: "a custom range limit",

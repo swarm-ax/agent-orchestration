@@ -8,12 +8,17 @@ import { git, type Where } from "./log-repo.ts";
 import type { Rungs } from "./log-rungs.ts";
 import { carried, CORE, rubricOf } from "./log-select.ts";
 import { text, type Flags } from "./log-text.ts";
+import { rowLine } from "./note.ts";
 
 const SURFACES = ["subagent", "conversation"];
 const COUNT = pythonRegex(String.raw`^(?:0|[1-9][0-9]{0,8})\Z`);
 const COMMIT = pythonRegex(String.raw`^[0-9a-f]{40}(?:[0-9a-f]{24})?\Z`);
 /** The outcomes Python wants a `--failure-class` for. */
 const FAILURES = ["failed", "quota", "stall"];
+
+function addHandback(row: Record<string, unknown>, flags: Flags): void {
+  if (flags.has("--handback")) row.handback = true;
+}
 
 export function count(value: string): number | null {
   if (value === "") return null;
@@ -66,6 +71,7 @@ export function rowOf(
     outcome: outcome || null,
     findings: count(text(flags, "--findings")),
   };
+  addHandback(row, flags);
   const rule = text(flags, "--surface-rule");
   if (rule !== "") row.surface_rule = rule;
   if (flags.has("--provisional")) row.provisional = true;
@@ -76,7 +82,7 @@ export function rowOf(
   if (event === "complete" && prior !== undefined)
     row.ref_identity = prior.has("ref_identity") ? item.own : item.inherited(item.ref);
   if (event === "complete" && prior === undefined) row.select_missing = true;
-  return JSON.stringify({ ...row, ...tail }) + "\n";
+  return rowLine({ ...row, ...tail });
 }
 
 /** The row's keys from `role` to the tier: inherited rubric, anchored head, pool and run id. */

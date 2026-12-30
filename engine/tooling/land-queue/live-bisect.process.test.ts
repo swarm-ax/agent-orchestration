@@ -77,6 +77,31 @@ async function split(t: TestContext, count = 4, prepare: (f: Fixture) => unknown
   return { f, base, left, right };
 }
 
+void test("ejects invalid engine marker PRs and plans the healthy engine PR", async (t) => {
+  const f = liveFixture(t);
+  const markerDir = "skills/agent-orchestration/engine-changes";
+  f.deps.sealEnabled = true;
+  const readme = `${markerDir}/README.md`;
+  const nonEmpty = `${markerDir}/${"a".repeat(64)}`;
+  f.open(1, { file: readme });
+  f.open(2, { file: nonEmpty });
+  const good = f.open(3, { file: "engine/src/native.ts", text: "export {};\n" });
+  const { outputs, lines } = await f.plan(10);
+  assert.equal(outputs["has_batch"], "true", lines.join("\n"));
+  assert.deepEqual(f.labelled(), [3]);
+  assert.deepEqual(
+    f.active().pulls.map(({ number }) => number),
+    [3],
+  );
+  assert.equal(f.git("rev-parse", `${f.active().candidateSha}^1^2`), good.headSha);
+  assert.deepEqual(
+    f.comments.map(({ pr }) => pr),
+    [1, 2],
+  );
+  assert.ok(f.comments[0]?.body.includes(readme) === true);
+  assert.ok(f.comments[1]?.body.includes(nonEmpty) === true);
+});
+
 void test("a sealed batch splits on its pull requests and ejects the culprit alone", async (t) => {
   let seals: string[] = [];
   const { f, base, left, right } = await split(t, 2, (made) => (seals = sealPlans(made)));

@@ -1,7 +1,6 @@
 // Native `--model` lookup, lock-carrier, and window confirmation helpers for K5 `exhaust` (#618).
 import { existsSync } from "node:fs";
 
-import { requireReadablePolicy } from "../../commands-routing/assets-shape.ts";
 import { requireQuietAssets } from "../../commands-routing/quiet-assets.ts";
 import { guarded } from "../../commands-routing/types.ts";
 import type { YamlMap, YamlValue } from "../../core/entry.ts";
@@ -32,9 +31,8 @@ const stripPid = (ma: string, pid: string): string => {
   const i = ma.indexOf(":");
   return i >= 0 && norm(ma.slice(0, i)) === norm(pid) ? ma.slice(i + 1) : ma;
 };
-export function withSelection<T>(run: () => T, cwd?: string): T {
+export function withSelection<T>(run: () => T): T {
   try {
-    if (cwd !== undefined) requireReadablePolicy(cwd);
     return run();
   } catch (error) {
     if (error instanceof Defer) deferNow(error.message);

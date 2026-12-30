@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { parseYaml, type YamlMap } from "../../core/yaml.ts";
+import { Defer } from "./report-text.ts";
 import { REVIEW_OPTION_CHECKS, reviewOptions } from "./round-options.ts";
 import { reviewOptionsField } from "./round-policy.ts";
 
@@ -78,4 +79,9 @@ void test("review counts distinguish integers from decimals and quoted digits", 
 void test("max_self_passes reads negative integer zero as Python zero", () => {
   const assets = roundAssets("preferences:\n  review:\n    max_self_passes: -0\n");
   assert.ok(Object.is(reviewOptions(assets, {}).max_self_passes, 0));
+});
+
+void test("auto_activating_exclude defers when Unicode versions disagree on printability", () => {
+  const raw = JSON.stringify({ auto_activating_exclude: ["a\u088fb"] });
+  assert.throws(() => reviewOptionsField(raw), Defer);
 });

@@ -4,8 +4,8 @@ import { test, type TestContext } from "node:test";
 import { Busy, type Actions, type Run } from "./forge.ts";
 import { Failure } from "./publish.ts";
 import { request, type Request } from "./request.ts";
-import { fragment } from "./scratch-repo.process.test.ts";
-import { release, short, world, type World } from "./world.process.test.ts";
+import { fragment } from "./scratch-repo.fixture.ts";
+import { release, short, world, type World } from "./world.fixture.ts";
 
 type FakeRun = Run & { workflow: string; inputs: Record<string, string> };
 type Fake = {

@@ -17,9 +17,18 @@ import test from "node:test";
 
 import { runLedgerMutation } from "../commands/ledger/entry.ts";
 import { skillVersion } from "../commands/ledger/harness.process.test.ts";
+import { pythonRegex } from "../parity/regex.ts";
+import { tree } from "../slice-router/host-shape/tree.ts";
 
 const root = new URL("../../../", import.meta.url).pathname;
-const orch = join(root, "skills/agent-orchestration/scripts/orch.py");
+const orch =
+  process.env.AO_REPORT_TEST_ORACLE ?? join(root, "skills/agent-orchestration/scripts/orch.py");
+const oracleVersion =
+  process.env.AO_REPORT_TEST_ORACLE === undefined
+    ? skillVersion
+    : (pythonRegex(String.raw`^ {2}version: "([0-9]+\.[0-9]+\.[0-9]+)"`, "m").exec(
+        readFileSync(join(orch, "../../SKILL.md"), "utf8"),
+      )?.[1] ?? "unknown");
 const launcher = join(root, "engine/dist/bin/ao-engine.mjs");
 const tsEntry = join(root, "engine/src/native.ts");
 
@@ -89,7 +98,7 @@ function runNative(box: Box, args: readonly string[]) {
     cwd: box.work,
     assetsPath: box.env.AGENT_ORCHESTRATION_ASSETS ?? "",
     env: box.env,
-    skillVersion,
+    skillVersion: oracleVersion,
   });
 }
 
@@ -161,6 +170,29 @@ function compareLedgerSnapshots(
     }
   }
 }
+
+await test("NP-3: a backslash in an origin path identifies its final repository component", () => {
+  const args = ["--event", "ev1", "--kind", "ack"];
+  const opts = { origin: "git@forge.example:team\\omega.git", workName: "work" };
+  let python!: ReturnType<typeof runPython>;
+  let pythonRow!: Record<string, unknown>;
+  withFixture(opts, (box) => {
+    python = runPython(box, args);
+    pythonRow = normalizeRow(lastRow(box.ledger));
+  });
+  withFixture(opts, (box) => {
+    const native = runNative(box, args);
+    assert.equal(native.status, "handled", JSON.stringify(native));
+    assert.equal(native.exitCode, 0);
+    assert.equal(native.stdout, "action: none\n");
+    assert.deepEqual(
+      [native.exitCode, native.stdout, native.stderr],
+      [python.status, python.stdout, python.stderr],
+    );
+    assert.equal(lastRow(box.ledger).repo, "omega");
+    assert.deepEqual(normalizeRow(lastRow(box.ledger)), pythonRow);
+  });
+});
 
 await test("O10: invalid Owner-language and Report-acks policy values fall back cleanly", () => {
   withFixture(
@@ -265,76 +297,130 @@ await test("O10: checkout policy without assets applies Repo-name, Owner-languag
   );
 });
 
-await test("O10 R1: origin URL parsing matches _log_repo and defers on IPv6 / non-ASCII", () => {
-  const matched: Array<[string, string]> = [
-    ["https://forge.example/org/%6fmega.git", "omega"],
-    ["https://forge.example/org/omega.git?view=1", "omega"],
-    ["../mirrors/omega.git", "omega"],
-    ["/mirrors/omega.git", "omega"],
-    ["file:///mirrors/omega.git", "omega"],
-  ];
-  for (const [origin, expectedRepo] of matched) {
-    withFixture({ origin, workName: "work" }, (box) => {
-      const actual = runNative(box, ["--event", "ev1", "--kind", "ack"]);
-      assert.equal(actual.status, "handled", `${origin}: ${JSON.stringify(actual)}`);
-      assert.equal(actual.exitCode, 0, origin);
-      const row = lastRow(box.ledger);
-      assert.equal(row.repo, expectedRepo, origin);
-      assert.equal((row.ref_identity as Record<string, unknown>).namespace, expectedRepo, origin);
+const origins: Array<[string, string, string]> = [
+  ["ordinary URL", "https://forge.example/org/%6fmega.git", "omega"],
+  ["query", "https://forge.example/org/omega.git?view=1", "omega"],
+  ["relative path", "../mirrors/omega.git", "omega"],
+  ["absolute path", "/mirrors/omega.git", "omega"],
+  ["file URL", "file:///mirrors/omega.git", "omega"],
+  ["scp colon", "git@forge.example:team:omega.git", "team:omega"],
+  ["file authority with no path", "file://omega.git", "work"],
+  ["file drive with vertical bar", "file:///C|/", "C|"],
+  ["file drive with colon", "file:///C:/..", "work"],
+  ["extra leading slashes", "https://////omega.git", "omega"],
+  ["IPv6", "ssh://git@[::1]/org/omega.git", "omega"],
+  ["invalid bracket syntax", "ssh://git@[bad]/org/omega.git", "work"],
+  ["invalid WHATWG URL", "https://forge.example:bad/org/omega.git", "omega"],
+  ["backslash in authority", "https://forge.example\\omega.git", "work"],
+  ["backslash in URL path", "https://forge.example/org\\omega.git", "omega"],
+  ["escaped separators", "https://forge.example/x%2Fy%5Comega.git", "omega"],
+  ["repeated separators", "https://forge.example/org//omega.git", "omega"],
+  ["literal dot segment", "https://forge.example/org/a/../b.git", "b"],
+  ["escaped dot segment", "https://forge.example/org/omega/x/%2e%2e", "omega"],
+  ["unicode origin", "https://forge.example/org/méga.git", "méga"],
+  ["unicode escape", "https://forge.example/org/m%C3%A9ga.git", "méga"],
+  ["malformed percent escape", "https://forge.example/org/om%ZZega.git", "om%ZZega"],
+  ["invalid escaped UTF-8", "https://forge.example/org/om%FFega.git", "om�ega"],
+  ["embedded tab", "https://forge.example/om\tega.git", "omega"],
+  ["non-dot escaped slash", "ssh://forge.example/org/x%2Fy/..", "x"],
+];
+
+function assertNativeAck(box: Box, repo: string) {
+  const actual = runNative(box, ["--event", "ev1", "--kind", "ack"]);
+  assert.deepEqual(actual, {
+    status: "handled",
+    exitCode: 0,
+    stdout: "action: none\n",
+    stderr: "",
+  });
+  const row = lastRow(box.ledger);
+  assert.equal(row.repo, repo);
+  assert.equal((row.ref_identity as Record<string, unknown>).namespace, repo);
+  return normalizeRow(row);
+}
+
+for (const [name, origin, repo] of origins) {
+  await test(`NP-3 origin: ${name}`, () => {
+    const opts = { origin, workName: "work" };
+    let row!: Record<string, unknown>;
+    withFixture(opts, (box) => {
+      row = assertNativeAck(box, repo);
     });
-  }
-  const deferred: Array<[string, string]> = [
-    ["ssh://git@[::1]/org/omega.git", "IPv6 remote origin needs Python"],
-    ["https://forge.example/org/méga.git", "non-ASCII remote origin needs Python"],
-  ];
-  for (const [origin, reason] of deferred) {
-    withFixture({ origin, workName: "work" }, (box) => {
-      const actual = runNative(box, ["--event", "ev1", "--kind", "ack"]);
-      assert.equal(actual.status, "defer", `${origin}: ${JSON.stringify(actual)}`);
-      assert.equal(actual.reason, reason, origin);
-      assert.equal(existsSync(box.ledger), false, origin);
+    if (process.env.AO_ALLOW_PYTHON !== "0") {
+      withFixture(opts, (box) => {
+        const py = runPython(box, ["--event", "ev1", "--kind", "ack"]);
+        assert.deepEqual([py.status, py.stdout, py.stderr], [0, "action: none\n", ""]);
+        assert.deepEqual(normalizeRow(lastRow(box.ledger)), row);
+      });
+    }
+  });
+}
+
+for (const [name, opts] of [
+  ["policy", { files: { ".agents/orchestration.md": "- Repo-name: méga\n" } }],
+  ["directory", { workName: "méga", useGit: false }],
+] satisfies [string, FixtureOpts][]) {
+  await test(`NP-3 unicode repo: ${name}`, () => {
+    let row!: Record<string, unknown>;
+    withFixture(opts, (box) => {
+      row = assertNativeAck(box, "méga");
     });
-  }
-  // Round-2 R1: lazy scp prefix matches Python (`team:omega`).
-  for (const origin of ["git@forge.example:team:omega.git", "forge.example:team:omega"]) {
-    withFixture({ origin, workName: "work" }, (box) => {
-      const actual = runNative(box, ["--event", "ev1", "--kind", "ack"]);
-      assert.equal(actual.status, "handled", `${origin}: ${JSON.stringify(actual)}`);
-      assert.equal(actual.exitCode, 0, origin);
-      assert.equal(lastRow(box.ledger).repo, "team:omega", origin);
-      assert.equal(
-        (lastRow(box.ledger).ref_identity as Record<string, unknown>).namespace,
-        "team:omega",
-        origin,
+    if (process.env.AO_ALLOW_PYTHON !== "0") {
+      withFixture(opts, (box) => {
+        const py = runPython(box, ["--event", "ev1", "--kind", "ack"]);
+        assert.deepEqual([py.status, py.stdout, py.stderr], [0, "action: none\n", ""]);
+        assert.deepEqual(normalizeRow(lastRow(box.ledger)), row);
+      });
+    }
+  });
+}
+
+await test("NP-3: the CLI reports an IPv6 origin with Python disabled", () => {
+  withFixture({ origin: "ssh://git@[::1]/org/omega.git" }, (box) => {
+    const run = spawnSync(
+      process.execPath,
+      [tsEntry, "report", "--event", "ev1", "--kind", "ack"],
+      {
+        cwd: box.work,
+        env: { ...box.env, AO_ENGINE: "ts", AO_ALLOW_PYTHON: "0" },
+        encoding: "utf8",
+      },
+    );
+    assert.deepEqual([run.status, run.stdout, run.stderr], [0, "action: none\n", ""]);
+    assert.equal(lastRow(box.ledger).repo, "omega");
+  });
+});
+
+await test("NP-3: the CLI refuses an unsafe report lock with Python disabled", () => {
+  withFixture(
+    {
+      setup: (box) => {
+        symlinkSync("missing", `${box.ledger}.reports.lock`);
+        return undefined;
+      },
+    },
+    (box) => {
+      const before = tree(box.base);
+      const run = spawnSync(
+        process.execPath,
+        [tsEntry, "report", "--event", "ev1", "--kind", "ack"],
+        {
+          cwd: box.work,
+          env: { ...box.env, AO_ENGINE: "ts", AO_ALLOW_PYTHON: "0" },
+          encoding: "utf8",
+        },
       );
-    });
-  }
-  // Round-2 R1: WHATWG URL divergences defer pre-write with zero files created.
-  const urlDeferred: string[] = [
-    "https://forge.example\\omega.git",
-    "https://forge.example\\org\\omega.git",
-    "http:////omega.git",
-    "ws:////omega.git",
-    "ftp:////omega.git",
-    "https://////omega",
-    "https://forge.example/org/x%2Fy/..",
-    "https://forge.example/org/%2e%2e",
-    "https://forge.example/org/a/../b",
-    "ssh://forge.example/org/x%2Fy/..",
-    "file:///C:/..",
-    "file:///C|",
-    "file:///C|/",
-    "file:///c|?q",
-    "https://forge.example/omega.git\x01",
-  ];
-  for (const origin of urlDeferred) {
-    withFixture({ origin, workName: "work" }, (box) => {
-      const actual = runNative(box, ["--event", "ev1", "--kind", "ack"]);
-      assert.equal(actual.status, "defer", `${JSON.stringify(origin)}: ${JSON.stringify(actual)}`);
-      assert.equal(existsSync(box.ledger), false, JSON.stringify(origin));
-      assert.equal(existsSync(`${box.ledger}.reports.lock`), false, JSON.stringify(origin));
-    });
-  }
+      assert.deepEqual(
+        [run.status, run.stdout, run.stderr],
+        [
+          1,
+          "error: the report lock is unsafe or not writable\naction: restore ledger access to record this reporting event\n",
+          "",
+        ],
+      );
+      assert.deepEqual(tree(box.base), before);
+    },
+  );
 });
 
 await test("O10 R2: declared and derived repo names match Python validation", () => {
@@ -369,7 +455,30 @@ await test("O10 R2: declared and derived repo names match Python validation", ()
   });
 });
 
-await test("O10 R3: unreadable policy (directory or chmod 0) defers without writing", () => {
+const largePolicyPrefix = `# ${"x".repeat(1024 * 1024)}\n`;
+for (const [file, policy, repo] of [
+  ["AGENTS.md", "", "proj"],
+  ["AGENTS.md", "## Orchestration\n- Repo-name: large-agents\n", "large-agents"],
+  [".agents/orchestration.md", "- Repo-name: large-policy\n", "large-policy"],
+] as const) {
+  await test(`NP-3: oversized ${file} records under ${repo}`, () => {
+    const opts = { files: { [file]: largePolicyPrefix + policy } };
+    let expected: Record<string, unknown> | undefined;
+    if (process.env.AO_ALLOW_PYTHON !== "0") {
+      withFixture(opts, (box) => {
+        const py = runPython(box, ["--event", "ev1", "--kind", "ack"]);
+        assert.deepEqual([py.status, py.stdout, py.stderr], [0, "action: none\n", ""]);
+        expected = normalizeRow(lastRow(box.ledger));
+      });
+    }
+    withFixture(opts, (box) => {
+      const actual = assertNativeAck(box, repo);
+      if (expected !== undefined) assert.deepEqual(actual, expected);
+    });
+  });
+}
+
+await test("NP-3: unreadable policy (directory or chmod 0) fails closed without writing", () => {
   withFixture(
     {
       setup: (box) => {
@@ -379,9 +488,19 @@ await test("O10 R3: unreadable policy (directory or chmod 0) defers without writ
     },
     (box) => {
       const actual = runNative(box, ["--event", "ev1", "--kind", "ack"]);
-      assert.equal(actual.status, "defer", JSON.stringify(actual));
-      assert.equal(actual.reason, "repository policy needs Python");
-      assert.equal(existsSync(box.ledger), false);
+      assert.deepEqual(actual, {
+        status: "handled",
+        exitCode: 1,
+        stdout:
+          "error: cannot read the repository policy\naction: restore access to the repository policy and rerun report\n",
+        stderr: "",
+      });
+      assert.deepEqual(readdirSync(box.home), []);
+      if (process.env.AO_ALLOW_PYTHON !== "0") {
+        const py = runPython(box, ["--event", "ev1", "--kind", "ack"]);
+        assert.equal(py.status, 1, py.stdout + py.stderr);
+        assert.deepEqual(readdirSync(box.home), []);
+      }
     },
   );
   withFixture(
@@ -395,9 +514,19 @@ await test("O10 R3: unreadable policy (directory or chmod 0) defers without writ
     },
     (box) => {
       const actual = runNative(box, ["--event", "ev1", "--kind", "ack"]);
-      assert.equal(actual.status, "defer", JSON.stringify(actual));
-      assert.equal(actual.reason, "repository policy needs Python");
-      assert.equal(existsSync(box.ledger), false);
+      assert.deepEqual(actual, {
+        status: "handled",
+        exitCode: 1,
+        stdout:
+          "error: cannot read the repository policy\naction: restore access to the repository policy and rerun report\n",
+        stderr: "",
+      });
+      assert.deepEqual(readdirSync(box.home), []);
+      if (process.env.AO_ALLOW_PYTHON !== "0") {
+        const py = runPython(box, ["--event", "ev1", "--kind", "ack"]);
+        assert.equal(py.status, 1, py.stdout + py.stderr);
+        assert.deepEqual(readdirSync(box.home), []);
+      }
     },
   );
 });
@@ -1087,21 +1216,6 @@ if (process.env.AO_ALLOW_PYTHON !== "0") {
       (_, i) => `{"event":"report","repo":"other","ref":"pad-${i}"}\n`,
     ).join("");
     const deferCases: Array<[string, FixtureOpts, string[]]> = [
-      [
-        "R1 file:///C|",
-        { origin: "file:///C|", workName: "work" },
-        ["--event", "ev1", "--kind", "ack"],
-      ],
-      [
-        "R1 file:///C|/",
-        { origin: "file:///C|/", workName: "work" },
-        ["--event", "ev1", "--kind", "ack"],
-      ],
-      [
-        "R1 file:///c|?q",
-        { origin: "file:///c|?q", workName: "work" },
-        ["--event", "ev1", "--kind", "ack"],
-      ],
       [
         "R5 dup + c3 tail (no LF)",
         {

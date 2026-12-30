@@ -66,7 +66,9 @@ function queue({ statuses = [], fail, pulls = [pull(5)], wal }: Setup = {}) {
   const github: CliDeps["github"] = {
     pullStatusRest: () => assert.fail("unexpected status read"),
     failureCommentsRest: () => assert.fail("unexpected failure comment read"),
-    pullRest: (n) => Promise.resolve(pulls.find((p) => p.number === n) ?? pull(n)),
+    postStatus: () => Promise.resolve(null),
+    pullRest: (n) =>
+      Promise.resolve({ ...(pulls.find((p) => p.number === n) ?? pull(n)), baseSha: HEAD }),
     unresolvedThreadCount: () => Promise.resolve(0),
     queuedAtRest: () => Promise.resolve(1),
     openPullsRest: () => {
@@ -80,7 +82,13 @@ function queue({ statuses = [], fail, pulls = [pull(5)], wal }: Setup = {}) {
     ...restStubs,
   };
   const readState = wal === undefined ? undefined : () => wal;
-  const deps = { github, repo: "o/r", readState, out: (line: string) => void lines.push(line) };
+  const deps = {
+    runCheck: () => "b".repeat(40),
+    github,
+    repo: "o/r",
+    readState,
+    out: (line: string) => void lines.push(line),
+  };
   return {
     run: (...argv: string[]) => runCli(argv, deps),
     requests,

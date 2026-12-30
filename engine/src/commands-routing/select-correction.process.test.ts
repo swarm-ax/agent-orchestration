@@ -61,6 +61,7 @@ type Example = {
   foreign?: readonly ForeignEvent[];
   final?: "open" | "absent";
   floor?: boolean;
+  divergedTarget?: boolean;
   extra?: string[];
   reason?: string;
   marker?: string;
@@ -69,7 +70,9 @@ type Example = {
   rounds?: "complete" | "fix" | "other" | "bad-target" | "empty";
   snapshot?: "prior" | "broken" | "current" | "invalid";
   snapshotExtra?: Record<string, unknown>;
-  rows?: Record<string, unknown>[];
+  rows?:
+    | Record<string, unknown>[]
+    | ((base: string, head: string, fork: string) => Record<string, unknown>[]);
 };
 
 function checkout(b: Box, spec: Example) {
@@ -88,7 +91,13 @@ function checkout(b: Box, spec: Example) {
   if (spec.rounds === "empty") git(b, "commit", "--allow-empty", "-qm", "unchanged patch");
   const head = spec.rounds === "empty" ? git(b, "rev-parse", "HEAD") : commit("src/code", "change");
   git(b, "checkout", "-q", "feature");
-  git(b, "update-ref", "refs/remotes/origin/main", first);
+  let tip = first;
+  if (spec.divergedTarget === true) {
+    git(b, "checkout", "-qb", "target", first);
+    tip = commit("target", "independent target change");
+    git(b, "checkout", "-q", "feature");
+  }
+  git(b, "update-ref", "refs/remotes/origin/main", tip);
   git(b, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
   return { base: first, head, fork };
 }
@@ -142,7 +151,9 @@ function initialLedger(spec: Example, base: string, head: string, fork: string) 
   const foreign = (spec.foreign ?? []).map(foreignLine).join("");
   return (
     foreign +
-    (spec.rows ?? []).map(jsonLine).join("") +
+    (typeof spec.rows === "function" ? spec.rows(base, head, fork) : (spec.rows ?? []))
+      .map(jsonLine)
+      .join("") +
     rounds +
     (spec.final === "open" ? jsonLine(cap) : "")
   );
@@ -354,11 +365,10 @@ const reservationCases: Example[] = [
     marker: "restore version 1 review-cap snapshots",
   },
   {
-    name: "existing slot needs its stored fields",
+    name: "existing slot keeps its stored fields",
     rounds: "complete",
     snapshot: "current",
     final: "open",
-    reason: "final review correction policy",
   },
   {
     name: "scoped correction",
@@ -373,7 +383,6 @@ const reservationCases: Example[] = [
     final: "absent",
     floor: true,
     exit: 3,
-    reason: "final review correction policy",
   },
   { name: "same tree with a new commit", rounds: "empty", final: "absent" },
   {
@@ -423,10 +432,36 @@ const reservationCases: Example[] = [
     reason: "invalid cap identity",
   },
   {
-    name: "correction defers alternate authors",
+    name: "correction uses the historical author when the current author differs",
     rounds: "other",
     final: "absent",
-    reason: "final review correction policy",
+  },
+  {
+    name: "target advanced independently of the reviewed branch",
+    divergedTarget: true,
+    rounds: "fix",
+    snapshot: "prior",
+    final: "open",
+  },
+  {
+    name: "scope author blocks the remaining offer after provider exclusions",
+    rounds: "fix",
+    policy: '- Review-options: {"post_cap_fix_review":"once","cross_family_high_risk":"strict"}\n',
+    extra: ["--risk", "high", "--exclude-provider", "claude"],
+    rows: (_base, head, fork) => [
+      {
+        event: "implementation",
+        repo: "orchard",
+        ref,
+        ref_identity: provenRound(0).ref_identity,
+        base: fork,
+        head,
+        role: "implementer",
+        model: "gpt-6-2-sol",
+      },
+    ],
+    exit: 3,
+    marker: "save offers including an independent reviewer",
   },
   {
     name: "correction target race",

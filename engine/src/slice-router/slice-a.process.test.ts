@@ -30,6 +30,7 @@ type Case = {
   /** Run `git init` in `work` first. */
   git?: boolean;
   defers?: boolean;
+  refusal?: string;
   oracleWrites?: boolean;
 };
 
@@ -98,10 +99,10 @@ const cases: Case[] = [
     defers: true,
   },
   {
-    name: "defer user hold writes the ledger",
+    name: "user hold refuses an unknown need without an assets file",
     command: "defer",
     args: ["--ref", "X", "--user-hold", "--needs", "provider:a/b"],
-    defers: true,
+    refusal: "error: unknown target 'b' in --needs",
   },
   {
     name: "an escalation decision is recorded",
@@ -258,6 +259,10 @@ for (const spec of cases) {
       assert.equal(actual.stdout, expected.stdout);
       assert.equal(actual.stderr, expected.stderr);
       assert.equal(actual.exitCode, expected.status);
+      if (spec.refusal !== undefined) {
+        assert.equal(actual.exitCode, 1);
+        assert.ok(actual.stdout.startsWith(spec.refusal), actual.stdout);
+      }
     } finally {
       rmSync(sandbox, { recursive: true, force: true });
     }

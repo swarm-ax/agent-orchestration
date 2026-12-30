@@ -352,7 +352,8 @@ void test("an unresolved checkout defers before creating the gate directory or l
     const ledger = join(dir, "state", "ledger.jsonl");
     const result = landCheckCmd(
       ["--ref", "item-1", "--risk", "low", "--entry", "invalid", "--ledger", ledger],
-      { cwd: dir, env: { HOME: dir } },
+      // A Git variable the engine drops leaves the checkout for Python to resolve.
+      { cwd: dir, env: { HOME: dir, GIT_NAMESPACE: "x" } },
     );
     assert.equal(result.status, "defer");
     assert.deepEqual(readdirSync(dir), [".git"]);
@@ -452,7 +453,7 @@ for (const indexed of [false, true]) {
       assert.equal(result.status, "handled", JSON.stringify(result));
       assert.equal(result.exitCode, 0);
       assert.ok(result.stdout.includes("action: merged at " + SHA_C));
-      assert.equal(result.stdout.includes("note: gate telemetry could not be recorded"), indexed);
+      assert.equal(result.stdout.includes("note: gate telemetry could not be recorded"), false);
     });
   });
 }

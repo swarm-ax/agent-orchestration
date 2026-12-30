@@ -3,7 +3,7 @@ import { deferNow, guarded, type CommandResult } from "../shared/result.ts";
 import { stampOf, type LedgerMutationEnv } from "./common.ts";
 import { logFriction, logRevert } from "./friction.ts";
 import { logAttempt } from "./log-attempt.ts";
-import { refForm } from "./log-item.ts";
+import { refForm, safeRef } from "./log-item.ts";
 import { logCheckout } from "./log-repo.ts";
 import { count } from "./log-row.ts";
 import { applySurfaceRule, SURFACE_RULES } from "./log-rungs.ts";
@@ -29,7 +29,7 @@ const LOG_VALUED: Readonly<Record<string, readonly string[] | null>> = {
   "--model": null,
   "--effort": null,
   "--reviewer": null,
-  "--outcome": ["ok", "rework", "failed", "quota", "stall"],
+  "--outcome": ["ok", "rework", "failed", "quota", "stall", "incomplete", "blocked-design"],
   "--findings": null,
   "--unflagged": null,
   "--role": ["implementer", "reviewer", "orchestrator"],
@@ -44,9 +44,16 @@ const LOG_VALUED: Readonly<Record<string, readonly string[] | null>> = {
   "--requested": null,
   "--surface-rule": SURFACE_RULES,
   "--ledger": null,
+  "--catalog": null,
   "--component": null,
 };
-const LOG_SWITCHES: readonly string[] = ["--ui", "--provisional", "--unlinked"];
+const LOG_SWITCHES: readonly string[] = [
+  "--ui",
+  "--provisional",
+  "--unlinked",
+  "--handback",
+  "--full",
+];
 const LOG: Spec = {
   command: "log",
   valued: LOG_VALUED,
@@ -84,13 +91,25 @@ export function runLogMutation(argv: readonly string[], env: LedgerMutationEnv):
     checkEventFlags(flags, env, event);
     const checked = logCheckout(text(flags, "--repo-dir"), env);
     const ref = text(flags, "--ref");
+    if (
+      flags.has("--full") &&
+      (!["select", "complete"].includes(event) ||
+        (ref !== "" && (!safeRef(ref) || !flags.has("--repo"))))
+    )
+      deferNow("full attempt details need Python");
     if (event === "friction") return logFriction(flags, env, checked, refForm(flags, event, ref));
     if (checked === undefined) {
       stampOf(flags, env);
       return refuse("pass an existing checkout with --repo-dir");
     }
+    if (
+      flags.has("--handback") &&
+      (event !== "complete" || text(flags, "--role") !== "orchestrator" || !ref || !outcome)
+    ) {
+      deferNow("handback validation order");
+    }
     const forge = refForm(flags, event, ref);
-    if (event === "revert") return logRevert(flags, env, checked.root);
+    if (event === "revert") return logRevert(flags, env, checked, forge);
     const attempt = applySurfaceRule(flags, env, event);
     return logAttempt(attempt, env, checked, event, ref, forge);
   });

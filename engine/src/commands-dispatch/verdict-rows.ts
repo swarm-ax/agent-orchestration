@@ -25,6 +25,8 @@ export type Plan = {
   claim?: Row | undefined;
   /** Why the slot refuses this dispatch, answered under the reviews lock. */
   stop?: Stop | undefined;
+  /** The turn already holds its corrected-cycle reservation: Python records no check row. */
+  replayed?: boolean | undefined;
   /** The reader whose identity comparison produces an advisory and marks both rows. */
   shadow: "cap" | "dispatch" | undefined;
   /** Set when replaying a receipt already bound to this turn. */
@@ -53,6 +55,10 @@ export function markShadow(
     ["shadow", mark.shadow],
   ]);
   row.set("ref_shadow", [shadow]);
+}
+
+export function inheritLegacyCapIdentity(claim: Map<string, PyJson>): void {
+  if (!claim.has("ref_identity")) claim.set("ref_identity", rowToPyObject(unverified("")));
 }
 
 /** Built on the parsed receipt, so that its floats stay floats. */

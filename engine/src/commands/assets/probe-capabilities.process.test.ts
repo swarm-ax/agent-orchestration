@@ -15,7 +15,7 @@ import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { pythonRegex } from "../../parity/regex.ts";
-import { runProbeCapabilities } from "./entry.ts";
+import { runProbeCapabilities, runProbeCommand } from "./entry.ts";
 
 const ORCH = fileURLToPath(
   new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url),
@@ -230,21 +230,27 @@ void test("handles absent, unreadable, and invalid UTF-8 ledger evidence", (t) =
   );
 });
 
-void test("defers unsupported flags before any writes", (t) => {
+const ARGUMENT_REFUSAL = {
+  status: "handled",
+  exitCode: 2,
+  stdout: "",
+  stderr:
+    "error: invalid probe --capabilities arguments\naction: check the arguments and rerun probe --capabilities\n",
+};
+
+void test("refuses invalid flags before any writes while deferring supported options", (t) => {
   const input = fixture(t, EMPTY_ASSETS);
   for (const flag of ["--as-of", "--window"]) {
     const args = ["--capabilities", "--assets", "assets.yaml", flag, NOW];
     const expected = python(args, input);
     assert.equal(expected.exitCode, 2);
     assert.match(expected.stderr, pythonRegex(String.raw`unrecognized arguments`));
-    assert.equal(native(args, input).status, "defer");
+    assert.deepEqual(native(args, input), ARGUMENT_REFUSAL);
   }
   for (const flags of [
     ["--init"],
     ["--fresh"],
     ["--provider", "pool-a"],
-    ["--now"],
-    ["--capabilities=false"],
     ["--avail", "pool-a:model"],
   ]) {
     assert.equal(
@@ -252,6 +258,52 @@ void test("defers unsupported flags before any writes", (t) => {
       "defer",
     );
   }
+  const before = snapshot(input.cwd);
+  assert.deepEqual(runProbeCommand(["--capabilities", "--unknown"], input), ARGUMENT_REFUSAL);
+  assert.deepEqual(snapshot(input.cwd), before);
+});
+
+void test("probe argument refusals agree with the isolated Python oracle", (t) => {
+  const input = fixture(t, EMPTY_ASSETS);
+  input.env.AGENT_ORCHESTRATION_ASSETS = join(input.cwd, "assets.yaml");
+  for (const [flags, exit] of [
+    [["--capabilities=true"], 2],
+    [["--capabilities=false"], 2],
+    [["--capabilities", "--full=true"], 2],
+    [["--capabilities", "--unknown"], 2],
+    [["--capabilities", "unexpected"], 2],
+    [["--capabilities", "--now"], 2],
+    [["--capabilities", "--assets="], 1],
+    [["--capabilities", "--assets", " "], 1],
+    [["--capabilities", "--ledger="], 1],
+    [["--capabilities", "--ledger", " "], 1],
+    [["--capabilities", "--available=true"], 0],
+    [["--capabilities", "--idempotency-key", "abc123"], 0],
+    [["--capabilities", "--idempotency-key=abc123"], 0],
+    [["--capabilities", "--idempotency-k", "abc123"], 0],
+    [["--cap", "--capabilities"], 0],
+    [["--capabilities", "--full", "--full"], 0],
+    [["--capabilities", "--capabilities"], 0],
+    [["--capabilities", "--assets", "assets.yaml", "--assets", "assets.yaml"], 0],
+    [["--capabilities", "--unknown", "--help"], 0],
+    [["--capabilities", "unexpected", "--he"], 0],
+    [["--capabilities", "--unknown", "-hh"], 0],
+  ] as const) {
+    const label = JSON.stringify(flags);
+    const expected = python(flags, input);
+    assert.equal(expected.exitCode, exit, label + expected.stdout + expected.stderr);
+    const before = snapshot(input.cwd);
+    const result = runProbeCommand(flags, input);
+    assert.deepEqual(snapshot(input.cwd), before, label);
+    if (exit === 2) {
+      assert.ok(expected.stderr.includes("error:"), label);
+      assert.deepEqual(result, ARGUMENT_REFUSAL, label);
+    } else {
+      assert.equal(result.status, "defer", label);
+    }
+  }
+  assert.equal(python(["--cap"], input).exitCode, 0);
+  assert.equal(runProbeCommand(["--cap"], input).status, "defer");
 });
 
 void test("defers unsupported state and ledger layouts before any writes", (t) => {
@@ -345,7 +397,7 @@ for (const [variable, defaultDir, file, content] of [
 
 for (const flag of ["--assets", "--ledger"]) {
   for (const value of ["", "   ", "\u0085"]) {
-    void test(`defers ${flag} with blank value of length ${value.length}`, (t) => {
+    void test(`defers ${flag} with blank value of length ${value.length} to Python`, (t) => {
       const input = fixture(t, EMPTY_ASSETS);
       input.env.AGENT_ORCHESTRATION_ASSETS = "assets.yaml";
       if (flag === "--assets" && value !== "") writeFileSync(join(input.cwd, value), EMPTY_ASSETS);

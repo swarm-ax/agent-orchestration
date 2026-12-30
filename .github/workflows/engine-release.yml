@@ -130,6 +130,7 @@ jobs:
       sha: ${{ needs.check.outputs.sha }}
       source_hash: ${{ needs.check.outputs.source_hash }}
       manifest: false
+      restore_cache: false
 
   # Both ways meet here. `!cancelled()` lets the job run when the builds were skipped.
   assemble:

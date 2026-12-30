@@ -15,7 +15,9 @@ import {
   metric,
   rowsOf,
   stampOf,
+  validRunId,
   tryStampOf,
+  type Instant,
   type Obj,
   type Observation,
   type RecordEvidence,
@@ -24,22 +26,30 @@ import {
   MAPPED_USAGE_SPOOL_BYTES,
   MappedUsageSpool,
   stampInWindow,
+  stampBeforeOrEq,
   type AttrFn,
   type MapFromEvidence,
   type SessionWindow,
   type ThreadAttr,
 } from "./usage-store.ts";
 
-export { floatRepr, tryStampOf } from "./usage-codex.ts";
+export { importAntigravity } from "./usage-antigravity.ts";
+export { floatRepr, tryStampOf, stampOf, validRunId, type Instant } from "./usage-codex.ts";
 
-export type SessionRow = {
+type SessionRow = {
   key: string;
   body: Record<string, unknown>;
   usedMapping?: boolean;
   isUnknown?: boolean;
 };
 export type Source = "claude" | "codex";
-export type Capture = { source: Source; root: string; limit: number; assets: string };
+export type Capture = {
+  source: Source;
+  root: string;
+  limit: number;
+  assets: string;
+  since?: Instant | undefined;
+};
 const METRICS = words(
   "input_tokens output_tokens cached_input_tokens cache_write_input_tokens duration_ms context_input_tokens context_cached_input_tokens",
 );
@@ -48,7 +58,6 @@ const COUNTERS = words(
 );
 const ASCII = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
 const ID = pythonRegex(String.raw`^[A-Za-z0-9._:-]{1,200}\Z`);
-const RUN = pythonRegex(String.raw`^[A-Za-z0-9._:/-]{1,200}\Z`);
 const MODEL = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,199}\Z`);
 /** The YAML reader folds `1234.0` into an integer, unlike Python: only `: 1234` on one line passes. */
 const ODD_WINDOW = pythonRegex(
@@ -244,7 +253,12 @@ function entryOf(
   usedMapping = false,
   thread?: unknown,
 ): SessionRow {
-  const role = attr?.role ?? "unknown";
+  const role =
+    attr?.role !== undefined && attr.role !== "unknown"
+      ? attr.role
+      : seen.orchestrator === true && seen.sidechain !== true
+        ? "orchestrator"
+        : "unknown";
   const ref = attr?.ref;
   const model = typeof seen.model === "string" && MODEL.test(seen.model) ? seen.model : undefined;
   const usage = buildUsage(seen, model, lookup);
@@ -335,23 +349,43 @@ function readSession(path: string, limit: number): Buffer {
   }
 }
 
-/** Every row the sessions under `root` hold, in capture order, and how many have no usable ID. */
-export function sessionRows(capture: Capture): { rows: SessionRow[]; invalid: number } {
+type Skipped = { invalid: number; undated: number };
+export type Captured = Skipped & { rows: SessionRow[] };
+
+// Python checks IDs before timestamps. For mapped capture the entire transcript must
+// contribute matching evidence, even when only recent observations reach the ledger.
+function includeObservation(
+  seen: Observation,
+  since: Instant | undefined,
+  counts: Skipped,
+): seen is Observation & { run: string } {
+  if (!validRunId(seen.run)) {
+    counts.invalid++;
+    return false;
+  }
+  if (since === undefined) return true;
+  const ended = stampOf(seen.ended);
+  if (ended === undefined) {
+    counts.undated++;
+    return false;
+  }
+  return stampBeforeOrEq(since, ended);
+}
+
+export function sessionRows(capture: Capture): Captured {
   const { source, root, limit, assets } = capture;
   const claude = source === "claude";
   const lookup = lookupIn(assets);
   const rows: SessionRow[] = [];
-  let invalid = 0;
+  const counts = { invalid: 0, undated: 0 };
   for (const path of sessionFiles(root, claude ? "" : "rollout-")) {
     const read = rowsOf(readSession(path, limit));
     for (const seen of claude ? claudeRequests(read) : codexTurns(read)) {
-      // A percent-encoded ID may still be valid to Python.
-      if (!claude && seen.run?.includes("%") === true) deferNow("an encoded turn ID needs Python");
-      if (seen.run === undefined || !RUN.test(seen.run)) invalid++;
-      else rows.push(entryOf(source, seen.run, seen, lookup));
+      if (includeObservation(seen, capture.since, counts))
+        rows.push(entryOf(source, seen.run, seen, lookup));
     }
   }
-  return { rows, invalid };
+  return { rows, ...counts };
 }
 
 function resolveMappedAttr(
@@ -460,7 +494,7 @@ export function mappedSessionRows(
   mappedAttr: AttrFn,
   spoolMaxBytes = MAPPED_USAGE_SPOOL_BYTES,
   evidence?: MapFromEvidence,
-): { rows: SessionRow[]; invalid: number } {
+): Captured {
   const { source, root, limit, assets } = capture;
   const claude = source === "claude";
   const lookup = lookupIn(assets);
@@ -473,12 +507,10 @@ export function mappedSessionRows(
           recordWindowMatch(evidence, matches, occupied, session, cwd, model, when)
       : undefined;
   try {
-    let invalid = 0;
+    const counts = { invalid: 0, undated: 0 };
     for (const path of sessionFiles(root, claude ? "" : "rollout-")) {
       const read = rowsOf(readSession(path, limit));
       for (const seen of claude ? claudeRequests(read, record) : codexTurns(read, record)) {
-        if (!claude && seen.run?.includes("%") === true)
-          deferNow("an encoded turn ID needs Python");
         spool.write(seen);
       }
     }
@@ -487,10 +519,7 @@ export function mappedSessionRows(
     const rows: SessionRow[] = [];
     for (const line of spool.readLines()) {
       const seen = JSON.parse(line) as Observation;
-      if (seen.run === undefined || !RUN.test(seen.run)) {
-        invalid++;
-        continue;
-      }
+      if (!includeObservation(seen, capture.since, counts)) continue;
       const { attr, usedMapping, alias } = resolveMappedAttr(
         source,
         seen,
@@ -500,7 +529,7 @@ export function mappedSessionRows(
       );
       rows.push(entryOf(source, seen.run, seen, lookup, attr, usedMapping, alias));
     }
-    return { rows, invalid };
+    return { rows, ...counts };
   } finally {
     spool.close();
   }

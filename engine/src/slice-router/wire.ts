@@ -2,8 +2,8 @@
 // Hybrid samples write-free forms for comparison and uses the engine answer for proven forms.
 import { writeSync } from "node:fs";
 
-import type { ReadBytes } from "../core/entry.ts";
 import { captureDispatch, type Captured } from "../dispatcher.ts";
+import { splitLeadingHarness } from "./bridge-discovery.ts";
 import { deferHealthNote, failureNote, discoveryOutput, deferredRefusal } from "./failure-note.ts";
 import {
   LockMeter,
@@ -32,7 +32,9 @@ import {
   optedIn,
   readFile,
   routeContext,
+  usageBeforeConfig,
   wireAssets,
+  type ReadBytes,
 } from "./wire-assets.ts";
 import { resetWrite, writeGuard } from "./wrote.ts";
 
@@ -50,6 +52,7 @@ export type Dispatch = (
   command: string,
   argv: readonly string[],
   ctx: { route: RouteContext; cwd: string; assetsPath?: string },
+  policyHarness?: string,
 ) => Dispatched;
 /** A followed command's hook: Python's exit code once it ran, or `undefined` before it runs. */
 export type Follow = (
@@ -133,6 +136,7 @@ interface Call {
   env: Env;
   cwd: string;
   assetsPath?: string;
+  policyHarness?: string | undefined;
   answers: boolean;
   shadow: boolean;
   /** Why the call is Python's when the engine may not answer it. */
@@ -145,14 +149,14 @@ interface Call {
 async function timed(
   options: WireOptions,
   [command = "", ...argv]: readonly string[],
-  { route, cwd, assetsPath, answers }: Call,
+  { route, cwd, assetsPath, policyHarness, answers }: Call,
 ): Promise<{ result: Dispatched; ms: number } | undefined> {
   try {
     const dispatch = await options.load(command, argv);
     const before = Date.now();
     resetHandlerError();
     const context = assetsPath === undefined ? { route, cwd } : { route, cwd, assetsPath };
-    const result = dispatch(command, argv, context);
+    const result = dispatch(command, argv, context, policyHarness);
     return { result, ms: Date.now() - before };
   } catch (error) {
     // A form the engine only compares must not fail with it.
@@ -389,10 +393,20 @@ function warnStaleOverride(warnings: readonly string[], options: WireOptions): v
     write(options.stderr, process.stderr, `warning: ${WORKTREES_OVERRIDE}\n`);
 }
 
-async function withoutPython(argv: readonly string[], options: WireOptions): Promise<number> {
+function policyInvocation(argv: readonly string[]): { argv: readonly string[]; harness?: string } {
+  const [flag, value, command] = argv;
+  if (flag?.startsWith("--harness=") === true && value === "policy")
+    return { argv: argv.slice(1), harness: flag.slice("--harness=".length) };
+  if (flag === "--harness" && value !== undefined && !value.startsWith("-") && command === "policy")
+    return { argv: argv.slice(2), harness: value };
+  return { argv };
+}
+
+async function withoutPython(original: readonly string[], options: WireOptions): Promise<number> {
+  const { argv, harness } = policyInvocation(original);
   const env = options.env ?? process.env;
   const cwd = options.cwd ?? process.cwd();
-  const encoding = encodingProblem(argv, env);
+  const encoding = encodingProblem(original, env);
   if (encoding !== undefined) return refuse(options, encoding);
   if (env.AO_ENGINE === "python") return refuse(options, pythonRefusal(options));
   const help = helpWithoutPython(argv);
@@ -401,7 +415,17 @@ async function withoutPython(argv: readonly string[], options: WireOptions): Pro
     return 0;
   }
   const path = knownAssetsPath(env);
-  const loaded = wireAssets(path, options.read ?? readFile);
+  const read = options.read ?? readFile;
+  const { cmd, subArgv, globalHarness } = splitLeadingHarness(argv);
+  const usageEnv =
+    globalHarness === undefined ? env : { ...env, AGENT_ORCHESTRATION_HARNESS: globalHarness };
+  const pre = usageBeforeConfig(cmd ?? "", subArgv, usageEnv, cwd, path ?? "", read);
+  if (pre?.status === "handled") {
+    write(options.stdout, process.stdout, pre.stdout);
+    write(options.stderr, process.stderr, pre.stderr);
+    return pre.exitCode;
+  }
+  const loaded = wireAssets(path, read);
   if ("error" in loaded) return refuse(options, loaded.error);
   const route = routeContext(loaded.assets, env, options);
   const chosen = routeCommand(argv[0] ?? "", route);
@@ -411,6 +435,7 @@ async function withoutPython(argv: readonly string[], options: WireOptions): Pro
     route,
     env,
     cwd,
+    policyHarness: harness,
     answers: true,
     shadow: false,
     held: "",

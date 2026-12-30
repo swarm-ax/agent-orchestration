@@ -9,10 +9,10 @@ import { test } from "node:test";
 
 import fc from "fast-check";
 
+import { answer, git, scratch } from "../../../tooling/process-fixtures/review-inputs.fixture.ts";
 import { checkoutGit } from "../../review-pack/hermetic-git.ts";
 import { reviewCheckoutRef, reviewFixCommand } from "./entry.ts";
 import type { FixSpec } from "./entry.ts";
-import { answer, git, scratch } from "./inputs-harness.process.test.ts";
 import { python } from "./turn-harness.process.test.ts";
 
 const body = String.raw`
@@ -146,6 +146,8 @@ void test("the checkout ref matches _review_checkout_ref over real fetch remotes
         "a.b/c#4",
         "x y",
         "github.com/o/r#05",
+        "",
+        " \u3000",
       ),
       inside: fc.boolean(),
     });

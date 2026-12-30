@@ -5,6 +5,7 @@
 import { isWholeDecimal, parseAssets, preference } from "../../core/assets.ts";
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { validHygienePaths } from "./hygiene-delta.ts";
 import type { ReviewOptions } from "./outcome.ts";
 import { isMap, truthy, type Row } from "./projection.ts";
 import { Defer } from "./report-text.ts";
@@ -66,8 +67,9 @@ const harnessScopes: Check = (value) => {
   return true;
 };
 
-/** `_PROCESS_MAPS["Review-options"]` but for the glob options, whose checks are not ported. */
+/** `_PROCESS_MAPS["Review-options"]` except hygiene_paths. */
 export const REVIEW_OPTION_CHECKS: Readonly<Record<string, Check>> = {
+  auto_activating_exclude: validHygienePaths,
   max_rounds: positive,
   stop_on_regression: flag,
   post_cap_fix_review: oneOf("never", "once"),

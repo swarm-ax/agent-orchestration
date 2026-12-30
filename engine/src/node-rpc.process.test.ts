@@ -29,7 +29,7 @@ import {
 
 const cli = fileURLToPath(new URL("./cli.ts", import.meta.url));
 const query = { jsonrpc: "2.0", method: "query", id: 1, params: { command: "severity" } };
-const isolated = { AO_ENGINE: "ts", PATH: home };
+const isolated = { AO_ENGINE: undefined, PATH: home };
 const mutation = { ...log(), params: { command: "log", argv: flags } };
 
 function run(input: string | Buffer, env: NodeJS.ProcessEnv = {}) {
@@ -47,6 +47,7 @@ function run(input: string | Buffer, env: NodeJS.ProcessEnv = {}) {
     ...options,
     env: {
       ...options.env,
+      AO_ENGINE: "python",
       XDG_RUNTIME_DIR: home,
       NODE_OPTIONS: alone ? "--preserve-symlinks --preserve-symlinks-main" : "",
       ...env,
@@ -83,15 +84,25 @@ void test("direct Node RPC preserves single-document framing, ids and silent not
   assert.equal(effects(), 0);
 });
 
-void test("Python stays default, including config-only TS and caller and argument pins", () => {
+void test("TS is the default, and environment, config and argument pins select Python", () => {
   const input = JSON.stringify(query);
   const unavailable = run(input, { PATH: home });
   assert.equal(unavailable.status, 1);
   assert.ok(unavailable.stdout.includes("Cannot start Python dispatcher"));
-  for (const AO_ENGINE of ["python", "hybrid"])
+  const answer = run(input);
+  for (const AO_ENGINE of [undefined, "", "ts"])
+    assert.deepEqual(run(input, { PATH: home, AO_ENGINE }), answer);
+  for (const AO_ENGINE of ["hybrid", "TS"])
     assert.deepEqual(run(input, { PATH: home, AO_ENGINE }), unavailable);
+  for (const AO_ENGINE of [undefined, "ts"])
+    assert.deepEqual(
+      run(input, { PATH: home, AO_ENGINE, AO_DAEMON_BACKEND: "python" }),
+      unavailable,
+    );
+  writeFileSync(assets, "preferences:\n  runtime:\n    engine: hybrid\n");
+  assert.deepEqual(run(input, isolated), unavailable);
   writeFileSync(assets, "preferences:\n  runtime:\n    engine: ts\n");
-  assert.deepEqual(run(input, { PATH: home }), unavailable);
+  assert.deepEqual(run(input, isolated), answer);
   const config = "preferences:\n  runtime:\n    engine: python\n";
   writeFileSync(join(cwd, "pin.yaml"), config);
   for (const argv of [["--assets", "pin.yaml"], ["--assets=pin.yaml"]])

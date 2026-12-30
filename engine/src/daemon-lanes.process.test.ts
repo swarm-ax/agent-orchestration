@@ -75,6 +75,8 @@ if sys.argv[1:2] == ["--serve"]:
 
 function setupFake(t: test.TestContext) {
   const ctx = isolate(t);
+  // Short budgets here cover the Python worker alone, not a TypeScript worker that defers first.
+  process.env.AO_DAEMON_BACKEND = "python";
   writeFileSync(
     ctx.dir + "/assets.yaml",
     "preferences:\n  daemon:\n    mode: on\n    idle_exit_seconds: 60\n",
@@ -530,7 +532,7 @@ for line in sys.stdin.buffer:
     print(json.dumps({"jsonrpc": "2.0", "id": req.get("id"), "result": {"status": 0, "stdout": f"py:{os.getpid()}:{cmd}", "stderr": ""}}, separators=(",", ":")), flush=True)
 `,
   );
-  const code = `import { daemon } from ${JSON.stringify(dir + "/engine/src/daemon.ts")}; process.exitCode = await daemon("60", undefined, "ts");`;
+  const code = `import { daemon } from ${JSON.stringify(dir + "/engine/src/daemon.ts")}; process.exitCode = await daemon("60");`;
   const child = Object.assign(
     spawn(process.execPath, ["--input-type=module", "-e", code], {
       stdio: ["ignore", "pipe", "pipe"],

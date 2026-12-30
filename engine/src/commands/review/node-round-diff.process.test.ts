@@ -174,7 +174,7 @@ function buildArgs(
     };
   }
   if (bucket < 17) {
-    const k = next() % 5;
+    const k = next() % 6;
     const cases = [
       ["--ref", ref, "--result", "clean", "--now", now],
       ["--ref", ref, "--run-id", runId, "--repo-name", "bad/name", "--result", "clean"],
@@ -207,6 +207,7 @@ function buildArgs(
         "--evidence",
         "ev",
       ],
+      ["--ref", ref, "--run-id", runId, "--result", "clean", "--adjudicate"],
     ];
     return { args: cases[k] as string[], expectDefer: false };
   }
@@ -247,7 +248,6 @@ function buildArgs(
     "ev",
   ];
   const deferred = [
-    ["--ref", ref, "--run-id", runId, "--result", "clean", "--adjudicate"],
     ["--ref", ref, "--cap"],
     [...range, "--dirty"],
   ];

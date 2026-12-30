@@ -335,6 +335,27 @@ compareParity("--skip-incomplete on t3 fails cleanly", enabledFiles, [
   ...NOW,
 ]);
 const enabledWithLedger = { ...enabledFiles, [LEDGER]: "" };
+const since = ["--since", "2026-01-01T00:00:00Z"];
+const mapping = ["--map-from", "t3", "thread.json"];
+for (const args of [
+  since,
+  mapping,
+  [...mapping, ...since],
+  [...mapping, "--skip-incomplete"],
+  [...mapping, "--skip-incomplete", ...since],
+]) {
+  compareParity(
+    `Codex requires --sessions even with Claude projects present (${args.join(" ")})`,
+    {
+      ...enabledWithLedger,
+      "home/.claude/projects/project/session.jsonl": "",
+      "work/thread.json": JSON.stringify({
+        threads: [{ threadId: "thread-a", providerThreadId: "session-a" }],
+      }),
+    },
+    ["--from", "codex", ...NOW, ...args],
+  );
+}
 compareParity("--since on manual fails cleanly", enabledWithLedger, [
   "--from",
   "manual",
@@ -358,6 +379,23 @@ compareParity("--since with --run-id hits bulk conflict", enabledWithLedger, [
   "r1",
   "--since",
   "2026-01-01T00:00:00Z",
+  ...NOW,
+]);
+compareParity("Claude bulk rejects --input before reading it", enabledWithLedger, [
+  "--from",
+  "claude",
+  "--input",
+  "missing.json",
+  ...NOW,
+]);
+compareParity("Codex mapping rejects --input before loading evidence", enabledWithLedger, [
+  "--from",
+  "codex",
+  "--input",
+  "missing.json",
+  "--map-from",
+  "t3",
+  "missing-map.json",
   ...NOW,
 ]);
 compareParity("--from t3 with --sessions fails cleanly", enabledWithLedger, [
@@ -431,16 +469,7 @@ expectDefer("non-safe --quality still defers", enabledFiles, [
   "--quality",
   "rework=9007199254740993",
 ]);
-expectDefer("valid --since on codex still defers", enabledFiles, [
-  "--from",
-  "codex",
-  "--sessions",
-  ".",
-  "--since",
-  "2026-01-01T00:00:00Z",
-  ...NOW,
-]);
-expectDefer("--skip-incomplete with --map-from claude still defers", enabledFiles, [
+expectDefer("missing mapping file with --skip-incomplete", enabledFiles, [
   "--from",
   "claude",
   "--skip-incomplete",
@@ -522,11 +551,12 @@ expectRefDeferMatchesPython(
   U("--re=https://u:p@h/x"),
   { code: 2, stderrIncludes: "advisory: removed URL credentials", ledgerAbsent: LEDGER },
 );
-expectDefer("percent-encoded --refresh-from ID (F2)", enabledFiles, [
-  ...ORCH,
-  "--refresh-from",
-  "manual:a%41",
-]);
+compareParity(
+  "percent-encoded --refresh-from ID",
+  enabledFiles,
+  [...ORCH, "--refresh-from", "manual:a%41"],
+  { path: LEDGER },
+);
 expectDefer("compact ISO --since on codex (F3)", enabledWithLedger, [
   "--from",
   "codex",
@@ -557,3 +587,23 @@ expectDefer(
   { ...enabledFiles, "work/not-a-dir": "x" },
   ["--from", "manual", "--role", "reviewer", "--plans-dir", "not-a-dir", ...NOW],
 );
+
+for (const id of ["a b", "%2525252541", "%20", "%ff", "%", "x".repeat(201), "a\\b"]) {
+  compareParity(`invalid run id ${id.slice(0, 20)}`, enabledFiles, [
+    "--from",
+    "manual",
+    "--run-id",
+    id,
+    "--role",
+    "reviewer",
+    ...NOW,
+  ]);
+}
+compareParity("invalid encoded refresh", enabledFiles, [...ORCH, "--refresh-from", "manual:%20"]);
+compareParity("encoded refresh cannot point to itself", enabledFiles, [
+  ...ORCH,
+  "--run-id",
+  "%41",
+  "--refresh-from",
+  "manual:%41",
+]);

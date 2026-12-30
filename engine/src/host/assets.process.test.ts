@@ -108,6 +108,7 @@ void test("assets outside the modelled shape defer", () => {
     "extra: 1\n",
     "preferences: 1\n",
     "preferences: {plans: {state: github}}\n",
+    "preferences: {ledger: {repo_aliases: [old]}}\n",
     "preferences: {ledger: {repo_aliases: {a: b, b: a}}}\n",
     "preferences: {ledger: {repo_aliases: {a: b, x/a: c}}}\n",
     "providers: [{id: a}, {id: A}]\n",

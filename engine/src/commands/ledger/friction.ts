@@ -1,11 +1,12 @@
 import { text, type Flags } from "../../commands-ledger/argv.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
-import { refIdentity } from "./attempt.ts";
+import { portedRef, refIdentity } from "./attempt.ts";
 import {
   ledgerAt,
   ledgerBeside,
   requireSafeWriteLock,
+  safeAttemptTarget,
   sealParts,
   stampOf,
   writeWithHost,
@@ -14,7 +15,13 @@ import {
 import { cleanLabel, fetchedRepositories, forgeIdentity, type ForgeRef } from "./forge-ref.ts";
 import { categoryRefusal, classify, runField } from "./friction-values.ts";
 import { logAssets, namedLedger, type LogAssets } from "./log-assets.ts";
-import { explicitRepo, logCheckoutRepo, repoOf, type LogCheckout, type Where } from "./log-repo.ts";
+import {
+  explicitRepo,
+  logCheckoutRepo,
+  logNoteRepo,
+  type LogCheckout,
+  type Where,
+} from "./log-repo.ts";
 import { cleanNote, rowLine } from "./note.ts";
 
 const ISSUE_REPO = String.raw`[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+`;
@@ -49,10 +56,12 @@ function append(
   plain: boolean,
   row: (ts: string) => Record<string, unknown>,
   ledger?: string,
+  safe?: LogCheckout,
 ): void {
   const ts = stampOf(flags, env);
   const target = ledger === undefined ? ledgerBeside(assets, plain) : ledgerAt(assets, ledger);
   requireSafeWriteLock(target);
+  if (safe !== undefined) safeAttemptTarget(target, safe);
   const seal = sealParts(env);
   writeWithHost(
     target,
@@ -88,16 +97,21 @@ function noteRepo(
   flags: Flags,
   checkout: Where | undefined,
   assets: LogAssets,
-): { repo: string; unknown: boolean } {
+): { repo: string; unknown: boolean; fallback: boolean } {
   const named = text(flags, "--repo");
-  if (named !== "") return { repo: explicitRepo(named, assets.repoKey), unknown: false };
-  const key =
+  if (named !== "")
+    return { repo: explicitRepo(named, assets.repoKey), unknown: false, fallback: false };
+  const derived =
     checkout === undefined
-      ? undefined
+      ? { repo: undefined, fallback: false }
       : flags.has("--repo-dir")
-        ? logCheckoutRepo(checkout, assets.repoKey)
-        : repoOf("", checkout, assets.repoKey);
-  return { repo: key ?? "unknown", unknown: key === undefined };
+        ? { repo: logCheckoutRepo(checkout, assets.repoKey), fallback: false }
+        : logNoteRepo(checkout, assets.repoKey);
+  return {
+    repo: derived.repo ?? "unknown",
+    unknown: derived.repo === undefined,
+    fallback: derived.fallback,
+  };
 }
 
 /**
@@ -126,7 +140,7 @@ export function logFriction(
   const ledger = namedLedger(text(flags, "--ledger"), env.cwd);
   const { note, changed } = cleanNote(written);
   const assets = logAssets(env.cwd, env.assetsPath, env.env, true);
-  const { repo, unknown } = noteRepo(flags, checkout?.root, assets);
+  const { repo, unknown, fallback } = noteRepo(flags, checkout?.root, assets);
   const refused = categoryRefusal(flags);
   if (refused !== undefined) {
     // Python reads `--now` before it refuses.
@@ -176,12 +190,17 @@ export function logFriction(
     if (component !== "skill:agent-orchestration") row.ref_identity = identity;
     return row;
   };
-  append(flags, env, assets, plain, build, ledger);
+  append(flags, env, assets, plain, build, ledger, fallback ? checkout : undefined);
   return handled(0, [...notes, `ok: logged friction for ${repo}`]);
 }
 
 /** `log --event revert --ref X`: a note event; the caller refused a missing `--ref` earlier. */
-export function logRevert(flags: Flags, env: LedgerMutationEnv, checkout: Where): CommandResult {
+export function logRevert(
+  flags: Flags,
+  env: LedgerMutationEnv,
+  checkout: LogCheckout,
+  forge?: ForgeRef,
+): CommandResult {
   if ([...flags.keys()].some((name) => !ALLOWED.revert.has(name)))
     deferNow("revert flag needs Python");
   const ref = text(flags, "--ref");
@@ -193,8 +212,16 @@ export function logRevert(flags: Flags, env: LedgerMutationEnv, checkout: Where)
   }
   const { note, changed } = cleanNote(text(flags, "--note"));
   const assets = logAssets(env.cwd, env.assetsPath, env.env, true);
-  const { repo, unknown } = noteRepo(flags, checkout, assets);
+  const { repo, unknown, fallback } = noteRepo(flags, checkout.root, assets);
   const ledger = namedLedger(text(flags, "--ledger"), env.cwd);
+  const identity =
+    forge === undefined
+      ? refIdentity(repo, ref)
+      : forgeIdentity(
+          forge,
+          fetchedRepositories(checkout.input),
+          text(flags, "--repo") !== "" && !flags.has("--repo-dir"),
+        );
   append(
     flags,
     env,
@@ -204,12 +231,13 @@ export function logRevert(flags: Flags, env: LedgerMutationEnv, checkout: Where)
       ts,
       event: "revert",
       repo,
-      ref,
+      ref: portedRef(ref) ? ref : cleanLabel(ref),
       ...shas,
       ...(flags.has("--note") ? { note } : {}),
-      ref_identity: refIdentity(repo, ref),
+      ref_identity: identity,
     }),
     ledger,
+    portedRef(ref) && !fallback ? undefined : checkout,
   );
   return handled(0, [
     ...(unknown ? [UNKNOWN_REPO] : []),

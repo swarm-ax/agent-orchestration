@@ -1,7 +1,15 @@
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { parseArgs, unhintedFlag, type Parsed, type Spec } from "./argv.ts";
-import { escalationPreferences, plainAssets, rejected, transferring } from "./check-data.ts";
-import { ghWarning, plainAccounts, plainPolicy, recentInstall } from "./check-host.ts";
+import {
+  assetReport,
+  escalationPreferences,
+  groupWarnings,
+  plainAssets,
+  policyWarning,
+  rejected,
+  transferring,
+} from "./check-asset-report.ts";
+import { checkPolicy, ghWarning, plainAccounts, recentInstall } from "./check-host.ts";
 import {
   baseLineage,
   localCatalog,
@@ -29,7 +37,7 @@ import {
 import { alternateCheckAssets, runtimeNotes, type RuntimeOptions } from "./check-runtime.ts";
 import { bundledExample, mapping, plainMapping } from "./check-yaml.ts";
 import { assetsFile, fromCwd, readIfPresent, skillFile } from "./files.ts";
-import { opsResult, words, type OpsCommandResult, type OpsContext } from "./result.ts";
+import { finish, opsResult, words, type OpsCommandResult, type OpsContext } from "./result.ts";
 
 const SPEC: Spec = {
   command: "check",
@@ -69,6 +77,28 @@ function reportErrors(assets: Yaml, catalog: Yaml, path: string): string[] {
   return [...errors.map((error) => `error: ${error}`), action];
 }
 
+type CheckReport = { path: string; tzpath: string | undefined };
+function checkDiagnostics(
+  assets: Yaml,
+  checked: Yaml,
+  example: Yaml,
+  catalog: Yaml,
+  full: boolean,
+  { path, tzpath }: CheckReport,
+): void {
+  const report = assetReport(checked, reportAssets(checked), example, path, full, tzpath);
+  if (!plainAssets(report.projected, example, catalog, true))
+    deferNow(
+      transferring(assets) ? "repository transfers" : "the assets file needs the full check",
+    );
+  if (report.retro.length > 0) finish(1, report.retro);
+  if (report.errors.length === 0) return;
+  if (reportErrors(assets, catalog, path).length > 0)
+    deferNow("combined assets diagnostics need the full check");
+  preferenceWarnings(assets, catalog, path, full);
+  finish(1, report.errors);
+}
+
 /**
  * The validated assets and merged catalog shared by `check` and the routing commands.
  */
@@ -81,7 +111,7 @@ export function checkedAssets(
   preloaded?: Yaml,
   hasOffers = false,
   catalogPath = skillFile("catalog.yaml"),
-  validateEscalation = false,
+  check?: CheckReport,
 ): Checked {
   const assets =
     preloaded ?? mapping(full, "catalog and assets checks need Python", MAX_LIST, true, read);
@@ -89,14 +119,14 @@ export function checkedAssets(
   const catalogText =
     readIfPresent(catalogPath, MAX_LIST) ?? deferNow("catalog and assets checks need Python");
   const shipped = plainMapping(catalogText, true, false, true);
-  const routingNow = validateEscalation ? undefined : now;
+  const routingNow = check === undefined ? now : undefined;
   const local = localCatalog(full, every, MAX_LIST, read, hasOffers, catalogPath, routingNow);
   const catalog = local?.catalog ?? shipped;
   const example = bundledExample();
   if (!plainCatalogRules(catalog)) deferNow("the catalog needs Python's report");
   if (!plainBaseCatalog(shipped, routingNow)) deferNow("the catalog needs Python's report");
-  const safe = validateEscalation ? reportAssets(checked) : checked;
-  if (!plainAssets(safe, example, catalog))
+  if (check !== undefined) checkDiagnostics(assets, checked, example, catalog, every, check);
+  else if (!plainAssets(checked, example, catalog))
     deferNow(
       transferring(assets) ? "repository transfers" : "the assets file needs the full check",
     );
@@ -128,14 +158,17 @@ function cleanCheck(
     preloaded,
     (pairs?.length ?? 0) > 0,
     catalogPath,
-    true,
+    { path, tzpath: ctx.env.PYTHONTZPATH },
   );
   const hygiene = catalogHygiene(pairs, assets, catalog, day, every);
   const errors = reportErrors(assets, catalog, path);
-  const warnings = errors.some((line) => line.startsWith("error: assets preferences.approved_"))
-    ? []
-    : preferenceWarnings(assets, catalog, path, every, hygiene);
-  if (errors.length > 0) return handled(1, errors);
+  if (errors.length > 0) {
+    if (errors[0]?.startsWith("error: assets preferences.approved_") !== true)
+      preferenceWarnings(assets, catalog, path, every);
+    return handled(1, errors);
+  }
+  const groups = groupWarnings(assets, catalog, path);
+  const warnings = preferenceWarnings(assets, catalog, path, every, hygiene, groups);
   const notes = runtimeNotes(assets.get("preferences"), ctx.env, undefined, ctx.runtimeOptions);
   const discovery =
     pairs === undefined ? [] : availabilityLines(pairs, assets, catalog, local?.ids ?? [], every);
@@ -143,15 +176,16 @@ function cleanCheck(
   const vouching = offeredVouching(local, assets, pairs, every, ctx.env);
   if (!(
     plainAccounts(ctx, assets.get("providers") ?? [], true, catalog) &&
-    recentInstall(ctx, flags.get("--lockfile"), now) &&
-    plainPolicy(ctx)
+    recentInstall(ctx, flags.get("--lockfile"), now)
   ))
     return deferNow("host report");
+  const policy = policyWarning(checkPolicy(ctx));
   const gh = ghWarning(ctx);
   const ok = "ok: catalog and assets valid";
   const lineage = local?.lineage ?? baseLineage(catalog, every);
   const lines = [
     ...(local?.warnings ?? []),
+    ...policy,
     ...vouching,
     ...gh,
     ...discovery,

@@ -5,6 +5,12 @@ import { pyEquals } from "../review/values.ts";
 import * as c from "./cap-state.ts";
 import { PyValueError } from "./forge/errors.ts";
 
+/** The ordered review-cap projection shared by select and dispatch-check. */
+export const CAP_FIELDS = (
+  "event repo ref ref_identity ts exact_run " +
+  "decision base head worker_run selection cycle cap_v1 spend_run candidate fix_origin"
+).split(" ");
+
 type Range = c.CapRange;
 export const same = (a: Row, b: Row): boolean => a.base === b.base && a.head === b.head;
 const range = (row: Row): Range => {

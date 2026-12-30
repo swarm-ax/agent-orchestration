@@ -1,5 +1,4 @@
 // Python text rules that review reports depend on: text-mode line iteration, str.split() and int().
-// Values whose outcome would depend on the running Python's Unicode tables raise Defer instead, and
 // `held` keeps a command that defers from printing or writing anything.
 
 import { strip } from "../../core/yaml.ts";
@@ -78,12 +77,23 @@ export function pySplit(text: string): string[] {
   return trimmed === "" ? [] : trimmed.split(SPACES);
 }
 
-/** `int(text)`, or undefined for a ValueError; Unicode digits, values past 2**53 and texts past
+const DIGIT = pythonRegex(String.raw`\d`);
+
+// Unicode decimal digits occur in contiguous sets of ten, sometimes adjacent (math styles).
+function decimal(char: string): string {
+  const point = char.codePointAt(0);
+  if (point === undefined || point < 128 || !DIGIT.test(char)) return char;
+  let first = point;
+  while (DIGIT.test(String.fromCodePoint(first - 1))) first--;
+  return String((point - first) % 10);
+}
+
+/** `int(text)`, or undefined for a ValueError; values past 2**53 and texts past
  * Python's digit limit defer. */
 export function pyInt(text: string): number | undefined {
   if (INT_REJECTS.test(text)) return undefined;
-  const value = strip(text);
-  if (!isAscii(value)) throw new Defer("non-ASCII integer");
+  const trimmed = strip(text);
+  const value = isAscii(trimmed) ? trimmed : Array.from(trimmed, decimal).join("");
   if (!INTEGER.test(value)) return undefined;
   const number = value.replaceAll("_", "");
   if (number.length - (number.startsWith("+") || number.startsWith("-") ? 1 : 0) > MAX_STR_DIGITS)

@@ -426,7 +426,10 @@ const decisions: Record<string, C6Case> = {
   "compact positive": { until: "2020-01-01T00:00:00+0000", outcome: "c6" },
   "compact negative": { until: "2099-01-01T00:00:00-0430", outcome: "dispatch" },
   "bad timestamp with proof": { until: "2020-01-01T00:00:00+2460", other: "after", outcome: "c6" },
-  "bad offset": { until: "2020-01-01T00:00:00+2460", outcome: "uncertain" },
+  "invalid offset keeps the pool exhausted": {
+    until: "2020-01-01T00:00:00+2460",
+    outcome: "dispatch",
+  },
   "unreadable before proof": { id: "ſ", other: "after", outcome: "c6" },
   "unreadable after proof": { id: "İ", other: "before", outcome: "c6" },
   "unreadable excluded": { id: "ſ", exclude: true, outcome: "dispatch" },
@@ -503,6 +506,15 @@ for (const run of [[], ["--run-id", "cached-turn"]])
       compare(b, args, "dispatch");
     }),
   );
+
+await test("select records a local item from a checkout with no Repo-name or origin", () =>
+  fixture((b) => {
+    rmSync(join(b.work, "AGENTS.md"));
+    const config = join(b.work, ".git/config");
+    writeFileSync(config, readFileSync(config, "utf8").split('[remote "origin"]')[0] ?? "");
+    const args = review.map((value) => (value === pull ? "item-1" : value));
+    compare(b, [...args, cross], "dispatch");
+  }));
 
 await test("C6 holds on an unexpected discovery read failure", () =>
   fixture((b, path) => {

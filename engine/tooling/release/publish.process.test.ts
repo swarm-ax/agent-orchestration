@@ -6,16 +6,8 @@ import { test } from "node:test";
 
 import { TARGETS } from "../release-manifest.ts";
 import { Failure, publish } from "./publish.ts";
-import { fragment, SKILL, skillHead } from "./scratch-repo.process.test.ts";
-import {
-  fakeEngine,
-  GITHUB,
-  ready,
-  release,
-  short,
-  world,
-  type Run,
-} from "./world.process.test.ts";
+import { fragment, SKILL, skillHead } from "./scratch-repo.fixture.ts";
+import { fakeEngine, GITHUB, ready, release, short, world, type Run } from "./world.fixture.ts";
 
 const SCRIPT = new URL("./publish.ts", import.meta.url).pathname;
 

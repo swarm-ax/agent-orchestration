@@ -262,7 +262,7 @@ function history(
     }
     if (linked.some((key) => row.has(key))) unported();
     projects.add(row, ledgerProject(row.get("repo"), aliases));
-    if (ad.pyTruthy(row.get("cap_cycle")) || ad.pyTruthy(row.get("adjudication_ids"))) unported();
+    if (ad.pyTruthy(row.get("cap_cycle"))) unported();
     if (
       row.get("decision") === "final-review" &&
       h.isStr(a.run_id) &&

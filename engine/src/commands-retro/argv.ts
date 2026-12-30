@@ -10,6 +10,7 @@ import { deferNow } from "../commands/shared/result.ts";
 import { pythonRegex } from "../parity/regex.ts";
 
 export type { Args, ArgsSpec, Flags, Spec };
+export { usageBeforeConfig } from "../commands/shared/usage-order.ts";
 
 const word = pythonRegex(String.raw`^[\x21-\x7e](?:[\x20-\x7e]*[\x21-\x7e])?\Z`);
 const printable = pythonRegex(String.raw`^[\x20-\x7e]+\Z`);

@@ -300,11 +300,12 @@ void test("F1 & F4: real-Python differential parity for revalidation line order 
   assert.deepEqual(f4Lines.map(validReminder), expected[f1Cases.length]);
 });
 
-void test("F2 (Check #62): Defer from capLandingRecovery, precheck, or bad deadline creates zero MKDIR/lockfile/output/arg mutation", () => {
+void test("F2 (Check #62): silent deferrals and invalid deadline holds precede lock creation", () => {
   const cases: Array<{
     name: string;
     args: Record<string, unknown>;
     over: Partial<CompositorPorts>;
+    deadlineHold?: boolean;
   }> = [
     {
       name: "capLandingRecovery Defer in receipt mode",
@@ -346,7 +347,8 @@ void test("F2 (Check #62): Defer from capLandingRecovery, precheck, or bad deadl
       },
     },
     {
-      name: "non-number _wait_checks_deadline Defer before snapshot/lock",
+      name: "non-number _wait_checks_deadline holds before snapshot/lock",
+      deadlineHold: true,
       args: {
         ref: "github.com/o/r#12",
         adapter: "github",
@@ -355,7 +357,7 @@ void test("F2 (Check #62): Defer from capLandingRecovery, precheck, or bad deadl
         wait_checks: true,
         _wait_checks_deadline: "bad",
       },
-      over: {},
+      over: { withSnapshot: () => assert.fail("invalid deadline opened a snapshot") },
     },
   ];
 
@@ -364,7 +366,10 @@ void test("F2 (Check #62): Defer from capLandingRecovery, precheck, or bad deadl
     const args = structuredClone(tc.args);
     const snap = structuredClone(args);
     const ports: CompositorPorts = {
-      out: (l) => lines.push(l),
+      out: (l) => {
+        if (tc.deadlineHold === true) assert.deepEqual(args, snap);
+        lines.push(l);
+      },
       env: {},
       monotonic: () => 10,
       defaultLedgerPath: () => "/tmp/l.jsonl",
@@ -411,10 +416,18 @@ void test("F2 (Check #62): Defer from capLandingRecovery, precheck, or bad deadl
       approvedLanding: () => 0,
       ...tc.over,
     };
-    assert.throws(() => landCheckCmd(args, ports), Defer, tc.name);
+    if (tc.deadlineHold === true) {
+      assert.equal(landCheckCmd(args, ports), 3, tc.name);
+      assert.deepEqual(lines, [
+        "action: hold landing; rerun land-check with a fresh wait-checks budget",
+      ]);
+      assert.deepEqual(args, { ...snap, _last_hold_reason: "checks-pending" });
+    } else {
+      assert.throws(() => landCheckCmd(args, ports), Defer, tc.name);
+      assert.deepEqual(lines, [], `${tc.name}: unexpected output`);
+      assert.deepEqual(args, snap, `${tc.name}: args were mutated on Defer`);
+    }
     assert.deepEqual(sideEffects, [], `${tc.name}: unexpected side effects`);
-    assert.deepEqual(lines, [], `${tc.name}: unexpected output`);
-    assert.deepEqual(args, snap, `${tc.name}: args were mutated on Defer`);
   }
 
   // Even a late Defer inside approvedLanding in receipt mode must NOT mutate caller's `a` or emit output.

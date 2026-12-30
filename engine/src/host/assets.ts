@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { validPrefixes } from "../commands/plans/state-prefixes.ts";
 import { deferNow } from "../commands/shared/result.ts";
 import { parseAssets, preference } from "../core/assets.ts";
-import { strip, type YamlMap, type YamlValue } from "../core/yaml.ts";
+import { strip, type YamlMap, type YamlOptions, type YamlValue } from "../core/yaml.ts";
 import { casefold, defaultStatePrefixes, fold } from "../plan-catalog/states.ts";
 import { readRegularFile, lstatSync } from "../regular-file.ts";
 import { callerLookup } from "./harness-view.ts";
@@ -25,10 +25,15 @@ function baseName(raw: string): string {
 }
 
 /** `_repo_aliases`: chains are closed; an entry Python drops, a cycle or a repeated name defers. */
-function repoAliases(value: YamlValue | undefined): Map<string, string> {
+function repoAliases(
+  value: YamlValue | undefined,
+  allowMalformedRepoAliases: boolean,
+): Map<string, string> {
   const direct = new Map<string, string>();
-  if (value === undefined || value === null) return direct;
-  if (!(value instanceof Map)) return deferNow("repo_aliases is not a mapping");
+  if (!(value instanceof Map)) {
+    if (value === undefined || value === null || allowMalformedRepoAliases) return direct;
+    return deferNow("repo_aliases is not a mapping");
+  }
   for (const [old, next] of Array.from(value)) {
     if (typeof old !== "string" || typeof next !== "string" || strip(old) === "")
       return deferNow("invalid repo alias");
@@ -67,18 +72,29 @@ export function poolsOf(value: YamlValue | undefined): Pool[] {
   return pools;
 }
 
-export function openAssets(input: HostInput, asciiOnly = false, trackDecimals = false): AssetsView {
+type AssetsInput = HostInput & { allowMalformedRepoAliases?: boolean };
+type AssetsHooks = Pick<YamlOptions, "numberSlot" | "discarded"> & {
+  onText?: (text: string) => void;
+};
+
+export function openAssets(
+  input: AssetsInput,
+  asciiOnly = false,
+  trackDecimals = false,
+  hooks?: AssetsHooks,
+): AssetsView {
   const path = resolve(input.cwd, input.assetsPath);
   const info = lstatSync(path);
   if (!info.isFile() || info.size > MAX_BYTES) deferNow("assets file is a link or special file");
   const text = assetsText(readRegularFile(path));
   if (asciiOnly && !ASCII.test(text)) deferNow("assets need plain ASCII");
-  const loaded = parseAssets(text, path, plainNode, trackDecimals);
+  hooks?.onText?.(text);
+  const loaded = parseAssets(text, path, plainNode, trackDecimals, false, hooks);
   if (!loaded.ok) return deferNow("assets are not a mapping");
   return assetView(input, loaded.assets);
 }
 
-export function assetView(input: HostInput, assets: YamlMap): AssetsView {
+export function assetView(input: AssetsInput, assets: YamlMap): AssetsView {
   if (![...assets.keys()].every((key) => SECTIONS.has(key)))
     deferNow("assets hold a section that is not modelled");
   admit(assets);
@@ -88,7 +104,10 @@ export function assetView(input: HostInput, assets: YamlMap): AssetsView {
   if (state !== undefined && state !== "markdown") deferNow("plans.state is not markdown");
   const prefixes =
     validPrefixes(preference(assets, "board.state_prefixes")) ?? defaultStatePrefixes;
-  const aliases = repoAliases(preference(assets, "ledger.repo_aliases"));
+  const aliases = repoAliases(
+    preference(assets, "ledger.repo_aliases"),
+    input.allowMalformedRepoAliases === true,
+  );
   const pools = poolsOf(assets.get("providers"));
   const followups = assets.get("followups");
   // Validated whole when opened: a bad alias stops Python before any answer.

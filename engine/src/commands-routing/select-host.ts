@@ -23,7 +23,7 @@ import {
   type SelectInputs,
 } from "./select-journal.ts";
 import { loadSelectLedger, type PendingArchiveWrite, type Row } from "./select-ledger.ts";
-import { conflictDefer, deferNow, ledgerFile, type RoutingEnv } from "./types.ts";
+import { conflictDefer, deferNow, isFinished, ledgerFile, type RoutingEnv } from "./types.ts";
 
 export type SelectHost = {
   /** The file as written: the ledger's cooldowns are not laid onto it yet. */
@@ -200,6 +200,7 @@ export function loadSelectHost(
       options?.tracked,
     );
   } catch (error) {
+    if (isFinished(error)) throw error;
     // The readers throw their own defers, and a failed read is Python's to report.
     const reason = error instanceof Error ? error.message : "state Python cannot read";
     if (

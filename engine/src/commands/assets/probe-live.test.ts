@@ -4,7 +4,7 @@
 // runLiveProbeCommand: missing-assets unsaved mode, --init create, pluggable ProbeSamplers + ledger sink,
 // Check #62 defer-before-mkdir/lock/write, Check #65 under-lock fail-closed, durability + single lock.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -74,7 +74,6 @@ void test("parseLiveProbeArgv parses supported flags and defers unsupported ones
     ["--exhausted-threshold=95"],
     ["--catalog", "/tmp/c.yaml"],
     ["--idempotency-key", "k"],
-    ["--init", "--init"],
     ["--assets", ""],
     ["--ledger", ""],
     ["--ledger="],
@@ -85,6 +84,60 @@ void test("parseLiveProbeArgv parses supported flags and defers unsupported ones
   ]) {
     assert.throws(() => parseLiveProbeArgv(bad), `expected defer for ${JSON.stringify(bad)}`);
   }
+});
+
+void test("parseLiveProbeArgv accepts repeated flags and uses the last value", () => {
+  const parsed = parseLiveProbeArgv([
+    "--full",
+    "--full",
+    "--fresh",
+    "--fresh",
+    "--init",
+    "--init",
+    "--assets",
+    "a",
+    "--assets",
+    "b",
+    "--now",
+    "2026-12-24T12:00:00Z",
+    "--now",
+    NOW,
+    "--provider",
+    "one",
+    "--provider",
+    "two",
+    "--available",
+    "a:b",
+    "--available",
+    "c:d",
+    "--ledger",
+    "a",
+    "--ledger",
+    "b",
+  ]);
+  assert.deepEqual(parsed, {
+    full: true,
+    fresh: true,
+    init: true,
+    assets: "b",
+    now: NOW,
+    provider: "two",
+    available: ["c:d"],
+    ledger: "b",
+  });
+});
+
+void test("space-separated dash-prefixed values defer to Python before writing", (t) => {
+  const home = sandbox(t);
+  for (const value of ["-1a", "-1", "-.5", "-h", "-", "-with space"]) {
+    const result = runLiveProbeCommand(
+      ["--init", "--assets", join(home, "never-created", "assets.yaml"), "--provider", value],
+      { env: makeEnv(home), home, samplers: {}, hasAgy: () => false },
+    );
+    assert.equal(result.status, "defer", value);
+    assert.deepEqual(readdirSync(home), []);
+  }
+  assert.equal(parseLiveProbeArgv(["--provider=-h"]).provider, "-h");
 });
 
 void test("inferProbe matches orch_harness.infer_probe rules", () => {
@@ -449,11 +502,14 @@ void test("invalid arguments are refused before any state is created", (t) => {
     },
   };
   for (const extra of [
-    ["--init", "--init"],
-    ["--provider", "one", "--provider", "two"],
     ["--provider"],
     ["unexpected"],
     ["--"],
+    ["--", "--full"],
+    ["--assets", ""],
+    ["--assets", "", "--assets", nested],
+    ["--ledger", ""],
+    ["--ledger", "", "--ledger", join(home, "ledger.jsonl")],
   ]) {
     const result = runLiveProbeCommand(["--assets", nested, ...extra], {
       env: makeEnv(home),
@@ -464,4 +520,5 @@ void test("invalid arguments are refused before any state is created", (t) => {
     assert.deepEqual(result, INVALID_ARGS);
   }
   assert.deepEqual(touched, []);
+  assert.deepEqual(readdirSync(home), []);
 });

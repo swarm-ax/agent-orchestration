@@ -222,7 +222,7 @@ const edges: Spec[] = [
     defers: "integer-like key order needs Python",
   },
   {
-    name: "A1-neighbour: non-finite decision cell defers before any write or lock",
+    name: "A1-neighbour: non-finite decision cell matches Python",
     args: ["--mine", "owner-1"],
     plans: {
       "d.md": plan(
@@ -231,7 +231,6 @@ const edges: Spec[] = [
         WIDE_HEAD,
       ),
     },
-    defers: "decision cell needs Python",
   },
   {
     name: "A1-neighbour: unusual closeDue Updated timestamp defers before any write or lock",

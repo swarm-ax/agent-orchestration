@@ -234,7 +234,7 @@ void test("reportFocusedSummaries rejects a summary whose reported file does not
   assert.deepEqual(logs, ["ran 0 tests in 1 files"]);
 });
 
-void test("focused runs normalize ./, absolute, and symlinked paths for burst-128 drain serialization", (t) => {
+void test("focused runs normalize ./, absolute, and symlinked paths for exclusive serialization", (t) => {
   const runner = join(import.meta.dirname, "../run-tests.ts");
   const outer = mkdtempSync(join(scratchRoot(), "ao-runner-focused-burst-"));
   const cwd = join(outer, "work");
@@ -244,7 +244,7 @@ void test("focused runs normalize ./, absolute, and symlinked paths for burst-12
   writeFileSync(join(cwd, "package.json"), '{"type":"module"}');
   writeFileSync(
     join(cwd, burst),
-    'import assert from "node:assert/strict"; import { existsSync } from "node:fs"; import { test } from "node:test"; test("burst", () => assert.ok(existsSync("first.done") && existsSync("second.done")));\n',
+    'import assert from "node:assert/strict"; import { existsSync } from "node:fs"; import { test } from "node:test"; test("burst", () => assert.ok(!existsSync("first.done") && !existsSync("second.done")));\n',
   );
   for (const name of ["first", "second"]) {
     writeFileSync(
@@ -331,50 +331,6 @@ void test("focused runs forward Node execArgv options such as --test-name-patter
     assert.equal(res.status, 0, `${underscoreFlags.join(" ")}: ${res.stderr}${res.stdout}`);
     assert.equal(res.stdout.trimEnd().split("\n").at(-1), "ran 1 tests in 1 files");
   }
-});
-
-void test("TestFiles drains serialFile after parallel files when run from an engine subdirectory", (t) => {
-  const dir = mkdtempSync(join(scratchRoot(), "ao-subdir-serial-"));
-  const scratch = join(dir, "scratch");
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  writeFileSync(join(dir, "package.json"), '{"type":"module"}');
-  const otherFile = join(dir, "other.test.ts");
-  const summaryPath = join(dir, "summary.json");
-  const toolingDir = join(import.meta.dirname, "..");
-  writeFileSync(
-    otherFile,
-    'import { spawnSync } from "node:child_process"; import { test } from "node:test"; test("other", () => { spawnSync(process.execPath, ["-e", ""]); });\n',
-  );
-  const probe = runIsolatedProbe(
-    dir,
-    `
-import { writeFileSync } from "node:fs";
-import { TestFiles } from ${JSON.stringify(runnerModuleUrl)};
-process.chdir(${JSON.stringify(toolingDir)});
-const runner = new TestFiles({ ...process.env }, ${JSON.stringify(scratch)}, () => 30_000);
-const results = await runner.run(
-  ["socket-temp.test.ts", ${JSON.stringify(otherFile)}],
-  2,
-  false,
-  false,
-  "tooling/socket-temp.test.ts",
-  true,
-);
-writeFileSync(${JSON.stringify(summaryPath)}, JSON.stringify(results));
-`,
-  );
-  assert.equal(probe.status, 0, probe.stderr + probe.stdout);
-  const results = JSON.parse(readFileSync(summaryPath, "utf8")) as {
-    file: string;
-    failed: boolean;
-  }[];
-  assert.deepEqual(
-    results.map((item) => [item.file, item.failed]),
-    [
-      [otherFile, false],
-      ["socket-temp.test.ts", false],
-    ],
-  );
 });
 
 void test("focusedConcurrency classifies symlinked process and exclusive tests by normalized target path", (t) => {

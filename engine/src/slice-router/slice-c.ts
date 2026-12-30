@@ -57,9 +57,9 @@ export type { SliceCContext, SliceCResult } from "./slice-c-base.ts";
 const VERSION = pythonRegex(String.raw`^ {2}version: *"([0-9]+\.[0-9]+\.[0-9]+)"\s*\Z`);
 
 /** `installed_skill_version`: the `version` line of the SKILL.md front matter, if it can be read. */
-function installedVersion(): string | undefined {
+function installedVersion(env: Readonly<Record<string, string | undefined>>): string | undefined {
   try {
-    const [first, ...lines] = readRegularFile(skillFile("SKILL.md"), "utf8").split("\n");
+    const [first, ...lines] = readRegularFile(skillFile("SKILL.md", env), "utf8").split("\n");
     if (first?.trim() !== "---") return undefined;
     for (const line of lines) {
       if (line.trim() === "---") break;
@@ -75,7 +75,7 @@ function installedVersion(): string | undefined {
 const ledger =
   (command: string): Handler =>
   (argv, scope, ctx) => {
-    const skillVersion = ctx.skillVersion ?? installedVersion();
+    const skillVersion = ctx.skillVersion ?? installedVersion(scope.env);
     if (skillVersion === undefined) return defer("skill version unknown");
     const options = {
       cwd: scope.cwd,
@@ -94,7 +94,7 @@ const retro =
       cwd: scope.cwd,
       assetsPath: scope.assetsPath,
       env: scope.env,
-      skillVersion: ctx.skillVersion ?? installedVersion(),
+      skillVersion: ctx.skillVersion ?? installedVersion(scope.env),
     });
 
 const HANDLERS: Record<SliceCCommand, Handler> = {

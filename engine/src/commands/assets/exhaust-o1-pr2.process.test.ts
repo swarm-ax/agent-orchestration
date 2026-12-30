@@ -47,9 +47,17 @@ type Case = {
   message?: string;
   files?: Record<string, string>;
   noLedger?: boolean;
+  implicitRepo?: boolean;
 };
 
 const success: Case[] = [
+  {
+    name: "self-switch derives its repo outside a checkout",
+    yaml: OPEN,
+    flags: ["--self", "--coordination", "1", "--available", "codex:gpt-5"],
+    implicitRepo: true,
+    says: "action: no tier match:",
+  },
   {
     name: "scoped alias keeps its route in output and records the pool in needs",
     yaml: LOCK.replace("id: codex", "id: codex\n    aliases: {t3: [edge]}"),
@@ -122,9 +130,11 @@ const success: Case[] = [
   },
 ];
 
-function setup(t: { after(fn: () => void): void }, yaml: string) {
-  const cwd = mkdtempSync(join(tmpdir(), "exhaust-pr2-"));
-  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+function setup(t: { after(fn: () => void): void }, yaml: string, implicitRepo?: boolean) {
+  const root = mkdtempSync(join(tmpdir(), "exhaust-pr2-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cwd = implicitRepo === true ? join(root, "work") : root;
+  if (implicitRepo === true) mkdirSync(cwd);
   const assetsPath = join(cwd, "assets.yaml");
   const ledger = join(cwd, "ledger.jsonl");
   writeFileSync(assetsPath, yaml);
@@ -148,8 +158,7 @@ const argv = (entry: Case, assets: string): string[] => [
   ...entry.flags,
   "--assets",
   assets,
-  "--repo",
-  "demo",
+  ...(entry.implicitRepo === true ? [] : ["--repo", "demo"]),
   "--now",
   NOW,
   "--run-id",
@@ -161,8 +170,8 @@ const bytes = (path: string) => (existsSync(path) ? readFileSync(path) : undefin
 await test("exhaust O1 PR 2 matches Python's process output and state bytes", async (t) => {
   for (const entry of success) {
     await t.test(entry.name, (sub) => {
-      const py = setup(sub, entry.yaml);
-      const ts = setup(sub, entry.yaml);
+      const py = setup(sub, entry.yaml, entry.implicitRepo);
+      const ts = setup(sub, entry.yaml, entry.implicitRepo);
       for (const box of [py, ts])
         for (const [name, content] of Object.entries(entry.files ?? {}))
           writeFileSync(join(box.cwd, name), content);

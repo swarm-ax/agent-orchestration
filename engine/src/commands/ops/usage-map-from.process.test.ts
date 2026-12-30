@@ -210,12 +210,12 @@ void test("MappedUsageSpool cleans up spillDir when openSync throws after mkdtem
   );
 });
 
-void test("spill followed by CRLF ledger defer leaves writeGuard clear and removes temp dir", () => {
+void test("spill followed by malformed ledger defer leaves writeGuard clear and removes temp dir", () => {
   const dir = sandbox({
-    name: "spill-crlf-defer",
+    name: "spill-malformed-defer",
     files: {
       [`${PROJECTS}p/s.jsonl`]: claudeRow("first") + claudeRow("second"),
-      [LEDGER]: '{"event":"usage","run_key":"k"}\r\n',
+      [LEDGER]: "{bad}\n",
     },
   });
   const before = new Set(spoolDirs());
@@ -238,7 +238,7 @@ void test("spill followed by CRLF ledger defer leaves writeGuard clear and remov
       () => {
         appendBulk(
           join(dir, LEDGER),
-          envFor(dir, { name: "spill-crlf-defer" }),
+          envFor(dir, { name: "spill-malformed-defer" }),
           rows.map(({ key, body, usedMapping, isUnknown }) => ({
             key,
             usedMapping,
@@ -248,7 +248,8 @@ void test("spill followed by CRLF ledger defer leaves writeGuard clear and remov
           100,
         );
       },
-      (error: unknown) => error instanceof Error && error.message.includes("ledger needs Python"),
+      (error: unknown) =>
+        error instanceof Error && error.message.includes("ledger row needs Python"),
     );
     assert.equal(writeGuard(["usage", "--from", "claude"]), undefined);
     assert.deepEqual(
@@ -261,6 +262,36 @@ void test("spill followed by CRLF ledger defer leaves writeGuard clear and remov
 });
 
 const parityScenarios: Scenario[] = [
+  {
+    name: "mapped since preserves cutoff and skip flag on replay",
+    files: mappedFiles(
+      claudeRow("req-1", "session-a") +
+        claudeRow("older", "session-a", { timestamp: "2026-12-20T07:00:00Z" }),
+      [baseThread],
+    ),
+    args: [...mapArgs, "--since", "2026-12-20T08:00:00Z", "--skip-incomplete"],
+    runs: 2,
+  },
+  {
+    name: "recentRuns with 1-digit fractional ISO timestamp matches Python",
+    args: mapArgs,
+    files: mappedFiles(
+      claudeRow("req-win", "session-win", { cwd: "/repo" }),
+      [baseThread],
+      [
+        {
+          thread: { threadId: "thread-a", worktreePath: "/repo" },
+          recentRuns: [
+            {
+              executedModel: "claude-opus-5-5",
+              startedAt: "2026-12-20T08:55:00.5Z",
+              completedAt: "2026-12-20T09:05:00Z",
+            },
+          ],
+        },
+      ],
+    ),
+  },
   {
     name: "explicit providerThreadId capture and idempotent replay",
     files: mappedFiles(claudeRow("first"), [
@@ -293,6 +324,20 @@ const parityScenarios: Scenario[] = [
       "work/sessions/other.jsonl": claudeRow("dup-1", "session-a"),
     },
     args: mapArgs,
+  },
+  {
+    name: "mapped codex preserves encoded turn spelling",
+    from: "codex",
+    files: mappedFiles(
+      codexRollout("cli", false).replaceAll("turn-1", "turn%2D1"),
+      [baseThread],
+      undefined,
+      {
+        file: "rollout-a.jsonl",
+      },
+    ),
+    args: mapArgs,
+    runs: 2,
   },
   {
     name: "mapped codex capture without tier matches Python",
@@ -487,6 +532,76 @@ void test("mapped usage matches Python across new entry appended after first cap
     rmSync(ts, { recursive: true, force: true });
   }
 });
+
+void test("snapshot with invalid UTF-8 is skipped like Python", () => {
+  const spec: Scenario = {
+    name: "snapshot with invalid UTF-8 is skipped like Python",
+    files: mappedFiles(claudeRow("req-1"), [baseThread]),
+  };
+  const [py, ts] = [sandbox(spec), sandbox(spec)];
+  const args = ["--from", "claude", ...NOW, ...mapArgs];
+  try {
+    const invalid = Uint8Array.from([0x7b, 0xff, 0x7d]);
+    writeFileSync(join(py, PLANS_DIR, "plan.threads.json"), invalid);
+    writeFileSync(join(ts, PLANS_DIR, "plan.threads.json"), invalid);
+    const expected = python(py, spec, args);
+    const actual = port(ts, spec, args);
+    assert.equal(actual.status, "handled", spec.name);
+    assert.deepEqual(actual, normalizeReplay(expected), spec.name);
+    assert.deepEqual(snapshot(ts), snapshot(py), spec.name);
+  } finally {
+    rmSync(py, { recursive: true, force: true });
+    rmSync(ts, { recursive: true, force: true });
+  }
+});
+
+for (const startedAt of [
+  "20261220T085500Z",
+  "20261220T085500+0000",
+  "2026W517T085500Z",
+  "2026-W51-7T08:55:00Z",
+  "2026-12-19T24:00:00Z",
+]) {
+  void test(`recentRuns defers ${startedAt} and Python attributes the session`, () => {
+    const spec: Scenario = {
+      name: startedAt,
+      files: mappedFiles(
+        claudeRow("req-win", "session-win", { cwd: "/repo" }),
+        [baseThread],
+        [
+          {
+            thread: { threadId: "thread-a", worktreePath: "/repo", providerThreadId: "other" },
+            recentRuns: [
+              {
+                executedModel: "claude-opus-5-5",
+                startedAt,
+                completedAt: "2026-12-20T09:05:00Z",
+              },
+            ],
+          },
+        ],
+      ),
+    };
+    const dir = sandbox(spec);
+    const args = ["--from", "claude", ...NOW, ...mapArgs];
+    try {
+      const before = snapshot(dir);
+      assert.equal(port(dir, spec, args).status, "defer");
+      assert.deepEqual(snapshot(dir), before);
+      const expected = python(dir, spec, args);
+      assert.equal(expected.status === "handled" && expected.exitCode, 0);
+      assert.ok(expected.status === "handled");
+      const matched = expected.stdout.includes("1 matched to plan threads, 0 unknown");
+      // Python 3.14 added support for hour 24.
+      const unsupportedHour =
+        startedAt.includes("T24:") &&
+        expected.stdout.includes("0 matched to plan threads, 1 unknown");
+      assert.ok(matched || unsupportedHour, expected.stdout);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
 
 const handledScenarios: Scenario[] = [
   {
@@ -742,9 +857,51 @@ const handledScenarios: Scenario[] = [
       ]),
     },
   },
+  {
+    name: "snapshot with invalid JSON is skipped like Python",
+    files: {
+      ...mappedFiles(claudeRow("req-1"), [baseThread]),
+      [`${PLANS_DIR}/plan.threads.json`]: "{not json",
+    },
+  },
+  {
+    name: "snapshot with a BOM in its ref matches Python",
+    files: mappedFiles(claudeRow("req-1"), [{ ...baseThread, ref: "\ufeff" }]),
+  },
+  ...["NaN", "Infinity", "-Infinity", "1e400", String.raw`"a\u0000b"`].map((extra) => ({
+    name: `--map-from JSON with ${extra} in an unused field matches Python`,
+    files: {
+      ...mappedFiles(claudeRow("req-1", "NaN"), [baseThread]),
+      [EVIDENCE_PATH]: `{"threads":[{"thread":{"threadId":"thread-a","providerThreadId":"NaN","extra":${extra}}}]}`,
+    },
+  })),
+  {
+    name: "recentRuns with fractional seconds, space separator and compact offsets match Python",
+    files: mappedFiles(
+      claudeRow("req-win", "session-win", { cwd: "/repo" }),
+      [baseThread],
+      [
+        {
+          thread: { threadId: "thread-a", worktreePath: "/repo" },
+          recentRuns: [
+            {
+              executedModel: "claude-opus-5-5",
+              startedAt: "2026-12-20 10:55:00.5+0200",
+              completedAt: "2026-12-20T11:05:00+02",
+            },
+            {
+              executedModel: "claude-opus-5-5",
+              startedAt: "2026-12-20T08:55:00",
+              completedAt: "not-a-timestamp",
+            },
+          ],
+        },
+      ],
+    ),
+  },
 ];
 
-for (const spec of handledScenarios)
+function checkHandled(spec: Scenario): void {
   void test(spec.name, () => {
     const [py, ts] = [sandbox(spec), sandbox(spec)];
     const args = ["--from", spec.from ?? "claude", ...NOW, ...(spec.args ?? mapArgs)];
@@ -759,8 +916,17 @@ for (const spec of handledScenarios)
       rmSync(ts, { recursive: true, force: true });
     }
   });
+}
+
+for (const spec of handledScenarios) checkHandled(spec);
 
 const deferScenarios: Scenario[] = [
+  {
+    name: "snapshot with unhashable owner_thread defers to Python",
+    files: mappedFiles(claudeRow("req-1"), [baseThread], undefined, {
+      snapshotExtra: { owner_thread: [] },
+    }),
+  },
   {
     name: "markdown plan file defers to Python",
     files: {
@@ -770,79 +936,65 @@ const deferScenarios: Scenario[] = [
       [`${PLANS_DIR}/plan.md`]: "# plan\n",
     },
   },
+];
+
+const snapshotScenarios: Scenario[] = [
   {
-    name: "snapshot with invalid state defers to Python",
+    name: "snapshot with invalid state is skipped like Python",
     files: mappedFiles(claudeRow("req-1"), [{ ...baseThread, state: "open" }]),
   },
   {
-    name: "snapshot with missing state defers to Python",
+    name: "snapshot with missing state is skipped like Python",
     files: mappedFiles(claudeRow("req-1"), [
       { id: "thread-a", ref: "PR-1", role: "implementer", harness: "t3" },
     ]),
   },
   {
-    name: "snapshot with invalid role defers to Python",
+    name: "snapshot with invalid role is skipped like Python",
     files: mappedFiles(claudeRow("req-1"), [{ ...baseThread, role: "coordinator" }]),
   },
   {
-    name: "snapshot with suspicious repo defers to Python",
+    name: "snapshot with suspicious repo is skipped like Python",
     files: mappedFiles(claudeRow("req-1"), [baseThread], undefined, { repo: "org/example" }),
   },
   {
-    name: "snapshot with duplicate thread IDs defers to Python",
+    name: "snapshot with duplicate thread IDs is skipped like Python",
     files: mappedFiles(claudeRow("req-1"), [baseThread, baseThread]),
   },
   {
-    name: "snapshot with missing owner_thread defers to Python",
+    name: "snapshot with missing owner_thread is skipped like Python",
     files: mappedFiles(claudeRow("req-1"), [baseThread], undefined, {
       snapshotExtra: { owner_thread: "nope" },
     }),
   },
   {
-    name: "snapshot with invalid other-harness row defers to Python",
+    name: "snapshot with invalid other-harness row is skipped like Python",
     files: mappedFiles(claudeRow("req-1"), [baseThread, { id: "z", harness: "claude" }]),
   },
   {
-    name: "snapshot with blank ref defers to Python",
+    name: "snapshot with blank ref is skipped like Python",
     files: mappedFiles(claudeRow("req-1"), [{ ...baseThread, ref: " " }]),
   },
   {
-    name: "snapshot with invalid work_type defers to Python",
+    name: "snapshot with invalid work_type is skipped like Python",
     files: mappedFiles(claudeRow("req-1"), [{ ...baseThread, work_type: "BAD" }]),
   },
   {
-    name: "snapshot with invalid wait_kind defers to Python",
+    name: "snapshot with invalid wait_kind is skipped like Python",
     files: mappedFiles(claudeRow("req-1"), [{ ...baseThread, wait_kind: "timer" }]),
   },
   {
-    name: "snapshot with non-boolean notifies defers to Python",
+    name: "snapshot with non-boolean notifies is skipped like Python",
     files: mappedFiles(claudeRow("req-1"), [{ ...baseThread, notifies: "yes" }]),
   },
   {
-    name: "snapshot with invalid signals defers to Python",
+    name: "snapshot with invalid signals is skipped like Python",
     files: mappedFiles(claudeRow("req-1"), [baseThread], undefined, {
       snapshotExtra: { signals: ["bad signal"] },
     }),
   },
-  {
-    name: "recentRuns with 1-digit fractional ISO timestamp defers to Python",
-    files: mappedFiles(
-      claudeRow("req-win", "session-win", { cwd: "/repo" }),
-      [baseThread],
-      [
-        {
-          thread: { threadId: "thread-a", worktreePath: "/repo" },
-          recentRuns: [
-            {
-              executedModel: "claude-opus-5-5",
-              startedAt: "2026-12-20T08:55:00.5Z",
-              completedAt: "2026-12-20T09:05:00Z",
-            },
-          ],
-        },
-      ],
-    ),
-  },
 ];
 
 void deferAll(deferScenarios, ["--from", "claude", ...NOW, ...mapArgs]);
+
+for (const spec of snapshotScenarios) checkHandled(spec);

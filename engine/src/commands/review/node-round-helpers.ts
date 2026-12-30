@@ -49,9 +49,9 @@ export const wrapDefer = <T>(work: () => T): T => {
     throw e;
   }
 };
-export const installedVersion = (): string => {
+export const installedVersion = (env?: Env): string => {
   try {
-    return wrapDefer(skillVersion);
+    return wrapDefer(() => skillVersion(env));
   } catch {
     return defer("the installed version needs Python");
   }
@@ -81,7 +81,7 @@ export const reportStorePossible = (assets: RoundAssets, env: Env): boolean => {
     })
   );
 };
-const DEFER = "adjudicate,dirty,forge_state,cap,close_and_redesign,brief,text_only".split(",");
+const DEFER = "dirty,forge_state,cap,close_and_redesign,brief,text_only".split(",");
 /** An empty key is still a key, which Python refuses. */
 export const deferKey = (a: Row): void => {
   if (a.idempotency_key !== undefined) defer("idempotency_key is not ported");

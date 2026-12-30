@@ -17,6 +17,7 @@ export type Replay = {
   env: RoutingEnv;
   call: ReviewerCall;
   root: string;
+  filterAuthors: (authors: ReadonlySet<unknown>, repo: string) => void;
 };
 
 export type CorrectionBudget = {

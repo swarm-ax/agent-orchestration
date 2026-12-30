@@ -165,7 +165,6 @@ const policyDiagnostics: [string, string][] = [
 
 const deferredPolicy: [string, string][] = [
   ["python-only regex", "- Known failures: /(?P<x>a)/ => rerun"],
-  ["invalid retro", '- Retro: {"max_groups_per_day": 0}'],
   ["duplicate retro key", '- Retro: {"max_groups_per_day": 1, "max_groups_per_day": 2}'],
   ["unported option map", '- Ledger: {"daily_timezone": "UTC"}'],
 ];
@@ -410,10 +409,9 @@ const cases: Case[] = [
       assets: prefs("ledger:", "  repo_aliases:", "    orchestrator_min_hours: 1.0"),
     },
   ),
-  surface("repo alias non-map defers", ["--repo", "old", "--approved"], {
+  surface("ignores a non-mapping repo alias preference", ["--repo", "old", "--approved"], {
     files: policy("- Repo-name: demo"),
     assets: prefs("ledger:", "  repo_aliases: not-a-map"),
-    defers: true,
   }),
   surface("repo alias non-ascii defers", ["--repo", "old", "--approved"], {
     files: policy("- Repo-name: demo"),
@@ -588,12 +586,14 @@ const cases: Case[] = [
     '- Retro: {"max_groups_per_day": N}',
     '- Refusal: {"retries": N}',
   ].flatMap((line) =>
-    ["2147483647", "2147483648"].map((n) =>
-      policyCase(`F4 ${line} ${n}`, policy(line.replace("N", n)), {
-        // These two fields' diagnostics stay Python's.
-        defers: n === "2147483648" && ["Review-options", "Retro"].some((key) => line.includes(key)),
-      }),
-    ),
+    ["2147483647", "2147483648"].map((n) => {
+      const overflow = n === "2147483648";
+      const spec = policyCase(`F4 ${line} ${n}`, policy(line.replace("N", n)));
+      if (overflow && line.startsWith("- Review-options:")) return { ...spec, defers: true };
+      if (overflow && line.startsWith("- Retro:"))
+        return { ...spec, exits: 1, says: "action: fix the retro policy" };
+      return spec;
+    }),
   ),
   ...['"\u00a0"', '" "', '"a\\n"'].map((raw) =>
     policyCase("F5 followup " + raw, policy(`- Review-options: {"followup_target": ${raw}}`), {
@@ -702,6 +702,10 @@ const cases: Case[] = [
     policyCase(name + " (full)", policy(...lines), { args: ["--repo", ".", "--full"] }),
   ]),
   ...policyDiagnostics.map(([name, line]) => policyCase(name, policy(line))),
+  policyCase("invalid retro", policy('- Retro: {"max_groups_per_day": 0}'), {
+    exits: 1,
+    says: "action: fix the retro policy",
+  }),
   ...deferredPolicy.map(([name, line]) => policyCase(name, policy(line), { defers: true })),
   policyCase("source file exists", {
     ...policy("- High risk: source:src/a.ts"),
@@ -824,7 +828,7 @@ function run(
     ? runClassify(argv, env)
     : spec.kind === "surface"
       ? runSurface(argv, { ...env, env: processEnv })
-      : runPolicy(argv, env);
+      : runPolicy(argv, { ...env, env: processEnv });
 }
 
 for (const spec of cases) {

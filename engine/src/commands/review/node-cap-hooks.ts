@@ -134,7 +134,9 @@ function buildPatchHooks(
         : { source: "manual", supplied };
     },
     compare: (prior: h.Row) => {
-      if (latest === undefined) return h.defer("patch version comparison is not ported");
+      // recordPatch returns the current read's error before calling compare, as Python does.
+      if (latest === undefined)
+        throw new Error("patch comparison requires a successful observation");
       const compared = latest.obs.compare(prior, latest.facts, {
         allowRewrite: true,
         allowUnionConflict: true,

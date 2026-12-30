@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
+  closeSync,
   mkdirSync,
+  openSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -408,16 +410,10 @@ await test("missing report action uses Python repr for quotes and backslashes", 
   }
 });
 
-const deferred: Array<[string, string | Buffer, string[], string?, string?]> = [
+const native: Array<[string, string, string[]]> = [
   ["no status line with --expect-pr", "text\n", ["--expect-pr"]],
   ["blocked", "STATUS: BLOCKED\n", []],
   ["incomplete", "STATUS: INCOMPLETE\n", []],
-  ["receipt block", "STATUS: DONE\n```orch-receipt\n{}\n```\n", []],
-  ["present sidecar", "STATUS: DONE\n", ["--receipt", "r.md"]],
-  ["not UTF-8", Buffer.from([0x53, 0xff]), []],
-  ["huge", `STATUS: DONE\n${"x".repeat(300_000)}`, []],
-  ["non-ASCII url", "STATUS: DONE\nhttps://github.com/ñ/proj/pull/3\n", []],
-  ["invalid assets.yaml", "STATUS: DONE\n", [], "- id: codex\n"],
   ["JSON adapter object", JSON.stringify({ result: `STATUS: DONE\n${delivery}` }), []],
   ["JSON string", JSON.stringify("STATUS: DONE\nfoo"), []],
   ["JSON array", JSON.stringify(["STATUS: ESCALATE\nx"]), []],
@@ -427,6 +423,138 @@ const deferred: Array<[string, string | Buffer, string[], string?, string?]> = [
   ["JSON scalar number", "42", []],
   ["double BOM", "\uFEFF\uFEFFSTATUS: DONE\n", []],
   ["double BOM CRLF", "\uFEFF\uFEFFSTATUS: DONE\r\n", []],
+  ["JSON numeric keys keep adapter order", '{"2":"STATUS: ESCALATE","1":"STATUS: DONE"}', []],
+  [
+    "duplicate adapter keys use the last value",
+    '{"2":"STATUS: ESCALATE","1":"STATUS: DONE","\\u0032":"STATUS: DONE"}',
+    [],
+  ],
+  [
+    "JSON non-finite values are ignored",
+    '{"model":NaN,"text":"STATUS: DONE","value":-Infinity}',
+    [],
+  ],
+  ["incomplete design block", "STATUS: INCOMPLETE\n", ["--design-block"]],
+  [
+    "design block missing a run",
+    "STATUS: BLOCKED\n",
+    ["--design-block", "--effective", "openai:gpt-5@low"],
+  ],
+  ["design block missing a rung", "STATUS: BLOCKED\n", ["--design-block", "--run-id", "run"]],
+  ["blocked with invalid run", "STATUS: BLOCKED\n", ["--run-id", "bad run"]],
+  [
+    "bounded repeated URL prefixes",
+    "http://a/".repeat(25_000),
+    ["--expect-pr", "--now", "2026-11-20T20:00:00Z"],
+  ],
+  [
+    "unrelated delivery with explicit name",
+    `See ${URL_A}, head 0123abc\n`,
+    ["--repo", "elsewhere"],
+  ],
+  [
+    "unrelated delivery with qualified repo",
+    `See ${URL_A}, head 0123abc\n`,
+    ["--repo", "https://github.com/other/thing.git/"],
+  ],
+  ["same delivery with explicit name", delivery, ["--repo", "PROJ", "--expect-pr"]],
+  ["same delivery with qualified repo", delivery, ["--repo", "github.com/o/proj", "--expect-pr"]],
+  ["ref names a different forge repo", delivery, ["--ref", "github.com/other/thing#7"]],
+  ["ref names a different pull request", delivery, ["--ref", OTHER]],
+  [
+    "ref credentials and query are stripped",
+    delivery,
+    ["--ref", "https://u:p@github.com/other/thing/pull/9?token=test"],
+  ],
+  ["cleaned ref for a manual completion", "STATUS: INCOMPLETE\n", ["--ref", "./labels/task name"]],
+];
+for (const [name, body, flags] of native) {
+  await test(`native report parity: ${name}`, () => compare(body, flags));
+}
+
+await test("a completed latest dispatch leaves older runs unselected on replay", () => {
+  const box = sandbox("STATUS: INCOMPLETE\n", { assets: REAL_ASSETS });
+  const ledger = join(box.home, "ledger.jsonl");
+  const common = {
+    repo: "proj",
+    ref: "task-1",
+    role: "implementer",
+    effective: "openai:gpt-5@low",
+    ts: "2026-11-20T20:00:00Z",
+  };
+  const before =
+    [
+      { ...common, event: "dispatch", run_id: "older" },
+      { ...common, event: "dispatch", run_id: "latest" },
+      { ...common, event: "complete", run_id: "latest", outcome: "incomplete" },
+    ]
+      .map((row) => JSON.stringify(row))
+      .join("\n") + "\n";
+  try {
+    writeFileSync(ledger, before);
+    const args = ["--ref", "task-1", "--report", "r.md", "--now", "2026-11-20T21:00:00Z"];
+    const actual = runLedgerCommand("handback", args, box.paths);
+    const expected = spawnSync("python3", ["-I", orch, "handback", ...args], {
+      cwd: box.work,
+      env: box.env,
+      encoding: "utf8",
+      timeout: 5000,
+    });
+    assert.equal(actual.status, "handled", JSON.stringify(actual));
+    assert.deepEqual(
+      [actual.exitCode, actual.stdout, actual.stderr],
+      [expected.status, expected.stdout, expected.stderr],
+    );
+    assert.ok(actual.stdout.includes("--run-id '<run-id>'"));
+    assert.equal(readFileSync(ledger, "utf8"), before);
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});
+
+await test("native CLI reads JSON adapter output on stdin", () => {
+  const payload = JSON.stringify({
+    pull_requests: [URL_A],
+    output: [{ text: delivery }],
+    meta: "head abcdef1",
+  });
+  const box = sandbox(payload);
+  const input = openSync(join(box.work, box.reportName), "r");
+  try {
+    const args = ["handback", "--ref", "task-1", "--report", "-"];
+    const options = { cwd: box.work, encoding: "utf8" } as const;
+    const expected = spawnSync("python3", ["-I", orch, ...args], {
+      ...options,
+      env: box.env,
+      input: payload,
+      timeout: 5000,
+    });
+    const actual = spawnSync(process.execPath, [join(root, "engine/src/cli.ts"), ...args], {
+      ...options,
+      env: { ...box.env, AO_ALLOW_PYTHON: "0" },
+      stdio: [input, "pipe", "pipe"],
+      timeout: 5000,
+    });
+    assert.deepEqual(
+      [actual.status, actual.stdout, actual.stderr],
+      [expected.status, expected.stdout, expected.stderr],
+    );
+    assert.equal(actual.status, 0);
+    assert.ok(actual.stdout.includes("verify delivery"));
+    assert.deepEqual(readdirSync(box.home), []);
+  } finally {
+    closeSync(input);
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});
+
+const deferred: Array<[string, string | Buffer, string[], string?, string?]> = [
+  ["receipt block", "STATUS: DONE\n```orch-receipt\n{}\n```\n", []],
+  ["present sidecar", "STATUS: DONE\n", ["--receipt", "r.md"]],
+  ["not UTF-8", Buffer.from([0x53, 0xff]), []],
+  ["huge", `STATUS: DONE\n${"x".repeat(300_000)}`, []],
+  ["non-ASCII url", "STATUS: DONE\nhttps://github.com/ñ/proj/pull/3\n", []],
+  ["invalid assets.yaml", "STATUS: DONE\n", [], "- id: codex\n"],
 ];
 for (const [name, report, flags, assets] of deferred) {
   await test(`defers: ${name}`, () => {

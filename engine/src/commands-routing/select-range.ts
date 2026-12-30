@@ -1,9 +1,9 @@
-import { explicitCrossFamily, sameFamilyAllowed } from "../commands/review/cap-update.ts";
-import { reviewOptions } from "../commands/review/round-options.ts";
+import { explicitCrossFamily, sameFamilyAllowed, reviewOptions } from "../commands/review/entry.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { stageOf } from "./reviewer-identity.ts";
 import type { ReviewerCall } from "./reviewer-select.ts";
 import { viewed } from "./reviewer-view.ts";
+import { filterCorrectionAuthors } from "./select-correction-authors.ts";
 import { selectCorrection } from "./select-correction.ts";
 import type { SelectHost } from "./select-host.ts";
 import { readTarget } from "./select-target.ts";
@@ -64,14 +64,27 @@ export function prepareRange(
   const harness = call.context.harness;
   const options = reviewOptions({ map: host.assets, text: "", harness }, policy);
   const promoted = { ...call, range, risk: matched ? "high" : call.risk };
-  const correction = selectCorrection(target, { range, host, env, call: promoted, root });
+  let correctionOffers: readonly string[] | undefined;
+  const input: Parameters<typeof selectCorrection>[1] = {
+    range,
+    host,
+    env,
+    call: promoted,
+    root,
+    filterAuthors: (names, repo) => {
+      correctionOffers = filterCorrectionAuthors(input, names, repo, options, target);
+    },
+  };
+  const correction = selectCorrection(target, input);
   return {
     call: promoted,
     lines,
     correction,
     filter: (): ReviewerCall =>
-      (matched && target.fresh) || range.reservation !== undefined
-        ? independent(promoted, range, host, options, target)
-        : promoted,
+      correctionOffers !== undefined
+        ? { ...promoted, available: correctionOffers }
+        : matched && target.fresh
+          ? independent(promoted, range, host, options, target)
+          : promoted,
   };
 }

@@ -97,6 +97,7 @@ function compareHandled(t: TestContext, args: string[], setup?: (home: string) =
 
 void test("handback repeated --ref uses last value (parity with orch.py)", (t) => {
   compareHandled(t, ["--ref", "   ", "--ref", "item-1", "--report", "missing.md"]);
+  compareHandled(t, ["--ref", "", "--ref", "item-1", "--report", "missing.md"]);
   compareHandled(t, ["--ref", "item-0", "--ref", "item-1", "--report", "missing.md"]);
 });
 
@@ -127,7 +128,6 @@ void test("handback defers on invalid earlier repeated flag", (t) => {
   const box = sandbox(t);
   const cases = [
     ["--ref", "item-1", "--query", "bogus", "--query", "summary"],
-    ["--ref", "", "--ref", "item-1", "--report", "missing.md"],
     ["--ref", "item-1", "--receipt", "", "--receipt", "r.json", "--report", "missing.md"],
   ];
   for (const args of cases) {
@@ -142,6 +142,8 @@ void test("handback defers on invalid earlier repeated flag", (t) => {
 
 void test("handback blank --ref matches orch.py with and without --report", (t) => {
   compareHandled(t, ["--ref", " "]);
+  compareHandled(t, ["--ref", "task\naction: injected", "--report", "missing.md"]);
+  compareHandled(t, ["--ref=task\naction: injected", "--report", "missing.md"]);
   compareHandled(t, ["--ref", "   ", "--report", "missing.md", "--design-block"]);
   compareHandled(t, ["--ref", " ", "--effective", "p:m@low", "--repo", "proj"]);
 });
@@ -321,14 +323,11 @@ void test("handback still defers when flags alter resolution, ledger, or intake"
     ["--ref", "item-1", "--query", "errors", "--repo-dir", box.work],
     ["--ref", "item-1", "--query", "errors", "--ledger", "alt.jsonl"],
     ["--ref", "item-1", "--report", "r.md", "--repo-dir", box.work],
-    ["--ref", "item-1", "--report", "r.md", "--repo", "proj"],
-    ["--ref", "item-1", "--report", "r.md", "--expect-pr", "--repo", "proj"],
     ["--ref", "item-1", "--report", "receipt.md", "--candidates", "p:m"],
     ["--ref", "item-1", "--report", "missing.md", "--repo-dir", "~/repo"],
     ["--ref", "item-1", "--report", "missing.md", "--repo-dir", "a/../b"],
     ["--ref", "item-1", "--report", "missing.md", "--assets", "~/assets.yaml"],
     ["--ref", "item-1", "--report", "missing.md", "--assets", "a/../assets.yaml"],
-    ["--ref", "item-1", "--report", "-"],
   ];
   for (const args of cases) {
     const actual = runLedgerCommand("handback", args, box.paths);
@@ -424,26 +423,10 @@ void test("handback defers on blank earlier path flags (differential parity with
   }
 });
 
-void test("handback defers when earlier --ref is a URL (preserves credential advisory)", (t) => {
-  const box = sandbox(t, true);
-  seedReceipt(box.home);
-  const args = [
-    "--ref",
-    "https://u:p@github.com/o/r/issues/1",
-    "--ref",
-    "item-1",
-    "--query",
-    "summary",
-  ];
-  const actual = runLedgerCommand("handback", args, box.paths);
-  assert.equal(actual.status, "defer", JSON.stringify(actual));
-  const expected = spawnSync("python3", ["-I", ORCH, "handback", ...args], {
-    cwd: box.work,
-    env: box.env,
-    encoding: "utf8",
-  });
-  assert.ok(
-    expected.stderr.includes("advisory: removed URL credentials"),
-    `expected credential advisory on stderr, got: ${expected.stderr}`,
+void test("handback preserves the credential advisory for an earlier --ref URL", (t) => {
+  compareHandled(
+    t,
+    ["--ref", "https://u:p@github.com/o/r/issues/1", "--ref", "item-1", "--query", "summary"],
+    seedReceipt,
   );
 });

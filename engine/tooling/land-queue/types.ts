@@ -43,6 +43,7 @@ export type PlannedBatch = Verdicts &
   Record<"baseSha" | "tipSha" | "mergeTipSha", string> & {
     entries: BatchEntry[];
     conflicts: ConflictAction[];
+    notes: string[];
     overCap: number[];
   };
 

@@ -33,7 +33,6 @@ const policy = (retroOptions: string): string => `## Orchestration\n- Retro: ${r
 
 const WT = "t3-0a1b2c3d";
 const ALIASES = "preferences:\n  ledger:\n    repo_aliases:\n      ";
-const DERIVE = "repository name needs the derivation rules";
 const done = (name: string, rows: string[], extra: Partial<Case> = {}): Case => ({
   name: `retro advisory ${name}`,
   args: ["p.md", "a", "--state", "done", ...NOW],
@@ -225,10 +224,11 @@ const cases: Case[] = [
   outside("the folder's Retro policy turns the advisory off", "gadget", renamed("gadget"), {
     files: { "p.md": plan([STATE]), "AGENTS.md": policy('{"advise_on_item_done": false}') },
   }),
-  defers("a global origin outside a checkout", THREE, DERIVE, {
+  done("a global origin outside a checkout", renamed("g"), {
     inside: WT,
     files: { "p.md": plan([STATE]) },
     gitconfig: '[remote "origin"]\n\turl = https://github.com/o/g.git\n',
+    home: { "assets.yaml": "providers: []\n", "ledger.jsonl": ledger(...renamed("g")) },
   }),
   defers("an invalid Retro policy value", THREE, "an invalid Retro policy value", {
     files: { "p.md": plan([STATE], REPO), "AGENTS.md": policy('{"min_gap_hours": -1}') },

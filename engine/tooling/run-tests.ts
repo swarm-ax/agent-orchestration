@@ -75,6 +75,7 @@ export const NATIVE_TESTS = new Set([
 ]);
 export const EXCLUSIVE_TESTS = new Set([
   "src/daemon.process.test.ts",
+  "src/commands/ledger/burst-128.process.test.ts",
   // The smoke test snapshots the repository and must not overlap Python-writing tests.
   "tooling/no-python-bundle-smoke.process.test.ts",
 ]);
@@ -289,7 +290,7 @@ export function focusedConcurrency(
 async function runFocusedTests(files: string[]) {
   const limit = focusedConcurrency(files);
   await withTestSession(false, async (tests) => {
-    const results = await tests.run(files, limit, false, false, ledgerBurstTest, true);
+    const results = await tests.run(files, limit, false, false, true);
     if (process.exitCode === undefined) reportFocusedSummaries(files, results);
   });
 }
@@ -312,7 +313,6 @@ async function runTests(values: GroupArgs) {
           limit,
           logDuration,
           sampler !== null,
-          ledgerBurstTest,
           false,
           label !== "unit",
         );
@@ -336,7 +336,6 @@ async function runTests(values: GroupArgs) {
   });
 }
 
-const ledgerBurstTest = "src/commands/ledger/burst-128.process.test.ts";
 const local = (process.env.CI ?? "") === "";
 const override = process.env.AO_ENGINE_TEST_CONCURRENCY ?? "";
 

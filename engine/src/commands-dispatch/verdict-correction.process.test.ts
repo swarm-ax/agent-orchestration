@@ -9,7 +9,7 @@ import test from "node:test";
 import { setRpcNoStdin } from "../stdin-handover.ts";
 import { readArgs } from "./result.ts";
 import { targetCorrection } from "./verdict-correction.ts";
-import { recordedCycle } from "./verdict-final-cycle.ts";
+import { correctedCycle } from "./verdict-final-cycle.ts";
 
 const PLAIN = "## Orchestration\n\n- Repo-name: r\n";
 const PROD = `${PLAIN}- Prod-remote: upstream\n`;
@@ -101,27 +101,52 @@ void test("the correction check refuses a special checkout policy", () => {
   }
 });
 
-void test("the recorded correction cycle refuses special assets", () => {
+void test("the once preference stands without a target policy", () => {
+  const work = mkdtempSync("/tmp/dispatch-preferred-");
+  const env = { PATH: process.env.PATH, HOME: work };
+  try {
+    spawnSync("git", ["-C", work, "init", "-q"], { env });
+    const where = { cwd: work, repoRoot: work, assetsPath: join(work, "assets.yaml"), env };
+    const sha = "a".repeat(40);
+    const parsed = readArgs(
+      ["--ref", "task-1", "--base", sha, "--head", sha],
+      ["--ref", "--base", "--head"],
+      [],
+    );
+    const once = new Map([
+      ["preferences", new Map([["review", new Map([["post_cap_fix_review", "once"]])]])],
+    ]);
+    assert.notEqual(targetCorrection(once, where, parsed).once, undefined);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+void test("the correction cycle refuses special assets", () => {
   const work = mkdtempSync("/tmp/dispatch-cycle-");
   const assetsPath = join(work, "assets.yaml");
   // A character device reads as empty, so only the descriptor check can refuse it.
   symlinkSync("/dev/null", assetsPath);
   const prior = setRpcNoStdin(true);
-  const target = { error: "", rangeError: "", fresh: true, policy: {}, capPolicy: {} };
-  const history = { caps: [], rounds: [], repo: "o/r", ref: "beds" };
-  const source = { assets: new Map(), assetsPath };
+  const accepted = {
+    assets: new Map(),
+    assetsPath,
+    row: { role: "reviewer" },
+    view: { real: join(work, "ledger.jsonl") },
+  };
+  const call = {
+    args: readArgs([], [], []),
+    accepted,
+    env: { cwd: work, repoRoot: work, assetsPath, env: {} },
+    slot: { base: "a", head: "b", run: "run-1", selection: "sel-1" },
+    once: {},
+    bound: false,
+    now: "2026-03-02T12:00:00+00:00",
+  } as unknown as Parameters<typeof correctedCycle>[0];
   try {
-    assert.throws(
-      () =>
-        recordedCycle(
-          target as unknown as Parameters<typeof recordedCycle>[0],
-          { base: "a", head: "b" } as Parameters<typeof recordedCycle>[1],
-          history,
-          source,
-          { cwd: work, repoRoot: work, assetsPath: source.assetsPath, env: {} },
-        ),
-      { code: "EINVAL" },
-    );
+    assert.throws(() => correctedCycle(call, { caps: [], rounds: [], repo: "o/r", ref: "beds" }), {
+      code: "EINVAL",
+    });
   } finally {
     setRpcNoStdin(prior);
     rmSync(work, { recursive: true, force: true });

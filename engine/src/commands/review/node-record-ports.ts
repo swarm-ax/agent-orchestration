@@ -59,8 +59,16 @@ export function runNodeRecord(inp: RecordInput, ports: Reconciling): RecordedTur
   const cached = memoizeCheckout(ports);
   const dryWrite = Object.assign(
     // A block, not a comma expression: scriptc 0.5.2 fails internally on the latter.
-    (row: h.Row): ReturnType<RecordPorts["write"]> => {
-      io.reviewLine(row, { host: "dry", key: "0".repeat(32), version: h.installedVersion() });
+    (
+      row: h.Row,
+      _admit?: () => string | undefined,
+      _ready?: () => void,
+      _companion?: h.Row,
+      preceding?: readonly h.Row[],
+    ): ReturnType<RecordPorts["write"]> => {
+      const seal = { host: "dry", key: "0".repeat(32), version: h.installedVersion() };
+      for (const prev of preceding ?? []) io.reviewLine(prev, seal);
+      io.reviewLine(row, seal);
       return undefined;
     },
     { check: ports.write.check },
@@ -179,37 +187,85 @@ export function nodeRecordPorts(
   ];
   const historyLines: string[] = [];
   let seen = new Set<string>([repo]);
-  const ap = h.named(a.assets) ?? ad.assetsPath(env, env.HOME ?? "");
-  const ev: RecordPorts["tail"]["evidence"] = (eff, t, v) =>
-    h.validateReviewEvidence({
+  const assetsFile = h.named(a.assets) ?? ad.assetsPath(env, env.HOME ?? "");
+  let loadedCatalog: ad.Catalog | undefined;
+  const catalog = (): ad.Catalog => {
+    if (loadedCatalog !== undefined) return loadedCatalog;
+    try {
+      loadedCatalog = ad.loadCatalog(ad.catalogFile(a.catalog), assetsFile);
+      return loadedCatalog;
+    } catch (err) {
+      if (err instanceof h.Defer || h.deferralReason(err) !== undefined) throw err;
+      throw new io.forge.PyValueError("pass a readable --catalog for range-diff evidence");
+    }
+  };
+  const ev: RecordPorts["tail"]["evidence"] = (eff, t, v) => {
+    const orchestratorRuns = () =>
+      h.reviewAuthorRuns(inp.path, eff.ref, seen, inp.aliases, {
+        strict: true,
+        roles: ["orchestrator"],
+      });
+    const input = {
       effective: eff,
       n: t.n,
       rows: v.rows,
       explicit: Array.isArray(t.record.resolves) ? (t.record.resolves as string[]) : [],
       options: inp.options as unknown as ad.ReviewOptions,
       retry,
-      merge: {
-        git,
+    };
+    if (eff.scope === "merge-resolution")
+      return h.validateReviewEvidence({
+        ...input,
+        merge: {
+          git,
+          repoDir: dir,
+          path: inp.path,
+          aliases: inp.aliases,
+          implementerRuns: t.implementers,
+          orchestratorRuns,
+          preserves: (source, target) => ad.preservesPatch(git, source, target),
+          requested: t.requested,
+          a,
+          ap: assetsFile,
+          env,
+          chainAutomaticMerges: h.isSet(inp.options.chain_automatic_merges),
+          crossFamilyHighRisk: h.isSet(inp.options.cross_family_high_risk),
+        },
+      });
+    const rawAvail = h.named(a.review_discovery) ?? h.named(a.available);
+    const allowSameFamily = (): boolean => {
+      if (rawAvail === undefined || !ad.truthy(inp.options.cross_family_high_risk)) return true;
+      return h.defer("range-diff cross-family discovery requires Python");
+    };
+    return h.validateReviewEvidence({
+      ...input,
+      context: {
+        git: batchGit,
         repoDir: dir,
-        path: inp.path,
-        aliases: inp.aliases,
-        implementerRuns: t.implementers,
-        orchestratorRuns: () =>
-          h.reviewAuthorRuns(inp.path, eff.ref, seen, inp.aliases, {
-            strict: true,
-            roles: ["orchestrator"],
-          }),
-        preserves: (source, target) => ad.preservesPatch(git, source, target),
-        requested: t.requested,
-        a,
-        ap,
-        env,
-        chainAutomaticMerges: h.isSet(inp.options.chain_automatic_merges),
-        crossFamilyHighRisk: h.isSet(inp.options.cross_family_high_risk),
+        commandArgs: a,
+        catalog,
+        authorFor: ad.implementationReceipts(
+          inp.path,
+          String(eff.repo),
+          String(eff.ref),
+          inp.aliases,
+        ),
+        rangeAuthorRuns: new Set([...t.implementers, ...orchestratorRuns()]),
+        allowSameFamily,
+        chainAutomaticMerges: inp.options.chain_automatic_merges === true,
+        crossFamilyHighRisk: inp.options.cross_family_high_risk,
+        hasTextOnlyPaths:
+          Array.isArray(inp.options.text_only_paths) && inp.options.text_only_paths.length > 0,
       },
     });
+  };
   const tail = h.nodeTailHooks({
     adjudicate: inp.adjudicate,
+    adjudicateValues: Array.isArray(a.adjudicate) ? a.adjudicate : undefined,
+    options: inp.options,
+    retry,
+    ledgerPath: inp.path,
+    reconcile: ad.reconcileAdjudicatedVerdict,
     validateEvidence: ev,
     repoDir: dir,
     env,
@@ -301,6 +357,7 @@ export function nodeRecordPorts(
       return [...copy].filter((n) => !names.has(n));
     },
     entries,
+    adjudicationHistory: () => ad.readAdjudicationRows(inp.path),
     shadowMatch: (_r, ok) => ok,
     turn,
     cap: nodeCapHooks(a, dir, repo, inp, env, retry, assets, cwd),

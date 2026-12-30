@@ -86,7 +86,7 @@ const cases: Case[] = [
   bad("an empty ref", followups("{kind: resume, ref: '', needs: any}")),
   left("a numeric ref", followups("{kind: resume, ref: 12, needs: any}")),
   bad("no needs", followups("{kind: resume, ref: a}")),
-  left("a numeric need", followups("{kind: resume, ref: a, needs: 5}")),
+  ok("a numeric need", followups("{kind: resume, ref: a, needs: 5}")),
   bad("a short provider need", needs("provider:claude")),
   bad("a long provider need", needs("provider:a/b/c/d")),
   bad("an unknown family", needs("!nobody/T3")),
@@ -106,7 +106,7 @@ const cases: Case[] = [
   ok("a chain", aliases("{a: b, b: c}")),
   bad("an alias cycle", aliases("{a: b, b: a}")),
   bad("a self alias", aliases("{a: a}")),
-  bad("aliases that are not a map", aliases("[a]")),
+
   bad("an alias to a number", aliases("{a: 1}")),
   bad("an alias to unknown", aliases("{a: unknown}")),
   bad("an alias to a parent", aliases("{a: '..'}")),

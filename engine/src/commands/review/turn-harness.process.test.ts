@@ -185,8 +185,8 @@ export function recorder(
   };
 }
 
-export { assertLinear, counted } from "./work.process.test.ts";
-export type { Shape } from "./work.process.test.ts";
+export { assertLinear, counted } from "./work.fixture.ts";
+export type { Shape } from "./work.fixture.ts";
 
 export const json = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 /** Mostly `value`, sometimes one of `others`. */

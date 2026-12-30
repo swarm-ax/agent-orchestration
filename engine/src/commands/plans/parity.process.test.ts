@@ -18,7 +18,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { guardDefer } from "../../../tooling/parity/write-guard.ts";
-import { comparable, putFile } from "../shared/lock-files.process.test.ts";
+import { comparable, putFile } from "../../../tooling/test-fixtures/lock-files.fixture.ts";
 import { runPlansPause, runPlansReopen, runPlansResume, type PlansEnv } from "./entry.ts";
 
 // Differential parity for the mutating plan commands: every case lays the same files into two

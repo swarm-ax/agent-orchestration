@@ -15,6 +15,7 @@ await test("new files warn, legacy fragments only shrink or disappear", (t) => {
   const fragment = join(baseline, "new.ts.max-lines");
   writeFileSync(file, "a\n".repeat(401));
   writeFileSync(join(root, "new.test.ts"), "a\n".repeat(600));
+  writeFileSync(join(root, "new.fixture.ts"), "a\n".repeat(600));
   assert.deepEqual(checkSizes(root, true), [
     "Split engine/new.ts (401 lines) to at most 400 lines.",
   ]);

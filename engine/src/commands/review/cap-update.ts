@@ -22,7 +22,6 @@ import { ledgerRefKey } from "./ledger-fields.ts";
 import { isMap, truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
 import { qualifyingReview } from "./qualifying.ts";
-import { Defer, isAscii } from "./report-text.ts";
 import { need, pyEquals, PythonRaises } from "./values.ts";
 
 /** `value in (True, "strict")`, where `1 == True`. */
@@ -108,7 +107,6 @@ function implementerModel(row: Row, catalog: ReturnType<typeof loadCatalog>) {
     throw new PythonRaises("the update's implementer is not text", "AttributeError");
   const author = resolveImplementer(catalog, implementer);
   if (author !== undefined) return author;
-  if (!isAscii(implementer)) throw new Defer("repr of an implementer outside ASCII");
   const rule = "in the catalog and run orch.py check";
   throw new PyValueError(`restore model ${pyRepr(implementer)} ${rule}`);
 }

@@ -22,13 +22,8 @@ import {
 } from "./node-target.ts";
 type Env = p9a.NodeLandingEnv;
 // Python queue and merge receipts have no lineage side effect in daemon-free runs.
-export function receiptClosing(
-  o: Env,
-  ledger: string,
-  repo: string,
-  explicit = false,
-): f.ClosingPorts {
-  const closing = defaultClosing(o, ledger, repo, explicit);
+export function receiptClosing(o: Env, ledger: string, repo: string): f.ClosingPorts {
+  const closing = defaultClosing(o, ledger, repo);
   if (o.env["AO_NO_DAEMON"] !== "1") return closing;
   return { disabled: true, reviewRows: closing.reviewRows, recorder: closing.recorder };
 }
@@ -174,11 +169,13 @@ export const seen = <T extends { readonly map: YamlMap }>(
 ): T => ({ ...file, map: ld.harnessAliases(file.map, env) });
 
 // Legacy association holds inspect harness overlays first.
-export function checkGlobalPools(assets: YamlMap): void {
+export function checkGlobalPools(assets: YamlMap, available?: string): void {
   const providers = assets.get("providers");
   // orch_harness._pool_rows exposes aliases only from a list of provider mappings.
   if (!Array.isArray(providers)) return;
-  ld.checkedView(new Map([["providers", providers]]));
+  const view = ld.checkedView(new Map([["providers", providers]]));
+  // Resolve only the offered names, before taking the reviews lock.
+  for (const pair of ld.discovery({ available }) ?? []) view.shared(pair);
 }
 
 export function landingPaths(

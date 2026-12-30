@@ -50,9 +50,8 @@ await runCases([
     },
   },
   {
-    name: "a record and a note share a line",
+    name: "an unrelated note mentions both the requested and paused refs",
     files: { "plans/p.md": `${paused("ref o/r#14")["plans/p.md"]}\n#12 follows #14.\n` },
-    defers: true,
   },
   {
     name: "a linked row by URL",
@@ -104,13 +103,12 @@ await runCases([
     refused: true,
   },
   {
-    name: "a row after a carriage return on the marker line",
+    name: "an unrelated note follows a carriage return after the pause marker",
     files: {
       "plans/p.md":
         paused("ref o/r#14", "#13")["plans/p.md"]?.replace(" -->\n", " -->\r#12 follows #14.\n") ??
         "",
     },
-    defers: true,
   },
   {
     name: "a paused plan with child threads",

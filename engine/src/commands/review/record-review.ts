@@ -55,6 +55,13 @@ export type TakenTurn = Extract<Turn, { kind: "turn" }>;
 export interface TailHooks {
   /** `prepare_adjudications(...)` on the snapshot: the outcomes, or why `--adjudicate` refuses. */
   readonly adjudications: (effective: Row, turn: TakenTurn, seen: CapHistory) => unknown[] | string;
+  /** Reconcile adjudicated verdict and build `ReviewFindingAdjudicated` events to emit. */
+  readonly prepareEmitAdjudications?: (
+    effective: Row,
+    outcomes: readonly Row[],
+    previous: Row,
+    now: string,
+  ) => { readonly effective: Row; readonly events: readonly Row[] };
   /** `validate_review_evidence(effective, n, rows, record.get("resolves", []), ...)`: why it holds. */
   readonly evidence: (effective: Row, turn: TakenTurn, view: ReviewView) => string | undefined;
   /** `attach_manifest(repo_dir, effective)` on a dirty first round: the fields it sets. */
@@ -137,11 +144,19 @@ const unchanged =
 type Appending = Pick<TakenTurn, "effective" | "previous" | "added">;
 
 /** `_append_review` and `_append_ledger`: the returned row, or why the admission holds the write. */
-function append(input: RecordInput, ports: RecordPorts, turn: Appending) {
+function append(
+  input: RecordInput,
+  ports: RecordPorts,
+  turn: Appending,
+  adjudications: readonly Row[] = [],
+) {
   const { effective, row } = appendedReview(turn.effective, turn.previous, turn.added, input.now);
   input.writing?.(effective);
   const decorated = ports.decorate(row);
-  return () => ports.write(decorated, ports.admit, input.beforeWrite) ?? effective;
+  const preceding =
+    adjudications.length > 0 ? adjudications.map((event) => ports.decorate(event)) : undefined;
+  return () =>
+    ports.write(decorated, ports.admit, input.beforeWrite, undefined, preceding) ?? effective;
 }
 
 /** A first self-review below the limit: the row as given with the checkout head. */
@@ -167,12 +182,31 @@ function selfReview(input: RecordInput, view: ReviewView, ports: RecordPorts): P
 }
 
 /** After the cap step: adjudications, evidence, the r1 manifest, CI, `--resolves` and unclassified findings. */
-function tail(view: ReviewView, turn: TakenTurn, capped: Row, seen: CapHistory, hooks: TailHooks) {
+function tail(
+  view: ReviewView,
+  turn: TakenTurn,
+  capped: Row,
+  seen: CapHistory,
+  hooks: TailHooks,
+  now: string,
+) {
   const { previous, record } = turn;
   let effective = capped;
+  let adjudicationEvents: readonly Row[] = [];
   const outcomes = hooks.adjudications(effective, turn, seen);
   if (typeof outcomes === "string") return outcomes;
-  if (outcomes.length > 0) throw new Defer("adjudicated rounds need the adjudication records");
+  if (outcomes.length > 0) {
+    if (hooks.prepareEmitAdjudications === undefined)
+      throw new Defer("adjudicated rounds need the adjudication records");
+    const prepared = hooks.prepareEmitAdjudications(
+      effective,
+      outcomes as readonly Row[],
+      previous,
+      now,
+    );
+    effective = prepared.effective;
+    adjudicationEvents = prepared.events;
+  }
   const held = hooks.evidence(effective, turn, view);
   if (held !== undefined) return held;
   if (!truthy(previous) && effective.dirty === true)
@@ -188,7 +222,7 @@ function tail(view: ReviewView, turn: TakenTurn, capped: Row, seen: CapHistory, 
     };
   if (turn.effective.result !== "clean" && !Object.hasOwn(effective, "finding_classes"))
     put(effective, "finding_classes", null);
-  return { effective, ci: { lines, failed: ci.failed, fixes: ci.fixes } };
+  return { effective, adjudicationEvents, ci: { lines, failed: ci.failed, fixes: ci.fixes } };
 }
 
 function reviewRound(input: RecordInput, view: ReviewView, ports: RecordPorts): Prepared {
@@ -201,9 +235,9 @@ function reviewRound(input: RecordInput, view: ReviewView, ports: RecordPorts): 
   if (turn.kind === "invalid") return unchanged(invalid(turn.message));
   const step = capStep(turn.previous, turn.effective, options, coordinates, ports.cap);
   if (step.kind === "invalid") return unchanged(invalid(step.message));
-  const done = tail(view, turn, step.row, step.seen, ports.tail);
+  const done = tail(view, turn, step.row, step.seen, ports.tail, input.now);
   if (typeof done === "string") return unchanged(invalid(done));
-  const { effective, ci } = done;
+  const { effective, adjudicationEvents, ci } = done;
   const { previous, earlier, n } = turn;
   const report = reportInputs(
     { record: turn.record, effective, previous, aliases: input.aliases, snapshot: step.seen },
@@ -211,10 +245,15 @@ function reviewRound(input: RecordInput, view: ReviewView, ports: RecordPorts): 
   );
   const written = !pyEquals(effective, previous);
   const write = written
-    ? append(input, ports, {
-        ...turn,
-        effective: withFindingPaths(effective, input.repoDir, ports.env),
-      })
+    ? append(
+        input,
+        ports,
+        {
+          ...turn,
+          effective: withFindingPaths(effective, input.repoDir, ports.env),
+        },
+        adjudicationEvents,
+      )
     : () => effective;
   const last = earlier.at(-1)?.result;
   const repeated = truthy(previous);

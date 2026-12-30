@@ -2,6 +2,8 @@
 
 from pathlib import Path
 import re
+import subprocess
+import tempfile
 import textwrap
 import unittest
 
@@ -97,6 +99,11 @@ class LandQueueWorkflow(unittest.TestCase):
         self.assertEqual(condition(self.jobs["certify-and-land"]), planned + "needs.plan.outputs.mode == 'live' && "
                          "vars.LAND_QUEUE_LIVE == 'true'" + unpaused)
 
+    def test_plan_a_batch_exports_the_engine_seal_flag(self):
+        step = self.jobs["plan"].split("      - name: Plan a batch\n", 1)[1].split("\n      - ", 1)[0]
+        env = step.split("        env:\n", 1)[1].split("        run:", 1)[0]
+        self.assertIn("          LAND_QUEUE_SEAL: ${{ vars.LAND_QUEUE_SEAL }}\n", env)
+
     def test_a_bisection_probe_is_pinned_to_its_base_and_tree(self):
         self.assertIn("          EXPECTED_BASE_SHA: ${{ inputs.base_sha }}\n", self.jobs["plan"])
         self.assertIn('--expected-base-sha="$EXPECTED_BASE_SHA"', coordinator(self.jobs["plan"]))
@@ -140,6 +147,22 @@ class LandQueueWorkflow(unittest.TestCase):
                 self.assertIn(f"coordinator.ts {commands[name]} ", body)
                 self.assertEqual(len(scripts(body)), 3 if name == "plan" else 1)
 
+    def test_jobs_that_plan_batches_install_before_the_app_token(self):
+        app = "actions/create-github-app-token@"
+        plan = self.jobs["plan"]
+        order = [plan.index(part) for part in (
+            "with: { ref: refs/heads/main, fetch-depth: 0, persist-credentials: false }",
+            "- &pnpm\n        uses: pnpm/action-setup@",
+            "with: { package_json_file: engine/package.json }",
+            "- &install\n        run: pnpm -C engine install --frozen-lockfile --ignore-scripts", app,
+        )]
+        self.assertEqual(order, sorted(order))
+        self.assertNotIn("        if:", plan[order[1]:order[-1]])
+        live = self.jobs["certify-and-land"]
+        order = [live.index(part) for part in ("- *checkout", "- *pnpm\n      - *install", app)]
+        self.assertEqual(order, sorted(order))
+        self.assertNotRegex(self.jobs["finalize"], r"pnpm|\*install")
+
     def test_the_engine_build_runs_candidate_code_without_any_credential(self):
         body = self.jobs["engine-build"]
         self.assertEqual(re.findall(r"(?m)^    ([\w-]+):", body), ["needs", "if", "permissions", "uses", "with"])
@@ -147,16 +170,14 @@ class LandQueueWorkflow(unittest.TestCase):
         self.assertNotRegex(body, r"environment|secrets|token")
         plan = self.jobs["plan"]
         order = [plan.index(part) for part in (
-            "actions/create-github-app-token@", "coordinator.ts plan", "uses: pnpm/action-setup@",
-            "pnpm -C engine install --frozen-lockfile --ignore-scripts", "engine-publication.ts")]
+            "actions/create-github-app-token@", "coordinator.ts plan", "engine-publication.ts")]
         self.assertEqual(order, sorted(order))
-        self.assertIn("        if: &publishing >-\n          steps.plan.outputs.has_batch == 'true' && "
-                      "vars.LAND_QUEUE_LIVE == 'true' &&\n          vars.ENGINE_PUBLISH_LIVE == 'true'\n", plan)
-        self.assertEqual(plan.count("if: *publishing\n"), 2)
         self.assertIn("      hash_defect: ${{ steps.engine.outputs.hash_defect }}\n", plan)
         self.assertIn("      HASH_DEFECT: ${{ needs.plan.outputs.hash_defect }}\n", self.jobs["certify-and-land"])
         self.assertIn('--hash-defect="$HASH_DEFECT"', coordinator(self.jobs["certify-and-land"]))
         hashing = plan.split("      - name: Compute the candidate source hash\n", 1)[1]
+        self.assertIn("        if: >-\n          steps.plan.outputs.has_batch == 'true' && "
+                      "vars.LAND_QUEUE_LIVE == 'true' &&\n          vars.ENGINE_PUBLISH_LIVE == 'true'\n", hashing)
         self.assertIn("          GH_TOKEN: ${{ github.token }}\n", hashing)
         self.assertNotIn("steps.app", hashing)
 
@@ -172,7 +193,10 @@ class LandQueueWorkflow(unittest.TestCase):
 
     def test_app_token_writes_to_pull_requests_and_statuses_only_in_live_mode(self):
         granted = {name: dict(re.findall(r"permission-([\w-]+): (.+)", self.jobs[name])) for name in CONTROL}
+        self.assertIn("          LAND_QUEUE_REQUIRE_REVIEW_GATE: "
+                      "${{ vars.LAND_QUEUE_REQUIRE_REVIEW_GATE || 'false' }}\n", self.jobs["plan"])
         self.assertEqual(granted["plan"], {
+            "statuses": "read",
             "actions": "write", "contents": "write", "workflows": "write",
             "pull-requests": "${{ vars.LAND_QUEUE_LIVE == 'true' && 'write' || 'read' }}"})
         self.assertEqual(granted["finalize"], {"contents": "write", "pull-requests": "read"})
@@ -189,6 +213,88 @@ class LandQueueWorkflow(unittest.TestCase):
 
     def test_no_label_trigger_workflow(self):
         self.assertFalse((WORKFLOWS / "land-queue-trigger.yml").exists())
+
+
+class LandQueuePreflight(unittest.TestCase):
+    text = read("land-queue-preflight")
+
+    def test_isolated_read_only_call(self):
+        self.assertIn("on:\n  workflow_call:", self.text)
+        self.assertIn("head_sha:\n        required: true\n        type: string", self.text)
+        self.assertIn("base_sha:\n        required: false\n        type: string", self.text)
+        self.assertEqual(re.findall(r"permissions:.*", self.text), ["permissions: { contents: read }"])
+        self.assertNotRegex(self.text, r"secrets|environment:|concurrency:|land-queue-publisher|ao-land-queue-state")
+        self.assertNotIn("continue-on-error", self.text)
+        for script in scripts(self.text):
+            self.assertNotIn("${{", script)
+        checkout = self.text.split("uses: actions/checkout@")[1].split("      - ")[0]
+        self.assertIn('GIT_HTTP_LOW_SPEED_LIMIT: "1000"', checkout)
+        self.assertIn('GIT_HTTP_LOW_SPEED_TIME: "30"', checkout)
+        self.assertIn("persist-credentials: false", checkout)
+        self.assertIn("package-manager-cache: false", self.text)
+        self.assertIn("node-version-file: .nvmrc", self.text)
+        actions = re.findall(r"uses: ([^@]+)@[0-9a-f]{40}", self.text)
+        self.assertEqual(actions, ["actions/checkout", "actions/setup-node", "pnpm/action-setup", "actions/cache/restore"])
+        self.assertEqual(self.text.count("uses:"), len(actions))
+
+    def test_guard_precedes_every_tool_and_only_static_checks_run(self):
+        guard, paths, install, checks = scripts(self.text)
+        safe = "env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT pnpm --config.ignore-pnpmfile=true "
+        self.assertIn(safe + "store path", paths)
+        self.assertIn(safe + "config get cache-dir", paths)
+        self.assertIn("""trap ': > "$GITHUB_ENV"; : > "$GITHUB_PATH"' EXIT""", paths)
+        self.assertIn('"$metadata" > "$GITHUB_OUTPUT"', paths)
+        for variable in ("store", "metadata"):
+            for separator in (r"\n", r"\r"):
+                self.assertIn(f""""${variable}" != *$'{separator}'*""", paths)
+        install = textwrap.dedent(install.removeprefix(" |\n"))
+        checks = textwrap.dedent(checks.removeprefix(" |\n"))
+        self.assertIn("git diff --name-only --no-renames -z", guard)
+        after = self.text.split(guard)[1]
+        steps = after.split("      - ")[1:]
+        self.assertEqual(len(steps), 6)
+        for step in steps:
+            self.assertIn("if: steps.guard.outputs.check == 'true'", step)
+        scrub = """trap ': > "$GITHUB_ENV"; : > "$GITHUB_PATH"; : > "$GITHUB_OUTPUT"' EXIT"""
+        clean = "env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT pnpm "
+        command = "-C engine install --frozen-lockfile --ignore-scripts --ignore-pnpmfile"
+        self.assertEqual(install.strip().splitlines()[-1].strip(), clean + command)
+        self.assertEqual(install.strip().splitlines()[:-1], [scrub])
+        self.assertIn("name: Check types and lint", after)
+        self.assertEqual([line.strip() for line in checks.strip().splitlines()], [
+            scrub, safe + "exec tsrs --noEmit", safe + "exec oxlint --deny-warnings .",
+        ])
+
+    def test_guard_handles_root_nested_and_unusual_names_and_checks_the_base(self):
+        guard = textwrap.dedent(scripts(self.text)[0].removeprefix(" |\n"))
+        fake_git = """
+        git() {
+          if [[ "$1" == rev-parse ]]; then echo "$HEAD_SHA"; return; fi
+          [[ "${@: -2:1}" == "$BASE_SHA" && "${@: -1}" == "$HEAD_SHA" ]] || return 1
+          printf '%s\\0' ordinary.ts "$CHANGED"
+        }
+        """
+        head = "a" * 40
+
+        def runs(path, base="b" * 40):
+            with tempfile.TemporaryDirectory() as temp:
+                output = Path(temp) / "output"
+                output.touch()
+                env = dict(HEAD_SHA=head, BASE_SHA=base, RUNNER_TEMP=temp, GITHUB_OUTPUT=str(output), CHANGED=path)
+                subprocess.run(["bash", "-ec", fake_git + guard], env=env, check=True, timeout=5)
+                return output.read_text() == "check=true\n"
+
+        for name in (
+            "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc", ".pnpmfile.cjs",
+            "pnpmfile.cjs", ".nvmrc", "tsconfig.json", ".oxlintrc.json", "knip.config.ts",
+        ):
+            for prefix in ("", "engine/", "nested/odd\n path/"):
+                self.assertFalse(runs(prefix + name), prefix + name)
+        for suffix in ("", "-preflight"):
+            self.assertFalse(runs(f".github/workflows/land-queue{suffix}.yml"))
+        self.assertTrue(runs("app/src/queue.ts"))
+        self.assertTrue(runs("package.json", ""))
+        self.assertTrue(runs("package.json", head))
 
 
 if __name__ == "__main__":

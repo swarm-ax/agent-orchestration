@@ -2,6 +2,7 @@
 // check_divergence (the CARB circuit breaker), from orch_review_carb.py. Each returns the fields
 // Python sets on the row.
 import { evaluateConvergence } from "../../review-budget/entry.ts";
+import { hasFullCoverage } from "./coverage.ts";
 import { isMap, truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
 import { asPython } from "./python-rule.ts";
@@ -160,3 +161,22 @@ function divergence(row: unknown, earlier: readonly unknown[], options: Row): Ro
     : {};
 }
 export const checkDivergence = asPython(divergence, 3);
+
+/** `delta_blocks_cap_landing` (orch_review_carb.py:377-385): true if `last` is an unverified delta
+ *  that blocks landing at cap. */
+export function deltaBlocksCapLanding(
+  last: Row,
+  rounds: readonly Row[],
+  observed: readonly [unknown, unknown],
+): boolean {
+  if (!truthy(last.delta_from)) return false;
+  if (
+    !truthy(observed[0]) ||
+    !truthy(observed[1]) ||
+    last.dirty !== false ||
+    last.result !== "clean"
+  )
+    return true;
+  const pairs = rounds.map((row, index): readonly [unknown, Row] => [index, row]);
+  return !hasFullCoverage(pairs, observed[0], observed[1], { verifiedRangeDiffs: true });
+}

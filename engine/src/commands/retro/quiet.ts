@@ -3,6 +3,7 @@ import { dirname, join, resolve } from "node:path";
 
 import type { RetroEnv } from "../../commands-retro/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { deferOnUnsafeLock } from "../shared/lock-db.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent, realPathOf } from "../shared/sandbox.ts";
 
@@ -68,14 +69,6 @@ function quietFiles(env: RetroEnv): Spot {
   requireRegularOrAbsent(ledger);
   deferOnUnsafeLock(lock);
   return { dir, ledger, lock };
-}
-
-function deferOnUnsafeLock(lock: string): void {
-  for (const suffix of ["", "-wal", "-shm", "-journal"]) {
-    const file = lstatSync(lock + suffix, { throwIfNoEntry: false });
-    if (file && (!file.isFile() || (file.mode & 0o7777) !== 0o600))
-      deferNow("unsafe retro lock or sidecar");
-  }
 }
 
 export function upstreamLock(env: RetroEnv, assets: string, ledger: string): string {

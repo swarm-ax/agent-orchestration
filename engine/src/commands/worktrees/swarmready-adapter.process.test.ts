@@ -134,9 +134,9 @@ void test("macOS retires one checkout per call with same-UID visibility", async 
   const visible = "--process-visibility same-uid-visible";
   assert.deepEqual(shapes, [
     "inventory",
-    `retire --path /w/a ${visible}`,
-    `retire --path /w/b ${visible}`,
-    // 0.14.2 refuses a bulk preview on macOS; the call is read-only.
+    `retire --path /w/a --apply ${visible}`,
+    `retire --path /w/b --apply ${visible}`,
+    // macOS refuses a bulk preview; the call is read-only.
     "retire",
   ]);
   assert.equal(calls[1]?.user.darwinProcessVisibility, "same-uid-visible");
@@ -333,8 +333,8 @@ void test("a later macOS failure keeps the confirmed retirements and stops", asy
   const visible = "--process-visibility same-uid-visible";
   assert.deepEqual(shapes, [
     "inventory",
-    `retire --path /w/a ${visible}`,
-    `retire --path /w/b ${visible}`,
+    `retire --path /w/a --apply ${visible}`,
+    `retire --path /w/b --apply ${visible}`,
     "retire",
   ]);
   assert.equal(report.retired, 1);
@@ -400,8 +400,8 @@ void test("a structured failure stops the macOS sequence at that checkout", asyn
   const visible = "--process-visibility same-uid-visible";
   assert.deepEqual(shapes, [
     "inventory",
-    `retire --path /w/a ${visible}`,
-    `retire --path /w/b ${visible}`,
+    `retire --path /w/a --apply ${visible}`,
+    `retire --path /w/b --apply ${visible}`,
     "retire",
   ]);
   assert.equal(report.retired, 1);

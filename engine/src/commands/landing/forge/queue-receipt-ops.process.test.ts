@@ -4,7 +4,7 @@
 import { b64, generator } from "./gh-harness.process.test.ts";
 import type { Gen } from "./gh-harness.process.test.ts";
 import type { Prepare, QueueOp, Step } from "./queue-receipt-harness.process.test.ts";
-import { RARE_NAME } from "./unicode-checks-harness.process.test.ts";
+import { RARE_NAME } from "./unicode-checks-harness.fixture.ts";
 
 const SHA = { a: "a".repeat(40), b: "b".repeat(40), c: "c".repeat(40) };
 const TARGETS = ["github.com/o/r#12", "gitlab.com/g/p#3", "o/r#x"];

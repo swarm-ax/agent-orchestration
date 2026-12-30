@@ -249,14 +249,38 @@ export function assetsPresent(env: RoutingEnv): boolean {
   }
 }
 
-export function requireReadablePolicy(root: string): void {
-  for (const name of [".agents/orchestration.md", "AGENTS.md"]) {
-    const path = join(root, name);
-    if (lstatSync(path, { throwIfNoEntry: false }) === undefined) continue;
-    if (statSync(path, { throwIfNoEntry: false })?.isFile() !== true)
-      deferNow("repo policy is not a file");
-    new TextDecoder("utf-8", { fatal: true }).decode(readRegularFile(path));
+export class UnreadableRepositoryPolicy extends Error {
+  constructor() {
+    super("repository policy cannot be read");
   }
+}
+
+function policyFile(path: string): "absent" | "readable" | "unreadable" {
+  let bytes: Buffer;
+  try {
+    if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return "absent";
+    const info = statSync(path, { throwIfNoEntry: false });
+    if (info?.isFile() !== true || (info.mode & 0o444) === 0) return "unreadable";
+    bytes = readRegularFile(path);
+  } catch {
+    return "unreadable";
+  }
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    // Python parses repository policy with replacement characters.
+    deferNow("repository policy cannot be read");
+  }
+  return "readable";
+}
+
+export function requireReadablePolicy(root: string): void {
+  const primary = policyFile(join(root, ".agents/orchestration.md"));
+  if (primary === "unreadable") throw new UnreadableRepositoryPolicy();
+  if (policyFile(join(root, "AGENTS.md")) !== "unreadable") return;
+  // With a primary policy, Python only consults AGENTS.md for a duplicate-policy warning.
+  if (primary === "readable") deferNow("repository policy cannot be read");
+  throw new UnreadableRepositoryPolicy();
 }
 
 /** The active ledger or any file of its history: Python reads them all. */
@@ -290,12 +314,12 @@ export function plainAssets(env: RoutingEnv, readsLedger = false): YamlMap {
   return readAssets(resolve(env.cwd, given));
 }
 
-/** Python reads the policy of the working directory's checkout even under `--repo-dir`: one it
+/** @public Python reads the policy of the working directory's checkout even under `--repo-dir`: one it
  * cannot read stops it, and a `Board` block changes what the plans say. */
 export function requirePlainPolicy(root: string): void {
+  requireReadablePolicy(root);
   let board: boolean;
   try {
-    requireReadablePolicy(root);
     board = openPolicy(root).fields.has("Board");
   } catch {
     return deferNow("repository policy cannot be read");

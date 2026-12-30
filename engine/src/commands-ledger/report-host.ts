@@ -1,17 +1,24 @@
-import { lstatSync, realpathSync } from "node:fs";
-import { basename, dirname, join, posix, resolve } from "node:path";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+} from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 
 import { logAssets } from "../commands/ledger/log-assets.ts";
 import { ROTATE_BYTES } from "../commands/ledger/store.ts";
-import { readBounded } from "../commands/ops/files.ts";
 import { loadPolicy, preference, type PolicyFile, type YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { checkoutRoot, gitAnswer } from "./checkout.ts";
-import { deferNow, type LedgerEnv } from "./types.ts";
+import { reportOriginPath, reportRepoKey } from "./report-origin.ts";
+import { deferNow, refuse, type LedgerEnv } from "./types.ts";
 
 const OWNER_LANGUAGE = pythonRegex(String.raw`^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z`);
-const DECLARED_REPO = pythonRegex(String.raw`^[A-Za-z0-9_.-]+\Z`);
-const SCP_PREFIX = pythonRegex(String.raw`^[^/\\]+?:(?![/\\])`);
+const DECLARED_REPO = pythonRegex(String.raw`^[\w.-]+\Z`);
 /** `_suspicious_repo`: exact lowercase "unknown" is checked separately so "UNKNOWN" stays valid. */
 const SUSPICIOUS = pythonRegex(
   String.raw`[/\\]|^\.|^t3-[a-f0-9]{6,}\Z|^wt(?:-|\Z)|-[a-f0-9]{8,}\Z`,
@@ -28,26 +35,28 @@ export type ReportContext = {
 
 type CheckoutPolicy = { repoName?: string; language?: string; acks?: boolean };
 
-function isAscii(text: string): boolean {
-  for (let i = 0; i < text.length; i += 1) if (text.charCodeAt(i) > 0x7f) return false;
-  return true;
-}
-
 function readCheckoutPolicy(root: string): CheckoutPolicy {
   const read = (file: PolicyFile): Uint8Array | undefined => {
     const path = join(root, file);
     if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return undefined;
-    const body = readBounded(path, 1024 * 1024);
-    if (typeof body === "string" || body.length > 1024 * 1024) throw new Error("unreadable policy");
-    return body;
+    const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    try {
+      const info = fstatSync(fd);
+      if (!info.isFile() || (info.mode & 0o444) === 0) throw new Error("unreadable policy");
+      return readFileSync(fd);
+    } finally {
+      closeSync(fd);
+    }
   };
   const policy = loadPolicy(root, read);
   if (!policy.found) return {};
   if (policy.errors.some((error) => error.startsWith("cannot read ")))
-    deferNow("repository policy needs Python");
+    refuse(
+      "restore access to the repository policy and rerun report",
+      "error: cannot read the repository policy",
+    );
   // Python `_project_options` drops invalid (None) policy fields and ignores unrelated errors.
   const rawRepo = policy.fields.get("Repo-name");
-  if (rawRepo !== undefined && !isAscii(rawRepo)) deferNow("non-ASCII Repo-name needs Python");
   const rawLang = policy.fields.get("Owner-language");
   const rawAcks = policy.fields.get("Report-acks");
   return {
@@ -59,93 +68,9 @@ function readCheckoutPolicy(root: string): CheckoutPolicy {
   };
 }
 
-/** Python `_repo_key` on POSIX paths: normpath, last path segment, default "unknown". */
-function repoKey(raw: string): string {
-  const s = raw.trim();
-  let end = s.length;
-  while (end > 0 && (s[end - 1] === "/" || s[end - 1] === "\\")) end -= 1;
-  const trimmed = s.slice(0, end);
-  if (trimmed.includes("\\")) deferNow("backslash repository path needs Python");
-  const normalized = posix.normalize(trimmed);
-  const last = normalized.split("/").at(-1) ?? "";
-  return last === "" ? "unknown" : last;
-}
-
-function hasControlChar(text: string): boolean {
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i);
-    if (code < 0x20 || code === 0x7f) return true;
-  }
-  return false;
-}
-
-function hasDotSegment(path: string): boolean {
-  return path.split("/").some((segment) => segment === "." || segment === "..");
-}
-
-function checkUrlAuthority(scheme: string, rest: string): string {
-  if (scheme === "file") {
-    if (!rest.startsWith("/") || rest.startsWith("//")) deferNow("remote origin needs Python");
-    const drive = rest.charCodeAt(1);
-    if (
-      (rest[2] === ":" || rest[2] === "|") &&
-      ((drive >= 65 && drive <= 90) || (drive >= 97 && drive <= 122))
-    )
-      deferNow("remote origin needs Python");
-  } else if (rest.startsWith("/")) {
-    deferNow("remote origin needs Python");
-  }
-  const stops = [rest.indexOf("/"), rest.indexOf("?"), rest.indexOf("#")].filter((i) => i >= 0);
-  const stop = stops.length > 0 ? Math.min(...stops) : -1;
-  const authority = stop >= 0 ? rest.slice(0, stop) : rest;
-  if (authority.includes("[") || authority.includes("]"))
-    deferNow("IPv6 remote origin needs Python");
-  return stop >= 0 && rest[stop] === "/" ? rest.slice(stop) : "";
-}
-
-function urlOriginPath(raw: string, schemeAt: number): string {
-  const lower = raw.toLowerCase();
-  if (raw.includes("\\") || lower.includes("%2f") || lower.includes("%2e") || lower.includes("%5c"))
-    deferNow("remote origin needs Python");
-  const afterAuth = checkUrlAuthority(
-    raw.slice(0, schemeAt).toLowerCase(),
-    raw.slice(schemeAt + 3),
-  );
-  const queryStops = [afterAuth.indexOf("?"), afterAuth.indexOf("#")].filter((i) => i >= 0);
-  const rawPath = queryStops.length > 0 ? afterAuth.slice(0, Math.min(...queryStops)) : afterAuth;
-  if (rawPath.includes("//") || hasDotSegment(rawPath)) deferNow("remote origin needs Python");
-  let path: string;
-  try {
-    path = new URL(raw).pathname;
-  } catch {
-    deferNow("remote origin needs Python");
-  }
-  if (path.includes("//") || hasDotSegment(path)) deferNow("remote origin needs Python");
-  return path;
-}
-
-/** Python `_log_repo` remote origin path extraction (`urlsplit.path` or scp-like strip). */
-function parseOriginPath(raw: string): string {
-  if (!isAscii(raw)) deferNow("non-ASCII remote origin needs Python");
-  if (hasControlChar(raw)) deferNow("remote origin needs Python");
-  const schemeAt = raw.indexOf("://");
-  const path = schemeAt >= 0 ? urlOriginPath(raw, schemeAt) : raw.replace(SCP_PREFIX, "");
-  if (!path.includes("%")) return path;
-  let decoded: string;
-  try {
-    decoded = decodeURIComponent(path);
-  } catch {
-    deferNow("remote origin escape needs Python");
-  }
-  if (!isAscii(decoded)) deferNow("non-ASCII remote origin needs Python");
-  if (schemeAt >= 0 && hasDotSegment(decoded)) deferNow("remote origin needs Python");
-  return decoded;
-}
-
 function resolveCandidate(raw: string, alias: (name: string) => string): string | undefined {
-  const key = repoKey(raw);
+  const key = reportRepoKey(raw);
   const name = key.endsWith(".git") ? key.slice(0, -4) : key;
-  if (!isAscii(name)) deferNow("non-ASCII repository name needs Python");
   const mapped = alias(name);
   const suspicious = name === "" || name === "unknown" || SUSPICIOUS.test(name);
   return mapped !== name || !suspicious ? mapped : undefined;
@@ -161,7 +86,7 @@ function resolveReportRepo(
   if (policyRepoName !== undefined) return alias(policyRepoName);
   const url = gitAnswer(env, cwd, ["config", "--get", "remote.origin.url"]);
   if (url !== undefined) {
-    const fromOrigin = resolveCandidate(parseOriginPath(url), alias);
+    const fromOrigin = resolveCandidate(reportOriginPath(url), alias);
     if (fromOrigin !== undefined) return fromOrigin;
   }
   const common = gitAnswer(env, cwd, ["rev-parse", "--git-common-dir"]);
@@ -203,8 +128,10 @@ export function defaultReportContext(env: LedgerEnv): ReportContext {
 }
 
 /** Resolve a configured checkout with the same policy and alias readers as `log`. */
-export function configuredReportContext(env: LedgerEnv): ReportContext {
-  const caller = env.env ?? deferNow("the caller's environment is unknown");
+export function configuredReportContext(
+  env: LedgerEnv & { env: NonNullable<LedgerEnv["env"]> },
+): ReportContext {
+  const caller = env.env;
   const { assets, repoKey: alias, rotateAt } = logAssets(env.cwd, env.assetsPath, caller, true);
   if (assets.has("harnesses")) deferNow("harness overlays");
   const cwd = checkoutRoot(env) ?? env.cwd;

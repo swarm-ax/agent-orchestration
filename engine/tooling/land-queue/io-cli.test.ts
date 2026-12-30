@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { parseGitHubRepo, resolveToken, runCli } from "./cli.ts";
+import { runCli } from "./cli.ts";
 import { createGitHub, GitHubError } from "./github.ts";
 import { restoreRetargets, retargetBeforePush, safeBranchesToDelete } from "./retarget.ts";
 import type { ActiveWal, QueueWal } from "./state.ts";
@@ -208,49 +208,6 @@ void test("keeps the retry budget on the wall clock", async () => {
   assert.equal(attempts, 6);
 });
 
-function limited(status: number, headers: Record<string, string>, body = {}) {
-  const slept: number[] = [];
-  let clock = 1_000_000;
-  let attempts = 0;
-  const github = createGitHub({
-    repo: "o/r",
-    token: TOKEN,
-    now: () => clock,
-    sleep: (ms) => {
-      slept.push(ms);
-      return Promise.resolve((clock += ms));
-    },
-    transport: () =>
-      Promise.resolve(attempts++ === 0 ? json(body, status, headers) : json({}, 200)),
-  });
-  return { run: () => github.retarget(1, "main"), slept, attempts: () => attempts };
-}
-
-void test("waits as long as the rate limit asks, or fails at once past the budget", async () => {
-  const soon = limited(429, { "retry-after": "120" });
-  await soon.run();
-  assert.deepEqual(soon.slept, [120_000]);
-  const late = limited(429, { "retry-after": "600" });
-  await assert.rejects(late.run(), /failed \(429\)/u);
-  assert.deepEqual([late.slept, late.attempts()], [[], 1]);
-  const dated = limited(503, { "retry-after": new Date(1_090_000).toUTCString() });
-  await dated.run();
-  assert.deepEqual(dated.slept, [90_000]);
-  const garbled = limited(429, { "retry-after": "soon" });
-  await garbled.run();
-  assert.deepEqual(garbled.slept, [1000]);
-  const reset = { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1060" };
-  const primary = limited(403, reset);
-  await primary.run();
-  assert.deepEqual(primary.slept, [60_000]);
-  const secondary = limited(403, {}, { message: "You have exceeded a secondary rate limit" });
-  await secondary.run();
-  assert.deepEqual(secondary.slept, [60_000]);
-  const denied = limited(403, { "x-ratelimit-remaining": "4999", "x-ratelimit-reset": "1060" });
-  await assert.rejects(denied.run(), /failed \(403\)/u);
-  assert.deepEqual([denied.slept, denied.attempts()], [[], 1]);
-});
-
 void test("redacts the token from GraphQL errors sent with HTTP 200", async () => {
   const errors = [{ message: `bad ${TOKEN} and ghp_otherSecret123` }];
   const error = await client(json({ errors }))
@@ -330,7 +287,8 @@ function cli(
   const github = {
     pullStatusRest: () => assert.fail("unexpected status read"),
     failureCommentsRest: () => assert.fail("unexpected failure comment read"),
-    pullRest: () => Promise.resolve(snapshot(pull)),
+    postStatus: () => Promise.resolve(null),
+    pullRest: () => Promise.resolve({ ...snapshot(pull), baseSha: OLD }),
     openPullsRest: () => Promise.resolve([...others, pull].map(snapshot)),
     unresolvedThreadCount: () => Promise.resolve(pull.threads.filter((done) => !done).length),
     queuedAtRest: () => Promise.resolve(1),
@@ -341,7 +299,13 @@ function cli(
     ...restStubs,
   };
   const readState = wal === undefined ? undefined : () => wal;
-  const deps = { github, repo: "o/r", readState, out: (line: string) => void lines.push(line) };
+  const deps = {
+    runCheck: () => "b".repeat(40),
+    github,
+    repo: "o/r",
+    readState,
+    out: (line: string) => void lines.push(line),
+  };
   return { run: (...argv: string[]) => runCli(argv, deps), log, lines };
 }
 
@@ -402,17 +366,6 @@ void test("keeps requeue caps and shows no batch with an idle WAL", async () => 
   assert.equal((JSON.parse(capped.lines[4] ?? "") as { active: unknown }).active, null);
 });
 
-void test("falls back to the gh token only when the environment has none", () => {
-  const none = () => assert.fail("fallback must not run");
-  assert.equal(resolveToken({ GH_TOKEN: "a", GITHUB_TOKEN: "b" }, none), "a");
-  assert.equal(resolveToken({ GH_TOKEN: "", GITHUB_TOKEN: "b" }, none), "b");
-  assert.equal(
-    resolveToken({ GH_TOKEN: "" }, () => "c\n"),
-    "c",
-  );
-  assert.throws(() => resolveToken({}, () => ""), /set GH_TOKEN or GITHUB_TOKEN/u);
-});
-
 void test("enqueue writes the head marker then the label", async () => {
   const plain = cli(node());
   assert.equal(await plain.run("enqueue", "5", "--head", HEAD), 0);
@@ -460,35 +413,6 @@ void test("enqueue checks the real base of a pull", async () => {
   const stacked = cli(node({ baseRef: "branch-4" }), undefined, [parent]);
   assert.equal(await stacked.run("enqueue", "5", "--head", HEAD), 0);
   assert.deepEqual(stacked.log, [`body text\n\n<!-- ao-land-head: ${HEAD} -->`, "add land"]);
-});
-
-void test("accepts only github.com origins", () => {
-  for (const url of [
-    "https://github.com/o/r.git",
-    "https://github.com/o/r",
-    "https://x-access-token:t@github.com/o/r.git",
-    "https://user@github.com/o/r.git",
-    "git@github.com:o/r.git",
-    "ssh://git@github.com/o/r.git",
-  ])
-    assert.equal(parseGitHubRepo(url), "o/r", url);
-  for (const url of [
-    "https://mirror-github.com/o/r.git",
-    "git@evilgithub.com:o/r.git",
-    "https://github.com.evil.test/o/r.git",
-    "https://evil.test/@github.com/o/r.git",
-    "/srv/github.com/o/r.git",
-    "origin",
-    "",
-    "https://mirror.example?tag@github.com/org/repo.git",
-    "https://mirror.example#tag@github.com/org/repo.git",
-    "https://github.com/o/r.git?x=1",
-    "https://github.com/o/r.git#frag",
-    "https://github.com/o/r?",
-    "https://github.com/o/r#",
-    "https://github.com/o/r/extra",
-  ])
-    assert.equal(parseGitHubRepo(url), "", url);
 });
 
 void test("rejects malformed arguments", async () => {

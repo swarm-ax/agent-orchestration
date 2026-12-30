@@ -3,9 +3,17 @@ import { chmodSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import test from "node:test";
 
+import {
+  LATER,
+  none,
+  NOW,
+  OLD,
+  OPTIONS,
+  reply,
+  sandbox,
+} from "../../../tooling/test-fixtures/plans-forge.fixture.ts";
 import type { Exec } from "../../core/git-exec.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { LATER, none, NOW, OLD, OPTIONS, reply, sandbox } from "./forge-harness.process.test.ts";
 import { readIssueSignatures, writeIssueSignatures } from "./forge-reconcile.ts";
 
 /** `reconcile_issue_signatures` in the two halves `board --reconcile` runs. */

@@ -16,7 +16,7 @@ import {
   type PyObject,
 } from "../landing/forge/py-json.ts";
 import { deferNow } from "../selection/types.ts";
-import { BATCH, NONFINITE, seconds, type Plan, type Row } from "./board-plans.ts";
+import { BATCH, seconds, type Plan, type Row } from "./board-plans.ts";
 
 export { withProposal, type Proposal } from "./board-proposal.ts";
 
@@ -85,7 +85,6 @@ export function decisionMatches(
 
 /** A cell as `json.loads` reads it (preserving ints vs floats and dict order); undefined where it raises. */
 function load(cell: string): PyJson | undefined {
-  if (NONFINITE.test(cell)) return deferNow("decision cell needs Python");
   try {
     return pyJsonLoads(cell, false, true);
   } catch (error) {
@@ -127,7 +126,7 @@ export function itemDecisions(row: Row): Decision[] | undefined {
 const byCodePoint = (a: string, b: string): number =>
   Buffer.compare(Buffer.from(a), Buffer.from(b));
 
-function hasLoneSurrogate(text: string): boolean {
+export function hasLoneSurrogate(text: string): boolean {
   for (let i = 0; i < text.length; i++) {
     const code = text.charCodeAt(i);
     if (code >= 0xd800 && code <= 0xdbff) {
@@ -150,12 +149,22 @@ function pyJsonString(text: string): string {
 function pyJsonSorted(value: PyJson): string {
   if (value === null || typeof value === "boolean") return JSON.stringify(value);
   if (typeof value === "number") return String(value);
+  if (value instanceof PyFloat && !Number.isFinite(value.value)) return String(value.value);
   if (value instanceof PyInt || value instanceof PyFloat) return value.toString();
   if (typeof value === "string") return pyJsonString(value);
   if (isList(value)) return `[${value.map(pyJsonSorted).join(", ")}]`;
   const keys = Array.from(value.keys()).sort(byCodePoint);
   const parts = keys.map((key) => `${pyJsonString(key)}: ${pyJsonSorted(value.get(key) ?? null)}`);
   return `{${parts.join(", ")}}`;
+}
+
+/** _board_item_json suppresses invalid cells and omits empty histories. Keep the
+ * original dicts so optional fields, extra metadata and insertion order survive. */
+export function decisionHistory(row: Row): PyObject[] {
+  const history = (itemDecisions(row) ?? []).map((entry) => entry.raw);
+  // Only escaped Unicode can introduce a lone surrogate in an otherwise UTF-8 plan.
+  if (row.decisions.includes("\\u")) for (const entry of history) pyJsonSorted(entry);
+  return history;
 }
 
 /** `_decision_id`: the SHA-256 digest of `json.dumps([id, decision], sort_keys=True, ensure_ascii=False)`. */

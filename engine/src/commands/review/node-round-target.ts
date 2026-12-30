@@ -1,6 +1,6 @@
 // `review-round`'s target over the landing readers: land-check's facts, tip policy and `ls-remote`.
 import { checkoutGit } from "../../review-pack/hermetic-git.ts";
-import { landingHighRisk, LandingError } from "../landing/entry.ts";
+import { promoteTarget } from "../landing/entry.ts";
 import { nodeTargetReader } from "../landing/node-target.ts";
 import * as h from "./node-round-helpers.ts";
 
@@ -30,17 +30,6 @@ export function nodeTarget(
     emit(`warning: target policy unused: ${t.rangeError}, so the checkout policy applies`);
   else if (t.error !== "")
     emit("warning: the target policy is invalid, so the checkout policy applies");
-  /** Python's `promote` would raise the row's risk, or cannot classify the diff. */
-  const mayPromote = (base: string, head: string): boolean => {
-    if (t.error !== "" || t.rangeError !== "") return false;
-    const git = cached ?? checkoutGit({ cwd: root, env });
-    try {
-      return landingHighRisk({ base, head }, git, t.policy);
-    } catch (error) {
-      if (error instanceof LandingError || error instanceof h.Defer) return true;
-      throw error;
-    }
-  };
   const reviewable = t.fresh && t.error === "" && t.rangeError === "";
   const { head, branch, tip, remote } = t;
   return {
@@ -51,7 +40,8 @@ export function nodeTarget(
     policy: t.policy,
     skillHold: t.skillHold ?? undefined,
     tip: t.tip ?? undefined,
-    mayPromote,
+    promote: (args, base, reviewedHead) =>
+      promoteTarget(args, t, cached ?? checkoutGit({ cwd: root, env }), base, reviewedHead, emit),
     gathered: t,
   };
 }

@@ -18,6 +18,8 @@ export function pools(assets: YamlMap): YamlMap[] {
   return out;
 }
 
+export class DuplicateProviderId extends Defer {}
+
 /** The pool rows the harness view reads, refused where it would alias or reject them. */
 export function checkPools(rows: readonly YamlMap[]): void {
   const seen = new Set<string>();
@@ -27,7 +29,7 @@ export function checkPools(rows: readonly YamlMap[]): void {
     if (row.has("aliases"))
       throw new Defer("reviewer selection: provider aliases need the harness view");
     const key = casefold(id);
-    if (seen.has(key)) throw new Defer("reviewer selection: duplicate provider ID");
+    if (seen.has(key)) throw new DuplicateProviderId("reviewer selection: duplicate provider ID");
     seen.add(key);
   }
 }

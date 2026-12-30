@@ -8,7 +8,12 @@ import {
   type LockMeter,
   type ReviewsLockBudget,
 } from "../commands/review/reviews-lock.ts";
-import { Deferral as CommandDeferral } from "../commands/shared/result.ts";
+import {
+  Deferral as CommandDeferral,
+  deferralReason,
+  finishedResult,
+} from "../commands/shared/result.ts";
+import { selectLockAction } from "./select-lock-action.ts";
 
 /** What the discovery bridge would pass to Python and print before its answer. */
 export type SelectContext = {
@@ -97,27 +102,40 @@ export function conflictDefer(reason: string): never {
 }
 export const isConflict = (error: unknown): boolean => error instanceof ConflictDeferral;
 /** What a broad catch must rethrow: a conflict may be retried, and a spent lock budget must not
- * become a defer. */
+ * become a defer. A decided result must reach `guarded`. */
 export const mustSurface = (error: unknown): boolean =>
-  isConflict(error) || error instanceof ReviewsLockTimeoutError;
+  isConflict(error) || error instanceof ReviewsLockTimeoutError || error instanceof Finished;
 
 /** Ends the command with a decided result from anywhere below `guarded`. */
 export function finish(result: RoutingResult): never {
   throw new Finished(result);
 }
 
-export function guarded(run: () => RoutingResult): RoutingResult {
+export function guarded(run: () => RoutingResult, selectArgv?: readonly string[]): RoutingResult {
   try {
     return run();
   } catch (error) {
-    if (error instanceof CommandDeferral) return { kind: "defer", reason: error.message };
     if (error instanceof Finished) return error.result;
+    const result = finishedResult(error);
+    const reason =
+      deferralReason(error) ?? (result?.status === "defer" ? result.reason : undefined);
+    if (reason !== undefined) return { kind: "defer", reason };
+    if (result?.status === "handled")
+      return {
+        kind: "handled",
+        exitCode: result.exitCode,
+        stdout: result.stdout,
+        stderr: result.stderr,
+      };
     // Python would queue on the same lock and hold it for seconds: fail closed instead.
     if (error instanceof ReviewsLockTimeoutError)
-      return handled(1, [action(`${error.message}; check active orch processes and rerun select`)]);
+      return handled(1, [action(selectLockAction(error, selectArgv ?? []))]);
     throw error;
   }
 }
+
+export const isFinished = (error: unknown): boolean =>
+  error instanceof Finished || finishedResult(error) !== undefined;
 
 export const handled = (exitCode: number, lines: string[], stderr = ""): RoutingResult => ({
   kind: "handled",

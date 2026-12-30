@@ -332,6 +332,7 @@ const EDGES: readonly (readonly [readonly string[], State])[] = [
   [[...REVIEW, "--merge-from", A, "--delta-from", C], fixedState()],
   [REVIEW, fixedState({}, { written: false, extra: { ...CANDIDATE.extra, unexecuted: ["lint"] } })],
   [REVIEW, fixedState({}, { extra: { scope: "range-diff", delta_from: C } })],
+  [[...REVIEW, "--base", A, "--head", B], fixedState(TIPPED)],
   ...ANSWERED,
 ];
 
@@ -416,7 +417,6 @@ void test("review-round from the compatibility hold to the report matches the Py
 void test("a deferred review-round never reaches the write, prints nothing and keeps its arguments", () => {
   const cases: (readonly [readonly string[], State])[] = [
     ...DEFERRED.map((flags) => [[...REVIEW.slice(0, 5), ...flags], fixedState(FRESH)] as const),
-    [[...REVIEW, "--base", A, "--head", B], fixedState(TIPPED)],
     ...RARE_ASSETS.map((assets) => [SELF, fixedState({ assets })] as const),
     // The compatibility warning prints before each of them.
     ...DEFERRED.map(
@@ -502,4 +502,32 @@ void test("escalation thresholds match Python for decimal, quoted and Unicode sp
     const run = () => escalationThreshold({ map: load.ok ? load.assets : new Map(), text });
     assert.equal(run(), (answers[at] as unknown[])[1], JSON.stringify(text));
   }
+});
+
+void test("promotion reaches record ports without leaking through a subsequent defer", () => {
+  const [args] = parsed([[...REVIEW, "--base", A, "--head", B, "--risk", "low"]]);
+  assert.ok(args);
+  const given = structuredClone(args);
+  const out: string[] = [];
+  let observed: unknown;
+  assert.throws(
+    () =>
+      runReviewRound(args, (active) => ({
+        ...roundPorts(active, fixedState(TIPPED), temp, out, []),
+        target: () => ({
+          ...TIPPED.target,
+          promote: (bound) => {
+            bound.risk = "high";
+            return true;
+          },
+        }),
+        record: () => {
+          observed = active.risk;
+          throw new Defer("test after promotion");
+        },
+      })),
+    Defer,
+  );
+  assert.equal(observed, "high");
+  assert.deepEqual([args, out], [given, []]);
 });

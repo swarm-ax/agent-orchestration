@@ -234,6 +234,24 @@ For a managed dispatch mismatch, remove the stopped child's assignment with `scr
 
 When sending a launch, continuation, steer, or cancel request in a harness that supports idempotency keys (`references/harnesses.md`), derive the key deterministically from the target, action, and the child's last observed turn or message ID (for example `continue-<childId>-<lastTurnId>` or `launch-<batchRef>-<itemSlug>`) so retries for the same observed child state carry the identical key and deduplicate into a single turn.
 
+## PR event waits
+
+Wait for non-queue terminal PR states over an event stream with `swarmready pr-event-filter` instead of polling (`gh >= 2.108.0` for `gh event listen`):
+
+```bash
+# Live mode (30m default safety timeout)
+swarmready pr-event-filter --pr <pr-url> --until <checks|merged>
+
+# Pipe mode (no default timeout; pass --stdin so stdin is read)
+gh event listen --resource <pr-url> --follow --event <types> | swarmready pr-event-filter --stdin --pr <pr-url> --until <checks|merged>
+```
+
+`--until` accepts `checks` or `merged` (default `merged`). Use `--head <sha>` to bind the wait to a specific commit, `--timeout <duration>` to override the live-mode `30m` default safety timeout (or add one to pipe mode), and `--json` for structured output (`--help` lists supported options).
+
+**Merge-queue exception.** Queue ejection has no dedicated GitHub CloudEvent. Keep the repository's merge-queue waiter as the temporary bridge only for merge-queue waits until an event covers ejection.
+
+*Done when*: non-queue PR waits consume an event stream through `swarmready pr-event-filter` with a safety timeout, and the repository's merge-queue waiter is used only for merge-queue waits.
+
 ## Worktree retirement
 
 After a PR merges, check the [retirement setting](repo-policy.md#worktrees). If retirement is enabled and cleanup remains, run `scripts/orch worktrees --retire --branch <head>` from another checkout. Pass `--adapter github` to verify GitHub PR state.

@@ -1,5 +1,6 @@
-// #617 P4b: `_review_author_runs`, `validate_review_evidence`, and silent pre-write defer guards.
+// #617 P4b: `_review_author_runs`, `validate_review_evidence`, adjudication wiring, and defer guards.
 import { aliasRepo, type Aliases } from "../landing/identity.ts";
+import { adjudicationTail, type VerdictReconciler } from "./adjudicate.ts";
 import { entryRole, ledgerRefKey } from "./ledger-fields.ts";
 import { attachManifest } from "./manifest.ts";
 import {
@@ -10,8 +11,8 @@ import {
   type ReviewOptions,
 } from "./merge-evidence.ts";
 import { truthy, type Row } from "./projection.ts";
+import { validateRangeEvidence, type RangeEvidenceContext } from "./range-evidence.ts";
 import type { TailHooks } from "./record-review.ts";
-import type { ReaderShadowMatch } from "./ref-rows.ts";
 import { Defer } from "./report-text.ts";
 import { checkResolutions, runKey, type Retry } from "./resolutions.ts";
 
@@ -19,7 +20,7 @@ export type AuthorRunsOptions = {
   strict?: boolean;
   roles?: readonly string[];
   key?: (ref: unknown) => string | null;
-  shadowMatch?: ReaderShadowMatch;
+  shadowMatch?: (row: Row, admitted: boolean, reader: string) => boolean;
 };
 export type EvidenceInput = {
   effective: Row;
@@ -28,7 +29,20 @@ export type EvidenceInput = {
   explicit: readonly string[];
   options: ReviewOptions;
   retry: Retry;
+  context?: RangeEvidenceContext;
   merge?: MergeEvidenceContext | undefined;
+};
+export type NodeTailInput = {
+  adjudicate: boolean;
+  adjudicateValues?: readonly unknown[] | undefined;
+  options?: Row | undefined;
+  retry?: Retry | undefined;
+  ledgerPath?: string | undefined;
+  reconcile?: VerdictReconciler | undefined;
+  validateEvidence: TailHooks["evidence"];
+  repoDir?: string | undefined;
+  env?: Readonly<Record<string, string | undefined>> | undefined;
+  ci?: TailHooks["ci"];
 };
 const defer = (msg: string): never => {
   throw new Defer(msg);
@@ -74,6 +88,7 @@ export function validateReviewEvidence(i: EvidenceInput): string | undefined {
   const { effective: e, n, rows, explicit, options, retry } = i;
   if (e.scope === "merge-resolution" && i.merge !== undefined)
     return validateMergeEvidence(e, n, rows, explicit, options, retry, i.merge);
+  if (i.context !== undefined) return validateRangeEvidence(i.context, i);
   if (["scope", "old_base", "old_head"].some((k) => Object.hasOwn(e, k)))
     defer("range-diff evidence verification is not ported");
   if (!explicit.length) return undefined;
@@ -90,18 +105,8 @@ export function validateReviewEvidence(i: EvidenceInput): string | undefined {
   return undefined;
 }
 
-export function deferUnsupportedRound(a: Row): void {
-  if (truthy(a.adjudicate)) defer("--adjudicate is not ported");
-}
-
-export const nodeTailHooks = (i: {
-  adjudicate: boolean;
-  validateEvidence: TailHooks["evidence"];
-  repoDir?: string;
-  env?: Readonly<Record<string, string | undefined>>;
-  ci?: TailHooks["ci"];
-}): TailHooks => ({
-  adjudications: () => (i.adjudicate ? defer("--adjudicate is not ported") : []),
+export const nodeTailHooks = (i: NodeTailInput): TailHooks => ({
+  ...adjudicationTail(i),
   evidence: i.validateEvidence,
   manifest: (effective) =>
     i.repoDir === undefined ? {} : attachManifest(i.repoDir, effective, i.env),

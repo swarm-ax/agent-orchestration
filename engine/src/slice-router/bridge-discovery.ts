@@ -58,7 +58,11 @@ function toPlain(v: YamlValue): unknown {
   }
   return Array.isArray(v) ? v.map(toPlain) : v;
 }
-function splitLeadingHarness(argv: readonly string[]) {
+export function splitLeadingHarness(argv: readonly string[]): {
+  cmd: string | undefined;
+  subArgv: string[];
+  globalHarness: string | undefined;
+} {
   let i = 0;
   let globalHarness: string | undefined;
   while (i < argv.length) {
