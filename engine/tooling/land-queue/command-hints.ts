@@ -46,13 +46,21 @@ function commandIndex(repoPaths: ReadonlySet<string>): Map<string, string[]> {
   return index;
 }
 
-/** One file group per command that exists in the repository. */
-export function commandHints(lines: readonly string[], repoPaths: ReadonlySet<string>): string[][] {
+/**
+ * One file group per command that exists in the repository. Deferred, so the repository is
+ * indexed only when no file or directory matched; undefined when no line names a command.
+ */
+export function commandHints(
+  lines: readonly string[],
+  repoPaths: ReadonlySet<string>,
+): (() => string[][]) | undefined {
   const tokens = commandTokens(lines);
-  if (tokens.size === 0) return [];
-  const index = commandIndex(repoPaths);
-  return [...tokens].flatMap((token) => {
-    const files = index.get(token);
-    return files ? [files] : [];
-  });
+  if (tokens.size === 0) return undefined;
+  return () => {
+    const index = commandIndex(repoPaths);
+    return [...tokens].flatMap((token) => {
+      const files = index.get(token);
+      return files ? [files] : [];
+    });
+  };
 }

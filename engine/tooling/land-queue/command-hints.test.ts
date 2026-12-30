@@ -33,7 +33,9 @@ void test("only command directories, flat modules and scripts implement a comman
     "engine/src/commands-routing/review-lands.ts",
     "skills/agent-orchestration/scripts/orch_review.py",
   ];
-  assert.deepEqual(commandHints(["✖ review-land: x"], new Set([...command, ...other])), [command]);
+  assert.deepEqual(commandHints(["✖ review-land: x"], new Set([...command, ...other]))?.(), [
+    command,
+  ]);
 });
 
 class CountingSet extends Set<string> {
@@ -54,6 +56,23 @@ void test("resolving a full log tail of tokens reads each repository path once",
   // Over 256 KB of failure lines, each naming a different token.
   const lines = Array.from({ length: 12_000 }, (_, n) => `✖ command${n}: failed`);
   assert.ok(lines.join("\n").length > 256 * 1024);
-  assert.equal(commandHints(lines, tree).length, tree.size);
+  assert.equal(commandHints(lines, tree)?.().length, tree.size);
   assert.equal(tree.visited, tree.size);
+});
+
+void test("an exact file match never indexes the repository for commands", () => {
+  const file = "engine/src/commands-routing/escalate.ts";
+  const tree = new CountingSet([file]);
+  const paths = extractFailurePaths(
+    [{ path: file, annotation_level: "failure", message: "✖ escalate: failed" }],
+    tree,
+  );
+  const batch = [
+    { number: 1, files: new Set([file]) },
+    { number: 2, files: new Set(["other.ts"]) },
+  ];
+  assert.deepEqual(attributeFailure(paths, batch).suspects, [1]);
+  assert.equal(tree.visited, 0);
+  paths.commandHints?.();
+  assert.equal(tree.visited, 1);
 });

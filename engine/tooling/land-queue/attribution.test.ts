@@ -164,7 +164,7 @@ void test("generic directories attribute nothing", () => {
 
 void test("an exact file match wins over directory and command matches", () => {
   const file = "engine/src/commands/board/foo.ts";
-  const paths = { ...evidence(file), commandHints: [["engine/src/commands/board/bar.ts"]] };
+  const paths = { ...evidence(file), commandHints: () => [["engine/src/commands/board/bar.ts"]] };
   assert.deepEqual(suspectsOf(paths, touched(["engine/src/commands/board/bar.ts"], [file])), [2]);
 });
 
@@ -182,5 +182,11 @@ void test("an unrelated annotation does not hide the exact file named by the log
 void test("a shared directory attributes nothing", () => {
   const paths = evidence("engine/src/supervision/fixtures/caps.json");
   const sibling = ["engine/src/supervision/fixtures/bench.ts"];
+  assert.equal(suspectsOf(paths, touched(sibling, ["b"])), "no-match");
+});
+
+void test("a subdirectory of a shared directory attributes nothing", () => {
+  const paths = evidence("engine/src/supervision/fixtures/fleet/fleet-0.json");
+  const sibling = ["engine/src/supervision/fixtures/fleet/fleet-1.json"];
   assert.equal(suspectsOf(paths, touched(sibling, ["b"])), "no-match");
 });

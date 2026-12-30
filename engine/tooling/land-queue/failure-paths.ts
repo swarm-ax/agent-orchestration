@@ -6,7 +6,7 @@ export type FailurePaths = {
   primary: string[];
   secondary: string[];
   ambiguous: boolean;
-  commandHints?: string[][];
+  commandHints?: () => string[][];
 };
 
 const MAX_TAIL = 256 * 1024;
@@ -117,6 +117,6 @@ export function extractFailurePaths(
     primary,
     secondary,
     ambiguous: state.ambiguous,
-    ...(hints.length > 0 && { commandHints: hints }),
+    ...(hints && { commandHints: hints }),
   };
 }

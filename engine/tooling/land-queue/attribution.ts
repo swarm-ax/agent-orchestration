@@ -40,7 +40,7 @@ const SHARED_DIRECTORIES = new Set([
 function moduleDirectories(files: ReadonlySet<string>): string[] {
   const directories = [...files].map((file) => file.split("/").slice(0, -1));
   const modules = directories.filter(
-    (parts) => parts.length >= 3 && !SHARED_DIRECTORIES.has(parts.at(-1) ?? ""),
+    (parts) => parts.length >= 3 && !parts.some((part) => SHARED_DIRECTORIES.has(part)),
   );
   return [...new Set(modules.map((parts) => `${parts.join("/")}/`))];
 }
@@ -51,7 +51,7 @@ function directSuspects(paths: FailurePaths, pulls: readonly PullFiles[]): Set<n
   const levels: (() => Matcher[])[] = [
     () => [...failures].map((path) => (file) => file === path),
     () => moduleDirectories(failures).map((directory) => (file) => file.startsWith(directory)),
-    () => (paths.commandHints ?? []).map((group) => (file) => group.includes(file)),
+    () => (paths.commandHints?.() ?? []).map((group) => (file) => group.includes(file)),
   ];
   for (const level of levels) {
     const suspects = matchPulls(level(), pulls);
