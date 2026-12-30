@@ -1,4 +1,5 @@
 import { pyRepr } from "../../core/entry.ts";
+import { closestMatch as closestShortChoice } from "../../parity/difflib.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { skillFile } from "../../skill-dir.ts";
 import { shellQuote } from "../../supervision/text.ts";
@@ -62,26 +63,6 @@ const BLANK_RE = pythonRegex(String.raw`^\s*\Z`);
 const isValue = (s: Spec, n: string, v: string | undefined): v is string =>
   v !== undefined && (!v.startsWith("-") || (v === "-" && (s.dash?.includes(n) ?? false)));
 
-function matched(a: string, b: string): number {
-  let [best, atA, atB] = [0, 0, 0];
-  let runs = new Map<number, number>();
-  for (let i = 0; i < a.length; i++) {
-    const next = new Map<number, number>();
-    for (let j = 0; j < b.length; j++) {
-      if (a[i] !== b[j]) continue;
-      const size = (runs.get(j - 1) ?? 0) + 1;
-      next.set(j, size);
-      if (size > best) [best, atA, atB] = [size, i - size + 1, j - size + 1];
-    }
-    runs = next;
-  }
-  return best === 0
-    ? 0
-    : best +
-        matched(a.slice(0, atA), b.slice(0, atB)) +
-        matched(a.slice(atA + best), b.slice(atB + best));
-}
-
 /** `get_close_matches(word, choices, n=1)`: ratio >= cutoff, ties to the larger string. */
 export function closestMatch(
   word: string,
@@ -90,21 +71,7 @@ export function closestMatch(
   requireUnique = false,
 ): string | undefined {
   if (word.length >= 200) deferNow("value too long to match");
-  let found: [number, string] | undefined;
-  let tied = false;
-  for (const choice of choices) {
-    const total = choice.length + word.length;
-    const score = total === 0 ? 1 : (2 * matched(choice, word)) / total;
-    if (score < cutoff) continue;
-    if (found === undefined || score > found[0]) {
-      found = [score, choice];
-      tied = false;
-    } else if (score === found[0]) {
-      tied = true;
-      if (choice > found[1]) found = [score, choice];
-    }
-  }
-  return requireUnique && tied ? undefined : found?.[1];
+  return closestShortChoice(word, choices, cutoff, requireUnique);
 }
 
 function checkValue(

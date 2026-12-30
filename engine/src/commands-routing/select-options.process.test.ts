@@ -58,6 +58,7 @@ await compare(
       [...work, ...rung, ...reason, "--phase=plan", "--current=" + offer + "@medium"],
       "without --phase and --current",
     ),
+    row("fallback typo", [...work, "--fallback=askk"]),
     row("unknown below-tier choice", [...work, "--below-tier=invalid"]),
     row("missing fallback choice", [...work, "--fallback"]),
     row("explicit value for full switch", ["--full=yes"]),
@@ -74,7 +75,6 @@ await compare(
     row("malformed override", [...work, "--override=bad", ...reason], "valid effort"),
     row("fallback with UI preference", [...work, "--ui", "--fallback=ask"], "action:"),
     row("below-tier with high risk", [...work, "--risk=high", "--below-tier=wait"], "action:"),
-    row("fallback typo", [...work, "--fallback=askk"], "did you mean 'ask'"),
     row(
       "unported option alongside a valid flag",
       [...work, "--fallback=ask", "--paths", "src"],

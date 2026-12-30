@@ -245,10 +245,10 @@ handled.push(
   dfr("a URL ref loses its query", [url, "--ref=X", "--pool-busy"]),
   dfr("a bare URL", [bare, "--pool-busy"]),
   bad("a quoted choice", "--complexity", "it's"),
+  bad("a hinted choice", "--complexity", "harder"),
   bad("a user in a URL", "--complexity=medium", "--ref=https://u@github.com/a/b/pull/1"),
   bad("a fragment in a URL", "--complexity=medium", `${bare}/files#x`),
 );
-deferred.push({ ...bad("a hinted choice", "--complexity", "harder"), python: "did you mean" });
 
 await compare(handled, deferred);
 
