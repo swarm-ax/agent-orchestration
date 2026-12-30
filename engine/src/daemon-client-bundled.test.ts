@@ -102,3 +102,94 @@ await test("checkoutIdentity preserves checkout identity when src/cli.ts exists"
     });
   });
 });
+
+await test("checkoutIdentity does not realpath a missing root when stamped (F3)", (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "ao-bundled-missing-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const missingEngine = join(root, "build-host", "missing-engine");
+  const skillDir = join(root, "skill");
+  const scriptsDir = join(skillDir, "scripts");
+  mkdirSync(scriptsDir, { recursive: true });
+  writeFileSync(join(skillDir, "SKILL.md"), '---\nmetadata:\n  version: "3.4.5"\n---\n');
+  const hash = "d".repeat(64);
+  withEnv(
+    {
+      COMPILED_ENGINE_SOURCE_HASH: hash,
+      AO_BUILD_ENGINE_VERSION: "9.9.9",
+      AO_BUILD_SOURCE_TREE: undefined,
+      AO_SKILL_DIR: skillDir,
+    },
+    () => {
+      const expected = {
+        engine_root: skillDir,
+        engine_id: hash,
+        scripts_id: directoryId(scriptsDir),
+        engine_version: "3.4.5",
+      };
+      assert.deepEqual(checkoutIdentity(missingEngine, false), expected);
+      assert.deepEqual(checkoutIdentity(missingEngine, false, true), expected);
+    },
+  );
+  const missingSkill = join(root, "no-such-skill");
+  withEnv(
+    {
+      COMPILED_ENGINE_SOURCE_HASH: hash,
+      AO_BUILD_ENGINE_VERSION: "1.0.0",
+      AO_BUILD_SOURCE_TREE: undefined,
+      AO_SKILL_DIR: undefined,
+      AO_PYTHON_CLI: join(missingSkill, "scripts", "orch.py"),
+    },
+    () => {
+      assert.deepEqual(checkoutIdentity(missingEngine, false), {
+        engine_root: missingEngine,
+        engine_id: hash,
+        scripts_id: hash,
+        engine_version: "1.0.0",
+      });
+    },
+  );
+  withEnv(
+    {
+      COMPILED_ENGINE_SOURCE_HASH: undefined,
+      AO_BUILD_ENGINE_VERSION: undefined,
+      AO_BUILD_SOURCE_TREE: undefined,
+    },
+    () => {
+      assert.throws(() => checkoutIdentity(missingEngine, false), { code: "ENOENT" });
+    },
+  );
+});
+
+await test("checkoutIdentity treats versioned sibling SKILL.md without src/cli.ts as checkout unless forceBundled (F5)", (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "ao-fixture-checkout-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const engine = join(root, "other", "engine");
+  const skill = join(root, "other", "skills", "agent-orchestration");
+  const scripts = join(skill, "scripts");
+  mkdirSync(engine, { recursive: true });
+  mkdirSync(scripts, { recursive: true });
+  writeFileSync(join(skill, "SKILL.md"), 'version: "fixture-version"\n');
+  const hash = "e".repeat(64);
+  withEnv(
+    {
+      COMPILED_ENGINE_SOURCE_HASH: hash,
+      AO_BUILD_ENGINE_VERSION: "9.9.9",
+      AO_BUILD_SOURCE_TREE: undefined,
+      AO_SKILL_DIR: skill,
+    },
+    () => {
+      assert.deepEqual(checkoutIdentity(engine, false), {
+        engine_root: engine,
+        engine_id: directoryId(engine),
+        scripts_id: directoryId(scripts),
+        engine_version: "fixture-version",
+      });
+      assert.deepEqual(checkoutIdentity(engine, false, true), {
+        engine_root: skill,
+        engine_id: hash,
+        scripts_id: directoryId(scripts),
+        engine_version: "fixture-version",
+      });
+    },
+  );
+});

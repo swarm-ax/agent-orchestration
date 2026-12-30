@@ -43,22 +43,7 @@ function bundledIdentity(fallbackRoot: string, stampId: string, engineVersion: s
   return { engine_root, engine_id: stampId, scripts_id, engine_version };
 }
 
-export function checkoutIdentity(
-  root: string,
-  requireScripts = true,
-  forceBundled = false,
-): Identity {
-  const engine_root = realpathSync(root);
-  if (forceBundled || !existsSync(join(engine_root, "src", "cli.ts"))) {
-    const stamp = buildStamp();
-    const stampId =
-      stamp.sourceHash !== ""
-        ? stamp.sourceHash
-        : stamp.sourceTree !== ""
-          ? stamp.sourceTree
-          : stamp.engineVersion;
-    if (stampId !== "") return bundledIdentity(engine_root, stampId, stamp.engineVersion);
-  }
+function checkoutFromRealRoot(engine_root: string, requireScripts: boolean): Identity {
   const scriptsRoot = join(engine_root, "../skills/agent-orchestration/scripts");
   const engine_version = parseSkillVersion(join(scriptsRoot, "../SKILL.md"));
   if (engine_version === undefined) throw new Error("Missing engine version");
@@ -70,4 +55,36 @@ export function checkoutIdentity(
     ),
     engine_version,
   };
+}
+
+export function checkoutIdentity(
+  root: string,
+  requireScripts = true,
+  forceBundled = false,
+): Identity {
+  const stamp = buildStamp();
+  const stampId =
+    stamp.sourceHash !== ""
+      ? stamp.sourceHash
+      : stamp.sourceTree !== ""
+        ? stamp.sourceTree
+        : stamp.engineVersion;
+  if (forceBundled && stampId !== "") {
+    return bundledIdentity(root, stampId, stamp.engineVersion);
+  }
+  let realRoot: string;
+  try {
+    realRoot = realpathSync(root);
+  } catch (error) {
+    if (stampId !== "") return bundledIdentity(root, stampId, stamp.engineVersion);
+    throw error;
+  }
+  const scriptsRoot = join(realRoot, "../skills/agent-orchestration/scripts");
+  const hasCheckoutLayout =
+    existsSync(join(realRoot, "src", "cli.ts")) ||
+    parseSkillVersion(join(scriptsRoot, "../SKILL.md")) !== undefined;
+  if (!hasCheckoutLayout && stampId !== "") {
+    return bundledIdentity(realRoot, stampId, stamp.engineVersion);
+  }
+  return checkoutFromRealRoot(realRoot, requireScripts);
 }

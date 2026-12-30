@@ -27,6 +27,7 @@ function makeEngineFixture(t: TestContext) {
   const engine = join(root, "engine");
   const skill = join(root, "skills", "agent-orchestration");
   mkdirSync(join(engine, "src"), { recursive: true });
+  mkdirSync(join(engine, "contracts"), { recursive: true });
   mkdirSync(join(engine, "tooling", "guard"), { recursive: true });
   mkdirSync(join(engine, "tooling", "cross"), { recursive: true });
   mkdirSync(join(engine, "tooling", "parity"), { recursive: true });
@@ -197,6 +198,8 @@ await test("inputDigest changes when lockfile, bundler config, build script, or 
     "tooling/cross/pnpm-lock.yaml",
     "src/native.ts",
     "tooling/guard/hook.ts",
+    "contracts/cli-v1.json",
+    "contracts/swarmready-tools.json",
   ];
   for (const file of covered) {
     const full = join(engine, file);
