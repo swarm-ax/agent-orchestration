@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 
@@ -196,6 +196,46 @@ void test("the sessions command receives the repo as argv and its timeout or fai
   fx.exportSessions([]);
   assert.equal(probe(fx, fileArgs(fx), command("fail")).snapshot.complete, true);
 });
+
+for (const [label, moves, complete, calls] of [
+  ["one change is read again", 1, true, 4],
+  ["a second change stays incomplete", 3, false, 4],
+] as const) {
+  void test(`sessions that move during the thread lookup: ${label}`, (t) => {
+    const fx = fixture(t);
+    const stub = join(fx.root, "moving.cjs"),
+      log = join(fx.root, "calls");
+    writeFileSync(
+      stub,
+      `
+      const fs = require("node:fs");
+      const [log, moves, , repo] = process.argv.slice(2);
+      fs.appendFileSync(log, "x");
+      const branch = "b" + Math.min(fs.readFileSync(log).length - 1, Number(moves));
+      const sessions = [
+        { id: "t1", state: "running", branch },
+        { id: "t2", state: "running", checkout: "none" },
+      ];
+      const rows = process.argv.includes("--thread-id") ? sessions : sessions.slice(0, 1);
+      console.log(JSON.stringify({
+        repo, complete: true, observed_at: new Date().toISOString(), sessions: rows,
+      }));
+    `,
+    );
+    writeFileSync(
+      join(fx.plans, "p.md"),
+      "## Current state\n| ID | State | Threads |\n| --- | --- | --- |\n| a | in progress | t2 |\n",
+    );
+    const { snapshot, stderr } = probe(
+      fx,
+      [],
+      JSON.stringify([process.execPath, stub, log, String(moves)]),
+    );
+    assert.equal(snapshot.complete, complete, stderr);
+    assert.equal(readFileSync(log, "utf8").length, calls);
+    if (!complete) assert.ok(stderr.includes("sessions changed during thread lookup"), stderr);
+  });
+}
 
 void test("the pinned SwarmReady ownership check keeps a checkout on active claims, conflict or source failure", async (t) => {
   const fx = fixture(t);

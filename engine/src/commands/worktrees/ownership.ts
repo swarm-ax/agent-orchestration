@@ -66,7 +66,9 @@ function sessionLocators(
 
 function sessionClaims(snapshot: Row, repo: string) {
   if (snapshot.complete !== true || !Array.isArray(snapshot.sessions))
-    throw new Error("incomplete sessions export");
+    throw new Error(
+      `incomplete sessions export; if the exporter's own lookup timed out, raise it in ${sessionsCommandEnv} (SwarmReady: --lookup-timeout-ms 60000)`,
+    );
   const seen = new Set<string>();
   const rows = snapshot.sessions.map((entry: unknown) => {
     const row = object(entry);
@@ -252,11 +254,23 @@ function emit(dir: string, sessions: string | undefined): void {
       throw new Error("fix invalid plan thread IDs");
     // The expanded export replaces the first one. Never combine conflicting
     // observations or lose a repo-local claim while resolving another thread.
-    const initial = live;
-    live = read(threads);
-    if (live === undefined) throw failure;
-    for (const id of initial?.ids ?? []) {
-      if (initial?.rows.get(id) !== live.rows.get(id)) {
+    let before = live;
+    const reread = (ids: string[]) => {
+      const next = read(ids);
+      if (next === undefined) {
+        live = undefined;
+        throw failure;
+      }
+      return next;
+    };
+    const changed = (after: ReturnType<typeof reread>) =>
+      [...(before?.ids ?? [])].some((id) => before?.rows.get(id) !== after.rows.get(id));
+    live = reread(threads);
+    if (changed(live)) {
+      // Threads move on a busy host, so take the pair of exports once more.
+      before = reread([]);
+      live = reread(threads);
+      if (changed(live)) {
         failure = new Error("sessions changed during thread lookup; retry ownership");
         live = undefined;
         throw failure;
@@ -312,7 +326,8 @@ export function runOwnership(args: string[]): number {
     if (values.help === true) {
       process.stdout.write(`${usage}
 Plans and ledger are read alongside assets. An active plan item without a Branch or path needs a valid export listing all its threads; one that names no thread only keeps unclaimed checkouts protected. Active sessions and open ledger runs under 24 h old without a locator protect unattributed checkouts. Sessions require a complete, repository-scoped export less than 15 minutes old.
-Use --sessions-file PATH to preview a saved export. For retirement, set ${sessionsCommandEnv} to a JSON argv array that produces a fresh observation on each call. The exporter receives --repo-dir DIR --json and repeats with --thread-id ID for each missing plan thread. Each call is stopped after ${timeoutEnv} milliseconds (default 60000).
+Use --sessions-file PATH to preview a saved export. For retirement, set ${sessionsCommandEnv} to a JSON argv array that produces a fresh observation on each call. The exporter receives --repo-dir DIR --json and repeats with --thread-id ID for each missing plan thread. Each call is stopped after ${timeoutEnv} milliseconds (default 60000). SwarmReady has its own shorter lookup limit, so pass it in the command:
+${sessionsCommandEnv}='["swarmready","worktree","sessions","--harness","HARNESS","--lookup-timeout-ms","60000"]'
 Sessions export (plain JSON or in data of a successful SwarmReady v1 envelope): {repo, complete, observed_at, sessions: [{id, state, settled?, resumable?, retry?, run?, pendingBackgroundTasks?, checkout?: "none", path?, admin_dir?, branch?, pr?}]}.
 `);
       return 0;

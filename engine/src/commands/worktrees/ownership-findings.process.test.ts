@@ -228,7 +228,9 @@ void test("ownership reports every failing row of a plan with its action", (t) =
   const plan = join(fx.plans, "p.md");
   writeFileSync(
     plan,
-    table("| a | in progress | bad..a |\n| b | in progress | bad..b |\n| c | in progress | bad..c |\n"),
+    table(
+      "| a | in progress | bad..a |\n| b | in progress | bad..b |\n| c | in progress | bad..c |\n",
+    ),
   );
   const { stderr } = run(fx);
   for (const [line, id] of [
