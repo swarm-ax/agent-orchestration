@@ -27,7 +27,7 @@ export function writeAttempt(
   handback?: () => boolean,
 ): CommandResult {
   const { event, repo, ref, role } = keys;
-  if (unlocatedNow(flags, env)) {
+  if (unlocatedNow(flags, env.env)) {
     if (handback !== undefined) deferNow("handback without a ledger location");
     return handled(0, [SKIP_NOTE, `ok: skipped ${event} write`]);
   }

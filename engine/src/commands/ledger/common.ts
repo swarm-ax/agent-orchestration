@@ -36,11 +36,11 @@ export type LedgerMutationEnv = LedgerEnv & {
 const VERSION = pythonRegex(String.raw`^(?:[0-9]+\.[0-9]+\.[0-9]+|unknown)\Z`);
 
 /** `_skip_reason`: `--now` with no `--ledger`, `--assets` or assets variable records nothing. */
-export const unlocatedNow = (flags: Flags, env: Pick<LedgerMutationEnv, "env">): boolean =>
+export const unlocatedNow = (flags: Flags, vars: LedgerMutationEnv["env"]): boolean =>
   text(flags, "--now") !== "" &&
   text(flags, "--ledger") === "" &&
   text(flags, "--assets") === "" &&
-  (env.env[ASSETS_ENV] ?? "") === "";
+  (vars[ASSETS_ENV] ?? "") === "";
 
 export const SKIP_REASON =
   "--now and no explicit ledger location; to record it, rerun with --ledger <ledger.jsonl>";
@@ -48,7 +48,7 @@ export const SKIP_NOTE = `note: ledger write skipped with ${SKIP_REASON}`;
 
 /** The row's timestamp for a writer that has no skipped-write answer: that case defers. */
 export function stampOf(flags: Flags, env: LedgerMutationEnv): string {
-  if (unlocatedNow(flags, env)) deferNow("--now without an explicit ledger location");
+  if (unlocatedNow(flags, env.env)) deferNow("--now without an explicit ledger location");
   return logStamp(flags, env);
 }
 

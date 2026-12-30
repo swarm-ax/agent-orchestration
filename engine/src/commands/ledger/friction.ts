@@ -69,7 +69,7 @@ function append(
   const target = ledger === undefined ? ledgerBeside(assets, plain) : ledgerAt(assets, ledger);
   requireSafeWriteLock(target);
   if (safe !== undefined) safeAttemptTarget(target, safe);
-  if (unlocatedNow(flags, env)) return false;
+  if (unlocatedNow(flags, env.env)) return false;
   const seal = sealParts(env);
   writeWithHost(
     target,
