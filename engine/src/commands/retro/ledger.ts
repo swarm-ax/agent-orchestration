@@ -40,24 +40,30 @@ const fail: NonNullable<ReadRequest["fail"]> = (kind, reason) => {
   return refuseLedger(reason);
 };
 
-function segmentFailure(path: string): NonNullable<ReadRequest["fail"]> {
+function segmentFailure(
+  path: string,
+  onFail: NonNullable<ReadRequest["fail"]>,
+): NonNullable<ReadRequest["fail"]> {
   return (kind, reason) => {
     if (kind === "defer" && linksToRegularFile(path)) deferNow("linked ledger segment");
-    return fail(kind, reason);
+    return onFail(kind, reason);
   };
 }
 
 /** The text of one ledger segment, or `undefined` while it is absent. */
-export function readLedger(path: string): string | undefined {
-  const segment = openSegment(path, segmentFailure(path));
+export function readLedger(
+  path: string,
+  onFail: NonNullable<ReadRequest["fail"]> = fail,
+): string | undefined {
+  const segment = openSegment(path, segmentFailure(path, onFail));
   if (segment === undefined) return undefined;
   const { fd, stat } = segment;
   try {
     const lines: string[] = [];
-    for (const { text } of linesOf(fd, path, { fail }, { pos: 0 })) lines.push(text);
+    for (const { text } of linesOf(fd, path, { fail: onFail }, { pos: 0 })) lines.push(text);
     const after = fstatSync(fd);
     if (after.size !== stat.size || after.mtimeMs !== stat.mtimeMs)
-      return refuseLedger("ledger changed while reading");
+      return onFail("defer", "ledger changed while reading");
     return lines.join("\n");
   } finally {
     closeSync(fd);
@@ -110,7 +116,7 @@ export function reportRows(ledger: string, events: readonly string[]): Row[] {
   for (const { text } of ledgerLines(ledger, {
     stable: true,
     events,
-    fail: segmentFailure(ledger),
+    fail: segmentFailure(ledger, fail),
   })) {
     for (const row of parseRows(text)) {
       if (typeof row.event === "string" && events.includes(row.event)) rows.push(row);

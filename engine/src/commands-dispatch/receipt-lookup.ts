@@ -184,7 +184,8 @@ function requirePlainAssets(assets: YamlMap): void {
 function ttlHours(assets: YamlMap, path: string): number {
   const hours = preference(assets, "selection.receipt_ttl_hours");
   if (hours === undefined) return 24;
-  const text = readLedger(path) ?? "";
+  // `path` is the assets file, and dispatch and item calls hand its failures to Python.
+  const text = readLedger(path, (_kind, reason) => deferNow(reason)) ?? "";
   if (
     typeof hours !== "number" ||
     text.split("receipt_ttl_hours").length !== 2 ||
