@@ -133,10 +133,7 @@ function selectionRefusal(
     }
     // The receipt does not answer an incomplete range: it still needs both ends.
     finalRange(attemptArgs);
-    if (
-      found.row.role === "orchestrator" &&
-      (found.row.exact_shorthand !== true || attemptArgs.flags.has("--final-review"))
-    )
+    if (found.row.role === "orchestrator" && attemptArgs.flags.has("--final-review"))
       deferNow("orchestrator receipt");
     if (repoName !== undefined) {
       if (found.row.exact_shorthand === true) deferNow("a shorthand receipt");
@@ -159,13 +156,13 @@ function withDispatchOptions(
   defaultEnv: DispatchEnv,
 ): DispatchEnv {
   const assetsPath = flagValue(args, "--assets");
-  if (assetsPath !== undefined && (assetsPath.startsWith("~") || assetsPath.includes("\0")))
-    deferNow("dispatch assets path form");
-  const catalog = flagValue(args, "--catalog");
-  if (catalog?.startsWith("~") === true || catalog?.includes("\0") === true)
-    deferNow("dispatch catalog path form");
+  if (assetsPath?.includes("\0") === true) deferNow("dispatch assets path form");
+  if (flagValue(args, "--catalog")?.includes("\0") === true) deferNow("dispatch catalog path form");
   if (args.flags.has("--idempotency-key")) deferNow("dispatch idempotency receipt");
-  return assetsPath === undefined ? defaultEnv : { ...defaultEnv, assetsPath };
+  if (assetsPath === undefined) return defaultEnv;
+  // Python opens a `~` that the shell left alone as a directory of that name.
+  const literal = assetsPath.startsWith("~") ? `${defaultEnv.cwd}/${assetsPath}` : assetsPath;
+  return { ...defaultEnv, assetsPath: literal };
 }
 
 // `holdingIdentity` converts these defers into exit-3 holds under `AO_ALLOW_PYTHON=0`. On the newly
@@ -218,7 +215,8 @@ function expectedCheck(
     deferNow("argparse decides");
   if (!pristine(env)) {
     const rung = plainExpected(args, ref, expected);
-    if (rung !== undefined) return expectedObservation(args, ref, rung, env);
+    const recorded = rung === undefined ? undefined : expectedObservation(args, ref, rung, env);
+    if (recorded !== undefined) return recorded;
     // A final review binds the turn of its observation.
     if (
       args.flags.has("--final-review") &&

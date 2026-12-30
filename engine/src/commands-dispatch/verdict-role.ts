@@ -8,10 +8,9 @@ export { shorthandIdentity } from "./shorthand-scope.ts";
 
 export type DispatchRole = "reviewer" | "implementer" | "orchestrator";
 
-export function dispatchRole({ role, exact_shorthand: shorthand }: Accepted["row"]): DispatchRole {
+export function dispatchRole({ role }: Accepted["row"]): DispatchRole {
   if (role !== "reviewer" && role !== "implementer" && role !== "orchestrator")
     deferNow("receipt role");
-  if (role === "orchestrator" && shorthand !== true) deferNow("receipt role and shorthand");
   return role;
 }
 

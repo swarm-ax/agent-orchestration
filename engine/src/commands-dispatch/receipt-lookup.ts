@@ -26,7 +26,13 @@ import {
   refBlankOrUnprintable,
   serviceTiers,
 } from "./receipt-parse.ts";
-import { deferNow, type DispatchEnv, type DispatchHooks, transfersSet } from "./result.ts";
+import {
+  deferNow,
+  type DispatchEnv,
+  type DispatchHooks,
+  transfersSet,
+  verificationOff,
+} from "./result.ts";
 
 export { withArchiveMemo };
 export { rereadOnce } from "../commands/review/entry-e1.ts";
@@ -279,7 +285,7 @@ export function receiptAssets(env: DispatchEnv, assetsPath: string): YamlMap {
   const assets = readAssets(assetsPath);
   requirePlainAssets(assets);
   if (transfersSet(preference(assets, "review.repo_transfers"))) deferNow("repository transfers");
-  if ((preference(assets, "dispatch.verify") ?? "check") !== "check")
+  if (!verificationOff(assets) && (preference(assets, "dispatch.verify") ?? "check") !== "check")
     deferNow("dispatch verification is not check");
   return assets;
 }

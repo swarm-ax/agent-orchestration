@@ -1,5 +1,6 @@
 import type { LockMeter, ReviewsLockBudget } from "../commands/review/reviews-lock.ts";
 import { Deferral as CommandDeferral, deferralReason } from "../commands/shared/result.ts";
+import { preference, type YamlMap } from "../core/entry.ts";
 
 /** Optional instrumentation hooks for tests (no CLI flags or user-facing behavior). */
 export type DispatchHooks = {
@@ -108,3 +109,22 @@ export const flagValue = (parsed: Parsed, name: string): string | undefined => {
   return typeof value === "string" ? value : undefined;
 };
 export { transfersSet, withoutPython } from "../commands/shared/standalone.ts";
+
+/** The names under `models.avoid`, in a shape Python takes as read. */
+export function requirePlainAvoid(assets: YamlMap): unknown[] {
+  const models = assets.get("preferences");
+  const namespace = models instanceof Map ? models.get("models") : undefined;
+  if (namespace !== undefined && !(namespace instanceof Map)) deferNow("model preferences");
+  const listed: unknown = preference(assets, "models.avoid") ?? [];
+  if (!Array.isArray(listed) || listed.some((name) => typeof name !== "string" || name === ""))
+    deferNow("models.avoid needs Python");
+  return listed as unknown[];
+}
+
+/** `preferences.dispatch.verify: off`. An avoided model makes Python check anyway. */
+export function verificationOff(assets: YamlMap): boolean {
+  if (preference(assets, "dispatch.verify") !== "off") return false;
+  if (requirePlainAvoid(assets).length > 0)
+    deferNow("dispatch verification is off with avoided models");
+  return true;
+}
