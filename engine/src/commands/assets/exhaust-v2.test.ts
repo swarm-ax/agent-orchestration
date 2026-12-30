@@ -47,7 +47,15 @@ void test("F1 and F2: accepted argument forms defer and rejected forms refuse", 
       token,
     );
   }
-  for (const token of ["-", "-1", "- foo"])
+  for (const token of ["-1a", "-1e2", "-.5x"])
+    assert.equal(
+      decide(() => {
+        parseExhaustArgs(["p", token]);
+      }).status,
+      "defer",
+      token,
+    );
+  for (const token of ["-", "-1", "- foo", "-1a", "-1e2", "-.5x"])
     assert.equal(
       decide(() => {
         parseExhaustArgs(["p", "m", "--model", token]);

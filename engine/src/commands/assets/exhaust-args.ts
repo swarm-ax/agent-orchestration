@@ -19,7 +19,7 @@ const VF = new Set(
 );
 const SWITCHES = new Set(["--self", "--ui", "--full"]);
 const BAD_EMPTY = new Set(["--assets", "--ledger"]);
-const NEGATIVE = pythonRegex(String.raw`^-(?:\d+(?:\.\d+)?|\.\d+)\Z`);
+const NEGATIVE = pythonRegex(String.raw`^-\.?\d`);
 const HELP = pythonRegex(String.raw`^-h+\Z`);
 
 function providerArg(pos: string[]): string {
