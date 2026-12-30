@@ -298,6 +298,7 @@ function factsFor(c: Cell, ns: LandArgs, calls: unknown[]): PolicyFacts {
           : { resolvedProject: c.bundle.resolved, labelConflict: c.bundle.conflict },
     },
     now: () => ({ ms: Date.parse(String(ns["now"])), offsetMinutes: 0 }),
+    checkoutRef: (ref) => ref,
     projectRepoName: () => {
       if (c.project === "<error>") return null;
       const name = c.project["Repo-name"];

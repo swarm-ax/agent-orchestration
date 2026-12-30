@@ -18,7 +18,7 @@ import * as nf from "./node-facts.ts";
 import * as nr from "./node-reviews.ts";
 type Env = nf.p9a.NodeLandingEnv;
 type Ns = Record<string, unknown>;
-type NodeGate = p8.CompositorGate & nr.GateLike;
+type NodeGate = p8.CompositorGate & nr.GateLike & { checkoutRef?: string };
 type NodePre = p8.CompositorPreflight &
   nr.PreSlice & { gate: NodeGate; owners: readonly ld.LegacyOwner[] };
 type NodePol = p8.CompositorPolicy &
@@ -80,6 +80,7 @@ export function nodeCompositorPorts(
       const data: Gate = {
         gate: id,
         label: typeof ref === "string" ? ref : null,
+        checkoutRef: gate.checkoutRef,
         repo: () => repo ?? gate.repo ?? nf.logRepo(o, root(), ld.repoAliases(as.map)),
         now: () => parseStamp(rh.nowIso(a["now"])),
         inputs: () => (gate.inputs ? f.toPy(gate.inputs as ld.JsonObject) : null),
@@ -274,8 +275,10 @@ export function nodeCompositorPorts(
         };
         return names;
       };
+      const nodeFacts = nf.nodePolicyFacts(env, { ...pfO, entries: load });
       const facts: ld.PolicyFacts = {
-        ...nf.nodePolicyFacts(env, { ...pfO, entries: load }),
+        ...nodeFacts,
+        checkoutRef: (ref) => (pre.gate.checkoutRef = nodeFacts.checkoutRef(ref)),
         ledgerRepos,
         legacyItemRefs: () => pre.owners,
       };
@@ -345,7 +348,7 @@ export function nodeCompositorPorts(
       const issues = pre.prepared?.state.linked_issues ?? [];
       const check = nr.entryCheck(a, pol.lp, git, true, issues, later);
       const checkSelection = nr.protocolSelectionCheck(pol.lp);
-      const checkLegacy = nr.legacyCheck(pol.lp);
+      const checkLegacy = pre.item === null ? undefined : nr.legacyCheck(pol.lp);
       verifyInputs();
       if (pol.lp.legacyItem) precheckChanges = snap.precheckChanges;
       snap.configure({
@@ -354,7 +357,7 @@ export function nodeCompositorPorts(
         issues,
         check: (row, tail) => {
           checkSelection(row);
-          checkLegacy(row);
+          checkLegacy?.(row);
           if (!pol.binding || row.ref !== pol.binding.label) check(row, tail);
         },
         checkNames,
