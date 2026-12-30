@@ -5,7 +5,7 @@ import { rowLine } from "../ledger/note.ts";
 import { ledgerLines } from "../ledger/reader.ts";
 import { appendLine, appendPreflight, hostLine, prepareHostId } from "../ledger/store.ts";
 import { parseJson } from "../selection/io.ts";
-import { deferNow } from "../shared/result.ts";
+import { finish, handled } from "../shared/result.ts";
 import { runKey } from "../shared/run-id.ts";
 
 const ROLES = new Set(["implementer", "reviewer", "orchestrator"]);
@@ -36,7 +36,13 @@ function* rowsOfFile(real: string, strict: boolean): Generator<Record<string, un
     const value = parseJson(text);
     if (value !== null && typeof value === "object" && !Array.isArray(value))
       yield value as Record<string, unknown>;
-    else if (strict) deferNow("ledger row needs Python");
+    else if (strict)
+      finish(
+        handled(1, [
+          "error: ledger contains an invalid or non-object row",
+          "action: repair the ledger and rerun failure",
+        ]),
+      );
   }
 }
 

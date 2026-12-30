@@ -7,8 +7,8 @@ import { flagStamp, localStamp } from "../ledger/clock.ts";
 import { toplevel } from "../ledger/log-repo.ts";
 import { readBounded, textOf } from "../ops/files.ts";
 import { handoffText } from "../plans/handoff-text.ts";
-import { deferNow } from "../shared/result.ts";
-export { parseArgs, type Parsed } from "./failure-usage.ts";
+import { finish, handled } from "../shared/result.ts";
+export { parseArgs, safeFailureArgs, type Parsed } from "./failure-usage.ts";
 
 export type FailureEnv = {
   cwd: string;
@@ -39,8 +39,45 @@ export function nowOf(
   raw: string | undefined,
   env: FailureEnv,
 ): { ts: string; ms: number; off: number } {
-  if (raw === undefined && env.env.TZ !== process.env.TZ) deferNow("TZ differs from process TZ");
-  const ts = raw === undefined ? localStamp(env.now?.() ?? new Date()) : flagStamp(raw);
+  const now = env.now?.() ?? new Date();
+  let ts: string;
+  if (raw !== undefined) ts = flagStamp(raw);
+  else if (env.env.TZ === undefined || env.env.TZ === process.env.TZ) ts = localStamp(now);
+  else {
+    try {
+      const parts = new Intl.DateTimeFormat("en-GB", {
+        timeZone: env.env.TZ,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hourCycle: "h23",
+      }).formatToParts(now);
+      const value = (name: string) => Number(parts.find((part) => part.type === name)?.value);
+      const [y, m, d, h, min, s] = [
+        value("year"),
+        value("month"),
+        value("day"),
+        value("hour"),
+        value("minute"),
+        value("second"),
+      ];
+      const off = Math.round(
+        (Date.UTC(y, m - 1, d, h, min, s) - Math.floor(now.getTime() / 1000) * 1000) / 60000,
+      );
+      const pad = (n: number, width = 2) => String(n).padStart(width, "0");
+      ts = `${pad(y, 4)}-${pad(m)}-${pad(d)}T${pad(h)}:${pad(min)}:${pad(s)}${off < 0 ? "-" : "+"}${pad(Math.floor(Math.abs(off) / 60))}:${pad(Math.abs(off) % 60)}`;
+    } catch {
+      return finish(
+        handled(1, [
+          "error: invalid time zone",
+          "action: set TZ to a valid time zone and rerun failure",
+        ]),
+      );
+    }
+  }
   const tail = ts.slice(19);
   const off =
     tail === "Z"
@@ -54,15 +91,31 @@ export function checkLocalCat(assetsPath: string): void {
   const path = join(dirname(assetsPath), "catalog.local.yaml");
   const info = statSync(path, { throwIfNoEntry: false });
   if (info === undefined) return;
-  if (!info.isFile() || info.size > 1024 * 1024) deferNow("catalog.local.yaml needs Python");
+  if (!info.isFile() || info.size > 1024 * 1024)
+    finish(
+      handled(1, [
+        "error: catalog.local.yaml is not a readable regular file within the size limit",
+        "action: repair the catalog and rerun failure",
+      ]),
+    );
   if (textOf(readBounded(path, 1024 * 1024), 1024 * 1024) === undefined)
-    deferNow("catalog.local.yaml needs Python");
+    finish(
+      handled(1, [
+        "error: catalog.local.yaml is not valid UTF-8",
+        "action: repair the catalog and rerun failure",
+      ]),
+    );
 }
 
 function expandUser(path: string, home: string | undefined): string {
   if (!path.startsWith("~")) return path;
   if ((path.length > 1 && path[1] !== "/") || home === undefined)
-    return deferNow("expanduser needs the password database");
+    return finish(
+      handled(1, [
+        "error: cannot expand the home directory",
+        "action: pass an absolute --repo path and rerun failure",
+      ]),
+    );
   let user = home;
   while (user.endsWith("/")) user = user.slice(0, -1);
   return `${user}${path.slice(1)}` || "/";
@@ -81,7 +134,13 @@ export function resolveRepoDir(
   } catch {
     isDir = false;
   }
-  if (!isDir) deferNow("missing --repo directory needs Python");
+  if (!isDir)
+    finish(
+      handled(1, [
+        "error: --repo must name an existing directory",
+        "action: pass a valid --repo path and rerun failure",
+      ]),
+    );
   return dir;
 }
 
@@ -110,7 +169,12 @@ export function failureEvidence(
     !line.isWellFormed() ||
     !text.isWellFormed()
   )
-    deferNow("non-printable or non-UTF-8 evidence needs Python");
+    finish(
+      handled(1, [
+        "error: failure evidence contains unsupported characters",
+        "action: remove control characters and rerun failure",
+      ]),
+    );
   const cleaned = handoffText(line.replace(PROMPTISH, "<prompt redacted>"), Number.MAX_SAFE_INTEGER)
     .replace(PATHISH, "<path>")
     .replace(REL_PATH, "<path>");

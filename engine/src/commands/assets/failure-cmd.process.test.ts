@@ -120,6 +120,58 @@ const readRows = (path: string): Record<string, unknown>[] =>
         .map((l) => JSON.parse(l) as Record<string, unknown>)
     : [];
 
+await test("failure records a Unicode provider natively", (t) => {
+  const box = makeBox(t);
+  const result = runFailureCommand(
+    [
+      "boom",
+      "--ref",
+      "unicode-provider",
+      "--role",
+      "implementer",
+      "--provider",
+      "proveedor-é",
+      "--ledger",
+      box.ledger,
+      "--repo",
+      box.repo,
+      "--now",
+      NOW,
+    ],
+    box.env,
+  );
+  assert.equal(result.status, "handled");
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.stderr, "");
+  assert.equal(readRows(box.ledger).at(-1)?.provider, "proveedor-é");
+});
+
+await test("failure strips reference credentials before logging", (t) => {
+  const box = makeBox(t);
+  const result = runFailureCommand(
+    [
+      "boom",
+      "--ref",
+      "https://user:secret@example.com/acme/repo/issues/12?access_token=secret",
+      "--role",
+      "implementer",
+      "--ledger",
+      box.ledger,
+      "--repo",
+      box.repo,
+      "--now",
+      NOW,
+    ],
+    box.env,
+  );
+  assert.equal(result.status, "handled");
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.stderr, "");
+  assert.ok(!result.stdout.includes("secret"));
+  assert.ok(!readFileSync(box.ledger, "utf8").includes("secret"));
+  assert.equal(readRows(box.ledger).length, 1);
+});
+
 const stripMeta = (row: Record<string, unknown>): Record<string, unknown> => {
   const { idempotency_key: _i, skill_version: _s, ...rest } = row;
   return rest;
@@ -530,11 +582,6 @@ await test("defer-before-write emits zero output, no lockfile, unmutated ledger,
     ledgerBody?: string;
   }[] = [
     {
-      name: "URL reference",
-      argv: ["boom", "--ref=https://user:credential@example.org/project", "--role", "implementer"],
-      assets: aliasAssets,
-    },
-    {
       name: "unsupported alias",
       argv: ["boom", "--ref", "d1", "--role", "implementer"],
       assets: aliasAssets + "      '🚀': demo\n",
@@ -570,7 +617,12 @@ await test("defer-before-write emits zero output, no lockfile, unmutated ledger,
     writeFileSync(box.ledger, initial);
     resetWrite();
     const res = runFailureCommand([...c.argv, "--ledger", box.ledger, "--repo", box.repo], box.env);
-    assert.equal(res.status, "defer", `${c.name}: expected defer, got ${JSON.stringify(res)}`);
+    if (c.name === "corrupt-refusal-ledger") {
+      assert.equal(res.status, "handled");
+      assert.equal(res.exitCode, 1);
+      assert.ok(res.stdout.includes("invalid or non-object row"));
+      assert.equal(res.stderr, "");
+    } else assert.equal(res.status, "defer", `${c.name}: ${JSON.stringify(res)}`);
     assert.equal(JSON.stringify(res).includes("credential"), false);
     assert.equal(readFileSync(box.ledger, "utf8"), initial, `${c.name}: ledger mutated`);
     assert.deepEqual(

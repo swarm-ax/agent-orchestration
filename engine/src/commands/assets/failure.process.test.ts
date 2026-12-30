@@ -49,6 +49,18 @@ function expectDefer(fn: () => unknown, match?: RegExp): void {
   if (match !== undefined) assert.match(reason, match);
 }
 
+function expectNativeError(fn: () => unknown): void {
+  const result = guarded(() => {
+    fn();
+    return handled(0, []);
+  });
+  assert.equal(result.status, "handled");
+  assert.equal(result.exitCode, 1);
+  assert.ok(result.stdout.includes("error:"));
+  assert.ok(result.stdout.includes("action:"));
+  assert.equal(result.stderr, "");
+}
+
 function makeSandbox(assetsText = BASE_ASSETS): {
   dir: string;
   home: string;
@@ -112,14 +124,21 @@ void test("parseArgs accepts all supported flags and defers on invalid/non-UTF-8
   const emptyRef = parseArgs(["boom", "--ref", ""]);
   assert.equal(emptyRef.ref, "");
   assert.equal(parseArgs(["boom", "--ref="]).ref, "");
-  const deferCases: string[][] = [
-    ["boom\ufffd", "--ref", "item-1"],
-    ["boom", "--ref", "item-1", "--ledger", "/tmp/l\ufffd"],
-
-    ["--help"],
-    ["-h"],
-  ];
-  for (const argv of deferCases) expectDefer(() => parseArgs(argv));
+  assert.equal(parseArgs(["boom\ufffd", "--ref", "item-1"]).message, "boom\ufffd");
+  assert.equal(
+    parseArgs(["boom", "--ref", "item-1", "--ledger", "/tmp/l\ufffd"]).ledger,
+    "/tmp/l\ufffd",
+  );
+  for (const flag of ["--help", "-h"]) {
+    const out = guarded(() => {
+      parseArgs([flag]);
+      return handled(1, []);
+    });
+    assert.equal(out.status, "handled");
+    assert.equal(out.exitCode, 0);
+    assert.ok(out.stdout.includes("failure"));
+    assert.equal(out.stderr, "");
+  }
   const handledCases: string[][] = [
     ["boom"],
     ["boom", "--select", "--available claude:opus"],
@@ -169,8 +188,13 @@ void test("nowOf, resolveRepoDir, resolveFrom, and checkLocalCat enforce F6/F7 g
       ms: Date.parse("2026-06-15T12:00:00+00:00"),
       off: 0,
     });
-    expectDefer(() =>
-      nowOf(undefined, { ...box.env, env: { ...box.env.env, TZ: "Pacific/Kiritimati" } }),
+    assert.deepEqual(
+      nowOf(undefined, {
+        ...box.env,
+        now: () => new Date("2026-06-15T12:00:00Z"),
+        env: { ...box.env.env, TZ: "Pacific/Kiritimati" },
+      }),
+      { ts: "2026-06-16T02:00:00+14:00", ms: Date.parse("2026-06-15T12:00:00Z"), off: 840 },
     );
     const sub = join(box.dir, "sub");
     mkdirSync(sub, { recursive: true });
@@ -181,8 +205,8 @@ void test("nowOf, resolveRepoDir, resolveFrom, and checkLocalCat enforce F6/F7 g
     const homeRepo = join(box.home, "repo");
     mkdirSync(homeRepo, { recursive: true });
     assert.equal(resolveRepoDir(box.dir, "~/repo", box.env.env), homeRepo);
-    expectDefer(() => resolveRepoDir(box.dir, "~otheruser/repo", box.env.env));
-    expectDefer(() => resolveRepoDir(box.dir, join(box.dir, "missing"), box.env.env));
+    expectNativeError(() => resolveRepoDir(box.dir, "~otheruser/repo", box.env.env));
+    expectNativeError(() => resolveRepoDir(box.dir, join(box.dir, "missing"), box.env.env));
 
     checkLocalCat(box.env.assetsPath);
     const local = join(box.home, "catalog.local.yaml");
@@ -191,10 +215,10 @@ void test("nowOf, resolveRepoDir, resolveFrom, and checkLocalCat enforce F6/F7 g
     writeFileSync(local, 'refusal_text_patterns:\n  "*": ["x"]\n');
     checkLocalCat(box.env.assetsPath);
     writeFileSync(local, "x".repeat(1024 * 1024 + 1));
-    expectDefer(() => checkLocalCat(box.env.assetsPath));
+    expectNativeError(() => checkLocalCat(box.env.assetsPath));
     rmSync(local);
     mkdirSync(local);
-    expectDefer(() => checkLocalCat(box.env.assetsPath));
+    expectNativeError(() => checkLocalCat(box.env.assetsPath));
   } finally {
     rmSync(box.dir, { recursive: true, force: true });
   }
@@ -234,10 +258,10 @@ print(json.dumps([orch_failure._failure_evidence(orch, m, " ".join(m.split())) f
     ),
   );
   assert.deepEqual(actual, expected);
-  expectDefer(() => failureEvidence("zero\u200bwidth", "zero\u200bwidth"));
-  expectDefer(() => failureEvidence("narrow\u202fspace", "narrow\u202fspace"));
-  expectDefer(() => failureEvidence("ideo\u3000space", "ideo\u3000space"));
-  expectDefer(() => failureEvidence("bad\ufffdchar", "bad\ufffdchar"));
+  expectNativeError(() => failureEvidence("zero\u200bwidth", "zero\u200bwidth"));
+  expectNativeError(() => failureEvidence("narrow\u202fspace", "narrow\u202fspace"));
+  expectNativeError(() => failureEvidence("ideo\u3000space", "ideo\u3000space"));
+  expectNativeError(() => failureEvidence("bad\ufffdchar", "bad\ufffdchar"));
 
   const refs = ["item-1", "  fix/branch  ", "///", "", "   ", 42, null, "a".repeat(80)];
   const expRefs = pyJson(
@@ -345,7 +369,7 @@ print(json.dumps(orch_failure._refusal_run_recorded(orch, json.loads(sys.argv[2]
     );
     assert.equal(refusalRecorded(custom, "demo", "item-1", "implementer", "run%2D2"), pyCorrupt);
     assert.equal(pyCorrupt, true);
-    expectDefer(() => scanRefusals(custom, "demo", "item-1", "implementer", "run%2D2"));
+    expectNativeError(() => scanRefusals(custom, "demo", "item-1", "implementer", "run%2D2"));
   } finally {
     rmSync(box.dir, { recursive: true, force: true });
   }
