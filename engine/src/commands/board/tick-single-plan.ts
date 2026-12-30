@@ -12,7 +12,6 @@ import {
   pendingRequests,
   readReceipts,
   readRecords,
-  threadsOf,
 } from "../plans/records.ts";
 import { isClosed, itemsLayout, stateKind } from "../plans/table.ts";
 import { deferNow } from "../selection/types.ts";
@@ -69,16 +68,8 @@ export function openPlan(path: string, host: TickHost, snap: Snapshot): OpenPlan
   const heldIds = new Set(
     rows.filter((row) => matchItem(row.id) !== undefined).map((row) => row.id),
   );
-  const threads = threadsOf(layout);
-  const heldThreads = new Set<string>();
-  for (const row of layout.rows) {
-    const cell = threads(row);
-    if (heldIds.has(row.id)) {
-      for (const id of cell) heldThreads.add(id);
-    }
-  }
   const openThreads = snap.threads.filter(
-    (t) => pauseScope(file, layout, records, t.ref, t.id) === undefined && !heldThreads.has(t.id),
+    (t) => pauseScope(file, layout, records, t.ref, t.id) === undefined,
   );
   const holds = [...records.keys()].map((key) => holdOf(path, key));
   return {

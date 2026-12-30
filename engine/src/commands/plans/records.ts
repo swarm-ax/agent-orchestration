@@ -1,3 +1,4 @@
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { basename } from "node:path";
 
 import { absent, pyStrip } from "../../commands-plans/types.ts";
@@ -13,7 +14,6 @@ import {
   sameRef,
   stripUrlCredentials,
 } from "../../plan-catalog/pauses.ts";
-import { readRegularFile, lstatSync } from "../../regular-file.ts";
 import { deferNow } from "../shared/result.ts";
 import { invalidPause } from "./hold-args.ts";
 import { rstrip, type Plan } from "./plan-file.ts";
@@ -175,18 +175,41 @@ export function threadsOf(layout: Layout | undefined): (row: Row) => string[] {
   };
 }
 
+/** Reads JSON from a regular file (following symlinks like Python `open`) without blocking on FIFOs. */
+function readRegularJson(path: string, deferReason: string, notPlainReason = deferReason): unknown {
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  } catch {
+    return deferNow(notPlainReason);
+  }
+  let bytes: Buffer;
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.size > MAX_BYTES) return deferNow(notPlainReason);
+    const buffer = Buffer.alloc(MAX_BYTES + 1);
+    let size = 0;
+    for (let got = 1; got > 0 && size < buffer.length; size += got)
+      got = readSync(fd, buffer, size, buffer.length - size, size);
+    if (size > MAX_BYTES) return deferNow(notPlainReason);
+    bytes = buffer.subarray(0, size);
+  } catch {
+    return deferNow(notPlainReason);
+  } finally {
+    closeSync(fd);
+  }
+  try {
+    return JSON.parse(utf8.decode(bytes));
+  } catch {
+    return deferNow(deferReason);
+  }
+}
+
 /** Reads `<plan>.threads.json` if present; empty snapshot when absent. */
 export function readPauseSnapshot(planPath: string): PauseSnapshot {
   const path = withoutMd(planPath) + ".threads.json";
   if (absent(path)) return { ownerThread: undefined, threads: new Map() };
-  const info = lstatSync(path);
-  if (!info.isFile() || info.size > MAX_BYTES) deferNow("a pause lists child threads");
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(utf8.decode(readRegularFile(path)));
-  } catch {
-    return deferNow("a pause lists child threads");
-  }
+  const parsed = readRegularJson(path, "a pause lists child threads");
   if (!isPlainObject(parsed)) return deferNow("a pause lists child threads");
   const raw = parsed.threads;
   if (
@@ -485,8 +508,8 @@ export function matchingPauseScope(
 }
 
 // `orch_item_dispatch._dispatch_receipts` for launch, completion and milestone records. Python
-// only asks that the fields be strings (and dicts/bool on milestones); `item` and `step` are
-// printed, so those stay printable text.
+// only asks that the fields be strings (and dicts/bool on milestones); unsettled `item` and `step`
+// are returned and printed, so those stay printable text.
 const MAX_BYTES = 1024 * 1024;
 const REQUEST_KEY = pythonRegex(String.raw`^(?:launch|complete|milestone)-[0-9a-f]{32}\Z`);
 const RETIRED = ["item closed", "no child found"];
@@ -513,29 +536,25 @@ function request(key: string, record: unknown): Request | undefined {
   if (
     !REQUEST_KEY.test(key) ||
     !texts.every((value) => typeof value === "string") ||
-    !pyPrintable(String(item)) ||
-    !pyPrintable(String(step)) ||
     badMilestone ||
     (fields.has("applied") && typeof applied !== "boolean") ||
     (fields.has("retired") && (typeof retired !== "string" || !RETIRED.includes(retired)))
   )
     return deferNow("dispatch receipt needs Python");
-  return fields.has("thread") || fields.has("retired")
-    ? undefined
-    : { key, item: String(item), step: String(step) };
+  if (fields.has("thread") || fields.has("retired")) return undefined;
+  if (!pyPrintable(String(item)) || !pyPrintable(String(step)))
+    return deferNow("dispatch receipt needs Python");
+  return { key, item: String(item), step: String(step) };
 }
 
 export function readReceipts(plan: string): Record<string, unknown> {
   const path = `${plan}.dispatch.json`;
   if (absent(path)) return {};
-  const info = lstatSync(path);
-  if (!info.isFile() || info.size > MAX_BYTES) deferNow("dispatch receipts are not a plain file");
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(utf8.decode(readRegularFile(path)));
-  } catch {
-    return deferNow("dispatch receipts need Python");
-  }
+  const parsed = readRegularJson(
+    path,
+    "dispatch receipts need Python",
+    "dispatch receipts are not a plain file",
+  );
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
     deferNow("invalid dispatch receipts");
   return parsed as Record<string, unknown>;
