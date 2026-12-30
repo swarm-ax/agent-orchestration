@@ -4,6 +4,7 @@ import { openPlans } from "../../host/plans.ts";
 import { deferNow, deferralReason, handled, type SelectionResult } from "../selection/types.ts";
 import { lexical, parseArgs, pathFlag } from "./args.ts";
 import {
+  boardJsonRefusal,
   boardPage,
   boardPageLanguage,
   checkJsonRawArgs,
@@ -63,7 +64,11 @@ const CONVERSATIONS = ".conversations.tick.json";
  * the native engine install when a health record exists.
  */
 export function runBoardCommand(argv: readonly string[], env: BoardEnv): SelectionResult {
-  const result = withBoardJsonErrors(() => decideSettled(argv, env));
+  const vars = env.env ?? process.env;
+  // The router consumes this switch. It does not change the board's host inputs.
+  const { AO_ALLOW_PYTHON, ...hostVars } = vars;
+  const host = AO_ALLOW_PYTHON === "0" && argv.includes("--json") ? { ...env, env: hostVars } : env;
+  const result = withBoardJsonErrors(() => decideSettled(argv, host));
   if (result.kind !== "handled" || result.exitCode !== 0 || argv.includes("--json")) return result;
   return {
     kind: "handled",
@@ -95,7 +100,6 @@ function boardRequest(argv: readonly string[], defaultEnv: BoardEnv) {
   if (parsed.positionals.length > 0) deferNow("positional needs argparse");
   const json = parsed.flags.has("--json");
   if (json) {
-    checkJsonArgs(parsed, defaultEnv.env ?? process.env);
     checkJsonRawArgs(argv);
   } else if (
     parsed.flags.has("--exceptions") ||
@@ -120,6 +124,19 @@ function decideSettled(argv: readonly string[], env: BoardEnv): SelectionResult 
 
 function decide(argv: readonly string[], defaultEnv: BoardEnv): SelectionResult {
   const { parsed, env } = boardRequest(argv, defaultEnv);
+  if (!parsed.flags.has("--json")) return boardReport(parsed, env);
+  if (parsed.flags.has("--all")) {
+    return boardJsonRefusal(handled(1, ["action: pass --models with --all"]), parsed.flags);
+  }
+  // Validate host inputs here and apply the remaining feature guards after argument refusals.
+  const hostFlags = new Map(
+    [...parsed.flags].filter(([name]) => name === "--now" || name === "--plans-dir"),
+  );
+  checkJsonArgs({ ...parsed, flags: hostFlags }, env.env ?? process.env);
+  return boardJsonRefusal(boardReport(parsed, env), parsed.flags);
+}
+
+function boardReport(parsed: ReturnType<typeof parseArgs>, env: BoardEnv): SelectionResult {
   const flag = pathFlag(parsed, "--plans-dir");
   const pdir = plansDir(env, flag);
   const assetsFile = resolve(env.cwd, env.assetsPath);
@@ -128,10 +145,14 @@ function decide(argv: readonly string[], defaultEnv: BoardEnv): SelectionResult 
   const assets = real ? requireRealHost(env, parsed) : undefined;
   if (!real) requireQuietHost(env, pdir);
   const refused = refusal(parsed, flag, pdir);
-  if (refused !== undefined) {
-    if (parsed.flags.has("--json")) deferNow("board JSON refusals need Python");
-    return refused;
-  }
+  if (refused !== undefined) return refused;
+  if (
+    parsed.flags.has("--json") &&
+    ["--ack-version", "--nudge", "--reconcile", "--forge-repo"].some((name) =>
+      parsed.flags.has(name),
+    )
+  )
+    deferNow("board JSON flag combination needs Python");
   // Every section Python would add to the report is absent here, or this defers.
   const extras =
     assets !== undefined
@@ -212,17 +233,29 @@ function missingPlans(
   return fallback();
 }
 
-function makePage(
+function structuredOutput(
   env: BoardEnv,
   parsed: ReturnType<typeof parseArgs>,
   pdir: string,
-  json: boolean,
   language: string | undefined,
+  publishTarget: string | undefined,
 ) {
-  return json && language !== undefined
-    ? (projection: Parameters<typeof boardPage>[4]) =>
-        boardPage(env, parsed, pdir, language, projection)
-    : undefined;
+  const write = makePublish(env, parsed, publishTarget, pdir, language);
+  if (!parsed.flags.has("--json") || language === undefined) return { publish: write };
+  let rendered: SelectionResult | undefined;
+  const page = (projection: Parameters<typeof boardPage>[4]) =>
+    boardPage(env, parsed, pdir, language, projection);
+  return {
+    page: (projection: Parameters<typeof boardPage>[4]) => rendered ?? page(projection),
+    publish:
+      write === undefined
+        ? undefined
+        : (projection: Parameters<typeof boardPage>[4]) => {
+            // Resolve any JSON deferral before writing. Cursor and budget refusals still follow publication.
+            rendered = withBoardJsonErrors(() => page(projection));
+            return write(projection);
+          },
+  };
 }
 
 function showBoard(
@@ -263,9 +296,10 @@ function showBoard(
   const input = { cwd: env.cwd, assetsPath: env.assetsPath, env: env.env ?? process.env };
   const read = () => {
     const plans = hasPlans ? (openPlans(input, assets, pdir, mode).plans ?? []) : [];
-    if (structured) preflightBoardItems(plans, json, owner?.mine);
+    if (structured) preflightBoardItems(plans, json && publishTarget === undefined, owner?.mine);
     return plans;
   };
+  const output = structuredOutput(env, parsed, pdir, language, publishTarget);
   return planBoard(
     env,
     parsed,
@@ -276,12 +310,12 @@ function showBoard(
     advisory,
     owner,
     owner && boardChildHealth(env, assets, owner.mine, parsed.flags.has("--full")),
-    makePage(env, parsed, pdir, json, language),
+    output.page,
     boardFlow(env, assets),
     rank,
     reconcile ? reconcileHook(env, parsed, pdir, assets) : undefined,
     nudgeHook(extras),
-    makePublish(env, parsed, publishTarget, pdir, language),
+    output.publish,
     { read: readAlerts, format: formatAlertLines },
   );
 }
