@@ -8,6 +8,7 @@
 import type { YamlMap } from "../../core/yaml.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import {
+  yamlSpelling,
   checkedView,
   type View,
   loadCatalog,
@@ -19,7 +20,7 @@ import {
 import { PyValueError } from "../landing/forge/errors.ts";
 import { pyTruthy } from "../landing/forge/py-value.ts";
 import { freshReviewer } from "./fresh-reviewer.ts";
-import { Defer } from "./report-text.ts";
+import { Defer, SelectionRefusal } from "./report-text.ts";
 import { catalogFile, parsePme } from "./review-identity.ts";
 import { lookup, type Lookup } from "./selection-receipt.ts";
 import { PythonRaises, pyEquals } from "./values.ts";
@@ -67,7 +68,7 @@ function assetsAt(ports: SelectionPorts): View {
   try {
     assets = ports.assets();
   } catch (error) {
-    if (error instanceof Defer) throw error;
+    if (error instanceof SelectionRefusal || error instanceof Defer) throw error;
     throw new Defer("Python prints the assets error");
   }
   if (assets.has("harnesses")) throw new Defer("harness overlays need Python");
@@ -90,7 +91,7 @@ function boundReviewer(a: Args, ports: SelectionPorts, view: View, bound: PyObje
   const parsed = parsePme(reviewer);
   if (parsed === undefined) return reviewer;
   const [provider, mid, effort] = parsed;
-  // `loadCatalog` defers wherever Python prints a catalog error.
+  // Resolve the binding against the merged catalog.
   const resolve = resolver(loadCatalog(catalogFile(a.catalog), ports.ap));
   const model = offerModel(
     resolve,
@@ -98,9 +99,7 @@ function boundReviewer(a: Args, ports: SelectionPorts, view: View, bound: PyObje
     providerConfig(pools(view.assets), view.poolId(provider)) ?? new Map(),
   );
   if (model === undefined) return reviewer;
-  const id = model.get("id");
-  if (typeof id !== "string") throw new Defer("a model ID that is not text");
-  return `${provider}:${id}@${effort}`;
+  return `${provider}:${yamlSpelling(model.get("id"))}@${effort}`;
 }
 
 /** The checks after lookup: a reviewer's receipt bound to this round's repository, ref and range. */

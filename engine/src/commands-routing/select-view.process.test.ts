@@ -93,10 +93,15 @@ for (const target of ["first", alias])
       assets: config + `preferences: {approved_emergency: ["${target}:*"]}\n`,
       python: "launch the orchestrator on",
     });
+ranked.push({
+  name: "repeated spellings of one pool alias",
+  args: ["--available", "first:claude-opus-5-5", "--complexity", "standard", "--risk", "low"],
+  assets: assets(pool("first", "aliases: [alt, ALT]")),
+  python: "dispatch first/claude-opus-5-5",
+});
 const invalid = [
   ["harnesses", config + "harnesses: {}\n", "per-harness settings"],
   ["scoped", assets(pool("first", "aliases: {test: [alt]}")), "assets shape"],
-  ["duplicate", assets(pool("first", "aliases: [alt, ALT]")), "an ambiguous provider alias"],
   [
     "ambiguous",
     assets(pool("first", "aliases: [alt]"), pool("second", "aliases: [alt]")),

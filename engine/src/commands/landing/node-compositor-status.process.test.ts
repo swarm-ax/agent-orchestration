@@ -100,15 +100,25 @@ void test("differential: --operation queue and --status with global provider ali
       ...merged,
     });
     assert.equal(existsSync(pyL + ".lineage.db"), false);
-    for (const [settings, reason] of [
-      ["harnesses: {codex: {}}", "harness overlays need Python"],
-      ["providers: [{id: pool, aliases: [invalid alias]}]", "an invalid provider alias"],
-      ["providers: [{id: pool}, {id: POOL}]", "reviewer selection: duplicate provider ID"],
-    ] as const) {
+    const statusArgs = [...stArgs, "--receipt", pyR];
+    const statusEnv = { cwd: fx.repo, env: fx.env };
+    writeFileSync(fx.assets, "harnesses: {codex: {}}");
+    assert.deepEqual(landCheckCmd(statusArgs, statusEnv), {
+      status: "defer",
+      reason: "harness overlays need Python",
+    });
+    for (const settings of [
+      "providers: [{id: pool, aliases: [invalid alias]}]",
+      "providers: [{id: pool}, {id: POOL}]",
+    ]) {
       writeFileSync(fx.assets, settings);
-      assert.deepEqual(landCheckCmd([...stArgs, "--receipt", pyR], { cwd: fx.repo, env: fx.env }), {
-        status: "defer",
-        reason,
+      const expected = runPy(mergedArgs, fx.repo, env);
+      assert.equal(expected.exitCode, 0);
+      // Native advice names the installed command instead of the Python script.
+      assert.deepEqual(landCheckCmd(mergedArgs, { cwd: fx.repo, env }), {
+        status: "handled",
+        ...expected,
+        stdout: expected.stdout.replace("orch.py worktrees", "orch worktrees"),
       });
     }
     writeFileSync(fx.assets, "- invalid top-level assets\n");

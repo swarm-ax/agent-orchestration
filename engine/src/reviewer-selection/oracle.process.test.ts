@@ -5,10 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { isAscii } from "../commands/review/report-text.ts";
+import { SelectionRefusal } from "../commands/shared/result.ts";
 import type { YamlValue } from "../core/yaml.ts";
+import { pythonRegex } from "../parity/regex.ts";
 import {
-  Defer,
+  resolver,
   discovery,
   families,
   family,
@@ -20,7 +21,7 @@ import {
 import type { CatalogModel } from "./entry.ts";
 
 // Differential parity: every case runs the Python function and the TS port on the same input.
-// A case that Python rejects must raise Defer in TS; every other case must give the same result.
+// Successful cases use the oracle result and malformed inputs fail with an action.
 const root = new URL("../../../", import.meta.url).pathname;
 const scripts = join(root, "skills/agent-orchestration/scripts");
 const realCatalog = join(root, "skills/agent-orchestration/catalog.yaml");
@@ -92,25 +93,30 @@ function compare<T>(
   cases: T[],
   expected: Outcome[],
   run: (item: T) => unknown,
-  lenient: (item: T) => boolean = () => false,
 ): void {
   assert.equal(expected.length, cases.length, name);
   for (const [at, item] of cases.entries()) {
     const want = expected[at] as Outcome;
-    let got: { ok: unknown } | { defer: string };
+    let got: { ok: unknown } | { refusal: string };
     try {
       got = { ok: enc(run(item)) };
     } catch (error) {
-      if (!(error instanceof Defer)) throw error;
-      got = { defer: error.message };
+      if (!(error instanceof SelectionRefusal)) throw error;
+      assert.deepEqual(error.result, {
+        status: "handled",
+        exitCode: 1,
+        stdout: "",
+        stderr: `error: ${error.message}\n`,
+      });
+      assert.equal(error.message.split("\naction: ").length, 2);
+      got = { refusal: error.message };
     }
     const label = `${name} ${JSON.stringify(item)}`;
     if ("error" in want)
       assert.ok(
-        "defer" in got,
+        "refusal" in got,
         `${label}: Python raised ${want.error}, TS gave ${JSON.stringify(got)}`,
       );
-    else if ("defer" in got && (lenient(item) || !isAscii(JSON.stringify(item)))) continue;
     else assert.deepEqual(got, { ok: want.ok }, label);
   }
 }
@@ -182,6 +188,9 @@ const words = [
   "acme-1 @high extra",
   "acme-1 and dup-3",
   "acme-1 WITH x",
+  "acme-1 WİTH dup-3",
+  "acme-1 wıth dup-3",
+  "IİıẞﬃΣς-latest",
   "acme-1+dup-3",
   "acme-1,dup-3",
   "acme-1;x",
@@ -249,8 +258,17 @@ void test("resolution matches Python", () => {
     );
     compare(`${name} spellings`, spellings, python("spellings", spellings), implementerSpellings);
   }
-  for (const bad of [null, 5, undefined, ["a"]])
-    assert.throws(() => resolveModel(catalog, bad), Defer);
+  for (const bad of [null, 5, undefined, ["a"]]) {
+    assert.throws(() => resolveModel(catalog, bad), pythonRegex("action:.*model spelling"));
+    assert.throws(
+      () => resolver(catalog)(bad as unknown as string, false, true),
+      pythonRegex("action:.*model spelling"),
+    );
+    assert.throws(
+      () => implementerSpellings(bad as unknown as string),
+      pythonRegex("action:.*implementer"),
+    );
+  }
 });
 
 void test("families and discovery match Python", () => {
@@ -390,13 +408,14 @@ void test("loadCatalog merges catalog.local.yaml as Python does", () => {
     "load",
     cases.map(({ catalog, assets }) => ({ catalog, assets })),
   );
-  compare(
-    "load",
-    cases,
-    expected,
-    ({ catalog, assets }) => loadCatalog(catalog, assets),
-    // Values Python coerces (str() of a numeric id, list() of a string, equal numbers) stay in Python.
-    ({ name }) =>
-      ["numeric-id", "bad-efforts", "bad-efforts-items", "vouch-non-ascii-space"].includes(name),
+  compare("load", cases, expected, ({ catalog, assets }) => loadCatalog(catalog, assets));
+});
+
+void test("numeric aliases participate in model lookup", () => {
+  const { catalog, assets } = overlay(
+    "bad-spelling",
+    "models:\n  - id: model\n    aliases: [7]\n",
+    undefined,
   );
+  assert.equal(resolveModel(loadCatalog(catalog, assets), "7")[0]?.get("id"), "model");
 });

@@ -1,7 +1,7 @@
 import { strip } from "../../core/yaml.ts";
 import { pythonOutputIsUtf8 } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { Deferral as CommandDeferral } from "../shared/result.ts";
+import { Deferral as CommandDeferral, SelectionRefusal } from "../shared/result.ts";
 
 export { deferralReason } from "../shared/result.ts";
 
@@ -38,6 +38,8 @@ export function guarded(run: () => SelectionResult): SelectionResult {
   try {
     return run();
   } catch (error) {
+    if (error instanceof SelectionRefusal && error.result.status === "handled")
+      return handled(error.result.exitCode, [], error.result.stderr);
     if (error instanceof CommandDeferral) return { kind: "defer", reason: error.message };
     throw error;
   }

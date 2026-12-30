@@ -183,12 +183,13 @@ export function landCheckCmd(
     );
     return { status: "handled", exitCode, stdout: lines.map((l) => `${l}\n`).join(""), stderr: "" };
   } catch (e) {
+    if (e instanceof rh.SelectionRefusal) return e.result;
     const timeout = f.reviewsLockTimeoutResult(e);
     if (timeout !== undefined) {
       if (observation !== undefined) observation.timedOut = true;
       return { ...timeout };
     }
-    const why = e instanceof rh.Defer ? e.message : rh.deferralReason(e);
+    const why = rh.deferralReason(e);
     if (why !== undefined) return { status: "defer", reason: why };
     throw e;
   } finally {

@@ -15,6 +15,16 @@ class Finished extends Error {
   }
 }
 
+/** A user-correctable selection failure. Preserve it across adapters with different result types. */
+export class SelectionRefusal extends Finished {
+  constructor(problem: string, action: string) {
+    const message = `reviewer selection: ${problem.replaceAll("\n", " ")}\naction: ${action.replaceAll("\n", " ")}`;
+    super(handled(1, [], `error: ${message}\n`));
+    this.name = "SelectionRefusal";
+    this.message = message;
+  }
+}
+
 /** The reason of a deferral thrown here, for a caller that settles another module's results. */
 export const deferralReason = (error: unknown): string | undefined =>
   error instanceof Deferral ? error.message : undefined;

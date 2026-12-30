@@ -62,9 +62,14 @@ void test("the advice reads retire before any effect, as options() does", () => 
     ["preferences:\n  worktrees:\n    min_idle_hours: 2", "defer"],
     ["preferences:\n  worktrees:\n    retire: off\n    advise_over: 2.0", "defer"],
     ["harnesses: {}", "defer"],
-    ["providers:\n  - id: a\n  - id: A", "defer"],
   ];
   for (const [assets, expected] of rows) assert.deepEqual(plan(assets), expected, assets);
+});
+
+void test("duplicate provider IDs recommend inspection before policy is read", () => {
+  const { advice, dirs } = ports("providers:\n  - id: a\n  - id: A");
+  assert.deepEqual(advicePlan(advice, A), { text: INSPECT });
+  assert.deepEqual(dirs, []);
 });
 
 void test("retire: auto under GitHub plans the retirement instead of deferring", () => {

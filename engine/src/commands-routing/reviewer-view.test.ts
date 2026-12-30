@@ -47,17 +47,23 @@ void test("a tier Python could grant defers, and one it may grant reports no spa
   assert.equal(spends("ultrafast"), false);
 });
 
-void test("an alias two pools claim is Python's to route", () => {
+void test("an alias two pools claim fails with a corrective action", () => {
   const claims = (id: string) =>
     new Map<string, string | string[]>([
       ["id", id],
       ["aliases", ["x"]],
     ]);
-  const run = guarded(() => {
-    viewed(new Map([["providers", [claims("a"), claims("b")]]]), []);
-    return handled(0, []);
-  });
-  assert.deepEqual(run, { kind: "defer", reason: "an ambiguous provider alias" });
+  assert.deepEqual(
+    guarded(() => {
+      viewed(new Map([["providers", [claims("a"), claims("b")]]]), []);
+      return handled(0, []);
+    }),
+    handled(
+      1,
+      [],
+      "error: reviewer selection: an ambiguous provider alias\naction: fix provider aliases in assets.yaml so each name identifies one pool\n",
+    ),
+  );
 });
 
 // `loadSelectHost` refuses these first today; the ranking must not read past them if it widens.

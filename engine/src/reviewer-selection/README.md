@@ -19,20 +19,18 @@ port that the review rounds call (#617, B4).
 
 Catalog values are the engine's YAML `Map`s, so key order and `__proto__` keys survive as in Python dicts.
 
-Input whose result would depend on Python behaviour that JavaScript cannot reproduce raises `Defer`
-(the caller leaves the call to Python): a non-ASCII value where Python calls `casefold()` or
-`re.IGNORECASE`, a scalar Python would turn into text with `str()` (a numeric model id), a catalog
-shape Python itself fails on, and an unreadable catalog file.
-
-The oracle test (`oracle.process.test.ts`) runs each function and the Python original on the same
-corpus and asserts equal results; a case Python rejects must raise `Defer`.
+Catalog and group lookups use Python spellings for YAML values and Unicode case folding.
+Invalid input raises `SelectionRefusal`, a finished command with exit code 1, an error and one
+corrective action. Review commands discard held output and writes before returning that result.
+The differential tests compare the same inputs with the Python functions.
 
 `reviewerFloor` takes the ledger rows the scope yields (`scope.rows`) instead of reading the ledger: the
 `_scope_receipts` read belongs to the ledger adapter, and these functions only choose among the rows.
 `exposedModels` and `usableModels` resolve global provider alias lists to the shared pool before
-evaluating offers. They raise `Defer` for `harnesses`, per-harness alias maps, invalid or duplicate
-aliases, aliases that collide with a pool ID, and duplicate pool IDs. Alias and ID comparisons
-are case-insensitive.
+evaluating offers. Use `harnessAliases` to project scoped lists first. Without a harness, an alias
+with different owners across scopes fails only on lookup. Duplicate pool IDs fail when building
+the view. Worktree advice recommends inspection for duplicates, as Python does.
+Unprojected alias maps, harness overlays and pool readers without a harness view still raise `Defer`.
 
 Building blocks of `usableModels` (ported first, called by the later slices):
 
@@ -45,17 +43,16 @@ Building blocks of `usableModels` (ported first, called by the later slices):
 | `modelPolicy`, `avoidMatch`                                 | `model_policy` (with `restrictive_policy`), `model_avoid_match` |
 | `effortsEntry(pool, mid, model, resolve)`                   | `model_efforts_entry`                                           |
 
-`parseTime` reads `YYYY-MM-DD`, `YYYY-MM-DD[T ]HH:MM[:SS[.fff]]` and `Z` or `±HH:MM` offsets; any other
-shape that holds a digit (basic format, longer fractions, out-of-range clock fields), and any value that is
-not text, raises `Defer`. `quota.process.test.ts` pins the exact list of shapes left to Python.
+`parseTime` converts YAML values to text and reads calendar dates, ISO weeks, compact timestamps,
+fractions and UTC offsets. A dashed date ends at 23:59:59 local time. Malformed times have no
+reset. Approval expiries require an explicit offset.
 
 `usableModels(catalog, assets, available, now, floor)` (`_usable_review_models`) is the offered models that may
 review, in offer order: provider and group quota state, `models.avoid` and pool policy, per-model locks,
 coordinator and unrated models, emergency cost, and an effort that reaches the floor (`below_tier: proceed`
 retries without a floor). Which effort is picked does not change the list, so only whether one exists is
 computed. Pacing and service tiers only describe an offer. Eligibility uses standing emergency
-approvals and defers when a decision requires quota headroom, a reset-bound approval or an unusual
-expiry. The same alias, pool ID, text and timestamp limits apply as above.
+approvals and defers when a decision requires quota headroom, or a reset-bound approval.
 
 Accepted limits:
 

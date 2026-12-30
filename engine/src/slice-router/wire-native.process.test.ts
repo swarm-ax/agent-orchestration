@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  readdirSync,
+  readFileSync,
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -86,6 +95,56 @@ function assertRefusesWithoutPython(file: string, lead: readonly string[]): void
     assert.equal(existsSync(logPath), false, "python stub must not run when AO_ENGINE=python");
   });
 }
+
+await test("native selection refusals never invoke Python or leave a ledger, receipt or lock", () => {
+  withPythonStub((baseEnv, logPath) => {
+    const home = baseEnv.HOME as string;
+    const work = join(home, "inputs");
+    mkdirSync(work);
+    const assets = join(work, "assets.yaml");
+    const catalog = join(work, "catalog.local.yaml");
+    const files = () => readdirSync(work).map((name) => [name, readFileSync(join(work, name))]);
+    for (const [args, config, local, reason, action] of [
+      [
+        ["check"],
+        "",
+        "models: [5]",
+        "a catalog model is not a mapping",
+        "fix the field in catalog.yaml or catalog.local.yaml and retry",
+      ],
+      [
+        [
+          "land-check",
+          "--ref",
+          "demo",
+          "--risk",
+          "low",
+          "--ledger",
+          join(work, "ledger.jsonl"),
+          "--write-receipt",
+          join(work, "receipt"),
+        ],
+        "providers: [{id: a}, {id: A}]",
+        "",
+        "duplicate provider ID A",
+        "merge the provider entries in assets.yaml and keep the most restrictive quota state",
+      ],
+    ] as const) {
+      writeFileSync(assets, config);
+      writeFileSync(catalog, local);
+      const before = files();
+      const run = spawnSync(process.execPath, [nativeEntry, ...args, "--assets", assets], {
+        env: { ...baseEnv, AO_ALLOW_PYTHON: "0", AO_NO_DAEMON: "1" },
+        encoding: "utf8",
+      });
+      assert.equal(run.status, 1, run.stderr);
+      assert.equal(run.stdout, "");
+      assert.equal(run.stderr, `error: reviewer selection: ${reason}\naction: ${action}\n`);
+      assert.equal(existsSync(logPath), false);
+      assert.deepEqual(files(), before);
+    }
+  });
+});
 
 function assertPreservesPythonFallback(file: string, lead: readonly string[]): void {
   for (const label of ["unset", "1"] as const) {

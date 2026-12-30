@@ -118,12 +118,23 @@ for (const [policy, emergency, grant, code] of [
   });
 }
 
-void test("invalid provider views defer before landing output, ledger writes or locks", (t) => {
-  for (const [config, expectedCode] of [
-    ["  - id: FIRST", 1],
-    ["  - id: second\n    aliases: [first]", 3],
-    ["  - id: second\n    aliases: [bad alias]", 1],
-    ["  - id: second\n    aliases: route", 1],
+void test("invalid provider views refuse before landing output, ledger writes or locks", (t) => {
+  const fixAliases = "fix provider aliases in assets.yaml so each name identifies one pool";
+  for (const [config, expectedCode, reason, action] of [
+    [
+      "  - id: FIRST",
+      1,
+      "duplicate provider ID FIRST",
+      "merge the provider entries in assets.yaml and keep the most restrictive quota state",
+    ],
+    ["  - id: second\n    aliases: [first]", 3, "an ambiguous provider alias", fixAliases],
+    ["  - id: second\n    aliases: [bad alias]", 1, "an invalid provider alias", fixAliases],
+    [
+      "  - id: second\n    aliases: route",
+      1,
+      "an invalid provider alias list or pool ID",
+      fixAliases,
+    ],
   ] as const) {
     const fx = fixture(t, true, false);
     writeFileSync(fx.assets, "providers:\n  - id: first\n" + config + "\n");
@@ -133,8 +144,12 @@ void test("invalid provider views defer before landing output, ledger writes or 
         readFileSync(join(fx.dir, "state", name)),
       ]);
     const before = snapshot();
-    const result = fx.run();
-    assert.equal(result.status, "defer", JSON.stringify(result));
+    assert.deepEqual(fx.run(), {
+      status: "handled",
+      exitCode: 1,
+      stdout: "",
+      stderr: `error: reviewer selection: ${reason}\naction: ${action}\n`,
+    });
     assert.deepEqual(snapshot(), before);
     const expected = runPy(fx.args, fx.repo, fx.env);
     assert.equal(expected.exitCode, expectedCode, JSON.stringify(expected));

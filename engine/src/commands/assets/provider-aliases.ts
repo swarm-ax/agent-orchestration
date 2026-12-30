@@ -16,13 +16,13 @@ export function detectHarness(env: Env, capabilities = false): string | undefine
 }
 
 type AliasIndex = { targets: AliasTargets; byFold: Map<string, string> };
-function buildAliasIndex(providers: readonly YamlValue[]): AliasIndex {
+function buildAliasIndex(providers: readonly YamlValue[], strictIds = true): AliasIndex {
   const byFold = new Map<string, string>();
   const pools: { id: string; aliases: YamlValue | undefined }[] = [];
   for (const entry of providers) {
     const id = entry instanceof Map ? entry.get("id") : undefined;
     if (!(entry instanceof Map) || typeof id !== "string" || id === "") continue;
-    if (!PROVIDER_ID.test(id)) deferNow("invalid provider id");
+    if (strictIds && !PROVIDER_ID.test(id)) deferNow("invalid provider id");
     const folded = casefold(id);
     if (byFold.has(folded)) deferNow("duplicate provider id");
     byFold.set(folded, id);
@@ -52,7 +52,12 @@ export function resolvePoolIdForHarness(assets: YamlMap, pid: string, harness?: 
   validateAliasIndex(idx, harness);
   return resolveIndexed(idx, pid, harness);
 }
-function resolveIndexed(idx: AliasIndex, pid: string, harness?: string): string {
+function resolveIndexed(
+  idx: AliasIndex,
+  pid: string,
+  harness?: string,
+  unscoped?: Set<string>,
+): string {
   const key = casefold(pid);
   const found = aliasOwners(idx.targets, harness, key);
   const own = idx.byFold.get(key);
@@ -63,24 +68,32 @@ function resolveIndexed(idx: AliasIndex, pid: string, harness?: string): string 
     const scoped = new Set<string>();
     for (const byAlias of idx.targets.values())
       for (const owner of byAlias.get(key) ?? []) scoped.add(owner);
-    if (scoped.size > 1) deferNow("unscoped provider alias");
+    if (scoped.size > 1) {
+      if (!unscoped) deferNow("unscoped provider alias");
+      unscoped.add(key);
+    }
     if (scoped.size === 1) return [...scoped][0] as string;
   }
   return own ?? pid;
 }
 /** Project only the aliases visible to this caller. The source document keeps every scope. */
-export function scopedProviders(assets: YamlMap, harness?: string): YamlMap {
+export function scopedProviders(
+  assets: YamlMap,
+  harness?: string,
+  unscoped?: Set<string>,
+): YamlMap {
   const rows = assets.get("providers");
   if (!Array.isArray(rows) || !rows.some((p) => p instanceof Map && p.has("aliases")))
     return assets;
-  const idx = buildAliasIndex(rows);
+  const idx = buildAliasIndex(rows, unscoped === undefined);
   validateAliasIndex(idx, harness);
   const names = new Map<string, YamlValue[]>();
   for (const [scope, aliases] of Array.from(idx.targets)) {
     if (scope !== undefined && harness !== undefined && scope !== harness) continue;
     for (const key of aliases.keys()) {
       if (idx.byFold.has(key)) continue;
-      const id = resolveIndexed(idx, key, harness);
+      const id = resolveIndexed(idx, key, harness, unscoped);
+      if (unscoped?.has(key) === true) continue;
       const list = names.get(id) ?? [];
       if (!list.includes(key)) list.push(key);
       names.set(id, list);
@@ -89,7 +102,10 @@ export function scopedProviders(assets: YamlMap, harness?: string): YamlMap {
   const projected = rows.map((row): YamlValue => {
     if (!(row instanceof Map) || !row.has("aliases")) return row;
     const id = row.get("id");
-    if (typeof id !== "string" || !id) deferNow("invalid provider id");
+    if (typeof id !== "string" || !id) {
+      if (unscoped) return new Map(row).set("aliases", []);
+      deferNow("invalid provider id");
+    }
     return new Map(row).set("aliases", names.get(id) ?? []);
   });
   return new Map(assets).set("providers", projected);

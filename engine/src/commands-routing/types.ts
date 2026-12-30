@@ -8,7 +8,7 @@ import {
   type LockMeter,
   type ReviewsLockBudget,
 } from "../commands/review/reviews-lock.ts";
-import { Deferral as CommandDeferral } from "../commands/shared/result.ts";
+import { Deferral as CommandDeferral, SelectionRefusal } from "../commands/shared/result.ts";
 
 /** What the discovery bridge would pass to Python and print before its answer. */
 export type SelectContext = {
@@ -111,6 +111,8 @@ export function guarded(run: () => RoutingResult): RoutingResult {
     return run();
   } catch (error) {
     if (error instanceof CommandDeferral) return { kind: "defer", reason: error.message };
+    if (error instanceof SelectionRefusal && error.result.status === "handled")
+      return handled(error.result.exitCode, [], error.result.stderr);
     if (error instanceof Finished) return error.result;
     // Python would queue on the same lock and hold it for seconds: fail closed instead.
     if (error instanceof ReviewsLockTimeoutError)

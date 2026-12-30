@@ -5,7 +5,7 @@
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { absPath, expandUser as sharedExpandUser, pyJoin, pyNormpath } from "../shared/paths.ts";
-import { Deferral as CommandDeferral } from "../shared/result.ts";
+import { Deferral as CommandDeferral, SelectionRefusal } from "../shared/result.ts";
 
 // io.TextIOWrapper decodes 8192 bytes at a time, so an invalid byte only stops the lines of its chunk.
 const CHUNK = 8192;
@@ -18,6 +18,7 @@ const MAX_STR_DIGITS = 4300;
 
 /** The caller must let Python decide this input. */
 export class Defer extends CommandDeferral {}
+export { SelectionRefusal };
 
 /** Where a command's lines and writes go. */
 export interface Out {
@@ -38,8 +39,8 @@ export interface Held extends Out {
 }
 
 /**
- * Runs `work` with its lines and writes held in order. A defer drops them, so a deferred command
- * printed and changed nothing and Python can run it whole. Any other end passes them on to `out` in
+ * Runs `work` with its lines and writes held in order. A defer or selection refusal drops them, so the command
+ * printed and changed nothing. Any other end passes them on to `out` in
  * order, as Python printed and made them before it returned or raised; a write that fails there
  * raises in place of a later error, as Python's raised first. `commit` passes them on early, once
  * nothing can defer, before a change that cannot wait.
@@ -57,7 +58,7 @@ export function held<T>(out: Out, work: (held: Held) => T): T {
   try {
     result = work({ print: push, write: push, commit });
   } catch (error) {
-    if (error instanceof CommandDeferral) queue.length = 0;
+    if (error instanceof SelectionRefusal || error instanceof CommandDeferral) queue.length = 0;
     else commit();
     throw error;
   }

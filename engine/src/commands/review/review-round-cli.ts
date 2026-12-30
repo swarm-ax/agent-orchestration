@@ -12,7 +12,7 @@ import {
   withArchiveMemo,
   type LockMeter,
 } from "./node-cap-ports.ts";
-import { anchorRepoDir, Defer } from "./report-text.ts";
+import { anchorRepoDir, Defer, SelectionRefusal } from "./report-text.ts";
 import { runReviewRoundBrief } from "./review-round-brief.ts";
 import {
   isReviewRoundForgeStateRefusal,
@@ -51,7 +51,7 @@ export function runReviewRoundCommand(
       try {
         admission = admitRound(parsed.namespace, ctx.cwd, ctx.env);
       } catch (error) {
-        if (deferralReason(error) !== undefined) throw error;
+        if (error instanceof SelectionRefusal || deferralReason(error) !== undefined) throw error;
         return { status: "defer", reason: "unsupported review inputs" };
       }
       const ports = nodeRoundCapPorts(parsed.namespace, {
@@ -78,6 +78,7 @@ export function runReviewRoundCommand(
         stderr: err.map((l) => `${l}\n`).join(""),
       };
     } catch (error) {
+      if (error instanceof SelectionRefusal) return error.result;
       // Python would queue on the same lock: fail closed instead.
       if (error instanceof ReviewsLockTimeoutError)
         return {
