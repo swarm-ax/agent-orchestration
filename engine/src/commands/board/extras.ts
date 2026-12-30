@@ -50,6 +50,7 @@ export function requirePortedSections(
   nudgeTimezone: string;
   usageLedgerEnabled: boolean;
   reconcilePreference: boolean;
+  reconcileRanking: boolean;
 } {
   const reconcilePreference = preference(assets.raw, "board.reconcile") === true;
   const reconcile = reconcilePreference || args.flags.has("--reconcile");
@@ -68,10 +69,9 @@ export function requirePortedSections(
   const advisory = worktreeSummary(env, assets);
   const now = seconds(clock(args, env.env ?? process.env).stamp) ?? deferNow("time needs Python");
   const ledger = quietLedger(assets.raw, join(dir, "ledger.jsonl"), now, reconcile);
-  // The explicit-only route computes its quiet line separately.
-  const evidence = !reconcile && ledger;
   return {
-    evidence,
+    evidence: !reconcile && ledger.evidence,
+    reconcileRanking: reconcile && ledger.ranking,
     reconcilePreference,
     advisory,
     reminderHours: validReminderHours(

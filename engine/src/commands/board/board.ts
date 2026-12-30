@@ -183,7 +183,7 @@ const rankHook = (
     full: parsed.flags.has("--full"),
     mine: parsed.flags.has("--mine"),
     repo: flagValue(parsed, "--forge-repo"),
-    reconcilePreference: extras?.reconcilePreference,
+    reconciling: extras?.reconcilePreference === true || extras?.reconcileRanking === true,
     retry: {
       assets: flagValue(parsed, "--assets"),
       plansDir: flagValue(parsed, "--plans-dir"),
@@ -380,7 +380,7 @@ const reconcileHook = (
     assets?.raw,
     assets?.board.folded,
     assets?.board.prefixes.pending?.[0] ?? "pending",
-    preference ? rank : undefined,
+    preference || extras?.reconcileRanking === true ? rank : undefined,
   );
 };
 

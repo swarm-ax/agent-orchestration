@@ -1,14 +1,14 @@
 // `board_ranking` for `board_cmd`: recurring and quiet lines and the filing proposal.
 import { dirname, join, resolve } from "node:path";
 
-import { assetsText, backlogRows, optional } from "../../backlog/host-files.ts";
+import { assetsText, optional } from "../../backlog/host-files.ts";
 import { openPlans } from "../../host/plans.ts";
 import type { AssetsView } from "../../host/types.ts";
 import { parseInstant } from "../../supervision/text.ts";
 import { deferNow } from "../selection/types.ts";
 import { boardRanking } from "./board-ranking.ts";
 import type { Rank } from "./board-view.ts";
-import { checkPriorityPolicy, quietRows } from "./extras-ledger.ts";
+import { checkPriorityPolicy, quietRows, rankingRows } from "./extras-ledger.ts";
 import { forgeCachePath, planStamps, stampOf, type BoardEnv } from "./sandbox.ts";
 
 type Ask = {
@@ -20,14 +20,14 @@ type Ask = {
   full: boolean;
   mine?: boolean;
   repo?: string | undefined;
-  reconcilePreference?: boolean | undefined;
+  reconciling?: boolean;
   retry?: NonNullable<Parameters<typeof boardRanking>[0]["flags"]>["retry"];
 };
 
 /** Call before the board reads its plans: the ranking reads them again. */
 export function boardBacklog(env: BoardEnv, assets: AssetsView | undefined, ask: Ask): Rank {
   const mine = ask.mine === true;
-  const reconciling = ask.reconcilePreference === true;
+  const reconciling = ask.reconciling === true;
   const cachePath = forgeCachePath(env.cwd, env.assetsPath);
   const cacheSeen = stampOf(cachePath);
   const seen = reconciling || ask.evidence || mine || cacheSeen !== "" ? planStamps(ask.pdir) : "";
@@ -38,7 +38,7 @@ export function boardBacklog(env: BoardEnv, assets: AssetsView | undefined, ask:
     const assetsPath = resolve(env.cwd, env.assetsPath);
     const vars = env.env ?? process.env;
     const at = parseInstant(now)?.micros ?? deferNow("time needs Python");
-    const rows = backlogRows(join(dirname(assetsPath), "ledger.jsonl"));
+    const rows = rankingRows(join(dirname(assetsPath), "ledger.jsonl"), vars);
     // A model event appended since the first ledger read is among these rows.
     quietRows(
       rows.map(({ row }) => row),
