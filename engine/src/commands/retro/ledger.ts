@@ -121,7 +121,7 @@ export function dispatchIdentity(repo: string, ref: string): Row {
   };
 }
 
-function sameClaim(open: Row | undefined, row: Row): boolean {
+export function sameClaim(open: Row | undefined, row: Row): boolean {
   const [one, two] = [open === undefined ? undefined : get(open, "claim"), get(row, "claim")];
   if (typeof one === "string" || typeof two === "string") return one === two;
   if ((one ?? null) === null || (two ?? null) === null) return (one ?? null) === (two ?? null);

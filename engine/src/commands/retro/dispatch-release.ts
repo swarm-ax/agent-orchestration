@@ -1,4 +1,4 @@
-import { dirname, join, resolve } from "node:path";
+import { dirname } from "node:path";
 
 import { flagText, parseFlags, type Spec } from "../../commands-retro/argv.ts";
 import {
@@ -8,11 +8,11 @@ import {
   type RetroEnv,
 } from "../../commands-retro/types.ts";
 import { stampOf } from "../ledger/common.ts";
-import { hasSteeringEnv, requirePlainAssets, requirePlainPolicy } from "./deferred-guards.ts";
-import { PLAIN_REPO, requireCleanArchives, resolveAssets } from "./deferred.ts";
+import { requireCleanArchives } from "./deferred.ts";
 import { active, snapshot } from "./dispatch-decide.ts";
 import { prepareRetroWrite, withRetroLock } from "./dispatch.ts";
 import { dispatchIdentity, dispatchRef, get, parseRows, readLedger, type Row } from "./ledger.ts";
+import { locate } from "./locate.ts";
 import { isIllegalTransition, updated } from "./reservations.ts";
 
 const DISPATCH_EVENTS = new Set(["dispatch", "dispatch-exempt", "dispatch-hold"]);
@@ -29,6 +29,8 @@ const RELEASE_SPEC: Spec = {
     "--claim": null,
     "--signature": null,
     "--now": null,
+    "--assets": null,
+    "--ledger": null,
   },
   switches: ["--release"],
   required: ["--repo"],
@@ -86,29 +88,24 @@ export function runReleaseDispatch(argv: readonly string[], env: RetroEnv): Retr
   const flags = parseFlags(RELEASE_SPEC, argv);
   const dispatch = flagText(flags, "--dispatch");
   if (dispatch === undefined || !flags.has("--release")) deferNow("not a dispatch release");
-  if (hasSteeringEnv(env.env)) deferNow("steering variable");
-  const repo = flagText(flags, "--repo") ?? "";
-  if (!PLAIN_REPO.test(repo)) deferNow("repository name needs normalising");
-  const assetsPath = resolveAssets(env);
-  requirePlainAssets(assetsPath, repo);
-  requirePlainPolicy(resolve(env.cwd), env.env);
-  const dir = dirname(assetsPath);
+  const at = locate(flags, env);
+  const { repo, ledger } = at;
+  const dir = dirname(ledger);
   const archivesBefore = requireCleanArchives(dir, DISPATCH_EVENTS);
-  const ledger = join(dir, "ledger.jsonl");
   const ref = dispatchRef(dispatch);
   const claim = flagText(flags, "--claim");
   const signature = flagText(flags, "--signature");
   const before = readLedger(ledger);
   if (before === undefined) deferNow("ledger absent");
-  const clock0 = nowFromFlags(flags, env);
+  const clock0 = nowFromFlags(flags, at.env);
   const prior = findReleaseMatch(parseRows(before), repo, ref, claim, signature, clock0.now);
   // Validate the writer before creating the lock. Only a newly arrived reservation
   // can require a writer we did not already prepare.
   const prepared =
     prior?.reservation_state === "reserved" || prior?.reservation_state === "confirmed"
-      ? prepareRetroWrite(env, ledger)
+      ? prepareRetroWrite(at.env, ledger)
       : undefined;
-  return withRetroLock(env, ledger, () => {
+  return withRetroLock(at.env, ledger, () => {
     const archivesAfter = requireCleanArchives(dir, DISPATCH_EVENTS);
     if (
       archivesAfter.length !== archivesBefore.length ||
@@ -117,7 +114,7 @@ export function runReleaseDispatch(argv: readonly string[], env: RetroEnv): Retr
       deferNow("ledger rotated under lock");
     const after = readLedger(ledger);
     if (after === undefined) return handled(1, [RELEASE_MISSING]);
-    const clock = nowFromFlags(flags, env);
+    const clock = nowFromFlags(flags, at.env);
     const match = findReleaseMatch(parseRows(after), repo, ref, claim, signature, clock.now);
     if (match === undefined) return handled(1, [RELEASE_MISSING]);
     const result = updated(match, "release", clock.ts);
@@ -125,7 +122,7 @@ export function runReleaseDispatch(argv: readonly string[], env: RetroEnv): Retr
       return handled(0, [`ok: dispatch reservation for ${ref} already expired`]);
     if (match.reservation_state === "released")
       return handled(0, [`ok: released dispatch reservation for ${ref}`]);
-    const write = prepared ?? prepareRetroWrite(env, ledger);
+    const write = prepared ?? prepareRetroWrite(at.env, ledger);
     try {
       write(
         Object.hasOwn(result, "ref_identity") || result.component === "skill:agent-orchestration"
