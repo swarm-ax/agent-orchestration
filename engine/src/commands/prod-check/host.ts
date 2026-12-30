@@ -93,7 +93,7 @@ export function targetMatches(name: string, raw: string): boolean {
 
 export function productionAssets(path: string, scope: Scope): YamlMap {
   if (isAbsent(path)) return new Map();
-  return openAssets({ cwd: scope.cwd, assetsPath: path, env: scope.env }, true).raw;
+  return openAssets({ cwd: scope.cwd, assetsPath: path, env: scope.env }, true, true).raw;
 }
 
 export function workingDirectory(scope: Scope): string {

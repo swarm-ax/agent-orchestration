@@ -1,13 +1,15 @@
 import { statSync } from "node:fs";
 
-import { runGit, spawnTextExec } from "../../core/entry.ts";
-import { pyRepr } from "../../core/policy-text.ts";
+import { pyRepr, runGit, spawnTextExec } from "../../core/entry.ts";
 import { splitLines, strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { skillFile } from "../../skill-dir.ts";
 import { shellQuote } from "../../supervision/text.ts";
+import { floatRepr, PyFloat, PyInt } from "../landing/forge/py-json.ts";
 import { mayColourUsage } from "../shared/help.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
+
+export { prodRemoteValue } from "./remote-value.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
 type Git = (...args: string[]) => string | undefined;
@@ -43,11 +45,20 @@ export function rootOf(cwd: string, env: Env): string {
 function pyScalar(value: unknown): string {
   if (typeof value === "string") return pyRepr(value);
   if (typeof value === "boolean") return value ? "True" : "False";
-  if (typeof value === "number" && Number.isSafeInteger(value)) return String(value);
+  if (value instanceof PyFloat) return floatRepr(value.value);
+  if (value instanceof PyInt) return String(value);
+  if (typeof value === "number") {
+    if (Number.isSafeInteger(value)) return String(value);
+    if (!Number.isInteger(value)) return floatRepr(value);
+    return deferNow("prod-check unsafe integer needs exact digits");
+  }
   if (value === null) return "None";
   if (Array.isArray(value)) return `[${value.map(pyScalar).join(", ")}]`;
   if (value instanceof Map) {
-    const entries = Array.from(value.entries(), ([k, v]) => `${pyScalar(k)}: ${pyScalar(v)}`);
+    const entries: string[] = [];
+    value.forEach((v, k) => {
+      entries.push(`${pyScalar(k)}: ${pyScalar(v)}`);
+    });
     return `{${entries.join(", ")}}`;
   }
   return deferNow("prod-check landed verification may write gate telemetry");
