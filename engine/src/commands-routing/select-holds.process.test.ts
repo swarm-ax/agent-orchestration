@@ -409,11 +409,6 @@ const deferred: readonly Defer[] = [
     reason: "other rows name the pull request",
   },
   {
-    name: "a filing of the label",
-    rows: [{ event: "filing", repo: "grove", ref: "cut-a" }],
-    reason: "other rows name the pull request",
-  },
-  {
     name: "an invalid policy command beside a round",
     rows: rounds(1, "cut-a", LOCAL("cut-a")),
     policy: "- Retro land: sh -c 'a && b\n",

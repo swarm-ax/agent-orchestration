@@ -1,10 +1,56 @@
 // What a scan of the ledger could not settle for an item, and when that stops the call.
 import { deferNow } from "../commands-dispatch/result.ts";
 import type { Subject } from "../commands-dispatch/verdict-subject.ts";
-import { aliasRepo } from "../commands/landing/identity.ts";
+import { aliasRepo, type Aliases } from "../commands/landing/identity.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { ambiguousPath, CONTROLS, hasParentLink, parseGithubForge } from "./other-identity.ts";
 import { plainForeign, wellFormedShadow } from "./select-history.ts";
+
+// Events Python's `ranking_rows()` (`orch_selection_history.py` `_FIELDS` + `_SHADOW_EXTRA_BYTES`)
+// skips completely during `select` cap history and identity admission.
+const UNSCANNED_SELECT_EVENTS = new Set<unknown>([
+  "filing",
+  "report",
+  "retro",
+  "retro-upstream",
+  "board-nudge",
+  "handback-receipt",
+]);
+
+// Scanned plain work events (never review-round, review-cap, implementation, or identity-correction)
+// that Python accepts without hold or advisory when they belong to the subject's repository.
+// Cross-repo rows stay conservative so escalation/handback/shadow/label-conflict checks never weaken.
+const SCANNED_PLAIN_WORK_EVENTS = new Set<unknown>([
+  "select",
+  "select-receipt",
+  "select-floor",
+  "dispatch-check",
+  "dispatch",
+  "dispatch-hold",
+  "dispatch-exempt",
+  "complete",
+  "friction",
+  "escalate",
+  "failure",
+  "self-review",
+  "merge-review-chain",
+  "revert",
+  "scope",
+  "plan",
+  "stalled-tick",
+]);
+
+/** Whether `select` can safely ignore a plain non-cap row Python neither holds nor advises on. */
+export function plainSelectIgnore(
+  row: Record<string, unknown>,
+  subject: { ref: string; repo: string; aliases?: Aliases | undefined },
+): boolean {
+  if (row.ref_shadow !== undefined || !plainForeign(row)) return false;
+  if (UNSCANNED_SELECT_EVENTS.has(row.event)) return true;
+  if (!SCANNED_PLAIN_WORK_EVENTS.has(row.event)) return false;
+  const rowRepo = subject.aliases === undefined ? row.repo : aliasRepo(row.repo, subject.aliases);
+  return rowRepo === subject.repo;
+}
 
 /** Records an own row no tentative one may be read beside, whatever identity it carries: it is
  * authorship, a control, a parent link or a damaged shadow mark. */
