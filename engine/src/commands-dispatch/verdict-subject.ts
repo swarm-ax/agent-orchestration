@@ -68,6 +68,8 @@ export type Subject = {
     selecting?: boolean,
   ) => boolean | "tentative" | undefined;
   sameRow?: (row: Record<string, unknown>) => boolean;
+  /** A work row of this item that an old `orch.py` stored as `#N`, which no reader admits by. */
+  oldRow?: (row: Record<string, unknown>) => boolean;
   unverifiedReceipt?: (row: Record<string, unknown>) => boolean;
   numberedReview?: { path: string; number: string };
 };
@@ -231,6 +233,62 @@ export function subjectOf(
     sameRow,
     unverifiedReceipt,
   };
+}
+
+// Not `review-round` or `review-cap`, which count, nor the authorship and retro events.
+const OLD_WORK = new Set<unknown>([
+  "select",
+  "select-receipt",
+  "select-floor",
+  "dispatch-check",
+  "complete",
+  "escalate",
+  "friction",
+]);
+const ITEM_NUMBER = pythonRegex(String.raw`^[1-9][0-9]*\Z`);
+const RANGE_FIELDS = ["base", "head", "old_base", "old_head", "delta_from", "candidate_parent"];
+
+/** Which rows are `Subject.oldRow`, for a proven GitHub item under its full spelling. `run` is the
+ * selection's own, whose rows the receipt lookup reads. */
+function oldShorthandRows(
+  { ref, repo, identity }: Subject,
+  assets: YamlMap,
+  run: unknown,
+): Subject["oldRow"] {
+  const { authority, item_id: item, repo_path: path } = identity;
+  if (
+    authority !== "github.com" ||
+    typeof item !== "string" ||
+    !ITEM_NUMBER.test(item) ||
+    ambiguousPath(path) ||
+    (cleanRef(ref)?.length ?? 64) >= 64 ||
+    preference(assets, "review.legacy_item_refs") !== undefined
+  )
+    return undefined;
+  return (row) =>
+    OLD_WORK.has(row.event) &&
+    row.repo === repo &&
+    row.ref === `#${item}` &&
+    row.run_id !== run &&
+    !Object.hasOwn(row, "ref_identity") &&
+    !Object.hasOwn(row, "ref_shadow") &&
+    !hasParentLink(row) &&
+    !CONTROLS.some((field) => Boolean(row[field])) &&
+    (row.blocking ?? false) === false &&
+    (row.linked_issues === undefined ||
+      (Array.isArray(row.linked_issues) && row.linked_issues.length === 0)) &&
+    RANGE_FIELDS.every((field) => (row[field] ?? null) === null);
+}
+
+export function withOldRows(
+  subject: Subject | undefined,
+  assets: YamlMap,
+  run: unknown,
+  [unclaimable, flags]: readonly [boolean, ReadonlyMap<string, string | boolean>],
+): Subject | undefined {
+  if (subject === undefined || unclaimable || flags.has("--final-review")) return subject;
+  const oldRow = oldShorthandRows(subject, assets, run);
+  return oldRow === undefined ? subject : { ...subject, oldRow };
 }
 
 /** `subjectOf` for `dispatch-check`: Python's claim strips a `.git` suffix from either spelling. */

@@ -95,6 +95,14 @@ function checkDispatchHistory(
     checked.bound,
   );
   journal.addCheck(checked.ancestry.unchanged);
+  // At the cap, Python may also hold such an old row for its unproven identity.
+  const { oldRow } = checked.workerScope;
+  if (
+    oldRow !== undefined &&
+    history.rounds.length >= options.max_rounds &&
+    view.entries.some(({ row: entry }) => oldRow(entry))
+  )
+    deferNow("the pull request is at its review cap");
   requireUnshadowed(args, checked.bound, history.shadowed);
   if (slot.slot === undefined) {
     const { repo, ref } = checked.subject;
