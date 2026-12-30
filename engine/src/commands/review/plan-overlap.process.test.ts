@@ -197,10 +197,10 @@ void test("plan overlap: the hold repeats --repo-dir as typed", (t) => {
   assert.ok(out.includes("--repo-dir . "), out);
   const inner = join(repo.cwd, "inner dir");
   mkdirSync(inner, { recursive: true });
-  const two = [...reviewed, impl(one, { run_id: "again" }), review(one, { run_id: "r2" })];
+  const repeated = [...reviewed, impl(one, { run_id: "again" }), review(one, { run_id: "r2" })];
   for (const each of [
     { rows: reviewed, hold: "plan" },
-    { rows: two, hold: "conflict" },
+    { rows: repeated, hold: "conflict" },
   ] as const)
     answer(t, each, inner, ["--repo-dir", ".."]);
 });

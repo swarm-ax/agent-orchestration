@@ -2,13 +2,9 @@
 // reviewed implementation covers the range a forge-shaped ref names, and the hold that says so.
 import { dirname, join, resolve } from "node:path";
 
-import { shellQuote } from "../../commands-dispatch/pycompat.ts";
-import { compareCodePoints } from "../../commands-ledger/history-shared.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
-import { repoKey } from "../landing/identity.ts";
 import { complete, derive, type SourceRow } from "../shared/identity-sources.ts";
 import { classifySpelling } from "./identity-witnesses.ts";
-import { reviewCommit } from "./refs.ts";
 import { expandUser } from "./report-text.ts";
 import { catalogFile } from "./review-identity.ts";
 import * as ad from "./round-adapters.ts";
@@ -145,7 +141,7 @@ function checkoutRange(git: Git): readonly [string | undefined, string | undefin
     if (name.endsWith("/HEAD")) tips.add(oid);
   }
   if (refs.code !== 0 || tips.size !== 1) return [undefined, undefined];
-  return [planSha([...tips][0]), reviewCommit(git, "HEAD")];
+  return [planSha([...tips][0]), ad.reviewCommit(git, "HEAD")];
 }
 
 /** The range `evaluate_plan_refsw` judges, `undefined` where one end is missing or no commit id. */
@@ -211,27 +207,27 @@ export type PlanHold = { readonly data: readonly string[]; readonly action: stri
 /** `format_refsw_hold_action`, or `format_label_conflict_hold` when no single plan can be named. */
 export function planHold({ plan, base, head }: Overlap, a: Args, at: HoldAt): PlanHold {
   const text = (value: unknown) => (typeof value === "string" && value !== "" ? value : undefined);
-  const ref = shellQuote(text(a.ref) ?? "");
+  const ref = ad.shellQuote(text(a.ref) ?? "");
   const ledger = text(a.ledger) ?? join(dirname(resolve(at.cwd, at.assets)), "ledger.jsonl");
   const catalog =
     text(a.catalog) ?? `${dirname(catalogFile(undefined, at.env))}/scripts/../catalog.yaml`;
-  const files = `--ledger ${shellQuote(ledger)} --catalog ${shellQuote(catalog)}`;
+  const files = `--ledger ${ad.shellQuote(ledger)} --catalog ${ad.shellQuote(catalog)}`;
   const typed = text(at.repoDir) ?? ".";
   const cap = (dir: string, target: string) =>
-    `run orch.py review-round --cap --repo-dir ${shellQuote(dir)} --repo-name "$CANONICAL_PROJECT" --ref ${target}`;
+    `run orch.py review-round --cap --repo-dir ${ad.shellQuote(dir)} --repo-name "$CANONICAL_PROJECT" --ref ${target}`;
   if (plan !== undefined) {
-    const label = shellQuote(plan.localId);
+    const label = ad.shellQuote(plan.localId);
     const command = `${cap(expandUser(typed, at.env.HOME), label)} --base ${base} --head ${head} ${files}`;
     return { data: [], action: `hold review; local plan ${label} overlaps ${ref}; ${command}` };
   }
   const data: string[] = [];
   if (at.declared !== undefined && ad.strip(at.declared) !== "") {
-    const key = repoKey(at.declared);
+    const key = ad.repoKey(at.declared);
     const own = at.aliases.get(key) ?? key;
     const names = new Set([own]);
     for (const [name, target] of at.aliases) if (target === own) names.add(name);
-    const sorted = [...names].sort(compareCodePoints);
-    data.push("verified projects: " + sorted.map(shellQuote).join(", "));
+    const sorted = [...names].sort(ad.compareCodePoints);
+    data.push("verified projects: " + sorted.map(ad.shellQuote).join(", "));
   }
   return {
     data,

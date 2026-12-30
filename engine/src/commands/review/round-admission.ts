@@ -2,13 +2,18 @@ import { existsSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import * as e1 from "./entry-e1.ts";
-import * as w from "./identity-witnesses.ts";
 import * as io from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
 import * as po from "./plan-overlap.ts";
 import { readReviewLines, type PrepareReview } from "./record-snapshot.ts";
 import * as ad from "./round-adapters.ts";
-import { classify, matchesSpelling, resolveRoundRef } from "./round-claim.ts";
+import {
+  classify,
+  matchesSpelling,
+  numberedHistory,
+  resolveRoundRef,
+  sameShadow,
+} from "./round-claim.ts";
 import * as rs from "./round-scope.ts";
 
 export { stripUrlCredentials, unresolvedRetry } from "./round-claim.ts";
@@ -115,7 +120,7 @@ function history(
   lines?: Parameters<PrepareReview>[0],
 ) {
   const plans = po.planRows(ref.raw, aliases);
-  const numbered = w.numberedHistory(ref.raw);
+  const numbered = numberedHistory(ref.raw);
   const scopeScan = ref.raw === "" ? undefined : rs.scopeScanner(raw);
   const visit = (row: ad.PyObject) => {
     if (outsideScope(row)) return;
@@ -260,7 +265,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.r
     });
     if (
       latest.hold !== undefined ||
-      !w.sameShadow(latest.capShadow, capShadow) ||
+      !sameShadow(latest.capShadow, capShadow) ||
       (sc !== undefined && overlap(latest.plans, sc) !== undefined)
     )
       throw new h.Changed("review inputs changed");
