@@ -172,7 +172,6 @@ function withDispatchOptions(
       assetsPath.split("/").includes(".."))
   )
     deferNow("dispatch assets path form");
-  args.flags.delete("--assets");
   if (args.flags.has("--catalog")) deferNow("dispatch uses a custom catalog");
   if (args.flags.has("--idempotency-key")) deferNow("dispatch idempotency receipt");
   if (args.flags.has("--pay-per-use-approved")) deferNow("metered dispatch approval");
@@ -203,7 +202,8 @@ export function runDispatchCheck(
     const ref = flagValue(args, "--ref");
     const expected = flagValue(args, "--expected");
     const plain = [...args.flags.keys()].every(
-      (name) => name === "--ref" || name === "--expected" || name === "--full",
+      (name) =>
+        name === "--ref" || name === "--expected" || name === "--full" || name === "--assets",
     );
     const rung = plainExpected(args, ref, expected);
     if (!plain && rung === undefined) deferNow("an observation records a gate");

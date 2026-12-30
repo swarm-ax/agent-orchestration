@@ -1,6 +1,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import {
   assets,
@@ -127,6 +128,16 @@ const histories: Case[] = [
 ];
 
 const calls: Case[] = [
+  {
+    name: "the cap recovery command retains the explicit assets path",
+    args: flags({ "--assets": "custom assets.yaml" }),
+    prepare: ({ work }) => {
+      writeFileSync(join(work, "custom assets.yaml"), assets);
+      writeFileSync(join(work, "ledger.jsonl"), capped);
+    },
+    oracleExitCode: 3,
+    oracleOutput: pythonRegex(String.raw`action: .*--assets 'custom assets\.yaml'`),
+  },
   {
     name: "a named ledger",
     args: flags({ "--ledger": "named.jsonl" }),
