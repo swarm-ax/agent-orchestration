@@ -1,4 +1,3 @@
-import { deferNow, refuseLedger } from "../../commands-retro/types.ts";
 // The ledger side of `log --event retro`: `_retro_state`, `_retro_events` and what
 // makes Python print a line instead of opening a retro.
 import { preference } from "../../core/entry.ts";
@@ -8,6 +7,7 @@ import { pyTruthy } from "../landing/forge/py-value.ts";
 import { flagStamp } from "../ledger/clock.ts";
 import type { LogAssets } from "../ledger/log-assets.ts";
 import { reviewEntries, type Entry } from "../review/ledger-read.ts";
+import { deferNow } from "../shared/result.ts";
 import { forgeRepo } from "./route.ts";
 import type { Config } from "./start-config.ts";
 
@@ -61,7 +61,7 @@ export type State = {
 export function sameClaim(open: PyJson | undefined, closing: PyJson | undefined): boolean {
   const [one, two] = [open ?? null, closing ?? null];
   if ([one, two].every((claim) => claim === null || typeof claim === "string")) return one === two;
-  return refuseLedger("recorded retro claims must be text");
+  return deferNow("claims need Python equality");
 }
 
 /** `set(row["deferred"] or [])`: the friction lines a closing row keeps. */
@@ -71,12 +71,12 @@ function retained(row: PyObject): ReadonlySet<number> {
 
 function lineNumbers(value: PyJson | undefined): number[] {
   if (value === undefined || !pyTruthy(value)) return [];
-  if (!Array.isArray(value)) return refuseLedger("invalid friction line numbers");
+  if (!Array.isArray(value)) return deferNow("friction line numbers need Python");
   // Copied one by one: a native build cannot convert the list in place.
   const lines: number[] = [];
   for (const line of value) {
     if (typeof line !== "number" || !Number.isSafeInteger(line))
-      return refuseLedger("invalid friction line numbers");
+      return deferNow("friction line numbers need Python");
     lines.push(line);
   }
   return lines;
@@ -159,7 +159,7 @@ type Time = { ms: number; stamp: string };
 /** `_ts`: the instant of a stored timestamp; `undefined` where Python cannot parse one. */
 export function timeOf(value: PyJson | undefined): Time | undefined {
   if (value === undefined || value === null) return undefined;
-  if (typeof value !== "string") return refuseLedger("retro timestamp must be text");
+  if (typeof value !== "string") return deferNow("a timestamp that is not text");
   const match = STAMP.exec(value);
   if (match === null) return DIGIT.test(value) ? deferNow("a timestamp needs Python") : undefined;
   const stamp = flagStamp(match[1] === undefined ? `${value}Z` : value);
@@ -176,7 +176,7 @@ function occupied(
   for (const row of filings.values()) {
     if (pyTruthy(row.get("released") ?? null)) continue;
     const issue = row.get("issue") ?? null;
-    if (pyTruthy(issue) && typeof issue !== "string") refuseLedger("recorded issue must be text");
+    if (pyTruthy(issue) && typeof issue !== "string") deferNow("an issue that is not text");
     const when = timeOf(row.get("ts"));
     const holds = pyTruthy(issue)
       ? !closed.has(issue as string)
@@ -192,7 +192,7 @@ function until(started: Time, gap: number): string {
   const minutes = Number(offset.slice(1, 3)) * 60 + Number(offset.slice(4));
   const shift = (offset.startsWith("-") ? -minutes : minutes) * 60_000;
   const at = new Date(started.ms + gap * HOUR + shift);
-  if (!(at.getUTCFullYear() <= 9999)) refuseLedger("retro minimum gap exceeds the calendar range");
+  if (!(at.getUTCFullYear() <= 9999)) deferNow("a gap past the calendar");
   return at.toISOString().slice(0, 16) + offset;
 }
 
