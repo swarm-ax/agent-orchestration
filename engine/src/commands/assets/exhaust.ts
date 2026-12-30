@@ -8,8 +8,12 @@ import {
   type CommandResult,
 } from "../shared/result.ts";
 import {
+  admitExhaustPre,
+  editExhaustLines,
+  exhaustHarness,
   exhaustReader,
   capacityRedirect,
+  overlayGuardKey,
   redirect,
   selectionFlags,
   validateSelection,
@@ -291,7 +295,8 @@ const runMeta = (
 
 function prepareExhaust(argv: readonly string[], env: ExhaustEnv) {
   const args = parseExhaustArgs(argv);
-  const admit = exhaustReader(env.env, expandAvailable(args.vals, env));
+  const caps = expandAvailable(args.vals, env);
+  const [harness, admit] = [exhaustHarness(env.env, caps), exhaustReader(env.env, caps)];
   const rawNow = args.vals.get("--now");
   if (rawNow === undefined && env.env.TZ !== process.env.TZ) deferNow("TZ mismatch");
   const ts = rawNow === undefined ? R.localStamp(env.now?.() ?? new Date()) : R.flagStamp(rawNow);
@@ -301,10 +306,18 @@ function prepareExhaust(argv: readonly string[], env: ExhaustEnv) {
   ];
   const invalid = validateSelection(args.vals);
   if (invalid !== undefined) finish(handled(1, invalid));
-  const original = L.readPre(ap);
-  const preAssets = admit(prepareExhaustLines(original, now.ts));
+  const [original, selecting] = [L.readPre(ap), selectionFlags(args.vals)];
+  const pre = admitExhaustPre(
+    original,
+    () => admit(prepareExhaustLines(original, now.ts)),
+    harness,
+    args.m,
+    args.p,
+    selecting,
+  );
+  if (pre.kind === "action") finish(handled(1, [pre.line]));
+  const preAssets = pre.assets;
   if (R.badModels(preAssets)) deferNow("model preferences need Python");
-  const selecting = selectionFlags(args.vals);
   const catalog = args.vals.get("--catalog") ?? "";
   const cat =
     selecting || args.vals.has("--group") || args.vals.has("--model")
@@ -313,7 +326,8 @@ function prepareExhaust(argv: readonly string[], env: ExhaustEnv) {
   const run = runMeta(args.vals.get("--run-id"), env, ap, preAssets);
   if (args.vals.has("--self") && (args.vals.get("--ref") ?? "") === "")
     args.vals.set("--ref", `orchestrator-self-${run[0]}`);
-  return { args, now, ap, original, preAssets, cat, selecting, run, admit };
+  const preOverlay = overlayGuardKey(original, harness);
+  return { args, now, ap, original, preAssets, cat, selecting, run, admit, harness, preOverlay };
 }
 
 /** Run native `exhaust` with defer-before-lock, under-lock replan, and Check #62 safety. */
@@ -324,7 +338,8 @@ export function runExhaust(
 ): CommandResult {
   return guarded(() => {
     const prepared = prepareExhaust(argv, env);
-    const { args, now, ap, original, preAssets, cat, selecting, run, admit } = prepared;
+    const { args, now, ap, original, preAssets, cat, selecting, run, admit, harness, preOverlay } =
+      prepared;
     const [runId, gen] = run;
     const writer = { ...env, assetsPath: ap };
     const selection = { vals: args.vals, catalog: cat, now, cwd: env.cwd, path: ap };
@@ -348,12 +363,27 @@ export function runExhaust(
     const tx = (snap: { bytes: Buffer; exists: boolean }): Buffer | undefined => {
       const source = snap.exists ? snap.bytes.toString("utf8") : undefined;
       const ls = prepareExhaustLines(source, now.ts);
+      if (overlayGuardKey(source, harness) !== preOverlay)
+        deferNow("harnesses overlay changed under lock");
       const fresh = admit(ls);
       if (R.badModels(fresh)) deferNow("model preferences need Python");
       const fp = buildPlan(fresh, args, now, cat);
       [st.plan, st.assets] = [fp, fresh];
       if (!fp.ok) return undefined;
-      const edited = P.editProviderLines(ls, args.p, fp.fields, now.ts, fp.clear, fresh);
+      const ed = editExhaustLines(
+        () => P.editProviderLines(ls, args.p, fp.fields, now.ts, fp.clear, fresh),
+        source,
+        harness,
+        args.m,
+        args.p,
+        fresh,
+        selecting,
+      );
+      if (!ed.ok) {
+        st.plan = { ok: false, lines: [ed.line] };
+        return undefined;
+      }
+      const edited = ed.lines;
       const body = P.finalizeAssetsText(restoreSamples(ls), restoreSamples(edited));
       if (!selecting) return body === undefined ? undefined : Buffer.from(body, "utf8");
       const manual = providerOf(fresh, args.p)?.get("manual_reset") === true;

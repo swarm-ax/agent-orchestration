@@ -99,7 +99,7 @@ await test("F1 returns handled(1) without writing if file turns deferred under l
   try {
     const baseOps = nodeAssetsFileOps();
     let injected = false;
-    const mutated = `${BASIC}harnesses:\n  t3:\n    preferences:\n      max_concurrent: 1\n`;
+    const mutated = `${BASIC}preferences:\n  anchor: &a 1\n`;
     const ops = {
       ...baseOps,
       readFile: (path: string) => {
@@ -139,6 +139,114 @@ await test("F1 returns handled(1) without writing if file turns deferred under l
     assert.equal(existsSync(sb.ledger), false);
   } finally {
     sb.cleanup();
+  }
+});
+
+await test("Row 4: under-lock injection of harnesses.t3.preferences.ledger.repo_aliases retries without writing", () => {
+  const mutated = `${BASIC}harnesses:\n  t3:\n    preferences:\n      ledger:\n        repo_aliases: {demo: canonical-demo}\n`;
+  for (const [label, extra] of [
+    ["active-t3", { AGENT_ORCHESTRATION_HARNESS: "t3" }],
+    ["unset-harness", {}],
+  ] as const) {
+    const sb = makeSandbox(BASIC);
+    try {
+      const baseOps = nodeAssetsFileOps();
+      let injected = false;
+      const ops = {
+        ...baseOps,
+        readFile: (path: string) => {
+          if (!injected && path === sb.assets) {
+            injected = true;
+            writeFileSync(sb.assets, mutated, "utf8");
+          }
+          return baseOps.readFile(path);
+        },
+      };
+      const { result, guard } = runInWriteScope(() =>
+        runExhaust(
+          [
+            "claude",
+            "resets in 2h",
+            "--run-id",
+            `r4-${label}`,
+            "--repo",
+            "demo",
+            "--assets",
+            sb.assets,
+            "--now",
+            NOW,
+          ],
+          makeEnv(sb, extra),
+          { ops },
+        ),
+      );
+      assert.equal(guard, undefined, label);
+      assert.equal(result.status, "handled", label);
+      assert.equal(result.exitCode, 1, `${label}: ${result.stdout}`);
+      assert.equal(
+        result.stdout.startsWith("action: assets changed during write; rerun "),
+        true,
+        `${label}: ${result.stdout}`,
+      );
+      assert.equal(readFileSync(sb.assets, "utf8"), mutated, label);
+      assert.equal(existsSync(sb.ledger), false, label);
+    } finally {
+      sb.cleanup();
+    }
+  }
+});
+
+await test("Row 4b: under-lock active harness scope mutation retries without writing", () => {
+  const base = `${BASIC.replace("    aliases: [cx]\n", "")}harnesses:\n  t3:\n    preferences:\n      relative_reset_lag_minutes: 1\n`;
+  for (const [label, mutated] of [
+    ["lag-changed", base.replace("relative_reset_lag_minutes: 1", "relative_reset_lag_minutes: 2")],
+    ["max-concurrent-added", `${base}      max_concurrent: 1\n`],
+  ] as const) {
+    const sb = makeSandbox(base);
+    try {
+      const baseOps = nodeAssetsFileOps();
+      let injected = false;
+      const ops = {
+        ...baseOps,
+        readFile: (path: string) => {
+          if (!injected && path === sb.assets) {
+            injected = true;
+            writeFileSync(sb.assets, mutated, "utf8");
+          }
+          return baseOps.readFile(path);
+        },
+      };
+      const { result, guard } = runInWriteScope(() =>
+        runExhaust(
+          [
+            "claude",
+            "resets in 2h",
+            "--run-id",
+            `r4b-${label}`,
+            "--repo",
+            "demo",
+            "--assets",
+            sb.assets,
+            "--now",
+            NOW,
+          ],
+          makeEnv(sb, { AGENT_ORCHESTRATION_HARNESS: "t3" }),
+          { ops },
+        ),
+      );
+      assert.equal(guard, undefined, label);
+      assert.equal(result.status, "handled", label);
+      assert.equal(result.exitCode, 1, `${label}: ${result.stdout}`);
+      assert.equal(
+        result.stdout.startsWith("action: assets changed during write; rerun "),
+        true,
+        label,
+      );
+      assert.equal(readFileSync(sb.assets, "utf8"), mutated, label);
+      assert.equal(existsSync(sb.ledger), false, label);
+    } finally {
+      sb.cleanup();
+    }
   }
 });
 

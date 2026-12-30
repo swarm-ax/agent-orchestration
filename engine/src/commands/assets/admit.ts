@@ -108,11 +108,16 @@ function validateProviders(value: YamlValue | undefined): void {
 }
 
 /** Admit text and parse assets mapping, rejecting unmodelled overlays and layout errors. */
-export function admitAssetsMapping(text: string, project?: (assets: YamlMap) => YamlMap): YamlMap {
+export function admitAssetsMapping(
+  text: string,
+  project?: (assets: YamlMap) => YamlMap,
+  opts?: { readonly allowHarnesses?: boolean },
+): YamlMap {
   admitAssetsText(text);
   const loaded = parseAssets(text, "<assets>", plainNode);
   if (!loaded.ok) deferNow("assets are not a mapping");
-  if (loaded.assets.has("harnesses")) deferNow("harnesses overlay");
+  if (loaded.assets.has("harnesses") && opts?.allowHarnesses !== true)
+    deferNow("harnesses overlay");
   const assets = project?.(loaded.assets) ?? loaded.assets;
   validateProviders(assets.get("providers"));
   return assets;
