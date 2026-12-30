@@ -307,7 +307,21 @@ await test("a state-changing report flag that is not ported", () => {
   const box = join(base, "box");
   const spec = d(
     "report flag",
-    [["report", "--event", "e", "--kind", "ack", "--conversation-language", "es"]],
+    [
+      [
+        "report",
+        "--event",
+        "e",
+        "--kind",
+        "update",
+        "--plan",
+        "plan.md",
+        "--item",
+        "one",
+        "--state",
+        "done",
+      ],
+    ],
     {
       setup: (one) => {
         checkout(one);
@@ -318,7 +332,7 @@ await test("a state-changing report flag that is not ported", () => {
   try {
     const port = play(spec, box, true);
     assert.deepEqual(port.results, [
-      { code: null, stdout: "defer", stderr: "flag needs argparse" },
+      { code: null, stdout: "defer", stderr: "report with plan, checkout, or caller overrides" },
     ]);
     assert.equal(existsSync(join(box, "home/ledger.jsonl")), false);
     assert.equal(existsSync(join(box, "home/ledger.jsonl.reports.lock")), false);
