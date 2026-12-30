@@ -95,6 +95,7 @@ const RULES = new Map<string, Rule>([
   // Each entry is read against the catalog by `preferenceWarnings`.
   ["approved_emergency", Array.isArray],
   ["models.avoid", listOf(named)],
+  ["catalog.stale_days", (value) => value === null || whole(0, Number.MAX_SAFE_INTEGER)(value)],
   ["retro.upstream_auto", listOf(forgeRepo)],
   [
     "tier_floors",

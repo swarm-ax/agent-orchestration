@@ -246,17 +246,36 @@ function hostDecline(kind: string) {
   return { command: "item", argv };
 }
 
-for (const kind of ["board", "alias", "link", "url", "timezone"]) {
+for (const pythonFirst of [false, true])
+  void test(
+    "caller timezone allows same-key item replay, Python first=" + String(pythonFirst),
+    () => {
+      const params = hostDecline("timezone");
+      const input = frame(request(params.command, params.argv), cwd, { TZ: "Pacific/Auckland" });
+      const first = run(pythonFirst, input);
+      result(first);
+      const saved = tree(home);
+      assert.deepEqual(result(run(!pythonFirst, input)), result(first));
+      assert.deepEqual(tree(home), saved);
+      assert.ok(
+        read(plan)
+          .split("\n")
+          .find((row) => row.startsWith("| item-7 |"))
+          ?.includes("in progress") === true,
+      );
+    },
+  );
+
+for (const kind of ["board", "alias", "link", "url"]) {
   for (const pythonFirst of [false, true]) {
     void test(
       "host decline " + kind + " preserves same-key fallback, Python first=" + String(pythonFirst),
       () => {
         const params = hostDecline(kind);
         const call = request(params.command, params.argv);
-        const extra = kind === "timezone" ? { TZ: "UTC" } : {};
-        const input = frame(call, cwd, extra);
+        const input = frame(call, cwd);
         const initial = tree(home);
-        assert.equal(run(false, frame({ ...call, params }, cwd, extra)), deferred);
+        assert.equal(run(false, frame({ ...call, params }, cwd)), deferred);
         assert.deepEqual(tree(home), initial);
 
         const original = pythonFirst ? run(true, input) : undefined;

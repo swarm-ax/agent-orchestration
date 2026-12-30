@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
-import { closeSync, fstatSync, openSync, readSync, lstatSync } from "node:fs";
+import { closeSync, fstatSync, readSync, lstatSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 
 import { ScannerRequired, indexLine, inserts, type Source } from "../projection/fold.ts";
 import { count, digest } from "../projection/sqlite.ts";
+import { openRegularFile } from "../regular-file.ts";
 
 export type Stats = { rows: number; bytes: number; total: number };
 export class Rebuild extends Error {}
@@ -39,7 +40,7 @@ export function verify(ledger: string, file: FileStamp, fd?: number): void {
 }
 export function read(ledger: string, file: FileStamp, start: number, length: number): Buffer {
   if (count(start) + count(length) > file.size) throw new ScannerRequired("Invalid range");
-  const fd = openSync(ledger + file.suffix, "r");
+  const fd = openRegularFile(ledger + file.suffix);
   try {
     verify(ledger, file, fd);
     const bytes = Buffer.alloc(length);

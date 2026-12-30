@@ -59,6 +59,14 @@ function box() {
     },
     lines: () => readRecords(env).records,
     text: () => readFileSync(join(folder, today()), "utf8"),
+    allText: () =>
+      existsSync(folder)
+        ? readdirSync(folder)
+            .filter((name) => name.startsWith("engine-calls-") && name.endsWith(".jsonl"))
+            .toSorted()
+            .map((name) => readFileSync(join(folder, name), "utf8"))
+            .join("")
+        : "",
     done: () => rmSync(dir, { recursive: true, force: true }),
   };
 }
@@ -84,7 +92,11 @@ async function call(argv: string[], env: Record<string, string>, reason?: string
   return { code: await runPorted(argv, options), out: out.join("") };
 }
 
+const FIXED_DAY = "2026-03-02T12:00:00.000Z";
+const pinClock = () => mock.timers.enable({ apis: ["Date"], now: Date.parse(FIXED_DAY) });
+
 await test("a hybrid call records command, subcommand, flag names, stage, outcome and time", async () => {
+  pinClock();
   const at = box();
   try {
     await call(["policy", "--repo", "/secret/path", "--full"], at.env);
@@ -113,11 +125,13 @@ await test("a hybrid call records command, subcommand, flag names, stage, outcom
     );
     assert.equal(at.text().split("\n").length, rows.length + 1);
   } finally {
+    mock.timers.reset();
     at.done();
   }
 });
 
 await test("no value of any argument reaches the file", async () => {
+  pinClock();
   const at = box();
   try {
     const values = [SECRET, `--${SECRET}`, `-${SECRET}`, `--repo=${SECRET}`, "--", "--full"];
@@ -136,11 +150,13 @@ await test("no value of any argument reaches the file", async () => {
       ["stage not approved", "handler failed", "other", "repeated flag", "Node 26 unavailable"],
     );
   } finally {
+    mock.timers.reset();
     at.done();
   }
 });
 
 await test("the off switch leaves an existing folder and file as they are", async () => {
+  pinClock();
   const at = box();
   try {
     ownFolder(at.folder);
@@ -151,6 +167,7 @@ await test("the off switch leaves an existing folder and file as they are", asyn
     assert.equal(at.text(), "kept\n");
     assert.deepEqual([modeOf(at.folder), modeOf(at.file)], [0o700, 0o640]);
   } finally {
+    mock.timers.reset();
     at.done();
   }
 });
@@ -167,6 +184,7 @@ await test("ts, python and the off switch record nothing", async () => {
 });
 
 await test("without XDG_STATE_HOME the file is under HOME; with no absolute folder, nowhere", async () => {
+  pinClock();
   const at = box();
   try {
     const { XDG_STATE_HOME: _, ...env } = at.env;
@@ -179,6 +197,7 @@ await test("without XDG_STATE_HOME the file is under HOME; with no absolute fold
     await call(["classify"], relative);
     assert.deepEqual([existsSync("relative-state"), existsSync("relative-home")], [false, false]);
   } finally {
+    mock.timers.reset();
     at.done();
   }
 });
@@ -243,31 +262,37 @@ await test("an existing folder with another mode is not adopted", () => {
 });
 
 await test("a link or a FIFO at the day file is not written, and does not block", () => {
-  for (const kind of ["link", "fifo", "fifo with a reader"]) {
-    const at = box();
-    let reader = -1;
-    try {
-      ownFolder(at.folder);
-      const target = join(at.dir, "target");
-      if (kind === "link") {
-        writeFileSync(target, "kept\n");
-        symlinkSync(target, at.file);
-      } else {
-        assert.equal(spawnSync("mkfifo", [at.file]).status, 0);
+  pinClock();
+  try {
+    for (const kind of ["link", "fifo", "fifo with a reader"]) {
+      const at = box();
+      let reader = -1;
+      try {
+        ownFolder(at.folder);
+        const target = join(at.dir, "target");
+        if (kind === "link") {
+          writeFileSync(target, "kept\n");
+          symlinkSync(target, at.file);
+        } else {
+          assert.equal(spawnSync("mkfifo", [at.file]).status, 0);
+        }
+        if (kind === "fifo with a reader")
+          reader = openSync(at.file, constants.O_RDONLY | constants.O_NONBLOCK);
+        record(at.env);
+        if (kind === "link") assert.equal(readFileSync(target, "utf8"), "kept\n");
+        if (reader !== -1) assert.equal(readSync(reader, Buffer.alloc(1)), 0, kind);
+      } finally {
+        if (reader !== -1) closeSync(reader);
+        at.done();
       }
-      if (kind === "fifo with a reader")
-        reader = openSync(at.file, constants.O_RDONLY | constants.O_NONBLOCK);
-      record(at.env);
-      if (kind === "link") assert.equal(readFileSync(target, "utf8"), "kept\n");
-      if (reader !== -1) assert.equal(readSync(reader, Buffer.alloc(1)), 0, kind);
-    } finally {
-      if (reader !== -1) closeSync(reader);
-      at.done();
     }
+  } finally {
+    mock.timers.reset();
   }
 });
 
 await test("another user's day file is not written", () => {
+  pinClock();
   const at = box();
   const uid = process.getuid?.() ?? 0;
   try {
@@ -282,6 +307,7 @@ await test("another user's day file is not written", () => {
     assert.equal(at.text(), "kept\n");
   } finally {
     mock.restoreAll();
+    mock.timers.reset();
     at.done();
   }
 });
@@ -300,21 +326,23 @@ await test("each UTC day has its own file, and the reader reads them oldest firs
   const at = box();
   try {
     atClock("2026-03-01T23:59:59.999Z", () => record(at.env));
-    atClock("2026-03-02T00:00:00.000Z", () => record(at.env));
+    atClock("2026-03-02T00:00:00.001Z", () => record(at.env));
     assert.deepEqual(readdirSync(at.folder).toSorted(), [
       "engine-calls-2026-03-01.jsonl",
       "engine-calls-2026-03-02.jsonl",
     ]);
     assert.deepEqual(
       readRecords(at.env).records.map((row) => row.at),
-      ["2026-03-01T23:59:59.999Z", "2026-03-02T00:00:00.000Z"],
+      ["2026-03-01T23:59:59.999Z", "2026-03-02T00:00:00.001Z"],
     );
+    assert.equal(at.allText().split("\n").length, 3);
   } finally {
     at.done();
   }
 });
 
 await test("a day file at the limit gets no more lines", () => {
+  pinClock();
   const at = box();
   try {
     ownFolder(at.folder);
@@ -326,11 +354,13 @@ await test("a day file at the limit gets no more lines", () => {
     record(at.env);
     assert.equal(statSync(at.file).size, DAY_LIMIT);
   } finally {
+    mock.timers.reset();
     at.done();
   }
 });
 
 await test("an overlong line is skipped", () => {
+  pinClock();
   const at = box();
   try {
     record(at.env, Array<string>(1000).fill("-x"));
@@ -341,6 +371,7 @@ await test("an overlong line is skipped", () => {
     );
     assert.equal(at.text().split("\n").length, 2);
   } finally {
+    mock.timers.reset();
     at.done();
   }
 });
@@ -370,6 +401,7 @@ await test("a day's first record deletes day files past the age limit, and nothi
 });
 
 await test("the reader skips and counts torn and invalid lines, and returns the rest", () => {
+  pinClock();
   const at = box();
   try {
     record(at.env);
@@ -389,11 +421,13 @@ await test("the reader skips and counts torn and invalid lines, and returns the 
     // Each invalid row, the torn line that took the next row with it, and the torn tail.
     assert.equal(read.skipped, invalid.length + 2);
   } finally {
+    mock.timers.reset();
     at.done();
   }
 });
 
 await test("a last line with no newline is skipped, even one that parses", () => {
+  pinClock();
   const at = box();
   try {
     record(at.env);
@@ -402,6 +436,7 @@ await test("a last line with no newline is skipped, even one that parses", () =>
     const read = readRecords(at.env);
     assert.deepEqual([read.records.length, read.skipped], [1, 1]);
   } finally {
+    mock.timers.reset();
     at.done();
   }
 });
@@ -476,7 +511,7 @@ await test("the real CLI answers the same bytes with recording on, off and in Py
       assert.deepEqual(on, python, args.join(" "));
     }
     assert.equal(at.lines().length, forms.length);
-    assert.equal(at.text().includes(SECRET), false);
+    assert.equal(at.allText().includes(SECRET), false);
   } finally {
     at.done();
   }
@@ -517,10 +552,11 @@ await test("handler failed records err_class and safe err_code without leaking e
     await runWith(Object.assign(new Error("bad code"), { code: "/etc/passwd" }), "throw");
     await call(["policy"], at.env, "repeated flag");
 
-    assert.equal(at.text().includes("S3cret"), false);
-    assert.equal(at.text().includes("/secret/"), false);
-    assert.equal(at.text().includes("/etc/passwd"), false);
-    assert.equal(at.text().includes("raw-secret-string"), false);
+    const text = at.allText();
+    assert.equal(text.includes("S3cret"), false);
+    assert.equal(text.includes("/secret/"), false);
+    assert.equal(text.includes("/etc/passwd"), false);
+    assert.equal(text.includes("raw-secret-string"), false);
 
     const rows = at.lines().map(({ defer, err_class, err_code }) => ({
       defer,

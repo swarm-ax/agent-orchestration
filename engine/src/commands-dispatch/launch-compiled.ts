@@ -24,6 +24,9 @@ export type LaunchClock = {
   offsetMinutes: number;
 };
 export type BriefOptions = {
+  out?: string | undefined;
+  profile?: string | undefined;
+  language?: string | undefined;
   paths: readonly string[];
   phase?: string | undefined;
   ref?: string | undefined;

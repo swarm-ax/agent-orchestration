@@ -1,5 +1,5 @@
 // The closed assets.yaml shape, with no ledger, that `select` ranks without Python.
-import { lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { textOf } from "../commands/ops/files.ts";
@@ -16,6 +16,7 @@ import {
 import { openPolicy } from "../host/policy.ts";
 import { HARNESS_ID, PROVIDER_ID, pythonOutputIsUtf8 } from "../host/text.ts";
 import { pythonRegex } from "../parity/regex.ts";
+import { readRegularFile } from "../regular-file.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
 const unsupported = pythonRegex(String.raw`[\x00-\x1f\x7f]|[^\x00-\x7f\p{L}\p{M}\p{P}\p{S}]`);
@@ -254,7 +255,7 @@ export function requireReadablePolicy(root: string): void {
     if (lstatSync(path, { throwIfNoEntry: false }) === undefined) continue;
     if (statSync(path, { throwIfNoEntry: false })?.isFile() !== true)
       deferNow("repo policy is not a file");
-    new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(path));
+    new TextDecoder("utf-8", { fatal: true }).decode(readRegularFile(path));
   }
 }
 

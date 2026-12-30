@@ -65,7 +65,7 @@ await runCases([
     files,
   }),
   snap("--repo before --help reports --repo/--repo-dir", [...t3, "--repo", "--help"], { files }),
-  snap("--repo-dir before --help reports --repo/--repo-dir", [...t3, "--repo-dir", "--help"], {
+  snap("--repo-dir before --help reports --repo-dir", [...t3, "--repo-dir", "--help"], {
     files,
   }),
   snap("unknown long option with value", [...t3, "--unknown=val"], { files }),
@@ -78,21 +78,46 @@ await runCases([
   snap("--full with explicit value", [...t3, "--full=1"], { files }),
   snap("--full with empty explicit value", [...t3, "--full="], { files }),
 
-  // Unported forms stay fail-closed.
-  snap("defers repeated --from when one is invalid", [...t3, "--from", "code"], {
-    files,
-    defers: true,
-    reason: "repeated flag needs argparse",
+  ...[
+    [...t3, "--from", "code"],
+    ["--from=code", ...t3],
+    ["--from=code", "--from=code", "page.json"],
+    [...t3, "--from=code", "--out"],
+    [...t3, "--full", "second.json"],
+    [...t3, "--full", "second.json", "--outt", "third.json"],
+    [...t3, "-x", "--outt=bad", "-y"],
+    ["-x"],
+    ["-x", "--outt"],
+    [...t3, "--out", "--unknown"],
+    [...t3, "--repo-dir", "-x"],
+    [...t3, "--out", "--"],
+    [...t3, "--help=yes"],
+    ["-h="],
+    [...t3, "--out", "\t\n"],
+    [...t3, "--full", "--", "--outt"],
+    [...t3, "--"],
+    ["--"],
+  ].map((args) => snap("syntax " + JSON.stringify(args), args, { files })),
+  snap("literal option-like listing after separator", ["--from=t3", ...out, "--", "--help"], {
+    files: { "--help": page },
+    mutates: true,
   }),
+  snap("separator continues a listing run", [...t3, "--", "-x"], {
+    files: { ...files, "-x": '{"threads":[]}' },
+  }),
+  snap("implicit checkout enforces Board limit before writing", [...t3, ...out], {
+    files: { ...files, ".agents/orchestration.md": policy(3) },
+    mutates: true,
+  }),
+  snap("implicit checkout accepts ID at Board limit", t3, {
+    files: { ...files, ".agents/orchestration.md": policy(6) },
+  }),
+
+  // Unported forms stay fail-closed.
   snap("defers --full with non-ASCII explicit value", [...t3, "--full=é"], {
     files,
     defers: true,
     reason: "flag needs argparse",
-  }),
-  snap("defers control-char empty --out", [...t3, "--out", "\t\n"], {
-    files,
-    defers: true,
-    reason: "empty path is an argparse error",
   }),
   snap("defers missing --repo directory", [...t3, "--repo", "missing"], {
     files,

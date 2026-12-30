@@ -1,8 +1,9 @@
 /**
  * Python-handoff ratchet: every file under `src/` that can hand work back to Python belongs to one
  * batch in `batches/`. It blocks on an unowned or twice-claimed handoff and on a `"done": true`
- * batch that still has one; a total above the git base only warns. No counter is stored: the base
- * total comes from git, so porting never edits a file here. `--summary` lists each batch.
+ * batch that still has one; a total above the git base and a 0-site batch without `"done": true`
+ * only warn. No counter is stored: the base total comes from git, so porting never edits a file
+ * here. `--summary` lists each batch.
  */
 import { execFileSync } from "node:child_process";
 import { globSync, readFileSync } from "node:fs";
@@ -157,6 +158,7 @@ export function checkHandoffs(
     return rows.filter((row) => owners.includes(row.batch));
   };
   const errors: string[] = [];
+  const warnings: string[] = [];
   for (const [path, count] of head) {
     const owners = rowsOf(path);
     for (const row of owners) {
@@ -173,10 +175,15 @@ export function checkHandoffs(
     );
   }
   for (const { batch, count, live } of rows) {
-    if (batch.done !== true || count === 0) continue;
-    errors.push(
-      `engine/${HERE}/batches/${batch.file}: marked "done" but ${count} Python handoff(s) remain in ${live.join(", ")}; action: answer them natively in those files, or remove "done" from that batch file`,
-    );
+    if (batch.done === true && count > 0) {
+      errors.push(
+        `engine/${HERE}/batches/${batch.file}: marked "done" but ${count} Python handoff(s) remain in ${live.join(", ")}; action: answer them natively in those files, or remove "done" from that batch file`,
+      );
+    } else if (batch.done !== true && count === 0) {
+      warnings.push(
+        `warning: engine/${HERE}/batches/${batch.file}: 0 Python handoff(s) remain; action: add "done": true to engine/${HERE}/batches/${batch.file}`,
+      );
+    }
   }
   const total = [...head.values()].reduce((sum, count) => sum + count, 0);
   const size = `${total} handoff sites in ${head.size} files`;
@@ -187,7 +194,7 @@ export function checkHandoffs(
     const reason = error instanceof Error ? error.message : String(error);
     return {
       errors,
-      warnings: [`warning: Python handoff growth not compared: ${reason}`],
+      warnings: [...warnings, `warning: Python handoff growth not compared: ${reason}`],
       rows,
       summary: `${size}, base unavailable`,
     };
@@ -200,12 +207,10 @@ export function checkHandoffs(
   const grown = rows
     .filter((row) => row.delta > 0)
     .map((row) => `${row.batch.file.replace(/\.json$/u, "")} +${row.delta}`);
-  const warnings =
-    delta > 0
-      ? [
-          `warning: Python handoffs grew by ${delta} (${total - delta} to ${total}) in ${grown.join(", ") || "unowned paths"}; details: node engine/${HERE}/check.ts --summary`,
-        ]
-      : [];
+  if (delta > 0)
+    warnings.push(
+      `warning: Python handoffs grew by ${delta} (${total - delta} to ${total}) in ${grown.join(", ") || "unowned paths"}; details: node engine/${HERE}/check.ts --summary`,
+    );
   return { errors, warnings, rows, summary: `${size}, ${delta} against base` };
 }
 

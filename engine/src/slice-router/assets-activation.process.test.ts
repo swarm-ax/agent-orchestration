@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { parseYaml } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { dispatchSliceC } from "./entry.ts";
 import { guardDefer, tree } from "./host-shape/tree.ts";
@@ -118,11 +119,6 @@ const url = "https://user:synthetic-token@example.com/o/r/pull/7?token=synthetic
 const refs: [string, string[]][] = [
   ["failure", ["boom", "--role", "implementer", "--ref", url]],
   ["failure", ["boom", "--role", "implementer", "--ref=" + url]],
-  ["followups", ["--add", "--ref", url]],
-  ["followups", ["--rekey", "task", "--ref=" + url]],
-  ["followups", ["--rekey", url, "--ref", "task"]],
-  ["followups", ["--done=" + url]],
-  ["followups", ["--restore", url]],
 ];
 for (const [command, argv] of refs) {
   void test(`${command} ${argv[0]?.split("=")[0]} delegates URL redaction before locking`, (t) => {
@@ -136,6 +132,82 @@ for (const [command, argv] of refs) {
     const result = guardDefer([command, ...argv], () => dispatchSliceC(command, argv, ctx));
     assert.deepEqual(result, { status: "defer", reason: "--ref URL needs Python" });
     assert.deepEqual(tree(home), initial);
+  });
+}
+
+const cleanUrl = "https://example.com/o/r/pull/7";
+const refAdvisory = "advisory: removed URL credentials or forge query/fragment from --ref\n";
+const urlSensitiveParts = pythonRegex("user:|synthetic|issuecomment-1");
+const followupUrls = [
+  {
+    name: "add sanitizes the ref",
+    argv: ["--add", "--ref", url],
+    initial: ["task"],
+    remaining: ["task", cleanUrl],
+    output: `followup recorded: [ui-review] ${cleanUrl} (needs ui-ux-review)\n`,
+    stderr: refAdvisory,
+  },
+  {
+    name: "rekey sanitizes the destination ref",
+    argv: ["--rekey", "task", "--ref=" + url],
+    initial: ["task"],
+    remaining: [cleanUrl],
+    output: `action: re-keyed 1 follow-up(s) from task to ${cleanUrl}\n`,
+    stderr: refAdvisory,
+  },
+  {
+    name: "rekey matches and echoes the original selector",
+    argv: ["--rekey", url, "--ref", "task"],
+    initial: [url],
+    remaining: ["task"],
+    output: `action: re-keyed 1 follow-up(s) from ${url} to task\n`,
+  },
+  {
+    name: "done matches and echoes the original selector",
+    argv: ["--done=" + url],
+    initial: [url, cleanUrl],
+    remaining: [cleanUrl],
+    output: `action: cleared 1 followup(s) for ${url}\n`,
+  },
+  {
+    name: "restore matches and preserves the archived ref",
+    argv: ["--restore", url],
+    initial: [],
+    remaining: [url],
+    output: `restored: [resume] ${url}\naction: restored 1 follow-up(s)\n`,
+    archived:
+      JSON.stringify({ archived_at: now, followup: { kind: "resume", ref: url, needs: "T3" } }) +
+      "\n",
+  },
+];
+
+for (const { name, argv, initial, remaining, output, stderr, archived } of followupUrls) {
+  void test(`native-safe: followups ${name}`, (t) => {
+    const { assets, ctx } = fixture(t);
+    const entries = initial.map((ref) => `  - kind: resume\n    ref: "${ref}"\n    needs: T3\n`);
+    fs.writeFileSync(assets, empty + "followups:\n" + entries.join(""));
+    const archive = "followups-archive.jsonl";
+    if (archived !== undefined) fs.writeFileSync(archive, archived);
+
+    const result = dispatchSliceC("followups", [...argv, "--now", now], ctx);
+    assert.equal(result.status, "handled");
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.stderr, stderr ?? "");
+    assert.ok(result.stdout.endsWith(output), result.stdout);
+    assert.doesNotMatch(result.stdout.slice(0, -output.length), urlSensitiveParts);
+
+    const written = fs.readFileSync(assets, "utf8");
+    const data = parseYaml(written);
+    assert.ok(data instanceof Map);
+    const followups = data.get("followups");
+    assert.ok(Array.isArray(followups));
+    assert.deepEqual(
+      followups.map((item) => item instanceof Map && item.get("ref")),
+      remaining,
+    );
+    const otherText = remaining.includes(url) ? written.replace(url, "") : written;
+    assert.doesNotMatch(otherText, urlSensitiveParts);
+    assert.equal(fs.existsSync(archive) ? fs.readFileSync(archive, "utf8") : undefined, archived);
   });
 }
 

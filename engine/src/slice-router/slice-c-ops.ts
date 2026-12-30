@@ -48,7 +48,11 @@ export const followups: Handler = (argv, { cwd, home, env, assetsPath }) => {
       argv.some((word) => followupPaths.has(word.split("=")[0] ?? "")))
   )
     return defer("followups path needs caller cwd");
-  return runFollowups(["followups", ...argv], { home, env: { ...env, [ASSETS_ENV]: assetsPath } });
+  return runFollowups(["followups", ...argv], {
+    cwd,
+    home,
+    env: { ...env, [ASSETS_ENV]: assetsPath },
+  });
 };
 
 export const probe: Handler = (argv, { cwd, home, env, assetsPath }, ctx) => {

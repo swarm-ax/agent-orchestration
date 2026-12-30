@@ -65,7 +65,7 @@ type WaitFixture = {
   github: GitHub;
 };
 
-export const passingCheckRuns = (): Promise<CheckRunSnapshot[]> =>
+const passingCheckRuns = (): Promise<CheckRunSnapshot[]> =>
   Promise.resolve(
     DEFAULT_REQUIRED_PR_CHECKS.map((name, index) => ({
       id: index + 1,
@@ -76,6 +76,13 @@ export const passingCheckRuns = (): Promise<CheckRunSnapshot[]> =>
       htmlUrl: null,
     })),
   );
+
+export const restStubs = {
+  checkRunsRest: passingCheckRuns,
+  workflowRunsRest: (): never => assert.fail("unexpected workflow run read"),
+  runJobsRest: (): never => assert.fail("unexpected job read"),
+  mergedPullsSinceRest: (): never => assert.fail("unexpected merged pull read"),
+};
 
 export function setup(
   answer: (path: string, etag: string | null, now: number, init: RequestInit) => unknown,

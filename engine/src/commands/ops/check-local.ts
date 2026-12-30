@@ -1,19 +1,31 @@
-// What `check` derives from a `catalog.local.yaml`: the merged catalog it validates and the lines it
-// prints for it. Every error or warning Python has about the merge defers, except the one an added
-// model draws by default: it is excluded from same-family review until the user vouches for it.
 import { resolve } from "node:path";
 
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { PROVIDER_ID } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { catalogModels, routed, truthy } from "../../reviewer-selection/catalog.ts";
-import { family, loadCatalog, norm, parseTime } from "../../reviewer-selection/entry.ts";
+import { routed } from "../../reviewer-selection/catalog.ts";
+import {
+  catalogModels,
+  exposedModels,
+  harnessAliases,
+  truthy,
+  family,
+  loadCatalog,
+  norm,
+  parseTime,
+} from "../../reviewer-selection/entry.ts";
+import { freshContextEligible } from "../review/review-models.ts";
 import { deferNow } from "../selection/types.ts";
-import type { Rule } from "./check-prefs.ts";
 import { plainMapping } from "./check-yaml.ts";
 import { readIfPresent, skillFile } from "./files.ts";
 
+type Rule = (value: YamlValue) => boolean;
+
 const CAP = 10;
+const cap = (items: string[], full: boolean): string[] =>
+  full || items.length <= CAP
+    ? items
+    : [...items.slice(0, CAP), `… ${String(items.length - CAP)} more (rerun with --full)`];
 const KEYS = new Set<unknown>([
   "version",
   "updated",
@@ -64,7 +76,7 @@ const FIELDS: Record<string, Rule> = {
 };
 
 /** `epoch_date`: the UTC midnight of a `YYYY-MM-DD` date that exists. */
-function calendar(value: YamlValue | undefined): number | undefined {
+export function calendar(value: YamlValue | undefined): number | undefined {
   if (typeof value !== "string" || !DATE.test(value)) return undefined;
   const at = Date.parse(`${value}T00:00:00Z`);
   return !Number.isNaN(at) && new Date(at).toISOString().startsWith(value) ? at : undefined;
@@ -84,11 +96,16 @@ function validFields(model: YamlMap): boolean {
   return true;
 }
 
-/** `_catalog_model_errors` finds nothing, and no hygiene warning names the model. */
-function plainModel(model: YamlMap, versions: YamlValue | undefined, now: number): boolean {
+/** `_catalog_model_errors` finds nothing. */
+function plainModel(model: YamlMap, versions: YamlValue | undefined, routingNow?: number): boolean {
   if (!REQUIRED.every((key) => model.has(key))) return false;
   if (!validFields(model)) return false;
-  if (model.get("pay_per_use") === true && !model.has("usage_usd_per_million")) return false;
+  if (
+    routingNow !== undefined &&
+    model.get("pay_per_use") === true &&
+    !model.has("usage_usd_per_million")
+  )
+    return false;
   const [rating, scores, source] = ["rating", "scores", "source"].map((key) => model.get(key));
   if (rating === "estimated")
     return (
@@ -100,10 +117,9 @@ function plainModel(model: YamlMap, versions: YamlValue | undefined, now: number
   if (!truthy(scores) || typeof source !== "string" || !(versions instanceof Map)) return false;
   if (!versions.has(source)) return false;
   const meta = versions.get(source);
-  if (!(meta instanceof Map)) return true;
+  if (routingNow === undefined || !(meta instanceof Map)) return true;
   const retrieved = calendar(meta.get("retrieved"));
-  // A day short of the default `catalog.stale_days`, whatever the local zone.
-  return retrieved !== undefined && now < retrieved + 89 * 86_400_000;
+  return retrieved !== undefined && routingNow < retrieved + 89 * 86_400_000;
 }
 
 /** `_catalog_lineage_errors`: each `replaces` names another model, and no chain loops. */
@@ -135,24 +151,99 @@ function contained(left: YamlMap, right: YamlMap): boolean {
   );
 }
 
-/** `warn_vouching` draws no line for this entry beyond the count of excluded ones. */
-function quietVouching(model: YamlMap, models: readonly YamlMap[]): boolean {
-  const vouched = model.get("_review_vouched") === true;
-  if (
-    model.has("review_distinct") &&
-    (typeof model.get("review_distinct") !== "boolean" || routed(model))
-  )
-    return false;
-  return (
-    !vouched ||
-    models.every(
-      (other) =>
+/** `warn_vouching`, in merged-catalog order. */
+function vouchingWarnings(
+  models: readonly YamlMap[],
+  local: readonly YamlMap[],
+  hasOffers: boolean,
+): string[] {
+  const excluded = local.filter((model) => model.get("_review_vouched") !== true).length;
+  const out: string[] = [];
+  if (excluded > 0) {
+    const hint = hasOffers ? "" : " or run orch.py check --available <provider:model,...>";
+    out.push(
+      `warning: ${String(excluded)} local ${excluded === 1 ? "entry" : "entries"} excluded from same-family review; only the user vouches. Use a different family${hint}`,
+    );
+  }
+  const seen = new Set<string>();
+  for (const model of local) {
+    const id = str(model.get("id"));
+    if (model.has("review_distinct")) {
+      if (typeof model.get("review_distinct") !== "boolean")
+        out.push(
+          `warning: only the user vouches; non-boolean review_distinct for ${id}: set it to lowercase true or false in catalog.local.yaml`,
+        );
+      if (routed(model))
+        out.push(
+          `warning: only the user vouches; review_distinct ignored for routed ID, name, or alias of ${id}; remove it from catalog.local.yaml`,
+        );
+    }
+    if (model.get("_review_vouched") !== true) continue;
+    for (const other of models) {
+      if (
         other === model ||
         other.get("_review_vouched") !== true ||
-        family(other) !== family(model) ||
-        !contained(model, other),
-    )
+        family(model) !== family(other)
+      )
+        continue;
+      const peer = str(other.get("id"));
+      const key = JSON.stringify([id, peer].sort());
+      if (seen.has(key) || !contained(model, other)) continue;
+      seen.add(key);
+      out.push(
+        `warning: only the user vouches; ${id} and ${peer} have overlapping IDs or aliases. For review, rerun select --role reviewer with a different model in --available`,
+      );
+    }
+  }
+  return out;
+}
+
+function independentIfVouched(model: YamlMap, peer: YamlMap): boolean {
+  // The identity reader deliberately accepts ASCII spellings only.
+  if ([model, peer].some((entry) => !NAME.test(str(entry.get("name")))))
+    deferNow("a model spelling outside ASCII needs Python's str methods");
+  return freshContextEligible(
+    new Map(model).set("_review_vouched", true),
+    new Map(peer).set("_review_vouched", true),
   );
+}
+
+export function offeredVouching(
+  local: LocalCatalog | undefined,
+  assets: YamlMap,
+  offers: readonly string[] | undefined,
+  full: boolean,
+  env: Readonly<Record<string, string | undefined>>,
+): string[] {
+  if (local === undefined || !local.excluded || offers === undefined || offers.length === 0)
+    return [];
+  const groups = new Map<string, Map<YamlValue, YamlMap>>();
+  const bare = new Map(assets);
+  bare.delete("harnesses"); // check has validated that there are no overlays.
+  const scoped = harnessAliases(bare, env);
+  for (const model of exposedModels(local.catalog, scoped, offers) ?? []) {
+    if (model.get("rating") === "unrated") continue;
+    const key = family(model) ?? "";
+    const group = groups.get(key) ?? new Map<YamlValue, YamlMap>();
+    group.set(model.get("id") ?? null, model);
+    groups.set(key, group);
+  }
+  const notes = new Set<string>();
+  for (const [key, group] of Array.from(groups)) {
+    for (const model of group.values()) {
+      for (const peer of group.values()) {
+        if (model === peer) continue;
+        const missing = [model, peer].filter((entry) => entry.get("_review_vouched") !== true);
+        if (missing.length === 0 || missing.some(routed)) continue;
+        if (!independentIfVouched(model, peer)) continue;
+        for (const entry of missing)
+          notes.add(
+            `warning: only the user vouches; if ${str(entry.get("id"))} is a different model from every ${key} entry, add review_distinct: true to it in catalog.local.yaml`,
+          );
+      }
+    }
+  }
+  return cap([...notes], full);
 }
 
 export const baseLineage = (catalog: YamlMap, full: boolean): string[] =>
@@ -166,9 +257,7 @@ function lineageLines(models: readonly YamlMap[], full: boolean): string[] {
     .map(([id, old]) => `${id} replaces ${old}`);
   if (full) return items.map((item) => `[note] catalog lineage: ${item}`);
   if (items.length === 0) return [];
-  const more =
-    items.length > CAP ? [`… ${String(items.length - CAP)} more (rerun with --full)`] : [];
-  return [`note: catalog lineage: ${[...items.slice(0, CAP), ...more].join(", ")}`];
+  return [`note: catalog lineage: ${cap(items, full).join(", ")}`];
 }
 
 export type LocalCatalog = {
@@ -176,6 +265,7 @@ export type LocalCatalog = {
   ids: string[];
   warnings: string[];
   lineage: string[];
+  excluded: boolean;
 };
 
 function plainQuirks(quirks: YamlValue): boolean {
@@ -273,8 +363,8 @@ export function plainCatalogRules(catalog: YamlMap): boolean {
   return true;
 }
 
-/** Every `index_versions` entry has a valid `retrieved` date within the default stale window. */
-export function catalogFresh(catalog: YamlMap, now: number): boolean {
+/** Routing has a conservative admission guard for every shipped index, even an unused one. */
+export function routingCatalogFresh(catalog: YamlMap, now: number): boolean {
   const versions = catalog.get("index_versions");
   if (!(versions instanceof Map)) return true;
   for (const meta of versions.values()) {
@@ -286,7 +376,7 @@ export function catalogFresh(catalog: YamlMap, now: number): boolean {
 }
 
 /** Base catalog validation matching `_catalog_quirk_errors`, `_catalog_model_errors`, and lineage. */
-export function plainBaseCatalog(catalog: YamlMap, now: number): boolean {
+export function plainBaseCatalog(catalog: YamlMap, routingNow?: number): boolean {
   if (!plainCatalogRules(catalog)) return false;
   if (catalog.has("models") && !Array.isArray(catalog.get("models"))) return false;
   const raw = catalog.get("models");
@@ -299,28 +389,39 @@ export function plainBaseCatalog(catalog: YamlMap, now: number): boolean {
     models.push(item);
   }
   const versions = catalog.get("index_versions");
-  return models.every((model) => plainModel(model, versions, now)) && plainLineage(models);
+  return models.every((model) => plainModel(model, versions, routingNow)) && plainLineage(models);
 }
 
-/** `get_now(iso_arg)`: parsed ISO timestamp, or `fallback` when absent or unparseable. */
-export function parseCheckNow(raw: string | undefined, fallback: number): number {
-  if (raw === undefined || raw === "") return fallback;
-  const parsed = parseTime(raw, {
-    ms: fallback,
-    offsetMinutes: -new Date(fallback).getTimezoneOffset(),
-  });
-  return parsed ?? fallback;
+const ZONE = pythonRegex(String.raw`[T ].*([+-])(\d\d):(\d\d)\Z`);
+
+/** `get_now` and the corresponding calendar day in the timestamp's offset. */
+export function checkClock(
+  raw: string | undefined,
+  fallback: number,
+): { now: number; day: number } {
+  const localOffset = -new Date(fallback).getTimezoneOffset();
+  const parsed = parseTime(raw, { ms: fallback, offsetMinutes: localOffset });
+  const text = parsed === undefined ? "" : (raw?.trim() ?? "");
+  const zone = ZONE.exec(text);
+  const offset = text.endsWith("Z")
+    ? 0
+    : zone === null
+      ? localOffset
+      : (zone[1] === "-" ? -1 : 1) * (Number(zone[2]) * 60 + Number(zone[3]));
+  const now = parsed ?? fallback;
+  const day = Math.floor((now + offset * 60_000) / 86_400_000) * 86_400_000;
+  return { now, day };
 }
 
 /** The catalog merged with the file beside `assets`, or undefined when there is none. */
 export function localCatalog(
   assets: string,
-  now: number,
   full: boolean,
   max: number,
   read = readIfPresent,
   hasOffers = false,
   catalogPath = skillFile("catalog.yaml"),
+  routingNow?: number,
 ): LocalCatalog | undefined {
   const absolute = resolve(assets);
   const text = read(resolve(absolute, "../catalog.local.yaml"), max);
@@ -334,45 +435,39 @@ export function localCatalog(
   const versions = catalog.get("index_versions");
   if (
     mergedIds.size < models.length ||
-    !models.every((model) => plainModel(model, versions, now)) ||
+    !models.every((model) => plainModel(model, versions, routingNow)) ||
     !plainLineage(models)
   )
     deferNow("the merged catalog needs Python's report");
   const ids = new Set(entries.map((model) => norm(str(model.get("id")))));
   if (ids.size < entries.length) deferNow("a repeated local model needs Python");
   const mine = models.filter((model) => ids.has(norm(str(model.get("id")))));
-  if (!mine.every((model) => quietVouching(model, models))) deferNow("a vouching warning");
-  // `_review_vouched` marks every bundled entry, so only a bundled coordinator can be overridden.
   const coordinators = new Set(
-    models.filter((model) => model.get("coordinator") === true).map((model) => model.get("id")),
+    models
+      .filter((model) => model.get("coordinator") === true)
+      .map((model) => norm(str(model.get("id")))),
   );
-  if (
-    entries.some(
-      (model) => model.get("coordinator") === false && coordinators.has(model.get("id") ?? null),
+  const overrides = entries
+    .filter(
+      (model) => model.get("coordinator") === false && coordinators.has(norm(str(model.get("id")))),
     )
-  )
-    deferNow("a coordinator override warning");
-  const excluded = mine.filter((model) => model.get("_review_vouched") !== true);
-  if (
-    hasOffers &&
-    excluded.some(
-      (model) =>
-        model.get("rating") !== "unrated" &&
-        models.some(
-          (other) =>
-            other !== model && other.get("rating") !== "unrated" && family(model) === family(other),
-        ),
-    )
-  )
-    deferNow("availability-dependent same-family vouching needs Python");
-  const warning =
-    `warning: ${String(excluded.length)} local ${excluded.length === 1 ? "entry" : "entries"} excluded from ` +
-    "same-family review; only the user vouches. Use a different family" +
-    (hasOffers ? "" : " or run orch.py check --available <provider:model,...>");
+    .map((model) => str(model.get("id")))
+    .toSorted();
+  const warnings = vouchingWarnings(models, mine, hasOffers);
+  const excluded = mine.some((model) => model.get("_review_vouched") !== true);
+  if (routingNow !== undefined && (warnings.length > Number(excluded) || overrides.length > 0))
+    deferNow("the merged catalog needs Python's report");
   return {
     catalog,
     ids: entries.map((model) => str(model.get("id"))),
-    warnings: excluded.length > 0 ? [warning] : [],
+    warnings: [
+      ...cap(overrides, full).map(
+        (id) =>
+          `warning: coordinator override ignored for ${id}; remove coordinator from its entry in catalog.local.yaml`,
+      ),
+      ...warnings,
+    ],
+    excluded,
     lineage: lineageLines(models, full),
   };
 }

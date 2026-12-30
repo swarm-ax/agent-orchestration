@@ -1,6 +1,5 @@
 import { isPrintableText } from "../commands/landing/forge/forge-text.ts";
 import { parseFlagsWith, type Spec } from "../commands/shared/argv.ts";
-import { strip } from "../core/yaml.ts";
 import { joinAttempts, type Attempt, type Canonical } from "../outcomes/entry.ts";
 import { CAP, more, shown } from "../supervision/text.ts";
 import { text } from "./argv.ts";
@@ -17,6 +16,7 @@ import {
   outcomeTime,
   type Arms,
 } from "./history-compare-metrics.ts";
+import { compareCodePoints, strip } from "./history-shared.ts";
 import { deferNow, handled, refuse, type LedgerCommandResult, type LedgerEnv } from "./types.ts";
 
 type Selector = { label: string; model: string; provider: string; effort: string };
@@ -103,14 +103,13 @@ function collect(
       unattributed += Number(attempt.rung[1] === null && attempt.complete !== null);
     else {
       const key = `${attempt.complexity ?? "unknown"}\0${attempt.risk ?? "unknown"}`;
-      if (Array.from(key).length !== key.length) deferNow("astral stratum ordering needs Python");
       const empty: Arms = [[], []];
       const arms = groups.get(key) ?? empty;
       arms[arm].push(comparisonOutcome(attempt, finish, tokens));
       groups.set(key, arms);
     }
   }
-  const sorted = [...groups].sort(([a], [b]) => (a < b ? -1 : Number(a > b)));
+  const sorted = [...groups].sort(([a], [b]) => compareCodePoints(a, b));
   return { sorted, unattributed, unqualified };
 }
 

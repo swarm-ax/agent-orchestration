@@ -189,6 +189,7 @@ export function offeredPairs(
   const e = env.env;
   if (
     parsed.capabilities &&
+    command !== "followups" &&
     (e.AGENT_ORCHESTRATION_HARNESS ?? "").trim() === "" &&
     (e.T3CODE_THREAD_ID ?? "").trim() === "" &&
     (e.CODEX_THREAD_ID ?? "").trim() !== ""

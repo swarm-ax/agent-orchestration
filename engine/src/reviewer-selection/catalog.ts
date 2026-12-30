@@ -2,13 +2,14 @@
 // `catalog.local.yaml` that sits next to assets.yaml. Maps keep key order and "__proto__" keys.
 // A shape Python would fail on (a model that is not a mapping, an id that is not a string, ...)
 // raises Defer, so Python reports it.
-import { readFileSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
 import { PyFloat } from "../commands/landing/forge/py-json.ts";
 import { isWholeDecimal, markDecimal } from "../core/yaml-decimals.ts";
 import { parseYaml, strip } from "../core/yaml.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
+import { readRegularFile } from "../regular-file.ts";
 import { Defer, casefold, norm } from "./text.ts";
 
 /** The loaded catalog, opaque to the review code. */
@@ -117,7 +118,7 @@ function readText(path: string, absentIsOk: boolean): string | undefined {
     }
   try {
     // Text mode reads \r\n and \r as \n.
-    return utf8.decode(readFileSync(path)).replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+    return utf8.decode(readRegularFile(path)).replaceAll("\r\n", "\n").replaceAll("\r", "\n");
   } catch {
     return defer(`cannot read ${path}`);
   }

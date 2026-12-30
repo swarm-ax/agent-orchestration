@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
 import { flagStamp, localStamp } from "../ledger/clock.ts";
@@ -87,6 +87,11 @@ export function resolveRepoDir(
 
 export function resolveFrom(cwd: string, target: string): string {
   return resolve(cwd, target);
+}
+
+export function catalogFrom(cwd: string, target: string): string {
+  // Keep path components for the filesystem to resolve through symlinks.
+  return isAbsolute(target) ? target : `${cwd}/${target}`;
 }
 
 export function failureEvidence(

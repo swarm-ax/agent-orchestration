@@ -108,6 +108,7 @@ export function precheckLandBeforeWrite(
   opts: Pick<LandCheckCmdOptions, "env">,
 ): void {
   const { a, path, repoDir, ref, record, assets } = ctx;
+  if (a.merge_from !== undefined && a.merge_from !== null) rh.defer("review scope");
   if (ld.optStr(a, "current_harness") !== undefined) rh.defer("--harness");
   rh.checkInlineAvailable(ld.optStr(a, "available") ?? "");
   if ((opts.env["AO_DAEMON_STATE_STORE"] ?? "").trim() !== "") rh.defer("store-or-ref");

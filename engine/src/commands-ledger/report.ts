@@ -44,6 +44,10 @@ export function runReport(argv: readonly string[], env: LedgerEnv): LedgerComman
     const kind = text(flags, "--kind");
     const caller = env.env ?? deferNow("the caller's environment is unknown");
     const ctx = isAbsent(assets) ? defaultReportContext(env) : configuredReportContext(env);
+    if (ctx.repo === undefined)
+      return handled(1, [
+        "action: pass a valid --event ID and a checkout with a canonical repo name",
+      ]);
     const silent =
       kind === "no-reply" || ((kind === "ack" || kind === "resource-release") && !ctx.acks);
     const ledger = reportLedger(text(flags, "--ledger"), assets, env.cwd);

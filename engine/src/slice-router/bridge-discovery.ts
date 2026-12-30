@@ -169,6 +169,7 @@ function refreshOmitted(
   selectCapture?: SelectCapture,
 ): ReturnType<typeof admitDiscovery> {
   const admitted = admitDiscovery(opts);
+  if (admitted.kind === "held" && admitted.event === "hold_conflicting_cache") return admitted;
   const { assets, command, argv } = opts;
   const refresh =
     (admitted.kind === "passthrough" && admitted.refresh === true) ||

@@ -208,18 +208,25 @@ void test("board --publish populates thread_harnesses matching Python", () => {
   }
 });
 
-void test("board --publish --reconcile defers without writing", () => {
+void test("board --publish --reconcile matches Python output and payload", () => {
   const { box, pdir, assets, env } = makeBox();
   try {
-    const target = join(box, "out.json");
-    const ts = runBoard(["--publish", target, "--reconcile", "--plans-dir", pdir, "--now", NOW], {
+    const tsTarget = join(box, "ts-board.json");
+    const pyTarget = join(box, "py-board.json");
+    const baseArgs = ["--reconcile", "--plans-dir", pdir, "--now", NOW];
+    const ts = runBoard(["--publish", tsTarget, ...baseArgs], {
       cwd: box,
       assetsPath: assets,
       home: box,
       env,
     });
-    assert.equal(ts.status, "defer", JSON.stringify(ts));
-    assert.equal(existsSync(target), false);
+    const py = runPy(["--publish", pyTarget, ...baseArgs], box, env);
+    assert.equal(ts.status, "handled", JSON.stringify(ts));
+    assert.equal(ts.exitCode, 0);
+    assert.equal(py.status, 0);
+    assert.equal(ts.stdout, py.stdout);
+    assert.equal(ts.stderr, py.stderr);
+    assert.equal(readFileSync(tsTarget, "utf8"), readFileSync(pyTarget, "utf8"));
   } finally {
     rmSync(box, { recursive: true, force: true });
   }
@@ -246,23 +253,106 @@ void test("board --publish defers before writing for an unowned overdue plan >= 
   }
 });
 
-void test("board --publish defers without writing for a stale owned plan", () => {
+void test("board --publish matches Python for a stale owned plan", () => {
   const { box, pdir, assets, env } = makeBox();
   try {
     const planPath = join(pdir, "p.md");
     writeFileSync(planPath, plan([row("p1", "running", "#12")], "Owner thread: owner-1"));
     const staleTime = new Date(Date.parse(NOW) - 3 * 86_400_000);
     utimesSync(planPath, staleTime, staleTime);
-    const target = join(box, "out.json");
-    const ts = runBoard(["--publish", target, "--plans-dir", pdir, "--now", NOW], {
+    const tsTarget = join(box, "ts-board.json");
+    const pyTarget = join(box, "py-board.json");
+    const baseArgs = ["--plans-dir", pdir, "--now", NOW];
+    const ts = runBoard(["--publish", tsTarget, ...baseArgs], {
       cwd: box,
       assetsPath: assets,
       home: box,
       env,
     });
-    assert.equal(ts.status, "defer", JSON.stringify(ts));
-    assert.equal(ts.reason, "nudge offers need Python");
-    assert.equal(existsSync(target), false);
+    const py = runPy(["--publish", pyTarget, ...baseArgs], box, env);
+    assert.equal(ts.status, "handled", JSON.stringify(ts));
+    assert.equal(ts.exitCode, 0);
+    assert.equal(py.status, 0);
+    assert.equal(ts.stdout, py.stdout);
+    assert.equal(ts.stderr, py.stderr);
+    assert.equal(readFileSync(tsTarget, "utf8"), readFileSync(pyTarget, "utf8"));
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+});
+
+void test("board --publish --mine matches Python without writing owner side effects", () => {
+  const { box, pdir, assets, env } = makeBox();
+  try {
+    const tsTarget = join(box, "ts-board.json");
+    const pyTarget = join(box, "py-board.json");
+    const baseArgs = ["--mine", "owner-1", "--plans-dir", pdir, "--now", NOW];
+    const ts = runBoard(["--publish", tsTarget, ...baseArgs], {
+      cwd: box,
+      assetsPath: assets,
+      home: box,
+      env,
+    });
+    const py = runPy(["--publish", pyTarget, ...baseArgs], box, env);
+    assert.equal(ts.status, "handled", JSON.stringify(ts));
+    assert.equal(ts.exitCode, 0);
+    assert.equal(py.status, 0);
+    assert.equal(ts.stdout, py.stdout);
+    assert.equal(ts.stderr, py.stderr);
+    assert.equal(readFileSync(tsTarget, "utf8"), readFileSync(pyTarget, "utf8"));
+    assert.equal(existsSync(join(pdir, ".skill-versions.json")), false);
+  } finally {
+    rmSync(box, { recursive: true, force: true });
+  }
+});
+
+void test("board --publish emits stalled_conversations matching Python", () => {
+  const { box, pdir, assets, env } = makeBox();
+  try {
+    const planText = [
+      "# Plan",
+      "",
+      "Owner thread: owner-1",
+      "",
+      "## Current state",
+      "",
+      "| ID | Item | State | PR / issue | Needs owner | Threads | Thread harnesses |",
+      "|---|---|---|---|---|---|---|",
+      '| p1 | Item p1 | running | #12 | no | t-abc | {"t-abc":"codex"} |',
+      "",
+    ].join("\n");
+    writeFileSync(join(pdir, "p.md"), planText);
+    writeFileSync(
+      join(pdir, ".conversations.tick.json"),
+      JSON.stringify({
+        observed_at: "2026-03-04T04:06:07Z",
+        alerts: [
+          {
+            plan: "p",
+            item: "p1",
+            thread: "t-abc",
+            harness: "codex",
+            classification: "stalled",
+          },
+        ],
+      }) + "\n",
+    );
+    const tsTarget = join(box, "ts-board.json");
+    const pyTarget = join(box, "py-board.json");
+    const baseArgs = ["--plans-dir", pdir, "--now", NOW];
+    const ts = runBoard(["--publish", tsTarget, ...baseArgs], {
+      cwd: box,
+      assetsPath: assets,
+      home: box,
+      env,
+    });
+    const py = runPy(["--publish", pyTarget, ...baseArgs], box, env);
+    assert.equal(ts.status, "handled", JSON.stringify(ts));
+    assert.equal(ts.exitCode, 0);
+    assert.equal(py.status, 0);
+    assert.equal(ts.stdout, py.stdout);
+    assert.equal(ts.stderr, py.stderr);
+    assert.equal(readFileSync(tsTarget, "utf8"), readFileSync(pyTarget, "utf8"));
   } finally {
     rmSync(box, { recursive: true, force: true });
   }
