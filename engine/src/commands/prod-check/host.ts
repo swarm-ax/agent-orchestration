@@ -1,14 +1,16 @@
-import { realpathSync, statSync } from "node:fs";
-import { resolve } from "node:path";
+import { realpathSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 
 import type { YamlMap, YamlOptions } from "../../core/yaml.ts";
 import { openAssets } from "../../host/assets.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { readPolicy } from "../selection/io.ts";
 import { parseField, splitItems } from "../selection/policy-fields.ts";
+import { pyJoin } from "../shared/paths.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
 
+export { checkoutPath, checkoutRefusal, rejectBlankPath } from "./checkout.ts";
 export { targetMatches } from "./target-pattern.ts";
 
 export type Scope = {
@@ -21,20 +23,6 @@ export const printable = pythonRegex(String.raw`^[\t\x20-\x7e]*\Z`);
 const space = pythonRegex(String.raw`\s`);
 const remote = pythonRegex(String.raw`^[A-Za-z0-9_][A-Za-z0-9_.-]*\Z`);
 const skillVersion = pythonRegex(String.raw`^>=(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}\Z`);
-
-const directory = (path: string): boolean =>
-  statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
-
-function safePath(value: string, reason: string): string {
-  if (
-    !printable.test(value) ||
-    value.startsWith("~") ||
-    value.startsWith("//") ||
-    value.split("/").includes("..")
-  )
-    deferNow(reason);
-  return value;
-}
 
 export function patterns(raw: string): string[] {
   return splitItems(raw);
@@ -83,14 +71,15 @@ export function workingDirectory(scope: Scope): string {
   return realpathSync.native(scope.cwd);
 }
 
-export function checkoutPath(cwd: string, given: string): string {
-  const path = resolve(cwd, safePath(given, "prod-check checkout path needs Python"));
-  if (given === "" || !directory(path)) deferNow("prod-check checkout needs argparse");
-  return path;
-}
-
 export function assetPath(cwd: string, rawPath: string): string {
-  if (rawPath.endsWith("/") || rawPath.endsWith("/."))
-    deferNow("prod-check assets path needs Python");
-  return resolve(cwd, safePath(rawPath, "prod-check assets path needs Python"));
+  const raw = pyJoin(cwd, rawPath);
+  const path = resolve(cwd, rawPath);
+  if (rawPath.endsWith("/") || rawPath.endsWith("/.")) {
+    if (isAbsent(raw) && isAbsent(path)) return path;
+    return deferNow("prod-check assets path with a directory suffix needs Python");
+  }
+  if (!raw.split("/").includes("..")) return path;
+  if (isAbsent(raw) && isAbsent(path)) return path;
+  if (realpathSync.native(dirname(raw)) === realpathSync.native(dirname(path))) return path;
+  return deferNow("prod-check assets parent traversal through a symlink needs Python");
 }
