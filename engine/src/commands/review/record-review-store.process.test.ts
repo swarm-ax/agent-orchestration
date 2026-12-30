@@ -493,11 +493,9 @@ void test("the writer's check defers on what defers its write and needs no row, 
   const fresh = join(temp, `fresh-${made++}`, "ledger.jsonl");
   assert.equal(check(fresh), undefined);
   assert.equal(check(ledger()), undefined);
-  for (const env of [
-    { ...seal, env: {} },
-    { ...seal, env: { AO_HOST_ID: "not a host id" } },
-  ])
-    assert.throws(() => check(fresh, env), Defer, JSON.stringify(env));
+  assert.throws(() => check(fresh, { ...seal, env: {} }), Defer);
+  // Python takes a forced host id verbatim.
+  assert.equal(check(fresh, { ...seal, env: { AO_HOST_ID: "not a host id" } }), undefined);
   const version = { message: "the skill version needs Python" };
   assert.throws(() => check(fresh, { ...seal, skillVersion: "dev" }), version);
   // Ledger preferences the append does not mirror defer too: a key outside its list, a split
