@@ -8,6 +8,7 @@ import {
   type CommandResult,
 } from "../shared/result.ts";
 import {
+  exhaustLayoutAction,
   exhaustReader,
   capacityRedirect,
   redirect,
@@ -302,7 +303,14 @@ function prepareExhaust(argv: readonly string[], env: ExhaustEnv) {
   const invalid = validateSelection(args.vals);
   if (invalid !== undefined) finish(handled(1, invalid));
   const original = L.readPre(ap);
-  const preAssets = admit(prepareExhaustLines(original, now.ts));
+  let preAssets: YamlMap;
+  try {
+    preAssets = admit(prepareExhaustLines(original, now.ts));
+  } catch (e) {
+    const action = exhaustLayoutAction(original, e);
+    if (action !== undefined) finish(handled(1, [action]));
+    throw e;
+  }
   if (R.badModels(preAssets)) deferNow("model preferences need Python");
   const selecting = selectionFlags(args.vals);
   const catalog = args.vals.get("--catalog") ?? "";
@@ -353,7 +361,17 @@ export function runExhaust(
       const fp = buildPlan(fresh, args, now, cat);
       [st.plan, st.assets] = [fp, fresh];
       if (!fp.ok) return undefined;
-      const edited = P.editProviderLines(ls, args.p, fp.fields, now.ts, fp.clear, fresh);
+      let edited: string[];
+      try {
+        edited = P.editProviderLines(ls, args.p, fp.fields, now.ts, fp.clear, fresh);
+      } catch (e) {
+        const action = exhaustLayoutAction(source, e);
+        if (action !== undefined) {
+          st.plan = { ok: false, lines: [action] };
+          return undefined;
+        }
+        throw e;
+      }
       const body = P.finalizeAssetsText(restoreSamples(ls), restoreSamples(edited));
       if (!selecting) return body === undefined ? undefined : Buffer.from(body, "utf8");
       const manual = providerOf(fresh, args.p)?.get("manual_reset") === true;

@@ -2,6 +2,7 @@ import { badPairs, badPairsNote } from "../../commands-routing/inputs.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow } from "../shared/result.ts";
 import { admitAssetsMapping } from "./admit.ts";
+import { applyHarnessOverlay } from "./exhaust-layout.ts";
 import { withSelection } from "./exhaust-model.ts";
 import { COMPLEXITY, pairsOf } from "./exhaust-select.ts";
 import { detectHarness, scopedProviders } from "./followups-actions.ts";
@@ -10,13 +11,18 @@ import { prepareAssetsLines } from "./provider-edit.ts";
 export { expandAvailable } from "./exhaust-offers.ts";
 export { capacityRedirect, redirect } from "./exhaust-select.ts";
 export { shellQuote } from "../../commands-dispatch/pycompat.ts";
+export { exhaustLayoutAction } from "./exhaust-layout.ts";
 export function exhaustReader(
   env: Readonly<Record<string, string | undefined>>,
   capabilities: boolean,
 ): (lines: readonly string[]) => ReturnType<typeof admitAssetsMapping> {
   const harness = detectHarness(env) ?? (capabilities ? "t3" : undefined);
   return (lines: readonly string[]) =>
-    admitAssetsMapping(lines.join("\n"), (a) => scopedProviders(a, harness));
+    admitAssetsMapping(
+      lines.join("\n"),
+      (a) => scopedProviders(applyHarnessOverlay(a, harness), harness),
+      { allowHarnesses: true },
+    );
 }
 export { resolvePoolId } from "./admit.ts";
 export { parseExhaustArgs, type ExhaustArgs } from "./exhaust-args.ts";
