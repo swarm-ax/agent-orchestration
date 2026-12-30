@@ -38,9 +38,18 @@ function chain(t: TestContext) {
       role: "implementer",
       provider,
     }));
+  const final = (extra: Record<string, unknown> = {}) => ({
+    ...review(h2, "final"),
+    role: "reviewer",
+    provider: "openai",
+    model: "gpt-5",
+    effort: "high",
+    cap_decision: "land",
+    ...extra,
+  });
   const r1 = review(h1, "r1");
   const r2 = review(h2, "r2", h1);
-  return { ...fx, h1, h2, discarded, equivalent, review, conflict, r1, r2 };
+  return { ...fx, h1, h2, discarded, equivalent, review, conflict, final, r1, r2 };
 }
 
 type Chain = ReturnType<typeof chain>;
@@ -76,6 +85,7 @@ const CASES: readonly Case[] = [
     (f) => [...f.conflict(f.equivalent), f.r1, f.r2, f.review(f.equivalent, "eq")],
     0,
   ],
+  ["a conflict the final review discards", (f) => [...f.conflict(f.h1), f.r1, f.r2, f.final()], 0],
 ];
 
 for (const [name, rows, code] of CASES)
@@ -90,6 +100,22 @@ void test("land-check leaves a conflict it cannot place in the walk to Python", 
   const { actual, py } = fx.run([...fx.conflict(fx.discarded), fx.r1, fx.r2, gone]);
   assert.equal(actual.status, "defer", py.stdout);
 });
+
+const PAST_FINAL: readonly [string, (fx: Chain) => Record<string, unknown>[]][] = [
+  ["a delta recorded after the final review", (f) => [...f.conflict(f.h1), f.r1, f.final(), f.r2]],
+  [
+    "a final review that names no reviewer effort",
+    (f) => [...f.conflict(f.h1), f.r1, f.r2, f.final({ effort: undefined })],
+  ],
+];
+
+for (const [name, rows] of PAST_FINAL)
+  void test(`land-check does not pass a conflict behind ${name}`, (t) => {
+    const fx = chain(t);
+    const { actual, py } = fx.run(rows(fx));
+    assert.ok(py.exitCode === 3 && py.stdout.includes(CONFLICT), py.stdout);
+    assert.equal(actual.status, "defer");
+  });
 
 void test("another local ref's rounds do not hold a local landing", (t) => {
   const fx = setup(t);

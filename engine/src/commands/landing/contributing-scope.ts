@@ -78,11 +78,25 @@ function reach(rc: RC, relevant: readonly Relevant[], x: Numbered): Reach {
   return found;
 }
 
+/** `_after_final_review`: the position of the target's last final review. Earlier matches drop. */
+function finalCut(rows: Numbered[], target: Span): number {
+  const last = rows.findLast(
+    (x) =>
+      x.row.cap_decision === "land" &&
+      x.base === target.base &&
+      x.head === target.head &&
+      rev.identifiedReviewRun(x.row),
+  );
+  return last?.n ?? 0;
+}
+
 /** The ranges the target's delta chain depends on, each with the last row position that counts. */
 function contributing(rc: RC, ctx: ScopeContext, rows: Numbered[], target: Span): Relevant[] {
   const deltas = rows.filter((x) => rev.truthy(x.row.delta_from));
   const relevant: Relevant[] = [];
-  for (const x of deltas) {
+  // Only reviews that survive the cut start the walk; earlier history still serves them.
+  const cut = finalCut(rows, target);
+  for (const x of deltas.filter((d) => d.n >= cut)) {
     const sure = x.base === target.base && x.head === target.head;
     if (sure || preserves(rc.git, { base: x.base, head: x.head }, target, true, true))
       relevant.push({ base: x.base, head: x.head, cutoff: x.n + 1, sure });
