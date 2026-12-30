@@ -238,3 +238,72 @@ void test("bare invalid idempotency key under durable reports key format action"
     assert.equal(message(rpc(call, false)), main);
   }
 });
+
+void test("first ledger fsync EIO keeps durable recovery and same-key replay across RPC modes", () => {
+  const hook = `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const sync = fs.fsyncSync;
+fs.fsyncSync = (fd) => {
+  const file = process.env.AO_FAIL_FSYNC;
+  if (file !== undefined && fs.existsSync(file)) {
+    const want = fs.statSync(file);
+    const got = fs.fstatSync(fd);
+    if (got.dev === want.dev && got.ino === want.ino)
+      throw Object.assign(new Error("EIO: i/o error, fsync"), { code: "EIO" });
+  }
+  return sync(fd);
+};
+syncBuiltinESMExports();`;
+  const preload = ["--import", "data:text/javascript," + encodeURIComponent(hook)];
+  const cli = nodeArgs()[0] ?? "";
+  const invoke = (args: string[], input: string, fail: boolean) => {
+    const extra = {
+      AO_ENGINE: "ts",
+      AO_NO_DAEMON: "1",
+      ...(fail ? { AO_FAIL_FSYNC: ledger } : {}),
+    };
+    const run = spawnSync(process.execPath, [...(fail ? preload : []), cli, ...args], {
+      ...options,
+      env: { ...env, ...extra },
+      input,
+      encoding: "utf8",
+    });
+    assert.equal(run.status, 0, run.stderr);
+    return JSON.parse(run.stdout) as {
+      result?: { status: number; stdout: string; stderr: string };
+      error?: { code: number; message: string };
+    };
+  };
+  const baseAssets = read(assets);
+  configure("on");
+  const expectedError = {
+    code: -32000,
+    message:
+      "Command could not complete; check inputs and local state; action: restore storage access and retry with the same idempotency key",
+  };
+  const modes = [
+    { key: "K_DIRECT", args: ["--rpc"], framed: false },
+    { key: "K_WORKER", args: ["--rpc-worker"], framed: true },
+    { key: "K_DURABLE", args: ["--rpc-worker", "--durable"], framed: true },
+  ];
+  const expectedResult = {
+    status: 0,
+    stdout:
+      "note: used friction defaults for missing or invalid flags: --category unknown, --severity P3\n" +
+      "ok: logged friction for orchard\n",
+    stderr: "",
+  };
+  for (const [index, mode] of modes.entries()) {
+    const call = log(mode.key);
+    const input = mode.framed ? frame(call) : JSON.stringify(call);
+    assert.deepEqual(invoke(mode.args, input, true).error, expectedError, mode.key);
+    assert.deepEqual(invoke(mode.args, input, false).result, expectedResult, mode.key);
+    assert.equal(effects(), index + 1, mode.key);
+  }
+  fs.writeFileSync(assets, baseAssets);
+  configure("off");
+  assert.deepEqual(invoke(["--rpc"], JSON.stringify(log("K_OFF")), true).error, {
+    code: -32603,
+    message: "Internal error",
+  });
+});

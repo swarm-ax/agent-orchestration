@@ -5,9 +5,15 @@ import { basename, join, resolve } from "node:path";
 import { SKILL_COMMAND } from "../skill-dir.ts";
 
 let beforeWrite: (() => void) | undefined;
+let deferredSync = false;
 
-export function withBeforeWrite<T>(hook: () => void, work: () => T): T {
+/** True while a durable receipt barrier owns the final fsync after the receipt is written. */
+export const syncDeferred = (): boolean => deferredSync;
+
+export function withBeforeWrite<T>(hook: () => void, work: () => T, deferSync = false): T {
   const prior = beforeWrite;
+  const priorSync = deferredSync;
+  deferredSync = deferSync;
   beforeWrite = () => {
     try {
       hook();
@@ -24,6 +30,7 @@ export function withBeforeWrite<T>(hook: () => void, work: () => T): T {
     return work();
   } finally {
     beforeWrite = prior;
+    deferredSync = priorSync;
   }
 }
 

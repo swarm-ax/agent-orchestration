@@ -196,10 +196,14 @@ export function settle(
     const standing = revalidate(existing.result, range);
     return standing && { result: standing };
   }
-  const output = withBeforeWrite(() => {
-    slot.write(receiptText(reservation), false);
-    state.published = true;
-  }, invoke);
+  const output = withBeforeWrite(
+    () => {
+      slot.write(receiptText(reservation), false);
+      state.published = true;
+    },
+    invoke,
+    durable !== undefined,
+  );
   if (!output) return state.published ? { code: -32603, message: INTERRUPTED } : undefined;
   slot.write(receiptText({ ...reservation, ...output }), true);
   state.published = true;

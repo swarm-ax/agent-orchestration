@@ -14,7 +14,7 @@ import {
 import { basename, dirname, join } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
-import { markWrite, recordOutput } from "../../slice-router/wrote.ts";
+import { markWrite, recordOutput, syncDeferred } from "../../slice-router/wrote.ts";
 import { readBounded, textOf } from "../ops/files.ts";
 import { holdLockDb } from "../shared/lock-db.ts";
 import { deferNow } from "../shared/result.ts";
@@ -282,7 +282,7 @@ function openLedger(real: string, durable: boolean, rotateAt: number | undefined
     const limit = rotateAt ?? ROTATE_BYTES;
     if (limit > 0 && fstatSync(fd).size >= limit)
       fd = rotateAt === undefined ? deferNow("ledger needs rotation") : rotate(real, fd);
-    if (fstatSync(fd).size === 0 && durable) syncDirectory(dirname(real));
+    if (fstatSync(fd).size === 0 && durable && !syncDeferred()) syncDirectory(dirname(real));
     return fd;
   } catch (error) {
     closeSync(fd);
@@ -335,7 +335,7 @@ function resolveLine(lineOf: string | (() => string)): string {
 
 function syncAndRelease(fd: number, durable: boolean): void {
   try {
-    if (durable) fsyncSync(fd);
+    if (durable && !syncDeferred()) fsyncSync(fd);
   } catch (error) {
     throw new AppendFailed(`syncing the row failed: ${(error as Error).message}`);
   } finally {
