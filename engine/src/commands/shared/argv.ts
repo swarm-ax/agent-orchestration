@@ -39,7 +39,6 @@ export type ArgparseSpec = Spec & {
   positionals?: readonly string[];
   onChoiceError?: (name: string, value: string, choices: readonly string[]) => string | undefined;
   prefix?: readonly string[];
-  validating?: boolean;
 };
 
 export type Flags = ReadonlyMap<string, string | true>;
@@ -167,7 +166,7 @@ function checkPath(spec: ArgparseSpec, flag: string, value: string): void {
 
 function example(spec: ArgparseSpec, args: string[]): string {
   try {
-    const parsed = parseArgparse({ ...spec, validating: true }, args);
+    const parsed = parseArgparse(spec, args, false);
     if (parsed.help) return "";
     const command = [...(spec.prefix ?? []), spec.command, ...parsed.safe];
     const line = ["python3", skillFile("scripts/orch.py"), ...command].map(shellQuote).join(" ");
@@ -185,11 +184,12 @@ function checkChoice(
   tokens: readonly Token[],
   index: number,
   inline: boolean,
+  suggest: boolean,
 ): void {
   const choices = spec.valued[flag] ?? null;
   if (choices === null || choices.includes(value)) return;
   let hint = "";
-  if (spec.complete === true && spec.validating !== true) {
+  if (spec.complete === true && suggest) {
     const close = value.length < 200 ? closestMatch(value, choices, 0.6, true) : undefined;
     if (close !== undefined) {
       hint = `; did you mean ${pyRepr(close)}?`;
@@ -228,6 +228,7 @@ function consumeOption(
   tokens: readonly Token[],
   at: number,
   state: ParseState,
+  suggest: boolean,
 ): number {
   if (matches.length > 1) err(spec, `ambiguous option: ${text} could match ${matches.join(", ")}`);
   const resolved = matches[0];
@@ -240,7 +241,7 @@ function consumeOption(
   const cut = text.indexOf("=");
   const inline =
     cut < 0 || (resolved === "-h" && !text.startsWith("-h=")) ? undefined : text.slice(cut + 1);
-  const { value, end } = optionValue(spec, resolved, tokens, at, inline);
+  const { value, end } = optionValue(spec, resolved, tokens, at, inline, suggest);
   markExclusive(spec, state.flags, dest, label);
   state.flags.set(dest, value);
   if (spec.variadic?.includes(resolved) === true && inline === undefined) {
@@ -260,6 +261,7 @@ function optionValue(
   tokens: readonly Token[],
   at: number,
   inline: string | undefined,
+  suggest: boolean,
 ): { value: string | true; end: number } {
   const label = actionLabel(spec, flag);
   if (label === "-h/--help" || spec.switches.includes(flag)) {
@@ -284,12 +286,13 @@ function optionValue(
   checkPath(spec, flag, raw);
   if (spec.ints?.includes(flag) === true && !PY_INT_RE.test(raw))
     err(spec, `argument ${label}: invalid int value: ${pyRepr(raw)}`);
-  checkChoice(spec, flag, raw, tokens, inline === undefined ? at + 1 : at, inline !== undefined);
+  const attached = inline !== undefined;
+  checkChoice(spec, flag, raw, tokens, attached ? at : at + 1, attached, suggest);
   return { value: raw, end: inline === undefined ? at + 1 : at };
 }
 
 type Parsed = ParseState & { help: boolean; advisory: string; safe: readonly string[] };
-export function parseArgparse(spec: ArgparseSpec, argv: readonly string[]): Parsed {
+export function parseArgparse(spec: ArgparseSpec, argv: readonly string[], suggest = true): Parsed {
   const { argv: safe, advisory } =
     spec.complete === true && spec.options?.includes("--ref") === true
       ? sanitizeRefArgs(
@@ -300,7 +303,7 @@ export function parseArgparse(spec: ArgparseSpec, argv: readonly string[]): Pars
         )
       : { argv, advisory: "" };
   try {
-    return { ...parseTokens(spec, safe), advisory, safe };
+    return { ...parseTokens(spec, safe, suggest), advisory, safe };
   } catch (error) {
     const result = finishedResult(error);
     if (
@@ -315,14 +318,9 @@ export function parseArgparse(spec: ArgparseSpec, argv: readonly string[]): Pars
   }
 }
 
-function parseTokens(spec: ArgparseSpec, argv: readonly string[]) {
-  const all = spec.options ?? [
-    "-h",
-    "--help",
-    ...Object.keys(spec.valued),
-    ...spec.switches,
-    ...(spec.variadic ?? []),
-  ];
+function parseTokens(spec: ArgparseSpec, argv: readonly string[], suggest: boolean) {
+  const { options, switches, valued, variadic = [] } = spec;
+  const all = options ?? ["-h", "--help", ...Object.keys(valued), ...switches, ...variadic];
   const tokens = argv.map((text) => {
     const matches = optionMatches(spec, text, all);
     return { text, matches, optional: isOptionLike(text, matches) };
@@ -339,16 +337,16 @@ function parseTokens(spec: ArgparseSpec, argv: readonly string[]) {
       if (slots === 0 || (state.positionals.length >= slots && lastPositional !== at - 1))
         state.extras.push("--");
     } else if (!ended && token.optional) {
-      at = consumeOption(spec, token, tokens, at, state);
+      at = consumeOption(spec, token, tokens, at, state, suggest);
       if (state.flags.has("--help") || state.flags.has("-h")) return { ...state, help: true };
     } else if (state.positionals.length < slots || spec.complete !== true) {
       const name = spec.positionals?.[state.positionals.length];
-      if (name !== undefined) checkChoice(spec, name, token.text, tokens, at, false);
+      if (name !== undefined) checkChoice(spec, name, token.text, tokens, at, false, suggest);
       lastPositional = at;
       state.positionals.push(token.text);
     } else state.extras.push(token.text);
   }
-  checkArgparsePresence(spec, argv, tokens, state);
+  checkArgparsePresence(spec, argv, tokens, state, suggest);
   return { ...state, help: false };
 }
 
@@ -357,6 +355,7 @@ function checkArgparsePresence(
   argv: readonly string[],
   tokens: readonly Token[],
   state: ParseState,
+  suggest: boolean,
 ): void {
   const missing = spec.required.filter((name) => {
     const pos = spec.positionals?.indexOf(name) ?? -1;
@@ -378,7 +377,7 @@ function checkArgparsePresence(
     let problem = unknownProblem(spec, state.extras);
     const [title] = state.extras;
     if (
-      spec.validating !== true &&
+      suggest &&
       spec.command === "item" &&
       state.positionals[1] === "add" &&
       state.extras.length === 1 &&
