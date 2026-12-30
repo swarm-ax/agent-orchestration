@@ -17,6 +17,7 @@ import test from "node:test";
 import { runLedgerMutation } from "../commands/ledger/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { tree } from "../slice-router/host-shape/tree.ts";
+import { runLedgerCommand } from "./entry.ts";
 
 const IDEM_KEY = pythonRegex(String.raw`^[0-9a-f]{32}\Z`);
 
@@ -333,6 +334,24 @@ await test("repository policy without assets answers natively like Python", () =
     RECORDED,
     POLICY,
   );
+});
+
+await test("missing caller environment fails before any report file is created", () => {
+  inSandbox((box) => {
+    const before = tree(box.dir);
+    const actual = runLedgerCommand("report", ["--event", "e1", "--kind", "ack"], {
+      cwd: box.work,
+      assetsPath: box.env.AGENT_ORCHESTRATION_ASSETS ?? "",
+    });
+    assert.deepEqual(actual, {
+      status: "handled",
+      exitCode: 1,
+      stdout:
+        "error: the caller environment is unavailable\naction: rerun report from the reporting checkout\n",
+      stderr: "",
+    });
+    assert.deepEqual(tree(box.dir), before);
+  }, RECORDED);
 });
 
 await test("defers with zero writes when AO_HOST_ID is unset and host-id is absent", () => {

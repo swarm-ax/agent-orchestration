@@ -19,11 +19,10 @@ import {
   readExistingHostIdValue,
 } from "../commands/ledger/store.ts";
 import { deferOnUnsafeLock } from "../commands/shared/lock-db.ts";
-import { finish } from "../commands/shared/result.ts";
+import { deferNow, finish, handled } from "../commands/shared/result.ts";
 import { parseEntryLine } from "../host/ledger.ts";
 import { markAtomicWrite } from "../slice-router/wrote.ts";
 import { formatReportRow, requireReportVersion } from "./report-row.ts";
-import { deferNow, handled, refuse } from "./types.ts";
 
 const LOCK_OPEN =
   constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK;
@@ -215,10 +214,7 @@ function reportsLockExists(lock: string): boolean {
 }
 
 function refuseUnsafeReportLock(): never {
-  return refuse(
-    "restore ledger access to record this reporting event",
-    "error: the report lock is unsafe or not writable",
-  );
+  return finish(handled(1, ["error: the report lock is unsafe or not writable", RESTORE_LEDGER]));
 }
 
 function ensureReportsLock(lock: string): void {

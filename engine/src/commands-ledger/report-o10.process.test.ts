@@ -19,7 +19,6 @@ import { runLedgerMutation } from "../commands/ledger/entry.ts";
 import { skillVersion } from "../commands/ledger/harness.process.test.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { tree } from "../slice-router/host-shape/tree.ts";
-import { runLedgerCommand } from "./entry.ts";
 
 const root = new URL("../../../", import.meta.url).pathname;
 const orch =
@@ -507,24 +506,6 @@ await test("NP-3: unreadable policy (directory or chmod 0) fails closed without 
       }
     },
   );
-});
-
-await test("NP-3: missing caller environment fails before any report file is created", () => {
-  withFixture({}, (box) => {
-    const actual = runLedgerCommand("report", ["--event", "ev1", "--kind", "ack"], {
-      cwd: box.work,
-      assetsPath: box.env.AGENT_ORCHESTRATION_ASSETS ?? "",
-      skillVersion,
-    });
-    assert.deepEqual(actual, {
-      status: "handled",
-      exitCode: 1,
-      stdout:
-        "error: the caller environment is unavailable\naction: rerun report from the reporting checkout\n",
-      stderr: "",
-    });
-    assert.deepEqual(readdirSync(box.home), []);
-  });
 });
 
 await test("O10 R4: duplicate scan stops immediately before later segments or malformed lines", () => {
