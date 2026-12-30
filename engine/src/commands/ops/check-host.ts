@@ -161,15 +161,16 @@ function realPath(path: string): string {
   return parent === path ? path : join(realPath(parent), basename(path));
 }
 
-function accountDefaults(
+type CodexAccount = { path: string; provider: string; pool: YamlMap | undefined };
+
+function accountFiles(
   ctx: OpsContext,
-  providers: YamlValue,
-  catalog: YamlMap,
-): DefaultTier[] | null {
+  providers: YamlValue[],
+): { claude: Set<string>; codex: CodexAccount[] } | null {
   const seen = new Set<string>();
   const claude = new Set([homePath(ctx, set(ctx.env.CLAUDE_CONFIG_DIR) ?? "~/.claude")]);
-  const codex: { path: string; provider: string; pool: YamlMap | undefined }[] = [];
-  for (const provider of Array.isArray(providers) ? providers : []) {
+  const codex: CodexAccount[] = [];
+  for (const provider of providers) {
     if (!(provider instanceof Map)) return null;
     const id = str(provider.get("id"));
     const probe = inferProbe(provider, id);
@@ -191,6 +192,18 @@ function accountDefaults(
     if (seen.has(found)) return null;
     seen.add(found);
   }
+  return { claude, codex };
+}
+
+function accountDefaults(
+  ctx: OpsContext,
+  providers: YamlValue,
+  catalog: YamlMap,
+): DefaultTier[] | null {
+  const pools = Array.isArray(providers) ? providers : [];
+  const files = accountFiles(ctx, pools);
+  if (files === null) return null;
+  const { claude, codex } = files;
   for (const home of claude) {
     const found = readIfPresent(join(home, ACCOUNTS.claude[3]), MAX);
     if (found === undefined) continue;
@@ -199,9 +212,9 @@ function accountDefaults(
   }
   if (codex.length === 0) {
     const home = homePath(ctx, set(ctx.env.CODEX_HOME) ?? "~/.codex");
-    const pool = Array.isArray(providers)
-      ? providers.find((row) => row instanceof Map && str(row.get("id")).toLowerCase() === "codex")
-      : undefined;
+    const pool = pools.find(
+      (row) => row instanceof Map && str(row.get("id")).toLowerCase() === "codex",
+    );
     codex.push({
       path: join(home, ACCOUNTS.codex[3]),
       provider: "codex",

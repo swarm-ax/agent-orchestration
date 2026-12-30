@@ -81,6 +81,13 @@ function configuredCodexTier(raw: string): Setting | "unmodeled" | undefined {
     if (error instanceof RangeError) return undefined;
     throw error;
   }
+  return selectedTier(values, sections);
+}
+
+function selectedTier(
+  values: Map<string, string | null>,
+  sections: Set<string>,
+): Setting | undefined {
   const profile = values.get('["profile"]');
   if (typeof profile === "string") {
     const selected = JSON.stringify(["profiles", profile, "service_tier"]);

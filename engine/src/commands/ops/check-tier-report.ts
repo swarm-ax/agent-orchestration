@@ -2,8 +2,7 @@ import { basename } from "node:path";
 
 import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { preference } from "../../core/assets.ts";
-import type { YamlMap } from "../../core/yaml.ts";
-import { strip } from "../../core/yaml.ts";
+import { strip, type YamlMap, type YamlValue } from "../../core/yaml.ts";
 import { effectiveAssets } from "../../host/harness-view.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { casefold } from "../../plan-catalog/states.ts";
@@ -23,7 +22,7 @@ function asciiBody(value: string): string {
     .map((char) => {
       if (char === quote) return "\\" + char;
       const code = char.codePointAt(0) ?? 0;
-      if (code >= 0x20 && code <= 0x7e) return char;
+      if (code >= 0x20 && code <= 0x7e) return escapes[char] ?? char;
       const width = code < 0x100 ? 2 : code < 0x10000 ? 4 : 8;
       return (
         escapes[char] ??
@@ -66,22 +65,28 @@ function grantsFor(
   for (const entry of Array.isArray(approvals) ? approvals : []) {
     const target = entry instanceof Map ? entry.get("target") : entry;
     if (typeof target !== "string" || canonical(target) !== pool) continue;
-    const when = entry instanceof Map ? entry.get("when") : undefined;
-    const until = entry instanceof Map ? entry.get("until") : undefined;
-    const date = typeof until === "string" ? until : undefined;
-    const at = approvalExpiry(date);
-    const active = until === undefined || (at !== undefined && now < at);
-    if (active && when instanceof Map && when.size === 1 && when.has("min_headroom"))
-      return undefined;
-    grants.push({
-      tier: entry instanceof Map && entry.get("tier") === "ultrafast" ? 2 : 1,
-      timed: until !== undefined,
-      active: active && (!(when instanceof Map) || when.size === 0),
-      at: at ?? 0,
-      expiry: at === undefined || date === undefined ? "" : isoformat(date),
-    });
+    const grant = readGrant(entry, now);
+    if (grant === undefined) return undefined;
+    grants.push(grant);
   }
   return grants;
+}
+
+function readGrant(entry: YamlValue, now: number): Grant | undefined {
+  const when = entry instanceof Map ? entry.get("when") : undefined;
+  const until = entry instanceof Map ? entry.get("until") : undefined;
+  const date = typeof until === "string" ? until : undefined;
+  const at = approvalExpiry(date);
+  const active = until === undefined || (at !== undefined && now < at);
+  if (active && when instanceof Map && when.size === 1 && when.has("min_headroom"))
+    return undefined;
+  return {
+    tier: entry instanceof Map && entry.get("tier") === "ultrafast" ? 2 : 1,
+    timed: until !== undefined,
+    active: active && (!(when instanceof Map) || when.size === 0),
+    at: at ?? 0,
+    expiry: at === undefined || date === undefined ? "" : isoformat(date),
+  };
 }
 
 function capped(lines: string[], full: boolean): string[] {
@@ -102,44 +107,17 @@ export function tierReport(
   const rows = view.assets.get("providers");
   const notes = new Set<string>();
   const actions = new Set<string>();
-  for (const { provider, path, profile, tier } of defaults) {
+  for (const setting of defaults) {
+    const { provider } = setting;
     const pool = Array.isArray(rows)
       ? rows.find((row) => row instanceof Map && row.get("id") === canonicalProvider(provider))
       : undefined;
     const standing = pool instanceof Map && pool.get("service_tier") === "fast" ? 1 : 0;
     const grants = grantsFor(assets, provider, now, canonicalProvider);
     if (grants === undefined) return undefined;
-    let expiry: Grant | undefined;
-    for (const grant of grants)
-      if (grant.expiry !== "" && (expiry === undefined || grant.at > expiry.at)) expiry = grant;
-    const label = shown(provider, 70);
-    const quoted = shellQuote(unprintable.test(path) ? asciiBody(path) : path);
-    const location = Array.from(quoted).length > 140 ? `<${basename(path)} for ${label}>` : quoted;
-    const need = rank(tier);
-    if (
-      need > 0 &&
-      (standing >= need || grants.some((grant) => grant.active && grant.tier >= need))
-    ) {
-      const permanent =
-        standing >= need ||
-        grants.some((grant) => grant.active && !grant.timed && grant.tier >= need);
-      const expires =
-        expiry !== undefined && !permanent ? `; approval ${label} expires ${expiry.expiry}` : "";
-      const value = unprintable.test(tier) ? "<fast tier>" : shown(strip(tier), 48);
-      notes.add(
-        `note: ${location} sets ${value} globally${expires}; apply fast per dispatch instead`,
-      );
-    } else {
-      const field =
-        profile === undefined
-          ? "service_tier"
-          : `profiles.${shown(unprintable.test(profile) ? asciiBody(profile) : profile, 50)}.service_tier`;
-      const reason =
-        expiry === undefined
-          ? `unapproved fast tier for ${label}`
-          : `approval for ${label} expired at ${expiry.expiry}`;
-      actions.add(`restore ${location} ${field} to default (${reason})`);
-    }
+    const line = tierLine(setting, standing, grants);
+    if (line.note !== undefined) notes.add(line.note);
+    if (line.action !== undefined) actions.add(line.action);
   }
   const repairs = [...actions];
   return {
@@ -155,4 +133,42 @@ export function tierReport(
             "action: apply the service-tier changes listed above",
           ],
   };
+}
+
+function tierLine(
+  { provider, path, profile, tier }: DefaultTier,
+  standing: number,
+  grants: Grant[],
+): { note?: string; action?: string } {
+  let expiry: Grant | undefined;
+  for (const grant of grants)
+    if (grant.expiry !== "" && (expiry === undefined || grant.at > expiry.at)) expiry = grant;
+  const label = shown(provider, 70);
+  const quoted = shellQuote(unprintable.test(path) ? asciiBody(path) : path);
+  const location = Array.from(quoted).length > 140 ? `<${basename(path)} for ${label}>` : quoted;
+  const need = rank(tier);
+  if (
+    need > 0 &&
+    (standing >= need || grants.some((grant) => grant.active && grant.tier >= need))
+  ) {
+    const permanent =
+      standing >= need ||
+      grants.some((grant) => grant.active && !grant.timed && grant.tier >= need);
+    const expires =
+      expiry !== undefined && !permanent ? `; approval ${label} expires ${expiry.expiry}` : "";
+    const value = unprintable.test(tier) ? "<fast tier>" : shown(strip(tier), 48);
+    return {
+      note: `note: ${location} sets ${value} globally${expires}; apply fast per dispatch instead`,
+    };
+  } else {
+    const field =
+      profile === undefined
+        ? "service_tier"
+        : `profiles.${shown(unprintable.test(profile) ? asciiBody(profile) : profile, 50)}.service_tier`;
+    const reason =
+      expiry === undefined
+        ? `unapproved fast tier for ${label}`
+        : `approval for ${label} expired at ${expiry.expiry}`;
+    return { action: `restore ${location} ${field} to default (${reason})` };
+  }
 }

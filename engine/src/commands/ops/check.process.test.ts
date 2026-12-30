@@ -89,6 +89,17 @@ function poolTier(config: string, approval = "", policy = "default"): Partial<Ca
   };
 }
 
+function catalogTier(name: string, provider: string, quirks: string, tier: string): Case {
+  return handled(name, {
+    args: ["--assets", "a.yaml", "--catalog", "catalog.yaml"],
+    files: {
+      "work/a.yaml": `providers: [${provider}]\n`,
+      "work/catalog.yaml": `${quirks}models: []\n`,
+      "home/.codex/config.toml": `service_tier = "${tier}"\n`,
+    },
+  });
+}
+
 const cases: Case[] = [
   handled("Unicode host assets", assets(hostShape)),
   handled("Unicode host assets with full output", {
@@ -179,6 +190,32 @@ const cases: Case[] = [
       "work/two/config.toml": 'service_tier = "ultrafast"\n',
     },
   }),
+  catalogTier(
+    "provider quirk precedes Codex quirk",
+    "{id: work, probe: {kind: codex}}",
+    "quirks: {codex: {standard_service_tiers: [default, flex]}, work: {standard_service_tiers: [default]}}\n",
+    "flex",
+  ),
+  catalogTier(
+    "provider quirk restricts standard",
+    "{id: work, probe: {kind: codex}}",
+    "quirks: {work: {standard_service_tiers: [default]}}\n",
+    "standard",
+  ),
+  catalogTier(
+    "family quirk restricts standard",
+    "{id: codex}",
+    "quirks: {openai: {standard_service_tiers: [default]}}\n",
+    "standard",
+  ),
+  ...["default", "standard"].map((tier) =>
+    catalogTier(
+      `empty standard tier list excludes ${tier}`,
+      "{id: codex}",
+      "quirks: {codex: {standard_service_tiers: []}}\n",
+      tier,
+    ),
+  ),
   deferred("missing assets", { args: ["--assets", "none.yaml"] }),
   deferred("no default assets", {}),
   deferred("unknown key", prefs("nope: 1")),
@@ -742,77 +779,3 @@ for (const row of [
     }
   });
 }
-
-void test("check matches Python for provider-scoped, family, and empty standard_service_tiers", () => {
-  const parityCases: { name: string; provider: string; quirks: string; tier: string }[] = [
-    {
-      name: "provider id overrides codex quirk for flex",
-      provider: "{id: work, probe: {kind: codex}}",
-      quirks:
-        "quirks:\n  codex:\n    standard_service_tiers: [default, flex]\n  work:\n    standard_service_tiers: [default]\n",
-      tier: "flex",
-    },
-    {
-      name: "provider id restricts standard",
-      provider: "{id: work, probe: {kind: codex}}",
-      quirks: "quirks:\n  work:\n    standard_service_tiers: [default]\n",
-      tier: "standard",
-    },
-    {
-      name: "family openai quirk restricts codex standard",
-      provider: "{id: codex}",
-      quirks: "quirks:\n  openai:\n    standard_service_tiers: [default]\n",
-      tier: "standard",
-    },
-    {
-      name: "empty list treats default as fast",
-      provider: "{id: codex}",
-      quirks: "quirks:\n  codex:\n    standard_service_tiers: []\n",
-      tier: "default",
-    },
-    {
-      name: "empty list treats standard as fast",
-      provider: "{id: codex}",
-      quirks: "quirks:\n  codex:\n    standard_service_tiers: []\n",
-      tier: "standard",
-    },
-  ];
-  for (const tc of parityCases) {
-    const dir = mkdtempSync(join(tmpdir(), "check-tier-parity-"));
-    try {
-      const env = lay(dir, {
-        name: tc.name,
-        files: {
-          "home/.codex/config.toml": `service_tier = "${tc.tier}"\n`,
-          "work/assets.yaml": `providers:\n  - ${tc.provider}\n`,
-          "work/catalog.yaml": `${tc.quirks}models: []\n`,
-        },
-      });
-      const work = join(dir, "work");
-      const args = ["--assets", join(work, "assets.yaml"), "--catalog", join(work, "catalog.yaml")];
-      const port = runOpsCommand("check", args, { cwd: work, env });
-      const run = spawnSync("python3", ["-I", orch, "check", ...args], {
-        cwd: work,
-        env: { ...env, _AO_HANDED_OFF: "1" },
-        encoding: "utf8",
-        timeout: 30_000,
-      });
-      assert.deepEqual(
-        port,
-        {
-          status: "handled",
-          exitCode: run.status,
-          stdout: run.stdout,
-          stderr: run.stderr,
-        },
-        tc.name,
-      );
-      assert.ok(
-        run.stdout.includes("service_tier to default (unapproved fast tier"),
-        `${tc.name}: expected Python unapproved fast tier action, got: ${run.stdout}`,
-      );
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  }
-});
