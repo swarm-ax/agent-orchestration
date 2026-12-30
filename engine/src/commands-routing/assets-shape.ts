@@ -17,7 +17,7 @@ import { openPolicy } from "../host/policy.ts";
 import { HARNESS_ID, PROVIDER_ID, pythonOutputIsUtf8 } from "../host/text.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { readRegularFile } from "../regular-file.ts";
-import { deferNow, type RoutingEnv } from "./types.ts";
+import { action, deferNow, finish, handled, type RoutingEnv } from "./types.ts";
 
 const unsupported = pythonRegex(String.raw`[\x00-\x1f\x7f]|[^\x00-\x7f\p{L}\p{M}\p{P}\p{S}]`);
 const printable = pythonRegex(String.raw`^[ -~]*\Z`);
@@ -249,13 +249,20 @@ export function assetsPresent(env: RoutingEnv): boolean {
   }
 }
 
+function refusePolicy(): never {
+  return finish(handled(1, [action("repair the repository policy files and rerun select")]));
+}
+
 export function requireReadablePolicy(root: string): void {
-  for (const name of [".agents/orchestration.md", "AGENTS.md"]) {
-    const path = join(root, name);
-    if (lstatSync(path, { throwIfNoEntry: false }) === undefined) continue;
-    if (statSync(path, { throwIfNoEntry: false })?.isFile() !== true)
-      deferNow("repo policy is not a file");
-    new TextDecoder("utf-8", { fatal: true }).decode(readRegularFile(path));
+  try {
+    for (const name of [".agents/orchestration.md", "AGENTS.md"]) {
+      const path = join(root, name);
+      if (lstatSync(path, { throwIfNoEntry: false }) === undefined) continue;
+      if (statSync(path, { throwIfNoEntry: false })?.isFile() !== true) return refusePolicy();
+      new TextDecoder("utf-8", { fatal: true }).decode(readRegularFile(path));
+    }
+  } catch {
+    return refusePolicy();
   }
 }
 
@@ -290,12 +297,12 @@ export function plainAssets(env: RoutingEnv, readsLedger = false): YamlMap {
   return readAssets(resolve(env.cwd, given));
 }
 
-/** Python reads the policy of the working directory's checkout even under `--repo-dir`: one it
+/** @public Python reads the policy of the working directory's checkout even under `--repo-dir`: one it
  * cannot read stops it, and a `Board` block changes what the plans say. */
 export function requirePlainPolicy(root: string): void {
+  requireReadablePolicy(root);
   let board: boolean;
   try {
-    requireReadablePolicy(root);
     board = openPolicy(root).fields.has("Board");
   } catch {
     return deferNow("repository policy cannot be read");
