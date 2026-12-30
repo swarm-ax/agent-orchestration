@@ -325,8 +325,10 @@ function objOf(value: unknown): Record<string, unknown> {
   return isPlainObj(value) ? value : {};
 }
 
+const NON_WHITESPACE = pythonRegex(String.raw`\S`);
+
 function isNonBlankString(value: unknown): value is string {
-  return typeof value === "string" && value.trim() !== "";
+  return typeof value === "string" && NON_WHITESPACE.test(value);
 }
 
 function isValidSnapshotThread(thread: unknown): thread is Record<string, unknown> {
@@ -351,7 +353,7 @@ function isValidSnapshotThread(thread: unknown): thread is Record<string, unknow
 }
 
 const WINDOW_DATE_ONLY = pythonRegex(String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}\Z`);
-const ISO_YEAR = pythonRegex(String.raw`^[0-9]{4}-`);
+const ISO_DATE_PREFIX = pythonRegex(String.raw`^[0-9]{4}(?:-|W|[0-9]{4})`);
 const WINDOW_STAMP = pythonRegex(
   String.raw`^([0-9]{4}-[0-9]{2}-[0-9]{2})[T ]([0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,6}))?(Z|[+-](?:[01][0-9]|2[0-3])(?::?[0-5][0-9])?)?\Z`,
 );
@@ -360,12 +362,12 @@ function parseExtraWindowStamp(value: string): WindowInstant | undefined {
   if (WINDOW_DATE_ONLY.test(value)) return undefined;
   const match = WINDOW_STAMP.exec(value);
   if (match === null) {
-    // Only defer ISO-like forms Python accepts beyond this pattern (e.g. >6 fractional digits, 24:00, offset seconds).
-    if (ISO_YEAR.test(value)) return deferNow("a timestamp needs Python");
+    if (ISO_DATE_PREFIX.test(value)) return deferNow("a timestamp needs Python");
     return undefined;
   }
   const [, date = "", time = "", fraction = "", zone] = match;
   if (zone === undefined) return undefined;
+  if (time.startsWith("24:")) return deferNow("a timestamp needs Python");
   const clock = `${date}T${time}`;
   const utc = Date.parse(`${clock}Z`);
   if (
@@ -566,6 +568,19 @@ function buildMapFromEvidence(
   return { explicit, windowsByThread, windowsByKey };
 }
 
+const MAP_JSON_TOKEN = pythonRegex(String.raw`"(?:[^"\\]|\\.)*"|-?Infinity|NaN`, "gs");
+
+function parseMapJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    // Evidence only consumes strings, arrays and objects. Python's extra float tokens carry no evidence.
+    return JSON.parse(
+      text.replace(MAP_JSON_TOKEN, (token) => (token.startsWith('"') ? token : "null")),
+    );
+  }
+}
+
 function readMapFromNodes(cwd: string, target: string, limit: number): unknown[] {
   const odd =
     target === "" ||
@@ -575,14 +590,12 @@ function readMapFromNodes(cwd: string, target: string, limit: number): unknown[]
   if (odd) deferNow("--map-from path needs Python");
   const bytes = readPlain(target.startsWith("/") ? target : join(cwd, target), limit);
   if (bytes === undefined) deferNow("--map-from file is missing");
-  let text = "";
+  let parsed: unknown;
   try {
-    text = strictText.decode(bytes);
+    parsed = parseMapJson(strictText.decode(bytes));
   } catch {
     deferNow("--map-from JSON needs Python");
   }
-  const parsed = parseJson(text);
-  if (parsed === undefined) deferNow("--map-from JSON needs Python");
   const root = objOf(parsed);
   const payload = objOf(Object.hasOwn(root, "structuredContent") ? root.structuredContent : root);
   return Array.isArray(payload.threads)
