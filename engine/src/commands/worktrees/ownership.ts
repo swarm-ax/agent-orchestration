@@ -1,25 +1,23 @@
-import { realpathSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 
-import { runGit } from "../../core/git-exec.ts";
-import { spawnTextExec } from "../../core/git-text.ts";
-import { pythonRegex } from "../../parity/regex.ts";
+// Keep the exporter runner out of the forge entry's import graph to preserve blocking stdin.
+import { runBounded } from "../../host/discovery-process.ts";
+import { isArgv } from "../../supervision/adapter-command.ts";
 import { ledgerClaims } from "./ownership-ledger.ts";
 import { planClaims } from "./ownership-local.ts";
 import { checkoutMentions } from "./ownership-mentions.ts";
 import {
+  bytes,
   locators,
   object,
   ownershipAssets,
-  readSessions,
+  repository,
   sessionsCommandEnv,
   text,
   type Claim,
   type Row,
 } from "./ownership-source.ts";
-
-export { sessionsCommandEnv };
 
 const lifetime = 15 * 60_000;
 const usage = "Usage: orch worktrees ownership --repo-dir DIR [--sessions-file PATH] --json";
@@ -86,30 +84,55 @@ function sessionClaims(snapshot: Row, repo: string) {
   });
   return { claims, ids: seen };
 }
-/** A path git printed, without its delimiter only: a directory name may end in a space. */
-export function printedPath(stdout: Uint8Array): string {
-  const end = stdout[stdout.length - 1] === 0x0a ? stdout.length - 1 : stdout.length;
-  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(stdout.subarray(0, end));
+const passed = [
+  "PATH",
+  "HOME",
+  "LANG",
+  "LC_ALL",
+  "TMPDIR",
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "XDG_STATE_HOME",
+  "XDG_RUNTIME_DIR",
+  "T3_USERDATA_DIR",
+];
+
+function exportSessions(dir: string, command: string): string {
+  const action = `fix ${sessionsCommandEnv} (a JSON argv array) and rerun`;
+  let argv: string[];
+  try {
+    argv = JSON.parse(command) as string[];
+    if (!isArgv(argv)) throw new Error();
+  } catch {
+    throw new Error(action);
+  }
+  const env: NodeJS.ProcessEnv = {};
+  for (const key of passed) env[key] = process.env[key];
+  const [file = "", ...args] = argv;
+  const result = runBounded(file, [...args, "--repo-dir", dir, "--json"], {
+    cwd: dir,
+    env,
+    timeoutMs: 5_000,
+    maxBytes: 8 * 1024 * 1024,
+  });
+  if (result.errorCode === "ETIMEDOUT") throw new Error(`exporter timed out; ${action}`);
+  if (result.status !== 0 || result.errorCode !== undefined)
+    throw new Error(`exporter failed; ${action}`);
+  if (result.stdout.includes("\ufffd")) throw new Error(`unreadable exporter output; ${action}`);
+  return result.stdout;
 }
 
-export function repository(dir: string): string {
-  const options = { cwd: dir, env: process.env, keepEnv: [], timeoutMs: 5000 };
-  const git = (...args: string[]) => runGit(spawnTextExec, args, options);
-  const result = git("rev-parse", "--path-format=absolute", "--git-common-dir");
-  if (result.code !== 0) throw new Error("repository unavailable");
-  const common = realpathSync(printedPath(result.stdoutBytes));
-  const origin = git("config", "--get", "remote.origin.url");
-  if (origin.code === 1 || origin.stdout.startsWith("file://")) return dirname(common);
-  if (origin.code !== 0) throw new Error("origin unavailable");
-  const remote = origin.stdout.trimEnd();
-  const match = pythonRegex(
-    String.raw`^(?:(?:https?|ssh|git)://(?:[^/@]+@)?([^/]+)/|[^@/]+@([^:/]+):)([^\s?#]+)\Z`,
-  ).exec(remote);
-  if (match === null && remote.includes(":")) throw new Error("unsupported origin");
-  if (match === null) return dirname(common);
-  const [, host, scpHost, path] = match;
-  return `${host ?? scpHost}/${path?.replace(pythonRegex(String.raw`(?:\.git)?/?\Z`), "")}`.toLowerCase();
+function readSessions(dir: string, file: string | undefined, command: string): Row {
+  const json =
+    file === undefined
+      ? exportSessions(dir, command)
+      : new TextDecoder("utf-8", { fatal: true }).decode(bytes(file));
+  const snapshot = object(JSON.parse(json));
+  if (snapshot.ok === undefined && snapshot.data === undefined) return snapshot;
+  if (snapshot.schema !== 1 || snapshot.ok !== true) throw new Error("invalid sessions envelope");
+  return object(snapshot.data);
 }
+
 function emit(dir: string, sessions: string | undefined): void {
   const repo = repository(dir);
   if (!text(repo)) throw new Error("invalid repository");
@@ -183,7 +206,7 @@ export function runOwnership(args: string[]): number {
     if (values.help === true) {
       process.stdout.write(`${usage}
 Plans and ledger are read alongside assets. An active plan item needs a Branch or path, unless a valid export lists all its threads. A valid export covers ledger runs without a locator; without one, those under 24 h old leave the snapshot incomplete. Sessions require a complete, repository-scoped export less than 15 minutes old.
-Use --sessions-file or set ${sessionsCommandEnv} to a JSON argv array. The exporter receives --repo-dir DIR --json.
+Use --sessions-file PATH to preview a saved export. For retirement, set ${sessionsCommandEnv} to a JSON argv array that produces a fresh observation on each call. The exporter receives --repo-dir DIR --json.
 Sessions export (plain JSON or in data of a successful SwarmReady v1 envelope): {repo, complete, observed_at, sessions: [{id, state, settled?, resumable?, retry?, run?, pendingBackgroundTasks?, checkout?: "none", path?, admin_dir?, branch?, pr?}]}.
 `);
       return 0;

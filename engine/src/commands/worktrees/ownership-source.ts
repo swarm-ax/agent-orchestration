@@ -1,12 +1,12 @@
 import { closeSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, resolve } from "node:path";
+import { dirname, isAbsolute, resolve } from "node:path";
 
 import { assetsPath, loadAssets, preference, type AssetsLoad } from "../../core/assets.ts";
-import { runBounded } from "../../host/discovery-process.ts";
+import { runGit } from "../../core/git-exec.ts";
+import { spawnTextExec } from "../../core/git-text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { defaultStatePrefixes, type StatePrefixes } from "../../plan-catalog/states.ts";
-import { isArgv } from "../../supervision/adapter-command.ts";
 import { openSegment } from "../ledger/reader.ts";
 import { validPrefixes } from "../plans/state-prefixes.ts";
 
@@ -40,53 +40,6 @@ export function bytes(path: string): Buffer {
   }
 }
 export const sessionsCommandEnv = "AO_WORKTREES_SESSIONS_COMMAND";
-const passed = [
-  "PATH",
-  "HOME",
-  "LANG",
-  "LC_ALL",
-  "TMPDIR",
-  "XDG_CONFIG_HOME",
-  "XDG_DATA_HOME",
-  "XDG_STATE_HOME",
-  "XDG_RUNTIME_DIR",
-];
-
-function exportSessions(dir: string, command: string): string {
-  const action = `fix ${sessionsCommandEnv} (a JSON argv array) and rerun`;
-  let argv: string[];
-  try {
-    argv = JSON.parse(command) as string[];
-    if (!isArgv(argv)) throw new Error();
-  } catch {
-    throw new Error(action);
-  }
-  const env: NodeJS.ProcessEnv = {};
-  for (const key of passed) env[key] = process.env[key];
-  const [file = "", ...args] = argv;
-  const result = runBounded(file, [...args, "--repo-dir", dir, "--json"], {
-    cwd: dir,
-    env,
-    timeoutMs: 5_000,
-    maxBytes: 8 * 1024 * 1024,
-  });
-  if (result.errorCode === "ETIMEDOUT") throw new Error(`exporter timed out; ${action}`);
-  if (result.status !== 0 || result.errorCode !== undefined)
-    throw new Error(`exporter failed; ${action}`);
-  if (result.stdout.includes("\ufffd")) throw new Error(`unreadable exporter output; ${action}`);
-  return result.stdout;
-}
-
-export function readSessions(dir: string, file: string | undefined, command: string): Row {
-  const json =
-    file === undefined
-      ? exportSessions(dir, command)
-      : new TextDecoder("utf-8", { fatal: true }).decode(bytes(file));
-  const snapshot = object(JSON.parse(json));
-  if (snapshot.ok === undefined && snapshot.data === undefined) return snapshot;
-  if (snapshot.schema !== 1 || snapshot.ok !== true) throw new Error("invalid sessions envelope");
-  return object(snapshot.data);
-}
 
 /** The assets file in use, beside which the ledger and plans live, and its content. */
 export function ownershipAssets(): { file: string; config: AssetsLoad } {
@@ -172,4 +125,29 @@ export function planPrefixes(config: AssetsLoad): StatePrefixes {
   const prefixes = validPrefixes(configured);
   if (prefixes === undefined) throw new Error("invalid plan state prefixes");
   return prefixes;
+}
+
+/** A path git printed, without its delimiter only: a directory name may end in a space. */
+export function printedPath(stdout: Uint8Array): string {
+  const end = stdout[stdout.length - 1] === 0x0a ? stdout.length - 1 : stdout.length;
+  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(stdout.subarray(0, end));
+}
+
+export function repository(dir: string): string {
+  const options = { cwd: dir, env: process.env, keepEnv: [], timeoutMs: 5000 };
+  const git = (...args: string[]) => runGit(spawnTextExec, args, options);
+  const result = git("rev-parse", "--path-format=absolute", "--git-common-dir");
+  if (result.code !== 0) throw new Error("repository unavailable");
+  const common = realpathSync(printedPath(result.stdoutBytes));
+  const origin = git("config", "--get", "remote.origin.url");
+  if (origin.code === 1 || origin.stdout.startsWith("file://")) return dirname(common);
+  if (origin.code !== 0) throw new Error("origin unavailable");
+  const remote = origin.stdout.trimEnd();
+  const match = pythonRegex(
+    String.raw`^(?:(?:https?|ssh|git)://(?:[^/@]+@)?([^/]+)/|[^@/]+@([^:/]+):)([^\s?#]+)\Z`,
+  ).exec(remote);
+  if (match === null && remote.includes(":")) throw new Error("unsupported origin");
+  if (match === null) return dirname(common);
+  const [, host, scpHost, path] = match;
+  return `${host ?? scpHost}/${path?.replace(pythonRegex(String.raw`(?:\.git)?/?\Z`), "")}`.toLowerCase();
 }

@@ -13,6 +13,7 @@ import { canonicalHelp } from "../shared/canonical-help.ts";
 import { githubRepoOf } from "./github-repo.ts";
 import {
   retireWorktrees,
+  sessionsCommandEnv,
   type RetireReport,
   type RetireRequest,
   type SwarmreadyRow,
@@ -66,6 +67,8 @@ function objection(values: Values): string | undefined {
     return "action: pass --branch or --path, not both";
   if (adapter !== undefined && adapter !== "github")
     return "action: pass --adapter github or omit --adapter";
+  if (values.retire === true && values["sessions-file"] !== undefined)
+    return `action: omit --retire to preview with --sessions-file, or remove --sessions-file and set ${sessionsCommandEnv} for retirement`;
   if (
     [
       values.repo,
@@ -123,7 +126,7 @@ export async function runWorktrees(args: string[]): Promise<number> {
   if (request === "help") {
     process.stdout.write(
       (canonicalHelp("worktrees", ["--help"]) ?? usage + "\n") +
-        "\n--sessions-file PATH    read a sessions snapshot instead of running AO_WORKTREES_SESSIONS_COMMAND (JSON argv)\n",
+        `\n--sessions-file PATH    read a saved sessions snapshot for preview only\nSet ${sessionsCommandEnv} (JSON argv) to use session observations during retirement.\n`,
     );
     return 0;
   }

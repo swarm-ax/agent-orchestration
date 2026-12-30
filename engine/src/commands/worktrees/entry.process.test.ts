@@ -104,6 +104,22 @@ void test("orch worktrees requires sessions from a file or the configured comman
   }
 });
 
+void test("orch worktrees rejects a saved sessions snapshot for retirement", (t) => {
+  const host = fakeHost(t, answers([]));
+  const run = orch(host, ["--retire", "--sessions-file", "sessions.json"], {
+    AO_WORKTREES_SESSIONS_COMMAND: '["exporter"]',
+  });
+  assert.deepEqual([run.status, run.stdout], [2, ""]);
+  assert.ok(
+    run.stderr.includes("remove --sessions-file and set AO_WORKTREES_SESSIONS_COMMAND"),
+    run.stderr,
+  );
+  const help = orch(host, ["--help"]).stdout;
+  assert.ok(help.includes("read a saved sessions snapshot for preview only"), help);
+  assert.deepEqual(host.calls(), []);
+  assert.ok(fs.existsSync(host.tree));
+});
+
 void test("orch worktrees refuses unusable arguments before any call", (t) => {
   const host = fakeHost(t, answers([]));
   for (const args of [
