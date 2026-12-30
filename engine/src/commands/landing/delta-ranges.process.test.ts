@@ -340,3 +340,17 @@ for (const source of [false, true]) {
     },
   );
 }
+
+void test("a later resolution clears the implementer's finding on the delta source", (t) => {
+  const fx = pair(t);
+  const rows = [
+    { ...fx.prior, role: "implementer" },
+    { ...fx.delta, head: fx.commit("last"), ...findings, resolves: [] },
+    { ...fx.first, run_id: "run3", resolves: ["run1"] },
+  ];
+  const py = assertFallback(fx, rows, "contained recovery target");
+  assert.deepEqual(
+    py.stdout.split("\n").filter((line) => line.startsWith("review findings:")),
+    ["review findings: run2"],
+  );
+});

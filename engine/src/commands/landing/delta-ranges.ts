@@ -225,12 +225,14 @@ function unresolved(pairs: readonly Pair[]) {
   return pairs.filter(([, r]) => !resolved.has(String(r.run_id)));
 }
 function checkContained(c: Context, n: number, r: Row, heads: ReadonlySet<unknown>) {
+  const deferRecovery = () => defer("contained recovery target");
   const first = Math.min(n, c.rows.find(([, x]) => heads.has(x.head))?.[0] ?? n);
   for (const [i, x] of c.rows) {
+    if (i > n && heads.has(x.head) && listed(x).length && !ready(r, c.options)) deferRecovery();
     if (x.head === r.head || ready(x, c.options)) continue;
     if (!heads.has(x.head)) defer("finding outside delta history");
     if (i > first && scoped(c, r.head)) defer("scoped contained finding");
-    if (i > first && !ready(r, c.options)) defer("contained recovery target");
+    if (i > first && !ready(r, c.options)) deferRecovery();
   }
 }
 // Without an earlier review of the source, _delta_predecessors adds no ranges.
