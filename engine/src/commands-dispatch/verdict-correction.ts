@@ -132,8 +132,9 @@ export function targetCorrection(
     },
   });
   if (redirects.length > 0 && target.tip === null) deferNow("the Prod-remote target is unknown");
-  if (seen.once) return { tip: target.tip ?? undefined, once: target };
-  if (mode === "once" && !seen.asked) deferNow("the once preference without a target policy");
+  // Without a target policy the preference alone turns the cycle on; the replay names what is missing.
+  if (seen.once || (mode === "once" && !seen.asked))
+    return { tip: target.tip ?? undefined, once: target };
   for (const name of [".agents/orchestration.md", "AGENTS.md"]) {
     let text = "";
     try {

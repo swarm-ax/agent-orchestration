@@ -101,6 +101,23 @@ void test("the correction check refuses a special checkout policy", () => {
   }
 });
 
+void test("the once preference stands without a target policy", () => {
+  const work = mkdtempSync("/tmp/dispatch-preferred-");
+  const env = { PATH: process.env.PATH, HOME: work };
+  try {
+    spawnSync("git", ["-C", work, "init", "-q"], { env });
+    const where = { cwd: work, repoRoot: work, assetsPath: join(work, "assets.yaml"), env };
+    const sha = "a".repeat(40);
+    const parsed = readArgs(["--ref", "task-1", "--base", sha, "--head", sha], ["--ref"], []);
+    const once = new Map([
+      ["preferences", new Map([["review", new Map([["post_cap_fix_review", "once"]])]])],
+    ]);
+    assert.notEqual(targetCorrection(once, where, parsed).once, undefined);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
 void test("the correction cycle refuses special assets", () => {
   const work = mkdtempSync("/tmp/dispatch-cycle-");
   const assetsPath = join(work, "assets.yaml");
