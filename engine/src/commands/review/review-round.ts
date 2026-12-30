@@ -195,10 +195,7 @@ function opening<G>(a: Row, ports: RoundPorts<G>): Round | number {
   return { repo: pre.repo, repoDir: pre.repoDir, ap, assets: assets(), aliases, target, path };
 }
 
-/**
- * `_review_range`'s range, then `promote`: a known target tip's High risk rules may raise a ranged
- * row's risk, which defers. The range prints to the round's held output, so the defer drops its lines.
- */
+/** Apply the target policy to the resolved range before recording the review. */
 function rowRange<G>(a: Row, round: Round, ports: RoundPorts<G>): () => Row {
   const tip = round.target?.tip;
   return () => {
@@ -208,9 +205,9 @@ function rowRange<G>(a: Row, round: Round, ports: RoundPorts<G>): () => Row {
       truthy(tip) &&
       truthy(base) &&
       truthy(head) &&
-      round.target?.mayPromote?.(String(base), String(head)) !== false
+      round.target?.promote?.(a, String(base), String(head)) === true
     )
-      throw new Defer("promote reads the target's High risk rules");
+      return { ...fields, risk: "high" };
     return fields;
   };
 }
@@ -388,7 +385,9 @@ function reviewRoundCmd<G>(a: Row, ports: RoundPorts<G>, out: Held): number {
   if (hold !== undefined && hold !== "") return action(ports, 3, `hold review-round; ${hold}`);
   try {
     const bound = selectedRound(a, ports.selection, root);
-    return typeof bound === "string" ? action(ports, 1, bound) : reviewRound(bound, ports, out);
+    return typeof bound === "string"
+      ? action(ports, 1, bound)
+      : reviewRound({ ...bound }, ports, out);
   } catch (error) {
     if (!(error instanceof SkillVersionHold)) throw error;
     return action(ports, 3, `hold review-round; ${error.message}`);

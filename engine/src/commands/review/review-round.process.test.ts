@@ -332,6 +332,7 @@ const EDGES: readonly (readonly [readonly string[], State])[] = [
   [[...REVIEW, "--merge-from", A, "--delta-from", C], fixedState()],
   [REVIEW, fixedState({}, { written: false, extra: { ...CANDIDATE.extra, unexecuted: ["lint"] } })],
   [REVIEW, fixedState({}, { extra: { scope: "range-diff", delta_from: C } })],
+  [[...REVIEW, "--base", A, "--head", B], fixedState(TIPPED)],
   ...ANSWERED,
 ];
 
@@ -416,7 +417,6 @@ void test("review-round from the compatibility hold to the report matches the Py
 void test("a deferred review-round never reaches the write, prints nothing and keeps its arguments", () => {
   const cases: (readonly [readonly string[], State])[] = [
     ...DEFERRED.map((flags) => [[...REVIEW.slice(0, 5), ...flags], fixedState(FRESH)] as const),
-    [[...REVIEW, "--base", A, "--head", B], fixedState(TIPPED)],
     ...RARE_ASSETS.map((assets) => [SELF, fixedState({ assets })] as const),
     // The compatibility warning prints before each of them.
     ...DEFERRED.map(
