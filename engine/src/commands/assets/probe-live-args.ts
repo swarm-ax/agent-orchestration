@@ -83,7 +83,18 @@ export function parseLiveProbeArgv(argv: readonly string[]): ParsedLiveProbe {
     const f = eq < 0 ? tok : tok.slice(0, eq);
     if (!STRS.has(f)) deferNow("flag");
     const v = eq < 0 ? argv[++i] : tok.slice(eq + 1);
-    if (v === undefined) invalidArgs();
+    if (v === undefined) {
+      if (f === "--catalog") {
+        finish(
+          handled(
+            2,
+            [],
+            "usage: orch.py probe [options]\norch.py probe: error: argument --catalog: expected one argument\n",
+          ),
+        );
+      }
+      invalidArgs();
+    }
     // argparse's classification of dash-prefixed values varies across Python versions.
     if (eq < 0 && v.startsWith("-")) deferNow("flag");
     if ((f === "--assets" || f === "--ledger") && strip(v) === "") invalidArgs();

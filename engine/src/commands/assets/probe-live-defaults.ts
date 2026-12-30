@@ -13,6 +13,20 @@ import { probeCodex } from "./probe-sampler-codex.ts";
 export { hasFastTierDefault } from "./probe-accounts.ts";
 export { appendQuotaSamples, preflightQuotaSamples } from "./probe-sample-sink.ts";
 
+export function loadCatalogOrEmpty(
+  catalogPath: string | undefined,
+  assetsPath: string,
+  saved = true,
+): ReturnType<typeof loadCatalog> | undefined {
+  const path = catalogPath ?? skillFile("catalog.yaml");
+  if (!existsSync(path)) return new Map([["models", []]]);
+  try {
+    return loadCatalog(path, assetsPath, saved ? undefined : () => undefined);
+  } catch {
+    return undefined;
+  }
+}
+
 export function environmentProbes(env: Env, cwd = process.cwd()): EnvProbes {
   const stat = (path: string) => statSync(resolve(cwd, path), { throwIfNoEntry: false });
   return {

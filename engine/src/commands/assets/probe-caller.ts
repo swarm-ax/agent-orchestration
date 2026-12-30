@@ -20,6 +20,12 @@ export function callerPath(cwd: string, path: string): string {
   return isAbsolute(path) ? path : join(cwd, path);
 }
 
+// Keep `..` uncollapsed so POSIX resolves symlinks before parent segments, matching Python.
+export function catalogPathFromCwd(cwd: string, path: string): string {
+  if (!isAbsolute(cwd)) deferNow("live probe cwd");
+  return isAbsolute(path) ? path : `${cwd === "/" ? "" : cwd}/${path}`;
+}
+
 export function admitProbe(text: string, harness: string | undefined): YamlMap {
   return admitAssetsMapping(text, (a) => scopedProviders(a, harness));
 }

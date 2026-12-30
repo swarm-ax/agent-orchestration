@@ -293,7 +293,7 @@ void test("case-variant --provider resolves canonically matching Python", (t) =>
   assert.ok(updated.includes("id: codex"));
   assert.ok(!updated.includes("id: CODEX"));
 
-  // Also verify Python resolves --provider CODEX canonically with --available CODEX:m1 (no live codex needed).
+  // Actually run Python on the same --available/--provider case-variant argv (F6: real parity).
   const availArgv = (d: string) => [
     "--assets",
     join(d, "assets.yaml"),
@@ -304,17 +304,254 @@ void test("case-variant --provider resolves canonically matching Python", (t) =>
     "--now",
     NOW,
   ];
-  const tsFail = runLiveProbeCommand(availArgv(dirTs), {
+  const dirTsAvail = sandbox(t, { "assets.yaml": assets });
+  const tsFail = runLiveProbeCommand(availArgv(dirTsAvail), {
+    env: envFor(dirTsAvail),
+    home: dirTsAvail,
+    cwd: dirTsAvail,
+    hasAgy: () => false,
+    samplers: {
+      codex: () => ({
+        ok: false,
+        error: `unverified (no sessions dir at ${join(dirTsAvail, ".codex/sessions")})`,
+      }),
+    },
+  });
+  assertHandledMatchesPython(
+    dirPy,
+    dirTsAvail,
+    availArgv,
+    tsFail,
+    "case-variant --available/--provider",
+  );
+  assert.ok(readFileSync(join(dirTsAvail, "assets.yaml"), "utf8").includes("id: codex"));
+  assert.ok(!readFileSync(join(dirTsAvail, "assets.yaml"), "utf8").includes("id: CODEX"));
+});
+
+void test("F1: explicit --catalog and catalog.local.yaml drive approval expiry in both directions", (t) => {
+  const assets = [
+    "version: 1",
+    "updated: 2026-12-24T00:00:00+00:00",
+    "preferences:",
+    "  approved_emergency:",
+    "    - {target: gpt-6-3-astra, until: '2026-12-01T00:00:00Z'}",
+    "    - {target: custom-model, until: '2026-12-01T00:00:00Z'}",
+    "    - {target: local-model, until: '2026-12-01T00:00:00Z'}",
+    "providers:",
+    "  - id: manual",
+    "    status: ok",
+    "",
+  ].join("\n");
+  const catalog = [
+    "models:",
+    "  - id: custom-model",
+    "    family: customfam",
+    "    cost: emergency",
+    "    rating: rated",
+    "    scores: {high: 60}",
+    "",
+  ].join("\n");
+  const localCatalog = [
+    "models:",
+    "  - id: local-model",
+    "    family: localfam",
+    "    cost: emergency",
+    "    rating: rated",
+    "    scores: {high: 60}",
+    "",
+  ].join("\n");
+  const files = {
+    "assets.yaml": assets,
+    "custom-catalog.yaml": catalog,
+    "catalog.local.yaml": localCatalog,
+  };
+  const dirPy = sandbox(t, files);
+  const dirTs = sandbox(t, files);
+  const argv = (d: string) => [
+    "--assets",
+    join(d, "assets.yaml"),
+    "--catalog",
+    join(d, "custom-catalog.yaml"),
+    "--now",
+    NOW,
+  ];
+  const ts = runLiveProbeCommand(argv(dirTs), {
+    env: envFor(dirTs),
+    home: dirTs,
+    hasAgy: () => false,
+  });
+  assertHandledMatchesPython(dirPy, dirTs, argv, ts, "F1 approval expiry with explicit --catalog");
+  const tsAssets = readFileSync(join(dirTs, "assets.yaml"), "utf8");
+  const pyAssets = readFileSync(join(dirPy, "assets.yaml"), "utf8");
+  assert.equal(tsAssets, pyAssets, "F1: updated assets.yaml must match Python");
+  assert.ok(tsAssets.includes("gpt-6-3-astra"), "F1: bundled-only approval must be kept");
+  assert.ok(!tsAssets.includes("custom-model"), "F1: explicit-catalog approval must be deleted");
+  assert.ok(!tsAssets.includes("local-model"), "F1: local-catalog approval must be deleted");
+
+  // Missing --catalog treats catalog as empty so bundled gpt-6-3-astra is still kept.
+  const missAssets = [
+    "version: 1",
+    "updated: 2026-12-24T00:00:00+00:00",
+    "preferences:",
+    "  approved_emergency:",
+    "    - {target: gpt-6-3-astra, until: '2026-12-01T00:00:00Z'}",
+    "providers:",
+    "  - id: manual",
+    "    status: ok",
+    "",
+  ].join("\n");
+  const missPy = sandbox(t, { "assets.yaml": missAssets });
+  const missTs = sandbox(t, { "assets.yaml": missAssets });
+  const missArgv = (d: string) => [
+    "--assets",
+    join(d, "assets.yaml"),
+    "--catalog",
+    join(d, "no-such.yaml"),
+    "--now",
+    NOW,
+  ];
+  const missOut = runLiveProbeCommand(missArgv(missTs), {
+    env: envFor(missTs),
+    home: missTs,
+    hasAgy: () => false,
+  });
+  assertHandledMatchesPython(missPy, missTs, missArgv, missOut, "F1 missing --catalog expiry");
+  assert.ok(readFileSync(join(missTs, "assets.yaml"), "utf8").includes("gpt-6-3-astra"));
+});
+
+void test("F2: explicit --catalog with quirks defers fast-tier check cleanly when config exists", (t) => {
+  const files = {
+    "assets.yaml": "version: 1\nproviders:\n  - id: manual\n    status: ok\n",
+    "custom-catalog.yaml": [
+      "quirks:",
+      "  codex:",
+      "    standard_service_tiers: [custom-standard]",
+      "models: []",
+      "",
+    ].join("\n"),
+    ".codex/config.toml": 'service_tier = "default"\n',
+  };
+  const dirPy = sandbox(t, files);
+  const dirTs = sandbox(t, files);
+  const argv = (d: string) => [
+    "--assets",
+    join(d, "assets.yaml"),
+    "--catalog",
+    join(d, "custom-catalog.yaml"),
+    "--now",
+    NOW,
+  ];
+  const py = runPython(dirPy, argv(dirPy));
+  assert.equal(py.exitCode, 0);
+  assert.ok(py.stdout.includes("service_tier"), "expected Python fast-tier restore action");
+
+  const before = readFileSync(join(dirTs, "assets.yaml"), "utf8");
+  const ts = runLiveProbeCommand(argv(dirTs), {
+    env: envFor(dirTs),
+    home: dirTs,
+    hasAgy: () => false,
+  });
+  assert.equal(ts.status, "defer", "F2: must defer when explicit --catalog has quirks");
+  assert.equal(ts.reason, "fast-tier");
+  assert.equal(readFileSync(join(dirTs, "assets.yaml"), "utf8"), before);
+});
+
+void test("F3: existing invalid --catalog defers cleanly instead of exiting 0", (t) => {
+  const files = {
+    "assets.yaml": "version: 1\nproviders:\n  - id: manual\n    status: ok\n",
+    "bad.yaml": "models: [\n",
+  };
+  const dirPy = sandbox(t, files);
+  const dirTs = sandbox(t, files);
+  const argv = (d: string) => [
+    "--assets",
+    join(d, "assets.yaml"),
+    "--catalog",
+    join(d, "bad.yaml"),
+    "--now",
+    NOW,
+  ];
+  const py = runPython(dirPy, argv(dirPy));
+  assert.equal(py.exitCode, 1, "expected Python rc=1 on invalid catalog");
+
+  const before = readFileSync(join(dirTs, "assets.yaml"), "utf8");
+  const ts = runLiveProbeCommand(argv(dirTs), {
+    env: envFor(dirTs),
+    home: dirTs,
+    hasAgy: () => false,
+  });
+  assert.equal(ts.status, "defer", "F3: invalid --catalog must defer before returning 0");
+  assert.equal(ts.reason, "catalog");
+  assert.equal(readFileSync(join(dirTs, "assets.yaml"), "utf8"), before);
+});
+
+void test("F4: trailing --catalog without value matches Python stderr and exit code 2", (t) => {
+  const dirPy = sandbox(t);
+  const dirTs = sandbox(t);
+  const argv = () => ["--catalog"];
+  const ts = runLiveProbeCommand(argv(), {
     env: envFor(dirTs),
     home: dirTs,
     cwd: dirTs,
     hasAgy: () => false,
-    samplers: {
-      codex: () => ({ ok: false, error: "unverified (no codex)" }),
-    },
   });
-  assert.equal(tsFail.status, "handled");
-  assert.ok(tsFail.stdout.includes("codex: unverified"));
-  assert.equal(tsFail.stdout.includes("CODEX:"), false);
-  assert.equal(readdirSync(dirPy).includes("assets.yaml"), true);
+  assertHandledMatchesPython(dirPy, dirTs, argv, ts, "F4 trailing --catalog");
+  assert.equal(ts.status, "handled");
+  assert.equal(ts.exitCode, 2);
+  assert.deepEqual(readdirSync(dirTs), []);
+});
+
+void test("F5: relative --catalog with parent segment (..) works from custom cwd matching Python", (t) => {
+  const files = {
+    "sub/assets.yaml": [
+      "version: 1",
+      "updated: 2026-12-24T00:00:00+00:00",
+      "providers:",
+      "  - id: manual",
+      "    status: ok",
+      "followups:",
+      "  - kind: review",
+      "    ref: item-rel-1",
+      "    needs: '!otherfam/T3'",
+      "    recorded_at: 2026-12-24T00:00:00+00:00",
+      "",
+    ].join("\n"),
+    "cat/custom.yaml": [
+      "models:",
+      "  - id: custom-model",
+      "    family: customfam",
+      "    cost: normal",
+      "    rating: rated",
+      "    scores: {medium: 55}",
+      "",
+    ].join("\n"),
+  };
+  const dirPy = sandbox(t, files);
+  const dirTs = sandbox(t, files);
+  const argv = () => [
+    "--assets",
+    "assets.yaml",
+    "--catalog",
+    "../cat/custom.yaml",
+    "--available",
+    "manual:custom-model",
+    "--now",
+    NOW,
+  ];
+  const py = spawnSync("python3", [ORCH, "probe", ...argv()], {
+    env: envFor(dirPy),
+    cwd: join(dirPy, "sub"),
+    encoding: "utf8",
+  });
+  const ts = runLiveProbeCommand(argv(), {
+    env: envFor(dirTs),
+    home: dirTs,
+    cwd: join(dirTs, "sub"),
+    hasAgy: () => false,
+  });
+  assert.equal(ts.status, "handled", "F5: ../cat/custom.yaml must not defer");
+  assert.equal(ts.exitCode, py.status);
+  assert.equal(ts.stdout.replaceAll(dirTs, "<D>"), py.stdout.replaceAll(dirPy, "<D>"));
+  assert.equal(ts.stderr.replaceAll(dirTs, "<D>"), py.stderr.replaceAll(dirPy, "<D>"));
+  assert.ok(ts.stdout.includes("item-rel-1"));
 });
