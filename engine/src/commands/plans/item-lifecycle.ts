@@ -507,8 +507,7 @@ export function runLifecycle(name: string, rest: readonly string[], env: PlansEn
   const snapshotFile = flags.get("--snapshot");
   if ((typeof eventFile === "string") === (typeof snapshotFile === "string"))
     return handled(1, [
-      "error: missing lifecycle input",
-      "action: pass --event-file or --snapshot; see item --help",
+      "action: pass a plan and item, or use item lifecycle <plan> with --event-file or --snapshot; see item --help",
     ]);
   const now = m.parseNow(flags.get("--now"), env);
   const host = m.itemHost(env);
