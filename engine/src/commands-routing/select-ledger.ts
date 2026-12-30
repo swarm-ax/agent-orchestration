@@ -63,6 +63,7 @@ const UNRANKED: readonly string[] = [
   "capacity-success",
   "handback-receipt",
   "ReviewRoundRecorded",
+  "runtime-evidence",
 ];
 const ASIDE = new Set<unknown>(UNRANKED);
 const SUMMARY_SPEC: LedgerSummarySpec = {

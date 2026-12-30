@@ -12,6 +12,17 @@ import { runNodePorted } from "./wire-node.ts";
 type Row = Record<string, unknown>;
 const target = "github.com/org/demo#7";
 const CAPPED = "action: run orch.py review-round --cap ";
+
+type Answer = { code: number | undefined; text: string } | undefined;
+/** A call without Python that admits nothing: a hold, or the refusal of a `dispatch-check`
+ * observation, whose identity doubts the engine leaves to Python. */
+function refused(name: string, answer: Answer): void {
+  const text = answer?.text ?? "";
+  if (name === "dispatch-check" && text.startsWith("error: an observation records a gate\n"))
+    return assert.equal(answer?.code, 1, text);
+  assert.equal(answer?.code, 3, name + text);
+  assert.ok(text.startsWith("action: hold "), name + text);
+}
 const unverified = {
   version: 1,
   kind: "unverified",
@@ -164,10 +175,21 @@ void test("an unverified review row, or a friction row that decides, still holds
     { ref_identity: { ...unverified, version: 2 } },
   ].map((extra): Row => ({ ...friction, ...extra }));
   for (const row of [review, ...read])
-    for (const [name, answer] of Object.entries(await answers([row]))) {
-      assert.equal(answer.code, 3, name + answer.text);
-      assert.ok(answer.text.startsWith("action: hold "), name + answer.text);
-    }
+    for (const [name, answer] of Object.entries(await answers([row]))) refused(name, answer);
+});
+
+// `select` keeps only some events of the ledger, so an event it drops is never read.
+void test("select reads a runtime-evidence row that decides or has a malformed identity", async (t) => {
+  const { answers } = box(t);
+  const plain: Row = { ...friction, event: "runtime-evidence" };
+  assert.deepEqual(await answers([plain]), await answers([]));
+  for (const extra of [
+    { decision: "final-review" },
+    { supersedes: "one" },
+    { ref_identity: { ...unverified, version: 2 } },
+    { ref_identity: { ...unverified, proof: {} } },
+  ])
+    refused("select", (await answers([{ ...plain, ...extra }])).select);
 });
 
 void test("only an unverified observation without a control is passed over", () => {
