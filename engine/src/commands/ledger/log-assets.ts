@@ -25,7 +25,7 @@ import {
 } from "./log-assets-view.ts";
 import { ROTATE_BYTES } from "./store.ts";
 
-export { checkOverlays, providerInstance } from "./log-assets-view.ts";
+export { checkOverlays, hasConfiguredCaps, providerInstance } from "./log-assets-view.ts";
 
 export type LogAssets = {
   path: string;

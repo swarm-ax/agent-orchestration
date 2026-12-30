@@ -99,7 +99,7 @@ export function failureNames(
 }
 
 /** `_POSITIVE_INT` excludes YAML floats, including those that represent whole numbers. */
-export function hasProviderCap(pool: YamlMap): boolean {
+function hasProviderCap(pool: YamlMap): boolean {
   const cap = pool.get("max_concurrent");
   return (
     typeof cap === "number" &&
@@ -107,6 +107,17 @@ export function hasProviderCap(pool: YamlMap): boolean {
     cap > 0 &&
     cap <= MAX_CAP &&
     !isWholeDecimal(pool, "max_concurrent")
+  );
+}
+
+/** Whether `configured_caps` contains any provider with an active receipt limit. */
+export function hasConfiguredCaps(assets: YamlMap): boolean {
+  const providers = assets.get("providers");
+  return (
+    Array.isArray(providers) &&
+    providers.some(
+      (pool) => pool instanceof Map && typeof pool.get("id") === "string" && hasProviderCap(pool),
+    )
   );
 }
 

@@ -6,7 +6,6 @@ import { openPolicy } from "../../host/policy.ts";
 import { openThread } from "../../host/thread.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { resolveImplementer, truthy } from "../../reviewer-selection/entry.ts";
-import { hasProviderCap } from "../ledger/log-assets-view.ts";
 import * as res from "../shared/result.ts";
 import * as fc from "./failure-classify.ts";
 
@@ -61,8 +60,6 @@ const badGrp = (g: unknown): boolean => {
     ms !== undefined && ms !== null && (!Array.isArray(ms) || ms.some((m) => typeof m !== "string"))
   );
 };
-export const configuredCaps = (a: YamlMap): boolean =>
-  provs(a).some((p) => p instanceof Map && typeof p.get("id") === "string" && hasProviderCap(p));
 export function providerConfig(
   a: YamlMap,
   fn: (id: string) => string,
