@@ -14,7 +14,7 @@ const SUFFIX = ".threads.json";
 export function targets(
   env: BoardEnv,
   parsed: Parsed,
-): { path: string; plan: string; state: string; hasPlan: boolean } {
+): { path: string; plan: string; state: string } {
   const name = pathArg(parsed.positionals[0] ?? "");
   if (
     [...parsed.flags.keys()].some(
@@ -30,5 +30,5 @@ export function targets(
   const plan = stem + ".md";
   const state = stem + ".tick.json";
   if (!absent(state)) deferNow("an earlier tick state needs Python");
-  return { path, plan, state, hasPlan: !absent(plan) };
+  return { path, plan, state };
 }

@@ -344,6 +344,20 @@ void test("orch.py reports the child plan that an open row links", () => {
   assert.ok(stdout.includes("child health: t-9 | plan graft "), stdout);
 });
 
+void test("falls back to the unique open orchestrator thread for child health", () => {
+  const setup = () => {
+    edit(plan, "- Owner thread: t-1\n", "");
+    writeFileSync(snapshot, `{"repo": "orchard", "threads": [${owner}]}\n`);
+    delegating("pendiente");
+  };
+  build(setup);
+  const mine = engine(["harvest.threads.json"]);
+  assert.equal(mine.outcome.code, 0, mine.outcome.stderr);
+  assert.ok(mine.outcome.stdout.includes("child health: t-9 | plan graft "), mine.outcome.stdout);
+  build(setup);
+  assert.deepEqual(comparable(mine, true), comparable(python(["harvest.threads.json"]), true));
+});
+
 for (const [label, root, stem, over] of [
   ["short", existsSync("/tmp") ? "/tmp" : tmpdir(), "h", false],
   ["long", base, "h".repeat(120), true],

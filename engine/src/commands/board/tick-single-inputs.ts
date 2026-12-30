@@ -60,6 +60,9 @@ export function readThreads(path: string): Snapshot {
   if (Object.hasOwn(data, "owner_thread")) {
     owner = word(own(data, "owner_thread"));
     if (!ids.has(owner)) deferNow("thread snapshot needs Python");
+  } else {
+    const owners = threads.filter((thread) => thread.role === "orchestrator");
+    if (owners.length === 1) owner = owners[0]?.id;
   }
   return { repo, owner, threads };
 }
