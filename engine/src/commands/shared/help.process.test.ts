@@ -146,9 +146,20 @@ for (const command of commands) {
       ...(command === "select" ? [] : [["--he"]]),
       ["--help=1"],
     ])
-      assert.equal(engine(command, argv).status, "defer", argv.join(" "));
+      if (command === "dispatch-check") {
+        assert.deepEqual(engine(command, argv), python(command, argv, {}), argv.join(" "));
+      } else {
+        assert.equal(engine(command, argv).status, "defer", argv.join(" "));
+      }
   });
 }
+
+void test("dispatch-check prints canonical help when Python is disabled", () => {
+  const env = { ...baseEnv, AO_ALLOW_PYTHON: "0", FORCE_COLOR: "1" };
+  const argv = ["--full", "--help"];
+  const result = runDispatchCheck(argv, { cwd: box, repoRoot: box, assetsPath: assets, env });
+  assert.deepEqual(result, python("dispatch-check", argv, {}));
+});
 
 void test("select --he is ambiguous between --help and --head", () => {
   const argv = ["--he"];

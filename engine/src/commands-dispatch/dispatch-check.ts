@@ -183,7 +183,7 @@ export function runDispatchCheck(
   defaultEnv: DispatchEnv,
   hooks?: DispatchHooks,
 ): DispatchResult {
-  const parsed = parseDispatchArgs(argv, defaultEnv.env ?? {});
+  const parsed = parseDispatchArgs(argv, defaultEnv.env);
   if ("result" in parsed) return parsed.result;
   const { args } = parsed;
   const result = guarded(() => {
