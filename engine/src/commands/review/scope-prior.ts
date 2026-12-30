@@ -29,7 +29,7 @@ type Ctx = { row: Receipt; raw: string; r: ResolvedScopeRef; canon: CanonRepo };
 type Scan = {
   seen: boolean;
   conflict: boolean;
-  forge: boolean;
+  prPos: number;
   bad: boolean;
   adv?: string;
   imp: Plan[];
@@ -44,8 +44,7 @@ const UNPROVEN = pythonRegex(String.raw`pull|issue|merge_request|^item\Z|[@?]|[^
 const SHORT_NUM = pythonRegex(String.raw`\A(?:pr[-_ #]+|#)?([0-9]+)\Z`, "i");
 const isUnproven = (raw: string, ref: string): boolean =>
   UNPROVEN.test(ref) || UNPROVEN.test(raw) || hasOuterSpace(raw);
-const TELEMETRY_EVENTS = new Set(["gate", "usage", "quota-sample"]);
-const SKILL_COMPONENT = "skill:agent-orchestration";
+const norm = (v: unknown): string => (h.isStr(v) ? v.trim().toLowerCase() : "");
 const ID_REPO: CanonRepo = (raw) => (typeof raw === "string" ? raw : null);
 const names = (name: unknown, raw: string, key: string): boolean =>
   h.isStr(name) && (name === raw || cleanRef(name) === key);
@@ -55,7 +54,10 @@ const sameShort = (name: unknown, itemId: string): boolean => {
 };
 const isTelemetry = (entry: PyObject): boolean => {
   const ev = entry.get("event");
-  return (h.isStr(ev) && TELEMETRY_EVENTS.has(ev)) || entry.get("component") === SKILL_COMPONENT;
+  return (
+    (h.isStr(ev) && (ev === "gate" || ev === "usage" || ev === "quota-sample")) ||
+    entry.get("component") === "skill:agent-orchestration"
+  );
 };
 const isVerifiedForge = (id: PyVal): id is PyObject =>
   id instanceof Map &&
@@ -74,11 +76,8 @@ const isLocalPlan = (entry: PyObject, id: PyVal, r: ResolvedScopeRef): id is PyO
   (entry.get("event") === "implementation" || entry.get("event") === "review-round") &&
   (h.isStr(entry.get("base")) || h.isStr(entry.get("head")));
 const isAltVerified = (entry: PyObject, id: PyVal, c: Ctx): boolean => {
-  const [label, auth, path] = [
-    entry.get("ref"),
-    c.r.identity["authority"],
-    c.r.identity["repo_path"],
-  ];
+  const label = entry.get("ref");
+  const { authority: auth, repo_path: path } = c.r.identity;
   const f = (s: string) => (auth === "github.com" ? s.toLowerCase() : s);
   const short = h.isStr(path) ? f(`${path}#${c.r.itemId}`) : "";
   return (
@@ -95,13 +94,14 @@ const isAltVerified = (entry: PyObject, id: PyVal, c: Ctx): boolean => {
 };
 
 /** Exact `plan_refsw` single-plan overlap: `undefined` (none), `planRef`, or `null` (defer). */
-function matchPlan(impls: Plan[], revs: Plan[], row: Receipt): string | null | undefined {
+function matchPlan(s: Scan, row: Receipt): string | null | undefined {
+  const [rb, rh] = [norm(row.base), norm(row.head)];
   const hits: string[] = [];
-  for (const [pos, repo, id, base, head] of impls) {
-    const chain = revs.filter(([p, rp, i, b]) => p > pos && rp === repo && i === id && b === base);
-    if (chain.length === 0) continue;
-    if (base !== row.base || !chain.every((r) => r[4] === head) || row.head !== head) return null;
-    if (!hits.includes(id)) hits.push(id);
+  for (const [pos, repo, id, base, head] of s.imp) {
+    const chain = s.rev.filter(([p, rp, i, b]) => p > pos && rp === repo && i === id && b === base);
+    if (chain.length === 0 || pos > s.prPos) continue;
+    if (base !== rb || !chain.every((r) => r[4] === head) || rh !== head) return null;
+    hits.push(id);
   }
   return hits.length === 0 ? undefined : hits.length === 1 ? hits[0] : null;
 }
@@ -125,19 +125,15 @@ function scanOther(
   c: Ctx,
 ): "identity" | "multiple" | undefined {
   if (isLocalPlan(entry, id, c.r)) {
-    const [localId, base, head] = [id.get("local_id"), entry.get("base"), entry.get("head")];
-    if (!h.isStr(localId) || !h.isStr(base) || !h.isStr(head) || base === head) s.bad = true;
-    else
-      (entry.get("event") === "implementation" ? s.imp : s.rev).push([
-        pos,
-        c.canon(entry.get("repo")) ?? "",
-        localId,
-        base,
-        head,
-      ]);
+    const [localId, b, hd] = [id.get("local_id"), norm(entry.get("base")), norm(entry.get("head"))];
+    if (!h.isStr(localId) || !b || !hd || b === hd) s.bad = true;
+    else {
+      const target = entry.get("event") === "implementation" ? s.imp : s.rev;
+      target.push([pos, c.canon(entry.get("repo")) ?? "", localId, b, hd]);
+    }
   } else if (isAltVerified(entry, id, c)) {
     if (!sameImplRange(entry, c.row)) return undefined;
-    s.forge = true;
+    if (pos < s.prPos) s.prPos = pos;
     if (s.seen) return "multiple";
     [s.seen, s.conflict, s.adv] = [
       true,
@@ -150,8 +146,8 @@ function scanOther(
 
 function finishPrior(s: Scan, row: Receipt): PriorResult {
   if (s.bad) return { state: "identity" };
-  const overlap = s.imp.length > 0 ? matchPlan(s.imp, s.rev, row) : undefined;
-  if (overlap === null || (overlap !== undefined && s.forge)) return { state: "identity" };
+  const overlap = s.imp.length > 0 ? matchPlan(s, row) : undefined;
+  if (overlap === null) return { state: "identity" };
   if (overlap !== undefined) return { state: "plan-overlap", planRef: overlap };
   const state = s.conflict ? "conflict" : s.seen ? "repeat" : "new";
   return s.adv !== undefined ? { state, advisory: s.adv } : { state };
@@ -167,7 +163,7 @@ export function prior(
   unv = false,
 ): PriorResult {
   const c: Ctx = { row, raw, r, canon };
-  const s: Scan = { seen: false, conflict: false, forge: false, bad: false, imp: [], rev: [] };
+  const s: Scan = { seen: false, conflict: false, prPos: Infinity, bad: false, imp: [], rev: [] };
   for (const [pos, entry] of reviewEntries(path, { strict: true, validate: true })) {
     if (isTelemetry(entry)) continue;
     const id = entry.get("ref_identity");
@@ -184,6 +180,7 @@ export function prior(
       !entry.has("ref_shadow");
     if (!ok) return { state: "identity" };
     if (!sameImplRange(entry, row)) continue;
+    if (r.verified && pos < s.prPos) s.prPos = pos;
     if (s.seen) return { state: "multiple" };
     s.seen = true;
     s.conflict = Object.entries(row).some(([k, v]) => entry.get(k) !== v);

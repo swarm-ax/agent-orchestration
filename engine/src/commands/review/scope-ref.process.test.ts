@@ -643,3 +643,93 @@ void test("non-local remote with +443 port and alternate verified spellings matc
     assert.deepEqual(stable(written), stable(rows(path).slice(seed.length)), alt);
   }
 });
+
+void test("r2 plan_refsw parity: uppercase SHA, prior PR receipt, duplicate local impls", () => {
+  const noPy = { ...env, AO_ENGINE: "ts", AO_ALLOW_PYTHON: "0" };
+  const makeArgv = (ref: string, path: string) => [
+    "--base",
+    base,
+    "--head",
+    head,
+    "--ref",
+    ref,
+    "--ledger",
+    path,
+    "--now",
+    "2026-12-01T00:00:00Z",
+    "--author-role",
+    "implementer",
+    "--author",
+    "claude:claude-opus-5-5@high",
+  ];
+  const implRow = {
+    ...receipt(ITEM, forge),
+    role: "implementer",
+    provider: "claude",
+    model: "claude-opus-5-5",
+    effort: "high",
+    family: "anthropic",
+    ts: "2026-12-01T00:00:00+00:00",
+  };
+  const handled: readonly (readonly [string, string, readonly object[], number])[] = [
+    [
+      "upper impl base",
+      ITEM,
+      [
+        { ...receipt("topic", local("topic")), base: base.toUpperCase() },
+        { ...receipt("topic", local("topic"), "review-round"), result: "clean" },
+      ],
+      3,
+    ],
+    [
+      "upper review head",
+      ITEM,
+      [
+        receipt("topic", local("topic")),
+        {
+          ...receipt("topic", local("topic"), "review-round"),
+          head: head.toUpperCase(),
+          result: "clean",
+        },
+      ],
+      3,
+    ],
+    [
+      "upper both rows",
+      ITEM,
+      [
+        { ...receipt("topic", local("topic")), base: base.toUpperCase(), head: head.toUpperCase() },
+        {
+          ...receipt("topic", local("topic"), "review-round"),
+          base: base.toUpperCase(),
+          head: head.toUpperCase(),
+          result: "clean",
+        },
+      ],
+      3,
+    ],
+    ["prior PR before plan", ITEM, [implRow, ...planned], 0],
+    ["prior PR after plan", ITEM, [...planned, implRow], 3],
+    ["alt PR before plan", "acme/widget#12", [implRow, ...planned], 1],
+    ["alt PR after plan", "acme/widget#12", [...planned, implRow], 3],
+  ];
+  for (const [label, ref, seed, code] of handled) {
+    const path = seeded(seed);
+    const before = readFileSync(path, "utf8");
+    const res = runScopeCommand(makeArgv(ref, path), { cwd: repo, env: noPy });
+    assert.equal(res.status, "handled", label);
+    assert.equal(res.exitCode, code, label);
+    assert.equal(readFileSync(path, "utf8"), before, label);
+    assert.deepEqual([res.exitCode, res.stdout], python(makeArgv(ref, path)), label);
+  }
+  const dupSeed = [receipt("topic", local("topic")), ...planned];
+  const dupPath = seeded(dupSeed);
+  const dupBefore = readFileSync(dupPath, "utf8");
+  const dupRes = runScopeCommand(makeArgv(ITEM, dupPath), { cwd: repo, env: noPy });
+  assert.equal(dupRes.status, "defer");
+  assert.equal(readFileSync(dupPath, "utf8"), dupBefore);
+  const [pyCode, pyOut] = python(makeArgv(ITEM, dupPath)) as [number, string];
+  assert.equal(pyCode, 3);
+  assert.ok(pyOut.includes("name the canonical project"), pyOut);
+  assert.equal(readFileSync(dupPath, "utf8"), dupBefore);
+});
