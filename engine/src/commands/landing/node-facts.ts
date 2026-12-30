@@ -10,15 +10,13 @@ import * as ld from "./entry.ts";
 import * as f from "./forge/entry.ts";
 import { defaultClosing, readLedger } from "./node-reviews.ts";
 import {
-  defaultTipCatalog,
+  checkoutDiagnostics,
   nodeCheckoutGit,
   nodeReadJson,
   nodeTargetReader,
   readTip,
   repoOf,
-  tipFamilies,
   tipFields,
-  type TipCatalog,
 } from "./node-target.ts";
 type Env = p9a.NodeLandingEnv;
 // Python queue and merge receipts have no lineage side effect in daemon-free runs.
@@ -46,7 +44,6 @@ export type NodePreflightFactsOptions = Record<"repoDir" | "ledgerPath", string>
   assets: YamlMap;
   emit: Emit;
   full?: boolean;
-  catalog?: TipCatalog;
   decidedAssets?: f.DecidedAssets;
   closing?: f.ClosingPorts;
   onPrepared?: (pf: f.LandingPreflight) => void;
@@ -87,12 +84,11 @@ export function nodePreflightFacts(o: Env, opts: NodePreflightFactsOptions): ld.
       closingIssues: p9a.f1ClosingIssues(o),
     };
   };
-  const families = () => tipFamilies(opts.catalog ?? defaultTipCatalog(o));
-  const sel = () => tipFields(rev.selectedPolicy(d, true, { ...env })[1], families);
+  const sel = () => tipFields(rev.selectedPolicy(d, true, { ...env })[1]);
   const st = (a: ld.LandArgs) =>
     p9a.nodeStatusPorts(o, a, opts.closing ?? receiptClosing(o, lp, d));
   return {
-    target: nodeTargetReader(o, d, as, out, families),
+    target: nodeTargetReader(o, d, as, out),
     reconcileMergedReceipt: (a) => f.reconcileMergedGithubReceipt(st(a), a, d),
     prepare: (a, once, saved) => {
       const r = f.preparedLanding({ range: range(a), git: prepGit, repoDir: d }, a, once, saved);
@@ -102,9 +98,9 @@ export function nodePreflightFacts(o: Env, opts: NodePreflightFactsOptions): ld.
     reportForgeCi: (s) => f.reportRangeCi(ci, lp, s),
     missingTarget: (a) => missingTarget(o, d, a),
     realpath: (p) => files.realpath(f.expandUser(p, env)),
-    checkoutCompatibility: () => ({ warnings: [], hold: rev.compatibility(d, { ...env }) ?? null }),
+    checkoutCompatibility: () => checkoutDiagnostics(d, env),
     reviewOptions: (p) => rev.reviewOptions({ map: as, text: "" }, p) as ld.JsonObject,
-    identityPolicy: (t) => (t === null ? sel() : readTip(d, t, git, false, families))?.parsed ?? {},
+    identityPolicy: (t) => (t === null ? sel() : readTip(d, t, git, false))?.parsed ?? {},
   };
 }
 

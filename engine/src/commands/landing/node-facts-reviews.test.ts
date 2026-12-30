@@ -533,7 +533,6 @@ void test("tipFields retains typed landing policy and defers malformed fields", 
     for (const line of [
       'Merged-result check: [""]',
       'Review-options: {"max_rounds":0}',
-      "Skill-version: >=999999.0.0",
       "Publish-mode: invalid",
       'Ledger: {"usage_enabled":"true"}',
       'Worktrees: {"retire":"invalid"}',
@@ -569,9 +568,6 @@ void test("invalid policy values defer before landing, including malformed glob 
       "src/[",
       "src/]",
       "src/[]",
-      "src/(a;b)",
-      "src/[a;b]",
-      "src/`a;b`",
       "source:~x",
     ].map((v) => "High risk: " + v);
     invalid.push(
