@@ -1,7 +1,7 @@
 // Every deferral `scope` can reach, by the phase that decides it: a status and a reason, and the
 // repository, ledger folder and assets untouched. Under-lock deferrals are in scope-race.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -164,46 +164,13 @@ const CASES: readonly Case[] = [
     HEAD,
     repository("outdated", "- Skill-version: >=999.0.0"),
   ],
-  ["task", "scope --task needs Python", [...HEAD, "--task", "implementation"]],
-  ["task", "scope invalid Surface policy", brief, repository("nope", surface("nope"))],
-  [
-    "task",
-    "scope Surface sibling options",
-    brief,
-    repository("sibling", surface('{"delegate_high_risk": true, "orchestrator_min_phases": 3}')),
-  ],
-  [
-    "task",
-    "scope invalid Surface option",
-    brief,
-    repository("option", surface('{"delegate_high_risk": "yes"}')),
-  ],
   [
     "task",
     "scope invalid brief policy",
     brief,
     repository("invalid", `${surface(delegated)}\n- Owner-language: `),
   ],
-  [
-    "task",
-    "scope custom brief options",
-    brief,
-    repository("tick", `${surface(delegated)}\n- Tick: {}`),
-  ],
-  [
-    "task",
-    "scope invalid owner language",
-    brief,
-    repository("language", `${surface(delegated)}\n- Owner-language: !!`),
-  ],
-  ["task", "scope Unicode brief", [...brief, "--outcome", "é"].toSpliced(-6, 2), delegatedRepo],
   ["task", "scope task policy unavailable", [...brief, "--assets", state], delegatedRepo],
-  [
-    "git",
-    "scope criss-cross history needs Python",
-    ["--base", criss.base, "--head", criss.head],
-    criss.dir,
-  ],
   ["git", "scope diff needs Python", HEAD, plain, { exec: thrownDiff }],
   ["git", "scope receipt diff failed", receipt(), plain, { exec: failedDiff }],
   ["receipt", "scope repo transfers", receipt({ "--assets": transfers })],
@@ -232,5 +199,49 @@ for (const [phase, reason, argv, cwd = plain, overrides = {}] of CASES)
     });
     assert.deepEqual(result, { status: "defer", reason });
     assert.deepEqual(argv, typed);
+    assert.deepEqual(tree(box), before);
+  });
+
+const oracle = new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url)
+  .pathname;
+const native: [string, string[], string][] = [
+  ["incomplete", [...HEAD, "--task", "implementation"], plain],
+  ["malformed", brief, repository("nope", surface("nope"))],
+  [
+    "sibling",
+    brief,
+    repository("sibling", surface('{"delegate_high_risk": true, "orchestrator_min_phases": 3}')),
+  ],
+  ["invalid bool", brief, repository("option", surface('{"delegate_high_risk": "yes"}'))],
+  ["invalid sibling", brief, repository("zero", surface('{"orchestrator_min_hours":0}'))],
+  ["tick", brief, repository("tick", surface(delegated) + '\n- Tick: {"interval_minutes":12}')],
+  [
+    "local settings",
+    [
+      ...brief,
+      "--assets",
+      file("tick.yaml", "preferences:\n  owner_language: es\n  tick:\n    interval_minutes: 17\n"),
+    ],
+    delegatedRepo,
+  ],
+  ["language", brief, repository("language", surface(delegated) + "\n- Owner-language: !!")],
+  ["Unicode", brief.with(-3, "terminó ✓"), delegatedRepo],
+  ["nonprinting", brief.with(-1, "a\u00a0b"), delegatedRepo],
+  ["criss-cross", ["--base", criss.base, "--head", criss.head], criss.dir],
+];
+for (const [name, argv, cwd] of native)
+  void test(`scope matches Python without writes: ${name}`, () => {
+    const before = tree(box);
+    const py = spawnSync("python3", [oracle, "scope", ...argv], {
+      cwd,
+      env: { ...env, LANG: "C.UTF-8", AO_ENGINE: "python", PYTHONDONTWRITEBYTECODE: "1" },
+      encoding: "utf8",
+    });
+    assert.deepEqual(runScopeCommand(argv, { cwd, env: { ...env, AO_ENGINE: "ts" } }), {
+      status: "handled",
+      exitCode: py.status,
+      stdout: py.stdout,
+      stderr: py.stderr,
+    });
     assert.deepEqual(tree(box), before);
   });

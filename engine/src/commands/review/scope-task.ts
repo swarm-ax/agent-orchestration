@@ -1,8 +1,8 @@
 import { resolve } from "node:path";
 
-import { isAscii, isPrintable } from "../../commands-dispatch/pycompat.ts";
-import { assetsPath, preference } from "../../core/entry.ts";
+import { assetsPath, preference, isWholeDecimal } from "../../core/assets.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { pyIsPrintable } from "../landing/forge/forge-text.ts";
 import { toplevel } from "../ledger/log-repo.ts";
 import { handled, type CommandResult } from "../shared/result.ts";
 import { named, readAssetsFile, type Row } from "./node-round-helpers.ts";
@@ -13,27 +13,46 @@ const defer = (reason: string): CommandResult => ({ status: "defer", reason });
 
 const language = pythonRegex(String.raw`^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z`);
 
-function brief(a: Row, fields: ReadonlyMap<string, string>, custom: boolean): CommandResult {
+function ownerLanguage(config: ReturnType<typeof taskAssets>, tag: string | undefined) {
+  const preferred = preference(config, "owner_language");
+  const policyLanguage =
+    tag === undefined ? "the owner's message language" : language.test(tag) ? tag : "None";
+  return typeof preferred === "string" && language.test(preferred) ? preferred : policyLanguage;
+}
+
+function brief(
+  a: Row,
+  fields: ReadonlyMap<string, string>,
+  config: ReturnType<typeof taskAssets>,
+): CommandResult {
   const outcome = named(a.outcome) ?? "";
   const stop = named(a.stop) ?? "";
-  if (!isAscii(outcome) || !isAscii(stop)) return defer("scope Unicode brief");
-  if ([outcome, stop].some((value) => value.trim() === "" || !isPrintable(value)))
+  if ([outcome, stop].some((value) => value.trim() === "" || !pyIsPrintable(value)))
     return handled(1, [
       "action: pass a one-line --outcome and --stop criterion for the implementation brief",
     ]);
-  if (custom || fields.has("Tick")) return defer("scope custom brief options");
-  const tag = fields.get("Owner-language");
-  if (tag !== undefined && !language.test(tag)) return defer("scope invalid owner language");
+  const owner = ownerLanguage(config, fields.get("Owner-language"));
+  const raw = fields.get("Tick");
+  const tick = raw === undefined ? undefined : typed("Tick", raw)?.[0];
+  if (tick && [...tick.keys()].some((key) => key !== "interval_minutes"))
+    return defer("scope custom brief options");
+  const local = preference(config, "tick");
+  const minutes = preference(config, "tick.interval_minutes");
+  const fallback =
+    positive(minutes) && local instanceof Map && !isWholeDecimal(local, "interval_minutes")
+      ? minutes
+      : 30;
+  const interval = tick?.get("interval_minutes");
   const implement = fields.get("Implement");
   const review = fields.get("Review");
   return handled(0, [
     `Outcome: ${outcome.trim()}`,
     `Stop criterion: ${stop.trim()}`,
-    `OWNER_LANGUAGE: ${fields.get("Owner-language") ?? "the owner's message language"}`,
+    `OWNER_LANGUAGE: ${owner}`,
     ...(implement === undefined || implement === "" ? [] : [`Implement: ${implement}`]),
     "Review: return the committed range, effective author setting and verification evidence",
     ...(review === undefined || review === "" ? [] : [`Review policy: ${review}`]),
-    "Supervision: handle completion in the delivery turn; tick every 30 min if needed",
+    `Supervision: handle completion in the delivery turn; tick every ${positive(interval) ? interval : fallback} min if needed`,
     "action: select --role implementer and dispatch the worker with this brief",
   ]);
 }
@@ -43,14 +62,11 @@ function taskAssets(a: Row, ctx: ScopeCommandContext) {
     ctx.cwd,
     named(a.assets) ?? assetsPath(ctx.env, ctx.home ?? ctx.env.HOME ?? ""),
   );
-  return readAssetsFile(path).map;
+  return readAssetsFile(path, true).map;
 }
 
-function customBrief(config: ReturnType<typeof taskAssets>): boolean {
-  return (
-    preference(config, "owner_language") !== undefined || preference(config, "tick") !== undefined
-  );
-}
+const positive = (v: unknown): v is number =>
+  typeof v === "number" && Number.isInteger(v) && v > 0 && v < 2 ** 31;
 
 export function routeTask(
   a: Row,
@@ -58,7 +74,8 @@ export function routeTask(
   ctx: ScopeCommandContext,
 ): CommandResult | undefined {
   if (a.task === null) return undefined;
-  if (a.role === null || a.risk === null) return defer("scope --task needs Python");
+  if (a.role === null || a.risk === null)
+    return handled(1, ["action: pass --role and --risk with --task"]);
   if (a.task !== "implementation" || a.role !== "orchestrator" || a.risk !== "high")
     return undefined;
   return highRisk(a, root, ctx);
@@ -70,17 +87,24 @@ function highRisk(a: Row, root: string, ctx: ScopeCommandContext): CommandResult
     const policy = selectedPolicy(top, false, { ...ctx.env })[1];
     const raw = policy.fields.get("Surface");
     const surface = raw === undefined ? undefined : typed("Surface", raw);
-    if (policy.invalidFields.has("Surface") || (raw !== undefined && !surface))
-      return defer("scope invalid Surface policy");
-    if (surface && [...surface[0].keys()].some((key) => key !== "delegate_high_risk"))
-      return defer("scope Surface sibling options");
     const config = taskAssets(a, ctx);
+    if (
+      policy.invalidFields.has("Surface") ||
+      (raw !== undefined && !surface) ||
+      (surface &&
+        Array.from(surface[0]).some(([key, value]) =>
+          key.startsWith("orchestrator_min_") ? !positive(value) : typeof value !== "boolean",
+        ))
+    )
+      return handled(1, ["action: repair the repository's surface policy and rerun scope"]);
     const setting = surface?.[0].get("delegate_high_risk");
-    if (setting !== undefined && typeof setting !== "boolean")
-      return defer("scope invalid Surface option");
-    if ((setting ?? preference(config, "surface.delegate_high_risk")) !== true) return undefined;
+    const delegate =
+      typeof setting === "boolean"
+        ? setting
+        : preference(config, "surface.delegate_high_risk") === true;
+    if (!delegate) return undefined;
     if (policy.invalidFields.size > 0) return defer("scope invalid brief policy");
-    return brief(a, policy.fields, customBrief(config));
+    return brief(a, policy.fields, config);
   } catch {
     return defer("scope task policy unavailable");
   }
