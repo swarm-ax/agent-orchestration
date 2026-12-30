@@ -147,37 +147,82 @@ void test("only the current unjudged batch can commit a verdict before cancellat
   const first = early();
   const second = early("typescript");
   const { failedSuite: _suite, ...full } = first;
+  const defect = (name: string, step = "Run check"): Job => ({
+    name,
+    conclusion: "failure",
+    html_url: "https://github.test/job",
+    steps: [{ name: step, conclusion: "failure" }],
+    notes: [],
+    annotationsUnavailable: false,
+  });
+  const depsOf = (jobs: Job[]) => ({
+    now: () => 0,
+    actions: { run: () => Promise.resolve(undefined), badJobs: () => Promise.resolve(jobs) },
+  });
+  const defectDeps = depsOf([
+    defect("engine-build / build", "Build the targets of this leg"),
+    defect("typescript / check"),
+  ]);
   const error = new Error("could not persist verdict");
   const judge = () => Promise.resolve(["recorded verdict"]);
   const never = () => assert.fail("duplicate verdict");
   await assert.rejects(
-    finalizeFailedBatch(wal, first, "land/batch-", () => Promise.reject(error)),
+    finalizeFailedBatch(wal, first, "land/batch-", defectDeps, () => Promise.reject(error)),
     error,
   );
-  assert.deepEqual(await finalizeFailedBatch(wal, first, "land/batch-", judge), {
+  assert.deepEqual(await finalizeFailedBatch(wal, first, "land/batch-", defectDeps, judge), {
     lines: ["recorded verdict"],
     cancel: true,
   });
-  assert.equal((await finalizeFailedBatch(wal, full, "land/batch-", judge)).cancel, false);
+  assert.equal(
+    (await finalizeFailedBatch(wal, full, "land/batch-", defectDeps, judge)).cancel,
+    false,
+  );
   for (const state of [null, { ...wal, validationRunId: 10 }, { ...wal, infraRetries: 1 }]) {
     for (const input of [first, second, full]) {
-      assert.equal((await finalizeFailedBatch(state, input, "land/batch-", never)).cancel, false);
+      assert.equal(
+        (await finalizeFailedBatch(state, input, "land/batch-", defectDeps, never)).cancel,
+        false,
+      );
     }
   }
   const retry = { ...wal, infraRetries: 1 };
   assert.equal(
-    (await finalizeFailedBatch(retry, early("typescript", "2"), "land/batch-", judge)).cancel,
+    (await finalizeFailedBatch(retry, early("typescript", "2"), "land/batch-", defectDeps, judge))
+      .cancel,
     true,
   );
   const backoff = { ...retry, notBeforeMs: 1 };
   assert.equal(
-    (await finalizeFailedBatch(backoff, early("typescript", "2"), "land/batch-", never)).cancel,
+    (await finalizeFailedBatch(backoff, early("typescript", "2"), "land/batch-", defectDeps, never))
+      .cancel,
     false,
   );
   assert.equal(
-    (await finalizeFailedBatch(retry, early("typescript", "3"), "land/batch-", never)).cancel,
+    (await finalizeFailedBatch(retry, early("typescript", "3"), "land/batch-", defectDeps, never))
+      .cancel,
     false,
   );
+  const exit137 = {
+    ...defect("typescript / check"),
+    notes: ["Process completed with exit code 137."],
+  };
+  const lost = { ...defect("typescript / check"), notes: ["The runner lost communication."] };
+  for (const [state, input, jobs] of [
+    [wal, second, [exit137]],
+    [wal, second, [lost]],
+    [retry, early("typescript", "2"), [exit137]],
+  ] as const) {
+    const outcome = await finalizeFailedBatch(
+      state,
+      input,
+      "land/batch-",
+      depsOf([...jobs]),
+      never,
+    );
+    assert.equal(outcome.cancel, false);
+    assert.match(outcome.lines[0] ?? "", /deferring to the final judge/u);
+  }
 });
 
 void test("rejects every mode but shadow and every unsafe input", () => {

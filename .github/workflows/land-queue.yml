@@ -169,6 +169,7 @@ jobs:
     steps: &early-verdict
       - *checkout
       - *node
+      # No *pnpm/*install: early hooks never seal, so the lockfile parser is not loaded here.
       - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         id: app
         with:

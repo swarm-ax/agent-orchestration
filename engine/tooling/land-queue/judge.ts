@@ -67,6 +67,7 @@ export async function finalizeFailedBatch(
   stored: QueueWal | null,
   input: Input,
   prefix: "land/batch-" | "land/shadow-",
+  deps: Pick<Deps, "actions" | "now">,
   finalize: () => Promise<string[]>,
 ): Promise<{ lines: string[]; cancel: boolean }> {
   const { batchId, candidateSha, runId, runAttempt, failedSuite } = input;
@@ -90,8 +91,16 @@ export async function finalizeFailedBatch(
     (runAttempt === expectedAttempt && (wal.notBeforeMs ?? 0) > 0)
   )
     return { lines: [`batch ${batchId} already judged in attempt ${runAttempt}`], cancel: false };
-  if (failedSuite !== undefined && runAttempt !== expectedAttempt)
-    return { lines: ["manual rerun: the final judge will use all suite results"], cancel: false };
+  if (failedSuite !== undefined) {
+    if (runAttempt !== expectedAttempt)
+      return { lines: ["manual rerun: the final judge will use all suite results"], cancel: false };
+    const { decision } = await judge(deps, wal, input);
+    if (decision.action !== "bisect" && decision.action !== "eject") {
+      const detail =
+        decision.action === "pass" ? "pass" : `${decision.action} (${decision.failureClass})`;
+      return { lines: [`${failedSuite}: ${detail}; deferring to the final judge`], cancel: false };
+    }
+  }
   return { lines: await finalize(), cancel: failedSuite !== undefined };
 }
 

@@ -357,7 +357,7 @@ async function main(env: NodeJS.ProcessEnv, secrets: string[], basic: string) {
     const red = Object.values(input.results).some((r) => r === "failure" || r === "cancelled");
     if (!red) return { lines: await run(), cancel: false };
     const prefix = mode === "live" ? LIVE : SHADOW;
-    return finalizeFailedBatch(state.readWal(deps.repo, REMOTE).wal, input, prefix, run);
+    return finalizeFailedBatch(state.readWal(deps.repo, REMOTE).wal, input, prefix, deps, run);
   };
   const { outputs, lines, cancel } =
     input.command === "plan"
