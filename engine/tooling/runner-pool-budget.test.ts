@@ -104,7 +104,7 @@ void test("the budget never takes the lane past the fair share", () => {
   assert.equal(selectQueueProcessShards(QUEUE_WEIGHT, budget(25, 40)), 3);
 });
 
-void test("two simultaneous selectors stay inside the fair share", () => {
+void test("two simultaneous selectors stay inside the pool share for any peer demand", () => {
   for (const [otherJobs, expected] of [
     [17, 6],
     [19, 5],
@@ -114,11 +114,20 @@ void test("two simultaneous selectors stay inside the fair share", () => {
   ] as const) {
     assert.equal(budget(otherJobs + 1, 40), expected);
   }
-  for (let otherJobs = 0; otherJobs <= FAIR_SHARE - 4; otherJobs++) {
-    // Each selector excludes its own job and sees the other one.
-    const shards = budget(otherJobs + 1, 40);
-    assert.ok(otherJobs + 2 * shards <= FAIR_SHARE, `otherJobs=${otherJobs} shards=${shards}`);
+  const usable = config.poolCapacity - config.burstReserve;
+  for (let peerDemand = 0; peerDemand <= 40; peerDemand++) {
+    const share = Math.max(FAIR_SHARE, usable - peerDemand);
+    for (let otherJobs = 0; otherJobs <= share - 4; otherJobs++) {
+      // Each selector excludes its own job and sees the other one.
+      const shards = budget(otherJobs + 1, peerDemand);
+      assert.ok(
+        otherJobs + 2 * shards <= share,
+        `peerDemand=${peerDemand} otherJobs=${otherJobs} shards=${shards}`,
+      );
+    }
   }
+  assert.equal(budget(40, 0), 5);
+  assert.equal(budget(2 * FIXED_LANE_JOBS, 0), MAX_QUEUE_SHARDS);
   assert.equal(budget(20, 0), MAX_QUEUE_SHARDS);
 });
 
