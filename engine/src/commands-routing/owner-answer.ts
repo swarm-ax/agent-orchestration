@@ -62,6 +62,14 @@ function legacyIds(layout: Layout): Map<Row, string> {
   return ids;
 }
 
+function uniqueRows(layout: Layout): Row[] {
+  const legacy = layout.columns.has("id") ? undefined : legacyIds(layout);
+  const id = (row: Row): string => legacy?.get(row) ?? row.id;
+  const counts = new Map<string, number>();
+  for (const row of layout.rows) counts.set(id(row), (counts.get(id(row)) ?? 0) + 1);
+  return layout.rows.filter((row) => row.wide && counts.get(id(row)) === 1);
+}
+
 function entries(text: string, options: Options, literal: string | undefined): Entry[] {
   if (literal !== undefined && !mayContain(text, literal)) return [];
   const plan = scanPlanText(text, literal !== undefined);
@@ -71,15 +79,8 @@ function entries(text: string, options: Options, literal: string | undefined): E
   const repo = literal === undefined ? planRepo(plan, options.repo) : undefined;
   const extra = extraColumns(layout);
   const closed = isClosed(plan);
-  const legacy = layout.columns.has("id") ? undefined : legacyIds(layout);
-  const ids = new Map<string, number>();
-  for (const row of layout.rows) {
-    const id = legacy?.get(row) ?? row.id;
-    ids.set(id, (ids.get(id) ?? 0) + 1);
-  }
   const result: Entry[] = [];
-  for (const row of layout.rows) {
-    if (!row.wide || ids.get(legacy?.get(row) ?? row.id) !== 1) continue;
+  for (const row of uniqueRows(layout)) {
     const ref = cellOf(row, layout.columns, "ref");
     if (literal !== undefined) {
       if (ref !== literal) continue;
