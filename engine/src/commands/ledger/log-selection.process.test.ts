@@ -1,6 +1,6 @@
 // `log` for a select that carries a rubric, an implementer `--run-id` and an outcome that names a
 // failure: the same exit code, stdout, stderr and ledger bytes as the real orch.py. A `d` case defers.
-import { close, ledger, NO_CORE, pick, row } from "./builders.process.test.ts";
+import { close, ledger, NO_CORE, NOW, pick, row } from "./builders.process.test.ts";
 import { args, c, checkout, d, fin, runCases, rx, sel, type Case } from "./harness.process.test.ts";
 
 const RUBRIC = {
@@ -62,8 +62,8 @@ const cases: Case[] = [
   d("select with an empty run id", [args({}, ...run(""))]),
   c("select by a reviewer with a run id", [sel({}, ...run("r1"))]),
   c("complete with a run id", [fin({ role: null }, ...at, ...run("r1"))]),
-  d("friction with a run id", [
-    ["log", "--event", "friction", "--ref", "item-1", "--note", "n", ...run("r1")],
+  c("friction with a run id derives the repository", [
+    ["log", "--event", "friction", "--ref", "item-1", "--note", "n", "--now", NOW, ...run("r1")],
   ]),
 
   ...["quota", "failed", "stall"].flatMap((name) => [
