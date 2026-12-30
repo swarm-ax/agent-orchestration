@@ -12,7 +12,6 @@ import {
   type PolicyRead,
 } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { shown } from "../../supervision/text.ts";
 import { aliasRepo, repoKey, validRepoName, type Aliases } from "../landing/identity.ts";
 import { fromCwd, readBounded } from "../ops/files.ts";
 import { expandUser, pyJoin, pyNormpath } from "../shared/paths.ts";
@@ -25,9 +24,6 @@ export type Where = {
   env: Readonly<Record<string, string | undefined>>;
   keepGitEnv?: readonly string[];
 };
-/** _shown limits the message only. Ledger keys always retain the full name. */
-export const shownRepo = (name: string): string => shown(name, 80);
-
 type Alias = Aliases | ((name: string) => string);
 export type LogCheckout = { root: Where; input: Where };
 

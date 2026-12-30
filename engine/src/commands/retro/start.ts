@@ -17,8 +17,8 @@ import {
   type Target,
 } from "../ledger/common.ts";
 import { logAssets } from "../ledger/log-assets.ts";
-import { explicitRepo, shownRepo } from "../ledger/log-repo.ts";
-import { rowLine } from "../ledger/note.ts";
+import { explicitRepo } from "../ledger/log-repo.ts";
+import { rowLine, shownRepo } from "../ledger/note.ts";
 import { deferOnUnsafeLock, holdingLockDb } from "../shared/lock-db.ts";
 import { guarded, handled, type CommandResult } from "../shared/result.ts";
 import { retroArgs } from "./start-args.ts";

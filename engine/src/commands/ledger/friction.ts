@@ -19,11 +19,10 @@ import {
   explicitRepo,
   logCheckoutRepo,
   logNoteRepo,
-  shownRepo,
   type LogCheckout,
   type Where,
 } from "./log-repo.ts";
-import { cleanNote, rowLine } from "./note.ts";
+import { cleanNote, rowLine, shownRepo } from "./note.ts";
 
 const ISSUE_REPO = String.raw`[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+`;
 const ISSUE_NUMBER = String.raw`[1-9][0-9]{0,9}`;
