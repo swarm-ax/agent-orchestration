@@ -1,16 +1,19 @@
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
-import { isStandardTier } from "../../commands-dispatch/verdict-settings.ts";
-import { gitEnv, loadPolicy, runGit, type YamlMap, type YamlValue } from "../../core/entry.ts";
-import { spawnTextExec } from "../../core/git-text.ts";
-import { strip } from "../../core/yaml.ts";
-import { inferProbe, providerQuirk, UNPROVEN } from "../../host/quirks.ts";
+import {
+  gitEnv,
+  loadPolicy,
+  runGit,
+  spawnTextExec,
+  type YamlMap,
+  type YamlValue,
+} from "../../core/entry.ts";
+import { inferProbe, UNPROVEN } from "../../host/quirks.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { casefold } from "../../plan-catalog/states.ts";
 import { deferNow } from "../selection/types.ts";
-import { configuredCodexTier } from "./check-codex-config.ts";
-import type { DefaultTier } from "./check-tier-report.ts";
+import { codexDefault } from "./check-codex-config.ts";
+import { tierReport, type DefaultTier } from "./check-tier-report.ts";
 import { fromCwd, readIfPresent } from "./files.ts";
 import type { OpsContext } from "./result.ts";
 
@@ -24,7 +27,6 @@ const phrase = pythonRegex(String.raw`^class: *[A-Za-z0-9_ -]+\Z`);
 const source = pythonRegex(String.raw`^source: *(.*)\Z`);
 const skip = pythonRegex(String.raw`^[A-Za-z0-9_./ -]+->(.*)\Z`);
 const unbracketed = pythonRegex(String.raw`^[^\[]*\Z`);
-const tier = pythonRegex(String.raw`^\s*service_tier\s*=\s*"([^"]+)"\s*$`);
 const ghVersion = pythonRegex(String.raw`gh version (\d+)\.(\d+)(?:\.(\d+))?[^\s]*`);
 
 function fields(value: unknown): Record<string, unknown> | undefined {
@@ -150,42 +152,6 @@ const ACCOUNTS = {
   codex: ["codex_home", "CODEX_HOME", "~/.codex", "config.toml"],
 } as const;
 
-function codexDefault(
-  path: string,
-  provider: string,
-  pool: YamlMap | undefined,
-  catalog: YamlMap,
-): DefaultTier | undefined {
-  const found = readIfPresent(path, MAX);
-  if (found === undefined) return undefined;
-  const setting = configuredCodexTier(found);
-  if (setting === undefined) return undefined;
-  const configured = providerQuirk(
-    catalog,
-    pool,
-    provider,
-    provider,
-    "standard_service_tiers",
-    "codex",
-  );
-  if (configured === UNPROVEN) return deferNow("host report");
-  if (setting === "unmodeled") {
-    const standard = found
-      .split("\n")
-      .filter((row) => row.includes("service_tier") || row.includes("\\u"))
-      .every((row) => {
-        const match = tier.exec(row);
-        return match?.[1] !== undefined && isStandardTier(match[1], configured);
-      });
-    return standard ? undefined : deferNow("host report");
-  }
-  const value = casefold(strip(setting.tier));
-  const names = Array.isArray(configured) ? configured : ["default", "standard", "auto"];
-  return value === "" || names.some((name) => typeof name === "string" && casefold(name) === value)
-    ? undefined
-    : { provider, path, ...setting };
-}
-
 /** `os.path.realpath`: a missing tail keeps its spelling under the resolved parent. */
 function realPath(path: string): string {
   if (existsSync(path)) return realpathSync(path);
@@ -195,19 +161,19 @@ function realPath(path: string): string {
   return parent === path ? path : join(realPath(parent), basename(path));
 }
 
-export function accountDefaults(
+function accountDefaults(
   ctx: OpsContext,
   providers: YamlValue,
   catalog: YamlMap,
-): DefaultTier[] {
+): DefaultTier[] | null {
   const seen = new Set<string>();
   const claude = new Set([homePath(ctx, set(ctx.env.CLAUDE_CONFIG_DIR) ?? "~/.claude")]);
   const codex: { path: string; provider: string; pool: YamlMap | undefined }[] = [];
   for (const provider of Array.isArray(providers) ? providers : []) {
-    if (!(provider instanceof Map)) return deferNow("host report");
+    if (!(provider instanceof Map)) return null;
     const id = str(provider.get("id"));
     const probe = inferProbe(provider, id);
-    if (probe === UNPROVEN) return deferNow("host report");
+    if (probe === UNPROVEN) return null;
     if (!(probe instanceof Map)) continue;
     const kind = str(probe.get("kind"));
     let found = kind;
@@ -222,19 +188,19 @@ export function accountDefaults(
       else codex.push({ path: join(path, file), provider: id, pool: provider });
       found = `${kind}:${realPath(path)}`;
     }
-    if (seen.has(found)) return deferNow("host report");
+    if (seen.has(found)) return null;
     seen.add(found);
   }
   for (const home of claude) {
     const found = readIfPresent(join(home, ACCOUNTS.claude[3]), MAX);
     if (found === undefined) continue;
     const settings = parsed(found);
-    if (settings === undefined || settings.fastMode === true) return deferNow("host report");
+    if (settings === undefined || settings.fastMode === true) return null;
   }
   if (codex.length === 0) {
     const home = homePath(ctx, set(ctx.env.CODEX_HOME) ?? "~/.codex");
     const pool = Array.isArray(providers)
-      ? providers.find((row) => row instanceof Map && casefold(str(row.get("id"))) === "codex")
+      ? providers.find((row) => row instanceof Map && str(row.get("id")).toLowerCase() === "codex")
       : undefined;
     codex.push({
       path: join(home, ACCOUNTS.codex[3]),
@@ -242,10 +208,24 @@ export function accountDefaults(
       pool: pool instanceof Map ? pool : undefined,
     });
   }
-  return codex.flatMap(({ path, provider, pool }) => {
+  const defaults: DefaultTier[] = [];
+  for (const { path, provider, pool } of codex) {
     const setting = codexDefault(path, provider, pool, catalog);
-    return setting === undefined ? [] : [setting];
-  });
+    if (setting === null) return null;
+    if (setting !== undefined) defaults.push(setting);
+  }
+  return defaults;
+}
+
+export function accountTierReport(
+  ctx: OpsContext,
+  assets: YamlMap,
+  catalog: YamlMap,
+  now: number,
+  full: boolean,
+): ReturnType<typeof tierReport> {
+  const defaults = accountDefaults(ctx, assets.get("providers") ?? [], catalog);
+  return defaults === null ? undefined : tierReport(defaults, assets, now, full);
 }
 
 const STAMP = pythonRegex(String.raw`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,6})?(Z|\+00:00)\Z`);

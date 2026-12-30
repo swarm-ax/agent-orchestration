@@ -8,19 +8,18 @@ import { effectiveAssets } from "../../host/harness-view.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { casefold } from "../../plan-catalog/states.ts";
 import { approvalExpiry } from "../../reviewer-selection/quota.ts";
-import { deferNow } from "../selection/types.ts";
 
 const unprintable = pythonRegex(String.raw`[\p{C}\p{Zl}\p{Zp}]|(?! )\p{Zs}`);
 
 function shown(value: string, limit: number): string {
-  const chars = [...value];
+  const chars = Array.from(value);
   return chars.length <= limit ? value : chars.slice(0, limit - 1).join("") + "…";
 }
 
 function asciiBody(value: string): string {
   const quote = value.includes("'") && !value.includes('"') ? '"' : "'";
   const escapes: Record<string, string> = { "\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t" };
-  return [...value]
+  return Array.from(value)
     .map((char) => {
       if (char === quote) return "\\" + char;
       const code = char.codePointAt(0) ?? 0;
@@ -60,7 +59,7 @@ function grantsFor(
   provider: string,
   now: number,
   canonical: (id: string) => string,
-): Grant[] {
+): Grant[] | undefined {
   const approvals = preference(assets, "approved_fast");
   const pool = canonical(provider);
   const grants: Grant[] = [];
@@ -69,16 +68,17 @@ function grantsFor(
     if (typeof target !== "string" || canonical(target) !== pool) continue;
     const when = entry instanceof Map ? entry.get("when") : undefined;
     const until = entry instanceof Map ? entry.get("until") : undefined;
-    const at = approvalExpiry(until);
+    const date = typeof until === "string" ? until : undefined;
+    const at = approvalExpiry(date);
     const active = until === undefined || (at !== undefined && now < at);
     if (active && when instanceof Map && when.size === 1 && when.has("min_headroom"))
-      deferNow("host report");
+      return undefined;
     grants.push({
       tier: entry instanceof Map && entry.get("tier") === "ultrafast" ? 2 : 1,
       timed: until !== undefined,
       active: active && (!(when instanceof Map) || when.size === 0),
       at: at ?? 0,
-      expiry: at === undefined ? "" : isoformat(String(until)),
+      expiry: at === undefined || date === undefined ? "" : isoformat(date),
     });
   }
   return grants;
@@ -95,10 +95,10 @@ export function tierReport(
   assets: YamlMap,
   now: number,
   full: boolean,
-): { notes: string[]; actions: string[] } {
+): { notes: string[]; actions: string[] } | undefined {
   if (defaults.length === 0) return { notes: [], actions: [] };
   const view = effectiveAssets(assets, undefined);
-  const { canonicalProvider } = view;
+  const canonicalProvider = (id: string) => view.canonicalProvider(id);
   const rows = view.assets.get("providers");
   const notes = new Set<string>();
   const actions = new Set<string>();
@@ -108,12 +108,13 @@ export function tierReport(
       : undefined;
     const standing = pool instanceof Map && pool.get("service_tier") === "fast" ? 1 : 0;
     const grants = grantsFor(assets, provider, now, canonicalProvider);
+    if (grants === undefined) return undefined;
     let expiry: Grant | undefined;
     for (const grant of grants)
       if (grant.expiry !== "" && (expiry === undefined || grant.at > expiry.at)) expiry = grant;
     const label = shown(provider, 70);
     const quoted = shellQuote(unprintable.test(path) ? asciiBody(path) : path);
-    const location = [...quoted].length > 140 ? `<${basename(path)} for ${label}>` : quoted;
+    const location = Array.from(quoted).length > 140 ? `<${basename(path)} for ${label}>` : quoted;
     const need = rank(tier);
     if (
       need > 0 &&
