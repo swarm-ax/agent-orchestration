@@ -389,10 +389,20 @@ function warnStaleOverride(warnings: readonly string[], options: WireOptions): v
     write(options.stderr, process.stderr, `warning: ${WORKTREES_OVERRIDE}\n`);
 }
 
-async function withoutPython(argv: readonly string[], options: WireOptions): Promise<number> {
+function policyInvocation(argv: readonly string[]): { argv: readonly string[]; harness?: string } {
+  const [flag, value, command] = argv;
+  if (flag?.startsWith("--harness=") === true && value === "policy")
+    return { argv: argv.slice(1), harness: flag.slice("--harness=".length) };
+  if (flag === "--harness" && value !== undefined && !value.startsWith("-") && command === "policy")
+    return { argv: argv.slice(2), harness: value };
+  return { argv };
+}
+
+async function withoutPython(original: readonly string[], options: WireOptions): Promise<number> {
+  const { argv, harness } = policyInvocation(original);
   const env = options.env ?? process.env;
   const cwd = options.cwd ?? process.cwd();
-  const encoding = encodingProblem(argv, env);
+  const encoding = encodingProblem(original, env);
   if (encoding !== undefined) return refuse(options, encoding);
   if (env.AO_ENGINE === "python") return refuse(options, pythonRefusal(options));
   const help = helpWithoutPython(argv);
@@ -404,6 +414,7 @@ async function withoutPython(argv: readonly string[], options: WireOptions): Pro
   const loaded = wireAssets(path, options.read ?? readFile);
   if ("error" in loaded) return refuse(options, loaded.error);
   const route = routeContext(loaded.assets, env, options);
+  if (harness !== undefined) route.policyHarness = harness;
   const chosen = routeCommand(argv[0] ?? "", route);
   warnStaleOverride(chosen.warnings, options);
   if (chosen.runtime === "unavailable") return refuse(options, chosen.reason);
