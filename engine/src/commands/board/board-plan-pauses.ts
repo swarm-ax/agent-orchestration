@@ -1,6 +1,6 @@
 import { isIPv6 } from "node:net";
 
-import { printable, pyPrintable } from "../../host/text.ts";
+import { printable, pyPlanPrintable, pyPrintable } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import {
   forgeRefNumber,
@@ -34,7 +34,7 @@ export function boardPauseView(
   locale: Readonly<Record<string, string | undefined>>,
 ): PauseView {
   if (use === "backlog") {
-    if (!pyPrintable(text.replace(PLAN_LAYOUT, ""))) deferNow("plan text needs Python");
+    if (!pyPlanPrintable(text.replace(PLAN_LAYOUT, ""))) deferNow("plan text needs Python");
     printable(text, locale);
   }
   let view: PauseView;
@@ -44,7 +44,8 @@ export function boardPauseView(
     return deferNow("pause state needs Python");
   }
   // A JSON escape can introduce a character absent from the literal plan text.
-  if (view.keys.some((key) => !pyPrintable(key))) deferNow("plan text needs Python");
+  const keyPrintable = use === "backlog" ? pyPlanPrintable : pyPrintable;
+  if (view.keys.some((key) => !keyPrintable(key))) deferNow("plan text needs Python");
   if (use === "backlog") for (const key of view.keys) printable(key, locale);
   return view;
 }
