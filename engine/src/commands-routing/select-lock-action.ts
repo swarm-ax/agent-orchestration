@@ -1,4 +1,4 @@
-import { lstatSync } from "node:fs";
+import { closeSync, constants, lstatSync, openSync, readSync } from "node:fs";
 
 import { quoteSingleLine } from "../commands/assets/lock.ts";
 import { readBounded, textOf } from "../commands/ops/files.ts";
@@ -11,6 +11,23 @@ function procText(path: string, max = 4096): string | undefined {
   return textOf(readBounded(path, max), max)?.trim();
 }
 
+export function readLockTable(path: string): string | undefined {
+  const max = 1 << 20;
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const bytes = Buffer.alloc(max);
+    let offset = 0;
+    while (offset < max) {
+      const count = readSync(fd, bytes, offset, max - offset, null);
+      if (count === 0) break;
+      offset += count;
+    }
+    return textOf(bytes.subarray(0, offset), max);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /** procfs identifies the writer by device and inode. Its lock table carries no acquisition time. */
 function holder(path: string): string {
   if (process.platform !== "linux") return "";
@@ -21,7 +38,7 @@ function holder(path: string): string {
     const minor = (dev & 0xffn) | ((dev >> 12n) & 0xffffff00n);
     const hex = (value: bigint) => value.toString(16).padStart(2, "0");
     const device = `${hex(major)}:${hex(minor)}:${info.ino}`;
-    const entries = procText("/proc/locks", 1 << 20)?.split("\n") ?? [];
+    const entries = readLockTable("/proc/locks")?.split("\n") ?? [];
     for (const entry of entries) {
       const [, , , mode, id, key] = entry.trim().split(SPACES);
       const pid = Number(id);

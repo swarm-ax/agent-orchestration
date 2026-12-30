@@ -15,7 +15,9 @@ import {
   finishLedgerFailure,
   ledgerAccessFailed,
   RESTORE_LEDGER,
+  SelectLedgerAccessFailure,
   verifyUnderReviewsLock,
+  writableLedger,
 } from "./record-write.ts";
 import { selectInvalidates, type SelectTailContext } from "./select-tail.ts";
 import { conflictDefer, deferNow, lockBudget, mustSurface, type RoutingEnv } from "./types.ts";
@@ -74,7 +76,14 @@ function write(
     capMarks: pick.capMarks,
     scopeShadowed: call.range?.scopeShadowed === true,
   };
-  const gatesIndex = requireNoPendingGate(host.journal, ledger, call.ref, () => named(""));
+  const real = writableLedger(ledger);
+  const gatesIndex = requireNoPendingGate(
+    host.journal,
+    ledger,
+    call.ref,
+    () => named(""),
+    real + ".gates.json",
+  );
   const row =
     runId === undefined
       ? floorRow(call, stamp)
@@ -131,7 +140,7 @@ export function recordSelection(
     return write(call, host, pick, env, context);
   } catch (error) {
     if (mustSurface(error)) throw error;
-    if (ledgerAccessFailed(error)) return { action: RESTORE_LEDGER, failed: true };
+    if (error instanceof SelectLedgerAccessFailure) return { action: RESTORE_LEDGER, failed: true };
     return deferNow(error instanceof Error ? error.message : "the record needs Python");
   }
 }

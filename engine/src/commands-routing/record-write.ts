@@ -18,6 +18,8 @@ export {
   finishLedgerFailure,
   ledgerAccessFailed,
   RESTORE_LEDGER,
+  SelectLedgerAccessFailure,
+  writableLedger,
 } from "./select-lock-preflight.ts";
 
 export type Target = {

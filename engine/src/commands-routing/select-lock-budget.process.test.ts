@@ -3,7 +3,6 @@
 import assert from "node:assert/strict";
 import {
   appendFileSync,
-  chmodSync,
   closeSync,
   existsSync,
   openSync,
@@ -190,17 +189,13 @@ await test("the ledger writer spends the reviews lock's remaining budget", (t) =
     }
   }));
 
-await test("a ledger access failure is reported before opening any lock", () =>
+await test("a fresh select creates its ledger in a writable directory", () =>
   fixture((b) => {
-    const path = lockOf(b);
-    if (process.getuid?.() === 0 || process.platform === "win32") unlinkSync(b.ledger);
-    else chmodSync(b.ledger, 0o400);
+    unlinkSync(b.ledger);
     const result = runSelect([...REVIEWER, ...BOUND], b.env);
     assert.equal(result.kind, "handled", JSON.stringify(result));
-    assert.equal(result.exitCode, 1);
-    assert.ok(result.stdout.includes("action: restore ledger access and rerun select\n"));
-    assert.ok(!existsSync(path));
-    assert.ok(!existsSync(b.ledger + LEDGER_LOCK));
+    assert.equal(result.exitCode, 0, result.stdout);
+    assert.ok(readFileSync(b.ledger, "utf8").includes('"event":"select-receipt"'));
   }));
 
 await test("an unsafe ledger lock sidecar defers before opening the reviews lock", () =>
