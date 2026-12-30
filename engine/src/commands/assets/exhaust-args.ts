@@ -25,6 +25,11 @@ function providerArg(pos: string[]): string {
   return p;
 }
 
+function setSwitch(vals: Map<string, string>, key: string): void {
+  if (vals.has(key)) refuseExhaust();
+  vals.set(key, "true");
+}
+
 export function parseExhaustArgs(argv: readonly string[]): ExhaustArgs {
   const [vals, pos] = [new Map<string, string>(), [] as string[]];
   for (let i = 0; i < argv.length; i++) {
@@ -33,8 +38,7 @@ export function parseExhaustArgs(argv: readonly string[]): ExhaustArgs {
     const eq = t.indexOf("=");
     const k = eq >= 0 ? t.slice(0, eq) : t;
     if (eq < 0 && SWITCHES.has(k)) {
-      if (vals.has(k)) refuseExhaust();
-      vals.set(k, "true");
+      setSwitch(vals, k);
       continue;
     }
     if (!VF.has(k)) {
