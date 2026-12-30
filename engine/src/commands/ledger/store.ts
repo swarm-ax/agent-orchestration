@@ -267,7 +267,7 @@ function rotate(real: string, fd: number): number {
   const archive = `${real}.archive-${String(last + 1).padStart(16, "0")}`;
   markWrite(archive);
   renameSync(real, archive);
-  syncDirectory(dirname(real));
+  if (!syncDeferred()) syncDirectory(dirname(real));
   const next = openPlain(real);
   release(fd);
   return next;

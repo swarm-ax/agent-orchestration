@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import { join } from "node:path";
+import { syncBuiltinESMExports } from "node:module";
 import { test } from "node:test";
 
 import {
@@ -73,6 +73,7 @@ void test("error actions only for durable keyed mutations", () => {
 });
 
 void test("daemon syncs before success and on replay, off stays direct", async (t) => {
+  const baseAssets = read(assets);
   configure("on");
   const sync = fs.fsyncSync;
   const seen: number[] = [];
@@ -99,6 +100,8 @@ void test("daemon syncs before success and on replay, off stays direct", async (
     for (const path of [ledger, receipt(key), state])
       assert.ok(seen.includes(fs.statSync(path).ino));
   }
+  fs.writeFileSync(assets, baseAssets);
+  configure("off");
   seen.length = 0;
   fail = true;
   result(rpc(log(), false));
@@ -108,24 +111,31 @@ void test("daemon syncs before success and on replay, off stays direct", async (
 });
 
 void test("request assets cannot switch the daemon barrier in either order", (t) => {
-  const alternate = join(state, "other.yaml");
+  const alternate = `${state}/other.yaml`;
   configure("on", alternate);
   configure("off");
   const sync = t.mock.method(fs, "fsyncSync");
-  for (const durable of [true, false]) {
-    for (const selected of [
-      [assets, alternate],
-      [alternate, assets],
-    ]) {
-      for (const path of selected) {
-        sync.mock.resetCalls();
-        result(
-          rpc(request("log", [...flags, "--assets", path], path === assets ? "a" : "b"), durable),
-        );
-        assert.equal(sync.mock.callCount() > 0, durable);
-      }
+  for (const selected of [
+    [assets, alternate],
+    [alternate, assets],
+  ]) {
+    for (const path of selected) {
+      sync.mock.resetCalls();
+      result(rpc(request("log", [...flags, "--assets", path], path === assets ? "a" : "b"), true));
+      assert.equal(sync.mock.callCount() > 0, true);
     }
   }
+  sync.mock.resetCalls();
+  result(rpc(request("log", [...flags, "--assets", assets], "a"), false));
+  assert.equal(sync.mock.callCount(), 0);
+  assert.equal(
+    executeRpc(
+      Buffer.from(JSON.stringify(request("log", [...flags, "--assets", alternate], "b"))),
+      { cwd, env, umask: 0o077 },
+      { durable: false },
+    ),
+    undefined,
+  );
   assert.equal(effects(), 2);
 });
 
@@ -306,4 +316,154 @@ syncBuiltinESMExports();`;
     code: -32603,
     message: "Internal error",
   });
+});
+
+const fsyncEioHook = `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const sync = fs.fsyncSync;
+fs.fsyncSync = (fd) => {
+  const file = process.env.AO_FAIL_FSYNC;
+  if (file !== undefined && fs.existsSync(file)) {
+    const want = fs.statSync(file);
+    const got = fs.fstatSync(fd);
+    if (got.dev === want.dev && got.ino === want.ino)
+      throw Object.assign(new Error("EIO: i/o error, fsync"), { code: "EIO" });
+  }
+  return sync(fd);
+};
+syncBuiltinESMExports();`;
+
+function spawnWorker(args: string[], input: string, failPath?: string) {
+  const preload =
+    failPath === undefined
+      ? []
+      : ["--import", "data:text/javascript," + encodeURIComponent(fsyncEioHook)];
+  const cli = nodeArgs()[0] ?? "";
+  const extra = {
+    AO_ENGINE: "ts",
+    AO_NO_DAEMON: "1",
+    ...(failPath === undefined ? {} : { AO_FAIL_FSYNC: failPath }),
+  };
+  const run = spawnSync(process.execPath, [...preload, cli, ...args], {
+    ...options,
+    env: { ...env, ...extra },
+    input,
+    encoding: "utf8",
+  });
+  assert.equal(run.status, 0, run.stderr);
+  return JSON.parse(run.stdout) as {
+    status?: string;
+    result?: { status: number; stdout: string; stderr: string };
+    error?: { code: number; message: string };
+  };
+}
+
+function ledgerRows() {
+  return fs
+    .readdirSync(state)
+    .filter((name) => name === "ledger.jsonl" || name.startsWith("ledger.jsonl.archive-"))
+    .reduce((sum, name) => {
+      const text = read(`${state}/${name}`).trim();
+      return sum + (text === "" ? 0 : text.split("\n").length);
+    }, 0);
+}
+
+void test("durable rotation directory fsync EIO keeps complete receipt and replays once", () => {
+  fs.writeFileSync(
+    assets,
+    read(assets)
+      .replace("preferences:", "preferences:\n  daemon:\n    durability: on")
+      .replace("  ledger:", "  ledger:\n    rotate_bytes: 1"),
+  );
+  const before = ledgerRows();
+  const call = log("K_ROT");
+  const failed = spawnWorker(["--rpc-worker", "--durable"], frame(call), state);
+  assert.deepEqual(failed.error, {
+    code: -32000,
+    message:
+      "Command could not complete; check inputs and local state; action: restore storage access and retry with the same idempotency key",
+  });
+  assert.ok(fs.readdirSync(state).some((name) => name.startsWith("ledger.jsonl.archive-")));
+  assert.ok("result" in (JSON.parse(read(receipt("K_ROT"))) as Record<string, unknown>));
+  const replayed = spawnWorker(["--rpc-worker", "--durable"], frame(call));
+  assert.equal(replayed.result?.status, 0);
+  assert.equal(ledgerRows(), before + 1);
+});
+
+void test("pinned non-durable worker defers when selected or default assets enable durability", () => {
+  const alternate = `${state}/other.yaml`;
+  const baseAssets = read(assets);
+  configure("on", alternate);
+  configure("off");
+  const first = request("log", [...flags, "--assets", alternate], "K_ALT_ON");
+  assert.deepEqual(spawnWorker(["--rpc-worker", "--no-durable"], frame(first), ledger), {
+    status: "defer",
+  });
+  assert.equal(effects(), 0);
+  assert.equal(fs.existsSync(receipt("K_ALT_ON")), false);
+  fs.writeFileSync(assets, baseAssets);
+  configure("on");
+  configure("off", alternate);
+  for (const call of [
+    log("K_DEF_ON"),
+    request("log", [...flags, "--assets", alternate], "K_DEF_ON_ALT_OFF"),
+  ]) {
+    assert.deepEqual(spawnWorker(["--rpc-worker", "--no-durable"], frame(call), ledger), {
+      status: "defer",
+    });
+  }
+  assert.equal(effects(), 0);
+});
+
+void test("durable worker skips ledger fsync on unkeyed log while keyed log reports sync error", () => {
+  configure("on");
+  const unkeyed = {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "mutate",
+    params: { command: "log", argv: flags },
+  };
+  const plain = spawnWorker(["--rpc-worker", "--durable"], frame(unkeyed), ledger);
+  assert.ok(plain.result !== undefined);
+  assert.equal(plain.result.status, 0);
+  assert.equal(plain.result.stderr, "");
+  assert.equal(effects(), 1);
+  const keyed = spawnWorker(["--rpc-worker", "--durable"], frame(log("K_KEYED")), ledger);
+  assert.deepEqual(keyed.error, {
+    code: -32000,
+    message:
+      "Command could not complete; check inputs and local state; action: restore storage access and retry with the same idempotency key",
+  });
+});
+
+void test("deferredSync restores after durable writes and EIO so later direct writes still fsync", (t) => {
+  configure("on");
+  const sync = fs.fsyncSync;
+  const seen: number[] = [];
+  let fail = true;
+  t.mock.method(fs, "fsyncSync", (fd: number) => {
+    const ino = fs.fstatSync(fd).ino;
+    if (fail && ino === fs.statSync(ledger).ino)
+      throw Object.assign(new Error("EIO"), { code: "EIO" });
+    seen.push(ino);
+    sync(fd);
+  });
+  syncBuiltinESMExports();
+  try {
+    const unkeyed = {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "mutate",
+      params: { command: "log", argv: flags },
+    };
+    assert.ok(message(rpc(log("K_LEAK"), true)).includes("action: restore storage access"));
+    result(rpc(unkeyed, true));
+    fail = false;
+    seen.length = 0;
+    result(rpc(unkeyed, false));
+    assert.ok(seen.includes(fs.statSync(ledger).ino));
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
 });

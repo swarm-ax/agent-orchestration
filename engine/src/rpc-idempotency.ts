@@ -101,23 +101,24 @@ export function validFrictionPrefix(argv: string[], env: NodeJS.ProcessEnv): boo
   }
 }
 
-/** A daemon pins the barrier. Standalone RPC and CLI use the default assets, never --assets. */
+/** A durable daemon pins the barrier. Non-durable RPC defers on any `on` assets, matching base. */
 function syncsAlone(
   assets: string,
   fallback: string,
   pinned: boolean | undefined,
+  cli: boolean,
 ): boolean | undefined {
-  let durable = false;
-  for (const path of new Set([assets, fallback])) {
+  let durable = pinned === true;
+  for (const path of new Set([fallback, assets])) {
     if (!fs.existsSync(path)) continue;
     const info = fs.statSync(path);
     if (!info.isFile() || info.size > 1048576) return undefined;
-    if (path !== fallback || pinned !== undefined) continue;
+    if (durable || (cli && path !== fallback)) continue;
     const setting = durability(path);
-    if (setting === "on") durable = true;
+    if (pinned === undefined && path === fallback && setting === "on") durable = true;
     else if (setting !== "off") return undefined;
   }
-  return pinned ?? durable;
+  return durable;
 }
 
 const runSliceC: KeyedRun = (command, args, { cwd, env }) => {
@@ -153,7 +154,7 @@ export function keyedMutation(
     // The item handler sees the selected assets as its default and cannot carry
     // a different --assets path into the follow-up command saved in the receipt.
     if (command === "item" && assets !== fallback) return;
-    const durable = syncsAlone(assets, fallback, caller.durable);
+    const durable = syncsAlone(assets, fallback, caller.durable, cli !== undefined);
     if (durable === undefined) return;
     const root = join(dirname(physical(assets)), ".idempotency");
     const ledger = physical(

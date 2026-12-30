@@ -17,7 +17,7 @@ import {
   validKey,
 } from "./rpc-idempotency.ts";
 import * as slices from "./slice-router/entry.ts";
-import { resetWrite, writeGuard } from "./slice-router/wrote.ts";
+import { resetWrite, withSyncDeferred, writeGuard } from "./slice-router/wrote.ts";
 
 const sliceA = new Set<string>(slices.SLICE_A_COMMANDS);
 const readOnly = new Set(["severity", "classify", "surface", "history", "plan-check", "backlog"]);
@@ -99,7 +99,10 @@ function invoke(
       : slices.dispatchSliceC;
   resetWrite();
   try {
-    const result = handler(command, argv, { cwd: caller.cwd, route });
+    const result =
+      caller.durable === true
+        ? withSyncDeferred(true, () => handler(command, argv, { cwd: caller.cwd, route }))
+        : handler(command, argv, { cwd: caller.cwd, route });
     if (result.status === "defer") {
       return writeGuard([command, ...argv]) === undefined ? defer : failure(id);
     }

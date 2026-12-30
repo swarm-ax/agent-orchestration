@@ -10,28 +10,37 @@ let deferredSync = false;
 /** True while a durable receipt barrier owns the final fsync after the receipt is written. */
 export const syncDeferred = (): boolean => deferredSync;
 
-export function withBeforeWrite<T>(hook: () => void, work: () => T, deferSync = false): T {
-  const prior = beforeWrite;
-  const priorSync = deferredSync;
-  deferredSync = deferSync;
-  beforeWrite = () => {
-    try {
-      hook();
-    } catch (error) {
-      // A handler may catch the abort and try another write. Keep that path closed.
-      beforeWrite = () => {
-        throw error;
-      };
-      throw error;
-    }
-    beforeWrite = undefined;
-  };
+export function withSyncDeferred<T>(defer: boolean, work: () => T): T {
+  const prior = deferredSync;
+  deferredSync = defer;
   try {
     return work();
   } finally {
-    beforeWrite = prior;
-    deferredSync = priorSync;
+    deferredSync = prior;
   }
+}
+
+export function withBeforeWrite<T>(hook: () => void, work: () => T, deferSync = false): T {
+  return withSyncDeferred(deferSync, () => {
+    const prior = beforeWrite;
+    beforeWrite = () => {
+      try {
+        hook();
+      } catch (error) {
+        // A handler may catch the abort and try another write. Keep that path closed.
+        beforeWrite = () => {
+          throw error;
+        };
+        throw error;
+      }
+      beforeWrite = undefined;
+    };
+    try {
+      return work();
+    } finally {
+      beforeWrite = prior;
+    }
+  });
 }
 
 let wrote = false;
