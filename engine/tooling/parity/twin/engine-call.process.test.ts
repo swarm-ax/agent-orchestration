@@ -36,12 +36,17 @@ const ASSETS = "version: 1\nupdated: 2026-11-20T09:00:00+00:00\npreferences: {}\
 
 /** Runs a script under `top`, each from a fresh home (with `assets` when given) and folder, with
  *  `extra` in its environment and a `python3` that only leaves a mark; and whether it ran Python. */
-function runner(top: string, extra: Readonly<Record<string, string>>, assets?: string) {
+function runner(
+  top: string,
+  extra: Readonly<Record<string, string>>,
+  assets?: string,
+  workName = "work",
+) {
   const shims = join(top, "shims");
   mkdirSync(shims);
   writeFileSync(join(shims, "python3"), '#!/bin/sh\necho ran >> "$TWIN_MARK"\nexit 0\n');
   chmodSync(join(shims, "python3"), 0o755);
-  const [home, work, mark] = [join(top, "home"), join(top, "work"), join(top, "mark")];
+  const [home, work, mark] = [join(top, "home"), join(top, workName), join(top, "mark")];
   const env = {
     HOME: home,
     PATH: `${shims}:${dirname(process.execPath)}:/usr/bin:/bin`,
@@ -121,8 +126,8 @@ void test("the engine's twin defers exactly where the CLI runs Python", () => {
 void test("a review-round the CLI follows with Python is deferred by the twin, which runs none", () => {
   const top = mkdtempSync(join(tmpdir(), "ao-twin-round-"));
   try {
-    // A state store to name and a repository given: the CLI's lineage bridge runs Python itself.
-    const run = runner(top, { AO_DAEMON_STATE_STORE: join(top, "store") }, ASSETS);
+    // The directory name cannot identify a repository, but the lineage bridge has an explicit one.
+    const run = runner(top, { AO_DAEMON_STATE_STORE: join(top, "store") }, ASSETS, "wt-twin");
     const round = [
       "review-round",
       "--self",
