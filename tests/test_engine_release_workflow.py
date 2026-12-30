@@ -284,7 +284,7 @@ class EngineRelease(unittest.TestCase):
                 if step.get("uses", "").startswith("actions/checkout@"):
                     self.assertIs(step["with"]["persist-credentials"], False)
         self.assertFalse(any("checkout" in step.get("uses", "") for step in self.jobs["release"]["steps"]))
-        self.assertIsNone(re.search(r"uses: actions/cache|restore-keys", SOURCE + BUILDER))
+        self.assertIsNone(re.search(r"uses: actions/cache|restore-keys", SOURCE))
 
 
 if __name__ == "__main__":

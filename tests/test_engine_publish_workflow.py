@@ -18,8 +18,14 @@ from tests._engine_publish import HASH, PREDICATE, ROOT, TARGETS, EnginePublishC
 
 
 class EnginePublish(EnginePublishCase):
+    @unittest.skipUnless(yaml is not None, "requires PyYAML")
+    def test_batches_only_restore_zig_cache(self):
+        restore, save = [s for s in yaml.safe_load(self.build)["steps"] if s.get("uses", "").startswith("actions/cache")]
+        self.assertTrue(restore["uses"].startswith("actions/cache/restore@"))
+        self.assertTrue(save["if"].startswith("github.event_name == 'push' && github.ref == 'refs/heads/main' &&"))
+
     def test_clean_stamped_build(self):
-        for forbidden in ("actions/cache", "native-engine.yml", "continue-on-error", "fail-fast"):
+        for forbidden in ("actions/cache@", "native-engine.yml", "continue-on-error", "fail-fast"):
             self.assertNotIn(forbidden, self.workflow + self.builder)
         for job in (self.verify, self.build, self.assemble, self.prebuilt):
             self.assertIn("package-manager-cache: false", job)

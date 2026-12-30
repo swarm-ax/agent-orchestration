@@ -14,6 +14,33 @@ from tests._engine_publish import GROUPS, HASH, LIVE, TARGETS, EnginePublishCase
 
 
 class EnginePublishGates(EnginePublishCase):
+    @unittest.skipUnless(yaml is not None, "requires PyYAML")
+    def test_zig_cache_only_saves_the_pushed_main_commit(self):
+        jobs = yaml.safe_load(self.builder)["jobs"]
+        restore, save = [step for job in jobs.values() for step in job["steps"]
+                         if step.get("uses", "").startswith("actions/cache")]
+        self.assertIn('export ZIG_GLOBAL_CACHE_DIR="$RUNNER_TEMP/zig-global"', self.build)
+        self.assertTrue(save["uses"].startswith("actions/cache/save@"))
+        self.assertNotIn("if", restore)
+        prefix = ("engine-build-zig-ubuntu-22.04-${{ runner.arch }}-${{ matrix.build }}-ziglang-0.16.0-"
+                  "${{ hashFiles('engine/**/pnpm-lock.yaml', 'engine/package.json', 'engine/tooling/native-build.ts', '.nvmrc') }}-")
+        path = "${{ runner.temp }}/zig-global"
+        self.assertEqual(restore["with"], {"path": path, "key": prefix + "${{ inputs.source_hash }}", "restore-keys": prefix})
+        self.assertEqual(save["with"], {"path": path, "key": "${{ steps.zig-cache.outputs.cache-primary-key }}"})
+        for event, ref, sha, hit, expected in (
+            ("push", "refs/heads/main", "b", "false", True),
+            ("push", "refs/heads/main", "b", "true", False),
+            ("push", "refs/heads/main", "c", "false", False),
+            ("push", "refs/tags/v1", "b", "false", False),
+            ("workflow_dispatch", "refs/heads/main", "b", "false", False),
+            ("schedule", "refs/heads/main", "b", "false", False),
+        ):
+            with self.subTest(event=event, ref=ref, sha=sha, hit=hit):
+                context = self.context(event=event, ref=ref)
+                context["inputs"]["sha"] = sha * 40
+                context["steps"] = {restore["id"]: {"outputs": {"cache-primary-key": "key", "cache-hit": hit}}}
+                self.assertEqual(self.condition(save["if"], context), expected)
+
     def test_permissions_and_gate(self):
         self.assertIn("push: { branches: [main] }", self.verify)
         for job in (self.verify, self.builder, self.call, self.prebuilt):
