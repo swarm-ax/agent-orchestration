@@ -5,6 +5,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { scratch } from "../../../tooling/test-fixtures/review-inputs.fixture.ts";
 import {
   deferUnsupportedRound,
   ledgerEntries,
@@ -14,7 +15,6 @@ import {
   runReviewRound,
 } from "./entry.ts";
 import type { RecordPorts, ReviewOptions, Row } from "./entry.ts";
-import { scratch } from "../../../tooling/test-fixtures/review-inputs.fixture.ts";
 import { Defer } from "./report-text.ts";
 import { roundPorts, temp } from "./round-harness.process.test.ts";
 import type { State } from "./round-harness.process.test.ts";

@@ -11,12 +11,12 @@ export const ARCHIVE = "skills/agent-orchestration/references/changelog-archive-
 export const PINS = "skills/agent-orchestration/scripts/engine.txt";
 export const WEIGHTS = "tools/suite-weights.json";
 export const VERSIONS = "tools/versions.json";
-export const LIMITS = "tools/lint-limits.json";
+const LIMITS = "tools/lint-limits.json";
 export const ROOT = realpathSync(new URL("../../..", import.meta.url).pathname);
-export const FIXTURE = new URL("./fixtures/0.144.3/", import.meta.url).pathname;
+const FIXTURE = new URL("./fixtures/0.144.3/", import.meta.url).pathname;
 export const TARGETS = ["linux-x64-gnu", "linux-arm64-gnu", "darwin-arm64"];
 
-export type Entry = string | { mode: string; text: string };
+type Entry = string | { mode: string; text: string };
 export type Files = Record<string, Entry>;
 export type Scratch = {
   repo: string;

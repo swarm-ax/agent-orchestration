@@ -415,7 +415,7 @@ export const RATIO = 6;
  * The call at n/4 may count this many times the units at n/256, or this many units per element:
  * 4 times linear (64x) and twice n log n at n = 2^14 (128x), while n^2 (4096x) stops at 1/16.
  */
-export const SPREAD = 256;
+const SPREAD = 256;
 /** A coarse guard for pathological machines: one counted call at size n may take this much CPU. */
 const CAP_MS = 4000;
 

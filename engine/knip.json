@@ -43,6 +43,7 @@
     "tooling/**/*-probe.ts",
     "src/commands/shared/identity-sources.ts!",
     "tooling/test-timing/rules.ts",
+    "tooling/empty-process-rule.ts",
     "**/*.test.ts"
   ],
   "project": [
