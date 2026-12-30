@@ -92,6 +92,12 @@ async function nodeMain(): Promise<number | undefined> {
 }
 
 async function entry(): Promise<number | undefined> {
+  if (
+    process.argv.length === 4 &&
+    process.argv[2] === "--rpc-worker" &&
+    process.argv[3] === "--pipe"
+  )
+    return (await import("./rpc-worker.ts")).rpcWorker(true);
   if (process.argv.length === 3) {
     if (process.argv[2] === "--rpc-worker") return (await import("./rpc-worker.ts")).rpcWorker();
     if (

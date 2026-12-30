@@ -17,9 +17,16 @@ export function rpcHandler(command: string): Dispatch {
       : slices.dispatchSliceC;
 }
 function nodeRoute(command: string, argv: string[], env: NodeJS.ProcessEnv) {
-  const loaded = optedIn(argv, env, readFile, {});
+  const options = { defaultEngine: "ts" } as const;
+  const loaded = optedIn(argv, env, readFile, options);
   if (loaded?.engine !== "ts") return;
-  const route = { assets: loaded.assets, env, nativeAvailable: false, nodeAvailable: true };
+  const route = {
+    ...options,
+    assets: loaded.assets,
+    env,
+    nativeAvailable: false,
+    nodeAvailable: true,
+  };
   return slices.routeCommand(command, route).runtime === "node" ? route : undefined;
 }
 
@@ -48,5 +55,10 @@ export function rpcMutation(
     !nodeRoute(command, argv, { ...env, AGENT_ORCHESTRATION_ASSETS: assets })
   )
     return;
-  return keyedMutation(command, argv, caller, key, undefined, gate);
+  // A fresh forge call belongs to Python. For other fresh keys, check for a
+  // defer up to the first effect, before the store creates its lock directory.
+  // Existing keys still go through conflict detection and revalidation.
+  const { probe } = gate;
+  const admit = () => probe !== undefined && probe()?.status !== "defer";
+  return keyedMutation(command, argv, caller, key, undefined, { ...gate, admit });
 }

@@ -23,7 +23,7 @@ import {
 
 const readOnly = new Set(["severity", "classify", "surface", "history", "plan-check", "backlog"]);
 const supported = new Set([...readOnly, "scope", "policy", "check", "item", "log", "snapshot"]);
-type Caller = { cwd: string; env: NodeJS.ProcessEnv; permit?: Permit };
+type Caller = { cwd: string; env: NodeJS.ProcessEnv; permit?: Permit; pipe?: boolean };
 type Reply = { jsonrpc: string; id: unknown; result?: unknown; error?: unknown };
 const error = (id: unknown, code: number, message: string, data?: string): Reply => ({
   jsonrpc: "2.0",
@@ -231,6 +231,13 @@ function keyedAction(
     const reply = rpcMutation(command, rest, caller, key);
     if (!reply) return defer;
     if ("result" in reply) return { jsonrpc: "2.0", id, result: reply.result };
+    // Only the pipe child returns CLI diagnostics. Public RPC errors stay opaque.
+    if (caller.pipe === true && keyedGates.has(command))
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: { status: 1, stdout: "action: " + reply.message + "\n", stderr: "" },
+      };
     return reply.code === -32603
       ? failure(id)
       : error(id, -32000, "Command could not complete; check inputs and local state");
@@ -355,6 +362,7 @@ export function executeRpc(
   raw: Uint8Array,
   context: unknown = null,
   permit?: Permit,
+  pipe = false,
 ): string | undefined {
   let request: unknown;
   try {
@@ -366,6 +374,6 @@ export function executeRpc(
   const caller = resolveCaller(context);
   if (!caller) return execute(request, undefined);
   return withCallerProcessState(caller, (valid) =>
-    execute(request, valid ? (permit ? { ...caller, permit } : caller) : undefined),
+    execute(request, valid ? { ...caller, pipe, ...(permit ? { permit } : {}) } : undefined),
   );
 }
