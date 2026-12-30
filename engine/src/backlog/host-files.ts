@@ -6,12 +6,14 @@ import { isAbsent } from "../commands/shared/sandbox.ts";
 import { RETAINED } from "../host/ledger.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { readRegularFile } from "../regular-file.ts";
+import { segmentReader } from "./ledger-segments.ts";
 import { readBacklogLedger } from "./ledger-source.ts";
 import { strictUtf8 } from "./source-json.ts";
 
 const segment = pythonRegex(
   String.raw`^\.(?:archive-[0-9]{16}|rollup(?:-[0-9]{16})?|order|usage\.jsonl)\Z`,
 );
+type Env = Readonly<Record<string, string | undefined>>;
 const oddPath = pythonRegex(String.raw`(?:^~|(?:^|/)\.\.(?:/|\Z)|[\x00-\x1f\x7f])`);
 export function absolute(cwd: string, path: string): string {
   if (path === "" || (path !== "/" && path.endsWith("/")) || oddPath.test(path))
@@ -43,20 +45,24 @@ export function assetsText(path: string): string {
   return bytes === undefined ? "" : strictUtf8(bytes);
 }
 
-export function backlogRows(path: string): ReturnType<typeof readBacklogLedger> {
+/** The backlog's rows, streamed, so the read is bounded by what is kept and not by file size. */
+export function backlogRows(
+  path: string,
+  env: Env = process.env,
+): ReturnType<typeof readBacklogLedger> {
   const base = basename(path);
   if (!isAbsent(path + ".order") || !isAbsent(path + ".usage.jsonl"))
     deferNow("ledger requires the ordered two-stream reader");
-  return readBacklogLedger({
+  const reader = segmentReader(path, env);
+  const rows = readBacklogLedger({
     inventory: () => {
-      let bytes = 0;
+      reader.restart();
       return names(dirname(path)).flatMap((name) => {
         if (!name.startsWith(base)) return [];
         const suffix = name.slice(base.length);
         if (suffix !== "" && !segment.test(suffix)) return [];
-        const info = plain(path + suffix);
-        bytes += Number(info.size);
-        if (bytes > RETAINED) deferNow("backlog ledger exceeds the read bound");
+        const info = lstatSync(path + suffix, { bigint: true });
+        if (!info.isFile()) deferNow("backlog file needs Python");
         return [
           {
             suffix,
@@ -69,5 +75,8 @@ export function backlogRows(path: string): ReturnType<typeof readBacklogLedger> 
       plain(path + suffix);
       return readRegularFile(path + suffix);
     },
+    lines: reader.lines,
   });
+  reader.save();
+  return rows;
 }

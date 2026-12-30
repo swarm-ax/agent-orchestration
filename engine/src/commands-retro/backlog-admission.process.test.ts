@@ -79,7 +79,7 @@ void test("realistic assets using providers and harnesses match Python", (t) => 
 
 void test("preflight defers invalid flags, assets and Priority before reading the ledger", (t) => {
   const box = fixture(t, assets);
-  const read = t.mock.method(fs, "readFileSync");
+  const read = t.mock.method(fs, "openSync");
   syncBuiltinESMExports();
   try {
     assert.equal(runRetroCommand("backlog", box.argv, box).status, "handled");
