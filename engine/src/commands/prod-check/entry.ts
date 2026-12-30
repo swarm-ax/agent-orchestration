@@ -12,7 +12,7 @@ import {
   patterns,
   policyAt,
   printable,
-  productionAssets,
+  productionAssetsSnapshot,
   targetMatches,
   workingDirectory,
   type Scope,
@@ -63,14 +63,15 @@ function production(
   until: Instant | undefined,
 ): CommandResult {
   const numbers = createNumberSnapshot();
-  const assets = productionAssets(scope.assetsPath, scope, numbers.hooks);
+  const snapshot = productionAssetsSnapshot(scope.assetsPath, scope, numbers.hooks);
+  const assets = snapshot.map;
   const windowMode =
     policy.fields.get("Prod-window-override") ?? preference(assets, "prod_window_override");
   const mode = policy.fields.get("Prod-changes") ?? preference(assets, "prod_changes");
   const clock = gateClock(flags);
   const proof: string[] = [];
   const finish = (code: number, action: string, held?: { reason: string; policy: Policy }) => {
-    const inputs = { mode, windowMode, incident, until };
+    const inputs = { mode, windowMode, incident, until, assets: snapshot };
     const notes = gatePass(flags, scope, repo, prod, clock, inputs, held);
     return handled(code, [...proof, ...notes, `action: ${action}`]);
   };

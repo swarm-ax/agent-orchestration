@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   cpSync,
   existsSync,
   mkdtempSync,
@@ -15,7 +16,7 @@ import test from "node:test";
 
 import { PyInt } from "../landing/forge/py-json.ts";
 import { runProdCheck } from "./entry.ts";
-import { productionAssets } from "./host.ts";
+import { productionAssetsSnapshot } from "./host.ts";
 import { createNumberSnapshot, prodRemoteValue } from "./remote-value.ts";
 
 process.env.TZ = "UTC";
@@ -355,7 +356,7 @@ void test("prodRemoteValue uses the single openAssets snapshot even after mutati
     );
     const scope = { cwd: root, assetsPath, env: makeEnv(root) };
     const numbers = createNumberSnapshot();
-    const assets = productionAssets(assetsPath, scope, numbers.hooks);
+    const assets = productionAssetsSnapshot(assetsPath, scope, numbers.hooks).map;
 
     // Overwrite and then remove assets.yaml before calling prodRemoteValue.
     writeFileSync(
@@ -373,6 +374,78 @@ void test("prodRemoteValue uses the single openAssets snapshot even after mutati
     const removed = prodRemoteValue(assets, numbers);
     assert.ok(removed instanceof PyInt);
     assert.equal(String(removed), "9007199254740993");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+void test("atomic assets.yaml alias swap during landed git query still records old-scope", () => {
+  const root = mkdtempSync(join(tmpdir(), "prod-check-alias-swap-"));
+  try {
+    const realGit = spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim();
+    assert.ok(realGit !== "");
+    for (const label of ["ts", "py"] as const) {
+      const dir = join(root, label, "repo");
+      const bin = join(root, label, "bin");
+      mkdirSync(dir, { recursive: true });
+      mkdirSync(bin, { recursive: true });
+      const env = makeEnv(dir);
+      initRepo(dir, env);
+      writeFileSync(
+        join(dir, "assets.yaml"),
+        "preferences:\n  ledger:\n    repo_aliases:\n      repo: old-scope\n",
+      );
+      writeFileSync(
+        join(dir, "assets.next.yaml"),
+        "preferences:\n  ledger:\n    repo_aliases:\n      repo: new-scope\n",
+      );
+      const shim = join(bin, "git");
+      writeFileSync(
+        shim,
+        `#!/bin/sh
+if [ "$1" = "rev-parse" ] && [ "$2" = "--is-inside-work-tree" ] && [ -f ${JSON.stringify(join(dir, "assets.next.yaml"))} ]; then
+  mv -f ${JSON.stringify(join(dir, "assets.next.yaml"))} ${JSON.stringify(join(dir, "assets.yaml"))}
+fi
+exec ${JSON.stringify(realGit)} "$@"
+`,
+      );
+      chmodSync(shim, 0o755);
+      const shimEnv = { ...env, PATH: `${bin}:${env.PATH ?? ""}` };
+      const flags = ["--target", "prod.example", "--landed", "--revision", "main", "--now", NOW];
+      if (label === "ts") {
+        const result = runProdCheck(flags, {
+          cwd: dir,
+          assetsPath: env.AGENT_ORCHESTRATION_ASSETS ?? "",
+          env: shimEnv,
+        });
+        assert.equal(result.status, "handled", JSON.stringify(result));
+        assert.equal(result.exitCode, 3);
+      } else {
+        const oracle = spawnSync("python3", [ORCH, "prod-check", ...flags], {
+          cwd: dir,
+          env: shimEnv,
+          encoding: "utf8",
+          timeout: 10_000,
+        });
+        assert.ifError(oracle.error);
+        assert.equal(oracle.status, 3, oracle.stderr);
+      }
+      assert.ok(readFileSync(join(dir, "assets.yaml"), "utf8").includes("new-scope"));
+      const rows = stripVolatile(dir) as Array<Record<string, unknown>>;
+      const [row] = rows;
+      assert.equal(rows.length, 1, `${label} ledger rows: ${JSON.stringify(rows)}`);
+      assert.ok(row !== undefined);
+      assert.equal(row.reason, "landed-unverified");
+      assert.ok(
+        typeof row.ref === "string" && row.ref.startsWith("old-scope/"),
+        `${label} recorded wrong ref scope: ${JSON.stringify(row)}`,
+      );
+      const gates = readGates(dir);
+      assert.ok(
+        gates !== undefined && gates.includes("prod-check:old-scope/"),
+        `${label} gates index: ${gates}`,
+      );
+    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

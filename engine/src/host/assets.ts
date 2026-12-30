@@ -73,18 +73,22 @@ export function poolsOf(value: YamlValue | undefined): Pool[] {
 }
 
 type AssetsInput = HostInput & { allowMalformedRepoAliases?: boolean };
+type AssetsHooks = Pick<YamlOptions, "numberSlot" | "discarded"> & {
+  onText?: (text: string) => void;
+};
 
 export function openAssets(
   input: AssetsInput,
   asciiOnly = false,
   trackDecimals = false,
-  hooks?: Pick<YamlOptions, "numberSlot" | "discarded">,
+  hooks?: AssetsHooks,
 ): AssetsView {
   const path = resolve(input.cwd, input.assetsPath);
   const info = lstatSync(path);
   if (!info.isFile() || info.size > MAX_BYTES) deferNow("assets file is a link or special file");
   const text = assetsText(readRegularFile(path));
   if (asciiOnly && !ASCII.test(text)) deferNow("assets need plain ASCII");
+  hooks?.onText?.(text);
   const loaded = parseAssets(text, path, plainNode, trackDecimals, false, hooks);
   if (!loaded.ok) return deferNow("assets are not a mapping");
   return assetView(input, loaded.assets);
