@@ -202,7 +202,13 @@ class LandQueuePreflight(unittest.TestCase):
         self.assertIn("base_sha:\n        required: false\n        type: string", self.text)
         self.assertEqual(re.findall(r"permissions:.*", self.text), ["permissions: { contents: read }"])
         self.assertNotRegex(self.text, r"secrets|environment:|concurrency:|land-queue-publisher|ao-land-queue-state")
-        self.assertIn("persist-credentials: false", self.text)
+        self.assertNotIn("continue-on-error", self.text)
+        for script in scripts(self.text):
+            self.assertNotIn("${{", script)
+        checkout = self.text.split("uses: actions/checkout@")[1].split("      - ")[0]
+        self.assertIn('GIT_HTTP_LOW_SPEED_LIMIT: "1000"', checkout)
+        self.assertIn('GIT_HTTP_LOW_SPEED_TIME: "30"', checkout)
+        self.assertIn("persist-credentials: false", checkout)
         self.assertIn("package-manager-cache: false", self.text)
         self.assertIn("node-version-file: .nvmrc", self.text)
         actions = re.findall(r"uses: ([^@]+)@[0-9a-f]{40}", self.text)
@@ -211,7 +217,14 @@ class LandQueuePreflight(unittest.TestCase):
 
     def test_guard_precedes_every_tool_and_only_static_checks_run(self):
         guard, paths, install, checks = scripts(self.text)
-        self.assertIn("pnpm store path", paths)
+        safe = "env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT pnpm --config.ignore-pnpmfile=true "
+        self.assertIn(safe + "store path", paths)
+        self.assertIn(safe + "config get cache-dir", paths)
+        self.assertIn("""trap ': > "$GITHUB_ENV"; : > "$GITHUB_PATH"' EXIT""", paths)
+        self.assertIn('"$metadata" > "$GITHUB_OUTPUT"', paths)
+        for variable in ("store", "metadata"):
+            for separator in (r"\n", r"\r"):
+                self.assertIn(f""""${variable}" != *$'{separator}'*""", paths)
         install = textwrap.dedent(install.removeprefix(" |\n"))
         checks = textwrap.dedent(checks.removeprefix(" |\n"))
         self.assertIn("git diff --name-only --no-renames -z", guard)
@@ -222,11 +235,12 @@ class LandQueuePreflight(unittest.TestCase):
             self.assertIn("if: steps.guard.outputs.check == 'true'", step)
         scrub = """trap ': > "$GITHUB_ENV"; : > "$GITHUB_PATH"; : > "$GITHUB_OUTPUT"' EXIT"""
         clean = "env -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_OUTPUT pnpm "
-        self.assertEqual(install.strip().splitlines()[-1].strip(), clean + "-C engine install --frozen-lockfile --ignore-scripts")
+        command = "-C engine install --frozen-lockfile --ignore-scripts --ignore-pnpmfile"
+        self.assertEqual(install.strip().splitlines()[-1].strip(), clean + command)
         self.assertEqual(install.strip().splitlines()[:-1], [scrub])
         self.assertIn("name: Check types and lint", after)
         self.assertEqual([line.strip() for line in checks.strip().splitlines()], [
-            scrub, clean + "exec tsrs --noEmit", clean + "exec oxlint --deny-warnings .",
+            scrub, safe + "exec tsrs --noEmit", safe + "exec oxlint --deny-warnings .",
         ])
 
     def test_guard_handles_root_nested_and_unusual_names_and_checks_the_base(self):
@@ -248,7 +262,10 @@ class LandQueuePreflight(unittest.TestCase):
                 subprocess.run(["bash", "-ec", fake_git + guard], env=env, check=True, timeout=5)
                 return output.read_text() == "check=true\n"
 
-        for name in ("package.json", "pnpm-lock.yaml", "tsconfig.json", ".oxlintrc.json", "knip.config.ts"):
+        for name in (
+            "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc", ".pnpmfile.cjs",
+            "pnpmfile.cjs", ".nvmrc", "tsconfig.json", ".oxlintrc.json", "knip.config.ts",
+        ):
             for prefix in ("", "engine/", "nested/odd\n path/"):
                 self.assertFalse(runs(prefix + name), prefix + name)
         for suffix in ("", "-preflight"):
