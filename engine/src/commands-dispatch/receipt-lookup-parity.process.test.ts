@@ -95,6 +95,20 @@ console.log(JSON.stringify(runDispatchCheck(args, { cwd, assetsPath: env.AGENT_O
   return JSON.parse(run.stdout) as ReturnType<typeof runDispatchCheck>;
 };
 
+const nyOffsetMin = (() => {
+  const run = spawnSync(process.execPath, ["-e", "console.log(new Date().getTimezoneOffset())"], {
+    encoding: "utf8",
+    env: { ...process.env, TZ: "America/New_York" },
+    timeout: 60_000,
+  });
+  assert.equal(run.status, 0, run.stderr);
+  return Number(run.stdout.trim());
+})();
+const nyUtc = (naive: string, deltaMin: number): string =>
+  new Date(Date.parse(`${naive}Z`) + (nyOffsetMin + deltaMin) * 60_000)
+    .toISOString()
+    .replace(".000Z", "Z");
+
 const cases: Case[] = [
   // Timestamps (receipt `ts`)
   {
@@ -180,10 +194,19 @@ const cases: Case[] = [
     home: { "ledger.jsonl": lines(receipt(stale)) },
   },
   {
-    name: "--now naive summer time uses current America/New_York offset (16:30Z fresh)",
+    name: "--now naive with non-IANA offset TZ=+05:30 defers cleanly",
+    tz: "+05:30",
+    now: "2026-03-02T12:00:00",
+    home: { "ledger.jsonl": lines(receipt({ ts: "2026-03-02T12:00:00Z" })) },
+    defers: true,
+    reason: "timestamp form",
+    oracleSays: "pass the worker turn ID in --observed or with --worker-run",
+  },
+  {
+    name: "--now naive summer time uses current America/New_York offset (30m fresh)",
     tz: "America/New_York",
     now: "2026-07-01T12:00:00",
-    home: { "ledger.jsonl": lines(receipt({ ts: "2026-07-01T16:30:00Z" })) },
+    home: { "ledger.jsonl": lines(receipt({ ts: nyUtc("2026-07-01T12:00:00", -30) })) },
     defers: true,
     oracleSays: "pass the worker turn ID in --observed or with --worker-run",
   },
@@ -191,14 +214,14 @@ const cases: Case[] = [
     name: "--now naive summer time uses current America/New_York offset (24h30m expired)",
     tz: "America/New_York",
     now: "2026-07-01T12:00:00",
-    home: { "ledger.jsonl": lines(receipt({ ts: "2026-06-30T16:30:00Z" })) },
+    home: { "ledger.jsonl": lines(receipt({ ts: nyUtc("2026-07-01T12:00:00", -24 * 60 - 30) })) },
     noPython: true,
   },
   {
     name: "--now naive non-existent DST spring-forward time matches Python",
     tz: "America/New_York",
     now: "2026-03-08T02:30:00",
-    home: { "ledger.jsonl": lines(receipt({ ts: "2026-03-08T07:00:00Z" })) },
+    home: { "ledger.jsonl": lines(receipt({ ts: nyUtc("2026-03-08T02:30:00", -30) })) },
     defers: true,
     oracleSays: "pass the worker turn ID in --observed or with --worker-run",
   },
@@ -206,7 +229,7 @@ const cases: Case[] = [
     name: "--now naive ambiguous DST fall-back time matches Python",
     tz: "America/New_York",
     now: "2026-11-01T01:30:00",
-    home: { "ledger.jsonl": lines(receipt({ ts: "2026-11-01T06:00:00Z" })) },
+    home: { "ledger.jsonl": lines(receipt({ ts: nyUtc("2026-11-01T01:30:00", -30) })) },
     defers: true,
     oracleSays: "pass the worker turn ID in --observed or with --worker-run",
   },
@@ -233,6 +256,11 @@ const cases: Case[] = [
   {
     name: "receipt ts trailing dot is invalid receipt",
     home: { "ledger.jsonl": lines(receipt({ ts: "2026-03-02T10:00:00." })) },
+    noPython: true,
+  },
+  {
+    name: "receipt ts trailing dot before space and offset is invalid receipt",
+    home: { "ledger.jsonl": lines(receipt({ ts: "2026-03-02T10:00:00. Z" })) },
     noPython: true,
   },
   {

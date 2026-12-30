@@ -14,6 +14,7 @@ export { isAscii, serviceTiers };
 const efforts = ["none", "low", "medium", "high", "xhigh", "max", "ultra"];
 const DATE_ONLY = pythonRegex(String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}\Z`);
 const ASCII_SPACE = pythonRegex(String.raw`\s`);
+const IANA_TZ = pythonRegex(String.raw`^[A-Za-z_]+(?:/[A-Za-z0-9_+-]+)*\Z`);
 const ISO_STAMP = pythonRegex(
   String.raw`^(?:([0-9]{4})(-?)([0-9]{2})\2([0-9]{2})|([0-9]{4})(-?)W([0-9]{2})\6([1-7]))(?:[^0-9]([0-9]{2})(?:(:?)([0-9]{2})(?:\10([0-9]{2})(?:([.,])([0-9]*))?)?)?\s?(Z|([+-])([0-9]{2})(?:(:?)([0-9]{2})(?:\18([0-9]{2})(?:([.,])([0-9]*))?)?)?)?)?\Z`,
 );
@@ -61,7 +62,10 @@ function parseOffsetMicros(match: RegExpExecArray): bigint | undefined {
 function parseIsoBigInt(value: string): ParsedBigInt | "trailing" | undefined {
   const match = ISO_STAMP.exec(value);
   if (match === null) return undefined;
-  const trailingTime = match[13] !== undefined && match[14] === "" && match[15] === undefined;
+  const trailingTime =
+    match[13] !== undefined &&
+    match[14] === "" &&
+    (match[15] === undefined || value[value.length - match[15].length - 1] !== match[13]);
   if (trailingTime || (match[21] !== undefined && match[22] === "")) return "trailing";
   const date = parseIsoDate(match);
   if (date === undefined) return undefined;
@@ -102,6 +106,7 @@ function currentOffsetMicros(env: DispatchEnv): bigint {
   if (env.env === undefined || env.env.TZ !== process.env.TZ) return deferNow("timestamp form");
   const tz = env.env.TZ;
   if (tz !== undefined && tz !== "") {
+    if (!IANA_TZ.test(tz)) return deferNow("timestamp form");
     try {
       new Intl.DateTimeFormat(undefined, { timeZone: tz });
     } catch {
