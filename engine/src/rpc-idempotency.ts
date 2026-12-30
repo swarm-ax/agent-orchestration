@@ -24,7 +24,12 @@ import {
 
 export { askNewKey, encode, invalidKeyMessage, isDurableFailure, validKey };
 
-type Caller = { cwd: string; env: NodeJS.ProcessEnv; durable?: boolean | undefined };
+type Caller = {
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  durable?: boolean | undefined;
+  pipe?: boolean;
+};
 type Dispatched =
   | { status: "handled"; exitCode: number; stdout: string; stderr: string }
   | { status: "defer"; reason: string };
@@ -161,15 +166,17 @@ export function keyedMutation(
         message: "set AO_IDEMPOTENCY_RETENTION_DAYS to a positive whole number of days and retry",
       };
     const run = cli ?? runSliceC;
-    // Rule #3000: decide deterministic defers read-only before mkdir/lock on fresh non-gate keys.
-    // Gates own their own admission callback (and leave it undefined for forge calls).
+    // Rule #3000: decide deterministic defers read-only before mkdir/lock on fresh pipe keys.
+    // Non-pipe RPC keeps base lock semantics; gates own their own admission callback.
     const admit = gate
       ? gate.admit
-      : () =>
-          parsed.refusal !== undefined ||
-          beforeEffects(() =>
-            run(command, parsed.clean, { ...caller, env: { ...env, AO_LEDGER_CACHE: "0" } }),
-          )?.status !== "defer";
+      : caller.pipe === true
+        ? () =>
+            parsed.refusal !== undefined ||
+            beforeEffects(() =>
+              run(command, parsed.clean, { ...caller, env: { ...env, AO_LEDGER_CACHE: "0" } }),
+            )?.status !== "defer"
+        : undefined;
     return fileFlock(
       root,
       key,

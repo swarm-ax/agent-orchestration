@@ -1,19 +1,14 @@
 import { createHash } from "node:crypto";
-import { accessSync, constants as fsConstants, statSync } from "node:fs";
-import { dirname } from "node:path";
 import process from "node:process";
 import { isDeepStrictEqual } from "node:util";
 
 import {
   IdempotencyConflictError,
   lookupReceipt,
-  openStateReader,
   openStateStore,
   recordReceipt,
-  type StateReader,
   type StateStore,
 } from "../state-store/entry.ts";
-import { guardedPath } from "../state-store/handle-guard.ts";
 import {
   startsWith,
   validateDag,
@@ -32,7 +27,7 @@ import {
   holds,
   pickAction,
 } from "./step-io.ts";
-import { defaultRunner } from "./step-runner.ts";
+import { defaultRunner, preExecRefusal } from "./step-runner.ts";
 export { resolveTemplate } from "./entry.ts";
 export type { DagObject } from "./entry.ts";
 
@@ -144,15 +139,9 @@ function toOutcome(id: string, operation: string, raw: RawStepOutput): Execution
   };
 }
 
-type GetStore = {
-  (create: true): StateStore | undefined;
-  (create: false): StateReader | StateStore | undefined;
-};
-
 function runOne(
   step: BatchStepInput,
   opts: PipeExecuteOptions,
-  getStore: GetStore,
   iter?: number,
 ): ExecutionStepResult {
   const exec =
@@ -163,9 +152,8 @@ function runOne(
     .update(canonical({ operation: step.operation, args: step.args }))
     .digest("hex");
   const now = (opts.nowMs ?? Date.now)();
-  if (!gate && key !== undefined) {
-    const store = getStore(false);
-    const cached = store === undefined ? undefined : lookupReceipt(store, key, now);
+  if (!gate && opts.store !== undefined && key !== undefined) {
+    const cached = lookupReceipt(opts.store, key, now);
     if (cached !== undefined) {
       if (cached.fingerprint !== fp) throw new IdempotencyConflictError(key);
       return {
@@ -181,17 +169,14 @@ function runOne(
     ...(iter === undefined ? {} : { iteration: iter }),
   });
   const outcome = toOutcome(step.id, step.operation, raw);
-  if (!gate && outcome.status === "completed" && key !== undefined) {
-    const store = getStore(true);
-    if (store !== undefined)
-      recordReceipt(store, {
-        key,
-        fingerprint: fp,
-        responseJson: JSON.stringify(outcome),
-        nowMs: now,
-        ttlMs: opts.ttlMs ?? DEFAULT_TTL_MS,
-      });
-  }
+  if (!gate && outcome.status === "completed" && opts.store !== undefined && key !== undefined)
+    recordReceipt(opts.store, {
+      key,
+      fingerprint: fp,
+      responseJson: JSON.stringify(outcome),
+      nowMs: now,
+      ttlMs: opts.ttlMs ?? DEFAULT_TTL_MS,
+    });
   return outcome;
 }
 
@@ -249,7 +234,6 @@ function runDagStep(
   step: DagStep,
   out: Map<string, DagObject>,
   opts: PipeExecuteOptions,
-  getStore: GetStore,
 ): ExecutionStepResult {
   if (step.when && !guardPasses(step.when, out)) {
     if (step.gate !== true)
@@ -273,7 +257,6 @@ function runDagStep(
     const res = runOne(
       { id: step.id, operation: step.operation, args: resolve(step.args ?? {}, out) as DagObject },
       opts,
-      getStore,
     );
     if (res.status === "completed") out.set(step.id, res.output);
     return res;
@@ -300,7 +283,6 @@ function runDagStep(
         args: resolve(step.args ?? {}, out, items[i]) as DagObject,
       },
       opts,
-      getStore,
       i,
     );
     if (res.status !== "completed") return res;
@@ -319,49 +301,33 @@ function runDagStep(
   };
 }
 
-function validateStateDb(raw: string): "absent" | "empty" | "ready" {
-  const path = guardedPath(raw, "shared");
-  const parent = dirname(path);
-  const dir = statSync(parent, { throwIfNoEntry: false });
-  if (dir === undefined || !dir.isDirectory())
-    throw new Error(`State store directory does not exist: ${parent}`);
-  accessSync(parent, fsConstants.W_OK | fsConstants.X_OK);
-  const file = statSync(path, { throwIfNoEntry: false });
-  if (file === undefined) return "absent";
-  if (!file.isFile()) throw new Error(`State store path is not a regular file: ${path}`);
-  accessSync(path, fsConstants.R_OK | fsConstants.W_OK);
-  if (file.size === 0) return "empty";
-  const reader = openStateReader(raw);
-  reader.close();
-  return "ready";
+function firstStepArgv(
+  step: BatchStepInput | undefined,
+  opts: PipeExecuteOptions,
+): string[] | undefined {
+  if (step === undefined) return undefined;
+  const key = stepKeyOf(step.idempotencyKey ?? opts.idempotencyKey, step.id);
+  return buildArgv(step.operation, step.args, key, isGateOp(step.operation));
 }
 
-function withStore<T>(opts: PipeExecuteOptions, fn: (getStore: GetStore) => T): T {
-  let state: "absent" | "empty" | "ready" | undefined;
-  if (opts.store === undefined && nonEmpty(opts.stateDbPath))
-    state = validateStateDb(opts.stateDbPath);
-  let opened: StateStore | undefined;
-  let reader: StateReader | undefined;
-  const getStore = ((create: boolean): StateReader | StateStore | undefined => {
-    if (opts.store !== undefined) return opts.store;
-    if (!nonEmpty(opts.stateDbPath)) return undefined;
-    if (opened !== undefined) return opened;
-    if (!create) {
-      if (state !== "ready") return undefined;
-      reader ??= openStateReader(opts.stateDbPath);
-      return reader;
-    }
-    reader?.close();
-    reader = undefined;
-    opened = openStateStore(opts.stateDbPath);
-    state = "ready";
-    return opened;
-  }) as GetStore;
+function withStore<T>(
+  opts: PipeExecuteOptions,
+  firstArgv: string[] | undefined,
+  fn: (o: PipeExecuteOptions) => T,
+): T {
+  if (
+    opts.store !== undefined ||
+    !nonEmpty(opts.stateDbPath) ||
+    (opts.executor === undefined &&
+      firstArgv !== undefined &&
+      preExecRefusal(firstArgv, opts.env, opts.backend) !== undefined)
+  )
+    return fn(opts);
+  const store = openStateStore(opts.stateDbPath);
   try {
-    return fn(getStore);
+    return fn({ ...opts, store });
   } finally {
-    reader?.close();
-    opened?.close();
+    store.close();
   }
 }
 
@@ -441,11 +407,23 @@ export function validatePipe(spec: DagSpec): DagStep[] {
 export function executePipe(spec: DagSpec, opts: PipeExecuteOptions = {}): PipeResult {
   checkPipeKillSwitch(opts.env);
   const ordered = validatePipe(spec);
-  return withStore(opts, (getStore) => {
+  const first = ordered[0];
+  const initial =
+    first !== undefined && first.when === undefined && first.for_each === undefined
+      ? firstStepArgv(
+          {
+            id: first.id,
+            operation: first.operation,
+            args: resolve(first.args ?? {}, new Map()) as DagObject,
+          },
+          opts,
+        )
+      : undefined;
+  return withStore(opts, initial, (o) => {
     const out = new Map<string, DagObject>();
     return project(
-      stopOnHold(ordered, (s) => runDagStep(s, out, opts, getStore)),
-      opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES,
+      stopOnHold(ordered, (s) => runDagStep(s, out, o)),
+      o.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES,
     );
   });
 }
@@ -522,5 +500,7 @@ export function executeBatch(
       })),
     };
   checkPipeKillSwitch(opts.env);
-  return withStore(opts, (getStore) => stopOnHold(steps, (s) => runOne(s, opts, getStore)));
+  return withStore(opts, firstStepArgv(steps[0], opts), (o) =>
+    stopOnHold(steps, (s) => runOne(s, o)),
+  );
 }
