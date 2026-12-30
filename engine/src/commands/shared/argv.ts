@@ -240,7 +240,12 @@ function consumeOption(
   markExclusive(spec, state.flags, dest, label);
   state.flags.set(dest, value);
   if (spec.variadic?.includes(resolved) === true && inline === undefined) {
-    for (const arg of tokens.slice(at + 1, end + 1)) state.occurrences.push([dest, arg.text, text]);
+    if (end === at && spec.command === "launch")
+      err(spec, "argument --paths: expected at least one argument");
+    for (const arg of tokens.slice(at + 1, end + 1)) {
+      state.flags.set(dest, arg.text);
+      state.occurrences.push([dest, arg.text, text]);
+    }
   } else state.occurrences.push([dest, value, text]);
   return end;
 }
@@ -267,9 +272,7 @@ function optionValue(
         checkPath(spec, flag, token.text);
         end++;
       }
-    if (inline === undefined && end === at && spec.command === "launch")
-      err(spec, "argument --paths: expected at least one argument");
-    return { value: inline ?? tokens[end]?.text ?? "", end };
+    return { value: inline ?? "", end };
   }
   const next = tokens[at + 1];
   const raw = inline ?? (next?.optional === false ? next.text : undefined);
