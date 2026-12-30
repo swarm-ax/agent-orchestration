@@ -45,15 +45,21 @@ function execute(bin: string, args: string[], cwd: string) {
   return result.stdout;
 }
 
-function checkRelease(dir: string, { headSha, baseSha }: Pull, run: typeof execute) {
+function releaseFilesOnly(dir: string, { headSha, baseSha }: Pull) {
   // Release automation may be running from main, not the generated release commit.
   const range = `${baseSha}...${headSha}`;
-  const files = git(dir, ["diff", "--no-renames", "--name-only", "-z", range])
+  // Keep a status field first so git() cannot trim leading spaces off the first path.
+  const files = git(dir, ["diff", "--no-renames", "--name-status", "-z", range])
     .split("\0")
-    .filter(Boolean);
+    .filter((_, index) => index % 2 === 1);
   const allowed =
     /^(?:changes\/[^/]+\.md|\.claude-plugin\/plugin\.json|tools\/suite-weights\.json|skills\/agent-orchestration\/(?:SKILL\.md|references\/changelog(?:-archive-[\d.]+)?\.md))$/u;
-  if (!files.length || files.some((path) => !allowed.test(path)))
+  return files.length > 0 && files.every((path) => allowed.test(path));
+}
+
+function checkRelease(dir: string, pull: Pull, run: typeof execute) {
+  const { headSha, baseSha } = pull;
+  if (!releaseFilesOnly(dir, pull))
     throw new Error("action: remove non-release changes or enqueue without --mechanical-release");
   const temp = mkdtempSync(join(tmpdir(), "ao-release-"));
   const checkout = join(temp, "head");
@@ -101,6 +107,30 @@ function reviewBase(dir: string, pull: Pull, run: typeof execute) {
   throw new Error(
     `no unique merge base; action: git fetch origin ${pull.baseSha} refs/pull/${pull.number}/head and retry enqueue with full history`,
   );
+}
+
+export function reviewGateProblem(
+  repo: string,
+  pull: Pull,
+  statuses: readonly Record<string, unknown>[],
+): string | undefined {
+  // REST returns newest first. A later failure supersedes any earlier success.
+  const latest = statuses.find((row) => row["context"] === CONTEXT);
+  if (!latest) return `missing ${CONTEXT} status`;
+  const gate = parseReviewGateStatus(latest);
+  if (!gate) return `invalid or unsuccessful ${CONTEXT} status`;
+  if (gate.pr !== pull.number) return `${CONTEXT} belongs to #${gate.pr}`;
+  let base;
+  try {
+    base = reviewBase(repo, pull, execute);
+  } catch {
+    return `${CONTEXT} has no unique merge base`;
+  }
+  if (gate.mode === "release")
+    return releaseFilesOnly(repo, { ...pull, baseSha: base })
+      ? undefined
+      : `${CONTEXT} requires release files only`;
+  return gate.base === base.slice(0, 12) ? undefined : `${CONTEXT} merge base changed`;
 }
 
 // Plan binding requires an executable adapter, not --forge-state. Expose only the

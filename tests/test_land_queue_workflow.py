@@ -188,7 +188,10 @@ class LandQueueWorkflow(unittest.TestCase):
 
     def test_app_token_writes_to_pull_requests_and_statuses_only_in_live_mode(self):
         granted = {name: dict(re.findall(r"permission-([\w-]+): (.+)", self.jobs[name])) for name in CONTROL}
+        self.assertIn("          LAND_QUEUE_REQUIRE_REVIEW_GATE: "
+                      "${{ vars.LAND_QUEUE_REQUIRE_REVIEW_GATE || 'false' }}\n", self.jobs["plan"])
         self.assertEqual(granted["plan"], {
+            "statuses": "read",
             "actions": "write", "contents": "write", "workflows": "write",
             "pull-requests": "${{ vars.LAND_QUEUE_LIVE == 'true' && 'write' || 'read' }}"})
         self.assertEqual(granted["finalize"], {"contents": "write", "pull-requests": "read"})

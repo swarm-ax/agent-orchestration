@@ -167,6 +167,7 @@ export function liveFixture(t: TestContext): LiveFixture {
     },
     actionsStatus: { postStatus: statusBy("actions") },
     github: {
+      statusesRest: () => Promise.resolve([]),
       openPulls: () => {
         act("openPulls");
         settle();
