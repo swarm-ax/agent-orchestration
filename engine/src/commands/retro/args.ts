@@ -36,18 +36,14 @@ const RETRO_UPSTREAM: Spec = {
 /** Declared so the parser knows them; what they change on this route is Python's. */
 const UNPORTED = ["--ledger", "--repo-dir", "--plans-dir", "--full"];
 
-/**
- * The flags of a retro-check that routes upstream, or defer when it does not. Other routes have
- * their own parsers, so their argv is not read against this flag list.
- */
+/** The flags of a retro-check that routes upstream, or defer when it does not. */
 export function parseUpstream(argv: readonly string[]): Flags {
-  if (!argv.some((token) => token === "--upstream" || token.startsWith("--upstream=")))
-    deferNow("not an upstream route");
-  if (blankPathOption(argv, ["--assets", "--ledger"])) deferNow("blank path needs Python");
   const flags = parseFlags(RETRO_UPSTREAM, argv);
+  if (!flags.has("--upstream")) deferNow("not an upstream route");
+  if (blankPathOption(argv, ["--assets", "--ledger"])) deferNow("blank path needs Python");
   const unported = UNPORTED.find((name) => flags.has(name));
   if (unported !== undefined) deferNow(`${unported} needs Python`);
-  return flags.has("--upstream") ? flags : deferNow("not an upstream route");
+  return flags;
 }
 
 /** `--assets` over the default assets file, as Python opens it: no `~` expansion. */

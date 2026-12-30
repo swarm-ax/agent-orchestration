@@ -142,7 +142,7 @@ const specs: Spec[] = [
   ro("digest of a missing input", [["digest", "--from", "codex", "--input", "none.jsonl"]]),
   ro("digest with the wrong source flags", [["digest", "--from", "t3"]]),
   ro("report without its flags", [["report"]]),
-  dfr("report", "flag needs argparse", [
+  dfr("report", "--conversation-language needs Python", [
     ["report", "--event", "e", "--kind", "ack", "--conversation-language", "es"],
   ]),
   mut("log --event select with --ref", [["log", ...SELECT, "--ref", "x"]], {
