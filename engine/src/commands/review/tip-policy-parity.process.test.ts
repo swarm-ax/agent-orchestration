@@ -192,6 +192,10 @@ void test("land-check reads the checkout's warnings and hold without a target ti
 void test("a target field Python reports as invalid never lands nor writes a row", () => {
   for (const line of [
     'Board: {"stale_hours":0}',
+    'Board: {"state_prefixes":1e2}',
+    'Priority: {"thresholds":0.5}',
+    'Supervision: {"child_health":-0.0}',
+    'Review-options: {"by_harness":{"t3":0.5}}',
     'Tick: {"x":1,"interval_minutes":0}',
     "Known failures: free text",
     "High risk: src/a b",
