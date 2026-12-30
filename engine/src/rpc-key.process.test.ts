@@ -303,7 +303,9 @@ function untouched(input: string, noFlock = false) {
 }
 void test("a deferred review probe leaves even cacheable archives untouched", async (t) => {
   const { executeRpc } = await import("./rpc-executor.ts");
-  const [caller, raw] = frame(request("review-round", ["--ref", "item-7", "--dirty"])).split("\t");
+  const [caller, raw] = frame(
+    request("review-round", ["--ref", "item-7", "--repo", "other"]),
+  ).split("\t");
   assert.ok(caller !== undefined && raw !== undefined);
   // A freshly copied archive is too recent to cache for the first two seconds.
   const now = Date.now() + 10_000;
