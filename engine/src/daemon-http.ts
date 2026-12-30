@@ -18,18 +18,30 @@ const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 type EventBus = import("./daemon-events.ts").EventBus;
 type Python = () => string | undefined;
-type ServeMcp = typeof import("./mcp/http.ts").serveMcp;
-type TransportEnabled = typeof import("./mcp/http.ts").transportEnabled;
-type Keyed = typeof import("./daemon-rpc.ts").keyed;
-type TransportSend = typeof import("./mcp/proxy.ts").transportSend;
-type OpenListen = typeof import("./mcp/listen.ts").openListen;
-type McpDeps = {
-  serveMcp: ServeMcp;
-  transportEnabled: TransportEnabled;
-  keyed: Keyed;
-  transportSend: TransportSend;
-  openListen: OpenListen;
+type CachedMod<T> = {
+  value: T | undefined;
+  pending: Promise<T> | undefined;
+  load: () => Promise<T>;
 };
+function cachedMod<T>(load: () => Promise<T>): CachedMod<T> {
+  return { value: undefined, pending: undefined, load };
+}
+function loadMod<T>(slot: CachedMod<T>): Promise<T> {
+  if (slot.pending !== undefined) return slot.pending;
+  const pending = slot.load().then((mod) => {
+    slot.value = mod;
+    return mod;
+  });
+  slot.pending = pending;
+  void pending.catch(() => {
+    if (slot.pending === pending) slot.pending = undefined;
+  });
+  return pending;
+}
+const httpModSlot = cachedMod(() => import("./mcp/http.ts"));
+const rpcModSlot = cachedMod(() => import("./daemon-rpc.ts"));
+const proxyModSlot = cachedMod(() => import("./mcp/proxy.ts"));
+const listenModSlot = cachedMod(() => import("./mcp/listen.ts"));
 type Handle = (
   line: string,
   context: string,
@@ -143,34 +155,6 @@ function hasKey(request: Record<string, unknown>): boolean {
   );
 }
 
-let mcpDeps: McpDeps | undefined;
-let mcpDepsPending: Promise<McpDeps> | undefined;
-
-function loadMcpDeps(): Promise<McpDeps> {
-  if (mcpDepsPending !== undefined) return mcpDepsPending;
-  const pending = Promise.all([
-    import("./mcp/http.ts"),
-    import("./daemon-rpc.ts"),
-    import("./mcp/proxy.ts"),
-    import("./mcp/listen.ts"),
-  ]).then(([httpMod, rpcMod, proxyMod, listenMod]): McpDeps => {
-    const loaded: McpDeps = {
-      serveMcp: httpMod.serveMcp,
-      transportEnabled: httpMod.transportEnabled,
-      keyed: rpcMod.keyed,
-      transportSend: proxyMod.transportSend,
-      openListen: listenMod.openListen,
-    };
-    mcpDeps = loaded;
-    return loaded;
-  });
-  mcpDepsPending = pending;
-  void pending.catch(() => {
-    if (mcpDepsPending === pending) mcpDepsPending = undefined;
-  });
-  return pending;
-}
-
 async function mcp(
   req: IncomingMessage,
   res: ServerResponse,
@@ -181,9 +165,8 @@ async function mcp(
   stream: Stream,
   python: Python,
 ) {
-  const deps = mcpDeps ?? (await loadMcpDeps());
-  if (res.destroyed) return;
-  if (!deps.transportEnabled(process.env)) {
+  const { serveMcp, transportEnabled } = httpModSlot.value ?? (await loadMod(httpModSlot));
+  if (!transportEnabled(process.env)) {
     res
       .writeHead(404, { "Content-Type": "text/plain", Connection: "close" })
       .end("action: unset AO_MCP_TRANSPORT=stdio to serve MCP over HTTP\n");
@@ -191,12 +174,14 @@ async function mcp(
   }
   const closed = new AbortController();
   res.once("close", () => closed.abort());
+  const { keyed } = rpcModSlot.value ?? (await loadMod(rpcModSlot));
+  const { transportSend } = proxyModSlot.value ?? (await loadMod(proxyModSlot));
   const send = async (request: unknown): Promise<unknown> => {
     const left = deadline - performance.now();
     if (closed.signal.aborted || left <= 0) throw new Error("closed");
     const safe =
-      record(request) && (request.method === "query" || (deps.keyed(request) && hasKey(request)));
-    if (!safe) return deps.transportSend(left, process.env, python)(request);
+      record(request) && (request.method === "query" || (keyed(request) && hasKey(request)));
+    if (!safe) return transportSend(left, process.env, python)(request);
     const line = JSON.stringify(request);
     const out = await respond(line, "null", false, undefined, closed.signal, left);
     return out === "" ? {} : JSON.parse(out);
@@ -210,9 +195,10 @@ async function mcp(
       .end('{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}\n');
     return;
   }
-  const listen = (request: Record<string, unknown>) =>
-    deps.openListen(res, request, bus, process.env);
-  const reply = await deps.serveMcp(req.headers, text, send, process.env, engineVersion, listen);
+  const { openListen } = listenModSlot.value ?? (await loadMod(listenModSlot));
+  if (res.destroyed) return;
+  const listen = (request: Record<string, unknown>) => openListen(res, request, bus, process.env);
+  const reply = await serveMcp(req.headers, text, send, process.env, engineVersion, listen);
   if (reply === undefined) {
     stream.open = true;
     return;

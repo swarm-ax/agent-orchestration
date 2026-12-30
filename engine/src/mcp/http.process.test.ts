@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
 import { once } from "node:events";
-import { appendFileSync, cpSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import test from "node:test";
 
@@ -189,4 +189,129 @@ await test("a failing mcp/http.ts import does not stop daemon startup and answer
   );
   assert.equal(reply.status, 502);
   assert.equal(child.exitCode, null, child.errors);
+});
+
+await test("a failing mcp/listen.ts import preserves 404 for stdio and 400 -32700 for invalid UTF-8", async (t) => {
+  const sendRaw = (data: Runtime, raw: Buffer | string) =>
+    new Promise<{ status: number | undefined; body: string }>((resolve, reject) => {
+      const req = request(
+        data.http_url,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: "Bearer " + data.token,
+            "Mcp-Method": "tools/list",
+            "MCP-Protocol-Version": version,
+          },
+          agent: false,
+        },
+        (res) => {
+          let body = "";
+          res.setEncoding("utf8").on("data", (chunk: string) => {
+            body += chunk;
+          });
+          res.once("end", () => resolve({ status: res.statusCode, body }));
+        },
+      );
+      req.once("error", reject);
+      req.end(raw);
+    });
+
+  // Case 1: AO_MCP_TRANSPORT=stdio returns 404 with the enable-HTTP instruction twice.
+  await t.test("stdio transport returns 404 twice", async (st) => {
+    const { dir, start } = isolate(st);
+    writeFileSync(dir + "/engine/src/mcp/listen.ts", 'throw new Error("listen boom");\n');
+    const prev = process.env.AO_MCP_TRANSPORT;
+    process.env.AO_MCP_TRANSPORT = "stdio";
+    st.after(() => {
+      if (prev === undefined) delete process.env.AO_MCP_TRANSPORT;
+      else process.env.AO_MCP_TRANSPORT = prev;
+    });
+    const data = await runtime(start("60", "0"));
+    for (let i = 0; i < 2; i++) {
+      const r = await sendRaw(data, JSON.stringify(listing));
+      assert.equal(r.status, 404);
+      assert.ok(r.body.includes("unset AO_MCP_TRANSPORT=stdio"), r.body);
+    }
+  });
+
+  // Case 2: truncated UTF-8 body returns 400 -32700 twice.
+  await t.test("truncated UTF-8 body returns 400 -32700 twice", async (st) => {
+    const { dir, start } = isolate(st);
+    writeFileSync(dir + "/engine/src/mcp/listen.ts", 'throw new Error("listen boom");\n');
+    const data = await runtime(start("60", "0"));
+    for (let i = 0; i < 2; i++) {
+      const r = await sendRaw(data, Buffer.from([0xc3]));
+      assert.equal(r.status, 400);
+      assert.ok(r.body.includes("-32700"), r.body);
+    }
+  });
+});
+
+await test("a guide symlinked to a FIFO serves fresh content on each resources/read", async (t) => {
+  const { execFileSync, spawn } = await import("node:child_process");
+  const { dir, start } = isolate(t);
+  const refs = dir + "/skills/agent-orchestration/references";
+  cpSync("../skills/agent-orchestration/references", refs, { recursive: true });
+  const fifo = dir + "/guide.fifo";
+  execFileSync("mkfifo", [fifo]);
+  symlinkSync(fifo, refs + "/fifo-live.md");
+  const feed = (text: string) => {
+    const writer = spawn(
+      process.execPath,
+      [
+        "--input-type=module",
+        "-e",
+        `import { openSync, writeSync, closeSync } from "node:fs"; const fd = openSync(${JSON.stringify(fifo)}, "w"); writeSync(fd, ${JSON.stringify(text)}); closeSync(fd);`,
+      ],
+      { stdio: "ignore" },
+    );
+    t.after(() => writer.kill());
+  };
+  const data = await runtime(start("60", "0"));
+  const readOnce = () =>
+    new Promise<{ status: number | undefined; body: string }>((resolve, reject) => {
+      const req = request(
+        data.http_url,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: "Bearer " + data.token,
+            "Mcp-Method": "resources/read",
+            "Mcp-Name": "orch://guides/fifo-live",
+            "MCP-Protocol-Version": version,
+          },
+          agent: false,
+        },
+        (res) => {
+          let body = "";
+          res.setEncoding("utf8").on("data", (chunk: string) => {
+            body += chunk;
+          });
+          res.once("end", () => resolve({ status: res.statusCode, body }));
+        },
+      );
+      req.once("error", reject);
+      req.end(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "resources/read",
+          params: {
+            _meta: { "io.modelcontextprotocol/protocolVersion": version },
+            uri: "orch://guides/fifo-live",
+          },
+        }),
+      );
+    });
+  feed("first");
+  const first = await readOnce();
+  assert.equal(first.status, 200);
+  assert.ok(first.body.includes('"text":"first"'), first.body);
+  feed("second");
+  const second = await readOnce();
+  assert.equal(second.status, 200);
+  assert.ok(second.body.includes('"text":"second"'), second.body);
 });

@@ -17,14 +17,17 @@ const maxCachedDirs = 16;
 const maxCachedGuides = 64;
 const topicCache = new Map<string, TopicEntry>();
 
-function statKey(path: string): string | undefined {
+function statInfo(path: string): { key: string; regular: boolean } | undefined {
   const stat = statSync(path, { bigint: true, throwIfNoEntry: false });
   if (stat === undefined) return undefined;
-  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+  return {
+    key: `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`,
+    regular: stat.isFile(),
+  };
 }
 
 function cachedDir(dir: string): TopicEntry | undefined {
-  const key = statKey(dir);
+  const key = statInfo(dir)?.key;
   const existing = topicCache.get(dir);
   if (key !== undefined && existing?.key === key) return existing;
   const topics = readdirSync(dir)
@@ -65,15 +68,15 @@ export function readGuide(topic: string, card?: string, dir = root): string {
   if (!topics.includes(topic))
     throw new ToolInputError(`action: pass topic as one of ${topics.join(", ")}`);
   const file = join(dir, topic + suffix);
-  const key = statKey(file);
+  const info = statInfo(file);
   let markdown: string;
-  if (key === undefined) {
+  if (info === undefined || !info.regular) {
     entry?.guides.delete(topic);
-    // Keep base readFileSync error (e.g. ENOENT on a dangling symlink) for listed topics.
+    // Keep base readFileSync behavior for missing targets, dangling symlinks, and non-regular files (e.g. FIFOs).
     markdown = readFileSync(file, "utf8");
   } else {
     const existing = entry?.guides.get(topic);
-    if (existing?.key === key) {
+    if (existing?.key === info.key) {
       markdown = existing.markdown;
     } else {
       markdown = readFileSync(file, "utf8");
@@ -82,7 +85,7 @@ export function readGuide(topic: string, card?: string, dir = root): string {
           const oldest = entry.guides.keys().next().value;
           if (oldest !== undefined) entry.guides.delete(oldest);
         }
-        entry.guides.set(topic, { key, markdown });
+        entry.guides.set(topic, { key: info.key, markdown });
       }
     }
   }
