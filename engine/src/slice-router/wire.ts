@@ -49,12 +49,8 @@ type Dispatched =
 export type Dispatch = (
   command: string,
   argv: readonly string[],
-  ctx: {
-    route: RouteContext;
-    cwd: string;
-    assetsPath?: string;
-    policyHarness?: string | undefined;
-  },
+  ctx: { route: RouteContext; cwd: string; assetsPath?: string },
+  policyHarness?: string,
 ) => Dispatched;
 /** A followed command's hook: Python's exit code once it ran, or `undefined` before it runs. */
 export type Follow = (
