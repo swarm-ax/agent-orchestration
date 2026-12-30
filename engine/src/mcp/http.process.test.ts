@@ -315,3 +315,75 @@ await test("a guide symlinked to a FIFO serves fresh content on each resources/r
   assert.equal(second.status, 200);
   assert.ok(second.body.includes('"text":"second"'), second.body);
 });
+
+await test("a regular guide edited via shared writable mmap serves the new text on the next resources/read", async (t) => {
+  const { spawn } = await import("node:child_process");
+  const { createInterface } = await import("node:readline");
+  const { dir, start } = isolate(t);
+  const refs = dir + "/skills/agent-orchestration/references";
+  cpSync("../skills/agent-orchestration/references", refs, { recursive: true });
+  const guide = refs + "/mmap-live.md";
+  writeFileSync(guide, "00000");
+  const writer = spawn(
+    "python3",
+    [
+      "-u",
+      "-c",
+      'import mmap, sys\nwith open(sys.argv[1], "r+b") as f, mmap.mmap(f.fileno(), 0) as view:\n    view[:] = b"first"\n    print("ready")\n    for line in sys.stdin:\n        view[:] = line.strip().encode()\n        print("updated")\n',
+      guide,
+    ],
+    { stdio: ["pipe", "pipe", "inherit"] },
+  );
+  t.after(() => {
+    writer.stdin.end();
+    writer.kill();
+  });
+  const lines = createInterface({ input: writer.stdout });
+  assert.equal((await once(lines, "line", { signal: AbortSignal.timeout(3000) }))[0], "ready");
+  const data = await runtime(start("60", "0"));
+  const readOnce = () =>
+    new Promise<{ status: number | undefined; body: string }>((resolve, reject) => {
+      const req = request(
+        data.http_url,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: "Bearer " + data.token,
+            "Mcp-Method": "resources/read",
+            "Mcp-Name": "orch://guides/mmap-live",
+            "MCP-Protocol-Version": version,
+          },
+          agent: false,
+        },
+        (res) => {
+          let body = "";
+          res.setEncoding("utf8").on("data", (chunk: string) => {
+            body += chunk;
+          });
+          res.once("end", () => resolve({ status: res.statusCode, body }));
+        },
+      );
+      req.once("error", reject);
+      req.end(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "resources/read",
+          params: {
+            _meta: { "io.modelcontextprotocol/protocolVersion": version },
+            uri: "orch://guides/mmap-live",
+          },
+        }),
+      );
+    });
+  const first = await readOnce();
+  assert.equal(first.status, 200);
+  assert.ok(first.body.includes('"text":"first"'), first.body);
+  const changed = once(lines, "line", { signal: AbortSignal.timeout(3000) });
+  writer.stdin.write("later\n");
+  assert.equal((await changed)[0], "updated");
+  const second = await readOnce();
+  assert.equal(second.status, 200);
+  assert.ok(second.body.includes('"text":"later"'), second.body);
+});
