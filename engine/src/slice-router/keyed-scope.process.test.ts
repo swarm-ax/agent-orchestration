@@ -23,8 +23,11 @@ import {
 // `scope --idempotency-key` on Node and on Python (#617): one receipt, and one result per key.
 const plain = ["scope", "--base", fx.base];
 const recorded = [
-  ...["scope", "--base", fx.base, "--head", fx.head, "--ref", "beds"],
-  ...["--author", "codex:gpt-6-2-sol@low", "--author-role", "implementer"],
+  ..."scope --ref beds --author codex:gpt-6-2-sol@low --author-role implementer".split(" "),
+  "--base",
+  fx.base,
+  "--head",
+  fx.head,
 ];
 const task = "scope --task implementation --role implementer --risk low --base".split(" ");
 const CASES: Record<string, { args: readonly string[]; status: number; rows: number }> = {

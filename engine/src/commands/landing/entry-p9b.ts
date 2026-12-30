@@ -1,6 +1,5 @@
 // Slice B7a P9b public entrypoint: real Node land-check compositor ports & CLI wiring (Part of #617).
 import { spawnUtf8Exec } from "../../core/entry.ts";
-import { recordForgeRange } from "../../slice-router/wrote.ts";
 import * as rh from "../review/node-round-helpers.ts";
 import { helpText } from "../shared/help.ts";
 import { parseLandCheck } from "../shared/namespace.ts";
@@ -154,9 +153,19 @@ export function landCheckNamespace(
     return { rc, lastReason: typeof reason === "string" && reason !== "" ? reason : undefined };
   } finally {
     // Python keeps this range on the landing's own namespace, not on the review's.
-    recordForgeRange(undefined);
+    f.recordForgeRange(undefined);
     replay.close();
   }
+}
+
+/** A plain answer would skip the key's receipt, and `--status` answers before any input is read. */
+function parseUnkeyed(...[argv, env]: Parameters<typeof parseLandCheck>) {
+  const keyed = { status: "defer", reason: "--idempotency-key" } as const;
+  if (argv.some((arg) => arg === "--idempotency-key" || arg.startsWith("--idempotency-key=")))
+    return keyed;
+  const parsed = parseLandCheck(argv, env);
+  // argparse takes a prefix such as `--idempotency` for the key.
+  return parsed.status === "ok" && "idempotency_key" in parsed.namespace ? keyed : parsed;
 }
 
 export function landCheckCmd(
@@ -168,14 +177,9 @@ export function landCheckCmd(
   const lead = a0 === "land-check" || a0 === "--harness" || a0.startsWith("--harness=");
   const help = helpText("land-check", a0 === "land-check" ? argv.slice(1) : argv, opts.env);
   if (help !== undefined) return { status: "handled", exitCode: 0, stdout: help, stderr: "" };
-  // A plain answer would skip the key's receipt, and `--status` answers before any input is read.
-  if (argv.some((arg) => arg === "--idempotency-key" || arg.startsWith("--idempotency-key=")))
-    return { status: "defer", reason: "--idempotency-key" };
   const home = opts.home ?? opts.env["HOME"];
-  const p = parseLandCheck(lead ? argv : ["land-check", ...argv], { cwd: opts.cwd, home });
+  const p = parseUnkeyed(lead ? argv : ["land-check", ...argv], { cwd: opts.cwd, home });
   if (p.status !== "ok") return p;
-  // argparse takes a prefix such as `--idempotency` for the key.
-  if ("idempotency_key" in p.namespace) return { status: "defer", reason: "--idempotency-key" };
   const lines: string[] = [];
   const co: NodeCompositorOptions = { lockMeter: observation?.meter };
   if (opts.closing) co.closing = opts.closing;

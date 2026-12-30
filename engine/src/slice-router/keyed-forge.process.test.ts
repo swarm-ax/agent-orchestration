@@ -129,9 +129,15 @@ const CASES: Record<string, Case> = {
   },
   "a review-round --land with an adapter": {
     args: [
-      ..."review-round --run-id rev-1 --result clean --evidence diff-ok --land".split(" "),
-      ...["--ref", REF, "--base", fx.base, "--head", fx.head, "--adapter", once],
-      ...["--reviewer", "claude:claude-opus-5-5@high", "--implementer", "codex:gpt-6-2-sol@low"],
+      ..."review-round --run-id rev-1 --result clean --evidence diff-ok --land --ref".split(" "),
+      REF,
+      ..."--reviewer claude:claude-opus-5-5@high --implementer codex:gpt-6-2-sol@low".split(" "),
+      "--base",
+      fx.base,
+      "--head",
+      fx.head,
+      "--adapter",
+      once,
     ],
     before: () => undefined,
     status: 0,

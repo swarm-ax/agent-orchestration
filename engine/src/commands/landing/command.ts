@@ -72,8 +72,11 @@ export function orchCommand(
   const harness = optStr(a, "current_harness");
   const selected = harness === undefined || harness === "" ? [] : ["--harness", harness];
   const argv = ["orch.py", ...selected, command, ...values];
-  return argv.map(shellQuote).join(" ");
+  return shellLine(argv);
 }
+
+/** `shlex.join`. */
+export const shellLine = (argv: readonly string[]): string => argv.map(shellQuote).join(" ");
 
 const LAND_OPTIONS = (
   "ref risk repo repo_name base head available ledger assets catalog now adapter forge_state target " +
