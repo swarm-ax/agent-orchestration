@@ -90,17 +90,16 @@ void test("TS is the default, and environment, config and argument pins select P
   assert.equal(unavailable.status, 1);
   assert.ok(unavailable.stdout.includes("Cannot start Python dispatcher"));
   const answer = run(input);
-  for (const AO_ENGINE of [undefined, "", "ts"])
+  for (const AO_ENGINE of [undefined, "", "ts", "hybrid"])
     assert.deepEqual(run(input, { PATH: home, AO_ENGINE }), answer);
-  for (const AO_ENGINE of ["hybrid", "TS"])
-    assert.deepEqual(run(input, { PATH: home, AO_ENGINE }), unavailable);
+  assert.deepEqual(run(input, { PATH: home, AO_ENGINE: "TS" }), unavailable);
   for (const AO_ENGINE of [undefined, "ts"])
     assert.deepEqual(
       run(input, { PATH: home, AO_ENGINE, AO_DAEMON_BACKEND: "python" }),
       unavailable,
     );
   writeFileSync(assets, "preferences:\n  runtime:\n    engine: hybrid\n");
-  assert.deepEqual(run(input, isolated), unavailable);
+  assert.deepEqual(run(input, isolated), answer);
   writeFileSync(assets, "preferences:\n  runtime:\n    engine: ts\n");
   assert.deepEqual(run(input, isolated), answer);
   const config = "preferences:\n  runtime:\n    engine: python\n";

@@ -49,7 +49,7 @@ export async function runMcp(env: NodeJS.ProcessEnv = process.env): Promise<numb
     const timeout = setting(env, "AO_MCP_CALL_TIMEOUT_MS");
     const started = skillVersion();
     const served = createHandler({
-      send: daemonSend(transportSend(timeout, env)),
+      send: daemonSend(transportSend(timeout, env), undefined, env),
       version: started,
       enabled,
       byteBudget: setting(env, "AO_MCP_BYTE_BUDGET"),
