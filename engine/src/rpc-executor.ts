@@ -14,7 +14,13 @@ import {
   validFrictionPrefix,
   validKey,
 } from "./rpc-idempotency.ts";
-import { directory, resetWrite, writeGuard, withCallerProcessState } from "./rpc-process-state.ts";
+import {
+  directory,
+  resetWrite,
+  withSyncMode,
+  writeGuard,
+  withCallerProcessState,
+} from "./rpc-process-state.ts";
 import * as slices from "./slice-router/entry.ts";
 import {
   type Permit,
@@ -23,7 +29,6 @@ import {
   keyedGates,
   takeKey,
 } from "./slice-router/rpc-gates.ts";
-import { withSyncMode } from "./slice-router/wrote.ts";
 
 const readOnly = new Set(["severity", "classify", "surface", "history", "plan-check", "backlog"]);
 const supported = new Set([...readOnly, "scope", "policy", "check", "item", "log", "snapshot"]);
