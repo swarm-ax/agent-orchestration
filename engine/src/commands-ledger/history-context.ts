@@ -1,14 +1,16 @@
 // `history --context` (`_usage_history` and `context_report` in Python). Read only.
-import { dirname, resolve } from "node:path";
-
 import { flagStamp } from "../commands/ledger/clock.ts";
 import { preference, type YamlMap } from "../core/entry.ts";
-import { openCatalog } from "../host/catalog.ts";
-import { readRegularFile, statSync } from "../regular-file.ts";
-import { resolver, type CatalogModel, type Resolve } from "../reviewer-selection/entry.ts";
 import { text, type Flags } from "./argv.ts";
+import {
+  catalogNote,
+  modelLookup,
+  recapture,
+  reportCommand,
+  topUnknown,
+} from "./history-context-actions.ts";
 import * as ev from "./history-context-evidence.ts";
-import { MODEL, ODD_WINDOW, formatGeneral } from "./history-shared.ts";
+import { MODEL, formatGeneral } from "./history-shared.ts";
 import {
   deferNow,
   handled,
@@ -18,8 +20,7 @@ import {
   type LedgerEnv,
 } from "./types.ts";
 
-const [MINIMUM, UNKNOWN_RATIO, MAX_LOCAL] = [5, 0.5, 1024 * 1024];
-const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
+const [MINIMUM, UNKNOWN_RATIO] = [5, 0.5];
 
 const average = (values: readonly number[]): string => {
   const sum = values.reduce((a, b) => a + b, 0);
@@ -27,24 +28,6 @@ const average = (values: readonly number[]): string => {
     ? formatGeneral(sum / values.length)
     : deferNow("sum past 2**53");
 };
-
-function modelLookup(env: LedgerEnv): (model: string) => CatalogModel | undefined {
-  let resolveModel: Resolve | undefined;
-  const local = resolve(dirname(resolve(env.cwd, env.assetsPath)), "catalog.local.yaml");
-  return (model) => {
-    if (resolveModel === undefined) {
-      const info = statSync(local, { throwIfNoEntry: false });
-      if (info !== undefined && (!info.isFile() || info.size > MAX_LOCAL))
-        deferNow("local catalog is not a plain file");
-      if (info !== undefined && ODD_WINDOW.test(strictUtf8.decode(readRegularFile(local))))
-        deferNow("this context_window form needs Python");
-      resolveModel = resolver(
-        openCatalog({ cwd: env.cwd, assetsPath: env.assetsPath, env: env.env ?? {} }),
-      );
-    }
-    return resolveModel(model, true, true)[0];
-  };
-}
 
 function bucketOf(row: ev.UsageRow, window: number | undefined): string {
   if (row.tokens === undefined) return "20unknown context";
@@ -156,6 +139,7 @@ function contextLines(
   env: LedgerEnv,
   flags: Flags,
   prefs: ContextPrefs,
+  enabled: number,
 ): string[] {
   const { rows } = evidence;
   const now =
@@ -198,23 +182,30 @@ function contextLines(
       `quality coverage: sparse ${quality.sparse.map((i) => ev.SIGNAL_NAMES[i]).join(", ")} (minimum ${prefs.minimum} turns in each of two buckets and ${prefs.minimum} positives across covered buckets)`,
     );
   const warn = unknown.length > rows.length * prefs.unknownRatio;
-  if (warn && unknown.some((m) => m !== undefined))
-    deferNow("the unknown-window note needs Python");
-  if (warn)
+  const model = warn ? topUnknown(unknown) : undefined;
+  if (model !== undefined) lines.push(catalogNote(model, env));
+  else if (warn)
     lines.push(
       "note: cannot bucket rows without a model or stored window; recapture with the effective model",
     );
   const missing = quality.sparse.filter(
-    (i) => (quality.assessed & (1 << i)) === 0 || (derived.inRange & (1 << i)) === 0,
+    (i) =>
+      (enabled & (1 << i)) !== 0 &&
+      ((quality.assessed & (1 << i)) === 0 || (derived.inRange & (1 << i)) === 0),
   );
-  if (missing.length > 0) {
-    if (derived.unlinked === rows.length) deferNow("the recapture command needs Python");
+  if (missing.length > 0 && derived.unlinked === rows.length) return [...lines, ...recapture(rows)];
+  if (missing.length > 0)
     return [
       ...lines,
       `note: no eligible events for ${missing.map((i) => ev.SIGNAL_NAMES[i]).join(", ")}; see preferences.history.quality_signals`,
       `action: log configured events with review-round, escalate or log, or enable preferences.ledger.usage_enabled for claims; capture ${prefs.minimum} new eligible turns per bucket`,
     ];
-  }
+  if (model !== undefined)
+    return [
+      ...lines,
+      `run: ${reportCommand(flags)}`,
+      "action: update the local catalog as above, then run the report command",
+    ];
   return [
     ...lines,
     warn
@@ -234,8 +225,7 @@ export function contextView(
   const last = flags.has("--last") ? Number(text(flags, "--last")) : undefined;
   if (last !== undefined && last < 1)
     refuse("use a positive --last and use --by model only with history --usage");
-  if (preference(source.assets, "history.quality_signals") !== undefined)
-    deferNow("quality preferences need Python");
+  const selectors = ev.qualitySelectors(preference(source.assets, "history.quality_signals"));
   const prefs: ContextPrefs = {
     unknownRatio: ratioPref(
       preference(source.assets, "ledger.context_unknown_window_ratio"),
@@ -265,10 +255,11 @@ export function contextView(
     text(flags, "--ref"),
     last,
     prefs.eventView,
+    selectors,
   );
   if (evidence.rows.length === 0) return handled(0, ["ok: no matching usage rows"]);
   ev.requireModelled(source.folder, () => source.checkTiers(), evidence);
-  const lines = contextLines(evidence, env, flags, prefs);
+  const lines = contextLines(evidence, env, flags, prefs, selectors.enabled);
   if (!lines.every((line) => line.isWellFormed())) deferNow("lone surrogate");
   return handled(0, lines);
 }
