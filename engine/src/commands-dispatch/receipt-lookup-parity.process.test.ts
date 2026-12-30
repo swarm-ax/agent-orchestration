@@ -70,6 +70,7 @@ type Case = {
   args?: string[];
   ref?: string;
   now?: string;
+  tz?: string;
   extra?: string[];
   home?: Record<string, string>;
   work?: Record<string, string>;
@@ -78,6 +79,20 @@ type Case = {
   reason?: string;
   oracleSays?: string;
   noPython?: boolean;
+};
+
+const entryUrl = new URL("./entry.ts", import.meta.url).href;
+const runInTz = (args: string[], env: Record<string, string | undefined>, cwd: string) => {
+  const code = `import { runDispatchCheck } from ${JSON.stringify(entryUrl)};
+const [args, env, cwd] = JSON.parse(process.argv[1]);
+console.log(JSON.stringify(runDispatchCheck(args, { cwd, assetsPath: env.AGENT_ORCHESTRATION_ASSETS, repoRoot: cwd, env })));`;
+  const run = spawnSync(
+    process.execPath,
+    ["--input-type=module", "-e", code, JSON.stringify([args, env, cwd])],
+    { cwd, encoding: "utf8", env, timeout: 60_000 },
+  );
+  assert.equal(run.status, 0, run.stderr);
+  return JSON.parse(run.stdout) as ReturnType<typeof runDispatchCheck>;
 };
 
 const cases: Case[] = [
@@ -164,6 +179,94 @@ const cases: Case[] = [
     now: "2026-03-02T12:00:00",
     home: { "ledger.jsonl": lines(receipt(stale)) },
   },
+  {
+    name: "--now naive summer time uses current America/New_York offset (16:30Z fresh)",
+    tz: "America/New_York",
+    now: "2026-07-01T12:00:00",
+    home: { "ledger.jsonl": lines(receipt({ ts: "2026-07-01T16:30:00Z" })) },
+    defers: true,
+    oracleSays: "pass the worker turn ID in --observed or with --worker-run",
+  },
+  {
+    name: "--now naive summer time uses current America/New_York offset (24h30m expired)",
+    tz: "America/New_York",
+    now: "2026-07-01T12:00:00",
+    home: { "ledger.jsonl": lines(receipt({ ts: "2026-06-30T16:30:00Z" })) },
+    noPython: true,
+  },
+  {
+    name: "--now naive non-existent DST spring-forward time matches Python",
+    tz: "America/New_York",
+    now: "2026-03-08T02:30:00",
+    home: { "ledger.jsonl": lines(receipt({ ts: "2026-03-08T07:00:00Z" })) },
+    defers: true,
+    oracleSays: "pass the worker turn ID in --observed or with --worker-run",
+  },
+  {
+    name: "--now naive ambiguous DST fall-back time matches Python",
+    tz: "America/New_York",
+    now: "2026-11-01T01:30:00",
+    home: { "ledger.jsonl": lines(receipt({ ts: "2026-11-01T06:00:00Z" })) },
+    defers: true,
+    oracleSays: "pass the worker turn ID in --observed or with --worker-run",
+  },
+  // Exact BigInt microsecond TTL, trailing dot, fractional offset seconds, ISO week dates
+  {
+    name: "TTL 1h far-future receipt 1us inside window stays valid",
+    now: "2300-03-02T12:00:00Z",
+    home: {
+      "assets.yaml": "preferences:\n  selection:\n    receipt_ttl_hours: 1\n",
+      "ledger.jsonl": lines(receipt({ ts: "2300-03-02T11:00:00.000001Z" })),
+    },
+    defers: true,
+    oracleSays: "pass the worker turn ID in --observed or with --worker-run",
+  },
+  {
+    name: "TTL 1h far-future receipt at exact boundary expires",
+    now: "2300-03-02T12:00:00Z",
+    home: {
+      "assets.yaml": "preferences:\n  selection:\n    receipt_ttl_hours: 1\n",
+      "ledger.jsonl": lines(receipt({ ts: "2300-03-02T11:00:00.000000Z" })),
+    },
+    noPython: true,
+  },
+  {
+    name: "receipt ts trailing dot is invalid receipt",
+    home: { "ledger.jsonl": lines(receipt({ ts: "2026-03-02T10:00:00." })) },
+    noPython: true,
+  },
+  {
+    name: "receipt ts fractional zero offset +00:00:00.5 equals 12:00:00Z (fresh)",
+    now: "2026-03-02T12:00:00Z",
+    home: { "ledger.jsonl": lines(receipt({ ts: "2026-03-02T12:00:00+00:00:00.5" })) },
+    defers: true,
+    oracleSays: "pass the worker turn ID in --observed or with --worker-run",
+  },
+  {
+    name: "receipt ts fractional zero offset +00:00:00.5 equals 12:00:00Z (future)",
+    now: "2026-03-02T11:59:59.900000Z",
+    home: { "ledger.jsonl": lines(receipt({ ts: "2026-03-02T12:00:00+00:00:00.5" })) },
+    noPython: true,
+  },
+  {
+    name: "receipt ts ISO week date expired",
+    now: "2026-03-02T12:00:00Z",
+    home: {
+      "assets.yaml": "preferences:\n  selection:\n    receipt_ttl_hours: 1\n",
+      "ledger.jsonl": lines(receipt({ ts: "2026-W10-1T10:00:00Z" })),
+    },
+    noPython: true,
+  },
+  {
+    name: "receipt ts ISO week date fresh reaches next guard",
+    now: "2026-03-02T12:00:00Z",
+    home: {
+      "assets.yaml": "preferences:\n  selection:\n    receipt_ttl_hours: 1\n",
+      "ledger.jsonl": lines(receipt({ ts: "2026-W10-1T11:30:00Z" })),
+    },
+    defers: true,
+    oracleSays: "pass the worker turn ID in --observed or with --worker-run",
+  },
   // Path forms
   {
     name: "tilde ledger path expands HOME",
@@ -194,6 +297,20 @@ const cases: Case[] = [
     defers: true,
     reason: "path form",
     oracleSays: "pass the worker turn ID in --observed or with --worker-run",
+  },
+  {
+    name: "regular file before sub/.. handles ENOTDIR cleanly",
+    extra: ["--ledger", "file/sub/../../ledger.jsonl"],
+    work: { file: "", "ledger.jsonl": lines(receipt(stale)) },
+    noPython: true,
+  },
+  {
+    name: "symlink to regular file before sub/.. still defers safely",
+    extra: ["--ledger", "link/sub/../../ledger.jsonl"],
+    work: { file: "", "ledger.jsonl": lines(receipt(stale)) },
+    links: { link: "file" },
+    defers: true,
+    reason: "path form",
   },
   // TTL forms
   {
@@ -285,6 +402,28 @@ const cases: Case[] = [
     defers: true,
     reason: "a value holds text Python may read differently",
   },
+  {
+    name: "invalid non-ASCII rung defers instead of Class B refusal",
+    home: {
+      "ledger.jsonl": lines(
+        receipt({
+          rung: "claud\u00e9:m@bad",
+          candidates: ["claud\u00e9:m@bad"],
+          score_breakdown: { "claud\u00e9:m@bad": { capability: 1 } },
+          ...stale,
+        }),
+      ),
+    },
+    defers: true,
+    reason: "non-ASCII rung",
+  },
+  {
+    name: "unprintable non-ASCII ref defers instead of Class B refusal",
+    ref: "r\u00e9f\u0001",
+    home: { "ledger.jsonl": lines(receipt(stale)) },
+    defers: true,
+    reason: "non-ASCII ref",
+  },
 ];
 
 for (const spec of cases) {
@@ -299,6 +438,7 @@ for (const spec of cases) {
         mkdirSync(dirname(join(work, name)), { recursive: true });
         symlinkSync(target, join(work, name));
       }
+      const tz = spec.tz ?? process.env.TZ;
       const env = {
         PATH: process.env.PATH,
         HOME: home,
@@ -306,7 +446,7 @@ for (const spec of cases) {
         LANG: "C.UTF-8",
         PYTHONDONTWRITEBYTECODE: "1",
         _AO_HANDED_OFF: "1",
-        ...(process.env.TZ === undefined ? {} : { TZ: process.env.TZ }),
+        ...(tz === undefined ? {} : { TZ: tz }),
       };
       const args = spec.args ?? [
         "--ref",
@@ -318,12 +458,15 @@ for (const spec of cases) {
         ...(spec.extra ?? []),
       ];
       const before = [tree(home), tree(work)];
-      const actual = runDispatchCheck(args, {
-        cwd: work,
-        assetsPath: env.AGENT_ORCHESTRATION_ASSETS,
-        repoRoot: work,
-        env,
-      });
+      const actual =
+        spec.tz === undefined
+          ? runDispatchCheck(args, {
+              cwd: work,
+              assetsPath: env.AGENT_ORCHESTRATION_ASSETS,
+              repoRoot: work,
+              env,
+            })
+          : runInTz(args, env, work);
       assert.deepEqual([tree(home), tree(work)], before, "the port must not write");
       const expected = spawnSync("python3", [orch, "dispatch-check", ...args], {
         cwd: work,

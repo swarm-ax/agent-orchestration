@@ -201,7 +201,7 @@ function lookup(
   ledger: readonly LedgerEntry[],
   selection: string,
   ttl: () => number,
-  nowMicros: number,
+  nowMicros: bigint,
 ): string | Pick<Accepted, "row" | "line" | "bound" | "selectCount"> {
   if (!isRunId(selection)) return badSelection;
   const entries = ledger.filter((entry) => get(entry.row, "run_id") === selection);
@@ -211,13 +211,12 @@ function lookup(
   const receipt = only.text !== undefined ? parseJson(only.text) : only.row;
   if (!isObject(receipt)) return deferNow("receipt row needs Python");
   const stamp = receiptMicros(get(receipt, "ts"));
-  if (!validReceipt(receipt)) return badReceipt;
+  if (stamp === undefined || !validReceipt(receipt)) return badReceipt;
   const selects = entries.filter((entry) => get(entry.row, "event") === "select");
   const boundRows = selects.filter((entry) => Object.hasOwn(entry.row, "worker_run"));
   if (boundRows.length === 0) {
     const hours = ttl();
-    if (nowMicros < stamp || BigInt(nowMicros - stamp) >= BigInt(hours) * HOUR_MICROS)
-      return staleReceipt;
+    if (nowMicros < stamp || nowMicros - stamp >= BigInt(hours) * HOUR_MICROS) return staleReceipt;
   }
   const boundEntry = boundRows.length === 1 ? boundRows[0] : undefined;
   const bound =
@@ -240,19 +239,20 @@ export type Selection = {
 export function prepareReceiptInput(
   input: Omit<Selection, "selection"> & { selection?: string },
   env: DispatchEnv,
-): { assetsPath: string; home: string; ledger: string; now: number; nowMicros: number } {
+): { assetsPath: string; home: string; ledger: string; now: number; nowMicros: bigint } {
   const userHome = env.env?.HOME;
   const assetsPath = literalPath(env.cwd, env.assetsPath, userHome);
   const home = dirname(assetsPath);
   const ledger = literalPath(env.cwd, input.ledger ?? `${home}/ledger.jsonl`, userHome);
-  const nowMicros = input.now === undefined ? Date.now() * 1000 : parseNowFlag(input.now, env);
+  const nowMicros =
+    input.now === undefined ? BigInt(Date.now()) * 1000n : parseNowFlag(input.now, env);
   if (
     !refBlankOrUnprintable(input.ref) &&
     input.selection !== undefined &&
     !isAscii(input.selection)
   )
     deferNow("non-ASCII run ID");
-  return { assetsPath, home, ledger, now: Math.floor(nowMicros / 1000), nowMicros };
+  return { assetsPath, home, ledger, now: Number(nowMicros / 1000n), nowMicros };
 }
 
 export function openDispatchJournal(
