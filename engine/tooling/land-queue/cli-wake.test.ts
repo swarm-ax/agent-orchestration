@@ -83,7 +83,7 @@ function queue({ statuses = [], fail, pulls = [pull(5)], wal }: Setup = {}) {
   };
   const readState = wal === undefined ? undefined : () => wal;
   const deps = {
-    runCheck: () => "",
+    runCheck: () => "b".repeat(40),
     github,
     repo: "o/r",
     readState,

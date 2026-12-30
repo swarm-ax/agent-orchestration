@@ -300,7 +300,7 @@ function cli(
   };
   const readState = wal === undefined ? undefined : () => wal;
   const deps = {
-    runCheck: () => "",
+    runCheck: () => "b".repeat(40),
     github,
     repo: "o/r",
     readState,

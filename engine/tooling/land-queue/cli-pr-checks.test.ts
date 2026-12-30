@@ -71,7 +71,7 @@ function forge({ checks = green, answer, pull = {}, required }: Setup = {}) {
     },
   });
   const deps: CliDeps = {
-    runCheck: () => "",
+    runCheck: () => "b".repeat(40),
     github,
     repo: "o/r",
     requiredPrChecks: required,

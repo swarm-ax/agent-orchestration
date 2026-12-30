@@ -97,7 +97,8 @@ function forge(setup: Setup = {}) {
     },
   });
   const deps = {
-    runCheck: setup.runCheck ?? (() => ""),
+    runCheck: (bin: string, args: string[], cwd: string) =>
+      bin === "git" ? OTHER : (setup.runCheck?.(bin, args, cwd) ?? ""),
     github,
     repo: "o/r",
     readState: () => null,
@@ -337,4 +338,19 @@ void test("a land-check hold reaches the caller before any write", async () => {
   });
   await assert.rejects(f.run(...enqueue), /action: hold landing/u);
   assert.deepEqual(f.writes, []);
+});
+
+void test("real review receipt exposes only the cross-family bit and minimum round count", async () => {
+  const f = forge({
+    runCheck: () =>
+      `review receipt: cross-family openai -> google; run private-123; author role implementer; head ${HEAD}\naction: land now`,
+  });
+  assert.equal(await f.run(...enqueue), 0);
+  assert.deepEqual(f.payloads, [
+    {
+      context: "ao/review-gate",
+      state: "success",
+      description: "v1 pr=#5 mode=review risk=m rounds=1 xfam=1 base=bbbbbbbbbbbb",
+    },
+  ]);
 });
