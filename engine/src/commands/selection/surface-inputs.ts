@@ -8,7 +8,7 @@ import { casefold } from "../../plan-catalog/states.ts";
 import { aliasRepo, repoAliases } from "../landing/identity.ts";
 import { pyJoin, pyNormpath } from "../shared/paths.ts";
 import { checkoutRoot, readSurfaceAssets } from "./io.ts";
-import type { SelectionEnv } from "./types.ts";
+import { deferNow, type SelectionEnv } from "./types.ts";
 
 const keepGitEnv = ["GIT_*"];
 
@@ -54,13 +54,15 @@ export function otherRepository(
 
 /** The worker's own TZ is unrelated to the request. POSIX date uses the caller's TZ via libc. */
 export function callerStamp(env: HostInput["env"]): string {
-  const dateEnv = env.TZ === undefined ? {} : { TZ: env.TZ };
+  const dateEnv: Record<string, string> = {};
+  if (env.TZ !== undefined) dateEnv.TZ = env.TZ;
+  if (env.TZDIR !== undefined) dateEnv.TZDIR = env.TZDIR;
   const date = spawnSync("/bin/date", ["+%Y-%m-%dT%H:%M:%S%z"], {
     env: dateEnv,
     encoding: "utf8",
     timeout: 1000,
   });
-  if (date.status !== 0) return new Date().toISOString().slice(0, 19) + "Z";
+  if (date.status !== 0) deferNow("the time zone needs Python");
   const stamp = date.stdout.trim();
   return stamp.slice(0, -2) + ":" + stamp.slice(-2);
 }

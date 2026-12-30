@@ -12,6 +12,7 @@ import {
   type Policy,
   type PolicyFile,
   type YamlMap,
+  type YamlValue,
 } from "../../core/entry.ts";
 import { parseYaml, strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
@@ -105,7 +106,7 @@ export function readSurfaceAssets(path: string): { map: YamlMap; text: string } 
   });
   const map = assetsMapping(
     value === null || value instanceof Map
-      ? { ok: true, assets: value ?? new Map() }
+      ? { ok: true, assets: value instanceof Map ? value : new Map<string, YamlValue>() }
       : { ok: false, reason: "not-a-mapping", message: "" },
   );
   return { map, text };
