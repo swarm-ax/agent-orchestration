@@ -176,7 +176,7 @@
       "--exclude-provider",
       "claude"
     ],
-    "expect": "deferred: --ref needs Python",
+    "expect": "handled",
     "stage": 3
   },
   {
