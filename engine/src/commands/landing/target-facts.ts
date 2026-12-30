@@ -6,12 +6,18 @@ import { GIT_TIMEOUT_CODE } from "../../core/entry.ts";
 import { splitLines, strip } from "../../core/yaml.ts";
 import { shown } from "../../supervision/text.ts";
 import { isCommitSha, reviewCommit, uniqueMergeBase, type Git } from "../review/refs.ts";
-import { Defer, isAscii } from "../review/report-text.ts";
+import { Defer } from "../review/report-text.ts";
 import { isReadError } from "./forge/errors.ts";
-import type { Target, TargetPorts, TipPolicy } from "./ports.ts";
+import type { Target, TargetPorts } from "./ports.ts";
 import { surrogateEscapeDecode } from "./remote-name.ts";
 import { LandingTimeout } from "./stop.ts";
-import { blankTarget, gitFix, type TargetFacts, type UnresolvedHead } from "./target-project.ts";
+import {
+  blankTarget,
+  gitFix,
+  policyError,
+  type TargetFacts,
+  type UnresolvedHead,
+} from "./target-project.ts";
 
 /** Where the reads run. */
 export type FactReader = {
@@ -21,7 +27,6 @@ export type FactReader = {
 };
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-const POST_CAP = "Review-options.post_cap_fix_review";
 
 const noFacts = (remote: string, base: string | null): TargetFacts => ({
   remote,
@@ -135,21 +140,6 @@ export function rangeError(
   const shallow = git(["rev-parse", "--is-shallow-repository"]);
   const unshallow = `; run ${gitFix(root, ["fetch", "--unshallow"])}`;
   return reason + (shallow.code === 0 && strip(shallow.text) === "true" ? unshallow : "");
-}
-
-/** `_policy`'s error text for an invalid tip policy, else "". */
-export function policyError(loaded: TipPolicy, detail: boolean): string {
-  const { errors, invalidFields, fields } = loaded;
-  if (errors.length === 0) return "";
-  if (!invalidFields.every(isAscii)) throw new Defer("non-ASCII policy field name");
-  const names = invalidFields.toSorted((x, y) => (x < y ? -1 : Number(x > y))).join(", ");
-  let error = `repair ${names === "" ? (loaded.sourceRel ?? "unreadable file") : names} in repo policy`;
-  if (errors.some((message) => message.includes(POST_CAP)))
-    error = `set ${POST_CAP} to "never" or "once" on the target and retry`;
-  const options = Object.hasOwn(fields, "Review-options") ? fields["Review-options"] : undefined;
-  if (detail && options !== undefined) error += ": " + shown(options, 160);
-  if (invalidFields.length === 0) error = "repair live base policy: " + shown(errors[0] ?? "", 160);
-  return error;
 }
 
 /** `_advertised`: the remote's default branch and, when it is a full SHA, its tip. */

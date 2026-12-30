@@ -17,10 +17,12 @@ export function writeAttempt(
   row: (host: string) => string,
   notes: readonly string[],
   flags: Flags,
+  handback?: () => boolean,
 ): CommandResult {
   const { event, repo, ref, role } = keys;
   const managed = role === "orchestrator" && MANAGED.test(ref);
-  if (!managed) writeWithHost(target, row, env);
+  if (handback !== undefined) writeOnce(target, row, env, handback);
+  else if (!managed) writeWithHost(target, row, env);
   else if (!writeOnce(target, row, env, () => alreadyLogged(target.real, keys)))
     return handled(0, [`ok: ${event} already logged for ${ref} (${role})`]);
   const logged = `logged ${event} (${repo}) -> ${text(flags, "--ledger") || target.ledger}`;

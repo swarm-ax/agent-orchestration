@@ -162,6 +162,12 @@ void test("C0, C0b: a receipt flag or a close without --cap prints the cap comma
   assert.deepEqual([log.printed, log.calls], [[`action: run ${CAP} --close-and-redesign`], []]);
 });
 
+void test("an unsafe injected cap limit fails before output or append", () => {
+  const { log, go } = run({ cap: true }, { policy: { ...OPTIONS, max_rounds: 2 ** 53 } });
+  assert.throws(go, { message: "repair Review-options.max_rounds and retry" });
+  assert.deepEqual([log.printed, log.appended], [[], []]);
+});
+
 void test("C1: under the cap, the regular review resumes and nothing is written", () => {
   const { log, go } = run({ cap: true }, { rounds: [round("r1")] });
   assert.equal(go(), 3);

@@ -547,15 +547,15 @@ void test("a bigint count defers (#1521 r2 F1)", () => {
   assert.throws(() => checkDivergence(findings({ security: 1n }), ones, {}), Defer);
 });
 
-void test("a list with a hole defers (#1521 r2 F2)", () => {
+void test("a list with a hole fails (#1521 r2 F2)", () => {
   // JSON reads a hole as null, which Array.every skips.
   const hole: unknown[] = [];
   hole.length = 1;
-  assert.throws(() => finalReview({ ...final, base: hole }, { ...decision, base: [A] }), Defer);
-  assert.throws(() => annotate({ resolves: ["r1"] }, hole), Defer);
+  assert.throws(() => finalReview({ ...final, base: hole }, { ...decision, base: [A] }), TypeError);
+  assert.throws(() => annotate({ resolves: ["r1"] }, hole), TypeError);
 });
 
-void test("a getter or a proxy defers before it is read (#1521 r2 F3)", () => {
+void test("a getter or a proxy fails before it is read (#1521 r2 F3)", () => {
   // Either can answer each read differently.
   let reads = 0;
   const shifting = {
@@ -565,10 +565,13 @@ void test("a getter or a proxy defers before it is read (#1521 r2 F3)", () => {
       return reads > 1 ? Number.NaN : null;
     },
   };
-  assert.throws(() => parsed([shifting], A, C), Defer);
+  assert.throws(() => parsed([shifting], A, C), TypeError);
   assert.equal(reads, 0);
-  assert.throws(() => parsed([new Proxy(range(A, C), {})], A, C), Defer);
-  assert.throws(() => checkDivergence(findings({ security: 2 }), new Proxy(ones, {}), {}), Defer);
+  assert.throws(() => parsed([new Proxy(range(A, C), {})], A, C), TypeError);
+  assert.throws(
+    () => checkDivergence(findings({ security: 2 }), new Proxy(ones, {}), {}),
+    TypeError,
+  );
 });
 
 void test("a row without a prototype is read as any row, exact in its fields (#1521 r2 F5)", () => {

@@ -63,6 +63,10 @@ const multiPlans = {
 };
 
 await runCases([
+  board("folded state prefixes match Unicode long s", ["--json", "--now", NOW], {
+    home: { "plans/p1.md": OWNED("ok").replace("pending", "not ſtarted") },
+    planMtime,
+  }),
   board("json custom --limit paginates across plans", ["--json", "--limit", "2500", "--now", NOW], {
     home: multiPlans,
     planMtime,

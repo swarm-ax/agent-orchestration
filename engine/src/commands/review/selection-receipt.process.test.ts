@@ -1,13 +1,13 @@
 // Differential test against the Python oracle for the receipt a review round's `--selection` names
 // (A2a, Part of #617): the real `_load_selection` (orch_review_rounds) with `lookup`,
 // `_valid_receipt`, `_ttl`, `_stale` and `bound_reviewer`, over ledgers, assets and catalogs written
-// to a temp directory per op. Where Python prints a dispatch-check and retry, or
-// takes a range only git matches, the port defers, which a test of its own checks.
+// to a temp directory per op. A range only Git can match still defers.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import fc from "fast-check";
 
+import { pythonRegex } from "../../parity/regex.ts";
 import { Defer } from "./report-text.ts";
 import {
   BODY,
@@ -405,7 +405,7 @@ void test("a refusal Python prints with fixed text, or a binding it loads, never
   }
 });
 
-void test("where Python prints a retry or a git range, the port defers first (A2a)", () => {
+void test("the port prints Python’s retry unless Git must check the range (A2a)", () => {
   const span = { base: "a".repeat(40), head: "b".repeat(40) };
   const ops: Op[] = [
     ["load", { "ledger.jsonl": ledger(RECEIPT) }, { selection: SEL, now: NOW, ref: "v1" }],
@@ -457,7 +457,14 @@ void test("where Python prints a retry or a git range, the port defers first (A2
     assert.equal(rc, 1, JSON.stringify(op));
     const said = actions[0] ?? "";
     assert.ok(said.startsWith("run orch.py"), said);
-    assert.throws(() => local.load(op[1], op[2]), Defer, JSON.stringify(op));
+    if (index === ops.length - 1) {
+      assert.throws(() => local.load(op[1], op[2]), Defer, JSON.stringify(op));
+      continue;
+    }
+    // Only the Python harness injects temporary checkout and storage flags.
+    const normalize = (line: string) =>
+      line.replaceAll(pythonRegex(" --(?:repo-dir|assets|ledger) [^ ,]+", "g"), "");
+    assert.deepEqual(local.load(op[1], op[2]), [1, [normalize(said)]], JSON.stringify(op));
   }
 });
 
@@ -469,6 +476,7 @@ void test("where the engine cannot read a receipt, binding or assets as Python d
   const assets = (text: string) =>
     at({ "ledger.jsonl": ledger(RECEIPT, BOUND), "assets.yaml": text });
   const ops: Op[] = [
+    at({ "ledger.jsonl": ledger({ ...RECEIPT, base: 5 }) }),
     receipt({ ...RECEIPT, ts: 20261223 }),
     receipt({ ...RECEIPT, ts: "2026-W52-3T11:00:00+00:00" }),
     receipt({ ...RECEIPT, ts: "2026-12-23T11:00:00+00:00\u00a0" }),

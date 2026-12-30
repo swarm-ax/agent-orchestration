@@ -30,6 +30,7 @@ import {
   type ThreadAttr,
 } from "./usage-store.ts";
 
+export { importAntigravity } from "./usage-antigravity.ts";
 export { floatRepr, tryStampOf } from "./usage-codex.ts";
 
 export type SessionRow = {
@@ -244,7 +245,12 @@ function entryOf(
   usedMapping = false,
   thread?: unknown,
 ): SessionRow {
-  const role = attr?.role ?? "unknown";
+  const role =
+    attr?.role !== undefined && attr.role !== "unknown"
+      ? attr.role
+      : seen.orchestrator === true && seen.sidechain !== true
+        ? "orchestrator"
+        : "unknown";
   const ref = attr?.ref;
   const model = typeof seen.model === "string" && MODEL.test(seen.model) ? seen.model : undefined;
   const usage = buildUsage(seen, model, lookup);

@@ -320,8 +320,16 @@ void test("final-review git ref and remote mutations under lock invalidate journ
         },
       });
       assert.ok(reloads.length >= 1, `${kind}: must reload`);
-      assert.equal(res.status, "defer", `${kind}: must defer`);
-      assert.equal(readFileSync(ledger, "utf8"), before, `${kind}: ledger must stay untouched`);
+      const after = readFileSync(ledger, "utf8");
+      // The repointed target turns the correction cycle on, which the engine answers itself.
+      if (kind === "repoint-origin-head-to-once") {
+        const expected = box.python(argv);
+        assert.ok(res.status === "handled", JSON.stringify(res));
+        assert.equal(res.stdout, expected.stdout, expected.stderr);
+        assert.equal(res.exitCode, expected.status);
+        assert.equal(after, readFileSync(ledger, "utf8"), `${kind}: Python writes the same`);
+      } else assert.equal(res.status, "defer", `${kind}: must defer`);
+      assert.equal(after, before, `${kind}: ledger must stay untouched`);
     });
   }
 });

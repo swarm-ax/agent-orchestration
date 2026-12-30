@@ -1,6 +1,3 @@
-import { realpathSync } from "node:fs";
-
-import { AppendFailed, appendPreflight } from "../commands/ledger/store.ts";
 import { skillVersion } from "../commands/ops/usage-store.ts";
 import type { ReadJournal } from "../commands/review/entry-e1.ts";
 import type { Row } from "../commands/review/projection.ts";
@@ -8,7 +5,22 @@ import { reviewWriter } from "../commands/review/review-append.ts";
 import { underReviewsLock, type ReviewsLock } from "../commands/review/reviews-lock.ts";
 import type { TailInvalidates } from "../commands/review/tail-guard.ts";
 import { withGatesLock, type SelectHost } from "./plan-gate.ts";
+import {
+  checkSelectLocks,
+  ledgerAccessFailed,
+  precheckReviewsLock,
+  surfaceLockTimeout,
+  writableLedger,
+} from "./select-lock-preflight.ts";
 import { conflictDefer, type RoutingEnv } from "./types.ts";
+
+export {
+  finishLedgerFailure,
+  ledgerAccessFailed,
+  RESTORE_LEDGER,
+  SelectLedgerAccessFailure,
+  writableLedger,
+} from "./select-lock-preflight.ts";
 
 export type Target = {
   companion?: Row | undefined;
@@ -33,11 +45,10 @@ export function verifyUnderReviewsLock(
   journal: ReadJournal,
   locks: ReviewsLock,
 ): void {
-  const real = realpathSync.native(ledger);
-  const changed = underReviewsLock(real, locks, () =>
-    journal.verifySnapshot() ? undefined : "the host changed meanwhile",
-  );
-  if (changed !== undefined) conflictDefer(changed);
+  const real = precheckReviewsLock(ledger);
+  const verified =
+    journal.verifySnapshot() && underReviewsLock(real, locks, () => journal.verifySnapshot());
+  if (!verified) conflictDefer("the host changed meanwhile");
 }
 export function append(
   target: Target,
@@ -53,8 +64,11 @@ export function append(
     state.hostVerified = true;
     return true;
   });
-  const writer = reviewWriter(ledger, assets, { env, skillVersion: skillVersion() });
-  writer.check();
+  const writer = reviewWriter(ledger, assets, {
+    env,
+    skillVersion: skillVersion(),
+    locks: target.locks,
+  });
   const checkAndWrite = () =>
     writer(
       row,
@@ -69,15 +83,15 @@ export function append(
   // Acquire gates.json.lock.sqlite while holding .reviews.lock.sqlite, matching Python's lock order.
   const lockAndWrite = () => withGatesLock(target.gatesIndex, target.locks, checkAndWrite);
   try {
-    if (target.wholeSnapshot) {
-      appendPreflight(ledger);
-      if (!journal.verify()) conflictDefer("the host changed meanwhile");
-    }
+    const real = writableLedger(ledger);
+    checkSelectLocks(real, run, target.gatesIndex);
+    writer.check();
+    if (target.wholeSnapshot && !journal.verify()) conflictDefer("the host changed meanwhile");
     target.hooks?.beforeLock?.(target.attempt ?? 0);
     const done =
       run === undefined
         ? lockAndWrite()
-        : underReviewsLock(realpathSync.native(ledger), target.locks, () => {
+        : underReviewsLock(real, target.locks, () => {
             const start = target.hooks?.onLockMs === undefined ? 0 : globalThis.performance.now();
             try {
               if (target.wholeSnapshot && !journal.verifySnapshot())
@@ -91,7 +105,8 @@ export function append(
     if (done.value !== undefined) conflictDefer(done.value);
     return { ok: true, gateWarning: done.gateWarning };
   } catch (error) {
-    if (!(error instanceof AppendFailed)) throw error;
+    surfaceLockTimeout(error);
+    if (!ledgerAccessFailed(error)) throw error;
     return { ok: false, gateWarning: false };
   }
 }

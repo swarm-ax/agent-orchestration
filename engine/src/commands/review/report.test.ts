@@ -216,9 +216,9 @@ void test("A4 ITEMS ids, classes and counts", () => {
   );
 });
 
-void test("non-ASCII counts and UNEXECUTED items defer unless another error decides", () => {
+void test("Unicode class counts parse while severity and UNEXECUTED retain their own checks", () => {
+  ok("VERDICT: findings\nFINDINGS: security=\u0661\n", { security: 1 });
   for (const text of [
-    "VERDICT: findings\nFINDINGS: security=\u0661\n",
     "VERDICT: findings\nFINDINGS: blocking=\u0661 security=1\n",
     "VERDICT: clean\nUNEXECUTED: caf\u00e9\n",
   ])
@@ -245,7 +245,7 @@ void test("findingCounts matches _review_finding_counts for --finding-class valu
     counts: { security: 3, hang: 1 },
   });
   assert.deepEqual(findingCounts(["security=0"]), { kind: "invalid", message: classes });
-  assert.equal(findingCounts(["security=\u0662"]).kind, "defer");
+  assert.deepEqual(findingCounts(["security=\u0662"]), { kind: "counts", counts: { security: 2 } });
 });
 
 void test("readReviewReport expands ~ from HOME and reports unreadable paths", () => {

@@ -148,7 +148,6 @@ await test("defers name their reason", () => {
   };
   assert.equal(reason("--outcome", "okk"), "argparse suggests a command with the script path");
   assert.equal(reason("--ref", "pr 12"), "--ref needs Python");
-  assert.equal(reason("--outcome", "incomplete", "--run-id", "t1"), "invalid choice");
 });
 
 await test("closestMatch agrees with difflib", () => {

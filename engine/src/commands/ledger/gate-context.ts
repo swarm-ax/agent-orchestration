@@ -29,16 +29,23 @@ export function indexedLedger(scope: Scope): string | undefined {
 
 type Context = { assets: { map: YamlMap; text: string }; env: RoutingEnv; repo: string };
 
+type GateScope = {
+  gate: string;
+  root: string;
+  repo?: string;
+  policy?: Parameters<typeof logCheckoutRepo>[2];
+  resolvedRepo?: string;
+};
+
 export function gateContext(
   scope: Scope,
-  root: string,
-  named?: string,
-  policy?: Parameters<typeof logCheckoutRepo>[2],
-  resolvedRepo?: string,
+  { gate, root, repo: named, policy, resolvedRepo }: GateScope,
 ): Context {
   const missing = lstatSync(scope.assetsPath, { throwIfNoEntry: false }) === undefined;
+  // Surface uses Python's empty alias map for a non-mapping preference.
+  const input = { ...scope, allowMalformedRepoAliases: gate === "surface" };
   const assets = {
-    map: missing ? new Map<string, YamlValue>() : openAssets(scope).raw,
+    map: missing ? new Map<string, YamlValue>() : openAssets(input).raw,
     text: missing ? "" : readRegularFile(scope.assetsPath, "utf8"),
   };
   const aliases = repoAliases(assets.map);

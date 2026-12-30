@@ -99,16 +99,15 @@ export function runScopeCommand(
   try {
     let range: { base: string; head: string } | undefined;
     const outcome = runScope(
-      git,
+      // scope_cmd asks Git for one merge base, including on criss-cross histories.
+      (args, input) =>
+        git(args[0] === "merge-base" ? ["merge-base", "--", ...args.slice(2)] : args, input),
       (path) => readUntracked(root, path),
       request,
       (from, to) => {
         range = { base: from, head: to };
       },
     );
-    if (outcome.lines[0]?.includes("(criss-cross history)") === true) {
-      return defer("scope criss-cross history needs Python");
-    }
     if (receipt && range !== undefined) {
       if (outcome.code !== 0) return defer("scope receipt diff failed");
       return scopeReceipt(ns, ctx, root, git, range, outcome.lines);

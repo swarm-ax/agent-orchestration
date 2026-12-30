@@ -4,7 +4,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { YamlMap } from "../../core/yaml.ts";
-import { Defer } from "../review/report-text.ts";
 import {
   checkLandingTarget,
   landingHighRisk,
@@ -189,7 +188,10 @@ void test("L10.1-L10.2a: the deadline and the ancestry decide staleness", () => 
   assert.equal(check({ answers: timedOut }).stop?.lastReason, "stale-base");
   assert.equal(check({ answers: { [ANCESTRY]: [0, ""] } }).stop, undefined);
   assert.equal(check({ answers: { [ANCESTRY]: [128, ""] } }).stop?.lastReason, "stale-base");
-  assert.throws(() => check({ a: { ...ARGS, _wait_checks_deadline: "soon" } }), Defer);
+  assert.equal(
+    check({ a: { ...ARGS, _wait_checks_deadline: "soon" } }).stop?.lastReason,
+    "checks-pending",
+  );
 });
 
 void test("L10.3-L10.4: the queue and the merged-result check admit a stale base", () => {
@@ -212,9 +214,16 @@ void test("L10.3-L10.4: the queue and the merged-result check admit a stale base
   const empty = check({ targetPolicy: { "Merged-result check": [] } });
   assert.deepEqual([empty.stop?.action, empty.merged], [STALE + update, []]);
   const env = { "Merged-result check": ["make"], "Merged-result env": null };
-  assert.throws(() => check({ targetPolicy: env }), Defer);
-  assert.throws(() => check({ targetPolicy: { "Merged-result check": "make" } }), Defer);
-  assert.throws(() => check({ targetPolicy: { "Merged-result check": ["make", 1] } }), Defer);
+  for (const targetPolicy of [
+    env,
+    { "Merged-result check": "make" },
+    { "Merged-result check": ["make", 1] },
+  ]) {
+    const result = check({ targetPolicy, queue: true });
+    assert.equal(result.stop?.rc, 3);
+    assert.ok((result.stop.action ?? "").includes("repair Merged-result"));
+    assert.deepEqual(result.merged, []);
+  }
 });
 
 void test("L10.5-L10.7: the cap's recovery comes before the branch update", () => {
@@ -247,7 +256,8 @@ void test("L10.7: the retry keeps the forge flags and writes the receipt it was 
     updateStaleBaseCommand(forge, "/my repo", "PR-1", T, H).split(" && ").at(-1),
     "orch.py land-check --repo '/my repo' --ref PR-1 --risk low --write-receipt r.json --adapter github",
   );
-  assert.throws(() => updateStaleBaseCommand({ ref: "PR-1" }, "/repo", "PR-1", T, H), Defer);
+  assert.throws(() => updateStaleBaseCommand({ ref: "PR-1" }, "/repo", "PR-1", T, H), LandingError);
+  assert.equal(check({ a: { ref: "PR-1" } }).stop?.lastReason, "stale-base");
 });
 
 void test("L10.8: the advisory chain plan reminds the plan command of the replay", () => {

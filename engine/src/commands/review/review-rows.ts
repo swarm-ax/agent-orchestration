@@ -3,16 +3,12 @@
 // (orch_review_cap.py), which keys the peer rounds an incoming turn is compared with.
 import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
-import { aliasRepo } from "../landing/identity.ts";
-import type { Aliases } from "../landing/identity.ts";
+import { aliasRepo, type Aliases } from "../landing/identity.ts";
 import type { Entry } from "./ledger-read.ts";
-import { historical, roundEvidence } from "./moved.ts";
-import type { Peer, Positioned } from "./moved.ts";
+import { historical, roundEvidence, type Peer, type Positioned } from "./moved.ts";
 import type { Row } from "./projection.ts";
-import { Defer } from "./report-text.ts";
 import { reviewRowShape, runKey } from "./resolutions.ts";
-import { attach } from "./review-adjudicate.ts";
-import type { History } from "./review-adjudicate.ts";
+import { attach, type History } from "./review-adjudicate.ts";
 import { reviewRow } from "./row-types.ts";
 
 // `re.fullmatch(r"(?:pr-|.*#)([0-9]+)", ref.strip(), re.I)` with the strip and `lstrip("0") or "0"`
@@ -59,7 +55,11 @@ interface Scanned {
 }
 
 /** The loop of `_review_rows`: the rounds of the ref, and the peers under `target` when given. */
-function scan(entries: readonly Entry[], input: RoundsInput, target: string | undefined): Scanned {
+function scan(
+  entries: readonly Entry[],
+  input: RoundsInput,
+  target: string | null | undefined,
+): Scanned {
   const out: Scanned = { matched: [], peers: new Map() };
   for (const [pos, raw] of entries) {
     if (raw.get("event") !== input.event) continue;
@@ -68,7 +68,7 @@ function scan(entries: readonly Entry[], input: RoundsInput, target: string | un
     const named = name !== null && input.names.has(name);
     if (input.shadowMatch(row, named && row.ref === input.ref, input.event))
       out.matched.push([[pos, row.ref], row]);
-    if (target === undefined) continue;
+    if (target === null) continue;
     if (!input.shadowMatch(row, named && capRefKey(row.ref) === target, "peers")) continue;
     const original = runKey(row.run_id);
     out.peers.set(JSON.stringify([row.ref ?? null, original ?? null]), [row.ref, original, row]);
@@ -80,8 +80,8 @@ function scan(entries: readonly Entry[], input: RoundsInput, target: string | un
 export function reviewRows(entries: readonly Entry[], input: RoundsInput): ReviewRows {
   // `if candidate:` — an empty run ID collects no peers.
   const collect = input.candidate !== undefined && input.candidate !== "";
-  const target = collect ? capRefKey(input.ref) : undefined;
-  if (collect && target === undefined) throw new Defer("a ref without a cap key");
+  // A missing key still compares equal to other missing keys when collecting peers.
+  const target = collect ? capRefKey(input.ref) : null;
   const { matched, peers } = scan(entries, input, target);
   const rounds = new Map<string, Row>();
   const evidence = { evidence: roundEvidence, candidate: input.candidate };

@@ -83,6 +83,10 @@ const engineCases = {
     "import test from 'node:test';\nvoid test('fixture', () => {});",
     "import test from 'node:test';\nvoid test.skip('fixture', () => {});",
   ),
+  "swarmready/no-unit-child-processes": timingCase(
+    "import { existsSync } from 'node:fs';\nvoid existsSync('fixture');\n",
+    "import { execFileSync } from 'node:child_process';\nvoid execFileSync('true');\n",
+  ),
   "swarmready/no-wall-clock-assertions": timingCase(
     "import assert from 'node:assert/strict';\nassert.equal(1, 1);\n",
     "import assert from 'node:assert/strict';\nconst start = Date.now();\nassert.ok(Date.now() - start < 100);\n",
@@ -110,10 +114,6 @@ const timingCases = {
   "test-timing/no-real-time-sleeps": timingCase(
     "queueMicrotask(callback);",
     "setTimeout(callback, 10);",
-  ),
-  "test-timing/no-unit-child-processes": timingCase(
-    "import { existsSync } from 'node:fs';",
-    "import { spawn } from 'node:child_process';",
   ),
 };
 
@@ -152,6 +152,14 @@ void test("engine lint policy covers new source files", (t) => {
               "import test from 'node:test';\n" +
               "// oxlint-disable-next-line swarmready/no-skipped-node-tests -- fixture\n" +
               "test.skip('fixture', () => {});\n",
+          },
+        },
+        {
+          files: {
+            "leaf.test.ts":
+              "import { execFileSync } from 'node:child_process';\n" +
+              "// oxlint-disable-next-line swarmready/no-unit-child-processes -- reason\n" +
+              "void execFileSync('true');\n",
           },
         },
         ...rules.map((rule) => ({

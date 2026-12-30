@@ -2,6 +2,8 @@
 // `.reviews.lock.sqlite` file through the production landing locks, `nodeLocks`, which retry
 // with a short backoff and raise `LandingLockUnusable` for a file they cannot use. A command that
 // passes one `ReviewsLockBudget` to every acquisition bounds its whole wait.
+import { basename } from "node:path";
+
 import { pythonRegex } from "../../parity/regex.ts";
 import { nodeLocks, type LockWait } from "../landing/forge/node-locks.ts";
 import { reviewsLockPath, type Locks } from "../landing/forge/state-files.ts";
@@ -53,15 +55,23 @@ const POSITIVE_MS = pythonRegex(String.raw`^[1-9][0-9]{0,8}\Z`);
  * Python on it: that would join the same queue and hold the lock longer. */
 export class ReviewsLockTimeoutError extends Error {
   readonly path: string;
+  readonly lockName: string;
+  readonly limitMs: number;
   readonly deadlineExpired: boolean;
   constructor(path: string, limitMs: number, deadlineExpired = false) {
-    const name = path.endsWith(".gates.json.lock.sqlite")
-      ? "gates"
-      : path.endsWith(".retro.lock.sqlite")
-        ? "retro"
-        : "reviews";
+    const file = basename(path);
+    const name = file.endsWith(".write.lock.sqlite")
+      ? "ledger"
+      : file.endsWith(".gates.json.lock.sqlite") ||
+          (file.startsWith("gates.") && file.length === "gates..lock.sqlite".length + 64)
+        ? "gates"
+        : file.endsWith(".retro.lock.sqlite")
+          ? "retro"
+          : "reviews";
     super(`${name} lock busy for >${limitMs / 1000}s (${path})`);
     this.path = path;
+    this.lockName = name;
+    this.limitMs = limitMs;
     this.deadlineExpired = deadlineExpired;
   }
 }

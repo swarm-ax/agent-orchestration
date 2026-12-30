@@ -75,6 +75,22 @@ const labels: Case[] = [
   { name: "a closed question", plan: old.replace("| no |", "| yes: Ship? |") },
   { name: "two open candidates", plan: record, home: other(peer) },
   {
+    name: "a legacy question without history",
+    plan: peer.replace("| ID |", "| Item |"),
+  },
+  {
+    name: "a legacy question with a duplicate short code",
+    plan:
+      head.replace("| ID | State", "| Item | What | State") +
+      row().replace("| A |", "| A | first |") +
+      row().replace("| A |", "| A | second |"),
+  },
+  {
+    name: "multiple legacy questions with history",
+    plan: record.replace("| ID |", "| Item |"),
+    home: other(peer.replace("| ID |", "| Item |")),
+  },
+  {
     name: "a question with unrelated history",
     plan: peer,
     home: other(old.replace("| cut |", "| other |")),
@@ -260,7 +276,7 @@ export const ownerDefers: Deferred[] = [
     args,
     plan: record.replace("| ID |", "| Item |"),
     expected: hold,
-    reason: "a plan that names this ref needs Python",
+    reason: "an owner decision may be open for this ref",
   },
   {
     name: "a custom range limit",

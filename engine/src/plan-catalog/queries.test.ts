@@ -81,6 +81,7 @@ void test("normalizeRef and lookupByRef match variants, Markdown links, and Repo
 });
 
 void test("extractPlanRepo matches Python _plan_fields and ignores fenced examples", () => {
+  assert.equal(extractPlanRepo("## Current state\nRepo:\n\x85- acme/widgets\n"), "acme/widgets");
   assert.equal(extractPlanRepo("## Current state\nRepo: Acme/Alpha\n"), "acme/alpha");
   assert.equal(extractPlanRepo("## Current state\n**Repo:** `acme/alpha`\n"), "acme/alpha");
   assert.equal(extractPlanRepo("# Plan\nRepo: acme/alpha\n\n## Current state\n"), "acme/alpha");

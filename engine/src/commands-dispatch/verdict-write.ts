@@ -235,7 +235,7 @@ export function record(
       : `dispatch-check: unverified (${missing.join(", ")})`;
   let checkFailed = outcome.checkFailed === true;
   try {
-    if (plan.receipt !== null || plan.slot !== undefined)
+    if (plan.replayed !== true && (plan.receipt !== null || plan.slot !== undefined))
       outcome.write(checkRow(plan), () => undefined);
   } catch {
     checkFailed = true;

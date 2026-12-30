@@ -169,5 +169,18 @@ void test("the identity hook decides admission per reader; a non-canonical round
   assert.throws(() => reviewRows(entries(round("r1", { max_rounds: true })), INPUT), Defer);
   // The hook may admit any round, so each one it sees is canonical: Python only skips this one.
   assert.throws(() => reviewRows(entries(round("r6", { repo: 5 })), INPUT), Defer);
-  assert.throws(() => reviewRows(entries(round("r1")), { ...INPUT, ref: " " }), Defer);
+});
+
+void test("a blank candidate ref collects peers with a missing cap key only", () => {
+  const given = [round("r1"), round("r2", { ref: " " }), round("r3", { ref: null })];
+  const result = rows({ ref: " " }, ...given);
+  assert.deepEqual(
+    result.rows.map((row) => row.run_id),
+    ["r2"],
+  );
+  assert.deepEqual(
+    result.peers.map(([, run]) => run),
+    ["r2", "r3"],
+  );
+  assert.deepEqual(rows({ ref: " ", candidate: "" }, ...given).peers, []);
 });

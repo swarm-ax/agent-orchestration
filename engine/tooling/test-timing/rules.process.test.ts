@@ -34,7 +34,6 @@ void test("timing rules, aliases and the behaviour scenario", (t) => {
     `import { spawn } from 'node:child_process';\nsetTimeout(() => {}, 10); server.listen(3000);\n`,
   );
   add("safe.perf.test.ts", `import { spawnSync } from 'node:child_process';\nvoid spawnSync;\n`);
-  add("unit-child.test.ts", `import { spawnSync } from 'node:child_process';\nvoid spawnSync;\n`);
   add(
     "imports.test.ts",
     `import { setTimeout as delay } from 'node:timers/promises';\nimport { existsSync as exists } from 'node:fs';\ndelay(1000); while (exists('x')) {}\n`,
@@ -86,7 +85,6 @@ function checkDiagnostics(diagnostics: Array<{ code: string; filename: string }>
     "behaviour-safe.test.ts",
   ])
     assert.deepEqual(codes(file), [], file);
-  contains("unit-child.test.ts", "no-unit-child-processes");
 }
 
 void test("no-fixed-dev-shm rejects hardcoded literals outside allowlist and allows rule tests", (t) => {

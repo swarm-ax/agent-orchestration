@@ -139,33 +139,51 @@ function runPy(args: string[], box: string, env: Record<string, string>) {
   });
 }
 
-void test("board --publish defers instead of swallowing Decisions cell deferral", () => {
-  const { box, pdir, assets, env } = makeBox();
-  try {
-    const text = [
-      "# Plan",
-      "",
-      "## Current state",
-      "",
-      "| ID | Item | State | PR / issue | Needs owner | Updated | Decisions |",
-      "|---|---|---|---|---|---|---|",
-      "| p1 | Item p1 | pending | #12 | no | | 2026-03-01: keep |",
-      "",
-    ].join("\n");
-    writeFileSync(join(pdir, "p.md"), text);
-    const target = join(box, "out.json");
-    const ts = runBoard(["--publish", target, "--plans-dir", pdir, "--now", NOW], {
-      cwd: box,
-      assetsPath: assets,
-      home: box,
-      env,
-    });
-    assert.equal(ts.status, "defer", JSON.stringify(ts));
-    assert.equal(existsSync(target), false);
-  } finally {
-    rmSync(box, { recursive: true, force: true });
-  }
-});
+for (const mode of ["--json", "--publish"]) {
+  void test(`board ${mode} preserves decision history and thread order and omits malformed cells`, () => {
+    const { box, pdir, assets, env } = makeBox();
+    try {
+      const history =
+        '[{"text":"Straße","at":"now","source":null,"meta":{"10":1.0,"2":[9007199254740993,-0.0,true],"age_hours":2}},{"at":"later","text":"ship"}]';
+      const text = [
+        "## Current state",
+        "",
+        "| ID | Item | State | Needs owner | Decisions | Threads | Thread harnesses |",
+        "|---|---|---|---|---|---|---|",
+        `| a | First | running | no | ${history} | t, 2, 0 | {"2":"two","0":"zero","t":"tag"} |`,
+        "| b | Second | pending | no | broken | | |",
+        '| c | Third | pending | no | [{"at":"now","text":3}] | | |',
+        "| d | Fourth | pending | no | [] | | |",
+        "",
+      ].join("\n");
+      const path = join(pdir, "p.md");
+      writeFileSync(path, text);
+      utimesSync(path, new Date(NOW), new Date(NOW));
+      const target = join(box, "out.json");
+      const args = [
+        mode,
+        ...(mode === "--publish" ? [target] : []),
+        "--plans-dir",
+        pdir,
+        "--now",
+        NOW,
+      ];
+      const ts = runBoard(args, { cwd: box, assetsPath: assets, home: box, env });
+      assert.equal(ts.status, "handled", JSON.stringify(ts));
+      assert.equal(ts.exitCode, 0);
+      const actual = mode === "--publish" ? readFileSync(target, "utf8") : ts.stdout;
+      assert.ok(actual.includes("9007199254740993"));
+      assert.equal(actual.split('"decisions":').length - 1, 1);
+      const py = runPy(args, box, env);
+      assert.equal(py.status, 0);
+      assert.equal(ts.stdout, py.stdout);
+      assert.equal(ts.stderr, py.stderr);
+      if (mode === "--publish") assert.equal(actual, readFileSync(target, "utf8"));
+    } finally {
+      rmSync(box, { recursive: true, force: true });
+    }
+  });
+}
 
 void test("board --publish populates thread_harnesses matching Python", () => {
   const { box, pdir, assets, env } = makeBox();
@@ -500,6 +518,50 @@ for (const extraArgs of [[], ["--full"]] as const) {
         ts.stdout.includes("note: advisory: PR-12: review cap decision needed;"),
         ts.stdout,
       );
+    } finally {
+      rmSync(box, { recursive: true, force: true });
+    }
+  });
+}
+
+for (const mode of ["--json", "--publish"]) {
+  void test(`board ${mode} matches Python for overflowing decision metadata`, () => {
+    const { box, pdir, assets, env } = makeBox();
+    try {
+      const path = join(pdir, "p.md");
+      writeFileSync(
+        path,
+        [
+          "## Current state",
+          "",
+          "| ID | Item | State | Needs owner | Decisions |",
+          "|---|---|---|---|---|",
+          '| a | First | running | no | [{"at":"n","text":"b","m":[1e999,-1e999]}] |',
+          "",
+        ].join("\n"),
+      );
+      utimesSync(path, new Date(NOW), new Date(NOW));
+      const target = join(box, "out.json");
+      const args = [
+        mode,
+        ...(mode === "--publish" ? [target] : []),
+        "--plans-dir",
+        pdir,
+        "--now",
+        NOW,
+      ];
+      const ts = runBoard(args, { cwd: box, assetsPath: assets, home: box, env });
+      assert.equal(ts.status, "handled", JSON.stringify(ts));
+      const published = mode === "--publish" ? readFileSync(target, "utf8") : undefined;
+      const py = runPy(args, box, env);
+      assert.equal(py.status, mode === "--json" ? 1 : 0);
+      assert.equal(ts.stdout, py.stdout);
+      assert.equal(ts.stderr, py.stderr);
+      assert.equal(ts.exitCode, py.status);
+      if (published !== undefined) {
+        assert.ok(published.includes("-Infinity"));
+        assert.equal(published, readFileSync(target, "utf8"));
+      }
     } finally {
       rmSync(box, { recursive: true, force: true });
     }

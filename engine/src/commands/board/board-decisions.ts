@@ -158,6 +158,15 @@ function pyJsonSorted(value: PyJson): string {
   return `{${parts.join(", ")}}`;
 }
 
+/** _board_item_json suppresses invalid cells and omits empty histories. Keep the
+ * original dicts so optional fields, extra metadata and insertion order survive. */
+export function decisionHistory(row: Row): PyObject[] {
+  const history = (itemDecisions(row) ?? []).map((entry) => entry.raw);
+  // Only escaped Unicode can introduce a lone surrogate in an otherwise UTF-8 plan.
+  if (row.decisions.includes("\\u")) for (const entry of history) pyJsonSorted(entry);
+  return history;
+}
+
 /** `_decision_id`: the SHA-256 digest of `json.dumps([id, decision], sort_keys=True, ensure_ascii=False)`. */
 function decisionId(id: string, decision: Decision): string {
   const payload = pyJsonSorted([id, decision.raw]);

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
@@ -130,13 +130,13 @@ void test("falls back deterministically without telemetry", () => {
   assert.equal(turns.action, "refresh");
   assert.equal(turns.reason, "fallback_turns");
 
-  const bytes = evaluateContextBudget({ transcriptBytes: DEFAULT_FALLBACK_BYTES });
+  const bytes = evaluateContextBudget({ bytesSinceRefresh: DEFAULT_FALLBACK_BYTES });
   assert.equal(bytes.action, "refresh");
   assert.equal(bytes.reason, "fallback_bytes");
 
   const keep = evaluateContextBudget({
     turnsSinceRefresh: DEFAULT_FALLBACK_TURNS - 1,
-    transcriptBytes: DEFAULT_FALLBACK_BYTES - 1,
+    bytesSinceRefresh: DEFAULT_FALLBACK_BYTES - 1,
   });
   assert.equal(keep.action, "keep");
   assert.equal(keep.reason, "no_telemetry_below_fallback");
@@ -185,6 +185,7 @@ void test("reads Claude JSONL summing input, cache creation, and cache read toke
   assert.equal(metrics.callsSinceRefresh, 2);
   assert.equal(metrics.observedAt, "2026-12-29T10:01:00Z");
   assert.deepEqual(Object.keys(metrics).sort(), [
+    "bytesSinceRefresh",
     "callsSinceRefresh",
     "contextTokens",
     "model",
@@ -281,7 +282,7 @@ void test("drops truncated first line in bounded tail read and handles missing/e
 
 void test("F1: truncated tail omits callsSinceRefresh so policy cannot stall in hysteresis_wait", () => {
   const dir = makeTempDir();
-  const pad = "x".repeat(8_192);
+  const pad = "x".repeat(28_000);
   const lines: string[] = [];
   for (let i = 0; i < 12; i += 1) {
     lines.push(
@@ -408,7 +409,7 @@ void test("F4: returns transcriptBytes when tail contains no parseable token sam
   const decision = evaluateContextBudget({
     provider: "claude",
     contextTokens: metrics.contextTokens,
-    transcriptBytes: DEFAULT_FALLBACK_BYTES,
+    bytesSinceRefresh: DEFAULT_FALLBACK_BYTES,
   });
   assert.equal(decision.action, "refresh");
   assert.equal(decision.reason, "fallback_bytes");
@@ -491,4 +492,117 @@ void test("reads generic env metrics and ignores invalid values", () => {
     source: "env",
     contextTokens: 100,
   });
+});
+
+const claudeCall = (id: string, inputTokens = 20_000, pad = "") =>
+  JSON.stringify({
+    type: "assistant",
+    requestId: id,
+    message: { usage: { input_tokens: inputTokens } },
+    pad,
+  });
+const compactBoundary = '{"type":"system","subtype":"compact_boundary"}';
+
+void test("audit: harness warnings take precedence over both the token threshold and hysteresis", () => {
+  for (const contextTokens of [90_000, 150_000]) {
+    const result = evaluateContextBudget({
+      provider: "claude",
+      contextTokens,
+      callsSinceRefresh: 1,
+      harnessWarning: true,
+    });
+    assert.equal(result.reason, "harness_warning");
+    assert.equal(result.action, "refresh");
+  }
+});
+
+void test("audit: resets call counts and IDs at the last compact boundary", () => {
+  const previous = Array.from({ length: 40 }, (_, index) => claudeCall(String(index)));
+  const file = writeJsonl(makeTempDir(), "compact.jsonl", [
+    compactBoundary,
+    ...previous,
+    compactBoundary,
+    claudeCall("0"),
+  ]);
+  assert.equal(readClaudeTranscriptMetrics(file)?.callsSinceRefresh, 1);
+});
+
+void test("audit: counts only the post-compaction calls in a transcript larger than 64 KiB", () => {
+  const file = writeJsonl(makeTempDir(), "compact-large.jsonl", [
+    claudeCall("old", 190_000, "x".repeat(100_000)),
+    compactBoundary,
+    claudeCall("new", 20_000),
+  ]);
+  assert.equal(readClaudeTranscriptMetrics(file)?.callsSinceRefresh, 1);
+});
+
+void test("audit: recovers a token sample behind a line larger than 64 KiB", () => {
+  const userLine = JSON.stringify({ type: "user", text: "é".repeat(35_000) });
+  const recent = [claudeCall("new", 20_000), userLine];
+  const file = writeJsonl(makeTempDir(), "long-tail.jsonl", [
+    claudeCall("old", 190_000, "x".repeat(800_000)),
+    compactBoundary,
+    ...recent,
+  ]);
+  const before = readFileSync(file);
+  const metrics = readClaudeTranscriptMetrics(file);
+  assert.ok(metrics !== undefined);
+  assert.equal(metrics.contextTokens, 20_000);
+  assert.equal(metrics.bytesSinceRefresh, Buffer.byteLength(recent.join("\n") + "\n"));
+  assert.deepEqual(readFileSync(file), before);
+  assert.equal(metrics.callsSinceRefresh, 1);
+  assert.equal(evaluateContextBudget({ ...metrics }).reason, "below_threshold");
+});
+
+void test("audit: historical file size alone cannot trigger the byte fallback", () => {
+  const file = writeJsonl(makeTempDir(), "large-history.jsonl", [
+    JSON.stringify({ type: "user", text: "x".repeat(DEFAULT_FALLBACK_BYTES) }),
+    compactBoundary,
+    '{"type":"user"}',
+  ]);
+  const metrics = readClaudeTranscriptMetrics(file);
+  assert.ok(metrics !== undefined);
+  assert.ok((metrics.transcriptBytes ?? 0) >= DEFAULT_FALLBACK_BYTES);
+  assert.equal(metrics.callsSinceRefresh, 0);
+  assert.equal(metrics.contextTokens, undefined);
+  assert.equal(evaluateContextBudget({ ...metrics }).reason, "no_telemetry_below_fallback");
+  const input = { transcriptBytes: 1_000_000, bytesSinceRefresh: DEFAULT_FALLBACK_BYTES };
+  assert.equal(evaluateContextBudget(input).reason, "fallback_bytes");
+});
+
+void test("audit: renamed Claude and Anthropic instances retain cache-write hysteresis", () => {
+  for (const provider of ["claudeAgent_workspace_fixture", "claude_team", "AnthropicEnterprise"]) {
+    assert.equal(computeMinCalls(provider), 25);
+    assert.equal(computeMinCalls(provider, { cacheWriteProviders: [] }), 10);
+  }
+  assert.equal(
+    computeMinCalls("claudeAgent_workspace_fixture", { cacheWriteProviders: ["claude"] }),
+    10,
+  );
+});
+
+void test("audit: missing-sample diagnostics put the action at the start of a line", () => {
+  const file = writeJsonl(makeTempDir(), "no-usage.jsonl", ['{"type":"user"}']);
+  const warning = readClaudeTranscriptMetrics(file)?.warning;
+  assert.equal(
+    warning?.split("\n").some((line) => line.startsWith("action: ")),
+    true,
+  );
+});
+
+void test("audit: accepts native Codex and explicit refresh records as epoch boundaries", () => {
+  const old = '{"type":"token_usage_record","payload":{"usage":{"input_tokens":190000}}}';
+  const fresh = '{"type":"token_usage_record","payload":{"usage":{"input_tokens":20000}}}';
+  const file = writeJsonl(makeTempDir(), "codex.jsonl", [
+    old,
+    '{"type":"event_msg","payload":{"type":"context_compacted"}}',
+    old,
+    '{"type":"refresh"}',
+    fresh,
+  ]);
+  const metrics = readCodexTranscriptMetrics(file);
+  assert.ok(metrics !== undefined);
+  assert.equal(metrics.callsSinceRefresh, 1);
+  assert.equal(metrics.bytesSinceRefresh, Buffer.byteLength(fresh) + 1);
+  assert.equal(metrics.contextTokens, 20_000);
 });

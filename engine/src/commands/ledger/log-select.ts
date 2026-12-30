@@ -27,6 +27,12 @@ import { text, type Flags } from "./log-text.ts";
 export const CORE = ["complexity", "risk", "provider", "model", "effort"] as const;
 const printable = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
 const MULTIPLIER = pythonRegex(String.raw`"quota_multiplier"\s*:\s*1\s*[,}]`);
+const FAST_MULTIPLIER = pythonRegex(String.raw`"quota_multiplier"\s*:\s*2\.5\s*[,}]`);
+const fastMultiplier = (value: unknown): boolean =>
+  typeof value === "object" &&
+  value !== null &&
+  !Array.isArray(value) &&
+  (value as Record<string, unknown>)["\u0000float"] === 2.5;
 
 /** A row without a selection to anchor it must name every selection flag, or refuses like Python. */
 function requireSelection(flags: Flags, event: string, ref: string): void {
@@ -56,15 +62,24 @@ export function rubricOf(prior: Row | undefined): object | undefined {
     : undefined;
 }
 
-/** What the port copies from a select; a row that carries more (tiers, identity) defers. */
+function invalidMultiplier(row: Row, line: string, tier: unknown): boolean {
+  if (!row.has("quota_multiplier")) return false;
+  if (tier === "fast" && fastMultiplier(row.get("quota_multiplier")) && FAST_MULTIPLIER.test(line))
+    return false;
+  if (tier === "ultrafast" && row.get("quota_multiplier") === null) return false;
+  return row.get("quota_multiplier") !== 1 || !MULTIPLIER.test(line);
+}
+
+/** What the port copies from a select; a row that carries unmodelled values defers. */
 function checkSelect({ row, line }: Seen, own: object): void {
   const tier = row.get("service_tier");
   const identity = row.get("ref_identity");
   const rubric = rubricOf(row);
   if (
-    (tier !== undefined && tier !== "default") ||
-    (row.has("quota_multiplier") &&
-      (row.get("quota_multiplier") !== 1 || !MULTIPLIER.test(line))) ||
+    (tier !== undefined && tier !== "default" && tier !== "ultrafast" && tier !== "fast") ||
+    (tier === "fast" &&
+      (!fastMultiplier(row.get("quota_multiplier")) || !FAST_MULTIPLIER.test(line))) ||
+    invalidMultiplier(row, line, tier) ||
     (identity !== undefined && JSON.stringify(identity) !== JSON.stringify(own)) ||
     // Python copies the mapping: one JSON writes differently from the stored text defers.
     (rubric !== undefined &&
@@ -104,6 +119,31 @@ export function warningsOf(attempt: Attempt, ref: string, role: string): string[
     );
   }
   return warnings;
+}
+
+/** `--full` names the fields Python inherited from this selection. */
+export function fullNotes(
+  flags: Flags,
+  event: string,
+  prior: Row | undefined,
+  ref: string,
+  role: string,
+): string[] {
+  if (!flags.has("--full") || event !== "complete" || prior === undefined) return [];
+  const inherited: string[] = [];
+  for (const name of CORE)
+    if (!flags.has(`--${name}`) && carried(prior, name) !== "") inherited.push(name);
+  const surface = prior.get("surface");
+  if (
+    !flags.has("--surface") &&
+    typeof surface === "string" &&
+    ["subagent", "conversation"].includes(surface)
+  )
+    inherited.push("surface");
+  if (!flags.has("--rubric") && rubricOf(prior) !== undefined) inherited.push("rubric");
+  return inherited.length === 0
+    ? []
+    : [`note: inherited ${inherited.join(", ")} from the select of ${ref} (${role})`];
 }
 
 /** A plain attempt names `--repo` and reads no select back, which a rotated ledger would hide. */

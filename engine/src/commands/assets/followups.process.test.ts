@@ -636,37 +636,6 @@ await test("defer-before-lock covers F2, F4, F5, F8, F9, F10 and unported ops", 
       symlinkSync(target, join(dir, "followups-archive.jsonl"));
     },
   );
-  assertDefersCleanly(t, "F10-empty-done", BASE_ASSETS, (a) => [
-    "followups",
-    "--done",
-    "",
-    "--assets",
-    a,
-    "--now",
-    NOW,
-  ]);
-  assertDefersCleanly(t, "F10-invalid-kind", BASE_ASSETS, (a) => [
-    "followups",
-    "--add",
-    "--kind",
-    "bogus",
-    "--ref",
-    "r",
-    "--assets",
-    a,
-    "--now",
-    NOW,
-  ]);
-  assertDefersCleanly(t, "F10-dash-prefixed-value", BASE_ASSETS, (a) => [
-    "followups",
-    "--add",
-    "--ref",
-    "--stale-thing",
-    "--assets",
-    a,
-    "--now",
-    NOW,
-  ]);
   for (const [label, content, args] of [
     [
       "idempotency-key",
@@ -695,6 +664,92 @@ await test("defer-before-lock covers F2, F4, F5, F8, F9, F10 and unported ops", 
     ],
   ] as const) {
     assertDefersCleanly(t, label, content, args);
+  }
+});
+
+await test("followups consumes dash-prefixed argparse values and matches Python writes", (t) => {
+  for (const args of [
+    ["--add", "--ref", "-"],
+    ["--add", "--ref", "-5"],
+    ["--add", "--ref", "- item"],
+    ["--add", "--ref", "r", "--needs", "-x y"],
+    ["--add", "--ref", "r", "--after", "-1"],
+    ["--add", "--ref", "-.5h"],
+    ["--add", "--ref", "-١"],
+    ["--done", "-"],
+  ]) {
+    assertMatchesPython(t, BASE_ASSETS, (a, l) => [
+      "followups",
+      "--assets",
+      a,
+      "--ledger",
+      l,
+      "--now",
+      NOW,
+      ...args,
+    ]);
+  }
+});
+
+await test("followups argument errors and empty selectors match Python before any write", (t) => {
+  const dir = makeSandbox(t);
+  const assets = join(dir, "assets.yaml");
+  const seed = BASE_ASSETS.slice(0, BASE_ASSETS.indexOf("followups:"));
+  writeFileSync(assets, seed);
+  const snapshot = () =>
+    readdirSync(dir)
+      .sort()
+      .map((name) => {
+        const path = join(dir, name);
+        const { ino, mode, mtimeNs, ctimeNs } = statSync(path, { bigint: true });
+        return { name, ino, mode, mtimeNs, ctimeNs, contents: readFileSync(path) };
+      });
+  const before = snapshot();
+  const cases = [
+    [0, ["--done", ""]],
+    [0, ["--done="]],
+    [0, ["--restore", ""]],
+    [0, ["--restore="]],
+    [0, ["--done", "r", "--done="]],
+    [1, ["--assets", ""]],
+    [1, ["--assets="]],
+    [1, ["--catalog", ""]],
+    [1, ["--ledger", " \u0085"]],
+    [2, ["--add", "--kind", "bogus"]],
+    [2, ["--add", "--ref", "r", "--kind=resum"]],
+    [2, ["--kind", "resum", "--add", "--expire"]],
+    [2, ["--add", "--ref", "--stale-thing"]],
+    [2, ["--ref", "--ref= has a space"]],
+    [2, ["--ref", "--re= has a space"]],
+    [2, ["--ref", "-h has a space"]],
+    [2, ["--ref", "-x\ty"]],
+    [2, ["--ref"]],
+    [2, ["--done"]],
+    [2, ["--add=yes"]],
+    [2, ["--due="]],
+    [2, ["--full=1"]],
+    [2, ["--add", "--expire", "--kind", "bogus"]],
+    [2, ["--restore=", "--add"]],
+    [2, ["--expire", "--done", ""]],
+  ] as const;
+  for (const [exitCode, args] of cases) {
+    const argv = ["followups", "--assets", assets, "--now", NOW, ...args];
+    const label = JSON.stringify(args);
+    const python = runPython(dir, argv);
+    assert.equal(python.status, exitCode, label);
+    assert.deepEqual(snapshot(), before, `Python wrote files for ${label}`);
+    const result = runFollowups(argv, { home: dir, env: { HOME: dir } });
+    assert.deepEqual(
+      result,
+      {
+        status: "handled",
+        exitCode,
+        stdout: python.stdout,
+        stderr: python.stderr,
+      },
+      label,
+    );
+    assert.deepEqual(snapshot(), before, `native followups wrote files for ${label}`);
   }
 });
 

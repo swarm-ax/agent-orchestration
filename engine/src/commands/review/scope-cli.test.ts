@@ -71,12 +71,19 @@ void test("missing --base returns argparse usage exit 2", () => {
   assert.ok(result.stderr.includes("the following arguments are required: --base"), result.stderr);
 });
 
-void test("unsupported scope flags and incomplete tasks defer without mutating argv", () => {
+void test("incomplete tasks return the action and unsupported flags defer without mutating argv", () => {
   const repo = makeRepo("incomplete");
-  expectDefer(
-    ["--base", repo.base, "--task", "confirmation"],
-    repo.dir,
-    "scope --task needs Python",
+  assert.deepEqual(
+    runScopeCommand(["--base", repo.base, "--task", "confirmation"], {
+      cwd: repo.dir,
+      env: cleanEnv(),
+    }),
+    {
+      status: "handled",
+      exitCode: 1,
+      stdout: "action: pass --role and --risk with --task\n",
+      stderr: "",
+    },
   );
   expectDefer(
     ["--base", repo.base, "--ledger", "ledger.jsonl"],
@@ -90,7 +97,7 @@ void test("unsupported scope flags and incomplete tasks defer without mutating a
   );
 });
 
-void test("criss-cross history silently defers instead of diverging from Python", () => {
+void test("criss-cross history uses the single base chosen by Git", () => {
   const repo = makeRepo("criss-cross");
   const env = {
     ...cleanEnv(),
@@ -118,7 +125,10 @@ void test("criss-cross history silently defers instead of diverging from Python"
   git("switch", "-q", "side");
   git("merge", "-q", "--no-edit", a);
   const y = git("rev-parse", "HEAD");
-  expectDefer(["--base", x, "--head", y], repo.dir, "scope criss-cross history needs Python");
+  assert.equal(
+    runScopeCommand(["--base", x, "--head", y], { cwd: repo.dir, env }).status,
+    "handled",
+  );
 });
 
 void test("compatibility warnings and unreadable policy silently defer; invalid Skill-version runs", () => {
@@ -383,10 +393,12 @@ for (const [name, policy] of [
   ["zero-phases", policyHeader + '- Surface: {"orchestrator_min_phases": 0}\n'],
   ["bad-tag", delegate + "- Owner-language: not a valid tag!\n"],
 ] as const) {
-  void test(`scope R1 defers ${name} without touching storage`, () => {
+  void test(`scope R1 handles ${name} without touching storage`, () => {
     const repo = makeRepo(name, policy);
     const before = tree(box);
-    assert.equal(invoke(repo.dir, [...task, ...receipt.slice(2)]).status, "defer");
+    const result = invoke(repo.dir, [...task, ...receipt.slice(2)]);
+    assert.equal(result.status, "handled");
+    assert.equal(result.exitCode, name === "bad-tag" ? 0 : 1);
     assert.deepEqual(tree(box), before);
   });
 }

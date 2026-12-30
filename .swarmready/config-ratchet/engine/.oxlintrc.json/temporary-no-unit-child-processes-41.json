@@ -1,0 +1,12 @@
+{
+  "change": [
+    "override",
+    "swarmready/no-unit-child-processes",
+    "off",
+    [
+      "tooling/tests/run-tests.test.ts"
+    ],
+    []
+  ],
+  "reason": "FT-4a: temporary legacy exception; FT-4b removes the override after PR 5b."
+}

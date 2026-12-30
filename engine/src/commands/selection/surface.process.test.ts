@@ -145,3 +145,76 @@ await test("surface reports unknown checkout identity and rejects float Surface 
     box.cleanup();
   }
 });
+
+await test("surface accepts repeated switches and ignores malformed alias containers", () => {
+  const box = fixture();
+  try {
+    box.policy("- Repo-name: orchard\n");
+    for (const aliases of ["null", "[one, two]", "42", "wrong"]) {
+      box.assets(`preferences:\n  ledger:\n    repo_aliases: ${aliases}\n`);
+      assert.ok(
+        box
+          .run("--repo", "orchard", "--stacked", "--stacked", "--approved", "--approved")
+          .actual.stdout.includes("rule: stacked"),
+      );
+      assert.ok(
+        box
+          .run("--repo", "pear", "--no-conversations", "--no-conversations")
+          .actual.stdout.includes("rule: harness"),
+      );
+    }
+  } finally {
+    box.cleanup();
+  }
+});
+
+await test("surface records and resolves gates with malformed alias containers", () => {
+  for (const aliases of ["null", "[one]", "[]", "42", "1.5", "true", "wrong", "''"]) {
+    const box = fixture();
+    try {
+      box.policy("- Repo-name: orchard\n");
+      box.assets(`preferences:\n  ledger:\n    repo_aliases: ${aliases}\n`);
+      const hold = box.run("--owner-steers");
+      assert.equal(hold.actual.exitCode, 3, aliases);
+      assert.equal(hold.ledger?.length, 1, aliases);
+      assert.ok((hold.index ?? "").includes("surface:orchard/unreferenced"), aliases);
+
+      const indexed = box.run("--no-conversations");
+      assert.equal(indexed.actual.exitCode, 0, aliases);
+      assert.equal(indexed.index, null, aliases);
+      assert.equal(indexed.ledger?.at(-1)?.reason, "resolved-changed", aliases);
+    } finally {
+      box.cleanup();
+    }
+  }
+});
+
+await test("surface reads literal tilde assets and honors kept Git overrides", () => {
+  const box = fixture();
+  try {
+    mkdirSync(join(box.cwd, "~"));
+    writeFileSync(
+      join(box.cwd, "~", "assets.yaml"),
+      "preferences:\n  surface:\n    orchestrator_min_phases: 2\n",
+    );
+    assert.ok(
+      box
+        .run("--assets", "~/assets.yaml", "--phases", "2", "--approved")
+        .actual.stdout.includes("rule: phases"),
+    );
+    const git = spawnSync("git", ["init", "-q"], { cwd: box.cwd, env: box.env });
+    assert.equal(git.status, 0);
+    Object.assign(box.env, { GIT_DIR: join(box.cwd, ".git"), GIT_WORK_TREE: box.cwd });
+    box.policy("- Repo-name: orchard\n");
+    assert.ok(box.run("--repo", "orchard").actual.stdout.includes("rule: bounded-work"));
+    Object.assign(box.env, {
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "remote.origin.url",
+      GIT_CONFIG_VALUE_0: "https://example.invalid/pear.git",
+    });
+    box.policy("");
+    assert.ok(box.run("--repo", "pear").actual.stdout.includes("rule: bounded-work"));
+  } finally {
+    box.cleanup();
+  }
+});

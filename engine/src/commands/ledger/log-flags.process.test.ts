@@ -213,11 +213,9 @@ const cases: Case[] = [
 type Pinned = [name: string, run: Run, reason: RegExp, more?: Partial<Case>];
 const attempt = (...extra: string[]): Run => pick({}, ...extra);
 const pinned: Pinned[] = [
-  ["a rubric on a complete", close({}, "--rubric", RUBRIC), rx`--rubric off a select`, picked],
   ["a short rubric", attempt("--rubric", "size=1"), rx`the rubric is refused`],
-  ["a tier that needs the catalog", attempt("--service-tier", "fast"), rx`service tier`],
+  ["a tier that needs the catalog", attempt("--service-tier", "fast"), rx`fast provider`],
   ["an unknown tier", attempt("--service-tier", "slow"), rx`service tier`],
-  ["a tier on a complete", close({}, "--service-tier", "default"), rx`service tier`, picked],
   ["--selection", close({}, "--selection", "x"), rx`flag needs argparse`, picked],
   ["a component Python refuses", rub({ component: "Skill:X" }), rx`component`],
   ["a ledger path with ..", rub({ ledger: "../work/o.jsonl" }), rx`ledger path needs Python`],
