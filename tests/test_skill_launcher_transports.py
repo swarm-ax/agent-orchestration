@@ -153,6 +153,11 @@ class NodeOnlyTransports(unittest.TestCase):
             res = self._run("--rpc", extra_env={"AO_ENGINE": engine, "AO_BIN_PATH": str(native)})
             self.assertEqual(res.returncode, 0, f"{engine}: {res.stderr}")
             self.assertEqual(res.stdout.strip(), "native:--rpc")
+            res = self._run(
+                "--rpc",
+                extra_env={"AO_ENGINE": engine, "AO_BIN_PATH": str(native), "AO_ALLOW_PYTHON": "0"},
+            )
+            self.assertEqual(res.stdout.strip(), "native:--rpc", f"{engine}: {res.stderr}")
 
     def test_no_node26_refuses_with_allow_python_zero_or_without_python(self):
         self._put_bundle()

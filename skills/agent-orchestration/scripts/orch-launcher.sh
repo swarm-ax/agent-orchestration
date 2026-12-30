@@ -370,6 +370,11 @@ has_python() {
 
 python_cli() {
   unset _AO_RELEASED
+  # --rpc reaches the engine dispatch even without Python; its fallback must still honor the refusal.
+  if [ "${1:-}" = --rpc ] && { [ "${AO_ALLOW_PYTHON:-}" = 0 ] || ! has_python; }; then
+    printf 'error: --rpc requires Node 26+ or a native engine when Python is unavailable or AO_ALLOW_PYTHON=0\naction: install Node 26+ or set AO_NODE=/path/to/node, or set AO_BIN_PATH=/path/to/orch\n' >&2
+    exit 1
+  fi
   if has_python; then
     exec python3 "$scripts/orch.py" "$@"
   fi
@@ -1038,9 +1043,10 @@ node_only_dispatch() {
     unset _AO_RELEASED
     run_node_exec node_only "$@"
   fi
+  # --rpc also has a native engine, and Python serves it from bridge.py, not orch.py: the usual
+  # dispatch reaches both, with or without Python.
+  if [ "$_cmd" = --rpc ]; then bundle=; return 0; fi
   if [ "${AO_ALLOW_PYTHON:-}" != 0 ] && has_python; then
-    # Python serves --rpc from the engine's bridge.py, not orch.py: the usual dispatch reaches it.
-    if [ "$_cmd" = --rpc ]; then bundle=; return 0; fi
     python_cli "$@"
   fi
   if ! "$_has_entry"; then
