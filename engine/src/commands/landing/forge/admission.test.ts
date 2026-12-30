@@ -31,8 +31,8 @@ import {
   effectCoordinates,
   freshReceipt,
   githubOneCallState,
+  LandingInvariant,
   LandingSettled,
-  PyKeyError,
   PyOSError,
   PyValueError,
   readAdmission,
@@ -101,12 +101,13 @@ void test("F15.4: a reviewed admission that matches is checked, saved and settle
   valueError(moved.got, `queued head ${H} on dev does not match the admitted reviewed range`);
   assert.equal(moved.a["_landing_recovery"], fix(null, H));
   assert.deepEqual(moved.events, []);
-  // `reviewed or _read_admission(...)` reads the file for an empty range, and `_save_admission`'s
-  // `current[key]` raises KeyError for a range without head or base_ref: both fail before the write.
+  // An empty reviewed range reads the admission file. Missing head or base_ref in either
+  // range raises a landing invariant before the write.
   const empty = attempt((ports, a) =>
     confirmAdmission(ports, a, ADMISSION, "queued", H, "main", new Map()),
   );
-  assert.ok(empty.got instanceof PyKeyError && empty.got.message === "'head'", String(empty.got));
+  assert.ok(empty.got instanceof LandingInvariant);
+  assert.equal(empty.got.message, "missing reviewed range fields");
   assert.deepEqual(empty.events, [
     ["read", PATH],
     ["effect", undefined],
@@ -114,10 +115,8 @@ void test("F15.4: a reviewed admission that matches is checked, saved and settle
   const partial = attempt((ports, a) =>
     confirmAdmission(ports, a, ADMISSION, "queued", H, null, dict({ head: H })),
   );
-  assert.ok(
-    partial.got instanceof PyKeyError && partial.got.message === "'base_ref'",
-    String(partial.got),
-  );
+  assert.ok(partial.got instanceof LandingInvariant);
+  assert.equal(partial.got.message, "missing reviewed range fields");
   assert.deepEqual(partial.events, [["effect", H]]);
 });
 
