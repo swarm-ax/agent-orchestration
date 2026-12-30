@@ -136,7 +136,7 @@ function validateIdentity(ref: RoundRef, row: ad.PyObject, aliases: ad.Aliases, 
   const id = row.get("ref_identity");
   if (ref.forge) {
     if (!verified(id, ref.forge)) h.defer("unverified review history");
-    return false;
+    return null;
   }
   const repo = ledgerProject(row.get("repo"), aliases);
   const valid = row.has("ref_identity")
@@ -148,7 +148,7 @@ function validateIdentity(ref: RoundRef, row: ad.PyObject, aliases: ad.Aliases, 
   const localPr = w.localPr.test(ref.raw);
   if (!valid || (ref.item !== undefined && (!localPr || self === true)))
     h.defer("local ref collision");
-  return localPr && w.shadowRound(row, repo);
+  return repo;
 }
 
 function outsideScope(row: ad.PyObject) {
@@ -235,8 +235,7 @@ function history(
   lines?: Parameters<PrepareReview>[0],
 ) {
   const plans = planIndex(aliases);
-  let capShadow = false;
-  const markLegacy = (legacy: boolean) => (capShadow ||= legacy);
+  const numbered = w.numberedHistory(ref.raw);
   const request = w.discoverRowKeys({}, ref.raw);
   const projects = io.sameRefProjects(ref.raw, aliases);
   const visit = (row: ad.PyObject) => {
@@ -269,7 +268,7 @@ function history(
       !h.isSet(a.selection)
     )
       h.defer("target tip requires network or unported policy");
-    markLegacy(validateIdentity(ref, row, aliases, a.self_review));
+    numbered.visit(row, validateIdentity(ref, row, aliases, a.self_review));
   };
   let hold: string | undefined;
   let verifyLedger = () => true;
@@ -290,8 +289,10 @@ function history(
         plans.bases.get(base ?? "") ?? [...plans.bases][0]?.[1],
       ),
     );
+  const capShadow = numbered.snapshot();
   const admissionHold = (repo: string, names: io.History) => {
-    if (projects.onlyDisjoint(repo, names)) return capShadow && a.cap !== true ? unported() : hold;
+    if (capShadow.rounds > 0 && a.cap !== true) return unported();
+    if (projects.onlyDisjoint(repo, names)) return hold;
     if (w.localPr.test(ref.raw)) return unported();
     return h.defer("cross-project ref requires Python admission");
   };
@@ -370,7 +371,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
     });
     if (
       held !== undefined ||
-      latest.capShadow !== capShadow ||
+      !w.sameShadow(latest.capShadow, capShadow) ||
       latest.bases?.size !== bases?.size ||
       (latest.bases !== undefined &&
         [...latest.bases.keys()].some((base) => bases?.has(base) !== true))
@@ -382,7 +383,6 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
     if (!sameParent(path, parent) || !current() || !journal.verify())
       throw new h.Changed("review inputs changed");
   };
-  const heldRepo = hold === undefined ? undefined : project;
   return {
     root,
     assets,
@@ -392,7 +392,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
     verify,
     prepare,
     label: ref.label,
-    heldRepo,
+    heldRepo: hold === undefined ? undefined : project,
     capShadow,
   };
 }
