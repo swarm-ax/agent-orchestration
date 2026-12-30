@@ -209,7 +209,7 @@ export function ownLabel(row: PyObject, raw: string, numbered: boolean): boolean
   );
 }
 
-type Shadow = { rounds: number; advisory: boolean; decision: boolean };
+type Shadow = { prior: boolean; rounds: number; advisory: boolean; decision: boolean };
 type NumberedHistory = {
   visit: (row: PyObject, repo: string | null) => void;
   snapshot: () => Shadow;
@@ -218,20 +218,27 @@ type NumberedHistory = {
 // A repeated claim suppresses the advisory only. New rows still need ref_shadow.
 export function numberedHistory(ref: string): NumberedHistory {
   const numbered = localPr.test(ref);
+  let prior = false;
   let rounds = 0;
   let advisory = false;
   let decision = false;
   function visit(row: PyObject, repo: string | null) {
     if (!numbered) return;
+    prior = true;
     if (row.get("event") === "review-cap") decision = true;
     if (row.get("event") !== "review-round") return;
     rounds++;
     const id = row.get("ref_identity");
     if (!isDict(id) || id.get("namespace") !== repo) advisory = true;
   }
-  return { visit, snapshot: (): Shadow => ({ rounds, advisory, decision }) };
+  return { visit, snapshot: (): Shadow => ({ prior, rounds, advisory, decision }) };
 }
 
 export function sameShadow(a: Shadow, b: Shadow): boolean {
-  return a.rounds === b.rounds && a.advisory === b.advisory && a.decision === b.decision;
+  return (
+    a.prior === b.prior &&
+    a.rounds === b.rounds &&
+    a.advisory === b.advisory &&
+    a.decision === b.decision
+  );
 }

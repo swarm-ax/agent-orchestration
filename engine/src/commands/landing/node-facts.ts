@@ -247,6 +247,7 @@ export function foreignHistory(
   if (
     conflicts.length !== 1 ||
     only?.get("event") !== "review-round" ||
+    rev.truthy(only.get("cap_decision")) ||
     ld.aliasRepo(only.get("repo"), aliases) !== expected ||
     ld.aliasRepo(rev.projectRepoName(pre.repoDir), aliases) !== expected ||
     limit <= 1
