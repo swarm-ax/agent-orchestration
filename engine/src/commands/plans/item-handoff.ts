@@ -66,7 +66,7 @@ export function runHandoff(plan: string, rest: readonly string[], env: PlansEnv)
   );
   if (firstPending !== undefined) return holdPendingRequest(env, file, firstPending);
   const selected = selectRows(queue, selector, env);
-  if ("status" in selected) return selected;
+  if (!Array.isArray(selected)) return selected;
   const scopes =
     selector !== undefined && selector !== ""
       ? selected.flatMap((row) => {
