@@ -169,7 +169,10 @@ void test("annotates only bad jobs and reads runs with authenticated requests", 
     urls.push(url.replace("https://api.github.com/repos/o/r/", ""));
     assert.equal(new Headers(init.headers).get("authorization"), "Bearer secret-token");
     assert.ok(init.signal);
-    if (url.includes("/annotations?")) return Promise.resolve(Response.json([{ path: "a.ts", annotation_level: "failure", message: "n" }]));
+    if (url.includes("/annotations?"))
+      return Promise.resolve(
+        Response.json([{ path: "a.ts", annotation_level: "failure", message: "n" }]),
+      );
     if (url.includes("/jobs?")) return Promise.resolve(jobList(all));
     if (url.endsWith("/404")) return Promise.resolve(new Response("", { status: 404 }));
     return Promise.resolve(Response.json({ status: "completed", run_attempt: 2 }));

@@ -1,5 +1,5 @@
-import { redact } from "./git-ops.ts";
 import type { FailureAnnotation } from "./failure-paths.ts";
+import { redact } from "./git-ops.ts";
 import type { StepObservation } from "./types.ts";
 
 const API = "https://api.github.com";
@@ -17,7 +17,12 @@ export const COMPILE_STEPS = [
 export type Results = Record<string, "success" | "failure" | "cancelled" | "skipped">;
 type Outcome = { name: string; conclusion: string | null };
 type RawJob = Outcome & { id: number; html_url: string; steps: Outcome[] };
-export type Job = Omit<RawJob, "id"> & { notes: string[]; annotationsUnavailable: boolean; annotations?: FailureAnnotation[]; id?: number };
+export type Job = Omit<RawJob, "id"> & {
+  notes: string[];
+  annotationsUnavailable: boolean;
+  annotations?: FailureAnnotation[];
+  id?: number;
+};
 type Run = { status: string; run_attempt: number; conclusion?: string | null };
 export type Actions = {
   run: (id: number) => Promise<Run | undefined>;
@@ -51,7 +56,16 @@ export function createActions(slug: string, token: string, transport: Transport 
     const annotations: FailureAnnotation[] = [];
     const done = (annotationsUnavailable: boolean) => {
       const { name, conclusion, html_url } = job;
-      return { name, conclusion, html_url, steps, notes, annotationsUnavailable, annotations, id: job.id };
+      return {
+        name,
+        conclusion,
+        html_url,
+        steps,
+        notes,
+        annotationsUnavailable,
+        annotations,
+        id: job.id,
+      };
     };
     let url = `${repo}/check-runs/${job.id}/annotations?per_page=100`;
     try {
@@ -73,7 +87,10 @@ export function createActions(slug: string, token: string, transport: Transport 
   return {
     run: async (id) => (await get<Run>(`${repo}/actions/runs/${id}`))?.body,
     async jobLogTail(id) {
-      const response = await transport(`${repo}/actions/jobs/${id}/logs`, { headers, signal: AbortSignal.timeout(30_000) });
+      const response = await transport(`${repo}/actions/jobs/${id}/logs`, {
+        headers,
+        signal: AbortSignal.timeout(30_000),
+      });
       if (!response.ok || response.body === null) throw new Error("job log unavailable");
       const reader = response.body.getReader();
       let tail = new Uint8Array(0);
@@ -81,7 +98,8 @@ export function createActions(slug: string, token: string, transport: Transport 
         const { done, value } = await reader.read();
         if (done) break;
         const chunk = new Uint8Array(tail.length + value.length);
-        chunk.set(tail); chunk.set(value, tail.length);
+        chunk.set(tail);
+        chunk.set(value, tail.length);
         tail = chunk.slice(-256 * 1024);
       }
       return new TextDecoder().decode(tail);

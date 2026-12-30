@@ -1,8 +1,8 @@
 export { planAttributedBisect } from "./attribution.ts";
 export { extractFailurePaths } from "./failure-paths.ts";
+import type { PullFiles } from "./attribution.ts";
 import { canBisectInParallel } from "./bisect.ts";
 import { git } from "./git-ops.ts";
-import type { PullFiles } from "./attribution.ts";
 import { planBatch } from "./planner.ts";
 import type { Lane, Own, QueueWal } from "./state.ts";
 import type { BatchEntry, BisectStep, PullSnapshot } from "./types.ts";
@@ -58,7 +58,13 @@ export const probeInputs = (
 });
 
 // A missing object or incomplete diff makes all attribution evidence unusable.
-export function attributionFiles(repo: string, base: string, candidate: string, entries: readonly BatchEntry[], pulls: PullSnapshot[]): { tree: Set<string>; files: PullFiles[] } | undefined {
+export function attributionFiles(
+  repo: string,
+  base: string,
+  candidate: string,
+  entries: readonly BatchEntry[],
+  pulls: PullSnapshot[],
+): { tree: Set<string>; files: PullFiles[] } | undefined {
   try {
     const paths = (args: string[]) => git(repo, args).split("\0").filter(Boolean);
     const tree = new Set(paths(["ls-tree", "-r", "--name-only", "-z", candidate]));
@@ -67,16 +73,37 @@ export function attributionFiles(repo: string, base: string, candidate: string, 
       const pull = pulls.find((item) => item.number === number && item.headSha === headSha);
       if (!pull) throw new Error("pull changed");
       const parent = pulls.find((item) => item.headRef === pull.baseRef);
-      return { number, files: new Set(paths(["diff", "--name-only", "-z", baseCommit, headSha])), parentNumbers: parent ? [parent.number] : [] };
+      return {
+        number,
+        files: new Set(paths(["diff", "--name-only", "-z", baseCommit, headSha])),
+        parentNumbers: parent ? [parent.number] : [],
+      };
     });
     return { tree, files };
-  } catch { return undefined; }
+  } catch {
+    return undefined;
+  }
 }
 
-export function subsetTip(repo: string, baseSha: string, entries: readonly BatchEntry[], pulls: PullSnapshot[]): string | undefined {
+export function subsetTip(
+  repo: string,
+  baseSha: string,
+  entries: readonly BatchEntry[],
+  pulls: PullSnapshot[],
+): string | undefined {
   try {
-    const planned = planBatch({ repo, baseSha, pulls: labelOnly(pulls, entries.map(({ number }) => number)) });
-    const names = (items: readonly BatchEntry[]) => items.map(({ number, headSha }) => `${number}:${headSha}`).join();
+    const planned = planBatch({
+      repo,
+      baseSha,
+      pulls: labelOnly(
+        pulls,
+        entries.map(({ number }) => number),
+      ),
+    });
+    const names = (items: readonly BatchEntry[]) =>
+      items.map(({ number, headSha }) => `${number}:${headSha}`).join();
     return names(planned.entries) === names(entries) ? planned.tipSha : undefined;
-  } catch { return undefined; }
+  } catch {
+    return undefined;
+  }
 }

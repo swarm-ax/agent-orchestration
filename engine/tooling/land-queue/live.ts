@@ -283,7 +283,12 @@ async function reBisectOnMain(cycle: Cycle, wal: ActiveWal, numbers: number[], d
 }
 
 type Verdict = Awaited<ReturnType<LiveDeps["steps"]["judge"]>>;
-async function reject(cycle: Cycle, wal: ActiveWal, refSha: Sha, { failed, jobUrl, jobs }: Verdict) {
+async function reject(
+  cycle: Cycle,
+  wal: ActiveWal,
+  refSha: Sha,
+  { failed, jobUrl, jobs }: Verdict,
+) {
   const { repo, github, input, log, runUrl, own } = cycle;
   const title = `functional-defect in batch ${wal.batchId} (${list(wal.pulls)})`;
   log.push(`FAIL: ${title}`, ...failed);
@@ -309,15 +314,25 @@ async function reject(cycle: Cycle, wal: ActiveWal, refSha: Sha, { failed, jobUr
     try {
       const pulls = cycle.steps.selectPulls(await github.openPulls(), wal, []);
       const evidence = probes.attributionFiles(repo, wal.baseSha, wal.candidateSha, entries, pulls);
-      if (!evidence || jobs.some((job) => job.annotationsUnavailable)) throw new Error("evidence unavailable");
+      if (!evidence || jobs.some((job) => job.annotationsUnavailable))
+        throw new Error("evidence unavailable");
       const annotations = jobs.flatMap((job) => job.annotations ?? []);
       let paths = probes.extractFailurePaths(annotations, evidence.tree);
       if (!paths.ambiguous && paths.primary.length + paths.secondary.length === 0) {
         const job = jobs.find((item) => item.conclusion === "failure" && item.id !== undefined);
         if (job?.id !== undefined && cycle.actions.jobLogTail)
-          paths = probes.extractFailurePaths(annotations, evidence.tree, await cycle.actions.jobLogTail(job.id));
+          paths = probes.extractFailurePaths(
+            annotations,
+            evidence.tree,
+            await cycle.actions.jobLogTail(job.id),
+          );
       }
-      const partition = probes.planAttributedBisect(paths, evidence.files, depth, CONFIG.maxBisectDepth);
+      const partition = probes.planAttributedBisect(
+        paths,
+        evidence.files,
+        depth,
+        CONFIG.maxBisectDepth,
+      );
       if (partition.reason === null) {
         const left = new Set(partition.left.map(({ number }) => number));
         const prefix = entries.filter(({ number }) => left.has(number));
@@ -326,9 +341,10 @@ async function reject(cycle: Cycle, wal: ActiveWal, refSha: Sha, { failed, jobUr
         if (tip === undefined) throw new Error("subset unavailable");
         log.push(`bisect attribution: suspect ${list(suffix)}`);
         chosen = { ...step, prefix, suffix, probeCommitSha: tip };
-      }
-      else log.push(`bisect attribution fallback: ${partition.reason}`);
-    } catch { log.push("bisect attribution fallback: evidence unavailable"); }
+      } else log.push(`bisect attribution fallback: ${partition.reason}`);
+    } catch {
+      log.push("bisect attribution fallback: evidence unavailable");
+    }
     return dispatchHalves(cycle, wal, refSha, chosen);
   }
   const requeueCounts = { ...wal.requeueCounts };

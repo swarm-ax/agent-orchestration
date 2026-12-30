@@ -528,29 +528,52 @@ void test("shadow mode leaves live probes alone", async (t) => {
 
 void test("annotation isolates a middle pull without ejecting it before its solo run", async (t) => {
   const f = liveFixture(t);
-  for (let n = 1; n <= 4; n++) f.open(n, n === 3 ? { file: "engine/src/commands-routing/defer-write-checks.ts" } : {});
+  for (let n = 1; n <= 4; n++)
+    f.open(n, n === 3 ? { file: "engine/src/commands-routing/defer-write-checks.ts" } : {});
   await f.plan(10);
-  f.fail(job({ annotations: [{ path: "src/commands-routing/defer-write-checks.ts", annotation_level: "failure" }] }));
+  f.fail(
+    job({
+      annotations: [
+        { path: "src/commands-routing/defer-write-checks.ts", annotation_level: "failure" },
+      ],
+    }),
+  );
   const log = await f.finalize(10, RED);
   assert.match(log, /bisect attribution: suspect #3/u);
-  assert.deepEqual(probesOf(f), [["n10-1-L", "0", "1,2,4"], ["n10-1-R", "1", "3"]]);
+  assert.deepEqual(probesOf(f), [
+    ["n10-1-L", "0", "1,2,4"],
+    ["n10-1-R", "1", "3"],
+  ]);
   assertBlameless(f);
-  f.runs.set(11, RUNNING); f.runs.set(12, RUNNING);
+  f.runs.set(11, RUNNING);
+  f.runs.set(12, RUNNING);
   await attach(f, 11, 0);
   const right = await attach(f, 12, 1);
   await f.finalize(12, RED, right);
-  assert.deepEqual(f.comments.map(({ pr }) => pr), [3]);
+  assert.deepEqual(
+    f.comments.map(({ pr }) => pr),
+    [3],
+  );
 });
 
 void test("ambiguous and missing annotations retain balanced splitting", async (t) => {
   for (const missing of [false, true]) {
     const f = liveFixture(t);
-    for (let n = 1; n <= 4; n++) f.open(n, { file: n === 1 ? "one/shared.ts" : n === 3 ? "two/shared.ts" : `file${n}` });
+    for (let n = 1; n <= 4; n++)
+      f.open(n, { file: n === 1 ? "one/shared.ts" : n === 3 ? "two/shared.ts" : `file${n}` });
     await f.plan(10);
-    f.fail(job({ annotations: missing ? [] : [{ path: "shared.ts", annotation_level: "failure" }] }));
+    f.fail(
+      job({ annotations: missing ? [] : [{ path: "shared.ts", annotation_level: "failure" }] }),
+    );
     const log = await f.finalize(10, RED);
     assert.match(log, /bisect attribution fallback/u);
-    assert.deepEqual(probesOf(f).map(([, lane, prs]) => [lane, prs]), [["0", "1,2"], ["1", "3,4"]]);
+    assert.deepEqual(
+      probesOf(f).map(([, lane, prs]) => [lane, prs]),
+      [
+        ["0", "1,2"],
+        ["1", "3,4"],
+      ],
+    );
     assertBlameless(f);
   }
 });
