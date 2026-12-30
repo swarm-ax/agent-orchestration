@@ -4,12 +4,23 @@ import { helpText, mayColourUsage } from "./commands/shared/help.ts";
 import { parseScope } from "./commands/shared/namespace.ts";
 import { record } from "./contracts.ts";
 import { directory } from "./rpc-process-state.ts";
+import { beforeEffects } from "./slice-router/wrote.ts";
 
 export type RpcReply = {
   jsonrpc: string;
   id: unknown;
   result?: unknown;
   error?: { code: number; message: string; data?: string | undefined };
+};
+
+export type PreflightStep = {
+  action: unknown;
+  notify: boolean;
+  id: unknown;
+  mutation: boolean;
+  command?: string | undefined;
+  advise?: boolean | undefined;
+  preflight?: (() => boolean) | undefined;
 };
 
 type BasicCaller = { cwd: string; env: NodeJS.ProcessEnv; pipe?: boolean; mask?: number };
@@ -148,6 +159,104 @@ export function resolveCaller(context: unknown): BasicCaller | undefined {
   return { cwd, env: env as NodeJS.ProcessEnv, mask };
 }
 
+function noPythonText(command: string | undefined, reason: string): string {
+  const label = command ?? "rpc";
+  return (
+    `error: ${reason}\n` +
+    `action: AO_ALLOW_PYTHON=0 blocks Python fallback for orch ${label}; unset AO_ALLOW_PYTHON or use a supported TypeScript form\n`
+  );
+}
+
+function noPythonReply(
+  id: unknown,
+  command: string | undefined,
+  reason: string,
+  pipe: boolean,
+): RpcReply {
+  if (pipe) {
+    return {
+      jsonrpc: "2.0",
+      id,
+      result: { status: 1, stdout: "", stderr: noPythonText(command, reason) },
+    };
+  }
+  const label = command ?? "rpc";
+  return {
+    jsonrpc: "2.0",
+    id,
+    error: {
+      code: -32000,
+      message: `error: ${reason}; action: AO_ALLOW_PYTHON=0 blocks Python fallback for orch ${label}; unset AO_ALLOW_PYTHON or use a supported TypeScript form`,
+    },
+  };
+}
+
+/** Read-only check for a batch step before any mutation runs. False means defer to Python. */
+function preflightAction(step: PreflightStep, deferToken: symbol): boolean {
+  if (step.action === deferToken) return false;
+  if (step.preflight !== undefined) return step.preflight();
+  if (typeof step.action !== "function") return true;
+  const run = step.action as () => unknown;
+  try {
+    return beforeEffects(run) !== deferToken;
+  } catch {
+    // A handler error (not a defer) will be reported cleanly by the real run.
+    return true;
+  }
+}
+
+export function refusedBatchReplies(
+  steps: readonly PreflightStep[],
+  blockedCommand: string | undefined,
+  reason: string,
+  pipe: boolean,
+  deferToken: symbol,
+): RpcReply[] {
+  const replies: RpcReply[] = [];
+  for (const item of steps) {
+    if (item.notify) continue;
+    const isBlocked = item.action === deferToken;
+    const stepReason = isBlocked
+      ? reason
+      : blockedCommand === undefined
+        ? "batch includes a step deferred to Python"
+        : `batch includes a step deferred to Python (${blockedCommand})`;
+    replies.push(
+      noPythonReply(item.id, isBlocked ? item.command : blockedCommand, stepReason, pipe),
+    );
+  }
+  return replies;
+}
+
+export function findBlockedBatchStep(
+  steps: readonly PreflightStep[],
+  held: boolean,
+  deferToken: symbol,
+): PreflightStep | undefined {
+  if (held) return undefined;
+  const deferred = steps.find((item) => item.action === deferToken);
+  if (deferred !== undefined) return deferred;
+  if (steps.length > 1 && steps.some((item) => item.mutation))
+    return steps.find((item) => !preflightAction(item, deferToken));
+  return undefined;
+}
+
+export function resolveRangeError<T>(
+  context: unknown,
+  options: { noPython?: boolean | undefined; onRefuse?: (() => void) | undefined },
+  pipe: boolean,
+  deferToken: T,
+): RpcReply | T {
+  const noPython =
+    options.noPython === true ||
+    (record(context) && record(context.env)
+      ? context.env.AO_ALLOW_PYTHON === "0"
+      : process.env.AO_ALLOW_PYTHON === "0");
+  if (!noPython) return deferToken;
+  options.onRefuse?.();
+  return noPythonReply(null, undefined, "request exceeded parser range", pipe);
+}
+
 export const notRunReply = (id: unknown): RpcReply => ({
   jsonrpc: "2.0",
   id,
@@ -159,3 +268,31 @@ export const notRunReply = (id: unknown): RpcReply => ({
 
 export const isValidRpcId = (id: unknown): boolean =>
   id === null || typeof id === "string" || JSON.isRawJSON(id);
+
+export function handleDeferredStep<T>(
+  item: PreflightStep,
+  held: boolean,
+  committed: boolean,
+  caller:
+    | { noPython?: boolean | undefined; pipe?: boolean; onRefuse?: (() => void) | undefined }
+    | undefined,
+  deferToken: T,
+  advise: (error: { code: number; message: string }, detail?: string) => void,
+): RpcReply | T {
+  if (held) return notRunReply(item.id);
+  if (committed) {
+    caller?.onRefuse?.();
+    const response: RpcReply = {
+      jsonrpc: "2.0",
+      id: item.id,
+      error: { code: -32603, message: "Internal error" },
+    };
+    if (response.error) advise(response.error, "check history before retrying");
+    return response;
+  }
+  if (caller?.noPython === true) {
+    caller.onRefuse?.();
+    return noPythonReply(item.id, item.command, "step deferred to Python", caller.pipe === true);
+  }
+  return deferToken;
+}

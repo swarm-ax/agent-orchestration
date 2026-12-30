@@ -20,6 +20,12 @@ import { readRegularFile } from "./regular-file.ts";
 export type { Completion, Revalidate } from "./idempotency-receipt.ts";
 export { encode, isDurableFailure } from "./idempotency-receipt.ts";
 
+/** Whether `path` holds a readable, valid receipt file without locking or writing. */
+export function isValidReceiptFile(path: string): boolean {
+  parseReceipt(decoder.decode(readRegularFile(path)));
+  return true;
+}
+
 const flock = "/usr/bin/flock";
 const filename = pythonRegex(String.raw`^[a-f0-9]{64}\.json\Z`);
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });

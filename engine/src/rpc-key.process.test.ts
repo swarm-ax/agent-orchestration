@@ -249,9 +249,12 @@ void test("explicit assets symlink scopes receipts to its resolved parent", () =
   assert.ok(!existsSync(root));
   assert.equal(read(join(cwd, "ledger.jsonl")).trim().split("\n").length, 1);
 });
-void test("supported notifications suppress replies but still share receipts", () => {
+void test("supported notifications suppress replies and share receipts across batches", () => {
   const mixed = frame([notice(log()), log()]);
-  untouched(mixed);
+  const mixedOut = run(false, mixed);
+  assert.equal(effects(), 1);
+  assert.equal(mixedOut, run(true, mixed));
+  assert.equal(mixedOut, "[" + run(true, frame(log())).trimEnd() + "]\n");
   const input = frame(notice(log())) + frame([log()]);
   const actual = run(false, input);
   assert.equal(effects(), 1);
@@ -448,17 +451,23 @@ for (const pythonFirst of [true, false]) {
     assert.equal(effects(), 0);
   });
 }
-void test("mixed batches defer even for valid peers and malformed mutations", () => {
-  const query = request("severity", [], key, "query");
+void test("mixed batches with a deferred step defer before effects; all-ported batches run in TS", () => {
+  const deferredQuery = request("surface", ["--unknown"], key, "query");
+  const deferredCheck = request("check", ["--available", "x:y"], key, "mutate");
   const invalid = { ...log(), params: false };
   untouched(
-    frame([query, notice(log())]) +
-      frame([log(), query]) +
-      frame([log(), log("other")]) +
-      frame([notice(item), log()]) +
-      frame([log(), item]) +
-      frame([query, invalid]),
+    frame([deferredQuery, notice(log())]) +
+      frame([log(), deferredQuery]) +
+      frame([notice(item), deferredCheck]) +
+      frame([log(), deferredCheck]),
   );
+  const query = request("severity", [], key, "query");
+  const badBatch = run(false, frame([query, invalid]));
+  const parsed = JSON.parse(badBatch) as { error?: { code: number } }[];
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0]?.error?.code, -32602);
+  assert.equal(parsed[1]?.error?.code, -32602);
+  assert.equal(effects(), 0);
 });
 void test("keyed query with harness retains Python parameter error", () => {
   const query = request("severity", [], "k", "query");
