@@ -26,7 +26,7 @@ const MAX_LINES = 150;
 const MAX_KB = 40;
 const MAX_PLAN_BYTES = 4 * 1024 * 1024;
 const CAP = 10;
-const digits = pythonRegex(String.raw`^[+-]?[0-9](?:_?[0-9]){0,8}\Z`);
+const digits = pythonRegex(String.raw`^[\t-\r ]*[+-]?[0-9](?:_?[0-9]){0,8}[\t-\r ]*\Z`);
 const escaped = pythonRegex(String.raw`\\([\\|])`);
 
 const pipe = pythonRegex(String.raw`(?<!\\)((?:\\\\)*)\|`);
@@ -311,9 +311,8 @@ function readPlan(file: string): Buffer | undefined {
 
 function limitFlag(text: string | undefined, fallback: number): number {
   if (text === undefined) return fallback;
-  const bound = pyStrip(text);
-  if (!digits.test(bound)) return deferNow("bound needs argparse");
-  return Number(bound.replaceAll("_", ""));
+  if (!digits.test(text)) return deferNow("bound needs argparse");
+  return Number(text.replaceAll("_", ""));
 }
 
 /** A directory flag as Python spells it; blank, `~`, `..` and non-ASCII spellings defer. */
