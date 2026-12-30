@@ -104,8 +104,10 @@ export function extractFailurePaths(
       for (const path of candidates(annotation.message ?? "")) add(path, secondary);
     }
   }
-  if (seen.size === 0 && !state.ambiguous) {
-    for (const path of candidates(logTail)) add(path, primary);
+  // Exact files named only by the log must be seen before any directory or command match.
+  if (!state.ambiguous) {
+    const destination = seen.size === 0 ? primary : secondary;
+    for (const path of candidates(logTail)) add(path, destination);
   }
   const messages = annotations
     .filter((annotation) => annotation.annotation_level === "failure")

@@ -26,12 +26,23 @@ function matchPulls(matchers: readonly Matcher[], pulls: readonly PullFiles[]): 
   return suspects;
 }
 
-// Shallower directories such as engine/src/ or tests/ say nothing about a module.
+const SHARED_DIRECTORIES = new Set([
+  "fixtures",
+  "test-fixtures",
+  "process-fixtures",
+  "shared",
+  "helpers",
+  "common",
+  "utils",
+]);
+
+// Shallow or shared directories such as engine/src/ or fixtures/ say nothing about a module.
 function moduleDirectories(files: ReadonlySet<string>): string[] {
   const directories = [...files].map((file) => file.split("/").slice(0, -1));
-  return [
-    ...new Set(directories.filter((parts) => parts.length >= 3).map((p) => `${p.join("/")}/`)),
-  ];
+  const modules = directories.filter(
+    (parts) => parts.length >= 3 && !SHARED_DIRECTORIES.has(parts.at(-1) ?? ""),
+  );
+  return [...new Set(modules.map((parts) => `${parts.join("/")}/`))];
 }
 
 // Each level runs only when every earlier one matched no pull.

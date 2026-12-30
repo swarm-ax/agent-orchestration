@@ -168,10 +168,19 @@ void test("an exact file match wins over directory and command matches", () => {
   assert.deepEqual(suspectsOf(paths, touched(["engine/src/commands/board/bar.ts"], [file])), [2]);
 });
 
-void test("a label word does not claim a module that merely starts with it", () => {
-  const tree = new Set(["engine/src/commands/retro/deferred-guards.ts"]);
-  assert.equal(
-    extractFailurePaths([], tree, "✖ deferred: select: x (1ms)").commandHints,
-    undefined,
+void test("an unrelated annotation does not hide the exact file named by the log", () => {
+  const annotated = "engine/tooling/land-queue/live.ts";
+  const source = "engine/src/commands-routing/escalate.ts";
+  const paths = extractFailurePaths(
+    [{ path: annotated, annotation_level: "failure" }],
+    new Set([annotated, TEST_FILE, source]),
+    REPLAY_LOG,
   );
+  assert.deepEqual(suspectsOf(paths, touched([source], [TEST_FILE], ["b"])), [2]);
+});
+
+void test("a shared directory attributes nothing", () => {
+  const paths = evidence("engine/src/supervision/fixtures/caps.json");
+  const sibling = ["engine/src/supervision/fixtures/bench.ts"];
+  assert.equal(suspectsOf(paths, touched(sibling, ["b"])), "no-match");
 });

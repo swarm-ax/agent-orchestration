@@ -15,25 +15,44 @@ function commandTokens(lines: readonly string[]): Set<string> {
   return tokens;
 }
 
-function implementsCommand(path: string, token: string): boolean {
-  if (
-    path.startsWith(`engine/src/commands/${token}/`) ||
-    path.startsWith(`engine/src/commands-${token}/`)
-  )
-    return true;
-  // Flat commands-* groups split one command into <token>-*.ts; other names must match exactly.
-  const flat = /^engine\/src\/commands-[^/]+\/([^/.]+)[^/]*\.ts$/u.exec(path)?.[1];
-  const nested = /^engine\/src\/commands\/[^/]+\/([^/.]+)[^/]*\.ts$/u.exec(path)?.[1];
-  if (flat === token || flat?.startsWith(`${token}-`) === true || nested === token) return true;
+// "escalate-cap" belongs to both "escalate" and "escalate-cap".
+function prefixes(stem: string, separator: string): string[] {
+  const parts = stem.split(separator);
+  return parts.map((_, index) => parts.slice(0, index + 1).join("-"));
+}
+
+// Only command modules count: a file inside another command is not a command of its own.
+function commandsOf(path: string): string[] {
+  const directory = /^engine\/src\/(?:commands\/|commands-)([^/]+)\//u.exec(path)?.[1];
+  const module = /^engine\/src\/commands-[^/]+\/([^/.]+)[^/]*\.ts$/u.exec(path)?.[1];
   const script = /^skills\/agent-orchestration\/scripts\/orch_([^/.]+)\.py$/u.exec(path)?.[1];
-  const snake = token.replaceAll("-", "_");
-  return script === snake || script?.startsWith(`${snake}_`) === true;
+  return [
+    ...(directory === undefined ? [] : [directory]),
+    ...(module === undefined ? [] : prefixes(module, "-")),
+    ...(script === undefined ? [] : prefixes(script, "_")),
+  ];
+}
+
+// One pass over the repository, so resolving any number of tokens costs a lookup each.
+function commandIndex(repoPaths: ReadonlySet<string>): Map<string, string[]> {
+  const index = new Map<string, string[]>();
+  for (const path of repoPaths) {
+    for (const command of new Set(commandsOf(path))) {
+      const files = index.get(command);
+      if (files) files.push(path);
+      else index.set(command, [path]);
+    }
+  }
+  return index;
 }
 
 /** One file group per command that exists in the repository. */
 export function commandHints(lines: readonly string[], repoPaths: ReadonlySet<string>): string[][] {
-  const files = [...repoPaths];
-  return [...commandTokens(lines)]
-    .map((token) => files.filter((path) => implementsCommand(path, token)))
-    .filter((group) => group.length > 0);
+  const tokens = commandTokens(lines);
+  if (tokens.size === 0) return [];
+  const index = commandIndex(repoPaths);
+  return [...tokens].flatMap((token) => {
+    const files = index.get(token);
+    return files ? [files] : [];
+  });
 }
