@@ -46,11 +46,9 @@ export function verifyUnderReviewsLock(
   locks: ReviewsLock,
 ): void {
   const real = precheckReviewsLock(ledger);
-  if (!journal.verifySnapshot()) conflictDefer("the host changed meanwhile");
-  const changed = underReviewsLock(real, locks, () =>
-    journal.verifySnapshot() ? undefined : "the host changed meanwhile",
-  );
-  if (changed !== undefined) conflictDefer(changed);
+  const verified =
+    journal.verifySnapshot() && underReviewsLock(real, locks, () => journal.verifySnapshot());
+  if (!verified) conflictDefer("the host changed meanwhile");
 }
 export function append(
   target: Target,

@@ -12,21 +12,26 @@ type Written = Pick<ReturnType<typeof recordResumeFollowup>, "status" | "line"> 
   gateNotes: string[];
 };
 
-function checkFollowup(assets: QuotaHoldTarget["assets"], env: RoutingEnv, stamp: string): void {
+function followupRefusal(
+  assets: QuotaHoldTarget["assets"],
+  env: RoutingEnv,
+  stamp: string,
+): string | undefined {
   const durability = effectivePreference(assets.map, "daemon.durability", detectHarness(env.env));
   if (durability !== undefined && durability !== "off" && durability !== "on")
-    deferNow("unmodeled daemon.durability");
+    return "unmodeled daemon.durability";
   precheckFollowupLock(env);
   const checked = editFollowups(assets.text, stamp, () => {});
-  if (checked.status !== "ok")
-    deferNow(checked.status === "defer" ? checked.reason : checked.message);
+  if (checked.status === "ok") return undefined;
+  return checked.status === "defer" ? checked.reason : checked.message;
 }
 
 export function writeQuotaHold(target: QuotaHoldTarget, hold: QuotaHold, env: RoutingEnv): Written {
   const { assets, ref, repo, inputDigest } = target;
   const { needs, after } = hold;
   const stamp = localStamp(new Date(target.nowMs));
-  checkFollowup(assets, env, stamp);
+  const refusal = followupRefusal(assets, env, stamp);
+  if (refusal !== undefined) deferNow(refusal);
   return withQuotaHoldLocks(target, env, stamp, (real, now) => {
     const written = recordResumeFollowup(
       env,

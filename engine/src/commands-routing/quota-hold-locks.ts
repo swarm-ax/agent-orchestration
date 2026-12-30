@@ -12,7 +12,7 @@ import {
   ledgerAccessFailed,
   writableLedger,
 } from "./select-lock-preflight.ts";
-import { deferNow, lockBudget, type RoutingEnv } from "./types.ts";
+import { lockBudget, type RoutingEnv } from "./types.ts";
 
 export type QuotaHoldTarget = HoldInputs & {
   ledger: string;
@@ -27,7 +27,7 @@ export type QuotaHoldTarget = HoldInputs & {
 /** Gate recording and the row writer can reuse the lock we already took for this exact path. */
 function heldLock(path: string): ReviewsLock["lock"] {
   return (requested, work) => {
-    if (requested !== path) deferNow("the hold ledger moved");
+    if (requested !== path) throw new Error("the hold ledger moved");
     return work();
   };
 }

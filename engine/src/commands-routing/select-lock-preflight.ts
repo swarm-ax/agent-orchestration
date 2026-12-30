@@ -8,8 +8,8 @@ import { gatesLockPath, reviewsLockPath } from "../commands/landing/forge/state-
 import {
   AppendFailed,
   appendPreflight,
-  LEDGER_LOCK,
   ledgerPath,
+  requireSafeWriteLock,
 } from "../commands/ledger/store.ts";
 import { ReviewsLockTimeoutError } from "../commands/review/reviews-lock.ts";
 import { deferOnUnsafeLock, SIDECARS } from "../commands/shared/lock-db.ts";
@@ -60,7 +60,7 @@ export function writableLedger(ledger: string): string {
 
 export function checkSelectLocks(real: string, run: string | undefined, index?: string): void {
   appendPreflight(real);
-  deferOnUnsafeLock(real + LEDGER_LOCK);
+  requireSafeWriteLock({ real });
   if (run !== undefined) deferOnUnsafeLock(reviewsLockPath(real));
   if (index !== undefined) deferOnUnsafeLock(gatesLockPath(index), SIDECARS);
 }
