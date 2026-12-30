@@ -99,7 +99,7 @@ export const makeBoardReconcile = (
   assetsRaw: Parameters<typeof rf.forgeOpts>[0] | undefined,
   folded: Parameters<typeof collectBoardRows>[2],
   pending: string,
-  preferenceRank?: Rank,
+  preferenceRank: Rank | undefined,
 ): ((
   views: readonly BoardStatus[],
   nowIso: string,
