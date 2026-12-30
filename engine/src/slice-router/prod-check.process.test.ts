@@ -12,6 +12,37 @@ process.env.TZ = "UTC";
 const orch = new URL("../../../skills/agent-orchestration/scripts/orch.py", import.meta.url)
   .pathname;
 
+function restoreSnapshot(before: Record<string, Buffer>, after: Record<string, Buffer>): void {
+  for (const file of Object.keys(after))
+    if (!Object.hasOwn(before, file)) rmSync(file, { force: true });
+  for (const [file, data] of Object.entries(before))
+    if (after[file]?.equals(data) !== true) writeFileSync(file, data);
+}
+
+function assertWrittenParity(
+  cwd: string,
+  flags: readonly string[],
+  after: Record<string, Buffer>,
+  pyEntries: Record<string, Buffer>,
+): void {
+  const gatesFile = join(cwd, "ledger.jsonl.gates.json");
+  const ledgerFile = join(cwd, "ledger.jsonl");
+  assert.equal(pyEntries[gatesFile]?.toString("utf8"), after[gatesFile]?.toString("utf8"));
+  const hasNow = flags.includes("--now");
+  const stripVolatile = (buf: Buffer | undefined) =>
+    (buf?.toString("utf8") ?? "")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => {
+        const row = JSON.parse(line) as Record<string, unknown>;
+        delete row.host_id;
+        delete row.idempotency_key;
+        if (!hasNow) delete row.ts;
+        return row;
+      });
+  assert.deepEqual(stripVolatile(after[ledgerFile]), stripVolatile(pyEntries[ledgerFile]));
+}
+
 function scenario(
   flags: string[],
   {
@@ -113,9 +144,13 @@ function scenario(
         nodeAvailable: true,
       },
     });
+    const after = entries();
     assert.deepEqual(args, flags);
-    if (!writes) assert.deepEqual(entries(), before);
-    else assert.ok(readdirSync(cwd).includes("ledger.jsonl.gates.json"));
+    if (!writes) assert.deepEqual(after, before);
+    else {
+      assert.ok(readdirSync(cwd).includes("ledger.jsonl.gates.json"));
+      restoreSnapshot(before, after);
+    }
     const oracle = spawnSync("python3", [orch, "prod-check", ...flags], {
       cwd,
       env,
@@ -124,6 +159,7 @@ function scenario(
     });
     assert.ifError(oracle.error);
     assert.notEqual(oracle.status, null);
+    if (writes && reason === undefined) assertWrittenParity(cwd, flags, after, entries());
     if (exitCode !== undefined) assert.equal(oracle.status, exitCode);
     if (action !== undefined)
       assert.ok((oracle.stdout + oracle.stderr).includes(action), oracle.stdout + oracle.stderr);
@@ -230,8 +266,9 @@ void test("real-shape malformed policy", () =>
 void test("real-shape landed verification", () =>
   scenario([...target, "--landed"], {
     policy: prod,
-    reason: "prod-check landed verification may write gate telemetry",
     action: "pass a Git checkout",
+    exitCode: 3,
+    writes: true,
   }));
 void test("real-shape landed flag is ignored for an unmatched target", () =>
   scenario([...target, "--landed"]));
@@ -291,7 +328,6 @@ void test("real-shape preferences allow a window override", () =>
   ));
 
 const landed = [...target, "--landed"];
-const unverified = "prod-check landed verification may write gate telemetry";
 for (const [source, policy, assets, flags] of [
   ["flag", prod + "- Prod-remote: origin\n", undefined, ["--remote", "upstream"]],
   ["policy", prod + "- Prod-remote: upstream\n", "preferences:\n  prod_remote: origin\n", []],
@@ -316,16 +352,18 @@ for (const [git, action] of [
     scenario([...landed, "--remote", "upstream"], {
       policy: prod,
       git,
-      reason: unverified,
       action,
+      exitCode: 3,
+      writes: true,
     }));
 }
 void test("real-shape landed shorthand revision is refused by the oracle", () =>
   scenario([...landed, "--remote", "upstream", "--revision", "main"], {
     policy: prod,
     git: "on-default",
-    reason: unverified,
     action: "run git fetch upstream",
+    exitCode: 3,
+    writes: true,
   }));
 
 void test("real-shape non-ASCII assets defer even with an ASCII preference", () =>
