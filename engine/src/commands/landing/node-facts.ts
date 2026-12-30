@@ -4,7 +4,7 @@ import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { assetsPath, loadAssets, type YamlMap } from "../../core/entry.ts";
 import { readRegularFile } from "../../regular-file.ts";
 import * as rev from "../review/entry.ts";
-import { nowIso, stampToNow } from "../review/node-round-helpers.ts";
+import { defer, nowIso, stampToNow } from "../review/node-round-helpers.ts";
 import * as p9a from "./entry-p9a.ts";
 import * as ld from "./entry.ts";
 import * as f from "./forge/entry.ts";
@@ -221,39 +221,42 @@ export function offersAssetsError(a: ld.LandArgs, o: Env): OffersError | undefin
 }
 
 /** A manual override must not hide a local project's findings. Mirror format_foreign_land_hold. */
-export function foreignFindings(
+export function foreignHistory(
   a: ld.LandArgs,
-  pre: { repoDir: string; ledgerPath: string; assets: YamlMap },
+  pre: { repoDir: string; ledgerPath: string; assets: YamlMap; policy: ld.JsonObject },
   expected: string | null,
   rows: readonly rev.Entry[],
   emit: (line: string) => void,
-): ld.LandingStop | undefined {
+): number | undefined {
   const ref = ld.optStr(a, "ref");
-  if (ref === undefined || expected === null || ld.usesLandingForge(a) || ld.given(a, "plan"))
-    return undefined;
+  if (ref === undefined || expected === null || ld.usesLandingForge(a)) return undefined;
   const aliases = ld.repoAliases(pre.assets);
-  const conflicts = rows.some(([, row]) => {
-    if (row.get("component") === "skill:agent-orchestration") return false;
-    return (
+  const conflicts = rows.filter(
+    ([, row]) =>
+      row.get("component") !== "skill:agent-orchestration" &&
       row.get("ref") === ref &&
-      row.get("event") === "review-round" &&
-      row.get("result") === "findings" &&
-      ld.aliasRepo(row.get("repo"), aliases) === expected
-    );
-  });
-  if (!conflicts) return undefined;
-  const projects = new Set([expected]);
-  for (const name of aliases.keys()) if (aliases.get(name) === expected) projects.add(name);
-  emit("verified projects: " + [...projects].sort().map(shellQuote).join(", "));
+      ld.aliasRepo(row.get("repo"), aliases) === expected &&
+      !["usage", "gate", "quota-sample"].some((event) => event === row.get("event")),
+  );
+  if (conflicts.length === 0) return undefined;
+  // Deduplication, controlling decisions and spend at the limit require the full count view.
+  const limit = rev.reviewOptions({ map: pre.assets, text: "" }, pre.policy).max_rounds;
+  if (conflicts.length !== 1 || conflicts[0]?.[1].get("event") !== "review-round" || limit <= 1)
+    return defer("unported review history");
+  if (ld.aliasRepo(rev.projectRepoName(pre.repoDir), aliases) === expected) {
+    const projects = new Set([expected]);
+    for (const name of aliases.keys()) if (aliases.get(name) === expected) projects.add(name);
+    emit("verified projects: " + [...projects].sort().map(shellQuote).join(", "));
+  }
   const root = shellQuote(ld.optStr(a, "_repo_spelling") ?? pre.repoDir);
   const risk = shellQuote(ld.optStr(a, "risk") ?? "low");
-  const ledger = shellQuote(pre.ledgerPath);
+  const ledger = shellQuote(ld.optStr(a, "ledger") ?? pre.ledgerPath);
   const catalog = shellQuote(
     ld.optStr(a, "catalog") ??
       f.pyJoin(f.pySplit(rev.catalogFile(undefined))[0], "scripts/../catalog.yaml"),
   );
-  return ld.stop(
-    "hold landing; run orch.py land-check --repo " +
+  emit(
+    "action: hold landing; run orch.py land-check --repo " +
       root +
       ' --repo-name "$CANONICAL_PROJECT" --ref ' +
       shellQuote(ref) +
@@ -265,4 +268,5 @@ export function foreignFindings(
       " --catalog " +
       catalog,
   );
+  return ld.given(a, "plan") ? 0 : 3;
 }
