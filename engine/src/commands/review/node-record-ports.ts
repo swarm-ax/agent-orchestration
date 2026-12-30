@@ -177,6 +177,7 @@ export function nodeRecordPorts(
     env: h.Env;
     cwd: string;
     print: h.Print;
+    heldPrint?: h.Print | undefined;
     retry: (r: h.Row, runs: readonly string[]) => string;
   },
 ): Reconciling {
@@ -259,7 +260,9 @@ export function nodeRecordPorts(
           String(eff.ref),
           inp.aliases,
         ),
-        rangeAuthorRuns: new Set([...t.implementers, ...orchestratorRuns()]),
+        rangeAuthorRuns: ["scope", "old_base", "old_head"].some((k) => Object.hasOwn(eff, k))
+          ? new Set([...t.implementers, ...orchestratorRuns()])
+          : t.implementers,
         allowSameFamily,
         chainAutomaticMerges: inp.options.chain_automatic_merges === true,
         crossFamilyHighRisk: inp.options.cross_family_high_risk,
@@ -330,6 +333,10 @@ export function nodeRecordPorts(
     ...(ledgerPath === undefined ? {} : { ledgerPath }),
     ...(assetsPath === undefined ? {} : { assetsPath }),
   };
+  const written = () => {
+    historyLines.splice(0).forEach(print);
+    o.onReviewWrite?.(repo);
+  };
   return {
     reconcile: (dry) =>
       reconcileMergedLineage({
@@ -352,7 +359,7 @@ export function nodeRecordPorts(
       o.admission?.resetShadow();
       o.admission?.prepare(repo, lines, current);
     },
-    accepted: () => historyLines.splice(0).forEach(print),
+    accepted: () => historyLines.splice(0).forEach(o.heldPrint ?? print),
     refresh: o.admission?.verify ?? (() => undefined),
     checkoutIdentity: (rev) => {
       const ids = checkoutIdentity(
@@ -382,7 +389,7 @@ export function nodeRecordPorts(
     write: io.reviewWriter(
       inp.path,
       { map: assets.map, text: assets.text },
-      { env, skillVersion: h.installedVersion(), written: () => o.onReviewWrite?.(repo) },
+      { env, skillVersion: h.installedVersion(), written },
     ),
   };
 }

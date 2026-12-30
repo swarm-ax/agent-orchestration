@@ -7,8 +7,8 @@ import * as io from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
 import { readReviewLines, type PrepareReview } from "./record-snapshot.ts";
 import * as ad from "./round-adapters.ts";
-import { classify, matchesSpelling, number, rawClaim, resolveRoundRef } from "./round-claim.ts";
-import { asPyRow, buildRoundScope, canonProj, type RoundScope } from "./round-scope.ts";
+import { classify, matchesSpelling, number, resolveRoundRef } from "./round-claim.ts";
+import * as rs from "./round-scope.ts";
 
 export { stripUrlCredentials, unresolvedRetry } from "./round-claim.ts";
 
@@ -102,7 +102,7 @@ function planIndex(aliases: ad.Aliases) {
     if (ad.isDict(id)) {
       if (id.get("kind") !== "local" || local === undefined) return;
     } else if (label.length === 64 || ad.forgeRef(label) || number.test(label)) return;
-    const key = JSON.stringify([canonProj(row.get("repo"), aliases) ?? null, local, base]);
+    const key = JSON.stringify([rs.canonProj(row.get("repo"), aliases) ?? null, local, base]);
     if (row.get("event") === "implementation") implementations.add(key);
     else if (row.get("event") === "review-round" && implementations.has(key)) {
       if (!bases.has(base)) bases.set(base, local ?? label);
@@ -141,13 +141,14 @@ function history(
 ) {
   const plans = planIndex(aliases);
   const numbered = w.numberedHistory(ref.raw);
-  const rawRows: ad.PyObject[] = [];
+  const rawRef = typeof a.ref === "string" ? a.ref : "";
+  const scopeScan = ref.raw === "" ? undefined : rs.scopeScanner(rawRef);
   const visit = (row: ad.PyObject) => {
     if (outsideScope(row)) return;
-    rawRows.push(row);
+    scopeScan?.visit(row);
     const label = row.get("ref");
     if (ref.item !== undefined && typeof label === "string") plans.visit(row, label);
-    if (label === ref.label) numbered.visit(row, canonProj(row.get("repo"), aliases) ?? null);
+    if (label === ref.label) numbered.visit(row, rs.canonProj(row.get("repo"), aliases) ?? null);
   };
   let hold: string | undefined;
   let verifyLedger = () => true;
@@ -169,7 +170,7 @@ function history(
       ),
     );
   const bases = base === undefined && !h.isSet(a.head) ? plans.bases : undefined;
-  return { hold, rawRows, bases, verifyLedger, capShadow: numbered.snapshot() };
+  return { hold, scopeScan, bases, verifyLedger, capShadow: numbered.snapshot() };
 }
 
 function validProject(a: h.Row, checkout: string | undefined) {
@@ -180,7 +181,6 @@ function validProject(a: h.Row, checkout: string | undefined) {
 function inspectRound(a: h.Row, cwd: string, env: h.Env) {
   const ref = classify(a);
   const rawRef = typeof a.ref === "string" ? a.ref : "";
-  const claim = ref.raw === "" ? undefined : rawClaim(ref.raw);
   if (h.isSet(a.now)) h.nowIso(a.now);
   const journal = e1.createReadJournal();
   const ap = resolve(cwd, h.named(a.assets) ?? ad.assetsPath(env, env.HOME ?? ""));
@@ -189,7 +189,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
   const parent = ledgerParent(path);
   const aliases = ad.repoAliases(assets.map);
   const snapshot = () => e1.rereadOnce(() => history(env, path, a, ref, aliases));
-  const { hold, rawRows, bases, verifyLedger, capShadow } = snapshot();
+  const { hold, scopeScan, bases, verifyLedger, capShadow } = snapshot();
   const root = h.isStr(a.repo_dir)
     ? h.checkoutPath(a.repo_dir, cwd, env.HOME)
     : (io.toplevel({ cwd, env }) ?? cwd);
@@ -232,33 +232,32 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
     return (identity = resolveRoundRef(ref, fetched, h.isStr(a.repo) && !h.isStr(a.repo_dir)));
   }
   let activeRepo: string | undefined;
-  let active: RoundScope | undefined;
+  let active: rs.RoundScope | undefined;
   const req = {
     raw: rawRef,
     trimmed: ref.raw,
     label: ref.label,
     cap: a.cap === true,
     self: a.self_review === true,
-    ...(claim === undefined ? {} : { claim }),
   };
   const deps = {
     aliases,
     reqId: (canon: string) => {
       const id = inspectGit();
-      return id && asPyRow(id.kind === "local" ? { ...id, namespace: canon } : id);
+      return id && rs.asPyRow(id.kind === "local" ? { ...id, namespace: canon } : id);
     },
     fetched: () => (inspectGit(), loadFetched()),
     isDisjoint: (other: string | undefined, repo: string) =>
       io.disjointFrom(other, repo, aliases, names),
     defer: h.defer,
   };
-  const buildFor = (repo: string, rows: readonly ad.PyObject[]) =>
-    buildRoundScope({ ...req, repo: ad.aliasRepo(repo, aliases) ?? repo }, deps, rows);
+  const buildFor = (repo: string, scanned: rs.ScopeScan) =>
+    rs.buildRoundScope({ ...req, repo: ad.aliasRepo(repo, aliases) ?? repo }, deps, scanned);
   const scopeFor = (repo: string) => {
     const canon = ad.aliasRepo(repo, aliases) ?? repo;
     if (active !== undefined && activeRepo === canon) return active;
     activeRepo = canon;
-    return (active = buildFor(canon, rawRows));
+    return (active = buildFor(canon, scopeScan ?? rs.scopeScanner(rawRef)));
   };
   const admit = (repo: string) => {
     if (hold !== undefined || ref.raw === "") return hold;
@@ -277,8 +276,9 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
   ): void => {
     const [latest, sc] = h.rechecked(() => {
       const seen = history(env, path, a, ref, aliases, lines);
-      if (seen.hold !== undefined || ref.raw === "") return [seen, undefined] as const;
-      return [seen, buildFor(repo, seen.rawRows)] as const;
+      if (seen.hold !== undefined || seen.scopeScan === undefined)
+        return [seen, undefined] as const;
+      return [seen, buildFor(repo, seen.scopeScan)] as const;
     });
     if (
       latest.hold !== undefined ||
@@ -300,7 +300,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
   };
   const scope =
     a.full === true ? io.reviewCheckoutRepo({ cwd: root, env }, aliases, root) : undefined;
-  const shadowMatch: RoundScope["shadowMatch"] = (r, ok, rd, p, ns) =>
+  const shadowMatch: rs.RoundScope["shadowMatch"] = (r, ok, rd, p, ns) =>
     active === undefined ? ok : active.shadowMatch(r, ok, rd, p, ns);
   return {
     root,

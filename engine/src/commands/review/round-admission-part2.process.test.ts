@@ -6,6 +6,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { stands } from "../../slice-router/keyed-stands.ts";
 import { runNodePorted } from "../../slice-router/wire-node.ts";
 import {
   ALIAS_CANON,
@@ -16,6 +17,7 @@ import {
   runPython,
 } from "./cra5a-fixtures.process.test.ts";
 import { runReviewRoundCommand } from "./review-round-cli.ts";
+import { admitRound } from "./round-admission.ts";
 
 const CANON = "github.com/acme/widget#42";
 const URL_REF = "https://github.com/acme/widget/pull/42";
@@ -231,5 +233,230 @@ void test("MalformedRowError under --brief holds natively matching Python", () =
   assert.equal(ts.status, "handled", JSON.stringify(ts));
   assert.equal(ts.exitCode, py.rc);
   assert.equal(ts.stdout, py.stdout);
+  assert.equal(readFileSync(tsLedger, "utf8"), seed);
+});
+
+void test("F1/F2: own flattened spelling (feat/x and URL) is not mixed for launch or keyed replay", () => {
+  const { cwd } = makeRepo();
+  const urlRow = {
+    event: "self-review",
+    repo: "widget",
+    ref: "https:-github.com-acme-widget-pull-42",
+    run_id: "s1",
+    ref_identity: { ...PROOF, proof: { fetch: "github.com/acme/widget", route: "pull" } },
+    ts: "2026-12-26T09:00:00Z",
+  };
+  const featRow = {
+    event: "self-review",
+    repo: "widget",
+    ref: "feat-x",
+    run_id: "s2",
+    ref_identity: { version: 1, kind: "local", namespace: "widget", local_id: "feat/x" },
+    ts: "2026-12-26T09:05:00Z",
+  };
+  const { env, assets, tsLedger } = makeBox(
+    "",
+    `${JSON.stringify(urlRow)}\n${JSON.stringify(featRow)}\n`,
+  );
+  for (const ref of [URL_REF, "feat/x"]) {
+    const ns = { cmd: "launch", ref, repo_dir: cwd, assets, ledger: tsLedger, now: NOW };
+    const adm = admitRound(ns, cwd, env);
+    assert.equal(adm.hasMixed("widget"), false, ref);
+    assert.equal(adm.admissionHold("widget"), undefined, ref);
+    assert.equal(stands("review-round", { ...ns, cmd: "review-round" }, { cwd, env }), true, ref);
+  }
+});
+
+void test("F3: rounds, finding_total and ordinary-round author emit no extra ref_shadow or advisory", (t) => {
+  const seed = [
+    {
+      event: "select",
+      repo: "widget",
+      ref: CANON,
+      role: "implementer",
+      run_id: "imp-1",
+      effective: "codex:gpt-5@medium",
+      ref_identity: PROOF,
+      ts: "2026-12-26T08:50:00Z",
+    },
+    {
+      event: "select",
+      repo: "widget",
+      ref: CANON,
+      role: "orchestrator",
+      run_id: "orch-1",
+      ref_identity: PROOF,
+      ts: "2026-12-26T08:55:00Z",
+    },
+    {
+      event: "review-round",
+      repo: "widget",
+      ref: CANON,
+      run_id: "r1",
+      result: "findings",
+      implementer: "gpt-5",
+      finding_classes: { bug: 1 },
+      base: "<BASE>",
+      head: "<HEAD>",
+      ref_identity: PROOF,
+      ts: "2026-12-26T09:00:00Z",
+    },
+  ];
+  const { py, ledger } = assertParity(t, {
+    assets: ALIAS_CANON,
+    seed,
+    args: [
+      "--ref",
+      URL_REF,
+      "--run-id",
+      "r2",
+      "--result",
+      "clean",
+      "--base",
+      "<BASE>",
+      "--head",
+      "<HEAD>",
+      "--evidence",
+      "ev",
+    ],
+  });
+  assert.equal(py.rc, 0, py.stdout);
+  const last = JSON.parse(ledger.trim().split("\n").at(-1) ?? "{}") as {
+    ref_shadow?: { reader: string }[];
+  };
+  const readers = (last.ref_shadow ?? []).map((x) => x.reader);
+  assert.ok(!readers.includes("rounds") && !readers.includes("finding_total"), String(readers));
+  assert.ok(!readers.includes("author"), String(readers));
+});
+
+void test("F4: warning: target precedes advisory: (checkout) on write and replay matching Python", (t) => {
+  pinUuid(t);
+  const { cwd, base, head } = makeRepo({ noRemoteHead: true });
+  const prior = {
+    event: "review-round",
+    repo: "widget",
+    ref: CANON,
+    run_id: "r1",
+    result: "clean",
+    evidence: "ev",
+    dirty: false,
+    base,
+    head,
+    ref_identity: PROOF,
+    ts: "2026-12-26T09:00:00Z",
+  };
+  const seed = `${JSON.stringify(prior)}\n`;
+  const { env, assets, tsLedger } = makeBox(ALIAS_CANON, seed);
+  for (const [runId, expRc, keep] of [
+    ["r2", 0, false],
+    ["r2", 0, true],
+    ["r1", 1, false],
+  ] as const) {
+    const args = [
+      "--ref",
+      URL_REF,
+      "--run-id",
+      runId,
+      "--result",
+      "clean",
+      "--base",
+      base,
+      "--head",
+      head,
+      "--evidence",
+      "ev",
+      "--repo-dir",
+      cwd,
+      "--assets",
+      assets,
+      "--ledger",
+      tsLedger,
+      "--now",
+      NOW,
+    ];
+    if (!keep) writeFileSync(tsLedger, seed);
+    const before = readFileSync(tsLedger, "utf8");
+    const py = runPython(cwd, args, env);
+    assert.equal(py.rc, expRc, py.stdout);
+    const wIdx = py.stdout.indexOf("warning: target");
+    const aIdx = py.stdout.indexOf("advisory: github.com/acme/widget#42 (checkout)");
+    assert.ok(wIdx >= 0 && aIdx > wIdx, py.stdout);
+    writeFileSync(tsLedger, before);
+    const ts = runReviewRoundCommand(args, { cwd, env: { ...env, AO_ALLOW_PYTHON: "0" } });
+    assert.equal(ts.status, "handled", JSON.stringify(ts));
+    assert.equal(ts.exitCode, py.rc);
+    assert.equal(ts.stdout, py.stdout);
+  }
+});
+
+void test("F5: padded --ref ' pr 42' defers pre-lock without writes where Python holds", () => {
+  const { cwd } = makeRepo();
+  const seed =
+    JSON.stringify({
+      event: "review-round",
+      repo: "other",
+      ref: "github.com/acme/widget#42",
+      run_id: "r1",
+      result: "findings",
+      ref_identity: PROOF,
+      ts: "2026-12-26T09:00:00Z",
+    }) + "\n";
+  const { env, assets, tsLedger } = makeBox("", seed);
+  const args = [
+    "--ref",
+    " pr 42",
+    "--self",
+    "--run-id",
+    "s1",
+    "--repo-dir",
+    cwd,
+    "--assets",
+    assets,
+    "--ledger",
+    tsLedger,
+    "--now",
+    NOW,
+  ];
+  const py = runPython(cwd, args, env);
+  assert.equal(py.rc, 3, py.stdout);
+  writeFileSync(tsLedger, seed);
+  const ts = runReviewRoundCommand(args, { cwd, env });
+  assert.equal(ts.status, "defer", JSON.stringify(ts));
+  assert.equal(readFileSync(tsLedger, "utf8"), seed);
+});
+
+void test("F6: cross-project proof.fetch with uppercase host/owner defers pre-lock matching Python hold", () => {
+  const { cwd } = makeRepo();
+  const seed =
+    JSON.stringify({
+      event: "review-round",
+      repo: "other",
+      ref: "#42",
+      run_id: "r1",
+      result: "findings",
+      ref_identity: { ...PROOF, proof: { fetch: "github.com/Acme/Widget" } },
+      ts: "2026-12-26T09:00:00Z",
+    }) + "\n";
+  const { env, assets, tsLedger } = makeBox("", seed);
+  const args = [
+    "--ref",
+    "#42",
+    "--self",
+    "--run-id",
+    "s1",
+    "--repo-dir",
+    cwd,
+    "--assets",
+    assets,
+    "--ledger",
+    tsLedger,
+    "--now",
+    NOW,
+  ];
+  const py = runPython(cwd, args, env);
+  assert.equal(py.rc, 3, py.stdout);
+  writeFileSync(tsLedger, seed);
+  const ts = runReviewRoundCommand(args, { cwd, env });
+  assert.equal(ts.status, "defer", JSON.stringify(ts));
   assert.equal(readFileSync(tsLedger, "utf8"), seed);
 });

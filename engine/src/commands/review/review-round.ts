@@ -60,6 +60,7 @@ export interface RecordContext {
   readonly repoDir: string;
   readonly assets: RoundAssets;
   readonly retry: Retries["retry"];
+  readonly print?: Print;
   /** LW1: the cap step's hook for the PR's first round. */
   readonly lineageStart?: StartHook;
 }
@@ -294,7 +295,7 @@ function recordTurn<G>(
     },
     beforeWrite: out.commit,
   };
-  const context = { repoDir, assets, retry: retry.retry };
+  const context = { repoDir, assets, retry: retry.retry, print: ports.print };
   const turn = ports.record(
     input,
     start === undefined ? context : { ...context, lineageStart: start },

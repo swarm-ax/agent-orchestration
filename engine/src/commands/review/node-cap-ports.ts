@@ -77,10 +77,7 @@ function precheckDecide(t: rev.CapTurn, hc: st.HoldCtx, seen: rev.CapHistory, o:
     st.pinRange(t, ref, d, hc.env, o.admission);
 }
 
-const sameFn = (o: Opts) => {
-  const adm = o.admission;
-  return adm ? (r: rev.Row, ok: boolean) => adm.isSame(r, ok) : undefined;
-};
+const sameFn = (a?: h.Admission) => (a ? (r: rev.Row, ok: boolean) => a.isSame(r, ok) : undefined);
 
 export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
   const hc = { a: t.a, root: t.root, repo: t.repo, env: o.env, conf: o.conflictConfined };
@@ -97,7 +94,7 @@ export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
     cwd: o.cwd,
   });
   // Snapshot preparation is speculative. Only the validated attempt can report history.
-  const [adm, same] = [o.admission, sameFn(o)];
+  const [adm, same] = [o.admission, sameFn(o.admission)];
   const shadowLines: string[] = [];
   const reportHistory = () => shadowLines.splice(0).forEach((l) => t.out.print(l));
   let pin: ReturnType<typeof st.pinRange> | undefined;
@@ -145,10 +142,10 @@ export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
     },
     refreshScope: () => undefined,
     history: () => {
-      const m = adm
-        ? (r: rev.Row, ok: boolean, rd: string) =>
-            adm.shadowMatch(r, ok, rd, (l) => void shadowLines.push(l))
-        : undefined;
+      const m =
+        adm &&
+        ((r: rev.Row, ok: boolean, rd: string) =>
+          adm.shadowMatch(r, ok, rd, (l) => void shadowLines.push(l)));
       const seen = st.nodeCapHistory(t.path, t.repo, t.ref, io.al, m);
       precheckDecide(t, hc, seen, o);
       return seen;
@@ -192,7 +189,7 @@ function checkLinked(i: RI, row: rev.Row, runs: Strs, o: Opts, ry: rev.Retry, na
 
 function precheckRecord(hc: st.HoldCtx, inp: RI, o: Opts): void {
   const r = inp.record;
-  const seen = st.nodeCapHistory(inp.path, hc.repo, r.ref, inp.aliases, sameFn(o));
+  const seen = st.nodeCapHistory(inp.path, hc.repo, r.ref, inp.aliases, sameFn(o.admission));
   const idx = seen.rounds.findIndex((x) => rev.sameRun(x.run_id, r.run_id));
   const [prev, ref] = [idx < 0 ? undefined : seen.rounds[idx], String(r.ref)];
   if (prev === undefined) {
@@ -249,8 +246,8 @@ export function nodeRoundCapPorts(a: rev.Row, o: Opts): rev.RoundPorts<Gate> {
       const hc = { a, root: ctx.repoDir, repo, env: o.env, conf: o.conflictConfined };
       const names = new Set<string>([repo]);
       const track = (xs: Iterable<string>) => [...xs].map((n) => (names.add(n), n));
-      const p = { a, repoDir: ctx.repoDir, repo, assets: ctx.assets, ...o, retry: ctx.retry };
-      const br = nodeRecordPorts(inp, p);
+      const p = { ...o, a, repoDir: ctx.repoDir, repo, assets: ctx.assets, retry: ctx.retry };
+      const br = nodeRecordPorts(inp, { ...p, heldPrint: ctx.print });
       const evidence: rev.TailHooks["evidence"] = (eff, t, v) => {
         const ex = resList(t.record);
         return ex.length > 0 && (o.linkedIssues?.length ?? 0) > 0

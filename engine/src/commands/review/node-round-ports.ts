@@ -157,6 +157,7 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
         env,
         cwd,
         print,
+        heldPrint: ctx.print,
         retry: ctx.retry,
       });
       return runNodeRecord(
