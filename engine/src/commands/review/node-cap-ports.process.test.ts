@@ -3,9 +3,8 @@
 // - engine/src/commands/review/node-cap-step.ts (~130): cap history, pinRange, cap-recovery, cap-replacement, locked cap writer.
 // - engine/src/commands/review/node-cap-ports.ts (~165): nodeRoundCapPorts, nodeCapDecideHooks, pre-write Defer guards.
 // - engine/src/commands/review/entry-p5.ts (3): dedicated P5 barrel entrypoint (Architect Check #63).
-// Zero .py / entry.ts / knip.json / wire-node.ts / wire.ts / P4c edits; DEFAULT_EMIT_REPLACEMENT stays false.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -17,6 +16,7 @@ import {
 } from "node:fs";
 import { after, test } from "node:test";
 
+import { spawnUtf8Exec } from "../../core/entry.ts";
 import { checkoutGit } from "../../review-pack/hermetic-git.ts";
 import { DEFAULT_EMIT_REPLACEMENT } from "../landing/cap-replacement.ts";
 import { parseReviewRound } from "../shared/namespace.ts";
@@ -56,11 +56,8 @@ const stripMeta = (rows: readonly Row[]) =>
 function makeRepo(name: string) {
   const cwd = join(TEMP, name);
   mkdirSync(cwd, { recursive: true });
-  const git = (...args: string[]) => {
-    const res = spawnSync("git", args, { cwd, env: COMMIT_ENV, encoding: "utf8" });
-    assert.equal(res.status, 0, res.stderr);
-    return res.stdout.trim();
-  };
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd, env: COMMIT_ENV, encoding: "utf8" }).trim();
   git("init", "-b", "main");
   writeFileSync(join(cwd, "AGENTS.md"), "## Orchestration\n- Repo-name: demo\n");
   writeFileSync(join(cwd, "app.ts"), "line1\nline2\nline3\nline4\nline5\n");
@@ -117,16 +114,20 @@ const runTs = (
   return { rc, stdout: out.map((l) => `${l}\n`).join(""), out };
 };
 const runPy = (argv: readonly string[], cwd: string, sb: ReturnType<typeof makeSandbox>) => {
-  const res = spawnSync(
-    "python3",
-    ["-B", ORCH, "review-round", ...argv, "--repo-dir", cwd, "--ledger", sb.ledger],
-    {
-      cwd,
-      env: sb.env,
-      encoding: "utf8",
-    },
-  );
-  return { rc: res.status ?? 1, stdout: res.stdout, stderr: res.stderr };
+  const res = spawnUtf8Exec({
+    file: "python3",
+    args: ["-B", ORCH, "review-round", ...argv, "--repo-dir", cwd, "--ledger", sb.ledger],
+    cwd,
+    env: sb.env,
+    input: new Uint8Array(),
+    timeoutMs: undefined,
+  });
+  assert.equal(res.kind, "exit");
+  return {
+    rc: res.status,
+    stdout: Buffer.from(res.stdout).toString("utf8"),
+    stderr: Buffer.from(res.stderr).toString("utf8"),
+  };
 };
 const rnd = (
   ref: string,
@@ -373,8 +374,8 @@ void test("real linked port: reads linked issue rows via ref_identity and repo_a
   assert.deepEqual(readRows(sb.ledger).at(-1)?.resolves, ["iss-r1"]);
 });
 
-void test("P7b cap-recovery (conflict-confined b vs outside-edit c) and cap-replacement (DEFAULT_EMIT_REPLACEMENT=false)", () => {
-  assert.equal(DEFAULT_EMIT_REPLACEMENT, false);
+void test("P7b cap-recovery and default or explicitly disabled cap replacement", () => {
+  assert.equal(DEFAULT_EMIT_REPLACEMENT, true);
   const repo = makeRepo("p7b-recovery");
   repo.git("checkout", "-b", "main-move", repo.base);
   writeFileSync(join(repo.cwd, "app.ts"), "line1-main\nline2\nline3\nline4\nline5\n");
@@ -435,23 +436,30 @@ void test("P7b cap-recovery (conflict-confined b vs outside-edit c) and cap-repl
       cap_decision: "land",
     },
   ];
+  const range = { base: repo.base, head: repo.head };
+  const ctx = {
+    a: {},
+    root: repo.cwd,
+    repo: "demo",
+    ref: "PR-9",
+    resolveFamily: (m: unknown) => (m === "m1" || m === "m2" ? "fam-a" : "fam-b"),
+  };
+  const claim = {
+    selection: "sel-1",
+    workerRun: "w-cross",
+    now: "2026-12-25T10:10:00+00:00",
+    implementerModel: "m1",
+    reviewerModel: "m3",
+  };
+  const enabled = p5.evaluateNodeCapReplacement({ caps, rounds }, range, ctx, claim);
+  assert.equal(enabled.projection.state, "fallback-open");
+  assert.equal(enabled.dispatch.kind, "bound");
+  assert.equal(enabled.dispatch.row?.replaces_worker_run, "w-same");
   const rep = p5.evaluateNodeCapReplacement(
     { caps, rounds },
-    { base: repo.base, head: repo.head },
-    {
-      a: {},
-      root: repo.cwd,
-      repo: "demo",
-      ref: "PR-9",
-      resolveFamily: (m) => (m === "m1" || m === "m2" ? "fam-a" : "fam-b"),
-    },
-    {
-      selection: "sel-1",
-      workerRun: "w-cross",
-      now: "2026-12-25T10:10:00+00:00",
-      implementerModel: "m1",
-      reviewerModel: "m3",
-    },
+    range,
+    { ...ctx, emitReplacement: false },
+    claim,
   );
   assert.deepEqual(
     [
