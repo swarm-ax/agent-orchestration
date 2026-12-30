@@ -86,7 +86,7 @@ void test("two busy lanes with a busy peer stay inside the fair share", () => {
 
 void test("fixed jobs that have not started are reserved once", () => {
   assert.equal(budget(0, 40), budget(FIXED_LANE_JOBS, 40));
-  assert.equal(budget(FIXED_LANE_JOBS, 40), 9);
+  assert.equal(budget(FIXED_LANE_JOBS, 40), MAX_QUEUE_SHARDS);
 });
 
 void test("a second lane that is still starting keeps this lane at six shards", () => {
