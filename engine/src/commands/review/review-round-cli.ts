@@ -66,6 +66,7 @@ export function runReviewRoundCommand(
       if (parsed.namespace.brief === true && parsed.namespace.land !== true)
         return runReviewRoundBrief(parsed.namespace, ctx);
       // The brief resolves its own root and names the directory as typed.
+      const typedDir = parsed.namespace.repo_dir;
       anchorRepoDir(parsed.namespace, ctx.cwd, ctx.home ?? ctx.env.HOME);
       const offered = expandAvailable(parsed.namespace, "review-round", {
         cwd: ctx.cwd,
@@ -76,7 +77,7 @@ export function runReviewRoundCommand(
       deferCapFlags(parsed.namespace);
       let admission;
       try {
-        admission = admitRound(parsed.namespace, ctx.cwd, env);
+        admission = admitRound(parsed.namespace, ctx.cwd, env, typedDir);
       } catch (error) {
         if (deferralReason(error) !== undefined) throw error;
         return { status: "defer", reason: "unsupported review inputs" };
