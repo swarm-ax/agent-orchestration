@@ -7,8 +7,10 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { casefold } from "../../plan-catalog/states.ts";
 import { flagStamp, localStamp } from "../ledger/clock.ts";
 import { deferNow } from "../shared/result.ts";
+import { refuseExhaust } from "./exhaust-args.ts";
 import { resetZone, type Zone } from "./reset-zone.ts";
 
+export { refuseExhaust };
 export { invalidateUnavailableDiscovery } from "../../host/discovery-invalidate.ts";
 export { flagStamp, localStamp, openThread, resolve };
 export type Now = { ts: string; ms: number; off: number };
@@ -74,7 +76,7 @@ const pad = (n: number): string => String(n).padStart(2, "0");
 export function fmtOff(ms: number, off: number): string {
   const wall = new Date(Math.round((ms + off * 60_000) * 1000) / 1000);
   const year = wall.getUTCFullYear();
-  if (!Number.isFinite(year) || year < 1 || year > 9999) deferNow("reset out of range");
+  if (!Number.isFinite(year) || year < 1 || year > 9999) refuseExhaust();
   const seconds = Math.round(Math.abs(off) * 60);
   const suffix = seconds % 60 === 0 ? "" : `:${pad(seconds % 60)}`;
   return `${wall.toISOString().slice(0, 19)}${off < 0 ? "-" : "+"}${pad(Math.floor(seconds / 3600))}:${pad(Math.floor(seconds / 60) % 60)}${suffix}`;
@@ -90,7 +92,7 @@ function parseRel(msg: string, now: Now): ResetHit | undefined {
   for (let pt = RP_RE.exec(rel[1] ?? ""); pt !== null; pt = RP_RE.exec(rel[1] ?? "")) {
     const u = (pt[2] ?? "").toLowerCase()[0];
     sec += +(pt[1] ?? 0) * (u === "d" ? 86_400 : u === "h" ? 3_600 : u === "m" ? 60 : 1);
-    if (!Number.isSafeInteger(sec) || sec > 315_360_000_000) deferNow("duration out of range");
+    if (!Number.isSafeInteger(sec) || sec > 315_360_000_000) refuseExhaust();
   }
   const ms = now.ms + sec * 1_000;
   return sec > 0 ? { ts: fmtOff(ms, now.off), ms, rel: true } : undefined;
@@ -147,6 +149,7 @@ export function parseReset(
       iso[2] !== undefined ? [+iso[2], +(iso[3] ?? 0), +(iso[4] ?? 0)] : [23, 59, 59];
     const wall = wallDate(y ?? 0, mo ?? 0, d ?? 0, h, mi, s);
     const given = iso[5];
+    if (given !== undefined && !Number.isFinite(wall)) return undefined;
     const hit =
       given === undefined
         ? datedReset(wall, now.off, resetZone(explicit))
@@ -255,7 +258,7 @@ function wallDate(y: number, mo: number, d: number, h: number, mi: number, s: nu
 
 /** For dated messages, Python attaches the zone with fold=0, including inside a gap. */
 function datedReset(wall: number, fallback: number, zone?: Zone): Instant {
-  if (!Number.isFinite(wall)) deferNow("invalid reset date");
+  if (!Number.isFinite(wall)) refuseExhaust();
   let offset = fallback;
   if (zone !== undefined) {
     const offsets = offsetsAt(zone, wall).sort((a, b) => b - a);

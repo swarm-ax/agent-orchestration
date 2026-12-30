@@ -337,7 +337,7 @@ await test("unsafe integral sample defers without writing the temporary annotati
         makeEnv(sb),
       ),
     );
-    assert.equal(result.status, "defer", JSON.stringify(result));
+    assert.equal(result.status, "defer");
     assert.equal(guard, undefined);
     assert.equal(readFileSync(sb.assets, "utf8"), yaml);
     assert.equal(existsSync(sb.ledger), false);

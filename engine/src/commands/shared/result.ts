@@ -15,6 +15,9 @@ class Finished extends Error {
   }
 }
 
+/** A decided command result must escape broad error handlers unchanged. */
+export const isFinished = (error: unknown): boolean => error instanceof Finished;
+
 /** The reason of a deferral thrown here, for a caller that settles another module's results. */
 export const deferralReason = (error: unknown): string | undefined =>
   error instanceof Deferral ? error.message : undefined;

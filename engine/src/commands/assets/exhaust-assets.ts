@@ -2,6 +2,7 @@ import { badPairs, badPairsNote } from "../../commands-routing/inputs.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow } from "../shared/result.ts";
 import { admitAssetsMapping } from "./admit.ts";
+import { refuseExhaust } from "./exhaust-args.ts";
 import { withSelection } from "./exhaust-model.ts";
 import { COMPLEXITY, pairsOf } from "./exhaust-select.ts";
 import { detectHarness, scopedProviders } from "./followups-actions.ts";
@@ -51,6 +52,9 @@ export const restoreSamples = (lines: readonly string[]): string[] =>
   lines.map((line) => line.replace(QUOTED, "$1$2"));
 
 const COORDINATION = pythonRegex("^[012]\\Z");
+const PY_INTEGER = pythonRegex(
+  String.raw`^\s*[+-]?\p{Decimal_Number}(?:_?\p{Decimal_Number})*\s*\Z`,
+);
 const NON_ASCII = pythonRegex("[^ -~]");
 const value = (flags: Flags, key: string): string => flags.get(key) ?? "";
 type Flags = ReadonlyMap<string, string>;
@@ -131,9 +135,19 @@ function validateRole(vals: Flags, available: boolean): string[] | undefined {
 
 export function validateSelection(vals: Flags): string[] | undefined {
   for (const [flag, choices] of Array.from(CHOICES))
-    if (vals.has(flag) && !choices.includes(value(vals, flag))) deferNow(`invalid ${flag}`);
+    if (vals.has(flag) && !choices.includes(value(vals, flag))) refuseExhaust();
   const coord = vals.get("--coordination");
-  if (coord !== undefined && !COORDINATION.test(coord)) deferNow("invalid --coordination");
+  if (coord !== undefined && !COORDINATION.test(coord)) {
+    if (PY_INTEGER.test(coord)) {
+      const clean = coord.trim().replaceAll("_", "");
+      if (
+        Array.from(clean).some((c) => c.charCodeAt(0) > 127) ||
+        (Number(clean) >= 0 && Number(clean) <= 2)
+      )
+        deferNow("invalid --coordination");
+    }
+    refuseExhaust();
+  }
   const pairs = pairsOf(vals);
   const invalid = validateRole(vals, pairs.length > 0);
   if (invalid !== undefined) return invalid;

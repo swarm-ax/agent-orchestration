@@ -3,7 +3,13 @@ import { randomUUID } from "node:crypto";
 import { preference, type YamlMap } from "../../core/entry.ts";
 import { norm } from "../../reviewer-selection/entry.ts";
 import { ledgerLines, type ReadFailure } from "../ledger/reader.ts";
-import { deferralReason, deferNow, handled, type CommandResult } from "../shared/result.ts";
+import {
+  deferralReason,
+  deferNow,
+  handled,
+  isFinished,
+  type CommandResult,
+} from "../shared/result.ts";
 import { runKey } from "../shared/run-id.ts";
 import { resolvePoolId } from "./admit.ts";
 import {
@@ -180,6 +186,7 @@ export function runCapacity(
     };
     appendLine(p.real, line, p.dur, prepare, undefined, p.at);
   } catch (error) {
+    if (isFinished(error)) throw error;
     if (!effect.entered && deferralReason(error) !== undefined) throw error;
     if (backoff.step !== null)
       return handled(1, [

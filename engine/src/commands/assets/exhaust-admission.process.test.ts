@@ -161,7 +161,15 @@ await test("generated run-id line and markWrite", () => {
   }
 });
 
-await test("defer-before-lock (F6, F8, layout, selection, host-id)", () => {
+const CANONICAL = {
+  status: "handled",
+  exitCode: 1,
+  stdout:
+    "error: unsupported exhaust input\naction: correct the exhaust arguments or assets and rerun exhaust; nothing was recorded\n",
+  stderr: "",
+};
+
+await test("refuse or defer before lock (F6, F8, layout, selection, host-id)", () => {
   const cases: { name: string; yaml: string; argv: string[]; hostId?: string }[] = [
     {
       name: "--idempotency-key",
@@ -238,7 +246,9 @@ await test("defer-before-lock (F6, F8, layout, selection, host-id)", () => {
       const before = [...argv];
       const extra = tc.hostId === "bad host id" ? { AO_HOST_ID: undefined } : {};
       const { result, guard } = runInWriteScope(() => runExhaust(argv, makeEnv(sb, extra)));
-      assert.equal(result.status, "defer", `${tc.name}: got ${result.status}`);
+      if (["F6 10:70", "F6 10:00:75", "F6 Jan 2 10:99", "F6 huge relative"].includes(tc.name))
+        assert.deepEqual(result, CANONICAL, tc.name);
+      else assert.equal(result.status, "defer", `${tc.name}: got ${result.status}`);
       assert.deepEqual(argv, before, tc.name);
       assert.equal(guard, undefined, tc.name);
       assert.equal(existsSync(assetsLockPath(sb.assets)), false, tc.name);
@@ -327,4 +337,77 @@ await test("routing deferral under the assets lock returns an explicit retry", (
   } finally {
     sb.cleanup();
   }
+});
+
+await test("canonical input refusals occur before writes or locks", async (t) => {
+  const cases: { name: string; args: string[]; yaml?: string }[] = [
+    { name: "unknown flag", args: ["claude", "quota", "--unknown"] },
+    ...[
+      "--idempotency-key",
+      "--idempotency-key=k",
+      "--idempotency-key=",
+      "--idempotency-k",
+      "--help",
+      "-h",
+    ].map((flag) => ({ name: `python flag ${flag}`, args: ["claude", "quota", flag] })),
+    {
+      name: "comp flag",
+      args: [
+        "claude",
+        "quota",
+        "--comp",
+        "standard",
+        "--risk",
+        "low",
+        "--available",
+        "codex:gpt-5",
+      ],
+    },
+    { name: "abbreviated model", args: ["claude", "quota", "--mod=x"] },
+    { name: "replacement character", args: ["claude", "quota\ufffd"] },
+    { name: "missing positional", args: ["claude"] },
+    { name: "duplicate value", args: ["claude", "quota", "--model=x", "--model=y"] },
+    { name: "blank assets path", args: ["claude", "quota", "--assets="] },
+    { name: "blank ledger path", args: ["claude", "quota", "--ledger="] },
+    { name: "invalid choice", args: ["claude", "quota", "--role=bad"] },
+    { name: "invalid coordination", args: ["claude", "quota", "--coordination=9"] },
+    {
+      name: "non-ascii offer",
+      args: ["claude", "quota", "--complexity=trivial", "--risk=low", "--available=codex:é"],
+    },
+    {
+      name: "reserved sample marker",
+      args: ["claude", "quota"],
+      yaml: BASIC + " # ao-exhaust-float:0.0\n",
+    },
+  ];
+  for (const tc of cases)
+    await t.test(tc.name, () => {
+      const yaml = tc.yaml ?? BASIC;
+      const sb = makeSandbox(yaml);
+      try {
+        const { result, guard } = runInWriteScope(() =>
+          runExhaust([...tc.args, "--now", NOW], makeEnv(sb)),
+        );
+        if (
+          [
+            "duplicate value",
+            "comp flag",
+            "abbreviated model",
+            "replacement character",
+            "non-ascii offer",
+            "reserved sample marker",
+          ].includes(tc.name) ||
+          tc.name.startsWith("python flag ")
+        )
+          assert.equal(result.status, "defer");
+        else assert.deepEqual(result, CANONICAL);
+        assert.equal(guard, undefined);
+        assert.equal(existsSync(assetsLockPath(sb.assets)), false);
+        assert.equal(existsSync(sb.ledger), false);
+        assert.equal(readFileSync(sb.assets, "utf8"), yaml);
+      } finally {
+        sb.cleanup();
+      }
+    });
 });
