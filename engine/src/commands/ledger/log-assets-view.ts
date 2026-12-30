@@ -98,22 +98,27 @@ export function failureNames(
   return { aliases, pool, repoKey: (name: string): string => aliasRepo(name, aliases) ?? name };
 }
 
+/** `_POSITIVE_INT` excludes YAML floats, including those that represent whole numbers. */
+export function hasProviderCap(pool: YamlMap): boolean {
+  const cap = pool.get("max_concurrent");
+  return (
+    typeof cap === "number" &&
+    Number.isInteger(cap) &&
+    cap > 0 &&
+    cap <= MAX_CAP &&
+    !isWholeDecimal(pool, "max_concurrent")
+  );
+}
+
 /** `canonicalize_receipt`: the `provider_instance` a select carries, if any. */
 export function providerInstance(
   { assets, pool }: Names & { assets: YamlMap },
   provider: string,
 ): string | undefined {
   const id = pool(provider);
+  if (id !== provider) return id;
   const found = pools(assets).find(([each]) => each === id)?.[1];
-  const cap = found?.get("max_concurrent");
-  const capped =
-    found !== undefined &&
-    typeof cap === "number" &&
-    Number.isInteger(cap) &&
-    cap > 0 &&
-    cap <= MAX_CAP &&
-    !isWholeDecimal(found, "max_concurrent");
-  return id !== provider || capped ? id : undefined;
+  return found !== undefined && hasProviderCap(found) ? id : undefined;
 }
 
 function hasOtherOverrides(scope: YamlValue | undefined): boolean {
