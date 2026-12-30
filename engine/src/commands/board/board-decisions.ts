@@ -163,7 +163,7 @@ function pyJsonSorted(value: PyJson): string {
 export function decisionHistory(row: Row): PyObject[] {
   const history = (itemDecisions(row) ?? []).map((entry) => entry.raw);
   // Only escaped Unicode can introduce a lone surrogate in an otherwise UTF-8 plan.
-  if (row.decisions.includes("\\u")) pyJsonSorted(history);
+  if (row.decisions.includes("\\u")) for (const entry of history) pyJsonSorted(entry);
   return history;
 }
 
