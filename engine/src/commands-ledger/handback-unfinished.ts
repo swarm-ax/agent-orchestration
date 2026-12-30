@@ -39,8 +39,8 @@ function attribution(
   const { alias, repo, ref, ledger, hours, now } = lookup;
   const rawRun = flags.get("--run-id");
   const givenRun = runKey(rawRun);
-  const rows = repo === "" ? [] : scopedRows(ledger, ref, raw.trim(), repo, alias);
-  const receipt = activeReceipt(rows, givenRun, now, hours);
+  const rows = scopedRows(ledger, ref, raw.trim(), repo, alias);
+  const receipt = activeReceipt(rows, rawRun, now, hours);
   const run = givenRun ?? (rawRun === undefined ? (receipt?.run ?? "") : "");
   const effective = flags.has("--effective")
     ? invalidEffective

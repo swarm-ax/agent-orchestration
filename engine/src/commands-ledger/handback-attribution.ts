@@ -1,6 +1,7 @@
 import { ledgerLines } from "../commands/ledger/reader.ts";
+import { truthy } from "../commands/retro/ledger.ts";
 import { entryRole, parsePme } from "../commands/review/ledger-fields.ts";
-import { decodedRun, runKey } from "../commands/shared/run-id.ts";
+import { runKey } from "../commands/shared/run-id.ts";
 import { stampOf } from "../outcomes/rows.ts";
 import { deferNow } from "./types.ts";
 
@@ -11,10 +12,7 @@ const EVENTS = ["select", "dispatch", "complete", "dispatch-check"];
 export function rung(row: Row): string {
   const { effective, provider, model, effort } = row;
   let value = effective;
-  if (
-    (effective === undefined || effective === null || effective === "") &&
-    row.event === "select"
-  ) {
+  if (!truthy(effective) && row.event === "select") {
     if ([provider, model, effort].every((part) => typeof part === "string" && part !== ""))
       value = `${provider as string}:${model as string}@${effort as string}`;
   }
@@ -71,13 +69,13 @@ function receiptOf(row: Row, now: number, hours: number): Active | undefined {
 }
 
 export function activeReceipt(
-  rows: Iterable<Row>,
-  givenRun: string | undefined,
+  rows: Generator<Row, void, undefined>,
+  rawRun: string | true | undefined,
   now: number,
   hours: number,
 ): Active | undefined {
-  const matches = (run: string | undefined) =>
-    run !== undefined && givenRun !== undefined && decodedRun(run) === decodedRun(givenRun);
+  const givenRun = runKey(rawRun);
+  const matches = (run: string | undefined) => run !== undefined && run === givenRun;
   const active = new Map<string, Active>();
   const matching = new Map<string, Active>();
   const selects = new Map<string, string>();
@@ -102,7 +100,7 @@ export function activeReceipt(
       ? [...matching.values()]
       : [...active.values()].filter((item) => givenRun === undefined || item.run === undefined);
   const candidate = candidates.length === 1 ? candidates[0] : undefined;
-  if (candidate === undefined || givenRun !== undefined) return candidate;
+  if (candidate === undefined || rawRun !== undefined) return candidate;
   const latest = dispatches.get(candidate.ref) ?? selects.get(candidate.ref);
   return latest === undefined || active.has(latest) ? candidate : undefined;
 }
@@ -113,7 +111,8 @@ export function* scopedRows(
   raw: string,
   repo: string,
   alias: (name: string) => string,
-): Generator<Row> {
+): Generator<Row, void, undefined> {
+  if (repo === "") return;
   for (const line of ledgerLines(ledger, { events: EVENTS, refs: [ref, raw], stable: true })) {
     const row = JSON.parse(line.text) as Row | null;
     if (row === null || typeof row.event !== "string" || !EVENTS.includes(row.event)) continue;
