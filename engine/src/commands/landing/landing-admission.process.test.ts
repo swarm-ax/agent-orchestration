@@ -290,3 +290,28 @@ void test("unnamed admission uses literal true and nonempty lists for blocking e
     );
   }
 });
+
+void test("foreignSpendHold scopes projects to unresolved rows, trims names, and defers suspicious repos", () => {
+  const row = (r: object) => [0, new Map(Object.entries(r))] as const;
+  const rounds = ["run-1", "run-2", "run-3"].map((run_id, i) =>
+    row({ ...round, repo: i === 1 ? "orchard " : "orchard", run_id }),
+  );
+  const exemptOther = row({ ...implementation, repo: "other-project" });
+  const hold = unnamedAdmission({ ref }, [exemptOther, ...rounds], 3, () => undefined, {
+    repoDir: "/tmp/work/repo",
+  });
+  assert.ok((hold ?? "").includes('--base "$REVIEW_BASE"'), String(hold));
+  for (const suspicious of [
+    "/tmp/work/wt-demo",
+    "/tmp/work/t3-abcdef",
+    "/tmp/work/.hidden",
+    "/tmp/work/unknown",
+    "/tmp/work/demo-12345678",
+  ]) {
+    assert.throws(
+      () => unnamedAdmission({ ref }, rounds, 3, () => undefined, { repoDir: suspicious }),
+      { message: "unnamed landing spend limit" },
+      suspicious,
+    );
+  }
+});

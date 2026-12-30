@@ -13,13 +13,16 @@ import {
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import type { Entry } from "../review/ledger-read.ts";
 import { landCheckCmd } from "./entry-p9b.ts";
+import type { PyJson } from "./forge/py-json.ts";
 import {
   appendRow,
   cleanRow,
   makeAdapter,
   makeRepoFixture,
 } from "./node-compositor-fixture.test.ts";
+import { planRepoIdentityHold } from "./plan-ref.ts";
 
 const cli = new URL("../../cli.ts", import.meta.url).pathname;
 const target = "github.com/org/demo#7";
@@ -371,4 +374,25 @@ void test("land-check --plan-ref handles extra live payload fields, linked_issue
   assert.equal(direct.status, "handled", JSON.stringify(direct));
   assert.equal(direct.exitCode, 0, direct.stdout + direct.stderr);
   assert.ok(direct.stdout.includes("pass the receipt"), direct.stdout);
+});
+
+void test("planRepoIdentityHold defers malformed ref_identity and same resolvedRepo", () => {
+  const [base, head] = ["a".repeat(40), "b".repeat(40)];
+  const a = { plan_ref: plan, base, head, target, ref: target };
+  const row = (extra: Record<string, PyJson>) =>
+    new Map<string, PyJson>(Object.entries({ repo: "demo", ref: plan, base, head, ...extra }));
+  const impl = row({ event: "implementation" });
+  const round = row({ event: "review-round", result: "clean", dirty: false });
+  const entries: readonly Entry[] = [
+    [0, impl],
+    [1, round],
+  ];
+  const hold = planRepoIdentityHold(a, entries, new Map(), "other", {});
+  assert.ok((hold ?? "").includes("overlaps"), String(hold));
+  assert.equal(planRepoIdentityHold(a, entries, new Map(), "demo", {}), undefined);
+  const bad: readonly Entry[] = [
+    [0, impl],
+    [1, row({ event: "review-round", result: "clean", dirty: false, ref_identity: "bad" })],
+  ];
+  assert.equal(planRepoIdentityHold(a, bad, new Map(), "other", {}), undefined);
 });

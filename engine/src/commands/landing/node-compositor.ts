@@ -237,11 +237,12 @@ export function nodeCompositorPorts(
       });
       if ("rc" in res) {
         if (res.lastReason === "repo-identity" && ld.named(a, "plan_ref")) {
+          const aliases = ld.repoAliases(assets);
           const hold = ld.planRepoIdentityHold(
             a,
             load(),
-            ld.repoAliases(assets),
-            res.gate?.repo ?? null,
+            aliases,
+            ld.aliasRepo(ld.optStr(a, "repo_name"), aliases) ?? null,
             planTransferCtx(),
           );
           if (hold !== undefined) {

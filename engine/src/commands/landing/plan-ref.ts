@@ -354,7 +354,7 @@ export function planRepoIdentityHold(
   a: LandArgs,
   entries: readonly Entry[],
   aliases: Aliases,
-  _resolvedRepo: string | null,
+  resolvedRepo: string | null,
   ctx: PlanTransferContext,
 ): string | undefined {
   const label = optStr(a, "plan_ref");
@@ -363,11 +363,12 @@ export function planRepoIdentityHold(
   const targetRef = optStr(a, "target") ?? optStr(a, "ref") ?? "";
   if (base === head || !isCommitSha(base) || !isCommitSha(head) || targetRef === "")
     return undefined;
+  if (hasMalformedLedgerIdentity(entries)) return undefined;
   const scopes = indexPlanScopes(entries, aliases, ctx.git);
   const matches = matchPlanCandidates(entries, scopes, targetRef, base, head, aliases, ctx.git);
   if (matches.length !== 1) return undefined;
   const plan = matches[0];
-  if (!plan) return undefined;
+  if (!plan || (resolvedRepo !== null && plan.project === resolvedRepo)) return undefined;
   return formatRefswHoldAction(plan.localId, targetRef, base, head, ctx);
 }
 

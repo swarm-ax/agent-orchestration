@@ -4,12 +4,10 @@ import type { Entry } from "../review/ledger-read.ts";
 import { defer } from "../review/node-round-helpers.ts";
 import { capRefKey } from "../review/review-rows.ts";
 import { reviewRow } from "../review/row-types.ts";
-import { given, optStr, orchCommand, type LandArgs } from "./command.ts";
+import { given, optStr, orchCommand, suspiciousRepo, type LandArgs } from "./command.ts";
 import { opaqueAuthority, parseForgeItem } from "./forge-item.ts";
 import { discover } from "./ledger-witnesses.ts";
-import { defaultPlanCatalog } from "./plan-ref.ts";
-
-const HOLD = "hold landing; ";
+import { HOLD } from "./stop.ts";
 
 type Row = Readonly<Record<string, unknown>>;
 const blocking = new Set(["findings", "blocking", "blocked", "fail", "failed", "redesign"]);
@@ -158,38 +156,28 @@ function needsProject(
     checkLocal(row, ref);
     // Commit presence, tree equivalence and lineage can establish a project via H4.
     if (hasRange(event, row)) defer("unnamed landing range evidence");
-    const project = optStr(row, "repo");
-    if ((project ?? "").trim() !== "") projects.add(project ?? "");
     if (event === "review-round") {
       if (isDuplicateRun(row, seenRuns)) duplicateRun = true;
       rounds += 1;
     }
-    if (!exempt(row)) unresolved = true;
+    if (!exempt(row)) {
+      unresolved = true;
+      const project = (optStr(row, "repo") ?? "").trim();
+      if (project !== "") projects.add(project);
+    }
   }
   const spendLimit = rounds >= limit;
   if (spendLimit && duplicateRun) defer("unnamed landing spend limit");
   return { unresolved, spendLimit, singleProject: projects.size === 1 };
 }
 
-function foreignSpendHold(a: LandArgs, raw: string): string {
+function foreignSpendHold(a: LandArgs, raw: string, catalog?: string): string {
   const root = shellQuote(optStr(a, "_repo_spelling") ?? optStr(a, "repo") ?? ".");
   const risk = shellQuote(optStr(a, "risk") ?? "low");
   const ledger = shellQuote(optStr(a, "ledger") ?? "ledger.jsonl");
-  const catalog = shellQuote(defaultPlanCatalog(optStr(a, "catalog")));
-  return (
-    HOLD +
-    "run orch.py land-check --repo " +
-    root +
-    ' --repo-name "$CANONICAL_PROJECT" --ref ' +
-    shellQuote(raw) +
-    " --risk " +
-    risk +
-    ' --base "$REVIEW_BASE" --head "$REVIEW_HEAD"' +
-    " --ledger " +
-    ledger +
-    " --catalog " +
-    catalog
-  );
+  const cat = shellQuote(catalog ?? optStr(a, "catalog") ?? "catalog.yaml");
+  const args = `--repo ${root} --repo-name "$CANONICAL_PROJECT" --ref ${shellQuote(raw)}`;
+  return `${HOLD}run orch.py land-check ${args} --risk ${risk} --base "$REVIEW_BASE" --head "$REVIEW_HEAD" --ledger ${ledger} --catalog ${cat}`;
 }
 
 export function unnamedAdmission(
@@ -197,6 +185,7 @@ export function unnamedAdmission(
   entries: readonly Entry[],
   limit: number,
   current: () => string | undefined,
+  ctx?: { readonly repoDir?: string; readonly catalog?: string },
 ): string | null {
   const raw = optStr(a, "ref") ?? "";
   const ref = cleanRef(raw);
@@ -211,8 +200,11 @@ export function unnamedAdmission(
     (!given(a, "base") || a["_raw_no_base"] === true) &&
     !given(a, "target") &&
     singleProject
-  )
-    return foreignSpendHold(a, raw);
+  ) {
+    if (suspiciousRepo(ctx?.repoDir ?? optStr(a, "_repo_spelling") ?? optStr(a, "repo") ?? "."))
+      defer("unnamed landing spend limit");
+    return foreignSpendHold(a, raw, ctx?.catalog);
+  }
   const retry = orchCommand(
     a,
     "land-check",

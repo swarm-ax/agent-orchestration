@@ -130,6 +130,7 @@ export function nodePolicyFacts(o: Env, opts: NodePolicyFactsOptions): ld.Policy
         opts.entries?.() ?? readLedger(lp),
         rev.reviewOptions({ map: as, text: "" }, tp).max_rounds,
         () => rev.projectRepoName(d),
+        { repoDir: d, catalog: ld.defaultPlanCatalog(ld.optStr(a, "catalog")) },
       ),
     ),
     now: () => stampToNow(nowIso(a["now"])),
