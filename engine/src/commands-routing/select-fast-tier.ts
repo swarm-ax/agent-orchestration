@@ -11,12 +11,12 @@ const TIMESTAMP = pythonRegex(
   String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])\Z`,
 );
 
-const CONDITIONS = {
+type Condition = "complexity" | "risk" | "role";
+const CONDITIONS: Record<Condition, readonly string[]> = {
   complexity: ["trivial", "standard", "hard", "frontier"],
   risk: ["low", "medium", "high"],
   role: ["implementer", "reviewer", "orchestrator"],
-} as const;
-type Condition = keyof typeof CONDITIONS;
+};
 type Task = Record<Condition, string>;
 
 type Grant = {
@@ -35,7 +35,7 @@ function readConditions(raw: YamlValue | undefined): Map<Condition, string[]> | 
   if (raw === undefined) return new Map();
   if (!(raw instanceof Map)) return undefined;
   const when = new Map<Condition, string[]>();
-  for (const [key, list] of raw) {
+  for (const [key, list] of Array.from(raw)) {
     if (key === "min_headroom") deferNow("a pending grant");
     if (!Object.hasOwn(CONDITIONS, key)) return undefined;
     const condition = key as Condition;

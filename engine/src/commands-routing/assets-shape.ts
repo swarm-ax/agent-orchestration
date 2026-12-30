@@ -184,22 +184,22 @@ function checkableGroups(projected: YamlMap, groups: YamlValue | undefined): voi
     projected.delete("groups");
     return;
   }
-  projected.set(
-    "groups",
-    groups
-      .filter((group) => group instanceof Map)
-      .map((group) => {
-        const models = group.get("models");
-        if (
-          models === undefined ||
-          (Array.isArray(models) && models.every((model) => typeof model === "string"))
-        )
-          return group;
-        const checkable = new Map(group);
-        checkable.delete("models");
-        return checkable;
-      }),
-  );
+  const checkable: YamlValue[] = [];
+  for (const group of groups) {
+    if (!(group instanceof Map)) continue;
+    const models = group.get("models");
+    if (
+      models === undefined ||
+      (Array.isArray(models) && models.every((model) => typeof model === "string"))
+    ) {
+      checkable.push(group);
+      continue;
+    }
+    const copy = new Map(group);
+    copy.delete("models");
+    checkable.push(copy);
+  }
+  projected.set("groups", checkable);
 }
 
 // Project only for check: ranking still sees the unmodified pool and its metered policy.
@@ -233,7 +233,9 @@ function requireGroup(item: YamlValue, utf8: boolean): void {
 
 function withoutFastApprovals(preferences: YamlMap): YamlMap {
   const copy: YamlMap = new Map();
-  for (const [key, value] of preferences) if (key !== "approved_fast") copy.set(key, value);
+  preferences.forEach((value, key) => {
+    if (key !== "approved_fast") copy.set(key, value);
+  });
   return copy;
 }
 
