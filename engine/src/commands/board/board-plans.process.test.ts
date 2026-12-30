@@ -203,6 +203,38 @@ const cases: Spec[] = [
       }),
     ),
   },
+  {
+    name: "conversation year overflow with 24:00 compact offset",
+    args: ["--json", ...SOON],
+    files: state(
+      JSON.stringify({
+        observed_at: "9999-12-31T24:00:00+0000",
+        alerts: [{ plan: "alpha", item: "a1", thread: null, classification: "stalled" }],
+      }),
+    ),
+  },
+  {
+    name: "conversation non-standard Z separator with compact offset",
+    args: ["--json", ...SOON],
+    files: state(
+      JSON.stringify({
+        observed_at: "2026-03-04Z00:00:00+0000",
+        alerts: [{ plan: "alpha", item: "a1", thread: null, classification: "stalled" }],
+      }),
+    ),
+    defers: true,
+  },
+  {
+    name: "conversation non-breaking space before compact offset",
+    args: ["--json", ...SOON],
+    files: state(
+      JSON.stringify({
+        observed_at: "2026-03-04T00:00:00\u00a0+0000",
+        alerts: [{ plan: "alpha", item: "a1", thread: null, classification: "stalled" }],
+      }),
+    ),
+    defers: true,
+  },
   { name: "nudge offer", args: LATER },
   { name: "JSON", args: ["--json", ...SOON] },
   { name: "JSON exceptions", args: ["--json", "--exceptions", ...SOON] },

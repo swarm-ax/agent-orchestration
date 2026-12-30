@@ -22,6 +22,15 @@ const CONVERSATION_STATE_NOTE =
   "conversation state unreadable; restore it and rerun tick --snapshot";
 
 const OFFSET = pythonRegex(String.raw`(?:Z|[+-][0-9]{2}(?::?[0-9]{2})?)\Z`);
+const STANDARD_SEP = pythonRegex(String.raw`^[0-9]{4}(?:-[0-9]{2}-[0-9]{2}|[0-9]{4})[Tt ]`);
+const VALID_YEAR = pythonRegex(String.raw`^[0-9]{4}-`);
+
+function hasNonAscii(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    if (value.charCodeAt(i) > 0x7f) return true;
+  }
+  return false;
+}
 const ITEM_ID = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z`);
 const CONVERSATION_ALERTS = new Set([
   "stalled",
@@ -73,8 +82,11 @@ function activeConversationItems(
 function normalizeObservedAt(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   if (value.startsWith("0000")) return undefined;
+  if (hasNonAscii(value)) deferNow("observed_at form needs Python");
   const parsed = parseInstant(value);
   if (parsed === undefined || !parsed.offset) return undefined;
+  if (!VALID_YEAR.test(parsed.iso)) return undefined;
+  if (!STANDARD_SEP.test(value)) deferNow("observed_at form needs Python");
   if (!OFFSET.test(value)) deferNow("observed_at form needs Python");
   return parsed.iso;
 }
