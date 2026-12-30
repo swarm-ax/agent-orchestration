@@ -158,7 +158,7 @@ const INVALID: readonly (readonly [string, string])[] = [
 ];
 
 for (const [name, assets] of INVALID) {
-  void test(`land-check aliases by harness defers without writing: ${name}`, (t) => {
+  void test(`land-check aliases by harness stops before writing: ${name}`, (t) => {
     const fx = fixture(t);
     writeFileSync(fx.assets, assets);
     const state = () =>
@@ -166,8 +166,20 @@ for (const [name, assets] of INVALID) {
     const before = state();
     const receipt = join(fx.dir, "state", "receipt");
     const args = [...fx.gate, "--available", "first:alpha,route:beta", "--write-receipt", receipt];
-    const result = landCheckCmd(args, { cwd: fx.repo, env: { ...fx.env, ...T3 } });
-    assert.equal(result.status, "defer", JSON.stringify(result));
+    const run = () => landCheckCmd(args, { cwd: fx.repo, env: { ...fx.env, ...T3 } });
+    if (name === "a harness overlay") {
+      const result = run();
+      assert.equal(result.status, "defer", JSON.stringify(result));
+    } else {
+      const action =
+        name === "a duplicate provider ID"
+          ? "merge the provider entries in assets.yaml and keep the most restrictive quota state"
+          : "fix provider aliases in assets.yaml so each name identifies one pool";
+      assert.throws(
+        run,
+        (error) => error instanceof TypeError && error.message.endsWith(`\naction: ${action}`),
+      );
+    }
     assert.deepEqual(state(), before);
   });
 }
@@ -223,8 +235,14 @@ void test("--status reads the aliases of --harness before the environment's", (t
   const calls = () => readFileSync(join(fx.dir, "calls"), "utf8");
   const before = calls();
   const args = fx.gate.concat("--receipt", receipt, "--status");
-  const named = landCheckCmd(["--harness", "t3", "land-check", ...args], { cwd: fx.repo, env });
-  assert.equal(named.status, "defer", JSON.stringify(named));
+  assert.throws(
+    () => landCheckCmd(["--harness", "t3", "land-check", ...args], { cwd: fx.repo, env }),
+    {
+      name: "TypeError",
+      message:
+        "reviewer selection: ambiguous provider alias\naction: fix provider aliases in assets.yaml so each name identifies one pool",
+    },
+  );
   assert.equal(calls(), before);
   same(fx, args, CODEX);
 });

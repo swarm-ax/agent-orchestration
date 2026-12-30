@@ -61,9 +61,18 @@ void test("the advice reads retire before any effect, as options() does", () => 
     ["preferences:\n  worktrees:\n    min_idle_hours: 2", "defer"],
     ["preferences:\n  worktrees:\n    retire: off\n    advise_over: 2.0", "defer"],
     ["harnesses: {}", "defer"],
-    ["providers:\n  - id: a\n  - id: A", "defer"],
   ];
   for (const [assets, expected] of rows) assert.deepEqual(plan(assets), expected, assets);
+});
+
+void test("duplicate provider IDs refuse advice before policy is read", () => {
+  const { advice, dirs } = ports("providers:\n  - id: a\n  - id: A");
+  assert.throws(() => advicePlan(advice, A), {
+    name: "TypeError",
+    message:
+      "reviewer selection: duplicate provider ID A\naction: merge the provider entries in assets.yaml and keep the most restrictive quota state",
+  });
+  assert.deepEqual(dirs, []);
 });
 
 void test("retire: auto under GitHub removes worktrees after the merge, so it defers first", () => {
