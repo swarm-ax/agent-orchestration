@@ -98,7 +98,7 @@ export function integerPreference(assets: RoundAssets, section: string, key: str
     !(typeof value === "number" && DECIMAL_LITERAL.test(assets.text)) &&
     !(typeof value === "string" && NON_ASCII_DIGIT.test(value))
   )
-    return value;
+    return value === 0 ? 0 : value;
   const parsed = parseAssets(assets.text, "assets", undefined, true, true);
   if (!parsed.ok) return value;
   const source = preference(parsed.assets, section);

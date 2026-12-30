@@ -74,3 +74,8 @@ void test("review counts distinguish integers from decimals and quoted digits", 
     assert.equal(options.max_self_passes, passes);
   }
 });
+
+void test("max_self_passes reads negative integer zero as Python zero", () => {
+  const assets = roundAssets("preferences:\n  review:\n    max_self_passes: -0\n");
+  assert.ok(Object.is(reviewOptions(assets, {}).max_self_passes, 0));
+});
