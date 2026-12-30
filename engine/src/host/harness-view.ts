@@ -291,9 +291,9 @@ export function effectiveAssets(source: YamlMap, harness: string | undefined): H
   };
 }
 
-/** A provider ID as `repr` spells it. */
+/** Quote ordinary IDs as before and escape unusual IDs for a single-line diagnostic. */
 function quoted(id: string): string {
-  return PROVIDER_ID.test(id) ? `'${id}'` : deferNow("a provider ID needs Python's repr");
+  return PROVIDER_ID.test(id) ? `'${id}'` : JSON.stringify(id);
 }
 
 /**

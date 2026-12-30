@@ -100,6 +100,15 @@ void test("collisions name repeated pool IDs and aliases that reach two pools", 
   ]);
 });
 
+void test("collisions quote unusual provider IDs without a Python handoff", () => {
+  for (const id of ["café", "a'b", "line\nbreak"]) {
+    const raw: YamlMap = new Map([["providers", [new Map([["id", id]]), new Map([["id", id]])]]]);
+    assert.deepEqual(aliasCollisions(raw), [
+      `assets providers: duplicate canonical provider ID ${JSON.stringify(id)}`,
+    ]);
+  }
+});
+
 void test("pools that probe one account are noted, through a link too", (t) => {
   const root = mkdtempSync(join(tmpdir(), "harness-view-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
