@@ -131,6 +131,10 @@ function checkTips(git: Git, bases?: Map<string, string>) {
   });
 }
 
+/** A plan holds these refs only on its base: the supplied one or checkTips', which `--self` skips. */
+const holdsByBase = (a: h.Row, ref: RoundRef) =>
+  ref.forge !== undefined || (a.cap === true && a.self_review !== true && w.localPr.test(ref.raw));
+
 function history(
   env: h.Env,
   path: string,
@@ -163,10 +167,7 @@ function history(
   const base = h.named(a.base)?.toLowerCase();
   const overlaps = base !== undefined && (!io.isCommitSha(base) || plans.bases.has(base));
   // Like a forge ref, a numbered cap holds only on a plan's base: the supplied one or checkTips'.
-  // `--self` skips checkTips, so a numbered cap has no base rule there.
-  const numberedCap = a.cap === true && a.self_review !== true && w.localPr.test(ref.raw);
-  const byBase = ref.forge !== undefined || numberedCap;
-  if (plans.bases.size > 0 && (!byBase || overlaps))
+  if (plans.bases.size > 0 && (!holdsByBase(a, ref) || overlaps))
     h.defer(
       h.localPlan(
         "unported review history",
