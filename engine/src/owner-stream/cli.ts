@@ -45,6 +45,7 @@ function renderCommand(opts: Options, root: string, key: string): number {
   const handoffFile = opts.get("--handoff-file")?.at(-1);
   const base = {
     entries: projection.entries,
+    quality: projection.quality,
     standingFiles: opts.get("--standing-file") ?? [],
     handoff: handoffFile !== undefined ? readFileSync(handoffFile, "utf8") : "",
     nowMs,

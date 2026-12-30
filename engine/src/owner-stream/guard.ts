@@ -88,7 +88,14 @@ function readState(root: string, key: string): State | undefined {
       `INVALID_STATE: ${path}\naction: Restore the last valid private state before retrying.`,
     );
   }
-  return state as State;
+  return {
+    conversationKey: key,
+    state: state.state as State["state"],
+    sealedByEpoch: state.sealedByEpoch,
+    loadedByEpoch: state.loadedByEpoch,
+    handoffPath: state.handoffPath,
+    updatedAt: state.updatedAt as number,
+  };
 }
 function save(root: string, key: string, state: State): void {
   writePrivate(guardPath(root, key), JSON.stringify(state) + "\n");

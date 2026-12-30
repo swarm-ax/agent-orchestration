@@ -142,6 +142,10 @@ To refresh, checkpoint the plan, keep **one pinned chat per repo**, and pick the
 
 *Done when*: the active conversation reloads the durable plan (passing `plan-check`) and capsule in a fresh context (in place on tiers 1–2, or via the harness's new-conversation route on tier 3 when in-place refresh is unavailable).
 
+### Automatic refresh (opt-in)
+
+`AO_CONTEXT_AUTO_REFRESH=on` lets `orch board` and `orch hook stop` request the refresh. It needs T3 Code, `preferences.supervision.snapshot_command`, and `AO_CONTEXT_OWNER_STREAM`: a JSON file of this thread's `t3_thread_read` result, every item from position 0 with full text, written within the last 5 minutes. `AO_CONTEXT_STANDING_FILES` (path-list, optional) adds standing files to the capsule; owner messages older than both 2 hours and the newest of those files are left to them. A refused refresh prints one `action:` line; follow it.
+
 ### Target context budget
 
 Planned target (automated enforcement arrives separately): cap context at `min(150_000, floor(0.5 * context_window))` tokens and refresh only at a batch boundary with hysteresis (`>= 25` calls since refresh on providers with a cache-write surcharge such as Anthropic prompt caching; `>= 10` calls on implicit-cache providers such as Gemini or Codex). When no token telemetry exists, fall back deterministically to harness warnings, turn count (`>= 40` turns since refresh), or transcript size (`>= 600_000` bytes). Until enforcement ships, set `context.refresh_tokens` (e.g. `150000`, or half a smaller window) so `scripts/orch policy --context-tokens` applies the target. Hysteresis limits only the token trigger; harness reserve and compaction warnings still refresh.

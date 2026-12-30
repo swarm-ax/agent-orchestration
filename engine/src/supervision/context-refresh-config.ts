@@ -1,6 +1,6 @@
 import { checkoutRoot, readPolicy } from "../commands/selection/io.ts";
 import { harnessView } from "../commands/selection/severity.ts";
-import type { ContextBudgetConfig } from "../context-budget/entry.ts";
+import { DEFAULT_REFRESH_CAP, type ContextBudgetConfig } from "../context-budget/entry.ts";
 import { loadAssets, preference } from "../core/assets.ts";
 import { readBytes } from "./stop-hook-counters.ts";
 
@@ -42,7 +42,7 @@ export function budgetConfig(host: RefreshHost): ContextBudgetConfig {
       return { ...config, refreshCap: cap, windowFraction: 1 };
     if (layer.refresh_percent === null) return { ...config, refreshCap: null };
     if (percent !== undefined && percent > 0 && percent <= 100)
-      return { ...config, refreshCap: Number.MAX_SAFE_INTEGER, windowFraction: percent / 100 };
+      return { ...config, refreshCap: DEFAULT_REFRESH_CAP, windowFraction: percent / 100 };
   }
   return config;
 }

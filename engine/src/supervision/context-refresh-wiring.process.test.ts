@@ -11,6 +11,8 @@ import {
   makeEnv,
   NATIVE_ENTRY,
   OWN_PLAN_READY,
+  SETTLED_FEED,
+  t3Feed,
   writeStubSnapshot,
 } from "./fixtures/stop-hook.ts";
 
@@ -32,10 +34,18 @@ const PLAN = `# Plan
 `;
 
 function fixture(t: TestContext, optOut = false) {
-  const box = makeEnv(t, {
-    plan: PLAN,
-    assetsYaml: optOut ? "preferences:\n  context:\n    refresh_tokens: null\n" : "version: 1\n",
-  });
+  const box = makeEnv(t, { plan: PLAN });
+  const snapshot = writeStubSnapshot(
+    box.dir,
+    `process.stdout.write(${JSON.stringify(contractJson("t-owner-1"))});`,
+  );
+  const context = optOut ? "  context:\n    refresh_tokens: null\n" : "";
+  writeFileSync(
+    join(box.configDir, "assets.yaml"),
+    `preferences:\n  supervision:\n    snapshot_command: ${JSON.stringify(snapshot)}\n${context}`,
+  );
+  const feed = join(box.dir, "feed.json");
+  writeFileSync(feed, t3Feed("t-owner-1", SETTLED_FEED));
   const caps = join(box.stateDir, "agent-orchestration", "context-refresh");
 
   function run(args: string[], vars: NodeJS.ProcessEnv = {}, payload?: object) {
@@ -46,6 +56,7 @@ function fixture(t: TestContext, optOut = false) {
       T3CODE_THREAD_ID: "t-owner-1",
       AO_ENGINE: "ts",
       AO_CONTEXT_AUTO_REFRESH: "on",
+      AO_CONTEXT_OWNER_STREAM: feed,
       ...vars,
     };
     const result = spawnSync(process.execPath, [NATIVE_ENTRY, ...args], {
@@ -108,17 +119,16 @@ void test("hook stop publishes one complete private capsule per fresh transcript
   assert.equal(box.markers().length, 2);
 });
 
-void test("hook stop uses the harness reset when the T3 thread ID is blank", (t) => {
+void test("hook stop requests no refresh when the T3 thread ID is blank", (t) => {
   const box = fixture(t);
   const result = box.run(
     ["hook", "stop"],
     { T3CODE_THREAD_ID: " \t " },
     { session_id: "t-owner-1", harness_warning: true },
   );
-  const { reason } = JSON.parse(result.stdout) as { reason: string };
-  assert.ok(reason.startsWith("action: use the harness context reset"));
-  assert.equal(result.stdout.includes(T3_ACTION), false);
-  assert.equal(box.markers().length, 1);
+  assert.equal(result.stdout, "{}\n");
+  assert.ok(result.stderr.startsWith("action: set T3CODE_THREAD_ID"));
+  assert.deepEqual(box.markers(), []);
 });
 
 void test("hook stop reports a capsule write failure without disclosing input", (t) => {

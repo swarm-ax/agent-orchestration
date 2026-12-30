@@ -42,7 +42,10 @@ export type Projection = {
   cursors: Map<string, Cursor>;
   assistants: Map<string, string[]>;
   lastTs: Map<string, number>;
-  entries: OwnerEntry[] & { quality: Quality };
+  entries: OwnerEntry[];
+  quality: Quality;
+  session?: string;
+  unanswered?: boolean;
 };
 export function emptyProjection(): Projection {
   const quality: Quality = {
@@ -59,7 +62,8 @@ export function emptyProjection(): Projection {
     cursors: new Map(),
     assistants: new Map(),
     lastTs: new Map(),
-    entries: Object.assign([] as OwnerEntry[], { quality }),
+    entries: [],
+    quality,
   };
 }
 
@@ -138,7 +142,7 @@ function collect(state: Projection, item: StreamItem, path: string, max: number)
   }
   if (item.sender !== "owner" && item.sender !== "unverified_owner" && item.sender !== "unknown")
     return;
-  if (item.sender === "unknown") state.entries.quality.unknown++;
+  if (item.sender === "unknown") state.quality.unknown++;
   const snippet = item.text.trimStart().startsWith("[") ? quoteSnippet(item.text) : undefined;
   const normalized = snippet === undefined ? "" : normal(snippet);
   const match =
@@ -206,7 +210,7 @@ function diagnostic(path: string, { line, offset }: Cursor, code: string): strin
 }
 
 function readSource(state: Projection, path: string, max: number): boolean {
-  const quality = state.entries.quality;
+  const quality = state.quality;
   const name = basename(path);
   const full = name === "transcript_full.jsonl";
   const action = `action: Use ${join(dirname(path), "transcript_full.jsonl")}.`;
@@ -268,13 +272,14 @@ export function project(
   previous: Projection = emptyProjection(),
   maxAnchorChars = 400,
 ): Projection {
-  const quality = { ...previous.entries.quality, warnings: [...previous.entries.quality.warnings] };
+  const quality = { ...previous.quality, warnings: [...previous.quality.warnings] };
   const result: Projection = {
     warnings: quality.warnings,
     cursors: new Map(previous.cursors),
     lastTs: new Map(previous.lastTs),
     assistants: new Map([...previous.assistants].map(([key, items]) => [key, items.slice()])),
-    entries: Object.assign(previous.entries.slice(), { quality }),
+    entries: previous.entries.slice(),
+    quality,
   };
   for (const path of new Set(paths)) {
     if (!readSource(result, path, maxAnchorChars))
@@ -306,15 +311,19 @@ function indexT3Items(rows: unknown[], quality: Quality): Map<number, Record<str
   return items;
 }
 
+const closedRequests = new Set<unknown>(["completed", "cancelled", "failed", "interrupted"]);
+
 function collectT3Items(
   result: Projection,
   items: Map<number, Record<string, unknown>>,
   session: string,
   maxAnchorChars: number,
 ): { identified: boolean; unattributed: boolean } {
-  const quality = result.entries.quality;
+  const quality = result.quality;
   let identified = false;
   let unattributed = false;
+  let awaiting = false;
+  let asking = false;
   for (const [, item] of [...items].sort(([a], [b]) => a - b)) {
     if (item.textTruncated === true || (item.nextTextOffset ?? null) !== null) quality.truncated++;
     if (
@@ -324,21 +333,26 @@ function collectT3Items(
       identified = true;
     const adapted = t3Item(item);
     if (adapted?.sender === "unverified_owner") unattributed = true;
+    if (adapted?.sender === "owner") awaiting = true;
+    else if (adapted?.sender === "assistant" && adapted.text) awaiting = false;
+    if (item.type === "user_input_request" && !closedRequests.has(item.status)) asking = true;
     if (adapted) collect(result, adapted, session, maxAnchorChars);
     else if (!t3NonMessages.has(item.type)) quality.skipped++;
   }
+  result.unanswered = awaiting || asking;
   return { identified, unattributed };
 }
 
 export function projectT3(feed: unknown, maxAnchorChars = 400): Projection {
   const result = emptyProjection();
-  const quality = result.entries.quality;
+  const quality = result.quality;
   const page = recordValue(feed);
   const session = recordValue(page?.thread)?.threadId;
   if (!Array.isArray(page?.items) || typeof session !== "string") {
     quality.corrupt++;
     return result;
   }
+  result.session = session;
   const items = indexT3Items(page.items, quality);
   const { identified, unattributed } = collectT3Items(result, items, session, maxAnchorChars);
   if (page.hasMore !== false || (page.earlierPosition ?? null) !== null || !items.has(0))

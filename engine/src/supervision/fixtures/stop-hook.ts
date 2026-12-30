@@ -134,3 +134,31 @@ export const OWN_PLAN_READY = `# Plan one
 | I1 | in progress | no | t-owner-1 | |
 | I2 | pending | no | | |
 `;
+
+/** One synthetic `t3_thread_read` page; items are numbered in order from position 0. */
+export function t3Feed(threadId: string, items: Record<string, unknown>[]): string {
+  return JSON.stringify({
+    thread: { threadId },
+    items: items.map((item, position) => ({ position, ...item })),
+    hasMore: false,
+  });
+}
+
+export const ownerMessage = (
+  text: string,
+  extra: Record<string, unknown> = {},
+): Record<string, unknown> => ({
+  type: "user_message",
+  createdBy: "user",
+  creationSource: "web",
+  text,
+  updatedAt: new Date().toISOString(),
+  ...extra,
+});
+
+export const assistantMessage = (text: string): Record<string, unknown> => ({
+  type: "assistant_message",
+  text,
+});
+
+export const SETTLED_FEED = [ownerMessage("synthetic-private-order"), assistantMessage("done")];
