@@ -140,7 +140,7 @@ function keyed(block: Buffer, events: readonly string[]): (from: number, to: num
     while (at >= 0 && at < to) {
       let next = at + EVENT_KEY.length;
       while (next < to && GAP.has(block[next] ?? 0)) next++;
-      if (block[next] === 0x22) {
+      if (next < to && block[next] === 0x22) {
         const end = block.indexOf(0x22, next + 1);
         if (end > 0 && end < to && names.has(block.toString("latin1", next + 1, end))) return true;
       }
@@ -182,8 +182,13 @@ function wanted(block: Buffer, { events, refs }: ReadRequest) {
 /** Python also splits on bare CR, which the LF-based ledger readers defer. */
 export function hasBareCarriageReturn(block: Buffer): boolean {
   for (let at = block.indexOf(0x0d); at >= 0; at = block.indexOf(0x0d, at + 2))
-    if (block[at + 1] !== 0x0a) return true;
+    if (at + 1 === block.length || block[at + 1] !== 0x0a) return true;
   return false;
+}
+
+/** End of a line after dropping a trailing CR from its CRLF delimiter. */
+export function lineEnd(block: Buffer, from: number, to: number): number {
+  return to > from && block[to - 1] === 0x0d ? to - 1 : to;
 }
 
 /** The blocks of whole lines of one open segment, checked for size, bare CR and UTF-8. */
@@ -234,7 +239,7 @@ export function* linesOf(
       if (to < 0) to = block.length;
       const pos = seen.pos++;
       number++;
-      const end = block[to - 1] === 0x0d ? to - 1 : to;
+      const end = lineEnd(block, from, to);
       if (want === undefined || want(from, end))
         yield { pos, segment, number, text: block.toString("utf8", from, end) };
       from = to + 1;

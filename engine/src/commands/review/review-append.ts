@@ -15,13 +15,12 @@ import {
   ledgerPath,
   prepareHostId,
   rolledUp,
+  stringifyJsonAscii,
   type LedgerLock,
 } from "../ledger/store.ts";
-import { isMap, put, truthy } from "./projection.ts";
-import type { Row } from "./projection.ts";
+import { isMap, put, truthy, type Row } from "./projection.ts";
 import { Defer } from "./report-text.ts";
-import { reviewRotation } from "./review-storage.ts";
-import type { StorageAssets } from "./review-storage.ts";
+import { reviewRotation, type StorageAssets } from "./review-storage.ts";
 import { indexKey } from "./row-types.ts";
 
 const VERSION = pythonRegex(String.raw`^(?:[0-9]+\.[0-9]+\.[0-9]+|unknown)\Z`);
@@ -60,20 +59,9 @@ export function appendedReview(
   return { effective: next, row };
 }
 
-/** The JSON string with every code unit outside printable ASCII escaped, as `ensure_ascii` does. */
-function asciiString(value: string): string {
-  const text = JSON.stringify(value);
-  let out = "";
-  for (let index = 0; index < text.length; index++) {
-    const code = text.charCodeAt(index);
-    out += code < 0x7f ? text.charAt(index) : "\\u" + code.toString(16).padStart(4, "0");
-  }
-  return out;
-}
-
 /** `json.dumps(value, separators=(",", ":"))`; a value JS cannot write as Python does defers. */
 function dumps(value: unknown): string {
-  if (typeof value === "string") return asciiString(value);
+  if (typeof value === "string") return stringifyJsonAscii(value);
   if (value === null || typeof value === "boolean") return JSON.stringify(value);
   if (typeof value === "number") {
     if (!Number.isSafeInteger(value) || Object.is(value, -0))
@@ -86,7 +74,7 @@ function dumps(value: unknown): string {
   const parts = Object.entries(value).map(([key, item]) => {
     if (indexKey(key)) throw new Defer("a review row holds an integer-like key");
     if (item === undefined) throw new Defer("a review row holds an undefined field");
-    return `${asciiString(key)}:${dumps(item)}`;
+    return `${stringifyJsonAscii(key)}:${dumps(item)}`;
   });
   return `{${parts.join(",")}}`;
 }
@@ -106,6 +94,7 @@ export function reviewLine(row: Row, seal: { host: string; key: string; version:
 export interface WriterEnv {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly skillVersion: string;
+  readonly written?: () => void;
   /** fsync the row (default true). */
   readonly durable?: boolean;
   readonly key?: () => string;
@@ -217,6 +206,7 @@ export function reviewWriter(path: string, assets: StorageAssets, env: WriterEnv
         ready?.();
       };
       appendLine(real, line, env.durable !== false, admitted, begin, rotateAt, env.locks);
+      env.written?.();
       return undefined;
     } catch (error) {
       if (error instanceof Held) return error.message;

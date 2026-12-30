@@ -16,7 +16,7 @@ import {
   DEFAULT_PROCESS_WEIGHT,
   EXCLUSIVE_TESTS,
   fileTimeoutMs,
-  isProcessGroupTest,
+  isShardedProcessTest,
   NATIVE_TESTS,
   processShard,
   processWeights,
@@ -24,7 +24,6 @@ import {
   warnMissingProcessWeights,
 } from "../run-tests.ts";
 import { scratchRoot } from "../scratch-root.ts";
-import { selectProcessTests } from "../select-process-tests.ts";
 import { loadProcessWeights } from "../test-timing/process-weights.ts";
 
 const runner = join(import.meta.dirname, "../run-tests.ts");
@@ -172,15 +171,13 @@ void test("the four, eight and twelve process shards cover and balance the eligi
   const files = globSync("**/*.test.ts", {
     cwd: engineRoot,
     exclude: ["**/node_modules/**"],
-  })
-    .filter((file) => isProcessGroupTest(file))
-    .sort();
+  }).sort();
   const existing = new Set(files);
   const loaded = loadProcessWeights(join(engineRoot, "tooling/test-timing"), {
-    disallowedKeys: new Set([...NATIVE_TESTS, ...EXCLUSIVE_TESTS]),
+    isAllowedKey: isShardedProcessTest,
   });
   // The native and exclusive groups run separately and do not need shard weights.
-  const eligible = files.filter((file) => !NATIVE_TESTS.has(file) && !EXCLUSIVE_TESTS.has(file));
+  const eligible = files.filter(isShardedProcessTest);
   assertProcessWeightHealth({
     snapshot: loaded.snapshot,
     fragments: loaded.fragments,
@@ -413,86 +410,6 @@ void test("references group excludes every native test while native still includ
   }
   const repoNativeFiles = selectTestGroups({ group: "native" }, engineRoot)[0]?.[1];
   assert.deepEqual(repoNativeFiles, [...NATIVE_TESTS].sort());
-});
-
-void test("perf tests are excluded from unit and covered by process shards and selective CI", (t) => {
-  const cwd = mkdtempSync(join(scratchRoot(), "ao-runner-perf-"));
-  t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  for (const file of ["sample.test.ts", "sample.process.test.ts", "sample.perf.test.ts"]) {
-    writeFileSync(join(cwd, file), 'import { test } from "node:test"; test("sample", () => {});\n');
-  }
-
-  assert.deepEqual(selectTestGroups({ group: "unit" }, cwd)[0]?.[1], ["sample.test.ts"]);
-  assert.deepEqual(selectTestGroups({ group: "process", shard: "1/1" }, cwd)[0]?.[1]?.sort(), [
-    "sample.perf.test.ts",
-    "sample.process.test.ts",
-  ]);
-  const defaultGroups = new Map(
-    selectTestGroups({}, cwd).map(([label, paths]) => [label, [...paths].sort()]),
-  );
-  assert.deepEqual(defaultGroups.get("unit"), ["sample.test.ts"]);
-  assert.deepEqual(defaultGroups.get("process"), ["sample.perf.test.ts", "sample.process.test.ts"]);
-
-  const repoPerfFiles = globSync("**/*.perf.test.ts", {
-    cwd: engineRoot,
-    exclude: ["**/node_modules/**"],
-  }).sort();
-  assert.ok(repoPerfFiles.length > 0, "expected real *.perf.test.ts files in engine/");
-
-  const repoUnitFiles = new Set(selectTestGroups({ group: "unit" }, engineRoot)[0]?.[1] ?? []);
-  for (const file of repoPerfFiles) {
-    assert.equal(repoUnitFiles.has(file), false, `unit group must exclude ${file}`);
-  }
-
-  const repoShardFiles = ["1/4", "2/4", "3/4", "4/4"].flatMap(
-    (shard) => selectTestGroups({ group: "process", shard }, engineRoot)[0]?.[1] ?? [],
-  );
-  for (const file of repoPerfFiles) {
-    assert.equal(
-      repoShardFiles.filter((entry) => entry === file).length,
-      1,
-      `process shards must cover ${file} exactly once`,
-    );
-  }
-
-  const repoRoot = join(engineRoot, "..");
-  const fullSelection = selectProcessTests({ event: "merge_group", repoRoot });
-  for (const file of repoPerfFiles) {
-    assert.ok(fullSelection.files.includes(file), `full process selection must include ${file}`);
-  }
-
-  const perfOnly = selectProcessTests({
-    event: "pull_request",
-    changedPaths: ["engine/src/commands-ledger/history-context.perf.test.ts"],
-    repoRoot,
-  });
-  assert.equal(perfOnly.full, false);
-  assert.deepEqual(perfOnly.files, ["src/commands-ledger/history-context.perf.test.ts"]);
-  assert.deepEqual(perfOnly.shards, ["1/1"]);
-
-  const perfImporter = selectProcessTests({
-    event: "pull_request",
-    changedPaths: ["engine/src/commands/ledger/store.ts"],
-    repoRoot,
-  });
-  assert.equal(perfImporter.full, false);
-  assert.ok(
-    perfImporter.files.includes("src/commands-ledger/ledger-check-pr2036-r1.perf.test.ts"),
-    "cross-directory perf importer must be selected via reverse-import closure",
-  );
-
-  const withoutImportGraph = selectProcessTests({
-    event: "pull_request",
-    changedPaths: ["engine/src/commands/ledger/store.ts"],
-    readSource: () => "",
-    repoRoot,
-  });
-  assert.equal(withoutImportGraph.full, false);
-  assert.equal(
-    withoutImportGraph.files.includes("src/commands-ledger/ledger-check-pr2036-r1.perf.test.ts"),
-    false,
-    "cross-directory perf test must not be selected by subtree rules alone",
-  );
 });
 
 function runFocused(

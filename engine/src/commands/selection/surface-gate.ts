@@ -1,6 +1,7 @@
 import { dirname, join } from "node:path";
 
 import {
+  exactInteger,
   isWholeDecimal,
   preference,
   type Policy,
@@ -9,12 +10,12 @@ import {
 } from "../../core/entry.ts";
 import { utf8Io } from "../../host/text.ts";
 import type { HostInput } from "../../host/types.ts";
-import { PyFloat, type PyJson } from "../landing/forge/py-json.ts";
+import { PyFloat, PyInt, type PyJson } from "../landing/forge/py-json.ts";
 import { repoAliases, repoKey } from "../landing/identity.ts";
 import { writeCommandGate } from "../ledger/command-gate.ts";
 import { indexedLedger } from "../ledger/gate-context.ts";
 import { logCheckoutRepo } from "../ledger/log-repo.ts";
-import { deferNow } from "./types.ts";
+import { callerStamp, surfaceLocation } from "./surface-inputs.ts";
 
 function conversationsAllowed(prefs: YamlMap, policy: Policy): boolean {
   return (
@@ -26,9 +27,9 @@ function conversationsAllowed(prefs: YamlMap, policy: Policy): boolean {
 
 function gatePreference(parent: object, key: string, value: YamlValue | undefined): PyJson {
   if (typeof value === "number") {
-    if (Number.isFinite(value) && (!Number.isInteger(value) || isWholeDecimal(parent, key)))
-      return new PyFloat(value);
-    if (!Number.isSafeInteger(value)) deferNow("surface preference number needs Python");
+    const exact = exactInteger(parent, key);
+    if (exact !== undefined) return new PyInt(exact);
+    if (!Number.isInteger(value) || isWholeDecimal(parent, key)) return new PyFloat(value);
     return value === 0 ? 0 : value;
   }
   if (Array.isArray(value))
@@ -49,6 +50,7 @@ type SurfaceDecision = {
 export function surfaceGate(
   scope: HostInput,
   root: string,
+  assets: { map: YamlMap; text: string },
   prefs: YamlMap,
   policy: Policy,
   { conversation, triggers, approved, repo, now }: SurfaceDecision,
@@ -58,7 +60,7 @@ export function surfaceGate(
     indexedLedger(scope) ?? (ask ? join(dirname(scope.assetsPath), "ledger.jsonl") : undefined);
   if (ledger === undefined) return { ask, notes: [] };
   utf8Io(scope.env);
-  if (now === "" && scope.env.TZ !== process.env.TZ) deferNow("the time zone needs Python");
+  const stamp = now === "" && scope.env.TZ !== process.env.TZ ? callerStamp(scope.env) : now;
   const preferences = prefs.get("preferences");
   const pref = gatePreference(
     preferences instanceof Map ? preferences : prefs,
@@ -67,7 +69,7 @@ export function surfaceGate(
   );
   const aliases = repoAliases(prefs);
   const repoForGate = logCheckoutRepo(
-    { cwd: root, env: scope.env },
+    surfaceLocation(scope, root),
     (name) => aliases.get(name) ?? name,
     policy,
     false,
@@ -77,7 +79,8 @@ export function surfaceGate(
     gate: "surface",
     label: repo,
     root,
-    now,
+    now: stamp,
+    assets,
     resolvedRepo: repoForGate ?? aliases.get(key) ?? key,
     typedInputs: true,
     inputs: new Map<string, PyJson>([

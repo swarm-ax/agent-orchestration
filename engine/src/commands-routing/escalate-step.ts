@@ -62,33 +62,6 @@ export function shown(pair: string, effort: string): Shown {
 
 export type Current = { rung: Rung; pair: string; label: string; model: models.CatalogModel };
 
-/** The offer `--current` names, spelled as the catalog and the discovery list both spell it. */
-export function currentRoute(
-  host: EscalationHost,
-  { current }: Escalation,
-  pairs: readonly string[],
-): Current {
-  const { provider, model: mid, effort } = current;
-  const { resolve } = host;
-  const { poolId } = host.view;
-  const pair = `${provider}:${mid}`;
-  const [model] = resolve(mid, false, true);
-  if (
-    !model ||
-    model.get("id") !== mid ||
-    !pairs.includes(pair) ||
-    poolId(provider) !== provider ||
-    pairs.some(
-      (candidate) =>
-        candidate !== pair &&
-        poolId(candidate.split(":")[0] ?? "") === poolId(provider) &&
-        resolve(candidate.slice(candidate.indexOf(":") + 1), true, true)[0] === model,
-    )
-  )
-    deferNow("escalation model route needs Python");
-  return { rung: current, pair, label: shown(pair, effort).label, model };
-}
-
 /** 1 or 2 where Python calls a reviewer `independent`: another family, or another model of it.
  * Any model may take another role. */
 export function reviewStage(
@@ -171,11 +144,36 @@ export function stepTo(
 ): Step {
   const cut = pair.indexOf(":");
   const provider = pair.slice(0, cut);
-  if (model.get("id") !== pair.slice(cut + 1)) deferNow("escalation model route needs Python");
+  const mid = strip(pair.slice(cut + 1));
   const { assets } = host.view;
   const { pool } = models.providerState(assets, provider, host.now);
   requireDefaultTier(assets, pool);
-  return { to: shown(pair, effort), score: rungScore(model, effort).raw, pool: provider };
+  return {
+    to: shown(`${provider}:${mid}`, effort),
+    score: rungScore(model, effort).raw,
+    pool: provider,
+  };
+}
+
+/** The spelling Python uses in history and approval commands for an advertised rung. */
+export function canonicalRung(host: EscalationHost, rung: string): string {
+  const at = rung.lastIndexOf("@");
+  const pair = rung.slice(0, at);
+  const effort = rung.slice(at + 1);
+  const cut = pair.indexOf(":");
+  const mid = strip(pair.slice(cut + 1));
+  const [model] = host.resolve(mid, false, true);
+  const id = model?.get("id");
+  const aliases = model?.get("aliases");
+  const qualified = mid.includes("/") || mid.includes(":");
+  const declared =
+    Array.isArray(aliases) &&
+    aliases.some((alias) => typeof alias === "string" && alias.toLowerCase() === mid.toLowerCase());
+  const canonical =
+    typeof id === "string" && !(qualified && declared && id.toLowerCase() !== mid.toLowerCase())
+      ? id
+      : mid;
+  return `${pair.slice(0, cut)}:${canonical}@${effort}`;
 }
 
 export function nextEffort(

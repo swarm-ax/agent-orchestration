@@ -90,7 +90,11 @@ function checkFastTier(r: Pre, extra: Extra) {
   ];
   for (const [f, backend] of checks) {
     try {
-      if (r.ops.lstat(f) !== undefined && defaults.hasFastTierDefault(f, backend, r.raw))
+      if (
+        r.ops.lstat(f) !== undefined &&
+        ((r.p.catalog !== undefined && r.catalog?.has("quirks") === true) ||
+          defaults.hasFastTierDefault(f, backend, r.raw))
+      )
         res.deferNow("fast-tier");
     } catch {
       res.deferNow("fast-tier");
@@ -156,7 +160,8 @@ function checkSamplePreferences(a: YamlMap, base: string | undefined, st: Ctx) {
 }
 
 function refreshApprovals(base: string | undefined, a: YamlMap, st: Pre) {
-  const approvals = h.planProbeApprovals(a, st.raw, st.now.ms);
+  const opts = st.catalog === undefined ? undefined : { catalog: st.catalog };
+  const approvals = h.planProbeApprovals(a, st.raw, st.now.ms, opts);
   const lines = approvals.apply(pe.prepareAssetsLines(base, st.nowIso), st.nowIso);
   return { lines, notices: approvals.notices };
 }
@@ -308,6 +313,9 @@ function readProbeAssets(raw: string, ops: tx.AssetsFileOps, init: boolean): str
   }
 }
 
+const loadCatalog = (c: string | undefined, r: string, s: boolean) =>
+  c === undefined ? undefined : (defaults.loadCatalogOrEmpty(c, r, s) ?? res.deferNow("catalog"));
+
 function loadPreflight(argv: readonly string[], o?: LiveProbeOptions) {
   const source = o?.env ?? process.env;
   const home = o?.home ?? source.HOME;
@@ -323,7 +331,9 @@ function loadPreflight(argv: readonly string[], o?: LiveProbeOptions) {
   const given = p.assets ?? assetsPath(env, home);
   const raw = h.callerPath(cwd, given);
   const ledger = p.ledger === undefined ? undefined : h.callerPath(cwd, p.ledger);
+  const catalog = p.catalog === undefined ? undefined : h.catalogPathFromCwd(cwd, p.catalog);
   const preText = readProbeAssets(raw, ops, p.init);
+  const loadedCatalog = loadCatalog(catalog, raw, preText !== undefined || p.init);
   const a = preText === undefined ? new Map<string, YamlValue>() : h.admitProbe(preText, harness);
   return {
     env,
@@ -332,7 +342,8 @@ function loadPreflight(argv: readonly string[], o?: LiveProbeOptions) {
     harness,
     given,
     targeted,
-    p: { ...p, ledger },
+    p: { ...p, ledger, catalog },
+    catalog: loadedCatalog,
     nowIso,
     now,
     ops,
@@ -358,7 +369,8 @@ export function runLiveProbeCommand(
     const cacheTtl = typeof ttl === "number" && Number.isFinite(ttl) && ttl >= 0 ? ttl : 300;
     const cacheDir = join(dirname(resolve(raw)), "usage-cache");
     const samplers =
-      options?.samplers ?? defaults.defaultSamplers(env, raw, existed || p.init, pre.targeted);
+      options?.samplers ??
+      defaults.defaultSamplers(env, raw, existed || p.init, pre.targeted, p.catalog);
     const local = pre.targeted
       ? h.localSamplers(samplers, pre.cwd, claudeDirOf(pre), pre.ops)
       : samplers;

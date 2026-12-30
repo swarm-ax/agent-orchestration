@@ -1,13 +1,16 @@
+export type PrCheckDecision = { kind: "pass" | "wait" | "eject"; reason: string };
+
 export type PullSnapshot = Record<"title" | "body" | "headSha" | "headRef" | "baseRef", string> &
   Record<"number" | "unresolvedThreadCount" | "requeueCount" | "queuedAt", number> &
   Record<"isDraft" | "isFork", boolean> & {
     state: "OPEN" | "CLOSED" | "MERGED";
     labels: readonly string[];
+    prCheckDecision?: PrCheckDecision;
   };
 
 export const DEFAULT_CONFIG = {
   defaultBranch: "main",
-  maxBatch: 16,
+  maxBatch: 10,
   urgentMaxBatch: 8,
   maxRequeues: 3,
   maxBisectDepth: 5,

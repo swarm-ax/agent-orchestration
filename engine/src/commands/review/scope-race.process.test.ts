@@ -139,7 +139,10 @@ const LATE: readonly (readonly [string, string, Meanwhile])[] = [
     "a write that defers",
     "a b",
     (_, mine) => {
-      mine.AO_HOST_ID = "!";
+      const state = join(env.HOME, ".local/state/agent-orchestration");
+      mkdirSync(state, { recursive: true });
+      writeFileSync(join(state, "host-id"), "");
+      delete mine.AO_HOST_ID;
     },
   ],
 ];

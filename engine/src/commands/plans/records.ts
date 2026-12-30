@@ -1,3 +1,4 @@
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { basename } from "node:path";
 
 import { absent, pyStrip } from "../../commands-plans/types.ts";
@@ -13,7 +14,6 @@ import {
   sameRef,
   stripUrlCredentials,
 } from "../../plan-catalog/pauses.ts";
-import { readRegularFile, lstatSync } from "../../regular-file.ts";
 import { deferNow } from "../shared/result.ts";
 import { invalidPause } from "./hold-args.ts";
 import { rstrip, type Plan } from "./plan-file.ts";
@@ -35,7 +35,6 @@ export type Records = Map<string, string>;
 
 // A Ref cell no pause lookup can match to a row ID.
 const THREAD = pythonRegex(String.raw`^threads?\Z`);
-const LOCAL_REF = pythonRegex(String.raw`^(?:#[0-9]+|-)?\Z`);
 
 export type SnapshotThread = {
   id: string;
@@ -176,18 +175,41 @@ export function threadsOf(layout: Layout | undefined): (row: Row) => string[] {
   };
 }
 
+/** Reads JSON from a regular file (following symlinks like Python `open`) without blocking on FIFOs. */
+function readRegularJson(path: string, deferReason: string, notPlainReason = deferReason): unknown {
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  } catch {
+    return deferNow(notPlainReason);
+  }
+  let bytes: Buffer;
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.size > MAX_BYTES) return deferNow(notPlainReason);
+    const buffer = Buffer.alloc(MAX_BYTES + 1);
+    let size = 0;
+    for (let got = 1; got > 0 && size < buffer.length; size += got)
+      got = readSync(fd, buffer, size, buffer.length - size, size);
+    if (size > MAX_BYTES) return deferNow(notPlainReason);
+    bytes = buffer.subarray(0, size);
+  } catch {
+    return deferNow(notPlainReason);
+  } finally {
+    closeSync(fd);
+  }
+  try {
+    return JSON.parse(utf8.decode(bytes));
+  } catch {
+    return deferNow(deferReason);
+  }
+}
+
 /** Reads `<plan>.threads.json` if present; empty snapshot when absent. */
 export function readPauseSnapshot(planPath: string): PauseSnapshot {
   const path = withoutMd(planPath) + ".threads.json";
   if (absent(path)) return { ownerThread: undefined, threads: new Map() };
-  const info = lstatSync(path);
-  if (!info.isFile() || info.size > MAX_BYTES) deferNow("a pause lists child threads");
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(utf8.decode(readRegularFile(path)));
-  } catch {
-    return deferNow("a pause lists child threads");
-  }
+  const parsed = readRegularJson(path, "a pause lists child threads");
   if (!isPlainObject(parsed)) return deferNow("a pause lists child threads");
   const raw = parsed.threads;
   if (
@@ -485,23 +507,9 @@ export function matchingPauseScope(
   return undefined;
 }
 
-/** The pause records `plan_hold` can apply by item ID alone: plan and item scopes over local refs. */
-export function itemHolds(file: Plan, layout: Layout | undefined): Records {
-  const { records } = readRecords(file);
-  if (records.size === 0) return records;
-  const ref = layout?.columns.get("ref") ?? -1;
-  const rows = layout?.rows ?? [];
-  const foreign = rows.some((row) => !LOCAL_REF.test(row.cells[ref] ?? ""));
-  if (foreign || [...records.keys()].some((key) => key.startsWith("ref ")))
-    deferNow("pause records need ref matching");
-  return records;
-}
-
-export const held = (records: Records, id: string): boolean =>
-  records.has("plan") || records.has(`item ${id}`);
-
-// `orch_item_dispatch._dispatch_receipts` for launch and completion records. Python only asks that
-// the fields be strings; `item` and `step` are printed, so those stay printable text.
+// `orch_item_dispatch._dispatch_receipts` for launch, completion and milestone records. Python
+// only asks that the fields be strings (and dicts/bool on milestones); unsettled `item` and `step`
+// are returned and printed, so those stay printable text.
 const MAX_BYTES = 1024 * 1024;
 const REQUEST_KEY = pythonRegex(String.raw`^(?:launch|complete|milestone)-[0-9a-f]{32}\Z`);
 const RETIRED = ["item closed", "no child found"];
@@ -510,15 +518,6 @@ export type Request = { key: string; item: string; step: string };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
-
-const isCanonicalIndexKey = (key: string): boolean => {
-  const n = Number(key);
-  return Number.isInteger(n) && n >= 0 && n <= 0xfffffffe && String(n) === key;
-};
-
-const isStringMap = (value: unknown): boolean =>
-  isRecord(value) &&
-  Object.entries(value).every(([k, v]) => !isCanonicalIndexKey(k) && typeof v === "string");
 
 function request(key: string, record: unknown): Request | undefined {
   const fields = new Map<string, unknown>(
@@ -530,37 +529,32 @@ function request(key: string, record: unknown): Request | undefined {
   const optional = ["thread", "harness", "run", "repo"].filter((name) => fields.has(name));
   const needed = key.startsWith("complete-") ? ["target", "thread"] : [];
   const texts = ["item", "step", "state", ...optional, ...needed].map((name) => fields.get(name));
-  const milestoneFields = ["event", "before", "changes", "report"];
-  const badMilestone = key.startsWith("milestone-")
-    ? typeof fields.get("report") !== "boolean" ||
-      !["event", "before", "changes"].every((name) => isStringMap(fields.get(name)))
-    : milestoneFields.some((name) => fields.has(name));
+  const badMilestone =
+    key.startsWith("milestone-") &&
+    (typeof fields.get("report") !== "boolean" ||
+      !["event", "before", "changes"].every((name) => isRecord(fields.get(name))));
   if (
     !REQUEST_KEY.test(key) ||
     !texts.every((value) => typeof value === "string") ||
-    !pyPrintable(String(item)) ||
-    !pyPrintable(String(step)) ||
     badMilestone ||
     (fields.has("applied") && typeof applied !== "boolean") ||
     (fields.has("retired") && (typeof retired !== "string" || !RETIRED.includes(retired)))
   )
     return deferNow("dispatch receipt needs Python");
-  return fields.has("thread") || fields.has("retired")
-    ? undefined
-    : { key, item: String(item), step: String(step) };
+  if (fields.has("thread") || fields.has("retired")) return undefined;
+  if (!pyPrintable(String(item)) || !pyPrintable(String(step)))
+    return deferNow("dispatch receipt needs Python");
+  return { key, item: String(item), step: String(step) };
 }
 
 export function readReceipts(plan: string): Record<string, unknown> {
   const path = `${plan}.dispatch.json`;
   if (absent(path)) return {};
-  const info = lstatSync(path);
-  if (!info.isFile() || info.size > MAX_BYTES) deferNow("dispatch receipts are not a plain file");
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(utf8.decode(readRegularFile(path)));
-  } catch {
-    return deferNow("dispatch receipts need Python");
-  }
+  const parsed = readRegularJson(
+    path,
+    "dispatch receipts need Python",
+    "dispatch receipts are not a plain file",
+  );
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
     deferNow("invalid dispatch receipts");
   return parsed as Record<string, unknown>;

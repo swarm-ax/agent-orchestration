@@ -56,6 +56,14 @@ const cases: Case[] = [
     quiet: true,
   },
   {
+    name: "a provider-switch ask displays the offered alias and reruns with the catalog ID",
+    edit: pref(`orchestrator: {ladder: ["${sol}@high"]}`),
+    flags: { "--current": `${argon}@high`, "--available": `${argon},codex:gpt-6.2-sol` },
+    says: "once approved, rerun this escalate with --approved --to codex:gpt-6-2-sol@high",
+    code: 3,
+    quiet: true,
+  },
+  {
     name: "findings do not propose a stronger rung from another provider",
     flags: {
       "--cause": "findings",

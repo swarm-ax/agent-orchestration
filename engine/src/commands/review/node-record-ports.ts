@@ -168,6 +168,7 @@ export function nodeRecordPorts(
   inp: RecordInput,
   o: {
     admission?: h.Admission;
+    onReviewWrite?: (repo: string) => void;
     lockBudget?: import("./reviews-lock.ts").ReviewsLockBudget;
     a: h.Row;
     repoDir: string;
@@ -358,7 +359,7 @@ export function nodeRecordPorts(
     },
     entries,
     adjudicationHistory: () => ad.readAdjudicationRows(inp.path),
-    shadowMatch: (_r, ok) => ok,
+    shadowMatch: (_r, ok, reader) => ok && (o.admission?.eligible(reader) ?? true),
     turn,
     cap: nodeCapHooks(a, dir, repo, inp, env, retry, assets, cwd),
     tail,
@@ -368,7 +369,7 @@ export function nodeRecordPorts(
     write: io.reviewWriter(
       inp.path,
       { map: assets.map, text: assets.text },
-      { env, skillVersion: h.installedVersion() },
+      { env, skillVersion: h.installedVersion(), written: () => o.onReviewWrite?.(repo) },
     ),
   };
 }

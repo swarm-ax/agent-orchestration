@@ -12,12 +12,18 @@ import type { AssetsFileOps } from "./transaction.ts";
 
 export { detectHarness };
 export { planProbeApprovals } from "./probe-approvals.ts";
-export { checkFollowups, stampUndated } from "./probe-inert.ts";
+export { checkFollowups, probeHelpCommand, stampUndated } from "./probe-inert.ts";
 export { shellQuote } from "../../commands-dispatch/pycompat.ts";
 
 export function callerPath(cwd: string, path: string): string {
   if (!isAbsolute(cwd) || path.split("/").includes("..")) deferNow("live probe cwd");
   return isAbsolute(path) ? path : join(cwd, path);
+}
+
+// Keep `..` uncollapsed so POSIX resolves symlinks before parent segments, matching Python.
+export function catalogPathFromCwd(cwd: string, path: string): string {
+  if (!isAbsolute(cwd)) deferNow("live probe cwd");
+  return isAbsolute(path) ? path : `${cwd === "/" ? "" : cwd}/${path}`;
 }
 
 export function admitProbe(text: string, harness: string | undefined): YamlMap {

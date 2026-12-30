@@ -1,13 +1,17 @@
 import { badPairs, badPairsNote } from "../../commands-routing/inputs.ts";
+import { effectiveAssets } from "../../host/harness-view.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow } from "../shared/result.ts";
 import { admitAssetsMapping } from "./admit.ts";
+import { normalizeEmptyProviders } from "./exhaust-empty-providers.ts";
 import { withSelection } from "./exhaust-model.ts";
 import { COMPLEXITY, pairsOf } from "./exhaust-select.ts";
 import { detectHarness, scopedProviders } from "./followups-actions.ts";
 import { prepareAssetsLines } from "./provider-edit.ts";
 
 export { expandAvailable } from "./exhaust-offers.ts";
+export { duplicateProviderIdAction } from "./exhaust-duplicates.ts";
+export { ledgerGuardKey } from "./exhaust-ledger-key.ts";
 export { capacityRedirect, redirect } from "./exhaust-select.ts";
 export { shellQuote } from "../../commands-dispatch/pycompat.ts";
 export function exhaustReader(
@@ -15,8 +19,12 @@ export function exhaustReader(
   capabilities: boolean,
 ): (lines: readonly string[]) => ReturnType<typeof admitAssetsMapping> {
   const harness = detectHarness(env) ?? (capabilities ? "t3" : undefined);
-  return (lines: readonly string[]) =>
-    admitAssetsMapping(lines.join("\n"), (a) => scopedProviders(a, harness));
+  return (lines: readonly string[]) => {
+    const admitted = admitAssetsMapping(lines.join("\n"), (a) => scopedProviders(a, harness), {
+      allowHarnesses: true,
+    });
+    return admitted.has("harnesses") ? effectiveAssets(admitted, harness).assets : admitted;
+  };
 }
 export { resolvePoolId } from "./admit.ts";
 export { parseExhaustArgs, type ExhaustArgs } from "./exhaust-args.ts";
@@ -31,7 +39,7 @@ const QUOTED = pythonRegex(
 
 // Quoting lets the editor admit probe percentages without dropping the Python float spelling.
 export function prepareExhaustLines(content: string | undefined, now: string): string[] {
-  const encoded = content
+  const encoded = normalizeEmptyProviders(content)
     ?.split("\n")
     .map((line) => {
       if (line.includes(MARK)) deferNow("reserved sample annotation in assets");

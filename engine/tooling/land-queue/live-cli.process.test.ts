@@ -27,6 +27,11 @@ function stub(pulls: object[], calls: string) {
         const many = { pullRequests: { nodes: pulls, pageInfo } };
         return Response.json({ data: { repository: one ? { pullRequest: pull } : many } });
       }
+      if (path.includes("/check-runs?")) {
+        const head = path.split("/commits/")[1].split("/")[0];
+        const check_runs = ["validate", "typescript", "Native engine (ubuntu-22.04)"].map((name, index) => ({ id: index + 1, name, head_sha: head, status: "completed", conclusion: "success", completed_at: null, html_url: null }));
+        return Response.json({ total_count: check_runs.length, check_runs });
+      }
       return Response.json(path.includes("/runs?") ? { workflow_runs: [] } : []);
     };`;
 }
@@ -82,6 +87,7 @@ void test("the live command certifies with two separate tokens and lands", (t) =
   assert.deepEqual(
     read().map(({ verb, path }) => `${verb} ${path}`),
     [
+      `GET /repos/o/r/commits/${f.pulls[0]?.headSha}/check-runs?per_page=100&page=1`,
       "DELETE /repos/o/r/issues/2/labels/land",
       "GET /repos/o/r/issues/2/comments?per_page=100&page=1",
       "POST /repos/o/r/issues/2/comments",

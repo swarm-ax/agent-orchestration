@@ -80,7 +80,9 @@ const LAUNCHER: Readonly<Record<string, (value: string) => boolean>> = {
 /** `checkCaller` for `board`, without the variables that steer nothing there. */
 export function checkBoardCaller(vars: NodeJS.ProcessEnv, parsed: Parsed): void {
   const steering = Object.entries(vars).filter(
-    ([name, value]) => !(Object.hasOwn(LAUNCHER, name) && LAUNCHER[name]?.(value ?? "") === true),
+    ([name, value]) =>
+      !name.startsWith("AO_CONTEXT_") &&
+      !(Object.hasOwn(LAUNCHER, name) && LAUNCHER[name]?.(value ?? "") === true),
   );
   checkCaller(Object.fromEntries(steering), parsed);
 }

@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 
-import { BRACKETS, hasBareCarriageReturn } from "../commands/ledger/reader.ts";
+import { BRACKETS, hasBareCarriageReturn, lineEnd } from "../commands/ledger/reader.ts";
 import { parseJson } from "../commands/selection/io.ts";
 import { strip as pyStrip } from "../core/yaml.ts";
 import type { Row } from "./ledger.ts";
@@ -294,7 +294,7 @@ function lineMayBeKept(
   for (let at = block.indexOf(EVENT_KEY, from); at >= 0 && at < to;) {
     let next = at + EVENT_KEY.length;
     while (next < to && GAP.has(block[next] ?? 0)) next++;
-    if (block[next] === 0x22) {
+    if (next < to && block[next] === 0x22) {
       const end = block.indexOf(0x22, next + 1);
       if (end > 0 && end < to && allNames.has(block.toString("latin1", next + 1, end))) return true;
     }
@@ -368,7 +368,7 @@ function scanArchiveLines(
       for (let from = 0; from < block.length;) {
         const nl = block.indexOf(0x0a, from);
         const to = nl < 0 ? block.length : nl;
-        onLine(block, from, block[to - 1] === 0x0d ? to - 1 : to);
+        onLine(block, from, lineEnd(block, from, to));
         from = to + 1;
       }
       buffer.copyWithin(0, cut, end);

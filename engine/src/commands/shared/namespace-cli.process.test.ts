@@ -7,7 +7,7 @@ import { after, test } from "node:test";
 
 import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { runReviewRoundCommand } from "../review/review-round-cli.ts";
-import { parseLandCheck, parseScope } from "./namespace.ts";
+import { parseLandCheck, parseReviewRound, parseScope } from "./namespace.ts";
 
 const root = new URL("../../../../", import.meta.url).pathname;
 const orch = join(root, "skills/agent-orchestration/scripts/orch.py");
@@ -85,7 +85,7 @@ void test("ref credentials are stripped before orch.py prints a diagnostic or co
   const review = ["--result", "findngs", `--ref=${ref}`];
   const scope = ["scope", "--ref", ref, "--base"];
   const land = ["land-check", `--ref=${ref}`, "--risk", "bogus"];
-  assert.equal(runReviewRoundCommand(review, { cwd, env }).status, "defer");
+  assert.equal(parseReviewRound(["review-round", ...review], { cwd }).status, "defer");
   assert.equal(parseScope(scope, { cwd }).status, "defer");
   assert.equal(parseLandCheck(land, { cwd }).status, "defer");
   for (const argv of [["review-round", ...review], scope, land]) {
@@ -93,7 +93,13 @@ void test("ref credentials are stripped before orch.py prints a diagnostic or co
     assert.equal(expected.status, 2);
     assert.ok(expected.stderr.includes("advisory: removed URL credentials"));
     assert.ok(!expected.stderr.includes(secret));
-    if (argv[0] === "review-round")
+    if (argv[0] === "review-round") {
+      assert.deepEqual(runReviewRoundCommand(review, { cwd, env }), {
+        status: "handled",
+        exitCode: expected.status,
+        stdout: expected.stdout,
+        stderr: expected.stderr,
+      });
       assert.ok(
         expected.stderr
           .split("\n")
@@ -103,6 +109,7 @@ void test("ref credentials are stripped before orch.py prints a diagnostic or co
               line.includes("--ref=https://github.com/o/r/pull/1"),
           ),
       );
+    }
     assert.deepEqual(run(process.execPath, cli, argv, "ts"), expected);
   }
 });

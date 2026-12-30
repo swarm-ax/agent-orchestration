@@ -283,12 +283,110 @@ const cases: Case[] = [
       },
     },
   ),
-  // fail closed: host identity
-  d("a host identity with a space", [sel()], { state: "two words\n" }),
+  c("select reads a literal tilde in an assets filename", [sel()], {
+    work: {
+      "~assets.yaml": "preferences: {ledger: {rotate_bytes: 1}}\n",
+      "ledger.jsonl": ledgerRow + "\n",
+    },
+    env: () => ({ [ASSETS]: "~assets.yaml" }),
+  }),
+  c("select writes to a literal tilde in a ledger filename", [
+    sel({}, "--ledger", "~ledger.jsonl"),
+  ]),
+  ...["1_0", "25_000_000", "2.0", "-1", "2147483648", "null", "false", '"10"', "٢"].map((value) =>
+    c(`select rotates according to Python for rotate_bytes ${value}`, [sel()], {
+      home: {
+        "assets.yaml": `preferences: {ledger: {rotate_bytes: ${value}}}\n`,
+        "ledger.jsonl": ledgerRow + "\n",
+      },
+    }),
+  ),
+  c(
+    "friction uses built-in defaults for invalid preferences",
+    [
+      [
+        "log",
+        "--event",
+        "friction",
+        "--repo",
+        "r",
+        "--ref",
+        "x",
+        "--note",
+        "summary",
+        "--now",
+        "2026-01-01T00:00:00+00:00",
+      ],
+    ],
+    {
+      home: {
+        "assets.yaml":
+          "preferences: {ledger: {friction_default_category: invalid, friction_default_severity: false}}\n",
+      },
+    },
+  ),
+  c("select scans with the index disabled even if index settings are invalid", [sel()], {
+    env: () => ({ AO_LEDGER_INDEX: "0" }),
+    home: {
+      "assets.yaml": "preferences: {ledger: {index: null, index_retry_min_us: 1.0}}\n",
+    },
+  }),
+  c("select does not count an integral float as a pool cap", [sel({ provider: "p" })], {
+    home: { "assets.yaml": "providers: [{id: p, max_concurrent: 1.0}]\n" },
+  }),
+  c(
+    "select canonicalizes a Unicode provider pool id using casefold",
+    [sel({ provider: "strasse" })],
+    {
+      home: { "assets.yaml": "providers: [{id: Straße, max_concurrent: 2}]\n" },
+    },
+  ),
+  c("select reads a null assets document as an empty mapping", [sel()], {
+    home: { "assets.yaml": "null\n" },
+  }),
+  c("select uses the single store for an unrecognized layout string", [sel()], {
+    home: { "assets.yaml": "preferences: {ledger: {layout: unknown}}\n" },
+  }),
+  c("select ignores rotation settings from its active harness overlay", [sel()], {
+    env: () => ({ CODEX_THREAD_ID: "fixture" }),
+    home: {
+      "assets.yaml":
+        "harnesses: {codex: {preferences: {ledger: {rotate_bytes: 1, layout: split}}}}\n",
+      "ledger.jsonl": ledgerRow + "\n",
+    },
+  }),
+  ...["codex", "t3"].map((scope) =>
+    c(
+      `friction reads defaults from the calling harness only (${scope})`,
+      [
+        [
+          "log",
+          "--event",
+          "friction",
+          "--repo",
+          "r",
+          "--ref",
+          "x",
+          "--note",
+          "summary",
+          "--now",
+          "2026-01-01T00:00:00+00:00",
+        ],
+      ],
+      {
+        env: () => ({ CODEX_THREAD_ID: "fixture" }),
+        home: {
+          "assets.yaml": `harnesses: {${scope}: {preferences: {ledger: {friction_default_severity: P0}}}}\n`,
+        },
+      },
+    ),
+  ),
+  // opaque host identities are written as Python writes them; unusable files fail closed
+  c("a host identity with a space", [sel()], { state: "two words\n" }),
   d("an empty host identity", [sel()], { state: "" }),
-  d("two lines of host identity", [sel()], { state: "abc\ndef\n" }),
-  d("a host identity that is too long", [sel()], { state: "a".repeat(129) + "\n" }),
-  d("a non-ASCII host identity", [sel()], { state: "caf\u00e9\n" }),
+  c("two lines of host identity", [sel()], { state: "abc\ndef\n" }),
+  c("a host identity that is too long", [sel()], { state: "a".repeat(129) + "\n" }),
+  c("a non-ASCII host identity", [sel()], { state: "caf\u00e9\n" }),
   d("a host identity that is a directory", [sel()], {
     state: false,
     setup: (box) =>
@@ -308,7 +406,7 @@ const cases: Case[] = [
       symlinkSync("gone", join(box.home, ".local/state/agent-orchestration/host-id"));
     },
   }),
-  d("a bad AO_HOST_ID", [sel()], { env: () => ({ AO_HOST_ID: "a b" }) }),
+  c("an AO_HOST_ID with a space", [sel()], { env: () => ({ AO_HOST_ID: "a b" }) }),
   d("a relative XDG_STATE_HOME", [sel()], { env: () => ({ XDG_STATE_HOME: "rel" }) }),
   d("no HOME at all", [sel()], { unset: ["HOME"], state: false }),
   // fail closed: assets and ledger state

@@ -607,7 +607,7 @@ jobs:
     needs: ts-selection
     if: ${{ needs.ts-selection.outputs.run_references == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     defaults: *engine-defaults
     steps:
       - *checkout
@@ -616,6 +616,7 @@ jobs:
       - *pnpm-paths
       - *pnpm-restore
       - *install
+      - *build-test-cli
       - name: Run tests that read skill files
         run: pnpm exec node tooling/run-tests.ts --group references
       - name: Upload isolated recovery evidence

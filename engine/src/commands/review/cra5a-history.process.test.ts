@@ -49,7 +49,7 @@ void test("(a) #2104 case 1: URL ref with pending github.com/o/r#7 cap decision 
   assert.equal(readFileSync(tsLedger, "utf8"), before);
 });
 
-void test("(b) #2104 case 2: bound final review with --run-id defers with 0 git spawns and 0 writes", () => {
+void test("(b) #2104 case 2: legacy numbered identity still defers with 0 git spawns and 0 writes", () => {
   const { cwd, base, head } = makeRepo();
   const seed = JSON.stringify({
     event: "review-cap",
@@ -89,7 +89,7 @@ void test("(b) #2104 case 2: bound final review with --run-id defers with 0 git 
     { cwd, env, home: env.HOME },
   );
   assert.equal(cli.status, "defer", `expected defer on (b), got ${JSON.stringify(cli)}`);
-  assert.equal(cli.reason, "target tip requires network or unported policy");
+  assert.equal(cli.reason, "unported review history");
   assert.deepEqual(gitCalls(), [], `expected 0 git spawns on (b), got ${gitCalls().join(" | ")}`);
   assert.equal(readFileSync(tsLedger, "utf8"), before);
 });
@@ -332,15 +332,20 @@ void test("BOM ledger defers before target inspection can lose Python warnings",
     assert.equal(readFileSync(tsLedger, "utf8"), seed);
   }
 });
-void test("ID11c: CRLF defers before Git even with a BOM", () => {
+void test("ID11c: CRLF folds before reading a row or a BOM", (t) => {
+  pinUuid(t);
   const { cwd } = makeRepo();
   for (const seed of ["\ufeff\r\n", prior + "\r\n"]) {
-    const { env, assets, tsLedger, gitCalls } = makeBox(ALIAS_CANON, seed);
-    const result = runReviewRoundCommand(argsFor(cwd, canonical, assets, tsLedger), { cwd, env });
-    assert.equal(result.status, "defer");
-    assert.equal(result.reason, "ledger has carriage returns");
-    assert.deepEqual(gitCalls(), []);
-    assert.equal(readFileSync(tsLedger, "utf8"), seed);
+    const { env, assets, tsLedger } = makeBox(ALIAS_CANON, seed);
+    const args = argsFor(cwd, canonical, assets, tsLedger);
+    const py = runPython(cwd, args, env);
+    const bytes = readFileSync(tsLedger);
+    writeFileSync(tsLedger, seed);
+    const result = runReviewRoundCommand(args, { cwd, env: { ...env, AO_ALLOW_PYTHON: "0" } });
+    assert.equal(result.status, "handled", JSON.stringify(result));
+    assert.equal(result.exitCode, py.rc);
+    assert.equal(result.stdout, py.stdout);
+    assert.deepEqual(readFileSync(tsLedger), bytes);
   }
 });
 
@@ -375,13 +380,21 @@ void test("same spelling repeats through aliases, empty transfer map and UTF-8 r
     );
   }
 });
-void test("unmatched fetch and malformed remote name leave the ledger unchanged", () => {
+void test("unmatched fetch is unverified and malformed remote names defer", (t) => {
+  pinUuid(t);
   const { cwd, git } = makeRepo();
   const { env, assets, tsLedger } = makeBox();
   const config = join(cwd, ".git", "config");
   git("remote", "set-url", "origin", "https://github.com/acme/other.git");
   const run = () => runReviewRoundCommand(argsFor(cwd, canonical, assets, tsLedger), { cwd, env });
-  assert.equal(run().status, "defer");
+  const py = runPython(cwd, argsFor(cwd, canonical, assets, tsLedger), env);
+  const expected = readFileSync(tsLedger);
+  writeFileSync(tsLedger, "");
+  const result = run();
+  assert.equal(result.status, "handled");
+  assert.equal(result.stdout, py.stdout);
+  assert.deepEqual(readFileSync(tsLedger), expected);
+  writeFileSync(tsLedger, "");
   git("remote", "set-url", "origin", "https://github.com/acme/widget.git");
   writeFileSync(
     config,
@@ -389,4 +402,51 @@ void test("unmatched fetch and malformed remote name leave the ledger unchanged"
   );
   assert.equal(run().status, "defer");
   assert.equal(readFileSync(tsLedger, "utf8"), "");
+});
+
+void test("a bound final-review worker reaches the turn checks for a local identity", (t) => {
+  pinUuid(t);
+  const { cwd, base, head } = makeRepo();
+  const seed =
+    JSON.stringify({
+      event: "review-cap",
+      repo: "widget",
+      ref: "topic",
+      decision: "final-review",
+      worker_run: "w1",
+      base,
+      head,
+      ts: "2026-12-26T09:00:00Z",
+    }) + "\n";
+  const { env, assets, tsLedger } = makeBox("", seed);
+  const args = [
+    "--ref",
+    "topic",
+    "--run-id",
+    "w1",
+    "--result",
+    "clean",
+    "--evidence",
+    "ev",
+    "--base",
+    base,
+    "--head",
+    head,
+    "--repo-dir",
+    cwd,
+    "--assets",
+    assets,
+    "--ledger",
+    tsLedger,
+    "--now",
+    NOW,
+  ];
+  const py = runPython(cwd, args, env);
+  const expected = readFileSync(tsLedger);
+  writeFileSync(tsLedger, seed);
+  const result = runReviewRoundCommand(args, { cwd, env: { ...env, AO_ALLOW_PYTHON: "0" } });
+  assert.equal(result.status, "handled", JSON.stringify({ result, py }));
+  assert.equal(result.exitCode, py.rc);
+  assert.equal(result.stdout, py.stdout);
+  assert.deepEqual(readFileSync(tsLedger), expected);
 });

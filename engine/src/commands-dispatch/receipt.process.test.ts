@@ -536,8 +536,8 @@ const cases: Case[] = [
       ]),
       oracleSays: "hold item p/i-79403a38 until the owner resumes it",
     },
-    { name: "a paused plan that names no such ref", ref: "o/r#7", home: paused({ plan: "wait" }) },
   ].map((spec) => ({ ...spec, defers: true })),
+  { name: "a paused plan that names no such ref", ref: "o/r#7", home: paused({ plan: "wait" }) },
   {
     name: "a paused linked plan",
     ref: "#12",

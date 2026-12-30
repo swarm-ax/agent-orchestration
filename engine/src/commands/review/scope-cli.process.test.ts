@@ -188,14 +188,12 @@ function deferredCase(rng: () => number): Case {
     {
       cwd: unknownPolicyRepo.dir,
       argv: ["scope", "--base", unknownPolicyRepo.base],
-      validReadOnly: false,
-      expectDefer: true,
+      validReadOnly: true,
     },
     {
       cwd: outdatedPolicyRepo.dir,
       argv: ["scope", "--base", outdatedPolicyRepo.base],
-      validReadOnly: false,
-      expectDefer: true,
+      validReadOnly: true,
     },
     {
       cwd: cleanRepo.dir,
@@ -280,14 +278,12 @@ void test("differential parity across >= 3,000 scope ops against real Python", (
     {
       cwd: unknownPolicyRepo.dir,
       argv: ["scope", "--base", unknownPolicyRepo.base],
-      validReadOnly: false,
-      expectDefer: true,
+      validReadOnly: true,
     },
     {
       cwd: outdatedPolicyRepo.dir,
       argv: ["scope", "--base", outdatedPolicyRepo.base],
-      validReadOnly: false,
-      expectDefer: true,
+      validReadOnly: true,
     },
   ];
 

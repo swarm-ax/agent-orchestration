@@ -46,7 +46,7 @@ function makeSandbox(assetsText?: string, hostId = HOST_ID): Sandbox {
   mkdirSync(st, { recursive: true });
   const [assets, ledger] = [join(cfg, "assets.yaml"), join(cfg, "ledger.jsonl")];
   if (assetsText !== undefined) writeFileSync(assets, assetsText, "utf8");
-  if (hostId !== "") writeFileSync(join(st, "host-id"), `${hostId}\n`, "utf8");
+  writeFileSync(join(st, "host-id"), `${hostId}\n`, "utf8");
   return {
     root,
     home,
@@ -99,7 +99,7 @@ await test("F1 returns handled(1) without writing if file turns deferred under l
   try {
     const baseOps = nodeAssetsFileOps();
     let injected = false;
-    const mutated = `${BASIC}harnesses:\n  t3:\n    preferences:\n      max_concurrent: 1\n`;
+    const mutated = `${BASIC}preferences:\n  ledger:\n    repo_aliases:\n      demo: canonical-demo\n`;
     const ops = {
       ...baseOps,
       readFile: (path: string) => {
@@ -227,10 +227,10 @@ await test("defer-before-lock (F6, F8, layout, selection, host-id)", () => {
       argv: ["claude", "resets in 1h", "--repo", "demo"],
     },
     {
-      name: "invalid host-id",
+      name: "empty host-id file",
       yaml: BASIC,
       argv: ["claude", "resets in 1h", "--repo", "demo"],
-      hostId: "bad host id",
+      hostId: "",
     },
   ];
   for (const tc of cases) {
@@ -238,7 +238,7 @@ await test("defer-before-lock (F6, F8, layout, selection, host-id)", () => {
     try {
       const argv = [...tc.argv, "--assets", sb.assets, "--now", NOW];
       const before = [...argv];
-      const extra = tc.hostId === "bad host id" ? { AO_HOST_ID: undefined } : {};
+      const extra = tc.hostId !== undefined ? { AO_HOST_ID: undefined } : {};
       const { result, guard } = runInWriteScope(() => runExhaust(argv, makeEnv(sb, extra)));
       assert.equal(result.status, "defer", `${tc.name}: got ${result.status}`);
       assert.deepEqual(argv, before, tc.name);

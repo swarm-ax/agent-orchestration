@@ -8,6 +8,7 @@ import {
   noEscalation,
 } from "./escalate-fallback.ts";
 import {
+  canonicalRung,
   matchOffer,
   modelRank,
   nextEffort,
@@ -138,14 +139,15 @@ function automatic(
 
 function switchPrompt(host: EscalationHost, env: RoutingEnv, { to }: Step): never {
   const target = escalationCoordinator(host, env);
+  const rung = canonicalRung(host, to.rung);
   const prompt =
     target !== undefined
       ? coordinatorApproval(
           target,
           `approve provider switch to ${to.label}`,
           "stay on the current provider",
-        ) + `; after approval rerun escalate --approved --to ${to.rung}`
-      : `ask the user once before switching the orchestrator's provider to ${to.label} (phase boundary only); once approved, rerun this escalate with --approved --to ${to.rung}`;
+        ) + `; after approval rerun escalate --approved --to ${rung}`
+      : `ask the user once before switching the orchestrator's provider to ${to.label} (phase boundary only); once approved, rerun this escalate with --approved --to ${rung}`;
   if (!host.journal.verify()) deferNow("escalation inputs changed");
   return finish(handled(3, [action(prompt)]));
 }

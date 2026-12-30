@@ -435,6 +435,7 @@ function rankSelection(
     return selectLadder(
       {
         coordination: text(flags, "--coordination"),
+        fastTierComplexity: text(flags, "--complexity"),
         risk: text(flags, "--risk"),
         ignored: ["--complexity", "--risk", "--fallback", "--below-tier"].filter(
           (name) => text(flags, name) !== "",

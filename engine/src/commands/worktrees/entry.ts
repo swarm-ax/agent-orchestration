@@ -82,9 +82,11 @@ function objection(values: Values): string | undefined {
     return "action: pass a non-empty value or omit the flag";
   if (Object.keys(process.env).some((key) => isGitStateEnv(key)))
     return "action: unset GIT_DIR, GIT_WORK_TREE and other git state variables, then rerun";
-  const overridden = (process.env.GH_REPO ?? "") !== "" || (process.env.GH_HOST ?? "") !== "";
-  if (adapter !== undefined && overridden) return "action: unset GH_REPO and GH_HOST, then rerun";
   return undefined;
+}
+
+function githubOverride(): boolean {
+  return (process.env.GH_REPO ?? "") !== "" || (process.env.GH_HOST ?? "") !== "";
 }
 
 /** The request `args` ask for, or why they are refused. */
@@ -93,6 +95,9 @@ function requestOf(args: string[]): Parsed {
   if (values.help === true) return "help";
   const reason = objection(values);
   if (reason !== undefined) return refused(reason);
+  const explicitGitHub = values.adapter === "github";
+  const overrideAction = "action: unset GH_REPO and GH_HOST, then rerun";
+  if (explicitGitHub && githubOverride()) return refused(overrideAction);
   const { branch, path } = values;
   const repoDir = resolve(values.repo ?? values["repo-dir"] ?? ".");
   const request: RetireRequest = {
@@ -105,10 +110,17 @@ function requestOf(args: string[]): Parsed {
   if (path !== undefined) request.path = resolve(path);
   const sessionsFile = values["sessions-file"];
   if (sessionsFile !== undefined) request.sessionsFile = resolve(sessionsFile);
-  if (values.adapter === "github") {
-    const githubRepo = githubRepoOf(repoDir, process.env);
-    if (githubRepo === undefined)
-      return refused("action: --adapter github needs an origin on github.com; omit --adapter");
+  let githubRepo: string | undefined;
+  try {
+    githubRepo = githubRepoOf(repoDir, process.env);
+  } catch (error) {
+    if (explicitGitHub) throw error;
+    // The adapter reports checkout errors when it prepares the run.
+  }
+  if (explicitGitHub && githubRepo === undefined)
+    return refused("action: --adapter github needs an origin on github.com; omit --adapter");
+  if (githubRepo !== undefined) {
+    if (githubOverride()) return refused(overrideAction);
     request.githubRepo = githubRepo;
   }
   return request;

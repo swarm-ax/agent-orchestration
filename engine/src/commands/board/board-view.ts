@@ -13,7 +13,7 @@ import {
   width,
 } from "../../supervision/text.ts";
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
-import type { Parsed } from "./args.ts";
+import { contextNotes } from "./board-advisories.ts";
 import { answersOf, type Asked } from "./board-answers.ts";
 import { itemDecisions, withProposal, type Proposal } from "./board-decisions.ts";
 import {
@@ -34,6 +34,8 @@ import {
 } from "./owner-delivery.ts";
 import { absent, legacySnapshot, type BoardEnv } from "./sandbox.ts";
 import { checkBoardCaller, clock } from "./state.ts";
+
+type Parsed = import("./args.ts").Parsed;
 
 const STALE_HOURS = 24;
 const CLOSE_AFTER_DAYS = 2;
@@ -173,6 +175,7 @@ type Ctx = {
   full: boolean;
   folded: StatePrefixes | undefined;
   page: RenderPage | undefined;
+  contextNotes: () => string[];
   rec?: ReconcileResult | undefined;
   nudge?: NudgeState | undefined;
 };
@@ -504,8 +507,27 @@ export function planBoard(
   if (reconcile === undefined && !absent(forge)) deferNow("forge cache needs Python");
   const nowIso = clock(parsed, vars).stamp;
   const now = seconds(nowIso) ?? deferNow("time needs Python");
-  const ctx: Ctx = { now, nowIso, parsed, full: parsed.flags.has("--full"), folded, page };
   const all = read();
+  const ctx: Ctx = {
+    now,
+    nowIso,
+    parsed,
+    full: parsed.flags.has("--full"),
+    folded,
+    page,
+    contextNotes:
+      publish === undefined
+        ? () =>
+            contextNotes(
+              env,
+              (thread) =>
+                all
+                  .filter((plan) => plan.span && !plan.closed && plan.owner === thread)
+                  .map((plan) => join(pdir, plan.slug + ".md")),
+              nowIso,
+            )
+        : () => [],
+  };
   const views = all
     .filter(
       (plan) => plan.span && !plan.closed && (owner === undefined || plan.owner === owner.mine),
@@ -1050,7 +1072,7 @@ function report(
     ageLines,
     nOwner,
     advisory,
-    health,
+    { ...health, lines: [...health.lines, ...ctx.contextNotes()] },
     alertLines,
     alertRead.note,
     exported?.notes ?? [],

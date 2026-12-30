@@ -3,7 +3,6 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { runPortedInProcess } from "../../../tooling/in-process-cli.ts";
 import { makeBox, makeRepo, NOW, pinUuid, runPython } from "./cra5a-fixtures.process.test.ts";
 import { runReviewRoundCommand } from "./review-round-cli.ts";
 
@@ -87,31 +86,17 @@ for (const [name, declaration] of Object.entries(cases)) {
       ["--cap"],
       ["--cap", "--close-and-redesign"],
     ]) {
-      await t.test(mode.join(" "), async () => {
+      await t.test(mode.join(" "), () => {
         const seed = mode.includes("r1") ? Buffer.alloc(0) : prior;
         const { env, assets, pyLedger, tsLedger } = makeBox("", seed);
         const flags = [...args, "--assets", assets, "--ledger"];
         const py = runPython(cwd, [...flags, pyLedger, ...mode], env);
         const argv = [...flags, tsLedger, ...mode];
-        if (declaration === good || mode.includes("--self")) {
-          const result = runReviewRoundCommand(argv, { cwd, env });
-          assert.equal(result.status, "handled", JSON.stringify(result));
-          assert.equal(result.exitCode, py.rc);
-          assert.equal(result.stdout, py.stdout.replaceAll(pyLedger, tsLedger));
-          assert.deepEqual(readFileSync(tsLedger), readFileSync(pyLedger));
-          return;
-        }
-        if (!["invalid", "repeated", "options"].includes(name)) {
-          assert.equal(py.rc, 3, py.stdout);
-          assert.ok(py.stdout.includes("Skill-version"), py.stdout);
-          assert.deepEqual(readFileSync(pyLedger), seed);
-        }
-        const cli = await runPortedInProcess(["review-round", ...argv], {
-          cwd,
-          env: { ...env, AO_ENGINE: "ts" },
-        });
-        assert.deepEqual([cli.status, cli.stdout, cli.stderr], [undefined, "", ""]);
-        assert.deepEqual(readFileSync(tsLedger), seed);
+        const result = runReviewRoundCommand(argv, { cwd, env: { ...env, AO_ALLOW_PYTHON: "0" } });
+        assert.equal(result.status, "handled", JSON.stringify({ py, result }));
+        assert.equal(result.exitCode, py.rc);
+        assert.equal(result.stdout, py.stdout.replaceAll(pyLedger, tsLedger));
+        assert.deepEqual(readFileSync(tsLedger), readFileSync(pyLedger));
       });
     }
   });
