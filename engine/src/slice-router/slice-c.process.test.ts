@@ -168,15 +168,27 @@ const specs: Spec[] = [
     host: true,
     wrote: '"severity":"P3"',
   }),
-  dfr(
+  mut(
     "log --event friction without --repo",
-    "repository name needs the derivation rules",
-    [["log", "--event", "friction", "--ref", "x", "--note", "n"]],
-    { host: true, oracleWrites: true },
+    [
+      [
+        "log",
+        "--event",
+        "friction",
+        "--ref",
+        "x",
+        "--note",
+        "n",
+        ...words("--now 2026-01-01T00:00:00+00:00"),
+      ],
+    ],
+    { host: true, wrote: '"event":"friction"' },
   ),
-  dfr("log --event revert", "repository name needs the derivation rules", [
-    ["log", "--event", "revert", "--ref", "x"],
-  ]),
+  mut(
+    "log --event revert without --repo",
+    [["log", "--event", "revert", "--ref", "x", ...words("--now 2026-01-01T00:00:00+00:00")]],
+    { host: true, wrote: '"event":"revert"' },
+  ),
   mut(
     "log --event revert with --repo",
     [
