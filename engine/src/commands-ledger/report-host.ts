@@ -1,16 +1,19 @@
 import { lstatSync, realpathSync } from "node:fs";
-import { basename, dirname, join, posix, resolve } from "node:path";
+import { isIPv6 } from "node:net";
+import { basename, dirname, join, resolve } from "node:path";
 
 import { logAssets } from "../commands/ledger/log-assets.ts";
 import { ROTATE_BYTES } from "../commands/ledger/store.ts";
 import { readBounded } from "../commands/ops/files.ts";
+import { pyNormpath } from "../commands/shared/paths.ts";
 import { loadPolicy, preference, type PolicyFile, type YamlMap } from "../core/entry.ts";
+import { strip } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { checkoutRoot, gitAnswer } from "./checkout.ts";
-import { deferNow, type LedgerEnv } from "./types.ts";
+import { deferNow, refuse, type LedgerEnv } from "./types.ts";
 
 const OWNER_LANGUAGE = pythonRegex(String.raw`^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z`);
-const DECLARED_REPO = pythonRegex(String.raw`^[A-Za-z0-9_.-]+\Z`);
+const DECLARED_REPO = pythonRegex(String.raw`^[\w.-]+\Z`);
 const SCP_PREFIX = pythonRegex(String.raw`^[^/\\]+?:(?![/\\])`);
 /** `_suspicious_repo`: exact lowercase "unknown" is checked separately so "UNKNOWN" stays valid. */
 const SUSPICIOUS = pythonRegex(
@@ -28,11 +31,6 @@ export type ReportContext = {
 
 type CheckoutPolicy = { repoName?: string; language?: string; acks?: boolean };
 
-function isAscii(text: string): boolean {
-  for (let i = 0; i < text.length; i += 1) if (text.charCodeAt(i) > 0x7f) return false;
-  return true;
-}
-
 function readCheckoutPolicy(root: string): CheckoutPolicy {
   const read = (file: PolicyFile): Uint8Array | undefined => {
     const path = join(root, file);
@@ -44,10 +42,12 @@ function readCheckoutPolicy(root: string): CheckoutPolicy {
   const policy = loadPolicy(root, read);
   if (!policy.found) return {};
   if (policy.errors.some((error) => error.startsWith("cannot read ")))
-    deferNow("repository policy needs Python");
+    refuse(
+      "restore access to the repository policy and rerun report",
+      "error: cannot read the repository policy",
+    );
   // Python `_project_options` drops invalid (None) policy fields and ignores unrelated errors.
   const rawRepo = policy.fields.get("Repo-name");
-  if (rawRepo !== undefined && !isAscii(rawRepo)) deferNow("non-ASCII Repo-name needs Python");
   const rawLang = policy.fields.get("Owner-language");
   const rawAcks = policy.fields.get("Report-acks");
   return {
@@ -61,90 +61,55 @@ function readCheckoutPolicy(root: string): CheckoutPolicy {
 
 /** Python `_repo_key` on POSIX paths: normpath, last path segment, default "unknown". */
 function repoKey(raw: string): string {
-  const s = raw.trim();
+  const s = strip(raw);
   let end = s.length;
   while (end > 0 && (s[end - 1] === "/" || s[end - 1] === "\\")) end -= 1;
   const trimmed = s.slice(0, end);
-  const normalized = posix.normalize(trimmed);
+  const normalized = pyNormpath(trimmed);
   const last = normalized.split(/[\\/]/).at(-1) ?? "";
   return last === "" ? "unknown" : last;
 }
 
-function hasControlChar(text: string): boolean {
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i);
-    if (code < 0x20 || code === 0x7f) return true;
+function validAuthority(authority: string): boolean {
+  if (/[/?#@:]/u.test(authority.replace(/[@:#?]/gu, "").normalize("NFKC"))) return false;
+  if (!authority.includes("[") && !authority.includes("]")) return true;
+  if (!authority.includes("[") || !authority.includes("]")) return false;
+  const host = authority.slice(authority.lastIndexOf("@") + 1);
+  const bracketed = /^\[([^\]]+)\](?::.*)?$/su.exec(host)?.[1];
+  if (bracketed === undefined) return false;
+  return isIPv6(bracketed) || /^v[0-9a-fA-F]+\..+$/su.test(bracketed);
+}
+
+/** Git's origin is inspected for a path, without URL normalization or a network request. */
+function urlOriginPath(raw: string): string {
+  let start = 0;
+  while (raw.charCodeAt(start) <= 0x20) start++;
+  const url = raw
+    .slice(start)
+    .replace(/[\t\r\n]/gu, "")
+    .replace(/^[A-Za-z][A-Za-z0-9+.-]*:/u, "");
+  let path = url;
+  if (url.startsWith("//")) {
+    const rest = url.slice(2);
+    const end = rest.search(/[/?#]/u);
+    const authority = end === -1 ? rest : rest.slice(0, end);
+    if (!validAuthority(authority)) return "";
+    path = end === -1 ? "" : rest.slice(end);
   }
-  return false;
+  return path.split(/[?#]/u, 1)[0] ?? "";
 }
 
-function hasDotSegment(path: string): boolean {
-  return path.split("/").some((segment) => segment === "." || segment === "..");
-}
-
-function checkUrlAuthority(scheme: string, rest: string): string {
-  if (scheme === "file") {
-    if (!rest.startsWith("/") || rest.startsWith("//")) deferNow("remote origin needs Python");
-    const drive = rest.charCodeAt(1);
-    if (
-      (rest[2] === ":" || rest[2] === "|") &&
-      ((drive >= 65 && drive <= 90) || (drive >= 97 && drive <= 122))
-    )
-      deferNow("remote origin needs Python");
-  } else if (rest.startsWith("/")) {
-    deferNow("remote origin needs Python");
-  }
-  const stops = [rest.indexOf("/"), rest.indexOf("?"), rest.indexOf("#")].filter((i) => i >= 0);
-  const stop = stops.length > 0 ? Math.min(...stops) : -1;
-  const authority = stop >= 0 ? rest.slice(0, stop) : rest;
-  if (authority.includes("[") || authority.includes("]"))
-    deferNow("IPv6 remote origin needs Python");
-  return stop >= 0 && rest[stop] === "/" ? rest.slice(stop) : "";
-}
-
-function urlOriginPath(raw: string, schemeAt: number): string {
-  const lower = raw.toLowerCase();
-  if (raw.includes("\\") || lower.includes("%2f") || lower.includes("%2e") || lower.includes("%5c"))
-    deferNow("remote origin needs Python");
-  const afterAuth = checkUrlAuthority(
-    raw.slice(0, schemeAt).toLowerCase(),
-    raw.slice(schemeAt + 3),
-  );
-  const queryStops = [afterAuth.indexOf("?"), afterAuth.indexOf("#")].filter((i) => i >= 0);
-  const rawPath = queryStops.length > 0 ? afterAuth.slice(0, Math.min(...queryStops)) : afterAuth;
-  if (rawPath.includes("//") || hasDotSegment(rawPath)) deferNow("remote origin needs Python");
-  let path: string;
-  try {
-    path = new URL(raw).pathname;
-  } catch {
-    deferNow("remote origin needs Python");
-  }
-  if (path.includes("//") || hasDotSegment(path)) deferNow("remote origin needs Python");
-  return path;
-}
-
-/** Python `_log_repo` remote origin path extraction (`urlsplit.path` or scp-like strip). */
+/** URL paths use percent escapes; malformed escapes are kept and invalid UTF-8 is replaced. */
 function parseOriginPath(raw: string): string {
-  if (!isAscii(raw)) deferNow("non-ASCII remote origin needs Python");
-  if (hasControlChar(raw)) deferNow("remote origin needs Python");
-  const schemeAt = raw.indexOf("://");
-  const path = schemeAt >= 0 ? urlOriginPath(raw, schemeAt) : raw.replace(SCP_PREFIX, "");
-  if (!path.includes("%")) return path;
-  let decoded: string;
-  try {
-    decoded = decodeURIComponent(path);
-  } catch {
-    deferNow("remote origin escape needs Python");
-  }
-  if (!isAscii(decoded)) deferNow("non-ASCII remote origin needs Python");
-  if (schemeAt >= 0 && hasDotSegment(decoded)) deferNow("remote origin needs Python");
-  return decoded;
+  const path = raw.includes("://") ? urlOriginPath(raw) : raw.replace(SCP_PREFIX, "");
+  return path.replace(/(?:%[0-9a-fA-F]{2})+/gu, (escapes) =>
+    Buffer.from(escapes.replaceAll("%", ""), "hex").toString("utf8"),
+  );
 }
 
 function resolveCandidate(raw: string, alias: (name: string) => string): string | undefined {
   const key = repoKey(raw);
   const name = key.endsWith(".git") ? key.slice(0, -4) : key;
-  if (!isAscii(name)) deferNow("non-ASCII repository name needs Python");
   const mapped = alias(name);
   const suspicious = name === "" || name === "unknown" || SUSPICIOUS.test(name);
   return mapped !== name || !suspicious ? mapped : undefined;
@@ -202,8 +167,10 @@ export function defaultReportContext(env: LedgerEnv): ReportContext {
 }
 
 /** Resolve a configured checkout with the same policy and alias readers as `log`. */
-export function configuredReportContext(env: LedgerEnv): ReportContext {
-  const caller = env.env ?? deferNow("the caller's environment is unknown");
+export function configuredReportContext(
+  env: LedgerEnv & { env: NonNullable<LedgerEnv["env"]> },
+): ReportContext {
+  const caller = env.env;
   const { assets, repoKey: alias, rotateAt } = logAssets(env.cwd, env.assetsPath, caller, true);
   if (assets.has("harnesses")) deferNow("harness overlays");
   const cwd = checkoutRoot(env) ?? env.cwd;

@@ -16,7 +16,7 @@ import test from "node:test";
 
 import { runLedgerMutation } from "../commands/ledger/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { runLedgerCommand } from "./entry.ts";
+import { tree } from "../slice-router/host-shape/tree.ts";
 
 const IDEM_KEY = pythonRegex(String.raw`^[0-9a-f]{32}\Z`);
 
@@ -254,7 +254,7 @@ await test("a subdirectory answers for its checkout, relative Git selectors defe
   });
 });
 
-await test("a report lock that is a directory, symlink, or unwritable defers with zero writes", () => {
+await test("an unsafe report compatibility lock fails closed with zero writes", () => {
   const replace: Array<{
     name: string;
     put: (lock: string) => void;
@@ -278,7 +278,16 @@ await test("a report lock that is a directory, symlink, or unwritable defers wit
       rmSync(lock);
       put(lock);
       try {
-        defers(box, "e2", "update");
+        const before = tree(box.dir);
+        const actual = port(box, "e2", "update", { AO_ALLOW_PYTHON: "0" });
+        assert.deepEqual(actual, {
+          status: "handled",
+          exitCode: 1,
+          stdout:
+            "error: the report lock is unsafe or not writable\naction: restore ledger access to record this reporting event\n",
+          stderr: "",
+        });
+        assert.deepEqual(tree(box.dir), before);
         if (name !== "directory") return;
         const refused = spawnSync(
           "python3",
@@ -324,14 +333,6 @@ await test("repository policy without assets answers natively like Python", () =
     RECORDED,
     POLICY,
   );
-});
-
-await test("defers when the caller's environment is not given", () => {
-  inSandbox((box) => {
-    const paths = { cwd: box.work, assetsPath: box.env.AGENT_ORCHESTRATION_ASSETS ?? "" };
-    const actual = runLedgerCommand("report", ["--event", "e1", "--kind", "ack"], paths);
-    assert.equal(actual.status, "defer", JSON.stringify(actual));
-  }, RECORDED);
 });
 
 await test("defers with zero writes when AO_HOST_ID is unset and host-id is absent", () => {

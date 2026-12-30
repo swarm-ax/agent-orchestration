@@ -5,23 +5,25 @@
  * (`<ledger>.write.lock.sqlite`). A lightweight existence/writable/no-symlink preflight still runs
  * on `<ledger>.reports.lock` until PR 5b removes that compatibility lock file.
  */
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
+import { closeSync, constants, lstatSync, openSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { namedLedger } from "../commands/ledger/log-assets.ts";
 import { ledgerLines, openSegment, suffixesOf } from "../commands/ledger/reader.ts";
 import {
   AppendFailed,
+  LEDGER_LOCK,
   appendLocked,
   appendPreflight,
   ledgerPath,
   readExistingHostIdValue,
 } from "../commands/ledger/store.ts";
+import { deferOnUnsafeLock } from "../commands/shared/lock-db.ts";
 import { finish } from "../commands/shared/result.ts";
 import { parseEntryLine } from "../host/ledger.ts";
-import { markWrite } from "../slice-router/wrote.ts";
+import { markAtomicWrite } from "../slice-router/wrote.ts";
 import { formatReportRow, requireReportVersion } from "./report-row.ts";
-import { deferNow, handled } from "./types.ts";
+import { deferNow, handled, refuse } from "./types.ts";
 
 const LOCK_OPEN =
   constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK;
@@ -203,40 +205,33 @@ function recordedReport(ledger: string, repo: string, event: string): boolean {
   }
 }
 
-/**
- * Preflight `<ledger>.reports.lock` without taking a POSIX `flock`: symlinks, directories,
- * non-regular files and unwritable files defer before any write. Returns true when absent.
- */
-function checkReportsLock(lock: string): boolean {
-  const info = lstatSync(lock, { throwIfNoEntry: false });
-  if (info === undefined) return true;
-  if (!info.isFile()) return deferNow("the report lock needs Python");
-  let fd = -1;
-  let plain = false;
+/** A report lock may have the historical umask, unlike its SQLite writer lock. */
+function reportsLockExists(lock: string): boolean {
   try {
-    fd = openSync(lock, LOCK_OPEN);
-    plain = fstatSync(fd).isFile();
+    return deferOnUnsafeLock(lock, "writable-file");
   } catch {
-    // ELOOP, EISDIR, EACCES, EROFS, ...: defer before any write.
+    return refuseUnsafeReportLock();
   }
-  if (fd >= 0) closeSync(fd);
-  if (!plain) deferNow("the report lock needs Python");
-  return false;
+}
+
+function refuseUnsafeReportLock(): never {
+  return refuse(
+    "restore ledger access to record this reporting event",
+    "error: the report lock is unsafe or not writable",
+  );
 }
 
 function ensureReportsLock(lock: string): void {
   let fd = -1;
   try {
-    markWrite(lock);
-    fd = openSync(lock, LOCK_CREATE, 0o666);
+    markAtomicWrite(lock, () => {
+      fd = openSync(lock, LOCK_CREATE, 0o666);
+    });
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-      checkReportsLock(lock);
-      return;
-    }
-    deferNow("the report lock needs Python");
+    if ((error as NodeJS.ErrnoException).code === "EEXIST" && reportsLockExists(lock)) return;
+    refuseUnsafeReportLock();
   }
-  if (fd >= 0) closeSync(fd);
+  closeSync(fd);
 }
 
 export type ReportWrite = {
@@ -258,7 +253,7 @@ export function recordReport(input: ReportWrite): boolean {
   const { ledger, repo, event, kind, silent, rotateAt, caller, skillVersion } = input;
   const host = readExistingHostIdValue(caller);
   const lock = `${ledger}.reports.lock`;
-  const missingLock = checkReportsLock(lock);
+  const missingLock = !reportsLockExists(lock);
   appendPreflight(ledger);
   const guard = (): void => {
     if (needsRotation(ledger, rotateAt) && rollupSegments(ledger) !== undefined)
@@ -275,6 +270,7 @@ export function recordReport(input: ReportWrite): boolean {
   if (caller.TZ !== undefined && caller.TZ !== "" && caller.TZ !== "UTC" && caller.TZ !== "Etc/UTC")
     deferNow("the time zone needs Python");
   const version = requireReportVersion(skillVersion);
+  deferOnUnsafeLock(ledger + LEDGER_LOCK);
   let seen = false;
   try {
     appendLocked(
