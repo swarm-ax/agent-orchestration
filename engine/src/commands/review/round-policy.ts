@@ -64,10 +64,21 @@ function decoded(key: string, raw: string): Decoded | undefined {
 }
 
 /** `project_options` for one option: its value without the keys it drops, and whether it dropped one. */
-function projected(field: string, option: string, value: PyJson): [PyJson, boolean] {
+function projected(
+  field: string,
+  option: string,
+  value: PyJson,
+  paths?: string[][],
+): [PyJson, boolean] {
   if (!isDict(value)) return [value, false];
-  const keep = (inner: Decoded, known: readonly string[]): [Decoded, boolean] => {
-    const kept = new Map([...inner].filter(([key]) => known.includes(key)));
+  const keep = (inner: Decoded, known: readonly string[], harness?: string): [Decoded, boolean] => {
+    const kept = new Map(
+      [...inner].filter(([key]) => {
+        if (known.includes(key)) return true;
+        paths?.push(harness === undefined ? [field, option, key] : [field, option, harness, key]);
+        return false;
+      }),
+    );
     return [kept, kept.size < inner.size];
   };
   const nested = NESTED[`${field}.${option}`];
@@ -80,11 +91,26 @@ function projected(field: string, option: string, value: PyJson): [PyJson, boole
       result.set(name, options);
       continue;
     }
-    const [kept, lost] = keep(options, ["cross_family_high_risk"]);
+    const [kept, lost] = keep(options, ["cross_family_high_risk"], name);
     dropped ||= lost;
     if (kept.size > 0 || options.size === 0) result.set(name, kept);
   }
   return [result, dropped];
+}
+
+// Python orders tuples by component, then strings by Unicode code point.
+function comparePaths(a: string[], b: string[]): number {
+  for (let i = 0; i < Math.min(a.length, b.length); i++) {
+    const left = a[i] ?? "",
+      right = b[i] ?? "";
+    if (left === right) continue;
+    for (let j = 0; j < Math.min(left.length, right.length); j++) {
+      const diff = (left.codePointAt(j) ?? 0) - (right.codePointAt(j) ?? 0);
+      if (diff !== 0) return diff;
+    }
+    return left.length - right.length;
+  }
+  return a.length - b.length;
 }
 
 /** `_typed_process_field(key, raw)` on a `_PROCESS_MAPS` field: the kept options and whether any key
@@ -98,15 +124,16 @@ export function typed(
   if (value === undefined) return undefined;
   const known = words(PROCESS_MAPS[key]);
   const dropped = [...value.keys()].filter((name) => !known.includes(name));
-  for (const name of dropped.sort()) paths?.push([key, name]);
+  for (const name of dropped) paths?.push([key, name]);
   let unknown = dropped.length > 0;
   const kept = new Map<string, PyJson>();
   for (const [name, item] of Array.from(value)) {
     if (!known.includes(name)) continue;
-    const [option, lost] = projected(key, name, item);
+    const [option, lost] = projected(key, name, item, paths);
     unknown ||= lost;
     kept.set(name, option);
   }
+  paths?.sort(comparePaths);
   return [kept, unknown];
 }
 

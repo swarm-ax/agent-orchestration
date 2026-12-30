@@ -89,7 +89,7 @@ void test("(b) #2104 case 2: legacy numbered identity still defers with 0 git sp
     { cwd, env, home: env.HOME },
   );
   assert.equal(cli.status, "defer", `expected defer on (b), got ${JSON.stringify(cli)}`);
-  assert.equal(cli.reason, "local ref collision");
+  assert.equal(cli.reason, "unported review history");
   assert.deepEqual(gitCalls(), [], `expected 0 git spawns on (b), got ${gitCalls().join(" | ")}`);
   assert.equal(readFileSync(tsLedger, "utf8"), before);
 });

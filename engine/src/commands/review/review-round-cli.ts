@@ -69,7 +69,13 @@ export function runReviewRoundCommand(
           admission,
           onReviewWrite: (repo) => {
             if (parsed.namespace.full !== true) return;
-            const retry = unresolvedRetry(admission.identity, admission.retryRemotes(repo), safe);
+            const retry = unresolvedRetry(
+              admission.identity,
+              admission.retryRemotes(repo),
+              admission.retryClaim,
+              repo,
+              safe,
+            );
             if (retry !== undefined) out.push(retry);
           },
           lockBudget,

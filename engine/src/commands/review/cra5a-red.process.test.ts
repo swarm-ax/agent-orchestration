@@ -396,11 +396,17 @@ for (const ref of [
   "localhost:8080/acme/widget#7",
   "gitea:3000/acme/widget#7",
   "#8",
+  "sub/widget#7",
+  "github.com-acme-widget#7",
+  "gitlab.com-org-sub-widget#7",
+  "custom-name#7",
+  "PR-7",
+  "GITEA:3000/acme/widget#7",
 ]) {
   void test("full retry and identity parity " + ref, (t) => {
     pinUuid(t);
     const host = ref.split("/")[0] ?? "";
-    const port = host.includes(":");
+    const port = host.includes(":") && host !== "GITEA:3000";
     const { cwd } = makeRepo(
       port
         ? { remote: "http://" + host + "/acme/widget.git" }
@@ -409,8 +415,12 @@ for (const ref of [
               remote: "https://gitlab.com/acme/widget.git",
               extraRemotes: [["mirror", "https://github.com/other/widget.git"]],
             }
-          : {},
+          : ["sub/widget#7", "gitlab.com-org-sub-widget#7", "PR-7"].includes(ref)
+            ? { remote: "https://gitlab.com/org/sub/widget.git" }
+            : {},
     );
+    if (ref === "custom-name#7")
+      writeFileSync(join(cwd, "AGENTS.md"), "## Orchestration\n- Repo-name: custom-name\n");
     const { env, assets, tsLedger } = makeBox(
       ref === "#8" ? "preferences:\n  review:\n    max_self_passes: 0\n" : "",
     );

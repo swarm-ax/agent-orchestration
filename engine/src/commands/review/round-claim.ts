@@ -68,11 +68,8 @@ function resolveForge(forge: ForgeRef, fetched: Set<string>, named: boolean): h.
   const port = host.includes(":") && forge.name.split("/").length >= 3;
   if (port) {
     const name = host.toLowerCase() + forge.name.slice(host.length);
-    return ad.forgeIdentity(
-      { ...forge, name },
-      fetched.has(name) ? new Set([name]) : new Set<string>(),
-      false,
-    );
+    if (!fetched.has(name)) return ad.forgeIdentity(forge, new Set<string>(), false);
+    return ad.forgeIdentity({ ...forge, name }, new Set([name]), false);
   }
   return ad.forgeIdentity(forge, fetched, named);
 }

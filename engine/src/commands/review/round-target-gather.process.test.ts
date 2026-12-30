@@ -205,16 +205,13 @@ void test("an invalid target policy uses Python's fallback warning", (t) => {
 });
 
 void test("an unfetched target tip uses Python's warning", (t) => {
-  const out = handledAlike(
-    t,
-    {
-      policy: rules("a.txt"),
-      shape: (repo, tip) => {
-        repo.git("update-ref", "-d", "refs/remotes/origin/main");
-        return [tip, commit(repo, "a.txt", "3\n")];
-      },
+  const out = handledAlike(t, {
+    policy: rules("a.txt"),
+    shape: (repo, tip) => {
+      repo.git("update-ref", "-d", "refs/remotes/origin/main");
+      return [tip, commit(repo, "a.txt", "3\n")];
     },
-  );
+  });
   assert.ok(!out.includes("risk promoted"), out);
   assert.ok(out.includes("target origin/main is not fetched"), out);
 });
@@ -293,7 +290,8 @@ void test("malformed IPv6 review URLs leave parsing to Python", (t) => {
 for (const brief of [false, true]) {
   void test("unknown target option warns on " + (brief ? "brief" : "round"), (t) => {
     const { repo, box, args } = scene(t, {
-      policy: '- Review-options: {"unknown_future_key":1}\n',
+      policy:
+        '- Review-options: {"unknown_future_key":1,"by_harness":{"claude":{"unknown_nested":true}},"aaa":true}\n',
       shape: (r, tip) => [tip, commit(r, "AGENTS.md", "## Orchestration\n- Repo-name: widget\n")],
     });
     const argv = brief
@@ -311,6 +309,7 @@ for (const brief of [false, true]) {
       : [...args, box.tsLedger];
     const py = runPython(repo.cwd, argv, box.env);
     assert.ok(py.stdout.includes("unknown_future_key"), JSON.stringify(py));
+    assert.ok(py.stdout.includes("Review-options.by_harness.claude.unknown_nested"), py.stdout);
     writeFileSync(box.tsLedger, "");
     const result = runReviewRoundCommand(argv, {
       cwd: repo.cwd,

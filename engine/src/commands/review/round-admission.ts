@@ -346,6 +346,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
     admissionHold: admit,
     git,
     identity,
+    retryClaim: ref.forge?.name ?? "",
     retryRemotes: (repo: string) => {
       return scope !== undefined && scope === ad.aliasRepo(repo, aliases)
         ? fetched
