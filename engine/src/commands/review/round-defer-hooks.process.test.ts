@@ -5,7 +5,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { scratch } from "../../../tooling/test-fixtures/review-inputs.fixture.ts";
+import { scratch } from "../../../tooling/process-fixtures/review-inputs.fixture.ts";
 import {
   deferUnsupportedRound,
   ledgerEntries,

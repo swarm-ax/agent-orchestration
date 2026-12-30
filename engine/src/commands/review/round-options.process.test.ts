@@ -14,7 +14,7 @@ import {
   git,
   scratch,
   valueError,
-} from "../../../tooling/test-fixtures/review-inputs.fixture.ts";
+} from "../../../tooling/process-fixtures/review-inputs.fixture.ts";
 import { parseAssets } from "../../core/assets.ts";
 import { compatibility, projectOptions, reviewOptions } from "./entry.ts";
 import { python } from "./turn-harness.process.test.ts";

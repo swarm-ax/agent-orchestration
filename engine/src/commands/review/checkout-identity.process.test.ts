@@ -6,7 +6,7 @@ import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { answer, scratch } from "../../../tooling/test-fixtures/review-inputs.fixture.ts";
+import { answer, scratch } from "../../../tooling/process-fixtures/review-inputs.fixture.ts";
 import { spawnExec } from "../../core/entry.ts";
 import { checkoutGit } from "../../review-pack/hermetic-git.ts";
 import {

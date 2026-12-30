@@ -9,7 +9,7 @@ import { test } from "node:test";
 
 import fc from "fast-check";
 
-import { answer, git, scratch } from "../../../tooling/test-fixtures/review-inputs.fixture.ts";
+import { answer, git, scratch } from "../../../tooling/process-fixtures/review-inputs.fixture.ts";
 import { checkoutGit } from "../../review-pack/hermetic-git.ts";
 import { reviewCheckoutRef, reviewFixCommand } from "./entry.ts";
 import type { FixSpec } from "./entry.ts";
