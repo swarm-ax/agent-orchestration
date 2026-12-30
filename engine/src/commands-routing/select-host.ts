@@ -130,6 +130,20 @@ function loadCheckedAssets(
   return checkedAssets(path, 0, false, project, inputs.read);
 }
 
+/** `--catalog`, else the catalog the assets check merged, else the shipped one. */
+function rankingCatalog(
+  given: string | undefined,
+  assetsPath: string,
+  inputs: SelectInputs,
+  checked: models.Catalog | undefined,
+): models.Catalog {
+  if (given === undefined)
+    return checked ?? models.loadCatalog(skillFile("catalog.yaml"), assetsPath, () => undefined);
+  // The journal vouches for this file as for every other input.
+  inputs.read(given, 1 << 20);
+  return models.loadCatalog(given, assetsPath, (file) => inputs.read(file, 1 << 20));
+}
+
 function read(
   env: RoutingEnv,
   repoDir: string,
@@ -158,12 +172,7 @@ function read(
     !untracked && project === undefined ? watchSelectCheckouts(journal, roots, env) : undefined;
   if (!datedFollowups(assets.get("followups"))) deferNow("an undated follow-up would be written");
   // `check` reads the pinned file unmarked; the loader marks which entries the user vouches for.
-  const catalog =
-    env.catalogPath !== undefined
-      ? models.loadCatalog(env.catalogPath, path, (file) => inputs.read(file, 1 << 20))
-      : (local?.catalog ?? models.loadCatalog(skillFile("catalog.yaml"), path, () => undefined));
-  // The journal vouches for the alternate file as for every other input.
-  if (env.catalogPath !== undefined) inputs.read(env.catalogPath, 1 << 20);
+  const catalog = rankingCatalog(env.catalogPath, path, inputs, local?.catalog);
   const folder = dirname(path);
   const plansDir = env.plansDir ?? join(folder, "plans");
   const plansDefer = watchSelectPlans(journal, plansDir);

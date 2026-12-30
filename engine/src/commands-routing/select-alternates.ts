@@ -6,6 +6,7 @@ import { plainCatalogRules } from "../commands/ops/check-local.ts";
 import { parseYaml, type YamlValue } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { readRegularFile } from "../regular-file.ts";
+export { requirePlainPath } from "./quiet-state.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
 const wholeDecimal = pythonRegex(String.raw`\.0+\Z`);
@@ -13,22 +14,22 @@ const utf8 = new TextDecoder("utf-8", { fatal: true });
 
 type Check = (value: YamlValue) => boolean;
 
-const text: Check = (value) => typeof value === "string" && value !== "";
-const texts: Check = (value) => Array.isArray(value) && value.every(text);
+const word: Check = (value) => typeof value === "string" && value !== "";
+const words: Check = (value) => Array.isArray(value) && value.every(word);
 const scores: Check = (value) =>
   value instanceof Map && [...value.values()].every((score) => typeof score === "number");
 
 // Every field the ranking reads as a type Python would fail on otherwise.
 const FIELDS: ReadonlyMap<string, Check> = new Map([
-  ["id", text],
-  ["name", text],
-  ["family", text],
-  ["rating", text],
-  ["source", text],
-  ["cost", text],
+  ["id", word],
+  ["name", word],
+  ["family", word],
+  ["rating", word],
+  ["source", word],
+  ["cost", word],
   ["scores", scores],
-  ["aliases", texts],
-  ["strengths", texts],
+  ["aliases", words],
+  ["strengths", words],
 ]);
 
 const model: Check = (value) =>

@@ -2,7 +2,6 @@ import { blankPathOption } from "../commands/shared/blank-path.ts";
 import { strip } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { parseFlags, text, usageError, type Flags, type Spec } from "./argv.ts";
-import { alternates } from "./select-alternates.ts";
 import { assetsPresent, requireReadablePolicy } from "./assets-shape.ts";
 import {
   offeredPairs,
@@ -11,8 +10,8 @@ import {
   specialImplementer,
   trackedForm,
 } from "./inputs.ts";
-import { requirePlainPath } from "./quiet-state.ts";
 import { requireRefusalHost } from "./real-host.ts";
+import { alternates, requirePlainPath } from "./select-alternates.ts";
 import { splitSelectArgs, type SelectArgs } from "./select-argv.ts";
 import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
 

@@ -60,8 +60,7 @@ function same(b: Box, args: string[]) {
   resetWrite();
   const before = readFileSync(b.ledger, "utf8");
   const native = runSelect(args, b.env);
-  assert.equal(native.kind, "handled", JSON.stringify(native));
-  if (native.kind !== "handled") throw new Error("deferred");
+  if (native.kind !== "handled") assert.fail(JSON.stringify(native));
   const got = taken(b, before, {
     exit: native.exitCode,
     stdout: native.stdout,
@@ -85,9 +84,14 @@ for (const [role, args] of Object.entries(calls))
     box((b) => {
       const got = same(b, [...args, "--catalog", "alt.yaml"]);
       assert.equal(got.exit, 0, got.stdout);
-      assert.match(got.stdout, /engine-/u);
+      assert.ok(
+        got.stdout.slice(got.stdout.lastIndexOf("action: ")).includes("engine-"),
+        got.stdout,
+      );
       // The shipped catalog rates neither engine, so without the flag another model is picked.
-      if (role !== "reviewer") assert.doesNotMatch(same(b, args).stdout, /(dispatch|launch).*engine-/u);
+      if (role === "reviewer") return;
+      const usual = same(b, args).stdout;
+      assert.ok(!usual.slice(usual.lastIndexOf("action: ")).includes("engine-"), usual);
     });
   });
 
