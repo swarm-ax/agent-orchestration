@@ -532,22 +532,25 @@ for (const event of ["select", "implementation", "complete", "self-review", "rev
   });
 }
 
-void test("a malformed second row holds before the numbered cap advisory", async () => {
-  const { cwd, base, head } = makeRepo();
-  const { assets, tsLedger, env } = makeBox();
-  const ref = "PR-7";
-  const row = { ...cleanRow(ref, base, head, "prior"), repo: "widget" };
-  const seed = JSON.stringify(row) + "\n{bad json\n";
-  const args = ["--cap", "--ref", ref, "--assets", assets, "--ledger", tsLedger, "--now", NOW];
-  writeFileSync(tsLedger, seed);
-  const py = runPython(cwd, args, env);
-  assert.equal(py.rc, 3, py.stdout);
-  assert.ok(
-    py.stdout.startsWith("action: hold review; repair malformed review ledger row"),
-    py.stdout,
-  );
-  writeFileSync(tsLedger, seed);
-  const ts = await native(["review-round", ...args], cwd, env);
-  assert.deepEqual(ts, { exitCode: py.rc, stdout: py.stdout, stderr: "" });
-  assert.equal(readFileSync(tsLedger, "utf8"), seed);
-});
+for (const source of ["header", "origin"]) {
+  void test(`a malformed second row holds before the numbered cap advisory with repo from ${source}`, async () => {
+    const { cwd, base, head } = makeRepo();
+    if (source === "origin") writeFileSync(join(cwd, "AGENTS.md"), "## Orchestration\n");
+    const { assets, tsLedger, env } = makeBox();
+    const ref = "PR-7";
+    const row = { ...cleanRow(ref, base, head, "prior"), repo: "widget" };
+    const seed = JSON.stringify(row) + "\n{bad json\n";
+    const args = ["--cap", "--ref", ref, "--assets", assets, "--ledger", tsLedger, "--now", NOW];
+    writeFileSync(tsLedger, seed);
+    const py = runPython(cwd, args, env);
+    assert.equal(py.rc, 3, py.stdout);
+    assert.ok(
+      py.stdout.startsWith("action: hold review; repair malformed review ledger row"),
+      py.stdout,
+    );
+    writeFileSync(tsLedger, seed);
+    const ts = await native(["review-round", ...args], cwd, env);
+    assert.deepEqual(ts, { exitCode: py.rc, stdout: py.stdout, stderr: "" });
+    assert.equal(readFileSync(tsLedger, "utf8"), seed);
+  });
+}

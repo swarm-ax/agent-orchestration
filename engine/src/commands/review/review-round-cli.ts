@@ -54,8 +54,9 @@ export function runReviewRoundCommand(
         if (deferralReason(error) !== undefined) throw error;
         return { status: "defer", reason: "unsupported review inputs" };
       }
-      const exitCode = runReviewRound(parsed.namespace, (active) =>
-        nodeRoundCapPorts(active, {
+      const execution = { capRan: false };
+      const exitCode = runReviewRound(parsed.namespace, (active) => {
+        const ports = nodeRoundCapPorts(active, {
           admission,
           lockBudget,
           env: ctx.env,
@@ -70,14 +71,18 @@ export function runReviewRoundCommand(
               print,
               { meter: ctx.lockMeter },
             ),
-        }),
-      );
-      if (
-        parsed.namespace.cap === true &&
-        admission.heldRepo === undefined &&
-        admission.capShadow.advisory &&
-        exitCode !== 1
-      )
+        });
+        const { cap } = ports;
+        if (cap === undefined) return ports;
+        return {
+          ...ports,
+          cap: (turn) => {
+            execution.capRan = true;
+            return cap(turn);
+          },
+        };
+      });
+      if (execution.capRan && admission.capShadow.advisory && exitCode !== 1)
         out.unshift(`advisory: ${admission.label} (cap) current=same shadow=unresolved`);
       return {
         status: "handled",
