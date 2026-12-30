@@ -105,9 +105,15 @@ export function optedIn(
   return { assets: loaded.assets, engine: settings.engine, released };
 }
 
-export function routeContext(assets: unknown, env: Env, options: WireOptions): RouteContext {
+export function routeContext(
+  assets: unknown,
+  env: Env,
+  options: WireOptions,
+  globalHarness?: string,
+): RouteContext {
   const { defaultEngine, allowPython, lastPython, selectCapture } = options;
   return {
+    ...(globalHarness === undefined ? {} : { globalHarness }),
     assets,
     env,
     ...(defaultEngine === undefined ? {} : { defaultEngine }),

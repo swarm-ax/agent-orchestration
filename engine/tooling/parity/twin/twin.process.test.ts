@@ -268,7 +268,7 @@ void test("calls of no command orch.py takes never pass the report alone", () =>
     mkdirSync(join(home, ".local", "state", "agent-orchestration"), { recursive: true });
     const timestamp = new Date(Date.now() - 3_600_000).toISOString();
     const calls = [
-      ["--help", home],
+      ["--unknown-option", home],
       ["no-such-command --x", home],
       ["tick --x", join(top, "gone")],
     ].map(([words, cwd]) => {
