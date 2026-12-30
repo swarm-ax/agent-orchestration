@@ -68,11 +68,17 @@ function git(repo: string, args: string[], { tolerated = [], env, input }: GitOp
   return { status, out: result.stdout.trim(), err: result.stderr };
 }
 
-function merge(repo: string, ours: string, pull: T.PullSnapshot, date: string) {
+function merge(
+  repo: string,
+  ours: string,
+  pull: T.PullSnapshot,
+  date: string,
+  sealEnabled = false,
+) {
   const args = ["merge-tree", "--write-tree", "--name-only", "--no-messages", "-z"];
   const tried = git(repo, [...args, ours, pull.headSha], { tolerated: [1] });
   const [tree = "", ...files] = tried.out.split("\0").filter(Boolean);
-  if (tried.status !== 0) return { commit: undefined, files };
+  if (tried.status !== 0) return { commit: undefined, files, invalidMarker: false };
   const identity = ["AUTHOR", "COMMITTER"].flatMap((role): [string, string][] => [
     [`GIT_${role}_NAME`, "ao-land-queue"],
     [`GIT_${role}_EMAIL`, "ao-land-queue@users.noreply.github.com"],
@@ -83,7 +89,10 @@ function merge(repo: string, ours: string, pull: T.PullSnapshot, date: string) {
   const commit = git(repo, commitTree, { env: Object.fromEntries(identity) }).out;
   if (git(repo, ["show", "-s", "--format=%P", commit]).out !== `${ours} ${pull.headSha}`)
     throw new Error(`merge commit for #${pull.number} does not have two parents`);
-  return { commit, files };
+  const invalid = sealEnabled ? invalidMarkerChanges(repo, ours, commit) : [];
+  return invalid.length === 0
+    ? { commit, files, invalidMarker: false }
+    : { commit: undefined, files: invalid, invalidMarker: true };
 }
 
 const MARKERS = "skills/agent-orchestration/engine-changes";
@@ -96,34 +105,77 @@ const INPUTS = [
 ];
 const EMPTY = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
 
-function seal(repo: string, entries: T.BatchEntry[], mergeTip: string, date: string): string {
+function markerRecords(repo: string, commit: string) {
+  const { out } = git(repo, ["ls-tree", "-r", "-z", commit, "--", MARKERS]);
+  return out
+    .split("\0")
+    .filter(Boolean)
+    .map((record) => {
+      const tab = record.indexOf("\t");
+      const path = record.slice(tab + 1);
+      const name = path.slice(MARKERS.length + 1);
+      const valid =
+        path.startsWith(`${MARKERS}/`) &&
+        /^[0-9a-f]{12,64}$/u.test(name) &&
+        record.slice(0, tab) === `100644 blob ${EMPTY}`;
+      return { path, valid };
+    });
+}
+
+function invalidMarkerChanges(repo: string, parent: string, commit: string): string[] {
+  const { out } = git(repo, [
+    "diff",
+    "--no-renames",
+    "--diff-filter=AMT",
+    "--name-only",
+    "-z",
+    parent,
+    commit,
+    "--",
+    MARKERS,
+  ]);
+  if (out === "") return [];
+  const changed = new Set(out.split("\0"));
+  return markerRecords(repo, commit)
+    .filter(({ path, valid }) => !valid && changed.has(path))
+    .map(({ path }) => path);
+}
+
+function seal(
+  repo: string,
+  entries: T.BatchEntry[],
+  mergeTip: string,
+  date: string,
+  notes: string[],
+): string {
   const touches = entries.some(
     ({ commitSha }) =>
       git(repo, ["diff", "--name-only", `${commitSha}^1`, commitSha, "--", ...INPUTS]).out !== "",
   );
   if (!touches) return mergeTip;
+  const records = markerRecords(repo, mergeTip);
+  const invalid = records.find(({ valid }) => !valid);
+  if (invalid !== undefined) {
+    notes.push(
+      `Seal skipped for existing invalid marker ${JSON.stringify(invalid.path)}.\naction: remove or correct that path in a PR.`,
+    );
+    return mergeTip;
+  }
   let hash: string;
   try {
     hash = candidateSourceHash(repo, mergeTip);
   } catch (error) {
-    // Let validation and bisection identify a pull whose sources cannot be hashed.
-    if (error instanceof CandidateDefect) return mergeTip;
-    throw error;
+    const action =
+      error instanceof CandidateDefect
+        ? "fix the reported source in the affected PR and requeue it."
+        : "run pnpm -C engine install --frozen-lockfile --ignore-scripts and check the error before retrying with sealing.";
+    notes.push(
+      `Seal skipped for ${entries.map(({ number }) => `#${number}`).join(", ")}: ${String(error)}\naction: ${action}`,
+    );
+    return mergeTip;
   }
   const expected = `${MARKERS}/${hash}`;
-  const listed = git(repo, ["ls-tree", "-r", "-z", mergeTip, "--", MARKERS]).out;
-  const records = listed.split("\0").filter(Boolean);
-  const paths = records.map((record) => {
-    const match =
-      /^100644 blob ([0-9a-f]{40})\t(skills\/agent-orchestration\/engine-changes\/[0-9a-f]{12,64})$/u.exec(
-        record,
-      );
-    if (!match || match[1] !== EMPTY)
-      throw new Error(
-        `invalid engine marker in ${mergeTip}: remove non-empty or invalid files from ${MARKERS}`,
-      );
-    return match[2] ?? "";
-  });
+  const paths = records.map(({ path }) => path);
   if (paths.length === 1 && paths[0] === expected) return mergeTip;
   const dir = mkdtempSync(join(tmpdir(), "ao-seal-"));
   const env: NodeJS.ProcessEnv = { GIT_INDEX_FILE: join(dir, "index") };
@@ -161,6 +213,18 @@ function classifyConflict(
   merged: ReturnType<typeof merge>,
   mergeAlone: (item: T.AdmittedPull) => ReturnType<typeof merge> | undefined,
 ): { conflict: T.ConflictAction; failed: "eject" | "defer" } {
+  if (merged.invalidMarker) {
+    return {
+      conflict: {
+        number: item.pull.number,
+        action: "eject",
+        reason:
+          "invalid engine marker. action: remove the listed files or replace them with empty regular hash markers",
+        files: merged.files,
+      },
+      failed: "eject",
+    };
+  }
   const alone = carrier ? undefined : mergeAlone(item);
   const eject = alone !== undefined && alone.commit === undefined;
   const failed = eject ? "eject" : "defer";
@@ -175,9 +239,10 @@ export function planBatch(
   input: Record<"repo" | "baseSha", string> & {
     pulls: readonly T.PullSnapshot[];
     config?: T.QueueConfig;
+    sealEnabled?: boolean;
   },
 ): T.PlannedBatch {
-  const { repo, baseSha, pulls, config = DEFAULT_CONFIG } = input;
+  const { repo, baseSha, pulls, config = DEFAULT_CONFIG, sealEnabled = false } = input;
   if (!/^[0-9a-f]{40}$/u.test(baseSha)) throw new Error(`invalid base sha: ${baseSha}`);
   if (git(repo, ["rev-parse", "--is-shallow-repository"]).out !== "false")
     throw new Error("land queue planning needs full history, not a shallow clone");
@@ -192,7 +257,7 @@ export function planBatch(
   let tipSha = baseSha;
   const entries: T.BatchEntry[] = [];
   const conflicts: T.ConflictAction[] = [];
-  const none = { commit: undefined, files: [] };
+  const none = { commit: undefined, files: [], invalidMarker: false };
   const mergeAlone = (item: T.AdmittedPull): ReturnType<typeof merge> | undefined => {
     const parent = byNumber.get(item.parent ?? 0);
     const below = parent === undefined ? baseSha : mergeAlone(parent)?.commit;
@@ -215,7 +280,7 @@ export function planBatch(
       const carrier = entries.find(
         ({ commitSha }) => git(repo, ["merge-base", headSha, commitSha]).out === headSha,
       );
-      const merged = carrier ? none : merge(repo, tipSha, item.pull, date);
+      const merged = carrier ? none : merge(repo, tipSha, item.pull, date, sealEnabled);
       if (merged.commit !== undefined) {
         tipSha = merged.commit;
         entries.push({ number, headSha, commitSha: tipSha });
@@ -234,13 +299,15 @@ export function planBatch(
   const overCap = [...byNumber.keys()].filter((n) => !tried.has(n) && !skipped.has(n));
   const stillWaiting = waiting.filter((item) => !skipped.has(item.number));
   const mergeTipSha = tipSha;
-  tipSha = seal(repo, entries, mergeTipSha, date);
+  const notes: string[] = [];
+  if (sealEnabled) tipSha = seal(repo, entries, mergeTipSha, date, notes);
   return {
     baseSha,
     tipSha,
     mergeTipSha,
     entries,
     conflicts,
+    notes,
     overCap,
     waiting: stillWaiting,
     ejected,

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 
@@ -62,7 +62,8 @@ function fixture(t: TestContext) {
       queuedAt: number,
     };
   };
-  const plan = (pulls: PullSnapshot[]) => planBatch({ repo, baseSha: base, pulls });
+  const plan = (pulls: PullSnapshot[]) =>
+    planBatch({ repo, baseSha: base, pulls, sealEnabled: true });
   return { repo, git, write, base, pull, plan };
 }
 
@@ -143,4 +144,59 @@ void test("does not seal a non-engine batch", (t) => {
   const f = fixture(t);
   const batch = f.plan([f.pull(1, () => f.write("README.md", "hello\n"))]);
   assert.equal(batch.tipSha, batch.mergeTipSha);
+});
+
+void test("default planning keeps the merge chain even when the seal parser is unavailable", (t) => {
+  const f = fixture(t);
+  const a = f.pull(1, () => f.write("engine/src/native.ts", "export const value = 1;\n"));
+  const copy = mkdtempSync(join(f.repo, ".git", "isolated-tooling-"));
+  cpSync(resolve(import.meta.dirname, ".."), join(copy, "tooling"), { recursive: true });
+  const planner = join(copy, "tooling", "land-queue", "planner.ts");
+  const script = `
+    const { planBatch } = await import(process.argv[1]);
+    const input = JSON.parse(process.argv[2]);
+    const off = planBatch(input);
+    const on = planBatch({ ...input, sealEnabled: true });
+    console.log(JSON.stringify({ off, on }));
+  `;
+  const input = { repo: f.repo, baseSha: f.base, pulls: [a] };
+  const output = execFileSync(
+    process.execPath,
+    ["--input-type=module", "--eval", script, planner, JSON.stringify(input)],
+    { encoding: "utf8", timeout: 10_000 },
+  );
+  const { off, on } = JSON.parse(output) as Record<"off" | "on", ReturnType<typeof planBatch>>;
+  assert.equal(off.tipSha, off.mergeTipSha);
+  assert.equal(off.entries.length, 1);
+  assert.deepEqual(off.notes, []);
+  assert.equal(on.tipSha, off.tipSha);
+  assert.deepEqual(on.entries, off.entries);
+  assert.match(
+    on.notes.join("\n"),
+    /Seal skipped for #1: .*node_modules[^\n]*\naction: run pnpm -C engine install/u,
+  );
+});
+
+void test("validates each merge in an unsealed batch that changes the hash rules", (t) => {
+  const f = fixture(t);
+  const a = f.pull(1, () => {
+    f.write("engine/src/native.ts", "export const value = 1;\n");
+    f.write("engine/tooling/engine-source-hash.ts", "// changed rules\n");
+    rmSync(join(f.repo, markerDir), { recursive: true });
+    f.write(`${markerDir}/${"b".repeat(64)}`, "");
+  });
+  const b = f.pull(2, () => f.write("engine/tooling/cross/fixture.json", "{}\n"));
+  const batch = planBatch({ repo: f.repo, baseSha: f.base, pulls: [a, b] });
+  const result = runEngineMarker(f.repo, {
+    check: true,
+    mergeGroup: true,
+    baseRef: f.base,
+    headRef: batch.tipSha,
+  });
+  assert.equal(batch.tipSha, batch.mergeTipSha);
+  assert.equal(result.exitCode, 1);
+  assert.match(
+    result.output,
+    new RegExp(`merge ${batch.tipSha.slice(0, 12)} changes the engine`, "u"),
+  );
 });
