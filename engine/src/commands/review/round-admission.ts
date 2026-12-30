@@ -291,7 +291,7 @@ function history(
     );
   const capShadow = numbered.snapshot();
   const admissionHold = (repo: string, names: io.History) => {
-    if (capShadow.rounds > 0 && a.cap !== true) return unported();
+    if (capShadow.prior && a.cap !== true) return unported();
     if (projects.onlyDisjoint(repo, names)) return hold;
     if (w.localPr.test(ref.raw)) return unported();
     return h.defer("cross-project ref requires Python admission");
