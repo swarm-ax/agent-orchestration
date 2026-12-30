@@ -72,9 +72,10 @@ function refuseAssets(reason: string): never {
   return refuse("restore a readable, valid assets.yaml and rerun retro-check", reason);
 }
 
+// The parsed text no longer shows whether it was quoted, so Python decides these.
 function rejectBlockedKey(key: string): void {
   if (key.length > 0 && FLOW_OR_QUOTE_START.has(key[0] ?? ""))
-    refuseAssets("assets YAML has unclosed quote or flow token");
+    deferNow("assets YAML has unclosed quote or flow token");
   if (BLOCKED_ASSET_KEYS.has(key) || key.startsWith("retro.") || key.startsWith("evidence."))
     deferNow("assets configures retro, evidence, or repos");
 }
@@ -102,7 +103,7 @@ function rejectBlockedAssetKeys(
   const lowerRepo = repo.toLowerCase();
   if (typeof value === "string") {
     if (value.length > 0 && FLOW_OR_QUOTE_START.has(value[0] ?? ""))
-      refuseAssets("assets YAML has unclosed quote or flow token");
+      deferNow("assets YAML has unclosed quote or flow token");
     return;
   }
   if (value instanceof Map) {

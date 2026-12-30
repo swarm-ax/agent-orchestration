@@ -978,10 +978,6 @@ void test("F6 (r2): malformed flow YAML and invalid UTF-8 assets are refused wit
 
     const cases: { name: string; content: string | Buffer }[] = [
       { name: "unclosed flow mapping with retro", content: "preferences: [retro: true\n" },
-      {
-        name: "F6a: apostrophe followed by unterminated single quote",
-        content: "label: Bob's note\nother: 'unterminated\n",
-      },
       { name: "invalid UTF-8 bytes", content: Buffer.from([0x76, 0x3a, 0x20, 0xff, 0x0a]) },
     ];
     for (const c of cases) {
@@ -1079,6 +1075,8 @@ void test("F5, F6, F7, F8, F9 regressions", () => {
     // F6: quoted/spaced retro keys, repo_aliases, and repos all defer
     for (const yaml of [
       '"retro": {}\n',
+      'note: "[info] hello"\n',
+      "label: Bob's note\nother: 'unterminated\n",
       "retro : {}\n",
       "repo_aliases:\n  /path/to/orchard: grove\n",
       "repos:\n  /path/to/orchard: grove\n",
