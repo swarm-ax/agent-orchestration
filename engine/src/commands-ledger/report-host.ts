@@ -65,9 +65,8 @@ function repoKey(raw: string): string {
   let end = s.length;
   while (end > 0 && (s[end - 1] === "/" || s[end - 1] === "\\")) end -= 1;
   const trimmed = s.slice(0, end);
-  if (trimmed.includes("\\")) deferNow("backslash repository path needs Python");
   const normalized = posix.normalize(trimmed);
-  const last = normalized.split("/").at(-1) ?? "";
+  const last = normalized.split(/[\\/]/).at(-1) ?? "";
   return last === "" ? "unknown" : last;
 }
 

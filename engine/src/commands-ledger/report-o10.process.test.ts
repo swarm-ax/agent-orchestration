@@ -162,6 +162,29 @@ function compareLedgerSnapshots(
   }
 }
 
+await test("NP-3: a backslash in an origin path identifies its final repository component", () => {
+  const args = ["--event", "ev1", "--kind", "ack"];
+  const opts = { origin: "git@forge.example:team\\omega.git", workName: "work" };
+  let python!: ReturnType<typeof runPython>;
+  let pythonRow!: Record<string, unknown>;
+  withFixture(opts, (box) => {
+    python = runPython(box, args);
+    pythonRow = normalizeRow(lastRow(box.ledger));
+  });
+  withFixture(opts, (box) => {
+    const native = runNative(box, args);
+    assert.equal(native.status, "handled", JSON.stringify(native));
+    assert.equal(native.exitCode, 0);
+    assert.equal(native.stdout, "action: none\n");
+    assert.deepEqual(
+      [native.exitCode, native.stdout, native.stderr],
+      [python.status, python.stdout, python.stderr],
+    );
+    assert.equal(lastRow(box.ledger).repo, "omega");
+    assert.deepEqual(normalizeRow(lastRow(box.ledger)), pythonRow);
+  });
+});
+
 await test("O10: invalid Owner-language and Report-acks policy values fall back cleanly", () => {
   withFixture(
     {
