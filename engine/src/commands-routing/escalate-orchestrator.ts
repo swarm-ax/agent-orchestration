@@ -36,9 +36,10 @@ function ladderPolicy(host: EscalationHost, call: Escalation) {
   const ladder = preference(host.assets, "orchestrator.ladder");
   let tier = tiers[Number(call.coordination)] ?? "";
   if (configured instanceof Map) {
-    for (const [key, value] of Array.from(configured))
+    configured.forEach((value, key) => {
       if (strip(key) === call.coordination && typeof value === "string" && tiers.includes(value))
         tier = value;
+    });
   }
   const ladderCap = typeof cap === "string" && EFFORTS.slice(0, 4).includes(cap) ? cap : "high";
   const floor = models.tierFloors(host.assets).get(tier);
