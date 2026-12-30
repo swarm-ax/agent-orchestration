@@ -520,7 +520,6 @@ providers:
   {
     name: "--help",
     flags: ["--help"],
-    defer: "flag needs argparse",
   },
   {
     name: "--pacing",
@@ -654,13 +653,11 @@ providers:
     name: "argparse option error",
     flags: [...check, "--risk", "invalid"],
     code: 2,
-    defer: "invalid choice",
   },
   {
     name: "argparse exclusivity",
     flags: [...check, "--models"],
     code: 2,
-    defer: "flag needs argparse",
   },
   {
     name: "invalid clock",
@@ -752,7 +749,7 @@ for (const item of cases) {
   });
 }
 
-await test("history calibration defers before opening files for unsupported options", () => {
+await test("history calibration diagnoses before opening files for unsupported options", () => {
   const cwd = join(tmpdir(), "history-calibration-missing");
   const assetsPath = join(cwd, "assets.yaml");
   const env = { AO_LEDGER_CACHE: "0" };
@@ -762,7 +759,13 @@ await test("history calibration defers before opening files for unsupported opti
       assetsPath,
       env,
     }),
-    { status: "defer", reason: "invalid choice" },
+    {
+      status: "handled",
+      exitCode: 2,
+      stdout: "",
+      stderr:
+        "usage: orch.py history [options] [--ledger FILE]\norch.py history: error: argument --risk: invalid choice: 'invalid'; valid values: low|medium|high\n",
+    },
   );
 });
 

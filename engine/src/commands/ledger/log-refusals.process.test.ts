@@ -50,6 +50,7 @@ const cases: Case[] = [
       "--nope",
     ],
   ]),
+  c("suggests the corrected outcome", [["log", "--outcome", "okk"]]),
   // argparse refusals, checked value by value
   ...[
     ["--risk", "extreme"],
@@ -146,7 +147,7 @@ await test("defers name their reason", () => {
     const result = runLedgerMutation("log", argv, env);
     return result.status === "defer" ? result.reason : "handled";
   };
-  assert.equal(reason("--outcome", "okk"), "argparse suggests a command with the script path");
+
   assert.equal(reason("--ref", "pr 12"), "--ref needs Python");
 });
 

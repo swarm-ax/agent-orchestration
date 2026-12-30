@@ -310,19 +310,20 @@ for (const args of [
   [...P, "--reason", "r", "--now", "2026-01-01"],
   [...P, "--reason", "r", "--full"],
   [...P, "--reason", "r", "--available", "x"],
+  [...P, "--plan", "q", "--reason", "r"],
+])
+  cases.push(pause(`unsupported ${JSON.stringify(args)}`, args, { defers: true }));
+for (const args of [
   [...P, "--reason", "r", "--harness", "codex"],
   ["--pla", "p.md", "--reason", "r"],
   [...P, "--reason", "r", "extra"],
   [...P, "--reason", "-r"],
-  [...P, "--plan", "q", "--reason", "r"],
   ["--plan"],
   ["--help"],
 ])
-  cases.push(pause(`flags ${JSON.stringify(args)}`, args, { defers: true }));
-for (const args of [
-  [...P, "--reason", "r"],
-  [...P, "--plans-dir", "d"],
-])
+  cases.push(pause(`flags ${JSON.stringify(args)}`, args));
+cases.push(resume("unknown reason", [...P, "--reason", "r"]));
+for (const args of [[...P, "--plans-dir", "d"]])
   cases.push(resume(`flags ${JSON.stringify(args)}`, args, { defers: true }));
 for (const args of [
   ["reopen"],

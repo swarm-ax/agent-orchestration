@@ -473,16 +473,19 @@ const cases: Case[] = [
   d("a non-ASCII value", [sel({ model: "caf\u00e9" })]),
   d("a control character in a value", [sel({ model: "a\tb" })]),
   d("an empty value", [sel({ model: "" })]),
-  d("a value starting with a dash", [sel({ model: "-x" })]),
+  c("a value starting with a dash", [sel({ model: "-x" })]),
   c("a repeated flag", [sel({}, "--model", "again")]),
-  d("an abbreviated flag", [["log", "--rep", "r"]]),
-  d("a prototype name as a flag", [sel({}, "--__proto__", "x")]),
-  d("a constructor flag", [sel({}, "--constructor", "x")]),
-  d("a positional", [sel({}, "extra")]),
+  c("an abbreviated flag", [["log", "--rep", "r"]]),
+  c("a prototype name as a flag", [sel({}, "--__proto__", "x")]),
+  c("a constructor flag", [sel({}, "--constructor", "x")]),
+  c("a positional", [sel({}, "extra")]),
+  ...["--dry-run", "--json", "--surface-rule r"].map((flags) =>
+    c(`invalid ${flags}`, [sel({}, ...flags.split(" "))]),
+  ),
   ...[
-    "--assets a.yaml|--dry-run|--idempotency-key k",
-    "--rubric size=1|--service-tier fast|--surface-rule r",
-    "--failure-stage dispatch|--handback|--json",
+    "--assets a.yaml|--idempotency-key k",
+    "--rubric size=1|--service-tier fast",
+    "--failure-stage dispatch|--handback",
   ]
     .flatMap((group) => group.split("|"))
     .map((flags) => d(`unsupported ${flags.split(" ")[0]}`, [sel({}, ...flags.split(" "))])),
@@ -500,7 +503,8 @@ const cases: Case[] = [
   ...[".hidden", "a b", "a".repeat(81), ".."].map((repo) =>
     c(`repository ${JSON.stringify(repo)}`, [sel({ repo })]),
   ),
-  ...["-r", "r\n"].map((repo) => d(`repository ${JSON.stringify(repo)}`, [sel({ repo })])),
+  c("dash-led repo", [sel({ repo: "-r" })]),
+  ...["r\n"].map((repo) => d(`repository ${JSON.stringify(repo)}`, [sel({ repo })])),
   ...["-1", "+1", "01", "1234567890", " 1"].map((count) =>
     d(`findings ${JSON.stringify(count)}`, [sel({ findings: count })]),
   ),
@@ -567,19 +571,20 @@ await test("a row without --now carries the local clock like the oracle", () => 
   }
 });
 
-await test("the dispatcher answers the six ledger commands and defers every other command", () => {
+await runCases(
+  ["log", "history", "report", "ledger-check", "handback", "digest"].map((command) =>
+    c(`dispatcher diagnoses unknown flags for ${command}`, [[command, "--no-such-flag"]]),
+  ),
+);
+
+await test("the dispatcher defers other commands and invalid skill versions", () => {
   const input = (env: Record<string, string>): LedgerMutationEnv => ({
     cwd: tmpdir(),
     assetsPath: join(tmpdir(), "no-such-dir", "assets.yaml"),
     env,
     skillVersion,
   });
-  for (const command of ["log", "history", "report", "ledger-check", "handback", "digest", "plan"])
-    assert.equal(
-      runLedgerMutation(command, ["--no-such-flag"], input({})).status,
-      "defer",
-      command,
-    );
+  assert.equal(runLedgerMutation("plan", ["--no-such-flag"], input({})).status, "defer");
   const bad = { ...input({}), skillVersion: "v1" };
   assert.equal(runLedgerMutation("log", sel().slice(1), bad).status, "defer");
 });

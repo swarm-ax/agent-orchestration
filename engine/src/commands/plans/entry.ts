@@ -1,6 +1,6 @@
-import { helpText } from "../shared/help.ts";
-import type { CommandResult } from "../shared/result.ts";
-import { guarded } from "../shared/result.ts";
+import { opaqueArgument, utf8Io } from "../../host/text.ts";
+import { validateSyntax } from "../shared/argv.ts";
+import { guarded, type CommandResult } from "../shared/result.ts";
 import { runPlansHold } from "./hold.ts";
 import { runHandoff } from "./item-handoff.ts";
 import { runLifecycle } from "./item-lifecycle.ts";
@@ -20,10 +20,17 @@ export const runPlansResume = (argv: readonly string[], env: PlansEnv): CommandR
 
 /** `item ready|handoff <plan>` read a plan's queue (`item-ready.ts`, `item-handoff.ts`); every other `item` form edits a row (`item.ts`). */
 export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandResult {
-  // argparse prints the help once it reaches the flag: plain words around it change nothing.
-  const flags = argv.filter((token) => token.startsWith("-"));
-  const help = helpText("item", flags, env.env);
-  if (help !== undefined) return { status: "handled", exitCode: 0, stdout: help, stderr: "" };
+  return guarded(() => {
+    for (const arg of argv) opaqueArgument(arg, env.env);
+    utf8Io(env.env);
+    const parsed = validateSyntax("item", argv, env.env);
+    const result = runMode(parsed.safe, env);
+    if (result.status === "handled") result.stderr = parsed.advisory + result.stderr;
+    return result;
+  });
+}
+
+function runMode(argv: readonly string[], env: PlansEnv): CommandResult {
   const [name, plan, ...rest] = argv;
   const read =
     name === "ready"

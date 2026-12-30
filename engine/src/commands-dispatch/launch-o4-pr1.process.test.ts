@@ -365,7 +365,7 @@ for (const home of ["~/quota", "./quota"]) {
 
 for (const flag of ["--out", "--paths"]) {
   for (const value of [" ", "\t"]) {
-    await test(`${flag} delegates Python's whitespace-only path diagnostic for ${JSON.stringify(value)}`, (t) => {
+    await test(`${flag} matches Python's whitespace-only path diagnostic for ${JSON.stringify(value)}`, (t) => {
       const ctx = box(t, SPEC);
       const before = tree(ctx.cwd, true);
       const args = ["task.launch.yaml", ...NOW, flag, value];
@@ -373,8 +373,10 @@ for (const flag of ["--out", "--paths"]) {
       assert.equal(py.status, 1, py.stdout + py.stderr);
       assert.ok(py.stdout.includes(`error: ${flag} requires a non-empty path`));
       assert.deepEqual(runLaunch(args, ctx), {
-        status: "defer",
-        reason: "flag value needs argparse",
+        status: "handled",
+        exitCode: py.status,
+        stdout: py.stdout,
+        stderr: py.stderr,
       });
       assert.deepEqual(tree(ctx.cwd, true), before);
     });

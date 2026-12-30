@@ -7,9 +7,9 @@ import { logRetroStart } from "../retro/start.ts";
  */
 import { blankPathOption } from "../shared/blank-path.ts";
 import { guarded, type CommandResult } from "../shared/result.ts";
+import { usageBeforeConfig } from "../shared/usage-order.ts";
 import { forgeRef } from "./forge-ref.ts";
 import { isIssueUrl } from "./friction.ts";
-import { argparseRefusal } from "./log-refusals.ts";
 import { runLogMutation, type LedgerMutationEnv } from "./log.ts";
 
 export type { LedgerMutationEnv } from "./log.ts";
@@ -25,8 +25,10 @@ export function runLedgerMutation(
   )
     return { status: "defer", reason: "blank path needs Python" };
   // Python strips URL credentials from `--ref` and says so on stderr. Admit only known URL forms.
-  if (command === "log" && argv.some(isForeignUrl))
-    return { status: "defer", reason: "URL text needs Python" };
+  if (command === "log" && argv.some(isForeignUrl)) {
+    const usage = usageBeforeConfig(command, argv, env.env, env.cwd, env.assetsPath);
+    return usage ?? { status: "defer", reason: "URL text needs Python" };
+  }
   const first = runLedgerCommand(command, argv, {
     cwd: env.cwd,
     assetsPath: env.assetsPath,
@@ -34,11 +36,7 @@ export function runLedgerMutation(
     skillVersion: env.skillVersion,
   });
   if (command !== "log" || first.status !== "defer") return first;
-  return guarded(
-    () =>
-      argparseRefusal(argv, env.env) ??
-      (isRetro(argv) ? logRetroStart(argv, env) : runLogMutation(argv, env)),
-  );
+  return guarded(() => (isRetro(argv) ? logRetroStart(argv, env) : runLogMutation(argv, env)));
 }
 
 /** A URL outside a recognized `--ref` or `--issue` spelling. */

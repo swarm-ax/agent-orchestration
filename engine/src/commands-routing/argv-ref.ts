@@ -1,9 +1,9 @@
-import { stripUrlCredentials } from "../plan-catalog/ref-credentials.ts";
+import { stripRefListCredentials, stripUrlCredentials } from "../plan-catalog/ref-credentials.ts";
 import type { CommandOptions } from "./argv-options.ts";
 
 const REF_ADVISORY = "advisory: removed URL credentials or forge query/fragment from --ref\n";
 
-function isRefFlag(flag: string, meta: CommandOptions | undefined): boolean {
+function isRefFlag(flag: string, meta: Pick<CommandOptions, "ordered"> | undefined): boolean {
   if (!flag.startsWith("--r")) return false;
   if (flag === "--ref") return true;
   if (meta?.ordered.includes(flag) === true) return false;
@@ -12,9 +12,10 @@ function isRefFlag(flag: string, meta: CommandOptions | undefined): boolean {
 }
 
 export function sanitizeRefArgs(
-  meta: CommandOptions | undefined,
+  meta: Pick<CommandOptions, "ordered"> | undefined,
   argv: readonly string[],
   invalid: () => never,
+  list = false,
 ): { argv: string[]; advisory: string } {
   const out = [...argv];
   let advisory = "";
@@ -36,7 +37,7 @@ export function sanitizeRefArgs(
     }
     let safe: string;
     try {
-      safe = stripUrlCredentials(value);
+      safe = list ? stripRefListCredentials(value, () => {}) : stripUrlCredentials(value);
     } catch {
       invalid();
     }

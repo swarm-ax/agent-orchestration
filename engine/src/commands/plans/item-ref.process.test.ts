@@ -62,11 +62,7 @@ await runCases([
   ref("on a blocked row", "https://github.com/o/r/pull/5#x", ["--state", "blocked"], {
     files: { "p.md": plan([row("a", "First")], ["Owner thread: t-1", "Repo: o/r"]) },
   }),
-  // urlsplit checks a bracketed or non-ASCII host; the port does not model those checks.
-  ref("with an unclosed IPv6 host defers", "https://[::1/x", DONE, {
-    defers: true,
-    reason: "--ref URL needs argparse",
-  }),
+  ref("with an unclosed IPv6 host", "https://[::1/x", DONE),
   ref("with a non-ASCII host defers", "https://u:p@ex\u00e4mple.com/x", DONE, {
     defers: true,
     reason: "--ref URL needs argparse",

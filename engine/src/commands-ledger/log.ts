@@ -40,18 +40,8 @@ const NEEDS: Readonly<Record<string, readonly string[]>> = {
 export function runLog(argv: readonly string[], env: LedgerEnv): LedgerCommandResult {
   const help = helpText("log", argv, env.env);
   if (help !== undefined) return { status: "handled", exitCode: 0, stdout: help, stderr: "" };
-  if (argv.includes("--full") && (argv.includes("--help") || argv.includes("-h"))) {
-    const pre = usageBeforeConfig(
-      "log",
-      argv,
-      env.env ?? {},
-      env.cwd,
-      env.assetsPath,
-      undefined,
-      true,
-    );
-    if (pre !== undefined) return pre;
-  }
+  const pre = usageBeforeConfig("log", argv, env.env ?? {}, env.cwd, env.assetsPath);
+  if (pre !== undefined) return pre;
   return guarded(() => {
     const flags = parseFlags(LOG, argv);
     const event = text(flags, "--event") || "select";

@@ -1,4 +1,4 @@
-import { parseFlagsWith, type Spec } from "../shared/argv.ts";
+import { parseArgsWith, type ArgsSpec } from "../shared/argv.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { runKey } from "../shared/run-id.ts";
 import {
@@ -32,12 +32,12 @@ import {
   type Row,
 } from "./table.ts";
 
-const SPEC: Spec = {
+const SPEC: ArgsSpec = {
   command: "item",
   valued: { "--complete-event": null, "--thread": null, "--state": null, "--now": null },
   switches: [],
   required: [],
-  // `--thread` is `action="append"` in Python argparse, so it must not use `lastWins`.
+  repeat: ["--thread"],
   lastWins: ["--complete-event", "--state", "--now"],
 };
 type Event = { item: string; thread: string; step: string; target: string; key: string };
@@ -180,8 +180,9 @@ export function completeEvent(
   item: string,
   rest: readonly string[],
 ): CommandResult {
-  const flags = parseFlagsWith(m.argumentRules(env), SPEC, rest);
-  const step = runKey(flags.get("--complete-event"));
+  const { flags, repeated } = parseArgsWith(m.argumentRules(env), SPEC, rest);
+  const step =
+    repeated.get("--thread")?.length === 1 ? runKey(flags.get("--complete-event")) : undefined;
   const thread = flags.get("--thread");
   const state = flags.get("--state");
   const host = m.itemHost(env);

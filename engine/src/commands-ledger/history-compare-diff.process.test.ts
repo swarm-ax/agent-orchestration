@@ -195,7 +195,7 @@ for (const [name, selector, rows, flags = [], code = 0] of cases)
     });
   });
 
-await test("history comparison leaves argparse choices and their errors to Python", () => {
+await test("history comparison matches argparse choice errors", () => {
   inBox(shared, (cwd, env) => {
     for (const [flag, value] of [
       ["--complexity", "small"],
@@ -208,8 +208,13 @@ await test("history comparison leaves argparse choices and their errors to Pytho
         assetsPath: env.AGENT_ORCHESTRATION_ASSETS ?? "",
         env,
       });
-      assert.equal(result.status, "defer");
       const expected = oracle(cwd, env, args);
+      assert.deepEqual(result, {
+        status: "handled",
+        exitCode: expected.status,
+        stdout: expected.stdout,
+        stderr: expected.stderr,
+      });
       assert.equal(expected.status, 2);
       assert.equal(expected.stdout, "");
       assert.ok(expected.stderr.includes(`argument ${flag}: invalid choice: '${value}'`));

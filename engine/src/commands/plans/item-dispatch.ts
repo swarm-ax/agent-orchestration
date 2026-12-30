@@ -1,4 +1,4 @@
-import { parseFlagsWith, type Spec } from "../shared/argv.ts";
+import { parseArgsWith, type ArgsSpec } from "../shared/argv.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { dump, receipts, transition } from "./completion-receipts.ts";
 import {
@@ -35,7 +35,7 @@ import { holdOf, pauseScope, pendingRequests, readRecords } from "./records.ts";
 export { retireDispatches } from "./completion-receipts.ts";
 export { completeEvent } from "./item-complete.ts";
 
-const SPEC: Spec = {
+const SPEC: ArgsSpec = {
   command: "item",
   valued: {
     "--dispatch": null,
@@ -49,7 +49,7 @@ const SPEC: Spec = {
   },
   switches: ["--abandon-dispatch"],
   required: [],
-  // `--thread` is `action="append"` in Python argparse, so it must not use `lastWins`.
+  repeat: ["--thread"],
   lastWins: [
     "--dispatch",
     "--now",
@@ -297,7 +297,7 @@ export function reserveDispatch(
 ): CommandResult {
   try {
     const env = { ...input, assetsPath: resolve(input.cwd, input.assetsPath) };
-    const flags = parseFlagsWith(m.argumentRules(env), SPEC, rest);
+    const { flags, repeated } = parseArgsWith(m.argumentRules(env), SPEC, rest);
     const step = flags.get("--dispatch");
     if (typeof step !== "string" || !STEP.test(step) || !m.ITEM_ID.test(item))
       return deferNow("flag needs argparse");
@@ -305,6 +305,13 @@ export function reserveDispatch(
     const nowRaw = flags.get("--now");
     const { local: now, stamp } = m.parseNow(nowRaw, env);
     const host = m.itemHost(env);
+    if ((repeated.get("--thread")?.length ?? 0) > 1) {
+      const bad = validateDispatchFlags(host, flags, abandon);
+      if (bad !== undefined) return bad;
+      return refuseAction(
+        "use --dispatch STEP with an optional single --thread and in-progress --state",
+      );
+    }
     const binding = parseBinding(env, host, item, flags, abandon, nowRaw);
     if (binding !== undefined && "status" in binding) return binding;
     const path = locateItem(env, name);

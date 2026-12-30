@@ -336,10 +336,9 @@ await runCases([
     },
   },
   {
-    name: "lifecycle --event-file and --snapshot clash still defers",
+    name: "lifecycle --event-file and --snapshot clash",
     args: ["lifecycle", "p.md", "--event-file", "e.json", "--snapshot", "s.json", ...NOW],
     files: { ...basePlan, "e.json": "{}", "s.json": emptySnap },
-    defers: true,
   },
   // F1: multi-event snapshot partial write defers cleanly with zero writes
   {

@@ -1,9 +1,12 @@
+import { sanitizeRefArgs } from "../../commands-routing/argv-ref.ts";
 import { pyRepr } from "../../core/entry.ts";
-import { closestMatch as closestShortChoice } from "../../parity/difflib.ts";
+import { closestMatch } from "../../parity/difflib.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { skillFile } from "../../skill-dir.ts";
 import { shellQuote } from "../../supervision/text.ts";
-import { deferNow, finish, handled } from "./result.ts";
+import { syntax, projectArgs, actionLabel } from "./argv-specs.ts";
+import { helpText, mayColourUsage } from "./help.ts";
+import { deferNow, finish, finishedResult, handled } from "./result.ts";
 
 export type Spec = {
   command: string;
@@ -17,10 +20,6 @@ export type Spec = {
   lastWins?: readonly string[];
 };
 
-/**
- * @public What only `parseArgsWith` returns, so only it should read a spec that declares these.
- * Tests read it until a command with positionals or repeats imports it.
- */
 export type ArgsSpec = Spec & {
   /** Flags argparse appends (`action="append"`): every value is kept, in order. */
   repeat?: readonly string[];
@@ -39,7 +38,7 @@ export type ArgparseSpec = Spec & {
   paths?: readonly string[];
   positionals?: readonly string[];
   onChoiceError?: (name: string, value: string, choices: readonly string[]) => string | undefined;
-  deferCloseChoice?: boolean;
+  prefix?: readonly string[];
 };
 
 export type Flags = ReadonlyMap<string, string | true>;
@@ -59,129 +58,61 @@ export const usageError = (command: string, tail: string, problem: string): stri
 
 const NEG_NUM_RE = pythonRegex(String.raw`^-\.?\d`);
 const PY_INT_RE = pythonRegex(String.raw`^\p{White_Space}*[+-]?\d(?:_?\d)*\p{White_Space}*\Z`);
+const WORD_BREAK = pythonRegex(String.raw`\s+`);
 const BLANK_RE = pythonRegex(String.raw`^\s*\Z`);
-const isValue = (s: Spec, n: string, v: string | undefined): v is string =>
-  v !== undefined && (!v.startsWith("-") || (v === "-" && (s.dash?.includes(n) ?? false)));
+export { closestMatch };
 
-/** `get_close_matches(word, choices, n=1)`: ratio >= cutoff, ties to the larger string. */
-export function closestMatch(
-  word: string,
-  choices: readonly string[],
-  cutoff = 0.6,
-  requireUnique = false,
-): string | undefined {
-  if (word.length >= 200) deferNow("value too long to match");
-  return closestShortChoice(word, choices, cutoff, requireUnique);
+/** Validate the original invocation before a handler removes positionals or splits modes. */
+export function validateSyntax(
+  command: string,
+  argv: readonly string[],
+  env?: Parameters<typeof helpText>[2],
+): Parsed {
+  const spec = syntax[command];
+  if (spec === undefined || mayColourUsage(env)) deferNow("argparse words this refusal");
+  return readSyntax(spec, argv);
 }
 
-function checkValue(
-  rules: Rules,
-  spec: Spec,
-  name: string,
-  value: string | undefined,
-): asserts value is string {
-  if (!isValue(spec, name, value) || !rules.value(value, name))
-    deferNow("flag value needs argparse");
-  const choices = spec.valued[name] ?? null;
-  if (choices !== null && !choices.includes(value)) deferNow("invalid choice");
-}
-
-/** The checks argparse runs once every token is read: exclusive groups, then required names. */
-function checkPresence(spec: ArgsSpec, found: Flags, positionals: number): void {
-  for (const group of spec.exclusive ?? [])
-    if (group.filter((name) => found.has(name)).length > 1) deferNow("exclusive flags clash");
-  const names = spec.positionals ?? [];
-  const isRequired = (name: string) => spec.required.includes(name);
-  const lastRequired = names.findLastIndex(isRequired);
-  // argparse saves tokens for a later required positional; reading in order cannot.
-  if (positionals < names.length && !names.slice(0, lastRequired + 1).every(isRequired))
-    deferNow("positional needs argparse");
-  const missing = spec.required.filter((name) => {
-    const slot = spec.positionals?.indexOf(name) ?? -1;
-    return slot < 0 ? !found.has(name) : slot >= positionals;
-  });
-  if (missing.length === 0) return;
-  const problem = `the following arguments are required: ${missing.join(", ")}`;
-  finish(handled(2, [], usageError(spec.command, spec.usageTail ?? "", problem)));
-}
-
-/**
- * Positionals in one unbroken run, optionally opened or split by a single `--`. argparse hands
- * out interrupted runs, and a bare or second `--`, differently across versions, so those defer.
- */
-function positionalReader(rules: Rules, names: readonly string[], argv: readonly string[]) {
-  const values: string[] = [];
-  let ended = false;
-  let last = -1;
-  /** True when the token at `at` was `--` or a positional. */
-  const take = (token: string, at: number): boolean => {
-    const separator = token === "--";
-    if (names.length === 0 || (!ended && !separator && token.startsWith("-"))) return false;
-    if (values.length > 0 && last !== at - 1) deferNow("positional needs argparse");
-    last = at;
-    if (separator) {
-      if (ended || at + 1 === argv.length) deferNow("separator needs argparse");
-      ended = true;
-      return true;
-    }
-    const name = names[values.length];
-    if (name === undefined || !rules.value(token, name)) deferNow("positional needs argparse");
-    values.push(token);
-    return true;
-  };
-  return { values, take };
-}
-
-/**
- * Strict `--flag value` / `--flag=value` reader. Everything argparse treats specially defers:
- * text outside `rules`, abbreviations, `--help`, unknown flags, undeclared positionals or
- * repeats, exclusive-group clashes, and values that start with `-` (but a lone `-` for `dash`
- * flags) or fall outside the choices.
- *
- * @public Imported by tests until a command with positionals or repeats needs it.
- */
-export function parseArgsWith(rules: Rules, spec: ArgsSpec, argv: readonly string[]): Args {
-  const found = new Map<string, string | true>();
-  const repeated = new Map<string, string[]>();
-  const names = spec.positionals ?? [];
-  const positionals = positionalReader(rules, names, argv);
-  for (let at = 0; at < argv.length; at++) {
-    const token = argv[at] ?? "";
-    rules.token(token);
-    if (positionals.take(token, at)) continue;
-    const cut = token.indexOf("=");
-    const name = cut < 0 ? token : token.slice(0, cut);
-    const appends = spec.repeat?.includes(name) ?? false;
-    if (found.has(name) && !appends && !(spec.lastWins?.includes(name) ?? false))
-      deferNow("repeated flag");
-    if (spec.switches.includes(name) && cut < 0) {
-      found.set(name, true);
-      continue;
-    }
-    if (!Object.hasOwn(spec.valued, name)) deferNow("flag needs argparse");
-    const value = cut < 0 ? argv[++at] : token.slice(cut + 1);
-    checkValue(rules, spec, name, value);
-    found.set(name, value);
-    if (appends) repeated.set(name, [...(repeated.get(name) ?? []), value]);
+function readSyntax(spec: ArgparseSpec, argv: readonly string[]) {
+  const result = parseArgparse(spec, argv);
+  if (result.help) {
+    const stdout = helpText(spec.command, ["--help"]);
+    if (stdout === undefined) deferNow("version-dependent help");
+    finish({ status: "handled", exitCode: 0, stdout, stderr: result.advisory });
   }
-  checkPresence(spec, found, positionals.values.length);
-  return { flags: found, repeated, positionals: positionals.values };
+  return result;
 }
 
-/** `parseArgsWith` for a command with flags only. */
+/** A mode may implement fewer flags or choices than argparse. Only the full grammar can refuse. */
+export function parseArgsWith(rules: Rules, spec: ArgsSpec, argv: readonly string[]): Args {
+  const sliced = ["item", "plan", "log", "retro-check", "select"].includes(spec.command);
+  const { command, switches, valued, required } = spec;
+  const grammar: ArgparseSpec = (sliced ? undefined : syntax[command]) ?? {
+    command,
+    usageTail: spec.usageTail ?? "",
+    switches,
+    required,
+    exclusive: spec.exclusive ?? [],
+    positionals: spec.positionals ?? [],
+    complete: !sliced,
+    options: ["-h", "--help", ...Object.keys(valued), ...switches],
+    valued: sliced ? {} : valued,
+  };
+  const parsed = readSyntax(grammar, argv);
+  if (parsed.extras.length || parsed.positionals.length > (spec.positionals?.length ?? 0))
+    deferNow("flag needs argparse");
+  if (parsed.advisory) deferNow("sanitized ref needs command handling");
+  return projectArgs(spec, rules, parsed);
+}
+
 export const parseFlagsWith = (rules: Rules, spec: Spec, argv: readonly string[]): Flags =>
   parseArgsWith(rules, spec, argv).flags;
 
-const err = (spec: ArgparseSpec, problem: string): never =>
-  finish(
-    handled(
-      2,
-      [],
-      spec.usage !== undefined
-        ? `usage: ${spec.usage}\norch.py ${spec.command}: error: ${problem}\n`
-        : usageError(spec.command, spec.usageTail ?? "", problem),
-    ),
-  );
+function err(spec: ArgparseSpec, problem: string): never {
+  const action = ["pause", "resume"].includes(spec.command) ? "\naction: " + helpExample(spec) : "";
+  const usage = spec.usage ?? `orch.py ${spec.command} [options]${spec.usageTail ?? ""}`;
+  finish(handled(2, [], `usage: ${usage}\norch.py ${spec.command}: error: ${problem}${action}\n`));
+}
 
 const flagName = (token: string): string => token.split("=", 1)[0] ?? "";
 
@@ -203,13 +134,6 @@ function isOptionLike(token: string, matches: readonly string[]): boolean {
     (token.startsWith("-") && token !== "-" && !NEG_NUM_RE.test(token) && !token.includes(" "))
   );
 }
-
-const actionLabel = (spec: ArgparseSpec, flag: string): string =>
-  flag === "--help" || flag === "-h"
-    ? "-h/--help"
-    : flag === "--repo" && spec.aliases?.["--repo-dir"] === "--repo"
-      ? "--repo/--repo-dir"
-      : flag;
 
 function helpExample(spec: ArgparseSpec): string {
   return `python3 ${shellQuote(skillFile("scripts/orch.py"))} ${spec.command} --help`;
@@ -240,16 +164,38 @@ function checkPath(spec: ArgparseSpec, flag: string, value: string): void {
     );
 }
 
-function checkChoice(spec: ArgparseSpec, flag: string, value: string): void {
+function example(spec: ArgparseSpec, args: string[]): string {
+  try {
+    const parsed = parseArgparse(spec, args, false);
+    if (parsed.help) return "";
+    const command = [...(spec.prefix ?? []), spec.command, ...parsed.safe];
+    const line = ["python3", skillFile("scripts/orch.py"), ...command].map(shellQuote).join(" ");
+    return "\ncorrected example: " + line;
+  } catch (error) {
+    if (!finishedResult(error)) throw error;
+  }
+  return "";
+}
+
+function checkChoice(
+  spec: ArgparseSpec,
+  flag: string,
+  value: string,
+  tokens: readonly Token[],
+  index: number,
+  inline: boolean,
+  suggest: boolean,
+): void {
   const choices = spec.valued[flag] ?? null;
   if (choices === null || choices.includes(value)) return;
   let hint = "";
-  if (spec.complete === true) {
+  if (spec.complete === true && suggest) {
     const close = value.length < 200 ? closestMatch(value, choices, 0.6, true) : undefined;
     if (close !== undefined) {
-      if (spec.deferCloseChoice === true)
-        deferNow("argparse suggests a command with the script path");
       hint = `; did you mean ${pyRepr(close)}?`;
+      const corrected = tokens.map((t) => t.text);
+      corrected[index] = inline ? flagName(corrected[index] ?? "") + "=" + close : close;
+      hint += example(spec, corrected);
     }
   }
   const extra = spec.onChoiceError?.(flag, value, choices) ?? "";
@@ -259,8 +205,9 @@ function checkChoice(spec: ArgparseSpec, flag: string, value: string): void {
   );
 }
 
-type ParseState = {
+export type ParseState = {
   flags: Map<string, string | true>;
+  occurrences: [string, string | true, string][];
   positionals: string[];
   extras: string[];
 };
@@ -281,6 +228,7 @@ function consumeOption(
   tokens: readonly Token[],
   at: number,
   state: ParseState,
+  suggest: boolean,
 ): number {
   if (matches.length > 1) err(spec, `ambiguous option: ${text} could match ${matches.join(", ")}`);
   const resolved = matches[0];
@@ -293,9 +241,17 @@ function consumeOption(
   const cut = text.indexOf("=");
   const inline =
     cut < 0 || (resolved === "-h" && !text.startsWith("-h=")) ? undefined : text.slice(cut + 1);
-  const { value, end } = optionValue(spec, resolved, tokens, at, inline);
+  const { value, end } = optionValue(spec, resolved, tokens, at, inline, suggest);
   markExclusive(spec, state.flags, dest, label);
   state.flags.set(dest, value);
+  if (spec.variadic?.includes(resolved) === true && inline === undefined) {
+    if (end === at && spec.command === "launch")
+      err(spec, "argument --paths: expected at least one argument");
+    for (const arg of tokens.slice(at + 1, end + 1)) {
+      state.flags.set(dest, arg.text);
+      state.occurrences.push([dest, arg.text, text]);
+    }
+  } else state.occurrences.push([dest, value, text]);
   return end;
 }
 
@@ -305,6 +261,7 @@ function optionValue(
   tokens: readonly Token[],
   at: number,
   inline: string | undefined,
+  suggest: boolean,
 ): { value: string | true; end: number } {
   const label = actionLabel(spec, flag);
   if (label === "-h/--help" || spec.switches.includes(flag)) {
@@ -321,7 +278,7 @@ function optionValue(
         checkPath(spec, flag, token.text);
         end++;
       }
-    return { value: "", end };
+    return { value: inline ?? "", end };
   }
   const next = tokens[at + 1];
   const raw = inline ?? (next?.optional === false ? next.text : undefined);
@@ -329,44 +286,68 @@ function optionValue(
   checkPath(spec, flag, raw);
   if (spec.ints?.includes(flag) === true && !PY_INT_RE.test(raw))
     err(spec, `argument ${label}: invalid int value: ${pyRepr(raw)}`);
-  checkChoice(spec, flag, raw);
+  const attached = inline !== undefined;
+  checkChoice(spec, flag, raw, tokens, attached ? at : at + 1, attached, suggest);
   return { value: raw, end: inline === undefined ? at + 1 : at };
 }
 
-export function parseArgparse(
-  spec: ArgparseSpec,
-  argv: readonly string[],
-): { flags: Map<string, string | true>; positionals: string[]; help: boolean } {
-  const all = spec.options ?? [
-    "-h",
-    "--help",
-    ...Object.keys(spec.valued),
-    ...spec.switches,
-    ...(spec.variadic ?? []),
-  ];
+type Parsed = ParseState & { help: boolean; advisory: string; safe: readonly string[] };
+export function parseArgparse(spec: ArgparseSpec, argv: readonly string[], suggest = true): Parsed {
+  const { argv: safe, advisory } =
+    spec.complete === true && spec.options?.includes("--ref") === true
+      ? sanitizeRefArgs(
+          { ordered: spec.options },
+          argv,
+          () => err(spec, "invalid --ref URL; supply a valid URL without credentials"),
+          spec.command === "item",
+        )
+      : { argv, advisory: "" };
+  try {
+    return { ...parseTokens(spec, safe, suggest), advisory, safe };
+  } catch (error) {
+    const result = finishedResult(error);
+    if (
+      result?.status === "handled" &&
+      result.exitCode === 1 &&
+      spec.command === "launch" &&
+      argv.includes("--print-brief")
+    )
+      finish(handled(1, [], advisory + result.stdout));
+    if (advisory && result?.status === "handled") result.stderr = advisory + result.stderr;
+    throw error;
+  }
+}
+
+function parseTokens(spec: ArgparseSpec, argv: readonly string[], suggest: boolean) {
+  const { options, switches, valued, variadic = [] } = spec;
+  const all = options ?? ["-h", "--help", ...Object.keys(valued), ...switches, ...variadic];
   const tokens = argv.map((text) => {
     const matches = optionMatches(spec, text, all);
     return { text, matches, optional: isOptionLike(text, matches) };
   });
-  const state: ParseState = { flags: new Map(), positionals: [], extras: [] };
+  const state: ParseState = { flags: new Map(), occurrences: [], positionals: [], extras: [] };
   let ended = false;
+  let lastPositional = -1;
   const slots = spec.positionals?.length ?? 0;
   for (let at = 0; at < tokens.length; at++) {
     const token = tokens[at];
     if (token === undefined) break;
     if (!ended && token.text === "--") {
       ended = true;
-      if (state.positionals.length >= slots || at + 1 === tokens.length) state.extras.push("--");
+      if (slots === 0 || (state.positionals.length >= slots && lastPositional !== at - 1))
+        state.extras.push("--");
     } else if (!ended && token.optional) {
-      at = consumeOption(spec, token, tokens, at, state);
-      if (state.flags.has("--help") || state.flags.has("-h"))
-        return { flags: state.flags, positionals: state.positionals, help: true };
-    } else if (state.positionals.length < slots || spec.complete !== true)
+      at = consumeOption(spec, token, tokens, at, state, suggest);
+      if (state.flags.has("--help") || state.flags.has("-h")) return { ...state, help: true };
+    } else if (state.positionals.length < slots || spec.complete !== true) {
+      const name = spec.positionals?.[state.positionals.length];
+      if (name !== undefined) checkChoice(spec, name, token.text, tokens, at, false, suggest);
+      lastPositional = at;
       state.positionals.push(token.text);
-    else state.extras.push(token.text);
+    } else state.extras.push(token.text);
   }
-  checkArgparsePresence(spec, argv, tokens, state);
-  return { flags: state.flags, positionals: state.positionals, help: false };
+  checkArgparsePresence(spec, argv, tokens, state, suggest);
+  return { ...state, help: false };
 }
 
 function checkArgparsePresence(
@@ -374,11 +355,15 @@ function checkArgparsePresence(
   argv: readonly string[],
   tokens: readonly Token[],
   state: ParseState,
+  suggest: boolean,
 ): void {
-  const missing = [
-    ...(spec.positionals ?? []).slice(state.positionals.length),
-    ...spec.required.filter((name) => !state.flags.has(spec.aliases?.[name] ?? name)),
-  ];
+  const missing = spec.required.filter((name) => {
+    const pos = spec.positionals?.indexOf(name) ?? -1;
+    return pos < 0
+      ? !state.flags.has(spec.aliases?.[name] ?? name)
+      : (spec.positionals ?? []).slice(0, pos + 1).filter((x) => spec.required.includes(x)).length >
+          state.positionals.length;
+  });
   if (missing.length > 0) {
     const stop = argv.indexOf("--");
     const unknown = tokens
@@ -389,8 +374,26 @@ function checkArgparsePresence(
     err(spec, `the following arguments are required: ${missing.join(", ")}${detail}`);
   }
   if (spec.complete === true && state.extras.length > 0) {
-    const problem = unknownProblem(spec, state.extras);
-    if (spec.visible === undefined) err(spec, problem);
+    let problem = unknownProblem(spec, state.extras);
+    const [title] = state.extras;
+    if (
+      suggest &&
+      spec.command === "item" &&
+      state.positionals[1] === "add" &&
+      state.extras.length === 1 &&
+      title !== undefined &&
+      !title.startsWith("-")
+    ) {
+      const corrected = [...argv];
+      corrected.splice(corrected.indexOf("add"), 1);
+      const single = title.trim() !== "" && title.trim().split(WORD_BREAK).length === 1;
+      const stop = corrected.indexOf("--");
+      if (!state.flags.has("--new") && single)
+        corrected.splice(stop < 0 ? corrected.length : stop, 0, "--new");
+      problem += example(spec, corrected);
+    }
+    if (spec.visible === undefined || ["pause", "resume"].includes(spec.command))
+      err(spec, problem);
     finish(handled(2, [], `usage: orch.py [-h] <command> ...\norch.py: error: ${problem}\n`));
   }
 }

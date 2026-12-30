@@ -544,8 +544,7 @@ void test("parity: corrupt lines, odd values, and deferrals", () => {
     base,
     "defer",
   );
-  // Conflicting flags defer
-  checkParity({}, [...base, "--gates"], "defer");
+  checkParity({}, [...base, "--gates"], "handled");
   checkParity({}, [...base, "--quality-events", "--no-quality-events"], "defer");
 });
 

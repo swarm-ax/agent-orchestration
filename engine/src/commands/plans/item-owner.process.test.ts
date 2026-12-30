@@ -34,11 +34,7 @@ const due = (ref: string): Partial<Case> => ({
 });
 const DONE = ["--state", "done", "--needs-owner", "pick"];
 const NEW_DONE = ["p.md", "Second", "--new", ...DONE, ...NOW];
-const clash = (name: string, args: string[]): Case =>
-  ask(`beside --no-needs-owner ${name} defers`, args, {
-    defers: true,
-    reason: "exclusive flags clash",
-  });
+const clash = (name: string, args: string[]): Case => ask(`beside --no-needs-owner ${name}`, args);
 
 const cases: Case[] = [
   ask("adds the question and its two columns", ["--needs-owner", "  pick one  "]),

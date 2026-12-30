@@ -373,11 +373,7 @@ for (const stamp of [
 cases.push(
   close("repeated --note uses last value", ["--note", "y"]),
   close("repeated --outcome uses last value", ["--outcome", "done", "--outcome", "dropped"]),
-  close(
-    "repeated --outcome invalid then valid defers",
-    ["--outcome", "bogus", "--outcome", "done"],
-    { defers: true },
-  ),
+  close("repeated --outcome invalid then valid", ["--outcome", "bogus", "--outcome", "done"]),
   close("repeated --now uses last value", ["--now", "garbage", ...NOW]),
 );
 // Flags and spellings the port leaves to argparse.
@@ -386,14 +382,11 @@ for (const extra of [
   ["--plans-dir", "d"],
   ["--assets", "x"],
   ["--full"],
-  ["extra"],
-  ["--outcome", "bogus"],
-  ["--no"],
   ["--help"],
-  ["--note", "-x"],
-  ["--now"],
 ])
-  cases.push(close(`flags ${JSON.stringify(extra)}`, extra, { defers: true }));
+  cases.push(close(`unported ${JSON.stringify(extra)}`, extra, { defers: true }));
+for (const extra of [["extra"], ["--outcome", "bogus"], ["--no"], ["--note", "-x"], ["--now"]])
+  cases.push(close(`flags ${JSON.stringify(extra)}`, extra));
 for (const args of [
   ["close"],
   ["close", "-p"],

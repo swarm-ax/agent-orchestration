@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import test from "node:test";
 
 import { parseArgsWith, parseFlagsWith, type ArgsSpec, type Rules } from "./argv.ts";
-import { deferralReason, guarded, handled } from "./result.ts";
+import { guarded, handled } from "./result.ts";
 
 const rules: Rules = { token: () => {}, value: (value) => value !== "" };
 const SPEC: ArgsSpec = {
@@ -121,20 +121,26 @@ json.dump([[v for v in vars(p.parse_args(a)).values() if v is not None] for a in
       values = parseArgsWith(rules, spec, argv).positionals;
       return handled(0, []);
     });
-    if (argv.length < 2) assert.equal(result.status, "defer");
-    else assert.deepEqual(values, expected[index]);
+    assert.equal(result.status, "handled");
+    assert.deepEqual(values, expected[index]);
   }
 });
 
-await test("a spec that declares nothing new still defers repeats and the separator", () => {
+await test("store repeats use the last value and extras retain separators", () => {
   const spec = { command: "demo", valued: { "--one": null }, switches: [], required: [] };
-  for (const [argv, reason] of [
-    [["--one=a", "--one=b"], "repeated flag"],
-    [["--", "a"], "flag needs argparse"],
-    [["a"], "flag needs argparse"],
-  ] as const)
-    assert.throws(
-      () => parseFlagsWith(rules, spec, argv),
-      (error) => deferralReason(error) === reason,
+  assert.equal(parseFlagsWith(rules, spec, ["--one=a", "--one=b"]).get("--one"), "b");
+  for (const argv of [["--", "a"], ["a"]]) {
+    const result = guarded(() => {
+      parseFlagsWith(rules, spec, argv);
+      return handled(0, []);
+    });
+    assert.deepEqual(
+      result,
+      handled(
+        2,
+        [],
+        `usage: orch.py demo [options]\norch.py demo: error: unrecognized arguments: ${argv.join(" ")}\n`,
+      ),
     );
+  }
 });
