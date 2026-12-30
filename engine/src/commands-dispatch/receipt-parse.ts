@@ -75,8 +75,7 @@ function parseIsoBigInt(value: string): ParsedBigInt | "trailing" | undefined {
     num(match, 12),
     frac(match, 14),
   ];
-  const midnight = hour === 24 && minute + second + micro === 0;
-  if ((hour > 23 && !midnight) || minute > 59 || second > 59) return undefined;
+  if (hour > 23 || minute > 59 || second > 59) return undefined;
   date.setUTCHours(hour, minute, second, 0);
   const offMicros = date.getUTCFullYear() <= 9999 ? parseOffsetMicros(match) : undefined;
   if (offMicros === undefined) return undefined;
@@ -131,6 +130,7 @@ function isValidZone(tz: string): boolean {
 
 function currentOffsetMicros(env: DispatchEnv): bigint {
   if (env.env === undefined || env.env.TZ !== process.env.TZ) return deferNow("timestamp form");
+  if (env.env.TZDIR !== undefined && env.env.TZDIR !== "") return deferNow("timestamp form");
   const tz = env.env.TZ;
   if (tz !== undefined && tz !== "" && !isValidZone(tz)) return deferNow("timestamp form");
   return -BigInt(new Date().getTimezoneOffset()) * 60_000_000n;

@@ -71,6 +71,7 @@ type Case = {
   ref?: string;
   now?: string;
   tz?: string;
+  tzdir?: string;
   extra?: string[];
   home?: Record<string, string>;
   work?: Record<string, string>;
@@ -145,10 +146,10 @@ const cases: Case[] = [
     home: { "ledger.jsonl": lines(receipt({ ts: "2026-03-01T11:00:00+00" })) },
   },
   {
-    name: "receipt ts 24:00:00 reaches next guard",
+    name: "receipt ts 24:00:00 defers cleanly",
     home: { "ledger.jsonl": lines(receipt({ ts: "2026-03-01T24:00:00+00:00" })) },
     defers: true,
-    oracleSays: "pass the worker turn ID in --observed or with --worker-run",
+    reason: "timestamp form",
   },
   {
     name: "receipt ts integer YYYYMMDD",
@@ -213,6 +214,15 @@ const cases: Case[] = [
     defers: true,
     reason: "timestamp form",
     oracleSays: "pass the worker turn ID in --observed or with --worker-run",
+  },
+  {
+    name: "--now naive with TZDIR set defers cleanly",
+    tz: "America/New_York",
+    tzdir: "/usr/share/zoneinfo/Etc",
+    now: "2026-03-02T12:00:00",
+    home: { "ledger.jsonl": lines(receipt({ ts: "2026-03-02T12:00:00Z" })) },
+    defers: true,
+    reason: "timestamp form",
   },
   {
     name: "--now naive with non-TZif file TZ=iso3166.tab defers cleanly",
@@ -512,6 +522,7 @@ for (const spec of cases) {
         PYTHONDONTWRITEBYTECODE: "1",
         _AO_HANDED_OFF: "1",
         ...(tz === undefined ? {} : { TZ: tz }),
+        ...(spec.tzdir === undefined ? {} : { TZDIR: spec.tzdir }),
       };
       const args = spec.args ?? [
         "--ref",
@@ -524,7 +535,7 @@ for (const spec of cases) {
       ];
       const before = [tree(home), tree(work)];
       const actual =
-        spec.tz === undefined
+        spec.tz === undefined && spec.tzdir === undefined
           ? runDispatchCheck(args, {
               cwd: work,
               assetsPath: env.AGENT_ORCHESTRATION_ASSETS,

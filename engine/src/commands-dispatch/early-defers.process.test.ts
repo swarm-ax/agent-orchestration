@@ -99,6 +99,7 @@ function makeSandbox(
     LANG: "C.UTF-8",
     PYTHONDONTWRITEBYTECODE: "1",
     _AO_HANDED_OFF: "1",
+    ...(process.env.TZ === undefined ? {} : { TZ: process.env.TZ }),
   };
   if (options.git === true) {
     assert.equal(spawnSync("git", ["init", "-q", work], { env }).status, 0);
