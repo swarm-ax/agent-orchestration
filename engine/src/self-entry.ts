@@ -22,7 +22,7 @@ export function selfEntry(): string {
 
 /** Checkout root for source runs, or the skill folder when running from a bundle. */
 export function ownerRoot(): string {
-  const engineRoot = resolve(dirname(thisFile));
+  const engineRoot = resolve(dirname(thisFile), "..");
   return !selfEntry().endsWith(".mjs") && isCheckoutRoot(engineRoot)
     ? resolve(dirname(engineRoot))
     : dirname(skillFile("SKILL.md"));
