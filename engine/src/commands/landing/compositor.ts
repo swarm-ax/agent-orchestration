@@ -26,6 +26,7 @@ type CapPair = readonly [Str, Range];
 export type CompositorGate = cr.CheckedReviewsGate & {
   lastReason: Str;
   setInputs?: (inputs: Ns | undefined) => void;
+  setCheckoutRef?: (ref: string) => string;
   planAdvice?: (action: string, steps: readonly string[]) => void;
   hold: (reason: string, action?: Str, record?: boolean) => number;
 };

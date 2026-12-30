@@ -63,6 +63,11 @@ await compare(
       [...work, ...rung, ...reason, "--phase=plan", "--current=" + offer + "@medium"],
       "without --phase and --current",
     ),
+    row("fallback typo", [...work, "--fallback=askk"]),
+    row("unknown below-tier choice", [...work, "--below-tier=invalid"]),
+    row("missing fallback choice", [...work, "--fallback"]),
+    row("explicit value for full switch", ["--full=yes"]),
+    row("ambiguous spelling with another option", ["--full", "--fa"]),
   ],
   [
     row("full detail for a dispatch", [...work, "--full"], "implementer: "),
@@ -75,11 +80,6 @@ await compare(
     row("malformed override", [...work, "--override=bad", ...reason], "valid effort"),
     row("fallback with UI preference", [...work, "--ui", "--fallback=ask"], "action:"),
     row("below-tier with high risk", [...work, "--risk=high", "--below-tier=wait"], "action:"),
-    row("fallback typo", [...work, "--fallback=askk"], "did you mean 'ask'"),
-    row("unknown below-tier choice", [...work, "--below-tier=invalid"], "invalid choice:"),
-    row("missing fallback choice", [...work, "--fallback"], "expected one argument"),
-    row("explicit value for full switch", ["--full=yes"], "ignored explicit argument"),
-    row("ambiguous spelling with another option", ["--full", "--fa"], "ambiguous option:"),
     row(
       "unported option alongside a valid flag",
       [...work, "--fallback=ask", "--paths", "src"],
@@ -107,6 +107,8 @@ await compare(
     explicit("missing assets value", ["--assets"]),
     explicit("help after valid options", ["--help"], "show this help"),
     explicit("missing value before help", ["--assets", "--help"]),
+    explicit("missing override value", ["--override"]),
+    explicit("missing surface value", [...rung, ...reason, "--surface-rule"]),
   ],
   [
     ...[
@@ -120,12 +122,6 @@ await compare(
       args,
     })),
     explicit("empty assets", ["--assets="], "requires a non-empty path"),
-    explicit("missing override value", ["--override"], "expected one argument"),
-    explicit(
-      "missing surface value",
-      [...rung, ...reason, "--surface-rule"],
-      "expected one argument",
-    ),
     explicit("help before invalid flags", ["--help", "--assets"], "show this help"),
     explicit(
       "malformed override with surface",

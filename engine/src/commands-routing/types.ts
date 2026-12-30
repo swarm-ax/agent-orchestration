@@ -104,14 +104,21 @@ export const isConflict = (error: unknown): boolean => error instanceof Conflict
 /** What a broad catch must rethrow: a conflict may be retried, and a spent lock budget must not
  * become a defer. A decided result must reach `guarded`. */
 export const mustSurface = (error: unknown): boolean =>
-  isConflict(error) || error instanceof ReviewsLockTimeoutError || error instanceof Finished;
+  isConflict(error) ||
+  error instanceof ReviewsLockTimeoutError ||
+  error instanceof Finished ||
+  finishedResult(error) !== undefined;
 
 /** Ends the command with a decided result from anywhere below `guarded`. */
 export function finish(result: RoutingResult): never {
   throw new Finished(result);
 }
 
-export function guarded(run: () => RoutingResult, selectArgv?: readonly string[]): RoutingResult {
+export function guarded(
+  run: () => RoutingResult,
+  selectArgv?: readonly string[],
+  onInputRefusal?: () => void,
+): RoutingResult {
   try {
     return run();
   } catch (error) {
@@ -120,13 +127,15 @@ export function guarded(run: () => RoutingResult, selectArgv?: readonly string[]
     const reason =
       deferralReason(error) ?? (result?.status === "defer" ? result.reason : undefined);
     if (reason !== undefined) return { kind: "defer", reason };
-    if (result?.status === "handled")
+    if (result?.status === "handled") {
+      onInputRefusal?.();
       return {
         kind: "handled",
         exitCode: result.exitCode,
         stdout: result.stdout,
         stderr: result.stderr,
       };
+    }
     // Python would queue on the same lock and hold it for seconds: fail closed instead.
     if (error instanceof ReviewsLockTimeoutError)
       return handled(1, [action(selectLockAction(error, selectArgv ?? []))]);

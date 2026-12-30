@@ -8,6 +8,7 @@ import { deferNow } from "../shared/result.ts";
 import { admitAssetsMapping } from "./admit.ts";
 import { detectHarness, scopedProviders } from "./followups-actions.ts";
 import { checkFollowups, hasInvalidGroupValues } from "./probe-inert.ts";
+import { inspectCodexToml } from "./probe-toml.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -136,138 +137,12 @@ function isNonStandardTier(tier: string | undefined): boolean {
   return !STANDARD_TIERS.has(tier.trim().toLowerCase());
 }
 
-type TomlSection = "root" | "other" | { profile: string };
-type TomlState = {
-  section: TomlSection;
-  selectedProfile: string | undefined;
-  rootTier: string | undefined;
-  readonly profileTiers: Map<string, string>;
-};
-
-function scanTomlCode(line: string): { code: string; balanced: boolean } {
-  let quote: string | undefined;
-  let depth = 0;
-  let end = line.length;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i] ?? "";
-    if (quote !== undefined) {
-      if (ch === "\\" && quote === '"') i++;
-      else if (ch === quote) quote = undefined;
-      continue;
-    }
-    if (ch === '"' || ch === "'") quote = ch;
-    else if (ch === "#") {
-      end = i;
-      break;
-    } else if (ch === "[" || ch === "{") depth++;
-    else if (ch === "]" || ch === "}") {
-      depth--;
-      if (depth < 0) return { code: line.slice(0, end), balanced: false };
-    }
-  }
-  return { code: line.slice(0, end).trim(), balanced: quote === undefined && depth === 0 };
-}
-
-function parseTomlStringValue(raw: string): string | undefined {
-  const trimmed = raw.trim();
-  if (trimmed.length < 2) return undefined;
-  const quote = trimmed[0];
-  if ((quote !== '"' && quote !== "'") || trimmed[trimmed.length - 1] !== quote) return undefined;
-  const inner = trimmed.slice(1, -1);
-  return inner.includes(quote) || inner.includes("\\") ? undefined : inner;
-}
-
-function isIdentChar(ch: string): boolean {
-  const c = ch.charCodeAt(0);
-  return (
-    (c >= 48 && c <= 57) ||
-    (c >= 65 && c <= 90) ||
-    (c >= 97 && c <= 122) ||
-    ch === "_" ||
-    ch === "-"
-  );
-}
-
-function isBareIdent(text: string): boolean {
-  if (!text) return false;
-  for (let i = 0; i < text.length; i++) {
-    if (!isIdentChar(text[i] ?? "")) return false;
-  }
-  return true;
-}
-
-function parseTomlSection(code: string): TomlSection | undefined {
-  if (!code.startsWith("[") || !code.endsWith("]")) return undefined;
-  const inner = code.slice(1, -1).trim();
-  if (!inner || inner.includes(",")) return undefined;
-  if (inner.startsWith("profiles")) {
-    const after = inner.slice("profiles".length).trimStart();
-    if (!after.startsWith(".")) return after === "" ? "other" : undefined;
-    const rawName = after.slice(1).trim();
-    const quoted = parseTomlStringValue(rawName);
-    const name = quoted ?? (isBareIdent(rawName) ? rawName : undefined);
-    return name === undefined ? undefined : { profile: name };
-  }
-  return inner.includes("profiles") ? undefined : "other";
-}
-
-function applyTomlLine(state: TomlState, line: string): boolean {
-  const { code, balanced } = scanTomlCode(line);
-  if (!balanced) return false;
-  if (!code) return true;
-  if (code.startsWith("[")) {
-    const section = parseTomlSection(code);
-    if (section === undefined) return false;
-    state.section = section;
-    return true;
-  }
-  const eq = code.indexOf("=");
-  if (eq <= 0) return false;
-  const key = code.slice(0, eq).trim();
-  if (!isBareIdent(key)) return false;
-  const rhs = code.slice(eq + 1).trim();
-  const isTarget = key === "service_tier" || (state.section === "root" && key === "profile");
-  if (isTarget) {
-    const value = parseTomlStringValue(rhs);
-    if (value === undefined) return false;
-    if (state.section === "root" && key === "profile") state.selectedProfile = value;
-    else if (state.section === "root") state.rootTier = value;
-    else if (typeof state.section === "object")
-      state.profileTiers.set(state.section.profile, value);
-    return true;
-  }
-  return !rhs.includes("service_tier") && !rhs.includes("profiles.");
-}
-
-function hasTomlUnicodeEscape(raw: string): boolean {
-  for (let i = 0; i < raw.length - 1; i++) {
-    if (raw[i] !== "\\") continue;
-    let slashes = 1;
-    while (i + slashes < raw.length && raw[i + slashes] === "\\") slashes++;
-    const next = raw[i + slashes];
-    if (slashes % 2 === 1 && (next === "u" || next === "U" || next === "x")) return true;
-    i += slashes - 1;
-  }
-  return false;
-}
-
-// Fail closed (return true) on complex/ambiguous TOML so Python's tomllib handles it.
+// Invalid TOML has no fast tier; complex/ambiguous TOML defers to Python's tomllib.
 function hasCodexFastTier(raw: string): boolean {
-  if (raw.includes('"""') || raw.includes("'''") || hasTomlUnicodeEscape(raw)) return true;
-  const state: TomlState = {
-    section: "root",
-    selectedProfile: undefined,
-    rootTier: undefined,
-    profileTiers: new Map(),
-  };
-  for (const line of raw.split("\n")) {
-    if (!applyTomlLine(state, line)) return true;
-  }
-  const activeTier =
-    state.selectedProfile !== undefined && state.profileTiers.has(state.selectedProfile)
-      ? state.profileTiers.get(state.selectedProfile)
-      : state.rootTier;
-  return isNonStandardTier(activeTier);
+  const result = inspectCodexToml(raw);
+  if (result.kind === "defer") return true;
+  if (result.kind === "none") return false;
+  return isNonStandardTier(result.tier);
 }
 
 /** True when a Codex/Claude config file may set a non-standard fast tier (matches `_fast_provider_defaults`). */

@@ -95,7 +95,7 @@ function readCursor(dir: string, notes: string[]): Cursor | undefined {
 function resume(bytes: Buffer, ino: string, cursor: Cursor | undefined): number {
   if (cursor === undefined || cursor.ino !== ino) return 0;
   const { offset, lastId } = cursor;
-  if (offset > bytes.length || bytes[offset - 1] !== 10) return 0;
+  if (offset < 1 || offset > bytes.length || bytes[offset - 1] !== 10) return 0;
   const start = offset < 2 ? 0 : bytes.lastIndexOf(10, offset - 2) + 1;
   return idOf(bytes.toString("utf8", start, offset - 1)) === lastId ? offset : 0;
 }

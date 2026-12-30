@@ -88,6 +88,34 @@ function boundUpdate(
   ];
 }
 
+void test("a clean post-cap rebase lands without --target under a verified ref", (t) => {
+  const fx = capFixture(t, { max_rounds: 2 });
+  const checkoutRef = "github.com/o/r#1";
+  fx.git("remote", "set-url", "origin", "https://github.com/o/r.git");
+  for (const flag of ["--target", "--forge-state", "--write-receipt"])
+    fx.args.splice(fx.args.indexOf(flag), 2);
+  const catalog = fx.ledger + ".yaml";
+  writeFileSync(catalog, threeFamilyCatalog);
+  const { base, head } = rebaseHead(fx, fx.base, fx.head, "up-verified");
+  fx.args[fx.args.indexOf("--ref") + 1] = checkoutRef;
+  fx.args.push("--base", base, "--head", head, "--catalog", catalog);
+  const update = boundUpdate(fx, base, head, {
+    worker: "rev-verified",
+    model: "beta",
+    family: "second",
+    implementer: "alpha",
+    cap_decision: "land",
+  });
+  const rows = [
+    ...fx.rounds(2),
+    fx.cap({ worker_run: "final" }),
+    { ...fx.first, implementer: "alpha", ...LAND },
+    ...update,
+  ].map((row) => ({ ...row, ref: checkoutRef }));
+  const out = fx.parity(rows, 0, "action: land now", base);
+  assert.ok(!out.includes("current=distinct shadow=same"), out);
+});
+
 void test("C1 parity: persisted full_rebase close-and-redesign blocks (B1,H1), (B3,H3) and (B2,H2')", (t) => {
   const fx = capFixture(t, { max_rounds: 2 });
   const b1 = fx.base;

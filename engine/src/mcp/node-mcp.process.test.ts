@@ -207,14 +207,17 @@ void test("TS is the default and honors caller and per-call runtime pins", () =>
   };
   checkUnavailable({});
   checkUnavailable({ AO_ENGINE: "python" });
-  checkUnavailable({ AO_ENGINE: "hybrid" });
-  checkUnavailable({ AO_ENGINE: "TS" });
+  const unknown = runSession(planCall, { ...isolated, AO_ENGINE: "TS" });
+  assert.equal(unknown.replies.get(1)?.isError, true);
+  assert.ok(
+    String(json(unknown.replies.get(1)?.structuredContent).stderr).includes("unset AO_ENGINE"),
+  );
   for (const AO_ENGINE of [undefined, "ts"]) {
     checkUnavailable({ AO_ENGINE, PYTHONIOENCODING: "ascii" });
     checkUnavailable({ AO_ENGINE, AO_DAEMON_BACKEND: "python" });
   }
   writeFileSync(assets, "preferences:\n  runtime:\n    engine: hybrid\n");
-  checkUnavailable({ AO_ENGINE: undefined });
+  assert.equal(runSession(planCall, isolated).replies.get(1)?.isError, false);
 
   const pinYaml = join(cwd, "pin.yaml");
   writeFileSync(pinYaml, "preferences:\n  runtime:\n    engine: python\n");
@@ -334,7 +337,11 @@ void test("pre-effect defer falls back to Python and fails cleanly without it", 
   const python = runSession(messages);
   assert.equal(python.status, 0, python.stderr);
   writeFileSync(trace, "");
-  const ts = runSession(messages, { AO_ENGINE: "ts", TRACE: trace, NODE_OPTIONS: workerHook() });
+  const ts = runSession(messages, {
+    AO_ENGINE: "hybrid",
+    TRACE: trace,
+    NODE_OPTIONS: workerHook(),
+  });
   assert.equal(ts.status, 0, ts.stderr);
   assert.equal(readFileSync(trace, "utf8"), "ww");
   for (const id of [1, 2]) assert.deepEqual(ts.replies.get(id), python.replies.get(id));
@@ -555,4 +562,29 @@ void test("HTTP MCP runs unkeyed mutations without Python by default", async (t)
   assert.deepEqual(unkeyedRes.structuredContent, expected.replies.get(2)?.structuredContent);
   assert.equal(readPids().length, 1);
   await defaultOnly.stop();
+
+  const restricted = await startDaemon({ AO_ENGINE: "hybrid", AO_ALLOW_PYTHON: "0" });
+  const hybrid = await sendHttp(restricted, 5, { op: "plan_check", plan });
+  assert.deepEqual(hybrid.structuredContent, expected.replies.get(1)?.structuredContent);
+  const deferred = await sendHttp(restricted, 6, { op: "board" });
+  assert.equal(deferred.isError, true);
+  assert.ok(String(json(deferred.structuredContent).stderr).includes("unset AO_ALLOW_PYTHON"));
+  assert.equal(readPids().length, 2);
+  await restricted.stop();
+
+  for (const [engine, action] of [
+    ["python", "remove the Python engine pin"],
+    ["future", "unset AO_ENGINE"],
+  ] as const) {
+    const refused = await startDaemon({
+      AO_DAEMON_BACKEND: "ts",
+      AO_ENGINE: engine,
+      AO_ALLOW_PYTHON: "0",
+    });
+    const response = await sendHttp(refused, 7, { op: "plan_check", plan });
+    assert.equal(response.isError, true);
+    assert.ok(String(json(response.structuredContent).stderr).includes(action));
+    assert.deepEqual(readPids(), []);
+    await refused.stop();
+  }
 });

@@ -1,4 +1,5 @@
-import { parseFlags, text, type Spec } from "./argv.ts";
+import { flagStamp } from "../commands/ledger/clock.ts";
+import { boundedCount, parseFlags, plainRef, text, type Spec } from "./argv.ts";
 import { historyBy } from "./history-by.ts";
 import { calibrationView } from "./history-calibration.ts";
 import { compareView } from "./history-compare.ts";
@@ -8,7 +9,13 @@ import { deferNow, guarded, type LedgerCommandResult, type LedgerEnv } from "./t
 
 const BY: Spec = {
   command: "history",
-  valued: { "--role": ["implementer"], "--by": ["model,effort"] },
+  valued: {
+    "--role": ["implementer", "reviewer", "orchestrator", "unknown"],
+    "--by": null,
+    "--ref": null,
+    "--last": null,
+    "--now": null,
+  },
   switches: ["--full"],
   required: [],
 };
@@ -22,9 +29,20 @@ export function routeHistory(argv: readonly string[], env: LedgerEnv): LedgerCom
   if (!argv.includes("--usage") && has("--by")) {
     return guarded(() => {
       const flags = parseFlags(BY, argv);
-      if (text(flags, "--role") !== "implementer" || text(flags, "--by") !== "model,effort")
-        deferNow("flag needs argparse");
-      return historyBy(env, flags.has("--full"));
+      const ref = text(flags, "--ref");
+      if (ref !== "" && !plainRef.test(ref)) deferNow("ref needs the cleaning rules");
+      if (flags.has("--last") && !boundedCount(text(flags, "--last"))) deferNow("integer text");
+      if (flags.has("--now")) flagStamp(text(flags, "--now"));
+      const ignored = [
+        ...(ref === "" ? [] : ["--ref"]),
+        ...(flags.has("--last") ? ["--last"] : []),
+      ];
+      return historyBy(env, {
+        by: text(flags, "--by"),
+        role: text(flags, "--role"),
+        full: flags.has("--full"),
+        ignored,
+      });
     }, "grouping needs Python");
   }
   return runHistory(argv, env);

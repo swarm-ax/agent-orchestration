@@ -48,6 +48,8 @@ export type FileObservation = {
   relaxed: boolean;
   worker: string | undefined;
   catalog: Catalog;
+  /** Why Python refuses the observation, once nothing it checks first has answered. */
+  problem?: string;
 };
 
 export type VerifiedSettings = {
@@ -64,7 +66,8 @@ function optionalValue(raw: string | undefined): string | null {
   if (raw === undefined) return null;
   const text = pyStrip(raw);
   if (["", "unknown", "unverified"].includes(text.toLowerCase())) return null;
-  return isAscii(text) && isPrintable(raw) ? text : deferNow("observed value");
+  if (!isAscii(text)) deferNow("observed value");
+  return isPrintable(raw) ? text : null;
 }
 
 function pool(assets: YamlMap, id: string): YamlMap | undefined {
@@ -138,7 +141,7 @@ export function canonicalPool(
 }
 
 /** The assets ask Python to check, and name their avoided models as it reads them. */
-function requirePlainChecks(assets: YamlMap): void {
+export function requirePlainChecks(assets: YamlMap): void {
   if ((preference(assets, "dispatch.verify") ?? "check") !== "check")
     deferNow("dispatch verification is not check");
   const models = assets.get("preferences");
@@ -265,8 +268,22 @@ export function observationAdvisory(
 }
 
 /** The settings Python records when supplied observations match the receipt's rung and tier. */
-export const readDispatchCatalog = (assetsPath: string): Catalog =>
-  loadCatalog(skillFile("catalog.yaml"), assetsPath);
+/** The catalog of the call: the one `--catalog` names, or the skill's. */
+export function readDispatchCatalog(
+  args: ReturnType<typeof readArgs>,
+  cwd: string,
+  assetsPath: string,
+): Catalog {
+  const named = flagValue(args, "--catalog") ?? skillFile("catalog.yaml");
+  return loadCatalog(named.startsWith("/") ? named : `${cwd}/${named}`, assetsPath);
+}
+
+export const catalogOf = (
+  file: FileObservation | undefined,
+  args: ReturnType<typeof readArgs>,
+  cwd: string,
+  assetsPath: string,
+): Catalog => file?.catalog ?? readDispatchCatalog(args, cwd, assetsPath);
 
 /** A tier whose equality under Python's casefold is proven. */
 export function isStandardTier(tier: string, configured: unknown): boolean {
@@ -276,14 +293,22 @@ export function isStandardTier(tier: string, configured: unknown): boolean {
   );
 }
 
-function requireReceiptDefaultTier(
+/** The tiers a pool counts as standard, under the name Python reads them by. */
+function standardTiers(
   catalog: Catalog,
   config: YamlMap | undefined,
   provider: string,
-): void {
-  const tiers = providerQuirk(catalog, config, provider, provider, "standard_service_tiers");
-  if (tiers === UNPROVEN || !isStandardTier("default", tiers))
-    deferNow("observed settings need Python: pool policy");
+  canonical: string,
+): unknown {
+  const tiers = providerQuirk(catalog, config, provider, canonical, "standard_service_tiers");
+  return tiers === UNPROVEN ? deferNow("observed settings need Python: pool policy") : tiers;
+}
+
+function observedTier(raw: string | null, standard: () => unknown): string | null {
+  if (raw === null) return null;
+  return isStandardTier(raw.toLowerCase(), standard())
+    ? "default"
+    : deferNow("a service tier other than default");
 }
 
 /**
@@ -311,18 +336,18 @@ export function verified(
   const [, rawProvider = "", mid = "", effort = ""] = rung;
   const [provider, chosen] = canonicalPool(assets, rawProvider, harness);
   const executed = observed.executed === undefined ? null : optionalValue(observed.executed);
-  const rawTier = optionalValue(observed.tier);
-  const obsTier = rawTier === null ? null : rawTier.toLowerCase();
-  if (receipt.service_tier !== "default" || (obsTier !== null && obsTier !== "default"))
-    deferNow("a service tier other than default");
-  // Flag values carry no observation file, and the pool tier policy still applies to them.
-  const effective = catalog ?? readDispatchCatalog(assetsPath);
-  requireReceiptDefaultTier(effective, chosen, provider);
+  if (receipt.service_tier !== "default") deferNow("a service tier other than default");
+  const effective = catalog ?? loadCatalog(skillFile("catalog.yaml"), assetsPath);
+  if (!isStandardTier("default", standardTiers(effective, chosen, provider, provider)))
+    deferNow("observed settings need Python: pool policy");
+  const rawObsProvider = optionalValue(observed.provider);
+  const obsTier = observedTier(optionalValue(observed.tier), () =>
+    standardTiers(effective, chosen, rawObsProvider ?? rawProvider, provider),
+  );
   const ran = executedModel(executed, effort, effective);
   const rawEffort = optionalValue(observed.effort);
   const obsEffort =
     rawEffort === null ? (ran === executed ? null : effort) : rawEffort.toLowerCase();
-  const rawObsProvider = optionalValue(observed.provider);
   const obsProvider =
     rawObsProvider === null ? null : canonicalPool(assets, rawObsProvider, harness)[0];
   if (

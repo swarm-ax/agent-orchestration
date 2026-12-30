@@ -234,7 +234,6 @@ const cases: Case[] = [
     name,
     args,
     files: { "seen.json": "{}" },
-    defers: true,
     refused: true,
   })),
   { name: "a resumed check", args: flags().concat("--resumed") },

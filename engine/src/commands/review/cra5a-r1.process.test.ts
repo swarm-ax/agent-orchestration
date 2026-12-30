@@ -43,17 +43,16 @@ void test("explicit null transfers hold in Python and defer before Git", () => {
     assert.equal(readFileSync(tsLedger, "utf8"), "");
   }
 });
-void test("missing ledger parent leaves neither directory nor lock", () => {
+void test("missing ledger parent is created only on write", () => {
   const { cwd } = makeRepo();
-  const { box, assets, env, gitCalls } = makeBox();
+  const { box, assets, env } = makeBox();
   const dir = join(box, "new");
   const result = runReviewRoundCommand(
     [...local, "--assets", assets, "--ledger", join(dir, "ledger.jsonl")],
     { cwd, env },
   );
-  assert.equal(result.status, "defer");
-  assert.equal(existsSync(dir), false);
-  assert.deepEqual(gitCalls(), []);
+  assert.equal(result.status, "handled");
+  assert.equal(existsSync(join(dir, "ledger.jsonl")), true);
 });
 for (const shape of ["nested", "non-git", "include"]) {
   void test("local checkout parity: " + shape, (t) => {
@@ -93,36 +92,51 @@ const other =
   }) + "\n";
 void test("an ordinary review in another project can trigger the Python shadow advisory", () => {
   const { cwd } = makeRepo();
-  const { run, tsLedger, env, assets } = setup(cwd, "", other);
+  const { run, compare, tsLedger, env, assets } = setup(cwd, "", other);
   const args = ["--ref", "PR-1", "--cap", "--repo-dir", cwd];
   const py = runPython(cwd, [...args, "--now", NOW, "--assets", assets, "--ledger", tsLedger], env);
   assert.ok(py.stdout.includes("current=distinct shadow=unresolved"));
   assert.deepEqual(run(args), { status: "defer", reason: "mixed review ref spellings" });
-  const foreign = run(["--ref", forge, "--cap", "--repo-dir", cwd]);
-  assert.deepEqual(foreign, { status: "defer", reason: "mixed review ref spellings" });
+  assert.equal(compare(["--ref", forge, "--cap", "--repo-dir", cwd]), 3);
   assert.equal(readFileSync(tsLedger, "utf8"), other);
 });
 for (const kind of ["padding", "overlay", "policy"]) {
-  void test("early defer before Git: " + kind, () => {
+  void test("checkout admission: " + kind, (t) => {
+    pinUuid(t);
     const { cwd } = makeRepo();
     if (kind === "policy")
       writeFileSync(
         join(cwd, "AGENTS.md"),
         '## Orchestration\n- Repo-name: widget\n- Review-options: {"post_cap_fix_review":"always"}\n',
       );
-    const { run, gitCalls, tsLedger } = setup(cwd, kind === "overlay" ? "harnesses: {}\n" : "");
-    const result = run([
+    const { run, compare, gitCalls, tsLedger } = setup(
+      cwd,
+      kind === "overlay" ? "harnesses: {}\n" : "",
+    );
+    const args = [
       ...local.map((v) => (kind === "padding" && v === "topic" ? " topic " : v)),
       "--repo-dir",
       cwd,
-    ]);
+    ];
+    if (kind !== "overlay") {
+      compare(args);
+      return;
+    }
+    const result = run(args);
     assert.equal(result.status, "defer");
     assert.deepEqual(gitCalls(), []);
     assert.equal(readFileSync(tsLedger, "utf8"), "");
   });
 }
 
-function checkDefer(ledger: string, args: string[], rc: number, output: string, reason?: string) {
+function checkDefer(
+  ledger: string,
+  args: string[],
+  rc: number,
+  output: string,
+  reason?: string,
+  allowGit = false,
+) {
   const { cwd } = makeRepo();
   const { run, env, tsLedger, assets, gitCalls } = setup(cwd, "", ledger);
   const argv = [...args, "--repo-dir", cwd];
@@ -137,7 +151,7 @@ function checkDefer(ledger: string, args: string[], rc: number, output: string, 
   assert.equal(result.status, "defer");
   if (reason !== undefined) assert.equal(result.reason, reason);
   assert.equal(readFileSync(tsLedger, "utf8"), ledger);
-  assert.deepEqual(gitCalls(), before);
+  if (!allowGit) assert.deepEqual(gitCalls(), before);
 }
 for (const [prior, requested] of [
   ["PR-042", "github.com/acme/widget#42"],
@@ -181,6 +195,8 @@ void test("local self-review must not append under another project's forge ident
     ["--ref", "#1", "--self", "--run-id", "s1"],
     3,
     "name the canonical project",
+    "cross-project ref requires Python admission",
+    true,
   );
 });
 void test("unrelated checkout policy does not apply to a named project", () => {
@@ -192,7 +208,8 @@ void test("unrelated checkout policy does not apply to a named project", () => {
   const { compare } = setup(cwd);
   assert.equal(compare(["--ref", "topic", "--repo-name", "other", "--cap"]), 3);
 });
-void test("review round tagged as a skill component needs Python cap history", () => {
+void test("review round tagged as a skill component is excluded natively like Python", () => {
+  const { cwd } = makeRepo();
   const row = {
     event: "review-round",
     repo: "widget",
@@ -201,5 +218,39 @@ void test("review round tagged as a skill component needs Python cap history", (
     result: "clean",
     component: "skill:agent-orchestration",
   };
-  checkDefer(JSON.stringify(row) + "\n", ["--ref", "topic", "--cap"], 3, "0/3");
+  const { compare } = setup(cwd, "", JSON.stringify(row) + "\n");
+  assert.equal(compare(["--ref", "topic", "--cap", "--repo-dir", cwd]), 3);
+});
+
+void test("non-Git target and absent ledger folders match Python on read and write", (t) => {
+  pinUuid(t);
+  for (const mode of [["--brief"], ["--cap"], ["--run-id", "r1"], ["--self", "--run-id", "r1"]]) {
+    const { box, assets, env, pyLedger } = makeBox();
+    const path = join(box, "missing", "nested", "ledger.jsonl");
+    const args = [
+      "--ref",
+      "topic",
+      "--assets",
+      assets,
+      "--repo-dir",
+      box,
+      "--now",
+      NOW,
+      ...mode,
+      "--ledger",
+    ];
+    const py = runPython(box, [...args, pyLedger], env);
+    const result = runReviewRoundCommand([...args, path], {
+      cwd: box,
+      env: { ...env, AO_ALLOW_PYTHON: "0" },
+    });
+    assert.equal(result.status, "handled", JSON.stringify({ result, py }));
+    assert.equal(result.exitCode, py.rc);
+    assert.equal(result.stdout, py.stdout.replaceAll(pyLedger, path));
+    if (mode.includes("--brief")) assert.equal(existsSync(join(box, "missing")), false);
+    assert.equal(
+      existsSync(path) ? readFileSync(path, "utf8") : "",
+      readFileSync(pyLedger, "utf8").replaceAll(pyLedger, path),
+    );
+  }
 });

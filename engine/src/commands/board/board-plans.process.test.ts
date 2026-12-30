@@ -73,6 +73,7 @@ type Spec = {
   args: string[];
   files?: Record<string, string>;
   defers?: boolean;
+  noPython?: boolean;
   mutates?: boolean;
   mtime?: Date;
 };
@@ -140,6 +141,33 @@ function check(spec: Spec): void {
       assert.equal(norm(actual.stdout, tsBox.box), norm(expected.stdout, pyBox.box));
       assert.equal(norm(actual.stderr, tsBox.box), norm(expected.stderr, pyBox.box));
       assert.equal(actual.exitCode, expected.status);
+      if (spec.noPython === true) {
+        const wire = new URL("../../slice-router/wire-node.ts", import.meta.url).href;
+        const script = `
+          import { runNodePorted } from ${JSON.stringify(wire)};
+          const { AO_ALLOW_PYTHON, ...env } = process.env;
+          process.exitCode = (await runNodePorted(process.argv.slice(1), {
+            env, defaultEngine: "ts", allowPython: AO_ALLOW_PYTHON !== "0",
+          })) ?? 99;
+        `;
+        const routed = spawnSync(
+          process.execPath,
+          ["--input-type=module", "-e", script, "board", ...tsBox.args],
+          {
+            cwd: tsBox.work,
+            encoding: "utf8",
+            env: {
+              ...tsBox.env,
+              PATH: "",
+              AGENT_ORCHESTRATION_ASSETS: tsBox.assetsPath,
+              AO_ALLOW_PYTHON: "0",
+            },
+          },
+        );
+        assert.equal(routed.status, expected.status, routed.stderr);
+        assert.equal(routed.stdout, expected.stdout);
+        assert.equal(routed.stderr, expected.stderr);
+      }
     }
     if (spec.mutates !== true)
       assert.deepEqual(snapshot(tsBox.box), before, "board must not write");
@@ -299,12 +327,22 @@ const cases: Spec[] = [
     files: dated("0000-03-01"),
   },
   { name: "a close date that does not exist", args: LATER, files: dated("2026-02-30") },
-  { name: "an unusual close date", args: SOON, files: dated("20260301T000000"), defers: true },
-  ...["2026-03-01T00:00:00+01:00:00,5", "2026-03-01012:00:00"].map((updated) => ({
-    name: `a close date only Python reads: ${updated}`,
+  { name: "a basic ISO close date", args: SOON, files: dated("20260301T000000") },
+  ...[
+    "2026-03-01T00:00:00+01:00:00,5",
+    "2026-03-01012:00:00",
+    "2026-W09-7",
+    "2026W097012:00:00",
+    "2026W097T000000,0000009+00:00:00.5",
+    "2026-W09",
+    "2025-W01-1",
+    "2026-W54-1",
+    "2026-03-01🧪00:00:00-01:00:00.5",
+  ].map((updated) => ({
+    name: `an ISO close date: ${updated}`,
     args: ["--now", "2026-03-04T12:00:00Z"],
     files: dated(updated),
-    defers: true,
+    noPython: updated === "2026-W09-7",
   })),
   { name: "a close date that is no date", args: LATER, files: dated("yesterday") },
   {
@@ -323,11 +361,129 @@ const cases: Spec[] = [
     mtime: new Date(mtime),
   })),
   {
-    name: "legacy table",
+    name: "legacy IDs from titles and short codes, including collisions",
+    args: SOON,
+    noPython: true,
+    files: {
+      "plain.md": plan(
+        "",
+        ["| X | pending | no |"],
+        "| Item | State | Needs owner |\n|---|---|---|\n",
+      ),
+      "codes.md": plan(
+        "",
+        [
+          "| short | Work title | pending | no |",
+          "| Invalid ID | Same title | pending | no |",
+          "| Another invalid ID | Same title | pending | no |",
+          "| | | pending | no |",
+        ],
+        "| Program | Change | Status | Needs owner |\n",
+      ),
+    },
+  },
+  {
+    name: "column precedence and repeated headers",
+    args: SOON,
+    noPython: true,
+    files: {
+      "x.md": plan(
+        "",
+        [
+          "| a | Work A | Detail | pending | done | #1 | #2 | no |",
+          "| b | Work B | Detail | in progress | done | #3 | #4 | no |",
+        ],
+        "| Item ID | Program | What | Status | State | Link | PR | Needs owner |\n",
+      ),
+    },
+  },
+  {
+    name: "structured board defers if item and title are distinct",
+    args: ["--json", ...SOON],
+    files: {
+      "x.md": plan(
+        "",
+        ["| a | Work A | Detail | pending | no |"],
+        "| ID | Program | What | State | Needs owner |\n",
+      ),
+    },
+    defers: true,
+  },
+  {
+    name: "short and wide rows report the actual width",
     args: SOON,
     files: {
-      "x.md": plan("", ["| X | pending | no |"], "| Item | State | Needs owner |\n|---|---|---|\n"),
+      "x.md": plan("", [
+        "| a | Work A | pending | #1 |",
+        "| b | Work B | pending | #2 | no | | | unexpected |",
+      ]),
     },
+  },
+  {
+    name: "repeated IDs with distinct refs inherit a hold through either row",
+    args: SOON,
+    noPython: true,
+    files: {
+      "x.md": plan('<!-- orch:paused {"ref #1":"waiting"} -->', [
+        row("a", "pending", "#1"),
+        row("a", "pending", "#2"),
+        row("b", "pending", "#3"),
+      ]),
+    },
+  },
+  {
+    name: "blank ref holds inactivity without marking unrelated items paused",
+    args: LATER,
+    noPython: true,
+    files: { "x.md": plan('<!-- orch:paused {"ref ":"waiting"} -->', [row("a", "pending")]) },
+  },
+  {
+    name: "a pause URL with a Unicode authority strips credentials for display and matching",
+    args: SOON,
+    noPython: true,
+    files: {
+      "x.md": plan(
+        '<!-- orch:paused {"ref https://alice:secret@café.example/work?access_token=secret":"waiting"} -->',
+        [row("a", "pending", "https://café.example/work")],
+      ),
+    },
+  },
+  {
+    name: "harness JSON accepts Python non-finite constants and retains valid tags",
+    args: ["--json", ...SOON],
+    noPython: true,
+    files: {
+      "x.md": plan(
+        "",
+        [
+          '| a | Work A | in progress | no | t1, t2, t3, t4 | {"t1":NaN,"t2":"codex","t3":-Infinity,"t4":Infinity} |',
+        ],
+        "| ID | Item | State | Needs owner | Thread | Thread harnesses |\n",
+      ),
+    },
+  },
+  {
+    name: "invalid URL authority defers",
+    args: SOON,
+    files: {
+      "x.md": plan('<!-- orch:paused {"ref https://safe.example／bad":"waiting"} -->', [
+        row("a", "pending"),
+      ]),
+    },
+    defers: true,
+  },
+  {
+    name: "unprintable pause keys defer",
+    args: SOON,
+    files: {
+      "x.md": plan('<!-- orch:paused {"ref \\u0000":"waiting"} -->', [row("a", "pending")]),
+    },
+    defers: true,
+  },
+  {
+    name: "malformed pause state defers",
+    args: SOON,
+    files: { "x.md": plan("<!-- orch:paused {bad} -->", [row("a", "pending")]) },
     defers: true,
   },
 ];

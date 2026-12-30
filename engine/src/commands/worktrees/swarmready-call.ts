@@ -42,7 +42,7 @@ export type Run = {
   root: string;
   darwin: boolean;
   common: string[];
-  userConfig: string;
+  retireArgs: string[];
   /** A registration has a non-UTF-8 name: from git, or from any row before filtering. */
   nonUtf8: boolean;
   /** Each checked-out branch's path, read from git before any call. */
@@ -123,10 +123,19 @@ export function call(run: Run, command: "retire" | "inventory", args: string[]):
   const exec = run.request.exec ?? spawnTextExec;
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(run.env)) if (value !== undefined) env[key] = value;
-  const user = command === "retire" ? ["--user-config", run.userConfig] : [];
+  const retireArgs = command === "retire" ? run.retireArgs : [];
   const outcome = exec({
     file: run.binary,
-    args: ["worktree", command, "--repo-dir", run.root, ...run.common, ...user, ...args, "--json"],
+    args: [
+      "worktree",
+      command,
+      "--repo-dir",
+      run.root,
+      ...run.common,
+      ...retireArgs,
+      ...args,
+      "--json",
+    ],
     cwd: run.root,
     env,
     timeoutMs: limitOf(run, command),

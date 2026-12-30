@@ -184,18 +184,16 @@ const contextCases: Case[] = [
   context("invalid policy value", tokens("1"), {
     policy: ['- Context: {"refresh_tokens": 1.5}'],
   }),
-  context("window and model", tokens("1", ...window("1"), "--context-model", "x"), {
-    defers: true,
-  }),
+  context("window and model", tokens("1", ...window("1"), "--context-model", "x")),
   context("window without tokens", window("1")),
   context("model without tokens", ["--context-model", "x"]),
-  context("empty model", tokens("1", "--context-model="), { defers: true }),
-  context("empty assets", tokens("1", "--assets="), { defers: true }),
-  context("tokens with --check", ["--check", ...tokens("1")], { defers: true }),
-  context("tokens with review", ["--review-required", "no", ...tokens("1")], { defers: true }),
-  context("grouped digits", tokens("1_000"), { defers: true }),
-  context("huge window", tokens("1", ...window("9007199254740991")), { defers: true }),
-  context("option-like model", tokens("1", "--context-model", "-x"), { defers: true }),
+  context("empty model", tokens("1", "--context-model=")),
+  context("empty assets", tokens("1", "--assets=")),
+  context("tokens with --check", ["--check", ...tokens("1")]),
+  context("tokens with review", ["--review-required", "no", ...tokens("1")]),
+  context("grouped digits", tokens("1_000")),
+  context("huge window", tokens("1", ...window("9007199254740991"))),
+  context("option-like model", tokens("1", "--context-model", "-x")),
 ];
 
 // Review cases: forms the engine would answer differently from Python (or never answer at all).
@@ -221,7 +219,7 @@ const reviewCases: Case[] = ["severity", "context"].flatMap((kind) => {
       ? severity(name, { args, defers: true, ...rest })
       : context(name, [...tokens("20"), ...args], { defers: true, ...rest });
   return [
-    make("option-like --assets", ["--assets", "-h"]),
+    make("option-like --assets", ["--assets", "-h"], { defers: kind === "severity" }),
     ...["link/../extra.yaml", "extra.yaml/", "extra.yaml/.", "extra.yaml/child", "deep"].map(
       (path) => make("--assets " + path, ["--assets", path], { setup: paths }),
     ),

@@ -11,6 +11,7 @@ import {
   emptyPage,
   hasJsonOnlyFlag,
   preflightBoardItems,
+  preflightBoardPage,
   withBoardJsonErrors,
 } from "./board-json.ts";
 import { planBoard } from "./board-view.ts";
@@ -67,7 +68,7 @@ export function runBoardCommand(argv: readonly string[], env: BoardEnv): Selecti
   const vars = env.env ?? process.env;
   // The router consumes this switch. It does not change the board's host inputs.
   const { AO_ALLOW_PYTHON, ...hostVars } = vars;
-  const host = AO_ALLOW_PYTHON === "0" && argv.includes("--json") ? { ...env, env: hostVars } : env;
+  const host = AO_ALLOW_PYTHON === "0" ? { ...env, env: hostVars } : env;
   const result = withBoardJsonErrors(() => decideSettled(argv, host));
   if (result.kind !== "handled" || result.exitCode !== 0 || argv.includes("--json")) return result;
   return {
@@ -91,6 +92,11 @@ function ownerOpts(
     reminderHours: extras?.reminderHours ?? 24,
     priorityEnabled: extras?.priorityEnabled ?? true,
   };
+}
+
+function flagValue(parsed: ReturnType<typeof parseArgs>, flag: string): string | undefined {
+  const value = parsed.flags.get(flag);
+  return typeof value === "string" && value !== "" ? value : undefined;
 }
 
 const LAST_WINS = [...VALUED, ...SWITCHES];
@@ -146,25 +152,18 @@ function boardReport(parsed: ReturnType<typeof parseArgs>, env: BoardEnv): Selec
   if (!real) requireQuietHost(env, pdir);
   const refused = refusal(parsed, flag, pdir);
   if (refused !== undefined) return refused;
-  if (
-    parsed.flags.has("--json") &&
-    ["--ack-version", "--nudge", "--reconcile", "--forge-repo"].some((name) =>
-      parsed.flags.has(name),
-    )
-  )
-    deferNow("board JSON flag combination needs Python");
-  // Every section Python would add to the report is absent here, or this defers.
   const extras =
     assets !== undefined
       ? { ...requirePortedSections(env, parsed, assets), assetsSeen }
       : undefined;
-  if (parsed.flags.has("--forge-repo") && !parsed.flags.has("--reconcile"))
-    deferNow("--forge-repo without --reconcile needs Python");
-  // A host without assets has no other guard, and the claim writes the nudge state.
-  if (parsed.flags.has("--reconcile") && parsed.flags.has("--nudge"))
-    deferNow("nudge claims need Python");
   if (parsed.flags.has("--reconcile") && parsed.flags.has("--mine"))
     deferNow("board reconcile with --mine needs Python");
+  if (
+    parsed.flags.has("--json") &&
+    flagValue(parsed, "--ack-version") !== undefined &&
+    parsed.flags.has("--nudge")
+  )
+    deferNow("board acknowledgement with --nudge needs Python");
   return showBoard(env, parsed, flag, pdir, assets, extras);
 }
 
@@ -183,6 +182,7 @@ const rankHook = (
     assetsSeen: extras?.assetsSeen ?? "",
     full: parsed.flags.has("--full"),
     mine: parsed.flags.has("--mine"),
+    repo: flagValue(parsed, "--forge-repo"),
   });
 
 const nudgeHook = (extras: Extras) => ({
@@ -202,6 +202,7 @@ function makePublish(
   publishTarget: string | undefined,
   pdir: string,
   language: string | undefined,
+  notes: () => readonly string[],
 ) {
   if (publishTarget === undefined) return undefined;
   const assetsFlag = parsed.flags.get("--assets");
@@ -219,6 +220,7 @@ function makePublish(
       projection,
       beforeWrite,
       afterWrite,
+      notes(),
     );
 }
 
@@ -228,7 +230,12 @@ function missingPlans(
   publishTarget: string | undefined,
   fallback: () => SelectionResult,
 ): SelectionResult {
-  if (reconcile && hasForgeRepo) return deferNow("reconcile without plans folder needs Python");
+  if (hasForgeRepo)
+    return deferNow(
+      reconcile
+        ? "reconcile without plans folder needs Python"
+        : "forge-scoped board without plans folder needs Python",
+    );
   if (publishTarget !== undefined) return publishError(publishTarget);
   return fallback();
 }
@@ -240,20 +247,30 @@ function structuredOutput(
   language: string | undefined,
   publishTarget: string | undefined,
 ) {
-  const write = makePublish(env, parsed, publishTarget, pdir, language);
-  if (!parsed.flags.has("--json") || language === undefined) return { publish: write };
+  let notes: readonly string[] = [];
+  const admit = (visible: boolean): void => {
+    notes = preflightBoardPage(env, pdir, parsed.flags.get("--assets"), visible);
+  };
+  const write = makePublish(env, parsed, publishTarget, pdir, language, () => notes);
+  if (!parsed.flags.has("--json") || language === undefined) return { publish: write, admit };
   let rendered: SelectionResult | undefined;
   const page = (projection: Parameters<typeof boardPage>[4]) =>
-    boardPage(env, parsed, pdir, language, projection);
+    boardPage(env, parsed, pdir, language, projection, notes);
   return {
+    admit,
     page: (projection: Parameters<typeof boardPage>[4]) => rendered ?? page(projection),
     publish:
       write === undefined
         ? undefined
-        : (projection: Parameters<typeof boardPage>[4]) => {
-            // Resolve any JSON deferral before writing. Cursor and budget refusals still follow publication.
+        : (
+            projection: Parameters<typeof boardPage>[4],
+            beforeWrite?: Parameters<typeof publishBoard>[6],
+            afterWrite?: Parameters<typeof publishBoard>[7],
+          ) => {
+            // Cursor and budget refusals still follow publication, but suppress delivery.
             rendered = withBoardJsonErrors(() => page(projection));
-            return write(projection);
+            const delivered = rendered.kind === "handled" && rendered.exitCode === 0;
+            return write(projection, beforeWrite, delivered ? afterWrite : undefined);
           },
   };
 }
@@ -270,10 +287,9 @@ function showBoard(
   const json = parsed.flags.has("--json");
   const publishTarget = pathFlag(parsed, "--publish");
   const structured = json || publishTarget !== undefined;
-  const language = structured ? boardPageLanguage(env, assets) : undefined;
+  const language = structured ? boardPageLanguage(assets) : undefined;
   const reconcile = parsed.flags.has("--reconcile");
-  const hasForgeRepo =
-    typeof parsed.flags.get("--forge-repo") === "string" && parsed.flags.get("--forge-repo") !== "";
+  const hasForgeRepo = flagValue(parsed, "--forge-repo") !== undefined;
   const names = plansEntries(pdir);
   const rank = rankHook(env, parsed, pdir, assets, extras);
   const empty = (exists: boolean) =>
@@ -282,24 +298,19 @@ function showBoard(
     return missingPlans(reconcile, hasForgeRepo, publishTarget, () => empty(false));
   if (lexical.test(flag ?? "")) return deferNow("path form needs Python");
   const owner = ownerOpts(parsed, extras);
-  const hasPlans = names.some(
-    (name) => planFile(name) || legacySnapshot(name) || name === CONVERSATIONS,
-  );
-  if (
-    !hasPlans &&
-    owner === undefined &&
-    !(reconcile && hasForgeRepo) &&
-    publishTarget === undefined
-  )
+  if (!hasBoardPlans(names) && owner === undefined && !hasForgeRepo && publishTarget === undefined)
     return empty(true);
-  const mode = structured ? "board-json" : "board";
-  const input = { cwd: env.cwd, assetsPath: env.assetsPath, env: env.env ?? process.env };
-  const read = () => {
-    const plans = hasPlans ? (openPlans(input, assets, pdir, mode).plans ?? []) : [];
-    if (structured) preflightBoardItems(plans, json && publishTarget === undefined, owner?.mine);
-    return plans;
-  };
   const output = structuredOutput(env, parsed, pdir, language, publishTarget);
+  const read = boardPlansReader(
+    env,
+    names,
+    pdir,
+    assets,
+    structured,
+    owner?.mine,
+    json && publishTarget === undefined,
+    output.admit,
+  );
   return planBoard(
     env,
     parsed,
@@ -311,13 +322,38 @@ function showBoard(
     owner,
     owner && boardChildHealth(env, assets, owner.mine, parsed.flags.has("--full")),
     output.page,
-    boardFlow(env, assets),
+    boardFlow(env, assets, parsed.flags.get("--forge-repo")),
     rank,
     reconcile ? reconcileHook(env, parsed, pdir, assets) : undefined,
     nudgeHook(extras),
     output.publish,
     { read: readAlerts, format: formatAlertLines },
+    assets?.board.prefixes.done?.at(0) ?? "done",
   );
+}
+
+function hasBoardPlans(names: readonly string[]): boolean {
+  return names.some((name) => planFile(name) || legacySnapshot(name) || name === CONVERSATIONS);
+}
+
+function boardPlansReader(
+  env: BoardEnv,
+  names: readonly string[],
+  pdir: string,
+  assets: ReturnType<typeof requireRealHost> | undefined,
+  structured: boolean,
+  mine: string | undefined,
+  pageOnly: boolean,
+  admit: (visible: boolean) => void,
+) {
+  const input = { cwd: env.cwd, assetsPath: env.assetsPath, env: env.env ?? process.env };
+  return () => {
+    const plans = hasBoardPlans(names)
+      ? (openPlans(input, assets, pdir, structured ? "board-json" : "board").plans ?? [])
+      : [];
+    if (structured) admit(preflightBoardItems(plans, pageOnly, mine));
+    return plans;
+  };
 }
 
 const reconcileHook = (

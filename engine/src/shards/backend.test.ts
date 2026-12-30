@@ -20,6 +20,7 @@ import {
   type ShardId,
   type Watermark,
 } from "./entry.ts";
+import { tail } from "./log.ts";
 import { MemoryFs } from "./memory-fs.test.ts";
 
 const hint = (needle: string) => (error: unknown) =>
@@ -37,6 +38,13 @@ function backend(fs: MemoryFs, extra: Partial<BackendOptions> = {}): LocalShardB
 }
 
 const logPath = (shard: ShardId) => `${shardDir(root, shard)}/${LOG_FILE}`;
+
+void test("a shard truncated after its size was read has an unsealed tail", () => {
+  const fs = new MemoryFs();
+  const opened = fs.open(`${root}/${LOG_FILE}`, "append");
+  assert.ok(typeof opened === "object");
+  assert.deepEqual(tail(fs, opened.handle, 1), { sealed: false });
+});
 
 void test("appends keep per-shard order and resume from watermarks", () => {
   const repos = ["a+one", "b+two", HOST_REPO];

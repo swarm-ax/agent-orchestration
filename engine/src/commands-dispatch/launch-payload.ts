@@ -13,6 +13,7 @@ import {
 import { basename, dirname, join, resolve } from "node:path";
 
 import { removeMarkedFile, writeAtomic } from "../commands/board/snapshot.ts";
+import { stringifyJsonAscii } from "../core/json-ascii.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { pyStrip, shellQuote } from "./pycompat.ts";
 export { formatDispatchCheckCommand, validatePayloadTarget } from "./launch-target.ts";
@@ -55,15 +56,7 @@ export type LaunchCliOutput = { stdout: string[]; stderr: string[] };
 export type PrivateWriteResult =
   | { ok: true; path: string }
   | { ok: false; error: string; code?: string };
-export function pyJsonDumps(value: unknown, indent?: number): string {
-  const raw = JSON.stringify(value, null, indent);
-  let out = "";
-  for (let i = 0; i < raw.length; i++) {
-    const code = raw.charCodeAt(i);
-    out += code >= 0x7f ? `\\u${code.toString(16).padStart(4, "0")}` : raw[i];
-  }
-  return out;
-}
+export const pyJsonDumps = stringifyJsonAscii;
 const pyAbsPath = (p: string): string =>
   p.startsWith("//") && !p.startsWith("///") ? "/" + resolve(p) : resolve(p);
 function pyExpandAbs(p: string): string {

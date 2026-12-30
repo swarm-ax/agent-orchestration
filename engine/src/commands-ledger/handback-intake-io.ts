@@ -6,6 +6,7 @@ import { lstatSync } from "node:fs";
 
 import { aliasRepo, repoAliases } from "../commands/landing/identity.ts";
 import { refIdentity } from "../commands/ledger/attempt.ts";
+import { rowLine } from "../commands/ledger/note.ts";
 import { ledgerLines } from "../commands/ledger/reader.ts";
 import {
   appendLocked,
@@ -113,12 +114,14 @@ function buildRow(
 ): string {
   const row: Record<string, unknown> = {};
   if (result.pointer !== undefined) row.pointer = result.pointer;
-  row.sidecar = result.sidecar ?? null;
+  // Python adds a missing `sidecar` after the result's fields.
+  if (result.sidecar !== undefined) row.sidecar = result.sidecar;
   row.check = result.check;
   if (result.status !== undefined) row.status = result.status;
   if (result.pr !== undefined) row.pr = result.pr;
   if (result.head !== undefined) row.head = result.head;
   if (result.observed !== undefined) row.observed = result.observed;
+  row.sidecar ??= null;
   row.event = "handback-receipt";
   row.ts = ts;
   row.repo = repo;
@@ -128,7 +131,7 @@ function buildRow(
   row.host_id = host;
   row.idempotency_key = seal.key;
   row.skill_version = seal.version;
-  return `${JSON.stringify(row)}\n`;
+  return rowLine(row);
 }
 
 function checkReceiptsDir(path: string): void {

@@ -343,18 +343,16 @@ const reservationCases: Example[] = [
     reason: "other rows name the pull request",
   },
   ...[null, "cap", [null], { reader: "scope" }].map((ref_shadow): Example => ({
-    name: `malformed foreign ref_shadow ${JSON.stringify(ref_shadow)} defers`,
+    name: `malformed foreign ref_shadow ${JSON.stringify(ref_shadow)} matches Python`,
     rows: [{ event: "implementation", repo: "grove", ref: "#7", ref_shadow }],
     rounds: "fix",
     final: "absent",
-    reason: "final review correction policy",
   })),
   ...["range-diff", "unknown", null, {}].map((scope): Example => ({
-    name: `foreign scope ${JSON.stringify(scope)} defers`,
+    name: `foreign scope ${JSON.stringify(scope)} matches Python`,
     rows: [{ event: "implementation", repo: "grove", ref: "#7", scope }],
     rounds: "fix",
     final: "absent",
-    reason: "final review correction policy",
   })),
   {
     name: "malformed reservation version",

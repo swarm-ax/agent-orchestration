@@ -2,11 +2,30 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 
 import { fixture, type Snapshot } from "./ownership-fixture.test.ts";
-import { repository } from "./ownership-source.ts";
+import { printedPath, repository } from "./ownership-source.ts";
+
+void test("a missing Git path decodes as empty output", () => {
+  assert.equal(printedPath(new Uint8Array(0)), "");
+});
+
+void test("ownership resolves empty Git path output against the working directory", (t) => {
+  const fx = fixture(t);
+  const bin = join(fx.root, "bin");
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, "git"),
+    '#!/bin/sh\n[ "$*" != "rev-parse --path-format=absolute --git-common-dir" ] || exit 0\n' +
+      'PATH=${PATH#*:} exec git "$@"\n',
+    { mode: 0o755 },
+  );
+  fx.env.PATH = `${bin}:${fx.env.PATH ?? ""}`;
+  const result = JSON.parse(fx.orch()) as Snapshot;
+  assert.equal(result.repo, dirname(realpathSync(".")));
+});
 
 // Envelope and claim fields pinned to ownership.v1.schema.json at SwarmReady tools-v0.13.0.
 void test("ownership combines the three sources using exact ownership.v1 keys and one locator per claim", (t) => {

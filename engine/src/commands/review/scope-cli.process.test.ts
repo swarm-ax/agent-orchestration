@@ -160,16 +160,12 @@ const pick = <T>(rng: () => number, items: readonly T[]): T =>
   items[Math.floor(rng() * items.length)] as T;
 
 function deferredCase(rng: () => number): Case {
+  const task = pick(rng, ["implementation", "confirmation"]);
+  const unsafeBase = pick(rng, ["..main", "-main", "a b"]);
   const choices: readonly Case[] = [
     {
       cwd: cleanRepo.dir,
-      argv: [
-        "scope",
-        "--base",
-        cleanRepo.base,
-        "--task",
-        pick(rng, ["implementation", "confirmation"]),
-      ],
+      argv: ["scope", "--base", cleanRepo.base, "--task", task],
       validReadOnly: true,
     },
     {
@@ -192,20 +188,18 @@ function deferredCase(rng: () => number): Case {
     {
       cwd: unknownPolicyRepo.dir,
       argv: ["scope", "--base", unknownPolicyRepo.base],
-      validReadOnly: false,
-      expectDefer: true,
+      validReadOnly: true,
     },
     {
       cwd: outdatedPolicyRepo.dir,
       argv: ["scope", "--base", outdatedPolicyRepo.base],
-      validReadOnly: false,
-      expectDefer: true,
+      validReadOnly: true,
     },
     {
       cwd: cleanRepo.dir,
-      argv: ["scope", "--base", pick(rng, ["..main", "-main", "a b"])],
+      argv: ["scope", "--base", unsafeBase],
       validReadOnly: false,
-      expectDefer: true,
+      expectDefer: unsafeBase !== "-main",
     },
   ];
   return pick(rng, choices);
@@ -284,14 +278,12 @@ void test("differential parity across >= 3,000 scope ops against real Python", (
     {
       cwd: unknownPolicyRepo.dir,
       argv: ["scope", "--base", unknownPolicyRepo.base],
-      validReadOnly: false,
-      expectDefer: true,
+      validReadOnly: true,
     },
     {
       cwd: outdatedPolicyRepo.dir,
       argv: ["scope", "--base", outdatedPolicyRepo.base],
-      validReadOnly: false,
-      expectDefer: true,
+      validReadOnly: true,
     },
   ];
 
@@ -387,6 +379,7 @@ const routeScope = (args: string[], cwd = cleanRepo.dir) =>
   });
 
 function compareScope(cases: string[][], cwd = cleanRepo.dir) {
+  const before = tree(box);
   const py = spawnSync(
     "python3",
     ["-c", DRIVER, join(root, "skills/agent-orchestration/scripts")],
@@ -397,12 +390,14 @@ function compareScope(cases: string[][], cwd = cleanRepo.dir) {
     },
   );
   assert.equal(py.status, 0, py.stderr);
+  assert.deepEqual(tree(box), before, "Python scope must not write");
   const expected = JSON.parse(py.stdout) as [number, string, string][];
   for (const [index, args] of cases.entries()) {
     const got = routeScope(args, cwd);
     assert.equal(got.status, "handled", JSON.stringify(got));
     assert.deepEqual([got.exitCode, got.stdout, got.stderr], expected[index], args.join(" "));
   }
+  assert.deepEqual(tree(box), before, "TypeScript scope must not write");
 }
 
 void test("scope task routing covers the role, task, risk and brief matrix", () => {
@@ -421,14 +416,14 @@ void test("scope task routing covers the role, task, risk and brief matrix", () 
     ["--base", "HEAD", "--task", "implementation", "--role", "reviewer"],
   );
   compareScope(cases);
-  for (const extra of [
+  const invalidArgs = [
     ["--task", "bad"],
     ["--role", "bad"],
     ["--risk", "bad"],
     ["--outcome"],
     ["--stop"],
-  ])
-    assert.equal(routeScope(["--base", "HEAD", ...extra]).status, "defer");
+  ];
+  compareScope(invalidArgs.map((extra) => ["--base", "HEAD", ...extra]));
 });
 
 const authorFlags = [

@@ -29,13 +29,13 @@ const T3_FIELDS = [
   ["context_input_tokens", "contextInputTokens"],
   ["context_cached_input_tokens", "contextCachedInputTokens"],
 ] as const;
-function sourceBytes(cwd: string, input: string, limit: number, bulk = false): Buffer {
+function sourceBytes(cwd: string, input: string, limit: number, onOversize?: () => void): Buffer {
   const path = fromCwd(cwd, input);
   const stat = lstatSync(path, { throwIfNoEntry: false });
   if (stat?.isFile() !== true) deferNow("a source file needs Python");
   if (stat.size <= limit)
     return readPlain(path, stat.size) ?? deferNow("a source file disappeared");
-  if (bulk) return deferNow("a source file is too large to read here");
+  onOversize?.();
   return finish(1, [
     "action: use a smaller source file or adjust preferences.ledger.usage_source_bytes",
   ]);
@@ -108,8 +108,13 @@ function t3Runs(bytes: Buffer): { thread: unknown; run: Obj }[] {
   });
 }
 
-export function t3Observations(cwd: string, input: string, limit: number): Observation[] {
-  const bytes = sourceBytes(cwd, input, limit, true);
+export function t3Observations(
+  cwd: string,
+  input: string,
+  limit: number,
+  onOversize: () => void,
+): Observation[] {
+  const bytes = sourceBytes(cwd, input, limit, onOversize);
   return t3Runs(bytes)
     .filter(({ run }) => typeof run.status === "string" && TERMINAL.has(run.status))
     .map(({ thread, run }) => t3Observation(thread, run));
@@ -133,7 +138,19 @@ export function singleObservation(
   }
   const bytes = sourceBytes(cwd, input, limit);
   if (splitImport) legacyImport(bytes, input);
-  if (source === "t3") return deferNow("single T3 observation needs Python");
+  if (source === "t3") {
+    const matches = t3Runs(bytes).filter(({ run }) => run.runId === id);
+    const match = matches[0];
+    if (!match || matches.length !== 1)
+      return finish(1, [
+        "action: pass a T3 thread read with exactly one matching recentRuns entry",
+      ]);
+    const { thread, run } = match;
+    if (typeof run.status === "object" && run.status !== null) deferNow("T3 export needs Python");
+    if (typeof run.status !== "string" || !TERMINAL.has(run.status))
+      return finish(1, ["action: capture usage after the T3 run reaches a terminal state"]);
+    return t3Observation(thread, run);
+  }
   const turn = codexTurns(rowsOf(bytes)).find((seen) => seen.run === id);
   return turn ?? deferNow("Codex rollout lacks the requested terminal turn");
 }

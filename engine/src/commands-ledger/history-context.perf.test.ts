@@ -548,3 +548,95 @@ void test("parity: corrupt lines, odd values, and deferrals", () => {
   checkParity({}, [...base, "--gates"], "defer");
   checkParity({}, [...base, "--quality-events", "--no-quality-events"], "defer");
 });
+
+void test("parity: configured quality signals", () => {
+  const ledger =
+    usageRow() +
+    ["findings", "regression", "clean"]
+      .map((result, at) =>
+        row({
+          ts: `2026-12-01T10:1${at}:00+00:00`,
+          event: "review-round",
+          thread_key: "t-1",
+          ref: "item-1",
+          result,
+        }),
+      )
+      .join("") +
+    row({
+      ts: "2026-12-01T10:20:00+00:00",
+      event: "friction",
+      thread_key: "t-1",
+      ref: "item-1",
+      category: "tooling",
+      severity: "high",
+    });
+  const base = ["--role", "orchestrator", "--context", "--now", "2026-12-01T14:00:00+00:00"];
+  for (const signals of [
+    "{review-round.result.clean: stall, friction.category.tooling.severity.high: missed_notice}",
+    "{friction.category.tooling.severity.low: rework}",
+    "{}",
+    "[]",
+    "off",
+    "{complete.outcome.ok: unknown}",
+    "{complete.outcome: rework}",
+    "{complete.cause.ok: rework}",
+    "{nothing.outcome.ok: rework}",
+    "{complete.outcome.a b: rework}",
+  ])
+    for (const view of ["--quality-events", "--no-quality-events"])
+      checkParity(
+        {
+          files: {
+            "assets.yaml": `preferences:\n  history:\n    quality_signals: ${signals}\n`,
+            "ledger.jsonl": ledger,
+          },
+        },
+        [...base, view],
+        "handled",
+      );
+});
+
+void test("parity: unknown windows and unlinked rows name their next command", () => {
+  const base = ["--role", "orchestrator", "--context", "--now", "2026-12-01T14:00:00+00:00"];
+  const bare = (model: string | null, extra: Record<string, unknown> = {}): string =>
+    usageRow({ model, usage: {}, ...extra });
+  const linked = bare("m-b") + bare("m-a") + bare("m-b") + bare("m-a") + bare(null);
+  const covered = linked.concat(
+    ...["complete", "stalled-tick"].map((event) =>
+      row({ ts: "2026-12-01T10:10:00+00:00", event, thread_key: "t-1", ref: "item-1" }),
+    ),
+  );
+  const unlinked = { thread_key: null, ref: null };
+  const seen: string[] = [];
+  for (const ledger of [
+    linked,
+    covered,
+    bare(null),
+    bare("m", unlinked),
+    bare("m", { ...unlinked, source: "codex" }) + bare("m", { ...unlinked, source: "codex" }),
+    bare(null, { ...unlinked, source: "t3" }),
+    bare(null, { ...unlinked, source: "other" }),
+    bare(null, unlinked) + bare(null, { ...unlinked, source: "codex" }),
+  ])
+    for (const extra of [[], ["--hide-amounts", "--last", "007", "--no-quality-events"]])
+      seen.push(
+        checkParity({ files: { "ledger.jsonl": ledger } }, [...base, ...extra], "handled").stdout ??
+          "",
+      );
+  for (const path of [
+    "note: add context_window for m-a in ",
+    'then set -- --from codex --sessions "',
+    'action: recapture in a fresh ledger with the command above, then report on "$usage_ledger"',
+    "note: no eligible events for ",
+  ])
+    assert.ok(seen.join("").includes(path), path);
+  checkParity({ files: { "ledger.jsonl": linked } }, [...base, "--ref", "item-1"], "handled");
+  const enabledNone = "preferences:\n  history:\n    quality_signals: {}\n";
+  const files = { "assets.yaml": enabledNone, "ledger.jsonl": linked };
+  const named = checkParity({ files }, [...base, "--quality-events"], "handled");
+  assert.ok(
+    (named.stdout ?? "").includes("action: update the local catalog as above"),
+    named.stdout,
+  );
+});

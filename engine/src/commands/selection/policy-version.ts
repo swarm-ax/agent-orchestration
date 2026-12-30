@@ -1,7 +1,6 @@
 import { dirname, join } from "node:path";
 
 import { pyRepr, type Policy } from "../../core/entry.ts";
-import { pythonRegex } from "../../parity/regex.ts";
 import { readRegularFile, realpathSync } from "../../regular-file.ts";
 import { shellQuote } from "../../supervision/text.ts";
 import { skillVersion } from "../ops/usage-store.ts";
@@ -11,8 +10,6 @@ import type { Field } from "./policy-fields.ts";
 import { deferNow, modelledText } from "./types.ts";
 
 export type UnknownKeys = string[][];
-
-const plainName = pythonRegex(String.raw`\A[ -~]*\Z`);
 
 const isMap = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -36,13 +33,23 @@ export function dropUnknown(
     if (!isMap(value)) continue;
     const nested = NESTED[`${field}.${option}`];
     if (nested !== undefined) kept[option] = keep(value, nested, [option]);
-    else if (field === "Review-options" && option === "by_harness") deferNow("by_harness options");
+    else if (field === "Review-options" && option === "by_harness") {
+      const entries: [string, unknown][] = [];
+      for (const [name, options] of Object.entries(value)) {
+        if (!isMap(options)) {
+          entries.push([name, options]);
+          continue;
+        }
+        const inner = keep(options, "cross_family_high_risk", [option, name]);
+        if (Object.keys(inner).length > 0 || Object.keys(options).length === 0)
+          entries.push([name, inner]);
+      }
+      kept[option] = Object.fromEntries(entries);
+    }
   }
   const prefixes = kept.state_prefixes;
   if (field === "Board" && isMap(prefixes) && Object.keys(prefixes).length === 0)
     delete kept.state_prefixes;
-  if (dropped.some((path) => path.some((name) => !plainName.test(name))))
-    deferNow("unknown policy option");
   const order = (path: readonly string[]) => path.join("\0");
   for (const path of dropped.toSorted((a, b) => (order(a) < order(b) ? -1 : 1)))
     unknown.push([field, ...path]);

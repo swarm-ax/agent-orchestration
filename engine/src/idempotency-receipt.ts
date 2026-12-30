@@ -193,10 +193,14 @@ export function settle(
     const standing = revalidate(existing.result, range);
     return standing && { result: standing };
   }
-  const output = withBeforeWrite(() => {
-    slot.write(receiptText(reservation), false);
-    state.published = true;
-  }, invoke);
+  const output = withBeforeWrite(
+    () => {
+      slot.write(receiptText(reservation), false);
+      state.published = true;
+    },
+    invoke,
+    durable !== undefined,
+  );
   if (!output) return state.published ? { code: -32603, message: INTERRUPTED } : undefined;
   slot.write(receiptText({ ...reservation, ...output }), true);
   state.published = true;
@@ -205,13 +209,21 @@ export function settle(
   return { result: output.result };
 }
 
+const durableErrors = new WeakSet<object>();
+export const isDurableFailure = (outcome: unknown): boolean =>
+  typeof outcome === "object" && outcome !== null && durableErrors.has(outcome);
+
 /** Undefined only while nothing was reserved: a failure after that must not reach Python. */
 export function attempt(run: (state: { published: boolean }) => Outcome): Outcome {
   const state = { published: false };
   try {
     return run(state);
   } catch (error) {
-    if (error instanceof DurableError) return refused(error.message);
+    if (error instanceof DurableError) {
+      const outcome = refused(error.message);
+      if (outcome) durableErrors.add(outcome);
+      return outcome;
+    }
     return state.published ? { code: -32603, message: INTERRUPTED } : undefined;
   }
 }

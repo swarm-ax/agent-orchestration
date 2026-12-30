@@ -68,12 +68,13 @@ await test("the daemon starts on TypeScript unless a variable, a pin or durable 
     [undefined, undefined, "  runtime:\n    engine: ts\n", true],
     ["ts", "python", "  runtime:\n    engine: python\n", true],
     [undefined, "python", "", false],
-    [undefined, "hybrid", "", false],
+    [undefined, "hybrid", "", true],
+    [undefined, "TS", "", false],
     ["python", undefined, "", false],
     ["python", "ts", "", false],
     ["TS", undefined, "", false],
     [undefined, undefined, "  runtime:\n    engine: python\n", false],
-    [undefined, undefined, "  runtime:\n    engine: hybrid\n", false],
+    [undefined, undefined, "  runtime:\n    engine: hybrid\n", true],
     [undefined, undefined, "    durability: on\n", false],
   ];
   for (const [backend, engine, extra, ts] of cases) {
@@ -114,7 +115,6 @@ await test("each caller's rollback and pins reach Python through a default daemo
     assert.equal(await python(call("severity", argv, "query", work)), true);
   for (const [name, value] of [
     ["AO_ENGINE", "python"],
-    ["AO_ENGINE", "hybrid"],
     ["AO_DAEMON_BACKEND", "python"],
     ["PYTHONIOENCODING", "ascii"],
   ] as const) {
@@ -123,6 +123,14 @@ await test("each caller's rollback and pins reach Python through a default daemo
     assert.equal(await python(slow), true, name + "=" + value);
     delete process.env[name];
   }
+  process.env.AO_ENGINE = "hybrid";
+  assert.equal(await python(severity), false);
+  assert.equal(await python(slow), false);
+  assert.equal(await python(call("board", ["--json"])), true);
+  process.env.AO_ALLOW_PYTHON = "0";
+  assert.equal(await python(severity), false);
+  delete process.env.AO_ALLOW_PYTHON;
+  delete process.env.AO_ENGINE;
   // An edit applies to the next call, without a restart.
   settings("  runtime:\n    slice_overrides:\n      severity: python\n");
   assert.equal(await python(severity), true);

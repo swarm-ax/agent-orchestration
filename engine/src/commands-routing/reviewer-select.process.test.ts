@@ -467,7 +467,10 @@ const deferred: ReadonlyArray<Case & { reason: string }> = [
   ...foreignDefers(ASSETS),
   ...otherDefers(proven),
   ...ownerDefers,
-  ...trackedDefers(ASSETS, planOf("no", "pending", '<!-- orch:paused {"item A": "hold"} -->')),
+  ...trackedDefers(
+    ASSETS,
+    planOf("no", "pending", '<!-- orch:paused {"item A": "hold"} -->\n- Repo: acme/orchard'),
+  ),
   { name: "a phase", args: [...ROLE, "--ref", "#7", "--phase", "plan"], reason: python },
   { name: "a current pick", args: [...ROLE, "--ref", "#7", "--current", "x:y"], reason: python },
   { name: "coordination", args: [...ROLE, "--ref", "#7", "--coordination", "1"], reason: python },

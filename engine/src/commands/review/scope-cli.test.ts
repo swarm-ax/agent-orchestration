@@ -131,19 +131,7 @@ void test("criss-cross history uses the single base chosen by Git", () => {
   );
 });
 
-void test("compatibility warnings and unreadable policy silently defer; invalid Skill-version runs", () => {
-  const unknown = makeRepo(
-    "unknown-key",
-    '# Orchestration policy\n\n- Board: {"unknown_option": 1}\n',
-  );
-  expectDefer(["--base", unknown.base], unknown.dir, "scope compatibility warning needs Python");
-
-  const outdated = makeRepo(
-    "outdated-skill",
-    "# Orchestration policy\n\n- Skill-version: >=999.0.0\n",
-  );
-  expectDefer(["--base", outdated.base], outdated.dir, "scope compatibility warning needs Python");
-
+void test("unreadable policy silently defers and invalid Skill-version runs", () => {
   const unreadable = makeRepo("unreadable-policy");
   mkdirSync(join(unreadable.dir, ".agents"), { recursive: true });
   symlinkSync(join(box, "does-not-exist"), join(unreadable.dir, ".agents/orchestration.md"));
@@ -212,7 +200,7 @@ void test("read-only diff runs compact and --full with zero budgets respected", 
 void test("unsafe base, invalid --expect glob, and non-UTF-8 diff paths silently defer", () => {
   const repo = makeRepo("edge-defers");
   expectDefer(["--base", "..main"], repo.dir, "scope unsafe base needs Python");
-  expectDefer(["--base=-main"], repo.dir, "flag value needs argparse");
+  expectDefer(["--base=-main"], repo.dir, "scope unsafe base needs Python");
   expectDefer(["--base", "a b"], repo.dir, "scope unsafe base needs Python");
   expectDefer(
     ["--base", repo.base, "--expect", "[z-a]"],

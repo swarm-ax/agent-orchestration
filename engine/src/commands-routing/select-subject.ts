@@ -3,6 +3,7 @@
 import {
   parseGithubRemote,
   numbered,
+  plainSelectIgnore,
   PULL,
   subjectOf,
   type Subject,
@@ -73,6 +74,7 @@ export function itemOf(
   const aliases = repoAliases(assets);
   if (claimItem !== undefined) {
     const label = claimItem.toLowerCase();
+    const provenUrl = identity["kind"] === "pr" && ref.startsWith("https://");
     return {
       ref,
       repo,
@@ -81,7 +83,13 @@ export function itemOf(
       aliases,
       identity,
       names: (held) => held.toLowerCase().includes(label),
-      elsewhere: () => deferNow("other rows name the pull request"),
+      elsewhere: (row, selecting = false) => {
+        // The scan reads the rows of a pull request its URL proves; its cap decisions stay out.
+        if (selecting && provenUrl && row["event"] !== "review-cap") return undefined;
+        return selecting && plainSelectIgnore(row, { ref, repo, aliases, identity })
+          ? false
+          : deferNow("other rows name the pull request");
+      },
     };
   }
   if (ODD.test(ref)) deferNow("a ref Python reads another way");

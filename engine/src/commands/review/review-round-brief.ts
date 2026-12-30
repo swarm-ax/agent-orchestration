@@ -1,23 +1,15 @@
 // Read-only review-round --brief, using the same admission and target projection as a round.
-import { existsSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 
 import { pyRepr } from "../../core/entry.ts";
-import {
-  faithfulGit,
-  gatherTarget,
-  gitFix,
-  orchCommand,
-  type Json,
-  type Target,
-  type TipPolicy,
-} from "../landing/entry.ts";
+import { faithfulGit, gitFix, orchCommand } from "../landing/entry.ts";
 import { handled, type CommandResult } from "../shared/result.ts";
 import * as rev from "./entry.ts";
 import { defer, isSet, named, nowIso, type Row } from "./node-round-helpers.ts";
 import { expandUser } from "./report-text.ts";
-import { preference, pythonRegex } from "./round-adapters.ts";
+import { preference } from "./round-adapters.ts";
 import { admitRound, type Admission } from "./round-admission.ts";
+import { briefChecks } from "./round-brief-checks.ts";
 
 const OPTIONS = new Set([
   "brief",
@@ -31,67 +23,10 @@ const OPTIONS = new Set([
   "now",
   "cmd",
 ]);
-const LOCAL = pythonRegex(String.raw`\A[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
-const PLAIN_TIP = new Set([
-  "Land",
-  "Implement",
-  "Review",
-  "PR",
-  "Evidence",
-  "Verification",
-  "Repo-name",
-  "Skill-version",
-]);
-
-function tipPolicy({ root, git }: Admission, tip: string): TipPolicy {
-  const loaded = rev.policyAtCommit(root, tip, git);
-  if (loaded.errors.length > 0 || loaded.warnings.length > 0)
-    return defer("target policy needs Python diagnostics");
-  const parsed: Record<string, Json> = {};
-  for (const [key, raw] of Array.from(loaded.fields)) {
-    if (PLAIN_TIP.has(key)) continue;
-    if (key !== "Review-options") return defer("target policy needs Python diagnostics");
-    const options = rev.reviewOptionsField(raw);
-    if (options === null) return defer("invalid target review options");
-    parsed[key] = options as Record<string, Json>;
-  }
-  const skillHold = rev.policyCompatibility(loaded) ?? null;
-  return {
-    errors: [],
-    warnings: [],
-    invalidFields: [],
-    skillHold,
-    fields: Object.fromEntries(loaded.fields),
-    parsed,
-    sourceRel: loaded.source ?? null,
-  };
-}
-
-function readTarget(a: Row, admission: Admission, root: string): Target {
-  const unavailable = () => defer("brief target requires network or unported policy");
-  const result = gatherTarget({
-    a,
-    root,
-    git: admission.git,
-    assets: admission.assets.map,
-    state: null,
-    snapshotTip: unavailable,
-    ports: {
-      lsRemote: unavailable,
-      forgeRemotes: unavailable,
-      readState: unavailable,
-      tipPolicy: (tip) => tipPolicy(admission, tip),
-    },
-  });
-  if (result.kind === "unreadable" || result.error !== "" || result.rangeError !== "")
-    return unavailable();
-  return result;
-}
-
-function suiteSetting(admission: Admission, target: Target, local: boolean): boolean {
+function suiteSetting(admission: Admission, target: rev.RoundTarget, local: boolean): boolean {
   const { root, assets } = admission;
   const checkout = local ? rev.projectOptions(root, false) : {};
-  const fresh = local && target.fresh;
+  const fresh = local && target.reviewable === true;
   const policy = fresh ? target.policy : checkout;
   const roundAssets: rev.RoundAssets = { map: assets.map, text: assets.text, harness: null };
   const options = rev.reviewOptions(roundAssets, policy);
@@ -111,6 +46,7 @@ function briefOutput(
   a: Row,
   checkout: { repo: string; repoDir: string; ref: string; git: rev.Git },
   rerun: boolean,
+  ctx: Pick<rev.NodeRoundOptions, "cwd" | "env">,
 ): { code: number; lines: string[] } {
   const { repo, repoDir, ref, git } = checkout;
   const revision = named(a.head) ?? "HEAD";
@@ -176,10 +112,7 @@ function briefOutput(
       "action: include the full candidate diff and run the suites in VERIFICATION before committing",
     );
   } else {
-    lines.push(
-      `advisory: CI read unavailable (non-GitHub PR ref ${ref})`,
-      "action: have the reviewer run the suites in VERIFICATION; include the reviewed head in the brief",
-    );
+    lines.push(...briefChecks(ctx, ref, head ?? revision));
   }
   return { code: 0, lines };
 }
@@ -194,13 +127,10 @@ export function runReviewRoundBrief(
   const directory = expandUser(repoDir ?? ctx.cwd, ctx.env.HOME);
   if (a.repo_dir === "" || directory.split("/").includes(".."))
     return defer("brief checkout or head needs Python");
-  // Simple local labels cannot name a forge item. The admission reader verifies their identity.
   const ref = named(a.ref);
-  if (ref === undefined || !LOCAL.test(ref)) return defer("brief ref requires Python");
+  if (ref === undefined) return defer("brief ref requires Python");
   const admission = admitRound(a, ctx.cwd, ctx.env);
   const { root, assets } = admission;
-  // The committed policy reader uses root-relative Git pathspecs.
-  if (!existsSync(join(root, ".git"))) return defer("brief needs the checkout root");
   const finish = (code: number, lines: string[]) => {
     admission.verify();
     return handled(code, lines);
@@ -209,9 +139,17 @@ export function runReviewRoundBrief(
   if (hold !== undefined) return finish(3, [`action: hold review-round; ${hold}`]);
   const lines: string[] = [];
   const ports = rev.nodeRoundPorts(a, { ...ctx, admission, print: (line) => lines.push(line) });
-  let target: Target | undefined;
+  let target: rev.RoundTarget | undefined;
   const read = () =>
-    (target ??= readTarget(a, admission, repoDir === undefined ? root : directory));
+    (target ??= rev.nodeTarget(
+      a,
+      root,
+      roundAssets,
+      ctx.env,
+      (line) => lines.push(line),
+      admission.git,
+      repoDir === undefined ? root : directory,
+    ));
   const roundAssets: rev.RoundAssets = { map: assets.map, text: assets.text, harness: null };
   const pre = rev.preLedger(a, {
     home: ports.home,
@@ -220,7 +158,6 @@ export function runReviewRoundBrief(
     readAssets: () => undefined,
     skillHold: () => {
       const facts = read();
-      lines.push(...facts.warnings.map((warning) => `warning: ${warning}`));
       return facts.skillHold ?? undefined;
     },
     logRepo: () => ports.logRepo(root, roundAssets),
@@ -233,6 +170,6 @@ export function runReviewRoundBrief(
     named(a.repo) === undefined ||
     pre.repo === ports.checkoutRepo(root, roundAssets);
   const rerun = suiteSetting(admission, read(), local);
-  const output = briefOutput(a, { ...pre, ref, git: faithfulGit(admission.git, root) }, rerun);
+  const output = briefOutput(a, { ...pre, ref, git: faithfulGit(admission.git, root) }, rerun, ctx);
   return finish(output.code, [...lines, ...output.lines]);
 }

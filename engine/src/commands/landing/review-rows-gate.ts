@@ -69,7 +69,8 @@ export function validLegacy(
 function matchesRef(input: LandingRowsInput, row: Row, ref: unknown): boolean {
   if (input.planRef !== undefined && ref === input.planRef)
     return legacy.aliasRepo(row.repo, input.aliases) === input.repo;
-  return ref === input.ref && matchesRow(row, input.names, input.aliases);
+  const expected = input.legacy ? cleanRef(input.ref) : input.ref;
+  return ref === expected && matchesRow(row, input.names, input.aliases);
 }
 
 /** `_landing_rows` (orch_landing_check.py) over streamed review-round entries, without shadow router. */

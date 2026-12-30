@@ -17,6 +17,8 @@ import { checkoutRoot } from "../selection/io.ts";
 import { deferNow, type SelectionEnv } from "../selection/types.ts";
 
 /** Resolved once by the caller; nothing here reads the process environment except git. */
+export { forgeCachePath } from "../shared/sandbox.ts";
+
 export type BoardEnv = SelectionEnv & {
   /** `$HOME`, the base of Python's `~`-relative output paths. */
   home: string;

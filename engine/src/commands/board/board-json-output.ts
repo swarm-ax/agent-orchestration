@@ -1,11 +1,12 @@
 // Board pages use compact JSON. Published boards use a one-space indent. Both retain
 // Python dict order, even for numeric keys, and the original numeric types of decisions.
 import { PyFloat, PyInt } from "../landing/forge/py-json.ts";
+import { deferNow } from "../selection/types.ts";
 import type { Asked } from "./board-answers.ts";
 import { decisionHistory } from "./board-decisions.ts";
-import type { BoardStatus } from "./board-view.ts";
+import type { BoardProjection, BoardStatus } from "./board-view.ts";
 
-export { decisionHistory, PyFloat };
+export { decisionHistory };
 type Row = BoardStatus["rows"][number];
 
 type Pair = readonly [string, unknown];
@@ -54,13 +55,15 @@ export function boardJsonOutput(value: unknown, indent?: string): string {
   return container("{", "}", fields, indent);
 }
 
-export function boardItem(
+function boardItem(
   view: BoardStatus,
   row: Row,
   asked: Asked | undefined,
+  effectiveState: string = row.state,
+  lagging = false,
 ): Record<string, unknown> {
   const held = view.plan.held.has(row.id);
-  const hold = held ? view.plan.holds[0] : undefined;
+  const hold = view.plan.itemHolds?.get(row.id);
   const decisions = decisionHistory(row);
   const harnesses = new Map<string, string>();
   for (const tid of row.threads) {
@@ -76,9 +79,9 @@ export function boardItem(
     decision: row.decision,
     note: row.note ?? "",
     after: row.after,
-    effective_state: row.state,
-    group: row.group,
-    lagging: false,
+    effective_state: effectiveState,
+    group: lagging && row.group !== "needs-owner" ? "done" : row.group,
+    lagging,
     readiness: held ? "blocked" : row.readiness,
     blockers: row.blockers,
     threads: row.threads,
@@ -101,5 +104,44 @@ export function boardItem(
           ...(asked.earlier === undefined ? {} : { earlier_decision: asked.earlier }),
         }),
     ...(decisions.length === 0 ? {} : { decisions }),
+  };
+}
+
+export function planTimestamp(mtime: number): string {
+  const updated = new Date(Math.floor(mtime) * 1000);
+  const year = updated.getUTCFullYear();
+  if (!Number.isFinite(year) || year < 1 || year > 9999)
+    deferNow("board JSON timestamp needs Python");
+  return updated.toISOString().slice(0, 19) + "+00:00";
+}
+
+export function boardPlanData(
+  view: BoardStatus,
+  projection: BoardProjection,
+): Record<string, unknown> {
+  const { plan } = view;
+  const lagging = projection.lagIdsByPlan?.get(plan.slug);
+  return {
+    plan: plan.slug,
+    has_items: plan.rows !== undefined,
+    last_updated_at: planTimestamp(plan.mtime),
+    age_hours: new PyFloat(view.age),
+    stale: view.stale,
+    lag_count: lagging?.size ?? 0,
+    owning_thread: plan.owner,
+    forge_incomplete: projection.incompletePlans?.has(plan.slug) ?? false,
+    nudge: projection.nudgeByPlan?.get(plan.slug) ?? null,
+    ...(plan.holds.length === 0 ? {} : { holds: plan.holds }),
+    items: view.rows.map((row) => {
+      const lag = lagging?.has(row.id) === true;
+      return boardItem(
+        view,
+        row,
+        projection.asked.get(row),
+        lag ? projection.donePrefix : row.state,
+        lag,
+      );
+    }),
+    threads: [],
   };
 }

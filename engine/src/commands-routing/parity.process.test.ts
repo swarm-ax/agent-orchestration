@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
+import { same, snapshot } from "../../tooling/parity/twin/tree.ts";
 import { guardDefer } from "../../tooling/parity/write-guard.ts";
 import { runDefer, runEscalate, runSelect, type RoutingEnv, type RoutingResult } from "./entry.ts";
 
@@ -140,12 +141,25 @@ const cases: Case[] = [
   sel("invalid role has a did-you-mean", ["--available", known, "--role", "implementor"], {
     invalidChoice: "--role",
   }),
-  sel("abbreviated flag", ["--avail", known], { defers: true }),
+  sel("abbreviated flag", ["--avail", known]),
   sel("help", ["--help"], {}),
-  sel("positional", [known], { defers: true }),
+  sel("positional", [known]),
   sel("recording flags", ["--available", known, ...worker, "--ref", "PR-1"], { defers: true }),
   sel("full output", ["--available", known, "--full"], { defers: true }),
-  sel("value that starts with a dash", ["--available", "-x"], { defers: true }),
+  sel("value that starts with a dash", ["--available", "-x"]),
+  sel("repository implementer empty checkout", [
+    "--available",
+    known,
+    ...worker,
+    "--role",
+    "implementer",
+    "--repo",
+    "orchard",
+    "--ref",
+    "cut-a",
+    "--repo-dir",
+    "",
+  ]),
   sel("discovery file", ["--available", "@found.txt"]),
   sel("non-ASCII entry", ["--available", "a:b\u00e9"], { defers: true }),
 
@@ -242,7 +256,7 @@ const cases: Case[] = [
   dfr("plan flag defers", ["--ref", "X", ...worker, "--available", known, "--plan", "p.md"], {
     defers: true,
   }),
-  dfr("abbreviated flag", ["--re", "X"], { defers: true }),
+  dfr("abbreviated flag", ["--re", "X"]),
   dfr("invalid role has a did-you-mean", ["--ref", "X", "--role", "implementor"], {
     invalidChoice: "--role",
   }),
@@ -336,10 +350,6 @@ for (const [what, extra] of unusable) {
   );
 }
 
-function listing(dir: string): string[] {
-  return readdirSync(dir, { recursive: true }).map(String).sort();
-}
-
 function lay(dir: string, files: Record<string, string>): void {
   for (const [name, content] of Object.entries(files)) {
     mkdirSync(dirname(join(dir, name)), { recursive: true });
@@ -367,11 +377,13 @@ for (const spec of cases) {
         symlinkSync(target, join(home, path));
       const assetsPath = join(home, spec.assetsAt ?? "assets.yaml");
       const env = { cwd: work, assetsPath, repoRoot: work, env: {} };
-      const before = [listing(home), listing(work)];
+      const before = spec.defers === true ? undefined : snapshot(sandbox);
       // The port is pure, so it runs first: the oracle may write files in a deferred case.
       const actual = guardDefer([spec.kind, ...spec.args], () =>
         runners[spec.kind](spec.args, env),
       );
+      if (before !== undefined)
+        assert.ok(same(before, snapshot(sandbox, before)), "the port must not write");
       const expected = spawnSync(orch.file, [...orch.lead, spec.kind, ...spec.args], {
         cwd: work,
         encoding: "utf8",
@@ -385,13 +397,12 @@ for (const spec of cases) {
           PYTHONDONTWRITEBYTECODE: "1",
         },
       });
-      const after = [listing(home), listing(work)];
-      if (spec.defers === true) {
+      if (before === undefined) {
         assert.equal(actual.kind, "defer", spec.name);
         return;
       }
       assert.equal(actual.kind, "handled", JSON.stringify(actual));
-      assert.deepEqual(after, before, "the oracle must not write for a handled case");
+      assert.ok(same(before, snapshot(sandbox, before)), "the oracle must not write");
       if (spec.invalidChoice !== undefined) {
         assert.equal(actual.exitCode, 2);
         assert.equal(expected.status, 2);

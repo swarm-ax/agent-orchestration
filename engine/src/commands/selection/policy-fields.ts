@@ -4,16 +4,26 @@ import { realpathSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 
 import { pyRepr } from "../../core/entry.ts";
-import { pyPrintable } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { globRegExp } from "../review/glob.ts";
-import { shellWords } from "../shared/shell-words.ts";
 import { parseJson } from "./io.ts";
 import { models } from "./models-field.ts";
+import {
+  crossFamilyHighRisk,
+  hasUnknownNestedOption,
+  retroLandCommand,
+  reviewHarnessScopes,
+  reviewSignal,
+  validForgeRepo,
+  validPriorityThreshold,
+  validStatePrefixes,
+} from "./policy-options.ts";
 import { deferNow } from "./types.ts";
 
 export type Field = {
   errors: string[];
+  /** The known options of a valid JSON map. */
+  values?: Record<string, unknown>;
   invalidOption?: string;
   /** `[compact items, --full lines]` for the fields Python renders as lists. */
   list?: [string[], string[]];
@@ -60,15 +70,6 @@ const prefixed = pythonRegex(String.raw`^(source|class):(.*)$`, "s");
 const outsidePath = re(String.raw`[\\*?]|^[/~]|(^|/)\.\.(/|$)`);
 const autoActivating = pythonRegex(String.raw`auto[-_ ]*activat`, "i");
 const trailingSlashes = re(String.raw`/+\Z`);
-const outerTicks = re("^`([^`]+)`\\Z");
-
-function retroLandCommand(raw: string): boolean {
-  const inner = outerTicks.exec(raw)?.[1];
-  const command = inner === undefined ? raw : strip(inner);
-  if (command === "" || command.includes("`") || !pyPrintable(command)) return false;
-  const argv = shellWords(command);
-  return Array.isArray(argv) && (argv[0] ?? "") !== "";
-}
 
 function sourceFile(path: string, dir: string): boolean {
   const target = join(dir, path);
@@ -90,12 +91,14 @@ function riskItem(item: string, dir: string, allowAutoActivating = false): [stri
       : kind === "class"
         ? (allowAutoActivating && value === "auto-activating") ||
           (value !== "" && !autoActivating.test(value))
-        : cleanGlob(value);
+        : allowAutoActivating
+          ? targetGlob(value)
+          : cleanGlob(value);
   return valid ? [kind, value] : deferNow("High risk diagnostics");
 }
 
-// A class with ASCII letters, digits and ranges compiles alike in both engines.
-const simpleClass = pythonRegex(String.raw`\[[!^]?(?:[a-zA-Z0-9](?:-[a-zA-Z0-9])?)+\]`, "g");
+// A class with ASCII letters, digits, `.`, `_`, `-` and ranges compiles alike in both engines.
+const simpleClass = pythonRegex(String.raw`\[[!^]?[a-zA-Z0-9._-]+\]`, "g");
 const invalidTargetGlob = re(String.raw`[\s,{}:\[\]]|\*\*\*|^[/~]|(^|/)\.\.(/|$)`);
 
 export function targetGlob(glob: string): boolean {
@@ -148,8 +151,7 @@ function knownFailures(value: string): Field {
   return { errors: [], list: [shown, shown] };
 }
 
-type Check = (value: unknown) => boolean;
-type Drop = (field: string, values: Record<string, unknown>) => Record<string, unknown>;
+export type Check = (value: unknown) => boolean;
 const flag: Check = (value) => typeof value === "boolean";
 const whole: Check = (value) => Number.isInteger(value) && Number(value) >= 0;
 const count: Check = (value) =>
@@ -160,7 +162,6 @@ const oneOf =
   (...choices: string[]): Check =>
   (value) =>
     typeof value === "string" && choices.includes(value);
-const CAP_EXEMPT = oneOf("off", "critical", "high");
 const ratio: Check = (value) => {
   const number = value instanceof Object && "\0float" in value ? value["\0float"] : value;
   return typeof number === "number" && number >= 0 && number <= 1;
@@ -203,7 +204,7 @@ export const SURFACE: Record<string, Check> = {
 };
 
 /** `_PROCESS_MAPS`, without the nested options; an option missing here defers. */
-const MAPS = new Map<string, Record<string, Check>>([
+export const MAPS = new Map<string, Record<string, Check>>([
   [
     "Context",
     {
@@ -271,6 +272,8 @@ const MAPS = new Map<string, Record<string, Check>>([
       language: matches(re(String.raw`^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z`)),
       stale_hours: count,
       owner_question_reminder_hours: count,
+      state_prefixes: validStatePrefixes,
+      default_repo: (value) => value === null || validForgeRepo(value),
       reconcile: flag,
       forge_cache_ttl_seconds: nonnegative,
       forge_batch_size: count,
@@ -294,37 +297,44 @@ const MAPS = new Map<string, Record<string, Check>>([
       post_cap_fix_review: oneOf("never", "once"),
       followup_target: (value) => matches(target)(value) && strip(String(value)) !== "",
       changelog_fragment_dir: textPath,
+      auto_activating_exclude: (value) => exclusionGlobs(value),
+      hygiene_paths: (value) => exclusionGlobs(value),
+      cross_family_high_risk: crossFamilyHighRisk,
+      by_harness: reviewHarnessScopes,
       stop_on_regression: flag,
       reviewer_runs_ci_suites: flag,
     },
   ],
   ["Refusal", { retries: whole, reword_first: flag, max_families: count }],
-  ["Priority", { enabled: flag, default_reach: oneOf("repo", "skill") }],
+  [
+    "Priority",
+    {
+      enabled: flag,
+      default_reach: oneOf("repo", "skill"),
+      skill_reach: (value) => count(value) && Number(value) > 1,
+      thresholds: (value) =>
+        mapValues(
+          value,
+          (key, item) => ["P0", "P1", "P2"].includes(key) && validPriorityThreshold(item),
+        ),
+    },
+  ],
   [
     "Retro",
     {
+      advise_on_land: flag,
+      advise_on_item_done: flag,
       gate_manual_clear_ratio: ratio,
       gate_min_resolved: count,
       max_groups_per_day: count,
-      cap_exempt_severity: CAP_EXEMPT,
+      min_gap_hours: nonnegative,
+      bypass_severity: oneOf("off", "critical", "high", "medium", "low"),
+      reservation_hours: count,
+      hold_dedupe_minutes: nonnegative,
+      cap_exempt_severity: oneOf("off", "critical", "high"),
     },
   ],
 ]);
-const reviewSignal: Check = (value) => {
-  if (typeof value !== "string") return false;
-  if (value.startsWith("status:review/cross-family/") || value.includes("<PR>"))
-    return value === "status:review/cross-family/<PR>";
-  const colon = value.indexOf(":");
-  const name = value.slice(colon + 1);
-  return (
-    value === "none" ||
-    (colon >= 0 &&
-      ["status", "label"].includes(value.slice(0, colon)) &&
-      name !== "" &&
-      pyPrintable(name) &&
-      strip(name) === name)
-  );
-};
 const negatedGlob = (glob: string): boolean => {
   for (let i = 0; i < glob.length; i += 1) {
     if (glob[i] !== "[") continue;
@@ -393,43 +403,24 @@ function lanes(raw: string, dir: string): Field {
   return { errors: [] };
 }
 
-function mapField(key: string, raw: string, spec: Record<string, Check>, drop?: Drop): Field {
+function mapField(key: string, raw: string, spec: Record<string, Check>): Field {
   if (key === "Retro") uniqueKeys(raw);
   const values = parseJson(raw);
   const object = typeof values === "object" && values !== null && !Array.isArray(values);
-  const parsed = (object ? values : {}) as Record<string, unknown>;
-  const record = drop === undefined ? parsed : drop(key, parsed);
+  const record = (object ? values : {}) as Record<string, unknown>;
   const names = Object.keys(record);
-  if (
-    key === "Supervision" &&
-    isRecord(record.child_health) &&
-    Object.keys(record.child_health as Record<string, unknown>).some(
-      (name) => !["window_hours", "cap_closures", "repeat_friction", "escalations"].includes(name),
-    )
-  )
-    deferNow("unknown policy option");
+  if (hasUnknownNestedOption(key, record)) deferNow("unknown policy option");
   if (names.some((name) => !Object.hasOwn(spec, name))) deferNow("unknown policy option");
-  const capFix = record.post_cap_fix_review;
-  if (drop !== undefined && key === "Review-options" && capFix !== undefined)
-    if (spec.post_cap_fix_review?.(capFix) !== true)
-      return { errors: ['set Review-options.post_cap_fix_review to "never" or "once"'] };
   const valid = object && names.every((name) => spec[name]?.(record[name]) === true);
-  return valid ? { errors: [] } : invalidMap(key, record, drop !== undefined);
+  if (!valid && (key === "Review-options" || key === "Retro")) deferNow("strict policy options");
+  return { errors: valid ? [] : [invalidField(key)] };
 }
 
-function invalidMap(key: string, record: Record<string, unknown>, typed: boolean): Field {
-  if (key === "Review-options" || (key === "Retro" && !typed)) deferNow("strict policy options");
-  const option = record.cap_exempt_severity;
-  if (key === "Retro" && option !== undefined && !CAP_EXEMPT(option))
-    return {
-      errors: ["Retro.cap_exempt_severity: expected off, critical, or high"],
-      invalidOption: "Retro.cap_exempt_severity",
-    };
-  return { errors: [`${key}: invalid value (see references/repo-policy.md)`] };
-}
+export const invalidField = (key: string): string =>
+  `${key}: invalid value (see references/repo-policy.md)`;
 
 /** One field's grammar. */
-export function parseField(key: string, value: string, dir: string, drop?: Drop): Field {
+export function parseField(key: string, value: string, dir: string): Field {
   if (PLAIN.includes(key)) return { errors: [] };
   if (key === "Models") return models(splitItems(value));
   if (key === "High risk") return highRisk(value, dir);
@@ -451,10 +442,10 @@ export function parseField(key: string, value: string, dir: string, drop?: Drop)
             ? re(String.raw`^[A-Za-z_][A-Za-z0-9_]*\Z`).test(item)
             : item !== "" && !item.includes("\0")),
       );
-    return { errors: valid ? [] : [`${key}: invalid value (see references/repo-policy.md)`] };
+    return { errors: valid ? [] : [invalidField(key)] };
   }
   const spec = MAPS.get(key);
-  if (spec) return mapField(key, value, spec, drop);
+  if (spec) return mapField(key, value, spec);
   const check = CHOICES.get(key);
   if (check === undefined) return deferNow("typed policy field");
   if (check(value)) return { errors: [] };
@@ -462,7 +453,7 @@ export function parseField(key: string, value: string, dir: string, drop?: Drop)
     return {
       errors: [`${key}: invalid value ${pyRepr(value)} (see references/repo-policy.md)`],
     };
-  return { errors: [`${key}: invalid value (see references/repo-policy.md)`] };
+  return { errors: [invalidField(key)] };
 }
 
 // Without character classes, Python's glob compiler only emits escaped literals and fixed
@@ -482,7 +473,7 @@ const exclusionGlobs: Check = (value) =>
 const dispatchReviewOptions = {
   ...MAPS.get("Review-options"),
   auto_activating_exclude: exclusionGlobs,
-  cross_family_high_risk: (value: unknown) => flag(value) || value === "strict",
+  cross_family_high_risk: crossFamilyHighRisk,
 };
 
 /** Dispatch validates these fields for compatibility and cap reads. It neither matches landing

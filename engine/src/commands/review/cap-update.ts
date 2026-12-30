@@ -95,7 +95,8 @@ function candidate(row: Row, input: UpdateInput, ports: UpdatePorts): boolean {
   if (row.full_rebase !== true || row.cap_decision !== "land") return false;
   if (!pyEquals(row.base, input.base) || !pyEquals(row.head, input.head)) return false;
   const ref = need(row, "ref");
-  const admitted = pyEquals(input.item ? ref : ledgerRefKey(ref), input.ref);
+  const expected = input.item ? input.ref : ledgerRefKey(input.ref);
+  const admitted = pyEquals(input.item ? ref : ledgerRefKey(ref), expected);
   return ports.shadowMatch(row, admitted) && ports.selectedReview(row, input.final);
 }
 

@@ -4,27 +4,45 @@ import { basename, join, resolve } from "node:path";
 
 import { SKILL_COMMAND } from "../skill-dir.ts";
 
+type SyncMode = "none" | "row" | "all";
 let beforeWrite: (() => void) | undefined;
+let skippedSync: SyncMode = "none";
 
-export function withBeforeWrite<T>(hook: () => void, work: () => T): T {
-  const prior = beforeWrite;
-  beforeWrite = () => {
-    try {
-      hook();
-    } catch (error) {
-      // A handler may catch the abort and try another write. Keep that path closed.
-      beforeWrite = () => {
-        throw error;
-      };
-      throw error;
-    }
-    beforeWrite = undefined;
-  };
+/** Which inner ledger fsyncs are deferred: `"all"` (durable barrier) or `"row"` (unkeyed durable). */
+export const syncMode = (): SyncMode => skippedSync;
+
+export function withSyncMode<T>(mode: SyncMode, work: () => T): T {
+  const prior = skippedSync;
+  skippedSync = mode;
   try {
     return work();
   } finally {
-    beforeWrite = prior;
+    skippedSync = prior;
   }
+}
+
+export function withBeforeWrite<T>(hook: () => void, work: () => T, deferSync = false): T {
+  const run = (): T => {
+    const prior = beforeWrite;
+    beforeWrite = () => {
+      try {
+        hook();
+      } catch (error) {
+        // A handler may catch the abort and try another write. Keep that path closed.
+        beforeWrite = () => {
+          throw error;
+        };
+        throw error;
+      }
+      beforeWrite = undefined;
+    };
+    try {
+      return work();
+    } finally {
+      beforeWrite = prior;
+    }
+  };
+  return deferSync ? withSyncMode("all", run) : run();
 }
 
 let wrote = false;

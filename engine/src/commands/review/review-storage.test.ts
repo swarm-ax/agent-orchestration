@@ -33,6 +33,7 @@ void test("the read-only ledger preferences leave the append as it is; rotate_by
   assert.equal(rotation(assets("")), ROTATE_BYTES);
   assert.equal(rotation(assets("preferences: {}\n")), ROTATE_BYTES);
   assert.equal(rotation(ledger("    rotate_bytes: 0\n")), 0, "0 never rotates");
+  assert.equal(rotation(ledger("    rotate_bytes: 2147483648\n")), 2_147_483_648);
   for (const line of [
     "usage_enabled: false",
     "usage_max_rows: 5",
@@ -72,7 +73,6 @@ void test("every other ledger preference defers: a closed list of the keys the a
     "rotate_bytes: x",
     "rotate_bytes: 2.5",
     "rotate_bytes: 25_000_000",
-    "rotate_bytes: 2147483648",
     "index_timeout_ms: 5000.0",
   ])
     assert.throws(() => rotation(ledger(`    ${line}\n`)), Defer, line);

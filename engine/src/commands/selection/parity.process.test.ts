@@ -50,6 +50,8 @@ type Case = {
   /** Symbolic links below the working directory: path -> target. */
   links?: Record<string, string>;
   defers?: boolean;
+  /** A native refusal gives its own diagnostic and must match Python’s failing exit status. */
+  nativeRefusal?: boolean;
   /** A surface approval hold writes one ledger row and its gate index. */
   writesHold?: boolean;
   /** The exit code Python ends a deferred call with. */
@@ -160,13 +162,13 @@ const policyDiagnostics: [string, string][] = [
     "unknown options",
     '- Review-options: {"looser": 1}\n- Board: {"state_prefixes": {"later": ["n"]}}',
   ],
+  ["duplicate retro key", '- Retro: {"max_groups_per_day": 1, "max_groups_per_day": 2}'],
+  ["time zone", '- Ledger: {"daily_timezone": "UTC"}'],
   ["invalid cap fix review", '- Review-options: {"looser": 1, "post_cap_fix_review": true}'],
 ];
 
 const deferredPolicy: [string, string][] = [
   ["python-only regex", "- Known failures: /(?P<x>a)/ => rerun"],
-  ["duplicate retro key", '- Retro: {"max_groups_per_day": 1, "max_groups_per_day": 2}'],
-  ["unported option map", '- Ledger: {"daily_timezone": "UTC"}'],
 ];
 
 const cases: Case[] = [
@@ -247,9 +249,9 @@ const cases: Case[] = [
     exits: 2,
   }),
   ...[["--assets="], ["--repo="]].map((args) =>
-    policyCase("blank " + args.join(), undefined, { args, defers: true, exits: 1 }),
+    policyCase("blank " + args.join(), undefined, { args, exits: 1 }),
   ),
-  policyCase("dash value", undefined, { args: ["--assets", "-x"], defers: true, exits: 2 }),
+  policyCase("dash value", undefined, { args: ["--assets", "-x"], exits: 2 }),
   surface("blank assets", ["--assets="], { defers: true, exits: 1 }),
   classify("score out of range", [
     ...rubric(1, 1, 1, 1, 1, 1).slice(0, 0),
@@ -439,6 +441,7 @@ const cases: Case[] = [
       links: { link: "target/child" },
     },
   ),
+  surface("invalid Unicode --repo", ["--repo", "café/β"], { nativeRefusal: true }),
   surface("repo hold records a ledger row", ["--repo", "other"], {
     files: policy("- Repo-name: demo"),
     writesHold: true,
@@ -463,7 +466,7 @@ const cases: Case[] = [
   surface("minus-inf hours", ["--expected-hours", "-inf"], { defers: true }),
   surface("empty phases", ["--phases="], { defers: true }),
   surface("empty children", ["--children="], { defers: true }),
-  surface("empty expected hours", ["--expected-hours="], { defers: true }),
+  surface("empty expected hours", ["--expected-hours="], { nativeRefusal: true }),
   surface("dangling policy link", ["--phases", "3", "--approved"], {
     links: { ".agents/orchestration.md": "missing.md" },
   }),
@@ -573,8 +576,8 @@ const cases: Case[] = [
   surface("padded dot hours", ["--expected-hours", " .5 "]),
   surface("infinite hours", ["--expected-hours", "inf"]),
   surface("overflowing hours", ["--expected-hours", "1e999"]),
-  surface("word hours", ["--expected-hours", "soon"], { defers: true }),
-  surface("trailing underscore hours", ["--expected-hours", "1_"], { defers: true }),
+  surface("word hours", ["--expected-hours", "soon"], { nativeRefusal: true }),
+  surface("trailing underscore hours", ["--expected-hours", "1_"], { nativeRefusal: true }),
   surface("exponent after dash", ["--expected-hours", "-1e3"], { defers: true }),
   surface("float Surface count", [], {
     files: policy('- Surface: {"orchestrator_min_phases": 3.0}'),
@@ -615,28 +618,30 @@ const cases: Case[] = [
     ["2147483647", "2147483648"].map((n) => {
       const overflow = n === "2147483648";
       const spec = policyCase(`F4 ${line} ${n}`, policy(line.replace("N", n)));
-      if (overflow && line.startsWith("- Review-options:")) return { ...spec, defers: true };
+      if (overflow && line.startsWith("- Review-options:"))
+        return { ...spec, exits: 1, says: "error: Review-options: invalid value" };
       if (overflow && line.startsWith("- Retro:"))
         return { ...spec, exits: 1, says: "action: fix the retro policy" };
       return spec;
     }),
   ),
   ...['"\u00a0"', '" "', '"a\\n"'].map((raw) =>
-    policyCase("F5 followup " + raw, policy(`- Review-options: {"followup_target": ${raw}}`), {
-      defers: true,
-    }),
+    policyCase(
+      "F5 followup " + raw,
+      policy(`- Review-options: {"followup_target": ${raw}}`),
+      raw === '"\u00a0"' ? { defers: true } : { exits: 1 },
+    ),
   ),
   ...['"one\\n/two"', '"one\\n"', '"one\\n/"'].map((raw) =>
     policyCase(
       "F5 directory " + raw,
       policy(`- Review-options: {"changelog_fragment_dir": ${raw}}`),
-      {
-        defers: true,
-      },
     ),
   ),
   ...['" default"', '""', '"a "', '"a\\u0001b"', '"a;b"'].map((key) =>
-    policyCase("F6 lane key " + key, policy(`- Retro lanes: {${key}: "direct"}`), { defers: true }),
+    policyCase("F6 lane key " + key, policy(`- Retro lanes: {${key}: "direct"}`), {
+      ...(key.includes("\\u") && { defers: true }),
+    }),
   ),
   policyCase("F7 source starting with dots", {
     ...policy("- High risk: source:..example"),
@@ -679,7 +684,7 @@ const cases: Case[] = [
   ),
   policyCase("F11 repeated review-required", policy("- Publish-mode: queue-on-publish"), {
     args: ["--repo", ".", "--review-required", "bogus", "--review-required=yes"],
-    defers: true,
+    exits: 2,
   }),
   surface("F8 anchored threshold defers", ["--phases", "2", "--approved"], {
     assets: prefs("x: &two 2.0", "surface:", "  orchestrator_min_phases: *two"),
@@ -786,9 +791,9 @@ const cases: Case[] = [
     "ui → other",
     "ui → family:openai ([a](b))",
   ].map((value) =>
-    policyCase("context defers models " + value, policy("- Models: " + value), {
+    policyCase("context passes over models " + value, policy("- Models: " + value), {
       args: ["--repo", ".", "--context-tokens", "5"],
-      defers: true,
+      exits: 0,
     }),
   ),
   policyCase("unknown models family with catalog", policy("- Models: ui → family:unknown_family"), {
@@ -909,9 +914,16 @@ for (const spec of cases) {
         return;
       }
       assert.equal(actual.kind, "handled", JSON.stringify(actual));
-      assert.equal(actual.stdout, expected.stdout);
-      assert.equal(actual.stderr, expected.stderr);
       assert.equal(actual.exitCode, expected.status);
+      if (spec.nativeRefusal === true) {
+        assert.ok((expected.status ?? 0) > 0, "Python must refuse the same arguments");
+        const lines = (actual.stdout + actual.stderr).split("\n");
+        for (const prefix of ["error: ", "action: "])
+          assert.ok(lines.some((line) => line.startsWith(prefix) && line.length > prefix.length));
+      } else {
+        assert.equal(actual.stdout, expected.stdout);
+        assert.equal(actual.stderr, expected.stderr);
+      }
       if (writesHold) assert.deepEqual(actualHold, takeHold(home), "surface hold differs");
       assert.deepEqual(state(), before, "oracle made unexpected writes");
     } finally {

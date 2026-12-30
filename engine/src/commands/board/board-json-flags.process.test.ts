@@ -35,6 +35,54 @@ const args = ["--json", "--now", NOW];
 const publish = [...args, "--publish", "board.json"];
 
 await runCases([
+  board("JSON stale plan offers a daily nudge", args, {
+    home: { "plans/p1.md": "Owner thread: owner-1\n\n" + PLAN },
+    planMtime: planMtime - 172_800,
+  }),
+  board("JSON nudge claims the same slot and writes matching bytes", [...args, "--nudge"], {
+    home: { "plans/p1.md": "Owner thread: owner-1\n\n" + PLAN },
+    planMtime: planMtime - 172_800,
+    mutates: true,
+  }),
+  board("JSON truncates a subsecond mtime to match Python's second precision", args, {
+    home: { "plans/p1.md": PLAN },
+    planMtime: planMtime - 36.000_001,
+  }),
+  board(
+    "JSON --forge-repo shows an explicit repository without reconciliation",
+    [...args, "--forge-repo", "acme/widgets"],
+    {
+      homeDirs: ["plans"],
+    },
+  ),
+  board("JSON matches each row to its own pause scope", args, {
+    home: {
+      "plans/p1.md": PLAN.replace(
+        "## Current state\n",
+        '## Current state\n<!-- orch:paused {"item a1":"hold A","ref acme/widgets#2":"hold B"} -->\n',
+      )
+        .replace(" | Note |", " | PR / issue |")
+        .replace("| café |", "| |")
+        .concat("| b2 | B | pending | no | acme/widgets#2 |\n"),
+    },
+    planMtime,
+  }),
+  board("JSON uses cached issue flow and growth actions without writing", args, {
+    home: {
+      "assets.yaml": "version: 1\n",
+      "plans/p1.md": "Repo: acme/widgets\n\n" + PLAN,
+      ".forge-states.json": JSON.stringify({
+        _board_issue_flow: {
+          "github.com/acme/widgets": {
+            ts: NOW,
+            days: 7,
+            summary: { totals: { opened: 5 }, priorities: {}, streak: 3 },
+          },
+        },
+      }),
+    },
+    planMtime,
+  }),
   board("JSON --publish writes the same bytes and returns the same page", publish, {
     ...project,
     mutates: true,
@@ -95,6 +143,40 @@ await runCases([
     project,
   ),
 ]);
+
+void test("engine CLI claims a JSON nudge with AO_ALLOW_PYTHON=0", () => {
+  const home = mkdtempSync(join(tmpdir(), "board-json-nudge-"));
+  try {
+    const cli = fileURLToPath(new URL("../../cli.ts", import.meta.url));
+    const planDir = join(home, "plans");
+    mkdirSync(planDir);
+    const plan = join(planDir, "p1.md");
+    writeFileSync(plan, "Owner thread: owner-1\n\n" + PLAN);
+    utimesSync(plan, planMtime - 172_800, planMtime - 172_800);
+    const result = spawnSync(process.execPath, [cli, "board", ...args, "--nudge"], {
+      cwd: home,
+      encoding: "utf8",
+      timeout: 10_000,
+      env: {
+        PATH: process.env.PATH,
+        HOME: home,
+        AGENT_ORCHESTRATION_ASSETS: join(home, "assets.yaml"),
+        LANG: "C.UTF-8",
+        AO_ENGINE: "ts",
+        AO_ALLOW_PYTHON: "0",
+      },
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(result.stdout.includes('"summary":"send the listed daily nudges"'), result.stdout);
+    assert.equal(
+      readFileSync(join(planDir, ".board-nudges.json"), "utf8"),
+      '{"days": {"p1": "2026-12-01"}}\n',
+    );
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
 
 void test("engine CLI publishes a JSON board with AO_ALLOW_PYTHON=0", () => {
   const root = mkdtempSync(join(tmpdir(), "board-json-flags-"));

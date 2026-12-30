@@ -5,14 +5,20 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { parseKeyedArgs, type KeyedArgs } from "./commands/rpc-key-args.ts";
 import { assetsPath } from "./core/assets.ts";
 import { durability, physical } from "./idempotency-durable.ts";
-import { encode, fileFlock, type Completion, type Revalidate } from "./idempotency-store.ts";
+import {
+  encode,
+  fileFlock,
+  isDurableFailure,
+  type Completion,
+  type Revalidate,
+} from "./idempotency-store.ts";
 import { askNewKey, invalidKeyMessage, validKey, validRetention } from "./rpc-key-validation.ts";
 import { dispatchSliceC } from "./slice-router/entry.ts";
 import { recordedOutputs, resetWrite, writeGuard, writeTarget } from "./slice-router/wrote.ts";
 
-export { askNewKey, encode, validKey };
+export { askNewKey, encode, invalidKeyMessage, isDurableFailure, validKey };
 
-type Caller = { cwd: string; env: NodeJS.ProcessEnv };
+type Caller = { cwd: string; env: NodeJS.ProcessEnv; durable?: boolean | undefined };
 type Dispatched =
   | { status: "handled"; exitCode: number; stdout: string; stderr: string }
   | { status: "defer"; reason: string };
@@ -74,20 +80,21 @@ export function validFrictionPrefix(argv: string[], env: NodeJS.ProcessEnv): boo
   }
 }
 
-/**
- * Whether this call syncs its own writes under `durability: on`; `undefined` leaves it to Python. An
- * RPC worker shares the daemon group's syncs, so only the direct CLI does.
- */
-function syncsAlone(assets: string, fallback: string, cli: boolean): boolean | undefined {
-  let durable = false;
-  for (const path of new Set([assets, fallback])) {
+/** A durable daemon pins the barrier. Non-durable RPC defers on any `on` assets, matching base. */
+function syncsAlone(
+  assets: string,
+  fallback: string,
+  pinned: boolean | undefined,
+  cli: boolean,
+): boolean | undefined {
+  let durable = pinned === true;
+  for (const path of new Set([fallback, assets])) {
     if (!fs.existsSync(path)) continue;
     const info = fs.statSync(path);
     if (!info.isFile() || info.size > 1048576) return undefined;
-    // Python's CLI reads durability from the default assets, not from --assets.
-    if (cli && path !== fallback) continue;
+    if (durable || (cli && path !== fallback)) continue;
     const setting = durability(path);
-    if (cli && setting === "on") durable = true;
+    if (pinned === undefined && path === fallback && setting === "on") durable = true;
     else if (setting !== "off") return undefined;
   }
   return durable;
@@ -115,11 +122,7 @@ export function keyedMutation(
       : parseKeyedArgs(command, argv, caller.env);
     const home = caller.env.HOME;
     if (!parsed || home === undefined || !isAbsolute(home)) return;
-    if (!validKey.test(key))
-      return {
-        code: -32000,
-        message: invalidKeyMessage,
-      };
+    if (!validKey.test(key)) return { code: -32000, message: invalidKeyMessage };
 
     const raw = assetsPath(caller.env, home);
     const named = parsed.ns.ledger;
@@ -130,7 +133,7 @@ export function keyedMutation(
     // The item handler sees the selected assets as its default and cannot carry
     // a different --assets path into the follow-up command saved in the receipt.
     if (command === "item" && assets !== fallback) return;
-    const durable = syncsAlone(assets, fallback, cli !== undefined);
+    const durable = syncsAlone(assets, fallback, caller.durable, cli !== undefined);
     if (durable === undefined) return;
     const root = join(dirname(physical(assets)), ".idempotency");
     const ledger = physical(
@@ -172,6 +175,25 @@ export function deferOptions(argv: string[], harness: string | null, method: str
   return (
     method === "mutate" &&
     (harness !== null || argv.includes("--help") || argv.includes("-h")) &&
-    argv.some((arg) => arg.split("=")[0] === "--idempotency-key")
+    hasKey(argv)
   );
+}
+
+export function hasKey(argv: unknown): boolean {
+  return (
+    Array.isArray(argv) &&
+    argv.some(
+      (arg: unknown) => typeof arg === "string" && arg.split("=")[0] === "--idempotency-key",
+    )
+  );
+}
+
+export function adviseRetry(error: { code: number; message: string }, detail?: string): void {
+  if (error.message.includes("; action: ")) return;
+  error.message +=
+    "; action: " +
+    (detail ??
+      (error.code === -32602
+        ? "correct the command and its arguments, then retry"
+        : "check whether the mutation ran before retrying"));
 }

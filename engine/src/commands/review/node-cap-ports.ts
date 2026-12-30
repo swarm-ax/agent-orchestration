@@ -77,6 +77,8 @@ function precheckDecide(t: rev.CapTurn, hc: st.HoldCtx, seen: rev.CapHistory, o:
     st.pinRange(t, ref, d, hc.env, o.admission);
 }
 
+const sameFn = (a?: h.Admission) => (a ? (r: rev.Row, ok: boolean) => a.isSame(r, ok) : undefined);
+
 export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
   const hc = { a: t.a, root: t.root, repo: t.repo, env: o.env, conf: o.conflictConfined };
   const io = st.capIo(t, o.cwd, o.env, o.admission);
@@ -92,11 +94,9 @@ export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
     cwd: o.cwd,
   });
   // Snapshot preparation is speculative. Only the validated attempt can report history.
-  let pendingAdvisory = false;
-  const reportHistory = () => {
-    if (pendingAdvisory && o.admission?.capShadow.advisory === true)
-      t.out.print(`advisory: ${o.admission.label} (cap) current=same shadow=unresolved`);
-  };
+  const [adm, same] = [o.admission, sameFn(o.admission)];
+  const shadowLines: string[] = [];
+  const reportHistory = () => shadowLines.splice(0).forEach((l) => t.out.print(l));
   let pin: ReturnType<typeof st.pinRange> | undefined;
   let patch: { value: string | undefined } | undefined;
   let staged: (() => void) | undefined;
@@ -108,7 +108,8 @@ export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
         closed = undefined;
         pin = undefined;
         patch = undefined;
-        pendingAdvisory = false;
+        shadowLines.length = 0;
+        o.admission?.resetShadow();
         io.check();
         try {
           const answer = work();
@@ -141,8 +142,11 @@ export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
     },
     refreshScope: () => undefined,
     history: () => {
-      pendingAdvisory = true;
-      const seen = st.nodeCapHistory(t.path, t.repo, t.ref, io.al);
+      const m =
+        adm &&
+        ((r: rev.Row, ok: boolean, rd: string) =>
+          adm.shadowMatch(r, ok, rd, (l) => void shadowLines.push(l)));
+      const seen = st.nodeCapHistory(t.path, t.repo, t.ref, io.al, m);
       precheckDecide(t, hc, seen, o);
       return seen;
     },
@@ -154,17 +158,17 @@ export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
     projectCap: correction.projectCap,
     rangeImplementer: correction.rangeImplementer,
     pinRange: (ref, dec) => (pin ??= st.pinRange(t, ref, dec, o.env, o.admission)),
-    redesignRounds: (ref) => st.nodeCapHistory(t.path, t.repo, ref, io.al).rounds,
+    redesignRounds: (ref) => st.nodeCapHistory(t.path, t.repo, ref, io.al, same).rounds,
     cycleId: () => randomUUID().replaceAll("-", ""),
     append: (row, ready) => {
-      reviewLine(decorateLocal(row, t.a.ref, o.admission?.identity), {
+      reviewLine(decorateLocal(row, t.a.ref, o.admission?.identity, o.admission?.differences()), {
         host: "dry",
         key: "0".repeat(32),
         version: h.installedVersion(),
       });
       staged = () => io.append(row, ready);
       if (rev.closingRow(row))
-        closed = { row, rounds: st.nodeCapHistory(t.path, t.repo, t.ref, io.al).rounds };
+        closed = { row, rounds: st.nodeCapHistory(t.path, t.repo, t.ref, io.al, same).rounds };
     },
   };
 }
@@ -185,7 +189,7 @@ function checkLinked(i: RI, row: rev.Row, runs: Strs, o: Opts, ry: rev.Retry, na
 
 function precheckRecord(hc: st.HoldCtx, inp: RI, o: Opts): void {
   const r = inp.record;
-  const seen = st.nodeCapHistory(inp.path, hc.repo, r.ref, inp.aliases);
+  const seen = st.nodeCapHistory(inp.path, hc.repo, r.ref, inp.aliases, sameFn(o.admission));
   const idx = seen.rounds.findIndex((x) => rev.sameRun(x.run_id, r.run_id));
   const [prev, ref] = [idx < 0 ? undefined : seen.rounds[idx], String(r.ref)];
   if (prev === undefined) {
@@ -207,11 +211,17 @@ export function capFlow(
   names: SSet,
   assets?: h.RoundAssets,
   cwd?: string,
+  shadowMatch?: (row: rev.Row, admitted: boolean, reader: string) => boolean,
 ): rev.CapHooks {
   const key = (l: unknown) => rev.capRefKey(l) ?? null;
-  const ar = { strict: true, roles: ["implementer", "orchestrator"], key };
+  const ar = {
+    strict: true,
+    roles: ["implementer", "orchestrator"],
+    key,
+    ...(shadowMatch ? { shadowMatch } : {}),
+  };
   return {
-    ...nodeCapHooks(hc.a, hc.root, hc.repo, inp, hc.env, retry, assets, cwd),
+    ...nodeCapHooks(hc.a, hc.root, hc.repo, inp, hc.env, retry, assets, cwd, shadowMatch),
     capCommand: (r, rp) => st.capCmd(hc.a, r, rp, hc.root),
     capAction: (r, rp, opts) => {
       const cmd = st.capCmd(hc.a, r, rp, hc.a.repo_dir);
@@ -236,15 +246,15 @@ export function nodeRoundCapPorts(a: rev.Row, o: Opts): rev.RoundPorts<Gate> {
       const hc = { a, root: ctx.repoDir, repo, env: o.env, conf: o.conflictConfined };
       const names = new Set<string>([repo]);
       const track = (xs: Iterable<string>) => [...xs].map((n) => (names.add(n), n));
-      const p = { a, repoDir: ctx.repoDir, repo, assets: ctx.assets, ...o, retry: ctx.retry };
-      const br = nodeRecordPorts(inp, p);
+      const p = { ...o, a, repoDir: ctx.repoDir, repo, assets: ctx.assets, retry: ctx.retry };
+      const br = nodeRecordPorts(inp, { ...p, heldPrint: ctx.print });
       const evidence: rev.TailHooks["evidence"] = (eff, t, v) => {
         const ex = resList(t.record);
         return ex.length > 0 && (o.linkedIssues?.length ?? 0) > 0
           ? checkLinked(inp, eff, ex, o, ctx.retry, names)
           : br.tail.evidence(eff, t, v);
       };
-      const cap = capFlow(hc, inp, ctx.retry, names, ctx.assets, o.cwd);
+      const cap = capFlow(hc, inp, ctx.retry, names, ctx.assets, o.cwd, br.shadowMatch);
       return runNodeRecord(inp, {
         ...br,
         preflight: (lines, current) => {
