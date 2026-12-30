@@ -307,7 +307,7 @@ function prepareExhaust(argv: readonly string[], env: ExhaustEnv) {
   try {
     preAssets = admit(prepareExhaustLines(original, now.ts));
   } catch (e) {
-    const action = exhaustLayoutAction(original, e);
+    const action = exhaustLayoutAction(original, e, args.m, args.p);
     if (action !== undefined) finish(handled(1, [action]));
     throw e;
   }
@@ -357,6 +357,7 @@ export function runExhaust(
       const source = snap.exists ? snap.bytes.toString("utf8") : undefined;
       const ls = prepareExhaustLines(source, now.ts);
       const fresh = admit(ls);
+      if (fresh.has("harnesses")) deferNow("harnesses overlay changed under lock");
       if (R.badModels(fresh)) deferNow("model preferences need Python");
       const fp = buildPlan(fresh, args, now, cat);
       [st.plan, st.assets] = [fp, fresh];
@@ -365,7 +366,7 @@ export function runExhaust(
       try {
         edited = P.editProviderLines(ls, args.p, fp.fields, now.ts, fp.clear, fresh);
       } catch (e) {
-        const action = exhaustLayoutAction(source, e);
+        const action = exhaustLayoutAction(source, e, args.m, args.p, fresh);
         if (action !== undefined) {
           st.plan = { ok: false, lines: [action] };
           return undefined;

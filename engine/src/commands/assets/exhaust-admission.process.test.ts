@@ -142,6 +142,54 @@ await test("F1 returns handled(1) without writing if file turns deferred under l
   }
 });
 
+await test("R3: under-lock harnesses overlay with repo_aliases retries without writing", () => {
+  const sb = makeSandbox(BASIC);
+  try {
+    const baseOps = nodeAssetsFileOps();
+    let injected = false;
+    const mutated = `${BASIC}harnesses:\n  t3:\n    preferences:\n      ledger:\n        repo_aliases: {demo: canonical-demo}\n`;
+    const ops = {
+      ...baseOps,
+      readFile: (path: string) => {
+        if (!injected && path === sb.assets) {
+          injected = true;
+          writeFileSync(sb.assets, mutated, "utf8");
+        }
+        return baseOps.readFile(path);
+      },
+    };
+    const { result } = runInWriteScope(() =>
+      runExhaust(
+        [
+          "claude",
+          "resets in 2h",
+          "--run-id",
+          "r-harness",
+          "--repo",
+          "demo",
+          "--assets",
+          sb.assets,
+          "--now",
+          NOW,
+        ],
+        makeEnv(sb),
+        { ops },
+      ),
+    );
+    assert.equal(result.status, "handled");
+    assert.equal(result.exitCode, 1);
+    assert.equal(
+      result.stdout.startsWith("action: assets changed during write; rerun "),
+      true,
+      result.stdout,
+    );
+    assert.equal(readFileSync(sb.assets, "utf8"), mutated);
+    assert.equal(existsSync(sb.ledger), false);
+  } finally {
+    sb.cleanup();
+  }
+});
+
 await test("generated run-id line and markWrite", () => {
   const sb = makeSandbox(BASIC);
   try {

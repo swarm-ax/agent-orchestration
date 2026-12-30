@@ -1,4 +1,4 @@
-// Differential parity tests for the Measure A U3 exhaust cases (#3204 follow-up).
+// Differential parity tests for the Measure A U3 exhaust cases (#3233).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -7,8 +7,8 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 
 import { deferralReason } from "../shared/result.ts";
-import { admitAssetsMapping, resolvePoolId } from "./admit.ts";
-import { exhaustReader } from "./exhaust-assets.ts";
+import { admitAssetsMapping } from "./admit.ts";
+import { exhaustReader, resolvePoolId } from "./exhaust-assets.ts";
 import { runExhaust } from "./exhaust.ts";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../../../..");
@@ -94,7 +94,18 @@ function assertParity(label: string, yaml: string, argvOf: (cat: string) => stri
   });
 }
 
-await test("duplicate canonical provider ID fails closed with Python parity", () => {
+function poolOf(
+  assets: ReadonlyMap<string, unknown>,
+  id: string,
+): ReadonlyMap<string, unknown> | undefined {
+  const rows = assets.get("providers");
+  if (!Array.isArray(rows)) return undefined;
+  return rows.find(
+    (row): row is ReadonlyMap<string, unknown> => row instanceof Map && row.get("id") === id,
+  );
+}
+
+await test("duplicate canonical provider ID fails closed with Python parity (including spaces)", () => {
   const yaml =
     "providers:\n  - id: pool-a\n  - id: Pool-A\n    status: exhausted\n    exhausted_until: 2026-11-22T00:00:00Z\n";
   assertParity("duplicate-provider-id", yaml, (cat) => [
@@ -111,6 +122,11 @@ await test("duplicate canonical provider ID fails closed with Python parity", ()
     "--repo",
     "demo",
   ]);
+  assertParity(
+    "duplicate-provider-id-space",
+    "providers:\n  - id: pool a\n  - id: POOL A\n",
+    () => ["POOL A", "Try again in 2 hours", "--repo", "demo"],
+  );
 });
 
 await test("case-variant exhaust write uses canonical provider id with Python parity", () => {
@@ -136,7 +152,60 @@ await test("flow-style pool alias writes fail closed without creating a second p
   }
 });
 
-await test("exhaustReader admits harnesses overlay while admitAssetsMapping keeps deferring by default", () => {
+await test("R1: flow providers with capacity message defers instead of refusing", () => {
+  withTemp((dir) => {
+    const yaml = "providers: [{id: pool-a}]\n";
+    const ap = join(dir, "assets.yaml");
+    writeFileSync(ap, yaml, "utf8");
+    const res = runExhaust(
+      [
+        "pool-a",
+        "Model is at capacity",
+        "--model",
+        "engine-a",
+        "--repo",
+        "demo",
+        "--assets",
+        ap,
+        "--now",
+        NOW,
+      ],
+      {
+        cwd: dir,
+        assetsPath: ap,
+        env: { HOME: dir, PATH: process.env.PATH ?? "" },
+        skillVersion: SKILL_VERSION,
+      },
+    );
+    assert.equal(res.status, "defer", JSON.stringify(res));
+    assert.equal(readFileSync(ap, "utf8"), yaml);
+  });
+});
+
+await test("R2: malformed provider rows defer instead of hitting a layout catch-all refusal", () => {
+  for (const [label, yaml] of [
+    ["int-id", "providers:\n  - id: 42\n"],
+    ["missing-id", "providers:\n  - status: ok\n"],
+  ] as const) {
+    withTemp((dir) => {
+      const ap = join(dir, "assets.yaml");
+      writeFileSync(ap, yaml, "utf8");
+      const res = runExhaust(
+        ["pool-a", "Try again in 2 hours", "--repo", "demo", "--assets", ap, "--now", NOW],
+        {
+          cwd: dir,
+          assetsPath: ap,
+          env: { HOME: dir, PATH: process.env.PATH ?? "" },
+          skillVersion: SKILL_VERSION,
+        },
+      );
+      assert.equal(res.status, "defer", `${label}: ${JSON.stringify(res)}`);
+      assert.equal(readFileSync(ap, "utf8"), yaml);
+    });
+  }
+});
+
+await test("F2: exhaustReader applies active harnesses overlays while admitAssetsMapping keeps deferring", () => {
   const yaml = [
     "preferences: {approved_fast: [pool-shared]}",
     "providers:",
@@ -163,8 +232,23 @@ await test("exhaustReader admits harnesses overlay while admitAssetsMapping keep
   }
   assert.equal(reason, "harnesses overlay");
 
-  const assets = exhaustReader({}, false)(yaml.split("\n"));
-  assert.equal(resolvePoolId(assets, "route-direct"), "pool-shared");
-  assert.equal(resolvePoolId(assets, "route-gateway"), "pool-shared");
-  assert.equal(resolvePoolId(assets, "route-hidden"), "pool-hidden");
+  const lines = yaml.split("\n");
+  const direct = exhaustReader({ AGENT_ORCHESTRATION_HARNESS: "direct" }, false)(lines);
+  assert.equal(resolvePoolId(direct, "route-direct"), "pool-shared");
+  assert.equal(resolvePoolId(direct, "route-hidden"), "pool-hidden");
+  assert.equal(poolOf(direct, "pool-shared")?.get("service_tier"), "fast-when-approved");
+  assert.equal(
+    (direct.get("preferences") as ReadonlyMap<string, unknown> | undefined)?.get("owner_language"),
+    "es",
+  );
+
+  const gateway = exhaustReader({ AGENT_ORCHESTRATION_HARNESS: "gateway" }, false)(lines);
+  assert.equal(resolvePoolId(gateway, "route-gateway"), "pool-shared");
+  assert.equal(poolOf(gateway, "pool-shared")?.get("service_tier"), "default");
+
+  const unscoped = exhaustReader({}, false)(lines);
+  assert.equal(resolvePoolId(unscoped, "route-direct"), "pool-shared");
+  assert.equal(resolvePoolId(unscoped, "route-gateway"), "pool-shared");
+  assert.equal(resolvePoolId(unscoped, "route-hidden"), "pool-hidden");
+  assert.equal(poolOf(unscoped, "pool-shared")?.get("service_tier"), undefined);
 });
