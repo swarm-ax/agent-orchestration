@@ -14,6 +14,7 @@ import {
   NOW,
   runPython,
 } from "../commands/review/cra5a-fixtures.process.test.ts";
+import { pythonRegex } from "../parity/regex.ts";
 import { runNodePorted } from "./wire-node.ts";
 
 async function native(argv: string[], cwd: string, env: Readonly<Record<string, string>>) {
@@ -30,6 +31,23 @@ async function native(argv: string[], cwd: string, env: Readonly<Record<string, 
     beforeRun: () => ({ status: "run", argv: [...argv], pythonPrefix: undefined }),
   });
   return { exitCode, stdout, stderr };
+}
+
+type Ran = Awaited<ReturnType<typeof native>>;
+const volatile = pythonRegex('"(cycle|idempotency_key)": *"[^"]*"', "g");
+const masked = (path: string) => readFileSync(path, "utf8").replaceAll(volatile, '"$1":"*"');
+
+function sameAsPython(ts: Ran, py: ReturnType<typeof runPython>, path: string, written: string) {
+  const after = masked(path);
+  assert.deepEqual(ts, { exitCode: py.rc, stdout: py.stdout, stderr: "" });
+  writeFileSync(path, written);
+  assert.equal(after, masked(path));
+}
+
+function deferred(ts: Ran, path: string, seed: string) {
+  assert.deepEqual([ts.exitCode, ts.stdout], [1, ""], ts.stderr);
+  assert.ok(ts.stderr.includes("unported review history"), ts.stderr);
+  assert.equal(readFileSync(path, "utf8"), seed);
 }
 
 void test("a local PR cap counts both legacy and unverified local history like Python", async () => {
@@ -174,10 +192,7 @@ void test("numbered rows from another project defer before writing instead of as
   assert.equal(py.rc, 0, py.stdout);
   writeFileSync(tsLedger, seed);
   const ts = await native(["review-round", ...args], cwd, env);
-  assert.equal(ts.exitCode, 1, ts.stdout);
-  assert.equal(ts.stdout, "");
-  assert.ok(ts.stderr.includes("unported review history"), ts.stderr);
-  assert.equal(readFileSync(tsLedger, "utf8"), seed);
+  deferred(ts, tsLedger, seed);
 });
 
 void test("recording the same numbered review again preserves the original evidence", async () => {
@@ -210,9 +225,7 @@ void test("recording the same numbered review again preserves the original evide
   assert.equal(py.rc, 0, py.stdout);
   assert.deepEqual(readFileSync(tsLedger), prior);
   const ts = await native(["review-round", ...args], cwd, env);
-  assert.equal(ts.exitCode, 1);
-  assert.ok(ts.stderr.includes("unported review history"));
-  assert.deepEqual(readFileSync(tsLedger), prior);
+  deferred(ts, tsLedger, prior.toString());
 });
 
 void test("legacy local findings defer before a non-checkout write", async () => {
@@ -246,10 +259,7 @@ void test("legacy local findings defer before a non-checkout write", async () =>
   assert.equal(py.rc, 0, py.stdout);
   writeFileSync(tsLedger, seed);
   const ts = await native(["review-round", ...args], box, env);
-  assert.equal(ts.exitCode, 1, ts.stdout);
-  assert.equal(ts.stdout, "");
-  assert.ok(ts.stderr.includes("unported review history"), ts.stderr);
-  assert.equal(readFileSync(tsLedger, "utf8"), seed);
+  deferred(ts, tsLedger, seed);
 });
 
 for (const declared of [true, false]) {
@@ -338,9 +348,7 @@ void test("spent and capped conflicts defer before recording a gate", async (t) 
     assert.ok(py.stdout.includes("review-round --cap"), py.stdout);
     writeFileSync(ledger, seed);
     const ts = await native(["land-check", ...args], repo, env);
-    assert.equal(ts.exitCode, 1, ts.stdout);
-    assert.ok(ts.stderr.includes("unported review history"), ts.stderr);
-    assert.equal(readFileSync(ledger, "utf8"), seed);
+    deferred(ts, ledger, seed);
   }
 });
 
@@ -384,9 +392,7 @@ void test("legacy and aliased PR claim writes defer before losing Python shadow 
     assert.ok(readFileSync(tsLedger, "utf8").includes('"ref_shadow"'));
     writeFileSync(tsLedger, seed);
     const ts = await native(["review-round", ...args], cwd, env);
-    assert.equal(ts.exitCode, 1, ts.stdout);
-    assert.ok(ts.stderr.includes("unported review history"), ts.stderr);
-    assert.equal(readFileSync(tsLedger, "utf8"), seed);
+    deferred(ts, tsLedger, seed);
   }
 });
 
@@ -416,10 +422,7 @@ void test("a basename and absent commits cannot establish a local project", asyn
   assert.ok(!py.stdout.includes("$CANONICAL_PROJECT"), py.stdout);
   writeFileSync(ledger, seed);
   const ts = await native(["land-check", ...args], repo, env);
-  assert.equal(ts.exitCode, 1, ts.stdout);
-  assert.equal(ts.stdout, "");
-  assert.ok(ts.stderr.includes("unported review history"), ts.stderr);
-  assert.equal(readFileSync(ledger, "utf8"), seed);
+  deferred(ts, ledger, seed);
 });
 
 void test("repeated PR claims need shadow metadata even without an advisory", async () => {
@@ -467,9 +470,8 @@ void test("repeated PR claims need shadow metadata even without an advisory", as
     assert.ok(written.includes(cap ? "review-cap" : "review-round"), written);
     writeFileSync(tsLedger, seed);
     const ts = await native(["review-round", ...args], cwd, env);
-    assert.equal(ts.exitCode, 1, ts.stdout);
-    assert.ok(ts.stderr.includes("unported review history"), ts.stderr);
-    assert.equal(readFileSync(tsLedger, "utf8"), seed);
+    if (cap) sameAsPython(ts, py, tsLedger, seed + written);
+    else deferred(ts, tsLedger, seed);
   }
 });
 
@@ -525,10 +527,8 @@ for (const event of ["select", "implementation", "complete", "self-review", "rev
     assert.ok(written.includes('"ref_shadow"'), py.stdout + written);
     writeFileSync(tsLedger, seed);
     const ts = await native(["review-round", ...args], cwd, env);
-    assert.equal(ts.exitCode, 1, ts.stdout);
-    assert.equal(ts.stdout, "");
-    assert.ok(ts.stderr.includes("unported review history"), ts.stderr);
-    assert.equal(readFileSync(tsLedger, "utf8"), seed);
+    if (cap) sameAsPython(ts, py, tsLedger, seed + written);
+    else deferred(ts, tsLedger, seed);
   });
 }
 
