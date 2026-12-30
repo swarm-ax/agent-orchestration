@@ -87,13 +87,18 @@ function readSyntax(spec: ArgparseSpec, argv: readonly string[]) {
 /** A mode may implement fewer flags or choices than argparse. Only the full grammar can refuse. */
 export function parseArgsWith(rules: Rules, spec: ArgsSpec, argv: readonly string[]): Args {
   const sliced = ["item", "plan", "log", "retro-check", "select"].includes(spec.command);
-  const grammar = sliced
-    ? {
-        ...spec,
-        options: ["-h", "--help", ...Object.keys(spec.valued), ...spec.switches],
-        valued: {},
-      }
-    : (syntax[spec.command] ?? { ...spec, complete: true });
+  const { command, switches, valued, required } = spec;
+  const grammar: ArgparseSpec = (!sliced && syntax[command]) || {
+    command,
+    usageTail: spec.usageTail ?? "",
+    switches,
+    required,
+    exclusive: spec.exclusive ?? [],
+    positionals: spec.positionals ?? [],
+    complete: !sliced,
+    options: ["-h", "--help", ...Object.keys(valued), ...switches],
+    valued: sliced ? {} : valued,
+  };
   const { flags, positionals, occurrences, extras, advisory } = readSyntax(grammar, argv);
   if (extras.length || positionals.length > (spec.positionals?.length ?? 0))
     deferNow("flag needs argparse");
@@ -101,7 +106,6 @@ export function parseArgsWith(rules: Rules, spec: ArgsSpec, argv: readonly strin
   return projectArgs(spec, rules, flags, positionals, occurrences);
 }
 
-/** `parseArgsWith` for a command with flags only. */
 export const parseFlagsWith = (rules: Rules, spec: Spec, argv: readonly string[]): Flags =>
   parseArgsWith(rules, spec, argv).flags;
 
@@ -306,8 +310,7 @@ export function parseArgparse(spec: ArgparseSpec, argv: readonly string[]): Pars
       argv.includes("--print-brief")
     )
       finish(handled(1, [], advisory + result.stdout));
-    if (advisory && result?.status === "handled")
-      finish({ ...result, stderr: advisory + result.stderr });
+    if (advisory && result?.status === "handled") result.stderr = advisory + result.stderr;
     throw error;
   }
 }

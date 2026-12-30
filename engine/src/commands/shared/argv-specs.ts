@@ -4,23 +4,23 @@ import { deferNow } from "./result.ts";
 // Full parser order and help visibility, including flags handled by other command modes.
 const words = (text: string) => text.split(" ");
 function grammar(command: string, flags: string, extra: Partial<ArgparseSpec>): ArgparseSpec {
-  const options = words(
-    "-h --help --full --assets --now " +
-      flags +
-      " --idempotency-key" +
-      (extra.aliases ? " --repo-dir" : ""),
-  );
+  const alias = extra.aliases ? " --repo-dir" : "";
+  const options = words(`-h --help --full --assets --now ${flags} --idempotency-key${alias}`);
   return {
     command,
     options,
     complete: true,
-    switches: ["--full"],
-    required: [],
-    valued: {},
-    visible: options.filter(
-      (flag) => flag !== "--idempotency-key" && !(flag === "--repo-dir" && extra.aliases),
-    ),
-    ...extra,
+    switches: extra.switches ?? ["--full"],
+    required: extra.required ?? [],
+    valued: extra.valued ?? {},
+    visible: extra.visible ?? options.slice(0, alias ? -2 : -1),
+    usage: extra.usage ?? "orch.py " + command + " [options]",
+    paths: extra.paths ?? [],
+    positionals: extra.positionals ?? [],
+    exclusive: extra.exclusive ?? [],
+    aliases: extra.aliases ?? {},
+    ints: extra.ints ?? [],
+    variadic: extra.variadic ?? [],
   };
 }
 export const syntax: Readonly<Record<string, ArgparseSpec>> = {
@@ -116,9 +116,7 @@ export const syntax: Readonly<Record<string, ArgparseSpec>> = {
       paths: words("--assets --catalog --receipt --report --repo-dir --ledger"),
       switches: words("--full --expect-pr --design-block"),
       required: words("--ref"),
-      valued: {
-        "--query": words("errors summary"),
-      },
+      valued: { "--query": words("errors summary") },
     },
   ),
   history: grammar(
@@ -153,17 +151,13 @@ export const syntax: Readonly<Record<string, ArgparseSpec>> = {
       paths: words("--assets --repo --ledger --plan --repo-dir"),
       required: words("--event --kind"),
       aliases: { "--repo-dir": "--repo" },
-      valued: {
-        "--kind": words("update ack resource-release no-reply"),
-      },
+      valued: { "--kind": words("update ack resource-release no-reply") },
     },
   ),
   digest: grammar("digest", "--catalog --from --input --state-db --run-id", {
     paths: words("--assets --catalog --input --state-db"),
     required: words("--from"),
-    valued: {
-      "--from": words("codex t3"),
-    },
+    valued: { "--from": words("codex t3") },
   }),
   backlog: grammar("backlog", "--repo --repo-dir --plan --ledger --plans-dir", {
     paths: words("--assets --repo-dir --ledger --plans-dir"),

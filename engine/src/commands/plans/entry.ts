@@ -25,9 +25,8 @@ export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandRes
     utf8Io(env.env);
     const parsed = validateSyntax("item", argv, env.env);
     const result = runMode(parsed.safe, env);
-    return result.status === "handled"
-      ? { ...result, stderr: parsed.advisory + result.stderr }
-      : result;
+    if (result.status === "handled") result.stderr = parsed.advisory + result.stderr;
+    return result;
   });
 }
 

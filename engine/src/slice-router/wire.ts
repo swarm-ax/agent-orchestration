@@ -419,15 +419,8 @@ async function withoutPython(original: readonly string[], options: WireOptions):
   const { cmd, subArgv, globalHarness } = splitLeadingHarness(argv);
   const usageEnv =
     globalHarness === undefined ? env : { ...env, AGENT_ORCHESTRATION_HARNESS: globalHarness };
-  const pre = usageBeforeConfig(
-    cmd ?? "",
-    subArgv,
-    usageEnv,
-    cwd,
-    path ?? "",
-    read,
-    argv.slice(0, argv.length - subArgv.length - 1),
-  );
+  const prefix = argv.slice(0, argv.length - subArgv.length - 1);
+  const pre = usageBeforeConfig(cmd ?? "", subArgv, usageEnv, cwd, path ?? "", read, prefix);
   if (pre?.status === "handled") {
     write(options.stdout, process.stdout, pre.stdout);
     write(options.stderr, process.stderr, pre.stderr);
