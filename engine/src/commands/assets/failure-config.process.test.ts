@@ -624,3 +624,10 @@ await test("reset zones and years follow Python: no-zone parentheses, inferred y
   ] as const)
     assertMatchesPy(t, resetArgv(`quota exceeded; resets ${when}`, now));
 });
+
+await test("an empty ledger overlay preserves failure logging", (t) => {
+  assertMatchesPy(t, ["mystery crash", "--ref", "item-1", "--role", "implementer", "--now", NOW], {
+    assets:
+      "version: 1\nproviders:\n  - id: claude\n    status: ok\nharnesses:\n  codex:\n    preferences:\n      ledger: {}\n",
+  });
+});
