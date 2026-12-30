@@ -493,8 +493,8 @@ await test("exhaust window:/windows: differential parity (scalar, list, lag=0, a
   );
 });
 
-await test("F2: space-separated flag values starting with '-' defer before lock K", async (t) => {
-  for (const [flagArgs, expectedReason] of [
+await test("F2: space-separated flag values starting with '-' refuse before lock K", async (t) => {
+  for (const [flagArgs] of [
     [["--model", "--ref"], "flag --model"],
     [["--model", "-x"], "flag --model"],
     [["--group", "-x"], "flag --group"],
@@ -516,8 +516,17 @@ await test("F2: space-separated flag values starting with '-' defer before lock 
         const before = [...argv];
         resetWrite();
         const res = runExhaust(argv, sb.env);
-        assert.equal(res.status, "defer", flagArgs.join(" "));
-        assert.equal(res.reason, expectedReason, flagArgs.join(" "));
+        assert.deepEqual(
+          res,
+          {
+            status: "handled",
+            exitCode: 1,
+            stdout:
+              "error: unsupported exhaust input\naction: correct the exhaust arguments or assets and rerun exhaust; nothing was recorded\n",
+            stderr: "",
+          },
+          flagArgs.join(" "),
+        );
         assert.deepEqual(argv, before, flagArgs.join(" "));
         assert.equal(writeGuard(["exhaust"]), undefined, flagArgs.join(" "));
         assert.equal(existsSync(assetsLockPath(sb.assets)), false, flagArgs.join(" "));

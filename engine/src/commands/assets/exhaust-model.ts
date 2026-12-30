@@ -17,6 +17,7 @@ import {
 } from "../../reviewer-selection/entry.ts";
 import { skillFile } from "../../skill-dir.ts";
 import { deferNow } from "../shared/result.ts";
+import { refuseExhaust } from "./exhaust-args.ts";
 import * as R from "./exhaust-reset.ts";
 import * as P from "./provider-edit.ts";
 
@@ -122,13 +123,12 @@ export function confirmScopeWin(
 
 export function setIndividualLock(tgt: FvMap, info: ModelInfo, until: string): void {
   const prev = tgt.get("exhausted_models");
-  if (prev !== undefined && prev !== null && !(prev instanceof Map))
-    deferNow("exhausted_models not mapping");
+  if (prev !== undefined && prev !== null && !(prev instanceof Map)) refuseExhaust();
   const same = modelKeys(info.rawMid, info.model);
   const next: FvMap = new Map();
   if (prev instanceof Map)
     for (const [k, v] of Array.from(prev as FvMap)) {
-      if (typeof k !== "string") deferNow("exhausted_models key not string");
+      if (typeof k !== "string") refuseExhaust();
       if (!same.has(norm(k))) next.set(k, v);
     }
   next.set(info.cid, until);

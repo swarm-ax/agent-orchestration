@@ -1,7 +1,7 @@
 import { badPairs, badPairsNote } from "../../commands-routing/inputs.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { deferNow } from "../shared/result.ts";
 import { admitAssetsMapping } from "./admit.ts";
+import { refuseExhaust } from "./exhaust-args.ts";
 import { withSelection } from "./exhaust-model.ts";
 import { COMPLEXITY, pairsOf } from "./exhaust-select.ts";
 import { detectHarness, scopedProviders } from "./followups-actions.ts";
@@ -34,11 +34,10 @@ export function prepareExhaustLines(content: string | undefined, now: string): s
   const encoded = content
     ?.split("\n")
     .map((line) => {
-      if (line.includes(MARK)) deferNow("reserved sample annotation in assets");
+      if (line.includes(MARK)) refuseExhaust();
       return line.replace(FLOAT, (_, prefix: string, raw: string, tail: string) => {
         const value = Number(raw);
-        if (!Number.isSafeInteger(value))
-          deferNow("sample percentage is outside safe integer range");
+        if (!Number.isSafeInteger(value)) refuseExhaust();
         const integral = Object.is(value, -0) ? "-0" : String(value);
         return `${prefix}"${integral}.0"${MARK}${raw}${tail}`;
       });
@@ -131,13 +130,13 @@ function validateRole(vals: Flags, available: boolean): string[] | undefined {
 
 export function validateSelection(vals: Flags): string[] | undefined {
   for (const [flag, choices] of Array.from(CHOICES))
-    if (vals.has(flag) && !choices.includes(value(vals, flag))) deferNow(`invalid ${flag}`);
+    if (vals.has(flag) && !choices.includes(value(vals, flag))) refuseExhaust();
   const coord = vals.get("--coordination");
-  if (coord !== undefined && !COORDINATION.test(coord)) deferNow("invalid --coordination");
+  if (coord !== undefined && !COORDINATION.test(coord)) refuseExhaust();
   const pairs = pairsOf(vals);
   const invalid = validateRole(vals, pairs.length > 0);
   if (invalid !== undefined) return invalid;
-  if (pairs.some((pair) => NON_ASCII.test(pair))) deferNow("available display text needs Python");
+  if (pairs.some((pair) => NON_ASCII.test(pair))) refuseExhaust();
   const bad = withSelection(() => badPairs(pairs));
   if (bad.length === 0) return undefined;
   return error(

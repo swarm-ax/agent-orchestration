@@ -136,7 +136,19 @@ await test("N2-N3 defer cleanly before lock K with zero output and no lockfile",
       const before = [...argv];
       resetWrite();
       const r = runExhaust(argv, sb.env(tc.extra));
-      assert.equal(r.status, "defer", tc.name);
+      if (tc.name === "N2 empty --run-id")
+        assert.deepEqual(
+          r,
+          {
+            status: "handled",
+            exitCode: 1,
+            stdout:
+              "error: unsupported exhaust input\naction: correct the exhaust arguments or assets and rerun exhaust; nothing was recorded\n",
+            stderr: "",
+          },
+          tc.name,
+        );
+      else assert.equal(r.status, "defer", tc.name);
       assert.deepEqual(argv, before, tc.name);
       assert.equal(writeGuard(["exhaust"]), undefined, tc.name);
       assert.equal(existsSync(assetsLockPath(sb.assets)), false, tc.name);
