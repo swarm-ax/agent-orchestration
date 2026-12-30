@@ -63,13 +63,19 @@ export function forgeRepo(value: string): string | undefined {
   return FORGE.test(value) && name !== "." && name !== ".." ? value.toLowerCase() : undefined;
 }
 
+/** The Repo value `_plan_repo` interprets, including its Markdown backticks. */
+export function planRepoText(plan: Pick<Plan, "plain" | "span">): string | undefined {
+  return planFields(plan.plain.slice(0, plan.span?.[1] ?? 0), REPO_FIELDS)
+    .get("repo")
+    ?.at(-1);
+}
+
 /** `_plan_repo`: the last Repo field before the end of Current state, else `board.default_repo`. */
 export function planRepo(
   plan: Pick<Plan, "plain" | "span">,
   fallback: string | undefined,
 ): string | undefined {
-  const values = planFields(plan.plain.slice(0, plan.span?.[1] ?? 0), REPO_FIELDS).get("repo");
-  const last = values?.at(-1)?.replace(TICKS, "");
+  const last = planRepoText(plan)?.replace(TICKS, "");
   return (last === undefined ? undefined : forgeRepo(last)) ?? fallback;
 }
 

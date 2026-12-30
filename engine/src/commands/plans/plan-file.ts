@@ -10,7 +10,6 @@ import {
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
-import { stateSpan, unfenced } from "../../commands-plans/plan-table.ts";
 import type { PlansEnv as PlansBase } from "../../commands-plans/types.ts";
 import {
   opaqueArgument,
@@ -25,6 +24,7 @@ import { readStableRetry, replaceChecked, type readStable } from "../../plan-cat
 import { holdPlanLock } from "../../plan-catalog/lock.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { isAbsent, planTarget, requireNoAssetsOrLedger } from "../shared/sandbox.ts";
+import { planOf, scanPlanBody } from "./plan-text.ts";
 
 /** The caller's `env` supplies `PATH` and the `AO_PLAN_LOCK_FD` of a parent that holds the plan's lock. */
 export type PlansEnv = PlansBase & { env: Readonly<Record<string, string | undefined>> };
@@ -37,33 +37,7 @@ const SEGMENT = String.raw`(?:[A-Za-z0-9_]|\.[A-Za-z0-9_-]|\.\.[A-Za-z0-9_.-])[A
 const SPELLING = pythonRegex(String.raw`^/?(?:${SEGMENT}/)*${SEGMENT}\Z`);
 const PRINTED = pythonRegex(String.raw`^[\x20-\x7e]+\Z`);
 const NON_ASCII = pythonRegex(String.raw`[^\x00-\x7f]`, "g");
-const SPACE_END = pythonRegex(String.raw`[\t-\r\x1c-\x20]+\Z`);
-
-/** Python `str.rstrip()` for text inside the opaque set, which holds no other space. */
-export function rstrip(text: string): string {
-  const tail = SPACE_END.exec(text);
-  return tail === null ? text : text.slice(0, tail.index);
-}
-
-/** `readlines()` of text read with `newline=""`: a line ends at `\n`, `\r` or `\r\n` and keeps it. */
-function splitLines(text: string): string[] {
-  const lines: string[] = [];
-  let from = 0;
-  for (let at = 0; at < text.length; at++) {
-    if (text[at] !== "\n" && text[at] !== "\r") continue;
-    if (text[at] === "\r" && text[at + 1] === "\n") at++;
-    lines.push(text.slice(from, at + 1));
-    from = at + 1;
-  }
-  return from < text.length ? [...lines, text.slice(from)] : lines;
-}
-
-/** `line.rstrip("\r\n")`. */
-function withoutEnd(line: string): string {
-  let end = line.length;
-  while (end > 0 && (line[end - 1] === "\n" || line[end - 1] === "\r")) end--;
-  return line.slice(0, end);
-}
+export { rstrip } from "../../host/text.ts";
 
 export type Plan = {
   path: string;
@@ -146,12 +120,6 @@ function readBounded(path: string): Buffer {
   }
 }
 
-function planOf(text: string): Pick<Plan, "lines" | "plain" | "span"> {
-  const lines = splitLines(text);
-  const plain = unfenced(lines.map(withoutEnd));
-  return { lines, plain, span: stateSpan(plain) };
-}
-
 /** Bounded retry around `readStable` for pre-write plan reads; defers cleanly if mutations persist. */
 function readPlanStable(path: string): ReturnType<typeof readStable> {
   try {
@@ -171,44 +139,12 @@ export function viewPlan(path: string, locale?: PlansEnv["env"]): Plan {
   return { path, base, ...planOf(text) };
 }
 
-// Characters outside the admitted text that change no row search: emoji, math and other symbols
-// are neither word, space nor digit to either reader; other numbers, BMP decimal digits, BMP
-// caseless letters assigned up to Unicode 13 (matching UNREAD's cutoff) and astral letters are
-// word characters only.
-const SYMBOL = pythonRegex(String.raw`[\p{So}\ufe0f]|(?=\p{Sm})[\u0080-\uFFFF]`, "gu");
-const BMP_LO_AFTER_13 = String.raw`[\u0295\u0870-\u088f\u08b5\u08c8\u0c5c\u0c5d\u0cdc\u0cdd\u170d\u171f\u1b4c\u9ffd-\u9fff]`;
-const WORD = pythonRegex(
-  String.raw`\p{No}|(?=[\p{Lo}\p{Nd}])(?!${BMP_LO_AFTER_13})[\u0080-\uFFFF]|(?=\p{L})[\u{10000}-\u{10FFFF}]`,
-  "gu",
-);
-
-/**
- * A plan only searched for rows, never printed or written. It is parsed as written, so no line
- * changes shape and no cell changes value; those characters are only set aside to admit the rest.
- */
 export function scanPlan(path: string): Plan {
   const base = readPlanStable(path);
-  const text = utf8.decode(base.bytes);
-  opaqueText(Buffer.from(text.replace(SYMBOL, "~").replace(WORD, "_"), "utf8"), "plan");
-  return { path, base, ...planOf(text) };
+  return { path, base, ...scanPlanBody(utf8.decode(base.bytes)) };
 }
 
-/** Owner decisions depend on word boundaries in states and refs. Node can classify
- * letters and numbers as words before the Python host knows those code points. */
-export function requireDecisionText(text: string): void {
-  opaqueText(Buffer.from(text.replace(SYMBOL, "~"), "utf8"), "plan");
-}
-
-// Letters and numbers cannot delimit Markdown rows, headings or fences. A literal
-// lookup checks the header and matching cells separately before interpreting words.
-const ALNUM = pythonRegex(String.raw`[\p{L}\p{N}]`, "gu");
-export function scanPlanText(
-  text: string,
-  literal = false,
-): Pick<Plan, "lines" | "plain" | "span"> {
-  requireDecisionText(literal ? text.replace(ALNUM, "_") : text);
-  return planOf(text);
-}
+export { requireDecisionText, scanPlanText } from "./plan-text.ts";
 
 /** The oracle's `_atomic_text(expected=...)`: staged beside the plan, same mode, replaced only if unchanged. */
 function writePlan(plan: Plan, lines: readonly string[]): void {
