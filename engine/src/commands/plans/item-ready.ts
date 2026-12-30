@@ -39,6 +39,7 @@ export function readQueue(
   rest: readonly string[],
   env: PlansEnv,
   switches: readonly string[],
+  valued: Spec["valued"] = {},
 ):
   | {
       path: string;
@@ -46,12 +47,14 @@ export function readQueue(
       rows: GraphRow[];
       flags: Flags;
       host: ReadHost;
+      layout: Layout | undefined;
       paused: Records;
-      heldIds: ReadonlySet<string>;
+      heldIds: ReadonlyMap<string, string>;
       pending: Request[];
     }
   | CommandResult {
-  const flags = parseFlagsWith(holdRules(env), { ...SPEC, switches, lastWins: switches }, rest);
+  const spec: Spec = { ...SPEC, valued, switches, lastWins: [...switches, ...Object.keys(valued)] };
+  const flags = parseFlagsWith(holdRules(env), spec, rest);
   const host = readHost(env);
   const path = locateItem(env, plan);
   if (path === undefined)
@@ -68,6 +71,7 @@ export function readQueue(
     file,
     flags,
     host,
+    layout,
     ...projectQueue(file, layout, host, openRequests(path), flags.has("--json")),
   };
 }
@@ -83,7 +87,11 @@ function projectQueue(
   project(rows, host.folded);
   const { records: paused } = readRecords(file, json);
   const matchPause = pauseMatcher(file, layout, paused);
-  const heldIds = new Set(rows.filter((r) => matchPause(r.id) !== undefined).map((r) => r.id));
+  const heldIds = new Map<string, string>();
+  for (const row of rows) {
+    const scope = matchPause(row.id);
+    if (scope !== undefined) heldIds.set(row.id, scope);
+  }
   const closed = new Set(
     rows
       .filter((r) => stateKind(r.state, host.folded) === "done" || heldIds.has(r.id))
@@ -106,7 +114,7 @@ export function runReady(plan: string, rest: readonly string[], env: PlansEnv): 
   return show(env, queueLines(path, paused, pending, ready.map(readyLine)));
 }
 
-function readyRows(rows: GraphRow[], heldIds: ReadonlySet<string>, pending: Request[]) {
+function readyRows(rows: GraphRow[], heldIds: ReadonlyMap<string, string>, pending: Request[]) {
   const height = heights(rows);
   const reserved = new Set(pending.map((request) => request.item));
   const ready = rows
