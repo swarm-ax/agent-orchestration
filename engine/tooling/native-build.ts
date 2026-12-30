@@ -27,7 +27,7 @@ import {
   withBuildOutput,
 } from "./native-build-cache.ts";
 import { readLowering, STREAM_FLAGS_ACTION } from "./native-build-lowering.ts";
-import { guardMapIterators } from "./parity/scriptc-map-iter-guard.ts";
+import { guardNativeIr, INTL_ACTION } from "./parity/scriptc-map-iter-guard.ts";
 import { withScratchDir } from "./scratch-dir.ts";
 
 const BUILD_SCRATCH_BYTES = 400 * 2 ** 20;
@@ -44,6 +44,7 @@ const targets = {
 type Target = keyof typeof targets;
 type Diagnostic = {
   severity: string;
+  scope?: string;
   code: string;
   message: string;
   file?: string;
@@ -131,6 +132,17 @@ function printDiagnostic(diagnostic: Diagnostic, entry: string, annotate: boolea
   console.log(`::error ${where}::${data(`${diagnostic.code}: ${diagnostic.message}`)}`);
 }
 
+function coverageDiagnostic(diagnostic: Diagnostic): Diagnostic {
+  // Unsupported Intl members are reported by the frontend before the IR guard can inspect them.
+  if (
+    diagnostic.code === "SC2020" &&
+    diagnostic.scope === "reached" &&
+    /^'(?:new )?Intl(?:[.']|$)/u.test(diagnostic.message)
+  )
+    return { ...diagnostic, code: "SC3002", message: `${diagnostic.message}. ${INTL_ACTION}` };
+  return diagnostic;
+}
+
 function compile(
   command: "coverage" | "build",
   args: string[],
@@ -171,7 +183,11 @@ function compile(
   const errors = report.diagnostics.filter((diagnostic) => diagnostic.severity === "error");
   if (result.status !== 0 || !report.success || errors.length > 0) {
     for (const diagnostic of errors.length ? errors : report.diagnostics)
-      printDiagnostic(diagnostic, entry, env.GITHUB_ACTIONS === "true");
+      printDiagnostic(
+        command === "coverage" ? coverageDiagnostic(diagnostic) : diagnostic,
+        entry,
+        env.GITHUB_ACTIONS === "true",
+      );
     const repeat = command === "coverage" ? `; repeat locally: ${coverageCommand}` : "";
     throw new Error(
       `scriptc ${command} failed (exit ${result.status}, ${errors.length} error diagnostic(s)) in ${entry}${repeat}`,
@@ -312,8 +328,8 @@ async function main(): Promise<void> {
             "Native coverage receipt does not match the current inputs; rebuild the host.",
           );
       } else {
-        // scriptc#5798 guard (see parity/scriptc-map-iter-guard.ts); delete with that file.
-        const guard = guardMapIterators([nativeEntry, ...extraEntries], env, state);
+        // Check ICU availability and scriptc#5798 on the same emitted IR.
+        const guard = guardNativeIr([nativeEntry, ...extraEntries], env, state);
         try {
           compile("coverage", ["--fail-on", "divergences"], env);
           if (coverageOnly)
