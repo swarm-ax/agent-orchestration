@@ -79,11 +79,12 @@ export function checkoutIdentity(
     if (stampId !== "") return bundledIdentity(root, stampId, stamp.engineVersion);
     throw error;
   }
-  const scriptsRoot = join(realRoot, "../skills/agent-orchestration/scripts");
-  const hasCheckoutLayout =
-    existsSync(join(realRoot, "src", "cli.ts")) ||
-    parseSkillVersion(join(scriptsRoot, "../SKILL.md")) !== undefined;
-  if (!hasCheckoutLayout && stampId !== "") {
+  // Only a stamped build can be a bundle; without a stamp, leave the single version read below.
+  if (
+    stampId !== "" &&
+    !existsSync(join(realRoot, "src", "cli.ts")) &&
+    parseSkillVersion(join(realRoot, "../skills/agent-orchestration/SKILL.md")) === undefined
+  ) {
     return bundledIdentity(realRoot, stampId, stamp.engineVersion);
   }
   return checkoutFromRealRoot(realRoot, requireScripts);
