@@ -187,10 +187,10 @@ void test("a file origin lets the bridge follow the same round as Python", async
   const expected = runPython(f.cwd, [...argv, "--ledger", oracle], f.env);
   assert.equal(expected.rc, 0, expected.stdout + expected.stderr);
   const seen: ReturnType<typeof runPython>[] = [];
-  const actual = await followRound(argv, f.ctx(), async (args) => {
+  const actual = await followRound(argv, f.ctx(), (args) => {
     const result = runPython(f.cwd, args.slice(1), f.env);
     seen.push(result);
-    return result.rc;
+    return Promise.resolve(result.rc);
   });
   assert.equal(actual, expected.rc);
   assert.deepEqual(seen, [expected]);
