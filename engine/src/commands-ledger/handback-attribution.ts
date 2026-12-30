@@ -32,8 +32,10 @@ function closeReceipt(
 ): void {
   const { ref, run, row } = item;
   if (run === undefined) {
-    for (const [id, entry] of active) if (entry.ref === ref) active.delete(id);
-    for (const [id, entry] of matching) if (entry.ref === ref) matching.delete(id);
+    for (const receipts of [active, matching])
+      receipts.forEach((entry, id) => {
+        if (entry.ref === ref) receipts.delete(id);
+      });
     return;
   }
   active.delete(slot);

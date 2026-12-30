@@ -123,7 +123,14 @@ export function runHandback(argv: readonly string[], env: LedgerEnv): LedgerComm
   return guarded(() => {
     const { args, advisory } = safeArguments(argv);
     const result = handbackCommand(handbackFlags(args, HANDBACK), env);
-    return result.status === "handled" ? { ...result, stderr: advisory + result.stderr } : result;
+    return result.status === "handled"
+      ? {
+          status: "handled",
+          exitCode: result.exitCode,
+          stdout: result.stdout,
+          stderr: advisory + result.stderr,
+        }
+      : result;
   });
 }
 
