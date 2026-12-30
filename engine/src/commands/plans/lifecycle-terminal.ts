@@ -1,6 +1,7 @@
 import { lstatSync } from "node:fs";
 
 import { precheckStrictGateIndex } from "../ledger/gate-state.ts";
+import { deferOnUnsafeLock } from "../shared/lock-db.ts";
 import { deferNow } from "../shared/result.ts";
 import {
   save,
@@ -12,7 +13,6 @@ import {
 } from "./completion-receipts.ts";
 import * as m from "./item-meta.ts";
 import { advance } from "./item-ready.ts";
-import { itemTarget } from "./item-threads.ts";
 import { decideMilestone } from "./lifecycle-milestone.ts";
 import type { Plan, PlansEnv } from "./plan-file.ts";
 import { itemsLayout, render, stateKind, type Layout, type Row } from "./table.ts";
@@ -24,9 +24,10 @@ export type { Receipt };
 export function requireCleanGateIndex(gateLedger: string | undefined): void {
   if (gateLedger === undefined) return;
   const index = gateLedger + ".gates.json";
-  const lock = lstatSync(index + ".lock.sqlite", { throwIfNoEntry: false });
-  if (lock === undefined || !lock.isFile() || (lock.mode & 0o677) !== 0o600)
-    deferNow("gate index lock missing or unsafe");
+  const lockPath = index + ".lock.sqlite";
+  deferOnUnsafeLock(lockPath);
+  if (lstatSync(lockPath, { throwIfNoEntry: false }) === undefined)
+    deferNow("gate index lock missing");
   try {
     precheckStrictGateIndex(index, (state) => {
       if (state.size === 0) deferNow("gate index is empty");
@@ -153,6 +154,7 @@ export function formatTerminalOutput(
   reports: readonly string[],
   retro: string | undefined,
   written: boolean,
+  itemTarget: (plan: Plan, env: PlansEnv) => string,
 ): string[] | undefined {
   const output: string[] = [];
   if (retro !== undefined) output.push("advisory: " + retro);

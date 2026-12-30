@@ -11,7 +11,7 @@ import {
   WORK_TYPE,
 } from "./dispatch-selection.ts";
 import * as m from "./item-meta.ts";
-import { storedTags } from "./item-threads.ts";
+import { itemTarget, storedTags } from "./item-threads.ts";
 import {
   applyTerminal,
   decideMilestone,
@@ -459,6 +459,7 @@ function decide(
     state.reports,
     state.retro,
     state.written,
+    itemTarget,
   );
   if (output === undefined) deferNow("unsupported Items table");
   requireCleanGateIndex(host.gateLedger);
