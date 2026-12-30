@@ -1326,6 +1326,12 @@
     "stage": 4
   },
   {
+    "args": ["land-check", "--ref", "item-7", "--risk", "low", "--repo-dir", "."],
+    "expect": "handled",
+    "exitCode": 3,
+    "stage": 4
+  },
+  {
     "args": ["land-check", "--risk", "low"],
     "expect": "handled: refusal",
     "exitCode": 2,

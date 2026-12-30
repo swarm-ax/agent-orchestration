@@ -29,7 +29,7 @@ export type NodeCompositorOptions = Partial<{
 }>;
 const GATE_RECORD_WARNING =
   "note: gate telemetry could not be recorded; restore the local ledger and gate index";
-const G0 = { lastReason: null, landingDecision: null, protocolReminder: null };
+const G0 = { lastReason: null as string | null, landingDecision: null, protocolReminder: null };
 export function nodeCompositorPorts(
   o: Env,
   opts: NodeCompositorOptions = {},
