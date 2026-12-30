@@ -34,6 +34,22 @@ export function emergencyPace(
   return { inPace, skipped: [] };
 }
 
+/** Whether an over-pace pool proposes nothing because another is in pace; notes it if so. */
+function skipsOverPace(
+  context: Context,
+  pair: string,
+  aware: { detail: string } | undefined,
+  pace: Pace,
+) {
+  if (aware === undefined || !pace.inPace()) return false;
+  const provider = pair.slice(0, pair.indexOf(":"));
+  const reading = aware.detail.split(", margin ")[0] ?? "";
+  pace.skipped.push(
+    `skipped emergency proposal on over-pace pool ${provider} (${reading}; in-pace candidate meets floor ${context.floor})`,
+  );
+  return true;
+}
+
 /** Find the first eligible emergency rung. */
 export function emergencyProposal(
   context: Context,
@@ -84,14 +100,7 @@ export function emergencyProposal(
     { highRisk: false, policy: "normal", spends: true },
     context.assets,
   );
-  if (aware && pace.inPace()) {
-    const provider = pair.slice(0, pair.indexOf(":"));
-    const reading = aware.detail.split(", margin ")[0] ?? "";
-    pace.skipped.push(
-      `skipped emergency proposal on over-pace pool ${provider} (${reading}; in-pace candidate meets floor ${context.floor})`,
-    );
-    return undefined;
-  }
+  if (skipsOverPace(context, pair, aware, pace)) return undefined;
   const id = model.get("id");
   if (typeof id !== "string") deferNow("emergency model ID needs Python");
   return { rung: `${pair}@${effort}`, grant: gated ? id : `${id}@${effort}` };
