@@ -30,6 +30,7 @@ import {
 import { matchesRepoName, shorthandScope } from "./shorthand-scope.ts";
 import {
   finalCheckout,
+  finalRange,
   mismatchedImplementerRange,
   rangeRetry,
   unprovenForeignPull,
@@ -84,7 +85,7 @@ function selectionRefusal(
     now: flagValue(args, "--now"),
   };
   const prepared = prepareReceiptInput(input, env);
-  const checkout = finalCheckout(args, env);
+  const checkout = finalCheckout(args, env, true);
   const rawObs = flagValue(args, "--observed");
   const rawRepo = flagValue(args, "--repo-name");
   const repoName = rawRepo === undefined || rawRepo === "" ? undefined : rawRepo;
@@ -110,7 +111,9 @@ function selectionRefusal(
       if (checkRangeFirst) {
         // Python refuses an incompatible receipt range before decoding the observation.
         if (typeof found !== "string") {
-          const refusal = mismatchedImplementerRange(attemptArgs, found, checkout);
+          const refusal =
+            rangeRetry(attemptArgs, found, checkout) ??
+            mismatchedImplementerRange(attemptArgs, found, checkout);
           if (refusal !== undefined) return refusal;
         }
         file = normalizeObserved(attemptArgs, checkout, assets, prepared.assetsPath);
@@ -123,11 +126,13 @@ function selectionRefusal(
         ? handled(1, [action(found)])
         : deferNow("--repo-name without its receipt");
     requireBinding(attemptArgs, found, file, inferred);
-    const unranged = rangeRetry(attemptArgs, found);
+    const unranged = rangeRetry(attemptArgs, found, checkout);
     if (unranged !== undefined) {
       if (inferred && found.selectCount !== 0) deferNow("observed binding needs Python");
       return unranged;
     }
+    // The receipt does not answer an incomplete range: it still needs both ends.
+    finalRange(attemptArgs);
     if (
       found.row.role === "orchestrator" &&
       (found.row.exact_shorthand !== true || attemptArgs.flags.has("--final-review"))

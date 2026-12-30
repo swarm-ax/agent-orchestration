@@ -248,10 +248,9 @@ await runCases([
     oracleExitCode: 3,
   }),
   made({
-    name: "once, a closed verdict holds another head",
+    name: "once, a moved head is answered before a closed verdict",
     ledger: bound(verdict(blocking)),
     args: args({ "--head": once.first }),
-    defers: true,
   }),
   made({
     name: "once, a verdict with findings on the fix holds",
