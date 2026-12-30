@@ -82,7 +82,7 @@ export function pythonRefusal({ lastPython }: RuntimeOptions): string {
 export interface RouteContext extends RuntimeOptions {
   /** Parsed assets document; only `preferences.runtime.*` is read. */
   assets: unknown;
-  policyHarness?: string;
+  policyHarness?: string | undefined;
   env: Env;
   selectCapture?: SelectCapture | undefined;
   lockMeter?: LockMeter | undefined;

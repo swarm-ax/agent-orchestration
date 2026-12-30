@@ -413,8 +413,10 @@ async function withoutPython(original: readonly string[], options: WireOptions):
   const path = knownAssetsPath(env);
   const loaded = wireAssets(path, options.read ?? readFile);
   if ("error" in loaded) return refuse(options, loaded.error);
-  const route = routeContext(loaded.assets, env, options);
-  if (harness !== undefined) route.policyHarness = harness;
+  const route: RouteContext = {
+    ...routeContext(loaded.assets, env, options),
+    policyHarness: harness,
+  };
   const chosen = routeCommand(argv[0] ?? "", route);
   warnStaleOverride(chosen.warnings, options);
   if (chosen.runtime === "unavailable") return refuse(options, chosen.reason);

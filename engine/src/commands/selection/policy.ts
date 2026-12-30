@@ -165,7 +165,7 @@ function selectedPolicy(dir: string, full: boolean): [string, Policy] {
   return [selected, policy];
 }
 
-const REFRESH = ["refresh_tokens", "refresh_percent"] as const;
+const REFRESH: readonly string[] = ["refresh_tokens", "refresh_percent"];
 
 const positive = (value: unknown): value is number =>
   Number.isInteger(value) && Number(value) > 0 && Number(value) <= 2 ** 31 - 1;
