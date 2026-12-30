@@ -151,6 +151,7 @@ await test("describe reads the ten Python-formatted helps through a default daem
 });
 
 await test("a restart, a rollback and a direct Python client share each receipt", async (t) => {
+  // capability: keyed writes require flock
   if (!existsSync("/usr/bin/flock")) return t.skip("keyed writes require flock");
   const { dir, ask, boot } = await setup(t);
   const flags = "--event friction --ref demo --note note --repo orchard".split(" ");
