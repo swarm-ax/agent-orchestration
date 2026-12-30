@@ -43,7 +43,7 @@ export function checkLaunchPlan(
           "; restore file access or repair its pause record",
       );
     if (found.unreadable.length > 10)
-      notes.push("… " + (found.unreadable.length - 10) + " more (rerun with --full)");
+      notes.push("note: … " + (found.unreadable.length - 10) + " more (rerun with --full)");
     return found.hold === undefined
       ? { notes }
       : report(0, [...notes, ...clean(), action(found.hold)]);

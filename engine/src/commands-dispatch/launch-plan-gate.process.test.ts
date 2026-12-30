@@ -360,6 +360,17 @@ await test("scanned holds follow plan slug order and retain malformed-plan notes
   assert.deepEqual(runLaunch(["task.launch.yaml"], ctx), asHandled(py));
 });
 
+await test("unreadable plans past the cap are summarized like Python", (t) => {
+  const ctx = box(t);
+  writeOrchSpec(ctx, "match");
+  for (let n = 10; n < 21; n++)
+    writeFileSync(join(ctx.plans, `bad-${String(n)}.md`), Buffer.from([0xff]));
+  const py = pyLaunch(ctx);
+  assert.equal(py.status, 0, py.stdout + py.stderr);
+  assert.ok(py.stdout.includes("note: … 1 more (rerun with --full)"));
+  assert.deepEqual(runLaunch(["task.launch.yaml"], ctx), asHandled(py));
+});
+
 await test("a sidecar the shared reader defers leaves the stale output untouched", (t) => {
   const ctx = box(t);
   writeOrchSpec(ctx, "unrelated", { plan: "plan.md" });
