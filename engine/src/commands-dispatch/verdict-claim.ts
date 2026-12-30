@@ -24,6 +24,10 @@ const GIT_SUFFIX = pythonRegex(String.raw`\.git(?:#|/issues/)`);
 
 type Row = Readonly<Record<string, unknown>>;
 
+/** A label `_clean_ref` may have cut: rows without an identity then lose the number Python still
+ * reads them by. */
+const cut = (ref: string): boolean => (cleanRef(ref)?.length ?? 64) >= 64;
+
 /** What no claim form is modelled beside: related legacy labels, and rows another item's history
  * was corrected onto. */
 function unsettled({ assets, view }: Accepted): boolean {
@@ -43,7 +47,8 @@ function claimSubject(
   env: DispatchEnv,
 ): Subject | undefined {
   const number = CLAIMED.exec(ref)?.[1];
-  if (number === undefined || GIT_SUFFIX.test(ref) || env.env === undefined) return undefined;
+  if (number === undefined || cut(ref) || GIT_SUFFIX.test(ref) || env.env === undefined)
+    return undefined;
   const aliases = repoAliases(accepted.assets);
   if (!canonicalRepo(repo, aliases) || unsettled(accepted)) return undefined;
   const found = resolveScopeInput(repo, ref, { cwd: env.cwd, env: env.env });
@@ -93,6 +98,7 @@ export function claimRefusal(
   const { repo, run_id: run } = row;
   if (
     !PR_DASH.test(ref) ||
+    cut(ref) ||
     ["--full", "--final-review", "--repo-name"].some((name) => flags.has(name)) ||
     typeof repo !== "string" ||
     !canonicalRepo(repo, repoAliases(accepted.assets)) ||

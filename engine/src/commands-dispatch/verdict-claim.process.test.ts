@@ -218,4 +218,65 @@ const capped: Case[] = [short, issue].map((form) => ({
   ledger: lines(held(form), ...sameRounds(form, 3)),
 }));
 
-await runCases([...answered, ...refused, ...doubts, ...guards, ...gated, ...capped]);
+// `_clean_ref` keeps 64 characters, so a longer ref's legacy rows lose some or all of the number
+// and no scan here can find them. Python still counts them.
+const forge = (name: string, ref: string, kind: "pr" | "issue"): Form => ({
+  ref,
+  identity: {
+    ...short.identity,
+    repo_path: `o/${name}`,
+    kind,
+    item_id: ref.slice(Math.max(ref.lastIndexOf("#"), ref.lastIndexOf("/")) + 1),
+    proof: {
+      fetch: `github.com/o/${name}`,
+      ...(kind === "issue" ? { route: "issues" } : {}),
+    },
+  },
+});
+const longIssue = (width: number): Form =>
+  forge("r".repeat(width), `https://github.com/o/${"r".repeat(width)}/issues/123456`, "issue");
+const longShort = (width: number): Form =>
+  forge("r".repeat(width), `o/${"r".repeat(width)}#123456`, "pr");
+const at = (form: Form): Partial<Case> => ({
+  ...of(form),
+  remote: `https://github.com/${String(form.identity.repo_path)}.git`,
+});
+const legacy = (form: Form): Fields[] =>
+  sameRounds(form, 3).map((row) => ({ ...row, ref_identity: undefined }));
+
+const long: Case[] = [
+  // The cut falls before the number, inside it, and on the last character of a 64-long label.
+  ...[longIssue(50), longIssue(34), longShort(80), longShort(59)].map((form): Case => ({
+    name: `${form.ref} over 64 characters with capped legacy rows`,
+    ...at(form),
+    ledger: lines(held(form), ...legacy(form)),
+    defers: true,
+    refused: true,
+  })),
+  ...[longIssue(30), longShort(55)].map((form): Case => ({
+    name: `${form.ref} of 64 characters`,
+    ...at(form),
+    defers: true,
+  })),
+  ...[`PR-${"1".repeat(70)}`, `PR-${"1".repeat(61)}`].map((ref): Case => ({
+    name: `${ref} refusal over 64 characters`,
+    ...of(dashed(ref)),
+    defers: true,
+  })),
+];
+
+// The 64th character of the cleaned label is a `-`, which a second cleaning would drop.
+const dashEnd = `${"a".repeat(50)}-bbb`;
+const cut = forge(dashEnd, `github.com/o/${dashEnd}#12`, "pr");
+const trimmed: Case[] = [{ name: `${cut.ref} keeps its trailing dash`, ...at(cut) }];
+
+await runCases([
+  ...answered,
+  ...refused,
+  ...doubts,
+  ...guards,
+  ...gated,
+  ...capped,
+  ...long,
+  ...trimmed,
+]);
