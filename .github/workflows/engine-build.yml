@@ -9,6 +9,8 @@ on:
       restore_cache: { description: Restore the read-only Zig global cache, type: boolean, default: true }
       manifest: { description: Also assemble the engine-src files and manifest.json, type: boolean, default: true }
       upload: { description: Transfer the assembled files as engine-assets, type: boolean, default: false }
+      # Not implied by manifest and upload being false: engine-release.yml assembles the legs itself.
+      verify_only: { description: Build and smoke-test by the commit's own source hash and keep no file, type: boolean, default: false }
     outputs:
       linux_x64: { value: "${{ jobs.build.outputs.linux_x64 }}" }
       linux_arm64: { value: "${{ jobs.build.outputs.linux_arm64 }}" }
@@ -31,6 +33,7 @@ jobs:
     env:
       BUILD: ${{ matrix.build }}
       SOURCE_HASH: ${{ inputs.source_hash }}
+      VERIFY_ONLY: ${{ inputs.verify_only && !inputs.manifest && !inputs.upload }}
     outputs:
       linux_x64: ${{ steps.sums.outputs.linux_x64 }}
       linux_arm64: ${{ steps.sums.outputs.linux_arm64 }}
@@ -84,6 +87,12 @@ jobs:
           rm -rf -- "$SCRIPTC_CACHE_DIR"
           mkdir -- "$SCRIPTC_CACHE_DIR"
           mkdir "$ASSETS"
+          # The caller cannot hash a commit that changes the hash rules. Nothing of this build is kept.
+          if [[ "${VERIFY_ONLY:-}" == true ]]; then
+            SOURCE_HASH=$(node tooling/build-identity.ts)
+            [[ "$SOURCE_HASH" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::build-identity.ts printed no source hash" >&2; exit 1; }
+            echo "SOURCE_HASH=$SOURCE_HASH" >> "$GITHUB_ENV"
+          fi
           source_hash="${SOURCE_HASH:?}"
           export AO_BUILD_SOURCE_HASH="$source_hash"
           # Use native-build.ts for release (-O2), stamp and header checks.
@@ -141,6 +150,7 @@ jobs:
           cd "$ASSETS" || exit 1
           echo "${BUILD//-/_}=$(sha256sum agent-orchestration-* | base64 -w0)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.VERIFY_ONLY != 'true'
         with:
           name: engine-build-${{ matrix.build }}
           path: ${{ runner.temp }}/engine-assets/*

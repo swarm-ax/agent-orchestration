@@ -19,8 +19,8 @@ export const DEADLINE_MS = 10 * 60_000;
 // The land run executes its build workflow from its own commit, not from the batch base.
 const LAND_RUN_WORKFLOWS = [".github/workflows/engine-build.yml", `.github/workflows/${WORKFLOW}`];
 // A batch that changes one of these cannot be built or checked ahead of main: engine-publish.yml
-// refuses other build workflows, and main's code cannot compute a hash by other rules. The push run
-// on main publishes it after it lands.
+// refuses other build workflows, and main's code cannot compute a hash by other rules. The queue only
+// verifies that its engine builds; the push run on main publishes it after it lands.
 const PRODUCER_FILES = [
   ...LAND_RUN_WORKFLOWS,
   "engine/tooling/build-identity.ts",
@@ -148,7 +148,10 @@ export async function publishBeforeLanding(
   return true;
 }
 
-/** The plan job's step: the candidate source hash, and whether the queue has to build its engine. */
+/**
+ * The plan job's step: the candidate source hash, whether the queue has to build its engine, and
+ * whether it keeps that build for the publication or only verifies it.
+ */
 async function main(env: NodeJS.ProcessEnv): Promise<void> {
   const need = (name: string) => {
     const value = env[name] ?? "";
@@ -170,14 +173,14 @@ async function main(env: NodeJS.ProcessEnv): Promise<void> {
     // A batch that changes the producer is hashed by its own rules, after it lands.
     if (ahead) defect = "hash_defect=true\n";
   }
-  const build =
-    hash === ""
-      ? ""
-      : ahead &&
-        !staleBuilder(process.cwd(), workflowSha, base) &&
-        !(await github.releasePublished(`engine-src-${hash}`));
-  appendFileSync(output, `source_hash=${hash}\nengine_build=${build}\n${defect}`);
-  console.log(`source_hash=${hash} engine_build=${build} ${defect.trim()}`);
+  const current = !staleBuilder(process.cwd(), workflowSha, base);
+  const upload =
+    ahead && current && hash !== "" && !(await github.releasePublished(`engine-src-${hash}`));
+  // The hash of a batch that changes the producer proves nothing here, so it decides nothing either.
+  const build = upload || (!ahead && current);
+  const flags = `engine_build=${build}\nengine_upload=${upload}\n${defect}`;
+  appendFileSync(output, `source_hash=${hash}\n${flags}`);
+  console.log(`source_hash=${hash} ${flags.trim().replaceAll("\n", " ")}`);
 }
 
 if (import.meta.main) await main(process.env);

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test, type TestContext } from "node:test";
 
-import { GREEN } from "./coordinator-harness.process.test.ts";
+import { GREEN, job } from "./coordinator-harness.process.test.ts";
 import { candidateSourceHash, prebuildable, producerRecord } from "./engine-publication.ts";
 import { createGitHub, GitHubError, type CommitStatus } from "./github.ts";
 import { DONE, liveFixture } from "./live-harness.process.test.ts";
@@ -234,6 +234,35 @@ void test("a batch that changes the producer is left to the push run", async (t)
   const main = changed.f.tip();
   assert.equal(prebuildable(changed.f.bare, `${main}~1`, main), false);
   assert.deepEqual(published(), []);
+});
+
+void test("a verified producer change lands without a publication, and a broken one does not", async (t) => {
+  const producer = "engine/tooling/build-identity.ts";
+  for (const sourceHash of [HASH, ""]) {
+    const { f, published } = await batch(t, {}, producer);
+    const candidate = f.active().candidateSha;
+    const green = { ...GREEN, "engine-build": "success" } as const;
+    const engine = { sourceHash, artifact: "", digest: "" };
+    assert.match(await f.finalize(10, green, { engine }), /^LANDED/mu);
+    assert.deepEqual([f.tip(), published()], [candidate, []]);
+  }
+  const { f, published } = await batch(t, {}, producer);
+  const main = f.tip();
+  f.fail(
+    job({
+      name: "engine-build / build (linux-x64)",
+      steps: [
+        {
+          name: "Verify executable identities and smoke-test musl and Node",
+          conclusion: "failure",
+        },
+      ],
+    }),
+  );
+  const red = { ...GREEN, "engine-build": "failure" } as const;
+  assert.match(await f.finalize(10, red, { engine: REUSED }), /^FAIL: functional-defect/mu);
+  assert.deepEqual([f.tip(), published()], [main, []]);
+  assert.deepEqual(f.pulls[0]?.labels, []);
 });
 
 // The fixture's workflowSha is the first commit of main, so this change makes the run stale.

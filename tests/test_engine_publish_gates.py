@@ -73,6 +73,52 @@ node() {
                 if calls:
                     self.assertEqual((Path(tmp) / "calls").read_text().splitlines(), calls)
 
+    @unittest.skipUnless(yaml is not None, "requires PyYAML")
+    def test_only_an_explicit_verification_replaces_the_hash_of_the_caller(self):
+        workflow = yaml.safe_load(self.builder)
+        inputs = workflow[True]["workflow_call"]["inputs"]
+        self.assertIs(inputs["source_hash"]["required"], True)
+        self.assertIs(inputs["verify_only"]["default"], False)
+        self.assertNotIn("verify_only", self.workflow)
+        build, assemble = workflow["jobs"]["build"], workflow["jobs"]["engine-assemble"]
+        self.assertEqual(assemble["if"], "inputs.manifest")
+        transfer, = [step for step in build["steps"] if step.get("uses", "").startswith("actions/upload-artifact@")]
+        own = "c" * 64
+        script = """
+node() {
+  if [[ $1 == tooling/build-identity.ts ]]; then echo "$OWN"; return "$STATUS"; fi
+  echo "$AO_BUILD_SOURCE_HASH" >> "$RUNNER_TEMP/hashes"
+}
+""" + self.script("Build the targets of this leg")
+        for verify, manifest, upload, caller, printed, status, expected in (
+            (True, False, False, HASH, own, 0, own),
+            (True, False, False, "", own, 0, own),
+            (True, False, False, HASH, "", 0, None),
+            (True, False, False, HASH, own, 1, None),
+            (False, False, False, HASH, own, 0, HASH),
+            (False, False, False, "", own, 0, None),
+            (False, True, True, "", own, 0, None),
+            (True, True, False, HASH, own, 0, HASH),
+            (True, False, True, "", own, 0, None),
+        ):
+            with self.subTest(verify=verify, manifest=manifest, upload=upload, caller=caller, printed=printed), \
+                    tempfile.TemporaryDirectory() as tmp:
+                context = {"inputs": {"verify_only": verify, "manifest": manifest, "upload": upload}}
+                only = self.expand(build["env"]["VERIFY_ONLY"], context).lower()
+                keeps = self.condition(transfer["if"], {"env": {"VERIFY_ONLY": only}})
+                self.assertEqual(keeps, not verify or manifest or upload)
+                root = Path(tmp)
+                result = self.execute(script, root, BUILD="darwin-arm64", VERIFY_ONLY=only, SOURCE_HASH=caller,
+                                      OWN=printed, STATUS=str(status))
+                self.assertEqual(result.returncode == 0, expected is not None, result.stderr)
+                if expected is None:
+                    self.assertFalse((root / "hashes").exists())
+                    continue
+                self.assertEqual((root / "hashes").read_text(), expected + "\n")
+                env = root / "env"
+                self.assertEqual(env.read_text() if env.exists() else "",
+                                 f"SOURCE_HASH={own}\n" if expected == own else "")
+
     def test_legs_transfer_their_files_with_checksums(self):
         legs = {"linux-x64": [*TARGETS[:2], "node.mjs"], "linux-arm64": TARGETS[2:4], "darwin-arm64": TARGETS[4:]}
         download = """
