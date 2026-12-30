@@ -218,7 +218,14 @@ const cases = [
   observed(
     "no selection",
     {},
-    { args: args.filter((x) => x !== "--selection" && x !== "sel-1"), defers: true, refused: true },
+    {
+      args: args.filter((x) => x !== "--selection" && x !== "sel-1"),
+      oracleExitCode: 2,
+      oracleOutput: pythonRegex(String.raw`^\Z`),
+      oracleStderr:
+        "usage: orch.py dispatch-check [options] [--repo-dir DIR]\n" +
+        "orch.py dispatch-check: error: one of the arguments --selection --expected is required\n",
+    },
   ),
 ];
 await runCases(cases);
