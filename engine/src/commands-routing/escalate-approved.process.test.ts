@@ -365,9 +365,9 @@ const independence: Case[] = [
     says: "action: no non-emergency escalation; keep",
   },
   {
-    name: "stage 3 from an unrated effort needs Python",
+    name: "stage 3 from an unrated effort",
     flags: { ...reviewer("gpt-6-2-sol"), "--current": `${sol}@none` },
-    reason: nextModel,
+    code: 3,
   },
   {
     name: "stage 3 onto an approved offer keeps the advertised model spelling",
