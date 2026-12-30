@@ -9,6 +9,7 @@ import { flagStamp, localStamp } from "../ledger/clock.ts";
 import { refuseExhaust } from "./exhaust-args.ts";
 import { resetZone, type Zone } from "./reset-zone.ts";
 
+export { refuseExhaust };
 export { invalidateUnavailableDiscovery } from "../../host/discovery-invalidate.ts";
 export { flagStamp, localStamp, openThread, resolve };
 export type Now = { ts: string; ms: number; off: number };
