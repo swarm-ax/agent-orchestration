@@ -210,7 +210,6 @@ const cases: Case[] = [
     ["--complexity", "trivial"],
     ["--outcome", "ok"],
     ["--role", "reviewer"],
-    ["--assets", "a.yaml"],
     ["--dry-run"],
     ["--handback"],
     ["--ui"],
@@ -219,6 +218,7 @@ const cases: Case[] = [
     ["--pr-head", "abc1234"],
     ["--phase", "start"],
   ].map((flags) => d(`friction with ${flags.join(" ")}`, [rub({}, ...flags)])),
+  c("friction with a relative --assets", [rub({}, "--assets", "a.yaml")]),
   d("friction with a note that starts with a dash", [rub({ note: "-x" })]),
   d("friction with a value that is empty", [rub({ note: "" })]),
   d("friction with a NUL in the note", [rub({ note: "a\u0000b" })]),
@@ -260,8 +260,9 @@ const cases: Case[] = [
       skip: root0,
       setup: (box) => chmodSync(box.home, 0o555),
     }),
-    d(`${name}: no explicit ledger location with --now`, [run], {
+    c(`${name}: no explicit ledger location with --now`, [run], {
       ...more,
+      assetsAt: ".config/agent-orchestration/assets.yaml",
       unset: ["AGENT_ORCHESTRATION_ASSETS"],
     }),
     ...(anchored === undefined
