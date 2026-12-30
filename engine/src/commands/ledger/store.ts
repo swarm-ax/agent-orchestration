@@ -336,7 +336,11 @@ function openLedger(real: string, durable: boolean, rotateAt: number): number {
   let fd = openPlain(real);
   try {
     if (rotateAt > 0 && fstatSync(fd).size >= rotateAt) fd = rotate(real, fd, durable);
-    if (durable && (fstatSync(fd).size === 0 || hasDirSyncMarker(real))) syncLedgerDir(real, true);
+    if (durable) {
+      const marked = hasDirSyncMarker(real);
+      if (marked) markWrite(real);
+      if (fstatSync(fd).size === 0 || marked) syncLedgerDir(real, true);
+    }
     return fd;
   } catch (error) {
     closeSync(fd);
