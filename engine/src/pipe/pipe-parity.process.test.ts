@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import process from "node:process";
 import { test } from "node:test";
 
 import { executeRpc } from "../rpc-executor.ts";
 import { executeBatch, executePipe } from "./executor.ts";
-import { pipeFixture as fixture } from "./pipe-parity-fixture.fixture.ts";
+import { cliEntry, pipeFixture as fixture } from "./pipe-parity-fixture.fixture.ts";
 
 const INVALID_KEY =
   "action: pass a 1–128 character --idempotency-key using letters, digits, '.', '_', ':' or '-'\n";
@@ -397,6 +398,130 @@ void test("snapshot empty-path: --out, --assets, --repo, --repo-dir (with and wi
   assert.equal(badStep?.status, "failed");
   assert.equal(badStep.stdout, "");
   assert.ok(badStep.stderr.includes("invalid choice: 'bad'"));
+  assert.equal(pySpawns(), "");
+  assert.equal(workerSpawns(), 1);
+});
+
+void test("F1: --idempotency-key before --help or --bad --help returns argparse exit 2 and halts pipe batch", (t) => {
+  const { home, env, pySpawns, workerSpawns, resetTraces } = fixture(t, {
+    assetsYaml: "providers: {}\n",
+  });
+  const pyEnv = { ...env, PATH: process.env.PATH, AO_ALLOW_PYTHON: undefined };
+  for (const argv of [
+    ["--idempotency-key", "--help"],
+    ["--idempotency-key", "--bad", "--help"],
+  ] as const) {
+    const spec = { steps: [{ id: "bad", operation: "item", args: { argv: [...argv] } }] };
+    const py = executePipe(spec, { env: pyEnv, backend: "python" });
+    assert.equal(py.exitCode, 2, JSON.stringify(argv));
+    assert.equal(py.steps[0]?.status, "failed");
+    assert.equal(py.steps[0].stdout, "");
+    assert.ok(py.steps[0].stderr.includes("argument --idempotency-key: expected one argument"));
+
+    resetTraces();
+    const ts = executePipe(spec, { env });
+    assert.deepEqual(ts, py, JSON.stringify(argv));
+    assert.equal(pySpawns(), "");
+    assert.equal(workerSpawns(), 1);
+
+    // Through cli.ts pipe batch: the invalid step stops the batch before step 2 runs.
+    resetTraces();
+    const input =
+      [
+        JSON.stringify({ id: "first", operation: "item", args: { argv: [...argv] } }),
+        JSON.stringify({ id: "second", operation: "severity" }),
+      ].join("\n") + "\n";
+    const batch = spawnSync(process.execPath, [cliEntry, "pipe", "batch"], {
+      cwd: home,
+      env,
+      input,
+      encoding: "utf8",
+      timeout: 15_000,
+    });
+    assert.ifError(batch.error);
+    assert.equal(batch.status, 2, batch.stderr);
+    const lines = batch.stdout
+      .trim()
+      .split("\n")
+      .map(
+        (line) =>
+          JSON.parse(line) as { id: string; status: string; exitCode?: number; stderr?: string },
+      );
+    assert.equal(lines[0]?.id, "first");
+    assert.equal(lines[0].status, "failed");
+    assert.equal(lines[0].exitCode, 2);
+    assert.ok(
+      (lines[0].stderr ?? "").includes("argument --idempotency-key: expected one argument"),
+    );
+    assert.equal(lines[1]?.id, "second");
+    assert.equal(lines[1].status, "skipped");
+    assert.equal(pySpawns(), "");
+    assert.equal(workerSpawns(), 1);
+  }
+});
+
+void test("F3: deferred keyed item leaves the whole tree unchanged without creating .idempotency lock", (t) => {
+  const { home, env, pySpawns, workerSpawns } = fixture(t, { assetsYaml: "providers: {}\n" });
+  const prevCwd = process.cwd();
+  process.chdir(home);
+  t.after(() => process.chdir(prevCwd));
+  mkdirSync(join(home, "plans"));
+  writeFileSync(
+    join(home, "plans", "harvest.md"),
+    [
+      "# Plan",
+      "",
+      "## Current state",
+      "Owner thread: t-1",
+      "",
+      "| ID | Item | State | PR / issue | Needs owner | Threads | Note | After | Updated |",
+      "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+      "| item-1 | Water | pending | #1 | no |  |  |  |  |",
+      "",
+      "## History",
+      "- x",
+      "",
+    ].join("\n"),
+  );
+  const snapshot = (): string[] =>
+    readdirSync(home, { recursive: true })
+      .map((entry) => String(entry))
+      .filter(
+        (entry) =>
+          !entry.startsWith("bin") && entry !== "python-spawns" && entry !== "worker-spawns",
+      )
+      .sort();
+  const planBefore = readFileSync(join(home, "plans", "harvest.md"), "utf8");
+  const before = snapshot();
+  const res = executePipe(
+    {
+      steps: [
+        {
+          id: "s",
+          operation: "item",
+          args: {
+            argv: [
+              "harvest",
+              "item-1",
+              "--state",
+              "in progress",
+              "--note",
+              "second",
+              "--idempotency-key",
+              "demo",
+            ],
+          },
+        },
+      ],
+    },
+    { env },
+  );
+  assert.equal(res.exitCode, 1);
+  assert.equal(res.steps[0]?.status, "failed");
+  assert.ok(res.steps[0].stderr.startsWith("error: step deferred to Python\n"));
+  assert.deepEqual(snapshot(), before);
+  assert.equal(existsSync(join(home, ".idempotency")), false);
+  assert.equal(readFileSync(join(home, "plans", "harvest.md"), "utf8"), planBefore);
   assert.equal(pySpawns(), "");
   assert.equal(workerSpawns(), 1);
 });

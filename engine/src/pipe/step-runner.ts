@@ -14,7 +14,26 @@ const DEFAULT_MAX_BUFFER = 1024 * 1024;
 const worker = fileURLToPath(new URL("../cli.ts", import.meta.url));
 type RawStepOutput = { exitCode: number; stdout: string; stderr: string };
 
-function workerOutput(child: import("node:child_process").SpawnSyncReturns<string>): RawStepOutput {
+const MODEL_VIEW_REFUSAL = "model views unavailable without Python (";
+const MODEL_VIEW_ACTION =
+  "\naction: unset AO_ALLOW_PYTHON (or set AO_ALLOW_PYTHON=1) and rerun orch.py ";
+
+function normalizeModelRefusal(output: RawStepOutput, env: NodeJS.ProcessEnv): RawStepOutput {
+  if (
+    env.AO_ALLOW_PYTHON === "0" &&
+    output.exitCode === 1 &&
+    output.stderr === "" &&
+    output.stdout.startsWith(MODEL_VIEW_REFUSAL) &&
+    output.stdout.includes(MODEL_VIEW_ACTION)
+  )
+    return { exitCode: 1, stdout: "", stderr: "error: " + output.stdout };
+  return output;
+}
+
+function workerOutput(
+  child: import("node:child_process").SpawnSyncReturns<string>,
+  env: NodeJS.ProcessEnv,
+): RawStepOutput {
   try {
     if (child.status !== 0 || !child.stdout.endsWith("\n"))
       throw new Error("Incomplete worker response");
@@ -28,11 +47,14 @@ function workerOutput(child: import("node:child_process").SpawnSyncReturns<strin
     )
       return { exitCode: 2, stdout: "", stderr: reply.error.data };
     if (isRpcResponse(reply) && reply.id === 1 && "result" in reply && "stdout" in reply.result)
-      return {
-        exitCode: reply.result.status,
-        stdout: reply.result.stdout,
-        stderr: reply.result.stderr,
-      };
+      return normalizeModelRefusal(
+        {
+          exitCode: reply.result.status,
+          stdout: reply.result.stdout,
+          stderr: reply.result.stderr,
+        },
+        env,
+      );
   } catch {
     // A damaged reply can follow a committed write.
   }
@@ -50,7 +72,9 @@ function canDispatch(command: string): boolean {
 }
 
 function permitsPipe(command: string, args: readonly string[], env: NodeJS.ProcessEnv): boolean {
-  if (permits(command, args, env)) return true;
+  // hybrid runs TypeScript first with Python fallback where a step still defers; never refuse it.
+  const effectiveEnv = env.AO_ENGINE === "hybrid" ? { ...env, AO_ENGINE: "ts" } : env;
+  if (permits(command, args, effectiveEnv)) return true;
   if (command !== "snapshot") return false;
   const kept: string[] = [];
   let dropped = false;
@@ -71,7 +95,7 @@ function permitsPipe(command: string, args: readonly string[], env: NodeJS.Proce
     }
     kept.push(arg);
   }
-  return dropped && permits(command, kept, env);
+  return dropped && permits(command, kept, effectiveEnv);
 }
 
 function pythonBlocked(command: string | undefined, reason: string): RawStepOutput {
@@ -100,7 +124,8 @@ function workerResult(
   timeoutMs: number,
   deadline: number,
 ): RawStepOutput {
-  if (child.status !== 0 || child.stdout !== '{"status":"defer"}\n') return workerOutput(child);
+  if (child.status !== 0 || child.stdout !== '{"status":"defer"}\n')
+    return workerOutput(child, env);
   if (env.AO_ALLOW_PYTHON === "0") return pythonBlocked(command, "step deferred to Python");
   const left = timeoutMs === 0 ? 0 : Math.floor(deadline - performance.now());
   if (timeoutMs !== 0 && left <= 0)
