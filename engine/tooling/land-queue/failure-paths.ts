@@ -7,9 +7,9 @@ const MAX_LINE = 8192;
 
 // Removing terminal escape sequences must not join two otherwise unrelated path fragments.
 function clean(text: string): string {
-  // oxlint-disable-next-line no-control-regex -- Terminal control sequences must be removed
   return (
     text
+      // oxlint-disable-next-line no-control-regex -- Terminal control sequences must be removed
       .replaceAll(/\x1b\[[0-?]*[ -/]*[@-~]/gu, "")
       // oxlint-disable-next-line no-control-regex -- Terminal control sequences must be removed
       .replaceAll(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\|$)/gu, " ")
