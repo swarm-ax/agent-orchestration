@@ -1,7 +1,6 @@
 // #617 B7a P10a: CLI adapter for `orch.py review-round` wired through Slice B (under `ts` only).
 import { landCheckNamespace, precheckLandBeforeWrite } from "../landing/entry-p9b.ts";
 import { helpText } from "../shared/help.ts";
-import { parseReviewRound } from "../shared/namespace.ts";
 import {
   deferCapFlags,
   deferralReason,
@@ -18,6 +17,7 @@ import {
   isReviewRoundForgeStateRefusal,
   runReviewRoundForgeStateRefusal,
 } from "./review-round-forge-state.ts";
+import { parseReviewRoundWithHints } from "./review-round-unknown.ts";
 import { runReviewRound } from "./review-round.ts";
 import { admitRound, stripUrlCredentials, unresolvedRetry } from "./round-admission.ts";
 import type { ScopeCommandContext, ScopeCommandResult } from "./scope-cli.ts";
@@ -31,6 +31,8 @@ export function runReviewRoundCommand(
 ): ScopeCommandResult {
   const help = helpText("review-round", argv, ctx.env);
   if (help !== undefined) return { status: "handled", exitCode: 0, stdout: help, stderr: "" };
+  if (argv.some((arg) => arg === "--idempotency-key" || arg.startsWith("--idempotency-key=")))
+    return { status: "defer", reason: "idempotency_key is not ported" };
   if (isReviewRoundForgeStateRefusal(argv)) return runReviewRoundForgeStateRefusal(ctx);
   let safe;
   try {
@@ -42,7 +44,7 @@ export function runReviewRoundCommand(
     if (error instanceof Defer) return { status: "defer", reason: error.message };
     throw error;
   }
-  const parsed = parseReviewRound(["review-round", ...safe], {
+  const parsed = parseReviewRoundWithHints(safe, {
     cwd: ctx.cwd,
     home: ctx.home ?? ctx.env.HOME,
   });

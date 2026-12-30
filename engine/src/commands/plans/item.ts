@@ -352,6 +352,34 @@ function ownerThread(flags: Flags): { owner: string | undefined; bad?: CommandRe
   return { owner: raw };
 }
 
+function missingItemWithFlags(
+  argv: readonly string[],
+  rules: ReturnType<typeof m.argumentRules>,
+): CommandResult | undefined {
+  const [name, sel] = argv;
+  if (
+    name === undefined ||
+    name.startsWith("-") ||
+    MODES.has(name) ||
+    sel === undefined ||
+    !sel.startsWith("-")
+  )
+    return undefined;
+  const [flags, cleaned] = cleanRef(parseFlagsWith(rules, SPEC, argv.slice(1)));
+  const done = handled(1, [
+    "action: pass a plan and item, or use item lifecycle <plan> with --event-file or --snapshot; see item --help",
+  ]);
+  const shaped = flags.has("--json") ? m.jsonRefusal(done) : done;
+  return cleaned && shaped.status === "handled"
+    ? {
+        status: "handled",
+        exitCode: shaped.exitCode,
+        stdout: shaped.stdout,
+        stderr: ADVISORY + shaped.stderr,
+      }
+    : shaped;
+}
+
 /**
  * `orch.py item <plan> <id-or-title>` mutations on an existing row of a UTF-8 plan file.
  * The modes (`ready` is `item-ready.ts`), dispatch recording, `--from` and
@@ -362,6 +390,8 @@ export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandRes
   return guarded(() => {
     const rules = m.argumentRules(env);
     for (const token of argv) rules.token(token);
+    const missing = missingItemWithFlags(argv, rules);
+    if (missing !== undefined) return missing;
     const [name, sel, ...rest] = argv;
     if (
       name === undefined ||

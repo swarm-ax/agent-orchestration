@@ -10,7 +10,7 @@ import { isAscii, isPrintable, pyStrip } from "./pycompat.ts";
 import {
   openDispatchJournal,
   prepareReceiptInput,
-  readReceipt,
+  readReceiptWithHold,
   receiptAssets,
   rereadOnce,
   withArchiveMemo,
@@ -79,6 +79,15 @@ function refusedRef(
   return scoped.status === "refuse" ? handled(1, [action(scoped.message)]) : undefined;
 }
 
+function receiptRangeRefusal(
+  args: ReturnType<typeof readArgs>,
+  receipt: ReturnType<typeof readReceiptWithHold>,
+  checkout: DispatchEnv,
+): DispatchResult | undefined {
+  if (typeof receipt === "string" || "hold" in receipt) return undefined;
+  return mismatchedImplementerRange(args, receipt, checkout);
+}
+
 function selectionRefusal(
   args: ReturnType<typeof readArgs>,
   env: DispatchEnv,
@@ -109,9 +118,11 @@ function selectionRefusal(
     rawObs !== undefined &&
     rawObs !== "-" &&
     repoName === undefined;
+  const exactPause =
+    !args.flags.has("--repo") && !args.flags.has("--repo-dir") && !args.flags.has("--repo-name");
   const loadAttempt = (): LoadedAttempt | DispatchResult => {
     const attemptArgs = { flags: new Map(args.flags), positionals: args.positionals };
-    let found: ReturnType<typeof readReceipt>;
+    let found: ReturnType<typeof readReceiptWithHold>;
     let file: ReturnType<typeof normalizeObserved>;
     let assets: ReturnType<typeof receiptAssets>;
     try {
@@ -119,13 +130,20 @@ function selectionRefusal(
       assets = receiptAssets(checkout, prepared.assetsPath);
       if (!checkRangeFirst)
         file = normalizeObserved(attemptArgs, checkout, assets, prepared.assetsPath, inferred);
-      found = readReceipt(input, prepared, assets, journal, checkout, false, hooks);
+      found = readReceiptWithHold(
+        input,
+        prepared,
+        assets,
+        journal,
+        checkout,
+        false,
+        hooks,
+        exactPause,
+      );
       if (checkRangeFirst) {
         // Python refuses an incompatible receipt range before decoding the observation.
-        if (typeof found !== "string") {
-          const refusal = mismatchedImplementerRange(attemptArgs, found, checkout);
-          if (refusal !== undefined) return refusal;
-        }
+        const refusal = receiptRangeRefusal(attemptArgs, found, checkout);
+        if (refusal !== undefined) return refusal;
         file = normalizeObserved(attemptArgs, checkout, assets, prepared.assetsPath);
       }
     } catch (error) {
@@ -133,6 +151,7 @@ function selectionRefusal(
     }
     if (typeof found === "string")
       return repoName === undefined ? handled(1, [action(found)]) : deferNow("repo name");
+    if ("hold" in found) return handled(0, [action(found.hold)]);
     requireBinding(found, file, inferred);
     const unranged = rangeRetry(attemptArgs, found);
     if (unranged !== undefined) {

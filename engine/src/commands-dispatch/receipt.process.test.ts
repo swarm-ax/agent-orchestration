@@ -403,18 +403,14 @@ const cases: Case[] = [
     home: paused({ "ref task-alpha": "wait" }),
   },
   {
-    name: "a matching ref pause still defers",
+    name: "a matching ref pause",
     ref: "task-beta",
     home: paused({ "ref task-beta": "wait" }),
-    defers: true,
-    oracleSays: "hold ref p/task-beta until the owner resumes it",
   },
   {
-    name: "a matching pull URL still defers",
+    name: "a matching pull URL",
     ref: "https://github.com/o/r/pull/12",
     home: paused({ "item 12": "wait" }),
-    defers: true,
-    oracleSays: "hold item p/12 until the owner resumes it",
   },
   {
     name: "a generated item identifier remains ambiguous",
@@ -428,15 +424,13 @@ const cases: Case[] = [
     oracleSays: "hold item p/i-79403a38 until the owner resumes it",
   },
   {
-    name: "a matching plain task still defers",
+    name: "a matching plain task",
     ref: "task-beta",
     home: paused({ "item 12": "wait" }, [
       "| ID | Item | State | PR / issue | Needs owner |",
       "| --- | --- | --- | --- | --- |",
       "| 12 | Prune | pending | task-beta | |",
     ]),
-    defers: true,
-    oracleSays: "hold item p/12 until the owner resumes it",
   },
   {
     name: "an unrelated task with a sidecar still defers",
@@ -454,7 +448,6 @@ const cases: Case[] = [
       row("B", "#7"),
     ];
     const held = (scope: string): Partial<Case> => ({
-      defers: true,
       oracleSays: `hold ${scope} until the owner resumes it`,
     });
     const specs: Case[] = [
@@ -497,51 +490,49 @@ const cases: Case[] = [
     ref: "#12",
     home: { "plans/p.md": `# #12\n<!-- orch:paused {"plan":"wait"} -->\n` },
   },
-  ...[
-    {
-      name: "a paused item",
-      ref: "#12",
-      home: paused({ "item 12": "wait" }),
-      oracleSays: "hold item p/12 until the owner resumes it",
-    },
-    {
-      name: "a paused row label",
-      ref: "o/r#12",
-      home: paused({ plan: "wait" }),
-      oracleSays: whole,
-    },
-    {
-      name: "a paused URL ref with a query",
-      ref: "https://github.com/o/r/pull/12?diff=split&page=2",
-      home: paused({ plan: "wait" }),
-      oracleSays: whole,
-    },
-    {
-      name: "a paused escaped pipe cell",
-      ref: "trim|prune",
-      home: paused({ "item 1": "wait" }, [
-        "| ID | Item | State | PR / issue | Needs owner |",
-        "| --- | --- | --- | --- | --- |",
-        "| 1 | Prune | pending | trim\\|prune | |",
-      ]),
-      oracleSays: "hold item p/1 until the owner resumes it",
-    },
-    {
-      name: "a paused table without an ID column",
-      ref: "i-79403a38",
-      home: paused({ "item i-79403a38": "wait" }, [
-        "| Item | State | Needs owner |",
-        "| --- | --- | --- |",
-        "| Prune | pending | |",
-      ]),
-      oracleSays: "hold item p/i-79403a38 until the owner resumes it",
-    },
-  ].map((spec) => ({ ...spec, defers: true })),
+  {
+    name: "a paused item",
+    ref: "#12",
+    home: paused({ "item 12": "wait" }),
+    oracleSays: "hold item p/12 until the owner resumes it",
+  },
+  {
+    name: "a paused row label",
+    ref: "o/r#12",
+    home: paused({ plan: "wait" }),
+    oracleSays: whole,
+  },
+  {
+    name: "a paused URL ref with a query",
+    ref: "https://github.com/o/r/pull/12?diff=split&page=2",
+    home: paused({ plan: "wait" }),
+    oracleSays: whole,
+  },
+  {
+    name: "a paused escaped pipe cell",
+    ref: "trim|prune",
+    home: paused({ "item 1": "wait" }, [
+      "| ID | Item | State | PR / issue | Needs owner |",
+      "| --- | --- | --- | --- | --- |",
+      "| 1 | Prune | pending | trim\\|prune | |",
+    ]),
+    oracleSays: "hold item p/1 until the owner resumes it",
+  },
+  {
+    name: "a paused table without an ID column",
+    ref: "i-79403a38",
+    defers: true,
+    home: paused({ "item i-79403a38": "wait" }, [
+      "| Item | State | Needs owner |",
+      "| --- | --- | --- |",
+      "| Prune | pending | |",
+    ]),
+    oracleSays: "hold item p/i-79403a38 until the owner resumes it",
+  },
   { name: "a paused plan that names no such ref", ref: "o/r#7", home: paused({ plan: "wait" }) },
   {
     name: "a paused linked plan",
     ref: "#12",
-    defers: true,
     home: { "kept/p.md": paused({ plan: "wait" })["plans/p.md"] ?? "" },
     links: { "plans/p.md": "../kept/p.md" },
   },

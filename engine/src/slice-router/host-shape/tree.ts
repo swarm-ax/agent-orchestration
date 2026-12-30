@@ -321,7 +321,7 @@ export function comparable(run: Run, againstPython: boolean): Pick<Run, "outcome
   };
 }
 
-const REFUSAL_LINES = ["error:", "action:", "note:", "usage:"];
+const REFUSAL_LINES = ["error:", "action:", "note:", "usage:", "unknown flag "];
 
 /**
  * Exit 1 or 2 with nothing but error, usage and next-step lines: the command answered nothing.

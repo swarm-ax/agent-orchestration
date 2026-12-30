@@ -322,6 +322,82 @@ void test("an unbound dispatch mismatch defers before any write", () => {
   assert.deepEqual(tree(box), initial);
 });
 
+void test("dispatch-check evaluates paused numeric ref #12 natively matching Python", () => {
+  const fixedNow = "2026-12-01T10:15:00+00:00";
+  const argv = [
+    "--ref",
+    "#12",
+    "--selection",
+    "sel-fixture-1",
+    "--provider",
+    "claude",
+    "--model",
+    "claude-opus-5-5",
+    "--effort",
+    "high",
+    "--service-tier",
+    "default",
+    "--worker-run",
+    "run-1",
+    "--now",
+    fixedNow,
+  ];
+  const cases = [
+    {
+      pause: '{"ref #12": "waiting"}',
+      expectedHold: "action: hold ref harvest/#12 until the owner resumes it\n",
+    },
+    {
+      pause: '{"ref maintainers/orchard#12": "waiting"}',
+      expectedHold: "action: hold ref harvest/maintainers/orchard#12 until the owner resumes it\n",
+    },
+  ];
+  for (const { pause, expectedHold } of cases) {
+    const planPath = join(home, ".config/agent-orchestration/plans/harvest.md");
+    const setup = (): void => {
+      build(false);
+      writeFileSync(
+        planPath,
+        readFileSync(planPath, "utf8").replace('{"item item-9": "waiting"}', pause),
+      );
+    };
+    setup();
+    let result: SliceCResult | undefined;
+    const engine = observe(box, work, env.PATH ?? "", ["dispatch-check", ...argv], () => {
+      result = port("dispatch-check", argv, env);
+      const done = result.status === "defer" ? undefined : result;
+      return {
+        code: done?.exitCode ?? null,
+        stdout: done?.stdout ?? "",
+        stderr: done?.stderr ?? "",
+      };
+    });
+    assert.ok(result);
+    assert.equal(result.status, "handled");
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.stdout, expectedHold);
+    assert.ok(result.stdout.includes("#12"));
+    assert.ok(result.stdout.startsWith("action: hold "));
+    const actualRun = comparable(engine, true);
+    setup();
+    const expectedRun = comparable(
+      observe(box, work, env.PATH ?? "", ["dispatch-check", ...argv], () => {
+        const done = runOrchPython(["dispatch-check", ...argv], {
+          cwd: work,
+          input: "",
+          env: { ...env, PYTHONDONTWRITEBYTECODE: "1", _AO_HANDED_OFF: "1" },
+          timeoutMs: 60_000,
+          isolated: false,
+          oracle,
+        });
+        return { code: done.status, stdout: done.stdout, stderr: done.stderr };
+      }),
+      true,
+    );
+    assert.deepEqual(actualRun, expectedRun);
+  }
+});
+
 void test("a checkout change is visible even with a saved fixture index", () => {
   build(false);
   const path = env.PATH ?? "";

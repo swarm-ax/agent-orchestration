@@ -13,7 +13,7 @@ import {
   type LedgerEntry,
   type ReadJournal,
 } from "./dispatch-ledger.ts";
-import { requireNoPause } from "./pause-check.ts";
+import { findPauseHold, requireNoPause } from "./pause-check.ts";
 import {
   checkSkillVersion,
   isAscii,
@@ -295,7 +295,7 @@ export function checkDispatchPause(
   requireNoPause(`${home}/plans`, ref, urlNumber, plainLabel(ref), undefined, journal, refOnly);
 }
 
-export function readReceipt(
+export function readReceiptWithHold(
   input: Selection,
   prepared: ReturnType<typeof prepareReceiptInput>,
   assets: YamlMap,
@@ -303,9 +303,17 @@ export function readReceipt(
   env: DispatchEnv,
   insideLock = false,
   hooks?: DispatchHooks,
-): string | Accepted {
+  exactPause = false,
+): string | { hold: string } | Accepted {
   const { assetsPath, home, ledger, nowMicros } = prepared;
-  checkDispatchPause(home, input.ref, journal, true);
+  const urlNumber = PULL_URL.exec(input.ref)?.[1] ?? BARE_REF.exec(input.ref)?.[1];
+  const label = plainLabel(input.ref);
+  if (exactPause) {
+    const hold = findPauseHold(`${home}/plans`, input.ref, urlNumber, label, undefined, journal);
+    if (hold !== undefined) return { hold };
+  } else {
+    checkDispatchPause(home, input.ref, journal, true);
+  }
   hooks?.onLedgerRead?.(insideLock);
   const view = loadDispatchLedger(journal, ledger, env.env);
   if (refBlankOrUnprintable(input.ref)) return badRef;
@@ -315,4 +323,18 @@ export function readReceipt(
   return typeof found === "string"
     ? found
     : { ...found, assets, assetsPath, ledger, view, journal };
+}
+
+export function readReceipt(
+  input: Selection,
+  prepared: ReturnType<typeof prepareReceiptInput>,
+  assets: YamlMap,
+  journal: ReadJournal,
+  env: DispatchEnv,
+  insideLock = false,
+  hooks?: DispatchHooks,
+): string | Accepted {
+  const found = readReceiptWithHold(input, prepared, assets, journal, env, insideLock, hooks);
+  if (typeof found !== "string" && "hold" in found) return deferNow("a plan may pause this ref");
+  return found;
 }

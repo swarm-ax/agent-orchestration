@@ -221,6 +221,25 @@ const cases: Case[] = [
     ["p.md", "a", "--ref", "https://u:p@x.test/1", "--ref", "https://x.test/2", ...NOW],
     { defers: true, reason: "repeated flag" },
   ),
+  // --- missing item with flags (--json and --ref cleaning) ---
+  on("missing item with --json returns JSON envelope", ["harvest", "--json"]),
+  on("missing item with --json --new returns JSON envelope", ["harvest", "--json", "--new"]),
+  on("missing item with credentialed --ref emits advisory", [
+    "harvest",
+    "--ref",
+    "https://u:p@github.com/o/r/pull/1",
+  ]),
+  on("missing item with query --ref emits advisory", [
+    "harvest",
+    "--ref",
+    "https://github.com/o/r/pull/1?token=abc",
+  ]),
+  on("missing item with --json and credentialed --ref", [
+    "harvest",
+    "--json",
+    "--ref",
+    "https://u:p@github.com/o/r/pull/1",
+  ]),
 ];
 
 await runCases(cases);
