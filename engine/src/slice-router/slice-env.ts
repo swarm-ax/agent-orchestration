@@ -55,6 +55,7 @@ export function resolveEnv(ctx: SliceAContext, needsRepo: boolean): SliceAEnv | 
     assetsPath: assets,
     repoRoot,
     env: ctx.route.env,
+    globalHarness: ctx.route.globalHarness,
     selectCapture: ctx.route.selectCapture,
     lockMeter: ctx.route.lockMeter,
   };

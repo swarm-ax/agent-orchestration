@@ -50,7 +50,7 @@ export function runKeyed(
   const { key, rest } = taken;
   const run: KeyedRun = (name, args, caller) =>
     dispatch(name, args, { ...context, route: { ...route, env: caller.env } });
-  const caller = { cwd, env: route.env };
+  const caller = { cwd, env: route.env, globalHarness: route.globalHarness };
   const gate = isGate ? gateCall(command, rest, caller, run) : undefined;
   if (isGate && gate === undefined) return undefined;
   // Without Python a gate's own defer answers a fresh key, before the store writes anything.

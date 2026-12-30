@@ -53,6 +53,7 @@ const dispatchEnv = (env: SliceAEnv, vars: RouteContext["env"]): DispatchEnv => 
   assetsPath: env.assetsPath,
   repoRoot: env.repoRoot,
   env: vars,
+  globalHarness: env.globalHarness,
   lockMeter: env.lockMeter,
 });
 

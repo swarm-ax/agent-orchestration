@@ -91,7 +91,11 @@ export function gateCall(
   caller: Caller,
   run: KeyedRun,
 ): (KeyedGate & { probe?: () => ReturnType<KeyedRun> | undefined }) | undefined {
-  const parsed = parseGate(command, [command, ...argv], { cwd: caller.cwd, home: caller.env.HOME });
+  const parsed = parseGate(command, [command, ...argv], {
+    cwd: caller.cwd,
+    home: caller.env.HOME,
+    globalHarness: caller.globalHarness,
+  });
   if (parsed.status !== "ok" || hiddenHarness(parsed.namespace, caller)) return undefined;
   for (const value of argv) opaqueArgument(value, caller.env);
   const ns = parsed.namespace;

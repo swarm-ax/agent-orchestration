@@ -52,7 +52,7 @@ export type Dispatch = (
   command: string,
   argv: readonly string[],
   ctx: { route: RouteContext; cwd: string; assetsPath?: string },
-  policyHarness?: string,
+  globalHarness?: string,
 ) => Dispatched;
 /** A followed command's hook: Python's exit code once it ran, or `undefined` before it runs. */
 export type Follow = (
@@ -136,7 +136,7 @@ interface Call {
   env: Env;
   cwd: string;
   assetsPath?: string;
-  policyHarness?: string | undefined;
+  globalHarness?: string | undefined;
   answers: boolean;
   shadow: boolean;
   /** Why the call is Python's when the engine may not answer it. */
@@ -149,14 +149,15 @@ interface Call {
 async function timed(
   options: WireOptions,
   [command = "", ...argv]: readonly string[],
-  { route, cwd, assetsPath, policyHarness, answers }: Call,
+  { route, cwd, assetsPath, globalHarness, answers }: Call,
 ): Promise<{ result: Dispatched; ms: number } | undefined> {
   try {
     const dispatch = await options.load(command, argv);
     const before = Date.now();
     resetHandlerError();
+    if (globalHarness !== undefined) route.globalHarness = globalHarness;
     const context = assetsPath === undefined ? { route, cwd } : { route, cwd, assetsPath };
-    const result = dispatch(command, argv, context, policyHarness);
+    const result = dispatch(command, argv, context, globalHarness);
     return { result, ms: Date.now() - before };
   } catch (error) {
     // A form the engine only compares must not fail with it.
@@ -434,7 +435,7 @@ async function withoutPython(original: readonly string[], options: WireOptions):
     route,
     env,
     cwd,
-    policyHarness: globalHarness,
+    globalHarness,
     answers: true,
     shadow: false,
     held: "",
@@ -502,7 +503,7 @@ export async function runPorted(
       env,
       cwd,
       py,
-      policyHarness: globalHarness,
+      globalHarness,
       ...call,
     });
     if (handled !== undefined) return handled;

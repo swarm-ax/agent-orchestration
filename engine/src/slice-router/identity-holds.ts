@@ -70,10 +70,18 @@ const IDENTITY = new Set([
 
 const ALIASES = "preferences.ledger.repo_aliases";
 
-type At = { readonly cwd: string; readonly env: Readonly<Record<string, string | undefined>> };
+type At = {
+  globalHarness?: string | undefined;
+  readonly cwd: string;
+  readonly env: Readonly<Record<string, string | undefined>>;
+};
 
 function landArgs(argv: readonly string[], at: At): LandArgs | undefined {
-  const parsed = parseLandCheck(argv, { cwd: at.cwd, home: at.env.HOME });
+  const parsed = parseLandCheck(argv, {
+    cwd: at.cwd,
+    home: at.env.HOME,
+    globalHarness: at.globalHarness,
+  });
   return parsed.status === "ok" ? parsed.namespace : undefined;
 }
 
@@ -139,7 +147,7 @@ export function holdingIdentity(dispatch: Dispatch): Dispatch {
     const full = [command, ...argv];
     // A defer after a write stays one: the write guard reports it.
     if (result.status !== "defer" || writeGuard(full) !== undefined) return result;
-    const at = { cwd: ctx.cwd, env: ctx.route.env };
+    const at = { cwd: ctx.cwd, env: ctx.route.env, globalHarness: ctx.route.globalHarness };
     const action = identityAction(full, result.reason, plan, at);
     if (action === undefined) return result;
     return { status: "handled", exitCode: 3, stdout: `action: ${action}\n`, stderr: "" };

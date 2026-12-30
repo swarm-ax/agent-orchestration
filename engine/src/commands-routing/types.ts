@@ -38,6 +38,7 @@ export type RoutingClock = {
 
 /** Inputs the caller resolves once; nothing here reads the process environment. */
 export type RoutingEnv = {
+  globalHarness?: string | undefined;
   cwd: string;
   /** assets.yaml (`$AGENT_ORCHESTRATION_ASSETS` or the per-user default). */
   assetsPath: string;
