@@ -92,13 +92,13 @@ export function withQuotaHoldLocks<T>(
     const index = real + ".gates.json";
     checkSelectLocks(real, runId, index);
     const gate = { ledger: real, assets, env, ref, repo };
-    precheckGate(gate, stamp);
+    precheckGate(gate, stamp, false);
     target.verify();
 
     const locks = lockBudget(env);
     const write = () =>
       locks.lock(gatesLockPath(index), () => {
-        const now = precheckGate(gate, stamp);
+        const now = precheckGate(gate, stamp, false);
         return withLedgerLock(
           real,
           () => {

@@ -8,7 +8,9 @@ import type { QuotaHold } from "./quota-hold.ts";
 import { precheckFollowupLock } from "./select-lock-preflight.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
-type Written = Pick<ReturnType<typeof recordResumeFollowup>, "status" | "line"> & {
+type Written = {
+  status: "in_place" | "recorded";
+  line: string;
   gateNotes: string[];
 };
 

@@ -42,14 +42,18 @@ type Target = {
   repo: string;
 };
 
-export function precheckGate(t: Target, stamp: string): { stamp: string; micros: number } {
+export function precheckGate(
+  t: Target,
+  stamp: string,
+  checkWrites = true,
+): { stamp: string; micros: number } {
   const now = parseGateStamp(stamp);
   checkDeferWriter(t.ledger, t.assets, t.env);
   gateLabel(t.ref);
   gateRepoLabel(t.repo);
   const real = nodeStateFiles(t.env.cwd).realpath(t.ledger);
   const index = `${real}.gates.json`;
-  checkGateWrite(real, index);
+  if (checkWrites) checkGateWrite(real, index);
   const info = lstatSync(index, { throwIfNoEntry: false });
   if (info === undefined) return now;
   if (!info.isFile()) deferNow("gate index is not a plain file");
