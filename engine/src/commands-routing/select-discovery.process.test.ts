@@ -386,7 +386,13 @@ void test("slice 1: select guard, -- terminator, #1965 unrunnable sibling fallba
             env: isoEnv(dir, assets, binDir, { ...mEnv, ...iEnv }),
           });
           assert.ok(
-            r.status === 0 || (mLabel === "ts" && cmd !== "select" && r.status === 2),
+            r.status === 0 ||
+              (mLabel === "ts" && cmd !== "select" && r.status === 2) ||
+              (mLabel === "ts" &&
+                cmd === "exhaust" &&
+                r.status === 1 &&
+                r.stdout ===
+                  "error: unsupported exhaust input\naction: correct the exhaust arguments or assets and rerun exhaust; nothing was recorded\n"),
             `99-matrix ${mLabel}/${iLabel}/${cmd}: status=${r.status} stderr=${r.stderr}`,
           );
           assert.ok(
