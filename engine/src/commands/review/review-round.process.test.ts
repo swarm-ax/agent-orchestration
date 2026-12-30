@@ -503,3 +503,31 @@ void test("escalation thresholds match Python for decimal, quoted and Unicode sp
     assert.equal(run(), (answers[at] as unknown[])[1], JSON.stringify(text));
   }
 });
+
+void test("promotion reaches record ports without leaking through a subsequent defer", () => {
+  const [args] = parsed([[...REVIEW, "--base", A, "--head", B, "--risk", "low"]]);
+  assert.ok(args);
+  const given = structuredClone(args);
+  const out: string[] = [];
+  let observed: unknown;
+  assert.throws(
+    () =>
+      runReviewRound(args, (active) => ({
+        ...roundPorts(active, fixedState(TIPPED), temp, out, []),
+        target: () => ({
+          ...TIPPED.target,
+          promote: (bound) => {
+            bound.risk = "high";
+            return true;
+          },
+        }),
+        record: () => {
+          observed = active.risk;
+          throw new Defer("test after promotion");
+        },
+      })),
+    Defer,
+  );
+  assert.equal(observed, "high");
+  assert.deepEqual([args, out], [given, []]);
+});

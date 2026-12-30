@@ -368,11 +368,14 @@ function reviewRound<G>(a: Row, ports: RoundPorts<G>, out: Held): number {
   });
 }
 
-/**
- * `review_round_cmd(a)`: the exit code; the lines go to `ports.print`. They wait for the ledger
- * write and the end of the report, so a round that defers prints nothing (see `held`).
- */
-export function runReviewRound<G>(a: Row, ports: RoundPorts<G>): number {
+/** Hold output until the ledger write or end of the report so a deferred round prints nothing. */
+export function runReviewRound<G>(
+  args: Row,
+  source: RoundPorts<G> | ((active: Row) => RoundPorts<G>),
+): number {
+  // Promotion and recovery share one private namespace, even when a later step defers.
+  const a = { ...args };
+  const ports = typeof source === "function" ? source(a) : source;
   return held(direct(ports.print), (out) => reviewRoundCmd(a, { ...ports, print: out.print }, out));
 }
 
@@ -385,9 +388,8 @@ function reviewRoundCmd<G>(a: Row, ports: RoundPorts<G>, out: Held): number {
   if (hold !== undefined && hold !== "") return action(ports, 3, `hold review-round; ${hold}`);
   try {
     const bound = selectedRound(a, ports.selection, root);
-    return typeof bound === "string"
-      ? action(ports, 1, bound)
-      : reviewRound({ ...bound }, ports, out);
+    if (typeof bound === "string") return action(ports, 1, bound);
+    return reviewRound(Object.assign(a, bound), ports, out);
   } catch (error) {
     if (!(error instanceof SkillVersionHold)) throw error;
     return action(ports, 3, `hold review-round; ${error.message}`);

@@ -54,23 +54,24 @@ export function runReviewRoundCommand(
         if (deferralReason(error) !== undefined) throw error;
         return { status: "defer", reason: "unsupported review inputs" };
       }
-      const ports = nodeRoundCapPorts(parsed.namespace, {
-        admission,
-        lockBudget,
-        env: ctx.env,
-        cwd: ctx.cwd,
-        print: (l) => void out.push(l),
-        warn: (l) => void err.push(l),
-        precheckLand: (landCtx) => precheckLandBeforeWrite(landCtx, { env: ctx.env }),
-        landCheck: (landArgs, print) =>
-          landCheckNamespace(
-            landArgs,
-            { cwd: ctx.cwd, env: ctx.env, ...(ctx.home === undefined ? {} : { home: ctx.home }) },
-            print,
-            { meter: ctx.lockMeter },
-          ),
-      });
-      const exitCode = runReviewRound(parsed.namespace, ports);
+      const exitCode = runReviewRound(parsed.namespace, (active) =>
+        nodeRoundCapPorts(active, {
+          admission,
+          lockBudget,
+          env: ctx.env,
+          cwd: ctx.cwd,
+          print: (l) => void out.push(l),
+          warn: (l) => void err.push(l),
+          precheckLand: (landCtx) => precheckLandBeforeWrite(landCtx, { env: ctx.env }),
+          landCheck: (landArgs, print) =>
+            landCheckNamespace(
+              landArgs,
+              { cwd: ctx.cwd, env: ctx.env, ...(ctx.home === undefined ? {} : { home: ctx.home }) },
+              print,
+              { meter: ctx.lockMeter },
+            ),
+        }),
+      );
       return {
         status: "handled",
         exitCode,

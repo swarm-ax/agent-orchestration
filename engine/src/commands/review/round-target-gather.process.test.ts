@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 
 import { makeBox, makeRepo, NOW, pinUuid } from "./cra5a-fixtures.process.test.ts";
 import { runReviewRoundCommand } from "./review-round-cli.ts";
+import { REVIEW_OPTION_CHECKS } from "./round-options.ts";
 
 const SCRIPTS = fileURLToPath(
   new URL("../../../../skills/agent-orchestration/scripts", import.meta.url),
@@ -222,4 +223,57 @@ void test("an unfetched target tip defers to Python's warning", (t) => {
 
 void test("--forge-state defers before any lock or write", (t) => {
   deferredUntouched(t, { extra: ["--forge-state", "forge.json"] }, "forge_state is not ported");
+});
+
+void test("a promoted low-risk round recovers the full range with --risk high", (t) => {
+  const { box, py, ts } = both(t, {
+    policy: rules("b.txt") + '- Review-options: {"post_cap_fix_review":"once","max_rounds":1}\n',
+    extra: ["--risk", "low"],
+    shape: (repo, tip) => [repo.git("rev-parse", tip + "~1"), commit(repo, "b.txt", "new")],
+  });
+  assert.ok(ts.status === "handled");
+  const out = ts.stdout.replaceAll(box.tsLedger, box.pyLedger);
+  assert.deepEqual([ts.exitCode, out, ts.stderr], [py.rc, py.stdout, py.stderr]);
+  assert.equal(readFileSync(box.tsLedger, "utf8"), "");
+  assert.ok(out.includes("recover the full PR range with"), out);
+  assert.ok(out.includes("--risk high"), out);
+});
+
+void test("exclusion glob grammar matches the Python policy schema", () => {
+  const values = [
+    "[a](b)",
+    "[foo](bar.md)",
+    "a[0-9](x).txt",
+    "foo\u0080bar",
+    "foo\u009fbar",
+    "foo\u200bbar",
+    "foo\u202ebar",
+    "(a;b)",
+    "[a;b]",
+    "`a;b`",
+    "a;b",
+    "a;",
+    "a[b;(c;d)]",
+    "é/**",
+  ];
+  const oracle = `
+import sys, json
+sys.path.insert(0, sys.argv[1])
+import orch, orch_policy_schema
+print(json.dumps([orch_policy_schema._auto_activating_exclusions(orch, [v]) for v in json.load(sys.stdin)]))
+`;
+  const { env } = makeBox();
+  const py = spawnSync("python3", ["-B", "-c", oracle, SCRIPTS], {
+    env,
+    input: JSON.stringify(values),
+    encoding: "utf8",
+    timeout: 30000,
+  });
+  assert.equal(py.status, 0, py.stderr);
+  const check = REVIEW_OPTION_CHECKS.auto_activating_exclude;
+  assert.ok(check);
+  assert.deepEqual(
+    values.map((value) => check([value])),
+    JSON.parse(py.stdout),
+  );
 });
