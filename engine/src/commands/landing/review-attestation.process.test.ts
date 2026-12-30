@@ -73,7 +73,7 @@ def op_proto(c):
     waiver_ok = bool(rv.valid_waiver(core, row))
     rev = json.loads(c["review_json"])
     base_rev = {k: v for k, v in rev.items() if k != "__proto__"}
-    return [waiver_ok, lp.status_digest(core, rev) != lp.status_digest(core, base_rev)]
+    return [waiver_ok, lp.status_digest(core, rev), lp.status_digest(core, base_rev)]
 
 OPS = {"exc": op_exc, "att": op_att, "proto": op_proto}
 print(json.dumps([OPS[kind](payload) for kind, payload in json.load(sys.stdin)]))
@@ -187,8 +187,23 @@ void test("B7a P7a differential parity: _valid_attestation and review exceptions
         ),
         base: fc.constantFrom(BASE, HEAD, BASE.toUpperCase(), "short"),
         head: fc.constantFrom(HEAD, BASE, "1234"),
-        approval: fc.constantFrom("https://example.test/ok", "http://ok/x", "not-url", ""),
-        ver: fc.constantFrom(undefined, ["ci:unit"], [], ["dup", "dup"], ["bad,item"]),
+        approval: fc.constantFrom(
+          "https://example.test/é",
+          "https://example.test/é\u0085",
+          "https://example.test/ok",
+          "http://ok/x",
+          "not-url",
+          "",
+        ),
+        ver: fc.constantFrom(
+          undefined,
+          ["tést"],
+          ["a\u200bb"],
+          ["ci:unit"],
+          [],
+          ["dup", "dup"],
+          ["bad,item"],
+        ),
         extra: fc.boolean(),
       }),
       { seed: 617071, numRuns: 200 },
@@ -356,7 +371,7 @@ void test("B7a P7a differential parity: _valid_attestation and review exceptions
     ].join("\n");
     const protoYamlPath = join(dir, "proto-waiver.yaml");
     writeFileSync(protoYamlPath, `${protoYamlText}\n`, "utf8");
-    const protoReviewJson = `${JSON.stringify(reviewCross).slice(0, -1)},"__proto__":"typo"}`;
+    const protoReviewJson = `${JSON.stringify(reviewCross).slice(0, -1)},"__proto__":"typo","😀":1,"\uE000":2,"😀a":3}`;
     ops.push(["proto", { yaml_path: protoYamlPath, review_json: protoReviewJson }]);
 
     const res = spawnSync("python3", ["-c", ORACLE], {
@@ -401,14 +416,16 @@ void test("B7a P7a differential parity: _valid_attestation and review exceptions
         ];
         assert.deepEqual(got, py, `exc case ${idx}`);
       } else if (kind === "proto") {
-        // Python rejects the __proto__ waiver and includes __proto__ in the digest; TS defers both.
-        assert.deepEqual(py, [false, true], "python oracle __proto__ behavior");
-        const isDefer = (err: unknown) =>
-          err instanceof Error &&
-          err.constructor.name === "Defer" &&
-          err.message === "__proto__ key";
-        assert.throws(() => yamlToPlain(parseYaml(protoYamlText)), isDefer);
-        assert.throws(() => statusDigest(JSON.parse(protoReviewJson) as Row, null), isDefer);
+        const review = JSON.parse(protoReviewJson) as Row;
+        const plain = Object.fromEntries(Object.entries(review).filter(([k]) => k !== "__proto__"));
+        assert.deepEqual(
+          [
+            validWaiver(yamlToPlain(parseYaml(protoYamlText))),
+            statusDigest(review, null),
+            statusDigest(plain, null),
+          ],
+          py,
+        );
       } else {
         const c = raw as typeof baseAtt;
         const got = validAttestation(

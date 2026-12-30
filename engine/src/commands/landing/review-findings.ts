@@ -9,10 +9,9 @@ import {
 } from "../review/linked-findings.ts";
 import type { ReviewOptions } from "../review/outcome.ts";
 import { truthy, type Row } from "../review/projection.ts";
-import { Defer } from "../review/report-text.ts";
 import { resolutionTarget, type Independence } from "../review/resolutions.ts";
 import { optStr, type LandArgs } from "./command.ts";
-import { HOLD, hold, type LandingStop } from "./stop.ts";
+import { HOLD, hold, LandingError, type LandingStop } from "./stop.ts";
 
 const CAP = 10;
 const FALLBACK = "hold landing; follow review-round for the findings on this range";
@@ -63,7 +62,8 @@ export type LinkedGateResult =
   | FindingsHold;
 
 function shownText(value: unknown, limit: number): string {
-  if (typeof value !== "string") throw new Defer("non-string finding label");
+  if (typeof value !== "string")
+    throw new LandingError("repair the malformed finding label in the review ledger");
   const chars = Array.from(value);
   return chars.length <= limit ? value : `${chars.slice(0, limit - 1).join("")}…`;
 }
@@ -73,7 +73,7 @@ function dirtyTarget(inherited: readonly Row[]): readonly [string, string] | nul
     const t = row._landing_target;
     if (!truthy(t)) return null;
     if (!Array.isArray(t) || t.length !== 2 || typeof t[0] !== "string" || typeof t[1] !== "string")
-      throw new Defer("invalid _landing_target shape");
+      throw new LandingError("repair the finding target range and rerun land-check");
     return [t[0], t[1]];
   }
   return null;

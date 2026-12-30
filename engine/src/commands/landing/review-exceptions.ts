@@ -3,10 +3,11 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { isMap, type Row } from "../review/projection.ts";
 import { isCommitSha } from "../review/refs.ts";
-import { Defer, isAscii } from "../review/report-text.ts";
+import { Defer } from "../review/report-text.ts";
 import { validUnexecuted } from "../review/report.ts";
 import { need, pyEquals } from "../review/values.ts";
 import { parseForgeItem, REPO } from "./forge-item.ts";
+import { pyIsPrintable } from "./forge/forge-text.ts";
 import { aliasRepo, validRepoName, type Aliases } from "./identity.ts";
 
 const P = String.raw`[A-Za-z0-9_.~-]+`;
@@ -26,17 +27,19 @@ export function yamlToPlain(v: unknown, scalar?: ScalarOf, depth?: number): unkn
     yamlToPlain(scalar === undefined ? val : scalar(parent, key, val), scalar, n + 1);
   if (Array.isArray(v)) return (v as readonly unknown[]).map((x, i) => child(v, String(i), x));
   if (!(v instanceof Map)) return v;
-  if (v.has("__proto__")) throw new Defer("__proto__ key");
-  const out: Record<string, unknown> = {};
+  const entries: [string, unknown][] = [];
   for (const key of v.keys()) {
     const k = key as string;
-    out[k] = child(v, k, v.get(k));
+    entries.push([k, child(v, k, v.get(k))]);
   }
-  return out;
+  return Object.fromEntries(entries);
 }
 export function validPolicyRef(ref: string): boolean {
-  if (!isAscii(ref)) throw new Defer("non-ASCII policy ref");
-  const ok = ref === cleanRef(ref) || QUAL.test(ref) || URL_RE.test(ref);
+  // Python IGNORECASE also matches the dotted and dotless I in ASCII ranges.
+  const ok =
+    ref === cleanRef(ref) ||
+    QUAL.test(ref) ||
+    URL_RE.test(ref.replaceAll("İ", "i").replaceAll("ı", "i"));
   return ok || parseForgeItem(ref) !== undefined;
 }
 export function validWaiver(row: unknown): boolean {
@@ -47,10 +50,9 @@ export function validWaiver(row: unknown): boolean {
   if (typeof rp !== "string" || typeof rf !== "string" || typeof b !== "string") return false;
   if (typeof h !== "string" || typeof ap !== "string") return false;
   const v = Object.hasOwn(row, "verification") ? validUnexecuted(row.verification) : true;
-  if (v === undefined) throw new Defer("non-ASCII waiver verification item");
-  if (!v) return false;
+  // validUnexecuted leaves only Unicode printability undecided.
+  if (!(v ?? (row.verification as string[]).every(pyIsPrintable))) return false;
   if (!validRepoName(rp) || !validPolicyRef(rf) || !isCommitSha(b) || !isCommitSha(h)) return false;
-  if (!isAscii(ap)) throw new Defer("non-ASCII approval URL");
   return RPT_RE.test(ap);
 }
 export function applicableApprovals(app: unknown, wv?: unknown): readonly unknown[] | undefined {

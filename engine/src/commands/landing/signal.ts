@@ -2,24 +2,22 @@
 import { preference } from "../../core/assets.ts";
 import type { YamlMap } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { Defer, isAscii } from "../review/report-text.ts";
-import { landCheckCommand, optStr } from "./command.ts";
-import type { LandArgs } from "./command.ts";
+import { Defer } from "../review/report-text.ts";
+import { landCheckCommand, optStr, type LandArgs } from "./command.ts";
 import { forgeRef } from "./forge-item.ts";
 import { isReadError } from "./forge/errors.ts";
+import { pyIsPrintable } from "./forge/forge-text.ts";
 import type { ForgeRange, Json, JsonObject, LandingAdapter, Prepared, ReadJson } from "./ports.ts";
-import { HOLD, hold, LandingError } from "./stop.ts";
-import type { LandingStop } from "./stop.ts";
+import { HOLD, hold, LandingError, type LandingStop } from "./stop.ts";
 
 /** The parsed target policy (`loaded["parsed"]`): typed values by field name. */
 export type PolicyFields = { readonly [field: string]: Json };
 
 const STATUS_PREFIX = "status:review/cross-family/";
 const STATUS_TEMPLATE = STATUS_PREFIX + "<PR>";
-const PRINTABLE = pythonRegex(String.raw`^[\x20-\x7e]+\Z`);
 const PR_NUMBER = pythonRegex(String.raw`^[1-9][0-9]*\Z`);
 
-/** `_review_signal`; non-ASCII names defer to Python's `str.isprintable` and `str.strip`. */
+/** `_review_signal`. Only ASCII space is both printable and whitespace. */
 export function reviewSignal(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
   if (value.startsWith(STATUS_PREFIX) || value.includes("<PR>"))
@@ -29,8 +27,7 @@ export function reviewSignal(value: unknown): string | undefined {
   const kind = colon < 0 ? value : value.slice(0, colon);
   const name = colon < 0 ? "" : value.slice(colon + 1);
   if ((kind !== "status" && kind !== "label") || name === "") return undefined;
-  if (!isAscii(name)) throw new Defer("non-ASCII signal name");
-  return PRINTABLE.test(name) && !name.startsWith(" ") && !name.endsWith(" ") ? value : undefined;
+  return pyIsPrintable(name) && !name.startsWith(" ") && !name.endsWith(" ") ? value : undefined;
 }
 
 export const isStatusSignal = (signal: string): boolean => signal.startsWith(STATUS_PREFIX);

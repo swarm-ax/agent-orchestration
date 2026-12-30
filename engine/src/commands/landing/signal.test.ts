@@ -20,6 +20,13 @@ import type {
   SignalInput,
 } from "./entry.ts";
 import { PyOSError, PyValueError } from "./forge/errors.ts";
+import { reviewSignal } from "./signal.ts";
+
+void test("Unicode signal names require printable text without surrounding spaces", () => {
+  for (const name of ["label:prêt", "status:检查 ✅"]) assert.equal(reviewSignal(name), name);
+  for (const name of ["label: prêt", "status:检查 ", "label:a\u200bb", "status:x\u00a0y"])
+    assert.equal(reviewSignal(name), undefined);
+});
 
 const SHA = "a".repeat(40);
 const base: LandArgs = { ref: "PR-1", risk: "low", repo: "/work", _repo_spelling: "." };

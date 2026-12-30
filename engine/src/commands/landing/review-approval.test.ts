@@ -154,7 +154,9 @@ void test("review exceptions: validPolicyRef, validWaiver, applicableApprovals, 
   assert.equal(validPolicyRef("github.com/org/repo#7"), true);
   assert.equal(validPolicyRef("https://github.com/org/repo/pull/7/files?w=1"), true);
   assert.equal(validPolicyRef("bad ref with spaces"), false);
-  assert.throws(() => validPolicyRef("PR-ñ"), Defer);
+  assert.equal(validPolicyRef("PR-ñ"), false);
+  assert.equal(validPolicyRef("https://github.com/İ/repo/pull/7/fıles"), true);
+  assert.equal(validPolicyRef("İ/repo#7"), false);
 
   assert.equal(validWaiver(BASE_WAIVER), true);
   assert.equal(validWaiver({ ...BASE_WAIVER, verification: ["ci:unit"] }), true);
@@ -166,14 +168,19 @@ void test("review exceptions: validPolicyRef, validWaiver, applicableApprovals, 
     validWaiver({ ...BASE_WAIVER, repo: "..", approval: "https://example.test/ñ" }),
     false,
   );
-  assert.throws(() => validWaiver({ ...BASE_WAIVER, approval: "https://example.test/ñ" }), Defer);
-  assert.throws(() => validWaiver({ ...BASE_WAIVER, verification: ["tést"] }), Defer);
+  assert.equal(validWaiver({ ...BASE_WAIVER, approval: "https://example.test/ñ" }), true);
+  assert.equal(validWaiver({ ...BASE_WAIVER, approval: "https://example.test/ñ\u0085" }), false);
+  assert.equal(validWaiver({ ...BASE_WAIVER, verification: ["tést"] }), true);
+  for (const verification of [["tést", "tést"], ["tést,"], ["tést\u200b"], ["a\u00a0b"]])
+    assert.equal(validWaiver({ ...BASE_WAIVER, verification }), false);
   assert.throws(() => yamlToPlain(Number.NaN), Defer);
   const protoYaml = parseYaml(
     `repo: repo-x\nref: PR-7\nbase: "${BASE}"\nhead: "${HEAD}"\napproval: https://example.test/w\n__proto__: typo\n`,
   );
-  assert.throws(() => yamlToPlain(protoYaml), Defer);
-  assert.throws(() => yamlToPlain(parseYaml("nested:\n  __proto__: typo\n")), Defer);
+  assert.equal(validWaiver(yamlToPlain(protoYaml)), false);
+  assert.deepEqual(yamlToPlain(parseYaml("nested:\n  __proto__: typo\n")), {
+    nested: { ["__proto__"]: "typo" },
+  });
 
   const wVer = { ...BASE_WAIVER, verification: ["ci:unit"] };
   const wOther = { ...BASE_WAIVER, verification: ["ci:other"] };
@@ -223,7 +230,7 @@ void test("review attestation: reviewer, orchestrator, status v2 digest, error c
   const protoReview = JSON.parse(
     `${JSON.stringify(CROSS_ROW).slice(0, -1)},"__proto__":"typo"}`,
   ) as Row;
-  assert.throws(() => statusDigest(protoReview, null), Defer);
+  assert.notEqual(statusDigest(protoReview, null), digest);
 
   const statusSignal = "status:review/cross-family/7";
   const statusEvidence: Row = {
@@ -303,19 +310,18 @@ void test("review attestation: reviewer, orchestrator, status v2 digest, error c
       }),
     Defer,
   );
-  assert.throws(
-    () =>
-      validAttestation(
-        [{ ...orchEv, head: "é" }, CROSS_ROW, HEAD, null, null],
-        lblPol,
-        CATALOG,
-        ports,
-      ),
-    Defer,
+  assert.equal(
+    validAttestation(
+      [{ ...orchEv, head: "é" }, CROSS_ROW, HEAD, null, null],
+      lblPol,
+      CATALOG,
+      ports,
+    ),
+    null,
   );
 });
 
-void test("landingReceipt: qualifying review, authorized exception, error messages, and silent Defer", () => {
+void test("landingReceipt: qualifying review, authorized exception, error messages, and Unicode", () => {
   const emitted: string[] = [];
   const ports: ReceiptPorts = {
     implementationReceipt: () => AUTHOR,
@@ -352,24 +358,17 @@ void test("landingReceipt: qualifying review, authorized exception, error messag
         `record scope --base ${BASE} --ref PR-7 --author P:M@E --author-role ROLE at ${HEAD}`,
   );
 
-  // Silent Defer: nothing emitted if an earlier approval row or non-ASCII --base defers.
   emitted.length = 0;
+  const unicode = { ...BASE_WAIVER, approval: "https://example.test/ñ" };
+  const empty = makeEvidence({ rows: [], ready: [] });
+  const granted = landingReceipt([a, pol, empty, CATALOG, [unicode, BASE_WAIVER]], ports);
+  assert.deepEqual(granted, { author: AUTHOR, exception: unicode });
+  assert.equal(emitted.length, 1);
   assert.throws(
-    () =>
-      landingReceipt(
-        [
-          a,
-          pol,
-          makeEvidence({ rows: [], ready: [] }),
-          CATALOG,
-          [{ ...BASE_WAIVER, approval: "https://example.test/ñ" }, BASE_WAIVER],
-        ],
-        ports,
-      ),
-    Defer,
+    () => landingReceipt([{ ...a, base: "é" }, pol, empty, CATALOG, [unicode]], ports),
+    PyValueError,
   );
-  assert.throws(() => landingReceipt([{ ...a, base: "é" }, pol, ev, CATALOG, []], ports), Defer);
-  assert.deepEqual(emitted, []);
+  assert.equal(emitted.length, 1);
 });
 
 void test("landingReviewApproval: signal holds, implementation-ledger hold, one-call recovery, clearing", () => {
