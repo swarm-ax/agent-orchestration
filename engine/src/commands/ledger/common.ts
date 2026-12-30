@@ -20,6 +20,7 @@ import {
 } from "./store.ts";
 
 export { requireSafeWriteLock };
+export { safeAttemptTarget } from "./log-handback-select.ts";
 
 export type LedgerMutationEnv = LedgerEnv & {
   /** The caller's environment: HOME, XDG_STATE_HOME, AO_HOST_ID, the assets variable, GIT_*. */

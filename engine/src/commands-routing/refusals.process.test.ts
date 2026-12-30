@@ -2,7 +2,7 @@
 // nothing; every verdict, and any state Python reads first, hands over.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
@@ -239,13 +239,6 @@ deferred.push(
   dfr("a URL ref loses its query", [url, "--ref=X", "--pool-busy"], {
     python: "removed URL credentials",
   }),
-  sel("an unreadable policy without assets", supervise, {
-    assets: null,
-    files: { "AGENTS.md": "# policy\n" },
-    locked: ["AGENTS.md"],
-    git: true,
-    python: "policy --check",
-  }),
 );
 
 // Ordinary invalid choices match Python's diagnostic exactly.
@@ -308,20 +301,29 @@ for (const [command, name] of [
     }
   });
 
-await test("without git, the policy of the working directory is still read", () => {
-  const sandbox = mkdtempSync("/tmp/no-git-policy-");
-  try {
-    writeFileSync(join(sandbox, "AGENTS.md"), "# policy\n", { mode: 0 });
-    const env = { AGENT_ORCHESTRATION_ASSETS: join(sandbox, "none/assets.yaml") };
-    const argv = ["--available", "a:b", "--role", "orchestrator"];
-    const route = { assets: { preferences: { runtime: { engine: "ts" } } }, env };
-    const answer = dispatchSliceA("select", argv, {
-      cwd: sandbox,
-      repoRoot: "",
-      route: { ...route, nativeAvailable: true, nodeAvailable: true },
-    });
-    assert.equal(answer.status, "defer");
-  } finally {
-    rmSync(sandbox, { recursive: true, force: true });
-  }
-});
+for (const withGit of [false, true])
+  await test(`unreadable policy refuses without writes (git: ${withGit})`, () => {
+    const sandbox = mkdtempSync("/tmp/no-git-policy-");
+    try {
+      if (withGit) assert.equal(spawnSync("git", ["init", "-q", sandbox]).status, 0);
+      writeFileSync(join(sandbox, "AGENTS.md"), "# policy\n", { mode: 0 });
+      const before = readdirSync(sandbox).sort();
+      const policy = statSync(join(sandbox, "AGENTS.md"));
+      const env = { AGENT_ORCHESTRATION_ASSETS: join(sandbox, "none/assets.yaml") };
+      const argv = withGit ? supervise : ["--available", "a:b", "--role", "orchestrator"];
+      const route = { assets: { preferences: { runtime: { engine: "ts" } } }, env };
+      const answer = dispatchSliceA("select", argv, {
+        cwd: sandbox,
+        repoRoot: withGit ? sandbox : "",
+        route: { ...route, nativeAvailable: true, nodeAvailable: true },
+      });
+      assert.equal(answer.status, "handled");
+      assert.equal(answer.exitCode, 1);
+      assert.equal(answer.stdout, "action: repair the repository policy files and rerun select\n");
+      assert.equal(answer.stderr, "");
+      assert.deepEqual(readdirSync(sandbox).sort(), before);
+      assert.equal(statSync(join(sandbox, "AGENTS.md")).mtimeMs, policy.mtimeMs);
+    } finally {
+      rmSync(sandbox, { recursive: true, force: true });
+    }
+  });

@@ -1,0 +1,7 @@
+{
+  "change": [
+    "protected",
+    "test-timing/no-unit-child-processes"
+  ],
+  "reason": "FT-4a: replaced by the protected swarmready rule."
+}

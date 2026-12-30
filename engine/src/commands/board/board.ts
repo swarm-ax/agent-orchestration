@@ -9,6 +9,8 @@ import {
   checkJsonRawArgs,
   emptyPage,
   hasJsonOnlyFlag,
+  preflightBoardItems,
+  withBoardJsonErrors,
 } from "./board-json.ts";
 import { planBoard } from "./board-view.ts";
 import {
@@ -61,7 +63,7 @@ const CONVERSATIONS = ".conversations.tick.json";
  * the native engine install when a health record exists.
  */
 export function runBoardCommand(argv: readonly string[], env: BoardEnv): SelectionResult {
-  const result = decideSettled(argv, env);
+  const result = withBoardJsonErrors(() => decideSettled(argv, env));
   if (result.kind !== "handled" || result.exitCode !== 0 || argv.includes("--json")) return result;
   return {
     kind: "handled",
@@ -259,7 +261,11 @@ function showBoard(
     return empty(true);
   const mode = structured ? "board-json" : "board";
   const input = { cwd: env.cwd, assetsPath: env.assetsPath, env: env.env ?? process.env };
-  const read = () => (hasPlans ? (openPlans(input, assets, pdir, mode).plans ?? []) : []);
+  const read = () => {
+    const plans = hasPlans ? (openPlans(input, assets, pdir, mode).plans ?? []) : [];
+    if (structured) preflightBoardItems(plans, json, owner?.mine);
+    return plans;
+  };
   return planBoard(
     env,
     parsed,

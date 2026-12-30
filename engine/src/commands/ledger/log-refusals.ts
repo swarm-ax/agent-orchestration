@@ -71,17 +71,24 @@ export function closestMatch(
   word: string,
   choices: readonly string[],
   cutoff = 0.6,
+  requireUnique = false,
 ): string | undefined {
   // From 200 characters on, difflib discards popular characters.
   if (word.length >= 200) deferNow("value too long to match");
   let found: [number, string] | undefined;
+  let tied = false;
   for (const choice of choices) {
     const score = (2 * matched(choice, word)) / (choice.length + word.length);
     if (score < cutoff) continue;
-    if (found === undefined || score > found[0] || (score === found[0] && choice > found[1]))
+    if (found === undefined || score > found[0]) {
       found = [score, choice];
+      tied = false;
+    } else if (score === found[0]) {
+      tied = true;
+      if (choice > found[1]) found = [score, choice];
+    }
   }
-  return found?.[1];
+  return requireUnique && tied ? undefined : found?.[1];
 }
 
 type Pair = [string, string];

@@ -45,7 +45,8 @@ function cycleOf({ rc, seen, ref }: Input, spend: Row) {
   return { patchChanged, ...replayReservations(seen.snapshots, spend, patchChanged) };
 }
 
-/** The final round of the active slot. An inconsistent record raises Python's `ValueError`. */
+/** The final round of the active slot. An inconsistent record raises Python's `ValueError`.
+ * @public Its replay cases import it. */
 export function recordedVerdict(
   rounds: readonly Row[],
   { facts, slot }: Pick<ReturnType<typeof replayReservations>, "facts" | "slot">,

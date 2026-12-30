@@ -201,7 +201,7 @@ function decide(
   if (view.malformed !== 0) deferNow("ledger line needs Python");
   const history = checkDispatchHistory(args, accepted, checked, env, now, final, project);
   if ("status" in history) return history;
-  const { shadowed, rounds, claim, stop } = history;
+  const { shadowed, rounds, claim, stop, replayed } = history;
   const shorthand = row.exact_shorthand === true;
   const shadow = shorthand ? "dispatch" : shadowed ? "cap" : undefined;
   const refusalAdvice = adviceOf({ shadow, subject: checked.subject });
@@ -227,6 +227,7 @@ function decide(
     slot: final.slot,
     stop,
     ...(claim === undefined ? {} : { claim }),
+    replayed,
     bound: checked.bound,
     ...(advisory === undefined ? {} : { advisory }),
   };

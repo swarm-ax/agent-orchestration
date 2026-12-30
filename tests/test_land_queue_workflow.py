@@ -140,6 +140,22 @@ class LandQueueWorkflow(unittest.TestCase):
                 self.assertIn(f"coordinator.ts {commands[name]} ", body)
                 self.assertEqual(len(scripts(body)), 3 if name == "plan" else 1)
 
+    def test_jobs_that_plan_batches_install_before_the_app_token(self):
+        app = "actions/create-github-app-token@"
+        plan = self.jobs["plan"]
+        order = [plan.index(part) for part in (
+            "with: { ref: refs/heads/main, fetch-depth: 0, persist-credentials: false }",
+            "- &pnpm\n        uses: pnpm/action-setup@",
+            "with: { package_json_file: engine/package.json }",
+            "- &install\n        run: pnpm -C engine install --frozen-lockfile --ignore-scripts", app,
+        )]
+        self.assertEqual(order, sorted(order))
+        self.assertNotIn("        if:", plan[order[1]:order[-1]])
+        live = self.jobs["certify-and-land"]
+        order = [live.index(part) for part in ("- *checkout", "- *pnpm\n      - *install", app)]
+        self.assertEqual(order, sorted(order))
+        self.assertNotRegex(self.jobs["finalize"], r"pnpm|\*install")
+
     def test_the_engine_build_runs_candidate_code_without_any_credential(self):
         body = self.jobs["engine-build"]
         self.assertEqual(re.findall(r"(?m)^    ([\w-]+):", body), ["needs", "if", "permissions", "uses", "with"])
@@ -147,16 +163,14 @@ class LandQueueWorkflow(unittest.TestCase):
         self.assertNotRegex(body, r"environment|secrets|token")
         plan = self.jobs["plan"]
         order = [plan.index(part) for part in (
-            "actions/create-github-app-token@", "coordinator.ts plan", "uses: pnpm/action-setup@",
-            "pnpm -C engine install --frozen-lockfile --ignore-scripts", "engine-publication.ts")]
+            "actions/create-github-app-token@", "coordinator.ts plan", "engine-publication.ts")]
         self.assertEqual(order, sorted(order))
-        self.assertIn("        if: &publishing >-\n          steps.plan.outputs.has_batch == 'true' && "
-                      "vars.LAND_QUEUE_LIVE == 'true' &&\n          vars.ENGINE_PUBLISH_LIVE == 'true'\n", plan)
-        self.assertEqual(plan.count("if: *publishing\n"), 2)
         self.assertIn("      hash_defect: ${{ steps.engine.outputs.hash_defect }}\n", plan)
         self.assertIn("      HASH_DEFECT: ${{ needs.plan.outputs.hash_defect }}\n", self.jobs["certify-and-land"])
         self.assertIn('--hash-defect="$HASH_DEFECT"', coordinator(self.jobs["certify-and-land"]))
         hashing = plan.split("      - name: Compute the candidate source hash\n", 1)[1]
+        self.assertIn("        if: >-\n          steps.plan.outputs.has_batch == 'true' && "
+                      "vars.LAND_QUEUE_LIVE == 'true' &&\n          vars.ENGINE_PUBLISH_LIVE == 'true'\n", hashing)
         self.assertIn("          GH_TOKEN: ${{ github.token }}\n", hashing)
         self.assertNotIn("steps.app", hashing)
 

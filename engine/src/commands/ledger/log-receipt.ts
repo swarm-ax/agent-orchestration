@@ -1,10 +1,14 @@
-// The `log` flags that describe the selection itself: `--rubric` and `--service-tier` on a select,
+// The `log` flags that describe the selection: `--rubric` and `--service-tier` on an attempt,
 // and the `--run-id` a row stores; what Python prices from the catalog defers.
 import { text, type Flags } from "../../commands-ledger/argv.ts";
 import { rubricOf } from "../../commands-routing/record-rows.ts";
 import { pyRepr } from "../../core/entry.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { runKey } from "../shared/run-id.ts";
+
+export { handbackCheck } from "./log-handback.ts";
+export { tierOf } from "./log-tier.ts";
+export { safeAttemptTarget } from "./log-handback-select.ts";
 
 export type Receipt = {
   rubric: object | undefined;
@@ -26,14 +30,16 @@ export function receiptOf(flags: Flags, event: string): Receipt {
   const role = text(flags, "--role") || "implementer";
   // Only an implementer select stores `--run-id`; a handback outcome never gets here.
   const run = text(flags, "--run-id");
-  const stored = event === "select" && role === "implementer" && runKey(run) !== undefined;
+  const outcome = text(flags, "--outcome");
+  const handback = outcome === "incomplete" || outcome === "blocked-design";
+  const stored =
+    (event === "select" || handback) && role === "implementer" && runKey(run) !== undefined;
   const badRun = flags.has("--run-id") && !stored ? run : undefined;
 
   const rubric = text(flags, "--rubric");
-  if (rubric !== "" && event !== "select") deferNow("--rubric off a select");
   // `fast` is priced from the catalog and the pool's probe; only these two need neither.
   const tier = text(flags, "--service-tier");
-  if (tier !== "" && (event !== "select" || (tier !== "default" && tier !== "ultrafast")))
+  if (tier !== "" && tier !== "default" && tier !== "ultrafast" && tier !== "fast")
     deferNow("service tier needs Python");
   return {
     rubric: rubric === "" ? undefined : Object.fromEntries(rubricOf(rubric)),

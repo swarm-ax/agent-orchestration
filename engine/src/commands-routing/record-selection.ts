@@ -10,7 +10,15 @@ import { identityOf, repoNamer, requireRoot } from "./record-identity.ts";
 import { boundAction, floorRow, receiptRow, reservationRow } from "./record-rows.ts";
 import type { RecordedCall, RecordedPick } from "./record-rows.ts";
 import { ledgerOf, requireNoPendingGate, runInputs, type SelectHost } from "./record-state.ts";
-import { append, verifyUnderReviewsLock } from "./record-write.ts";
+import {
+  append,
+  finishLedgerFailure,
+  ledgerAccessFailed,
+  RESTORE_LEDGER,
+  SelectLedgerAccessFailure,
+  verifyUnderReviewsLock,
+  writableLedger,
+} from "./record-write.ts";
 import { selectInvalidates, type SelectTailContext } from "./select-tail.ts";
 import { conflictDefer, deferNow, lockBudget, mustSurface, type RoutingEnv } from "./types.ts";
 
@@ -68,7 +76,14 @@ function write(
     capMarks: pick.capMarks,
     scopeShadowed: call.range?.scopeShadowed === true,
   };
-  const gatesIndex = requireNoPendingGate(host.journal, ledger, call.ref, () => named(""));
+  const real = writableLedger(ledger);
+  const gatesIndex = requireNoPendingGate(
+    host.journal,
+    ledger,
+    call.ref,
+    () => named(""),
+    real + ".gates.json",
+  );
   const row =
     runId === undefined
       ? floorRow(call, stamp)
@@ -92,7 +107,7 @@ function write(
   };
   const action = runId === undefined ? pick.action : boundAction(pick.action, runId, call);
   const written = append(target, row, runId);
-  if (!written.ok) return { action: "restore ledger access and rerun select", failed: true };
+  if (!written.ok) return { action: RESTORE_LEDGER, failed: true };
   return recordedOutcome(action, written.gateWarning);
 }
 
@@ -108,6 +123,7 @@ export function lockCapHold(host: SelectHost, env: RoutingEnv): void {
     verifyUnderReviewsLock(ledgerOf(host), host.journal, lockBudget(env));
   } catch (error) {
     if (mustSurface(error)) throw error;
+    if (ledgerAccessFailed(error)) finishLedgerFailure();
     deferNow("the holds need Python");
   }
 }
@@ -124,6 +140,7 @@ export function recordSelection(
     return write(call, host, pick, env, context);
   } catch (error) {
     if (mustSurface(error)) throw error;
+    if (error instanceof SelectLedgerAccessFailure) return { action: RESTORE_LEDGER, failed: true };
     return deferNow(error instanceof Error ? error.message : "the record needs Python");
   }
 }

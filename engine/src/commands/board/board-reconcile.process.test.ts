@@ -189,6 +189,35 @@ if (q.includes("issueOrPullRequest")) {
   assert.equal(res.tsCache, res.pyCache);
 });
 
+void test("publish preflights escaped decision metadata before a reconciliation lock", () => {
+  const text = plan("acme/widgets", [row("a", "pending", "#1")])
+    .replace("Updated |", "Decisions |")
+    .replace("#1 | no |  |", '#1 | no | [{"at":"now","text":"ok","meta":"\\ud800"}] |');
+  const res = runPair(["--reconcile", "--publish", "out.json", "--now", NOW], {
+    assets: "version: 1\n",
+    plans: { "a.md": text },
+    gh: ghStub("process.exit(1);"),
+  });
+  assert.deepEqual(res.tsRes, { status: "defer", reason: "decision entry needs Python" });
+  assert.equal(res.tsCache, undefined);
+  assert.equal(res.tsLockExists, false);
+});
+
+void test("reconcile reads a Unicode-padded repository before caching issue flow", () => {
+  const res = runPair(["--reconcile", "--now", NOW], {
+    assets: "version: 1\n",
+    plans: { "a.md": plan("acme/widgets\u00a0", [row("a", "pending", "#1")]) },
+    gh: ghStub("process.exit(1);"),
+  });
+  assert.equal(res.tsRes.status, "handled");
+  assert.equal(
+    res.tsRes.stdout.replaceAll(res.tsHome, "<HOME>"),
+    res.pyRes.stdout.replaceAll(res.pyHome, "<HOME>"),
+  );
+  assert.ok(res.tsRes.stdout.includes("issue flow github.com/acme/widgets"));
+  assert.equal(res.tsCache, res.pyCache);
+});
+
 void test("board --reconcile refuses invalid --forge-repo with exact Python parity", () => {
   const res = runPair(["--reconcile", "--forge-repo", "not a repo", "--now", NOW], {
     assets: "version: 1\n",

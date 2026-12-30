@@ -299,7 +299,8 @@ void test("the preamble prints the round, families, range, resolved findings and
     "review families: anthropic -> openai; run r1",
   );
   assert.throws(() => report({}, { resolves: [1] }), PythonRaises);
-  assert.throws(() => report({}, { resolves: { r0: 1 } }), Defer);
+  assert.equal(report({}, { resolves: { r0: 1, r1: 2 } }).lines[3], "resolved findings: r0, r1");
+  assert.throws(() => report({}, { resolves: 1 }), PythonRaises);
 });
 
 void test("a clean red round warns unless the preference is off, and quotes the forge state", () => {
@@ -341,10 +342,13 @@ void test("the projection advisories print before the action", () => {
   ]);
 });
 
-void test("finding counts Python would print as bools, or classes it would not list, defer", () => {
+void test("finding counts retain their types and mapping membership checks keys", () => {
   assert.throws(() => report({}, { finding_classes: { "follow-up": true } }), Defer);
   const named = { ...OPTIONS, after_cap_nonblocking: { "accepted-risk": 1 } };
-  assert.throws(() => report({ options: named }, { finding_classes: { "follow-up": 1 } }), Defer);
+  assert.deepEqual(
+    report({ options: named }, { finding_classes: { "follow-up": 1 } }),
+    report({}, { finding_classes: { "follow-up": 1 } }),
+  );
   assert.throws(() => report({}, { finding_classes: { "accepted-risk": null } }), Defer);
   assert.throws(() => report({}, { finding_classes: ["follow-up"] }), PythonRaises);
   const text = { ...OPTIONS, after_cap_nonblocking: "accepted-risk" };

@@ -126,7 +126,7 @@ void test("publish --mine --ack-version leaves owner state untouched when publis
       .replaceAll('"', "");
     assert.ok(version !== undefined && version !== "");
     const now = "2026-03-04T05:06:07+00:00";
-    const dec = JSON.stringify([{ at: "2026-03-04T00:00:00Z", text: "yes", question: "other?" }]);
+    const dec = "[NaN]";
     const pf = join(pdir, "p.md");
     writeFileSync(
       pf,
@@ -173,7 +173,7 @@ void test("publish --mine --ack-version leaves owner state untouched when publis
       },
     );
     assert.equal(result.status, "defer");
-    assert.equal(result.reason, "board JSON decision history needs Python");
+    assert.equal(result.reason, "decision cell needs Python");
     assert.equal(existsSync(out), false);
     assert.deepEqual(readdirSync(pdir).sort(), ["p.md"]);
   } finally {

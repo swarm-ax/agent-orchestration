@@ -1,11 +1,19 @@
 // _selection_owner_answer runs before the review cap. Even an older decision
 // can add a note, so leave any matching history to Python.
 import { watchPlansDir } from "../commands-dispatch/host-watch.ts";
-import { cellOf, extraColumns } from "../commands/plans/item-meta.ts";
+import { cellOf, extraColumns, ITEM_ID } from "../commands/plans/item-meta.ts";
 import { decisionKeys, forgeRepo, planRepo } from "../commands/plans/plan-fields.ts";
 import { requireDecisionText, scanPlanText, type Plan } from "../commands/plans/plan-file.ts";
 import { validPrefixes } from "../commands/plans/state-prefixes.ts";
-import { isClosed, itemsLayout, OWNER, type Row, stateKind } from "../commands/plans/table.ts";
+import {
+  isClosed,
+  itemsLayout,
+  OWNER,
+  type Layout,
+  type Row,
+  stateKind,
+  unescape,
+} from "../commands/plans/table.ts";
 import { preference } from "../core/assets.ts";
 import { defaultStatePrefixes, fold, type StatePrefixes } from "../plan-catalog/states.ts";
 import type { SelectHost } from "./select-host.ts";
@@ -38,6 +46,30 @@ function asksOwner(row: Row, options: Options): boolean {
   );
 }
 
+// Python assigns IDs to every legacy row, including narrow rows, before counting duplicates.
+function legacyIds(layout: Layout): Map<Row, string> {
+  const fields = layout.rows.map((row) => {
+    const label = cellOf(row, layout.columns, "item") || unescape(row.cells[0] ?? "");
+    const what = cellOf(row, layout.columns, "what");
+    return { row, key: what ? label : "" };
+  });
+  const reserved = new Set(fields.map(({ key }) => key).filter((key) => ITEM_ID.test(key)));
+  const ids = new Map<Row, string>();
+  for (const { row, key } of fields) {
+    // Generated IDs are unique and avoid all reserved IDs; only equality matters here.
+    ids.set(row, reserved.has(key) ? key : `\0${row.line}`);
+  }
+  return ids;
+}
+
+function uniqueRows(layout: Layout): Row[] {
+  const legacy = layout.columns.has("id") ? undefined : legacyIds(layout);
+  const id = (row: Row): string => legacy?.get(row) ?? row.id;
+  const counts = new Map<string, number>();
+  for (const row of layout.rows) counts.set(id(row), (counts.get(id(row)) ?? 0) + 1);
+  return layout.rows.filter((row) => row.wide && counts.get(id(row)) === 1);
+}
+
 function entries(text: string, options: Options, literal: string | undefined): Entry[] {
   if (literal !== undefined && !mayContain(text, literal)) return [];
   const plan = scanPlanText(text, literal !== undefined);
@@ -47,11 +79,8 @@ function entries(text: string, options: Options, literal: string | undefined): E
   const repo = literal === undefined ? planRepo(plan, options.repo) : undefined;
   const extra = extraColumns(layout);
   const closed = isClosed(plan);
-  const ids = new Map<string, number>();
-  for (const row of layout.rows) ids.set(row.id, (ids.get(row.id) ?? 0) + 1);
   const result: Entry[] = [];
-  for (const row of layout.rows) {
-    if (!row.wide || (layout.columns.has("id") && ids.get(row.id) !== 1)) continue;
+  for (const row of uniqueRows(layout)) {
     const ref = cellOf(row, layout.columns, "ref");
     if (literal !== undefined) {
       if (ref !== literal) continue;
@@ -63,8 +92,6 @@ function entries(text: string, options: Options, literal: string | undefined): E
     if (!asks && !history) continue;
     const keys = decisionKeys(ref, repo, options.batch);
     if (keys.size === 0) continue;
-    // Without explicit IDs Python may assign the same legacy key twice.
-    if (!layout.columns.has("id")) deferNow("a plan that names this ref needs Python");
     result.push({ keys, asks, history });
   }
   return result;

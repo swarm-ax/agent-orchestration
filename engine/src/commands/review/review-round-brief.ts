@@ -2,10 +2,12 @@
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 
+import { pyRepr } from "../../core/entry.ts";
 import {
   faithfulGit,
   gatherTarget,
   gitFix,
+  orchCommand,
   type Json,
   type Target,
   type TipPolicy,
@@ -13,7 +15,6 @@ import {
 import { handled, type CommandResult } from "../shared/result.ts";
 import * as rev from "./entry.ts";
 import { defer, isSet, named, nowIso, type Row } from "./node-round-helpers.ts";
-import type { Git } from "./refs.ts";
 import { expandUser } from "./report-text.ts";
 import { preference, pythonRegex } from "./round-adapters.ts";
 import { admitRound, type Admission } from "./round-admission.ts";
@@ -100,26 +101,35 @@ function suiteSetting(admission: Admission, target: Target, local: boolean): boo
   return (configured ?? preference(assets.map, "review.reviewer_runs_ci_suites")) === true;
 }
 
-function candidateRange(git: Git, base: string | undefined, head: string) {
-  if (!rev.isCommitSha(head) || base === undefined || base === "HEAD")
-    return defer("brief candidate needs an explicit commit base and tree head");
+function candidateTree(git: rev.Git, head: string): boolean {
+  if (!rev.isCommitSha(head)) return false;
   const type = git(["cat-file", "-t", head]);
-  if (type.code !== 0 || type.text !== "tree\n") return defer("brief head is unavailable");
-  const commit = rev.reviewCommit(git, base);
-  if (commit === undefined) return defer("brief candidate base is unavailable");
-  return [commit, head] as const;
+  return type.code === 0 && type.text === "tree\n";
 }
 
 function briefOutput(
   a: Row,
-  checkout: { repo: string; repoDir: string; ref: string; git: Git },
+  checkout: { repo: string; repoDir: string; ref: string; git: rev.Git },
   rerun: boolean,
 ): { code: number; lines: string[] } {
   const { repo, repoDir, ref, git } = checkout;
   const revision = named(a.head) ?? "HEAD";
   const base = named(a.base);
   const head = rev.reviewCommit(git, revision);
-  if (head !== undefined && base !== undefined) {
+  const tree = head === undefined && candidateTree(git, revision.toLowerCase());
+  const commit = tree && base !== "HEAD" ? rev.reviewCommit(git, base) : undefined;
+  const retryBrief = (args: string[]) =>
+    orchCommand(
+      a,
+      "review-round",
+      ["--brief", "--ref", ref, ...args],
+      ["repo", "repo_dir", "assets"],
+    );
+  if (tree && commit === undefined) {
+    const retry = retryBrief(["--head", revision]);
+    return { code: 1, lines: [`action: pass the merge base with ${retry} --base "$REVIEW_BASE"`] };
+  }
+  if (!tree && base !== undefined) {
     const label = rev.reviewCheckoutRef(git, ref);
     const retry = rev.reviewFixCommand(a, {
       repo,
@@ -136,19 +146,26 @@ function briefOutput(
       lines: [`action: --brief cannot record a review for ${label}; run ${retry}`],
     };
   }
-  const candidate =
-    head === undefined ? candidateRange(git, base, revision.toLowerCase()) : undefined;
+  if (head === undefined && !tree) {
+    const retry = retryBrief([]);
+    return {
+      code: 1,
+      lines: [
+        `action: review head ${pyRepr(revision)} is unavailable; run ${retry} --head "$REVIEW_HEAD"`,
+      ],
+    };
+  }
   const lines = [
     `review head: ${head ?? revision.toLowerCase()}`,
     `reviewer_runs_ci_suites: ${rerun}`,
     ...rev.reviewReportContract(),
   ];
-  if (candidate !== undefined) {
+  if (commit !== undefined) {
     const diff = gitFix(repoDir, [
       "--no-replace-objects",
       "diff",
-      candidate[0],
-      candidate[1],
+      commit,
+      revision.toLowerCase(),
       "--no-ext-diff",
       "--no-textconv",
       "--ignore-submodules=none",
@@ -175,9 +192,8 @@ export function runReviewRoundBrief(
     return defer("brief is not ported for these flags");
   const repoDir = named(a.repo_dir);
   const directory = expandUser(repoDir ?? ctx.cwd, ctx.env.HOME);
-  if (a.repo_dir === "" || directory.split("/").includes("..") || a.head === "")
+  if (a.repo_dir === "" || directory.split("/").includes(".."))
     return defer("brief checkout or head needs Python");
-  if (a.base === "") return defer("empty brief base needs Python");
   // Simple local labels cannot name a forge item. The admission reader verifies their identity.
   const ref = named(a.ref);
   if (ref === undefined || !LOCAL.test(ref)) return defer("brief ref requires Python");

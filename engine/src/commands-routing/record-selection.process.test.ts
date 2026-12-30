@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
   appendFileSync,
+  chmodSync,
   copyFileSync,
   cpSync,
   existsSync,
@@ -13,6 +14,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -323,6 +325,41 @@ const PICK: RecordedPick = {
   quotaReasonMask: new Map(),
   action: "dispatch reviewer",
 };
+
+void test("a checkout ENOENT during recording stays a defer", (t) => {
+  const box = sandbox({ name: "checkout disappeared" });
+  try {
+    const host = loadSelectHost(box.env);
+    const native = realpathSync.native;
+    t.mock.method(realpathSync, "native", (path: string) => {
+      if (path === box.env.cwd)
+        throw Object.assign(new Error("checkout disappeared"), { code: "ENOENT" });
+      return native(path);
+    });
+    const args = { ...BASE, repoDir: box.env.cwd, runId: "run-1" };
+    const result = guarded(() => handled(0, [recordSelection(args, host, PICK, box.env).action]));
+    assert.deepEqual(result, { kind: "defer", reason: "checkout disappeared" });
+  } finally {
+    rmSync(box.root, { recursive: true, force: true });
+  }
+});
+
+void test("a ledger access failure is reported before opening any lock", () => {
+  const box = sandbox({ name: "inaccessible ledger" });
+  try {
+    const host = loadSelectHost(box.env);
+    const ledger = host.ledger;
+    // Administrators can write through chmod. A regular file cannot be a directory on any platform.
+    if (process.getuid?.() === 0 || process.platform === "win32") host.ledger += "/ledger.jsonl";
+    else chmodSync(ledger, 0o400);
+    const result = recordSelection({ ...BASE, runId: "run-1" }, host, PICK, box.env);
+    assert.deepEqual(result, { action: "restore ledger access and rerun select", failed: true });
+    assert.ok(!existsSync(ledger + ".reviews.lock.sqlite"));
+    assert.ok(!existsSync(ledger + ".write.lock.sqlite"));
+  } finally {
+    rmSync(box.root, { recursive: true, force: true });
+  }
+});
 
 const TAKEN = JSON.stringify({ ts: "2026-01-01T00:00:00+00:00", event: "select", run_id: "run-1" });
 

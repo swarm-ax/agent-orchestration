@@ -69,8 +69,13 @@ const deferred = (input: Finish): unknown[][] => {
 };
 
 void test("a report that defers after the round, families and range lines prints nothing", () => {
-  // `resolves` that is not a list defers on the resolved line.
-  assert.deepEqual(deferred(finish({ resolves: 1 })), []);
+  const events: unknown[][] = [];
+  const input = finish({}, { ci: { lines: [], failed: ["lint"], fixes: [] } });
+  const fixRetry = () => {
+    throw new Defer("retry unavailable");
+  };
+  assert.throws(() => finishRecording(input, { ...port(events), fixRetry }), Defer);
+  assert.deepEqual(events, []);
 });
 
 void test("a cap report that defers after the cap and redesign lines prints nothing", () => {
@@ -84,9 +89,9 @@ void test("a cap report that defers after the cap and redesign lines prints noth
 const NONBLOCKING = { finding_classes: { "follow-up": 2, "accepted-risk": 1 } };
 
 void test("a report that defers after the observed decision makes no gate call", () => {
-  // `after_cap_nonblocking` is read after the decision is observed.
-  const unread = { options: { ...OPTIONS, after_cap_nonblocking: 5 } };
-  assert.deepEqual(deferred(finish(NONBLOCKING, unread)), []);
+  // The disposition tallies counts after observe and before passed.
+  const unread = finish({ finding_classes: { "follow-up": true } });
+  assert.deepEqual(deferred(unread), []);
 });
 
 void test("a report that defers after the gate passed makes no gate call", () => {

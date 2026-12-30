@@ -5,7 +5,6 @@ import type { AssetsView } from "../../host/types.ts";
 import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { blake2b8Hex } from "./blake2b8.ts";
 import { reviewAdvisories } from "./board-advisories.ts";
-import type { Asked } from "./board-answers.ts";
 import {
   DEFAULT_LIMIT,
   isBoardLanguage,
@@ -13,6 +12,12 @@ import {
   readJsonOptions,
   type BoardJsonOptions,
 } from "./board-json-args.ts";
+import {
+  BoardFloatError,
+  boardItem,
+  boardJsonOutput,
+  decisionHistory,
+} from "./board-json-output.ts";
 import type { BoardProjection, BoardStatus } from "./board-view.ts";
 import { plansEntries, safePath, type BoardEnv } from "./sandbox.ts";
 
@@ -178,7 +183,6 @@ function renderPlanPage(
   return handled(0, [prefix + rows.join(",") + tail]);
 }
 
-type Row = BoardStatus["rows"][number];
 type Data = {
   plans_dir: string;
   skipped: number;
@@ -199,88 +203,43 @@ export function boardPageLanguage(env: BoardEnv, assets: AssetsView | undefined)
   return typeof language === "string" && isBoardLanguage(language) ? language : "en";
 }
 
-function boardItemFields(
-  view: BoardStatus,
-  row: Row,
-  asked: Asked | undefined,
-): Record<string, unknown> {
+export function withBoardJsonErrors(run: () => SelectionResult): SelectionResult {
+  try {
+    return run();
+  } catch (error) {
+    if (!(error instanceof BoardFloatError)) throw error;
+    const failure = makeEnvelope({}, `action: ${error.message}`, [], false, null, 1);
+    return handled(1, [JSON.stringify(failure)]);
+  }
+}
+
+function preflightItem(
+  json: boolean,
+  view: Pick<BoardStatus, "plan">,
+  row: BoardStatus["rows"][number],
+): void {
   const held = view.plan.held.has(row.id);
   const hold = held ? view.plan.holds[0] : undefined;
   if (held && (view.plan.holds.length !== 1 || hold === undefined))
     deferNow("board JSON item hold scope needs Python");
-  if (row.decisions !== "") deferNow("board JSON decision history needs Python");
-  const { harnesses } = row;
-  return {
-    item: row.item,
-    title: row.item,
-    id: row.id,
-    state: row.state,
-    ref: row.ref,
-    decision: row.decision,
-    note: row.note ?? "",
-    after: row.after,
-    effective_state: row.state,
-    group: row.group,
-    lagging: false,
-    readiness: held ? "blocked" : row.readiness,
-    blockers: row.blockers,
-    threads: row.threads,
-    needs_owner: asked?.reuse === undefined ? row.needs : false,
-    updated_at: row.updated === "" ? null : row.updated,
-    ...(Object.keys(harnesses).length === 0 ? {} : { thread_harnesses: harnesses }),
-    ...(hold === undefined ? {} : { hold }),
-    ...(asked === undefined
-      ? {}
-      : {
-          plan_path: view.path,
-          decision_plans: [{ plan: view.plan, row }, ...asked.peers]
-            .filter((peer) => !peer.plan.closed)
-            .map((peer) => ({
-              plan: peer.plan.slug,
-              item: peer.row.id,
-              ...(peer.plan.owner === null ? {} : { owner: peer.plan.owner }),
-            })),
-          ...(asked.reuse === undefined ? {} : { reuse_decision: asked.reuse }),
-          ...(asked.earlier === undefined ? {} : { earlier_decision: asked.earlier }),
-        }),
-  };
+  const history = decisionHistory(row);
+  if (json && history.length > 0) boardJsonOutput(history);
 }
 
-export function boardItem(
-  view: BoardStatus,
-  row: Row,
-  asked: Asked | undefined,
-): Record<string, unknown> {
-  if (Object.keys(row.harnesses).some((key) => String(Number(key)) === key))
-    deferNow("board JSON thread order needs Python");
-  return boardItemFields(view, row, asked);
-}
-
-function harnessesJson(row: Row): string {
-  const seen = new Set<string>();
-  const pairs: string[] = [];
-  for (const tid of row.threads) {
-    if (seen.has(tid) || !Object.hasOwn(row.harnesses, tid)) continue;
-    seen.add(tid);
-    pairs.push(`${JSON.stringify(tid)}:${JSON.stringify(row.harnesses[tid])}`);
+/** Validate every exported row on the read-only snapshot, before reconciliation,
+ * nudge claims or owner delivery can acquire locks or persist state. */
+export function preflightBoardItems(
+  plans: readonly BoardStatus["plan"][],
+  json: boolean,
+  mine?: string,
+): void {
+  for (const plan of plans) {
+    if (!plan.span || plan.closed || (mine !== undefined && plan.owner !== mine)) continue;
+    for (const row of plan.rows ?? []) preflightItem(json, { plan }, row);
   }
-  return `{${pairs.join(",")}}`;
 }
 
-function serializeItem(view: BoardStatus, row: Row, asked: Asked | undefined): string {
-  const fields = boardItemFields(view, row, asked);
-  if (!Object.keys(row.harnesses).some((key) => String(Number(key)) === key)) {
-    return JSON.stringify(fields);
-  }
-  const parts: string[] = [];
-  for (const [key, value] of Object.entries(fields)) {
-    const encoded = key === "thread_harnesses" ? harnessesJson(row) : JSON.stringify(value);
-    parts.push(`${JSON.stringify(key)}:${encoded}`);
-  }
-  return `{${parts.join(",")}}`;
-}
-
-function planJson(view: BoardStatus, asked: ReadonlyMap<Row, Asked>): string {
+function planJson(view: BoardStatus, asked: BoardProjection["asked"]): string {
   const { plan } = view;
   const updated = new Date(Math.floor(plan.mtime) * 1000).toISOString();
   const year = Number(updated.slice(0, 4));
@@ -302,7 +261,9 @@ function planJson(view: BoardStatus, asked: ReadonlyMap<Row, Asked>): string {
     ...(plan.holds.length === 0 ? {} : { holds: plan.holds }),
     threads: [],
   });
-  const items = view.rows.map((row) => serializeItem(view, row, asked.get(row))).join(",");
+  const items = view.rows
+    .map((row) => boardJsonOutput(boardItem(view, row, asked.get(row))))
+    .join(",");
   const marker = '"threads":[]';
   const splitAt = tail.lastIndexOf(marker);
   const withItems = tail.slice(1, splitAt) + `"items":[${items}],` + tail.slice(splitAt);
