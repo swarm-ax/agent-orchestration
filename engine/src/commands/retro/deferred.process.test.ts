@@ -56,8 +56,8 @@ function py(cwd: string, argv: string[], env: Record<string, string>) {
   return { exitCode: done.status, stdout: done.stdout, stderr: done.stderr };
 }
 
-function runCli(cwd: string, argv: string[], env: Record<string, string>) {
-  const done = spawnSync(process.execPath, [CLI, "retro-check", ...argv], {
+function runCli(cwd: string, argv: string[], env: Record<string, string>, command = "retro-check") {
+  const done = spawnSync(process.execPath, [CLI, command, ...argv], {
     cwd,
     env,
     encoding: "utf8",
@@ -107,9 +107,9 @@ void test("retro refuses unsafe locks and corrupt input with Python disabled", (
       AO_ALLOW_PYTHON: "0",
       AGENT_ORCHESTRATION_ASSETS: assetsPath,
     });
-    const check = (argv: string[], error: string): void => {
+    const check = (argv: string[], error: string, command?: string): void => {
       const before = readdirSync(cfg).sort();
-      const outcome = runCli(box, argv, env);
+      const outcome = runCli(box, argv, env, command);
       assert.equal(outcome.exitCode, 1, JSON.stringify(outcome));
       assert.ok(outcome.stdout.split("\n").includes(error), JSON.stringify(outcome));
       assert.ok(outcome.stdout.split("\n").some((line) => line.startsWith("action: ")));
@@ -127,6 +127,7 @@ void test("retro refuses unsafe locks and corrupt input with Python disabled", (
       "error: unsupported ledger JSON value",
     );
     assert.equal(readFileSync(ledger, "utf8"), '{"v":NaN}\n');
+    check(["--event", "retro", "--repo", "demo"], "error: retro without --phase or --claim", "log");
   });
 });
 

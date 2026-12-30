@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, statSync } from "node:fs";
+import { closeSync, readFileSync, statSync } from "node:fs";
 
 import { validSignature } from "../../backlog/distinct.ts";
 import { deferNow, refuse, type RetroEnv } from "../../commands-retro/types.ts";
@@ -13,10 +13,11 @@ import {
   type YamlValue,
 } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { openSegment } from "../ledger/reader.ts";
 import { selectedPolicy } from "../review/round-policy.ts";
 import { checkoutRoot } from "../selection/io.ts";
 import { absPath } from "../shared/paths.ts";
-import { isAbsent, realPathOf } from "../shared/sandbox.ts";
+import { realPathOf } from "../shared/sandbox.ts";
 
 export const PLAIN_REPO = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z`);
 
@@ -134,14 +135,18 @@ function rejectBlockedAssetKeys(
   }
 }
 
-function decodeAssetsUtf8(assetsPath: string): string {
+function decodeAssetsUtf8(assetsPath: string): string | undefined {
+  const file = openSegment(assetsPath, () => refuseAssets("assets is not a readable regular file"));
+  if (file === undefined) return undefined;
   try {
-    const bytes = readFileSync(assetsPath);
+    const bytes = readFileSync(file.fd);
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch (error) {
     refuseAssets(
       error instanceof TypeError ? "assets YAML is not valid UTF-8" : "cannot read assets.yaml",
     );
+  } finally {
+    closeSync(file.fd);
   }
 }
 
@@ -177,9 +182,8 @@ export function requirePlainAssets(
   repo: string,
   allowPreferencesRetro = false,
 ): void {
-  if (isAbsent(assetsPath)) return;
-  if (!lstatSync(assetsPath).isFile()) refuseAssets("assets is not a regular file");
   const text = decodeAssetsUtf8(assetsPath);
+  if (text === undefined) return;
   if (hasStrayFlowBracket(text)) refuseAssets("assets YAML has unbalanced flow brackets");
   let parsed: YamlValue;
   const discarded = { found: false };
