@@ -1,0 +1,162 @@
+import assert from "node:assert/strict";
+import childProcess, { spawnSync } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+
+import { callerIso, callerOffset } from "./caller-zone.ts";
+import { deferralReason } from "./result.ts";
+
+const PATH = "/usr/bin:/bin";
+// Python under each zone: the offset of every instant, or the whole time as isoformat prints it.
+const ORACLE = `
+import json, os, sys, time
+from datetime import datetime, timezone
+zones, instants = json.load(sys.stdin)
+if zones is None:
+    found = os.walk("/usr/share/zoneinfo")
+    zones = [os.path.relpath(os.path.join(d, f), "/usr/share/zoneinfo") for d, _, fs in found for f in fs
+             if not d.startswith(("/usr/share/zoneinfo/right", "/usr/share/zoneinfo/posix"))
+             and open(os.path.join(d, f), "rb").read(4) == b"TZif"]
+out = []
+for zone in zones:
+    os.environ.pop("TZ", None)
+    if zone is not None: os.environ["TZ"] = zone
+    time.tzset()
+    out.append([zone, [datetime.fromtimestamp(s, timezone.utc).astimezone().isoformat() for s in instants]])
+print(json.dumps(out))
+`;
+
+type Answers = [string | null, string[]][];
+
+function python(zones: (string | null)[] | null, instants: number[], env = {}): Answers {
+  const result = spawnSync("python3", ["-I", "-c", ORACLE], {
+    input: JSON.stringify([zones, instants]),
+    env: { PATH, ...env },
+    encoding: "utf8",
+    maxBuffer: 64 << 20,
+    timeout: 60_000,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout) as Answers;
+}
+
+/** This process must not share the caller's zone, or the engine reads its own clock. */
+function ownZone(t: TestContext): void {
+  const prior = process.env.TZ;
+  process.env.TZ = "Asia/Tokyo";
+  t.after(() => {
+    if (prior === undefined) delete process.env.TZ;
+    else process.env.TZ = prior;
+  });
+}
+
+function spyDate(t: TestContext) {
+  const spy = t.mock.method(childProcess, "spawnSync");
+  syncBuiltinESMExports();
+  t.after(() => {
+    spy.mock.restore();
+    syncBuiltinESMExports();
+  });
+  return spy.mock;
+}
+
+const at = (iso: string): number => Date.parse(iso) / 1000;
+const envOf = (zone: string | null) => (zone === null ? { PATH } : { PATH, TZ: zone });
+
+function compare(answers: Answers, instants: number[], extra = {}): void {
+  for (const [zone, expected] of answers)
+    assert.deepEqual(
+      instants.map((s) => callerIso({ ...envOf(zone), ...extra }, new Date(s * 1000))),
+      expected,
+      `TZ=${String(zone)}`,
+    );
+}
+
+await test("common zones match Python without an external command", (t) => {
+  ownZone(t);
+  const instants = [
+    at("2026-01-15T12:00:00Z"),
+    at("2026-07-15T12:00:00Z"),
+    // The last and first second around each New York change.
+    at("2026-03-08T06:59:59Z"),
+    at("2026-03-08T07:00:00Z"),
+    at("2026-11-01T05:59:59Z"),
+    at("2026-11-01T06:00:00Z"),
+    at("2026-12-31T23:59:59Z"),
+    at("2045-07-15T12:00:00Z"),
+  ];
+  const zones = [
+    null,
+    "",
+    "UTC",
+    "Etc/GMT+7",
+    "America/New_York",
+    "Asia/Kolkata",
+    "EST5EDT",
+    "AST4",
+    "AST+04:30",
+    "<+0330>-3:30",
+    "EST5EDT,M3.2.0,M11.1.0",
+    "EST5EDT4,M3.2.0/2,M11.1.0/2:00:00",
+    "AEST-10AEDT,M10.1.0,M4.1.0/3",
+    "<-02>2<-01>,M3.5.0/-1,M10.5.0/0",
+    "America",
+    "Invalid/Zone",
+  ];
+  const answers = python(zones, instants);
+  const spy = spyDate(t);
+  compare(answers, instants);
+  assert.equal(spy.callCount(), 0);
+});
+
+await test("every installed zone matches Python around its changes and after its table", (t) => {
+  ownZone(t);
+  const instants: number[] = [];
+  for (const year of [2026, 2027, 2050])
+    for (let day = 0; day < 365; day += 13) instants.push(Date.UTC(year, 0, 1 + day, 1) / 1000);
+  const answers = python(null, instants);
+  assert.ok(answers.length > 300);
+  const spy = spyDate(t);
+  compare(answers, instants);
+  assert.equal(spy.callCount(), 0);
+});
+
+await test("zones only libc can read use date from PATH", (t) => {
+  ownZone(t);
+  const dir = mkdtempSync(join(tmpdir(), "caller-zone-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "Custom"));
+  cpSync("/usr/share/zoneinfo/Asia/Kolkata", join(dir, "Custom/Zone"), { dereference: true });
+  const instants = [at("2026-01-15T12:00:00Z"), at("2026-07-15T12:00:00Z")];
+  const inFolder = python(["Custom/Zone"], instants, { TZDIR: dir });
+  const others = python([":America/New_York", "EST5EDT,J60,J300"], instants);
+  const spy = spyDate(t);
+  compare(inFolder, instants, { TZDIR: dir, PATH: "/nonexistent" });
+  compare(others, instants, { PATH: undefined });
+  assert.equal(spy.callCount(), 6);
+  assert.ok(spy.calls.every((call) => call.arguments[0] === "date"));
+});
+
+await test("an offset with seconds or a failed date defers with its reason", (t) => {
+  ownZone(t);
+  const reason = (env: Record<string, string>): string | undefined => {
+    try {
+      callerOffset(env, new Date());
+    } catch (error) {
+      return deferralReason(error);
+    }
+    return undefined;
+  };
+  assert.equal(reason({ TZ: "AAA4:30:15" }), "UTC offset with seconds");
+  const spy = t.mock.method(childProcess, "spawnSync", () => ({ status: null, stdout: "" }));
+  syncBuiltinESMExports();
+  t.after(() => {
+    spy.mock.restore();
+    syncBuiltinESMExports();
+  });
+  assert.equal(reason({ TZ: ":UTC" }), "the time zone needs Python");
+});
