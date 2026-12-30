@@ -1,7 +1,18 @@
-import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import assert from "node:assert/strict";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import test from "node:test";
 
-import { c, runCases, type Box } from "../commands/ledger/harness.process.test.ts";
+import { c, play, runCases, type Box } from "../commands/ledger/harness.process.test.ts";
 import { storeReport } from "../receipt-archive.ts";
 
 const query = (ref: string, mode = "summary", ...flags: string[]): string[] => [
@@ -99,7 +110,10 @@ await runCases([
     },
     env: (box) => ({ ...configured.env(box), T3CODE_THREAD_ID: "t-1" }),
   }),
-  c("handback reads an archived pointer with a different field order", [query("item-1")], {
+]);
+
+await test("handback reads an archived pointer with a different field order", (t) => {
+  const spec = c("reordered receipt pointer", [query("item-1")], {
     ...configured,
     setup: (box) => {
       receipts(box);
@@ -109,5 +123,15 @@ await runCases([
       const { sha256, mode, path } = row.pointer;
       writeFileSync(ledger, JSON.stringify({ ...row, pointer: { sha256, mode, path } }) + "\n");
     },
-  }),
-]);
+  });
+  const dir = mkdtempSync(join(tmpdir(), "receipt-pointer-order-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const answer = play(spec, dir, true);
+  const oracle = play(spec, dir, false);
+  const actual = answer.results[0];
+  const expected = oracle.results[0];
+  assert.equal(actual?.code, 0);
+  assert.equal(expected?.code, 0);
+  assert.deepEqual(JSON.parse(actual.stdout), JSON.parse(expected.stdout));
+  assert.deepEqual(answer.files, oracle.files);
+});

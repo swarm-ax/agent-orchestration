@@ -63,8 +63,9 @@ function pointer(value: unknown): Query["pointer"] | undefined {
     typeof item.mode !== "string"
   )
     return undefined;
-  if (Object.keys(item).length !== 3) rejectInput("receipt pointer has unexpected fields", RESTORE);
-  return item as Query["pointer"];
+  if (Object.keys(value as Row).length !== 3)
+    rejectInput("receipt pointer has unexpected fields", RESTORE);
+  return { path: item.path, mode: item.mode, sha256: item.sha256 };
 }
 
 function summary(
