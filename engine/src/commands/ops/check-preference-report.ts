@@ -35,7 +35,6 @@ const nonblocking: Rule = (v) =>
 const waivers: Rule = (v) => Array.isArray(v) && v.every(validWaiver);
 const prodChanges = oneOf("delegate direct-on-incident ask");
 const bypass = oneOf("off critical high medium low");
-// Python visits these process fields in this order. Null is unset in this part of the report.
 const fields: readonly (readonly [string, Rule, string])[] = [
   ["severity_scale", validScale, "map of P0 through P4 to non-empty one-line definitions"],
   ["select.count_design_blocks", flag, "boolean"],
@@ -153,7 +152,8 @@ function overlayReports(
     if (harnesses === undefined || harnesses === null) return scopes;
     deferNow("harnesses need the full check");
   }
-  for (const [name, overlay] of harnesses) {
+  for (const name of harnesses.keys()) {
+    const overlay = harnesses.get(name);
     if (
       !HARNESS_ID.test(name) ||
       !(overlay instanceof Map) ||

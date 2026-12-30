@@ -39,7 +39,9 @@ export function assetReport(
     scope.delete("retro");
     if (!(value instanceof Map)) continue;
     const remaining = new Map<string, YamlValue>();
-    for (const [key, item] of value) if (!reportedRetroKey(key, retro)) remaining.set(key, item);
+    value.forEach((item, key) => {
+      if (!reportedRetroKey(key, retro)) remaining.set(key, item);
+    });
     scope.set("retro", remaining);
   }
   for (const { copy } of prefs.scopes)
@@ -49,13 +51,14 @@ export function assetReport(
   const action = prefs.read.length
     ? `in ${path}, write preferences.models as a map with avoid: [model-id, ...] using the intended IDs, fix any other reported errors, and rerun`
     : "fix the entries above in catalog.yaml or assets.yaml and rerun check";
-  return {
-    projected: providers.assets,
-    retro,
-    errors: errors.length
-      ? [...checkErrors(errors, full), `error: ${errors.length} problem(s); action: ${action}`]
-      : [],
-  };
+  if (errors.length > 0) {
+    const lines = [
+      ...checkErrors(errors, full),
+      `error: ${errors.length} problem(s); action: ${action}`,
+    ];
+    return { projected: providers.assets, retro, errors: lines };
+  }
+  return { projected: providers.assets, retro, errors };
 }
 
 export function policyWarning(policy: { root: string; source: string } | undefined): string[] {

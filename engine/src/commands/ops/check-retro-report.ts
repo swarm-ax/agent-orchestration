@@ -14,7 +14,6 @@ const KEYS = (
   "default_lane gate_manual_clear_ratio gate_min_resolved max_groups_per_day min_gap_hours " +
   "reservation_hours upstream_auto upstream_new_cap_per_day"
 ).split(" ");
-
 export const reportedRetroKey = (key: string, repair: string[]): boolean =>
   key === "cap_exempt_severity" || (repair.length > 0 && !KEYS.includes(key));
 
@@ -26,7 +25,7 @@ export function checkErrors(errors: readonly string[], full: boolean): string[] 
 function unknownRepair(key: string, scope: string, retro: YamlMap): string {
   const target = "cap_exempt_severity";
   const typo = pythonRegex(String.raw`^cap_exempt_[a-z]{1,20}\Z`).test(key);
-  if (!typo || target.startsWith(key + "_") || closestMatch(key, [target], 0.75) === undefined)
+  if (!typo || closestMatch(key, [target], 0.75) === undefined)
     deferNow("retro key repair needs the full check");
   if (retro.has(target)) deferNow("conflicting retro keys need the full check");
   return `rename unknown key ${pyRepr(key)} to ${pyRepr(target)} under ${scope}`;
@@ -39,18 +38,19 @@ export function retroReport(
   full: boolean,
 ): string[] {
   const scopes = new Map([["preferences", assets]]);
-  for (const [name, overlay] of asMap(assets.get("harnesses")))
-    scopes.set(`harnesses.${name}.preferences`, asMap(overlay));
+  asMap(assets.get("harnesses")).forEach((overlay, name) =>
+    scopes.set(`harnesses.${name}.preferences`, asMap(overlay)),
+  );
   let repair = "";
   let issue = "";
   let typo = "";
-  for (const [name, scope] of scopes) {
+  scopes.forEach((scope, name) => {
     const space = name + ".retro";
     const retro = preference(scope, "retro");
-    if (retro === undefined || retro === null) continue;
+    if (retro === undefined || retro === null) return;
     if (!(retro instanceof Map)) {
       if (repair === "") repair = `write ${space} as a map`;
-      continue;
+      return;
     }
     for (const key of retro.keys()) {
       if (KEYS.includes(key)) continue;
@@ -64,7 +64,7 @@ export function retroReport(
       repair = `set ${field} to one of ${allowed}`;
       issue = `error: ${field}: expected ${allowed}`;
     }
-  }
+  });
   if (typo !== "") repair = typo;
   if (repair === "") return [];
   const lines = typo === "" ? (issue === "" ? [] : [issue]) : checkErrors(errors, full);

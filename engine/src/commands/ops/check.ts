@@ -78,7 +78,6 @@ function reportErrors(assets: Yaml, catalog: Yaml, path: string): string[] {
 }
 
 type CheckReport = { path: string; tzpath: string | undefined };
-
 function checkDiagnostics(
   assets: Yaml,
   checked: Yaml,

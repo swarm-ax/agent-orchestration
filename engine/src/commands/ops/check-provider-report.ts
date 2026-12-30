@@ -8,7 +8,7 @@ export function reprYaml(value: YamlValue): string {
   if (Array.isArray(value)) return `[${value.map(reprYaml).join(", ")}]`;
   if (value instanceof Map) {
     const entries: string[] = [];
-    for (const [key, item] of value) entries.push(`${pyRepr(key)}: ${reprYaml(item)}`);
+    value.forEach((item, key) => entries.push(`${pyRepr(key)}: ${reprYaml(item)}`));
     return `{${entries.join(", ")}}`;
   }
   if (value === null) return "None";
@@ -27,13 +27,13 @@ function removeInvalidPolicy(row: YamlMap, location: string, errors: string[]): 
 }
 
 function groupFields(pool: YamlMap, id: string): string[] {
-  const groups = pool.get("groups") ?? null;
+  const groups = pool.get("groups");
   pool.delete("groups");
-  if (groups === null) return [];
+  if (groups === undefined || groups === null) return [];
   if (!Array.isArray(groups)) return [`assets ${id}: groups must be a list`];
   const values: string[] = [],
     shapes: string[] = [],
-    valid: YamlMap[] = [];
+    valid: YamlValue[] = [];
   for (const raw of groups) {
     const name = raw instanceof Map ? raw.get("name") : undefined;
     if (name === undefined || name === null || name === "") {
@@ -43,7 +43,7 @@ function groupFields(pool: YamlMap, id: string): string[] {
     if (!(raw instanceof Map) || typeof name !== "string")
       deferNow("group name needs the full check");
     const group = new Map<string, YamlValue>();
-    for (const [key, item] of raw) group.set(key, item);
+    raw.forEach((item, key) => group.set(key, item));
     valid.push(group);
     const models = group.get("models");
     if (Array.isArray(models)) {
@@ -71,16 +71,14 @@ export function providerReport(assets: YamlMap, path: string): ProviderReport {
     const id = raw.get("id");
     if (typeof id !== "string") deferNow("provider ID needs the full check");
     const pool = new Map<string, YamlValue>();
-    for (const [key, item] of raw) pool.set(key, item);
+    raw.forEach((item, key) => pool.set(key, item));
     const location = `${path}: providers[${id}]`;
     removeInvalidPolicy(pool, location, errors);
     fields.push(...groupFields(pool, id));
-    const limit = pool.get("tpm_limit");
-    if (
-      limit === null ||
-      (limit !== undefined && (!Number.isInteger(limit) || Number(limit) < 1))
-    ) {
-      if (limit !== null) errors.push(`${location}.tpm_limit: expected a positive integer or null`);
+    const limit = raw.get("tpm_limit");
+    if (limit === null) pool.delete("tpm_limit");
+    else if (limit !== undefined && (!Number.isInteger(limit) || Number(limit) < 1)) {
+      errors.push(`${location}.tpm_limit: expected a positive integer or null`);
       pool.delete("tpm_limit");
     }
     if (PROVIDER_ID.test(id)) {
