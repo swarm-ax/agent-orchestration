@@ -225,6 +225,7 @@ function resolveSelectOffers(
     usageError(
       SELECT,
       "the following arguments are required: --available (or --override P:M@E --reason TEXT)",
+      request.argv,
     );
   const range = reviewRangeFlags(flags);
   const source = { capabilities: false };
