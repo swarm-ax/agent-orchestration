@@ -154,7 +154,7 @@ void test("orchestrator receipt honors a write-deferred journal before creating 
     assert.equal(oracle(b, [...argv, ...auto]).outcome.code, 0);
   }));
 
-function race(b: Box, mutate: () => void): void {
+function race(b: Box, mutate: () => void): string {
   // Seed Python's normal reviews lock so unchanged bytes include the held lock's file.
   const args = [...argv, ...auto];
   assert.equal(oracle(b, args).outcome.code, 0);
@@ -179,14 +179,15 @@ function race(b: Box, mutate: () => void): void {
     { eval: true, workerData: { path: b.ledger + ".reviews.lock.sqlite", state: state.buffer } },
   );
   let armed = false;
-  let changed: ReturnType<typeof tree> | undefined;
+  let changed = false;
+  let reloads = 0;
   const exec = Object.getOwnPropertyDescriptor(DatabaseSync.prototype, "exec")
     ?.value as DatabaseSync["exec"];
   DatabaseSync.prototype.exec = function (sql) {
-    if (armed && changed === undefined && sql.trim().toUpperCase() === "BEGIN IMMEDIATE") {
+    if (armed && !changed && sql.trim().toUpperCase() === "BEGIN IMMEDIATE") {
       assert.throws(() => exec.call(this, sql), { errcode: 5 });
       mutate();
-      changed = tree(b.root);
+      changed = true;
       Atomics.store(state, 0, 2);
       Atomics.notify(state, 0);
       assert.notEqual(Atomics.wait(state, 0, 2, 10_000), "timed-out");
@@ -197,19 +198,22 @@ function race(b: Box, mutate: () => void): void {
   try {
     assert.notEqual(Atomics.wait(state, 0, 0, 10_000), "timed-out");
     assert.equal(Atomics.load(state, 0), 1);
-    assert.deepEqual(
-      runSelect(args, {
-        ...b.env,
-        selectHooks: {
-          beforeLock: () => {
-            armed = true;
-          },
+    const result = runSelect(args, {
+      ...b.env,
+      selectHooks: {
+        beforeLock: () => {
+          armed = true;
         },
-      }),
-      { kind: "defer", reason: "the host changed meanwhile" },
-    );
+        onReload: () => {
+          reloads++;
+        },
+      },
+    });
     assert.ok(changed, "changed the snapshot during reviews lock acquisition");
-    assert.deepEqual(tree(b.root), changed);
+    assert.equal(reloads, 1);
+    assert.equal(result.kind, "handled", JSON.stringify(result));
+    assert.equal(result.exitCode, 0);
+    return result.stdout;
   } finally {
     DatabaseSync.prototype.exec = exec;
     void holder.terminate();
@@ -219,7 +223,10 @@ function race(b: Box, mutate: () => void): void {
 void test("a plan changing at reviews lock acquisition invalidates the orchestrator result", () =>
   fixture((b) => {
     setup(b, [plan("t-1")]);
-    race(b, () => writeFileSync(join(b.root, "home", "plans", "plan-0.md"), plan("t-1", reports)));
+    const native = race(b, () =>
+      writeFileSync(join(b.root, "home", "plans", "plan-0.md"), plan("t-1", reports)),
+    );
+    assert.ok(native.includes("ask coordinator parent"), native);
     const result = oracle(b, [...argv, ...auto]).outcome;
     assert.equal(result.code, 0);
     assert.ok(result.stdout.includes("ask coordinator parent"), result.stdout);
@@ -236,7 +243,8 @@ void test("a ledger change at reviews lock acquisition invalidates the orchestra
       ts: new Date(now - 60_000).toISOString(),
       until: new Date(now + 3_600_000).toISOString(),
     };
-    race(b, () => appendFileSync(b.ledger, jsonLine(cooldown)));
+    const native = race(b, () => appendFileSync(b.ledger, jsonLine(cooldown)));
+    assert.ok(native.includes("launch the orchestrator on claude/"), native);
     const result = oracle(b, [...argv, ...auto]).outcome;
     assert.equal(result.code, 0);
     assert.ok(result.stdout.includes("launch the orchestrator on claude/"), result.stdout);

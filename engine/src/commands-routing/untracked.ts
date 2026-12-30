@@ -5,6 +5,7 @@ import { untrackedQuotaHold } from "./quota-hold.ts";
 import { REPORT_CONTRACT, type Selection } from "./rank.ts";
 import { rankReviewer, type RankCall } from "./reviewer-rank.ts";
 import { loadSelectHost, type SelectHost } from "./select-host.ts";
+import { saveArchiveCache } from "./select-ledger.ts";
 import { rankTracked } from "./tracked-rank.ts";
 import { action, deferNow, finish, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
 
@@ -38,6 +39,7 @@ function untracked(
     if (failOnLow) requireFailOnLowInert(host);
     const result = run(host);
     if (!host.journal.verify()) deferNow("the host changed meanwhile");
+    saveArchiveCache(host.pending, env.env);
     return result;
   } catch (error) {
     if (error instanceof models.Defer) return deferNow(error.message);

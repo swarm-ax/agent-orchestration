@@ -405,10 +405,8 @@ export function loadArchiveSummary(
     if (!before.isFile()) throw new Error("ledger segment is not a plain file");
     const key = buildArchiveKey(fd, before);
     const nowNs = options.nowNs ?? defaultNowNs;
-    const cacheFile =
-      enabled && !isRacyNs(before.mtimeNs, before.ctimeNs, nowNs())
-        ? cachePathForArchive(archivePath, env)
-        : undefined;
+    const target = enabled ? cachePathForArchive(archivePath, env) : undefined;
+    const cacheFile = isRacyNs(before.mtimeNs, before.ctimeNs, nowNs()) ? undefined : target;
     const slot = memoSlot(cacheFile, version, key);
     const held = recall(summaryMemo, slot);
     if (held !== undefined) return { ...held, archivePath, hit: true };
@@ -432,9 +430,7 @@ export function loadArchiveSummary(
     options.afterRead?.();
     const after = fs.fstatSync(fd, { bigint: true });
     const stable =
-      enabled &&
-      cacheFile !== undefined &&
-      !isRacyNs(after.mtimeNs, after.ctimeNs, nowNs()) &&
+      target !== undefined &&
       !hasNegZero(summary.rows) &&
       !hasNegZero(summary.unranked) &&
       statStamp(before) === statStamp(after);
@@ -603,13 +599,14 @@ export function persistArchiveSummaries(
   env: Env = process.env,
   options: Pick<LoadOptions, "nowNs"> = {},
 ): number {
-  const dir = pending.length === 0 ? undefined : ensureCacheDir(env);
-  if (dir === undefined) return 0;
-  const now = (options.nowNs ?? defaultNowNs)();
+  const nowNs = options.nowNs ?? defaultNowNs;
+  let dir: string | undefined;
   let written = 0;
   for (const item of pending) {
     const { mtimeNs, ctimeNs } = item.summary.key;
-    if (isRacyNs(BigInt(mtimeNs), BigInt(ctimeNs), now)) continue;
+    if (isRacyNs(BigInt(mtimeNs), BigInt(ctimeNs), nowNs())) continue;
+    dir ??= ensureCacheDir(env);
+    if (dir === undefined) return written;
     const target = cachePathForArchive(item.archivePath, env);
     if (target !== undefined && writeOneSummary(dir, target, item.summary)) written++;
   }

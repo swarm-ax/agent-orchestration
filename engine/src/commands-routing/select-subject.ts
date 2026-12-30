@@ -159,9 +159,10 @@ export function deferPlanChain(
   }
 }
 
-export function requireNoPlanTransfer(rows: readonly Row[], where: Where): void {
+export function requireNoPlanTransfer(rows: readonly Row[], where: Where): string | undefined {
   const tip = transferTip(where);
   const moves = (row: Row): boolean => row["event"] === "implementation" && row["base"] === tip;
   const mover = tip === undefined ? undefined : rows.find(moves);
   if (mover !== undefined) deferNow(localPlan(PLAN_MOVES, mover["ref"]));
+  return tip;
 }

@@ -104,7 +104,7 @@ function ranked(
   const dispatch = action(
     `dispatch ${dispatchRef(pick)} now; choose the reviewer when its step starts`,
   );
-  host.passed?.();
+  host.passed();
   lines.push(dispatch);
   return handled(0, lines);
 }
