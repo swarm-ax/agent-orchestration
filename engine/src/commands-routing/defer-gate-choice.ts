@@ -7,7 +7,7 @@ import { buildLadder, TIERS } from "./ladder.ts";
 import { dispatchRef, rank, type Context } from "./rank.ts";
 import { rankReviewer } from "./reviewer-rank.ts";
 import { rankImplementer } from "./tracked-rank.ts";
-import { deferNow, type RoutingEnv } from "./types.ts";
+import { action, deferNow, finish, handled, type RoutingEnv } from "./types.ts";
 
 type Decision = { lines: string[]; act: string; queued?: boolean };
 
@@ -18,7 +18,15 @@ function implementerDecision(call: DeferCall, host: DeferHost, env: RoutingEnv):
       host,
       detectHarness(env.env) ?? "",
     );
-  const all = decide(call.pairs) ?? deferNow("no offer meets the tier");
+  const all =
+    decide(call.pairs) ??
+    finish(
+      handled(1, [
+        action(
+          "no eligible offer could be selected; check the available models and catalog, then retry or ask the user",
+        ),
+      ]),
+    );
   // Python compares the offered spelling against canonical cap keys.
   if (
     call.capped.size > 0 &&
@@ -89,7 +97,15 @@ function orchestratorDecision(call: DeferCall, host: DeferHost, env: RoutingEnv)
     return false;
   };
   if (hasResetTie(scan.rows)) deferNow("pool caps need Python");
-  const start = scan.rows[0] ?? deferNow("no offer meets the tier");
+  const start =
+    scan.rows[0] ??
+    finish(
+      handled(1, [
+        action(
+          "no eligible offer could be selected; check the available models and catalog, then retry or ask the user",
+        ),
+      ]),
+    );
   const busy = call.capped.get(models.norm(poolId(start.provider)));
   if (busy === undefined) return buildLadder(call.coordination, floor, scan, env, [], call.ref);
   const freePairs = call.pairs.filter(

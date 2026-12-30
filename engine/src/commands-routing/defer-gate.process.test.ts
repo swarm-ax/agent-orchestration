@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { comparable, observe, tree } from "../slice-router/host-shape/tree.ts";
+import { requestDigest } from "./defer-gate-digest.ts";
 import {
   ASSETS,
   KNOWN,
@@ -25,6 +26,83 @@ import {
 } from "./defer-gate-fixture.process.test.ts";
 
 const FOLLOWUP_ASSETS = `${ASSETS}followups:\n  - kind: resume\n    ref: old-item\n    needs: provider:codex/T3\n    recorded_at: 2026-12-20T00:00:00+00:00\n`;
+
+for (const [name, args, home] of [
+  [
+    "no eligible implementer",
+    [
+      "--ref",
+      "PR-72",
+      "--complexity",
+      "frontier",
+      "--risk",
+      "high",
+      "--available",
+      "claude:claude-haiku-5-5",
+    ],
+    {},
+  ],
+  [
+    "unrated model",
+    ["--ref", "local", ...WORKER, "--available", PAIR_CODEX],
+    {
+      "catalog.local.yaml": LOCAL.replace("local-quartz", "gpt-6-2-sol").replace(
+        "estimated",
+        "unrated",
+      ),
+    },
+  ],
+  [
+    "no eligible capped orchestrator",
+    [
+      "--ref",
+      "PR-72",
+      "--role",
+      "orchestrator",
+      "--coordination",
+      "2",
+      "--available",
+      "claude:claude-haiku-5-5",
+      "--pool-busy",
+      "claude=2",
+    ],
+    {},
+  ],
+] as const)
+  void test(`${name} refuses before writing`, () => {
+    const box = makeSandbox({ home });
+    const before = tree(box.base);
+    const result = runTs(box, [...args, "--now", NOW]);
+    assert.equal(result.kind, "handled");
+    assert.equal(result.exitCode, 1);
+    assert.equal(
+      result.stdout,
+      "action: no eligible offer could be selected; check the available models and catalog, then retry or ask the user\n",
+    );
+    assert.deepEqual(tree(box.base), before);
+  });
+
+void test("digest orders astral keys after BMP keys by Unicode code point", () => {
+  const assets = new Map([
+    [
+      "preferences",
+      new Map([
+        ["𐀀", "astral"],
+        ["", "bmp"],
+      ]),
+    ],
+  ]);
+  const python = spawnSync(
+    "python3",
+    [
+      "-c",
+      `import hashlib,json\nkeys = ${JSON.stringify("role complexity risk coordination available review_discovery implementer ui prefer_family fallback below_tier current phase ladder max_escalations fail_on_low exclude_provider exclude_model no_queue pool_busy pool_cap")}.split()\nx = {'assets': {'preferences': {'𐀀': 'astral', '': 'bmp'}}, 'models': None, 'request': dict.fromkeys(keys)}\nprint(hashlib.sha256(json.dumps(x, sort_keys=True, separators=(',', ':')).encode()).hexdigest())`,
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(python.status, 0, python.stderr);
+  assert.equal(requestDigest(new Map(), assets, new Map(), false), python.stdout.trim());
+});
 
 const cases: (Case & { pythonExits?: readonly number[] })[] = [
   ...["codex=2", "fast=2", "CODEX=3"].map((busy) => ({
@@ -101,18 +179,6 @@ const cases: (Case & { pythonExits?: readonly number[] })[] = [
     ],
     defers: true,
     pythonSays: "queue local",
-  },
-  {
-    name: "local unrated entry cannot be offered in place of the bundled rated one",
-    args: ["--ref", "local", ...WORKER, "--available", PAIR_CODEX],
-    home: {
-      "catalog.local.yaml": LOCAL.replace("local-quartz", "gpt-6-2-sol").replace(
-        "estimated",
-        "unrated",
-      ),
-    },
-    defers: true,
-    pythonSays: "unrated",
   },
   {
     name: "a paused row reached through its alternate ref falls back before writing",
@@ -449,20 +515,6 @@ const cases: (Case & { pythonExits?: readonly number[] })[] = [
     name: "assets with float field defers",
     args: ["--ref", "PR-71", ...WORKER, "--available", KNOWN],
     assets: "version: 1\nproviders:\n  - id: claude\n    status: ok\n    used_percent: 42.5\n",
-    defers: true,
-  },
-  {
-    name: "no candidate meets tier defers",
-    args: [
-      "--ref",
-      "PR-72",
-      "--complexity",
-      "frontier",
-      "--risk",
-      "high",
-      "--available",
-      "claude:claude-haiku-5-5",
-    ],
     defers: true,
   },
   {
