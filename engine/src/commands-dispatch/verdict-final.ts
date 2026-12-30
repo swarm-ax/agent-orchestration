@@ -10,7 +10,7 @@ import { claimedSlot, requireExactTurns } from "./verdict-final-bound.ts";
 import { CAP_FIELDS, correctedCycle, type Source as Assets } from "./verdict-final-cycle.ts";
 import { budgetHistory, type BudgetOptions, capped } from "./verdict-holds.ts";
 import { finalRange, type Slot } from "./verdict-range.ts";
-import { markShadow, type Plan } from "./verdict-rows.ts";
+import { inheritLegacyCapIdentity, markShadow, type Plan } from "./verdict-rows.ts";
 import { requireFreshPull, scanItem, type BoundGuard, type Source } from "./verdict-state.ts";
 
 export { unprovenForeignPull } from "./verdict-foreign.ts";
@@ -47,6 +47,7 @@ function claimRow(
   const claim = new Map<string, PyJson>(
     CAP_FIELDS.filter((key) => last.has(key)).map((key) => [key, last.get(key) as PyJson]),
   );
+  inheritLegacyCapIdentity(claim);
   const bound = {
     cycle,
     selection: slot.selection || null,
@@ -78,7 +79,8 @@ function claimSlot(
   const { rounds, round, other } = scanItem(entries, run, subject, caps, true, prior);
   const { repo, ref } = subject;
   if (once !== undefined) {
-    if (round || other || slot.run === "") deferNow("the correction cycle needs Python");
+    if (round || other || slot.run === "" || caps.some((row) => !row.has("ref_identity")))
+      deferNow("the correction cycle needs Python");
     requireExactTurns(rounds, slot.run);
     const answer = correctedCycle(
       { ...call, once, bound: prior !== undefined, now },

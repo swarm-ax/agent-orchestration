@@ -31,6 +31,7 @@ import {
   selectHistoryRow,
   selectAncestors,
   dispatchSubjectOf,
+  dispatchReviewRow,
   suffixedSubject,
   type Subject,
 } from "./verdict-subject.ts";
@@ -309,12 +310,23 @@ function itemHistory(
   subject: Subject,
   source: Source,
   rounds: PyObject[],
+  caps: PyObject[] | undefined,
   selecting: boolean,
   allowSameOther: boolean,
 ): History {
   if (selecting) return selectionHistory(row, subject, source, rounds);
-  if (!allowSameOther || !legacyLocal(row, subject)) return;
-  if (row.event === "review-round") rounds.push(parsedRow(source));
+  if (!allowSameOther) return;
+  if (legacyLocal(row, subject)) {
+    if (row.event === "review-round") rounds.push(parsedRow(source));
+    return "skip";
+  }
+  if (row.event !== "review-cap" && row.event !== "review-round") return;
+  if (!differs(row, subject)) return;
+  const scope = dispatchReviewRow(row, subject);
+  if (scope === "distinct") return "skip";
+  const review = row.event === "review-round" ? rounds : caps;
+  if (scope !== "same" || review === undefined) return;
+  review.push(parsedRow(source));
   return "skip";
 }
 
@@ -366,7 +378,7 @@ export function scanItem(
       noteElsewhere(advised, row.event, { selecting, passed, doubts });
       continue;
     }
-    const history = itemHistory(row, subject, source, rounds, selecting, allowSameOther);
+    const history = itemHistory(row, subject, source, rounds, caps, selecting, allowSameOther);
     if (history !== undefined) {
       skipped = true;
       doubts.add(history);
