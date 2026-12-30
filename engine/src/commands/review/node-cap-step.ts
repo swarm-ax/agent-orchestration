@@ -281,8 +281,8 @@ export function capIo(t: rev.CapTurn, cwd: string, env: h.Env, admission?: Admis
   const limit = t.options.max_rounds;
   if (
     shadow &&
-    shadow.rounds > 0 &&
-    (shadow.decision || typeof limit !== "number" || shadow.rounds >= limit)
+    (shadow.decision ||
+      (shadow.rounds > 0 && (typeof limit !== "number" || shadow.rounds >= limit)))
   )
     h.defer("unported review history");
   const [al, f] = [io.repoAliases(t.assets.map), io.forge.nodeStateFiles(cwd)];

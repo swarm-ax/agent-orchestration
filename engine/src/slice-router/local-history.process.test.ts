@@ -319,6 +319,8 @@ void test("spent and capped conflicts defer before recording a gate", async (t) 
   ];
   const round = { ...cleanRow(ref, base, head, "one"), result: "findings" };
   for (const rows of [
+    [{ ...round, cap_decision: "final-review" }],
+    [{ ...round, cap_decision: "close-and-redesign" }],
     [round, { ...round, event: "review-cap", decision: "final-review" }],
     [round, { ...round, repo: "other", event: "review-cap", decision: "final-review" }],
     [
@@ -328,7 +330,8 @@ void test("spent and capped conflicts defer before recording a gate", async (t) 
     ],
     [round],
   ]) {
-    if (rows.length === 1) writeFileSync(assets, "preferences: {review: {max_rounds: 1}}\n");
+    if (rows.length === 1 && rows[0] === round)
+      writeFileSync(assets, "preferences: {review: {max_rounds: 1}}\n");
     const seed = rows.map((r) => JSON.stringify(r) + "\n").join("");
     writeFileSync(ledger, seed);
     const py = runPy(args, repo, env);
@@ -469,3 +472,62 @@ void test("repeated PR claims need shadow metadata even without an advisory", as
     assert.equal(readFileSync(tsLedger, "utf8"), seed);
   }
 });
+
+for (const event of ["select", "implementation", "complete", "self-review", "review-cap"]) {
+  void test("numbered history preserves shadow evidence after " + event, async () => {
+    const { cwd, base, head } = makeRepo();
+    const { assets, tsLedger, env } = makeBox();
+    const ref = "PR-7";
+    const cap = event === "review-cap";
+    const prior = {
+      event,
+      ref,
+      repo: "widget",
+      run_id: "prior",
+      base,
+      head,
+      ...(cap
+        ? {
+            decision: "final-review",
+            ref_identity: {
+              version: 1,
+              kind: "local",
+              namespace: "widget",
+              local_id: ref,
+              external: "unverified",
+            },
+          }
+        : { role: "implementer" }),
+    };
+    const seed = JSON.stringify(prior) + "\n";
+    const flags = cap
+      ? ["--cap", "--close-and-redesign"]
+      : ["--run-id", "first", "--result", "findings", "--evidence", "tests:passed"];
+    const args = [
+      "--ref",
+      ref,
+      ...flags,
+      "--base",
+      base,
+      "--head",
+      head,
+      "--assets",
+      assets,
+      "--ledger",
+      tsLedger,
+      "--now",
+      NOW,
+    ];
+    writeFileSync(tsLedger, seed);
+    const py = runPython(cwd, args, env);
+    assert.equal(py.rc, 0, py.stdout);
+    const written = readFileSync(tsLedger, "utf8").slice(seed.length);
+    assert.ok(written.includes('"ref_shadow"'), py.stdout + written);
+    writeFileSync(tsLedger, seed);
+    const ts = await native(["review-round", ...args], cwd, env);
+    assert.equal(ts.exitCode, 1, ts.stdout);
+    assert.equal(ts.stdout, "");
+    assert.ok(ts.stderr.includes("unported review history"), ts.stderr);
+    assert.equal(readFileSync(tsLedger, "utf8"), seed);
+  });
+}
