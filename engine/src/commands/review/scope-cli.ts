@@ -90,7 +90,14 @@ export function runScopeCommand(
   }
   const result =
     routeTask(ns, root, ctx) ?? diffScope(ns, ctx, root, scopeRequest(ns, base, expect), argv);
-  return result.status === "handled" ? { ...result, stdout: warnings + result.stdout } : result;
+  return result.status === "handled"
+    ? {
+        status: "handled",
+        exitCode: result.exitCode,
+        stdout: warnings + result.stdout,
+        stderr: result.stderr,
+      }
+    : result;
 }
 
 function diffScope(
@@ -122,7 +129,12 @@ function diffScope(
       const result = scopeReceipt(ns, ctx, root, git, range, outcome.lines, ["scope", ...argv]);
       // Python prints the receipt before reporting a failed diff.
       return result.status === "handled" && result.exitCode === 0
-        ? { ...result, exitCode: outcome.code }
+        ? {
+            status: "handled",
+            exitCode: outcome.code,
+            stdout: result.stdout,
+            stderr: result.stderr,
+          }
         : result;
     }
     return {
