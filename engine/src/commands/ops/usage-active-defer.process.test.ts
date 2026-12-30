@@ -94,7 +94,7 @@ const deferred: Case[] = [
   no("a ledger past 5000 lines", U(), files({ [LEDGER]: "\n".repeat(5001) })),
   no("a broken row that names the run", U(), files({ [LEDGER]: `{"run_key":"${key}",NaN}\n` })),
   no("a broken row with an escape", U(), files({ [LEDGER]: '{"a":\\u0041,\n' })),
-  ...each(["layout: single", "layout: split", "rotate_bytes: 100", "usage_max_rows: 1"], (line) =>
+  ...each(["layout: single", "layout: split", "rotate_bytes: 100"], (line) =>
     no(`ledger preference ${line}`, U(), files({ [`${CFG}assets.yaml`]: limits(`    ${line}`) })),
   ),
   no("a plans option that is a file", U("--plans-dir", "p"), files({ "work/p": "" })),
@@ -125,16 +125,14 @@ const deferred: Case[] = [
   ...each(["", "2026-12-21T10:00:00", "2026-12-21", "2026-12-21T10:00:00.5Z", "x"], (now) =>
     no(`--now ${JSON.stringify(now)}`, [...ID, "--now", now]),
   ),
-  ...each([["--model", "m"]], (flags) => no(`unsupported ${flags.join(" ")}`, U(...flags))),
   ...each(
     [
-      ["--input", "f"],
       ["--sessions", "d"],
       ["--since", "2026-01-01T00:00:00Z"],
     ],
     (flags) => no(`unsupported ${flags.join(" ")}`, U(...flags)),
   ),
-  ...each([["--catalog", "c"], ["--repo", "."], ["--help"], ["--run", "x"]], (flags) =>
+  ...each([["--repo", "."], ["--help"], ["--run", "x"]], (flags) =>
     no(`unsupported ${flags.join(" ")}`, U(...flags)),
   ),
   ...each([["--map-from", "t3", "x"], ["--idempotency-key", "k"], ["extra"]], (flags) =>
