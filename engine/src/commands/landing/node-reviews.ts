@@ -65,16 +65,9 @@ const LEG_EV = new Set<unknown>([...AUTH_EV, "review-round", "review-cap"]);
 const chainOf = (ev: RevEv) => (Object.keys(ev.chain).length > 0 ? ev.chain : null);
 function matchRange(rc: RC, rows: readonly Row[], allow: boolean) {
   const [bArg, hArg, p] = [ld.optStr(rc.a, "base"), ld.optStr(rc.a, "head"), rc.pol.lp];
+  if (bArg === undefined || !rev.isCommitSha(bArg.toLowerCase())) return defer("non-full --base");
   const [base, head] = [rev.reviewCommit(rc.git, bArg), rev.reviewCommit(rc.git, hArg ?? "HEAD")];
-  if (
-    bArg === undefined ||
-    !rev.isCommitSha(bArg.toLowerCase()) ||
-    base === undefined ||
-    head === undefined
-  )
-    throw new ld.LandingError(
-      "pass full commit SHAs available in this checkout with --base and --head",
-    );
+  if (base === undefined || head === undefined) return defer("unresolvable range");
   if (allow && rows.length === 0) return { reviews: [], head, lines: [], inheritedFindings: [] };
   const badLeg = (r: Row) => r.ref === p.legacyItem?.ref && (r.base !== base || r.head !== head);
   if (p.legacyItem && rows.some(badLeg))
@@ -133,10 +126,9 @@ export function entryCheck(
   cl?: boolean,
   issues: readonly string[] = [],
   later?: (check: () => void) => void,
-  range?: ReturnType<typeof precheckPolicy>,
 ): (r: Row, tail?: boolean) => void {
   const { ref, signal, approvalAssets } = p;
-  const [base, head] = range ?? precheckPolicy(a, { ref, signal, approvalAssets }, git, env, cl);
+  const [base, head] = precheckPolicy(a, { ref, signal, approvalAssets }, git, env, cl);
   const raw = reviewOnlyForgeRef(a, ref);
   const item = raw === undefined ? undefined : ld.parseForgeItem(raw);
   if (item && git !== undefined && f.checkoutForgeRemotes(git, item.repo, ["origin"]).length === 0)
@@ -202,8 +194,7 @@ export const defaultClosing = (
 
 export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
   const [{ lp: p, ledgerPath: lp }, pre, { a, planRef }] = [rc.pol, rc.pre, rc];
-  if (chainAdv(pre.assets) || chainAdv(p.approvalAssets))
-    return pre.gate.hold("review", ld.HOLD + "rerun land-check --plan for chain advice", false, em);
+  if (chainAdv(pre.assets) || chainAdv(p.approvalAssets)) defer("chain_plan advisory");
   const opts = p.options as unknown as p6b.VerificationOptions;
   let snapshot = rc.entries;
   const entries = (strict = true, validate = p.required) =>
@@ -241,9 +232,7 @@ export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
           }
         };
       },
-      checkedRangeDiffs: () => {
-        throw new ld.LandingError("record a full review of the exact landing range");
-      },
+      checkedRangeDiffs: () => defer("range-diff"),
       evidenceProjection: () => p6b.CAP_PROJECTION,
       landingReview: (rows, allow) => {
         if (prepared && (rows.length > 0 || allow)) {
@@ -288,9 +277,7 @@ export function nodeReviewApproval(rc: RC, ev: RevEv, cr: Str, em: Emit): RevApp
   const io2: p7a.ApprovalPorts = {
     ...io1,
     scopeRows: () => scopeRows(p, entries),
-    ledgerAttempt: () => {
-      throw new f.PyValueError("cannot verify the live attestation");
-    },
+    ledgerAttempt: () => defer("live"),
     emit: em,
   };
   const out = p7a.landingReviewApproval(
@@ -322,7 +309,8 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
   const { replay, repoDir, clearing, prepared, assets, li, gate } = pre;
   const [chain, fu] = [chainOf(ev), pre.followups?.plan];
   const tr = rc.chainTracker ?? p9a.createRevalidatedChainState(a);
-  if (clearing || invalidChain(chain))
+  if (clearing) defer("--clear-followup");
+  if (invalidChain(chain))
     return gate.hold("review", ld.HOLD + "verify the review chain and retry", false, em);
   const pf = pre.landingPreflight;
   if (prepared && !pf) return gate.hold("preflight", ld.HOLD + "rerun land-check", false, em);

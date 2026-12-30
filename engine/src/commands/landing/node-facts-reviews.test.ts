@@ -1,8 +1,3 @@
-// Inventory (<= 10 lines):
-// - engine/src/commands/landing/node-facts.ts (170 SLOC): nodeReadJson, nodeCheckoutGit, missingTarget, nodeTargetReader, nodePreflightFacts, nodePolicyFacts.
-// - engine/src/commands/landing/node-reviews.ts (277 SLOC): precheckEntries (Check #62/#65), defaultClosing, nodeReviewEvidence, nodeReviewApproval, nodeApprovedLanding (P8b F1/F2).
-// - engine/src/commands/landing/entry-p9b1.ts (2 SLOC): dedicated P9b1 barrel exporting node-facts and node-reviews.
-// - Total: 449 prod SLOC (<= 450 STRICT), 0 .py edits, 0 edits to shared entry/knip/wire files.
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -380,10 +375,7 @@ void test("Check #62/#65: precheckEntries defers unported rows before any direct
       }) + "\n",
     );
     assert.doesNotThrow(() => precheckEntries(cleanLedger, a, pol));
-    assert.throws(
-      () => precheckEntries(cleanLedger, { ref: "item-1" }, pol),
-      (e: unknown) => e instanceof Error && e.message.includes("full commit SHA"),
-    );
+    assert.throws(() => precheckEntries(cleanLedger, { ref: "item-1" }, pol), Defer);
     assert.deepEqual(readdirSync(cleanSub), ["ledger.jsonl"]);
   });
 });
@@ -442,6 +434,19 @@ void test("nodeReviewEvidence, nodeReviewApproval, and nodeApprovedLanding enfor
         appendMC: () => void (appended += 1),
       },
     );
+    rcF2.pre.clearing = true;
+    assert.throws(
+      () =>
+        nodeApprovedLanding(
+          rcF2,
+          ev as RevEv,
+          app as Exclude<typeof app, number>,
+          [null, null],
+          () => undefined,
+        ),
+      (e: unknown) => e instanceof Defer && e.message === "--clear-followup",
+    );
+    rcF2.pre.clearing = false;
     const protoChain = Object.defineProperty({}, "__proto__", { value: {}, enumerable: true });
     for (const chain of [protoChain, { merges: [123] }]) {
       const lines: string[] = [];

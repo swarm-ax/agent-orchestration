@@ -342,9 +342,7 @@ for (const reason of ["review-cap label", "non-full --base"]) {
       fs.writeFileSync(join(cwd, "AGENTS.md"), "## Orchestration\n- Land: squash merge\n");
       args[args.indexOf("--base") + 1] = "HEAD~1";
     }
-    const result = landCheckCmd(args, { cwd, env });
-    if (reason === "review-cap label") assert.deepEqual(result, { status: "defer", reason });
-    else assert.ok(result.status === "handled" && result.exitCode === 3);
+    assert.deepEqual(landCheckCmd(args, { cwd, env }), { status: "defer", reason });
     const cache = join(dir, ".cache", "agent-orchestration", "ledger-summary");
     assert.equal(fs.existsSync(cache), false);
   });

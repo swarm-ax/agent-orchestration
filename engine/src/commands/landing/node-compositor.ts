@@ -43,7 +43,6 @@ export function nodeCompositorPorts(
   const ghCache: f.RollupCache = {};
   const { exp, apOf, ledgerOf, lockPath } = nf.landingPaths(o, files);
   let snap = nr.governanceSnapshot(activeLedger, o.env);
-  let range: ReturnType<typeof nr.precheckPolicy> | undefined;
   let checkNames: (entries: ReturnType<typeof nr.readLedger>) => void = () => undefined;
   let verifyInputs: () => void = () => undefined;
   let precheckChanges: (() => void) | undefined;
@@ -193,7 +192,7 @@ export function nodeCompositorPorts(
       const [ap, lp] = [apOf(a), ledgerOf(a)];
       const state = ld.optStr(a, "forge_state");
       const flattened = (key: string) => {
-        const value = ld.optStr(a, key)?.toLowerCase() ?? "";
+        const value = ld.optStr(a, key)?.trim().toLowerCase() ?? "";
         return value.startsWith("https:-") || value.startsWith("http:-");
       };
       if (flattened("ref") || flattened("target")) {
@@ -260,13 +259,18 @@ export function nodeCompositorPorts(
         snap.ensureLoaded();
         return snap.entries() ?? [];
       };
-      const admissionArgs = a["plan"] === true ? replay : undefined;
-      const pfO = { a, admissionArgs, repoDir, assets, rawAssets };
-      range = undefined;
+      const pfO = {
+        a,
+        admissionArgs: a["plan"] === true ? replay : undefined,
+        repoDir,
+        assets,
+        rawAssets,
+        targetPolicy: policy,
+        ledgerPath,
+      };
       const ledgerRepos: ld.PolicyFacts["ledgerRepos"] = (ref, _strict, signal) => {
         const git = nf.nodeCheckoutGit(env, repoDir);
-        const checks = { ref, signal, approvalAssets: assets };
-        range = nr.precheckPolicy(a, checks, git, o.env, !prepared);
+        nr.precheckPolicy(a, { ref, signal, approvalAssets: assets }, git, o.env, !prepared);
         const claim = nr.nameClaim(nr.reviewOnlyForgeRef(a, ref)) ?? ref;
         const names = nr.ledgerNames(load(), claim, git, emit);
         checkNames = (entries) => {
@@ -277,20 +281,14 @@ export function nodeCompositorPorts(
         return names;
       };
       const facts: ld.PolicyFacts = {
-        ...nf.nodePolicyFacts(env, { ...pfO, targetPolicy: policy, ledgerPath, entries: load }),
+        ...nf.nodePolicyFacts(env, { ...pfO, entries: load }),
         ledgerRepos,
         legacyItemRefs: () => pre.owners,
       };
       const inputs = { a, assets, rawAssets, policy, adapter, readJson, emit, facts };
       const { invalid, identity: namePolicy } = li.loaded;
       const loaded = { invalid, identity: namePolicy };
-      let res: ReturnType<typeof ld.landingPolicy>;
-      try {
-        res = ld.landingPolicy({ ...li, ...inputs, loaded });
-      } catch (error) {
-        if (!(error instanceof ld.LandingError)) throw error;
-        return nr.stopHold<NodeGate>(a, pre.gate, ld.stop(ld.HOLD + error.message), "review", emit);
-      }
+      const res = ld.landingPolicy({ ...li, ...inputs, loaded });
       if ("rc" in res) {
         if (res.lastReason === "repo-identity" && ld.named(a, "plan_ref"))
           rh.defer("plan transfer ledger identity");
@@ -341,7 +339,7 @@ export function nodeCompositorPorts(
         }
       };
       const issues = pre.prepared?.state.linked_issues ?? [];
-      const check = nr.entryCheck(a, pol.lp, git, o.env, true, issues, later, range);
+      const check = nr.entryCheck(a, pol.lp, git, o.env, true, issues, later);
       const checkSelection = nr.protocolSelectionCheck(pol.lp);
       const checkLegacy = nr.legacyCheck(pol.lp);
       verifyInputs();

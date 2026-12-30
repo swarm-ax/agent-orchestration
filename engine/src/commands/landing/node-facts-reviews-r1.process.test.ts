@@ -441,7 +441,7 @@ void test("F4: nested revalidation inside nodeApprovedLanding writes merges:['NE
   }
 });
 
-void test("F5 & F6 differential: live attestation, unresolvable base, missing --head with prior review, and chain_plan: advisory before locking", () => {
+void test("F5 & F6 differential: live attestation, unresolvable base, missing --head with prior review, and chain_plan: advisory Defer pre-lock", () => {
   const fx = makeFixture("## Orchestration\n- Repo-name: demo\n- Land: squash merge\n");
   try {
     const assetsPath = join(fx.dir, "state/assets-f56.yaml");
@@ -483,7 +483,7 @@ void test("F5 & F6 differential: live attestation, unresolvable base, missing --
       assert.equal(runPy(cli(badBase, assetsPath, fx.head2), fx.repo, fx.env).exitCode, 3);
       assert.throws(
         () => precheckEntries(tsL, { ...aLive, base: badBase }, builtLive.lp, builtLive.git),
-        ld.LandingError,
+        Defer,
       );
     }
 
