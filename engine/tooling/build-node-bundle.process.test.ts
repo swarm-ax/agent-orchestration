@@ -173,6 +173,21 @@ await test("build-node-bundle.ts is byte-reproducible, free of build paths/env, 
   assert.equal(policy.stderr, "");
   assert.match(policy.stdout, /^action: keep context /mu);
 
+  // A deferred command reaches the Python CLI named by the launcher, or the checkout's bridge.
+  const deferred = spawnSync(process.execPath, [movedBundle, "plan", "--help"], {
+    cwd: scratch,
+    encoding: "utf8",
+    env: standaloneEnv,
+  });
+  assert.equal(deferred.status, 97, deferred.stderr);
+  const bridged = spawnSync(process.execPath, [movedBundle, "plan", "--help"], {
+    cwd: scratch,
+    encoding: "utf8",
+    env: { PATH: standaloneEnv.PATH, HOME: homeA, AO_ENGINE: "ts", AO_ENGINE_DIR: engineRoot },
+  });
+  assert.equal(bridged.status, 0, bridged.stderr);
+  assert.match(bridged.stdout, /^usage: orch\.py plan /u);
+
   // F1: daemon-pool respawns with selfEntry() rather than a hardcoded ./cli.ts URL.
   assert.equal(text.includes('new URL("./cli.ts", import.meta.url)'), false);
   assert.match(text, /\bworkerCli = selfEntry\(\);/u);
