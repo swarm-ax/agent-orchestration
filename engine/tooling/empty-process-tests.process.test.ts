@@ -64,3 +64,42 @@ void test("explicit files are checked without git or a candidate base", (t) => {
   writeFileSync(file, 'import test from "node:test"; test("ok", () => {});\n');
   assert.equal(run().status, 0);
 });
+
+void test("recognizes registration and rejects export-only helpers", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "ao-register-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "fixture.process.test.ts");
+  for (const source of [
+    'import { describe, suite } from "node:test"; describe("a", () => {}); suite("b", () => {});',
+    'import { runCases } from "./harness.ts"; await runCases([]);',
+  ]) {
+    writeFileSync(file, source);
+    assert.equal(checkProcessTests([file]), 0);
+  }
+  for (const source of [
+    'import test from "node:test"; export function helper() { test("x", () => {}); }',
+    "export const helper = 1;",
+  ]) {
+    writeFileSync(file, source);
+    assert.equal(checkProcessTests([file]), 1);
+  }
+});
+
+void test("base-side deletions after divergence are not additions", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "ao-merge-base-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+  git("init", "-q");
+  mkdirSync(join(root, "engine"));
+  writeFileSync(join(root, "engine/legacy.process.test.ts"), "export const helper = 1;\n");
+  git("add", ".");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "base");
+  const original = git("rev-parse", "HEAD");
+  git("switch", "-qc", "other");
+  git("rm", "-q", "engine/legacy.process.test.ts");
+  git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "delete");
+  const other = git("rev-parse", "HEAD");
+  git("switch", "-q", "--detach", original);
+  assert.deepEqual(addedProcessTests(other, root), []);
+});

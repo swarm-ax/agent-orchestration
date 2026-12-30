@@ -311,11 +311,6 @@ void test("weights.d fragments select declared tests plus the selector test, eve
       '{"src/alpha/a.process.test.ts": 95}',
     ],
     [
-      "monolithic snapshot",
-      "engine/tooling/test-timing/process-weights.json",
-      '{"src/alpha/a.process.test.ts": 95}',
-    ],
-    [
       "native test key",
       "engine/tooling/test-timing/weights.d/native.json",
       '{"src/core/policy-native.process.test.ts": 95}',

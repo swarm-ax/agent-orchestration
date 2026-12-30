@@ -1,13 +1,13 @@
 import { definePlugin, defineRule } from "@oxlint/plugins";
 
+type Tree = { type?: string; [key: string]: unknown };
 export default definePlugin({
   meta: { name: "empty-process" },
   rules: {
     "require-test": defineRule({
       create(context) {
-        const names = new Set(["test", "it"]);
+        const names = new Set(["test", "it", "describe", "suite"]);
         const namespaces = new Set<string>();
-        let found = false;
         return {
           ImportDeclaration(node) {
             if (node.source.value !== "node:test" && node.source.value !== "test") return;
@@ -18,28 +18,54 @@ export default definePlugin({
               if (
                 specifier.type === "ImportSpecifier" &&
                 specifier.imported.type === "Identifier" &&
-                ["test", "it"].includes(specifier.imported.name)
+                names.has(specifier.imported.name)
               )
                 names.add(specifier.local.name);
             }
           },
-          CallExpression(node) {
-            let callee = node.callee;
-            while (callee.type === "MemberExpression") {
-              if (
-                callee.object.type === "Identifier" &&
-                namespaces.has(callee.object.name) &&
-                callee.property.type === "Identifier" &&
-                ["test", "it"].includes(callee.property.name)
-              ) {
-                found = true;
-              }
-              callee = callee.object;
-            }
-            if (callee.type === "Identifier" && names.has(callee.name)) found = true;
-          },
           "Program:exit"(node) {
-            if (!found)
+            const hasExports = node.body.some((entry) => entry.type.startsWith("Export"));
+            const state: { found: boolean } = { found: false };
+            const walk = (value: unknown): void => {
+              if (value === null || typeof value !== "object") return;
+              if (Array.isArray(value)) {
+                for (const item of value) walk(item);
+                return;
+              }
+              const part = value as Tree;
+              if (
+                [
+                  "FunctionDeclaration",
+                  "FunctionExpression",
+                  "ArrowFunctionExpression",
+                  "ClassDeclaration",
+                  "ClassExpression",
+                ].includes(part.type ?? "")
+              )
+                return;
+              if (part.type === "CallExpression") {
+                let callee = part.callee as Tree | undefined;
+                while (callee?.type === "MemberExpression") {
+                  const object = callee.object as Tree;
+                  const property = callee.property as Tree;
+                  if (
+                    object.type === "Identifier" &&
+                    namespaces.has(String(object.name)) &&
+                    names.has(String(property.name))
+                  )
+                    state.found = true;
+                  callee = object;
+                }
+                if (
+                  !hasExports ||
+                  (callee?.type === "Identifier" && names.has(String(callee.name)))
+                )
+                  state.found = true;
+              }
+              for (const [key, child] of Object.entries(part)) if (key !== "parent") walk(child);
+            };
+            walk(node.body);
+            if (!state.found)
               context.report({
                 node,
                 message:

@@ -15,9 +15,11 @@ function git(args: string[], root: string): string[] {
 export function addedProcessTests(base: string, root = repo): string[] {
   if (base === "" || base.startsWith("-"))
     throw new Error("Set CANDIDATE_BASE to a valid git revision.");
+  const mergeBase = git(["merge-base", base, "HEAD"], root)[0]?.trim();
+  if (mergeBase === undefined || mergeBase === "") throw new Error("Cannot determine merge base.");
   const files = new Set([
     ...git(
-      ["diff", "--no-renames", "--diff-filter=A", "--name-only", "-z", base, "--", "engine"],
+      ["diff", "--no-renames", "--diff-filter=A", "--name-only", "-z", mergeBase, "--", "engine"],
       root,
     ),
     ...git(["ls-files", "--others", "--exclude-standard", "-z", "--", "engine"], root),
