@@ -48,6 +48,16 @@ const handled: Case[] = [
     "--needs",
     "provider:claude/T2",
   ]),
+  ...(["defer", "select", "escalate"] as const).flatMap((command) =>
+    ["-h", "-h a b", "-hfoo bar"].map((value) =>
+      cmd(command, `short help option as --ref value: ${value}`, [
+        "--ref",
+        value,
+        ...(command === "defer" ? ["--user-hold", "--needs", "provider:claude/T2"] : []),
+      ]),
+    ),
+  ),
+  cmd("select", "missing --available with unknown flag-like ref", ["--ref", "--risk a b"]),
   cmd("select", "long invalid choice", ["--complexity", "h".repeat(200)]),
   cmd("select", "close choice with corrected example", [
     "--complexity=harder",

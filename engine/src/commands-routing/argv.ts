@@ -63,17 +63,24 @@ function failUsage(state: ParseState, message: string): never {
 }
 
 /** The argparse error exit: usage and message on stderr, status 2. */
-export function usageError(spec: Spec, message: string): never {
-  return finish(handled(2, [], `${spec.usage}\norch.py ${spec.command}: error: ${message}\n`));
+export function usageError(spec: Spec, message: string, requiredArgv?: readonly string[]): never {
+  const details =
+    requiredArgv === undefined
+      ? ""
+      : unknownFlagDetails({ spec, meta: COMMAND_OPTIONS[spec.command], argv: requiredArgv });
+  return finish(
+    handled(2, [], `${spec.usage}\norch.py ${spec.command}: error: ${message}${details}\n`),
+  );
 }
 
 function isOptionToken(state: ParseState, value: string): boolean {
   if (!value.startsWith("-") || value === "-" || negativeNumber.test(value)) return false;
+  if (value.startsWith("-h")) return true;
   if (!value.includes(" ")) return true;
   const cut = value.indexOf("=");
   if (cut < 0) return false;
   const name = value.slice(0, cut);
-  return name === "-h" || (state.meta?.ordered.some((flag) => flag.startsWith(name)) ?? false);
+  return state.meta?.ordered.some((flag) => flag.startsWith(name)) ?? false;
 }
 
 function optionName(state: ParseState, token: string, cut: number): string {
@@ -137,7 +144,9 @@ function canParseExample(state: ParseState, args: readonly string[]): boolean {
   }
 }
 
-function flagHints(state: ParseState, tokens: readonly string[]): string {
+type FlagContext = Pick<ParseState, "spec" | "meta" | "argv">;
+
+function flagHints(state: FlagContext, tokens: readonly string[]): string {
   const hints: string[] = [];
   for (const token of tokens) {
     const cut = token.indexOf("=");
@@ -220,7 +229,7 @@ function flagValue(
   return checkedValue(state, name, value);
 }
 
-function unknownFlagsBeforeEnd(state: ParseState): string[] {
+function unknownFlagDetails(state: FlagContext): string {
   const unknown: string[] = [];
   for (const token of state.argv) {
     if (token === "--") break;
@@ -231,7 +240,9 @@ function unknownFlagsBeforeEnd(state: ParseState): string[] {
     if (list.includes(flag) || list.some((item) => item.startsWith(flag))) continue;
     unknown.push(token);
   }
-  return unknown;
+  return unknown.length === 0
+    ? ""
+    : `\nunrecognized arguments: ${unknown.join(" ")}${flagHints(state, unknown)}`;
 }
 
 function consumeExamplePaths(state: ParseState, at: number): number {
@@ -306,11 +317,10 @@ function runParse(state: ParseState, append?: ReadonlyMap<string, string[]>): Fl
   const { found, extras } = scanFlags(state, append);
   const missing = state.spec.required.filter((name) => !found.has(name));
   if (missing.length > 0) {
-    let message = `the following arguments are required: ${missing.join(", ")}`;
-    const unknown = unknownFlagsBeforeEnd(state);
-    if (unknown.length > 0)
-      message += `\nunrecognized arguments: ${unknown.join(" ")}${flagHints(state, unknown)}`;
-    failUsage(state, message);
+    failUsage(
+      state,
+      `the following arguments are required: ${missing.join(", ")}${unknownFlagDetails(state)}`,
+    );
   }
   if (extras.length > 0 && state.trailingHelp !== true) {
     if (state.silent === true) throw new SilentParseError("unrecognized arguments");
