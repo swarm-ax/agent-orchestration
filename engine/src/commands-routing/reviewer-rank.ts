@@ -227,18 +227,14 @@ export function consider(ranking: Ranking, scan: Scanned, pair: string): void {
 export const rungOf = (row: Row): string =>
   `${row.provider}:${strip(row.pair.slice(row.pair.indexOf(":") + 1))}@${row.effort}`;
 
-function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean) {
+function rankContext(
+  call: RankCall,
+  host: SelectHost,
+  assets: Context["assets"],
+  author: Context["author"],
+  implementing: boolean,
+) {
   const { catalog, resolve, now } = host;
-  const { assets: given, shared, poolId, rows } = viewed(host.assets, host.rows);
-  models.checkView(given);
-  const worker = implementing && call.coordination === undefined;
-  const task = { complexity: call.complexity, risk: call.risk, now };
-  const nativeFastTiers = call.serviceTier !== undefined;
-  const grants = requireDefaults(given, catalog, task, call.untracked, worker, nativeFastTiers);
-  const assets = cooled(given, rows, resolve, now);
-  const hasCooldown = assets !== given;
-  const author = implementing ? undefined : models.resolveImplementer(catalog, call.implementer);
-  if (!implementing && author === undefined) return deferNow("unknown implementer");
   const bump = call.risk === "high" ? 1 : 0;
   const base = Math.min(4, COMPLEXITY.indexOf(call.complexity) + 1 + bump);
   const rt =
@@ -260,6 +256,22 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
     avoid: models.avoidMatch(assets, resolve),
     author,
   };
+  return { context, rt, floor };
+}
+
+function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean) {
+  const { catalog, resolve, now } = host;
+  const { assets: given, shared, poolId, rows } = viewed(host.assets, host.rows);
+  models.checkView(given);
+  const worker = implementing && call.coordination === undefined;
+  const task = { complexity: call.complexity, risk: call.risk, now };
+  const nativeFastTiers = call.serviceTier !== undefined;
+  const grants = requireDefaults(given, catalog, task, call.untracked, worker, nativeFastTiers);
+  const assets = cooled(given, rows, resolve, now);
+  const hasCooldown = assets !== given;
+  const author = implementing ? undefined : models.resolveImplementer(catalog, call.implementer);
+  if (!implementing && author === undefined) return deferNow("unknown implementer");
+  const { context, rt, floor } = rankContext(call, host, assets, author, implementing);
   const granted =
     call.overrideBaseline === true
       ? new Set<string>()

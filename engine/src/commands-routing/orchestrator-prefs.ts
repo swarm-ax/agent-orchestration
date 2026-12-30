@@ -31,10 +31,9 @@ const tierIndex = (key: unknown): number | undefined => {
   return ["0", "1", "2"].includes(text) ? Number(text) : undefined;
 };
 
-export function orchestratorPrefs(assets: YamlMap | undefined): OrchestratorPrefs {
-  const read = (key: string): unknown =>
-    assets === undefined ? undefined : preference(assets, `orchestrator.${key}`);
-  const notes: string[] = [];
+type Read = (key: string) => unknown;
+
+function preferredTiers(read: Read): string[] {
   const tiers = ["T1", "T2", "T3"];
   const configuredTiers = read("tiers");
   if (configuredTiers instanceof Map)
@@ -43,15 +42,10 @@ export function orchestratorPrefs(assets: YamlMap | undefined): OrchestratorPref
       if (at !== undefined && typeof value === "string" && TIER_NAMES.includes(value))
         tiers[at] = value;
     }
-  let maxEffort = "high";
-  const effort = read("max_effort") ?? undefined;
-  if (effort !== undefined) {
-    if (typeof effort === "string" && EFFORTS.includes(effort)) maxEffort = effort;
-    else
-      notes.push(
-        `preferences.orchestrator.max_effort: value ${quoted(effort)} invalid or above high -> capped at high`,
-      );
-  }
+  return tiers;
+}
+
+function preferredEfforts(read: Read, maxEffort: string, notes: string[]): Map<string, string> {
   const defaults = new Map<string, string>();
   const configured = read("defaults");
   if (configured instanceof Map)
@@ -68,6 +62,24 @@ export function orchestratorPrefs(assets: YamlMap | undefined): OrchestratorPref
         defaults.set(strip(key), maxEffort);
       } else defaults.set(strip(key), value);
     }
+  return defaults;
+}
+
+export function orchestratorPrefs(assets: YamlMap | undefined): OrchestratorPrefs {
+  const read = (key: string): unknown =>
+    assets === undefined ? undefined : preference(assets, `orchestrator.${key}`);
+  const notes: string[] = [];
+  const tiers = preferredTiers(read);
+  let maxEffort = "high";
+  const effort = read("max_effort") ?? undefined;
+  if (effort !== undefined) {
+    if (typeof effort === "string" && EFFORTS.includes(effort)) maxEffort = effort;
+    else
+      notes.push(
+        `preferences.orchestrator.max_effort: value ${quoted(effort)} invalid or above high -> capped at high`,
+      );
+  }
+  const defaults = preferredEfforts(read, maxEffort, notes);
   const whole = (value: unknown): value is number => Number.isInteger(value);
   const escalations = read("max_escalations");
   const ladder = read("ladder");
