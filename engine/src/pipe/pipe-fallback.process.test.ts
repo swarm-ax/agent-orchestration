@@ -178,7 +178,7 @@ void test("F4: absent --state-db is not created when a step is refused", (t) => 
   const beforeTree = tree();
   for (const [badDb, expectedErr] of [
     [join(fxMut.home, "receipt-wal"), "sidecar"],
-    [join(fxMut.home, "no-such-dir", "state.db"), "does not exist"],
+    [join(fxMut.home, "no-such-dir", "state.db"), "unable to open database file"],
   ] as const) {
     const invalid = spawnSync(
       process.execPath,

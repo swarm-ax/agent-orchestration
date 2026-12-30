@@ -8,7 +8,7 @@ import { strip } from "../core/yaml.ts";
 import { bridge, lossy, lossyEnvironment } from "../dispatcher.ts";
 import { exitStatus } from "../exit-status.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { permits } from "../rpc-backend.ts";
+import { nodeRoute } from "../slice-router/rpc-gates.ts";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_BUFFER = 1024 * 1024;
@@ -71,31 +71,41 @@ function canDispatch(command: string): boolean {
   return Object.hasOwn(cli.orch, command);
 }
 
-function permitsPipe(command: string, args: readonly string[], env: NodeJS.ProcessEnv): boolean {
-  // hybrid runs TypeScript first with Python fallback where a step still defers; never refuse it.
-  const effectiveEnv = env.AO_ENGINE === "hybrid" ? { ...env, AO_ENGINE: "ts" } : env;
-  if (permits(command, args, effectiveEnv)) return true;
-  if (command !== "snapshot") return false;
-  const kept: string[] = [];
-  let dropped = false;
+function permitsAssets(command: string, args: readonly string[], env: NodeJS.ProcessEnv): boolean {
   for (let i = 0; i < args.length; i++) {
     const arg = args[i] ?? "";
-    if (arg === "--") {
-      kept.push(...args.slice(i));
-      break;
-    }
-    if (arg === "--assets" && args[i + 1] !== undefined && strip(args[i + 1] ?? "") === "") {
-      dropped = true;
-      i++;
-      continue;
-    }
-    if (arg.startsWith("--assets=") && strip(arg.slice("--assets=".length)) === "") {
-      dropped = true;
-      continue;
-    }
-    kept.push(arg);
+    if (arg === "--") break;
+    if (arg !== "--assets" && !arg.startsWith("--assets=")) continue;
+    const path = arg === "--assets" ? args[i + 1] : arg.slice("--assets=".length);
+    if (command === "snapshot" && path !== undefined && strip(path) === "") continue;
+    if (path === undefined || path === "") return false;
+    if (nodeRoute(command, args, { ...env, AGENT_ORCHESTRATION_ASSETS: path }, true) === undefined)
+      return false;
   }
-  return dropped && permits(command, kept, effectiveEnv);
+  return true;
+}
+
+function permitsPipe(command: string, args: readonly string[], env: NodeJS.ProcessEnv): boolean {
+  // hybrid runs TypeScript first with Python fallback where a step still defers; never refuse it.
+  if ((env.FORCE_COLOR ?? "") !== "" && (env.NO_COLOR ?? "") === "") return false;
+  if (process.platform === "win32") return false;
+  const daemon = env.AO_DAEMON_BACKEND ?? "";
+  if (daemon !== "" && daemon !== "ts") return false;
+  return nodeRoute(command, args, env, true) !== undefined && permitsAssets(command, args, env);
+}
+
+function wantsTs(
+  command: string | undefined,
+  args: readonly string[],
+  env: NodeJS.ProcessEnv,
+  backend: "python" | "ts",
+): boolean {
+  return (
+    backend === "ts" &&
+    command !== undefined &&
+    canDispatch(command) &&
+    permitsPipe(command, args, env)
+  );
 }
 
 function pythonBlocked(command: string | undefined, reason: string): RawStepOutput {
@@ -144,6 +154,19 @@ function spawnErrorOutput(error: Error, stdout: string, timeoutMs: number): RawS
   return { exitCode: 1, stdout: "", stderr: error.message };
 }
 
+export function preExecRefusal(
+  argv: readonly string[],
+  env: NodeJS.ProcessEnv = process.env,
+  backend: "python" | "ts" = "ts",
+): RawStepOutput | undefined {
+  if (argv.some(lossy) || lossyEnvironment())
+    return { exitCode: 2, stdout: "", stderr: "action: use UTF-8 arguments without U+FFFD" };
+  const [command, ...args] = argv;
+  if (env.AO_ALLOW_PYTHON === "0" && !wantsTs(command, args, env, backend))
+    return pythonBlocked(command, blockedReason(command, backend));
+  return undefined;
+}
+
 export function defaultRunner(
   argv: string[],
   env: NodeJS.ProcessEnv = process.env,
@@ -153,11 +176,7 @@ export function defaultRunner(
   if (argv.some(lossy) || lossyEnvironment())
     return { exitCode: 2, stdout: "", stderr: "action: use UTF-8 arguments without U+FFFD" };
   const [command, ...args] = argv;
-  const ts =
-    backend === "ts" &&
-    command !== undefined &&
-    canDispatch(command) &&
-    permitsPipe(command, args, env);
+  const ts = wantsTs(command, args, env, backend);
   if (!ts && env.AO_ALLOW_PYTHON === "0")
     return pythonBlocked(command, blockedReason(command, backend));
   const params = { command, argv: args };
