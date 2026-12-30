@@ -23,6 +23,7 @@ function fixture(t: TestContext) {
   const env = {
     HOME: home,
     PATH: process.env.PATH,
+    AO_ENGINE: "python",
     TRACE: trace,
     NODE_OPTIONS:
       "--preserve-symlinks --preserve-symlinks-main --import=data:text/javascript," +
@@ -57,25 +58,32 @@ function fixture(t: TestContext) {
   return {
     run,
     home,
-    isolated: { PATH: home, AO_ENGINE: "ts" },
+    isolated: { PATH: home, AO_ENGINE: undefined },
     workers: () => readFileSync(trace, "utf8"),
   };
 }
 
 for (const batch of [false, true]) {
   const command = batch ? "pipe batch" : "pipe";
-  void test(command + " runs severity without Python or bridge only on explicit opt-in", (t) => {
+  void test(command + " runs severity without Python or bridge unless it is rolled back", (t) => {
     const { run, isolated, workers } = fixture(t);
     const python = run(batch, "severity");
     assert.equal(python.status, 0, python.stderr);
     assert.ok(python.stdout.includes("P0:"));
     assert.equal(workers(), "");
     assert.deepEqual(run(batch, "severity", isolated), python);
+    assert.equal(workers(), "unset");
+    assert.deepEqual(run(batch, "severity", { ...isolated, AO_ENGINE: "ts" }), python);
     assert.equal(workers(), "ts");
-    assert.deepEqual(run(batch, "severity", { AO_ENGINE: "python" }), python);
-    assert.equal(workers(), "");
-    assert.deepEqual(run(batch, "severity", { AO_ENGINE: "hybrid" }), python);
-    assert.equal(workers(), "");
+    for (const pin of [
+      { AO_ENGINE: "python" },
+      { AO_ENGINE: "hybrid" },
+      { AO_ENGINE: undefined, AO_DAEMON_BACKEND: "python" },
+      { AO_ENGINE: "ts", AO_DAEMON_BACKEND: "python" },
+    ]) {
+      assert.deepEqual(run(batch, "severity", pin), python);
+      assert.equal(workers(), "");
+    }
   });
 }
 
@@ -111,7 +119,7 @@ void test("pipe preserves known usage errors without Python", (t) => {
   const python = run(false, "snapshot");
   assert.equal(python.status, 2);
   assert.deepEqual(run(false, "snapshot", isolated), python);
-  assert.equal(workers(), "ts");
+  assert.equal(workers(), "unset");
 });
 
 for (const batch of [false, true]) {
@@ -137,7 +145,7 @@ for (const batch of [false, true]) {
     const help = run(batch, "item --help", override);
     assert.equal(help.status, 0);
     assert.deepEqual(run(batch, "item --help", { ...isolated, ...override }), help);
-    assert.equal(workers(), "ts");
+    assert.equal(workers(), "unset");
   });
 }
 
@@ -165,6 +173,6 @@ for (const operation of ["classify", "classify --size 1", "scope"]) {
     const expected = run(true, operation, plain);
     assert.equal(expected.status, 2);
     assert.deepEqual(run(true, operation, { ...plain, ...isolated }), expected);
-    assert.equal(workers(), "ts");
+    assert.equal(workers(), "unset");
   });
 }

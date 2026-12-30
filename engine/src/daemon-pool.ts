@@ -12,7 +12,7 @@ import {
   invalidRequestReply,
   isInvalidRequestHeader,
 } from "./daemon-frames.ts";
-import { interpreter } from "./daemon-path.ts";
+import { PYTHON_UNAVAILABLE } from "./daemon-path.ts";
 import { bridge } from "./dispatcher.ts";
 import { signalGroup } from "./lifecycle-supervisor.ts";
 
@@ -22,7 +22,6 @@ const maxTimeoutMs = 300_000;
 const defaultMaxQueue = 16;
 const killGraceMs = 250;
 const DEFERRED_REPLY = '{"status":"defer"}';
-const PYTHON_UNAVAILABLE = "Python unavailable for deferred RPC; action: install python3";
 const workerCli = fileURLToPath(new URL("./cli.ts", import.meta.url));
 
 function requestSig(key: string, req: unknown): string | undefined {
@@ -68,11 +67,10 @@ function signalChild(child: ChildProcess, signal: NodeJS.Signals, group = false)
   }
 }
 
-function spawnLaneWorker(durable: boolean, kind: "python" | "ts" = "python"): LaneWorker {
+function spawnLaneWorker(durable: boolean, kind: "python" | "ts", python = "python3"): LaneWorker {
   const ts = kind === "ts";
-  const python = ts ? undefined : interpreter();
   const child = spawn(
-    ts ? process.execPath : (python?.path ?? "python3"),
+    ts ? process.execPath : python,
     ts ? [workerCli, "--rpc-worker"] : ["-I", bridge, "--serve", ...(durable ? ["--durable"] : [])],
     {
       stdio: ["pipe", "pipe", "inherit"],
@@ -154,6 +152,7 @@ type LanePoolOptions = {
   durable: boolean;
   backend?: "python" | "ts";
   maxQueue?: number;
+  python?: string | undefined;
   canUsePython?: () => boolean;
   onSpawnPython?: () => void;
   spawnWorker?: (durable: boolean, kind: "python" | "ts", key: string) => LaneWorker;
@@ -225,7 +224,9 @@ export class LanePool {
     let created: LaneWorker;
     try {
       if (kind === "python") this.opts.onSpawnPython?.();
-      created = (this.opts.spawnWorker ?? spawnLaneWorker)(this.durable, kind, key);
+      created =
+        this.opts.spawnWorker?.(this.durable, kind, key) ??
+        spawnLaneWorker(this.durable, kind, this.opts.python);
     } catch {
       return null;
     }
@@ -283,10 +284,9 @@ export class LanePool {
   }
 
   private blockPython(line: string, req: unknown, check: boolean, guard?: PoolOpts["guard"]) {
-    const ok =
-      this.opts.canUsePython?.() ??
-      (existsSync(bridge) && existsSync(scriptsRoot + "/orch.py") && interpreter() !== undefined);
-    if (check && !ok) return rpcErrorReply(req, line, -32000, PYTHON_UNAVAILABLE);
+    const files = () => existsSync(bridge) && existsSync(scriptsRoot + "/orch.py");
+    if (this.opts.canUsePython?.() === false || (check && !files()))
+      return rpcErrorReply(req, line, -32000, PYTHON_UNAVAILABLE);
     return guard?.();
   }
 
