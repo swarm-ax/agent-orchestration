@@ -1,4 +1,4 @@
-import { lstatSync, statSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readSync, statSync } from "node:fs";
 
 import { skillVersion } from "../commands/ops/usage-store.ts";
 import { older, version } from "../commands/review/round-policy.ts";
@@ -102,11 +102,25 @@ export function receiptMicros(value: unknown): bigint | undefined {
   return parsed.micros;
 }
 
+function isTzif(path: string): boolean {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, "r");
+    const header = Buffer.allocUnsafe(4);
+    return readSync(fd, header, 0, 4, 0) === 4 && header.toString("ascii") === "TZif";
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
 function isValidZone(tz: string): boolean {
   if (tz === "UTC" || tz === "Etc/UTC" || tz === "GMT") return true;
   if (tz.startsWith("+") || tz.startsWith("-") || !IANA_TZ.test(tz)) return false;
   if (tz.split("/").some((part) => part === "." || part === "..")) return false;
-  return statSync(`/usr/share/zoneinfo/${tz}`, { throwIfNoEntry: false })?.isFile() === true;
+  const path = `/usr/share/zoneinfo/${tz}`;
+  return statSync(path, { throwIfNoEntry: false })?.isFile() === true && isTzif(path);
 }
 
 function currentOffsetMicros(env: DispatchEnv): bigint {
