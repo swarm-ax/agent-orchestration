@@ -15,7 +15,7 @@ type Row = Record<string, unknown>;
 function runCli(
   mode: "python" | "ts" | "hybrid",
   ref: string,
-  rows: readonly Row[],
+  rows: readonly (Row | string)[],
 ): {
   status: number | null;
   stdout: string;
@@ -41,7 +41,9 @@ function runCli(
       "",
     ].join("\n"),
   );
-  const ledgerBefore = rows.map((row) => `${JSON.stringify(row)}\n`).join("");
+  const ledgerBefore = rows
+    .map((row) => `${typeof row === "string" ? row : JSON.stringify(row)}\n`)
+    .join("");
   writeFileSync(ledger, ledgerBefore);
   const baseEnv: NodeJS.ProcessEnv = {
     PATH: process.env.PATH,
@@ -127,13 +129,28 @@ const PR7: Row = {
   item_id: "7",
   proof: { fetch: "github.com/acme/orchard" },
 };
+const FORMER_PR7: Row = {
+  version: 1,
+  authority: "github.com",
+  repo_path: "former/orchard",
+  kind: "pr",
+  item_id: "7",
+  proof: { fetch: "github.com/former/orchard" },
+};
+
+const rounds = (count: number, ref: string, identity: Row): Row[] =>
+  Array.from({ length: count }, (_, at) => ({
+    event: "review-round",
+    ts: `2026-03-01T1${at}:00:00+00:00`,
+    repo: "orchard",
+    ref,
+    run_id: `run-${at}`,
+    ref_identity: identity,
+    round: at + 1,
+    outcome: "findings",
+  }));
 
 const acceptedCases: Array<{ name: string; ref: string; rows: readonly Row[] }> = [
-  {
-    name: "local ref beside foreign filing row",
-    ref: "cut-a",
-    rows: [{ event: "filing", repo: "grove", ref: "cut-a", ts: "2026-03-01T10:00:00+00:00" }],
-  },
   {
     name: "pull URL beside same-repo select row",
     ref: "https://github.com/acme/orchard/pull/7",
@@ -161,12 +178,12 @@ const acceptedCases: Array<{ name: string; ref: string; rows: readonly Row[] }> 
     ],
   },
   {
-    name: "pull URL beside foreign filing row",
-    ref: "https://github.com/acme/orchard/pull/7",
+    name: "PR ref beside same-repo complete row without identity",
+    ref: "github.com/acme/orchard#7",
     rows: [
       {
-        event: "filing",
-        repo: "grove",
+        event: "complete",
+        repo: "orchard",
         ref: "github.com/acme/orchard#7",
         ts: "2026-03-01T10:00:00+00:00",
       },
@@ -176,25 +193,6 @@ const acceptedCases: Array<{ name: string; ref: string; rows: readonly Row[] }> 
     name: "claim #fc-2 beside same-repo select row",
     ref: "#fc-2",
     rows: [{ event: "select", repo: "orchard", ref: "#fc-2", ts: "2026-03-01T10:00:00+00:00" }],
-  },
-  {
-    name: "qualified claim beside same-repo unverified select row",
-    ref: "github.com/acme/orchard#fc-2",
-    rows: [
-      {
-        event: "select",
-        repo: "orchard",
-        ref: "#fc-2",
-        ref_identity: {
-          version: 1,
-          kind: "unverified",
-          item_kind: "unknown",
-          item_id: "fc-2",
-          claim: "",
-        },
-        ts: "2026-03-01T10:00:00+00:00",
-      },
-    ],
   },
 ];
 
@@ -232,6 +230,46 @@ for (const spec of acceptedCases) {
     );
   });
 }
+
+await test("F1: same-repo select row naming another GitHub repo still holds without Python", () => {
+  const rows = [
+    {
+      event: "select",
+      repo: "orchard",
+      ref: "github.com/former/orchard#7",
+      ref_identity: FORMER_PR7,
+      ts: "2026-03-01T10:00:00+00:00",
+    },
+  ];
+  const ts = runCli("ts", "github.com/acme/orchard#7", rows);
+  assert.equal(ts.status, 3, ts.stdout + ts.stderr);
+  assert.ok(ts.stdout.startsWith("action: hold selection; "), ts.stdout);
+  assert.equal(ts.ledgerAfter, ts.ledgerBefore);
+});
+
+for (const label of ["#7-task", "pr-7-fix"]) {
+  await test(`F2: 3 review rounds beside ${label} select row still hold without Python`, () => {
+    const rows = [
+      ...rounds(3, "github.com/acme/orchard#7", PR7),
+      { event: "select", repo: "orchard", ref: label, ts: "2026-03-01T13:00:00+00:00" },
+    ];
+    const py = runCli("python", "github.com/acme/orchard#7", rows);
+    const ts = runCli("ts", "github.com/acme/orchard#7", rows);
+    assert.equal(py.status, 3, py.stdout + py.stderr);
+    assert.equal(ts.status, 3, ts.stdout + ts.stderr);
+    assert.equal(ts.ledgerAfter, ts.ledgerBefore);
+  });
+}
+
+await test("F3: filing row with \\u00e9 still holds without Python", () => {
+  const rawLine =
+    '{"event":"filing","repo":"grove","ref":"github.com/acme/orchard#7","note":"caf\\u00e9","ts":"2026-03-01T10:00:00+00:00"}';
+  const py = runCli("python", "github.com/acme/orchard#7", [rawLine]);
+  const ts = runCli("ts", "github.com/acme/orchard#7", [rawLine]);
+  assert.equal(py.status, 3, py.stdout + py.stderr);
+  assert.equal(ts.status, 3, ts.stdout + ts.stderr);
+  assert.equal(ts.ledgerAfter, ts.ledgerBefore);
+});
 
 await test("cross-repo forge select row still holds without Python", () => {
   const rows = [

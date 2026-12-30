@@ -83,7 +83,7 @@ export function itemOf(
       identity,
       names: (held) => held.toLowerCase().includes(label),
       elsewhere: (row, selecting = false) =>
-        selecting && plainSelectIgnore(row, { ref, repo, aliases })
+        selecting && plainSelectIgnore(row, { ref, repo, aliases, identity })
           ? false
           : deferNow("other rows name the pull request"),
     };

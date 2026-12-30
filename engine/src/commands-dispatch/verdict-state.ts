@@ -303,7 +303,7 @@ function selectionHistory(
   if (!differs(row, subject)) return;
   const history = selectHistoryRow(row, subject);
   if (history === "round") rounds.push(parsedRow(source));
-  return history ?? (plainSelectIgnore(row, subject) ? "skip" : undefined);
+  return history ?? (plainSelectIgnore(row, subject, source.text) ? "uncertain" : undefined);
 }
 
 function itemHistory(
