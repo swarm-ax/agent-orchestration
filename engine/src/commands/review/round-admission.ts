@@ -148,7 +148,7 @@ function validateIdentity(ref: RoundRef, row: ad.PyObject, aliases: ad.Aliases, 
   const localPr = w.localPr.test(ref.raw);
   if (!valid || (ref.item !== undefined && (!localPr || self === true)))
     h.defer("local ref collision");
-  return localPr && id === undefined && row.get("event") === "review-round";
+  return localPr && w.shadowRound(row, repo);
 }
 
 function outsideScope(row: ad.PyObject) {
@@ -291,7 +291,7 @@ function history(
       ),
     );
   const admissionHold = (repo: string, names: io.History) => {
-    if (projects.onlyDisjoint(repo, names)) return hold;
+    if (projects.onlyDisjoint(repo, names)) return capShadow && a.cap !== true ? unported() : hold;
     if (w.localPr.test(ref.raw)) return unported();
     return h.defer("cross-project ref requires Python admission");
   };

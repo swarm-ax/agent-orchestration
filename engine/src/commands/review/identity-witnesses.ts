@@ -208,3 +208,9 @@ export function ownLabel(row: PyObject, raw: string, numbered: boolean): boolean
     (numbered ? id.size === 5 && id.get("external") === "unverified" : id.size === 4)
   );
 }
+
+// Shadow claims compare the stored namespace before repository alias resolution.
+export function shadowRound(row: PyObject, repo: string | null): boolean {
+  const id = row.get("ref_identity");
+  return row.get("event") === "review-round" && (!isDict(id) || id.get("namespace") !== repo);
+}

@@ -287,14 +287,14 @@ export function nodeCompositorPorts(
         if (res.lastReason === "repo-identity" && ld.named(a, "plan_ref"))
           rh.defer("plan transfer ledger identity");
         if (res.lastReason === "repo-identity") {
-          const conflict = nf.foreignFindings(
+          const conflict = nf.foreignHistory(
             a,
-            { repoDir, ledgerPath, assets },
+            { repoDir, ledgerPath, assets, policy },
             res.gate?.repo ?? null,
             load(),
-            emit,
+            a["plan"] === true ? o.out : emit,
           );
-          if (conflict) return nr.stopHold<NodeGate>(a, pre.gate, conflict, "policy", emit);
+          if (conflict !== undefined) return conflict;
         }
         return nr.stopHold<NodeGate>(a, pre.gate, res, "policy", emit);
       }

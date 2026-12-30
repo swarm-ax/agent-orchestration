@@ -125,7 +125,7 @@ function identityAction(
   if (TRANSFERS.has(reason))
     return `${lead}move preferences.review.repo_transfers to ${ALIASES} in the assets file, remove repo_transfers and repeat the command`;
   // H4 needs the range and lineage projection. Its absence proves no identity conflict.
-  if (reason === "unnamed landing range evidence" && !argv.includes("--plan")) return undefined;
+  if (reason === "unnamed landing range evidence") return undefined;
   if (IDENTITY.has(reason) || reason.startsWith("unnamed landing "))
     return lead + identityEdge(argv, at);
   return undefined;
