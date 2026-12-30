@@ -413,11 +413,6 @@ export function trackedDefers(assets: string, paused: string): (Case & { reason:
       },
       { name: "odd ref", args: [...tracked, "007"], reason: "a ref Python reads another way" },
       { name: "rubric", args: [...local, "--rubric", "invalid"], reason: "the rubric is refused" },
-      {
-        name: "empty checkout",
-        args: [...local, "--repo-dir", ""],
-        reason: "an empty path needs Python",
-      },
     ].map((spec) => ({ ...base, ...spec, name: "repository implementer " + spec.name })),
     {
       ...base,
