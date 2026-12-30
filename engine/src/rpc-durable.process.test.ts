@@ -514,7 +514,7 @@ void test("durable deferred review probe leaves even cacheable archives untouche
   const now = Date.now() + 10_000;
   t.mock.method(Date, "now", () => now);
   const before = snapshotTree(home);
-  const call = request("review-round", ["--ref", "item-7"], "K_PROBE");
+  const call = request("review-round", ["--ref", "item-7", "--repo", "other"], "K_PROBE");
   assert.equal(
     executeRpc(Buffer.from(JSON.stringify(call)), { cwd, env, umask: 0o077 }, { durable: true }),
     undefined,
