@@ -15,7 +15,7 @@ import {
 import manifest from "./host-shape/must-answer.json" with { type: "json" };
 import { buildHost, tree } from "./host-shape/tree.ts";
 import { runKeyed } from "./keyed-cli.ts";
-import { createKeyedHost } from "./keyed-coverage-fixture.ts";
+import { createKeyedHost } from "./keyed-coverage-fixture.test.ts";
 
 // Which mutators have the `vars(args)` fingerprint of `orch_idempotency._fingerprint` in TypeScript
 // (#618 B2c). Every other keyed form must defer before its first effect, for this fixed reason: a
