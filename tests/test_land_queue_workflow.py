@@ -12,6 +12,7 @@ from tests._isolation import isolate_module
 setUpModule = isolate_module
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github/workflows"
 SUITES = ("validate", "typescript", "native-engine")
+PREFLIGHT = ("preflight", "preflight-base-check")
 CONTROL = ("plan", "finalize", "certify-and-land")
 FINAL = CONTROL[1:]
 ENABLED = ("(vars.LAND_QUEUE_LIVE == 'true' || vars.LAND_QUEUE_SHADOW == 'true')", "vars.LAND_QUEUE_PAUSED != 'true'")
@@ -77,16 +78,53 @@ class LandQueueWorkflow(unittest.TestCase):
             self.assertIn('--lane="$LANE"', coordinator(self.jobs[name]))
 
     def test_job_graph(self):
-        self.assertEqual(set(self.jobs), {*CONTROL, *SUITES, "engine-build"})
-        for suite in SUITES:
-            self.assertIn("    needs: [plan]\n    if: needs.plan.outputs.has_batch == 'true'\n", self.jobs[suite])
-        self.assertIn("    needs: [plan, validate, typescript, native-engine]\n", self.jobs["finalize"])
-        self.assertIn("    needs: [plan, validate, typescript, native-engine, engine-build]\n",
-                      self.jobs["certify-and-land"])
+        self.assertEqual(set(self.jobs), {*CONTROL, *PREFLIGHT, *SUITES, "engine-build"})
+        for name in FINAL:
+            dependencies = ("plan", *PREFLIGHT, *SUITES)
+            if name == "certify-and-land":
+                dependencies += ("engine-build",)
+            self.assertIn(f"    needs: [{', '.join(dependencies)}]\n", self.jobs[name])
         for suite in SUITES:
             self.assertIn("${{ needs.%s.result }}" % suite, self.jobs["finalize"])
         self.assertIn("        env: &verdict\n", self.jobs["finalize"])
         self.assertIn("        env: *verdict\n", self.jobs["certify-and-land"])
+
+    def test_preflight_checks_the_candidate_and_checks_the_base_only_after_failure(self):
+        candidate, base = (self.jobs[name] for name in PREFLIGHT)
+        self.assertIn("    needs: [plan]\n", candidate)
+        self.assertIn("    if: needs.plan.outputs.has_batch == 'true' && vars.LAND_QUEUE_PREFLIGHT != 'false'\n",
+                      candidate)
+        self.assertIn("    needs: [plan, preflight]\n", base)
+        self.assertEqual(condition(base), "failure() && needs.plan.result == 'success' && "
+                         "needs.plan.outputs.has_batch == 'true' && needs.preflight.result == 'failure'")
+        for body in (candidate, base):
+            self.assertEqual(re.findall(r"(?m)^    ([\w-]+):", body), ["needs", "if", "permissions", "uses", "with"])
+            self.assertIn("    uses: ./.github/workflows/land-queue-preflight.yml # zizmor: ignore[self-repository]\n",
+                          body)
+        self.assertEqual(candidate.split("    with:\n")[1].strip().splitlines(), [
+            "base_sha: ${{ needs.plan.outputs.base_sha }}",
+            "      head_sha: ${{ needs.plan.outputs.candidate_sha }}",
+        ])
+        self.assertEqual(base.split("    with:\n")[1].strip(), "head_sha: ${{ needs.plan.outputs.base_sha }}")
+
+    def test_heavy_validation_runs_only_after_a_successful_or_skipped_preflight(self):
+        for job in (*SUITES, "engine-build"):
+            with self.subTest(job=job):
+                output = "engine_build" if job == "engine-build" else "has_batch"
+                self.assertIn("    needs: [plan, preflight]\n", self.jobs[job])
+                self.assertEqual(condition(self.jobs[job]),
+                                 "${{ !cancelled() && needs.plan.result == 'success' && "
+                                 f"needs.plan.outputs.{output} == 'true' && "
+                                 "(needs.preflight.result == 'success' || needs.preflight.result == 'skipped') }}")
+
+    def test_both_finalizers_pass_the_preflight_verdicts(self):
+        verdict = self.jobs["finalize"].split("        env: &verdict\n")[1].split("        run:")[0]
+        self.assertIn("          PREFLIGHT_RESULT: ${{ needs.preflight.result }}\n", verdict)
+        self.assertIn("          PREFLIGHT_BASE_RESULT: ${{ needs.preflight-base-check.result }}\n", verdict)
+        for name in FINAL:
+            script = coordinator(self.jobs[name])
+            self.assertIn('--preflight="$PREFLIGHT_RESULT"', script)
+            self.assertIn('--preflight-base="$PREFLIGHT_BASE_RESULT"', script)
 
     def test_the_kill_switch_and_the_mode_choose_exactly_one_final_job(self):
         self.assertEqual(condition(self.jobs["plan"]), " && ".join((*ENABLED, "github.ref == 'refs/heads/main'")))
@@ -166,7 +204,6 @@ class LandQueueWorkflow(unittest.TestCase):
     def test_the_engine_build_runs_candidate_code_without_any_credential(self):
         body = self.jobs["engine-build"]
         self.assertEqual(re.findall(r"(?m)^    ([\w-]+):", body), ["needs", "if", "permissions", "uses", "with"])
-        self.assertIn("    if: needs.plan.outputs.engine_build == 'true'\n", body)
         self.assertNotRegex(body, r"environment|secrets|token")
         plan = self.jobs["plan"]
         order = [plan.index(part) for part in (
@@ -186,6 +223,7 @@ class LandQueueWorkflow(unittest.TestCase):
         reads = "{ actions: read, contents: read }"
         self.assertEqual(granted, {
             **dict.fromkeys(("plan", *SUITES, "engine-build"), reads),
+            **dict.fromkeys(PREFLIGHT, "{ contents: read }"),
             "finalize": "{ actions: read, checks: read, contents: read }",
             "certify-and-land": "{ actions: read, checks: read, contents: read, statuses: write }",
         })
