@@ -12,9 +12,10 @@ import {
   prepareLedgerDir,
   replaceHostMarker,
   resolveLedgerDir,
+  ROTATE_BYTES,
   withLedgerLock,
 } from "../ledger/store.ts";
-import { parseJson } from "../selection/io.ts";
+import { parseJson, parsePolicyJsonObject } from "../selection/io.ts";
 import { deferNow } from "../selection/types.ts";
 import { readRegularFile, skillFile, textOf } from "./files.ts";
 
@@ -182,11 +183,9 @@ function* archiveLines(archives: readonly string[]): Generator<string> {
     try {
       const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
       let pending = "";
-      let ended = false;
       for (;;) {
         const size = fs.readSync(fd, block, 0, block.length, null);
         if (!size) break;
-        ended = block[size - 1] === 10;
         const text = decoder.decode(block.subarray(0, size), { stream: true });
         const cut = text.lastIndexOf("\n") + 1;
         if (cut === 0) {
@@ -196,7 +195,9 @@ function* archiveLines(archives: readonly string[]): Generator<string> {
         yield* ledgerLines(pending + text.slice(0, cut)).slice(0, -1);
         pending = text.slice(cut);
       }
-      if (!ended) deferNow("archive lines need Python");
+      // Unlike the writable stream, an archive can end with an unterminated line.
+      pending += decoder.decode();
+      if (pending) yield* ledgerLines(pending);
     } finally {
       closeQuietly(fd);
     }
@@ -247,7 +248,7 @@ export function appendUsage(
   line: (host: string) => string,
   limit = MAX_ROWS,
 ): BulkStats {
-  return appendBulk(ledger, env, [{ key, line }], limit, "single");
+  return appendBulk(ledger, env, [{ key, line }], limit, "bulk");
 }
 
 const strictText = new TextDecoder("utf-8", { fatal: true });
@@ -750,8 +751,6 @@ export class MappedUsageSpool {
   }
 }
 
-/** Python rotates a single ledger past this size; a capture that would reach it stays in Python. */
-const ROTATE_BYTES = 2 * 1024 * 1024;
 export type BulkRow = {
   key: string;
   usedMapping?: boolean | undefined;
@@ -766,27 +765,37 @@ export type BulkStats = {
   unknown: number;
   overLimit?: true;
 };
-type BatchMode = "single" | "bulk" | "defer";
+type BatchMode = "bulk" | "defer";
 type Batch = { added: string[]; existingSize: number; stats: BulkStats };
 
 function checkBatchSize(bytes: number): void {
   if (bytes >= ROTATE_BYTES) deferNow("the capture would rotate the ledger");
 }
 
-/** Preserve the single-key reader's tolerance for unrelated malformed rows. */
-function singleLedgerRow(line: string, key: string): unknown {
-  try {
-    return JSON.parse(line);
-  } catch {
-    if (
-      line.includes(key) ||
-      line.includes("\\") ||
-      line.includes("NaN") ||
-      line.includes("Infinity")
-    )
-      deferNow("a ledger row needs Python");
-    return undefined;
+/** _decode_lines(strict=True, validate=False) skips malformed and non-object rows.
+ * Only the event and run key matter. Use Python JSON semantics for its extra float
+ * tokens and for long numbers whose integer digit limit JSON.parse cannot enforce. */
+function usageRow(line: string): Record<string, unknown> | undefined {
+  if (line.length > 4300) {
+    for (const [digits] of line.matchAll(DIGITS)) {
+      if (digits.length > 4300) return exactUsageRow(line);
+    }
   }
+  try {
+    const row: unknown = JSON.parse(line);
+    if (typeof row === "object" && row !== null && !Array.isArray(row))
+      return row as Record<string, unknown>;
+  } catch {
+    if (line.includes("NaN") || line.includes("Infinity")) return exactUsageRow(line);
+  }
+  return undefined;
+}
+
+const DIGITS = pythonRegex(String.raw`[0-9]+`, "g");
+
+function exactUsageRow(line: string): Record<string, unknown> | undefined {
+  const row = parsePolicyJsonObject(line);
+  return row && { event: row.get("event"), run_key: row.get("run_key") };
 }
 
 function* usageLines(archives: readonly string[], active: string): Generator<string> {
@@ -796,23 +805,15 @@ function* usageLines(archives: readonly string[], active: string): Generator<str
 
 /** Every usage row consumes capacity, even if multiple rows share an ID.
  * Retain only the keys needed by this capture while scanning historical segments. */
-function recordedUsage(
-  archives: readonly string[],
-  text: string,
-  rows: readonly BulkRow[],
-  mode: BatchMode,
-) {
+function recordedUsage(archives: readonly string[], text: string, rows: readonly BulkRow[]) {
   const wanted = new Set(rows.map((row) => row.key));
   const recorded = new Set<string>();
   let count = 0;
   for (const line of usageLines(archives, text)) {
     if (!line) continue;
-    const row = mode === "single" ? singleLedgerRow(line, rows[0]?.key ?? "") : parseJson(line);
-    if (typeof row !== "object" || row === null || Array.isArray(row)) {
-      if (mode === "single") continue;
-      return deferNow("a ledger row needs Python");
-    }
-    const { event, run_key: runKey } = row as Record<string, unknown>;
+    const row = usageRow(line);
+    if (row === undefined) continue;
+    const { event, run_key: runKey } = row;
     if (event !== "usage") continue;
     count++;
     if (typeof runKey === "string" && wanted.has(runKey)) recorded.add(runKey);
@@ -832,7 +833,7 @@ function batch(
   if (bytes.length > 0 && bytes[bytes.length - 1] !== 0x0a) deferNow(PARTIAL);
   // `textOf` keeps a leading BOM: Python skips such a row as invalid JSON.
   const text = textOf(bytes, bytes.length) ?? deferNow("the ledger is not UTF-8");
-  const { count, recorded } = recordedUsage(archives, text, rows, mode);
+  const { count, recorded } = recordedUsage(archives, text, rows);
   const newKeys = new Set<string>();
   const added: string[] = [];
   let alreadyRecorded = 0;
