@@ -521,6 +521,13 @@ await test("failure distinguishes a self-aliased worktree from an unmapped one",
   }
 });
 
+await test("an astral alias preserves the policy mapping and ledger entry", (t) => {
+  const box = assertMatchesPy(t, ["boom", ...aliasArgs], {
+    assets: aliasAssets + "      '🚀': demo\n",
+  });
+  assert.equal(readRows(box.ledger).at(-1)?.repo, "demo");
+});
+
 await test("defer-before-write emits zero output, no lockfile, unmutated ledger, clean writeGuard", (t) => {
   const cases: {
     name: string;
@@ -535,8 +542,8 @@ await test("defer-before-write emits zero output, no lockfile, unmutated ledger,
       assets: aliasAssets,
     },
     {
-      name: "unsupported alias",
-      argv: ["boom", "--ref", "d1", "--role", "implementer"],
+      name: "non-printable evidence",
+      argv: ["boom\u0007", "--ref", "d1", "--role", "implementer"],
       assets: aliasAssets + "      '🚀': demo\n",
     },
     {
