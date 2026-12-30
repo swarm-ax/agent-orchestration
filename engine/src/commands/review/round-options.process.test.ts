@@ -56,7 +56,7 @@ const SCALARS: Readonly<Record<string, readonly string[]>> = {
   cross_family_high_risk: ["strict", "true", "loose"],
   allow_authorized_exception: ["true", "0"],
 };
-/** Rare number spellings the YAML reader could fold into another number; each defers. */
+/** Numeric spellings that need Python integer validation. */
 const ODD: Readonly<Record<string, readonly string[]>> = {
   max_rounds: ["-1", "3.0", "5.0", "true", "'4'", "007"],
   max_self_passes: ["2.5", "1.0", "x"],
@@ -173,7 +173,7 @@ void test("the review options match _review_options over the harness's assets vi
       );
     }
     assert.ok(deferred < cases.length * 0.05, `deferred ${deferred}`);
-    assert.ok(deferred > 0, "a harness overlay or an odd number defers");
+    assert.ok(deferred > 0, "a harness overlay or untyped policy defers");
   });
 });
 
@@ -182,6 +182,7 @@ const FIELDS: Readonly<Record<string, readonly string[]>> = {
     `{"max_rounds": 4}`,
     `{"post_cap_fix_review": "once", "changelog_fragment_dir": "changes", "followup_target": "#861"}`,
     `{"max_rounds": 0}`,
+    `{"max_rounds": "é"}`,
     `{"max_rounds": 3.0}`,
     `{"by_harness": {"t3": {"cross_family_high_risk": true}}}`,
     `{"by_harness": {"t3": {}}}`,
