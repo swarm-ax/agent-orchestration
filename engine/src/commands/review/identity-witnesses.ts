@@ -209,8 +209,29 @@ export function ownLabel(row: PyObject, raw: string, numbered: boolean): boolean
   );
 }
 
-// Shadow claims compare the stored namespace before repository alias resolution.
-export function shadowRound(row: PyObject, repo: string | null): boolean {
-  const id = row.get("ref_identity");
-  return row.get("event") === "review-round" && (!isDict(id) || id.get("namespace") !== repo);
+type Shadow = { rounds: number; advisory: boolean; decision: boolean };
+type NumberedHistory = {
+  visit: (row: PyObject, repo: string | null) => void;
+  snapshot: () => Shadow;
+};
+
+// A repeated claim suppresses the advisory only. New rows still need ref_shadow.
+export function numberedHistory(ref: string): NumberedHistory {
+  const numbered = localPr.test(ref);
+  let rounds = 0;
+  let advisory = false;
+  let decision = false;
+  function visit(row: PyObject, repo: string | null) {
+    if (!numbered) return;
+    if (row.get("event") === "review-cap") decision = true;
+    if (row.get("event") !== "review-round") return;
+    rounds++;
+    const id = row.get("ref_identity");
+    if (!isDict(id) || id.get("namespace") !== repo) advisory = true;
+  }
+  return { visit, snapshot: (): Shadow => ({ rounds, advisory, decision }) };
+}
+
+export function sameShadow(a: Shadow, b: Shadow): boolean {
+  return a.rounds === b.rounds && a.advisory === b.advisory && a.decision === b.decision;
 }
