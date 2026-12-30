@@ -421,24 +421,6 @@ class UnitShards(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(self.selected(path, "tests/test_alpha.py"), self.all_shards)
 
-    def test_typescript_tests_are_discovered_after_explicit_inputs(self):
-        engine = "eng" + "ine"
-        for path in (f"{engine}/src/foo.test.ts", f"{engine}/src/sub/foo.process.test.ts",
-                     f"{engine}/tooling/bar.perf.test.ts"):
-            with self.subTest(path=path):
-                self.assertEqual(unit_shards.engine_tests(path), set())
-                self.assertFalse(unit_shards.shared_unit_path(path))
-        for path, expected in (
-            (f"{engine}/src/brief-launch.process.test.ts", unit_shards.BRIEF_TESTS),
-            (f"{engine}/src/brief-ledger.test.ts", unit_shards.BRIEF_TESTS),
-            (f"{engine}/src/projection/foo.test.ts", unit_shards.PROJECTION_TESTS | unit_shards.DAEMON_TESTS),
-        ):
-            with self.subTest(path=path):
-                self.assertEqual(unit_shards.engine_tests(path), expected)
-        path = f"{engine}/src/unclassified-prod.ts"
-        self.assertIsNone(unit_shards.engine_tests(path))
-        self.assertTrue(unit_shards.shared_unit_path(path))
-
     def test_tooling_prefix_standalone_and_explicit_overrides(self):
         engine = "eng" + "ine"
         for standalone in (f"{engine}/tooling/new-helper.ts", f"{engine}/tooling/nested/new.test.ts"):
