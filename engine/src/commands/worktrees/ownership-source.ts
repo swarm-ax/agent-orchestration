@@ -3,8 +3,10 @@ import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
 
 import { assetsPath, loadAssets, preference, type AssetsLoad } from "../../core/assets.ts";
+import { runBounded } from "../../host/discovery-process.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { defaultStatePrefixes, type StatePrefixes } from "../../plan-catalog/states.ts";
+import { isArgv } from "../../supervision/adapter-command.ts";
 import { openSegment } from "../ledger/reader.ts";
 import { validPrefixes } from "../plans/state-prefixes.ts";
 
@@ -37,6 +39,55 @@ export function bytes(path: string): Buffer {
     closeSync(segment.fd);
   }
 }
+export const sessionsCommandEnv = "AO_WORKTREES_SESSIONS_COMMAND";
+const passed = [
+  "PATH",
+  "HOME",
+  "LANG",
+  "LC_ALL",
+  "TMPDIR",
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "XDG_STATE_HOME",
+  "XDG_RUNTIME_DIR",
+];
+
+function exportSessions(dir: string, command: string): string {
+  const action = `fix ${sessionsCommandEnv} (a JSON argv array) and rerun`;
+  let argv: string[];
+  try {
+    argv = JSON.parse(command) as string[];
+    if (!isArgv(argv)) throw new Error();
+  } catch {
+    throw new Error(action);
+  }
+  const env: NodeJS.ProcessEnv = {};
+  for (const key of passed) env[key] = process.env[key];
+  const [file = "", ...args] = argv;
+  const result = runBounded(file, [...args, "--repo-dir", dir, "--json"], {
+    cwd: dir,
+    env,
+    timeoutMs: 5_000,
+    maxBytes: 8 * 1024 * 1024,
+  });
+  if (result.errorCode === "ETIMEDOUT") throw new Error(`exporter timed out; ${action}`);
+  if (result.status !== 0 || result.errorCode !== undefined)
+    throw new Error(`exporter failed; ${action}`);
+  if (result.stdout.includes("\ufffd")) throw new Error(`unreadable exporter output; ${action}`);
+  return result.stdout;
+}
+
+export function readSessions(dir: string, file: string | undefined, command: string): Row {
+  const json =
+    file === undefined
+      ? exportSessions(dir, command)
+      : new TextDecoder("utf-8", { fatal: true }).decode(bytes(file));
+  const snapshot = object(JSON.parse(json));
+  if (snapshot.ok === undefined && snapshot.data === undefined) return snapshot;
+  if (snapshot.schema !== 1 || snapshot.ok !== true) throw new Error("invalid sessions envelope");
+  return object(snapshot.data);
+}
+
 /** The assets file in use, beside which the ledger and plans live, and its content. */
 export function ownershipAssets(): { file: string; config: AssetsLoad } {
   const file = resolve(assetsPath(process.env, homedir()));

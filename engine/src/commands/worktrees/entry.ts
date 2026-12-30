@@ -11,7 +11,6 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { shellQuote } from "../../supervision/text.ts";
 import { canonicalHelp } from "../shared/canonical-help.ts";
 import { githubRepoOf } from "./github-repo.ts";
-import { sessionsCommandEnv } from "./ownership-sessions.ts";
 import {
   retireWorktrees,
   type RetireReport,
@@ -124,7 +123,7 @@ export async function runWorktrees(args: string[]): Promise<number> {
   if (request === "help") {
     process.stdout.write(
       (canonicalHelp("worktrees", ["--help"]) ?? usage + "\n") +
-        `\n--sessions-file PATH    read a sessions snapshot instead of running ${sessionsCommandEnv} (JSON argv)\n`,
+        "\n--sessions-file PATH    read a sessions snapshot instead of running AO_WORKTREES_SESSIONS_COMMAND (JSON argv)\n",
     );
     return 0;
   }

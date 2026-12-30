@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 
 import { fixture, type Snapshot } from "./ownership-fixture.test.ts";
-import { sessionsCommandEnv } from "./ownership-sessions.ts";
+import { sessionsCommandEnv } from "./ownership-source.ts";
 
 type Fixture = ReturnType<typeof fixture>;
 const active = { id: "thread", state: "completed" };
@@ -69,7 +69,7 @@ void test("sessions recognize a coordinator without a checkout and retain a miss
     { owner_ref: "stopped", state: "active", branch: "refs/heads/topic" },
     { owner_ref: "running", state: "active", branch: "refs/heads/another" },
   ]);
-  assert.match(stderr, /note: sessions: checkout for unlocated is missing/);
+  assert.ok(stderr.includes("note: sessions: checkout for unlocated is missing"), stderr);
 });
 
 void test("sessions fail closed when a running session's locator vanishes or its child is unresolved", (t) => {
@@ -81,6 +81,44 @@ void test("sessions fail closed when a running session's locator vanishes or its
     fx.exportSessions([row]);
     failed(probe(fx).snapshot);
   }
+});
+
+void test("a successful SwarmReady envelope accepts both terminal states and rejects contradictory checkout claims", (t) => {
+  const fx = fixture(t);
+  const data = { repo: fx.repo, complete: true, observed_at: new Date().toISOString() };
+  const envelope = {
+    schema: 1,
+    ok: true,
+    command: "swarmready worktree sessions",
+    warnings: [],
+    error: null,
+  };
+  const terminal = ["completed", "closed"].map((state) => ({
+    ...closed,
+    id: state,
+    state,
+    path: fx.repo,
+  }));
+  const inspect = (sessions: object[], extra?: object) => {
+    writeFileSync(
+      fx.sessions,
+      JSON.stringify({ ...envelope, data: { ...data, sessions }, ...extra }),
+    );
+    return probe(fx).snapshot;
+  };
+  assert.deepEqual(
+    inspect(terminal).claims,
+    terminal.map(({ id, path }) => ({ owner_ref: id, state: "clear", path })),
+  );
+  failed(inspect(terminal, { ok: false }));
+  failed(inspect(terminal, { schema: 2 }));
+  for (const locator of [
+    { path: fx.repo },
+    { admin_dir: fx.repo },
+    { branch: "topic" },
+    { pr: {} },
+  ])
+    failed(inspect([{ ...active, checkout: "none", ...locator }]));
 });
 
 void test("sessions fail closed for path errors other than ENOENT, even with a valid branch", (t) => {
@@ -130,10 +168,11 @@ void test("the sessions command receives the repo as argv and its timeout or fai
     const [mode, flag, repo, json] = process.argv.slice(2);
     if (flag !== "--repo-dir" || json !== "--json" || process.cwd() !== repo) process.exit(9);
     if (mode === "timeout") setInterval(() => {}, 100);
-    console.log(mode === "invalid" ? "{" : JSON.stringify({
+    const data = {
       repo, complete: true, observed_at: new Date().toISOString(),
       sessions: [{ id: "stub", state: "running", checkout: "none" }],
-    }));
+    };
+    console.log(mode === "invalid" ? "{" : JSON.stringify({ schema: 1, ok: true, data }));
     if (mode === "fail") process.exit(1);
   `,
   );
@@ -142,7 +181,7 @@ void test("the sessions command receives the repo as argv and its timeout or fai
   for (const mode of ["fail", "invalid", "timeout"]) {
     const { snapshot, stderr } = probe(fx, [], command(mode));
     failed(snapshot);
-    if (mode === "timeout") assert.match(stderr, /exporter timed out/);
+    if (mode === "timeout") assert.ok(stderr.includes("exporter timed out"), stderr);
   }
   failed(probe(fx, [], "not argv").snapshot);
   fx.exportSessions([]);
@@ -156,10 +195,10 @@ void test("the pinned SwarmReady ownership check keeps a checkout on conflict or
   fx.exportSessions([{ ...closed, path }]);
   const module = "../../../node_modules/@swarm-ax/swarmready-tools/dist/worktree/ownership.js";
   const { ownershipPass } = (await import(module)) as {
-    ownershipPass(
+    ownershipPass: (
       options: { repo: string; ownership: string },
       length: number,
-    ): Promise<{ check(candidate: { entry: { branch: string }; target: string }): string }>;
+    ) => Promise<{ check(candidate: { entry: { branch: string }; target: string }): string }>;
   };
   const file = join(fx.root, "snapshot.json");
   const ownership = join(fx.root, "ownership.json");

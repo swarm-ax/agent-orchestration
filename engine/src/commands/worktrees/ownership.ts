@@ -8,28 +8,22 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { ledgerClaims } from "./ownership-ledger.ts";
 import { planClaims } from "./ownership-local.ts";
 import { checkoutMentions } from "./ownership-mentions.ts";
-import { readSessions, sessionsCommandEnv } from "./ownership-sessions.ts";
 import {
   locators,
   object,
   ownershipAssets,
+  readSessions,
+  sessionsCommandEnv,
   text,
   type Claim,
   type Row,
 } from "./ownership-source.ts";
 
+export { sessionsCommandEnv };
+
 const lifetime = 15 * 60_000;
 const usage = "Usage: orch worktrees ownership --repo-dir DIR [--sessions-file PATH] --json";
-const terminal = new Set([
-  "completed",
-  "closed",
-  "cancelled",
-  "failed",
-  "rolled_back",
-  "settled",
-  "archived",
-  "deleted",
-]);
+const terminal = new Set(["completed", "closed", "cancelled", "failed", "rolled_back"]);
 
 function sessionLocators(
   row: Row,
@@ -38,16 +32,18 @@ function sessionLocators(
   running: boolean,
   repo: string,
 ): Claim[] {
-  const { checkout, run, settled, archived, deleted, resumable, retry, pendingBackgroundTasks } =
-    row;
-  if (checkout !== undefined && checkout !== "none") throw new Error("invalid session checkout");
-  if (pendingBackgroundTasks != null && !Array.isArray(pendingBackgroundTasks))
+  const { checkout, run, settled, resumable, retry, pendingBackgroundTasks } = row;
+  if (
+    pendingBackgroundTasks !== undefined &&
+    pendingBackgroundTasks !== null &&
+    !Array.isArray(pendingBackgroundTasks)
+  )
     throw new Error("invalid session background tasks");
-  if (run != null && !text(run)) throw new Error("invalid session run state");
+  if (run !== undefined && run !== null && !text(run)) throw new Error("invalid session run state");
   const clear =
     !running &&
     terminal.has(state) &&
-    (settled === true || archived === true || deleted === true) &&
+    settled === true &&
     [resumable, retry].every((flag) => flag === false || flag === undefined) &&
     (pendingBackgroundTasks?.length ?? 0) === 0;
   if (checkout === "none") {
@@ -55,6 +51,7 @@ function sessionLocators(
       throw new Error("session with checkout none has an ownership locator");
     return [];
   }
+  if (checkout !== undefined) throw new Error("invalid session checkout");
   const missingPath =
     !clear && (!running || row.branch !== undefined)
       ? (path: string) =>
@@ -187,7 +184,7 @@ export function runOwnership(args: string[]): number {
       process.stdout.write(`${usage}
 Plans and ledger are read alongside assets. An active plan item needs a Branch or path, unless a valid export lists all its threads. A valid export covers ledger runs without a locator; without one, those under 24 h old leave the snapshot incomplete. Sessions require a complete, repository-scoped export less than 15 minutes old.
 Use --sessions-file or set ${sessionsCommandEnv} to a JSON argv array. The exporter receives --repo-dir DIR --json.
-Sessions export: {repo, complete, observed_at, sessions: [{id, state, settled?, archived?, deleted?, resumable?, retry?, run?, pendingBackgroundTasks?, checkout?: "none", path?, admin_dir?, branch?, pr?}]}.
+Sessions export (plain JSON or in data of a successful SwarmReady v1 envelope): {repo, complete, observed_at, sessions: [{id, state, settled?, resumable?, retry?, run?, pendingBackgroundTasks?, checkout?: "none", path?, admin_dir?, branch?, pr?}]}.
 `);
       return 0;
     }

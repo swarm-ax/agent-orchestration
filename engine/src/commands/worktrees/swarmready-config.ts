@@ -10,8 +10,7 @@ import { runGit } from "../../core/git-exec.ts";
 import { spawnTextExec } from "../../core/git-text.ts";
 import { writeStaged } from "../../installer/files.ts";
 import { skillFile } from "../../skill-dir.ts";
-import { sessionsCommandEnv } from "./ownership-sessions.ts";
-import { printedPath, repository } from "./ownership.ts";
+import { printedPath, repository, sessionsCommandEnv } from "./ownership.ts";
 import type { RetireRequest } from "./swarmready-call.ts";
 import type { WorktreePolicy } from "./worktree-policy.ts";
 
