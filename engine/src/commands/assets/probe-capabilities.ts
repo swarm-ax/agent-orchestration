@@ -35,6 +35,7 @@ const PYTHON_OPTIONS = [
   "--exhausted-threshold",
   "--available",
   "--fresh",
+  "--idempotency-key",
   "--help",
 ];
 
@@ -74,7 +75,7 @@ function parseFlags(argv: readonly string[]): Map<string, string> {
     const token = argv[i] ?? "";
     const cut = token.indexOf("=");
     const name = cut < 0 ? token : token.slice(0, cut);
-    if (flags.has(name)) refuseArguments();
+    if (flags.has(name)) deferNow("repeated flag needs argparse");
     if (cut < 0 && SWITCHES.has(name)) {
       flags.set(name, "");
       continue;

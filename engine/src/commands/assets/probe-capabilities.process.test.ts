@@ -252,18 +252,25 @@ void test("refuses invalid flags before any writes while deferring supported opt
     ["--fresh"],
     ["--provider", "pool-a"],
     ["--avail", "pool-a:model"],
+    ["--idempotency-key", "abc123"],
+    ["--idempotency-key=abc123"],
+    ["--idempotency-k", "abc123"],
+    ["--full", "--full"],
+    ["--capabilities"],
+    ["--assets", "assets.yaml"],
   ]) {
     assert.equal(
       native(["--capabilities", "--assets", "assets.yaml", ...flags], input).status,
       "defer",
     );
   }
-  for (const flags of [["--now"], ["--capabilities=false"], ["--full", "--full"], ["unexpected"]]) {
+  for (const flags of [["--now"], ["unexpected"]]) {
     assert.deepEqual(
       native(["--capabilities", "--assets", "assets.yaml", ...flags], input),
       ARGUMENT_REFUSAL,
     );
   }
+  assert.deepEqual(native(["--capabilities=false"], input), ARGUMENT_REFUSAL);
   const before = snapshot(input.cwd);
   assert.deepEqual(runProbeCommand(["--capabilities", "--unknown"], input), ARGUMENT_REFUSAL);
   assert.deepEqual(snapshot(input.cwd), before);
