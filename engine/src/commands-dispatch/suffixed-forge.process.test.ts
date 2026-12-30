@@ -64,6 +64,40 @@ function notAdmitted(result: ReturnType<typeof runDispatchCheck>) {
   assert.ok(result.status !== "handled" || result.exitCode !== 0, JSON.stringify(result));
 }
 
+void test("a forged fetch proof is not accepted without a matching remote", () =>
+  fixture((box) => {
+    const receipt = select(box);
+    Object.assign(receipt, {
+      ref_identity: {
+        version: 1,
+        authority: "github.com",
+        repo_path: "example/demo",
+        kind: "pr",
+        item_id: "829-slice-3",
+        proof: { fetch: "github.com/example/demo" },
+      },
+    });
+    writeFileSync(box.ledger, JSON.stringify(receipt) + "\n");
+    notAdmitted(check(box, receipt));
+  }));
+
+void test("leading zero claims cannot bypass unpadded review history", () =>
+  fixture((box) => {
+    const itemRef = "github.com/example/demo#0829-slice-3";
+    const receipt = select(box, itemRef);
+    appendFileSync(
+      box.ledger,
+      JSON.stringify({
+        event: "review-cap",
+        repo: "orchard",
+        ref: "#829",
+        decision: "ask",
+        ref_shadow: [],
+      }) + "\n",
+    );
+    notAdmitted(check(box, receipt, itemRef));
+  }));
+
 for (const item of ["829-slice-3", "618-slice-1", "618-np3-assets-shape"]) {
   for (const proved of [false, true]) {
     void test(`select receipt binds ${item} with ${proved ? "proved" : "unverified"} identity`, () => {

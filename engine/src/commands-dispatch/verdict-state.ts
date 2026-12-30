@@ -112,7 +112,8 @@ export function requireAttempt(
   const ref = flagValue(args, "--ref") ?? "";
   const repo = typeof row.repo === "string" ? row.repo : deferNow("receipt repository");
   if (row.ref !== cleanRef(ref)) deferNow("the receipt names another ref");
-  const suffixed = suffixedSubject(ref, repo, accepted);
+  const where = args.flags.has("--repo-dir") ? { ...env, cwd: env.repoRoot } : env;
+  const suffixed = suffixedSubject(ref, repo, accepted, where);
   if (!shorthand && unverifiedIdentity(row) && suffixed === undefined)
     deferNow("unverified receipt");
   const observed = args.flags.has("--observed");
@@ -124,7 +125,6 @@ export function requireAttempt(
     observed,
   );
   // `--repo-dir` names the checkout Git reads; the paths of the call stay relative to `cwd`.
-  const where = args.flags.has("--repo-dir") ? { ...env, cwd: env.repoRoot } : env;
   const ancestryTip: { value?: string } = {};
   const root = { cwd: env.repoRoot, env: env.env ?? deferNow("no environment") };
   const ancestry = selectAncestors(root, assets, () => ancestryTip.value, journal);

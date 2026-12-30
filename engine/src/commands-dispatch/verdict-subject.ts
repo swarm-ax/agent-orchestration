@@ -91,15 +91,17 @@ export function numbered(number: string): (label: string) => boolean {
 }
 
 const SUFFIXED_FORGE = pythonRegex(
-  String.raw`^(github\.com/[a-z0-9-]+/[a-z0-9_.-]+)#([0-9]+-[A-Za-z0-9][A-Za-z0-9_.:-]*)\Z`,
+  String.raw`^(github\.com/[a-z0-9-]+/[a-z0-9_.-]+)#([1-9][0-9]*-[A-Za-z0-9][A-Za-z0-9_.:-]*)\Z`,
 );
 
 export function suffixedSubject(
   ref: string,
   repo: string,
   accepted: Accepted,
+  env: DispatchEnv,
 ): Subject | undefined {
-  const { row, view } = accepted;
+  const { row, view, assets } = accepted;
+  if (!canonicalRepo(repo, repoAliases(assets))) return undefined;
   const match = SUFFIXED_FORGE.exec(ref);
   if (match === null) return undefined;
   const [, name = "", item = ""] = match;
@@ -141,6 +143,25 @@ export function suffixedSubject(
   };
   const identity = sameIdentity(row.ref_identity, unverified) ? unverified : proved;
   if (!sameIdentity(row.ref_identity, identity)) return undefined;
+  if (identity.kind === "pr") {
+    if (env.env === undefined) return undefined;
+    const where = { cwd: env.cwd, env: env.env };
+    const remotes = git(where, ["remote"]);
+    if (remotes.code !== 0) return undefined;
+    const urls = ["https://github.com/", "git@github.com:", "ssh://git@github.com/"].flatMap(
+      (transport) => [transport + path, `${transport}${path}.git`],
+    );
+    if (
+      !remotes.stdout
+        .split("\n")
+        .filter(Boolean)
+        .some((remote) => {
+          const result = git(where, ["remote", "get-url", "--", remote]);
+          return result.code === 0 && urls.includes(result.stdout.trim());
+        })
+    )
+      return undefined;
+  }
   return { ref, repo, identity, conservative: true, names, elsewhere: () => undefined };
 }
 
