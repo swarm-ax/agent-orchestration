@@ -385,10 +385,19 @@ void test("slice 1: select guard, -- terminator, #1965 unrunnable sibling fallba
             encoding: "utf8",
             env: isoEnv(dir, assets, binDir, { ...mEnv, ...iEnv }),
           });
-          assert.ok(
-            r.status === 0 || (mLabel === "ts" && cmd !== "select" && r.status === 2),
-            `99-matrix ${mLabel}/${iLabel}/${cmd}: status=${r.status} stderr=${r.stderr}`,
-          );
+          if (mLabel === "ts" && cmd === "launch" && prefix.length === 0) {
+            // Answered natively: the real orch.py refuses a launch without SPEC with these bytes.
+            assert.deepEqual(
+              [r.status, r.stdout, r.stderr],
+              [1, "action: pass SPEC to launch or use launch --check-brief FILE\n", ""],
+              `99-matrix ${mLabel}/${iLabel}/${cmd}`,
+            );
+          } else {
+            assert.ok(
+              r.status === 0 || (mLabel === "ts" && cmd !== "select" && r.status === 2),
+              `99-matrix ${mLabel}/${iLabel}/${cmd}: status=${r.status} stderr=${r.stderr}`,
+            );
+          }
           assert.ok(
             !r.stderr.includes("Error:") && !r.stderr.includes("invalid discovery "),
             `99-matrix ${mLabel}/${iLabel}/${cmd}: ${r.stderr}`,
