@@ -60,5 +60,5 @@ void test("the built Node bundle shares Python's receipt lock and store", linux,
 
 void test("an engine without Python's receipts fails the shared-receipt proof", linux, async () => {
   const problems = await keyedSharesPython(binary("lockless", "*) echo recorded ;;"));
-  assert.match(problems.join("\n"), /ran while another process held|did not replay/u);
+  assert.match(problems.join("\n"), /did not wait for the held receipt lock|did not replay/u);
 });
