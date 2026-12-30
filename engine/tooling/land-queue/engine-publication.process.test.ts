@@ -281,6 +281,24 @@ void test("a run with older build workflows replans and blames no pull", async (
   assert.equal(f.dispatches.length, 1, "the next turn starts at the current main");
 });
 
+void test("a run with older build workflows never lands a producer change unverified", async (t) => {
+  // Neither a release of the hash by main's rules nor an unknown hash stands in for the build.
+  for (const engine of [REUSED, { ...REUSED, sourceHash: "" }]) {
+    const producer = "engine/tooling/build-identity.ts";
+    const { f, statuses, published } = await batch(t, { published: true }, producer, newerBuilder);
+    const { baseSha, candidateSha } = f.active();
+    assert.equal(prebuildable(f.repo, baseSha, candidateSha), false);
+    const main = f.tip();
+    const log = await f.finalize(10, GREEN, { engine });
+    assert.match(log, /older build workflows than main; no pull is blamed/u);
+    assert.deepEqual([statuses, published(), f.comments], [[], [], []]);
+    assert.equal(f.tip(), main);
+    assert.deepEqual(f.pulls[0]?.labels, ["land"]);
+    assert.equal(f.wal()?.batchId, null);
+    assert.equal(f.dispatches.length, 1, "the next turn starts at the current main");
+  }
+});
+
 void test("a run with older build workflows reuses a release without its artifact", async (t) => {
   const { f, statuses, published } = await batch(t, { published: true }, "f1", newerBuilder);
   assert.match(await f.finalize(10, GREEN, { engine: BUILT }), /^LANDED/mu);
