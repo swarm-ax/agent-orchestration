@@ -2,7 +2,15 @@
 // repository, ledger folder and assets untouched. Under-lock deferrals are in scope-race.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -139,7 +147,7 @@ type Case = readonly [
   reason: string,
   argv: string[],
   cwd?: string,
-  overrides?: { exec?: Exec; host?: string },
+  overrides?: { exec?: Exec },
 ];
 
 const CASES: readonly Case[] = [
@@ -185,7 +193,6 @@ const CASES: readonly Case[] = [
     inner,
   ],
   ["ledger", "scope ledger preflight", receipt({ "--ledger": unreadable })],
-  ["ledger", "scope ledger preflight", receipt(), plain, { host: "!" }],
 ];
 
 for (const [phase, reason, argv, cwd = plain, overrides = {}] of CASES)
@@ -194,7 +201,7 @@ for (const [phase, reason, argv, cwd = plain, overrides = {}] of CASES)
     const typed = [...argv];
     const result = runScopeCommand(argv, {
       cwd,
-      env: overrides.host === undefined ? env : { ...env, AO_HOST_ID: overrides.host },
+      env,
       exec: overrides.exec,
     });
     assert.deepEqual(result, { status: "defer", reason });
@@ -292,3 +299,31 @@ for (const [name, argv, cwd, caller] of native)
     });
     assert.deepEqual(tree(box), before);
   });
+
+void test("scope records Python's explicit punctuation host identity", () => {
+  const path = ledger("host-parity.jsonl", []);
+  const args = receipt({ "--ledger": path, "--now": "2026-12-01T00:00:00Z" });
+  const caller = { ...env, AO_HOST_ID: "!" };
+  const expected = spawnSync("python3", [oracle, "scope", ...args], {
+    cwd: plain,
+    env: caller,
+    encoding: "utf8",
+  });
+  assert.equal(expected.status, 0, expected.stderr);
+  const contents = () => {
+    const row = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+    delete row.idempotency_key;
+    return row;
+  };
+  const pyLedger = contents();
+  assert.equal(pyLedger.host_id, "!");
+  writeFileSync(path, "");
+  const actual = runScopeCommand(args, { cwd: plain, env: caller });
+  assert.deepEqual(actual, {
+    status: "handled",
+    exitCode: expected.status,
+    stdout: expected.stdout,
+    stderr: expected.stderr,
+  });
+  assert.deepEqual(contents(), pyLedger);
+});

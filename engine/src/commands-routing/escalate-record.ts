@@ -134,7 +134,7 @@ function appendEscalation(
   );
   writer.check();
   if (!host.journal.verify()) deferNow("escalation inputs changed");
-  const lock = ledgerPath(ledger, true) + LEDGER_LOCK;
+  const lock = ledgerPath(ledger) + LEDGER_LOCK;
   const lockBefore = lstatSync(lock, { throwIfNoEntry: false });
   const state = { began: false };
   try {

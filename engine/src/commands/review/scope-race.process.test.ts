@@ -139,7 +139,12 @@ const LATE: readonly (readonly [string, string, Meanwhile])[] = [
     "a write that defers",
     "a b",
     (_, mine) => {
-      mine.AO_HOST_ID = "!";
+      const state = join(box, "unreadable-host");
+      const hostDir = join(state, "agent-orchestration");
+      mkdirSync(hostDir, { recursive: true });
+      writeFileSync(join(hostDir, "host-id"), Buffer.from([0xff]));
+      delete mine.AO_HOST_ID;
+      mine.XDG_STATE_HOME = state;
     },
   ],
 ];

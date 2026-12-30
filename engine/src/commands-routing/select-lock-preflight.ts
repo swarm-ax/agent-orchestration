@@ -48,7 +48,7 @@ export function writableLedger(ledger: string): string {
       // A fresh ledger in an existing writable directory can be created under its writer lock.
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
-    const real = ledgerPath(ledger, true);
+    const real = ledgerPath(ledger);
     accessSync(dirname(real), constants.W_OK | constants.X_OK);
     return real;
   } catch (error) {

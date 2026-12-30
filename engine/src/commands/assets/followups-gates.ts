@@ -70,7 +70,7 @@ export function precheckGateUpdate(
   const rotateLimit = checkGateStorage(assetsText, assets, env);
   if (!VERSION_RE.test(skillVersion())) deferNow("the skill version needs Python");
   prepareHostId(env);
-  ledgerPath(ledger, true);
+  ledgerPath(ledger);
   return rotateLimit;
 }
 
@@ -92,7 +92,7 @@ export function clearGateFollowups(
       const line = hostLine(env, (id) =>
         parsedLine(ev, { host: id, key: crypto.randomUUID().replaceAll("-", ""), version }),
       );
-      appendLine(ledgerPath(ledger, true), line, true, undefined, undefined, rotateLimit);
+      appendLine(ledgerPath(ledger), line, true, undefined, undefined, rotateLimit);
     } catch (err) {
       if (err instanceof AppendFailed) throw err;
       if (deferralReason(err) !== undefined)

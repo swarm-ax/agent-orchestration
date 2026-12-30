@@ -1,5 +1,6 @@
 // Admission and fail-closed tests for the native exhaust writer (#618).
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -224,20 +225,13 @@ await test("defer-before-lock (F6, F8, layout, selection, host-id)", () => {
       yaml: `\ufeff${BASIC}`,
       argv: ["claude", "resets in 1h", "--repo", "demo"],
     },
-    {
-      name: "invalid host-id",
-      yaml: BASIC,
-      argv: ["claude", "resets in 1h", "--repo", "demo"],
-      hostId: "bad host id",
-    },
   ];
   for (const tc of cases) {
-    const sb = makeSandbox(tc.yaml, tc.hostId ?? HOST_ID);
+    const sb = makeSandbox(tc.yaml);
     try {
       const argv = [...tc.argv, "--assets", sb.assets, "--now", NOW];
       const before = [...argv];
-      const extra = tc.hostId === "bad host id" ? { AO_HOST_ID: undefined } : {};
-      const { result, guard } = runInWriteScope(() => runExhaust(argv, makeEnv(sb, extra)));
+      const { result, guard } = runInWriteScope(() => runExhaust(argv, makeEnv(sb)));
       assert.equal(result.status, "defer", `${tc.name}: got ${result.status}`);
       assert.deepEqual(argv, before, tc.name);
       assert.equal(guard, undefined, tc.name);
@@ -326,5 +320,51 @@ await test("routing deferral under the assets lock returns an explicit retry", (
     assert.equal(existsSync(sb.ledger), false);
   } finally {
     sb.cleanup();
+  }
+});
+
+await test("exhaust records a host identity with spaces as Python does", () => {
+  const ts = makeSandbox(BASIC, "bad host id");
+  const py = makeSandbox(BASIC, "bad host id");
+  const args = [
+    "claude",
+    "resets in 1h",
+    "--repo",
+    "demo",
+    "--run-id",
+    "host-parity",
+    "--now",
+    NOW,
+  ];
+  const oracle = new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url)
+    .pathname;
+  const contents = (box: Sandbox) => {
+    const row = JSON.parse(readFileSync(box.ledger, "utf8")) as Record<string, unknown>;
+    delete row.idempotency_key;
+    return row;
+  };
+  try {
+    const expected = spawnSync("python3", [oracle, "exhaust", ...args, "--assets", py.assets], {
+      cwd: py.root,
+      encoding: "utf8",
+      env: makeEnv(py, { AO_HOST_ID: undefined }).env,
+    });
+    assert.equal(expected.status, 0, expected.stderr);
+    const pyRows = contents(py);
+    assert.equal(pyRows.host_id, "bad host id");
+    const actual = runExhaust(
+      [...args, "--assets", ts.assets],
+      makeEnv(ts, { AO_HOST_ID: undefined }),
+    );
+    assert.equal(actual.status, "handled", JSON.stringify(actual));
+    assert.deepEqual(
+      [actual.exitCode, actual.stdout.replaceAll(ts.home, py.home), actual.stderr],
+      [expected.status, expected.stdout, expected.stderr],
+    );
+    assert.equal(readFileSync(ts.assets, "utf8"), readFileSync(py.assets, "utf8"));
+    assert.deepEqual(contents(ts), pyRows);
+  } finally {
+    ts.cleanup();
+    py.cleanup();
   }
 });

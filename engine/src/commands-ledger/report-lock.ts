@@ -16,6 +16,7 @@ import {
   appendLocked,
   appendPreflight,
   ledgerPath,
+  prepareHostId,
   readExistingHostIdValue,
 } from "../commands/ledger/store.ts";
 import { deferOnUnsafeLock } from "../commands/shared/lock-db.ts";
@@ -96,7 +97,7 @@ function is16Digits(value: string): boolean {
 
 /** Python puts the default ledger beside the assets file. */
 export function reportLedger(given: string, assets: string, cwd: string): string {
-  return ledgerPath(namedLedger(given, cwd) ?? join(dirname(assets), "ledger.jsonl"), true);
+  return ledgerPath(namedLedger(given, cwd) ?? join(dirname(assets), "ledger.jsonl"));
 }
 
 /** Resolve segment list when `.rollup*` files exist, matching Python `_ledger_archives`. */
@@ -145,12 +146,6 @@ function rollupSegments(ledger: string): string[] | undefined {
   }
   const through = record.through;
   return [`${ledger}.rollup-${through}`, ...archives.filter((p) => p.slice(-16) > through)];
-}
-
-function needsRotation(ledger: string, rotateAt: number): boolean {
-  if (rotateAt <= 0) return false;
-  const info = lstatSync(ledger, { throwIfNoEntry: false });
-  return info !== undefined && info.isFile() && info.size >= rotateAt;
 }
 
 function isReportMatch(line: string, repo: string, event: string): boolean {
@@ -247,14 +242,10 @@ export type ReportWrite = {
  */
 export function recordReport(input: ReportWrite): boolean {
   const { ledger, repo, event, kind, silent, rotateAt, caller, skillVersion } = input;
-  const host = readExistingHostIdValue(caller);
   const lock = `${ledger}.reports.lock`;
   const missingLock = !reportsLockExists(lock);
   appendPreflight(ledger);
-  const guard = (): void => {
-    if (needsRotation(ledger, rotateAt) && rollupSegments(ledger) !== undefined)
-      deferNow("rotated ledger needs rotation in Python");
-  };
+  const guard = (): void => appendPreflight(ledger, rotateAt);
   // Fast path for already-recorded events: avoid creating `.write.lock.sqlite` when Python
   // only reads the ledger and holds `.reports.lock`.
   if (recordedReport(ledger, repo, event)) {
@@ -266,6 +257,7 @@ export function recordReport(input: ReportWrite): boolean {
   if (caller.TZ !== undefined && caller.TZ !== "" && caller.TZ !== "UTC" && caller.TZ !== "Etc/UTC")
     deferNow("the time zone needs Python");
   const version = requireReportVersion(skillVersion);
+  const host = prepareHostId(caller);
   deferOnUnsafeLock(ledger + LEDGER_LOCK);
   let seen = false;
   try {
@@ -273,9 +265,8 @@ export function recordReport(input: ReportWrite): boolean {
       ledger,
       true,
       () => {
-        // Re-read host-id from disk inside the lock before the duplicate branch; never recreate via flock.
-        const currentHost =
-          (caller.AO_HOST_ID ?? "") !== "" ? host : readExistingHostIdValue(caller);
+        // Recheck a previously read identity after waiting on the writer lock.
+        const currentHost = host.value === undefined ? undefined : readExistingHostIdValue(caller);
         seen = recordedReport(ledger, repo, event);
         if (seen) {
           if (missingLock) ensureReportsLock(lock);
@@ -287,7 +278,7 @@ export function recordReport(input: ReportWrite): boolean {
           event,
           kind,
           silent,
-          host: currentHost,
+          host: currentHost ?? host.ensure(),
           skillVersion: version,
         });
       },

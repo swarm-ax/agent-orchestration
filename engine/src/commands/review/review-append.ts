@@ -176,7 +176,7 @@ export function reviewWriter(path: string, assets: StorageAssets, env: WriterEnv
       const rotateAt = rotation();
       if (!VERSION.test(env.skillVersion)) throw new Defer("the skill version needs Python");
       prepareHostId(env.env);
-      unlocked(ledgerPath(path, true), rotateAt); // only the realpath of its folder fails with ENOENT
+      unlocked(ledgerPath(path), rotateAt); // only the realpath of its folder fails with ENOENT
     } catch (error) {
       if (!missing(error)) throw deferral(error);
     }
@@ -190,7 +190,7 @@ export function reviewWriter(path: string, assets: StorageAssets, env: WriterEnv
     const store: { begun: boolean; seen?: Seen } = { begun: false };
     try {
       const rotateAt = rotation();
-      const real = ledgerPath(path, true);
+      const real = ledgerPath(path);
       const sealed = (id: string, event: Row) => {
         const key = env.key?.() ?? randomUUID().replaceAll("-", "");
         const seal = { host: id, key, version: env.skillVersion };

@@ -14,7 +14,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { runLedgerMutation } from "../commands/ledger/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { tree } from "../slice-router/host-shape/tree.ts";
 import { runLedgerCommand } from "./entry.ts";
@@ -354,68 +353,47 @@ await test("missing caller environment fails before any report file is created",
   }, RECORDED);
 });
 
-await test("defers with zero writes when AO_HOST_ID is unset and host-id is absent", () => {
-  inSandbox((box) => {
-    const state = join(box.dir, "state");
-    mkdirSync(state);
-    const { AO_HOST_ID: _drop, TZ: _tz, ...baseEnv } = box.env;
-    const env: Record<string, string> = {
-      ...baseEnv,
-      XDG_STATE_HOME: state,
-      ...(process.env.TZ !== undefined ? { TZ: process.env.TZ } : {}),
-    };
-    const actual = runLedgerMutation("report", ["--event", "e-no-host", "--kind", "ack"], {
-      cwd: box.work,
-      assetsPath: env.AGENT_ORCHESTRATION_ASSETS ?? "",
-      env,
-      skillVersion: "0.0.0",
-    });
-    assert.equal(actual.status, "defer", JSON.stringify(actual));
-    assert.equal(actual.reason, "host id needs Python");
-    const hostDir = join(state, "agent-orchestration");
-    for (const target of [
-      join(hostDir, "host-id"),
-      join(hostDir, "host-id.lock"),
-      `${box.ledger}.write.lock.sqlite`,
-      `${box.ledger}.reports.lock`,
-      box.ledger,
-    ]) {
-      assert.equal(existsSync(target), false, `expected absent: ${target}`);
+for (const ledger of [undefined, RECORDED]) {
+  const isDuplicate = ledger !== undefined;
+  await test(`report with missing host-id matches Python (${isDuplicate ? "duplicate" : "new"})`, () => {
+    const pyBox = sandbox(ledger);
+    const tsBox = sandbox(ledger);
+    const event = isDuplicate ? "e1" : "e-no-host";
+    const env = { AO_HOST_ID: "" };
+    const hostPath = ".local/state/agent-orchestration/host-id";
+    try {
+      const expected = python(pyBox, event, "ack", env);
+      const pyHost = join(pyBox.dir, "home", hostPath);
+      const tsHost = join(tsBox.dir, "home", hostPath);
+      assert.equal(existsSync(pyHost), !isDuplicate);
+      const actual = port(tsBox, event, "ack", env);
+      assert.equal(actual.status, "handled", JSON.stringify(actual));
+      assert.deepEqual(
+        [actual.exitCode, actual.stdout, actual.stderr],
+        [expected.status, expected.stdout, expected.stderr],
+      );
+      assert.equal(existsSync(tsHost), !isDuplicate);
+      for (const suffix of [".reports.lock", ".write.lock.sqlite"]) {
+        assert.equal(existsSync(tsBox.ledger + suffix), existsSync(pyBox.ledger + suffix));
+      }
+      if (isDuplicate) {
+        assert.equal(bytes(tsBox), bytes(pyBox));
+      } else {
+        const check = (box: Box, path: string) => {
+          const row = normalizeRow(lastRow(box));
+          const id = readFileSync(path, "utf8").trim();
+          assert.match(id, IDEM_KEY);
+          assert.equal(row.host_id, id);
+          return { ...row, host_id: "<host>" };
+        };
+        assert.deepEqual(check(tsBox, tsHost), check(pyBox, pyHost));
+      }
+    } finally {
+      rmSync(pyBox.dir, { recursive: true, force: true });
+      rmSync(tsBox.dir, { recursive: true, force: true });
     }
   });
-});
-
-await test("R2: duplicate with AO_HOST_ID unset and host-id absent defers with zero locks created", () => {
-  inSandbox((box) => {
-    const state = join(box.dir, "state");
-    mkdirSync(state);
-    const { AO_HOST_ID: _drop, TZ: _tz, ...baseEnv } = box.env;
-    const env: Record<string, string> = {
-      ...baseEnv,
-      XDG_STATE_HOME: state,
-      ...(process.env.TZ !== undefined ? { TZ: process.env.TZ } : {}),
-    };
-    const before = bytes(box);
-    const actual = runLedgerMutation("report", ["--event", "e1", "--kind", "ack"], {
-      cwd: box.work,
-      assetsPath: env.AGENT_ORCHESTRATION_ASSETS ?? "",
-      env,
-      skillVersion: "0.0.0",
-    });
-    assert.equal(actual.status, "defer", JSON.stringify(actual));
-    assert.equal(actual.reason, "host id needs Python");
-    assert.equal(bytes(box), before);
-    const hostDir = join(state, "agent-orchestration");
-    for (const target of [
-      join(hostDir, "host-id"),
-      join(hostDir, "host-id.lock"),
-      `${box.ledger}.write.lock.sqlite`,
-      `${box.ledger}.reports.lock`,
-    ]) {
-      assert.equal(existsSync(target), false, `expected absent: ${target}`);
-    }
-  }, RECORDED);
-});
+}
 
 const HOLD_SQLITE_LOCK = `import os, sqlite3, sys, time
 db_path, ready, go = sys.argv[1], sys.argv[2], sys.argv[3]

@@ -58,7 +58,7 @@ export function ledgerBeside(assets: LogAssets, _plain: boolean): Target {
 
 /** `ledger` with the same pre-write checks; the storage settings are still the assets'. */
 export function ledgerAt(assets: LogAssets, ledger: string): Target {
-  const real = ledgerPath(ledger, true);
+  const real = ledgerPath(ledger);
   const check = (): void => {
     if (rolledUp(real)) deferNow("rotated ledger segments");
   };
@@ -98,13 +98,16 @@ export function writeOnce(
   // A defer leaves the tree as it was, so the ledger is judged before the lock file can be made.
   // Python creates a missing host id before it looks for the duplicate.
   const seen = logged();
-  if (seen && prepareHostId(env.env).value === undefined) deferNow("host id needs Python");
+  const host = seen ? prepareHostId(env.env) : undefined;
   return loudly(target, () => {
     // The row is built before the lock, as `writeWithHost` builds it: a defer on it makes no lock
     // file. It is built under the lock only if the row found above is gone by then.
     const line = seen ? undefined : hostLine(env.env, makeLine);
-    const decide = (): string | (() => string) | undefined =>
-      logged() ? undefined : (line ?? hostLine(env.env, makeLine));
+    const decide = (): string | (() => string) | undefined => {
+      if (!logged()) return line ?? hostLine(env.env, makeLine);
+      (host ?? prepareHostId(env.env)).ensure();
+      return undefined;
+    };
     return appendLocked(target.real, env.durable !== false, decide, target.check, target.rotateAt);
   });
 }

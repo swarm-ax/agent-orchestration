@@ -1,12 +1,12 @@
 // Pause precheck and gate resolution helpers for `orch launch` (LN-4, #618).
-import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { withAssetsLock } from "../commands/assets/lock.ts";
 import { removeMarkedFile, writeAtomic } from "../commands/board/snapshot.ts";
 import { gatesLockPath } from "../commands/landing/forge/state-files.ts";
 import { gateDigest, gateLabel } from "../commands/ledger/gate-rows.ts";
-import { appendLine, hostLine, ledgerPath, ROTATE_BYTES } from "../commands/ledger/store.ts";
+import { appendLine, appendPreflight, hostLine, ledgerPath } from "../commands/ledger/store.ts";
 import { skillVersion } from "../commands/ops/usage-store.ts";
 import { boundedLock } from "../commands/review/reviews-lock.ts";
 import { pyJsonDumps } from "./launch-payload.ts";
@@ -30,9 +30,6 @@ function readGateState(gatesIndex: string): Record<string, GateEntry> | undefine
   }
 }
 
-/** Room the receipt row appended before gate resolution may take below the rotation size. */
-const RECEIPT_HEADROOM = 64 * 1024;
-
 type GateEnv = { cwd?: string; assetsPath: string };
 
 /** The gate index this launch resolves against, and the suffix of its spec's gate key. */
@@ -42,11 +39,10 @@ export function resolveGateTarget(
   explicitLedger?: string,
 ): { gatesIndex: string; realLedger: string; suffix: string } | undefined {
   const assetsReal = resolve(env.assetsPath);
-  // Rotation is `launchGateLedger`'s call: this runs again after the receipt row is appended.
   const ledger =
     explicitLedger === undefined
       ? ledgerPath(assetsReal)
-      : ledgerPath(resolve(env.cwd ?? process.cwd(), explicitLedger), true);
+      : ledgerPath(resolve(env.cwd ?? process.cwd(), explicitLedger));
   const gatesIndex =
     explicitLedger !== undefined || existsSync(`${ledger}.gates.json`)
       ? `${ledger}.gates.json`
@@ -72,14 +68,17 @@ const matchingGate = (state: Record<string, GateEntry>, suffix: string): string 
 export function launchGateLedger(
   specAbs: string,
   env: GateEnv,
+  rotationLimit: () => number,
   explicitLedger?: string,
-): { realLedger: string; needsRotation: boolean } | undefined {
+): { realLedger: string; rotateAt: number } | undefined {
   const target = resolveGateTarget(specAbs, env, explicitLedger);
   if (target === undefined) return undefined;
   const state = readGateState(target.gatesIndex);
   if (state === undefined || matchingGate(state, target.suffix) === undefined) return undefined;
-  const size = lstatSync(target.realLedger, { throwIfNoEntry: false })?.size ?? 0;
-  return { realLedger: target.realLedger, needsRotation: size >= ROTATE_BYTES - RECEIPT_HEADROOM };
+  const realLedger = ledgerPath(target.realLedger);
+  const rotateAt = rotationLimit();
+  appendPreflight(realLedger, rotateAt);
+  return { realLedger, rotateAt };
 }
 
 /** The static probe in Python opens this lock even if Codex rejects the resolved offer. */
@@ -94,6 +93,7 @@ export function finishLaunchLocks(
   explicitLedger?: string,
   nowStamp?: string,
   resumeGate?: string | null,
+  rotateAt?: number,
 ): string | undefined {
   try {
     const target = resolveGateTarget(specAbs, env, explicitLedger);
@@ -134,7 +134,7 @@ export function finishLaunchLocks(
             skill_version: ver,
           }) + "\n",
       );
-      appendLine(realLedger, row, false);
+      appendLine(realLedger, row, false, undefined, undefined, rotateAt);
       delete state[matchKey];
       if (Object.keys(state).length === 0) removeMarkedFile(gatesIndex);
       else writeAtomic(gatesIndex, `${pyJsonDumps(state)}\n`, 0o600);

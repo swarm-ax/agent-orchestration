@@ -46,7 +46,7 @@ export function recordScope(
     reason: `scope receipt ${state}`,
   });
   try {
-    const real = ledgerPath(path, true);
+    const real = ledgerPath(path);
     const state = rereadOnce(() => prior(real, row, raw));
     if (state === "identity" || state === "multiple") return held(state);
     const python = newLabelDefer(real, where);

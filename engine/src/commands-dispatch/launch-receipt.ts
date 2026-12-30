@@ -60,6 +60,7 @@ export function receipt(
   env: DispatchEnv,
   file: string,
   specAbs: string,
+  rotateAt: number,
   ts: string = localStamp(now),
   explicitLedger?: string,
 ): NonNullable<Compiled["record"]> {
@@ -105,7 +106,7 @@ export function receipt(
     } catch (error) {
       return writeFail(error);
     }
-    appendPreflight(file);
+    appendPreflight(file, rotateAt);
     try {
       if (!readableLaunchLock(file + LEDGER_LOCK)) deferNow("ledger lock is unusable or busy");
     } catch {
@@ -124,7 +125,7 @@ export function receipt(
       }
     };
     try {
-      appendLine(file, line, true, undefined, ready);
+      appendLine(file, line, true, undefined, ready, rotateAt);
     } catch (error) {
       if (state.writeError !== undefined) return writeFail(state.writeError);
       if (isDeferral(error) || error instanceof AppendFailed) throw error;

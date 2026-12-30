@@ -116,7 +116,7 @@ function prepareSamples(
   const offsetMinutes = Number(hours) * 60 + (hours.startsWith("-") ? -1 : 1) * Number(minutes);
   const now = { ms: stamp, offsetMinutes };
   const ts = zone[0] === "Z" ? iso.slice(0, -1) + "+00:00" : iso;
-  const real = store.ledgerPath(ledger, true);
+  const real = store.ledgerPath(ledger);
   store.appendPreflight(real);
   if (
     existsSync(real.slice(0, real.lastIndexOf("/")) || "/") &&
@@ -130,7 +130,7 @@ function prepareSamples(
   )
     deferNow("quota history host identity needs an absolute PATH");
   const pending = () => {
-    store.ledgerPath(real, true);
+    store.ledgerPath(real);
     const seen = min
       ? priorReadings(real, new Set(samples.map(scope)))
       : new Map<string, Reading>();
