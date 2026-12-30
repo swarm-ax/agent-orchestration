@@ -106,6 +106,8 @@ export function locators(
         key === "path" ? { owner_ref, state, path } : { owner_ref, state, admin_dir: path },
       );
   }
+  // A later checkout can reuse the same branch or PR.
+  if (state === "clear") return claims;
   if (row.branch !== undefined) {
     if (!text(row.branch)) throw new Error("invalid ownership branch");
     const branch = row.branch.startsWith("refs/heads/") ? row.branch : "refs/heads/" + row.branch;
@@ -113,8 +115,7 @@ export function locators(
     claims.push({ owner_ref, state, branch });
   }
   if (row.pr !== undefined) claims.push({ owner_ref, state, pr: prClaim(row.pr, repo) });
-  if (state === "active" && claims.length === 0 && !gone)
-    throw new Error("no verified ownership locator");
+  if (claims.length === 0 && !gone) throw new Error("no verified ownership locator");
   return claims;
 }
 

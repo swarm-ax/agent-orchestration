@@ -31,7 +31,7 @@ const events = new Set([
 ]);
 // A reviewer stopped by one of these is paused, not finished: only its verdict closes it.
 const paused = new Set<unknown>(["quota", "incomplete"]);
-// Pure CLI only: an older open run without a locator no longer blocks completeness.
+// An older open run without a locator no longer blocks completeness.
 const recent = 24 * 60 * 60_000;
 type Located = { at: string; row: Row };
 type Attempt = {
@@ -218,16 +218,11 @@ function atLine<T>(at: string, read: () => T): T {
     throw new Error(`${at}: ${reason(error)}`);
   }
 }
-/**
- * `sessions` says a complete export already claims every live, paused and resumable thread, so a
- * run without a locator adds nothing to it.
- */
 export function ledgerClaims(
   assets: string,
   repo: string,
   config: AssetsLoad,
-  sessions = false,
-): Claim[] {
+): { claims: Claim[]; recentUnlocated: number; first: string | undefined } {
   if (!config.ok) throw new Error("unreadable assets");
   const context = { repo, matches: repoMatcher(repo, repoAliases(config.assets)) };
   const file = join(dirname(assets), "ledger.jsonl");
@@ -240,25 +235,20 @@ export function ledgerClaims(
   }
   const since = Date.now() - recent;
   let omitted = 0;
-  const exposed: string[] = [];
+  let recentUnlocated = 0;
+  let first: string | undefined;
   const claims = [...ledger.attempts].flatMap(([id, attempt]) => {
     if (attempt.seen === 0) return [];
     const usable = attempt.rows.filter(({ row }) => located([row]).length > 0);
     if (usable.length === 0) {
-      if (sessions || attempt.ended || attempt.seen <= since) omitted += 1;
-      else exposed.push(`${attempt.at}: open attempt ${id}`);
+      omitted += 1;
+      if (!attempt.ended && attempt.seen > since) {
+        recentUnlocated += 1;
+        first ??= `${attempt.at}: open attempt ${id}`;
+      }
     }
     return usable.flatMap(({ at, row }) => atLine(at, () => activeClaims([row], id, repo)));
   });
-  const [first] = exposed;
-  if (first !== undefined)
-    throw new Error(
-      `${first} has no ownership locator (${exposed.length} from the last 24 h); ` +
-        "pass --sessions-file with a current export, or record its review-round or a complete with its run_id",
-    );
-  if (omitted > 0)
-    note(
-      `ledger: unlocated_omitted=${omitted} (${sessions ? "left to the sessions export" : "ended or at least 24 h old"})`,
-    );
-  return claims;
+  if (omitted > 0) note(`ledger: unlocated_omitted=${omitted} (recent open: ${recentUnlocated})`);
+  return { claims, recentUnlocated, first };
 }
