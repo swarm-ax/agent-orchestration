@@ -1,3 +1,4 @@
+import { RETAINED } from "../host/ledger.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import type { DatedRow } from "./distinct.ts";
 import { UnsupportedBacklog, type Row } from "./identity.ts";
@@ -42,17 +43,36 @@ export type SegmentLines = {
 };
 
 /** Python's byte prefilter: only such a line can parse to a backlog row. */
-export function mayHoldEvent(raw: string): boolean {
+function mayHoldEvent(raw: string): boolean {
   return raw.includes("\\u") || encodedEvents.some((event) => raw.includes(event));
+}
+
+/** Collects one segment's candidate lines, refusing before they pass `limit` characters. */
+export function keeper(limit: number): {
+  kept: [offset: number, raw: string][];
+  offer: (offset: number, raw: string) => void;
+} {
+  const kept: [number, string][] = [];
+  let left = limit;
+  const offer = (offset: number, raw: string): void => {
+    if (!mayHoldEvent(raw)) return;
+    left -= raw.length;
+    if (left < 0) throw new UnsupportedBacklog("backlog ledger exceeds the read bound");
+    kept.push([offset, raw]);
+  };
+  return { kept, offer };
 }
 
 export type LedgerSource = {
   // Include presence-only .order and .usage.jsonl files. Fingerprint each file generation
   // and change, including the rollup index.
   inventory(): readonly Segment[];
-  read(suffix: string): Uint8Array;
+  // `limit` is what is left of the read bound.
+  read(suffix: string, limit?: number): Uint8Array;
   // Streams a segment, for one too large to hold whole; `undefined` leaves it to `read`.
-  lines?(suffix: string): SegmentLines | undefined;
+  lines?(suffix: string, limit: number): SegmentLines | undefined;
+  // A new attempt starts: drop what the last one gathered.
+  restart?(): void;
 };
 
 function inventory(source: LedgerSource): Map<string, string> {
@@ -94,22 +114,22 @@ function decode(bytes: Uint8Array): string {
   }
 }
 
-function split(bytes: Uint8Array): SegmentLines {
+function split(bytes: Uint8Array, limit: number): SegmentLines {
   const lines = decode(bytes).split(breaks);
   if (lines.at(-1) === "") lines.pop();
-  const kept: [number, string][] = [];
-  lines.forEach((raw, offset) => {
-    if (mayHoldEvent(raw)) kept.push([offset, raw]);
-  });
+  const { kept, offer } = keeper(limit);
+  lines.forEach((raw, offset) => offer(offset, raw));
   return { count: lines.length, kept };
 }
 
 function collect(source: LedgerSource, files: ReadonlyMap<string, string>): Entry[] {
   const entries: Entry[] = [];
   let before = 0;
+  let left = RETAINED;
   for (const suffix of ordered(source, files)) {
-    const { count, kept } = source.lines?.(suffix) ?? split(source.read(suffix));
+    const { count, kept } = source.lines?.(suffix, left) ?? split(source.read(suffix, left), left);
     for (const [offset, raw] of kept) {
+      left -= raw.length;
       if (raw[0] === "\0" || raw[1] === "\0")
         throw new UnsupportedBacklog("ledger row could use Python's alternate JSON encoding");
       // Python's bytes JSON reader recognizes a leading UTF-8 BOM on the individual row.
@@ -131,6 +151,7 @@ function stable(before: ReadonlyMap<string, string>, after: ReadonlyMap<string, 
 /** Retry rotations before returning any evidence. Neither the source nor its caches are written. */
 export function readBacklogLedger(source: LedgerSource): Entry[] {
   for (let attempt = 0; attempt < 3; attempt++) {
+    source.restart?.();
     const before = inventory(source);
     let entries: Entry[];
     try {

@@ -1,11 +1,18 @@
-import { lstatSync, readdirSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readSync,
+} from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 
 import { deferNow } from "../commands/shared/result.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
 import { RETAINED } from "../host/ledger.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { readRegularFile } from "../regular-file.ts";
 import { segmentReader } from "./ledger-segments.ts";
 import { readBacklogLedger } from "./ledger-source.ts";
 import { strictUtf8 } from "./source-json.ts";
@@ -28,16 +35,36 @@ function names(path: string): string[] {
   return readdirSync(path);
 }
 
-function plain(path: string) {
-  const info = lstatSync(path, { bigint: true });
-  if (!info.isFile() || info.size > RETAINED) deferNow("backlog file needs Python");
-  return info;
+const NO_WAIT = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+
+/**
+ * A plain file of at most `limit` bytes, checked on the descriptor that is read: a link or a FIFO
+ * put in its place is neither followed nor waited for.
+ */
+function bounded(path: string, limit: number): Uint8Array {
+  let fd: number;
+  try {
+    fd = openSync(path, NO_WAIT);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ELOOP" || code === "ENXIO") deferNow("backlog file needs Python");
+    throw error;
+  }
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.size > limit) deferNow("backlog file needs Python");
+    const bytes = Buffer.alloc(info.size);
+    let got = 0;
+    for (let read = 1; read > 0 && got < bytes.length; got += read)
+      read = readSync(fd, bytes, got, bytes.length - got, null);
+    return bytes.subarray(0, got);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 export function optional(path: string): Uint8Array | undefined {
-  if (isAbsent(path)) return undefined;
-  plain(path);
-  return readRegularFile(path);
+  return isAbsent(path) ? undefined : bounded(path, RETAINED);
 }
 
 export function assetsText(path: string): string {
@@ -56,7 +83,6 @@ export function backlogRows(
   const reader = segmentReader(path, env);
   const rows = readBacklogLedger({
     inventory: () => {
-      reader.restart();
       return names(dirname(path)).flatMap((name) => {
         if (!name.startsWith(base)) return [];
         const suffix = name.slice(base.length);
@@ -71,11 +97,9 @@ export function backlogRows(
         ];
       });
     },
-    read: (suffix) => {
-      plain(path + suffix);
-      return readRegularFile(path + suffix);
-    },
+    read: (suffix, limit = RETAINED) => bounded(path + suffix, limit),
     lines: reader.lines,
+    restart: reader.restart,
   });
   reader.save();
   return rows;
