@@ -176,6 +176,14 @@ for (const [name, ref, source, rows, code, message] of [
     "find it with orch.py land-check --plan",
   ],
   ["includes the plan's cap decision without a base", plan, "live", "cap", 3, "review-round --cap"],
+  [
+    "refuses duplicate implementations for the same range",
+    plan,
+    "live",
+    "history",
+    3,
+    "find it with orch.py land-check --plan",
+  ],
   ["rejects an empty label", "", "live", "plan", 3, "pass a local plan label"],
   ["rejects a forge label", target, "live", "plan", 3, "pass a local plan label"],
   [
@@ -228,7 +236,6 @@ void test("land-check --plan discovers a reviewed range without writes", (t) => 
 });
 
 for (const [rows, extra, reason, message] of [
-  ["history", [], "plan transfer implementation history", "hold landing"],
   ["dirty", [], "plan transfer ledger history", "current evidence is from a dirty tree"],
   [
     "candidate",
@@ -236,9 +243,8 @@ for (const [rows, extra, reason, message] of [
     "plan transfer ledger history",
     "candidate not applied: commit parent differs from the reviewed checkout HEAD",
   ],
-  ["plan", ["--repo-name", "other"], "plan transfer ledger identity", "overlaps"],
 ] as const) {
-  void test(`land-check --plan-ref defers ${extra.length > 0 ? "a repository mismatch" : rows} before writing`, (t) => {
+  void test(`land-check --plan-ref defers ${rows} before writing`, (t) => {
     const fx = fixture(t);
     const argv = [...fx.args(plan, fx.live), ...extra];
     fx.reset(rows);
@@ -266,3 +272,103 @@ for (const [rows, extra, reason, message] of [
     }
   });
 }
+
+void test("land-check --plan-ref holds a repository mismatch with exact Python parity", (t) => {
+  const fx = fixture(t);
+  const argv = [...fx.args(plan, fx.live), "--repo-name", "other"];
+  fx.reset("plan");
+  const direct = landCheckCmd(argv, { cwd: fx.repo, env: fx.env });
+  assert.equal(direct.status, "handled", JSON.stringify(direct));
+  fx.reset("plan");
+  const ts = fx.run("ts", argv);
+  assert.ok(!existsSync(fx.seen), "engine fell back to Python");
+  assert.equal(fx.receiptText(), null);
+  fx.reset("plan");
+  const python = fx.run("python", argv);
+  assert.deepEqual(ts, python);
+  assert.deepEqual(direct, { status: "handled", ...python });
+  assert.equal(python.exitCode, 3, python.stdout + python.stderr);
+  assert.ok(python.stdout.includes("overlaps"), python.stdout);
+});
+
+void test("land-check --plan-ref handles extra live payload fields, linked_issues, and SSH remotes", (t) => {
+  const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Land: squash merge\n");
+  t.after(() => rmSync(fx.dir, { recursive: true, force: true }));
+  const { dir, repo, base, head, assets } = fx;
+  const work = join(dir, "work");
+  mkdirSync(work);
+  const [ledger, receipt] = [join(work, "ledger.jsonl"), join(work, "receipt.json")];
+  const live = {
+    repo: "github.com/org/demo",
+    target,
+    base,
+    head,
+    base_ref: "main",
+    linked_issues: ["github.com/org/demo#42"],
+    draft: false,
+  };
+  const adapter = makeAdapter(
+    join(dir, "adapter"),
+    `print(${JSON.stringify(JSON.stringify(live))})`,
+  );
+  spawnSync("git", ["remote", "set-url", "origin", "git@github.com:org/demo.git"], {
+    cwd: repo,
+    env: fx.env,
+  });
+  spawnSync("git", ["remote", "add", "upstream", "https://github.com/other/upstream.git"], {
+    cwd: repo,
+    env: fx.env,
+  });
+  const identity = { version: 1, kind: "local", namespace: "demo", local_id: plan };
+  appendRow(ledger, {
+    repo: "demo",
+    ref: "unrelated-item",
+    event: "review-round",
+    result: "clean",
+    ts: "2026-12-25T08:00:00Z",
+  });
+  appendRow(ledger, {
+    repo: "demo",
+    ref: plan,
+    base,
+    head,
+    ts: "2026-12-25T09:00:00Z",
+    ref_identity: identity,
+    event: "implementation",
+    model: "gpt-5.4",
+    role: "implementer",
+  });
+  appendRow(ledger, {
+    ...cleanRow(plan, base, head, `review-${plan}`),
+    ref_identity: identity,
+  });
+  const argv = [
+    "land-check",
+    "--ref",
+    target,
+    "--repo",
+    repo,
+    "--risk",
+    "low",
+    "--base",
+    base,
+    "--head",
+    head,
+    "--ledger",
+    ledger,
+    "--assets",
+    assets,
+    "--target",
+    target,
+    "--write-receipt",
+    receipt,
+    "--adapter",
+    adapter,
+    `--plan-ref=${plan}`,
+  ];
+  const env = { ...fx.env, AO_ENGINE_SHADOW: "0", AO_NO_DAEMON: "1", LANG: "C.UTF-8" };
+  const direct = landCheckCmd(argv, { cwd: repo, env });
+  assert.equal(direct.status, "handled", JSON.stringify(direct));
+  assert.equal(direct.exitCode, 0, direct.stdout + direct.stderr);
+  assert.ok(direct.stdout.includes("pass the receipt"), direct.stdout);
+});

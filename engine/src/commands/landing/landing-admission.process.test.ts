@@ -74,12 +74,26 @@ void test("named projects keep the clean review path", (t) => {
   assert.equal(check([cleanRow(ref, base, head, "review")]).exitCode, 0);
 });
 
-void test("H4 ranges, capped unresolved rounds and unfamiliar rows defer without effects", (t) => {
+void test("H4 ranges, capped unresolved rounds and unfamiliar rows match or defer without effects", (t) => {
   const { check, base, head } = fixture(t);
   check([cleanRow(ref, base, head, "review")], "unnamed landing range evidence");
   check([{ ...implementation, base, head }], "unnamed landing range evidence");
   const rounds = [1, 2, 3].map((i) => ({ ...round, run_id: "run-" + String(i) }));
-  assert.equal(check(rounds, "unnamed landing spend limit").exitCode, 3);
+  const single = check(rounds);
+  assert.equal(single.exitCode, 3);
+  assert.ok(single.stdout.includes('--repo-name "$CANONICAL_PROJECT"'), single.stdout);
+  const twoProjects = [
+    { ...round, repo: "orchard", run_id: "run-1" },
+    { ...round, repo: "grove", run_id: "run-2" },
+    { ...round, repo: "orchard", run_id: "run-3" },
+  ];
+  assert.equal(check(twoProjects).exitCode, 3);
+  const dup = [
+    { ...round, run_id: "same" },
+    { ...round, run_id: "same" },
+    { ...round, run_id: "other" },
+  ];
+  assert.equal(check(dup, "unnamed landing spend limit").exitCode, 3);
   check([{ ...round, ref_identity: { version: 2 } }], "unnamed landing identity format");
   check([{ ...round, event: "other" }], "unnamed landing row format");
   check("{bad json}\n", "malformed ledger row");
