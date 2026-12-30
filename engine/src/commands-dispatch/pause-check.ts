@@ -2,7 +2,7 @@ import { join } from "node:path";
 
 import { planFile, plansEntries } from "../commands/board/sandbox.ts";
 import { scanPlan, scanPlanText } from "../commands/plans/plan-file.ts";
-import { itemsLayout, unescape } from "../commands/plans/table.ts";
+import { itemsLayout, unescape, type Layout } from "../commands/plans/table.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import {
   isBareRefNumber,
@@ -146,6 +146,40 @@ function isScopeRef(ref: string): boolean {
   return OPAQUE.test(ref) || PULL.test(ref) || PULL_URL.test(ref) || BARE.test(ref);
 }
 
+function scopeMayHold(
+  layout: Layout | undefined,
+  keys: readonly string[],
+  ref: string,
+  repo: string | undefined,
+  wholePlan: boolean,
+): boolean {
+  const query = refKey(ref, repo);
+  // A bare dispatch ref may have a repository override at the entry point. Keep every
+  // possible scope for its number, including a repository alias used as a literal key.
+  const bare = isBareRefNumber(ref);
+  const matches = (candidate: string): boolean =>
+    sameRef(query, candidate) ||
+    (bare && candidate.endsWith(ref) && candidate.indexOf("#") === candidate.length - ref.length);
+  const matched = new Set<string>();
+  const refColumn = layout?.columns.get("ref") ?? -1;
+  for (const row of layout?.rows ?? []) {
+    const cell = unescape(row.cells[refColumn] ?? "");
+    if (!PRINTABLE.test(row.id) || !PRINTABLE.test(cell)) return true;
+    const ownLabels = labels(row.id, cell, repo);
+    if (!Array.from(ownLabels).some(matches)) continue;
+    if (wholePlan || keys.includes(`item ${row.id}`)) return true;
+    for (const label of Array.from(ownLabels)) matched.add(label);
+  }
+  return (
+    !wholePlan &&
+    keys.some((key) => {
+      if (!key.startsWith("ref ")) return false;
+      const paused = refKey(key.slice(4), repo);
+      return matched.has(paused) || matches(paused);
+    })
+  );
+}
+
 /** The ref-only path of Python's work_hold, with uncertain input left for Python. */
 function clearOfRef(
   path: string,
@@ -167,31 +201,7 @@ function clearOfRef(
     if (layout && (!layout.columns.has("id") || !layout.head.every((cell) => PRINTABLE.test(cell))))
       return false;
     const repo = pauseRepoOf(plan.plain, plan.span);
-    const query = refKey(ref, repo);
-    // A bare dispatch ref may have a repository override at the entry point. Keep every
-    // possible scope for its number, including a repository alias used as a literal key.
-    const bare = isBareRefNumber(ref);
-    const matches = (candidate: string): boolean =>
-      sameRef(query, candidate) ||
-      (bare && candidate.endsWith(ref) && candidate.indexOf("#") === candidate.length - ref.length);
-    const matched = new Set<string>();
-    const refColumn = layout?.columns.get("ref") ?? -1;
-    for (const row of layout?.rows ?? []) {
-      const cell = unescape(row.cells[refColumn] ?? "");
-      if (!PRINTABLE.test(row.id) || !PRINTABLE.test(cell)) return false;
-      const ownLabels = labels(row.id, cell, repo);
-      if (!Array.from(ownLabels).some(matches)) continue;
-      if (wholePlan || keys.includes(`item ${row.id}`)) return false;
-      for (const label of Array.from(ownLabels)) matched.add(label);
-    }
-    return (
-      wholePlan ||
-      keys.every((key) => {
-        if (!key.startsWith("ref ")) return true;
-        const paused = refKey(key.slice(4), repo);
-        return !matched.has(paused) && !matches(paused);
-      })
-    );
+    return !scopeMayHold(layout, keys, ref, repo, wholePlan);
   } catch {
     return false;
   }
