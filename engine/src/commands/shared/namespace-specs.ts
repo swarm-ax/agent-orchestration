@@ -21,6 +21,8 @@ export type CommandSpec = {
   readonly exclusive: readonly (readonly string[])[];
   /** The `exclusive` group argparse also requires one of. */
   readonly oneOf?: readonly string[];
+  /** Flags registered with `help=argparse.SUPPRESS` (excluded from `_flag_hints`). */
+  readonly hidden?: readonly string[];
 };
 
 const ROLES: readonly string[] = ["implementer", "reviewer", "orchestrator"];
@@ -65,6 +67,7 @@ export const SCOPE_SPEC: CommandSpec = {
   usageTail: "",
   hasCheckoutAlias: true,
   exclusive: [],
+  hidden: ["--now", "--ledger", "--idempotency-key", "--repo-dir"],
   actions: [
     ...COMMON,
     s("--base", "base", REQ),
@@ -91,6 +94,27 @@ export const REVIEW_ROUND_SPEC: CommandSpec = {
   usageTail: " [--assets FILE]",
   hasCheckoutAlias: false,
   exclusive: [],
+  hidden: [
+    "--full",
+    "--assets",
+    "--now",
+    "--catalog",
+    "--available",
+    "--selection",
+    "--adjudicate",
+    "--brief",
+    "--cap",
+    "--close-and-redesign",
+    "--land",
+    "--adapter",
+    "--target",
+    "--risk",
+    "--wait-checks",
+    "--merge-method",
+    "--attestation",
+    "--ledger",
+    "--idempotency-key",
+  ],
   actions: [
     ...COMMON,
     s("--available", "available"),
@@ -140,6 +164,17 @@ export const LAND_CHECK_SPEC: CommandSpec = {
     ["adapter", "forge_state"],
     ["write_receipt", "receipt"],
   ],
+  hidden: [
+    "--now",
+    "--wait-checks",
+    "--retry-removed",
+    "--queue-confirmation",
+    "--ledger",
+    "--clear-followup",
+    "--entry",
+    "--idempotency-key",
+    "--repo-dir",
+  ],
   actions: [
     ...COMMON,
     b("--plan", "plan"),
@@ -187,6 +222,21 @@ export const SELECT_SPEC: CommandSpec = {
   usageTail: " [--repo-dir DIR]",
   hasCheckoutAlias: false,
   exclusive: [],
+  hidden: [
+    "--now",
+    "--base",
+    "--head",
+    "--final-review",
+    "--repo-dir",
+    "--repo",
+    "--plan",
+    "--plans-dir",
+    "--ledger",
+    "--ui",
+    "--prefer-family",
+    "--exclude-provider",
+    "--idempotency-key",
+  ],
   actions: [
     ...COMMON,
     s("--surface-rule", "surface_rule", { choices: SURFACE_RULES }),
@@ -223,6 +273,7 @@ export const DISPATCH_CHECK_SPEC: CommandSpec = {
   hasCheckoutAlias: false,
   exclusive: [["selection", "expected"]],
   oneOf: ["selection", "expected"],
+  hidden: ["--base", "--head", "--final-review", "--repo-dir", "--repo-name", "--idempotency-key"],
   actions: [
     ...COMMON,
     ...RANGE,

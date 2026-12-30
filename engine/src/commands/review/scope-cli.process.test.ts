@@ -160,16 +160,12 @@ const pick = <T>(rng: () => number, items: readonly T[]): T =>
   items[Math.floor(rng() * items.length)] as T;
 
 function deferredCase(rng: () => number): Case {
+  const task = pick(rng, ["implementation", "confirmation"]);
+  const unsafeBase = pick(rng, ["..main", "-main", "a b"]);
   const choices: readonly Case[] = [
     {
       cwd: cleanRepo.dir,
-      argv: [
-        "scope",
-        "--base",
-        cleanRepo.base,
-        "--task",
-        pick(rng, ["implementation", "confirmation"]),
-      ],
+      argv: ["scope", "--base", cleanRepo.base, "--task", task],
       validReadOnly: true,
     },
     {
@@ -203,9 +199,9 @@ function deferredCase(rng: () => number): Case {
     },
     {
       cwd: cleanRepo.dir,
-      argv: ["scope", "--base", pick(rng, ["..main", "-main", "a b"])],
+      argv: ["scope", "--base", unsafeBase],
       validReadOnly: false,
-      expectDefer: true,
+      expectDefer: unsafeBase !== "-main",
     },
   ];
   return pick(rng, choices);
@@ -421,14 +417,14 @@ void test("scope task routing covers the role, task, risk and brief matrix", () 
     ["--base", "HEAD", "--task", "implementation", "--role", "reviewer"],
   );
   compareScope(cases);
-  for (const extra of [
+  const invalidArgs = [
     ["--task", "bad"],
     ["--role", "bad"],
     ["--risk", "bad"],
     ["--outcome"],
     ["--stop"],
-  ])
-    assert.equal(routeScope(["--base", "HEAD", ...extra]).status, "defer");
+  ];
+  compareScope(invalidArgs.map((extra) => ["--base", "HEAD", ...extra]));
 });
 
 const authorFlags = [

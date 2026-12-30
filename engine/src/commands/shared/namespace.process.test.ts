@@ -226,35 +226,100 @@ void test("missing-required usage errors match Python exit 2 and stderr", () => 
   }
 });
 
-void test("edge and invalid forms defer without stdout or stderr", () => {
+void test("edge and invalid forms match Python or defer without stdout or stderr", () => {
+  const parserOf = (line: string): ParserName =>
+    line.includes("review-round")
+      ? "review-round"
+      : line.includes("land-check")
+        ? "land-check"
+        : "scope";
+  const parityCases: {
+    name: ParserName;
+    argv: string[];
+    expectStatus: "ok" | "handled";
+  }[] = [
+    ...[
+      "scope --ba main",
+      "scope --base -",
+      "scope --base a --base b",
+      "scope --base a --full --full",
+      "scope --base a --repo . --repo-dir .",
+      "scope --base a --max-files 1_0",
+      "scope --base a --max-files -1",
+      "scope --base a --max-files 007",
+      "scope --base a --max-files -0",
+      "scope --base=-main",
+      "scope --base=-",
+      "scope --expect=-a --base a",
+      "scope --base a --expect -1",
+      "--harness a --harness b scope --base a",
+      "--ha t3 scope --base a",
+      "review-round --ref PR-1 --repo a --repo-name b",
+      "review-round --ref PR-1 --adjudicate -",
+      "land-check --ref PR-1 --risk low --risk high",
+      "land-check --ref PR-1 --risk low --retry-removed -",
+      "land-check --ref PR-1 --risk low --retry-removed --retry-removed=x",
+    ].map((line) => ({ name: parserOf(line), argv: line.split(" "), expectStatus: "ok" as const })),
+    ...[
+      ["scope", "--base", "a", "--max-files", " 5 "],
+      ["scope", "--base", "a", "--max-files", "\u00855\u0085"],
+      ["scope", "--base", "a", "--max-files", "١٢٣"],
+    ].map((argv) => ({ name: "scope" as const, argv, expectStatus: "ok" as const })),
+    ...[
+      "scope --base main --unknown",
+      "scope --base main --unknown=1",
+      "scope --base main --",
+      "scope --base main positional",
+      "scope --base -main",
+      "scope --base a --full=1",
+      "scope --base a --risk huge",
+      "scope --base a --risk hig",
+      "scope --base a --max-files abc",
+      "scope --base a --expect",
+      "scope --base a --expect --full",
+      "scope --base a --harness t3",
+      "scope --re PR-1",
+      "scope --base a --riskk low",
+      "--harness",
+      "--harness -h scope --base a",
+      "--h t3 scope --base a",
+      "review-round --ref PR-1 --result invalid",
+      "land-check --ref PR-1 --risk low --adapter a --forge-state b",
+      "land-check --ref PR-1 --risk low --write-receipt a --receipt b",
+      "land-check --adapter a --forge-state b",
+      "land-check --ref PR-1 --risk low --operation bad",
+      "land-check --ref PR-1 --risk low --queue-confirmation bad",
+      "land-check --ref PR-1 --risk low --merge-method bad",
+      "scope --base a --expect=x y",
+    ].map((line) => ({
+      name: parserOf(line),
+      argv: line.split(" "),
+      expectStatus: "handled" as const,
+    })),
+    { name: "scope", argv: ["scope", "--base", "a", "--max-files", ""], expectStatus: "handled" },
+    {
+      name: "scope",
+      argv: ["scope", "--base", "a", "--max-files", "\ufeff5"],
+      expectStatus: "handled",
+    },
+  ];
+  const oracle = runOracle(parityCases.map((c) => ({ argv: c.argv, cwd: work, home })));
+  for (const [i, c] of parityCases.entries()) {
+    assert.equal(
+      checkRow(c.argv.join(" "), c.name, c.argv, oracle[i], { cwd: work, home }),
+      c.expectStatus,
+    );
+  }
+
   const defers: {
     name: ParserName;
     argv: string[];
     env?: { cwd: string; home?: string | undefined };
   }[] = [
     ...[
-      "scope --ba main",
-      "scope --base main --unknown",
-      "scope --base main --unknown=1",
       "scope -h",
       "scope --help",
-      "scope --base main --",
-      "scope --base main positional",
-      "scope --base -main",
-      "scope --base -",
-      "scope --base a --base b",
-      "scope --base a --full --full",
-      "scope --base a --full=1",
-      "scope --base a --repo . --repo-dir .",
-      "scope --base a --risk huge",
-      "scope --base a --max-files abc",
-      "scope --base a --max-files 1_0",
-      "scope --base a --max-files -1",
       "scope --base a --max-files 99999999999999999999",
-      "scope --base a --expect",
-      "scope --base a --expect --full",
-      "scope --base a --expect -",
-      "scope --base a --expect=x y",
       "scope --base a --repo /no/such/checkout",
       "scope --base a --repo ~otheruser/repo",
       "scope --base a --repo //",
@@ -262,15 +327,9 @@ void test("edge and invalid forms defer without stdout or stderr", () => {
       "scope --base a --ref https://[::1/x",
       "review-round --ref PR-1",
       "--base a",
-      "--harness",
       "--harness t3",
-      "--harness -h scope --base a",
-      "--harness a --harness b scope --base a",
-      "scope --base a --harness t3",
     ].map((line) => ({ name: "scope" as const, argv: line.split(" ") })),
     ...[
-      ["scope", "--base", "a", "--max-files", " 5 "],
-      ["scope", "--base", "a", "--max-files", ""],
       ["scope", "--base", "a", "--assets", ""],
       ["scope", "--base", "a", "--assets", "   "],
       ["scope", "--base", "a", "--assets", "\u00a0"],
@@ -283,28 +342,14 @@ void test("edge and invalid forms defer without stdout or stderr", () => {
       env: { cwd: work, home: undefined },
     },
     ...rowsFor("review-round", [
-      ...tok(
-        "review-round --ref PR-1 --repo a --repo-name b",
-        "review-round --ref PR-1 --adjudicate -",
-        "review-round --ref PR-1 --result invalid",
-      ),
       ["review-round", "--ref", "PR-1", "--from-report", "  "],
       ["review-round", "--ref", "PR-1", "--repo-dir", ""],
     ]),
     ...rowsFor(
       "land-check",
       tok(
-        "land-check --ref PR-1 --risk low --adapter a --forge-state b",
-        "land-check --ref PR-1 --risk low --write-receipt a --receipt b",
-        "land-check --adapter a --forge-state b",
-        "land-check --ref PR-1 --risk low --retry-removed -",
-        "land-check --ref PR-1 --risk low --retry-removed --retry-removed=x",
         "land-check --ref PR-1 --risk low --repo link/..",
         "land-check --ref PR-1 --risk low --repo /no/such/checkout",
-        "land-check --ref PR-1 --risk low --operation bad",
-        "land-check --ref PR-1 --risk low --queue-confirmation bad",
-        "land-check --ref PR-1 --risk low --merge-method bad",
-        "land-check --ref PR-1 --risk low --risk low",
       ),
     ),
   ];
