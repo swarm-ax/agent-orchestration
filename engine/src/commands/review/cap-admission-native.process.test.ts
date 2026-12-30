@@ -46,11 +46,13 @@ interface Case {
   readonly ref?: string;
   readonly flags?: readonly string[];
   readonly assets?: string;
+  readonly refs?: (repo: Repo) => void;
 }
 
 function run(t: TestContext, c: Case) {
   pinUuid(t);
   const repo = makeRepo();
+  c.refs?.(repo);
   const seed = c
     .rows(repo)
     .map((r) => (typeof r === "string" ? r : JSON.stringify(r)) + "\n")
@@ -171,6 +173,40 @@ for (const [name, c] of Object.entries(PLAN_HOLDS)) {
     assert.equal(written, seed);
   });
 }
+
+// Python reads every `refs/remotes/**/HEAD`, not only symbolic HEADs of configured remotes.
+const TARGET_REFS: Readonly<Record<string, NonNullable<Case["refs"]>>> = {
+  "a direct origin/HEAD": (r) =>
+    void r.git("update-ref", "--no-deref", "refs/remotes/origin/HEAD", r.base),
+  "a symbolic HEAD of an unconfigured remote": (r) => {
+    r.git("symbolic-ref", "--delete", "refs/remotes/origin/HEAD");
+    r.git("update-ref", "refs/remotes/ghost/main", r.base);
+    r.git("symbolic-ref", "refs/remotes/ghost/HEAD", "refs/remotes/ghost/main");
+  },
+  "a nested direct HEAD": (r) => {
+    r.git("symbolic-ref", "--delete", "refs/remotes/origin/HEAD");
+    r.git("update-ref", "refs/remotes/ghost/deeper/HEAD", r.base);
+  },
+};
+for (const [name, refs] of Object.entries(TARGET_REFS))
+  for (const [op, flags] of Object.entries({ query: [], close: [CLOSE] })) {
+    void test(`local plan overlap still holds with ${name}, ${op}`, (t) => {
+      const c: Case = { rows: (r) => [...plan(r.base, r.head), round(r)], flags, refs };
+      const { py, ts, seed, written } = run(t, c);
+      assert.equal(py.rc, 3, py.stdout);
+      assert.ok(py.stdout.includes("local plan plan-x overlaps"), py.stdout);
+      assert.equal(ts.status, "defer", JSON.stringify({ py, ts }));
+      assert.equal(written, seed);
+    });
+  }
+
+// `--self-review` skips the target tip, so a numbered cap may not rely on it there.
+void test("local plan overlap still holds with --self", (t) => {
+  const c: Case = { rows: (r) => plan(r.base, r.head), flags: ["--self"] };
+  const { py, ts, seed, written } = run(t, c);
+  assert.equal(ts.status, "defer", JSON.stringify({ py, ts }));
+  assert.equal(written, seed);
+});
 
 // Python may hold or answer these; TS must answer exactly or leave the ledger alone.
 const GUARDED: Readonly<Record<string, Case>> = {

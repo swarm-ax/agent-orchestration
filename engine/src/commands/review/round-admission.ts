@@ -113,22 +113,22 @@ function planIndex(aliases: ad.Aliases) {
 
 // Only plan overlap needs a preflight tip. Target policy and advertised heads belong
 // to the round's target reader, after argument and checkout validation.
+const REF_LINES = ad.pythonRegex(String.raw`^[\n -~]*\Z`);
+/** Python's target tip: the one object every `refs/remotes/**\/HEAD` names, direct or symbolic. */
 function checkTips(git: Git, bases?: Map<string, string>) {
   if ((bases?.size ?? 0) === 0) return;
+  const listed = git(["for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes"]);
+  const text = decoder().decode(listed.stdoutBytes);
+  if (listed.code !== 0 || !REF_LINES.test(text)) h.defer("unported review history");
   const tips = new Set<string>();
-  for (const remote of ad.remoteNames(git)) {
-    const prefix = `refs/remotes/${remote}/`;
-    const sym = git(["symbolic-ref", "--quiet", prefix + "HEAD"]);
-    const branch = ad.strip(decoder().decode(sym.stdoutBytes));
-    if (sym.code !== 0 || !branch.startsWith(prefix)) continue;
-    const tip = git(["rev-parse", "--verify", "--quiet", branch + "^{commit}"]);
-    if (tip.code !== 0 || !io.isCommitSha(ad.strip(tip.text))) continue;
-    tips.add(ad.strip(tip.text));
+  for (const line of text.split("\n")) {
+    const [name, tip] = line.split(" ");
+    if (name?.endsWith("/HEAD") === true && tip !== undefined) tips.add(tip);
   }
-  for (const tip of tips) {
+  tips.forEach((tip) => {
     if (tips.size === 1 && bases?.has(tip) === true)
       h.defer(h.localPlan("unported review history", bases.get(tip)));
-  }
+  });
 }
 
 function history(
@@ -163,7 +163,9 @@ function history(
   const base = h.named(a.base)?.toLowerCase();
   const overlaps = base !== undefined && (!io.isCommitSha(base) || plans.bases.has(base));
   // Like a forge ref, a numbered cap holds only on a plan's base: the supplied one or checkTips'.
-  const byBase = ref.forge !== undefined || (a.cap === true && w.localPr.test(ref.raw));
+  // `--self` skips checkTips, so a numbered cap has no base rule there.
+  const numberedCap = a.cap === true && a.self_review !== true && w.localPr.test(ref.raw);
+  const byBase = ref.forge !== undefined || numberedCap;
   if (plans.bases.size > 0 && (!byBase || overlaps))
     h.defer(
       h.localPlan(
