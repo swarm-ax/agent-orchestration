@@ -78,10 +78,10 @@ export function rootAnswer({
   cmd,
   globalHarness,
 }: Invocation):
-  | { status: "handled"; stdout: string; stderr: string; exitCode: number }
+  | { status: "handled"; exitCode: number; stdout: string; stderr: string }
   | undefined {
   if (cmd === "--help" || cmd === "-h")
-    return { status: "handled", stdout: ROOT_HELP, stderr: "", exitCode: 0 };
+    return { status: "handled", exitCode: 0, stdout: ROOT_HELP, stderr: "" };
   let problem: string;
   if (cmd === "--harness") problem = "argument --harness: expected one argument";
   else if (cmd === undefined && globalHarness !== undefined)
@@ -89,8 +89,8 @@ export function rootAnswer({
   else return undefined;
   return {
     status: "handled",
+    exitCode: 2,
     stdout: "",
     stderr: `usage: orch.py [-h] <command> ...\norch.py: error: ${problem}\n`,
-    exitCode: 2,
   };
 }
