@@ -174,6 +174,18 @@ parity(
 
 parity(
   {
+    name: "bulk T3 omits the tier thread for an ID containing a slash",
+    files: {
+      "work/export.json": JSON.stringify({
+        recentRuns: [run("run-a", { threadId: "a/b", serviceTier: "fast" })],
+      }),
+    },
+  },
+  [{ args: T3 }],
+);
+
+parity(
+  {
     name: "bulk T3 handles an empty export with a UTF-8 BOM",
     files: { "work/export.json": '\uFEFF{"recentRuns":[]}' },
   },

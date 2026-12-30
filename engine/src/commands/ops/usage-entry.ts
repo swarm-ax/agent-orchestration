@@ -19,7 +19,7 @@ export type Source = "claude" | "codex";
 export const USAGE_METRICS = words(
   "input_tokens output_tokens cached_input_tokens cache_write_input_tokens duration_ms context_input_tokens context_cached_input_tokens",
 );
-const RUN = pythonRegex(String.raw`^[A-Za-z0-9._:/-]{1,200}\Z`);
+const ID = pythonRegex(String.raw`^[A-Za-z0-9._:-]{1,200}\Z`);
 export const MODEL = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,199}\Z`);
 /** The YAML reader folds `1234.0` into an integer, unlike Python: only `: 1234` on one line passes. */
 const ODD_WINDOW = pythonRegex(
@@ -65,11 +65,10 @@ function tierFields(seen: Observation, thread?: unknown): Obj {
   const tier = seen.tier.trim();
   if (tier === "") return {};
   const identity = thread !== undefined && thread !== "" ? thread : seen.thread;
-  const tierThread = typeof identity === "string" && RUN.test(identity) ? identity : undefined;
   return {
     service_tier: tier,
     tier_observed_at: stampOf(seen.started)?.iso,
-    tier_thread: tierThread,
+    tier_thread: validText(identity, ID),
   };
 }
 
