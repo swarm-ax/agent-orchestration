@@ -124,12 +124,33 @@ void test("TS is the default, and environment, config and argument pins select P
 });
 
 void test("pre-effect defer hands the entire original batch to Python once", () => {
-  const raw = JSON.stringify([log(), query], null, 2) + "\n";
+  const deferred = { ...query, params: { command: "surface", argv: ["--unknown"] } };
+  const raw = JSON.stringify([log(), deferred], null, 2) + "\n";
   writeFileSync(join(home, "python3"), '#!/bin/sh\ncat >> "$HOME/raw"\n', { mode: 0o700 });
   assert.deepEqual(run(raw, { AO_ENGINE: "ts" }), { status: 0, stdout: "", stderr: "" });
   assert.equal(readFileSync(join(home, "raw"), "utf8"), raw);
   assert.equal(effects(), 0);
   assert.equal(existsSync(receipt()), false);
+});
+
+void test("an all-ported mixed batch runs in TS without spawning Python", () => {
+  const raw = JSON.stringify([log(), { ...query, id: 2 }], null, 2) + "\n";
+  writeFileSync(join(home, "python3"), '#!/bin/sh\necho SPAWN >> "$HOME/raw"\nexit 99\n', {
+    mode: 0o700,
+  });
+  const res = run(raw, { AO_ENGINE: "ts" });
+  if (!existsSync("/usr/bin/flock")) {
+    assert.equal(res.status, 99);
+    assert.equal(effects(), 0);
+    return;
+  }
+  assert.equal(res.status, 0, res.stderr);
+  assert.equal(existsSync(join(home, "raw")), false);
+  const replies = JSON.parse(res.stdout) as { id: number; result?: unknown }[];
+  assert.equal(replies.length, 2);
+  assert.equal(replies[0]?.id, 1);
+  assert.equal(replies[1]?.id, 2);
+  assert.equal(effects(), 1);
 });
 
 void test("a completed mutation notification writes once, with the caller's relative assets", () => {

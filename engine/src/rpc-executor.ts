@@ -11,11 +11,16 @@ import {
 } from "./pipe/rpc-pipe.ts";
 import {
   admitCommand,
+  findBlockedBatchStep,
+  handleDeferredStep,
   isValidRpcId,
   notRunReply,
   parserReply,
+  refusedBatchReplies,
   resolveCaller,
+  resolveRangeError,
   usageError,
+  type PreflightStep,
   type RpcReply as Reply,
 } from "./rpc-batch.ts";
 import {
@@ -25,6 +30,7 @@ import {
   deferOptions,
   isDurableFailure,
   keyedCommands,
+  preflightKeyed,
   validFrictionPrefix,
 } from "./rpc-idempotency.ts";
 import {
@@ -57,13 +63,13 @@ const supported = new Set([
   "log",
   "snapshot",
 ]);
-type RpcOptions = { durable?: boolean | undefined };
-type Caller = {
-  cwd: string;
-  env: NodeJS.ProcessEnv;
-  permit?: Permit;
-  pipe?: boolean;
-} & RpcOptions;
+type RpcOptions = {
+  permit?: Permit | undefined;
+  durable?: boolean | undefined;
+  noPython?: boolean | undefined;
+  onRefuse?: (() => void) | undefined;
+};
+type Caller = { cwd: string; env: NodeJS.ProcessEnv; pipe?: boolean } & RpcOptions;
 const error = (id: unknown, code: number, message: string, data?: string): Reply => ({
   jsonrpc: "2.0",
   id,
@@ -173,6 +179,39 @@ function withHarness(caller: Caller, harness: string | null): Caller {
   return { ...caller, env: { ...caller.env, AGENT_ORCHESTRATION_HARNESS: harness } };
 }
 
+function mutationReply(
+  reply: NonNullable<ReturnType<typeof rpcMutation>>,
+  caller: Caller,
+  id: unknown,
+): Reply {
+  if ("result" in reply) return { jsonrpc: "2.0", id, result: reply.result };
+  if (caller.pipe === true) return pipeRefusal(id, reply.message);
+  const response =
+    reply.code === -32603
+      ? failure(id)
+      : error(id, -32000, "Command could not complete; check inputs and local state");
+  if ((caller.durable === true || isDurableFailure(reply)) && response.error)
+    adviseRetry(response.error, reply.message);
+  return response;
+}
+
+function missingNoteReply(
+  command: string,
+  argv: string[],
+  caller: Caller,
+  id: unknown,
+  index: number,
+): Reply | typeof defer | undefined {
+  const previous = argv[index - 1] ?? "";
+  if (!previous.startsWith("--") || previous.includes("=")) return undefined;
+  if (command !== "log" || previous !== "--note") return defer;
+  if (!validFrictionPrefix(argv.slice(0, index - 1), caller.env)) return defer;
+  const usage = helpText("log", ["--help"], caller.env)?.split("\n")[0];
+  return usage === undefined
+    ? defer
+    : paramsError(id, usage + "\norch.py log: error: argument --note: expected one argument\n");
+}
+
 function keyedAction(
   command: string,
   argv: string[],
@@ -183,36 +222,30 @@ function keyedAction(
 ): Action {
   if (command !== "operator-turn" && !keyedCommands.has(command) && !keyedGates.has(command))
     return defer;
-  const previous = argv[index - 1] ?? "";
-  if (previous.startsWith("--") && !previous.includes("=")) {
-    if (command !== "log" || previous !== "--note") return defer;
-    if (!validFrictionPrefix(argv.slice(0, index - 1), caller.env)) return defer;
-    const usage = helpText("log", ["--help"], caller.env)?.split("\n")[0];
-    if (usage === undefined) return defer;
-    const reason = "orch.py log: error: argument --note: expected one argument";
-    return paramsError(id, usage + "\n" + reason + "\n");
-  }
+  const missing = missingNoteReply(command, argv, caller, id, index);
+  if (missing !== undefined) return missing;
   const separate = argv[index] === "--idempotency-key";
   if (key === undefined || (separate && key.startsWith("-"))) return defer;
-  return () => {
-    const rest = keyedGates.has(command)
-      ? takeKey(argv, true)?.rest
-      : argv.toSpliced(index, separate ? 2 : 1);
-    if (!rest) return defer;
-    const reply = rpcMutation(command, rest, caller, key);
-    if (!reply) return defer;
-    if ("result" in reply) return { jsonrpc: "2.0", id, result: reply.result };
-    // Only the pipe child returns CLI diagnostics. Public RPC errors stay opaque.
-    if (caller.pipe === true) return pipeRefusal(id, reply.message);
-    const response =
-      reply.code === -32603
-        ? failure(id)
-        : error(id, -32000, "Command could not complete; check inputs and local state");
-    if ((caller.durable === true || isDurableFailure(reply)) && response.error)
-      adviseRetry(response.error, reply.message);
-    return response;
+  const rest = keyedGates.has(command)
+    ? takeKey(argv, true)?.rest
+    : argv.toSpliced(index, separate ? 2 : 1);
+  if (!rest) return defer;
+  // Rule #3000: decide deterministic defers read-only before mkdirSync/lock when AO_ALLOW_PYTHON=0.
+  const keyedCaller =
+    caller.noPython === true || caller.pipe === true ? { ...caller, pipe: true } : caller;
+  const fn: () => Reply | typeof defer = () => {
+    const reply = rpcMutation(command, rest, keyedCaller, key);
+    return reply ? mutationReply(reply, caller, id) : defer;
   };
+  keyedPreflights.set(fn, () =>
+    keyedCommands.has(command) && !keyedGates.has(command)
+      ? preflightKeyed(command, rest, keyedCaller, key)
+      : false,
+  );
+  return fn;
 }
+
+const keyedPreflights = new WeakMap<object, () => boolean>();
 
 function commandAction(
   command: string,
@@ -265,48 +298,69 @@ function commandAction(
   return () => invoke(command, argv, id, caller, method === "query");
 }
 
-type Step = { action: Action; notify: boolean; id: unknown; mutation: boolean; advise?: boolean };
+type Step = PreflightStep & { action: Action };
+const badStep: Step = { action: invalid(), notify: false, id: null, mutation: false };
 function step(item: unknown, caller: Caller | undefined, batch: boolean): Step {
-  const bad = { action: invalid(), notify: false, id: null, mutation: false };
-  if (!record(item) || item.jsonrpc !== "2.0" || typeof item.method !== "string") return bad;
+  if (!record(item) || item.jsonrpc !== "2.0" || typeof item.method !== "string") return badStep;
   const { id = null, method, params = {} } = item;
-  if (!isValidRpcId(id)) return bad;
-  if (!caller && !method) return bad;
+  if (!isValidRpcId(id) || (!caller && !method)) return badStep;
   const action = caller
     ? prepare(method, params, id, caller, batch)
     : error(id, -32602, "Invalid cwd");
+  const command = record(params) && typeof params.command === "string" ? params.command : undefined;
   const mutation = method === "mutate" && !(typeof action === "object" && refused.has(action));
   const advise =
     caller?.durable === true && method === "mutate" && record(params) && hasKey(params.argv);
-  return { action, notify: !Object.hasOwn(item, "id"), id, mutation, advise };
+  const preflight = typeof action === "function" ? keyedPreflights.get(action) : undefined;
+  return { action, notify: !Object.hasOwn(item, "id"), id, mutation, command, advise, preflight };
 }
 
-// A handler can still defer after inspecting its host. Until every item can
-// be preflighted, never start a mutation alongside another batch item.
+function evalStep(item: Step, unsafe: boolean): Reply | typeof defer {
+  if (unsafe) return notRunReply(item.id);
+  try {
+    return typeof item.action === "function" ? item.action() : item.action;
+  } catch {
+    return failure(item.id);
+  }
+}
+
+function encodeReplies(replies: readonly Reply[], batch: boolean): string {
+  return replies.length === 0 ? "" : encode(batch ? replies : replies[0]);
+}
+
 function execute(request: unknown, caller: Caller | undefined): string | undefined {
   const batch = Array.isArray(request) && request.length > 0;
   const steps = (batch ? request : [request]).map((item: unknown) => step(item, caller, batch));
   const held = steps.some(({ action }) => typeof action === "object" && refused.has(action));
-  const blocked = steps.some((e) => e.action === defer || (steps.length > 1 && e.mutation));
-  if (blocked && !held) return undefined;
-  const replies: Reply[] = [];
-
-  for (const { action, notify, id, mutation, advise } of steps) {
-    let response: Reply | typeof defer;
-    try {
-      const unsafe = held && (mutation || action === defer);
-      response = unsafe ? notRunReply(id) : typeof action === "function" ? action() : action;
-    } catch {
-      response = failure(id);
-    }
-    if (response === defer) {
-      if (!held) return undefined;
-      response = notRunReply(id);
-    }
-    if (advise === true && response.error) adviseRetry(response.error);
-    if (!notify) replies.push(response);
+  const blocked = findBlockedBatchStep(steps, held, defer);
+  if (blocked !== undefined) {
+    if (caller?.noPython !== true) return undefined;
+    caller.onRefuse?.();
+    return encodeReplies(
+      refusedBatchReplies(
+        steps,
+        blocked.command,
+        "step deferred to Python",
+        caller.pipe === true,
+        defer,
+      ),
+      batch,
+    );
   }
-  return replies.length === 0 ? "" : encode(batch ? replies : replies[0]);
+  const replies: Reply[] = [];
+  let committed = false;
+  for (const item of steps) {
+    const unsafe = held && (item.mutation || item.action === defer);
+    let response = evalStep(item, unsafe);
+    if (response === defer) {
+      response = handleDeferredStep(item, held, committed, caller, defer, adviseRetry);
+      if (response === defer) return undefined;
+    }
+    if (!unsafe && item.mutation && typeof item.action === "function") committed = true;
+    if (item.advise === true && response.error) adviseRetry(response.error);
+    if (!item.notify) replies.push(response);
+  }
+  return encodeReplies(replies, batch);
 }
 
 /** Undefined is a pre-effect deferral. An empty string is a completed notification. */
@@ -317,16 +371,29 @@ export function executeRpc(
   pipe = false,
 ): string | undefined {
   let request: unknown;
+  const extra: RpcOptions = typeof options === "function" ? { permit: options } : options;
   try {
     request = decode(raw);
   } catch (cause) {
-    if (cause instanceof RangeError) return undefined;
+    if (cause instanceof RangeError) {
+      const ranged = resolveRangeError(context, extra, pipe, defer);
+      return ranged === defer ? undefined : encode(ranged);
+    }
     return encode(error(null, -32700, "Parse error"));
   }
   const caller = resolveCaller(context);
   if (!caller) return execute(request, undefined);
-  const extra = typeof options === "function" ? { permit: options } : options;
   return withCallerProcessState(caller, (valid) =>
-    execute(request, valid ? { ...caller, pipe, ...extra } : undefined),
+    execute(
+      request,
+      valid
+        ? {
+            ...caller,
+            pipe,
+            ...extra,
+            noPython: extra.noPython === true || caller.env.AO_ALLOW_PYTHON === "0",
+          }
+        : undefined,
+    ),
   );
 }

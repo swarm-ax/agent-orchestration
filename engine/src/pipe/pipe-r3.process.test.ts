@@ -352,11 +352,11 @@ void test("R3-F5: non-pipe --rpc-worker preserves base lock behavior while --pip
     }) +
     "\n";
 
-  // Plain --rpc-worker (no --pipe): preserves base lock creation before defer.
+  // Plain --rpc-worker (no --pipe) when Python fallback is allowed: preserves base lock creation before defer.
   const fxRpc = pipeFixture(t, { assetsYaml: "providers: {}\n" });
   const rpcRes = spawnSync(process.execPath, [cliEntry, "--rpc-worker"], {
     cwd: fxRpc.home,
-    env: fxRpc.env,
+    env: { ...fxRpc.env, AO_ALLOW_PYTHON: undefined },
     input: payload,
     encoding: "utf8",
     timeout: 15_000,
@@ -371,7 +371,28 @@ void test("R3-F5: non-pipe --rpc-worker preserves base lock behavior while --pip
     String(readdirSync(idempDir)),
   );
 
-  // Pipe --rpc-worker --pipe: defers read-only with zero .idempotency/ side effects.
+  // Plain --rpc-worker with AO_ALLOW_PYTHON=0: refuses before effects with zero .idempotency/ side effects.
+  const fxBlocked = pipeFixture(t, { assetsYaml: "providers: {}\n" });
+  const blockedRes = spawnSync(process.execPath, [cliEntry, "--rpc-worker"], {
+    cwd: fxBlocked.home,
+    env: fxBlocked.env,
+    input: payload,
+    encoding: "utf8",
+    timeout: 15_000,
+  });
+  assert.ifError(blockedRes.error);
+  assert.equal(blockedRes.status, 0);
+  const blockedReply = JSON.parse(blockedRes.stdout) as {
+    id: number;
+    error: { code: number; message: string };
+  };
+  assert.equal(blockedReply.id, 1);
+  assert.equal(blockedReply.error.code, -32000);
+  assert.ok(blockedReply.error.message.includes("error:"));
+  assert.ok(blockedReply.error.message.includes("action:"));
+  assert.equal(existsSync(join(fxBlocked.home, ".idempotency")), false);
+
+  // Pipe --rpc-worker --pipe with AO_ALLOW_PYTHON=0: refuses read-only with zero .idempotency/ side effects.
   const fxPipe = pipeFixture(t, { assetsYaml: "providers: {}\n" });
   const pipeRes = spawnSync(process.execPath, [cliEntry, "--rpc-worker", "--pipe"], {
     cwd: fxPipe.home,
@@ -382,6 +403,13 @@ void test("R3-F5: non-pipe --rpc-worker preserves base lock behavior while --pip
   });
   assert.ifError(pipeRes.error);
   assert.equal(pipeRes.status, 0);
-  assert.equal(pipeRes.stdout, '{"status":"defer"}\n');
+  const pipeReply = JSON.parse(pipeRes.stdout) as {
+    id: number;
+    result: { status: number; stdout: string; stderr: string };
+  };
+  assert.equal(pipeReply.id, 1);
+  assert.equal(pipeReply.result.status, 1);
+  assert.ok(pipeReply.result.stderr.includes("error:"));
+  assert.ok(pipeReply.result.stderr.includes("action:"));
   assert.equal(existsSync(join(fxPipe.home, ".idempotency")), false);
 });
