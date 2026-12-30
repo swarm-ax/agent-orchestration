@@ -281,13 +281,36 @@ function syncDirectory(folder: string): void {
   }
 }
 
-function syncLedgerDir(folder: string): void {
+const dirSyncMarker = (real: string): string => real + ".dir-sync-pending";
+const hasDirSyncMarker = (real: string): boolean =>
+  lstatSync(dirSyncMarker(real), { throwIfNoEntry: false }) !== undefined;
+function clearDirSyncMarker(real: string): void {
   try {
-    syncDirectory(folder);
+    unlinkSync(dirSyncMarker(real));
   } catch (error) {
-    // Keyed durable barrier reports directory sync failures after writing the completed receipt.
-    if (syncMode() !== "all") throw error;
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
+}
+function syncLedgerDir(real: string, durable: boolean): void {
+  try {
+    syncDirectory(dirname(real));
+  } catch (error) {
+    // Keyed durable barrier reports the failure after writing the completed receipt;
+    // leave an obligation marker so the next durable write also retries the dir sync.
+    if (syncMode() !== "all") throw error;
+    try {
+      const fd = openSync(
+        dirSyncMarker(real),
+        constants.O_CREAT | constants.O_WRONLY | constants.O_NOFOLLOW,
+        0o600,
+      );
+      closeSync(fd);
+    } catch {
+      throw error;
+    }
+    return;
+  }
+  if (durable) clearDirSyncMarker(real);
 }
 
 /**
@@ -295,12 +318,12 @@ function syncLedgerDir(folder: string): void {
  * name. The caller holds the writers' lock. A failure can defer internally, but the write guard
  * blocks fallback once the rename is attempted.
  */
-function rotate(real: string, fd: number): number {
+function rotate(real: string, fd: number, durable: boolean): number {
   const archive = nextArchive(real);
   fsyncSync(fd);
   markWrite(archive);
   renameSync(real, archive);
-  syncLedgerDir(dirname(real));
+  syncLedgerDir(real, durable);
   const next = openPlain(real);
   release(fd);
   return next;
@@ -312,8 +335,8 @@ function openLedger(real: string, durable: boolean, rotateAt: number): number {
   requireSingle(real);
   let fd = openPlain(real);
   try {
-    if (rotateAt > 0 && fstatSync(fd).size >= rotateAt) fd = rotate(real, fd);
-    if (fstatSync(fd).size === 0 && durable) syncLedgerDir(dirname(real));
+    if (rotateAt > 0 && fstatSync(fd).size >= rotateAt) fd = rotate(real, fd, durable);
+    if (durable && (fstatSync(fd).size === 0 || hasDirSyncMarker(real))) syncLedgerDir(real, true);
     return fd;
   } catch (error) {
     closeSync(fd);
