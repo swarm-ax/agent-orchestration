@@ -1,4 +1,3 @@
-import { lstatSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { backlogMicros } from "../../backlog/timestamp.ts";
@@ -6,56 +5,27 @@ import {
   deferNow,
   guarded,
   handled,
+  refuseLedger,
   type RetroCommandResult,
   type RetroEnv,
 } from "../../commands-retro/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { gateStats, reportGateFriction } from "../ledger/gate-stats.ts";
-import { hasSteeringEnv, requirePlainAssets, requirePlainPolicy } from "./deferred-guards.ts";
+import {
+  requireRetroEnv,
+  resolveAssets,
+  requirePlainAssets,
+  requirePlainPolicy,
+} from "./deferred-guards.ts";
 import { active, snapshot } from "./dispatch-decide.ts";
-import { get, retroWindow, reportRows, parseRows, readLedger, type Row } from "./ledger.ts";
+import { get, retroWindow, reportRows, type Row } from "./ledger.ts";
 import { reportInputs, reportTime } from "./report-inputs.ts";
-
-export const PLAIN_REPO = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z`);
 
 const DISPATCH_EVENTS = new Set(["dispatch", "dispatch-exempt", "dispatch-hold"]);
 const DAY_MS = 86_400_000;
 
 const RETRO_START_TIMEOUT_MS = 6 * 3_600_000;
 const DIGIT = pythonRegex(String.raw`^[0-9]`);
-
-function requireNoSteering(env: RetroEnv): void {
-  if (hasSteeringEnv(env.env)) deferNow("steering variable");
-}
-
-export function resolveAssets(env: RetroEnv): string {
-  if (env.assetsPath === "" || env.assetsPath.startsWith("~"))
-    deferNow("assets path needs expansion");
-  return resolve(env.cwd, env.assetsPath);
-}
-
-export function requireCleanArchives(dir: string, blocked: ReadonlySet<string>): string[] {
-  if (lstatSync(dir, { throwIfNoEntry: false })?.isDirectory() !== true) return [];
-  const archives: string[] = [];
-  for (const name of readdirSync(dir).sort()) {
-    if (
-      name.startsWith("ledger.jsonl.rollup") ||
-      name.startsWith("ledger.jsonl.usage.jsonl") ||
-      name === "ledger.jsonl.order"
-    )
-      deferNow("ledger has rollup, usage, or order segment");
-    if (!name.startsWith("ledger.jsonl.archive-")) continue;
-    archives.push(name);
-    const text = readLedger(join(dir, name));
-    if (text === undefined) continue;
-    for (const row of parseRows(text)) {
-      const event = get(row, "event");
-      if (typeof event === "string" && blocked.has(event))
-        deferNow("archive contains relevant retro event");
-    }
-  }
-  return archives;
-}
 
 function exemptDispatchCount(rows: readonly Row[], repo: string, now: number): number {
   const events = rows.filter(
@@ -93,7 +63,7 @@ function exemptDispatchCount(rows: readonly Row[], repo: string, now: number): n
 
 function runLiveReport(argv: readonly string[], env: RetroEnv): RetroCommandResult {
   const { repo, rawNow } = reportInputs(argv);
-  requireNoSteering(env);
+  requireRetroEnv(env.env);
   const assetsPath = resolveAssets(env);
   requirePlainAssets(assetsPath, repo);
   requirePlainPolicy(resolve(env.cwd), env.env);
@@ -106,7 +76,8 @@ function runLiveReport(argv: readonly string[], env: RetroEnv): RetroCommandResu
   const { open: marker, since } = retroWindow(rows, repo);
   if (marker === undefined) deferNow("no open retro");
   const stamp = get(marker, "ts");
-  if (typeof stamp !== "string" || !DIGIT.test(stamp)) deferNow("retro start timestamp");
+  if (typeof stamp !== "string" || !DIGIT.test(stamp))
+    refuseLedger("invalid retro start timestamp");
   const { now, display, elapsedMicros } = reportTime(stamp, rawNow);
   if (elapsedMicros >= RETRO_START_TIMEOUT_MS * 1000) deferNow("retro start is not live");
   const exempt = exemptDispatchCount(rows, repo, now);

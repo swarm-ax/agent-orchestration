@@ -1,18 +1,17 @@
 import { mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
-import {
-  deferNow,
-  handled,
-  type RetroCommandResult,
-  type RetroEnv,
-} from "../../commands-retro/types.ts";
+import { handled, type RetroCommandResult, type RetroEnv } from "../../commands-retro/types.ts";
 import { holdLockDb } from "../shared/lock-db.ts";
 import { parseUpstream, requestOf } from "./args.ts";
-import { hasSteeringEnv, requirePlainAssets, requirePlainPolicy } from "./deferred-guards.ts";
-import { requireCleanArchives, resolveAssets } from "./deferred.ts";
-import { readLedger } from "./ledger.ts";
-import { upstreamLock } from "./quiet.ts";
+import {
+  requireRetroEnv,
+  resolveAssets,
+  requirePlainAssets,
+  requirePlainPolicy,
+} from "./deferred-guards.ts";
+import { requireCleanArchives, readLedger } from "./ledger.ts";
+import { checkRetroLock } from "./refusal.ts";
 import { decide } from "./route.ts";
 
 const RESTORE = "action: restore access to the retro ledger and rerun retro-check";
@@ -25,17 +24,18 @@ function sameNames(left: readonly string[], right: readonly string[]): boolean {
 
 export function runDeferredUpstream(argv: readonly string[], env: RetroEnv): RetroCommandResult {
   const flags = parseUpstream(argv);
-  if (hasSteeringEnv(env.env)) deferNow("steering variable");
+  requireRetroEnv(env.env);
   const request = requestOf(flags);
   const assetsPath = resolveAssets(env);
   requirePlainAssets(assetsPath, request.repo);
   requirePlainPolicy(resolve(env.cwd), env.env);
   const dir = dirname(assetsPath);
-  const archivesBefore = requireCleanArchives(dir, UPSTREAM_EVENTS);
   const ledger = join(dir, "ledger.jsonl");
+  const archivesBefore = requireCleanArchives(ledger, UPSTREAM_EVENTS);
   const vars = env.env ?? {};
   const before = readLedger(ledger);
-  const lockPath = upstreamLock(env, assetsPath, ledger);
+  const lockPath = ledger + ".retro.lock.sqlite";
+  checkRetroLock(lockPath);
   decide(before, request, vars);
   let lock: ReturnType<typeof holdLockDb>;
   try {
@@ -47,7 +47,7 @@ export function runDeferredUpstream(argv: readonly string[], env: RetroEnv): Ret
   try {
     let outcome: ReturnType<typeof decide>;
     try {
-      if (!sameNames(requireCleanArchives(dir, UPSTREAM_EVENTS), archivesBefore))
+      if (!sameNames(requireCleanArchives(ledger, UPSTREAM_EVENTS), archivesBefore))
         return handled(1, [CHANGED]);
       outcome = decide(readLedger(ledger), request, vars);
     } catch (error) {

@@ -52,6 +52,7 @@ type Case = {
   /** Create the working directory under this name (default `work`). */
   workName?: string;
   defers?: boolean;
+  refuses?: boolean;
   oracleStderr?: RegExp;
   oracleStdout?: RegExp;
   git?: "ordinary" | "worktree";
@@ -207,8 +208,8 @@ const cases: Case[] = [
   c("paths multiple", retro("--repo", "r", "--paths", "a", "b")),
   c("paths before repo flag", retro("--repo", "r", "--paths", "--repo", "r")),
   c("paths glued", retro("--repo", "r", "--paths=a")),
-  c("paths glued empty", retro("--repo", "r", "--paths="), later),
-  c("paths empty value", retro("--repo", "r", "--paths", ""), later),
+  c("paths glued empty", retro("--repo", "r", "--paths="), { refuses: true }),
+  c("paths empty value", retro("--repo", "r", "--paths", ""), { refuses: true }),
   c("paths glued after repo flag", retro("--repo", "--paths=x", "r"), later),
   c("paths glued after claim flag", retro("--repo", "r", "--claim", "--paths=x", "c"), later),
   c("paths without repo", retro("--paths", "a")),
@@ -752,6 +753,13 @@ for (const spec of cases) {
         }),
       );
       assert.deepEqual(snapshot(box.top), before, "the port wrote to the sandbox");
+      if (spec.refuses === true) {
+        assert.equal(mine.status, "handled");
+        assert.equal(mine.exitCode, 1);
+        assert.ok(mine.stdout.split("\n").some((line) => line.startsWith("error: ")));
+        assert.ok(mine.stdout.split("\n").some((line) => line.startsWith("action: ")));
+        return;
+      }
       if (
         spec.defers === true &&
         spec.oracleStderr === undefined &&

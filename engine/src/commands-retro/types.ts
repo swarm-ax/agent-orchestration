@@ -15,4 +15,12 @@ export type RetroEnv = {
 export type RetroCommandResult = CommandResult;
 
 /** A refusal: the oracle prints one `action:` line and exits 1. */
-export const refuse = (action: string): never => finish(handled(1, ["action: " + action]));
+export function refuse(action: string, error?: string): never {
+  return finish(
+    handled(1, [...(error === undefined ? [] : ["error: " + error]), "action: " + action]),
+  );
+}
+
+export function refuseLedger(reason: string): never {
+  return refuse("inspect and restore the retro ledger before retrying", reason);
+}

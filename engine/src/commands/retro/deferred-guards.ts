@@ -1,7 +1,7 @@
 import { lstatSync, readFileSync, statSync } from "node:fs";
 
 import { validSignature } from "../../backlog/distinct.ts";
-import { deferNow } from "../../commands-retro/types.ts";
+import { deferNow, refuse, type RetroEnv } from "../../commands-retro/types.ts";
 
 export { validSignature };
 import {
@@ -15,7 +15,10 @@ import {
 import { pythonRegex } from "../../parity/regex.ts";
 import { selectedPolicy } from "../review/round-policy.ts";
 import { checkoutRoot } from "../selection/io.ts";
+import { absPath } from "../shared/paths.ts";
 import { isAbsent, realPathOf } from "../shared/sandbox.ts";
+
+export const PLAIN_REPO = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z`);
 
 const STEERING = pythonRegex(
   String.raw`^(?:ORCH_|GIT_(?!EDITOR\Z)|AGENT_ORCHESTRATION_(?!ASSETS\Z))`,
@@ -39,8 +42,17 @@ const AO_STEERING = new Set([
 ]);
 
 /** True when `env` sets a variable that steers Python's retro-check behavior. */
-export function hasSteeringEnv(env?: Readonly<Record<string, string | undefined>>): boolean {
-  return Object.keys(env ?? {}).some((key) => AO_STEERING.has(key) || STEERING.test(key));
+export function requireRetroEnv(env: RetroEnv["env"]): void {
+  const variable = Object.keys(env ?? {}).find((key) => AO_STEERING.has(key) || STEERING.test(key));
+  if (variable !== undefined)
+    refuse(`unset ${variable} and rerun retro-check`, "unsupported steering environment");
+}
+
+export function resolveAssets(env: RetroEnv): string {
+  const path = env.assetsPath === "" ? undefined : absPath(env.assetsPath, env.cwd, env.env?.HOME);
+  if (path === undefined || env.assetsPath.split("/").includes(".."))
+    return refuse("pass an unambiguous assets path", "cannot resolve the retro assets path");
+  return path;
 }
 
 const BLOCKED_ASSET_KEYS = new Set(["retro", "retros", "evidence", "evidence_sink", "repos"]);
@@ -54,17 +66,21 @@ const POLICY_KEYS = [
   "Review-options",
 ] as const;
 
+function refuseAssets(reason: string): never {
+  return refuse("restore a readable, valid assets.yaml and rerun retro-check", reason);
+}
+
 function rejectBlockedKey(key: string): void {
   if (key.length > 0 && FLOW_OR_QUOTE_START.has(key[0] ?? ""))
-    deferNow("assets YAML has unclosed quote or flow token");
+    refuseAssets("assets YAML has unclosed quote or flow token");
   if (BLOCKED_ASSET_KEYS.has(key) || key.startsWith("retro.") || key.startsWith("evidence."))
     deferNow("assets configures retro, evidence, or repos");
 }
 
 function checkPreferences(child: YamlValue, repo: string, allowPreferencesRetro: boolean): void {
-  if (!(child instanceof Map)) deferNow("assets preferences is not a mapping");
+  if (!(child instanceof Map)) refuseAssets("assets preferences is not a mapping");
   if (child.has("ledger") && !(child.get("ledger") instanceof Map))
-    deferNow("assets preferences.ledger is not a mapping");
+    refuseAssets("assets preferences.ledger is not a mapping");
   if (!allowPreferencesRetro) {
     rejectBlockedAssetKeys(child, repo, false);
     return;
@@ -84,7 +100,7 @@ function rejectBlockedAssetKeys(
   const lowerRepo = repo.toLowerCase();
   if (typeof value === "string") {
     if (value.length > 0 && FLOW_OR_QUOTE_START.has(value[0] ?? ""))
-      deferNow("assets YAML has unclosed quote or flow token");
+      refuseAssets("assets YAML has unclosed quote or flow token");
     return;
   }
   if (value instanceof Map) {
@@ -95,7 +111,7 @@ function rejectBlockedAssetKeys(
         continue;
       }
       if (key === "repo_aliases") {
-        if (!(child instanceof Map)) deferNow("assets repo_aliases is not a mapping");
+        if (!(child instanceof Map)) refuseAssets("assets repo_aliases is not a mapping");
         for (const [aliasKey, aliasValue] of Array.from(child)) {
           if (
             strip(aliasKey) !== aliasKey ||
@@ -119,11 +135,13 @@ function rejectBlockedAssetKeys(
 }
 
 function decodeAssetsUtf8(assetsPath: string): string {
-  const bytes = readFileSync(assetsPath);
   try {
+    const bytes = readFileSync(assetsPath);
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  } catch {
-    deferNow("assets YAML is not valid UTF-8");
+  } catch (error) {
+    refuseAssets(
+      error instanceof TypeError ? "assets YAML is not valid UTF-8" : "cannot read assets.yaml",
+    );
   }
 }
 
@@ -160,26 +178,29 @@ export function requirePlainAssets(
   allowPreferencesRetro = false,
 ): void {
   if (isAbsent(assetsPath)) return;
-  if (!lstatSync(assetsPath).isFile()) deferNow("assets is not a regular file");
+  if (!lstatSync(assetsPath).isFile()) refuseAssets("assets is not a regular file");
   const text = decodeAssetsUtf8(assetsPath);
-  if (hasStrayFlowBracket(text)) deferNow("assets YAML has unbalanced flow brackets");
+  if (hasStrayFlowBracket(text)) refuseAssets("assets YAML has unbalanced flow brackets");
   let parsed: YamlValue;
+  const discarded = { found: false };
   try {
     parsed = parseYaml(text, {
-      discarded: () => deferNow("assets YAML has duplicate or trailing entries"),
+      discarded: () => {
+        discarded.found = true;
+      },
     });
-  } catch (err) {
-    if (err instanceof Error && err.message === "assets YAML has duplicate or trailing entries")
-      throw err;
-    deferNow("assets YAML cannot be parsed");
+  } catch {
+    refuseAssets("assets YAML cannot be parsed");
   }
-  if (!(parsed instanceof Map)) deferNow("assets YAML is not a mapping");
+  if (discarded.found) refuseAssets("assets YAML has duplicate or trailing entries");
+  if (!(parsed instanceof Map)) refuseAssets("assets YAML is not a mapping");
   rejectBlockedAssetKeys(parsed, repo, allowPreferencesRetro);
 }
 
 function checkPolicyFields(policy: ReturnType<typeof selectedPolicy>[1]): void {
   if (!policy.found) return;
-  if (policy.errors.length > 0) deferNow("repo policy has errors");
+  if (policy.errors.length > 0)
+    refuse("restore a valid repository policy and rerun retro-check", "repo policy has errors");
   for (const key of POLICY_KEYS)
     if (policy.fields.has(key) || policy.invalidFields.has(key))
       deferNow("repo policy sets retro, review-options, or compatibility fields");
@@ -199,7 +220,10 @@ export function requirePlainPolicy(
   } catch (err) {
     if (err instanceof Error && err.message === "subdir policy differs from checkout root")
       throw err;
-    deferNow("repo policy check needs Python");
+    refuse(
+      "restore a valid repository policy and rerun retro-check",
+      "cannot read repository policy",
+    );
   }
   checkPolicyFields(local);
 }

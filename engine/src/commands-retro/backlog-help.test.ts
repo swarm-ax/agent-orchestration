@@ -6,7 +6,7 @@ import { runBacklog } from "./backlog.ts";
 const run = (env: Record<string, string>) =>
   runBacklog(["--help"], { cwd: "/", assetsPath: "/nonexistent", env });
 
-void test("backlog help is Python's when its bytes may differ", () => {
+void test("backlog prints the same native help under color and encoding overrides", () => {
   assert.equal(run({}).status, "handled");
   for (const env of [
     { FORCE_COLOR: "1" },
@@ -14,5 +14,5 @@ void test("backlog help is Python's when its bytes may differ", () => {
     { PYTHONIOENCODING: "utf-16" },
     { PYTHONIOENCODING: "latin-1" },
   ])
-    assert.equal(run(env).status, "defer", JSON.stringify(env));
+    assert.deepEqual(run(env), run({}), JSON.stringify(env));
 });

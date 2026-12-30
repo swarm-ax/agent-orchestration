@@ -1,15 +1,19 @@
-import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
+import { closeSync, fstatSync } from "node:fs";
 
+import { deferNow, refuseLedger } from "../../commands-retro/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
-import { ledgerLines } from "../ledger/reader.ts";
-import { deferNow } from "../shared/result.ts";
-import { isAbsent } from "../shared/sandbox.ts";
+import {
+  archivesOf,
+  ledgerLines,
+  linesOf,
+  located,
+  openSegment,
+  type ReadRequest,
+} from "../ledger/reader.ts";
 
 export type Row = Readonly<Record<string, unknown>>;
 
-const LIMIT = 1 << 20;
-const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const HUGE_INT = pythonRegex(String.raw`[0-9]{4000}`);
 const NOT_JSON = pythonRegex(String.raw`NaN|Infinity`);
 const NESTED = pythonRegex(String.raw`(?:[\[{][^\[{]*){200}`);
@@ -24,52 +28,57 @@ export function truthy(value: unknown): boolean {
   return typeof value === "object" ? Object.keys(value).length > 0 : Boolean(value);
 }
 
-function openRegular(path: string): number {
-  let fd = -1;
-  try {
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    if (fstatSync(fd).isFile()) return fd;
-  } catch {
-    // ELOOP, ENXIO, EACCES and the like end in the deferral below
-  }
-  if (fd >= 0) closeSync(fd);
-  return deferNow("ledger is not a plain readable file");
-}
+const fail: NonNullable<ReadRequest["fail"]> = (_kind, reason) => refuseLedger(reason);
 
-/** The text of a small plain ledger; `undefined` while it is absent. Anything else defers. */
+/** The text of one ledger segment, or `undefined` while it is absent. */
 export function readLedger(path: string): string | undefined {
-  if (isAbsent(path)) return undefined;
-  const fd = openRegular(path);
+  const segment = openSegment(path, fail);
+  if (segment === undefined) return undefined;
+  const { fd, stat } = segment;
   try {
-    const size = fstatSync(fd).size;
-    if (size > LIMIT) deferNow("ledger is too large");
-    const bytes = Buffer.alloc(size + 1);
-    let end = 0;
-    for (let read = 1; read > 0 && end <= size; end += read)
-      read = readSync(fd, bytes, end, size + 1 - end, null);
-    if (end > size) deferNow("ledger changed while reading");
-    return utf8.decode(bytes.subarray(0, end));
+    const lines: string[] = [];
+    for (const { text } of linesOf(fd, path, { fail }, { pos: 0 })) lines.push(text);
+    const after = fstatSync(fd);
+    if (after.size !== stat.size || after.mtimeMs !== stat.mtimeMs)
+      return refuseLedger("ledger changed while reading");
+    return lines.join("\n");
   } finally {
     closeSync(fd);
   }
+}
+
+export function requireCleanArchives(ledger: string, blocked: ReadonlySet<string>): string[] {
+  const real = located(ledger, fail);
+  const archives = real === undefined ? [] : archivesOf(real, fail);
+  for (const archive of archives) {
+    const text = readLedger(archive);
+    if (text === undefined) refuseLedger("ledger archive disappeared");
+    for (const row of parseRows(text)) {
+      const event = get(row, "event");
+      if (typeof event === "string" && blocked.has(event))
+        deferNow("archive contains relevant retro event");
+    }
+  }
+  return archives;
 }
 
 function decode(line: string): unknown {
   try {
     return JSON.parse(line);
   } catch {
-    return NOT_JSON.test(line) ? deferNow("row needs Python json") : undefined;
+    return NOT_JSON.test(line) ? refuseLedger("unsupported ledger JSON value") : undefined;
   }
 }
 
 /** The JSON objects of the ledger in order; Python skips every other line the same way. */
 export function parseRows(text: string): Row[] {
-  if (text.includes("\r")) deferNow("ledger has carriage returns");
-  const lines = text.split("\n");
+  const normalized = text.replaceAll("\r\n", "\n");
+  if (normalized.includes("\r")) refuseLedger("ledger has bare carriage returns");
+  const lines = normalized.split("\n");
   if (lines.at(-1) === "") lines.pop();
   const rows: Row[] = [];
   for (const line of lines) {
-    if (HUGE_INT.test(line) || NESTED.test(line)) deferNow("row needs Python json");
+    if (HUGE_INT.test(line) || NESTED.test(line)) refuseLedger("unsupported ledger JSON value");
     const value = decode(line);
     if (typeof value === "object" && value !== null && !Array.isArray(value))
       rows.push(value as Row);
@@ -81,7 +90,11 @@ export function parseRows(text: string): Row[] {
 // releases that supersede an archived confirmation. Only retain report events.
 export function reportRows(ledger: string, events: readonly string[]): Row[] {
   const rows: Row[] = [];
-  for (const { text } of ledgerLines(ledger, { stable: true, events })) {
+  for (const { text } of ledgerLines(ledger, {
+    stable: true,
+    events,
+    fail,
+  })) {
     for (const row of parseRows(text)) {
       if (typeof row.event === "string" && events.includes(row.event)) rows.push(row);
     }
@@ -125,7 +138,7 @@ function sameClaim(open: Row | undefined, row: Row): boolean {
   const [one, two] = [open === undefined ? undefined : get(open, "claim"), get(row, "claim")];
   if (typeof one === "string" || typeof two === "string") return one === two;
   if ((one ?? null) === null || (two ?? null) === null) return (one ?? null) === (two ?? null);
-  return deferNow("claims need Python equality");
+  return refuseLedger("recorded retro claims must be text");
 }
 
 /** `set(row["deferred"] or [])` raises for numbers and nested values: that is a Python crash. */
@@ -134,7 +147,7 @@ function checkDeferred(row: Row): void {
   const scalar = (item: unknown): boolean => item === null || typeof item !== "object";
   if (value === undefined || value === null || typeof value === "string") return;
   if (Array.isArray(value) ? value.every(scalar) : typeof value === "object") return;
-  deferNow("deferred rows need Python");
+  refuseLedger("invalid deferred rows in the ledger");
 }
 
 /** The `start` row of the retro that is still open for `repo` (`_retro_state`'s marker). */
@@ -184,7 +197,7 @@ export function recordedIssue(
     if (typeof issue !== "string" || !issue.startsWith(prefix)) continue;
     return ISSUE_NUMBER.test(issue.slice(prefix.length))
       ? issue
-      : deferNow("recorded issue is not a plain issue URL");
+      : refuseLedger("recorded issue is not a plain issue URL");
   }
   return undefined;
 }

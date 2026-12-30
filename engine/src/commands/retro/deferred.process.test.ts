@@ -15,6 +15,7 @@ import test from "node:test";
 
 import { waitForClose } from "../../../tooling/test-child.ts";
 import { runRetroUpstream } from "./entry.ts";
+import { assertRefused } from "./harness.process.test.ts";
 
 const ORACLE = join(import.meta.dirname, "../../../../skills/agent-orchestration/scripts/orch.py");
 const CLI = join(import.meta.dirname, "../../cli.ts");
@@ -94,6 +95,41 @@ function gitRepo(dir: string, policyText?: string): { base: string; head: string
   return { base, head: g("rev-parse", "HEAD") };
 }
 
+void test("retro refuses unsafe locks and corrupt input with Python disabled", () => {
+  withBox((box) => {
+    const cfg = join(box, ".config/agent-orchestration");
+    mkdirSync(cfg, { recursive: true });
+    const assetsPath = join(cfg, "assets.yaml");
+    const ledger = join(cfg, "ledger.jsonl");
+    const lock = ledger + ".retro.lock.sqlite";
+    const env = makeEnv(box, {
+      AO_ENGINE: "ts",
+      AO_ALLOW_PYTHON: "0",
+      AGENT_ORCHESTRATION_ASSETS: assetsPath,
+    });
+    const check = (argv: string[], error: string): void => {
+      const before = readdirSync(cfg).sort();
+      const outcome = runCli(box, argv, env);
+      assert.equal(outcome.exitCode, 1, JSON.stringify(outcome));
+      assert.ok(outcome.stdout.split("\n").includes(error), JSON.stringify(outcome));
+      assert.ok(outcome.stdout.split("\n").some((line) => line.startsWith("action: ")));
+      assert.deepEqual(readdirSync(cfg).sort(), before);
+    };
+    writeFileSync(lock, "", { mode: 0o644 });
+    check(
+      ["--repo", "demo", "--upstream", "https://github.com/test/demo/issues/1", "--claim", "c"],
+      "error: unsafe or unreadable retro lock",
+    );
+    rmSync(lock);
+    writeFileSync(ledger, '{"v":NaN}\n');
+    check(
+      ["--repo", "demo", "--dispatch", "12", "--release"],
+      "error: unsupported ledger JSON value",
+    );
+    assert.equal(readFileSync(ledger, "utf8"), '{"v":NaN}\n');
+  });
+});
+
 void test("live retro report matches Python and defers on stale starts or steering env", () => {
   withBox((box) => {
     const cfg = join(box, ".config/agent-orchestration");
@@ -116,13 +152,12 @@ void test("live retro report matches Python and defers on stale starts or steeri
       { exitCode: ts.exitCode, stdout: ts.stdout, stderr: ts.stderr },
       py(work, argv, env),
     );
-    assert.equal(
+    assertRefused(
       runRetroUpstream("retro-check", argv, {
         cwd: work,
         assetsPath,
         env: makeEnv(box, { GIT_DIR: "/nonexistent" }),
-      }).status,
-      "defer",
+      }),
     );
 
     // dispatch-exempt row is counted natively in the live retro report
@@ -507,7 +542,7 @@ void test("r1 differential parity regressions for F1-F8 against orch.py", () => 
       ];
       const ts = runRetroUpstream("retro-check", argv, { cwd: repo.dir, assetsPath, env });
       const oracle = py(repo.dir, argv, env);
-      assert.equal(ts.status, "defer", `R2-2: ${badKey}`);
+      assertRefused(ts, `R2-2: ${badKey}`);
       assert.equal(oracle.exitCode, 0, `R2-2 oracle exit: ${badKey}`);
       assert.ok(oracle.stdout.includes("lane reviewed-pr"), `R2-2 oracle lane: ${badKey}`);
     }
@@ -743,7 +778,7 @@ void test("F2: landing-lane does not lazy-fetch missing blobs in a partial clone
   });
 });
 
-void test("F3: rollup, usage, and order segments defer for rows 1 and 4", () => {
+void test("F3: rollup, usage, and order segments are refused for rows 1 and 4", () => {
   withBox((box) => {
     const work = join(box, "work");
     mkdirSync(work, { recursive: true });
@@ -764,19 +799,17 @@ void test("F3: rollup, usage, and order segments defer for rows 1 and 4", () => 
       );
       writeFileSync(join(cfg, seg), "");
       const assetsPath = join(cfg, "assets.yaml");
-      assert.equal(
-        runRetroUpstream("retro-check", ["--repo", "demo"], { cwd: work, assetsPath, env }).status,
-        "defer",
-        `row 1 must defer with ${seg}`,
+      assertRefused(
+        runRetroUpstream("retro-check", ["--repo", "demo"], { cwd: work, assetsPath, env }),
+        `row 1 must refuse with ${seg}`,
       );
-      assert.equal(
+      assertRefused(
         runRetroUpstream(
           "retro-check",
           ["--repo", "demo", "--dispatch", "12", "--claim", "c-1", "--release"],
           { cwd: work, assetsPath, env },
-        ).status,
-        "defer",
-        `row 4 must defer with ${seg}`,
+        ),
+        `row 4 must refuse with ${seg}`,
       );
     }
   });
@@ -864,7 +897,7 @@ c.close()
   }
 });
 
-void test("F4 (r2): rotated ledger segment appearing while waiting for lock defers", async () => {
+void test("F4 (r2): rotated ledger segment appearing while waiting for lock is refused", async () => {
   const { spawn } = await import("node:child_process");
   const box = mkdtempSync(join(tmpdir(), "retro-deferred-f4-rot-"));
   try {
@@ -874,7 +907,7 @@ void test("F4 (r2): rotated ledger segment appearing while waiting for lock defe
     mkdirSync(work, { recursive: true });
     const ledger = join(cfg, "ledger.jsonl");
     const lockDb = ledger + ".retro.lock.sqlite";
-    const archive = join(cfg, "ledger.jsonl.archive-20261227T000000Z");
+    const archive = join(cfg, "ledger.jsonl.archive-0000000000000001");
     const tsNow = `${new Date(Date.now() - 60_000).toISOString().slice(0, 19)}+00:00`;
     writeFileSync(ledger, "");
     const unrelatedRow = JSON.stringify({ ts: tsNow, event: "note", repo: "demo", text: "hi" });
@@ -917,13 +950,13 @@ c.close()
       if (holder.exitCode === null && holder.signalCode === null) holder.kill();
       await waitForClose(holder);
     }
-    assert.equal(res.status, "defer");
+    assertRefused(res);
   } finally {
     rmSync(box, { recursive: true, force: true });
   }
 });
 
-void test("F6 (r2): malformed flow YAML and invalid UTF-8 assets defer with zero writes", () => {
+void test("F6 (r2): malformed flow YAML and invalid UTF-8 assets are refused with zero writes", () => {
   withBox((box) => {
     const cfg = join(box, ".config/agent-orchestration");
     const work = join(box, "work");
@@ -955,7 +988,7 @@ void test("F6 (r2): malformed flow YAML and invalid UTF-8 assets defer with zero
         assetsPath,
         env,
       });
-      assert.equal(row1.status, "defer", `row 1 must defer for ${c.name}`);
+      assertRefused(row1, `row 1 must refuse for ${c.name}`);
       assert.deepEqual(readdirSync(cfg).sort(), before, `row 1 must not write for ${c.name}`);
 
       const row4 = runRetroUpstream(
@@ -963,7 +996,7 @@ void test("F6 (r2): malformed flow YAML and invalid UTF-8 assets defer with zero
         ["--repo", "demo", "--dispatch", "12", "--claim", "c-1", "--release"],
         { cwd: work, assetsPath, env },
       );
-      assert.equal(row4.status, "defer", `row 4 must defer for ${c.name}`);
+      assertRefused(row4, `row 4 must refuse for ${c.name}`);
       assert.deepEqual(readdirSync(cfg).sort(), before, `row 4 must not write for ${c.name}`);
     }
 
@@ -1143,7 +1176,8 @@ void test("F10, F11, F12 regressions: preferences/retros, alias keys, landing-la
         assetsPath,
         env,
       });
-      assert.equal(row1.status, "defer", `row 1 must defer for ${c.name}`);
+      if (c.name.startsWith("F10: preferences")) assertRefused(row1);
+      else assert.equal(row1.status, "defer", c.name);
       assert.deepEqual(readdirSync(cfg).sort(), before, `row 1 must not write for ${c.name}`);
 
       const row4 = runRetroUpstream(
@@ -1151,7 +1185,8 @@ void test("F10, F11, F12 regressions: preferences/retros, alias keys, landing-la
         ["--repo", "demo", "--dispatch", "12", "--claim", "c-1", "--release"],
         { cwd: work, assetsPath, env },
       );
-      assert.equal(row4.status, "defer", `row 4 must defer for ${c.name}`);
+      if (c.name.startsWith("F10: preferences")) assertRefused(row4);
+      else assert.equal(row4.status, "defer", c.name);
       assert.deepEqual(readdirSync(cfg).sort(), before, `row 4 must not write for ${c.name}`);
     }
 
@@ -1174,12 +1209,12 @@ void test("F10, F11, F12 regressions: preferences/retros, alias keys, landing-la
       assetsPath,
       env,
     });
-    assert.equal(f12.status, "defer", "F12: landing-lane must defer on invalid UTF-8 assets.yaml");
+    assertRefused(f12, "F12: landing-lane must refuse invalid UTF-8 assets.yaml");
     assert.equal(py(repo, landingArgv, env).exitCode, 1);
   });
 });
 
-void test("Control #116: runtime/launcher AO_* env vars run natively while steering vars still defer", () => {
+void test("Control #116: runtime/launcher AO_* env vars run natively while steering vars are refused", () => {
   withBox((box) => {
     const cfg = join(box, ".config/agent-orchestration");
     const work = join(box, "work");
@@ -1292,11 +1327,7 @@ void test("Control #116: runtime/launcher AO_* env vars run natively while steer
           assetsPath,
           env: makeEnv(box, steering),
         });
-        assert.equal(
-          ts.status,
-          "defer",
-          `${route.name} must defer with ${JSON.stringify(steering)}`,
-        );
+        assertRefused(ts, `${route.name} must refuse with ${JSON.stringify(steering)}`);
       }
 
       const withPrivateTerms = runRetroUpstream("retro-check", route.argv, {
@@ -1364,7 +1395,7 @@ void test("retro-check --upstream handles plain assets and clean archives, defer
       assetsPath,
       env: makeEnv(box, { AO_LEDGER_CACHE: "0" }),
     });
-    assert.equal(steered.status, "defer");
+    assertRefused(steered);
     assert.deepEqual(readdirSync(cfg).sort(), beforeFiles);
 
     const oracle = py(work, argv, makeEnv(box));

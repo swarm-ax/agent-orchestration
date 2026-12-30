@@ -7,6 +7,7 @@ import {
   build,
   c,
   later,
+  refusal,
   NOW,
   register,
   retro,
@@ -48,7 +49,7 @@ await register([
   c("upstream absent ledger and linked lock", via(), {
     home: plain,
     links: { home: { "ledger.jsonl.retro.lock.sqlite": "other" } },
-    ...later,
+    ...refusal,
   }),
   c("upstream absent ledger and relevant archive", via(), {
     home: { ...plain, "ledger.jsonl.archive-0000000000000001": boundary },

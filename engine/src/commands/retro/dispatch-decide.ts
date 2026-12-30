@@ -2,8 +2,8 @@ import { latestFilings } from "../../backlog/filing.ts";
 import { evaluatePromotion } from "../../backlog/promotion.ts";
 import { sourceJson } from "../../backlog/source-json.ts";
 import { backlogMicros } from "../../backlog/timestamp.ts";
+import { refuseLedger } from "../../commands-retro/types.ts";
 // `_retro_dispatch` and orch_retro_reservations.py: rows in, the answer and at most one row out.
-import { deferNow } from "../../commands-retro/types.ts";
 import { shellQuote } from "../../supervision/text.ts";
 import { ledgerLines } from "../ledger/reader.ts";
 import { dispatchIdentity, dispatchRef, truthy } from "./ledger.ts";
@@ -27,7 +27,8 @@ const NEXT = "through Steps 2-5 with its lane (references/improvement.md)";
 
 function applyTransition(state: ReservationState, event: ReservationEvent): ReservationState {
   const target = transition(state, event);
-  if (typeof target !== "string") deferNow(`illegal reservation transition ${state} -> ${event}`);
+  if (typeof target !== "string")
+    refuseLedger(`illegal reservation transition ${state} -> ${event}`);
   return target;
 }
 
@@ -51,7 +52,7 @@ export function at(value: unknown): number | undefined {
 }
 
 function shifted(stamp: unknown, delta: number): string {
-  const base = at(stamp) ?? deferNow("reservation timestamp needs Python");
+  const base = at(stamp) ?? refuseLedger("invalid reservation timestamp");
   const zone = String(stamp).slice(-6);
   const offset = zone.startsWith("+") || zone.startsWith("-") ? zone : "+00:00";
   const minutes = Number(offset.slice(1, 3)) * 60 + Number(offset.slice(4));
@@ -83,12 +84,12 @@ export function snapshot(events: readonly Row[], now: number): Map<string, Row> 
     const stamp = backlogMicros(row.ts);
     if (!truthy(row.reservation_state) || stamp === null || stamp > now * 1000) continue;
     if (!(RESERVATION_STATES as readonly string[]).includes(String(row.reservation_state)))
-      deferNow("unknown reservation state");
+      refuseLedger("unknown reservation state");
     latest.set(causeOf(row), row);
   }
   latest.forEach((row, key) => {
     if (row.reservation_state !== "reserved") return;
-    const expires = backlogMicros(row.expires_at) ?? deferNow("reservation expiry needs Python");
+    const expires = backlogMicros(row.expires_at) ?? refuseLedger("invalid reservation expiry");
     if (now * 1000 >= expires)
       latest.set(key, { ...row, reservation_state: applyTransition("reserved", "expire") });
   });
@@ -128,7 +129,7 @@ function priority(entries: readonly Entry[], filed: readonly Entry[], ask: Ask):
   const linked = named
     .filter((row) => !SEVERITIES.includes(String(row.severity)) && truthy(row.rows))
     .flatMap((row): unknown[] =>
-      Array.isArray(row.rows) ? row.rows : deferNow("filing rows need Python"),
+      Array.isArray(row.rows) ? row.rows : refuseLedger("invalid filing row references"),
     );
   for (const { line, row } of entries)
     if (row.event === "friction" && row.repo === ask.repo && linked.includes(line))

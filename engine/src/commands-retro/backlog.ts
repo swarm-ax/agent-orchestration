@@ -1,12 +1,11 @@
 import { formatBacklog } from "../backlog/format.ts";
 import { loadBacklog } from "../backlog/host.ts";
-import { mayColourUsage } from "../commands/shared/help.ts";
 import { finish } from "../commands/shared/result.ts";
 import { printable, pyPrintable, utf8Io } from "../host/text.ts";
 import { shellQuote } from "../supervision/text.ts";
 import { flagText, parseFlags, type Flags, type Spec } from "./argv.ts";
 import { requireNoSteering } from "./sandbox.ts";
-import { deferNow, guarded, handled, type RetroCommandResult, type RetroEnv } from "./types.ts";
+import { guarded, handled, type RetroCommandResult, type RetroEnv } from "./types.ts";
 
 const BACKLOG_VALUED = {
   "--repo": null,
@@ -64,14 +63,11 @@ function commandWithFlags(command: string[], flags: Flags, preserve: readonly st
 }
 
 export function runBacklog(argv: readonly string[], env: RetroEnv): RetroCommandResult {
+  if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) return handled(0, help);
   return guarded(() => {
     requireNoSteering(env.env, ALLOWED_STEERING);
     const locale = env.env ?? {};
     utf8Io(locale);
-    if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {
-      if (mayColourUsage(env.env)) deferNow("help needs Python");
-      return handled(0, help);
-    }
     const flags = parseFlags(BACKLOG, argv, (value, name) => {
       if (
         (name !== "--plan" && name !== "--plans-dir") ||

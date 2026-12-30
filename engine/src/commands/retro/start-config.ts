@@ -1,6 +1,7 @@
 // The `--if-due` settings of `log --event retro --phase start` (`_retro_policy`, `_retro_options`).
 import { join } from "node:path";
 
+import { deferNow, refuse } from "../../commands-retro/types.ts";
 import { preference, preferenceNumber, preferenceString, type Policy } from "../../core/entry.ts";
 import { openPolicy } from "../../host/policy.ts";
 import { pythonRegex } from "../../parity/regex.ts";
@@ -8,7 +9,6 @@ import { PyFloat, type PyJson } from "../landing/forge/py-json.ts";
 import type { LogAssets } from "../ledger/log-assets.ts";
 import { repoOf, toplevel } from "../ledger/log-repo.ts";
 import { compatibility, typed } from "../review/round-policy.ts";
-import { deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
 
 type Where = { cwd: string; env: Readonly<Record<string, string | undefined>> };
@@ -58,11 +58,13 @@ function retroOptions(policy: Policy): ReadonlyMap<string, PyJson> {
   const raw = policy.fields.get("Retro");
   const options = raw === undefined ? undefined : typed("Retro", raw)?.[0];
   if (options === undefined) {
-    if (raw !== undefined) deferNow("an unreadable Retro policy");
+    if (raw !== undefined)
+      refuse("correct the Retro configuration and rerun log", "unreadable Retro policy");
     return new Map();
   }
   for (const [name, value] of Array.from(options))
-    if (CHECKS[name]?.(value) !== true) deferNow("an invalid Retro policy value");
+    if (CHECKS[name]?.(value) !== true)
+      refuse("correct the Retro configuration and rerun log", "invalid Retro policy value");
   return options;
 }
 
@@ -101,7 +103,8 @@ export function configWith(
   // One type per lookup: a union of the policy's and the assets' values has no native layout.
   const checked = (key: string): void => {
     const set = preference(assets.assets, `retro.${key}`);
-    if (set !== undefined && CHECKS[key]?.(set) !== true) deferNow(`retro.${key} needs Python`);
+    if (set !== undefined && CHECKS[key]?.(set) !== true)
+      refuse("correct the Retro configuration and rerun log", `invalid retro.${key}`);
   };
   checked("bypass_severity");
   const named = options.get("bypass_severity");

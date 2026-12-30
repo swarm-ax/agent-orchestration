@@ -1,5 +1,3 @@
-// `retro-check --dispatch` against `orch.py`: the same ledger, `--now` pinned, and the answer and
-// every ledger row must agree; a deferred form may not create a lock or touch the ledger.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
@@ -22,6 +20,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { pythonRegex } from "../../parity/regex.ts";
 import { holdLockDb } from "../shared/lock-db.ts";
 import { runRetroUpstream } from "./entry.ts";
+// `retro-check --dispatch` against `orch.py`: the same ledger, `--now` pinned, and the answer and
+// every ledger row must agree; a deferred form may not create a lock or touch the ledger.
 
 const SKILL = join(import.meta.dirname, "../../../../skills/agent-orchestration");
 const ORACLE = join(SKILL, "scripts/orch.py");
@@ -201,16 +201,23 @@ void test("held groups sort by severity before ref and cap the list at 10", () =
   });
 });
 
-void test("unsupported forms and states defer before any lock or write", () => {
+function assertRefused(result: ReturnType<typeof port>): void {
+  assert.equal(result.status, "handled");
+  assert.equal(result.exitCode, 1);
+  assert.match(result.stdout, pythonRegex("^error: ", "m"));
+  assert.match(result.stdout, pythonRegex("^action: ", "m"));
+}
+
+void test("unsupported forms and invalid states stop before any lock or write", () => {
   withBox((box) => {
     const dispatch = ["--repo", "demo", "--dispatch", "12", "--now", NOW];
     const rows = [counted("1", "08")];
-    const refuses = (argv: string[]): void => {
+    const refuses = (argv: string[], native = false): void => {
       const before = readdirSync(box.cfg).sort();
       const ledger = text(box.ledger);
       const got = port(box, argv);
-      assert.ok(got.status === "defer", argv.join(" "));
-      assert.ok(got.reason.length > 0);
+      if (native) assertRefused(got);
+      else assert.ok(got.status === "defer", JSON.stringify(got));
       assert.deepEqual(readdirSync(box.cfg).sort(), before);
       assert.equal(text(box.ledger), ledger);
     };
@@ -223,7 +230,7 @@ void test("unsupported forms and states defer before any lock or write", () => {
     ])
       refuses([...dispatch, ...extra]);
     seed(box, [...rows, held("8", { reservation_state: "odd" })]);
-    refuses(dispatch);
+    refuses(dispatch, true);
     seed(box, rows);
     writeFileSync(box.ledger + ".order", "");
     refuses(dispatch);
@@ -238,7 +245,7 @@ void test("unsupported forms and states defer before any lock or write", () => {
 });
 
 // Python follows `link` before `..`, so it reads other assets than the normalized name does.
-void test("an assets path that climbs out of a link defers before any write", () => {
+void test("an assets path that climbs out of a link is refused before any write", () => {
   withBox((box) => {
     const other = join(box.work, "other/inside");
     mkdirSync(other, { recursive: true });
@@ -249,7 +256,7 @@ void test("an assets path that climbs out of a link defers before any write", ()
     const before = readdirSync(box.cfg).sort();
     const argv = ["--repo", "demo", "--dispatch", "12", "--now", NOW];
     const env = { ...box.env, AGENT_ORCHESTRATION_ASSETS: assetsPath };
-    assert.equal(port({ ...box, assetsPath, env }, argv).status, "defer");
+    assertRefused(port({ ...box, assetsPath, env }, argv));
     assert.deepEqual(readdirSync(box.cfg).sort(), before);
   });
 });

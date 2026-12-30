@@ -75,24 +75,31 @@ const policy = (settings: string, name = "r", ...lines: string[]): Partial<Case>
 });
 
 const recent = opened("2026-01-10T07:00:00+00:00");
-for (const value of [null, 123, true, [], {}]) {
-  const label = JSON.stringify(value);
-  await checkCli(
-    d(
-      `invalid cap exemption ${label}`,
-      [start()],
-      policy(`- Retro: {"cap_exempt_severity":${label}}`),
-    ),
-    { pythonExit: 0 },
-  );
-}
 for (const severity of [undefined, null, 123, true, [], {}]) {
   const label = severity === undefined ? "missing" : JSON.stringify(severity);
   await checkCli(c(`non-urgent severity ${label}`, [due()], ledger(friction("P0", { severity }))), {
     pythonExit: 0,
   });
 }
+const refusals = new Set([
+  "a close with no claim",
+  "a closed issue without --if-due",
+  "--if-due without a phase",
+  "a closed issue between a flag and its value",
+  "a numeric claim",
+  "an invalid gap preference",
+  "an invalid Retro policy value",
+  ...[null, 123, true, [], {}].map((value) => `invalid cap exemption ${JSON.stringify(value)}`),
+]);
 const cases: Case[] = [
+  ...[null, 123, true, [], {}].map((value) =>
+    c(
+      `invalid cap exemption ${JSON.stringify(value)}`,
+      [start()],
+      policy(`- Retro: {"cap_exempt_severity":${JSON.stringify(value)}}`),
+    ),
+  ),
+
   c("an empty ledger opens a retro", [start()], { has: rx`"phase":"start","claim":"` }),
   c("a second start finds it running", [start(), start()]),
   c("a ledger of friction opens a retro", [start()], ledger(three)),
@@ -305,6 +312,16 @@ for (const spec of cases) {
     const box = join(base, "box");
     try {
       const port = play(spec, box, true);
+      if (refusals.has(spec.name)) {
+        for (const result of port.results) {
+          assert.equal(result.code, 1);
+          assert.ok(result.stdout.split("\n").some((entry) => entry.startsWith("error: ")));
+          assert.ok(result.stdout.split("\n").some((entry) => entry.startsWith("action: ")));
+        }
+        build(spec, box);
+        assert.deepEqual(tree(box), port.files, "a refusal must not write");
+        return;
+      }
       if (spec.defers === true) {
         assert.ok(
           port.results.every((outcome) => outcome.stdout === "defer"),

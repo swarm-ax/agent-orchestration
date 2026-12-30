@@ -1,6 +1,5 @@
 import { lstatSync, readFileSync } from "node:fs";
 
-import { deferNow } from "../../commands-retro/types.ts";
 import { parseYaml, strip, type YamlValue } from "../../core/yaml.ts";
 import { pyPrintable } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
@@ -15,6 +14,7 @@ import {
   type RiskMatcher,
 } from "../review/risk-paths.ts";
 import { shellWords } from "../shared/shell-words.ts";
+import { checkExclusionPolicy } from "./review-options.ts";
 
 function isAbsent(path: string): boolean {
   try {
@@ -267,28 +267,6 @@ export function retroDefaultLane(assetsPath: string): RetroLane | undefined {
   return isRetroLane(raw) ? raw : undefined;
 }
 
-const KNOWN_REVIEW_OPTIONS: ReadonlySet<string> = new Set([
-  "max_rounds",
-  "stop_on_regression",
-  "post_cap_fix_review",
-  "round_counting",
-  "on_cap",
-  "block_followups_before_cap",
-  "reviewer_runs_ci_suites",
-  "followup_target",
-  "chain_automatic_merges",
-  "changelog_fragment_dir",
-  "auto_activating_exclude",
-  "hygiene_paths",
-  "text_only_paths",
-  "after_cap_blocking",
-  "after_cap_nonblocking",
-  "max_self_passes",
-  "cross_family_high_risk",
-  "allow_authorized_exception",
-  "by_harness",
-]);
-
 /** Compiles `High risk` and `Review-options.auto_activating_exclude` from policy fields. */
 export function retroRiskMatcher(fields: ReadonlyMap<string, string>): RiskMatcher | undefined {
   const rawRisk = fields.get("High risk");
@@ -308,12 +286,9 @@ export function retroRiskMatcher(fields: ReadonlyMap<string, string>): RiskMatch
       record = undefined;
     }
     const list = record?.auto_activating_exclude;
-    if (record !== undefined && list !== undefined) {
-      for (const key of Object.keys(record)) {
-        if (key !== "auto_activating_exclude" && KNOWN_REVIEW_OPTIONS.has(key))
-          deferNow("Review-options has another known key alongside auto_activating_exclude");
-      }
-      if (isValidAutoActivatingExclude(list)) autoActivatingExclude = list;
+    if (isValidAutoActivatingExclude(list)) {
+      checkExclusionPolicy(rawOptions, isValidAutoActivatingExclude);
+      autoActivatingExclude = list;
     }
   }
   return riskPathMatcher({ rules, autoActivatingExclude });

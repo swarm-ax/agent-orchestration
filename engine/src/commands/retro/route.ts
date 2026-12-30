@@ -1,6 +1,6 @@
+import { deferNow, refuse, refuseLedger } from "../../commands-retro/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { flagStamp } from "../ledger/clock.ts";
-import { deferNow } from "../shared/result.ts";
 import { filings, get, openRetro, parseRows, recordedIssue, truthy, type Row } from "./ledger.ts";
 
 export type Request = {
@@ -47,10 +47,14 @@ function cleanRef(ref: string): string {
 /** `_live_retro_start`: the marker started within six hours of now. */
 function isLive(marker: Row, request: Request, env: Env): boolean {
   const stamp = get(marker, "ts");
-  if (typeof stamp === "number") deferNow("numeric timestamp needs Python");
+  if (typeof stamp === "number") refuseLedger("retro start timestamp must be text");
   if (typeof stamp !== "string" || !DIGIT.test(stamp)) return false;
   const started = Date.parse(flagStamp(NAIVE.test(stamp) ? stamp + "Z" : stamp));
-  if (request.now === undefined && env.TZ !== process.env.TZ) deferNow("TZ differs");
+  if (request.now === undefined && env.TZ !== process.env.TZ)
+    refuse(
+      "pass --now with an explicit UTC offset or match the engine time zone",
+      "caller time zone differs from engine",
+    );
   const now = request.now === undefined ? Date.now() : Date.parse(flagStamp(request.now));
   return now - started < RETRO_START_TIMEOUT;
 }
@@ -69,7 +73,7 @@ function isBound(
     const issue = get(row, "issue");
     if (get(row, "claim") !== request.claim || truthy(get(row, "released"))) continue;
     if (typeof issue !== "string") continue;
-    if (NON_ASCII.test(issue)) deferNow("issue reference needs Python casefold");
+    if (NON_ASCII.test(issue)) refuseLedger("reserved issue reference contains non-ASCII text");
     if (refs.has(issue.toLowerCase())) return true;
   }
   return false;

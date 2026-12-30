@@ -52,7 +52,7 @@ const cases: Case[] = [
   }),
   c("working directory is a link that cannot be resolved", timed(), {
     ...around(viewed("dangling")),
-    defers: true,
+    refuses: true,
   }),
   c("working directory is a link without a checkout", timed(), around(viewed("plain"))),
 ];

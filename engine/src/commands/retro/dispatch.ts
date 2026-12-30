@@ -2,20 +2,28 @@
 import { dirname, join, resolve } from "node:path";
 
 import { flagText, parseFlags, type Spec } from "../../commands-retro/argv.ts";
-import { deferNow, guarded, handled } from "../../commands-retro/types.ts";
-import type { RetroCommandResult, RetroEnv } from "../../commands-retro/types.ts";
+import {
+  deferNow,
+  refuse,
+  guarded,
+  handled,
+  type RetroCommandResult,
+  type RetroEnv,
+} from "../../commands-retro/types.ts";
 import { ledgerAt, sealParts, stampOf } from "../ledger/common.ts";
 import { failureAssets } from "../ledger/log-assets.ts";
 import { appendLocked, hostLine, prepareLedgerDir } from "../ledger/store.ts";
 import { holdingLockDb } from "../shared/lock-db.ts";
 import {
-  hasSteeringEnv,
+  PLAIN_REPO,
+  requireRetroEnv,
+  resolveAssets,
   requirePlainAssets,
   requirePlainPolicy,
   validSignature,
 } from "./deferred-guards.ts";
-import { PLAIN_REPO, resolveAssets } from "./deferred.ts";
 import { decide, rowLine, type Ask, type Clock } from "./dispatch-decide.ts";
+import { checkRetroWriteLocks } from "./refusal.ts";
 
 const SPEC: Spec = {
   command: "retro-check",
@@ -46,7 +54,9 @@ export function runDispatch(argv: readonly string[], env: RetroEnv): RetroComman
     const flags = parseFlags(SPEC, argv);
     const repo = flagText(flags, "--repo") ?? "";
     if (!PLAIN_REPO.test(repo)) deferNow("repository name needs normalising");
-    const ref = flagText(flags, "--dispatch") ?? deferNow("not a dispatch");
+    const ref =
+      flagText(flags, "--dispatch") ??
+      refuse("pass the reservation reference with --dispatch", "missing --dispatch");
     const ask: Ask = {
       repo,
       ref,
@@ -54,16 +64,20 @@ export function runDispatch(argv: readonly string[], env: RetroEnv): RetroComman
       signature: flagText(flags, "--signature"),
     };
     const vars = env.env ?? {};
-    if (hasSteeringEnv(vars)) deferNow("steering variable");
-    if (vars.TZ !== process.env.TZ) deferNow("TZ differs");
-    // Python opens the name as given, so a `..` follows the link before it.
-    if (env.assetsPath.split("/").includes("..")) deferNow("assets path needs Python");
+    requireRetroEnv(vars);
+    if (vars.TZ !== process.env.TZ)
+      refuse(
+        "match the engine time zone and rerun retro-check",
+        "caller time zone differs from engine",
+      );
     const assetsPath = resolveAssets(env);
     requirePlainAssets(assetsPath, repo);
     requirePlainPolicy(resolve(env.cwd), vars);
     const assets = failureAssets(env.cwd, env.assetsPath, vars, undefined);
     requireUnscopedRanking(assets.assets);
-    const skillVersion = env.skillVersion ?? deferNow("skill version unknown");
+    const skillVersion =
+      env.skillVersion ??
+      refuse("restore the installed skill version and rerun retro-check", "skill version unknown");
     const writer = { ...env, env: vars, skillVersion };
     const target = ledgerAt(assets, join(dirname(assetsPath), "ledger.jsonl"));
     const seal = sealParts(writer);
@@ -77,6 +91,7 @@ export function runDispatch(argv: readonly string[], env: RetroEnv): RetroComman
       const ts = stampOf(flags, { ...writer, now: () => new Date(wall) });
       return { ts, now: flags.has("--now") ? Date.parse(ts) : wall };
     };
+    checkRetroWriteLocks(host.ledger);
     decide(host, ask, clock());
     prepareLedgerDir(host.ledger);
     return holdingLockDb(host.ledger + ".retro.lock.sqlite", () => {
@@ -101,7 +116,9 @@ export function prepareRetroWrite(
   ledger: string,
 ): (row: Readonly<Record<string, unknown>>) => void {
   const vars = env.env ?? {};
-  const skillVersion = env.skillVersion ?? deferNow("skill version unknown");
+  const skillVersion =
+    env.skillVersion ??
+    refuse("restore the installed skill version and rerun retro-check", "skill version unknown");
   const assets = failureAssets(env.cwd, env.assetsPath, vars, undefined);
   const target = ledgerAt(assets, ledger);
   const seal = sealParts({ ...env, env: vars, skillVersion });
@@ -117,6 +134,7 @@ export function withRetroLock<T>(
   ledger: string,
   fn: (write: (row: Readonly<Record<string, unknown>>) => void) => T,
 ): T {
+  checkRetroWriteLocks(ledger);
   prepareLedgerDir(ledger);
   return holdingLockDb(ledger + ".retro.lock.sqlite", () =>
     fn((row) => prepareRetroWrite(env, ledger)(row)),

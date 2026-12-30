@@ -1,12 +1,17 @@
 import { flagText, parseFlags, type Spec } from "../../commands-retro/argv.ts";
-import { deferNow, type RetroEnv } from "../../commands-retro/types.ts";
+import { refuse, type RetroEnv } from "../../commands-retro/types.ts";
 import { spawnTextExec } from "../../core/entry.ts";
 import { PyValueError } from "../landing/forge/errors.ts";
 import { policyAtCommit } from "../review/policy-at-commit.ts";
 import { reviewCommit, reviewGit, type Git } from "../review/refs.ts";
 import { absPath } from "../shared/paths.ts";
 import { handled, type CommandResult } from "../shared/result.ts";
-import { hasSteeringEnv, isReadableDirectory, requirePlainAssets } from "./deferred-guards.ts";
+import {
+  requireRetroEnv,
+  resolveAssets,
+  isReadableDirectory,
+  requirePlainAssets,
+} from "./deferred-guards.ts";
 import {
   changedPaths,
   classifyLandingChanges,
@@ -177,12 +182,10 @@ function evaluateLane(
 
 export function runLandingLane(argv: readonly string[], env: RetroEnv): CommandResult {
   const flags = parseFlags(LANDING_SPEC, argv);
-  if (!flags.has("--landing-lane")) deferNow("not a landing lane check");
-  if (hasSteeringEnv(env.env)) deferNow("steering variable");
-  if (env.assetsPath === "" || env.assetsPath.startsWith("~"))
-    deferNow("assets path needs expansion");
-  const assetsPath = absPath(env.assetsPath, env.cwd, env.env?.HOME);
-  if (assetsPath === undefined) deferNow("assets path needs expansion");
+  if (!flags.has("--landing-lane"))
+    refuse("pass --landing-lane with the committed base and head", "missing --landing-lane");
+  requireRetroEnv(env.env);
+  const assetsPath = resolveAssets(env);
   const repo = flagText(flags, "--repo") ?? "";
   requirePlainAssets(assetsPath, repo, true);
   const rawRoot = flagText(flags, "--repo-dir");

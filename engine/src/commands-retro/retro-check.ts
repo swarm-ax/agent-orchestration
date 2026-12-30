@@ -90,7 +90,8 @@ function stripPathsOption(argv: readonly string[]): { rest: string[]; hasPaths: 
           i++;
         }
       } else values.push(token.slice("--paths=".length));
-      if (values.some((value) => strip(value) === "")) deferNow("paths value needs argparse");
+      if (values.some((value) => strip(value) === ""))
+        refuse("pass nonblank path values with --paths", "blank --paths value");
       hasPaths = true;
       continue;
     }

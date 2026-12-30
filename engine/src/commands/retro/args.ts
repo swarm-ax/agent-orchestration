@@ -28,10 +28,12 @@ const RETRO_UPSTREAM: Spec = {
   exclusive: [["--rows", "--issue", "--release"]],
 };
 
-/** The flags of a retro-check that routes upstream, or defer when it does not. */
+/** The flags required by the upstream route. */
 export function parseUpstream(argv: readonly string[]): Flags {
   const flags = parseFlags(RETRO_UPSTREAM, argv);
-  return flags.has("--upstream") ? flags : deferNow("not an upstream route");
+  return flags.has("--upstream")
+    ? flags
+    : refuse("pass --upstream with the tracking issue URL", "missing --upstream");
 }
 
 /** `_retro_mode_valid` for an `--upstream` run (no dispatch, file or landing lane can be set). */

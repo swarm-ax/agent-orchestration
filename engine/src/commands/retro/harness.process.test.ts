@@ -58,6 +58,7 @@ export type Case = {
   umask?: number;
   prepare?: (box: Box) => void;
   defers?: boolean;
+  refuses?: boolean;
   /** Skip when running as root (permission bits do not bind root). */
   needsUser?: boolean;
 };
@@ -195,7 +196,8 @@ export const unlock = (box: Box): void => {
     join(box.adir, "ledger.jsonl.retro.lock.sqlite"),
   ])
     try {
-      chmodSync(path, lstatSync(path).isDirectory() ? 0o700 : 0o600);
+      const info = lstatSync(path);
+      if (!info.isSymbolicLink()) chmodSync(path, info.isDirectory() ? 0o700 : 0o600);
     } catch {
       // not there
     }
@@ -205,12 +207,29 @@ export function fdCount(): number {
   return readdirSync("/proc/self/fd").length;
 }
 
+export function assertRefused(result: ReturnType<typeof runRetroUpstream>, message?: string): void {
+  assert.equal(result.status, "handled", message ?? JSON.stringify(result));
+  assert.ok(result.exitCode === 1 || result.exitCode === 2, message);
+  assert.ok(
+    (result.stdout + result.stderr).split("\n").some((line) => line.startsWith("error: ")),
+    message,
+  );
+  assert.ok(
+    (result.stdout + result.stderr).split("\n").some((line) => line.startsWith("action: ")),
+    message,
+  );
+}
+
+export const refusal = { refuses: true };
+
 const baseMask = process.umask(0);
 process.umask(baseMask);
 
 export async function register(cases: readonly Case[]): Promise<void> {
   for (const spec of cases) {
-    const label = `${spec.defers === true ? "defers" : "matches"}: ${spec.args[0]} ${spec.name}`;
+    const expected =
+      spec.refuses === true ? "refuses" : spec.defers === true ? "defers" : "matches";
+    const label = `${expected}: ${spec.args[0]} ${spec.name}`;
     await test(label, () => {
       if (spec.needsUser === true && asRoot) return;
       process.umask(spec.umask ?? baseMask);
@@ -227,6 +246,11 @@ export async function register(cases: readonly Case[]): Promise<void> {
           }),
         );
         assert.equal(fdCount(), fds, "the handler leaked a descriptor");
+        if (spec.refuses === true) {
+          assertRefused(result);
+          assert.deepEqual(snapshot(mine.top), before, "a refusal wrote to the sandbox");
+          return;
+        }
         if (spec.defers === true) {
           assert.equal(result.status, "defer", JSON.stringify(result));
           assert.deepEqual(snapshot(mine.top), before, "a deferral wrote to the sandbox");
