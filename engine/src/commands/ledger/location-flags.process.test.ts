@@ -39,7 +39,8 @@ const linked: Partial<Case> = {
     symlinkSync("alt/sub", join(box.home, "deep"));
   },
 };
-const AUDITS = { report: report("--now", NOW), "ledger-check": check() };
+// No `--repo` on the audit: it defers by itself before the path is looked at.
+const AUDITS = { report: report("--now", NOW), "ledger-check": ["ledger-check"] };
 /** Shapes `path.resolve` would rewrite: the engine hands each to Python. */
 const REWRITTEN = [
   "alt/assets.yaml/",
@@ -54,7 +55,7 @@ const shapes: Case[] = [
   ]),
   c("log --assets through a linked directory", [named(timed(), "link/assets.yaml")], linked),
   c("log --assets through a link and ..", [named(timed(), "deep/../assets.yaml")], linked),
-  d("ledger-check over a bare file/..", [named(check(), "alt/file/../assets.yaml")], {
+  d("ledger-check over a bare file/..", [named(["ledger-check"], "alt/file/../assets.yaml")], {
     ...unset,
     home: { "alt/file": "x\n" },
   }),
