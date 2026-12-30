@@ -4,7 +4,7 @@
     "swarmready/no-unit-child-processes",
     "off",
     [
-      "src/commands/worktrees/fixture.test.ts"
+      "src/regular-file.test.ts"
     ],
     []
   ],
