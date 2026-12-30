@@ -27,9 +27,8 @@ function policyAt(root: string): Policy {
 }
 
 export function tickPolicy(env: BoardEnv, parsed: Parsed): Policy {
-  const root = checkoutRoot(env.cwd, env.env);
   const flag = parsed.flags.get("--repo");
-  if (typeof flag !== "string") return policyAt(root);
+  if (typeof flag !== "string") return policyAt(checkoutRoot(env.cwd, env.env));
   const path = expandUser(flag, env.env?.HOME ?? env.home);
   if (path === undefined || path.startsWith("//") || path.split("/").includes(".."))
     return deferNow("tick checkout path needs Python");
@@ -38,10 +37,6 @@ export function tickPolicy(env: BoardEnv, parsed: Parsed): Policy {
     return deferNow("tick checkout path needs Python");
   const policy = policyAt(selected);
   const effective = policy.found ? selected : checkoutRoot(selected, env.env);
-  if (effective !== root) {
-    if (effective !== selected) policyAt(effective);
-    return deferNow("tick policy from another directory needs Python");
-  }
   return effective === selected ? policy : policyAt(effective);
 }
 

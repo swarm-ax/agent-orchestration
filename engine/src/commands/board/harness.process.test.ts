@@ -277,9 +277,12 @@ function check(spec: Case): void {
     const expected = oracleRun(spec, theirs);
     const oracleFinished = Date.now();
     // Recovery commands name the plan by its absolute path, which differs by sandbox.
+    // The engine names `orch worktrees`; the unchanged Python reader still names `orch.py`.
     assert.equal(
       actual.stdout.replaceAll(mine.root, "<root>"),
-      expected.stdout.replaceAll(theirs.root, "<root>"),
+      expected.stdout
+        .replaceAll(theirs.root, "<root>")
+        .replaceAll("orch.py worktrees", "orch worktrees"),
     );
     assert.equal(actual.stderr, expected.stderr);
     assert.equal(actual.exitCode, expected.status);
