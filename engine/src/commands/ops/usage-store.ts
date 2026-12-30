@@ -103,17 +103,17 @@ export function physical(path: string): string {
 export function skillVersion(): string {
   let text = "";
   try {
-    text = readRegularFile(skillFile("SKILL.md"), "utf8");
+    text = utf8.decode(readRegularFile(skillFile("SKILL.md")));
   } catch {
-    return deferNow("skill version needs Python");
+    return "unknown";
   }
-  const [first, ...lines] = text.split("\n");
+  const [first, ...lines] = text.split(pythonRegex(String.raw`\r\n?|\n`));
   for (const line of first?.trim() === "---" ? lines : []) {
     if (line.trim() === "---") break;
     const found = VERSION.exec(line)?.[1];
     if (found !== undefined) return found;
   }
-  return deferNow("skill version needs Python");
+  return "unknown";
 }
 
 /** `os.listdir(plans)`: absent is quiet; a plan or snapshot file would attribute threads. */
@@ -350,10 +350,49 @@ function isValidSnapshotThread(thread: unknown): thread is Record<string, unknow
   return true;
 }
 
-function validateSnapshotData(parsed: Record<string, unknown>): {
-  repo: string;
-  threads: Record<string, unknown>[];
-} {
+const WINDOW_DATE_ONLY = pythonRegex(String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}\Z`);
+const ISO_YEAR = pythonRegex(String.raw`^[0-9]{4}-`);
+const WINDOW_STAMP = pythonRegex(
+  String.raw`^([0-9]{4}-[0-9]{2}-[0-9]{2})[T ]([0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,6}))?(Z|[+-](?:[01][0-9]|2[0-3])(?::?[0-5][0-9])?)?\Z`,
+);
+
+function parseExtraWindowStamp(value: string): WindowInstant | undefined {
+  if (WINDOW_DATE_ONLY.test(value)) return undefined;
+  const match = WINDOW_STAMP.exec(value);
+  if (match === null) {
+    // Only defer ISO-like forms Python accepts beyond this pattern (e.g. >6 fractional digits, 24:00, offset seconds).
+    if (ISO_YEAR.test(value)) return deferNow("a timestamp needs Python");
+    return undefined;
+  }
+  const [, date = "", time = "", fraction = "", zone] = match;
+  if (zone === undefined) return undefined;
+  const clock = `${date}T${time}`;
+  const utc = Date.parse(`${clock}Z`);
+  if (
+    date.startsWith("0000") ||
+    Number.isNaN(utc) ||
+    !new Date(utc).toISOString().startsWith(clock)
+  )
+    return undefined;
+  const offset =
+    zone === "Z" || zone === "-00:00"
+      ? "+00:00"
+      : zone.length === 3
+        ? `${zone}:00`
+        : zone.length === 5
+          ? `${zone.slice(0, 3)}:${zone.slice(3)}`
+          : zone;
+  const micros = Number(fraction.padEnd(6, "0"));
+  const tail = micros === 0 ? "" : `.${String(micros).padStart(6, "0")}`;
+  return { iso: `${clock}${tail}${offset}`, ms: Date.parse(`${clock}${offset}`), micros };
+}
+
+function validateSnapshotData(parsed: Record<string, unknown>):
+  | {
+      repo: string;
+      threads: Record<string, unknown>[];
+    }
+  | undefined {
   const { repo, threads } = parsed;
   if (
     typeof repo !== "string" ||
@@ -362,27 +401,27 @@ function validateSnapshotData(parsed: Record<string, unknown>): {
     SUSPICIOUS_REPO.test(repo) ||
     !Array.isArray(threads)
   )
-    return deferNow("snapshot needs Python");
+    return undefined;
   const ids = new Set<string>();
   const valid: Record<string, unknown>[] = [];
   for (const item of threads) {
-    if (!isValidSnapshotThread(item)) return deferNow("snapshot needs Python");
+    if (!isValidSnapshotThread(item)) return undefined;
     const tid = item.id as string;
-    if (ids.has(tid)) return deferNow("snapshot needs Python");
+    if (ids.has(tid)) return undefined;
     ids.add(tid);
     valid.push(item);
   }
-  if (
-    Object.hasOwn(parsed, "owner_thread") &&
-    (typeof parsed.owner_thread !== "string" || !ids.has(parsed.owner_thread))
-  )
-    return deferNow("snapshot needs Python");
+  if (Object.hasOwn(parsed, "owner_thread")) {
+    const owner = parsed.owner_thread;
+    if (Array.isArray(owner) || isPlainObj(owner)) return deferNow("snapshot needs Python");
+    if (typeof owner !== "string" || !ids.has(owner)) return undefined;
+  }
   if (
     Object.hasOwn(parsed, "signals") &&
     (!Array.isArray(parsed.signals) ||
       !parsed.signals.every((name) => typeof name === "string" && SIGNAL_NAME.test(name)))
   )
-    return deferNow("snapshot needs Python");
+    return undefined;
   return { repo, threads: valid };
 }
 
@@ -422,7 +461,7 @@ export function stampInWindow(window: SessionWindow, stamp: WindowInstant): bool
 
 function parseWindowStamp(value: unknown, parseStamp: StampParser): WindowInstant | undefined {
   if (typeof value !== "string" || value === "") return undefined;
-  return parseStamp(value) ?? deferNow("a timestamp needs Python");
+  return parseStamp(value) ?? parseExtraWindowStamp(value);
 }
 
 function makeSessionWindow(
@@ -536,12 +575,14 @@ function readMapFromNodes(cwd: string, target: string, limit: number): unknown[]
   if (odd) deferNow("--map-from path needs Python");
   const bytes = readPlain(target.startsWith("/") ? target : join(cwd, target), limit);
   if (bytes === undefined) deferNow("--map-from file is missing");
-  let parsed: unknown;
+  let text = "";
   try {
-    parsed = JSON.parse(strictText.decode(bytes));
+    text = strictText.decode(bytes);
   } catch {
     deferNow("--map-from JSON needs Python");
   }
+  const parsed = parseJson(text);
+  if (parsed === undefined) deferNow("--map-from JSON needs Python");
   const root = objOf(parsed);
   const payload = objOf(Object.hasOwn(root, "structuredContent") ? root.structuredContent : root);
   return Array.isArray(payload.threads)
@@ -595,8 +636,7 @@ function buildSnapshotAttr(
       const role = thread.role;
       const harness = typeof thread.harness === "string" ? thread.harness : defaultHarness;
       if (harness !== defaultHarness) continue;
-      if (typeof tid !== "string" || typeof ref !== "string" || typeof role !== "string")
-        deferNow("snapshot thread entry needs Python");
+      if (typeof tid !== "string" || typeof ref !== "string" || typeof role !== "string") continue;
       addAttr(roles, tid, role);
       addAttr(refs, tid, cleanRef(ref));
       addAttr(repos, tid, snapshot.repo);
@@ -630,8 +670,16 @@ export function loadSnapshotAttribution(
     if (!name.endsWith(".threads.json")) continue;
     const bytes = readPlain(join(dir, name));
     if (bytes === undefined) continue;
-    const parsed = objOf(parseJson(strictText.decode(bytes)) ?? deferNow("snapshot needs Python"));
-    snapshots.push(validateSnapshotData(parsed));
+    let decoded = "";
+    try {
+      decoded = strictText.decode(bytes);
+    } catch {
+      continue;
+    }
+    const raw = parseJson(decoded);
+    if (raw === undefined) continue;
+    const valid = validateSnapshotData(objOf(raw));
+    if (valid !== undefined) snapshots.push(valid);
   }
   return {
     native: buildSnapshotAttr(snapshots, source, cleanRef),
