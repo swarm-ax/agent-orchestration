@@ -202,6 +202,8 @@ export type PlanHost = {
   mentions: (content: string) => boolean;
   ids: ReadonlySet<string> | undefined;
   request?: Set<string>;
+  /** Every thread an unlocated active item names, listed or not. */
+  named: Set<string>;
   /** Active items that name neither a checkout nor a thread. */
   unattributed: Set<string>;
 };
@@ -265,7 +267,7 @@ function planFile(path: string, context: PlanContext): Claim[] {
 function unlocated(
   { at, path, id }: { at: string; path: string; id: string },
   named: string[],
-  { ids: listed, request, unattributed }: PlanHost,
+  { ids: listed, request, named: threadsNamed, unattributed }: PlanHost,
 ): void {
   const threads = [...new Set(named.map((thread) => thread.trim()))].filter(
     (thread) => thread !== "",
@@ -276,6 +278,7 @@ function unlocated(
     unattributed.add(at);
     return;
   }
+  for (const thread of threads) threadsNamed.add(thread);
   const unlisted = threads.filter((thread) => listed?.has(thread) !== true);
   if (unlisted.length === 0) {
     note(`plans: ${at}: ${missing}; the sessions export decides for its threads`);

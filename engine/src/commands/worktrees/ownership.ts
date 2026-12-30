@@ -13,7 +13,9 @@ import {
   object,
   ownershipAssets,
   repository,
+  exportTimeoutMs,
   sessionsCommandEnv,
+  timeoutEnv,
   text,
   type Claim,
   type Row,
@@ -111,15 +113,6 @@ const passed = [
   "T3_USERDATA_DIR",
 ];
 
-const timeoutEnv = "AO_WORKTREES_SESSIONS_TIMEOUT_MS";
-
-function exportTimeoutMs(): number {
-  const value = Number(process.env[timeoutEnv] ?? "60000");
-  if (!Number.isInteger(value) || value <= 0 || value > 2_147_483_647)
-    throw new Error(`set ${timeoutEnv} to a positive number of milliseconds and rerun`);
-  return value;
-}
-
 function exportSessions(dir: string, command: string, threads: string[]): string {
   const action = `fix ${sessionsCommandEnv} (a JSON argv array) and rerun`;
   let argv: string[];
@@ -129,7 +122,7 @@ function exportSessions(dir: string, command: string, threads: string[]): string
   } catch {
     throw new Error(action);
   }
-  const timeoutMs = exportTimeoutMs();
+  const timeoutMs = exportTimeoutMs(process.env);
   const env: NodeJS.ProcessEnv = {};
   for (const key of passed) env[key] = process.env[key];
   const [file = "", ...args] = argv;
@@ -243,13 +236,15 @@ function emit(dir: string, sessions: string | undefined): void {
   const host = {
     mentions: checkoutMentions(dir, repo),
     ids: live?.ids,
+    named: new Set<string>(),
     unattributed: new Set<string>(),
     ...(live !== undefined && sessions === undefined ? { request } : {}),
   };
   collect("plans", () => {
     const plans = planClaims(file, repo, config, host);
     if (request.size === 0) return plans;
-    const threads = [...request].sort();
+    // Ask for every named thread: one the first export listed can leave its scope here.
+    const threads = [...new Set([...request, ...host.named])].sort();
     if (threads.some((id) => !text(id) || id.startsWith("--")))
       throw new Error("fix invalid plan thread IDs");
     // The expanded export replaces the first one. Never combine conflicting

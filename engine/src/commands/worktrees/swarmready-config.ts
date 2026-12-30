@@ -10,7 +10,13 @@ import { runGit } from "../../core/git-exec.ts";
 import { spawnTextExec } from "../../core/git-text.ts";
 import { writeStaged } from "../../installer/files.ts";
 import { skillFile } from "../../skill-dir.ts";
-import { printedPath, repository, sessionsCommandEnv, trustedOrigin } from "./ownership-source.ts";
+import {
+  exportTimeoutMs,
+  printedPath,
+  repository,
+  sessionsCommandEnv,
+  trustedOrigin,
+} from "./ownership-source.ts";
 import type { RetireRequest } from "./swarmready-call.ts";
 import type { WorktreePolicy } from "./worktree-policy.ts";
 
@@ -164,6 +170,13 @@ function defaultBranch(root: string, env: NodeJS.ProcessEnv): string | undefined
   return name.startsWith("origin/") ? name.slice("origin/".length) : name;
 }
 
+/** Room for a lookup and its one reread (four exports), inside the retirement call's limit. */
+function ownershipTimeoutMs(request: RetireRequest, env: NodeJS.ProcessEnv): number {
+  if (env[sessionsCommandEnv] === undefined) return 30_000;
+  const limit = request.mode === "auto" ? 90_000 : 300_000;
+  return Math.min(4 * exportTimeoutMs(env) + 30_000, limit);
+}
+
 /** Writes the two private config files into `dir` and returns their CLI flags. */
 export function configure(
   dir: string,
@@ -208,7 +221,7 @@ export function configure(
       ...sessions,
       "--json",
     ],
-    timeoutMs: 30_000,
+    timeoutMs: ownershipTimeoutMs(request, env),
   });
   const common = ["--ownership", ownership, "--min-idle-hours", String(policy.minIdleHours)];
   const origin = trustedOrigin(root, env);

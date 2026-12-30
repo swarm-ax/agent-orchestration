@@ -237,6 +237,39 @@ for (const [label, moves, complete, calls] of [
   });
 }
 
+for (const [label, found, complete] of [
+  ["is asked for again", true, true],
+  ["that is gone stays incomplete", false, false],
+] as const) {
+  void test(`a thread the first export listed ${label}`, (t) => {
+    const fx = fixture(t);
+    const stub = join(fx.root, "leaving.cjs");
+    writeFileSync(
+      stub,
+      `
+      const [found, , repo, ...args] = process.argv.slice(2);
+      const asked = args.filter((_, i) => args[i - 1] === "--thread-id");
+      const x = { id: "x", state: "running", checkout: "none" };
+      const sessions = asked.length === 0 ? [x]
+        : [{ id: "y", state: "closed", checkout: "none" }, ...(found === "true" && asked.includes("x") ? [x] : [])];
+      console.log(JSON.stringify({ repo, complete: true, observed_at: new Date().toISOString(), sessions }));
+    `,
+    );
+    writeFileSync(
+      join(fx.plans, "p.md"),
+      "## Current state\n| ID | State | Threads |\n| --- | --- | --- |\n| a | in progress | x |\n| b | in progress | y |\n",
+    );
+    const { snapshot, stderr } = probe(
+      fx,
+      [],
+      JSON.stringify([process.execPath, stub, String(found)]),
+    );
+    assert.equal(snapshot.complete, complete, stderr);
+    // Once found again, the running thread must keep unclaimed checkouts protected.
+    if (complete) assert.equal(snapshot.unclaimed, "unknown");
+  });
+}
+
 void test("the pinned SwarmReady ownership check keeps a checkout on active claims, conflict or source failure", async (t) => {
   const fx = fixture(t);
   const path = join(fx.root, "linked");
@@ -365,7 +398,7 @@ void test("plan lookup batches missing thread IDs and rejects inconsistent secon
     `
  const [mode,flag,repo,...args]=process.argv.slice(2);
  const more=args.length>1;
- if(flag!=="--repo-dir"||JSON.stringify(args)!==JSON.stringify(more?["--thread-id","a","--thread-id","z","--json"]:["--json"]))process.exit(2);
+ if(flag!=="--repo-dir"||JSON.stringify(args)!==JSON.stringify(more?["--thread-id","a","--thread-id","local","--thread-id","z","--json"]:["--json"]))process.exit(2);
  const row={id:"local",state:"open",checkout:"none"};
  const data={repo,complete:true,observed_at:new Date().toISOString(),sessions:[row]};
  if(more){
