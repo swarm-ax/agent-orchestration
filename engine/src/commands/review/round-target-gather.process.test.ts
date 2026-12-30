@@ -275,3 +275,71 @@ print(json.dumps([orch_policy_schema._auto_activating_exclusions(orch, [v]) for 
     JSON.parse(py.stdout),
   );
 });
+
+void test("malformed IPv6 review URLs leave parsing to Python", (t) => {
+  const { repo, box, args } = scene(t, {});
+  args[1] = "https://[::1/pull/7";
+  const argv = [...args, box.tsLedger];
+  const py = runPython(repo.cwd, argv, box.env);
+  assert.notEqual(py.rc, 0);
+  const result = runReviewRoundCommand(argv, {
+    cwd: repo.cwd,
+    env: { ...box.env, AO_ALLOW_PYTHON: "0" },
+  });
+  assert.equal(result.status, "defer");
+  assert.equal(readFileSync(box.tsLedger, "utf8"), "");
+});
+
+for (const brief of [false, true]) {
+  void test("unknown target option warns on " + (brief ? "brief" : "round"), (t) => {
+    const { repo, box, args } = scene(t, {
+      policy: '- Review-options: {"unknown_future_key":1}\n',
+      shape: (r, tip) => [tip, commit(r, "AGENTS.md", "## Orchestration\n- Repo-name: widget\n")],
+    });
+    const argv = brief
+      ? [
+          "--brief",
+          "--ref",
+          "feat-1",
+          "--repo-dir",
+          repo.cwd,
+          "--assets",
+          box.assets,
+          "--ledger",
+          box.tsLedger,
+        ]
+      : [...args, box.tsLedger];
+    const py = runPython(repo.cwd, argv, box.env);
+    assert.ok(py.stdout.includes("unknown_future_key"), JSON.stringify(py));
+    writeFileSync(box.tsLedger, "");
+    const result = runReviewRoundCommand(argv, {
+      cwd: repo.cwd,
+      env: { ...box.env, AO_ALLOW_PYTHON: "0" },
+    });
+    assert.deepEqual(result, {
+      status: "handled",
+      exitCode: py.rc,
+      stdout: py.stdout,
+      stderr: py.stderr + (brief ? "" : NOTICE),
+    });
+  });
+}
+
+void test("target warnings precede full retry advisory", (t) => {
+  const { repo, box, args } = scene(t, { extra: ["--full"] });
+  repo.git("update-ref", "-d", "refs/remotes/origin/main");
+  args[1] = "#7";
+  const argv = [...args, box.tsLedger];
+  const py = runPython(repo.cwd, argv, box.env);
+  writeFileSync(box.tsLedger, "");
+  const result = runReviewRoundCommand(argv, {
+    cwd: repo.cwd,
+    env: { ...box.env, AO_ALLOW_PYTHON: "0" },
+  });
+  assert.equal(result.status, "handled");
+  assert.ok(
+    py.stdout.includes("warning:") && py.stdout.includes("advisory: unresolved input"),
+    py.stdout,
+  );
+  assert.equal(result.stdout, py.stdout);
+});

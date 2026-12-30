@@ -225,12 +225,7 @@ function history(
     if (linked.some((key) => row.has(key))) unported();
     projects.add(row, ledgerProject(row.get("repo"), aliases));
     if (ad.pyTruthy(row.get("cap_cycle"))) unported();
-    if (
-      a.ref !== ref.raw &&
-      (row.get("event") === "review-cap" || ad.pyTruthy(row.get("cap_decision")))
-    )
-      // A prior decision under a different spelling needs the mixed-identity history reader.
-      unported();
+    if (a.ref !== ref.raw) unported();
     numbered.visit(row, validateIdentity(ref, row, aliases, a.self_review));
   };
   let hold: string | undefined;
@@ -343,14 +338,20 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
     if (!sameParent(path, parent) || !current() || !journal.verify())
       throw new h.Changed("review inputs changed");
   };
+  const scope =
+    a.full === true ? io.reviewCheckoutRepo({ cwd: root, env }, aliases, root) : undefined;
   return {
     root,
     assets,
     admissionHold: admit,
     git,
     identity,
-    fetched,
-    eligible: (reader: string) => matchesSpelling(a, ref, reader),
+    retryRemotes: (repo: string) => {
+      return scope !== undefined && scope === ad.aliasRepo(repo, aliases)
+        ? fetched
+        : new Set<string>();
+    },
+    eligible: (reader: string) => matchesSpelling(ref, reader),
     verify,
     prepare,
     label: ref.label,

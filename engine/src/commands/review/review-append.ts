@@ -17,11 +17,9 @@ import {
   rolledUp,
   type LedgerLock,
 } from "../ledger/store.ts";
-import { isMap, put, truthy } from "./projection.ts";
-import type { Row } from "./projection.ts";
+import { isMap, put, truthy, type Row } from "./projection.ts";
 import { Defer } from "./report-text.ts";
-import { reviewRotation } from "./review-storage.ts";
-import type { StorageAssets } from "./review-storage.ts";
+import { reviewRotation, type StorageAssets } from "./review-storage.ts";
 import { indexKey } from "./row-types.ts";
 
 const VERSION = pythonRegex(String.raw`^(?:[0-9]+\.[0-9]+\.[0-9]+|unknown)\Z`);
@@ -106,6 +104,7 @@ export function reviewLine(row: Row, seal: { host: string; key: string; version:
 export interface WriterEnv {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly skillVersion: string;
+  readonly written?: () => void;
   /** fsync the row (default true). */
   readonly durable?: boolean;
   readonly key?: () => string;
@@ -217,6 +216,7 @@ export function reviewWriter(path: string, assets: StorageAssets, env: WriterEnv
         ready?.();
       };
       appendLine(real, line, env.durable !== false, admitted, begin, rotateAt, env.locks);
+      env.written?.();
       return undefined;
     } catch (error) {
       if (error instanceof Held) return error.message;

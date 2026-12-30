@@ -14,6 +14,7 @@ export { nodeGatePorts, nodeTarget } from "./node-round-io.ts";
 export { nodeRecordPorts, runNodeRecord };
 export { nowIso, reportStorePossible } from "./node-round-helpers.ts";
 export interface NodeRoundOptions {
+  readonly onReviewWrite?: (repo: string) => void;
   readonly lockBudget?: import("./reviews-lock.ts").ReviewsLockBudget;
   readonly admission?: import("./round-admission.ts").Admission;
   readonly env: h.Env;
@@ -208,7 +209,7 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
       matchesRepo: (binding, receipt, assets) =>
         h.wrapDefer(() => {
           const aliases = io.repoAliases(assets);
-          const checkout = ad.reviewCheckoutRepo({ cwd: root, env }, aliases);
+          const checkout = ad.reviewCheckoutRepo({ cwd: root, env }, aliases, root);
           const explicit = h.named(a.repo)?.trim();
           const matches =
             checkout !== undefined &&

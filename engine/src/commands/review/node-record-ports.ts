@@ -168,6 +168,7 @@ export function nodeRecordPorts(
   inp: RecordInput,
   o: {
     admission?: h.Admission;
+    onReviewWrite?: (repo: string) => void;
     lockBudget?: import("./reviews-lock.ts").ReviewsLockBudget;
     a: h.Row;
     repoDir: string;
@@ -368,7 +369,7 @@ export function nodeRecordPorts(
     write: io.reviewWriter(
       inp.path,
       { map: assets.map, text: assets.text },
-      { env, skillVersion: h.installedVersion() },
+      { env, skillVersion: h.installedVersion(), written: () => o.onReviewWrite?.(repo) },
     ),
   };
 }

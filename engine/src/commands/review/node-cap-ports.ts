@@ -142,7 +142,7 @@ export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
     refreshScope: () => undefined,
     history: () => {
       pendingAdvisory = true;
-      const seen = st.nodeCapHistory(t.path, t.repo, t.ref, io.al, o.admission);
+      const seen = st.nodeCapHistory(t.path, t.repo, t.ref, io.al);
       precheckDecide(t, hc, seen, o);
       return seen;
     },

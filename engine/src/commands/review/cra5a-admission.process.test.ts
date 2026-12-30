@@ -325,3 +325,21 @@ void test("invalid policy name cannot supply a held repository", () => {
   assert.equal(p.py.rc, 1, p.py.stdout);
   p.parity();
 });
+
+for (const mode of [["--cap"], self]) {
+  void test("padded ref with a spent round defers before writes " + mode[0], () => {
+    const { probe } = fixture(
+      json({
+        event: "review-round",
+        repo: "widget",
+        ref: "feat-1",
+        run_id: "old",
+        result: "clean",
+      }),
+    );
+    const result = probe("  feat-1  ", mode);
+    assert.equal(result.py.rc, 3, result.py.stdout);
+    assert.ok(result.py.stdout.includes("inspect identity"), result.py.stdout);
+    result.defer("unported review history");
+  });
+}

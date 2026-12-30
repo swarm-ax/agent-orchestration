@@ -32,10 +32,16 @@ export function runReviewRoundCommand(
   const help = helpText("review-round", argv, ctx.env);
   if (help !== undefined) return { status: "handled", exitCode: 0, stdout: help, stderr: "" };
   if (isReviewRoundForgeStateRefusal(argv)) return runReviewRoundForgeStateRefusal(ctx);
-  const safe = argv.map((arg, i) => {
-    if (argv[i - 1] === "--ref") return stripUrlCredentials(arg);
-    return arg.startsWith("--ref=") ? "--ref=" + stripUrlCredentials(arg.slice(6)) : arg;
-  });
+  let safe;
+  try {
+    safe = argv.map((arg, i) => {
+      if (argv[i - 1] === "--ref") return stripUrlCredentials(arg);
+      return arg.startsWith("--ref=") ? "--ref=" + stripUrlCredentials(arg.slice(6)) : arg;
+    });
+  } catch (error) {
+    if (error instanceof Defer) return { status: "defer", reason: error.message };
+    throw error;
+  }
   const parsed = parseReviewRound(["review-round", ...safe], {
     cwd: ctx.cwd,
     home: ctx.home ?? ctx.env.HOME,
@@ -58,13 +64,14 @@ export function runReviewRoundCommand(
         if (deferralReason(error) !== undefined) throw error;
         return { status: "defer", reason: "unsupported review inputs" };
       }
-      const retry =
-        parsed.namespace.full === true
-          ? unresolvedRetry(admission.identity, admission.fetched, safe)
-          : undefined;
       const exitCode = runReviewRound(parsed.namespace, (active) =>
         nodeRoundCapPorts(active, {
           admission,
+          onReviewWrite: (repo) => {
+            if (parsed.namespace.full !== true) return;
+            const retry = unresolvedRetry(admission.identity, admission.retryRemotes(repo), safe);
+            if (retry !== undefined) out.push(retry);
+          },
           lockBudget,
           env: ctx.env,
           cwd: ctx.cwd,
@@ -80,11 +87,6 @@ export function runReviewRoundCommand(
             ),
         }),
       );
-      if (
-        retry !== undefined &&
-        out.some((line) => line.startsWith("self-review:") || line.startsWith("round:"))
-      )
-        out.unshift(retry);
       return {
         status: "handled",
         exitCode,

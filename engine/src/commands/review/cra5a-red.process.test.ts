@@ -7,6 +7,7 @@ import { test } from "node:test";
 import {
   ALIAS_CANON,
   NOW,
+  pinUuid,
   makeBox,
   makeRepo,
   runPython,
@@ -385,3 +386,56 @@ void test("ID10: legacy #2092 row with same item_id defers", () => {
   );
   assert.equal(cli.status, "defer", `expected defer on ID10, got ${JSON.stringify(cli)}`);
 });
+
+for (const ref of [
+  "#0",
+  "#007",
+  "acme-widget#7",
+  "#7",
+  "gitlab.com/acme/widget#7",
+  "localhost:8080/acme/widget#7",
+  "gitea:3000/acme/widget#7",
+  "#8",
+]) {
+  void test("full retry and identity parity " + ref, (t) => {
+    pinUuid(t);
+    const host = ref.split("/")[0] ?? "";
+    const port = host.includes(":");
+    const { cwd } = makeRepo(
+      port
+        ? { remote: "http://" + host + "/acme/widget.git" }
+        : host === "gitlab.com"
+          ? {
+              remote: "https://gitlab.com/acme/widget.git",
+              extraRemotes: [["mirror", "https://github.com/other/widget.git"]],
+            }
+          : {},
+    );
+    const { env, assets, tsLedger } = makeBox(
+      ref === "#8" ? "preferences:\n  review:\n    max_self_passes: 0\n" : "",
+    );
+    const argv = [
+      "--full",
+      "--ref",
+      ref,
+      "--self",
+      "--run-id",
+      "r1",
+      "--assets",
+      assets,
+      "--ledger",
+      tsLedger,
+      "--now",
+      NOW,
+      ...(port || ref === "#7" ? ["--repo", "other"] : []),
+    ];
+    const py = runPython(cwd, argv, env);
+    const bytes = readFileSync(tsLedger, "utf8");
+    writeFileSync(tsLedger, "");
+    const native = runReviewRoundCommand(argv, { cwd, env: { ...env, AO_ALLOW_PYTHON: "0" } });
+    assert.equal(native.status, "handled", JSON.stringify(native));
+    assert.equal(native.stdout, py.stdout);
+    assert.equal(native.exitCode, py.rc);
+    assert.equal(readFileSync(tsLedger, "utf8"), bytes);
+  });
+}

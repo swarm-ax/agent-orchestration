@@ -17,7 +17,7 @@ export function unresolvedRetry(
   )
     return undefined;
   const id = named(identity.item_id) ?? named(identity.local_id)?.slice(3) ?? "";
-  const numeric = pythonRegex("^[0-9]+\\Z").test(id);
+  const numeric = pythonRegex("^[1-9][0-9]*\\Z").test(id);
   const choices = numeric ? remoteChoices(identity, remotes, id) : [];
   const retries = (choices.length ? choices.map(shellQuote) : ['"${FULL_REF:?}"']).map((value) => {
     const args = argv.map((arg, i) =>
@@ -36,13 +36,18 @@ export function unresolvedRetry(
 
 function remoteChoices(identity: Row, remotes: Set<string>, id: string) {
   const choices: string[] = [];
-  const claim = named(identity.claim) ?? "";
+  const claim =
+    identity.kind === "unknown"
+      ? String(identity.authority) + "/" + String(identity.repo_path)
+      : (named(identity.claim) ?? "");
   for (const remote of [...remotes].sort()) {
     const repo = repository(remote);
     if (repo === null) continue;
     const github = repo.startsWith("github.com/");
     const name = github ? claim.toLowerCase() : claim;
-    if (name && name !== repo && !repo.endsWith("/" + name)) continue;
+    if (identity.kind === "unknown" && name !== repo) continue;
+    const dashed = repo.slice(repo.indexOf("/") + 1).replaceAll("/", "-");
+    if (name && name !== repo && !repo.endsWith("/" + name) && name !== dashed) continue;
     if (github) choices.push(repo + "#" + id);
     else {
       const scheme = repo.split("/")[0]?.endsWith(":443") === true ? "http" : "https";

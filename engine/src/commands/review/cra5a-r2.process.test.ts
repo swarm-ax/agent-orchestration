@@ -63,7 +63,7 @@ for (const pad of [" ", "\u00a0"]) {
   void test("padded forge cap " + pad.charCodeAt(0), () => {
     const t = trial(review, ["--ref", pad + forge + pad, "--cap"]);
     assert.ok(t.py.stdout.includes("(0/3)"));
-    t.parity();
+    t.defer();
   });
 }
 for (const event of ["gate", "usage", "quota-sample", "identity-correction", "skill"]) {

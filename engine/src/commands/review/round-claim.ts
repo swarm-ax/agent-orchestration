@@ -1,6 +1,6 @@
 // Review labels and write-once identities have different rules. Only a verified ForgeItem
 // keeps its slashes in the ledger. An unmatched claim still gets an unverified identity.
-import { stripUrlCredentials } from "../../plan-catalog/ref-credentials.ts";
+import { stripUrlCredentials as stripCredentials } from "../../plan-catalog/ref-credentials.ts";
 import { forgeRepoIdentity, parseForgeItem } from "../landing/forge-item.ts";
 import { landingRemoteRepo } from "../landing/forge/remotes.ts";
 import { repository, type ForgeRef } from "../ledger/forge-ref.ts";
@@ -9,7 +9,14 @@ import { cleanRef } from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
 import * as ad from "./round-adapters.ts";
 
-export { stripUrlCredentials };
+export function stripUrlCredentials(value: string): string {
+  try {
+    return stripCredentials(value);
+  } catch (error) {
+    if (error instanceof RangeError) return h.defer("invalid bracketed review URL");
+    throw error;
+  }
+}
 export { unresolvedRetry } from "./round-retry.ts";
 export const number = ad.pythonRegex(String.raw`^(?:pr[-_ #]+|#)?([0-9]+)\Z`, "i");
 const route = ad.pythonRegex(
@@ -55,6 +62,21 @@ function classifyRef(a: h.Row) {
 }
 
 export const classify: typeof classifyRef = classifyRef;
+// A port qualifies a host even when it has no dots. Only the exact authority can match.
+function resolveForge(forge: ForgeRef, fetched: Set<string>, named: boolean): h.Row {
+  const host = forge.name.split("/")[0] ?? "";
+  const port = host.includes(":") && forge.name.split("/").length >= 3;
+  if (port) {
+    const name = host.toLowerCase() + forge.name.slice(host.length);
+    return ad.forgeIdentity(
+      { ...forge, name },
+      fetched.has(name) ? new Set([name]) : new Set<string>(),
+      false,
+    );
+  }
+  return ad.forgeIdentity(forge, fetched, named);
+}
+
 export function resolveRoundRef(
   ref: ReturnType<typeof classify>,
   fetched: Set<string>,
@@ -62,7 +84,7 @@ export function resolveRoundRef(
 ): h.Row | undefined {
   const { raw, forge, parsed } = ref;
   if (parsed && !fetched.has(forgeRepoIdentity(parsed.repo))) ref.label = ref.local;
-  if (forge?.name.includes("/") === true) return ad.forgeIdentity(forge, fetched, named);
+  if (forge?.name.includes("/") === true) return resolveForge(forge, fetched, named);
   const short = number.exec(raw)?.[1];
   if (forge || (short !== undefined && !external.test(raw))) {
     const name = forge?.name ?? "";
@@ -89,12 +111,7 @@ export function resolveRoundRef(
 
 // A cleaned label alone is not a witness for a path with a forge route or a
 // transport marker. The exact shorthand may still bind a self-review.
-export function matchesSpelling(
-  a: h.Row,
-  ref: ReturnType<typeof classify>,
-  reader: string,
-): boolean {
-  if (a.ref !== ref.raw && (reader === "cap" || reader === "self-review")) return false;
+export function matchesSpelling(ref: ReturnType<typeof classify>, reader: string): boolean {
   if (reader !== "self-review" || ref.forge) return true;
   if (ref.raw === "item") return false;
   if (ref.raw === ref.label) return true;

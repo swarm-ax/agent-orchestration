@@ -89,11 +89,17 @@ function projected(field: string, option: string, value: PyJson): [PyJson, boole
 
 /** `_typed_process_field(key, raw)` on a `_PROCESS_MAPS` field: the kept options and whether any key
  *  was unknown, or undefined when it is not an object. */
-export function typed(key: string, raw: string): [Map<string, PyJson>, boolean] | undefined {
+export function typed(
+  key: string,
+  raw: string,
+  paths?: string[][],
+): [Map<string, PyJson>, boolean] | undefined {
   const value = decoded(key, raw);
   if (value === undefined) return undefined;
   const known = words(PROCESS_MAPS[key]);
-  let unknown = [...value.keys()].some((name) => !known.includes(name));
+  const dropped = [...value.keys()].filter((name) => !known.includes(name));
+  for (const name of dropped.sort()) paths?.push([key, name]);
+  let unknown = dropped.length > 0;
   const kept = new Map<string, PyJson>();
   for (const [name, item] of Array.from(value)) {
     if (!known.includes(name)) continue;
@@ -113,8 +119,11 @@ const plain = (value: PyJson): unknown =>
       : value;
 
 /** `parsed["Review-options"]`: the typed value, or null when Python rejects it. */
-export function reviewOptionsField(raw: string): Readonly<Record<string, unknown>> | null {
-  const found = typed("Review-options", raw);
+export function reviewOptionsField(
+  raw: string,
+  paths?: string[][],
+): Readonly<Record<string, unknown>> | null {
+  const found = typed("Review-options", raw, paths);
   if (found === undefined) return null;
   const [options] = found;
   const valid = [...options].every(([name, value]) => REVIEW_OPTION_CHECKS[name]?.(value) === true);

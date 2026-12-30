@@ -51,7 +51,8 @@ export function reviewTargetReader(
     const invalidFields = new Set(p.invalidFields);
     const errors = [...p.errors];
     const raw = fields.get("Review-options");
-    const options = raw === undefined ? undefined : ad.reviewOptionsField(raw);
+    const unknown: string[][] = [];
+    const options = raw === undefined ? undefined : ad.reviewOptionsField(raw, unknown);
     if (options === null) {
       errors.push(invalidOption(raw ?? ""));
       invalidFields.add("Review-options");
@@ -64,15 +65,19 @@ export function reviewTargetReader(
       invalidFields.add("Skill-version");
       errors.push(repairMinimum(p));
     }
+    const messages = compatibilityWarnings(root, p, unknown, env.HOME).map((line) =>
+      line.slice("warning: ".length),
+    );
     const skillHold = invalidFields.has("Skill-version")
       ? repairMinimum(p)
-      : (compatibilityWarnings(root, p, [], env.HOME)[0]?.slice("warning: ".length) ?? null);
+      : (messages[unknown.length] ?? null);
     const rest = tipFields({ ...p, fields, invalidFields: new Set() }, () => new Set());
     const parsed = { ...rest.parsed };
     if (options) parsed["Review-options"] = options as ld.JsonObject;
     if (skill !== undefined && !invalid) parsed["Skill-version"] = skill;
     return {
       ...rest,
+      warnings: messages.slice(0, unknown.length),
       parsed,
       fields: Object.fromEntries(p.fields),
       errors,
