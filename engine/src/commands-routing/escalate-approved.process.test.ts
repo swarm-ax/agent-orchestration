@@ -369,9 +369,9 @@ const independence: Case[] = [
     code: 3,
   },
   {
-    name: "stage 3 onto an approved offer keeps the advertised model spelling",
+    name: "stage 3 keeps the advertised spelling of the next model",
     flags: { ...reviewer("gpt-6-2-sol"), ...offers(sol, "claude:claude-opus-5.5") },
-    reason: "escalation model route",
+    says: "-> claude/claude-opus-5.5 @ xhigh",
   },
   {
     name: "an approved reviewer of the author's family",
