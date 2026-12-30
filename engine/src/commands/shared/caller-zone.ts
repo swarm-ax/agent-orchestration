@@ -89,9 +89,11 @@ function dateOffset(env: Env, seconds: number): number | undefined {
   return WALL.test(wall) ? Date.parse(wall + "Z") / 1000 - seconds : undefined;
 }
 
-/** Minutes east of UTC in the caller's zone, which can differ from this process's zone. */
+/**
+ * Minutes east of UTC in the caller's zone. `Date` cannot answer even for this process's own zone:
+ * V8 ignores POSIX strings such as `IST-5:30` and uses the system zone.
+ */
 export function callerOffset(env: Env, at: Date): number {
-  if (env.TZ === process.env.TZ && env.TZDIR === process.env.TZDIR) return -at.getTimezoneOffset();
   const seconds = Math.floor(at.getTime() / 1000);
   const offset = knownOffset(env, seconds) ?? dateOffset(env, seconds);
   if (offset === undefined) return deferNow("the time zone needs Python");

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import childProcess, { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -44,7 +44,7 @@ function python(zones: (string | null)[] | null, instants: number[], env = {}): 
   return JSON.parse(result.stdout) as Answers;
 }
 
-/** This process must not share the caller's zone, or the engine reads its own clock. */
+/** The worker's own zone must not decide the answer. */
 function ownZone(t: TestContext): void {
   const prior = process.env.TZ;
   process.env.TZ = "Asia/Tokyo";
@@ -160,3 +160,70 @@ await test("an offset with seconds or a failed date defers with its reason", (t)
   });
   assert.equal(reason({ TZ: ":UTC" }), "the time zone needs Python");
 });
+
+const ENGINE = join(import.meta.dirname, "../../cli.ts");
+const SCRIPT = join(import.meta.dirname, "../../../../skills/agent-orchestration/scripts/orch.py");
+
+/** Offsets that `surface` and `status` record when the whole process runs in the zone. */
+function recorded(t: TestContext, TZ: string, side: "ts" | "python"): string[] {
+  const home = mkdtempSync(join(tmpdir(), "caller-zone-cli-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const assets = join(home, "assets.yaml");
+  writeFileSync(assets, "version: 1\nproviders:\n  - id: alpha\n", { mode: 0o600 });
+  const env = {
+    PATH: process.env.PATH,
+    HOME: home,
+    TZ,
+    LANG: "C.UTF-8",
+    AO_HOST_ID: "zone-test",
+    AO_OFFLINE: "1",
+    AO_LEDGER_CACHE: "0",
+    AO_ENGINE: side,
+    ...(side === "ts" ? { AO_ALLOW_PYTHON: "0" } : { AO_NATIVE: "0" }),
+    AGENT_ORCHESTRATION_ASSETS: assets,
+    PYTHONDONTWRITEBYTECODE: "1",
+  };
+  const run = (args: string[], status: number): void => {
+    const [file, entry] = side === "ts" ? [process.execPath, ENGINE] : ["python3", SCRIPT];
+    const result = spawnSync(file, [entry, ...args], {
+      cwd: home,
+      env,
+      encoding: "utf8",
+      timeout: 20_000,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, status, result.stdout + result.stderr);
+  };
+  run(["surface", "--owner-steers"], 3);
+  const row = JSON.parse(readFileSync(join(home, "ledger.jsonl"), "utf8")) as { ts: string };
+  const offsets = [row.ts.slice(19)];
+  for (const now of [[], ["--now", "2026-12-25T01:02:03"], ["--now", "2026-12-25"]]) {
+    run(["status", "alpha", "low", ...now], 0);
+    const text = readFileSync(assets, "utf8");
+    const stamp = text.slice(text.indexOf("T", text.indexOf("status_updated")) - 10).slice(0, 25);
+    // The wall clock differs between the two runs; an explicit time does not.
+    offsets.push(now.length === 0 ? stamp.slice(19) : stamp);
+  }
+  return offsets;
+}
+
+for (const zone of ["CET-1CEST,M3.5.0,M10.5.0/3", "NZST-12NZDT,M9.5.0,M4.1.0/3", "IST-5:30"]) {
+  await test(`a process that runs in ${zone} itself matches Python`, (t) => {
+    const instants = [at("2026-01-15T12:00:00Z"), at("2026-07-15T12:00:00Z")];
+    const code = `
+      const { callerIso } = await import(${JSON.stringify(import.meta.resolve("./caller-zone.ts"))});
+      const dates = ${JSON.stringify(instants)}.map((s) => new Date(s * 1000));
+      console.log(JSON.stringify(dates.map((date) => callerIso(process.env, date))));`;
+    const child = spawnSync(process.execPath, ["--input-type=module", "-e", code], {
+      env: { PATH, TZ: zone },
+      encoding: "utf8",
+      timeout: 20_000,
+    });
+    assert.equal(child.status, 0, child.stderr);
+    assert.deepEqual([[zone, JSON.parse(child.stdout)]], python([zone], instants));
+
+    const engine = recorded(t, zone, "ts");
+    assert.deepEqual(engine, recorded(t, zone, "python"));
+    assert.equal(engine[2]?.startsWith("2026-12-25T01:02:03+"), true, engine[2]);
+  });
+}
