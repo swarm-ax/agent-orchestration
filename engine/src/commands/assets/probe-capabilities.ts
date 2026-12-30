@@ -47,6 +47,16 @@ function refuseArguments(): never {
   );
 }
 
+function unsupportedFlag(name: string, hasValue: boolean): never {
+  if (hasValue && SWITCHES.has(name)) refuseArguments();
+  if (
+    name === "-h" ||
+    (name.startsWith("--") && PYTHON_OPTIONS.some((option) => option.startsWith(name)))
+  )
+    deferNow("probe option needs argparse or the Python probe");
+  return refuseArguments();
+}
+
 const exists = (path: string): boolean => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
 const nonempty = (value: string | undefined): string | undefined =>
   value === "" ? undefined : value;
@@ -69,19 +79,11 @@ function parseFlags(argv: readonly string[]): Map<string, string> {
       flags.set(name, "");
       continue;
     }
-    if (!VALUES.has(name)) {
-      if (cut >= 0 && SWITCHES.has(name)) refuseArguments();
-      if (
-        name === "-h" ||
-        (name.startsWith("--") && PYTHON_OPTIONS.some((option) => option.startsWith(name)))
-      )
-        deferNow("probe option needs argparse or the Python probe");
-      refuseArguments();
-    }
+    if (!VALUES.has(name)) unsupportedFlag(name, cut >= 0);
     const value = cut < 0 ? argv[++i] : token.slice(cut + 1);
-    if (cut < 0 && value !== undefined && /^-\d/.test(value))
+    if (cut < 0 && value !== undefined && value.startsWith("-"))
       deferNow("probe value needs argparse");
-    if (value === undefined || (cut < 0 && value.startsWith("-"))) refuseArguments();
+    if (value === undefined) refuseArguments();
     if ((name === "--assets" || name === "--ledger") && BLANK_PATH.test(value)) refuseArguments();
     flags.set(name, value);
   }

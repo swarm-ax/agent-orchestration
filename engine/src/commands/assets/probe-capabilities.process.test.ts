@@ -15,7 +15,7 @@ import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { pythonRegex } from "../../parity/regex.ts";
-import { runProbeCapabilities } from "./entry.ts";
+import { runProbeCapabilities, runProbeCommand } from "./entry.ts";
 
 const ORCH = fileURLToPath(
   new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url),
@@ -258,18 +258,15 @@ void test("refuses invalid flags before any writes while deferring supported opt
       "defer",
     );
   }
-  for (const flags of [
-    ["--now"],
-    ["--capabilities=false"],
-    ["--full", "--full"],
-    ["unexpected"],
-    ["--assets", "--now"],
-  ]) {
+  for (const flags of [["--now"], ["--capabilities=false"], ["--full", "--full"], ["unexpected"]]) {
     assert.deepEqual(
       native(["--capabilities", "--assets", "assets.yaml", ...flags], input),
       ARGUMENT_REFUSAL,
     );
   }
+  const before = snapshot(input.cwd);
+  assert.deepEqual(runProbeCommand(["--capabilities", "--unknown"], input), ARGUMENT_REFUSAL);
+  assert.deepEqual(snapshot(input.cwd), before);
 });
 
 void test("defers unsupported state and ledger layouts before any writes", (t) => {
