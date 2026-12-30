@@ -63,7 +63,6 @@ void test("the retry command keeps the original --repo spelling", (t) => {
 
 void test("guards that only Python models defer", (t) => {
   const { check } = fixture(t);
-  check([{ ...implementation, blocking: "false" }], "landing blocking format");
   check([{ ...round, event: "identity-correction" }], "landing identity correction");
   check([{ ...round, candidate_parent: "item-6" }], "unnamed landing identity evidence");
   for (const row of [{ result: "findings" }, { findings: ["F1"] }])
@@ -255,4 +254,25 @@ void test("a ranged local plan defers a forge plan before policy holds", (t) => 
     { ...plan, event: "review-round", result: "clean", dirty: false, run_id: "r1" },
   ]);
   assert.ok(!py.stdout.includes("cross_family_high_risk"), `${py.stdout}${py.stderr}`);
+});
+
+void test("unnamed admission uses literal true and nonempty lists for blocking evidence", (t) => {
+  const { check } = fixture(t);
+  for (const fields of [
+    { blocking: "false" },
+    { blocking: 1 },
+    { findings: "F1" },
+    { findings: 1 },
+  ]) {
+    const row = { ...implementation, ...fields };
+    assert.equal(
+      unnamedAdmission({ ref }, [[0, new Map(Object.entries(row))]], 3, () => undefined),
+      null,
+    );
+    const py = check([row], "repo");
+    assert.ok(!py.stdout.includes(UNNAMED_HOLD), py.stdout);
+    assert.ok(
+      check([{ ...implementation, ...fields, result: "FAILED" }]).stdout.includes(UNNAMED_HOLD),
+    );
+  }
 });

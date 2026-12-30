@@ -461,3 +461,80 @@ void test("walk-forward evaluates 5000 attempts with linear evidence updates", (
   assert.ok(addCount > 0 && addCount <= set.samples.length);
   assert.ok(replaceCount <= 2 * set.samples.length);
 });
+
+void test("checkCalibration handles >64 candidates and arbitrary safe-integer priorities", () => {
+  const manyIds = Array.from({ length: 70 }, (_, i) => `cand-${String(i).padStart(2, "0")}`);
+  const manyCatalog = asYaml({
+    models: [
+      { id: "model-a", cost: "flat" },
+      { id: "model-b", cost: "flat" },
+      ...manyIds.map((id) => ({ id, cost: "flat" })),
+    ],
+  });
+  const baseData = { ...inputs(), catalog: manyCatalog };
+  const manyRungs = manyIds.map((id) => `pool-a:${id}@high`);
+  const largeReceipt: Row = {
+    event: "select-receipt",
+    ts: date(NOW - DAY),
+    role: "implementer",
+    complexity: "standard",
+    risk: "low",
+    candidates: manyRungs,
+    rung: manyRungs[0],
+    score_breakdown: Object.fromEntries(
+      manyRungs.map((rung, i) => [
+        rung,
+        {
+          calibration_replay: {
+            hard: [0, i * 1_500_000, 0, 0, 0, 0],
+            tail: i,
+            pacing: 0,
+            emergency: false,
+          },
+        },
+      ]),
+    ),
+  };
+  const emptySet = dataset([]);
+  const ok = checkCalibration(baseData, emptySet, [largeReceipt], NOW, true, []);
+  assert.equal(ok.status, "handled");
+  assert.equal(ok.exitCode, 0);
+  assert.match(
+    ok.stdout,
+    pythonRegex(
+      "flip rate: 0[.]0% \\(0/1\\); 0 receipt\\(s\\) without replay inputs; invariant violations: 0",
+    ),
+  );
+
+  const invertedReceipt: Row = {
+    event: "select-receipt",
+    ts: date(NOW - DAY),
+    role: "implementer",
+    complexity: "standard",
+    risk: "low",
+    candidates: ["pool-a:model-a@high", "pool-a:model-b@high"],
+    rung: "pool-a:model-a@high",
+    score_breakdown: {
+      "pool-a:model-a@high": {
+        calibration_replay: {
+          hard: [1, Number.MIN_SAFE_INTEGER, 0, 0, 0, 0],
+          tail: 0,
+          pacing: 0,
+          emergency: false,
+        },
+      },
+      "pool-a:model-b@high": {
+        calibration_replay: {
+          hard: [0, Number.MAX_SAFE_INTEGER, 0, 0, 0, 0],
+          tail: 1,
+          pacing: 0,
+          emergency: false,
+        },
+      },
+    },
+  };
+  const bad = checkCalibration(baseData, emptySet, [invertedReceipt], NOW, true, []);
+  assert.equal(bad.status, "handled");
+  assert.equal(bad.exitCode, 1);
+  assert.match(bad.stdout, pythonRegex("invariant violations: 1"));
+});

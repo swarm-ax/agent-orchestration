@@ -11,7 +11,7 @@ import {
   launchFlag as flagOf,
   parseLaunchArgs,
 } from "./launch-argv.ts";
-import { missingSpecFile, printBrief } from "./launch-brief.ts";
+import { missingSpecFile } from "./launch-brief.ts";
 import { dispatchLaunch } from "./launch-dispatch.ts";
 import { plainPath, shellQuote } from "./pycompat.ts";
 import {
@@ -109,9 +109,8 @@ function runSpecLaunch(
     return emit([action("use --print-brief without --out, --run-id, or Codex execution options")]);
   }
   // `--available` is checked against assets.yaml before the spec is read.
-  if (printing && !flags.has("--available")) {
-    return printBrief(spec, flagOf(flags, "--harness"), env);
-  }
+  if (printing && flags.has("--conversation-language")) deferNow("brief language needs Python");
+  if (printing && flags.has("--available")) deferNow("brief discovery needs Python");
   if (
     missingOptions.some((flag) => flags.has(flag)) &&
     used.length === 0 &&
@@ -123,10 +122,6 @@ function runSpecLaunch(
       `error: 1 problem(s); action: fix ${spec} and rerun launch`,
     ]);
   }
-  // Note from LN-2 review: Python applies Review-skip with --paths also to non-compiled reviewers.
-  if (used.length > 0 || role !== undefined || printing) {
-    return deferNow("a launch resolves models and writes state");
-  }
   return dispatchLaunch(
     spec,
     skillFile("catalog.yaml"),
@@ -135,6 +130,13 @@ function runSpecLaunch(
     env,
     {
       paths,
+      out: flagOf(flags, "--out"),
+      profile: flagOf(flags, "--codex-profile"),
+      resume: flagOf(flags, "--resume"),
+      runResume: flagOf(flags, "--run-resume"),
+      runId: flagOf(flags, "--run-id"),
+      printBrief: printing,
+      language: flagOf(flags, "--conversation-language"),
       phase: flagOf(flags, "--phase"),
       ref: flagOf(flags, "--ref"),
       clock,

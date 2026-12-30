@@ -136,9 +136,14 @@ function focusedExecArgv(execArgv: readonly string[]): string[] {
   return forwarded;
 }
 
-function buildFileArgs(file: string, report: string | null, collectSummary: boolean): string[] {
+function buildFileArgs(
+  file: string,
+  report: string | null,
+  collectSummary: boolean,
+  isolate: boolean,
+): string[] {
   const target = resolve(file);
-  if (collectSummary && report !== null) {
+  if ((collectSummary || !isolate) && report !== null) {
     return [
       ...focusedExecArgv(process.execArgv),
       "--test-reporter=spec",
@@ -226,10 +231,11 @@ export class TestFiles {
     capture: boolean,
     serialFile?: string,
     collectSummary = false,
+    isolate = true,
   ): Promise<FileResult[]> {
     const results: FileResult[] = [];
     const runFile = async (file: string) => {
-      results.push(await this.#runFile(file, logDuration, capture, collectSummary));
+      results.push(await this.#runFile(file, logDuration, capture, collectSummary, isolate));
     };
     // The burst starts 128 Node writers at once. Keep it in its selected shard and
     // drain the other workers before running it so their subprocess deadlines stay meaningful.
@@ -267,6 +273,7 @@ export class TestFiles {
     logDuration: boolean,
     capture: boolean,
     collectSummary: boolean,
+    isolate: boolean,
   ): Promise<FileResult> {
     const started = performance.now();
     const startedAt = Date.now();
@@ -274,7 +281,7 @@ export class TestFiles {
       capture || collectSummary
         ? join(this.#scratch, `test-failures-${this.#reports++}.jsonl`)
         : null;
-    const args = buildFileArgs(file, report, collectSummary);
+    const args = buildFileArgs(file, report, collectSummary, isolate);
     const child = spawn(process.execPath, args, {
       detached: useProcessGroups,
       env: this.#env,

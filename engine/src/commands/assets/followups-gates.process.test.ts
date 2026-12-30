@@ -139,6 +139,13 @@ function diff(
   assert.equal(readOpt(enA), readOpt(pyA), "assets.yaml mismatch");
   assert.equal(readOpt(`${enL}.gates.json`), readOpt(`${pyL}.gates.json`), "gates.json mismatch");
   assert.deepEqual(normLedger(readOpt(enL)), normLedger(readOpt(pyL)), "ledger.jsonl mismatch");
+  const segments = (dir: string) =>
+    readdirSync(dir)
+      .filter((n) => n.startsWith("ledger.jsonl.archive-") || n.startsWith("ledger.jsonl.rollup-"))
+      .sort()
+      .map((n) => [n, readOpt(join(dir, n))]);
+  assert.deepEqual(segments(enHome), segments(pyHome), "ledger segments mismatch");
+  return enL;
 }
 
 function assertDefersCleanly(
@@ -249,7 +256,7 @@ await test("done and rekey defer cleanly pre-lock on numeric gate digest field",
   );
 });
 
-await test("done with gates.json defers pre-lock on invalid AO_LEDGER_INDEX or harness ledger pref", (t) => {
+await test("done with gates.json defers pre-lock on invalid AO_LEDGER_INDEX", (t) => {
   const setup = (_: string, l: string) =>
     writeFileSync(`${l}.gates.json`, gateFile([dActive]), { mode: 0o600 });
   assertDefersCleanly(
@@ -262,15 +269,32 @@ await test("done with gates.json defers pre-lock on invalid AO_LEDGER_INDEX or h
       AO_LEDGER_INDEX: "maybe",
     },
   );
-  const harnessLedger = `${BASE}harnesses:\n  t3:\n    preferences:\n      ledger:\n        rotate_bytes: 0\n`;
-  assertDefersCleanly(
-    t,
-    "harness-ledger",
-    harnessLedger,
-    (a, l) => fu(a, l, "--done", "task-active"),
-    setup,
-    { T3CODE_THREAD_ID: "thread-1" },
-  );
+});
+
+await test("gate rotation uses shared storage preferences and preserves rolled-up segments", (t) => {
+  const assets = `${BASE}preferences:
+  ledger:
+    rotate_bytes: 1
+harnesses:
+  t3:
+    preferences:
+      ledger:
+        rotate_bytes: 0
+`;
+  const old = '{"event":"gate"}\n';
+  const through = "0000000000000010";
+  const next = "0000000000000011";
+  const ledger = diff(t, assets, (a, l) => fu(a, l, "--done", "task-active"), {
+    setup: (_, l) => {
+      writeFileSync(`${l}.gates.json`, gateFile([dActive]), { mode: 0o600 });
+      writeFileSync(l, old, { mode: 0o600 });
+      writeFileSync(`${l}.rollup-${through}`, old, { mode: 0o600 });
+      writeFileSync(`${l}.rollup`, JSON.stringify({ version: 1, through, sources: {} }));
+    },
+    env: { T3CODE_THREAD_ID: "thread-1" },
+  });
+  assert.equal(readOpt(`${ledger}.archive-${next}`), old);
+  assert.equal(readOpt(`${ledger}.rollup-${through}`), old);
 });
 
 await test("done with unusable gate lock warns like Python while committing assets.yaml", (t) => {

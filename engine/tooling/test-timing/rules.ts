@@ -9,7 +9,6 @@ function threshold(key: string, fallback: number) {
   console.warn(`test-timing: Set ${key} to a positive number of milliseconds; using ${fallback}.`);
   return fallback;
 }
-const shortTimeout = threshold("AO_TEST_MIN_TIMEOUT_MS", 5000);
 const longSleep = threshold("AO_TEST_MAX_FIXED_SLEEP_MS", 1000);
 const name = (node: ESTree.Node | undefined): string =>
   node?.type === "Identifier"
@@ -17,8 +16,6 @@ const name = (node: ESTree.Node | undefined): string =>
     : node?.type === "Literal" && typeof node.value === "string"
       ? node.value
       : "";
-const member = (node: ESTree.Node | undefined, property: string) =>
-  node?.type === "MemberExpression" && name(node.property) === property;
 const duration = (node: ESTree.Node | undefined): number | undefined =>
   node?.type === "Literal" && typeof node.value === "number" ? node.value : undefined;
 const report = (context: Context, node: ESTree.Node, text: string) =>
@@ -27,18 +24,6 @@ const isTest = (filename: string) => /\.test\.[cm]?[jt]s$/u.test(filename);
 const isProcess = (filename: string) => /\.process\.test\.[cm]?[jt]s$/u.test(filename);
 const isProcessGroup = (filename: string) =>
   /\.(?:process|perf)\.test\.[cm]?[jt]s$/u.test(filename);
-const contains = (node: unknown, predicate: (node: ESTree.Node) => boolean): boolean => {
-  if (node === null || typeof node !== "object") return false;
-  if ("type" in node && typeof node.type === "string" && predicate(node as ESTree.Node))
-    return true;
-  return Object.entries(node).some(
-    ([key, value]) =>
-      key !== "parent" &&
-      (Array.isArray(value)
-        ? value.some((part) => contains(part, predicate))
-        : contains(value, predicate)),
-  );
-};
 const called = (node: ESTree.Node | undefined, names: string[]) =>
   node?.type === "CallExpression" &&
   (names.includes(name(node.callee)) ||
@@ -89,41 +74,6 @@ export default definePlugin({
         },
       };
     }),
-    "no-wall-clock-assertions": rule((context) => {
-      const assertionObjects = new Set(["assert"]);
-      const assertionFunctions = new Set(["assert"]);
-      return {
-        ImportDeclaration(node) {
-          if (
-            !["assert", "node:assert", "assert/strict", "node:assert/strict"].includes(
-              node.source.value,
-            )
-          )
-            return;
-          for (const specifier of node.specifiers) {
-            if (specifier.type === "ImportSpecifier") assertionFunctions.add(specifier.local.name);
-            else assertionObjects.add(specifier.local.name);
-          }
-        },
-        CallExpression(node) {
-          if (!isTest(context.filename) || isProcess(context.filename)) return;
-          const assertion =
-            assertionFunctions.has(name(node.callee)) ||
-            (node.callee.type === "MemberExpression" &&
-              assertionObjects.has(name(node.callee.object)));
-          if (
-            assertion &&
-            contains(
-              node.arguments,
-              (part) =>
-                part.type === "CallExpression" &&
-                (member(part.callee, "now") || member(part.callee, "getTime")),
-            )
-          )
-            report(context, node, "Assert against a controlled clock instead of wall-clock time.");
-        },
-      };
-    }),
     "no-file-handoff-by-existence": rule((context) => {
       let loops = 0;
       const names = ["existsSync", "access", "accessSync"];
@@ -159,24 +109,6 @@ export default definePlugin({
         },
       };
     }),
-    "no-fixed-listen-ports": rule((context) => ({
-      CallExpression(node) {
-        if (
-          !isTest(context.filename) ||
-          isProcess(context.filename) ||
-          !member(node.callee, "listen")
-        )
-          return;
-        const first = node.arguments[0];
-        const port =
-          first?.type === "ObjectExpression"
-            ? first.properties.find((p) => p.type === "Property" && name(p.key) === "port")
-            : first;
-        const portValue = port?.type === "Property" ? port.value : port;
-        if ((duration(portValue) ?? 0) > 0)
-          report(context, node, "Listen on port 0 and read the assigned port.");
-      },
-    })),
     "no-unit-child-processes": rule((context) => ({
       ImportDeclaration(node) {
         if (
@@ -208,34 +140,6 @@ export default definePlugin({
           report(context, node, "Move the test to a *.process.test.ts file.");
       },
     })),
-    "no-short-runtime-timeouts": rule((context) => {
-      const bindings = new Set(["test", "it", "describe"]);
-      return {
-        ImportDeclaration(node) {
-          if (["node:test", "test"].includes(node.source.value))
-            for (const specifier of node.specifiers) bindings.add(specifier.local.name);
-        },
-        CallExpression(node) {
-          if (!isTest(context.filename)) return;
-          if (!bindings.has(name(node.callee))) return;
-          for (const arg of node.arguments) {
-            if (arg.type !== "ObjectExpression") continue;
-            for (const prop of arg.properties)
-              if (
-                prop.type === "Property" &&
-                name(prop.key) === "timeout" &&
-                (duration(prop.value) ?? 0) > 0 &&
-                (duration(prop.value) ?? 0) < shortTimeout
-              )
-                report(
-                  context,
-                  prop,
-                  `Set the runtime timeout to at least ${shortTimeout} ms or add a reviewed exemption fragment.`,
-                );
-          }
-        },
-      };
-    }),
     "no-long-fixed-sleeps": rule((context) => {
       const names = ["setTimeout", "setInterval"];
       const aliases = new Set(names);

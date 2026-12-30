@@ -185,12 +185,9 @@ export const planCases: Spec[] = [
     [["decide", "p.md", "a", "go"]],
     { work: { "p.md": NESTED_OWNER_PLAN } },
   ),
-  dfr(
-    "pause of one item",
-    "flag needs argparse",
-    [["pause", "--plan", "p.md", "--item", "a", "--reason", "x"]],
-    { work: P },
-  ),
+  mut("pause of one item", [["pause", "--plan", "p.md", "--item", "a", "--reason", "x"]], {
+    work: P,
+  }),
   mut("pause of a plan with child threads", [["pause", "--plan", "p.md", "--reason", "x"]], {
     work: { "p.md": plan("| 1 | thread t-1 |") },
   }),

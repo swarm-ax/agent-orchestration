@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 
+import { closeAndWait, waitForClose } from "../../tooling/test-child.ts";
 import {
   DEFAULT_LINEAGE_BUSY_TIMEOUT_MS,
   LINEAGE_ACTIONS,
@@ -115,9 +116,7 @@ void test("F4: 4096-byte WAL file mid-creation (no meta table) completes cleanly
       opened.store.close();
     }
   } finally {
-    await new Promise<void>((resolve) =>
-      creator.exitCode !== null ? resolve() : creator.once("close", () => resolve()),
-    );
+    await waitForClose(creator);
   }
 
   // Part C: negative control — a foreign SQLite DB with non-meta table stays rejected & byte-identical.
@@ -196,9 +195,7 @@ void test("Gap 1b: concurrent v3->v4 migration under brief write lock retries cl
       migrated.store.close();
     }
   } finally {
-    await new Promise<void>((resolve) =>
-      holder.exitCode !== null ? resolve() : holder.once("close", () => resolve()),
-    );
+    await waitForClose(holder);
   }
 });
 
@@ -274,9 +271,7 @@ void test("R2-F2 (security): symlink swap during openBackoff retry is rejected w
     });
     assert.deepEqual(readFileSync(foreignV3), foreignBefore);
   } finally {
-    await new Promise<void>((resolve) =>
-      swapper.exitCode !== null ? resolve() : swapper.once("close", () => resolve()),
-    );
+    await waitForClose(swapper);
   }
 });
 
@@ -360,8 +355,7 @@ void test("R2-F3: openBackoff honours a single overall deadline under held lock 
       });
       assert.equal(now - 999, DEFAULT_LINEAGE_BUSY_TIMEOUT_MS, target);
     } finally {
-      holder.stdin.end();
-      await new Promise<void>((resolve) => holder.once("close", () => resolve()));
+      await closeAndWait(holder);
     }
   }
 });

@@ -1,21 +1,56 @@
 // Which ledger rows count for the item `escalate` reads.
 import { aliasRepo } from "../commands/landing/identity.ts";
 import { refIdentity } from "../commands/ledger/attempt.ts";
+import { ledgerRefKey } from "../commands/review/ledger-fields.ts";
+import { validDigest } from "../commands/review/manifest.ts";
 import { capRefKey } from "../commands/review/review-rows.ts";
-import { CONTROLS, hasParentLink, sameIdentity } from "../host/other-identity.ts";
+import { CONTROLS, hasParentLink, isRecord, sameIdentity } from "../host/other-identity.ts";
 import type { HeldItem } from "./select-holds.ts";
 import type { SelectHost } from "./select-host.ts";
 import { deferNow } from "./types.ts";
 
+/** Corrections only bind a prior row to a proven forge PR or issue. */
+export function requireResolvedCorrections(rows: SelectHost["rows"]): void {
+  for (const row of rows)
+    if (
+      row.event === "identity-correction" &&
+      typeof row.row_digest === "string" &&
+      isRecord(row.identity) &&
+      (row.identity.kind === "pr" || row.identity.kind === "issue")
+    )
+      deferNow("escalation history needs Python");
+}
+
+function unresolvedLink(row: SelectHost["rows"][number], findings: boolean): boolean {
+  // Scope can inherit from a real parent digest. A malformed digest cannot name a ledger row.
+  const { parent_digest: digest, ...fields } = row;
+  return (
+    validDigest(digest) ||
+    hasParentLink(fields) ||
+    CONTROLS.some(
+      (field) =>
+        (!(findings && row.event === "review-round") || field !== "cap_decision") &&
+        Boolean(row[field]),
+    )
+  );
+}
+
 /** Whether a row counts for the item. Python also counts one it cannot tell apart: that defers. */
-export function belongs(row: SelectHost["rows"][number], { item, repo }: HeldItem): boolean {
+export function belongs(
+  row: SelectHost["rows"][number],
+  { item, repo }: HeldItem,
+  findings = false,
+): boolean {
   const { ref, ref_identity: identity } = row;
   if (typeof ref !== "string") return false;
-  const linked = hasParentLink(row) || CONTROLS.some((field) => Boolean(row[field]));
+  const linked = unresolvedLink(row, findings);
   const project = item.aliases === undefined ? row.repo : aliasRepo(row.repo, item.aliases);
   const bare = identity === undefined;
-  if (!linked && project === repo && ref === item.ref)
-    if (bare || sameIdentity(identity, item.identity)) return true;
+  const own = bare
+    ? (findings ? ref : ledgerRefKey(ref)) === item.ref
+    : ref === item.ref && sameIdentity(identity, item.identity);
+  if (!linked && project === repo && own) return true;
+  if (findings && ledgerRefKey(ref) === item.ref) deferNow("escalation history needs Python");
   const plain = bare || sameIdentity(identity, refIdentity(String(row.repo), ref));
   if (!linked && plain && capRefKey(ref) !== capRefKey(item.ref)) return false;
   if (linked || item.names(ref) || (!bare && item.names(JSON.stringify(identity))))

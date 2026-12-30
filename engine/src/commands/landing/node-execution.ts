@@ -1,11 +1,11 @@
 // B7a P9a: Node Admission, Queue, Status, OneCall, Finish, Advice ports & reviewFix (#617).
-import { existsSync, readFileSync, statSync } from "node:fs";
 
 import { assetsPath, parseAssets, type YamlMap, type YamlValue } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { readRegularFile, existsSync, statSync } from "../../regular-file.ts";
 import * as state from "../../state-store/entry.ts";
 import { toplevel } from "../ledger/log-repo.ts";
-import { Defer, deferralReason } from "../review/node-round-helpers.ts";
+import { Defer, wrapDefer } from "../review/node-round-helpers.ts";
 import { readPolicy } from "../selection/io.ts";
 import { harnessAliases, optStr, orchCommand, type LandArgs } from "./entry.ts";
 import * as f from "./forge/entry.ts";
@@ -18,15 +18,6 @@ const FIX_TAIL =
   ' --from-report "$REVIEW_REPORT_FILE" --run-id "$REVIEW_RUN_ID"' +
   ' --evidence "$REVIEW_EVIDENCE" --reviewer "$REVIEWER" --implementer "$IMPLEMENTER"';
 
-const wrapDefer = <T>(work: () => T): T => {
-  try {
-    return work();
-  } catch (e) {
-    const why = e instanceof Defer ? undefined : deferralReason(e);
-    if (why !== undefined) throw new Defer(why);
-    throw e;
-  }
-};
 const txt = (v: unknown, w: string): string => {
   if (typeof v !== "string") throw new Defer(`${w} is not text`);
   return v;
@@ -66,7 +57,7 @@ export function landingReviewFix(
 export const nodeAdvicePorts = (o: nf.NodeLandingEnv): f.AdvicePorts => ({
   assets: (a) => {
     const p = optStr(a, "assets") ?? assetsPath(o.env, o.env["HOME"] ?? "");
-    const res = parseAssets(existsSync(p) ? readFileSync(p, "utf8") : "", p);
+    const res = parseAssets(existsSync(p) ? readRegularFile(p, "utf8") : "", p);
     if (!res.ok) throw new Defer("assets could not be parsed");
     return harnessAliases(res.assets, o.env, a["current_harness"]);
   },
@@ -156,7 +147,7 @@ export const nodeStatusPorts = (
     if (assets !== undefined) return assets;
     let text: string;
     try {
-      text = readFileSync(assetsFile, "utf8");
+      text = readRegularFile(assetsFile, "utf8");
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null;
       assets = new Map();

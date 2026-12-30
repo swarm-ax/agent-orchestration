@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { formatFailureSummary } from "./classify.ts";
 import { runCli } from "./cli.ts";
 import { createGitHub, type GitHub } from "./github.ts";
+import { DEFAULT_REQUIRED_PR_CHECKS } from "./pr-checks.ts";
+import type { CheckRunSnapshot } from "./rest-reads.ts";
 
 export const HEAD = "a".repeat(40);
 export const QUEUED = "2026-01-01T00:00:00Z";
@@ -61,6 +63,25 @@ type WaitFixture = {
   sleeps: number[];
   reads: [string, string | null][];
   github: GitHub;
+};
+
+const passingCheckRuns = (): Promise<CheckRunSnapshot[]> =>
+  Promise.resolve(
+    DEFAULT_REQUIRED_PR_CHECKS.map((name, index) => ({
+      id: index + 1,
+      name,
+      status: "completed",
+      conclusion: "success",
+      completedAt: null,
+      htmlUrl: null,
+    })),
+  );
+
+export const restStubs = {
+  checkRunsRest: passingCheckRuns,
+  workflowRunsRest: (): never => assert.fail("unexpected workflow run read"),
+  runJobsRest: (): never => assert.fail("unexpected job read"),
+  mergedPullsSinceRest: (): never => assert.fail("unexpected merged pull read"),
 };
 
 export function setup(

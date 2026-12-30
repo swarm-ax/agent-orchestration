@@ -212,11 +212,3 @@ void test("the settings and the dataset match Python's", () => {
   const reached = ["boundary", "reverted", "soft", "state 0", "state 1", "state 2", "state null"];
   assert.deepEqual([...seen].toSorted(), reached);
 });
-
-void test("a measured cost minimum the reader cannot type is left to Python", () => {
-  const assets = asYaml({ preferences: { select: { measured_cost: { min_items: 3 } } } });
-  assert.throws(
-    () => calibrationSettings(assets),
-    (error: Error) => error.message.includes("minimum"),
-  );
-});

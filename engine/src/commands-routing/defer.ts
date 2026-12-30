@@ -3,7 +3,13 @@ import { pythonRegex } from "../parity/regex.ts";
 import { norm } from "../reviewer-selection/entry.ts";
 import { parseFlags, text, type Flags, type Spec } from "./argv.ts";
 import { assetsPresent } from "./assets-shape.ts";
-import { blankPathOption, runDeferUserHold, runDeferVerdict } from "./defer-gate.ts";
+import {
+  blankPathOption,
+  loadSelectedPlan,
+  runDeferUserHold,
+  runDeferVerdict,
+  type SelectedPlan,
+} from "./defer-gate.ts";
 import { badPairs, badPairsNote, offeredPairs } from "./inputs.ts";
 import { requireQuietState } from "./quiet-state.ts";
 import { requireRefusalHost } from "./real-host.ts";
@@ -130,7 +136,6 @@ function poolLimits(
   pairs: readonly string[],
   host: ReturnType<typeof requireRefusalHost> | undefined,
 ): RoutingResult | Map<string, bigint> {
-  if (flags.get("--pool-busy") === "") deferNow("an empty pool flag");
   const cap = flags.get("--pool-cap");
   if (typeof cap === "string" && BigInt(cap) < 1n)
     return refuse(
@@ -185,9 +190,9 @@ function dispatchUserHold(
   argv: readonly string[],
   ledger: string | undefined,
   present: boolean,
+  selected: SelectedPlan | undefined,
   env: RoutingEnv,
 ): RoutingResult {
-  if (flags.has("--plan")) deferNow("defer --user-hold --plan needs Python");
   const hasSelectionFlags =
     text(flags, "--complexity") !== "" ||
     text(flags, "--risk") !== "" ||
@@ -206,6 +211,7 @@ function dispatchUserHold(
       nowFlag: flags.has("--now") ? text(flags, "--now") : undefined,
       present,
       argv,
+      selected,
     },
     env,
   );
@@ -218,18 +224,13 @@ function poolCapOf(flags: Flags): number {
   return typeof rawCap === "string" ? Number(rawCap) : 2;
 }
 
-function refuseOrDeferForPlan(
-  hasPlan: boolean,
-  result: RoutingResult,
-  reason: string,
-): RoutingResult {
-  if (hasPlan) deferNow(reason);
-  return result;
-}
+const selectedPlan = (plan: string | undefined, ref: string, env: RoutingEnv) =>
+  plan === undefined ? undefined : loadSelectedPlan(plan, ref, env);
 
 /**
  * `orch.py defer`: argument-validation refusals, plain gate verdicts, and `--user-hold`.
- * `--plan` and unmodelled options/states defer to Python before any write.
+ * `--plan` is read first, so its refusals precede the flag ones. Unmodelled options and
+ * states defer to Python before any write.
  */
 export function runDefer(argv: readonly string[], env: RoutingEnv): RoutingResult {
   return guarded(() => {
@@ -248,11 +249,13 @@ export function runDefer(argv: readonly string[], env: RoutingEnv): RoutingResul
     const available = pairs.join(",");
     if (text(flags, "--ref") === "")
       return refuse("defer requires --ref <item>", "rerun defer with --ref <item>");
-    if (flags.has("--user-hold")) return dispatchUserHold(flags, argv, ledgerFlag, present, runEnv);
-    const hasPlan = flags.has("--plan");
+    const plan = flags.has("--plan") ? text(flags, "--plan") : undefined;
+    const selected = selectedPlan(plan, text(flags, "--ref"), runEnv);
+    if (selected !== undefined && "kind" in selected) return selected;
+    if (flags.has("--user-hold"))
+      return dispatchUserHold(flags, argv, ledgerFlag, present, selected, runEnv);
     const holdFlags = ownerHoldFlagRefusal(flags);
-    if (holdFlags !== null)
-      return refuseOrDeferForPlan(hasPlan, holdFlags, "plan validation precedes hold flag refusal");
+    if (holdFlags !== null) return holdFlags;
     const given: Given = {
       role: text(flags, "--role"),
       implementer: text(flags, "--implementer"),
@@ -264,27 +267,17 @@ export function runDefer(argv: readonly string[], env: RoutingEnv): RoutingResul
     const effective = given.role || (given.implementer !== "" ? "reviewer" : "implementer");
     const refusal =
       effective === "orchestrator" ? orchestratorRefusal(given) : workerRefusal(given, effective);
-    if (refusal !== null)
-      return refuseOrDeferForPlan(
-        hasPlan,
-        refusal,
-        "plan validation precedes selection flag refusal",
-      );
+    if (refusal !== null) return refusal;
     const capped = poolLimits(flags, pairs, host);
-    if (!(capped instanceof Map))
-      return refuseOrDeferForPlan(hasPlan, capped, "plan validation precedes pool cap refusal");
+    if (!(capped instanceof Map)) return capped;
     const bad = badPairs(pairs);
     if (bad.length > 0)
-      return refuseOrDeferForPlan(
-        hasPlan,
-        handled(1, [
-          `note: --available entries are not provider:model: ${badPairsNote(bad)}`,
-          action(
-            "fix --available (comma-separated <provider>:<model-id> pairs as discovery lists them) and rerun select; dispatch only the model its action line names",
-          ),
-        ]),
-        "plan validation precedes --available refusal",
-      );
+      return handled(1, [
+        `note: --available entries are not provider:model: ${badPairsNote(bad)}`,
+        action(
+          "fix --available (comma-separated <provider>:<model-id> pairs as discovery lists them) and rerun select; dispatch only the model its action line names",
+        ),
+      ]);
     if (flags.get("--implementer") === "") deferNow("empty --implementer");
     const call = {
       ...given,
@@ -292,7 +285,7 @@ export function runDefer(argv: readonly string[], env: RoutingEnv): RoutingResul
       capped,
       ref: text(flags, "--ref"),
       effective,
-      plan: flags.has("--plan") ? text(flags, "--plan") : undefined,
+      plan,
       ledger: ledgerFlag,
       nowFlag: flags.has("--now") ? text(flags, "--now") : undefined,
       poolCap: poolCapOf(flags),

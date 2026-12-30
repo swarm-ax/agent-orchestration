@@ -15,6 +15,7 @@ import {
 } from "./idempotency-receipt.ts";
 import { BACKEND_ENV, sqliteReceipts } from "./idempotency-sqlite.ts";
 import { pythonRegex } from "./parity/regex.ts";
+import { readRegularFile } from "./regular-file.ts";
 
 export type { Completion, Revalidate } from "./idempotency-receipt.ts";
 export { encode } from "./idempotency-receipt.ts";
@@ -67,7 +68,7 @@ function read(path: string): Receipt | undefined {
   try {
     const info = fs.lstatSync(path, { throwIfNoEntry: false });
     if (info && !info.isFile() && !info.isDirectory()) throw new PythonReceipt();
-    bytes = fs.readFileSync(path);
+    bytes = readRegularFile(path);
   } catch (error) {
     if (error instanceof PythonReceipt) throw error;
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;

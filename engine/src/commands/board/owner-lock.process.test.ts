@@ -269,6 +269,7 @@ void test("owner-lock casWrite handles absent, match, and concurrent retry", () 
 });
 
 void test("owner-lock waits for a concurrent SQLite lock and merges both owners", async () => {
+  const { waitForClose } = await import("../../../tooling/test-child.ts");
   const box = mkdtempSync(join(tmpdir(), "board-1a-sqlite-"));
   const lockDbUrl = new URL("../shared/lock-db.ts", import.meta.url).href;
   try {
@@ -300,28 +301,33 @@ void test("owner-lock waits for a concurrent SQLite lock and merges both owners"
       ],
       { stdio: ["ignore", "pipe", "pipe"] },
     );
-    await new Promise<void>((resolveReady, rejectReady) => {
-      let buf = "";
-      holder.stdout.on("data", (chunk: Buffer) => {
-        buf += chunk.toString("utf8");
-        if (buf.includes("locked")) resolveReady();
+    let err: unknown;
+    let code: number | null;
+    try {
+      await new Promise<void>((resolveReady, rejectReady) => {
+        let buf = "";
+        holder.stdout.on("data", (chunk: Buffer) => {
+          buf += chunk.toString("utf8");
+          if (buf.includes("locked")) resolveReady();
+        });
+        holder.once("error", rejectReady);
+        holder.once("exit", (exitCode) => {
+          if (!buf.includes("locked")) rejectReady(new Error(`holder exited early: ${exitCode}`));
+        });
       });
-      holder.once("error", rejectReady);
-      holder.once("exit", (code) => {
-        if (!buf.includes("locked")) rejectReady(new Error(`holder exited early: ${code}`));
-      });
-    });
-    const err = casCommit(
-      state,
-      "{}",
-      raw,
-      loaded,
-      (cur) => pyJson({ ...cur, "owner-ts": "0.145.0" }, true) + "\n",
-      "failed",
-    );
-    const code = await new Promise<number | null>((resolveExit) =>
-      holder.once("exit", resolveExit),
-    );
+      err = casCommit(
+        state,
+        "{}",
+        raw,
+        loaded,
+        (cur) => pyJson({ ...cur, "owner-ts": "0.145.0" }, true) + "\n",
+        "failed",
+      );
+      ({ code } = await waitForClose(holder));
+    } finally {
+      if (holder.exitCode === null && holder.signalCode === null) holder.kill();
+      await waitForClose(holder);
+    }
     assert.equal(code, 0);
     assert.equal(err, undefined);
     assert.deepEqual(JSON.parse(readFileSync(state, "utf8")), {

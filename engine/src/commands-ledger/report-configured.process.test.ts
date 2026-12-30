@@ -86,10 +86,14 @@ await runCases([
   archived,
   named,
   missingLock,
-  d("a configured duplicate defers on an unreadable archive layout", [report("ev-1", "ack")], {
-    ...configured,
-    home: { ...configured.home, "ledger.jsonl.rollup-0000000000000001": "" },
-  }),
+  c(
+    "a configured duplicate answers when an orphan rollup file has no index",
+    [report("ev-1", "ack")],
+    {
+      ...configured,
+      home: { ...configured.home, "ledger.jsonl.rollup-0000000000000001": "" },
+    },
+  ),
   d("a configured duplicate defers if its ledger has a torn row", [report("ev-1", "ack")], {
     ...configured,
     home: { ...configured.home, "ledger.jsonl": '{"event":\n' + recorded },

@@ -135,8 +135,17 @@ function collectBuckets(
   };
   for (const [pos, raw] of rev.reviewEntries(ledger, read)) {
     const event = raw.get("event");
-    if (event === "review-round" && raw.has("implementer")) deferNow("review history needs Python");
     if (aliasRepo(raw.get("repo"), aliases) !== aliasedRepo) continue;
+    const implementer = raw.get("implementer");
+    const classes = raw.get("finding_classes");
+    if (
+      event === "review-round" &&
+      typeof implementer === "string" &&
+      implementer !== "" &&
+      classes instanceof Map &&
+      classes.size > 0
+    )
+      deferNow("review history needs Python");
     const refRaw = ledgerRefKey(raw.get("ref"));
     if (refRaw === null) continue;
     const refKey = rev.capRefKey(refRaw);
@@ -320,8 +329,8 @@ function evaluateBuckets(
 
 /**
  * Evaluate `review-round`, `review-cap`, and `friction` history for `repo` and the open snapshot
- * `threads`. Rows with `implementer` (escalation lookups) defer to Python so selection-rung
- * formatting stays single-sourced.
+ * `threads`. Rows with implementer findings defer to Python so escalation formatting stays
+ * single-sourced.
  */
 export function readReviewState(input: ReviewInput): ReviewState {
   const assetsFile = readAssetsFile(resolve(input.cwd, input.assetsPath));

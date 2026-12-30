@@ -191,6 +191,11 @@ const adversarial: Spec[] = [
     home: { "ledger.jsonl": '{"event": "fricti\\u006fn", "ts": "2026-03-04T01:00:00Z"}\n' },
   },
   {
+    name: "conversation state beside no plan",
+    plans: { ".conversations.tick.json": "[]" },
+    python: "conversation state unreadable",
+  },
+  {
     name: "row only Python parses",
     plans: PLANS,
     home: { "ledger.jsonl": '{"event": "complete", "outcome": "failed", "x": NaN}\n' },
@@ -253,12 +258,6 @@ const adversarial: Spec[] = [
       }),
     },
     python: "refresh worktree eligibility",
-  },
-  {
-    name: "conversation state beside no plan",
-    plans: { ".conversations.tick.json": "[]" },
-    defers: "conversation recovery needs Python",
-    python: "conversation state unreadable",
   },
   {
     name: "issue flow of the default repository",

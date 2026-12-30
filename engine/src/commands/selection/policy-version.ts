@@ -1,8 +1,8 @@
-import { readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { pyRepr, type Policy } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { readRegularFile, realpathSync } from "../../regular-file.ts";
 import { shellQuote } from "../../supervision/text.ts";
 import { skillVersion } from "../ops/usage-store.ts";
 import { NESTED, older, PROCESS_MAPS, repairMinimum, version } from "../review/round-policy.ts";
@@ -62,7 +62,7 @@ const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 function locksSkill(path: string): boolean {
   let bytes: Uint8Array;
   try {
-    bytes = readFileSync(path);
+    bytes = readRegularFile(path);
   } catch {
     return false;
   }

@@ -110,15 +110,29 @@ void test("a done batch with a live handoff fails and names the edit", (t) => {
     /batches\/O1\.json: marked "done" but 2 .* in src\/owned\/a\.ts; action: .*remove "done"/u,
   );
   rmSync(join(root, "src/owned/a.ts"));
-  assert.deepEqual(checkHandoffs(root, "HEAD").errors, []);
+  const doneResult = checkHandoffs(root, "HEAD");
+  assert.deepEqual(doneResult.errors, []);
+  assert.deepEqual(doneResult.warnings, []);
+});
+
+void test("a batch with 0 sites and no done warns without failing", (t) => {
+  const root = repo(t);
+  rmSync(join(root, "src/owned/a.ts"));
+  const { errors, warnings } = checkHandoffs(root, "HEAD");
+  assert.deepEqual(errors, []);
+  assert.equal(warnings.length, 1);
+  assert.equal(
+    warnings[0],
+    'warning: engine/tooling/parity/python-handoffs/batches/O1.json: 0 Python handoff(s) remain; action: add "done": true to engine/tooling/parity/python-handoffs/batches/O1.json',
+  );
 });
 
 void test("a lower total passes without editing any batch file", (t) => {
   const root = repo(t);
-  rmSync(join(root, "src/owned/a.ts"));
+  write(root, "src/owned/a.ts", 'deferNow("a");\n');
   const result = checkHandoffs(root, "HEAD");
   assert.deepEqual([result.errors, result.warnings], [[], []]);
-  assert.equal(result.summary, "0 handoff sites in 0 files, -2 against base");
+  assert.equal(result.summary, "1 handoff sites in 1 files, -1 against base");
   assert.equal(readFileSync(join(root, BATCH), "utf8"), batch);
 });
 

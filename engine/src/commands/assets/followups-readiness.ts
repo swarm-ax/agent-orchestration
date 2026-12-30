@@ -1,69 +1,53 @@
-import { partitions } from "../../commands-routing/reviewer-pacing.ts";
-import { preference } from "../../core/assets.ts";
-import { strip, type YamlMap, type YamlValue } from "../../core/yaml.ts";
-import { matches } from "../../outcomes/need-match.ts";
-import { poolNeed, usableThrough } from "../../outcomes/need-offer.ts";
+import type { YamlMap, YamlValue } from "../../core/yaml.ts";
+import { matches, textOf } from "../../outcomes/need-match.ts";
+import { carriesLocks, poolNeed, usableInPool, usableThrough } from "../../outcomes/need-offer.ts";
 import * as models from "../../reviewer-selection/entry.ts";
 import { checkView, pools, providerConfig } from "../../reviewer-selection/exposed.ts";
 import { offerModel } from "../../reviewer-selection/offers.ts";
-import { deferNow } from "../shared/result.ts";
-import { field, scalarText } from "./followups-render.ts";
+import { assetOffers } from "./followup-pools.ts";
+import { followupApprovalAccess } from "./followups-approvals.ts";
+import { scalarText } from "./followups-render.ts";
 
 export const offerParts = (pair: string): [string, string] => {
   const colon = pair.indexOf(":");
   return colon < 0 ? [pair, ""] : [pair.slice(0, colon), pair.slice(colon + 1)];
 };
-const poolData = ["status", "used_percent", "window", "windows", "exhausted_until", "resets_at"];
-export const realGroup = (g: YamlMap): boolean =>
-  !models.truthy(g.get("exhausted_models")) || poolData.some((key) => g.has(key));
-type PoolOffer = { pair: string; partitioned: boolean; group?: YamlMap };
-export function assetOffers(assets: YamlMap, catalog: YamlMap, listing = true): PoolOffer[] {
+export const realGroup = (group: YamlMap): boolean => !carriesLocks(group);
+
+export function assetReadiness(
+  assets: YamlMap,
+  catalog: YamlMap,
+  now: models.Now,
+  poolId: (id: string) => string,
+): (need: string, failOnLow: boolean) => string[] {
   const resolve = models.resolver(catalog);
-  const catalogModels = catalog.get("models");
-  return pools(assets).flatMap<PoolOffer>((pool) => {
-    const id = pool.get("id");
-    if (typeof id !== "string" || !id || models.truthy(pool.get("pay_per_use"))) return [];
-    const probe = pool.get("probe");
-    const kind = probe instanceof Map ? scalarText(probe.get("kind")).toLowerCase() : "";
-    const label = id.toLowerCase();
-    const groups = pool.get("groups");
-    const maps = Array.isArray(groups) ? groups.filter((g): g is YamlMap => g instanceof Map) : [];
-    const real = maps.filter((g) => !models.truthy(g.get("unprobed")) && realGroup(g));
-    if (real.length && partitions(pool)) {
-      return real.flatMap((group) => {
-        const mids = group.get("models");
-        if (!Array.isArray(mids)) return [];
-        const policy = () => models.modelPolicy(pool, undefined, undefined, group, () => false);
-        if (listing && policy() === "avoid") return [];
-        return mids.map((value): PoolOffer => {
-          const mid = scalarText(value);
-          if (listing && models.modelGroup(pool, mid, offerModel(resolve, mid, pool)) !== group)
-            deferNow("partitioned model shadowed by earlier group");
-          return { pair: `${id}:${mid}`, partitioned: true, group };
-        });
-      });
+  const access = followupApprovalAccess(assets, catalog, now, poolId);
+  const scan = { assets, catalog, now, resolve, access };
+  const rows = pools(assets);
+  const offers = assetOffers(assets, catalog);
+  return (need, failOnLow) => {
+    const closed = failOnLow ? ["exhausted", "low"] : ["exhausted"];
+    const met = new Set<YamlMap>();
+    const labels = new Set<string>();
+    for (const { pool, mid, group, model: original } of offers) {
+      const provider = textOf(pool.get("id"), "a provider");
+      const quota = providerConfig(rows, poolId(provider)) ?? pool;
+      const scope = group ?? pool;
+      if (met.has(scope) || closed.includes(models.scopeState(quota, now).status)) continue;
+      if (group && models.modelPolicy(pool, undefined, undefined, group, () => false) === "avoid")
+        continue;
+      const model = original ?? resolve(mid, true, true)[0];
+      if (!model) continue;
+      const cap = group ?? models.modelGroup(pool, mid, model);
+      if (!usableInPool(scan, pool, provider, model, mid, cap, need, closed)) continue;
+      met.add(scope);
+      const name = group?.get("name");
+      labels.add(
+        group ? `${provider} (${models.truthy(name) ? scalarText(name) : "group"})` : provider,
+      );
     }
-    let inferred = "";
-    if (kind === "claude" || label.includes("claude") || label.includes("anthropic"))
-      inferred = "anthropic";
-    else if (kind === "codex" || label.includes("codex") || label.includes("openai"))
-      inferred = "openai";
-    else if (kind === "antigravity" || label.includes("gemini") || label.includes("google"))
-      inferred = "google";
-    const own = models.truthy(pool.get("family"))
-      ? strip(field(pool, "family", "")).toLowerCase()
-      : inferred;
-    return !own || !Array.isArray(catalogModels)
-      ? []
-      : catalogModels
-          .filter(
-            (m): m is YamlMap => m instanceof Map && field(m, "family", "").toLowerCase() === own,
-          )
-          .map((m): PoolOffer => ({
-            pair: `${id}:${field(m, "id", "")}`,
-            partitioned: false,
-          }));
-  });
+    return [...labels];
+  };
 }
 export function readiness(
   assets: YamlMap,
@@ -73,24 +57,22 @@ export function readiness(
   poolId: (id: string) => string,
 ): (entry: YamlMap) => { matched: boolean; usable: string } {
   checkView(assets);
-  if (models.truthy(preference(assets, "approved_emergency")))
-    deferNow("followup emergency approvals");
-  const scan = { assets, catalog, now, poolId, resolve: models.resolver(catalog) };
-  const candidates =
-    available?.map((pair): PoolOffer => ({ pair, partitioned: true })) ??
-    assetOffers(assets, catalog);
+  const access = followupApprovalAccess(assets, catalog, now, poolId);
+  const scan = { assets, catalog, now, poolId, resolve: models.resolver(catalog), access };
+  const inventory =
+    available === undefined ? assetReadiness(assets, catalog, now, poolId) : undefined;
   const avoid = models.avoidMatch(assets, scan.resolve);
   const floors = models.tierFloors(assets);
-  const emergency = models.emergencyEfforts(catalog);
   function matchesOffer(provider: string, mid: string, need: string): boolean {
     const pool = providerConfig(pools(assets), provider) ?? new Map<string, YamlValue>();
     const model = offerModel(scan.resolve, mid, pool);
     if (model === undefined || models.truthy(pool.get("pay_per_use"))) return false;
-    if (model.get("cost") === "emergency" || model.get("rating") === "unrated") return false;
+    const grant = access(model, provider);
+    if (!grant.allowed || model.get("rating") === "unrated") return false;
     const group = models.modelGroup(pool, mid, model);
     if (models.modelPolicy(pool, mid, model, group, avoid) === "avoid") return false;
     const name = group !== undefined && realGroup(group) ? group.get("name") : undefined;
-    const blocked = models.instanceBlocked(pool, emergency, mid, model, scan.resolve);
+    const blocked = models.instanceBlocked(pool, grant.blocked, mid, model, scan.resolve);
     const groupName = models.truthy(name) ? scalarText(name) : undefined;
     return matches(need, { model, blocked, provider, group: groupName }, floors);
   }
@@ -105,13 +87,15 @@ export function readiness(
       (models.parseTime(after, now) ?? now.ms) > now.ms;
     const labels = new Set<string>();
     let matched = false;
-    for (const { pair, partitioned } of candidates) {
+    const low = entry.get("fail_on_low") === true;
+    if (inventory && need && !waiting) return { matched, usable: inventory(need, low).join(", ") };
+    for (const pair of available ?? []) {
       const [provider, mid] = offerParts(pair);
       if (need && !waiting) {
-        const label = usableThrough(scan, pair, need, entry.get("fail_on_low") === true);
-        if (label !== undefined) labels.add(partitioned ? label : provider);
+        const label = usableThrough(scan, pair, need, low);
+        if (label !== undefined) labels.add(label);
       }
-      if (available !== undefined && !matched) matched = matchesOffer(poolId(provider), mid, need);
+      if (!matched) matched = matchesOffer(poolId(provider), mid, need);
     }
     return { matched, usable: [...labels].join(", ") };
   };

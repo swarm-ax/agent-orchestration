@@ -5,6 +5,7 @@ import { runCli, type CliDeps } from "./cli.ts";
 import { createGitHub } from "./github.ts";
 import type { ProbeSlot, QueueWal } from "./state.ts";
 import type { PullSnapshot } from "./types.ts";
+import { restStubs } from "./wait-fixture.ts";
 
 const TOKEN = "ghs_secret_token";
 const HEAD = "a".repeat(40);
@@ -76,6 +77,7 @@ function queue({ statuses = [], fail, pulls = [pull(5)], wal }: Setup = {}) {
     addLabel: done,
     removeLabel: done,
     wakeWorkflow: actions.wakeWorkflow,
+    ...restStubs,
   };
   const readState = wal === undefined ? undefined : () => wal;
   const deps = { github, repo: "o/r", readState, out: (line: string) => void lines.push(line) };
@@ -105,7 +107,7 @@ void test("enqueue, normal or urgent, wakes an idle queue or queues behind a run
       assert.equal(q.lines[1], "dispatched: land-queue.yml ref=main");
       assert.equal(
         q.lines[2],
-        `next: run in background: node engine/tooling/land-queue/cli.ts wait 5 --head ${HEAD}`,
+        `next: run in background: node engine/tooling/land-queue/cli.ts wait 5 --head ${HEAD} (stop watching #5 in other PR-watch tools)`,
       );
     }
 });
@@ -118,7 +120,7 @@ void test("enqueue leaves an unstarted run to read the label", async () => {
       assert.equal(q.posts(), 0, waiting);
       assert.deepEqual(q.lines, [
         `enqueued: #5 head=${HEAD} label=${argv.includes("--urgent") ? "land-urgent" : "land"}`,
-        `next: run in background: node engine/tooling/land-queue/cli.ts wait 5 --head ${HEAD}`,
+        `next: run in background: node engine/tooling/land-queue/cli.ts wait 5 --head ${HEAD} (stop watching #5 in other PR-watch tools)`,
       ]);
     }
 });

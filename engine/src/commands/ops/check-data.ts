@@ -1,3 +1,5 @@
+export { escalationPreferences } from "./check-escalation.ts";
+
 import { isDeepStrictEqual } from "node:util";
 
 import { preference, pyRepr } from "../../core/entry.ts";
@@ -186,6 +188,7 @@ function soleAliases(pools: readonly YamlMap[]): boolean {
 
 function plainProvider(provider: YamlMap, catalog: YamlMap): boolean {
   if (!shaped(provider, CHECK_PROVIDER)) return false;
+  // Keep this defer until configuredMetered handles empty models with Python's name fallback.
   if (provider.get("pay_per_use") === true && provider.get("policy") !== "avoid") return false;
   if (!cataloged(provider.get("model_efforts"), catalog)) return false;
   return provider.has("id") && separateGroups(provider.get("groups") ?? [], catalog);

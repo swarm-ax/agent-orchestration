@@ -186,7 +186,7 @@ type Data = {
   needs_owner: number;
   stale_plans: string[];
   language: string;
-  stalled_conversations: string[];
+  stalled_conversations: NonNullable<BoardProjection["stalledConversations"]>;
   backlog?: readonly string[];
 };
 
@@ -316,7 +316,18 @@ export function boardPage(
   language: string,
   projection: BoardProjection,
 ): SelectionResult {
-  const { views, skipped, needsOwner, asked, close, decision, advisory, backlog } = projection;
+  const {
+    views,
+    skipped,
+    needsOwner,
+    asked,
+    close,
+    decision,
+    advisory,
+    backlog,
+    stalledConversations,
+    extraNotes,
+  } = projection;
   const plans = parsed.flags.has("--exceptions")
     ? views.filter(
         (view) =>
@@ -327,20 +338,21 @@ export function boardPage(
           view.rows.some((row) => row.readiness === "blocked"),
       )
     : views;
-  const data = {
+  const data: Data = {
     plans_dir: safePath(env, pdir),
     skipped,
     unreadable: [],
     needs_owner: needsOwner,
     stale_plans: views.filter((view) => view.stale).map((view) => view.plan.slug),
     language,
-    stalled_conversations: [],
+    stalled_conversations: stalledConversations ?? [],
     ...(backlog.length === 0 ? {} : { backlog }),
   };
   return page(
     data,
     decision,
     [
+      ...(extraNotes ?? []),
       ...(advisory === undefined ? [] : [advisory]),
       // Python reads them for the repositories of the listed plans, so none without a plan.
       ...(views.length === 0 ? [] : reviewAdvisories(env, parsed.flags.get("--assets"))),

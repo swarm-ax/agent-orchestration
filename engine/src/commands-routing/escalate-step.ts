@@ -123,77 +123,22 @@ export function requireDefaultTier(assets: YamlMap, pool: YamlMap): void {
 
 /** `cross`: an approved switch of the orchestrator's provider waits for a phase boundary. */
 export type Step = { to: Shown; score: unknown; pool: string; cross?: string };
-
-/** A higher rung on each other offer, where the current one cannot step. Python ranks the offers;
- * a lone one in the preferred class wins in any order, and more than one needs that ranking. */
-function otherModel(
-  host: EscalationHost,
-  call: Escalation,
-  { model: from }: Current,
-  pairs: readonly string[],
-): Step {
-  const { poolId } = host.view;
-  const context = offerContext(host, call);
-  const { resolve } = context;
-  const current = models.norm(call.current.provider);
-  const score = rungScore(from, call.current.effort).value;
-  if (call.role === "orchestrator" || score === undefined)
-    return deferNow("the next model needs Python");
-  const found: { preferred: boolean; step: () => Step }[] = [];
-  for (const pair of new Set(pairs)) {
-    const provider = pair.slice(0, pair.indexOf(":"));
-    const mid = pair.slice(provider.length + 1);
-    const [model] = resolve(mid, true, true);
-    if (model === undefined || catalogSkip(model, false) !== undefined) continue;
-    if (models.norm(provider) === current && model === from) continue;
-    const stage = reviewStage(host, call, model);
-    if (stage === undefined) continue;
-    const pool = poolId(provider);
-    const usable = quota(context, `${pool}:${mid}`, model, () => undefined);
-    if (usable === undefined) continue;
-    const blocked = models.instanceBlocked(usable.pool, context.emergency, mid, model, resolve);
-    const best = bestEffort(model, blocked, context.floor, undefined);
-    if (typeof best === "string") continue;
-    const start = EFFORTS.indexOf(best.effort);
-    const up = best.rated.find(([e, value]) => EFFORTS.indexOf(e) >= start && value > score);
-    if (up === undefined) continue;
-    found.push({
-      preferred: call.role === "reviewer" ? stage === 1 : models.norm(provider) === current,
-      step: () => {
-        if (model.get("id") !== mid || pool !== provider || usable.pool.get("id") !== pool)
-          deferNow("escalation model route needs Python");
-        requireDefaultTier(context.assets, usable.pool);
-        return { to: shown(pair, up[0]), score: rungScore(model, up[0]).raw, pool };
-      },
-    });
-  }
-  const preferred = found.filter((one) => one.preferred);
-  const [only, second] = preferred.length > 0 ? preferred : found;
-  if (only === undefined || second !== undefined) deferNow("the next model needs Python");
-  return only.step();
-}
-
-export function effortStep(
+export function orchestratorEffortStep(
   host: EscalationHost,
   call: Escalation,
   route: Current,
-  pairs: readonly string[],
 ): Step {
   const { pair, model } = route;
   const { provider, model: mid, effort } = call.current;
-  const orchestrator = call.role === "orchestrator";
-  if (catalogSkip(model, orchestrator) !== undefined)
-    deferNow("escalation model route needs Python");
+  if (catalogSkip(model, true) !== undefined) deferNow("escalation model route needs Python");
   const context = offerContext(host, call);
   const { assets, floor, emergency, resolve } = context;
   const usable = quota(context, pair, model, () => undefined);
-  // The author's own model cannot review at any effort, and a restricted pool offers none.
-  if (!usable || reviewStage(host, call, model) === undefined)
-    return otherModel(host, call, route, pairs);
+  if (!usable) return deferNow("the next model needs Python");
   if (usable.pool.get("id") !== provider) deferNow("escalation pool needs Python");
   requireDefaultTier(assets, usable.pool);
   const blocked = models.instanceBlocked(usable.pool, emergency, mid, model, resolve);
-  const rated = bestEffort(model, blocked, floor, orchestrator ? "high" : undefined);
+  const rated = bestEffort(model, blocked, floor, "high");
   const score = rungScore(model, effort).value;
   const step =
     typeof rated === "string" || score === undefined

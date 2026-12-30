@@ -173,7 +173,7 @@ void test("ID5: early defer cases run zero git spawns", () => {
         "",
       ],
       [
-        "once-ordinary",
+        "invalid-post-cap-ordinary",
         [
           "--ref",
           "github.com/acme/widget#42",
@@ -185,13 +185,13 @@ void test("ID5: early defer cases run zero git spawns", () => {
           "--repo-dir",
           cwd,
         ],
-        "preferences:\n  review:\n    post_cap_fix_review: once\n",
+        "preferences:\n  review:\n    post_cap_fix_review: always\n",
         "",
       ],
       [
-        "once-cap",
+        "invalid-post-cap-cap",
         ["--ref", "github.com/acme/widget#42", "--cap", "--now", NOW, "--repo-dir", cwd],
-        "preferences:\n  review:\n    post_cap_fix_review: once\n",
+        "preferences:\n  review:\n    post_cap_fix_review: always\n",
         "",
       ],
       [

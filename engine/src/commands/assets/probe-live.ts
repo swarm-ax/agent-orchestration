@@ -32,7 +32,6 @@ const dec = (b: Buffer): string => {
     res.deferNow("utf8");
   }
 };
-const arrLen = (v: YamlValue | undefined) => Array.isArray(v) && v.length > 0;
 
 function badGroup(g: YamlValue): boolean {
   if (!h.isMap(g)) return false;
@@ -44,33 +43,41 @@ function badGroup(g: YamlValue): boolean {
   return badP || (Array.isArray(ms) && ms.some((m) => typeof m !== "string"));
 }
 
-function checkDefer(a: YamlMap, ps: readonly YamlMap[], r: Pre, existed: boolean): void {
-  const pr = a.get("preferences");
-  const hasApp =
-    h.isMap(pr) && (arrLen(pr.get("approved_emergency")) || arrLen(pr.get("approved_fast")));
-  if (hasApp || (!r.targeted && arrLen(a.get("followups")))) res.deferNow("defer");
-  h.checkFollowups(a, r.harness, r.p.available !== undefined);
-  const extra: string[] = [];
-  if (existed) {
-    for (const p of listP(a)) {
-      const c = p.get("probe");
-      if (h.isMap(c) && c.has("config_dir")) res.deferNow("probe home");
-      if (h.isMap(c) && c.has("codex_home")) {
-        const dir = c.get("codex_home");
-        if (typeof dir !== "string") res.deferNow("probe home");
-        if (h.has(dir))
-          extra.push(join(h.callerPath(r.cwd, h.expandUser(dir, r.home)), "config.toml"));
-      }
+type Extra = readonly (readonly [string, "codex" | "claude"])[];
+const HOMES = [
+  ["config_dir", "settings.json", "claude"],
+  ["codex_home", "config.toml", "codex"],
+] as const;
+
+// A pool's own account directory holds a fast-tier default too.
+function accountConfigs(a: YamlMap, r: Pre): Extra {
+  const extra: [string, "codex" | "claude"][] = [];
+  for (const p of listP(a)) {
+    const c = p.get("probe");
+    if (!h.isMap(c)) continue;
+    for (const [key, file, backend] of HOMES) {
+      if (!c.has(key)) continue;
+      const dir = c.get(key);
+      if (typeof dir !== "string") res.deferNow("probe home");
+      if (h.has(dir))
+        extra.push([join(h.callerPath(r.cwd, h.expandUser(dir, r.home)), file), backend]);
     }
+  }
+  return extra;
+}
+
+function checkDefer(a: YamlMap, ps: readonly YamlMap[], r: Pre, existed: boolean): void {
+  h.checkFollowups(a, r.harness, r.p.available !== undefined, true);
+  if (existed) {
     for (const p of ps) {
       const gs = p.get("groups");
       if (Array.isArray(gs) && gs.some(badGroup)) res.deferNow("bad group");
     }
   }
-  checkFastTier(r, extra);
+  checkFastTier(r, existed ? accountConfigs(a, r) : []);
 }
 
-function checkFastTier(r: Pre, extra: readonly string[]) {
+function checkFastTier(r: Pre, extra: Extra) {
   const cx = h.expandUser(h.has(r.env.CODEX_HOME) ? r.env.CODEX_HOME : "~/.codex", r.home);
   const cl = h.expandUser(
     h.has(r.env.CLAUDE_CONFIG_DIR) ? r.env.CLAUDE_CONFIG_DIR : "~/.claude",
@@ -79,7 +86,7 @@ function checkFastTier(r: Pre, extra: readonly string[]) {
   const checks: readonly (readonly [string, "codex" | "claude"])[] = [
     [join(h.callerPath(r.cwd, cx), "config.toml"), "codex"],
     [join(h.callerPath(r.cwd, cl), "settings.json"), "claude"],
-    ...extra.map((f): readonly [string, "codex"] => [f, "codex"]),
+    ...extra,
   ];
   for (const [f, backend] of checks) {
     try {
@@ -148,14 +155,26 @@ function checkSamplePreferences(a: YamlMap, base: string | undefined, st: Ctx) {
   }
 }
 
-function applyPlan(base: string | undefined, exists: boolean, st: Ctx) {
+function refreshApprovals(base: string | undefined, a: YamlMap, st: Pre) {
+  const approvals = h.planProbeApprovals(a, st.raw, st.now.ms);
+  const lines = approvals.apply(pe.prepareAssetsLines(base, st.nowIso), st.nowIso);
+  return { lines, notices: approvals.notices };
+}
+
+function applyPlan(
+  base: string | undefined,
+  exists: boolean,
+  st: Ctx,
+  prepared?: ReturnType<typeof refreshApprovals>,
+) {
   if (exists !== st.existed) res.deferNow("existence changed");
   const a = exists ? h.admitProbe(base ?? "", st.harness) : new Map<string, YamlValue>();
   checkSamplePreferences(a, base, st);
   const ps = discovery.visible(a, listP(a), st);
   if (exists) checkDefer(a, ps, st, true);
-  let next = pe.prepareAssetsLines(exists ? base : undefined, st.nowIso);
-  const clr: string[] = [];
+  const refreshed = prepared ?? refreshApprovals(exists ? base : undefined, a, st);
+  let next = refreshed.lines;
+  const clr = [...refreshed.notices];
   if (exists)
     for (const p of ps) {
       const id = h.strOf(p, "id");
@@ -172,11 +191,13 @@ function applyPlan(base: string | undefined, exists: boolean, st: Ctx) {
   const body = exists
     ? pe.finalizeAssetsText(splitLines(base ?? ""), m.next)
     : (pe.finalizeAssetsText([], m.next) ?? "");
+  const merged = body ?? base ?? "";
+  const text = h.stampUndated(merged, a, st.nowIso);
   return {
-    bytes: body === undefined ? undefined : Buffer.from(body, "utf8"),
+    bytes: body === undefined && text === merged ? undefined : Buffer.from(text, "utf8"),
     emits,
     summary: discovery.probeFollowups(
-      body === undefined || st.p.available === undefined ? a : h.admitProbe(body, st.harness),
+      st.p.available === undefined ? a : h.admitProbe(text, st.harness),
       st,
     ),
     tally: m.tally,
@@ -209,6 +230,12 @@ function flushSamples(st: Ctx, emits: h.ProbeEmit[], sink?: QuotaSampleSink): bo
   return true;
 }
 
+const claudeDirOf = (r: Pre) => (configured: unknown) => {
+  const own = typeof configured === "string" && configured !== "" ? configured : undefined;
+  const fallback = h.has(r.env.CLAUDE_CONFIG_DIR) ? r.env.CLAUDE_CONFIG_DIR : "~/.claude";
+  return h.expandUser(own ?? fallback, r.home);
+};
+
 function commitLive(
   st: Ctx,
   dry: ReturnType<typeof applyPlan>,
@@ -238,7 +265,11 @@ function commitLive(
   try {
     tx.editAssetsTransaction(
       st.raw,
-      ({ bytes, exists }) => (out = applyPlan(exists ? dec(bytes) : undefined, exists, st)).bytes,
+      ({ bytes, exists }) => {
+        const base = exists ? dec(bytes) : undefined;
+        out = exists === st.existed && base === st.preText ? dry : applyPlan(base, exists, st);
+        return out.bytes;
+      },
       txOpts,
     );
   } catch (err) {
@@ -261,16 +292,11 @@ function commitLive(
   ]);
 }
 
-function readProbeAssets(
-  raw: string,
-  ops: tx.AssetsFileOps,
-  targeted: boolean,
-  init: boolean,
-): string | undefined {
+function readProbeAssets(raw: string, ops: tx.AssetsFileOps, init: boolean): string | undefined {
   try {
     const real = tx.resolveAssetsTarget(raw, ops);
     const snap = ops.readFile(real);
-    if (targeted && (init || snap !== undefined)) h.checkProbeAccess(real);
+    if (init || snap !== undefined) h.checkProbeAccess(real);
     return snap === undefined ? undefined : dec(snap.bytes);
   } catch {
     res.deferNow("assets");
@@ -292,7 +318,7 @@ function loadPreflight(argv: readonly string[], o?: LiveProbeOptions) {
   const given = p.assets ?? assetsPath(env, home);
   const raw = h.callerPath(cwd, given);
   const ledger = p.ledger === undefined ? undefined : h.callerPath(cwd, p.ledger);
-  const preText = readProbeAssets(raw, ops, targeted, p.init);
+  const preText = readProbeAssets(raw, ops, p.init);
   const a = preText === undefined ? new Map<string, YamlValue>() : h.admitProbe(preText, harness);
   return {
     env,
@@ -322,21 +348,14 @@ export function runLiveProbeCommand(
     const { env, p, now, raw, preText, existed, a } = pre;
     const { ps, targets } = discovery.resolveTargets(pre, listP(a), options);
     checkDefer(a, ps, pre, existed);
+    const refreshed = refreshApprovals(preText, a, pre);
     const ttl = preference(a, "usage_cache_ttl_seconds");
     const cacheTtl = typeof ttl === "number" && Number.isFinite(ttl) && ttl >= 0 ? ttl : 300;
     const cacheDir = join(dirname(resolve(raw)), "usage-cache");
     const samplers =
       options?.samplers ?? defaults.defaultSamplers(env, raw, existed || p.init, pre.targeted);
     const local = pre.targeted
-      ? h.localSamplers(
-          samplers,
-          pre.cwd,
-          h.expandUser(
-            h.has(env.CLAUDE_CONFIG_DIR) ? env.CLAUDE_CONFIG_DIR : "~/.claude",
-            pre.home,
-          ),
-          pre.ops,
-        )
+      ? h.localSamplers(samplers, pre.cwd, claudeDirOf(pre), pre.ops)
       : samplers;
     const { acts, samples } = h.sampleTargets(
       targets,
@@ -350,7 +369,7 @@ export function runLiveProbeCommand(
       p.assets === undefined &&
       !h.has(env.AGENT_ORCHESTRATION_ASSETS);
     const st: Ctx = { ...pre, acts, samples };
-    const dry = applyPlan(preText, existed, st);
+    const dry = applyPlan(preText, existed, st, refreshed);
     if (samples.length > 0 && (existed || p.init)) {
       if (skipL) res.deferNow("quota ledger");
       if (!options?.onQuotaSamples)

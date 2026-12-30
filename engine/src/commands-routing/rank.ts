@@ -3,6 +3,7 @@ import { capacityNote } from "../outcomes/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import type { PaceOffer } from "./pace-order.ts";
+import { nextReset } from "./reviewer-pacing.ts";
 import { deferNow } from "./types.ts";
 
 type Model = models.CatalogModel;
@@ -51,6 +52,9 @@ export type Context = {
   taskFloor?: number;
   /** The orchestrator's `max_effort`; set only for its ladder, which also excludes coordinators. */
   ladderCap?: string;
+  /** Escalation can order by the strongest rated effort while retaining the whole offer. */
+  top?: boolean;
+  orderKey?: (offer: Offer, model: Model, best: Effort, policy: string) => number[];
 };
 
 export type Row = {
@@ -91,12 +95,11 @@ function independent(author: Model, model: Model): boolean {
 
 type Effort = { effort: string; score: number; top: number; rated: [string, number][] };
 
-export function bestEffort(
+export function ratedEfforts(
   model: Model,
   blocked: ReadonlySet<string | null>,
-  floor: number,
-  cap: string | undefined,
-): Effort | string {
+  cap?: string,
+): [string, number][] {
   const last = cap === undefined ? EFFORTS.length - 1 : EFFORTS.indexOf(cap);
   models.hasEffort(model, 0, blocked);
   const scores = model.get("scores");
@@ -109,14 +112,30 @@ export function bestEffort(
     if (typeof score === "number" && offered) rows.push([effort, score]);
   }
   rows.sort((a, b) => EFFORTS.indexOf(a[0]) - EFFORTS.indexOf(b[0]));
+  return rows;
+}
+
+export function bestEffort(
+  model: Model,
+  blocked: ReadonlySet<string | null>,
+  floor: number,
+  cap: string | undefined,
+  pickTop = false,
+): Effort | string {
+  const rows = ratedEfforts(model, blocked, cap);
+  const top = rows.reduce<[string, number] | undefined>(
+    (best, current) => (best === undefined || current[1] > best[1] ? current : best),
+    undefined,
+  );
   const at = rows.findIndex((row) => row[1] >= floor);
   const found = rows[at];
   const below = rows[at - 1];
-  const pick = found && below && found[1] - below[1] < 3 && below[1] >= floor ? below : found;
-  if (pick) {
-    const top = Math.max(...rows.map((row) => row[1]));
-    return { effort: pick[0], score: pick[1], top, rated: rows };
-  }
+  const knee = found && below && found[1] - below[1] < 3 && below[1] >= floor ? below : found;
+  const pick = pickTop ? top : knee;
+  if (pick && top) return { effort: pick[0], score: pick[1], top: top[1], rated: rows };
+  const last = cap === undefined ? EFFORTS.length - 1 : EFFORTS.indexOf(cap);
+  const scores = model.get("scores");
+  const known: YamlMap = scores instanceof Map ? scores : new Map();
   const above = EFFORTS.indexOf(rows.at(-1)?.[0] ?? "");
   const unused = (e: string) => !blocked.has(e) && !known.has(e);
   const missing = EFFORTS.slice(above + 1, last + 1).filter(unused);
@@ -175,29 +194,50 @@ export function catalogSkip(
   return undefined;
 }
 
-function consider(context: Context, scan: Scan, pair: string): void {
-  const provider = pair.slice(0, pair.indexOf(":"));
-  const mid = pair.slice(provider.length + 1);
-  const note = (reason: string): undefined => {
-    scan.notes.push([pair, reason]);
-  };
-  const [found, ambiguous] = context.resolve(mid, true, true);
-  const suffixOnly = found !== undefined && context.resolve(mid, false, true)[0] === undefined;
-  const pooled = models.providerState(context.assets, provider, context.now).pool.size > 0;
-  if (ambiguous || (suffixOnly && !pooled)) deferNow("model route needs Python");
-  if (found?.get("replaces") !== undefined) deferNow("a successor tie break needs Python");
-  if (context.author && !(found && independent(context.author, found))) return;
-  const offer = quota(context, pair, found, note);
-  if (offer === undefined) return;
-  const { pool, group, state } = offer;
-  const skipped = catalogSkip(found, context.ladderCap !== undefined);
-  if (found === undefined || skipped !== undefined) return note(skipped ?? "");
-  const cost = COSTS.indexOf(found.get("cost") as string);
-  if (cost < 0) deferNow("model cost");
-  const blocked = models.instanceBlocked(pool, context.emergency, mid, found, context.resolve);
-  const best = bestEffort(found, blocked, context.floor, context.ladderCap);
-  if (typeof best === "string") return note(best);
-  const strictness = POLICIES.indexOf(models.modelPolicy(pool, mid, found, group, context.avoid));
+function offerEffort(context: Context, model: Model, blocked: ReadonlySet<string | null>) {
+  const { top, floor, taskFloor, ladderCap, emergency } = context;
+  if (
+    top === true &&
+    taskFloor !== undefined &&
+    taskFloor > floor &&
+    typeof bestEffort(model, blocked, taskFloor, ladderCap) === "string" &&
+    typeof bestEffort(model, emergency, taskFloor, ladderCap) !== "string"
+  )
+    return `no offered effort reaches ${taskFloor}`;
+  return bestEffort(model, blocked, floor, ladderCap, top);
+}
+
+type Sorted = {
+  group: YamlMap | undefined;
+  policy: string;
+  state: string;
+  nearFloor: boolean;
+  cost: number;
+  best: { effort: string; score: number };
+};
+
+/** `_precedence_key` with no adjustment, which only calibration or `quota.pacing: on` adds. */
+export function precedence(context: Context, found: Model, pool: YamlMap, offer: Sorted): number[] {
+  const { group, policy, state, nearFloor, cost, best } = offer;
+  const low = state === "low" && context.paced && pool.get("manual_reset") !== true;
+  const weak = context.paced && (found.get("confidence") === "low" || nearFloor);
+  const ending = models.modelPolicy(pool, "", undefined, group, context.avoid) === "ending";
+  // ui, family, low quota, weak, policy, evidence, expiring, cost, effort, reset, superseded, score.
+  const key = [0, 0, Number(low), Number(weak), POLICIES.indexOf(policy), 0, 1, cost];
+  key.push(EFFORTS.indexOf(best.effort), nextReset(pool, group, ending, context.now), 0);
+  key.push(best.score);
+  return key;
+}
+
+function basicKey(
+  context: Context,
+  found: Model,
+  { state }: Offer,
+  best: Effort,
+  policy: string,
+  cost: number,
+): number[] {
+  const strictness = POLICIES.indexOf(policy);
   const weak = context.paced && (found.get("confidence") === "low" || best.top < context.floor + 3);
   // ui, family, low quota, weak, policy, evidence, surplus, cost, effort, reset, superseded, score.
   const key = [
@@ -211,10 +251,48 @@ function consider(context: Context, scan: Scan, pair: string): void {
     cost,
   ];
   key.push(EFFORTS.indexOf(best.effort), 0, 0, best.score);
+  return key;
+}
+
+function consider(context: Context, scan: Scan, pair: string): void {
+  const provider = pair.slice(0, pair.indexOf(":"));
+  const mid = pair.slice(provider.length + 1);
+  const note = (reason: string): undefined => {
+    scan.notes.push([pair, reason]);
+  };
+  const [found, ambiguous] = context.resolve(mid, true, true);
+  const suffixOnly = found !== undefined && context.resolve(mid, false, true)[0] === undefined;
+  const pooled = models.providerState(context.assets, provider, context.now).pool.size > 0;
+  if (ambiguous || (suffixOnly && !pooled)) deferNow("model route needs Python");
+  if (found?.get("replaces") !== undefined && context.orderKey === undefined)
+    deferNow("a successor tie break needs Python");
+  if (context.author && !(found && independent(context.author, found))) return;
+  const offer = quota(context, pair, found, note);
+  if (offer === undefined) return;
+  const { pool, group } = offer;
+  const skipped = catalogSkip(found, context.ladderCap !== undefined);
+  if (found === undefined || skipped !== undefined) return note(skipped ?? "");
+  const cost = COSTS.indexOf(found.get("cost") as string);
+  if (cost < 0) deferNow("model cost");
+  const blocked = models.instanceBlocked(pool, context.emergency, mid, found, context.resolve);
+  const best = offerEffort(context, found, blocked);
+  if (typeof best === "string") return note(best);
+  const policy = models.modelPolicy(pool, mid, found, group, context.avoid);
   const id = found.get("id") as string;
   const calibration = { pool: provider, surplus: 0, emergency: false };
   const { effort, rated } = best;
-  scan.rows.push({ pair, provider, model: found, id, ...calibration, effort, rated, key });
+  scan.rows.push({
+    pair,
+    provider,
+    model: found,
+    id,
+    ...calibration,
+    effort,
+    rated,
+    key:
+      context.orderKey?.(offer, found, best, policy) ??
+      basicKey(context, found, offer, best, policy, cost),
+  });
 }
 
 export const before = (a: readonly number[], b: readonly number[]): number => {
@@ -222,12 +300,17 @@ export const before = (a: readonly number[], b: readonly number[]): number => {
   return at < 0 ? 0 : (a[at] ?? 0) - (b[at] ?? 0);
 };
 
-export function rank(context: Context, pairs: readonly string[]): Scan {
+export function rank(
+  context: Context,
+  pairs: readonly string[],
+  order?: (rows: Row[]) => void,
+): Scan {
   const scan: Scan = { rows: [], notes: [] };
   for (const pair of pairs) consider(context, scan, pair);
   const routes = scan.rows.map((row) => `${row.provider}\n${row.id}`);
   if (new Set(routes).size !== routes.length) deferNow("two routes to one model");
-  scan.rows.sort((a, b) => before(a.key, b.key));
+  if (order === undefined) scan.rows.sort((a, b) => before(a.key, b.key));
+  else order(scan.rows);
   // Exhaust derives its no-match action from the displayed notes, while Python reads the raw notes.
   const research = "research-unrated.md";
   if (

@@ -1,9 +1,10 @@
-import { lstatSync, readFileSync, type Stats as FsStats } from "node:fs";
+import { lstatSync, type Stats as FsStats } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 
 import { pythonRegex } from "../parity/regex.ts";
+import { readRegularFile } from "../regular-file.ts";
 import type { Boot } from "./boot.ts";
 import { revision, type Manifest } from "./cursor.ts";
 
@@ -18,7 +19,7 @@ export function resolveBootId(override: Boot | null | undefined): Boot | null {
   if (process.platform !== "linux") return null;
   let value = "";
   try {
-    value = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+    value = readRegularFile("/proc/sys/kernel/random/boot_id", "utf8").trim();
   } catch {
     value = "";
   }
@@ -41,7 +42,7 @@ export function isFreshGenerationReadOnly(
   files: Manifest,
 ): boolean {
   try {
-    const parsed = JSON.parse(readFileSync(join(cacheDir, "current"), "utf8")) as {
+    const parsed = JSON.parse(readRegularFile(join(cacheDir, "current"), "utf8")) as {
       generation?: unknown;
     };
     if (!isHexGenerationId(parsed.generation)) return false;

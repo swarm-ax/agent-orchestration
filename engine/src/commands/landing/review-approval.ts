@@ -2,7 +2,7 @@
 import * as sel from "../../reviewer-selection/entry.ts";
 import { explicitCrossFamily, sameFamilyAllowed } from "../review/cap-update.ts";
 import { qualifyingReview, receiptAuthorModel, receiptModel } from "../review/qualifying.ts";
-import { Defer, isAscii } from "../review/report-text.ts";
+import { Defer } from "../review/report-text.ts";
 import * as rm from "../review/review-models.ts";
 import { hashKey, need, pyEquals } from "../review/values.ts";
 import * as cmd from "./command.ts";
@@ -161,7 +161,6 @@ function emitRev(e: ReviewEvidence, a: Row, f: string, q: Row, io: ReceiptPorts)
 export function landingReceipt(ctx: ReceiptCtx, io: ReceiptPorts): ReceiptResult {
   const [a, p, e, cat] = ctx;
   const rawB = opt(a["base"]);
-  if (rawB !== undefined && !isAscii(rawB)) throw new Defer("non-ASCII --base");
   const base = rawB !== undefined ? rawB.toLowerCase() : undefined;
   const ch = e.chain;
   const rev: Rev =

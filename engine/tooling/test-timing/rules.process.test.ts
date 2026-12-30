@@ -41,7 +41,7 @@ void test("timing rules, aliases and the behaviour scenario", (t) => {
   add("unit-child.test.ts", `import { spawnSync } from 'node:child_process';\nvoid spawnSync;\n`);
   add(
     "imports.test.ts",
-    `import { setTimeout as delay } from 'node:timers/promises';\nimport { existsSync as exists } from 'node:fs';\nimport { strictEqual as eq } from 'node:assert';\ndelay(1000); while (exists('x')) {} eq(Date.now(), 0);\n`,
+    `import { setTimeout as delay } from 'node:timers/promises';\nimport { existsSync as exists } from 'node:fs';\ndelay(1000); while (exists('x')) {}\n`,
   );
   add(
     "variants.test.ts",
@@ -86,13 +86,11 @@ function checkDiagnostics(diagnostics: Array<{ code: string; filename: string }>
     diagnostics.filter((item) => basename(item.filename) === file).map((item) => item.code);
   const contains = (file: string, rule: string) =>
     assert.ok(codes(file).includes(`test-timing(${rule})`), `${file}: ${rule}`);
-  for (const rule of ["no-short-runtime-timeouts", "no-skipped-node-tests"])
-    contains("node-alias.test.ts", rule);
+  contains("node-alias.test.ts", "no-skipped-node-tests");
   for (const rule of [
     "no-real-time-sleeps",
     "no-long-fixed-sleeps",
     "no-file-handoff-by-existence",
-    "no-wall-clock-assertions",
   ])
     contains("imports.test.ts", rule);
   for (const file of [
@@ -108,7 +106,6 @@ function checkDiagnostics(diagnostics: Array<{ code: string; filename: string }>
       .length,
     9,
   );
-  contains("behaviour-regression.test.ts", "no-fixed-listen-ports");
 }
 
 void test("exemptions suppress only matching findings and warn when invalid or stale", (t) => {

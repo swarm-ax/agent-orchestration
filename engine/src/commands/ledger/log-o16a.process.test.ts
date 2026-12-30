@@ -222,6 +222,14 @@ const cases: Case[] = [
     [claimed("--defer-rows", "1")],
     { home: { "ledger.jsonl": note + start, "ledger.jsonl.write.lock.sqlite": "no database" } },
   ),
+  d("a surface rule refusal beside a tier only Python checks", [
+    rule("phases", {}, "--surface", "subagent", "--service-tier", "bogus"),
+  ]),
+  d(
+    "an unreadable --requested beside a local catalog without a model id",
+    [pick({}, ...requested("x"))],
+    { home: { "catalog.local.yaml": "models:\n  - family: missing-id\n" } },
+  ),
 ];
 
 await runCases(cases);

@@ -20,13 +20,14 @@ function canonical(
   unknown: boolean,
   catalog: string,
 ): string | undefined {
-  const parsed = parsePme(value, unknown);
-  if (parsed === undefined) return undefined;
-  const [provider, spelled, effort] = parsed;
+  // Python loads the catalogs before it reads the rung.
   const assets = resolve(env.cwd, env.assetsPath);
   if (catalog.split("/").includes("..")) deferNow("catalog path needs Python");
   const catalogPath = catalog === "" ? skillFile("catalog.yaml") : resolve(env.cwd, catalog);
   const resolved = resolver(loadCatalog(catalogPath, assets));
+  const parsed = parsePme(value, unknown);
+  if (parsed === undefined) return undefined;
+  const [provider, spelled, effort] = parsed;
   const [model] = resolved(spelled, false, true);
   const routed = spelled.includes("/") || spelled.includes(":");
   let name = routed || resolved(spelled, true, true)[0] !== undefined ? spelled : norm(spelled);
@@ -110,6 +111,9 @@ export function applySurfaceRule(flags: Flags, env: LedgerMutationEnv, event: st
   const surface = CONVERSATION.includes(rule) ? "conversation" : "subagent";
   const given = text(flags, "--surface");
   if (event !== "select" || (given !== "" && given !== surface)) {
+    // Python checks the tier first; only these two it always accepts.
+    if (!["", "default", "ultrafast"].includes(text(flags, "--service-tier")))
+      deferNow("service tier needs Python");
     stampOf(flags, env);
     refuse("use --surface-rule with a matching --surface on log --event select");
   }

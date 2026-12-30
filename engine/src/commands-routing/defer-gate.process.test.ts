@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { comparable, observe, tree } from "../slice-router/host-shape/tree.ts";
+import { requestDigest } from "./defer-gate-digest.ts";
 import {
   ASSETS,
   KNOWN,
@@ -25,6 +26,50 @@ import {
 } from "./defer-gate-fixture.process.test.ts";
 
 const FOLLOWUP_ASSETS = `${ASSETS}followups:\n  - kind: resume\n    ref: old-item\n    needs: provider:codex/T3\n    recorded_at: 2026-12-20T00:00:00+00:00\n`;
+
+void test("digest orders astral keys after BMP keys by Unicode code point", () => {
+  const assets = new Map([
+    [
+      "preferences",
+      new Map([
+        ["𐀀", "astral"],
+        ["", "bmp"],
+      ]),
+    ],
+  ]);
+  const python = spawnSync(
+    "python3",
+    [
+      "-c",
+      `import hashlib,json\nkeys = ${JSON.stringify("role complexity risk coordination available review_discovery implementer ui prefer_family fallback below_tier current phase ladder max_escalations fail_on_low exclude_provider exclude_model no_queue pool_busy pool_cap")}.split()\nx = {'assets': {'preferences': {'𐀀': 'astral', '': 'bmp'}}, 'models': None, 'request': dict.fromkeys(keys)}\nprint(hashlib.sha256(json.dumps(x, sort_keys=True, separators=(',', ':')).encode()).hexdigest())`,
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(python.status, 0, python.stderr);
+  assert.equal(requestDigest(new Map(), assets, new Map(), false), python.stdout.trim());
+});
+
+void test("digest orders astral keys after BMP keys by Unicode code point", () => {
+  const assets = new Map([
+    [
+      "preferences",
+      new Map([
+        ["𐀀", "astral"],
+        ["", "bmp"],
+      ]),
+    ],
+  ]);
+  const python = spawnSync(
+    "python3",
+    [
+      "-c",
+      `import hashlib,json\nkeys = ${JSON.stringify("role complexity risk coordination available review_discovery implementer ui prefer_family fallback below_tier current phase ladder max_escalations fail_on_low exclude_provider exclude_model no_queue pool_busy pool_cap")}.split()\nx = {'assets': {'preferences': {'𐀀': 'astral', '': 'bmp'}}, 'models': None, 'request': dict.fromkeys(keys)}\nprint(hashlib.sha256(json.dumps(x, sort_keys=True, separators=(',', ':')).encode()).hexdigest())`,
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(python.status, 0, python.stderr);
+  assert.equal(requestDigest(new Map(), assets, new Map(), false), python.stdout.trim());
+});
 
 const cases: (Case & { pythonExits?: readonly number[] })[] = [
   ...["codex=2", "fast=2", "CODEX=3"].map((busy) => ({
@@ -326,14 +371,9 @@ const cases: (Case & { pythonExits?: readonly number[] })[] = [
       ["2027-01-05T24:00:00Z", [0, 1]],
       ["2027-01-05T12:30:00+00:60", [0]],
       ["\uFEFF2027-01-05", [1]],
-      ["2027-02-29", [1]],
-      ["2027-04-31", [1]],
       ["20270105", [0]],
       ["2027-01-05T1230Z", [0]],
-      ["2027-01-05T12", [0]],
       ["2027-01-05T12:30:00,5Z", [0]],
-      ["2027-01-05T12:30Z", [0]],
-      ["2027-01-05T12:30:00", [0]],
     ] as const
   ).map(([after, pythonExits]) => ({
     name: `user-hold defers --after ${JSON.stringify(after)}`,
@@ -341,7 +381,20 @@ const cases: (Case & { pythonExits?: readonly number[] })[] = [
     defers: true,
     pythonExits,
   })),
-  ...["0096-02-29", "2024-02-29", "2027-01-05T00:00:00+00:00"].map((after) => ({
+  ...["2027-02-29", "2027-04-31"].map((after) => ({
+    name: `user-hold refuses --after ${after}`,
+    args: ["--ref", "PR-69", "--user-hold", "--needs", "T3", "--after", after],
+    compareFiles: true,
+    exit: 1,
+  })),
+  ...[
+    "0096-02-29",
+    "2024-02-29",
+    "2027-01-05T00:00:00+00:00",
+    "2027-01-05T12",
+    "2027-01-05T12:30Z",
+    "2027-01-05T12:30:00",
+  ].map((after) => ({
     name: `user-hold handles --after ${after}`,
     args: ["--ref", "PR-69", "--user-hold", "--needs", "T3", "--after", after],
     compareFiles: true,
@@ -800,7 +853,7 @@ for (const [label, ref, rows] of [
   });
 }
 
-await test("R2: defer --plan with missing ID and omitted selection flags defers instead of asking for flags", () => {
+await test("R2: defer --plan with missing ID and omitted selection flags reports the plan, not the flags", () => {
   const box = makeSandbox({ assets: ASSETS });
   try {
     const plansDir = join(dirname(box.assetsPath), "plans");
@@ -824,10 +877,12 @@ await test("R2: defer --plan with missing ID and omitted selection flags defers 
     );
     const args = ["--plan", "harvest", "--ref", "item-missing", "--now", NOW];
     const actual = runTs(box, args);
-    assert.equal(actual.kind, "defer", JSON.stringify(actual));
+    assert.equal(actual.kind, "handled", JSON.stringify(actual));
     const expected = runPy(box, args);
     assert.equal(expected.status, 1);
     assert.equal(expected.stdout.includes("no item item-missing"), true, expected.stdout);
+    assert.equal(actual.stdout, expected.stdout);
+    assert.equal(existsSync(box.ledgerPath), false);
   } finally {
     rmSync(box.base, { recursive: true, force: true });
   }
@@ -884,7 +939,7 @@ for (const [label, extra] of [
   ["--pool-cap 0", [...WORKER, "--available", KNOWN, "--pool-cap", "0"]],
   ["--available invalid-offer", [...WORKER, "--available", "invalid-offer"]],
 ] as const) {
-  await test(`R2: defer --plan with missing ID and ${label} defers with zero writes`, () => {
+  await test(`R2: defer --plan with missing ID and ${label} reports the plan with zero writes`, () => {
     const box = makeSandbox({ assets: ASSETS });
     try {
       const plansDir = join(dirname(box.assetsPath), "plans");
@@ -908,7 +963,8 @@ for (const [label, extra] of [
       );
       const args = ["--plan", "harvest", "--ref", "item-missing", ...extra, "--now", NOW];
       const actual = runTs(box, args);
-      assert.equal(actual.kind, "defer", JSON.stringify(actual));
+      assert.equal(actual.kind, "handled", JSON.stringify(actual));
+      assert.equal(actual.stdout, runPy(box, args).stdout);
       assert.equal(existsSync(box.ledgerPath), false);
       assert.equal(existsSync(`${box.ledgerPath}.gates.json`), false);
     } finally {

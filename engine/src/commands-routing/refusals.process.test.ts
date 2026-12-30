@@ -208,7 +208,6 @@ const deferred: Case[] = [
   quiet("a manual reset", "manual_reset: true"),
   quiet("a bad effort", "efforts: [huge]"),
   dfr("a pool busy quota group", [...verdict, "--pool-busy", "codex/g=1,zz=1"]),
-  dfr("an empty pool flag", [...verdict, "--pool-busy="]),
   esc("a rung is a decision", { more: worker }),
   esc("an equivalent spelling is offered", { current: "codex/GPT-6.2 Sol@high", more: worker }),
   esc("reviewer decision", reviewer),
@@ -249,7 +248,7 @@ deferred.push(
   }),
 );
 
-// A choice too unlike every valid one gets no hint; `repr` and close choices are Python's.
+// Ordinary invalid choices match Python's diagnostic exactly.
 const bare = "--ref=https://github.com/example/example/pull/42";
 const bad = (name: string, ...args: string[]): Case =>
   sel(name, ["--available", known, ...args], {});
@@ -265,8 +264,6 @@ handled.push(
 deferred.push(
   // `defer` reads the ref, so any URL still goes to Python there.
   dfr("a bare URL", [bare, "--pool-busy"]),
-  { ...bad("a hinted choice", "--complexity", "harder"), python: "did you mean" },
-  { ...bad("a quoted choice", "--complexity", "it's"), python: "invalid choice" },
   { ...bad("a user in a URL", "--complexity=medium", "--ref=https://u@github.com/a/b/pull/1") },
   { ...bad("a fragment in a URL", "--complexity=medium", `${bare}/files#x`) },
 );

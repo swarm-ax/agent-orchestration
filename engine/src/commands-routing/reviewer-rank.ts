@@ -12,8 +12,8 @@ import {
   catalogSkip,
   COSTS,
   dispatchRef,
-  EFFORTS,
   POLICIES,
+  precedence,
   quota,
   type Context,
   type Row,
@@ -21,7 +21,7 @@ import {
 } from "./rank.ts";
 import { sameFamily, stageOf, supersede } from "./reviewer-identity.ts";
 export { sameFamily };
-import { nextReset, pacing, partitions } from "./reviewer-pacing.ts";
+import { pacing, partitions } from "./reviewer-pacing.ts";
 import { requireDefaults, scores, spendsSpare, viewed, type View } from "./reviewer-view.ts";
 import type { SelectHost } from "./select-host.ts";
 import { deferNow } from "./types.ts";
@@ -126,28 +126,6 @@ function exclude(scan: Scanned, category: string, offer: Excluded): void {
   const id = (typeof named === "string" ? named : provider).toLowerCase();
   const seen = scan.excluded.get(category) ?? new Set<string>();
   scan.excluded.set(category, seen.add(JSON.stringify([id, group])));
-}
-
-type Sorted = {
-  group: YamlMap | undefined;
-  policy: string;
-  state: string;
-  nearFloor: boolean;
-  cost: number;
-  best: { effort: string; score: number };
-};
-
-/** `_precedence_key` with no adjustment, which only calibration or `quota.pacing: on` adds. */
-function precedence(context: Context, found: Model, pool: YamlMap, offer: Sorted): number[] {
-  const { group, policy, state, nearFloor, cost, best } = offer;
-  const low = state === "low" && context.paced && pool.get("manual_reset") !== true;
-  const weak = context.paced && (found.get("confidence") === "low" || nearFloor);
-  const ending = models.modelPolicy(pool, "", undefined, group, context.avoid) === "ending";
-  // ui, family, low quota, weak, policy, evidence, expiring, cost, effort, reset, superseded, score.
-  const key = [0, 0, Number(low), Number(weak), POLICIES.indexOf(policy), 0, 1, cost];
-  key.push(EFFORTS.indexOf(best.effort), nextReset(pool, group, ending, context.now), 0);
-  key.push(best.score);
-  return key;
 }
 
 type Eligible = NonNullable<ReturnType<typeof quota>> & {

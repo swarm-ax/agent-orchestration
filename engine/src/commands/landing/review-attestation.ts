@@ -2,7 +2,6 @@
 import * as sel from "../../reviewer-selection/entry.ts";
 import { parsePme } from "../review/ledger-fields.ts";
 import { isMap, truthy, type Row } from "../review/projection.ts";
-import { Defer, isAscii } from "../review/report-text.ts";
 import { sameRun, shown } from "../review/resolutions.ts";
 import * as rm from "../review/review-models.ts";
 import { need, pyEquals } from "../review/values.ts";
@@ -43,9 +42,7 @@ export function reviewEffective(att: Row, cat: Cat): Eff {
   return p === undefined || m === undefined ? null : [p[0], m];
 }
 export function statusDigest(review: Row, correction: unknown): string {
-  if (Object.hasOwn(review, "__proto__")) throw new Defer("__proto__ key");
-  const fields: Record<string, unknown> = {};
-  for (const k of Object.keys(review)) if (!SKIP.has(k)) fields[k] = review[k];
+  const fields = Object.fromEntries(Object.entries(review).filter(([k]) => !SKIP.has(k)));
   return fingerprint({ review: fields, correction } as Parameters<typeof fingerprint>[0]);
 }
 export function validStatus(ev: Row, r: Row, head: string, corr: unknown): boolean {
@@ -73,7 +70,6 @@ function evHeaderOk(t: Target, p: AP, ref: unknown): boolean {
   const [ev, rev, head, , item] = t;
   const okT = (item === null && !Object.hasOwn(ev, "target")) || pyEquals(ev.target ?? null, ref);
   if (!okT) return false;
-  if (typeof ev.head === "string" && !isAscii(ev.head)) throw new Defer("non-ASCII head");
   const hOk = typeof ev.head === "string" && ev.head.toLowerCase() === head;
   const rOk = (truthy(rev.base) || pyEquals(rev.head ?? null, head)) && hOk;
   const sOk = pyEquals(ev.signal ?? null, p.signal) && sameRun(rev.run_id, ev.run_id);
