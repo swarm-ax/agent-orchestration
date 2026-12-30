@@ -20,6 +20,8 @@ import {
 } from "./router.ts";
 import type { WireOptions } from "./wire.ts";
 
+export { usageBeforeConfig } from "../commands/shared/usage-order.ts";
+
 /** Like the standalone help texts, this consults no settings or host state. */
 export const helpWithoutPython = (argv: readonly string[]): string | undefined =>
   canonicalHelp(argv[0] ?? "", argv.slice(1));

@@ -132,7 +132,7 @@ function validScale(value: YamlValue | undefined): boolean {
 }
 
 /** `_severity_text`'s lines: the active scale, the harness overlay included. */
-function scaleLines(assets: YamlMap, env: SelectionEnv): string[] {
+export function scaleLines(assets: YamlMap, env: SelectionEnv): string[] {
   const { overlay, view } = harnessView(assets, env);
   const scoped = overlay.get("severity_scale") ?? null;
   const value =
@@ -140,6 +140,10 @@ function scaleLines(assets: YamlMap, env: SelectionEnv): string[] {
   const scale = validScale(value) ? (value as YamlMap) : SCALE;
   return [...SCALE.keys()].map((level) => `${level}: ${scale.get(level) as string}`);
 }
+
+export const DEFAULT_SEVERITY_LINES: readonly string[] = [...SCALE.keys()].map(
+  (level) => `${level}: ${SCALE.get(level) as string}`,
+);
 
 /** `scaleLines` for a caller that parsed the assets itself from `text`. */
 export function severityText(assets: YamlMap, text: string, env: SelectionEnv): string[] {

@@ -32,6 +32,7 @@ import {
   optedIn,
   readFile,
   routeContext,
+  usageBeforeConfig,
   wireAssets,
 } from "./wire-assets.ts";
 import { resetWrite, writeGuard } from "./wrote.ts";
@@ -401,7 +402,14 @@ async function withoutPython(argv: readonly string[], options: WireOptions): Pro
     return 0;
   }
   const path = knownAssetsPath(env);
-  const loaded = wireAssets(path, options.read ?? readFile);
+  const read = options.read ?? readFile;
+  const pre = usageBeforeConfig(argv[0] ?? "", argv.slice(1), env, cwd, path ?? "", read);
+  if (pre?.status === "handled") {
+    write(options.stdout, process.stdout, pre.stdout);
+    write(options.stderr, process.stderr, pre.stderr);
+    return pre.exitCode;
+  }
+  const loaded = wireAssets(path, read);
   if ("error" in loaded) return refuse(options, loaded.error);
   const route = routeContext(loaded.assets, env, options);
   const chosen = routeCommand(argv[0] ?? "", route);
