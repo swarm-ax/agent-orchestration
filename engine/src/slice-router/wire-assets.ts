@@ -20,6 +20,7 @@ import {
 } from "./router.ts";
 import type { WireOptions } from "./wire.ts";
 
+export type { ReadBytes } from "../core/entry.ts";
 export { usageBeforeConfig } from "../commands/shared/usage-order.ts";
 
 /** Like the standalone help texts, this consults no settings or host state. */

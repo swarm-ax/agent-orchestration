@@ -143,8 +143,8 @@ for (const command of commands) {
       ...(command === "log" || command === "retro-check" ? [] : [["--help", "--full"]]),
       ...(command === "item" || command === "retro-check" ? [] : [["--help", "extra"]]),
       ...(command === "retro-check" ? [] : [["--help", "--help"]]),
-      ...(command === "select" ? [] : [["--he"]]),
-      ["--help=1"],
+      ...(command === "select" || command === "retro-check" ? [] : [["--he"]]),
+      ...(command === "retro-check" ? [] : [["--help=1"]]),
     ])
       assert.equal(engine(command, argv).status, "defer", argv.join(" "));
   });

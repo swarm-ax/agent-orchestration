@@ -124,6 +124,24 @@ await test("usage errors win over invalid assets; valid usage still surfaces con
     const env = { HOME: home, AGENT_ORCHESTRATION_ASSETS: assets };
     const cases: string[][] = [
       ["log", "--event", "bogus"],
+      ["log", "--eve", "bogus"],
+      ["log", "--rol", "bogus"],
+      ["log", "--r=x"],
+      ["log", "--bogus", "--refx=x"],
+      ["log", "--unknown=1", "--event", "bogus"],
+      ["log", "-h=1"],
+      ["--harness", "t3", "log", "--event", "bogus"],
+      ["failure", "boom", "--ref", "x", "--bogus"],
+      ["failure", "boom", "--ref", "x", "--repo"],
+      ["failure", "boom", "--rol", "bogus", "--ref", "x"],
+      ["failure", "boom", "--re", "x"],
+      ["failure", "--bogus"],
+      ["retro-check", "--repo", "r", "--bogus"],
+      ["retro-check", "--he"],
+      ["retro-check", "--repo", "r", "--catalog", "x"],
+      ["retro-check", "--repo", "r", "--r", "x"],
+      ["retro-check", "--repo", "r", "--paths", "--", "x"],
+      ["retro-check", "--repo", "r", "--severity", "P"],
       ["log", "--ui=true"],
       ["log", "--findings", "abc"],
       ["log", "--issue", "#1", "--unlinked"],
@@ -144,8 +162,31 @@ await test("usage errors win over invalid assets; valid usage still surfaces con
       assert.equal(ts.exitCode, 2, `ts ${args.join(" ")}: ${ts.stderr}`);
       assert.equal(ts.stderr, py.stderr, `mismatch on ${args.join(" ")}`);
     }
+    const pyHelp = runPython(["retro-check", "--hel"], env);
+    const tsHelp = await runNoPython(["retro-check", "--hel"], env, home);
+    assert.equal(pyHelp.status, 0, pyHelp.stderr);
+    assert.equal(tsHelp.exitCode, 0, tsHelp.stderr);
+    assert.ok(tsHelp.stdout.includes("usage: orch.py retro-check"));
+    for (const args of [
+      ["log", "--assets=", "--bogus"],
+      ["failure", "boom", "--ref", "x", "--ledger", "", "--bogus"],
+    ]) {
+      const py = runPython(args, env);
+      const ts = await runNoPython(args, env, home);
+      assert.equal(py.status, 1);
+      assert.equal(ts.exitCode, py.status);
+      assert.equal(ts.stdout, py.stdout);
+      assert.equal(ts.stderr, py.stderr);
+    }
     for (const valid of [
-      ["log", "--repo", "r", "--event", "select"],
+      ["log", "--repo", "r", "--eve", "select"],
+      ["log", "--note", "- did a thing"],
+      ["log", "--note", "--not-an-option with spaces"],
+      ["log", "--findings", " ١_٢"],
+      ["failure", "boom", "--ref", "- item one"],
+      ["failure", "boom", "--ref", "x", "--select", "--available a:b --risk low"],
+      ["retro-check", "--repo", "r", "--owner-approved", "- yes ok"],
+      ["retro-check", "--repo", "r", "--signature", "- k: s: r"],
       ["failure", "boom", "--ref", "x"],
       ["retro-check", "--repo", "r"],
       ["retro-check", "--repo", "r", "--paths", "a", "b"],

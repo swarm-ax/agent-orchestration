@@ -1,5 +1,7 @@
 import { pyRepr } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { skillFile } from "../../skill-dir.ts";
+import { shellQuote } from "../../supervision/text.ts";
 import { deferNow, finish, handled } from "./result.ts";
 
 export type Spec = {
@@ -31,10 +33,12 @@ export type ArgparseSpec = Spec & {
   variadic?: readonly string[];
   aliases?: Readonly<Record<string, string>>;
   complete?: boolean;
+  options?: readonly string[];
+  visible?: readonly string[];
+  paths?: readonly string[];
   positionals?: readonly string[];
   onChoiceError?: (name: string, value: string, choices: readonly string[]) => string | undefined;
   deferCloseChoice?: boolean;
-  suggestCloseChoice?: boolean;
 };
 
 export type Flags = ReadonlyMap<string, string | true>;
@@ -53,8 +57,8 @@ export const usageError = (command: string, tail: string, problem: string): stri
   `usage: orch.py ${command} [options]${tail}\norch.py ${command}: error: ${problem}\n`;
 
 const NEG_NUM_RE = pythonRegex(String.raw`^-\.?\d`);
-const PY_INT_RE = pythonRegex(String.raw`^[ \t\n\v\f\r]*[+-]?[0-9](?:_?[0-9])*[ \t\n\v\f\r]*\Z`);
-const isOptionLike = (t: string): boolean => t.startsWith("-") && t !== "-" && !NEG_NUM_RE.test(t);
+const PY_INT_RE = pythonRegex(String.raw`^\p{White_Space}*[+-]?\d(?:_?\d)*\p{White_Space}*\Z`);
+const BLANK_RE = pythonRegex(String.raw`^\s*\Z`);
 const isValue = (s: Spec, n: string, v: string | undefined): v is string =>
   v !== undefined && (!v.startsWith("-") || (v === "-" && (s.dash?.includes(n) ?? false)));
 
@@ -85,8 +89,7 @@ export function closestMatch(
   cutoff = 0.6,
   requireUnique = false,
 ): string | undefined {
-  if (word.length >= 200 || choices.some((c) => c.length >= 200))
-    deferNow("value too long to match");
+  if (word.length >= 200) deferNow("value too long to match");
   let found: [number, string] | undefined;
   let tied = false;
   for (const choice of choices) {
@@ -213,24 +216,69 @@ const err = (spec: ArgparseSpec, problem: string): never =>
     ),
   );
 
-function resolveFlag(spec: ArgparseSpec, name: string, all: readonly string[]): string {
-  if (all.includes(name)) return name;
-  if (spec.complete === true && name.startsWith("--") && name.length >= 3) {
-    const matches = all.filter((flag) => flag.startsWith(name));
-    if (matches.length === 1 && matches[0] !== undefined) return matches[0];
-    if (matches.length > 1)
-      err(spec, `ambiguous option: ${name} could match ${matches.join(", ")}`);
+const flagName = (token: string): string => token.split("=", 1)[0] ?? "";
+
+function optionMatches(spec: ArgparseSpec, token: string, all: readonly string[]): string[] {
+  const name = flagName(token);
+  if (all.includes(name)) return [name];
+  if (token.startsWith("-h")) return ["-h"];
+  if (spec.complete !== true || !token.startsWith("--") || token === "--") return [];
+  const matches = all.filter((flag) => flag.startsWith(name));
+  return matches.length > 1 && spec.aliases?.["--repo-dir"] === "--repo"
+    ? matches.filter((flag) => flag !== "--repo-dir")
+    : matches;
+}
+
+function isOptionLike(token: string, matches: readonly string[]): boolean {
+  return (
+    matches.length > 0 ||
+    token === "--" ||
+    (token.startsWith("-") && token !== "-" && !NEG_NUM_RE.test(token) && !token.includes(" "))
+  );
+}
+
+const actionLabel = (spec: ArgparseSpec, flag: string): string =>
+  flag === "--help" || flag === "-h"
+    ? "-h/--help"
+    : flag === "--repo" && spec.aliases?.["--repo-dir"] === "--repo"
+      ? "--repo/--repo-dir"
+      : flag;
+
+function helpExample(spec: ArgparseSpec): string {
+  return `python3 ${shellQuote(skillFile("scripts/orch.py"))} ${spec.command} --help`;
+}
+
+function unknownProblem(spec: ArgparseSpec, extras: readonly string[]): string {
+  const hints = new Set<string>();
+  for (const token of extras) {
+    const flag = flagName(token);
+    if (spec.visible === undefined || !flag.startsWith("--") || flag === "--") continue;
+    const match = flag.length < 200 ? closestMatch(flag, spec.visible, 0.8) : undefined;
+    hints.add(
+      match === undefined
+        ? `see ${helpExample(spec)} for supported flags`
+        : `unknown flag ${pyRepr(flag)}; did you mean ${pyRepr(match)}?`,
+    );
   }
-  if (spec.complete !== true) deferNow("flag needs argparse");
-  return err(spec, `unrecognized arguments: ${name}`);
+  return [`unrecognized arguments: ${extras.join(" ")}`, ...hints].join("\n");
+}
+
+function checkPath(spec: ArgparseSpec, flag: string, value: string): void {
+  if (spec.paths?.includes(flag) === true && BLANK_RE.test(value))
+    finish(
+      handled(1, [
+        `error: ${flag} requires a non-empty path`,
+        `error: 1 problem(s); action: supply a non-empty path to ${flag}; see ${helpExample(spec)}`,
+      ]),
+    );
 }
 
 function checkChoice(spec: ArgparseSpec, flag: string, value: string): void {
   const choices = spec.valued[flag] ?? null;
   if (choices === null || choices.includes(value)) return;
   let hint = "";
-  if (spec.deferCloseChoice === true || spec.suggestCloseChoice === true) {
-    const close = closestMatch(value, choices);
+  if (spec.complete === true) {
+    const close = value.length < 200 ? closestMatch(value, choices, 0.6, true) : undefined;
     if (close !== undefined) {
       if (spec.deferCloseChoice === true)
         deferNow("argparse suggests a command with the script path");
@@ -246,98 +294,136 @@ function checkChoice(spec: ArgparseSpec, flag: string, value: string): void {
 
 type ParseState = {
   flags: Map<string, string | true>;
-  seen: Map<string, string>;
   positionals: string[];
+  extras: string[];
 };
+type Token = { text: string; matches: string[]; optional: boolean };
 
-function markExclusive(
-  spec: ArgparseSpec,
-  seen: Map<string, string>,
-  dest: string,
-  used: string,
-): void {
+function markExclusive(spec: ArgparseSpec, flags: Flags, dest: string, used: string): void {
   for (const group of spec.exclusive ?? []) {
     if (!group.includes(dest)) continue;
     for (const other of group)
-      if (other !== dest && seen.has(other))
-        err(spec, `argument ${used}: not allowed with argument ${seen.get(other)}`);
+      if (other !== dest && flags.has(other))
+        err(spec, `argument ${used}: not allowed with argument ${actionLabel(spec, other)}`);
   }
-  if (!seen.has(dest)) seen.set(dest, used);
-}
-
-function consumeValued(
-  spec: ArgparseSpec,
-  resolved: string,
-  dest: string,
-  argv: readonly string[],
-  at: number,
-  inline: string | undefined,
-  state: ParseState,
-): number {
-  const raw = inline ?? argv[at + 1];
-  if (raw === undefined || (inline === undefined && isOptionLike(raw)))
-    return err(spec, `argument ${resolved}: expected one argument`);
-  if (spec.ints?.includes(resolved) === true && !PY_INT_RE.test(raw))
-    err(spec, `argument ${resolved}: invalid int value: ${pyRepr(raw)}`);
-  checkChoice(spec, resolved, raw);
-  markExclusive(spec, state.seen, dest, resolved);
-  state.flags.set(dest, raw);
-  return inline === undefined ? at + 1 : at;
 }
 
 function consumeOption(
   spec: ArgparseSpec,
-  all: readonly string[],
-  argv: readonly string[],
+  { text, matches }: Token,
+  tokens: readonly Token[],
   at: number,
   state: ParseState,
 ): number {
-  const token = argv[at] ?? "";
-  const cut = token.indexOf("=");
-  const resolved = resolveFlag(spec, cut < 0 ? token : token.slice(0, cut), all);
-  const dest = spec.aliases?.[resolved] ?? resolved;
-  const inline = cut < 0 ? undefined : token.slice(cut + 1);
-  if (spec.switches.includes(resolved)) {
-    if (inline !== undefined)
-      err(spec, `argument ${resolved}: ignored explicit argument ${pyRepr(inline)}`);
-    markExclusive(spec, state.seen, dest, resolved);
-    state.flags.set(dest, true);
+  if (matches.length > 1) err(spec, `ambiguous option: ${text} could match ${matches.join(", ")}`);
+  const resolved = matches[0];
+  if (resolved === undefined) {
+    state.extras.push(text);
     return at;
   }
-  if (spec.variadic?.includes(resolved) !== true)
-    return consumeValued(spec, resolved, dest, argv, at, inline, state);
-  markExclusive(spec, state.seen, dest, resolved);
-  let next = at;
-  if (inline === undefined)
-    while (next + 1 < argv.length && !isOptionLike(argv[next + 1] ?? "")) next++;
-  state.flags.set(dest, "");
-  return next;
+  const dest = spec.aliases?.[resolved] ?? resolved;
+  const label = actionLabel(spec, resolved);
+  const cut = text.indexOf("=");
+  const inline =
+    cut < 0 || (resolved === "-h" && !text.startsWith("-h=")) ? undefined : text.slice(cut + 1);
+  const { value, end } = optionValue(spec, resolved, tokens, at, inline);
+  markExclusive(spec, state.flags, dest, label);
+  state.flags.set(dest, value);
+  return end;
 }
 
-/** Python `argparse` reader for full specs: aliases, `nargs="*"`, `--`, `-`, `-\.?\d`, repeats. */
+function optionValue(
+  spec: ArgparseSpec,
+  flag: string,
+  tokens: readonly Token[],
+  at: number,
+  inline: string | undefined,
+): { value: string | true; end: number } {
+  const label = actionLabel(spec, flag);
+  if (label === "-h/--help" || spec.switches.includes(flag)) {
+    if (inline !== undefined)
+      err(spec, `argument ${label}: ignored explicit argument ${pyRepr(inline)}`);
+    return { value: true, end: at };
+  }
+  if (spec.variadic?.includes(flag) === true) {
+    let end = at;
+    if (inline !== undefined) checkPath(spec, flag, inline);
+    else
+      for (const token of tokens.slice(at + 1)) {
+        if (token.optional) break;
+        checkPath(spec, flag, token.text);
+        end++;
+      }
+    return { value: "", end };
+  }
+  const next = tokens[at + 1];
+  const raw = inline ?? (next?.optional === false ? next.text : undefined);
+  if (raw === undefined) return err(spec, `argument ${label}: expected one argument`);
+  checkPath(spec, flag, raw);
+  if (spec.ints?.includes(flag) === true && !PY_INT_RE.test(raw))
+    err(spec, `argument ${label}: invalid int value: ${pyRepr(raw)}`);
+  checkChoice(spec, flag, raw);
+  return { value: raw, end: inline === undefined ? at + 1 : at };
+}
+
 export function parseArgparse(
   spec: ArgparseSpec,
   argv: readonly string[],
 ): { flags: Map<string, string | true>; positionals: string[]; help: boolean } {
-  const all = [...Object.keys(spec.valued), ...spec.switches, ...(spec.variadic ?? [])];
-  const state: ParseState = { flags: new Map(), seen: new Map(), positionals: [] };
-  let [help, ended] = [false, false];
-  for (let at = 0; at < argv.length; at++) {
-    const token = argv[at] ?? "";
-    if (!ended && token === "--") ended = true;
-    else if (!ended && (token === "-h" || token === "--help")) {
-      help = true;
-      break;
-    } else if (ended || !isOptionLike(token)) state.positionals.push(token);
-    else at = consumeOption(spec, all, argv, at, state);
+  const all = spec.options ?? [
+    "-h",
+    "--help",
+    ...Object.keys(spec.valued),
+    ...spec.switches,
+    ...(spec.variadic ?? []),
+  ];
+  const tokens = argv.map((text) => {
+    const matches = optionMatches(spec, text, all);
+    return { text, matches, optional: isOptionLike(text, matches) };
+  });
+  const state: ParseState = { flags: new Map(), positionals: [], extras: [] };
+  let ended = false;
+  const slots = spec.positionals?.length ?? 0;
+  for (let at = 0; at < tokens.length; at++) {
+    const token = tokens[at];
+    if (token === undefined) break;
+    if (!ended && token.text === "--") {
+      ended = true;
+      if (state.positionals.length >= slots || at + 1 === tokens.length) state.extras.push("--");
+    } else if (!ended && token.optional) {
+      at = consumeOption(spec, token, tokens, at, state);
+      if (state.flags.has("--help") || state.flags.has("-h"))
+        return { flags: state.flags, positionals: state.positionals, help: true };
+    } else if (state.positionals.length < slots || spec.complete !== true)
+      state.positionals.push(token.text);
+    else state.extras.push(token.text);
   }
-  if (!help) {
-    const missing = [
-      ...(spec.positionals ?? []).slice(state.positionals.length),
-      ...spec.required.filter((name) => !state.flags.has(spec.aliases?.[name] ?? name)),
-    ];
-    if (missing.length > 0)
-      err(spec, `the following arguments are required: ${missing.join(", ")}`);
+  checkArgparsePresence(spec, argv, tokens, state);
+  return { flags: state.flags, positionals: state.positionals, help: false };
+}
+
+function checkArgparsePresence(
+  spec: ArgparseSpec,
+  argv: readonly string[],
+  tokens: readonly Token[],
+  state: ParseState,
+): void {
+  const missing = [
+    ...(spec.positionals ?? []).slice(state.positionals.length),
+    ...spec.required.filter((name) => !state.flags.has(spec.aliases?.[name] ?? name)),
+  ];
+  if (missing.length > 0) {
+    const stop = argv.indexOf("--");
+    const unknown = tokens
+      .slice(0, stop < 0 ? tokens.length : stop)
+      .filter(({ text, matches }) => text.startsWith("--") && matches.length === 0)
+      .map(({ text }) => text);
+    const detail = unknown.length === 0 ? "" : `\n${unknownProblem(spec, unknown)}`;
+    err(spec, `the following arguments are required: ${missing.join(", ")}${detail}`);
   }
-  return { flags: state.flags, positionals: state.positionals, help };
+  if (spec.complete === true && state.extras.length > 0) {
+    const problem = unknownProblem(spec, state.extras);
+    if (spec.visible === undefined) err(spec, problem);
+    finish(handled(2, [], `usage: orch.py [-h] <command> ...\norch.py: error: ${problem}\n`));
+  }
 }
