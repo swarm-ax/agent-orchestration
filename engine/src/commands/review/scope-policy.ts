@@ -52,8 +52,9 @@ function fieldWarnings(field: string, raw: string): string[] {
   const value = object(raw, field === "Retro");
   if (value === undefined) return [];
   const paths = unknownKeys(value, PROCESS_MAPS[field] ?? "");
-  for (const [option, item] of value)
+  value.forEach((item, option) => {
     if (isDict(item)) paths.push(...nestedKeys(field, option, item));
+  });
   return paths.sort(comparePath).map((path) => `${field}.${path.join(".")}`);
 }
 
