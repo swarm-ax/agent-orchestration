@@ -19,6 +19,7 @@ import test from "node:test";
 import { LEDGER_LOCK } from "../commands/ledger/store.ts";
 import { holdLockDb } from "../commands/shared/lock-db.ts";
 import { runLedgerCommand } from "./entry.ts";
+import { assertNativeRefusal } from "./report-refusal-harness.test.ts";
 
 const orch = new URL("../../../skills/agent-orchestration/scripts/orch.py", import.meta.url);
 const NOW = ["--now", "2026-01-02T12:00:00Z"];
@@ -279,7 +280,7 @@ function tree(dir: string): string[] {
     .sort();
 }
 
-function check(args: string[], setup: Setup, answers: boolean): void {
+function check(args: string[], setup: Setup, answers: boolean, refuses = false): void {
   const box = mkdtempSync(join(tmpdir(), "ledger-check-r1-"));
   try {
     const home = join(box, "home");
@@ -304,7 +305,8 @@ function check(args: string[], setup: Setup, answers: boolean): void {
     const actual = runLedgerCommand("ledger-check", args, { cwd: work, assetsPath, env });
     assert.deepEqual(tree(box), before, "the port must never write");
     assert.deepEqual(times(box), stamps, "the port must not touch a file or folder");
-    assert.equal(actual.status, answers ? "handled" : "defer", JSON.stringify(actual));
+    if (refuses) assertNativeRefusal(actual);
+    else assert.equal(actual.status, answers ? "handled" : "defer", JSON.stringify(actual));
     if (!answers || actual.status !== "handled") return;
     const python = spawnSync("python3", ["-I", "-B", orch.pathname, "ledger-check", ...args], {
       cwd: work,
@@ -323,5 +325,12 @@ function check(args: string[], setup: Setup, answers: boolean): void {
 
 for (const [name, args, setup] of handled)
   await test(`ledger-check r1 answers: ${name}`, () => check(args, setup, true));
-for (const [name, args, setup] of deferred)
-  await test(`ledger-check r1 defers: ${name}`, () => check(args, setup, false));
+for (const [name, args, setup] of deferred) {
+  const refuses = [
+    "F5 snapshot invalid UTF-8",
+    "F5 snapshot NaN constant",
+    "F5 snapshot owner_thread list",
+  ].includes(name);
+  await test(`ledger-check r1 ${refuses ? "refuses" : "defers"}: ${name}`, () =>
+    check(args, setup, false, refuses));
+}

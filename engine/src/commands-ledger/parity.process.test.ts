@@ -7,6 +7,7 @@ import test from "node:test";
 
 import { guardDefer } from "../../tooling/parity/write-guard.ts";
 import { LEDGER_COMMANDS, runLedgerCommand } from "./entry.ts";
+import { assertNativeRefusal } from "./report-refusal-harness.test.ts";
 
 // Differential parity: every case runs the real orch.py in a throwaway HOME and the TS port on the
 // same files. `handled` cases must match stdout, stderr and exit code byte for byte and leave the
@@ -33,6 +34,7 @@ type Case = {
   /** Run inside this repository's checkout instead of the empty working directory. */
   inRepo?: boolean;
   defers?: boolean;
+  refuses?: boolean;
 };
 
 const c = (name: string, args: string[], extra: Partial<Case> = {}): Case => ({
@@ -41,6 +43,7 @@ const c = (name: string, args: string[], extra: Partial<Case> = {}): Case => ({
   ...extra,
 });
 const later = { defers: true };
+const nativeRefusal = { refuses: true };
 const known = ["handback", "--ref", "X"];
 const cases: Case[] = [
   // history
@@ -122,9 +125,9 @@ const cases: Case[] = [
   c("needs event and kind", ["report"]),
   c("needs kind", ["report", "--event", "e"]),
   c("needs event", ["report", "--kind", "update"]),
-  c("records", ["report", "--event", "e", "--kind", "update", "--repo-dir", "."], later),
-  c("bad kind has a hint", ["report", "--event", "e", "--kind", "updat"], later),
-  c("needs event with an unknown flag", ["report", "--kind", "ack", "--oops"], later),
+  c("records", ["report", "--event", "e", "--kind", "update", "--repo-dir", "."], nativeRefusal),
+  c("bad kind has a hint", ["report", "--event", "e", "--kind", "updat"], nativeRefusal),
+  c("needs event with an unknown flag", ["report", "--kind", "ack", "--oops"], nativeRefusal),
   // handback
   c("needs ref", ["handback"]),
   c("needs ref beside query", ["handback", "--query", "errors"]),
@@ -175,9 +178,9 @@ const cases: Case[] = [
   c("existing rollout", ["digest", "--from", "codex", "--input", "r.jsonl"], {
     files: { "r.jsonl": "{}\n" },
   }),
-  c("default state db", ["digest", "--from", "t3", "--run-id", "R"], later),
-  c("tilde rollout", ["digest", "--from", "codex", "--input", "~/r.jsonl"], later),
-  c("bad source has a hint", ["digest", "--from", "codx", "--input", "x"], later),
+  c("default state db", ["digest", "--from", "t3", "--run-id", "R"], nativeRefusal),
+  c("tilde rollout", ["digest", "--from", "codex", "--input", "~/r.jsonl"], nativeRefusal),
+  c("bad source has a hint", ["digest", "--from", "codx", "--input", "x"], nativeRefusal),
   // unknown
   c("unknown command", ["plan"], later),
 ];
@@ -209,7 +212,11 @@ const unusable: Array<[string, string[], Partial<Case>]> = [
     { links: { work: dangling("dead") } },
   ],
 ];
-for (const [what, args, extra] of unusable) cases.push(c(what, args, { ...extra, defers: true }));
+for (const [what, args, extra] of unusable) {
+  const expected =
+    args[0] === "history" || args[0] === "log" || what === "dangling plans" ? later : nativeRefusal;
+  cases.push(c(what, args, { ...extra, ...expected }));
+}
 
 function listing(dir: string): string[] {
   return readdirSync(dir, { recursive: true }).map(String).sort();
@@ -254,6 +261,10 @@ for (const spec of cases) {
       const [command = "", ...argv] = spec.args;
       const actual = guardDefer(spec.args, () => runLedgerCommand(command, argv, env));
       assert.deepEqual(watched(), before, "the port must never write");
+      if (spec.refuses === true) {
+        assertNativeRefusal(actual);
+        return;
+      }
       if (spec.defers === true) {
         assert.equal(actual.status, "defer", JSON.stringify(actual));
         return;

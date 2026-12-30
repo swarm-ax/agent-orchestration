@@ -15,6 +15,33 @@ const ACTIONS = {
     "check the event ID, checkout and ledger access, then rerun report --help for supported options",
 };
 
+// Shared readers also guard valid settings and records that only the compatibility path reads.
+const COMPATIBILITY = new Set([
+  "--now needs argparse",
+  "alias repo key needs Python",
+  "daily thresholds need Python",
+  "harness overlays need Python",
+  "harness preferences need Python",
+  "label truncation needs Python",
+  "large receipt TTL needs Python",
+  "ledger needs rotation",
+  "ledger path needs Python",
+  "ledger.layout needs Python",
+  "ledger.rotate_bytes needs Python",
+  "non-ASCII printable",
+  "non-ASCII signal",
+  "plans or ledger present",
+  "provider validation may warn",
+  "receipt TTL needs Python",
+  "repository name needs Python",
+  "rotated ledger segments",
+  "row stamp needs Python",
+  "snapshot plan label",
+  "snapshot repo needs Python",
+  "split or ordered ledger",
+  "time zone needs Python",
+]);
+
 class LedgerInputError extends Error {
   readonly action: string | undefined;
 
@@ -55,9 +82,18 @@ export function answerLedger(
     }
   }, "the ledger operation could not be completed");
   const { refusal, featureGap } = caught;
-  if (refusal === undefined && (result.status !== "defer" || featureGap)) return result;
+  if (result.status !== "defer" && refusal === undefined) return result;
   const blocked = writeGuard([command, ...argv]);
   if (blocked !== undefined && blocked !== before) return handled(1, [], blocked);
+  if (result.status === "defer") {
+    const keyed =
+      result.reason === "flag needs argparse" &&
+      argv.some((arg) => arg === "--idempotency-key" || arg.startsWith("--idempotency-key="));
+    const unicodeArg =
+      (result.reason === "flag value needs argparse" || result.reason === "non-ASCII argument") &&
+      argv.some((arg) => Array.from(arg).some((char) => char.charCodeAt(0) > 0x9f));
+    if (featureGap || keyed || unicodeArg || COMPATIBILITY.has(result.reason)) return result;
+  }
   const message = refusal?.message ?? (result.status === "defer" ? result.reason : command);
   const reason = message
     .replaceAll("\r", " ")

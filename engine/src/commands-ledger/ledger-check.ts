@@ -61,11 +61,11 @@ function auditedFolder(
   let repo: string | undefined;
   if (repoArg !== "") {
     if (!PLAIN_REPO.test(repoArg) || history.hasLedgerPolicy === true)
-      rejectInput("repository scope needs Python");
+      deferFeature("repository scope needs Python");
     repo = history.repoKey(repoArg);
   }
   const real = join(realpathSync(folder), basename(lock).slice(0, -LEDGER_LOCK.length));
-  if (hasOddArchive(real)) rejectInput("segment name needs Python");
+  if (hasOddArchive(real)) deferFeature("segment name needs Python");
   const needsLock = rotateAt > 0 && !isAbsent(real);
   if (needsLock) {
     if (!lockAbsent) {
@@ -74,7 +74,7 @@ function auditedFolder(
     }
     // As in Python, the size counts once the lock was free: a writer may have grown the file.
     if ((lstatSync(real, { throwIfNoEntry: false })?.size ?? 0) >= rotateAt)
-      rejectInput("ledger needs rotation");
+      deferFeature("ledger needs rotation");
   }
   return {
     folder,
@@ -112,7 +112,7 @@ export function runLedgerCheck(argv: readonly string[], env: LedgerEnv): LedgerC
     if (env.env === undefined && text(flags, "--ledger") !== "")
       rejectInput("ledger path needs an environment");
     if (repoArg !== "" && (env.env === undefined || !PLAIN_REPO.test(repoArg)))
-      rejectInput("repository scope needs Python");
+      deferFeature("repository scope needs Python");
     if (
       env.env === undefined ||
       (ledger === join(folder, "ledger.jsonl") &&
@@ -120,12 +120,12 @@ export function runLedgerCheck(argv: readonly string[], env: LedgerEnv): LedgerC
         isAbsent(ledger) &&
         isAbsent(resolve(env.cwd, env.assetsPath)))
     ) {
-      if (repoArg !== "") rejectInput("repository scope needs Python");
+      if (repoArg !== "") deferFeature("repository scope needs Python");
       requireEmptySandbox(env);
       return handled(0, ["ok: no ledger gaps found"]);
     }
     // Days are counted in this process's zone, so the caller's `TZ` must match it.
-    if (env.env.TZ !== process.env.TZ) rejectInput("TZ differs from process TZ");
+    if (env.env.TZ !== process.env.TZ) deferFeature("TZ differs from process TZ");
     const { real, rotateAt, needsLock, options } = auditedFolder(
       env,
       env.env,

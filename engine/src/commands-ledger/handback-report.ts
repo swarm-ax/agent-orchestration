@@ -135,7 +135,7 @@ function expectedRepo(env: LedgerEnv, request: ReportRequest): string {
 
 function matches(urlRepo: string, expected: string): boolean {
   const name = urlRepo.toLowerCase();
-  if (!ascii.test(urlRepo)) rejectInput("non-ASCII repository URL");
+  if (!ascii.test(urlRepo)) deferFeature("non-ASCII repository URL");
   if (expected === "") return true;
   if (!expected.includes("/")) return name.slice(name.lastIndexOf("/") + 1) === expected;
   return name === expected || name.slice(name.indexOf("/") + 1) === expected;
@@ -160,7 +160,7 @@ function delivered(env: LedgerEnv, request: ReportRequest, found: Delivery): Del
   const shas = kept.flatMap((match) => (match.sha === undefined ? [] : [match.sha]));
   const final = found.finals.findLast(([repo]) => matches(repo, expected))?.[1];
   if (![...urls, final ?? ""].every((value) => ascii.test(value)))
-    rejectInput("non-ASCII delivery");
+    deferFeature("non-ASCII delivery");
   return { urls, shas, final };
 }
 

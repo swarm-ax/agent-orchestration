@@ -279,7 +279,15 @@ function tree(dir: string): string[] {
     .sort();
 }
 
-function check(args: string[], setup: Setup, answers: boolean, refused = false): void {
+function assertNativeRefusal(actual: ReturnType<typeof runLedgerCommand>): void {
+  assert.equal(actual.status, "handled", JSON.stringify(actual));
+  assert.equal(actual.exitCode, 1);
+  const lines = (actual.stdout + actual.stderr).split("\n");
+  assert.ok(lines.some((message) => message.startsWith("error: ")));
+  assert.ok(lines.some((message) => message.startsWith("action: ")));
+}
+
+function check(args: string[], setup: Setup, answers: boolean, refusal?: "native" | "both"): void {
   const box = mkdtempSync(join(tmpdir(), "ledger check#?%-"));
   try {
     const home = join(box, "home");
@@ -311,18 +319,22 @@ function check(args: string[], setup: Setup, answers: boolean, refused = false):
       const lockEntry = `${lock}: ${readFileSync(lock, "base64")}`;
       assert.deepEqual(tree(box), [...before, lockEntry].sort());
     }
-    assert.equal(actual.status, answers ? "handled" : "defer", JSON.stringify(actual));
-    if (!answers && !refused) return;
+    if (!answers) {
+      if (refusal === undefined) assert.equal(actual.status, "defer", JSON.stringify(actual));
+      else assertNativeRefusal(actual);
+      if (refusal !== "both") return;
+    }
+    assert.equal(actual.status, "handled");
     const python = spawnSync("python3", ["-I", "-B", orch.pathname, "ledger-check", ...args], {
       cwd: work,
       env,
       encoding: "utf8",
     });
-    if (refused) {
+    if (refusal === "both") {
       assert.equal(python.status, 1, python.stdout);
       assert.ok(python.stdout.includes("restore ledger access"), python.stdout);
+      return;
     }
-    if (actual.status !== "handled") return;
     if (setup.stdoutIncludes !== undefined)
       assert.ok(actual.stdout.includes(setup.stdoutIncludes), actual.stdout);
     assert.deepEqual(
@@ -353,11 +365,33 @@ for (const args of [[], ["--repo", "orchard"]]) {
 }
 for (const [name, args, setup] of handled)
   await test(`ledger-check answers: ${name}`, () => check(args, setup, true));
-for (const [name, args, setup] of deferred)
-  await test(`ledger-check defers: ${name}`, () => check(args, setup, false));
+const nativeRefusals = new Set([
+  "no lock yet with torn line defers without writing",
+  "a lock others may read",
+  "a lock its group may read",
+  "a linked lock",
+  "a lock with two names",
+  "a FIFO as the lock",
+  "an empty lock",
+  "a lock in WAL mode",
+  "another lock schema",
+  "a lock with a journal",
+  "a lock with WAL files",
+  "torn line",
+  "byte order mark",
+  "bare CR",
+  "huge integer",
+  "invalid UTF-8",
+  "linked ledger",
+]);
+for (const [name, args, setup] of deferred) {
+  const refuses = nativeRefusals.has(name);
+  await test(`ledger-check ${refuses ? "refuses" : "defers"}: ${name}`, () =>
+    check(args, setup, false, refuses ? "native" : undefined));
+}
 for (const [name, body] of damaged)
-  await test(`ledger-check defers what Python refuses: ${name}`, () =>
-    check([], { ...ledger(CLEAN), after: (home) => writeLock(home, body) }, false, true));
+  await test(`ledger-check refuses a corrupt lock: ${name}`, () =>
+    check([], { ...ledger(CLEAN), after: (home) => writeLock(home, body) }, false, "both"));
 
 /** Another process trying to become the ledger's writer without waiting. */
 function write(path: string): string {
@@ -465,7 +499,7 @@ for (const [name, hold] of writers)
         const release = hold(lockOf(home));
         try {
           assert.equal(write(lockOf(home)), "locked");
-          assert.equal(audit().status, "defer", "Python would wait for the writer");
+          assertNativeRefusal(audit());
           assert.equal(write(lockOf(home)), "locked", "the audit must not free the writer's lock");
         } finally {
           release();
@@ -474,7 +508,7 @@ for (const [name, hold] of writers)
         if (alias === "no alias") assert.deepEqual(audit(), OK);
       }));
 
-await test("ledger-check defers while another process holds the lock", () =>
+await test("ledger-check refuses while another process holds the lock", () =>
   inHome(async (home, audit) => {
     const code =
       "import sqlite3, sys\n" +
@@ -488,7 +522,7 @@ await test("ledger-check defers while another process holds the lock", () =>
     const closed = new Promise((done) => holder.once("close", done));
     try {
       await new Promise((done) => holder.stdout.once("data", done));
-      assert.equal(audit().status, "defer");
+      assertNativeRefusal(audit());
       assert.equal(write(lockOf(home)), "locked");
       // With rotation off Python takes no lock, so a busy one changes nothing.
       writeFileSync(join(home, "assets.yaml"), prefs("rotate_bytes: 0")["assets.yaml"] ?? "");

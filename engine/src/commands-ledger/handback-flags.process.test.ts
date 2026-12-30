@@ -330,7 +330,8 @@ void test("handback still defers when flags alter resolution, ledger, or intake"
   for (const args of cases) {
     const actual = runLedgerCommand("handback", args, box.paths);
     const expandedAssets = args.at(-1) === "~/assets.yaml";
-    const pathRefusal = args.some((arg) => arg === "~/repo" || arg.startsWith("a/../"));
+    const pathRefusal =
+      args.includes("~/repo") || (args.includes("--repo-dir") && args.includes("a/../b"));
     if (expandedAssets) {
       assert.equal(actual.status, "handled");
       assert.equal(actual.exitCode, 1);

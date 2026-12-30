@@ -125,6 +125,17 @@ function refuses(box: Box, event: string, kind: string, caller?: Record<string, 
   assert.equal(bytes(box), before);
 }
 
+function defersForClock(
+  box: Box,
+  event: string,
+  kind: string,
+  caller: Record<string, string>,
+): void {
+  const before = bytes(box);
+  assert.equal(port(box, event, kind, caller).status, "defer");
+  assert.equal(bytes(box), before);
+}
+
 /** The port answers as Python does for a recorded event, and leaves the ledger as it is. */
 function answers(box: Box, event: string, kind: string, caller?: Record<string, string>): void {
   const before = bytes(box);
@@ -225,31 +236,33 @@ await test("the caller's Git decides the repository", () => {
     assert.ok((bytes(box) ?? "").includes('"repo":"caller"'));
     answers(box, "e1", "update", CALLER);
   });
-  // Recorded under the process's repository only: a new event for the caller (refuse on TZ mismatch).
+  // Recorded under the process's repository only: a new event for the caller (preserve the caller clock).
   inSandbox((box) => {
     python(box, "e1", "update");
-    refuses(box, "e1", "update", CALLER);
+    defersForClock(box, "e1", "update", CALLER);
   });
 });
 
 await test("no row is stamped with a host or clock of the engine's", () => {
-  inSandbox((box) => refuses(box, "e2", "update", CALLER));
+  inSandbox((box) => defersForClock(box, "e2", "update", CALLER));
   inSandbox((box) => {
     python(box, "e1", "ack", { TZ: "XST5:30" });
     assert.ok((bytes(box) ?? "").includes('-05:30","repo"'), bytes(box) ?? "");
     answers(box, "e1", "ack", { TZ: "XST5:30" });
-    refuses(box, "e2", "ack", { TZ: "XST5:30" });
+    defersForClock(box, "e2", "ack", { TZ: "XST5:30" });
   });
 });
 
-await test("a subdirectory answers for its checkout, relative Git selectors are refused", () => {
+await test("a subdirectory answers for its checkout, relative Git selectors keep their checkout semantics", () => {
   inSandbox((box) => {
     python(box, "e1", "update");
     const sub = { ...box, work: join(box.work, "sub") };
     mkdirSync(sub.work);
     answers(sub, "e1", "update");
     const selectors = { GIT_DIR: "../.git", GIT_WORK_TREE: ".." };
-    refuses(sub, "e1", "update", selectors);
+    const before = bytes(sub);
+    assert.equal(port(sub, "e1", "update", selectors).status, "defer");
+    assert.equal(bytes(sub), before);
     // Python resolves another repository from the root: the event is new there.
     assert.ok(python(sub, "e1", "update", selectors).stdout.includes("report once"));
   });
@@ -300,8 +313,13 @@ await test("a report lock that is a directory, symlink, or unwritable is refused
 
 const RECORDED = '{"event":"report","repo":"proj","ref":"e1"}\n';
 const POLICY = { "AGENTS.md": "## Orchestration\n- Report-acks: true\n" };
+await test("a forge-like event ID keeps its established identity handling", () =>
+  inSandbox((box) => {
+    assert.equal(port(box, "pr-12", "ack").status, "defer");
+    assert.equal(bytes(box), RECORDED);
+  }, RECORDED));
+
 const deferred: Array<[string, string, string, Record<string, string>]> = [
-  ["forge-like event", "pr-12", RECORDED, {}],
   ["malformed row", "e1", `bad\n${RECORDED}`, {}],
   ["torn last row", "e1", `${RECORDED}{"eve`, {}],
 ];

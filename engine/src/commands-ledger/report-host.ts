@@ -8,7 +8,7 @@ import { loadPolicy, preference, type PolicyFile, type YamlMap } from "../core/e
 import { effectivePreferences } from "../host/assets.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { checkoutRoot, gitAnswer } from "./checkout.ts";
-import { rejectInput, type LedgerEnv } from "./report-refusal.ts";
+import { defer as deferFeature, rejectInput, type LedgerEnv } from "./report-refusal.ts";
 
 const OWNER_LANGUAGE = pythonRegex(String.raw`^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z`);
 const DECLARED_REPO = pythonRegex(String.raw`^[A-Za-z0-9_.-]+\Z`);
@@ -99,9 +99,6 @@ function checkUrlAuthority(scheme: string, rest: string): string {
   }
   const stops = [rest.indexOf("/"), rest.indexOf("?"), rest.indexOf("#")].filter((i) => i >= 0);
   const stop = stops.length > 0 ? Math.min(...stops) : -1;
-  const authority = stop >= 0 ? rest.slice(0, stop) : rest;
-  if (authority.includes("[") || authority.includes("]"))
-    rejectInput("IPv6 remote origin needs Python");
   return stop >= 0 && rest[stop] === "/" ? rest.slice(stop) : "";
 }
 
@@ -128,7 +125,7 @@ function urlOriginPath(raw: string, schemeAt: number): string {
 
 /** Python `_log_repo` remote origin path extraction (`urlsplit.path` or scp-like strip). */
 function parseOriginPath(raw: string): string {
-  if (!isAscii(raw)) rejectInput("non-ASCII remote origin needs Python");
+  if (!isAscii(raw)) deferFeature("non-ASCII remote origin needs Python");
   if (hasControlChar(raw)) rejectInput("remote origin needs Python");
   const schemeAt = raw.indexOf("://");
   const path = schemeAt >= 0 ? urlOriginPath(raw, schemeAt) : raw.replace(SCP_PREFIX, "");
@@ -139,7 +136,7 @@ function parseOriginPath(raw: string): string {
   } catch {
     rejectInput("remote origin escape needs Python");
   }
-  if (!isAscii(decoded)) rejectInput("non-ASCII remote origin needs Python");
+  if (!isAscii(decoded)) deferFeature("non-ASCII remote origin needs Python");
   if (schemeAt >= 0 && hasDotSegment(decoded)) rejectInput("remote origin needs Python");
   return decoded;
 }
@@ -147,7 +144,7 @@ function parseOriginPath(raw: string): string {
 function resolveCandidate(raw: string, alias: (name: string) => string): string | undefined {
   const key = repoKey(raw);
   const name = key.endsWith(".git") ? key.slice(0, -4) : key;
-  if (!isAscii(name)) rejectInput("non-ASCII repository name needs Python");
+  if (!isAscii(name)) deferFeature("non-ASCII repository name needs Python");
   const mapped = alias(name);
   const suspicious = name === "" || name === "unknown" || SUSPICIOUS.test(name);
   return mapped !== name || !suspicious ? mapped : undefined;

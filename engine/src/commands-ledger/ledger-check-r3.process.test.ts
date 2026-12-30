@@ -18,6 +18,7 @@ import test from "node:test";
 import { LEDGER_LOCK } from "../commands/ledger/store.ts";
 import { holdLockDb } from "../commands/shared/lock-db.ts";
 import { runLedgerCommand } from "./entry.ts";
+import { assertNativeRefusal } from "./report-refusal-harness.test.ts";
 
 const orch = new URL("../../../skills/agent-orchestration/scripts/orch.py", import.meta.url);
 const NOW = ["--now", "2026-01-02T12:00:00Z"];
@@ -93,7 +94,7 @@ function tree(dir: string): string[] {
     .sort();
 }
 
-function check(setup: Setup, answers: boolean): void {
+function check(setup: Setup, answers: boolean, refuses = false): void {
   const box = mkdtempSync(join(tmpdir(), "ledger-check-r3-"));
   try {
     const home = join(box, "home");
@@ -119,7 +120,8 @@ function check(setup: Setup, answers: boolean): void {
     const actual = runLedgerCommand("ledger-check", NOW, { cwd: work, assetsPath, env });
     assert.deepEqual(tree(box), before, "the port must never write");
     assert.deepEqual(times(box), stamps, "the port must not touch a file or folder");
-    assert.equal(actual.status, answers ? "handled" : "defer", JSON.stringify(actual));
+    if (refuses) assertNativeRefusal(actual);
+    else assert.equal(actual.status, answers ? "handled" : "defer", JSON.stringify(actual));
     if (!answers || actual.status !== "handled") return;
     const python = spawnSync("python3", ["-I", "-B", orch.pathname, "ledger-check", ...NOW], {
       cwd: work,
@@ -139,4 +141,4 @@ function check(setup: Setup, answers: boolean): void {
 for (const [name, setup] of handled)
   await test(`ledger-check r3 answers: ${name}`, () => check(setup, true));
 for (const [name, setup] of deferred)
-  await test(`ledger-check r3 defers: ${name}`, () => check(setup, false));
+  await test(`ledger-check r3 refuses: ${name}`, () => check(setup, false, true));

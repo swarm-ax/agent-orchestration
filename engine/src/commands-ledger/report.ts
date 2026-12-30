@@ -8,6 +8,7 @@ import { resolve } from "node:path";
 
 import { safeRef } from "../commands/ledger/attempt.ts";
 import { expandUser } from "../commands/shared/paths.ts";
+import { runKey } from "../commands/shared/run-id.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
 import { parseFlags, text, type Spec } from "./argv.ts";
 import { configuredReportContext, defaultReportContext, validLanguage } from "./report-host.ts";
@@ -64,7 +65,10 @@ export function runReport(argv: readonly string[], env: LedgerEnv): LedgerComman
       );
 
     const event = text(flags, "--event");
-    if (!safeRef(event)) rejectInput("event id needs Python");
+    if (!safeRef(event)) {
+      if (runKey(event) !== undefined) deferFeature("event id needs Python");
+      rejectInput("invalid reporting event ID", "pass a stable event ID with --event");
+    }
     const kind = text(flags, "--kind");
     const caller = env.env ?? rejectInput("the caller's environment is unknown");
     const ctx = isAbsent(assets)

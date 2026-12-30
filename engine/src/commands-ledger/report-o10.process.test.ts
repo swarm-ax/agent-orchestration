@@ -266,13 +266,14 @@ await test("O10: checkout policy without assets applies Repo-name, Owner-languag
   );
 });
 
-await test("O10 R1: origin URL parsing matches _log_repo and refuses IPv6 / non-ASCII", () => {
+await test("O10 R1: origin URL parsing supports IPv6 and preserves non-ASCII compatibility", () => {
   const matched: Array<[string, string]> = [
     ["https://forge.example/org/%6fmega.git", "omega"],
     ["https://forge.example/org/omega.git?view=1", "omega"],
     ["../mirrors/omega.git", "omega"],
     ["/mirrors/omega.git", "omega"],
     ["file:///mirrors/omega.git", "omega"],
+    ["ssh://git@[::1]/org/omega.git", "omega"],
   ];
   for (const [origin, expectedRepo] of matched) {
     withFixture({ origin, workName: "work" }, (box) => {
@@ -285,16 +286,14 @@ await test("O10 R1: origin URL parsing matches _log_repo and refuses IPv6 / non-
     });
   }
   const deferred: Array<[string, string]> = [
-    ["ssh://git@[::1]/org/omega.git", "IPv6 remote origin needs Python"],
     ["https://forge.example/org/méga.git", "non-ASCII remote origin needs Python"],
   ];
   for (const [origin, reason] of deferred) {
     withFixture({ origin, workName: "work" }, (box) => {
-      const actual = runNative(box, ["--event", "ev1", "--kind", "ack"]);
-      assertNativeRefusal(actual, `${origin}: ${JSON.stringify(actual)}`);
-      assert.ok(
-        assertNativeRefusal(actual).includes(reason.replace("needs Python", "is unsupported")),
-      );
+      assert.deepEqual(runNative(box, ["--event", "ev1", "--kind", "ack"]), {
+        status: "defer",
+        reason,
+      });
       assert.equal(existsSync(box.ledger), false, origin);
     });
   }

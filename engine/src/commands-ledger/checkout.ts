@@ -3,7 +3,7 @@ import { isAbsolute } from "node:path";
 
 import { hasDroppedGitStateEnv, runGit, spawnTextExec } from "../core/entry.ts";
 import { strip } from "../core/yaml.ts";
-import { rejectInput, type LedgerEnv } from "./report-refusal.ts";
+import { defer as deferFeature, rejectInput, type LedgerEnv } from "./report-refusal.ts";
 
 export { repoOf } from "../commands/ledger/log-repo.ts";
 export { expandUser } from "../commands/shared/paths.ts";
@@ -16,11 +16,11 @@ export function gitAnswer(
 ): string | undefined {
   const caller = env.env ?? rejectInput("the caller's environment is unknown");
   // Python hands Git the whole environment; defer on a Git state variable the engine would drop.
-  if (hasDroppedGitStateEnv(caller)) rejectInput("GIT_* variables need Python");
+  if (hasDroppedGitStateEnv(caller)) deferFeature("GIT_* variables need Python");
   // A relative selector names another repository once Python moves to the checkout root.
   for (const name of ["GIT_DIR", "GIT_WORK_TREE"])
     if (caller[name] !== undefined && !isAbsolute(caller[name]))
-      rejectInput("relative Git selectors need Python");
+      deferFeature("relative Git selectors need Python");
   const run = runGit(spawnTextExec, args, { cwd, env: caller });
   return run.code === 0 ? strip(run.stdout) : undefined;
 }

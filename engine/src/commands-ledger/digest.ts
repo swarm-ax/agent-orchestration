@@ -8,11 +8,11 @@ import {
   statSync,
   type Stats,
 } from "node:fs";
-import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 
 import { assistantFinal, type CodexRecord } from "../codex-assistant-final.ts";
+import { expandUser } from "../commands/shared/paths.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { readRegularFile } from "../regular-file.ts";
 import { parseFlags, text, type Spec } from "./argv.ts";
@@ -71,14 +71,12 @@ type CodexScan = {
 };
 
 function expandSourcePath(path: string, env: LedgerEnv): string {
-  if (path.split("/").includes("..")) rejectInput("parent path segment needs Python");
-  if (path === "~" || path.startsWith("~/")) {
-    const home = env.env?.HOME;
-    if (typeof home !== "string" || home === "") rejectInput("HOME unset for tilde path");
-    return path === "~" ? home : resolve(home, path.slice(2));
+  const expanded = expandUser(path, env.env?.HOME);
+  if (expanded === undefined) {
+    if (path === "~" || path.startsWith("~/")) rejectInput("HOME unset for tilde path");
+    return deferFeature("named-user tilde path needs Python");
   }
-  if (path.startsWith("~")) rejectInput("named-user tilde path needs Python");
-  return resolve(env.cwd, path);
+  return expanded.startsWith("/") ? expanded : `${env.cwd}/${expanded}`;
 }
 
 function inspectRegularFile(full: string): "missing" | "file" {
@@ -139,7 +137,7 @@ function readCodex(full: string): string | undefined {
   } catch {
     return rejectInput("source unreadable");
   }
-  if (size > MAX_ROLLOUT_BYTES) rejectInput("source too large for sync digest");
+  if (size > MAX_ROLLOUT_BYTES) deferFeature("source too large for sync digest");
   let decoded: string;
   try {
     decoded = strictUtf8.decode(readRegularFile(full));
@@ -217,7 +215,7 @@ function readT3Safe(full: string, run: string): string | undefined {
   let realPath: string;
   let wal: boolean;
   try {
-    realPath = realpathSync(full);
+    realPath = realpathSync.native(full);
     wal =
       isWalDatabase(realPath) ||
       lstatSync(realPath + "-wal", { throwIfNoEntry: false }) !== undefined ||

@@ -7,6 +7,7 @@ import {
   readdirSync,
   rmSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -196,7 +197,7 @@ await test("digest escapes DEL like Python ensure_ascii", (t) => {
   assert.equal(ts.stdout, py.stdout);
 });
 
-await test("digest refuses parent traversal through a symlink without writing", (t) => {
+await test("digest follows parent traversal through a symlink without writing", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "digest-parent-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(join(dir, "target", "child"), { recursive: true });
@@ -219,5 +220,22 @@ await test("digest refuses parent traversal through a symlink without writing", 
   assert.deepEqual(readdirSync(join(dir, "target")).sort(), ["child", "rollout.jsonl"]);
   assert.deepEqual(readdirSync(join(dir, "target", "child")), []);
   assert.equal(readFileSync(join(dir, "target", "rollout.jsonl"), "utf8"), rollout);
-  assertNativeRefusal(result);
+  assert.equal(result.status, "handled");
+  assert.equal(result.exitCode, 0);
+  assert.deepEqual(JSON.parse(result.stdout), RECEIPT);
+});
+
+await test("digest keeps the streaming compatibility path for oversized rollouts", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "digest-large-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "large.jsonl");
+  writeFileSync(path, "");
+  truncateSync(path, 64 * 1024 * 1024 + 1);
+  assert.deepEqual(
+    runDigest(["--from", "codex", "--input", path], {
+      cwd: dir,
+      assetsPath: join(dir, "assets.yaml"),
+    }),
+    { status: "defer", reason: "source too large for sync digest" },
+  );
 });

@@ -122,7 +122,7 @@ function runReport(
   repoDir: string,
 ): LedgerCommandResult {
   if ([report, text(flags, "--receipt"), assetsPath].some(climbs))
-    rejectInput("a path with .. needs Python");
+    deferFeature("a path with .. needs Python");
   if (report === "-") deferFeature("report from stdin");
   if (isMissingPath(env, report)) {
     requireEmptySandbox({ ...env, assetsPath });
@@ -174,7 +174,7 @@ export function runHandback(argv: readonly string[], env: LedgerEnv): LedgerComm
     const others = ["--receipt", "--expect-pr", "--design-block"].some((name) => flags.has(name));
     if ((query === "" && report === "") || (query !== "" && (report !== "" || others)))
       refuse("run handback --ref ITEM with --report FILE or --query errors|summary");
-    if (!plainRef.test(ref)) rejectInput("ref needs the cleaning rules");
+    if (!plainRef.test(ref)) deferFeature("ref needs the cleaning rules");
     const repoDir = text(flags, "--repo-dir");
     if (isInvalidDir(env, repoDir, "repo-dir"))
       return handled(1, [

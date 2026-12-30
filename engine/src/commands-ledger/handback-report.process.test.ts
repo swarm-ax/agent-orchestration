@@ -141,7 +141,7 @@ for (const [name, caller, outer, status] of [
   });
 }
 
-await test("Git runs from the checkout root, relative Git selectors are refused", () => {
+await test("Git runs from the checkout root, relative Git selectors keep their checkout semantics", () => {
   const box = sandbox("");
   try {
     const sub = join(box.work, "sub");
@@ -173,14 +173,14 @@ await test("Git runs from the checkout root, relative Git selectors are refused"
       env: box.env,
     });
     const relative = run({ GIT_DIR: "../.git", GIT_WORK_TREE: ".." });
-    assertNativeRefusal(relative.actual);
+    assert.equal(relative.actual.status, "defer");
     assert.ok(relative.expected.stdout.includes("handback: incomplete |"));
   } finally {
     rmSync(box.dir, { recursive: true, force: true });
   }
 });
 
-await test("parent path segments are refused before following links", () => {
+await test("parent path segments retain filesystem resolution", () => {
   const box = sandbox("STATUS: DONE\n");
   try {
     mkdirSync(join(box.dir, "other", "child"), { recursive: true });
@@ -201,13 +201,13 @@ await test("parent path segments are refused before following links", () => {
       ["missing/../r.md", 1, "a readable report"],
     ] as const) {
       const { actual, expected } = run(report);
-      assertNativeRefusal(actual);
+      assert.equal(actual.status, "defer");
       assert.equal(expected.status, code);
       assert.ok(expected.stdout.includes(output), expected.stdout);
     }
     // Lexically absent, but Python finds this sidecar through the link.
     const sidecar = run("r.md", "--receipt", "linked/../only.md");
-    assertNativeRefusal(sidecar.actual);
+    assert.equal(sidecar.actual.status, "defer");
     assert.ok(!sidecar.expected.stdout.includes("supply a readable JSON file"));
     // Python drops a trailing slash and `.`, as the port does.
     for (const report of ["r.md/", "./r.md"]) {
@@ -365,7 +365,7 @@ await test("underscore args stay unquoted and all 128 ASCII chars match shlex.qu
         ["--ref", "task-1", "--report", "no-such.md", "--run-id", "aéb"],
         emptyBox.paths,
       );
-      assertNativeRefusal(nonAscii);
+      assert.equal(nonAscii.status, "defer");
     } finally {
       rmSync(emptyBox.dir, { recursive: true, force: true });
     }
@@ -400,10 +400,22 @@ await test("missing report action uses Python repr for quotes and backslashes", 
         report,
       );
     }
-    for (const report of ["bad\x01.md", "café.md"]) {
-      const res = runLedgerCommand("handback", ["--ref", "task-1", "--report", report], box.paths);
-      assertNativeRefusal(res, JSON.stringify(report));
-    }
+    const bad = runLedgerCommand(
+      "handback",
+      ["--ref", "task-1", "--report", "bad\x01.md"],
+      box.paths,
+    );
+    assertNativeRefusal(bad);
+    writeFileSync(join(box.work, "café.md"), "STATUS: DONE\n");
+    const args = ["--ref", "task-1", "--report", "café.md"];
+    assert.equal(runLedgerCommand("handback", args, box.paths).status, "defer");
+    const unicode = spawnSync("python3", ["-I", orch, "handback", ...args], {
+      cwd: box.work,
+      env: box.env,
+      encoding: "utf8",
+    });
+    assert.equal(unicode.status, 0, unicode.stderr);
+    assert.ok(unicode.stdout.includes("handback: done"));
   } finally {
     rmSync(box.dir, { recursive: true, force: true });
   }
@@ -442,10 +454,11 @@ for (const [name, report, flags, assets] of reports) {
           "incomplete",
           "receipt block",
           "present sidecar",
+          "non-ASCII url",
         ].includes(name)
       )
         assert.equal(result.status, "defer");
-      else if (["not UTF-8", "huge", "non-ASCII url", "invalid assets.yaml"].includes(name))
+      else if (["not UTF-8", "huge", "invalid assets.yaml"].includes(name))
         assertNativeRefusal(result);
       else {
         const expected = spawnSync("python3", ["-I", orch, "handback", ...args], {
