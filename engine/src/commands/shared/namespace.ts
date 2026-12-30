@@ -65,7 +65,7 @@ function flagHints(
   tokens: readonly string[],
 ): string {
   const hidden = new Set(spec.hidden ?? []);
-  const visible = [...flags.keys()].filter((flag) => !hidden.has(flag));
+  const visible = ["-h", "--help", ...flags.keys()].filter((flag) => !hidden.has(flag));
   const hints = buildFlagHints(spec.command, visible, tokens);
   if (hints === undefined) deferNow("flag hint needs argparse");
   return hints;
@@ -284,6 +284,18 @@ function actionLabel(spec: CommandSpec, action: Action, flag: string): string {
   return spec.hasCheckoutAlias && flag === "--repo-dir" ? flag : action.flags.join("/");
 }
 
+function unknownLongOptions(ctx: ParseCtx): string[] {
+  const unknown: string[] = [];
+  for (const token of ctx.argv.slice(ctx.start)) {
+    if (token === "--") break;
+    const flag = token.split("=", 1)[0] ?? "";
+    if (flag.startsWith("--") && resolvePrefix(flag, ctx.optionNames).status === "none") {
+      unknown.push(token);
+    }
+  }
+  return unknown;
+}
+
 function parseWith(
   spec: CommandSpec,
   flags: Map<string, Action>,
@@ -330,8 +342,7 @@ function parseWith(
       .map((action) => action.flags.join("/"));
     if (missing.length > 0) {
       let problem = `the following arguments are required: ${missing.join(", ")}`;
-      const stop = extras.indexOf("--");
-      const unknown = (stop < 0 ? extras : extras.slice(0, stop)).filter((t) => t.startsWith("--"));
+      const unknown = unknownLongOptions(ctx);
       if (unknown.length > 0) {
         problem += `\nunrecognized arguments: ${unknown.join(" ")}${flagHints(spec, flags, unknown)}`;
       }

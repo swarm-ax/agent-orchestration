@@ -38,7 +38,8 @@ type ParserName = "scope" | "review-round" | "land-check";
 
 const DRIVER = `
 import contextlib, io, json, os, sys
-sys.path.insert(0, sys.argv[1])
+sys.argv[0] = sys.argv[1]
+sys.path.insert(0, os.path.dirname(sys.argv[0]))
 import orch, orch_cli
 cases = json.load(sys.stdin)
 orig_cwd, orig_home, out = os.getcwd(), os.environ.get("HOME"), []
@@ -48,7 +49,7 @@ for case in cases:
     stdout, stderr = io.StringIO(), io.StringIO()
     try:
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-            ns = orch_cli.build_parser(orch, lazy=True, prog="orch.py").parse_args(case["argv"])
+            ns = orch_cli.build_parser(orch, lazy=True).parse_args(case["argv"])
         out.append({"status": "ok", "namespace": vars(ns)})
     except SystemExit as exc:
         out.append({"status": "exit", "exitCode": exc.code if isinstance(exc.code, int) else 1, "stdout": stdout.getvalue(), "stderr": stderr.getvalue()})
@@ -60,7 +61,7 @@ json.dump(out, sys.stdout)
 `;
 
 function runOracle(cases: readonly DriverCase[]): PythonRow[] {
-  const res = spawnSync("python3", ["-c", DRIVER, scripts], {
+  const res = spawnSync("python3", ["-c", DRIVER, join(scripts, "orch.py")], {
     input: JSON.stringify(cases),
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,

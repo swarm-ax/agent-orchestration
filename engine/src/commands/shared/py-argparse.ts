@@ -3,6 +3,7 @@ import { pyRepr } from "../../core/entry.ts";
 import { closestMatch } from "../../parity/difflib.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { stripUrlCredentials } from "../../plan-catalog/ref-credentials.ts";
+import { skillFile } from "../../skill-dir.ts";
 import { deferNow, finish } from "./result.ts";
 
 const GLOBAL_FLAGS = ["--help", "--harness"];
@@ -178,7 +179,7 @@ function closestFlag(
 }
 
 export const commandExample = (args: readonly string[]): string =>
-  ["python3", "orch.py", ...args].map(shellQuote).join(" ");
+  ["python3", skillFile("scripts/orch.py"), ...args].map(shellQuote).join(" ");
 
 /** Builds `orch_cli.py._flag_hints` lines for unknown `--` tokens, returning `undefined` if too long. */
 export function buildFlagHints(

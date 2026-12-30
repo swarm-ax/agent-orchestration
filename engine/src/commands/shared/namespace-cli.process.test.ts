@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 
+import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { runReviewRoundCommand } from "../review/review-round-cli.ts";
 import { parseLandCheck, parseScope } from "./namespace.ts";
 
@@ -47,6 +48,34 @@ void test("help abbreviations and attached short help arguments match orch.py", 
       assert.equal(expected.status, code, expected.stderr);
       assert.deepEqual(run(process.execPath, cli, argv, "ts"), expected, argv.join(" "));
     }
+  }
+});
+
+void test("flag diagnostics and runnable examples match orch.py", () => {
+  const invocation = `python3 ${shellQuote(orch)}`;
+  const cases = [
+    {
+      argv: ["land-check", "--bogus"],
+      line: `see ${invocation} land-check --help for supported flags`,
+    },
+    {
+      argv: ["review-round", "--ref", "PR-1", "--result", "findngs"],
+      line: `corrected example: ${invocation} review-round --ref PR-1 --result findings`,
+    },
+    {
+      argv: ["scope", "--base", "a", "--halp"],
+      line: "unknown flag '--halp'; did you mean '--help'?",
+    },
+    {
+      argv: ["scope", "--stop", "-- tests green", "--", "--ignored"],
+      line: "unrecognized arguments: -- tests green",
+    },
+  ];
+  for (const { argv, line } of cases) {
+    const expected = run("python3", orch, argv, "python");
+    assert.equal(expected.status, 2, expected.stderr);
+    assert.ok(expected.stderr.split("\n").includes(line), expected.stderr);
+    assert.deepEqual(run(process.execPath, cli, argv, "ts"), expected, argv.join(" "));
   }
 });
 
