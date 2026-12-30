@@ -63,6 +63,7 @@ export type Case = {
   setup?: (box: Box) => void;
   /** The port must hand over (and leave every file alone) instead of handling the run. */
   defers?: boolean;
+  nativeError?: string;
   skip?: boolean;
   /** What the ledger must contain afterwards, so a case cannot pass by writing nothing. */
   has?: RegExp;
@@ -286,6 +287,16 @@ export async function runCases(cases: readonly Case[]): Promise<void> {
       const box = join(base, "box");
       try {
         const port = play(spec, box, true);
+        if (spec.nativeError !== undefined) {
+          for (const result of port.results) {
+            assert.equal(result.code, 1);
+            assert.ok(result.stdout.startsWith(`error: ${spec.nativeError}\n`));
+            assert.ok(result.stdout.split("\n").some((line) => line.startsWith("action: ")));
+          }
+          build(spec, box);
+          assert.deepEqual(tree(box), port.files, "a refusal must not write");
+          return;
+        }
         if (spec.defers === true) {
           assert.ok(
             port.results.every((outcome) => outcome.stdout === "defer"),

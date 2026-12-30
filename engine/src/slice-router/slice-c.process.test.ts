@@ -99,7 +99,7 @@ const ROUTE = words(
 const L = { "l.json": listing };
 const HYBRID = engine({ engine: "hybrid" });
 
-const specs: Spec[] = [
+const specs: (Spec & { nativeError?: string })[] = [
   ...planCases,
   ro("failure missing role", [["failure", "boom", "--ref", "x", "--now", "2026-01-02T12:00:00Z"]], {
     git: true,
@@ -196,14 +196,10 @@ const specs: Spec[] = [
   dfr("log --event friction with a --ref outside the plain shape", "--ref needs Python", [
     ["log", ...FRICTION.map((arg) => (arg === "x" ? "a#b" : arg))],
   ]),
-  dfr(
-    "log --event retro",
-    "retro without --phase or --claim",
-    [["log", "--event", "retro", "--repo", "r"]],
-    {
-      host: true,
-    },
-  ),
+  {
+    ...ro("log --event retro", [["log", "--event", "retro", "--repo", "r"]], { host: true }),
+    nativeError: "retro without --phase or --claim",
+  },
   dfr("log --handback with real flags", "flag needs argparse", [["log", ...SELECT, "--handback"]], {
     host: true,
   }),
@@ -316,7 +312,7 @@ const specs: Spec[] = [
   mut("retro-check --upstream beside an assets file", [["retro-check", ...ROUTE]], {
     home: { "ledger.jsonl": BOUND, "assets.yaml": "{}\n" },
   }),
-  dfr("retro-check with a ledger", "not an upstream route", [["retro-check", "--repo", "r"]], {
+  dfr("retro-check with a ledger", "no open retro", [["retro-check", "--repo", "r"]], {
     home: LEDGER,
   }),
   ro("backlog with a ledger", [["backlog", "--repo", "r"]], {
@@ -552,6 +548,15 @@ for (const spec of specs) {
       // The port runs first at `base`: the oracle may write.
       const ported = play(spec, base, true);
       if (spec.kind === "defer") return checkDeferred(spec, base, initial, ported);
+      if (spec.nativeError !== undefined) {
+        for (const step of ported.results) {
+          assert.equal(step.code, 1);
+          assert.ok(step.stdout.startsWith(`error: ${spec.nativeError}\n`));
+          assert.ok(step.stdout.split("\n").some((line) => line.startsWith("action: ")));
+        }
+        assert.deepEqual(ported.files, initial, "a refusal must not write");
+        return;
+      }
       const unhandled = ported.results.filter((one) => one.code === null);
       assert.deepEqual(unhandled, [], "every step is decided in TypeScript");
       assert.deepEqual(scrubbed(ported), scrubbed(play(spec, base, false)));

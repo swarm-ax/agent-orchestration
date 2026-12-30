@@ -153,12 +153,13 @@ void test("live retro report matches Python and defers on stale starts or steeri
       { exitCode: ts.exitCode, stdout: ts.stdout, stderr: ts.stderr },
       py(work, argv, env),
     );
-    assertRefused(
+    assert.equal(
       runRetroUpstream("retro-check", argv, {
         cwd: work,
         assetsPath,
         env: makeEnv(box, { GIT_DIR: "/nonexistent" }),
-      }),
+      }).status,
+      "defer",
     );
 
     // dispatch-exempt row is counted natively in the live retro report
@@ -779,7 +780,7 @@ void test("F2: landing-lane does not lazy-fetch missing blobs in a partial clone
   });
 });
 
-void test("F3: rollup, usage, and order segments are refused for rows 1 and 4", () => {
+void test("F3: rollup, usage, and order segments defer for rows 1 and 4", () => {
   withBox((box) => {
     const work = join(box, "work");
     mkdirSync(work, { recursive: true });
@@ -800,17 +801,19 @@ void test("F3: rollup, usage, and order segments are refused for rows 1 and 4", 
       );
       writeFileSync(join(cfg, seg), "");
       const assetsPath = join(cfg, "assets.yaml");
-      assertRefused(
-        runRetroUpstream("retro-check", ["--repo", "demo"], { cwd: work, assetsPath, env }),
-        `row 1 must refuse with ${seg}`,
+      assert.equal(
+        runRetroUpstream("retro-check", ["--repo", "demo"], { cwd: work, assetsPath, env }).status,
+        "defer",
+        `row 1 must defer with ${seg}`,
       );
-      assertRefused(
+      assert.equal(
         runRetroUpstream(
           "retro-check",
           ["--repo", "demo", "--dispatch", "12", "--claim", "c-1", "--release"],
           { cwd: work, assetsPath, env },
-        ),
-        `row 4 must refuse with ${seg}`,
+        ).status,
+        "defer",
+        `row 4 must defer with ${seg}`,
       );
     }
   });
@@ -1215,7 +1218,7 @@ void test("F10, F11, F12 regressions: preferences/retros, alias keys, landing-la
   });
 });
 
-void test("Control #116: runtime/launcher AO_* env vars run natively while steering vars are refused", () => {
+void test("Control #116: runtime/launcher AO_* env vars run natively while steering vars defer", () => {
   withBox((box) => {
     const cfg = join(box, ".config/agent-orchestration");
     const work = join(box, "work");
@@ -1328,7 +1331,7 @@ void test("Control #116: runtime/launcher AO_* env vars run natively while steer
           assetsPath,
           env: makeEnv(box, steering),
         });
-        assertRefused(ts, `${route.name} must refuse with ${JSON.stringify(steering)}`);
+        assert.equal(ts.status, "defer", `${route.name} with ${JSON.stringify(steering)}`);
       }
 
       const withPrivateTerms = runRetroUpstream("retro-check", route.argv, {
@@ -1396,7 +1399,7 @@ void test("retro-check --upstream handles plain assets and clean archives, defer
       assetsPath,
       env: makeEnv(box, { AO_LEDGER_CACHE: "0" }),
     });
-    assertRefused(steered);
+    assert.equal(steered.status, "defer");
     assert.deepEqual(readdirSync(cfg).sort(), beforeFiles);
 
     const oracle = py(work, argv, makeEnv(box));

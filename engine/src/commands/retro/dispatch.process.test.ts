@@ -222,7 +222,6 @@ void test("unsupported forms and invalid states stop before any lock or write", 
       assert.equal(text(box.ledger), ledger);
     };
     seed(box, rows);
-    // The entry keeps the upstream router's reason; the dry decision itself wrote nothing.
     for (const extra of [
       ["--issue-body", "b.md"],
       ["--owner-approved", "x"],
@@ -244,8 +243,36 @@ void test("unsupported forms and invalid states stop before any lock or write", 
   });
 });
 
+void test("dispatch preserves legacy handling for an unresolved writer version or linked assets", () => {
+  withBox((box) => {
+    const argv = ["--repo", "demo", "--dispatch", "12", "--now", NOW];
+    seed(box, []);
+    const before = readdirSync(box.cfg).sort();
+    assert.deepEqual(
+      runRetroUpstream("retro-check", argv, {
+        cwd: box.work,
+        assetsPath: box.assetsPath,
+        env: box.env,
+      }),
+      { status: "defer", reason: "skill version unknown" },
+    );
+    assert.deepEqual(readdirSync(box.cfg).sort(), before);
+
+    const target = join(box.cfg, "custom.yaml");
+    writeFileSync(target, "providers: []\n");
+    symlinkSync(target, box.assetsPath);
+    const linked = readdirSync(box.cfg).sort();
+    assert.deepEqual(port(box, argv), {
+      status: "defer",
+      reason: "assets path is a link to a regular file",
+    });
+    assert.deepEqual(readdirSync(box.cfg).sort(), linked);
+    assert.equal(text(box.ledger), "");
+  });
+});
+
 // Python follows `link` before `..`, so it reads other assets than the normalized name does.
-void test("an assets path that climbs out of a link is refused before any write", () => {
+void test("an assets path that climbs out of a link defers before any write", () => {
   withBox((box) => {
     const other = join(box.work, "other/inside");
     mkdirSync(other, { recursive: true });
@@ -256,7 +283,7 @@ void test("an assets path that climbs out of a link is refused before any write"
     const before = readdirSync(box.cfg).sort();
     const argv = ["--repo", "demo", "--dispatch", "12", "--now", NOW];
     const env = { ...box.env, AGENT_ORCHESTRATION_ASSETS: assetsPath };
-    assertRefused(port({ ...box, assetsPath, env }, argv));
+    assert.equal(port({ ...box, assetsPath, env }, argv).status, "defer");
     assert.deepEqual(readdirSync(box.cfg).sort(), before);
   });
 });

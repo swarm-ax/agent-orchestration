@@ -196,7 +196,9 @@ const cases: Case[] = [
     ["--component", "project"],
   ].map((flags) => c(`a select with ${flags[0] ?? ""}`, [pick({}, ...flags)])),
   d("a revert is not ported", [["log", "--event", "revert", "--ref", "x"]]),
-  d("a retro is not ported", [["log", "--event", "retro", "--repo", "r"]]),
+  c("a retro without its phase or claim is refused", [["log", "--event", "retro", "--repo", "r"]], {
+    nativeError: "retro without --phase or --claim",
+  }),
   // defer: state around the write, for the friction and the ref routes alike
   ...routes.flatMap(({ name, run, more, anchored, also }) => [
     d(`${name}: a bad AO_HOST_ID`, [run], { ...more, env: () => ({ AO_HOST_ID: "a b" }) }),

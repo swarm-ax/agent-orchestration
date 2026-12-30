@@ -65,19 +65,12 @@ export function runDispatch(argv: readonly string[], env: RetroEnv): RetroComman
     };
     const vars = env.env ?? {};
     requireRetroEnv(vars);
-    if (vars.TZ !== process.env.TZ)
-      refuse(
-        "match the engine time zone and rerun retro-check",
-        "caller time zone differs from engine",
-      );
     const assetsPath = resolveAssets(env);
     requirePlainAssets(assetsPath, repo);
     requirePlainPolicy(resolve(env.cwd), vars);
     const assets = failureAssets(env.cwd, env.assetsPath, vars, undefined);
     requireUnscopedRanking(assets.assets);
-    const skillVersion =
-      env.skillVersion ??
-      refuse("restore the installed skill version and rerun retro-check", "skill version unknown");
+    const skillVersion = env.skillVersion ?? deferNow("skill version unknown");
     const writer = { ...env, env: vars, skillVersion };
     const target = ledgerAt(assets, join(dirname(assetsPath), "ledger.jsonl"));
     const seal = sealParts(writer);
@@ -116,9 +109,7 @@ export function prepareRetroWrite(
   ledger: string,
 ): (row: Readonly<Record<string, unknown>>) => void {
   const vars = env.env ?? {};
-  const skillVersion =
-    env.skillVersion ??
-    refuse("restore the installed skill version and rerun retro-check", "skill version unknown");
+  const skillVersion = env.skillVersion ?? deferNow("skill version unknown");
   const assets = failureAssets(env.cwd, env.assetsPath, vars, undefined);
   const target = ledgerAt(assets, ledger);
   const seal = sealParts({ ...env, env: vars, skillVersion });

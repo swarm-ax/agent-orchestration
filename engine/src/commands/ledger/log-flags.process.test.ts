@@ -224,10 +224,7 @@ const pinned: Pinned[] = [
   ["a ledger path with a slash", rub({ ledger: "o.jsonl/" }), rx`ledger path needs Python`],
   ["a ledger path with a tilde", rub({ ledger: "~/o.jsonl" }), rx`ledger path needs Python`],
   ["help among other flags", rub({}, "--help"), rx`flag needs argparse`],
-  ["a claim with --phase", finish("one", "--phase", "start"), rx`--phase with --claim`],
-  ["a claim with --if-due", finish("one", "--if-due"), rx`--if-due with --claim`],
   ["deferred rows", finish("one", "--defer-rows", "1"), rx`flag needs argparse`],
-  ["a claim that is not text", finish(), rx`claims need Python`, retro(undefined, opened(7))],
   [
     "a routed issue outside ASCII",
     finish(),
@@ -332,7 +329,19 @@ const pinned: Pinned[] = [
   ],
 ];
 
-await runCases(cases);
+await runCases([
+  ...cases,
+  c("a claim with --phase", [finish("one", "--phase", "start")], {
+    nativeError: "--phase with --claim is refused",
+  }),
+  c("a claim with --if-due", [finish("one", "--if-due")], {
+    nativeError: "--if-due with --claim is refused",
+  }),
+  c("a claim that is not text", [finish()], {
+    ...retro(undefined, opened(7)),
+    nativeError: "recorded retro claims must be text",
+  }),
+]);
 
 await test("friction takes an absolute --ledger", () => {
   const base = mkdtempSync(join(tmpdir(), "ledger-abs-"));

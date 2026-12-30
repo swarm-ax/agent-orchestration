@@ -11,6 +11,7 @@ import {
   openSegment,
   type ReadRequest,
 } from "../ledger/reader.ts";
+import { linksToRegularFile } from "./deferred-guards.ts";
 
 export type Row = Readonly<Record<string, unknown>>;
 
@@ -28,11 +29,27 @@ export function truthy(value: unknown): boolean {
   return typeof value === "object" ? Object.keys(value).length > 0 : Boolean(value);
 }
 
-const fail: NonNullable<ReadRequest["fail"]> = (_kind, reason) => refuseLedger(reason);
+const fail: NonNullable<ReadRequest["fail"]> = (kind, reason) => {
+  if (
+    kind === "defer" &&
+    (reason === "rotated ledger segments" ||
+      reason === "split or ordered ledger" ||
+      reason === "ledger has carriage returns")
+  )
+    deferNow(reason);
+  return refuseLedger(reason);
+};
+
+function segmentFailure(path: string): NonNullable<ReadRequest["fail"]> {
+  return (kind, reason) => {
+    if (kind === "defer" && linksToRegularFile(path)) deferNow("linked ledger segment");
+    return fail(kind, reason);
+  };
+}
 
 /** The text of one ledger segment, or `undefined` while it is absent. */
 export function readLedger(path: string): string | undefined {
-  const segment = openSegment(path, fail);
+  const segment = openSegment(path, segmentFailure(path));
   if (segment === undefined) return undefined;
   const { fd, stat } = segment;
   try {
@@ -73,7 +90,7 @@ function decode(line: string): unknown {
 /** The JSON objects of the ledger in order; Python skips every other line the same way. */
 export function parseRows(text: string): Row[] {
   const normalized = text.replaceAll("\r\n", "\n");
-  if (normalized.includes("\r")) refuseLedger("ledger has bare carriage returns");
+  if (normalized.includes("\r")) deferNow("ledger has carriage returns");
   const lines = normalized.split("\n");
   if (lines.at(-1) === "") lines.pop();
   const rows: Row[] = [];
@@ -93,7 +110,7 @@ export function reportRows(ledger: string, events: readonly string[]): Row[] {
   for (const { text } of ledgerLines(ledger, {
     stable: true,
     events,
-    fail,
+    fail: segmentFailure(ledger),
   })) {
     for (const row of parseRows(text)) {
       if (typeof row.event === "string" && events.includes(row.event)) rows.push(row);
@@ -197,7 +214,7 @@ export function recordedIssue(
     if (typeof issue !== "string" || !issue.startsWith(prefix)) continue;
     return ISSUE_NUMBER.test(issue.slice(prefix.length))
       ? issue
-      : refuseLedger("recorded issue is not a plain issue URL");
+      : deferNow("recorded issue is not a plain issue URL");
   }
   return undefined;
 }

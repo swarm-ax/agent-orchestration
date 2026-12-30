@@ -117,11 +117,7 @@ export function runReleaseDispatch(argv: readonly string[], env: RetroEnv): Retr
   const claim = flagText(flags, "--claim");
   const signature = flagText(flags, "--signature");
   const before = readLedger(ledger);
-  if (before === undefined)
-    refuse(
-      "pass the reservation’s --dispatch ref and its --claim if it has one",
-      "retro ledger is absent",
-    );
+  if (before === undefined) deferNow("ledger absent");
   const clock0 = nowFromFlags(flags, env);
   const prior = findReleaseMatch(parseRows(before), repo, ref, claim, signature, clock0.now);
   // Validate the writer before creating the lock. Only a newly arrived reservation

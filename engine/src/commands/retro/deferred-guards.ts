@@ -1,4 +1,4 @@
-import { closeSync, readFileSync, statSync } from "node:fs";
+import { closeSync, lstatSync, readFileSync, statSync } from "node:fs";
 
 import { validSignature } from "../../backlog/distinct.ts";
 import { deferNow, refuse, type RetroEnv } from "../../commands-retro/types.ts";
@@ -42,17 +42,18 @@ const AO_STEERING = new Set([
   "AO_WAIT_CHECKS_MAX_SECONDS",
 ]);
 
-/** True when `env` sets a variable that steers Python's retro-check behavior. */
+/** Hand off when runtime settings can change the oracle's answer. */
 export function requireRetroEnv(env: RetroEnv["env"]): void {
   const variable = Object.keys(env ?? {}).find((key) => AO_STEERING.has(key) || STEERING.test(key));
-  if (variable !== undefined)
-    refuse(`unset ${variable} and rerun retro-check`, "unsupported steering environment");
+  if (variable !== undefined) deferNow("steering variable");
 }
 
 export function resolveAssets(env: RetroEnv): string {
   const path = env.assetsPath === "" ? undefined : absPath(env.assetsPath, env.cwd, env.env?.HOME);
+  if (env.assetsPath === "")
+    return refuse("pass the location of assets.yaml", "assets path is empty");
   if (path === undefined || env.assetsPath.split("/").includes(".."))
-    return refuse("pass an unambiguous assets path", "cannot resolve the retro assets path");
+    return deferNow("assets path needs expansion");
   return path;
 }
 
@@ -135,8 +136,23 @@ function rejectBlockedAssetKeys(
   }
 }
 
+export function linksToRegularFile(path: string): boolean {
+  try {
+    return (
+      lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() === true &&
+      statSync(path, { throwIfNoEntry: false })?.isFile() === true
+    );
+  } catch {
+    return false;
+  }
+}
+
 function decodeAssetsUtf8(assetsPath: string): string | undefined {
-  const file = openSegment(assetsPath, () => refuseAssets("assets is not a readable regular file"));
+  const file = openSegment(assetsPath, (kind) => {
+    if (kind === "defer" && linksToRegularFile(assetsPath))
+      deferNow("assets path is a link to a regular file");
+    return refuseAssets("assets is not a readable regular file");
+  });
   if (file === undefined) return undefined;
   try {
     const bytes = readFileSync(file.fd);

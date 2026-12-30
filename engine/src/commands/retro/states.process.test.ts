@@ -272,7 +272,7 @@ const cases: Case[] = [
   }),
   c("assets directory is a file", via(), { ...refusal, files: { "../home/.config": "x" } }),
   c("ledger link", via(), {
-    ...refusal,
+    ...later,
     home: { "real.jsonl": BOUND },
     links: { home: { "ledger.jsonl": "real.jsonl" } },
   }),
@@ -296,9 +296,9 @@ const cases: Case[] = [
     ledger: BOUND,
     prepare: (box) => chmodSync(join(box.adir, "ledger.jsonl"), 0),
   }),
-  c("ledger order file", via(), { ...refusal, ledger: BOUND, home: { "ledger.jsonl.order": "" } }),
+  c("ledger order file", via(), { ...later, ledger: BOUND, home: { "ledger.jsonl.order": "" } }),
   c("ledger usage file", via(), {
-    ...refusal,
+    ...later,
     ledger: BOUND,
     home: { "ledger.jsonl.usage.jsonl": "" },
   }),
@@ -307,7 +307,7 @@ const cases: Case[] = [
     home: { "ledger.jsonl.archive-0000000000000001": "" },
   }),
   c("ledger rollup", via(), {
-    ...refusal,
+    ...later,
     ledger: BOUND,
     home: { "ledger.jsonl.rollup-0000000000000001": "" },
   }),
@@ -350,9 +350,9 @@ const cases: Case[] = [
   c("checkout policy", via(), { files: { "AGENTS.md": "## Orchestration\n" } }),
   c("dotted policy", via(), { ...refusal, files: { ".agents/orchestration.md": "Retro: off\n" } }),
   c("bare repository", via(), { files: { HEAD: "ref: refs/heads/main\n" } }),
-  c("git variable", via(), { ...refusal, env: { GIT_DIR: "/x" } }),
+  c("git variable", via(), { ...later, env: { GIT_DIR: "/x" } }),
   c("engine variable", via(), { env: { AO_ENGINE: "node" } }),
-  c("orchestration variable", via(), { ...refusal, env: { AGENT_ORCHESTRATION_HARNESS: "codex" } }),
+  c("orchestration variable", via(), { ...later, env: { AGENT_ORCHESTRATION_HARNESS: "codex" } }),
   c(
     "TZ differs from the process",
     via("--now", "2026-12-21T11:00:00Z"),
@@ -361,7 +361,7 @@ const cases: Case[] = [
   c(
     "TZ differs and the clock is read",
     via(),
-    tracked(BOUND, { ...live, ...refusal, env: { TZ: "Asia/Tokyo" } }),
+    tracked(BOUND, { ...live, ...later, env: { TZ: "Asia/Tokyo" } }),
   ),
   // flags and values this port does not decide
   ...[

@@ -148,7 +148,7 @@ export function routedIssues(ledger: string, repo: string, claim: string): strin
     const issue = row.get("issue");
     if (row.get("repo") !== repo || row.get("claim") !== claim || typeof issue !== "string")
       continue;
-    if (!PRINTED.test(issue)) refuseLedger("routed issue contains non-ASCII text");
+    if (!PRINTED.test(issue)) deferNow("a routed issue needs Python");
     found.add(issue.replace("https://github.com/", "https://redirect.github.com/"));
   }
   return [...found].sort();
