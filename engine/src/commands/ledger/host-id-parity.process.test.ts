@@ -2,13 +2,19 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import test from "node:test";
 
-import { ledgerWriters } from "../../../tooling/process-fixtures/host-id-ledger-writers.fixture.ts";
+import {
+  ledgerWriters,
+  stamp,
+  version,
+  type Box,
+} from "../../../tooling/process-fixtures/host-id-ledger-writers.fixture.ts";
 import {
   compare,
   usageWriters,
   withHome,
 } from "../../../tooling/process-fixtures/host-id-usage-writers.fixture.ts";
 import { appendBulk } from "../ops/usage-store.ts";
+import { logRetroStart } from "../retro/start.ts";
 import { parsedLine } from "./gate-state.ts";
 import { rowLine } from "./note.ts";
 import { hostLine, prepareHostId, ROTATE_BYTES } from "./store.ts";
@@ -16,6 +22,16 @@ import { hostLine, prepareHostId, ROTATE_BYTES } from "./store.ts";
 const writers = {
   ...ledgerWriters,
   ...usageWriters,
+  retro: (box: Box): string => {
+    const env = { cwd: box.home, assetsPath: box.assets, env: box.env, skillVersion: version };
+    const argv = ["--event", "retro", "--repo", "demo", ...stamp];
+    const opened = logRetroStart([...argv, "--phase", "start"], env);
+    assert.equal(opened.status, "handled", JSON.stringify(opened));
+    const claim = JSON.stringify(opened).split("--claim ")[1]?.slice(0, 32) ?? "";
+    const closed = logRetroStart([...argv, "--claim", claim], env);
+    assert.equal(closed.status, "handled", JSON.stringify(closed));
+    return readFileSync(box.ledger, "utf8");
+  },
   gate: (_box: unknown, host: string) =>
     parsedLine([["event", "gate"]], { host, version: "1.2.3", key: "k" }),
 };

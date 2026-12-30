@@ -52,7 +52,12 @@ export function logRetroStart(argv: readonly string[], env: LedgerMutationEnv): 
       writeWithHost(
         target,
         (host) =>
-          rowLine({ ...row, host_id: host, idempotency_key: seal.key, skill_version: seal.version }),
+          rowLine({
+            ...row,
+            host_id: host,
+            idempotency_key: seal.key,
+            skill_version: seal.version,
+          }),
         env,
       );
       return handled(0, [`action: run retro for ${repo}; finish with --claim ${opened}`]);

@@ -8,7 +8,6 @@ import { commitReceipt } from "../../src/commands-ledger/handback-intake-io.ts";
 import { formatReportRow } from "../../src/commands-ledger/report-row.ts";
 import { formatQualityLines } from "../../src/commands/board/tick-quality-label.ts";
 import { runLogMutation } from "../../src/commands/ledger/log.ts";
-import { logRetroStart } from "../../src/commands/retro/start.ts";
 import { reviewLine } from "../../src/commands/review/review-append.ts";
 
 export const now = "2026-01-01T00:00:00+00:00";
@@ -53,16 +52,6 @@ export const ledgerWriters = {
       skillVersion: version,
     });
     assert.equal(result.status, "handled", JSON.stringify(result));
-    return readFileSync(box.ledger, "utf8");
-  },
-  retro: (box: Box): string => {
-    const env = { cwd: box.home, assetsPath: box.assets, env: box.env, skillVersion: version };
-    const argv = ["--event", "retro", "--repo", "demo", ...stamp];
-    const opened = logRetroStart([...argv, "--phase", "start"], env);
-    assert.equal(opened.status, "handled", JSON.stringify(opened));
-    const claim = /--claim (\w+)/.exec(JSON.stringify(opened))?.[1] ?? "";
-    const closed = logRetroStart([...argv, "--claim", claim], env);
-    assert.equal(closed.status, "handled", JSON.stringify(closed));
     return readFileSync(box.ledger, "utf8");
   },
   report: (_box: Box, host: string): string =>
