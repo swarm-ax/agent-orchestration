@@ -9,9 +9,10 @@ import {
   persistReducedWrites,
   type PendingReducedWrite,
 } from "../host/ledger-cache.ts";
-import { retention, RETAINED } from "../host/ledger.ts";
+import { RETAINED } from "../host/ledger.ts";
+import { readOnlyQuery } from "../regular-file.ts";
 import { UnsupportedBacklog } from "./identity.ts";
-import { BACKLOG_EVENTS, mayHoldEvent, type SegmentLines } from "./ledger-source.ts";
+import { BACKLOG_EVENTS, keeper, type SegmentLines } from "./ledger-source.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -23,15 +24,16 @@ const cannotRead = (kind: ReadFailure, reason: string): never => {
   throw new UnsupportedBacklog(kind === "encoding" ? "ledger is not strict UTF-8" : reason);
 };
 
-function scan(fd: number, path: string): SegmentLines {
-  const hold = retention();
+function scan(fd: number, path: string, limit: number): SegmentLines {
   const seen = { pos: 0 };
-  const kept: [number, string][] = [];
-  for (const { pos, text } of linesOf(fd, path, { events: BACKLOG_EVENTS, fail: cannotRead }, seen))
-    if (mayHoldEvent(text)) {
-      hold(text.length);
-      kept.push([pos, text]);
-    }
+  const { kept, offer } = keeper(limit);
+  const request = {
+    events: BACKLOG_EVENTS,
+    alternate: true,
+    maxLine: RETAINED,
+    fail: cannotRead,
+  };
+  for (const { pos, text } of linesOf(fd, path, request, seen)) offer(pos, text);
   return { count: seen.pos, kept };
 }
 
@@ -52,24 +54,24 @@ function parseSegment(value: unknown): SegmentLines | undefined {
 // The event list is part of the identity: a new backlog event must miss the old files.
 const ARCHIVE_SPEC = {
   id: "backlog-lines:" + BACKLOG_EVENTS.join(","),
-  version: 1,
+  version: 2,
   parse: parseSegment,
 };
 
-function activeLines(path: string): SegmentLines {
+function activeLines(path: string, limit: number): SegmentLines {
   const segment = openSegment(path, cannotRead) ?? cannotRead("access", "ledger is gone");
   try {
-    return scan(segment.fd, path);
+    return scan(segment.fd, path, limit);
   } finally {
     closeSync(segment.fd);
   }
 }
 
 type SegmentReader = {
-  /** A new attempt: forget what the last one kept. */
+  /** A new attempt: forget what the last one would have saved. */
   restart: () => void;
   /** `undefined` when only a whole read can split this segment. */
-  lines: (suffix: string) => SegmentLines | undefined;
+  lines: (suffix: string, limit: number) => SegmentLines | undefined;
   save: () => void;
 };
 
@@ -80,35 +82,32 @@ type SegmentReader = {
 export function segmentReader(path: string, env: Env): SegmentReader {
   const cacheEnv = cacheAllowed(path, env) ? env : { ...env, AO_LEDGER_CACHE: "0" };
   const pending = new Map<string, PendingReducedWrite>();
-  const chars = new Map<string, number>();
-  const load = (suffix: string): SegmentLines => {
-    if (suffix === "") return activeLines(path);
-    const spec = { ...ARCHIVE_SPEC, reduce: (fd: number) => scan(fd, path + suffix) };
+  const load = (suffix: string, limit: number): SegmentLines => {
+    if (suffix === "") return activeLines(path, limit);
+    const spec = { ...ARCHIVE_SPEC, reduce: (fd: number) => scan(fd, path + suffix, limit) };
     const loaded = loadArchiveReduced(path + suffix, spec, cacheEnv);
     if (loaded.pending !== undefined) pending.set(suffix, loaded.pending);
     return loaded.value;
   };
   return {
-    restart: () => chars.clear(),
-    lines: (suffix) => {
+    restart: () => pending.clear(),
+    lines: (suffix, limit) => {
       let lines: SegmentLines;
       try {
-        lines = load(suffix);
+        lines = load(suffix, limit);
       } catch (error) {
         if (error instanceof CarriageReturns) return undefined;
         throw error;
       }
-      chars.set(
-        suffix,
-        lines.kept.reduce((sum, [, raw]) => sum + raw.length, 0),
-      );
-      let total = 0;
-      for (const size of chars.values()) total += size;
-      if (total > RETAINED) throw new UnsupportedBacklog("backlog ledger exceeds the read bound");
+      // A cached summary was not scanned under this read's bound.
+      if (lines.kept.reduce((sum, [, raw]) => sum + raw.length, 0) > limit)
+        throw new UnsupportedBacklog("backlog ledger exceeds the read bound");
       return lines;
     },
     save: () => {
-      persistReducedWrites([...pending.values()], cacheEnv);
+      // Checked again: the destination may have changed while the ledger was read.
+      if (!readOnlyQuery() && cacheAllowed(path, env))
+        persistReducedWrites([...pending.values()], cacheEnv);
     },
   };
 }

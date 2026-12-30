@@ -24,6 +24,7 @@ import {
   directory,
   resetWrite,
   withSyncMode,
+  setReadOnlyQuery,
   writeGuard,
   withCallerProcessState,
 } from "./rpc-process-state.ts";
@@ -99,6 +100,7 @@ function invoke(
   argv: string[],
   id: unknown,
   caller: Caller,
+  query: boolean,
 ): Reply | typeof defer {
   const route = {
     env: caller.env,
@@ -108,6 +110,7 @@ function invoke(
   };
   const handler = rpcHandler(command);
   resetWrite();
+  const prior = setReadOnlyQuery(query);
   try {
     const result =
       caller.durable === true
@@ -126,6 +129,7 @@ function invoke(
       };
     return { jsonrpc: "2.0", id, result: { status, stdout, stderr } };
   } finally {
+    setReadOnlyQuery(prior);
     resetWrite();
   }
 }
@@ -333,7 +337,7 @@ function commandAction(
   if (board !== undefined) return board;
   // Even a surface query can record a gate when an index exists.
   if (command === "surface" || !supported.has(command)) return defer;
-  return () => invoke(command, argv, id, caller);
+  return () => invoke(command, argv, id, caller, method === "query");
 }
 
 type Step = { action: Action; notify: boolean; id: unknown; mutation: boolean; advise?: boolean };
