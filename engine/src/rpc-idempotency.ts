@@ -5,12 +5,18 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { parseKeyedArgs, type KeyedArgs } from "./commands/rpc-key-args.ts";
 import { assetsPath } from "./core/assets.ts";
 import { durability, physical } from "./idempotency-durable.ts";
-import { encode, fileFlock, type Completion, type Revalidate } from "./idempotency-store.ts";
+import {
+  encode,
+  fileFlock,
+  isDurableFailure,
+  type Completion,
+  type Revalidate,
+} from "./idempotency-store.ts";
 import { askNewKey, invalidKeyMessage, validKey, validRetention } from "./rpc-key-validation.ts";
 import { dispatchSliceC } from "./slice-router/entry.ts";
 import { recordedOutputs, resetWrite, writeGuard, writeTarget } from "./slice-router/wrote.ts";
 
-export { askNewKey, encode, invalidKeyMessage, validKey };
+export { askNewKey, encode, invalidKeyMessage, isDurableFailure, validKey };
 
 type Caller = { cwd: string; env: NodeJS.ProcessEnv; durable?: boolean | undefined };
 type Dispatched =

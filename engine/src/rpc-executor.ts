@@ -10,6 +10,7 @@ import {
   encode,
   deferOptions,
   invalidKeyMessage,
+  isDurableFailure,
   keyedCommands,
   validFrictionPrefix,
   validKey,
@@ -271,7 +272,7 @@ function keyedAction(
       reply.code === -32603
         ? failure(id)
         : error(id, -32000, "Command could not complete; check inputs and local state");
-    if ((caller.durable === true || reply.durable === true) && response.error)
+    if ((caller.durable === true || isDurableFailure(reply)) && response.error)
       adviseRetry(response.error, reply.message);
     return response;
   };

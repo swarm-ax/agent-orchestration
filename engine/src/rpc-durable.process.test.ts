@@ -521,3 +521,74 @@ void test("durable deferred review probe leaves even cacheable archives untouche
   );
   assert.deepEqual(snapshotTree(home), before);
 });
+
+void test("keyed durable rotation syncs directory under lock before SIGKILL after row write", () => {
+  fs.writeFileSync(
+    assets,
+    read(assets)
+      .replace("preferences:", "preferences:\n  daemon:\n    durability: on")
+      .replace("  ledger:", "  ledger:\n    rotate_bytes: 1"),
+  );
+  const hook = `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const dir = process.env.AO_DIR_MARK;
+const sync = fs.fsyncSync;
+const write = fs.writeSync;
+let dirSynced = false;
+fs.fsyncSync = (fd) => {
+  sync(fd);
+  if (fs.fstatSync(fd).ino === fs.statSync(dir).ino) dirSynced = true;
+};
+fs.writeSync = (...args) => {
+  const out = write(...args);
+  if (fs.existsSync(dir + "/ledger.jsonl") && fs.fstatSync(args[0]).ino === fs.statSync(dir + "/ledger.jsonl").ino) {
+    fs.writeFileSync(dir + "/dir-synced", String(dirSynced));
+    process.kill(process.pid, "SIGKILL");
+  }
+  return out;
+};
+syncBuiltinESMExports();`;
+  const child = spawnSync(
+    process.execPath,
+    ["--import", "data:text/javascript," + encodeURIComponent(hook), ...nodeArgs(), "--durable"],
+    {
+      ...options,
+      env: { ...env, AO_DIR_MARK: state },
+      input: frame(log("K_ROT_KILL")),
+      encoding: "utf8",
+    },
+  );
+  assert.equal(child.signal, "SIGKILL", child.stderr);
+  assert.equal(read(`${state}/dir-synced`), "true");
+});
+
+void test("unkeyed durable write to empty ledger syncs directory and fails on EIO", async (t) => {
+  configure("on");
+  fs.writeFileSync(ledger, "");
+  const unkeyed = {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "mutate",
+    params: { command: "log", argv: flags },
+  };
+  const failed = spawnWorker(["--rpc-worker", "--durable"], frame(unkeyed), state);
+  assert.deepEqual(failed, { status: "defer" });
+  assert.equal(read(ledger), "");
+  const sync = fs.fsyncSync;
+  const seen: number[] = [];
+  t.mock.method(fs, "fsyncSync", (fd: number) => {
+    seen.push(fs.fstatSync(fd).ino);
+    sync(fd);
+  });
+  syncBuiltinESMExports();
+  try {
+    const worker = await workerProcess(() => {}, { durable: true, delay: 0 }, "ts");
+    t.after(() => worker.close());
+    result((await worker.dispatch(frame(unkeyed), null)) ?? "");
+    assert.ok(seen.includes(fs.statSync(state).ino));
+    assert.equal(seen.includes(fs.statSync(ledger).ino), false);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});

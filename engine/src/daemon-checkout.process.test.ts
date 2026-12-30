@@ -502,7 +502,7 @@ await test("F2/F3: TS-only daemon starts and answers without Python files or pyt
   assert.ok((reply ?? "").includes('"status":0'), String(reply));
 });
 
-await test("F2/F3: durable TS-selected daemon watches Python sources and enforces interpreter VERSION_SKEW", async (t) => {
+await test("F2/F3: durable TS-selected daemon runs in-process without a separate Python worker", async (t) => {
   const { dir } = isolate(t);
   cpSync("contracts", dir + "/engine/contracts", { recursive: true });
   writeFileSync(
@@ -515,34 +515,10 @@ await test("F2/F3: durable TS-selected daemon watches Python sources and enforce
   const health = JSON.parse(
     (await copy.remote(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "daemon.health" }))) ?? "{}",
   ) as { result?: { pid?: number; worker_pid?: number } };
-  assert.notEqual(health.result?.worker_pid, child.pid);
-
-  const socket = createConnection(socketPath());
-  t.after(() => socket.destroy());
-  socket.write(
-    JSON.stringify({
-      jsonrpc: "2.0",
-      id: 0,
-      method: "daemon.hello",
-      engine_id: copy.engineId,
-      scripts_id: copy.scriptsId,
-      engine_root: copy.engineRoot,
-      engine_version: copy.engineVersion,
-      python: JSON.stringify(["/synthetic/other/python3", "/synthetic/other/python3", "9:9:9:9"]),
-      cwd: process.cwd(),
-      assets: dir + "/assets.yaml",
-      context: { env: process.env, umask: 0o022 },
-    }) + "\n",
-  );
-  const skewLine = String((await once(socket, "data", { signal: AbortSignal.timeout(5000) }))[0]);
-  assert.ok(skewLine.includes("-32001") && skewLine.includes("VERSION_SKEW"), skewLine);
-
-  const closed = once(child, "close", { signal: AbortSignal.timeout(10000) });
-  const script = dir + "/skills/agent-orchestration/scripts/orch.py";
-  appendFileSync(script, "\n");
-  await closed;
-  assert.ok(child.errors.includes("Source changed at " + JSON.stringify(script)), child.errors);
-  assert.equal(child.exitCode, 0);
+  assert.equal(health.result?.pid, child.pid);
+  assert.equal(health.result?.worker_pid, child.pid);
+  const reply = await copy.remote(query(2));
+  assert.ok((reply ?? "").includes('"status":0'), String(reply));
 });
 
 await test("F2/F3: lazy Python fallback worker activates source freshness watching and interpreter skew checks", async (t) => {

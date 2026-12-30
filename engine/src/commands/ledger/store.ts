@@ -281,6 +281,15 @@ function syncDirectory(folder: string): void {
   }
 }
 
+function syncLedgerDir(folder: string): void {
+  try {
+    syncDirectory(folder);
+  } catch (error) {
+    // Keyed durable barrier reports directory sync failures after writing the completed receipt.
+    if (syncMode() !== "all") throw error;
+  }
+}
+
 /**
  * `_rotate_locked`: the full ledger `fd` becomes the next numbered archive and an empty one takes its
  * name. The caller holds the writers' lock. A failure can defer internally, but the write guard
@@ -291,7 +300,7 @@ function rotate(real: string, fd: number): number {
   fsyncSync(fd);
   markWrite(archive);
   renameSync(real, archive);
-  if (syncMode() !== "all") syncDirectory(dirname(real));
+  syncLedgerDir(dirname(real));
   const next = openPlain(real);
   release(fd);
   return next;
@@ -304,7 +313,7 @@ function openLedger(real: string, durable: boolean, rotateAt: number): number {
   let fd = openPlain(real);
   try {
     if (rotateAt > 0 && fstatSync(fd).size >= rotateAt) fd = rotate(real, fd);
-    if (fstatSync(fd).size === 0 && durable && syncMode() !== "all") syncDirectory(dirname(real));
+    if (fstatSync(fd).size === 0 && durable) syncLedgerDir(dirname(real));
     return fd;
   } catch (error) {
     closeSync(fd);

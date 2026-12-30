@@ -36,10 +36,7 @@ export type Receipt = {
   range: PyJson | undefined;
 };
 /** `message` is the text Python's CLI prints after `action: `. */
-export type Outcome =
-  | { result: Output }
-  | { code: -32000 | -32603; message: string; durable?: boolean | undefined }
-  | undefined;
+export type Outcome = { result: Output } | { code: -32000 | -32603; message: string } | undefined;
 export type Completion = { result: Output } & Outputs;
 /** Whether a stored result still stands: it, the hold that replaces it, or `undefined` for Python. */
 export type Revalidate = (previous: Output, range: unknown) => Output | undefined;
@@ -212,14 +209,21 @@ export function settle(
   return { result: output.result };
 }
 
+const durableErrors = new WeakSet<object>();
+export const isDurableFailure = (outcome: unknown): boolean =>
+  typeof outcome === "object" && outcome !== null && durableErrors.has(outcome);
+
 /** Undefined only while nothing was reserved: a failure after that must not reach Python. */
 export function attempt(run: (state: { published: boolean }) => Outcome): Outcome {
   const state = { published: false };
   try {
     return run(state);
   } catch (error) {
-    if (error instanceof DurableError)
-      return { code: -32000, message: error.message, durable: true };
+    if (error instanceof DurableError) {
+      const outcome = refused(error.message);
+      if (outcome) durableErrors.add(outcome);
+      return outcome;
+    }
     return state.published ? { code: -32603, message: INTERRUPTED } : undefined;
   }
 }
