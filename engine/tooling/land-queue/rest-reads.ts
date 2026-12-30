@@ -70,7 +70,7 @@ function list(value: unknown, what: string): unknown[] {
   return value;
 }
 
-function restPull(value: unknown, repo: string): RestPull {
+function restPull(value: unknown, repo: string): RestPull & { baseSha: string } {
   const pull = object(value, "pull request");
   const head = object(pull["head"], "pull request head");
   const base = object(pull["base"], "pull request base");
@@ -88,6 +88,7 @@ function restPull(value: unknown, repo: string): RestPull {
     state: state === "open" ? "OPEN" : "CLOSED",
     isDraft: draft,
     isFork: name.toLowerCase() !== repo.toLowerCase(),
+    baseSha: text(base["sha"] ?? "", "base sha"),
     headSha,
     headRef: text(head["ref"], "head ref"),
     baseRef: text(base["ref"], "base ref"),
@@ -236,23 +237,6 @@ function createdRanges(sinceMs: number, untilMs: number): string[] {
   return [...ranges, `${iso(from)}..${iso(untilMs)}`];
 }
 
-type RestReads = {
-  pullRest(number: number): Promise<RestPull>;
-  pullStatusRest(number: number, window?: RestWindow): Promise<RestPullStatus>;
-  failureCommentsRest(number: number, window?: RestWindow): Promise<FailureComment[]>;
-  openPullsRest(): Promise<RestPull[]>;
-  queuedAtRest(number: number, window?: RestWindow): Promise<number>;
-  unresolvedThreadCount(number: number): Promise<number>;
-  checkRunsRest(headSha: string): Promise<CheckRunSnapshot[]>;
-  workflowRunsRest(
-    workflowFile: string,
-    createdSinceIso: string,
-    untilIso?: string,
-  ): Promise<{ runs: WorkflowRunSnapshot[]; truncated: boolean }>;
-  runJobsRest(runId: number): Promise<WorkflowJobSnapshot[]>;
-  mergedPullsSinceRest(sinceIso: string, baseBranch: string): Promise<MergedPullSnapshot[]>;
-};
-
 function nextPage(link: string | null): string | undefined {
   const target = /<([^<>]+)>;\s*rel="next"/u.exec(link ?? "")?.[1];
   if (target === undefined) return undefined;
@@ -262,7 +246,7 @@ function nextPage(link: string | null): string | undefined {
   return url.pathname + url.search;
 }
 
-export function restReads({ repo, getPage, threads }: Api): RestReads {
+function build({ repo, getPage, threads }: Api) {
   const api = `/repos/${repo}`;
   const get = async (path: string, window?: RestWindow) => (await getPage(path, window)).data;
   async function pages(path: string, window?: RestWindow, followLinks = false): Promise<unknown[]> {
@@ -316,9 +300,16 @@ export function restReads({ repo, getPage, threads }: Api): RestReads {
     return rows;
   }
   return {
-    async pullRest(number: number): Promise<RestPull> {
+    async statusesRest(sha: string) {
+      if (!isSha(sha)) throw malformed("status head sha");
+      return (await pages(`${api}/commits/${sha}/statuses?`)).map((row) =>
+        object(row, "commit status"),
+      );
+    },
+    async pullRest(number: number) {
       const pull = restPull(await get(`${api}/pulls/${number}`), repo);
-      if (pull.number !== number) throw malformed("pull request number");
+      if (pull.number !== number || !isSha(pull.baseSha))
+        throw malformed("pull request number or base SHA");
       return pull;
     },
     async pullStatusRest(number: number, window?: RestWindow): Promise<RestPullStatus> {
@@ -398,3 +389,5 @@ export function restReads({ repo, getPage, threads }: Api): RestReads {
     },
   };
 }
+
+export const restReads: (api: Api) => ReturnType<typeof build> = build;

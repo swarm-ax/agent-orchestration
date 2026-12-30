@@ -1,9 +1,8 @@
-import { spawnSync } from "node:child_process";
 import { parseArgs, promisify } from "node:util";
 
 import { admit, withAncestors } from "./admission.ts";
 import { git, isSha, redact } from "./git-ops.ts";
-import { createGitHub, type GitHub } from "./github.ts";
+import { ghToken, createGitHub, type GitHub } from "./github.ts";
 import { computeQueueMetrics, formatQueueMetrics, isMeasured } from "./metrics.ts";
 import {
   DEFAULT_REQUIRED_PR_CHECKS,
@@ -11,6 +10,7 @@ import {
   formatPrChecksPendingNote,
   formatPrChecksRejection,
 } from "./pr-checks.ts";
+import { reviewGate, type GateOptions } from "./review-gate.ts";
 import { readWal, type ActiveWal, type ProbeSlot, type QueueWal } from "./state.ts";
 import { DEFAULT_CONFIG, type PullSnapshot } from "./types.ts";
 import { waitForQueue, type WaitDeps } from "./wait.ts";
@@ -24,6 +24,7 @@ export type CliDeps = Omit<WaitDeps, "github"> & {
     | "openPullsRest"
     | "unresolvedThreadCount"
     | "queuedAtRest"
+    | "postStatus"
     | "setBody"
     | "addLabel"
     | "removeLabel"
@@ -34,13 +35,14 @@ export type CliDeps = Omit<WaitDeps, "github"> & {
     | "mergedPullsSinceRest"
   >;
   repo: string;
+  runCheck?: Parameters<typeof reviewGate>[3];
   readState?: (() => QueueWal | null) | undefined;
   requiredPrChecks?: readonly string[] | undefined;
 };
 const USAGE =
-  "usage: enqueue <pr> --head <sha> [--urgent] | withdraw <pr> | status [--json] | metrics [--hours <n>] [--json] | wait <pr>... [--head <sha>] [--interval <sec>] [--timeout <sec>] [--json]\n" +
+  "usage: enqueue <pr> --head <sha> [--risk low|medium|high] [--ref <ref>] [--plan-ref <slug>] [--repo-dir <dir>] [--mechanical-release] [--urgent] | withdraw <pr> | status [--json] | metrics [--hours <n>] [--json] | wait <pr>... [--head <sha>] [--interval <sec>] [--timeout <sec>] [--json]\n" +
   "wait exit codes: merged=0 ejected=1 error=2 head-changed=3 withdrawn=4 closed=5 timeout=8";
-type RestPull = Awaited<ReturnType<GitHub["pullRest"]>>;
+type RestPull = Pick<PullSnapshot, "number" | "headSha" | "labels">;
 const WORKFLOW = "land-queue.yml";
 const MAX_HOURS = 168;
 const JOB_READS = 6;
@@ -49,10 +51,6 @@ const queueLabels = ({ labels }: RestPull) =>
   labels.filter((name) => [LAND, URGENT].includes(name.toLowerCase()));
 const isUrgent = ({ labels }: RestPull) => labels.some((l) => l.toLowerCase() === URGENT);
 const since = ({ queuedAt }: PullSnapshot) => (Number.isNaN(queuedAt) ? Infinity : queuedAt);
-const ghToken = () => {
-  const run = spawnSync("gh", ["auth", "token", "--hostname", "github.com"], { timeout: 5_000 });
-  return run.status === 0 ? String(run.stdout) : "";
-};
 export function resolveToken(env: NodeJS.ProcessEnv, fallback: () => string = ghToken): string {
   const set = [env["GH_TOKEN"], env["GITHUB_TOKEN"]].find((v) => v !== undefined && v !== "");
   const token = set ?? fallback().trim();
@@ -93,9 +91,19 @@ const describe = (batch: ActiveWal | ProbeSlot) => {
 const othersIdle = async ({ github, readState }: CliDeps, number: number) =>
   isIdle(readState?.()) &&
   (await github.openPullsRest()).some((o) => o.number !== number && queueLabels(o).length > 0);
-async function enqueue(deps: CliDeps, n: number, head: string, label: string) {
+async function enqueue(
+  deps: CliDeps,
+  n: number,
+  head: string,
+  label: string,
+  options: GateOptions,
+) {
   const { github, readState, out } = deps;
   const pull = await github.pullRest(n);
+  if (pull.headSha !== head) {
+    out(`rejected: #${n} land-head-mismatch`);
+    return 1;
+  }
   const rest = pull.body.replaceAll(/<!--\s*ao-land-head\b(?:(?!<!--)[\s\S])*?-->/gu, "").trimEnd();
   const body = `${rest}${rest ? "\n\n" : ""}<!-- ao-land-head: ${head} -->`;
   const candidate = { ...pull, body, labels: [...pull.labels, label] };
@@ -121,6 +129,8 @@ async function enqueue(deps: CliDeps, n: number, head: string, label: string) {
     for (const line of formatPrChecksRejection(n, head, deps.repo, checks.failed)) out(line);
     return 1;
   }
+  const gate = reviewGate(deps.repo, pull, options, deps.runCheck);
+  await github.postStatus(head, gate);
   if (body !== pull.body) await github.setBody(n, body);
   for (const other of queueLabels(pull).filter((name) => name.toLowerCase() !== label))
     await github.removeLabel(n, other);
@@ -225,7 +235,16 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
   const { values, positionals } = parseArgs({
     args: [...argv],
     allowPositionals: true,
-    options: { head: { type: "string" }, urgent: { type: "boolean" }, json: { type: "boolean" } },
+    options: {
+      risk: { type: "string" },
+      ref: { type: "string" },
+      "plan-ref": { type: "string" },
+      "repo-dir": { type: "string" },
+      "mechanical-release": { type: "boolean" },
+      head: { type: "string" },
+      urgent: { type: "boolean" },
+      json: { type: "boolean" },
+    },
   });
   const [command, pr = "", ...extra] = positionals;
   const flags = Object.keys(values).join();
@@ -234,7 +253,7 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
   const number = /^[1-9]\d*$/u.test(pr) && extra.length === 0 ? Number(pr) : undefined;
   const { head = "", urgent, json } = values;
   if (number !== undefined && command === "enqueue" && isSha(head) && json !== true)
-    return enqueue(deps, number, head, urgent === true ? URGENT : LAND);
+    return enqueue(deps, number, head, urgent === true ? URGENT : LAND, values);
   if (number !== undefined && command === "withdraw" && flags === "") {
     for (const label of queueLabels(await deps.github.pullRest(number)))
       await deps.github.removeLabel(number, label);
