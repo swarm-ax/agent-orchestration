@@ -63,6 +63,7 @@ export type Case = {
   clock?: boolean;
   /** Fix the mtime for Markdown files in these fixtures. */
   planMtime?: number;
+  randomIds?: boolean;
   /** The case writes files: the port and the oracle must leave the same tree. */
   mutates?: boolean;
   /** Process umask for both runs. */
@@ -123,6 +124,15 @@ function dated(text: string, firstSecond: number, finishedAt: number): string {
   const ms = Date.parse(stamp);
   assert.ok(ms >= firstSecond && ms <= finishedAt, `stamp outside command execution: ${stamp}`);
   return text.slice(0, from) + "<now>" + dated(text.slice(end), firstSecond, finishedAt);
+}
+
+const RANDOM_ID = pythonRegex(String.raw`\b[0-9a-f]{32}\b`, "g");
+
+function anonymous(found: Record<string, string>, spec: Case): Record<string, string> {
+  if (spec.randomIds !== true) return found;
+  return Object.fromEntries(
+    Object.entries(found).map(([key, text]) => [key, text.replaceAll(RANDOM_ID, "<id>")]),
+  );
 }
 
 /** The stamps a wall-clock run wrote must be recent and well formed; the trees then compare without them. */
@@ -284,8 +294,8 @@ function check(spec: Case): void {
     assert.equal(actual.stderr, expected.stderr);
     assert.equal(actual.exitCode, expected.status);
     assert.deepEqual(
-      undated(tree(mine.root), spec, portStarted, portFinished),
-      undated(tree(theirs.root), spec, oracleStarted, oracleFinished),
+      anonymous(undated(tree(mine.root), spec, portStarted, portFinished), spec),
+      anonymous(undated(tree(theirs.root), spec, oracleStarted, oracleFinished), spec),
       "the port and the oracle disagree on disk",
     );
     if (spec.mutates === true) assert.notDeepEqual(tree(mine.root), before, "nothing was written");

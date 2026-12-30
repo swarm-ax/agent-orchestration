@@ -88,5 +88,6 @@ export function claim(
         : appendQualityClaims(qualityPlan, next.selected, labels, when);
   }
   if (warning !== undefined) lines.unshift("note: " + warning);
+  when.afterClaim?.(lines);
   return handled(0, lines);
 }

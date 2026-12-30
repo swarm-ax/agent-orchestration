@@ -58,7 +58,11 @@ export function singleTick(env: BoardEnv, parsed: Parsed): SelectionResult {
       return `${decision}; ${advice}`;
     };
     const full = parsed.flags.has("--full");
-    const tierNotes = tierNotices(seen.tiers, full);
+    const failedWrite = seen.tiers.record?.();
+    const tierNotes = [
+      ...tierNotices(seen.tiers, full),
+      ...(failedWrite === undefined ? [] : [failedWrite]),
+    ];
     const decisionLines = (decision: string): string[] => {
       const final = withHealth(decision);
       return tierActionLines(seen.tiers, final === "none" ? "" : final, full);

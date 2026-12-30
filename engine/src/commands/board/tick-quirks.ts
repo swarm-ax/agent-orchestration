@@ -8,7 +8,6 @@ import { PROVIDER_ID } from "../../host/text.ts";
 import type { AssetsView } from "../../host/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { isAscii } from "../review/report-text.ts";
-import { deferNow } from "../selection/types.ts";
 import { nativePools, readTierSettings, type TierChanges } from "./tick-pools.ts";
 
 const FIELD = "standard_service_tiers";
@@ -76,46 +75,43 @@ function standard(
   return Array.isArray(names) ? names.some(same) : TRIPLE.some(same);
 }
 
-/**
- * `is_fast(row, *_tier_context(...))`: false where Python weighs no pool, or a pool that keeps the
- * tier standard. A T3 row with a model takes its family from the catalog's resolver, which this does
- * not model, so it reads as fast.
- */
-function fastRun(
+export function fastPools(
+  catalog: YamlMap,
+  view: AssetsView | undefined,
+  row: Readonly<Record<string, unknown>>,
+  tier: string,
+): { providers: string[]; fast: boolean | undefined } {
+  const { source, provider } = row;
+  const native = source === "codex" || source === "claude" ? source : undefined;
+  let backend: string | undefined = native;
+  let providers: string[] = [];
+  if (typeof provider === "string" && PROVIDER_ID.test(provider)) {
+    providers = [provider];
+    const config = source === "t3" ? configOf(view, provider) : null;
+    if (config === UNPROVEN) return { providers, fast: undefined };
+    if (config === undefined) {
+      if (typeof row.provider_driver === "string") backend = row.provider_driver;
+      const { model, requested_model: requested } = row;
+      if ((typeof model === "string" && model !== "") || typeof requested === "string")
+        return { providers, fast: undefined };
+    }
+  } else if (native !== undefined) providers = nativePools(view, native).map(([id]) => id);
+  const kept = providers.map((pool) => standard(catalog, view, pool, tier, backend));
+  if (providers.length === 0 || kept.includes(true)) return { providers, fast: false };
+  return { providers, fast: kept.includes(undefined) ? undefined : true };
+}
+
+export function mayBeFast(
   catalog: YamlMap,
   view: AssetsView | undefined,
   row: Readonly<Record<string, unknown>>,
   tier: string,
 ): boolean {
-  const { source, provider } = row;
-  const native = source === "codex" || source === "claude" ? source : undefined;
-  let backend: string | undefined = native;
-  let providers: string[];
-  if (typeof provider === "string" && PROVIDER_ID.test(provider)) {
-    providers = [provider];
-    const config = source === "t3" ? configOf(view, provider) : null;
-    if (config === UNPROVEN) return true;
-    if (config === undefined) {
-      if (typeof row.provider_driver === "string") backend = row.provider_driver;
-      const { model, requested_model: requested } = row;
-      if ((typeof model === "string" && model !== "") || typeof requested === "string") return true;
-    }
-  } else if (native !== undefined) providers = nativePools(view, native).map(([id]) => id);
-  else return false;
-  return providers.every((pool) => standard(catalog, view, pool, tier, backend) !== true);
-}
-
-/** A usage row of a thread at work: a fast one may print an action and append friction, so it defers. */
-export function requireStandardRun(
-  catalog: YamlMap,
-  view: AssetsView | undefined,
-  row: Readonly<Record<string, unknown>>,
-  tier: string,
-): void {
-  if (!STANDARD.has(tier) && fastRun(catalog, view, row, tier)) deferNow("tier runs need Python");
+  if (!STANDARD.has(tier) && fastPools(catalog, view, row, tier).fast !== false) return true;
   // `_is_fast_tier` weighs the tier under the row's pool, by its canonical ID.
   const { provider } = row;
   if (typeof provider === "string" && PROVIDER_ID.test(provider)) view?.canonicalProvider(provider);
+  return false;
 }
 
 /** `_fast_default_actions` from native provider settings. */
@@ -124,6 +120,7 @@ export function readPoolChanges(
   catalog: YamlMap,
   cwd: string,
   vars: NodeJS.ProcessEnv,
+  now: string,
 ): TierChanges {
   // `requireStandardTiers` keeps the triple standard for every pool, so it needs no lookup.
   return readTierSettings(
@@ -131,5 +128,6 @@ export function readPoolChanges(
     cwd,
     vars,
     (pool, tier, source) => STANDARD.has(tier) || standard(catalog, view, pool, tier, source),
+    now,
   );
 }

@@ -56,7 +56,12 @@ export type TickHost = {
   pendingCache?: PendingReducedWrite[];
 };
 
-export type Time = { stamp: string; day: string; claim?: Claim };
+export type Time = {
+  stamp: string;
+  day: string;
+  claim?: Claim;
+  afterClaim?: (lines: string[]) => void;
+};
 
 /** What a caller's environment and path forms may carry for the oracle's own reading to match. */
 function checkCaller(

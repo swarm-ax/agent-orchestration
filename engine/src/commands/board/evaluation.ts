@@ -13,7 +13,13 @@ import { conversation } from "./listing.ts";
 import { legacySnapshot, planFile, type BoardEnv } from "./sandbox.ts";
 import type { TickHost, Time } from "./state.ts";
 import { recoveryLines, requireRecoverable } from "./tick-recovery.ts";
-import { itemLabel, readTierChanges, tierLines, worktreeSummary } from "./tick-tiers.ts";
+import {
+  itemLabel,
+  readTierChanges,
+  tierActionLines,
+  tierLines,
+  worktreeSummary,
+} from "./tick-tiers.ts";
 
 const STALL_MINUTES = 60;
 // `_batch_tick`: a thread in these classes is no longer at work (`self-assigned` is #498).
@@ -105,6 +111,11 @@ export function report(
   const lines: string[] = [];
   let advisory: string | undefined;
   let changes: ReturnType<typeof readTierChanges> | undefined;
+  let actionCount = 0;
+  when.afterClaim = (built) => {
+    const note = changes?.record?.();
+    if (note !== undefined) built.splice(built.length - actionCount, 0, note);
+  };
   when.claim = (claimed) => {
     const found = evaluate({
       now: when.stamp,
@@ -134,6 +145,8 @@ export function report(
       ...(advisory === undefined ? [] : ["note: " + advisory]),
       ...(changes === undefined ? [] : tierLines(changes, found.decisions.join("; "), full)),
     );
+    if (changes !== undefined)
+      actionCount = tierActionLines(changes, found.decisions.join("; "), full).length;
     const stalled = found.alerts.some(
       (alert) =>
         (mine === undefined || alert.owning_thread === mine) &&
@@ -158,7 +171,7 @@ export function report(
       : first.alerts.filter((alert) => alert.owning_thread === mine);
   requireRecoverable(scopedAlerts, pdir);
   beforeTierActions?.(scopedAlerts.some((alert) => alert.classification === "stalled"));
-  changes = readTierChanges(env, host, first.active);
+  changes = readTierChanges(env, host, first.active, when.stamp);
   advisory = worktreeSummary(env, host);
   return lines;
 }

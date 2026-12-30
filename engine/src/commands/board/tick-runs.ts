@@ -1,6 +1,3 @@
-// `_tier_run_actions` for the threads at work, in one pass over the usage rows of the ledger and its
-// archives. A usage row of a thread at work that names a tier other than a standard one may print
-// an action and append friction to the ledger, so it defers before the lock.
 import { closeSync } from "node:fs";
 
 import type { YamlMap } from "../../core/yaml.ts";
@@ -9,7 +6,7 @@ import type { AssetsView } from "../../host/types.ts";
 import { checkStorage } from "../ledger/log-assets.ts";
 import { archivesOf, located, named, openSegment } from "../ledger/reader.ts";
 import { deferNow } from "../selection/types.ts";
-import { requireStandardRun } from "./tick-quirks.ts";
+import { mayBeFast } from "./tick-quirks.ts";
 import { loadTierArchive, scanTierFd, type TierSummary } from "./tick-runs-scan.ts";
 
 export type FastRunsOptions = {
@@ -34,11 +31,14 @@ function applySummary(
   catalog: YamlMap,
   active: ReadonlySet<string>,
   summary: TierSummary,
-): void {
+): boolean {
+  let fast = false;
   for (const entry of summary.fastRows)
-    if (active.has(entry.tier_thread)) requireStandardRun(catalog, view, entry, entry.service_tier);
+    if (active.has(entry.tier_thread))
+      fast = mayBeFast(catalog, view, entry, entry.service_tier) || fast;
   for (const [thread, provider] of summary.stdPairs)
     if (active.has(thread)) view?.canonicalProvider(provider);
+  return fast;
 }
 
 function checkArchives(
@@ -47,26 +47,27 @@ function checkArchives(
   active: ReadonlySet<string>,
   listed: readonly string[],
   options: FastRunsOptions,
-): PendingReducedWrite[] {
+): { staged: PendingReducedWrite[]; fast: boolean } {
   const staged: PendingReducedWrite[] = [];
+  let fast = false;
   for (const archive of listed) {
     const loaded = loadTierArchive(archive, options.env, options.nowNs);
-    applySummary(view, catalog, active, loaded.value);
+    fast = applySummary(view, catalog, active, loaded.value) || fast;
     if (loaded.pending !== undefined) staged.push(loaded.pending);
   }
-  return staged;
+  return { staged, fast };
 }
 
-export function requireNoFastRuns(
+export function hasFastRuns(
   view: AssetsView | undefined,
   catalog: YamlMap,
   ledger: string,
   active: ReadonlySet<string>,
   options: FastRunsOptions = {},
-): void {
-  if (active.size === 0) return;
+): boolean {
+  if (active.size === 0) return false;
   checkCatalog(view, catalog);
-  readFastRuns(view, catalog, ledger, active, options, true);
+  return readFastRuns(view, catalog, ledger, active, options, true);
 }
 
 function readFastRuns(
@@ -76,12 +77,13 @@ function readFastRuns(
   active: ReadonlySet<string>,
   options: FastRunsOptions,
   retry: boolean,
-): void {
+): boolean {
   const fail = (_kind: string, reason: string): never => deferNow(reason);
   const real = located(ledger, fail);
-  if (real === undefined) return;
+  if (real === undefined) return false;
   const activeSeg = openSegment(real, fail);
   let staged: PendingReducedWrite[];
+  let fast: boolean;
   try {
     const listed = archivesOf(real, fail);
     const current = (): boolean => {
@@ -92,13 +94,12 @@ function readFastRuns(
     if (!current()) {
       if (!firstWrite() || archivesOf(real, fail).length > 0)
         deferNow("ledger rotated while reading");
-      readFastRuns(view, catalog, ledger, active, options, false);
-      return;
+      return readFastRuns(view, catalog, ledger, active, options, false);
     }
-    staged = checkArchives(view, catalog, active, listed, options);
+    ({ staged, fast } = checkArchives(view, catalog, active, listed, options));
     if (activeSeg !== undefined)
       scanTierFd(activeSeg.fd, (row, thread, tier) => {
-        if (active.has(thread)) requireStandardRun(catalog, view, row, tier);
+        if (active.has(thread)) fast = mayBeFast(catalog, view, row, tier) || fast;
       });
     options.afterRead?.();
     const after = archivesOf(real, fail);
@@ -106,11 +107,11 @@ function readFastRuns(
       if (!firstWrite() || after.length > 0 || archivesOf(real, fail).length > 0)
         deferNow("ledger rotated while reading");
       const { afterRead: _afterRead, ...retryOptions } = options;
-      readFastRuns(view, catalog, ledger, active, retryOptions, false);
-      return;
+      return readFastRuns(view, catalog, ledger, active, retryOptions, false);
     }
   } finally {
     if (activeSeg !== undefined) closeSync(activeSeg.fd);
   }
   if (options.pending !== undefined) for (const item of staged) options.pending.push(item);
+  return fast;
 }

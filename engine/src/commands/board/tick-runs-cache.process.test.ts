@@ -18,7 +18,7 @@ import { test } from "node:test";
 import { guardDefer } from "../../../tooling/parity/write-guard.ts";
 import { cachePathForArchive, ledgerCacheDir } from "../../host/ledger-cache.ts";
 import { runTick } from "./entry.ts";
-import { requireNoFastRuns } from "./tick-runs.ts";
+import { hasFastRuns } from "./tick-runs.ts";
 
 const repoRoot = resolve(import.meta.dirname, "../../../..");
 const oracle = join(repoRoot, "skills/agent-orchestration/scripts/orch.py");
@@ -51,6 +51,8 @@ const usage = (extra: Record<string, unknown>): string =>
     tier_thread: "t-1",
     ...extra,
   }) + "\n";
+
+const UNWEIGHED = { source: "t3", provider: "pool-x", model: "m-x", service_tier: "fast" };
 
 function withFutureNow<T>(offsetMs: number, run: () => T): T {
   const real = Date.now;
@@ -142,7 +144,7 @@ void test("tick caches settled archive summary on final answer and matches Pytho
 void test("tick does not persist archive cache before a defer", () => {
   const box = makeSandbox({
     "ledger.jsonl.archive-0000000000000001": usage({ service_tier: "default" }),
-    "ledger.jsonl": usage({ service_tier: "fast" }),
+    "ledger.jsonl": usage(UNWEIGHED),
   });
   try {
     const result = withFutureNow(10_000, () => runTick(["--snapshot", "s.json", ...NOW], box.env));
@@ -162,7 +164,7 @@ void test("tick detects fast row in active file even when archive is cached", ()
   try {
     const args = ["--snapshot", "s.json", ...NOW];
     assert.equal(withFutureNow(10_000, () => runTick(args, box.env)).status, "handled");
-    writeFileSync(join(box.aoDir, "ledger.jsonl"), usage({ service_tier: "fast" }));
+    writeFileSync(join(box.aoDir, "ledger.jsonl"), usage(UNWEIGHED));
     assert.deepEqual(
       withFutureNow(10_000, () => runTick(args, box.env)),
       { status: "defer", reason: "tier runs need Python" },
@@ -224,9 +226,9 @@ void test("tick matches Python with corrupt, disabled, and unwritable cache", ()
 
 void test("tick matches Python on escaped service_tier and duplicate keys in archives", () => {
   const escaped =
-    '{"event":"usage","source":"codex","tier_thread":"t-1","service\\u005ftier":"fast"}\n';
+    '{"event":"usage","source":"t3","provider":"pool-x","model":"m-x","tier_thread":"t-1","service\\u005ftier":"fast"}\n';
   const dup =
-    '{"event":"usage","source":"codex","tier_thread":"t-1","service_tier":"default","service_tier":"fast"}\n';
+    '{"event":"usage","source":"t3","provider":"pool-x","model":"m-x","tier_thread":"t-1","service_tier":"default","service_tier":"fast"}\n';
   for (const [name, line] of [
     ["escaped", escaped],
     ["duplicate", dup],
@@ -244,7 +246,7 @@ void test("tick matches Python on escaped service_tier and duplicate keys in arc
   }
 });
 
-void test("requireNoFastRuns defers on rotation in afterRead and does not record pending writes", () => {
+void test("hasFastRuns defers on rotation in afterRead and does not record pending writes", () => {
   const box = makeSandbox({
     "ledger.jsonl.archive-0000000000000001": usage({ service_tier: "default" }),
     "ledger.jsonl": "",
@@ -257,7 +259,7 @@ void test("requireNoFastRuns defers on rotation in afterRead and does not record
     const pending: unknown[] = [];
     assert.throws(
       () =>
-        requireNoFastRuns(undefined, new Map(), ledger, new Set(["t-1"]), {
+        hasFastRuns(undefined, new Map(), ledger, new Set(["t-1"]), {
           env: box.env.env,
           nowNs,
           pending: pending as never,
@@ -330,7 +332,7 @@ void test("tick --from codex defers on an unmodelled assets section without effe
 void test("tick does not persist archive cache when a later check defers", () => {
   const box = makeSandbox({
     "ledger.jsonl.archive-0000000000000001": usage({ service_tier: "default" }),
-    "ledger.jsonl": usage({ service_tier: "fast" }),
+    "ledger.jsonl": usage(UNWEIGHED),
   });
   try {
     const result = withFutureNow(10_000, () => runTick(["--snapshot", "s.json", ...NOW], box.env));

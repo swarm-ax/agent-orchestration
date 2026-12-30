@@ -4,14 +4,13 @@
 import { readFileSync, statSync } from "node:fs";
 import { basename, resolve } from "node:path";
 
-import { preference } from "../../core/assets.ts";
 import type { YamlMap } from "../../core/yaml.ts";
 import { inferProbe, UNPROVEN } from "../../host/quirks.ts";
-import { PROVIDER_ID } from "../../host/text.ts";
 import type { AssetsView } from "../../host/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { shellQuote, shown } from "../../supervision/text.ts";
 import { deferNow } from "../selection/types.ts";
+import { approvedFast } from "./tick-grants.ts";
 
 type PoolView = Pick<AssetsView, "raw" | "canonicalProvider">;
 export type Source = "codex" | "claude";
@@ -106,7 +105,12 @@ const PRINTABLE = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
 const COMMENT = pythonRegex(String.raw`^[ \t]*(?:#[\x20-\x7e\t]*)?\r?\Z`);
 
 type Kept = (pool: string, tier: string, source: Source) => boolean | undefined;
-export type TierChanges = { notes: string[]; actions: string[] };
+export type TierChanges = {
+  notes: string[];
+  actions: string[];
+  runNotes?: string[];
+  record?: () => string | undefined;
+};
 
 function codexTier(bytes: Buffer, kept: (tier: string) => boolean | undefined): string | undefined {
   const lines = bytes.toString("latin1").split("\n");
@@ -158,48 +162,6 @@ function settingsTier(
   return standard ? undefined : "fast";
 }
 
-const grantedTier = (tier: string): number =>
-  tier === "ultrafast" ? 2 : tier === "fast" || tier === "priority" ? 1 : 0;
-
-function configuredFast(view: AssetsView | undefined, pool: string): boolean {
-  const providers = view?.raw.get("providers");
-  return (
-    Array.isArray(providers) &&
-    providers.some((row) => {
-      const key = row instanceof Map ? row.get("id") : undefined;
-      return (
-        row instanceof Map &&
-        typeof key === "string" &&
-        key.toLowerCase() === pool.toLowerCase() &&
-        row.get("service_tier") === "fast"
-      );
-    })
-  );
-}
-
-function staticGrant(item: unknown): number {
-  if (!(item instanceof Map)) return 1;
-  if (item.has("when") || item.has("until"))
-    return deferNow("conditional or expiring fast tier settings need Python");
-  if ([...item.keys()].some((key) => key !== "target" && key !== "tier")) return 0;
-  const mode: unknown = item.has("tier") ? item.get("tier") : "fast";
-  return mode === "fast" || mode === "ultrafast" ? grantedTier(mode) : 0;
-}
-
-function approvedDefault(view: AssetsView | undefined, id: string, tier: string): boolean {
-  const grants = view === undefined ? undefined : preference(view.raw, "approved_fast");
-  const pool = view?.canonicalProvider(id) ?? id;
-  const matches = (value: string) => (view?.canonicalProvider(value) ?? value) === pool;
-  let grant = configuredFast(view, pool) ? 1 : 0;
-  for (const item of Array.isArray(grants) ? grants : []) {
-    const target = item instanceof Map ? item.get("target") : item;
-    if (typeof target !== "string" || !PROVIDER_ID.test(target) || !matches(target)) continue;
-    grant = Math.max(grant, staticGrant(item));
-  }
-  const needed = grantedTier(tier.toLowerCase());
-  return needed > 0 && needed <= grant;
-}
-
 function defaultChange(
   changes: TierChanges,
   view: AssetsView | undefined,
@@ -207,18 +169,27 @@ function defaultChange(
   path: string,
   source: Source,
   tier: string,
+  now: string,
 ): void {
   if (!PRINTABLE.test(path) || !PRINTABLE.test(id)) deferNow("fast tier settings need Python");
   const label = shown(id, 70);
   const quoted = shellQuote(path);
   const location = quoted.length > 140 ? `<${basename(path)} for ${label}>` : quoted;
-  if (approvedDefault(view, id, tier)) {
+  const grant = approvedFast(view, id, tier, now);
+  const { expiry } = grant;
+  if (grant.now) {
+    const until =
+      expiry === undefined || grant.timeless ? "" : `; approval ${label} expires ${expiry}`;
     changes.notes.push(
-      `note: ${location} sets ${shown(tier, 48)} globally; apply fast per dispatch instead`,
+      `note: ${location} sets ${shown(tier, 48)} globally${until}; apply fast per dispatch instead`,
     );
   } else {
     const setting = source === "codex" ? "service_tier to default" : "fastMode to false";
-    changes.actions.push(`restore ${location} ${setting} (unapproved fast tier for ${label})`);
+    const why =
+      expiry === undefined
+        ? `unapproved fast tier for ${label}`
+        : `approval for ${label} expired at ${expiry}`;
+    changes.actions.push(`restore ${location} ${setting} (${why})`);
   }
 }
 
@@ -227,12 +198,13 @@ export function readTierSettings(
   cwd: string,
   vars: NodeJS.ProcessEnv,
   kept: Kept,
+  now: string,
 ): TierChanges {
   const changes: TierChanges = { notes: [], actions: [] };
   for (const source of ["codex", "claude"] as const)
     for (const [id, path] of settingsFiles(view, source, cwd, vars)) {
       const tier = settingsTier(path, source, (value) => kept(id, value, source));
-      if (tier !== undefined) defaultChange(changes, view, id, path, source, tier);
+      if (tier !== undefined) defaultChange(changes, view, id, path, source, tier, now);
     }
   return changes;
 }
