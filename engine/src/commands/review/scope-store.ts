@@ -1,14 +1,25 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
-import { refIdentity } from "../ledger/attempt.ts";
 import { appendPreflight, ledgerPath } from "../ledger/store.ts";
 import { deferralReason, type CommandResult } from "../shared/result.ts";
 import * as h from "./node-round-helpers.ts";
 import { rereadOnce } from "./read-journal.ts";
+import type { Git } from "./refs.ts";
 import { reviewLine, reviewWriter } from "./review-append.ts";
 import { underReviewsLock, type ReviewsLock } from "./reviews-lock.ts";
-import { checkLocks, filedLabel, newLabelDefer, prior, type Receipt } from "./scope-prior.ts";
+import {
+  checkLocks,
+  newLabelDefer,
+  prior,
+  resolveScopeInput,
+  type Receipt,
+} from "./scope-prior.ts";
+
+export interface RecordScopeOptions {
+  readonly git?: Git | undefined;
+  readonly full?: boolean | undefined;
+}
 
 export function recordScope(
   path: string,
@@ -18,11 +29,14 @@ export function recordScope(
   now: unknown,
   lines: string[],
   locks?: ReviewsLock,
+  options?: RecordScopeOptions,
 ): CommandResult {
   const raw = typed.ref;
-  const clean = filedLabel(raw);
-  if (clean === undefined) return { status: "defer", reason: "scope non-local ref" };
-  const row = { ...typed, ref: clean };
+  const resolved = resolveScopeInput(typed.repo, raw, where, options?.git);
+  if (resolved === undefined) return { status: "defer", reason: "scope remote URL" };
+  if (options?.full === true && !resolved.verified)
+    return { status: "defer", reason: "scope receipt identity" };
+  const row = { ...typed, ref: resolved.label };
   const ok = {
     status: "handled" as const,
     exitCode: 0,
@@ -47,13 +61,13 @@ export function recordScope(
   });
   try {
     const real = ledgerPath(path, true);
-    const state = rereadOnce(() => prior(real, row, raw));
+    const state = rereadOnce(() => prior(real, row, raw, resolved));
     if (state === "identity" || state === "multiple") return held(state);
     const python = newLabelDefer(real, where);
     if (python !== undefined) return { status: "defer", reason: python };
     const version = h.installedVersion();
     const write = reviewWriter(real, config, { env: where.env, skillVersion: version });
-    const event = { ...row, ts: h.nowIso(now), ref_identity: refIdentity(row.repo, raw) };
+    const event = { ...row, ts: h.nowIso(now), ref_identity: resolved.identity };
     write.check();
     appendPreflight(real);
     checkLocks(real);
@@ -66,7 +80,7 @@ export function recordScope(
         const unread = { status: "defer" as const, reason: "scope ledger preflight" };
         let current: ReturnType<typeof prior>;
         try {
-          current = rereadOnce(() => prior(real, row, raw));
+          current = rereadOnce(() => prior(real, row, raw, resolved));
         } catch {
           return unread;
         }

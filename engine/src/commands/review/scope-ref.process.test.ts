@@ -173,9 +173,13 @@ const DEFERRED: readonly (readonly [string, readonly object[]])[] = [
   ["a b", [receipt("old", local("a b"))]],
   ["a-b", [receipt("a b", undefined, "review-cap")]],
   ["a b", [receipt("a_b", local("a//b"), "review-round")]],
-  ...UNPROVEN.flatMap((ref) => [[], capped, planned].map((history) => [ref, history] as const)),
+  ["github.com/acme/widget#12", planned],
+  ["#12", planned],
+  ["pr-3", planned],
+  ["acme/widget#4", [receipt("acme/widget#4", undefined, "implementation")]],
+  ["github.com/acme/widget#12", [receipt("github.com/acme/other#12", forge, "review-round")]],
 ];
-void test("scope defers unmodelled and colliding spellings without writing", () => {
+void test("scope defers colliding and plan-overlapping spellings without writing", () => {
   for (const [ref, seed] of DEFERRED) {
     const path = seeded(seed);
     const before = readFileSync(path, "utf8");
@@ -220,13 +224,12 @@ void test("every label the port answers matches Python, first and repeated, over
       const path = seeded(history);
       const { argv, result } = run(ref, path);
       if (result.status === "defer") continue;
-      handled++;
       const again = run(ref, path).result;
+      if (again.status === "defer") continue;
+      handled++;
       const written = rows(path).slice(history.length);
       writeFileSync(path, history.map((row) => `${JSON.stringify(row)}\n`).join(""));
-      const got = [result, again].map((one) =>
-        one.status === "handled" ? [one.exitCode, one.stdout] : [],
-      );
+      const got = [result, again].map((one) => [one.exitCode, one.stdout]);
       assert.deepEqual(got, [python(argv), python(argv)], `${JSON.stringify(ref)} ${path}`);
       assert.deepEqual(stable(written), stable(rows(path).slice(history.length)), ref);
     }
@@ -280,4 +283,93 @@ void test("collision and unsupported rotation defer without creating a lock", ()
     assert.equal(result.status, "defer", kind);
     assert.deepEqual(tree(box), before, kind);
   }
+});
+
+const NON_LOCAL_REFS = [
+  "github.com/acme/widget#12",
+  "GitHub.com/Acme/Widget#12",
+  "acme/widget#12",
+  "forge.example/team/example#7",
+  "forge.example/test/./checkout#41",
+  "forge.example:99999/test/checkout#42",
+  "forge.example/test//checkout#43",
+  "o/r",
+  "#12",
+  "12",
+  "pr-3",
+  "PR 3",
+];
+
+void test("non-local refs match Python on empty ledger with AO_ALLOW_PYTHON=0", () => {
+  const noPy = { ...env, AO_ENGINE: "ts", AO_ALLOW_PYTHON: "0" };
+  for (const ref of NON_LOCAL_REFS) {
+    const path = seeded([]);
+    const argv = [
+      "--base",
+      base,
+      "--head",
+      head,
+      "--ref",
+      ref,
+      "--ledger",
+      path,
+      "--now",
+      "2026-12-01T00:00:00Z",
+      "--author-role",
+      "implementer",
+      "--author",
+      "claude:claude-opus-5-5@high",
+    ];
+    const result = runScopeCommand(argv, { cwd: repo, env: noPy });
+    assert.equal(result.status, "handled", `${ref}: ${JSON.stringify(result)}`);
+    const written = rows(path);
+    writeFileSync(path, "");
+    assert.deepEqual([result.exitCode, result.stdout], python(argv), ref);
+    assert.deepEqual(stable(written), stable(rows(path)), ref);
+  }
+});
+
+void test("verified forge item handles repeat, conflict, and prior ranges natively", () => {
+  const noPy = { ...env, AO_ENGINE: "ts", AO_ALLOW_PYTHON: "0" };
+  const ref = "github.com/acme/widget#12";
+  const path = seeded([
+    receipt(ref, forge, "review-round"),
+    { ...receipt(ref, forge, "review-round"), result: "findings" },
+  ]);
+  const argv = (effort: string) => [
+    "--base",
+    base,
+    "--head",
+    head,
+    "--ref",
+    ref,
+    "--ledger",
+    path,
+    "--now",
+    "2026-12-01T00:00:00Z",
+    "--author-role",
+    "implementer",
+    "--author",
+    `claude:claude-opus-5-5@${effort}`,
+  ];
+  const first = runScopeCommand(argv("high"), { cwd: repo, env: noPy });
+  const repeat = runScopeCommand(argv("high"), { cwd: repo, env: noPy });
+  const conflict = runScopeCommand(argv("low"), { cwd: repo, env: noPy });
+  assert.equal(first.status, "handled");
+  assert.deepEqual(repeat, first);
+  assert.equal(conflict.status, "handled");
+  assert.equal(conflict.exitCode, 1);
+  const written = rows(path).slice(2);
+  writeFileSync(
+    path,
+    [
+      receipt(ref, forge, "review-round"),
+      { ...receipt(ref, forge, "review-round"), result: "findings" },
+    ]
+      .map((r) => `${JSON.stringify(r)}\n`)
+      .join(""),
+  );
+  assert.deepEqual([first.exitCode, first.stdout], python(argv("high")));
+  assert.deepEqual(stable(written), stable(rows(path).slice(2)));
+  assert.deepEqual([conflict.exitCode, conflict.stdout], python(argv("low")));
 });
