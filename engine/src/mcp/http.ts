@@ -79,31 +79,6 @@ export function transportEnabled(env: NodeJS.ProcessEnv): boolean {
 // Streams a subscriptions/listen request itself (undefined) or answers it with an error reply.
 type Listen = (request: Record<string, unknown>) => HttpReply | undefined;
 
-type CachedConfig = {
-  key: string;
-  enabled: boolean;
-  byteBudget: number;
-  outputDir: string;
-};
-let configCache: CachedConfig | undefined;
-
-function resolvedConfig(env: NodeJS.ProcessEnv): CachedConfig {
-  const aoMcp = env.AO_MCP ?? "";
-  const rawBudget = env.AO_MCP_BYTE_BUDGET ?? "";
-  const rawOut = env.AO_MCP_OUTPUT_DIR ?? "";
-  const rawState = env.XDG_STATE_HOME ?? "";
-  const key = `${aoMcp}\0${rawBudget}\0${rawOut}\0${rawState}`;
-  if (configCache?.key === key) return configCache;
-  const loaded: CachedConfig = {
-    key,
-    enabled: aoMcp !== "0",
-    byteBudget: setting(env, "AO_MCP_BYTE_BUDGET"),
-    outputDir: outputDirectory(env),
-  };
-  configCache = loaded;
-  return loaded;
-}
-
 export async function serveMcp(
   headers: IncomingHttpHeaders,
   raw: string,
@@ -135,13 +110,12 @@ export async function serveMcp(
     message.method === "subscriptions/listen"
   )
     return message.jsonrpc === "2.0" ? listen(message) : { status: 400, body: malformed };
-  const cfg = resolvedConfig(env);
   const handle = createParsedHandler({
     send,
     version,
-    enabled: cfg.enabled,
-    byteBudget: cfg.byteBudget,
-    outputDir: cfg.outputDir,
+    enabled: env.AO_MCP !== "0",
+    byteBudget: setting(env, "AO_MCP_BYTE_BUDGET"),
+    outputDir: outputDirectory(env),
     subscribe: listen !== undefined,
   });
   const reply = await handle(message, parseFailed);

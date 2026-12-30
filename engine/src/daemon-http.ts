@@ -143,6 +143,34 @@ function hasKey(request: Record<string, unknown>): boolean {
   );
 }
 
+let mcpDeps: McpDeps | undefined;
+let mcpDepsPending: Promise<McpDeps> | undefined;
+
+function loadMcpDeps(): Promise<McpDeps> {
+  if (mcpDepsPending !== undefined) return mcpDepsPending;
+  const pending = Promise.all([
+    import("./mcp/http.ts"),
+    import("./daemon-rpc.ts"),
+    import("./mcp/proxy.ts"),
+    import("./mcp/listen.ts"),
+  ]).then(([httpMod, rpcMod, proxyMod, listenMod]): McpDeps => {
+    const loaded: McpDeps = {
+      serveMcp: httpMod.serveMcp,
+      transportEnabled: httpMod.transportEnabled,
+      keyed: rpcMod.keyed,
+      transportSend: proxyMod.transportSend,
+      openListen: listenMod.openListen,
+    };
+    mcpDeps = loaded;
+    return loaded;
+  });
+  mcpDepsPending = pending;
+  void pending.catch(() => {
+    if (mcpDepsPending === pending) mcpDepsPending = undefined;
+  });
+  return pending;
+}
+
 async function mcp(
   req: IncomingMessage,
   res: ServerResponse,
@@ -152,8 +180,9 @@ async function mcp(
   bus: EventBus,
   stream: Stream,
   python: Python,
-  deps: McpDeps,
 ) {
+  const deps = mcpDeps ?? (await loadMcpDeps());
+  if (res.destroyed) return;
   if (!deps.transportEnabled(process.env)) {
     res
       .writeHead(404, { "Content-Type": "text/plain", Connection: "close" })
@@ -181,7 +210,6 @@ async function mcp(
       .end('{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}\n');
     return;
   }
-  if (res.destroyed) return;
   const listen = (request: Record<string, unknown>) =>
     deps.openListen(res, request, bus, process.env);
   const reply = await deps.serveMcp(req.headers, text, send, process.env, engineVersion, listen);
@@ -203,7 +231,6 @@ async function answer(
   bus: EventBus,
   stream: Stream,
   python: Python,
-  deps: McpDeps,
 ) {
   const deadline = performance.now() + deadlineMs;
   const modern = req.headers["mcp-method"] !== undefined;
@@ -225,7 +252,7 @@ async function answer(
   }
   if (res.destroyed || !current(modern)) return;
   if (modern) {
-    await mcp(req, res, bytes, respond, deadline, bus, stream, python, deps);
+    await mcp(req, res, bytes, respond, deadline, bus, stream, python);
     return;
   }
   const versions = req.headersDistinct["x-orch-client-version"];
@@ -266,19 +293,6 @@ export async function startHttp(
   bus: EventBus,
   python: Python,
 ): Promise<void> {
-  const [httpMod, rpcMod, proxyMod, listenMod] = await Promise.all([
-    import("./mcp/http.ts"),
-    import("./daemon-rpc.ts"),
-    import("./mcp/proxy.ts"),
-    import("./mcp/listen.ts"),
-  ]);
-  const deps: McpDeps = {
-    serveMcp: httpMod.serveMcp,
-    transportEnabled: httpMod.transportEnabled,
-    keyed: rpcMod.keyed,
-    transportSend: proxyMod.transportSend,
-    openListen: listenMod.openListen,
-  };
   const token = randomBytes(32).toString("hex");
   const expected = Buffer.from("Bearer " + token);
   const sockets = new Map<number, () => void>();
@@ -300,7 +314,6 @@ export async function startHttp(
         bus,
         stream,
         python,
-        deps,
       );
       void serving.catch(() => {
         if (res.destroyed || res.writableEnded) return;

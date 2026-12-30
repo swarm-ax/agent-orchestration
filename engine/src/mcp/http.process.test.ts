@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
 import { once } from "node:events";
-import { appendFileSync, cpSync, readFileSync } from "node:fs";
+import { appendFileSync, cpSync, readFileSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import test from "node:test";
 
@@ -170,4 +170,23 @@ await test("MCP HTTP handles oversized bodies, unknown topics, malformed JSON an
   await closed;
   assert.equal(child.exitCode, 0, child.errors);
   assert.ok(child.errors.includes("Source changed at "));
+});
+
+await test("a failing mcp/http.ts import does not stop daemon startup and answers HTTP 502", async (t) => {
+  const { dir, start } = isolate(t);
+  writeFileSync(dir + "/engine/src/mcp/http.ts", 'throw new Error("boom");\n');
+  const child = start("60", "0");
+  const data = await runtime(child);
+  assert.equal(child.exitCode, null, child.errors);
+  const reply = await post(
+    data,
+    {
+      Authorization: "Bearer " + data.token,
+      "Mcp-Method": "tools/list",
+      "MCP-Protocol-Version": version,
+    },
+    listing,
+  );
+  assert.equal(reply.status, 502);
+  assert.equal(child.exitCode, null, child.errors);
 });

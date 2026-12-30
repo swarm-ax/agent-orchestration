@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdtempSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -77,4 +77,32 @@ await test("guide cache refreshes after add, in-place edit, rename, and removal"
   rmSync(beta);
   assert.deepEqual(guideTopics(dir), ["alpha"]);
   assert.throws(() => readGuide("beta", undefined, dir), ToolInputError);
+});
+
+await test("a listed guide whose file cannot be read preserves the raw ENOENT error", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "ao-guides-enoent-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  symlinkSync(join(dir, "missing-target.md"), join(dir, "dangling.md"));
+  assert.deepEqual(guideTopics(dir), ["dangling"]);
+  assert.throws(
+    () => readGuide("dangling", undefined, dir),
+    (error) =>
+      error instanceof Error &&
+      "code" in error &&
+      error.code === "ENOENT" &&
+      !(error instanceof ToolInputError),
+  );
+});
+
+await test("guide cache drops removed guides on listing refresh and stays bounded", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "ao-guides-retain-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (let i = 0; i < 64; i++) {
+    const name = `temp-${i}`;
+    const file = join(dir, `${name}.md`);
+    writeFileSync(file, `# ${name}\n${"x".repeat(4096)}\n`);
+    assert.ok(readGuide(name, undefined, dir).startsWith(`# ${name}`));
+    rmSync(file);
+    assert.deepEqual(guideTopics(dir), []);
+  }
 });
