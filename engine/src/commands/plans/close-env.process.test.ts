@@ -116,24 +116,38 @@ await test("plan close locks without python3", { timeout: 10000 }, () => {
   }
 });
 
-// An evidence store on PATH would receive the closed plan: the port never decides that.
+// An executable evidence store on PATH would receive the closed plan: the port never decides that.
+// Non-executable entries cannot be launched by `shutil.which`, so they run natively.
+await test(
+  "swarmready on PATH as an executable defers",
+  { timeout: 10000 },
+  withBox({ "p.md": PLAN }, (box) => {
+    const tools = join(box.dir, "tools");
+    mkdirSync(tools);
+    stub(join(tools, "swarmready"), join(box.dir, "ran"));
+    const before = [tree(box.home), tree(box.work)];
+    const result = runPlansReopen(ARGS, envOf(box, `${tools}:${PATH}`));
+    assert.equal(result.status, "defer", JSON.stringify(result));
+    assert.deepEqual([tree(box.home), tree(box.work)], before);
+    assert.ok(!existsSync(join(box.dir, "ran")), "the store never ran");
+  }),
+);
 for (const [what, make] of [
-  ["an executable", (file: string, ran: string) => stub(file, ran)],
   ["a plain file", (file: string) => writeFileSync(file, "x")],
   ["a directory", (file: string) => mkdirSync(file)],
   ["a dangling link", (file: string) => symlinkSync("nowhere", file)],
 ] as const)
   await test(
-    `swarmready on PATH as ${what} defers`,
+    `swarmready on PATH as ${what} handles natively`,
     { timeout: 10000 },
     withBox({ "p.md": PLAN }, (box) => {
       const tools = join(box.dir, "tools");
       mkdirSync(tools);
-      make(join(tools, "swarmready"), join(box.dir, "ran"));
-      const before = [tree(box.home), tree(box.work)];
+      make(join(tools, "swarmready"));
       const result = runPlansReopen(ARGS, envOf(box, `${tools}:${PATH}`));
-      assert.equal(result.status, "defer", JSON.stringify(result));
-      assert.deepEqual([tree(box.home), tree(box.work)], before);
+      assert.equal(result.status, "handled", JSON.stringify(result));
+      assert.equal(result.exitCode, 0, result.stdout);
+      assert.equal(result.stderr, "");
       assert.ok(!existsSync(join(box.dir, "ran")), "the store never ran");
     }),
   );
@@ -149,7 +163,6 @@ await test(
     stub(join(box.work, "swarmready"), join(box.dir, "ran"));
     for (const path of [
       undefined,
-      "",
       "bin",
       `bin:${PATH}`,
       `:${PATH}`,
@@ -163,6 +176,11 @@ await test(
       assert.deepEqual([tree(box.home), tree(box.work)], before, String(path));
       assert.ok(!existsSync(join(box.dir, "ran")), "the store in cwd never ran");
     }
+    // Python's shutil.which treats empty PATH ("") as no search path, not cwd.
+    const empty = runPlansReopen(ARGS, envOf(box, ""));
+    assert.equal(empty.status, "handled", JSON.stringify(empty));
+    assert.equal(empty.exitCode, 0, empty.stderr);
+    assert.ok(!existsSync(join(box.dir, "ran")), "the store in cwd never ran");
   }),
 );
 

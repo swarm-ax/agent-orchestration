@@ -1,6 +1,6 @@
 import { partitions } from "../../commands-routing/reviewer-pacing.ts";
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
-import { matches, textOf } from "../../outcomes/need-match.ts";
+import { matches, fieldText } from "../../outcomes/need-match.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import * as m from "../../reviewer-selection/entry.ts";
 import { pools, providerConfig } from "../../reviewer-selection/exposed.ts";
@@ -90,7 +90,7 @@ export function scanFollowupQuota(
     if (!access.allowed || model.get("rating") === "unrated") return [];
     const group = offer.group ?? m.modelGroup(pool, mid, model);
     const name = group && readiness.realGroup(group) ? group.get("name") : undefined;
-    const groupName = m.truthy(name) ? textOf(name, "a group name") : undefined;
+    const groupName = group !== undefined && m.truthy(name) ? fieldText(group, "name") : undefined;
     const blocked = m.instanceBlocked(pool, access.blocked, mid, model, resolve);
     const option = { model, blocked, provider: id, group: groupName };
     const policy = m.modelPolicy(pool, mid, model, group, avoid);

@@ -1,37 +1,47 @@
-import { isAbsolute, join, resolve } from "node:path";
+import { resolve } from "node:path";
 
 import { preference } from "../../core/assets.ts";
 import { openAssets } from "../../host/assets.ts";
-import { defaultStatePrefixes, fold } from "../../plan-catalog/states.ts";
 import { deferNow } from "../shared/result.ts";
-import { forgeCachePath, isAbsent } from "../shared/sandbox.ts";
-import { checkPolicy, type Host } from "./host.ts";
+import { isAbsent } from "../shared/sandbox.ts";
+import { cachedOpenRefs, forgeRepo } from "./close-forge.ts";
+import { checkEvidence, evidenceSpec, type EvidenceSpec } from "./close-store.ts";
+import { checkPolicy, defaultHost, intPref, type Host } from "./host.ts";
 import { requireSandbox, type PlansEnv } from "./plan-file.ts";
 import { validPrefixes } from "./state-prefixes.ts";
 
 export { retireDispatches } from "./completion-receipts.ts";
+export { cachedOpenRefs, checkEvidence };
 
-export function closeOptions(env: PlansEnv): Pick<Host, "prefixes" | "folded" | "unblocks"> {
+export type CloseOptions = Pick<Host, "prefixes" | "folded" | "unblocks" | "defaultRepo"> & {
+  forgeBatch: number;
+  evidence: EvidenceSpec;
+};
+
+export function closeOptions(env: PlansEnv): CloseOptions {
   const path = resolve(env.cwd, env.assetsPath);
   if (isAbsent(path)) {
     requireSandbox(env, true);
-    return { prefixes: defaultStatePrefixes, folded: fold(defaultStatePrefixes), unblocks: true };
+    const { prefixes, folded, unblocks } = defaultHost();
+    return {
+      prefixes,
+      folded,
+      unblocks,
+      defaultRepo: undefined,
+      forgeBatch: 100,
+      evidence: evidenceSpec(undefined),
+    };
   }
-  const { board, raw } = openAssets(env);
+  const { board, raw } = openAssets(env, false, true);
   checkPolicy(env);
   const prefixes = preference(raw, "board.state_prefixes");
   if (prefixes !== undefined && validPrefixes(prefixes) === undefined)
     deferNow("custom plan states need Python");
-  const evidence = preference(raw, "evidence_store");
-  if (evidence !== undefined && evidence !== null) deferNow("an evidence store may be on PATH");
-  return board;
-}
-
-/** Python can consult cached forge state inside the Items lock. */
-export function requireQuiet(env: PlansEnv): void {
-  const cache = forgeCachePath(env.cwd, env.assetsPath);
-  if (!isAbsent(cache)) deferNow("dispatch receipts or the forge cache present");
-  const dirs = (env.env.PATH ?? "").split(":");
-  if (dirs.some((dir) => !isAbsolute(dir) || !isAbsent(join(dir, "swarmready"))))
-    deferNow("an evidence store may be on PATH");
+  const named = preference(raw, "board.default_repo");
+  return {
+    ...board,
+    defaultRepo: typeof named === "string" ? forgeRepo(named) : undefined,
+    forgeBatch: intPref(raw, "forge_batch_size", 1, 100),
+    evidence: evidenceSpec(preference(raw, "evidence_store")),
+  };
 }

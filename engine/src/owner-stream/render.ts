@@ -3,10 +3,10 @@ import { join } from "node:path";
 
 import { pythonRegex } from "../parity/regex.ts";
 import { writePrivate } from "./projector.ts";
-import type { OwnerEntry } from "./projector.ts";
+import type { OwnerEntry, Quality } from "./projector.ts";
 
 export type RenderOptions = {
-  entries: OwnerEntry[];
+  entries: OwnerEntry[] & { quality?: Quality };
   standingFiles: string[];
   handoff: string;
   nowMs: number;
@@ -23,6 +23,7 @@ function entryText(entry: OwnerEntry): string {
 export function render(options: RenderOptions): RenderResult {
   const standing: string[] = [];
   const mtimes: number[] = [];
+  const missing: string[] = [];
   for (const file of options.standingFiles) {
     try {
       const text = readFileSync(file, "utf8");
@@ -31,21 +32,56 @@ export function render(options: RenderOptions): RenderResult {
       mtimes.push(mtime);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      if (code !== "ENOENT" && code !== "EACCES" && code !== "EPERM") throw error;
+      missing.push(`action: Make standing file readable: ${file} (${code ?? "READ_ERROR"}).`);
     }
   }
   const advisory = mtimes.length
     ? ""
-    : "advisory: No readable standing_files; all owner messages are retained.\naction: Configure a readable standing file to establish a cutoff.\n";
+    : "advisory: No readable standing_files.\naction: Configure a readable standing file to establish a cutoff.\n";
   const cutoff = mtimes.length
     ? Math.min(options.nowMs - 2 * 3_600_000, Math.max(...mtimes))
     : -Infinity;
+  const quality = options.entries.quality;
+  const quarantine = options.entries.filter((e) => e.sender === "unknown");
+  const status = streamStatus(quality, missing.length, quarantine.length);
   const entries = options.entries
-    .filter((e) => e.untimestamped === true || e.ts > cutoff)
+    .filter((e) => e.sender !== "unknown" && (e.untimestamped === true || e.ts > cutoff))
     .toSorted((a, b) => a.ts - b.ts)
     .map(entryText);
-  const fixed = [advisory, ...standing, options.handoff].filter(Boolean).join("\n");
-  const full = [fixed, ...entries].filter(Boolean).join("\n");
+  const warnings = [...(quality?.warnings ?? []), ...missing];
+  const fixed = [status, ...warnings, advisory, ...standing, options.handoff]
+    .filter(Boolean)
+    .join("\n");
+  const quarantined = quarantine.length
+    ? ["# Unknown authorship quarantine", ...quarantine.map(entryText)]
+    : [];
+  const full = [fixed, ...entries, ...quarantined].filter(Boolean).join("\n");
+  return renderInline(options, full, entries, status, warnings);
+}
+
+function streamStatus(
+  quality: Quality | undefined,
+  missingStandingFiles: number,
+  quarantinedCount: number,
+): string {
+  const completeness = missingStandingFiles
+    ? "incomplete"
+    : (quality?.completeness ?? "incomplete");
+  const authorship = quality?.authorship ?? "unverified";
+  return [
+    `completeness: ${completeness}\nauthorship: ${authorship}`,
+    `unknown: ${quality?.unknown ?? quarantinedCount}\nskipped: ${quality?.skipped ?? 0}\ncorrupt: ${quality?.corrupt ?? 0}\ntruncated: ${quality?.truncated ?? 0}`,
+    ...(completeness === "complete" ? [] : ["WARNING: INCOMPLETE_OWNER_STREAM"]),
+  ].join("\n");
+}
+
+function renderInline(
+  options: RenderOptions,
+  full: string,
+  entries: string[],
+  status: string,
+  warnings: string[],
+): RenderResult {
   const limit = options.inlineTokenLimit ?? 4000;
   const fits = (text: string) =>
     tokens(text) <= limit && text.length <= (options.inlineCharLimit ?? Infinity);
@@ -56,7 +92,7 @@ export function render(options: RenderOptions): RenderResult {
     );
   const path = join(options.stateRoot, "owner-stream", `${options.key}.handoff.md`);
   writePrivate(path, full);
-  const header = `TRUNCATED_INLINE\nadvisory: Full owner-stream package saved to ${path}.\naction: Read ${path} and update standing_files.\n`;
+  const header = `${status}\n${warnings.filter((line) => line.startsWith("action:")).join("\n")}\nTRUNCATED_INLINE\nadvisory: Full owner-stream package saved to ${path}.\naction: Read ${path} and update standing_files.\n`;
   const questionLines: string[] = [];
   let inQuestions = false;
   for (const line of options.handoff.split("\n")) {

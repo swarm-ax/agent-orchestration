@@ -53,6 +53,19 @@ const rollout = (...lines: string[]): Files => ({ [ROLLOUT]: meta() + lines.join
 const CODEX = ["--from", "codex", "--sessions", "in", ...NOW];
 
 const codex: Scenario[] = [
+  {
+    name: "Codex CRLF ledger and sessions",
+    files: {
+      ...rollout(turn("t1").replaceAll("\n", "\r\n")),
+      [LEDGER]: recorded(2).replaceAll("\n", "\r\n"),
+    },
+    runs: 2,
+  },
+  {
+    name: "encoded turns and invalid escapes",
+    files: rollout(turn("a%41"), turn("aA"), turn("%20"), turn("%25252541")),
+    runs: 2,
+  },
   { name: "one codex turn, captured twice", files: rollout(turn("t1")), runs: 2 },
   ...["T3CODE_THREAD_ID", "CODEX_THREAD_ID", "AGENT_ORCHESTRATION_HARNESS"].map((name) => ({
     name: `capture with ${name}`,
@@ -250,11 +263,9 @@ const codexOdd: Scenario[] = [
   ...[
     ["a torn line", turn("t1") + "{"],
     ["a byte order mark", "\ufeff" + turn("t1")],
-    ["a carriage return", turn("t1").replace("\n", "\r\n")],
     ["an escaped NUL", row("compacted", { note: "\u0000" })],
     ["a huge counter", turn("t1").replace('"output_tokens":7', '"output_tokens":9007199254740993')],
     ["a numeric turn ID", started(1) + done(1)],
-    ["an encoded turn ID", turn("a%41")],
     ["a naive timestamp", started("t1", {}, "2026-12-20T09:00:00") + done("t1")],
     ["a year before datetime", started("t1") + done("t1", {}, "0000-12-20T09:00:00Z")],
   ].map(([name = "", text = ""]) => ({ name, files: rollout(text) })),

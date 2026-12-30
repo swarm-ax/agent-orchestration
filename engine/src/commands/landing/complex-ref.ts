@@ -304,9 +304,6 @@ const badRef = (a: Ns, r: string): boolean =>
   ((!exactTarget(a, r) && (ld.prNum(r) !== null || !ld.isPlainRef(r))) ||
     !matchesRef(ld.optStr(a, "ref") ?? r, r));
 
-type Env = Readonly<Record<string, string | undefined>>;
-export const hasStore = (e?: Env): boolean =>
-  ((e ?? process.env)["AO_DAEMON_STATE_STORE"] ?? "").trim() !== "";
 export const chainAdv = (assets: ld.LandingPolicy["approvalAssets"]): boolean =>
   preference(assets, "review.chain_plan") === "advisory";
 
@@ -314,10 +311,8 @@ export function precheckPolicy(
   a: Ns,
   pol: Pick<ld.LandingPolicy, "ref" | "signal" | "approvalAssets">,
   git: rev.Git | undefined,
-  env?: Env,
-  cl?: boolean,
 ): readonly [string, string | undefined] {
-  if ((cl !== true && hasStore(env)) || badRef(a, pol.ref)) defer("store-or-ref");
+  if (badRef(a, pol.ref)) defer("store-or-ref");
   if (ld.optStr(a, "clear_followup") !== undefined) defer("--clear-followup");
   if (pol.signal !== "none" || chainAdv(pol.approvalAssets)) defer("signal-or-advisory");
   const bArg = ld.optStr(a, "base")?.toLowerCase();

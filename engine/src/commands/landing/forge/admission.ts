@@ -8,20 +8,13 @@ import { admissionPath } from "../args.ts";
 import { landCheckCommand, optStr } from "../command.ts";
 import type { LandArgs } from "../command.ts";
 import type { Admission, AdmissionPorts } from "./admission-ports.ts";
-import { PyOSError, PyTypeError, PyValueError } from "./errors.ts";
+import { LandingSettled, PyOSError, PyTypeError, PyValueError } from "./errors.ts";
 import { pyDumps } from "./executable.ts";
 import { pyIsPrintable } from "./forge-text.ts";
 import { isDict, isList, PyFloat, PyInt, type PyJson, type PyObject } from "./py-json.ts";
 import { pyEq, pyStr } from "./py-value.ts";
 
-/** `_LandingSettled(status)`: the forge already reports this invocation's terminal outcome. */
-export class LandingSettled extends Error {
-  readonly status: string;
-  constructor(status: string) {
-    super(status);
-    this.status = status;
-  }
-}
+export { LandingSettled } from "./errors.ts";
 
 /** `_read_admission`: the admission file as a dict; an unreadable file or another value is empty. */
 export function readAdmission(ports: AdmissionPorts, path: string): PyObject {

@@ -4,11 +4,17 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { floatRepr } from "../landing/forge/py-json.ts";
 import { parseJson } from "../selection/io.ts";
 import { deferNow } from "../selection/types.ts";
+import { runKey } from "../shared/run-id.ts";
 import { textOf } from "./files.ts";
 import { words } from "./result.ts";
 
 export { floatRepr };
 export { Deferral } from "../shared/result.ts";
+
+/** Validate decoded characters but hash the exact spelling supplied by the harness. */
+export function validRunId(value: unknown): value is string {
+  return runKey(value) !== undefined;
+}
 
 export type Obj = Record<string, unknown>;
 export type Observation = {
@@ -24,7 +30,7 @@ export type Observation = {
   metrics: Record<string, number | undefined>;
 };
 
-const BLANK = pythonRegex(String.raw`^[\t\x0b\x0c ]*\Z`);
+const BLANK = pythonRegex(String.raw`^[\t\r\x0b\x0c ]*\Z`);
 const STAMP = pythonRegex(
   String.raw`^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]{3}(?:[0-9]{3})?)?(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])\Z`,
 );
@@ -83,7 +89,7 @@ function duration(started: unknown, ended: unknown): number | undefined {
 
 export function rowsOf(bytes: Buffer): Obj[] {
   const text = textOf(bytes, bytes.length) ?? deferNow("a session file is not UTF-8");
-  if (text.includes("\r")) return deferNow("a session file has carriage returns");
+  // BytesIO splits only on LF. CR is JSON whitespace, never a second record boundary.
   return text
     .split("\n")
     .filter((line) => !BLANK.test(line))
