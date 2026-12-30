@@ -315,46 +315,8 @@ async function reject(
     return continueQueue(cycle, new Set(), wal);
   }
   if (step.kind === "probe") {
-    let chosen = step;
     const pulls = cycle.steps.selectPulls(await github.openPulls(), wal, []);
-    try {
-      const evidence = probes.attributionFiles(repo, wal.baseSha, wal.candidateSha, entries, pulls);
-      if (!evidence || jobs.some((job) => job.annotationsUnavailable))
-        throw new Error("evidence unavailable");
-      const annotations = jobs.flatMap((job) => job.annotations ?? []);
-      let paths = probes.extractFailurePaths(annotations, evidence.tree);
-      if (!paths.ambiguous && paths.primary.length + paths.secondary.length === 0) {
-        const job = jobs.find(
-          (item) =>
-            item.conclusion === "failure" &&
-            item.id !== undefined &&
-            !probes.AGGREGATES.includes(item.name),
-        );
-        if (job?.id !== undefined && cycle.actions.jobLogTail)
-          paths = probes.extractFailurePaths(
-            annotations,
-            evidence.tree,
-            await cycle.actions.jobLogTail(job.id),
-          );
-      }
-      const partition = probes.planAttributedBisect(
-        paths,
-        evidence.files,
-        depth,
-        CONFIG.maxBisectDepth,
-      );
-      if (partition.reason === null) {
-        const left = new Set(partition.left.map(({ number }) => number));
-        const prefix = entries.filter(({ number }) => left.has(number));
-        const suffix = entries.filter(({ number }) => !left.has(number));
-        const tip = probes.subsetTip(repo, wal.baseSha, prefix, pulls);
-        if (tip === undefined) throw new Error("subset unavailable");
-        log.push(`bisect attribution: suspect ${list(suffix)}`);
-        chosen = { ...step, prefix, suffix, probeCommitSha: tip };
-      } else log.push(`bisect attribution fallback: ${partition.reason}`);
-    } catch {
-      log.push("bisect attribution fallback: evidence unavailable");
-    }
+    const chosen = await probes.attributedStep(cycle, wal, step, entries, pulls, jobs);
     return dispatchHalves(cycle, wal, refSha, chosen, pulls);
   }
   const requeueCounts = { ...wal.requeueCounts };

@@ -1,12 +1,10 @@
+export { attributedStep, attributionFiles, subsetTip } from "./attributed-step.ts";
 export { AGGREGATES } from "./actions.ts";
 export { planAttributedBisect } from "./attribution.ts";
 export { extractFailurePaths } from "./failure-paths.ts";
-import type { PullFiles } from "./attribution.ts";
 import { canBisectInParallel } from "./bisect.ts";
-import { git } from "./git-ops.ts";
 import { planBatch } from "./planner.ts";
 import type { Lane, Own, QueueWal } from "./state.ts";
-import { DEFAULT_CONFIG } from "./types.ts";
 import type { BatchEntry, BisectStep, PullSnapshot } from "./types.ts";
 
 type Probe = Extract<BisectStep, { kind: "probe" }>;
@@ -58,61 +56,3 @@ export const probeInputs = (
   base_sha: baseSha,
   probe_tree: half.tree,
 });
-
-// A missing object or incomplete diff makes all attribution evidence unusable.
-export function attributionFiles(
-  repo: string,
-  base: string,
-  candidate: string,
-  entries: readonly BatchEntry[],
-  pulls: PullSnapshot[],
-): { tree: Set<string>; files: PullFiles[] } | undefined {
-  try {
-    const paths = (args: string[]) => git(repo, args).split("\0").filter(Boolean);
-    const tree = new Set(paths(["ls-tree", "-r", "--name-only", "-z", candidate]));
-    const files = entries.map(({ number, headSha }) => {
-      const baseCommit = git(repo, ["merge-base", base, headSha]);
-      const pull = pulls.find((item) => item.number === number && item.headSha === headSha);
-      if (!pull) throw new Error("pull changed");
-      const parent = pulls.find(
-        (item) =>
-          pull.baseRef !== DEFAULT_CONFIG.defaultBranch &&
-          item.state === "OPEN" &&
-          !item.isFork &&
-          item.headRef === pull.baseRef,
-      );
-      return {
-        number,
-        files: new Set(paths(["diff", "--name-only", "-z", baseCommit, headSha])),
-        parentNumbers: parent ? [parent.number] : [],
-      };
-    });
-    return { tree, files };
-  } catch {
-    return undefined;
-  }
-}
-
-export function subsetTip(
-  repo: string,
-  baseSha: string,
-  entries: readonly BatchEntry[],
-  pulls: PullSnapshot[],
-  plan: typeof planBatch = planBatch,
-): string | undefined {
-  try {
-    const planned = plan({
-      repo,
-      baseSha,
-      pulls: labelOnly(
-        pulls,
-        entries.map(({ number }) => number),
-      ),
-    });
-    const names = (items: readonly BatchEntry[]) =>
-      items.map(({ number, headSha }) => `${number}:${headSha}`).join();
-    return names(planned.entries) === names(entries) ? planned.mergeTipSha : undefined;
-  } catch {
-    return undefined;
-  }
-}
