@@ -55,7 +55,10 @@ export function readQueue(
   const host = readHost(env);
   const path = locateItem(env, plan);
   if (path === undefined)
-    return refuse("use a readable plan file and grant write access for item updates", false);
+    return refuse(
+      "use a readable plan file and grant write access for item updates",
+      flags.has("--json"),
+    );
   const file = viewPlan(path);
   if (file.span === undefined || isClosed(file))
     return refuse("use an open plan with a Current state section", flags.has("--json"));
