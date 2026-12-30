@@ -74,6 +74,22 @@ void test("targetless land-check keeps the review label across conflict recovery
   const changed = runGit("rev-parse", "HEAD");
   const linearArgs = ["--base", base, "--head", changed, "--risk", "low", ...common];
   compare(linearArgs);
+  const binary = process.env.AO_TEST_NATIVE_BIN;
+  if (binary !== undefined) {
+    const before = readFileSync(ledger, "utf8");
+    const native = spawnSync(binary, ["land-check", ...linearArgs], {
+      cwd: repo,
+      env: { ...env, AO_ENGINE: "ts", AO_ALLOW_PYTHON: "0" },
+      encoding: "utf8",
+    });
+    assert.equal(native.status, 3, native.stdout + native.stderr);
+    assert.ok(native.stdout.includes(`--ref '${ref}'`), native.stdout);
+    const written = readFileSync(ledger, "utf8").slice(before.length);
+    const friction = written.split("\n").find((line) => line.startsWith('{"event":"friction",'));
+    assert.ok(friction?.includes(`"ref":"${ref}"`) === true, written);
+    writeFileSync(ledger, before);
+    rmSync(ledger + ".gates.json", { force: true });
+  }
   runGit("reset", "--hard", head);
 
   runGit("checkout", "-q", "main");

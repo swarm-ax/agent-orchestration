@@ -1,22 +1,15 @@
 import { spawnUtf8Exec } from "../../core/entry.ts";
 import { readRegularFile, existsSync, statSync } from "../../regular-file.ts";
 import * as rh from "../review/node-round-helpers.ts";
-import {
-  forge as f,
-  reviewWriter,
-  recordGate,
-  parseStamp,
-  nodeGatePorts,
-  type Gate,
-} from "../review/node-round-io.ts";
+import { forge as f, reviewWriter } from "../review/node-round-io.ts";
 import { assetsUnchanged } from "./assets-watch.ts";
 import * as p8 from "./entry-p8.ts";
 import * as ld from "./entry.ts";
 import * as nf from "./node-facts.ts";
+import { makeLandingGate, type NodeGate } from "./node-landing-gate.ts";
 import * as nr from "./node-reviews.ts";
 type Env = nf.p9a.NodeLandingEnv;
 type Ns = Record<string, unknown>;
-type NodeGate = p8.CompositorGate & nr.GateLike & { checkoutRef?: string };
 type NodePre = p8.CompositorPreflight &
   nr.PreSlice & { gate: NodeGate; owners: readonly ld.LegacyOwner[] };
 type NodePol = p8.CompositorPolicy &
@@ -27,9 +20,6 @@ export type NodeCompositorOptions = Partial<{
   lockMeter: f.LockMeter | undefined;
   mergeChainAppend: (lp: string, entry: Ns, keys: readonly string[]) => void;
 }>;
-const GATE_RECORD_WARNING =
-  "note: gate telemetry could not be recorded; restore the local ledger and gate index";
-const G0 = { lastReason: null as string | null, landingDecision: null, protocolReminder: null };
 export function nodeCompositorPorts(
   o: Env,
   opts: NodeCompositorOptions = {},
@@ -61,54 +51,6 @@ export function nodeCompositorPorts(
   const writer = (lp: string, pre: NodePre) => {
     const sa = { map: pre.assets, text: pre.decidedAssets.decided };
     return reviewWriter(lp, sa, { env: o.env, skillVersion: rh.installedVersion() });
-  };
-  const makeGate = (a: Ns, lp: string, as: rh.RoundAssets, root: () => string, out: Env["out"]) => {
-    const grants = new Map<string, f.PyJson>();
-    const [{ id, ref }, ports] = [ld.gateKey(a), nodeGatePorts(lp, as, o.env, o.cwd, out)];
-    let gate: NodeGate;
-    // A native review may receive a narrower gate. Keep the recorder's inputs in sync.
-    const setInputs = (inputs: Ns | undefined) => {
-      if (inputs === undefined) delete gate.inputs;
-      else gate.inputs = inputs;
-    };
-    const record = (result: Parameters<typeof recordGate>[2], rec = true) => {
-      gate.lastReason = result?.reason ?? null;
-      if (!rec || a["plan"] === true || (result && a["_revalidate_only"] === true)) return;
-      const repo = result ? (gate.repo ?? nf.logRepo(o, root(), ld.repoAliases(as.map))) : null;
-      const data: Gate = {
-        gate: id,
-        label: typeof ref === "string" ? ref : null,
-        checkoutRef: gate.checkoutRef,
-        repo: () => repo ?? gate.repo ?? nf.logRepo(o, root(), ld.repoAliases(as.map)),
-        now: () => parseStamp(rh.nowIso(a["now"])),
-        inputs: () => (gate.inputs ? f.toPy(gate.inputs as ld.JsonObject) : null),
-        retryAfter: null,
-        grants,
-      };
-      try {
-        recordGate(ports, data, result);
-      } catch (e) {
-        if (!(e instanceof rh.Defer) && rh.deferralReason(e) === undefined) throw e;
-        ports.print(GATE_RECORD_WARNING);
-      }
-    };
-    const hold: nr.GateLike["hold"] = (
-      reason,
-      action,
-      rec = true,
-      emit = out,
-      detail,
-      followups,
-    ) => {
-      const act = action !== undefined && action !== null && action !== "";
-      const told = { ...(act ? { action } : {}), ...(detail === undefined ? {} : { detail }) };
-      record({ reason, ...told, ...(followups ? { followups } : {}) }, rec);
-      if (act) emit(`action: ${action}`);
-      return 3;
-    };
-    const recordPassed = () => record(null);
-    gate = { ...G0, deferReminder: () => undefined, hold, recordPassed, setInputs };
-    return { gate, grants };
   };
   const ctxOf = (c: Ctx): nr.RC => {
     const [a, pre, pol] = [c[0], c[1] as NodePre, c[2] as NodePol];
@@ -212,7 +154,7 @@ export function nodeCompositorPorts(
         existsSync(ap) ? readRegularFile(ap, "utf8") : "",
       );
       const decided: f.DecidedAssets = { decided: as.text, read: (_a) => read() };
-      const { gate, grants } = makeGate(a, lp, as, () => repoDir, emit);
+      const { gate, grants } = makeLandingGate(o, a, lp, as, () => repoDir, emit);
       const dirOk = statSync(repoDir, { throwIfNoEntry: false })?.isDirectory() === true;
       const argStop = ld.preflightArgumentsStop(a, lr, dirOk);
       if (argStop !== undefined) return nr.stopHold<NodeGate>(a, gate, argStop, "preflight", emit);
@@ -276,7 +218,7 @@ export function nodeCompositorPorts(
       const nodeFacts = nf.nodePolicyFacts(env, { ...pfO, entries: load });
       const facts: ld.PolicyFacts = {
         ...nodeFacts,
-        checkoutRef: (ref) => (pre.gate.checkoutRef = nodeFacts.checkoutRef(ref)),
+        checkoutRef: (ref) => pre.gate.setCheckoutRef(nodeFacts.checkoutRef(ref)),
         ledgerRepos,
         legacyItemRefs: () => pre.owners,
       };
