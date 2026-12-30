@@ -104,13 +104,17 @@ export function recordScope(
           return held(current.state);
         if (current.state === "repeat") return ok(current.advisory);
         if (current.state === "conflict") return error(CONFLICT, current.advisory);
+        const out =
+          current.advisory === undefined
+            ? event
+            : { ...event, ref_shadow: [{ reader: "scope", current: "distinct", shadow: "same" }] };
         try {
-          write(event, () => undefined);
+          write(out, () => undefined);
         } catch (cause) {
           if (deferralReason(cause) === undefined) throw cause;
           return unread;
         }
-        return ok(allowUnverified ? inputAdvisory(resolved, argv) : "");
+        return ok(current.advisory ?? (allowUnverified ? inputAdvisory(resolved, argv) : ""));
       });
     } catch {
       return error("restore access to the implementation ledger");

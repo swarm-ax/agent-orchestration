@@ -775,3 +775,115 @@ void test("r3 norm() matches Python str.strip() for U+0085 and U+FEFF on local r
     assert.deepEqual(stable(written), stable(rows(path).slice(seed.length)), label);
   }
 });
+
+void test("F1 independent boundary: different-range PR impls and F2 invalid plan rows", () => {
+  const noPy = { ...env, AO_ENGINE: "ts", AO_ALLOW_PYTHON: "0" };
+  const dir = join(box, "f1");
+  mkdirSync(dir);
+  const g = (...args: string[]) =>
+    execFileSync("git", args, { cwd: dir, env, encoding: "utf8" }).trim();
+  g("init", "-q", "-b", "main", "--template=");
+  const cs: string[] = [];
+  for (let i = 0; i < 4; i++) {
+    g("commit", "-q", "--allow-empty", "-m", `c${String(i)}`);
+    cs.push(g("rev-parse", "HEAD"));
+  }
+  const [c0, c1, c2, c3] = cs as [string, string, string, string];
+  g("remote", "add", "origin", "https://github.com/acme/widget.git");
+  const rec = (ref: string, id: object, b: string, hd: string, ev = "implementation") => ({
+    event: ev,
+    repo: "widget",
+    ref,
+    base: b,
+    head: hd,
+    ref_identity: id,
+  });
+  const pr = (b: string, hd: string) => ({
+    ...rec(ITEM, forge, b, hd),
+    role: "implementer",
+    provider: "claude",
+    model: "claude-opus-5-5",
+    effort: "high",
+    family: "anthropic",
+    ts: "2026-12-01T00:00:00+00:00",
+  });
+  const plan = [
+    rec("topic", local("topic"), c1, c3),
+    { ...rec("topic", local("topic"), c1, c3, "review-round"), result: "clean" },
+  ];
+  const makeArgv = (ref: string, path: string) => [
+    "--base",
+    c1,
+    "--head",
+    c3,
+    "--ref",
+    ref,
+    "--ledger",
+    path,
+    "--now",
+    "2026-12-01T00:00:00Z",
+    "--author-role",
+    "implementer",
+    "--author",
+    "claude:claude-opus-5-5@high",
+  ];
+  const pyAt = (argv: readonly string[]) => {
+    const out = spawnSync("python3", ["-c", DRIVER, scripts, JSON.stringify(["scope", ...argv])], {
+      cwd: dir,
+      env: { ...env, AO_ENGINE: "python" },
+      encoding: "utf8",
+    });
+    assert.equal(out.status, 0, out.stderr);
+    return JSON.parse(out.stdout) as [number, string];
+  };
+  const handled: readonly (readonly [string, string, readonly object[], number, number])[] = [
+    ["PR c1..c3 before plan", ITEM, [pr(c1, c3), ...plan], 0, 3],
+    ["PR c0..c1 before plan", ITEM, [pr(c0, c1), ...plan], 0, 4],
+    ["PR c0..c2 after plan", ITEM, [...plan, pr(c0, c2)], 0, 4],
+    ["PR c0..c1 after plan", ITEM, [...plan, pr(c0, c1)], 0, 4],
+    ["PR c0..c1 before plan, acme/widget#12", "acme/widget#12", [pr(c0, c1), ...plan], 0, 4],
+    ["Control: PR c1..c3 after plan", ITEM, [...plan, pr(c1, c3)], 3, 3],
+  ];
+  for (const [label, ref, seed, code, finalCount] of handled) {
+    const path = seeded(seed);
+    const before = seed.map((r) => `${JSON.stringify(r)}\n`).join("");
+    const res = runScopeCommand(makeArgv(ref, path), { cwd: dir, env: noPy });
+    assert.equal(res.status, "handled", label);
+    assert.equal(res.exitCode, code, label);
+    if (label.includes("acme/widget#12"))
+      assert.ok(
+        res.stdout.startsWith("advisory: acme/widget#12 (scope) current=distinct shadow=same\n"),
+      );
+    const written = rows(path).slice(seed.length);
+    assert.equal(rows(path).length, finalCount, label);
+    writeFileSync(path, before);
+    assert.deepEqual([res.exitCode, res.stdout], pyAt(makeArgv(ref, path)), label);
+    assert.deepEqual(stable(written), stable(rows(path).slice(seed.length)), label);
+  }
+  const deferred: readonly (readonly [string, readonly object[]])[] = [
+    ["PR c1..c2 after plan (same base, different head)", [...plan, pr(c1, c2)]],
+    [
+      "F2 plan row missing repo",
+      [
+        { event: "implementation", ref: "topic", base: c1, head: c3, ref_identity: local("topic") },
+        { ...rec("topic", local("topic"), c1, c3, "review-round"), result: "clean" },
+      ],
+    ],
+    [
+      "F2 plan row ref != local_id",
+      [
+        rec("other", local("topic"), c1, c3),
+        { ...rec("topic", local("topic"), c1, c3, "review-round"), result: "clean" },
+      ],
+    ],
+  ];
+  for (const [label, seed] of deferred) {
+    const path = seeded(seed);
+    const before = readFileSync(path, "utf8");
+    const res = runScopeCommand(makeArgv(ITEM, path), { cwd: dir, env: noPy });
+    assert.equal(res.status, "defer", label);
+    assert.equal(readFileSync(path, "utf8"), before, label);
+    const [pyCode] = pyAt(makeArgv(ITEM, path));
+    assert.equal(pyCode, 0, label);
+  }
+});
