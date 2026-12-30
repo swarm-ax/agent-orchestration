@@ -1,4 +1,4 @@
-import { lstatSync, type Stats } from "node:fs";
+import { lstatSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 
 import { ledgerLines } from "../commands/ledger/reader.ts";
@@ -12,24 +12,20 @@ import { parseEntryLine, retention, RETAINED, type Row } from "../host/ledger.ts
 import type { LedgerEnv } from "./types.ts";
 type Env = NonNullable<LedgerEnv["env"]>;
 
-/** Whether no other user can re-point or replace what lies under this component. */
-function exclusive(info: Stats, uid: number | undefined, gid: number | undefined): boolean {
-  if (info.uid !== uid && info.uid !== 0) return false;
-  if ((info.mode & 0o1000) !== 0) return true;
-  if ((info.mode & 0o002) !== 0) return false;
-  return (info.mode & 0o020) === 0 || (info.uid === uid && info.gid === gid);
-}
-
-/** Ours to write: no link, no checkout around it, and the nearest existing folder is our own. */
+/**
+ * Ours to write: no link, no checkout around it, and no other user able to replace a component. The
+ * nearest existing folder is our own and private. Above it the sticky bit is enough, as in `/tmp`:
+ * others may add entries there but not rename ours.
+ */
 function ownedDestination(dir: string): boolean {
   const uid = process.geteuid?.();
-  const gid = process.getegid?.();
   let nearest = true;
   for (let part = dir; ; part = dirname(part)) {
     const info = lstatSync(part, { throwIfNoEntry: false });
     if (info !== undefined) {
-      if (!info.isDirectory() || !exclusive(info, uid, gid)) return false;
-      if (nearest && info.uid !== uid) return false;
+      const sticky = !nearest && (info.mode & 0o1000) !== 0;
+      if (!info.isDirectory() || (!sticky && (info.mode & 0o022) !== 0)) return false;
+      if (info.uid !== uid && (nearest || info.uid !== 0)) return false;
       nearest = false;
       if (lstatSync(join(part, ".git"), { throwIfNoEntry: false }) !== undefined) return false;
     }

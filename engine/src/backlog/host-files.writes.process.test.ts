@@ -6,8 +6,10 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { cacheAllowed } from "../commands-ledger/history-archives.ts";
+import { ledgerCacheDir, loadArchiveReduced, persistReducedWrites } from "../host/ledger-cache.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { executeRpc } from "../rpc-executor.ts";
+import { segmentReader } from "./ledger-segments.ts";
 
 const row = (extra: object): string =>
   JSON.stringify({ event: "friction", ref: "x", ...extra }) + "\n";
@@ -62,4 +64,82 @@ void test("F4: a cache inside a checkout, another's folder or an open folder is 
   const uid = process.geteuid?.() ?? 0;
   t.mock.method(process as Required<Pick<NodeJS.Process, "geteuid">>, "geteuid", () => uid + 1);
   assert.equal(cacheAllowed(ledger, env), false);
+});
+
+void test("F4: only a private destination of our own is written, also under a sticky parent", (t) => {
+  const { top, env, ledger } = box(t);
+  const parent = join(top, "parent");
+  const own = join(parent, "own");
+  const dir = join(own, "agent-orchestration", "ledger-summary");
+  fs.mkdirSync(dir, { recursive: true });
+  const allowed = (destination: number, middle: number, above: number): boolean => {
+    fs.chmodSync(dir, destination);
+    fs.chmodSync(join(own, "agent-orchestration"), 0o700);
+    fs.chmodSync(own, middle);
+    fs.chmodSync(parent, above);
+    return cacheAllowed(ledger, { ...env, XDG_CACHE_HOME: own });
+  };
+  assert.equal(allowed(0o700, 0o700, 0o1777), true);
+  assert.equal(allowed(0o755, 0o755, 0o755), true);
+  assert.equal(allowed(0o1777, 0o700, 0o700), false);
+  assert.equal(allowed(0o770, 0o700, 0o700), false);
+  assert.equal(allowed(0o1770, 0o700, 0o700), false);
+  assert.equal(allowed(0o700, 0o770, 0o700), false);
+  assert.equal(allowed(0o700, 0o777, 0o700), false);
+});
+
+const ARCHIVE = ".archive-0000000000000001";
+
+/** Saves the archive's summary, then marks it, so an answer shows whether the file was used. */
+function markedCache(env: Readonly<Record<string, string>>, ledger: string): string {
+  const reader = segmentReader(ledger, env);
+  reader.lines(ARCHIVE, 1 << 20);
+  reader.save();
+  const dir = ledgerCacheDir(env) ?? "";
+  const [name = "", ...rest] = fs.readdirSync(dir);
+  assert.deepEqual(rest, []);
+  const file = join(dir, name);
+  fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace("original", "from-file"));
+  return file;
+}
+
+void test("F1: a summary larger than what is left of the bound is rescanned, not parsed", (t) => {
+  const { env, ledger } = box(t);
+  const line = row({ note: "original", pad: '"'.repeat(200) });
+  const chars = line.length - 1;
+  fs.writeFileSync(ledger + ARCHIVE, line);
+  const bytes = fs.statSync(markedCache(env, ledger)).size;
+  assert.ok(bytes > chars);
+  const read = (limit: number) => segmentReader(ledger, env).lines(ARCHIVE, limit)?.kept[0]?.[1];
+  assert.equal(read(bytes), line.trim().replace("original", "from-file"));
+  // The escaped file no longer fits, but its row does: the archive answers exactly.
+  assert.equal(read(bytes - 1), line.trim());
+  assert.equal(read(chars), line.trim());
+  assert.throws(() => read(chars - 1), {
+    message: "backlog ledger exceeds the read bound",
+  });
+});
+
+void test("F4: a summary file that another user owns, or may write, is not used", (t) => {
+  const { env, ledger } = box(t);
+  fs.writeFileSync(ledger + ARCHIVE, row({ note: "original" }));
+  const spec = {
+    id: "owner-check",
+    version: 1,
+    reduce: () => "scanned",
+    parse: (value: unknown) => (typeof value === "string" ? value : undefined),
+  };
+  const load = () => loadArchiveReduced(ledger + ARCHIVE, spec, env);
+  const { pending } = load();
+  assert.ok(pending);
+  const dir = ledgerCacheDir(env) ?? "";
+  assert.equal(persistReducedWrites([pending], env), 1);
+  assert.equal(load().hit, true);
+  const file = join(dir, fs.readdirSync(dir)[0] ?? "");
+  fs.chmodSync(file, 0o620);
+  assert.equal(load().hit, false);
+  fs.chmodSync(file, 0o600);
+  const uid = process.geteuid?.() ?? 0;
+  t.mock.method(process as Required<Pick<NodeJS.Process, "geteuid">>, "geteuid", () => uid + 1);
+  assert.equal(load().hit, false);
 });
