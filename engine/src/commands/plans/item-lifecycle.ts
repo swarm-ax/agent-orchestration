@@ -2,11 +2,11 @@ import { fromCwd, readBounded, textOf } from "../ops/files.ts";
 import { parseFlagsWith, type Spec } from "../shared/argv.ts";
 import { expandUser } from "../shared/paths.ts";
 import { deferNow, finish, handled, type CommandResult } from "../shared/result.ts";
-import { runKey } from "../shared/run-id.ts";
 import {
   LAUNCH_KEY,
   OWNER_RE,
   PLAIN_RUN_ID,
+  runKey,
   SUSPICIOUS_REPO,
   THREAD_HARNESS,
   WORK_TYPE,

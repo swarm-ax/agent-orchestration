@@ -3,7 +3,6 @@ import { basename } from "node:path";
 import { runItem } from "../../commands-plans/entry.ts";
 import { parseFlagsWith, type Flags, type Spec } from "../shared/argv.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
-import { retireDispatches } from "./completion-receipts.ts";
 import {
   asksOwner,
   badValue,
@@ -12,7 +11,7 @@ import {
   reviseQuestion,
   stripValues,
 } from "./item-changes.ts";
-import { completeEvent, reserveDispatch } from "./item-dispatch.ts";
+import { completeEvent, reserveDispatch, retireDispatches } from "./item-dispatch.ts";
 import * as m from "./item-meta.ts";
 import {
   assignThreads,

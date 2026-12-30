@@ -20,8 +20,7 @@ import {
 } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { readStableRetry, replaceChecked, type readStable } from "../../plan-catalog/files.ts";
-import { holdPlanLock } from "../../plan-catalog/lock.ts";
-import { deferOnUnsafeLock } from "../shared/lock-db.ts";
+import { checkLockPath, holdPlanLock } from "../../plan-catalog/lock.ts";
 import { expandUser, pyJoin } from "../shared/paths.ts";
 import { Deferral, deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { isAbsent, planTarget, requireNoAssetsOrLedger } from "../shared/sandbox.ts";
@@ -259,11 +258,7 @@ export function editPlan(
   }
 }
 
-export { holdPlanLock } from "../../plan-catalog/lock.ts";
-
-export function checkLockPath(planPath: string): void {
-  deferOnUnsafeLock(planPath + ".items.lock.sqlite");
-}
+export { checkLockPath, holdPlanLock };
 
 export function requireSyncDir(path: string): void {
   if (process.platform === "win32") return;
