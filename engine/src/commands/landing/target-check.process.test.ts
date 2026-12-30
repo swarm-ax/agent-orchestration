@@ -321,16 +321,37 @@ const targetArb = fc
     return ["target", cell];
   });
 
-/** Shapes the policy parser never writes on which Python still decides; every other defer needs a crash. */
-const TOLERATED = [
-  '"regex"',
-  '"note"',
-  '"Merged-result check":"bad"',
-  '"auto_activating_exclude":"bad"',
-];
+// Only the injected malformed fixtures have a native error contract instead of Python parity.
+// An explicit high risk skips parsing, and only auto-activating rules read the exclusions.
+const malformedRules = new Set(
+  [
+    "bad",
+    { kind: "regex", value: "bad" },
+    { kind: "glob", value: "bad", note: 1 },
+    { kind: "glob", value: ["bad"] },
+  ].map((rule) => canon(rule)),
+);
+
+function repairField({ a, policy }: RiskCell): string | undefined {
+  const entries = policy["High risk"];
+  if (a["risk"] === "high") return undefined;
+  if (entries === "bad") return "High risk";
+  if (!Array.isArray(entries)) return undefined;
+  if (entries.some((rule) => malformedRules.has(canon(rule))))
+    return "the malformed High risk rule";
+  if (!entries.some((rule) => canon(rule) === canon(AUTO))) return undefined;
+  const options = policy["Review-options"];
+  if (options === "bad") return "Review-options";
+  if (options !== null && typeof options === "object" && "auto_activating_exclude" in options) {
+    const exclude = options.auto_activating_exclude;
+    if (exclude === "bad" || exclude === null) return "auto_activating_exclude";
+  }
+  return undefined;
+}
+
 const tolerated = (op: Op, want: unknown) =>
   (Array.isArray(want) && want[0] === "crash") ||
-  TOLERATED.some((marker) => JSON.stringify(op).includes(marker));
+  (op[0] === "target" && op[1].policy["Merged-result check"] === "bad");
 
 void test("the High risk paths and the target check match the Python oracle", () => {
   const ops: Op[] = [
@@ -344,6 +365,15 @@ void test("the High risk paths and the target check match the Python oracle", ()
   let deferred = 0;
   for (const [index, op] of ops.entries()) {
     const actual = local(op);
+    const field = op[0] === "risk" ? repairField(op[1]) : undefined;
+    if (field !== undefined) {
+      assert.deepEqual(
+        actual,
+        ["ok", ["error", `repair ${field} in the target policy`, []]],
+        JSON.stringify(op),
+      );
+      continue;
+    }
     if (canon(actual) === '["defer"]') {
       deferred++;
       assert.ok(tolerated(op, expected[index]), JSON.stringify(op));
