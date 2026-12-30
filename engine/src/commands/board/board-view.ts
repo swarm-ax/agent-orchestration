@@ -46,8 +46,18 @@ export type ReconcileResult = {
   notes: string[];
   flowLines: string[];
   flowActions: string[];
+  proposal?: Proposal | null | undefined;
+  commit?: () => void;
+  commitStates?: () => void;
   nudges: { lines: string[]; action: string } | undefined;
 };
+type Reconcile = (
+  views: readonly BoardStatus[],
+  nowIso: string,
+  all: readonly Plan[],
+  statesOnly?: boolean,
+) => ReconcileResult;
+
 export type BoardStatus = { plan: Plan; rows: Row[]; path: string; age: number; stale: boolean };
 export type BoardProjection = {
   views: readonly BoardStatus[];
@@ -445,11 +455,7 @@ function runReconcileSection(
   pdir: string,
   all: readonly Plan[],
   views: readonly BoardStatus[],
-  reconcile: (
-    views: readonly BoardStatus[],
-    nowIso: string,
-    all: readonly Plan[],
-  ) => ReconcileResult,
+  reconcile: Reconcile,
   nudgeOpts: NudgeOpts | undefined,
 ): SelectionResult | undefined {
   preflightReconcile(ctx, all, views);
@@ -486,15 +492,12 @@ export function planBoard(
   page?: RenderPage,
   flow?: Flow,
   rank?: Rank,
-  reconcile?: (
-    views: readonly BoardStatus[],
-    nowIso: string,
-    all: readonly Plan[],
-  ) => ReconcileResult,
+  reconcile?: Reconcile,
   nudgeOpts?: NudgeOpts,
   publish?: PublishFn,
   alertHook?: AlertHook,
   donePrefix = "done",
+  reconcilePreference = false,
 ): SelectionResult {
   const vars = env.env ?? process.env;
   checkBoardCaller(vars, parsed);
@@ -532,24 +535,12 @@ export function planBoard(
   const health = children?.(all, folded, nowIso) ?? { lines: [], action: null };
   const alertRead = readAlertAction(ctx, pdir, views, alertHook);
   if (reconcile !== undefined) {
-    const early = runReconcileSection(ctx, env, pdir, all, views, reconcile, nudgeOpts);
-    if (early !== undefined) return early;
-    return report(
-      ctx,
-      pdir,
-      vars,
-      all,
-      views,
-      advisory,
-      owner,
-      {
-        lines: [...(ctx.rec?.flowLines ?? []), ...health.lines],
-        action: health.action,
-      },
-      publish,
-      undefined,
-      alertRead,
-      alertHook,
+    return reportReconciled(
+      { ctx, env, vars, pdir, all, views, advisory, owner, publish, alertRead, alertHook },
+      health,
+      reconcile,
+      nudgeOpts,
+      reconcilePreference,
     );
   }
   const plain = runPlainSections(ctx, env, vars, pdir, all, views, owner, flow, rank, nudgeOpts);
@@ -573,6 +564,92 @@ export function planBoard(
     alertRead,
     alertHook,
   );
+}
+
+type BoardReport = {
+  ctx: Ctx;
+  env: BoardEnv;
+  vars: NodeJS.ProcessEnv;
+  pdir: string;
+  all: readonly Plan[];
+  views: readonly BoardStatus[];
+  advisory: string | undefined;
+  owner: OwnerOpts | undefined;
+  publish: PublishFn | undefined;
+  alertRead: ReturnType<typeof readAlertAction>;
+  alertHook: AlertHook | undefined;
+};
+
+function preflightClaimDelivery(
+  ctx: Ctx,
+  pdir: string,
+  all: readonly Plan[],
+  views: readonly BoardStatus[],
+  owner: OwnerOpts,
+): void {
+  const lines = views.flatMap((view) =>
+    view.rows
+      .filter((row) => row.group === "needs-owner")
+      .map((row) => ({ view, row, held: view.plan.held.has(row.id) })),
+  );
+  const { commands } = answersOf(
+    ctx.parsed,
+    all,
+    views,
+    lines.filter((line) => !line.held),
+  );
+  const pending = deliveryRows(lines, commands);
+  prepareDelivery(pdir, pending, ctx.now, ctx.nowIso, owner, ctx.full ? undefined : CAP, true);
+}
+
+function reconcileVersion({ ctx, vars, pdir, views, owner }: BoardReport, preference: boolean) {
+  return preference && owner !== undefined && (!ctx.structured || owner.ackVersion !== undefined)
+    ? skillVersionNotes(vars, ctx.parsed, pdir, owner, views.length > 0, true)
+    : undefined;
+}
+
+function reportReconciled(
+  board: BoardReport,
+  health: Health,
+  reconcile: Reconcile,
+  nudgeOpts: NudgeOpts | undefined,
+  preference: boolean,
+): SelectionResult {
+  const { ctx, env, vars, pdir, all, views, advisory, owner, publish, alertRead, alertHook } =
+    board;
+  const preVer = reconcileVersion(board, preference);
+  if (preVer?.kind === "exit") {
+    reconcile(views, ctx.nowIso, all, true).commitStates?.();
+    preVer.lockRefusal?.();
+    return preVer.result;
+  }
+  if (preference && !ctx.structured && owner !== undefined && ctx.parsed.flags.has("--nudge"))
+    preflightClaimDelivery(ctx, pdir, all, views, owner);
+  const early = runReconcileSection(ctx, env, pdir, all, views, reconcile, nudgeOpts);
+  if (early !== undefined) {
+    ctx.rec?.commitStates?.();
+    return early;
+  }
+  const result = report(
+    ctx,
+    pdir,
+    vars,
+    all,
+    views,
+    advisory,
+    owner,
+    {
+      lines: [...(ctx.rec?.flowLines ?? []), ...health.lines],
+      action: health.action,
+      proposal: ctx.rec?.proposal,
+    },
+    publish,
+    preVer,
+    alertRead,
+    alertHook,
+  );
+  if (result.kind !== "defer") ctx.rec?.commit?.();
+  return result;
 }
 
 function preflightReconcile(ctx: Ctx, all: readonly Plan[], views: readonly BoardStatus[]): void {
@@ -607,6 +684,7 @@ export type Flow = (plans: readonly Plan[], now: number) => { lines: string[]; a
 export type Rank = (
   plans: readonly Plan[],
   now: string,
+  preview?: Uint8Array,
 ) => { lines: readonly string[]; proposal: Proposal | null };
 export type Children = (
   plans: readonly Plan[],
@@ -659,6 +737,12 @@ function ackLineOf(full: boolean, ack: string | undefined): string[] {
   return [!full && width(line) > PLAN_LINE_MAX ? hint : line];
 }
 
+function deliveryRows(lines: readonly Line[], commands: ReadonlyMap<string, string>) {
+  return lines
+    .filter((l) => !commands.has(`${l.row.id} ${l.view.plan.slug}`))
+    .map((l) => ({ slug: l.view.plan.slug, row: l.row, held: l.held }));
+}
+
 function prepareOwnerSection(
   ctx: Ctx,
   vars: NodeJS.ProcessEnv,
@@ -672,12 +756,9 @@ function prepareOwnerSection(
   if (owner === undefined) return undefined;
   const ver = preVer ?? skillVersionNotes(vars, ctx.parsed, pdir, owner, tracked);
   if (ver.kind === "exit") return { exit: ver.result };
-  const pending = needsOwner
-    .filter((l) => !commands.has(`${l.row.id} ${l.view.plan.slug}`))
-    .map((l) => ({ slug: l.view.plan.slug, row: l.row, held: l.held }));
   const del = prepareDelivery(
     pdir,
-    pending,
+    deliveryRows(needsOwner, commands),
     ctx.now,
     ctx.nowIso,
     owner,

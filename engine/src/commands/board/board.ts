@@ -183,6 +183,12 @@ const rankHook = (
     full: parsed.flags.has("--full"),
     mine: parsed.flags.has("--mine"),
     repo: flagValue(parsed, "--forge-repo"),
+    reconcilePreference: extras?.reconcilePreference,
+    retry: {
+      assets: flagValue(parsed, "--assets"),
+      plansDir: flagValue(parsed, "--plans-dir"),
+      now: flagValue(parsed, "--now"),
+    },
   });
 
 const nudgeHook = (extras: Extras) => ({
@@ -288,14 +294,14 @@ function showBoard(
   const publishTarget = pathFlag(parsed, "--publish");
   const structured = json || publishTarget !== undefined;
   const language = structured ? boardPageLanguage(assets) : undefined;
-  const reconcile = parsed.flags.has("--reconcile");
   const hasForgeRepo = flagValue(parsed, "--forge-repo") !== undefined;
   const names = plansEntries(pdir);
   const rank = rankHook(env, parsed, pdir, assets, extras);
+  const reconcile = reconcileHook(env, parsed, pdir, assets, extras, rank);
   const empty = (exists: boolean) =>
     emptyBoard(env, parsed, pdir, language, advisory, exists, rank);
   if (names === undefined)
-    return missingPlans(reconcile, hasForgeRepo, publishTarget, () => empty(false));
+    return missingPlans(reconcile !== undefined, hasForgeRepo, publishTarget, () => empty(false));
   if (lexical.test(flag ?? "")) return deferNow("path form needs Python");
   const owner = ownerOpts(parsed, extras);
   if (!hasBoardPlans(names) && owner === undefined && !hasForgeRepo && publishTarget === undefined)
@@ -324,11 +330,12 @@ function showBoard(
     output.page,
     boardFlow(env, assets, parsed.flags.get("--forge-repo")),
     rank,
-    reconcile ? reconcileHook(env, parsed, pdir, assets) : undefined,
+    reconcile,
     nudgeHook(extras),
     output.publish,
     { read: readAlerts, format: formatAlertLines },
     assets?.board.prefixes.done?.at(0) ?? "done",
+    extras?.reconcilePreference,
   );
 }
 
@@ -361,15 +368,21 @@ const reconcileHook = (
   parsed: ReturnType<typeof parseArgs>,
   pdir: string,
   assets: ReturnType<typeof requireRealHost> | undefined,
-) =>
-  makeBoardReconcile(
+  extras: Extras,
+  rank: ReturnType<typeof boardBacklog>,
+) => {
+  const preference = extras?.reconcilePreference === true;
+  if (!preference && !parsed.flags.has("--reconcile")) return undefined;
+  return makeBoardReconcile(
     env,
     parsed.flags,
     !absent(resolve(pdir, NUDGE_STATE)),
     assets?.raw,
     assets?.board.folded,
     assets?.board.prefixes.pending?.[0] ?? "pending",
+    preference ? rank : undefined,
   );
+};
 
 function emptyBoard(
   env: BoardEnv,

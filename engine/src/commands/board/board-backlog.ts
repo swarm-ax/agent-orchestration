@@ -20,17 +20,20 @@ type Ask = {
   full: boolean;
   mine?: boolean;
   repo?: string | undefined;
+  reconcilePreference?: boolean | undefined;
+  retry?: NonNullable<Parameters<typeof boardRanking>[0]["flags"]>["retry"];
 };
 
 /** Call before the board reads its plans: the ranking reads them again. */
 export function boardBacklog(env: BoardEnv, assets: AssetsView | undefined, ask: Ask): Rank {
   const mine = ask.mine === true;
+  const reconciling = ask.reconcilePreference === true;
   const cachePath = forgeCachePath(env.cwd, env.assetsPath);
   const cacheSeen = stampOf(cachePath);
-  const seen = ask.evidence || mine || cacheSeen !== "" ? planStamps(ask.pdir) : "";
-  return (plans, now) => {
+  const seen = reconciling || ask.evidence || mine || cacheSeen !== "" ? planStamps(ask.pdir) : "";
+  return (plans, now, preview) => {
     if (stampOf(cachePath) !== cacheSeen) deferNow("forge cache changed while the board was read");
-    if (cacheSeen === "" && !ask.evidence && !(mine && plans.length > 0))
+    if (!reconciling && cacheSeen === "" && !ask.evidence && !(mine && plans.length > 0))
       return { lines: [], proposal: null };
     const assetsPath = resolve(env.cwd, env.assetsPath);
     const vars = env.env ?? process.env;
@@ -40,6 +43,7 @@ export function boardBacklog(env: BoardEnv, assets: AssetsView | undefined, ask:
     quietRows(
       rows.map(({ row }) => row),
       at / 1e6,
+      reconciling,
     );
     const input = { cwd: env.cwd, assetsPath: env.assetsPath, env: vars };
     const wanted = new Set(plans.map((plan) => plan.slug));
@@ -58,10 +62,15 @@ export function boardBacklog(env: BoardEnv, assets: AssetsView | undefined, ask:
           .map((plan) => [plan.slug, [plan, {}] as const]),
       ),
       assetsText: assetsText(assetsPath),
-      forgeCache: optional(cachePath) ?? new Uint8Array(),
+      forgeCache: preview ?? optional(cachePath) ?? new Uint8Array(),
       now: at,
       options: { reconcile: false },
-      flags: { full: ask.full, mine, ...(ask.repo === undefined ? {} : { repo: ask.repo }) },
+      flags: {
+        full: ask.full,
+        mine,
+        retry: ask.retry,
+        ...(ask.repo === undefined ? {} : { repo: ask.repo }),
+      },
       locale: vars,
     });
     // What the answer depends on, as it is after the reads above.

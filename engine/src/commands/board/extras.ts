@@ -34,7 +34,7 @@ const BOARD_SETTINGS: readonly (readonly [string, readonly unknown[]])[] = [
   ["stale_hours", [24]],
   ["close_after_days", [2]],
   ["default_repo", []],
-  ["reconcile", [false]],
+  ["reconcile", [false, true]],
   ["forge_batch_size", [BATCH]],
 ];
 
@@ -49,8 +49,10 @@ export function requirePortedSections(
   evidence: boolean;
   nudgeTimezone: string;
   usageLedgerEnabled: boolean;
+  reconcilePreference: boolean;
 } {
-  const reconcile = args.flags.has("--reconcile");
+  const reconcilePreference = preference(assets.raw, "board.reconcile") === true;
+  const reconcile = reconcilePreference || args.flags.has("--reconcile");
   for (const [key, allowed] of BOARD_SETTINGS) {
     if (reconcile && key === "forge_batch_size") continue;
     const value = preference(assets.raw, `board.${key}`);
@@ -62,14 +64,15 @@ export function requirePortedSections(
   const usageLedgerEnabled = preference(assets.raw, "ledger.usage_enabled") === true;
   const assetsFile = resolve(env.cwd, env.assetsPath);
   const dir = dirname(assetsFile);
-  if (args.flags.has("--mine") || reconcile) checkPriorityPolicy(env);
+  if (args.flags.has("--mine") || (reconcile && !reconcilePreference)) checkPriorityPolicy(env);
   const advisory = worktreeSummary(env, assets);
   const now = seconds(clock(args, env.env ?? process.env).stamp) ?? deferNow("time needs Python");
   const ledger = quietLedger(assets.raw, join(dir, "ledger.jsonl"), now, reconcile);
-  // A reconciliation never ranks: `quietLedger` has deferred on what would show there.
+  // The explicit-only route computes its quiet line separately.
   const evidence = !reconcile && ledger;
   return {
     evidence,
+    reconcilePreference,
     advisory,
     reminderHours: validReminderHours(
       assetsFile,

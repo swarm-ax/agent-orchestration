@@ -17,6 +17,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { guardDefer } from "../../../tooling/parity/write-guard.ts";
+import { tree } from "../../slice-router/host-shape/tree.ts";
 import { runBoard } from "./entry.ts";
 
 const orch = fileURLToPath(
@@ -53,6 +54,7 @@ type Fixture = {
   cache?: string;
   ledger?: string;
   nudges?: string;
+  forgeLock?: string;
   nudgesKind?: "dir" | "symlink";
   gh?: string;
   mtime?: Date;
@@ -73,6 +75,10 @@ function runPair(args: string[], fixture: Fixture) {
     const assetsPath = join(home, "assets.yaml");
     if (fixture.assets !== undefined) writeFileSync(assetsPath, fixture.assets);
     if (fixture.cache !== undefined) writeFileSync(join(home, ".forge-states.json"), fixture.cache);
+    if (fixture.forgeLock !== undefined)
+      writeFileSync(join(home, ".forge-states.json.lock.sqlite"), fixture.forgeLock, {
+        mode: 0o600,
+      });
     if (fixture.ledger !== undefined) writeFileSync(join(home, "ledger.jsonl"), fixture.ledger);
     if (fixture.nudgesKind === "dir") mkdirSync(join(home, "plans", ".board-nudges.json"));
     else if (fixture.nudgesKind === "symlink") {
@@ -98,6 +104,7 @@ function runPair(args: string[], fixture: Fixture) {
   const tsBox = mk("ts");
   const pyBox = mk("py");
   try {
+    const before = tree(tsBox.box);
     const tsRes = guardDefer(["board", ...args], () =>
       runBoard(args, {
         cwd: tsBox.work,
@@ -106,6 +113,7 @@ function runPair(args: string[], fixture: Fixture) {
         env: { ...tsBox.env, AO_ALLOW_PYTHON: "0" },
       }),
     );
+    if (tsRes.status === "defer") assert.deepEqual(tree(tsBox.box), before);
     const pyRes = spawnSync("python3", ["-I", orch, "board", ...args], {
       cwd: pyBox.work,
       encoding: "utf8",
@@ -130,6 +138,9 @@ function runPair(args: string[], fixture: Fixture) {
           ? undefined
           : readOpt(join(pyBox.home, "plans", ".board-nudges.json")),
       tsLockExists: existsSync(join(tsBox.home, ".forge-states.json.lock.sqlite")),
+      pyLockExists: existsSync(join(pyBox.home, ".forge-states.json.lock.sqlite")),
+      tsPublish: readOpt(join(tsBox.work, "out.json")),
+      pyPublish: readOpt(join(pyBox.work, "out.json")),
       tsHome: tsBox.home,
       pyHome: pyBox.home,
     };
@@ -314,6 +325,11 @@ function assertParity(args: string[], fixture: Fixture, name: string) {
   assert.equal(res.tsRes.stderr, res.pyRes.stderr, name);
   assert.equal(res.tsCache, res.pyCache, name);
   assert.equal(res.tsNudges, res.pyNudges, name);
+  assert.equal(
+    res.tsPublish?.replaceAll(res.tsHome, "<HOME>"),
+    res.pyPublish?.replaceAll(res.pyHome, "<HOME>"),
+    name,
+  );
   return res.pyRes.stdout;
 }
 
@@ -708,4 +724,99 @@ void test("JSON reconciliation claims a daily nudge for a lagging plan", () => {
     },
     "JSON lag nudge",
   );
+});
+
+const PREFERENCE = "version: 1\npreferences: {board: {reconcile: true}}\n";
+
+void test("board reconciliation preference matches Python for text, owner, acknowledgement and JSON", () => {
+  const gh = forge(openStates("2026-03-01T00:00:00Z"), flowReply("2026-03-19T11:00:00Z"));
+  const plans = {
+    "a.md": plan("acme/widgets", [row("a1", "pending", "#1")], "- Owner thread: t-1"),
+    "b.md": plan("other/widgets", [row("b1", "pending", "")], "- Owner thread: t-2"),
+  };
+  for (const args of [
+    [],
+    ["--full"],
+    ["--mine", "t-1"],
+    ["--mine", "t-1", "--ack-version", "0.0.1"],
+    ["--json"],
+    ["--json", "--exceptions"],
+    ["--json", "--mine", "t-1"],
+    ["--forge-repo", "acme/widgets"],
+    ["--publish", "out.json"],
+  ]) {
+    assertParity([...args, "--now", NOW], { assets: PREFERENCE, plans, gh }, args.join(" "));
+  }
+});
+
+void test("preference-driven lag nudges preserve the implicit reconcile flag and write Python's state", () => {
+  const gh = forge(openStates("2026-03-01T00:00:00Z").replace("OPEN", "CLOSED"));
+  const plans = {
+    "a.md": plan("acme/widgets", [row("a1", "pending", "#1")], "- Owner thread: t-1"),
+  };
+  const fixture = { assets: PREFERENCE, plans, gh };
+  const offer = assertParity(["--mine", "t-1", "--now", NOW], fixture, "offer");
+  assert.ok(offer.includes("claim nudges with orch.py board --nudge --mine t-1"));
+  assertParity(["--nudge", "--now", NOW], fixture, "claim");
+  assertParity(["--json", "--nudge", "--now", NOW], fixture, "JSON claim");
+});
+
+void test("a fresh state hit and a failed forge lookup preserve Python's lock and cache", () => {
+  const cache = JSON.stringify({
+    "acme/widgets": { "1": { state: "open", ts: NOW, created_at: "2026-03-01T00:00:00Z" } },
+    _board_issue_flow: { "github.com/acme/widgets": { failed: true, adapter: null, ts: NOW } },
+  });
+  for (const value of [cache, undefined]) {
+    const res = runPair(["--now", NOW], {
+      assets: PREFERENCE,
+      plans: ALPHA,
+      ...(value === undefined ? {} : { cache: value }),
+    });
+    assert.equal(res.tsRes.status, "handled");
+    assert.equal(res.tsCache, res.pyCache);
+    assert.equal(res.pyLockExists, true);
+    assert.equal(res.tsLockExists, res.pyLockExists);
+    assert.equal(res.tsRes.stdout, res.pyRes.stdout);
+  }
+});
+
+void test("unmodelled reconcile preferences and ranking inputs defer without filesystem changes", () => {
+  for (const value of ['"true"', "1", "[true]", "{enabled: true}"]) {
+    const res = runPair(["--nudge", "--now", NOW], {
+      assets: PREFERENCE.replace("true", value),
+      plans: ALPHA,
+    });
+    assert.deepEqual(res.tsRes, { status: "defer", reason: "board.reconcile needs Python" });
+  }
+  assertCleanDefer(
+    ["--json", "--now", NOW],
+    {
+      assets: PREFERENCE,
+      cache:
+        '{"acme/widgets":{"1":{"state":"open","ts":"2026-03-20T11:55:00Z","created_at":"20260301T000000Z"}}}',
+      plans: ALPHA,
+    },
+    "unmodelled ranking date after forge-state preparation",
+  );
+  assertCleanDefer(
+    ["--now", NOW],
+    {
+      assets: PREFERENCE,
+      plans: ALPHA,
+      ledger: JSON.stringify({ event: "friction", ts: NOW, issue: "acme/widgets#1" }) + "\n",
+    },
+    "ledger issue reconciliation",
+  );
+});
+
+void test("a corrupt permanent forge lock defers before a preference-based claim", () => {
+  const res = runPair(["--nudge", "--now", NOW], {
+    assets: PREFERENCE,
+    plans: {
+      "a.md": plan("acme/widgets", [row("a1", "pending", "#1")], "- Owner thread: t-1"),
+    },
+    forgeLock: "not a database",
+    mtime: new Date("2026-03-01T00:00:00Z"),
+  });
+  assert.deepEqual(res.tsRes, { status: "defer", reason: "forge cache lock needs Python" });
 });
