@@ -250,7 +250,7 @@ function auditActions(findings: readonly [string, Finding][], drops: readonly st
 
 /** `_report_ledger_gaps` and `_report_ledger_drops` over rows a report already read. */
 export function reportAudit(
-  entries: Iterable<readonly [number, Row]>,
+  entries: readonly (readonly [number, Row])[],
   now: Date,
   options: { repo: string; repoKey: (name: string) => string; plansDir: string; since: Cutoff },
 ): { lines: string[]; action: string } {

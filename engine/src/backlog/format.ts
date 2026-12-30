@@ -79,9 +79,12 @@ export function retroAdvice(
   const stale = top.staleState !== "";
   const reference = `backlog: #${top.ref[1]}${stale ? " (unverified)" : ""}`;
   if (stale) return `${reference}; add issue refs to a plan and run orch.py board --reconcile`;
-  const matches = new Set(
-    rows.flatMap(([at, row]) => (rowTruthy(row.issue) ? [] : [evidence.match(row, at)])),
-  );
+  const matches = new Set<string>();
+  for (const [at, row] of rows) {
+    if (rowTruthy(row.issue)) continue;
+    const match = evidence.match(row, at);
+    if (match !== undefined) matches.add(match);
+  }
   const found = result.items.find(
     (item) => item.staleState === "" && matches.has(JSON.stringify(item.ref)),
   );

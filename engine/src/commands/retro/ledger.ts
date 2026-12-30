@@ -70,8 +70,11 @@ export function* positionedRows(ledger: string): Generator<readonly [number, Row
   }
 }
 
-export const reportRows = (ledger: string, events: readonly string[]): Row[] =>
-  Array.from(rowsOf(ledger, events));
+export function reportRows(ledger: string, events: readonly string[]): Row[] {
+  const rows: Row[] = [];
+  for (const row of rowsOf(ledger, events)) rows.push(row);
+  return rows;
+}
 
 /** Every row, one at a time. */
 export const allRows = (ledger: string): Generator<Row> => rowsOf(ledger);
