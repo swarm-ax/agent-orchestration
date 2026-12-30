@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { pyStrip } from "../../commands-plans/types.ts";
-import { rstrip } from "../../host/text.ts";
+import { pyStrip, rstrip } from "../../commands-plans/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import {
   defaultStatePrefixes,

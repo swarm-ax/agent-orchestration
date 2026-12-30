@@ -10,7 +10,6 @@ import {
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
-import type { PlansEnv as PlansBase } from "../../commands-plans/types.ts";
 import {
   opaqueArgument,
   opaqueText,
@@ -25,7 +24,7 @@ import { checkLockPath, holdPlanLock } from "../../plan-catalog/lock.ts";
 import { expandUser, pyJoin } from "../shared/paths.ts";
 import { Deferral, deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { isAbsent, planTarget, requireNoAssetsOrLedger } from "../shared/sandbox.ts";
-import { planOf, scanPlanBody } from "./plan-text.ts";
+import { planOf, scanPlanBody, type PlansBase } from "./plan-text.ts";
 
 /** The caller's `env` supplies `PATH` and the `AO_PLAN_LOCK_FD` of a parent that holds the plan's lock. */
 export type PlansEnv = PlansBase & { env: Readonly<Record<string, string | undefined>> };
