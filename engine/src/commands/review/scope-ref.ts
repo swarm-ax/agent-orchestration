@@ -286,8 +286,7 @@ export function inputAdvisory(r: ResolvedScopeRef, argv: readonly string[]): str
   return `advisory: unresolved input; candidates: ${choices.join(", ") || `none (${note} to a verified item)`}; retry: ${cmds.join(" or ")}\n`;
 }
 
-/** True when `raw` has leading/trailing Python whitespace (used to guard repeat checks). */
-export const hasOuterSpace = (raw: string): boolean => strip(raw) !== raw;
+export { strip };
 
 /** Exact equality between a decoded JSON `Map` and a `ScopeIdentity` object. */
 export function sameIdentity(actual: unknown, expected: ScopeIdentity): boolean {
