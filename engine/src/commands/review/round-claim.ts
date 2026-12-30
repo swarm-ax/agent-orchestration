@@ -49,6 +49,16 @@ function claim(ref: string): ForgeRef | undefined {
   return undefined;
 }
 
+export function rawClaim(ref: string): readonly [string, string | null, string] | undefined {
+  const short = number.exec(ref);
+  if (short !== null)
+    return ["", ref.slice(0, 2).toLowerCase() === "pr" ? "pr" : null, short[1] ?? ""];
+  const f = claim(ref);
+  return (
+    f && [f.name, f.route === undefined ? null : f.route === "issues" ? "issue" : "pr", f.item]
+  );
+}
+
 function classifyRef(a: h.Row) {
   const raw = ad.strip(stripUrlCredentials(h.named(a.ref) ?? ""));
   const forge = claim(raw);

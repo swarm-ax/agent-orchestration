@@ -97,9 +97,13 @@ for (const value of [
         repo: field === "namespace" ? "widget" : value,
         ref_identity: field === "forge" ? proof : local(value),
       };
-      const defer = value !== "widget" && value !== "canon";
+      const defer =
+        value !== "widget" &&
+        value !== "canon" &&
+        (field !== "namespace" || typeof value !== "string" || value === "");
+      const allowGit = defer && typeof value === "string" && value !== "";
       for (const mode of [self, ["--cap"]]) {
-        const py = compare([row], ref, mode, defer);
+        const py = compare([row], ref, mode, defer, allowGit);
         if (value === " widget " && field === "forge") {
           assert.equal(py.rc, 3);
           assert.ok(py.stdout.includes("verified projects:"), py.stdout);
@@ -152,7 +156,8 @@ for (const label of [
         ref_identity: { ...local("widget"), external: "unverified", local_id: label },
       },
     ]) {
-      const py = compare([row], forge, self, true);
+      const defer = label.length === 64 && "ref_identity" in row;
+      const py = compare([row], forge, self, defer);
       assert.ok(py.stdout.includes("shadow=") || py.rc === 3, py.stdout);
     }
   });
@@ -168,7 +173,7 @@ for (const label of ["a#b#042 ", "a#b#0042", " PR-042 ", "a/pull/7#042", "feat?x
       ref: label,
       result: "clean",
     };
-    const py = compare([row], label.startsWith("feat") ? "feat-x" : forge, ["--cap"], true);
+    const py = compare([row], label.startsWith("feat") ? "feat-x" : forge, ["--cap"], false);
     assert.ok(py.stdout.includes("shadow=") || py.stdout.includes("(0/3)"), py.stdout);
   });
 }
@@ -218,7 +223,7 @@ for (const repo of ["widget", "canon", " widget ", "dir/widget", "widget/"]) {
 void test("shadow keeps the raw short number", (t) => {
   const { compare } = setup(t);
   const row = { event: "self-review", repo: "widget", run_id: "p1", ref: "a#b#0042" };
-  const py = compare([row], "0042", self, true);
+  const py = compare([row], "0042", self, false);
   assert.ok(py.stdout.includes("shadow=") || py.rc === 3, py.stdout);
 });
 

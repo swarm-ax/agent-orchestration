@@ -153,8 +153,7 @@ interface Round {
   readonly path: string;
 }
 
-export const inspectsTarget = (a: Row): boolean =>
-  !truthy(a.cap) && (truthy(a.base) || truthy(a.brief));
+const inspectsTarget = (a: Row): boolean => !truthy(a.cap) && (truthy(a.base) || truthy(a.brief));
 
 /** `_review_round` up to its ledger snapshot: the round's checkout, or the exit code it printed. */
 function opening<G>(a: Row, ports: RoundPorts<G>): Round | number {

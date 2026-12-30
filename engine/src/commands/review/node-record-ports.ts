@@ -200,11 +200,19 @@ export function nodeRecordPorts(
       throw new io.forge.PyValueError("pass a readable --catalog for range-diff evidence");
     }
   };
+  const emit = (l: string) => {
+    if (!dryRecord) historyLines.push(l);
+  };
+  const match = (row: h.Row, ok: boolean, reader: string) =>
+    o.admission
+      ? o.admission.shadowMatch(row, ok, reader, emit, seen) && o.admission.eligible(reader)
+      : ok;
   const ev: RecordPorts["tail"]["evidence"] = (eff, t, v) => {
     const orchestratorRuns = () =>
       h.reviewAuthorRuns(inp.path, eff.ref, seen, inp.aliases, {
         strict: true,
         roles: ["orchestrator"],
+        shadowMatch: match,
       });
     const input = {
       effective: eff,
@@ -275,7 +283,7 @@ export function nodeRecordPorts(
   const turn: RecordPorts["turn"] = {
     retry,
     checkoutHead: () => ad.reviewCommit(git, "HEAD"),
-    shadowMatch: (_r, ok) => ok,
+    shadowMatch: (r, ok) => match(r, ok, "moved"),
     historyContext: () =>
       reviewHistoryContext(
         {
@@ -292,7 +300,10 @@ export function nodeRecordPorts(
         },
       ),
     implementerRuns: () =>
-      h.reviewAuthorRuns(inp.path, inp.record.ref, seen, inp.aliases, { strict: true }),
+      h.reviewAuthorRuns(inp.path, inp.record.ref, seen, inp.aliases, {
+        strict: true,
+        shadowMatch: match,
+      }),
     fullCoverage: (earlier, base, delta) => {
       const checkCoverage = ad.hasFullCoverage;
       return checkCoverage(
@@ -338,6 +349,7 @@ export function nodeRecordPorts(
     makedirs: (d) => mkdirSync(d, { recursive: true }),
     preflight: (lines, current) => {
       historyLines.length = 0;
+      o.admission?.resetShadow();
       o.admission?.prepare(repo, lines, current);
     },
     accepted: () => historyLines.splice(0).forEach(print),
@@ -353,18 +365,19 @@ export function nodeRecordPorts(
     },
     refRows: (names) => {
       const copy = new Set(names);
-      refRows(inp.path, inp.record.ref, copy, dir, { strict: true, git });
+      refRows(inp.path, inp.record.ref, copy, dir, { strict: true, git, shadowMatch: match });
       seen = new Set([...seen, ...copy]);
       return [...copy].filter((n) => !names.has(n));
     },
     entries,
     adjudicationHistory: () => ad.readAdjudicationRows(inp.path),
-    shadowMatch: (_r, ok, reader) => ok && (o.admission?.eligible(reader) ?? true),
+    shadowMatch: match,
     turn,
-    cap: nodeCapHooks(a, dir, repo, inp, env, retry, assets, cwd),
+    cap: nodeCapHooks(a, dir, repo, inp, env, retry, assets, cwd, match),
     tail,
-    redesignRounds: () => nodeCapHistory(inp.path, repo, inp.record.ref, inp.aliases).rounds,
-    decorate: (row) => io.decorateLocal(row, a.ref, o.admission?.identity),
+    redesignRounds: () => nodeCapHistory(inp.path, repo, inp.record.ref, inp.aliases, match).rounds,
+    decorate: (row) =>
+      io.decorateLocal(row, a.ref, o.admission?.identity, o.admission?.differences()),
     admit: o.admission?.verify ?? (() => undefined),
     write: io.reviewWriter(
       inp.path,

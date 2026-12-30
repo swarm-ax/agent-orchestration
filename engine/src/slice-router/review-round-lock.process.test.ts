@@ -120,7 +120,6 @@ for (const [name, path] of [
   ["non-object", "cap"],
   ["non-object", "ranged"],
   ["duplicate-key", "cap"],
-  ["cap-cycle", "cap"],
 ] as const) {
   void test(`one ${name} row landing during the ${path} lock wait defers`, (t) => {
     const sb = sandbox(`${name}-${path}`);
@@ -142,6 +141,23 @@ for (const [name, path] of [
     assert.equal(readFileSync(sb.ledger, "utf8"), LINES[name]);
   });
 }
+
+void test("one cap-cycle row landing during the cap lock wait is counted natively", (t) => {
+  const sb = sandbox("cap-cycle-cap");
+  contend(t, sb.ledger, 1000, 0);
+  const wait = Atomics.wait;
+  let appended = false;
+  t.mock.method(Atomics, "wait", (...args: Parameters<typeof Atomics.wait>) => {
+    if (!appended) fs.appendFileSync(sb.ledger, LINES["cap-cycle"]);
+    appended = true;
+    return wait(...args);
+  });
+  const res = review(sb, undefined, FORMS.cap);
+  assert.equal(res.status, "handled");
+  assert.equal(res.exitCode, 3);
+  assert.ok(res.stdout.startsWith("action: review cap has not been reached (1/3);"), res.stdout);
+  assert.equal(readFileSync(sb.ledger, "utf8"), LINES["cap-cycle"]);
+});
 
 void test("one malformed adjudicated row landing during the cap lock wait fails closed natively", (t) => {
   const sb = sandbox("adjudicated-cap");
