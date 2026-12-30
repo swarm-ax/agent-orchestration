@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 
 import { flagStamp, stampToNow } from "../commands/ledger/clock.ts";
+import { pythonRegex } from "../parity/regex.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { skillFile } from "../skill-dir.ts";
 import { parseFlags, text, type Flags, type Spec } from "./argv.ts";
@@ -34,11 +35,18 @@ const ESCALATE: Spec = {
   required: ["--role", "--ref", "--current", "--cause", "--available"],
 };
 
+const BLANK_RE = pythonRegex(String.raw`^\s*\Z`);
+
 export function escalationOptions(
   argv: readonly string[],
   caller: RoutingEnv,
 ): { env: RoutingEnv; flags: Flags } {
   const flags = parseFlags(ESCALATE, argv);
+  for (const flag of ["--assets", "--catalog", "--ledger"]) {
+    const value = flags.get(flag);
+    // Python refuses a blank path before it writes anything.
+    if (typeof value === "string" && BLANK_RE.test(value)) deferNow("escalation blank path");
+  }
   const now = text(flags, "--now");
   const stamp = now === "" ? undefined : flagStamp(now);
   const ledger = text(flags, "--ledger");

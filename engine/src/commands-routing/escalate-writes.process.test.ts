@@ -114,3 +114,27 @@ for (const shape of [
     assert.deepEqual(run(true), expected);
   });
 }
+
+for (const flag of ["--assets", "--catalog", "--ledger"]) {
+  void test(`escalate leaves a blank ${flag} to Python's refusal and writes nothing`, (t) => {
+    const home = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "escalate-blank-"));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    const argv = [
+      join(root, "engine/src/cli.ts"),
+      "escalate",
+      ...argsOf({ name: flag, flags: { "--available": "codex:gpt-6-2-sol", "--ref": "PR-7" } }),
+      flag,
+      "  ",
+    ];
+    const result = spawnSync(process.execPath, argv, {
+      cwd: home,
+      env: { HOME: home, PATH: process.env.PATH, AO_ENGINE: "hybrid" },
+      encoding: "utf8",
+      timeout: 15_000,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.ok(result.stdout.includes(`error: ${flag} requires a non-empty path`), result.stdout);
+    assert.equal(existsSync(join(home, "ledger.jsonl")), false);
+  });
+}
