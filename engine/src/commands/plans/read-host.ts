@@ -1,7 +1,7 @@
 import { readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
-import { isWholeDecimal, preference } from "../../core/assets.ts";
+import { preference } from "../../core/assets.ts";
 import { openAssets } from "../../host/assets.ts";
 import { printable, utf8Io } from "../../host/text.ts";
 import { deferNow, type CommandResult } from "../shared/result.ts";
@@ -10,6 +10,7 @@ import {
   checkPolicy,
   defaultHost,
   FORGE_DEFAULTS,
+  intPref,
   itemGateLedger,
   requireHost,
   type Host,
@@ -88,16 +89,10 @@ export function syncHost(env: PlansEnv): SyncHost {
   if (board.threadIdMax !== undefined && board.threadIdMax !== 200)
     deferNow("board.thread_id_max_chars is not the default");
   const named = preference(raw, "board.default_repo");
-  const boardMap = preference(raw, "board");
-  const n = (k: string, min: number, d: number) => {
-    const v = preference(raw, `board.${k}`);
-    if (boardMap instanceof Map && isWholeDecimal(boardMap, k)) return d;
-    return typeof v === "number" && Number.isInteger(v) && v >= min && v <= 2 ** 31 - 1 ? v : d;
-  };
   const forge = {
-    ttlSeconds: n("forge_cache_ttl_seconds", 0, 1800),
-    batchSize: n("forge_batch_size", 1, 100),
-    timeoutSeconds: n("forge_timeout_seconds", 1, 10),
+    ttlSeconds: intPref(raw, "forge_cache_ttl_seconds", 0, 1800),
+    batchSize: intPref(raw, "forge_batch_size", 1, 100),
+    timeoutSeconds: intPref(raw, "forge_timeout_seconds", 1, 10),
   };
   return { ...board, defaultRepo: typeof named === "string" ? forgeRepo(named) : undefined, forge };
 }
