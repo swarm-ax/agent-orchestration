@@ -73,13 +73,7 @@ export function withLockBudget(
 
 /** `defer` means: run the Python oracle (fail closed, never a guess). */
 export type RoutingResult =
-  | {
-      kind: "handled";
-      exitCode: number;
-      stdout: string;
-      stderr: string;
-      skipCacheWrite?: true | undefined;
-    }
+  | { kind: "handled"; exitCode: number; stdout: string; stderr: string }
   | { kind: "defer"; reason: string };
 
 class Deferral extends CommandDeferral {}
@@ -116,21 +110,26 @@ export function finish(result: RoutingResult): never {
   throw new Finished(result);
 }
 
-export function guarded(run: () => RoutingResult, selectArgv?: readonly string[]): RoutingResult {
+export function guarded(
+  run: () => RoutingResult,
+  selectArgv?: readonly string[],
+  onInputRefusal?: () => void,
+): RoutingResult {
   try {
     return run();
   } catch (error) {
     if (error instanceof CommandDeferral) return { kind: "defer", reason: error.message };
     if (error instanceof Finished) return error.result;
     const finished = finishedResult(error);
-    if (finished?.status === "handled")
+    if (finished?.status === "handled") {
+      onInputRefusal?.();
       return {
         kind: "handled",
         exitCode: finished.exitCode,
         stdout: finished.stdout,
         stderr: finished.stderr,
-        skipCacheWrite: true,
       };
+    }
     // Python would queue on the same lock and hold it for seconds: fail closed instead.
     if (error instanceof ReviewsLockTimeoutError)
       return handled(1, [action(selectLockAction(error, selectArgv ?? []))]);
