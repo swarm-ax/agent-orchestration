@@ -255,16 +255,24 @@ await test("a value Python refuses or cannot read here defers", { timeout: 600_0
   );
 });
 
-await test("a reviewer-selection rejection defers by its own reason", () => {
+await test("the check fallback carries the reviewer-selection corrective action", () => {
   const dir = mkdtempSync(join(tmpdir(), "check-notes-"));
   try {
     writeFileSync(join(dir, "a.yaml"), "");
-    for (const local of ["models:\n  - {id: 123}\n", "emergency_efforts: max\n"]) {
+    for (const [local, reason] of [
+      ["models:\n  - {id: 123}\n", "a model has no string id"],
+      ["emergency_efforts: max\n", "emergency_efforts is not a list"],
+    ] as const) {
       writeFileSync(join(dir, "catalog.local.yaml"), local);
       const env = { HOME: dir, PATH: process.env.PATH ?? "/usr/bin:/bin" };
       const port = runOpsCommand("check", ["--assets", "a.yaml"], { cwd: dir, env });
       assert.ok(port.status === "defer", local);
-      assert.ok(!port.reason.startsWith("handler failed"), port.reason);
+      assert.ok(
+        port.reason.endsWith(
+          `reviewer selection: ${reason}\naction: fix the field in catalog.yaml or catalog.local.yaml and retry`,
+        ),
+        port.reason,
+      );
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

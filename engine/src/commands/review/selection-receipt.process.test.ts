@@ -461,37 +461,74 @@ void test("where Python prints a retry or a git range, the port defers first (A2
   }
 });
 
-void test("where the engine cannot read a receipt, binding or assets as Python does, it defers (A2a)", () => {
+void test("receipt loading distinguishes native reads and refusals from Python lookups (A2a)", () => {
   const args = { selection: SEL, now: NOW, ref: "v1" };
   const at = (files: Files, extra: Args = {}): Op => ["load", files, { ...args, ...extra }];
   const receipt = (row: Row) => at({ "ledger.jsonl": ledger(row, BOUND) });
   const bound = (row: Row) => at({ "ledger.jsonl": ledger(RECEIPT, { ...BOUND, ...row }) });
   const assets = (text: string) =>
     at({ "ledger.jsonl": ledger(RECEIPT, BOUND), "assets.yaml": text });
-  const ops: Op[] = [
+  const deferred: Op[] = [
     receipt({ ...RECEIPT, ts: 20261223 }),
     receipt({ ...RECEIPT, ts: "2026-W52-3T11:00:00+00:00" }),
     receipt({ ...RECEIPT, ts: "2026-12-23T11:00:00+00:00\u00a0" }),
     assets("harnesses:\n  x: {}\n"),
     at({ "ledger.jsonl": ledger(RECEIPT, BOUND), "assets.yaml/unread": "" }),
-    assets("providers:\n  - id: \u00f1\n"),
-    assets("providers: 5\n"),
-    assets("providers: true\n"),
     bound({ worker_run: 5 }),
     bound({ effective: 5 }),
-    at(
-      {
-        "ledger.jsonl": ledger(RECEIPT, { ...BOUND, rung: "openai:5@high" }),
-        "cat.yaml": "models:\n  - {id: 5, family: openai}\n",
-      },
-      { catalog: "@cat.yaml" },
-    ),
     at({ "ledger.jsonl/unread": "" }),
-    assets("providers:\n  - id: openai\n    aliases: [x, X]\n"),
-    at({ "ledger.jsonl": ledger(RECEIPT, BOUND) }, { catalog: "@missing.yaml" }),
   ];
-  assert.equal(python(BODY, ops).length, ops.length);
-  for (const op of ops) assert.throws(() => local.load(op[1], op[2]), Defer, JSON.stringify(op));
+  assert.equal(python(BODY, deferred).length, deferred.length);
+  for (const op of deferred)
+    assert.throws(() => local.load(op[1], op[2]), Defer, JSON.stringify(op));
+
+  compare(
+    [
+      assets("providers:\n  - id: \u00f1\n"),
+      assets("providers:\n  - id: openai\n    aliases: [x, X]\n"),
+    ],
+    local,
+    BODY,
+    ["w-1", "openai:gpt-6-3-astra@high"],
+  );
+
+  const rejected: [Op, string, string][] = [
+    [
+      assets("providers: 5\n"),
+      "providers is not iterable",
+      "set providers to a list of pools in assets.yaml",
+    ],
+    [
+      assets("providers: true\n"),
+      "providers is not iterable",
+      "set providers to a list of pools in assets.yaml",
+    ],
+    [
+      at(
+        {
+          "ledger.jsonl": ledger(RECEIPT, { ...BOUND, rung: "openai:5@high" }),
+          "cat.yaml": "models:\n  - {id: 5, family: openai}\n",
+        },
+        { catalog: "@cat.yaml" },
+      ),
+      "a model spelling is not a string",
+      "fix the field in catalog.yaml or catalog.local.yaml and retry",
+    ],
+    [
+      at({ "ledger.jsonl": ledger(RECEIPT, BOUND) }, { catalog: "@missing.yaml" }),
+      "cannot read ",
+      "restore access to the UTF-8 catalog",
+    ],
+  ];
+  for (const [op, reason, action] of rejected)
+    assert.throws(
+      () => local.load(op[1], op[2]),
+      (error) =>
+        error instanceof TypeError &&
+        error.message.startsWith(`reviewer selection: ${reason}`) &&
+        error.message.includes(`\naction: ${action}`),
+      JSON.stringify(op),
+    );
 });
 
 void test("without --selection nothing is read, and the identity router defers the lookup (A2a)", () => {

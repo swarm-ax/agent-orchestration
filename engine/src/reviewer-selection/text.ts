@@ -1,20 +1,20 @@
-import { Defer, isAscii } from "../commands/review/report-text.ts";
-// Python string rules the catalog code relies on: `norm`, `model_spellings`, `model_snapshot_base`
-// and `casefold`, without regular expressions. Input whose result depends on the running
-// Python's Unicode tables raises Defer, so the caller leaves it to Python.
 import { strip } from "../core/yaml.ts";
 
-export { Defer };
+export { Defer } from "../commands/review/report-text.ts";
+export { casefold } from "../plan-catalog/states.ts";
+
+export function invalidSelection(problem: string, action: string): never {
+  throw new TypeError(`reviewer selection: ${problem}\naction: ${action}`);
+}
+
+export function offerText(value: unknown): string {
+  return typeof value === "string"
+    ? value
+    : invalidSelection("an offer is not a string", "supply offers as provider:model strings");
+}
 
 /** Python `str.isspace()` for one character. */
 export const isSpace = (char: string): boolean => strip(char) === "";
-
-/** `str.casefold()`; a non-ASCII value could fold differently from `toLowerCase`, so it defers. */
-export function casefold(text: string): string {
-  if (!isAscii(text))
-    throw new Defer("reviewer selection: a non-ASCII value needs Python casefold");
-  return text.toLowerCase();
-}
 
 /** `norm`: lowercase, runs of anything outside [a-z0-9] become one "-", stripped of "-". */
 export function norm(text: string): string {
@@ -51,7 +51,7 @@ export function modelSpellings(raw: string, separators = ":/"): string[] {
 }
 
 /** `count` ASCII digits start at `from`. */
-export function digits(text: string, from: number, count: number): boolean {
+function digits(text: string, from: number, count: number): boolean {
   if (from < 0 || from + count > text.length) return false;
   for (let at = from; at < from + count; at++) {
     const char = text.charAt(at);

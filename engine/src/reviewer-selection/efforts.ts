@@ -1,12 +1,11 @@
 // Effort availability for a catalog model (orch_dispatch_candidates.py): `_rated_efforts`,
 // `best_effort`, `top_effort` and `_instance_blocked`, over the efforts a pool offers.
-import { isAscii } from "../commands/review/report-text.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
 import type { CatalogModel } from "./catalog.ts";
 import { truthy } from "./catalog.ts";
 import { effortsEntry } from "./policy.ts";
 import type { Resolve } from "./resolve.ts";
-import { Defer, casefold } from "./text.ts";
+import { casefold, invalidSelection } from "./text.ts";
 
 const EFFORT_ORDER = new Map([
   ["none", 0],
@@ -18,15 +17,19 @@ const EFFORT_ORDER = new Map([
   ["ultra", 6],
 ]);
 
+/** Both tier and effort selection count only numeric scores. */
+export function modelScores(model: CatalogModel): YamlMap {
+  const raw = model.get("scores");
+  if (!truthy(raw)) return new Map();
+  return raw instanceof Map
+    ? raw
+    : invalidSelection("scores is not a mapping", "map effort names to scores in the catalog");
+}
+
 /** `_rated_efforts(m, emerg)`: the numeric scores of efforts the pool does not hold back. */
 function ratedScores(model: CatalogModel, blocked: ReadonlySet<string | null>): number[] {
-  const raw = model.get("scores");
-  if (!truthy(raw)) return [];
-  if (!(raw instanceof Map)) throw new Defer("reviewer selection: scores is not a mapping");
   const scores: number[] = [];
-  raw.forEach((value, effort) => {
-    if (typeof value === "string" && !isAscii(value))
-      throw new Defer("reviewer selection: a score has non-ASCII text Python may read as a number");
+  modelScores(model).forEach((value, effort) => {
     if (typeof value === "number" && !blocked.has(effort)) scores.push(value);
   });
   return scores;

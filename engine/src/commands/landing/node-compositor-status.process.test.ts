@@ -100,15 +100,29 @@ void test("differential: --operation queue and --status with global provider ali
       ...merged,
     });
     assert.equal(existsSync(pyL + ".lineage.db"), false);
-    for (const [settings, reason] of [
-      ["harnesses: {codex: {}}", "harness overlays need Python"],
-      ["providers: [{id: pool, aliases: [invalid alias]}]", "an invalid provider alias"],
-      ["providers: [{id: pool}, {id: POOL}]", "reviewer selection: duplicate provider ID"],
+    const statusArgs = [...stArgs, "--receipt", pyR];
+    const statusEnv = { cwd: fx.repo, env: fx.env };
+    writeFileSync(fx.assets, "harnesses: {codex: {}}");
+    assert.deepEqual(landCheckCmd(statusArgs, statusEnv), {
+      status: "defer",
+      reason: "harness overlays need Python",
+    });
+    for (const [settings, reason, action] of [
+      [
+        "providers: [{id: pool, aliases: [invalid alias]}]",
+        "an invalid provider alias",
+        "fix provider aliases in assets.yaml so each name identifies one pool",
+      ],
+      [
+        "providers: [{id: pool}, {id: POOL}]",
+        "duplicate provider ID POOL",
+        "merge the provider entries in assets.yaml and keep the most restrictive quota state",
+      ],
     ] as const) {
       writeFileSync(fx.assets, settings);
-      assert.deepEqual(landCheckCmd([...stArgs, "--receipt", pyR], { cwd: fx.repo, env: fx.env }), {
-        status: "defer",
-        reason,
+      assert.throws(() => landCheckCmd(statusArgs, statusEnv), {
+        name: "TypeError",
+        message: `reviewer selection: ${reason}\naction: ${action}`,
       });
     }
     writeFileSync(fx.assets, "- invalid top-level assets\n");

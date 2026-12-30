@@ -7,7 +7,6 @@ import test from "node:test";
 import { PyValueError } from "../landing/forge/errors.ts";
 import { acceptedUpdate, explicitCrossFamily, PythonRaises, sameFamilyAllowed } from "./entry.ts";
 import type { Row, UpdateInput, UpdatePorts } from "./entry.ts";
-import { Defer } from "./report-text.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "cap-update-unit-"));
 process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
@@ -203,11 +202,12 @@ void test("U5-U7: the ref, the identity admission and the selection come before 
   ]);
 });
 
-void test("U8-U10: an unreadable catalog defers; an unknown implementer asks to restore it", () => {
-  assert.throws(
-    () => acceptedUpdate(input([UPDATE], { catalogPath: join(dir, "gone.yaml") }), ports().hooks),
-    Defer,
-  );
+void test("U8-U10: an unreadable catalog and an unknown implementer give corrective actions", () => {
+  const missing = join(dir, "gone.yaml");
+  assert.throws(() => acceptedUpdate(input([UPDATE], { catalogPath: missing }), ports().hooks), {
+    name: "TypeError",
+    message: `reviewer selection: cannot read ${missing}\naction: restore access to the UTF-8 catalog at ${missing} and retry`,
+  });
   assert.throws(
     () => acceptedUpdate(input([{ ...UPDATE, implementer: "gone-9" }]), ports().hooks),
     (error) =>

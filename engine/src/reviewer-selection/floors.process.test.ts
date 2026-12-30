@@ -5,20 +5,24 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { isAscii } from "../commands/review/report-text.ts";
 import type { YamlMap, YamlValue } from "../core/yaml.ts";
+import { pythonRegex } from "../parity/regex.ts";
 import {
   authorFloor,
   Defer,
   exposedModels,
+  harnessAliases,
+  providerState,
+  usableModels,
   loadCatalog,
   reviewerComplexity,
   reviewerFloor,
 } from "./entry.ts";
 import type { Catalog } from "./entry.ts";
+import { exposedModels as bareExposedModels } from "./exposed.ts";
 
 // Differential parity for the reviewer floor and the offered-model list: each case runs the Python
-// function and the TS port on the same input. A case Python rejects must raise Defer in TS.
+// function and the TS port on the same input. Malformed input must fail with an action.
 const root = new URL("../../../", import.meta.url).pathname;
 const scripts = join(root, "skills/agent-orchestration/scripts");
 
@@ -88,25 +92,25 @@ function compare(
   cases: Case[],
   expected: Outcome[],
   run: (item: Case) => unknown,
-  lenient: (item: Case) => boolean = () => false,
+  allowsRefusal: (item: Case) => boolean = () => false,
 ): void {
   assert.equal(expected.length, cases.length, name);
   for (const [at, item] of cases.entries()) {
     const want = expected[at] as Outcome;
-    let got: { ok: unknown } | { defer: string };
+    let got: { ok: unknown } | { refusal: string };
     try {
       got = { ok: enc(run(item)) };
     } catch (error) {
-      if (!(error instanceof Defer)) throw error;
-      got = { defer: error.message };
+      if (!(error instanceof Error) || !error.message.includes("\naction:")) throw error;
+      got = { refusal: error.message };
     }
     const label = `${name} ${JSON.stringify(item)}`;
     if ("error" in want)
       assert.ok(
-        "defer" in got,
+        "refusal" in got,
         `${label}: Python raised ${want.error}, TS gave ${JSON.stringify(got)}`,
       );
-    else if ("defer" in got && (lenient(item) || !isAscii(JSON.stringify(item)))) continue;
+    else if ("refusal" in got && allowsRefusal(item)) continue;
     else assert.deepEqual(got, { ok: want.ok }, label);
   }
 }
@@ -240,10 +244,8 @@ void test("the author and reviewer floors match Python", () => {
           item.risk as string,
           toMap(item.complexity),
         ),
-      // A non-ASCII score, or a boolean or text tier floor, is returned or compared by Python as is; it stays in Python here.
-      (item) =>
-        ["true", '"high"'].some((needle) => JSON.stringify(item.assets).includes(needle)) ||
-        JSON.stringify(item.author).includes("digits-12"),
+      // Python allows some nonnumeric floors. Native selection refuses them when it needs a number.
+      (item) => ["true", '"high"'].some((needle) => JSON.stringify(item.assets).includes(needle)),
     );
   }
 });
@@ -364,13 +366,12 @@ void test("the offered models match Python", () => {
   );
 });
 
-void test("unsupported provider views defer with the reason", () => {
+void test("unsupported provider views defer and malformed provider views refuse", () => {
   const { catalog } = catalogAt("aliases", models);
   for (const [input, message] of [
     [{ harnesses: {} }, "per-harness settings"],
     [{ providers: [{ id: "lab", aliases: { local: ["x"] } }] }, "provider aliases by harness"],
     [{ providers: [{ id: "lab", aliases: ["bad@alias"] }] }, "an invalid provider alias"],
-    [{ providers: [{ id: "lab", aliases: ["x", "X"] }] }, "an ambiguous provider alias"],
     [{ providers: [{ id: "lab", aliases: ["X"] }, { id: "x" }] }, "an ambiguous provider alias"],
     [
       {
@@ -385,7 +386,56 @@ void test("unsupported provider views defer with the reason", () => {
   ] as const) {
     assert.throws(
       () => exposedModels(catalog, toMap(input) as YamlMap, []),
-      (e) => e instanceof Defer && e.message === message,
+      (e) =>
+        message === "per-harness settings" || message === "provider aliases by harness"
+          ? e instanceof Defer && e.message === message
+          : e instanceof Error &&
+            !(e instanceof Defer) &&
+            e.message.includes(message) &&
+            e.message.includes("\naction:"),
     );
   }
+});
+
+void test("alias validation permits repeated spellings for the same pool", () => {
+  const { catalog } = catalogAt("same-pool-aliases", models);
+  const assets = toMap({ providers: [{ id: "lab", aliases: ["lab", "x", "X"] }] }) as YamlMap;
+  assert.equal(exposedModels(catalog, assets, ["x:strong-1"])?.length, 1);
+});
+
+void test("malformed offers and provider schemas fail before selection", () => {
+  const { catalog } = catalogAt("malformed-offers", models);
+  const now = { ms: 0, offsetMinutes: 0 };
+  const offers = ["lab:strong-1", null] as unknown as string[];
+  for (const run of [
+    () => exposedModels(catalog, new Map(), offers),
+    () => bareExposedModels(catalog, new Map(), offers),
+    () => usableModels(catalog, new Map(), offers, now),
+  ]) {
+    assert.throws(run, pythonRegex(String.raw`offer is not a string\naction:.*provider:model`));
+  }
+  assert.throws(
+    () => providerState(new Map([["providers", 5]]), "lab", now),
+    pythonRegex(String.raw`providers is not iterable\naction:.*assets.yaml`),
+  );
+  const aliases = toMap({ providers: [{ id: "lab", aliases: false }] }) as YamlMap;
+  assert.throws(
+    () => exposedModels(catalog, aliases, []),
+    pythonRegex(String.raw`invalid provider alias list.*\naction:.*assets.yaml`),
+  );
+  const overlay = toMap({
+    harnesses: {},
+    providers: [{ id: "lab", aliases: { local: ["x"] } }],
+  }) as YamlMap;
+  assert.throws(
+    () => harnessAliases(overlay, {}, "local"),
+    (error) => error instanceof Defer && error.message === "per-harness settings",
+  );
+  const malformed = toMap({
+    providers: [{ id: "lab", aliases: { local: ["bad@id"] } }],
+  }) as YamlMap;
+  assert.throws(
+    () => harnessAliases(malformed, {}, "local"),
+    pythonRegex(String.raw`invalid provider alias.*\naction:.*assets.yaml`),
+  );
 });

@@ -5,10 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { isAscii } from "../commands/review/report-text.ts";
 import type { YamlValue } from "../core/yaml.ts";
+import { pythonRegex } from "../parity/regex.ts";
 import {
-  Defer,
   discovery,
   families,
   family,
@@ -18,9 +17,10 @@ import {
   resolveModel,
 } from "./entry.ts";
 import type { CatalogModel } from "./entry.ts";
+import { resolver } from "./resolve.ts";
 
 // Differential parity: every case runs the Python function and the TS port on the same input.
-// A case that Python rejects must raise Defer in TS; every other case must give the same result.
+// Successful cases use the oracle result and malformed inputs fail with an action.
 const root = new URL("../../../", import.meta.url).pathname;
 const scripts = join(root, "skills/agent-orchestration/scripts");
 const realCatalog = join(root, "skills/agent-orchestration/catalog.yaml");
@@ -92,25 +92,25 @@ function compare<T>(
   cases: T[],
   expected: Outcome[],
   run: (item: T) => unknown,
-  lenient: (item: T) => boolean = () => false,
+  allowsRefusal: (item: T) => boolean = () => false,
 ): void {
   assert.equal(expected.length, cases.length, name);
   for (const [at, item] of cases.entries()) {
     const want = expected[at] as Outcome;
-    let got: { ok: unknown } | { defer: string };
+    let got: { ok: unknown } | { refusal: string };
     try {
       got = { ok: enc(run(item)) };
     } catch (error) {
-      if (!(error instanceof Defer)) throw error;
-      got = { defer: error.message };
+      if (!(error instanceof Error) || !error.message.includes("\naction:")) throw error;
+      got = { refusal: error.message };
     }
     const label = `${name} ${JSON.stringify(item)}`;
     if ("error" in want)
       assert.ok(
-        "defer" in got,
+        "refusal" in got,
         `${label}: Python raised ${want.error}, TS gave ${JSON.stringify(got)}`,
       );
-    else if ("defer" in got && (lenient(item) || !isAscii(JSON.stringify(item)))) continue;
+    else if ("refusal" in got && allowsRefusal(item)) continue;
     else assert.deepEqual(got, { ok: want.ok }, label);
   }
 }
@@ -182,6 +182,9 @@ const words = [
   "acme-1 @high extra",
   "acme-1 and dup-3",
   "acme-1 WITH x",
+  "acme-1 WİTH dup-3",
+  "acme-1 wıth dup-3",
+  "IİıẞﬃΣς-latest",
   "acme-1+dup-3",
   "acme-1,dup-3",
   "acme-1;x",
@@ -249,8 +252,17 @@ void test("resolution matches Python", () => {
     );
     compare(`${name} spellings`, spellings, python("spellings", spellings), implementerSpellings);
   }
-  for (const bad of [null, 5, undefined, ["a"]])
-    assert.throws(() => resolveModel(catalog, bad), Defer);
+  for (const bad of [null, 5, undefined, ["a"]]) {
+    assert.throws(() => resolveModel(catalog, bad), pythonRegex("action:.*model spelling"));
+    assert.throws(
+      () => resolver(catalog)(bad as unknown as string, false, true),
+      pythonRegex("action:.*model spelling"),
+    );
+    assert.throws(
+      () => implementerSpellings(bad as unknown as string),
+      pythonRegex("action:.*implementer"),
+    );
+  }
 });
 
 void test("families and discovery match Python", () => {
@@ -395,8 +407,19 @@ void test("loadCatalog merges catalog.local.yaml as Python does", () => {
     cases,
     expected,
     ({ catalog, assets }) => loadCatalog(catalog, assets),
-    // Values Python coerces (str() of a numeric id, list() of a string, equal numbers) stay in Python.
-    ({ name }) =>
-      ["numeric-id", "bad-efforts", "bad-efforts-items", "vouch-non-ascii-space"].includes(name),
+    // Native catalog validation refuses these configurable values Python coerces.
+    ({ name }) => ["numeric-id", "bad-efforts", "bad-efforts-items"].includes(name),
+  );
+});
+
+void test("malformed catalog model spellings produce a corrective action", () => {
+  const { catalog, assets } = overlay(
+    "bad-spelling",
+    "models:\n  - id: model\n    aliases: [7]\n",
+    undefined,
+  );
+  assert.throws(
+    () => resolveModel(loadCatalog(catalog, assets), "model"),
+    pythonRegex(String.raw`model spelling is not a string\naction:.*catalog.yaml`),
   );
 });
