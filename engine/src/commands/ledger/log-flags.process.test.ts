@@ -106,6 +106,7 @@ const cases: Case[] = [
     has: rx`"component":"skill:agent-orchestration"`,
   }),
   c("friction with the project component", [rub({ component: "project" })]),
+  c("friction into a ledger path with a literal tilde", [rub({ ledger: "~/o.jsonl" })]),
   c("friction into another ledger", [rub({ ledger: "other.jsonl" })]),
   c("friction into an existing ledger", [rub({ ledger: "other.jsonl" })], {
     work: { "other.jsonl": line({ event: "friction" }) },
@@ -220,7 +221,6 @@ const pinned: Pinned[] = [
   ["a component Python refuses", rub({ component: "Skill:X" }), rx`component`],
   ["a ledger path with ..", rub({ ledger: "../work/o.jsonl" }), rx`ledger path needs Python`],
   ["a ledger path with a slash", rub({ ledger: "o.jsonl/" }), rx`ledger path needs Python`],
-  ["a ledger path with a tilde", rub({ ledger: "~/o.jsonl" }), rx`ledger path needs Python`],
   ["help among other flags", rub({}, "--help"), rx`flag needs argparse`],
   ["a claim with --phase", finish("one", "--phase", "start"), rx`--phase with --claim`],
   ["a claim with --if-due", finish("one", "--if-due"), rx`--if-due with --claim`],
