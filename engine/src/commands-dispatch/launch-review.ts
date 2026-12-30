@@ -48,6 +48,8 @@ type ReviewScope = {
   /** The ledger label, and `--ref` when given: only an explicit ref goes through admission. */
   ref: string;
   cliRef: string | undefined;
+  /** `--head`, as typed. */
+  head: string | undefined;
   aliases: adapters.Aliases;
   file: string;
 };
@@ -57,12 +59,19 @@ export function compiledReviewOptions(raw: string | undefined): Row | null {
 }
 
 function reviewEntries(scope: ReviewScope): readonly rev.Entry[] {
-  const { env, file, repo, cliRef, repoDir } = scope;
+  const { env, file, repo, cliRef, repoDir, head } = scope;
   const admission =
     cliRef === undefined
       ? undefined
       : admitRound(
-          { ref: cliRef, repo_dir: repoDir, assets: env.assetsPath, ledger: file, brief: true },
+          {
+            ref: cliRef,
+            head,
+            repo_dir: repoDir,
+            assets: env.assetsPath,
+            ledger: file,
+            brief: true,
+          },
           env.cwd,
           env.env ?? {},
         );
@@ -95,7 +104,10 @@ export function reviewEvidence(
   project: Row,
 ): { error: string } | { review: Row } {
   const { assets, repoDir, env, repo, ref, aliases } = scope;
-  const head = rev.reviewCommit(adapters.checkoutGit({ cwd: repoDir, env: env.env ?? {} }), "HEAD");
+  const head = rev.reviewCommit(
+    adapters.checkoutGit({ cwd: repoDir, env: env.env ?? {} }),
+    scope.head ?? "HEAD",
+  );
   if (head === undefined)
     return { error: "pass --head with a full review commit SHA available in the target checkout" };
   const found = rev.reviewRows(reviewEntries(scope), {

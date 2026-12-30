@@ -40,6 +40,7 @@ const LAUNCH_ARGS: ArgsSpec = {
     "--ledger": null,
     "--paths": null,
     "--assets": null,
+    "--head": null,
     "--plans-dir": null,
     "--parent": null,
     "--review-required": ["yes", "no"],

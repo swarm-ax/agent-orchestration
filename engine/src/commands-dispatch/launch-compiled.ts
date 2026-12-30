@@ -34,6 +34,7 @@ export type BriefOptions = {
   paths: readonly string[];
   phase?: string | undefined;
   ref?: string | undefined;
+  head?: string | undefined;
   parent?: string | undefined;
   docReview?: boolean | undefined;
   reviewRequired?: boolean | undefined;
@@ -118,7 +119,10 @@ export function compileLaunch(
   const acks = fields.get("Report-acks");
   const evidence =
     spec.role === "reviewer"
-      ? reviewEvidence({ ...input, repo, ref, cliRef: options.ref, aliases, file }, reviewOptions)
+      ? reviewEvidence(
+          { ...input, repo, ref, cliRef: options.ref, head: options.head, aliases, file },
+          reviewOptions,
+        )
       : { review: null };
   if ("error" in evidence) return fail(evidence.error);
   const wait = waitTable();

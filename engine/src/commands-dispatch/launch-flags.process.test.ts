@@ -271,6 +271,58 @@ await test("a numbered ref the ledger spells another way stays in Python and wri
   }
 });
 
+const heads = {
+  older: (ctx: Box) => ctx.first,
+  "upper case": (ctx: Box) => ctx.second.toUpperCase(),
+  empty: () => "",
+  abbreviated: (ctx: Box) => ctx.first.slice(0, 12),
+  unknown: () => "0".repeat(40),
+  name: () => "HEAD~1",
+};
+for (const [name, head] of Object.entries(heads)) {
+  for (const extra of [[], ["--ref", "task-a"], ["--print-brief", "--harness", "t3"]]) {
+    await test(`--head matches Python: ${name} ${extra.join(" ")}`, (t) => {
+      const ctx = box(t, reviewer);
+      const value = head(ctx);
+      const ran = compare(ctx, [...base, "--no-probe", "--head", value, ...extra]);
+      const refused = ["abbreviated", "unknown", "name"].includes(name);
+      assert.equal(ran.exitCode, refused ? 1 : 0, ran.stdout);
+    });
+  }
+}
+
+for (const [name, record] of [
+  ["a managed plan", "\n"],
+  ["a paused plan", '<!-- orch:paused {"plan":{"at":"2030-03-01T00:00:00+00:00"}} -->\n'],
+] as const) {
+  await test("--assets matches Python with " + name, (t) => {
+    const ctx = box(t, implementer + "plan: plan.md\n");
+    writeFileSync(join(ctx.cwd, "plan.md"), "# Plan\n\n## Current state\n\nDone.\n" + record);
+    compare(ctx, [...base, "--assets", "custom/assets.yaml", "--no-probe"]);
+  });
+}
+
+await test("--head with review history, and on a role that ignores it", (t) => {
+  const ctx = box(t, reviewer);
+  const row = {
+    ts: "2030-03-01T12:00:00+00:00",
+    event: "review-round",
+    repo: "orchard",
+    ref: "task-a",
+    base: ctx.first,
+    head: ctx.second,
+    result: "findings",
+    finding_classes: { security: 1 },
+  };
+  writeFileSync(
+    join(ctx.cwd, ".config/agent-orchestration/ledger.jsonl"),
+    JSON.stringify(row) + "\n",
+  );
+  compare(ctx, [...base, "--head", ctx.first, "--ref", "task-a"]);
+  writeFileSync(join(ctx.cwd, "task.launch.yaml"), implementer);
+  compare(ctx, [...base, "--head=not-a-commit"]);
+});
+
 await test("values Python would expand or reject still defer and write nothing", (t) => {
   const ctx = box(t, implementer);
   const before = files(ctx.cwd);
@@ -279,6 +331,7 @@ await test("values Python would expand or reject still defer and write nothing",
     ["--assets", "~/assets.yaml"],
     ["--assets", "custom/../custom/assets.yaml"],
     ["--plans-dir", "plans"],
+    ["--head", "-x"],
     ["--parent", "bad thread"],
     ["--review-required", "maybe"],
     ["--doc-review", "--no-doc-review"],

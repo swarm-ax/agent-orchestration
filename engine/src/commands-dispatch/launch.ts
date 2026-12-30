@@ -81,6 +81,7 @@ function runSpecLaunch(
       language: flagOf(flags, "--conversation-language"),
       phase: flagOf(flags, "--phase"),
       ref: optional("--ref"),
+      head: optional("--head"),
       parent: args.parent,
       docReview: args.docReview,
       reviewRequired: flagOf(flags, "--review-required") !== "no",
