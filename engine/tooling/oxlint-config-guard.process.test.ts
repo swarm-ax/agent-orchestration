@@ -140,3 +140,27 @@ void test("guard rejects disabled type options and unapproved nested configs", (
   assert.equal(result.status, 1);
   assert.ok(result.stderr.includes(nested));
 });
+
+void test("guard rejects anything that hides a tracked source from oxlint type-checking", (t) => {
+  const { root, config } = fixture(t);
+  const path = join(root, "engine/.oxlintrc.json");
+  const source = "engine/knip.config.ts";
+  writeFileSync(join(root, source), "export const probe: string = 1;\n");
+  commit(root);
+  assert.equal(run(root, guard).status, 0);
+  writeFileSync(path, JSON.stringify({ ...config, ignorePatterns: ["knip.config.ts"] }));
+  let result = run(root, guard);
+  assert.equal(result.status, 1);
+  assert.ok(result.stderr.includes("set ignorePatterns"), result.stderr);
+  writeFileSync(path, JSON.stringify(config));
+  for (const file of [".gitignore", "engine/.gitignore", "engine/.eslintignore"]) {
+    writeFileSync(join(root, file), file === ".gitignore" ? `/${source}\n` : "knip.config.ts\n");
+    result = run(root, guard);
+    assert.equal(result.status, 1, file);
+    assert.ok(
+      result.stderr.includes(file.endsWith(".eslintignore") ? file : source),
+      result.stderr,
+    );
+    rmSync(join(root, file));
+  }
+});

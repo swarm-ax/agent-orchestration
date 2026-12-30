@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -32,11 +32,57 @@ function readRegular(file: string): Buffer {
 
 const config = JSON.parse(readRegular("engine/.oxlintrc.json").toString()) as {
   options?: { typeAware?: boolean; typeCheck?: boolean };
+  ignorePatterns?: unknown;
 };
 for (const option of ["typeAware", "typeCheck"] as const) {
   if (config.options?.[option] !== true)
     throw new Error(`engine/.oxlintrc.json: set options.${option} to true.`);
 }
+
+// Oxlint does not type-check a file it skips, so nothing may hide a tracked source file from it.
+if (JSON.stringify(config.ignorePatterns) !== '["**/node_modules/**"]')
+  throw new Error('engine/.oxlintrc.json: set ignorePatterns to ["**/node_modules/**"].');
+const eslintIgnores = execFileSync(
+  "git",
+  [
+    "-C",
+    root,
+    "ls-files",
+    "-z",
+    "--cached",
+    "--others",
+    "--",
+    ".eslintignore",
+    ":(glob)engine/**/.eslintignore",
+    ":(exclude,glob)**/node_modules/**",
+  ],
+  { encoding: "utf8" },
+)
+  .split("\0")
+  .filter(Boolean);
+if (eslintIgnores.length)
+  throw new Error(
+    `Remove ${eslintIgnores.join(", ")}: Oxlint skips type-checking what it ignores.`,
+  );
+const sources = execFileSync("git", ["-C", root, "ls-files", "-z", "--cached", "--", "engine/"], {
+  encoding: "utf8",
+})
+  .split("\0")
+  .filter((path) => /\.[cm]?[jt]sx?$/u.test(path) && !path.includes("/node_modules/"));
+const ignored = spawnSync("git", ["-C", root, "check-ignore", "--no-index", "-z", "--stdin"], {
+  input: sources.join("\0"),
+  encoding: "utf8",
+});
+// Exit 1 means that no path is ignored.
+if (ignored.status !== 0 && ignored.status !== 1)
+  throw new Error(`git check-ignore failed: ${ignored.error?.message ?? ignored.stderr}`);
+if (ignored.status === 0)
+  throw new Error(
+    `Tracked sources are ignored, so Oxlint does not type-check them: ${ignored.stdout
+      .split("\0")
+      .filter(Boolean)
+      .join(", ")}. Remove the matching ignore rule (git check-ignore --no-index -v <path>).`,
+  );
 
 const allowed = new Map<string, string>();
 for (const file of files.filter((path) => path.startsWith(".swarmready/oxlint-nested/"))) {
