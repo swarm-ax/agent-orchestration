@@ -8,9 +8,9 @@ const EVENTS = new Set<unknown>(
 );
 /** Any of these makes a row decide something, so it is read like every other row. */
 const CONTROLS = (
-  "amendment_of amends author_conflict blocking cap_decision disappearing_obligation " +
-  "disputed_authorship findings linked_issues obligation obligations parent_conflict " +
-  "parent_digest parent_row_id pin pinned ref_shadow result"
+  "amendment_of amends author_conflict blocking cap_decision carb_decision decision " +
+  "disappearing_obligation disputed_authorship findings invalidates linked_issues obligation " +
+  "obligations parent_conflict parent_digest parent_row_id pin pinned ref_shadow result supersedes"
 ).split(" ");
 
 /** Reads a parsed ledger row, or the ordered map a Python-compatible parse gives. */
@@ -21,11 +21,30 @@ function fields(value: unknown): (key: string) => unknown {
   return (key) => entries.get(key);
 }
 
+const IDENTITY_KEYS = "claim item_id item_kind kind version".split(" ");
+const ITEM_KINDS = new Set<unknown>(["pr", "issue", "unknown"]);
+
+/** The version 1 `unverified` identity as it is written. Any other shape is read like every row. */
+function unproven(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  const keys: unknown[] = Array.from(value instanceof Map ? value.keys() : Object.keys(value));
+  const id = fields(value);
+  return (
+    keys.length === IDENTITY_KEYS.length &&
+    IDENTITY_KEYS.every((key) => keys.includes(key)) &&
+    id("version") === 1 &&
+    id("kind") === "unverified" &&
+    ITEM_KINDS.has(id("item_kind")) &&
+    typeof id("item_id") === "string" &&
+    typeof id("claim") === "string"
+  );
+}
+
 export function observationOnly(row: unknown): boolean {
   const field = fields(row);
   return (
     EVENTS.has(field("event")) &&
-    fields(field("ref_identity"))("kind") === "unverified" &&
+    unproven(field("ref_identity")) &&
     CONTROLS.every((key) => field(key) === undefined)
   );
 }
