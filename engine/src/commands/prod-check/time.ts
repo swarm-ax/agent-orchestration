@@ -135,15 +135,17 @@ export function timestamp(raw: string): ProductionTime | undefined {
   return instant(raw.replaceAll("Z", "+00:00"));
 }
 
-/** libc's local clock also accepts POSIX TZ rules, absolute zone files and TZDIR. */
+/** Read the local clock with the caller's TZ, including POSIX rules and absolute zone files. */
 function localOffset(at: Date, env: Env): number {
+  // uutils date ignores a custom zone directory that Python's tzset honors.
+  if ((env.TZDIR ?? "") !== "") return deferNow("prod-check local clock needs Python for TZDIR");
   const seconds = Math.floor(at.getTime() / 1000);
   const format = "+%Y-%m-%dT%H:%M:%S";
   const args =
     process.platform === "darwin" ? ["-r", String(seconds), format] : ["-d", `@${seconds}`, format];
   const result = spawnSync("/bin/date", args, {
     encoding: "utf8",
-    env: { TZ: env.TZ, TZDIR: env.TZDIR, LC_ALL: "C" },
+    env: { TZ: env.TZ, LC_ALL: "C" },
     timeout: 1000,
   });
   const civil = result.status === 0 ? result.stdout.trim() : "";

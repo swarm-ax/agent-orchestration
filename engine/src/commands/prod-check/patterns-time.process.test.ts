@@ -19,6 +19,7 @@ type Case = {
   target?: string;
   flags?: string[];
   zone?: string;
+  zoneDirectory?: string;
   checkout?: string;
   code: number;
   action?: string;
@@ -32,6 +33,7 @@ function capture(
   entry: string,
   args: string[],
   checkout: string,
+  zoneDirectory?: string,
 ) {
   const result = spawnSync(cmd, [entry, "prod-check", checkout, ...args], {
     cwd,
@@ -39,6 +41,7 @@ function capture(
       PATH: process.env.PATH,
       HOME: cwd,
       TZ: zone,
+      TZDIR: zoneDirectory,
       LANG: "C.UTF-8",
       PYTHONDONTWRITEBYTECODE: "1",
       AGENT_ORCHESTRATION_ASSETS: join(cwd, "assets.yaml"),
@@ -91,8 +94,8 @@ function compare(root: string, scenario: Case): void {
   const flags = ["--target", scenario.target ?? "prod", ...(scenario.flags ?? [])];
   const zone = scenario.zone ?? "UTC";
   const checkout = scenario.checkout ?? "--repo-dir=.";
-  const expected = capture(py, zone, "python3", oracle, flags, checkout);
-  const actual = capture(ts, zone, process.execPath, cli, flags, checkout);
+  const expected = capture(py, zone, "python3", oracle, flags, checkout, scenario.zoneDirectory);
+  const actual = capture(ts, zone, process.execPath, cli, flags, checkout, scenario.zoneDirectory);
   assert.equal(expected.code, scenario.code, expected.stdout + expected.stderr);
   if (scenario.action !== undefined)
     assert.ok(expected.stdout.includes(scenario.action), expected.stdout);
@@ -243,6 +246,15 @@ const cases: Case[] = [
     action: "observe until 2026-12-20T10:31:00+00:00",
   },
   {
+    name: "an empty TZDIR leaves the system timezone database in use",
+    policy: prod,
+    zone: "America/New_York",
+    zoneDirectory: "",
+    flags: window("2026-12-20T07:00", "2026-12-20T13:00Z"),
+    code: 3,
+    action: "observe until 2026-12-20T13:00:00+00:00",
+  },
+  {
     name: "missing checkout emits the corrected example before the production decision",
     policy: prod,
     checkout: "--repo-dir=missing checkout",
@@ -357,4 +369,47 @@ void test("the gate uses the caller's timezone without changing the process envi
     stderr: "",
   });
   assert.ok(readFileSync(join(repo, "ledger.jsonl"), "utf8").includes("2026-12-20T07:00:00-03:30"));
+});
+
+void test("a custom TZDIR requires Python only when the decision needs the local clock", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "prod-check-tzdir-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const policy = prod + "\n- Prod-changes: ask";
+  const py = fixture(root, "py", policy);
+  const ts = fixture(root, "ts", policy);
+  const zone = "America/New_York";
+  const zoneDirectory = join(root, "nonexistent");
+  const args = ["--target", "prod", ...window("2026-12-20T07:00", "2026-12-20T10:31Z")];
+  const expected = capture(py, zone, "python3", oracle, args, "--repo-dir=.", zoneDirectory);
+  assert.equal(expected.code, 3, expected.stdout + expected.stderr);
+
+  const actual = capture(ts, zone, process.execPath, cli, args, "--repo-dir=.", zoneDirectory);
+  assert.equal(actual.code, 1, actual.stdout + actual.stderr);
+  assert.ok(actual.stderr.includes("prod-check local clock needs Python for TZDIR"), actual.stderr);
+  assert.deepEqual(ledger(ts), []);
+  assert.equal(index(ts), "");
+
+  const explicit = ["--target", "prod", ...window("2026-12-20T07:00Z", "2026-12-20T10:31Z")];
+  const pyExplicit = fixture(root, "py-explicit", policy);
+  const pythonExplicit = capture(
+    pyExplicit,
+    zone,
+    "python3",
+    oracle,
+    explicit,
+    "--repo-dir=.",
+    zoneDirectory,
+  );
+  const engineExplicit = capture(
+    ts,
+    zone,
+    process.execPath,
+    cli,
+    explicit,
+    "--repo-dir=.",
+    zoneDirectory,
+  );
+  assert.deepEqual(engineExplicit, pythonExplicit);
+  assert.deepEqual(ledger(ts), ledger(pyExplicit));
+  assert.equal(index(ts), index(pyExplicit));
 });
