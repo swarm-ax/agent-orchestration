@@ -1,10 +1,13 @@
-// Strict minimal Codex TOML reader + Python text helpers for probe fast-tier parity.
+// Strict small-grammar Codex TOML reader + Python text helpers for probe fast-tier parity.
 import { pythonRegex } from "../../parity/regex.ts";
 
 export { casefold } from "../../plan-catalog/states.ts";
 
 const NON_PRINTABLE = pythonRegex(String.raw`[\p{C}\p{Zl}\p{Zp}\p{Zs}]`, "u");
+const BAD_FILE_CHAR = pythonRegex(String.raw`[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u00a0]`, "u");
 const BARE_IDENT = pythonRegex(String.raw`^[A-Za-z0-9_-]+\Z`);
+const STRICT_INT = pythonRegex(String.raw`^[+-]?(?:0|[1-9][0-9]*)\Z`);
+const UNICODE_ESCAPE = pythonRegex(String.raw`(?:^|[^\\])(?:\\\\)*\\[uUx]`);
 
 export function isPyPrintable(text: string): boolean {
   for (const ch of text) if (ch !== " " && NON_PRINTABLE.test(ch)) return false;
@@ -43,23 +46,136 @@ type Section = "root" | "other" | { readonly profile: string };
 type LineStatus = "ok" | "invalid" | "defer";
 type State = {
   section: Section;
-  tablePath: string;
+  tableSegs: readonly string[];
   selectedProfile: string | undefined;
   rootTier: string | undefined;
   readonly profileTiers: Map<string, string>;
   readonly explicitTables: Set<string>;
+  readonly dottedTables: Set<string>;
   readonly definedTables: Set<string>;
   readonly scalarPaths: Set<string>;
   readonly tableKeys: Map<string, Set<string>>;
 };
 
-const isBareIdent = (s: string): boolean => BARE_IDENT.test(s);
-const joinPath = (prefix: string, seg: string): string => (prefix ? `${prefix}.${seg}` : seg);
+const pathId = (segs: readonly string[]): string => JSON.stringify(segs);
+const isIdentChar = (ch: string): boolean => BARE_IDENT.test(ch);
+const skipWs = (s: string, start: number): number => {
+  let i = start;
+  while (i < s.length && (s[i] === " " || s[i] === "\t")) i++;
+  return i;
+};
 
-function scanTomlCode(line: string): { code: string; balanced: boolean } {
+type ParseRes<T> = { readonly ok: true; readonly value: T; readonly end: number } | undefined;
+
+function parseBasicString(s: string, start: number): ParseRes<string> {
+  if (s[start] !== '"') return undefined;
+  let out = "";
+  for (let i = start + 1; i < s.length; i++) {
+    const ch = s[i] ?? "";
+    if (ch === '"') return { ok: true, value: out, end: i + 1 };
+    if (ch !== "\\") {
+      out += ch;
+      continue;
+    }
+    const esc = s[++i];
+    if (esc === '"') out += '"';
+    else if (esc === "\\") out += "\\";
+    else if (esc === "b") out += "\b";
+    else if (esc === "f") out += "\f";
+    else if (esc === "n") out += "\n";
+    else if (esc === "r") out += "\r";
+    else if (esc === "t") out += "\t";
+    else return undefined;
+  }
+  return undefined;
+}
+
+function parseLiteralString(s: string, start: number): ParseRes<string> {
+  if (s[start] !== "'") return undefined;
+  const end = s.indexOf("'", start + 1);
+  return end < 0 ? undefined : { ok: true, value: s.slice(start + 1, end), end: end + 1 };
+}
+
+function parseKeySegment(s: string, start: number): ParseRes<string> {
+  const i = skipWs(s, start);
+  if (s[i] === '"') return parseBasicString(s, i);
+  if (s[i] === "'") return parseLiteralString(s, i);
+  let j = i;
+  while (j < s.length && isIdentChar(s[j] ?? "")) j++;
+  return j > i ? { ok: true, value: s.slice(i, j), end: j } : undefined;
+}
+
+function parseKeyPath(s: string, start: number, stopChars: string): ParseRes<string[]> {
+  const segs: string[] = [];
+  let i = start;
+  while (i < s.length) {
+    const seg = parseKeySegment(s, i);
+    if (seg === undefined) return undefined;
+    segs.push(seg.value);
+    i = skipWs(s, seg.end);
+    if (s[i] === ".") {
+      i++;
+      continue;
+    }
+    return i < s.length && stopChars.includes(s[i] ?? "")
+      ? { ok: true, value: segs, end: i }
+      : undefined;
+  }
+  return undefined;
+}
+
+function parseArray(s: string, start: number): ParseRes<null> {
+  let i = skipWs(s, start + 1);
+  if (s[i] === "]") return { ok: true, value: null, end: i + 1 };
+  while (i < s.length) {
+    const elem = parseValue(s, i);
+    if (elem === undefined) return undefined;
+    i = skipWs(s, elem.end);
+    if (s[i] === "]") return { ok: true, value: null, end: i + 1 };
+    if (s[i] !== ",") return undefined;
+    i = skipWs(s, i + 1);
+    if (s[i] === "]") return { ok: true, value: null, end: i + 1 };
+  }
+  return undefined;
+}
+
+function parseInlineTable(s: string, start: number): ParseRes<null> {
+  const seen = new Set<string>();
+  let i = skipWs(s, start + 1);
+  if (s[i] === "}") return { ok: true, value: null, end: i + 1 };
+  while (i < s.length) {
+    const key = parseKeySegment(s, i);
+    if (key === undefined) return undefined;
+    i = skipWs(s, key.end);
+    if (s[i] !== "=" || seen.has(key.value)) return undefined;
+    seen.add(key.value);
+    const val = parseValue(s, i + 1);
+    if (val === undefined) return undefined;
+    i = skipWs(s, val.end);
+    if (s[i] === "}") return { ok: true, value: null, end: i + 1 };
+    if (s[i] !== ",") return undefined;
+    i = skipWs(s, i + 1);
+  }
+  return undefined;
+}
+
+function parseValue(s: string, start: number): ParseRes<string | null> {
+  const i = skipWs(s, start);
+  const ch = s[i];
+  if (ch === '"') return parseBasicString(s, i);
+  if (ch === "'") return parseLiteralString(s, i);
+  if (ch === "[") return parseArray(s, i);
+  if (ch === "{") return parseInlineTable(s, i);
+  let j = i;
+  while (j < s.length && !",]} \t".includes(s[j] ?? "")) j++;
+  const tok = s.slice(i, j);
+  if (tok === "true" || tok === "false" || STRICT_INT.test(tok))
+    return { ok: true, value: null, end: j };
+  return undefined;
+}
+
+function stripComment(line: string): string | undefined {
   let quote: string | undefined;
-  let depth = 0;
-  let end = line.length;
   for (let i = 0; i < line.length; i++) {
     const ch = line[i] ?? "";
     if (quote !== undefined) {
@@ -68,144 +184,116 @@ function scanTomlCode(line: string): { code: string; balanced: boolean } {
       continue;
     }
     if (ch === '"' || ch === "'") quote = ch;
-    else if (ch === "#") {
-      end = i;
-      break;
-    } else if (ch === "[" || ch === "{") depth++;
-    else if ((ch === "]" || ch === "}") && --depth < 0) return { code: "", balanced: false };
+    else if (ch === "#") return line.slice(0, i).trim();
   }
-  return { code: line.slice(0, end).trim(), balanced: quote === undefined && depth === 0 };
+  return quote === undefined ? line.trim() : undefined;
 }
 
-function parseStringValue(raw: string): string | undefined {
-  const t = raw.trim();
-  const q = t[0];
-  if (t.length < 2 || (q !== '"' && q !== "'") || t[t.length - 1] !== q) return undefined;
-  const inner = t.slice(1, -1);
-  return inner.includes(q) || inner.includes("\\") ? undefined : inner;
-}
-
-function hasTomlUnicodeEscape(raw: string): boolean {
-  for (let i = 0; i < raw.length - 1; i++) {
-    if (raw[i] !== "\\") continue;
-    let slashes = 1;
-    while (raw[i + slashes] === "\\") slashes++;
-    const next = raw[i + slashes];
-    if (slashes % 2 === 1 && (next === "u" || next === "U" || next === "x")) return true;
-    i += slashes - 1;
-  }
-  return false;
-}
-
-function parseHeader(code: string): { section: Section; path: string } | undefined {
-  if (!code.startsWith("[") || !code.endsWith("]") || code.startsWith("[[")) return undefined;
-  const inner = code.slice(1, -1).trim();
-  if (!inner || inner.includes(",")) return undefined;
-  if (inner.startsWith("profiles")) {
-    const after = inner.slice("profiles".length).trimStart();
-    if (after === "") return { section: "other", path: "profiles" };
-    if (!after.startsWith(".")) return undefined;
-    const rawName = after.slice(1).trim();
-    const name = parseStringValue(rawName) ?? (isBareIdent(rawName) ? rawName : undefined);
-    return name === undefined
-      ? undefined
-      : { section: { profile: name }, path: `profiles.${JSON.stringify(name)}` };
-  }
-  if (inner.includes("profiles")) return undefined;
-  return { section: "other", path: inner };
-}
-
-function keySet(state: State, path: string): Set<string> {
-  let keys = state.tableKeys.get(path);
-  if (keys === undefined) state.tableKeys.set(path, (keys = new Set()));
+function keySet(state: State, id: string): Set<string> {
+  let keys = state.tableKeys.get(id);
+  if (keys === undefined) state.tableKeys.set(id, (keys = new Set()));
   return keys;
 }
 
 function applyHeader(state: State, code: string): LineStatus {
-  const parsed = parseHeader(code);
-  if (parsed === undefined) return "defer";
-  const hasAncestor = parsed.path
-    .split(".")
+  if (!code.endsWith("]") || code.startsWith("[[")) return "defer";
+  const parsed = parseKeyPath(code, 1, "]");
+  if (parsed === undefined || parsed.end !== code.length - 1) return "defer";
+  const segs = parsed.value;
+  if (segs.slice(1).includes("profiles") || (segs[0] === "profiles" && segs.length > 2))
+    return "defer";
+  const id = pathId(segs);
+  const hasScalarAncestor = segs
     .slice(0, -1)
-    .some((_, i, a) => state.scalarPaths.has(a.slice(0, i + 1).join(".")));
-  if (state.explicitTables.has(parsed.path) || state.scalarPaths.has(parsed.path) || hasAncestor)
+    .some((_, idx) => state.scalarPaths.has(pathId(segs.slice(0, idx + 1))));
+  if (
+    state.explicitTables.has(id) ||
+    state.dottedTables.has(id) ||
+    state.scalarPaths.has(id) ||
+    hasScalarAncestor
+  )
     return "invalid";
-  state.explicitTables.add(parsed.path);
-  state.definedTables.add(parsed.path);
-  state.section = parsed.section;
-  state.tablePath = parsed.path;
+  state.explicitTables.add(id);
+  state.definedTables.add(id);
+  state.tableSegs = segs;
+  state.section =
+    segs[0] === "profiles" && segs.length === 2 ? { profile: segs[1] ?? "" } : "other";
   return "ok";
 }
 
-function applyDottedKey(state: State, parts: string[], rhs: string): LineStatus {
-  if (parts.some((p) => !isBareIdent(p))) return "defer";
-  let prefix = state.tablePath;
+function recordKeyPath(state: State, parts: readonly string[]): LineStatus {
+  let segs = state.tableSegs;
   for (const seg of parts.slice(0, -1)) {
-    const next = joinPath(prefix, seg);
-    if (state.scalarPaths.has(next) || state.explicitTables.has(next)) return "invalid";
-    keySet(state, prefix).add(seg);
-    state.definedTables.add(next);
-    prefix = next;
+    const next = [...segs, seg];
+    const nextId = pathId(next);
+    if (state.scalarPaths.has(nextId) || state.explicitTables.has(nextId)) return "invalid";
+    keySet(state, pathId(segs)).add(seg);
+    state.definedTables.add(nextId);
+    state.dottedTables.add(nextId);
+    segs = next;
   }
   const leaf = parts[parts.length - 1] ?? "";
-  const full = joinPath(prefix, leaf);
-  if (keySet(state, prefix).has(leaf) || state.definedTables.has(full)) return "invalid";
-  keySet(state, prefix).add(leaf);
-  state.scalarPaths.add(full);
-  return parts.some((p) => p === "profiles" || p === "service_tier" || p === "profile") ||
-    rhs.includes("service_tier") ||
-    rhs.includes("profiles.")
-    ? "defer"
-    : "ok";
+  const fullId = pathId([...segs, leaf]);
+  const keys = keySet(state, pathId(segs));
+  if (keys.has(leaf) || state.definedTables.has(fullId)) return "invalid";
+  keys.add(leaf);
+  state.scalarPaths.add(fullId);
+  return "ok";
 }
 
 function applyAssignment(state: State, code: string): LineStatus {
-  const eq = code.indexOf("=");
-  if (eq <= 0) return "defer";
-  const [lhs, rhs] = [code.slice(0, eq).trim(), code.slice(eq + 1).trim()];
-  if (rhs === "") return "invalid";
-  if (lhs.includes("."))
-    return applyDottedKey(
-      state,
-      lhs.split(".").map((s) => s.trim()),
-      rhs,
-    );
-  if (!isBareIdent(lhs)) return "defer";
-  const full = joinPath(state.tablePath, lhs);
-  const keys = keySet(state, state.tablePath);
-  if (keys.has(lhs) || state.definedTables.has(full)) return "invalid";
-  keys.add(lhs);
-  state.scalarPaths.add(full);
-  if (lhs === "service_tier" || (state.section === "root" && lhs === "profile")) {
-    const value = parseStringValue(rhs);
-    if (value === undefined) return "defer";
-    if (state.section === "root" && lhs === "profile") state.selectedProfile = value;
-    else if (state.section === "root") state.rootTier = value;
+  const key = parseKeyPath(code, 0, "=");
+  if (key === undefined) return "defer";
+  const rhsStart = skipWs(code, key.end + 1);
+  if (rhsStart >= code.length) return "invalid";
+  const parts = key.value;
+  if (recordKeyPath(state, parts) === "invalid") return "invalid";
+  if (parts.length > 1) return "defer";
+  const val = parseValue(code, rhsStart);
+  if (val === undefined || skipWs(code, val.end) !== code.length) return "defer";
+  const name = parts[0] ?? "";
+  if (name === "service_tier" || (state.section === "root" && name === "profile")) {
+    if (val.value === null) return "defer";
+    if (state.section === "root" && name === "profile") state.selectedProfile = val.value;
+    else if (state.section === "root") state.rootTier = val.value;
     else if (typeof state.section === "object")
-      state.profileTiers.set(state.section.profile, value);
+      state.profileTiers.set(state.section.profile, val.value);
     return "ok";
   }
-  return rhs.includes("service_tier") || rhs.includes("profiles.") ? "defer" : "ok";
+  return name === "profiles" || name === "profile" ? "defer" : "ok";
 }
 
-/** Strictly inspect a Codex config.toml file; returns `none` on invalid TOML and `defer` on unparsed syntax. */
+function hasLoneCr(raw: string): boolean {
+  for (let i = 0; i < raw.length; i++) if (raw[i] === "\r" && raw[i + 1] !== "\n") return true;
+  return false;
+}
+
+/** Strictly inspect a Codex config.toml file; returns `none` on invalid TOML and `defer` outside the strict grammar. */
 export function inspectCodexToml(raw: string): TomlTierResult {
-  if (raw.includes('"""') || raw.includes("'''") || hasTomlUnicodeEscape(raw))
+  if (
+    raw.startsWith("\uFEFF") ||
+    hasLoneCr(raw) ||
+    BAD_FILE_CHAR.test(raw) ||
+    raw.includes('"""') ||
+    raw.includes("'''") ||
+    UNICODE_ESCAPE.test(raw)
+  )
     return { kind: "defer" };
   const state: State = {
     section: "root",
-    tablePath: "",
+    tableSegs: [],
     selectedProfile: undefined,
     rootTier: undefined,
     profileTiers: new Map(),
     explicitTables: new Set(),
+    dottedTables: new Set(),
     definedTables: new Set(),
     scalarPaths: new Set(),
     tableKeys: new Map(),
   };
   for (const line of raw.replaceAll("\r\n", "\n").split("\n")) {
-    const { code, balanced } = scanTomlCode(line);
-    if (!balanced) return { kind: "defer" };
+    const code = stripComment(line);
+    if (code === undefined) return { kind: "defer" };
     if (!code) continue;
     const status = code.startsWith("[") ? applyHeader(state, code) : applyAssignment(state, code);
     if (status !== "ok") return status === "invalid" ? { kind: "none" } : { kind: "defer" };

@@ -273,7 +273,73 @@ void test("F7: Unicode isprintable() keeps rápido unescaped and escapes literal
   assert.ok(tab.ts.stdout.includes("profiles.fast\\t1.service_tier"));
 });
 
-void test("F8: until: reset and until: next-reset without bound match Python parity", (t) => {
+const isTsDefer = (out: RunOut): boolean =>
+  out.exitCode === 1 && out.stdout === "" && out.stderr.includes("is not ported to the engine");
+
+void test("F6b: malformed/ambiguous TOML never recommends restoring in ts mode", (t) => {
+  const cases: readonly [string, string][] = [
+    ["garbage value", 'service_tier = "priority"\nx = garbage\n'],
+    ["True bool", 'service_tier = "priority"\nweb = True\n'],
+    ["two ints", 'service_tier = "priority"\nx = 1 2\n'],
+    ["leading zero", 'service_tier = "priority"\nx = 01\n'],
+    ["bad escape", 'service_tier = "priority"\nx = "\\q"\n'],
+    ["double comma array", 'service_tier = "priority"\nx = [1,,2]\n'],
+    ["dup inline table key", 'service_tier = "priority"\nx = {a=1,a=2}\n'],
+    ["invalid date", 'service_tier = "priority"\nx = 2020-13-01\n'],
+    ["dup bare vs quoted header", 'service_tier = "priority"\n[other]\n["other"]\n'],
+    ["dup spaced header", 'service_tier = "priority"\n[a.b]\n[ a . b ]\n'],
+    ["dotted then table", 'service_tier = "priority"\nfeatures.web = true\n[features]\n'],
+    ["dup quoted slash header", 'service_tier = "priority"\n[projects."/a"]\n[projects.\'/a\']\n'],
+    ["trailing dot header", 'service_tier = "priority"\n[a.]\n'],
+    ["double dot header", 'service_tier = "priority"\n[a..b]\n'],
+    ["space in header", 'service_tier = "priority"\n[a b]\n'],
+    ["non-ascii bare header", 'service_tier = "priority"\n[é]\n'],
+    ["leading BOM", '\uFEFFservice_tier = "priority"\n'],
+    ["lone CR", 'service_tier = "priority"\r[other]\n'],
+    ["NBSP", 'service_tier = "priority"\n\u00A0x = 1\n'],
+    ["control char in comment", 'service_tier = "priority" # \x07\n'],
+  ];
+  for (const [label, toml] of cases) {
+    const files: Record<string, string> = {
+      "assets.yaml": singleCodexAssets(),
+      "codex-home/config.toml": toml,
+    };
+    const dirPy = sandbox(t, files);
+    const dirTs = sandbox(t, files);
+    const dirHy = sandbox(t, files);
+    const argv = (d: string) => [
+      "--assets",
+      join(d, "assets.yaml"),
+      "--now",
+      NOW,
+      "--provider",
+      "none",
+    ];
+    const py = runMode("python", dirPy, argv(dirPy));
+    const ts = runMode("ts", dirTs, argv(dirTs));
+    const hy = runMode("hybrid", dirHy, argv(dirHy));
+    assert.ok(!ts.stdout.includes("restore "), `F6b ${label} (ts): must not recommend restore`);
+    if (isTsDefer(ts)) {
+      assert.equal(ts.assets, files["assets.yaml"], `F6b ${label} (ts): zero writes on defer`);
+    } else {
+      assert.equal(ts.exitCode, py.exitCode, `F6b ${label} (ts): exitCode`);
+      assert.equal(
+        ts.stdout.replaceAll(dirTs, "<D>"),
+        py.stdout.replaceAll(dirPy, "<D>"),
+        `F6b ${label} (ts): stdout`,
+      );
+      assert.equal(ts.assets, py.assets, `F6b ${label} (ts): assets.yaml`);
+    }
+    assert.equal(hy.exitCode, py.exitCode, `F6b ${label} (hybrid): exitCode`);
+    assert.equal(
+      hy.stdout.replaceAll(dirHy, "<D>"),
+      py.stdout.replaceAll(dirPy, "<D>"),
+      `F6b ${label} (hybrid): stdout`,
+    );
+  }
+});
+
+void test("F8: until: reset and until: next-reset defer cleanly in ts mode and match Python in hybrid", (t) => {
   for (const [label, until] of [
     ["reset", "reset"],
     ["reset:5h", "reset:5h"],
@@ -287,12 +353,68 @@ void test("F8: until: reset and until: next-reset without bound match Python par
       ),
       "codex-home/config.toml": 'service_tier = "priority"\n',
     };
-    const { ts } = assertCliParity(
-      t,
-      files,
-      (d) => ["--assets", join(d, "assets.yaml"), "--now", NOW, "--provider", "none"],
-      `F8 ${label}`,
+    const dirPy = sandbox(t, files);
+    const dirTs = sandbox(t, files);
+    const dirHy = sandbox(t, files);
+    const argv = (d: string) => [
+      "--assets",
+      join(d, "assets.yaml"),
+      "--now",
+      NOW,
+      "--provider",
+      "none",
+    ];
+    const py = runMode("python", dirPy, argv(dirPy));
+    const ts = runMode("ts", dirTs, argv(dirTs));
+    const hy = runMode("hybrid", dirHy, argv(dirHy));
+    assert.ok(
+      isTsDefer(ts),
+      `F8 ${label} (ts): must defer cleanly, got ${ts.exitCode}: ${ts.stderr}`,
     );
-    assert.ok(ts.stdout.includes("unapproved fast tier for codex"));
+    assert.equal(ts.assets, files["assets.yaml"], `F8 ${label} (ts): zero writes on defer`);
+    assert.equal(hy.exitCode, py.exitCode, `F8 ${label} (hybrid): exitCode`);
+    assert.equal(
+      hy.stdout.replaceAll(dirHy, "<D>"),
+      py.stdout.replaceAll(dirPy, "<D>"),
+      `F8 ${label} (hybrid): stdout`,
+    );
+  }
+});
+
+void test("F9: valid non-canonical ISO timestamps defer cleanly in ts mode instead of discarding", (t) => {
+  for (const until of [
+    "2026-12-20T00:00:00.123456Z",
+    "2026-12-20T00:00:00+0000",
+    "2026-12-20T00:00:00+00",
+    "2026-12-20T00+00:00",
+    "2026-12-20T000000+00:00",
+    "2026-W51-7T00:00:00+00:00",
+    "2026-12-20T24:00:00+00:00",
+  ]) {
+    const files: Record<string, string> = {
+      "assets.yaml": singleCodexAssets(
+        ["preferences:", "  approved_fast:", "    - target: codex", `      until: "${until}"`].join(
+          "\n",
+        ),
+      ),
+      "codex-home/config.toml": 'service_tier = "priority"\n',
+    };
+    const dirPy = sandbox(t, files);
+    const dirTs = sandbox(t, files);
+    const argv = (d: string) => [
+      "--assets",
+      join(d, "assets.yaml"),
+      "--now",
+      NOW,
+      "--provider",
+      "none",
+    ];
+    const py = runMode("python", dirPy, argv(dirPy));
+    const ts = runMode("ts", dirTs, argv(dirTs));
+    assert.ok(
+      isTsDefer(ts),
+      `F9 ${until} (ts): must defer (py=${py.exitCode}), got ${ts.exitCode}: ${ts.stderr}`,
+    );
+    assert.equal(ts.assets, files["assets.yaml"], `F9 ${until} (ts): zero writes on defer`);
   }
 });

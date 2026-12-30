@@ -16,7 +16,7 @@ export const POOL_ID = pythonRegex(String.raw`^[A-Za-z0-9._/-]+\Z`);
 export const APPROVAL_RESET = pythonRegex(String.raw`^reset(?::[A-Za-z0-9][A-Za-z0-9_-]*)?\Z`);
 const DATE = String.raw`[0-9]{4}-[0-9]{2}-[0-9]{2}`;
 const CLOCK = String.raw`[T ](?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?`;
-const COMPACT_ISO = pythonRegex(String.raw`^[0-9]{8}T`);
+const ISO_START = pythonRegex(String.raw`^[0-9]{4}`);
 const NAIVE = pythonRegex(String.raw`^${DATE}(?:${CLOCK})?\Z`);
 const OFFSET = pythonRegex(String.raw`^${DATE}${CLOCK}(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])\Z`);
 const CONDITION_VALUES = new Map([
@@ -34,6 +34,12 @@ export function validCondition(key: string, value: YamlValue): boolean {
     Array.isArray(value) &&
     value.length > 0 &&
     value.every((item) => typeof item === "string" && choices.includes(item))
+  );
+}
+
+export function isPossibleIsoDeadline(value: YamlValue | undefined): boolean {
+  return (
+    typeof value === "string" && !NAIVE.test(value) && !OFFSET.test(value) && ISO_START.test(value)
   );
 }
 
@@ -63,10 +69,11 @@ function validFields(entry: YamlMap, fast: boolean): boolean {
 }
 
 function expiredDeadline(until: YamlValue | undefined, nowMs: number): string | undefined {
-  // Python's approval parser requires an offset. Naive dates, malformed values, and non-strings are invalid.
+  // Python's approval parser requires an offset. Naive dates and non-date strings are invalid;
+  // unrecognized ISO-like timestamps (fractional seconds, +0000, +00, week dates, T24:00) defer.
   if (typeof until !== "string" || NAIVE.test(until)) return undefined;
   if (!OFFSET.test(until)) {
-    if (COMPACT_ISO.test(until)) deferNow("approval deadline needs Python");
+    if (isPossibleIsoDeadline(until)) deferNow("approval deadline needs Python");
     return undefined;
   }
   const stamp = parseInstant(until);
@@ -105,11 +112,8 @@ export function planProbeApprovals(
       if (
         rawUntil === "next-reset" ||
         (typeof rawUntil === "string" && APPROVAL_RESET.test(rawUntil))
-      ) {
-        if (key !== "approved_fast" || entry.has("bound") || entry.has("backstop"))
-          deferNow("approval reset grant needs Python");
-        return true;
-      }
+      )
+        deferNow("approval reset grant needs Python");
       const deadline = expiredDeadline(rawUntil, nowMs);
       if (deadline === undefined || !validFields(entry, key === "approved_fast")) return true;
       const target = entry.get("target");

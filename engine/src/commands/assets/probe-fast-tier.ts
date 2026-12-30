@@ -6,7 +6,13 @@ import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { deferNow } from "../shared/result.ts";
 import { resolvePoolId } from "./admit.ts";
 import { inspectFastTierDefault } from "./probe-accounts.ts";
-import { APPROVAL_RESET, parseOffsetStamp, POOL_ID, validCondition } from "./probe-approvals.ts";
+import {
+  APPROVAL_RESET,
+  isPossibleIsoDeadline,
+  parseOffsetStamp,
+  POOL_ID,
+  validCondition,
+} from "./probe-approvals.ts";
 import {
   callerPath,
   expandUser,
@@ -187,13 +193,9 @@ type ValidGrant = {
 function parseUntil(entry: YamlMap): ValidGrant["until"] | undefined {
   if (!entry.has("until")) return { kind: "none" };
   const raw = entry.get("until");
-  if (raw === "next-reset") {
-    if (entry.has("bound")) deferNow("fast-tier");
-    if (entry.has("backstop") && parseOffsetStamp(entry.get("backstop")) === undefined)
-      return undefined;
-    return { kind: "next-reset" };
-  }
-  if (typeof raw === "string" && APPROVAL_RESET.test(raw)) return { kind: "reset" };
+  if (raw === "next-reset" || (typeof raw === "string" && APPROVAL_RESET.test(raw)))
+    deferNow("approval reset grant needs Python");
+  if (isPossibleIsoDeadline(raw)) deferNow("approval deadline needs Python");
   const stamp = parseOffsetStamp(raw);
   return stamp === undefined ? undefined : { kind: "time", ms: stamp.ms, iso: stamp.iso };
 }
