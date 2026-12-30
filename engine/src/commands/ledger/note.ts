@@ -19,8 +19,6 @@ const PATHISH = pythonRegex(
 
 const TRAILING = pythonRegex(String.raw`[\\/]+$`);
 const SEPARATOR = pythonRegex(String.raw`[\\/]`);
-/** `json.dumps` with `ensure_ascii`, which also escapes DEL. */
-const ESCAPED = pythonRegex(String.raw`[\x7f-\uffff]`, "g");
 
 function lastPart(path: string): string {
   const last = path.replace(TRAILING, "").split(SEPARATOR).at(-1) ?? "";
@@ -39,9 +37,4 @@ export function cleanNote(text: string): { note: string; changed: boolean } {
   return { note, changed: note !== one };
 }
 
-/** `json.dumps` of a ledger row: every UTF-16 unit above `~` is escaped. */
-export const rowLine = (row: unknown): string =>
-  JSON.stringify(row).replace(
-    ESCAPED,
-    (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`,
-  ) + "\n";
+export { rowLine } from "../../core/json-ascii.ts";

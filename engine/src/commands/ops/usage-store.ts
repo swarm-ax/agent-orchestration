@@ -11,12 +11,15 @@ import {
   needsCreateCheck,
   prepareHostId,
   prepareLedgerDir,
+  replaceHostMarker,
   resolveLedgerDir,
   withLedgerLock,
 } from "../ledger/store.ts";
 import { parseJson } from "../selection/io.ts";
 import { deferNow } from "../selection/types.ts";
 import { readRegularFile, skillFile, textOf } from "./files.ts";
+
+export { rowLine } from "../ledger/store.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -808,7 +811,11 @@ export type BulkStats = {
   unknown: number;
   overLimit?: true;
 };
-type Batch = { added: string[]; fresh: boolean; stats: BulkStats };
+type Batch = { added: string[]; existingSize: number; stats: BulkStats };
+
+function checkBatchSize(bytes: number): void {
+  if (bytes >= ROTATE_BYTES) deferNow("the capture would rotate the ledger");
+}
 
 /** `_usage_batch` over a strict read of the whole ledger: which rows are new, and do they fit. */
 function batch(
@@ -863,10 +870,10 @@ function batch(
     unknown += Number(row.isUnknown === true);
   }
   const size = added.reduce((sum, line) => sum + Buffer.byteLength(line), bytes.length);
-  if (size >= ROTATE_BYTES) return deferNow("the capture would rotate the ledger");
+  checkBatchSize(size);
   const result: Batch = {
     added,
-    fresh: bytes.length === 0,
+    existingSize: bytes.length,
     stats: { added: added.length, alreadyRecorded, inputDuplicates, matched, unknown },
   };
   if (overLimit) result.stats.overLimit = true;
@@ -902,17 +909,20 @@ export function appendBulk(
   }
   if (missing) prepareLedgerDir(real);
   return withLedgerLock(real, () => {
-    const { added, fresh, stats } = batch(resolveLedger(real), rows, marker, limit, reportLimit);
-    if (added.length > 0)
-      appendRow(
-        real,
-        () =>
-          host.value !== undefined
-            ? added.join("")
-            : added.join("").replaceAll(`"host_id":"${marker}"`, `"host_id":"${host.ensure()}"`),
-        fresh,
-      );
-    else if (host.value === undefined) host.ensure();
+    const { added, existingSize, stats } = batch(
+      resolveLedger(real),
+      rows,
+      marker,
+      limit,
+      reportLimit,
+    );
+    const id = host.ensure();
+    if (added.length > 0) {
+      const preview = added.join("");
+      const line = host.value === undefined ? replaceHostMarker(preview, marker, id) : preview;
+      checkBatchSize(existingSize + Buffer.byteLength(line));
+      appendRow(real, () => line, existingSize === 0);
+    }
     return stats;
   });
 }

@@ -45,6 +45,7 @@ import {
   loadSnapshotAttribution,
   orchScriptPath,
   requireExistingSingleLedger,
+  rowLine,
   UsageWriteFailed,
   type BulkStats,
 } from "./usage-store.ts";
@@ -172,7 +173,7 @@ function estimatedUsd(entry: object): number | undefined {
 /** One ledger line: the entry, then what Python's store adds on write. */
 function lineOf(entry: object, stamped: Stamped, host: string): string {
   const { ts, version } = stamped;
-  const line = JSON.stringify({
+  const line = rowLine({
     ...entry,
     ts,
     host_id: host,
@@ -180,9 +181,9 @@ function lineOf(entry: object, stamped: Stamped, host: string): string {
     skill_version: version,
   });
   const usd = estimatedUsd(entry);
-  if (usd === undefined) return `${line}\n`;
+  if (usd === undefined) return line;
   const needle = `"usd":{"value":${JSON.stringify(usd)},"provenance":"estimated"}`;
-  return `${line.replace(needle, `"usd":{"value":${floatRepr(usd)},"provenance":"estimated"}`)}\n`;
+  return line.replace(needle, `"usd":{"value":${floatRepr(usd)},"provenance":"estimated"}`);
 }
 
 /** A failed write is final: the row may exist, so it is reported rather than handed to Python. */
