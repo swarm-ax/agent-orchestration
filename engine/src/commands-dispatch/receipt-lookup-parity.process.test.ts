@@ -95,19 +95,22 @@ console.log(JSON.stringify(runDispatchCheck(args, { cwd, assetsPath: env.AGENT_O
   return JSON.parse(run.stdout) as ReturnType<typeof runDispatchCheck>;
 };
 
-const nyOffsetMin = (() => {
+const tzOffsetMin = (tz: string): number => {
   const run = spawnSync(process.execPath, ["-e", "console.log(new Date().getTimezoneOffset())"], {
     encoding: "utf8",
-    env: { ...process.env, TZ: "America/New_York" },
+    env: { ...process.env, TZ: tz },
     timeout: 60_000,
   });
   assert.equal(run.status, 0, run.stderr);
   return Number(run.stdout.trim());
-})();
-const nyUtc = (naive: string, deltaMin: number): string =>
-  new Date(Date.parse(`${naive}Z`) + (nyOffsetMin + deltaMin) * 60_000)
+};
+const nyOffsetMin = tzOffsetMin("America/New_York");
+const cstOffsetMin = tzOffsetMin("CST6CDT");
+const tzUtc = (offsetMin: number, naive: string, deltaMin: number): string =>
+  new Date(Date.parse(`${naive}Z`) + (offsetMin + deltaMin) * 60_000)
     .toISOString()
     .replace(".000Z", "Z");
+const nyUtc = (naive: string, deltaMin: number): string => tzUtc(nyOffsetMin, naive, deltaMin);
 
 const cases: Case[] = [
   // Timestamps (receipt `ts`)
@@ -201,6 +204,22 @@ const cases: Case[] = [
     defers: true,
     reason: "timestamp form",
     oracleSays: "pass the worker turn ID in --observed or with --worker-run",
+  },
+  {
+    name: "--now naive with IANA alias TZ=GMT0 works natively (24h30m expired)",
+    tz: "GMT0",
+    now: "2026-03-02T12:00:00",
+    home: { "ledger.jsonl": lines(receipt({ ts: "2026-03-01T11:30:00Z" })) },
+  },
+  {
+    name: "--now naive with IANA alias TZ=CST6CDT works natively (24h30m expired)",
+    tz: "CST6CDT",
+    now: "2026-03-02T12:00:00",
+    home: {
+      "ledger.jsonl": lines(
+        receipt({ ts: tzUtc(cstOffsetMin, "2026-03-02T12:00:00", -24 * 60 - 30) }),
+      ),
+    },
   },
   {
     name: "--now naive summer time uses current America/New_York offset (30m fresh)",
