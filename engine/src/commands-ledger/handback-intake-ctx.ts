@@ -9,7 +9,7 @@ import type { LogAssets } from "../commands/ledger/log-assets.ts";
 import { logCheckoutRepo, toplevel } from "../commands/ledger/log-repo.ts";
 import { preference } from "../core/entry.ts";
 import { configuredLedgerAssets } from "./report-host.ts";
-import { defer as deferFeature, rejectInput, type LedgerEnv } from "./report-refusal.ts";
+import { defer as deferFeature, type LedgerEnv } from "./report-refusal.ts";
 import { climbs } from "./sandbox.ts";
 
 export { localStamp, preference };
@@ -19,13 +19,13 @@ export function prepareIntakeContext(
   vars: Readonly<Record<string, string | undefined>>,
 ): { assets: LogAssets; root: string; repo: string; ledger: string } {
   if (env.assetsPath.startsWith("~") || climbs(env.assetsPath) || env.assetsPath.endsWith("/"))
-    rejectInput("assets path needs Python");
+    deferFeature("assets path needs Python");
   const assets = configuredLedgerAssets(env, vars);
   if (preference(assets.assets, "handback.auto_classify") === false)
     deferFeature("handback.auto_classify is disabled");
   const root = toplevel({ cwd: env.cwd, env: vars }) ?? env.cwd;
   const repo = logCheckoutRepo({ cwd: root, env: vars }, assets.repoKey);
-  if (repo === undefined) rejectInput("checkout repository is unknown");
+  if (repo === undefined) deferFeature("checkout repository is unknown");
   const ledger = join(dirname(resolve(env.cwd, env.assetsPath)), "ledger.jsonl");
   return { assets, root, repo, ledger };
 }

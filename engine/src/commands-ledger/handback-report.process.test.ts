@@ -351,7 +351,7 @@ await test("underscore args stay unquoted and all 128 ASCII chars match shlex.qu
         const call = ["--ref", "task-1", "--report", "no-such.md", "--run-id", value];
         const res = runLedgerCommand("handback", call, emptyBox.paths);
         if (code < 32 || code === 127) {
-          assertNativeRefusal(res, `control char ${code}`);
+          assert.equal(res.status, "defer", `control char ${code}`);
           continue;
         }
         assert.equal(res.status, "handled", `ascii char ${code}`);
@@ -405,7 +405,7 @@ await test("missing report action uses Python repr for quotes and backslashes", 
       ["--ref", "task-1", "--report", "bad\x01.md"],
       box.paths,
     );
-    assertNativeRefusal(bad);
+    assert.equal(bad.status, "defer");
     writeFileSync(join(box.work, "café.md"), "STATUS: DONE\n");
     const args = ["--ref", "task-1", "--report", "café.md"];
     assert.equal(runLedgerCommand("handback", args, box.paths).status, "defer");
@@ -432,6 +432,16 @@ const reports: Array<[string, string | Buffer, string[], string?, string?]> = [
   ["non-ASCII url", "STATUS: DONE\nhttps://github.com/ñ/proj/pull/3\n", []],
   ["invalid assets.yaml", "STATUS: DONE\n", [], "- id: codex\n"],
   ["JSON adapter object", JSON.stringify({ result: `STATUS: DONE\n${delivery}` }), []],
+  [
+    "JSON adapter integer keys preserve input order",
+    '{"text":"STATUS: DONE","2":"STATUS: ESCALATE"}',
+    [],
+  ],
+  [
+    "JSON adapter constants preserve text and order",
+    '{"first":"STATUS: ESCALATE","n":NaN,"i":Infinity,"j":-Infinity,"0":"STATUS: DONE"}',
+    [],
+  ],
   ["JSON string", JSON.stringify("STATUS: DONE\nfoo"), []],
   ["JSON array", JSON.stringify(["STATUS: ESCALATE\nx"]), []],
   ["JSON key with head SHA", JSON.stringify({ "head abcdef1": 1 }), []],
@@ -455,11 +465,11 @@ for (const [name, report, flags, assets] of reports) {
           "receipt block",
           "present sidecar",
           "non-ASCII url",
+          "invalid assets.yaml",
         ].includes(name)
       )
         assert.equal(result.status, "defer");
-      else if (["not UTF-8", "huge", "invalid assets.yaml"].includes(name))
-        assertNativeRefusal(result);
+      else if (["not UTF-8", "huge"].includes(name)) assertNativeRefusal(result);
       else {
         const expected = spawnSync("python3", ["-I", orch, "handback", ...args], {
           cwd: box.work,

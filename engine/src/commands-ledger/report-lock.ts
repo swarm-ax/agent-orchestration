@@ -51,18 +51,18 @@ function checkRollupIndexSafety(ascii: string): void {
       digitRun = 0;
     } else if (ch === "[" || ch === "{") {
       depth += 1;
-      if (depth > 50) rejectInput("deeply nested rollup index needs Python");
+      if (depth > 50) deferFeature("deeply nested rollup index needs Python");
       digitRun = 0;
     } else if (ch === "]" || ch === "}") {
       depth = Math.max(0, depth - 1);
       digitRun = 0;
     } else if (ch >= "0" && ch <= "9") {
       digitRun += 1;
-      if (digitRun > 15) rejectInput("large integer in rollup index needs Python");
+      if (digitRun > 15) deferFeature("large integer in rollup index needs Python");
     } else {
       digitRun = 0;
       if (ascii.startsWith("NaN", i) || ascii.startsWith("Infinity", i))
-        rejectInput("non-standard JSON constant in rollup index needs Python");
+        deferFeature("non-standard JSON constant in rollup index needs Python");
     }
   }
 }
@@ -81,7 +81,7 @@ function readRollupSegment(fd: number): string {
     rejectInput("the ledger is not UTF-8");
   }
   for (let at = text.indexOf("\r"); at >= 0; at = text.indexOf("\r", at + 2)) {
-    if (text[at + 1] !== "\n") rejectInput("ledger has carriage returns");
+    if (text[at + 1] !== "\n") deferFeature("ledger has carriage returns");
   }
   return text;
 }
@@ -133,7 +133,7 @@ function rollupSegments(ledger: string): string[] | undefined {
     throw new LedgerReadError("unsupported ledger rollup index");
   const record = parsed as Record<string, unknown>;
   // Python evaluates `True == 1`; defer on non-integer `version` or `sources` value types if exotic.
-  if (typeof record.version === "boolean") rejectInput("rollup index version needs Python");
+  if (typeof record.version === "boolean") deferFeature("rollup index version needs Python");
   if (
     record.version !== 1 ||
     typeof record.through !== "string" ||

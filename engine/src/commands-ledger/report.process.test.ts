@@ -426,7 +426,7 @@ conn.execute("COMMIT")
 conn.close()
 `;
 
-await test("R2: host-id removed while waiting for SQLite write lock is refused without recreating it", async () => {
+await test("R2: host-id removed while waiting for SQLite write lock defers without recreating it", async () => {
   const box = sandbox();
   try {
     const state = join(box.dir, "state");
@@ -519,7 +519,7 @@ process.stdout.write(JSON.stringify(runLedgerMutation("report", process.argv.sli
     assert.equal(await tsDone, 0, tsErr);
     const jsonOut = tsOut.replace("PRE_LOCK\n", "");
     const actual = JSON.parse(jsonOut) as Run;
-    assertNativeRefusal(actual, jsonOut);
+    assert.deepEqual(actual, { status: "defer", reason: "host id needs Python" }, jsonOut);
 
     assert.equal(existsSync(hostIdFile), false, "must not recreate host-id");
     assert.equal(existsSync(`${hostIdFile}.lock`), false, "must not create host-id.lock");

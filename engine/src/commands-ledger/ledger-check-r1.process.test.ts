@@ -326,11 +326,7 @@ function check(args: string[], setup: Setup, answers: boolean, refuses = false):
 for (const [name, args, setup] of handled)
   await test(`ledger-check r1 answers: ${name}`, () => check(args, setup, true));
 for (const [name, args, setup] of deferred) {
-  const refuses = [
-    "F5 snapshot invalid UTF-8",
-    "F5 snapshot NaN constant",
-    "F5 snapshot owner_thread list",
-  ].includes(name);
+  const refuses = ["F5 snapshot invalid UTF-8", "F5 snapshot owner_thread list"].includes(name);
   await test(`ledger-check r1 ${refuses ? "refuses" : "defers"}: ${name}`, () =>
     check(args, setup, false, refuses));
 }

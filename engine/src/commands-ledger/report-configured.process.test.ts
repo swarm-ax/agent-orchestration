@@ -193,7 +193,7 @@ for (const [label, args] of [
 await test("ledger commands refuse unsafe inputs without Python or filesystem writes", () => {
   const box = makeConfiguredBox();
   try {
-    const broken = '{"event":"handback-receipt","ref":"item-1",\n';
+    const broken = Buffer.from([0xff, 0xfe, 0x0a]);
     writeFileSync(box.ledger, broken);
     writeFileSync(join(box.work, "bad.jsonl"), Buffer.from([0xff, 0xfe, 0x0a]));
     const env = { ...box.env, AO_ALLOW_PYTHON: "0" };
@@ -222,9 +222,56 @@ await test("ledger commands refuse unsafe inputs without Python or filesystem wr
       assert.equal(cli.status, 1, cli.stdout + cli.stderr);
       assert.equal(cli.stdout + cli.stderr, output);
       assert.deepEqual(snapshot(), before);
-      assert.equal(readFileSync(box.ledger, "utf8"), broken);
+      assert.deepEqual(readFileSync(box.ledger), broken);
     }
   } finally {
     rmSync(box.base, { recursive: true, force: true });
   }
 });
+
+for (const [name, assets] of [
+  [
+    "harness provider overrides",
+    "providers:\n  - id: codex\nharnesses:\n  t3:\n    providers:\n      codex: {effort_key: reasoning_effort}\n",
+  ],
+  ["index timeout", "preferences: {ledger: {index_timeout_ms: 7000}}\n"],
+  ["index retry minimum", "preferences: {ledger: {index_retry_min_us: 55}}\n"],
+  ["index retry maximum", "preferences: {ledger: {index_retry_max_us: 750}}\n"],
+  ["index rebuild attempts", "preferences: {ledger: {index_rebuild_attempts: 3}}\n"],
+  ["underscore rotation size", "preferences: {ledger: {rotate_bytes: 1_000_000}}\n"],
+] as const) {
+  await test(`valid ${name} keeps report and handback on the compatibility path`, () => {
+    const box = makeConfiguredBox();
+    try {
+      const assetsPath = join(box.home, "assets.yaml");
+      writeFileSync(assetsPath, assets);
+      const env = { ...box.env, T3CODE_THREAD_ID: "t-1" };
+      for (const [command, ...args] of [
+        report("ev-1", "ack"),
+        ["handback", "--ref", "item-1", "--query", "summary"],
+      ]) {
+        const result = runLedgerMutation(command ?? "", args, {
+          cwd: box.work,
+          assetsPath,
+          env,
+          skillVersion,
+        });
+        assert.equal(result.status, "defer", JSON.stringify(result));
+        assert.equal(readFileSync(box.ledger, "utf8"), recorded);
+        const py = spawnSync(orch.file, [...orch.lead, command ?? "", ...args], {
+          cwd: box.work,
+          env,
+          encoding: "utf8",
+          timeout: 10_000,
+        });
+        assert.equal(py.status, command === "report" ? 0 : 1, py.stdout + py.stderr);
+        assert.ok(
+          py.stdout.includes(command === "report" ? "action: none" : "submit a receipt"),
+          py.stdout + py.stderr,
+        );
+      }
+    } finally {
+      rmSync(box.base, { recursive: true, force: true });
+    }
+  });
+}

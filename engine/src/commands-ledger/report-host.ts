@@ -49,7 +49,7 @@ function readCheckoutPolicy(root: string): CheckoutPolicy {
     rejectInput("repository policy needs Python");
   // Python `_project_options` drops invalid (None) policy fields and ignores unrelated errors.
   const rawRepo = policy.fields.get("Repo-name");
-  if (rawRepo !== undefined && !isAscii(rawRepo)) rejectInput("non-ASCII Repo-name needs Python");
+  if (rawRepo !== undefined && !isAscii(rawRepo)) deferFeature("non-ASCII Repo-name needs Python");
   const rawLang = policy.fields.get("Owner-language");
   const rawAcks = policy.fields.get("Report-acks");
   return {
@@ -67,7 +67,7 @@ function repoKey(raw: string): string {
   let end = s.length;
   while (end > 0 && (s[end - 1] === "/" || s[end - 1] === "\\")) end -= 1;
   const trimmed = s.slice(0, end);
-  if (trimmed.includes("\\")) rejectInput("backslash repository path needs Python");
+  if (trimmed.includes("\\")) deferFeature("backslash repository path needs Python");
   const normalized = posix.normalize(trimmed);
   const last = normalized.split("/").at(-1) ?? "";
   return last === "" ? "unknown" : last;
@@ -87,15 +87,15 @@ function hasDotSegment(path: string): boolean {
 
 function checkUrlAuthority(scheme: string, rest: string): string {
   if (scheme === "file") {
-    if (!rest.startsWith("/") || rest.startsWith("//")) rejectInput("remote origin needs Python");
+    if (!rest.startsWith("/") || rest.startsWith("//")) deferFeature("remote origin needs Python");
     const drive = rest.charCodeAt(1);
     if (
       (rest[2] === ":" || rest[2] === "|") &&
       ((drive >= 65 && drive <= 90) || (drive >= 97 && drive <= 122))
     )
-      rejectInput("remote origin needs Python");
+      deferFeature("remote origin needs Python");
   } else if (rest.startsWith("/")) {
-    rejectInput("remote origin needs Python");
+    deferFeature("remote origin needs Python");
   }
   const stops = [rest.indexOf("/"), rest.indexOf("?"), rest.indexOf("#")].filter((i) => i >= 0);
   const stop = stops.length > 0 ? Math.min(...stops) : -1;
@@ -105,28 +105,28 @@ function checkUrlAuthority(scheme: string, rest: string): string {
 function urlOriginPath(raw: string, schemeAt: number): string {
   const lower = raw.toLowerCase();
   if (raw.includes("\\") || lower.includes("%2f") || lower.includes("%2e") || lower.includes("%5c"))
-    rejectInput("remote origin needs Python");
+    deferFeature("remote origin needs Python");
   const afterAuth = checkUrlAuthority(
     raw.slice(0, schemeAt).toLowerCase(),
     raw.slice(schemeAt + 3),
   );
   const queryStops = [afterAuth.indexOf("?"), afterAuth.indexOf("#")].filter((i) => i >= 0);
   const rawPath = queryStops.length > 0 ? afterAuth.slice(0, Math.min(...queryStops)) : afterAuth;
-  if (rawPath.includes("//") || hasDotSegment(rawPath)) rejectInput("remote origin needs Python");
+  if (rawPath.includes("//") || hasDotSegment(rawPath)) deferFeature("remote origin needs Python");
   let path: string;
   try {
     path = new URL(raw).pathname;
   } catch {
-    rejectInput("remote origin needs Python");
+    deferFeature("remote origin needs Python");
   }
-  if (path.includes("//") || hasDotSegment(path)) rejectInput("remote origin needs Python");
+  if (path.includes("//") || hasDotSegment(path)) deferFeature("remote origin needs Python");
   return path;
 }
 
 /** Python `_log_repo` remote origin path extraction (`urlsplit.path` or scp-like strip). */
 function parseOriginPath(raw: string): string {
   if (!isAscii(raw)) deferFeature("non-ASCII remote origin needs Python");
-  if (hasControlChar(raw)) rejectInput("remote origin needs Python");
+  if (hasControlChar(raw)) deferFeature("remote origin needs Python");
   const schemeAt = raw.indexOf("://");
   const path = schemeAt >= 0 ? urlOriginPath(raw, schemeAt) : raw.replace(SCP_PREFIX, "");
   if (!path.includes("%")) return path;
@@ -134,10 +134,10 @@ function parseOriginPath(raw: string): string {
   try {
     decoded = decodeURIComponent(path);
   } catch {
-    rejectInput("remote origin escape needs Python");
+    deferFeature("remote origin escape needs Python");
   }
   if (!isAscii(decoded)) deferFeature("non-ASCII remote origin needs Python");
-  if (schemeAt >= 0 && hasDotSegment(decoded)) rejectInput("remote origin needs Python");
+  if (schemeAt >= 0 && hasDotSegment(decoded)) deferFeature("remote origin needs Python");
   return decoded;
 }
 

@@ -332,7 +332,7 @@ await test("O10 R1: origin URL parsing supports IPv6 and preserves non-ASCII com
   for (const origin of urlDeferred) {
     withFixture({ origin, workName: "work" }, (box) => {
       const actual = runNative(box, ["--event", "ev1", "--kind", "ack"]);
-      assertNativeRefusal(actual, `${JSON.stringify(origin)}: ${JSON.stringify(actual)}`);
+      assert.equal(actual.status, "defer", JSON.stringify(origin));
       assert.equal(existsSync(box.ledger), false, JSON.stringify(origin));
       assert.equal(existsSync(`${box.ledger}.reports.lock`), false, JSON.stringify(origin));
     });
@@ -450,7 +450,7 @@ await test("O10 R4: duplicate scan stops immediately before later segments or ma
   );
 });
 
-await test("O10 R5: rollup symlink, invalid UTF-8, and bare CR are refused before writing", () => {
+await test("O10 R5: rollup symlink and invalid UTF-8 are refused, bare CR defers before writing", () => {
   const index = JSON.stringify({ version: 1, through: "0000000000000002", sources: {} });
   // Relative symlink to regular file.
   withFixture(
@@ -586,14 +586,13 @@ await test("O10 R5: rollup symlink, invalid UTF-8, and bare CR are refused befor
     },
     (box) => {
       const actual = runNative(box, ["--event", "ev1", "--kind", "ack"]);
-      assertNativeRefusal(actual, JSON.stringify(actual));
-      assert.ok(assertNativeRefusal(actual).includes("ledger has carriage returns"));
+      assert.deepEqual(actual, { status: "defer", reason: "ledger has carriage returns" });
       assert.equal(existsSync(`${box.ledger}.reports.lock`), false);
     },
   );
 });
 
-await test("O10 R6: rollup index enforces ASCII-only and refuses a boolean version", () => {
+await test("O10 R6: rollup index enforces ASCII-only and defers on a boolean version", () => {
   // Non-ASCII UTF-8 byte in index -> exit 1 restore ledger access.
   withFixture(
     {
@@ -628,8 +627,7 @@ await test("O10 R6: rollup index enforces ASCII-only and refuses a boolean versi
     },
     (box) => {
       const actual = runNative(box, ["--event", "ev1", "--kind", "ack"]);
-      assertNativeRefusal(actual, JSON.stringify(actual));
-      assert.ok(assertNativeRefusal(actual).includes("rollup index version is unsupported"));
+      assert.deepEqual(actual, { status: "defer", reason: "rollup index version needs Python" });
       assert.equal(existsSync(`${box.ledger}.reports.lock`), false);
     },
   );
@@ -685,7 +683,7 @@ await test("O10 R6: rollup index enforces ASCII-only and refuses a boolean versi
       },
       (box) => {
         const actual = runNative(box, ["--event", "ev1", "--kind", "ack"]);
-        assertNativeRefusal(actual, `${label}: ${JSON.stringify(actual)}`);
+        assert.equal(actual.status, "defer", label);
         assert.equal(existsSync(`${box.ledger}.reports.lock`), false, label);
       },
     );
@@ -1143,7 +1141,8 @@ if (process.env.AO_ALLOW_PYTHON !== "0") {
       withFixture(opts, (box) => {
         const before = readdirSync(box.home).sort();
         const tsRes = runNative(box, args);
-        assertNativeRefusal(tsRes, `${label}: ${JSON.stringify(tsRes)}`);
+        if (label.startsWith("R1 ")) assert.equal(tsRes.status, "defer", label);
+        else assertNativeRefusal(tsRes, `${label}: ${JSON.stringify(tsRes)}`);
         assert.deepEqual(readdirSync(box.home).sort(), before, `${label}: no file written`);
         const pyRes = runPython(box, args);
         assert.equal(pyRes.status, 0, `${label}: ${pyRes.stdout}${pyRes.stderr}`);

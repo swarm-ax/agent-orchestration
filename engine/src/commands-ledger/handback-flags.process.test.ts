@@ -124,7 +124,7 @@ void test("handback repeated --query and --run-id use last value (parity with or
   );
 });
 
-void test("handback refuses an invalid earlier repeated flag", (t) => {
+void test("handback checks earlier repeated values before accepting the last one", (t) => {
   const box = sandbox(t);
   const cases = [
     ["--ref", "item-1", "--query", "bogus", "--query", "summary"],
@@ -133,7 +133,12 @@ void test("handback refuses an invalid earlier repeated flag", (t) => {
   ];
   for (const args of cases) {
     const actual = runLedgerCommand("handback", args, box.paths);
-    assertNativeRefusal(actual, `${args.join(" ")}: expected defer, got ${JSON.stringify(actual)}`);
+    if (args.includes("bogus"))
+      assertNativeRefusal(
+        actual,
+        `${args.join(" ")}: expected defer, got ${JSON.stringify(actual)}`,
+      );
+    else assert.equal(actual.status, "defer");
   }
 });
 
@@ -330,14 +335,11 @@ void test("handback still defers when flags alter resolution, ledger, or intake"
   for (const args of cases) {
     const actual = runLedgerCommand("handback", args, box.paths);
     const expandedAssets = args.at(-1) === "~/assets.yaml";
-    const pathRefusal =
-      args.includes("~/repo") || (args.includes("--repo-dir") && args.includes("a/../b"));
     if (expandedAssets) {
       assert.equal(actual.status, "handled");
       assert.equal(actual.exitCode, 1);
       assert.ok(actual.stdout.includes("a readable report"));
-    } else if (pathRefusal) assertNativeRefusal(actual);
-    else assert.equal(actual.status, "defer", JSON.stringify(actual));
+    } else assert.equal(actual.status, "defer", JSON.stringify(actual));
   }
 });
 

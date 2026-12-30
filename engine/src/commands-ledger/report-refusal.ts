@@ -1,8 +1,8 @@
-import { Deferral, guarded, handled } from "../commands/shared/result.ts";
+import { guarded, handled } from "../commands/shared/result.ts";
 import { writeGuard } from "../slice-router/wrote.ts";
 import { refuse, type LedgerCommandResult } from "./types.ts";
 
-export { finish } from "../commands/shared/result.ts";
+export { deferNow as defer, finish } from "../commands/shared/result.ts";
 export { handled, refuse, type LedgerCommandResult, type LedgerEnv } from "./types.ts";
 
 const ACTIONS = {
@@ -15,31 +15,28 @@ const ACTIONS = {
     "check the event ID, checkout and ledger access, then rerun report --help for supported options",
 };
 
-// Shared readers also guard valid settings and records that only the compatibility path reads.
-const COMPATIBILITY = new Set([
-  "--now needs argparse",
-  "alias repo key needs Python",
-  "daily thresholds need Python",
-  "harness overlays need Python",
-  "harness preferences need Python",
-  "label truncation needs Python",
-  "large receipt TTL needs Python",
-  "ledger needs rotation",
-  "ledger path needs Python",
-  "ledger.layout needs Python",
-  "ledger.rotate_bytes needs Python",
-  "non-ASCII printable",
-  "non-ASCII signal",
-  "plans or ledger present",
-  "provider validation may warn",
-  "receipt TTL needs Python",
-  "repository name needs Python",
-  "rotated ledger segments",
-  "row stamp needs Python",
-  "snapshot plan label",
-  "snapshot repo needs Python",
-  "split or ordered ledger",
-  "time zone needs Python",
+// Only these shared diagnostics establish a native rejection in the four ledger commands.
+const REFUSALS = new Set([
+  "Python names an unsafe lock sidecar",
+  "assets directory unreadable",
+  "file is a ledger database",
+  "invalid choice",
+  "ledger lock is damaged or busy",
+  "ledger lock is unusable or busy",
+  "ledger lock needs Python",
+  "ledger path is not a plain file",
+  "ledger path is not a regular file",
+  "ledger path is not writable",
+  "ledger row needs Python",
+  "ledger segment is not a plain file",
+  "ledger unreadable",
+  "lock is not a regular file",
+  "lock is unusable or busy",
+  "lone surrogate",
+  "non-UTF-8 snapshot name",
+  "snapshot encoding",
+  "snapshot owner_thread",
+  "the ledger is not UTF-8",
 ]);
 
 class LedgerInputError extends Error {
@@ -51,15 +48,8 @@ class LedgerInputError extends Error {
   }
 }
 
-class LedgerFeatureGap extends Deferral {}
-
 export function rejectInput(message: string, action?: string): never {
   throw new LedgerInputError(message, action);
-}
-
-/** Compatibility for complete command forms whose semantics are still implemented by Python. */
-export function defer(message: string): never {
-  throw new LedgerFeatureGap(message);
 }
 
 export function answerLedger(
@@ -67,8 +57,9 @@ export function answerLedger(
   argv: readonly string[],
   run: () => LedgerCommandResult,
 ): LedgerCommandResult {
-  const before = writeGuard([command]);
-  const caught: { featureGap: boolean; refusal?: LedgerInputError } = { featureGap: false };
+  const invocation = [command, ...argv];
+  const before = writeGuard(invocation);
+  const caught: { refusal?: LedgerInputError } = {};
   const result = guarded(() => {
     try {
       return run();
@@ -77,23 +68,14 @@ export function answerLedger(
         caught.refusal = error;
         return handled(1, []);
       }
-      caught.featureGap = error instanceof LedgerFeatureGap;
       throw error;
     }
-  }, "the ledger operation could not be completed");
-  const { refusal, featureGap } = caught;
+  });
+  const { refusal } = caught;
   if (result.status !== "defer" && refusal === undefined) return result;
-  const blocked = writeGuard([command, ...argv]);
+  const blocked = writeGuard(invocation);
   if (blocked !== undefined && blocked !== before) return handled(1, [], blocked);
-  if (result.status === "defer") {
-    const keyed =
-      result.reason === "flag needs argparse" &&
-      argv.some((arg) => arg === "--idempotency-key" || arg.startsWith("--idempotency-key="));
-    const unicodeArg =
-      (result.reason === "flag value needs argparse" || result.reason === "non-ASCII argument") &&
-      argv.some((arg) => Array.from(arg).some((char) => char.charCodeAt(0) > 0x9f));
-    if (featureGap || keyed || unicodeArg || COMPATIBILITY.has(result.reason)) return result;
-  }
+  if (result.status === "defer" && !REFUSALS.has(result.reason)) return result;
   const message = refusal?.message ?? (result.status === "defer" ? result.reason : command);
   const reason = message
     .replaceAll("\r", " ")

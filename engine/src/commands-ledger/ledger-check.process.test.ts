@@ -379,8 +379,6 @@ const nativeRefusals = new Set([
   "a lock with WAL files",
   "torn line",
   "byte order mark",
-  "bare CR",
-  "huge integer",
   "invalid UTF-8",
   "linked ledger",
 ]);

@@ -8,7 +8,7 @@ import { handbackReceiptLines } from "./handback-projection.ts";
 import { plainRef } from "./history.ts";
 import { configuredLedgerAssets } from "./report-host.ts";
 import {
-  rejectInput,
+  defer as deferFeature,
   handled,
   refuse,
   type LedgerCommandResult,
@@ -63,8 +63,7 @@ function pointer(value: unknown): Query["pointer"] | undefined {
     typeof item.mode !== "string"
   )
     return undefined;
-  if (Object.keys(value as Row).length !== 3)
-    rejectInput("receipt pointer has unexpected fields", RESTORE);
+  if (Object.keys(value as Row).length !== 3) deferFeature("receipt pointer has unexpected fields");
   return { path: item.path, mode: item.mode, sha256: item.sha256 };
 }
 
@@ -82,7 +81,7 @@ function summary(
     return refuse(RESTORE);
   const observed = row.observed;
   if (observed !== undefined && observed !== null && typeof observed !== "string")
-    rejectInput("handback observation needs Python");
+    deferFeature("handback observation needs Python");
   try {
     const result = queryReceipt({
       mode: input.mode,
@@ -112,7 +111,7 @@ export function handbackQuery(
     return refuse(MISSING);
   }
   if (climbs(env.assetsPath) || env.assetsPath.endsWith("/"))
-    rejectInput("assets path needs Python");
+    deferFeature("assets path needs Python");
   const assets = configuredLedgerAssets(env, vars);
   const useIndex =
     vars.AO_LEDGER_INDEX !== "0" && preference(assets.assets, "ledger.index") !== false;

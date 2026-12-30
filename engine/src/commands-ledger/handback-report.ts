@@ -5,16 +5,15 @@
 import { resolve } from "node:path";
 
 import { landingRemoteRepo } from "../commands/landing/forge/remotes.ts";
-import { readBounded, textOf } from "../commands/ops/files.ts";
 import { runKey } from "../commands/shared/run-id.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
 import { splitLines, strip } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { checkoutRoot, expandUser, gitAnswer } from "./checkout.ts";
+import { checkoutRoot, gitAnswer } from "./checkout.ts";
 import { handbackIntake, pyRepr } from "./handback-intake.ts";
+import { readReportTexts, stripBom } from "./handback-report-json.ts";
 import {
   defer as deferFeature,
-  rejectInput,
   handled,
   type LedgerCommandResult,
   type LedgerEnv,
@@ -22,7 +21,6 @@ import {
 
 export { pyRepr };
 
-const REPORT_BYTES = 16 * 1024 * 1024;
 const STATUS = pythonRegex(String.raw`^STATUS: (DONE|BLOCKED|INCOMPLETE|ESCALATE)(?:\s+.*)?\Z`);
 const PR = String.raw`(?P<url>https?://(?P<repo>[^\s<>/?#]{1,255}/[^\s<>:?#]{1,1024}?)/(?:-/)?(?:pull|pulls|merge_requests|pull-requests|pullrequest)/[1-9][0-9]{0,18}(?![\w-]))`;
 const HEAD = String.raw`(?<![\w-])head(?:[ \t]+|:[ \t]*)`;
@@ -53,43 +51,6 @@ export type ReportRequest = {
   /** Checkout `Repo-name` / `origin` fallback when remotes do not match. */
   fallbackRepo: (root: string) => string;
 };
-
-function readReport(env: LedgerEnv, path: string): string {
-  const expanded = expandUser(path, env.env?.HOME);
-  if (expanded === undefined)
-    rejectInput("cannot expand the report path", "pass an absolute path to --report");
-  const text = textOf(readBounded(resolve(env.cwd, expanded), REPORT_BYTES), REPORT_BYTES);
-  if (text === undefined)
-    rejectInput(
-      "report is unreadable, too large, or not valid UTF-8",
-      "pass a readable UTF-8 report of at most 16 MiB with --report",
-    );
-  return text.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
-}
-
-const stripBom = (text: string): string => (text.startsWith("\uFEFF") ? text.slice(1) : text);
-
-/** Adapter reports can carry text in nested JSON values. Keys are never delivery evidence. */
-function reportTexts(raw: string): string[] {
-  const text = stripBom(raw);
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    return [text];
-  }
-  const texts: string[] = [];
-  const pending = [parsed];
-  while (pending.length > 0) {
-    const value = pending.pop();
-    if (typeof value === "string") texts.push(value);
-    else if (typeof value === "object" && value !== null) {
-      const nested = Object.values(value);
-      for (let i = nested.length - 1; i >= 0; i--) pending.push(nested[i]);
-    }
-  }
-  return texts;
-}
 
 function declaredStatus(texts: string[]): { declared: string; line: number } {
   for (const text of texts) {
@@ -225,7 +186,7 @@ function maybeIntake(
 }
 
 export function handbackReport(env: LedgerEnv, request: ReportRequest): LedgerCommandResult {
-  const texts = reportTexts(readReport(env, request.report));
+  const texts = readReportTexts(env, request.report);
   const { declared, line } = declaredStatus(texts);
   const found = scan(texts.join("\n"));
   const intake = maybeIntake(env, request, texts, found, declared, line);

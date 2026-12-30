@@ -140,5 +140,8 @@ function check(setup: Setup, answers: boolean, refuses = false): void {
 
 for (const [name, setup] of handled)
   await test(`ledger-check r3 answers: ${name}`, () => check(setup, true));
-for (const [name, setup] of deferred)
-  await test(`ledger-check r3 refuses: ${name}`, () => check(setup, false, true));
+for (const [name, setup] of deferred) {
+  const refuses = name.startsWith("F3");
+  await test(`ledger-check r3 ${refuses ? "refuses" : "defers"}: ${name}`, () =>
+    check(setup, false, refuses));
+}

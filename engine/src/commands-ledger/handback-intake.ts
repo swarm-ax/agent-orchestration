@@ -130,7 +130,7 @@ function validateIntakeEnv(
   const vars = env.env;
   if (vars === undefined || env.skillVersion === undefined)
     rejectInput("receipt intake needs environment and skill version");
-  if (vars.TZ !== process.env.TZ) rejectInput("TZ differs from process TZ");
+  if (vars.TZ !== process.env.TZ) deferFeature("TZ differs from process TZ");
   if (request.runId !== "" || request.expectPr || request.designBlock)
     deferFeature("receipt intake flags need Python");
   return { vars, skillVersion: env.skillVersion };
@@ -146,7 +146,7 @@ export function handbackIntake(
   const { vars, skillVersion } = validateIntakeEnv(env, request);
   const { assets, root, repo, ledger } = prepareIntakeContext(env, vars);
   const reportPath = expandUser(request.report, env.env?.HOME);
-  if (reportPath === undefined) rejectInput("cannot expand the report path");
+  if (reportPath === undefined) deferFeature("cannot expand the report path");
   const report = readSmallFile(resolve(env.cwd, reportPath), "report");
   const sidecar = loadSidecar(env, request.receipt);
   if (sidecar === "missing")

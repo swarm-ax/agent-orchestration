@@ -125,9 +125,9 @@ const cases: Case[] = [
   c("needs event and kind", ["report"]),
   c("needs kind", ["report", "--event", "e"]),
   c("needs event", ["report", "--kind", "update"]),
-  c("records", ["report", "--event", "e", "--kind", "update", "--repo-dir", "."], nativeRefusal),
+  c("records", ["report", "--event", "e", "--kind", "update", "--repo-dir", "."], later),
   c("bad kind has a hint", ["report", "--event", "e", "--kind", "updat"], nativeRefusal),
-  c("needs event with an unknown flag", ["report", "--kind", "ack", "--oops"], nativeRefusal),
+  c("needs event with an unknown flag", ["report", "--kind", "ack", "--oops"], later),
   // handback
   c("needs ref", ["handback"]),
   c("needs ref beside query", ["handback", "--query", "errors"]),
@@ -214,7 +214,12 @@ const unusable: Array<[string, string[], Partial<Case>]> = [
 ];
 for (const [what, args, extra] of unusable) {
   const expected =
-    args[0] === "history" || args[0] === "log" || what === "dangling plans" ? later : nativeRefusal;
+    args[0] === "history" ||
+    args[0] === "log" ||
+    what === "dangling plans" ||
+    what === "assets directory is a file"
+      ? later
+      : nativeRefusal;
   cases.push(c(what, args, { ...extra, ...expected }));
 }
 
