@@ -134,7 +134,7 @@ export function entryCheck(
     defer("review-only forge ref differs from origin");
   // Use the forge spelling for identity filters even when the policy ref is a fallback label.
   const sp = raw === undefined ? p : Object.assign({}, p, { ref: raw });
-  const lookup = flat === null || flat === ref ? p : { ...p, ref: flat };
+  const lookup = flat === null || flat === ref ? p : Object.assign({}, p, { ref: flat });
   const num = ld.prNum(ld.parseForgeItem(lookup.ref)?.itemId ?? lookup.ref);
   const advice = cl === true && ld.parseForgeItem(lookup.ref) !== undefined;
   const links = issues.length ? issues : a["_linked_issues"];
