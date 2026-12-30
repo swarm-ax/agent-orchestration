@@ -278,6 +278,21 @@ const cases: Case[] = [
       ),
     },
   }),
+  ready("invalid pause json", ["--json"], {
+    files: {
+      "p.md": plan([row("a", "A")], ["Owner thread: t-1", '<!-- orch:paused {"x": "hold"} -->']),
+    },
+  }),
+  ready("legacy empty first cell json", ["--json"], {
+    files: {
+      "p.md": plan(
+        ["|  | pending | no |"],
+        ["Owner thread: t-1"],
+        "| First | State | Needs owner |",
+        "| --- | --- | --- |",
+      ),
+    },
+  }),
   ready("--full defers", ["--full"], { defers: true }),
   ready("--skip defers", ["--skip", "a"], { defers: true }),
   ready("repeated --json is idempotent", ["--json", "--json"]),

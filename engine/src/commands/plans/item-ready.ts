@@ -63,13 +63,25 @@ export function readQueue(
   if (file.span === undefined || isClosed(file))
     return refuse("use an open plan with a Current state section", flags.has("--json"));
   const layout = itemsLayout(file, true);
-  return { path, file, flags, host, ...projectQueue(file, layout, host, openRequests(path)) };
+  return {
+    path,
+    file,
+    flags,
+    host,
+    ...projectQueue(file, layout, host, openRequests(path), flags.has("--json")),
+  };
 }
 
-function projectQueue(file: Plan, layout: Layout | undefined, host: ReadHost, requests: Request[]) {
+function projectQueue(
+  file: Plan,
+  layout: Layout | undefined,
+  host: ReadHost,
+  requests: Request[],
+  json = false,
+) {
   const rows = layout === undefined ? [] : graphRows(layout);
   project(rows, host.folded);
-  const { records: paused } = readRecords(file);
+  const { records: paused } = readRecords(file, json);
   const matchPause = pauseMatcher(file, layout, paused);
   const heldIds = new Set(rows.filter((r) => matchPause(r.id) !== undefined).map((r) => r.id));
   const closed = new Set(

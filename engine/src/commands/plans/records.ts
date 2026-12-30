@@ -111,7 +111,10 @@ export function pauseLayout(plan: Plan): Layout | undefined {
  * `orch_pause._records`: the one `<!-- orch:paused {...} -->` line inside Current state. A broken
  * record makes the oracle raise, so it defers here; a legal one is read into an ordered map.
  */
-export function readRecords(plan: Plan): { index: number | undefined; records: Records } {
+export function readRecords(
+  plan: Plan,
+  json = false,
+): { index: number | undefined; records: Records } {
   const [start, end] = plan.span ?? [0, 0];
   const found: Array<[number, string]> = [];
   for (let at = start + 1; at < end; at++) {
@@ -120,13 +123,13 @@ export function readRecords(plan: Plan): { index: number | undefined; records: R
   }
   const first = found[0];
   if (first === undefined) return { index: undefined, records: new Map() };
-  if (found.length > 1 || !first[1].endsWith(END)) return invalidPause(plan.path);
+  if (found.length > 1 || !first[1].endsWith(END)) return invalidPause(plan.path, json);
   const parsed = parseRecordJson(first[1].slice(MARKER.length, first[1].length - END.length));
-  if (!isPlainObject(parsed)) return invalidPause(plan.path);
+  if (!isPlainObject(parsed)) return invalidPause(plan.path, json);
   const records: Records = new Map();
   for (const [key, reason] of Object.entries(parsed)) {
     const scoped = key === "plan" || key.startsWith("item ") || key.startsWith("ref ");
-    if (!scoped || typeof reason !== "string") return invalidPause(plan.path);
+    if (!scoped || typeof reason !== "string") return invalidPause(plan.path, json);
     pyPrintable(key); // A JSON escape can name text absent from the plan bytes.
     records.set(key, reason);
   }

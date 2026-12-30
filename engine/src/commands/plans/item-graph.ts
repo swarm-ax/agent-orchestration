@@ -26,7 +26,7 @@ export function graphRows(layout: Layout): GraphRow[] {
     ];
     return {
       id: row.id,
-      title: what || item || row.id,
+      title: what || (row.legacyLabel ?? (item || row.id)),
       state: row.state,
       owner: row.wide ? row.owner : "",
       after: m.afterIds(m.cellOf(row, layout.columns, "after")),

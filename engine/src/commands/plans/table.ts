@@ -301,7 +301,7 @@ function migratedCells(
   parts[columns.get("id") ?? -1] = row.id;
   if (!layout.columns.has("item")) {
     const what = unescape(row.cells[layout.columns.get("what") ?? -1] ?? "");
-    const title = what !== "" ? what : (row.legacyLabel ?? row.id) || row.id;
+    const title = what !== "" ? what : (row.legacyLabel ?? row.id);
     parts[columns.get("item") ?? -1] = escape(title);
   }
   return parts;
