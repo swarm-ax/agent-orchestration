@@ -15,7 +15,9 @@ import {
   numberedHold,
 } from "./select-numbered.ts";
 import * as subject from "./select-subject.ts";
-import { deferNow, type RoutingEnv, type SelectContext } from "./types.ts";
+import { deferNow, finish, handled, type RoutingEnv, type SelectContext } from "./types.ts";
+
+class InvalidCapPolicy extends Error {}
 
 export type HeldCall = {
   context?: SelectContext;
@@ -206,7 +208,7 @@ function capHold(
   if (openFinalSlot(range, trackedImplementer, hasFinal, caps)) return undefined;
   if (decision !== undefined) return savedCapAction(actionArgs, decision, repo, checkout);
   if (!reached && range?.final !== true) return undefined;
-  if (!ON_CAP.has(options.on_cap)) deferNow("on_cap needs Python");
+  if (!ON_CAP.has(options.on_cap)) throw new InvalidCapPolicy();
   const canonical = rounds.at(-1)?.get("ref") ?? ref;
   return capAction(actionArgs, canonical, repo, { on_cap: options.on_cap }, checkout);
 }
@@ -393,6 +395,13 @@ export function selectHold(
   try {
     return held(call, host, env, at ?? heldItem(call, host, env), correction);
   } catch (error) {
+    if (error instanceof InvalidCapPolicy)
+      return finish(
+        handled(1, [
+          "error: unsupported review on_cap policy",
+          "action: set review.on_cap to final-review, close-and-redesign, or ask and rerun select",
+        ]),
+      );
     return deferNow(error instanceof Error ? error.message : "the holds need Python");
   }
 }

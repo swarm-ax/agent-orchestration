@@ -448,12 +448,6 @@ const deferred: readonly Defer[] = [
     reason: "a local plan may move its rounds here",
   },
   {
-    name: "an unknown on_cap",
-    rows: atCap("cut-a"),
-    review: new Map([["on_cap", "later"]]),
-    reason: "on_cap needs Python",
-  },
-  {
     name: "a --repo-dir below the checkout root",
     call: { repoDir: "pkg" },
     reason: "a --repo-dir below the checkout root needs Python",
@@ -483,6 +477,26 @@ for (const spec of deferred)
       rmSync(box.root, { recursive: true, force: true });
     }
   });
+
+await test("selectHold refuses an unknown on_cap without writing", () => {
+  const box = sandbox({ name: "unknown on_cap", rows: atCap("cut-a") });
+  try {
+    const ledger = join(box.root, "home/ledger.jsonl");
+    const before = readFileSync(ledger, "utf8");
+    const { result } = engine(box, { ref: "cut-a" }, new Map([["on_cap", "later"]]));
+    assert.deepEqual(result, {
+      kind: "handled",
+      exitCode: 1,
+      stdout:
+        "error: unsupported review on_cap policy\n" +
+        "action: set review.on_cap to final-review, close-and-redesign, or ask and rerun select\n",
+      stderr: "",
+    });
+    assert.equal(readFileSync(ledger, "utf8"), before);
+  } finally {
+    rmSync(box.root, { recursive: true, force: true });
+  }
+});
 
 // The host read the ledger once; the hold is decided from those rows.
 await test("selectHold reads no ledger of its own", () => {
