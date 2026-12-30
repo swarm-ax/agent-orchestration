@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { guarded, handled } from "../shared/result.ts";
+import { finish, guarded, handled } from "../shared/result.ts";
 import { parseExhaustArgs } from "./exhaust-args.ts";
 import { validateSelection } from "./exhaust-assets.ts";
-import { setIndividualLock, type FvMap } from "./exhaust-model.ts";
+import { setIndividualLock, withSelection, type FvMap } from "./exhaust-model.ts";
 import { parseReset } from "./exhaust-reset.ts";
 
 const decide = (fn: () => void) =>
@@ -115,4 +115,11 @@ void test("F5: Python-falsy exhausted_models is empty; truthy non-maps refuse", 
 void test("F6: duplicate switches stay native", () => {
   for (const flag of ["--self", "--ui", "--full"])
     assert.equal(parseExhaustArgs(["p", "m", flag, flag]).vals.get(flag), "true", flag);
+});
+
+void test("selection preserves a finished result", () => {
+  const result = decide(() => {
+    withSelection(() => finish(handled(1, ["decided"])));
+  });
+  assert.deepEqual(result, handled(1, ["decided"]));
 });

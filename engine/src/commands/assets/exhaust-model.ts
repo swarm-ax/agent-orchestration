@@ -16,7 +16,7 @@ import {
   type CatalogModel,
 } from "../../reviewer-selection/entry.ts";
 import { skillFile } from "../../skill-dir.ts";
-import { deferNow } from "../shared/result.ts";
+import { deferNow, isFinished } from "../shared/result.ts";
 import * as R from "./exhaust-reset.ts";
 import * as P from "./provider-edit.ts";
 
@@ -37,6 +37,7 @@ export function withSelection<T>(run: () => T, cwd?: string): T {
     if (cwd !== undefined) requireReadablePolicy(cwd);
     return run();
   } catch (error) {
+    if (isFinished(error)) throw error;
     if (error instanceof Defer) deferNow(error.message);
     const result = guarded(() => {
       throw error;
