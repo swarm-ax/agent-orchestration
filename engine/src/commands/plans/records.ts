@@ -129,6 +129,7 @@ export function readRecords(plan: Plan): { index: number | undefined; records: R
   for (const [key, reason] of Object.entries(parsed)) {
     const scoped = key === "plan" || key.startsWith("item ") || key.startsWith("ref ");
     if (!scoped || typeof reason !== "string") return invalidPause(plan.path);
+    pyPrintable(key); // A JSON escape can name text absent from the plan bytes.
     records.set(key, reason);
   }
   return { index: first[0], records };

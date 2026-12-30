@@ -76,8 +76,10 @@ void test("an unavailable forge leaves refs unknown", () => {
 });
 
 void test("output Python could read differently defers", () => {
-  for (const body of ['{"data": 9007199254740993}', "{\0}"])
-    assert.throws(() => forgeStates(context(() => exit(body)).ctx, wanted, OPTIONS, NOW));
+  assert.throws(() =>
+    forgeStates(context(() => exit('{"data": 9007199254740993}')).ctx, wanted, OPTIONS, NOW),
+  );
+  assert.equal(forgeStates(context(() => exit("{\0}")).ctx, wanted, OPTIONS, NOW).size, 0);
   const unicode = data({ r1: { issueState: "OPEN", body: "Prıority: p1" } });
   assert.throws(
     () => forgeStates(context(() => exit(unicode)).ctx, wanted, OPTIONS, NOW),

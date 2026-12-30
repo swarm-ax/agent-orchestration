@@ -254,12 +254,11 @@ const cases: Case[] = [
   check("missing plan with a long path under home", [`${HOME}/${"d".repeat(130)}/p.md`]),
   check("missing plan with a 120-character path", [`${HOME}/${"d".repeat(113)}/p.md`]),
   check("plan under the home folder", [`${HOME}/p.md`], { home: { "p.md": good } }),
-  check("plan is a directory", ["adir"], { files: { "adir/x": "" }, defers: true }),
+  check("plan is a directory", ["adir"], { files: { "adir/x": "" } }),
   check("dangling symlink", ["link.md"], {
     links: { "../work/link.md": "no-such-target" },
-    defers: true,
   }),
-  check("not a directory", ["file.md/p.md"], { files: { "file.md": "x" }, defers: true }),
+  check("not a directory", ["file.md/p.md"], { files: { "file.md": "x" } }),
   check("trailing slash", ["p.md/"], { files: { "p.md": good }, defers: true }),
   check("non-ASCII headings, sizes and names", ["p.md", "--max-kb", "1"], {
     files: {
@@ -350,8 +349,9 @@ const cases: Case[] = [
     defers: true,
   }),
   check("negative bound", ["p.md", "--max-lines", "-1"], { files: { "p.md": good }, defers: true }),
+  check("underscored bound", ["p.md", "--max-kb", "1_0"], { files: { "p.md": good } }),
   check("text bound", ["p.md", "--max-kb", "abc"], { files: { "p.md": good }, defers: true }),
-  check("signed bound", ["p.md", "--max-kb", "+5"], { files: { "p.md": good }, defers: true }),
+  check("signed bound", ["p.md", "--max-kb", "+5"], { files: { "p.md": good } }),
   check("repeated flag", ["p.md", "--full", "--full"], { files: { "p.md": good }, defers: true }),
 
   sandbox("close without a note", "plan", ["close", "q"]),
