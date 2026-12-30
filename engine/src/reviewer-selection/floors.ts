@@ -66,7 +66,7 @@ export function tierFloors(assets: YamlMap): Map<string, YamlValue> {
       "tier_floors is not a mapping",
       "map tier names to numbers in preferences.tier_floors",
     );
-  for (const [tier, value] of Array.from(own)) floors.set(tier, value);
+  own.forEach((value, tier) => floors.set(tier, value));
   return floors;
 }
 

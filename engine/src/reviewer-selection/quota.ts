@@ -20,10 +20,7 @@ const WEEK = pythonRegex(
   String.raw`^([0-9]{4})(-?)W([0-9]{2})(?:\2([0-9])(?:(?![0-9])|(?<=W[0-9]{3})(?=[0-9](?:[0-9]{2})*(?![0-9]))))?`,
 );
 const CLOCK = String.raw`([0-9]{2})(?:(?<separator>:?)([0-9]{2})(?:\k<separator>([0-9]{2})(?:(?:[.,]|(?<=[0-9]{6})(?=[0-9]{2}))([0-9]+))?)?)?`;
-const TIME = pythonRegex(
-  String.raw`^.${CLOCK}(?:(?<gap>(?![0-9+Z-])[\x00-\x7f])?(?<zone>[+-].+))?\Z`,
-  "s",
-);
+const TIME = pythonRegex(String.raw`^.${CLOCK}(?:((?![0-9+Z-])[\x00-\x7f])?([+-].+))?\Z`, "s");
 const OFFSET = pythonRegex(String.raw`^([+-])${CLOCK}\Z`);
 const invalidTimestamp = (reason: string): never =>
   invalidSelection(reason, "write quota or approval timestamps as ISO 8601 text");
@@ -80,14 +77,14 @@ function zoneOffset(zone: string): number | undefined {
 
 function timeOf(date: DatePart, offset: number | undefined): number | undefined {
   const time = TIME.exec(date.rest);
-  if (time === null || (time.groups?.["gap"] !== undefined && (time[5]?.length ?? 6) < 6))
+  if (time === null || (time[6] !== undefined && (time[5]?.length ?? 6) < 6))
     return invalidTimestamp("an unsupported clock spelling");
   const [h, m, s] = [Number(time[1]), Number(time[3] ?? 0), Number(time[4] ?? 0)];
   const millis = fraction(time[5]);
   if (h > 24 || m > 59 || s > 59) return undefined;
   if (h === 24 && (m + s + millis > 0 || new Date(date.ms + DAY).getUTCFullYear() > 9999))
     return undefined;
-  const tz = time.groups?.["zone"];
+  const tz = time[7];
   const zone = tz === undefined ? offset : zoneOffset(tz);
   return zone === undefined ? undefined : date.ms + (h * 3600 + m * 60 + s) * 1000 + millis - zone;
 }
