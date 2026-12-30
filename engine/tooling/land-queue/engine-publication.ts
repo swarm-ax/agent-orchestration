@@ -35,7 +35,7 @@ export const staleBuilder = (repo: string, workflowSha: string, base: string): b
   git(repo, ["diff", "--name-only", workflowSha, base, "--", ...LAND_RUN_WORKFLOWS]) !== "";
 
 /** The content of a commit cannot be hashed: a fault of its pull requests, not of this run. */
-class CandidateDefect extends Error {}
+export class CandidateDefect extends Error {}
 // A RangeError is the stack running out on a source that nests too deep.
 const CONTENT_ERROR = /^(?:parse error in|dynamic [\w-]+ pin in) /u;
 

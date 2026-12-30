@@ -1,6 +1,10 @@
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { admit, cascadeDescendants } from "./admission.ts";
+import { CandidateDefect, candidateSourceHash } from "./engine-publication.ts";
 import { DEFAULT_CONFIG, requireInt } from "./types.ts";
 import type * as T from "./types.ts";
 
@@ -80,6 +84,65 @@ function merge(repo: string, ours: string, pull: T.PullSnapshot, date: string) {
   if (git(repo, ["show", "-s", "--format=%P", commit]).out !== `${ours} ${pull.headSha}`)
     throw new Error(`merge commit for #${pull.number} does not have two parents`);
   return { commit, files };
+}
+
+const MARKERS = "skills/agent-orchestration/engine-changes";
+const INPUTS = [
+  "engine",
+  ".nvmrc",
+  ...["native-engine", "engine-build", "engine-publish", "engine-release"].map(
+    (name) => `.github/workflows/${name}.yml`,
+  ),
+];
+const EMPTY = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
+
+function seal(repo: string, entries: T.BatchEntry[], mergeTip: string, date: string): string {
+  const touches = entries.some(
+    ({ commitSha }) =>
+      git(repo, ["diff", "--name-only", `${commitSha}^1`, commitSha, "--", ...INPUTS]).out !== "",
+  );
+  if (!touches) return mergeTip;
+  let hash: string;
+  try {
+    hash = candidateSourceHash(repo, mergeTip);
+  } catch (error) {
+    // Let validation and bisection identify a pull whose sources cannot be hashed.
+    if (error instanceof CandidateDefect) return mergeTip;
+    throw error;
+  }
+  const expected = `${MARKERS}/${hash}`;
+  const listed = git(repo, ["ls-tree", "-r", "-z", mergeTip, "--", MARKERS]).out;
+  const records = listed.split("\0").filter(Boolean);
+  const paths = records.map((record) => {
+    const match =
+      /^100644 blob ([0-9a-f]{40})\t(skills\/agent-orchestration\/engine-changes\/[0-9a-f]{12,64})$/u.exec(
+        record,
+      );
+    if (!match || match[1] !== EMPTY)
+      throw new Error(
+        `invalid engine marker in ${mergeTip}: remove non-empty or invalid files from ${MARKERS}`,
+      );
+    return match[2] ?? "";
+  });
+  if (paths.length === 1 && paths[0] === expected) return mergeTip;
+  const dir = mkdtempSync(join(tmpdir(), "ao-seal-"));
+  const env: NodeJS.ProcessEnv = { GIT_INDEX_FILE: join(dir, "index") };
+  for (const role of ["AUTHOR", "COMMITTER"]) {
+    env[`GIT_${role}_NAME`] = "ao-land-queue";
+    env[`GIT_${role}_EMAIL`] = "ao-land-queue@users.noreply.github.com";
+    env[`GIT_${role}_DATE`] = date;
+  }
+  try {
+    git(repo, ["read-tree", mergeTip], { env });
+    if (paths.length) git(repo, ["update-index", "--force-remove", "--", ...paths], { env });
+    git(repo, ["hash-object", "-w", "--stdin"], { env, input: "" });
+    git(repo, ["update-index", "--add", "--cacheinfo", `100644,${EMPTY},${expected}`], { env });
+    const tree = git(repo, ["write-tree"], { env }).out;
+    return git(repo, ["commit-tree", tree, "-p", mergeTip, "-m", "Seal engine changes"], { env })
+      .out;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 function headProblem(repo: string, baseSha: string, headSha: string): string | undefined {
@@ -171,6 +234,7 @@ export function planBatch(
   const overCap = [...byNumber.keys()].filter((n) => !tried.has(n) && !skipped.has(n));
   const stillWaiting = waiting.filter((item) => !skipped.has(item.number));
   const mergeTipSha = tipSha;
+  tipSha = seal(repo, entries, mergeTipSha, date);
   return {
     baseSha,
     tipSha,

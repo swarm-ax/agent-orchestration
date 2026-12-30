@@ -185,6 +185,8 @@ function checkBatch(root: string, options: MarkerOptions): MarkerRunResult | und
     return { exitCode: 1, output };
   }
   if (merges.length < 2) return undefined;
+  // A batch can already have the exact seal tree, so the planner skips an empty tail.
+  if (checkSeal(root, options).exitCode === 0) return { exitCode: 0, output: "" };
   const missing = merges.filter((range) => evaluateMarker(root, range).status === "missing");
   const lines = missing.map(
     ({ headRef }) =>
