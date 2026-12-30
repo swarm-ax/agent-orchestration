@@ -31,19 +31,17 @@ export function boardBacklog(env: BoardEnv, assets: AssetsView | undefined, ask:
   const cachePath = forgeCachePath(env.cwd, env.assetsPath);
   const cacheSeen = stampOf(cachePath);
   const seen = reconciling || ask.evidence || mine || cacheSeen !== "" ? planStamps(ask.pdir) : "";
-  return (plans, now, preview) => {
+  return (plans, now, preview, ledger) => {
     if (stampOf(cachePath) !== cacheSeen) deferNow("forge cache changed while the board was read");
     if (!reconciling && cacheSeen === "" && !ask.evidence && !(mine && plans.length > 0))
       return { lines: [], proposal: null };
     const assetsPath = resolve(env.cwd, env.assetsPath);
     const vars = env.env ?? process.env;
     const at = parseInstant(now)?.micros ?? deferNow("time needs Python");
-    const rows = rankingRows(join(dirname(assetsPath), "ledger.jsonl"), vars);
-    // A model event appended since the first ledger read is among these rows.
+    const rows = ledger ?? rankingRows(join(dirname(assetsPath), "ledger.jsonl"), vars);
     quietRows(
       rows.map(({ row }) => row),
       at / 1e6,
-      reconciling,
     );
     const input = { cwd: env.cwd, assetsPath: env.assetsPath, env: vars };
     const wanted = new Set(plans.map((plan) => plan.slug));

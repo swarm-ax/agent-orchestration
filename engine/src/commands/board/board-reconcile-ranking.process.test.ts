@@ -162,8 +162,10 @@ void test("unmodelled reconcile preferences and ranking inputs defer without fil
     {
       assets: PREFERENCE,
       plans: ALPHA,
-      ledger: JSON.stringify({ event: "friction", ts: NOW, issue: "acme/widgets#1" }) + "\n",
+      ledger:
+        JSON.stringify({ event: "friction", ts: "20260320T110000Z", issue: "acme/widgets#1" }) +
+        "\n",
     },
-    "ledger issue reconciliation",
+    "unmodelled ledger issue timestamp",
   );
 });

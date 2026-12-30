@@ -95,7 +95,7 @@ void test("reconcile reads a Unicode-padded repository before caching issue flow
     plans: { "a.md": plan("acme/widgets\u00a0", [row("a", "pending", "#1")]) },
     gh: ghStub("process.exit(1);"),
   });
-  assert.equal(res.tsRes.status, "handled");
+  assert.equal(res.tsRes.status, "handled", JSON.stringify(res.tsRes));
   assert.equal(
     res.tsRes.stdout.replaceAll(res.tsHome, "<HOME>"),
     res.pyRes.stdout.replaceAll(res.pyHome, "<HOME>"),
@@ -137,11 +137,11 @@ void test("board --reconcile defers cleanly before any write or lock on unsuppor
       },
     },
     {
-      name: "attributable friction ledger row",
+      name: "ledger timestamp that needs Python",
       args: ["--reconcile", "--now", NOW],
       fixture: {
         assets: "version: 1\n",
-        ledger: '{"ts":"2026-03-19T00:00:00+00:00","event":"friction","signature":"sig-1"}\n',
+        ledger: '{"ts":"20260319T000000Z","event":"friction","signature":"board:review:sample"}\n',
         plans: { "a.md": plan("acme/widgets", [row("a1", "pending", "#1")]) },
       },
     },
@@ -152,35 +152,6 @@ void test("board --reconcile defers cleanly before any write or lock on unsuppor
     assert.equal(res.tsCache, c.fixture.cache, `${c.name}: cache must not be written`);
     assert.equal(res.tsLockExists, false, `${c.name}: lock file must not be created`);
   }
-});
-
-void test("reconciliation defers on forge evidence in a ledger archive without assets", () => {
-  const repos = ["example/alpha", "example/beta", "example/gamma", "example/delta"];
-  const res = runPair(["--reconcile", "--now", NOW], {
-    plans: Object.fromEntries(
-      repos.map((repo, i) => [`plan-${i}.md`, plan(repo, [row("a1", "pending", "")])]),
-    ),
-    archivedLedger:
-      JSON.stringify({
-        ts: "2026-03-19T00:00:00+00:00",
-        event: "friction",
-        signature: "synthetic-signal",
-        issue: "example/alpha#42",
-      }) + "\n",
-  });
-  assert.equal(res.pyRes.status, 0, res.pyRes.stderr);
-  assert.deepEqual(
-    res.pyRes.stdout
-      .split("\n")
-      .filter((line) => line.startsWith("note: forge reconciliation incomplete for ")),
-    [...repos.sort(), "example/alpha#42"].map(
-      (ref) => `note: forge reconciliation incomplete for ${ref}`,
-    ),
-  );
-  assert.deepEqual(res.tsRes, {
-    status: "defer",
-    reason: "board reconciliation of ledger segments without assets needs Python",
-  });
 });
 
 void test("reconciliation renders old plan ages after writing the cache", () => {
@@ -234,23 +205,6 @@ void test("board --reconcile --nudge matches Python without assets", () => {
     },
     "no assets",
   );
-});
-
-void test("ledger rows the reconciliation reads defer", () => {
-  for (const [name, extra] of [
-    ["gate issue", '"event":"gate","issue":"acme/widgets#3"'],
-    ["dispatch issue", '"event":"dispatch","issue":"acme/widgets#3"'],
-    ["select signature", '"event":"select","signature":"sig-1"'],
-  ] as const)
-    assertCleanDefer(
-      ["--reconcile", "--now", NOW],
-      {
-        assets: "version: 1\n",
-        ledger: `{"ts":"2026-03-19T00:00:00+00:00",${extra}}\n`,
-        plans: ALPHA,
-      },
-      name,
-    );
 });
 
 void test("a flow reply only Python reads defers instead of caching a failure", () => {
@@ -392,7 +346,7 @@ void test("a citation in a blocked row weighs an existing candidate and adds non
   assert.ok(weighed.includes("quiet: acme/widgets#2, acme/widgets#1\n"), weighed);
 });
 
-void test("a dated ledger row that names an issue by ref defers", () => {
+void test("dated ledger refs contribute to reconciliation ranking", () => {
   const cache = JSON.stringify({
     "acme/widgets": { "1": seen("2026-03-01T00:00:00Z"), "2": seen("2026-03-01T00:00:00Z") },
   });
@@ -406,7 +360,7 @@ void test("a dated ledger row that names an issue by ref defers", () => {
     ],
     ["escalation", '"event":"escalate","ref":"acme/widgets#2","repo":"acme/widgets"'],
   ] as const)
-    assertCleanDefer(
+    assertParity(
       ["--reconcile", "--now", NOW],
       {
         assets: "version: 1\n",

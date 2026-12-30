@@ -41,16 +41,27 @@ export function policyContext(
   };
 }
 
+function githubOrigin(git: ReturnType<typeof checkoutGit>): string | null {
+  const origin = git(["remote", "get-url", "origin"]);
+  const remote = origin.code === 0 ? landingRemoteRepo(strip(origin.stdout)) : null;
+  return remote !== null && remote.startsWith("github.com/") ? forgeRepo(remote.slice(11)) : null;
+}
+
+export function checkoutOrigin(
+  cwd: string,
+  env: Readonly<Record<string, string | undefined>>,
+): string | null {
+  const root = gitAt(cwd, env)(["rev-parse", "--show-toplevel"]);
+  return githubOrigin(gitAt(root.code === 0 ? strip(root.stdout) : cwd, env));
+}
+
 export function policyIdentity(
   context: PolicyContext,
   identity: BacklogIdentity,
   aliases: Aliases,
 ): { repo: string | null; forge: string | null } {
   const { fields, git, where } = context;
-  const origin = git(["remote", "get-url", "origin"]);
-  const remote = origin.code === 0 ? landingRemoteRepo(strip(origin.stdout)) : null;
-  const forge =
-    remote !== null && remote.startsWith("github.com/") ? forgeRepo(remote.slice(11)) : null;
+  const forge = githubOrigin(git);
   const named = fields.get("Repo-name");
   if (named !== undefined && validRepoName(named))
     return { repo: identity.repository(named), forge };

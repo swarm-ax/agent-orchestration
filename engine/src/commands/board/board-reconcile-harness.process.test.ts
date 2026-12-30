@@ -52,7 +52,7 @@ export type Fixture = {
   assets?: string;
   cache?: string;
   ledger?: string;
-  archivedLedger?: string;
+  archive?: string;
   nudges?: string;
   forgeLock?: string;
   nudgesKind?: "dir" | "symlink";
@@ -97,8 +97,8 @@ export function runPair(args: string[], fixture: Fixture): Pair {
         mode: 0o600,
       });
     if (fixture.ledger !== undefined) writeFileSync(join(home, "ledger.jsonl"), fixture.ledger);
-    if (fixture.archivedLedger !== undefined)
-      writeFileSync(join(home, "ledger.jsonl.archive-0000000000000001"), fixture.archivedLedger);
+    if (fixture.archive !== undefined)
+      writeFileSync(join(home, "ledger.jsonl.archive-0000000000000001"), fixture.archive);
     if (fixture.nudgesKind === "dir") mkdirSync(join(home, "plans", ".board-nudges.json"));
     else if (fixture.nudgesKind === "symlink") {
       const target = join(home, "nudges-target.json");

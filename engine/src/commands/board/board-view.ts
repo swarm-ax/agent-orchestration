@@ -49,12 +49,10 @@ export type ReconcileResult = {
   proposal?: Proposal | null | undefined;
   commit?: () => void;
   commitStates?: () => void;
-  nudges: { lines: string[]; action: string } | undefined;
 };
 type Reconcile = (
   views: readonly BoardStatus[],
   nowIso: string,
-  all: readonly Plan[],
   statesOnly?: boolean,
 ) => ReconcileResult;
 
@@ -469,8 +467,8 @@ function runReconcileSection(
     preflightNudges(ctx, env, pdir, views, nudgeOpts, day);
     preNudge = { day, qualityLedger };
   }
-  const rec = reconcile(views, ctx.nowIso, all);
-  ctx.rec = nudgeOpts === undefined ? rec : { ...rec, nudges: undefined };
+  const rec = reconcile(views, ctx.nowIso);
+  ctx.rec = rec;
   if (nudgeOpts !== undefined) {
     const nudged = resolveNudges(ctx, env, pdir, views, nudgeOpts, rec.lagIdsByPlan, preNudge);
     if ("kind" in nudged) return nudged;
@@ -619,7 +617,7 @@ function reportReconciled(
     board;
   const preVer = reconcileVersion(board, preference);
   if (preVer?.kind === "exit") {
-    reconcile(views, ctx.nowIso, all, true).commitStates?.();
+    reconcile(views, ctx.nowIso, true).commitStates?.();
     preVer.lockRefusal?.();
     return preVer.result;
   }
@@ -685,6 +683,7 @@ export type Rank = (
   plans: readonly Plan[],
   now: string,
   preview?: Uint8Array,
+  ledger?: ReturnType<typeof import("./extras-ledger.ts").rankingRows>,
 ) => { lines: readonly string[]; proposal: Proposal | null };
 export type Children = (
   plans: readonly Plan[],
@@ -715,7 +714,6 @@ function decision(ctx: Ctx, views: readonly BoardStatus[], lines: readonly Line[
       ? [`review ${due} finished plan(s) and run orch.py plan close <plan> --note TEXT`]
       : []),
     ...(counts.acked ? ["read the skill update and follow the acknowledgement above"] : []),
-    ...(ctx.rec?.nudges === undefined ? [] : [ctx.rec.nudges.action]),
     ...(ctx.nudge?.action === undefined ? [] : [ctx.nudge.action]),
     ...(counts.advice === null ? [] : [counts.advice]),
     ...(ctx.rec?.flowActions ?? counts.flowActions ?? []),
@@ -832,7 +830,6 @@ const boardTail = (
     ...afterNudge.map((n) => "note: " + n),
     ...(advisory === undefined ? [] : ["note: " + advisory]),
     ...reviewNotes.map((n) => "note: " + n),
-    ...(ctx.rec?.nudges?.lines ?? []),
     ...(ctx.nudge?.lines ?? []),
   ];
 };

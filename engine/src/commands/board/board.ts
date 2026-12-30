@@ -22,7 +22,6 @@ import {
   clock,
   formatNudgeLines,
   makeBoardReconcile,
-  NUDGE_STATE,
   nudgeCandidates,
   nudgeDay,
   nudgeDecisionPart,
@@ -149,7 +148,7 @@ function boardReport(parsed: ReturnType<typeof parseArgs>, env: BoardEnv): Selec
   const assetsSeen = stampOf(assetsFile);
   const real = !absent(assetsFile);
   const assets = real ? requireRealHost(env, parsed) : undefined;
-  if (!real) requireQuietHost(env, pdir, parsed.flags.has("--reconcile"));
+  if (!real) requireQuietHost(env, pdir);
   const refused = refusal(parsed, flag, pdir);
   if (refused !== undefined) return refused;
   const extras =
@@ -183,7 +182,7 @@ const rankHook = (
     full: parsed.flags.has("--full"),
     mine: parsed.flags.has("--mine"),
     repo: flagValue(parsed, "--forge-repo"),
-    reconciling: extras?.reconcilePreference === true || extras?.reconcileRanking === true,
+    reconciling: extras?.reconcilePreference === true || parsed.flags.has("--reconcile"),
     retry: {
       assets: flagValue(parsed, "--assets"),
       plansDir: flagValue(parsed, "--plans-dir"),
@@ -297,14 +296,20 @@ function showBoard(
   const hasForgeRepo = flagValue(parsed, "--forge-repo") !== undefined;
   const names = plansEntries(pdir);
   const rank = rankHook(env, parsed, pdir, assets, extras);
-  const reconcile = reconcileHook(env, parsed, pdir, assets, extras, rank);
+  const reconcile = reconcileHook(env, parsed, assets, extras, rank);
   const empty = (exists: boolean) =>
     emptyBoard(env, parsed, pdir, language, advisory, exists, rank);
   if (names === undefined)
     return missingPlans(reconcile !== undefined, hasForgeRepo, publishTarget, () => empty(false));
   if (lexical.test(flag ?? "")) return deferNow("path form needs Python");
   const owner = ownerOpts(parsed, extras);
-  if (!hasBoardPlans(names) && owner === undefined && !hasForgeRepo && publishTarget === undefined)
+  if (
+    reconcile === undefined &&
+    !hasBoardPlans(names) &&
+    owner === undefined &&
+    !hasForgeRepo &&
+    publishTarget === undefined
+  )
     return empty(true);
   const output = structuredOutput(env, parsed, pdir, language, publishTarget);
   const read = boardPlansReader(
@@ -366,7 +371,6 @@ function boardPlansReader(
 const reconcileHook = (
   env: BoardEnv,
   parsed: ReturnType<typeof parseArgs>,
-  pdir: string,
   assets: ReturnType<typeof requireRealHost> | undefined,
   extras: Extras,
   rank: ReturnType<typeof boardBacklog>,
@@ -376,11 +380,10 @@ const reconcileHook = (
   return makeBoardReconcile(
     env,
     parsed.flags,
-    !absent(resolve(pdir, NUDGE_STATE)),
     assets?.raw,
     assets?.board.folded,
     assets?.board.prefixes.pending?.[0] ?? "pending",
-    preference || extras?.reconcileRanking === true ? rank : undefined,
+    rank,
   );
 };
 

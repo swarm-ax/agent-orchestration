@@ -4,13 +4,12 @@ import { probeGh } from "../landing/forge/gh-node.ts";
 import { launchOf } from "../landing/forge/gh.ts";
 import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
 import { lockedStamp } from "../plans/forge-cache.ts";
-import { updateCache } from "../plans/forge-file.ts";
 import { map, merged, type ForgeContext } from "../plans/forge-gh.ts";
 import { Deferral } from "../shared/result.ts";
 import * as flow from "./issue-flow.ts";
 
-export { map, type ForgeContext };
-export { DAY_MICROS, deferNow } from "./issue-flow.ts";
+export type { ForgeContext };
+export { deferNow } from "./issue-flow.ts";
 
 const KEY = "_board_issue_flow";
 type Rec = { plain: readonly string[]; span: readonly [number, number] };
@@ -20,7 +19,6 @@ export function forgeOpts(raw: Parameters<typeof preference>[0] | undefined): {
   batchSize: number;
   timeoutSeconds: number;
   issueGrowthDays: number;
-  blockingDays: number;
 } {
   const n = (path: string, min: number, def: number): number => {
     const [sec = "", key = ""] = path.split(".");
@@ -34,7 +32,6 @@ export function forgeOpts(raw: Parameters<typeof preference>[0] | undefined): {
     batchSize: n("board.forge_batch_size", 1, 100),
     timeoutSeconds: n("board.forge_timeout_seconds", 1, 10),
     issueGrowthDays: n("board.issue_growth_days", 1, 3),
-    blockingDays: n("backlog.blocking_window_days", 1, 14),
   };
 }
 export type ForgeOpts = ReturnType<typeof forgeOpts>;
@@ -110,21 +107,4 @@ export function mergeFlow(
     changed.push(repo);
   });
   return changed.length > 0 ? merged(latest, new Map<string, PyJson>([[KEY, flows]])) : latest;
-}
-
-export function writeFlow(
-  cachePath: string,
-  entries: ReadonlyMap<string, PyObject>,
-  now: number,
-): void {
-  entries.forEach((entry, repo) => {
-    updateCache(
-      cachePath,
-      () => undefined,
-      (latest) => {
-        const next = mergeFlow(latest, new Map([[repo, entry]]), now);
-        return next === latest ? undefined : next;
-      },
-    );
-  });
 }

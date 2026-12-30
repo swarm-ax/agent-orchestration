@@ -14,16 +14,27 @@ import {
 } from "../../../tooling/test-fixtures/plans-forge.fixture.ts";
 import type { Exec } from "../../core/git-exec.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { readIssueSignatures, writeIssueSignatures } from "./forge-reconcile.ts";
+import { commitBoardCache } from "../board/board-reconcile-lock.ts";
+import { cachePath, type Instant } from "./forge-cache.ts";
+import { mergeIssueSignatures, readIssueSignatures } from "./forge-reconcile.ts";
 
 /** `reconcile_issue_signatures` in the two halves `board --reconcile` runs. */
 const reconcileIssueSignatures = (
   ctx: Parameters<typeof readIssueSignatures>[0],
   options: Parameters<typeof readIssueSignatures>[1],
-  now: Parameters<typeof writeIssueSignatures>[2],
+  now: Instant,
   repos: Iterable<string>,
   oldest?: string,
-) => writeIssueSignatures(ctx, readIssueSignatures(ctx, options, repos, oldest), now, oldest);
+) => {
+  const { incomplete, seen } = readIssueSignatures(ctx, options, repos, oldest);
+  commitBoardCache(
+    cachePath(ctx),
+    seen.length > 0,
+    (latest) => mergeIssueSignatures(latest, seen, now, oldest),
+    seen.map(([repo]) => repo),
+  )();
+  return incomplete;
+};
 
 const SIG = "hold:land-check:ci";
 const marker = `<!-- orch:friction-signature ${SIG} -->`;
@@ -124,17 +135,18 @@ void test("reconcile rejects an entry date before the forge and the lock", (t) =
   assert.equal(existsSync(path + ".lock.sqlite"), false);
 });
 
-void test("reconcile reports each repository it could not write", (t) => {
+void test("reconcile defers when the forge cache directory cannot be written", (t) => {
   const exec: Exec = () => reply({ data: { repository: { issues: page([]) } } });
-  const { ctx, path } = sandbox(t, exec, '{"o/r": {}}');
-  reconcileIssueSignatures(ctx, OPTIONS, NOW, ["o/r"]);
+  const { ctx, path, read } = sandbox(t, exec, '{"o/r": {}}');
   if (process.getuid?.() === 0) return;
   chmodSync(dirname(path), 0o500);
   try {
-    assert.deepEqual(
-      [...reconcileIssueSignatures(ctx, OPTIONS, NOW, ["o/r", "o/other"])],
-      ["forge reconciliation incomplete for o/r"],
+    assert.throws(
+      () => reconcileIssueSignatures(ctx, OPTIONS, NOW, ["o/r", "o/other"]),
+      pythonRegex("forge cache lock needs Python"),
     );
+    assert.equal(read(), '{"o/r": {}}');
+    assert.equal(existsSync(path + ".lock.sqlite"), false);
   } finally {
     chmodSync(dirname(path), 0o700);
   }

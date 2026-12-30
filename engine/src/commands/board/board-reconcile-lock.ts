@@ -1,12 +1,21 @@
-import { lstatSync } from "node:fs";
+import { accessSync, constants, lstatSync } from "node:fs";
+import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 
+import type { PyObject } from "../landing/forge/py-json.ts";
+import { sameItem } from "../landing/forge/py-value.ts";
+import { updateCache } from "../plans/forge-file.ts";
 import { SIDECARS, unsafeLock } from "../shared/lock-db.ts";
-import { deferNow } from "../shared/result.ts";
+import { Deferral, deferNow } from "../shared/result.ts";
 
-export function admitForgeLock(path: string): void {
+function admitForgeLock(path: string): void {
   const reason = "forge cache lock needs Python";
+  try {
+    accessSync(dirname(path), constants.W_OK | constants.X_OK);
+  } catch {
+    deferNow(reason);
+  }
   if (
     unsafeLock(path) ||
     SIDECARS.some((suffix) => lstatSync(path + suffix, { throwIfNoEntry: false }))
@@ -30,4 +39,31 @@ export function admitForgeLock(path: string): void {
     // A database the engine cannot inspect needs Python's lock and cache fallback.
   }
   deferNow(reason);
+}
+
+export function commitBoardCache(
+  path: string,
+  willLock: boolean,
+  merge: (latest: PyObject) => PyObject,
+  rewriteRepos: readonly string[] = [],
+): () => void {
+  if (willLock) admitForgeLock(path + ".lock.sqlite");
+  return () => {
+    if (!willLock) return;
+    try {
+      updateCache(
+        path,
+        () => undefined,
+        (latest) => {
+          const next = merge(latest);
+          return rewriteRepos.some((repo) => next.has(repo)) || !sameItem(next, latest)
+            ? next
+            : undefined;
+        },
+      );
+    } catch (error) {
+      // Python treats cache I/O failures as best effort.
+      if (!(error instanceof Deferral) && !(error instanceof Error && "code" in error)) throw error;
+    }
+  };
 }

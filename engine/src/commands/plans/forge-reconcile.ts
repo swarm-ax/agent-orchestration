@@ -6,7 +6,7 @@ import { isList } from "../landing/forge/py-json.ts";
 import type { PyJson, PyObject } from "../landing/forge/py-json.ts";
 import { pyTruthy } from "../landing/forge/py-value.ts";
 import { admitCache, lockedStamp, type Instant } from "./forge-cache.ts";
-import { cachePath, updateCache } from "./forge-file.ts";
+import { cachePath } from "./forge-file.ts";
 import {
   graphql,
   map,
@@ -231,50 +231,22 @@ export function readIssueSignatures(
   return { incomplete, seen };
 }
 
-/** Apply the open-issue observations used by board's preference-driven reconciliation. */
-export function mergeOpenIssueSignatures(
+/** Apply staged observations without replacing a newer cache entry. */
+export function mergeIssueSignatures(
   cache: PyObject,
   seen: SignatureRead["seen"],
   now: Instant,
+  oldest?: string,
 ): PyObject {
   const next = merged(cache);
-  for (const [repo, issues] of seen) {
-    const entries = reconciled(map(next.get(repo)), issues, undefined, now);
+  for (const [repo, issues, searched] of seen) {
+    const entries = reconciled(
+      map(next.get(repo)),
+      issues,
+      oldest !== undefined && oldest !== "" ? !searched : undefined,
+      now,
+    );
     if (entries.size > 0 || next.has(repo)) next.set(repo, entries);
   }
   return next;
-}
-
-/** One locked write of what was read. Returns the notes for what could not be reconciled. */
-export function writeIssueSignatures(
-  ctx: ForgeContext,
-  { incomplete, seen }: SignatureRead,
-  now: Instant,
-  oldest?: string,
-): Set<string> {
-  if (seen.length === 0) return incomplete;
-  const path = cachePath(ctx);
-  let unwritten = seen.map(([repo]) => repo);
-  const stored = updateCache(
-    path,
-    () => undefined,
-    (latest) => {
-      const cache = merged(latest);
-      const changed: string[] = [];
-      for (const [repo, issues, searched] of seen) {
-        const since = oldest !== undefined && oldest !== "";
-        const unverified = since ? !searched : undefined;
-        const next = reconciled(map(cache.get(repo)), issues, unverified, now);
-        if (next.size === 0 && !cache.has(repo)) continue;
-        cache.set(repo, next);
-        changed.push(repo);
-      }
-      unwritten = changed;
-      return changed.length > 0 ? cache : undefined;
-    },
-  );
-  // Python's per-repository `except OSError`.
-  if (!stored)
-    for (const repo of unwritten) incomplete.add(`forge reconciliation incomplete for ${repo}`);
-  return incomplete;
 }

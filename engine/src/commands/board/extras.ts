@@ -7,7 +7,7 @@ import type { AssetsView } from "../../host/types.ts";
 import { deferNow } from "../selection/types.ts";
 import type { Parsed } from "./args.ts";
 import { BATCH, seconds } from "./board-plans.ts";
-import { quietLedger } from "./extras-ledger.ts";
+import { admitBoardLedger, quietLedger } from "./extras-ledger.ts";
 import { checkPriorityPolicy, validReminderHours, worktreeSummary } from "./extras-worktree.ts";
 import type { BoardEnv } from "./sandbox.ts";
 import { clock } from "./state.ts";
@@ -21,7 +21,6 @@ export { makeBoardReconcile } from "./board-reconcile.ts";
 export {
   boardNudges,
   formatNudgeLines,
-  NUDGE_STATE,
   nudgeCandidates,
   nudgeDay,
   nudgeDecisionPart,
@@ -50,7 +49,6 @@ export function requirePortedSections(
   nudgeTimezone: string;
   usageLedgerEnabled: boolean;
   reconcilePreference: boolean;
-  reconcileRanking: boolean;
 } {
   const reconcilePreference = preference(assets.raw, "board.reconcile") === true;
   const reconcile = reconcilePreference || args.flags.has("--reconcile");
@@ -68,10 +66,9 @@ export function requirePortedSections(
   if (args.flags.has("--mine") || (reconcile && !reconcilePreference)) checkPriorityPolicy(env);
   const advisory = worktreeSummary(env, assets);
   const now = seconds(clock(args, env.env ?? process.env).stamp) ?? deferNow("time needs Python");
-  const ledger = quietLedger(assets.raw, join(dir, "ledger.jsonl"), now, reconcile);
+  admitBoardLedger(assets.raw);
   return {
-    evidence: !reconcile && ledger.evidence,
-    reconcileRanking: reconcile && ledger.ranking,
+    evidence: !reconcile && quietLedger(join(dir, "ledger.jsonl"), now),
     reconcilePreference,
     advisory,
     reminderHours: validReminderHours(
