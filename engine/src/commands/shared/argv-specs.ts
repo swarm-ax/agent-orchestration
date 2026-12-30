@@ -1,6 +1,5 @@
-import type { ArgparseSpec, ArgsSpec, Rules, Args } from "./argv.ts";
+import type { ArgparseSpec, ArgsSpec, Rules, Args, ParseState } from "./argv.ts";
 import { deferNow } from "./result.ts";
-
 // Full parser order and help visibility, including flags handled by other command modes.
 const words = (text: string) => text.split(" ");
 function grammar(command: string, flags: string, extra: Partial<ArgparseSpec>): ArgparseSpec {
@@ -174,15 +173,9 @@ export const syntax: Readonly<Record<string, ArgparseSpec>> = {
     },
   ),
 };
-
 /** Apply the handler's restrictions only after the complete syntax has passed. */
-export function projectArgs(
-  spec: ArgsSpec,
-  rules: Rules,
-  flags: Args["flags"],
-  positionals: readonly string[],
-  occurrences: readonly [string, string | true, string][],
-): Args {
+export function projectArgs(spec: ArgsSpec, rules: Rules, state: ParseState): Args {
+  const { flags, positionals, occurrences } = state;
   const repeated = new Map<string, string[]>();
   for (const [name, value, token] of occurrences) {
     rules.token(token);
@@ -205,7 +198,6 @@ export function projectArgs(
   }
   return { flags, repeated, positionals };
 }
-
 export function actionLabel(spec: ArgparseSpec, flag: string): string {
   if (flag === "--help" || flag === "-h") return "-h/--help";
   if (flag === "--repo" && spec.aliases?.["--repo-dir"] === flag) return "--repo/--repo-dir";

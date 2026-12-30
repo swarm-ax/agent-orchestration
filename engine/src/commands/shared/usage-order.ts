@@ -41,8 +41,14 @@ const build = (
   prefix: [],
 });
 
-function make(...args: Parameters<typeof build>) {
-  return () => build(...args);
+function make(
+  command: string,
+  options: string,
+  choices: Readonly<Record<string, readonly string[]>>,
+  switches: string,
+  extra: Partial<ArgparseSpec>,
+) {
+  return () => build(command, options, choices, switches, extra);
 }
 const FULL_LOG_SPEC = make(
   "log",

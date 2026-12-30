@@ -98,11 +98,11 @@ export function parseArgsWith(rules: Rules, spec: ArgsSpec, argv: readonly strin
     options: ["-h", "--help", ...Object.keys(valued), ...switches],
     valued: sliced ? {} : valued,
   };
-  const { flags, positionals, occurrences, extras, advisory } = readSyntax(grammar, argv);
-  if (extras.length || positionals.length > (spec.positionals?.length ?? 0))
+  const parsed = readSyntax(grammar, argv);
+  if (parsed.extras.length || parsed.positionals.length > (spec.positionals?.length ?? 0))
     deferNow("flag needs argparse");
-  if (advisory) deferNow("sanitized ref needs command handling");
-  return projectArgs(spec, rules, flags, positionals, occurrences);
+  if (parsed.advisory) deferNow("sanitized ref needs command handling");
+  return projectArgs(spec, rules, parsed);
 }
 
 export const parseFlagsWith = (rules: Rules, spec: Spec, argv: readonly string[]): Flags =>
@@ -205,7 +205,7 @@ function checkChoice(
   );
 }
 
-type ParseState = {
+export type ParseState = {
   flags: Map<string, string | true>;
   occurrences: [string, string | true, string][];
   positionals: string[];
