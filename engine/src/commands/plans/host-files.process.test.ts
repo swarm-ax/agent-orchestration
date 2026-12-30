@@ -187,11 +187,10 @@ const cases: Case[] = [
     files: local(childless),
   },
   {
-    name: "pause on a legacy Items table defers before locking",
+    name: "pause refuses an unknown item ID on a legacy Items table",
     command: "pause",
     args: [...localPause, "--item", "a"],
     files: local(childless.replace("| ID |", "| Code |")),
-    defers: "legacy item rows",
   },
   {
     name: "pause with a thread snapshot defers before locking",
