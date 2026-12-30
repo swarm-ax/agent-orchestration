@@ -107,7 +107,7 @@ const CASES: Record<string, Case> = {
   },
   "configured ladder": { prefs: 'ladder: ["claudeAgent:claude-opus-5-5@high"]' },
   "configured ladder with invalid rungs": {
-    prefs: 'ladder: ["nonsense", 3, "codex:gpt-9@high"]',
+    prefs: 'ladder: ["nonsense", 3, "codex/gpt-6-2-sol@high", "codex:gpt-9@high"]',
   },
   "configured tiers": { prefs: 'tiers: { "1": T3 }' },
   "configured tiers, implementer": { role: "implementer", prefs: 'tiers: { "1": T3 }' },

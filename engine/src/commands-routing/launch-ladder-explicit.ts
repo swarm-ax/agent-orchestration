@@ -88,7 +88,7 @@ export function explicitRungs(
   const notes: string[] = [];
   for (const item of items) {
     if (typeof item === "string" && !isAscii(item)) deferNow("ladder entry needs Python");
-    const parsed = parsePme(item);
+    const parsed = parsePme(item, false, false);
     if (parsed === undefined) {
       notes.push("invalid configured provider:model@effort rung");
       continue;
