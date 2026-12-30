@@ -73,7 +73,7 @@ function unknownOutcome(run: OneCallRun, error: QueueOutcomeUnknown): QueueOutco
 export function mutate(
   run: OneCallRun,
   live: PyObject,
-  { pending, regime, retryRemoved }: { pending: string[]; regime: string; retryRemoved: PyJson },
+  { pending, regime, retryRemoved }: { pending: string[]; regime: PyJson; retryRemoved: PyJson },
 ): PyObject | LandingStop {
   const { ports, a } = run;
   const github = a["adapter"] === "github";

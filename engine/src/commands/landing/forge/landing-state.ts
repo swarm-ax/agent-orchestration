@@ -2,7 +2,6 @@
 // `github_landing_state`), and whether a branch admits through a merge queue (`github_queue`,
 // with the command that retries that read by hand). Every query is byte for byte Python's.
 import { shellQuote } from "../../../commands-dispatch/pycompat.ts";
-import { Defer } from "../../review/report-text.ts";
 import type { ForgeItem } from "../forge-item.ts";
 import { HEX_OID } from "./blobs.ts";
 import { PyTypeError, PyValueError } from "./errors.ts";
@@ -137,8 +136,12 @@ export function githubLandingState(
 /** `item.repo.split("/")` into host, owner and name; Python's unpacking error decides others. */
 function repoParts(item: ForgeItem): [string, string, string] {
   const [host = "", owner = "", name, ...rest] = item.repo.split("/");
-  if (name === undefined || rest.length > 0)
-    throw new Defer("Python's unpacking error decides this repo");
+  if (name === undefined)
+    throw new PyValueError(
+      `not enough values to unpack (expected 3, got ${item.repo.split("/").length})`,
+    );
+  if (rest.length > 0)
+    throw new PyValueError(`too many values to unpack (expected 3, got ${3 + rest.length})`);
   return [host, owner, name];
 }
 

@@ -5,8 +5,7 @@ import { test } from "node:test";
 
 import { Defer } from "../../review/report-text.ts";
 import { receiptPreflight } from "../args.ts";
-import { landCheckCommand } from "../command.ts";
-import type { LandArgs } from "../command.ts";
+import { landCheckCommand, type LandArgs } from "../command.ts";
 import type { LandingStop } from "../stop.ts";
 import {
   A,
@@ -23,8 +22,8 @@ import {
   STATE,
   valueError,
   X,
+  type Script,
 } from "./admission-fakes.test.ts";
-import type { Script } from "./admission-fakes.test.ts";
 import {
   adapterAdmission,
   confirmAdmission,
@@ -33,13 +32,14 @@ import {
   freshReceipt,
   githubOneCallState,
   LandingSettled,
+  PyKeyError,
   PyOSError,
   PyValueError,
   readAdmission,
   removedFromQueue,
   revalidateSettled,
+  type PyJson,
 } from "./entry.ts";
-import type { PyJson } from "./entry.ts";
 
 void test("F15.2 and F15.3: an unreviewed status observes the range; another --head asks for a review fix", () => {
   const seen = attempt((ports, a) =>
@@ -102,11 +102,11 @@ void test("F15.4: a reviewed admission that matches is checked, saved and settle
   assert.equal(moved.a["_landing_recovery"], fix(null, H));
   assert.deepEqual(moved.events, []);
   // `reviewed or _read_admission(...)` reads the file for an empty range, and `_save_admission`'s
-  // `current[key]` raises KeyError for a range without head or base_ref: both defer before the write.
+  // `current[key]` raises KeyError for a range without head or base_ref: both fail before the write.
   const empty = attempt((ports, a) =>
     confirmAdmission(ports, a, ADMISSION, "queued", H, "main", new Map()),
   );
-  assert.ok(empty.got instanceof Defer, String(empty.got));
+  assert.ok(empty.got instanceof PyKeyError && empty.got.message === "'head'", String(empty.got));
   assert.deepEqual(empty.events, [
     ["read", PATH],
     ["effect", undefined],
@@ -114,7 +114,10 @@ void test("F15.4: a reviewed admission that matches is checked, saved and settle
   const partial = attempt((ports, a) =>
     confirmAdmission(ports, a, ADMISSION, "queued", H, null, dict({ head: H })),
   );
-  assert.ok(partial.got instanceof Defer, String(partial.got));
+  assert.ok(
+    partial.got instanceof PyKeyError && partial.got.message === "'base_ref'",
+    String(partial.got),
+  );
   assert.deepEqual(partial.events, [["effect", H]]);
 });
 

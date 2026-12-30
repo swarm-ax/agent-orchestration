@@ -23,6 +23,6 @@ void test("3,000 seeded remote URLs name the repository `_landing_remote_repo` n
     seen.add(actual === null ? "none" : actual.startsWith("github.com/") ? "github" : "other");
   }
   assert.ok(deferred < 150, `${deferred} of 3000 deferred`);
-  assert.ok(deferred > 0, "no URL took a deferred path");
+  assert.equal(deferred, 0);
   assert.deepEqual([...seen].sort(), ["github", "none", "other"]);
 });

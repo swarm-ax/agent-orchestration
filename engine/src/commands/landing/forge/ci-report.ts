@@ -6,10 +6,10 @@ import { strip } from "../../../core/yaml.ts";
 import { PyOSError, PyValueError } from "./errors.ts";
 import { heldOutput, isPrintableText } from "./forge-text.ts";
 import { expandUser } from "./markers.ts";
-import { isDict, isList } from "./py-json.ts";
-import type { PyJson, PyObject } from "./py-json.ts";
+import { isDict, isList, type PyJson, type PyObject } from "./py-json.ts";
 import { reprJson, reprText } from "./py-repr.ts";
 import { at, pyStr, sortedText } from "./py-value.ts";
+import { foldAsciiAlias } from "./ref-key.ts";
 import type { StateFiles } from "./state-files.ts";
 
 type Emit = (line: string) => void;
@@ -37,12 +37,10 @@ const GROUPS: readonly Group[] = ["passed", "failed", "skipped", "pending"];
 const validName = (name: PyJson | undefined): name is string =>
   typeof name === "string" && strip(name) !== "" && isPrintableText(name);
 
-/** `raw.casefold()` mapped through the aliases. Lower case is casefold for ASCII, and a non-ASCII
- * status JavaScript lowers into a group (only the Kelvin sign lowers to ASCII) folds there in
- * Python too; one that folds into a group only in Python stays unknown here, and its repr defers. */
+/** Compare the casefolded status with the ASCII aliases. */
 function statusOf(raw: PyJson | undefined): string | undefined {
   if (typeof raw !== "string") return undefined;
-  const folded = raw.toLowerCase();
+  const folded = foldAsciiAlias(raw);
   return ALIASES.get(folded) ?? folded;
 }
 

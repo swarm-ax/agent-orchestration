@@ -9,17 +9,20 @@ import { landCheckCommand } from "../command.ts";
 import type { ForgeItem } from "../forge-item.ts";
 import type { JsonObject } from "../ports.ts";
 import { LandingError } from "../stop.ts";
-import { world } from "./base-world-harness.process.test.ts";
-import type { Answer } from "./base-world-harness.process.test.ts";
+import { world, type Answer } from "./base-world-harness.process.test.ts";
 import {
+  LandingInvariant,
   effectCoordinates,
   policyBlobDigest,
   preparedLanding,
   prepareRange,
   pyJsonLoads,
   PyValueError,
+  type PrepareInput,
+  type PreparePorts,
+  type PyObject,
+  type RangeReadPorts,
 } from "./entry.ts";
-import type { PrepareInput, PreparePorts, PyObject, RangeReadPorts } from "./entry.ts";
 import { PyTypeError } from "./errors.ts";
 
 const [B, H, R, X] = ["1a", "2b", "3c", "4d"].map((pair) => pair.repeat(20)) as [
@@ -139,6 +142,11 @@ void test("F9.11: an approved range must be the observed one, before any git", (
   assert.ok(valueError(`forge range changed since approval; run ${retry}`)(got));
   assert.deepEqual(calls, []);
   assert.deepEqual(a["_observed_range"], effectCoordinates(py(RANGE)));
+  for (const approved of [[], 7, "bad", null]) {
+    const invalid = prepare({ ...A, _approved_range: approved });
+    assert.ok(valueError(`forge range changed since approval; run ${retry}`)(invalid.got));
+    assert.deepEqual(invalid.calls, []);
+  }
 });
 
 void test("F9.12: the missing range commits are fetched, then the receipt is checked", () => {
@@ -223,21 +231,23 @@ void test("F9.14: a supplied --base or --head must be the live range, lowered", 
   }
 });
 
-void test("what Python cannot run the same way defers before any git or write", () => {
+void test("invalid namespace and receipt fields stop before any git or write", () => {
   for (const [extra, saved] of [
     [{ _wait_checks_deadline: "soon" }, null],
     [{ retry_removed: 7 }, null],
-    [{ _approved_range: [] }, null],
     [{}, py({ decision: "land", base_tip: 7 })],
     [{}, py({ decision: "land", base: ["x"] })],
   ] as const) {
     const a: Record<string, unknown> = { ...A, ...extra };
     const { got, calls } = prepare(a, { saved });
-    assert.ok(got instanceof Defer, JSON.stringify(extra));
+    assert.ok(
+      saved === null ? got instanceof LandingInvariant : got instanceof Defer,
+      JSON.stringify(extra),
+    );
     assert.deepEqual([calls, a], [[], { ...A, ...extra }]);
   }
   const head = prepare({ ...A }, { current: py({ ...RANGE, head: 7 }) });
-  assert.ok(head.got instanceof Defer);
+  assert.ok(head.got instanceof LandingInvariant);
 });
 
 void test("a land receipt checks astral linked issues and raises type errors after fetching", () => {

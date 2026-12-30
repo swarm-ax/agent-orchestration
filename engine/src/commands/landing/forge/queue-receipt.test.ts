@@ -19,6 +19,7 @@ import { test } from "node:test";
 import { Defer } from "../../review/report-text.ts";
 import type { LandArgs } from "../command.ts";
 import {
+  LandingInvariant,
   attemptPath,
   effectGuard,
   githubMarkerPath,
@@ -36,8 +37,11 @@ import {
   recoverQueueStatus,
   statusCommand,
   verifyLiveRange,
+  type ForgeCallOptions,
+  type PyJson,
+  type PyObject,
+  type QueuePorts,
 } from "./entry.ts";
-import type { ForgeCallOptions, PyJson, PyObject, QueuePorts } from "./entry.ts";
 import { release } from "./markers-harness.process.test.ts";
 
 type Forge = (operation: string, current: PyObject | null, options: ForgeCallOptions) => PyJson;
@@ -205,14 +209,14 @@ void test("a confirmation stands in for a status the adapter cannot report", () 
   }
 });
 
-void test("a target, receipt or repo that is not text defers", () => {
+void test("a target, receipt or repo that is not text fails before mutation", () => {
   const { dir, ports } = world(() => new Map([["head", SHA]]));
   try {
     const odd = new Map(current()).set("target", 12);
     writeFileSync(join(dir, "receipt.json"), "{}");
     assert.throws(
       () => queueWithExecutable(ports, args("/x"), odd, new Map(), decision(), null),
-      Defer,
+      LandingInvariant,
     );
     assert.throws(
       () =>
@@ -224,12 +228,12 @@ void test("a target, receipt or repo that is not text defers", () => {
           decision(),
           null,
         ),
-      Defer,
+      LandingInvariant,
     );
     assert.throws(
       () =>
         queueWithExecutable(ports, args("/x", { repo: 5 }), current(), new Map(), decision(), null),
-      Defer,
+      LandingInvariant,
     );
   } finally {
     release(dir);

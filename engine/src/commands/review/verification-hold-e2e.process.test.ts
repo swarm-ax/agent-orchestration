@@ -4,7 +4,7 @@
 // records the first round from a report, so the rows are its own, and the same argv through Python on
 // a copy of the ledger gives the row and the hold TypeScript must match; the fix command is the
 // harness's stand-in, so only its place in the action is compared. A hold the port cannot render
-// defers before the amend, and the ledger keeps its bytes.
+// fails before the amend, and the ledger keeps its bytes.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -12,7 +12,6 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 
 import type { Row } from "./entry.ts";
-import { Defer } from "./report-text.ts";
 import {
   ledgerRows,
   namespaces,
@@ -118,15 +117,18 @@ void test("a classification of a round held for its unexecuted items appends the
   assert.equal(readFileSync(ledger, "utf8"), amended);
 });
 
-void test("a hold the port cannot render defers before the amend, which Python appends and holds (A6)", () => {
+void test("a hold the port cannot render fails before the amend, without Python (A6)", () => {
   const { cwd, base, head, ns, ledger, state } = opened("e2e-hold-unrendered");
   // Python reads `allow_authorized_exception` for a ranged row after its write: without it the
-  // port cannot finish the hold, so it hands the round back before the ledger changes.
+  // port cannot finish the hold, so reject this impossible options shape before changing the ledger.
   const { allow_authorized_exception: _allow, ...partial } = OPTIONS;
   const options = { checkout: partial, target: partial, none: partial };
   const unread: State = { ...state, warning: "drift", options };
   const before = readFileSync(ledger, "utf8");
   const out: string[] = [];
-  assert.throws(() => run(ns, unread, { cwd, base, head }, undefined, null, undefined, out), Defer);
-  assert.deepEqual([out, readFileSync(ledger, "utf8") === before], [[], true]);
+  const { rc } = run(ns, unread, { cwd, base, head }, undefined, null, undefined, out);
+  assert.equal(rc, 1);
+  assert.ok(out.at(-2)?.startsWith("error: ") === true);
+  assert.ok(out.at(-1)?.startsWith("action: ") === true);
+  assert.equal(readFileSync(ledger, "utf8"), before);
 });

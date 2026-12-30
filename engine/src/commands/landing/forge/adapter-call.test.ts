@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { Exec, ExecOutcome } from "../../../core/git-exec.ts";
-import { Defer } from "../../review/report-text.ts";
 import {
+  LandingInvariant,
   FailedRequiredChecks,
   isDict,
   landingForgeCall,
@@ -15,8 +15,11 @@ import {
   PyOSError,
   PyValueError,
   RecoverableError,
+  type ForgeCallOptions,
+  type GhContext,
+  type PyJson,
+  type PyObject,
 } from "./entry.ts";
-import type { ForgeCallOptions, GhContext, PyJson, PyObject } from "./entry.ts";
 import {
   BASE,
   check,
@@ -110,7 +113,7 @@ void test("the request: the operation and target, the attestation, the range so 
   const expected = `"repo": "forge.example/a/b", "expected_base": "${BASE}", "expected_base_ref": "main", "expected_head": "${HEAD}"`;
   assert.equal(queue.spawns[0]?.[1], `{"operation": "queue", "target": "${ITEM}", ${expected}}`);
   raises(call(executable, "queue", [], { repo: "r", head: HEAD }).result, PyKeyError, "'base'");
-  raises(call({ ...executable, target: 7 }, "read", []).result, Defer);
+  raises(call({ ...executable, target: 7 }, "read", []).result, LandingInvariant);
 });
 
 void test("--forge-state answers every operation from its file (F8.2)", () => {
@@ -134,7 +137,7 @@ void test("--forge-state answers every operation from its file (F8.2)", () => {
   assert.deepEqual(state("~/s.json", "queue").result, py({ status: "pending" }));
   for (const path of ["/srv/missing.json", "/srv/bom.json", "/srv/bad.json", "/srv/a\0b"])
     raises(state(path).result, PyValueError, "supply a readable --forge-state JSON file");
-  raises(state("/srv/\udc80").result, Defer);
+  raises(state("/srv/\udc80").result, LandingInvariant);
   const unset = call({ ...executable, forge_state: "" }, "read", [ok(RANGE)]);
   assert.deepEqual(unset.result, py(RANGE));
 });

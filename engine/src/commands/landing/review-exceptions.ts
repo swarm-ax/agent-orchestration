@@ -3,11 +3,10 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { isMap, type Row } from "../review/projection.ts";
 import { isCommitSha } from "../review/refs.ts";
-import { Defer } from "../review/report-text.ts";
 import { validUnexecuted } from "../review/report.ts";
 import { need, pyEquals } from "../review/values.ts";
 import { parseForgeItem, REPO } from "./forge-item.ts";
-import { pyIsPrintable } from "./forge/forge-text.ts";
+import { LandingInvariant } from "./forge/errors.ts";
 import { aliasRepo, validRepoName, type Aliases } from "./identity.ts";
 
 const P = String.raw`[A-Za-z0-9_.~-]+`;
@@ -22,7 +21,8 @@ type Sh = (r: Row, ok: boolean) => boolean;
 type ScalarOf = (parent: object, key: string, value: unknown) => unknown;
 export function yamlToPlain(v: unknown, scalar?: ScalarOf, depth?: number): unknown {
   const n = depth ?? 0;
-  if (n > 100 || (typeof v === "number" && !Number.isFinite(v))) throw new Defer("bad YAML");
+  if (n > 100 || (typeof v === "number" && !Number.isFinite(v)))
+    throw new LandingInvariant("invalid YAML depth or nonfinite number");
   const child = (parent: object, key: string, val: unknown) =>
     yamlToPlain(scalar === undefined ? val : scalar(parent, key, val), scalar, n + 1);
   if (Array.isArray(v)) return (v as readonly unknown[]).map((x, i) => child(v, String(i), x));
@@ -50,8 +50,7 @@ export function validWaiver(row: unknown): boolean {
   if (typeof rp !== "string" || typeof rf !== "string" || typeof b !== "string") return false;
   if (typeof h !== "string" || typeof ap !== "string") return false;
   const v = Object.hasOwn(row, "verification") ? validUnexecuted(row.verification) : true;
-  // validUnexecuted leaves only Unicode printability undecided.
-  if (!(v ?? (row.verification as string[]).every(pyIsPrintable))) return false;
+  if (!v) return false;
   if (!validRepoName(rp) || !validPolicyRef(rf) || !isCommitSha(b) || !isCommitSha(h)) return false;
   return RPT_RE.test(ap);
 }

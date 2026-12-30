@@ -4,13 +4,10 @@
 import { shellQuote } from "../../../commands-dispatch/pycompat.ts";
 import { Defer } from "../../review/report-text.ts";
 import { given, landCheckCommand, optStr } from "../command.ts";
-import { forgeRef } from "../forge-item.ts";
-import type { ForgeItem } from "../forge-item.ts";
+import { forgeRef, type ForgeItem } from "../forge-item.ts";
 import { landingMergeBase } from "./base-invariant.ts";
-import { PyValueError } from "./errors.ts";
-import { ensureCommitsLocal, firstForgeRemote } from "./local-git.ts";
-import type { LocalGitPorts } from "./local-git.ts";
-import { isDict } from "./py-json.ts";
+import { LandingInvariant, PyValueError } from "./errors.ts";
+import { ensureCommitsLocal, firstForgeRemote, type LocalGitPorts } from "./local-git.ts";
 import type { PyJson, PyObject } from "./py-json.ts";
 import { pyTruthy, sameItem } from "./py-value.ts";
 import { checkPreflightReceipt } from "./receipt-checks.ts";
@@ -42,11 +39,10 @@ export interface PrepareInput {
   readonly freshReceipt: () => string;
 }
 
-/** A range field as text. The range check makes each one a str, and Python's set of fields would
- * decide which missing one raises first. */
+/** The forge read has already validated all five strings before preparation. */
 function field(current: PyObject, key: string): string {
   const value = current.get(key);
-  if (typeof value !== "string") throw new Defer(`a live ${key} that is not text`);
+  if (typeof value !== "string") throw new LandingInvariant(`expected a checked ${key} string`);
   return value;
 }
 
@@ -77,13 +73,11 @@ function fetchRecovery(ports: PreparePorts, a: Record<string, unknown>, input: P
 function early(a: Readonly<Record<string, unknown>>, input: PrepareInput) {
   const deadline = a["_wait_checks_deadline"] ?? null;
   if (deadline !== null && typeof deadline !== "number")
-    throw new Defer("a wait-checks deadline that is not a number");
+    throw new LandingInvariant("expected a numeric wait-checks deadline");
   const removal = a["retry_removed"];
   if (given(a, "retry_removed") && typeof removal !== "string")
-    throw new Defer("a --retry-removed that is not text");
+    throw new LandingInvariant("expected --retry-removed to be text");
   const approved = a["_approved_range"];
-  if (approved !== undefined && approved !== null && !isDict(approved as PyJson))
-    throw new Defer("an approved range that is not a dict");
   // The receipt's base tip and base are lowered by the base invariance; anything but text defers.
   for (const key of ["base_tip", "base"]) {
     const value = input.saved?.get(key) ?? null;

@@ -19,7 +19,7 @@ const FIX_TAIL =
   ' --evidence "$REVIEW_EVIDENCE" --reviewer "$REVIEWER" --implementer "$IMPLEMENTER"';
 
 const txt = (v: unknown, w: string): string => {
-  if (typeof v !== "string") throw new Defer(`${w} is not text`);
+  if (typeof v !== "string") throw new f.LandingInvariant(`${w} is not text`);
   return v;
 };
 const ok = (v: unknown): boolean => v !== undefined && v !== null && v !== false && v !== "";

@@ -6,7 +6,7 @@ import { parseYaml, type YamlMap } from "../../core/yaml.ts";
 import type { Catalog } from "../../reviewer-selection/entry.ts";
 import type { Row } from "../review/projection.ts";
 import { Defer } from "../review/report-text.ts";
-import { PyOSError, PyUnicodeError, PyValueError } from "./forge/errors.ts";
+import { LandingInvariant, PyOSError, PyUnicodeError, PyValueError } from "./forge/errors.ts";
 import {
   landingReceipt,
   landingReviewApproval,
@@ -173,7 +173,7 @@ void test("review exceptions: validPolicyRef, validWaiver, applicableApprovals, 
   assert.equal(validWaiver({ ...BASE_WAIVER, verification: ["tést"] }), true);
   for (const verification of [["tést", "tést"], ["tést,"], ["tést\u200b"], ["a\u00a0b"]])
     assert.equal(validWaiver({ ...BASE_WAIVER, verification }), false);
-  assert.throws(() => yamlToPlain(Number.NaN), Defer);
+  assert.throws(() => yamlToPlain(Number.NaN), LandingInvariant);
   const protoYaml = parseYaml(
     `repo: repo-x\nref: PR-7\nbase: "${BASE}"\nhead: "${HEAD}"\napproval: https://example.test/w\n__proto__: typo\n`,
   );

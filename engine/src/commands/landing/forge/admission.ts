@@ -2,17 +2,16 @@
 // `_removed_from_queue`: a queued or merged status settles a reviewed one-call landing only on the
 // admitted range, and a removal names the retry. `a` is the namespace record the landing copies,
 // which these update as Python's do.
-import { isAscii, shellQuote } from "../../../commands-dispatch/pycompat.ts";
-import { Defer } from "../../review/report-text.ts";
+import { shellQuote } from "../../../commands-dispatch/pycompat.ts";
 import { admissionPath } from "../args.ts";
 import { landCheckCommand, optStr } from "../command.ts";
 import type { LandArgs } from "../command.ts";
 import type { Admission, AdmissionPorts } from "./admission-ports.ts";
-import { PyOSError, PyTypeError, PyValueError } from "./errors.ts";
+import { LandingInvariant, PyOSError, PyTypeError, PyValueError } from "./errors.ts";
 import { pyDumps } from "./executable.ts";
 import { pyIsPrintable } from "./forge-text.ts";
 import { isDict, isList, PyFloat, PyInt, type PyJson, type PyObject } from "./py-json.ts";
-import { pyEq, pyStr } from "./py-value.ts";
+import { at, pyEq, pyStr } from "./py-value.ts";
 
 /** `_LandingSettled(status)`: the forge already reports this invocation's terminal outcome. */
 export class LandingSettled extends Error {
@@ -41,9 +40,7 @@ export function saveAdmission(
   admission: Admission,
   current: PyObject,
 ): void {
-  const [head, baseRef] = [current.get("head"), current.get("base_ref")];
-  if (head === undefined || baseRef === undefined)
-    throw new Defer("Python raises KeyError for a reviewed range without head or base_ref");
+  const [head, baseRef] = [at(current, "head"), at(current, "base_ref")];
   const text =
     pyDumps(
       new Map([
@@ -66,17 +63,13 @@ export function reviewFixAt(ports: AdmissionPorts, a: LandArgs, head: PyJson): s
   return ports.reviewFix(a, root, a["repo_name"], a["target"], null, head);
 }
 
-/** What `_confirm_admission` and `_save_admission` read once the forge answered: `--head` and the
- * ranges' `head` and `base_ref`. They are checked before the forge call, so that a Defer comes
- * first (Python may not reach them). */
-export function beforeForge(
-  a: Record<string, unknown>,
-  ranges: readonly (PyObject | null)[],
-): void {
-  if (!isAscii(optStr(a, "head") ?? "")) throw new Defer("a non-ASCII --head");
-  for (const range of ranges)
-    if (range !== null && (!range.has("head") || !range.has("base_ref")))
-      throw new Defer("Python raises KeyError for a range without head or base_ref");
+/** Require both keys of each checked range before any forge call or admission write. */
+export function beforeForge(ranges: readonly (PyObject | null)[]): void {
+  for (const range of ranges) {
+    if (range === null) continue;
+    if (!range.has("head") || !range.has("base_ref"))
+      throw new LandingInvariant("missing reviewed range fields");
+  }
 }
 
 /** `type(value).__name__` of a JSON value that is not text. */
@@ -104,7 +97,7 @@ export function confirmAdmission(
       ? reviewed
       : readAdmission(ports, admissionPath(admission.raw, admission.ledgerRealpath));
   const requested = optStr(a, "head") ?? "";
-  if (!isAscii(requested)) throw new Defer("a non-ASCII --head");
+  // A live SHA is ASCII hex. No non-ASCII character lowercases to an ASCII hex digit.
   if (requested === "" || pyEq(head, requested.toLowerCase())) {
     if (reviewed === null) {
       a["_observed_landing"] = [status, head];
@@ -140,7 +133,7 @@ export function removedFromQueue(
     a["_landing_recovery"] = landCheckCommand(a, ["--retry-removed", eventId], ["head", "base"]);
   else if (a["adapter"] !== "github") {
     const adapter = a["adapter"];
-    if (typeof adapter !== "string") throw new Defer("shlex.quote needs an adapter that is text");
+    if (typeof adapter !== "string") throw new LandingInvariant("expected --adapter to be text");
     a["_landing_recovery"] = '"${EDITOR:-vi}" ' + shellQuote(adapter);
     if (typeof why === "string")
       why += "; make the adapter report a stable removal_id before retrying";

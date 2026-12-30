@@ -40,14 +40,6 @@ function unprintable(code: number): boolean {
   );
 }
 
-/** `char.isprintable()`; other non-ASCII characters defer to Python's tables. */
-export function printable(char: string): boolean {
-  const code = char.charCodeAt(0);
-  if (code < 0x20 || unprintable(code)) return false;
-  if (code < 0x7f || PRINTABLE.includes(char)) return true;
-  throw new Defer("Python's Unicode tables decide whether this character is printable");
-}
-
 // Python's unprintable categories, read from the engine's Unicode tables as `pyRepr` in
 // core/policy-text.ts reads them.
 const UNPRINTABLE = pythonRegex(String.raw`[\p{C}\p{Zl}\p{Zp}]|(?! )\p{Zs}`);
@@ -160,7 +152,9 @@ export function singleLine(raw: unknown): string | null {
 /** The 400 characters `head` shows, if `cut` says no text after the space can change them. */
 function settled(head: string, next: string, redact?: Redact, cut?: Cut): string | null {
   const shown = redact ? redact(head) : head;
-  return (cut ? cut(head, next) : !redact) && shown.length >= 400 ? shown.slice(0, 400) : null;
+  if (!(cut ? cut(head, next) : !redact)) return null;
+  const prefix = Array.from(shown.slice(0, 800));
+  return prefix.length >= 400 ? prefix.slice(0, 400).join("") : null;
 }
 
 /** `_forge_message`: escapes dropped, unprintables as spaces, spaces collapsed, 400 characters. It
@@ -170,14 +164,16 @@ export function forgeMessage(message: string | null, redact?: Redact, cut?: Cut)
   const words: string[] = [];
   let [from, size, limit] = [-1, 0, 400];
   for (let at = 0; at <= text.length; at++) {
-    const char = text.charAt(at);
-    const kept = char !== "" && char !== " " && printable(char);
+    const point = text.codePointAt(at);
+    const char = point === undefined ? "" : String.fromCodePoint(point);
+    const kept = char !== "" && char !== " " && pyIsPrintable(char);
     if (kept && from < 0 && size >= limit) {
       const shown = settled(words.join(" "), char, redact, cut);
       if (shown !== null) return shown;
       limit = size < 4096 ? size : size * 2;
     }
     if (kept && from < 0) from = at;
+    if (kept) at += char.length - 1;
     if (!kept && from >= 0) {
       words.push(text.slice(from, at));
       size += at - from + 1;
@@ -185,7 +181,9 @@ export function forgeMessage(message: string | null, redact?: Redact, cut?: Cut)
     }
   }
   const shown = words.join(" ");
-  return (redact ? redact(shown) : shown).slice(0, 400);
+  return Array.from((redact ? redact(shown) : shown).slice(0, 800))
+    .slice(0, 400)
+    .join("");
 }
 
 /** `_command_error`: the one-line reason a failed `program` run shows. */

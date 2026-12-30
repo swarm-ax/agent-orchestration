@@ -1,5 +1,3 @@
-// `orch_landing_base.recheck_ledger_before_execution` (B7a P8a, Architect #52 point 3).
-import { Defer } from "../../review/report-text.ts";
 import {
   ReviewsLockTimeoutError,
   metered,
@@ -9,6 +7,8 @@ import {
   type ReviewsLockBudget,
 } from "../../review/reviews-lock.ts";
 import { HOLD, stop, type LandingStop } from "../stop.ts";
+// `orch_landing_base.recheck_ledger_before_execution` (B7a P8a, Architect #52 point 3).
+import { LandingInvariant } from "./errors.ts";
 import { reviewsLockPath } from "./state-files.ts";
 
 export type RevalidateFn = () => LandingStop | null;
@@ -107,7 +107,7 @@ export function recheckLedger(
   }
   const revalidate = a["_revalidate_ledger_decision"];
   if (typeof revalidate !== "function" || ports === undefined)
-    throw new Defer("ledger recheck requires recheck ports and callable revalidator");
+    throw new LandingInvariant("ledger recheck requires recheck ports and callable revalidator");
   for (let i = 0; i < LANDING_RECHECK_ATTEMPTS; i++) {
     let current: unknown;
     const stable = ports.lock(dl, () => {

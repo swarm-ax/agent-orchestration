@@ -20,8 +20,15 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 
 import { pythonRegex } from "../../../parity/regex.ts";
-import { lsofHolders, nodeRunCheck, nodeTempTree, PUMP, pumped } from "./entry.ts";
-import type { CheckRequest, CheckRun } from "./entry.ts";
+import {
+  lsofHolders,
+  nodeRunCheck,
+  nodeTempTree,
+  PUMP,
+  pumped,
+  type CheckRequest,
+  type CheckRun,
+} from "./entry.ts";
 import {
   fixture,
   operations,
@@ -29,8 +36,10 @@ import {
   ours,
   placed,
   ported,
+  type MergedOp,
+  type Ours,
+  type PyRecord,
 } from "./merged-result-harness.process.test.ts";
-import type { MergedOp, Ours, PyRecord } from "./merged-result-harness.process.test.ts";
 
 const WARNING = "warning: ";
 const LEFT = pythonRegex(
@@ -110,6 +119,12 @@ void test("the merged-result check decides and prints as _merged_result_check", 
         continue;
       }
       const label = `op ${index}: ${JSON.stringify(op)}`;
+      if (own.result === "invalid-utf8") {
+        assert.equal(theirs.raised, "UnicodeDecodeError", label);
+        assert.ok((own.lines[0] ?? "").startsWith("error: "));
+        assert.ok((own.lines[1] ?? "").startsWith("action: "));
+        continue;
+      }
       assert.equal(theirs.raised, undefined, label);
       assert.deepEqual([own.result, kept(own.lines)], [theirs.result, kept(theirs.lines)], label);
     }

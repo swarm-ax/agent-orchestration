@@ -1,10 +1,9 @@
 // F15.11, `orch_landing_once.confirm_reviewed_status`: a one-call landing the forge already observed
 // holds unless a clean review covers that range, or settles when the forge reports it admitted.
-import { Defer } from "../../review/report-text.ts";
 import { HOLD, hold, type LandingStop } from "../stop.ts";
 import type { Admission, AdmissionPorts, ReviewedStatus } from "./admission-ports.ts";
 import { adapterAdmission, githubOneCallState } from "./admission-state.ts";
-import { PyValueError } from "./errors.ts";
+import { LandingInvariant, PyValueError } from "./errors.ts";
 import { isDict, type PyJson } from "./py-json.ts";
 import { pyEq, pyTruthy } from "./py-value.ts";
 
@@ -13,7 +12,8 @@ import { pyEq, pyTruthy } from "./py-value.ts";
 function reviewRows(input: ReviewedStatus): readonly PyJson[] {
   if (!pyTruthy(input.required)) return input.ready;
   if (!pyTruthy(input.qualifying)) return [];
-  if (!isDict(input.qualifying)) throw new Defer("a qualifying review that is not a dict");
+  if (!isDict(input.qualifying))
+    throw new LandingInvariant("a qualifying review that is not a dict");
   const review = input.qualifying.get("review");
   const empty: PyJson = new Map<string, PyJson>();
   return [review === undefined ? empty : review];
@@ -29,7 +29,7 @@ export function confirmReviewedStatus(
 ): LandingStop {
   const [base, head] = [(a["base"] ?? null) as PyJson, (a["head"] ?? null) as PyJson];
   const covered = reviewRows(input).some((row) => {
-    if (!isDict(row)) throw new Defer("a review row that is not a dict");
+    if (!isDict(row)) throw new LandingInvariant("a review row that is not a dict");
     return pyEq(row.get("base") ?? null, base) && pyEq(row.get("head") ?? null, head);
   });
   if (!covered) {
@@ -38,7 +38,7 @@ export function confirmReviewedStatus(
   }
   const raw = a["wait_checks"] === true ? (a["_wait_checks_deadline"] ?? null) : null;
   if (raw !== null && typeof raw !== "number")
-    throw new Defer("a wait-checks deadline that is not a number");
+    throw new LandingInvariant("a wait-checks deadline that is not a number");
   const options = { reviewed: input.current, deadline: raw ?? undefined };
   try {
     if (a["adapter"] === "github") githubOneCallState(ports, a, admission, options);

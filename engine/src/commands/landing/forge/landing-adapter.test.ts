@@ -9,7 +9,7 @@ import { Defer } from "../../review/report-text.ts";
 import type { LandArgs } from "../command.ts";
 import type { JsonObject } from "../ports.ts";
 import { LandingError } from "../stop.ts";
-import { GITHUB_QUEUE_QUERY, landingAdapter, queueRecovery } from "./entry.ts";
+import { GITHUB_QUEUE_QUERY, landingAdapter, LandingInvariant, queueRecovery } from "./entry.ts";
 import type { GhContext } from "./entry.ts";
 import { BASE, HEAD, ok } from "./landing-rows.test.ts";
 
@@ -109,7 +109,7 @@ void test("a ValueError from the read is the core's LandingError, with any recov
   assert.equal(linked.result.recovery, `"\${EDITOR:-vi}" ${ADAPTER}`);
   // Anything else stays what Python raises.
   const odd = read({ ...executable, forge_state: 5 }, [], ITEM);
-  assert.ok(odd.result instanceof Defer, String(odd.result));
+  assert.ok(odd.result instanceof LandingInvariant, String(odd.result));
 });
 
 void test("read defers an attestation key a JavaScript object reorders", () => {
@@ -180,7 +180,8 @@ void test("queue detects the branch's merge queue with the wait-checks deadline"
       { ...a, _wait_checks_deadline: "10" },
     ).queue(TARGET_ITEM, "main"),
   );
-  assert.ok(odd.result instanceof Defer);
+  assert.ok(odd.result instanceof LandingInvariant);
+  assert.deepEqual(odd.spawns, []);
   const adapter = landingAdapter(
     { gh: {} as GhContext, readFile: () => new Uint8Array(), home: undefined },
     a,

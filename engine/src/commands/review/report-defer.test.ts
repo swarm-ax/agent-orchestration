@@ -89,10 +89,16 @@ void test("a report that defers after the observed decision makes no gate call",
   assert.deepEqual(deferred(finish(NONBLOCKING, unread)), []);
 });
 
-void test("a report that defers after the gate passed makes no gate call", () => {
+void test("a followup target uses Python list formatting after the gate passes", () => {
   // A `followup_target` Python would print with its repr is read after the gate passes.
   const target = { options: { ...OPTIONS, followup_target: ["#861"] } };
-  assert.deepEqual(deferred(finish(NONBLOCKING, target)), []);
+  const events: unknown[][] = [];
+  finishRecording(finish(NONBLOCKING, target), port(events));
+  assert.ok(events.some(([event]) => event === "passed"));
+  assert.ok(
+    events.some(([, line]) => String(line).includes("['#861']")),
+    JSON.stringify(events),
+  );
 });
 
 void test("any other error passes on the lines and gate calls before it, in order", () => {

@@ -5,6 +5,7 @@ import { Defer } from "../../review/report-text.ts";
 import type { LandArgs } from "../command.ts";
 import { parseForgeItem } from "../forge-item.ts";
 import {
+  LandingInvariant,
   LandingRetry,
   PyOSError,
   PyValueError,
@@ -34,9 +35,9 @@ import { checkAdapterPending } from "./required-checks.ts";
 /** `save_queued_receipt` for this receipt and decision. */
 type Save = (enqueuedAt: PyJson | undefined, mergeCommit?: PyJson) => boolean;
 
-/** A value Python formats or parses as text; anything else is Python's to decide. */
+/** A value Python formats or parses as text; the reader checked these fields. */
 function text(value: unknown, what: string): string {
-  if (typeof value !== "string") throw new Defer(`a ${what} that is not text`);
+  if (typeof value !== "string") throw new LandingInvariant(`a ${what} that is not text`);
   return value;
 }
 

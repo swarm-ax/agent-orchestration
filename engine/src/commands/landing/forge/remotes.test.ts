@@ -5,7 +5,6 @@ import { test } from "node:test";
 
 import type { Exec, ExecOutcome, ExecRequest, GitResult } from "../../../core/git-exec.ts";
 import type { Git } from "../../review/refs.ts";
-import { Defer } from "../../review/report-text.ts";
 import { forgeRepoIdentity } from "../forge-item.ts";
 import {
   advertisedHead,
@@ -14,11 +13,8 @@ import {
   landingRemoteRepo,
   remotePorts,
 } from "./entry.ts";
+import { LandingInvariant } from "./errors.ts";
 
-const DEFER = "defer";
-
-// [url, `_landing_remote_repo(url)`], where `defer` marks a url whose answer depends on Python's version
-// or Unicode tables.
 const ROWS: readonly (readonly [string, string | null])[] = [
   // R1: the URL form's scheme, query and fragment.
   ["https://github.com/Owner/Repo.git", "github.com/Owner/Repo"],
@@ -96,32 +92,27 @@ const ROWS: readonly (readonly [string, string | null])[] = [
   [":path", null],
   ["", null],
   ["git@[::1]:x", "[/:1]:x"],
-  // R6: what Python's version or Unicode tables decide.
-  ["https://h/\u00e9", DEFER],
-  ["git@h\u00e9:x", DEFER],
-  ["https://h/x\u0001", DEFER],
-  ["https://h/x\ty", DEFER],
-  ["https://h/x\u007f", DEFER],
-  ["https://[::1]/x", DEFER],
-  ["https://h]/x", DEFER],
-  ["https://h[/x", DEFER],
+  // R6: urlsplit rules for controls, ports, Unicode and IPv6.
+  ["https://h/é", "h/é"],
+  ["git@hé:x", "hé/x"],
+  ["https://h/x\u0001", "h/x\u0001"],
+  ["https://h/x\ty", "h/xy"],
+  ["https://h/x\u007f", "h/x\u007f"],
+  ["https://[::1]/x", "::1/x"],
+  ["https://h]/x", null],
+  ["https://h[/x", null],
+  ["https://h／x/y", null],
   ["https://H%41ABC/x", "h%41abc/x"],
-  ["https://h:+1/x", DEFER],
-  ["https://h: 1/x", DEFER],
-  ["https://h:1 /x", DEFER],
-  ["https://h:1_0/x", DEFER],
-  [`https://h:${"0".repeat(637)}8080/x`, DEFER],
+  ["https://h:+1/x", null],
+  ["https://h: 1/x", null],
+  ["https://h:1 /x", null],
+  ["https://h:1_0/x", null],
+  [`https://h:${"0".repeat(637)}8080/x`, "h:8080/x"],
 ];
 
 void test("a remote URL names its repository as `_landing_remote_repo` does (R1-R6)", () => {
   for (const [url, expected] of ROWS) {
-    let actual: string | null;
-    try {
-      actual = landingRemoteRepo(url);
-    } catch (error) {
-      assert.ok(error instanceof Defer, url);
-      actual = DEFER;
-    }
+    const actual = landingRemoteRepo(url);
     assert.equal(actual, expected, JSON.stringify(url));
   }
 });
@@ -236,7 +227,7 @@ void test("the advertised head is `ls-remote` from the checkout under 5 s, or nu
   assert.equal(requests.length, 11);
 });
 
-void test("an advertised head Node cannot read or ask for as Python does defers (R9)", () => {
+void test("invalid ls-remote arguments fail before spawn (R9)", () => {
   const requests: ExecRequest[] = [];
   const asked =
     (remote: string, root = ROOT, outcome: ExecOutcome = exit(0, LISTED)) =>
@@ -245,9 +236,9 @@ void test("an advertised head Node cannot read or ask for as Python does defers 
   // Python decodes stderr strictly too: invalid bytes there are None, a real U+FFFD is not.
   assert.equal(asked("origin", ROOT, exit(0, LISTED, Uint8Array.of(0xff)))(), null);
   assert.equal(asked("origin", ROOT, exit(0, LISTED, "\ufffd"))(), LISTED.replaceAll("\r", ""));
-  assert.throws(asked("a\0b"), Defer);
-  assert.throws(asked("\ud800"), Defer);
-  assert.throws(asked("origin", "/work/\ud800"), Defer);
+  assert.throws(asked("a\0b"), LandingInvariant);
+  assert.throws(asked("\ud800"), LandingInvariant);
+  assert.throws(asked("origin", "/work/\ud800"), LandingInvariant);
   assert.equal(requests.length, 2);
 });
 

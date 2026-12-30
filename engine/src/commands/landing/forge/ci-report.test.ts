@@ -46,8 +46,8 @@ void test("repr of a decoded JSON value is Python's", () => {
     ],
   ];
   for (const [value, shown] of cases) assert.equal(reprJson(value), shown, shown);
-  for (const value of ["caf\u00e9", "\u{1f600}", 2 ** 60, ["\u00e9"]])
-    assert.throws(() => reprJson(value), Defer, String(value));
+  assert.equal(reprJson(["café", "😀"]), "['café', '😀']");
+  assert.throws(() => reprJson(2 ** 60), Defer);
 });
 
 const state = (checks: PyJson, draft: PyJson = true) =>
@@ -64,7 +64,7 @@ const check = (name: PyJson, status: PyJson, required?: PyJson) =>
     ...(required === undefined ? [] : [["required", required] as [string, PyJson]]),
   ]);
 
-void test("a name or status Python's Unicode tables decide defers; known punctuation reports", () => {
+void test("Unicode names and casefolded status aliases report", () => {
   const lines: string[] = [];
   const report = reportForgeCi(
     state([check("a\u2014b", "FAILURE"), check("x\ty", "\u00e9")]),
@@ -73,8 +73,13 @@ void test("a name or status Python's Unicode tables decide defers; known punctua
   );
   assert.deepEqual(report.failures, ["a\u2014b (required status unknown)"]);
   assert.deepEqual(lines, [`CI at ${SHA}: passed: none; failed: a\u2014b; skipped: none`]);
-  for (const odd of [check("caf\u00e9", "success"), check("lint", "\u017fuccess")])
-    assert.throws(() => reportForgeCi(state([odd]), {}, () => undefined), Defer);
+  const unicode = reportForgeCi(
+    state([check("café", "success"), check("lint", "ſuccess")]),
+    {},
+    (line) => lines.push(line),
+  );
+  assert.ok(lines.at(-1)?.includes("passed: café, lint") === true, JSON.stringify(lines));
+  assert.deepEqual(unicode.failures, []);
 });
 
 /** Cache ports on `files`, with each lock edge and file call in `events`. */

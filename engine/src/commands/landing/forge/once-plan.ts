@@ -2,10 +2,9 @@
 // Every value Python reads later in a way the port cannot follow defers here, so that a deferred
 // call has made no forge call, taken no lock and written nothing.
 import { Defer } from "../../review/report-text.ts";
-import { optStr } from "../command.ts";
-import type { LandArgs } from "../command.ts";
-import { parseForgeItem } from "../forge-item.ts";
-import type { ForgeItem } from "../forge-item.ts";
+import { optStr, type LandArgs } from "../command.ts";
+import { parseForgeItem, type ForgeItem } from "../forge-item.ts";
+import { LandingInvariant } from "./errors.ts";
 import { statusAttestation } from "./finish-live.ts";
 import { toPy } from "./landing-adapter.ts";
 import { defaultLedger } from "./markers.ts";
@@ -22,8 +21,8 @@ export interface OneCallPlan {
   readonly attestation: PyJson;
   readonly status: boolean;
   readonly mergedCheck: PyJson;
-  /** `inputs.get("merge_queue_checks") or "auto"`, text under the queue. */
-  readonly regime: string;
+  /** `inputs.get("merge_queue_checks") or "auto"`, passed through to the forge. */
+  readonly regime: PyJson;
   readonly waitChecks: boolean;
   /** `a._wait_checks_deadline` under --wait-checks, else undefined. */
   readonly givenDeadline: number | undefined;
@@ -53,13 +52,15 @@ export function oneCallPlan(ports: OneCallPorts, a: LandArgs, input: OneCallInpu
     throw new Defer("a GitHub one-call landing without its linked issues");
   const checks = pyOf(input.inputs["merge_queue_checks"]);
   const regime = pyTruthy(checks) ? checks : "auto";
-  if (typeof regime !== "string" && input.useQueue)
-    throw new Defer("a merge_queue_checks policy that is not text");
   const attestation = input.attestation === null ? null : toPy(input.attestation);
   const waitChecks = a["wait_checks"] === true;
   const raw = waitChecks ? (a["_wait_checks_deadline"] ?? null) : null;
   if (raw !== null && typeof raw !== "number")
-    throw new Defer("a wait-checks deadline that is not a number");
+    throw new LandingInvariant(
+      typeof raw === "string"
+        ? "unsupported operand type(s) for -: 'str' and 'float'"
+        : "expected a numeric wait-checks deadline",
+    );
   const repo = optStr(a, "repo") ?? "";
   return {
     target,
@@ -70,7 +71,7 @@ export function oneCallPlan(ports: OneCallPorts, a: LandArgs, input: OneCallInpu
     attestation,
     status: statusAttestation(attestation),
     mergedCheck: pyOf(input.inputs["merged_result_check"]),
-    regime: typeof regime === "string" ? regime : "auto",
+    regime,
     waitChecks,
     givenDeadline: raw ?? undefined,
     repoDir: ports.repoDir(repo === "" ? "." : repo),

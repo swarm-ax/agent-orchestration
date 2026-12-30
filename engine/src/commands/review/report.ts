@@ -5,6 +5,8 @@
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { readRegularFile } from "../../regular-file.ts";
+import { pyIsPrintable } from "../landing/forge/forge-text.ts";
+import { decimalDigits } from "../landing/forge/unicode-decimal.ts";
 import {
   Defer,
   expandUser,
@@ -113,7 +115,7 @@ function classCounts(values: readonly string[]): FindingCounts {
     const kind = at < 0 ? value : value.slice(0, at);
     if (!has(FINDING_CLASS_SET, kind)) throw new ReportError(CLASS_HELP);
     try {
-      const n = at < 0 ? 1 : pyInt(value.slice(at + 1));
+      const n = at < 0 ? 1 : pyInt(decimalDigits(value.slice(at + 1)));
       if (n === undefined || n < 1) throw new ReportError(CLASS_HELP);
       counts[kind] = safe(count(counts, kind) + n);
     } catch (error) {
@@ -126,21 +128,21 @@ function classCounts(values: readonly string[]): FindingCounts {
   return counts;
 }
 
-/** `valid_unexecuted`; undefined when only Python's `str.isprintable` tables could decide. */
-export function validUnexecuted(items: unknown): boolean | undefined {
-  if (!Array.isArray(items) || items.length === 0 || new Set(items).size !== items.length)
-    return false;
-  let ascii = true;
-  for (const item of items) {
-    if (typeof item !== "string" || item === "" || item !== strip(item) || item.includes(","))
-      return false;
-    for (const char of item) {
-      const code = char.codePointAt(0) ?? 0;
-      if (code < 0x20 || code === 0x7f) return false;
-      ascii &&= code < 0x7f;
-    }
-  }
-  return ascii ? true : undefined;
+/** `valid_unexecuted` checks each item before the ledger or a waiver uses it. */
+export function validUnexecuted(items: unknown): boolean {
+  return (
+    Array.isArray(items) &&
+    items.length > 0 &&
+    new Set(items).size === items.length &&
+    items.every(
+      (item) =>
+        typeof item === "string" &&
+        item !== "" &&
+        item === strip(item) &&
+        !item.includes(",") &&
+        pyIsPrintable(item),
+    )
+  );
 }
 
 function readHeaders(bytes: Uint8Array, headers: Map<string, string>): void {
@@ -169,21 +171,17 @@ function splitFindings(tokens: readonly string[]): {
 } {
   const classes: string[] = [];
   const severity = new Map<string, number>();
-  let deferred = false;
   for (const token of tokens) {
     const at = token.indexOf("=");
     const kind = at < 0 ? token : token.slice(0, at);
     const number = at < 0 ? "" : token.slice(at + 1);
     if (SEVERITIES.includes(kind)) {
       if (at < 0 || severity.has(kind)) throw new ReportError(SEVERITY_HELP);
-      severity.set(kind, 0);
-      // str.isdecimal() accepts every Unicode digit; any later severity error still decides.
-      if (!isAscii(number)) deferred = true;
-      else if (!DECIMAL.test(number)) throw new ReportError(SEVERITY_HELP);
-      else severity.set(kind, safe(Number(number)));
+      const digits = decimalDigits(number);
+      if (!DECIMAL.test(digits)) throw new ReportError(SEVERITY_HELP);
+      severity.set(kind, safe(Number(digits)));
     } else if (!(at >= 0 && number === "0" && has(FINDING_CLASS_SET, kind))) classes.push(token);
   }
-  if (deferred) throw new Defer("non-ASCII severity count");
   return { classes, severity };
 }
 
@@ -253,7 +251,6 @@ function unexecutedItems(value: string | undefined): string[] {
   if (value === undefined) return [];
   const items = value.split(",").map(strip);
   const valid = validUnexecuted(items);
-  if (valid === undefined) throw new Defer("non-ASCII UNEXECUTED item");
   if (!valid) throw new ReportError("list distinct, nonempty item names in UNEXECUTED: item, item");
   return items;
 }

@@ -101,7 +101,9 @@ function prepareOp(gen: Gen): PrepareOp {
   const range = { ...read, argv: [...read.argv, ...(supplied ?? [])] };
   const set: Record<string, unknown> = {};
   if (gen.next() < 0.15) set["_wait_checks_deadline"] = T0 + gen.pick([-1, 0.25, 30.25]);
-  if (gen.next() < 0.1) set["_approved_range"] = approved(gen, range);
+  if (gen.next() < 0.1)
+    set["_approved_range"] =
+      gen.next() < 0.2 ? gen.pick<unknown>([[], 7, "bad"]) : approved(gen, range);
   if (gen.next() < 0.1) set["retry_removed"] = gen.pick(["PR_kw", ""]);
   if (gen.next() < 0.3) set["_observed_landing"] = true;
   return {

@@ -4,7 +4,7 @@
 import { Defer } from "../../review/report-text.ts";
 import { given } from "../command.ts";
 import type { LandArgs } from "../command.ts";
-import { PyValueError } from "./errors.ts";
+import { LandingInvariant, PyValueError } from "./errors.ts";
 import type { FinishCommands, FinishPlan, FinishPorts, LandingPreflight } from "./finish-ports.ts";
 import { expandUser, sortedDumps } from "./markers.ts";
 import type { PyObject } from "./py-json.ts";
@@ -15,7 +15,7 @@ import { alignSavedReceipt } from "./receipt-checks.ts";
 /** `a.name` as text; Python fails on anything else. */
 function text(a: LandArgs, name: string): string {
   const value = a[name];
-  if (typeof value !== "string") throw new Defer(`a ${name} that is not text`);
+  if (typeof value !== "string") throw new LandingInvariant(`a ${name} that is not text`);
   return value;
 }
 
@@ -37,7 +37,7 @@ export function writeReceipt(
     if (plan.useQueue) {
       if (plan.land === undefined) throw new Defer("a policy without Land");
       const head = at(preflight.current, "head");
-      if (typeof head !== "string") throw new Defer("a head that is not text");
+      if (typeof head !== "string") throw new LandingInvariant("a head that is not text");
       manualQueue(text(a, "ref"), head, plan.land, (line) => lines.push(line));
       next += " for queue admission and status";
     }

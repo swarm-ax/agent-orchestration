@@ -1,8 +1,8 @@
 // Field readers of a ledger row that code compiled natively shares with the round report, whose
 // module pulls in more than scriptc compiles.
-import { isAscii, isPrintable, pyStrip } from "../../commands-dispatch/pycompat.ts";
+import { pyStrip } from "../../commands-dispatch/pycompat.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
-import { Defer } from "./report-text.ts";
+import { pyIsPrintable } from "../landing/forge/forge-text.ts";
 
 const ROLES = ["implementer", "reviewer", "orchestrator", "unknown"];
 
@@ -21,9 +21,8 @@ export const EFFORTS = ["none", "low", "medium", "high", "xhigh", "max", "ultra"
 /** `_parse_pme(value, allow_slash=True)`: `provider:model@effort`, or with a slash. */
 export function parsePme(value: unknown, unknown = false): Pme | undefined {
   if (typeof value !== "string") return undefined;
-  if (!isAscii(value)) throw new Defer("_parse_pme reads str.isprintable and str.strip");
   const text = pyStrip(value);
-  if (text === "" || !isPrintable(value) || value.includes(";")) return undefined;
+  if (text === "" || !pyIsPrintable(value) || value.includes(";")) return undefined;
   const at = text.lastIndexOf("@");
   const pair = pyStrip(text.slice(0, Math.max(at, 0)));
   const cut = pair.includes(":") ? pair.indexOf(":") : pair.indexOf("/");

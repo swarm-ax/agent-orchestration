@@ -8,7 +8,7 @@ import { receiptPreflight } from "../args.ts";
 import type { LandArgs } from "../command.ts";
 import type { Admission, AdmissionOptions, AdmissionPorts } from "./admission-ports.ts";
 import { beforeForge, confirmAdmission, removedFromQueue, reviewFixAt } from "./admission.ts";
-import { PyValueError } from "./errors.ts";
+import { LandingInvariant, PyValueError } from "./errors.ts";
 import { pyNonblank } from "./forge-text.ts";
 import { isDict, type PyJson, type PyObject } from "./py-json.ts";
 import { pyEq, pyTruthy, sameItem } from "./py-value.ts";
@@ -36,7 +36,7 @@ export function githubOneCallState(
   const target = a["target"];
   if (typeof target !== "string") throw new Defer("a GitHub target that is not text");
   const reviewed = options.reviewed ?? null;
-  beforeForge(a, [reviewed]);
+  beforeForge([reviewed]);
   if (reviewed !== null && !("_linked_issues" in a))
     throw new Defer("Python raises AttributeError without issues");
   const retryRemoved = (a["retry_removed"] ?? null) as PyJson;
@@ -76,7 +76,7 @@ function githubStatus(
     confirmAdmission(ports, a, admission, status, head, branch, reviewed);
   }
   if (status === "removed") {
-    if (!isRemoval(issues)) throw new Defer("a removal event that is not a dict");
+    if (!isRemoval(issues)) throw new LandingInvariant("a removal event that is not a dict");
     const reason = issues.get("reason") ?? null;
     const why = pyTruthy(reason) ? reason : "GitHub supplied no reason";
     removedFromQueue(a, why, issues.get("id") ?? null);
@@ -141,7 +141,7 @@ export function adapterAdmission(
   state: PyObject,
   options: AdmissionOptions = {},
 ): void {
-  beforeForge(a, [options.reviewed ?? null, state]);
+  beforeForge([options.reviewed ?? null, state]);
   const result = adapterStatus(ports, a, admission, state, options);
   const status = isDict(result) ? (result.get("status") ?? null) : null;
   if (isDict(result) && (status === "pending" || status === "merged")) {

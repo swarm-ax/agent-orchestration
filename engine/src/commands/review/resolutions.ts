@@ -4,13 +4,19 @@
 // and range checks, which take the returned (round, target) pairs, and the findings no review resolves.
 import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { toPy } from "../landing/forge/landing-adapter.ts";
+import { pyStr } from "../landing/forge/py-repr.ts";
 import { decodedRun, runKey } from "../shared/run-id.ts";
-import { numberedRounds, refRounds, reviewOutcome, validFindingClasses } from "./outcome.ts";
-import type { ReviewOptions } from "./outcome.ts";
+import {
+  numberedRounds,
+  refRounds,
+  reviewOutcome,
+  validFindingClasses,
+  type ReviewOptions,
+} from "./outcome.ts";
 import { isMap, projectedCounts, truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
 import { isCommitSha } from "./refs.ts";
-import { Defer } from "./report-text.ts";
 import {
   REVIEW_BLOCKING_CLASSES,
   REVIEW_NONBLOCKING_CLASSES,
@@ -50,7 +56,7 @@ function rangeShape(row: Row): boolean {
   );
 }
 
-/** `_review_row_shape`; non-ASCII UNEXECUTED items defer when the rest of the row is valid. */
+/** `_review_row_shape`. */
 export function reviewRowShape(row: Row): boolean {
   const manifest = row.candidate_manifest_sha256;
   const resolves = Object.hasOwn(row, "resolves") ? row.resolves : [];
@@ -68,9 +74,7 @@ export function reviewRowShape(row: Row): boolean {
         typeof row.dirty === "boolean" &&
         (none(row.delta_from) || sha(row.delta_from)));
   if (!valid || !Object.hasOwn(row, "unexecuted")) return valid;
-  const unexecuted = validUnexecuted(row.unexecuted);
-  if (unexecuted === undefined) throw new Defer("UNEXECUTED items need str.isprintable");
-  return unexecuted;
+  return validUnexecuted(row.unexecuted);
 }
 
 export function resolutionSourceReady(row: Row, rounds: number, options: ReviewOptions): boolean {
@@ -122,12 +126,12 @@ export function resolutionIssue(
   return undefined;
 }
 
-/** `str(value)` for a JSON scalar (absent is None); a container would need Python's repr, so it defers. */
+/** `str(value)` for JSON values, including lists and dictionaries. */
 export function shown(value: unknown): string {
   if (typeof value === "string" || Number.isSafeInteger(value)) return String(value);
   if (value === null || value === undefined) return "None";
   if (typeof value === "boolean") return value ? "True" : "False";
-  throw new Defer("Python repr");
+  return pyStr(toPy(value as Parameters<typeof toPy>[0]));
 }
 
 const points = (text: string) => Array.from(text, (char) => char.codePointAt(0) ?? 0);

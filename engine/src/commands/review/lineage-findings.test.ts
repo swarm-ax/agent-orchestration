@@ -19,7 +19,6 @@ import {
   runsOf,
   UNEXECUTED,
 } from "./lineage-findings-cases.test.ts";
-import { Defer } from "./report-text.ts";
 
 /** The clean round of `rows` (the last) as `certifyRound` sees it. */
 const input = (rows: readonly Row[], options = OPTIONS): CertifyInput => ({
@@ -105,13 +104,15 @@ void test("a round that lists unexecuted items certifies nothing, whatever the v
     );
 });
 
-void test("an earlier round the port cannot judge keeps the store closed and warns (CRA P1-1)", () => {
-  // Python's str.isprintable decides a non-ASCII item; the port defers, and the round certifies nothing.
+void test("a Unicode verification gap keeps the store closed (CRA P1-1)", () => {
   const rows = [
     round("r1", "clean", [BASE, H1], { unexecuted: ["t\u00e9sts"] }),
     round("r2", "clean", [BASE, H2]),
   ];
-  assert.throws(() => uncertified(input(rows), independence()), Defer);
+  assert.equal(uncertified(input(rows), independence()), "an earlier round's open findings");
   const ports = { ...closed, independence: () => independence() };
-  assert.deepEqual(certifyRound(input(rows), ports), { kind: "warning", message: WARNING });
+  assert.deepEqual(certifyRound(input(rows), ports), {
+    kind: "skipped",
+    why: "an earlier round's open findings",
+  });
 });

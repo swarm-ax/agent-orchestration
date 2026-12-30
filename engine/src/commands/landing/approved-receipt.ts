@@ -7,7 +7,13 @@ import { Defer } from "../review/report-text.ts";
 import { runKey } from "../shared/run-id.ts";
 import * as p7a from "./entry-p7a.ts";
 import * as ld from "./entry.ts";
-import { PyFloat, PyOSError, PyUnicodeError, PyValueError } from "./forge/entry.ts";
+import {
+  LandingInvariant,
+  PyFloat,
+  PyOSError,
+  PyUnicodeError,
+  PyValueError,
+} from "./forge/entry.ts";
 import { pySplit, reviewsLockPath } from "./forge/state-files.ts";
 
 export type Row = Readonly<Record<string, unknown>>;
@@ -94,7 +100,7 @@ const str = (row: Row, k: string): string => {
 export function renderAdjudicationsBlock(events: Rows): string {
   const row = (ev: Row) => {
     const d = Object.hasOwn(ev, "data") ? ev["data"] : ev;
-    if (!isMap(d)) throw new Defer("non-map adjudication data");
+    if (!isMap(d)) throw new LandingInvariant("expected adjudication data to be an object");
     const [id, o, a, r, n, e] = AK.map((k) => str(d, k));
     return `- ${id} (${o} \u2192 ${a}): ${r} \u2014 ${n} (${e})`;
   };
@@ -111,10 +117,15 @@ function activeAdjudications(rows: Rows): Row[] {
   const active: Row[] = [];
   for (const row of rows) {
     if (res.has(runKey(row["run_id"]) ?? null) || !Object.hasOwn(row, "_adjudications")) continue;
-    if (!Array.isArray(row["_adjudications"])) throw new Defer("non-list _adjudications");
+    if (!Array.isArray(row["_adjudications"]))
+      throw new LandingInvariant("expected a list of adjudications");
     for (const d of row["_adjudications"]) {
-      if (!isMap(d) || !Object.hasOwn(d, "actor_role") || !Object.hasOwn(d, "original_class"))
-        throw new Defer("malformed adjudication");
+      if (
+        !isMap(d) ||
+        !Object.hasOwn(d, "actor_role") ||
+        (d["actor_role"] === "orchestrator" && !Object.hasOwn(d, "original_class"))
+      )
+        throw new LandingInvariant("missing adjudication fields");
       if (d["actor_role"] === "orchestrator" && d["original_class"] !== "other") active.push(d);
     }
   }
@@ -136,7 +147,7 @@ function toYaml(v: unknown, d = 0): YamlValue {
   if (v === null || typeof v === "boolean" || typeof v === "number" || typeof v === "string")
     return v;
   if (Array.isArray(v)) return (v as readonly unknown[]).map((x) => toYaml(x, d + 1));
-  if (!isMap(v)) throw new Defer("non-JSON catalog");
+  if (!isMap(v)) throw new LandingInvariant("invalid catalog value");
   const out: YamlMap = new Map();
   for (const [k, val] of Object.entries(v)) out.set(k, toYaml(val, d + 1));
   return out;
@@ -158,7 +169,7 @@ function catalogInfo(cat: Cat, assets: YamlMap, av: Strs | null) {
 function adapterOf(a: ld.LandArgs, rp: StrFn): unknown {
   const raw = a["adapter"] ?? null;
   if (!truthy(raw) || raw === "github") return raw;
-  if (typeof raw !== "string") throw new Defer("adapter");
+  if (typeof raw !== "string") throw new LandingInvariant("expected --adapter to be text");
   return rp(raw);
 }
 
@@ -247,8 +258,10 @@ const invalidChain = () =>
 export function appendMergeChainChecked(inp: MergeChainInput, ports: MergeChainPorts): Stop | null {
   const { a, ledgerPath: path, repo, ref, now, chain } = inp;
   const dl = a["_wait_checks_deadline"];
-  if (dl !== undefined && dl !== null && typeof dl !== "number") throw new Defer("deadline");
-  if (!Number.isFinite(now.ms) || !Number.isInteger(now.offsetMinutes)) throw new Defer("now");
+  if (dl !== undefined && dl !== null && typeof dl !== "number")
+    throw new LandingInvariant("expected a numeric wait-checks deadline");
+  if (!Number.isFinite(now.ms) || !Number.isInteger(now.offsetMinutes))
+    throw new LandingInvariant("invalid landing clock or UTC offset");
   const initSt = initialState(inp);
   if (!initSt) return invalidChain();
   const lp = reviewsLockPath(ports.realpath(path));

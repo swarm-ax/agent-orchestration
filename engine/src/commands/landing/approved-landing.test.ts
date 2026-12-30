@@ -23,7 +23,13 @@ import {
   type MergeChainPorts,
 } from "./entry-p8b.ts";
 import { fingerprint, type JsonObject, type Prepared, type Reminder } from "./entry.ts";
-import { PyOSError, PyTimeoutError, PyUnicodeError, PyValueError } from "./forge/entry.ts";
+import {
+  LandingInvariant,
+  PyOSError,
+  PyTimeoutError,
+  PyUnicodeError,
+  PyValueError,
+} from "./forge/entry.ts";
 
 const HEAD = "a".repeat(40);
 const BASE = "b".repeat(40);
@@ -178,10 +184,13 @@ void test("missingAdjudicationsBlock: filtering, HTML comments, boundaries, and 
     );
   assert.equal(missingAdjudicationsBlock(active, PREPARED), null);
   assert.throws(() => missingAdjudicationsBlock([{ resolves: "r1" }], null), Defer);
-  assert.throws(() => missingAdjudicationsBlock([{ _adjudications: "bad" }], null), Defer);
+  assert.throws(
+    () => missingAdjudicationsBlock([{ _adjudications: "bad" }], null),
+    LandingInvariant,
+  );
   assert.throws(
     () => missingAdjudicationsBlock([{ run_id: "r1", _adjudications: [123] }], null),
-    Defer,
+    LandingInvariant,
   );
 });
 
@@ -484,7 +493,7 @@ void test("projectLanding and approvedLanding: all decision branches", () => {
   assert.ok(emitted.some((l) => l.startsWith("enqueue:")));
 });
 
-void test("Write guard (Check #62): Defer occurs before any write, lock, or output", () => {
+void test("Write guard (Check #62): invalid input stops before any write, lock, or output", () => {
   const a: Record<string, unknown> = { ref: "github.com/org/repo#42", risk: "low", adapter: 123 };
   const beforeA = { ...a };
   const { ports, emitted, calls } = makePorts();
@@ -499,7 +508,7 @@ void test("Write guard (Check #62): Defer occurs before any write, lock, or outp
         }),
         ports,
       ),
-    Defer,
+    LandingInvariant,
   );
   assert.deepEqual([calls, emitted, a], [[], [], beforeA]);
 
@@ -535,6 +544,6 @@ void test("Write guard (Check #62): Defer occurs before any write, lock, or outp
     lock: () => void mcCalls.push("l"),
     appendLedger: () => void mcCalls.push("a"),
   };
-  assert.throws(() => appendMergeChainChecked(mcIn, mcP), Defer);
+  assert.throws(() => appendMergeChainChecked(mcIn, mcP), LandingInvariant);
   assert.deepEqual(mcCalls, []);
 });

@@ -4,20 +4,23 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { test } from "node:test";
-import type { TestContext } from "node:test";
+import { test, type TestContext } from "node:test";
 
 import { shellQuote } from "../../../commands-dispatch/pycompat.ts";
 import { Defer } from "../../review/report-text.ts";
 import type { MergedClosing } from "../ports.ts";
 import {
   INSPECT,
+  LandingInvariant,
   nodeStateFiles,
   pyJsonLoads,
   receiptQueueStatus,
   statusCommand,
+  type AdvicePlan,
+  type PyJson,
+  type PyObject,
+  type StatusPorts,
 } from "./entry.ts";
-import type { AdvicePlan, PyJson, PyObject, StatusPorts } from "./entry.ts";
 import { attemptPath } from "./markers.ts";
 
 const [A, B, C, D] = ["a", "b", "c", "d"].map((char) => char.repeat(40)) as [
@@ -228,10 +231,10 @@ void test("F12.6: GitHub's pending checks join a list's items, a str's character
     const reason = `action: not admitted; required checks pending on ${A} (${shown}); run `;
     assert.ok(run.lines[0]?.startsWith(reason) === true, run.lines[0]);
   }
-  // #1646 F1: the checks note waits too, so a defer prints nothing.
+  // The checks note precedes the error, as it does in Python.
   const run = world(t, { answer: { ...pending([1]), checks_error: "HTTP 403" } });
-  assert.throws(() => receiptQueueStatus(run.ports, ARGS), Defer);
-  assert.deepEqual(run.lines, []);
+  assert.throws(() => receiptQueueStatus(run.ports, ARGS), LandingInvariant);
+  assert.deepEqual(run.lines, ["note: GitHub checks unreadable: HTTP 403"]);
 });
 
 void test("F12.3 and F12.7: GitHub's empty checks error or guidance is none, as Python's truthiness", (t) => {

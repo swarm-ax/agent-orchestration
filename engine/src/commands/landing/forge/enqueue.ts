@@ -1,7 +1,7 @@
 // The GitHub enqueue (orch_landing `_enqueue`): the required checks, linked issues and policy facts
 // read at the exact head, the caller's holds, and then the `enqueuePullRequest` mutation, with
 // the class and text Python raises for each outcome.
-import { Defer, pySplit } from "../../review/report-text.ts";
+import { pySplit } from "../../review/report-text.ts";
 import { validPolicyBlobOid } from "./blobs.ts";
 import { adapterQueueRejected, isPendingChecksRejection } from "./classify.ts";
 import {
@@ -28,7 +28,7 @@ import { graphql, type GhContext, type GhOptions } from "./gh.ts";
 import { githubStatus, type QueueStatus, type StatusOptions } from "./github-status.ts";
 import { isDict, isList, PyFloat, type PyJson, type PyObject } from "./py-json.ts";
 import { at, iterate, pyEq, pyStr, pyTruthy, sameItem } from "./py-value.ts";
-import { allSkippedRequiredHold, manualCheckRoute } from "./required-checks.ts";
+import { checkHead, allSkippedRequiredHold, manualCheckRoute } from "./required-checks.ts";
 
 const ENQUEUE =
   "mutation($id:ID!, $head:GitObjectID!) { " +
@@ -41,12 +41,6 @@ export interface LandingOptions
   verifyBase?: ((base: PyJson, blob: PyJson) => void) | undefined;
   /** `before_mutate()`: the caller's last hold before the enqueue mutation. */
   beforeMutate?: (() => void) | undefined;
-}
-
-/** The head a required check hold names; Python keeps a head that is not a str as given. */
-function headText(head: PyJson): string {
-  if (typeof head !== "string") throw new Defer("Python's hold keeps this head as given");
-  return head;
 }
 
 /** `tuple(left) == tuple(right)`: equal lengths, and each item the same or `==`. */
@@ -148,12 +142,12 @@ function enqueueAt(
   const regime = pyTruthy(given) ? given : "auto";
   const [pending, failed] = [named(status, "pending_checks"), named(status, "failed_checks")];
   if (pyEq(regime, "before-enqueue") && failed.length > 0)
-    throw new FailedRequiredChecks(headText(head), failed);
+    throw new FailedRequiredChecks(checkHead(head), failed);
   if (!pyEq(regime, "in-queue") && pending.length > 0)
-    throw new PendingRequiredChecks(headText(head), pending);
+    throw new PendingRequiredChecks(checkHead(head), pending);
   options.beforeMutate?.();
   const wait = () =>
-    new PendingRequiredChecks(headText(head), pending.length > 0 ? pending : ["required checks"]);
+    new PendingRequiredChecks(checkHead(head), pending.length > 0 ? pending : ["required checks"]);
   const { timeout, deadline } = options;
   if (deadline !== undefined && deadline <= ctx.clock.monotonic()) throw wait();
   let entry: PyJson;
@@ -201,9 +195,6 @@ export function enqueue(
   }
   checkLive(status, request, options.verifyBase);
   if (status.get("all_required_checks_skipped") === true)
-    throw allSkippedRequiredHold(
-      headText(at(request, "expected_head")),
-      named(status, "pending_checks"),
-    );
+    throw allSkippedRequiredHold(at(request, "expected_head"), named(status, "pending_checks"));
   return enqueueAt(ctx, host, request, nodeId, status, options);
 }

@@ -6,10 +6,10 @@ import { test } from "node:test";
 
 import { Defer } from "../../review/report-text.ts";
 import { admissionPath, receiptPreflight } from "../args.ts";
-import { landCheckCommand } from "../command.ts";
-import type { LandArgs } from "../command.ts";
+import { landCheckCommand, type LandArgs } from "../command.ts";
 import type { LandingStop } from "../stop.ts";
 import {
+  LandingInvariant,
   attemptMarkerPath,
   LandingLockUnusable,
   LandingSettled,
@@ -19,8 +19,9 @@ import {
   sortedDumps,
   targetLockPath,
   UnknownRequiredChecks,
+  type ForgeCallOptions,
+  type PyJson,
 } from "./entry.ts";
-import type { ForgeCallOptions, PyJson } from "./entry.ts";
 import {
   A,
   ADMISSION,
@@ -35,8 +36,8 @@ import {
   RANGE,
   REF,
   setup,
+  type Run,
 } from "./once-fakes.test.ts";
-import type { Run } from "./once-fakes.test.ts";
 import type { PyObject } from "./py-json.ts";
 
 const files = setup().ports.files;
@@ -297,14 +298,17 @@ void test("O18: what Python reads before its first effect defers first, with not
     [A, { current: dict({ ...RANGE, head: 7 }) }],
     [A, { current: dict({ ...RANGE, base: null }) }],
     [unlinked, {}],
-    [GITHUB, { useQueue: true, inputs: { merge_queue_checks: ["in-queue"] } }],
+    [{ ...A, wait_checks: true, _wait_checks_deadline: "bad" }, {}],
     [A, { attestation: { signal: 7 } }],
     // The retry a hold may name.
     [{ ...A, _landing_retry_command: 7 }, {}],
   ];
   for (const [a, input] of cases) {
     const run = execute(a, input);
-    assert.ok(run.got instanceof Defer, String(run.got));
+    assert.ok(
+      run.got instanceof (a["_wait_checks_deadline"] === "bad" ? LandingInvariant : Defer),
+      String(run.got),
+    );
     assert.deepEqual(run.events, []);
     assert.deepEqual(run.lines, []);
     assert.deepEqual(run.a, a);

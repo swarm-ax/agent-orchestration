@@ -5,11 +5,9 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { Defer } from "../../review/report-text.ts";
 import { parseForgeItem } from "../forge-item.ts";
 import { githubReceiptKey, landingRefKey, legacyPrUrlKey } from "./entry.ts";
-import { generator } from "./gh-harness.process.test.ts";
-import type { Gen } from "./gh-harness.process.test.ts";
+import { generator, type Gen } from "./gh-harness.process.test.ts";
 
 const SCRIPTS = join(import.meta.dirname, "../../../../../skills/agent-orchestration/scripts");
 const ORACLE = String.raw`
@@ -29,7 +27,6 @@ for ref, issues, labels in json.load(sys.stdin):
     ])
 print(json.dumps(out))
 `;
-const DEFERRED = "<defer>";
 
 const HOSTS = [
   "github.com",
@@ -103,15 +100,6 @@ function label(gen: Gen, refs: readonly string[]): unknown {
   return gen.maybe(0.02, () => text + gen.pick(RARE)) ?? text;
 }
 
-const decided = (run: () => string | null): string | null => {
-  try {
-    return run();
-  } catch (error) {
-    if (error instanceof Defer) return DEFERRED;
-    throw error;
-  }
-};
-
 void test("3,000 seeded labels key as `landing_ref_key`, `_legacy_pr_url_key` and `github_receipt_key` do (K1-K9)", () => {
   const gen = generator(617_62);
   const groups = Array.from({ length: 300 }, () => {
@@ -139,7 +127,6 @@ void test("3,000 seeded labels key as `landing_ref_key`, `_legacy_pr_url_key` an
   });
   assert.equal(run.status, 0, String(run.error ?? run.stderr));
   const expected = JSON.parse(run.stdout) as [unknown[], unknown[], unknown[] | null][];
-  let deferred = 0;
   let named = 0;
   let receipts = 0;
   for (const [index, [ref, issues, labels]] of groups.entries()) {
@@ -148,11 +135,7 @@ void test("3,000 seeded labels key as `landing_ref_key`, `_legacy_pr_url_key` an
     const key = landingRefKey(target, issues);
     const [keys, legacy, receipt] = expected[index] ?? [[], [], null];
     for (const [at, value] of labels.entries()) {
-      const actual = decided(() => key(value));
-      if (actual === DEFERRED) {
-        deferred++;
-        continue;
-      }
+      const actual = key(value);
       assert.equal(actual, keys[at], `${ref} ${JSON.stringify(issues)} ${JSON.stringify(value)}`);
       if (actual === ref) named++;
       if (typeof value === "string") assert.equal(legacyPrUrlKey(value), legacy[at], value);
@@ -166,7 +149,6 @@ void test("3,000 seeded labels key as `landing_ref_key`, `_legacy_pr_url_key` an
       );
     }
   }
-  assert.ok(deferred > 0 && deferred < 150, `${deferred} of 3,000 labels deferred`);
   assert.ok(named > 500, `only ${named} labels named the target`);
   assert.ok(receipts > 50, `only ${receipts} targets had a historic key`);
 });

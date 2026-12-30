@@ -1,6 +1,6 @@
+import type { PyFloat, PyJson } from "./py-json.ts";
 // The exception classes orch_landing raises and catches, so the port catches what each Python
 // `except` clause catches: every `ValueError` subclass extends `PyValueError`.
-import type { PyFloat } from "./py-json.ts";
 
 /** Python `ValueError`. */
 export class PyValueError extends Error {}
@@ -55,17 +55,20 @@ export class UnknownRequiredChecks extends PyValueError {
   }
 }
 
+/** The exception retains the original value. Its message uses Python's str. */
+type CheckHead = string | { raw: PyJson; text: string };
+
 /** `PendingRequiredChecks`. */
 export class PendingRequiredChecks extends LandingRetry {
-  readonly head: string;
+  readonly head: PyJson;
   readonly names: readonly string[];
   recovery?: string;
-  constructor(head: string, names: readonly string[], message?: string) {
+  constructor(head: CheckHead, names: readonly string[], message?: string) {
     super(
       message ??
-        `wait for required checks on ${head}, then rerun this command (pending: ${names.join(", ")})`,
+        `wait for required checks on ${typeof head === "string" ? head : head.text}, then rerun this command (pending: ${names.join(", ")})`,
     );
-    this.head = head;
+    this.head = typeof head === "string" ? head : head.raw;
     this.names = [...names];
   }
 }
@@ -75,7 +78,7 @@ export class PendingRequiredChecks extends LandingRetry {
 export class UndecidedRequiredChecks extends PendingRequiredChecks {
   /** Why the port cannot decide it. */
   readonly reason: string;
-  constructor(head: string, names: readonly string[], reason: string) {
+  constructor(head: CheckHead, names: readonly string[], reason: string) {
     super(head, names);
     this.reason = reason;
   }
@@ -83,11 +86,13 @@ export class UndecidedRequiredChecks extends PendingRequiredChecks {
 
 /** `FailedRequiredChecks`. */
 export class FailedRequiredChecks extends LandingRetry {
-  readonly head: string;
+  readonly head: PyJson;
   readonly names: readonly string[];
-  constructor(head: string, names: readonly string[]) {
-    super(`required checks failed on ${head} (failed: ${names.join(", ")})`);
-    this.head = head;
+  constructor(head: CheckHead, names: readonly string[]) {
+    super(
+      `required checks failed on ${typeof head === "string" ? head : head.text} (failed: ${names.join(", ")})`,
+    );
+    this.head = typeof head === "string" ? head : head.raw;
     this.names = [...names];
   }
 }
@@ -133,6 +138,19 @@ export class PyKeyError extends Error {}
 
 /** `TypeError`. */
 export class PyTypeError extends Error {}
+
+/** A broken internal contract after argv, policy or forge validation. Only constant
+ * field descriptions belong here. Never include adapter responses or paths. */
+export class LandingInvariant extends PyTypeError {
+  lines(): string[] {
+    return [
+      `error: invalid landing input: ${this.message}`,
+      "action: check the land-check arguments and forge adapter output, then rerun land-check --plan",
+    ];
+  }
+}
+
+export class ForgeEncodingError extends LandingInvariant {}
 
 /** `AttributeError`, such as `.get` on a JSON value that is not an object. */
 export class PyAttributeError extends Error {}

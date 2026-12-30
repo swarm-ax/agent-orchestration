@@ -461,7 +461,7 @@ void test("the final review runs on the pinned range by the pinned worker (F1-F3
   assert.equal(identifiedReviewRun({ ...final, provider: " p", effort: " high " }), true);
   assert.equal(identifiedReviewRun({ ...final, model: "a;b" }), false);
   assert.equal(identifiedReviewRun({ ...final, run_id: "bad id" }), false);
-  assert.throws(() => identifiedReviewRun({ ...final, model: "\u00e9" }), Defer);
+  assert.ok(identifiedReviewRun({ ...final, model: "\u00e9" }));
 });
 
 void test("the final review lands or closes by its blocking classes (F4-F6)", () => {

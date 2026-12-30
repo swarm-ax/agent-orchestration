@@ -9,10 +9,8 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 
-import type { Exec } from "../../../core/git-exec.ts";
-import { spawnExec } from "../../../core/git-node.ts";
+import { spawnExec, type Exec } from "../../../core/entry.ts";
 import { Defer } from "../../review/report-text.ts";
 import {
   baseTipOidFromGraphql,
@@ -20,6 +18,7 @@ import {
   checkContexts,
   DupKeyError,
   FailedRequiredChecks,
+  ForgeEncodingError,
   get,
   gh,
   githubCheckEvidence,
@@ -46,10 +45,13 @@ import {
   statusSnapshot,
   TimeoutExpired,
   UnknownRequiredChecks,
+  type GhContext,
+  type PyJson,
+  type PyObject,
+  type Seconds,
 } from "./entry.ts";
-import type { GhContext, PyJson, PyObject, Seconds } from "./entry.ts";
 
-const root = resolve(fileURLToPath(new URL("../../../../../", import.meta.url)));
+const root = resolve(import.meta.dirname, "../../../../../");
 // A child that writes base64 stdout and stderr, then exits with the code (a negative one kills
 // itself with that signal).
 const CHILD =
@@ -328,6 +330,7 @@ export function raised(error: unknown): unknown[] {
     [QueueOutcomeUnknown, "QueueOutcomeUnknown"],
     [DupKeyError, "_DupKeyError"],
     [JsonDecodeError, "JSONDecodeError"],
+    [ForgeEncodingError, "UnicodeEncodeError"],
     [PyUnicodeError, "UnicodeDecodeError"],
     [PyValueError, "ValueError"],
     [PyKeyError, "KeyError"],
@@ -381,6 +384,7 @@ const TEXT_FREE = [
   "CalledProcessError",
   "TimeoutExpired",
   "OSError",
+  "UnicodeEncodeError",
   "UnicodeDecodeError",
   "JSONDecodeError",
   "AttributeError",

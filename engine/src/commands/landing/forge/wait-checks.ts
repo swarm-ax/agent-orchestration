@@ -2,12 +2,13 @@
 // budget, each read from the environment with Python's `float()` and clamped to its bounds.
 import { isAscii } from "../../../commands-dispatch/pycompat.ts";
 import { pythonRegex } from "../../../parity/regex.ts";
-import { Defer } from "../../review/report-text.ts";
+import { decimalDigits } from "./unicode-decimal.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
 
 // `float()`'s text: ASCII spaces around a signed decimal (digits with single `_` between them), or
 // inf, infinity or nan in any case.
+const NON_ASCII_SPACE = pythonRegex(String.raw`(?![\x00-\x7f])\s`, "g");
 const SPACE = String.raw`[ \t\n\x0b\x0c\r]*`;
 const DIGITS = String.raw`[0-9](?:_?[0-9])*`;
 const DECIMAL = pythonRegex(
@@ -16,9 +17,10 @@ const DECIMAL = pythonRegex(
 const SPECIAL = pythonRegex(String.raw`^${SPACE}([+-]?)(inf|infinity|nan)${SPACE}$`, "i");
 
 /** `float(text)`, or undefined where it raises `ValueError`. */
-function pyFloat(text: string): number | undefined {
+function pyFloat(raw: string): number | undefined {
   // float() also reads other scripts' digits and Unicode spaces.
-  if (!isAscii(text)) throw new Defer("Python's float() reads this non-ASCII text");
+  const text = decimalDigits(raw).replace(NON_ASCII_SPACE, " ");
+  if (!isAscii(text)) return undefined;
   const special = SPECIAL.exec(text);
   if (special !== null)
     return special[2]?.toLowerCase() === "nan"

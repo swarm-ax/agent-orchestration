@@ -1,12 +1,10 @@
-// `orch_landing_base.run_executable_adapter`: the trusted executable behind `--adapter`, given the
-// request as JSON on stdin under the landing deadline. Its failures sort as the queue needs them:
-// a pending hold, an unknown outcome, a retry, or the operation's own `ValueError`.
 import { plainPath } from "../../../commands-dispatch/pycompat.ts";
 import { Defer } from "../../review/report-text.ts";
 import { adapterQueueRejected, isPendingChecksRejection } from "./classify.ts";
 import {
   LandingRetry,
   PendingRequiredChecks,
+  PyKeyError,
   PyOSError,
   PyTypeError,
   PyValueError,
@@ -17,9 +15,21 @@ import {
 import { commandError } from "./forge-text.ts";
 import { capped, checkArgv, spawned } from "./gh.ts";
 import type { GhContext, Seconds } from "./gh.ts";
-import { floatRepr, isDict, isList, PyFloat, PyInt, pyJsonLoads } from "./py-json.ts";
-import type { PyJson, PyObject } from "./py-json.ts";
+import {
+  floatRepr,
+  isDict,
+  isList,
+  PyFloat,
+  PyInt,
+  pyJsonLoads,
+  type PyJson,
+  type PyObject,
+} from "./py-json.ts";
 import { redactSecretValues, secretCut } from "./redact.ts";
+// `orch_landing_base.run_executable_adapter`: the trusted executable behind `--adapter`, given the
+// request as JSON on stdin under the landing deadline. Its failures sort as the queue needs them:
+// a pending hold, an unknown outcome, a retry, or the operation's own `ValueError`.
+import { checkHead } from "./required-checks.ts";
 
 export interface AdapterOptions {
   /** The queue's own recovery is running: a failure that may have queued is an unknown outcome. */
@@ -76,9 +86,10 @@ function adapterPath(adapter: string): string {
 }
 
 function pendingHold(current: PyObject | null, names: readonly string[]): PendingRequiredChecks {
-  const head = current?.get("head");
-  if (typeof head !== "string") throw new Defer("Python raises on this head, or holds it as given");
-  return new PendingRequiredChecks(head, names.length > 0 ? names : ["required checks"]);
+  if (current === null) throw new PyTypeError("'NoneType' object is not subscriptable");
+  const head = current.get("head");
+  if (head === undefined) throw new PyKeyError("'head'");
+  return new PendingRequiredChecks(checkHead(head), names.length > 0 ? names : ["required checks"]);
 }
 
 /** The adapter's failure, as `run_executable_adapter` raises it; other errors pass through. */

@@ -231,13 +231,13 @@ void test("F9.6: a one-call GitHub range without head or base_ref fails on head,
 });
 
 void test("a defer leaves the namespace as it was, and a finished read keeps every write", () => {
-  // An executable one-call read whose --ref only Python's Unicode tables can key.
+  // An executable one-call read with an unrelated Unicode ref.
   const target = "example.test/o/r#12";
   const a: Record<string, unknown> = { ...ONCE, adapter: "/opt/adapter", target, ref: "caf\u00e9" };
   const before = structuredClone(a);
   const range = { ...RANGE, repo: "example.test/o/r", target, linked_issues: [] };
-  assert.throws(() => readLandingRange(world({ range }).ports, a, "co", true), Defer);
-  assert.deepEqual(a, before);
+  assert.throws(() => readLandingRange(world({ range }).ports, a, "co", true), PyValueError);
+  assert.deepEqual(a, { ...before, _linked_issues: [] });
   // A GitHub read error with a recovery, then a second state read that writes and defers.
   const b: Record<string, unknown> = { ...ONCE, _landing_recovery: "earlier" };
   const snapshot = structuredClone(b);

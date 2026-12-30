@@ -8,7 +8,7 @@ import { Defer } from "../../review/report-text.ts";
 import type { LandArgs } from "../command.ts";
 import type { JsonObject } from "../ports.ts";
 import { world } from "./base-world-harness.process.test.ts";
-import { finishLanding, recheckLedger } from "./entry.ts";
+import { LandingInvariant, finishLanding, recheckLedger } from "./entry.ts";
 import type { AdvicePlan, FinishInput, FinishPorts } from "./entry.ts";
 import { A, ADMISSION, B, dict, execute, H, PASSED, RANGE, setup } from "./once-fakes.test.ts";
 import type { Run, Script } from "./once-fakes.test.ts";
@@ -94,7 +94,7 @@ void test("a ledger revision land-check set runs recheck instead of deferring (B
     assert.equal(recheckLedger(one), null);
     assert.equal(recheckLedger({ ...one, [key]: null }), null);
   }
-  assert.throws(() => recheckLedger({ ...A, ...REVISION }), Defer);
+  assert.throws(() => recheckLedger({ ...A, ...REVISION }), LandingInvariant);
 });
 
 void test("the merge's worktree advice is read before any effect and printed after (B5f)", () => {

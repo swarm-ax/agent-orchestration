@@ -5,8 +5,7 @@ import { test } from "node:test";
 
 import { Defer } from "../../review/report-text.ts";
 import { receiptPreflight } from "../args.ts";
-import { landCheckCommand } from "../command.ts";
-import type { LandArgs } from "../command.ts";
+import { landCheckCommand, type LandArgs } from "../command.ts";
 import {
   A,
   ADMISSION,
@@ -17,9 +16,10 @@ import {
   REF,
   STATE,
   valueError,
+  type Attempt,
 } from "./admission-fakes.test.ts";
-import type { Attempt } from "./admission-fakes.test.ts";
 import {
+  LandingInvariant,
   adapterAdmission,
   confirmAdmission,
   effectCoordinates,
@@ -28,8 +28,8 @@ import {
   PyValueError,
   removedFromQueue,
   revalidateSettled,
+  type PyJson,
 } from "./entry.ts";
-import type { PyJson } from "./entry.ts";
 import { PyOSError } from "./errors.ts";
 import { PyFloat } from "./py-json.ts";
 
@@ -42,9 +42,13 @@ const typeError = (got: unknown, message: string) => {
   assert.ok(got instanceof PyTypeError, String(got));
   assert.equal(got.message, message);
 };
-/** A Defer that made no forge call, wrote nothing, printed nothing and left `a` as it started. */
-const untouched = (run: Attempt, start: Record<string, unknown>) => {
-  assert.ok(run.got instanceof Defer, String(run.got));
+/** A failure that made no forge call, wrote nothing, printed nothing and left `a` as it started. */
+const untouched = (
+  run: Attempt,
+  start: Record<string, unknown>,
+  kind: new (...args: never[]) => Error = Defer,
+) => {
+  assert.ok(run.got instanceof kind, String(run.got));
   assert.deepEqual(run.events, []);
   assert.deepEqual(run.lines, []);
   assert.deepEqual(run.a, start);
@@ -109,9 +113,23 @@ void test("F15-R2: a revalidation defers before it changes the namespace or read
   // Python compares the recorded draft as an exact int; a JS number past 2**53 lost digits.
   const lossy = { ...url, _approved_range: new Map(approved).set("draft", 2 ** 53 + 2) };
   const listed = { ...url, _approved_range: new Map(approved).set("linked_issues", [2 ** 53 + 2]) };
-  // freshReceipt defers on a receipt that is not text, which Python reaches after the read.
+  // A malformed namespace fails before the read.
   const receipt = { ...url, receipt: 7, _approved_range: approved };
-  for (const start of [lossy, listed, receipt])
+  function refused(run: Attempt, start: Record<string, unknown>) {
+    const result = run.got as { status: number; stdout: string };
+    assert.equal(result.status, 1);
+    const [error, action, end] = result.stdout.split("\n");
+    assert.ok((error ?? "").startsWith("error: "));
+    assert.ok((action ?? "").startsWith("action: "));
+    assert.equal(end, "");
+    assert.deepEqual(run.a, start);
+  }
+  for (const start of [receipt, url]) {
+    const run = attempt((p, a) => revalidateSettled(p, a, "previous"), start);
+    refused(run, start);
+    assert.deepEqual(run.events, []);
+  }
+  for (const start of [lossy, listed])
     untouched(
       attempt((ports, a) => revalidateSettled(ports, a, "previous"), start),
       start,
@@ -122,13 +140,17 @@ void test("F15-R2: a revalidation defers before it changes the namespace or read
     attempt((ports, a) => revalidateSettled(ports, a, "previous"), home),
     home,
   );
-  // A read the port could not have returned still defers, but on a namespace Python's never saw.
+  // An invalid read result cannot replace the cached effect.
+  const github = { ...url, _approved_range: approved, adapter: "github" };
+  for (const live of [7, dict({ target: 7 }), dict({ target: REF })]) {
+    refused(
+      attempt((p, a) => revalidateSettled(p, a, "previous"), github, {
+        forge: () => live,
+      }),
+      github,
+    );
+  }
   const odd = { ...url, _approved_range: approved };
-  const read = attempt((ports, a) => revalidateSettled(ports, a, "previous"), odd, {
-    forge: () => 7,
-  });
-  assert.ok(read.got instanceof Defer);
-  assert.deepEqual(read.a, odd);
   // What the forge call wrote on the way to its error stays, as on Python's shared namespace.
   const recovered = attempt((ports, a) => revalidateSettled(ports, a, "previous"), odd, {
     forge: (_operation: string, a: Record<string, unknown>) => {
@@ -149,12 +171,11 @@ void test("F15-R2: a revalidation defers before it changes the namespace or read
   assert.equal(failed.a["target"], REF);
 });
 
-void test("F15-R3: what Python reads after the forge call defers before it", () => {
+void test("F15-R3: missing fields fail before the forge call", () => {
   const unlinked = Object.fromEntries(
     Object.entries(GITHUB).filter(([key]) => key !== "_linked_issues"),
   );
   const cases: [LandArgs, (a: Record<string, unknown>) => Attempt][] = [
-    [{ ...GITHUB, head: "é" }, (a) => attempt((p, c) => githubOneCallState(p, c, ADMISSION), a)],
     [
       unlinked,
       (a) => attempt((p, c) => githubOneCallState(p, c, ADMISSION, { reviewed: STATE }), a),
@@ -164,7 +185,6 @@ void test("F15-R3: what Python reads after the forge call defers before it", () 
       (a) =>
         attempt((p, c) => githubOneCallState(p, c, ADMISSION, { reviewed: dict({ head: H }) }), a),
     ],
-    [{ ...A, head: "é" }, (a) => attempt((p, c) => adapterAdmission(p, c, ADMISSION, STATE), a)],
     [A, (a) => attempt((p, c) => adapterAdmission(p, c, ADMISSION, dict({ head: H })), a)],
     [
       A,
@@ -180,13 +200,24 @@ void test("F15-R3: what Python reads after the forge call defers before it", () 
         ),
     ],
   ];
-  for (const [a, run] of cases) untouched(run(a), a);
+  for (const [a, run] of cases) untouched(run(a), a, a === unlinked ? Defer : LandingInvariant);
+  const mismatch = attempt(
+    (p, a) => confirmAdmission(p, a, ADMISSION, "queued", H, "main", STATE),
+    { ...A, head: "é" },
+  );
+  valueError(mismatch.got, `queued head ${H} on main does not match the admitted reviewed range`);
 });
 
 void test("F15-R4: a removal reason that is not text raises Python's TypeError", () => {
   const named = attempt((_ports, a) => removedFromQueue(a, 7, "ev-1"), GITHUB);
   typeError(named.got, 'can only concatenate str (not "int") to str');
   assert.equal(named.a["_landing_recovery"], retry(GITHUB, "ev-1"));
+  const invalid = { ...A, adapter: 7 };
+  untouched(
+    attempt((_p, a) => removedFromQueue(a, "conflict", null), invalid),
+    invalid,
+    LandingInvariant,
+  );
   const adapter = attempt((_ports, a) => removedFromQueue(a, 7, null));
   typeError(adapter.got, "unsupported operand type(s) for +=: 'int' and 'str'");
   assert.equal(adapter.a["_landing_recovery"], EDITOR);

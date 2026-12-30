@@ -2,10 +2,9 @@
 // state, the live read and its checks, the executable adapter's status, the ledger recheck, the
 // effect guard and the attempt marker, then `mutate`. The identity observer
 // (`observe_landing_execution`) belongs to the retired identity layer and is not ported.
-import { Defer } from "../../review/report-text.ts";
 import type { LandingStop } from "../stop.ts";
 import { adapterAdmission, githubOneCallState, issueValue } from "./admission-state.ts";
-import { LandingRetry } from "./errors.ts";
+import { LandingInvariant, LandingRetry } from "./errors.ts";
 import { verifyLiveRange } from "./live-range.ts";
 import { mutate } from "./once-mutate.ts";
 import { checkDeadline, DRIFT, earlierAttempt, settled } from "./once-run.ts";
@@ -21,7 +20,7 @@ function liveRange(run: OneCallRun): PyObject {
   let live = ports.forge(a, "read", null, { ...options });
   if (a["adapter"] === "github") {
     // The forge call returns a validated dict.
-    if (!isDict(live)) throw new Defer("a live range that is not a dict");
+    if (!isDict(live)) throw new LandingInvariant("a live range that is not a dict");
     live = new Map(live).set("linked_issues", [...(a["_linked_issues"] as PyJson[])]);
   }
   return verifyLiveRange(ports.git, run.repoDir, current, live, {
@@ -38,7 +37,7 @@ function liveRange(run: OneCallRun): PyObject {
 }
 
 /** `attempt_once(active_regime)`: the range it queued or merged, or the ledger recheck's hold. */
-export function attemptOnce(run: OneCallRun, regime: string): PyObject | LandingStop {
+export function attemptOnce(run: OneCallRun, regime: PyJson): PyObject | LandingStop {
   const { ports, a, current } = run;
   checkDeadline(run);
   a["_confirmed_retry_removed"] = null;

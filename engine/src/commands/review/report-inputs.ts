@@ -2,16 +2,13 @@
 // _finding_total and _selected_rung in orch_review_rounds.py. The ledger entries (read with
 // strict=True, so a read error propagates), the identity router's row check and the redesign
 // evidence are hooks.
-import { isProviderModelEffort, pyStrip } from "../../commands-dispatch/pycompat.ts";
 import { aliasRepo } from "../landing/identity.ts";
 import type { Aliases } from "../landing/identity.ts";
-import { entryRole, ledgerRefKey } from "./ledger-fields.ts";
-import { historical, roundEvidence } from "./moved.ts";
-import type { Positioned } from "./moved.ts";
-import { isMap, truthy } from "./projection.ts";
-import type { Row } from "./projection.ts";
+import { entryRole, ledgerRefKey, parsePme } from "./ledger-fields.ts";
+import { historical, roundEvidence, type Positioned } from "./moved.ts";
+import { isMap, truthy, type Row } from "./projection.ts";
 import type { CapSnapshot } from "./report-cap.ts";
-import { Defer, isAscii } from "./report-text.ts";
+import { Defer } from "./report-text.ts";
 import { REVIEW_BLOCKING_CLASSES } from "./report.ts";
 import { runKey } from "./resolutions.ts";
 import { need, pyEquals, PythonRaises } from "./values.ts";
@@ -31,12 +28,7 @@ export interface InputHooks {
 
 /** `_parse_pme(value, allow_slash=True)[1]`: the model of a `provider:model@effort` rung. */
 function rungModel(value: string): string | undefined {
-  if (!isAscii(value)) throw new Defer("_parse_pme needs str.isprintable and str.isspace");
-  if (!isProviderModelEffort(value)) return undefined;
-  const text = pyStrip(value);
-  const pair = pyStrip(text.slice(0, text.lastIndexOf("@")));
-  const colon = pair.indexOf(":");
-  return pyStrip(pair.slice((colon >= 0 ? colon : pair.indexOf("/")) + 1));
+  return parsePme(value)?.[1];
 }
 
 /** The sum of positive blocking finding counts in one row's `finding_classes`. */

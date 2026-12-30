@@ -9,6 +9,7 @@ import { isPartialData } from "./classify.ts";
 import {
   CalledProcessError,
   GraphQLRejection,
+  ForgeEncodingError,
   PyOSError,
   PyTypeError,
   PyUnicodeError,
@@ -110,7 +111,7 @@ function operand(arg: string, previous: string | undefined): string | undefined 
 /** The argv checks `fork_exec` makes before it spawns: Python's filesystem encoding, then NUL. */
 export function checkArgv(args: readonly string[]): void {
   for (const arg of args) {
-    if (!arg.isWellFormed()) throw new Defer("Python's filesystem encoding decides this argument");
+    if (!arg.isWellFormed()) throw new ForgeEncodingError("invalid Unicode in forge arguments");
     if (arg.includes("\0")) throw new PyValueError("embedded null byte");
   }
 }

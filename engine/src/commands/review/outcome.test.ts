@@ -18,7 +18,6 @@ import {
   validFindingClasses,
 } from "./entry.ts";
 import type { ReviewOptions, Row } from "./entry.ts";
-import { Defer } from "./report-text.ts";
 
 const item = (id: string, kind: string, reach = "real") => ({
   finding_id: id,
@@ -228,7 +227,7 @@ void test("R2.2-R2.7 review row shapes", () => {
   assert.equal(reviewRowShape({ ...full, base: "" }), false);
   assert.equal(reviewRowShape({ ...full, unexecuted: ["a", "a"] }), false);
   assert.equal(reviewRowShape({ ...full, unexecuted: ["a"] }), true);
-  assert.throws(() => reviewRowShape({ ...full, unexecuted: ["\u00e9"] }), Defer);
+  assert.equal(reviewRowShape({ ...full, unexecuted: ["é"] }), true);
   assert.equal(reviewRowShape({ ...full, candidate_manifest_sha256: sha("a") }), false);
   assert.equal(reviewRowShape({ ...full, candidate_manifest_sha256: "a".repeat(64) }), true);
   for (const resolves of ["r1", ["a b"], [1]])

@@ -2,10 +2,11 @@
 // references (`github_closing_issues`) and its check rollup (`_check_contexts`). Every query is
 // byte for byte the one Python sends.
 import { pythonRegex } from "../../../parity/regex.ts";
-import { Defer } from "../../review/report-text.ts";
+import { pyInt } from "../../review/report-text.ts";
 import { baseTipOidFromGraphql, policyBlobOidFromGraphql } from "./blobs.ts";
 import {
   DupKeyError,
+  LandingInvariant,
   JsonDecodeError,
   LandingRetry,
   PyKeyError,
@@ -19,7 +20,18 @@ import { graphql } from "./gh.ts";
 import type { GhContext, GhOptions, Variables } from "./gh.ts";
 import { isDict, isList } from "./py-json.ts";
 import type { PyJson, PyObject } from "./py-json.ts";
-import { at, dictGet, iterate, nextCursor, pyEq, pyStr, pyTruthy, sortedText } from "./py-value.ts";
+import {
+  at,
+  keyRepr,
+  dictGet,
+  iterate,
+  nextCursor,
+  pyEq,
+  pyStr,
+  pyTruthy,
+  sortedText,
+} from "./py-value.ts";
+import { decimalDigits } from "./unicode-decimal.ts";
 
 // `_TARGET` (`re.ASCII`, so `\w` is `[a-zA-Z0-9_]`), matched in full.
 export const TARGET = pythonRegex(
@@ -55,10 +67,13 @@ const issueRefs = (host: string, nodes: readonly PyJson[]): string[] =>
       `${host}/${pyStr(at(at(node, "repository"), "nameWithOwner"))}#${pyStr(at(node, "number"))}`,
   );
 
-/** `int(number)` for the digits a caller passes (`pyStr` defers past 2**53); other texts defer. */
+/** `int(number)` for the digits a caller passes (`pyStr` defers past 2**53). */
 export function intOf(number: string): number {
-  if (!DIGITS.test(number)) throw new Defer("Python's int() decides this number");
-  return Number(number);
+  if (DIGITS.test(number)) return Number(number);
+  const value = pyInt(decimalDigits(number));
+  if (value === undefined)
+    throw new PyValueError(`invalid literal for int() with base 10: ${keyRepr(number)}`);
+  return value;
 }
 
 interface ClosingPage {
@@ -183,7 +198,9 @@ export function statusSnapshot(
   const { cursor, includeChecks = true, policyRef } = options;
   const timing = { timeout: options.timeout, deadline: options.deadline };
   const parts = slug.split("/");
-  if (parts.length !== 2) throw new Defer("Python's unpacking error decides this slug");
+  if (parts.length < 2) throw new PyValueError("not enough values to unpack (expected 2, got 1)");
+  if (parts.length > 2)
+    throw new PyValueError(`too many values to unpack (expected 2, got ${parts.length})`);
   const ref = policyRef ?? "";
   const variables: [string, PyJson][] = [
     ["owner", parts[0] ?? ""],
@@ -226,7 +243,7 @@ export function statusSnapshot(
     );
   // A `_linked_issues` list GitHub sent would stay, and Python tells it from the tuple it reads.
   if (!meta.has("_linked_issues") && (pull as PyObject).has("_linked_issues"))
-    throw new Defer("Python tells GitHub's _linked_issues list from a tuple");
+    throw new LandingInvariant("unexpected private field in GitHub response");
   return new Map([...(pull as PyObject), ...meta]);
 }
 

@@ -1,16 +1,16 @@
 // The forge remotes of a checkout (`orch_forge._landing_remote_repo`, `fetch_repositories`,
 // `_checkout_forge_remotes`) and the `git ls-remote` of `orch_gate_target._advertised`, as land-check's
 // fact reader reads them through `TargetPorts`. Git runs through the checkout's `Git` and the `Exec` port.
-// A URL whose answer depends on Python's version or Unicode tables defers, with a fixed text: a remote
-// URL can hold a credential.
+import { isIPv6 } from "node:net";
+
 import { gitEnv } from "../../../core/entry.ts";
 import type { Exec, GitOptions } from "../../../core/entry.ts";
 import { splitLines, strip } from "../../../core/yaml.ts";
 import { pythonRegex } from "../../../parity/regex.ts";
 import type { Git } from "../../review/refs.ts";
-import { Defer } from "../../review/report-text.ts";
 import { forgeRepoIdentity } from "../forge-item.ts";
 import type { TargetPorts } from "../ports.ts";
+import { LandingInvariant } from "./errors.ts";
 
 const DEFAULT_PORTS: Readonly<Record<string, number>> = {
   http: 80,
@@ -23,13 +23,11 @@ const DEFAULT_PORTS: Readonly<Record<string, number>> = {
 const SSH = ["ssh", "git+ssh", "ssh+git"];
 const SCP = pythonRegex(String.raw`^(?:[^@/]+@)?([^:/]+):/?(.+)\Z`);
 const DIGITS = pythonRegex(String.raw`^[0-9]+\Z`);
-// What `int()` reads and Python 3.12's ASCII-digit check refuses: a sign, spaces and underscores.
-const LENIENT = pythonRegex(String.raw`^ *[+-]?[0-9][0-9_]* *\Z`);
-// C0 and DEL (`urlsplit` strips or drops some, by version) and non-ASCII (the NFKC netloc check and
-// Unicode lower case).
-const UNSURE = pythonRegex(String.raw`[^\x20-\x7e]`);
-// The smallest `sys.set_int_max_str_digits` limit; a longer port depends on the setting.
-const INT_DIGITS = 640;
+const LEADING = pythonRegex(String.raw`^[\x00-\x20]+`);
+const DROPPED = pythonRegex("[\n\t\r]", "g");
+const REMOVED = pythonRegex("[@:#?]", "g");
+const DELIMITER = pythonRegex("[/@:#?]");
+const IP_FUTURE = pythonRegex(String.raw`^v[0-9a-fA-F]+\..+\Z`);
 const LS_REMOTE_MS = 5000;
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
@@ -50,12 +48,7 @@ function repository(host: string, path: string): string {
 /** `SplitResult.port`: null when absent, undefined for Python's ValueError. */
 function portOf(text: string): number | null | undefined {
   if (text === "") return null;
-  if (!DIGITS.test(text)) {
-    if (LENIENT.test(text)) throw new Defer("Python before 3.12 reads this remote port with int()");
-    return undefined;
-  }
-  if (text.length > INT_DIGITS)
-    throw new Defer("Python's integer digit limit decides this remote port");
+  if (!DIGITS.test(text) || text.length > 4300) return undefined;
   const port = Number(text);
   return port <= 65535 ? port : undefined;
 }
@@ -84,11 +77,19 @@ function urlParts(after: string): { netloc: string; path: string; extra: boolean
  * `port`'s ValueError.
  */
 function hostOf(netloc: string, scheme: string, fallback: number): string | undefined {
-  if (netloc.includes("[") || netloc.includes("]"))
-    throw new Defer("Python's version decides a bracketed remote host");
+  // urlsplit rejects delimiters introduced by Unicode compatibility decomposition.
+  if (DELIMITER.test(netloc.replace(REMOVED, "").normalize("NFKC"))) return undefined;
   const info = netloc.slice(netloc.lastIndexOf("@") + 1);
-  const split = info.indexOf(":");
-  const hostname = split < 0 ? info : info.slice(0, split);
+  let split = info.indexOf(":");
+  let hostname = split < 0 ? info : info.slice(0, split);
+  if (netloc.includes("[") || netloc.includes("]")) {
+    const close = info.indexOf("]");
+    if (!info.startsWith("[") || close < 0) return undefined;
+    hostname = info.slice(1, close);
+    if (!isIPv6(hostname) && !IP_FUTURE.test(hostname)) return undefined;
+    split = close + 1;
+    if (split < info.length && info[split] !== ":") return undefined;
+  }
   // Even where urlsplit preserves the zone, _landing_remote_repo lowers the entire host.
   const port = portOf(split < 0 ? "" : info.slice(split + 1));
   if (port === undefined) return undefined;
@@ -112,9 +113,7 @@ function fromUrl(url: string): string | null {
 
 /** `_landing_remote_repo`: the `HOST[:PORT]/PATH` a fetch URL names, or null. */
 export function landingRemoteRepo(url: string): string | null {
-  if (UNSURE.test(url))
-    throw new Defer("Python's version or Unicode tables decide this remote URL");
-  if (url.includes("://")) return fromUrl(url);
+  if (url.includes("://")) return fromUrl(url.replace(LEADING, "").replace(DROPPED, ""));
   const match = SCP.exec(url);
   return match === null ? null : repository(match[1] ?? "", match[2] ?? "");
 }
@@ -157,7 +156,7 @@ export function advertisedHead(
   remote: string,
 ): string | null {
   if (!passable(root) || !passable(remote))
-    throw new Defer("an ls-remote argument holds NUL or a lone surrogate");
+    throw new LandingInvariant("invalid ls-remote argument");
   const args = ["ls-remote", "--symref", "--", remote, "HEAD"];
   const environment = gitEnv(env);
   if (

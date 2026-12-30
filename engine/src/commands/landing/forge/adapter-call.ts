@@ -1,9 +1,9 @@
 // `orch_landing_preflight._landing_forge_call`: one forge operation through `--forge-state`, the
 // GitHub adapter or an executable adapter, and the shape checks a live range read must pass.
-import { Defer, expandUser } from "../../review/report-text.ts";
+import { expandUser } from "../../review/report-text.ts";
 import { given, oneCall, type LandArgs } from "../command.ts";
 import type { LandingOptions } from "./enqueue.ts";
-import { PyOSError, PyValueError } from "./errors.ts";
+import { LandingInvariant, PyOSError, PyValueError } from "./errors.ts";
 import { runExecutableAdapter, type AdapterOptions } from "./executable.ts";
 import { checkArgv, decode, type GhContext } from "./gh.ts";
 import { githubLanding } from "./github-landing.ts";
@@ -92,7 +92,7 @@ export function landingForgeCall(
 ): PyJson {
   const target = a["target"] ?? null;
   if (target !== null && typeof target !== "string")
-    throw new Defer("argparse gives --target as text");
+    throw new LandingInvariant("expected --target to be text");
   const request = new Map<string, PyJson>([
     ["operation", operation],
     ["target", target],
@@ -104,7 +104,7 @@ export function landingForgeCall(
   let answer: PyJson;
   if (given(a, "forge_state")) {
     const path = a["forge_state"];
-    if (typeof path !== "string") throw new Defer("Python opens a --forge-state that is not text");
+    if (typeof path !== "string") throw new LandingInvariant("expected --forge-state to be text");
     answer = forgeState(ports, path);
   } else if (a["adapter"] === "github")
     answer = github(ports, a, operation, request, current, options);

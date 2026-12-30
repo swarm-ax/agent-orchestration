@@ -95,8 +95,18 @@ void test("a passed deadline holds a queue or merge and times out a read (F8.10)
     assert.ok(named instanceof PendingRequiredChecks);
     assert.deepEqual(named.names, ["required checks"]);
     // Python holds `current["head"]` as it is, or raises before the hold.
-    for (const current of [null, { ...RANGE, head: null }])
-      raises(adapt([], operation, { deadline: 10 }, ADAPTER, [10], { current }).result, Defer);
+    raises(
+      adapt([], operation, { deadline: 10 }, ADAPTER, [10], { current: null }).result,
+      PyTypeError,
+    );
+    const empty = adapt([], operation, { deadline: 10 }, ADAPTER, [10], {
+      current: { ...RANGE, head: null },
+    }).result;
+    assert.ok(
+      empty instanceof PendingRequiredChecks &&
+        empty.head === null &&
+        empty.message.includes("on None,"),
+    );
   }
   for (const operation of ["read", "status"])
     raises(
@@ -202,7 +212,7 @@ void test("a queue or merge failure is a pending hold, an unknown outcome or a r
   );
   raises(
     adapt([failed(PENDING)], "queue", {}, ADAPTER, [0], { current: { ...RANGE, head: 7 } }).result,
-    Defer,
+    PendingRequiredChecks,
   );
   raises(
     failure(failed("token=abc https://u:p@h/x ghp_abcdefghijk\n"), "queue"),

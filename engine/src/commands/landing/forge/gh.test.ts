@@ -15,6 +15,7 @@ import {
   graphql,
   GraphQLRejection,
   keyRepr,
+  LandingInvariant,
   PyFloat,
   PyInt,
   pyJsonLoads,
@@ -92,7 +93,7 @@ void test("Python value operations: subscripts, truthiness, str, repr and order"
   for (const unsafe of [2 ** 53, 2 ** 53 + 2, -(2 ** 53), 1.5, Number.NaN, Infinity])
     assert.throws(() => pyStr(unsafe), Defer, "a number Python's int would print another way");
   assert.equal(keyRepr("\u2014"), "'—'");
-  assert.throws(() => keyRepr("\u088f"), Defer);
+  assert.equal(keyRepr("é"), "'é'");
   const order = ["b", "_", "a", "B", "\u2014", "ab", ""];
   assert.deepEqual(order.sort(byCodePoint), ["", "B", "_", "a", "ab", "b", "\u2014"]);
 });
@@ -153,7 +154,7 @@ void test("run maps timeouts, spawn errors and arguments Python cannot pass", ()
   const error = thrown(() => run(nul.ctx, ["ok", "a\0b"], 1));
   assert.ok(error instanceof PyValueError);
   assert.equal(error.message, "embedded null byte");
-  assert.throws(() => run(nul.ctx, ["\ud800", "a\0b"], 1), Defer);
+  assert.throws(() => run(nul.ctx, ["\ud800", "a\0b"], 1), LandingInvariant);
   assert.equal(nul.seen.length, 0);
   assert.equal(run(context([exit("ok")]).ctx, ["\u{1f600}"], 1), "ok");
 });

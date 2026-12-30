@@ -6,16 +6,14 @@ import { pythonRegex } from "../../../parity/regex.ts";
 import { shown as cut } from "../../../supervision/text.ts";
 import { truthy } from "../../review/projection.ts";
 import { Defer, pySplit } from "../../review/report-text.ts";
-import { given, landCheckCommand, oneCall } from "../command.ts";
-import type { LandArgs } from "../command.ts";
+import { given, landCheckCommand, oneCall, type LandArgs } from "../command.ts";
 import { parseForgeItem } from "../forge-item.ts";
-import { LandingRetry, QueueOutcomeUnknown } from "./errors.ts";
+import { LandingInvariant, LandingRetry, QueueOutcomeUnknown } from "./errors.ts";
 import { forgeMessage } from "./forge-text.ts";
 
 // queue_status holds its lines with the same helper (#1646 F1).
 export { heldOutput } from "./forge-text.ts";
-import { isDict, isList } from "./py-json.ts";
-import type { PyJson } from "./py-json.ts";
+import { isDict, isList, type PyJson } from "./py-json.ts";
 
 const DIGITS = pythonRegex(String.raw`\A[0-9]+\Z`);
 const NO_LAND = "add - Land: <command> to the target policy before admission";
@@ -134,7 +132,8 @@ export function notAdmittedReason(
         : [null];
   const texts: string[] = [];
   for (const name of names) {
-    if (typeof name !== "string") throw new Defer("Python fails joining these pending checks");
+    if (typeof name !== "string")
+      throw new LandingInvariant("expected pending check names to be text");
     texts.push(name);
   }
   return `required checks pending on ${head} (${texts.join(", ")})`;

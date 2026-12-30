@@ -4,11 +4,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { Defer } from "../../review/report-text.ts";
-import { landCheckCommand } from "../command.ts";
-import type { LandArgs } from "../command.ts";
+import { landCheckCommand, type LandArgs } from "../command.ts";
 import type { JsonObject } from "../ports.ts";
 import type { Answer } from "./base-world-harness.process.test.ts";
 import {
+  LandingInvariant,
   effectGuard,
   freshReceipt,
   IDENTITY_CHANGED,
@@ -20,8 +20,9 @@ import {
   sortedDumps,
   statusCommand,
   targetLockPath,
+  type PyJson,
+  type PyObject,
 } from "./entry.ts";
-import type { PyJson, PyObject } from "./entry.ts";
 import {
   A1,
   B,
@@ -42,8 +43,8 @@ import {
   held,
   passed,
   setup,
+  type Event,
 } from "./finish-fakes.test.ts";
-import type { Event } from "./finish-fakes.test.ts";
 
 void test("F14.2 and F14.4: the decision becomes the --write-receipt receipt after the effect guard", () => {
   const { got, events, lines } = finish(WRITE, null);
@@ -394,11 +395,11 @@ void test("F14.9: under --adapter github, a moved base fetches the pull's head o
   assert.ok(run.calls.some((call) => call.includes("refs/pull/12/head")));
 });
 
-void test("a --write-receipt or a retry command that is not text defers first", () => {
+void test("invalid receipt and retry types fail before effects", () => {
   const odd = finish({ ...WRITE, write_receipt: 7 }, null);
-  assert.ok(odd.got instanceof Defer);
+  assert.ok(odd.got instanceof LandingInvariant);
   assert.deepEqual([odd.events, odd.lines], [[], []]);
-  // A hold after the queue mutation names the retry command, so one Python quotes defers first.
+  // A hold after the queue mutation names the retry command, so validate it first.
   const retry = finish({ ...SAVED, _landing_retry_command: 7 }, decision({ queue: true }), {
     inputs: { ...INPUTS, enqueue: true },
   });

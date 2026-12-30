@@ -70,7 +70,12 @@ void test("_forge_message drops escapes, blanks unprintables, collapses spaces, 
   const redact = (text: string) => text.replaceAll("hunter2", "<redacted>");
   assert.equal(forgeMessage("token  hunter2\n", redact), "token <redacted>");
   assert.equal(forgeMessage(`${"x".repeat(395)} hunter2`, redact).length, 400);
-  assert.throws(() => forgeMessage("caf\u00e9"), Defer);
+  assert.equal(forgeMessage("café"), "café");
+  assert.equal(forgeMessage("😀".repeat(401)), "😀".repeat(400));
+  assert.equal(
+    forgeMessage("😀".repeat(300) + " " + "x".repeat(100)),
+    "😀".repeat(300) + " " + "x".repeat(99),
+  );
 });
 
 void test("_forge_message stops early only where no secret runs across the space", () => {

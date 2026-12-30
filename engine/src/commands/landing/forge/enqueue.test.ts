@@ -5,7 +5,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { ExecOutcome } from "../../../core/git-exec.ts";
-import { Defer } from "../../review/report-text.ts";
 import {
   FailedRequiredChecks,
   LandingRetry,
@@ -73,11 +72,11 @@ void test("the enqueue pre-checks at the exact head (F7.1-F7.8, Q11)", () => {
   }
   const status = land([entry, entry], request({ operation: "status", admitted: false }));
   raises(status.result, PyValueError, "GitHub queue status failed: invalid gh response");
-  // Python's hold keeps a head that is not a str as given; only Python can show it.
+  // Python's hold keeps a head that is not a str as given.
   const at5 = (fields: Json) => snapshot({ headRefOid: 5, ...fields }, {}, [check("PENDING")]);
   const commit5 = JSON.stringify(at5({})).replace(`"oid":"${HEAD}"`, '"oid":5');
   const five = [ok(pull({ head: { sha: 5 } })), ok(ref()), ok(commit5)];
-  raises(land(five, request({ expected_head: 5 })).result, Defer);
+  raises(land(five, request({ expected_head: 5 })).result, PendingRequiredChecks);
   const tip = "target base tip could not be verified before execution";
   raises(
     land([ok(pull()), ok(ref()), ok(snapshot({}, { baseRef: null }))], request()).result,

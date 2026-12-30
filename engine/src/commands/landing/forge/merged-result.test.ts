@@ -5,7 +5,7 @@ import { test } from "node:test";
 
 import type { ExecOutcome, ExecRequest } from "../../../core/git-exec.ts";
 import { Defer } from "../../review/report-text.ts";
-import { mergedResult, mergedResultCheck } from "./entry.ts";
+import { LandingInvariant, mergedResult, mergedResultCheck } from "./entry.ts";
 import type { CheckRequest, CheckRun, Holder, Launch, MergedResultPorts } from "./entry.ts";
 
 const TREE = "a".repeat(40);
@@ -177,13 +177,50 @@ void test("the git and check environments keep only what Python copies", () => {
   }
 });
 
-void test("what node would pass or order otherwise defers", () => {
-  const cases: Script[] = [
+void test("a failed merged-result cleanup is an OSError, even after a passing check", () => {
+  for (const check of [EXITED(0), EXITED(1)]) {
+    const done = run({ check, removed: false });
+    assert.equal(done.result, false);
+    assert.deepEqual(done.lines, ["merged-result: command not found or could not run"]);
+    assert.equal(done.checks.length, 1);
+  }
+  assert.deepEqual(run({ git: { "merge-tree": out(1) }, removed: false }).lines, [
+    "merged-result: conflict",
+    "merged-result: command not found or could not run",
+  ]);
+  assert.equal(run({ check: EXITED(1, "caf\xc3\xa9\n") }).lines[0], "merged-result: café");
+});
+
+void test("an invalid process result ends the check and cleans its checkout", () => {
+  for (const script of [
+    { git: { "merge-tree": out(0, `${TREE}\n`, "\xff") } },
+    { git: { "merge-tree": out(1, "\xc3") } },
+    { git: { "merge-tree": out(NaN) } },
+    { check: EXITED(NaN) },
+  ]) {
+    const done = run(script);
+    assert.ok(done.result instanceof LandingInvariant);
+    assert.equal(done.tree.at(-1), `remove ${DIR}`);
+    assert.deepEqual(done.lines, []);
+  }
+});
+
+void test("invalid arguments fail before creating the merged checkout", () => {
+  for (const script of [
     { command: ["sh", "a\0b"] },
     { command: ["sh", "\ud800"] },
     { head: "h\0" },
     { tip: "\ud800" },
     { root: "/r\0" },
+  ]) {
+    const done = run(script);
+    assert.ok(done.result instanceof LandingInvariant);
+    assert.deepEqual([done.tree, done.gits, done.checks], [[], [], []]);
+  }
+});
+
+void test("what node would pass or order otherwise defers", () => {
+  const cases: Script[] = [
     { env: { ...BASE_ENV, PATH: "/b\ufffd" } },
     { env: { ...BASE_ENV, TMPDIR: "/t\ufffd" } },
     { env: { ...BASE_ENV, TMPDIR: "", TEMP: "/e\ufffd" } },
@@ -200,10 +237,6 @@ void test("what node would pass or order otherwise defers", () => {
     },
     { probe: { "/bin/git": "unsure" } },
     { probe: { "/bin/sh": "unsure" } },
-    { git: { "merge-tree": out(0, `${TREE}\n`, "\xff") } },
-    { git: { "merge-tree": out(1, "\xc3") } },
-    { git: { "merge-tree": out(NaN) } },
-    { check: EXITED(NaN) },
     {
       check: {
         outcome: { kind: "error" },
@@ -211,13 +244,6 @@ void test("what node would pass or order otherwise defers", () => {
         holders: () => [],
       },
     },
-    { check: EXITED(1, "caf\xc3\xa9\n") },
-    { check: EXITED(1, `${"x".repeat(199)}\xf0\x9f\x98\x80`) },
-    { check: EXITED(0, "", [{ pid: 7, name: "caf\u00e9" }]) },
-    { removed: false },
-    // #1646 F1: a cleanup that defers drops what the check already printed.
-    { git: { "merge-tree": out(1) }, removed: false },
-    { check: EXITED(2, "last\n", [{ pid: 7, name: "sleep" }]), removed: false },
   ];
   for (const script of cases) {
     const done = run(script);

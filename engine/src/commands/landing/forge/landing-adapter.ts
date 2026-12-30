@@ -2,16 +2,21 @@
 // `_landing_forge_call(a, "read", attestation=...)`, and the GitHub merge queue detection.
 import { pythonRegex } from "../../../parity/regex.ts";
 import { Defer } from "../../review/report-text.ts";
-import { optStr } from "../command.ts";
-import type { LandArgs } from "../command.ts";
+import { optStr, type LandArgs } from "../command.ts";
 import type { ForgeRange, Json, LandingAdapter } from "../ports.ts";
 import { LandingError } from "../stop.ts";
-import { landingForgeCall } from "./adapter-call.ts";
-import type { ForgePorts } from "./adapter-call.ts";
-import { PyValueError } from "./errors.ts";
+import { landingForgeCall, type ForgePorts } from "./adapter-call.ts";
+import { LandingInvariant, PyValueError } from "./errors.ts";
 import { githubQueue, queueRecovery } from "./landing-state.ts";
-import { isDict, isList, PyFloat, PyInt, pyJsonLoads } from "./py-json.ts";
-import type { PyJson, PyObject } from "./py-json.ts";
+import {
+  isDict,
+  isList,
+  PyFloat,
+  PyInt,
+  pyJsonLoads,
+  type PyJson,
+  type PyObject,
+} from "./py-json.ts";
 import { RecoverableError } from "./range-check.ts";
 
 /** An integer key without leading zeros; an array index is also below 2**32 - 1. */
@@ -99,7 +104,7 @@ export function landingAdapter(ports: ForgePorts, a: LandArgs): LandingAdapter {
     queue(item, branch) {
       const deadline = a["_wait_checks_deadline"] ?? undefined;
       if (deadline !== undefined && typeof deadline !== "number")
-        throw new Defer("a wait-checks deadline that is not a number");
+        throw new LandingInvariant("expected a numeric wait-checks deadline");
       return githubQueue(ports.gh, item, branch, deadline);
     },
     queueRecovery,

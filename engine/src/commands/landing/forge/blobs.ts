@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 
 import { isAscii } from "../../../commands-dispatch/pycompat.ts";
 import { pythonRegex } from "../../../parity/regex.ts";
-import { Defer } from "../../review/report-text.ts";
+import { LandingInvariant } from "./errors.ts";
 import { isDict } from "./py-json.ts";
 import type { PyJson } from "./py-json.ts";
 
@@ -20,7 +20,7 @@ function lowerOid(oid: PyJson | undefined): string | null {
 /** `policy_blob_digest`: sha256 of the two policy blob ids, `""` for a missing file; Python's
  * ASCII encoding raises on any other text, so that defers. */
 export function policyBlobDigest(orchOid: string, agentsOid: string): string {
-  if (!isAscii(orchOid + agentsOid)) throw new Defer("Python's ASCII encoding rejects this id");
+  if (!isAscii(orchOid + agentsOid)) throw new LandingInvariant("non-ASCII policy blob id");
   return createHash("sha256").update(`${orchOid}\0${agentsOid}`).digest("hex");
 }
 

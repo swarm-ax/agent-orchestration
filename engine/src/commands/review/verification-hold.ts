@@ -2,15 +2,18 @@
 // `_review_round` calls it with `pending == [recorded]` when the row carries unexecuted items. Only
 // the round's own row counts here; land-check's `pending_verification` judges the whole PR. The
 // action names the select command for a reviewer outside the implementer's family, the fix command
-// and, for a ranged row, the owner's waiver. A row Python would render otherwise defers before the
-// fix command is asked, so the round renders it before its write and a defer leaves nothing behind.
+// and, for a ranged row, the owner's waiver. Broken internal inputs fail before the write.
 import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { orchCommand } from "../landing/command.ts";
+import { LandingInvariant } from "../landing/forge/errors.ts";
 import { pyDumps } from "../landing/forge/executable.ts";
+import { toPy } from "../landing/forge/landing-adapter.ts";
 import type { PyJson } from "../landing/forge/py-json.ts";
-import { truthy } from "./projection.ts";
+import { truthy, isMap } from "./projection.ts";
 import type { Row } from "./projection.ts";
-import { Defer } from "./report-text.ts";
+import { shown } from "./resolutions.ts";
+
+export class ReviewInputError extends LandingInvariant {}
 
 /** The gate reason the hold records. */
 export const VERIFICATION = "required-verification";
@@ -27,26 +30,26 @@ export interface VerificationInput {
   readonly fixCommand: (base: unknown, head: unknown) => string;
 }
 
-/** A truthy field Python passes through `str()` or `json.dumps`: a string, else it defers. */
+/** A truthy field Python passes through `str()` or `json.dumps`: rendered for the command. */
 function text(row: Row, key: string): string | undefined {
   const value = row[key];
   if (!truthy(value)) return undefined;
-  if (typeof value !== "string") throw new Defer(`the verification hold's ${key} is not a string`);
-  return value;
+  return shown(value);
 }
 
 /** `hold(...)`'s action for the recorded row; the caller records the gate's hold, then prints it. */
 export function verificationAction(input: VerificationInput, row: Row): string {
   const { a, repoDir, repo, ref, options } = input;
-  const listed = row.unexecuted;
+  const raw = row.unexecuted;
+  const listed = typeof raw === "string" ? Array.from(raw) : isMap(raw) ? Object.keys(raw) : raw;
   if (!Array.isArray(listed) || !listed.every((item) => typeof item === "string"))
-    throw new Defer("the unexecuted items are not a list of strings");
+    throw new ReviewInputError("the unexecuted items are not a list of strings");
   const items = [...new Set(listed)];
   const implementer = text(row, "implementer");
   const [base, head] = [text(row, "base"), text(row, "head")];
   const ranged = base !== undefined && head !== undefined;
   if (ranged && !Object.hasOwn(options, "allow_authorized_exception"))
-    throw new Defer("the options do not set allow_authorized_exception");
+    throw new ReviewInputError("the options do not set allow_authorized_exception");
   const args = ["--role", "reviewer", "--repo-dir", repoDir, "--ref", ref];
   if (ranged) args.push("--base", base, "--head", head);
   if (implementer !== undefined) args.push("--implementer", implementer);
@@ -62,8 +65,8 @@ export function verificationAction(input: VerificationInput, row: Row): string {
   const waiver = new Map<string, PyJson>([
     ["repo", repo],
     ["ref", ref],
-    ["base", base],
-    ["head", head],
+    ["base", toPy(row.base as Parameters<typeof toPy>[0])],
+    ["head", toPy(row.head as Parameters<typeof toPy>[0])],
     ["approval", "OWNER_WAIVER_REF"],
     ["verification", items.map((s): PyJson => s)],
   ]);

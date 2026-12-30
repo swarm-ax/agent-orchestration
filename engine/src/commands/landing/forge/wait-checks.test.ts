@@ -3,7 +3,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { Defer } from "../../review/report-text.ts";
 import { waitChecksConfig } from "./entry.ts";
 
 const NAMES = ["BASE", "MAX", "BUDGET"].map((name) => `AO_WAIT_CHECKS_${name}_SECONDS`);
@@ -45,8 +44,9 @@ void test("wait_checks_config: text float() rejects keeps the default", () => {
     assert.deepEqual(waitChecksConfig(all(value)), [5, 30, 600], JSON.stringify(value));
 });
 
-void test("wait_checks_config: non-ASCII text is Python's to read", () => {
+void test("wait_checks_config: Unicode spaces and decimal digits", () => {
   // float() reads other scripts' digits and Unicode spaces.
-  for (const value of ["\u0661", "\u30003"])
-    assert.throws(() => waitChecksConfig(all(value)), Defer);
+  assert.deepEqual(waitChecksConfig(all("\u0661")), [1, 1, 1]);
+  assert.deepEqual(waitChecksConfig(all("\u30003")), [3, 3, 3]);
+  assert.deepEqual(waitChecksConfig(all("𝟜.５")), [4.5, 4.5, 4.5]);
 });

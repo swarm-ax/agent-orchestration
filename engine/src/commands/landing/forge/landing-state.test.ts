@@ -5,7 +5,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { Exec, ExecOutcome, ExecRequest } from "../../../core/git-exec.ts";
-import { Defer } from "../../review/report-text.ts";
 import {
   GITHUB_QUEUE_QUERY,
   githubClosingIssues,
@@ -20,6 +19,7 @@ import {
   validPolicyBlobOid,
 } from "./entry.ts";
 import type { GhContext, LandingStateOptions, PyJson, PyObject } from "./entry.ts";
+import { LandingInvariant } from "./errors.ts";
 
 const HEAD = "0123456789abcdef0123456789abcdef01234567";
 const TARGET = "github.com/o/r#7";
@@ -336,8 +336,8 @@ void test("the closing reference reads take a repeated NaN cursor and a huge pag
     assert.ok(Array.isArray(refs) && refs.length === 1, "one reference");
     assert.deepEqual(refs, ["github.com/o/r#1"]);
   }
-  raises(() => policyBlobDigest("\u00e9", ""), Defer);
-  raises(() => policyBlobDigest(HEAD, "\u212a"), Defer);
+  raises(() => policyBlobDigest("\u00e9", ""), LandingInvariant);
+  raises(() => policyBlobDigest(HEAD, "\u212a"), LandingInvariant);
   assert.equal(policyBlobDigest("", "").length, 64);
   assert.ok(validPolicyBlobOid("a".repeat(64)) && !validPolicyBlobOid(py(["a".repeat(64)])));
   for (const value of [
@@ -429,7 +429,7 @@ void test("github_queue reads the branch queue, null when that read fails (F5.11
   const nul = context([]);
   assert.equal(githubQueue(nul.ctx, item, "a\u0000b"), null);
   for (const repo of ["o/r", "a/b/c/d", ""])
-    raises(() => githubQueue(context([]).ctx, { repo, itemId: "7" }, "main"), Defer);
+    raises(() => githubQueue(context([]).ctx, { repo, itemId: "7" }, "main"), PyValueError);
 
   assert.equal(
     queueRecovery(item, "release/week#12+%"),
@@ -440,10 +440,10 @@ void test("github_queue reads the branch queue, null when that read fails (F5.11
     `gh api --hostname github.com graphql -f 'query=${GITHUB_QUEUE_QUERY}' -f owner=o -f name=r -f 'branch=it'"'"'s'`,
   );
   for (const repo of ["o/r", "a/b/c/d"])
-    raises(() => queueRecovery({ repo, itemId: "7" }, "main"), Defer);
+    raises(() => queueRecovery({ repo, itemId: "7" }, "main"), PyValueError);
 });
 
-void test("a policy snapshot defers on a _linked_issues list GitHub sent itself", () => {
+void test("a policy snapshot rejects a _linked_issues list GitHub sent itself", () => {
   const read = (fields: Record<string, unknown>) => {
     const pullRequest = { headRefOid: HEAD, baseRefName: "main", ...fields };
     const outcome = reply({
@@ -452,7 +452,7 @@ void test("a policy snapshot defers on a _linked_issues list GitHub sent itself"
     return statusSnapshot(context([outcome]).ctx, "github.com", "o/r", "7", { policyRef: "main" });
   };
   // Python keeps that list and later tells it from the tuple a page it reads carries.
-  raises(() => read({ _linked_issues: ["github.com/o/r#1"] }), Defer);
+  raises(() => read({ _linked_issues: ["github.com/o/r#1"] }), LandingInvariant);
   const kept = read({ _linked_issues: ["x"], closingIssuesReferences: links([]) });
   assert.deepEqual((kept as PyObject).get("_linked_issues"), []);
 });

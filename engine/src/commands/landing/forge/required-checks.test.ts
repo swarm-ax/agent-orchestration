@@ -109,14 +109,14 @@ void test("check_adapter_pending: the queue regime returns names, others hold (F
   assert.deepEqual(checkAdapterPending(failedOnly), []);
   assert.deepEqual(checkAdapterPending(failedOnly, "in-queue"), []);
   assert.deepEqual(checkAdapterPending(range({ checks: [] })), []);
-  // The head is read only to raise: missing is Python's KeyError, and a non-text head defers.
+  // The head is read only to raise: missing is Python's KeyError, and the hold keeps a non-text head.
   assert.throws(
     () => checkAdapterPending(range({ checks: [check("CI", "pending")] })),
     (error) => error instanceof PyKeyError && error.message === "'head'",
   );
   assert.throws(
     () => checkAdapterPending(range({ head: 5, checks: [check("CI", "pending")] })),
-    Defer,
+    (e) => e instanceof PendingRequiredChecks && e.head === 5 && e.message.includes("on 5,"),
   );
 });
 

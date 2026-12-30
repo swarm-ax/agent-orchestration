@@ -25,6 +25,7 @@ import {
   PyTypeError,
   PyUnicodeError,
   PyValueError,
+  intOf,
   QueueOutcomeUnknown,
   seenIn,
   sortedText,
@@ -335,15 +336,12 @@ void test("_status_snapshot sends Python's variables and adds the policy facts (
   );
   const missing = context([exit(JSON.stringify({ data: {} }))]);
   raises(() => statusSnapshot(missing.ctx, "h", "o/r", "7"), PyKeyError, "'repository'");
-  for (const [slug, number] of [
-    ["o", "7"],
-    ["o/r/x", "7"],
-    ["o/r", "x7"],
-    ["o/r", " 7"],
-    ["o/r", "7e3"],
-    ["o/r", "9007199254740993"],
-  ])
-    raises(() => statusSnapshot(context([]).ctx, "h", slug ?? "", number ?? ""), Defer);
+  for (const slug of ["o", "o/r/x"])
+    raises(() => statusSnapshot(context([]).ctx, "h", slug, "7"), PyValueError);
+  assert.equal(intOf(" 7"), 7);
+  assert.equal(intOf("１_２"), 12);
+  for (const number of ["x7", "7e3"]) raises(() => intOf(number), PyValueError);
+  raises(() => statusSnapshot(context([]).ctx, "h", "o/r", "9007199254740993"), Defer);
 });
 
 void test("_status_snapshot reads the remaining closing references with Python's paging", () => {

@@ -7,7 +7,7 @@ import { Defer } from "../../review/report-text.ts";
 import { forgeRef, parseForgeItem, type ForgeItem } from "../forge-item.ts";
 import { normalizeCanonicalTarget } from "../preflight-args.ts";
 import { refNamesTarget } from "../ref-target.ts";
-import { PendingRequiredChecks, PyValueError } from "./errors.ts";
+import { LandingInvariant, PendingRequiredChecks, PyValueError } from "./errors.ts";
 import type { PyJson, PyObject } from "./py-json.ts";
 import { at, iterate, pyEq, pyTruthy } from "./py-value.ts";
 import { landingRetry } from "./queue-text.ts";
@@ -113,7 +113,8 @@ function readRange(
   const github = a["adapter"] === "github";
   let live: readonly [PyJson, PyJson] | null = null;
   if (oneCall) {
-    if (typeof a["target"] !== "string") throw new Defer("a one-call target that is not text");
+    if (typeof a["target"] !== "string")
+      throw new LandingInvariant("a one-call target that is not text");
     const target = parseForgeItem(a["target"]);
     if (target === undefined)
       throw new PyValueError("pass a canonical --target HOST/REPO-PATH#ITEM");
@@ -126,7 +127,7 @@ function readRange(
   }
   let current = read(ports, a, oneCall);
   const named = at(current, "target");
-  if (typeof named !== "string") throw new Defer("a read target that is not text");
+  if (typeof named !== "string") throw new LandingInvariant("a read target that is not text");
   const item = parseForgeItem(named);
   if (item === undefined || item.repo !== at(current, "repo"))
     throw new PyValueError("use a canonical target HOST/REPO-PATH#ITEM in the forge repository");

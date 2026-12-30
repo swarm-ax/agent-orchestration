@@ -1,10 +1,9 @@
 // The final review after the cap: check_result (orch_review_cap.py) and _identified_review_run
 // (orch_review_range_evidence.py).
-import { isAscii, isProviderModelEffort } from "../../commands-dispatch/pycompat.ts";
+import { parsePme } from "./ledger-fields.ts";
 import { isMap, truthy } from "./projection.ts";
 import type { Row } from "./projection.ts";
 import { asPython } from "./python-rule.ts";
-import { Defer } from "./report-text.ts";
 import { REVIEW_CAP_BLOCKING_CLASSES } from "./report.ts";
 import { runKey, sameRun } from "./resolutions.ts";
 import type { Retry } from "./resolutions.ts";
@@ -23,8 +22,7 @@ export function identifiedReviewRun(row: Row): boolean {
   if (typeof provider !== "string" || typeof model !== "string" || typeof effort !== "string")
     return false;
   const text = `${provider}:${model}@${effort}`;
-  if (!isAscii(text)) throw new Defer("_parse_pme needs str.isprintable and str.isspace");
-  return isProviderModelEffort(text);
+  return parsePme(text) !== undefined;
 }
 
 /** Python `kind in classes` for the value `finding_classes or {}` holds. */

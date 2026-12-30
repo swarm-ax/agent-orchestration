@@ -7,7 +7,13 @@ import { join } from "node:path";
 
 import { spawnExec } from "../../../core/git-node.ts";
 import { Defer } from "../../review/report-text.ts";
-import { mergedResultCheck, nodeRunCheck, nodeTempTree, probeGh } from "./entry.ts";
+import {
+  LandingInvariant,
+  mergedResultCheck,
+  nodeRunCheck,
+  nodeTempTree,
+  probeGh,
+} from "./entry.ts";
 import type { CheckRequest, CheckRun, MergedResultPorts } from "./entry.ts";
 
 const SCRIPTS = join(import.meta.dirname, "../../../../../skills/agent-orchestration/scripts");
@@ -327,7 +333,7 @@ export function placed(op: MergedOp, side: string): MergedOp & { cwd: string } {
   return { ...op, env, cwd };
 }
 
-export type Ours = { result: boolean | "defer"; lines: string[]; reason?: string };
+export type Ours = { result: boolean | "defer" | "invalid-utf8"; lines: string[]; reason?: string };
 
 /** The port on node's adapters for one placed operation. */
 export function ours(
@@ -352,6 +358,11 @@ export function ours(
   try {
     return { result: mergedResultCheck(ports, input), lines };
   } catch (error) {
+    if (
+      error instanceof LandingInvariant &&
+      error.message === "invalid UTF-8 from merged-result git"
+    )
+      return { result: "invalid-utf8", lines: error.lines() };
     if (error instanceof Defer) return { result: "defer", lines, reason: error.message };
     throw error;
   }

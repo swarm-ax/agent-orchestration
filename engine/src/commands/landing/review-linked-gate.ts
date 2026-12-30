@@ -3,10 +3,10 @@ import { cleanRef } from "../../projection/clean-ref.ts";
 import { put, runKey } from "../review/entry.ts";
 import type { Entry } from "../review/ledger-read.ts";
 import { holdAction, linkedFindings, type Recorded } from "../review/linked-findings.ts";
-import { Defer } from "../review/report-text.ts";
 import { reviewFixCommand } from "../review/round-commands.ts";
 import { reviewRow } from "../review/row-types.ts";
 import * as ld from "./entry.ts";
+import { LandingInvariant } from "./forge/errors.ts";
 import type { LinkedGateInput, LinkedGateResult } from "./review-findings.ts";
 
 type Row = Recorded["row"];
@@ -18,11 +18,11 @@ const SUSPICIOUS = pythonRegex("[/\\\\]|^\\.|^t3-[a-f0-9]{6,}$|^wt(?:-|$)|-[a-f0
 const BLOCKING = ["findings", "blocking", "blocked", "fail", "failed", "redesign"];
 
 export function sanitizeValue(v: unknown, d = 0): unknown {
-  if (d > 64) throw new Defer("deep input");
+  if (d > 64) throw new LandingInvariant("deep input");
   if (v instanceof Map) {
     const out: Record<string, unknown> = {};
     for (const [k, val] of Array.from(v)) {
-      if (typeof k !== "string") throw new Defer("bad map key");
+      if (typeof k !== "string") throw new LandingInvariant("bad map key");
       put(out, k, sanitizeValue(val, d + 1));
     }
     return out;

@@ -62,7 +62,7 @@ export interface QueuePorts {
 
 /** The keyword arguments both queue functions take. */
 export interface QueueOptions {
-  readonly regime?: string;
+  readonly regime?: PyJson;
   readonly mergedResultCheck?: PyJson;
   readonly reviewedBase?: PyJson;
   readonly repoDir?: string | null;

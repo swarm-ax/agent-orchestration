@@ -3,7 +3,7 @@ import { repoAliases, type Aliases } from "../landing/identity.ts";
 import { truthy, type Row } from "./projection.ts";
 import type { RecordedTurn, RecordInput } from "./record-review.ts";
 import { capCommand, type Finish } from "./report-round.ts";
-import { Defer, direct, expandUser, held, isAscii, type Held, type Out } from "./report-text.ts";
+import { Defer, direct, expandUser, held, type Held, type Out } from "./report-text.ts";
 import {
   finishAndLand,
   preLedger,
@@ -23,7 +23,7 @@ import {
 } from "./round-inputs.ts";
 import { judged, lineageRun, type RoundLineage, type StartHook } from "./round-lineage.ts";
 import { need } from "./values.ts";
-import { VERIFICATION, verificationAction } from "./verification-hold.ts";
+import { ReviewInputError, VERIFICATION, verificationAction } from "./verification-hold.ts";
 
 /** `SkillVersionHold`: the target policy needs a newer skill than this installation. */
 export class SkillVersionHold extends Error {}
@@ -266,8 +266,6 @@ function recordTurn<G>(
   const retry = retries(ports, repoDir, repo, ref);
   const rebaseFrom = optional(a.rebase_from);
   const mergeFrom = optional(a.merge_from);
-  // `_rebase_review_range` lowers it with Python's Unicode tables under the reviews lock: defer first.
-  if (!isAscii(mergeFrom ?? rebaseFrom ?? "")) throw new Defer("str.lower");
   const coordinates = { base: a.base ?? null, head: a.head ?? null };
   const adjudicate = truthy(a.adjudicate);
   const record = built.row;
@@ -371,12 +369,17 @@ function reviewRound<G>(a: Row, ports: RoundPorts<G>, out: Held): number {
   });
 }
 
-/**
- * `review_round_cmd(a)`: the exit code; the lines go to `ports.print`. They wait for the ledger
- * write and the end of the report, so a round that defers prints nothing (see `held`).
- */
+/** Buffer diagnostics until the command finishes or writes. */
 export function runReviewRound<G>(a: Row, ports: RoundPorts<G>): number {
-  return held(direct(ports.print), (out) => reviewRoundCmd(a, { ...ports, print: out.print }, out));
+  try {
+    return held(direct(ports.print), (out) =>
+      reviewRoundCmd(a, { ...ports, print: out.print }, out),
+    );
+  } catch (error) {
+    if (!(error instanceof ReviewInputError)) throw error;
+    ports.print("error: " + error.message);
+    return action(ports, 1, "check the review report and review options, then rerun review-round");
+  }
 }
 
 function reviewRoundCmd<G>(a: Row, ports: RoundPorts<G>, out: Held): number {

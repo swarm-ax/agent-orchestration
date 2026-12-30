@@ -2,7 +2,6 @@
 // step (orch_landing: `adapter_required_checks`, `check_adapter_pending`, `_manual_check_route`).
 import { isAscii, shellQuote } from "../../../commands-dispatch/pycompat.ts";
 import { strip } from "../../../core/yaml.ts";
-import { Defer } from "../../review/report-text.ts";
 import {
   FailedRequiredChecks,
   PendingRequiredChecks,
@@ -12,7 +11,7 @@ import {
 import { isPrintableName, printableAnswer, UNICODE_VERSION } from "./forge-text.ts";
 import { get, isDict, isList } from "./py-json.ts";
 import type { PyJson, PyObject } from "./py-json.ts";
-import { byCodePoint } from "./py-value.ts";
+import { byCodePoint, pyStr } from "./py-value.ts";
 
 export const ALL_SKIPPED_CHECKS_GUIDANCE =
   "Wait a few seconds if the PR was just marked ready and rerun land-check, or set " +
@@ -35,14 +34,19 @@ export function allSkippedRequiredChecks(
   return [...new Set(names)].sort(byCodePoint);
 }
 
+export const checkHead = (raw: PyJson): { raw: PyJson; text: string } => ({
+  raw,
+  text: pyStr(raw),
+});
+
 export function allSkippedRequiredHold(
-  head: string,
+  head: PyJson,
   names: readonly string[],
 ): PendingRequiredChecks {
   return new PendingRequiredChecks(
-    head,
+    checkHead(head),
     names,
-    `required checks are unverified on ${head} (all skipped: ${names.join(", ")}). ${ALL_SKIPPED_CHECKS_GUIDANCE}`,
+    `required checks are unverified on ${pyStr(head)} (all skipped: ${names.join(", ")}). ${ALL_SKIPPED_CHECKS_GUIDANCE}`,
   );
 }
 
@@ -80,14 +84,13 @@ export function adapterRequiredChecks(
   return [[...pending].sort(byCodePoint), [...failed].sort(byCodePoint)];
 }
 
-function headOf(current: PyObject): string {
+function headOf(current: PyObject) {
   const head = get(current, "head");
   if (head === undefined) throw new PyKeyError("'head'");
-  if (typeof head !== "string") throw new Defer("Python's str() decides how this head prints");
-  return head;
+  return checkHead(head);
 }
 
-function pendingOf(current: PyObject, regime: string, undecided?: boolean): string[] {
+function pendingOf(current: PyObject, regime: PyJson, undecided?: boolean): string[] {
   const [pending, failed] = adapterRequiredChecks(current, undecided);
   if (regime === "in-queue") return pending;
   if (regime === "before-enqueue" && failed.length > 0)
@@ -133,7 +136,7 @@ function same(x: Outcome, y: Outcome): boolean {
  */
 export function checkAdapterPending(
   current: PyObject,
-  regime = "auto",
+  regime: PyJson = "auto",
   effected = false,
 ): string[] {
   if (!effected) return pendingOf(current, regime);

@@ -4,7 +4,13 @@
 // that layer.
 import { Defer } from "../../review/report-text.ts";
 import type { LandArgs, LandingStop } from "../entry.ts";
-import { LandingRetry, PyKeyError, QueueOutcomeUnknown, unread } from "./errors.ts";
+import {
+  LandingInvariant,
+  LandingRetry,
+  PyKeyError,
+  QueueOutcomeUnknown,
+  unread,
+} from "./errors.ts";
 import { liveRange, statusAttestation } from "./finish-live.ts";
 import type {
   FinishCommands,
@@ -40,7 +46,7 @@ function queue(
     status,
     ledger,
     regime,
-  }: { readonly status: string; readonly ledger: string; readonly regime: string },
+  }: { readonly status: string; readonly ledger: string; readonly regime: PyJson },
 ): string | LandingStop {
   const { decision, attestation, suffix } = plan;
   const options = {
@@ -105,10 +111,8 @@ export function executeQueueOrMerge(
   const operation = plan.useQueue ? "queue" : a["operation"];
   const head = at(current, "head");
   if (typeof operation !== "string" || typeof head !== "string")
-    throw new Defer("an operation or a head that is not text");
-  // The queue functions take `regime` as text.
+    throw new LandingInvariant("an operation or a head that is not text");
   const regime = plan.useQueue ? plan.regime : "auto";
-  if (typeof regime !== "string") throw new Defer("a merge_queue_checks policy that is not text");
   const ledger = defaultLedger(files, a, context);
   const landed = { done: false };
   const action = locks.lock(targetLockPath(files, ledger, at(current, "target")), () => {

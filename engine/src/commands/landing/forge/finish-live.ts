@@ -4,7 +4,7 @@
 import { Defer } from "../../review/report-text.ts";
 import type { LandArgs } from "../command.ts";
 import { canonicalLinkedIssues } from "./adapter-call.ts";
-import { PyValueError } from "./errors.ts";
+import { LandingInvariant, PyValueError } from "./errors.ts";
 import type { FinishPlan, FinishPorts, LandingPreflight } from "./finish-ports.ts";
 import { verifyLiveRange } from "./live-range.ts";
 import { isDict } from "./py-json.ts";
@@ -29,9 +29,9 @@ export function liveRange(
 ): PyObject {
   let live = ports.queue.forge("read", null, { attestation: status ? null : plan.attestation });
   if (a["adapter"] === "github") {
-    if (!isDict(live)) throw new Defer("a live range that is not a dict");
+    if (!isDict(live)) throw new LandingInvariant("a live range that is not a dict");
     const target = at(current, "target");
-    if (typeof target !== "string") throw new Defer("a target that is not text");
+    if (typeof target !== "string") throw new LandingInvariant("a target that is not text");
     const issues = plan.useQueue
       ? canonicalLinkedIssues(current.get("linked_issues")).map((s): PyJson => s)
       : [...ports.closingIssues(target, at(live, "head"), at(live, "base_ref"))];

@@ -1,18 +1,19 @@
 // The landing ref key (`orch_forge.landing_ref_key`, `github_receipt_key`, `_legacy_pr_url_key`): the
 // labels that name a landing's forge item, as the range read checks `--ref` against the pull request and
-// its forge-confirmed linked issues. A label with non-ASCII text defers: Python's Unicode case folding,
-// `casefold` and `strip` decide it.
+// its forge-confirmed linked issues. The aliases contain ASCII only.
 import { strip } from "../../../core/yaml.ts";
 import { pythonRegex } from "../../../parity/regex.ts";
 import { cleanRef } from "../../../projection/clean-ref.ts";
-import { Defer, isAscii } from "../../review/report-text.ts";
+import { isAscii } from "../../review/report-text.ts";
 import { capRefKey } from "../../review/review-rows.ts";
 import { forgeRef, parseForgeItem, policyForgeRepo, policyKey, REPO } from "../forge-item.ts";
 import type { ForgeItem } from "../forge-item.ts";
 
+// Python re.I also admits dotted and dotless I in ASCII letter ranges.
+const URL_REPO = REPO.replaceAll("a-z", "a-zİı");
 const LEGACY_PR_URL = pythonRegex(
-  String.raw`^(https?)://(${REPO})/pull/([1-9][0-9]*)` +
-    String.raw`(?:/(?:files|commits|checks|conversation|changes))?/?(?:[?#]\S*)?\Z`,
+  String.raw`^(https?)://(${URL_REPO})/pull/([1-9][0-9]*)` +
+    String.raw`(?:/(?:f[iİı]les|comm[iİı]ts|checks|conversat[iİı]on|changes))?/?(?:[?#]\S*)?\Z`,
   "i",
 );
 const POSITIVE = pythonRegex(String.raw`^[1-9][0-9]*\Z`);
@@ -22,23 +23,37 @@ const SHORT_POLICY = pythonRegex(String.raw`^(?:#|pr[-_ #]+)([1-9][0-9]*)\Z`, "i
 const LEGACY_QUALIFIED = pythonRegex(
   String.raw`^([A-Za-z0-9_.~-]+(?:/[A-Za-z0-9_.~-]+)+)#([A-Za-z0-9][A-Za-z0-9_.:-]*)\Z`,
 );
-const UNICODE = "Python's Unicode case folding decides this ref label";
+// The only non-ASCII characters whose full casefold is all ASCII. Lowercase
+// handles Kelvin and capital sharp S. No other fold can equal an ASCII alias.
+const FOLDS: Record<string, string> = {
+  ß: "ss",
+  ſ: "s",
+  ﬀ: "ff",
+  ﬁ: "fi",
+  ﬂ: "fl",
+  ﬃ: "ffi",
+  ﬄ: "ffl",
+  ﬅ: "st",
+  ﬆ: "st",
+};
+export const foldAsciiAlias = (s: string): string =>
+  s.toLowerCase().replace(pythonFold, (c) => FOLDS[c] ?? c);
+const pythonFold = pythonRegex("[ßſﬀ-ﬆ]", "g");
 
 export type PolicyScope = "canonical" | "possible" | "unrelated" | "unscoped";
 
 /** `ForgeItem.policy_scope(ref)` (orch_forge.py): classifies a ref relative to `item`. */
 export function policyScope(item: ForgeItem, ref: string): PolicyScope {
-  if (!isAscii(ref)) throw new Defer(UNICODE);
   const target = forgeRef(item);
   if (ref === target) return "canonical";
   const folded = policyKey(item).toLowerCase();
   const possible = (key: string): PolicyScope =>
-    key.toLowerCase() === folded ? "possible" : "unrelated";
+    foldAsciiAlias(key) === folded ? "possible" : "unrelated";
   const urlKey = legacyPrUrlKey(ref);
   if (urlKey !== null) return possible(urlKey);
   const slash = ref.indexOf("/");
   const host = item.repo.slice(0, item.repo.indexOf("/"));
-  if (slash >= 0 && ref.slice(0, slash).toLowerCase() === host.toLowerCase()) {
+  if (slash >= 0 && foldAsciiAlias(ref.slice(0, slash)) === host.toLowerCase()) {
     const hosted = parseForgeItem(`${host}${ref.slice(slash)}`);
     if (hosted !== undefined) return possible(policyKey(hosted));
   }
@@ -58,7 +73,6 @@ export function policyScope(item: ForgeItem, ref: string): PolicyScope {
 
 /** `_legacy_pr_url_key`: a pull request URL's policy key, `REPO#ITEM`, or null. */
 export function legacyPrUrlKey(ref: string): string | null {
-  if (!isAscii(ref)) throw new Defer(UNICODE);
   const url = LEGACY_PR_URL.exec(ref);
   if (url === null) return null;
   const port = (url[1] ?? "").toLowerCase() === "https" ? "443" : "80";
@@ -114,7 +128,7 @@ export function landingRefKey(
   const host = target.repo.slice(0, target.repo.indexOf("/"));
   return (label) => {
     if (typeof label !== "string") return null;
-    if (!isAscii(label)) throw new Defer(UNICODE);
+
     const value = strip(label);
     if (historic !== null && historic(value) !== null) return ref;
     const item = parseForgeItem(value);
@@ -132,6 +146,6 @@ export function landingRefKey(
       const cap = capRefKey(number);
       return cap !== undefined && aliases.has(cap) ? ref : number;
     }
-    return aliases.has(value.toLowerCase()) ? ref : value;
+    return aliases.has(foldAsciiAlias(value)) ? ref : value;
   };
 }

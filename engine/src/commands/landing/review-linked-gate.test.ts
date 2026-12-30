@@ -14,6 +14,7 @@ import {
   type LandingReviewEvidenceInput,
   type LandingReviewEvidencePorts,
 } from "./entry-p6b.ts";
+import { LandingInvariant } from "./forge/errors.ts";
 import { pyJsonLoads, type PyObject } from "./forge/py-json.ts";
 import { sanitizeValue } from "./review-linked-gate.ts";
 
@@ -23,7 +24,7 @@ void test("linked metadata preserves __proto__ as data without inheriting approv
   assert.equal(Object.hasOwn(row, "__proto__"), true);
   assert.equal(row.approved, undefined);
   assert.deepEqual(sanitizeValue(row), JSON.parse('{"__proto__":{"approved":true}}'));
-  assert.throws(() => sanitizeValue(new Map([[1, true]])), Defer);
+  assert.throws(() => sanitizeValue(new Map([[1, true]])), LandingInvariant);
 });
 
 const [B0, B1, B2] = ["0".repeat(40), "1".repeat(40), "2".repeat(40)];

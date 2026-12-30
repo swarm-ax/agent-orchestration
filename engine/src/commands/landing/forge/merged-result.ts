@@ -10,7 +10,8 @@ import { splitLines, strip } from "../../../core/yaml.ts";
 import { pythonRegex } from "../../../parity/regex.ts";
 import { Defer } from "../../review/report-text.ts";
 import type { MergedResultCheck } from "../ports.ts";
-import { heldOutput, printable } from "./forge-text.ts";
+import { LandingInvariant } from "./errors.ts";
+import { heldOutput, pyIsPrintable } from "./forge-text.ts";
 import { launchOf } from "./gh.ts";
 import type { Launch } from "./gh.ts";
 
@@ -89,7 +90,7 @@ const passable = (text: string): boolean =>
 const shown = (text: string, limit: number): string =>
   Array.from(text)
     .slice(0, limit)
-    .map((char) => (char === "\ufffd" || printable(char) ? char : "?"))
+    .map((char) => (pyIsPrintable(char) ? char : "?"))
     .join("");
 
 /** `os.environ` as Python lists it; a variable Python passes or reads that node would pass or
@@ -158,13 +159,13 @@ function gitRun(ports: MergedResultPorts, input: MergedResultInput, env: Record<
       throw new Defer("Python's OSError decides how git fails");
     }
     if (!Number.isInteger(outcome.status))
-      throw new Defer("Python numbers this signal; node cannot");
+      throw new LandingInvariant("unknown merged-result process status");
     let stdout: string;
     try {
       stdout = strict.decode(outcome.stdout);
       strict.decode(outcome.stderr);
     } catch {
-      throw new Defer("Python's text pipe raises UnicodeDecodeError here");
+      throw new LandingInvariant("invalid UTF-8 from merged-result git");
     }
     return [outcome.status, stdout];
   };
@@ -198,7 +199,8 @@ function runCheck(
   const late = outcome.kind === "timeout" || ports.clock() > stop;
   const holders = run.holders();
   if (late) return { cause: "timeout", output: tail, holders };
-  if (!Number.isInteger(outcome.status)) throw new Defer("Python numbers this signal; node cannot");
+  if (!Number.isInteger(outcome.status))
+    throw new LandingInvariant("unknown merged-result process status");
   const cause = outcome.status < 0 ? `signal ${-outcome.status}` : `exit ${outcome.status}`;
   return { cause, output: tail, holders };
 }
@@ -250,14 +252,15 @@ function body(
 }
 
 /** `_merged_result_check(root, tip, head, command, env, deadline=...)`: whether the check passed.
- * Its lines wait for the cleanup, which can defer (#1646 F1). */
+ * A failed cleanup is an OSError even when the command passed. */
 export const mergedResultCheck = (ports: MergedResultPorts, input: MergedResultInput): boolean =>
   heldOutput(ports.out, (out) => check({ ...ports, out }, input));
 
 function check(ports: MergedResultPorts, input: MergedResultInput): boolean {
   if (input.command.length === 0) return false;
   for (const text of [...input.command, input.root, input.tip, input.head])
-    if (!passable(text)) throw new Defer("Python's Popen decides this argument");
+    if (!text.isWellFormed() || text.includes("\0"))
+      throw new LandingInvariant("invalid merged-result argument");
   const environ = environment(ports, input.env);
   // Decide ambiguous launches before creating the tree. Relative check paths only exist
   // after checkout. Probe again at execution in case the filesystem changed.
@@ -282,8 +285,10 @@ function check(ports: MergedResultPorts, input: MergedResultInput): boolean {
     ports.out(error.message);
     done = null;
   }
-  if (!ports.tree.remove(directory))
-    throw new Defer("Python's cleanup decides a tree it could not remove");
+  if (!ports.tree.remove(directory)) {
+    ports.out(COULD_NOT_RUN);
+    return false;
+  }
   if (done === null) return false;
   if (done.cause === "exit 0") return true;
   for (const line of splitLines(replacing.decode(done.output)).slice(-3))

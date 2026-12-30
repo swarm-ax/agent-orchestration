@@ -3,12 +3,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { Defer } from "../../review/report-text.ts";
 import { parseForgeItem } from "../forge-item.ts";
 import type { ForgeItem } from "../forge-item.ts";
 import { githubReceiptKey, landingRefKey, legacyPrUrlKey, policyScope } from "./entry.ts";
-
-const DEFER = "defer";
 
 void test("a legacy pull request URL names its policy repository and item (K1)", () => {
   const rows: readonly (readonly [string, string | null])[] = [
@@ -41,7 +38,7 @@ void test("a legacy pull request URL names its policy repository and item (K1)",
   ];
   for (const [url, expected] of rows) assert.equal(legacyPrUrlKey(url), expected, url);
   // Python's `re.I` folds the Kelvin sign into `k`, so it matches `h/\u212a`.
-  assert.throws(() => legacyPrUrlKey("https://h/\u212a/pull/3"), Defer);
+  assert.equal(legacyPrUrlKey("https://h/\u212a/pull/3"), "h/\u212a#3");
 });
 
 void test("a historic GitHub slug matches its numeric two-segment repository (K2)", () => {
@@ -93,15 +90,6 @@ function target(ref: string): ForgeItem {
   const item = parseForgeItem(ref);
   assert.ok(item !== undefined, ref);
   return item;
-}
-
-function decide(key: (label: unknown) => string | null, label: unknown): string | null {
-  try {
-    return key(label);
-  } catch (error) {
-    assert.ok(error instanceof Defer, String(label));
-    return DEFER;
-  }
 }
 
 const GITHUB = "github.com/Acme/Repo#10";
@@ -169,15 +157,15 @@ const GITHUB_ROWS: readonly (readonly [unknown, string | null])[] = [
   [10, null],
   [["x"], null],
   // K9: Python's Unicode case folding, `casefold` and `strip` decide these.
-  ["\u3000#10", DEFER],
-  ["github.com-acme-repo\u212a#10", DEFER],
-  ["pr-\u0661", DEFER],
+  ["\u3000#10", GITHUB],
+  ["github.com-acme-repo\u212a#10", "github.com-acme-repo\u212a#10"],
+  ["pr-\u0661", "pr-\u0661"],
 ];
 
 void test("a label names the landing's ref as `landing_ref_key` keys it (K3-K9)", () => {
   const key = landingRefKey(target(GITHUB), GITHUB_ISSUES);
   for (const [label, expected] of GITHUB_ROWS)
-    assert.equal(decide(key, label), expected, JSON.stringify(label));
+    assert.equal(key(label), expected, JSON.stringify(label));
 });
 
 const LAB = "gitlab.example.org:0443/G/P#ab_c";
