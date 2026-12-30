@@ -2,7 +2,7 @@ import { dirname, join, resolve } from "node:path";
 
 import { assetsPath, preference } from "../../core/entry.ts";
 import { family, loadCatalog, resolveImplementer } from "../../reviewer-selection/entry.ts";
-import { repoAliases } from "../landing/identity.ts";
+import { aliasRepo, repoAliases } from "../landing/identity.ts";
 import { reviewCheckoutRepo } from "../ledger/log-repo.ts";
 import type { CommandResult } from "../shared/result.ts";
 import * as h from "./node-round-helpers.ts";
@@ -31,6 +31,7 @@ export function scopeReceipt(
   git: Git,
   range: { base: string; head: string },
   lines: string[],
+  argv?: readonly string[],
 ): CommandResult {
   if (a.head === null) {
     const status = git(["status", "--porcelain=v1", "--untracked-files=no"]);
@@ -68,10 +69,17 @@ export function scopeReceipt(
     };
     if (preference(config.map, "review.repo_transfers") !== undefined)
       return defer("scope repo transfers");
-    const path = resolve(ctx.cwd, h.named(a.ledger) ?? join(dirname(ap), "ledger.jsonl"));
+    const ledgerArg = h.named(a.ledger) ?? join(dirname(ap), "ledger.jsonl");
+    const path = resolve(ctx.cwd, ledgerArg);
+    const catalogArg =
+      h.named(a.catalog) ?? `${dirname(catalogFile(null))}/scripts/../catalog.yaml`;
     return recordScope(path, config, { cwd: root, env: ctx.env }, row, a.now, lines, undefined, {
       git,
       full: a.full === true,
+      canonRepo: (raw) => aliasRepo(raw, aliases),
+      argv,
+      ledgerArg,
+      catalogArg,
     });
   } catch {
     return defer("scope author configuration");

@@ -173,11 +173,42 @@ const DEFERRED: readonly (readonly [string, readonly object[]])[] = [
   ["a b", [receipt("old", local("a b"))]],
   ["a-b", [receipt("a b", undefined, "review-cap")]],
   ["a b", [receipt("a_b", local("a//b"), "review-round")]],
-  ["github.com/acme/widget#12", planned],
-  ["#12", planned],
-  ["pr-3", planned],
   ["acme/widget#4", [receipt("acme/widget#4", undefined, "implementation")]],
   ["github.com/acme/widget#12", [receipt("github.com/acme/other#12", forge, "review-round")]],
+  [
+    "github.com/acme/widget#12",
+    [
+      {
+        event: "review-cap",
+        repo: "other",
+        ref: "#012",
+        base,
+        head,
+        decision: "close-and-redesign",
+        ref_identity: {
+          version: 1,
+          kind: "unverified",
+          item_kind: "unknown",
+          item_id: "012",
+          claim: "",
+        },
+      },
+    ],
+  ],
+  [
+    "github.com/acme/widget#12",
+    [
+      {
+        event: "review-cap",
+        repo: "other",
+        ref: "github.com/acme/other#012",
+        base,
+        head,
+        decision: "close-and-redesign",
+        ref_identity: { ...forge, repo_path: "acme/other", item_id: "012" },
+      },
+    ],
+  ],
 ];
 void test("scope defers colliding and plan-overlapping spellings without writing", () => {
   for (const [ref, seed] of DEFERRED) {
@@ -372,4 +403,243 @@ void test("verified forge item handles repeat, conflict, and prior ranges native
   assert.deepEqual([first.exitCode, first.stdout], python(argv("high")));
   assert.deepEqual(stable(written), stable(rows(path).slice(2)));
   assert.deepEqual([conflict.exitCode, conflict.stdout], python(argv("low")));
+});
+
+void test("plan_refsw blocks same-repo and aliased-repo overlaps matching Python", () => {
+  const noPy = { ...env, AO_ENGINE: "ts", AO_ALLOW_PYTHON: "0" };
+  const aliasAssets = join(box, "alias-assets.yaml");
+  writeFileSync(
+    aliasAssets,
+    "preferences:\n  ledger:\n    repo_aliases:\n      old-widget: widget\n",
+  );
+  const localOld = { version: 1, kind: "local", namespace: "old-widget", local_id: "topic" };
+  const cases: readonly (readonly [string, readonly object[], readonly string[]])[] = [
+    ["github.com/acme/widget#12", planned, []],
+    ["#12", planned, []],
+    ["pr-3", planned, []],
+    [
+      "github.com/acme/widget#12",
+      [
+        { ...receipt("topic", localOld), repo: "old-widget" },
+        { ...receipt("topic", localOld, "review-round"), repo: "old-widget", result: "clean" },
+      ],
+      ["--assets", aliasAssets],
+    ],
+    [
+      "github.com/acme/widget#12",
+      [
+        { ...receipt("topic", localOld), repo: "old-widget" },
+        { ...receipt("topic", local("topic"), "review-round"), result: "clean" },
+      ],
+      ["--assets", aliasAssets],
+    ],
+  ];
+  for (const [ref, seed, extra] of cases) {
+    const path = seeded(seed);
+    const before = readFileSync(path, "utf8");
+    const argv = [
+      "--base",
+      base,
+      "--head",
+      head,
+      "--ref",
+      ref,
+      "--ledger",
+      path,
+      "--now",
+      "2026-12-01T00:00:00Z",
+      "--author-role",
+      "implementer",
+      "--author",
+      "claude:claude-opus-5-5@high",
+      ...extra,
+    ];
+    const result = runScopeCommand(argv, { cwd: repo, env: noPy });
+    assert.equal(result.status, "handled", `${ref}: ${JSON.stringify(result)}`);
+    assert.equal(result.exitCode, 3, ref);
+    assert.equal(readFileSync(path, "utf8"), before, ref);
+    assert.deepEqual([result.exitCode, result.stdout], python(argv), ref);
+  }
+});
+
+void test("cross-repo review-cap #012 blocks #12 in Python and defers without writing in TS", () => {
+  const noPy = { ...env, AO_ENGINE: "ts", AO_ALLOW_PYTHON: "0" };
+  const capRows = [
+    {
+      event: "review-cap",
+      repo: "other",
+      ref: "#012",
+      base,
+      head,
+      decision: "close-and-redesign",
+      ref_identity: {
+        version: 1,
+        kind: "unverified",
+        item_kind: "unknown",
+        item_id: "012",
+        claim: "",
+      },
+    },
+  ];
+  const path = seeded(capRows);
+  const before = readFileSync(path, "utf8");
+  const argv = [
+    "--base",
+    base,
+    "--head",
+    head,
+    "--ref",
+    "github.com/acme/widget#12",
+    "--ledger",
+    path,
+    "--now",
+    "2026-12-01T00:00:00Z",
+    "--author-role",
+    "implementer",
+    "--author",
+    "claude:claude-opus-5-5@high",
+  ];
+  const result = runScopeCommand(argv, { cwd: repo, env: noPy });
+  assert.equal(result.status, "defer");
+  assert.equal(readFileSync(path, "utf8"), before);
+  const py = spawnSync("python3", ["-c", DRIVER, scripts, JSON.stringify(["scope", ...argv])], {
+    cwd: repo,
+    env: { ...env, AO_ENGINE: "python" },
+    encoding: "utf8",
+  });
+  assert.equal(py.status, 0, py.stderr);
+  assert.equal((JSON.parse(py.stdout) as [number, string])[0], 3);
+  assert.equal(readFileSync(path, "utf8"), before);
+});
+
+void test("--full --ref '#12' and other unverified refs match Python with AO_ALLOW_PYTHON=0", () => {
+  const noPy = { ...env, AO_ENGINE: "ts", AO_ALLOW_PYTHON: "0" };
+  const makeArgv = (ref: string, path: string, effort = "high") => [
+    "--base",
+    base,
+    "--head",
+    head,
+    "--ref",
+    ref,
+    "--ledger",
+    path,
+    "--now",
+    "2026-12-01T00:00:00Z",
+    "--author-role",
+    "implementer",
+    "--author",
+    `claude:claude-opus-5-5@${effort}`,
+    "--full",
+  ];
+  for (const ref of ["#12", "#012", "acme/other#12"]) {
+    const path = seeded([]);
+    const first = runScopeCommand(makeArgv(ref, path), { cwd: repo, env: noPy });
+    assert.equal(first.status, "handled", ref);
+    assert.equal(first.exitCode, 0, ref);
+    const written = rows(path);
+    writeFileSync(path, "");
+    assert.deepEqual([first.exitCode, first.stdout], python(makeArgv(ref, path)), ref);
+    assert.deepEqual(stable(written), stable(rows(path)), ref);
+  }
+  const repPath = seeded([]);
+  const first = runScopeCommand(makeArgv("#12", repPath), { cwd: repo, env: noPy });
+  const repeat = runScopeCommand(makeArgv("#12", repPath), { cwd: repo, env: noPy });
+  const conflict = runScopeCommand(makeArgv("#12", repPath, "low"), { cwd: repo, env: noPy });
+  const repWritten = rows(repPath);
+  writeFileSync(repPath, "");
+  assert.deepEqual(
+    [first, repeat, conflict].map((r) => (r.status === "handled" ? [r.exitCode, r.stdout] : r)),
+    [
+      python(makeArgv("#12", repPath)),
+      python(makeArgv("#12", repPath)),
+      python(makeArgv("#12", repPath, "low")),
+    ],
+  );
+  assert.deepEqual(stable(repWritten), stable(rows(repPath)));
+});
+
+void test("non-local remote with +443 port and alternate verified spellings match Python", () => {
+  const noPy = { ...env, AO_ENGINE: "ts", AO_ALLOW_PYTHON: "0" };
+  const makeArgv = (ref: string, path: string) => [
+    "--base",
+    base,
+    "--head",
+    head,
+    "--ref",
+    ref,
+    "--ledger",
+    path,
+    "--now",
+    "2026-12-01T00:00:00Z",
+    "--author-role",
+    "implementer",
+    "--author",
+    "claude:claude-opus-5-5@high",
+  ];
+  const plusDir = join(box, "plus443");
+  mkdirSync(plusDir);
+  const pg = (...args: string[]) =>
+    execFileSync("git", args, { cwd: plusDir, env, encoding: "utf8" }).trim();
+  pg("init", "-q", "-b", "main", "--template=");
+  pg("commit", "-q", "--allow-empty", "-m", "base");
+  const pb = pg("rev-parse", "HEAD");
+  pg("commit", "-q", "--allow-empty", "-m", "head");
+  const ph = pg("rev-parse", "HEAD");
+  pg("remote", "add", "origin", "https://github.com:+443/acme/widget.git");
+  const pPath = seeded([]);
+  const pArgv = [
+    "--base",
+    pb,
+    "--head",
+    ph,
+    "--ref",
+    "github.com/acme/widget#12",
+    "--ledger",
+    pPath,
+    "--now",
+    "2026-12-01T00:00:00Z",
+    "--author-role",
+    "implementer",
+    "--author",
+    "claude:claude-opus-5-5@high",
+  ];
+  const pRes = runScopeCommand(pArgv, { cwd: plusDir, env: noPy });
+  assert.equal(pRes.status, "handled");
+  assert.equal(pRes.exitCode, 0);
+  const pWritten = rows(pPath);
+  writeFileSync(pPath, "");
+  const pPy = spawnSync("python3", ["-c", DRIVER, scripts, JSON.stringify(["scope", ...pArgv])], {
+    cwd: plusDir,
+    env: { ...env, AO_ENGINE: "python" },
+    encoding: "utf8",
+  });
+  assert.equal(pPy.status, 0, pPy.stderr);
+  assert.deepEqual([pRes.exitCode, pRes.stdout], JSON.parse(pPy.stdout));
+  assert.deepEqual(stable(pWritten), stable(rows(pPath)));
+
+  const implRow = {
+    ...receipt(ITEM, forge),
+    role: "implementer",
+    provider: "claude",
+    model: "claude-opus-5-5",
+    effort: "high",
+    family: "anthropic",
+    ts: "2026-12-01T00:00:00+00:00",
+  };
+  const rrRow = { ...receipt(ITEM, forge, "review-round"), result: "clean" };
+  for (const [seed, alt, code] of [
+    [[implRow], "acme/widget#12", 1],
+    [[implRow], "GitHub.com/Acme/Widget#12", 1],
+    [[rrRow], "acme/widget#12", 0],
+    [[rrRow], "GitHub.com/Acme/Widget#12", 0],
+  ] as const) {
+    const path = seeded(seed);
+    const res = runScopeCommand(makeArgv(alt, path), { cwd: repo, env: noPy });
+    assert.equal(res.status, "handled", alt);
+    assert.equal(res.exitCode, code, alt);
+    const written = rows(path).slice(seed.length);
+    writeFileSync(path, seed.map((r) => `${JSON.stringify(r)}\n`).join(""));
+    assert.deepEqual([res.exitCode, res.stdout], python(makeArgv(alt, path)), alt);
+    assert.deepEqual(stable(written), stable(rows(path).slice(seed.length)), alt);
+  }
 });
