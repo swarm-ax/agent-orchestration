@@ -90,7 +90,12 @@ export function withFailureRefs(
     const result = guarded(() => run(safe));
     if (result.status !== "handled" || !safe.some((arg, i) => arg !== input[i])) return result;
     const advisory = "advisory: removed URL credentials or forge query/fragment from --ref\n";
-    return { ...result, stderr: advisory + result.stderr };
+    return {
+      status: "handled",
+      exitCode: result.exitCode,
+      stdout: result.stdout,
+      stderr: advisory + result.stderr,
+    };
   });
 }
 
