@@ -64,14 +64,6 @@ function snapshot(root: ReturnType<typeof fixture>) {
   return { assets, rows };
 }
 
-const CANONICAL = {
-  status: "handled",
-  exitCode: 1,
-  stdout:
-    "error: unsupported exhaust input\naction: correct the exhaust arguments or assets and rerun exhaust; nothing was recorded\n",
-  stderr: "",
-};
-
 await test("exhaust redirects like the isolated Python oracle", async (t) => {
   const cases: {
     name: string;
@@ -321,9 +313,7 @@ await test("exhaust redirects like the isolated Python oracle", async (t) => {
           });
           if (entry.defer === true) {
             assert.equal(oracle.stdout.includes("action:"), true, oracle.stdout + oracle.stderr);
-            if (entry.name === "coordination with a trailing newline")
-              assert.deepEqual(result, CANONICAL);
-            else assert.equal(result.status, "defer", JSON.stringify(result));
+            assert.equal(result.status, "defer", JSON.stringify(result));
             assert.equal(writeGuard(["exhaust"]), undefined);
             assert.equal(existsSync(assetsLockPath(ts.assetsPath)), false);
             assert.deepEqual(snapshot(ts), { assets: yaml, rows: [] });

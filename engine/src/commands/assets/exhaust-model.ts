@@ -127,7 +127,7 @@ export function setIndividualLock(tgt: FvMap, info: ModelInfo, until: string): v
   const next: FvMap = new Map();
   if (prev instanceof Map)
     for (const [k, v] of Array.from(prev as FvMap)) {
-      if (typeof k !== "string") R.refuseExhaust();
+      if (typeof k !== "string") deferNow("exhausted_models key not string");
       if (!same.has(norm(k))) next.set(k, v);
     }
   next.set(info.cid, until);

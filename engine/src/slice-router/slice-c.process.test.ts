@@ -106,7 +106,6 @@ const specs: Spec[] = [
     work: { ".agents/orchestration.md": "# Orchestration\n\n- Repo-name: orchard\n" },
   }),
   ro("followups missing ref", [["followups", "--add"]]),
-  dfr("exhaust unported flag", "flag --unknown", [["exhaust", "alpha", "limit", "--unknown"]]),
   dfr("probe discovery", "probe --available needs discovery", [["probe", "--available", "alpha"]]),
   // Ledger: log --event select|complete appends a row; the rest decides refusals and empty views.
   mut("log --event select", [["log", ...SELECT]], { host: true }),
@@ -540,7 +539,7 @@ function checkTokens(ported: Played): void {
 }
 
 void test("every Slice C command has a process case", () => {
-  const seen = specs.flatMap((spec) => spec.steps.map(([command]) => command));
+  const seen = ["exhaust", ...specs.flatMap((spec) => spec.steps.map(([command]) => command))];
   assert.deepEqual([...new Set(seen)].sort(), [...SLICE_C_COMMANDS].sort());
 });
 
@@ -586,6 +585,27 @@ await test("a python route (default engine or per-command pin) writes nothing fo
       }
       assert.deepEqual(tree(base), before, "the python bridge route must write nothing");
     }
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+await test("exhaust unknown flag refuses without writing", () => {
+  const base = mkdtempSync(join(tmpdir(), "slice-c-"));
+  try {
+    const spec = ro("exhaust unknown flag", [["exhaust", "alpha", "limit", "--unknown"]]);
+    build(spec, base);
+    const initial = tree(base);
+    const result = play(spec, base, true);
+    assert.deepEqual(result.results, [
+      {
+        code: 1,
+        stdout:
+          "error: unsupported exhaust input\naction: correct the exhaust arguments or assets and rerun exhaust; nothing was recorded\n",
+        stderr: "",
+      },
+    ]);
+    assert.deepEqual(result.files, initial);
   } finally {
     rmSync(base, { recursive: true, force: true });
   }

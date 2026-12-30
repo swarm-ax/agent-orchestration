@@ -6,6 +6,7 @@ import { openThread } from "../../host/thread.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { casefold } from "../../plan-catalog/states.ts";
 import { flagStamp, localStamp } from "../ledger/clock.ts";
+import { deferNow } from "../shared/result.ts";
 import { refuseExhaust } from "./exhaust-args.ts";
 import { resetZone, type Zone } from "./reset-zone.ts";
 
@@ -67,7 +68,9 @@ export const offMin = (raw: string): number => {
   if (raw === "Z") return 0;
   const c = raw.replace(":", "");
   const [hh, mm] = [+c.slice(1, 3), +c.slice(3, 5)];
-  return hh > 23 || mm > 59 ? refuseExhaust() : (c.startsWith("-") ? -1 : 1) * (hh * 60 + mm);
+  return hh > 23 || mm > 59
+    ? deferNow("invalid offset")
+    : (c.startsWith("-") ? -1 : 1) * (hh * 60 + mm);
 };
 const pad = (n: number): string => String(n).padStart(2, "0");
 export function fmtOff(ms: number, off: number): string {
@@ -135,7 +138,7 @@ export function parseReset(
   qtz: YamlValue | undefined,
 ): ResetHit | undefined {
   for (let i = 0; i < msg.length; i += 1)
-    if (msg.charCodeAt(i) > 127 && UNI_DIG.test(msg[i] ?? "")) refuseExhaust();
+    if (msg.charCodeAt(i) > 127 && UNI_DIG.test(msg[i] ?? "")) deferNow("non-ASCII digits");
   const rel = parseRel(msg, now);
   if (rel !== undefined) return rel;
   const explicit = TZ_RE.exec(msg)?.[1];

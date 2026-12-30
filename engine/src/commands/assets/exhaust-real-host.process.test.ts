@@ -327,7 +327,7 @@ await test("capacity defers on an unsupported or busy ledger before writing", as
   }
 });
 
-await test("unsafe integral sample refuses without writing the temporary annotation", () => {
+await test("unsafe integral sample defers without writing the temporary annotation", () => {
   const yaml = SAMPLED.replace("used_percent: 95.0", "used_percent: 1000000000000000000000.0");
   const sb = makeSandbox(yaml);
   try {
@@ -337,13 +337,7 @@ await test("unsafe integral sample refuses without writing the temporary annotat
         makeEnv(sb),
       ),
     );
-    assert.deepEqual(result, {
-      status: "handled",
-      exitCode: 1,
-      stdout:
-        "error: unsupported exhaust input\naction: correct the exhaust arguments or assets and rerun exhaust; nothing was recorded\n",
-      stderr: "",
-    });
+    assert.equal(result.status, "defer");
     assert.equal(guard, undefined);
     assert.equal(readFileSync(sb.assets, "utf8"), yaml);
     assert.equal(existsSync(sb.ledger), false);
