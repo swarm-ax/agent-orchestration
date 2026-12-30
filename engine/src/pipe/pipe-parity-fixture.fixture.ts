@@ -11,6 +11,9 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
+import { fileURLToPath } from "node:url";
+
+export const cliEntry: string = fileURLToPath(new URL("../cli.ts", import.meta.url));
 
 export type PipeFixture = {
   home: string;

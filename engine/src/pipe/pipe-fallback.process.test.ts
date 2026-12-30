@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import process from "node:process";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { executePipe } from "./executor.ts";
 import { pipeFixture } from "./pipe-parity-fixture.fixture.ts";
 import { defaultRunner } from "./step-runner.ts";
+
+const cliEntry = fileURLToPath(new URL("../cli.ts", import.meta.url));
 
 void test("AO_ALLOW_PYTHON=0 blocks Python fallback before effects and keeps hybrid/python working when unset", (t) => {
   const deferHook = `import { appendFileSync } from "node:fs";
@@ -63,16 +69,115 @@ void test("AO_ALLOW_PYTHON=0 blocks Python fallback before effects and keeps hyb
   assert.equal(fx.workerSpawns(), 1);
   assert.equal(fx.pySpawns(), "");
 
-  // hybrid and python still fall back to Python when AO_ALLOW_PYTHON is unset.
-  for (const engine of ["hybrid", "python"]) {
+  // python still rolls back to Python when AO_ALLOW_PYTHON is unset.
+  fx.resetTraces();
+  const rollback = executePipe(
+    { steps: [{ id: "s", operation: "severity" }] },
+    { env: { ...fx.env, AO_ALLOW_PYTHON: undefined, AO_ENGINE: "python" } },
+  );
+  assert.equal(rollback.exitCode, 99);
+  assert.ok(fx.pySpawns().includes("--cli severity"));
+});
+
+void test("F2: hybrid runs ported steps in TS with AO_ALLOW_PYTHON unset or 0 and falls back only on defer", (t) => {
+  const fx = pipeFixture(t);
+  for (const allow of [undefined, "0"] as const) {
     fx.resetTraces();
-    const rollback = executePipe(
+    const res = executePipe(
       { steps: [{ id: "s", operation: "severity" }] },
-      { env: { ...fx.env, AO_ALLOW_PYTHON: undefined, AO_ENGINE: engine } },
+      { env: { ...fx.env, AO_ENGINE: "hybrid", AO_ALLOW_PYTHON: allow } },
     );
-    assert.equal(rollback.exitCode, 99, engine);
-    assert.ok(fx.pySpawns().includes("--cli severity"), engine);
+    assert.equal(res.exitCode, 0, String(allow));
+    assert.equal(res.steps[0]?.status, "completed");
+    assert.ok(res.steps[0].stdout.includes("P0:"));
+    assert.equal(fx.workerSpawns(), 1);
+    assert.equal(fx.pySpawns(), "");
   }
+
+  // With hybrid and a deferring step: unset falls back to Python, 0 blocks cleanly.
+  fx.resetTraces();
+  const deferred = executePipe(
+    { steps: [{ id: "h", operation: "history", args: { json: true } }] },
+    { env: { ...fx.env, AO_ENGINE: "hybrid", AO_ALLOW_PYTHON: undefined } },
+  );
+  assert.equal(deferred.exitCode, 99);
+  assert.ok(fx.pySpawns().includes("--cli history --json"));
+  assert.equal(fx.workerSpawns(), 1);
+
+  fx.resetTraces();
+  const blocked = executePipe(
+    { steps: [{ id: "h", operation: "history", args: { json: true } }] },
+    { env: { ...fx.env, AO_ENGINE: "hybrid", AO_ALLOW_PYTHON: "0" } },
+  );
+  assert.equal(blocked.exitCode, 1);
+  assert.equal(blocked.steps[0]?.status, "failed");
+  assert.ok(blocked.steps[0].stderr.startsWith("error: step deferred to Python\n"));
+  assert.ok(blocked.steps[0].stderr.includes("\naction: AO_ALLOW_PYTHON=0 "));
+  assert.equal(fx.pySpawns(), "");
+  assert.equal(fx.workerSpawns(), 1);
+});
+
+void test("F4: absent --state-db is not created when a step is refused", (t) => {
+  const fx = pipeFixture(t);
+  const dbPath = join(fx.home, "absent.sqlite");
+  const inputPath = join(fx.home, "batch.jsonl");
+  writeFileSync(inputPath, JSON.stringify({ id: "s", operation: "severity" }) + "\n");
+  const res = spawnSync(
+    process.execPath,
+    [cliEntry, "pipe", "batch", "--file", inputPath, "--state-db", dbPath],
+    {
+      cwd: fx.home,
+      env: { ...fx.env, AO_ENGINE: "python" },
+      encoding: "utf8",
+      timeout: 15_000,
+    },
+  );
+  assert.ifError(res.error);
+  assert.equal(res.status, 1);
+  assert.equal(existsSync(dbPath), false);
+  assert.equal(fx.pySpawns(), "");
+  assert.equal(fx.workerSpawns(), 0);
+
+  // Also when a key is supplied and the step is refused.
+  const keyedDb = join(fx.home, "absent-keyed.sqlite");
+  const keyed = executePipe(
+    { steps: [{ id: "s", operation: "severity" }] },
+    { env: { ...fx.env, AO_ENGINE: "python" }, stateDbPath: keyedDb, idempotencyKey: "k" },
+  );
+  assert.equal(keyed.exitCode, 1);
+  assert.equal(existsSync(keyedDb), false);
+  assert.equal(fx.pySpawns(), "");
+});
+
+void test("F7: history --models --json refusal under AO_ALLOW_PYTHON=0 uses pipe stderr contract", (t) => {
+  const fx = pipeFixture(t, { assetsYaml: "providers: {}\n" });
+  const prevCwd = process.cwd();
+  process.chdir(fx.home);
+  t.after(() => process.chdir(prevCwd));
+  const res = executePipe(
+    {
+      steps: [
+        {
+          id: "m",
+          operation: "history",
+          args: { argv: ["--models", "--json", "--now", "2026-12-30T10:00:00Z"] },
+        },
+      ],
+    },
+    { env: fx.env },
+  );
+  assert.equal(res.exitCode, 1);
+  const step = res.steps[0];
+  assert.equal(step?.status, "failed");
+  assert.equal(step.stdout, "");
+  assert.ok(step.stderr.startsWith("error: model views unavailable without Python ("));
+  assert.ok(
+    step.stderr.includes(
+      "\naction: unset AO_ALLOW_PYTHON (or set AO_ALLOW_PYTHON=1) and rerun orch.py history --models\n",
+    ),
+  );
+  assert.equal(fx.pySpawns(), "");
+  assert.equal(fx.workerSpawns(), 1);
 });
 
 void test("sentinel re-entry: exact defer passes remaining deadline; non-exact never spawns Python", (t) => {
@@ -83,7 +188,8 @@ exit 0
 `;
   const pySlow = `#!/bin/sh
 echo "$*" >> "$PY_TRACE"
-/bin/sleep 2
+/bin/sleep 1.35
+echo done > "$DONE_TRACE"
 echo "python-ran"
 exit 0
 `;
@@ -103,20 +209,29 @@ exit 0
   assert.equal(fxOk.workerSpawns(), 1);
   assert.ok(fxOk.pySpawns().includes("--cli severity"));
 
-  // Exact defer after worker burns most of the budget passes reduced remaining deadline -> 124.
+  // F6: budget 2000ms, worker consumes 1000ms, fallback sleeps 1350ms before writing DONE_TRACE.
+  // Passing remaining time (~1000ms) ends with 124 without completing the fallback effect;
+  // passing the full 2000ms budget would finish at ~2.35s with exit 0 and DONE_TRACE created.
   const slowHook = `import { appendFileSync } from "node:fs";
     if (process.argv[2] === "--rpc-worker") {
       appendFileSync(process.env.WORKER_TRACE, "1");
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
       process.stdout.write('{"status":"defer"}\\n');
       process.exit(0);
     }`;
   const fxSlow = pipeFixture(t, { replyHook: slowHook, pythonScript: pySlow });
   const pyTraceSlow = join(fxSlow.home, "python-spawns");
-  const envSlow = { ...fxSlow.env, AO_ALLOW_PYTHON: undefined, PY_TRACE: pyTraceSlow };
-  const timedOut = defaultRunner(["severity"], envSlow, 400);
+  const doneTrace = join(fxSlow.home, "fallback-done");
+  const envSlow = {
+    ...fxSlow.env,
+    AO_ALLOW_PYTHON: undefined,
+    PY_TRACE: pyTraceSlow,
+    DONE_TRACE: doneTrace,
+  };
+  const timedOut = defaultRunner(["severity"], envSlow, 2000);
   assert.equal(timedOut.exitCode, 124);
   assert.ok(timedOut.stderr.includes("timed out"));
+  assert.equal(existsSync(doneTrace), false);
   assert.equal(fxSlow.workerSpawns(), 1);
 
   // Non-exact sentinels and non-zero exits never spawn Python.

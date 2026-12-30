@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import process from "node:process";
 import { isDeepStrictEqual } from "node:util";
 
@@ -139,9 +140,12 @@ function toOutcome(id: string, operation: string, raw: RawStepOutput): Execution
   };
 }
 
+type GetStore = (create: boolean) => StateStore | undefined;
+
 function runOne(
   step: BatchStepInput,
   opts: PipeExecuteOptions,
+  getStore: GetStore,
   iter?: number,
 ): ExecutionStepResult {
   const exec =
@@ -152,8 +156,9 @@ function runOne(
     .update(canonical({ operation: step.operation, args: step.args }))
     .digest("hex");
   const now = (opts.nowMs ?? Date.now)();
-  if (!gate && opts.store !== undefined && key !== undefined) {
-    const cached = lookupReceipt(opts.store, key, now);
+  if (!gate && key !== undefined) {
+    const store = getStore(false);
+    const cached = store === undefined ? undefined : lookupReceipt(store, key, now);
     if (cached !== undefined) {
       if (cached.fingerprint !== fp) throw new IdempotencyConflictError(key);
       return {
@@ -169,14 +174,17 @@ function runOne(
     ...(iter === undefined ? {} : { iteration: iter }),
   });
   const outcome = toOutcome(step.id, step.operation, raw);
-  if (!gate && outcome.status === "completed" && opts.store !== undefined && key !== undefined)
-    recordReceipt(opts.store, {
-      key,
-      fingerprint: fp,
-      responseJson: JSON.stringify(outcome),
-      nowMs: now,
-      ttlMs: opts.ttlMs ?? DEFAULT_TTL_MS,
-    });
+  if (!gate && outcome.status === "completed" && key !== undefined) {
+    const store = getStore(true);
+    if (store !== undefined)
+      recordReceipt(store, {
+        key,
+        fingerprint: fp,
+        responseJson: JSON.stringify(outcome),
+        nowMs: now,
+        ttlMs: opts.ttlMs ?? DEFAULT_TTL_MS,
+      });
+  }
   return outcome;
 }
 
@@ -234,6 +242,7 @@ function runDagStep(
   step: DagStep,
   out: Map<string, DagObject>,
   opts: PipeExecuteOptions,
+  getStore: GetStore,
 ): ExecutionStepResult {
   if (step.when && !guardPasses(step.when, out)) {
     if (step.gate !== true)
@@ -257,6 +266,7 @@ function runDagStep(
     const res = runOne(
       { id: step.id, operation: step.operation, args: resolve(step.args ?? {}, out) as DagObject },
       opts,
+      getStore,
     );
     if (res.status === "completed") out.set(step.id, res.output);
     return res;
@@ -283,6 +293,7 @@ function runDagStep(
         args: resolve(step.args ?? {}, out, items[i]) as DagObject,
       },
       opts,
+      getStore,
       i,
     );
     if (res.status !== "completed") return res;
@@ -301,13 +312,20 @@ function runDagStep(
   };
 }
 
-function withStore<T>(opts: PipeExecuteOptions, fn: (o: PipeExecuteOptions) => T): T {
-  if (opts.store !== undefined || !nonEmpty(opts.stateDbPath)) return fn(opts);
-  const store = openStateStore(opts.stateDbPath);
+function withStore<T>(opts: PipeExecuteOptions, fn: (getStore: GetStore) => T): T {
+  let opened: StateStore | undefined;
+  const getStore: GetStore = (create) => {
+    if (opts.store !== undefined) return opts.store;
+    if (!nonEmpty(opts.stateDbPath)) return undefined;
+    if (opened !== undefined) return opened;
+    if (!create && !existsSync(opts.stateDbPath)) return undefined;
+    opened = openStateStore(opts.stateDbPath);
+    return opened;
+  };
   try {
-    return fn({ ...opts, store });
+    return fn(getStore);
   } finally {
-    store.close();
+    opened?.close();
   }
 }
 
@@ -387,11 +405,11 @@ export function validatePipe(spec: DagSpec): DagStep[] {
 export function executePipe(spec: DagSpec, opts: PipeExecuteOptions = {}): PipeResult {
   checkPipeKillSwitch(opts.env);
   const ordered = validatePipe(spec);
-  return withStore(opts, (o) => {
+  return withStore(opts, (getStore) => {
     const out = new Map<string, DagObject>();
     return project(
-      stopOnHold(ordered, (s) => runDagStep(s, out, o)),
-      o.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES,
+      stopOnHold(ordered, (s) => runDagStep(s, out, opts, getStore)),
+      opts.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES,
     );
   });
 }
@@ -468,5 +486,5 @@ export function executeBatch(
       })),
     };
   checkPipeKillSwitch(opts.env);
-  return withStore(opts, (o) => stopOnHold(steps, (s) => runOne(s, o)));
+  return withStore(opts, (getStore) => stopOnHold(steps, (s) => runOne(s, opts, getStore)));
 }
