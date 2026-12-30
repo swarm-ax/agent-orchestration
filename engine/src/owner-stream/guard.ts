@@ -1,5 +1,5 @@
-import { existsSync, lstatSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 import { pythonRegex } from "../parity/regex.ts";
 import { outsideGit, writePrivate } from "./projector.ts";
@@ -34,10 +34,61 @@ function privateRead(path: string): string {
     );
   return readFileSync(path, "utf8");
 }
+export function withScopeLock<T>(root: string, key: string, write: () => T): T {
+  const dir = dirname(guardPath(root, key));
+  const path = join(dir, `${key}.lock`);
+  outsideGit(path);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  outsideGit(path);
+  let fd: number;
+  try {
+    fd = openSync(path, "wx", 0o600);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    throw new Error(
+      `Owner-stream scope is locked: ${path}.\naction: Retry after the writer finishes. If it exited, remove the stale lock and retry.`,
+    );
+  }
+  try {
+    return write();
+  } finally {
+    try {
+      closeSync(fd);
+    } finally {
+      unlinkSync(path);
+    }
+  }
+}
 function readState(root: string, key: string): State | undefined {
   const path = guardPath(root, key);
-  if (!existsSync(path)) return undefined;
-  return JSON.parse(privateRead(path)) as State;
+  let text: string;
+  try {
+    text = privateRead(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+  let state: Partial<State> | null;
+  try {
+    state = JSON.parse(text) as Partial<State> | null;
+  } catch {
+    throw new Error(
+      `INVALID_JSON: ${path}\naction: Restore the last valid private state before retrying.`,
+    );
+  }
+  if (
+    state?.conversationKey !== key ||
+    !["preparing", "sealed", "loaded", "aborted"].includes(state.state ?? "") ||
+    typeof state.sealedByEpoch !== "string" ||
+    (state.loadedByEpoch !== null && typeof state.loadedByEpoch !== "string") ||
+    typeof state.handoffPath !== "string" ||
+    !Number.isFinite(state.updatedAt)
+  ) {
+    throw new Error(
+      `INVALID_STATE: ${path}\naction: Restore the last valid private state before retrying.`,
+    );
+  }
+  return state as State;
 }
 function save(root: string, key: string, state: State): void {
   writePrivate(guardPath(root, key), JSON.stringify(state) + "\n");
@@ -48,26 +99,51 @@ export function sealGuard(
   epoch: string,
   handoffPath: string,
   nowMs: number,
+  handoff?: string,
 ): void {
-  save(root, key, {
-    conversationKey: key,
-    state: "sealed",
-    sealedByEpoch: epoch,
-    loadedByEpoch: null,
-    handoffPath,
-    updatedAt: nowMs,
+  withScopeLock(root, key, () => {
+    const state = readState(root, key);
+    if (state?.state === "sealed" && state.sealedByEpoch !== epoch)
+      throw new Error(
+        `Owner-stream handoff is already sealed.\naction: Run ${loadCommand(root, key, epoch)} before rendering a new handoff.`,
+      );
+    if (handoff !== undefined) writePrivate(handoffPath, handoff);
+    save(root, key, {
+      conversationKey: key,
+      state: "sealed",
+      sealedByEpoch: epoch,
+      loadedByEpoch: null,
+      handoffPath,
+      updatedAt: nowMs,
+    });
   });
 }
+function loadCommand(root: string, key: string, epoch: string): string {
+  const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+  return `orch owner-stream load --conversation ${quote(key)} --epoch ${quote(epoch)} --state-root ${quote(root)}`;
+}
+type GuardOptions = { isSubagent?: boolean; isMutation?: boolean; nowMs?: number };
+
 export function evaluateGuard(
   root: string,
   key: string,
   epoch: string,
   actionName: string,
-  opts: { isSubagent?: boolean; isMutation?: boolean; nowMs?: number } = {},
+  opts: GuardOptions = {},
 ): GuardResult {
   if (opts.isSubagent === true) return allow;
+  const evaluate = () => decideGuard(root, key, epoch, actionName, opts);
+  return opts.isMutation === true ? withScopeLock(root, key, evaluate) : evaluate();
+}
+function decideGuard(
+  root: string,
+  key: string,
+  epoch: string,
+  actionName: string,
+  opts: GuardOptions,
+): GuardResult {
   const state = readState(root, key);
-  if (!state || state.conversationKey !== key || state.state !== "sealed") return allow;
+  if (state?.state !== "sealed") return allow;
   if (state.sealedByEpoch === epoch) {
     if (opts.isMutation === true)
       save(root, key, { ...state, state: "aborted", updatedAt: opts.nowMs ?? Date.now() });
@@ -78,10 +154,11 @@ export function evaluateGuard(
         "advisory: Refresh was interrupted.\naction: retry freshContext or run owner-stream abort",
     };
   }
-  const command = `node engine/src/owner-stream/entry.ts load --scope '${key}' --epoch '${epoch.replaceAll("'", "'\\''")}' --state-root '${root.replaceAll("'", "'\\''")}'`;
+  const command = loadCommand(root, key, epoch);
+  const normalized = actionName.trim().replaceAll(pythonRegex("\\s+", "g"), " ").toLowerCase();
   const hold = pythonRegex(
-    "^(?:land-check|prod-check|launch|worktrees --retire|resume|decide|git push|gh pr merge|pull_request_merge|t3_thread_send)$",
-  ).test(actionName);
+    "^(?:land-check|prod-check|launch|worktrees --retire|resume|decide|git push|gh pr merge|pull_request_merge|t3_thread_send)(?: |$)",
+  ).test(normalized);
   return {
     decision: hold ? "hold" : "warn",
     exitCode: hold ? 2 : 0,
@@ -89,22 +166,28 @@ export function evaluateGuard(
   };
 }
 export function loadGuard(root: string, key: string, epoch: string, nowMs: number): string {
-  const state = readState(root, key);
-  if (!state || state.conversationKey !== key || state.state !== "sealed")
-    throw new Error(
-      "No sealed handoff for a fresh epoch.\naction: render a new handoff and load it in the fresh context.",
-    );
-  if (state.sealedByEpoch === epoch)
-    throw new Error(
-      "Cannot load in the sealing epoch.\naction: retry freshContext or run owner-stream abort.",
-    );
-  const text = privateRead(state.handoffPath);
-  save(root, key, { ...state, state: "loaded", loadedByEpoch: epoch, updatedAt: nowMs });
-  return text;
+  return withScopeLock(root, key, () => {
+    const state = readState(root, key);
+    if (state?.state !== "sealed")
+      throw new Error(
+        "No sealed handoff for a fresh epoch.\naction: render a new handoff and load it in the fresh context.",
+      );
+    if (state.sealedByEpoch === epoch)
+      throw new Error(
+        "Cannot load in the sealing epoch.\naction: retry freshContext or run owner-stream abort.",
+      );
+    const text = privateRead(state.handoffPath);
+    save(root, key, { ...state, state: "loaded", loadedByEpoch: epoch, updatedAt: nowMs });
+    return text;
+  });
 }
 export function abortGuard(root: string, key: string, _epoch: string, nowMs: number): void {
-  const state = readState(root, key);
-  if (!state || state.conversationKey !== key || state.state !== "sealed")
-    throw new Error("No sealed handoff to abort.\naction: render a new handoff if one is needed.");
-  save(root, key, { ...state, state: "aborted", updatedAt: nowMs });
+  withScopeLock(root, key, () => {
+    const state = readState(root, key);
+    if (state?.state !== "sealed")
+      throw new Error(
+        "No sealed handoff to abort.\naction: render a new handoff if one is needed.",
+      );
+    save(root, key, { ...state, state: "aborted", updatedAt: nowMs });
+  });
 }
