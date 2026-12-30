@@ -230,26 +230,44 @@ void test("handles absent, unreadable, and invalid UTF-8 ledger evidence", (t) =
   );
 });
 
-void test("defers unsupported flags before any writes", (t) => {
+const ARGUMENT_REFUSAL = {
+  status: "handled",
+  exitCode: 2,
+  stdout:
+    "error: invalid probe --capabilities arguments\naction: check the arguments and rerun probe --capabilities\n",
+  stderr: "",
+};
+
+void test("refuses invalid flags before any writes while deferring supported options", (t) => {
   const input = fixture(t, EMPTY_ASSETS);
   for (const flag of ["--as-of", "--window"]) {
     const args = ["--capabilities", "--assets", "assets.yaml", flag, NOW];
     const expected = python(args, input);
     assert.equal(expected.exitCode, 2);
     assert.match(expected.stderr, pythonRegex(String.raw`unrecognized arguments`));
-    assert.equal(native(args, input).status, "defer");
+    assert.deepEqual(native(args, input), ARGUMENT_REFUSAL);
   }
   for (const flags of [
     ["--init"],
     ["--fresh"],
     ["--provider", "pool-a"],
-    ["--now"],
-    ["--capabilities=false"],
     ["--avail", "pool-a:model"],
   ]) {
     assert.equal(
       native(["--capabilities", "--assets", "assets.yaml", ...flags], input).status,
       "defer",
+    );
+  }
+  for (const flags of [
+    ["--now"],
+    ["--capabilities=false"],
+    ["--full", "--full"],
+    ["unexpected"],
+    ["--assets", "--now"],
+  ]) {
+    assert.deepEqual(
+      native(["--capabilities", "--assets", "assets.yaml", ...flags], input),
+      ARGUMENT_REFUSAL,
     );
   }
 });
@@ -345,7 +363,7 @@ for (const [variable, defaultDir, file, content] of [
 
 for (const flag of ["--assets", "--ledger"]) {
   for (const value of ["", "   ", "\u0085"]) {
-    void test(`defers ${flag} with blank value of length ${value.length}`, (t) => {
+    void test(`refuses ${flag} with blank value of length ${value.length}`, (t) => {
       const input = fixture(t, EMPTY_ASSETS);
       input.env.AGENT_ORCHESTRATION_ASSETS = "assets.yaml";
       if (flag === "--assets" && value !== "") writeFileSync(join(input.cwd, value), EMPTY_ASSETS);
@@ -353,7 +371,7 @@ for (const flag of ["--assets", "--ledger"]) {
       const expected = python(args, input);
       assert.equal(expected.exitCode, 1, expected.stderr);
       assert.ok(expected.stdout.includes(`${flag} requires a non-empty path`));
-      assert.equal(native(args, input).status, "defer");
+      assert.deepEqual(native(args, input), ARGUMENT_REFUSAL);
     });
   }
 }

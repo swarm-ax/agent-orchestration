@@ -25,6 +25,27 @@ const LEDGER_ADVISORY =
   "advisory: restore read access to the ledger and rerun probe --capabilities";
 const SWITCHES = new Set(["--capabilities", "--full"]);
 const VALUES = new Set(["--assets", "--ledger", "--now"]);
+const PYTHON_OPTIONS = [
+  ...SWITCHES,
+  ...VALUES,
+  "--catalog",
+  "--init",
+  "--provider",
+  "--low-threshold",
+  "--exhausted-threshold",
+  "--available",
+  "--fresh",
+  "--help",
+];
+
+function refuseArguments(): never {
+  return finish(
+    handled(2, [
+      "error: invalid probe --capabilities arguments",
+      "action: check the arguments and rerun probe --capabilities",
+    ]),
+  );
+}
 
 const exists = (path: string): boolean => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
 const nonempty = (value: string | undefined): string | undefined =>
@@ -43,20 +64,28 @@ function parseFlags(argv: readonly string[]): Map<string, string> {
     const token = argv[i] ?? "";
     const cut = token.indexOf("=");
     const name = cut < 0 ? token : token.slice(0, cut);
-    if (flags.has(name)) deferNow("repeated flag needs argparse");
+    if (flags.has(name)) refuseArguments();
     if (cut < 0 && SWITCHES.has(name)) {
       flags.set(name, "");
       continue;
     }
-    if (!VALUES.has(name)) deferNow("probe option needs argparse or the Python probe");
+    if (!VALUES.has(name)) {
+      if (cut >= 0 && SWITCHES.has(name)) refuseArguments();
+      if (
+        name === "-h" ||
+        (name.startsWith("--") && PYTHON_OPTIONS.some((option) => option.startsWith(name)))
+      )
+        deferNow("probe option needs argparse or the Python probe");
+      refuseArguments();
+    }
     const value = cut < 0 ? argv[++i] : token.slice(cut + 1);
-    if (value === undefined || (cut < 0 && value.startsWith("-")))
+    if (cut < 0 && value !== undefined && /^-\d/.test(value))
       deferNow("probe value needs argparse");
-    if ((name === "--assets" || name === "--ledger") && BLANK_PATH.test(value))
-      deferNow("empty path option");
+    if (value === undefined || (cut < 0 && value.startsWith("-"))) refuseArguments();
+    if ((name === "--assets" || name === "--ledger") && BLANK_PATH.test(value)) refuseArguments();
     flags.set(name, value);
   }
-  if (!flags.has("--capabilities")) deferNow("probe needs --capabilities");
+  if (!flags.has("--capabilities")) refuseArguments();
   return flags;
 }
 
