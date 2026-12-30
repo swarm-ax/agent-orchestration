@@ -566,3 +566,20 @@ for (const [name, writes, native, line] of races)
       assert.ok(stdout.includes(line), stdout);
       assert.equal(result.native, native);
     });
+
+void test("a stale single plan records the date in its nudge zone", () => {
+  const configure = () => {
+    unpaused();
+    utimesSync(plan, 1_700_000_000, 1_700_000_000);
+    writeFileSync(assets, "preferences: {board: {nudge_timezone: America/Los_Angeles}}\n");
+  };
+  const args = ["harvest.threads.json", "--now", "2026-03-04T05:06:07Z"];
+  build(configure);
+  const native = engine(args);
+  assert.equal(native.outcome.code, 0, native.outcome.stderr);
+  assert.ok(readFileSync(state, "utf8").includes('"stale_hint_day": "2026-03-03"'));
+  build(configure);
+  const oracle = python(args);
+  assert.deepEqual(native.outcome, oracle.outcome);
+  assert.ok(readFileSync(state, "utf8").includes('"stale_hint_day": "2026-03-03"'));
+});
