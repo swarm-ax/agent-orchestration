@@ -110,7 +110,7 @@ export function runScopeCommand(
     );
     if (receipt && range !== undefined) {
       if (outcome.code !== 0) return defer("scope receipt diff failed");
-      return scopeReceipt(ns, ctx, root, git, range, outcome.lines);
+      return scopeReceipt(ns, ctx, root, git, range, outcome.lines, ["scope", ...argv]);
     }
     return {
       status: "handled",
