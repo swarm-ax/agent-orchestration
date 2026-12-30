@@ -6,6 +6,7 @@ import { given, optStr } from "../command.ts";
 import { HOLD, hold, type LandingStop } from "../stop.ts";
 import {
   LandingRetry,
+  LandingSettled,
   PendingRequiredChecks,
   PyValueError,
   UnknownRequiredChecks,
@@ -47,6 +48,12 @@ function execute(
   input: OneCallInput,
 ): LandingStop {
   const plan = oneCallPlan(ports, a, input);
+  const closeMergedLineage = () => {
+    if (input.useQueue) return;
+    const linked = input.current.get("linked_issues");
+    const range = { base: optStr(a, "base"), head: plan.head, linked };
+    closeDirectMerge(ports.closing, plan.item, range, ports.out);
+  };
   // The retries a hold may name, made before any effect so that their defers come first.
   landingRetry(a, new LandingRetry("changed before"));
   landingRetry(a, new LandingRetry(""));
@@ -59,17 +66,14 @@ function execute(
         withoutInputs: true as const,
       });
     if (error instanceof PyValueError) return valueHold(a, error);
+    if (error instanceof LandingSettled && error.status === "merged") closeMergedLineage();
     throw error;
   }
   // A ledger recheck that held.
   if (isStop(done)) return done;
   ports.passed?.(ports.out);
   // The landing lock is released; a queued PR is closed when its merge is confirmed.
-  if (!input.useQueue) {
-    const linked = input.current.get("linked_issues");
-    const range = { base: optStr(a, "base"), head: plan.head, linked };
-    closeDirectMerge(ports.closing, plan.item, range, ports.out);
-  }
+  closeMergedLineage();
   if (plan.advice !== null) {
     const planned = plan.advice;
     // The landing stands, so advice that fails is the inspect hint.

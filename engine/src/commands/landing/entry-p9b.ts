@@ -111,7 +111,6 @@ export function precheckLandBeforeWrite(
   if (a.merge_from !== undefined && a.merge_from !== null) rh.defer("review scope");
   if (ld.optStr(a, "current_harness") !== undefined) rh.defer("--harness");
   rh.checkInlineAvailable(ld.optStr(a, "available") ?? "");
-  if ((opts.env["AO_DAEMON_STATE_STORE"] ?? "").trim() !== "") rh.defer("store-or-ref");
   if (rh.preference(assets, "review.chain_plan") === "advisory") rh.defer("chain_plan advisory");
   const rawTarget = ld.optStr(a, "target");
   const parsed = ld.parseForgeItem(ref);

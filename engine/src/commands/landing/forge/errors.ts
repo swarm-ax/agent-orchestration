@@ -30,6 +30,15 @@ export class DupKeyError extends PyValueError {
 /** `LandingRetry`: retry with the same landing inputs after resolving the reported cause. */
 export class LandingRetry extends PyValueError {}
 
+/** `_LandingSettled(status)`: the forge already reports this invocation's terminal outcome. */
+export class LandingSettled extends Error {
+  readonly status: string;
+  constructor(status: string) {
+    super(status);
+    this.status = status;
+  }
+}
+
 /** The fixed detail for a queue or merge call that deferred once its marker was written: Python's
  * call ran there, so its outcome is unknown (G3). */
 export const unread = (call: string): string => `${call} failed: the outcome could not be read`;

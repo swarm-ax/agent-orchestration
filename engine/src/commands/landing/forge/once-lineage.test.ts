@@ -3,7 +3,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { executeOneCall, PyValueError, type ClosingPorts, type OneCallPorts } from "./entry.ts";
+import {
+  executeOneCall,
+  LandingSettled,
+  PyValueError,
+  QueueOutcomeUnknown,
+  type ClosingPorts,
+  type OneCallPorts,
+} from "./entry.ts";
 import { A, ADMISSION, B, dict, H, ISSUES, PASSED, RANGE, REF, setup } from "./once-fakes.test.ts";
 import type { Script } from "./once-fakes.test.ts";
 
@@ -31,9 +38,11 @@ function run(script: Script = {}, failure = "", useQueue = false) {
     locks: {
       ...locks,
       lock: (path, work) => {
-        const result = locks.lock(path, work);
-        fakes.events.push(["unlocked"]);
-        return result;
+        try {
+          return locks.lock(path, work);
+        } finally {
+          fakes.events.push(["unlocked"]);
+        }
       },
     },
   };
@@ -44,8 +53,12 @@ function run(script: Script = {}, failure = "", useQueue = false) {
     inputs: { merged_result_check: null },
     admission: ADMISSION,
   };
-  const got = executeOneCall(ports, { ...A }, input);
-  return { ...fakes, calls, got };
+  try {
+    return { ...fakes, calls, got: executeOneCall(ports, { ...A }, input) };
+  } catch (error) {
+    if (!(error instanceof LandingSettled)) throw error;
+    return { ...fakes, calls, got: error };
+  }
 }
 
 const names = (events: readonly (readonly unknown[])[]) => events.map((event) => event[0]);
@@ -77,6 +90,36 @@ void test("a closing or advice failure keeps the one-call merge", () => {
   assert.deepEqual(advice.got, PASSED);
   assert.equal(advice.calls.length, 1);
   assert.equal(advice.lines.at(-1), "merged");
+});
+
+void test("status confirming a merge after an adapter failure closes lineage after the unlock", () => {
+  for (const useQueue of [false, true]) {
+    let mutationFailed = false;
+    const script: Script = {
+      forge: (operation) => {
+        if (operation === "merge" || operation === "queue") {
+          mutationFailed = true;
+          throw new QueueOutcomeUnknown("adapter exited after merging");
+        }
+        if (operation === "status")
+          return dict(
+            mutationFailed
+              ? { status: "merged", head: H, base_ref: "main" }
+              : { status: "not admitted" },
+          );
+        return dict(RANGE);
+      },
+    };
+    const { got, calls, events, lines } = run(script, "record", useQueue);
+    assert.ok(mutationFailed);
+    assert.ok(got instanceof LandingSettled);
+    assert.equal(got.status, "merged");
+    assert.deepEqual(calls, useQueue ? [] : [[REF, H, B, ...ISSUES]]);
+    if (!useQueue) {
+      assert.ok(names(events).lastIndexOf("unlocked") < names(events).indexOf("closing"));
+      assert.ok(lines.some((line) => line.startsWith("note: PR lineage not recorded")));
+    }
+  }
 });
 
 void test("an enqueue or a failed merge closes nothing", () => {
