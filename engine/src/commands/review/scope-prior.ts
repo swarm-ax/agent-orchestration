@@ -9,7 +9,7 @@ import { LEDGER_LOCK } from "../ledger/store.ts";
 import { deferOnUnsafeLock } from "../shared/lock-db.ts";
 import { reviewEntries, type Entry } from "./ledger-read.ts";
 import * as h from "./node-round-helpers.ts";
-import { normItem, sameIdentity, strip, type ResolvedScopeRef } from "./scope-ref.ts";
+import { normItem, POS_INT, sameIdentity, strip, type ResolvedScopeRef } from "./scope-ref.ts";
 
 export { inputAdvisory, resolveScopeInput, shQuote } from "./scope-ref.ts";
 
@@ -43,8 +43,7 @@ export type PriorResult =
 const UNPROVEN = pythonRegex(String.raw`pull|issue|merge_request|^item\Z|[@?]|[^\x20-\x7e]`, "i");
 const SHORT_NUM = pythonRegex(String.raw`\A(?:pr[-_ #]+|#)?([0-9]+)\Z`, "i");
 const PLAN_SHA = pythonRegex(String.raw`\A[0-9a-f]{40}(?:[0-9a-f]{24})?\Z`);
-const isUnproven = (raw: string, ref: string): boolean =>
-  UNPROVEN.test(ref) || UNPROVEN.test(raw) || strip(raw) !== raw;
+const isUnproven = (raw: string, ref: string): boolean => UNPROVEN.test(ref) || UNPROVEN.test(raw);
 const norm = (v: unknown): string => (h.isStr(v) ? strip(v).toLowerCase() : "");
 const addPr = (s: Scan, pos: number, e: PyObject): void => {
   const [b, hd] = [norm(e.get("base")), norm(e.get("head"))];
@@ -70,6 +69,7 @@ const sameImplRange = (e: PyObject, r: Receipt): boolean =>
   e.get("event") === "implementation" && e.get("base") === r.base && e.get("head") === r.head;
 const isLocalPlan = (entry: PyObject, id: PyVal, r: ResolvedScopeRef): id is PyObject =>
   r.hasClaim &&
+  r.itemId !== "" &&
   id instanceof Map &&
   id.get("kind") === "local" &&
   !id.has("external") &&
@@ -82,6 +82,7 @@ const isAltVerified = (entry: PyObject, id: PyVal, c: Ctx): boolean => {
   const short = h.isStr(path) ? f(`${path}#${c.r.itemId}`) : "";
   return (
     c.r.verified &&
+    c.r.identity.kind !== "unknown" &&
     isVerifiedForge(id) &&
     sameIdentity(id, c.r.identity) &&
     !entry.has("ref_shadow") &&
@@ -170,7 +171,8 @@ export function prior(
     const ok =
       entry.get("repo") === row.repo &&
       sameIdentity(id, r.identity) &&
-      (r.verified || unv) &&
+      (r.verified ? r.identity.kind !== "unknown" : unv && sameImplRange(entry, row)) &&
+      (!r.hasClaim || POS_INT.test(r.itemId)) &&
       !isUnproven(raw, row.ref) &&
       !entry.has("ref_shadow");
     if (!ok) return { state: "identity" };
@@ -179,7 +181,8 @@ export function prior(
     if (s.seen) return { state: "multiple" };
     s.seen = true;
     s.conflict = Object.entries(row).some(([k, v]) => entry.get(k) !== v);
-    if (!r.verified && unv) s.adv = `advisory: ${row.ref} (scope) current=same shadow=unresolved\n`;
+    if (!r.verified && unv && r.identity.kind === "unverified")
+      s.adv = `advisory: ${raw} (scope) current=same shadow=unresolved\n`;
   }
   return finishPrior(s, row);
 }

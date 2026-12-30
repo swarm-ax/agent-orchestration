@@ -53,7 +53,7 @@ export function recordScope(
   const argv = options?.argv;
   const allowUnverified =
     full && !resolved.verified && argv !== undefined && resolved.itemId !== "";
-  if (full && !resolved.verified && !allowUnverified)
+  if (full && (resolved.identity.kind === "unknown" || (!resolved.verified && !allowUnverified)))
     return { status: "defer", reason: "scope receipt identity" };
   const row = { ...typed, ref: resolved.label };
   const ok = (prefix = "") =>

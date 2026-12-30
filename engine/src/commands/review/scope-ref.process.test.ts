@@ -887,3 +887,211 @@ void test("F1 independent boundary: different-range PR impls and F2 invalid plan
     assert.equal(pyCode, 0, label);
   }
 });
+
+void test("r1 findings F1-F6 parity and defers with non-GitHub remote", () => {
+  const noPy = { ...env, AO_ENGINE: "ts", AO_ALLOW_PYTHON: "0" };
+  const dir = join(box, "r1-f1-f6");
+  mkdirSync(dir);
+  const g = (...args: string[]) =>
+    execFileSync("git", args, { cwd: dir, env, encoding: "utf8" }).trim();
+  g("init", "-q", "-b", "main", "--template=");
+  const cs: string[] = [];
+  for (let i = 0; i < 4; i++) {
+    g("commit", "-q", "--allow-empty", "-m", `c${String(i)}`);
+    cs.push(g("rev-parse", "HEAD"));
+  }
+  const [c0, c1, , c3] = cs as [string, string, string, string];
+  g("remote", "add", "origin", "https://github.com/acme/widget.git");
+  g("remote", "add", "gl", "https://forge.example/team/example.git");
+  const impl = (ref: string, id: object, b: string, hd: string) => ({
+    event: "implementation",
+    repo: "widget",
+    ref,
+    base: b,
+    head: hd,
+    ref_identity: id,
+    role: "implementer",
+    provider: "claude",
+    model: "claude-opus-5-5",
+    effort: "high",
+    family: "anthropic",
+    ts: "2026-12-01T00:00:00+00:00",
+  });
+  const plan = [
+    {
+      event: "implementation",
+      repo: "widget",
+      ref: "topic",
+      base: c1,
+      head: c3,
+      ref_identity: local("topic"),
+    },
+    {
+      event: "review-round",
+      repo: "widget",
+      ref: "topic",
+      base: c1,
+      head: c3,
+      ref_identity: local("topic"),
+      result: "clean",
+    },
+  ];
+  const gh = {
+    version: 1,
+    authority: "github.com",
+    repo_path: "acme/widget",
+    kind: "pr",
+    item_id: "12",
+    proof: { fetch: "github.com/acme/widget" },
+  };
+  const gl = {
+    version: 1,
+    authority: "forge.example",
+    repo_path: "team/example",
+    kind: "unknown",
+    item_id: "7",
+    proof: { fetch: "forge.example/team/example" },
+  };
+  const oth = {
+    version: 1,
+    kind: "unverified",
+    item_kind: "unknown",
+    item_id: "12",
+    claim: "acme/other",
+  };
+  const pr5 = { ...local("PR-5"), external: "unverified" };
+  const lead = { ...gh, item_id: "012" };
+  const alpha = { ...gh, item_id: "abc" };
+  const cap = {
+    event: "review-cap",
+    repo: "widget",
+    ref: "acme/widget#12",
+    base: c0,
+    head: c1,
+    ref_identity: gh,
+    decision: "close-and-redesign",
+  };
+  const makeArgv = (ref: string, path: string, extra: readonly string[] = []) => [
+    "--base",
+    c1,
+    "--head",
+    c3,
+    "--ref",
+    ref,
+    "--ledger",
+    path,
+    "--now",
+    "2026-12-01T00:00:00Z",
+    "--author-role",
+    "implementer",
+    "--author",
+    "claude:claude-opus-5-5@high",
+    ...extra,
+  ];
+  const pyAt = (argv: readonly string[]) => {
+    const out = spawnSync("python3", ["-c", DRIVER, scripts, JSON.stringify(["scope", ...argv])], {
+      cwd: dir,
+      env: { ...env, AO_ENGINE: "python" },
+      encoding: "utf8",
+    });
+    assert.equal(out.status, 0, out.stderr);
+    return JSON.parse(out.stdout) as [number, string];
+  };
+  const deferred: readonly (readonly [
+    string,
+    string,
+    readonly object[],
+    readonly string[],
+    number,
+    string?,
+  ])[] = [
+    [
+      "F1 gitlab prior range",
+      "team/example#7",
+      [impl("team-example#7", gl, c0, c1)],
+      [],
+      0,
+      "current=same shadow=unresolved",
+    ],
+    [
+      "F2 unverified full prior PR before plan",
+      "acme/other#12",
+      [impl("acme-other#12", oth, c0, c1), ...plan],
+      ["--full"],
+      0,
+      "current=same shadow=unresolved",
+    ],
+    ["F3a gitlab full empty", "team/example#7", [], ["--full"], 0, "unresolved input; candidates:"],
+    [
+      "F3c unverified full prior range",
+      "acme/other#12",
+      [impl("acme-other#12", oth, c0, c1)],
+      ["--full"],
+      0,
+      "current=same shadow=unresolved",
+    ],
+    [
+      "F4a #012 prior+plan",
+      "acme/widget#012",
+      [impl("acme-widget#012", lead, c0, c1), ...plan],
+      [],
+      3,
+    ],
+    [
+      "F4b #abc prior+plan",
+      "acme/widget#abc",
+      [impl("acme-widget#abc", alpha, c0, c1), ...plan],
+      [],
+      3,
+    ],
+    ["F5a padded cap", " acme/widget#12 ", [cap], [], 3],
+    ["F5b padded plan", " acme/widget#12 ", plan, [], 0],
+    ["F5c padded alt impl", " acme/widget#12 ", [impl("acme/widget#12", gh, c1, c3)], [], 0],
+    ["F6 hash plan", "#", plan, [], 0],
+    ["extra PR-5 full prior range", "PR-5", [impl("PR-5", pr5, c0, c1)], ["--full"], 0],
+  ];
+  for (const [label, ref, seed, extra, pyCode, needle] of deferred) {
+    const path = seeded(seed);
+    const before = readFileSync(path, "utf8");
+    const res = runScopeCommand(makeArgv(ref, path, extra), { cwd: dir, env: noPy });
+    assert.equal(res.status, "defer", `${label}: ${JSON.stringify(res)}`);
+    assert.equal(readFileSync(path, "utf8"), before, label);
+    const [code, out] = pyAt(makeArgv(ref, path, extra));
+    assert.equal(code, pyCode, label);
+    if (needle !== undefined) assert.ok(out.includes(needle), `${label}: ${out}`);
+  }
+  const matched: readonly (readonly [
+    string,
+    string,
+    readonly object[],
+    readonly string[],
+    string?,
+  ])[] = [
+    [
+      "F3b #12 full empty candidate order",
+      "#12",
+      [],
+      ["--full"],
+      "merge_requests/12, https://forge.example/team/example/-/issues/12",
+    ],
+    ["extra PR-5 same-range repeat", "PR-5", [impl("PR-5", pr5, c1, c3)], ["--full"]],
+    [
+      "extra acme/other#12 same-range repeat",
+      "acme/other#12",
+      [impl("acme-other#12", oth, c1, c3)],
+      ["--full"],
+      "advisory: acme/other#12 (scope) current=same shadow=unresolved\n",
+    ],
+  ];
+  for (const [label, ref, seed, extra, needle] of matched) {
+    const path = seeded(seed);
+    const before = seed.map((r) => `${JSON.stringify(r)}\n`).join("");
+    const res = runScopeCommand(makeArgv(ref, path, extra), { cwd: dir, env: noPy });
+    assert.equal(res.status, "handled", `${label}: ${JSON.stringify(res)}`);
+    if (needle !== undefined) assert.ok(res.stdout.includes(needle), `${label}: ${res.stdout}`);
+    const written = rows(path).slice(seed.length);
+    writeFileSync(path, before);
+    assert.deepEqual([res.exitCode, res.stdout], pyAt(makeArgv(ref, path, extra)), label);
+    assert.deepEqual(stable(written), stable(rows(path).slice(seed.length)), label);
+  }
+});

@@ -31,7 +31,7 @@ export type ResolvedScopeRef = {
 const rx = pythonRegex;
 const ITEM = rx(String.raw`^[A-Za-z0-9][A-Za-z0-9_.:-]*\Z`);
 const DIGITS = rx(String.raw`\A[0-9]+\Z`);
-const POS_INT = rx(String.raw`\A[1-9][0-9]*\Z`);
+export const POS_INT = rx(String.raw`\A[1-9][0-9]*\Z`);
 const SHORT = rx(String.raw`^(?:pr[-_ #]+|#)?([0-9]+)\Z`, "i");
 const URL_PARTS = rx(String.raw`^(https?)://([^/?#]+)(/[^?#]*)?`, "i");
 const ROUTE = rx(
@@ -230,6 +230,7 @@ export function resolveScopeInput(
 ): ResolvedScopeRef | undefined {
   try {
     const val = strip(raw);
+    if (val !== raw) return undefined;
     const isItem = parseForgeItem(val) !== undefined;
     const parsed = isItem ? undefined : scopeClaim(val);
     const need = isItem || (parsed !== undefined && (readRemotes || parsed.name.includes("/")));
@@ -268,7 +269,7 @@ export function inputAdvisory(r: ResolvedScopeRef, argv: readonly string[]): str
       const repo = repository(raw);
       if (repo === null) continue;
       const gh = repo.startsWith("github.com/");
-      const kinds = r.kind ? [r.kind] : gh ? (["pr"] as const) : (["issue", "pr"] as const);
+      const kinds = r.kind ? [r.kind] : gh ? (["pr"] as const) : (["pr", "issue"] as const);
       const scheme = repo.slice(0, repo.indexOf("/")).endsWith(":443") ? "http" : "https";
       for (const k of kinds)
         choices.push(
