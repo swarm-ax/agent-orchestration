@@ -1,7 +1,4 @@
 export { attributedStep, attributionFiles, subsetTip } from "./attributed-step.ts";
-export { AGGREGATES } from "./actions.ts";
-export { planAttributedBisect } from "./attribution.ts";
-export { extractFailurePaths } from "./failure-paths.ts";
 import { canBisectInParallel } from "./bisect.ts";
 import { planBatch } from "./planner.ts";
 import type { Lane, Own, QueueWal } from "./state.ts";
