@@ -1,15 +1,11 @@
-// Differential test against the Python oracle for A3a (#617): `review-round --from-report` on a host
-// where the evidence store cannot act. Python's harness stubs `_store_imported_report` and notes it for
-// a written row; on such a host the real one prints, creates and runs nothing
-// (evidence-store.process.test.ts), so the TypeScript round, whose `reportStore` port answers that the
-// store cannot act, matches Python's round without that note. Where the store could act, or with no
-// port, the round defers before its write.
+// Differential test against the Python oracle for `review-round --from-report`. The evidence store is
+// retired: Python's harness stubs `_store_imported_report` and notes it for a written row, and the
+// engine's round matches Python's without that note, whatever the host's PATH or settings hold.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { runReviewRound } from "./entry.ts";
 import type { Row } from "./entry.ts";
-import { Defer } from "./report-text.ts";
 import { body, report, roundPorts, temp } from "./round-harness.process.test.ts";
 import type { State } from "./round-harness.process.test.ts";
 import { python } from "./turn-harness.process.test.ts";
@@ -52,18 +48,12 @@ const STATE: State = {
   turn: TURN,
 };
 
-/** The calls each round had made when it asked whether the store could act. */
-const asked: string[][] = [];
-
-/** `round` with a store port that answers that the store cannot act. */
 function storeRound(ns: unknown, state: unknown, home: unknown): unknown {
   const [out, calls]: [string[], unknown[][]] = [[], []];
-  const ports = roundPorts(ns as Row, state as State, home as string, out, calls);
-  const reportStore = () => {
-    asked.push(calls.map(([name]) => String(name)));
-    return false;
-  };
-  const rc = runReviewRound(ns as Row, { ...ports, reportStore });
+  const rc = runReviewRound(
+    ns as Row,
+    roundPorts(ns as Row, state as State, home as string, out, calls),
+  );
   return [rc, out.map((line) => line + "\n").join(""), calls];
 }
 
@@ -78,7 +68,7 @@ function shifted(text: string, after: number): string {
   return [head, ...ids].join("<fix#");
 }
 
-/** Python's round without its store note, as the real store on this host leaves it. */
+/** Python's round without its store note, as the retired store leaves it. */
 function unstored([rc, out, calls]: [number, string, unknown[][]]): string {
   const at = calls.findIndex(([name]) => name === "store");
   if (at === -1) return JSON.stringify([rc, out, calls]);
@@ -89,7 +79,7 @@ const start = ["review-round", "--ref", "PR-1", "--run-id", "r1"];
 const parse = (argv: readonly string[]) =>
   (python(body, [["parse", argv]])[0] as unknown[])[1] as Row;
 
-void test("--from-report runs in the engine where the store cannot act, as Python's round does", () => {
+void test("--from-report runs in the engine as Python's round does without its store", () => {
   const replay = { ...TURN, written: false };
   const cases: (readonly [readonly string[], State])[] = [
     [[...start, ...report("clean.md")], STATE],
@@ -118,19 +108,4 @@ void test("--from-report runs in the engine where the store cannot act, as Pytho
   }
   // Python's round reached its store for each written row: the clean, advised, checkout and rc 2 cases.
   assert.equal(stored, 4);
-  // Each `--from-report` round that reached its write asked first, before it recorded.
-  assert.equal(asked.length, 6);
-  for (const before of asked) assert.ok(!before.includes("record"), before.join(","));
-});
-
-void test("a store that could act, or no store port, leaves the round unrecorded and silent", () => {
-  const ns = parse([...start, ...report("clean.md")]);
-  for (const reportStore of [() => true, undefined]) {
-    const [out, calls]: [string[], unknown[][]] = [[], []];
-    const ports = roundPorts(ns, STATE, temp, out, calls);
-    const wired = reportStore === undefined ? ports : { ...ports, reportStore };
-    assert.throws(() => runReviewRound(ns, wired), Defer);
-    assert.deepEqual(out, []);
-    assert.ok(!calls.some(([name]) => name === "record"));
-  }
 });

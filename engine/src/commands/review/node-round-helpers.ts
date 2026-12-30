@@ -1,15 +1,7 @@
-// #617 B7a P4c: Node round helpers, strict clock, evidence_store probe, and pre-write Defer guards.
-import { join } from "node:path";
-
+// #617 B7a P4c: Node round helpers, strict clock, and pre-write Defer guards.
 import { parseAssets, preference } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import {
-  readRegularFile,
-  accessSync,
-  constants,
-  existsSync,
-  statSync,
-} from "../../regular-file.ts";
+import { readRegularFile, existsSync } from "../../regular-file.ts";
 import { flagStamp, localStamp } from "../ledger/clock.ts";
 import { skillVersion } from "../ops/usage-store.ts";
 import { deferralReason } from "../shared/result.ts";
@@ -62,25 +54,6 @@ export const nowIso = (v: unknown): string =>
     : typeof v === "string"
       ? wrapDefer(() => flagStamp(v))
       : defer("--now is not a string");
-export const reportStorePossible = (assets: RoundAssets, env: Env): boolean => {
-  const cfg = preference(assets.map, "evidence_store");
-  if (cfg instanceof Map && typeof cfg.get("enabled") === "boolean")
-    return cfg.get("enabled") as boolean;
-  if (cfg !== undefined && cfg !== null && !(cfg instanceof Map)) return true;
-  const raw = cfg instanceof Map ? cfg.get("command") : "swarmready";
-  const cmd = typeof raw === "string" ? raw.trim().split(SPACES)[0] : "swarmready";
-  return (
-    !isSet(cmd) ||
-    (env.PATH ?? "").split(":").some((d) => {
-      try {
-        const f = join(d, cmd as string);
-        return d !== "" && (accessSync(f, constants.X_OK), statSync(f).isFile());
-      } catch {
-        return false;
-      }
-    })
-  );
-};
 const DEFER = "dirty,forge_state,cap,close_and_redesign,brief,text_only".split(",");
 /** An empty key is still a key, which Python refuses. */
 export const deferKey = (a: Row): void => {

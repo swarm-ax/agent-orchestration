@@ -174,11 +174,13 @@ export function landCheckCmd(
   const lines: string[] = [];
   const co: NodeCompositorOptions = { lockMeter: observation?.meter };
   if (opts.closing) co.closing = opts.closing;
-  const env: Env = Object.assign({}, opts, { out: (l: string) => void lines.push(l) });
   const replay = nf.replayObjects(opts.exec ?? spawnUtf8Exec);
-  const ports = nodeCompositorPorts(Object.assign(env, { exec: replay.exec }), co);
   try {
-    rh.checkInlineAvailable(ld.optStr(p.namespace, "available") ?? "");
+    const offered = ld.expandAvailable(p.namespace, "land-check", { cwd: opts.cwd, env: opts.env });
+    if ("status" in offered) return offered;
+    const out = (l: string) => void lines.push(l);
+    const env: Env = Object.assign({}, opts, { env: offered.env, out, exec: replay.exec });
+    const ports = nodeCompositorPorts(env, co);
     const invalid = nf.offersAssetsError(p.namespace, env);
     if (invalid !== undefined) return invalid;
     const exitCode = p8.landCheckCmd({ ...p.namespace, ...opts.private }, ports, (a) =>

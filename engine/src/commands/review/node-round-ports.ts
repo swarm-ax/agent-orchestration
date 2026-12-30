@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path";
 
 import { assetsPath } from "../../core/entry.ts";
 import { repoKey } from "../landing/identity.ts";
+import { harnessView } from "./caller-view.ts";
 import { nodeRecordPorts, runNodeRecord } from "./node-record-ports.ts";
 import * as ad from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
@@ -13,7 +14,7 @@ import { attachIdentityEnv } from "./review-identity.ts";
 
 export { nodeGatePorts, nodeTarget } from "./node-round-io.ts";
 export { nodeRecordPorts, runNodeRecord };
-export { nowIso, reportStorePossible } from "./node-round-helpers.ts";
+export { nowIso } from "./node-round-helpers.ts";
 export interface NodeRoundOptions {
   readonly onReviewWrite?: (repo: string) => void;
   readonly lockBudget?: import("./reviews-lock.ts").ReviewsLockBudget;
@@ -63,9 +64,11 @@ export function nodeRoundPorts(
   // Admission's assets have their own layout: copy them on both runtimes.
   const read = (path: string, trackDecimals: boolean): h.RoundAssets => {
     const held = admission?.assets;
-    return held === undefined
-      ? h.readAssetsFile(path, trackDecimals)
-      : { map: held.map, text: held.text };
+    const raw =
+      held === undefined
+        ? h.readAssetsFile(path, trackDecimals)
+        : { map: held.map, text: held.text };
+    return harnessView(raw, env, a);
   };
   return {
     print,
@@ -186,7 +189,6 @@ export function nodeRoundPorts(
           : { ...rp, cap: { ...rp.cap, lineageStart: ctx.lineageStart } },
       );
     },
-    reportStore: (s) => h.reportStorePossible(s, env),
     finish: (input, gate, retries, out) => {
       const gates = io.nodeGatePorts(input.path, last, env, cwd, print);
       const g = (inputs: unknown, manual?: string) => ({
