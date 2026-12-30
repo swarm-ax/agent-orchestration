@@ -3,6 +3,7 @@ import { pythonRegex } from "../../parity/regex.ts";
 const NAME = "(?:[A-Za-z]{3,}|<[A-Za-z0-9+-]{3,}>)";
 const OFFSET = "([+-]?[0-9]{1,2}(?::[0-9]{1,2}){0,2})";
 const RULE = "M([0-9]{1,2})[.]([1-5])[.]([0-6])(?:/([+-]?[0-9]{1,3}(?::[0-9]{1,2}){0,2}))?";
+const BARE_DST = pythonRegex(`^${NAME}${OFFSET}${NAME}${OFFSET}?\\Z`);
 const ZONE = pythonRegex(`^${NAME}${OFFSET}(?:${NAME}${OFFSET}?,${RULE},${RULE})?\\Z`);
 
 function clock(text: string, maxHours: number): number | undefined {
@@ -34,9 +35,13 @@ function fires({ month, week, weekday, time }: Rule, year: number): number {
   return Date.UTC(year, month - 1, day) / 1000 + time;
 }
 
-/** Seconds east of UTC for a POSIX TZ string with explicit rules, else undefined. */
+/**
+ * Seconds east of UTC for a POSIX TZ string, else undefined. Like libc, DST without rules uses the
+ * US ones. Where glibc finds a `posixrules` file it shifts those changes by some hours, which is
+ * not reproduced: the offset can differ from Python's for that long, twice a year.
+ */
 export function posixOffset(zone: string, seconds: number): number | undefined {
-  const match = ZONE.exec(zone);
+  const match = ZONE.exec(BARE_DST.test(zone) ? zone + ",M3.2.0,M11.1.0" : zone);
   if (match === null) return undefined;
   const west = clock(match[1] ?? "", 24);
   if (west === undefined) return undefined;

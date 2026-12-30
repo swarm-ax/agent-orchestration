@@ -238,6 +238,7 @@ const callerZones: Record<string, string>[] = [
   { TZ: "America/New_York" },
   { TZ: "Etc/GMT+7" },
   { TZ: "EST5EDT" },
+  { TZ: "EST5EDT", TZDIR: "/nonexistent" },
   { TZ: "AST4" },
   { TZ: "" },
   { TZ: "Invalid/Zone" },

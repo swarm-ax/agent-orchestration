@@ -96,7 +96,6 @@ await test("common zones match Python without an external command", (t) => {
     "Etc/GMT+7",
     "America/New_York",
     "Asia/Kolkata",
-    "EST5EDT",
     "AST4",
     "AST+04:30",
     "<+0330>-3:30",
@@ -125,19 +124,39 @@ await test("every installed zone matches Python around its changes and after its
   assert.equal(spy.callCount(), 0);
 });
 
-await test("zones only libc can read use date from PATH", (t) => {
+await test("DST without rules matches Python on a host without its zone file", (t) => {
+  ownZone(t);
+  const dir = mkdtempSync(join(tmpdir(), "caller-zone-empty-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const instants: number[] = [];
+  for (let hour = 0; hour < 730 * 24; hour += 1) instants.push(Date.UTC(2026, 0, 1, hour) / 1000);
+  const legacy = ["EST5EDT", "CST6CDT", "MST7MDT", "PST8PDT", "Invalid/Zone", "UTC", ""];
+  const bare = ["CST6CDT9", "PST8PDT7:30", "NZST-12NZDT", "CET-1CEST-3", "<-03>3<-02>"];
+  const empty = python([...legacy, ...bare], instants, { TZDIR: dir });
+  // Outside the hours around a change, an installed posixrules file makes no difference.
+  const seasons = [at("2026-01-15T12:00:00Z"), at("2026-07-15T12:00:00Z")];
+  const installed = python([...legacy, ...bare], seasons);
+  assert.equal(empty[0]?.[1][0]?.slice(19), "-05:00");
+  const spy = spyDate(t);
+  compare(empty, instants, { TZDIR: dir });
+  compare(installed, seasons);
+  assert.equal(spy.callCount(), 0);
+});
+
+await test("a custom folder is read, and other forms use date from PATH", (t) => {
   ownZone(t);
   const dir = mkdtempSync(join(tmpdir(), "caller-zone-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(join(dir, "Custom"));
   cpSync("/usr/share/zoneinfo/Asia/Kolkata", join(dir, "Custom/Zone"), { dereference: true });
   const instants = [at("2026-01-15T12:00:00Z"), at("2026-07-15T12:00:00Z")];
-  const inFolder = python(["Custom/Zone"], instants, { TZDIR: dir });
+  const inFolder = python(["Custom/Zone", "America/New_York"], instants, { TZDIR: dir });
   const others = python([":America/New_York", "EST5EDT,J60,J300"], instants);
   const spy = spyDate(t);
-  compare(inFolder, instants, { TZDIR: dir, PATH: "/nonexistent" });
+  compare(inFolder, instants, { TZDIR: dir });
+  assert.equal(spy.callCount(), 0);
   compare(others, instants, { PATH: undefined });
-  assert.equal(spy.callCount(), 6);
+  assert.equal(spy.callCount(), 4);
   assert.ok(spy.calls.every((call) => call.arguments[0] === "date"));
 });
 

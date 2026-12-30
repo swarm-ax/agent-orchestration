@@ -46,32 +46,40 @@ function tzifOffset(data: Buffer, seconds: number): number | undefined {
   return data.readUInt32BE(first + times * 9 + type * 6) | 0;
 }
 
-function namedOffset(zone: string, seconds: number): number | undefined {
+/** The folder libc reads zones from, or undefined where a caller's TZDIR is not modelled. */
+function database({ TZDIR }: Env): string | undefined {
+  if (TZDIR === undefined || TZDIR === "") return DATABASE;
+  return process.platform === "linux" && TZDIR.startsWith("/") ? TZDIR : undefined;
+}
+
+function namedOffset(folder: string, zone: string, seconds: number): number | undefined {
   if (zone.startsWith("/") || zone.startsWith(":") || zone.includes("..")) return undefined;
-  const path = `${DATABASE}/${zone}`;
+  const path = `${folder}/${zone}`;
   if (statSync(path, { throwIfNoEntry: false })?.isFile() === true)
     return tzifOffset(readRegularFile(path), seconds);
   const posix = posixOffset(zone, seconds);
   if (posix !== undefined) return posix;
   // Without a file or a number to read as an offset, libc uses UTC.
-  const installed = statSync(`${DATABASE}/UTC`, { throwIfNoEntry: false }) !== undefined;
+  const installed =
+    folder !== DATABASE || statSync(`${DATABASE}/UTC`, { throwIfNoEntry: false }) !== undefined;
   return installed && NO_OFFSET.test(zone) ? 0 : undefined;
 }
 
 /** Seconds east of UTC, or undefined when only libc can tell. */
 function knownOffset(env: Env, seconds: number): number | undefined {
-  if (env.TZDIR !== undefined) return undefined;
+  const folder = database(env);
+  if (folder === undefined) return undefined;
   if (env.TZ === "" || env.TZ === "UTC") return 0;
   try {
     return env.TZ === undefined
       ? tzifOffset(readRegularFile("/etc/localtime"), seconds)
-      : namedOffset(env.TZ, seconds);
+      : namedOffset(folder, env.TZ, seconds);
   } catch {
     return undefined;
   }
 }
 
-/** `date` reads the zone through libc, as Python does. Its folder differs between systems. */
+/** The last resort for forms not modelled here. uutils `date` ignores TZDIR and bare DST names. */
 function dateOffset(env: Env, seconds: number): number | undefined {
   const at = process.platform === "darwin" ? ["-r", String(seconds)] : ["-d", `@${seconds}`];
   const result = spawnSync("date", [...at, "+%Y-%m-%dT%H:%M:%S"], {
