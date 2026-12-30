@@ -413,11 +413,32 @@ const cases: Case[] = [
     files: policy("- Repo-name: demo"),
     assets: prefs("ledger:", "  repo_aliases: not-a-map"),
   }),
-  surface("repo alias non-ascii defers", ["--repo", "old", "--approved"], {
-    files: policy("- Repo-name: demo"),
-    assets: prefs("ledger:", "  repo_aliases:", "    café: demo"),
-    defers: true,
+  surface("repo alias uses full Unicode case folding", ["--repo", "STRASSE", "--approved"], {
+    files: policy("- Repo-name: café"),
+    assets: prefs("ledger:", "  repo_aliases:", "    Straße: café"),
   }),
+  surface(
+    "Unicode --repo validates against Python's word grammar",
+    ["--repo", "CAFÉ", "--approved"],
+    {
+      files: policy("- Repo-name: café"),
+    },
+  ),
+  surface("harness overlays affect thresholds and the approval preference", ["--phases", "2"], {
+    harness: "t3",
+    assets:
+      prefs("new_conversations: ask") +
+      "harnesses:\n  t3:\n    preferences:\n      new_conversations: allow\n" +
+      "      surface:\n        orchestrator_min_phases: 2\n",
+  }),
+  surface(
+    "surface preserves a symlink followed by a parent segment",
+    ["--assets", "link/../assets.yaml", "--phases", "3"],
+    {
+      files: { "target/child/keep": "", "target/assets.yaml": prefs("new_conversations: allow") },
+      links: { link: "target/child" },
+    },
+  ),
   surface("repo hold records a ledger row", ["--repo", "other"], {
     files: policy("- Repo-name: demo"),
     writesHold: true,
@@ -541,6 +562,11 @@ const cases: Case[] = [
     args: ["--repo", ".", "--review-required", "yes"],
   }),
   policyCase("repo directory missing", undefined, { args: ["--repo", "absent"], defers: true }),
+  surface("Unicode digits and whitespace in hours", [
+    "--expected-hours",
+    "\u00a0٤.٥\t",
+    "--approved",
+  ]),
   surface("decimal hours", ["--expected-hours", "4.5", "--approved"]),
   surface("exponent hours", ["--expected-hours", "4e0", "--approved"]),
   surface("underscored hours", ["--expected-hours", "1_0.0", "--approved"]),
