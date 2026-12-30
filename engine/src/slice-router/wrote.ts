@@ -4,24 +4,25 @@ import { basename, join, resolve } from "node:path";
 
 import { SKILL_COMMAND } from "../skill-dir.ts";
 
+type SyncMode = "none" | "row" | "all";
 let beforeWrite: (() => void) | undefined;
-let deferredSync = false;
+let skippedSync: SyncMode = "none";
 
-/** True while a durable receipt barrier owns the final fsync after the receipt is written. */
-export const syncDeferred = (): boolean => deferredSync;
+/** Which inner ledger fsyncs are deferred: `"all"` (durable barrier) or `"row"` (unkeyed durable). */
+export const syncMode = (): SyncMode => skippedSync;
 
-export function withSyncDeferred<T>(defer: boolean, work: () => T): T {
-  const prior = deferredSync;
-  deferredSync = defer;
+export function withSyncMode<T>(mode: SyncMode, work: () => T): T {
+  const prior = skippedSync;
+  skippedSync = mode;
   try {
     return work();
   } finally {
-    deferredSync = prior;
+    skippedSync = prior;
   }
 }
 
 export function withBeforeWrite<T>(hook: () => void, work: () => T, deferSync = false): T {
-  return withSyncDeferred(deferSync, () => {
+  const run = (): T => {
     const prior = beforeWrite;
     beforeWrite = () => {
       try {
@@ -40,7 +41,8 @@ export function withBeforeWrite<T>(hook: () => void, work: () => T, deferSync = 
     } finally {
       beforeWrite = prior;
     }
-  });
+  };
+  return deferSync ? withSyncMode("all", run) : run();
 }
 
 let wrote = false;

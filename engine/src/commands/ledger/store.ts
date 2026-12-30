@@ -16,7 +16,7 @@ import { basename, dirname, join } from "node:path";
 
 import { stringifyJsonAscii } from "../../core/json-ascii.ts";
 import { strip } from "../../core/yaml.ts";
-import { markWrite, recordOutput, syncDeferred } from "../../slice-router/wrote.ts";
+import { markWrite, recordOutput, syncMode } from "../../slice-router/wrote.ts";
 import { deferOnUnsafeLock, holdLockDb } from "../shared/lock-db.ts";
 import { Deferral, deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
@@ -291,7 +291,7 @@ function rotate(real: string, fd: number): number {
   fsyncSync(fd);
   markWrite(archive);
   renameSync(real, archive);
-  if (!syncDeferred()) syncDirectory(dirname(real));
+  if (syncMode() !== "all") syncDirectory(dirname(real));
   const next = openPlain(real);
   release(fd);
   return next;
@@ -304,7 +304,7 @@ function openLedger(real: string, durable: boolean, rotateAt: number): number {
   let fd = openPlain(real);
   try {
     if (rotateAt > 0 && fstatSync(fd).size >= rotateAt) fd = rotate(real, fd);
-    if (fstatSync(fd).size === 0 && durable && !syncDeferred()) syncDirectory(dirname(real));
+    if (fstatSync(fd).size === 0 && durable && syncMode() !== "all") syncDirectory(dirname(real));
     return fd;
   } catch (error) {
     closeSync(fd);
@@ -357,7 +357,7 @@ function resolveLine(lineOf: string | (() => string)): string {
 
 function syncAndRelease(fd: number, durable: boolean): void {
   try {
-    if (durable && !syncDeferred()) fsyncSync(fd);
+    if (durable && syncMode() === "none") fsyncSync(fd);
   } catch (error) {
     throw new AppendFailed(`syncing the row failed: ${(error as Error).message}`);
   } finally {

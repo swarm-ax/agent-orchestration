@@ -467,3 +467,44 @@ void test("deferredSync restores after durable writes and EIO so later direct wr
     syncBuiltinESMExports();
   }
 });
+
+void test("unkeyed durable rotation still fsyncs directory and fails on directory EIO", async (t) => {
+  const rotateAssets = read(assets)
+    .replace("preferences:", "preferences:\n  daemon:\n    durability: on")
+    .replace("  ledger:", "  ledger:\n    rotate_bytes: 1");
+  fs.writeFileSync(assets, rotateAssets);
+  const unkeyed = {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "mutate",
+    params: { command: "log", argv: flags },
+  };
+  const before = ledgerRows();
+  const failed = spawnWorker(["--rpc-worker", "--durable"], frame(unkeyed), state);
+  assert.deepEqual(failed.error, { code: -32603, message: "Internal error" });
+  assert.equal(ledgerRows(), before);
+  assert.ok(fs.readdirSync(state).some((name) => name.startsWith("ledger.jsonl.archive-")));
+  fs.writeFileSync(
+    ledger,
+    read(
+      `${state}/${fs.readdirSync(state).find((n) => n.startsWith("ledger.jsonl.archive-")) ?? ""}`,
+    ),
+  );
+  const sync = fs.fsyncSync;
+  const seen: number[] = [];
+  t.mock.method(fs, "fsyncSync", (fd: number) => {
+    seen.push(fs.fstatSync(fd).ino);
+    sync(fd);
+  });
+  syncBuiltinESMExports();
+  try {
+    const worker = await workerProcess(() => {}, { durable: true, delay: 0 }, "ts");
+    t.after(() => worker.close());
+    result((await worker.dispatch(frame(unkeyed), null)) ?? "");
+    assert.ok(seen.includes(fs.statSync(state).ino));
+    assert.equal(seen.includes(fs.statSync(ledger).ino), false);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});

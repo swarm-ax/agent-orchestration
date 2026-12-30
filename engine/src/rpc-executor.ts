@@ -23,7 +23,7 @@ import {
   keyedGates,
   takeKey,
 } from "./slice-router/rpc-gates.ts";
-import { withSyncDeferred } from "./slice-router/wrote.ts";
+import { withSyncMode } from "./slice-router/wrote.ts";
 
 const readOnly = new Set(["severity", "classify", "surface", "history", "plan-check", "backlog"]);
 const supported = new Set([...readOnly, "scope", "policy", "check", "item", "log", "snapshot"]);
@@ -106,7 +106,7 @@ function invoke(
   try {
     const result =
       caller.durable === true
-        ? withSyncDeferred(true, () => handler(command, argv, { cwd: caller.cwd, route }))
+        ? withSyncMode("row", () => handler(command, argv, { cwd: caller.cwd, route }))
         : handler(command, argv, { cwd: caller.cwd, route });
     if (result.status === "defer") {
       return writeGuard([command, ...argv]) === undefined ? defer : failure(id);
