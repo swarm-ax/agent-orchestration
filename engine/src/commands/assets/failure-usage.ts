@@ -50,12 +50,12 @@ const ROLE_CHOICES = "implementer|reviewer|orchestrator";
 
 const NEGATIVE = pythonRegex("^-(?:[0-9]+|[0-9]*\\.[0-9]+)\\Z");
 
-function guardSpecial(tok: string): void {
-  if (tok.startsWith("-h=")) failureUsageError("argument -h/--help: ignored explicit argument");
-  if (tok === "--help" || tok.startsWith("-h")) {
-    const text = helpText("failure", ["--help"], process.env, false) ?? "";
-    finish({ status: "handled", exitCode: 0, stdout: text, stderr: "" });
-  }
+function guardHelp(token: string, flag: string, attached: boolean): void {
+  if (flag !== "--help" && !token.startsWith("-h")) return;
+  if ((flag === "--help" && attached) || token.startsWith("-h="))
+    failureUsageError("argument -h/--help: ignored explicit argument");
+  const text = helpText("failure", ["--help"], process.env, false) ?? "";
+  finish({ status: "handled", exitCode: 0, stdout: text, stderr: "" });
 }
 
 export function safeFailureArgs(input: readonly string[]): string[] {
@@ -220,7 +220,6 @@ export function parseArgs(input: readonly string[]): Parsed {
       positionalOnly = true;
       continue;
     }
-    guardSpecial(tok);
     if (BFLAGS.has(tok)) {
       flags.add(tok);
       continue;
@@ -228,6 +227,7 @@ export function parseArgs(input: readonly string[]): Parsed {
     const eq = tok.indexOf("=");
     const flag = eq >= 0 ? tok.slice(0, eq) : tok;
     const resolved = resolveFlag(flag);
+    guardHelp(tok, resolved, eq >= 0);
     const name = resolved === "--repo-dir" ? "--repo" : resolved;
     if (BFLAGS.has(name)) {
       if (eq >= 0) failureUsageError(`argument ${resolved}: does not take a value`);

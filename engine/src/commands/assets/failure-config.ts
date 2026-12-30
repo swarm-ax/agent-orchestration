@@ -1,3 +1,4 @@
+import { pyRepr } from "../../core/policy-text.ts";
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { trimNoBom as pyStrip } from "../../plan-catalog/queries.ts";
@@ -113,7 +114,7 @@ function parseKnownItem(item: string, rerun: string): KnownEntry | "free" | "err
     if (error instanceof InvalidFailureRegex) return "err";
     return finish(
       handled(1, [
-        "error: unsupported repo Known failures pattern",
+        `error: unsupported repo Known failures pattern ${pyRepr(rx)}`,
         "action: replace the pattern with a supported expression and rerun failure",
       ]),
     );

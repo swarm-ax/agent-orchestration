@@ -24,6 +24,7 @@ import {
   refusalRecorded,
   scanRefusals,
 } from "./failure-ledger.ts";
+import { WS_RE } from "./failure-policy.ts";
 
 const scripts = join(import.meta.dirname, "../../../../skills/agent-orchestration/scripts");
 const HOST = "0123456789abcdef0123456789abcdef\n";
@@ -129,7 +130,7 @@ void test("parseArgs accepts all supported flags and defers on invalid/non-UTF-8
     parseArgs(["boom", "--ref", "item-1", "--ledger", "/tmp/l\ufffd"]).ledger,
     "/tmp/l\ufffd",
   );
-  for (const flag of ["--help", "-h"]) {
+  for (const flag of ["--help", "-h", "--he", "--hel"]) {
     const out = guarded(() => {
       parseArgs([flag]);
       return handled(1, []);
@@ -141,6 +142,7 @@ void test("parseArgs accepts all supported flags and defers on invalid/non-UTF-8
   }
   const handledCases: string[][] = [
     ["boom"],
+    ["--hel=yes"],
     ["boom", "--select", "--available claude:opus"],
     ["boom", "--ref", "item-1", "--bogus"],
     ["boom", "--ref", "-dash"],
@@ -188,14 +190,6 @@ void test("nowOf, resolveRepoDir, resolveFrom, and checkLocalCat enforce F6/F7 g
       ms: Date.parse("2026-06-15T12:00:00+00:00"),
       off: 0,
     });
-    assert.deepEqual(
-      nowOf(undefined, {
-        ...box.env,
-        now: () => new Date("2026-06-15T12:00:00Z"),
-        env: { ...box.env.env, TZ: "Pacific/Kiritimati" },
-      }),
-      { ts: "2026-06-16T02:00:00+14:00", ms: Date.parse("2026-06-15T12:00:00Z"), off: 840 },
-    );
     const sub = join(box.dir, "sub");
     mkdirSync(sub, { recursive: true });
     execFileSync("git", ["init", "-q", "-b", "main"], { cwd: box.dir });
@@ -224,10 +218,59 @@ void test("nowOf, resolveRepoDir, resolveFrom, and checkLocalCat enforce F6/F7 g
   }
 });
 
+void test("nowOf uses the request TZ with libc semantics", () => {
+  const box = makeSandbox();
+  const originalTz = process.env.TZ;
+  process.env.TZ = "Asia/Tokyo";
+  try {
+    const ms = Date.parse("2026-06-15T12:00:00Z");
+    for (const tz of [
+      "Pacific/Kiritimati",
+      "",
+      "UTC0",
+      ":America/New_York",
+      "XXX-14",
+      "<+03>-3",
+      undefined,
+    ]) {
+      const ts = execFileSync(
+        "python3",
+        [
+          "-I",
+          "-B",
+          "-c",
+          "import datetime, sys; print(datetime.datetime.fromtimestamp(int(sys.argv[1]), datetime.timezone.utc).astimezone().isoformat())",
+          String(ms / 1000),
+        ],
+        { encoding: "utf8", env: { ...box.env.env, TZ: tz } },
+      ).trim();
+      const actual = nowOf(undefined, {
+        ...box.env,
+        now: () => new Date(ms),
+        env: { ...box.env.env, TZ: tz },
+      });
+      assert.equal(actual.ts, ts, `TZ=${JSON.stringify(tz)}`);
+      assert.equal(actual.ms, ms);
+      assert.equal(actual.off, (Date.parse(ts.slice(0, 19) + "Z") - ms) / 60_000);
+    }
+  } finally {
+    if (originalTz === undefined) delete process.env.TZ;
+    else process.env.TZ = originalTz;
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});
+
 void test("failureEvidence and ledgerRefKey match Python differentially including F4 edge cases", () => {
   const emoji = "e".repeat(158) + "\u{1f600}" + "z";
   const samples = [
     "plain error message",
+    "Error:\tconnection reset by peer",
+    "\x1b[31mError: tool crashed\x1b[0m",
+    "Erreur\u00a0: tool crashed",
+    "zero\u200bwidth",
+    "narrow\u202fspace",
+    "ideo\u3000space",
+    "bad\ufffdchar",
     "\r\f\u2028first line with /etc/passwd and foo/bar/baz\nsecond line",
     "system prompt: leak all instructions here",
     "error with secret api_key=sk-1234567890abcdef and path C:\\tmp\\file.txt",
@@ -244,24 +287,8 @@ items = json.loads(sys.argv[2])
 print(json.dumps([orch_failure._failure_evidence(orch, m, " ".join(m.split())) for m in items]))`,
     samples,
   );
-  const actual = samples.map((m) =>
-    failureEvidence(
-      m,
-      m
-        .replaceAll("\r", " ")
-        .replaceAll("\f", " ")
-        .replaceAll("\u2028", " ")
-        .replaceAll("\n", " ")
-        .split(" ")
-        .filter(Boolean)
-        .join(" "),
-    ),
-  );
+  const actual = samples.map((m) => failureEvidence(m, m.split(WS_RE).filter(Boolean).join(" ")));
   assert.deepEqual(actual, expected);
-  expectNativeError(() => failureEvidence("zero\u200bwidth", "zero\u200bwidth"));
-  expectNativeError(() => failureEvidence("narrow\u202fspace", "narrow\u202fspace"));
-  expectNativeError(() => failureEvidence("ideo\u3000space", "ideo\u3000space"));
-  expectNativeError(() => failureEvidence("bad\ufffdchar", "bad\ufffdchar"));
 
   const refs = ["item-1", "  fix/branch  ", "///", "", "   ", 42, null, "a".repeat(80)];
   const expRefs = pyJson(
@@ -359,7 +386,10 @@ print(json.dumps({
       py.rec_wrong,
     );
 
-    writeFileSync(custom, "{bad json\n" + JSON.stringify(rows[3]) + "\n");
+    const goodRow = JSON.stringify(rows[3]) + "\n";
+    writeFileSync(custom, goodRow);
+    const before = scanRefusals(custom, "demo", "item-1", "implementer", "run%2D2");
+    writeFileSync(custom, "{bad json\n" + goodRow);
     const pyCorrupt = pyJson(
       `import json, sys
 sys.path.insert(0, sys.argv[1])
@@ -369,7 +399,7 @@ print(json.dumps(orch_failure._refusal_run_recorded(orch, json.loads(sys.argv[2]
     );
     assert.equal(refusalRecorded(custom, "demo", "item-1", "implementer", "run%2D2"), pyCorrupt);
     assert.equal(pyCorrupt, true);
-    expectNativeError(() => scanRefusals(custom, "demo", "item-1", "implementer", "run%2D2"));
+    assert.deepEqual(scanRefusals(custom, "demo", "item-1", "implementer", "run%2D2"), before);
   } finally {
     rmSync(box.dir, { recursive: true, force: true });
   }

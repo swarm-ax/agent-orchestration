@@ -209,7 +209,7 @@ export function compileRefusalPatterns(
             if (!(error instanceof InvalidFailureRegex))
               finish(
                 handled(1, [
-                  "error: unsupported refusal pattern",
+                  `error: unsupported refusal pattern ${pyRepr(p)}`,
                   "action: replace the refusal pattern with a supported expression and rerun failure",
                 ]),
               );

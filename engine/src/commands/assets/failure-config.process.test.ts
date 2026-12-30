@@ -579,7 +579,7 @@ await test("a Known failures atomic group returns an actionable error", (t) => {
   );
   assert.equal(result.status, "handled");
   assert.equal(result.exitCode, 1);
-  assert.ok(result.stdout.includes("unsupported repo Known failures pattern"));
+  assert.ok(result.stdout.includes("unsupported repo Known failures pattern '(?>foo)'"));
   assert.equal(result.stderr, "");
   assert.equal(existsSync(box.ledger), false);
 });
