@@ -35,9 +35,9 @@ function readable(rows: readonly rev.Row[], impl: ReadonlySet<string>): Numbered
   });
 }
 
-function conflicting(ctx: ScopeContext, span: Span): boolean {
+function conflicting(ctx: ScopeContext, base: string, head: string): boolean {
   try {
-    ctx.authorFor(span.base, span.head);
+    ctx.authorFor(base, head);
     return false;
   } catch (err) {
     if (err instanceof LandingError) return true;
@@ -47,7 +47,7 @@ function conflicting(ctx: ScopeContext, span: Span): boolean {
 
 /** Python's qualifier for a delta link, without the same-family allowance: a yes is certain. */
 function qualified(rc: RC, ctx: ScopeContext, x: Numbered): boolean {
-  if (conflicting(ctx, x)) return false;
+  if (conflicting(ctx, x.base, x.head)) return false;
   const author = ctx.authorFor(x.base, x.head) ?? {};
   if (!rc.pol.lp.required && Object.keys(author).length === 0) return true;
   if (x.row.role !== "reviewer") return false;
@@ -61,12 +61,17 @@ function qualified(rc: RC, ctx: ScopeContext, x: Numbered): boolean {
 
 function reach(rc: RC, relevant: readonly Relevant[], x: Numbered): Reach {
   let found: Reach;
+  // Fresh ranges: a compiled build copies a wider record into a narrower one.
+  const old = { base: x.base, head: x.head };
   for (const r of relevant) {
     if (x.n >= r.cutoff) continue;
     let link: Reach;
     if (r.base === x.base && r.head === x.head) link = "sure";
-    else if (preserves(rc.git, x, r, true)) link = "sure";
-    else if (preserves(rc.git, x, r, true, true)) link = "maybe";
+    else {
+      const next = { base: r.base, head: r.head };
+      if (preserves(rc.git, old, next, true)) link = "sure";
+      else if (preserves(rc.git, old, next, true, true)) link = "maybe";
+    }
     if (link === "sure" && r.sure) return "sure";
     if (link !== undefined) found = "maybe";
   }
@@ -79,7 +84,7 @@ function contributing(rc: RC, ctx: ScopeContext, rows: Numbered[], target: Span)
   const relevant: Relevant[] = [];
   for (const x of deltas) {
     const sure = x.base === target.base && x.head === target.head;
-    if (sure || preserves(rc.git, x, target, true, true))
+    if (sure || preserves(rc.git, { base: x.base, head: x.head }, target, true, true))
       relevant.push({ base: x.base, head: x.head, cutoff: x.n + 1, sure });
   }
   for (const x of [...deltas].reverse()) {
@@ -101,7 +106,7 @@ export function contributingScope(
   const findings = rows.some((r) => NOT_CLEAN.has(r.result));
   if (!findings && !rows.some((r) => rev.truthy(r.delta_from))) return;
   const all = readable(rows, ctx.impl);
-  const bad = all.filter((x) => conflicting(ctx, x));
+  const bad = all.filter((x) => conflicting(ctx, x.base, x.head));
   if (bad.length === 0) return;
   const relevant = contributing(rc, ctx, all, target);
   const reached = bad.map((x) => reach(rc, relevant, x));
