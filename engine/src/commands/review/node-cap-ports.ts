@@ -91,8 +91,12 @@ export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
     env: o.env,
     cwd: o.cwd,
   });
-  // A snapshot retry must not repeat the advisory for the same command.
-  let advised = false;
+  // Snapshot preparation is speculative. Only the validated attempt can report history.
+  let pendingAdvisory = false;
+  const reportHistory = () => {
+    if (pendingAdvisory && o.admission?.capShadow.advisory === true)
+      t.out.print(`advisory: ${o.admission.label} (cap) current=same shadow=unresolved`);
+  };
   let pin: ReturnType<typeof st.pinRange> | undefined;
   let patch: { value: string | undefined } | undefined;
   let staged: (() => void) | undefined;
@@ -104,9 +108,22 @@ export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
         closed = undefined;
         pin = undefined;
         patch = undefined;
+        pendingAdvisory = false;
         io.check();
-        const answer = work();
-        return () => (staged?.(), answer);
+        try {
+          const answer = work();
+          return () => {
+            reportHistory();
+            staged?.();
+            return answer;
+          };
+        } catch (error) {
+          if (!(error instanceof rev.PyValueError)) throw error;
+          return () => {
+            reportHistory();
+            throw error;
+          };
+        }
       });
       const hit = closed;
       if (hit !== undefined) {
@@ -124,10 +141,7 @@ export function nodeCapDecideHooks(t: rev.CapTurn, o: Opts): rev.DecideHooks {
     },
     refreshScope: () => undefined,
     history: () => {
-      if (!advised && o.admission?.capShadow.advisory === true) {
-        advised = true;
-        t.out.print(`advisory: ${o.admission.label} (cap) current=same shadow=unresolved`);
-      }
+      pendingAdvisory = true;
       const seen = st.nodeCapHistory(t.path, t.repo, t.ref, io.al);
       precheckDecide(t, hc, seen, o);
       return seen;
