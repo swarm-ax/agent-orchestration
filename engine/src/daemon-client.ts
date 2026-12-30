@@ -24,7 +24,7 @@ import {
   maxRequest,
   FrameOverflow,
 } from "./daemon-frames.ts";
-import { interpreter, socketPath } from "./daemon-path.ts";
+import { interpreter, interpreterId, socketPath } from "./daemon-path.ts";
 import { isServiceRpc } from "./daemon-services-rpc.ts";
 
 export { socketPath };
@@ -92,7 +92,7 @@ function hello(path: string, identity: Identity): string {
     method: "daemon.hello",
     ...identity,
     cwd: process.cwd(),
-    python: interpreter()?.id,
+    python: interpreterId(interpreter()),
     context: { env: process.env, umask: 0o777 ^ creationMode(path) },
     assets: assets(),
   });

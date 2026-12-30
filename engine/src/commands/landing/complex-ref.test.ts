@@ -127,7 +127,7 @@ function check(ref: string = target, extra: Row = {}, a: Row = {}, advice = fals
     signal: "none",
     ...extra,
   } as unknown as LandingPolicy;
-  return entryCheck({ target: ref, base: "a".repeat(40), ...a }, p, undefined, {}, advice);
+  return entryCheck({ target: ref, base: "a".repeat(40), ...a }, p, undefined, advice);
 }
 void test("landing accepts only unrelated history with a closed spelling", () => {
   for (const r of accepted) assert.doesNotThrow(() => check()(r), String(r.ref));

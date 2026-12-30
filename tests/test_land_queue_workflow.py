@@ -99,6 +99,11 @@ class LandQueueWorkflow(unittest.TestCase):
         self.assertEqual(condition(self.jobs["certify-and-land"]), planned + "needs.plan.outputs.mode == 'live' && "
                          "vars.LAND_QUEUE_LIVE == 'true'" + unpaused)
 
+    def test_plan_a_batch_exports_the_engine_seal_flag(self):
+        step = self.jobs["plan"].split("      - name: Plan a batch\n", 1)[1].split("\n      - ", 1)[0]
+        env = step.split("        env:\n", 1)[1].split("        run:", 1)[0]
+        self.assertIn("          LAND_QUEUE_SEAL: ${{ vars.LAND_QUEUE_SEAL }}\n", env)
+
     def test_a_bisection_probe_is_pinned_to_its_base_and_tree(self):
         self.assertIn("          EXPECTED_BASE_SHA: ${{ inputs.base_sha }}\n", self.jobs["plan"])
         self.assertIn('--expected-base-sha="$EXPECTED_BASE_SHA"', coordinator(self.jobs["plan"]))

@@ -205,7 +205,7 @@ export async function planLiveCycle(deps: LiveDeps, input: Input): Promise<Plan>
   const blocked = new Set(decisions.map(({ number }) => number));
   // Preserve branch links so children wait on blocked parents, even on a transient read failure.
   const eligible = pulls.map((pull) => (blocked.has(pull.number) ? { ...pull, labels: [] } : pull));
-  const batch = steps.planUnjudged(repo, baseSha, eligible, []);
+  const batch = steps.planUnjudged(repo, baseSha, eligible, [], deps.sealEnabled);
   batch.ejected = batch.ejected.filter(({ number }) => !blocked.has(number));
   for (const { number, reason, defer } of decisions)
     (defer ? batch.waiting : batch.ejected).push({ number, reason });

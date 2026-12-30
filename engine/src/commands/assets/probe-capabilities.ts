@@ -41,10 +41,11 @@ const PYTHON_OPTIONS = [
 
 function refuseArguments(): never {
   return finish(
-    handled(2, [
-      "error: invalid probe --capabilities arguments",
-      "action: check the arguments and rerun probe --capabilities",
-    ]),
+    handled(
+      2,
+      [],
+      "error: invalid probe --capabilities arguments\naction: check the arguments and rerun probe --capabilities\n",
+    ),
   );
 }
 
@@ -70,6 +71,11 @@ const TIME = pythonRegex(
 );
 
 function parseFlags(argv: readonly string[]): Map<string, string> {
+  // Argparse can print help even after an unknown option or positional argument.
+  if (
+    argv.some((arg) => arg.startsWith("-h") || (arg.startsWith("--h") && "--help".startsWith(arg)))
+  )
+    deferNow("probe option needs argparse or the Python probe");
   const flags = new Map<string, string>();
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i] ?? "";
@@ -85,7 +91,8 @@ function parseFlags(argv: readonly string[]): Map<string, string> {
     if (cut < 0 && value !== undefined && value.startsWith("-"))
       deferNow("probe value needs argparse");
     if (value === undefined) refuseArguments();
-    if ((name === "--assets" || name === "--ledger") && BLANK_PATH.test(value)) refuseArguments();
+    if ((name === "--assets" || name === "--ledger") && BLANK_PATH.test(value))
+      deferNow("probe option needs argparse or the Python probe");
     flags.set(name, value);
   }
   if (!flags.has("--capabilities")) refuseArguments();

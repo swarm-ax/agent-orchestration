@@ -15,6 +15,7 @@ import {
 import { listening, maxRequest, oversizeReply } from "./daemon-frames.ts";
 
 type EventBus = import("./daemon-events.ts").EventBus;
+type Python = () => string | undefined;
 type Handle = (
   line: string,
   context: string,
@@ -136,6 +137,7 @@ async function mcp(
   deadline: number,
   bus: EventBus,
   stream: Stream,
+  python: Python,
 ) {
   const { serveMcp, transportEnabled } = await import("./mcp/http.ts");
   if (!transportEnabled(process.env)) {
@@ -153,7 +155,7 @@ async function mcp(
     if (closed.signal.aborted || left <= 0) throw new Error("closed");
     const safe =
       record(request) && (request.method === "query" || (keyed(request) && hasKey(request)));
-    if (!safe) return transportSend(left, process.env)(request);
+    if (!safe) return transportSend(left, process.env, python)(request);
     const line = JSON.stringify(request);
     const out = await respond(line, "null", false, undefined, closed.signal, left);
     return out === "" ? {} : JSON.parse(out);
@@ -188,6 +190,7 @@ async function answer(
   isClosing: () => boolean,
   bus: EventBus,
   stream: Stream,
+  python: Python,
 ) {
   const deadline = performance.now() + deadlineMs;
   const modern = req.headers["mcp-method"] !== undefined;
@@ -209,7 +212,7 @@ async function answer(
   }
   if (res.destroyed || !current()) return;
   if (modern) {
-    await mcp(req, res, bytes, respond, deadline, bus, stream);
+    await mcp(req, res, bytes, respond, deadline, bus, stream, python);
     return;
   }
   const versions = req.headersDistinct["x-orch-client-version"];
@@ -248,6 +251,7 @@ export async function startHttp(
   current: () => boolean,
   respond: Handle,
   bus: EventBus,
+  python: Python,
 ): Promise<void> {
   const token = randomBytes(32).toString("hex");
   const expected = Buffer.from("Bearer " + token);
@@ -260,7 +264,17 @@ export async function startHttp(
       const stream: Stream = { open: false };
       const deadline = expireAfter(stream, () => res.destroy(), deadlineMs);
       res.once("close", () => clearTimeout(deadline));
-      const serving = answer(req, res, expected, current, respond, () => closing, bus, stream);
+      const serving = answer(
+        req,
+        res,
+        expected,
+        current,
+        respond,
+        () => closing,
+        bus,
+        stream,
+        python,
+      );
       void serving.catch(() => {
         if (res.destroyed || res.writableEnded) return;
         // A second writeHead would throw and take the daemon down, so cut a started reply.

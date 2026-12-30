@@ -7,10 +7,13 @@ import type { LandingStop } from "../stop.ts";
 import type { Admission, AdmissionPorts } from "./admission-ports.ts";
 import type { LocalGitPorts } from "./local-git.ts";
 import type { PyObject } from "./py-json.ts";
+import type { ClosingPorts } from "./receipt-closing.ts";
 import type { Locks, SleepClock } from "./state-files.ts";
 import type { AdvicePlan } from "./worktree-advice.ts";
 
 export interface OneCallPorts extends AdmissionPorts {
+  /** Records the lineage of a direct merge; absent records none. */
+  readonly closing?: ClosingPorts;
   /** The target's landing lock. */
   readonly locks: Locks;
   /** Told why the call held where it could not decide past its first effect, as Python would
@@ -47,4 +50,4 @@ export interface OneCallInput {
   /** Where `a._admission_path` keeps the admitted range. */
   readonly admission: Admission;
 }
-export { adviceAfterMerge } from "./receipt-closing.ts";
+export { adviceAfterMerge, closeDirectMerge } from "./receipt-closing.ts";

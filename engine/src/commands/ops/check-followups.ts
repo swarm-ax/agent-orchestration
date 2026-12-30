@@ -1,5 +1,7 @@
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
+import { fieldText } from "../../outcomes/need-match.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { truthy } from "../../reviewer-selection/catalog.ts";
 
 const KINDS: readonly YamlValue[] = ["ui-review", "preferred-review", "resume"];
 const PRINTABLE = pythonRegex(String.raw`^[ -~]*\Z`);
@@ -48,7 +50,7 @@ export function plainFollowups(value: YamlValue | undefined, catalog: YamlMap): 
     if (!(entry instanceof Map)) return false;
     const need = entry.get("needs");
     if (!KINDS.includes(entry.get("kind") ?? null) || !text(entry.get("ref"))) return false;
-    if (!text(need) || !plainNeed(need, families)) return false;
+    if (!truthy(need) || !plainNeed(fieldText(entry, "needs"), families)) return false;
     return (
       ["recorded_at", "seen_at"].every(
         (key) => !entry.has(key) || stamped(entry.get(key) ?? null),

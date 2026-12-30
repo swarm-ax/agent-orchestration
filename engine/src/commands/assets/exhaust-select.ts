@@ -224,7 +224,7 @@ export function redirect(
   text: string,
   capacity?: Row,
 ): Redirect {
-  return withSelection(() => select(input, run, assets, text, capacity), input.cwd);
+  return withSelection(() => select(input, run, assets, text, capacity));
 }
 
 export function capacityRedirect(

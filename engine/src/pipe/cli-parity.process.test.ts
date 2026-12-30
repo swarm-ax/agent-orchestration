@@ -62,12 +62,12 @@ for (const reason of ["conflict", "interrupted", "invalid key", "retention"]) {
     const input = { steps: spec.steps.map((s) => ({ ...s, args: { ...s.args, argv } })) };
     const options =
       reason === "retention" ? { env: { ...env, AO_IDEMPOTENCY_RETENTION_DAYS: "invalid" } } : opts;
-    const python = executePipe(input, options);
+    const python = executePipe(input, { ...options, backend: "python" });
     const first = python.steps[0];
     assert.ok(
       first?.status === "failed" && first.exitCode === 1 && first.stdout.includes("action:"),
     );
-    assert.deepEqual(executePipe(input, { ...options, backend: "ts" }), python);
+    assert.deepEqual(executePipe(input, { ...options }), python);
     assert.equal(workers(), 0);
   });
 }
@@ -75,9 +75,9 @@ for (const reason of ["conflict", "interrupted", "invalid key", "retention"]) {
 void test("batch-generated key goes directly to Python", (t) => {
   const { env, workers } = fixture(t);
   const batch = [{ ...step, idempotencyKey: "bad key" }];
-  const python = executeBatch(batch, { env });
+  const python = executeBatch(batch, { env, backend: "python" });
   assert.equal(python.exitCode, 1);
-  assert.deepEqual(executeBatch(batch, { env, backend: "ts" }), python);
+  assert.deepEqual(executeBatch(batch, { env }), python);
   assert.equal(workers(), 0);
 });
 
@@ -93,12 +93,12 @@ for (const out of [["--out", ""], ["--out="], ["--out", "  "]]) {
         },
       ],
     };
-    const python = executePipe(spec, { env });
+    const python = executePipe(spec, { env, backend: "python" });
     const first = python.steps[0];
     assert.ok(
       first?.status === "failed" && first.exitCode === 1 && first.stdout.includes("action:"),
     );
-    assert.deepEqual(executePipe(spec, { env, backend: "ts" }), python);
+    assert.deepEqual(executePipe(spec, { env }), python);
     assert.equal(workers(), 0);
   });
 }
@@ -108,7 +108,7 @@ void test("worker failure or lost reply never replays a step through Python", (t
   const spec = { steps: [{ id: "help", operation: "item", args: { help: true } }] };
   const failure = '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"failed"}}\n';
   for (const REPLY of [failure, ""]) {
-    const result = executePipe(spec, { env: { ...env, REPLY }, backend: "ts" });
+    const result = executePipe(spec, { env: { ...env, REPLY } });
     assert.equal(result.exitCode, 1);
     assert.equal(result.action?.includes("check history"), true);
   }
@@ -118,12 +118,9 @@ void test("worker failure or lost reply never replays a step through Python", (t
 void test("only explicit defer can hand a dispatched step to Python", (t) => {
   const { env, workers } = fixture(t);
   const spec = { steps: [{ id: "help", operation: "item", args: { help: true } }] };
-  const python = executePipe(spec, { env });
+  const python = executePipe(spec, { env, backend: "python" });
   assert.equal(python.exitCode, 0);
-  assert.deepEqual(
-    executePipe(spec, { env: { ...env, REPLY: '{"status":"defer"}\n' }, backend: "ts" }),
-    python,
-  );
+  assert.deepEqual(executePipe(spec, { env: { ...env, REPLY: '{"status":"defer"}\n' } }), python);
   assert.equal(workers(), 1);
 });
 
@@ -139,6 +136,6 @@ void test("lookalike tokens do not select the CLI fallback", (t) => {
     ],
   };
   const REPLY = '{"jsonrpc":"2.0","id":1,"result":{"status":0,"stdout":"ok","stderr":""}}\n';
-  assert.equal(executePipe(spec, { env: { ...env, REPLY }, backend: "ts" }).exitCode, 0);
+  assert.equal(executePipe(spec, { env: { ...env, REPLY } }).exitCode, 0);
   assert.equal(workers(), 1);
 });

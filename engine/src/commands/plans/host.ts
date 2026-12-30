@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 
+import { isWholeDecimal, preference } from "../../core/assets.ts";
 import { hasDroppedGitStateEnv } from "../../core/git-exec.ts";
 import { openPolicy } from "../../host/policy.ts";
 import { defaultStatePrefixes, fold, type StatePrefixes } from "../../plan-catalog/states.ts";
@@ -42,6 +43,20 @@ export function itemGateLedger(env: PlansEnv, assetsPath: string): string | unde
   if (hasDroppedGitStateEnv(env.env, []))
     deferNow("Git state variables need Python before selecting repository policy");
   return indexedLedger({ ...env, assetsPath });
+}
+
+export function intPref(
+  raw: Parameters<typeof preference>[0],
+  key: string,
+  min: number,
+  fallback: number,
+): number {
+  const boardMap = preference(raw, "board");
+  if (boardMap instanceof Map && isWholeDecimal(boardMap, key)) return fallback;
+  const v = preference(raw, `board.${key}`);
+  return typeof v === "number" && Number.isInteger(v) && v >= min && v <= 2 ** 31 - 1
+    ? v
+    : fallback;
 }
 
 export function checkPolicy(env: PlansEnv): void {

@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import fs, { constants } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import test, { mock } from "node:test";
 
 import { resetWrite, writeGuard } from "../../slice-router/wrote.ts";
-import { appendBulk, appendUsage } from "./usage-store.ts";
+import { appendBulk, appendUsage, skillVersion } from "./usage-store.ts";
 
 function fixture(beforeOpen?: (ledger: string, create: boolean) => void) {
   const dir = fs.mkdtempSync(join(fs.realpathSync(tmpdir()), "usage-create-"));
@@ -90,4 +90,27 @@ await test("a refused append under lock defers without marking or retrying", () 
   } finally {
     fs.rmSync(box.dir, { recursive: true, force: true });
   }
+});
+
+await test("skillVersion returns unknown on unreadable, invalid UTF-8, or missing version and reads universal newlines", () => {
+  const original = fs.readFileSync;
+  const mockSkill = (value: Buffer | string | Error): string => {
+    mock.restoreAll();
+    mock.method(fs, "readFileSync", (...args: Parameters<typeof original>) => {
+      if (basename(String(args[0])) !== "SKILL.md") return original(...args);
+      if (value instanceof Error) throw value;
+      return value;
+    });
+    syncBuiltinESMExports();
+    return skillVersion();
+  };
+  assert.equal(mockSkill(Object.assign(new Error("missing"), { code: "ENOENT" })), "unknown");
+  assert.equal(mockSkill(Buffer.from([0x2d, 0x2d, 0x2d, 0x0a, 0xff])), "unknown");
+  assert.equal(mockSkill(Buffer.from("---\nname: agent-orchestration\n---\n")), "unknown");
+  assert.equal(
+    mockSkill(Buffer.from('---\r\nmetadata:\r\n  version: "1.2.3"\r\n---\r\n')),
+    "1.2.3",
+  );
+  assert.equal(mockSkill(Buffer.from('---\rmetadata:\r  version: "4.5.6"\r---\r')), "4.5.6");
+  assert.equal(mockSkill(Buffer.from('---\nmetadata:\n  version: "7.8.9"\n---\n')), "7.8.9");
 });

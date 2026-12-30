@@ -5,6 +5,7 @@ import {
   plainAssets,
   requirePlainPolicy,
   requireReadablePolicy,
+  UnreadableRepositoryPolicy,
 } from "./assets-shape.ts";
 import {
   admitDiscovery,
@@ -284,7 +285,15 @@ function implementerForm(flags: Flags, resolved: Offers, env: RoutingEnv): Routi
  * call of an item with its cap hold and record. Every other stop or question defers to Python.
  */
 export function runSelect(argv: readonly string[], host: RoutingEnv): RoutingResult {
-  return withLockBudget(host, (env) => routeSelect(argv, env));
+  try {
+    return withLockBudget(host, (env) => routeSelect(argv, env));
+  } catch (error) {
+    if (!(error instanceof UnreadableRepositoryPolicy)) throw error;
+    return handled(1, [
+      "error: repository policy cannot be read",
+      action("repair the repository policy files and rerun select"),
+    ]);
+  }
 }
 
 function routeSelect(argv: readonly string[], host: RoutingEnv): RoutingResult {
@@ -362,7 +371,6 @@ function evaluateUntracked(flags: Flags, resolved: Offers, env: RoutingEnv): Rou
   const full = flags.has("--full");
   if (!present) {
     requireEmptySandbox(env);
-    // Python asks to repair an unreadable policy before it refuses, with or without assets.
     // Without git, Python too reads the policy of the working directory.
     requireReadablePolicy(env.repoRoot || env.cwd);
   }
