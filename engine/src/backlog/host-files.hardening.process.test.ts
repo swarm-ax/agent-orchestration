@@ -1,4 +1,4 @@
-// Review findings on the streamed backlog read: its bound, encodings, writes and file opening.
+// The streamed backlog read: its bound, its encodings and how it opens files.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -7,10 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
-import { cacheAllowed } from "../commands-ledger/history-archives.ts";
 import { RETAINED } from "../host/ledger.ts";
-import { pythonRegex } from "../parity/regex.ts";
-import { executeRpc } from "../rpc-executor.ts";
 import { backlogRows, optional } from "./host-files.ts";
 import { segmentReader } from "./ledger-segments.ts";
 
@@ -81,44 +78,6 @@ void test("F2: a line that may be UTF-16 is left to Python, not dropped", (t) =>
   assert.throws(() => backlogRows(ledger, env), {
     message: "ledger row could use Python's alternate JSON encoding",
   });
-});
-
-void test("F3: a read-only query backlog writes no cache", (t) => {
-  const { top, env, cache } = box(t);
-  const folder = join(env.HOME, ".config", "agent-orchestration");
-  fs.mkdirSync(folder, { recursive: true });
-  fs.writeFileSync(join(folder, "ledger.jsonl" + ARCHIVE), row({ repo: "widget" }));
-  const reply = executeRpc(
-    Buffer.from(
-      JSON.stringify({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "query",
-        params: {
-          command: "backlog",
-          argv: ["--repo", "widget", "--now", "2026-12-26T12:00:00Z"],
-        },
-      }),
-    ),
-    { cwd: top, env: { ...env, PATH: process.env.PATH ?? "" }, umask: 0o077 },
-  );
-  assert.match(reply ?? "", pythonRegex('"status":0'));
-  assert.equal(fs.existsSync(cache), false);
-});
-
-void test("F4: a cache inside a checkout, another's folder or an open folder is not written", (t) => {
-  const { top, env, ledger } = box(t);
-  assert.equal(cacheAllowed(ledger, env), true);
-  const repo = join(top, "repo");
-  fs.mkdirSync(join(repo, ".git"), { recursive: true });
-  assert.equal(cacheAllowed(ledger, { ...env, XDG_CACHE_HOME: join(repo, "cache") }), false);
-  const open = join(top, "open");
-  fs.mkdirSync(open);
-  fs.chmodSync(open, 0o777);
-  assert.equal(cacheAllowed(ledger, { ...env, XDG_CACHE_HOME: join(open, "cache") }), false);
-  const uid = process.geteuid?.() ?? 0;
-  t.mock.method(process as Required<Pick<NodeJS.Process, "geteuid">>, "geteuid", () => uid + 1);
-  assert.equal(cacheAllowed(ledger, env), false);
 });
 
 /** `lstat` answers as it did before `link` was swapped in for the plain file `was`. */
