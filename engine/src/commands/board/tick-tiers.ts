@@ -14,13 +14,12 @@ import { readWorktreeAdvisory } from "./worktree-summary.ts";
 
 export { itemLabel } from "./tick-quality-label.ts";
 
-export function worktreeSummary(env: BoardEnv, host: TickHost, repo?: string): string | undefined {
+export function worktreeSummary(env: BoardEnv, host: TickHost): string | undefined {
   return readWorktreeAdvisory({
     cwd: env.cwd,
     assetsPath: env.assetsPath,
     env: env.env ?? process.env,
     assets: host.assets?.raw,
-    ...(repo === undefined ? {} : { repo }),
   });
 }
 

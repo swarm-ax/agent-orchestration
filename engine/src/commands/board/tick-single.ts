@@ -38,8 +38,7 @@ export function singleTick(env: BoardEnv, parsed: Parsed): SelectionResult {
     const read = (when: Time) => readQuiet(env, parsed, host, when);
     const now = () => tickClock(parsed, env.env ?? process.env, host.nudgeZone);
     read(now());
-    const repo = parsed.flags.get("--repo");
-    const advisory = worktreeSummary(env, host, typeof repo === "string" ? repo : undefined);
+    const advisory = worktreeSummary(env, host);
     const seen = record(now(), state, read);
     if (seen === undefined)
       return handled(1, [

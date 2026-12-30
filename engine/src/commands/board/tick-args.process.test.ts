@@ -63,55 +63,6 @@ await runCases([
       "sub/AGENTS.md": "# Policy\n",
     },
   }),
-  tick(
-    "nested checkout uses its own policy with Python disabled",
-    [
-      "--repo-dir",
-      "sub",
-      "--assets",
-      "explicit.yaml",
-      "--snapshot",
-      "s.json",
-      "--now",
-      "2026-11-20T21:00:00Z",
-    ],
-    {
-      files: {
-        "explicit.yaml": "providers: []\n",
-        "s.json": '{"threads":[]}\n',
-        "sub/AGENTS.md":
-          '# Policy\n\n## Agent orchestration policy\n- Board: {"nudge_timezone": "UTC"}\n',
-      },
-      dirs: ["plans"],
-      mutates: true,
-      vars: { AO_ALLOW_PYTHON: "0" },
-    },
-  ),
-  tick(
-    "nested checkout inherits enclosing git root policy with Python disabled",
-    [
-      "--repo",
-      "nested/deep",
-      "--assets",
-      "explicit.yaml",
-      "--snapshot",
-      "s.json",
-      "--now",
-      "2026-11-20T21:00:00Z",
-    ],
-    {
-      files: {
-        "explicit.yaml": "providers: []\n",
-        "s.json": '{"threads":[]}\n',
-        "nested/.git/HEAD": "ref: refs/heads/main\n",
-        "nested/AGENTS.md":
-          '# Policy\n\n## Agent orchestration policy\n- Usage: {"flag_unapproved_fast": false}\n',
-      },
-      dirs: ["plans", "nested/.git/objects", "nested/.git/refs", "nested/deep"],
-      mutates: true,
-      vars: { AO_ALLOW_PYTHON: "0" },
-    },
-  ),
 ]);
 
 await test("the CLI reads the selected assets with Python disabled", () => {

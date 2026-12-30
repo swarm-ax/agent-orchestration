@@ -159,7 +159,6 @@ export function report(
   requireRecoverable(scopedAlerts, pdir);
   beforeTierActions?.(scopedAlerts.some((alert) => alert.classification === "stalled"));
   changes = readTierChanges(env, host, first.active);
-  const repo = parsed.flags.get("--repo");
-  advisory = worktreeSummary(env, host, typeof repo === "string" ? repo : undefined);
+  advisory = worktreeSummary(env, host);
   return lines;
 }
