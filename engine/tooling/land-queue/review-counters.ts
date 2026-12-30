@@ -2,8 +2,21 @@ import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 
+import type { Entry } from "../../src/commands/review/ledger-read.ts";
+
 const INHERITED =
   /^review evidence: (?:equivalent patch|automatic merge|text-only delta) ([a-f0-9]{40}\.\.[a-f0-9]{40})(?: -> [a-f0-9]{40}\.\.[a-f0-9]{40})?$/gmu;
+
+function isVerifiedFullRound(row: Entry[1]): boolean {
+  const runId = row.get("run_id");
+  return (
+    typeof runId === "string" &&
+    runId.trim() !== "" &&
+    row.get("unexecuted") === undefined &&
+    row.get("delta_from") === undefined &&
+    row.get("scope") === undefined
+  );
+}
 
 function inheritedCrossFamily(dir: string, target: string, ranges: Set<string>): boolean {
   const [repo, number] = target.slice("github.com/".length).split("#");
@@ -36,7 +49,8 @@ function inheritedCrossFamily(dir: string, target: string, ranges: Set<string>):
         ranges.has(`${base}..${head}`) &&
         row.get("role") === "reviewer" &&
         row.get("dirty") === false &&
-        row.get("result") === "clean"
+        row.get("result") === "clean" &&
+        isVerifiedFullRound(row)
       )
         cross ||= row.get("relation") === "cross-family";
     }
@@ -52,6 +66,9 @@ export function counters(
   dir: string,
   target: string,
 ): { rounds: number; xfam: number } {
+  const receipt = /^review receipt: (.*)$/mu.exec(output);
+  if (receipt && !/^(?:cross-family|same-family)\b/u.test(receipt[1] ?? ""))
+    return { rounds: 0, xfam: 0 };
   const summary = /^rounds=(0|[1-9]\d{0,8}) xfam=([01])$/mu.exec(output);
   if (summary) return { rounds: Number(summary[1]), xfam: Number(summary[2]) };
   const review = /^review (?:receipt|relation): (cross-family|same-family)\b/mu.exec(output);

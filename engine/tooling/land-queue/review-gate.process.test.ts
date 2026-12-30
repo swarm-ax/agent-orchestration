@@ -192,6 +192,7 @@ void test("successful land-check output supplies conservative review counters", 
   const range = `${pull.baseSha}..${pull.headSha}`;
   const row = {
     event: "review-round",
+    run_id: "private-review-run",
     role: "reviewer",
     result: "clean",
     dirty: false,
@@ -209,6 +210,11 @@ void test("successful land-check output supplies conservative review counters", 
     ["review relation: cross-family; run private", 1, 1],
     [`review evidence: stale ${range}`, 0, 0],
     [`review evidence: equivalent patch ${range}`, 1, 1],
+    [
+      `review evidence: equivalent patch ${range}\nreview receipt: authorized exception private`,
+      0,
+      0,
+    ],
     [`review evidence: automatic merge ${range}`, 1, 1],
     [`review evidence: text-only delta ${range} -> ${range}`, 1, 1],
   ] as const;
@@ -221,6 +227,13 @@ void test("successful land-check output supplies conservative review counters", 
     { ...row, dirty: true },
     { ...row, ref_identity: { ...row.ref_identity, item_id: "6" } },
     { ...row, base: pull.headSha },
+    { ...row, delta_from: pull.headSha },
+    { ...row, scope: "text-only" },
+    { ...row, unexecuted: false },
+    { ...row, run_id: undefined },
+    { ...row, run_id: "" },
+    { ...row, run_id: " " },
+    { ...row, run_id: 5 },
   ]) {
     writeFileSync(ledger, JSON.stringify(sample) + "\n");
     assert.deepEqual(counters(equivalent, dir, target), { rounds: 1, xfam: 0 });
