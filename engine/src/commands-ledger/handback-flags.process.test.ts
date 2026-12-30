@@ -8,6 +8,7 @@ import test, { type TestContext } from "node:test";
 
 import { storeReport } from "../receipt-archive.ts";
 import { runLedgerCommand } from "./entry.ts";
+import { assertNativeRefusal } from "./report-refusal-harness.test.ts";
 
 const ORCH = join(import.meta.dirname, "../../../skills/agent-orchestration/scripts/orch.py");
 
@@ -123,7 +124,7 @@ void test("handback repeated --query and --run-id use last value (parity with or
   );
 });
 
-void test("handback defers on invalid earlier repeated flag", (t) => {
+void test("handback refuses an invalid earlier repeated flag", (t) => {
   const box = sandbox(t);
   const cases = [
     ["--ref", "item-1", "--query", "bogus", "--query", "summary"],
@@ -132,11 +133,7 @@ void test("handback defers on invalid earlier repeated flag", (t) => {
   ];
   for (const args of cases) {
     const actual = runLedgerCommand("handback", args, box.paths);
-    assert.equal(
-      actual.status,
-      "defer",
-      `${args.join(" ")}: expected defer, got ${JSON.stringify(actual)}`,
-    );
+    assertNativeRefusal(actual, `${args.join(" ")}: expected defer, got ${JSON.stringify(actual)}`);
   }
 });
 
@@ -332,15 +329,18 @@ void test("handback still defers when flags alter resolution, ledger, or intake"
   ];
   for (const args of cases) {
     const actual = runLedgerCommand("handback", args, box.paths);
-    assert.equal(
-      actual.status,
-      "defer",
-      `${args.join(" ")}: expected defer, got ${JSON.stringify(actual)}`,
-    );
+    const expandedAssets = args.at(-1) === "~/assets.yaml";
+    const pathRefusal = args.some((arg) => arg === "~/repo" || arg.startsWith("a/../"));
+    if (expandedAssets) {
+      assert.equal(actual.status, "handled");
+      assert.equal(actual.exitCode, 1);
+      assert.ok(actual.stdout.includes("a readable report"));
+    } else if (pathRefusal) assertNativeRefusal(actual);
+    else assert.equal(actual.status, "defer", JSON.stringify(actual));
   }
 });
 
-void test("handback defers on blank earlier path flags (differential parity with orch.py)", (t) => {
+void test("handback refuses blank earlier path flags (differential parity with orch.py)", (t) => {
   const box = sandbox(t, true);
   seedReceipt(box.home);
   const cases: { name: string; args: string[]; pyExit: number }[] = [
@@ -406,11 +406,7 @@ void test("handback defers on blank earlier path flags (differential parity with
   ];
   for (const tc of cases) {
     const actual = runLedgerCommand("handback", tc.args, box.paths);
-    assert.equal(
-      actual.status,
-      "defer",
-      `${tc.name}: expected defer, got ${JSON.stringify(actual)}`,
-    );
+    assertNativeRefusal(actual, `${tc.name}: expected defer, got ${JSON.stringify(actual)}`);
     const expected = spawnSync("python3", ["-I", ORCH, "handback", ...tc.args], {
       cwd: box.work,
       env: box.env,

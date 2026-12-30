@@ -7,12 +7,20 @@
 import { resolve } from "node:path";
 
 import { safeRef } from "../commands/ledger/attempt.ts";
+import { expandUser } from "../commands/shared/paths.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
 import { parseFlags, text, type Spec } from "./argv.ts";
-import { configuredReportContext, defaultReportContext } from "./report-host.ts";
+import { configuredReportContext, defaultReportContext, validLanguage } from "./report-host.ts";
 import { recordReport, reportLedger } from "./report-lock.ts";
+import {
+  answerLedger,
+  defer as deferFeature,
+  rejectInput,
+  handled,
+  type LedgerCommandResult,
+  type LedgerEnv,
+} from "./report-refusal.ts";
 import { climbs } from "./sandbox.ts";
-import { deferNow, guarded, handled, type LedgerCommandResult, type LedgerEnv } from "./types.ts";
 
 const REPORT: Spec = {
   command: "report",
@@ -20,11 +28,13 @@ const REPORT: Spec = {
     "--event": null,
     "--kind": ["update", "ack", "resource-release", "no-reply"],
     "--ledger": null,
+    "--conversation-language": null,
   },
   switches: [],
   required: ["--event", "--kind"],
 };
 
+const LEGACY_FLAGS = ["--plan", "--item", "--state", "--repo", "--assets", "--now", "--available"];
 const BOARD_HINT = "run orch.py board --mine '<your-thread-id>'";
 
 function formatAction(seen: boolean, silent: boolean, kind: string, language: string): string {
@@ -34,16 +44,32 @@ function formatAction(seen: boolean, silent: boolean, kind: string, language: st
 }
 
 export function runReport(argv: readonly string[], env: LedgerEnv): LedgerCommandResult {
-  return guarded(() => {
+  return answerLedger("report", argv, () => {
+    if (argv.some((arg) => LEGACY_FLAGS.includes(arg.split("=", 1)[0] ?? "")))
+      deferFeature("report with plan, checkout, or caller overrides");
     const flags = parseFlags(REPORT, argv);
-    const assets = resolve(env.cwd, env.assetsPath);
-    if (env.assetsPath.startsWith("~") || env.assetsPath.startsWith("//") || climbs(env.assetsPath))
-      deferNow("assets path needs Python");
+    const assetsPath = expandUser(env.assetsPath, env.env?.HOME);
+    if (assetsPath === undefined || assetsPath.startsWith("//") || climbs(assetsPath))
+      rejectInput(
+        "assets path cannot be resolved safely",
+        "set AGENT_ORCHESTRATION_ASSETS to an absolute file path",
+      );
+    const assets = resolve(env.cwd, assetsPath);
+    const context = { ...env, assetsPath };
+    const language = text(flags, "--conversation-language");
+    if (flags.has("--conversation-language") && !validLanguage(language))
+      rejectInput(
+        "invalid conversation language",
+        "pass a language tag with --conversation-language",
+      );
+
     const event = text(flags, "--event");
-    if (!safeRef(event)) deferNow("event id needs Python");
+    if (!safeRef(event)) rejectInput("event id needs Python");
     const kind = text(flags, "--kind");
-    const caller = env.env ?? deferNow("the caller's environment is unknown");
-    const ctx = isAbsent(assets) ? defaultReportContext(env) : configuredReportContext(env);
+    const caller = env.env ?? rejectInput("the caller's environment is unknown");
+    const ctx = isAbsent(assets)
+      ? defaultReportContext(context, language)
+      : configuredReportContext(context, language);
     if (ctx.repo === undefined)
       return handled(1, [
         "action: pass a valid --event ID and a checkout with a canonical repo name",

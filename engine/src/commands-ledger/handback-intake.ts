@@ -8,7 +8,7 @@
 import { resolve } from "node:path";
 
 import { readBounded } from "../commands/ops/files.ts";
-import { Deferral } from "../commands/shared/result.ts";
+import { expandUser } from "../commands/shared/paths.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
 import { pyRepr, type YamlMap } from "../core/entry.ts";
 import { intakeReceipt, parseReport, type IntakeResult } from "../receipt.ts";
@@ -19,8 +19,14 @@ import {
   prepareSeal,
 } from "./handback-intake-ctx.ts";
 import { commitReceipt, scanLedger } from "./handback-intake-io.ts";
+import {
+  defer as deferFeature,
+  rejectInput,
+  handled,
+  type LedgerCommandResult,
+  type LedgerEnv,
+} from "./report-refusal.ts";
 import { climbs } from "./sandbox.ts";
-import { deferNow, handled, type LedgerCommandResult, type LedgerEnv } from "./types.ts";
 
 export { pyRepr };
 
@@ -33,22 +39,22 @@ export type IntakeRequest = {
   receipt: string;
 };
 
-const REPORT_BYTES = 256 * 1024;
+const REPORT_BYTES = 16 * 1024 * 1024;
 const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
 
 function decodeStrict(bytes: Buffer): string {
   try {
     return STRICT_UTF8.decode(bytes);
   } catch {
-    return deferNow("receipt bytes are not valid UTF-8");
+    return rejectInput("receipt bytes are not valid UTF-8");
   }
 }
 
 function readSmallFile(path: string, label: string): { raw: Buffer; text: string } {
-  if (path.startsWith("~") || climbs(path)) deferNow(`${label} path needs Python`);
+  if (climbs(path)) rejectInput(`${label} path contains a parent segment`);
   const bytes = readBounded(path, REPORT_BYTES);
   if (!Buffer.isBuffer(bytes) || bytes.length > REPORT_BYTES)
-    deferNow(`${label} present but not a small UTF-8 file`);
+    rejectInput(`${label} is unreadable or larger than 16 MiB`);
   return { raw: bytes, text: decodeStrict(bytes) };
 }
 
@@ -61,16 +67,15 @@ function previewCheck(
   let parsed: ReturnType<typeof parseReport>;
   try {
     parsed = parseReport(reportText, sidecarText);
-  } catch (error) {
-    if (error instanceof Deferral) throw error;
+  } catch {
     return "invalid";
   }
-  if (parsed === null) return deferNow("receipt block is missing");
+  if (parsed === null) return rejectInput("receipt block is missing");
   if (declared !== "" && declared.toUpperCase() !== parsed.STATUS) return "invalid";
   if (request.designBlock && parsed.STATUS !== "BLOCKED") return "invalid";
   if (request.expectPr && parsed.STATUS === "DONE" && parsed.PR === null) return "invalid";
   if (parsed.PR !== null || parsed.HEAD !== null)
-    deferNow("receipt head verification needs Python");
+    deferFeature("receipt head verification needs Python");
   return "no-head";
 }
 
@@ -79,8 +84,12 @@ function loadSidecar(
   sidecarPath: string,
 ): { raw: Buffer; text: string } | "missing" | undefined {
   if (sidecarPath === "") return undefined;
-  if (!sidecarPath.startsWith("~") && isAbsent(resolve(env.cwd, sidecarPath))) return "missing";
-  return readSmallFile(resolve(env.cwd, sidecarPath), "sidecar");
+  const path = expandUser(sidecarPath, env.env?.HOME);
+  if (path === undefined)
+    rejectInput("cannot expand the sidecar path", "pass an absolute path to --receipt");
+  const full = resolve(env.cwd, path);
+  if (isAbsent(full)) return "missing";
+  return readSmallFile(full, "sidecar");
 }
 
 function windowHours(assets: YamlMap): number {
@@ -120,10 +129,10 @@ function validateIntakeEnv(
 } {
   const vars = env.env;
   if (vars === undefined || env.skillVersion === undefined)
-    deferNow("receipt intake needs environment and skill version");
-  if (vars.TZ !== process.env.TZ) deferNow("TZ differs from process TZ");
+    rejectInput("receipt intake needs environment and skill version");
+  if (vars.TZ !== process.env.TZ) rejectInput("TZ differs from process TZ");
   if (request.runId !== "" || request.expectPr || request.designBlock)
-    deferNow("receipt intake flags need Python");
+    deferFeature("receipt intake flags need Python");
   return { vars, skillVersion: env.skillVersion };
 }
 
@@ -136,13 +145,15 @@ export function handbackIntake(
 ): LedgerCommandResult {
   const { vars, skillVersion } = validateIntakeEnv(env, request);
   const { assets, root, repo, ledger } = prepareIntakeContext(env, vars);
-  const report = readSmallFile(resolve(env.cwd, request.report), "report");
+  const reportPath = expandUser(request.report, env.env?.HOME);
+  if (reportPath === undefined) rejectInput("cannot expand the report path");
+  const report = readSmallFile(resolve(env.cwd, reportPath), "report");
   const sidecar = loadSidecar(env, request.receipt);
   if (sidecar === "missing")
     return handled(1, ["action: supply a readable JSON file with --receipt and rerun handback"]);
   const preview = previewCheck(report.text, sidecar?.text, declared, request);
   if (preview === "no-head" && declared !== "blocked")
-    deferNow("non-blocked receipt intake needs Python");
+    deferFeature("non-blocked receipt intake needs Python");
   const now = new Date();
   const { hasPr, hasActive } = scanLedger(
     ledger,
@@ -153,7 +164,7 @@ export function handbackIntake(
     windowHours(assets.assets) * 3600 * 1000,
   );
   if (hasPr || (preview === "no-head" && hasActive))
-    deferNow("receipt intake needs ledger resolution");
+    deferFeature("receipt intake needs ledger resolution");
   const { target, seal } = prepareSeal(env, vars, skillVersion, assets);
   const { result, summary } = commitReceipt(
     target,
@@ -173,7 +184,7 @@ export function handbackIntake(
       });
       const { pointer, summary: text } = archived;
       if (archived.check !== preview || pointer === undefined || text === undefined)
-        deferNow("unexpected receipt intake result");
+        rejectInput("unexpected receipt intake result");
       return { result: archived, pointer, summary: text };
     },
     localStamp(now),

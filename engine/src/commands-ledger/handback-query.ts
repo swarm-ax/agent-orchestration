@@ -1,14 +1,20 @@
 import { dirname, join, resolve } from "node:path";
 
-import { logAssets } from "../commands/ledger/log-assets.ts";
 import { logCheckoutRepo, toplevel, type Where } from "../commands/ledger/log-repo.ts";
 import { runKey } from "../commands/shared/run-id.ts";
 import { preference } from "../core/assets.ts";
 import { queryReceipt, type Query } from "../receipt.ts";
 import { handbackReceiptLines } from "./handback-projection.ts";
 import { plainRef } from "./history.ts";
+import { configuredLedgerAssets } from "./report-host.ts";
+import {
+  rejectInput,
+  handled,
+  refuse,
+  type LedgerCommandResult,
+  type LedgerEnv,
+} from "./report-refusal.ts";
 import { climbs, requireEmptySandbox } from "./sandbox.ts";
-import { deferNow, handled, refuse, type LedgerCommandResult, type LedgerEnv } from "./types.ts";
 
 export { plainRef };
 
@@ -57,9 +63,8 @@ function pointer(value: unknown): Query["pointer"] | undefined {
     typeof item.mode !== "string"
   )
     return undefined;
-  if (Object.keys(value as Row).join(",") !== "path,mode,sha256")
-    deferNow("receipt pointer key order needs Python");
-  return { path: item.path, mode: item.mode, sha256: item.sha256 };
+  if (Object.keys(item).length !== 3) rejectInput("receipt pointer has unexpected fields", RESTORE);
+  return item as Query["pointer"];
 }
 
 function summary(
@@ -76,7 +81,7 @@ function summary(
     return refuse(RESTORE);
   const observed = row.observed;
   if (observed !== undefined && observed !== null && typeof observed !== "string")
-    deferNow("handback observation needs Python");
+    rejectInput("handback observation needs Python");
   try {
     const result = queryReceipt({
       mode: input.mode,
@@ -105,22 +110,11 @@ export function handbackQuery(
     requireEmptySandbox(env);
     return refuse(MISSING);
   }
-  if (climbs(env.assetsPath) || env.assetsPath.endsWith("/")) deferNow("assets path needs Python");
-  const assets = logAssets(env.cwd, env.assetsPath, vars, true);
-  // logAssets already guards overlays of ledger settings, including aliases and index options.
-  const harnesses = assets.assets.get("harnesses");
-  if (harnesses instanceof Map)
-    for (const scope of harnesses.values()) {
-      const preferences = scope instanceof Map ? scope.get("preferences") : undefined;
-      if (preferences instanceof Map && preferences.has("handback"))
-        deferNow("handback harness preferences need Python");
-    }
+  if (climbs(env.assetsPath) || env.assetsPath.endsWith("/"))
+    rejectInput("assets path needs Python");
+  const assets = configuredLedgerAssets(env, vars);
   const useIndex =
     vars.AO_LEDGER_INDEX !== "0" && preference(assets.assets, "ledger.index") !== false;
-  if (useIndex && !assets.present) {
-    requireEmptySandbox(env);
-    return refuse(MISSING);
-  }
   const ledger = join(dirname(resolve(env.cwd, env.assetsPath)), "ledger.jsonl");
   const where: Where = { cwd: env.cwd, env: vars };
   const row = latestReceipt(

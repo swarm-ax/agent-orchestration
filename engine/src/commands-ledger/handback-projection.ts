@@ -12,7 +12,7 @@ import { checkCacheDir, isPrivateFile } from "../index-store/in-process-guards.t
 import { queryInProcessProjection } from "../index-store/in-process.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
-import { deferNow } from "./types.ts";
+import { rejectInput } from "./report-refusal.ts";
 
 const DECISION_ARCHIVE = pythonRegex(String.raw`^\.(?:archive|rollup)-[0-9]{16}\Z`);
 const USAGE_ARCHIVE = pythonRegex(String.raw`^\.usage\.jsonl\.(?:archive|rollup)-[0-9]{16}\Z`);
@@ -48,7 +48,7 @@ function segmentSuffixes(real: string): string[] {
 }
 
 function ledgerManifest(ledger: string): Manifest | undefined {
-  const real = located(ledger, () => deferNow("the ledger cannot be reached"));
+  const real = located(ledger, () => rejectInput("the ledger cannot be reached"));
   if (real === undefined) return [];
   const files: Manifest = [];
   for (const suffix of segmentSuffixes(real)) {
@@ -128,7 +128,6 @@ export function handbackReceiptLines(
   if (useIndex) {
     const indexed = projectedRows(ledger, vars, ref);
     if (indexed !== undefined) return indexed;
-    if (vars.AO_LEDGER_INDEX === "1") deferNow("handback query may update the ledger projection");
   }
   return scanLines(ledger, ref);
 }

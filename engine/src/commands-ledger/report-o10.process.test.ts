@@ -17,6 +17,7 @@ import test from "node:test";
 
 import { runLedgerMutation } from "../commands/ledger/entry.ts";
 import { skillVersion } from "../commands/ledger/harness.process.test.ts";
+import { assertNativeRefusal } from "./report-refusal-harness.test.ts";
 
 const root = new URL("../../../", import.meta.url).pathname;
 const orch = join(root, "skills/agent-orchestration/scripts/orch.py");
@@ -265,7 +266,7 @@ await test("O10: checkout policy without assets applies Repo-name, Owner-languag
   );
 });
 
-await test("O10 R1: origin URL parsing matches _log_repo and defers on IPv6 / non-ASCII", () => {
+await test("O10 R1: origin URL parsing matches _log_repo and refuses IPv6 / non-ASCII", () => {
   const matched: Array<[string, string]> = [
     ["https://forge.example/org/%6fmega.git", "omega"],
     ["https://forge.example/org/omega.git?view=1", "omega"],
@@ -290,8 +291,10 @@ await test("O10 R1: origin URL parsing matches _log_repo and defers on IPv6 / no
   for (const [origin, reason] of deferred) {
     withFixture({ origin, workName: "work" }, (box) => {
       const actual = runNative(box, ["--event", "ev1", "--kind", "ack"]);
-      assert.equal(actual.status, "defer", `${origin}: ${JSON.stringify(actual)}`);
-      assert.equal(actual.reason, reason, origin);
+      assertNativeRefusal(actual, `${origin}: ${JSON.stringify(actual)}`);
+      assert.ok(
+        assertNativeRefusal(actual).includes(reason.replace("needs Python", "is unsupported")),
+      );
       assert.equal(existsSync(box.ledger), false, origin);
     });
   }
@@ -330,7 +333,7 @@ await test("O10 R1: origin URL parsing matches _log_repo and defers on IPv6 / no
   for (const origin of urlDeferred) {
     withFixture({ origin, workName: "work" }, (box) => {
       const actual = runNative(box, ["--event", "ev1", "--kind", "ack"]);
-      assert.equal(actual.status, "defer", `${JSON.stringify(origin)}: ${JSON.stringify(actual)}`);
+      assertNativeRefusal(actual, `${JSON.stringify(origin)}: ${JSON.stringify(actual)}`);
       assert.equal(existsSync(box.ledger), false, JSON.stringify(origin));
       assert.equal(existsSync(`${box.ledger}.reports.lock`), false, JSON.stringify(origin));
     });
@@ -369,7 +372,7 @@ await test("O10 R2: declared and derived repo names match Python validation", ()
   });
 });
 
-await test("O10 R3: unreadable policy (directory or chmod 0) defers without writing", () => {
+await test("O10 R3: unreadable policy (directory or chmod 0) is refused without writing", () => {
   withFixture(
     {
       setup: (box) => {
@@ -379,8 +382,8 @@ await test("O10 R3: unreadable policy (directory or chmod 0) defers without writ
     },
     (box) => {
       const actual = runNative(box, ["--event", "ev1", "--kind", "ack"]);
-      assert.equal(actual.status, "defer", JSON.stringify(actual));
-      assert.equal(actual.reason, "repository policy needs Python");
+      assertNativeRefusal(actual, JSON.stringify(actual));
+      assert.ok(assertNativeRefusal(actual).includes("repository policy is unsupported"));
       assert.equal(existsSync(box.ledger), false);
     },
   );
@@ -395,8 +398,8 @@ await test("O10 R3: unreadable policy (directory or chmod 0) defers without writ
     },
     (box) => {
       const actual = runNative(box, ["--event", "ev1", "--kind", "ack"]);
-      assert.equal(actual.status, "defer", JSON.stringify(actual));
-      assert.equal(actual.reason, "repository policy needs Python");
+      assertNativeRefusal(actual, JSON.stringify(actual));
+      assert.ok(assertNativeRefusal(actual).includes("repository policy is unsupported"));
       assert.equal(existsSync(box.ledger), false);
     },
   );
@@ -448,7 +451,7 @@ await test("O10 R4: duplicate scan stops immediately before later segments or ma
   );
 });
 
-await test("O10 R5: rollup symlink, invalid UTF-8, and bare CR defer before write", () => {
+await test("O10 R5: rollup symlink, invalid UTF-8, and bare CR are refused before writing", () => {
   const index = JSON.stringify({ version: 1, through: "0000000000000002", sources: {} });
   // Relative symlink to regular file.
   withFixture(
@@ -467,8 +470,8 @@ await test("O10 R5: rollup symlink, invalid UTF-8, and bare CR defer before writ
     },
     (box) => {
       const actual = runNative(box, ["--event", "ev1", "--kind", "ack"]);
-      assert.equal(actual.status, "defer", JSON.stringify(actual));
-      assert.equal(actual.reason, "symlink ledger segment needs Python");
+      assertNativeRefusal(actual, JSON.stringify(actual));
+      assert.ok(assertNativeRefusal(actual).includes("symlink ledger segment is unsupported"));
       assert.equal(existsSync(`${box.ledger}.reports.lock`), false);
     },
   );
@@ -564,8 +567,8 @@ await test("O10 R5: rollup symlink, invalid UTF-8, and bare CR defer before writ
   for (const [label, home] of badUtf8Cases) {
     withFixture({ origin: "git@github.com:o/proj.git", home }, (box) => {
       const actual = runNative(box, ["--event", "ev1", "--kind", "update"]);
-      assert.equal(actual.status, "defer", `${label}: ${JSON.stringify(actual)}`);
-      assert.equal(actual.reason, "the ledger is not UTF-8", label);
+      assertNativeRefusal(actual, `${label}: ${JSON.stringify(actual)}`);
+      assert.ok(assertNativeRefusal(actual).includes("the ledger is not UTF-8"));
       assert.equal(existsSync(`${box.ledger}.reports.lock`), false, label);
     });
   }
@@ -584,14 +587,14 @@ await test("O10 R5: rollup symlink, invalid UTF-8, and bare CR defer before writ
     },
     (box) => {
       const actual = runNative(box, ["--event", "ev1", "--kind", "ack"]);
-      assert.equal(actual.status, "defer", JSON.stringify(actual));
-      assert.equal(actual.reason, "ledger has carriage returns");
+      assertNativeRefusal(actual, JSON.stringify(actual));
+      assert.ok(assertNativeRefusal(actual).includes("ledger has carriage returns"));
       assert.equal(existsSync(`${box.ledger}.reports.lock`), false);
     },
   );
 });
 
-await test("O10 R6: rollup index enforces ASCII-only and defers on boolean version", () => {
+await test("O10 R6: rollup index enforces ASCII-only and refuses a boolean version", () => {
   // Non-ASCII UTF-8 byte in index -> exit 1 restore ledger access.
   withFixture(
     {
@@ -626,8 +629,8 @@ await test("O10 R6: rollup index enforces ASCII-only and defers on boolean versi
     },
     (box) => {
       const actual = runNative(box, ["--event", "ev1", "--kind", "ack"]);
-      assert.equal(actual.status, "defer", JSON.stringify(actual));
-      assert.equal(actual.reason, "rollup index version needs Python");
+      assertNativeRefusal(actual, JSON.stringify(actual));
+      assert.ok(assertNativeRefusal(actual).includes("rollup index version is unsupported"));
       assert.equal(existsSync(`${box.ledger}.reports.lock`), false);
     },
   );
@@ -683,14 +686,14 @@ await test("O10 R6: rollup index enforces ASCII-only and defers on boolean versi
       },
       (box) => {
         const actual = runNative(box, ["--event", "ev1", "--kind", "ack"]);
-        assert.equal(actual.status, "defer", `${label}: ${JSON.stringify(actual)}`);
+        assertNativeRefusal(actual, `${label}: ${JSON.stringify(actual)}`);
         assert.equal(existsSync(`${box.ledger}.reports.lock`), false, label);
       },
     );
   }
 });
 
-await test("O10 R7: pending rotation with rollup defers cleanly before creating any lock", () => {
+await test("O10 R7: pending rotation with rollup defers before creating any lock", () => {
   const prior = '{"event":"report","repo":"alpha","ref":"prior"}\n';
   const index = JSON.stringify({ version: 1, through: "0000000000000002", sources: {} });
   const cases: Array<[string, Record<string, string>]> = [
@@ -717,8 +720,10 @@ await test("O10 R7: pending rotation with rollup defers cleanly before creating 
       { files: { ".agents/orchestration.md": "# Policy\n\n- Repo-name: alpha\n" }, home },
       (box) => {
         const actual = runNative(box, ["--event", "ev1", "--kind", "update"]);
-        assert.equal(actual.status, "defer", `${label}: ${JSON.stringify(actual)}`);
-        assert.equal(actual.reason, "rotated ledger needs rotation in Python", label);
+        assert.deepEqual(actual, {
+          status: "defer",
+          reason: "rotated ledger needs rotation in Python",
+        });
         assert.equal(existsSync(`${box.ledger}.reports.lock`), false, `${label}: no .reports.lock`);
         assert.equal(
           existsSync(`${box.ledger}.write.lock.sqlite`),
@@ -1139,7 +1144,7 @@ if (process.env.AO_ALLOW_PYTHON !== "0") {
       withFixture(opts, (box) => {
         const before = readdirSync(box.home).sort();
         const tsRes = runNative(box, args);
-        assert.equal(tsRes.status, "defer", `${label}: ${JSON.stringify(tsRes)}`);
+        assertNativeRefusal(tsRes, `${label}: ${JSON.stringify(tsRes)}`);
         assert.deepEqual(readdirSync(box.home).sort(), before, `${label}: no file written`);
         const pyRes = runPython(box, args);
         assert.equal(pyRes.status, 0, `${label}: ${pyRes.stdout}${pyRes.stderr}`);

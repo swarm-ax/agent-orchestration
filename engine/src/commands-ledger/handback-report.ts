@@ -1,6 +1,6 @@
 /**
  * `orch.py handback --report` for the reports that record nothing: a leading `DONE` or `ESCALATE`
- * status and no receipt. Every other report logs rows or runs the receipt engine, so it defers.
+ * status and no receipt, plus local receipt intake.
  */
 import { resolve } from "node:path";
 
@@ -10,14 +10,19 @@ import { runKey } from "../commands/shared/run-id.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
 import { splitLines, strip } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { checkoutRoot, gitAnswer } from "./checkout.ts";
+import { checkoutRoot, expandUser, gitAnswer } from "./checkout.ts";
 import { handbackIntake, pyRepr } from "./handback-intake.ts";
-import { deferNow, handled, type LedgerCommandResult, type LedgerEnv } from "./types.ts";
+import {
+  defer as deferFeature,
+  rejectInput,
+  handled,
+  type LedgerCommandResult,
+  type LedgerEnv,
+} from "./report-refusal.ts";
 
 export { pyRepr };
 
-/** Python accepts 16 MiB; a longer report is its to read. */
-const REPORT_BYTES = 256 * 1024;
+const REPORT_BYTES = 16 * 1024 * 1024;
 const STATUS = pythonRegex(String.raw`^STATUS: (DONE|BLOCKED|INCOMPLETE|ESCALATE)(?:\s+.*)?\Z`);
 const PR = String.raw`(?P<url>https?://(?P<repo>[^\s<>/?#]{1,255}/[^\s<>:?#]{1,1024}?)/(?:-/)?(?:pull|pulls|merge_requests|pull-requests|pullrequest)/[1-9][0-9]{0,18}(?![\w-]))`;
 const HEAD = String.raw`(?<![\w-])head(?:[ \t]+|:[ \t]*)`;
@@ -28,9 +33,6 @@ const delivery = pythonRegex(
 );
 const finalLine = pythonRegex(String.raw`^PR ${PR}, head ${SHA}(?:,.*)?\Z`, "i");
 const ascii = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
-const JSON_SCALAR = pythonRegex(
-  String.raw`^(?:true|false|null|-?Infinity|NaN|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)\Z`,
-);
 const RUN_ID_EXPECTED =
   "a turn ID of 1\u2013200 characters matching [A-Za-z0-9._:/-]+ after up to four percent decodes (%XX)";
 const EFFECTIVE_EXPECTED = "provider:model@effort with a recognized effort";
@@ -53,21 +55,50 @@ export type ReportRequest = {
 };
 
 function readReport(env: LedgerEnv, path: string): string {
-  if (path === "-" || path.startsWith("~")) deferNow("report from stdin or home");
-  const text = textOf(readBounded(resolve(env.cwd, path), REPORT_BYTES), REPORT_BYTES);
-  if (text === undefined) return deferNow("report present but not a small UTF-8 file");
-  const body = text.startsWith("\uFEFF") ? text.slice(1) : text;
-  if (body.startsWith("\uFEFF")) deferNow("double BOM needs Python");
-  const normalized = body.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
-  const trimmed = normalized.trim();
-  if (
-    trimmed.startsWith("{") ||
-    trimmed.startsWith("[") ||
-    trimmed.startsWith('"') ||
-    JSON_SCALAR.test(trimmed)
-  )
-    deferNow("JSON report needs Python");
-  return normalized;
+  const expanded = expandUser(path, env.env?.HOME);
+  if (expanded === undefined)
+    rejectInput("cannot expand the report path", "pass an absolute path to --report");
+  const text = textOf(readBounded(resolve(env.cwd, expanded), REPORT_BYTES), REPORT_BYTES);
+  if (text === undefined)
+    rejectInput(
+      "report is unreadable, too large, or not valid UTF-8",
+      "pass a readable UTF-8 report of at most 16 MiB with --report",
+    );
+  return text.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+}
+
+const stripBom = (text: string): string => (text.startsWith("\uFEFF") ? text.slice(1) : text);
+
+/** Adapter reports can carry text in nested JSON values. Keys are never delivery evidence. */
+function reportTexts(raw: string): string[] {
+  const text = stripBom(raw);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return [text];
+  }
+  const texts: string[] = [];
+  const pending = [parsed];
+  while (pending.length > 0) {
+    const value = pending.pop();
+    if (typeof value === "string") texts.push(value);
+    else if (typeof value === "object" && value !== null) {
+      const nested = Object.values(value);
+      for (let i = nested.length - 1; i >= 0; i--) pending.push(nested[i]);
+    }
+  }
+  return texts;
+}
+
+function declaredStatus(texts: string[]): { declared: string; line: number } {
+  for (const text of texts) {
+    const lines = splitLines(stripBom(text)).map(strip);
+    const first = lines.findIndex((line) => line !== "");
+    const declared = STATUS.exec(lines[first] ?? "")?.[1]?.toLowerCase();
+    if (declared !== undefined) return { declared, line: first + 1 };
+  }
+  return { declared: "", line: 1 };
 }
 
 type Match = { url: string | undefined; repo: string; sha: string | undefined };
@@ -90,7 +121,8 @@ function scan(text: string): Delivery {
 
 /** `_expected_repo` for a report that names pull requests: the checkout's own remote, else policy/repo. */
 function expectedRepo(env: LedgerEnv, request: ReportRequest): string {
-  if (request.ref.includes("#") || request.ref.includes(":")) deferNow("ref may name a forge item");
+  if (request.ref.includes("#") || request.ref.includes(":"))
+    deferFeature("ref may name a forge item");
   const root = checkoutRoot(env) ?? env.cwd;
   for (const remote of ["upstream", "origin"]) {
     const url = gitAnswer(env, root, ["remote", "get-url", "--", remote]);
@@ -103,7 +135,7 @@ function expectedRepo(env: LedgerEnv, request: ReportRequest): string {
 
 function matches(urlRepo: string, expected: string): boolean {
   const name = urlRepo.toLowerCase();
-  if (!ascii.test(urlRepo)) deferNow("non-ASCII repository URL");
+  if (!ascii.test(urlRepo)) rejectInput("non-ASCII repository URL");
   if (expected === "") return true;
   if (!expected.includes("/")) return name.slice(name.lastIndexOf("/") + 1) === expected;
   return name === expected || name.slice(name.indexOf("/") + 1) === expected;
@@ -112,21 +144,13 @@ function matches(urlRepo: string, expected: string): boolean {
 const list = (values: readonly string[]): string =>
   `[${[...new Set(values)].map((value) => JSON.stringify(value)).join(", ")}]`;
 
-/** Refuses a `--receipt` sidecar that does not exist; a present one is recorded by Python. */
-function refuseSidecar(env: LedgerEnv, sidecar: string): LedgerCommandResult {
-  if (sidecar.startsWith("~") || !isAbsent(resolve(env.cwd, sidecar)))
-    deferNow("receipt intake records a ledger row");
-  return handled(1, ["action: supply a readable JSON file with --receipt and rerun handback"]);
-}
-
 type Delivered = { urls: string[]; shas: string[]; final: string | undefined };
 
 /** `_delivery` over the URLs of the expected repository; only printable ASCII is decided here. */
-function delivered(env: LedgerEnv, request: ReportRequest, text: string): Delivered {
-  const found = scan(text);
+function delivered(env: LedgerEnv, request: ReportRequest, found: Delivery): Delivered {
   const named = found.finals.length > 0 || found.matches.some((match) => match.url !== undefined);
   if ((named || request.expectPr) && (request.repo ?? "") !== "")
-    deferNow("explicit --repo changes expected repository");
+    deferFeature("explicit --repo changes expected repository");
   const expected = named ? expectedRepo(env, request) : "";
   // A URL of another repository drops its whole match, the head that follows it included.
   const kept = found.matches.filter(
@@ -135,7 +159,8 @@ function delivered(env: LedgerEnv, request: ReportRequest, text: string): Delive
   const urls = kept.flatMap((match) => (match.url === undefined ? [] : [match.url]));
   const shas = kept.flatMap((match) => (match.sha === undefined ? [] : [match.sha]));
   const final = found.finals.findLast(([repo]) => matches(repo, expected))?.[1];
-  if (![...urls, final ?? ""].every((value) => ascii.test(value))) deferNow("non-ASCII delivery");
+  if (![...urls, final ?? ""].every((value) => ascii.test(value)))
+    rejectInput("non-ASCII delivery");
   return { urls, shas, final };
 }
 
@@ -168,44 +193,46 @@ function nextAction(
 }
 
 function classifyStatus(declared: string, detected: boolean, expectPr: boolean): string {
-  if (declared === "blocked" || declared === "incomplete")
-    deferNow("report present without a DONE or ESCALATE status line");
   if (declared === "escalate") return "unknown";
   if (declared === "done") return expectPr && !detected ? "incomplete" : "done";
   if (detected) return "delivery detected";
-  return expectPr ? deferNow("report present without a DONE or ESCALATE status line") : "unknown";
+  return expectPr
+    ? deferFeature("report present without a DONE or ESCALATE status line")
+    : "unknown";
 }
 
 function maybeIntake(
   env: LedgerEnv,
   request: ReportRequest,
-  text: string,
+  texts: string[],
+  found: Delivery,
   declared: string,
   firstLine: number,
 ): LedgerCommandResult | undefined {
-  if (request.receipt === "" && !text.includes("orch-receipt")) return undefined;
-  if (request.hasIntakeFlags === true) deferNow("receipt intake flags need Python");
+  if (request.receipt === "" && !texts.some((text) => text.includes("orch-receipt")))
+    return undefined;
+  if (request.hasIntakeFlags === true) deferFeature("receipt intake flags need Python");
   if (
     request.receipt !== "" &&
     !request.receipt.startsWith("~") &&
     isAbsent(resolve(env.cwd, request.receipt))
   )
-    return refuseSidecar(env, request.receipt);
-  const found = scan(text);
+    return handled(1, ["action: supply a readable JSON file with --receipt and rerun handback"]);
+  if (env.skillVersion === undefined)
+    deferFeature("receipt intake needs environment and skill version");
   const named = found.finals.length > 0 || found.matches.some((match) => match.url !== undefined);
   return handbackIntake(env, request, declared, firstLine, named ? expectedRepo(env, request) : "");
 }
 
 export function handbackReport(env: LedgerEnv, request: ReportRequest): LedgerCommandResult {
-  const text = readReport(env, request.report);
-  const lines = splitLines(text).map(strip);
-  const first = lines.findIndex((line) => line !== "");
-  const declared = STATUS.exec(lines[first] ?? "")?.[1]?.toLowerCase() ?? "";
-  const intake = maybeIntake(env, request, text, declared, first + 1);
+  const texts = reportTexts(readReport(env, request.report));
+  const { declared, line } = declaredStatus(texts);
+  const found = scan(texts.join("\n"));
+  const intake = maybeIntake(env, request, texts, found, declared, line);
   if (intake !== undefined) return intake;
   if (declared === "blocked" || declared === "incomplete")
-    deferNow("report present without a DONE or ESCALATE status line");
-  const { urls, shas, final } = delivered(env, request, text);
+    deferFeature("report present without a DONE or ESCALATE status line");
+  const { urls, shas, final } = delivered(env, request, found);
   const detected = urls.length > 0 || shas.length > 0;
   const status = classifyStatus(declared, detected, request.expectPr);
   const header = [
@@ -230,6 +257,6 @@ export function handbackReport(env: LedgerEnv, request: ReportRequest): LedgerCo
       ...errors,
       `action: replace the invalid values and rerun ${request.rerun()}`,
     ]);
-  const action = nextAction(request, status, declared, new Set(urls).size, detected, first + 1);
+  const action = nextAction(request, status, declared, new Set(urls).size, detected, line);
   return handled(request.designBlock ? 1 : 0, [...header, `action: ${action}`]);
 }

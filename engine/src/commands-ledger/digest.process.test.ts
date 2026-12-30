@@ -16,6 +16,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
 import { runDigest } from "./digest.ts";
+import { assertNativeRefusal } from "./report-refusal-harness.test.ts";
 
 const root = join(new URL("./", import.meta.url).pathname, "../../..");
 const orchPy = join(root, "skills/agent-orchestration/scripts/orch.py");
@@ -146,7 +147,7 @@ await test("digest matches Python byte-for-byte across codex and t3 sources", (t
   const badUtf8 = join(dir, "bad-utf8.jsonl");
   writeFileSync(badUtf8, Buffer.from([0xff, 0xfe, 0x0a]));
   const deferred = runDigest(["--from", "codex", "--input", "bad-utf8.jsonl"], env);
-  assert.equal(deferred.status, "defer");
+  assertNativeRefusal(deferred);
 });
 
 await test("digest defers WAL databases without creating SQLite sidecars", (t) => {
@@ -195,7 +196,7 @@ await test("digest escapes DEL like Python ensure_ascii", (t) => {
   assert.equal(ts.stdout, py.stdout);
 });
 
-await test("digest defers parent traversal through a symlink without writing", (t) => {
+await test("digest refuses parent traversal through a symlink without writing", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "digest-parent-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(join(dir, "target", "child"), { recursive: true });
@@ -218,5 +219,5 @@ await test("digest defers parent traversal through a symlink without writing", (
   assert.deepEqual(readdirSync(join(dir, "target")).sort(), ["child", "rollout.jsonl"]);
   assert.deepEqual(readdirSync(join(dir, "target", "child")), []);
   assert.equal(readFileSync(join(dir, "target", "rollout.jsonl"), "utf8"), rollout);
-  assert.equal(result.status, "defer");
+  assertNativeRefusal(result);
 });

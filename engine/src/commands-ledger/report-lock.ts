@@ -15,13 +15,15 @@ import {
   appendLocked,
   appendPreflight,
   ledgerPath,
+  LEDGER_LOCK,
+  prepareHostId,
   readExistingHostIdValue,
 } from "../commands/ledger/store.ts";
-import { finish } from "../commands/shared/result.ts";
+import { deferOnUnsafeLock } from "../commands/shared/lock-db.ts";
 import { parseEntryLine } from "../host/ledger.ts";
-import { markWrite } from "../slice-router/wrote.ts";
+import { markAtomicWrite } from "../slice-router/wrote.ts";
+import { defer as deferFeature, finish, rejectInput, handled } from "./report-refusal.ts";
 import { formatReportRow, requireReportVersion } from "./report-row.ts";
-import { deferNow, handled } from "./types.ts";
 
 const LOCK_OPEN =
   constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW | constants.O_NONBLOCK;
@@ -49,18 +51,18 @@ function checkRollupIndexSafety(ascii: string): void {
       digitRun = 0;
     } else if (ch === "[" || ch === "{") {
       depth += 1;
-      if (depth > 50) deferNow("deeply nested rollup index needs Python");
+      if (depth > 50) rejectInput("deeply nested rollup index needs Python");
       digitRun = 0;
     } else if (ch === "]" || ch === "}") {
       depth = Math.max(0, depth - 1);
       digitRun = 0;
     } else if (ch >= "0" && ch <= "9") {
       digitRun += 1;
-      if (digitRun > 15) deferNow("large integer in rollup index needs Python");
+      if (digitRun > 15) rejectInput("large integer in rollup index needs Python");
     } else {
       digitRun = 0;
       if (ascii.startsWith("NaN", i) || ascii.startsWith("Infinity", i))
-        deferNow("non-standard JSON constant in rollup index needs Python");
+        rejectInput("non-standard JSON constant in rollup index needs Python");
     }
   }
 }
@@ -76,10 +78,10 @@ function readRollupSegment(fd: number): string {
   try {
     text = UTF8_STRICT.decode(bytes);
   } catch {
-    deferNow("the ledger is not UTF-8");
+    rejectInput("the ledger is not UTF-8");
   }
   for (let at = text.indexOf("\r"); at >= 0; at = text.indexOf("\r", at + 2)) {
-    if (text[at + 1] !== "\n") deferNow("ledger has carriage returns");
+    if (text[at + 1] !== "\n") rejectInput("ledger has carriage returns");
   }
   return text;
 }
@@ -131,7 +133,7 @@ function rollupSegments(ledger: string): string[] | undefined {
     throw new LedgerReadError("unsupported ledger rollup index");
   const record = parsed as Record<string, unknown>;
   // Python evaluates `True == 1`; defer on non-integer `version` or `sources` value types if exotic.
-  if (typeof record.version === "boolean") deferNow("rollup index version needs Python");
+  if (typeof record.version === "boolean") rejectInput("rollup index version needs Python");
   if (
     record.version !== 1 ||
     typeof record.through !== "string" ||
@@ -171,12 +173,12 @@ function recordedReport(ledger: string, repo: string, event: string): boolean {
       return found;
     }
     const fail = (kind: string, message: string): never => {
-      if (kind === "defer") deferNow(message);
+      if (kind === "defer") rejectInput(message);
       throw new LedgerReadError(message);
     };
     for (const file of [...segments, ledger]) {
       const info = lstatSync(file, { throwIfNoEntry: false });
-      if (info?.isSymbolicLink() === true) deferNow("symlink ledger segment needs Python");
+      if (info?.isSymbolicLink() === true) rejectInput("symlink ledger segment needs Python");
       const opened = openSegment(file, fail);
       if (opened === undefined) {
         if (file === ledger) continue;
@@ -205,36 +207,37 @@ function recordedReport(ledger: string, repo: string, event: string): boolean {
 
 /**
  * Preflight `<ledger>.reports.lock` without taking a POSIX `flock`: symlinks, directories,
- * non-regular files and unwritable files defer before any write. Returns true when absent.
+ * non-regular files and unwritable files are refused before any write. Returns true when absent.
  */
 function checkReportsLock(lock: string): boolean {
   const info = lstatSync(lock, { throwIfNoEntry: false });
   if (info === undefined) return true;
-  if (!info.isFile()) return deferNow("the report lock needs Python");
+  if (!info.isFile()) return rejectInput("the report lock needs Python");
   let fd = -1;
   let plain = false;
   try {
     fd = openSync(lock, LOCK_OPEN);
     plain = fstatSync(fd).isFile();
   } catch {
-    // ELOOP, EISDIR, EACCES, EROFS, ...: defer before any write.
+    // ELOOP, EISDIR, EACCES, EROFS: leave the lock untouched.
   }
   if (fd >= 0) closeSync(fd);
-  if (!plain) deferNow("the report lock needs Python");
+  if (!plain) rejectInput("the report lock needs Python");
   return false;
 }
 
 function ensureReportsLock(lock: string): void {
   let fd = -1;
   try {
-    markWrite(lock);
-    fd = openSync(lock, LOCK_CREATE, 0o666);
+    markAtomicWrite(lock, () => {
+      fd = openSync(lock, LOCK_CREATE, 0o666);
+    });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "EEXIST") {
       checkReportsLock(lock);
       return;
     }
-    deferNow("the report lock needs Python");
+    rejectInput("the report lock needs Python");
   }
   if (fd >= 0) closeSync(fd);
 }
@@ -256,13 +259,14 @@ export type ReportWrite = {
  */
 export function recordReport(input: ReportWrite): boolean {
   const { ledger, repo, event, kind, silent, rotateAt, caller, skillVersion } = input;
-  const host = readExistingHostIdValue(caller);
+  const host = prepareHostId(caller);
   const lock = `${ledger}.reports.lock`;
   const missingLock = checkReportsLock(lock);
+  deferOnUnsafeLock(ledger + LEDGER_LOCK);
   appendPreflight(ledger);
   const guard = (): void => {
     if (needsRotation(ledger, rotateAt) && rollupSegments(ledger) !== undefined)
-      deferNow("rotated ledger needs rotation in Python");
+      deferFeature("rotated ledger needs rotation in Python");
   };
   // Fast path for already-recorded events: avoid creating `.write.lock.sqlite` when Python
   // only reads the ledger and holds `.reports.lock`.
@@ -271,9 +275,9 @@ export function recordReport(input: ReportWrite): boolean {
     return true;
   }
   guard();
-  if (caller.TZ !== process.env.TZ) deferNow("TZ differs from process TZ");
+  if (caller.TZ !== process.env.TZ) rejectInput("TZ differs from process TZ");
   if (caller.TZ !== undefined && caller.TZ !== "" && caller.TZ !== "UTC" && caller.TZ !== "Etc/UTC")
-    deferNow("the time zone needs Python");
+    rejectInput("the time zone needs Python");
   const version = requireReportVersion(skillVersion);
   let seen = false;
   try {
@@ -283,21 +287,24 @@ export function recordReport(input: ReportWrite): boolean {
       () => {
         // Re-read host-id from disk inside the lock before the duplicate branch; never recreate via flock.
         const currentHost =
-          (caller.AO_HOST_ID ?? "") !== "" ? host : readExistingHostIdValue(caller);
+          host.value === undefined || (caller.AO_HOST_ID ?? "") !== ""
+            ? host.value
+            : readExistingHostIdValue(caller);
         seen = recordedReport(ledger, repo, event);
         if (seen) {
           if (missingLock) ensureReportsLock(lock);
           return undefined;
         }
         if (missingLock) ensureReportsLock(lock);
-        return formatReportRow({
-          repo,
-          event,
-          kind,
-          silent,
-          host: currentHost,
-          skillVersion: version,
-        });
+        return () =>
+          formatReportRow({
+            repo,
+            event,
+            kind,
+            silent,
+            host: currentHost ?? host.ensure(),
+            skillVersion: version,
+          });
       },
       guard,
       rotateAt,

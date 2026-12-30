@@ -11,12 +11,14 @@ import {
   appendLocked,
   appendPreflight,
   hostLine,
+  LEDGER_LOCK,
   prepareHostId,
 } from "../commands/ledger/store.ts";
+import { deferOnUnsafeLock } from "../commands/shared/lock-db.ts";
 import type { YamlMap } from "../core/yaml.ts";
 import type { Pointer } from "../receipt-archive.ts";
 import type { IntakeResult } from "../receipt.ts";
-import { deferNow } from "./types.ts";
+import { rejectInput } from "./report-refusal.ts";
 
 const BLOCKED_ACTIVE = new Set(["select", "dispatch", "dispatch-check", "complete"]);
 
@@ -136,11 +138,11 @@ function checkReceiptsDir(path: string): void {
   try {
     info = lstatSync(path, { throwIfNoEntry: false });
   } catch {
-    deferNow("receipt directory cannot be examined");
+    rejectInput("receipt directory cannot be examined");
   }
   if (!info) return;
   if (!info.isDirectory() || (info.mode & 0o777) !== 0o700)
-    deferNow("receipt directory is not a private directory");
+    rejectInput("receipt directory is not a private directory");
 }
 
 export type CommittedReceipt = { result: IntakeResult; summary: string };
@@ -155,6 +157,7 @@ export function commitReceipt(
   seal: { key: string; version: string },
 ): CommittedReceipt {
   checkReceiptsDir(`${target.ledger}.receipts`);
+  deferOnUnsafeLock(target.real + LEDGER_LOCK);
   appendPreflight(target.real);
   prepareHostId(vars);
   let committed: CommittedReceipt | undefined;
@@ -172,6 +175,6 @@ export function commitReceipt(
     target.check,
     target.rotateAt,
   );
-  if (committed === undefined) deferNow("receipt intake did not complete");
+  if (committed === undefined) rejectInput("receipt intake did not complete");
   return committed;
 }

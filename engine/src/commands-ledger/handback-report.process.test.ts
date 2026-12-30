@@ -15,6 +15,7 @@ import test from "node:test";
 
 import { runLedgerMutation } from "../commands/ledger/entry.ts";
 import { runLedgerCommand } from "./entry.ts";
+import { assertNativeRefusal } from "./report-refusal-harness.test.ts";
 
 // Differential parity for `handback --report`: each handled case must print what the real orch.py
 // prints for the same files, and write nothing.
@@ -140,7 +141,7 @@ for (const [name, caller, outer, status] of [
   });
 }
 
-await test("Git runs from the checkout root, relative Git selectors defer", () => {
+await test("Git runs from the checkout root, relative Git selectors are refused", () => {
   const box = sandbox("");
   try {
     const sub = join(box.work, "sub");
@@ -172,14 +173,14 @@ await test("Git runs from the checkout root, relative Git selectors defer", () =
       env: box.env,
     });
     const relative = run({ GIT_DIR: "../.git", GIT_WORK_TREE: ".." });
-    assert.equal(relative.actual.status, "defer", JSON.stringify(relative.actual));
+    assertNativeRefusal(relative.actual);
     assert.ok(relative.expected.stdout.includes("handback: incomplete |"));
   } finally {
     rmSync(box.dir, { recursive: true, force: true });
   }
 });
 
-await test("a path with .. is Python's to open", () => {
+await test("parent path segments are refused before following links", () => {
   const box = sandbox("STATUS: DONE\n");
   try {
     mkdirSync(join(box.dir, "other", "child"), { recursive: true });
@@ -200,13 +201,13 @@ await test("a path with .. is Python's to open", () => {
       ["missing/../r.md", 1, "a readable report"],
     ] as const) {
       const { actual, expected } = run(report);
-      assert.equal(actual.status, "defer", JSON.stringify(actual));
+      assertNativeRefusal(actual);
       assert.equal(expected.status, code);
       assert.ok(expected.stdout.includes(output), expected.stdout);
     }
     // Lexically absent, but Python finds this sidecar through the link.
     const sidecar = run("r.md", "--receipt", "linked/../only.md");
-    assert.equal(sidecar.actual.status, "defer", JSON.stringify(sidecar.actual));
+    assertNativeRefusal(sidecar.actual);
     assert.ok(!sidecar.expected.stdout.includes("supply a readable JSON file"));
     // Python drops a trailing slash and `.`, as the port does.
     for (const report of ["r.md/", "./r.md"]) {
@@ -350,7 +351,7 @@ await test("underscore args stay unquoted and all 128 ASCII chars match shlex.qu
         const call = ["--ref", "task-1", "--report", "no-such.md", "--run-id", value];
         const res = runLedgerCommand("handback", call, emptyBox.paths);
         if (code < 32 || code === 127) {
-          assert.equal(res.status, "defer", `control char ${code}`);
+          assertNativeRefusal(res, `control char ${code}`);
           continue;
         }
         assert.equal(res.status, "handled", `ascii char ${code}`);
@@ -364,7 +365,7 @@ await test("underscore args stay unquoted and all 128 ASCII chars match shlex.qu
         ["--ref", "task-1", "--report", "no-such.md", "--run-id", "aéb"],
         emptyBox.paths,
       );
-      assert.equal(nonAscii.status, "defer");
+      assertNativeRefusal(nonAscii);
     } finally {
       rmSync(emptyBox.dir, { recursive: true, force: true });
     }
@@ -401,21 +402,21 @@ await test("missing report action uses Python repr for quotes and backslashes", 
     }
     for (const report of ["bad\x01.md", "café.md"]) {
       const res = runLedgerCommand("handback", ["--ref", "task-1", "--report", report], box.paths);
-      assert.equal(res.status, "defer", JSON.stringify(report));
+      assertNativeRefusal(res, JSON.stringify(report));
     }
   } finally {
     rmSync(box.dir, { recursive: true, force: true });
   }
 });
 
-const deferred: Array<[string, string | Buffer, string[], string?, string?]> = [
+const reports: Array<[string, string | Buffer, string[], string?, string?]> = [
   ["no status line with --expect-pr", "text\n", ["--expect-pr"]],
   ["blocked", "STATUS: BLOCKED\n", []],
   ["incomplete", "STATUS: INCOMPLETE\n", []],
   ["receipt block", "STATUS: DONE\n```orch-receipt\n{}\n```\n", []],
   ["present sidecar", "STATUS: DONE\n", ["--receipt", "r.md"]],
   ["not UTF-8", Buffer.from([0x53, 0xff]), []],
-  ["huge", `STATUS: DONE\n${"x".repeat(300_000)}`, []],
+  ["huge", `STATUS: DONE\n${"x".repeat(16 * 1024 * 1024)}`, []],
   ["non-ASCII url", "STATUS: DONE\nhttps://github.com/ñ/proj/pull/3\n", []],
   ["invalid assets.yaml", "STATUS: DONE\n", [], "- id: codex\n"],
   ["JSON adapter object", JSON.stringify({ result: `STATUS: DONE\n${delivery}` }), []],
@@ -428,13 +429,36 @@ const deferred: Array<[string, string | Buffer, string[], string?, string?]> = [
   ["double BOM", "\uFEFF\uFEFFSTATUS: DONE\n", []],
   ["double BOM CRLF", "\uFEFF\uFEFFSTATUS: DONE\r\n", []],
 ];
-for (const [name, report, flags, assets] of deferred) {
-  await test(`defers: ${name}`, () => {
+for (const [name, report, flags, assets] of reports) {
+  await test(`classifies or refuses: ${name}`, () => {
     const box = sandbox(report, assets === undefined ? undefined : { assets });
     try {
       const args = ["--ref", "task-1", "--report", "r.md", ...flags];
       const result = runLedgerCommand("handback", args, box.paths);
-      assert.equal(result.status, "defer");
+      if (
+        [
+          "no status line with --expect-pr",
+          "blocked",
+          "incomplete",
+          "receipt block",
+          "present sidecar",
+        ].includes(name)
+      )
+        assert.equal(result.status, "defer");
+      else if (["not UTF-8", "huge", "non-ASCII url", "invalid assets.yaml"].includes(name))
+        assertNativeRefusal(result);
+      else {
+        const expected = spawnSync("python3", ["-I", orch, "handback", ...args], {
+          cwd: box.work,
+          env: box.env,
+          encoding: "utf8",
+        });
+        assert.equal(result.status, "handled", JSON.stringify(result));
+        assert.deepEqual(
+          [result.exitCode, result.stdout, result.stderr],
+          [expected.status, expected.stdout, expected.stderr],
+        );
+      }
     } finally {
       rmSync(box.dir, { recursive: true, force: true });
     }
@@ -518,7 +542,7 @@ await test("F2: previewCheck deferrals leave report, sidecar, and ledger untouch
       ...missingBlock.paths,
       skillVersion: "0.0.0",
     });
-    assert.equal(result.status, "defer");
+    assertNativeRefusal(result);
     assert.deepEqual(readdirSync(missingBlock.home), ["assets.yaml"]);
   } finally {
     rmSync(missingBlock.dir, { recursive: true, force: true });
@@ -539,7 +563,7 @@ await test("F2: previewCheck deferrals leave report, sidecar, and ledger untouch
   }
 });
 
-await test("F2: corrupt SQLite lock defers with zero writes and keeps the lock file", () => {
+await test("F2: corrupt SQLite lock is refused with zero writes and keeps the lock file", () => {
   const reportText = `STATUS: BLOCKED\n\n\`\`\`orch-receipt\n${VALID_BLOCKED_RECEIPT}\n\`\`\`\n`;
   const box = sandbox(reportText, { assets: REAL_ASSETS });
   try {
@@ -547,7 +571,7 @@ await test("F2: corrupt SQLite lock defers with zero writes and keeps the lock f
     writeFileSync(lock, "not a sqlite database", { mode: 0o600 });
     const args = ["--ref", "task-1", "--report", "r.md"];
     const result = runLedgerMutation("handback", args, { ...box.paths, skillVersion: "0.0.0" });
-    assert.equal(result.status, "defer");
+    assertNativeRefusal(result);
     assert.deepEqual(readdirSync(box.home).sort(), [
       "assets.yaml",
       "ledger.jsonl.write.lock.sqlite",
@@ -617,14 +641,14 @@ await test("F4: handback.auto_classify: false defers cleanly with zero writes", 
   }
 });
 
-await test("HB2: --receipt with a regular file at ledger.jsonl.receipts defers without write lock", () => {
+await test("HB2: --receipt with a regular file at ledger.jsonl.receipts is refused without write lock", () => {
   const box = sandbox("STATUS: BLOCKED\n", { assets: REAL_ASSETS });
   try {
     writeFileSync(join(box.work, "sidecar.json"), VALID_BLOCKED_RECEIPT);
     writeFileSync(join(box.home, "ledger.jsonl.receipts"), "not a directory", { mode: 0o600 });
     const args = ["--ref", "task-1", "--report", "r.md", "--receipt", "sidecar.json"];
     const result = runLedgerMutation("handback", args, { ...box.paths, skillVersion: "0.0.0" });
-    assert.equal(result.status, "defer");
+    assertNativeRefusal(result);
     assert.deepEqual(readdirSync(box.home).sort(), ["assets.yaml", "ledger.jsonl.receipts"]);
   } finally {
     rmSync(box.dir, { recursive: true, force: true });

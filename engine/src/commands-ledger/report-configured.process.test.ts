@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -9,13 +17,13 @@ import { runLedgerMutation } from "../commands/ledger/entry.ts";
 import {
   c,
   checkCli,
-  d,
   orch,
   runCases,
   skillVersion,
   type Box,
 } from "../commands/ledger/harness.process.test.ts";
 import { pythonRegex } from "../parity/regex.ts";
+import { assertNativeRefusal } from "./report-refusal-harness.test.ts";
 
 const IDEM_KEY = pythonRegex(String.raw`^[0-9a-f]{32}\Z`);
 const recorded = '{"event":"report","repo":"orchard","ref":"ev-1"}\n';
@@ -87,6 +95,14 @@ await runCases([
   named,
   missingLock,
   c(
+    "a report uses the supplied conversation language when policy is silent",
+    [report("ev-2", "ack", "--conversation-language", "es")],
+    {
+      ...configured,
+      home: { ...configured.home, "assets.yaml": "preferences: {report_acks: true}\n" },
+    },
+  ),
+  c(
     "a configured duplicate answers when an orphan rollup file has no index",
     [report("ev-1", "ack")],
     {
@@ -94,10 +110,6 @@ await runCases([
       home: { ...configured.home, "ledger.jsonl.rollup-0000000000000001": "" },
     },
   ),
-  d("a configured duplicate defers if its ledger has a torn row", [report("ev-1", "ack")], {
-    ...configured,
-    home: { ...configured.home, "ledger.jsonl": '{"event":\n' + recorded },
-  }),
 ]);
 
 for (const spec of [archived, named, missingLock]) await checkCli(spec);
@@ -177,3 +189,42 @@ for (const [label, args] of [
     }
   });
 }
+
+await test("ledger commands refuse unsafe inputs without Python or filesystem writes", () => {
+  const box = makeConfiguredBox();
+  try {
+    const broken = '{"event":"handback-receipt","ref":"item-1",\n';
+    writeFileSync(box.ledger, broken);
+    writeFileSync(join(box.work, "bad.jsonl"), Buffer.from([0xff, 0xfe, 0x0a]));
+    const env = { ...box.env, AO_ALLOW_PYTHON: "0" };
+    const inputs = { cwd: box.work, env, assetsPath: box.env.AGENT_ORCHESTRATION_ASSETS ?? "" };
+    const snapshot = () =>
+      readdirSync(box.home, { recursive: true, encoding: "utf8" }).sort((a, b) =>
+        a.localeCompare(b),
+      );
+    const before = snapshot();
+    const native = join(new URL(".", import.meta.url).pathname, "../native.ts");
+    for (const [command, args, diagnostic] of [
+      ["report", report("ev-1", "ack").slice(1), pythonRegex("ledger")],
+      ["handback", ["--ref", "item-1", "--query", "summary"], pythonRegex("ledger|JSON")],
+      ["digest", ["--from", "codex", "--input", "bad.jsonl"], pythonRegex("invalid utf-8")],
+      ["ledger-check", ["--ledger", box.ledger], pythonRegex("ledger")],
+    ] as const) {
+      const actual = runLedgerMutation(command, args, { ...inputs, skillVersion });
+      const output = assertNativeRefusal(actual, command);
+      assert.match(output, diagnostic);
+      const cli = spawnSync(process.execPath, [native, command, ...args], {
+        cwd: box.work,
+        env,
+        encoding: "utf8",
+        timeout: 10_000,
+      });
+      assert.equal(cli.status, 1, cli.stdout + cli.stderr);
+      assert.equal(cli.stdout + cli.stderr, output);
+      assert.deepEqual(snapshot(), before);
+      assert.equal(readFileSync(box.ledger, "utf8"), broken);
+    }
+  } finally {
+    rmSync(box.base, { recursive: true, force: true });
+  }
+});

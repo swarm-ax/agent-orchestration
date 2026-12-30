@@ -17,6 +17,7 @@ import test from "node:test";
 import { runLedgerMutation } from "../commands/ledger/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { runLedgerCommand } from "./entry.ts";
+import { assertNativeRefusal } from "./report-refusal-harness.test.ts";
 
 const IDEM_KEY = pythonRegex(String.raw`^[0-9a-f]{32}\Z`);
 
@@ -116,11 +117,11 @@ function normalizeRow(row: Record<string, unknown>): Record<string, unknown> {
   return rest;
 }
 
-/** The port defers and the ledger keeps its bytes, timestamps included. */
-function defers(box: Box, event: string, kind: string, caller?: Record<string, string>): void {
+/** The port refuses and the ledger keeps its bytes, timestamps included. */
+function refuses(box: Box, event: string, kind: string, caller?: Record<string, string>): void {
   const before = bytes(box);
   const actual = port(box, event, kind, caller);
-  assert.equal(actual.status, "defer", JSON.stringify(actual));
+  assertNativeRefusal(actual);
   assert.equal(bytes(box), before);
 }
 
@@ -224,37 +225,37 @@ await test("the caller's Git decides the repository", () => {
     assert.ok((bytes(box) ?? "").includes('"repo":"caller"'));
     answers(box, "e1", "update", CALLER);
   });
-  // Recorded under the process's repository only: a new event for the caller (defer on TZ mismatch).
+  // Recorded under the process's repository only: a new event for the caller (refuse on TZ mismatch).
   inSandbox((box) => {
     python(box, "e1", "update");
-    defers(box, "e1", "update", CALLER);
+    refuses(box, "e1", "update", CALLER);
   });
 });
 
 await test("no row is stamped with a host or clock of the engine's", () => {
-  inSandbox((box) => defers(box, "e2", "update", CALLER));
+  inSandbox((box) => refuses(box, "e2", "update", CALLER));
   inSandbox((box) => {
     python(box, "e1", "ack", { TZ: "XST5:30" });
     assert.ok((bytes(box) ?? "").includes('-05:30","repo"'), bytes(box) ?? "");
     answers(box, "e1", "ack", { TZ: "XST5:30" });
-    defers(box, "e2", "ack", { TZ: "XST5:30" });
+    refuses(box, "e2", "ack", { TZ: "XST5:30" });
   });
 });
 
-await test("a subdirectory answers for its checkout, relative Git selectors defer", () => {
+await test("a subdirectory answers for its checkout, relative Git selectors are refused", () => {
   inSandbox((box) => {
     python(box, "e1", "update");
     const sub = { ...box, work: join(box.work, "sub") };
     mkdirSync(sub.work);
     answers(sub, "e1", "update");
     const selectors = { GIT_DIR: "../.git", GIT_WORK_TREE: ".." };
-    defers(sub, "e1", "update", selectors);
+    refuses(sub, "e1", "update", selectors);
     // Python resolves another repository from the root: the event is new there.
     assert.ok(python(sub, "e1", "update", selectors).stdout.includes("report once"));
   });
 });
 
-await test("a report lock that is a directory, symlink, or unwritable defers with zero writes", () => {
+await test("a report lock that is a directory, symlink, or unwritable is refused with zero writes", () => {
   const replace: Array<{
     name: string;
     put: (lock: string) => void;
@@ -278,7 +279,7 @@ await test("a report lock that is a directory, symlink, or unwritable defers wit
       rmSync(lock);
       put(lock);
       try {
-        defers(box, "e2", "update");
+        refuses(box, "e2", "update");
         if (name !== "directory") return;
         const refused = spawnSync(
           "python3",
@@ -305,8 +306,8 @@ const deferred: Array<[string, string, string, Record<string, string>]> = [
   ["torn last row", "e1", `${RECORDED}{"eve`, {}],
 ];
 for (const [name, event, ledger, files] of deferred) {
-  await test(`defers without writing: ${name}`, () => {
-    inSandbox((box) => defers(box, event, "ack"), ledger, files);
+  await test(`refuses without writing: ${name}`, () => {
+    inSandbox((box) => refuses(box, event, "ack"), ledger, files);
   });
 }
 
@@ -326,15 +327,15 @@ await test("repository policy without assets answers natively like Python", () =
   );
 });
 
-await test("defers when the caller's environment is not given", () => {
+await test("refuses when the caller's environment is not given", () => {
   inSandbox((box) => {
     const paths = { cwd: box.work, assetsPath: box.env.AGENT_ORCHESTRATION_ASSETS ?? "" };
     const actual = runLedgerCommand("report", ["--event", "e1", "--kind", "ack"], paths);
-    assert.equal(actual.status, "defer", JSON.stringify(actual));
+    assertNativeRefusal(actual);
   }, RECORDED);
 });
 
-await test("defers with zero writes when AO_HOST_ID is unset and host-id is absent", () => {
+await test("initializes a host ID on the first reporting event", () => {
   inSandbox((box) => {
     const state = join(box.dir, "state");
     mkdirSync(state);
@@ -350,22 +351,15 @@ await test("defers with zero writes when AO_HOST_ID is unset and host-id is abse
       env,
       skillVersion: "0.0.0",
     });
-    assert.equal(actual.status, "defer", JSON.stringify(actual));
-    assert.equal(actual.reason, "host id needs Python");
-    const hostDir = join(state, "agent-orchestration");
-    for (const target of [
-      join(hostDir, "host-id"),
-      join(hostDir, "host-id.lock"),
-      `${box.ledger}.write.lock.sqlite`,
-      `${box.ledger}.reports.lock`,
-      box.ledger,
-    ]) {
-      assert.equal(existsSync(target), false, `expected absent: ${target}`);
-    }
+    assert.equal(actual.status, "handled", JSON.stringify(actual));
+    assert.equal(actual.exitCode, 0);
+    const host = readFileSync(join(state, "agent-orchestration", "host-id"), "utf8").trim();
+    assert.match(host, IDEM_KEY);
+    assert.equal(lastRow(box).host_id, host);
   });
 });
 
-await test("R2: duplicate with AO_HOST_ID unset and host-id absent defers with zero locks created", () => {
+await test("R2: duplicate with no host ID answers without creating one or taking the writers lock", () => {
   inSandbox((box) => {
     const state = join(box.dir, "state");
     mkdirSync(state);
@@ -382,18 +376,19 @@ await test("R2: duplicate with AO_HOST_ID unset and host-id absent defers with z
       env,
       skillVersion: "0.0.0",
     });
-    assert.equal(actual.status, "defer", JSON.stringify(actual));
-    assert.equal(actual.reason, "host id needs Python");
+    assert.equal(actual.status, "handled", JSON.stringify(actual));
+    assert.equal(actual.exitCode, 0);
+
     assert.equal(bytes(box), before);
     const hostDir = join(state, "agent-orchestration");
     for (const target of [
       join(hostDir, "host-id"),
       join(hostDir, "host-id.lock"),
       `${box.ledger}.write.lock.sqlite`,
-      `${box.ledger}.reports.lock`,
     ]) {
       assert.equal(existsSync(target), false, `expected absent: ${target}`);
     }
+    assert.equal(existsSync(`${box.ledger}.reports.lock`), true);
   }, RECORDED);
 });
 
@@ -413,7 +408,7 @@ conn.execute("COMMIT")
 conn.close()
 `;
 
-await test("R2: host-id removed while waiting for SQLite write lock defers without recreating it", async () => {
+await test("R2: host-id removed while waiting for SQLite write lock is refused without recreating it", async () => {
   const box = sandbox();
   try {
     const state = join(box.dir, "state");
@@ -506,8 +501,8 @@ process.stdout.write(JSON.stringify(runLedgerMutation("report", process.argv.sli
     assert.equal(await tsDone, 0, tsErr);
     const jsonOut = tsOut.replace("PRE_LOCK\n", "");
     const actual = JSON.parse(jsonOut) as Run;
-    assert.equal(actual.status, "defer", jsonOut);
-    assert.equal(actual.reason, "host id needs Python");
+    assertNativeRefusal(actual, jsonOut);
+
     assert.equal(existsSync(hostIdFile), false, "must not recreate host-id");
     assert.equal(existsSync(`${hostIdFile}.lock`), false, "must not create host-id.lock");
     assert.equal(existsSync(`${box.ledger}.reports.lock`), false, "must not create .reports.lock");
@@ -517,7 +512,7 @@ process.stdout.write(JSON.stringify(runLedgerMutation("report", process.argv.sli
   }
 });
 
-await test("R3: harness overlay with report_acks and owner_language defers cleanly matching Python", () => {
+await test("R3: harness overlay with report_acks and owner_language matches Python", () => {
   const overlay = [
     "harnesses:",
     "  t3:",
@@ -530,11 +525,13 @@ await test("R3: harness overlay with report_acks and owner_language defers clean
   inSandbox((box) => {
     writeFileSync(box.env.AGENT_ORCHESTRATION_ASSETS ?? "", overlay);
     const actual = port(box, "e-ov", "ack", harnessEnv);
-    assert.equal(actual.status, "defer", JSON.stringify(actual));
-    assert.equal(actual.reason, "harness overlays");
-    assert.equal(bytes(box), null);
-    assert.equal(existsSync(`${box.ledger}.reports.lock`), false);
-    assert.equal(existsSync(`${box.ledger}.write.lock.sqlite`), false);
+    assert.equal(actual.status, "handled", JSON.stringify(actual));
+    assert.equal(actual.exitCode, 0);
+    assert.equal(actual.stdout, "action: report once in es\n");
+    assert.equal(lastRow(box).silent, false);
+  });
+  inSandbox((box) => {
+    writeFileSync(box.env.AGENT_ORCHESTRATION_ASSETS ?? "", overlay);
     const expected = python(box, "e-ov", "ack", harnessEnv);
     assert.equal(expected.stdout.trim(), "action: report once in es");
     assert.equal(lastRow(box).silent, false);

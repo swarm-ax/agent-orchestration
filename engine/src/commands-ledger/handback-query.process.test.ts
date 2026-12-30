@@ -1,7 +1,7 @@
 import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { c, d, runCases, type Box } from "../commands/ledger/harness.process.test.ts";
+import { c, runCases, type Box } from "../commands/ledger/harness.process.test.ts";
 import { storeReport } from "../receipt-archive.ts";
 
 const query = (ref: string, mode = "summary", ...flags: string[]): string[] => [
@@ -86,11 +86,7 @@ await runCases([
       for (const name of readdirSync(archive)) unlinkSync(join(archive, name));
     },
   }),
-  d("handback defers when Python may use the ledger projection", [query("item-1")], {
-    ...configured,
-    env: (box) => ({ ...configured.env(box), AO_LEDGER_INDEX: "1", AO_ENGINE: "ts" }),
-  }),
-  d("handback defers a T3 receipt budget overlay", [query("item-1")], {
+  c("handback applies a T3 receipt budget overlay", [query("item-1")], {
     ...configured,
     home: {
       "assets.yaml": [
@@ -103,7 +99,7 @@ await runCases([
     },
     env: (box) => ({ ...configured.env(box), T3CODE_THREAD_ID: "t-1" }),
   }),
-  d("handback defers an archived pointer with a different field order", [query("item-1")], {
+  c("handback reads an archived pointer with a different field order", [query("item-1")], {
     ...configured,
     setup: (box) => {
       receipts(box);

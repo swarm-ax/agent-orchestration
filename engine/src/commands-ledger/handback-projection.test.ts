@@ -14,7 +14,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { Deferral } from "../commands/shared/result.ts";
 import { boot } from "../index-store/boot.ts";
 import { buildInProcessGeneration } from "../index-store/in-process.ts";
 import { handbackReceiptLines } from "./handback-projection.ts";
@@ -90,18 +89,18 @@ void test("HB1: AO_LEDGER_INDEX=1 with valid cache dir and no current pointer cr
   const dir = cacheDir(cacheRoot, ledger);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
 
-  assert.throws(
-    () =>
-      handbackReceiptLines(ledger, "item-7", true, {
-        XDG_CACHE_HOME: cacheRoot,
-        AO_LEDGER_INDEX: "1",
-      }),
-    Deferral,
-  );
+  const rows = [
+    ...handbackReceiptLines(ledger, "item-7", true, {
+      XDG_CACHE_HOME: cacheRoot,
+      AO_LEDGER_INDEX: "1",
+    }),
+  ];
+  assert.equal(rows.length, 1);
+  assert.ok((rows[0] ?? "").includes('"ref":"item-7"'));
   assert.deepEqual(readdirSync(root).sort(), ["cache", "ledger.jsonl"]);
 });
 
-void test("HB1: querying a stale generation defers without mutating its SQLite file", (t) => {
+void test("HB1: querying a stale generation scans the ledger without mutating its SQLite file", (t) => {
   const identity = boot();
   if (identity === null) return;
   const root = mkdtempSync(join(tmpdir(), "hb2-stale-"));
@@ -142,14 +141,14 @@ void test("HB1: querying a stale generation defers without mutating its SQLite f
   const appended = JSON.stringify({ event: "handback-receipt", ref: "item-8", repo: "orchard" });
   appendFileSync(ledger, `${appended}\n`);
 
-  assert.throws(
-    () =>
-      handbackReceiptLines(ledger, "item-7", true, {
-        XDG_CACHE_HOME: cacheRoot,
-        AO_LEDGER_INDEX: "1",
-      }),
-    Deferral,
-  );
+  const rows = [
+    ...handbackReceiptLines(ledger, "item-7", true, {
+      XDG_CACHE_HOME: cacheRoot,
+      AO_LEDGER_INDEX: "1",
+    }),
+  ];
+  assert.equal(rows.length, 1);
+  assert.ok((rows[0] ?? "").includes('"ref":"item-7"'));
   assert.deepEqual(readFileSync(dbPath), before);
 });
 

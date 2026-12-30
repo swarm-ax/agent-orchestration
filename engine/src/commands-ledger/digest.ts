@@ -18,13 +18,14 @@ import { readRegularFile } from "../regular-file.ts";
 import { parseFlags, text, type Spec } from "./argv.ts";
 import { dumpsReceiptAscii, recoverReceipt } from "./digest-receipt.ts";
 import {
-  deferNow,
-  guarded,
+  answerLedger,
+  defer as deferFeature,
+  rejectInput,
   handled,
   refuse,
   type LedgerCommandResult,
   type LedgerEnv,
-} from "./types.ts";
+} from "./report-refusal.ts";
 
 const DIGEST: Spec = {
   command: "digest",
@@ -70,13 +71,13 @@ type CodexScan = {
 };
 
 function expandSourcePath(path: string, env: LedgerEnv): string {
-  if (path.split("/").includes("..")) deferNow("parent path segment needs Python");
+  if (path.split("/").includes("..")) rejectInput("parent path segment needs Python");
   if (path === "~" || path.startsWith("~/")) {
     const home = env.env?.HOME;
-    if (typeof home !== "string" || home === "") deferNow("HOME unset for tilde path");
+    if (typeof home !== "string" || home === "") rejectInput("HOME unset for tilde path");
     return path === "~" ? home : resolve(home, path.slice(2));
   }
-  if (path.startsWith("~")) deferNow("named-user tilde path needs Python");
+  if (path.startsWith("~")) rejectInput("named-user tilde path needs Python");
   return resolve(env.cwd, path);
 }
 
@@ -86,16 +87,16 @@ function inspectRegularFile(full: string): "missing" | "file" {
     info = lstatSync(full);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return "missing";
-    return deferNow("source present, unreadable or defaulted");
+    return rejectInput("source present, unreadable or defaulted");
   }
   if (info.isSymbolicLink()) {
     try {
       info = statSync(full);
     } catch {
-      return deferNow("source present, unreadable or defaulted");
+      return rejectInput("source present, unreadable or defaulted");
     }
   }
-  if (!info.isFile()) deferNow("source present, unreadable or defaulted");
+  if (!info.isFile()) rejectInput("source present, unreadable or defaulted");
   return "file";
 }
 
@@ -136,14 +137,14 @@ function readCodex(full: string): string | undefined {
   try {
     size = statSync(full).size;
   } catch {
-    return deferNow("source unreadable");
+    return rejectInput("source unreadable");
   }
-  if (size > MAX_ROLLOUT_BYTES) deferNow("source too large for sync digest");
+  if (size > MAX_ROLLOUT_BYTES) rejectInput("source too large for sync digest");
   let decoded: string;
   try {
     decoded = strictUtf8.decode(readRegularFile(full));
   } catch {
-    return deferNow("source unreadable or invalid utf-8");
+    return rejectInput("source unreadable or invalid utf-8");
   }
   const scan: CodexScan = { turn: undefined, candidate: undefined, final: undefined };
   for (const line of decoded.split(lineSplit)) scanCodexLine(scan, line);
@@ -158,7 +159,7 @@ function readT3(realPath: string, run: string): string | undefined {
       readOnly: true,
     });
   } catch {
-    return deferNow("SQLite immutable open failed");
+    return rejectInput("SQLite immutable open failed");
   }
   try {
     const row = db.prepare(T3_TERMINAL_SQL).get(run);
@@ -189,7 +190,7 @@ function isWalDatabase(full: string): boolean {
  * read-only state database to extract the terminal receipt (matching `receipt-digest.ts`).
  */
 export function runDigest(argv: readonly string[], env: LedgerEnv): LedgerCommandResult {
-  return guarded(() => {
+  return answerLedger("digest", argv, () => {
     const flags = parseFlags(DIGEST, argv);
     const input = text(flags, "--input");
     const run = text(flags, "--run-id");
@@ -224,6 +225,6 @@ function readT3Safe(full: string, run: string): string | undefined {
   } catch {
     return undefined;
   }
-  if (wal) deferNow("WAL database needs Python");
+  if (wal) deferFeature("WAL database needs Python");
   return readT3(realPath, run);
 }

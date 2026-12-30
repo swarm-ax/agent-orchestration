@@ -5,13 +5,13 @@ import { refIdentity } from "../commands/ledger/attempt.ts";
 import { localStamp } from "../commands/ledger/clock.ts";
 import { rowLine } from "../commands/ledger/note.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { deferNow } from "./types.ts";
+import { rejectInput } from "./report-refusal.ts";
 
 const VERSION = pythonRegex(String.raw`^(?:[0-9]+\.[0-9]+\.[0-9]+|unknown)\Z`);
 
 export function requireReportVersion(skillVersion: string | undefined): string {
   if (skillVersion === undefined || !VERSION.test(skillVersion))
-    return deferNow("skill version needs Python");
+    return rejectInput("skill version needs Python");
   return skillVersion;
 }
 
