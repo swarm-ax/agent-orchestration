@@ -1,36 +1,37 @@
-import { resolve } from "node:path";
-
 import { isWholeDecimal } from "../../core/yaml-decimals.ts";
-import { parseYaml, type YamlMap, type YamlValue } from "../../core/yaml.ts";
-import { assetsText, plainNode } from "../../host/text.ts";
-import { readRegularFile } from "../../regular-file.ts";
+import type { YamlMap, YamlOptions, YamlValue } from "../../core/yaml.ts";
 import { PyFloat, PyInt } from "../landing/forge/py-json.ts";
 import { deferNow } from "../shared/result.ts";
 
 type NumberSlots = WeakMap<object, Map<string, string>>;
 
-function readNumericSlots(cwd: string, path: string): { prefs: YamlMap; slots: NumberSlots } {
-  const text = assetsText(readRegularFile(resolve(cwd, path)));
+/** Numeric literals and discard state captured during the single assets.yaml parse. */
+export type NumberSnapshot = {
+  slots: NumberSlots;
+  discarded: boolean;
+  hooks: Pick<YamlOptions, "numberSlot" | "discarded">;
+};
+
+export function createNumberSnapshot(): NumberSnapshot {
   const slots: NumberSlots = new WeakMap();
-  const state = { discarded: false };
-  const root = parseYaml(text, {
-    plain: plainNode,
-    numberSlot: (parent, key, raw) => {
-      let row = slots.get(parent);
-      if (row === undefined) {
-        row = new Map();
-        slots.set(parent, row);
-      }
-      row.set(key, raw);
+  const snapshot: NumberSnapshot = {
+    slots,
+    discarded: false,
+    hooks: {
+      numberSlot: (parent, key, raw) => {
+        let row = slots.get(parent);
+        if (row === undefined) {
+          row = new Map();
+          slots.set(parent, row);
+        }
+        row.set(key, raw);
+      },
+      discarded: () => {
+        snapshot.discarded = true;
+      },
     },
-    discarded: () => {
-      state.discarded = true;
-    },
-  });
-  const prefs = root instanceof Map ? root.get("preferences") : undefined;
-  if (state.discarded || !(prefs instanceof Map) || !prefs.has("prod_remote"))
-    return deferNow("prod-check unsafe integer prod_remote needs Python");
-  return { prefs, slots };
+  };
+  return snapshot;
 }
 
 function hasUnsafeInt(parent: object, key: string, item: YamlValue): boolean {
@@ -76,16 +77,11 @@ function wrapPyValue(parent: object, key: string, item: YamlValue, slots?: Numbe
 }
 
 /** `preferences.prod_remote` with exact Python numeric types (`PyFloat` for floats, `PyInt` for unsafe ints). */
-export function prodRemoteValue(assets: YamlMap, cwd: string, path: string): unknown {
+export function prodRemoteValue(assets: YamlMap, snapshot: NumberSnapshot): unknown {
   const prefs = assets.get("preferences");
   if (!(prefs instanceof Map) || !prefs.has("prod_remote")) return undefined;
   const raw = prefs.get("prod_remote") ?? null;
   if (!hasUnsafeInt(prefs, "prod_remote", raw)) return wrapPyValue(prefs, "prod_remote", raw);
-  const parsed = readNumericSlots(cwd, path);
-  return wrapPyValue(
-    parsed.prefs,
-    "prod_remote",
-    parsed.prefs.get("prod_remote") ?? null,
-    parsed.slots,
-  );
+  if (snapshot.discarded) return deferNow("prod-check unsafe integer prod_remote needs Python");
+  return wrapPyValue(prefs, "prod_remote", raw, snapshot.slots);
 }

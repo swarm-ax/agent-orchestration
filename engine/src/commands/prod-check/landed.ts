@@ -9,7 +9,7 @@ import { floatRepr, PyFloat, PyInt } from "../landing/forge/py-json.ts";
 import { mayColourUsage } from "../shared/help.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 
-export { prodRemoteValue } from "./remote-value.ts";
+export { createNumberSnapshot, prodRemoteValue } from "./remote-value.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
 type Git = (...args: string[]) => string | undefined;
