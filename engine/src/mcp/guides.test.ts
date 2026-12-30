@@ -115,3 +115,19 @@ await test("a listed guide whose file cannot be read preserves the raw ENOENT er
       !(error instanceof ToolInputError),
   );
 });
+
+await test("guideTopics and readGuide honor AO_SKILL_DIR when no explicit dir is passed", (t) => {
+  const skill = mkdtempSync(join(tmpdir(), "ao-guides-skill-"));
+  t.after(() => rmSync(skill, { recursive: true, force: true }));
+  mkdirSync(join(skill, "references"), { recursive: true });
+  writeFileSync(join(skill, "SKILL.md"), '---\nmetadata:\n  version: "1.0.0"\n---\n');
+  writeFileSync(join(skill, "references", "custom.md"), "# Custom Guide\nbody\n");
+  const prev = process.env.AO_SKILL_DIR;
+  process.env.AO_SKILL_DIR = skill;
+  t.after(() => {
+    if (prev === undefined) delete process.env.AO_SKILL_DIR;
+    else process.env.AO_SKILL_DIR = prev;
+  });
+  assert.deepEqual(guideTopics(), ["custom"]);
+  assert.equal(readGuide("custom"), "# Custom Guide\nbody\n");
+});

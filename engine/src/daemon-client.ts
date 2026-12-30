@@ -2,17 +2,13 @@ import { randomUUID } from "node:crypto";
 import {
   closeSync,
   constants,
-  existsSync,
   fstatSync,
   openSync,
   unlinkSync,
   writeSync,
   readFileSync,
-  realpathSync,
-  statSync,
 } from "node:fs";
 import { createConnection, type Socket } from "node:net";
-import { dirname, join } from "node:path";
 import process from "node:process";
 
 import { assets } from "./assets-path.ts";
@@ -24,40 +20,11 @@ import {
   maxRequest,
   FrameOverflow,
 } from "./daemon-frames.ts";
+import { checkoutIdentity, directoryId, runtimePath, type Identity } from "./daemon-identity.ts";
 import { interpreter, interpreterId, socketPath } from "./daemon-path.ts";
 import { isServiceRpc } from "./daemon-services-rpc.ts";
 
-export { socketPath };
-export const runtimePath = (path: string): string => join(dirname(path), "orchd.runtime.json");
-export function directoryId(path: string): string {
-  const stat = statSync(path, { bigint: true });
-  return `${stat.dev}:${stat.ino}`;
-}
-
-type Identity = {
-  engine_root: string;
-  engine_id: string;
-  scripts_id: string;
-  engine_version: string;
-};
-
-export function checkoutIdentity(root: string, requireScripts = true): Identity {
-  const engine_root = realpathSync(root);
-  const scriptsRoot = join(engine_root, "../skills/agent-orchestration/scripts");
-  const engine_version = readFileSync(join(scriptsRoot, "../SKILL.md"), "utf8")
-    .split('version: "')[1]
-    ?.split('"')[0];
-  if (engine_version === undefined || engine_version === "")
-    throw new Error("Missing engine version");
-  return {
-    engine_root,
-    engine_id: directoryId(engine_root),
-    scripts_id: directoryId(
-      requireScripts || existsSync(scriptsRoot) ? scriptsRoot : dirname(scriptsRoot),
-    ),
-    engine_version,
-  };
-}
+export { checkoutIdentity, directoryId, runtimePath, socketPath };
 
 // Observe creation permissions without changing the process-wide mask.
 function creationMode(path: string): number {
