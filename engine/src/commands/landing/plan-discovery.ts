@@ -3,7 +3,7 @@ import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import * as rev from "../review/entry.ts";
 import { attach } from "../review/review-adjudicate.ts";
 import { given, landCheckCommand, optStr, orchCommand, type LandArgs } from "./command.ts";
-import { formatReminders, projectLanding } from "./compositor-report.ts";
+import { formatReminders, projectLanding, withRefShadow } from "./compositor-report.ts";
 import type { CompositorPolicy, CompositorPreflight, CompositorPorts } from "./compositor.ts";
 import { aliasRepo, planCommand, type LandingInputs, type LandingPolicy } from "./entry.ts";
 import { parseForgeItem } from "./forge-item.ts";
@@ -221,67 +221,69 @@ export function planDiscovery<E extends { ready: readonly unknown[] }, A>(
   const emit = p.out;
   if (["operation", "receipt", "clear_followup", "entry"].some((key) => given(a, key)))
     return stop(emit, "rerun land-check --plan with preflight arguments", 1);
-  return p.withSnapshot(p.defaultLedgerPath(a), () => {
-    const gate = captureGate(emit);
-    const preRaw = p.landingInputs(a, gate.sink);
-    if (typeof preRaw === "number") return stop(emit, gate.getAction(), 1);
-    const polRaw = p.landingPolicy(a, preRaw, gate.sink);
-    if (typeof polRaw === "number") return polRaw === 0 ? 0 : stop(emit, gate.getAction(), 1);
-    const { li, repoDir: root } = preRaw;
-    const lp = p.planPolicy?.(polRaw);
-    if (!li || root === undefined || !lp)
-      return stop(
-        emit,
-        "hold landing; restore the landing policy and checkout inputs, then rerun land-check --plan",
-      );
-    const git = gitAt(root);
-    p.precheck?.([a, preRaw, polRaw]);
-    const target = planTarget(a, preRaw, git);
-    if (target === null)
-      return stop(
-        emit,
-        "pass --base and --head for a committed range with an ancestral base, or use a fetched target",
-        1,
-      );
-    if (lp.required && !lp.fixedRepo) {
-      const related = p
-        .readReviewEntries(polRaw.ledgerPath)
-        .filter(
-          ([, row]) =>
-            row.get("event") === "review-round" &&
-            ledgerRefKey(row.get("ref")) === ledgerRefKey(lp.ref) &&
-            row.get("base") === target[0] &&
-            row.get("head") === target[1],
-        );
-      if (po.hasRepoRows(related, lp)) {
-        const retry = orchCommand(
-          raw,
-          "land-check",
-          [
-            "--repo",
-            optStr(raw, "_repo_spelling") ?? optStr(raw, "repo") ?? ".",
-            "--ref",
-            optStr(raw, "ref") ?? lp.ref,
-          ],
-          ["risk", "base", "head", "plan", "ledger", "catalog", "assets"],
-        );
+  return withRefShadow(() =>
+    p.withSnapshot(p.defaultLedgerPath(a), () => {
+      const gate = captureGate(emit);
+      const preRaw = p.landingInputs(a, gate.sink);
+      if (typeof preRaw === "number") return stop(emit, gate.getAction(), 1);
+      const polRaw = p.landingPolicy(a, preRaw, gate.sink);
+      if (typeof polRaw === "number") return polRaw === 0 ? 0 : stop(emit, gate.getAction(), 1);
+      const { li, repoDir: root } = preRaw;
+      const lp = p.planPolicy?.(polRaw);
+      if (!li || root === undefined || !lp)
         return stop(
           emit,
-          `hold landing; name the canonical project and run ${retry} --repo-name "$CANONICAL_PROJECT"`,
+          "hold landing; restore the landing policy and checkout inputs, then rerun land-check --plan",
+        );
+      const git = gitAt(root);
+      p.precheck?.([a, preRaw, polRaw]);
+      const target = planTarget(a, preRaw, git);
+      if (target === null)
+        return stop(
+          emit,
+          "pass --base and --head for a committed range with an ancestral base, or use a fetched target",
           1,
         );
+      if (lp.required && !lp.fixedRepo) {
+        const related = p
+          .readReviewEntries(polRaw.ledgerPath)
+          .filter(
+            ([, row]) =>
+              row.get("event") === "review-round" &&
+              ledgerRefKey(row.get("ref")) === ledgerRefKey(lp.ref) &&
+              row.get("base") === target[0] &&
+              row.get("head") === target[1],
+          );
+        if (po.hasRepoRows(related, lp)) {
+          const retry = orchCommand(
+            raw,
+            "land-check",
+            [
+              "--repo",
+              optStr(raw, "_repo_spelling") ?? optStr(raw, "repo") ?? ".",
+              "--ref",
+              optStr(raw, "ref") ?? lp.ref,
+            ],
+            ["risk", "base", "head", "plan", "ledger", "catalog", "assets"],
+          );
+          return stop(
+            emit,
+            `hold landing; name the canonical project and run ${retry} --repo-name "$CANONICAL_PROJECT"`,
+            1,
+          );
+        }
       }
-    }
-    const replay = { ...raw };
-    const scope: Scope = { a, replay, pre: preRaw, pol: polRaw, li, root, lp, git, target, gate };
-    const status = git([
-      "status",
-      "--porcelain=v1",
-      "--untracked-files=no",
-      "--ignore-submodules=none",
-    ]);
-    if (status.code !== 0 || status.text.trim() !== "") return dirtyStop(scope, p);
-    const range = planRange(scope, p);
-    return typeof range === "number" ? range : renderPlanOutcome(scope, range, emit);
-  });
+      const replay = { ...raw };
+      const scope: Scope = { a, replay, pre: preRaw, pol: polRaw, li, root, lp, git, target, gate };
+      const status = git([
+        "status",
+        "--porcelain=v1",
+        "--untracked-files=no",
+        "--ignore-submodules=none",
+      ]);
+      if (status.code !== 0 || status.text.trim() !== "") return dirtyStop(scope, p);
+      const range = planRange(scope, p);
+      return typeof range === "number" ? range : renderPlanOutcome(scope, range, emit);
+    }),
+  );
 }

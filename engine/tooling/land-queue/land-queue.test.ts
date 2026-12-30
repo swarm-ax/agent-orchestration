@@ -129,20 +129,20 @@ void test("orders urgent stacks first, then FIFO, keeping base before child", ()
 });
 
 void test("caps batches without splitting a stack unless it exceeds the cap", () => {
-  assert.equal(DEFAULT_CONFIG.maxBatch, 16);
+  assert.equal(DEFAULT_CONFIG.maxBatch, 10);
   assert.equal(DEFAULT_CONFIG.urgentMaxBatch, 8);
-  const singles = Array.from({ length: 15 }, (_, index) => pull(index + 1));
-  const stack = [pull(16), pull(17, on(16))];
+  const singles = Array.from({ length: 9 }, (_, index) => pull(index + 1));
+  const stack = [pull(10), pull(11, on(10))];
   assert.deepEqual(
     order([...singles, ...stack]),
-    Array.from({ length: 15 }, (_, index) => index + 1),
+    Array.from({ length: 9 }, (_, index) => index + 1),
   );
   const tall = Array.from({ length: 18 }, (_, index) =>
     pull(index + 1, index === 0 ? {} : on(index)),
   );
   assert.deepEqual(
     order(tall),
-    Array.from({ length: 16 }, (_, index) => index + 1),
+    Array.from({ length: 10 }, (_, index) => index + 1),
   );
 });
 
@@ -265,7 +265,7 @@ function probe(count: number) {
 
 void test("bisects prefixes within the depth limit", () => {
   assert.equal(planBisect(entries(1), 0).kind, "eject-single");
-  assert.equal(planBisect(entries(4), 4).kind, "depth-exceeded");
+  assert.equal(planBisect(entries(4), 5).kind, "depth-exceeded");
   assert.equal(probe(5).probeCommitSha, "M2");
   assert.deepEqual(resolveBisectProbe(probe(5), true, []), {
     kind: "land-prefix-and-bisect-suffix",

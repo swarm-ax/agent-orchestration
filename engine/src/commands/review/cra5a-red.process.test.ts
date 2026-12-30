@@ -7,6 +7,7 @@ import { test } from "node:test";
 import {
   ALIAS_CANON,
   NOW,
+  pinUuid,
   makeBox,
   makeRepo,
   runPython,
@@ -173,28 +174,6 @@ void test("ID5: early defer cases run zero git spawns", () => {
         "",
       ],
       [
-        "invalid-post-cap-ordinary",
-        [
-          "--ref",
-          "github.com/acme/widget#42",
-          "--self",
-          "--run-id",
-          "r1",
-          "--now",
-          NOW,
-          "--repo-dir",
-          cwd,
-        ],
-        "preferences:\n  review:\n    post_cap_fix_review: always\n",
-        "",
-      ],
-      [
-        "invalid-post-cap-cap",
-        ["--ref", "github.com/acme/widget#42", "--cap", "--now", NOW, "--repo-dir", cwd],
-        "preferences:\n  review:\n    post_cap_fix_review: always\n",
-        "",
-      ],
-      [
         "bad-ledger-local",
         ["--ref", "feat-x", "--self", "--run-id", "r1", "--now", NOW, "--repo-dir", cwd],
         "",
@@ -315,10 +294,20 @@ void test("ID8: managed forge round runs 1 git remote across .git, trailing slas
   assert.equal(listings.length, 1, `expected 1 git remote listing, got ${listings.length}`);
 });
 
-void test("ID9: non-canonical forge spellings and --full numbered refs defer", () => {
+void test("ID9: non-canonical forge spellings and --full numbered refs match Python", () => {
   const { cwd } = makeRepo();
   for (const [ref, extra] of [
     ["acme/widget#42", []],
+    ["https://user:example@github.com/Acme/Widget/pulls/42/files?token=example", []],
+    ["http://gitlab.com/acme/team/widget/-/merge_requests/42", []],
+    ["https://github.com/acme/widget/issues/42", []],
+    ["other.org:443/acme/widget#abc", []],
+    ["widget#abc", []],
+    ["./docs/plan.md", []],
+    ["端末", []],
+    ["", []],
+    ["   ", []],
+    ["a".repeat(72), []],
     ["github.com/Acme/Widget#42", []],
     ["github.com/acme/widget.git#42", []],
     ["\ufeffgithub.com/acme/widget#42", []],
@@ -327,26 +316,35 @@ void test("ID9: non-canonical forge spellings and --full numbered refs defer", (
     ["PR-42", ["--full"]],
   ] as const) {
     const { env, assets, tsLedger } = makeBox();
-    const cli = runReviewRoundCommand(
-      [
-        "--ref",
-        ref,
-        "--self",
-        "--run-id",
-        "r1",
-        "--now",
-        NOW,
-        "--repo-dir",
-        cwd,
-        "--assets",
-        assets,
-        "--ledger",
-        tsLedger,
-        ...extra,
-      ],
-      { cwd, env, home: env.HOME },
-    );
-    assert.equal(cli.status, "defer", `expected defer for ${ref}, got ${JSON.stringify(cli)}`);
+    const args = [
+      "--ref",
+      ref,
+      "--self",
+      "--run-id",
+      "r1",
+      "--now",
+      NOW,
+      "--repo-dir",
+      cwd,
+      "--assets",
+      assets,
+      "--ledger",
+      tsLedger,
+      ...extra,
+    ];
+    const py = runPython(cwd, args, env);
+    const row = stripKey(readFileSync(tsLedger, "utf8"));
+    writeFileSync(tsLedger, "");
+    const cli = runReviewRoundCommand(args, { cwd, env: { ...env, AO_ALLOW_PYTHON: "0" } });
+    assert.equal(cli.status, "handled", JSON.stringify(cli));
+    assert.equal(cli.exitCode, py.rc);
+    assert.equal(cli.stdout, py.stdout);
+    assert.deepEqual(stripKey(readFileSync(tsLedger, "utf8")), row);
+    if (ref.includes("token="))
+      assert.equal(
+        cli.stderr,
+        "advisory: removed URL credentials or forge query/fragment from --ref\n",
+      );
   }
 });
 
@@ -388,3 +386,66 @@ void test("ID10: legacy #2092 row with same item_id defers", () => {
   );
   assert.equal(cli.status, "defer", `expected defer on ID10, got ${JSON.stringify(cli)}`);
 });
+
+for (const ref of [
+  "#0",
+  "#007",
+  "acme-widget#7",
+  "#7",
+  "gitlab.com/acme/widget#7",
+  "localhost:8080/acme/widget#7",
+  "gitea:3000/acme/widget#7",
+  "#8",
+  "sub/widget#7",
+  "github.com-acme-widget#7",
+  "gitlab.com-org-sub-widget#7",
+  "custom-name#7",
+  "PR-7",
+  "GITEA:3000/acme/widget#7",
+]) {
+  void test("full retry and identity parity " + ref, (t) => {
+    pinUuid(t);
+    const host = ref.split("/")[0] ?? "";
+    const port = host.includes(":") && host !== "GITEA:3000";
+    const { cwd } = makeRepo(
+      port
+        ? { remote: "http://" + host + "/acme/widget.git" }
+        : host === "gitlab.com"
+          ? {
+              remote: "https://gitlab.com/acme/widget.git",
+              extraRemotes: [["mirror", "https://github.com/other/widget.git"]],
+            }
+          : ["sub/widget#7", "gitlab.com-org-sub-widget#7", "PR-7"].includes(ref)
+            ? { remote: "https://gitlab.com/org/sub/widget.git" }
+            : {},
+    );
+    if (ref === "custom-name#7")
+      writeFileSync(join(cwd, "AGENTS.md"), "## Orchestration\n- Repo-name: custom-name\n");
+    const { env, assets, tsLedger } = makeBox(
+      ref === "#8" ? "preferences:\n  review:\n    max_self_passes: 0\n" : "",
+    );
+    const argv = [
+      "--full",
+      "--ref",
+      ref,
+      "--self",
+      "--run-id",
+      "r1",
+      "--assets",
+      assets,
+      "--ledger",
+      tsLedger,
+      "--now",
+      NOW,
+      ...(port || ref === "#7" ? ["--repo", "other"] : []),
+    ];
+    const py = runPython(cwd, argv, env);
+    const bytes = readFileSync(tsLedger, "utf8");
+    writeFileSync(tsLedger, "");
+    const native = runReviewRoundCommand(argv, { cwd, env: { ...env, AO_ALLOW_PYTHON: "0" } });
+    assert.equal(native.status, "handled", JSON.stringify(native));
+    assert.equal(native.stdout, py.stdout);
+    assert.equal(native.exitCode, py.rc);
+    assert.equal(readFileSync(tsLedger, "utf8"), bytes);
+  });
+}

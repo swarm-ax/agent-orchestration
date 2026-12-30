@@ -103,7 +103,7 @@ export const planCases: Spec[] = [
   ro("pause of one item of a missing plan", [
     ["pause", "--plan", "gone.md", "--item", "a", "--reason", "x"],
   ]),
-  dfr("item lifecycle mode", "item mode", [["item", "lifecycle", "x"]]),
+  ro("item lifecycle mode", [["item", "lifecycle", "x"]]),
   dfr("decide that records a decision", "records a gate", [["decide", "gone", "a", "go"]]),
   mut("plan close retires the open rows", [["plan", "close", "p.md", ...CLOSE]], {
     work: { "p.md": wide(OPEN, SHIPPED) },
@@ -173,17 +173,15 @@ export const planCases: Spec[] = [
     work: { "p.md": wide(OPEN) },
     wrote: "lock database",
   }),
-  dfr(
-    "item on a table without ID column",
-    "unsupported Items table",
-    [["item", "p.md", "a", "--state", "done"]],
-    { work: { "p.md": NO_ID_PLAN } },
-  ),
+  mut("item on a table without ID column", [["item", "p.md", "a", "--state", "done"]], {
+    work: { "p.md": NO_ID_PLAN },
+    wrote: "lock database",
+  }),
   dfr(
     "decide with nested Owner thread bullet",
-    "nested Owner thread bullet",
+    "missing owner, closed plan or invalid table records gate hold",
     [["decide", "p.md", "a", "go"]],
-    { work: { "p.md": NESTED_OWNER_PLAN } },
+    { work: { "p.md": NESTED_OWNER_PLAN }, oracleWrites: true },
   ),
   mut("pause of one item", [["pause", "--plan", "p.md", "--item", "a", "--reason", "x"]], {
     work: P,

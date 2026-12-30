@@ -292,7 +292,8 @@ function checkSigner(leaf, extensions, signer) {
 	};
 	need(!extensions.has(BASIC_CONSTRAINTS) && list(leaf.keyUsage).includes(CODE_SIGNING), "The signing certificate is not for code signing");
 	const usage = extensions.get(KEY_USAGE);
-	need(usage !== void 0 && ((onlyValue(usage, 3)[1] ?? 0) & 128) !== 0, "The key usage of the signing certificate is not digital signature");
+	const bits = usage === void 0 ? void 0 : onlyValue(usage, 3);
+	need(bits !== void 0 && bits.length >= 2 && ((bits[1] ?? 0) & 128) !== 0, "The key usage of the signing certificate is not digital signature");
 	need(leaf.publicKey.asymmetricKeyDetails?.namedCurve === "prime256v1", "The key of the signing certificate is not P-256");
 	need(leaf.subjectAltName === `URI:${signer}`, "The certificate names another workflow");
 	need(field(8) === OIDC_ISSUER, "The certificate names another token issuer");

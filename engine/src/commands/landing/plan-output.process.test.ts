@@ -320,7 +320,7 @@ void test("land-check --plan emits canonical preflight and defers split-ref edge
 
   for (const [label, rowRef, cliRef, reason] of [
     ["alt-row", "PR-7", "github.com/org/demo#7", "alt-unbound-dirty"],
-    ["short-ref", "github.com/org/demo#7", "PR-7", "store-or-ref"],
+    ["short-ref", "github.com/org/demo#7", "PR-7", "complex ref"],
   ] as const) {
     fx.resetWork();
     appendRow(fx.ledger, cleanRow(rowRef, fx.base, fx.head, "r-split"));

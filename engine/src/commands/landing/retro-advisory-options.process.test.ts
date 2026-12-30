@@ -107,10 +107,13 @@ void test("a repository policy without advice options keeps the preferences", (t
   approves(fx, TWELVE, due(12, ", 4 P2, 8 P3"));
 });
 
-void test("a repository policy that sets advice options defers before the ledger is read", (t) => {
-  for (const options of ['{"advise_on_land": false}', '{"min_gap_hours": 0}']) {
+void test("a repository policy that sets advice options matches Python", (t) => {
+  for (const [options, shown] of [
+    ['{"advise_on_land": false}', undefined],
+    ['{"min_gap_hours": 0}', due(1, ", 1 P1")],
+  ] as const) {
     const fx = setup(t, "org/demo", `- Retro: ${options}\n`);
-    defers(fx, friction("P1"), "Retro");
+    approves(fx, [friction("P1")], shown);
   }
 });
 

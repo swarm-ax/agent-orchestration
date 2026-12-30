@@ -42,8 +42,14 @@ function expectation(args: Args) {
 function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks) {
   const args = { flags: new Map(input.flags), positionals: input.positionals };
   const ref = flagValue(args, "--ref") ?? "";
-  const file = flagValue(args, "--observed") ?? "";
-  if (args.positionals.length || !ref || ref.length > 160 || !file || args.flags.has("--repo-name"))
+  const file = flagValue(args, "--observed");
+  if (
+    args.positionals.length ||
+    !ref ||
+    ref.length > 160 ||
+    (args.flags.has("--observed") && (file === undefined || file === "")) ||
+    args.flags.has("--repo-name")
+  )
     deferNow("dispatch arguments");
   const expected = expectation(args);
   const vars = env.env ?? deferNow("no environment");
@@ -52,7 +58,11 @@ function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks) {
     env,
   );
   const { assetsPath, home, ledger } = prepared;
-  const journal = openDispatchJournal(prepared, env, file === "-" ? undefined : file);
+  const journal = openDispatchJournal(
+    prepared,
+    env,
+    file === undefined || file === "-" ? undefined : file,
+  );
   const assets = receiptAssets(env, assetsPath);
   checkDispatchPause(home, ref, journal);
   watchDispatchGit(journal, env.cwd, env.repoRoot, vars);

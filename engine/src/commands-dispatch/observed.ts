@@ -258,6 +258,17 @@ export function exclusiveObservation(args: Args): void {
     deferNow("observed settings need Python: exclusive flags");
 }
 
+function isFinalReviewReceipt(found: Accepted): boolean {
+  const { role, base, head } = found.row;
+  return (
+    role === "reviewer" &&
+    typeof base === "string" &&
+    base !== "" &&
+    typeof head === "string" &&
+    head !== ""
+  );
+}
+
 export function requireBinding(
   found: Accepted,
   file: FileObservation | undefined,
@@ -265,6 +276,11 @@ export function requireBinding(
 ): void {
   if (!existsSync(found.view.real)) deferNow("no active ledger");
   if (file?.relaxed === true && found.selectCount !== 0) deferNow("observed binding needs Python");
-  if (inferred && file?.run === undefined && found.bound === undefined)
+  if (
+    inferred &&
+    file?.run === undefined &&
+    found.bound === undefined &&
+    !isFinalReviewReceipt(found)
+  )
     deferNow("observed binding needs Python");
 }

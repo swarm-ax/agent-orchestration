@@ -95,6 +95,11 @@ const ranked: Case[] = [
   },
 
   { name: "coordination of 4300 digits", args: ladder("0".repeat(4300)), assets: plain },
+  {
+    name: "coordination past the integer digit limit is refused",
+    args: ladder("0".repeat(4301)),
+    assets: plain,
+  },
   { name: "smallest decimal score in the note", ...tinyScores("60.5", "0.0001") },
   {
     name: "candidate cap without a provider switch",
@@ -313,12 +318,6 @@ const deferred: Case[] = [
     reason: "a pending grant",
     python: "launch the orchestrator on",
   })),
-  {
-    name: "coordination past the integer digit limit",
-    args: ladder("0".repeat(4301)),
-    assets: plain,
-    python: "invalid int value",
-  },
   ...["0.000099", "0.00005"].map((score) => ({
     name: `scientific score ${score} in the note`,
     ...tinyScores("60.5", score),

@@ -182,6 +182,7 @@ export type Case = {
   refused?: boolean;
   oracleOutput?: RegExp;
   oracleExitCode?: number;
+  oracleStderr?: string;
   env?: Record<string, string>;
   /** The policy's `Repo-name` (`r`). */
   repoName?: string;
@@ -363,7 +364,7 @@ export async function runCases(cases: readonly Case[]): Promise<void> {
         assert.equal(actual.stdout, printed, expected.stderr);
         assert.equal(actual.exitCode, expected.status);
         assert.equal(actual.stderr, expected.stderr);
-        assert.equal(expected.stderr, "");
+        assert.equal(expected.stderr, spec.oracleStderr ?? "");
         const engineState = engine.state();
         const oracleState = oracle.state();
         if (spec.oracleOnlyCache !== undefined) {

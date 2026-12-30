@@ -6,10 +6,11 @@ import { cleanRef } from "../../projection/clean-ref.ts";
 import * as rev from "../review/entry.ts";
 import { ledgerRefKey } from "../review/ledger-fields.ts";
 import { defer } from "../review/node-round-helpers.ts";
-import type { Row } from "../review/projection.ts";
 import * as ld from "./entry.ts";
 import { discover } from "./ledger-witnesses.ts";
+import { isOwnShortIdentity, isShortRef, reviewOnlyShortRef } from "./ref-shadow.ts";
 export { defer };
+type Row = rev.Row;
 
 const TARGET = pythonRegex(
   String.raw`^github\.com/([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)#([1-9][0-9]*)\Z`,
@@ -196,11 +197,12 @@ function names(r: Row, canon: string, number: string | null, near = true): boole
   const { items, spells } = discover(label, id);
   return spells.has(canon) || (near && number !== null && items.has(number));
 }
-/** A local item is proved by its own local identity. A bare number never is: it can name a forge item. */
 function unprovedLocal(r: Row, p: ld.LandingPolicy): boolean {
   const id = r.ref_identity;
   if (r.ref !== p.ref) return names(r, p.ref.toLowerCase(), ld.prNum(p.ref));
-  if (!record(id) || ld.prNum(p.ref) !== null) return true;
+  if (!record(id)) return true;
+  if (isShortRef(p.ref)) return !isOwnShortIdentity(id, p);
+  if (ld.prNum(p.ref) !== null) return true;
   const exact = Object.keys(id).length === 4 && id["version"] === 1 && id["kind"] === "local";
   return !exact || id["local_id"] !== p.ref || ld.aliasRepo(id["namespace"], p.aliases) !== p.repo;
 }
@@ -289,8 +291,7 @@ function matchesRef(value: unknown, ref: string): boolean {
 }
 const exactTarget = (a: Ns, r: string) => a["target"] === r && ld.parseForgeItem(r) !== undefined;
 export function reviewOnlyForgeRef(a: Ns, ref: string): string | undefined {
-  const raw = ld.optStr(a, "ref");
-  const target = a["target"];
+  const [raw, target] = [ld.optStr(a, "ref"), a["target"]];
   if ((target !== undefined && target !== null) || ld.usesLandingForge(a) || raw === undefined)
     return undefined;
   // Other forges can require identity resolution even for exact-range evidence.
@@ -298,15 +299,14 @@ export function reviewOnlyForgeRef(a: Ns, ref: string): string | undefined {
     ? raw
     : undefined;
 }
-
 const badRef = (a: Ns, r: string): boolean =>
   reviewOnlyForgeRef(a, r) === undefined &&
+  reviewOnlyShortRef(a, r) === undefined &&
   ((!exactTarget(a, r) && (ld.prNum(r) !== null || !ld.isPlainRef(r))) ||
     !matchesRef(ld.optStr(a, "ref") ?? r, r));
 
 export const chainAdv = (assets: ld.LandingPolicy["approvalAssets"]): boolean =>
   preference(assets, "review.chain_plan") === "advisory";
-
 export function precheckPolicy(
   a: Ns,
   pol: Pick<ld.LandingPolicy, "ref" | "signal" | "approvalAssets">,

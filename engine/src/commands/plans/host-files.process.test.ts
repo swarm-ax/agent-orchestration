@@ -187,11 +187,10 @@ const cases: Case[] = [
     files: local(childless),
   },
   {
-    name: "pause on a legacy Items table defers before locking",
+    name: "pause refuses an unknown item ID on a legacy Items table",
     command: "pause",
     args: [...localPause, "--item", "a"],
     files: local(childless.replace("| ID |", "| Code |")),
-    defers: "legacy item rows",
   },
   {
     name: "pause with a thread snapshot defers before locking",
@@ -341,6 +340,20 @@ const cases: Case[] = [
     args: pause,
     files: { ...assets, "store/señal/p.md": text() },
     links: { "home/plans/p.md": "store/señal/p.md" },
+  },
+  {
+    name: "ready refuses a missing plan after an absolute dangling link and parent segment",
+    command: "item",
+    args: ["ready", "dangling/../p.md"],
+    files: local(childless),
+    raw: { "work/dangling": "/no/such/target/xyz" },
+  },
+  {
+    name: "ready finds the plan beside a dangling link target",
+    command: "item",
+    args: ["ready", "dangling/../p.md"],
+    files: { ...assets, "work/sub/p.md": childless },
+    raw: { "work/dangling": "sub/missing" },
   },
   {
     name: "a dangling link in the plans directory",

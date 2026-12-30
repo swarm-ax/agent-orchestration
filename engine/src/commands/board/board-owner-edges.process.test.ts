@@ -233,7 +233,7 @@ const edges: Spec[] = [
     },
   },
   {
-    name: "A1-neighbour: unusual closeDue Updated timestamp defers before any write or lock",
+    name: "A1-neighbour: closeDue accepts a basic UTC offset",
     args: ["--mine", "owner-1"],
     plans: {
       "c.md": plan(
@@ -242,7 +242,6 @@ const edges: Spec[] = [
         WIDE_HEAD,
       ),
     },
-    defers: "timestamp form needs Python",
   },
 ];
 

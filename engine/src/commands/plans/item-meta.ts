@@ -1,24 +1,19 @@
-import { createHash } from "node:crypto";
 import { isAbsolute, resolve } from "node:path";
 
 import { pyStrip } from "../../commands-plans/types.ts";
 import { opaqueArgument, pyPrintable } from "../../host/text.ts";
+import { openThread } from "../../host/thread.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import type { Rules } from "../shared/argv.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
+import { planFields } from "./plan-fields.ts";
 import type { Plan, PlansEnv } from "./plan-file.ts";
-import { unescape, type Layout, type Row } from "./table.ts";
+import { nextItemId, unescape, type Layout, type Row } from "./table.ts";
 
 export const ITEM_ID = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
 const GENERATED_ID = pythonRegex(String.raw`^i-[0-9a-f]{8}(?:-\d+)?\Z`, "i");
 export const PLAN_LINE_MAX = 350;
 const SLASHES = pythonRegex("/+$");
-const HEADING = pythonRegex(String.raw`^(#{1,6})\s+(.*?)\s*#*\s*\Z`);
-const FIELD = pythonRegex(
-  String.raw`^\s*(?:[-*]\s+)?(?:\*\*)?([a-z][a-z /_-]*?)(?:\*\*)?\s*:\s*(?:\*\*)?(.*)\Z`,
-  "i",
-);
-const LIST_ITEM = pythonRegex(String.raw`^\s*[-*]\s+(.+)\Z`);
 const SPACE_OR_SEP = pythonRegex(String.raw`[\s,|]`);
 const EXTRA_COLS: ReadonlyArray<readonly [string, RegExp]> = [
   ["threads", pythonRegex(String.raw`\b(?:^threads?$)\b`)],
@@ -36,7 +31,7 @@ export const argumentRules = (env: PlansEnv): Rules => ({
   token: (token) => opaqueArgument(token, env.env),
   value: () => true,
 });
-export { pyStrip };
+export { pyStrip, pythonRegex };
 export { pyPrintable } from "../../host/text.ts";
 
 type Opt = string | undefined;
@@ -51,6 +46,13 @@ const threadText = (v: string): boolean => v.length > 0 && pyPrintable(v) && !SP
 export const isThreadId = (v: string): boolean => v.length <= 200 && threadText(v);
 export const isThreadIdWithin = (v: string, max: number): boolean =>
   Array.from(v).length <= max && threadText(v);
+export function harnessOwner(env: PlansEnv): string | undefined {
+  const { harness } = openThread(env);
+  const key = harness === "t3" ? "T3CODE_THREAD_ID" : harness === "codex" ? "CODEX_THREAD_ID" : "";
+  const value = key === "" ? "" : pyStrip(env.env[key] ?? "");
+  return isThreadId(value) ? value : undefined;
+}
+
 export const afterIds = (v: string): string[] =>
   v === "" ? [] : v.split(",").map((p) => pyStrip(p));
 const num = (s: string | undefined): number => Number(s ?? 0);
@@ -104,47 +106,16 @@ export function parseNow(text: string | true | undefined, env: PlansEnv): Now {
   return { stamp: `${base}+00:00`, micro: `${base}.${fraction}+00:00`, local };
 }
 
-function ownerLines(lines: readonly string[]): string[] {
-  const values: string[] = [];
-  let indent = -1;
-  for (const line of lines) {
-    const h = HEADING.exec(line);
-    if (h !== null) {
-      if ((h[2] ?? "").toLowerCase() === "owner thread") deferNow("multiline Owner thread");
-      indent = -1;
-      continue;
-    }
-    const depth = line.length - pyStrip(line, false).length;
-    const f = FIELD.exec(line);
-    if (f !== null && (f[1] ?? "").toLowerCase() === "owner thread") {
-      indent = depth;
-      const body = pyStrip(f[2] ?? "");
-      values.push(body !== "" ? body : deferNow("multiline Owner thread"));
-    } else if (indent >= 0 && depth > indent && LIST_ITEM.test(line))
-      deferNow("nested Owner thread bullet");
-    else if (pyStrip(line) !== "" && depth <= indent) indent = -1;
-  }
-  return values;
-}
+const OWNER_FIELDS = new Map([["owner thread", "owner"]]);
 
-/** `orch_plans._owning_thread(plan, {}, 200)` for single-line `Owner thread:` fields; defers multi-line/list forms. */
 export function findPlanOwner(plan: Plan, max?: number): string | undefined {
   if (plan.span === undefined) return undefined;
-  const values = ownerLines(plan.plain.slice(0, plan.span[1]));
+  const values = planFields(plan.plain.slice(0, plan.span[1]), OWNER_FIELDS).get("owner") ?? [];
   let cleaned = values.length === 1 ? (values[0] ?? "") : "";
   while (cleaned.startsWith("`")) cleaned = cleaned.slice(1);
   while (cleaned.endsWith("`")) cleaned = cleaned.slice(0, -1);
   const valid = max === undefined ? isThreadId(cleaned) : isThreadIdWithin(cleaned, max);
   return cleaned !== "<owning-thread-id>" && valid ? cleaned : undefined;
-}
-
-/** `_item_id`: `i-` and eight hex digits of the title's SHA-256, with `-2`, `-3` ... when taken. */
-function newId(layout: Layout, title: string): string {
-  const base = `i-${createHash("sha256").update(title).digest("hex").slice(0, 8)}`;
-  const used = new Set(layout.rows.map((r) => r.id));
-  let id = base;
-  for (let n = 2; used.has(id); n++) id = `${base}-${n}`;
-  return id;
 }
 
 /** The row `--new` adds: `_apply_item`'s default state and owner, cells filled in by `render`. */
@@ -154,10 +125,11 @@ const fresh = (
   pending: string,
 ): { row: Row; title: string; created: true } => {
   const row: Row = {
-    id: newId(layout, title),
+    id: nextItemId(title, new Set(layout.rows.map((entry) => entry.id))),
     state: pending,
     owner: "no",
     note: "",
+    legacyLabel: title,
     cells: [],
     line: -1,
     wide: true,
@@ -202,11 +174,12 @@ export function findMatch(
   const counts = new Map<string, number>();
   for (const r of layout.rows) counts.set(r.id, (counts.get(r.id) ?? 0) + 1);
   const infos = layout.rows.map((row) => {
-    const [l, w] = [cellOf(row, layout.columns, "item"), cellOf(row, layout.columns, "what")];
+    const l = row.legacyLabel ?? cellOf(row, layout.columns, "item");
+    const w = cellOf(row, layout.columns, "what");
     return {
       row,
       created: false,
-      title: w || l || row.id,
+      title: w || (row.legacyLabel ?? (l || row.id)),
       item: [l || row.id, w].filter(Boolean).join(" "),
       legacy: w ? l : "",
     };
@@ -295,8 +268,14 @@ export function parseDecisions(raw: string): DecisionEntry[] {
 }
 
 /** The schema-1 page `--json` wraps every answer in: the advice is both its summary and its next step. */
-export const jsonPage = (ok: boolean, advice: string, data: string): string =>
-  `{"schema":1,"ok":${ok},"decision":${JSON.stringify({ kind: "action", code: ok ? 0 : 1, summary: advice, next: advice })},"warnings":[],"data":${data},"truncated":false,"next_cursor":null}`;
+export const jsonPage = (
+  ok: boolean,
+  advice: string,
+  data: string,
+  warnings: string[] = [],
+  truncated = false,
+): string =>
+  `{"schema":1,"ok":${ok},"decision":${JSON.stringify({ kind: "action", code: ok ? 0 : 1, summary: advice, next: advice })},"warnings":${JSON.stringify(warnings)},"data":${data},"truncated":${truncated},"next_cursor":null}`;
 
 /** The refusal `item --json` prints for an `action:` line, or the result as it is. */
 export function jsonRefusal(result: CommandResult): CommandResult {
@@ -309,7 +288,7 @@ export function jsonRefusal(result: CommandResult): CommandResult {
 
 /** What an `item` page may add after the row's own fields. */
 export interface ItemExtra {
-  readonly tags?: ReadonlyMap<string, string>;
+  readonly tags?: ReadonlyMap<string, string> | undefined;
   readonly advisory?: string | undefined;
 }
 
@@ -349,7 +328,6 @@ export const dumpDecisions = (entries: readonly DecisionEntry[]): string =>
 
 export { itemHost, show, syncHost, type SyncHost } from "./read-host.ts";
 export { blockedAdvisor } from "./item-blocked.ts";
-export { openRequests } from "./records.ts";
 export { retroAdvisor } from "./item-retro.ts";
 export { requireNoRoute } from "./routes.ts";
 export type { Host } from "./host.ts";

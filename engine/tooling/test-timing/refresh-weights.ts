@@ -3,14 +3,11 @@ import { globSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync }
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
+import { isShardedProcessTest } from "../run-tests.ts";
 import { loadProcessWeights } from "./process-weights.ts";
 
 const DURATION_LINE = /\bprocess-file-duration\s+(\S+)\s+(\d+)ms(?:\s|$)/u;
 const cmp = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
-
-function isProcessGroupFile(file: string): boolean {
-  return file.endsWith(".process.test.ts") || file.endsWith(".perf.test.ts");
-}
 
 function medianSeconds(samples: readonly number[]): number {
   const sorted = [...samples].sort((a, b) => a - b);
@@ -113,7 +110,7 @@ function runCli(): void {
   const engineRoot = resolve(timingDir, "../..");
   const existingFiles = new Set(
     globSync("**/*.test.ts", { cwd: engineRoot, exclude: ["**/node_modules/**"] }).filter(
-      isProcessGroupFile,
+      isShardedProcessTest,
     ),
   );
   const observed = new Map<string, number[]>();

@@ -6,6 +6,7 @@ import { lstatSync } from "node:fs";
 
 import { aliasRepo, repoAliases } from "../commands/landing/identity.ts";
 import { refIdentity } from "../commands/ledger/attempt.ts";
+import { rowLine } from "../commands/ledger/note.ts";
 import { ledgerLines } from "../commands/ledger/reader.ts";
 import {
   appendLocked,
@@ -128,7 +129,7 @@ function buildRow(
   row.host_id = host;
   row.idempotency_key = seal.key;
   row.skill_version = seal.version;
-  return `${JSON.stringify(row)}\n`;
+  return rowLine(row);
 }
 
 function checkReceiptsDir(path: string): void {

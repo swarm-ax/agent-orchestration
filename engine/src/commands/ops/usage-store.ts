@@ -11,12 +11,15 @@ import {
   needsCreateCheck,
   prepareHostId,
   prepareLedgerDir,
+  replaceHostMarker,
   resolveLedgerDir,
   withLedgerLock,
 } from "../ledger/store.ts";
 import { parseJson } from "../selection/io.ts";
 import { deferNow } from "../selection/types.ts";
 import { readRegularFile, skillFile, textOf } from "./files.ts";
+
+export { rowLine } from "../ledger/store.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -806,8 +809,13 @@ export type BulkStats = {
   inputDuplicates: number;
   matched: number;
   unknown: number;
+  overLimit?: true;
 };
-type Batch = { added: string[]; fresh: boolean; stats: BulkStats };
+type Batch = { added: string[]; existingSize: number; stats: BulkStats };
+
+function checkBatchSize(bytes: number): void {
+  if (bytes >= ROTATE_BYTES) deferNow("the capture would rotate the ledger");
+}
 
 /** `_usage_batch` over a strict read of the whole ledger: which rows are new, and do they fit. */
 function batch(
@@ -815,6 +823,7 @@ function batch(
   rows: readonly BulkRow[],
   host: string,
   limit: number,
+  reportLimit = false,
 ): Batch {
   const bytes = readPlain(path, ROTATE_BYTES) ?? Buffer.alloc(0);
   if (bytes.length > 0 && bytes[bytes.length - 1] !== 0x0a) deferNow(PARTIAL);
@@ -840,6 +849,7 @@ function batch(
   let matched = 0;
   let unknown = 0;
   const available = limit - count;
+  let overLimit = false;
   for (const row of rows) {
     if (recorded.has(row.key)) {
       alreadyRecorded++;
@@ -849,19 +859,25 @@ function batch(
       inputDuplicates++;
       continue;
     }
-    if (added.length >= available) return deferNow("the usage row limit");
+    if (added.length >= available) {
+      if (!reportLimit) return deferNow("the usage row limit");
+      overLimit = true;
+      break;
+    }
     newKeys.add(row.key);
     added.push(row.line(host));
-    if (row.usedMapping === true) matched++;
-    if (row.isUnknown === true) unknown++;
+    matched += Number(row.usedMapping === true);
+    unknown += Number(row.isUnknown === true);
   }
   const size = added.reduce((sum, line) => sum + Buffer.byteLength(line), bytes.length);
-  if (size >= ROTATE_BYTES) return deferNow("the capture would rotate the ledger");
-  return {
+  checkBatchSize(size);
+  const result: Batch = {
     added,
-    fresh: bytes.length === 0,
+    existingSize: bytes.length,
     stats: { added: added.length, alreadyRecorded, inputDuplicates, matched, unknown },
   };
+  if (overLimit) result.stats.overLimit = true;
+  return result;
 }
 
 /** Confirms a plain, readable single-layout ledger and host identity already exist on disk. */
@@ -880,29 +896,33 @@ export function appendBulk(
   env: Env,
   rows: readonly BulkRow[],
   limit: number,
+  reportLimit = false,
 ): BulkStats {
   const target = resolveLedger(ledger);
   const { real, missing } = target;
   const host = prepareHostId(env);
   const marker = host.value ?? crypto.randomUUID().replaceAll("-", "");
-  batch(target, rows, marker, limit); // everything that defers does so before the lock exists
+  batch(target, rows, marker, limit, reportLimit); // everything that defers does so before the lock exists
   if (!missing) {
     const writable = openPlain(real, O_WRONLY | O_APPEND);
     if (writable !== undefined) closeQuietly(writable);
   }
   if (missing) prepareLedgerDir(real);
   return withLedgerLock(real, () => {
-    const { added, fresh, stats } = batch(resolveLedger(real), rows, marker, limit);
-    if (added.length > 0)
-      appendRow(
-        real,
-        () =>
-          host.value !== undefined
-            ? added.join("")
-            : added.join("").replaceAll(`"host_id":"${marker}"`, `"host_id":"${host.ensure()}"`),
-        fresh,
-      );
-    else if (host.value === undefined) host.ensure();
+    const { added, existingSize, stats } = batch(
+      resolveLedger(real),
+      rows,
+      marker,
+      limit,
+      reportLimit,
+    );
+    const id = host.ensure();
+    if (added.length > 0) {
+      const preview = added.join("");
+      const line = host.value === undefined ? replaceHostMarker(preview, marker, id) : preview;
+      checkBatchSize(existingSize + Buffer.byteLength(line));
+      appendRow(real, () => line, existingSize === 0);
+    }
     return stats;
   });
 }

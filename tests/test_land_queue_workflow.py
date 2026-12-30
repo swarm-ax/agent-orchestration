@@ -12,6 +12,8 @@ from tests._isolation import isolate_module
 setUpModule = isolate_module
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github/workflows"
 SUITES = ("validate", "typescript", "native-engine")
+PREFLIGHT = ("preflight", "preflight-base-check")
+EARLY = tuple(f"on-fail-{suite}" for suite in (*SUITES, "engine-build"))
 CONTROL = ("plan", "finalize", "certify-and-land")
 FINAL = CONTROL[1:]
 ENABLED = ("(vars.LAND_QUEUE_LIVE == 'true' || vars.LAND_QUEUE_SHADOW == 'true')", "vars.LAND_QUEUE_PAUSED != 'true'")
@@ -62,31 +64,94 @@ class LandQueueWorkflow(unittest.TestCase):
         self.assertEqual(self.text.count("cancel-in-progress: true"), 0)
 
     def test_only_control_jobs_share_the_state_group(self):
-        """Two lanes with one control job each never evict a waiting certify-and-land; validation stays parallel."""
-        state = "    concurrency: { group: ao-land-queue-state, cancel-in-progress: false }\n"
+        """Simultaneous failures cannot evict a waiting judge or plan; validation stays parallel."""
+        state = "    concurrency: { group: ao-land-queue-state, queue: max }\n"
         for name, body in self.jobs.items():
             with self.subTest(job=name):
-                self.assertEqual(body.count("concurrency:"), int(name in CONTROL))
-                self.assertEqual(body.count(state), int(name in CONTROL))
+                self.assertEqual(body.count("concurrency:"), int(name in (*CONTROL, *EARLY)))
+                self.assertEqual(body.count(state), int(name in (*CONTROL, *EARLY)))
 
     def test_every_control_job_gets_a_lane_of_zero_or_one(self):
-        self.assertEqual(self.text.count("inputs.lane"), 3)
+        self.assertEqual(self.text.count("inputs.lane"), 4)
         for name in ("plan", "finalize"):
             self.assertIn(f"          LANE: {LANE}\n", self.jobs[name])
         for name in CONTROL:
             self.assertIn('--lane="$LANE"', coordinator(self.jobs[name]))
 
     def test_job_graph(self):
-        self.assertEqual(set(self.jobs), {*CONTROL, *SUITES, "engine-build"})
-        for suite in SUITES:
-            self.assertIn("    needs: [plan]\n    if: needs.plan.outputs.has_batch == 'true'\n", self.jobs[suite])
-        self.assertIn("    needs: [plan, validate, typescript, native-engine]\n", self.jobs["finalize"])
-        self.assertIn("    needs: [plan, validate, typescript, native-engine, engine-build]\n",
-                      self.jobs["certify-and-land"])
+        self.assertEqual(set(self.jobs), {*CONTROL, *PREFLIGHT, *SUITES, "engine-build", *EARLY})
+        for name in FINAL:
+            dependencies = ("plan", *PREFLIGHT, *SUITES)
+            if name == "certify-and-land":
+                dependencies += ("engine-build",)
+            self.assertIn(f"    needs: [{', '.join(dependencies)}]\n", self.jobs[name])
         for suite in SUITES:
             self.assertIn("${{ needs.%s.result }}" % suite, self.jobs["finalize"])
         self.assertIn("        env: &verdict\n", self.jobs["finalize"])
         self.assertIn("        env: *verdict\n", self.jobs["certify-and-land"])
+
+    def test_preflight_checks_the_candidate_and_checks_the_base_only_after_failure(self):
+        candidate, base = (self.jobs[name] for name in PREFLIGHT)
+        self.assertIn("    needs: [plan]\n", candidate)
+        self.assertIn("    if: needs.plan.outputs.has_batch == 'true' && vars.LAND_QUEUE_PREFLIGHT != 'false'\n",
+                      candidate)
+        self.assertIn("    needs: [plan, preflight]\n", base)
+        self.assertEqual(condition(base), "failure() && needs.plan.result == 'success' && "
+                         "needs.plan.outputs.has_batch == 'true' && needs.preflight.result == 'failure'")
+        for body in (candidate, base):
+            self.assertEqual(re.findall(r"(?m)^    ([\w-]+):", body), ["needs", "if", "permissions", "uses", "with"])
+            self.assertIn("    uses: ./.github/workflows/land-queue-preflight.yml # zizmor: ignore[self-repository]\n",
+                          body)
+        self.assertEqual(candidate.split("    with:\n")[1].strip().splitlines(), [
+            "base_sha: ${{ needs.plan.outputs.base_sha }}",
+            "      head_sha: ${{ needs.plan.outputs.candidate_sha }}",
+        ])
+        self.assertEqual(base.split("    with:\n")[1].strip(), "head_sha: ${{ needs.plan.outputs.base_sha }}")
+
+    def test_heavy_validation_runs_only_after_a_successful_or_skipped_preflight(self):
+        for job in (*SUITES, "engine-build"):
+            with self.subTest(job=job):
+                output = "engine_build" if job == "engine-build" else "has_batch"
+                self.assertIn("    needs: [plan, preflight]\n", self.jobs[job])
+                self.assertEqual(condition(self.jobs[job]),
+                                 "${{ !cancelled() && needs.plan.result == 'success' && "
+                                 f"needs.plan.outputs.{output} == 'true' && "
+                                 "(needs.preflight.result == 'success' || needs.preflight.result == 'skipped') }}")
+
+    def test_both_finalizers_pass_the_preflight_verdicts(self):
+        verdict = self.jobs["finalize"].split("        env: &verdict\n")[1].split("        run:")[0]
+        self.assertIn("          PREFLIGHT_RESULT: ${{ needs.preflight.result }}\n", verdict)
+        self.assertIn("          PREFLIGHT_BASE_RESULT: ${{ needs.preflight-base-check.result }}\n", verdict)
+        for name in FINAL:
+            script = coordinator(self.jobs[name])
+            self.assertIn('--preflight="$PREFLIGHT_RESULT"', script)
+            self.assertIn('--preflight-base="$PREFLIGHT_BASE_RESULT"', script)
+
+    def test_early_judges_wait_only_for_their_own_failure_and_skip_green(self):
+        for name, suite in zip(EARLY, (*SUITES, "engine-build")):
+            with self.subTest(suite=suite):
+                body = self.jobs[name]
+                self.assertIn(f"    needs: [plan, {suite}]\n", body)
+                self.assertTrue(condition(body).startswith(f"failure() && needs.{suite}.result == 'failure' && "))
+                self.assertIn("needs.plan.outputs.has_batch == 'true'", condition(body))
+                self.assertIn("vars.LAND_QUEUE_PAUSED != 'true'", condition(body))
+                self.assertIn("    environment: land-queue-publisher\n", body)
+        first, *rest = EARLY
+        self.assertIn("    steps: &early-verdict\n      - *checkout\n      - *node\n", self.jobs[first])
+        for name in rest:
+            self.assertIn("    steps: *early-verdict\n", self.jobs[name])
+        self.assertIn("          FAILED_JOB: ${{ github.job }}\n", self.jobs[first])
+        self.assertIn('--failed-suite="${FAILED_JOB#on-fail-}"', coordinator(self.jobs[first]))
+        self.assertNotIn("permission-statuses", self.jobs[first])
+
+    def test_final_judges_survive_normal_cancellation_and_have_no_hook_dependency(self):
+        for name in FINAL:
+            with self.subTest(job=name):
+                self.assertTrue(condition(self.jobs[name]).startswith("always() && "))
+                self.assertNotIn("on-fail-", self.jobs[name])
+                self.assertNotIn("--failed-suite", coordinator(self.jobs[name]))
+        self.assertIn("--engine-build=", coordinator(self.jobs["certify-and-land"]))
+        self.assertNotIn("force-cancel", self.text)
 
     def test_the_kill_switch_and_the_mode_choose_exactly_one_final_job(self):
         self.assertEqual(condition(self.jobs["plan"]), " && ".join((*ENABLED, "github.ref == 'refs/heads/main'")))
@@ -166,7 +231,6 @@ class LandQueueWorkflow(unittest.TestCase):
     def test_the_engine_build_runs_candidate_code_without_any_credential(self):
         body = self.jobs["engine-build"]
         self.assertEqual(re.findall(r"(?m)^    ([\w-]+):", body), ["needs", "if", "permissions", "uses", "with"])
-        self.assertIn("    if: needs.plan.outputs.engine_build == 'true'\n", body)
         self.assertNotRegex(body, r"environment|secrets|token")
         plan = self.jobs["plan"]
         order = [plan.index(part) for part in (
@@ -186,7 +250,8 @@ class LandQueueWorkflow(unittest.TestCase):
         reads = "{ actions: read, contents: read }"
         self.assertEqual(granted, {
             **dict.fromkeys(("plan", *SUITES, "engine-build"), reads),
-            "finalize": "{ actions: read, checks: read, contents: read }",
+            **dict.fromkeys(PREFLIGHT, "{ contents: read }"),
+            **dict.fromkeys((*EARLY, "finalize"), "{ actions: read, checks: read, contents: read }"),
             "certify-and-land": "{ actions: read, checks: read, contents: read, statuses: write }",
         })
         self.assertEqual(self.text.count("statuses: write"), 2)

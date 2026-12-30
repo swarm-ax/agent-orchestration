@@ -19,6 +19,7 @@ import {
   createInvalidates,
   DEFAULT_TAIL_MAX_BYTES,
   isRelevantRow,
+  parseDeltaRows,
   REPO_REF_OPTIONAL_EVENTS,
   SCOPED_GOVERNANCE_EVENTS,
   segmentStamp,
@@ -449,6 +450,12 @@ void test("unaffectedTail: burst > 256 KiB fails closed; exact 256 KiB passes", 
     // Custom small maxBytes -> false
     assert.equal(unaffectedTail(revExact, revOver, active, inv, { maxBytes: 4 }), false);
   });
+});
+
+void test("a ledger delta needs a terminating newline even when empty", () => {
+  assert.equal(parseDeltaRows(Buffer.alloc(0)), null);
+  assert.equal(parseDeltaRows(Buffer.from("\r")), null);
+  assert.deepEqual(parseDeltaRows(Buffer.from("\r\n")), []);
 });
 
 void test("unaffectedTail: strict boundary, CR, UTF-8, malformed JSON, non-object, duplicate keys", () => {

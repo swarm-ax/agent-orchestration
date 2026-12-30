@@ -1,9 +1,8 @@
 import { dirname } from "node:path";
 
-import { get, readLedger } from "../commands/retro/ledger.ts";
 import { parseJson, readAssets, readPolicy } from "../commands/selection/io.ts";
 import { dispatchPolicyField } from "../commands/selection/policy-fields.ts";
-import { preference, type FieldCheck, type YamlMap } from "../core/entry.ts";
+import { isWholeDecimal, preference, type FieldCheck, type YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import {
   createReadJournal,
@@ -15,7 +14,17 @@ import {
   type ReadJournal,
 } from "./dispatch-ledger.ts";
 import { requireNoPause } from "./pause-check.ts";
-import { isAscii, isPrintable, isProviderModelEffort, pyStrip, serviceTiers } from "./pycompat.ts";
+import {
+  checkSkillVersion,
+  isAscii,
+  isRung,
+  literalPath,
+  parseNowFlag,
+  providerIdKey,
+  receiptMicros,
+  refBlankOrUnprintable,
+  serviceTiers,
+} from "./receipt-parse.ts";
 import { deferNow, type DispatchEnv, type DispatchHooks, transfersSet } from "./result.ts";
 
 export { withArchiveMemo };
@@ -34,14 +43,7 @@ const SIMPLE_LABEL = pythonRegex(String.raw`^[A-Za-z][A-Za-z0-9_-]*\Z`);
 const GENERATED_ID = pythonRegex(String.raw`^i-[0-9a-f]{8}(?:-[0-9]+)?\Z`, "i");
 const PLAIN_RUN = pythonRegex(String.raw`^[A-Za-z0-9._:/-]+\Z`);
 const ESCAPE = pythonRegex(String.raw`%([0-9a-fA-F]{2})`);
-const STAMP = pythonRegex(
-  String.raw`^([1-9][0-9]{3})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(Z|[+-]([0-9]{2}):([0-9]{2}))?\Z`,
-);
-const DOT_DOT = pythonRegex(String.raw`(?:^|/)\.\.(?:/|\Z)`);
-const TTL_LINE = pythonRegex(
-  String.raw`^[ \t]*(?:receipt_ttl_hours:[ \t]*[1-9][0-9]{0,8}|selection:[ \t]*\{[ \t]*receipt_ttl_hours:[ \t]*[1-9][0-9]{0,8}[ \t]*\})[ \t]*(?:#[^\r\n]*)?$`,
-  "m",
-);
+const HOUR_MICROS = 3_600_000_000n;
 
 const badRef = "pass a single-line item label with --ref";
 const badSelection = "pass the run ID printed by select with --selection";
@@ -50,6 +52,10 @@ const notUnique =
 const badReceipt =
   "run orch.py ledger-check to inspect the invalid receipt; rerun select with a fresh --run-id";
 const staleReceipt = "receipt expired or dated in the future; rerun select with a fresh --run-id";
+
+function get(row: Fields, key: string): unknown {
+  return Object.hasOwn(row, key) ? row[key] : undefined;
+}
 
 function decodeOnce(text: string): string {
   let out = "";
@@ -73,27 +79,8 @@ export function decodedRun(value: string): string {
   return decoded;
 }
 
-function stampTime(value: unknown, needsZone: boolean): number {
-  const match = typeof value === "string" ? STAMP.exec(value) : null;
-  if (match === null || (needsZone && match[7] === undefined)) return deferNow("timestamp form");
-  const part = (at: number): number => Number(match[at] ?? "0");
-  const zone = match[7] ?? "Z";
-  const offset = zone === "Z" ? 0 : (part(8) * 60 + part(9)) * (zone.startsWith("-") ? -1 : 1);
-  const wall = Date.UTC(part(1), part(2) - 1, part(3), part(4), part(5), part(6));
-  const canonical = new Date(wall).toISOString().slice(0, 19);
-  if (canonical !== match[0].slice(0, 19) || part(8) > 23 || part(9) > 59)
-    deferNow("timestamp out of range");
-  return wall - offset * 60_000;
-}
-
 const oneOf = (value: unknown, choices: readonly string[]): boolean =>
   typeof value === "string" && choices.includes(value);
-
-function isRung(value: unknown): boolean {
-  if (typeof value !== "string") return false;
-  if (!isAscii(value)) deferNow("non-ASCII rung");
-  return isProviderModelEffort(value);
-}
 
 type Fields = Readonly<Record<string, unknown>>;
 
@@ -149,18 +136,12 @@ function validReceipt(row: Fields): boolean {
   return Object.values(scores).every((value) => validScore(value, escalation));
 }
 
-function literal(cwd: string, path: string): string {
-  if (path === "" || path.startsWith("~") || path.endsWith("/") || DOT_DOT.test(path))
-    deferNow("path form");
-  return path.startsWith("/") ? path : `${cwd}/${path}`;
-}
-
 function requireQuietPolicy(root: string): void {
-  const check: FieldCheck = (key, value) => dispatchPolicyField(key, value, root).errors;
+  const check: FieldCheck = (key, value) =>
+    key === "Skill-version" ? [] : dispatchPolicyField(key, value, root).errors;
   const policy = readPolicy(root, check, false);
+  checkSkillVersion(policy.fields.get("Skill-version"));
   if (
-    policy.warnings.length > 0 ||
-    policy.fields.has("Skill-version") ||
     policy.invalidFields.has("Skill-version") ||
     policy.errors.some((error) => error.startsWith("cannot read "))
   )
@@ -175,23 +156,27 @@ function requirePlainAssets(assets: YamlMap): void {
   const seen = new Set<string>();
   for (const pool of providers) {
     const id = pool instanceof Map ? pool.get("id") : undefined;
-    if (typeof id !== "string" || !isAscii(id) || seen.has(id.toLowerCase()))
-      return deferNow("provider IDs");
-    seen.add(id.toLowerCase());
+    if (typeof id !== "string") return deferNow("provider IDs");
+    const key = providerIdKey(id);
+    if (seen.has(key)) return deferNow("provider IDs");
+    seen.add(key);
   }
 }
 
-function ttlHours(assets: YamlMap, path: string): number {
+function ttlHours(assets: YamlMap): number {
   const hours = preference(assets, "selection.receipt_ttl_hours");
   if (hours === undefined) return 24;
-  const text = readLedger(path) ?? "";
+  const selection = preference(assets, "selection");
   if (
-    typeof hours !== "number" ||
-    text.split("receipt_ttl_hours").length !== 2 ||
-    !TTL_LINE.test(text)
+    typeof hours === "number" &&
+    Number.isInteger(hours) &&
+    hours > 0 &&
+    hours < 2 ** 31 &&
+    selection instanceof Map &&
+    !isWholeDecimal(selection, "receipt_ttl_hours")
   )
-    return deferNow("receipt TTL form");
-  return hours;
+    return hours;
+  return deferNow("receipt TTL form");
 }
 
 /** A bound `select` row matching the receipt's `run_id`. */
@@ -216,7 +201,7 @@ function lookup(
   ledger: readonly LedgerEntry[],
   selection: string,
   ttl: () => number,
-  now: number,
+  nowMicros: bigint,
 ): string | Pick<Accepted, "row" | "line" | "bound" | "selectCount"> {
   if (!isRunId(selection)) return badSelection;
   const entries = ledger.filter((entry) => get(entry.row, "run_id") === selection);
@@ -225,13 +210,13 @@ function lookup(
   if (receipts.length !== 1 || only === undefined) return notUnique;
   const receipt = only.text !== undefined ? parseJson(only.text) : only.row;
   if (!isObject(receipt)) return deferNow("receipt row needs Python");
-  const stamp = stampTime(get(receipt, "ts"), false);
-  if (!validReceipt(receipt)) return badReceipt;
+  const stamp = receiptMicros(get(receipt, "ts"));
+  if (stamp === undefined || !validReceipt(receipt)) return badReceipt;
   const selects = entries.filter((entry) => get(entry.row, "event") === "select");
   const boundRows = selects.filter((entry) => Object.hasOwn(entry.row, "worker_run"));
   if (boundRows.length === 0) {
     const hours = ttl();
-    if (now < stamp || now - stamp >= hours * 3_600_000) return staleReceipt;
+    if (nowMicros < stamp || nowMicros - stamp >= BigInt(hours) * HOUR_MICROS) return staleReceipt;
   }
   const boundEntry = boundRows.length === 1 ? boundRows[0] : undefined;
   const bound =
@@ -254,19 +239,20 @@ export type Selection = {
 export function prepareReceiptInput(
   input: Omit<Selection, "selection"> & { selection?: string },
   env: DispatchEnv,
-): { assetsPath: string; home: string; ledger: string; now: number } {
-  const assetsPath = literal(env.cwd, env.assetsPath);
+): { assetsPath: string; home: string; ledger: string; now: number; nowMicros: bigint } {
+  const userHome = env.env?.HOME;
+  const assetsPath = literalPath(env.cwd, env.assetsPath, userHome);
   const home = dirname(assetsPath);
-  const ledger = literal(env.cwd, input.ledger ?? `${home}/ledger.jsonl`);
-  if (!isAscii(input.ref)) deferNow("non-ASCII ref");
-  const now = input.now === undefined ? Date.now() : stampTime(input.now, true);
+  const ledger = literalPath(env.cwd, input.ledger ?? `${home}/ledger.jsonl`, userHome);
+  const nowMicros =
+    input.now === undefined ? BigInt(Date.now()) * 1000n : parseNowFlag(input.now, env);
   if (
-    !(pyStrip(input.ref) === "" || !isPrintable(input.ref)) &&
+    !refBlankOrUnprintable(input.ref) &&
     input.selection !== undefined &&
     !isAscii(input.selection)
   )
     deferNow("non-ASCII run ID");
-  return { assetsPath, home, ledger, now };
+  return { assetsPath, home, ledger, now: Number(nowMicros / 1000n), nowMicros };
 }
 
 export function openDispatchJournal(
@@ -318,14 +304,14 @@ export function readReceipt(
   insideLock = false,
   hooks?: DispatchHooks,
 ): string | Accepted {
-  const { assetsPath, home, ledger, now } = prepared;
+  const { assetsPath, home, ledger, nowMicros } = prepared;
   checkDispatchPause(home, input.ref, journal, true);
   hooks?.onLedgerRead?.(insideLock);
   const view = loadDispatchLedger(journal, ledger, env.env);
-  if (pyStrip(input.ref) === "" || !isPrintable(input.ref)) return badRef;
+  if (refBlankOrUnprintable(input.ref)) return badRef;
   if (!isRunId(input.selection)) return badSelection;
   if (view.malformed === 2) deferNow("ledger line needs Python");
-  const found = lookup(view.entries, input.selection, () => ttlHours(assets, assetsPath), now);
+  const found = lookup(view.entries, input.selection, () => ttlHours(assets), nowMicros);
   return typeof found === "string"
     ? found
     : { ...found, assets, assetsPath, ledger, view, journal };

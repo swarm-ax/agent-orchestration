@@ -17,6 +17,7 @@ const decimalText = pythonRegex(String.raw`^\d+\.\d+\Z`);
 
 export type Ladder = {
   coordination: string;
+  fastTierComplexity?: string;
   /** Python lists risk as ignored but uses it for the quota reserve exemption. */
   risk: string;
   ignored: readonly string[];

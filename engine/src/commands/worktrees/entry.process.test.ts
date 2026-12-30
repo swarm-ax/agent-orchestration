@@ -67,15 +67,82 @@ void test("orch worktrees prints kept rows with their reason and quotes control 
   assert.equal(run.stdout, 'keep /w/a dirty\nkeep "/w/b\\naction: ok" recent\naction: ok\n');
 });
 
-void test("orch worktrees --adapter github names the origin repository", (t) => {
+void test("orch worktrees detects the GitHub repository with or without --adapter github", (t) => {
   const host = fakeHost(t, answers([]));
   host.git("remote", "add", "origin", "git@github.com:Example/Project.git");
+  assert.equal(orch(host, []).status, 0);
   assert.equal(orch(host, ["--adapter", "github"]).status, 0);
-  assert.ok(host.calls()[0]?.includes("--github-repo example/project") === true, host.calls()[0]);
-  host.git("remote", "set-url", "origin", "https://example.org/a/b");
+  assert.equal(host.calls().length, 2);
+  for (const call of host.calls()) assert.ok(call.includes("--github-repo example/project "), call);
+});
+
+void test("orch worktrees refuses --adapter github on an origin outside GitHub", (t) => {
+  const host = fakeHost(t, answers([]));
+  host.git("remote", "add", "origin", "https://github.com.example.org/a/b");
   const other = orch(host, ["--adapter", "github"]);
   assert.equal(other.status, 2);
   assert.ok(other.stderr.includes("needs an origin on github.com"), other.stderr);
+  assert.deepEqual(host.calls(), []);
+  assert.equal(orch(host, [], { GH_HOST: "example.org" }).status, 0);
+  assert.equal(
+    host.calls().some((call) => call.includes("--github-repo")),
+    false,
+  );
+});
+
+void test("orch worktrees rejects GH_REPO and GH_HOST before invoking a GitHub adapter", (t) => {
+  const host = fakeHost(t, answers([]));
+  host.git("remote", "add", "origin", "https://github.com/example/project.git");
+  for (const key of ["GH_REPO", "GH_HOST"]) {
+    for (const args of [[], ["--adapter", "github"]]) {
+      const run = orch(host, args, { [key]: "override" });
+      assert.deepEqual([run.status, run.stdout], [2, ""], key);
+      assert.ok(run.stderr.includes("action: unset GH_REPO and GH_HOST, then rerun"), run.stderr);
+    }
+  }
+  assert.deepEqual(host.calls(), []);
+});
+
+void test("orch worktrees requires sessions from a file or the configured command", (t) => {
+  const host = fakeHost(
+    t,
+    `
+    while [ "$#" -gt 1 ] && [ "$1" != "--ownership" ]; do shift; done
+    cat "$2" > "$CALLS.ownership"
+    ${answers([])}
+  `,
+  );
+  for (const file of [true, false]) {
+    const args = file ? ["--sessions-file", "../sessions.json"] : [];
+    const result = orch(host, args, { AO_WORKTREES_SESSIONS_COMMAND: '["exporter"]' });
+    assert.equal(result.status, 0, result.stderr);
+    const { command, requiredSources } = JSON.parse(
+      fs.readFileSync(join(host.top, "calls.ownership"), "utf8"),
+    ) as { command: string[]; requiredSources: string[] };
+    assert.deepEqual(requiredSources, ["plans", "ledger", "sessions"]);
+    assert.equal(command.includes("--sessions-file"), file);
+    if (file)
+      assert.equal(
+        command[command.indexOf("--sessions-file") + 1],
+        join(host.top, "sessions.json"),
+      );
+  }
+});
+
+void test("orch worktrees rejects a saved sessions snapshot for retirement", (t) => {
+  const host = fakeHost(t, answers([]));
+  const run = orch(host, ["--retire", "--sessions-file", "sessions.json"], {
+    AO_WORKTREES_SESSIONS_COMMAND: '["exporter"]',
+  });
+  assert.deepEqual([run.status, run.stdout], [2, ""]);
+  assert.ok(
+    run.stderr.includes("remove --sessions-file and set AO_WORKTREES_SESSIONS_COMMAND"),
+    run.stderr,
+  );
+  const help = orch(host, ["--help"]).stdout;
+  assert.ok(help.includes("read a saved sessions snapshot for preview only"), help);
+  assert.deepEqual(host.calls(), []);
+  assert.ok(fs.existsSync(host.tree));
 });
 
 void test("orch worktrees refuses unusable arguments before any call", (t) => {

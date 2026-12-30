@@ -67,9 +67,10 @@ const harnessScopes: Check = (value) => {
   return true;
 };
 
-/** `_PROCESS_MAPS["Review-options"]` except hygiene_paths. */
+/** `_PROCESS_MAPS["Review-options"]`. */
 export const REVIEW_OPTION_CHECKS: Readonly<Record<string, Check>> = {
   auto_activating_exclude: validHygienePaths,
+  hygiene_paths: validHygienePaths,
   max_rounds: positive,
   stop_on_regression: flag,
   post_cap_fix_review: oneOf("never", "once"),
@@ -159,7 +160,6 @@ export function reviewOptions(assets: RoundAssets, policy: Row): ReviewOptions &
     ? scoped.cross_family_high_risk
     : null;
   const post = own("post_cap_fix_review", pref("post_cap_fix_review", "never"));
-  if (typeof post !== "string") throw new Defer("post_cap_fix_review is not a string");
   const paths = textOnlyPaths(project);
   return {
     block_other_in_delta: own("block_other_in_delta", false),

@@ -20,6 +20,7 @@ import test from "node:test";
 
 import { gateDigest, gateLabel } from "../commands/ledger/gate-rows.ts";
 import { skillFile } from "../skill-dir.ts";
+import { createReadJournal, loadDispatchLedger } from "./dispatch-ledger.ts";
 import { runLaunch } from "./launch.ts";
 
 const HAND_BRIEF =
@@ -83,6 +84,18 @@ function box(t: test.TestContext, spec: string) {
   };
 }
 
+void test("dispatch skips a blank first ledger row and preserves row positions", (t) => {
+  const ctx = box(t, HAND_SPEC);
+  writeFileSync(ctx.defaultLedger, '\n{"event":"select"}\r\n');
+  const view = loadDispatchLedger(createReadJournal(), ctx.defaultLedger, ctx.env);
+  assert.equal(view.lineCount, 2);
+  assert.equal(view.malformed, 0);
+  assert.deepEqual(
+    view.entries.map(({ pos }) => pos),
+    [1],
+  );
+});
+
 const text = (path: string): string | undefined =>
   existsSync(path) ? readFileSync(path, "utf8") : undefined;
 
@@ -111,6 +124,7 @@ function outcome(ctx: Box, ledger: string) {
   return {
     payload: text(ctx.payload),
     ledger: rows(ledger),
+    archive: text(`${ledger}.archive-0000000000000001`),
     gates: text(`${ledger}.gates.json`),
     defaultLedger: rows(ctx.defaultLedger),
     defaultGates: text(`${ctx.defaultLedger}.gates.json`),
@@ -145,7 +159,7 @@ function differential(
     rmSync(join(ctx.cwd, name), { recursive: true, force: true });
   fill(ctx.cwd, spec);
   setup(ctx);
-  const ts = runLaunch(args, ctx);
+  const ts = runLaunch(args, { ...ctx, env: { ...ctx.env, AO_ALLOW_PYTHON: "0" } });
   assert.equal(ts.status, "handled", JSON.stringify(ts));
   assert.deepEqual(
     [ts.exitCode, maskSelection(ts.stdout), ts.stderr],
@@ -238,15 +252,31 @@ await test("an unusable ledger lock keeps an earlier payload", (t) => {
   assert.equal(readFileSync(ctx.payload, "utf8"), "sentinel");
 });
 
-await test("a manual launch with a gate on a >2 MiB ledger defers before the payload", (t) => {
-  const ctx = box(t, HAND_SPEC);
-  const big = join(ctx.cwd, "big.jsonl");
-  const pad = `${JSON.stringify({ event: "note", note: "x".repeat(200) })}\n`;
-  writeFileSync(big, pad.repeat(11_000));
-  writeFileSync(`${big}.gates.json`, gateIndex(ctx));
-  const res = runLaunch(["task.launch.yaml", "--ledger", big], ctx);
-  assert.deepEqual(res, { status: "defer", reason: "ledger needs rotation" });
-  assert.equal(existsSync(ctx.payload), false);
+await test("parity: launch rotates the active ledger at the configured limit", (t) => {
+  for (const spec of [HAND_SPEC, COMPILED_SPEC]) {
+    for (const limit of [undefined, 200, 0]) {
+      const pad = `${JSON.stringify({ event: "note", note: "x".repeat(200) })}\n`;
+      const original = pad.repeat(limit === undefined ? 11_000 : 2);
+      const { expected } = differential(
+        t,
+        spec,
+        ["task.launch.yaml", "--ledger", "big.jsonl", "--now", NOW],
+        "big.jsonl",
+        (ctx) => {
+          if (limit !== undefined)
+            writeFileSync(
+              ctx.assetsPath,
+              text(ctx.assetsPath) + `preferences:\n  ledger:\n    rotate_bytes: ${limit}\n`,
+            );
+          const ledger = join(ctx.cwd, "big.jsonl");
+          writeFileSync(ledger, original);
+          writeFileSync(`${ledger}.gates.json`, gateIndex(ctx));
+        },
+      );
+      assert.equal(expected.archive, limit === 0 ? undefined : original);
+      assert.equal(expected.gates, undefined);
+    }
+  }
 });
 
 await test("a symlinked payload is refused before the ledger or its lock exist", (t) => {
@@ -282,24 +312,33 @@ for (const [kind, spec, gated] of [
 
 await test("a reviewer's admission reads --ledger, not the default ledger", (t) => {
   const spec = `${COMPILED_SPEC.replace("role: implementer", "role: reviewer")}implementer: gpt-6-1-terra\n`;
-  const ctx = box(t, spec);
-  const git = (...args: string[]) => {
-    const done = spawnSync(
-      "git",
-      ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args],
-      {
-        cwd: ctx.cwd,
-        env: { ...ctx.env, GIT_CONFIG_NOSYSTEM: "1" },
-      },
-    );
-    assert.equal(done.status, 0, String(done.stderr));
-  };
-  git("init", "-q");
-  git("commit", "-qm", "base", "--allow-empty");
-  writeFileSync(join(ctx.cwd, "custom.jsonl"), '{"event":"note"}\r\n');
-  const res = runLaunch(["task.launch.yaml", "--ref", "fix-parser", "--ledger=custom.jsonl"], ctx);
-  assert.deepEqual(res, { status: "defer", reason: "ledger has carriage returns" });
-  assert.equal(existsSync(ctx.payload), false);
+  differential(
+    t,
+    spec,
+    ["task.launch.yaml", "--ref", "fix-parser", "--ledger=custom.jsonl", "--now", NOW],
+    "custom.jsonl",
+    (ctx) => {
+      const git = (...args: string[]) => {
+        const done = spawnSync(
+          "git",
+          ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args],
+          {
+            cwd: ctx.cwd,
+            env: {
+              ...ctx.env,
+              GIT_CONFIG_NOSYSTEM: "1",
+              GIT_AUTHOR_DATE: NOW,
+              GIT_COMMITTER_DATE: NOW,
+            },
+          },
+        );
+        assert.equal(done.status, 0, String(done.stderr));
+      };
+      git("init", "-q");
+      git("commit", "-qm", "base", "--allow-empty");
+      writeFileSync(join(ctx.cwd, "custom.jsonl"), '{"event":"note"}\r\n');
+    },
+  );
 });
 
 await test("the CLI answers launch --ledger with no Python", (t) => {

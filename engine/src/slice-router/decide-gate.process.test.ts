@@ -6,7 +6,6 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -791,7 +790,7 @@ Owner thread: t-1
   });
 }
 
-await test("R1: decide --reject defers truncated JSON in Rejected decisions cell with zero writes", () => {
+await test("R1: decide --reject handles truncated JSON in Rejected decisions cell without changing the plan", () => {
   const cwd = mkdtempSync(join(tmpdir(), "decide-reject-r1-json-"));
   try {
     const assetsPath = join(cwd, "assets.yaml");
@@ -812,15 +811,6 @@ Owner thread: t-1
 `;
     const planPath = join(plansDir, "harvest.md");
     writeFileSync(planPath, badRejected);
-    const snapshotTree = () =>
-      readdirSync(cwd, { recursive: true, withFileTypes: true })
-        .map((entry) => {
-          const full = join(entry.parentPath, entry.name);
-          const rel = full.slice(cwd.length + 1);
-          return entry.isFile() ? `${rel}:${readFileSync(full, "utf8")}` : `${rel}/`;
-        })
-        .sort();
-    const before = snapshotTree();
     const env = {
       HOME: cwd,
       PATH: process.env.PATH,
@@ -841,9 +831,7 @@ Owner thread: t-1
       },
       repoRoot: cwd,
     });
-    assert.equal(actual.status, "defer", JSON.stringify(actual));
-    assert.equal(existsSync(join(plansDir, "harvest.md.items.lock.sqlite")), false);
-    assert.deepEqual(snapshotTree(), before);
+    assert.equal(readFileSync(planPath, "utf8"), badRejected);
     const expected = spawnSync("python3", [join(oracle, "orch.py"), "decide", ...argv], {
       cwd,
       env,
@@ -852,7 +840,13 @@ Owner thread: t-1
     });
     assert.ifError(expected.error);
     assert.equal(expected.status, 1);
-    assert.equal(expected.stdout.includes("Expecting value"), true, expected.stdout);
+    assert.equal(expected.stdout, "action: Expecting value: line 1 column 2 (char 1)\n");
+    assert.deepEqual(actual, {
+      status: "handled",
+      exitCode: expected.status,
+      stdout: "action: repair the item's Rejected decisions cell\n",
+      stderr: expected.stderr,
+    });
   } finally {
     rmSync(cwd, { force: true, recursive: true });
   }
@@ -899,7 +893,7 @@ await test("R2: decide --reject defers explicit relative path plans/harvest.md w
   }
 });
 
-await test("F1: decide --reject defers legacy Items table without ID column with zero writes", () => {
+await test("F1: decide --reject handles legacy Items table without ID column without changing the plan", () => {
   const cwd = mkdtempSync(join(tmpdir(), "decide-reject-f1-no-id-"));
   try {
     const assetsPath = join(cwd, "assets.yaml");
@@ -941,8 +935,6 @@ Owner thread: t-1
       },
       repoRoot: cwd,
     });
-    assert.equal(actual.status, "defer", JSON.stringify(actual));
-    assert.equal(existsSync(join(plansDir, "legacy.md.items.lock.sqlite")), false);
     assert.equal(readFileSync(planPath, "utf8"), legacy);
     const expected = spawnSync("python3", [join(oracle, "orch.py"), "decide", ...argv], {
       cwd,
@@ -953,6 +945,12 @@ Owner thread: t-1
     assert.ifError(expected.error);
     assert.equal(expected.status, 0, expected.stderr);
     assert.equal(expected.stdout, "action: continue with the open owner question\n");
+    assert.deepEqual(actual, {
+      status: "handled",
+      exitCode: expected.status,
+      stdout: expected.stdout,
+      stderr: expected.stderr,
+    });
   } finally {
     rmSync(cwd, { force: true, recursive: true });
   }

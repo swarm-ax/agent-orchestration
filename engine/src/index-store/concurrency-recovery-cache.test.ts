@@ -5,7 +5,7 @@ import test from "node:test";
 
 import { runLedgerCommand } from "../commands-ledger/entry.ts";
 import { loadSelectLedger } from "../commands-routing/select-ledger.ts";
-import { appendLine } from "../commands/ledger/store.ts";
+import { appendLine, ROTATE_BYTES } from "../commands/ledger/store.ts";
 import { createReadJournal } from "../commands/review/read-journal.ts";
 import { assertHandled, context, paths, sandbox } from "./concurrency-recovery-fixture.fixture.ts";
 import { appendDedup, row } from "./concurrency-recovery-writer.test.ts";
@@ -44,7 +44,7 @@ await test("history compare defers on a legacy compare cache and reads the ledge
   const old = JSON.stringify({ rows: [row("before")] });
   fs.writeFileSync(staged, old);
   const after = { ...row("after"), event: "complete", outcome: "ok" };
-  appendLine(ledger, JSON.stringify(after) + "\n", false);
+  appendLine(ledger, JSON.stringify(after) + "\n", false, undefined, undefined, ROTATE_BYTES);
   fs.renameSync(staged, cache);
   // compareView calls requireColdCache, which defers on this sidecar when caching is enabled.
   // With caching off, compareEvidence scans ledgerLines without reading or writing the sidecar.

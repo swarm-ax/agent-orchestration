@@ -1,8 +1,5 @@
-import { blankPathOption } from "../commands/shared/blank-path.ts";
-import { helpText } from "../commands/shared/help.ts";
+import { parseDispatchArgs, withRefAdvisory } from "./dispatch-argv.ts";
 import {
-  checkContextChoices,
-  contextFlags,
   expectedObservation,
   expectedRefusal,
   plainExpected,
@@ -28,12 +25,11 @@ import {
   flagValue,
   guarded,
   handled,
-  readArgs,
+  type readArgs,
 } from "./result.ts";
 import { matchesRepoName, shorthandScope } from "./shorthand-scope.ts";
 import {
   finalCheckout,
-  finalFlags,
   mismatchedImplementerRange,
   rangeRetry,
   unprovenForeignPull,
@@ -51,7 +47,6 @@ const observation = [
   "--service-tier",
   "--executed-model",
 ];
-const roles = ["implementer", "reviewer", "orchestrator"];
 
 function earlyArgDefers(args: ReturnType<typeof readArgs>, ref: string): void {
   const rawRepo = flagValue(args, "--repo-name");
@@ -93,11 +88,7 @@ function selectionRefusal(
   const selection = flagValue(args, "--selection");
   if (args.positionals.length > 0 || ref === undefined || selection === undefined)
     deferNow("argparse decides");
-  if (flagValue(args, "--expected") !== undefined) deferNow("exclusive flags");
   if (observation.some((name) => flagValue(args, name) === "")) deferNow("empty value");
-  const role = flagValue(args, "--role");
-  if (role !== undefined && !roles.includes(role)) deferNow("argparse choice");
-  checkContextChoices(args);
   earlyArgDefers(args, ref);
   exclusiveObservation(args);
   const input = {
@@ -169,31 +160,117 @@ function selectionRefusal(
   return runVerdict(first, checkout, loadAttempt, hooks);
 }
 
-export function runDispatchCheck(
-  argv: readonly string[],
+function withDispatchOptions(
+  args: ReturnType<typeof readArgs>,
+  defaultEnv: DispatchEnv,
+): DispatchEnv {
+  const assetsPath = flagValue(args, "--assets");
+  if (
+    assetsPath !== undefined &&
+    (assetsPath.startsWith("~") ||
+      assetsPath.includes("\0") ||
+      assetsPath.split("/").includes(".."))
+  )
+    deferNow("dispatch assets path form");
+  if (args.flags.has("--catalog")) deferNow("dispatch uses a custom catalog");
+  if (args.flags.has("--idempotency-key")) deferNow("dispatch idempotency receipt");
+  if (args.flags.has("--pay-per-use-approved")) deferNow("metered dispatch approval");
+  return assetsPath === undefined ? defaultEnv : { ...defaultEnv, assetsPath };
+}
+
+function directFlagArgs(args: ReturnType<typeof readArgs>, ref: string): void {
+  earlyArgDefers(args, ref);
+  if (observation.some((name) => flagValue(args, name) === "")) deferNow("empty value");
+}
+
+function canRunDirectFlags(
+  args: ReturnType<typeof readArgs>,
+  plain: boolean,
+  rung: string | undefined,
+  ref: string | undefined,
+  expected: string | undefined,
+): boolean {
+  return (
+    !plain &&
+    rung === undefined &&
+    args.positionals.length === 0 &&
+    ref !== undefined &&
+    expected !== undefined &&
+    !args.flags.has("--observed") &&
+    !args.flags.has("--final-review")
+  );
+}
+
+// `holdingIdentity` converts these defers into exit-3 holds under `AO_ALLOW_PYTHON=0`. On the newly
+// ported flag-based `--expected` path, Python accepts these identity cases (exit 0) and uses its
+// own action text for `repo_transfers`, so keep them as a plain deferral matching base behavior.
+const DIRECT_FLAGS_IDENTITY_OR_TRANSFER = new Set([
+  "repository transfers",
+  "repo_transfers needs Python",
+  "cap repository transfer",
+  "preferences.review.repo_transfers requires Python",
+  "local plan",
+  "a local plan may move its rounds here",
+  "no remote proves the ref",
+  "other rows name the pull request",
+  "other rows name the requested item",
+  "two spellings of the ref",
+  "repo name",
+  "unverified ref identity",
+  "local ref collision",
+  "unverified review history",
+  "ref_identity collision needs Python",
+  "legacy ref collision needs Python",
+  "non-local ref_identity needs Python",
+  "mixed review ref spellings",
+]);
+
+function expectedCheck(
+  args: ReturnType<typeof readArgs>,
   env: DispatchEnv,
   hooks?: DispatchHooks,
 ): DispatchResult {
-  if (blankPathOption(argv, ["--assets", "--catalog", "--ledger", "--repo-dir"]))
-    return { status: "defer", reason: "blank path needs Python" };
-  const help = helpText("dispatch-check", argv);
-  if (help !== undefined) return { status: "handled", exitCode: 0, stdout: help, stderr: "" };
-  return guarded(() => {
-    const valued = [
-      "--ref",
-      "--expected",
-      "--selection",
-      "--repo-name",
-      "--ledger",
-      "--now",
-      ...observation,
-      ...contextFlags,
-    ];
-    const args = readArgs(
-      argv,
-      [...valued, ...finalFlags],
-      ["--resumed", "--final-review", "--full"],
+  const ref = flagValue(args, "--ref");
+  const expected = flagValue(args, "--expected");
+  const plain = [...args.flags.keys()].every(
+    (name) => name === "--ref" || name === "--expected" || name === "--full" || name === "--assets",
+  );
+  const rung = plainExpected(args, ref, expected);
+  if (canRunDirectFlags(args, plain, rung, ref, expected) && ref !== undefined) {
+    directFlagArgs(args, ref);
+    const out = guarded(() =>
+      withArchiveMemo(() => directObserved(args, finalCheckout(args, env), hooks)),
     );
+    if (out.status === "defer" && DIRECT_FLAGS_IDENTITY_OR_TRANSFER.has(out.reason))
+      return deferNow("an observation records a gate");
+    return out;
+  }
+  if (!plain && rung === undefined) deferNow("an observation records a gate");
+  if (args.positionals.length > 0 || ref === undefined || expected === undefined) {
+    deferNow("argparse decides");
+  }
+  if (rung !== undefined && !pristine(env)) return expectedObservation(args, ref, rung, env);
+  if (!plain) deferNow("an observation records a gate");
+  if (!pristine(env)) deferNow("state on disk");
+  if (!isAscii(ref)) deferNow("non-ASCII ref");
+  if (pyStrip(ref) === "" || !isPrintable(ref)) {
+    return handled(1, [action("pass a single-line item label with --ref")]);
+  }
+  const refusal = expectedRefusal(expected, env);
+  if (refusal === undefined) deferNow("well-formed expected records a gate");
+  return handled(1, [action(refusal)]);
+}
+
+export function runDispatchCheck(
+  argv: readonly string[],
+  defaultEnv: DispatchEnv,
+  hooks?: DispatchHooks,
+): DispatchResult {
+  const parsed = parseDispatchArgs(argv, defaultEnv.env);
+  if ("result" in parsed) return parsed.result;
+  const { args } = parsed;
+  const result = guarded(() => {
+    const env = withDispatchOptions(args, defaultEnv);
     if (args.flags.has("--selection"))
       return withArchiveMemo(() => selectionRefusal(args, env, hooks));
     if (
@@ -201,30 +278,11 @@ export function runDispatchCheck(
       args.flags.has("--expected") &&
       !args.flags.has("--worker-run")
     ) {
-      checkContextChoices(args);
       earlyArgDefers(args, flagValue(args, "--ref") ?? "");
       exclusiveObservation(args);
       return withArchiveMemo(() => directObserved(args, finalCheckout(args, env), hooks));
     }
-    const ref = flagValue(args, "--ref");
-    const expected = flagValue(args, "--expected");
-    const plain = [...args.flags.keys()].every(
-      (name) => name === "--ref" || name === "--expected" || name === "--full",
-    );
-    const rung = plainExpected(args, ref, expected);
-    if (!plain && rung === undefined) deferNow("an observation records a gate");
-    if (args.positionals.length > 0 || ref === undefined || expected === undefined) {
-      deferNow("argparse decides");
-    }
-    if (rung !== undefined && !pristine(env)) return expectedObservation(args, ref, rung, env);
-    if (!plain) deferNow("an observation records a gate");
-    if (!pristine(env)) deferNow("state on disk");
-    if (!isAscii(ref)) deferNow("non-ASCII ref");
-    if (pyStrip(ref) === "" || !isPrintable(ref)) {
-      return handled(1, [action("pass a single-line item label with --ref")]);
-    }
-    const refusal = expectedRefusal(expected, env);
-    if (refusal === undefined) deferNow("well-formed expected records a gate");
-    return handled(1, [action(refusal)]);
+    return expectedCheck(args, env, hooks);
   });
+  return parsed.advisory ? withRefAdvisory(result) : result;
 }

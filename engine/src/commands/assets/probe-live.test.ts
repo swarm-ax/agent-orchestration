@@ -53,6 +53,8 @@ void test("parseLiveProbeArgv parses supported flags and defers unsupported ones
     "--full",
     "--assets",
     "/tmp/a.yaml",
+    "--catalog",
+    "/tmp/c.yaml",
     "--now=2026-12-25T12:00:00Z",
     "--provider",
     "codex",
@@ -63,6 +65,7 @@ void test("parseLiveProbeArgv parses supported flags and defers unsupported ones
   assert.equal(parsed.fresh, true);
   assert.equal(parsed.full, true);
   assert.equal(parsed.assets, "/tmp/a.yaml");
+  assert.equal(parsed.catalog, "/tmp/c.yaml");
   assert.equal(parsed.now, "2026-12-25T12:00:00Z");
   assert.equal(parsed.provider, "codex");
   assert.equal(parsed.ledger, "/tmp/l.jsonl");
@@ -72,7 +75,6 @@ void test("parseLiveProbeArgv parses supported flags and defers unsupported ones
     ["--available", "@pairs.txt"],
     ["--low-threshold", "70"],
     ["--exhausted-threshold=95"],
-    ["--catalog", "/tmp/c.yaml"],
     ["--idempotency-key", "k"],
     ["--assets", ""],
     ["--ledger", ""],
@@ -120,6 +122,7 @@ void test("parseLiveProbeArgv accepts repeated flags and uses the last value", (
     fresh: true,
     init: true,
     assets: "b",
+    catalog: undefined,
     now: NOW,
     provider: "two",
     available: ["c:d"],

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -47,6 +47,61 @@ const call = (id: number, name: string, args: unknown) => ({
 });
 const textOf = (result: Json | undefined): string =>
   String(json((json(result).content as unknown[])[0]).text);
+
+await test("restricted stdio MCP admits TypeScript and refuses invalid selections and Python deferrals", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "mcp-engine-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const assets = join(home, "assets.yaml");
+  const trace = join(home, "python-called");
+  const remoteTrace = join(home, "daemon-called");
+  const daemon = `import { writeFileSync } from "node:fs";
+    export function remote() { writeFileSync(${JSON.stringify(remoteTrace)}, "called"); }`;
+  const hook = `import { registerHooks } from "node:module";
+    registerHooks({ load(url, context, next) {
+      if (url.endsWith("/daemon-checkout.ts"))
+        return { format: "module", source: ${JSON.stringify(daemon)}, shortCircuit: true };
+      return next(url, context);
+    }});`;
+  writeFileSync(join(home, "python3"), `#!/bin/sh\n: > "${trace}"\nexit 1\n`, { mode: 0o700 });
+  const env = {
+    HOME: home,
+    PATH: home,
+    XDG_RUNTIME_DIR: home,
+    AGENT_ORCHESTRATION_ASSETS: assets,
+    AO_DAEMON_BACKEND: undefined,
+    AO_NO_DAEMON: "0",
+    AO_ALLOW_PYTHON: "0",
+    NODE_OPTIONS: "--import=data:text/javascript," + encodeURIComponent(hook),
+  };
+  const policy = call(1, "orch_query", { op: "policy", repo: repository });
+  const ping = { jsonrpc: "2.0", id: 2, method: "ping" };
+  writeFileSync(assets, "preferences:\n  daemon:\n    mode: on\n");
+  for (const AO_ENGINE of [undefined, "ts", "hybrid"]) {
+    const res = session([policy, ping], { ...env, AO_ENGINE });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.results.get(1)?.isError, false);
+  }
+  const denied = (message: unknown, overrides: NodeJS.ProcessEnv, action: string) => {
+    const res = session([message, ping], { ...env, AO_ENGINE: undefined, ...overrides });
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(res.results.get(2), {});
+    assert.equal(res.results.get(1)?.isError, true);
+    assert.ok(textOf(res.results.get(1)).includes(action));
+    assert.equal(existsSync(trace), false);
+    assert.equal(existsSync(remoteTrace), false);
+  };
+  denied(call(1, "orch_query", { op: "board" }), { AO_ENGINE: "hybrid" }, "unset AO_ALLOW_PYTHON");
+  denied(policy, { AO_ENGINE: "python" }, "remove the Python engine pin");
+  denied(policy, { AO_ENGINE: "future", AO_ALLOW_PYTHON: undefined }, "unset AO_ENGINE");
+  for (const [engine, action] of [
+    ["python", "remove the Python engine pin"],
+    ["future", "set preferences.runtime.engine"],
+  ] as const) {
+    const override = join(home, "override.yaml");
+    writeFileSync(override, "preferences:\n  runtime:\n    engine: " + engine + "\n");
+    denied(call(1, "orch_query", { op: "policy", extra: ["--assets", override] }), {}, action);
+  }
+});
 
 await test("a stdio session lists the tools and answers real reads through Python", () => {
   const { results, status, stderr } = session([

@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
-import { appendLocked } from "../commands/ledger/store.ts";
+import { appendLocked, ROTATE_BYTES } from "../commands/ledger/store.ts";
 import { runPlansItem } from "../commands/plans/item.ts";
 import { ledgerEntries } from "../commands/review/ledger-read.ts";
 import { readStable, replaceChecked } from "../plan-catalog/files.ts";
@@ -65,7 +65,7 @@ function refsOf(ledger: string): string[] {
   });
 }
 
-function appendDedup(ledger: string, ref: string, rotateAt?: number): boolean {
+function appendDedup(ledger: string, ref: string, rotateAt = ROTATE_BYTES): boolean {
   const payload = row(ref);
   return appendLocked(
     ledger,

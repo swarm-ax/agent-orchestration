@@ -5,6 +5,7 @@ import { strip, type YamlMap, type YamlValue } from "../../core/yaml.ts";
 import { parseTime, type Now } from "../../reviewer-selection/quota.ts";
 import { expandUser as sharedExpandUser } from "../shared/paths.ts";
 import { deferNow, finish, handled } from "../shared/result.ts";
+import { probeHelpCommand } from "./probe-caller.ts";
 import { clearProvider, has, isMap, strOf } from "./probe-merge.ts";
 import * as sh from "./probe-sample-helpers.ts";
 import { mergeAccountSample, mergeGroupSample } from "./probe-sample-merge.ts";
@@ -14,6 +15,7 @@ type Rec = Readonly<Record<string, unknown>>;
 export type Env = Readonly<Record<string, string | undefined>>;
 export type ParsedLiveProbe = {
   readonly assets: string | undefined;
+  readonly catalog: string | undefined;
   readonly now: string | undefined;
   readonly available: string[] | undefined;
   readonly provider: string | undefined;
@@ -48,8 +50,35 @@ export { clearProvider, has, isMap, mergeAccountSample, mergeGroupSample };
 export { strOf };
 
 const BOOLS = new Set(["--init", "--fresh", "--full"]);
-const STRS = new Set(["--assets", "--now", "--provider", "--ledger", "--available"]);
+const STRS = new Set(["--assets", "--catalog", "--now", "--provider", "--ledger", "--available"]);
 const BUILTIN = new Set(["antigravity", "claude", "codex"]);
+const isCatalogFlagToken = (v: string): boolean => {
+  if (v.startsWith("--")) return true;
+  if (!v.startsWith("-") || v.length < 2) return false;
+  const c = v.charCodeAt(1);
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+};
+function validateCatalogArg(v: string | undefined, eq: number): string {
+  if (v === undefined || (eq < 0 && isCatalogFlagToken(v))) {
+    finish(
+      handled(
+        2,
+        [],
+        "usage: orch.py probe [options]\norch.py probe: error: argument --catalog: expected one argument\n",
+      ),
+    );
+  }
+  if (eq < 0 && v.startsWith("-")) deferNow("flag");
+  if (strip(v) === "") {
+    finish(
+      handled(1, [
+        "error: --catalog requires a non-empty path",
+        `error: 1 problem(s); action: supply a non-empty path to --catalog; see ${probeHelpCommand()}`,
+      ]),
+    );
+  }
+  return v;
+}
 function invalidArgs(): never {
   return finish(
     handled(
@@ -81,6 +110,10 @@ export function parseLiveProbeArgv(argv: readonly string[]): ParsedLiveProbe {
     const f = eq < 0 ? tok : tok.slice(0, eq);
     if (!STRS.has(f)) deferNow("flag");
     const v = eq < 0 ? argv[++i] : tok.slice(eq + 1);
+    if (f === "--catalog") {
+      s.set(f, validateCatalogArg(v, eq));
+      continue;
+    }
     if (v === undefined) invalidArgs();
     // argparse's classification of dash-prefixed values varies across Python versions.
     if (eq < 0 && v.startsWith("-")) deferNow("flag");
@@ -90,6 +123,7 @@ export function parseLiveProbeArgv(argv: readonly string[]): ParsedLiveProbe {
   return {
     available: parseOffers(s.get("--available")),
     assets: s.get("--assets"),
+    catalog: s.get("--catalog"),
     now: s.get("--now"),
     provider: s.get("--provider"),
     ledger: s.get("--ledger"),

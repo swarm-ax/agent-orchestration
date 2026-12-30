@@ -2,10 +2,15 @@ import * as models from "../reviewer-selection/entry.ts";
 import { rankLadder, type Ladder } from "./ladder-rank.ts";
 import { ledgerLines } from "./ledger-lines.ts";
 import { untrackedQuotaHold } from "./quota-hold.ts";
-import { REPORT_CONTRACT, type Selection } from "./rank.ts";
+import { noteLines, REPORT_CONTRACT, type Selection } from "./rank.ts";
 import { rankReviewer, type RankCall } from "./reviewer-rank.ts";
-import { loadSelectHost, type SelectHost } from "./select-host.ts";
-import { saveArchiveCache } from "./select-ledger.ts";
+import { fastTiers, hasConditionalFastApproval } from "./select-fast-tier.ts";
+import {
+  loadSelectHost,
+  saveArchiveCache,
+  unreadableOffer,
+  type SelectHost,
+} from "./select-host.ts";
 import { rankTracked } from "./tracked-rank.ts";
 import { action, deferNow, finish, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
 
@@ -34,7 +39,7 @@ function untracked(
 ): RoutingResult {
   if (env.repoRoot === "") deferNow("checkout root");
   try {
-    const host = loadSelectHost(env, "", undefined, { untracked: { harness } });
+    const host = loadSelectHost(env, "", undefined, { untracked: { harness, selectParity: true } });
     if (host.pendingDefer !== undefined) deferNow(host.pendingDefer);
     if (failOnLow) requireFailOnLowInert(host);
     const result = run(host);
@@ -57,10 +62,39 @@ export function selectRanked(
   return untracked(env, harness, failOnLow, (host) => {
     const asked = { ...given, available: given.pairs };
     const onEmpty: RankCall["onEmpty"] = (offers) => {
+      const { notes } = offers.scan;
+      if (
+        notes.length === asked.pairs.length &&
+        notes.every(
+          ([, reason]) =>
+            reason.startsWith("unreadable groups;") || reason.startsWith("unreadable policy;"),
+        )
+      ) {
+        if (!host.journal.verify()) deferNow("the host changed meanwhile");
+        finish(
+          handled(3, [
+            ...noteLines(notes),
+            ...ledgerLines(host),
+            action(
+              "no usable model: report to the user (pay-per-use under `never` and `policy: avoid` stay excluded)",
+            ),
+          ]),
+        );
+      }
       const hold = untrackedQuotaHold(offers, asked, host, env);
       if (hold !== undefined) finish(hold);
     };
-    const call: RankCall = { ...asked, untracked: true, onEmpty };
+    const call: RankCall = {
+      ...asked,
+      untracked: true,
+      onEmpty,
+      unreadableOffer,
+      serviceTier: fastTiers(host.assets, host.catalog, host.now, {
+        complexity: asked.complexity,
+        risk: asked.risk,
+        role: asked.role,
+      }),
+    };
     if (given.role === "reviewer") {
       const pick = rankReviewer(call, host);
       return handled(0, [
@@ -82,7 +116,18 @@ export function selectLadder(
   failOnLow = false,
 ): RoutingResult {
   return untracked(env, harness, failOnLow, (host) => {
-    const { lines, act } = rankLadder(given, env, harness, host);
+    const serviceTier = fastTiers(host.assets, host.catalog, host.now, {
+      complexity: given.fastTierComplexity ?? "",
+      risk: given.risk,
+      role: "orchestrator",
+    });
+    const ignored = hasConditionalFastApproval(host.assets)
+      ? given.ignored.filter((flag) => flag !== "--complexity" && flag !== "--risk")
+      : given.ignored;
+    const { lines, act } = rankLadder({ ...given, ignored }, env, harness, host, {
+      serviceTier,
+      unreadableOffer,
+    });
     return handled(0, [...lines, ...ledgerLines(host), action(act)]);
   });
 }

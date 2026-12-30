@@ -18,7 +18,6 @@ const SPEC: Spec = {
   lastWins: ["--now", "--owner-thread", "--apply", "--receipt", "--full"],
 };
 const NOTE = "note: forge reconciliation incomplete (unresolved refs or unavailable access)";
-const ENV_KEYS = ["T3CODE_THREAD_ID", "CODEX_THREAD_ID", "AGENT_ORCHESTRATION_HARNESS"];
 const cap = (xs: readonly string[], full: boolean): string[] =>
   full || xs.length <= 10
     ? [...xs]
@@ -44,39 +43,11 @@ type Ctx = {
   owner?: string | undefined;
 };
 
-function harnessOwner(env: Readonly<Record<string, string | undefined>>): string | undefined {
-  const h = (env.AGENT_ORCHESTRATION_HARNESS ?? "").trim().toLowerCase();
-  const raw =
-    h === "codex"
-      ? env.CODEX_THREAD_ID
-      : h === "t3" || (h === "" && env.T3CODE_THREAD_ID !== undefined)
-        ? env.T3CODE_THREAD_ID
-        : h === ""
-          ? env.CODEX_THREAD_ID
-          : undefined;
-  const v = raw === undefined ? "" : m.pyStrip(raw);
-  return m.isThreadId(v) ? v : undefined;
-}
-
-function ownerAction(
-  plan: p.Plan,
-  c: Ctx,
-  written: boolean,
-  decision: string,
-  allowDefer = false,
-): string {
+function ownerAction(plan: p.Plan, c: Ctx, written: boolean, decision: string): string {
   if (!written) return decision;
-  let existing: string | undefined;
-  try {
-    existing = m.findPlanOwner(plan);
-  } catch (err) {
-    if (allowDefer) throw err;
-  }
-  if (existing !== undefined) return decision;
-  if (allowDefer && c.owner === undefined && ENV_KEYS.some((k) => c.env.env[k] !== undefined))
-    deferNow("harness thread env present");
+  if (m.findPlanOwner(plan) !== undefined) return decision;
   const name = plan.path.slice(plan.path.lastIndexOf("/") + 1);
-  const who = c.owner ?? harnessOwner(c.env.env) ?? "<owning-thread-id>";
+  const who = c.owner ?? "<owning-thread-id>";
   const act = `add Owner thread: ${who} as the first field under Current state in ${m.shown(name)}`;
   return decision === "none" || decision.startsWith("none;") ? act : `${act}; then ${decision}`;
 }
@@ -108,7 +79,6 @@ function preflight(
   if ((c.apply && hasRefs) || c.receipt) p.checkLockPath(plan.path);
   if (c.receipt && layout !== undefined) r.preflightTags(layout);
   if (!c.apply || layout === undefined || !hasRefs) return;
-  ownerAction(plan, c, true, "none", true);
   receipts(plan.path);
   const ch = new Map(
     rows.filter((x) => x.refs.size > 0).map((x) => [x.row, new Map([["state", done]])]),
@@ -236,15 +206,12 @@ export function runSync(planName: string, rest: readonly string[], env: p.PlansE
   const [host, now, path] = [
     m.syncHost(env),
     m.parseNow(flags.get("--now"), env),
-    p.locateNamed(env, planName),
+    p.locateItem(env, planName),
   ];
   const rawOwner = flags.get("--owner-thread");
   if (flags.has("--owner-thread") && (typeof rawOwner !== "string" || !m.isThreadId(rawOwner)))
     return handled(1, ["action: pass a valid owning conversation ID with --owner-thread"]);
-  if (path === undefined)
-    return p.plainName(planName)
-      ? handled(1, ["action: use a readable plan file and grant write access for item updates"])
-      : deferNow("item mode");
+  if (path === undefined) return p.unreadableItem();
   const plan = p.viewPlan(path, env.env);
   if (plan.span === undefined || t.isClosed(plan))
     return handled(1, ["action: use an open plan with a Current state section"]);
@@ -257,7 +224,7 @@ export function runSync(planName: string, rest: readonly string[], env: p.PlansE
     flags.has("--receipt"),
     flags.has("--full"),
   ];
-  const owner = typeof rawOwner === "string" ? rawOwner : undefined;
+  const owner = typeof rawOwner === "string" ? rawOwner : apply ? m.harnessOwner(env) : undefined;
   const c: Ctx = { env, host, apply, receipt, full, stamp: now.stamp, owner };
   const target = r.itemTarget(plan, env);
   preflight(plan, layout, rows, c, wanted.size > 0);

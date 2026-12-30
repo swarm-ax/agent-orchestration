@@ -366,11 +366,26 @@ await test("symlinked state and ledger directories keep symlinks and create file
   }
 });
 
-await test("existing host-id with wrong mode or garbage content matches Python or defers cleanly", () => {
-  const cases: { name: string; content: string; mode: number; expect: "handled" | "defer" }[] = [
-    { name: "mode 0644 valid", content: "deadbeef01234567\n", mode: 0o644, expect: "handled" },
+await test("existing host-id with spaces or an unusual mode matches Python or defers cleanly", () => {
+  const cases: {
+    name: string;
+    content: string;
+    mode: number;
+    expect: "handled" | "defer";
+  }[] = [
+    {
+      name: "mode 0644 valid",
+      content: "deadbeef01234567\n",
+      mode: 0o644,
+      expect: "handled",
+    },
     { name: "mode 0000 unreadable", content: "deadbeef01234567\n", mode: 0o000, expect: "defer" },
-    { name: "garbage spaces", content: "not a valid id\n", mode: 0o600, expect: "defer" },
+    {
+      name: "spaces",
+      content: "  lab host  \r\n",
+      mode: 0o600,
+      expect: "handled",
+    },
     { name: "empty content", content: "\n", mode: 0o600, expect: "defer" },
   ];
   for (const tc of cases) {
@@ -395,7 +410,7 @@ await test("existing host-id with wrong mode or garbage content matches Python o
       if (tc.expect === "defer") {
         assert.deepEqual(snapshotTree(box.home), before, tc.name);
       } else {
-        assert.equal(readRow(join(box.home, "missing/ledger.jsonl")).host_id, "deadbeef01234567");
+        assert.equal(readRow(join(box.home, "missing/ledger.jsonl")).host_id, tc.content.trim());
       }
     } finally {
       box.cleanup();

@@ -1,0 +1,250 @@
+import assert from "node:assert/strict";
+import { renameSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+
+import {
+  CFG,
+  ENABLED,
+  LEDGER,
+  NOW,
+  port,
+  python,
+  sandbox,
+  snapshot,
+  type Scenario,
+} from "./usage-harness.process.test.ts";
+
+const START = "2026-11-20T20:00:00Z";
+const END = "2026-11-20T20:01:00.123Z";
+const CATALOG = "models: [{id: engine-a, context_window: 1000}]\n";
+const MANUAL = ["--from", "manual", "--role", "orchestrator"];
+const CODEX = ["--from", "codex", "--role", "implementer", "--input", "rollout.jsonl"];
+const T3 = ["--from", "t3", "--input", "export.json"];
+
+const run = (id: string, extra: object = {}) => ({
+  runId: id,
+  status: "completed",
+  completedAt: END,
+  ...extra,
+});
+
+const plan = (role: string, harness: string) => ({
+  repo: "project",
+  threads: [{ id: "worker", ref: "#42", state: "running", role, harness }],
+});
+
+const event = (type: string, payload: object, timestamp = START) => ({
+  type: "event_msg",
+  timestamp,
+  payload: { type, ...payload },
+});
+const rollout =
+  [
+    { type: "session_meta", payload: { id: "worker", source: { subagent: {} } } },
+    event("task_started", { turn_id: "unknown" }),
+    event("task_complete", { turn_id: "unknown" }),
+    event("thread_settings_applied", { thread_settings: { service_tier: "ultrafast" } }),
+    event("task_started", { turn_id: "fast" }),
+    event("thread_settings_applied", { thread_settings: { service_tier: "default" } }),
+    event("task_complete", { turn_id: "fast" }),
+    event("task_started", { turn_id: "standard" }),
+    event("task_complete", { turn_id: "standard" }),
+  ]
+    .map((row) => JSON.stringify(row))
+    .join("\n") + "\n";
+
+type Step = { args: string[]; exit?: number; archive?: boolean };
+
+function parity(spec: Scenario, steps: Step[]): void {
+  void test(spec.name, () => {
+    const py = sandbox(spec);
+    const ts = sandbox(spec);
+    try {
+      for (const { args, exit = 0, archive } of steps) {
+        if (archive === true) {
+          for (const root of [py, ts])
+            renameSync(join(root, LEDGER), join(root, LEDGER + ".archive-0000000000000001"));
+        }
+        const argv = [...NOW, ...args];
+        const expected = python(py, spec, argv);
+        assert.equal(expected.status, "handled");
+        assert.equal(expected.exitCode, exit, expected.stdout + expected.stderr);
+        assert.deepEqual(port(ts, spec, argv), expected);
+        assert.deepEqual(snapshot(ts), snapshot(py));
+      }
+    } finally {
+      for (const root of [py, ts]) rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
+parity(
+  {
+    name: "single Codex captures the settings in effect when each turn starts",
+    files: {
+      "work/rollout.jsonl": rollout,
+      [`${CFG}plans/work.threads.json`]: JSON.stringify(plan("implementer", "codex")),
+    },
+  },
+  ["unknown", "fast", "standard"].map((id) => ({ args: [...CODEX, "--run-id", id] })),
+);
+
+parity(
+  {
+    name: "manual model and estimates resolve an explicit catalog and retain the explicit ref",
+    files: { "work/catalog.yaml": CATALOG, [LEDGER]: '{"event":"complete","repo":"example"}\n' },
+  },
+  [
+    { args: [...MANUAL, "--run-id", "bad", "--refresh-from", "typo:before"], exit: 1 },
+    {
+      args: [
+        ...MANUAL,
+        "--run-id",
+        "before",
+        "--ref",
+        "#42",
+        "--model",
+        "engine-a",
+        "--estimate",
+        "context_input_tokens=250",
+        "--catalog",
+        "catalog.yaml",
+      ],
+    },
+    {
+      args: [
+        ...MANUAL,
+        "--run-id",
+        "after",
+        "--estimate",
+        "context_input_tokens=250",
+        "--catalog",
+        "catalog.yaml",
+      ],
+    },
+  ],
+);
+
+parity(
+  {
+    name: "bulk T3 captures flat, nested and wrapped terminal runs with attribution and tier metadata",
+    files: {
+      "work/export.json": JSON.stringify({
+        structuredContent: {
+          thread: { threadId: "worker" },
+          recentRuns: [
+            run("run-a", {
+              startedAt: START,
+              effectiveServiceTier: "priority",
+              providerInstanceId: "pool-a",
+            }),
+            run("run-b", { status: "running" }),
+          ],
+          threads: [
+            {
+              threadId: "other",
+              recentRuns: [
+                run("run-c", {
+                  driverKind: "codex",
+                  executedModel: "engine-a",
+                  model: "requested",
+                  effectiveServiceTier: "flex",
+                  providerInstanceId: "opaque",
+                  usage: { inputTokens: 12 },
+                }),
+                run("run-d", {
+                  driverKind: "codex",
+                  effectiveServiceTier: "fast",
+                  providerInstanceId: "pool-b",
+                }),
+                run("invalid id"),
+              ],
+            },
+          ],
+        },
+      }),
+      [`${CFG}catalog.local.yaml`]: CATALOG,
+      [`${CFG}plans/work.threads.json`]: JSON.stringify(plan("orchestrator", "t3")),
+      [`${CFG}assets.yaml`]: ENABLED + "providers: [{id: pool-a}, {id: pool-b}]\n",
+    },
+  },
+  [{ args: T3 }, { args: T3 }],
+);
+
+parity(
+  {
+    name: "bulk T3 omits the tier thread for an ID containing a slash",
+    files: {
+      "work/export.json": JSON.stringify({
+        recentRuns: [run("run-a", { threadId: "a/b", serviceTier: "fast" })],
+      }),
+    },
+  },
+  [{ args: T3 }],
+);
+
+parity(
+  {
+    name: "bulk T3 handles an empty export with a UTF-8 BOM",
+    files: { "work/export.json": '\uFEFF{"recentRuns":[]}' },
+  },
+  [{ args: T3 }],
+);
+
+parity(
+  {
+    name: "checkout policy can disable usage before reading the source",
+    files: { "work/AGENTS.md": '## Orchestration\n- Ledger: {"usage_enabled": false}\n' },
+  },
+  [{ args: T3 }],
+);
+
+parity(
+  {
+    name: "checkout row cap persists across invocations",
+    files: { "work/AGENTS.md": '## Orchestration\n- Ledger: {"usage_max_rows": 1}\n' },
+  },
+  [{ args: [...MANUAL, "--run-id", "one"] }, { args: [...MANUAL, "--run-id", "two"], exit: 1 }],
+);
+
+parity(
+  {
+    name: "user source and row limits preserve duplicates in archives",
+    files: {
+      [`${CFG}assets.yaml`]: ENABLED + "    usage_source_bytes: 8\n    usage_max_rows: 1\n",
+      "work/export.json": '{"recentRuns":[]}',
+    },
+  },
+  [
+    { args: [...T3, "--run-id", "one", "--role", "orchestrator"], exit: 1 },
+    { args: [...MANUAL, "--run-id", "one"] },
+    { args: [...MANUAL, "--run-id", "one"], archive: true },
+    { args: [...MANUAL, "--run-id", "two"], exit: 1 },
+  ],
+);
+
+parity(
+  {
+    name: "old-layout input retains the read-only history recovery command",
+    files: {
+      [`${CFG}assets.yaml`]: ENABLED + "    layout: split\n    retention_enabled: true\n",
+      "work/old ledger": '{"event":"usage","run_key":"old"}\n',
+    },
+  },
+  [
+    {
+      args: [
+        "--from",
+        "codex",
+        "--role",
+        "orchestrator",
+        "--run-id",
+        "one",
+        "--input",
+        "old ledger",
+      ],
+      exit: 1,
+    },
+  ],
+);

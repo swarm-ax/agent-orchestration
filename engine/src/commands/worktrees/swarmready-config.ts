@@ -10,7 +10,7 @@ import { runGit } from "../../core/git-exec.ts";
 import { spawnTextExec } from "../../core/git-text.ts";
 import { writeStaged } from "../../installer/files.ts";
 import { skillFile } from "../../skill-dir.ts";
-import { printedPath, repository } from "./ownership.ts";
+import { printedPath, repository, sessionsCommandEnv, trustedOrigin } from "./ownership-source.ts";
 import type { RetireRequest } from "./swarmready-call.ts";
 import type { WorktreePolicy } from "./worktree-policy.ts";
 
@@ -189,7 +189,11 @@ export function configure(
     request.sessionsFile === undefined ? [] : ["--sessions-file", resolve(request.sessionsFile)];
   const ownership = write("ownership.json", {
     repo: repository(root),
-    requiredSources: ["plans", "ledger", ...(sessions.length > 0 ? ["sessions"] : [])],
+    requiredSources: [
+      "plans",
+      "ledger",
+      ...(sessions.length > 0 || env[sessionsCommandEnv] !== undefined ? ["sessions"] : []),
+    ],
     maxAgeMs: 15 * 60_000,
     command: [
       skillFile("scripts/orch"),
@@ -203,7 +207,10 @@ export function configure(
     timeoutMs: 30_000,
   });
   const common = ["--ownership", ownership, "--min-idle-hours", String(policy.minIdleHours)];
-  common.push("--remote-reachability", "local-tracking");
+  const origin = trustedOrigin(root, env);
+  if (origin === undefined) common.push("--remote-reachability", "local-tracking");
+  else
+    common.push("--remote-reachability", "trusted-remote", "--trusted-remote", `origin=${origin}`);
   const branch = request.defaultBranch ?? defaultBranch(root, env);
   if (branch !== undefined) common.push("--default-branch", branch);
   if (request.githubRepo !== undefined) common.push("--github-repo", request.githubRepo);

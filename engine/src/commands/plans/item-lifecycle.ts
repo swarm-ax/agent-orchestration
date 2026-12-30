@@ -1,11 +1,12 @@
 import { fromCwd, readBounded, textOf } from "../ops/files.ts";
 import { parseFlagsWith, type Spec } from "../shared/argv.ts";
-import { deferNow, handled, type CommandResult } from "../shared/result.ts";
-import { runKey } from "../shared/run-id.ts";
+import { expandUser } from "../shared/paths.ts";
+import { deferNow, finish, handled, type CommandResult } from "../shared/result.ts";
 import {
   LAUNCH_KEY,
   OWNER_RE,
   PLAIN_RUN_ID,
+  runKey,
   SUSPICIOUS_REPO,
   THREAD_HARNESS,
   WORK_TYPE,
@@ -25,8 +26,8 @@ import {
 } from "./lifecycle-terminal.ts";
 import {
   editPlan,
-  locateNamed,
-  plainName,
+  locateItem,
+  unreadableItem,
   saveEdit,
   scanPlanText,
   viewPlan,
@@ -124,11 +125,14 @@ const isPlainObject = (v: unknown): v is RawObject =>
 const nonEmptyStr = (v: unknown): v is string => typeof v === "string" && m.pyStrip(v) !== "";
 const hasKey = (o: RawObject, k: string): boolean => Object.hasOwn(o, k);
 
-function readJsonFile(path: string, cwd: string): unknown {
-  if (path === "-" || path.startsWith("~") || path.includes("\0"))
-    deferNow("lifecycle input needs Python");
-  const text = textOf(readBounded(fromCwd(cwd, path), MAX_BYTES), MAX_BYTES);
-  if (text === undefined) deferNow("lifecycle input unreadable");
+function readJsonFile(raw: string, env: PlansEnv): unknown {
+  const path = expandUser(raw, env.env.HOME);
+  if (path === undefined || path === "-") deferNow("lifecycle input needs Python");
+  const read = readBounded(fromCwd(env.cwd, path), MAX_BYTES);
+  if (typeof read !== "string" && read.length > MAX_BYTES)
+    return deferNow("lifecycle input unreadable");
+  const text = textOf(read, MAX_BYTES);
+  if (text === undefined) return finish(unreadableItem());
   try {
     return JSON.parse(text);
   } catch {
@@ -151,6 +155,29 @@ function validSnapshotThread(t: unknown): t is RawObject {
   return ["notifies", "pending_work"].every((k) => !hasKey(t, k) || typeof t[k] === "boolean");
 }
 
+const SIGNAL_NAME = m.pythonRegex(String.raw`^[\w.-]+\Z`);
+const badSnapshot = (): CommandResult => handled(1, ["action: repair invalid thread snapshot"]);
+
+function snapshotRowsValid(raw: RawObject, threads: readonly unknown[]): boolean {
+  const ids = new Set<string>();
+  for (const thread of threads) {
+    if (!validSnapshotThread(thread) || ids.has(thread.id as string)) return false;
+    ids.add(thread.id as string);
+  }
+  if (
+    hasKey(raw, "owner_thread") &&
+    (typeof raw.owner_thread !== "string" || !ids.has(raw.owner_thread))
+  )
+    return false;
+  if (
+    hasKey(raw, "signals") &&
+    (!Array.isArray(raw.signals) ||
+      !raw.signals.every((name) => typeof name === "string" && SIGNAL_NAME.test(name)))
+  )
+    return false;
+  return true;
+}
+
 function readSnapshotEvents(raw: unknown): RawObject[] | CommandResult {
   if (
     !isPlainObject(raw) ||
@@ -161,18 +188,7 @@ function readSnapshotEvents(raw: unknown): RawObject[] | CommandResult {
     !Array.isArray(raw.threads)
   )
     return handled(1, ["action: repair invalid thread snapshot"]);
-  const ids = new Set<string>();
-  for (const thread of raw.threads) {
-    if (!validSnapshotThread(thread) || ids.has(thread.id as string))
-      return deferNow("invalid thread snapshot");
-    ids.add(thread.id as string);
-  }
-  if (
-    hasKey(raw, "owner_thread") &&
-    (typeof raw.owner_thread !== "string" || !ids.has(raw.owner_thread))
-  )
-    return deferNow("invalid thread snapshot");
-  if (hasKey(raw, "signals")) return deferNow("snapshot signals need Python");
+  if (!snapshotRowsValid(raw, raw.threads)) return badSnapshot();
   const events: RawObject[] = [];
   for (const thread of raw.threads as RawObject[]) {
     if (!hasKey(thread, "verified")) continue;
@@ -483,12 +499,14 @@ export function runLifecycle(name: string, rest: readonly string[], env: PlansEn
   const eventFile = flags.get("--event-file");
   const snapshotFile = flags.get("--snapshot");
   if ((typeof eventFile === "string") === (typeof snapshotFile === "string"))
-    return deferNow("item mode");
+    return handled(1, [
+      "action: pass a plan and item, or use item lifecycle <plan> with --event-file or --snapshot; see item --help",
+    ]);
   const now = m.parseNow(flags.get("--now"), env);
   const host = m.itemHost(env);
   const raw = readJsonFile(
     typeof eventFile === "string" ? eventFile : (snapshotFile as string),
-    env.cwd,
+    env,
   );
   const rawEvents = typeof eventFile === "string" ? [raw] : readSnapshotEvents(raw);
   if (!Array.isArray(rawEvents)) return rawEvents;
@@ -498,11 +516,8 @@ export function runLifecycle(name: string, rest: readonly string[], env: PlansEn
     if ("status" in parsed) return parsed;
     events.push(parsed);
   }
-  const path = locateNamed(env, name);
-  if (path === undefined) {
-    if (!plainName(name)) deferNow("item mode");
-    return handled(1, ["action: use a readable plan file and grant write access for item updates"]);
-  }
+  const path = locateItem(env, name);
+  if (path === undefined) return unreadableItem();
   try {
     return editPlan(env, path, (plan) => decide(plan, events, env, host, now));
   } catch (error) {

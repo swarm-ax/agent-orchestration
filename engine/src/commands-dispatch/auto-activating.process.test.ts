@@ -99,7 +99,6 @@ const cases: Case[] = [
   {
     name: "unmodelled review harness scopes with auto-activating",
     policy: withReview({ by_harness: { codex: { cross_family_high_risk: true } } }),
-    defers: true,
   },
 ];
 

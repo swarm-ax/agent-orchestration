@@ -3,7 +3,7 @@ import type { IncomingHttpHeaders } from "node:http";
 
 import { record } from "../contracts.ts";
 import { outputDirectory, setting } from "./entry.ts";
-import { createHandler, envelopeVersion, modernVersions } from "./server.ts";
+import { createParsedHandler, envelopeVersion, modernVersions } from "./server.ts";
 import type { Send } from "./tools.ts";
 
 const headerMismatch = -32020;
@@ -88,22 +88,29 @@ export async function serveMcp(
   listen?: Listen,
 ): Promise<HttpReply | undefined> {
   let message: unknown;
+  let parseFailed = false;
   try {
     message = JSON.parse(raw);
   } catch {
-    message = undefined;
+    parseFailed = true;
   }
-  const fault = headerFault(headers, message);
+  const fault = parseFailed ? undefined : headerFault(headers, message);
   if (fault !== undefined) return mismatch(message, fault);
   if (
+    !parseFailed &&
     record(message) &&
     message.id === undefined &&
     !(typeof message.method === "string" && message.method.startsWith("notifications/"))
   )
     return { status: 400, body: invalidRequest };
-  if (listen !== undefined && record(message) && message.method === "subscriptions/listen")
+  if (
+    !parseFailed &&
+    listen !== undefined &&
+    record(message) &&
+    message.method === "subscriptions/listen"
+  )
     return message.jsonrpc === "2.0" ? listen(message) : { status: 400, body: malformed };
-  const handle = createHandler({
+  const handle = createParsedHandler({
     send,
     version,
     enabled: env.AO_MCP !== "0",
@@ -111,10 +118,8 @@ export async function serveMcp(
     outputDir: outputDirectory(env),
     subscribe: listen !== undefined,
   });
-  const reply = await handle(raw);
+  const reply = await handle(message, parseFailed);
   if (reply === undefined) return { status: 202, body: "" };
-  const parsed: unknown = JSON.parse(reply);
-  const error = record(parsed) && record(parsed.error) ? parsed.error.code : undefined;
-  const status = typeof error === "number" ? (statusByCode[error] ?? 200) : 200;
-  return { status, body: reply + "\n" };
+  const status = reply.errorCode !== undefined ? (statusByCode[reply.errorCode] ?? 200) : 200;
+  return { status, body: reply.body + "\n" };
 }

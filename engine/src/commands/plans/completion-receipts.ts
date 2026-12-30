@@ -49,6 +49,19 @@ export function transition(kind: string, ...parts: (string | string[])[]): strin
   );
 }
 
+const isCanonicalIndexKey = (key: string): boolean => {
+  const n = Number(key);
+  return Number.isInteger(n) && n >= 0 && n <= 0xfffffffe && String(n) === key;
+};
+
+const isStringMap = (value: unknown): boolean =>
+  typeof value === "object" &&
+  value !== null &&
+  !Array.isArray(value) &&
+  Object.entries(value).every(([k, v]) => !isCanonicalIndexKey(k) && typeof v === "string");
+
+const MILESTONE_FIELDS = ["event", "before", "changes", "report"];
+
 export function receipts(path: string): Book {
   const raw = readReceipts(path);
   pendingRequests(raw);
@@ -64,18 +77,21 @@ export function receipts(path: string): Book {
     "target",
     "applied",
     "retired",
-    "report",
-    "event",
-    "before",
-    "changes",
+    ...MILESTONE_FIELDS,
   ];
-  for (const value of Object.values(raw))
+  for (const [key, value] of Object.entries(raw)) {
+    const entries = Object.entries(value as Receipt);
+    const badMilestone = key.startsWith("milestone-")
+      ? !["event", "before", "changes"].every((name) =>
+          isStringMap((value as Record<string, unknown>)[name]),
+        )
+      : entries.some(([k]) => MILESTONE_FIELDS.includes(k));
     if (
-      Object.entries(value as Receipt).some(
-        ([k, v]) => !fields.includes(k) || (k === "target" && typeof v !== "string"),
-      )
+      badMilestone ||
+      entries.some(([k, v]) => !fields.includes(k) || (k === "target" && typeof v !== "string"))
     )
       deferNow("dispatch receipt needs Python");
+  }
   return raw as Book;
 }
 
@@ -105,18 +121,21 @@ const byCodePoint = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 
 export function retireDispatches(
   path: string,
   items: ReadonlySet<string>,
-): { pending: string[]; commit?: (write: () => CommandResult) => CommandResult } {
+): { pending: string[]; count: number; commit?: (write: () => CommandResult) => CommandResult } {
   const book = receipts(path);
   const unsettled = new Set<string>();
+  let count = 0;
   for (const record of Object.values(book)) {
     if (items.has(record.item) && record.thread === undefined && record.retired === undefined) {
       unsettled.add(record.item);
+      count++;
       record.retired = "item closed";
     }
   }
-  if (unsettled.size === 0) return { pending: [] };
+  if (unsettled.size === 0) return { pending: [], count };
   return {
     pending: [...unsettled].sort(byCodePoint),
+    count,
     commit: (write: () => CommandResult): CommandResult => {
       const res = write();
       if (res.status !== "handled" || res.exitCode !== 0) return res;

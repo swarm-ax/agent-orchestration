@@ -374,3 +374,22 @@ void test("an override leaves a keyed gate and its stored success to Python", ()
   writeFileSync(fx.assets, ASSETS.replace("preferences:", `preferences:\n  ${runtime}`));
   assert.deepEqual(call(false, keyed(pick)), DEFERRED);
 });
+
+void test("keyed review revalidation accepts CRLF without writing", () => {
+  writeFileSync(ledger, '{"event":"note","ref":"elsewhere"}\r\n');
+  const args = keyed(pass);
+  const first = call(true, args);
+  assert.equal(first.status, 0, first.stderr);
+  const before = readFileSync(ledger);
+  assert.deepEqual(call(false, args, { AO_ALLOW_PYTHON: "0" }), first);
+  assert.deepEqual(readFileSync(ledger), before);
+});
+
+void test("keyed review leaves matching padded history to Python without writing", () => {
+  const args = keyed(pass.map((arg) => (arg === "beds" ? "  beds  " : arg)));
+  const first = call(true, args);
+  assert.equal(first.status, 0, first.stderr);
+  const before = readFileSync(ledger);
+  assert.deepEqual(call(false, args), DEFERRED);
+  assert.deepEqual(readFileSync(ledger), before);
+});

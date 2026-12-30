@@ -138,7 +138,9 @@ for (const command of commands) {
       assert.equal(engine(command, ["--help"], vars).status, "defer", JSON.stringify(vars));
     assert.equal(engine(command, ["--help"], {}, true).status, "defer", "terminal");
     for (const argv of [
-      ...(command === "log" || command === "retro-check" ? [] : [["--full", "--help"]]),
+      ...(command === "log" || command === "retro-check" || command === "select"
+        ? []
+        : [["--full", "--help"]]),
       ...(command === "land-check" ? [["--ref", "PR-1", "--help"]] : []),
       ...(command === "log" || command === "retro-check" ? [] : [["--help", "--full"]]),
       ...(command === "item" || command === "retro-check" ? [] : [["--help", "extra"]]),
@@ -146,7 +148,11 @@ for (const command of commands) {
       ...(command === "select" || command === "retro-check" ? [] : [["--he"]]),
       ...(command === "retro-check" ? [] : [["--help=1"]]),
     ])
-      assert.equal(engine(command, argv).status, "defer", argv.join(" "));
+      if (command === "dispatch-check") {
+        assert.deepEqual(engine(command, argv), python(command, argv, {}), argv.join(" "));
+      } else {
+        assert.equal(engine(command, argv).status, "defer", argv.join(" "));
+      }
   });
 }
 
@@ -157,6 +163,18 @@ void test("log and retro-check --full --help and --help --full match Python's by
       ["--help", "--full"],
     ])
       assert.deepEqual(engine(command, argv), python(command, argv, {}));
+});
+
+void test("dispatch-check prints canonical help when Python is disabled", () => {
+  const env = { ...baseEnv, AO_ALLOW_PYTHON: "0", FORCE_COLOR: "1" };
+  const argv = ["--full", "--help"];
+  const result = runDispatchCheck(argv, { cwd: box, repoRoot: box, assetsPath: assets, env });
+  assert.deepEqual(result, python("dispatch-check", argv, {}));
+});
+
+void test("select --full --help matches Python's bytes", () => {
+  const argv = ["--full", "--help"];
+  assert.deepEqual(engine("select", argv), python("select", argv, {}));
 });
 
 void test("select --he is ambiguous between --help and --head", () => {

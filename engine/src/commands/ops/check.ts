@@ -9,7 +9,7 @@ import {
   rejected,
   transferring,
 } from "./check-asset-report.ts";
-import { checkPolicy, ghWarning, plainAccounts, recentInstall } from "./check-host.ts";
+import { accountTierReport, checkPolicy, ghWarning, recentInstall } from "./check-host.ts";
 import {
   baseLineage,
   localCatalog,
@@ -174,14 +174,11 @@ function cleanCheck(
     pairs === undefined ? [] : availabilityLines(pairs, assets, catalog, local?.ids ?? [], every);
   const driftLines = discoveryDriftLines(drift, every);
   const vouching = offeredVouching(local, assets, pairs, every, ctx.env);
-  if (!(
-    plainAccounts(ctx, assets.get("providers") ?? [], true, catalog) &&
-    recentInstall(ctx, flags.get("--lockfile"), now)
-  ))
+  const tiers = accountTierReport(ctx, assets, catalog, now, every);
+  if (tiers === undefined || !recentInstall(ctx, flags.get("--lockfile"), now))
     return deferNow("host report");
   const policy = policyWarning(checkPolicy(ctx));
   const gh = ghWarning(ctx);
-  const ok = "ok: catalog and assets valid";
   const lineage = local?.lineage ?? baseLineage(catalog, every);
   const lines = [
     ...(local?.warnings ?? []),
@@ -192,8 +189,10 @@ function cleanCheck(
     ...lineage,
     ...driftLines,
     ...warnings,
-    ok,
+    ...tiers.notes,
+    ...(tiers.actions.length === 0 ? ["ok: catalog and assets valid"] : []),
     ...notes,
+    ...tiers.actions,
   ];
   return handled(0, lines);
 }

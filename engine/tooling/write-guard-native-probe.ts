@@ -4,7 +4,7 @@ import process from "node:process";
 
 import { writeAtomic } from "../src/commands/board/snapshot.ts";
 import { nodeStateFiles } from "../src/commands/landing/forge/state-files.ts";
-import { appendLine } from "../src/commands/ledger/store.ts";
+import { appendLine, ROTATE_BYTES } from "../src/commands/ledger/store.ts";
 import { withTurn } from "../src/commands/ops/turn-files.ts";
 import { appendUsage } from "../src/commands/ops/usage-store.ts";
 import { readStable, replaceChecked } from "../src/plan-catalog/files.ts";
@@ -58,7 +58,7 @@ try {
   const ledger = join(dir, "ledger.jsonl");
   writeFileSync(ledger, "");
   const [ledgerCode, ledgerErr] = await runCase(["log"], () => {
-    appendLine(ledger, '{"event":"select"}\n', false);
+    appendLine(ledger, '{"event":"select"}\n', false, undefined, undefined, ROTATE_BYTES);
     return { status: "defer", reason: "handler failed: post-write" };
   });
 

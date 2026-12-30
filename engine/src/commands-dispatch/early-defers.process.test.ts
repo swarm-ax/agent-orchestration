@@ -99,6 +99,7 @@ function makeSandbox(
     LANG: "C.UTF-8",
     PYTHONDONTWRITEBYTECODE: "1",
     _AO_HANDED_OFF: "1",
+    ...(process.env.TZ === undefined ? {} : { TZ: process.env.TZ }),
   };
   if (options.git === true) {
     assert.equal(spawnSync("git", ["init", "-q", work], { env }).status, 0);
@@ -133,9 +134,9 @@ type EarlyCase = {
 
 const earlyDefers: EarlyCase[] = [
   {
-    name: "non-ASCII ref defers before reading a split ledger",
+    name: "non-ASCII ref reads past prepareReceiptInput to a split ledger",
     args: ["--ref", "r\u00e9f", "--selection", "sel-1", "--now", NOW],
-    reason: "non-ASCII ref",
+    reason: "unsupported ledger layout",
     home: { "ledger.jsonl": "", "ledger.jsonl.order": "" },
   },
   {
@@ -145,8 +146,20 @@ const earlyDefers: EarlyCase[] = [
     home: { "ledger.jsonl": "", "ledger.jsonl.order": "" },
   },
   {
-    name: "malformed --now defers before reading policy, assets, plans, or ledger",
+    name: "date-only --now reads past prepareReceiptInput to Skill-version policy",
     args: ["--ref", "x", "--selection", "sel-1", "--now", "2026-03-02"],
+    reason: "repository policy needs Python",
+    home: {
+      "assets.yaml": "harnesses:\n  t3: {}\n",
+      "plans/p.md": "## Current state\n<!-- orch:paused {] -->\n",
+      "ledger.jsonl": "",
+      "ledger.jsonl.order": "",
+    },
+    work: { "AGENTS.md": "## Orchestration\n\n- Skill-version: 999.0.0\n" },
+  },
+  {
+    name: "malformed --now defers before reading policy, assets, plans, or ledger",
+    args: ["--ref", "x", "--selection", "sel-1", "--now", "2026-03-02T99:00:00Z"],
     reason: "timestamp form",
     home: {
       "assets.yaml": "harnesses:\n  t3: {}\n",
@@ -157,8 +170,18 @@ const earlyDefers: EarlyCase[] = [
     work: { "AGENTS.md": "## Orchestration\n\n- Skill-version: 999.0.0\n" },
   },
   {
-    name: "bad --ledger path defers before reading policy, assets, plans, or ledger",
+    name: "lexical parent --ledger reads past prepareReceiptInput to Skill-version policy",
     args: ["--ref", "x", "--selection", "sel-1", "--ledger", "a/../l.jsonl", "--now", NOW],
+    reason: "repository policy needs Python",
+    home: {
+      "assets.yaml": "harnesses:\n  t3: {}\n",
+      "plans/p.md": "## Current state\n<!-- orch:paused {] -->\n",
+    },
+    work: { "AGENTS.md": "## Orchestration\n\n- Skill-version: 999.0.0\n" },
+  },
+  {
+    name: "trailing-slash --ledger path defers before reading policy, assets, plans, or ledger",
+    args: ["--ref", "x", "--selection", "sel-1", "--ledger", "l.jsonl/", "--now", NOW],
     reason: "path form",
     home: {
       "assets.yaml": "harnesses:\n  t3: {}\n",

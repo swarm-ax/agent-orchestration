@@ -1,6 +1,8 @@
 import { basename } from "node:path";
 
-import { preference } from "../core/entry.ts";
+import { checkStorage } from "../commands/ledger/log-assets.ts";
+import { ROTATE_BYTES } from "../commands/ledger/store.ts";
+import { isWholeDecimal, preference, type YamlMap } from "../core/entry.ts";
 import * as briefs from "./launch-compiled.ts";
 import {
   buildCodexPayload,
@@ -20,6 +22,20 @@ import type { DispatchEnv, DispatchResult } from "./result.ts";
 
 const SELF_REVIEW = new Set(["none", "cheap", "full"]);
 type ResolvedOffer = roles.ResolvedOffer;
+
+/** Python command settings use the raw assets ledger preferences. */
+export function launchRotationLimit(assets: YamlMap): number {
+  checkStorage(assets);
+  const ledger = preference(assets, "ledger");
+  const value = preference(assets, "ledger.rotate_bytes");
+  return ledger instanceof Map &&
+    !isWholeDecimal(ledger, "rotate_bytes") &&
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= 0
+    ? value
+    : ROTATE_BYTES;
+}
 
 function trimEdge(s: string, match: (c: string) => boolean): string {
   let a = 0;

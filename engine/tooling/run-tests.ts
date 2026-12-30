@@ -76,6 +76,7 @@ export const NATIVE_TESTS = new Set([
 export const EXCLUSIVE_TESTS = new Set([
   "src/daemon.process.test.ts",
   "src/commands/ledger/burst-128.process.test.ts",
+  "src/mcp/load.process.test.ts",
   // The smoke test snapshots the repository and must not overlap Python-writing tests.
   "tooling/no-python-bundle-smoke.process.test.ts",
 ]);
@@ -86,7 +87,7 @@ export const DEFAULT_PROCESS_WEIGHT = 4;
 let loadedProcessWeights: Map<string, number> | undefined;
 function getProcessWeights(): Map<string, number> {
   loadedProcessWeights ??= loadProcessWeights(undefined, {
-    disallowedKeys: new Set([...NATIVE_TESTS, ...EXCLUSIVE_TESTS]),
+    isAllowedKey: isShardedProcessTest,
   }).weights;
   return loadedProcessWeights;
 }
@@ -172,8 +173,12 @@ function validateGroupArgs(values: GroupArgs) {
 
 type GroupArgs = { group?: string; shard?: string; "files-file"?: string };
 
-export function isProcessGroupTest(file: string): boolean {
-  return file.endsWith(".process.test.ts") || file.endsWith(".perf.test.ts");
+export function isExclusiveTest(file: string): boolean {
+  return EXCLUSIVE_TESTS.has(file) || file.endsWith(".perf.test.ts");
+}
+
+export function isShardedProcessTest(file: string): boolean {
+  return file.endsWith(".process.test.ts") && !isExclusiveTest(file) && !NATIVE_TESTS.has(file);
 }
 
 export function selectTestGroups(
@@ -181,12 +186,16 @@ export function selectTestGroups(
   cwd = process.cwd(),
 ): [string, string[], number][] {
   const files = globSync("**/*.test.ts", { cwd, exclude: ["**/node_modules/**"] }).sort();
-  const processTests = files.filter((file) => isProcessGroupTest(file));
-  warnMissingProcessWeights(processTests);
-  const exclusiveTests = processTests.filter((file) => EXCLUSIVE_TESTS.has(file));
-  const nativeTests = processTests.filter((file) => NATIVE_TESTS.has(file));
-  const parallelProcessTests = processTests.filter((file) => !EXCLUSIVE_TESTS.has(file));
-  const unitTests = files.filter((file) => !isProcessGroupTest(file));
+  const exclusiveTests = files.filter(isExclusiveTest);
+  const nativeTests = files.filter((file) => NATIVE_TESTS.has(file));
+  const allProcess = files.filter(isShardedProcessTest);
+  warnMissingProcessWeights(allProcess);
+  const parallelProcessTests = files.filter(
+    (file) => file.endsWith(".process.test.ts") && !isExclusiveTest(file),
+  );
+  const unitTests = files.filter(
+    (file) => !file.endsWith(".process.test.ts") && !isExclusiveTest(file),
+  );
   const group = values.group;
   validateGroupArgs(values);
   const concurrency = testConcurrency(override);
@@ -194,7 +203,6 @@ export function selectTestGroups(
     Math.min(concurrency, 4),
     override !== "" ? concurrency : undefined,
   );
-  const allProcess = parallelProcessTests.filter((file) => !NATIVE_TESTS.has(file));
   const readSource = (file: string) => readText(join(cwd, file));
   const groups: [string, string[], number][] = [
     ["unit", unitTests, concurrency],
@@ -210,7 +218,7 @@ export function selectTestGroups(
     [
       "references",
       referenceReaders(
-        files.filter((file) => !EXCLUSIVE_TESTS.has(file) && !NATIVE_TESTS.has(file)),
+        files.filter((file) => !isExclusiveTest(file) && !NATIVE_TESTS.has(file)),
         readSource,
       ),
       processConcurrency,
@@ -280,8 +288,8 @@ export function focusedConcurrency(
 ): number {
   const concurrency = testConcurrency(setting, (ci ?? "") === "");
   const normalized = files.map((file) => normalizeEnginePath(file, cwd));
-  if (normalized.some((file) => EXCLUSIVE_TESTS.has(file))) return 1;
-  if (normalized.some((file) => isProcessGroupTest(file))) {
+  if (normalized.some(isExclusiveTest)) return 1;
+  if (normalized.some((file) => file.endsWith(".process.test.ts"))) {
     return localWorkerCap(Math.min(concurrency, 4), setting !== "" ? concurrency : undefined, ci);
   }
   return concurrency;

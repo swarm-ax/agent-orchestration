@@ -52,13 +52,15 @@ const esc = (name: string, over: Over, extra: Partial<Case> = {}): Case => ({
 
 const reviewer = { role: "reviewer", more: [...worker, "--implementer", "claude-opus-5-5"] };
 
-const paused = (key: string): Partial<Case> => ({
+const itemRow = (id: string) =>
+  `\n### Items\n\n| ID | Item | State | PR / issue | Needs owner |\n| --- | --- | --- | --- | --- |\n| ${id} | Title | pending | - | no |\n`;
+const paused = (key: string, row = ""): Partial<Case> => ({
   home: {
-    "plans/a.md": `# a\n\n## Current state\n\n- Owner thread: t\n\n<!-- orch:paused {"${key}": "wait"} -->\n`,
+    "plans/a.md": `# a\n\n## Current state\n\n- Owner thread: t\n${row}\n<!-- orch:paused {"${key}": "wait"} -->\n`,
   },
 });
-const linked = (key: string, target = "../notes/a.md"): Partial<Case> => ({
-  home: { "notes/a.md": paused(key).home?.["plans/a.md"] ?? "", "plans/b.md": "# b\n" },
+const linked = (key: string, target = "../notes/a.md", row = ""): Partial<Case> => ({
+  home: { "notes/a.md": paused(key, row).home?.["plans/a.md"] ?? "", "plans/b.md": "# b\n" },
   links: { "plans/a.md": target },
 });
 const quiet = (name: string, extra: string): Case =>
@@ -104,6 +106,10 @@ const handled: Case[] = [
     [...verdict, "--pool-busy", "zz=2"],
     linked("item item-9"),
   ),
+  dfr("paused plan without matching item row", ["--ref", "item-7"], {
+    ...paused("plan"),
+    python: "defer requires --complexity, --risk, and --available (or --user-hold)",
+  }),
   esc("no offers", { available: "," }),
   esc("bad entry", { available: known + ",broken" }),
   esc("unparseable rung", { current: "codex:gpt-6-2-sol" }),
@@ -197,11 +203,18 @@ const deferred: Case[] = [
     files: { "sub/a": "" },
   }),
   dfr("assets is a directory", ["--ref", "X"], { assetsAt: "." }),
-  dfr("the item is paused", ["--ref", "item-7"], paused("item item-7")),
-  dfr("the plan is paused", ["--ref", "item-7"], paused("plan")),
+  dfr("the item is paused", ["--ref", "item-7"], {
+    ...paused("item item-7", itemRow("item-7")),
+    python: "hold item a/item-7 until the owner resumes it",
+  }),
+  dfr("the plan is paused", ["--ref", "item-7"], {
+    ...paused("plan", itemRow("item-7")),
+    python: "hold plan a until the owner resumes it",
+  }),
   dfr("a linked plan pauses the item", ["--ref", "item-7"], {
-    ...linked("item item-7"),
+    ...linked("item item-7", "../notes/a.md", itemRow("item-7")),
     reason: "a plan may pause this item",
+    python: "hold item a/item-7 until the owner resumes it",
   }),
   dfr("a dangling linked plan", ["--ref", "item-7"], {
     ...linked("plan", "../notes/none.md"),
@@ -233,12 +246,6 @@ const sel = (name: string, args: string[], extra: Partial<Case>): Case => ({
   ...extra,
 });
 
-deferred.push(
-  dfr("a URL ref loses its query", [url, "--ref=X", "--pool-busy"], {
-    python: "removed URL credentials",
-  }),
-);
-
 // Ordinary invalid choices match Python's diagnostic exactly.
 const bare = "--ref=https://github.com/example/example/pull/42";
 const bad = (name: string, ...args: string[]): Case =>
@@ -251,12 +258,12 @@ handled.push(
   bad("an unknown phase", "--phase", "x"),
   bad("a repeated shared letter counted once", "--risk", "lll"),
   bad("a choice after a bare URL", "--complexity", "medium", bare),
-);
-deferred.push(
-  // `defer` reads the ref, so any URL still goes to Python there.
+  dfr("a URL ref loses its query", [url, "--ref=X", "--pool-busy"]),
   dfr("a bare URL", [bare, "--pool-busy"]),
-  { ...bad("a user in a URL", "--complexity=medium", "--ref=https://u@github.com/a/b/pull/1") },
-  { ...bad("a fragment in a URL", "--complexity=medium", `${bare}/files#x`) },
+  bad("a quoted choice", "--complexity", "it's"),
+  bad("a hinted choice", "--complexity", "harder"),
+  bad("a user in a URL", "--complexity=medium", "--ref=https://u@github.com/a/b/pull/1"),
+  bad("a fragment in a URL", "--complexity=medium", `${bare}/files#x`),
 );
 
 await compare(handled, deferred);

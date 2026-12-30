@@ -29,7 +29,6 @@ const oracleVersion =
     : (pythonRegex(String.raw`^ {2}version: "([0-9]+\.[0-9]+\.[0-9]+)"`, "m").exec(
         readFileSync(join(orch, "../../SKILL.md"), "utf8"),
       )?.[1] ?? "unknown");
-const launcher = join(root, "engine/dist/bin/ao-engine.mjs");
 const tsEntry = join(root, "engine/src/native.ts");
 
 type FixtureOpts = {
@@ -819,7 +818,7 @@ await test("O10 R6: rollup index enforces ASCII-only and defers on boolean versi
   }
 });
 
-await test("O10 R7: pending rotation with rollup defers cleanly before creating any lock", () => {
+await test("O10 R7: rotation with a rollup matches Python", () => {
   const prior = '{"event":"report","repo":"alpha","ref":"prior"}\n';
   const index = JSON.stringify({ version: 1, through: "0000000000000002", sources: {} });
   const cases: Array<[string, Record<string, string>]> = [
@@ -842,52 +841,31 @@ await test("O10 R7: pending rotation with rollup defers cleanly before creating 
     ],
   ];
   for (const [label, home] of cases) {
-    withFixture(
-      { files: { ".agents/orchestration.md": "# Policy\n\n- Repo-name: alpha\n" }, home },
-      (box) => {
-        const actual = runNative(box, ["--event", "ev1", "--kind", "update"]);
-        assert.equal(actual.status, "defer", `${label}: ${JSON.stringify(actual)}`);
-        assert.equal(actual.reason, "rotated ledger needs rotation in Python", label);
-        assert.equal(existsSync(`${box.ledger}.reports.lock`), false, `${label}: no .reports.lock`);
-        assert.equal(
-          existsSync(`${box.ledger}.write.lock.sqlite`),
-          false,
-          `${label}: no .write.lock.sqlite`,
-        );
-        assert.equal(readFileSync(box.ledger, "utf8"), prior, `${label}: active ledger intact`);
-      },
-    );
-  }
-  // End-to-end CLI with AO_ENGINE=ts falls back to Python, rotates to .archive-0000000000000003.
-  if (process.env.AO_ALLOW_PYTHON !== "0") {
-    withFixture(
-      {
-        files: { ".agents/orchestration.md": "# Policy\n\n- Repo-name: alpha\n" },
-        home: cases[0]?.[1] ?? {},
-      },
-      (box) => {
-        const cli = spawnSync(
-          process.execPath,
-          [
-            existsSync(launcher) ? launcher : tsEntry,
-            "report",
-            "--event",
-            "ev1",
-            "--kind",
-            "update",
-          ],
-          {
-            cwd: box.work,
-            env: { ...box.env, AO_ENGINE: "ts" },
-            encoding: "utf8",
-          },
-        );
-        assert.equal(cli.status, 0, cli.stdout + cli.stderr);
-        assert.equal(existsSync(`${box.ledger}.archive-0000000000000003`), true);
-        assert.equal(readFileSync(`${box.ledger}.archive-0000000000000003`, "utf8"), prior);
-        assert.equal(lastRow(box.ledger).ref, "ev1");
-      },
-    );
+    const opts = {
+      files: { ".agents/orchestration.md": "# Policy\n\n- Repo-name: alpha\n" },
+      home,
+    };
+    const args = ["--event", "ev1", "--kind", "update"];
+    let expected!: ReturnType<typeof runPython>;
+    let pyFiles!: ReturnType<typeof ledgerSnapshot>;
+    withFixture(opts, (box) => {
+      expected = runPython(box, args);
+      assert.equal(expected.status, 0, expected.stderr);
+      pyFiles = ledgerSnapshot(box.home);
+      assert.equal(pyFiles["ledger.jsonl.archive-0000000000000003"]?.toString("utf8"), prior);
+    });
+    withFixture(opts, (box) => {
+      const actual = runNative(box, args);
+      assert.equal(actual.status, "handled", `${label}: ${JSON.stringify(actual)}`);
+      assert.deepEqual(
+        [actual.exitCode, actual.stdout, actual.stderr],
+        [expected.status, expected.stdout, expected.stderr],
+        label,
+      );
+      compareLedgerSnapshots(label, ledgerSnapshot(box.home), pyFiles);
+      for (const suffix of [".reports.lock", ".write.lock.sqlite"])
+        assert.equal(existsSync(box.ledger + suffix), true, label);
+    });
   }
 });
 

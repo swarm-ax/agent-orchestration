@@ -20,6 +20,7 @@ export type CheckRunSnapshot = {
   name: string;
   status: string;
   conclusion: string | null;
+  startedAt?: string | null;
   completedAt: string | null;
   htmlUrl: string | null;
 };
@@ -186,6 +187,7 @@ function checkRun(value: unknown, headSha: string): CheckRunSnapshot {
     name: filled(run["name"], "check run name"),
     status: filled(run["status"], "check run status"),
     conclusion: outcome(conclusion, "check run conclusion"),
+    startedAt: optionalTime(run["started_at"] ?? null, "check run start time"),
     completedAt: optionalTime(completedAt, "check run completion time"),
     htmlUrl: /^https?:\/\/[^\s\p{Cc}]+$/u.test(url) ? url : null,
   };
