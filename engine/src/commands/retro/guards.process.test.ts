@@ -86,7 +86,7 @@ await test("a ledger that changes under the lock is refused clearly, never defer
   const script =
     `import sys,time\nsys.path.insert(0, ${JSON.stringify(scripts)})\nimport orch_ledger\n` +
     "with orch_ledger._sqlite_lock(sys.argv[1]):\n    print('held',flush=True)\n    time.sleep(0.7)\n" +
-    "    open(sys.argv[2],'a').write('{\"v\": NaN}\\n')";
+    '    open(sys.argv[2],\'a\').write(\'{"event": "filing", "v": NaN}\\n\')';
   const holder = spawn(
     "python3",
     ["-B", "-c", script, join(box.adir, RETRO_LOCK), join(box.adir, "ledger.jsonl")],

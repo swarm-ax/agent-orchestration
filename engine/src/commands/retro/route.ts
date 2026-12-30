@@ -1,7 +1,7 @@
 import { pythonRegex } from "../../parity/regex.ts";
 import { flagStamp } from "../ledger/clock.ts";
 import { deferNow } from "../shared/result.ts";
-import { filings, get, openRetro, parseRows, recordedIssue, truthy, type Row } from "./ledger.ts";
+import { filings, get, openRetro, recordedIssue, truthy, type Row } from "./ledger.ts";
 
 export type Request = {
   repo: string;
@@ -16,6 +16,9 @@ export type Request = {
 export type Outcome = { code: number; lines: string[] };
 
 type Env = Readonly<Record<string, string | undefined>>;
+
+/** The only events the routing reads. */
+export const ROUTE_EVENTS = ["retro", "filing", "retro-upstream"];
 
 const RETRO_START_TIMEOUT = 6 * 3_600_000;
 const ISSUE = pythonRegex(
@@ -77,10 +80,9 @@ function isBound(
 
 /**
  * `_retro_route` and the part of `route` that needs no GitHub call, as a pure function of the
- * ledger text. Everything that would reach `gh` defers.
+ * ledger rows. Everything that would reach `gh` defers.
  */
-export function decide(text: string | undefined, request: Request, env: Env): Outcome {
-  const rows = text === undefined ? [] : parseRows(text);
+export function decide(rows: readonly Row[], request: Request, env: Env): Outcome {
   const marker = openRetro(rows, request.repo);
   if (
     marker === undefined ||

@@ -225,18 +225,10 @@ const cases: Case[] = [
       live,
     ),
   ),
-  c("ledger with NaN", timed(), tracked('{"event":"x","n":NaN}\n' + BOUND, { ...live, ...later })),
-  c(
-    "ledger with Infinity",
-    timed(),
-    tracked('{"event":"x","n":-Infinity}\n' + BOUND, { ...live, ...later }),
-  ),
+  c("ledger with NaN", timed(), tracked('{"event":"x","n":NaN}\n' + BOUND, live)),
+  c("ledger with Infinity", timed(), tracked('{"event":"x","n":-Infinity}\n' + BOUND, live)),
   c("NaN inside a string", timed(), tracked('{"event":"x","n":"NaN"}\n' + BOUND, live)),
-  c(
-    "huge integer",
-    timed(),
-    tracked('{"event":"x","n":' + "9".repeat(4500) + "}\n" + BOUND, { ...live, ...later }),
-  ),
+  c("huge integer", timed(), tracked('{"event":"x","n":' + "9".repeat(4500) + "}\n" + BOUND, live)),
   c(
     "deep nesting",
     timed(),
@@ -245,7 +237,7 @@ const cases: Case[] = [
       ...later,
     }),
   ),
-  c("carriage returns", timed(), tracked(BOUND.replaceAll("\n", "\r\n"), { ...live, ...later })),
+  c("carriage returns", timed(), tracked(BOUND.replaceAll("\n", "\r\n"), live)),
   c(
     "invalid UTF-8",
     timed(),
@@ -256,7 +248,7 @@ const cases: Case[] = [
     }),
   ),
   c("a ledger of 1 MiB", timed(), tracked(BOUND + " ".repeat((1 << 20) - BOUND.length), live)),
-  c("a ledger over 1 MiB", timed(), tracked(BOUND + " ".repeat(1 << 20), { ...live, ...later })),
+  c("a ledger over 1 MiB", timed(), tracked(BOUND + " ".repeat(1 << 20), live)),
   // anything else the oracle reads defers and leaves the sandbox alone
   c("assets present", via(), { home: { "assets.yaml": "providers: []\n" } }),
   c("assets link", via(), { ...later, links: { home: { "assets.yaml": "missing.yaml" } } }),

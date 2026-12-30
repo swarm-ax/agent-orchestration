@@ -9,9 +9,9 @@ import {
 import { holdLockDb } from "../shared/lock-db.ts";
 import type { CommandResult } from "../shared/result.ts";
 import { parseUpstream, requestOf } from "./args.ts";
-import { readLedger } from "./ledger.ts";
+import { reportRows } from "./ledger.ts";
 import { quietSpot, type Spot } from "./quiet.ts";
-import { decide, type Request } from "./route.ts";
+import { decide, ROUTE_EVENTS, type Request } from "./route.ts";
 
 type Vars = Readonly<Record<string, string | undefined>>;
 
@@ -19,7 +19,7 @@ const RESTORE = "action: restore access to the retro ledger and rerun retro-chec
 const CHANGED = "action: the ledger changed during the check; rerun retro-check";
 
 const decided = (spot: Spot, request: Request, vars: Vars): CommandResult => {
-  const outcome = decide(readLedger(spot.ledger), request, vars);
+  const outcome = decide(reportRows(spot.ledger, ROUTE_EVENTS), request, vars);
   return handled(outcome.code, outcome.lines);
 };
 

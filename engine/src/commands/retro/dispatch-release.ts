@@ -1,5 +1,3 @@
-import { dirname } from "node:path";
-
 import { flagText, parseFlags, type Spec } from "../../commands-retro/argv.ts";
 import {
   deferNow,
@@ -8,14 +6,14 @@ import {
   type RetroEnv,
 } from "../../commands-retro/types.ts";
 import { stampOf } from "../ledger/common.ts";
-import { requireCleanArchives } from "./deferred.ts";
+import { isAbsent } from "../shared/sandbox.ts";
 import { active, snapshot } from "./dispatch-decide.ts";
 import { prepareRetroWrite, withRetroLock } from "./dispatch.ts";
-import { dispatchIdentity, dispatchRef, get, parseRows, readLedger, type Row } from "./ledger.ts";
+import { dispatchIdentity, dispatchRef, get, reportRows, type Row } from "./ledger.ts";
 import { locate } from "./locate.ts";
 import { isIllegalTransition, updated } from "./reservations.ts";
 
-const DISPATCH_EVENTS = new Set(["dispatch", "dispatch-exempt", "dispatch-hold"]);
+const DISPATCH_EVENTS = ["dispatch", "dispatch-exempt", "dispatch-hold"];
 const RESTORE = "action: restore access to the retro ledger and rerun retro-check";
 const RELEASE_MISSING =
   "action: pass the reservation's --dispatch ref and its --claim if it has one";
@@ -64,7 +62,7 @@ function findReleaseMatch(
     (row) =>
       get(row, "repo") === repo &&
       typeof get(row, "event") === "string" &&
-      DISPATCH_EVENTS.has(String(get(row, "event"))) &&
+      DISPATCH_EVENTS.includes(String(get(row, "event"))) &&
       typeof get(row, "ref") === "string",
   );
   const latest = snapshot(events, now);
@@ -90,15 +88,19 @@ export function runReleaseDispatch(argv: readonly string[], env: RetroEnv): Retr
   if (dispatch === undefined || !flags.has("--release")) deferNow("not a dispatch release");
   const at = locate(flags, env);
   const { repo, ledger } = at;
-  const dir = dirname(ledger);
-  const archivesBefore = requireCleanArchives(dir, DISPATCH_EVENTS);
   const ref = dispatchRef(dispatch);
   const claim = flagText(flags, "--claim");
   const signature = flagText(flags, "--signature");
-  const before = readLedger(ledger);
-  if (before === undefined) deferNow("ledger absent");
+  if (isAbsent(ledger)) deferNow("ledger absent");
   const clock0 = nowFromFlags(flags, at.env);
-  const prior = findReleaseMatch(parseRows(before), repo, ref, claim, signature, clock0.now);
+  const prior = findReleaseMatch(
+    reportRows(ledger, DISPATCH_EVENTS),
+    repo,
+    ref,
+    claim,
+    signature,
+    clock0.now,
+  );
   // Validate the writer before creating the lock. Only a newly arrived reservation
   // can require a writer we did not already prepare.
   const prepared =
@@ -106,16 +108,9 @@ export function runReleaseDispatch(argv: readonly string[], env: RetroEnv): Retr
       ? prepareRetroWrite(at.env, ledger)
       : undefined;
   return withRetroLock(at.env, ledger, () => {
-    const archivesAfter = requireCleanArchives(dir, DISPATCH_EVENTS);
-    if (
-      archivesAfter.length !== archivesBefore.length ||
-      archivesAfter.some((name, i) => name !== archivesBefore[i])
-    )
-      deferNow("ledger rotated under lock");
-    const after = readLedger(ledger);
-    if (after === undefined) return handled(1, [RELEASE_MISSING]);
+    const after = reportRows(ledger, DISPATCH_EVENTS);
     const clock = nowFromFlags(flags, at.env);
-    const match = findReleaseMatch(parseRows(after), repo, ref, claim, signature, clock.now);
+    const match = findReleaseMatch(after, repo, ref, claim, signature, clock.now);
     if (match === undefined) return handled(1, [RELEASE_MISSING]);
     const result = updated(match, "release", clock.ts);
     if (isIllegalTransition(result))

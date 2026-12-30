@@ -1,7 +1,7 @@
 import { posix } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
-import { get, parseRows, readLedger } from "./ledger.ts";
+import { allRows, get } from "./ledger.ts";
 import { forgeRepo } from "./route.ts";
 
 const ISSUE_RE = pythonRegex(
@@ -86,8 +86,7 @@ export function checkConsumerRefs(
 ): void {
   const consumers = new Map<string, string>([[tracking.toLowerCase(), tracking]]);
   const names = new Map<string, string>();
-  const text = readLedger(ledgerPath);
-  for (const row of text === undefined ? [] : parseRows(text)) {
+  for (const row of allRows(ledgerPath)) {
     const repo = get(row, "repo");
     if (typeof repo === "string" && repo.trim() !== "") {
       names.set(repoKey(repo).toLowerCase(), repo);

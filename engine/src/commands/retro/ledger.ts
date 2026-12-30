@@ -1,15 +1,10 @@
-import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
-
 import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { ledgerLines } from "../ledger/reader.ts";
 import { deferNow } from "../shared/result.ts";
-import { isAbsent } from "../shared/sandbox.ts";
 
 export type Row = Readonly<Record<string, unknown>>;
 
-const LIMIT = 1 << 20;
-const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const HUGE_INT = pythonRegex(String.raw`[0-9]{4000}`);
 const NOT_JSON = pythonRegex(String.raw`NaN|Infinity`);
 const NESTED = pythonRegex(String.raw`(?:[\[{][^\[{]*){200}`);
@@ -24,36 +19,6 @@ export function truthy(value: unknown): boolean {
   return typeof value === "object" ? Object.keys(value).length > 0 : Boolean(value);
 }
 
-function openRegular(path: string): number {
-  let fd = -1;
-  try {
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    if (fstatSync(fd).isFile()) return fd;
-  } catch {
-    // ELOOP, ENXIO, EACCES and the like end in the deferral below
-  }
-  if (fd >= 0) closeSync(fd);
-  return deferNow("ledger is not a plain readable file");
-}
-
-/** The text of a small plain ledger; `undefined` while it is absent. Anything else defers. */
-export function readLedger(path: string): string | undefined {
-  if (isAbsent(path)) return undefined;
-  const fd = openRegular(path);
-  try {
-    const size = fstatSync(fd).size;
-    if (size > LIMIT) deferNow("ledger is too large");
-    const bytes = Buffer.alloc(size + 1);
-    let end = 0;
-    for (let read = 1; read > 0 && end <= size; end += read)
-      read = readSync(fd, bytes, end, size + 1 - end, null);
-    if (end > size) deferNow("ledger changed while reading");
-    return utf8.decode(bytes.subarray(0, end));
-  } finally {
-    closeSync(fd);
-  }
-}
-
 function decode(line: string): unknown {
   try {
     return JSON.parse(line);
@@ -63,7 +28,7 @@ function decode(line: string): unknown {
 }
 
 /** The JSON objects of the ledger in order; Python skips every other line the same way. */
-export function parseRows(text: string): Row[] {
+function parseRows(text: string): Row[] {
   if (text.includes("\r")) deferNow("ledger has carriage returns");
   const lines = text.split("\n");
   if (lines.at(-1) === "") lines.pop();
@@ -77,17 +42,23 @@ export function parseRows(text: string): Row[] {
   return rows;
 }
 
-// A retro may span rotations. Replay numbered archives in ledger order, including
-// releases that supersede an archived confirmation. Only retain report events.
-export function reportRows(ledger: string, events: readonly string[]): Row[] {
-  const rows: Row[] = [];
-  for (const { text } of ledgerLines(ledger, { stable: true, events })) {
+// A retro may span rotations. Stream the numbered archives, then the active file, in ledger
+// order, so releases supersede archived confirmations and no ledger is too large to read.
+function* rowsOf(ledger: string, events?: readonly string[]): Generator<Row> {
+  const request = events === undefined ? { stable: true } : { stable: true, events };
+  for (const { text } of ledgerLines(ledger, request)) {
     for (const row of parseRows(text)) {
-      if (typeof row.event === "string" && events.includes(row.event)) rows.push(row);
+      if (events === undefined || (typeof row.event === "string" && events.includes(row.event)))
+        yield row;
     }
   }
-  return rows;
 }
+
+export const reportRows = (ledger: string, events: readonly string[]): Row[] =>
+  Array.from(rowsOf(ledger, events));
+
+/** Every row, one at a time. */
+export const allRows = (ledger: string): Generator<Row> => rowsOf(ledger);
 
 // Python joins dispatches and releases on _clean_ref, including path basenames.
 export function dispatchRef(raw: string): string {
