@@ -382,3 +382,35 @@ void test("queue uses all twelve shards when weights cannot establish a safe flo
   assert.equal((JSON.parse(proc.stdout) as { shardCount: number }).shardCount, 12);
   assert.match(proc.stderr, /process weights failed/u);
 });
+
+void test("queue events read the runner pool only when the workflow configures it", (t) => {
+  const { root } = setupTempSelectorRepo(t, "ao-select-queue-pool-");
+  const output = join(root, "github-output");
+  const run = (event: string) => {
+    writeFileSync(output, "");
+    const proc = spawnSync(
+      process.execPath,
+      [
+        join(root, "engine/tooling/select-process-tests.ts"),
+        "--event",
+        event,
+        "--github-output",
+        output,
+      ],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          RUNNER_POOL_CONFIG: ".github/runner-pool.json",
+          GH_TOKEN: "",
+        },
+      },
+    );
+    assert.equal(proc.status, 0, proc.stderr);
+    return { stderr: proc.stderr, output: readFileSync(output, "utf8") };
+  };
+  const queue = run("merge_group");
+  assert.match(queue.stderr, /::notice::Runner pool unavailable/u);
+  assert.equal(queue.output, 'shards=["1/2","2/2"]\nshard_count=2\nfull=true\n');
+  assert.doesNotMatch(run("pull_request").stderr, /Runner pool/u);
+});

@@ -11,6 +11,7 @@ import {
   NATIVE_TESTS,
   processWeights,
 } from "./run-tests.ts";
+import { MAX_QUEUE_SHARDS, MIN_QUEUE_SHARDS, readQueueShardBudget } from "./runner-pool-budget.ts";
 import { extractPathLiteralSpecs } from "./select-process-paths.ts";
 import {
   WEIGHTS_FRAGMENT_PREFIX,
@@ -19,7 +20,6 @@ import {
 } from "./test-timing/process-weights.ts";
 
 const TARGET_QUEUE = 1350;
-const MAX_QUEUE_SHARDS = 12;
 const CAPACITY_WARNING_SHARDS = 8;
 
 export const MAX_PROCESS_SHARDS = 8;
@@ -188,7 +188,10 @@ export function selectQueueProcessShards(
   const ideal = Math.ceil(totalWeight / TARGET_QUEUE);
   // Allow 15% imbalance at 3.85 effective workers and 11 minutes of execution.
   const timeoutFloor = Math.ceil((totalWeight * 1.15) / (3.85 * 660));
-  return Math.min(MAX_QUEUE_SHARDS, Math.max(2, timeoutFloor, Math.min(ideal, maxShards)));
+  return Math.min(
+    MAX_QUEUE_SHARDS,
+    Math.max(MIN_QUEUE_SHARDS, timeoutFloor, Math.min(ideal, maxShards)),
+  );
 }
 
 export function computeShardPlan(
@@ -575,15 +578,27 @@ export function selectProcessTests(options: ProcessSelectionOptions): ProcessSel
   return selected(files, "selective");
 }
 
-function queueOptions(enabled: boolean, cap: string | undefined): ProcessSelectionOptions["queue"] {
-  if (cap === undefined) return enabled ? { maxShards: MAX_QUEUE_SHARDS } : undefined;
+async function queueOptions(
+  enabled: boolean,
+  cap: string | undefined,
+  event: string,
+): Promise<ProcessSelectionOptions["queue"]> {
+  if (cap === undefined) {
+    // An environment variable, not a flag: main's workflow must still run a candidate that reverts this.
+    const poolConfig = process.env["RUNNER_POOL_CONFIG"] ?? "";
+    if (poolConfig !== "" && event !== "pull_request" && (enabled || event !== "")) {
+      const path = resolve(import.meta.dirname, "../..", poolConfig);
+      return { maxShards: await readQueueShardBudget(path) };
+    }
+    return enabled ? { maxShards: MAX_QUEUE_SHARDS } : undefined;
+  }
   if (!enabled || !/^\d+$/u.test(cap) || !Number.isSafeInteger(Number(cap))) {
     throw new Error("Use --queue --max-shards <non-negative integer> or omit --max-shards.");
   }
   return { maxShards: Number(cap) };
 }
 
-function runCli(): void {
+async function runCli(): Promise<void> {
   const { values } = parseArgs({
     options: {
       queue: { type: "boolean", default: false },
@@ -595,7 +610,7 @@ function runCli(): void {
       json: { type: "boolean", default: false },
     },
   });
-  const queue = queueOptions(values.queue, values["max-shards"]);
+  const queue = await queueOptions(values.queue, values["max-shards"], values.event);
   let result: ProcessSelectionResult;
   try {
     result = selectProcessTests({ event: values.event, base: values.base, queue });
@@ -624,7 +639,7 @@ function runCli(): void {
     "selector error",
   ];
   if (
-    (values.event === "pull_request" || values.queue) &&
+    (values.event === "pull_request" || queue !== undefined) &&
     result.full &&
     errPrefix.some((p) => result.reason.startsWith(p))
   ) {
@@ -651,4 +666,4 @@ function runCli(): void {
   }
 }
 
-if (import.meta.main) runCli();
+if (import.meta.main) await runCli();
