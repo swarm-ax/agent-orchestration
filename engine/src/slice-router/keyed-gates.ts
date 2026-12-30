@@ -10,7 +10,7 @@ import { forge as f } from "../commands/review/node-round-io.ts";
 import { parseGate } from "../commands/shared/namespace.ts";
 import { detectDiscoveryHarness } from "../host/discovery.ts";
 import { opaqueArgument } from "../host/text.ts";
-import { askNewKey, encode, type KeyedGate, type KeyedRun } from "../rpc-idempotency.ts";
+import { askNewKey, type KeyedGate, type KeyedRun } from "../rpc-idempotency.ts";
 import { given, stands } from "./keyed-stands.ts";
 import {
   beforeEffects,
@@ -89,14 +89,10 @@ function landing(argv: readonly string[], ns: Ns, caller: Caller): Revalidate {
 
 const KEY = "--idempotency-key";
 const at = ({ cwd, env }: Caller) => ({ cwd, home: env.HOME });
-const params = (ns: Ns) =>
-  Object.fromEntries(
-    Object.entries(ns).filter(([name]) => !name.startsWith("_") && name !== "idempotency_key"),
-  );
 
 /**
  * The last key of a gate call and the arguments without any key, or `undefined` for Python. The gate's
- * own parser decides: both forms must parse, and to the same arguments.
+ * own parser decides: both forms must parse. No flag takes more than one value, so only the key goes.
  */
 export function gateKey(
   command: string,
@@ -112,8 +108,7 @@ export function gateKey(
   const bare = parseGate(command, [command, ...rest], at(caller));
   if (typeof key !== "string" || bare.status !== "ok" || "idempotency_key" in bare.namespace)
     return undefined;
-  const same = encode(params(whole.namespace)) === encode(params(bare.namespace));
-  return same ? { key, rest } : undefined;
+  return { key, rest };
 }
 
 /** `undefined` when these arguments have no `vars(args)` here. */
@@ -141,7 +136,9 @@ export function gateCall(
     throw new Error("a stored result is checked without writing");
   };
   return {
-    ns: params(ns),
+    ns: Object.fromEntries(
+      Object.entries(ns).filter(([name]) => !name.startsWith("_") && name !== "idempotency_key"),
+    ),
     run: (ledger) => first(() => run(command, argv, caller), ledger),
     probe,
     // `scope` is not among the commands Python checks again.
