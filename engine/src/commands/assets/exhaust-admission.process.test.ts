@@ -351,7 +351,19 @@ await test("routing deferral under the assets lock returns an explicit retry", (
 await test("canonical input refusals occur before writes or locks", async (t) => {
   const cases: { name: string; args: string[]; yaml?: string }[] = [
     { name: "unknown flag", args: ["claude", "quota", "--unknown"] },
-    { name: "comp flag", args: ["claude", "quota", "--comp"] },
+    {
+      name: "comp flag",
+      args: [
+        "claude",
+        "quota",
+        "--comp",
+        "standard",
+        "--risk",
+        "low",
+        "--available",
+        "codex:gpt-5",
+      ],
+    },
     { name: "abbreviated model", args: ["claude", "quota", "--mod=x"] },
     { name: "replacement character", args: ["claude", "quota\ufffd"] },
     { name: "missing positional", args: ["claude"] },
@@ -383,6 +395,7 @@ await test("canonical input refusals occur before writes or locks", async (t) =>
           [
             "duplicate value",
             "duplicate switch",
+            "comp flag",
             "abbreviated model",
             "replacement character",
             "non-ascii offer",

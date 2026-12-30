@@ -32,11 +32,7 @@ function setSwitch(vals: Map<string, string>, key: string): void {
 
 function unknownFlag(t: string, k: string): void {
   if (!t.startsWith("-")) return;
-  if (
-    k !== "--comp" &&
-    k.startsWith("--") &&
-    [...VF, ...SWITCHES].filter((flag) => flag.startsWith(k)).length === 1
-  )
+  if (k.startsWith("--") && [...VF, ...SWITCHES].filter((flag) => flag.startsWith(k)).length === 1)
     deferNow(`flag ${t}`);
   refuseExhaust();
 }
