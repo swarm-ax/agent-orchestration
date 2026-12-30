@@ -1,0 +1,1 @@
+- **probe**: port fast-tier detection and `approved_fast` parity (`#3237` PR B) with strict whole-file TOML validation, Unicode `isprintable()` / `casefold()`, 10-item truncation with `--full`, and clean handling of malformed `until` / extra fields and `reset`/`next-reset` grants without `bound`.

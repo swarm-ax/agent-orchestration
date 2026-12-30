@@ -43,30 +43,12 @@ function badGroup(g: YamlValue): boolean {
   return badP || (Array.isArray(ms) && ms.some((m) => typeof m !== "string"));
 }
 
-type Extra = readonly (readonly [string, "codex" | "claude"])[];
-const HOMES = [
-  ["config_dir", "settings.json", "claude"],
-  ["codex_home", "config.toml", "codex"],
-] as const;
-
-// A pool's own account directory holds a fast-tier default too.
-function accountConfigs(a: YamlMap, r: Pre): Extra {
-  const extra: [string, "codex" | "claude"][] = [];
-  for (const p of listP(a)) {
-    const c = p.get("probe");
-    if (!h.isMap(c)) continue;
-    for (const [key, file, backend] of HOMES) {
-      if (!c.has(key)) continue;
-      const dir = c.get(key);
-      if (typeof dir !== "string") res.deferNow("probe home");
-      if (h.has(dir))
-        extra.push([join(h.callerPath(r.cwd, h.expandUser(dir, r.home)), file), backend]);
-    }
-  }
-  return extra;
-}
-
-function checkDefer(a: YamlMap, ps: readonly YamlMap[], r: Pre, existed: boolean): void {
+function checkDefer(
+  a: YamlMap,
+  ps: readonly YamlMap[],
+  r: Pre,
+  existed: boolean,
+): defaults.FastTierDefault[] {
   h.checkFollowups(a, r.harness, r.p.available !== undefined, true);
   if (existed) {
     for (const p of ps) {
@@ -74,32 +56,9 @@ function checkDefer(a: YamlMap, ps: readonly YamlMap[], r: Pre, existed: boolean
       if (Array.isArray(gs) && gs.some(badGroup)) res.deferNow("bad group");
     }
   }
-  checkFastTier(r, existed ? accountConfigs(a, r) : []);
-}
-
-function checkFastTier(r: Pre, extra: Extra) {
-  const cx = h.expandUser(h.has(r.env.CODEX_HOME) ? r.env.CODEX_HOME : "~/.codex", r.home);
-  const cl = h.expandUser(
-    h.has(r.env.CLAUDE_CONFIG_DIR) ? r.env.CLAUDE_CONFIG_DIR : "~/.claude",
-    r.home,
-  );
-  const checks: readonly (readonly [string, "codex" | "claude"])[] = [
-    [join(h.callerPath(r.cwd, cx), "config.toml"), "codex"],
-    [join(h.callerPath(r.cwd, cl), "settings.json"), "claude"],
-    ...extra,
-  ];
-  for (const [f, backend] of checks) {
-    try {
-      if (
-        r.ops.lstat(f) !== undefined &&
-        ((r.p.catalog !== undefined && r.catalog?.has("quirks") === true) ||
-          defaults.hasFastTierDefault(f, backend, r.raw))
-      )
-        res.deferNow("fast-tier");
-    } catch {
-      res.deferNow("fast-tier");
-    }
-  }
+  const found = defaults.detectFastTierDefaults(a, r.env, r.home, r.cwd, r.raw, r.ops, r.catalog);
+  defaults.fastDefaultReport(found, a, r.now.ms);
+  return found;
 }
 
 function mergeActs(nextIn: string[], st: Ctx, a: YamlMap, emits: h.ProbeEmit[]) {
@@ -159,8 +118,18 @@ function checkSamplePreferences(a: YamlMap, base: string | undefined, st: Ctx) {
   }
 }
 
-function refreshApprovals(base: string | undefined, a: YamlMap, st: Pre) {
-  const opts = st.catalog === undefined ? undefined : { catalog: st.catalog };
+function refreshApprovals(
+  base: string | undefined,
+  a: YamlMap,
+  st: Pre,
+  preserveFast?: ReadonlySet<string>,
+) {
+  const opts = {
+    ...(st.catalog === undefined ? {} : { catalog: st.catalog }),
+    ...(preserveFast === undefined || preserveFast.size === 0
+      ? {}
+      : { preserveFast: (target: string) => preserveFast.has(defaults.resolvePoolId(a, target)) }),
+  };
   const approvals = h.planProbeApprovals(a, st.raw, st.now.ms, opts);
   const lines = approvals.apply(pe.prepareAssetsLines(base, st.nowIso), st.nowIso);
   return { lines, notices: approvals.notices };
@@ -176,8 +145,12 @@ function applyPlan(
   const a = exists ? h.admitProbe(base ?? "", st.harness) : new Map<string, YamlValue>();
   checkSamplePreferences(a, base, st);
   const ps = discovery.visible(a, listP(a), st);
-  if (exists) checkDefer(a, ps, st, true);
-  const refreshed = prepared ?? refreshApprovals(exists ? base : undefined, a, st);
+  const fastDefaults = exists
+    ? checkDefer(a, ps, st, true)
+    : defaults.detectFastTierDefaults(a, st.env, st.home, st.cwd, st.raw, st.ops, st.catalog);
+  const fastReport = defaults.fastDefaultReport(fastDefaults, a, st.now.ms);
+  const preserveFast = defaults.preserveFastPools(a, fastDefaults);
+  const refreshed = prepared ?? refreshApprovals(exists ? base : undefined, a, st, preserveFast);
   let next = refreshed.lines;
   const clr = [...refreshed.notices];
   if (exists)
@@ -201,6 +174,7 @@ function applyPlan(
   return {
     bytes: body === undefined && text === merged ? undefined : Buffer.from(text, "utf8"),
     emits,
+    fastReport,
     summary: discovery.probeFollowups(
       st.p.available === undefined ? a : h.admitProbe(text, st.harness),
       st,
@@ -254,11 +228,12 @@ function commitLive(
 ): res.CommandResult {
   if (!st.existed && !st.p.init) {
     const note = `[note] no assets file at ${st.given}: probing with defaults without saving (pass --init to create it)`;
+    const decision = discovery.decision(dry.tally, true, dry.summary).slice("action: ".length);
     return res.handled(dry.worst, [
       note,
       ...h.formatProbeOutput(dry.emits, st.p.full),
       ...dry.summary.lines,
-      discovery.decision(dry.tally, true, dry.summary),
+      ...defaults.formatTierOutput(dry.fastReport, decision, st.p.full),
     ]);
   }
   const rerun = o?.rerunArgv ?? ["orch.py", "probe", ...argv];
@@ -295,10 +270,11 @@ function commitLive(
     return res.handled(1, [
       `action: assets saved but quota history changed; rerun ${rerun.map(h.shellQuote).join(" ")}`,
     ]);
+  const decision = discovery.decision(out.tally, false, out.summary).slice("action: ".length);
   return res.handled(out.worst, [
     ...h.formatProbeOutput(emits, st.p.full),
     ...out.summary.lines,
-    discovery.decision(out.tally, false, out.summary),
+    ...defaults.formatTierOutput(out.fastReport, decision, st.p.full),
   ]);
 }
 
@@ -363,8 +339,13 @@ export function runLiveProbeCommand(
     const pre = loadPreflight(argv, options);
     const { env, p, now, raw, preText, existed, a } = pre;
     const { ps, targets } = discovery.resolveTargets(pre, listP(a), options);
-    checkDefer(a, ps, pre, existed);
-    const refreshed = refreshApprovals(preText, a, pre);
+    const fastDefaults = checkDefer(a, ps, pre, existed);
+    const refreshed = refreshApprovals(
+      preText,
+      a,
+      pre,
+      defaults.preserveFastPools(a, fastDefaults),
+    );
     const ttl = preference(a, "usage_cache_ttl_seconds");
     const cacheTtl = typeof ttl === "number" && Number.isFinite(ttl) && ttl >= 0 ? ttl : 300;
     const cacheDir = join(dirname(resolve(raw)), "usage-cache");

@@ -430,13 +430,13 @@ void test("runLiveProbeCommand allows untargeted probe.codex_home with non-fast 
   assert.equal(handled.stdout.includes("codex: unverified (stub)"), true);
 
   writeFileSync(join(custom, "config.toml"), 'service_tier = "fast"\n', "utf8");
-  const before = readFileSync(join(dir, "assets.yaml"), "utf8");
-  const deferred = runLiveProbeCommand(args, {
+  const fast = runLiveProbeCommand(args, {
     env: baseEnv(dir),
     home: dir,
     hasAgy: () => false,
     samplers: { codex: () => ({ ok: false, error: "unverified (stub)" }) },
   });
-  assert.equal(deferred.status, "defer");
-  assert.equal(readFileSync(join(dir, "assets.yaml"), "utf8"), before);
+  assert.equal(fast.status, "handled");
+  assert.equal(fast.stdout.includes("restore "), true);
+  assert.equal(fast.stdout.includes("service_tier to default"), true);
 });
