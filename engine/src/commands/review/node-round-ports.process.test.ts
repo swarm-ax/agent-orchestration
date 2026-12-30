@@ -241,7 +241,7 @@ void test("unported flags defer silently before any lock, write, gate state, or 
       ],
     ],
     [
-      "rebase-from with adjudicate",
+      "rebase-from with dirty",
       [
         "--ref",
         "PR-3",
@@ -257,7 +257,7 @@ void test("unported flags defer silently before any lock, write, gate state, or 
         "ev1",
         "--rebase-from",
         `${repo.base}..${repo.head2}`,
-        "--adjudicate",
+        "--dirty",
       ],
     ],
     ["cap", ["--ref", "PR-4", "--cap"]],
