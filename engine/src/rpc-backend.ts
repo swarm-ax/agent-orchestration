@@ -20,7 +20,7 @@ let last: { key: string; loaded: ReturnType<typeof wireAssets> } | undefined;
 function load(path: string): ReturnType<typeof wireAssets> {
   const stat = statSync(path, { bigint: true, throwIfNoEntry: false });
   if (stat === undefined) return wireAssets(path, readFile);
-  const key = [path, stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join("\0");
+  const key = `${path}\0${stat.dev}\0${stat.ino}\0${stat.size}\0${stat.mtimeNs}\0${stat.ctimeNs}`;
   if (last?.key !== key) last = { key, loaded: wireAssets(path, readFile) };
   return last.loaded;
 }

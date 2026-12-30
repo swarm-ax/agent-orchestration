@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
 import { once } from "node:events";
-import { readFileSync } from "node:fs";
+import { appendFileSync, cpSync, readFileSync } from "node:fs";
 import { request } from "node:http";
 import test from "node:test";
 
@@ -101,4 +101,73 @@ await test("mismatched headers, missing bearer and foreign hosts are refused", a
     ),
   ]);
   assert.equal((await post(data, auth, listing, bytes)).status, 400);
+});
+
+await test("MCP HTTP handles oversized bodies, unknown topics, malformed JSON and retires on source edits", async (t) => {
+  const { dir, start } = isolate(t);
+  cpSync(
+    "../skills/agent-orchestration/references",
+    dir + "/skills/agent-orchestration/references",
+    {
+      recursive: true,
+    },
+  );
+  const child = start("60", "0");
+  const data = await runtime(child);
+  const base = {
+    Authorization: "Bearer " + data.token,
+    "Mcp-Method": "tools/call",
+    "Mcp-Name": "orch_query",
+    "MCP-Protocol-Version": version,
+  };
+  const postBody = (headers: Record<string, string>, raw: string) =>
+    new Promise<{ status: number | undefined; body: string }>((resolve, reject) => {
+      const req = request(
+        data.http_url,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...headers },
+          agent: false,
+        },
+        (res) => {
+          let body = "";
+          res.setEncoding("utf8").on("data", (c: string) => {
+            body += c;
+          });
+          res.once("end", () => resolve({ status: res.statusCode, body }));
+        },
+      );
+      req.once("error", reject);
+      req.end(raw);
+    });
+  const callGuide = (topic: string) =>
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: {
+        _meta: { "io.modelcontextprotocol/protocolVersion": version },
+        name: "orch_query",
+        arguments: { op: "guide", topic },
+      },
+    });
+  const unknown = await postBody(base, callGuide("nope"));
+  assert.equal(unknown.status, 200);
+  assert.ok(unknown.body.includes("action: pass topic as one of"));
+  const bad = await postBody(base, "{nope");
+  assert.equal(bad.status, 400);
+  assert.ok(bad.body.includes("-32700"));
+  const oversized = await postBody(base, " ".repeat(1024 * 1024 + 1));
+  assert.equal(oversized.status, 413);
+  const noAuth = await postBody(
+    { "Mcp-Method": "tools/call", "Mcp-Name": "orch_query", "MCP-Protocol-Version": version },
+    callGuide("quota-errors"),
+  );
+  assert.equal(noAuth.status, 401);
+
+  const closed = once(child, "close", { signal: AbortSignal.timeout(10000) });
+  appendFileSync(dir + "/engine/src/daemon.ts", "\n");
+  await closed;
+  assert.equal(child.exitCode, 0, child.errors);
+  assert.ok(child.errors.includes("Source changed at "));
 });
