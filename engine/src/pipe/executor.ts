@@ -1,15 +1,19 @@
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { accessSync, constants as fsConstants, statSync } from "node:fs";
+import { dirname } from "node:path";
 import process from "node:process";
 import { isDeepStrictEqual } from "node:util";
 
 import {
   IdempotencyConflictError,
   lookupReceipt,
+  openStateReader,
   openStateStore,
   recordReceipt,
+  type StateReader,
   type StateStore,
 } from "../state-store/entry.ts";
+import { guardedPath } from "../state-store/handle-guard.ts";
 import {
   startsWith,
   validateDag,
@@ -140,7 +144,10 @@ function toOutcome(id: string, operation: string, raw: RawStepOutput): Execution
   };
 }
 
-type GetStore = (create: boolean) => StateStore | undefined;
+type GetStore = {
+  (create: true): StateStore | undefined;
+  (create: false): StateReader | StateStore | undefined;
+};
 
 function runOne(
   step: BatchStepInput,
@@ -312,19 +319,48 @@ function runDagStep(
   };
 }
 
+function validateStateDb(raw: string): "absent" | "empty" | "ready" {
+  const path = guardedPath(raw, "shared");
+  const parent = dirname(path);
+  const dir = statSync(parent, { throwIfNoEntry: false });
+  if (dir === undefined || !dir.isDirectory())
+    throw new Error(`State store directory does not exist: ${parent}`);
+  accessSync(parent, fsConstants.W_OK | fsConstants.X_OK);
+  const file = statSync(path, { throwIfNoEntry: false });
+  if (file === undefined) return "absent";
+  if (!file.isFile()) throw new Error(`State store path is not a regular file: ${path}`);
+  accessSync(path, fsConstants.R_OK | fsConstants.W_OK);
+  if (file.size === 0) return "empty";
+  const reader = openStateReader(raw);
+  reader.close();
+  return "ready";
+}
+
 function withStore<T>(opts: PipeExecuteOptions, fn: (getStore: GetStore) => T): T {
+  let state: "absent" | "empty" | "ready" | undefined;
+  if (opts.store === undefined && nonEmpty(opts.stateDbPath))
+    state = validateStateDb(opts.stateDbPath);
   let opened: StateStore | undefined;
-  const getStore: GetStore = (create) => {
+  let reader: StateReader | undefined;
+  const getStore = ((create: boolean): StateReader | StateStore | undefined => {
     if (opts.store !== undefined) return opts.store;
     if (!nonEmpty(opts.stateDbPath)) return undefined;
     if (opened !== undefined) return opened;
-    if (!create && !existsSync(opts.stateDbPath)) return undefined;
+    if (!create) {
+      if (state !== "ready") return undefined;
+      reader ??= openStateReader(opts.stateDbPath);
+      return reader;
+    }
+    reader?.close();
+    reader = undefined;
     opened = openStateStore(opts.stateDbPath);
+    state = "ready";
     return opened;
-  };
+  }) as GetStore;
   try {
     return fn(getStore);
   } finally {
+    reader?.close();
     opened?.close();
   }
 }

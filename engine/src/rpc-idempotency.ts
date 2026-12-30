@@ -161,14 +161,15 @@ export function keyedMutation(
         message: "set AO_IDEMPOTENCY_RETENTION_DAYS to a positive whole number of days and retry",
       };
     const run = cli ?? runSliceC;
-    // Rule #3000: decide deterministic defers read-only before mkdir/lock on fresh keys.
-    const admit =
-      gate?.admit ??
-      (() =>
-        parsed.refusal !== undefined ||
-        beforeEffects(() =>
-          run(command, parsed.clean, { ...caller, env: { ...env, AO_LEDGER_CACHE: "0" } }),
-        )?.status !== "defer");
+    // Rule #3000: decide deterministic defers read-only before mkdir/lock on fresh non-gate keys.
+    // Gates own their own admission callback (and leave it undefined for forge calls).
+    const admit = gate
+      ? gate.admit
+      : () =>
+          parsed.refusal !== undefined ||
+          beforeEffects(() =>
+            run(command, parsed.clean, { ...caller, env: { ...env, AO_LEDGER_CACHE: "0" } }),
+          )?.status !== "defer";
     return fileFlock(
       root,
       key,
