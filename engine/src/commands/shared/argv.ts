@@ -88,7 +88,7 @@ function readSyntax(spec: ArgparseSpec, argv: readonly string[]) {
 export function parseArgsWith(rules: Rules, spec: ArgsSpec, argv: readonly string[]): Args {
   const sliced = ["item", "plan", "log", "retro-check", "select"].includes(spec.command);
   const { command, switches, valued, required } = spec;
-  const grammar: ArgparseSpec = (!sliced && syntax[command]) || {
+  const grammar: ArgparseSpec = (sliced ? undefined : syntax[command]) ?? {
     command,
     usageTail: spec.usageTail ?? "",
     switches,
