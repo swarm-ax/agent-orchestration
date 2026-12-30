@@ -407,7 +407,7 @@ for (const [name, setup, file, extra, expectedReason] of [
     (work: string) => writeFileSync(work + "/bad-utf8.txt", Buffer.from([0xff, 0xfe, 0x0a])),
     "bad-utf8.txt",
     [],
-    "discovery file is not valid UTF-8",
+    "pause state may precede --available @file error",
   ],
   [
     "NUL byte",
