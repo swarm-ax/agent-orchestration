@@ -2,11 +2,12 @@
 // shapes it leaves to Python. No command reaches it yet, so this test is its only caller.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { requirePlainPolicy } from "./assets-shape.ts";
 import { loadSelectHost } from "./select-host.ts";
 import { guarded, handled } from "./types.ts";
 
@@ -126,6 +127,26 @@ function oracle(home: string, rows: readonly unknown[]) {
 
 const snapshot = (home: string): string[] =>
   readdirSync(home).map((name) => `${name} ${String(statSync(join(home, name)).mtimeMs)}`);
+
+void test("unreadable repository policy refuses without writing", () => {
+  for (const kind of ["directory", "invalid UTF-8"] as const) {
+    within({}, (home) => {
+      const path = join(home, "AGENTS.md");
+      if (kind === "directory") mkdirSync(path);
+      else writeFileSync(path, Buffer.from([0xff]));
+      const before = snapshot(home);
+      const result = guarded(() => {
+        requirePlainPolicy(home);
+        return handled(0, []);
+      });
+      assert.deepEqual(
+        result,
+        handled(1, ["action: repair the repository policy files and rerun select"]),
+      );
+      assert.deepEqual(snapshot(home), before);
+    });
+  }
+});
 
 for (const [name, files] of Object.entries({
   "assets, local catalog and ledger": {

@@ -427,12 +427,12 @@ void test("a findLast is charged each callback it runs", () => {
 });
 
 void test("the counter's own proxies pass the JSON guard while it counts only (#1521 r3 DN8)", () => {
-  // asPython defers a proxy; within `work` it walks a counted one as the values it forwards to.
+  // asPython rejects a proxy; within `work` it walks a counted one as the values it forwards to.
   const row = { run_id: "r3", result: "findings", finding_classes: { security: 2 } };
   const answer = work(() => assert.deepEqual(checkDivergence(row, counted([row]), {}), {}));
   assert.equal(answer.stopped, false);
-  assert.throws(() => work(() => checkDivergence(row, new Proxy([row], {}), {})), Defer);
-  assert.throws(() => checkDivergence(row, counted([row]), {}), Defer);
+  assert.throws(() => work(() => checkDivergence(row, new Proxy([row], {}), {})), TypeError);
+  assert.throws(() => checkDivergence(row, counted([row]), {}), TypeError);
 });
 
 void test("a shared value is walked once, and a cycle defers in 100 levels (#1521 final review)", () => {

@@ -14,10 +14,8 @@ import fc from "fast-check";
 
 import type { Row } from "./entry.ts";
 import { Defer } from "./report-text.ts";
-import { body, round, temp } from "./round-harness.process.test.ts";
-import type { State } from "./round-harness.process.test.ts";
-import { A, B, compare, python, sample } from "./turn-harness.process.test.ts";
-import type { Op } from "./turn-harness.process.test.ts";
+import { body, round, temp, type State } from "./round-harness.process.test.ts";
+import { A, B, compare, python, sample, type Op } from "./turn-harness.process.test.ts";
 
 const URL = "https://github.com/o/r/pull/7";
 const EDGE = join(temp, "identity-edge.yaml");
@@ -292,6 +290,10 @@ const EDGES: readonly (readonly [readonly string[], string])[] = [
     "",
   ],
   [["--reviewer", "openai:gpt-6-3-astra", "--implementer", "claude-opus-5-5", "--head", B], ""],
+  [[...CROSS, "--head", "é"], ""],
+  [[...CROSS, "--head", B, "--report", "https://h/é"], ""],
+  [[...CROSS, "--head", B, "--report", "https://h/\u0085"], ""],
+  [[...CROSS.slice(0, 3), "\u00a0claude-opus-5-5@high\u00a0", "--head", B], ""],
   [[...CROSS, "--head", "abc"], ""],
   [[...CROSS, "--head", B, "--report", "not a url"], ""],
   [[...CROSS, "--head", B, "--report", "https://user@host/x"], ""],
@@ -450,8 +452,6 @@ const DEFERS: readonly (readonly string[])[] = [
     "--head",
     B,
   ],
-  [...CROSS, "--head", B, "--report", "https://h/\u00e9"],
-  [...CROSS, "--head", "\u00e9"],
 ];
 
 void test("an identity Python reads with what the port does not defers before the write (A1a)", () => {

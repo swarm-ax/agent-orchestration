@@ -15,6 +15,10 @@ const COMMIT = pythonRegex(String.raw`^[0-9a-f]{40}(?:[0-9a-f]{24})?\Z`);
 /** The outcomes Python wants a `--failure-class` for. */
 const FAILURES = ["failed", "quota", "stall"];
 
+function addHandback(row: Record<string, unknown>, flags: Flags): void {
+  if (flags.has("--handback")) row.handback = true;
+}
+
 export function count(value: string): number | null {
   if (value === "") return null;
   return COUNT.test(value) ? Number(value) : deferNow("integer text");
@@ -66,6 +70,7 @@ export function rowOf(
     outcome: outcome || null,
     findings: count(text(flags, "--findings")),
   };
+  addHandback(row, flags);
   const rule = text(flags, "--surface-rule");
   if (rule !== "") row.surface_rule = rule;
   if (flags.has("--provisional")) row.provisional = true;

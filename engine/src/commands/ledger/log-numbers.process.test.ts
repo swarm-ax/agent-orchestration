@@ -91,7 +91,7 @@ const cases: Case[] = [
     (name) => [
       d(`select ${name}`, [sel({}, ...at(name))]),
       (name.includes("o/r") ? c : d)(`friction ${name}`, [rub({ ref: name })]),
-      d(`revert ${name}`, [revert(name)]),
+      (name.includes("o/r") ? c : d)(`revert ${name}`, [revert(name)]),
     ],
   ),
   d("select a number too long for a ref", [sel({}, ...at("1".repeat(65)))]),

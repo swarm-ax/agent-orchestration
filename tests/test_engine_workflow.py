@@ -138,6 +138,24 @@ def engine_references(tree):
 
 
 class EngineUnitInputs(unittest.TestCase):
+    def test_typescript_tests_are_discovered_after_explicit_inputs(self):
+        engine = "eng" + "ine"
+        for path in (f"{engine}/src/foo.test.ts", f"{engine}/src/sub/foo.process.test.ts",
+                     f"{engine}/tooling/bar.perf.test.ts"):
+            with self.subTest(path=path):
+                self.assertEqual(unit_shards.engine_tests(path), set())
+                self.assertFalse(unit_shards.shared_unit_path(path))
+        for path, expected in (
+            (f"{engine}/src/brief-launch.process.test.ts", unit_shards.BRIEF_TESTS),
+            (f"{engine}/src/brief-ledger.test.ts", unit_shards.BRIEF_TESTS),
+            (f"{engine}/src/projection/foo.test.ts", unit_shards.PROJECTION_TESTS | unit_shards.DAEMON_TESTS),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(unit_shards.engine_tests(path), expected)
+        path = f"{engine}/src/unclassified-prod.ts"
+        self.assertIsNone(unit_shards.engine_tests(path))
+        self.assertTrue(unit_shards.shared_unit_path(path))
+
     def test_every_engine_src_and_tooling_entry_is_classified(self):
         def classified(path):
             return path in unit_shards.SHARED or unit_shards.engine_tests(path) is not None
@@ -191,7 +209,6 @@ class EngineUnitInputs(unittest.TestCase):
             ("tests/test_unit_shards.py", "src/selection/sample.ts"),
             ("tests/test_unit_shards.py", "src/pipe/entry.ts"),
             ("tests/test_unit_shards.py", "src/unknown.ts"),
-            ("tests/test_unit_shards.py", "src/unknown.test.ts"),
             ("tests/test_unit_shards.py", "src/selection-extra/sample.ts"),
             ("tests/test_unit_shards.py", "contracts/vectors.json"),
             ("tests/test_unit_shards.py", "bridge.py"),

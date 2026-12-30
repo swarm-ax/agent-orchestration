@@ -1,6 +1,7 @@
-import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync, statSync } from "node:fs";
 
-export const DEFAULT_TAIL_BYTES = 65_536;
+export const DEFAULT_TAIL_BYTES = 64 * 1024;
+const MAX_TAIL_BYTES = 256 * 1024;
 
 export type ContextProvider = "claude" | "codex" | "antigravity" | "env";
 
@@ -11,6 +12,7 @@ export type ContextMetrics = {
   readonly contextWindow?: number | undefined;
   readonly model?: string | undefined;
   readonly transcriptBytes?: number | undefined;
+  readonly bytesSinceRefresh?: number | undefined;
   readonly callsSinceRefresh?: number | undefined;
   readonly observedAt?: string | undefined;
   readonly warning?: string | undefined;
@@ -32,7 +34,7 @@ type ParsedSample = {
 
 type LineParser = (record: Record<string, unknown>) => ParsedSample | undefined;
 const NO_SAMPLE_WARNING =
-  "no parseable token sample in tail; action: verify transcript format or pass AO_CONTEXT_TOKENS";
+  "no parseable token sample in tail\naction: verify transcript format or pass AO_CONTEXT_TOKENS";
 
 function isAsciiDigits(value: string): boolean {
   if (value.length === 0) return false;
@@ -57,30 +59,70 @@ function asString(v: unknown): string | undefined {
   return t.length > 0 ? t : undefined;
 }
 
-function readTailChunk(
-  filePath: string,
-  tailBytes: number,
-): { text: string; totalBytes: number; truncated: boolean } | undefined {
-  const limit = Number.isInteger(tailBytes) && tailBytes > 0 ? tailBytes : DEFAULT_TAIL_BYTES;
+function readChunk(fd: number, start: number, end: number): Buffer | undefined {
+  const bytes = Buffer.allocUnsafe(end - start);
+  return readSync(fd, bytes, 0, bytes.length, start) === bytes.length ? bytes : undefined;
+}
+
+function isRefreshBoundary(record: Record<string, unknown>): boolean {
+  if (record.isSidechain === true) return false;
+  const type = record.type;
+  return (
+    type === "compact_boundary" ||
+    type === "compacted" ||
+    type === "context_refresh" ||
+    type === "refresh" ||
+    (type === "system" && record.subtype === "compact_boundary") ||
+    (type === "event_msg" && asRecord(record.payload)?.type === "context_compacted")
+  );
+}
+
+/** Drop the partial first line and keep only records in the newest known context epoch. */
+function epochRecords(bytes: Buffer, start: number) {
+  let epochStart = start === 0 ? 0 : undefined;
+  let records: Record<string, unknown>[] = [];
+  const firstNewline = bytes.indexOf(10);
+  if (start > 0 && firstNewline === -1) return { records, epochStart };
+  for (let offset = start === 0 ? 0 : firstNewline + 1; offset < bytes.length;) {
+    const newline = bytes.indexOf(10, offset);
+    const end = newline < 0 ? bytes.length : newline;
+    const line = bytes.toString("utf8", offset, end).trim();
+    offset = newline < 0 ? end : end + 1;
+    if (line === "") continue;
+    try {
+      const record = asRecord(JSON.parse(line) as unknown);
+      if (record === undefined) continue;
+      if (isRefreshBoundary(record)) {
+        records = [];
+        epochStart = start + offset;
+      } else records.push(record);
+    } catch {
+      // Ignore malformed or incomplete JSONL records.
+    }
+  }
+  return { records, epochStart };
+}
+
+function readTranscriptEpoch(file: string, tailBytes: number | undefined) {
+  const explicitLimit = tailBytes !== undefined && Number.isInteger(tailBytes) && tailBytes > 0;
+  const limit = explicitLimit ? Math.min(tailBytes, MAX_TAIL_BYTES) : DEFAULT_TAIL_BYTES;
   let fd: number | undefined;
   try {
-    if (!statSync(filePath).isFile()) return undefined;
-    fd = openSync(filePath, "r");
+    if (!statSync(file).isFile()) return undefined;
+    fd = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
     const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.size <= 0) return undefined;
-    const start = Math.max(0, stat.size - limit);
-    const length = stat.size - start;
-    const buffer = Buffer.allocUnsafe(length);
-    const bytesRead = readSync(fd, buffer, 0, length, start);
-    if (bytesRead <= 0) return undefined;
-    const raw = buffer.toString("utf8", 0, bytesRead);
-    if (start === 0) return { text: raw, totalBytes: stat.size, truncated: false };
-    const newline = raw.indexOf("\n");
-    return {
-      text: newline >= 0 ? raw.slice(newline + 1) : "",
-      totalBytes: stat.size,
-      truncated: true,
-    };
+    const { size } = stat;
+    if (!stat.isFile() || size <= 0) return undefined;
+    const start = Math.max(0, size - limit);
+    const initial = readChunk(fd, start, size);
+    if (initial === undefined) return undefined;
+    const epoch = epochRecords(initial, start);
+    if (epoch.epochStart !== undefined || explicitLimit) return { ...epoch, size };
+    const extendedStart = Math.max(0, size - MAX_TAIL_BYTES);
+    const prefix = readChunk(fd, extendedStart, start);
+    const extended =
+      prefix === undefined ? epoch : epochRecords(Buffer.concat([prefix, initial]), extendedStart);
+    return { ...extended, size };
   } catch {
     return undefined;
   } finally {
@@ -88,25 +130,10 @@ function readTailChunk(
       try {
         closeSync(fd);
       } catch {
-        /* ignore close error */
+        // A close failure cannot invalidate a read-only observation.
       }
     }
   }
-}
-
-function parseJsonLines(text: string): Record<string, unknown>[] {
-  const records: Record<string, unknown>[] = [];
-  for (const line of text.split("\n")) {
-    const trimmed = line.trim();
-    if (trimmed.length === 0) continue;
-    try {
-      const parsed = asRecord(JSON.parse(trimmed) as unknown);
-      if (parsed !== undefined) records.push(parsed);
-    } catch {
-      // Skip malformed or truncated JSONL lines.
-    }
-  }
-  return records;
 }
 
 function parseClaudeLine(record: Record<string, unknown>): ParsedSample | undefined {
@@ -167,7 +194,7 @@ function parseAntigravityLine(record: Record<string, unknown>): ParsedSample | u
   };
 }
 
-function summarizeSamples(text: string, parser: LineParser) {
+function summarizeSamples(records: readonly Record<string, unknown>[], parser: LineParser) {
   let latest: ParsedSample | undefined;
   let latestWindow: number | undefined;
   let latestModel: string | undefined;
@@ -175,7 +202,7 @@ function summarizeSamples(text: string, parser: LineParser) {
   let totalCalls = 0;
   let recordCalls = 0;
   let eventCalls = 0;
-  for (const record of parseJsonLines(text)) {
+  for (const record of records) {
     const sample = parser(record);
     if (sample === undefined) continue;
     latest = sample;
@@ -203,15 +230,17 @@ function readTranscriptMetrics(
   parser: LineParser,
   options?: TailReadOptions,
 ): ContextMetrics | undefined {
-  const chunk = readTailChunk(filePath, options?.tailBytes ?? DEFAULT_TAIL_BYTES);
-  if (chunk === undefined) return undefined;
-  const summary = summarizeSamples(chunk.text, parser);
+  const epoch = readTranscriptEpoch(filePath, options?.tailBytes);
+  if (epoch === undefined) return undefined;
+  const summary = summarizeSamples(epoch.records, parser);
   const callsSinceRefresh =
-    asNonNegFinite(options?.callsSinceRefresh) ?? (chunk.truncated ? undefined : summary.counted);
+    asNonNegFinite(options?.callsSinceRefresh) ??
+    (epoch.epochStart === undefined ? undefined : summary.counted);
   return {
     provider,
     source: "transcript",
-    transcriptBytes: chunk.totalBytes,
+    transcriptBytes: epoch.size,
+    ...(epoch.epochStart === undefined ? {} : { bytesSinceRefresh: epoch.size - epoch.epochStart }),
     ...(summary.latest !== undefined
       ? { contextTokens: summary.latest.contextTokens }
       : { warning: NO_SAMPLE_WARNING }),
