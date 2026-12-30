@@ -136,7 +136,8 @@ export function checkOverlays(
   if (!(scopes instanceof Map)) deferNow("harness overlays need Python");
   const harness = input === undefined ? undefined : openThread(input).harness;
   const otherOverrides = harness !== undefined && hasOtherOverrides(scopes.get(harness));
-  for (const [name, scope] of scopes) {
+  for (const name of scopes.keys()) {
+    const scope = scopes.get(name);
     if (!(scope instanceof Map)) deferNow("harness overlays need Python");
     const own = scope.get("preferences");
     if (own === undefined) continue;
