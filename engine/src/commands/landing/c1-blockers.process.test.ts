@@ -136,7 +136,7 @@ for (const [ref, flags, reason] of [
   ["local-item", ["--clear-followup", "followup-17"], "--clear-followup"],
   ["local-item", ["--base", "HEAD~1"], "non-full --base"],
 ] as const) {
-  void test(`${ref} ${flags.join(" ")} defers before loading review history`, (t) => {
+  void test(`${ref} ${flags.join(" ")} stops before loading review history`, (t) => {
     const fx = setup(t, ref);
     const py = join(fx.dir, "state/py.jsonl");
     const ts = join(fx.dir, "state/ts.jsonl");
@@ -158,7 +158,11 @@ for (const [ref, flags, reason] of [
         return spawnUtf8Exec(req);
       },
     });
-    assert.deepEqual(result, { status: "defer", reason });
+    if (reason === "non-full --base") {
+      assert.equal(result.status, "handled");
+      assert.equal(result.exitCode, 3);
+      assert.ok(result.stdout.includes("full commit SHA") && result.stdout.includes("--base"));
+    } else assert.deepEqual(result, { status: "defer", reason });
     assert.equal(batches, 0, "ledgerNames must not inspect checkout commits");
     assert.deepEqual(readFileSync(ts), before);
     assert.deepEqual(fileNames(fx.dir), names);
@@ -350,3 +354,22 @@ for (const result of ["clean", "blocking"] as const) {
     assert.deepEqual(fileNames(fx.dir), before);
   });
 }
+
+void test("flattened URLs hold before loading assets or contacting a forge", (t) => {
+  const fx = setup(t);
+  const before = fileNames(fx.dir);
+  const flat = "https:-github.com-org-demo-pull-17";
+  for (const args of [
+    [...fx.args, "--target", flat],
+    ["--ref", flat, "--risk", "low"],
+  ]) {
+    const result = landCheckCmd(args, {
+      ...fx.options,
+      exec: () => assert.fail("unexpected command"),
+    });
+    assert.equal(result.status, "handled");
+    assert.equal(result.exitCode, 3);
+    assert.ok(result.stdout.includes("canonical HOST/REPO#NUMBER"));
+    assert.deepEqual(fileNames(fx.dir), before);
+  }
+});

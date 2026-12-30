@@ -43,6 +43,7 @@ export function nodeCompositorPorts(
   const ghCache: f.RollupCache = {};
   const { exp, apOf, ledgerOf, lockPath } = nf.landingPaths(o, files);
   let snap = nr.governanceSnapshot(activeLedger, o.env);
+  let range: ReturnType<typeof nr.precheckPolicy> | undefined;
   let checkNames: (entries: ReturnType<typeof nr.readLedger>) => void = () => undefined;
   let verifyInputs: () => void = () => undefined;
   let precheckChanges: (() => void) | undefined;
@@ -188,14 +189,24 @@ export function nodeCompositorPorts(
     capLandingRecovery: (c, entries, em) => p8.capLandingRecovery({ ...ctxOf(c), entries }, em),
     landingInputs(a, output) {
       const emit = output ?? o.out;
-      if (ld.optStr(a, "current_harness") !== undefined) rh.defer("--harness");
+      const named = ld.optStr(a, "current_harness");
       const [ap, lp] = [apOf(a), ledgerOf(a)];
       const state = ld.optStr(a, "forge_state");
-      const target = ld.optStr(a, "target")?.toLowerCase() ?? "";
-      if (target.startsWith("https:-") || target.startsWith("http:-")) rh.defer("flattened target");
+      const flattened = (key: string) => {
+        const value = ld.optStr(a, key)?.toLowerCase() ?? "";
+        return value.startsWith("https:-") || value.startsWith("http:-");
+      };
+      if (flattened("ref") || flattened("target")) {
+        emit("action: hold landing; rerun land-check with the canonical HOST/REPO#NUMBER ref");
+        return 3;
+      }
       const inputs: string[] = [];
       if (state !== undefined && state !== "") inputs.push(exp(state));
-      const as = nf.seen(rh.readAssetsFile(ap, true), o.env);
+      const file = rh.readAssetsFile(ap, true);
+      const as: rh.RoundAssets =
+        named === undefined
+          ? nf.seen(file, o.env)
+          : { text: file.text, map: ld.harnessAliases(file.map, o.env, named) };
       const sameAssets = assetsUnchanged(ap, as.text);
       const forgeTarget = ld.named(a, "target");
       verifyInputs = nr.watchInputs(dirOf(a), inputs, o.env, forgeTarget, sameAssets);
@@ -219,10 +230,7 @@ export function nodeCompositorPorts(
       const onPrepared = (pf: f.LandingPreflight) => void (captured.value = pf);
       const f1 = { repoDir, assets: as.map, emit, ledgerPath: lp, full: a["full"] === true };
       const catalogPath = ld.optStr(a, "catalog") ?? "";
-      const catalog: NonNullable<nf.NodePreflightFactsOptions["catalog"]> = {
-        assetsPath: ap,
-        catalogPath,
-      };
+      const catalog = { assetsPath: ap, catalogPath };
       const ports = { ...f1, catalog, decidedAssets: decided, closing, onPrepared };
       const facts = nf.nodePreflightFacts(env, { ...ports });
       const lIn = { a, repoDir, ledgerRealpath: lr, assets: as.map, readJson, emit, facts };
@@ -234,11 +242,8 @@ export function nodeCompositorPorts(
       const prepared: NodePre["prepared"] = res.prepared
         ? { item: res.prepared.item, state: res.prepared.state, saved: res.saved }
         : null;
-      const [clearing, item, assets] = [
-        ld.named(a, "clear_followup"),
-        res.prepared?.item ?? null,
-        as.map,
-      ];
+      const clearing = ld.named(a, "clear_followup");
+      const [item, assets] = [res.prepared?.item ?? null, as.map];
       const m1 = { owners, gate, replay, clearing, item, prepared, li: res, repoDir };
       const m2 = { assetsPath: ap, catalogPath, ledgerPath: lp, assets, decidedAssets: decided };
       const m3 = { closing, landingPreflight: captured.value, grants };
@@ -255,18 +260,13 @@ export function nodeCompositorPorts(
         snap.ensureLoaded();
         return snap.entries() ?? [];
       };
-      const pfO = {
-        a,
-        admissionArgs: a["plan"] === true ? replay : undefined,
-        repoDir,
-        assets,
-        rawAssets,
-        targetPolicy: policy,
-        ledgerPath,
-      };
+      const admissionArgs = a["plan"] === true ? replay : undefined;
+      const pfO = { a, admissionArgs, repoDir, assets, rawAssets };
+      range = undefined;
       const ledgerRepos: ld.PolicyFacts["ledgerRepos"] = (ref, _strict, signal) => {
         const git = nf.nodeCheckoutGit(env, repoDir);
-        nr.precheckPolicy(a, { ref, signal, approvalAssets: assets }, git, o.env, !prepared);
+        const checks = { ref, signal, approvalAssets: assets };
+        range = nr.precheckPolicy(a, checks, git, o.env, !prepared);
         const claim = nr.nameClaim(nr.reviewOnlyForgeRef(a, ref)) ?? ref;
         const names = nr.ledgerNames(load(), claim, git, emit);
         checkNames = (entries) => {
@@ -277,14 +277,20 @@ export function nodeCompositorPorts(
         return names;
       };
       const facts: ld.PolicyFacts = {
-        ...nf.nodePolicyFacts(env, { ...pfO, entries: load }),
+        ...nf.nodePolicyFacts(env, { ...pfO, targetPolicy: policy, ledgerPath, entries: load }),
         ledgerRepos,
         legacyItemRefs: () => pre.owners,
       };
       const inputs = { a, assets, rawAssets, policy, adapter, readJson, emit, facts };
       const { invalid, identity: namePolicy } = li.loaded;
       const loaded = { invalid, identity: namePolicy };
-      const res = ld.landingPolicy({ ...li, ...inputs, loaded });
+      let res: ReturnType<typeof ld.landingPolicy>;
+      try {
+        res = ld.landingPolicy({ ...li, ...inputs, loaded });
+      } catch (error) {
+        if (!(error instanceof ld.LandingError)) throw error;
+        return nr.stopHold<NodeGate>(a, pre.gate, ld.stop(ld.HOLD + error.message), "review", emit);
+      }
       if ("rc" in res) {
         if (res.lastReason === "repo-identity" && ld.named(a, "plan_ref"))
           rh.defer("plan transfer ledger identity");
@@ -335,7 +341,7 @@ export function nodeCompositorPorts(
         }
       };
       const issues = pre.prepared?.state.linked_issues ?? [];
-      const check = nr.entryCheck(a, pol.lp, git, o.env, true, issues, later);
+      const check = nr.entryCheck(a, pol.lp, git, o.env, true, issues, later, range);
       const checkSelection = nr.protocolSelectionCheck(pol.lp);
       const checkLegacy = nr.legacyCheck(pol.lp);
       verifyInputs();
@@ -366,13 +372,17 @@ export function nodeCompositorPorts(
       try {
         return nr.nodeReviewEvidence(rc, cr, em);
       } finally {
-        (c[1] as NodePre).gateInputs = rc.pre.gateInputs;
+        Object.assign(c[1], { gateInputs: rc.pre.gateInputs });
       }
     },
     reviewApproval: (c, ev, cr, em) => nr.nodeReviewApproval(ctxOf(c), ev, cr, em),
     confirmObservedStatus: (c, app, em) => {
       const [a, pre, pol] = [c[0], c[1] as NodePre, c[2] as NodePol];
-      const pf = pre.landingPreflight ?? rh.defer("missing landingPreflight");
+      const pf = pre.landingPreflight;
+      if (!pf) {
+        const missing = ld.stop(ld.HOLD + "rerun land-check");
+        return nr.stopHold<NodeGate>(a, pre.gate, missing, "preflight", em);
+      }
       const env: Env = Object.assign({}, envO, { out: em, assets: pre.assets });
       const adm = nf.p9a.nodeAdmissionPorts(env, a, pre.decidedAssets);
       const ad = { raw: pre.replay, ledgerRealpath: files.realpath(pol.ledgerPath) };

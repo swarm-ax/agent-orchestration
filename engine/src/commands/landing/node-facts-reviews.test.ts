@@ -380,7 +380,10 @@ void test("Check #62/#65: precheckEntries defers unported rows before any direct
       }) + "\n",
     );
     assert.doesNotThrow(() => precheckEntries(cleanLedger, a, pol));
-    assert.throws(() => precheckEntries(cleanLedger, { ref: "item-1" }, pol), Defer);
+    assert.throws(
+      () => precheckEntries(cleanLedger, { ref: "item-1" }, pol),
+      (e: unknown) => e instanceof Error && e.message.includes("full commit SHA"),
+    );
     assert.deepEqual(readdirSync(cleanSub), ["ledger.jsonl"]);
   });
 });
@@ -427,7 +430,7 @@ void test("nodeReviewEvidence, nodeReviewApproval, and nodeApprovedLanding enfor
     assert.equal(holds.length, 0);
     assert.equal(passed.count, 1);
 
-    // P8b F2: malformed chain (__proto__ and non-string merges) MUST Defer BEFORE any lock or append
+    // P8b F2: malformed chain (__proto__ and non-string merges) must hold before any lock or append
     const lockCalled = { count: 0 };
     let appended = 0;
     const { rc: rcF2 } = makeRC(
@@ -440,28 +443,30 @@ void test("nodeReviewEvidence, nodeReviewApproval, and nodeApprovedLanding enfor
       },
     );
     const protoChain = Object.defineProperty({}, "__proto__", { value: {}, enumerable: true });
-    assert.throws(
-      () =>
-        nodeApprovedLanding(
-          rcF2,
-          { ...(ev as RevEv), chain: protoChain },
-          app as Exclude<typeof app, number>,
-          [null, null],
-          () => undefined,
-        ),
-      Defer,
+    for (const chain of [protoChain, { merges: [123] }]) {
+      const lines: string[] = [];
+      const result = nodeApprovedLanding(
+        rcF2,
+        { ...(ev as RevEv), chain },
+        app as Exclude<typeof app, number>,
+        [null, null],
+        (line) => lines.push(line),
+      );
+      assert.equal(result, 3);
+      assert.ok(lines.join("").includes("verify the review chain"));
+    }
+    rcF2.pre.prepared = {
+      item: { repo: "github.com/org/demo", itemId: "7" },
+    } as PreSlice["prepared"];
+    const missing = nodeApprovedLanding(
+      rcF2,
+      ev as RevEv,
+      app as Exclude<typeof app, number>,
+      [null, null],
+      (line) => out.push(line),
     );
-    assert.throws(
-      () =>
-        nodeApprovedLanding(
-          rcF2,
-          { ...(ev as RevEv), chain: { merges: [123] } },
-          app as Exclude<typeof app, number>,
-          [null, null],
-          () => undefined,
-        ),
-      Defer,
-    );
+    assert.equal(missing, 3);
+    assert.equal(out.at(-1)?.includes("rerun land-check"), true);
     assert.equal(lockCalled.count, 0);
     assert.equal(appended, 0);
 

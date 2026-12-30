@@ -251,13 +251,8 @@ export function disjointLedgerRow(
   linked: unknown,
   base: string,
 ): boolean {
-  if (
-    r.event === "identity-correction" ||
-    !unlinked(r) ||
-    base.length !== 40 ||
-    !rev.isCommitSha(base)
-  )
-    return false;
+  if (r.event === "identity-correction" || !unlinked(r)) return false;
+  if (base.length !== 40 || !rev.isCommitSha(base)) return false;
   const target = subject(p);
   const ref = r.ref,
     id = r.ref_identity ?? {};
@@ -321,8 +316,12 @@ export function precheckPolicy(
   if (ld.optStr(a, "clear_followup") !== undefined) defer("--clear-followup");
   if (pol.signal !== "none" || chainAdv(pol.approvalAssets)) defer("signal-or-advisory");
   const bArg = ld.optStr(a, "base")?.toLowerCase();
-  if (bArg === undefined || !rev.isCommitSha(bArg)) return defer("non-full --base");
-  if (git !== undefined && rev.reviewCommit(git, bArg) === undefined) defer("unresolvable --base");
+  if (
+    bArg === undefined ||
+    !rev.isCommitSha(bArg) ||
+    (git && rev.reviewCommit(git, bArg) === undefined)
+  )
+    throw new ld.LandingError("pass a full commit SHA available in this checkout with --base");
   const hArg = ld.optStr(a, "head")?.toLowerCase();
   return [bArg, hArg ?? (git !== undefined ? rev.reviewCommit(git, "HEAD") : undefined)];
 }
