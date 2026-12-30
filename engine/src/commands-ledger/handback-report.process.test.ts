@@ -472,6 +472,46 @@ for (const [name, body, flags] of native) {
   await test(`native report parity: ${name}`, () => compare(body, flags));
 }
 
+await test("a completed latest dispatch leaves older runs unselected on replay", () => {
+  const box = sandbox("STATUS: INCOMPLETE\n", { assets: REAL_ASSETS });
+  const ledger = join(box.home, "ledger.jsonl");
+  const common = {
+    repo: "proj",
+    ref: "task-1",
+    role: "implementer",
+    effective: "openai:gpt-5@low",
+    ts: "2026-11-20T20:00:00Z",
+  };
+  const before =
+    [
+      { ...common, event: "dispatch", run_id: "older" },
+      { ...common, event: "dispatch", run_id: "latest" },
+      { ...common, event: "complete", run_id: "latest", outcome: "incomplete" },
+    ]
+      .map((row) => JSON.stringify(row))
+      .join("\n") + "\n";
+  try {
+    writeFileSync(ledger, before);
+    const args = ["--ref", "task-1", "--report", "r.md", "--now", "2026-11-20T21:00:00Z"];
+    const actual = runLedgerCommand("handback", args, box.paths);
+    const expected = spawnSync("python3", ["-I", orch, "handback", ...args], {
+      cwd: box.work,
+      env: box.env,
+      encoding: "utf8",
+      timeout: 5000,
+    });
+    assert.equal(actual.status, "handled", JSON.stringify(actual));
+    assert.deepEqual(
+      [actual.exitCode, actual.stdout, actual.stderr],
+      [expected.status, expected.stdout, expected.stderr],
+    );
+    assert.ok(actual.stdout.includes("--run-id '<run-id>'"));
+    assert.equal(readFileSync(ledger, "utf8"), before);
+  } finally {
+    rmSync(box.dir, { recursive: true, force: true });
+  }
+});
+
 await test("native CLI reads JSON adapter output on stdin", () => {
   const payload = JSON.stringify({
     pull_requests: [URL_A],
