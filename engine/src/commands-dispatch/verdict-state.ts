@@ -34,6 +34,7 @@ import {
   dispatchSubjectOf,
   dispatchReviewRow,
   signal,
+  namesItem,
   type Subject,
 } from "./verdict-subject.ts";
 
@@ -154,21 +155,6 @@ export function requireAttempt(
     ancestry,
     ancestryTip,
   };
-}
-
-/** Every string a parsed value holds, at any depth. */
-function strings(value: unknown): string[] {
-  if (typeof value === "string") return [value];
-  if (typeof value !== "object" || value === null) return [];
-  return Object.values(value).flatMap(strings);
-}
-
-/** Whether the row's ref, or any string of its identity, names the item. Python decodes an
- * encoded label (`%31`), so one is left to it. */
-function spelled(row: Record<string, unknown>, names: Subject["names"]): boolean {
-  const labels = [...strings(row.ref), ...strings(row.ref_identity)];
-  if (labels.some((label) => label.includes("%"))) deferNow("an encoded label needs Python");
-  return labels.some(names);
 }
 
 /** Whether the row names the subject's repository, resolving configured `repo_aliases`. */
@@ -360,7 +346,7 @@ export function scanItem(
       corrected = true;
     }
     if (signal(row)) continue;
-    if (!spelled(row, subject.names)) continue;
+    if (!namesItem(row, subject.names)) continue;
     noteOwn(row, sameRepo(row.repo, subject), doubts);
     const proven = selecting ? numbered?.(row) : undefined;
     if (proven !== undefined) {

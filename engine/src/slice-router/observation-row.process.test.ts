@@ -154,7 +154,16 @@ void test("an unverified friction row changes no answer at the cap", async (t) =
 void test("an unverified review row, or a friction row that decides, still holds", async (t) => {
   const { answers, round } = box(t);
   const review = { ...round("unproven"), ref: "#7", ref_identity: unverified };
-  for (const row of [review, { ...friction, blocking: true }, { ...friction, pin: true }])
+  const read = [
+    { blocking: true },
+    { pin: true },
+    { decision: "final-review" },
+    { carb_decision: "redesign-required" },
+    { supersedes: "one" },
+    { invalidates: "one" },
+    { ref_identity: { ...unverified, version: 2 } },
+  ].map((extra): Row => ({ ...friction, ...extra }));
+  for (const row of [review, ...read])
     for (const [name, answer] of Object.entries(await answers([row]))) {
       assert.equal(answer.code, 3, name + answer.text);
       assert.ok(answer.text.startsWith("action: hold "), name + answer.text);
@@ -165,7 +174,7 @@ void test("only an unverified observation without a control is passed over", () 
   assert.ok(observationOnly(friction));
   assert.ok(
     observationOnly(
-      new Map(Object.entries({ ...friction, ref_identity: new Map([["kind", "unverified"]]) })),
+      new Map(Object.entries({ ...friction, ref_identity: new Map(Object.entries(unverified)) })),
     ),
   );
   for (const row of [
@@ -179,6 +188,16 @@ void test("only an unverified observation without a control is passed over", () 
     { ...friction, cap_decision: "land" },
     { ...friction, author_conflict: true },
     { ...friction, linked_issues: [target] },
+    { ...friction, decision: "final-review" },
+    { ...friction, carb_decision: "redesign-required" },
+    { ...friction, supersedes: "one" },
+    { ...friction, invalidates: "one" },
+    { ...friction, ref_identity: { ...unverified, version: 2 } },
+    { ...friction, ref_identity: { ...unverified, item_kind: "other" } },
+    { ...friction, ref_identity: { ...unverified, item_id: 7 } },
+    { ...friction, ref_identity: { ...unverified, claim: undefined } },
+    { ...friction, ref_identity: { ...unverified, proof: {} } },
+    { ...friction, ref_identity: { version: 1, kind: "unverified" } },
   ])
     assert.ok(!observationOnly(row), JSON.stringify(row));
 });

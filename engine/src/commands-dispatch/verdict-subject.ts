@@ -39,6 +39,21 @@ export const signal = (row: Record<string, unknown>): boolean =>
   row.event === "quota-sample" ||
   (row.event === "friction" && row.component === "skill:agent-orchestration") ||
   observationOnly(row);
+/** Every string a parsed value holds, at any depth. */
+function labelStrings(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (typeof value !== "object" || value === null) return [];
+  return Object.values(value).flatMap(labelStrings);
+}
+
+/** Whether the row's ref, or any string of its identity, names the item. Python decodes an
+ * encoded label (`%31`), so one is left to it. */
+export function namesItem(row: Record<string, unknown>, names: Subject["names"]): boolean {
+  const labels = [...labelStrings(row.ref), ...labelStrings(row.ref_identity)];
+  if (labels.some((label) => label.includes("%"))) deferNow("an encoded label needs Python");
+  return labels.some(names);
+}
+
 export { selectAncestors } from "../commands-routing/select-ancestors.ts";
 
 const ODD = pythonRegex(
