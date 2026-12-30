@@ -147,7 +147,9 @@ export function buildPayload(
     env,
   );
   const compiled = spec.compiled
-    ? briefs.compileLaunch({ ...input, phaseRef }, header, selfReview, now)
+    ? briefs.compileLaunch({ ...input, phaseRef }, header, selfReview, now, () =>
+        finishCheckedStaticProbe(env),
+      )
     : undefined;
   if (compiled && "status" in compiled) return compiled;
   const message = compiled?.message ?? `${header.join("\n")}\n\n${spec.briefText}`;

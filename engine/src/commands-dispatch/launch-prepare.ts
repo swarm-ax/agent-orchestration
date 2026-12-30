@@ -1,9 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
+import { briefPathError } from "../brief-paths.ts";
 import { loadAssets, type YamlMap } from "../core/entry.ts";
-import { prepareBriefPreview } from "./launch-brief.ts";
-import { requireBriefPaths, type BriefOptions } from "./launch-compiled.ts";
+import type { BriefOptions } from "./launch-compiled.ts";
 import {
   checkExplicitOutput,
   executionError,
@@ -25,12 +25,15 @@ function readSpecOrFail(
   env: DispatchEnv,
   explicit: OutputTarget | undefined,
   skipCleanup: boolean,
+  printing: boolean,
 ): ParsedLaunchSpec | DispatchResult {
   const spec = readCatalogSpec(specPath, env.cwd, catalogPath, env.assetsPath, cliAvailable);
   if (!("errors" in spec)) return spec;
   const shown = spec.errors.map((e) => `error: ${e}`);
   if (shown.length > 10)
     shown.splice(10, Infinity, `\u2026 ${shown.length - 10} more (rerun with --full)`);
+  const total = `error: ${spec.errors.length} problem(s); action: fix ${specPath} and rerun launch`;
+  if (printing) return handled(1, [], [...shown, total]);
   const cleaned = skipCleanup
     ? []
     : explicit === undefined
@@ -39,7 +42,7 @@ function readSpecOrFail(
   return handled(1, [
     ...(explicit === undefined ? shown : cleaned),
     ...(explicit === undefined ? cleaned : shown),
-    `error: ${spec.errors.length} problem(s); action: fix ${specPath} and rerun launch`,
+    total,
   ]);
 }
 
@@ -59,18 +62,37 @@ export function prepareLaunch(
       ? undefined
       : outputTarget(specAbs, "", env.cwd, options.out);
   if (explicit !== undefined) checkExplicitOutput(explicit, env, options.ledger);
-  const spec =
-    options.printBrief === true
-      ? prepareBriefPreview(specPath, cliHarness, env, catalogPath)
-      : readSpecOrFail(specPath, catalogPath, cliAvailable, cliHarness, env, explicit, scheduled);
+  const printing = options.printBrief === true;
+  const spec = readSpecOrFail(
+    specPath,
+    catalogPath,
+    cliAvailable,
+    cliHarness,
+    env,
+    explicit,
+    scheduled,
+    printing,
+  );
   if ("status" in spec) return spec;
+  if (printing && (cliHarness ?? "") === "" && spec.harness === "")
+    return handled(
+      1,
+      [],
+      [action("pass --harness NAME or set harness in SPEC to select the child's wait guidance")],
+    );
   const { harness, isCodex } = resolveLaunchHarness(cliHarness, spec.harness);
   const target = explicit ?? outputTarget(specAbs, harness, env.cwd);
   const refusal = executionRefusal(spec.compiled, isCodex, target, options);
   if (refusal !== undefined) return refusal;
   if (spec.compiled && options.resume !== undefined) deferNow("compiled Codex resume needs Python");
   if (spec.compiled && explicit !== undefined) deferNow("compiled launch with explicit output");
-  if (spec.compiled) requireBriefPaths(options);
+  if (spec.compiled) {
+    const invalid = briefPathError(options.paths);
+    if (invalid !== undefined)
+      return options.printBrief === true
+        ? handled(1, [], [action(invalid)])
+        : refuseExecution(target, invalid);
+  }
   return { spec, specAbs, target };
 }
 
@@ -81,18 +103,19 @@ function executionRefusal(
   options: BriefOptions,
 ): DispatchResult | undefined {
   const scheduled = options.runResume !== undefined;
+  const fail = (message: string): DispatchResult => {
+    if (options.printBrief === true) return handled(1, [], [action(message)]);
+    return scheduled ? handled(1, [action(message)]) : refuseExecution(target, message);
+  };
   if (scheduled && (!isCodex || options.resume === undefined))
-    return handled(1, [
-      action("pass --harness codex and the original UUID to run a scheduled resume"),
-    ]);
+    return fail("pass --harness codex and the original UUID to run a scheduled resume");
   const execution = executionError(isCodex, options);
-  if (execution !== undefined) {
-    return scheduled ? handled(1, [action(execution)]) : refuseExecution(target, execution);
-  }
+  if (execution !== undefined) return fail(execution);
   if (scheduled) deferNow("scheduled Codex resume executes a child");
-  if (options.runId !== undefined) {
-    if (compiled) deferNow("compiled launch with run ID");
-    return handled(1, [action("set brief_inputs in SPEC before using --print-brief or --run-id")]);
+  if (options.runId !== undefined && compiled) deferNow("compiled launch with run ID");
+  if (!compiled && (options.printBrief === true || options.runId !== undefined)) {
+    const lines = [action("set brief_inputs in SPEC before using --print-brief or --run-id")];
+    return options.printBrief === true ? handled(1, [], lines) : handled(1, lines);
   }
   return undefined;
 }

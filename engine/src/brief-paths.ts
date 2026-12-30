@@ -1,3 +1,4 @@
+import { pyRepr } from "./core/policy-text.ts";
 import { pyPrintable } from "./host/text.ts";
 import { pythonRegex } from "./parity/regex.ts";
 
@@ -68,4 +69,28 @@ export function normalizedAntibodyPath(raw: unknown): string {
   const parts = raw.split("/");
   if (parts.includes("..")) return "";
   return parts.filter((part) => part !== "" && part !== ".").join("/");
+}
+
+export function briefPathError(paths: readonly string[]): string | undefined {
+  for (const path of launchBriefPaths(paths)) {
+    const relative = path.startsWith("./") ? path.slice(2) : path;
+    const reason = hasNegatedClass(path)
+      ? "negated character class; list the allowed characters instead"
+      : relative === "" ||
+          path.startsWith("!") ||
+          path.includes("//") ||
+          relative.split("/").includes(".")
+        ? "glob cannot match normalized paths; write a normalized repo-relative glob without a leading !"
+        : undefined;
+    if (
+      reason ||
+      !pyPrintable(path) ||
+      path.startsWith("/") ||
+      path.startsWith("~") ||
+      path.split("/").includes("..") ||
+      path.includes(":")
+    )
+      return `replace the --paths entry ${pyRepr(path)} with a normalized repo-relative glob${reason ? ` (${reason})` : ""}`;
+  }
+  return undefined;
 }

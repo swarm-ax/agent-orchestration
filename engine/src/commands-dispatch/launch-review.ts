@@ -42,7 +42,6 @@ export function reviewExclusions(
 
 type ReviewScope = {
   assets: YamlMap;
-  fields: ReadonlyMap<string, string>;
   repoDir: string;
   env: DispatchEnv;
   repo: string;
@@ -53,11 +52,8 @@ type ReviewScope = {
   file: string;
 };
 
-function projectOptions(raw: string | undefined): Row {
-  if (raw === undefined) return {};
-  const options =
-    adapters.typed("Review-options", raw)?.[1] === false ? rev.reviewOptionsField(raw) : null;
-  return options ?? deferNow("compiled launch needs policy validation");
+export function compiledReviewOptions(raw: string | undefined): Row | null {
+  return raw === undefined ? {} : rev.reviewOptionsField(raw);
 }
 
 function reviewEntries(scope: ReviewScope): readonly rev.Entry[] {
@@ -94,9 +90,11 @@ const reviewRound = (row: Row) => ({
 });
 
 /** The brief's `review` input, or the action that refuses the launch. */
-export function reviewEvidence(scope: ReviewScope): { error: string } | { review: Row } {
-  const { assets, fields, repoDir, env, repo, ref, aliases } = scope;
-  const project = projectOptions(fields.get("Review-options"));
+export function reviewEvidence(
+  scope: ReviewScope,
+  project: Row,
+): { error: string } | { review: Row } {
+  const { assets, repoDir, env, repo, ref, aliases } = scope;
   const head = rev.reviewCommit(adapters.checkoutGit({ cwd: repoDir, env: env.env ?? {} }), "HEAD");
   if (head === undefined)
     return { error: "pass --head with a full review commit SHA available in the target checkout" };

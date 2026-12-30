@@ -316,6 +316,11 @@ await test("F1 (PR #2808): compiled orchestrator with invalid plan and --paths /
   );
   writeFileSync(ctx.payload, staleJson);
   const ts = runLaunch(["task.launch.yaml", "--paths", "/abs"], ctx);
-  assert.equal(ts.status, "defer", JSON.stringify(ts));
-  assert.equal(existsSync(ctx.payload), true);
+  assert.deepEqual(ts, {
+    status: "handled",
+    exitCode: py.status,
+    stdout: py.stdout,
+    stderr: py.stderr,
+  });
+  assert.equal(existsSync(ctx.payload), false);
 });

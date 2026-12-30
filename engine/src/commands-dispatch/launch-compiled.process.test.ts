@@ -113,10 +113,25 @@ for (const variant of [
   "codex",
   "subdirectory",
   "invalid acks",
+  "text harness",
+  "T3 coordinator",
+  "Codex coordinator",
+  "invalid coordinator",
 ]) {
   await test("compiled launch matches Python including payload and receipt: " + variant, (t) => {
     const ctx = box(t);
-    const { cwd, env, file, payload } = ctx;
+    const { cwd, file } = ctx;
+    const env: Record<string, string | undefined> = { ...ctx.env, AO_ENGINE: "python" };
+    const payload = variant === "text harness" ? join(cwd, "task.payload.txt") : ctx.payload;
+    if (variant === "T3 coordinator" || variant === "invalid coordinator") {
+      env.T3CODE_THREAD_ID = variant === "T3 coordinator" ? " thread-t3 " : "bad thread";
+      env.CODEX_THREAD_ID = "thread-codex";
+    }
+    if (variant === "Codex coordinator") {
+      env.T3CODE_THREAD_ID = "ignored-t3";
+      env.CODEX_THREAD_ID = "thread-codex";
+      env.AGENT_ORCHESTRATION_HARNESS = "codex";
+    }
     if (variant === "subdirectory") {
       assert.equal(spawnSync("git", ["init", "-q"], { cwd, env }).status, 0);
       mkdirSync(join(cwd, "sub"));
@@ -149,6 +164,7 @@ for (const variant of [
     const args = ["task.launch.yaml"];
     if (variant !== "no paths") args.push("--paths", "./src/a.ts", "src/b.ts");
     if (variant === "codex") args.push("--harness", "codex");
+    if (variant === "text harness") args.push("--harness", "gemini");
     if (variant === "no paths") {
       args.push("--ref", "task-a", "--phase", "prepare");
       writeFileSync(
@@ -164,6 +180,9 @@ for (const variant of [
     assert.equal(py.status, variant === "invalid" ? 1 : 0, py.stdout + py.stderr);
     const read = () => (existsSync(payload) ? readFileSync(payload, "utf8") : undefined);
     const expected = read();
+    const probeLock = ctx.assetsPath + ".lock.sqlite";
+    const lockCreated = existsSync(probeLock);
+    rmSync(probeLock, { force: true });
     const receipt = () =>
       JSON.parse(readFileSync(file, "utf8").trim().split("\n").at(-1) ?? "") as Record<
         string,
@@ -173,7 +192,7 @@ for (const variant of [
     if (prior) t.mock.timers.enable({ apis: ["Date"], now: Date.parse(String(prior.ts)) });
     rmSync(payload, { force: true });
     writeFileSync(file, seed);
-    const result = runLaunch(args, ctx);
+    const result = runLaunch(args, { ...ctx, env });
     assert.equal(result.status, "handled", JSON.stringify(result));
     assert.equal(result.exitCode, py.status);
     assert.equal(result.stderr, py.stderr);
@@ -194,12 +213,12 @@ for (const variant of [
       if (variant === "aged") assert.ok(!expected.includes("from old"));
     } else assert.equal(result.stdout, py.stdout);
     assert.equal(read(), expected);
+    assert.equal(existsSync(probeLock), lockCreated, "assets probe lock");
   });
 }
 await test("unsupported compiled shapes defer before payload or receipt", (t) => {
   const ctx = box(t);
   for (const flags of [
-    ["--paths", "../outside"],
     ["--run-id", "custom"],
     ["--parent", "invalid parent"],
   ]) {
@@ -232,10 +251,11 @@ await test("invalid paths precede a missing dispatchable offer", (t) => {
   });
   assert.equal(py.status, 1, py.stdout + py.stderr);
   assert.ok(py.stdout.includes("replace the --paths entry"), py.stdout);
-  const result = runLaunch(args, ctx);
-  assert.deepEqual(result, {
-    status: "defer",
-    reason: "compiled launch needs Python path diagnostics",
+  assert.deepEqual(runLaunch(args, ctx), {
+    status: "handled",
+    exitCode: py.status,
+    stdout: py.stdout,
+    stderr: py.stderr,
   });
   assert.ok(!existsSync(ctx.payload) && !existsSync(ctx.file));
 });

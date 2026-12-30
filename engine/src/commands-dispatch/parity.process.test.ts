@@ -228,29 +228,42 @@ const cases: Case[] = [
     files: { "b.txt": complete },
   }),
   launch("check-brief absent file with a spec", ["task.launch.yaml", "--check-brief", "nope"]),
-  // launch: everything else defers.
   launch("check-brief invalid UTF-8", ["--check-brief", "b.txt"], {
-    defers: true,
     files: { "b.txt": Uint8Array.from([71, 79, 65, 76, 58, 32, 255, 10]) },
   }),
   launch("check-brief path Python normalizes", ["--check-brief", "./b.txt"], {
-    defers: true,
     files: { "b.txt": partial },
   }),
   launch("check-brief double slash", ["--check-brief", "docs//b.txt"], {
-    defers: true,
     files: { "docs/b.txt": partial },
   }),
-  launch("check-brief home path", ["--check-brief", "~/b.txt"], { defers: true }),
+  launch("check-brief home path", ["--check-brief", "~/b.txt"], { home: { "b.txt": partial } }),
   launch("check-brief empty path", ["--check-brief", ""], { defers: true }),
   launch("check-brief with print-brief", ["--check-brief", "b.txt", "--print-brief"], {
     defers: true,
     files: { "b.txt": complete },
   }),
   launch("check-brief with an execution flag", ["--check-brief", "b.txt", "--out", "o"], {
-    defers: true,
     files: { "b.txt": complete },
   }),
+  launch(
+    "check-brief ignores launch options",
+    [
+      "--check-brief",
+      "b.txt",
+      "--paths",
+      "/outside",
+      "--ref",
+      "task-a",
+      "--resume=",
+      "--run-id=",
+      "--available",
+      " codex:gpt-6-2-sol, ",
+      "--harness",
+      "gemini",
+    ],
+    { files: { "b.txt": partial } },
+  ),
   launch("check-brief bad role", ["--check-brief", "b.txt", "--brief-role", "boss"], {
     defers: true,
     files: { "b.txt": complete },
@@ -285,7 +298,6 @@ const cases: Case[] = [
     { files: { "a.yaml": "role: implementer" } },
   ),
   launch("print-brief with --available", ["a.yaml", "--print-brief", "--available", "a:b"], {
-    defers: true,
     files: { "a.yaml": "role: implementer" },
   }),
   launch("print-brief with an unknown flag", ["a.yaml", "--print-brief", "--full"], {
@@ -301,11 +313,11 @@ const cases: Case[] = [
   launch("missing spec brief to stderr", ["task.launch.yaml", "--print-brief", "--harness", "t3"]),
   launch("missing spec phase", ["task.launch.yaml", "--phase", "prepare"]),
   launch("invalid phase", ["task.launch.yaml", "--phase", "bad"], { defers: true }),
-  launch("invalid harness", ["task.launch.yaml", "--harness", "bad"], { defers: true }),
+  launch("missing spec with a text harness", ["task.launch.yaml", "--harness", "gemini"]),
   launch("missing value", ["task.launch.yaml", "--harness"], { defers: true }),
   launch("missing phase value", ["task.launch.yaml", "--phase"], { defers: true }),
   launch("missing available value", ["task.launch.yaml", "--available"], { defers: true }),
-  launch("invalid available", ["task.launch.yaml", "--available", "bad"], { defers: true }),
+  launch("missing spec with a malformed offer", ["task.launch.yaml", "--available", "bad"]),
   launch("directory spec", ["task.launch.yaml", "--phase", "prepare"], {
     files: { "task.launch.yaml/child": "" },
   }),
@@ -367,7 +379,7 @@ for (const spec of cases) {
       const before = [listing(home), listing(work)];
       // The port is pure, so it runs first: the oracle may record state.
       const actual = guardDefer([spec.command, ...spec.args], () =>
-        runPort(spec, { cwd: work, assetsPath: assets, repoRoot: work }),
+        runPort(spec, { cwd: work, assetsPath: assets, repoRoot: work, env: { HOME: home } }),
       );
       const expected = spawnSync(orch.file, [...orch.lead, spec.command, ...spec.args], {
         cwd: work,

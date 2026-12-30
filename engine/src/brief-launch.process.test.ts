@@ -198,9 +198,9 @@ void test("Slice A preflights SPEC before launch admission", () => {
     assert.ok(preflight.status === "handled" && preflight.exitCode === 1);
     assert.equal(preflight.stdout, "");
     assert.ok(preflight.stderr.startsWith("error: brief: file not found: brief.txt\n"));
-    assert.equal(
-      dispatchSliceA("launch", [spec, "--print-brief", "--paths", "src"], context).status,
-      "defer",
+    assert.deepEqual(
+      dispatchSliceA("launch", [spec, "--print-brief", "--paths", "src"], context),
+      preflight,
     );
     assert.deepEqual(readdirSync(dir), ["task.launch.yaml"]);
     assert.equal(readFileSync(spec, "utf8"), input);

@@ -145,7 +145,7 @@ export function receipt(
       preNotes: r.preNotes,
       notes: r.notes,
       isCodex: r.isCodex,
-      plain: false,
+      plain: r.harness !== "t3" && r.harness !== "codex",
       selectionId: runId,
       verifyCommand: formatDispatchCheckCommand(ref, runId, r.harness, explicitLedger),
     });

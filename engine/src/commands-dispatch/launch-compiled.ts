@@ -1,11 +1,10 @@
-import { readFileSync } from "node:fs";
-
-import { briefMatchPaths, launchBriefPaths } from "../brief-paths.ts";
+import { launchBriefPaths } from "../brief-paths.ts";
 import { briefStream } from "../brief.ts";
 import { aliasRepo, repoAliases, validRepoName } from "../commands/landing/identity.ts";
 import { checkoutPolicy, logCheckoutRepo } from "../commands/ledger/log-repo.ts";
 import { preference, type YamlMap } from "../core/entry.ts";
-import { skillFile } from "../skill-dir.ts";
+import { repairBriefEngine, waitTable } from "./launch-brief.ts";
+import { coordinator } from "./launch-discovery.ts";
 import {
   receipt,
   selectionLedger,
@@ -14,7 +13,7 @@ import {
   type Offer,
   type ParsedLaunchSpec,
 } from "./launch-receipt.ts";
-import { reviewEvidence } from "./launch-review.ts";
+import { compiledReviewOptions, reviewEvidence } from "./launch-review.ts";
 import { action, deferNow, handled, type DispatchEnv, type DispatchResult } from "./result.ts";
 export type { Compiled };
 export { reviewExclusions } from "./launch-review.ts";
@@ -30,6 +29,7 @@ export type BriefOptions = {
   runResume?: string | undefined;
   runId?: string | undefined;
   printBrief?: boolean;
+  capabilities?: boolean;
   language?: string | undefined;
   paths: readonly string[];
   phase?: string | undefined;
@@ -37,26 +37,8 @@ export type BriefOptions = {
   clock?: LaunchClock | undefined;
   ledger?: string | undefined;
 };
-export function requireBriefPaths(options: BriefOptions): void {
-  try {
-    briefMatchPaths(launchBriefPaths(options.paths));
-  } catch {
-    deferNow("compiled launch needs Python path diagnostics");
-  }
-}
-
 export function selectedPolicy(cwd: string, env: DispatchEnv): ReturnType<typeof checkoutPolicy> {
   return checkoutPolicy({ cwd, env: env.env ?? {} }, true);
-}
-
-function waitTable(): string {
-  try {
-    return readFileSync(skillFile("references/harnesses.md"), "utf8")
-      .replaceAll("\r\n", "\n")
-      .replaceAll("\r", "\n");
-  } catch {
-    return deferNow("compiled launch needs harness wait guidance");
-  }
 }
 
 export type LaunchInput = {
@@ -101,55 +83,52 @@ export function launchRepoBase(
   return launchRepo({ fields, repoDir, env }, assets) ?? rawBase;
 }
 
-function publicationMode(
-  fields: ReadonlyMap<string, string>,
-  role: ParsedLaunchSpec["role"],
-): string | undefined {
-  const mode = fields.get("Publish-mode");
-  if (
-    (fields.has("Review-options") && role !== "reviewer") ||
-    (mode !== undefined && !["ready+hold", "draft+hold", "queue-on-publish"].includes(mode))
-  )
-    deferNow("compiled launch needs policy validation");
-  return mode;
-}
-
 export function compileLaunch(
   input: LaunchInput,
   header: string[],
   selfReview: string,
   now: Date,
+  finishProbe: () => void,
 ): Compiled | DispatchResult {
   const { spec, r, assets, fields, env, options, specAbs } = input;
   const ref = options.ref ?? input.phaseRef ?? input.slug;
-  if (!["t3", "codex"].includes(r.harness)) deferNow("compiled text harness needs Python");
-  if ((env.env?.T3CODE_THREAD_ID ?? "") !== "" || (env.env?.CODEX_THREAD_ID ?? "") !== "")
-    deferNow("compiled launch needs coordinator identity");
   const aliases = repoAliases(assets);
   const repo = launchRepo(input, assets);
-  const fail = (message: string) =>
-    options.printBrief === true
-      ? handled(1, [], [action(message)])
-      : failedLaunch(specAbs, r.harness, message);
+  const fail = (message: string): DispatchResult => {
+    if (options.printBrief === true) return handled(1, [], [action(message)]);
+    finishProbe();
+    return failedLaunch(specAbs, r.harness, message);
+  };
   if (repo === undefined || repo === "")
     return fail("set Repo-name in repository policy before compiling a dispatch brief");
   const file = selectionLedger(env, ref, options.ledger);
-  const publishMode = publicationMode(fields, spec.role);
+  const publishMode = fields.get("Publish-mode");
+  const reviewOptions = compiledReviewOptions(fields.get("Review-options"));
+  if (
+    reviewOptions === null ||
+    (publishMode !== undefined &&
+      !["ready+hold", "draft+hold", "queue-on-publish"].includes(publishMode))
+  )
+    return fail("repair publication or review settings with orch.py policy --check");
   const keys = ["Implement", "Review", "PR", "Land", "Evidence", "Checkpoints", "Verification"];
   const policy = Object.fromEntries([...fields].filter(([key]) => keys.includes(key)));
   const acks = fields.get("Report-acks");
   const evidence =
     spec.role === "reviewer"
-      ? reviewEvidence({ ...input, repo, ref, cliRef: options.ref, aliases, file })
+      ? reviewEvidence({ ...input, repo, ref, cliRef: options.ref, aliases, file }, reviewOptions)
       : { review: null };
   if ("error" in evidence) return fail(evidence.error);
+  const wait = waitTable();
+  if ("error" in wait) return fail(wait.error);
   const request = {
     mode: "compile",
     text: spec.briefText,
     role: spec.role,
     header,
     harness: r.harness,
-    waitTable: waitTable(),
+    textPayload: r.harness !== "t3" && r.harness !== "codex",
+    parent: coordinator(env, options.capabilities),
+    waitTable: wait.text,
     selection: r.ref,
     acks:
       acks === "true" || acks === "false"
@@ -167,8 +146,8 @@ export function compileLaunch(
     paths: options.paths,
     ledger: { file, repo, aliases, nowMs: now.getTime() },
   });
-  if ("error" in result) return fail(result.error);
-  if (!("brief" in result)) deferNow("compiled launch needs a brief");
+  if (!("brief" in result))
+    return fail("error" in result && result.error ? result.error : repairBriefEngine);
   if (options.printBrief === true) return { message: result.brief };
   return {
     message: result.brief,

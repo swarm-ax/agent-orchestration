@@ -282,27 +282,35 @@ for (const [name, setup, action] of [
   });
 }
 
-await test("a tripled `./` is refused by Python and defers", (t) => {
-  const ctx = box(t, { policy: SKIP, stale: true });
-  const py = python(ctx, ["--paths", "./././infra/x"]);
-  assert.equal(py.status, 1, py.stdout + py.stderr);
-  assert.ok(py.stdout.includes("replace the --paths entry"), py.stdout);
-  ctx.reset();
-  defers(ctx, ["--paths", "./././infra/x"], "compiled launch needs Python path diagnostics");
+for (const path of ["./././infra/x", "../infra/x", "infra/[!x]"]) {
+  await test(`invalid --paths are refused before the pause and Review-skip rules: ${path}`, (t) => {
+    const ctx = box(t, { policy: SKIP, stale: true });
+    writeFileSync(
+      join(ctx.cwd, ".config/agent-orchestration/plans/held.md"),
+      "<!-- orch:paused all -->\n",
+    );
+    parity(t, ctx, ["--paths", path], 1);
+    assert.equal(existsSync(ctx.payload), false);
+  });
+}
+
+await test("an unknown review option is discarded alongside valid settings", (t) => {
+  const ctx = box(t, {
+    policy: '- Review-options: {"future": 1, "reviewer_runs_ci_suites": true}\n',
+  });
+  assert.ok(parity(t, ctx, [], 0).includes("Rerun CI suites: true"));
 });
 
-await test("invalid --paths are refused before the pause and the Review-skip rules", (t) => {
-  const ctx = box(t, { policy: SKIP, stale: true });
-  writeFileSync(
-    join(ctx.cwd, ".config/agent-orchestration/plans/held.md"),
-    "<!-- orch:paused all -->\n",
-  );
-  const py = python(ctx, ["--paths", "../infra/x"]);
-  assert.equal(py.status, 1, py.stdout + py.stderr);
-  assert.ok(py.stdout.includes("replace the --paths entry"), py.stdout);
-  ctx.reset();
-  defers(ctx, ["--paths", "../infra/x"], "compiled launch needs Python path diagnostics");
-});
+for (const policy of [
+  '- Review-options: {"reviewer_runs_ci_suites": "true"}\n',
+  "- Publish-mode: unknown\n",
+]) {
+  await test(`invalid compile policy removes the stale payload: ${policy.trim()}`, (t) => {
+    const ctx = box(t, { policy, stale: true });
+    parity(t, ctx, [], 1);
+    assert.equal(existsSync(ctx.payload), false);
+  });
+}
 
 for (const [name, setup, args, reason] of [
   [
@@ -316,12 +324,6 @@ for (const [name, setup, args, reason] of [
     { policy: "- Review-skip: claudeAgent -> {infra,ops}/**\n" },
     ["--paths", "infra/x"],
     "Review-skip rule needs Python",
-  ],
-  [
-    "an unknown review option",
-    { policy: '- Review-options: {"future": 1}\n' },
-    [],
-    "compiled launch needs policy validation",
   ],
   [
     "an explicit ref whose recorded identity names another item",

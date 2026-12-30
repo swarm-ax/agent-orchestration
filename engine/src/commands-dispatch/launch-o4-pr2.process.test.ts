@@ -154,6 +154,55 @@ for (const [name, spec, flags, status] of [
   ["resume preserves an unrelated gate with Unicode metadata", SPEC, RESUME, 0],
   ["resume with custom output", SPEC, [...RESUME, "--out", "new/resume.json"], 0],
   ["compiled print brief", COMPILED, ["--print-brief"], 0],
+  [
+    "preview with offers overriding the spec",
+    COMPILED.replace("gpt-6-2-sol", "absent"),
+    ["--print-brief", "--available", "  codex:gpt-6-2-sol, "],
+    0,
+  ],
+  [
+    "preview with an offer file",
+    COMPILED.replace("gpt-6-2-sol", "absent"),
+    ["--print-brief", "--available", "@offers.txt"],
+    0,
+  ],
+  [
+    "preview with capabilities JSON",
+    COMPILED.replace("gpt-6-2-sol", "absent"),
+    ["--print-brief", "--available", "@capabilities.json"],
+    0,
+  ],
+  [
+    "preview with unknown wait guidance",
+    COMPILED,
+    ["--print-brief", "--harness", "unregistered"],
+    0,
+  ],
+  [
+    "preview with an unreadable offer file",
+    COMPILED,
+    ["--print-brief", "--available", "@absent.txt"],
+    1,
+  ],
+  [
+    "preview with conversation language, ref and paths",
+    COMPILED,
+    ["--print-brief", "--conversation-language", "es", "--ref", "task-a", "--paths", "./src/a.ts"],
+    0,
+  ],
+  [
+    "preview with an invalid language",
+    COMPILED,
+    ["--print-brief", "--conversation-language", "invalid tag"],
+    1,
+  ],
+  ["preview with an invalid path", COMPILED, ["--print-brief", "--paths", "/outside"], 1],
+  [
+    "preview with empty execution options",
+    COMPILED,
+    ["--print-brief", "--run-id=", "--resume=", "--codex-profile=", "--run-resume="],
+    1,
+  ],
   ["invalid compiled brief to stderr", COMPILED, ["--print-brief"], 1],
   ["resume requires Codex", SPEC, ["--resume", UUID], 1],
   [
@@ -180,6 +229,18 @@ for (const [name, spec, flags, status] of [
     const ctx = fixture(t, spec);
     const args = command(flags);
     const setup = () => {
+      if (name === "preview with capabilities JSON")
+        writeFileSync(
+          join(ctx.cwd, "capabilities.json"),
+          JSON.stringify({
+            providers: [
+              { id: "disabled", canRunChildTask: true, enabled: false, models: ["unused"] },
+              { id: "codex", canRunChildTask: true, models: [{ id: "gpt-6-2-sol" }] },
+            ],
+          }),
+        );
+      if (name === "preview with an offer file")
+        writeFileSync(join(ctx.cwd, "offers.txt"), "# discovery sample\ncodex:gpt-6-2-sol\n");
       if (name === "resume with empty gate index")
         writeFileSync(join(ctx.cwd, STATE, "ledger.jsonl.gates.json"), "{}\n");
       if (name === "resume preserves an unrelated gate with Unicode metadata") {
@@ -211,7 +272,9 @@ for (const [name, spec, flags, status] of [
     ctx.reset();
     setup();
     const result =
-      name === "compiled print brief" || name === "Codex resume payload"
+      name === "compiled print brief" ||
+      name.startsWith("preview with") ||
+      name === "Codex resume payload"
         ? runNativeCli(args, ctx)
         : runLaunch(args, ctx);
     assert.deepEqual(result, {
@@ -260,18 +323,6 @@ for (const [name, spec, flags, reason] of [
   ],
   ["compiled resume", COMPILED, RESUME, "compiled Codex resume needs Python"],
   ["managed resume", MANAGED, RESUME, "managed Codex resume needs Python"],
-  [
-    "preview with discovery",
-    COMPILED,
-    ["--print-brief", "--available", "codex:gpt-6-2-sol"],
-    "brief discovery needs Python",
-  ],
-  [
-    "preview with conversation language",
-    COMPILED,
-    ["--print-brief", "--conversation-language", "es"],
-    "brief language needs Python",
-  ],
   [
     "unresolved preview offer",
     COMPILED.replace("gpt-6-2-sol", "unknown"),
