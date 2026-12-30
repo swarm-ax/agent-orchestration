@@ -1,20 +1,17 @@
 import { lstatSync, realpathSync } from "node:fs";
-import { isIPv6 } from "node:net";
 import { basename, dirname, join, resolve } from "node:path";
 
 import { logAssets } from "../commands/ledger/log-assets.ts";
 import { ROTATE_BYTES } from "../commands/ledger/store.ts";
 import { readBounded } from "../commands/ops/files.ts";
-import { pyNormpath } from "../commands/shared/paths.ts";
 import { loadPolicy, preference, type PolicyFile, type YamlMap } from "../core/entry.ts";
-import { strip } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { checkoutRoot, gitAnswer } from "./checkout.ts";
+import { reportOriginPath, reportRepoKey } from "./report-origin.ts";
 import { deferNow, refuse, type LedgerEnv } from "./types.ts";
 
 const OWNER_LANGUAGE = pythonRegex(String.raw`^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z`);
 const DECLARED_REPO = pythonRegex(String.raw`^[\w.-]+\Z`);
-const SCP_PREFIX = pythonRegex(String.raw`^[^/\\]+?:(?![/\\])`);
 /** `_suspicious_repo`: exact lowercase "unknown" is checked separately so "UNKNOWN" stays valid. */
 const SUSPICIOUS = pythonRegex(
   String.raw`[/\\]|^\.|^t3-[a-f0-9]{6,}\Z|^wt(?:-|\Z)|-[a-f0-9]{8,}\Z`,
@@ -59,56 +56,8 @@ function readCheckoutPolicy(root: string): CheckoutPolicy {
   };
 }
 
-/** Python `_repo_key` on POSIX paths: normpath, last path segment, default "unknown". */
-function repoKey(raw: string): string {
-  const s = strip(raw);
-  let end = s.length;
-  while (end > 0 && (s[end - 1] === "/" || s[end - 1] === "\\")) end -= 1;
-  const trimmed = s.slice(0, end);
-  const normalized = pyNormpath(trimmed);
-  const last = normalized.split(/[\\/]/).at(-1) ?? "";
-  return last === "" ? "unknown" : last;
-}
-
-function validAuthority(authority: string): boolean {
-  if (/[/?#@:]/u.test(authority.replace(/[@:#?]/gu, "").normalize("NFKC"))) return false;
-  if (!authority.includes("[") && !authority.includes("]")) return true;
-  if (!authority.includes("[") || !authority.includes("]")) return false;
-  const host = authority.slice(authority.lastIndexOf("@") + 1);
-  const bracketed = /^\[([^\]]+)\](?::.*)?$/su.exec(host)?.[1];
-  if (bracketed === undefined) return false;
-  return isIPv6(bracketed) || /^v[0-9a-fA-F]+\..+$/su.test(bracketed);
-}
-
-/** Git's origin is inspected for a path, without URL normalization or a network request. */
-function urlOriginPath(raw: string): string {
-  let start = 0;
-  while (raw.charCodeAt(start) <= 0x20) start++;
-  const url = raw
-    .slice(start)
-    .replace(/[\t\r\n]/gu, "")
-    .replace(/^[A-Za-z][A-Za-z0-9+.-]*:/u, "");
-  let path = url;
-  if (url.startsWith("//")) {
-    const rest = url.slice(2);
-    const end = rest.search(/[/?#]/u);
-    const authority = end === -1 ? rest : rest.slice(0, end);
-    if (!validAuthority(authority)) return "";
-    path = end === -1 ? "" : rest.slice(end);
-  }
-  return path.split(/[?#]/u, 1)[0] ?? "";
-}
-
-/** URL paths use percent escapes; malformed escapes are kept and invalid UTF-8 is replaced. */
-function parseOriginPath(raw: string): string {
-  const path = raw.includes("://") ? urlOriginPath(raw) : raw.replace(SCP_PREFIX, "");
-  return path.replace(/(?:%[0-9a-fA-F]{2})+/gu, (escapes) =>
-    Buffer.from(escapes.replaceAll("%", ""), "hex").toString("utf8"),
-  );
-}
-
 function resolveCandidate(raw: string, alias: (name: string) => string): string | undefined {
-  const key = repoKey(raw);
+  const key = reportRepoKey(raw);
   const name = key.endsWith(".git") ? key.slice(0, -4) : key;
   const mapped = alias(name);
   const suspicious = name === "" || name === "unknown" || SUSPICIOUS.test(name);
@@ -125,7 +74,7 @@ function resolveReportRepo(
   if (policyRepoName !== undefined) return alias(policyRepoName);
   const url = gitAnswer(env, cwd, ["config", "--get", "remote.origin.url"]);
   if (url !== undefined) {
-    const fromOrigin = resolveCandidate(parseOriginPath(url), alias);
+    const fromOrigin = resolveCandidate(reportOriginPath(url), alias);
     if (fromOrigin !== undefined) return fromOrigin;
   }
   const common = gitAnswer(env, cwd, ["rev-parse", "--git-common-dir"]);

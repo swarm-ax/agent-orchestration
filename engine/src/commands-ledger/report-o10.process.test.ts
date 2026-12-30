@@ -17,7 +17,9 @@ import test from "node:test";
 
 import { runLedgerMutation } from "../commands/ledger/entry.ts";
 import { skillVersion } from "../commands/ledger/harness.process.test.ts";
+import { pythonRegex } from "../parity/regex.ts";
 import { tree } from "../slice-router/host-shape/tree.ts";
+import { runLedgerCommand } from "./entry.ts";
 
 const root = new URL("../../../", import.meta.url).pathname;
 const orch =
@@ -25,7 +27,7 @@ const orch =
 const oracleVersion =
   process.env.AO_REPORT_TEST_ORACLE === undefined
     ? skillVersion
-    : (/^ {2}version: "([0-9]+\.[0-9]+\.[0-9]+)"/mu.exec(
+    : (pythonRegex(String.raw`^ {2}version: "([0-9]+\.[0-9]+\.[0-9]+)"`, "m").exec(
         readFileSync(join(orch, "../../SKILL.md"), "utf8"),
       )?.[1] ?? "unknown");
 const launcher = join(root, "engine/dist/bin/ao-engine.mjs");
@@ -509,7 +511,7 @@ await test("NP-3: unreadable policy (directory or chmod 0) fails closed without 
 
 await test("NP-3: missing caller environment fails before any report file is created", () => {
   withFixture({}, (box) => {
-    const actual = runLedgerMutation("report", ["--event", "ev1", "--kind", "ack"], {
+    const actual = runLedgerCommand("report", ["--event", "ev1", "--kind", "ack"], {
       cwd: box.work,
       assetsPath: box.env.AGENT_ORCHESTRATION_ASSETS ?? "",
       skillVersion,
