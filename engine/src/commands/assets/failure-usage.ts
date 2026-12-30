@@ -5,7 +5,7 @@ import { stripUrlCredentials } from "../../plan-catalog/ref-credentials.ts";
 import { closestMatch } from "../ledger/log-refusals.ts";
 import { usageError } from "../shared/argv.ts";
 import { helpText } from "../shared/help.ts";
-import { finish, handled } from "../shared/result.ts";
+import { finish, guarded, handled, type CommandResult } from "../shared/result.ts";
 import { originalSelect, pyStrip } from "./failure-select.ts";
 
 export type Parsed = {
@@ -58,7 +58,7 @@ function guardHelp(token: string, flag: string, attached: boolean): void {
   finish({ status: "handled", exitCode: 0, stdout: text, stderr: "" });
 }
 
-export function safeFailureArgs(input: readonly string[]): string[] {
+function safeFailureArgs(input: readonly string[]): string[] {
   const argv = [...input];
   for (let i = 0; i < argv.length; i += 1) {
     const tok = argv[i] ?? "";
@@ -79,6 +79,19 @@ export function safeFailureArgs(input: readonly string[]): string[] {
     }
   }
   return argv;
+}
+
+export function withFailureRefs(
+  input: readonly string[],
+  run: (safe: readonly string[]) => CommandResult,
+): CommandResult {
+  return guarded(() => {
+    const safe = safeFailureArgs(input);
+    const result = guarded(() => run(safe));
+    if (result.status !== "handled" || !safe.some((arg, i) => arg !== input[i])) return result;
+    const advisory = "advisory: removed URL credentials or forge query/fragment from --ref\n";
+    return { ...result, stderr: advisory + result.stderr };
+  });
 }
 
 function selectValueIsPositional(value: string): boolean {

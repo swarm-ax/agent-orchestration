@@ -166,7 +166,10 @@ await test("failure strips reference credentials before logging", (t) => {
   );
   assert.equal(result.status, "handled");
   assert.equal(result.exitCode, 0);
-  assert.equal(result.stderr, "");
+  assert.equal(
+    result.stderr,
+    "advisory: removed URL credentials or forge query/fragment from --ref\n",
+  );
   assert.ok(!result.stdout.includes("secret"));
   assert.ok(!readFileSync(box.ledger, "utf8").includes("secret"));
   assert.equal(readRows(box.ledger).length, 1);

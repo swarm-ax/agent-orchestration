@@ -9,7 +9,7 @@ import { toplevel } from "../ledger/log-repo.ts";
 import { readBounded, textOf } from "../ops/files.ts";
 import { handoffText } from "../plans/handoff-text.ts";
 import { finish, handled } from "../shared/result.ts";
-export { parseArgs, safeFailureArgs, type Parsed } from "./failure-usage.ts";
+export { parseArgs, withFailureRefs, type Parsed } from "./failure-usage.ts";
 
 export type FailureEnv = {
   cwd: string;
