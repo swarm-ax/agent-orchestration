@@ -8,6 +8,7 @@ import {
   CONTROLS,
   hasParentLink,
   isPlainUnverifiedReceipt,
+  observationOnly,
   parseGithubRemote,
   sameIdentity,
 } from "../host/other-identity.ts";
@@ -29,6 +30,15 @@ export {
   plainSelectIgnore,
   requireSettled,
 } from "../host/select-doubt.ts";
+
+// A gate's record, the skill's own friction signal and an unproven observation: no reader of this
+// verdict admits by them.
+export const signal = (row: Record<string, unknown>): boolean =>
+  row.event === "gate" ||
+  row.event === "usage" ||
+  row.event === "quota-sample" ||
+  (row.event === "friction" && row.component === "skill:agent-orchestration") ||
+  observationOnly(row);
 export { selectAncestors } from "../commands-routing/select-ancestors.ts";
 
 const ODD = pythonRegex(

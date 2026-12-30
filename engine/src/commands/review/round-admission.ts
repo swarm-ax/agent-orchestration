@@ -87,7 +87,8 @@ function outsideScope(row: ad.PyObject) {
     return true;
   }
   const skill = row.get("component") === "skill:agent-orchestration";
-  return skill || event === "gate" || event === "usage" || event === "quota-sample";
+  if (skill || event === "gate" || event === "usage") return true;
+  return event === "quota-sample" || ad.observationOnly(row);
 }
 const planSha = (value: unknown) => ad.strip(h.named(value) ?? "").toLowerCase();
 function planIndex(aliases: ad.Aliases) {

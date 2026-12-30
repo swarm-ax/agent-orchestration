@@ -33,6 +33,7 @@ import {
   selectAncestors,
   dispatchSubjectOf,
   dispatchReviewRow,
+  signal,
   suffixedSubject,
   type Subject,
 } from "./verdict-subject.ts";
@@ -153,13 +154,6 @@ export function requireAttempt(
     ancestryTip,
   };
 }
-
-// A gate's record and the skill's own friction signal: no reader of this verdict admits by them.
-const signal = (row: Record<string, unknown>): boolean =>
-  row.event === "gate" ||
-  row.event === "usage" ||
-  row.event === "quota-sample" ||
-  (row.event === "friction" && row.component === "skill:agent-orchestration");
 
 /** Every string a parsed value holds, at any depth. */
 function strings(value: unknown): string[] {
