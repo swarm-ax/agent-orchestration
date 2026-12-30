@@ -4,6 +4,7 @@ import { parseJson, readAssets, readPolicy } from "../commands/selection/io.ts";
 import { dispatchPolicyField } from "../commands/selection/policy-fields.ts";
 import { isWholeDecimal, preference, type FieldCheck, type YamlMap } from "../core/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
+import { withBareNumber } from "./bare-number.ts";
 import {
   createReadJournal,
   loadDispatchLedger,
@@ -314,5 +315,13 @@ export function readReceipt(
   const found = lookup(view.entries, input.selection, () => ttlHours(assets), nowMicros);
   return typeof found === "string"
     ? found
-    : { ...found, assets, assetsPath, ledger, view, journal };
+    : {
+        ...found,
+        row: withBareNumber(found.row, input.ref),
+        assets,
+        assetsPath,
+        ledger,
+        view,
+        journal,
+      };
 }

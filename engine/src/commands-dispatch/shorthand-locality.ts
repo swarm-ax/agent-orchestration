@@ -10,6 +10,8 @@ import { watchDispatchGit, type ReadJournal } from "./dispatch-ledger.ts";
 import { deferNow } from "./result.ts";
 import { sameIdentity, unverified } from "./verdict-subject.ts";
 
+export { isBareNumberRow } from "./bare-number.ts";
+
 const NUMBER = pythonRegex(String.raw`^#?([1-9][0-9]*)\Z`);
 const OID = pythonRegex(String.raw`^[0-9a-f]{40}(?:[0-9a-f]{24})?\Z`);
 const WHITESPACE = pythonRegex(String.raw`\s+`);

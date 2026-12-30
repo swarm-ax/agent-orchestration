@@ -13,7 +13,7 @@ import {
   watchDispatchGit,
   withoutPython,
 } from "./dispatch-ledger.ts";
-import { foreignShorthand, sameCheckoutPath } from "./shorthand-locality.ts";
+import { foreignShorthand, isBareNumberRow, sameCheckoutPath } from "./shorthand-locality.ts";
 import {
   CONTROLS,
   hasParentLink,
@@ -30,7 +30,7 @@ const FLATTENED_ROUTE = pythonRegex(
 );
 const SHORT_NUMBER = pythonRegex(String.raw`^(?:pr[-_]+|#)?0*([1-9][0-9]*|0)\Z`, "i");
 const EXACT_SHORTHAND = pythonRegex(String.raw`^#[A-Za-z0-9][A-Za-z0-9_.:-]{0,62}\Z`);
-const NUMERIC_SHORTHAND = pythonRegex(String.raw`^#([0-9]+)\Z`);
+const NUMERIC_SHORTHAND = pythonRegex(String.raw`^#?([0-9]+)\Z`);
 const DOUBTFUL_EDGE = pythonRegex(
   String.raw`^[\s\x00-\x1f\x7f\u180e\ufeff]|[\s\x00-\x1f\x7f\u180e\ufeff]\Z`,
 );
@@ -204,6 +204,7 @@ export const shorthandIdentity = (ref: string): ReturnType<typeof unverified> =>
 function requirePlainShorthand(row: ScopeReceipt["row"], requested: string): void {
   if (row.role !== "orchestrator" && row.ref !== requested) return;
   const ref = row.ref;
+  if (isBareNumberRow(row)) return;
   if (typeof ref !== "string" || !EXACT_SHORTHAND.test(ref) || cleanRef(ref) !== ref)
     defer("unrecognized exact shorthand receipt");
   if (row.ref_identity !== undefined && !sameIdentity(row.ref_identity, shorthandIdentity(ref)))
