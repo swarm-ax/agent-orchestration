@@ -111,7 +111,7 @@ void test("temporary P4c and P5 barrels are folded into review/entry.ts and remo
   }
 });
 
-void test("Architect Check #64: makedirs never runs before late hygiene_paths Defer", () => {
+void test("Architect Check #64: makedirs never runs before late non-local identity Defer", () => {
   const repo = makeRepo(
     "hygiene",
     '## Orchestration\n- Repo-name: demo\n- Review-options: {"hygiene_paths": ["*.ts"]}\n',
@@ -126,7 +126,7 @@ void test("Architect Check #64: makedirs never runs before late hygiene_paths De
     const ns = parsedNs(
       [
         "--ref",
-        "PR-64",
+        "github.com/acme/demo#64",
         "--run-id",
         "r1",
         "--result",
@@ -154,13 +154,14 @@ void test("Architect Check #64: makedirs never runs before late hygiene_paths De
           ns,
           factory(ns, { env: sb.env, cwd: repo.cwd, print: (l: string) => out.push(l) }),
         ),
-      Defer,
+      (error: unknown) =>
+        error instanceof Defer && error.message === "non-local ref_identity needs Python",
       label,
     );
     assert.deepEqual(
       [out.length, existsSync(missingDir), existsSync(`${ledger}.reviews.lock.sqlite`)],
       [0, false, false],
-      `${label}: makedirs must not create folder before hygiene_paths Defer`,
+      `${label}: makedirs must not create folder before non-local identity Defer`,
     );
   }
 });

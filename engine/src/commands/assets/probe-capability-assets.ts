@@ -7,8 +7,9 @@ import { planProbeApprovals, stampUndated } from "./probe-caller.ts";
 import { readCapabilityAssets, type CapabilityPlan } from "./probe-capability-file.ts";
 import type { Env } from "./probe-live-args.ts";
 import { finalizeAssetsText, prepareAssetsLines } from "./provider-edit.ts";
-import { formatStatusNow } from "./status.ts";
+import { formatStatusNow } from "./status-now.ts";
 
+export { callerOffset } from "../shared/caller-zone.ts";
 export { hasFastTierDefault } from "./probe-accounts.ts";
 export { commitCapabilityAssets } from "./probe-capability-file.ts";
 

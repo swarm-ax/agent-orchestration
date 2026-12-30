@@ -46,7 +46,10 @@ function fixture(seed = "") {
     const bytes = readFileSync(tsLedger);
     writeFileSync(tsLedger, before);
     const calls = gitCalls();
-    const result = runReviewRoundCommand(argv, { cwd: workDir, env });
+    const result = runReviewRoundCommand(argv, {
+      cwd: workDir,
+      env: { ...env, AO_ALLOW_PYTHON: "0" },
+    });
     const after = readFileSync(tsLedger);
     const spawned = gitCalls();
     const parity = () => {
@@ -55,13 +58,13 @@ function fixture(seed = "") {
       assert.equal(result.stdout, py.stdout);
       assert.deepEqual(after, bytes);
     };
-    const defer = (reason: string) => {
+    const defer = (reason: string, allowGit = false) => {
       assert.deepEqual(
         result,
         { status: "defer", reason },
         py.stdout + " " + JSON.stringify(result),
       );
-      assert.deepEqual(spawned, calls);
+      if (!allowGit) assert.deepEqual(spawned, calls);
       assert.deepEqual(after, before);
     };
     return { py, bytes, before, parity, defer };
@@ -132,17 +135,24 @@ for (const ref of [
   "foo@bar",
   "foo?bar",
 ]) {
-  void test("ID18 excluded " + ref, () => {
+  void test("ID18 local spelling " + ref, (t) => {
+    pinUuid(t);
     const { probe, tsLedger } = fixture();
     const first = probe(ref, self);
-    first.defer("unsupported review ref");
+    first.parity();
     writeFileSync(tsLedger, first.bytes);
-    probe(ref, ["--self", "--run-id", "s2"]).defer("unsupported review ref");
+    probe(ref, ["--self", "--run-id", "s2"]).parity();
     writeFileSync(
       tsLedger,
       json({ event: "review-round", repo: "widget", ref: "1", run_id: "old", result: "clean" }),
     );
-    probe(ref, ["--cap"]).defer("unsupported review ref");
+    const cap = probe(ref, ["--cap"]);
+    if (
+      ref.includes("-pull-1") ||
+      routes.some((route) => ref.toLowerCase().includes("/" + route + "/") && ref.endsWith("1"))
+    )
+      cap.defer("mixed review ref spellings");
+    else cap.parity();
   });
 }
 for (const tail of [
@@ -151,7 +161,8 @@ for (const tail of [
   "-pull-42-files",
   "-pull-42-commits",
 ]) {
-  void test("legacy forge item " + tail, () => {
+  void test("legacy forge item " + tail, (t) => {
+    pinUuid(t);
     const raw = tail.startsWith("/");
     const ref = (raw ? "https://github.com/acme/widget" : "https:-github.com-acme-widget") + tail;
     const local = tail === "/pull/42";
@@ -167,18 +178,21 @@ for (const tail of [
     if (local) {
       assert.ok(p.py.stdout.includes("advisory:"), p.py.stdout);
       assert.ok(p.bytes.includes("ref_shadow"));
+      p.parity();
     } else if (!raw) {
       assert.equal(p.py.rc, 0, p.py.stdout);
       assert.ok(p.bytes.length > p.before.length);
+      p.parity();
     } else {
       assert.equal(p.py.rc, 3, p.py.stdout);
       assert.deepEqual(p.bytes, p.before);
+      p.defer("cross-project ref requires Python admission", true);
     }
-    p.defer("mixed review ref spellings");
   });
 }
 for (const field of ["row_digest", "cap_cycle"]) {
-  void test("unported history: " + field, () => {
+  void test("unported history: " + field, (t) => {
+    pinUuid(t);
     const { probe } = fixture(
       json({
         event: field === "row_digest" ? "identity-correction" : "review-round",
@@ -187,7 +201,9 @@ for (const field of ["row_digest", "cap_cycle"]) {
         [field]: "id",
       }),
     );
-    probe(forge, self).defer("unported review history");
+    const p = probe(forge, self);
+    if (field === "cap_cycle") p.parity();
+    else p.defer("unported review history");
   });
 }
 for (const ref of ["feature/x", "x".repeat(64)]) {
@@ -195,7 +211,7 @@ for (const ref of ["feature/x", "x".repeat(64)]) {
     const { probe } = fixture(
       json({ event: "self-review", repo: "widget", ref: ref.replace("/", "-"), run_id: "old" }),
     );
-    probe(ref, self).defer(ref.length === 64 ? "unsupported review ref" : "local ref collision");
+    probe(ref, self).defer("local ref collision");
   });
 }
 void test("forge cap appends the same verified identity as Python", (t) => {
@@ -295,8 +311,9 @@ for (const ref of [
     probe(forge, self).defer("mixed review ref spellings");
   });
 }
-void test("non-ASCII local label defers before Git", () => {
-  fixture().probe("café", self).defer("non-ASCII review ref");
+void test("non-ASCII local label preserves the raw identity", (t) => {
+  pinUuid(t);
+  fixture().probe("café", self).parity();
 });
 void test("cap bypasses target inspection before a malformed ledger hold", () => {
   const { probe, round } = fixture("\ufeff\n");
@@ -312,5 +329,23 @@ void test("invalid policy name cannot supply a held repository", () => {
   renameSync(cwd, dir);
   const p = probe("topic", self, dir, dir);
   assert.equal(p.py.rc, 1, p.py.stdout);
-  p.defer("Repo-name needs Python");
+  p.parity();
 });
+
+for (const mode of [["--cap"], self]) {
+  void test("padded ref with a spent round defers before writes " + mode[0], () => {
+    const { probe } = fixture(
+      json({
+        event: "review-round",
+        repo: "widget",
+        ref: "feat-1",
+        run_id: "old",
+        result: "clean",
+      }),
+    );
+    const result = probe("  feat-1  ", mode);
+    assert.equal(result.py.rc, 3, result.py.stdout);
+    assert.ok(result.py.stdout.includes("inspect identity"), result.py.stdout);
+    result.defer("unported review history");
+  });
+}

@@ -157,8 +157,8 @@ const LATER: Record<string, { row?: Record<string, unknown>; text?: string; node
   "a versioned cap": {
     row: round("c-1", { event: "review-cap", decision: "final-review", cap_v1: { x: 1 } }),
   },
-  "a disputed author": { row: round("r-1", { disputed_authorship: true }) },
-  "an amendment": { row: round("r-1", { amends: "0" }) },
+  "a disputed author": { row: round("r-1", { disputed_authorship: true }), node: true },
+  "an amendment": { row: round("r-1", { amends: "0" }), node: true },
   "a spent budget under a label of another case": {
     text: ["r-1", "r-2", "r-3", "r-4"]
       .map(
@@ -373,4 +373,23 @@ void test("an override leaves a keyed gate and its stored success to Python", ()
   const runtime = "runtime: {slice_overrides: {select: python}}";
   writeFileSync(fx.assets, ASSETS.replace("preferences:", `preferences:\n  ${runtime}`));
   assert.deepEqual(call(false, keyed(pick)), DEFERRED);
+});
+
+void test("keyed review revalidation accepts CRLF without writing", () => {
+  writeFileSync(ledger, '{"event":"note","ref":"elsewhere"}\r\n');
+  const args = keyed(pass);
+  const first = call(true, args);
+  assert.equal(first.status, 0, first.stderr);
+  const before = readFileSync(ledger);
+  assert.deepEqual(call(false, args, { AO_ALLOW_PYTHON: "0" }), first);
+  assert.deepEqual(readFileSync(ledger), before);
+});
+
+void test("keyed review leaves matching padded history to Python without writing", () => {
+  const args = keyed(pass.map((arg) => (arg === "beds" ? "  beds  " : arg)));
+  const first = call(true, args);
+  assert.equal(first.status, 0, first.stderr);
+  const before = readFileSync(ledger);
+  assert.deepEqual(call(false, args), DEFERRED);
+  assert.deepEqual(readFileSync(ledger), before);
 });

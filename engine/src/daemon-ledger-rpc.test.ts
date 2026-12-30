@@ -193,7 +193,8 @@ void test("tail replay merges appended decision and usage rows until gap exceeds
   appendFileSync(
     fx.ledger,
     '{"event":"usage","run_key":"tail-run","idempotency_key":"tail-id"}\r\n' +
-      '{"event":"complete","ref":"a"}\n',
+      '{"event":"complete","ref":"a"}\n' +
+      "\n",
   );
   const r = resultOf(
     rpc(sessions, "daemon.ledger.ref", {
@@ -203,7 +204,7 @@ void test("tail replay merges appended decision and usage rows until gap exceeds
     }),
   );
   assert.equal(r.status, "ok");
-  assert.equal(r.scanned, 2);
+  assert.equal(r.scanned, 3);
   assert.equal(r.total, 1);
   assert.deepEqual(
     (r.rows as { position: number }[]).map((row) => row.position),

@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 
-import type { Target } from "../commands/landing/ports.ts";
+import type { Json, Target } from "../commands/landing/ports.ts";
 import { capTargetOptions } from "../commands/landing/preflight.ts";
 import { correctionEnabled } from "../commands/review/outcome.ts";
 import { reviewOptions } from "../commands/review/round-options.ts";
@@ -47,8 +47,7 @@ export function correctionBudget(target: Target, input: Replay): CorrectionBudge
     const { after_cap_nonblocking, block_other_in_delta } = active;
     if (
       !Array.isArray(after_cap_nonblocking) ||
-      !after_cap_nonblocking.every((item): item is string => typeof item === "string") ||
-      typeof block_other_in_delta !== "boolean"
+      !after_cap_nonblocking.every((item): item is string => typeof item === "string")
     )
       return unsupported();
     return {
@@ -57,7 +56,7 @@ export function correctionBudget(target: Target, input: Replay): CorrectionBudge
       on_cap,
       post_cap_fix_review,
       after_cap_nonblocking,
-      block_other_in_delta,
+      block_other_in_delta: block_other_in_delta as Json,
     };
   });
   if (!correctionEnabled(options)) return undefined;

@@ -243,12 +243,6 @@ const sel = (name: string, args: string[], extra: Partial<Case>): Case => ({
   ...extra,
 });
 
-deferred.push(
-  dfr("a URL ref loses its query", [url, "--ref=X", "--pool-busy"], {
-    python: "removed URL credentials",
-  }),
-);
-
 // Ordinary invalid choices match Python's diagnostic exactly.
 const bare = "--ref=https://github.com/example/example/pull/42";
 const bad = (name: string, ...args: string[]): Case =>
@@ -261,12 +255,12 @@ handled.push(
   bad("an unknown phase", "--phase", "x"),
   bad("a repeated shared letter counted once", "--risk", "lll"),
   bad("a choice after a bare URL", "--complexity", "medium", bare),
-);
-deferred.push(
-  // `defer` reads the ref, so any URL still goes to Python there.
+  dfr("a URL ref loses its query", [url, "--ref=X", "--pool-busy"]),
   dfr("a bare URL", [bare, "--pool-busy"]),
-  { ...bad("a user in a URL", "--complexity=medium", "--ref=https://u@github.com/a/b/pull/1") },
-  { ...bad("a fragment in a URL", "--complexity=medium", `${bare}/files#x`) },
+  bad("a quoted choice", "--complexity", "it's"),
+  bad("a hinted choice", "--complexity", "harder"),
+  bad("a user in a URL", "--complexity=medium", "--ref=https://u@github.com/a/b/pull/1"),
+  bad("a fragment in a URL", "--complexity=medium", `${bare}/files#x`),
 );
 
 await compare(handled, deferred);

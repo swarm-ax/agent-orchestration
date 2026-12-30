@@ -319,7 +319,7 @@ void test("slice 1: select guard, -- terminator, #1965 unrunnable sibling fallba
       assert.equal(existsSync(logFile), true, `#1965 ${label} partial must reach Python`);
     }
 
-    // Arguments after `--` in select do not throw and defer cleanly
+    // The real orch.py exits 2 for extra select arguments after `--`.
     rmSync(logFile, { force: true });
     const rDash = spawnSync(
       process.execPath,
@@ -336,8 +336,8 @@ void test("slice 1: select guard, -- terminator, #1965 unrunnable sibling fallba
       ],
       { cwd: dir, encoding: "utf8", env: t3TsEnv },
     );
-    assert.equal(rDash.status, 0, `select --: stdout=${rDash.stdout} stderr=${rDash.stderr}`);
-    assert.equal(existsSync(logFile), true);
+    assert.equal(rDash.status, 2, `select --: stdout=${rDash.stdout} stderr=${rDash.stderr}`);
+    assert.equal(existsSync(logFile), false);
 
     // 99-case matrix: 3 invalid values x hybrid/ts/released x 11 commands
     const modes = [

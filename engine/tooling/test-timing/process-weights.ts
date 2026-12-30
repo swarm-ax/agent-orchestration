@@ -97,7 +97,7 @@ export function parseWeightFragment(text: string, source: string): Map<string, n
 }
 
 export type LoadProcessWeightsOptions = {
-  disallowedKeys?: ReadonlySet<string> | undefined;
+  isAllowedKey?: ((key: string) => boolean) | undefined;
 };
 
 export type LoadedProcessWeights = {
@@ -133,7 +133,7 @@ export function loadProcessWeights(
     const source = `${WEIGHTS_FRAGMENT_PREFIX}${name}`;
     const fragment = parseWeightFragment(readFileSync(filePath, "utf8"), source);
     for (const [key, value] of fragment) {
-      if (options?.disallowedKeys?.has(key) === true) {
+      if (options?.isAllowedKey?.(key) === false) {
         throw new Error(`Disallowed process weight key "${key}" in ${source}`);
       }
       const previous = seenKeys.get(key);

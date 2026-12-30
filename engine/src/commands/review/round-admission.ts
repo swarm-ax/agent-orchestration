@@ -1,55 +1,20 @@
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import * as e1 from "./entry-e1.ts";
 import * as w from "./identity-witnesses.ts";
 import * as io from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
-import { portedLocalRef } from "./node-round-io.ts";
 import { readReviewLines, type PrepareReview } from "./record-snapshot.ts";
-import { checkoutPath, isAscii } from "./report-text.ts";
 import * as ad from "./round-adapters.ts";
+import { classify, matchesSpelling, number, resolveRoundRef } from "./round-claim.ts";
+import * as rs from "./round-scope.ts";
+
+export { stripUrlCredentials, unresolvedRetry } from "./round-claim.ts";
 
 type Git = ReturnType<typeof ad.checkoutGit>;
 const ROUND_GIT = { mode: "refs", requireFullHistory: true, semanticConfig: true } as const;
-const number = ad.pythonRegex(String.raw`^(?:pr[-_ #]+|#)?([0-9]+)\Z`, "i");
-const routes = "(?:pull-requests|pulls?|issues|merge_requests)";
-const excluded = ad.pythonRegex(String.raw`[@?]|-${routes}-|/${routes}(?:/|\Z)`, "i");
-const github = ad.pythonRegex(String.raw`^github\.com/[a-z0-9._-]+/[a-z0-9._-]+\Z`);
-const localNumber = (raw: string) => w.witnessToken(number.exec(raw)?.[1] ?? "") ?? undefined;
 type RoundRef = ReturnType<typeof classify>;
-function classify(a: h.Row) {
-  const raw = ad.strip(h.named(a.ref) ?? "");
-  if (raw !== "" && raw !== a.ref) h.defer("unsupported review ref");
-  const forge = ad.forgeRef(raw);
-  const local = io.cleanRef(raw) ?? "";
-  const item = forge?.item ?? localNumber(raw);
-  if (!isAscii(raw)) h.defer("non-ASCII review ref");
-  if (forge) {
-    const { name, route, item: id } = forge;
-    const canonical = route === undefined ? `${name}#${id}` : `https://${name}/pull/${id}`;
-    if (!github.test(name) || raw !== canonical) h.defer("noncanonical review ref");
-  } else if (raw !== "") {
-    const numbered = item !== undefined;
-    const unsafe = (s: string) =>
-      s === "item" ||
-      s.length >= 64 ||
-      excluded.test(s) ||
-      (!numbered && w.classifySpelling(s).shape !== "local");
-    const unsupported = [raw, local].some(unsafe) || portedLocalRef(raw, local) === undefined;
-    if (unsupported || (a.full === true && numbered)) h.defer("unsupported review ref");
-  }
-  return { raw, forge, label: forge && forge.route === undefined ? raw : local, item };
-}
-
-function checkPost(value: unknown) {
-  if (value !== undefined && value !== "never" && value !== "once") h.defer("post_cap_fix_review");
-}
-function checkOptions(raw: string | undefined) {
-  if (raw === undefined) return;
-  const options = ad.reviewOptionsField(raw) ?? h.defer("unsupported review inputs");
-  checkPost(options.post_cap_fix_review);
-}
 
 const decoder = () => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 function load(journal: e1.ReadJournal, path: string, env: h.Env, named: unknown) {
@@ -63,7 +28,6 @@ function load(journal: e1.ReadJournal, path: string, env: h.Env, named: unknown)
   const transfers = ad.preference(map, "review.repo_transfers");
   if (transfers !== undefined && (!(transfers instanceof Map) || transfers.size !== 0))
     h.defer("repo_transfers needs Python");
-  checkPost(ad.preference(map, "review.post_cap_fix_review"));
   return { map, text };
 }
 
@@ -91,8 +55,6 @@ function scan(
     (view) => {
       const before = e1.captureLedgerRevision(view.real);
       const read = readReviewLines(view, env, save);
-      // The reader folds CRLF into LF; admission still leaves such a ledger to Python.
-      if (read.carriage) h.defer("ledger has carriage returns");
       visitLines(read.lines, visit);
       return { real: view.real, before };
     },
@@ -104,70 +66,29 @@ function scan(
   return () => e1.unaffectedTail(before, e1.captureLedgerRevision(real), real, invalidates);
 }
 
-function sameParent(path: string, parent: string): boolean {
+function ledgerParent(path: string): string {
+  const dir = dirname(path);
   try {
-    return realpathSync.native(dirname(path)) === parent;
+    return realpathSync.native(dir);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-    throw error;
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT" || dir === path) throw error;
+    return join(ledgerParent(dir), dir.slice(dirname(dir).length));
   }
 }
-
-function verified(id: ReturnType<ad.PyObject["get"]>, ref: NonNullable<RoundRef["forge"]>) {
-  if (!ad.isDict(id) || id.size !== 6 || id.get("version") !== 1) return false;
-  if (id.get("kind") !== "pr" || id.get("item_id") !== ref.item) return false;
-  if (id.get("authority") !== "github.com") return false;
-  if (id.get("repo_path") !== ref.name.slice("github.com/".length)) return false;
-  const proof = id.get("proof");
-  if (!ad.isDict(proof) || proof.get("fetch") !== ref.name) return false;
-  const size = ref.route === undefined ? 1 : 2;
-  return proof.size === size && proof.get("route") === ref.route;
+function sameParent(path: string, parent: string): boolean {
+  return ledgerParent(path) === parent;
 }
 
 const unported = () => h.defer("unported review history");
-// Identity uses the stored project verbatim, unlike the CLI's basename lookup.
-function ledgerProject(value: unknown, aliases: ad.Aliases) {
-  if (!h.isStr(value) || ad.strip(value) === "") return null;
-  if (!isAscii(value) || h.CTRL.test(value)) unported();
-  return aliases.get(value) ?? value;
-}
-
-function validateIdentity(ref: RoundRef, row: ad.PyObject, aliases: ad.Aliases, self: unknown) {
-  const id = row.get("ref_identity");
-  if (ref.forge) {
-    if (!verified(id, ref.forge)) h.defer("unverified review history");
-    return null;
-  }
-  const repo = ledgerProject(row.get("repo"), aliases);
-  const valid = row.has("ref_identity")
-    ? ad.isDict(id) &&
-      w.ownLabel(row, ref.raw, ref.item !== undefined) &&
-      repo !== null &&
-      ledgerProject(id.get("namespace"), aliases) === repo
-    : ref.raw === row.get("ref") && ref.raw.length !== 64;
-  const localPr = w.localPr.test(ref.raw);
-  if (!valid || (ref.item !== undefined && (!localPr || self === true)))
-    h.defer("local ref collision");
-  return repo;
-}
-
 function outsideScope(row: ad.PyObject) {
   const event = row.get("event");
-  const skill = row.get("component") === "skill:agent-orchestration";
-  if (skill && (event === "review-round" || event === "self-review" || event === "review-cap"))
-    unported();
   if (event === "identity-correction") {
     if (typeof row.get("row_digest") === "string" && !h.withoutPython()) unported();
     return true;
   }
+  const skill = row.get("component") === "skill:agent-orchestration";
   return skill || event === "gate" || event === "usage" || event === "quota-sample";
 }
-
-const parentPointers = "parent_row_id amendment_of amends parent_digest".split(" ");
-const linked = (
-  "parent_conflict disputed_authorship " +
-  "author_conflict obligation obligations disappearing_obligation"
-).split(" ");
 const planSha = (value: unknown) => ad.strip(h.named(value) ?? "").toLowerCase();
 function planIndex(aliases: ad.Aliases) {
   const implementations = new Set<string>();
@@ -181,7 +102,7 @@ function planIndex(aliases: ad.Aliases) {
     if (ad.isDict(id)) {
       if (id.get("kind") !== "local" || local === undefined) return;
     } else if (label.length === 64 || ad.forgeRef(label) || number.test(label)) return;
-    const key = JSON.stringify([ledgerProject(row.get("repo"), aliases), local, base]);
+    const key = JSON.stringify([rs.canonProj(row.get("repo"), aliases) ?? null, local, base]);
     if (row.get("event") === "implementation") implementations.add(key);
     else if (row.get("event") === "review-round" && implementations.has(key)) {
       if (!bases.has(base)) bases.set(base, local ?? label);
@@ -190,40 +111,24 @@ function planIndex(aliases: ad.Aliases) {
   return { visit, bases };
 }
 
-function checkTips(git: Git, root: string, bases?: Map<string, string>) {
-  const reason = "target tip requires network or unported policy";
+// Only plan overlap needs a preflight tip. Target policy and advertised heads belong
+// to the round's target reader, after argument and checkout validation.
+function checkTips(git: Git, bases?: Map<string, string>) {
+  if ((bases?.size ?? 0) === 0) return;
   const tips = new Set<string>();
   for (const remote of ad.remoteNames(git)) {
     const prefix = `refs/remotes/${remote}/`;
     const sym = git(["symbolic-ref", "--quiet", prefix + "HEAD"]);
     const branch = ad.strip(decoder().decode(sym.stdoutBytes));
-    if (sym.code !== 0 || !branch.startsWith(prefix)) h.defer(reason);
+    if (sym.code !== 0 || !branch.startsWith(prefix)) continue;
     const tip = git(["rev-parse", "--verify", "--quiet", branch + "^{commit}"]);
-    if (tip.code !== 0 || !io.isCommitSha(ad.strip(tip.text))) h.defer(reason);
+    if (tip.code !== 0 || !io.isCommitSha(ad.strip(tip.text))) continue;
     tips.add(ad.strip(tip.text));
   }
   for (const tip of tips) {
     if (tips.size === 1 && bases?.has(tip) === true)
       h.defer(h.localPlan("unported review history", bases.get(tip)));
-    const policy = ad.policyAtCommit(root, tip, git);
-    if (policy.errors.length > 0 || policy.invalidFields.size > 0) h.defer(reason);
-    if (ad.policyCompatibility(policy) !== undefined) h.defer(reason);
-    checkOptions(policy.fields.get("Review-options"));
   }
-}
-
-// Shadow readers also compare cap keys and _claim, even on cut labels.
-function shadowCandidate(ref: RoundRef, label: string, id: ReturnType<ad.PyObject["get"]>) {
-  if (io.capRefKey(label) === io.capRefKey(ref.label)) return true;
-  const claim = ad.isDict(id) && id.get("external") === "unverified" ? id.get("local_id") : label;
-  const item = ref.forge?.item ?? number.exec(ref.raw)?.[1];
-  if (item === undefined || typeof claim !== "string") return false;
-  return (
-    claim.endsWith("#" + item) ||
-    number.exec(claim)?.[1] === item ||
-    (claim.includes("://") &&
-      (claim.split(ad.pythonRegex("[/?#]")).includes(item) || h.CTRL.test(claim)))
-  );
 }
 
 function history(
@@ -236,39 +141,14 @@ function history(
 ) {
   const plans = planIndex(aliases);
   const numbered = w.numberedHistory(ref.raw);
-  const request = w.discoverRowKeys({}, ref.raw);
-  const projects = io.sameRefProjects(ref.raw, aliases);
+  const rawRef = typeof a.ref === "string" ? a.ref : "";
+  const scopeScan = ref.raw === "" ? undefined : rs.scopeScanner(rawRef);
   const visit = (row: ad.PyObject) => {
     if (outsideScope(row)) return;
-    if (parentPointers.some((key) => row.has(key))) unported();
+    scopeScan?.visit(row);
     const label = row.get("ref");
-    if (typeof label !== "string") {
-      if (row.has("ref_identity")) unported();
-      return;
-    }
-    const id = row.get("ref_identity");
-    const ref_identity = ad.isDict(id) ? Object.fromEntries(id) : undefined;
-    const candidate = { ref: label, ref_identity };
-    if (!w.supportsWitnesses(candidate)) unported();
-    if (ref.item !== undefined) plans.visit(row, label);
-    if (label !== ref.label) {
-      const keys = w.discoverRowKeys(candidate);
-      const direct = w.sharesDirectWitness(request, keys, row.get("event"), label, ref.raw);
-      if (!direct && !shadowCandidate(ref, label, id)) return;
-      if (ref.forge?.route !== undefined) h.defer("--ref URL needs argparse");
-      return h.defer("mixed review ref spellings");
-    }
-    if (linked.some((key) => row.has(key))) unported();
-    projects.add(row, ledgerProject(row.get("repo"), aliases));
-    if (ad.pyTruthy(row.get("cap_cycle"))) unported();
-    if (
-      row.get("decision") === "final-review" &&
-      h.isStr(a.run_id) &&
-      row.get("worker_run") === a.run_id &&
-      !h.isSet(a.selection)
-    )
-      h.defer("target tip requires network or unported policy");
-    numbered.visit(row, validateIdentity(ref, row, aliases, a.self_review));
+    if (ref.item !== undefined && typeof label === "string") plans.visit(row, label);
+    if (label === ref.label) numbered.visit(row, rs.canonProj(row.get("repo"), aliases) ?? null);
   };
   let hold: string | undefined;
   let verifyLedger = () => true;
@@ -277,7 +157,7 @@ function history(
     else visitLines(lines, visit);
   } catch (error) {
     if (!(error instanceof io.MalformedRowError)) throw error;
-    if (ref.raw === "" || ad.inspectsTarget(a)) return h.defer("malformed review ledger");
+    if (ref.raw === "") return h.defer("malformed review ledger");
     hold = "hold review; " + error.message;
   }
   const base = h.named(a.base)?.toLowerCase();
@@ -289,47 +169,29 @@ function history(
         plans.bases.get(base ?? "") ?? [...plans.bases][0]?.[1],
       ),
     );
-  const capShadow = numbered.snapshot();
-  const admissionHold = (repo: string, names: io.History) => {
-    if (capShadow.prior && a.cap !== true) return unported();
-    if (projects.onlyDisjoint(repo, names)) return hold;
-    if (w.localPr.test(ref.raw)) return unported();
-    return h.defer("cross-project ref requires Python admission");
-  };
   const bases = base === undefined && !h.isSet(a.head) ? plans.bases : undefined;
-  return { hold, admissionHold, bases, verifyLedger, capShadow };
+  return { hold, scopeScan, bases, verifyLedger, capShadow: numbered.snapshot() };
 }
 
-function verifyForge(forge: NonNullable<RoundRef["forge"]>, git: Git) {
-  const fetched = new Set(ad.fetchRepositories(git, ad.remoteNames(git)).map(([, repo]) => repo));
-  if (!fetched.has(forge.name)) h.defer("unmatched review ref");
-  return ad.forgeIdentity(forge, fetched, false);
-}
-function validProject(a: h.Row, checkout: string | undefined, hold: string | undefined) {
-  const project = h.named(a.repo) ?? checkout;
-  if (h.isStr(a.repo) && a.repo !== ad.strip(a.repo)) h.defer("Repo-name needs Python");
-  if (project !== undefined && ad.validRepoName(ad.strip(project))) return project;
-  if (hold !== undefined && !h.isStr(a.repo) && h.isStr(checkout))
-    h.defer("Repo-name needs Python");
-  return undefined;
+function validProject(a: h.Row, checkout: string | undefined) {
+  const project = ad.strip(h.named(a.repo) ?? checkout ?? "");
+  return ad.validRepoName(project) ? project : undefined;
 }
 
 function inspectRound(a: h.Row, cwd: string, env: h.Env) {
   const ref = classify(a);
+  const rawRef = typeof a.ref === "string" ? a.ref : "";
   if (h.isSet(a.now)) h.nowIso(a.now);
   const journal = e1.createReadJournal();
   const ap = resolve(cwd, h.named(a.assets) ?? ad.assetsPath(env, env.HOME ?? ""));
   const path = resolve(cwd, h.named(a.ledger) ?? join(dirname(ap), "ledger.jsonl"));
   const assets = load(journal, ap, env, a.current_harness);
-  if (statSync(dirname(path), { throwIfNoEntry: false })?.isDirectory() !== true)
-    h.defer("missing review ledger directory");
-  const parent = realpathSync.native(dirname(path));
+  const parent = ledgerParent(path);
   const aliases = ad.repoAliases(assets.map);
-  const { hold, admissionHold, bases, verifyLedger, capShadow } = e1.rereadOnce(() =>
-    history(env, path, a, ref, aliases),
-  );
+  const snapshot = () => e1.rereadOnce(() => history(env, path, a, ref, aliases));
+  const { hold, scopeScan, bases, verifyLedger, capShadow } = snapshot();
   const root = h.isStr(a.repo_dir)
-    ? checkoutPath(a.repo_dir, cwd, env.HOME)
+    ? h.checkoutPath(a.repo_dir, cwd, env.HOME)
     : (io.toplevel({ cwd, env }) ?? cwd);
   const policy = ad.loadPolicy(root, (file) => {
     const read = journal.readFile(join(root, file));
@@ -338,62 +200,132 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
   const checkout = policy.fields.get("Repo-name");
   const read = ad.checkoutGit({ cwd: root, env });
   const names = () => io.declaredNames(root, read);
-  const admit = (repo: string) => admissionHold(repo, names);
-  const applies = () =>
-    h.isStr(a.repo_dir) ||
-    !h.isStr(a.repo) ||
-    ad.aliasRepo(a.repo, aliases) === ad.aliasRepo(checkout, aliases);
-  if (applies()) checkOptions(policy.fields.get("Review-options"));
-  const project = validProject(a, checkout, hold);
-  if (!h.isSet(a.selection) && project !== undefined)
-    admit(ad.aliasRepo(project, aliases) ?? project);
   let listing: ReturnType<Git> | undefined;
   const git: Git = (args) =>
     args.length === 1 && args[0] === "remote" ? (listing ??= read(args)) : read(args);
+  const fetched = new Set<string>();
+  const project = validProject(a, checkout);
+  const projCanon = project === undefined ? undefined : (ad.aliasRepo(project, aliases) ?? project);
+  let [gitDone, fetchedDone] = [false, false];
+  let identity: h.Row | undefined;
+  const loadFetched = () => {
+    if (!fetchedDone) {
+      fetchedDone = true;
+      for (const [, repo] of ad.fetchRepositories(git, ad.remoteNames(git))) fetched.add(repo);
+    }
+    return fetched;
+  };
   function inspectGit() {
-    if (hold !== undefined || (!ref.forge && a.self_review === true)) return undefined;
-    const top = existsSync(join(root, ".git")) ? root : io.toplevel({ cwd: root, env });
-    if (top === undefined) return h.defer("unsupported review inputs");
-    ad.watchPlainGit(journal, top, env, ROUND_GIT);
-    if (a.self_review !== true || (bases?.size ?? 0) > 0) checkTips(git, root, bases);
-    return ref.forge ? verifyForge(ref.forge, git) : undefined;
+    if (gitDone) return identity;
+    gitDone = true;
+    if (
+      hold === undefined &&
+      (ref.forge?.name.includes("/") === true || a.self_review !== true || a.full === true)
+    ) {
+      const top = existsSync(join(root, ".git")) ? root : io.toplevel({ cwd: root, env });
+      if (top !== undefined) {
+        ad.watchPlainGit(journal, top, env, ROUND_GIT);
+        checkTips(git, bases);
+        if (ref.forge?.name.includes("/") === true || a.full === true) loadFetched();
+      }
+    }
+    return (identity = resolveRoundRef(ref, fetched, h.isStr(a.repo) && !h.isStr(a.repo_dir)));
   }
-  const identity = inspectGit();
+  let activeRepo: string | undefined;
+  let active: rs.RoundScope | undefined;
+  const req = {
+    raw: rawRef,
+    trimmed: ref.raw,
+    label: ref.label,
+    cap: a.cap === true,
+    self: a.self_review === true,
+  };
+  const deps = {
+    aliases,
+    reqId: (canon: string) => {
+      const id = inspectGit();
+      return id && rs.asPyRow(id.kind === "local" ? { ...id, namespace: canon } : id);
+    },
+    fetched: () => (inspectGit(), loadFetched()),
+    isDisjoint: (other: string | undefined, repo: string) =>
+      io.disjointFrom(other, repo, aliases, names),
+    defer: h.defer,
+  };
+  const buildFor = (repo: string, scanned: rs.ScopeScan) =>
+    rs.buildRoundScope({ ...req, repo: ad.aliasRepo(repo, aliases) ?? repo }, deps, scanned);
+  const scopeFor = (repo: string) => {
+    const canon = ad.aliasRepo(repo, aliases) ?? repo;
+    if (active !== undefined && activeRepo === canon) return active;
+    activeRepo = canon;
+    return (active = buildFor(canon, scopeScan ?? rs.scopeScanner(rawRef)));
+  };
+  const admit = (repo: string) => {
+    if (hold !== undefined || ref.raw === "") return hold;
+    const sc = scopeFor(repo);
+    if (a.cmd !== "review-round" && sc.hasMixed) h.defer("mixed review ref spellings");
+    return undefined;
+  };
+  if (hold === undefined && ref.raw !== "" && !h.isSet(a.selection) && projCanon !== undefined)
+    scopeFor(projCanon);
+  inspectGit();
   let current = verifyLedger;
   const prepare = (
     repo: string,
     lines: Parameters<PrepareReview>[0],
     fresh: () => boolean,
   ): void => {
-    const [latest, held] = h.rechecked(() => {
+    const [latest, sc] = h.rechecked(() => {
       const seen = history(env, path, a, ref, aliases, lines);
-      return [seen, seen.admissionHold(ad.aliasRepo(repo, aliases) ?? repo, names)] as const;
+      if (seen.hold !== undefined || seen.scopeScan === undefined)
+        return [seen, undefined] as const;
+      return [seen, buildFor(repo, seen.scopeScan)] as const;
     });
     if (
-      held !== undefined ||
+      latest.hold !== undefined ||
       !w.sameShadow(latest.capShadow, capShadow) ||
       latest.bases?.size !== bases?.size ||
       (latest.bases !== undefined &&
         [...latest.bases.keys()].some((base) => bases?.has(base) !== true))
     )
       throw new h.Changed("review inputs changed");
+    if (sc !== undefined) {
+      activeRepo = ad.aliasRepo(repo, aliases) ?? repo;
+      active = sc;
+    }
     current = fresh;
   };
   const verify = (): undefined => {
     if (!sameParent(path, parent) || !current() || !journal.verify())
       throw new h.Changed("review inputs changed");
   };
+  const scope =
+    a.full === true ? io.reviewCheckoutRepo({ cwd: root, env }, aliases, root) : undefined;
+  const shadowMatch: rs.RoundScope["shadowMatch"] = (r, ok, rd, p, ns) =>
+    active === undefined ? ok : active.shadowMatch(r, ok, rd, p, ns);
   return {
     root,
     assets,
     admissionHold: admit,
     git,
     identity,
+    retryClaim: ref.forge?.name ?? "",
+    retryRemotes: (repo: string) => {
+      return scope !== undefined && scope === ad.aliasRepo(repo, aliases)
+        ? fetched
+        : new Set<string>();
+    },
+    eligible: (reader: string) => matchesSpelling(ref, reader),
     verify,
     prepare,
     label: ref.label,
     heldRepo: hold === undefined ? undefined : project,
     capShadow,
+    shadowMatch,
+    isSame: (r: h.Row | ad.PyObject, ok: boolean) => (active === undefined ? ok : active.isSame(r)),
+    differences: () => active?.differences ?? [],
+    resetShadow: () => active?.resetShadow(),
+    hasMixed: (repo: string) =>
+      ref.raw === "" || hold !== undefined ? false : scopeFor(repo).hasMixed,
   };
 }
 export type Admission = ReturnType<typeof inspectRound>;

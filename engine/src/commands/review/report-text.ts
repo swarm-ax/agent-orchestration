@@ -118,9 +118,10 @@ function sequenceLength(lead: number): number {
  * completes the surrogate (and fails on the next chunk), while TextDecoder fails at once.
  */
 function surrogateWait(bytes: Uint8Array, stop: number): number {
+  if (stop < 2 || stop > bytes.length) return 0;
   const at = stop - 2;
   const second = bytes[stop - 1] ?? 0;
-  if (at < 0 || bytes[at] !== 0xed || second < 0xa0 || second > 0xbf) return 0;
+  if (bytes[at] !== 0xed || second < 0xa0 || second > 0xbf) return 0;
   let lead = at - 1;
   while (lead >= 0 && at - lead < 4 && ((bytes[lead] ?? 0) & 0xc0) === 0x80) lead--;
   const length = lead < 0 ? 0 : sequenceLength(bytes[lead] ?? 0);

@@ -22,7 +22,9 @@ export const MAIN = CONFIG.defaultBranch;
 
 type Writes = "dispatchWorkflow" | "removeLabel" | "commentFailure" | "postStatus";
 export type LiveDeps = Omit<Deps, "github"> & {
-  github: Deps["github"] & Pick<GitHub, "pull" | "retarget" | Writes> & PublicationDeps["github"];
+  github: Deps["github"] &
+    Pick<GitHub, "pull" | "retarget" | "checkRunsRest" | Writes> &
+    PublicationDeps["github"];
   actionsStatus: Pick<GitHub, "postStatus">;
   steps: typeof sharedSteps;
   runUrl: string;

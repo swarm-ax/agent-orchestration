@@ -193,6 +193,7 @@ function quietly(ports: GatePorts, work: () => void): void {
 export type Gate = {
   gate: string;
   label: string | null;
+  checkoutRef?: string | undefined;
   repo: () => string;
   now: () => { stamp: string; micros: number };
   inputs: () => PyJson;
@@ -259,7 +260,7 @@ export function recordGate(
       const detail = hold.detail ?? holdDetail(gate.gate, hold.reason, hold.action);
       const decision = { gate: gate.gate, ref, reason: hold.reason, ts: now.stamp };
       if (previous?.get("reason") !== hold.reason || before !== digest)
-        appendGate(ports.append, decision, detail);
+        appendGate(ports.append, decision, detail, gate.checkoutRef);
       return;
     }
     const reason = resolution(gate, previous as PyObject, digest, now.micros);

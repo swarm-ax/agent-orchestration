@@ -1,28 +1,32 @@
+import { spawnSync } from "node:child_process";
+
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { parseInstant, type Instant } from "../../supervision/text.ts";
-import { localStamp } from "../ledger/clock.ts";
+import { parseInstant } from "../../supervision/text.ts";
 import { deferNow } from "../shared/result.ts";
 
 const calendarDate = pythonRegex(String.raw`^([0-9]{4})(-?)([0-9]{2})\2([0-9]{2})`);
-const weekDate = pythonRegex(String.raw`^([0-9]{4})(-?)W([0-9]{2})(?:\2([1-7]))?`);
-// Python's ISO week parser selects a date boundary heuristically for digit separators.
-const ambiguousWeek = pythonRegex(
-  String.raw`^[0-9]{4}(?:-W[0-9]{2}(?:[0-9]|-[0-9]{2}|-[1-7][0-9])|W[0-9]{2}[0-9]{2})`,
-);
+const weekDate = pythonRegex(String.raw`^([0-9]{4})(-?)W([0-9]{2})`);
+const digitRun = pythonRegex(String.raw`^[0-9]+`);
 const dateOnly = pythonRegex(String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}\Z`);
 const clockTime = pythonRegex(
   String.raw`^([0-9]{2})(?:(:?)([0-9]{2})(?:\2([0-9]{2})(?:[.,]([0-9]+))?)?)?\Z`,
 );
+const clockWithSeparator = pythonRegex(String.raw`^[0-9:]*[\x00-\x7f]\Z`);
 const offsetTail = pythonRegex(String.raw`([+-][0-9:.,]+)\Z`);
-const offsetTime = pythonRegex(
-  String.raw`^([+-])([0-9]{2})(?:(:?)([0-9]{2})(?:\3([0-9]{2})(?:[.,]([0-9]+))?)?)?\Z`,
+const monthDayTime = pythonRegex(
+  String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\Z`,
 );
-const trailingTimeSeparator = pythonRegex(String.raw`[ \t:.,]\Z`);
 const DAY_MS = 86_400_000;
+const SECOND_US = 1_000_000;
 
 const pad = (n: number): string => String(n).padStart(2, "0");
 const micros = (text: string): number => Number(text.slice(0, 6).padEnd(6, "0"));
+const fractionText = (fraction: number): string =>
+  fraction === 0 ? "" : "." + String(fraction).padStart(6, "0");
+
+export type ProductionTime = { micros: bigint; iso: string; seconds: string; offset: boolean };
+type Env = Readonly<Record<string, string | undefined>>;
 
 function firstWeek(year: number): number {
   const fourth = new Date(0);
@@ -33,45 +37,61 @@ function firstWeek(year: number): number {
 function weekCalendar(year: number, week: number, day: number): string | undefined {
   const first = firstWeek(year);
   const monday = first + (week - 1) * 7 * DAY_MS;
-  if (year === 0 || monday < first || monday >= firstWeek(year + 1)) return undefined;
+  if (year === 0 || monday < first || monday >= firstWeek(year + 1) || day < 1 || day > 7)
+    return undefined;
   const date = new Date(monday + (day - 1) * DAY_MS);
   if (date.getUTCFullYear() > 9999) return undefined;
   return date.toISOString().slice(0, 10);
 }
 
-function splitDate(raw: string): { date: string; time: string | undefined } | undefined {
-  if (ambiguousWeek.test(raw)) return deferNow("ISO week date");
+/** fromisoformat locates the separator before validating the weekday or parsing the time. */
+function weekDayLength(tail: string, extended: boolean): number {
+  const digits = digitRun.exec(tail.slice(extended ? 1 : 0))?.[0]?.length ?? 0;
+  if (extended) return tail.startsWith("-") && digits === 1 ? 2 : 0;
+  return digits === 1 || (digits >= 4 && digits % 2 === 0) ? 1 : 0;
+}
+
+function splitDate(raw: string): { date: string; time: string } | undefined {
   const calendar = calendarDate.exec(raw);
   const week = calendar === null ? weekDate.exec(raw) : null;
-  const prefix = calendar?.[0] ?? week?.[0];
-  if (prefix === undefined || raw.startsWith("0000")) return undefined;
+  if (calendar === null && week === null) return undefined;
+  const prefix = calendar?.[0] ?? week?.[0] ?? "";
+  const tail = raw.slice(prefix.length);
+  const dayLength = week === null ? 0 : weekDayLength(tail, week[2] === "-");
+  const day = dayLength === 0 ? 1 : Number(tail.charAt(dayLength - 1));
   const date =
     calendar === null
-      ? weekCalendar(Number(week?.[1]), Number(week?.[3]), Number(week?.[4] ?? 1))
+      ? weekCalendar(Number(week?.[1]), Number(week?.[3]), day)
       : `${calendar[1]}-${calendar[3]}-${calendar[4]}`;
-  if (date === undefined || raw.length === prefix.length + 1) return undefined;
-  return { date, time: raw.length === prefix.length ? undefined : raw.slice(prefix.length + 1) };
+  if (date === undefined || date.startsWith("0000")) return undefined;
+  return { date, time: tail.slice(dayLength) };
 }
 
-type Offset = { minutes: number; hasSeconds: boolean };
-
-function parseOffset(raw: string): Offset | undefined {
-  const match = offsetTime.exec(raw);
+function parseOffset(raw: string): number | undefined {
+  const match = clockTime.exec(raw.slice(1));
   if (match === null) return undefined;
-  const [, sign, hour, , minute = "0", second = "0", fraction = ""] = match;
+  const [, hour, , minute = "0", second = "0", fraction = ""] = match;
   const seconds = Number(hour) * 3600 + Number(minute) * 60 + Number(second);
-  const subsecond = micros(fraction);
   if (seconds >= 86_400) return undefined;
-  // CPython normalizes overflowing minutes/seconds and treats a zero whole-second offset as UTC.
-  return {
-    minutes: (sign === "-" ? -1 : 1) * (seconds / 60),
-    hasSeconds: seconds % 60 !== 0 || (seconds !== 0 && subsecond !== 0),
-  };
+  // CPython normalizes overflowing minutes/seconds and drops fractions of a zero-second offset.
+  if (seconds === 0) return 0;
+  return (raw.startsWith("-") ? -1 : 1) * (seconds * SECOND_US + micros(fraction));
 }
 
-function parseClock(raw: string, zone: string): { hms: string; fraction: number } | undefined {
-  const time = zone === "" ? raw : raw.replace(trailingTimeSeparator, "");
-  const match = clockTime.exec(time);
+function zoneText(value: number): string {
+  const absolute = Math.abs(value);
+  const seconds = Math.floor(absolute / SECOND_US);
+  const fractional = absolute % SECOND_US;
+  const zone = `${value < 0 ? "-" : "+"}${pad(Math.floor(seconds / 3600))}:${pad(Math.floor(seconds / 60) % 60)}`;
+  return seconds % 60 === 0 && fractional === 0
+    ? zone
+    : `${zone}:${pad(seconds % 60)}${fractionText(fractional)}`;
+}
+
+function parseClock(raw: string, hasZone: boolean): { hms: string; fraction: number } | undefined {
+  // The time reader consumes one separator byte before finding the offset.
+  const shorter = hasZone && clockWithSeparator.test(raw) ? raw.slice(0, -1) : "";
+  const match = clockTime.exec(raw) ?? clockTime.exec(shorter);
   if (match === null) return undefined;
   const [, hour = "", , minute = "00", second = "00", fraction = ""] = match;
   const subsecond = micros(fraction);
@@ -80,47 +100,79 @@ function parseClock(raw: string, zone: string): { hms: string; fraction: number 
   return { hms: `${hour}:${minute}:${second}`, fraction: subsecond };
 }
 
-function instant(raw: string, defaultZone?: string): Instant | undefined {
+function instant(raw: string, defaultOffset?: () => number): ProductionTime | undefined {
   const parts = splitDate(raw);
   if (parts === undefined) return undefined;
   const { date, time } = parts;
-  const rest = time ?? (dateOnly.test(raw) && defaultZone !== undefined ? "23:59:59" : "00:00:00");
+  const separator = (time.codePointAt(0) ?? 0) > 0xffff ? 2 : 1;
+  const rest =
+    time === ""
+      ? dateOnly.test(raw) && defaultOffset !== undefined
+        ? "23:59:59"
+        : "00:00:00"
+      : time.slice(separator);
   const rawZone = offsetTail.exec(rest)?.[0] ?? "";
-  const clock = parseClock(rest.slice(0, rest.length - rawZone.length), rawZone);
-  const zone = rawZone === "" ? defaultZone : rawZone;
-  if (zone === undefined) return undefined;
-  const offset = parseOffset(zone);
-  if (clock === undefined || offset === undefined) return undefined;
-  const whole = parseInstant(`${date}T${clock.hms}`);
-  if (whole === undefined) return undefined;
-  // The interpretation of 24:00 differs between the supported Python versions.
+  const clock = parseClock(rest.slice(0, rest.length - rawZone.length), rawZone !== "");
+  if (clock === undefined) return undefined;
+  const calendar = `${date}T${clock.hms}`;
+  const whole = parseInstant(calendar);
+  if (whole === undefined || whole.iso.startsWith("+")) return undefined;
+  const offset = rawZone === "" ? defaultOffset?.() : parseOffset(rawZone);
+  if (offset === undefined) return undefined;
+  // Supported Python versions disagree about rolling 24:00 forward to the next day.
   if (clock.hms === "24:00:00") return deferNow("an hour 24 timestamp needs Python");
-  // The decision text and shared gate writer take a fixed-width ±HH:MM suffix.
-  if (offset.hasSeconds) return deferNow("UTC offset with seconds");
-  const abs = Math.abs(offset.minutes);
-  const isoZone = `${offset.minutes < 0 ? "-" : "+"}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`;
-  // Whole seconds are exact throughout datetime's range: 1,000,000 is divisible by 64.
-  // Keep distant instants only if the final addition preserves every fractional digit.
-  const shifted = (whole.micros / 1000 - offset.minutes * 60_000) * 1000;
-  const value = shifted + clock.fraction;
-  if (value - shifted !== clock.fraction)
-    return deferNow("prod-check timestamp outside microsecond range");
-  const fraction = clock.fraction === 0 ? "" : "." + String(clock.fraction).padStart(6, "0");
+  const zone = zoneText(offset);
   return {
-    iso: `${date}T${clock.hms}${fraction}${isoZone}`,
-    micros: value,
+    iso: calendar + fractionText(clock.fraction) + zone,
+    seconds: calendar + zone,
+    micros: BigInt(whole.micros) + BigInt(clock.fraction - offset),
     offset: rawZone !== "",
   };
 }
 
 /** Observation timestamps use _ts: no stripping, and Z is replaced throughout. */
-export function timestamp(raw: string): Instant | undefined {
+export function timestamp(raw: string): ProductionTime | undefined {
   return instant(raw.replaceAll("Z", "+00:00"));
 }
 
-/** --now uses parse_time and attaches the fixed offset of the current local clock. */
-export function explicitTime(raw: string, at: Date): Instant | undefined {
+/** Read the local clock with the caller's TZ, including POSIX rules and absolute zone files. */
+function localOffset(at: Date, env: Env): number {
+  // uutils date ignores a custom zone directory that Python's tzset honors.
+  if ((env.TZDIR ?? "") !== "") return deferNow("prod-check local clock needs Python for TZDIR");
+  const seconds = Math.floor(at.getTime() / 1000);
+  const format = "+%Y-%m-%dT%H:%M:%S";
+  const args =
+    process.platform === "darwin" ? ["-r", String(seconds), format] : ["-d", `@${seconds}`, format];
+  const result = spawnSync("/bin/date", args, {
+    encoding: "utf8",
+    env: { TZ: env.TZ, LC_ALL: "C" },
+    timeout: 1000,
+  });
+  const civil = result.status === 0 ? result.stdout.trim() : "";
+  if (!monthDayTime.test(civil)) return deferNow("cannot read prod-check local clock");
+  const local = Date.parse(civil + "Z");
+  const offset = (local - seconds * 1000) * 1000;
+  if (!Number.isInteger(offset) || Math.abs(offset) >= DAY_MS * 1000)
+    return deferNow("cannot read prod-check local clock");
+  return offset;
+}
+
+/** --now attaches the fixed offset of the current local clock to a naive time. */
+export function explicitTime(raw: string, at: Date, env: Env): ProductionTime | undefined {
   const text = strip(raw);
   const normalized = text.endsWith("Z") ? text.slice(0, -1) + "+00:00" : text;
-  return instant(normalized, localStamp(at).slice(-6));
+  return instant(normalized, () => localOffset(at, env));
+}
+
+export function wallTime(at: Date, env: Env): ProductionTime {
+  const offset = localOffset(at, env);
+  const local = new Date(at.getTime() + offset / 1000).toISOString();
+  const zone = zoneText(offset);
+  const fraction = fractionText(at.getUTCMilliseconds() * 1000);
+  return {
+    iso: local.slice(0, 19) + fraction + zone,
+    seconds: local.slice(0, 19) + zone,
+    micros: BigInt(at.getTime()) * 1000n,
+    offset: false,
+  };
 }

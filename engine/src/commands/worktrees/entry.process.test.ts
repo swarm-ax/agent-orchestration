@@ -67,15 +67,40 @@ void test("orch worktrees prints kept rows with their reason and quotes control 
   assert.equal(run.stdout, 'keep /w/a dirty\nkeep "/w/b\\naction: ok" recent\naction: ok\n');
 });
 
-void test("orch worktrees --adapter github names the origin repository", (t) => {
+void test("orch worktrees detects the GitHub repository with or without --adapter github", (t) => {
   const host = fakeHost(t, answers([]));
   host.git("remote", "add", "origin", "git@github.com:Example/Project.git");
+  assert.equal(orch(host, []).status, 0);
   assert.equal(orch(host, ["--adapter", "github"]).status, 0);
-  assert.ok(host.calls()[0]?.includes("--github-repo example/project") === true, host.calls()[0]);
-  host.git("remote", "set-url", "origin", "https://example.org/a/b");
+  assert.equal(host.calls().length, 2);
+  for (const call of host.calls()) assert.ok(call.includes("--github-repo example/project "), call);
+});
+
+void test("orch worktrees refuses --adapter github on an origin outside GitHub", (t) => {
+  const host = fakeHost(t, answers([]));
+  host.git("remote", "add", "origin", "https://github.com.example.org/a/b");
   const other = orch(host, ["--adapter", "github"]);
   assert.equal(other.status, 2);
   assert.ok(other.stderr.includes("needs an origin on github.com"), other.stderr);
+  assert.deepEqual(host.calls(), []);
+  assert.equal(orch(host, [], { GH_HOST: "example.org" }).status, 0);
+  assert.equal(
+    host.calls().some((call) => call.includes("--github-repo")),
+    false,
+  );
+});
+
+void test("orch worktrees rejects GH_REPO and GH_HOST before invoking a GitHub adapter", (t) => {
+  const host = fakeHost(t, answers([]));
+  host.git("remote", "add", "origin", "https://github.com/example/project.git");
+  for (const key of ["GH_REPO", "GH_HOST"]) {
+    for (const args of [[], ["--adapter", "github"]]) {
+      const run = orch(host, args, { [key]: "override" });
+      assert.deepEqual([run.status, run.stdout], [2, ""], key);
+      assert.ok(run.stderr.includes("action: unset GH_REPO and GH_HOST, then rerun"), run.stderr);
+    }
+  }
+  assert.deepEqual(host.calls(), []);
 });
 
 void test("orch worktrees requires sessions from a file or the configured command", (t) => {

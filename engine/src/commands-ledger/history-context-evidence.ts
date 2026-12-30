@@ -28,14 +28,73 @@ export const COST_METRICS = [
   "output",
   "estimated USD",
 ] as const;
-const SELECTORS: Record<string, [number, string]> = {
-  "review-round": [1, "result:findings:1 result:regression:1 result:design-gap:1"],
-  escalate: [1, "cause:rework:1 cause:findings:1"],
-  complete: [3, "outcome:rework:1 outcome:stall:2"],
-  friction: [2, "failure_class:context-cap:2"],
-  "stalled-tick": [4, "classification:stalled:4"],
-  "board-nudge": [4, "reason:lag:4 reason:stale:4"],
+const EVENT_FIELDS: Record<string, readonly string[]> = {
+  "review-round": ["result"],
+  friction: ["category", "severity", "failure_class"],
+  escalate: ["cause"],
+  complete: ["outcome"],
+  "stalled-tick": ["classification"],
+  "board-nudge": ["reason"],
 };
+const DEFAULT_SIGNALS = (
+  "review-round.result.findings=rework review-round.result.regression=rework " +
+  "review-round.result.design-gap=rework escalate.cause.rework=rework " +
+  "escalate.cause.findings=rework complete.outcome.rework=rework complete.outcome.stall=stall " +
+  "friction.failure_class.context-cap=stall stalled-tick.classification.stalled=missed_notice " +
+  "board-nudge.reason.lag=missed_notice board-nudge.reason.stale=missed_notice"
+)
+  .split(" ")
+  .map((pair): [unknown, unknown] => {
+    const [selector = "", signal = ""] = pair.split("=");
+    return [selector, signal];
+  });
+const SIGNAL_VALUE = pythonRegex(String.raw`^[A-Za-z0-9_-]+\Z`);
+
+type Rule = { fields: [field: string, value: string][]; bit: number };
+type Selector = { configured: number; rules: Rule[] };
+export type Selectors = { byEvent: Map<string, Selector>; enabled: number };
+
+function selectorRule(selector: string, signal: unknown): [event: string, Rule] | undefined {
+  const [event = "", ...parts] = selector.split(".");
+  const at = SIGNAL_KEYS.findIndex((key) => key === signal);
+  const allowed = Object.hasOwn(EVENT_FIELDS, event) ? EVENT_FIELDS[event] : undefined;
+  if (at < 0 || allowed === undefined || parts.length === 0 || parts.length % 2 !== 0)
+    return undefined;
+  const fields: Rule["fields"] = [];
+  for (let i = 0; i < parts.length; i += 2) {
+    const [field = "", value = ""] = parts.slice(i, i + 2);
+    if (!allowed.includes(field) || !SIGNAL_VALUE.test(value)) return undefined;
+    fields.push([field, value]);
+  }
+  return [event, { fields, bit: 1 << at }];
+}
+
+/** Python calls `split` on each key before it can judge the entries after it. */
+function ruleOf(key: unknown, signal: unknown): [event: string, Rule] | undefined {
+  if (typeof key !== "string") return deferNow("quality preferences need Python");
+  return selectorRule(key, signal);
+}
+
+/** `history.quality_signals`; anything but a valid mapping reads as the default one. */
+export function qualitySelectors(preferred: unknown): Selectors {
+  const own: [unknown, unknown][] =
+    preferred instanceof Map ? [...(preferred as Map<unknown, unknown>)] : [];
+  const valid =
+    preferred instanceof Map && own.every(([key, signal]) => ruleOf(key, signal) !== undefined);
+  const selectors: Selectors = { byEvent: new Map(), enabled: 0 };
+  const entries: [unknown, unknown][] = valid ? own : DEFAULT_SIGNALS;
+  for (const [key, signal] of entries) {
+    const found = ruleOf(key, signal);
+    if (found === undefined) continue;
+    const [event, rule] = found;
+    const selector = selectors.byEvent.get(event) ?? { configured: 0, rules: [] };
+    selector.configured |= rule.bit;
+    selector.rules.push(rule);
+    selectors.byEvent.set(event, selector);
+    selectors.enabled |= rule.bit;
+  }
+  return selectors;
+}
 
 type Row = Record<string, unknown>;
 const idOf = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : null);
@@ -100,6 +159,7 @@ const numericStamp = (stamp: number): number => stamp;
 
 export type UsageRow = {
   model: unknown;
+  source: unknown;
   window: number | undefined;
   tokens: number | undefined;
   estimated: boolean;
@@ -131,6 +191,7 @@ function projectUsage(
     RUN_ID.test(row.tier_thread);
   return {
     model: row.model,
+    source: row.source,
     window: metric(obj(usage.context_window).value),
     tokens: metric(ctx.value),
     estimated: ctx.provenance === "estimated",
@@ -153,21 +214,21 @@ function projectUsage(
 }
 
 function qualityEvent(
+  selectors: Selectors,
   event: string | null,
   row: Row,
   ref: string | null,
   aliases: Aliases,
   stampOf: typeof seconds,
 ): QEvent | undefined {
-  const group = event !== null && Object.hasOwn(SELECTORS, event) ? SELECTORS[event] : undefined;
+  const group = event === null ? undefined : selectors.byEvent.get(event);
   const stamp = group === undefined ? undefined : stampOf(row.ts);
   if (group === undefined || stamp === undefined) return undefined;
   let matches = 0;
-  for (const rule of group[1].split(" ")) {
-    const [field = "", value = "", bit = "0"] = rule.split(":");
-    if (row[field] === value) matches |= Number(bit);
-  }
-  return [stamp, idOf(row.thread_key), canonRepo(idOf(row.repo), aliases), ref, group[0], matches];
+  for (const { fields, bit } of group.rules)
+    if (fields.every(([field, value]) => row[field] === value)) matches |= bit;
+  const repo = canonRepo(idOf(row.repo), aliases);
+  return [stamp, idOf(row.thread_key), repo, ref, group.configured, matches];
 }
 
 function appendUsage(rows: UsageRow[], usage: UsageRow, last: number | undefined, oldest: number) {
@@ -188,26 +249,35 @@ function contextAliases(assets: YamlMap): Aliases {
   }
 }
 
+function trackItem(
+  refRepos: Evidence["refRepos"],
+  row: Row,
+  aliases: ReturnType<typeof contextAliases>,
+) {
+  const label =
+    typeof row.ref === "string" && pyStrip(row.ref) !== "" ? (cleanRef(row.ref) ?? "item") : null;
+  const repo = label === null ? null : canonRepo(row.repo, aliases);
+  if (label !== null && repo !== null) {
+    const prev = refRepos.get(label);
+    refRepos.set(label, prev === undefined || prev === repo ? repo : null);
+  }
+  return { label, ref: label ?? idOf(row.ref) };
+}
+
 export function readEvidence(
   folder: string,
   assets: YamlMap,
   wanted: string,
   last?: number,
   eventView = false,
+  selectors = qualitySelectors(undefined),
 ): Evidence {
   const aliases = contextAliases(assets);
   const found: Evidence = { rows: [], events: [], refRepos: new Map() };
   const stampOf = eventView ? eventSeconds : seconds;
   let oldest = 0;
   for (const [, row] of entriesOf(folder, undefined, true)) {
-    const label =
-      typeof row.ref === "string" && pyStrip(row.ref) !== "" ? (cleanRef(row.ref) ?? "item") : null;
-    const ref = label ?? idOf(row.ref);
-    const repo = label === null ? null : canonRepo(row.repo, aliases);
-    if (label !== null && repo !== null) {
-      const prev = found.refRepos.get(label);
-      found.refRepos.set(label, prev === undefined || prev === repo ? repo : null);
-    }
+    const { label, ref } = trackItem(found.refRepos, row, aliases);
     const event = idOf(row.event);
     if (event === "runtime-evidence") deferNow("runtime evidence needs Python");
     if (event === "usage") {
@@ -215,7 +285,7 @@ export function readEvidence(
       oldest = appendUsage(found.rows, projectUsage(row, ref, aliases, stampOf), last, oldest);
       continue;
     }
-    const q = qualityEvent(event, row, ref, aliases, stampOf);
+    const q = qualityEvent(selectors, event, row, ref, aliases, stampOf);
     if (q !== undefined) found.events.push(q);
   }
   if (oldest !== 0) found.rows = found.rows.slice(oldest).concat(found.rows.slice(0, oldest));

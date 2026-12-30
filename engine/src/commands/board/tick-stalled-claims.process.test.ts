@@ -412,21 +412,24 @@ await test("unwritable ledger warns like Python without deferring after writing 
   }
 });
 
+await test("stalled-claim rows with a rotation size of 2 GiB match Python", () => {
+  assertMatchesPython(
+    {
+      assets: USAGE_ON + "    rotate_bytes: 2147483648\n",
+      plans: { "p.md": planMd("owner-1", [{ id: "a-1", threads: "t-1" }]) },
+      threads: [stalled("t-1")],
+    },
+    ["--snapshot", "s.json", "--now", NOW],
+    "rotation size of 2 GiB",
+  );
+});
+
 await test("pre-write defers leave no state byte or lock file behind", () => {
   const cases: readonly [string, Parameters<typeof makeBox>[0], (box: Box) => void][] = [
     [
       "split layout",
       {
         assets: USAGE_ON + "    layout: split\n",
-        plans: { "p.md": planMd("owner-1", [{ id: "a-1", threads: "t-1" }]) },
-        threads: [stalled("t-1")],
-      },
-      () => {},
-    ],
-    [
-      "invalid rotate_bytes",
-      {
-        assets: USAGE_ON + "    rotate_bytes: 2147483648\n",
         plans: { "p.md": planMd("owner-1", [{ id: "a-1", threads: "t-1" }]) },
         threads: [stalled("t-1")],
       },

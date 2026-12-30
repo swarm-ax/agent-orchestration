@@ -19,7 +19,6 @@ import {
   type JsonObject,
   type Target,
 } from "../landing/entry.ts";
-import { nodeTargetReader } from "../landing/node-target.ts";
 import { VersionObservation } from "../landing/version-observation.ts";
 import {
   buildUpdatedRangeAction,
@@ -33,6 +32,7 @@ import {
 } from "./node-correction-authors.ts";
 import { recordFinalVerdict, validateCorrectionCycle } from "./node-correction-validate.ts";
 import * as rev from "./node-round-adapters.ts";
+import { reviewTargetReader } from "./round-target-reader.ts";
 
 export type { CorrectionContext };
 
@@ -213,13 +213,10 @@ export function createCorrectionPorts(ctx: CorrectionContext): CorrectionPorts {
   };
   let cachedTarget: Target | undefined = ctx.initialTarget?.gathered as Target | undefined;
   const getTarget = (): Target =>
-    (cachedTarget ??= nodeTargetReader(
-      { env: ctx.env, cwd: ctx.root, out: () => undefined },
-      ctx.root,
-      ctx.assets.map,
-      () => undefined,
-      () => new Set(),
-    ).gather(ctx.a, null));
+    (cachedTarget ??= reviewTargetReader(ctx.root, ctx.assets.map, ctx.env, () => undefined).gather(
+      ctx.a,
+      null,
+    ));
   const rangeImplementer = (ref: string, spend: Row, base: string, head: string): string =>
     rangeImplementerFor(ctx, git, ref, spend, base, head);
   const updatedRangeAction = (

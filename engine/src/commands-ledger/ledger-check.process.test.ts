@@ -138,6 +138,7 @@ const handled: [string, string[], Setup][] = [
   ["a repository named UNKNOWN", [], ledger(line({ event: "retro", repo: "UNKNOWN" }))],
   ["a repository named unknown", [], ledger(line({ event: "retro", repo: "unknown" }))],
   ["plans without snapshots", [], ledger(CLEAN, { "plans/p.md": "x" })],
+  ["rotation size of 2 GiB", [], ledger(CLEAN, prefs("rotate_bytes: 2147483648"))],
   ["under a custom rotation size", [], ledger(CLEAN, prefs("rotate_bytes: 1000"))],
   [
     "a provider limit without a diagnostic",
@@ -237,7 +238,6 @@ const deferred: [string, string[], Setup][] = [
   ["lone surrogate", [], ledger(CLEAN + '{"event":"retro","repo":"\\ud800"}\n')],
   ["huge integer", [], ledger(CLEAN + `{"event":"retro","repo":"a","n":${"9".repeat(4301)}}\n`)],
   ["provider warning", [], ledger(CLEAN, provider("tpm_limit: 0"))],
-  ["rotation size out of range", [], ledger(CLEAN, prefs("rotate_bytes: 2147483648"))],
   ["invalid UTF-8", [], ledger(Buffer.from([0x7b, 0xff, 0x7d, 0x0a]))],
   [
     "linked ledger",

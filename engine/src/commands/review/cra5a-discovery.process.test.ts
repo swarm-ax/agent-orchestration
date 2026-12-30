@@ -141,7 +141,7 @@ for (const [name, row, ref, reason] of [
     "github.com/acme/" + "a".repeat(50) + "#1",
     mixed,
   ],
-  ["ID24 escalate", { event: "escalate", ref: "feat/x" }, "feat/x", mixed],
+  ["ID24 escalate", { event: "escalate", ref: "feat/x" }, "feat/x", undefined],
 ] as const) {
   void test(name, (t) => {
     const { rows, compare } = setup(t);
@@ -192,7 +192,7 @@ for (const key of [
   void test("ID25 same label " + key, (t) => {
     const { rows, compare } = setup(t);
     rows({ ...review, [key]: "value" });
-    for (const mode of modes) compare(review.ref, mode, history);
+    for (const mode of modes) compare(review.ref, mode);
   });
 }
 for (const key of ["ref", "local_id", "claim", "item_id"]) {
@@ -204,7 +204,8 @@ for (const key of ["ref", "local_id", "claim", "item_id"]) {
         ? { ref: "café" }
         : { ref_identity: { ...local(review.ref), [key]: "café" } }),
     });
-    for (const mode of modes) compare(review.ref, mode, history);
+    for (const mode of modes)
+      compare(review.ref, mode, key === "ref" ? undefined : "local ref collision");
   });
 }
 

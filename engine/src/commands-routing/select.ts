@@ -227,6 +227,7 @@ function resolveSelectOffers(
     usageError(
       SELECT,
       "the following arguments are required: --available (or --override P:M@E --reason TEXT)",
+      request.argv,
     );
   const range = reviewRangeFlags(flags);
   const source = { capabilities: false };
@@ -300,8 +301,8 @@ export function runSelect(argv: readonly string[], host: RoutingEnv): RoutingRes
 function routeSelect(argv: readonly string[], host: RoutingEnv): RoutingResult {
   return guarded(() => {
     const last = argv.at(-1);
-    const wantsHelp = last === "--help" || last === "-h";
-    const parsed = parseSelectOptions(wantsHelp ? argv.slice(0, -1) : argv);
+    const wantsHelp = (last === "--help" || last === "-h") && !argv.includes("--");
+    const parsed = parseSelectOptions(argv, wantsHelp);
     const { flags, excluded, paths } = parsed;
     const help = wantsHelp ? helpText("select", [last], host.env) : undefined;
     if (help !== undefined) return { kind: "handled", exitCode: 0, stdout: help, stderr: "" };

@@ -85,6 +85,12 @@ const disjoint: Record<string, readonly Row[]> = {
     foreign,
     { ...foreign, repo: "yyy", event: "select", role: "implementer" },
   ],
+  "a foreign row with a ref shadow": [{ ...foreign, ref_shadow: [] }],
+  "a foreign row with an unknown field": [{ ...foreign, obligation_id: "o" }],
+  "a foreign review cap": [{ ...foreign, event: "review-cap" }],
+  "a foreign row with an external identity": [
+    { ...foreign, ref_identity: { ...identity("zzz"), external: "unverified" } },
+  ],
 };
 for (const [name, rows] of Object.entries(disjoint)) {
   for (const [mode, args] of Object.entries(modes)) {
@@ -115,15 +121,9 @@ const held: Record<string, { row: Row; assets?: string }> = {
   "an empty repo": { row: { ...foreign, repo: " " } },
   "commits of this checkout": { row: { ...foreign, base, head } },
   "one commit": { row: { ...foreign, head } },
-  "a ref shadow": { row: { ...foreign, ref_shadow: [] } },
-  "an unknown field": { row: { ...foreign, obligation_id: "o" } },
-  "a review cap": { row: { ...foreign, event: "review-cap" } },
   "a path-qualified repo": { row: { ...foreign, repo: "acme/widget" } },
   "a repo differing in case": { row: { ...foreign, repo: "Widget" } },
   "an identity of this project": { row: { ...foreign, ref_identity: identity("widget") } },
-  "an external identity": {
-    row: { ...foreign, ref_identity: { ...identity("zzz"), external: "unverified" } },
-  },
   "an alias of another name": { row: { ...foreign, repo: "Canon" }, assets: ALIAS_CANON },
   "an aliased old name in another case": {
     row: { ...foreign, repo: "WIDGET" },

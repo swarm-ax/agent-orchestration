@@ -39,7 +39,7 @@ test.afterEach(() => {
 await test("usage marks only the create retry and appends to an existing ledger without create", () => {
   const box = fixture();
   try {
-    assert.ok(box.append());
+    assert.equal(box.append().added, 1);
     assert.deepEqual(box.opens, [
       [false, false],
       [false, false],

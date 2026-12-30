@@ -1,12 +1,26 @@
 import type { PyJson } from "../commands/landing/forge/py-json.ts";
 import { isCommitSha } from "../commands/review/refs.ts";
+import { Deferral as CommandDeferral } from "../commands/shared/result.ts";
+import { pyRepr } from "../core/entry.ts";
+import { strip } from "../core/yaml.ts";
+import { closestMatch } from "../parity/difflib.ts";
 import { pythonRegex } from "../parity/regex.ts";
+import {
+  COMMAND_OPTIONS,
+  commandExample,
+  EXAMPLE_CHOICES,
+  EXAMPLE_SWITCHES,
+  pyStripAscii,
+  type CommandOptions,
+} from "./argv-options.ts";
+import { sanitizeRefArgs } from "./argv-ref.ts";
 import { deferNow, finish, handled } from "./types.ts";
 
-const digits = pythonRegex("^[0-9]+$");
-// Printable ASCII without user, query, fragment or an address in brackets.
-const bareUrl = pythonRegex(String.raw`^[!-~]*\Z`);
-const urlPart = pythonRegex(String.raw`[@?#\[\]]`);
+const pyInt = pythonRegex(String.raw`^[+-]?[0-9](?:_?[0-9])*\Z`);
+const negativeNumber = pythonRegex(String.raw`^-(?:[0-9]+|[0-9]*\.[0-9]+)\Z`);
+const nonAscii = pythonRegex(String.raw`[^\x00-\x7f]`);
+const REF_ERROR = "invalid --ref URL; supply a valid URL without credentials";
+const PARENT_USAGE = "usage: orch.py [-h] <command> ...";
 
 /** "coordination" is 0|1|2, "digits" an int. */
 type Choices = readonly string[] | "coordination" | "digits" | null;
@@ -17,7 +31,7 @@ export type Spec = {
   valued: Readonly<Record<string, Choices>>;
   switches: readonly string[];
   required: readonly string[];
-  /** Only exact options and valid values are admitted. Python owns all parse errors. */
+  /** Kept for caller compatibility; `usageError` formats argparse diagnostics directly. */
   strict?: true;
   /** In argparse declaration order, including competing spellings we leave to Python. */
   prefixes?: readonly string[];
@@ -25,93 +39,320 @@ export type Spec = {
 
 export type Flags = ReadonlyMap<string, string | true>;
 
-/** The argparse error exit: usage and message on stderr, status 2. */
-export function usageError(spec: Spec, message: string): never {
-  if (spec.strict === true) deferNow("flag needs argparse");
-  return finish(handled(2, [], `${spec.usage}\norch.py ${spec.command}: error: ${message}\n`));
+type ParseState = {
+  spec: Spec;
+  meta: CommandOptions | undefined;
+  argv: readonly string[];
+  original?: readonly string[] | undefined;
+  trailingHelp?: boolean | undefined;
+  advisory: string;
+  silent?: true;
+};
+
+class SilentParseError extends Error {}
+
+function failUsage(state: ParseState, message: string): never {
+  if (state.silent === true) throw new SilentParseError(message);
+  return finish(
+    handled(
+      2,
+      [],
+      `${state.advisory}${state.spec.usage}\norch.py ${state.spec.command}: error: ${message}\n`,
+    ),
+  );
 }
 
-const printable = pythonRegex("[!-~]");
-const plainWord = pythonRegex(String.raw`^[A-Za-z0-9_. -]*\Z`);
+/** The argparse error exit: usage and message on stderr, status 2. */
+export function usageError(spec: Spec, message: string, requiredArgv?: readonly string[]): never {
+  const details =
+    requiredArgv === undefined
+      ? ""
+      : unknownFlagDetails({ spec, meta: COMMAND_OPTIONS[spec.command], argv: requiredArgv });
+  return finish(
+    handled(2, [], `${spec.usage}\norch.py ${spec.command}: error: ${message}${details}\n`),
+  );
+}
 
-/** What argparse's `type` and `choices` make of one value. */
-function checkedValue(spec: Spec, name: string, value: string): string {
-  const choices = spec.valued[name] ?? null;
-  const integer = choices === "coordination" || choices === "digits";
-  // `int()` rejects more than 4300 digits, leading zeros included.
-  if (integer && (!digits.test(value) || value.length > 4300)) deferNow("integer text");
-  if (choices === "coordination") {
-    const shown = BigInt(value).toString();
-    if (!["0", "1", "2"].includes(shown))
-      usageError(spec, `argument ${name}: invalid choice: ${shown}; valid values: 0|1|2`);
+function isOptionToken(state: ParseState, value: string): boolean {
+  if (!value.startsWith("-") || value === "-" || negativeNumber.test(value)) return false;
+  if (value.startsWith("-h")) return true;
+  if (!value.includes(" ")) return true;
+  const cut = value.indexOf("=");
+  if (cut < 0) return false;
+  const name = value.slice(0, cut);
+  return state.meta?.ordered.some((flag) => flag.startsWith(name)) ?? false;
+}
+
+function optionName(state: ParseState, token: string, cut: number): string {
+  const name = cut < 0 ? token : token.slice(0, cut);
+  if (!name.startsWith("--") || (name === "--" && cut < 0)) return name;
+  const list = state.meta?.ordered ?? state.spec.prefixes;
+  if (!list) return name;
+  if (list.includes(name)) return name;
+  const matches = list.filter((flag) => flag.startsWith(name));
+  if (matches.length > 1)
+    failUsage(state, `ambiguous option: ${token} could match ${matches.join(", ")}`);
+  return matches[0] ?? name;
+}
+
+function correctChoiceArgv(
+  state: ParseState,
+  targetName: string,
+  badValue: string,
+  replacement: string,
+): string[] | undefined {
+  const args =
+    state.original === undefined
+      ? [...state.argv]
+      : sanitizeRefArgs(state.meta, state.original, () => usageError(state.spec, REF_ERROR)).argv;
+  for (let i = 0; i < args.length; i++) {
+    const token = args[i] ?? "";
+    if (token === "--") break;
+    const cut = token.indexOf("=");
+    const resolved = optionName(state, token, cut);
+    if (resolved !== targetName) {
+      if (cut < 0 && Object.hasOwn(state.spec.valued, resolved)) i += 1;
+      continue;
+    }
+    if (cut < 0 && i + 1 >= args.length) continue;
+    const raw = cut >= 0 ? token.slice(cut + 1) : (args[i + 1] ?? "");
+    if (raw !== badValue) {
+      if (cut < 0) i += 1;
+      continue;
+    }
+    if (cut >= 0) args[i] = `${token.slice(0, cut)}=${replacement}`;
+    else args[i + 1] = replacement;
+    return args;
+  }
+  return undefined;
+}
+
+function canParseExample(state: ParseState, args: readonly string[]): boolean {
+  try {
+    const found = runParse({ ...state, argv: args, trailingHelp: false, silent: true });
+    if (
+      state.spec.command === "select" &&
+      !found.has("--available") &&
+      !found.has("--override") &&
+      !found.has("--reason")
+    )
+      return false;
+    return true;
+  } catch (error) {
+    if (error instanceof SilentParseError || error instanceof CommandDeferral) return false;
+    throw error;
+  }
+}
+
+type FlagContext = Pick<ParseState, "spec" | "meta" | "argv">;
+
+function flagHints(state: FlagContext, tokens: readonly string[]): string {
+  const hints: string[] = [];
+  for (const token of tokens) {
+    const cut = token.indexOf("=");
+    const flag = cut < 0 ? token : token.slice(0, cut);
+    if (!flag.startsWith("--") || flag === "--") continue;
+    let hint: string;
+    if (state.spec.command === "select" && flag === "--tier") {
+      hint = "use --complexity/--risk to specify the selection tier";
+    } else {
+      const match = closestMatch(flag, state.meta?.visible ?? [], 0.8);
+      hint =
+        match !== undefined
+          ? `unknown flag ${pyRepr(flag)}; did you mean ${pyRepr(match)}?`
+          : `see ${commandExample(state.spec.command, ["--help"])} for supported flags`;
+    }
+    if (!hints.includes(hint)) hints.push(hint);
+  }
+  return hints.map((hint) => "\n" + hint).join("");
+}
+
+function parseIntegerValue(state: ParseState, name: string, value: string): string {
+  if (nonAscii.test(value)) deferNow("integer text");
+  const trimmed = pyStripAscii(value);
+  if (!pyInt.test(trimmed))
+    failUsage(state, `argument ${name}: invalid int value: ${pyRepr(value)}`);
+  const digits = trimmed.replaceAll("_", "");
+  const unsigned = digits.startsWith("+") || digits.startsWith("-") ? digits.slice(1) : digits;
+  if (unsigned.length > 4300)
+    failUsage(state, `argument ${name}: invalid int value: ${pyRepr(value)}`);
+  return BigInt(digits).toString();
+}
+
+function checkedValue(state: ParseState, name: string, value: string): string {
+  const choices =
+    state.spec.valued[name] ?? (state.silent === true ? (EXAMPLE_CHOICES[name] ?? null) : null);
+  if (choices === null) return value;
+  if (typeof choices === "string") {
+    const shown = parseIntegerValue(state, name, value);
+    if (choices === "coordination" && !["0", "1", "2"].includes(shown))
+      failUsage(state, `argument ${name}: invalid choice: ${shown}; valid values: 0|1|2`);
     return shown;
   }
-  if (Array.isArray(choices) && !choices.includes(value)) {
-    // The invalid choice is decisive even when Python would format it differently or offer a hint.
-    const shown = plainWord.test(value) ? `'${value}'` : JSON.stringify(value);
-    usageError(
-      spec,
-      `argument ${name}: invalid choice: ${shown}; valid values: ${choices.join("|")}`,
-    );
+  if (!choices.includes(value)) {
+    let message = `argument ${name}: invalid choice: ${pyRepr(value)}; valid values: ${choices.join("|")}`;
+    if (state.silent !== true) {
+      const replacement = closestMatch(value, choices, 0.6, true);
+      if (replacement !== undefined) {
+        message += `; did you mean ${pyRepr(replacement)}?`;
+        const corrected = correctChoiceArgv(state, name, value, replacement);
+        if (corrected !== undefined && canParseExample(state, corrected)) {
+          message += `\ncorrected example: ${commandExample(state.spec.command, corrected)}`;
+        }
+      }
+    }
+    failUsage(state, message);
   }
   return value;
 }
 
-function optionName(spec: Spec, token: string, cut: number): string {
-  const name = cut < 0 ? token : token.slice(0, cut);
-  if (spec.strict === true || !spec.prefixes || !name.startsWith("--") || name.length < 3)
-    return name;
-  const matches = spec.prefixes.filter((flag) => flag.startsWith(name));
-  if (matches.length > 1)
-    usageError(spec, `ambiguous option: ${token} could match ${matches.join(", ")}`);
-  return matches[0] ?? name;
+function flagValue(
+  state: ParseState,
+  name: string,
+  value: string | undefined,
+  attached: boolean,
+): string {
+  if (value === undefined || (!attached && isOptionToken(state, value)))
+    failUsage(state, `argument ${name}: expected one argument`);
+  if (state.meta?.paths.includes(name) === true && strip(value) === "") {
+    if (state.silent === true) throw new SilentParseError("empty path");
+    const help = commandExample(state.spec.command, ["--help"]);
+    return finish({
+      kind: "handled",
+      exitCode: 1,
+      stdout:
+        `error: ${name} requires a non-empty path\n` +
+        `error: 1 problem(s); action: supply a non-empty path to ${name}; see ${help}\n`,
+      stderr: state.advisory,
+    });
+  }
+  return checkedValue(state, name, value);
 }
 
-function flagValue(spec: Spec, name: string, value: string | undefined, attached: boolean): string {
-  const range = spec.command === "select" && (name === "--base" || name === "--head");
-  if (value === undefined || (range && !attached && value.startsWith("--") && !value.includes(" ")))
-    usageError(spec, `argument ${name}: expected one argument`);
-  if (value.startsWith("-") && !(range && (attached || value === "-")))
-    deferNow("flag value needs argparse");
-  if (name === "--repo-dir" && !printable.test(value)) deferNow("an empty path needs Python");
-  return checkedValue(spec, name, value);
+function unknownFlagDetails(state: FlagContext): string {
+  const unknown: string[] = [];
+  for (const token of state.argv) {
+    if (token === "--") break;
+    const cut = token.indexOf("=");
+    const flag = cut < 0 ? token : token.slice(0, cut);
+    if (!flag.startsWith("--")) continue;
+    const list = state.meta?.ordered ?? state.spec.prefixes ?? [];
+    if (list.includes(flag) || list.some((item) => item.startsWith(flag))) continue;
+    unknown.push(token);
+  }
+  return unknown.length === 0
+    ? ""
+    : `\nunrecognized arguments: ${unknown.join(" ")}${flagHints(state, unknown)}`;
+}
+
+function consumeExamplePaths(state: ParseState, at: number): number {
+  let end = at;
+  while (end + 1 < state.argv.length && !isOptionToken(state, state.argv[end + 1] ?? ""))
+    flagValue(state, "--paths", state.argv[++end], false);
+  if (end === at) throw new SilentParseError("missing paths");
+  return end;
+}
+
+function optionForm(
+  state: ParseState,
+  name: string,
+  token: string,
+): "switch" | "value" | "unwired" | "extra" {
+  if (name === "--help" || token.startsWith("-h")) {
+    if (state.silent === true) throw new SilentParseError("help");
+    return "unwired";
+  }
+  const registered = state.meta?.ordered.includes(name) === true;
+  const example = state.silent === true && registered;
+  if (state.spec.switches.includes(name) || (example && EXAMPLE_SWITCHES.includes(name)))
+    return "switch";
+  if (Object.hasOwn(state.spec.valued, name) || example) return "value";
+  return registered ? "unwired" : "extra";
+}
+
+function scanFlags(
+  state: ParseState,
+  append: ReadonlyMap<string, string[]> | undefined,
+): { found: Flags; extras: string[] } {
+  const found = new Map<string, string | true>();
+  const extras: string[] = [];
+  for (let at = 0; at < state.argv.length; at++) {
+    const token = state.argv[at] ?? "";
+    if (token === "--") {
+      extras.push(...state.argv.slice(at));
+      break;
+    }
+
+    const cut = token.indexOf("=");
+    const name = optionName(state, token, cut);
+    const form = optionForm(state, name, token);
+    if (form === "switch") {
+      if (cut >= 0) {
+        failUsage(
+          state,
+          `argument ${name}: ignored explicit argument ${pyRepr(token.slice(cut + 1))}`,
+        );
+      }
+      found.set(name, true);
+      continue;
+    }
+    if (form === "value") {
+      if (name === "--paths" && cut < 0) {
+        at = consumeExamplePaths(state, at);
+        continue;
+      }
+      const value = cut < 0 ? state.argv[++at] : token.slice(cut + 1);
+      const checked = flagValue(state, name, value, cut >= 0);
+      append?.get(name)?.push(checked);
+      found.set(name, checked);
+      continue;
+    }
+    if (form === "unwired") deferNow("flag needs argparse");
+    extras.push(token);
+  }
+  return { found, extras };
+}
+
+function runParse(state: ParseState, append?: ReadonlyMap<string, string[]>): Flags {
+  const { found, extras } = scanFlags(state, append);
+  const missing = state.spec.required.filter((name) => !found.has(name));
+  if (missing.length > 0) {
+    failUsage(
+      state,
+      `the following arguments are required: ${missing.join(", ")}${unknownFlagDetails(state)}`,
+    );
+  }
+  if (extras.length > 0 && state.trailingHelp !== true) {
+    if (state.silent === true) throw new SilentParseError("unrecognized arguments");
+    return finish(
+      handled(
+        2,
+        [],
+        `${state.advisory}${PARENT_USAGE}\norch.py: error: unrecognized arguments: ${extras.join(" ")}${flagHints(state, extras)}\n`,
+      ),
+    );
+  }
+  return found;
 }
 
 export function parseFlags(
   spec: Spec,
   argv: readonly string[],
   append?: ReadonlyMap<string, string[]>,
+  select?: { original: readonly string[]; trailingHelp: boolean },
 ): Flags {
-  // Python prints an advisory before parsing when it strips credentials, a query or a fragment from
-  // a `--ref` URL. Plain select URLs need no such advisory.
-  const urls = argv.filter((token) => token.includes("://"));
-  if (
-    urls.some((token) => spec.command !== "select" || !bareUrl.test(token) || urlPart.test(token))
-  )
-    deferNow("a URL can draw an advisory");
-  const found = new Map<string, string | true>();
-  for (let at = 0; at < argv.length; at++) {
-    const token = argv[at] ?? "";
-    const cut = token.indexOf("=");
-    const name = optionName(spec, token, cut);
-    if (spec.switches.includes(name)) {
-      if (cut >= 0) {
-        const explicit = token.slice(cut + 1);
-        if (name !== "--final-review" || !plainWord.test(explicit)) deferNow("flag needs argparse");
-        usageError(spec, `argument ${name}: ignored explicit argument '${explicit}'`);
-      }
-      found.set(name, true);
-      continue;
-    }
-    if (!Object.hasOwn(spec.valued, name)) deferNow("flag needs argparse");
-    const value = cut < 0 ? argv[++at] : token.slice(cut + 1);
-    const checked = flagValue(spec, name, value, cut >= 0);
-    append?.get(name)?.push(checked);
-    found.set(name, checked);
-  }
-  const missing = spec.required.filter((name) => !found.has(name));
-  if (missing.length > 0)
-    usageError(spec, `the following arguments are required: ${missing.join(", ")}`);
+  const meta = COMMAND_OPTIONS[spec.command];
+  const sanitized = sanitizeRefArgs(meta, argv, () => usageError(spec, REF_ERROR));
+  const state: ParseState = {
+    spec,
+    meta,
+    argv: sanitized.argv,
+    original: select?.original,
+    trailingHelp: select?.trailingHelp,
+    advisory: sanitized.advisory,
+  };
+  const found = runParse(state, append);
+  if (state.advisory !== "") deferNow("a URL can draw an advisory");
   return found;
 }
 

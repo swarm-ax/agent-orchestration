@@ -131,19 +131,7 @@ void test("criss-cross history uses the single base chosen by Git", () => {
   );
 });
 
-void test("compatibility warnings and unreadable policy silently defer; invalid Skill-version runs", () => {
-  const unknown = makeRepo(
-    "unknown-key",
-    '# Orchestration policy\n\n- Board: {"unknown_option": 1}\n',
-  );
-  expectDefer(["--base", unknown.base], unknown.dir, "scope compatibility warning needs Python");
-
-  const outdated = makeRepo(
-    "outdated-skill",
-    "# Orchestration policy\n\n- Skill-version: >=999.0.0\n",
-  );
-  expectDefer(["--base", outdated.base], outdated.dir, "scope compatibility warning needs Python");
-
+void test("unreadable policy silently defers and invalid Skill-version runs", () => {
   const unreadable = makeRepo("unreadable-policy");
   mkdirSync(join(unreadable.dir, ".agents"), { recursive: true });
   symlinkSync(join(box, "does-not-exist"), join(unreadable.dir, ".agents/orchestration.md"));

@@ -6,6 +6,7 @@ import {
   fsyncSync,
   lstatSync,
   openSync,
+  readFileSync,
   readSync,
   renameSync,
   unlinkSync,
@@ -13,9 +14,9 @@ import {
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
-import { pythonRegex } from "../../parity/regex.ts";
-import { markWrite, recordOutput } from "../../slice-router/wrote.ts";
-import { readBounded, textOf } from "../ops/files.ts";
+import { stringifyJsonAscii } from "../../core/json-ascii.ts";
+import { strip } from "../../core/yaml.ts";
+import { markWrite, recordOutput, syncMode } from "../../slice-router/wrote.ts";
 import { deferOnUnsafeLock, holdLockDb } from "../shared/lock-db.ts";
 import { Deferral, deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
@@ -30,12 +31,13 @@ import {
 } from "./host-dir.ts";
 import { nextArchive } from "./rotate-segment.ts";
 
+export { escapeJsonAscii, rowLine, stringifyJsonAscii } from "../../core/json-ascii.ts";
 export { needsCreateCheck, prepareLedgerDir, resolveLedgerDir };
 export { hasOddArchive, rolledUp } from "./rotate-segment.ts";
 
 /** `DECISION_BYTES` in orch_ledger.py: where an active ledger rotates unless the assets say else. */
 export const ROTATE_BYTES = 2 * 1024 * 1024;
-const ID = pythonRegex(String.raw`^[A-Za-z0-9._-]{1,128}\Z`);
+const HOST_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const WRITABLE = constants.R_OK | constants.W_OK;
 
 /** Open without following a link and never blocking; modes follow the umask as Python's `a+`. */
@@ -56,9 +58,18 @@ export class AppendFailed extends Error {}
 export type PreparedHostId = { readonly value: string | undefined; readonly ensure: () => string };
 
 function readHostValue(path: string): string | undefined {
-  const text = textOf(readBounded(path, 256), 256);
-  const value = text?.endsWith("\n") === true ? text.slice(0, -1) : text;
-  return value !== undefined && ID.test(value) ? value : undefined;
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    if (!fstatSync(fd).isFile()) return undefined;
+    const text = HOST_UTF8.decode(readFileSync(fd)).replaceAll("\r\n", "\n").replaceAll("\r", "\n");
+    const value = strip(text);
+    return value === "" ? undefined : value;
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) release(fd);
+  }
 }
 
 const readExistingHostId = (path: string): string =>
@@ -122,7 +133,7 @@ function ensureHostIdAt(path: string): string {
 /** Read an existing host id from `AO_HOST_ID` or disk without creating one or calling `flock`. */
 export function readExistingHostIdValue(env: Env): string {
   const forced = env.AO_HOST_ID ?? "";
-  if (forced !== "") return ID.test(forced) ? forced : deferNow("host id needs Python");
+  if (forced !== "") return forced;
   const path = hostIdPath(env);
   if (isAbsent(path)) return deferNow("host id needs Python");
   return readExistingHostId(path);
@@ -130,10 +141,7 @@ export function readExistingHostIdValue(env: Env): string {
 
 export function prepareHostId(env: Env): PreparedHostId {
   const forced = env.AO_HOST_ID ?? "";
-  if (forced !== "") {
-    if (!ID.test(forced)) return deferNow("host id needs Python");
-    return { value: forced, ensure: () => forced };
-  }
+  if (forced !== "") return { value: forced, ensure: () => forced };
   const path = hostIdPath(env);
   if (!isAbsent(path)) {
     const value = readExistingHostId(path);
@@ -143,13 +151,18 @@ export function prepareHostId(env: Env): PreparedHostId {
   return { value: undefined, ensure: () => ensureHostIdAt(path) };
 }
 
+/** Resolve a prepared row's ASCII marker without replacement-string substitutions. */
+export function replaceHostMarker(line: string, marker: string, host: string): string {
+  const field = `"host_id":${stringifyJsonAscii(host)}`;
+  return line.replaceAll(`"host_id":${stringifyJsonAscii(marker)}`, () => field);
+}
+
 export function hostLine(env: Env, makeLine: (host: string) => string): string | (() => string) {
   const host = prepareHostId(env);
   if (host.value !== undefined) return makeLine(host.value);
   const marker = crypto.randomUUID().replaceAll("-", "");
   const line = makeLine(marker);
-  const needle = `"host_id":"${marker}"`;
-  return () => line.replaceAll(needle, `"host_id":"${host.ensure()}"`);
+  return () => replaceHostMarker(line, marker, host.ensure());
 }
 
 function exists(path: string, appending = false): boolean {
@@ -268,17 +281,49 @@ function syncDirectory(folder: string): void {
   }
 }
 
+const dirSyncMarker = (real: string): string => real + ".dir-sync-pending";
+const hasDirSyncMarker = (real: string): boolean =>
+  lstatSync(dirSyncMarker(real), { throwIfNoEntry: false }) !== undefined;
+function clearDirSyncMarker(real: string): void {
+  try {
+    unlinkSync(dirSyncMarker(real));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+}
+function syncLedgerDir(real: string, durable: boolean): void {
+  try {
+    syncDirectory(dirname(real));
+  } catch (error) {
+    // Keyed durable barrier reports the failure after writing the completed receipt;
+    // leave an obligation marker so the next durable write also retries the dir sync.
+    if (syncMode() !== "all") throw error;
+    try {
+      const fd = openSync(
+        dirSyncMarker(real),
+        constants.O_CREAT | constants.O_WRONLY | constants.O_NOFOLLOW,
+        0o600,
+      );
+      closeSync(fd);
+    } catch {
+      throw error;
+    }
+    return;
+  }
+  if (durable) clearDirSyncMarker(real);
+}
+
 /**
  * `_rotate_locked`: the full ledger `fd` becomes the next numbered archive and an empty one takes its
  * name. The caller holds the writers' lock. A failure can defer internally, but the write guard
  * blocks fallback once the rename is attempted.
  */
-function rotate(real: string, fd: number): number {
+function rotate(real: string, fd: number, durable: boolean): number {
   const archive = nextArchive(real);
   fsyncSync(fd);
   markWrite(archive);
   renameSync(real, archive);
-  syncDirectory(dirname(real));
+  syncLedgerDir(real, durable);
   const next = openPlain(real);
   release(fd);
   return next;
@@ -290,8 +335,12 @@ function openLedger(real: string, durable: boolean, rotateAt: number): number {
   requireSingle(real);
   let fd = openPlain(real);
   try {
-    if (rotateAt > 0 && fstatSync(fd).size >= rotateAt) fd = rotate(real, fd);
-    if (fstatSync(fd).size === 0 && durable) syncDirectory(dirname(real));
+    if (rotateAt > 0 && fstatSync(fd).size >= rotateAt) fd = rotate(real, fd, durable);
+    if (durable) {
+      const marked = hasDirSyncMarker(real);
+      if (marked) markWrite(real);
+      if (fstatSync(fd).size === 0 || marked) syncLedgerDir(real, true);
+    }
     return fd;
   } catch (error) {
     closeSync(fd);
@@ -344,7 +393,7 @@ function resolveLine(lineOf: string | (() => string)): string {
 
 function syncAndRelease(fd: number, durable: boolean): void {
   try {
-    if (durable) fsyncSync(fd);
+    if (durable && syncMode() === "none") fsyncSync(fd);
   } catch (error) {
     throw new AppendFailed(`syncing the row failed: ${(error as Error).message}`);
   } finally {

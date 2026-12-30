@@ -397,7 +397,7 @@ Before installing, run the support check:
 <orch-native> hook stop --status
 ```
 
-It must exit `0` and print the 5 counter lines (`invocations: ...`). Exit `2`
+It must exit `0` and print the counter lines (`invocations: ...`). Exit `2`
 (from the launcher, Python, or an older native `orch` without `hook stop`)
 means `hook stop` is **not supported—do not install**.
 
@@ -462,8 +462,10 @@ quotes) as the `"command"` value below:
 
 - **Verify it ran:** `<orch-native> hook stop --status` prints integer counts
   (`invocations`, `fast_exits`, `snapshot_failures`, `continuations_emitted`)
-  and `last_invocation_at` (ISO timestamp or `none`) without calling the
-  snapshot command. Updates are best-effort and serialized with a lock file
+  and `last_invocation_at` (ISO timestamp or `none`), then `internal_errors` and
+  `last_error`, without calling the snapshot command. An unexpected exception
+  still answers `{}`; it adds one to `internal_errors` and stores only the error
+  class in `last_error` (never its message). A nonzero count is a defect to report. Updates are best-effort and serialized with a lock file
   (1 s retry, 5 s stale expiry); counts may miss invocations when a lock timeout
   occurs, the state directory is read-only/unwritable, or the lock path is
   non-regular (for example a directory, symlink, or FIFO).

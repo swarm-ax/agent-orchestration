@@ -60,7 +60,7 @@ export function surfaceGate(
     indexedLedger(scope) ?? (ask ? join(dirname(scope.assetsPath), "ledger.jsonl") : undefined);
   if (ledger === undefined) return { ask, notes: [] };
   utf8Io(scope.env);
-  const stamp = now === "" && scope.env.TZ !== process.env.TZ ? callerStamp(scope.env) : now;
+  const stamp = now === "" ? callerStamp(scope.env) : now;
   const preferences = prefs.get("preferences");
   const pref = gatePreference(
     preferences instanceof Map ? preferences : prefs,

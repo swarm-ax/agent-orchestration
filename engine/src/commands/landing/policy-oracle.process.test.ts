@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
+import { cleanRef } from "../../projection/clean-ref.ts";
 import { Defer } from "../review/report-text.ts";
 import {
   aliasRepo,
@@ -19,15 +20,13 @@ import {
   repoKey,
   usesLandingForge,
   validRepoName,
-} from "./entry.ts";
-import type {
-  ForgeRange,
-  Json,
-  JsonObject,
-  LandArgs,
-  LandingAdapter,
-  LandingStop,
-  PolicyFacts,
+  type ForgeRange,
+  type Json,
+  type JsonObject,
+  type LandArgs,
+  type LandingAdapter,
+  type LandingStop,
+  type PolicyFacts,
 } from "./entry.ts";
 import { PyOSError } from "./forge/errors.ts";
 
@@ -298,6 +297,7 @@ function factsFor(c: Cell, ns: LandArgs, calls: unknown[]): PolicyFacts {
           : { resolvedProject: c.bundle.resolved, labelConflict: c.bundle.conflict },
     },
     now: () => ({ ms: Date.parse(String(ns["now"])), offsetMinutes: 0 }),
+    checkoutRef: (ref) => cleanRef(ref) ?? "item",
     projectRepoName: () => {
       if (c.project === "<error>") return null;
       const name = c.project["Repo-name"];

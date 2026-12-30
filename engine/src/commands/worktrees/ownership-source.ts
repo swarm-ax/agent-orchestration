@@ -129,7 +129,8 @@ export function planPrefixes(config: AssetsLoad): StatePrefixes {
 
 /** A path git printed, without its delimiter only: a directory name may end in a space. */
 export function printedPath(stdout: Uint8Array): string {
-  const end = stdout[stdout.length - 1] === 0x0a ? stdout.length - 1 : stdout.length;
+  const end =
+    stdout.length > 0 && stdout[stdout.length - 1] === 0x0a ? stdout.length - 1 : stdout.length;
   return new TextDecoder("utf-8", { ignoreBOM: true }).decode(stdout.subarray(0, end));
 }
 
@@ -138,7 +139,7 @@ export function repository(dir: string): string {
   const git = (...args: string[]) => runGit(spawnTextExec, args, options);
   const result = git("rev-parse", "--path-format=absolute", "--git-common-dir");
   if (result.code !== 0) throw new Error("repository unavailable");
-  const common = realpathSync(printedPath(result.stdoutBytes));
+  const common = realpathSync(printedPath(result.stdoutBytes) || ".");
   const origin = git("config", "--get", "remote.origin.url");
   if (origin.code === 1 || origin.stdout.startsWith("file://")) return dirname(common);
   if (origin.code !== 0) throw new Error("origin unavailable");
@@ -150,4 +151,18 @@ export function repository(dir: string): string {
   if (match === null) return dirname(common);
   const [, host, scpHost, path] = match;
   return `${host ?? scpHost}/${path?.replace(pythonRegex(String.raw`(?:\.git)?/?\Z`), "")}`.toLowerCase();
+}
+
+const networkUrl = pythonRegex(String.raw`^(?:https?|ssh|git)://[^/]+/.+\Z`);
+const unsafeCharacter = pythonRegex(String.raw`[\s\x00-\x1f\x7f-\x9f\ufffd\\@?#]`);
+
+/** Only forward a single, unrevised network URL that is safe to include in argv. */
+export function trustedOrigin(root: string, env: NodeJS.ProcessEnv): string | undefined {
+  const options = { cwd: root, env, timeoutMs: 5_000 };
+  const raw = runGit(spawnTextExec, ["config", "--get-all", "remote.origin.url"], options);
+  if (raw.code !== 0 || !raw.stdout.endsWith("\n")) return undefined;
+  const url = raw.stdout.slice(0, -1);
+  if (unsafeCharacter.test(url) || !networkUrl.test(url) || !URL.canParse(url)) return undefined;
+  const effective = runGit(spawnTextExec, ["remote", "get-url", "--all", "origin"], options);
+  return effective.code === 0 && effective.stdout === raw.stdout ? url : undefined;
 }
