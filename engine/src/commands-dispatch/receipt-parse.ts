@@ -1,4 +1,4 @@
-import { lstatSync } from "node:fs";
+import { lstatSync, statSync } from "node:fs";
 
 import { skillVersion } from "../commands/ops/usage-store.ts";
 import { older, version } from "../commands/review/round-policy.ts";
@@ -14,6 +14,7 @@ export { isAscii, serviceTiers };
 const efforts = ["none", "low", "medium", "high", "xhigh", "max", "ultra"];
 const DATE_ONLY = pythonRegex(String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}\Z`);
 const ASCII_SPACE = pythonRegex(String.raw`\s`);
+const IANA_TZ = pythonRegex(String.raw`^[A-Za-z0-9_+.-]+(?:/[A-Za-z0-9_+.-]+)*\Z`);
 const ISO_STAMP = pythonRegex(
   String.raw`^(?:([0-9]{4})(-?)([0-9]{2})\2([0-9]{2})|([0-9]{4})(-?)W([0-9]{2})\6([1-7]))(?:[^0-9]([0-9]{2})(?:(:?)([0-9]{2})(?:\10([0-9]{2})(?:([.,])([0-9]*))?)?)?\s?(Z|([+-])([0-9]{2})(?:(:?)([0-9]{2})(?:\18([0-9]{2})(?:([.,])([0-9]*))?)?)?)?)?\Z`,
 );
@@ -101,17 +102,17 @@ export function receiptMicros(value: unknown): bigint | undefined {
   return parsed.micros;
 }
 
+function isValidZone(tz: string): boolean {
+  if (tz === "UTC" || tz === "Etc/UTC" || tz === "GMT") return true;
+  if (tz.startsWith("+") || tz.startsWith("-") || !IANA_TZ.test(tz)) return false;
+  if (tz.split("/").some((part) => part === "." || part === "..")) return false;
+  return statSync(`/usr/share/zoneinfo/${tz}`, { throwIfNoEntry: false })?.isFile() === true;
+}
+
 function currentOffsetMicros(env: DispatchEnv): bigint {
   if (env.env === undefined || env.env.TZ !== process.env.TZ) return deferNow("timestamp form");
   const tz = env.env.TZ;
-  if (tz !== undefined && tz !== "") {
-    if (tz.startsWith("+") || tz.startsWith("-")) return deferNow("timestamp form");
-    try {
-      new Intl.DateTimeFormat(undefined, { timeZone: tz });
-    } catch {
-      return deferNow("timestamp form");
-    }
-  }
+  if (tz !== undefined && tz !== "" && !isValidZone(tz)) return deferNow("timestamp form");
   return -BigInt(new Date().getTimezoneOffset()) * 60_000_000n;
 }
 

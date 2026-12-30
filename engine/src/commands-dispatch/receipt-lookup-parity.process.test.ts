@@ -206,6 +206,15 @@ const cases: Case[] = [
     oracleSays: "pass the worker turn ID in --observed or with --worker-run",
   },
   {
+    name: "--now naive with invalid TZ=Not/A_Zone defers cleanly",
+    tz: "Not/A_Zone",
+    now: "2026-03-02T12:00:00",
+    home: { "ledger.jsonl": lines(receipt({ ts: "2026-03-02T12:00:00Z" })) },
+    defers: true,
+    reason: "timestamp form",
+    oracleSays: "pass the worker turn ID in --observed or with --worker-run",
+  },
+  {
     name: "--now naive with IANA alias TZ=GMT0 works natively (24h30m expired)",
     tz: "GMT0",
     now: "2026-03-02T12:00:00",
