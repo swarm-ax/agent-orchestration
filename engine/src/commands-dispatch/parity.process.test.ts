@@ -242,9 +242,8 @@ const cases: Case[] = [
     files: { "docs/b.txt": partial },
   }),
   launch("check-brief home path", ["--check-brief", "~/b.txt"], { defers: true }),
-  launch("check-brief empty path", ["--check-brief", ""], { defers: true }),
+  launch("check-brief empty path", ["--check-brief", ""]),
   launch("check-brief with print-brief", ["--check-brief", "b.txt", "--print-brief"], {
-    defers: true,
     files: { "b.txt": complete },
   }),
   launch("check-brief with an execution flag", ["--check-brief", "b.txt", "--out", "o"], {
@@ -252,23 +251,24 @@ const cases: Case[] = [
     files: { "b.txt": complete },
   }),
   launch("check-brief bad role", ["--check-brief", "b.txt", "--brief-role", "boss"], {
-    defers: true,
     files: { "b.txt": complete },
   }),
-  launch(
-    "print-brief with one empty and one real option",
-    ["task.launch.yaml", "--print-brief", "--out", "", "--run-id", "r1"],
-    { defers: true },
-  ),
-  launch("empty execution flag without a spec", ["--out", ""], { defers: true }),
+  launch("print-brief with one empty and one real option", [
+    "task.launch.yaml",
+    "--print-brief",
+    "--out",
+    "",
+    "--run-id",
+    "r1",
+  ]),
+  launch("empty execution flag without a spec", ["--out", ""]),
   launch("spec alone", ["task.launch.yaml"]),
-  launch(
-    "print-brief with empty execution flags",
-    ["task.launch.yaml", "--print-brief", "--out", ""],
-    {
-      defers: true,
-    },
-  ),
+  launch("print-brief with empty execution flags", [
+    "task.launch.yaml",
+    "--print-brief",
+    "--out",
+    "",
+  ]),
   launch("print-brief with an absent spec", ["nowhere.yaml", "--print-brief"]),
   launch(
     "print-brief with harness, phase and role",
@@ -291,7 +291,7 @@ const cases: Case[] = [
   launch("print-brief with an unknown flag", ["a.yaml", "--print-brief", "--full"], {
     defers: true,
   }),
-  launch("two specs", ["a.launch.yaml", "b.launch.yaml"], { defers: true }),
+  launch("two specs", ["a.launch.yaml", "b.launch.yaml"]),
   launch("missing spec available", [
     "task.launch.yaml",
     "--available",
@@ -300,11 +300,11 @@ const cases: Case[] = [
   launch("missing spec harness", ["task.launch.yaml", "--harness", "codex"]),
   launch("missing spec brief to stderr", ["task.launch.yaml", "--print-brief", "--harness", "t3"]),
   launch("missing spec phase", ["task.launch.yaml", "--phase", "prepare"]),
-  launch("invalid phase", ["task.launch.yaml", "--phase", "bad"], { defers: true }),
+  launch("invalid phase", ["task.launch.yaml", "--phase", "bad"]),
   launch("invalid harness", ["task.launch.yaml", "--harness", "bad"], { defers: true }),
-  launch("missing value", ["task.launch.yaml", "--harness"], { defers: true }),
-  launch("missing phase value", ["task.launch.yaml", "--phase"], { defers: true }),
-  launch("missing available value", ["task.launch.yaml", "--available"], { defers: true }),
+  launch("missing value", ["task.launch.yaml", "--harness"]),
+  launch("missing phase value", ["task.launch.yaml", "--phase"]),
+  launch("missing available value", ["task.launch.yaml", "--available"]),
   launch("invalid available", ["task.launch.yaml", "--available", "bad"], { defers: true }),
   launch("directory spec", ["task.launch.yaml", "--phase", "prepare"], {
     files: { "task.launch.yaml/child": "" },
@@ -324,11 +324,11 @@ const cases: Case[] = [
     defers: true,
     home: { "catalog.local.yaml": "models: [bad]" },
   }),
-  launch("abbreviated flag", ["--check", "b.txt"], { defers: true }),
-  launch("repeated flag", ["--check-brief", "a", "--check-brief", "b"], { defers: true }),
-  launch("dash value", ["--check-brief", "-b.txt"], { defers: true }),
+  launch("abbreviated flag", ["--check", "b.txt"]),
+  launch("repeated flag", ["--check-brief", "a", "--check-brief", "b"]),
+  launch("dash value", ["--check-brief", "-b.txt"]),
   launch("double dash", ["--", "task.launch.yaml"]),
-  launch("help", ["--help"], { defers: true }),
+  launch("help", ["--help"]),
 ];
 
 for (const [name, files, extra] of printBriefSpecs)

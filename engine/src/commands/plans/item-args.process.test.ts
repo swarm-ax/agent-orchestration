@@ -81,14 +81,8 @@ const cases: Case[] = [
   on("a lone dash is a --ref value", ["p.md", "a", "--ref", "-", ...NOW]),
   on("a lone dash after --ref= is a value", ["p.md", "a", "--ref=-", ...NOW]),
   on("a lone dash as the ref of a new row", ["p.md", "New thing", "--new", "--ref", "-", ...NOW]),
-  on("a lone dash for another flag defers", ["p.md", "a", "--note", "-"], {
-    defers: true,
-    reason: "flag value needs argparse",
-  }),
-  on("a dash-led --ref value defers", ["p.md", "a", "--ref", "-x"], {
-    defers: true,
-    reason: "flag value needs argparse",
-  }),
+  on("a lone dash for another flag", ["p.md", "a", "--note", "-", ...NOW]),
+  on("a dash-led --ref value", ["p.md", "a", "--ref", "-x"]),
   // --- words past <plan> <id-or-title> ---
   on("a third positional is unrecognized", ["p.md", "a", "b", "--state", "done", ...NOW]),
   on("two extra positionals are listed in order", ["p.md", "a", "c", "b"]),
@@ -105,10 +99,7 @@ const cases: Case[] = [
     defers: true,
     reason: "argparse",
   }),
-  on("an extra after `add` may get a corrected example", ["p.md", "add", "Title"], {
-    defers: true,
-    reason: "argparse",
-  }),
+  on("an extra after `add` may get a corrected example", ["p.md", "add", "Title"]),
   on("a non-ASCII extra", ["p.md", "a", "é — x"]),
   on("a non-ASCII extra in a Latin-1 locale defers", ["p.md", "a", "é"], {
     env: { LC_ALL: "en_US.ISO-8859-1" },
@@ -133,7 +124,7 @@ const cases: Case[] = [
     defers: true,
     reason: "not UTF-8",
   }),
-  on("an extra beside an unknown flag", ["p.md", "a", "b", "--bogus"], { defers: true }),
+  on("an extra beside an unknown flag", ["p.md", "a", "b", "--bogus"]),
   on("an extra beside a URL ref", ["p.md", "a", "b", "--ref", "https://x.test/y"]),
   on("an extra beside a URL ref with credentials", [
     "p.md",
@@ -142,9 +133,7 @@ const cases: Case[] = [
     "--ref",
     "https://u:p@x.test/y",
   ]),
-  on("an extra beside a value that starts with a dash", ["p.md", "a", "b", "--note", "-x"], {
-    defers: true,
-  }),
+  on("an extra beside a value that starts with a dash", ["p.md", "a", "b", "--note", "-x"]),
   // --- a plan that does not exist ---
   on("a missing plan with --now", ["absent.md", "a", ...NOW], { files: {} }),
   on("a missing plan with a state change", ["absent", "a", "--state", "done", ...NOW], {
@@ -208,19 +197,23 @@ const cases: Case[] = [
     "t-1",
     ...NOW,
   ]),
-  on(
-    "--needs-owner and --no-needs-owner clash defers",
-    ["p.md", "a", "--needs-owner", "q", "--no-needs-owner", ...NOW],
-    {
-      defers: true,
-      reason: "exclusive flags clash",
-    },
-  ),
-  on(
-    "duplicate --ref defers so earlier credential advisories stay with Python",
-    ["p.md", "a", "--ref", "https://u:p@x.test/1", "--ref", "https://x.test/2", ...NOW],
-    { defers: true, reason: "repeated flag" },
-  ),
+  on("--needs-owner and --no-needs-owner clash", [
+    "p.md",
+    "a",
+    "--needs-owner",
+    "q",
+    "--no-needs-owner",
+    ...NOW,
+  ]),
+  on("duplicate --ref preserves earlier advisories", [
+    "p.md",
+    "a",
+    "--ref",
+    "https://u:p@x.test/1",
+    "--ref",
+    "https://x.test/2",
+    ...NOW,
+  ]),
 ];
 
 await runCases(cases);

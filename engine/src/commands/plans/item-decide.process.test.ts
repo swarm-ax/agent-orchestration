@@ -274,7 +274,7 @@ const cases: Case[] = [
   }),
   item("NUL byte in argv defers", ["p.md", "a", "--note", "x\x00y", ...NOW], { defers: true }),
   item("prototype key item is added as a title", ["p.md", "__proto__", "--note", "x", ...NOW]),
-  item("prototype key flag defers", ["p.md", "a", "--constructor", "x", ...NOW], { defers: true }),
+  item("prototype key flag", ["p.md", "a", "--constructor", "x", ...NOW]),
   item("naive --now defers", ["p.md", "a", "--note", "x", "--now", "2026-02-03T04:05:06"], {
     defers: true,
   }),
@@ -426,12 +426,11 @@ const cases: Case[] = [
     },
   ),
   decide(
-    "repeated --plans-dir with blank first value defers",
+    "repeated --plans-dir with blank first value",
     ["--plans-dir", "", "--plans-dir", "alt", "slug", "b", "go", ...NOW],
-    { defers: true, files: {} },
+    { files: {} },
   ),
-  decide("--plans-dir blank value defers", ["slug", "b", "go", "--plans-dir", "   ", ...NOW], {
-    defers: true,
+  decide("--plans-dir blank value", ["slug", "b", "go", "--plans-dir", "   ", ...NOW], {
     files: {},
   }),
   decide("--plans-dir traversal defers", ["slug", "b", "go", "--plans-dir", "../alt", ...NOW], {
@@ -442,15 +441,18 @@ const cases: Case[] = [
     defers: true,
     files: {},
   }),
-  decide(
-    "repeated --source with leading dash first defers",
-    ["p.md", "b", "go", "--source", "-bad", "--source", "t-1", ...NOW],
-    { defers: true },
-  ),
-  decide("--full with value defers", ["p.md", "b", "go", "--full=yes", ...NOW], { defers: true }),
-  decide("interleaved --full between positionals defers", ["p.md", "--full", "b", "go", ...NOW], {
-    defers: true,
-  }),
+  decide("repeated --source with leading dash first", [
+    "p.md",
+    "b",
+    "go",
+    "--source",
+    "-bad",
+    "--source",
+    "t-1",
+    ...NOW,
+  ]),
+  decide("--full with value", ["p.md", "b", "go", "--full=yes", ...NOW]),
+  decide("interleaved --full between positionals", ["p.md", "--full", "b", "go", ...NOW]),
   decide("--repo defers", ["p.md", "b", "go", "--repo", ".", ...NOW], { defers: true }),
   decide("--repo-dir defers", ["p.md", "b", "go", "--repo-dir", ".", ...NOW], { defers: true }),
   decide("--reuse defers", ["p.md", "b", "go", "--reuse", "k", ...NOW], { defers: true }),

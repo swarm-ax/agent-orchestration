@@ -2,7 +2,7 @@ import { runPlan } from "../../commands-plans/entry.ts";
 import { pyStrip } from "../../commands-plans/types.ts";
 import { opaqueArgument, pyPrintable, utf8Io } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { parseFlagsWith, type Spec } from "../shared/argv.ts";
+import { validateSyntax, parseFlagsWith, type Spec } from "../shared/argv.ts";
 import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
 import { cachedOpenRefs, checkEvidence, closeOptions, retireDispatches } from "./close-host.ts";
 import { quoted } from "./hold.ts";
@@ -174,6 +174,7 @@ export function runPlansClose(argv: readonly string[], env: PlansEnv): CommandRe
     const [, name, ...rest] = argv;
     if (name === undefined || name.startsWith("-") || !SAFE.test(name)) return runPlan(argv, env);
     utf8Io(env.env);
+    validateSyntax("plan", argv);
     const flags = parseFlagsWith(
       {
         token: (token) => opaqueArgument(token, env.env),

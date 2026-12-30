@@ -124,20 +124,18 @@ void test("handback repeated --query and --run-id use last value (parity with or
   );
 });
 
-void test("handback defers on invalid earlier repeated flag", (t) => {
-  const box = sandbox(t);
-  const cases = [
-    ["--ref", "item-1", "--query", "bogus", "--query", "summary"],
-    ["--ref", "item-1", "--receipt", "", "--receipt", "r.json", "--report", "missing.md"],
-  ];
-  for (const args of cases) {
-    const actual = runLedgerCommand("handback", args, box.paths);
-    assert.equal(
-      actual.status,
-      "defer",
-      `${args.join(" ")}: expected defer, got ${JSON.stringify(actual)}`,
-    );
-  }
+void test("handback validates earlier repeated flags", (t) => {
+  compareHandled(t, ["--ref", "item-1", "--query", "bogus", "--query", "summary"]);
+  compareHandled(t, [
+    "--ref",
+    "item-1",
+    "--receipt",
+    "",
+    "--receipt",
+    "r.json",
+    "--report",
+    "missing.md",
+  ]);
 });
 
 void test("handback blank --ref matches orch.py with and without --report", (t) => {
@@ -336,7 +334,7 @@ void test("handback still defers when flags alter resolution, ledger, or intake"
   }
 });
 
-void test("handback defers on blank earlier path flags (differential parity with orch.py)", (t) => {
+void test("handback matches blank earlier path flags (differential parity with orch.py)", (t) => {
   const box = sandbox(t, true);
   seedReceipt(box.home);
   const cases: { name: string; args: string[]; pyExit: number }[] = [
@@ -402,16 +400,21 @@ void test("handback defers on blank earlier path flags (differential parity with
   ];
   for (const tc of cases) {
     const actual = runLedgerCommand("handback", tc.args, box.paths);
-    assert.equal(
-      actual.status,
-      "defer",
-      `${tc.name}: expected defer, got ${JSON.stringify(actual)}`,
-    );
     const expected = spawnSync("python3", ["-I", ORCH, "handback", ...tc.args], {
       cwd: box.work,
       env: box.env,
       encoding: "utf8",
     });
+    assert.deepEqual(
+      actual,
+      {
+        status: "handled",
+        exitCode: expected.status,
+        stdout: expected.stdout,
+        stderr: expected.stderr,
+      },
+      tc.name,
+    );
     assert.equal(
       expected.status,
       tc.pyExit,

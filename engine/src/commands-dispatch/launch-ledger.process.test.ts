@@ -360,7 +360,7 @@ await test("the CLI answers launch --ledger with no Python", (t) => {
   assert.equal(existsSync(ctx.payload), true);
 });
 
-for (const path of ["~/l.jsonl", "../l.jsonl", "dir/", "dir/.", "dir/..", ""]) {
+for (const path of ["~/l.jsonl", "../l.jsonl", "dir/", "dir/.", "dir/.."]) {
   await test(`--ledger=${path} defers with zero writes`, (t) => {
     const ctx = box(t, HAND_SPEC);
     const res = runLaunch(["task.launch.yaml", `--ledger=${path}`], ctx);

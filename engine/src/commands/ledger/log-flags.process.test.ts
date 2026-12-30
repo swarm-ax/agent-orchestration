@@ -217,11 +217,9 @@ const pinned: Pinned[] = [
   ["a short rubric", attempt("--rubric", "size=1"), rx`the rubric is refused`],
   ["a tier that needs the catalog", attempt("--service-tier", "fast"), rx`fast provider`],
   ["an unknown tier", attempt("--service-tier", "slow"), rx`service tier`],
-  ["--selection", close({}, "--selection", "x"), rx`flag needs argparse`, picked],
   ["a component Python refuses", rub({ component: "Skill:X" }), rx`component`],
   ["a ledger path with ..", rub({ ledger: "../work/o.jsonl" }), rx`ledger path needs Python`],
   ["a ledger path with a slash", rub({ ledger: "o.jsonl/" }), rx`ledger path needs Python`],
-  ["help among other flags", rub({}, "--help"), rx`flag needs argparse`],
   ["a claim with --phase", finish("one", "--phase", "start"), rx`--phase with --claim`],
   ["a claim with --if-due", finish("one", "--if-due"), rx`--if-due with --claim`],
   ["deferred rows", finish("one", "--defer-rows", "1"), rx`flag needs argparse`],
@@ -234,59 +232,9 @@ const pinned: Pinned[] = [
   ],
   // repeated flags where an earlier occurrence must still be rejected/deferred
   [
-    "repeated --findings invalid then valid",
-    close({}, "--findings", "abc", "--findings", "1"),
-    rx`integer text`,
-    picked,
-  ],
-  [
-    "repeated --findings valid then invalid",
-    close({}, "--findings", "1", "--findings", "abc"),
-    rx`integer text`,
-    picked,
-  ],
-  [
-    "repeated --unflagged invalid then valid",
-    close({}, "--unflagged", "nope", "--unflagged", "0"),
-    rx`integer text`,
-    picked,
-  ],
-  [
-    "repeated --risk invalid then valid",
-    attempt("--risk", "extreme", "--risk", "low"),
-    rx`invalid choice`,
-  ],
-  [
-    "repeated --complexity invalid then valid",
-    attempt("--complexity", "huge", "--complexity", "standard"),
-    rx`invalid choice`,
-  ],
-  [
-    "repeated --outcome invalid then valid",
-    close({}, "--outcome", "bad", "--outcome", "ok"),
-    rx`invalid choice`,
-    picked,
-  ],
-  [
     "repeated --event retro then select",
     attempt("--event", "retro", "--event", "select"),
     rx`invalid choice`,
-  ],
-  [
-    "repeated --role invalid then valid",
-    attempt("--role", "boss", "--role", "reviewer"),
-    rx`invalid choice`,
-  ],
-  [
-    "repeated --surface invalid then valid",
-    attempt("--surface", "cli", "--surface", "subagent"),
-    rx`invalid choice`,
-  ],
-  [
-    "repeated --failure-class invalid then valid",
-    close({}, "--failure-class", "bad", "--failure-class", "infra"),
-    rx`invalid choice`,
-    picked,
   ],
   [
     "repeated --ref empty then valid",
@@ -314,11 +262,6 @@ const pinned: Pinned[] = [
     rx`blank path needs Python`,
   ],
   [
-    "repeated --issue with --unlinked",
-    rub({}, "--issue", "#1", "--issue", "#2", "--unlinked"),
-    rx`exclusive flags clash`,
-  ],
-  [
     "repeated --note control char then valid",
     rub({ note: "a\tb" }, "--note", "ok"),
     rx`flag value needs argparse`,
@@ -330,6 +273,44 @@ const pinned: Pinned[] = [
   ],
 ];
 
+cases.push(
+  c("--selection", [close({}, "--selection", "x")], picked),
+  c("help among other flags", [rub({}, "--help")]),
+  c(
+    "repeated --findings invalid then valid",
+    [close({}, "--findings", "abc", "--findings", "1")],
+    picked,
+  ),
+  c(
+    "repeated --findings valid then invalid",
+    [close({}, "--findings", "1", "--findings", "abc")],
+    picked,
+  ),
+  c(
+    "repeated --unflagged invalid then valid",
+    [close({}, "--unflagged", "nope", "--unflagged", "0")],
+    picked,
+  ),
+  c("repeated --risk invalid then valid", [attempt("--risk", "extreme", "--risk", "low")]),
+  c("repeated --complexity invalid then valid", [
+    attempt("--complexity", "huge", "--complexity", "standard"),
+  ]),
+  c(
+    "repeated --outcome invalid then valid",
+    [close({}, "--outcome", "bad", "--outcome", "ok")],
+    picked,
+  ),
+  c("repeated --role invalid then valid", [attempt("--role", "boss", "--role", "reviewer")]),
+  c("repeated --surface invalid then valid", [
+    attempt("--surface", "cli", "--surface", "subagent"),
+  ]),
+  c(
+    "repeated --failure-class invalid then valid",
+    [close({}, "--failure-class", "bad", "--failure-class", "infra")],
+    picked,
+  ),
+  c("repeated --issue with --unlinked", [rub({}, "--issue", "#1", "--issue", "#2", "--unlinked")]),
+);
 await runCases(cases);
 
 await test("friction takes an absolute --ledger", () => {

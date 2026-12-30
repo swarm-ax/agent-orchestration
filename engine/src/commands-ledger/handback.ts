@@ -118,7 +118,7 @@ function runReport(
 export function runHandback(argv: readonly string[], env: LedgerEnv): LedgerCommandResult {
   return guarded(() => {
     const { args, advisory } = safeArguments(argv);
-    const result = handbackCommand(handbackFlags(args, HANDBACK), env);
+    const result = guarded(() => handbackCommand(handbackFlags(args, HANDBACK), env));
     return result.status === "handled"
       ? {
           status: "handled",

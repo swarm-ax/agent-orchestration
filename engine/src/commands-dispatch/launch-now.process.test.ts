@@ -184,15 +184,6 @@ for (const [label, extra, expectedReason] of [
     ["--now=2026-11-26T12:00:00Z", "--now=bad"],
     "--now needs argparse",
   ],
-  ["missing --paths value", ["--paths"], "launch --paths needs a path"],
-  [
-    "--paths before flag",
-    ["--paths", "--now", "2026-11-26T12:00:00Z"],
-    "launch --paths needs a path",
-  ],
-  ["empty --paths=", ["--paths="], "flag value needs argparse"],
-  ["--repo flag (unsupported by Python launch)", ["--repo", "orchard"], "flag needs argparse"],
-  ["--repo=flag (unsupported by Python launch)", ["--repo=orchard"], "flag needs argparse"],
 ] as const) {
   await test(`defers cleanly with zero writes: ${label}`, (t) => {
     const ctx = box(t);
@@ -202,29 +193,25 @@ for (const [label, extra, expectedReason] of [
   });
 }
 
-for (const [label, args] of [
-  ["launch -- --paths task.launch.yaml", ["--", "--paths", "task.launch.yaml"]],
-  ["launch --paths a -- --paths b", ["--paths", "a", "--", "--paths", "b"]],
-] as const) {
-  await test(`R1: defers cleanly with zero writes: ${label}`, (t) => {
-    const ctx = box(t);
-    assert.deepEqual(runLaunch(args, ctx), {
-      status: "defer",
-      reason: "positional needs argparse",
-    });
-    assertNoWrites(ctx);
-  });
-}
-
 for (const args of [
+  ["task.launch.yaml", "--paths"],
+  ["task.launch.yaml", "--paths", "--now", "2026-11-26T12:00:00Z"],
+  ["task.launch.yaml", "--paths="],
   ["task.launch.yaml", "--repo", "orchard"],
   ["task.launch.yaml", "--repo=orchard"],
-] as const) {
-  await test(`Python rejects ${args.slice(1).join(" ")} on launch with exit 2`, (t) => {
+  ["task.launch.yaml", "--ledger="],
+  ["--", "--paths", "task.launch.yaml"],
+  ["--paths", "a", "--", "--paths", "b"],
+]) {
+  await test(`launch matches Python with zero writes: ${args.join(" ")}`, (t) => {
     const ctx = box(t);
     const py = runPy(ctx.cwd, ctx.env, args);
-    assert.equal(py.status, 2);
-    assert.ok(py.stderr.includes("unrecognized arguments: --repo"), py.stderr);
+    assert.deepEqual(runLaunch(args, ctx), {
+      status: "handled",
+      exitCode: py.status,
+      stdout: py.stdout,
+      stderr: py.stderr,
+    });
     assertNoWrites(ctx);
   });
 }

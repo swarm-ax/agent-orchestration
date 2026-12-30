@@ -83,13 +83,18 @@ await test("history comparison keeps the last value of repeated flags, as Python
   });
 });
 
-await test("history comparison defers a bad choice that a later repeat replaces", () => {
+await test("history comparison reports a bad choice that a later repeat replaces", () => {
   for (const [flag, value, good] of [
     ["--complexity", "small", "hard"],
     ["--risk", "urgent", "high"],
   ] as const) {
     const { python, engine } = both(["--compare", PAIR, "--now", NOW, flag, value, flag, good]);
-    assert.equal(engine.status, "defer");
+    assert.deepEqual(engine, {
+      status: "handled",
+      exitCode: python.status,
+      stdout: python.stdout,
+      stderr: python.stderr,
+    });
     assert.equal(python.status, 2);
     assert.equal(python.stdout, "");
     assert.ok(python.stderr.includes(`argument ${flag}: invalid choice: '${value}'`));

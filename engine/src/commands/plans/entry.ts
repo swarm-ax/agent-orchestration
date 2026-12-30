@@ -1,4 +1,6 @@
-import { helpText } from "../shared/help.ts";
+import { opaqueArgument, utf8Io } from "../../host/text.ts";
+import { validateSyntax } from "../shared/argv.ts";
+import { mayColourUsage, helpText } from "../shared/help.ts";
 import type { CommandResult } from "../shared/result.ts";
 import { guarded } from "../shared/result.ts";
 import { runPlansHold } from "./hold.ts";
@@ -24,6 +26,21 @@ export function runPlansItem(argv: readonly string[], env: PlansEnv): CommandRes
   const flags = argv.filter((token) => token.startsWith("-"));
   const help = helpText("item", flags, env.env);
   if (help !== undefined) return { status: "handled", exitCode: 0, stdout: help, stderr: "" };
+  return guarded(() => {
+    for (const arg of argv) opaqueArgument(arg, env.env);
+    if (!mayColourUsage(env.env)) {
+      utf8Io(env.env);
+      const parsed = validateSyntax("item", argv);
+      const result = runMode(parsed?.safe ?? argv, env);
+      return parsed?.advisory !== undefined && result.status === "handled"
+        ? { ...result, stderr: parsed.advisory + result.stderr }
+        : result;
+    }
+    return runMode(argv, env);
+  });
+}
+
+function runMode(argv: readonly string[], env: PlansEnv): CommandResult {
   const [name, plan, ...rest] = argv;
   const read =
     name === "ready"

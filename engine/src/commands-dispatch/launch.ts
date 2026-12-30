@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { briefStream } from "../brief.ts";
+import { guarded } from "../commands/shared/result.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { skillFile } from "../skill-dir.ts";
 import {
@@ -14,14 +15,7 @@ import {
 import { missingSpecFile } from "./launch-brief.ts";
 import { dispatchLaunch } from "./launch-dispatch.ts";
 import { plainPath, shellQuote } from "./pycompat.ts";
-import {
-  action,
-  deferNow,
-  type DispatchEnv,
-  type DispatchResult,
-  guarded,
-  handled,
-} from "./result.ts";
+import { action, deferNow, type DispatchEnv, type DispatchResult, handled } from "./result.ts";
 
 const roles = ["implementer", "reviewer", "orchestrator"];
 const missingSpec = "pass SPEC to launch or use launch --check-brief FILE";

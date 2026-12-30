@@ -38,7 +38,6 @@ const make = (
   paths: extra.paths ?? [],
   positionals: extra.positionals ?? [],
   onChoiceError: () => undefined,
-  deferCloseChoice: false,
 });
 
 const FULL_LOG_SPEC = make(
@@ -76,7 +75,7 @@ const FULL_FAILURE_SPEC = make(
   Object.fromEntries([["--role", ROLES]]),
   "--full --dry-run --long-running",
   {
-    required: w("--ref"),
+    required: w("message --ref"),
     aliases: { "--repo-dir": "--repo" },
     visible: w(
       "-h --help --full --assets --now --catalog --ref --known --repo --dry-run --ledger --provider --model --role --run-id --long-running --select",
@@ -115,7 +114,7 @@ export function usageBeforeConfig(
   cwd: string,
   assetsPath: string,
   read?: ReadBytes,
-  deferCloseChoice = false,
+  prefix: readonly string[] = [],
 ): CommandResult | undefined {
   if (!Object.hasOwn(SPECS, command)) return undefined;
   const cmd = command as keyof typeof SPECS;
@@ -126,11 +125,11 @@ export function usageBeforeConfig(
         cmd === "retro-check" && name === "--severity"
           ? `\n${severityGuidance(argv, env, cwd, assetsPath, read)}`
           : undefined,
-      deferCloseChoice,
+      prefix,
     };
-    const { help } = parseArgparse(spec, argv);
+    const { help, advisory } = parseArgparse(spec, argv);
     const text = help ? commandHelpWithSeverity(cmd, argv, env, cwd, assetsPath, read) : undefined;
-    return { status: "handled", exitCode: 0, stdout: text ?? "", stderr: "" };
+    return { status: "handled", exitCode: 0, stdout: text ?? "", stderr: advisory };
   });
   return result.status === "handled" && (result.exitCode !== 0 || result.stdout !== "")
     ? result
