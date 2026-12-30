@@ -1,5 +1,5 @@
 import { keyedCommands, keyedMutation, type KeyedRun } from "../rpc-idempotency.ts";
-import { gateCall, keyedGates } from "./keyed-gates.ts";
+import { gateCall, gateKey, keyedGates } from "./keyed-gates.ts";
 import { routeCommand, runtimeSettings } from "./router.ts";
 import type { Dispatch } from "./wire.ts";
 
@@ -29,7 +29,7 @@ export function takeKey(
  * A CLI mutation with `--idempotency-key`, run once behind the receipts and lock Python shares
  * (`orch_idempotency.py`). `undefined` when the form is not covered or its handler defers: nothing
  * was written, and the plain handler then names its own reason, which it does before any effect.
- * Without Python a gate that defers on a fresh key returns that defer, so it can become a hold.
+ * A handler that defers on a fresh key returns that defer, so its real reason is named or held.
  * Under `hybrid` Python keeps every keyed call: no shadow count has proven these forms (`stages.ts`).
  */
 export function runKeyed(
@@ -45,24 +45,20 @@ export function runKeyed(
   // An override, or an invalid one, keeps the command and its receipts Python's.
   const { runtime } = routeCommand(command, route);
   if (runtime !== "native" && runtime !== "node") return undefined;
-  const taken = takeKey(argv, isGate);
+  const caller = { cwd, env: route.env };
+  const taken = isGate ? gateKey(command, argv, caller) : takeKey(argv, false);
   if (taken === undefined) return undefined;
   const { key, rest } = taken;
-  const run: KeyedRun = (name, args, caller) =>
-    dispatch(name, args, { ...context, route: { ...route, env: caller.env } });
-  const caller = { cwd, env: route.env };
+  let deferred: ReturnType<Dispatch> | undefined;
+  const run: KeyedRun = (name, args, { env }) => {
+    const seen = dispatch(name, args, { ...context, route: { ...route, env } });
+    if (seen.status === "defer") deferred = seen;
+    return seen;
+  };
   const gate = isGate ? gateCall(command, rest, caller, run) : undefined;
   if (isGate && gate === undefined) return undefined;
-  // Without Python a gate's own defer answers a fresh key, before the store writes anything.
-  let deferred: ReturnType<Dispatch> | undefined;
-  const probe = route.allowPython === false ? gate?.probe : undefined;
-  const admit =
-    probe &&
-    (() => {
-      const seen = probe();
-      if (seen?.status === "defer") deferred = seen;
-      return deferred === undefined;
-    });
+  // A gate's own defer answers a fresh key before the store writes or locks anything (#3000).
+  const admit = gate && (() => gate.probe()?.status !== "defer");
   const reply = keyedMutation(command, rest, caller, key, run, gate && { ...gate, admit });
   if (reply === undefined) return deferred;
   if (!("result" in reply))

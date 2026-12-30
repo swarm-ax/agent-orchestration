@@ -73,7 +73,7 @@ export function newCiAdvisories(
       const fresh = [...fingerprints.keys()].filter((digest) => !seen.has(digest));
       const updated = [...seen, ...fresh].slice(-limit);
       if (!unchanged(updated, cached))
-        files.atomicText(path, `${pyDumps(updated.map((s): PyJson => s))}\n`);
+        files.atomicText(path, `${pyDumps(updated.map((s): PyJson => s))}\n`, true);
       return [...fingerprints]
         .filter(([digest]) => !seen.has(digest) || full)
         .map(([, message]) => message);

@@ -55,7 +55,8 @@ export const range = (head = fx.head): Record<string, unknown> => ({
   draft: false,
   merge_queue: true,
 });
-beforeEach(() => {
+/** The host as every test finds it: no ledger rows, receipts or forge calls. */
+export function fresh(): void {
   rmSync(state, { recursive: true, force: true });
   mkdirSync(state);
   writeFileSync(fx.assets, ASSETS);
@@ -63,7 +64,8 @@ beforeEach(() => {
   writeFileSync(live, JSON.stringify(range()));
   rmSync(calls, { force: true });
   git(fx.repo, ["checkout", "-q", "-B", "feat", fx.head]);
-});
+}
+beforeEach(fresh);
 
 export const env: Record<string, string> = {
   ...fx.env,

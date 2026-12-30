@@ -63,10 +63,10 @@ export function rpcMutation(
     !nodeRoute(command, argv, { ...env, AGENT_ORCHESTRATION_ASSETS: assets }, pipe)
   )
     return;
-  // A fresh forge call belongs to Python. For other fresh keys, check for a
-  // defer up to the first effect, before the store creates its lock directory.
+  // For a fresh key, check for a defer up to the first effect or forge read, before the store
+  // creates its lock directory.
   // Existing keys still go through conflict detection and revalidation.
   const { probe } = gate;
-  const admit = () => probe !== undefined && probe()?.status !== "defer";
+  const admit = () => probe()?.status !== "defer";
   return keyedMutation(command, argv, caller, key, undefined, { ...gate, admit });
 }

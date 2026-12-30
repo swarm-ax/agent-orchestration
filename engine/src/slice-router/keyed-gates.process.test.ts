@@ -26,7 +26,6 @@ import {
   pick,
   range,
   receipt,
-  receipts,
   REF,
   reviewer,
   round,
@@ -258,8 +257,6 @@ void test("land-check: a settled effect stands only for its recorded forge range
   const pr = join(state, "pr.json");
   assert.equal(call(true, [...adapted, "--write-receipt", pr]).status, 0);
   const args = keyed([...adapted, "--receipt", pr, "--operation", "queue"]);
-  assert.deepEqual(call(false, args), DEFERRED);
-  assert.deepEqual(receipts(), []);
   const first = call(true, args);
   assert.equal(first.status, 0, first.stdout);
   assert.ok(receipt().forge_range !== undefined);
@@ -279,7 +276,6 @@ void test("land-check: a settled effect stands only for its recorded forge range
 void test("land-check: an adapter preflight replays only over its approved range", () => {
   approve();
   const args = keyed([...adapted, "--write-receipt", join(state, "pr.json")]);
-  assert.deepEqual(call(false, args), DEFERRED);
   const first = call(true, args);
   assert.equal(first.status, 0, first.stdout);
   assert.deepEqual(call(false, args), first);

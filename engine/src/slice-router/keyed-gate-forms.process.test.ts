@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
 import { pythonRegex } from "../parity/regex.ts";
 import {
   adapted,
-  adapter,
   approve,
   both,
   bound,
@@ -17,7 +16,6 @@ import {
   FOUR,
   fx,
   keyed,
-  ledger,
   manual,
   OFFERS,
   pass,
@@ -37,6 +35,9 @@ void test("forms the engine cannot fingerprint or own write no receipt", () => {
     [pick, { AO_ENGINE: "hybrid" }],
     [pick, { AO_ENGINE: "python" }],
     [[...pick, "--role", "reviewer"]],
+    [[...pick, "--ui"]],
+    [[...pick, "--full"]],
+    [[...pick, "--fail-on-low"]],
   ];
   for (const [args, extra] of cases) {
     const reply = call(false, keyed(args), extra);
@@ -91,7 +92,7 @@ const withKeys = (args: readonly string[], ...keys: string[]) => [
   ...keys.flatMap((key) => ["--idempotency-key", key]),
 ];
 for (const [label, args] of Object.entries(FOUR))
-  void test(`${label}: a repeated --idempotency-key is Python's, which reads the last`, () => {
+  void test(`${label}: the last of several --idempotency-key flags is the key on both engines`, () => {
     approve();
     const first = call(true, withKeys(args, "k1"));
     assert.equal(first.status, 0, first.stdout + first.stderr);
@@ -101,13 +102,16 @@ for (const [label, args] of Object.entries(FOUR))
       withKeys([...args, "--idempotency-key=k1"], "k2"),
       [...withKeys(args, "k1"), "--idempotency-key=k2"],
     ];
-    const before = readFileSync(ledger, "utf8");
-    for (const form of forms) assert.deepEqual(call(false, form), DEFERRED, form.join(" "));
-    assert.deepEqual([receipts().length, readFileSync(ledger, "utf8")], [1, before]);
-    // The last key is new here, so Python runs the command again and does not call it a conflict.
-    assert.equal(call(true, forms[0] ?? []).status, 0);
+    // k2 is new, so the command runs again; Python finds the receipt under the same key.
+    const second = call(false, forms[0] ?? []);
+    assert.equal(second.status, 0, second.stdout + second.stderr);
     assert.equal(receipts().length, 2);
-    assert.deepEqual(call(true, forms[1] ?? []), first);
+    for (const [at, form] of forms.entries()) {
+      const expected = at === 1 ? first : second;
+      for (const python of [false, true])
+        assert.deepEqual(call(python, form), expected, form.join(" "));
+    }
+    assert.equal(receipts().length, 2);
   });
 
 void test("the key is not part of a gate's fingerprint", () => {
@@ -122,7 +126,6 @@ void test("the key is not part of a gate's fingerprint", () => {
 
 /** A boolean flag just before the key, for each gate. */
 const FLAGS: Record<string, readonly string[]> = {
-  "select --ui": [...pick, "--ui"],
   "dispatch-check --resumed": [...bound, "--resumed"],
   "review-round --self": ["review-round", "--ref", "beds", "--run-id", "pass-1", "--self"],
   "land-check --wait-checks": [...checked, "--wait-checks"],
@@ -135,18 +138,18 @@ const FLAGS: Record<string, readonly string[]> = {
   ],
 };
 for (const [label, args] of Object.entries(FLAGS))
-  void test(`${label} before the key neither hides a conflict nor skips the receipt`, () => {
-    assert.deepEqual(call(false, keyed(args)), DEFERRED);
-    assert.deepEqual([receipts(), written()], [[], 0]);
-    const stored = call(true, keyed(["review-round", "--ref", "beds"]));
-    assert.equal(stored.status, 1);
-    const conflict = call(true, keyed(args));
+  void test(`${label} before the key leaves one receipt, and a conflict in the same words`, () => {
+    approve();
+    const first = call(false, keyed(args));
+    assert.notDeepEqual(first, DEFERRED);
+    assert.equal(receipts().length, 1);
+    const leading = [args[0] ?? "", "--idempotency-key", "k", ...args.slice(1)];
+    for (const form of [keyed(args), leading])
+      for (const python of [true, false]) assert.deepEqual(call(python, form), first);
+    const conflict = call(true, keyed([...args, "--assets", fx.assets]));
     assert.equal(conflict.status, 1);
     assert.ok(conflict.stdout.startsWith("action: reuse the original command"), conflict.stdout);
-    assert.deepEqual(call(false, keyed(args)), DEFERRED);
-    // With the key first, Node reads the same receipt and gives Python's answer.
-    const leading = [args[0] ?? "", "--idempotency-key", "k", ...args.slice(1)];
-    assert.deepEqual(call(false, leading), conflict);
+    assert.deepEqual(call(false, keyed([...args, "--assets", fx.assets])), conflict);
   });
 
 void test("land-check --status over a queued pull cannot answer past a key conflict", () => {
@@ -155,31 +158,31 @@ void test("land-check --status over a queued pull cannot answer past a key confl
   assert.equal(call(true, [...adapted, "--write-receipt", pr]).status, 0);
   const queue = [...adapted, "--receipt", pr, "--operation", "queue"];
   assert.equal(call(true, keyed(queue)).status, 0);
-  const args = ["land-check", "--ref", REF, "--risk", "low", "--target", REF, "--adapter", adapter];
-  args.push("--receipt", pr, "--status");
-  const plain = call(false, args);
-  assert.equal(plain.status, 0, plain.stdout + plain.stderr);
-  assert.deepEqual(plain, call(true, args));
-  assert.deepEqual(call(false, keyed(args)), DEFERRED);
+  const args = [...adapted, "--receipt", pr, "--status"];
   const conflict = call(true, keyed(args));
   assert.equal(conflict.status, 1);
   assert.ok(conflict.stdout.startsWith("action: reuse the original command"), conflict.stdout);
+  assert.deepEqual(call(false, keyed(args)), conflict);
+  const plain = call(true, args);
+  assert.equal(plain.status, 0, plain.stdout + plain.stderr);
+  const fresh = keyed(args).with(-1, "k2");
+  assert.deepEqual(call(false, fresh), plain);
+  assert.deepEqual(call(true, fresh), plain);
 });
 
-void test("land-check answers --status and --queue-confirmation as before without a key", () => {
+void test("land-check answers --status and --queue-confirmation as before, but not an empty key", () => {
   for (const name of ["land-check --status", "land-check --queue-confirmation"]) {
-    const args = FLAGS[name] ?? [];
-    const plain = call(false, args);
+    const plain = call(false, FLAGS[name] ?? []);
     assert.notDeepEqual(plain, DEFERRED, name);
-    assert.deepEqual(plain, call(true, args), name);
+    assert.deepEqual(plain, call(true, FLAGS[name] ?? []), name);
     assert.equal(plain.stdout.includes("--idempotency-key"), false);
-    // An empty key is still a key, which Python refuses.
-    assert.deepEqual(call(false, [...args, "--idempotency-key="]), DEFERRED, name);
-    const leading = [args[0] ?? "", "--idempotency-key", "k", ...args.slice(1)];
-    if (args.includes("--status")) assert.deepEqual(call(false, leading), DEFERRED);
-    else assert.deepEqual(both(leading, false, written), call(true, leading));
-    rmSync(store, { recursive: true, force: true });
+    const args = [...(FLAGS[name] ?? []), "--idempotency-key="];
+    const refused = call(true, args);
+    assert.equal(refused.status, 1);
+    assert.ok(refused.stdout.startsWith("action: pass a 1"), refused.stdout);
+    assert.deepEqual(call(false, args), refused, name);
   }
+  assert.deepEqual(receipts(), []);
 });
 
 /** `review-round` with a boolean flag last, so an empty key follows a flag that takes no value. */
@@ -191,16 +194,15 @@ const EMPTY = {
   "--close-and-redesign": ["review-round", "--ref", "beds", "--cap", "--close-and-redesign"],
 };
 for (const [flag, args] of Object.entries(EMPTY))
-  void test(`review-round ${flag} before an empty key is Python's, which refuses the key`, () => {
+  void test(`review-round ${flag} before an empty key is refused in Python's words`, () => {
     for (const empty of [["--idempotency-key="], ["--idempotency-key", ""]]) {
-      assert.deepEqual(call(false, [...args, ...empty]), DEFERRED, empty.join(" "));
       const refused = call(true, [...args, ...empty]);
+      assert.deepEqual(call(false, [...args, ...empty]), refused, empty.join(" "));
       assert.equal(refused.status, 1);
       assert.match(
         refused.stdout,
         pythonRegex("^action: pass a 1.128 character --idempotency-key"),
       );
-      // After an option with a value Node reads the key itself, and refuses it in the same words.
       const leading = [args[0] ?? "", ...empty, ...args.slice(1)];
       assert.deepEqual(call(false, leading), refused);
     }

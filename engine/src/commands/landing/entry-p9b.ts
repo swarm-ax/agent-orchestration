@@ -1,5 +1,6 @@
 // Slice B7a P9b public entrypoint: real Node land-check compositor ports & CLI wiring (Part of #617).
 import { spawnUtf8Exec } from "../../core/entry.ts";
+import { recordForgeRange } from "../../slice-router/wrote.ts";
 import * as rh from "../review/node-round-helpers.ts";
 import { helpText } from "../shared/help.ts";
 import { parseLandCheck } from "../shared/namespace.ts";
@@ -152,6 +153,8 @@ export function landCheckNamespace(
     const reason = landArgs["_last_hold_reason"];
     return { rc, lastReason: typeof reason === "string" && reason !== "" ? reason : undefined };
   } finally {
+    // Python keeps this range on the landing's own namespace, not on the review's.
+    recordForgeRange(undefined);
     replay.close();
   }
 }
@@ -171,6 +174,8 @@ export function landCheckCmd(
   const home = opts.home ?? opts.env["HOME"];
   const p = parseLandCheck(lead ? argv : ["land-check", ...argv], { cwd: opts.cwd, home });
   if (p.status !== "ok") return p;
+  // argparse takes a prefix such as `--idempotency` for the key.
+  if ("idempotency_key" in p.namespace) return { status: "defer", reason: "--idempotency-key" };
   const lines: string[] = [];
   const co: NodeCompositorOptions = { lockMeter: observation?.meter };
   if (opts.closing) co.closing = opts.closing;

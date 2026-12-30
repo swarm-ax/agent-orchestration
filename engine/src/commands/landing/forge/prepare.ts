@@ -2,6 +2,7 @@
 // the approved range, the coordinates, the missing commits fetched, the receipt checked, the review
 // base and the supplied `--base`/`--head`. It updates the namespace record as Python updates `a`.
 import { shellQuote } from "../../../commands-dispatch/pycompat.ts";
+import { recordForgeRange } from "../../../slice-router/wrote.ts";
 import { Defer } from "../../review/report-text.ts";
 import { given, landCheckCommand, optStr } from "../command.ts";
 import { forgeRef } from "../forge-item.ts";
@@ -118,6 +119,7 @@ export function prepareRange(
   const observed = effectCoordinates(current);
   const read = early(a, input);
   a["_observed_range"] = observed;
+  recordForgeRange(observed);
   if (read.approved !== undefined && !sameItem(read.approved, observed))
     throw new PyValueError(`forge range changed since approval; run ${read.unapproved}`);
   const [base, head] = [field(current, "base"), field(current, "head")];

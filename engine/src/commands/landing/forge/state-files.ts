@@ -5,7 +5,7 @@ import * as fs from "node:fs";
 
 import { pyRepr } from "../../../core/policy-text.ts";
 import { readRegularFile } from "../../../regular-file.ts";
-import { markWrite } from "../../../slice-router/wrote.ts";
+import { markUnlink, markWrite } from "../../../slice-router/wrote.ts";
 import { Defer } from "../../review/report-text.ts";
 import { expandUser as sharedExpandUser, pyJoin, pyNormpath } from "../../shared/paths.ts";
 import { PyOSError } from "./errors.ts";
@@ -19,8 +19,9 @@ export { pyJoin, pyNormpath, sharedExpandUser };
 export interface StateFiles {
   /** `core._read_json`: `PyOSError`, or a `PyValueError` for bad UTF-8 or JSON. */
   readJson(path: string): PyJson;
-  /** `core._atomic_text(path, text, mode=0o600)`: a private temp file beside it, then a replace. */
-  atomicText(path: string, text: string): void;
+  /** `core._atomic_text(path, text, mode=0o600, transient=not kept)`: a private temp file beside it,
+   * then a replace. A keyed replay needs a `kept` file to be there still. */
+  atomicText(path: string, text: string, kept?: boolean): void;
   /** `os.unlink`. */
   unlink(path: string): void;
   /** `os.path.exists`: links followed, any error false. */
@@ -199,7 +200,7 @@ export function nodeStateFiles(cwd: string = process.cwd()): StateFiles {
   };
   return {
     readJson: (path) => pyJsonLoads(decode(fsCall(() => readRegularFile(at(path)), path))),
-    atomicText: (path, text) => {
+    atomicText: (path, text, kept = false) => {
       const temp = pyJoin(pySplit(abspath(path))[0], `.orch-${randomBytes(6).toString("hex")}`);
       const fd = fsCall(() => fs.openSync(temp, "wx", 0o600), temp);
       try {
@@ -209,14 +210,14 @@ export function nodeStateFiles(cwd: string = process.cwd()): StateFiles {
           fs.closeSync(fd);
         }
         fsCall(() => fs.chmodSync(temp, 0o600), temp);
-        markWrite(at(path));
+        markWrite(abspath(path), !kept);
         fsCall(() => fs.renameSync(temp, at(path)), temp, path);
       } finally {
         fs.rmSync(temp, { force: true });
       }
     },
     unlink: (path) => {
-      markWrite(at(path));
+      markUnlink(abspath(path));
       return fsCall(() => fs.unlinkSync(at(path)), path);
     },
     exists: (path) => fs.existsSync(at(path)),

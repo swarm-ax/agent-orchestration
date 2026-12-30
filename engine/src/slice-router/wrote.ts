@@ -48,7 +48,10 @@ export function withBeforeWrite<T>(hook: () => void, work: () => T, deferSync = 
 let wrote = false;
 let target = "";
 let created: string[] = [];
-let targets = new Set<string>();
+/** Each named write, and whether a later replay may find it gone. */
+let targets = new Map<string, boolean>();
+/** The forge range a landing read: `vars(a)["_observed_range"]`, which a keyed receipt keeps. */
+let forgeRange: unknown;
 
 const LEDGER_COMMANDS = new Set(["log", "select", "dispatch-check", "usage", "review-round"]);
 const CAT_COMMANDS = new Set(["item", "decide", "pause", "resume", "plan", "tick", "snapshot"]);
@@ -79,12 +82,24 @@ export function beforeEffects<T>(work: () => T): T | undefined {
   }
 }
 
-export function markWrite(path = ""): void {
+export function markWrite(path = "", transient = false): void {
   beforeWrite?.();
   wrote = true;
   if (path === "") return;
   target = path;
-  targets.add(path);
+  targets.set(path, transient);
+}
+
+/** A write that leaves no file behind, so a receipt does not name it. */
+export function markUnlink(path: string): void {
+  beforeWrite?.();
+  wrote = true;
+  target = path;
+}
+
+/** Called before a forge is asked to change: a keyed call reserves its key first. */
+export function markEffect(): void {
+  beforeWrite?.();
 }
 
 /** `markWrite` for an atomic `syscall`: one that throws changed nothing, so the mark is undone. */
@@ -112,14 +127,20 @@ export function recordOutput(path: string): void {
 }
 export const recordedOutputs = (): readonly string[] => created;
 
-/** Every named domain write in this guard. */
-export const writeTargets = (): string[] => [...targets];
+/** Every named domain write in this guard, and whether it is transient. */
+export const writeTargets = (): [string, boolean][] => [...targets];
+
+export function recordForgeRange(range: unknown): void {
+  forgeRange = range;
+}
+export const recordedForgeRange = (): unknown => forgeRange;
 
 export function resetWrite(): void {
   wrote = false;
   target = "";
   created = [];
-  targets = new Set();
+  targets = new Map();
+  forgeRange = undefined;
 }
 
 function quote(value: string): string {

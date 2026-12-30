@@ -4,6 +4,7 @@ import { preference, preferenceBoolean, spawnUtf8Exec } from "../../core/entry.t
 import type { Exec, ExecOutcome, ExecRequest } from "../../core/git-exec.ts";
 import type { YamlMap } from "../../core/yaml.ts";
 import { readRegularFile } from "../../regular-file.ts";
+import { markEffect, markLock } from "../../slice-router/wrote.ts";
 import { Defer } from "../review/report-text.ts";
 import type * as ld from "./entry.ts";
 import * as f from "./forge/entry.ts";
@@ -75,6 +76,8 @@ export function runWithGhRetry<T>(
   o: NodeGhOptions,
   work: (gh: f.GhContext, mark: () => void) => T,
 ): T {
+  // An admission probe stops here: it never asks a forge.
+  markLock();
   let [launched, mutated] = [false, false];
   const gh = nodeGhContext({
     ...o,
@@ -143,6 +146,8 @@ export const nodeForgeCall = (
           }
         : undefined,
     };
+    // A queue and a one-call landing write their marker first; an adapter's merge has none.
+    if (a["adapter"] !== "github" && op === "merge") markEffect();
     // Executable adapters expose pending and failed checks. Only GitHub has a rollup.
     return f.landingForgeCall(nodeForgePorts({ ...o }, gh), a, op, cur, w);
   });

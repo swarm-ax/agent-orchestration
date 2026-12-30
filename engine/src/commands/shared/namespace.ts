@@ -394,6 +394,7 @@ export function parseGate(
     return { status: "defer", reason: "--ref URL needs argparse" };
   }
   if (command === "land-check") return parseLandCheck(argv, env);
+  if (command === "scope") return parseScope(argv, env);
   const spec = command === "select" ? SELECT_SPEC : DISPATCH_CHECK_SPEC;
   return parseWith(spec, flagIndex(spec), argv, env);
 }

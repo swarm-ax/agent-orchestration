@@ -135,28 +135,30 @@ void test("caller assets and explicit assets can each veto a gate before receipt
   assert.equal(existsSync(store), false);
 });
 
-void test("explicit harness and a first forge call defer without a gate effect", async () => {
+void test("explicit harness and an unported forge call defer without a gate effect", async () => {
   const req = request("review-round", gates["review-round"]);
   const params = { ...req.params, harness: "t3" };
   assert.equal(await rpc({ ...req, params }), undefined);
   const adapter = join(fx.dir, "adapter");
   const called = join(state, "called");
   writeFileSync(adapter, "#!/bin/sh\ntouch '" + called + "'\nexit 1\n", { mode: 0o755 });
+  const forge = [...gates["land-check"], "--target", "github.com/org/demo#15"];
+  forge.push("--adapter", adapter);
   assert.equal(
-    await rpc(
-      request("land-check", [
-        ...gates["land-check"],
-        "--target",
-        "github.com/org/demo#15",
-        "--adapter",
-        adapter,
-      ]),
-    ),
+    await rpc(request("land-check", [...gates["land-check"], "--clear-followup", "fu-1"])),
     undefined,
   );
   assert.equal(existsSync(called), false);
   assert.equal(read(ledger), "");
   assert.equal(existsSync(store), false);
+  const first = await rpc(
+    request("land-check", [...forge, "--write-receipt", join(state, "pr.json")]),
+  );
+  const { result } = first as { result: { status: number; stdout: string } };
+  assert.equal(result.status, 3, result.stdout);
+  assert.ok(result.stdout.startsWith("action: hold landing; check the forge adapter's read"));
+  assert.ok(existsSync(called));
+  assert.ok(existsSync(store));
 });
 
 void test("RPC keeps gate argument boundaries and validates required groups before keys", async () => {
