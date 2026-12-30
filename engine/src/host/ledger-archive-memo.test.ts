@@ -104,7 +104,7 @@ for (const [name, load] of Object.entries(profiles)) {
       const off = { ...env, AO_LEDGER_CACHE: "0" };
       const unsaved = { ...first, saves: 0 };
       settledClock(() => assert.deepEqual(loaded(path, off), unsaved));
-      assert.deepEqual(loaded(path, env), unsaved);
+      assert.deepEqual(loaded(path, env), name === "select" ? first : unsaved);
     });
   });
 }

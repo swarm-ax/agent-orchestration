@@ -6,12 +6,20 @@ import { orchestratorPick, rankLadder } from "./ladder-rank.ts";
 import { ledgerLines } from "./ledger-lines.ts";
 import { GATE_RECORD_WARNING, recordSelection } from "./record-selection.ts";
 import { REASONS } from "./reviewer-rank.ts";
-import { loadSelfHost } from "./select-orchestrator-host.ts";
-import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
+import { loadSelfHost, saveArchiveCache, withArchiveMemo } from "./select-orchestrator-host.ts";
+import {
+  action,
+  deferNow,
+  handled,
+  isConflict,
+  type RoutingEnv,
+  type RoutingResult,
+} from "./types.ts";
 
 export const SELF_REF = pythonRegex(
   String.raw`^orchestrator-self-[A-Za-z0-9_.-]{0,45}[A-Za-z0-9_.]\Z`,
 );
+const ATTEMPTS = 3;
 const FLAGS = [
   "--available",
   "--exclude-provider",
@@ -29,13 +37,18 @@ function exclusionMask(excluded: ReadonlyMap<string, Set<string>>): Map<string, 
   return mask;
 }
 
+type SelfOffers = {
+  pairs: readonly string[];
+  inputs: SelectInputs;
+  harness: string;
+};
+
 /** The plain self-selection ladder, optionally recorded for dispatch-check. */
 export function selectOrchestratorRef(
   flags: Flags,
-  pairs: readonly string[],
-  inputs: SelectInputs,
+  initial: SelfOffers,
   env: RoutingEnv,
-  harness: string,
+  refresh: () => SelfOffers,
 ): RoutingResult {
   const ref = text(flags, "--ref");
   const coordination = text(flags, "--coordination");
@@ -47,12 +60,41 @@ export function selectOrchestratorRef(
     flags.has("--current") !== (current !== undefined) ||
     flags.has("--phase") !== (current !== undefined) ||
     coordination === "" ||
-    pairs.length === 0 ||
-    badPairs(pairs).length > 0 ||
     env.repoRoot === ""
   )
     return deferNow("--ref needs Python");
 
+  return withArchiveMemo(() => {
+    let offers = initial;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return attemptSelection({ ref, runId, coordination, current }, offers, env, attempt);
+      } catch (error) {
+        if (!isConflict(error) || attempt + 1 >= ATTEMPTS) throw error;
+      }
+      env.selectHooks?.onReload?.();
+      offers = refresh();
+    }
+  });
+}
+
+function attemptSelection(
+  {
+    ref,
+    runId,
+    coordination,
+    current,
+  }: {
+    ref: string;
+    runId: string | undefined;
+    coordination: string;
+    current: ReturnType<typeof parseRung>;
+  },
+  { inputs, pairs, harness }: SelfOffers,
+  env: RoutingEnv,
+  attempt: number,
+): RoutingResult {
+  if (pairs.length === 0 || badPairs(pairs).length > 0) deferNow("--ref needs Python");
   const host = loadSelfHost(ref, inputs, env, harness, runId !== undefined);
   const ladder = rankLadder(
     { coordination, risk: "", ignored: [], pairs, current },
@@ -67,8 +109,9 @@ export function selectOrchestratorRef(
     ladder.excluded.size > 0
       ? { ...basePick, quotaReasonMask: exclusionMask(ladder.excluded) }
       : basePick;
-  const recorded = recordSelection(call, host, pick, env);
+  const recorded = recordSelection(call, host, pick, env, { attempt, tip: host.tip });
   if (recorded.failed) return handled(1, [action(recorded.action)]);
+  saveArchiveCache(host.pending, env.env);
   return handled(0, [
     ...ladder.lines,
     ...notes,

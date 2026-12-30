@@ -336,8 +336,8 @@ for (const capped of [false, true])
             locks++;
           },
         };
-        assert.equal(unchanged(b, argv).kind, "defer");
-        assert.equal(locks, 0);
+        record(b);
+        assert.equal(locks, 1);
       }
     }, capped),
   );

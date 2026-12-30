@@ -124,6 +124,8 @@ function identityAction(
     return lead + planAction(argv, plan ?? "", at);
   if (TRANSFERS.has(reason))
     return `${lead}move preferences.review.repo_transfers to ${ALIASES} in the assets file, remove repo_transfers and repeat the command`;
+  // H4 needs the range and lineage projection. Its absence proves no identity conflict.
+  if (reason === "unnamed landing range evidence") return undefined;
   if (IDENTITY.has(reason) || reason.startsWith("unnamed landing "))
     return lead + identityEdge(argv, at);
   return undefined;
@@ -131,9 +133,9 @@ function identityAction(
 
 /** `dispatch`, holding on identity defers when Python is not allowed. */
 export function holdingIdentity(dispatch: Dispatch): Dispatch {
-  return (command, argv, ctx) => {
-    if (ctx.route.allowPython !== false) return dispatch(command, argv, ctx);
-    const { result, plan } = runWithoutPython(() => dispatch(command, argv, ctx));
+  return (command, argv, ctx, policyHarness) => {
+    if (ctx.route.allowPython !== false) return dispatch(command, argv, ctx, policyHarness);
+    const { result, plan } = runWithoutPython(() => dispatch(command, argv, ctx, policyHarness));
     const full = [command, ...argv];
     // A defer after a write stays one: the write guard reports it.
     if (result.status !== "defer" || writeGuard(full) !== undefined) return result;

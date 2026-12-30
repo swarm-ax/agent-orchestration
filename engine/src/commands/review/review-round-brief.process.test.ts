@@ -45,7 +45,7 @@ function assertBriefParity(f: ReturnType<typeof fixture>, args: string[], code: 
   });
   assert.equal(expected.status, code, expected.stderr);
   assert.deepEqual(tree(f.box), before);
-  assert.deepEqual(runReviewRoundCommand(args, f), {
+  assert.deepEqual(runReviewRoundCommand(args, { ...f, env: { ...f.env, AO_ALLOW_PYTHON: "0" } }), {
     status: "handled",
     exitCode: expected.status,
     stdout: expected.stdout,
@@ -108,21 +108,36 @@ void test("brief diagnoses missing heads and candidate bases without writing", (
   assertBriefParity(f, [...f.args, "--head", "", "--base", ""], 0);
 });
 
-void test("brief defers an unresolved base without writing anything", (t) => {
+void test("brief reports an unresolved base without writing anything", (t) => {
   const f = fixture(t);
-  const before = tree(f.box);
-  const args = [...f.args, "--base", "missing", "--head", f.head];
-  assert.equal(runReviewRoundCommand(args, f).status, "defer");
-  assert.deepEqual(tree(f.box), before);
+  assertBriefParity(f, [...f.args, "--base", "missing", "--head", f.head], 1);
 });
 
-void test("brief defers before consulting an untracked remote HEAD and leaves the host intact", (t) => {
+void test("brief consults an untracked remote HEAD and leaves the host intact", (t) => {
   const f = fixture(t);
   f.git("symbolic-ref", "--delete", "refs/remotes/origin/HEAD");
-  const before = tree(f.box);
-  assert.deepEqual(runReviewRoundCommand([...f.args, "--head", f.head], f), {
-    status: "defer",
-    reason: "target tip requires network or unported policy",
-  });
-  assert.deepEqual(tree(f.box), before);
+  f.git("remote", "set-url", "origin", join(f.box, "orchard.git"));
+  assertBriefParity(f, [...f.args, "--head", f.head], 0);
 });
+
+for (const field of [
+  'Review-options: {"max_rounds":"invalid"}',
+  "Skill-version: >=999.0.0",
+  "Skill-version: broken",
+]) {
+  void test("brief reads the target diagnostic for " + field, (t) => {
+    const f = fixture(t);
+    const policy = ".agents/orchestration.md";
+    writeFileSync(join(f.cwd, policy), "- " + field + "\n");
+    f.git("add", policy);
+    f.git("commit", "-qm", "target policy");
+    f.git("update-ref", "refs/remotes/origin/main", "HEAD");
+    f.git("commit", "--allow-empty", "-qm", "reviewed head");
+    writeFileSync(join(f.cwd, policy), "- Repo-name: orchard\n");
+    assertBriefParity(
+      f,
+      [...f.args, "--ledger", join(f.box, "missing", "ledger.jsonl")],
+      field.startsWith("Skill") ? 3 : 0,
+    );
+  });
+}

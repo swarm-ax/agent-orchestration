@@ -44,6 +44,22 @@ class RpcError extends Error {
 const frame = (id: Id, body: object): string => JSON.stringify({ jsonrpc: "2.0", id, ...body });
 const failure = (id: Id, error: RpcError): string =>
   frame(id, { error: { code: error.code, message: error.message, data: error.data } });
+const errorReply = (id: Id, error: RpcError): HandlerReply => ({
+  body: failure(id, error),
+  errorCode: error.code,
+});
+function requestFault(message: unknown, parseFailed: boolean): HandlerReply | undefined {
+  if (parseFailed) return errorReply(null, new RpcError(-32700, "Parse error"));
+  const id = record(message) ? message.id : undefined;
+  if (
+    !record(message) ||
+    message.jsonrpc !== "2.0" ||
+    typeof message.method !== "string" ||
+    (id !== undefined && typeof id !== "string" && typeof id !== "number")
+  )
+    return errorReply(null, new RpcError(-32600, "Invalid Request"));
+  return undefined;
+}
 
 function readGuideResource(uri: unknown): object {
   const topic =
@@ -72,9 +88,14 @@ export function envelopeVersion(params: unknown): string | undefined {
   return typeof version === "string" ? version : undefined;
 }
 
-export function createHandler(
+export interface HandlerReply {
+  body: string;
+  errorCode: number | undefined;
+}
+
+export function createParsedHandler(
   options: ServerOptions,
-): (line: string) => Promise<string | undefined> {
+): (message: unknown, parseFailed?: boolean) => Promise<HandlerReply | undefined> {
   const info = { name: "orch", version: options.version };
   const resources = options.subscribe === true ? { subscribe: true } : {};
   const capabilities = { tools: { listChanged: true }, resources };
@@ -124,22 +145,13 @@ export function createHandler(
     }
   }
 
-  return async (line) => {
-    let message: unknown;
-    try {
-      message = JSON.parse(line);
-    } catch {
-      return failure(null, new RpcError(-32700, "Parse error"));
-    }
-    const id = record(message) ? message.id : undefined;
-    if (
-      !record(message) ||
-      message.jsonrpc !== "2.0" ||
-      typeof message.method !== "string" ||
-      (id !== undefined && typeof id !== "string" && typeof id !== "number")
-    )
-      return failure(null, new RpcError(-32600, "Invalid Request"));
-    const { method, params } = message;
+  return async (message, parseFailed = false) => {
+    const bad = requestFault(message, parseFailed);
+    if (bad !== undefined) return bad;
+    const req = message as Record<string, unknown>;
+    const id = req.id as Id | undefined;
+    const method = req.method as string;
+    const params = req.params;
     const asked = envelopeVersion(params);
     const modern = asked !== undefined || method === "server/discover";
     try {
@@ -150,16 +162,32 @@ export function createHandler(
         });
       const result = await route(method, params);
       if (id === undefined) return undefined;
-      if (!modern) return frame(id, { result });
+      if (!modern) return { body: frame(id, { result }), errorCode: undefined };
       const cache = cacheable.has(method) ? { ttlMs: 0, cacheScope: "private" } : {};
       const stamped = { ...result, resultType: "complete", ...cache, _meta: { [serverKey]: info } };
-      return frame(id, { result: stamped });
+      return { body: frame(id, { result: stamped }), errorCode: undefined };
     } catch (error) {
       if (id === undefined) return undefined;
       const fault = error instanceof RpcError ? error : new RpcError(-32603, "Internal error");
       const missing = modern && fault.code === -32002;
-      return failure(id, missing ? new RpcError(-32602, fault.message, fault.data) : fault);
+      return errorReply(id, missing ? new RpcError(-32602, fault.message, fault.data) : fault);
     }
+  };
+}
+
+export function createHandler(
+  options: ServerOptions,
+): (line: string) => Promise<string | undefined> {
+  const handle = createParsedHandler(options);
+  return async (line) => {
+    let message: unknown;
+    let parseFailed = false;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      parseFailed = true;
+    }
+    return (await handle(message, parseFailed))?.body;
   };
 }
 

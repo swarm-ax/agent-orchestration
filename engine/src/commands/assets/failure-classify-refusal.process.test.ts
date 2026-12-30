@@ -487,7 +487,7 @@ print(json.dumps({
   assert.equal(existsSync(refusalsLockPath(badVerLedger)), false);
   const noHostHome = join(box.dir, "no-host-home");
   mkdirSync(join(noHostHome, ".local/state/agent-orchestration"), { recursive: true });
-  writeFileSync(join(noHostHome, ".local/state/agent-orchestration/host-id"), "bad host id\n");
+  writeFileSync(join(noHostHome, ".local/state/agent-orchestration/host-id"), "");
   const noHostLedger = join(noHostHome, "ledger.jsonl");
   assert.equal(
     handleRefusalFailure({

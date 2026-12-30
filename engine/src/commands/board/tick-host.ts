@@ -11,7 +11,7 @@ import { THREAD_ID_MAX, type Parsed } from "./args.ts";
 import { checkoutPolicy } from "./child-health.ts";
 import { boundChildHealth } from "./health.ts";
 import { absent, type BoardEnv } from "./sandbox.ts";
-import { checkCaller, type TickHost } from "./state.ts";
+import { checkCaller, SKILL_DIR_ENV, type TickHost } from "./state.ts";
 
 // The engine's launcher and router read these, git reads `GIT_EDITOR` only to edit, and the native
 // binary carries its build stamps (`AO_BUILD_*`) as variables; Python's tick reads none of them.
@@ -23,6 +23,7 @@ const LAUNCHER = new Set([
   "AO_ENGINE_SHADOW",
   "AO_NATIVE",
   "AO_PYTHON_CLI",
+  SKILL_DIR_ENV,
   "AO_BIN_CACHE_DIR",
   "AO_BIN_PATH",
   "AO_OFFLINE",

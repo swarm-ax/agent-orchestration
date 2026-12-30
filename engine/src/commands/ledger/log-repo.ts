@@ -19,7 +19,11 @@ import { deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
 import { derivedName, remoteRepo, type LookupAlias } from "./log-origin.ts";
 
-export type Where = { cwd: string; env: Readonly<Record<string, string | undefined>> };
+export type Where = {
+  cwd: string;
+  env: Readonly<Record<string, string | undefined>>;
+  keepGitEnv?: readonly string[];
+};
 export type LogCheckout = { root: Where; input: Where };
 
 const REPO = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z`);
@@ -34,8 +38,13 @@ function checkoutPath(raw: string): string {
 
 /** git with the caller's environment; a variable the engine would drop means Python must run it. */
 export function git(where: Where, argv: readonly string[]): GitResult {
-  if (hasDroppedGitStateEnv(where.env)) deferNow("GIT_* variables need Python");
-  return runGit(spawnTextExec, argv, { cwd: where.cwd, env: where.env });
+  const keepEnv = where.keepGitEnv;
+  if (hasDroppedGitStateEnv(where.env, keepEnv)) deferNow("GIT_* variables need Python");
+  return runGit(spawnTextExec, argv, {
+    cwd: where.cwd,
+    env: where.env,
+    ...(keepEnv === undefined ? {} : { keepEnv }),
+  });
 }
 
 export function toplevel(where: Where): string | undefined {

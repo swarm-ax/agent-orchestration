@@ -4,6 +4,8 @@ import { pythonRegex } from "../parity/regex.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import type { PaceOffer } from "./pace-order.ts";
 import { nextReset } from "./reviewer-pacing.ts";
+import type { ServiceTier } from "./select-fast-tier.ts";
+export type { RankServiceTier } from "./select-fast-tier.ts";
 import { deferNow } from "./types.ts";
 
 type Model = models.CatalogModel;
@@ -49,6 +51,7 @@ export type Context = {
   author?: Model | undefined;
   floor: number;
   paced: boolean;
+  unreadableOffer?: ((pool: YamlMap) => "groups" | "policy" | undefined) | undefined;
   taskFloor?: number;
   /** The orchestrator's `max_effort`; set only for its ladder, which also excludes coordinators. */
   ladderCap?: string;
@@ -69,6 +72,7 @@ export type Row = {
   surplus: number;
   emergency: boolean;
   effort: string;
+  serviceTier?: ServiceTier | undefined;
   /** Rated efforts the pool offers up to the cap, lowest effort first. */
   rated: [string, number][];
   key: number[];
@@ -159,8 +163,14 @@ export function quota(
   const { pool, status, expired } = models.providerState(context.assets, provider, context.now);
   if (expired) note(`previous exhaustion expired -> treating provider as ${status}`);
   const alone = models.modelPolicy(pool, mid, found, undefined, context.avoid);
-  if (pool.get("pay_per_use") === true || alone === "avoid")
-    return note("pay-per-use/avoid, skipped");
+  if (pool.get("pay_per_use") === true || alone === "avoid") {
+    const unreadable = context.unreadableOffer?.(pool);
+    return note(
+      unreadable
+        ? `unreadable ${unreadable}; run check --assets <path> to repair`
+        : "pay-per-use/avoid, skipped",
+    );
+  }
   if (status === "exhausted") return note("provider exhausted");
   const group = models.modelGroup(pool, mid, found);
   if (group === undefined) return { pool, group: undefined, state: status };
@@ -373,7 +383,9 @@ export function dispatchRef(row: Row): string {
   const mid = harnessMid(row);
   const same = mid.toLowerCase().replaceAll(".", "-") === row.id.toLowerCase().replaceAll(".", "-");
   const catalogId = same ? "" : `, catalog_id=${row.id}`;
-  return `${candRef(row)} (service_tier=default${catalogId})`;
+  const factor = row.serviceTier?.multiplier;
+  const multiplier = factor === undefined ? "" : `, quota_multiplier=${factor}`;
+  return `${candRef(row)} (service_tier=${row.serviceTier?.name ?? "default"}${multiplier}${catalogId})`;
 }
 
 /** `rank_candidates`' first offer; a reserve pick can add pace advice, which stays Python's. */

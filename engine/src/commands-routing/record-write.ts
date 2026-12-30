@@ -35,8 +35,6 @@ export type Target = {
   invalidates?: TailInvalidates | undefined;
   hooks?: RoutingEnv["selectHooks"];
   attempt?: number | undefined;
-  /** Recheck the whole snapshot under the reviews lock before taking lower-level locks. */
-  wholeSnapshot?: true | undefined;
 };
 
 /** Acquires `.reviews.lock.sqlite` for a cap refusal when `--ref` and `--run-id` are set. */
@@ -73,7 +71,7 @@ export function append(
     writer(
       row,
       () => {
-        if (journal.verify(target.companion || invalidates === undefined ? {} : { invalidates }))
+        if (journal.verify(invalidates === undefined ? undefined : { invalidates }))
           return undefined;
         return state.hostVerified ? "the ledger changed meanwhile" : "the host changed meanwhile";
       },
@@ -86,7 +84,6 @@ export function append(
     const real = writableLedger(ledger);
     checkSelectLocks(real, run, target.gatesIndex);
     writer.check();
-    if (target.wholeSnapshot && !journal.verify()) conflictDefer("the host changed meanwhile");
     target.hooks?.beforeLock?.(target.attempt ?? 0);
     const done =
       run === undefined
@@ -94,9 +91,6 @@ export function append(
         : underReviewsLock(real, target.locks, () => {
             const start = target.hooks?.onLockMs === undefined ? 0 : globalThis.performance.now();
             try {
-              if (target.wholeSnapshot && !journal.verifySnapshot())
-                conflictDefer("the host changed meanwhile");
-              state.hostVerified = false;
               return lockAndWrite();
             } finally {
               target.hooks?.onLockMs?.(globalThis.performance.now() - start);

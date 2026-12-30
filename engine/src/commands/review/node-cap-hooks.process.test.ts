@@ -7,6 +7,7 @@ import { after, test } from "node:test";
 
 import { pythonRegex } from "../../parity/regex.ts";
 import { nodeCapHooks } from "./node-cap-hooks.ts";
+import { recordPatch } from "./patch.ts";
 import { Defer } from "./report-text.ts";
 
 const box = mkdtempSync(join(tmpdir(), "ao-node-cap-hooks-"));
@@ -123,4 +124,73 @@ void test("nodeCapHooks observe key order and VersionObservation compare", () =>
   assert.deepEqual(other, { source: "manual", supplied: repo.base });
   assert.deepEqual(Object.keys(other), ["source", "supplied"]);
   assert.deepEqual(hooks.patch.compare(prior, other), { kind: "patch-changed" });
+});
+
+void test("recordPatch matches Python with identical, changed, and unavailable versions", () => {
+  const { dir, base, textHead } = repo;
+  const missing = "f".repeat(40);
+  const row = { ref: "PR-1", run_id: "r1", dirty: false, base, head: textHead };
+  const prior = { run_id: "r0", base, head: textHead, patch_id: "prior-patch" };
+  const cases = [
+    { row, prior, options: {} },
+    { row: { ...row, head: base }, prior, options: {} },
+    { row: { ...row, head: missing }, prior, options: { round_counting: "review" } },
+    { row, prior: { ...prior, head: missing }, options: {} },
+    { row, prior: { ...prior, head: missing }, options: { round_counting: "review" } },
+  ];
+  const oracle = String.raw`
+import json, sys
+from types import SimpleNamespace
+sys.path.insert(0, "skills/agent-orchestration/scripts")
+import orch
+
+core = orch._review_outcome.args[0]
+cap = core._sibling_module("orch_review_cap")
+results = []
+for case in json.load(sys.stdin):
+    row = case["row"]
+    target = SimpleNamespace(branch="main", tip=row["base"], remote="origin",
+                             head=row["head"], reviewable=True)
+    args = SimpleNamespace(_review_target=target, _coordinates=SimpleNamespace(base=row["base"]))
+    try:
+        cap.record_patch(core, sys.argv[1], row, [case["prior"]], args, lambda *_: "retry",
+                         ordinary=True, options=case["options"])
+        results.append({"kind": "patched", "row": row})
+    except ValueError as error:
+        results.append({"kind": "invalid", "message": str(error)})
+print(json.dumps(results))
+`;
+  const expected: unknown = JSON.parse(
+    execFileSync("python3", ["-B", "-c", oracle, dir], {
+      cwd: new URL("../../../../", import.meta.url),
+      env: gitEnv,
+      encoding: "utf8",
+      input: JSON.stringify(cases),
+    }),
+  );
+  const actual = cases.map(({ row: current, prior: historical, options }) => {
+    const { patch } = makeHooks(dir, base, current.head);
+    const result = recordPatch(current, [historical], true, options, patch);
+    return result.kind === "patched"
+      ? { kind: result.kind, row: { ...current, ...result.fields } }
+      : result;
+  });
+  assert.deepEqual(actual, expected);
+});
+
+void test("comparison requires a successful current version observation", () => {
+  const { dir, base, textHead } = repo;
+  const { patch } = makeHooks(dir, base, textHead);
+  const row = { ref: "PR-1", run_id: "r1", base, head: textHead };
+  const prior = { ...row, run_id: "r0" };
+  const observed = patch.observe(row, prior);
+  assert.ok(!("missing" in observed));
+  assert.ok("missing" in patch.observe({ ...row, head: "f".repeat(40) }, prior));
+  assert.throws(
+    () => patch.compare(prior, observed),
+    (error: unknown) =>
+      error instanceof Error &&
+      !(error instanceof Defer) &&
+      error.message === "patch comparison requires a successful observation",
+  );
 });

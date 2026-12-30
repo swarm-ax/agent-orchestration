@@ -14,7 +14,7 @@ import {
   type EscalationHost,
   type Step,
 } from "./escalate-step.ts";
-import { catalogSkip, EFFORTS, quota, ratedEfforts, type Row } from "./rank.ts";
+import { catalogSkip, EFFORTS, quota, ratedEfforts, type Context, type Row } from "./rank.ts";
 import { deferNow } from "./types.ts";
 import type { RoutingEnv } from "./types.ts";
 
@@ -35,6 +35,27 @@ function selectModel(
   return undefined;
 }
 
+function currentEfforts(host: EscalationHost, call: Escalation, route: Current, context: Context) {
+  const { resolve, emergency } = context;
+  const {
+    model,
+    rung: { provider, model: mid },
+  } = route;
+  const pool = host.view.poolId(provider);
+  if (pool !== provider) deferNow("escalation model route needs Python");
+  const available = quota(context, `${provider}:${mid}`, model, () => undefined);
+  // A suffix resolved by the catalog only names an eligible offer on a declared pool.
+  const offered = resolve(mid, false, true)[0] !== undefined || (available?.pool.size ?? 0) > 0;
+  const rated =
+    available &&
+    offered &&
+    catalogSkip(model, false) === undefined &&
+    reviewStage(host, call, model) !== undefined
+      ? ratedEfforts(model, models.instanceBlocked(available.pool, emergency, mid, model, resolve))
+      : [];
+  return { available, rated };
+}
+
 function workerStep(
   host: EscalationHost,
   call: Escalation,
@@ -48,13 +69,7 @@ function workerStep(
   const { provider, model: mid, effort } = rung;
   const score = rungScore(model, effort).value;
   const reviewer = call.role === "reviewer";
-  const available = quota(context, pair, model, () => undefined);
-  const rated =
-    available &&
-    catalogSkip(model, false) === undefined &&
-    reviewStage(host, call, model) !== undefined
-      ? ratedEfforts(model, models.instanceBlocked(available.pool, emergency, mid, model, resolve))
-      : [];
+  const { available, rated } = currentEfforts(host, call, route, context);
   const start = EFFORTS.indexOf(effort) + 1;
   const higher = nextEffort(rated, start, floor, score);
   if (higher !== undefined) return stepTo(host, pair, model, higher);

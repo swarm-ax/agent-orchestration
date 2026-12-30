@@ -132,6 +132,8 @@ void test("after the merge the advice only reads git, and every failure is the i
   // A byte that is not UTF-8 fails Python's encode; a real U+FFFD is text.
   const raw = Uint8Array.from([0x78, 0xff, 0x0a]);
   assert.equal(say(raw, linked("x\ufffd")), INSPECT);
+  assert.equal(say(Uint8Array.of(0xc2), linked("x")), INSPECT);
+  assert.equal(say(Uint8Array.of(0xe2, 0x82), linked("x")), INSPECT);
   assert.equal(say("x\ufffd\n", linked("x\ufffd")), advise("'x\ufffd'"));
   const other = new TextEncoder().encode(linked("x"));
   const bad = Uint8Array.from([...other.slice(0, -2), 0xff, 0, 0]);

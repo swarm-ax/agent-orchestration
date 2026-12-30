@@ -60,7 +60,7 @@ void test("an exhausted split cannot eject a multi-pull preflight failure", asyn
   f.open(2);
   await f.plan(10);
   f.fail(failure());
-  assert.match(await f.finalize(10, results(red), { bisectDepth: 4 }), /BACKOFF/u);
+  assert.match(await f.finalize(10, results(red), { bisectDepth: 5 }), /BACKOFF/u);
   assert.deepEqual(f.labelled(), [1, 2]);
 });
 

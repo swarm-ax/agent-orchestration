@@ -482,3 +482,112 @@ await compare(
     ),
   ],
 );
+
+const measureEnv = { AO_ALLOW_PYTHON: "0", AO_OFFLINE: "1" };
+const measureNow = ["--now", "2026-11-20T21:00:00Z"];
+const claudeOffer = "claudeAgent:claude-opus-5-5";
+const tierAssets = (provider: string, approval = "") =>
+  `preferences:\n  ledger: {usage_enabled: true}\n${approval}providers:\n${provider}\n`;
+const grantRoles = ["implementer", "reviewer", "orchestrator"];
+const flagsFor = (role: string) => [
+  "--role",
+  role,
+  ...(role === "reviewer" ? ["--implementer", "codex:gpt-6.2-sol"] : []),
+  ...(role === "orchestrator" ? ["--coordination", "0"] : []),
+];
+
+await compare(
+  [
+    ...[
+      "groups: 5",
+      "groups: [5]",
+      "groups: {a: 1}",
+      "groups: [{name: g, models: 5}]",
+      "groups: [{name: g, models: [5]}]",
+      "policy: []",
+      "policy: {a: 1}",
+      "policy: null",
+      "groups: [{name: g, models: [{id: gpt-6.2-sol}], policy: avoid}]",
+      "groups: [null]",
+      "groups: [[{name: g, models: [gpt-6.2-sol], policy: avoid}]]",
+    ].flatMap((field) =>
+      ["implementer", "reviewer"].map((role) => ({
+        ...row(
+          `unreadable ${role} pool with ${field}`,
+          `unreadable ${field.split(":")[0]}`,
+          [...flagsFor(role), ...measureNow],
+          "example:gpt-6.2-sol",
+          `providers:\n  - id: example\n    ${field}\n`,
+        ),
+        env: measureEnv,
+      })),
+    ),
+    {
+      ...row(
+        "malformed pool alongside a healthy offer",
+        "dispatch codex/",
+        [],
+        "example:gpt-6.2-sol,codex:gpt-6-2-sol",
+        assets(pool("example", "groups: [5]"), pool("codex")),
+      ),
+      env: measureEnv,
+    },
+    ...grantRoles.flatMap((role) =>
+      (role === "orchestrator" ? [true] : [true, false]).map((allowed) => {
+        const grantRole = !allowed && role === "reviewer" ? "implementer" : role;
+        const risk = !allowed && role === "implementer" ? "high" : "low";
+        return {
+          ...row(
+            `conditional fast tier for ${role}, approved=${allowed}`,
+            `service_tier=${allowed ? "fast" : "default"}`,
+            [...flagsFor(role), ...measureNow],
+            claudeOffer,
+            tierAssets(
+              "  - {id: claudeAgent, service_tier: fast-when-approved}",
+              `  approved_fast: [{target: claudeAgent, when: {role: [${grantRole}], complexity: [standard], risk: [${risk}]}}]\n`,
+            ),
+          ),
+          env: measureEnv,
+        };
+      }),
+    ),
+    ...["complexity", "risk"].map((missing) => ({
+      name: `orchestrator fast approval with missing ${missing}`,
+      args: [
+        "--available",
+        claudeOffer,
+        ...flagsFor("orchestrator"),
+        ...measureNow,
+        ...(missing === "risk" ? ["--complexity", "standard"] : ["--risk", "low"]),
+      ],
+      assets: tierAssets(
+        "  - {id: claudeAgent, service_tier: fast-when-approved}",
+        "  approved_fast: [{target: claudeAgent, when: {complexity: [standard], risk: [low]}}]\n",
+      ),
+      python: `note: grant for claudeAgent skipped: ${missing} unknown`,
+      env: measureEnv,
+    })),
+    ...[
+      ["fast", "", "fast, quota_multiplier=2.5"],
+      ["fast-when-approved", "", "default"],
+      [
+        "fast-when-approved",
+        "  approved_fast: [{target: pool-a, until: 2026-11-20T21:00:00Z}]\n",
+        "default",
+      ],
+    ].map(([policy, approval, tier]) => ({
+      ...row(
+        `codex pool tier ${policy} with ${approval === "" ? "no approval" : approval}`,
+        `service_tier=${tier}`,
+        measureNow,
+        "pool-a:gpt-6-2-sol",
+        tierAssets(
+          `  - id: pool-a\n    service_tier: ${policy}\n    probe: {kind: codex}`,
+          approval,
+        ),
+      ),
+      env: measureEnv,
+    })),
+  ],
+  [],
+);

@@ -1,5 +1,6 @@
 import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
+import { isDict, type PyObject } from "../landing/forge/py-json.ts";
 import { isMap, truthy, type Row } from "./projection.ts";
 import { isAscii } from "./report-text.ts";
 
@@ -191,5 +192,53 @@ export function sharesDirectWitness(
         (raw.includes("://") &&
           (raw.includes("?") || raw.includes("#")) &&
           ref === scopeCleanSpelling(raw))))
+  );
+}
+
+// PR-N is a local label with an unverified external claim, unlike a bare number.
+export const localPr = pythonRegex(String.raw`^pr-[1-9][0-9]{0,31}\Z`, "i");
+
+export function ownLabel(row: PyObject, raw: string, numbered: boolean): boolean {
+  const id = row.get("ref_identity");
+  return (
+    isDict(id) &&
+    id.get("version") === 1 &&
+    id.get("kind") === "local" &&
+    id.get("local_id") === raw &&
+    (numbered ? id.size === 5 && id.get("external") === "unverified" : id.size === 4)
+  );
+}
+
+type Shadow = { prior: boolean; rounds: number; advisory: boolean; decision: boolean };
+type NumberedHistory = {
+  visit: (row: PyObject, repo: string | null) => void;
+  snapshot: () => Shadow;
+};
+
+// A repeated claim suppresses the advisory only. New rows still need ref_shadow.
+export function numberedHistory(ref: string): NumberedHistory {
+  const numbered = localPr.test(ref);
+  let prior = false;
+  let rounds = 0;
+  let advisory = false;
+  let decision = false;
+  function visit(row: PyObject, repo: string | null) {
+    if (!numbered) return;
+    prior = true;
+    if (row.get("event") === "review-cap") decision = true;
+    if (row.get("event") !== "review-round") return;
+    rounds++;
+    const id = row.get("ref_identity");
+    if (!isDict(id) || id.get("namespace") !== repo) advisory = true;
+  }
+  return { visit, snapshot: (): Shadow => ({ prior, rounds, advisory, decision }) };
+}
+
+export function sameShadow(a: Shadow, b: Shadow): boolean {
+  return (
+    a.prior === b.prior &&
+    a.rounds === b.rounds &&
+    a.advisory === b.advisory &&
+    a.decision === b.decision
   );
 }

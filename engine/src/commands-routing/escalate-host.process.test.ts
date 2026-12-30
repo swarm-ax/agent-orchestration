@@ -137,9 +137,9 @@ const cases: Case[] = [
     says: "no escalation (findings below threshold: 2 < 3)",
   },
   {
-    name: "two spellings of the same offer need Python",
+    name: "the exact current route wins over another spelling of the same model",
     flags: { "--available": "codex:gpt-6-2-sol,codex:gpt-6.2-sol" },
-    reason: "escalation model route",
+    says: "-> codex/gpt-6-2-sol @ high",
   },
   {
     name: "fast service tier needs Python",

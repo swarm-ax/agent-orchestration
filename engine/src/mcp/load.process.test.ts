@@ -22,17 +22,23 @@ import { remote, runtimePath, socketPath } from "../daemon-checkout.ts";
 //   ledger write must reach all 1,000 streams as a notification, so open sockets with no live
 //   subscription behind them cannot pass.
 // - Memory: the daemon's RssAnon increase from 1,000 listeners plus the measured calls, over the
-//   warmed-up baseline, must stay at or under 64 MB (every measured run, CI included, stayed at or
-//   under 46 MiB). The absolute 64 MB in #624 cannot be met by a Node daemon: Node, type
-//   stripping and JIT already take about 56 MB before any listener. The absolute figure belongs
-//   to the native build (W3-02); both values are printed.
+//   warmed-up baseline, must stay at or under 40 MiB. With default V8 flags, Node 26 can
+//   opportunistically double new_space from 32 MB to 64 MB during the 300-call burst and keep
+//   those pages committed in RssAnon even after a full mark-compact drops live heapUsed back to
+//   ~29-32 MB. The test caps the daemon's semi-space at 16 MB (2 x 16 = 32 MB total new_space)
+//   and lowers the budget to 40 MiB (cap + ~30 MB live heap + noise): normal capped runs stayed
+//   at ~15.8-26.6 MiB, leaving >= 13.4 MiB headroom, while a one-shot 30 MiB leak hits
+//   ~46.9-49.9 MiB and fails. The absolute 64 MB in #624 cannot be met by a Node daemon: Node,
+//   type stripping and JIT already take about 56 MB before any listener. The absolute figure
+//   belongs to the native build (W3-02); both values are printed.
 const listeners = 1000;
 const calls = 300;
 const window = 8;
 const localP95Ms = 2;
 const ciP95Ms = 20;
 const maxP95Ms = (process.env.CI ?? "") === "" ? localP95Ms : ciP95Ms;
-const maxRssAnonIncreaseMb = 64;
+const maxRssAnonIncreaseMb = 40;
+const maxSemiSpaceMb = 16;
 // The test process holds every stream plus a full burst of sockets, and the daemon as many.
 const minOpenFiles = 2500;
 // CI hosts are noisy: warm the route first, then measure several rounds and judge the best
@@ -287,7 +293,19 @@ await test("1,000 listen streams plus 300 calls stay within the p95 and RssAnon 
     streams.destroy();
     callers.destroy();
   });
-  const child = start("600", "0");
+  const previousNodeOptions = process.env.NODE_OPTIONS;
+  // Cap V8 young generation at 2 x 16 MB so burst-driven 32 -> 64 MB semi-space doubling does not
+  // inflate RssAnon with ~32 MB of idle arena that V8 retains even after a full mark-compact.
+  process.env.NODE_OPTIONS = [previousNodeOptions, `--max-semi-space-size=${maxSemiSpaceMb}`]
+    .filter((option): option is string => option !== undefined && option !== "")
+    .join(" ");
+  let child: ReturnType<typeof start>;
+  try {
+    child = start("600", "0");
+  } finally {
+    if (previousNodeOptions === undefined) delete process.env.NODE_OPTIONS;
+    else process.env.NODE_OPTIONS = previousNodeOptions;
+  }
   await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
   const data = JSON.parse(readFileSync(runtimePath(socketPath()), "utf8")) as Runtime;
   for (let round = 0; round < warmups; round++) await burst(data, callers);

@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 
-import { BRACKETS, hasBareCarriageReturn } from "../commands/ledger/reader.ts";
+import { BRACKETS, hasBareCarriageReturn, lineEnd } from "../commands/ledger/reader.ts";
 import { parseJson } from "../commands/selection/io.ts";
 import { strip as pyStrip } from "../core/yaml.ts";
 import type { Row } from "./ledger.ts";
@@ -294,7 +294,7 @@ function lineMayBeKept(
   for (let at = block.indexOf(EVENT_KEY, from); at >= 0 && at < to;) {
     let next = at + EVENT_KEY.length;
     while (next < to && GAP.has(block[next] ?? 0)) next++;
-    if (block[next] === 0x22) {
+    if (next < to && block[next] === 0x22) {
       const end = block.indexOf(0x22, next + 1);
       if (end > 0 && end < to && allNames.has(block.toString("latin1", next + 1, end))) return true;
     }
@@ -368,7 +368,7 @@ function scanArchiveLines(
       for (let from = 0; from < block.length;) {
         const nl = block.indexOf(0x0a, from);
         const to = nl < 0 ? block.length : nl;
-        onLine(block, from, block[to - 1] === 0x0d ? to - 1 : to);
+        onLine(block, from, lineEnd(block, from, to));
         from = to + 1;
       }
       buffer.copyWithin(0, cut, end);
@@ -405,10 +405,8 @@ export function loadArchiveSummary(
     if (!before.isFile()) throw new Error("ledger segment is not a plain file");
     const key = buildArchiveKey(fd, before);
     const nowNs = options.nowNs ?? defaultNowNs;
-    const cacheFile =
-      enabled && !isRacyNs(before.mtimeNs, before.ctimeNs, nowNs())
-        ? cachePathForArchive(archivePath, env)
-        : undefined;
+    const target = enabled ? cachePathForArchive(archivePath, env) : undefined;
+    const cacheFile = isRacyNs(before.mtimeNs, before.ctimeNs, nowNs()) ? undefined : target;
     const slot = memoSlot(cacheFile, version, key);
     const held = recall(summaryMemo, slot);
     if (held !== undefined) return { ...held, archivePath, hit: true };
@@ -432,9 +430,7 @@ export function loadArchiveSummary(
     options.afterRead?.();
     const after = fs.fstatSync(fd, { bigint: true });
     const stable =
-      enabled &&
-      cacheFile !== undefined &&
-      !isRacyNs(after.mtimeNs, after.ctimeNs, nowNs()) &&
+      target !== undefined &&
       !hasNegZero(summary.rows) &&
       !hasNegZero(summary.unranked) &&
       statStamp(before) === statStamp(after);
@@ -603,13 +599,14 @@ export function persistArchiveSummaries(
   env: Env = process.env,
   options: Pick<LoadOptions, "nowNs"> = {},
 ): number {
-  const dir = pending.length === 0 ? undefined : ensureCacheDir(env);
-  if (dir === undefined) return 0;
-  const now = (options.nowNs ?? defaultNowNs)();
+  const nowNs = options.nowNs ?? defaultNowNs;
+  let dir: string | undefined;
   let written = 0;
   for (const item of pending) {
     const { mtimeNs, ctimeNs } = item.summary.key;
-    if (isRacyNs(BigInt(mtimeNs), BigInt(ctimeNs), now)) continue;
+    if (isRacyNs(BigInt(mtimeNs), BigInt(ctimeNs), nowNs())) continue;
+    dir ??= ensureCacheDir(env);
+    if (dir === undefined) return written;
     const target = cachePathForArchive(item.archivePath, env);
     if (target !== undefined && writeOneSummary(dir, target, item.summary)) written++;
   }

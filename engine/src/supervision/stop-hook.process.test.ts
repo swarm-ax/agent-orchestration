@@ -4,7 +4,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
-  chmodSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -16,131 +15,19 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
-import test, { type TestContext } from "node:test";
+import test from "node:test";
 
-const NATIVE_ENTRY = join(import.meta.dirname, "..", "native.ts");
+import {
+  assetsYaml,
+  contractJson,
+  hookRunner,
+  makeEnv,
+  NATIVE_ENTRY,
+  OWN_PLAN_READY,
+  writeStubSnapshot,
+} from "./fixtures/stop-hook.ts";
 
-function assetsYaml(
-  plansDir: string,
-  snapshotCmd?: string[],
-  extra: string[] = [],
-  providerLines: string[] = ["  - id: claude-1", "    status: available"],
-): string {
-  return (
-    [
-      "preferences:",
-      "  tick:",
-      "    sources: local",
-      "  fleet:",
-      "    supervisor: 'on'",
-      `    supervisor_plans_dirs: [${JSON.stringify(plansDir)}]`,
-      ...(snapshotCmd
-        ? ["  supervision:", `    snapshot_command: ${JSON.stringify(snapshotCmd)}`]
-        : []),
-      ...extra,
-      "providers:",
-      ...providerLines,
-    ].join("\n") + "\n"
-  );
-}
-
-function makeEnv(
-  t: TestContext,
-  opts: {
-    snapshotCmd?: string[];
-    assetsYaml?: string;
-    plan?: string;
-    planName?: string;
-    threadId?: string | null;
-    extraEnv?: Record<string, string | undefined>;
-  } = {},
-) {
-  const dir = mkdtempSync(join(tmpdir(), "ao-hook-stop-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const configDir = join(dir, ".config", "agent-orchestration");
-  const plansDir = join(configDir, "plans");
-  const stateDir = join(dir, "state");
-  spawnSync("mkdir", ["-p", plansDir, stateDir]);
-
-  writeFileSync(
-    join(configDir, "assets.yaml"),
-    opts.assetsYaml ?? assetsYaml(plansDir, opts.snapshotCmd),
-    "utf8",
-  );
-
-  if (opts.plan !== undefined) {
-    writeFileSync(join(plansDir, opts.planName ?? "p-one.md"), opts.plan, "utf8");
-  }
-
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    HOME: dir,
-    XDG_CONFIG_HOME: join(dir, ".config"),
-    XDG_STATE_HOME: stateDir,
-    PATH: process.env.PATH,
-  };
-  delete env.AO_HOOK_STOP;
-  delete env.AO_ASSETS;
-  if (opts.threadId === null) delete env.T3CODE_THREAD_ID;
-  else env.T3CODE_THREAD_ID = opts.threadId ?? "t-owner-1";
-  if (opts.extraEnv) {
-    for (const [k, v] of Object.entries(opts.extraEnv)) {
-      if (v === undefined) delete env[k];
-      else env[k] = v;
-    }
-  }
-  return { dir, configDir, plansDir, stateDir, env };
-}
-
-function writeStubSnapshot(dir: string, scriptBody: string): string[] {
-  const path = join(dir, "stub-snapshot.mjs");
-  writeFileSync(path, `#!/usr/bin/env node\n${scriptBody}\n`, "utf8");
-  chmodSync(path, 0o755);
-  return [process.execPath, path];
-}
-
-function contractJson(threadId: string, overrides: Record<string, unknown> = {}): string {
-  return JSON.stringify({
-    schema: 1,
-    source: { kind: "stub", version: "1", complete: true },
-    takenAt: new Date().toISOString(),
-    threads: [
-      {
-        id: threadId,
-        status: "waiting",
-        blockedOnWait: false,
-        waitingForInput: false,
-        updatedAt: new Date().toISOString(),
-        pendingTasks: [{ id: "m-1", kind: "monitor", awaited: true }],
-        children: [],
-        ...overrides,
-      },
-    ],
-  });
-}
-
-function runHook(env: NodeJS.ProcessEnv, input: string, args: string[] = []) {
-  return spawnSync(process.execPath, [NATIVE_ENTRY, "hook", "stop", ...args], {
-    input,
-    encoding: "utf8",
-    env,
-    timeout: 15_000,
-  });
-}
-
-const OWN_PLAN_READY = `# Plan one
-
-## Current state
-
-- Owner thread: t-owner-1
-
-### Items
-
-| ID | State | Needs owner | Threads | After |
-| --- | --- | --- | --- | --- |
-| I1 | in progress | no | t-owner-1 | |
-| I2 | pending | no | | |
-`;
+const runHook = hookRunner(spawnSync);
 
 const COORDINATOR_PLAN = `# Coordinator plan
 
@@ -247,12 +134,17 @@ void test("emits block for Claude/Codex and continue for Antigravity with own-pl
     }),
   );
   assert.equal(claude.status, 0);
+  const codexEnv = makeEnv(t, { snapshotCmd: cmd, plan: OWN_PLAN_READY }).env;
+  const agyEnv = makeEnv(t, { snapshotCmd: cmd, plan: OWN_PLAN_READY }).env;
   const cJson = JSON.parse(claude.stdout) as { decision: string; reason: string };
   assert.equal(cJson.decision, "block");
   assert.equal(cJson.reason, "Ready work remains: I2. Continue with it before waiting.");
 
   // Codex override
-  const codex = runHook(env, JSON.stringify({ stop_hook_active: false }), ["--harness", "codex"]);
+  const codex = runHook(codexEnv, JSON.stringify({ stop_hook_active: false }), [
+    "--harness",
+    "codex",
+  ]);
   assert.equal(codex.status, 0);
   assert.deepEqual(JSON.parse(codex.stdout), {
     decision: "block",
@@ -261,7 +153,7 @@ void test("emits block for Claude/Codex and continue for Antigravity with own-pl
 
   // Antigravity shape (continuationActive)
   const agy = runHook(
-    env,
+    agyEnv,
     JSON.stringify({ continuationActive: false, fullyIdle: true, extra_unknown_key: 123 }),
   );
   assert.equal(agy.status, 0);
@@ -404,13 +296,26 @@ void test("non-monitor or childThreadId tasks, blockedOnWait, waitingForInput, a
   const tmp = mkdtempSync(join(tmpdir(), "ao-hook-stub-"));
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
   const cases: Record<string, unknown>[] = [
+    ...[
+      "failed",
+      "interrupted",
+      "cancelled",
+      "rolled_back",
+      "rolled back",
+      "queued",
+      "unknown",
+      "other",
+    ].map((status) => ({ status })),
+    { children: [{ id: "c-1", status: "running" }], pendingTasks: [] },
     { pendingTasks: [{ id: "m-1", kind: "agent", awaited: true }] },
     { pendingTasks: [{ id: "m-1", kind: "workflow", awaited: true }] },
     { pendingTasks: [{ id: "m-1", kind: "background-agent", awaited: true }] },
     { pendingTasks: [{ id: "m-1", kind: "delegate", awaited: true }] },
     { pendingTasks: [{ id: "m-1", kind: "command", awaited: true }] },
+    { pendingTasks: [{ id: "m-1", kind: "command" }] },
     { pendingTasks: [{ id: "m-1", awaited: true }] },
     { pendingTasks: [{ id: "m-1", kind: "monitor", childThreadId: "t-child", awaited: true }] },
+    { pendingTasks: [{ id: "m-1", kind: "monitor", childThreadId: 123 }] },
     { blockedOnWait: true },
     { waitingForInput: true },
     { children: [{ id: "c-1", status: "starting" }] },
@@ -419,7 +324,7 @@ void test("non-monitor or childThreadId tasks, blockedOnWait, waitingForInput, a
   for (const [index, override] of cases.entries()) {
     const cmd = writeStubSnapshot(
       tmp,
-      `process.stdout.write(${JSON.stringify(contractJson("t-owner-1", override))});`,
+      `process.stdout.write(${JSON.stringify(contractJson("t-owner-1", { status: "running", ...override }))});`,
     );
     const { env } = makeEnv(t, { snapshotCmd: cmd, plan: OWN_PLAN_READY });
     const res = runHook(env, JSON.stringify({ stop_hook_active: false }));
@@ -454,7 +359,11 @@ void test("fresh plans dir is unchanged (no .supervision.index.json written) on 
   assert.deepEqual(readdirSync(cont.plansDir), ["p-one.md"]);
 
   const quietPlan = OWN_PLAN_READY.replace("| I2 | pending | no | | |\n", "");
-  const quiet = makeEnv(t, { snapshotCmd: cmd, plan: quietPlan });
+  const running = writeStubSnapshot(
+    tmp,
+    `process.stdout.write(${JSON.stringify(contractJson("t-owner-1", { status: "running", pendingTasks: [] }))});`,
+  );
+  const quiet = makeEnv(t, { snapshotCmd: running, plan: quietPlan });
   const r2 = runHook(quiet.env, JSON.stringify({ stop_hook_active: false }));
   assert.equal(r2.status, 0);
   assert.equal(r2.stdout, "{}\n");

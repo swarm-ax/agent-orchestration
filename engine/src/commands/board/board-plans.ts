@@ -24,7 +24,7 @@ const FORGE_REPO = pythonRegex(String.raw`^[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+\Z`, "
 /** A `ref ` pause record without a ref, which Python matches against the plan itself. */
 const BLANK_REF = pythonRegex(String.raw`^ref \s*\Z`, "u");
 /** What `json.loads` reads as a number and `JSON.parse` rejects. */
-export const NONFINITE = pythonRegex(String.raw`NaN|Infinity`);
+const NONFINITE = pythonRegex(String.raw`NaN|Infinity`);
 const INSTANT = pythonRegex(
   String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ](?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9](?:\.[0-9]{1,6})?)?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])?)?\Z`,
 );

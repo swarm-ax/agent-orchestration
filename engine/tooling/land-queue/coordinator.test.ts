@@ -42,6 +42,7 @@ void test("parses the workflow command lines", () => {
     results: { validate: "success", typescript: "failure", "native-engine": "cancelled" },
   });
   assert.equal(parseCommand([...empty, "--lane=1"], 9, "2").lane, 1);
+  assert.equal(parseCommand([...empty, "--bisect-depth=5"], 9, "2").bisectDepth, 5);
   assert.throws(() => parseCommand([...finalize, ...results.slice(1)], 9, "1"), /validate/u);
   assert.throws(() => parseCommand(["finalize", ...args, ...results], 9, "1"), /candidate-sha/u);
 });
@@ -66,7 +67,7 @@ void test("rejects every mode but shadow and every unsafe input", () => {
     plan("--batch-id=a\nhas_batch=true"),
     plan("--pr-numbers=1;id"),
     plan("--pr-numbers=0"),
-    plan("--bisect-depth=5"),
+    plan("--bisect-depth=6"),
     plan("--lane=2"),
     plan("--lane=01"),
     plan("--bisect-depth=-1"),

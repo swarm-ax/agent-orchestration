@@ -1,5 +1,13 @@
+import type { GitHub } from "./github.ts";
+import { reviewGateProblem } from "./review-gate.ts";
 import { DEFAULT_CONFIG, requireInt } from "./types.ts";
-import type { AdmissionResult, Descendant, PullSnapshot, QueueConfig } from "./types.ts";
+import type {
+  AdmissionResult,
+  AdmittedPull,
+  Descendant,
+  PullSnapshot,
+  QueueConfig,
+} from "./types.ts";
 
 export function parseLandHead(body: string): string | undefined {
   const heads = new Set<string | undefined>();
@@ -109,4 +117,39 @@ export function cascadeDescendants(
     }
   }
   return queue.slice(failed.length);
+}
+
+export const requiresReviewGate = (): boolean =>
+  process.env["LAND_QUEUE_REQUIRE_REVIEW_GATE"] === "true";
+
+type ReviewDecision = { number: number; reason: string; defer: boolean };
+
+export async function reviewDecisions(
+  github: Pick<GitHub, "statusesRest">,
+  repo: string,
+  main: string,
+  admitted: readonly AdmittedPull[],
+): Promise<ReviewDecision[]> {
+  if (!requiresReviewGate()) return [];
+  const heads = new Map(admitted.map(({ pull }) => [pull.number, pull.headSha]));
+  const decisions: ReviewDecision[] = [];
+  for (const { pull, parent } of admitted) {
+    const { number, headSha } = pull;
+    const baseSha = parent === undefined ? main : heads.get(parent);
+    if (baseSha === undefined) throw new Error(`missing queued parent for #${number}`);
+    let statuses;
+    try {
+      statuses = await github.statusesRest(headSha);
+    } catch {
+      decisions.push({
+        number,
+        reason: "ao/review-gate status read failed; retry next turn",
+        defer: true,
+      });
+      continue;
+    }
+    const reason = reviewGateProblem(repo, { ...pull, baseSha }, statuses);
+    if (reason !== undefined) decisions.push({ number, reason, defer: false });
+  }
+  return decisions;
 }

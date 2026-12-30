@@ -104,9 +104,8 @@ function deciding(
 function hasDecisions(plan: Pick<Plan, "lines" | "plain" | "span">): boolean {
   const layout = itemsLayout(plan);
   if (layout === undefined) return false;
-  if (layout.rows.some((r) => !r.wide)) deferNow("malformed Items table in plan scan");
   const extra = meta.extraColumns(layout);
-  return layout.rows.some((r) => meta.cellOf(r, extra, "decisions") !== "");
+  return layout.rows.some((r) => r.wide && meta.cellOf(r, extra, "decisions") !== "");
 }
 
 function isValidRejectedDecisions(raw: string): boolean {
@@ -114,7 +113,7 @@ function isValidRejectedDecisions(raw: string): boolean {
   try {
     parsed = JSON.parse(raw);
   } catch {
-    deferNow("malformed JSON in Rejected decisions cell needs Python");
+    return false;
   }
   return Array.isArray(parsed) && parsed.every((entry) => typeof entry === "string");
 }
@@ -133,9 +132,7 @@ function rejecting(env: PlansEnv, host: meta.Host, item: string, plansDir: strin
     }
     if (isClosed(plan))
       return { result: handled(1, ["action: use an open plan to record the decision"]) };
-    const layout = itemsLayout(plan);
-    if (layout !== undefined && !layout.columns.has("id"))
-      deferNow("legacy Items table without ID column needs Python");
+    const layout = itemsLayout(plan, true);
     const found = layout === undefined ? "missing" : meta.findMatch(layout, item, undefined);
     if (found === "ambiguous") return { result: handled(1, ["action: use a unique item ID"]) };
     if (found === "missing")
@@ -171,13 +168,12 @@ function isPathLikePlan(name: string): boolean {
 }
 
 function runReject(parsed: Args, env: PlansEnv, plansDir: string | undefined): CommandResult {
-  if (parsed.flags.has("--source")) deferNow("flag with decide --reject needs Python");
-  if (parsed.positionals.length > 2)
-    deferNow("extra positional arguments for decide --reject need Python");
   const [name, item] = parsed.positionals;
   if (name === undefined || item === undefined)
     deferNow("missing plan or item for decide --reject");
   if (!meta.ITEM_ID.test(item)) return handled(1, ["action: pass an existing item ID"]);
+  if (parsed.flags.has("--source") || parsed.positionals.length > 2)
+    return handled(1, ["action: pass only a plan and item with decide --reject"]);
   if (!plainName(name) || isExplicitPathPlan(name))
     deferNow("path-like or non-plain plan argument for decide --reject needs Python");
   const host = meta.itemHost(env);

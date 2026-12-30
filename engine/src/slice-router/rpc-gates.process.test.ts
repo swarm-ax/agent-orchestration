@@ -1,174 +1,36 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
-import { once } from "node:events";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { after, beforeEach, test } from "node:test";
+import { test } from "node:test";
 
-import {
-  appendRow,
-  cleanRow,
-  makeRepoFixture,
-} from "../commands/landing/node-compositor-fixture.test.ts";
+import { appendRow, cleanRow } from "../commands/landing/node-compositor-fixture.test.ts";
 import { LanePool } from "../daemon-pool.ts";
 import { workerProcess } from "../daemon-worker.ts";
 import { transportSend } from "../mcp/proxy.ts";
+import {
+  fx,
+  state,
+  ledger,
+  store,
+  assets,
+  env,
+  context,
+  cli,
+  bridge,
+  gates,
+  request,
+  child,
+  rpc,
+  dispatchArgs,
+  read,
+  framed,
+} from "./rpc-gates-fixture.fixture.ts";
 
-const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n");
-const cwd = process.cwd();
-process.chdir(fx.repo);
-after(() => {
-  process.chdir(cwd);
-  rmSync(fx.dir, { recursive: true, force: true });
-});
-const state = join(fx.dir, "state");
-const ledger = join(state, "ledger.jsonl");
-const store = join(state, ".idempotency");
-const stub = join(fx.dir, "stub");
-mkdirSync(stub);
-for (const tool of ["python3", "gh"])
-  writeFileSync(join(stub, tool), "#!/bin/sh\nexit 97\n", { mode: 0o755 });
-const assets = `preferences:
-  review: {cross_family_high_risk: false}
-providers:
-  - {id: codex, plan: Fixture, policy: spend-first, status: ok}
-`;
-beforeEach(() => {
-  rmSync(state, { recursive: true, force: true });
-  mkdirSync(state);
-  writeFileSync(fx.assets, assets);
-  writeFileSync(ledger, "");
-});
-const env = {
-  ...fx.env,
-  TZ: process.env.TZ,
-  LANG: "C.UTF-8",
-  AO_ENGINE: "ts",
-  AGENT_ORCHESTRATION_ASSETS: fx.assets,
-  PATH: stub + ":" + fx.env.PATH,
-};
-const context = { cwd: fx.repo, env, umask: 63 };
-const cli = join(import.meta.dirname, "../cli.ts");
-const bridge = join(import.meta.dirname, "../../bridge.py");
-const gates = {
-  select: [
-    "--available",
-    "codex:gpt-6-2-sol",
-    "--role",
-    "implementer",
-    "--complexity",
-    "standard",
-    "--risk",
-    "low",
-    "--ref",
-    "beds",
-    "--run-id",
-    "auto",
-  ],
-  "dispatch-check": ["--ref", "beds", "--expected", "codex:gpt-6-2-sol@low,default"],
-  "review-round": ["--self", "--ref", "beds", "--run-id", "round-a"],
-  "land-check": [
-    "--ref",
-    "github.com/org/demo#15",
-    "--risk",
-    "low",
-    "--repo-dir",
-    fx.repo,
-    "--base",
-    fx.base,
-    "--head",
-    fx.head,
-  ],
-};
-const request = (command: string, argv: string[], key = "sample") => ({
-  jsonrpc: "2.0",
-  id: 1,
-  method: "mutate",
-  params: { command, argv: [...argv, "--idempotency-key", key] },
-});
-type Request = ReturnType<typeof request>;
-function child(req: Request, python: boolean) {
-  const done = spawnSync(
-    python ? "python3" : process.execPath,
-    python ? ["-IB", bridge] : [cli, "--rpc-worker"],
-    {
-      input: (python ? "" : "null\t") + JSON.stringify(req) + "\n",
-      encoding: "utf8",
-      timeout: 30000,
-      env: python ? { ...env, PATH: fx.env.PATH, AO_ENGINE: "python" } : env,
-    },
-  );
-  assert.equal(done.status, 0, done.stderr);
-  return JSON.parse(done.stdout) as unknown;
-}
-async function rpc(req: Request, extra = {}) {
-  const worker = await workerProcess(() => {}, { delay: 0, durable: false }, "ts");
-  try {
-    const caller = { ...context, env: { ...env, ...extra } };
-    const reply = await worker.dispatch(JSON.stringify(caller) + "\t" + JSON.stringify(req), false);
-    return reply === undefined ? undefined : (JSON.parse(reply) as unknown);
-  } finally {
-    worker.close();
-  }
-}
-function dispatchArgs() {
-  const pick = spawnSync("python3", ["-IB", bridge, "--cli", "select", ...gates.select], {
-    env: { ...env, PATH: fx.env.PATH, AO_ENGINE: "python" },
-    encoding: "utf8",
-    timeout: 30000,
-  });
-  assert.equal(pick.status, 0, pick.stdout + pick.stderr);
-  const selection = pick.stdout.split("--selection ")[1]?.split(" ")[0] ?? "";
-  const rows = read(ledger)
-    .trim()
-    .split("\n")
-    .map((line) => JSON.parse(line) as Record<string, unknown>);
-  const row = rows.find((item) => item.event === "select-receipt");
-  const [provider = "", model = "", effort = ""] = String(row?.rung).replace("@", ":").split(":");
-  return [
-    "--ref",
-    "beds",
-    "--selection",
-    selection,
-    "--provider",
-    provider,
-    "--model",
-    model,
-    "--effort",
-    effort,
-    "--service-tier",
-    String(row?.service_tier),
-    "--worker-run",
-    "worker-1",
-  ];
-}
-const read = (path: string) => readFileSync(path, "utf8");
 for (const [command, args] of Object.entries(gates)) {
   const req = request(command, args);
-  const conflict = request(
-    command,
-    args.map((x) => (x === "beds" || x.endsWith("#15") ? "other" : x)),
-  );
-  for (const python of [false, true])
-    void test(command + " RPC shares a receipt, Python first=" + String(python), async () => {
-      const active = command === "dispatch-check" ? request(command, dispatchArgs()) : req;
-      const first = child(active, python);
-      assert.ok(
-        first !== null && typeof first === "object" && "result" in first,
-        JSON.stringify(first),
-      );
-      const path = join(store, readdirSync(store).find((x) => x.endsWith(".json")) ?? "");
-      const saved = [read(path), read(ledger)];
-      assert.deepEqual(child(active, !python), first);
-      if (python) return;
-      assert.deepEqual(await rpc(active), first);
-      assert.deepEqual(await transportSend(30000, env)(active), first);
-      assert.deepEqual(await rpc(conflict), child(conflict, true));
-      assert.deepEqual([read(path), read(ledger)], saved);
-    });
   void test(command + " defers before reservation", async () => {
     for (const extra of [
-      { AO_ENGINE: undefined },
       { AO_ENGINE: "hybrid" },
       { AO_ENGINE: "python" },
       { AO_DAEMON_BACKEND: "python" },
@@ -255,36 +117,6 @@ finally:
     },
   );
 
-void test("SIGKILL at RPC reservation leaves the key blocked on every transport", async () => {
-  const req = request("review-round", gates["review-round"]);
-  const path = join(
-    store,
-    Buffer.from(await crypto.subtle.digest("SHA-256", Buffer.from("sample"))).toString("hex") +
-      ".json",
-  );
-  const preload = new URL("../../tooling/tests/rpc-key-preload.ts", import.meta.url).href;
-  const worker = spawn(process.execPath, ["--import", preload, cli, "--rpc-worker"], {
-    env: { ...env, TEST_RECEIPT: path, TEST_PHASE: "before" },
-    timeout: 30000,
-  });
-  const closed = once(worker, "close");
-  worker.stdin.end("null\t" + JSON.stringify(req) + "\n");
-  try {
-    const paused = await Promise.race([once(worker.stdout, "data"), closed]);
-    assert.equal(String(paused[0]), "paused\n");
-  } finally {
-    worker.kill("SIGKILL");
-    await closed;
-  }
-  const saved = read(path);
-  const oracle = child(req, true);
-  assert.deepEqual(child(req, false), oracle);
-  assert.deepEqual(await rpc(req), oracle);
-  assert.deepEqual(await transportSend(30000, env)(req), oracle);
-  assert.equal(read(path), saved);
-  assert.equal(read(ledger), "");
-});
-
 void test("caller assets and explicit assets can each veto a gate before receipt lookup", async () => {
   const args = [...gates["review-round"], "--assets", join(state, "selected.yaml")];
   const req = request("review-round", args);
@@ -324,11 +156,7 @@ void test("explicit harness and a first forge call defer without a gate effect",
   );
   assert.equal(existsSync(called), false);
   assert.equal(read(ledger), "");
-  if (existsSync(store))
-    assert.deepEqual(
-      readdirSync(store).filter((name) => name.endsWith(".json")),
-      [],
-    );
+  assert.equal(existsSync(store), false);
 });
 
 void test("RPC keeps gate argument boundaries and validates required groups before keys", async () => {
@@ -402,56 +230,6 @@ void test("RPC rechecks a stored landing approval after a later review finds pro
   assert.partialDeepStrictEqual(held, { result: { status: 3 } });
   assert.deepEqual(held, child(req, true));
   assert.equal(read(ledger), before);
-});
-
-// The persistent worker and its caller need not share either a directory or a time zone.
-function framed(req: Request, workerTZ: string, TZ: string, python = false) {
-  const dir = join(state, "worker");
-  mkdirSync(dir, { recursive: true });
-  const caller = {
-    ...context,
-    env: { ...env, TZ, ...(python ? { PATH: fx.env.PATH, AO_ENGINE: "python" } : {}) },
-  };
-  const result = spawnSync(
-    python ? "python3" : process.execPath,
-    python ? ["-IB", bridge, "--serve"] : [cli, "--rpc-worker"],
-    {
-      cwd: dir,
-      env: { ...env, TZ: workerTZ, PATH: fx.env.PATH },
-      timeout: 30000,
-      encoding: "utf8",
-      input: JSON.stringify(caller) + "\t" + JSON.stringify(req) + "\n",
-    },
-  );
-  assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(readdirSync(dir), []);
-  return JSON.parse(result.stdout) as unknown;
-}
-
-for (const [worker, caller, status] of [
-  ["Pacific/Auckland", "UTC", 4],
-  ["UTC", "Pacific/Auckland", 0],
-] as const)
-  void test("select checks naive exhaustion in " + caller, () => {
-    const reset = new Date(Date.now() + 6 * 3600000).toISOString().slice(0, 19);
-    writeFileSync(
-      fx.assets,
-      assets.replace("status: ok", "status: exhausted, resets_at: " + reset),
-    );
-    const req = request("select", gates.select.slice(0, -4));
-    const actual = framed(req, worker, caller);
-    assert.partialDeepStrictEqual(actual, { result: { status } });
-    rmSync(store, { recursive: true, force: true });
-    assert.equal(read(ledger), "");
-    const oracle = framed(req, worker, caller, true);
-    assert.deepEqual(actual, oracle);
-  });
-
-void test("dispatch-check uses the caller time zone", () => {
-  const req = request("dispatch-check", dispatchArgs());
-  const actual = framed(req, "Pacific/Auckland", "UTC");
-  assert.partialDeepStrictEqual(actual, { result: { status: 0 } });
-  assert.deepEqual(actual, framed(req, "Pacific/Auckland", "UTC", true));
 });
 
 for (const flag of ["--ledger", "--assets"])

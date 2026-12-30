@@ -52,6 +52,7 @@ export type Dispatch = (
   command: string,
   argv: readonly string[],
   ctx: { route: RouteContext; cwd: string; assetsPath?: string },
+  policyHarness?: string,
 ) => Dispatched;
 /** A followed command's hook: Python's exit code once it ran, or `undefined` before it runs. */
 export type Follow = (
@@ -135,6 +136,7 @@ interface Call {
   env: Env;
   cwd: string;
   assetsPath?: string;
+  policyHarness?: string | undefined;
   answers: boolean;
   shadow: boolean;
   /** Why the call is Python's when the engine may not answer it. */
@@ -147,14 +149,14 @@ interface Call {
 async function timed(
   options: WireOptions,
   [command = "", ...argv]: readonly string[],
-  { route, cwd, assetsPath, answers }: Call,
+  { route, cwd, assetsPath, policyHarness, answers }: Call,
 ): Promise<{ result: Dispatched; ms: number } | undefined> {
   try {
     const dispatch = await options.load(command, argv);
     const before = Date.now();
     resetHandlerError();
     const context = assetsPath === undefined ? { route, cwd } : { route, cwd, assetsPath };
-    const result = dispatch(command, argv, context);
+    const result = dispatch(command, argv, context, policyHarness);
     return { result, ms: Date.now() - before };
   } catch (error) {
     // A form the engine only compares must not fail with it.
@@ -391,10 +393,20 @@ function warnStaleOverride(warnings: readonly string[], options: WireOptions): v
     write(options.stderr, process.stderr, `warning: ${WORKTREES_OVERRIDE}\n`);
 }
 
-async function withoutPython(argv: readonly string[], options: WireOptions): Promise<number> {
+function policyInvocation(argv: readonly string[]): { argv: readonly string[]; harness?: string } {
+  const [flag, value, command] = argv;
+  if (flag?.startsWith("--harness=") === true && value === "policy")
+    return { argv: argv.slice(1), harness: flag.slice("--harness=".length) };
+  if (flag === "--harness" && value !== undefined && !value.startsWith("-") && command === "policy")
+    return { argv: argv.slice(2), harness: value };
+  return { argv };
+}
+
+async function withoutPython(original: readonly string[], options: WireOptions): Promise<number> {
+  const { argv, harness } = policyInvocation(original);
   const env = options.env ?? process.env;
   const cwd = options.cwd ?? process.cwd();
-  const encoding = encodingProblem(argv, env);
+  const encoding = encodingProblem(original, env);
   if (encoding !== undefined) return refuse(options, encoding);
   if (env.AO_ENGINE === "python") return refuse(options, pythonRefusal(options));
   const help = helpWithoutPython(argv);
@@ -423,6 +435,7 @@ async function withoutPython(argv: readonly string[], options: WireOptions): Pro
     route,
     env,
     cwd,
+    policyHarness: harness,
     answers: true,
     shadow: false,
     held: "",

@@ -1,5 +1,6 @@
 import { pythonRegex } from "../../parity/regex.ts";
-import { deferNow } from "../shared/result.ts";
+import { JsonDecodeError } from "../landing/forge/errors.ts";
+import { isDict, pyJsonLoads } from "../landing/forge/py-json.ts";
 
 export const HARNESS_TAG = pythonRegex(String.raw`^[a-z0-9][a-z0-9._-]*\Z`);
 // What `str(uuid.UUID(value)) == value` accepts.
@@ -9,17 +10,16 @@ export const SESSION_ID = pythonRegex(String.raw`^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3
 export function storedTags(raw: string, threads: readonly string[]): Map<string, string> {
   const tags = new Map<string, string>();
   if (raw === "") return tags;
-  let stored: unknown;
+  let stored;
   try {
-    stored = JSON.parse(raw);
-  } catch {
-    // Python's reader takes `NaN` and friends, so an unread cell is not known to be empty.
-    return deferNow("invalid Thread harnesses cell");
+    stored = pyJsonLoads(raw, false, true);
+  } catch (error) {
+    if (error instanceof JsonDecodeError) return tags;
+    throw error;
   }
-  if (typeof stored !== "object" || stored === null || Array.isArray(stored)) return tags;
-  const held = new Map<string, unknown>(Object.entries(stored));
+  if (!isDict(stored)) return tags;
   for (const id of threads) {
-    const tag = held.get(id);
+    const tag = stored.get(id);
     if (typeof tag === "string" && HARNESS_TAG.test(tag)) tags.set(id, tag);
   }
   return tags;

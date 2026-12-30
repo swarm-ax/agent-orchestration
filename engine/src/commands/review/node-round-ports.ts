@@ -8,11 +8,13 @@ import { nodeRecordPorts, runNodeRecord } from "./node-record-ports.ts";
 import * as ad from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
 import * as io from "./node-round-io.ts";
+import { attachIdentityEnv } from "./review-identity.ts";
 
 export { nodeGatePorts, nodeTarget } from "./node-round-io.ts";
 export { nodeRecordPorts, runNodeRecord };
 export { nowIso, reportStorePossible } from "./node-round-helpers.ts";
 export interface NodeRoundOptions {
+  readonly onReviewWrite?: (repo: string) => void;
   readonly lockBudget?: import("./reviews-lock.ts").ReviewsLockBudget;
   readonly admission?: import("./round-admission.ts").Admission;
   readonly env: h.Env;
@@ -24,6 +26,7 @@ export interface NodeRoundOptions {
 }
 export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<io.Gate> {
   const { env, cwd, print, admission } = opts;
+  attachIdentityEnv(a, env);
   const alias = (s: h.RoundAssets) => (n: string) => io.aliasRepo(n, io.repoAliases(s.map)) ?? n;
   const selected = h.named(a.selection) !== undefined;
   // A selected round logs the identity established by the binding check.
@@ -70,10 +73,15 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
         ? boundRepo
         : h.wrapDefer(
             () =>
-              admission?.heldRepo ?? ad.repoOf(h.named(a.repo) ?? "", { cwd: root, env }, alias(s)),
+              admission?.heldRepo ??
+              (h.isStr(a.repo)
+                ? alias(s)(repoKey(a.repo))
+                : ad.reviewCheckoutRepo({ cwd: root, env }, io.repoAliases(s.map), root)),
           ),
     checkoutRepo: (root, s) =>
-      selected ? boundRepo : h.wrapDefer(() => ad.repoOf("", { cwd: root, env }, alias(s))),
+      selected
+        ? boundRepo
+        : h.wrapDefer(() => ad.reviewCheckoutRepo({ cwd: root, env }, io.repoAliases(s.map), root)),
     admissionHold: (repo, path) => {
       if (admission) return admission.admissionHold(repo);
       const raw = h.isStr(a.ref) ? a.ref : "";
@@ -201,7 +209,7 @@ export function nodeRoundPorts(a: h.Row, opts: NodeRoundOptions): ad.RoundPorts<
       matchesRepo: (binding, receipt, assets) =>
         h.wrapDefer(() => {
           const aliases = io.repoAliases(assets);
-          const checkout = ad.reviewCheckoutRepo({ cwd: root, env }, aliases);
+          const checkout = ad.reviewCheckoutRepo({ cwd: root, env }, aliases, root);
           const explicit = h.named(a.repo)?.trim();
           const matches =
             checkout !== undefined &&

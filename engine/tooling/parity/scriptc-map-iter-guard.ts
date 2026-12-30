@@ -3,8 +3,8 @@
 // --optimization release and speed that loop truncates decimals on * / % (also inside an inlined
 // helper) and crashes on destructured entries: https://github.com/vercel-labs/scriptc/issues/5798,
 // provisional home https://github.com/swarm-ax/swarmready/issues/775. native-build.ts fails closed on
-// such a loop in a native entry's IR. Removal: delete this file, its test and the native-build.ts hook
-// once #5798 is verified fixed upstream with value-exact output for both repros in release AND speed.
+// such a loop in a native entry's IR. Remove the Map check once #5798 is verified fixed upstream
+// with value-exact output for both repros in release AND speed. The Intl check shares the IR emit.
 import { spawn } from "node:child_process";
 import { closeSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -12,6 +12,8 @@ import process from "node:process";
 
 export const MAP_ITER_ACTION =
   "action: iterate the Map with map.values(), map.keys() + map.get(), map.forEach((v, k) => ...), or a copy (Array.from(map), or [...map] where scriptc cannot lower Array.from) for a small map with an early exit, not for...of map or map.entries() (https://github.com/vercel-labs/scriptc/issues/5798, https://github.com/swarm-ax/swarmready/issues/775)";
+export const INTL_ACTION =
+  "Replace Intl in the native graph with an ICU-free implementation. The linux-arm64-gnu and linux-*-musl runtime packs carry no ICU.";
 const REPEAT =
   "repeat locally: cd engine && pnpm exec node tooling/native-build.ts --coverage-only";
 const FORMAT = "action: update tooling/parity/scriptc-map-iter-guard.ts to the IR format";
@@ -39,10 +41,13 @@ const CANARY_LOOPS = [
   "}",
 ].join("\n");
 const CANARY =
-  'import { Box, sum } from "./map-iter-loops.ts";\nconsole.log(sum(new Map([["a", 1.5]])), new Box().total());\n';
+  'import { Box, sum } from "./map-iter-loops.ts";\n' +
+  'console.log(sum(new Map([["a", 1.5]])), new Box().total());\n' +
+  'console.log(new Intl.NumberFormat("en").format(1));\n';
 
 type Loc = { file: string; start: number; end: number };
 export type MapIterLoop = { file: string; line: number };
+type IntlSite = Loc & { member: string };
 const malformed = (what: string) => new Error(`scriptc IR ${what}; ${FORMAT}`);
 
 function isLoc(value: unknown): value is Loc {
@@ -58,20 +63,46 @@ function isHelper(name: string, params: unknown): boolean {
   return HELPER.test(name) && first?.name === map && first.type?.kind === "map";
 }
 
-/** The loops whose location emits both iterKey and iterValue in a function of scriptc's IR. */
-export function mapIterLoops(ir: unknown): MapIterLoop[] {
+// scriptc coverage accepts supported Intl calls. Their lowered runtime calls carry the icu prefix.
+function intlSite(fn: unknown, loc: unknown): IntlSite | undefined {
+  if (typeof fn !== "string") throw malformed("has a libCall without a function name");
+  if (!fn.startsWith("icu.")) return;
+  if (!isLoc(loc) || loc.start < 0 || loc.end < loc.start)
+    throw malformed(`has no valid location for ${fn}`);
+  const member = /^icu\.(dateTimeFormat|listFormat|numberFormat)(?:[A-Z]|$)/u.exec(fn)?.[1];
+  const name =
+    member === undefined ? fn : `Intl.${member.charAt(0).toUpperCase()}${member.slice(1)}`;
+  return { ...loc, member: name };
+}
+
+function irFunctions(ir: unknown) {
   const functions = (ir as { functions?: unknown } | null)?.functions;
   if (!Array.isArray(functions) || functions.length === 0) throw malformed("has no functions");
+  return (functions as ({ name?: unknown; params?: unknown; body?: unknown } | null)[]).map(
+    (fn) => {
+      if (typeof fn?.name !== "string") throw malformed("has a function without a name");
+      if (!Array.isArray(fn.body)) throw malformed(`function ${fn.name} has no body array`);
+      return { name: fn.name, params: fn.params, body: fn.body };
+    },
+  );
+}
+
+/** Inspect only the lowered program, whose bodies contain code reached from the native entry. */
+export function inspectNativeIr(ir: unknown): { loops: MapIterLoop[]; intl: IntlSite[] } {
   const seen = new Map<string, string>();
   const both = new Map<string, Loc>();
-  for (const fn of functions as { name?: unknown; params?: unknown; body?: unknown }[]) {
-    if (typeof fn.name !== "string") throw malformed("has a function without a name");
-    if (!Array.isArray(fn.body)) throw malformed(`function ${fn.name} has no body array`);
-    if (isHelper(fn.name, fn.params)) continue;
-    const stack: unknown[] = [fn.body];
+  const intl = new Map<string, IntlSite>();
+  for (const fn of irFunctions(ir)) {
+    const helper = isHelper(fn.name, fn.params);
+    const stack: object[] = [fn.body];
     for (let node = stack.pop(); node !== undefined; node = stack.pop()) {
-      const item = node as { kind?: unknown; method?: unknown; loc?: unknown };
+      const item = node as { kind?: unknown; method?: unknown; loc?: unknown; fn?: unknown };
+      if (item.kind === "libCall") {
+        const site = intlSite(item.fn, item.loc);
+        if (site !== undefined) intl.set(`${site.file}\0${site.start}\0${site.member}`, site);
+      }
       if (
+        !helper &&
         item.kind === "mapIntrinsic" &&
         (item.method === "iterKey" || item.method === "iterValue")
       ) {
@@ -85,8 +116,12 @@ export function mapIterLoops(ir: unknown): MapIterLoop[] {
         if (value !== null && typeof value === "object") stack.push(value);
     }
   }
+  return { loops: loopLines(both.values()), intl: [...intl.values()] };
+}
+
+function loopLines(locations: Iterable<Loc>): MapIterLoop[] {
   const lines = new Map<string, string>();
-  return Array.from(both.values(), ({ file, start }) => {
+  return Array.from(locations, ({ file, start }) => {
     const text = lines.get(file) ?? readFileSync(file, "utf8");
     lines.set(file, text);
     return { file, line: text.slice(0, start).split("\n").length };
@@ -96,6 +131,24 @@ export function mapIterLoops(ir: unknown): MapIterLoop[] {
 function shown(file: string): string {
   const near = relative(process.cwd(), file);
   return near.startsWith("..") ? file : near;
+}
+
+export function mapIterLoops(ir: unknown): MapIterLoop[] {
+  return inspectNativeIr(ir).loops;
+}
+
+export function rejectNativeIntl(sites: readonly IntlSite[]): void {
+  if (sites.length === 0) return;
+  const sources = new Map<string, string>();
+  const labels = sites.map(({ file, start, member }) => {
+    const text = sources.get(file) ?? readFileSync(file, "utf8");
+    sources.set(file, text);
+    const prefix = text.slice(0, start);
+    const line = prefix.split("\n").length;
+    const column = start - prefix.lastIndexOf("\n");
+    return `${shown(file)}:${line}:${column}: ${member}`;
+  });
+  throw new Error(`SC3002: ${INTL_ACTION} (${REPEAT})\n${labels.join("\n")}`);
 }
 
 /** `scriptc build <entry> --emit ir` (frontend and IR only), failing on a nonzero exit, a timeout or bad JSON. */
@@ -141,8 +194,8 @@ export async function emitIr(
   }
 }
 
-/** Fail closed unless the canary is rejected and no entry iterates a Map's entries iterator. */
-export async function guardMapIterators(
+/** Check the IR format against the canary before assessing the native entries. */
+export async function guardNativeIr(
   entries: readonly string[],
   env: NodeJS.ProcessEnv,
   dir: string,
@@ -157,7 +210,7 @@ export async function guardMapIterators(
       const ir = await emitIr(entry, join(dir, `map-iter-${i}.json`), env, timeoutMs);
       return {
         version: (ir as { irVersion?: unknown } | null)?.irVersion,
-        loops: mapIterLoops(ir),
+        ...inspectNativeIr(ir),
       };
     }),
   );
@@ -170,11 +223,14 @@ export async function guardMapIterators(
     throw new Error(
       `the scriptc#5798 guard no longer sees Map entries-iterator loops in scriptc's IR (canary: ${JSON.stringify(seen)}); ${FORMAT}`,
     );
+  if (!seen.intl.some(({ member }) => member === "Intl.NumberFormat"))
+    throw malformed("canary has no reached Intl.NumberFormat call");
   const odd = found.findIndex(({ version }) => version !== seen.version);
   if (odd >= 0)
     throw malformed(
       `irVersion ${JSON.stringify(found[odd]?.version)} in ${entries[odd]} differs from the canary's ${String(seen.version)}`,
     );
+  rejectNativeIntl(found.flatMap(({ intl }) => intl));
   const loops = found.flatMap((result) => result.loops);
   for (const { file, line } of loops)
     console.error(`${shown(file)}:${line}: for...of over a Map's entries iterator (scriptc#5798)`);

@@ -63,6 +63,20 @@ const cases: Case[] = [
     ...NOW,
   ]),
   on("a missing title with no changes and no --json is added", ["p.md", "Brand new", ...NOW]),
+  on(
+    "--new fills both title columns when migrating a What-only table",
+    ["p.md", "Brand new", "--new", ...NOW],
+    {
+      files: {
+        "p.md": plan(
+          ["| Existing work | pending | no |"],
+          ["Owner thread: t-1"],
+          "| What | State | Needs owner |",
+          "| --- | --- | --- |",
+        ),
+      },
+    },
+  ),
   // --- a lone `-`, which argparse reads as a value ---
   on("a lone dash is a --ref value", ["p.md", "a", "--ref", "-", ...NOW]),
   on("a lone dash after --ref= is a value", ["p.md", "a", "--ref=-", ...NOW]),
@@ -143,7 +157,6 @@ const cases: Case[] = [
   on("a missing plan with a bad value", ["absent", "a", "--note", "x\ty"], { files: {} }),
   on("a plan name with a dot segment", ["./absent", "a", "--note", "x"], {
     files: {},
-    defers: true,
   }),
   // --- duplicate flags (last wins, matching argparse store / store_true) ---
   on("duplicate --note uses the last value", [

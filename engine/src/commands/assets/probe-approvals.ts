@@ -65,13 +65,18 @@ type ApprovalPlan = {
   apply: (lines: string[], nowIso: string) => string[];
 };
 
-export function planProbeApprovals(assets: YamlMap, path: string, nowMs: number): ApprovalPlan {
+export function planProbeApprovals(
+  assets: YamlMap,
+  path: string,
+  nowMs: number,
+  options?: { readonly catalog?: YamlMap },
+): ApprovalPlan {
   const updates = new Map<string, YamlValue[]>();
   const notices: string[] = [];
   let emergency: ReturnType<typeof emergencyTarget> | undefined;
   function validTarget(key: ListKey, target: string): boolean {
     if (key === "approved_fast") return POOL.test(target);
-    emergency ??= emergencyTarget(loadCatalog(skillFile("catalog.yaml"), path));
+    emergency ??= emergencyTarget(options?.catalog ?? loadCatalog(skillFile("catalog.yaml"), path));
     return emergency.valid(target);
   }
   for (const key of LISTS) {

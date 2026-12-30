@@ -20,7 +20,7 @@ import { EFFORTS, noteLines, quota, type Scan } from "./rank.ts";
 import { action, deferNow, handled, type RoutingResult } from "./types.ts";
 
 export { effortStep } from "./escalate-model.ts";
-export { currentRoute, matchOffer } from "./escalate-step.ts";
+export { canonicalRung, matchOffer } from "./escalate-step.ts";
 
 const UTC = pythonRegex(String.raw`(?:Z|\+00:00)\Z`);
 
@@ -163,25 +163,4 @@ export function approvedStep(
     pool: poolId,
     cross: call.role === "orchestrator" && switched ? "at this phase boundary " : "",
   };
-}
-
-/** The receipt keeps the advertised route, while the companion canonicalizes plain aliases. */
-export function canonicalRung(host: EscalationHost, rung: string): string {
-  const at = rung.lastIndexOf("@");
-  const pair = rung.slice(0, at);
-  const effort = rung.slice(at + 1);
-  const cut = pair.indexOf(":");
-  const mid = strip(pair.slice(cut + 1));
-  const [model] = host.resolve(mid, false, true);
-  const id = model?.get("id");
-  const aliases = model?.get("aliases");
-  const qualified = mid.includes("/") || mid.includes(":");
-  const declared =
-    Array.isArray(aliases) &&
-    aliases.some((alias) => typeof alias === "string" && alias.toLowerCase() === mid.toLowerCase());
-  const canonical =
-    typeof id === "string" && !(qualified && declared && id.toLowerCase() !== mid.toLowerCase())
-      ? id
-      : mid;
-  return `${pair.slice(0, cut)}:${canonical}@${effort}`;
 }

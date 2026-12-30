@@ -165,7 +165,6 @@ const policyDiagnostics: [string, string][] = [
 
 const deferredPolicy: [string, string][] = [
   ["python-only regex", "- Known failures: /(?P<x>a)/ => rerun"],
-  ["invalid retro", '- Retro: {"max_groups_per_day": 0}'],
   ["duplicate retro key", '- Retro: {"max_groups_per_day": 1, "max_groups_per_day": 2}'],
   ["unported option map", '- Ledger: {"daily_timezone": "UTC"}'],
 ];
@@ -414,11 +413,32 @@ const cases: Case[] = [
     files: policy("- Repo-name: demo"),
     assets: prefs("ledger:", "  repo_aliases: not-a-map"),
   }),
-  surface("repo alias non-ascii defers", ["--repo", "old", "--approved"], {
-    files: policy("- Repo-name: demo"),
-    assets: prefs("ledger:", "  repo_aliases:", "    café: demo"),
-    defers: true,
+  surface("repo alias uses full Unicode case folding", ["--repo", "STRASSE", "--approved"], {
+    files: policy("- Repo-name: café"),
+    assets: prefs("ledger:", "  repo_aliases:", "    Straße: café"),
   }),
+  surface(
+    "Unicode --repo validates against Python's word grammar",
+    ["--repo", "CAFÉ", "--approved"],
+    {
+      files: policy("- Repo-name: café"),
+    },
+  ),
+  surface("harness overlays affect thresholds and the approval preference", ["--phases", "2"], {
+    harness: "t3",
+    assets:
+      prefs("new_conversations: ask") +
+      "harnesses:\n  t3:\n    preferences:\n      new_conversations: allow\n" +
+      "      surface:\n        orchestrator_min_phases: 2\n",
+  }),
+  surface(
+    "surface preserves a symlink followed by a parent segment",
+    ["--assets", "link/../assets.yaml", "--phases", "3"],
+    {
+      files: { "target/child/keep": "", "target/assets.yaml": prefs("new_conversations: allow") },
+      links: { link: "target/child" },
+    },
+  ),
   surface("repo hold records a ledger row", ["--repo", "other"], {
     files: policy("- Repo-name: demo"),
     writesHold: true,
@@ -542,6 +562,11 @@ const cases: Case[] = [
     args: ["--repo", ".", "--review-required", "yes"],
   }),
   policyCase("repo directory missing", undefined, { args: ["--repo", "absent"], defers: true }),
+  surface("Unicode digits and whitespace in hours", [
+    "--expected-hours",
+    "\u00a0٤.٥\t",
+    "--approved",
+  ]),
   surface("decimal hours", ["--expected-hours", "4.5", "--approved"]),
   surface("exponent hours", ["--expected-hours", "4e0", "--approved"]),
   surface("underscored hours", ["--expected-hours", "1_0.0", "--approved"]),
@@ -587,12 +612,14 @@ const cases: Case[] = [
     '- Retro: {"max_groups_per_day": N}',
     '- Refusal: {"retries": N}',
   ].flatMap((line) =>
-    ["2147483647", "2147483648"].map((n) =>
-      policyCase(`F4 ${line} ${n}`, policy(line.replace("N", n)), {
-        // These two fields' diagnostics stay Python's.
-        defers: n === "2147483648" && ["Review-options", "Retro"].some((key) => line.includes(key)),
-      }),
-    ),
+    ["2147483647", "2147483648"].map((n) => {
+      const overflow = n === "2147483648";
+      const spec = policyCase(`F4 ${line} ${n}`, policy(line.replace("N", n)));
+      if (overflow && line.startsWith("- Review-options:")) return { ...spec, defers: true };
+      if (overflow && line.startsWith("- Retro:"))
+        return { ...spec, exits: 1, says: "action: fix the retro policy" };
+      return spec;
+    }),
   ),
   ...['"\u00a0"', '" "', '"a\\n"'].map((raw) =>
     policyCase("F5 followup " + raw, policy(`- Review-options: {"followup_target": ${raw}}`), {
@@ -701,6 +728,10 @@ const cases: Case[] = [
     policyCase(name + " (full)", policy(...lines), { args: ["--repo", ".", "--full"] }),
   ]),
   ...policyDiagnostics.map(([name, line]) => policyCase(name, policy(line))),
+  policyCase("invalid retro", policy('- Retro: {"max_groups_per_day": 0}'), {
+    exits: 1,
+    says: "action: fix the retro policy",
+  }),
   ...deferredPolicy.map(([name, line]) => policyCase(name, policy(line), { defers: true })),
   policyCase("source file exists", {
     ...policy("- High risk: source:src/a.ts"),
@@ -823,7 +854,7 @@ function run(
     ? runClassify(argv, env)
     : spec.kind === "surface"
       ? runSurface(argv, { ...env, env: processEnv })
-      : runPolicy(argv, env);
+      : runPolicy(argv, { ...env, env: processEnv });
 }
 
 for (const spec of cases) {

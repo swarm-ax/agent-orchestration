@@ -10,12 +10,7 @@ import process from "node:process";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import {
-  emitIr,
-  guardMapIterators,
-  MAP_ITER_ACTION,
-  mapIterLoops,
-} from "./scriptc-map-iter-guard.ts";
+import { emitIr, guardNativeIr, MAP_ITER_ACTION, mapIterLoops } from "./scriptc-map-iter-guard.ts";
 
 const engine = fileURLToPath(new URL("../..", import.meta.url));
 const CLANG = spawnSync("sh", ["-c", "command -v clang"]).status === 0;
@@ -173,7 +168,7 @@ await test("the guard names the loop and the replacement, and fails closed on IR
   const { dir, env } = scratch(t);
   const entry = program(dir, REJECT.slice(0, 1));
   const errors = t.mock.method(console, "error", () => undefined);
-  await assert.rejects(guardMapIterators([entry], env, dir), (error: Error) => {
+  await assert.rejects(guardNativeIr([entry], env, dir), (error: Error) => {
     assert.equal(
       error.message,
       `1 Map entries-iterator loop(s) in native entries (repeat locally: cd engine && pnpm exec node tooling/native-build.ts --coverage-only); ${MAP_ITER_ACTION}`,
@@ -230,8 +225,8 @@ esac
     // After "version" an earlier IR lies at the output path; a run that writes nothing must not pass.
     ["silent", /^scriptc --emit ir wrote unreadable IR for .*map-iter-canary\.ts; repeat locally/u],
   ] as const)
-    await assert.rejects(guardMapIterators([entry], { ...faked, FAKE_IR: mode }, dir), { message });
-  await assert.rejects(guardMapIterators([entry], { ...faked, FAKE_IR: "sleep" }, dir, 300), {
+    await assert.rejects(guardNativeIr([entry], { ...faked, FAKE_IR: mode }, dir), { message });
+  await assert.rejects(guardNativeIr([entry], { ...faked, FAKE_IR: "sleep" }, dir, 300), {
     message: /^scriptc --emit ir timed out after 0\.3 s in .*map-iter-canary\.ts; repeat locally/u,
   });
 });
@@ -244,7 +239,7 @@ await test("every native entry iterates Maps without the entries iterator", asyn
     "src/index-store/entry.ts",
     "src/idempotency-sqlite.ts",
   ];
-  await guardMapIterators(
+  await guardNativeIr(
     entries.map((entry) => join(engine, entry)),
     env,
     dir,

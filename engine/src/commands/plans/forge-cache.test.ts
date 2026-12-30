@@ -75,9 +75,43 @@ void test("an unavailable forge leaves refs unknown", () => {
   assert.equal(missing.calls.length, 0);
 });
 
+void test("short forge replies leave refs unknown", () => {
+  for (const body of ["", "{", '{"', '{"d']) {
+    const { ctx, calls } = context(() => exit(body));
+    assert.equal(forgeStates(ctx, wanted, OPTIONS, NOW).size, 0);
+    assert.equal(calls.length, 2);
+  }
+});
+
+void test("forge replies accept UTF-8, UTF-16 and UTF-32 JSON", () => {
+  const body = data({ r1: { issueState: "OPEN", body: "Résumé" } });
+  const utf16 = Buffer.from(body, "utf16le");
+  const utf32 = Buffer.alloc(body.length * 4);
+  for (let at = 0; at < body.length; at++) utf32.writeUInt32LE(body.charCodeAt(at), at * 4);
+
+  for (const stdout of [
+    Buffer.from(body),
+    utf16,
+    Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(utf16).swap16()]),
+    utf32,
+    Buffer.concat([Buffer.from([0, 0, 0xfe, 0xff]), Buffer.from(utf32).swap32()]),
+  ]) {
+    const { ctx } = context(() => ({ ...exit(""), stdout }));
+    assert.deepEqual([...forgeStates(ctx, wanted, OPTIONS, NOW)], [["o/r#1", "open"]]);
+  }
+
+  const { ctx } = context(() => ({
+    ...exit(""),
+    stdout: Buffer.concat([utf32, Buffer.from([0])]),
+  }));
+  assert.equal(forgeStates(ctx, wanted, OPTIONS, NOW).size, 0);
+});
+
 void test("output Python could read differently defers", () => {
-  for (const body of ['{"data": 9007199254740993}', "{\0}"])
-    assert.throws(() => forgeStates(context(() => exit(body)).ctx, wanted, OPTIONS, NOW));
+  assert.throws(() =>
+    forgeStates(context(() => exit('{"data": 9007199254740993}')).ctx, wanted, OPTIONS, NOW),
+  );
+  assert.equal(forgeStates(context(() => exit("{\0}")).ctx, wanted, OPTIONS, NOW).size, 0);
   const unicode = data({ r1: { issueState: "OPEN", body: "Prıority: p1" } });
   assert.throws(
     () => forgeStates(context(() => exit(unicode)).ctx, wanted, OPTIONS, NOW),

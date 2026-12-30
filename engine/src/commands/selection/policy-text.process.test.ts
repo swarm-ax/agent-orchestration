@@ -99,7 +99,10 @@ const FILE_SLOTS: Record<string, Slot> = {
   "a fence end": p((c) => `${OK}\`\`\`\nx\n\`\`\`${c}\n- Land: b\n`),
   "a gate name": p((c) => `${OK}review${c}options: x\n`),
   "the text after a gate name": p((c) => `${OK}review-options${c}: x\n`),
-  "Retro outside a bullet": p((c) => `${c}Retro: {}\n${OK}`),
+  "Retro outside a bullet": (c) => ({
+    policy: `${c}Retro: {}\n${OK}`,
+    ...(c === "\ufeff" && { odd: ANSWERS }),
+  }),
   "Retro as a numbered item": p((c) => `${c}. Retro = cap_exempt_severity\n${OK}`),
   "a Retro option in a rejected line": p((c) => `- Zz: ${c}cap_exempt_severity\n${OK}`),
   "a section heading": section((c) => `# T\n##${c}Orchestration\n${OK}`),
@@ -138,9 +141,7 @@ const FILE_SLOTS: Record<string, Slot> = {
   }),
   "a retro land command": p((c) => `${LANES}- Retro land: make${c}x\n`),
   "a retro land command in backticks": p((c) => `${LANES}- Retro land: \`make x${c}\`\n`),
-  "a Retro option": p((c) => `- Retro: {"gate_min_resolved":${c}3}\n`, {
-    letter: "strict policy options",
-  }),
+  "a Retro option": p((c) => `- Retro: {"gate_min_resolved":${c}3}\n`),
 
   "a link target": (c) => ({
     policy: `- Land: [d](gu${c}ide.md)\n`,
@@ -150,7 +151,12 @@ const FILE_SLOTS: Record<string, Slot> = {
   "a link title": p((c) => `- Land: [d](guide.md${c}"t${c}")\n`, { files: ["guide.md"] }),
   "a link in a code span": p((c) => `- Land: \`[d](no${c}.md)\`\n`),
 
-  "the assets start": a((c) => `${c}${RETRO}bad\n`),
+  "the assets start": (c) => ({
+    policy: OK,
+    assets: `${c}${RETRO}bad\n`,
+    ...early(c),
+    ...(c === "\ufeff" && { odd: ANSWERS }),
+  }),
   "an assets indent": a((c) => `preferences:\n${c}retro:\n    default_lane: bad\n`),
   "a deep assets indent": a((c) => `${RETRO}direct\n    ${c}cap_exempt_severity: bad\n`),
   "an assets key": (c) => ({
@@ -160,13 +166,19 @@ const FILE_SLOTS: Record<string, Slot> = {
     ...(c === "\x85" && { odd: "assets are not a mapping" }),
   }),
   "an unknown retro key": a((c) => `preferences:\n  retro:\n    zz${c}: 1\n`),
-  "an assets scalar": a((c) => `${RETRO}direct${c}\n`, { odd: TEXT }),
+  "an assets scalar": (c) => ({
+    policy: OK,
+    assets: `${RETRO}direct${c}\n`,
+    odd: c === "\r" ? ANSWERS : TEXT,
+  }),
   "a quoted assets scalar": a((c) => `${RETRO}"direct${c}"\n`),
   "the start of a comment line": a((c) => `${RETRO}bad\n${c}# x\n`),
   "a # inside a key": a((c) => `preferences:\n  retro:\n    "zz #${c}": 1\n`),
   "an assets comment": a((c) => `${RETRO}direct${c}# bad\n`),
-  "a blank assets line": a((c) => `preferences:\n${c}\n  retro:\n    default_lane: bad\n`, {
-    odd: TEXT,
+  "a blank assets line": (c) => ({
+    policy: OK,
+    assets: `preferences:\n${c}\n  retro:\n    default_lane: bad\n`,
+    odd: c === "\r" ? ANSWERS : TEXT,
   }),
   "an assets flow map": a((c) => `preferences: {retro: {default_lane:${c}bad}}\n`),
   "assets text no rule reads": a((c) => `notes: a${c}b\n${RETRO}bad\n`),

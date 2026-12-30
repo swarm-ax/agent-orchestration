@@ -21,14 +21,14 @@ export type GraphRow = m.Edge & {
 export function graphRows(layout: Layout): GraphRow[] {
   return layout.rows.map((row) => {
     const [item, what] = [
-      m.cellOf(row, layout.columns, "item"),
+      row.legacyLabel ?? m.cellOf(row, layout.columns, "item"),
       m.cellOf(row, layout.columns, "what"),
     ];
     return {
       id: row.id,
-      title: what || item || row.id,
+      title: what || (row.legacyLabel ?? (item || row.id)),
       state: row.state,
-      owner: row.owner,
+      owner: row.wide ? row.owner : "",
       after: m.afterIds(m.cellOf(row, layout.columns, "after")),
       readiness: "ready",
       blockers: [],

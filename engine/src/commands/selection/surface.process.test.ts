@@ -218,3 +218,48 @@ await test("surface reads literal tilde assets and honors kept Git overrides", (
     box.cleanup();
   }
 });
+
+await test("surface keeps exact integers and decimals from a harness overlay in its gate digest", () => {
+  const box = fixture();
+  try {
+    box.assets(
+      "harnesses:\n  t3:\n    preferences:\n" +
+        "      new_conversations: [9007199254740993, {n: 9007199254740995, d: 2.0}]\n",
+    );
+    Object.assign(box.env, { AGENT_ORCHESTRATION_HARNESS: "t3" });
+    assert.equal(box.run("--owner-steers").actual.exitCode, 3);
+  } finally {
+    box.cleanup();
+  }
+});
+
+await test("surface records a hold in the caller's POSIX time zone", () => {
+  const box = fixture();
+  try {
+    const env = { ...box.env, TZ: "AST4" };
+    const actual = runSurface(["--owner-steers"], {
+      cwd: box.cwd,
+      env,
+      assetsPath: join(env.HOME, "node", "assets.yaml"),
+    });
+    assert.equal(actual.kind, "handled");
+    const expected = spawnSync("python3", ["-S", oracle, "surface", "--owner-steers"], {
+      cwd: box.cwd,
+      env: { ...env, AGENT_ORCHESTRATION_ASSETS: join(env.HOME, "oracle", "assets.yaml") },
+      encoding: "utf8",
+      timeout: 5000,
+    });
+    assert.ifError(expected.error);
+    assert.equal(expected.status, 3);
+    assert.equal(actual.exitCode, expected.status);
+    assert.equal(actual.stdout, expected.stdout);
+    for (const side of ["node", "oracle"]) {
+      const row = JSON.parse(readFileSync(join(env.HOME, side, "ledger.jsonl"), "utf8")) as {
+        ts: string;
+      };
+      assert.equal(row.ts.slice(-6), "-04:00");
+    }
+  } finally {
+    box.cleanup();
+  }
+});

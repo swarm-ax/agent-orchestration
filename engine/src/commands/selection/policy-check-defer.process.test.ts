@@ -228,7 +228,7 @@ const cases: Case[] = [
       assets: [indent + "preferences:", "  retro:", "    default_lane: direct", ""].join(end),
       says: "invalid indentation",
       exits: 1,
-      defers: TEXT,
+      defers: indent === "\ufeff\t" ? undefined : TEXT,
     })),
   ),
   {
@@ -237,7 +237,6 @@ const cases: Case[] = [
     assets: "\ufeffpreferences:\n  retro:\n    default_lane: direct\n",
     says: VALID,
     exits: 0,
-    defers: TEXT,
   },
 
   ...(

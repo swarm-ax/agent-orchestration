@@ -23,7 +23,7 @@ interface Case {
   readonly assets?: string;
   readonly recordedRepo?: string;
   readonly comparePython?: boolean;
-  readonly expected?: "refuse" | "defer" | "Repo-name needs Python";
+  readonly expected?: "refuse" | "defer";
 }
 function compareOracle(
   scenario: Case,
@@ -86,12 +86,10 @@ const cases: Readonly<Record<string, Case>> = {
   "padded explicit name": {
     policy: "demo",
     explicit: " demo ",
-    expected: "Repo-name needs Python",
   },
   "padded explicit alias and chained aliases": {
     ...chained,
     explicit: " old-demo ",
-    expected: "Repo-name needs Python",
   },
   "explicit alias and chained aliases": { ...chained, explicit: "old-demo" },
   "git state override defers": {
@@ -121,7 +119,7 @@ const cases: Readonly<Record<string, Case>> = {
     boundRepo: ".hidden",
     expected: "refuse",
   },
-  "non-Git directory uses Python’s directory name fallback": { nonGit: true, expected: "defer" },
+  "non-Git directory uses Python’s directory name fallback": { nonGit: true },
   "hidden origin falls through": { origin: "https://example.invalid/owner/.hidden.git" },
   "worktree-shaped origin falls through": { origin: "https://example.invalid/owner/wt-123.git" },
   "unknown origin falls through": { origin: "https://example.invalid/owner/unknown.git" },
@@ -293,9 +291,7 @@ for (const [label, scenario] of [...Object.entries(cases), ...originCases]) {
       cwd,
       env: scenario.gitIndex === true ? { ...env, GIT_INDEX_FILE: join(dir, "index") } : env,
     });
-    if (scenario.expected === "Repo-name needs Python") {
-      assert.deepEqual(result, { status: "defer", reason: scenario.expected });
-    } else if (scenario.expected === "defer") {
+    if (scenario.expected === "defer") {
       assert.equal(result.status, "defer", JSON.stringify(result));
     } else {
       assert.equal(result.status, "handled", JSON.stringify(result));

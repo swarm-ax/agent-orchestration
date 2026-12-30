@@ -9,6 +9,7 @@ import {
 } from "../shared/result.ts";
 import {
   exhaustReader,
+  duplicateProviderIdAction,
   capacityRedirect,
   redirect,
   selectionFlags,
@@ -302,6 +303,8 @@ function prepareExhaust(argv: readonly string[], env: ExhaustEnv) {
   const invalid = validateSelection(args.vals);
   if (invalid !== undefined) finish(handled(1, invalid));
   const original = L.readPre(ap);
+  const dup = duplicateProviderIdAction(original);
+  if (dup !== undefined) finish(handled(1, [dup]));
   const preAssets = admit(prepareExhaustLines(original, now.ts));
   if (R.badModels(preAssets)) deferNow("model preferences need Python");
   const selecting = selectionFlags(args.vals);
@@ -347,6 +350,11 @@ export function runExhaust(
     const result = { next: undefined as ReturnType<typeof redirect> | undefined };
     const tx = (snap: { bytes: Buffer; exists: boolean }): Buffer | undefined => {
       const source = snap.exists ? snap.bytes.toString("utf8") : undefined;
+      const dup = duplicateProviderIdAction(source);
+      if (dup !== undefined) {
+        st.plan = { ok: false, lines: [dup] };
+        return undefined;
+      }
       const ls = prepareExhaustLines(source, now.ts);
       const fresh = admit(ls);
       if (R.badModels(fresh)) deferNow("model preferences need Python");

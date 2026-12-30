@@ -25,6 +25,7 @@ import {
   localPlan,
   withoutPython,
   observeClaim,
+  shortRefGuard,
   loadCat,
   stopHold,
   foreignRows,
@@ -137,6 +138,7 @@ export function entryCheck(
   const links = issues.length ? issues : a["_linked_issues"];
   const apart: Apart = (row) => disjointLedgerRow(row, sp, links, base);
   const mixed = checkMixedEvidence(p);
+  const checkShort = shortRefGuard(a, p, base, head);
   const checkAlternate = (r: Row): boolean => {
     mixed(r);
     const alt = r.ref !== p.ref && r.ref !== p.legacyItem?.ref;
@@ -162,6 +164,7 @@ export function entryCheck(
       if (skipEntry(r, sp) || own) return;
       const row = raw !== undefined && r.ref === raw ? { ...r, ref: p.ref } : r;
       checkEntry(row, p, num, apart, base, head);
+      checkShort(row);
     });
     if (advice && checkAlternate(r)) later?.(check);
     else check();

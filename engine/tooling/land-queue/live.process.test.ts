@@ -442,7 +442,7 @@ void test("the deepest bisection ejects the whole probe", async (t) => {
   f.open(2);
   await f.plan(10);
   f.fail(job());
-  await f.finalize(10, RED, { bisectDepth: 4 });
+  await f.finalize(10, RED, { bisectDepth: 5 });
   assert.deepEqual(f.labelled(), []);
   assert.equal(f.comments.length, 2);
   assert.deepEqual(f.dispatches, []);

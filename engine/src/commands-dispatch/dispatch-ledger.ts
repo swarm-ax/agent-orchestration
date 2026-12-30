@@ -3,7 +3,7 @@ import { Buffer, isUtf8 } from "node:buffer";
 import { dirname, join, resolve } from "node:path";
 
 import { PyFloat, type PyJson, type PyObject } from "../commands/landing/forge/py-json.ts";
-import { hasBareCarriageReturn } from "../commands/ledger/reader.ts";
+import { hasBareCarriageReturn, lineEnd } from "../commands/ledger/reader.ts";
 import {
   createReadJournal,
   GOVERNANCE_DROPPED_EVENTS,
@@ -78,7 +78,7 @@ function consumeBlock(
   for (let from = 0; from < block.length;) {
     const nl = block.indexOf(0x0a, from);
     const to = nl < 0 ? block.length : nl;
-    const end = block[to - 1] === 0x0d ? to - 1 : to;
+    const end = lineEnd(block, from, to);
     const text = block.toString("utf8", from, end);
     state.malformed = parseActiveLine(text, state.pos++, entries, hold, state.malformed);
     from = to + 1;

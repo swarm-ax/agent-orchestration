@@ -168,12 +168,14 @@ for (const vars of LOCALES)
       [...argv],
       { files: { ...files }, assets, vars },
     ]);
-// Characters outside the set that `modelledText` proves equal, and an output that is surely UTF-8:
-// the engine answered these too, but could not tell them from the ones Python reads otherwise.
+ROWS.push(
+  ["CRLF in assets", CHECK, { assets: "version: 1\r\n" }],
+  ["a tab in assets", CHECK, { assets: "version:\t1\n" }],
+);
+
+// Text and encodings for which the engine still defers to Python.
 const CRLF = "- Implement: a\r\n- Land: b\r\n";
 const LEFT: [name: string, argv: string[], row: Row, reason: string][] = [
-  ["CRLF in assets", CHECK, { assets: "version: 1\r\n" }, "text needs Python"],
-  ["a tab in assets", CHECK, { assets: "version:\t1\n" }, "text needs Python"],
   ["an emoji in assets", CHECK, { assets: 'note: "\u{1f680}"\n' }, "text needs Python"],
   ["CRLF in a policy", CHECK, { files: policy(CRLF) }, "text needs Python"],
   [

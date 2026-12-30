@@ -564,7 +564,7 @@ for (const spec of [
   },
   {
     name: "racy >4 MiB archive",
-    reason: "racy large archive needs Python",
+    reason: undefined,
     setup: (box: Parameters<Parameters<typeof fixture>[0]>[0]) => {
       writeFileSync(`${box.ledger}.archive-0000000000000001`, F6_BIG_PAD + F6_ROUNDS);
       writeFileSync(box.ledger, "");
@@ -582,8 +582,15 @@ for (const spec of [
       const { native, mutated, reloads } = runReviewsLockRace(box, args, () => spec.mutate(box));
       assert.equal(mutated, true, "cap-clearing race must run under .reviews.lock.sqlite");
       assert.equal(reloads, 1, "must reload after detecting ledger/archive mutation under lock");
-      assert.deepEqual(native, { kind: "defer", reason: spec.reason });
-      assert.equal(readFileSync(box.ledger, "utf8"), spec.expectedLedger);
+      if (spec.reason === undefined) {
+        assert.equal(native.kind, "handled", JSON.stringify(native));
+        assert.equal(native.exitCode, 0);
+        assert.ok(native.stdout.includes("action: dispatch reviewer "), native.stdout);
+        assert.equal(readFileSync(box.ledger, "utf8").split('"event":"select-receipt"').length, 2);
+      } else {
+        assert.deepEqual(native, { kind: "defer", reason: spec.reason });
+        assert.equal(readFileSync(box.ledger, "utf8"), spec.expectedLedger);
+      }
       assert.equal(existsSync(join(box.root, "home", "cache")), false);
       const oracle = pythonSelect({ ...box, env: { ...box.env, env: t3Env(box.env.env) } }, args);
       assert.equal(oracle.status, 0, oracle.stdout + oracle.stderr);

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { fixture, type Snapshot } from "./ownership-fixture.test.ts";
-import { repository } from "./ownership.ts";
+import { repository } from "./ownership-source.ts";
 
 // Envelope and claim fields pinned to ownership.v1.schema.json at SwarmReady tools-v0.13.0.
 void test("ownership combines the three sources using exact ownership.v1 keys and one locator per claim", (t) => {

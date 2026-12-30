@@ -8,7 +8,7 @@ import { runKey } from "../shared/run-id.ts";
 import { textOf } from "./files.ts";
 import { words } from "./result.ts";
 
-export { floatRepr };
+export { deferNow, floatRepr, parseJson };
 export { Deferral } from "../shared/result.ts";
 
 /** Validate decoded characters but hash the exact spelling supplied by the harness. */
@@ -19,10 +19,13 @@ export function validRunId(value: unknown): value is string {
 export type Obj = Record<string, unknown>;
 export type Observation = {
   run: string | undefined;
-  thread: unknown;
-  ended: unknown;
-  model: unknown;
-  tier: unknown;
+  thread?: unknown;
+  ended?: unknown;
+  model?: unknown;
+  tier?: unknown;
+  provider?: unknown;
+  driver?: unknown;
+  requested?: unknown;
   started?: unknown;
   window?: number | undefined;
   sidechain?: boolean;

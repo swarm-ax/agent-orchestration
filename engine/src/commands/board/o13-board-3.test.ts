@@ -126,7 +126,7 @@ void test("publish --mine --ack-version leaves owner state untouched when publis
       .replaceAll('"', "");
     assert.ok(version !== undefined && version !== "");
     const now = "2026-03-04T05:06:07+00:00";
-    const dec = "[NaN]";
+    const dec = '[ {"at":"2026-03-01T10:00:00Z","text":"ok","extra":"\\ud800"} ]';
     const pf = join(pdir, "p.md");
     writeFileSync(
       pf,
@@ -173,7 +173,7 @@ void test("publish --mine --ack-version leaves owner state untouched when publis
       },
     );
     assert.equal(result.status, "defer");
-    assert.equal(result.reason, "decision cell needs Python");
+    assert.equal(result.reason, "decision entry needs Python");
     assert.equal(existsSync(out), false);
     assert.deepEqual(readdirSync(pdir).sort(), ["p.md"]);
   } finally {

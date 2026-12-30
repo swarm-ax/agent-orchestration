@@ -82,22 +82,19 @@ const cases: Case[] = [
   one("read without an Owner thread", ["a"], plan([row("a", "A")], ["Phase: x"])),
   one("read an ambiguous ID", ["a"], plan([row("a", "A"), row("a", "B")])),
   one(
-    "read a closed plan defers",
+    "read a closed plan",
     ["a"],
     plan([row("a", "A")], ["<!-- orch:closed 2026-01-01T00:00:00+00:00 -->"]),
-    { defers: true, reason: "item --json reads" },
+    { reason: "item --json reads" },
   ),
   one("read a missing row", ["zz"], base),
   one("read a missing generated row", ["i-0123abcd"], base),
   one("read a missing title", ["Brand new"], base),
-  one("read beside a short row defers", ["a"], plan([row("a", "A"), "| b | B |"]), {
-    defers: true,
-    reason: "item --json reads",
+  one("read the short row itself", ["b"], plan([row("a", "A"), "| b | B |"]), {
+    args: ["p.md", "b", "--json"],
   }),
-  one("read a row whose ID the port does not model defers", ["_a"], plan([row("_a", "A")]), {
-    defers: true,
-    reason: "item ID",
-  }),
+  one("read beside a short row", ["a"], plan([row("a", "A"), "| b | B |"]), {}),
+  one("read a row whose ID the port does not model", ["_a"], plan([row("_a", "A")]), {}),
   one("read under a non-UTF-8 Python output defers", ["a"], base, {
     defers: true,
     env: { PYTHONIOENCODING: "latin-1" },
@@ -112,10 +109,7 @@ const cases: Case[] = [
   one("read thread harnesses that are not an object", ["a"], withTags("0", '["codex"]')),
   one("read thread harnesses and decisions", ["a"], withTags("t-1, 7", TAGS, DEC)),
   one("read thread harnesses without threads", ["a"], withTags("", TAGS)),
-  one("read an unreadable thread harnesses cell defers", ["a"], withTags("t-1", "{bad"), {
-    defers: true,
-    reason: "invalid Thread harnesses",
-  }),
+  one("read an unreadable thread harnesses cell", ["a"], withTags("t-1", "{bad"), {}),
   one("a missing row", ["zz", "--note", "x"], base),
   one("a blocked state outside a checkout", ["a", "--state", "blocked"], base),
   one(
@@ -131,10 +125,10 @@ const cases: Case[] = [
     { defers: true },
   ),
   one(
-    "thread harnesses column defers",
+    "thread harnesses column",
     ["a", "--note", "x"],
     withDecisions("t-1", "Thread harnesses"),
-    { defers: true },
+    {},
   ),
 ];
 

@@ -1,6 +1,7 @@
+import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { basename } from "node:path";
 
-import { pyStrip } from "../../commands-plans/types.ts";
+import { absent, pyStrip } from "../../commands-plans/types.ts";
 import { pyPrintable, utf8 } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import {
@@ -13,9 +14,8 @@ import {
   sameRef,
   stripUrlCredentials,
 } from "../../plan-catalog/pauses.ts";
-import { readRegularFile, lstatSync } from "../../regular-file.ts";
 import { deferNow } from "../shared/result.ts";
-import { isAbsent } from "../shared/sandbox.ts";
+import { invalidPause } from "./hold-args.ts";
 import { rstrip, type Plan } from "./plan-file.ts";
 import { itemsLayout, unescape, type Layout, type Row } from "./table.ts";
 
@@ -35,7 +35,6 @@ export type Records = Map<string, string>;
 
 // A Ref cell no pause lookup can match to a row ID.
 const THREAD = pythonRegex(String.raw`^threads?\Z`);
-const LOCAL_REF = pythonRegex(String.raw`^(?:#[0-9]+|-)?\Z`);
 
 export type SnapshotThread = {
   id: string;
@@ -104,18 +103,18 @@ function parseSnapshotThread(entry: unknown): SnapshotThread | undefined {
 }
 
 export function pauseLayout(plan: Plan): Layout | undefined {
-  const layout = itemsLayout(plan);
-  if (layout !== undefined && !layout.columns.has("id"))
-    deferNow("a paused plan has legacy item rows");
-  return layout;
+  return itemsLayout(plan, true);
 }
 
 /**
  * `orch_pause._records`: the one `<!-- orch:paused {...} -->` line inside Current state. A broken
  * record makes the oracle raise, so it defers here; a legal one is read into an ordered map.
  */
-export function readRecords(plan: Plan): { index: number | undefined; records: Records } {
-  const [start, end] = plan.span ?? deferNow("no Current state");
+export function readRecords(
+  plan: Plan,
+  json = false,
+): { index: number | undefined; records: Records } {
+  const [start, end] = plan.span ?? [0, 0];
   const found: Array<[number, string]> = [];
   for (let at = start + 1; at < end; at++) {
     const line = rstrip(plan.plain[at] ?? "");
@@ -123,23 +122,25 @@ export function readRecords(plan: Plan): { index: number | undefined; records: R
   }
   const first = found[0];
   if (first === undefined) return { index: undefined, records: new Map() };
-  if (found.length > 1 || !first[1].endsWith(END)) deferNow("invalid pause record");
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(first[1].slice(MARKER.length, first[1].length - END.length));
-  } catch {
-    return deferNow("invalid pause record");
-  }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
-    deferNow("invalid pause record");
+  if (found.length > 1 || !first[1].endsWith(END)) return invalidPause(plan.path, json);
+  const parsed = parseRecordJson(first[1].slice(MARKER.length, first[1].length - END.length));
+  if (!isPlainObject(parsed)) return invalidPause(plan.path, json);
   const records: Records = new Map();
   for (const [key, reason] of Object.entries(parsed)) {
     const scoped = key === "plan" || key.startsWith("item ") || key.startsWith("ref ");
-    if (!scoped || typeof reason !== "string") deferNow("invalid pause record");
-    pyPrintable(key); // a `\\u` escape can name text the plan's bytes did not
+    if (!scoped || typeof reason !== "string") return invalidPause(plan.path, json);
+    pyPrintable(key); // A JSON escape can name text absent from the plan bytes.
     records.set(key, reason);
   }
   return { index: first[0], records };
+}
+
+function parseRecordJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
 }
 
 /** `json.dumps(records, ensure_ascii=True)` with `--` written as `\u002d\u002d`. */
@@ -174,18 +175,41 @@ export function threadsOf(layout: Layout | undefined): (row: Row) => string[] {
   };
 }
 
+/** Reads JSON from a regular file (following symlinks like Python `open`) without blocking on FIFOs. */
+function readRegularJson(path: string, deferReason: string, notPlainReason = deferReason): unknown {
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  } catch {
+    return deferNow(notPlainReason);
+  }
+  let bytes: Buffer;
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.size > MAX_BYTES) return deferNow(notPlainReason);
+    const buffer = Buffer.alloc(MAX_BYTES + 1);
+    let size = 0;
+    for (let got = 1; got > 0 && size < buffer.length; size += got)
+      got = readSync(fd, buffer, size, buffer.length - size, size);
+    if (size > MAX_BYTES) return deferNow(notPlainReason);
+    bytes = buffer.subarray(0, size);
+  } catch {
+    return deferNow(notPlainReason);
+  } finally {
+    closeSync(fd);
+  }
+  try {
+    return JSON.parse(utf8.decode(bytes));
+  } catch {
+    return deferNow(deferReason);
+  }
+}
+
 /** Reads `<plan>.threads.json` if present; empty snapshot when absent. */
 export function readPauseSnapshot(planPath: string): PauseSnapshot {
   const path = withoutMd(planPath) + ".threads.json";
-  if (isAbsent(path)) return { ownerThread: undefined, threads: new Map() };
-  const info = lstatSync(path);
-  if (!info.isFile() || info.size > MAX_BYTES) deferNow("a pause lists child threads");
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(utf8.decode(readRegularFile(path)));
-  } catch {
-    return deferNow("a pause lists child threads");
-  }
+  if (absent(path)) return { ownerThread: undefined, threads: new Map() };
+  const parsed = readRegularJson(path, "a pause lists child threads");
   if (!isPlainObject(parsed)) return deferNow("a pause lists child threads");
   const raw = parsed.threads;
   if (
@@ -483,23 +507,9 @@ export function matchingPauseScope(
   return undefined;
 }
 
-/** The pause records `plan_hold` can apply by item ID alone: plan and item scopes over local refs. */
-export function itemHolds(file: Plan, layout: Layout | undefined): Records {
-  const { records } = readRecords(file);
-  if (records.size === 0) return records;
-  const ref = layout?.columns.get("ref") ?? -1;
-  const rows = layout?.rows ?? [];
-  const foreign = rows.some((row) => !LOCAL_REF.test(row.cells[ref] ?? ""));
-  if (foreign || [...records.keys()].some((key) => key.startsWith("ref ")))
-    deferNow("pause records need ref matching");
-  return records;
-}
-
-export const held = (records: Records, id: string): boolean =>
-  records.has("plan") || records.has(`item ${id}`);
-
-// `orch_item_dispatch._dispatch_receipts` for launch and completion records. Python only asks that
-// the fields be strings; `item` and `step` are printed, so those stay printable text.
+// `orch_item_dispatch._dispatch_receipts` for launch, completion and milestone records. Python
+// only asks that the fields be strings (and dicts/bool on milestones); unsettled `item` and `step`
+// are returned and printed, so those stay printable text.
 const MAX_BYTES = 1024 * 1024;
 const REQUEST_KEY = pythonRegex(String.raw`^(?:launch|complete|milestone)-[0-9a-f]{32}\Z`);
 const RETIRED = ["item closed", "no child found"];
@@ -508,15 +518,6 @@ export type Request = { key: string; item: string; step: string };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
-
-const isCanonicalIndexKey = (key: string): boolean => {
-  const n = Number(key);
-  return Number.isInteger(n) && n >= 0 && n <= 0xfffffffe && String(n) === key;
-};
-
-const isStringMap = (value: unknown): boolean =>
-  isRecord(value) &&
-  Object.entries(value).every(([k, v]) => !isCanonicalIndexKey(k) && typeof v === "string");
 
 function request(key: string, record: unknown): Request | undefined {
   const fields = new Map<string, unknown>(
@@ -528,37 +529,32 @@ function request(key: string, record: unknown): Request | undefined {
   const optional = ["thread", "harness", "run", "repo"].filter((name) => fields.has(name));
   const needed = key.startsWith("complete-") ? ["target", "thread"] : [];
   const texts = ["item", "step", "state", ...optional, ...needed].map((name) => fields.get(name));
-  const milestoneFields = ["event", "before", "changes", "report"];
-  const badMilestone = key.startsWith("milestone-")
-    ? typeof fields.get("report") !== "boolean" ||
-      !["event", "before", "changes"].every((name) => isStringMap(fields.get(name)))
-    : milestoneFields.some((name) => fields.has(name));
+  const badMilestone =
+    key.startsWith("milestone-") &&
+    (typeof fields.get("report") !== "boolean" ||
+      !["event", "before", "changes"].every((name) => isRecord(fields.get(name))));
   if (
     !REQUEST_KEY.test(key) ||
     !texts.every((value) => typeof value === "string") ||
-    !pyPrintable(String(item)) ||
-    !pyPrintable(String(step)) ||
     badMilestone ||
     (fields.has("applied") && typeof applied !== "boolean") ||
     (fields.has("retired") && (typeof retired !== "string" || !RETIRED.includes(retired)))
   )
     return deferNow("dispatch receipt needs Python");
-  return fields.has("thread") || fields.has("retired")
-    ? undefined
-    : { key, item: String(item), step: String(step) };
+  if (fields.has("thread") || fields.has("retired")) return undefined;
+  if (!pyPrintable(String(item)) || !pyPrintable(String(step)))
+    return deferNow("dispatch receipt needs Python");
+  return { key, item: String(item), step: String(step) };
 }
 
 export function readReceipts(plan: string): Record<string, unknown> {
   const path = `${plan}.dispatch.json`;
-  if (isAbsent(path)) return {};
-  const info = lstatSync(path);
-  if (!info.isFile() || info.size > MAX_BYTES) deferNow("dispatch receipts are not a plain file");
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(utf8.decode(readRegularFile(path)));
-  } catch {
-    return deferNow("dispatch receipts need Python");
-  }
+  if (absent(path)) return {};
+  const parsed = readRegularJson(
+    path,
+    "dispatch receipts need Python",
+    "dispatch receipts are not a plain file",
+  );
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
     deferNow("invalid dispatch receipts");
   return parsed as Record<string, unknown>;

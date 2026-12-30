@@ -516,14 +516,22 @@ async function runServer(
       if (--pending === 0) timer.refresh();
     }
   }
-  function currentEngine() {
+  let engineCheckedAt = -Infinity;
+  let engineDirty = false;
+  const engineCheckTtlMs = 250;
+  function currentEngine(cached = false) {
+    if (cached && !engineDirty && performance.now() - engineCheckedAt < engineCheckTtlMs)
+      return true;
     try {
       if (directoryId(engineRoot) === engineId && directoryId(scriptsPath) === scriptsId)
         if (
           pythonState.scriptsId === undefined ||
           directoryId(scriptsRoot) === pythonState.scriptsId
-        )
+        ) {
+          engineDirty = false;
+          engineCheckedAt = performance.now();
           return true;
+        }
     } catch {
       // A missing checkout is stale too.
     }
@@ -552,8 +560,31 @@ async function runServer(
     const closed = closing(server);
     if (port !== undefined) {
       const { startHttp } = await import("./daemon-http.ts");
-      if (!signal.aborted)
+      if (!signal.aborted) {
+        const watched = [engineRoot, scriptsPath];
+        const watchers: ReturnType<typeof watch>[] = [];
+        for (const dir of watched) {
+          try {
+            const w = watch(dir, { recursive: false }, () => {
+              engineDirty = true;
+            });
+            w.on("error", () => {
+              engineDirty = true;
+            });
+            watchers.push(w);
+          } catch {
+            engineDirty = true;
+          }
+        }
+        signal.addEventListener(
+          "abort",
+          () => {
+            for (const w of watchers) w.close();
+          },
+          { once: true },
+        );
         await startHttp(port, path, runtime, signal, currentEngine, respond, args.events, launch);
+      }
     }
     console.log("listening", path);
     if (signal.aborted) stop();

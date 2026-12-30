@@ -62,6 +62,26 @@ void test("a filtered read yields every line whose event is asked for", () => {
   });
 });
 
+void test("short ledger blocks preserve blank rows and defer on a final carriage return", () => {
+  within("", (path) => assert.deepEqual([...ledgerLines(path)], []));
+  within("\n\r\nnext", (path) => {
+    assert.deepEqual(
+      [...ledgerLines(path)].map(({ text }) => text),
+      ["", "", "next"],
+    );
+  });
+  within('"event"', (path) => assert.deepEqual([...ledgerLines(path, { events: NAMES })], []));
+  within("\r", (path) => {
+    const fail = (kind: string, reason: string): never => {
+      assert.equal(kind, "defer");
+      throw new Error(reason);
+    };
+    assert.throws(() => [...ledgerLines(path, { fail })], {
+      message: "ledger has carriage returns",
+    });
+  });
+});
+
 void test("many event names cost little more than one", () => {
   const usage = JSON.stringify({ event: "usage", note: "x".repeat(900) });
   within(`${usage}\n`.repeat(20_000), (path) => {

@@ -5,6 +5,7 @@ import { isAbsolute, join, resolve } from "node:path";
 
 import { git, isSha, redact } from "./git-ops.ts";
 import type { CommitStatus } from "./github.ts";
+import { counters } from "./review-counters.ts";
 
 const CONTEXT = "ao/review-gate";
 const FORMAT =
@@ -23,7 +24,9 @@ export function parseReviewGateStatus(status: unknown): Gate | null {
   return { pr: Number(pr), mode, risk, rounds: Number(rounds), xfam: Number(xfam), base };
 }
 
-export type GateOptions = Partial<Record<"risk" | "ref" | "plan-ref" | "repo-dir", string>> & {
+export type GateOptions = Partial<
+  Record<"risk" | "ref" | "plan-ref" | "repo-dir" | "repo-name", string>
+> & {
   "mechanical-release"?: boolean;
 };
 type Pull = { number: number; baseSha: string; headSha: string; baseRef: string };
@@ -42,18 +45,24 @@ function execute(bin: string, args: string[], cwd: string) {
       .join("\n");
     throw new Error(redact(message.trim() || `action: retry ${bin} ${args[0]}`));
   }
-  return result.stdout;
+  return args[0] === "land-check" ? `${result.stdout}\n${result.stderr}` : result.stdout;
 }
 
-function checkRelease(dir: string, { headSha, baseSha }: Pull, run: typeof execute) {
+function releaseFilesOnly(dir: string, { headSha, baseSha }: Pull) {
   // Release automation may be running from main, not the generated release commit.
   const range = `${baseSha}...${headSha}`;
-  const files = git(dir, ["diff", "--no-renames", "--name-only", "-z", range])
+  // Keep a status field first so git() cannot trim leading spaces off the first path.
+  const files = git(dir, ["diff", "--no-renames", "--name-status", "-z", range])
     .split("\0")
-    .filter(Boolean);
+    .filter((_, index) => index % 2 === 1);
   const allowed =
     /^(?:changes\/[^/]+\.md|\.claude-plugin\/plugin\.json|tools\/suite-weights\.json|skills\/agent-orchestration\/(?:SKILL\.md|references\/changelog(?:-archive-[\d.]+)?\.md))$/u;
-  if (!files.length || files.some((path) => !allowed.test(path)))
+  return files.length > 0 && files.every((path) => allowed.test(path));
+}
+
+function checkRelease(dir: string, pull: Pull, run: typeof execute) {
+  const { headSha, baseSha } = pull;
+  if (!releaseFilesOnly(dir, pull))
     throw new Error("action: remove non-release changes or enqueue without --mechanical-release");
   const temp = mkdtempSync(join(tmpdir(), "ao-release-"));
   const checkout = join(temp, "head");
@@ -103,6 +112,30 @@ function reviewBase(dir: string, pull: Pull, run: typeof execute) {
   );
 }
 
+export function reviewGateProblem(
+  repo: string,
+  pull: Pull,
+  statuses: readonly Record<string, unknown>[],
+): string | undefined {
+  // REST returns newest first. A later failure supersedes any earlier success.
+  const latest = statuses.find((row) => row["context"] === CONTEXT);
+  if (!latest) return `missing ${CONTEXT} status`;
+  const gate = parseReviewGateStatus(latest);
+  if (!gate) return `invalid or unsuccessful ${CONTEXT} status`;
+  if (gate.pr !== pull.number) return `${CONTEXT} belongs to #${gate.pr}`;
+  let base;
+  try {
+    base = reviewBase(repo, pull, execute);
+  } catch {
+    return `${CONTEXT} has no unique merge base`;
+  }
+  if (gate.mode === "release")
+    return releaseFilesOnly(repo, { ...pull, baseSha: base })
+      ? undefined
+      : `${CONTEXT} requires release files only`;
+  return gate.base === base.slice(0, 12) ? undefined : `${CONTEXT} merge base changed`;
+}
+
 // Plan binding requires an executable adapter, not --forge-state. Expose only the
 // authenticated REST range already read by enqueue, never a queue or merge operation.
 const ADAPTER = `#!/usr/bin/env python3
@@ -129,7 +162,8 @@ function landCheck(
     throw new Error("action: set AO_ORCH_BIN to the absolute installed orch path");
   const plan = options["plan-ref"];
   if (plan === undefined) return run(bin, args, dir);
-  if (options.ref !== undefined && options.ref !== target)
+  const ref = options.ref?.toLowerCase();
+  if (ref !== undefined && ref !== target && ref !== `https://${target.replace("#", "/pull/")}`)
     throw new Error("action: omit --ref when using --plan-ref or use the canonical PR target");
   const temp = mkdtempSync(join(tmpdir(), "ao-plan-"));
   try {
@@ -164,14 +198,6 @@ function landCheck(
   }
 }
 
-function counters(output: string) {
-  const receipt = /^review receipt: /mu.test(output);
-  const cross = /^review receipt: cross-family\b/mu.test(output);
-  const rounds = /(?:^|\s)rounds=(0|[1-9]\d{0,8})(?=\s|$)/u.exec(output)?.[1] ?? Number(receipt);
-  const xfam = /(?:^|\s)xfam=([01])(?=\s|$)/u.exec(output)?.[1] ?? Number(cross);
-  return { rounds, xfam };
-}
-
 export function reviewGate(
   repo: string,
   pull: Pull,
@@ -183,18 +209,26 @@ export function reviewGate(
   const release = options["mechanical-release"] === true;
   if (
     release &&
-    [options.ref, options.risk, options["plan-ref"]].some((value) => value !== undefined)
+    [options.ref, options.risk, options["plan-ref"], options["repo-name"]].some(
+      (value) => value !== undefined,
+    )
   )
-    throw new Error("action: remove --risk, --ref and --plan-ref when using --mechanical-release");
+    throw new Error(
+      "action: remove --risk, --ref, --plan-ref and --repo-name when using --mechanical-release",
+    );
   const risk = release ? "low" : (options.risk ?? "medium");
   if (!["low", "medium", "high"].includes(risk))
     throw new Error("action: use --risk low|medium|high");
   if (!isSha(baseSha)) throw new Error("missing base SHA; action: retry enqueue");
   const base = release ? baseSha : reviewBase(dir, pull, run);
+  const target = `github.com/${repo.toLowerCase()}#${number}`;
   let output = "";
   if (release) checkRelease(dir, pull, run);
   else {
-    const target = `github.com/${repo.toLowerCase()}#${number}`;
+    const repoName = options["repo-name"] ?? repo.split("/")[1];
+    if (repoName === undefined || repoName.trim() === "")
+      throw new Error("action: pass the canonical name with --repo-name");
+    const ref = options.ref ?? `https://github.com/${repo}/pull/${number}`;
     const args = [
       "land-check",
       "--base",
@@ -204,13 +238,15 @@ export function reviewGate(
       "--risk",
       risk,
       "--ref",
-      options.ref ?? target,
+      ref,
+      "--repo-name",
+      repoName,
       "--repo",
       dir,
     ];
     output = landCheck(dir, target, pull, options, args, run);
   }
-  const { rounds, xfam } = counters(output);
+  const { rounds, xfam } = counters(output, dir, target);
   const mode = release ? "release" : "review";
   const description = `v1 pr=#${number} mode=${mode} risk=${risk[0]} rounds=${rounds} xfam=${xfam} base=${base.slice(0, 12)}`;
   const status = { context: CONTEXT, state: "success", description };

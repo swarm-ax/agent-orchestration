@@ -119,7 +119,7 @@ function readAvailableFile(
       bytes = read(resolve(env.cwd, filePath));
       if (bytes === undefined) failAvailableFile(filePath, env, command);
     }
-    if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf)
+    if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf)
       deferNow("discovery file has UTF-8 BOM");
     let text: string;
     try {

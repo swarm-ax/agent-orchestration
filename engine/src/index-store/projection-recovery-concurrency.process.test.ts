@@ -23,7 +23,7 @@ import {
   validate,
 } from "../../tooling/tests/projection-recovery-fixture.ts";
 import { withHelper } from "../../tooling/tests/projection-recovery-wire.ts";
-import { appendLocked, LEDGER_LOCK } from "../commands/ledger/store.ts";
+import { appendLocked, LEDGER_LOCK, ROTATE_BYTES } from "../commands/ledger/store.ts";
 import { acquireLockDb, busy } from "./locks.ts";
 
 async function writerAdmission(ledger: string): Promise<ReturnType<typeof acquireLockDb>> {
@@ -49,7 +49,13 @@ void test("staged build lets a canonical writer append and validates its new row
       await snapshot(helper, manifest(box));
       assert.equal((await expectOp(helper, "pause")).name, "staged");
       assert.equal(
-        appendLocked(box.ledger, false, () => jsonLine({ idempotency_key: "concurrent" })),
+        appendLocked(
+          box.ledger,
+          false,
+          () => jsonLine({ idempotency_key: "concurrent" }),
+          undefined,
+          ROTATE_BYTES,
+        ),
         true,
       );
       helper.send({ op: "resume" });
@@ -115,7 +121,13 @@ for (const phase of publishedPhases) {
         if (phase === "finish") {
           assert.equal((await expectOp(helper, "candidates")).found, false);
           assert.equal(
-            appendLocked(box.ledger, false, () => jsonLine({ idempotency_key: "tail" })),
+            appendLocked(
+              box.ledger,
+              false,
+              () => jsonLine({ idempotency_key: "tail" }),
+              undefined,
+              ROTATE_BYTES,
+            ),
             true,
           );
           helper.send({ op: "finish", files: manifest(box) });
@@ -151,7 +163,13 @@ void test("EOF before finish releases the stream locks and the next prepare sees
     prepare(helper, box, generation, identity("once"));
     assert.equal((await expectOp(helper, "candidates")).found, false);
     assert.equal(
-      appendLocked(box.ledger, true, () => jsonLine({ idempotency_key: "once" })),
+      appendLocked(
+        box.ledger,
+        true,
+        () => jsonLine({ idempotency_key: "once" }),
+        undefined,
+        ROTATE_BYTES,
+      ),
       true,
     );
   });

@@ -6,7 +6,13 @@ import { DEFAULT_CONFIG as CONFIG, type FailureDecision } from "./types.ts";
 
 export { formatFailureSummary } from "./classify.ts";
 
-type Verdict = { decision: FailureDecision; failed: string[]; jobUrl: string; nowMs: number };
+type Verdict = {
+  decision: FailureDecision;
+  failed: string[];
+  jobUrl: string;
+  nowMs: number;
+  jobs: Job[];
+};
 
 function candidateCheck(job: Job) {
   return (
@@ -46,5 +52,5 @@ export async function judge(
         ...(hold && preflight === "failure" && { maxInfraRetries: 0 }),
       });
   const failed = jobs.map((job) => `- ${job.name}: ${job.steps.map((s) => s.name).join()}`);
-  return { decision, failed, jobUrl: jobs[0]?.html_url ?? "", nowMs };
+  return { decision, failed, jobUrl: jobs[0]?.html_url ?? "", nowMs, jobs };
 }

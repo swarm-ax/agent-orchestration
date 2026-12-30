@@ -153,7 +153,6 @@ const cases: Case[] = [
       ),
     },
   }),
-  ready("plan missing", [], { files: {}, defers: true }),
   ready("secret-looking titles are redacted", [], {
     files: {
       "p.md": plan([
@@ -186,9 +185,8 @@ const cases: Case[] = [
   ready("a settled request reserves nothing", [], {
     files: { "p.md": chain, "p.md.dispatch.json": receipts({ thread: "t-2" }) },
   }),
-  ready("an open request under --json defers", ["--json"], {
+  ready("an open request under --json", ["--json"], {
     files: { "p.md": chain, "p.md.dispatch.json": receipts({}) },
-    defers: true,
   }),
   ready("a retired list in a receipt defers", [], {
     files: { "p.md": chain, "p.md.dispatch.json": receipts({ retired: ["item closed"] }) },
@@ -270,7 +268,7 @@ const cases: Case[] = [
     home: { "assets.yaml": SPANISH },
     files: { "p.md": plan([row("a", "A", "hecho"), row("b", "B", "pendiente", "no", "a")]) },
   }),
-  ready("no ID column defers", [], {
+  ready("no ID column", [], {
     files: {
       "p.md": plan(
         ["| A | pending | no |"],
@@ -279,8 +277,34 @@ const cases: Case[] = [
         "| --- | --- | --- |",
       ),
     },
-    defers: true,
   }),
+  ready("invalid pause json", ["--json"], {
+    files: {
+      "p.md": plan([row("a", "A")], ["Owner thread: t-1", '<!-- orch:paused {"x": "hold"} -->']),
+    },
+  }),
+  ready("legacy empty first cell json", ["--json"], {
+    files: {
+      "p.md": plan(
+        ["|  | pending | no |"],
+        ["Owner thread: t-1"],
+        "| First | State | Needs owner |",
+        "| --- | --- | --- |",
+      ),
+    },
+  }),
+  {
+    name: "item legacy empty first cell json",
+    args: ["p.md", "i-e3b0c442", "--json"],
+    files: {
+      "p.md": plan(
+        ["|  | pending | no |"],
+        ["Owner thread: t-1"],
+        "| First | State | Needs owner |",
+        "| --- | --- | --- |",
+      ),
+    },
+  },
   ready("--full defers", ["--full"], { defers: true }),
   ready("--skip defers", ["--skip", "a"], { defers: true }),
   ready("repeated --json is idempotent", ["--json", "--json"]),

@@ -12,11 +12,11 @@ import {
 import { isWholeDecimal } from "../../core/yaml-decimals.ts";
 import { effectivePreferences, poolsOf } from "../../host/assets.ts";
 import { flagStamp, localStamp } from "../ledger/clock.ts";
-export { flagStamp };
+export { flagStamp, fromCwd, poolsOf };
+import { parsePolicyJsonObject } from "../selection/io.ts";
 import { deferNow } from "../selection/types.ts";
 import { assetsFile, checkoutRoot, fromCwd, readIfPresent } from "./files.ts";
 import { words, type OpsContext } from "./result.ts";
-import { map } from "./usage-codex.ts";
 import { physical, readPlain, requireQuietPlans, skillVersion } from "./usage-store.ts";
 
 const strictText = new TextDecoder("utf-8", { fatal: true });
@@ -42,8 +42,11 @@ export function readUsageAssets(
   return { assetsArg, raw, assets };
 }
 
-/** `_usage_project_policy`: a checkout that declares a policy may switch usage off or cap rows. */
-export function requirePlainUsagePolicy(ctx: OpsContext): void {
+type UsageBounds = { usage_source_bytes?: number; usage_max_rows?: number };
+export type UsagePolicy = UsageBounds & { usage_enabled?: boolean };
+
+/** The checkout can disable telemetry or lower one of the user's capture limits. */
+export function usagePolicy(ctx: OpsContext): UsagePolicy {
   if (hasDroppedGitStateEnv(ctx.env)) deferNow("GIT_* variables need Python");
   // As Python: a top level that is no directory, such as a stale `GIT_WORK_TREE`, is not the root.
   const root = checkoutRoot(ctx.cwd, ctx.env);
@@ -53,8 +56,23 @@ export function requirePlainUsagePolicy(ctx: OpsContext): void {
     return bytes;
   };
   const policy = loadPolicy(root, read, undefined, true);
-  if (policy.errors.length > 0 || policy.fields.has("Ledger"))
-    deferNow("the checkout ledger policy needs Python");
+  if (policy.errors.length > 0) deferNow("the checkout ledger policy needs Python");
+  const raw = policy.fields.get("Ledger");
+  if (raw === undefined) return {};
+  const parsed = parsePolicyJsonObject(raw) ?? deferNow("the checkout ledger policy needs Python");
+  const result: UsagePolicy = {};
+  parsed.forEach((value, key) => {
+    if (key === "usage_enabled" && typeof value === "boolean") result[key] = value;
+    else if (
+      (key === "usage_max_rows" || key === "usage_source_bytes") &&
+      typeof value === "number" &&
+      Number.isSafeInteger(value) &&
+      value > 0
+    )
+      result[key] = value;
+    else deferNow("the checkout ledger policy needs Python");
+  });
+  return result;
 }
 
 /** `get_now(--now).isoformat(timespec="seconds")`; the wall clock needs the zone Python would use. */
@@ -86,14 +104,18 @@ export function workspace(
   return { ledger, ts, version: skillVersion() };
 }
 
-/** A positive integer preference, capped at the default: a YAML float reads here as an integer. */
-export function boundOf(assets: YamlMap, key: string, fallback: number): number {
+/** A valid local preference can replace the default; checkout policy can only lower it. */
+export function boundOf(
+  assets: YamlMap,
+  key: keyof UsageBounds,
+  fallback: number,
+  policy?: UsagePolicy,
+): number {
   const ledger = preference(assets, "ledger");
-  if (!(ledger instanceof Map) || isWholeDecimal(ledger, key)) return fallback;
-  const value = ledger.get(key);
-  return typeof value === "number" && Number.isSafeInteger(value) && value > 0
-    ? Math.min(value, fallback)
-    : fallback;
+  const value = ledger instanceof Map && !isWholeDecimal(ledger, key) ? ledger.get(key) : undefined;
+  const local =
+    typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : fallback;
+  return Math.min(local, policy?.[key] ?? local);
 }
 
 /** `join` and `resolve` would read these forms differently from the system or from Python. */
@@ -110,37 +132,13 @@ export function requirePlainPaths(flags: ReadonlyMap<string, string>, ctx: OpsCo
   }
 }
 
-export function checkUsageLedger(raw: YamlMap, assets: YamlMap, bulk: boolean): void {
-  const allowed = bulk
-    ? ["usage_enabled", "repo_aliases", "usage_max_rows", "usage_source_bytes"]
-    : ["usage_enabled", "repo_aliases"];
+export function checkUsageLedger(raw: YamlMap, assets: YamlMap, splitImport: boolean): void {
+  const allowed = ["usage_enabled", "repo_aliases", "usage_max_rows", "usage_source_bytes"];
+  if (splitImport) allowed.push("layout", "retention_enabled");
   for (const layout of [preference(raw, "ledger"), preference(assets, "ledger")]) {
     if (layout === undefined || layout === null) continue;
     if (!(layout instanceof Map) || [...layout.keys()].some((key) => !allowed.includes(key)))
       deferNow("other ledger preferences change what is written");
-  }
-}
-
-/** Only T3 exports without terminal runs can skip the observation and attribution readers. */
-export function emptyExport(cwd: string, input: string, limit: number): void {
-  // This byte cap keeps JSON below Python’s integer digit and recursion limits.
-  const bytes = readPlain(fromCwd(cwd, input), Math.min(limit, 512));
-  if (bytes === undefined) deferNow("T3 export is missing");
-  const root = map(JSON.parse(strictText.decode(bytes)));
-  const payload = map(Object.hasOwn(root, "structuredContent") ? root.structuredContent : root);
-  if (!Array.isArray(payload.threads) && !Array.isArray(payload.recentRuns))
-    deferNow("T3 export needs Python");
-  const threads = Array.isArray(payload.threads) ? payload.threads : [];
-  for (const node of [payload, ...threads.map(map)]) {
-    if (!Array.isArray(node.recentRuns)) continue;
-    if (
-      node.recentRuns.some((run) =>
-        ["completed", "failed", "interrupted", "cancelled", "rolled_back"].includes(
-          String(map(run).status),
-        ),
-      )
-    )
-      deferNow("T3 export has terminal runs");
   }
 }
 
