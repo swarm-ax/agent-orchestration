@@ -17,8 +17,10 @@ import {
   buildFlagHints,
   commandExample,
   isOptionToken,
-  parentUsageError,
+  failParent,
   parsePyInt,
+  readGlobalHarness,
+  refNeedsArgparse,
   resolvePrefix,
   rewriteFlagValue,
   uniqueCloseChoice,
@@ -57,39 +59,6 @@ function fail(spec: CommandSpec, problem: string): never {
   });
 }
 
-function failParent(problem: string): never {
-  finish({ status: "handled", exitCode: 2, stdout: "", stderr: parentUsageError(problem) });
-}
-
-function readGlobalHarness(
-  argv: readonly string[],
-  command: string,
-): { harness: string | null; start: number } {
-  let harness: string | null = null;
-  let at = 0;
-  while (at < argv.length) {
-    const token = argv[at] ?? "";
-    if (token === command) return { harness, start: at + 1 };
-    const cut = token.indexOf("=");
-    const name = cut < 0 ? token : token.slice(0, cut);
-    const match = resolvePrefix(name, ["--help", "--harness"]);
-    if (match.status === "ambiguous") {
-      failParent(`ambiguous option: ${token} could match ${match.matches.join(", ")}`);
-    }
-    if (match.status !== "none" && match.flag === "--harness") {
-      const value = cut < 0 ? argv[++at] : token.slice(cut + 1);
-      if (value === undefined || (cut < 0 && isOptionToken(value))) {
-        failParent("argument --harness: expected one argument");
-      }
-      harness = value;
-      at++;
-      continue;
-    }
-    deferNow("command needs argparse");
-  }
-  deferNow("missing command");
-}
-
 function flagHints(
   spec: CommandSpec,
   flags: Map<string, Action>,
@@ -105,6 +74,7 @@ function flagHints(
 type ParseCtx = {
   readonly spec: CommandSpec;
   readonly flags: Map<string, Action>;
+  readonly optionNames: readonly string[];
   readonly argv: readonly string[];
   readonly start: number;
   readonly env: NamespaceEnv;
@@ -182,7 +152,7 @@ function consumeOptional(
   if (inline !== undefined) raw = inline;
   else {
     const peek = ctx.argv[at + 1];
-    if (peek !== undefined && !isOptionToken(peek)) {
+    if (peek !== undefined && !isOptionToken(peek, ctx.optionNames)) {
       raw = peek;
       next = at + 1;
     }
@@ -207,7 +177,7 @@ function consumeExtend(
   }
   let next = at;
   let count = 0;
-  while (next + 1 < ctx.argv.length && !isOptionToken(ctx.argv[next + 1] ?? "")) {
+  while (next + 1 < ctx.argv.length && !isOptionToken(ctx.argv[next + 1] ?? "", ctx.optionNames)) {
     appendItem(ns, action.dest, coerceValue(ctx, action, flag, ctx.argv[next + 1] ?? ""));
     next++;
     count++;
@@ -216,15 +186,12 @@ function consumeExtend(
   return next;
 }
 
-function consumeAction(
+function recordAction(
   ctx: ParseCtx,
   action: Action,
   flag: string,
-  ns: Namespace,
   seen: Map<string, string>,
-  at: number,
-  inline: string | undefined,
-): number {
+): void {
   for (const group of ctx.spec.exclusive) {
     if (!group.includes(action.dest)) continue;
     const conflict = group.find((dest) => dest !== action.dest && seen.has(dest));
@@ -232,7 +199,17 @@ function consumeAction(
       fail(ctx.spec, `argument ${flag}: not allowed with argument ${seen.get(conflict)}`);
     }
   }
-  if (!seen.has(action.dest)) seen.set(action.dest, action.flags[0] ?? flag);
+  if (!seen.has(action.dest)) seen.set(action.dest, flag);
+}
+
+function consumeAction(
+  ctx: ParseCtx,
+  action: Action,
+  flag: string,
+  ns: Namespace,
+  at: number,
+  inline: string | undefined,
+): number {
   if (action.kind === "store_true") {
     if (inline !== undefined) {
       fail(ctx.spec, `argument ${flag}: ignored explicit argument ${pyRepr(inline)}`);
@@ -246,7 +223,7 @@ function consumeAction(
   if (action.kind === "extend") return consumeExtend(ctx, action, flag, ns, at, inline);
   const next = inline === undefined ? at + 1 : at;
   const raw = inline ?? ctx.argv[next];
-  if (raw === undefined || (inline === undefined && isOptionToken(raw))) {
+  if (raw === undefined || (inline === undefined && isOptionToken(raw, ctx.optionNames))) {
     fail(ctx.spec, `argument ${flag}: expected one argument`);
   }
   const value = coerceValue(ctx, action, flag, raw);
@@ -302,6 +279,11 @@ function normalizeCheckout(spec: CommandSpec, ns: Namespace, env: NamespaceEnv):
   ns._repo_spelling = directory;
 }
 
+function actionLabel(spec: CommandSpec, action: Action, flag: string): string {
+  // The exact checkout alias is a separate, hidden argparse action.
+  return spec.hasCheckoutAlias && flag === "--repo-dir" ? flag : action.flags.join("/");
+}
+
 function parseWith(
   spec: CommandSpec,
   flags: Map<string, Action>,
@@ -312,13 +294,16 @@ function parseWith(
   let ok: Namespace | undefined;
   const outcome = guarded(() => {
     const { harness, start } = readGlobalHarness(argv, spec.command);
-    const ctx: ParseCtx = { spec, flags, argv, start, env, validateExample };
+    const optionNames = ["--help", ...flags.keys()];
+    const ctx: ParseCtx = { spec, flags, optionNames, argv, start, env, validateExample };
+    if (refNeedsArgparse(argv.slice(start), optionNames, spec.hasCheckoutAlias))
+      deferNow("--ref URL needs argparse");
     const ns = initNamespace(spec, harness);
     const seen = new Map<string, string>();
     const extras: string[] = [];
     for (let at = start; at < argv.length; at++) {
       const token = argv[at] ?? "";
-      if (token === "-h" || token === "--help") deferNow("flag needs argparse");
+      if (token.startsWith("-h")) deferNow("flag needs argparse");
       if (token === "--") {
         extras.push(...argv.slice(at));
         break;
@@ -326,26 +311,23 @@ function parseWith(
       const cut = token.indexOf("=");
       const name = cut < 0 ? token : token.slice(0, cut);
       const inline = cut < 0 ? undefined : token.slice(cut + 1);
-      const match = resolvePrefix(name, flags.keys(), spec.hasCheckoutAlias);
+      const match = resolvePrefix(name, optionNames, spec.hasCheckoutAlias);
       if (match.status === "ambiguous") {
         fail(spec, `ambiguous option: ${token} could match ${match.matches.join(", ")}`);
       }
       const action = match.status === "none" ? undefined : flags.get(match.flag);
+      if (match.status !== "none" && match.flag === "--help") deferNow("flag needs argparse");
       if (action === undefined || match.status === "none") {
         extras.push(token);
         continue;
       }
-      at = consumeAction(ctx, action, match.flag, ns, seen, at, inline);
+      const label = actionLabel(spec, action, match.flag);
+      at = consumeAction(ctx, action, label, ns, at, inline);
+      recordAction(ctx, action, label, seen);
     }
     const missing = spec.actions
       .filter((action) => action.required === true && !seen.has(action.dest))
-      .map((action) => action.flags[0] ?? action.dest);
-    if (spec.oneOf !== undefined && !spec.oneOf.some((dest) => seen.has(dest))) {
-      const names = spec.oneOf.map(
-        (dest) => spec.actions.find((a) => a.dest === dest)?.flags[0] ?? dest,
-      );
-      fail(spec, `one of the arguments ${names.join(" ")} is required`);
-    }
+      .map((action) => action.flags.join("/"));
     if (missing.length > 0) {
       let problem = `the following arguments are required: ${missing.join(", ")}`;
       const stop = extras.indexOf("--");
@@ -354,6 +336,12 @@ function parseWith(
         problem += `\nunrecognized arguments: ${unknown.join(" ")}${flagHints(spec, flags, unknown)}`;
       }
       fail(spec, problem);
+    }
+    if (spec.oneOf !== undefined && !spec.oneOf.some((dest) => seen.has(dest))) {
+      const names = spec.oneOf.map(
+        (dest) => spec.actions.find((a) => a.dest === dest)?.flags.join("/") ?? dest,
+      );
+      fail(spec, `one of the arguments ${names.join(" ")} is required`);
     }
     if (extras.length > 0) {
       failParent(`unrecognized arguments: ${extras.join(" ")}${flagHints(spec, flags, extras)}`);

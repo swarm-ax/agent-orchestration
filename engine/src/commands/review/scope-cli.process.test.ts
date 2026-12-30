@@ -383,6 +383,7 @@ const routeScope = (args: string[], cwd = cleanRepo.dir) =>
   });
 
 function compareScope(cases: string[][], cwd = cleanRepo.dir) {
+  const before = tree(box);
   const py = spawnSync(
     "python3",
     ["-c", DRIVER, join(root, "skills/agent-orchestration/scripts")],
@@ -393,12 +394,14 @@ function compareScope(cases: string[][], cwd = cleanRepo.dir) {
     },
   );
   assert.equal(py.status, 0, py.stderr);
+  assert.deepEqual(tree(box), before, "Python scope must not write");
   const expected = JSON.parse(py.stdout) as [number, string, string][];
   for (const [index, args] of cases.entries()) {
     const got = routeScope(args, cwd);
     assert.equal(got.status, "handled", JSON.stringify(got));
     assert.deepEqual([got.exitCode, got.stdout, got.stderr], expected[index], args.join(" "));
   }
+  assert.deepEqual(tree(box), before, "TypeScript scope must not write");
 }
 
 void test("scope task routing covers the role, task, risk and brief matrix", () => {
