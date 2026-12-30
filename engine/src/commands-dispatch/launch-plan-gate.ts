@@ -3,9 +3,11 @@ import { lstatSync, readFileSync, readlinkSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import { runPlanCheck } from "../commands-plans/plan-check.ts";
+import type { BriefOptions } from "./launch-compiled.ts";
 import { cleanupStaleLaunchPayloads } from "./launch-payload.ts";
 import type { LaunchResolveResult } from "./launch-resolve.ts";
-import { requireNoPause } from "./pause-check.ts";
+import type { ParsedLaunchSpec } from "./launch-spec.ts";
+import { planTexts, requireNoPause } from "./pause-check.ts";
 import { action, deferNow, handled, type DispatchEnv, type DispatchResult } from "./result.ts";
 
 type ResolveFailure = Exclude<LaunchResolveResult, { kind: "resolved" }>;
@@ -64,13 +66,42 @@ export function resolvePlanPath(specAbs: string, plan: string): string {
   return pyRealPath(isAbsolute(plan) ? plan : `${dirname(specAbs)}/${plan}`);
 }
 
-export function checkLaunchPause(
+export function checkLaunchPlan(
+  planPath: string | undefined,
+  spec: ParsedLaunchSpec,
+  specAbs: string,
+  options: BriefOptions,
+  cliHarness: string | undefined,
+  env: DispatchEnv,
+  slug: string,
+): DispatchResult | undefined {
+  if (planPath !== undefined && options.printBrief === true)
+    deferNow("managed brief preview needs Python");
+  if (planPath !== undefined && options.resume !== undefined)
+    deferNow("managed Codex resume needs Python");
+  checkLaunchPause(planPath, env, options.ref ?? slug, options.resume);
+  if (planPath === undefined) return undefined;
+  if (options.out !== undefined) deferNow("managed launch with explicit output");
+  return checkManagedPlan(planPath, spec.multiItem, specAbs, cliHarness, spec.harness, env);
+}
+
+function checkLaunchPause(
   planPath: string | undefined,
   env: DispatchEnv,
   ref: string,
+  resume?: string,
 ): void {
-  if (planPath !== undefined) checkPlanPause(planPath);
-  else requireNoPause(join(dirname(resolve(env.assetsPath)), "plans"), ref);
+  if (planPath !== undefined) {
+    checkPlanPause(planPath);
+    return;
+  }
+  const folder = join(dirname(resolve(env.cwd, env.assetsPath)), "plans");
+  if (resume === undefined) {
+    requireNoPause(folder, ref);
+  } else if (planTexts(folder).some(({ text }) => text.includes(PAUSE_MARKER))) {
+    // A paused item can name the session in its thread sidecar independently of the launch ref.
+    deferNow("a plan may pause this Codex session");
+  }
 }
 
 function checkPlanPause(planPath: string): void {
@@ -91,7 +122,7 @@ function checkPlanPause(planPath: string): void {
   if (text.includes(PAUSE_MARKER)) deferNow("plan may pause this launch");
 }
 
-export function checkManagedPlan(
+function checkManagedPlan(
   planPath: string,
   multiItem: boolean,
   specAbs: string,

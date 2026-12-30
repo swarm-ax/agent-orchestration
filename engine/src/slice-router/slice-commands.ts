@@ -41,7 +41,6 @@ export const SLICE_C_COMMANDS = [
   "failure",
   "followups",
   "probe",
-  "worktrees",
   "land-check",
 ] as const;
 export type SliceCCommand = (typeof SLICE_C_COMMANDS)[number];

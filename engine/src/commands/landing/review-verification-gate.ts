@@ -1,7 +1,6 @@
 import { preference } from "../../core/assets.ts";
 import type { YamlMap } from "../../core/yaml.ts";
 import { isMap, truthy, type Row } from "../review/projection.ts";
-import { Defer } from "../review/report-text.ts";
 import { verificationAction } from "../review/verification-hold.ts";
 import * as ld from "./entry.ts";
 import { landingFixCommand, sanitizeValue } from "./review-linked-gate.ts";
@@ -34,10 +33,10 @@ export type VerificationCheckResult =
   | { kind: "hold"; stop: ld.LandingStop; lines: string[] };
 
 function unexecutedItems(pending: readonly Row[]): string[] {
-  if (pending.length === 0) throw new Defer("empty pending");
   const out = new Set<string>();
   for (const { unexecuted: u } of pending) {
-    if (!Array.isArray(u) || !u.every((x) => typeof x === "string")) throw new Defer("bad items");
+    if (!Array.isArray(u) || !u.every((x) => typeof x === "string"))
+      throw new ld.LandingError("repair the malformed required verification in the review ledger");
     for (const x of u) out.add(x);
   }
   return [...out];

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { test, type TestContext } from "node:test";
 
 import { fixture, job, OOM, RED } from "./coordinator-harness.process.test.ts";
@@ -24,8 +25,40 @@ const attach = async (f: Fixture, runId: number, lane: 0 | 1) => {
   return { lane, batchId, prNumbers, bisectDepth };
 };
 
-async function split(t: TestContext, count = 4) {
+function sealPlans(f: Fixture) {
+  const plan = f.deps.steps.planUnjudged;
+  const git = (args: string[], env: NodeJS.ProcessEnv = {}) =>
+    execFileSync("git", args, {
+      cwd: f.repo,
+      encoding: "utf8",
+      input: "",
+      env: { ...process.env, ...env },
+    }).trim();
+  const identity = { GIT_INDEX_FILE: `${f.repo}/.git/seal-index` };
+  for (const role of ["AUTHOR", "COMMITTER"])
+    Object.assign(identity, {
+      [`GIT_${role}_NAME`]: "t",
+      [`GIT_${role}_EMAIL`]: "t@example.test",
+    });
+  const seals: string[] = [];
+  const planUnjudged: typeof plan = (...args) => {
+    const batch = plan(...args);
+    const marker = `skills/agent-orchestration/engine-changes/${"e".repeat(64)}`;
+    const blob = git(["hash-object", "-w", "--stdin"]);
+    git(["read-tree", batch.mergeTipSha], identity);
+    git(["update-index", "--add", "--cacheinfo", `100644,${blob},${marker}`], identity);
+    const tree = git(["write-tree"], identity);
+    const tipSha = git(["commit-tree", tree, "-p", batch.mergeTipSha, "-m", "seal"], identity);
+    seals.push(tipSha);
+    return { ...batch, tipSha };
+  };
+  f.deps.steps = { ...f.deps.steps, planUnjudged };
+  return seals;
+}
+
+async function split(t: TestContext, count = 4, prepare: (f: Fixture) => unknown = () => null) {
   const f = liveFixture(t);
+  prepare(f);
   for (let number = 1; number <= count; number++) f.open(number);
   await f.plan(10);
   const base = f.tip();
@@ -43,6 +76,22 @@ async function split(t: TestContext, count = 4) {
   assert.deepEqual([f.wal()?.version, f.lanes()], [2, [0, 1]]);
   return { f, base, left, right };
 }
+
+void test("a sealed batch splits on its pull requests and ejects the culprit alone", async (t) => {
+  let seals: string[] = [];
+  const { f, base, left, right } = await split(t, 2, (made) => (seals = sealPlans(made)));
+  assert.equal(seals.length, 3, "the batch and both probes were sealed");
+  const [tip, slot] = [f.active(1).candidateSha, f.active(0)];
+  assert.ok(seals.includes(tip) && seals.includes(slot.candidateSha));
+  assert.equal(f.git("rev-list", "--count", `${base}..${tip}`), "3");
+  assert.match(await f.finalize(12, undefined, right), /^LANDED [0-9a-f]{40}: #2$/mu);
+  assert.equal(f.tip(), tip);
+  f.fail(job());
+  assert.match(await f.finalize(11, RED, left), /#1 ejected/u);
+  assert.equal(f.comments.length, 1);
+  assert.equal(slot.pulls.length, 1);
+  assertIdle(f);
+});
 
 void test("a failed batch of four probes both halves on the same base at once", async (t) => {
   const { f, base } = await split(t);

@@ -129,12 +129,15 @@ export function scanTierFd(
       if (errCode(error) !== undefined) deferNow("ledger unreadable");
       throw error;
     }
+    // Python opens ledger segments in universal-newline mode. Treat CR as LF; a CRLF
+    // produces an extra empty line, which the JSONL decoder ignores.
+    const fresh = buffer.subarray(held, held + read);
+    for (let i = fresh.indexOf(0x0d); i >= 0; i = fresh.indexOf(0x0d, i + 1)) fresh[i] = 0x0a;
     offset += read;
     const end = held + read;
     const cut = read === 0 ? end : buffer.subarray(0, end).lastIndexOf(0x0a) + 1;
     if (cut > 0) {
       const block = buffer.subarray(0, cut);
-      if (block.includes(0x0d)) deferNow("ledger has carriage returns");
       if (!isUtf8(block)) deferNow("the ledger is not UTF-8");
       scanBlock(block, onUsage);
       buffer.copyWithin(0, cut, end);

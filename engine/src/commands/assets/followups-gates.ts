@@ -1,6 +1,4 @@
 // Gate-state precheck and post-commit orchestration for `followups --done/--rekey` (#618 A5).
-import { lstatSync } from "node:fs";
-
 import { preference } from "../../core/assets.ts";
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
@@ -12,14 +10,12 @@ import {
   hostLine,
   ledgerPath,
   prepareHostId,
-  rolledUp,
   ROTATE_BYTES,
 } from "../ledger/store.ts";
 import { skillVersion } from "../ops/usage-store.ts";
 import { deferralReason, deferNow } from "../shared/result.ts";
 import {
   gateFollowup,
-  isEnoent,
   precheckGateFile,
   updateGateIndexFile,
   type PyJson,
@@ -49,12 +45,6 @@ export const toGatePy = (e: YamlMap): PyObject =>
 
 function checkGateStorage(assetsText: string, assets: YamlMap, env: Env): number {
   if (!["", "0", "1"].includes(env.AO_LEDGER_INDEX ?? "")) deferNow("AO_LEDGER_INDEX is invalid");
-  const hs = assets.get("harnesses");
-  if (hs instanceof Map)
-    for (const s of hs.values()) {
-      const own = s instanceof Map ? s.get("preferences") : undefined;
-      if (own instanceof Map && own.has("ledger")) deferNow("harness ledger preferences");
-    }
   const ledger = preference(assets, "ledger");
   if (ledger === undefined) return ROTATE_BYTES;
   if (!(ledger instanceof Map)) deferNow("preferences.ledger is not a mapping");
@@ -80,14 +70,7 @@ export function precheckGateUpdate(
   const rotateLimit = checkGateStorage(assetsText, assets, env);
   if (!VERSION_RE.test(skillVersion())) deferNow("the skill version needs Python");
   prepareHostId(env);
-  try {
-    const real = ledgerPath(ledger, true);
-    const size = lstatSync(real, { throwIfNoEntry: false })?.size ?? 0;
-    if (rotateLimit > 0 && size >= rotateLimit && rolledUp(real))
-      deferNow("rotated ledger segments");
-  } catch (err) {
-    if (!isEnoent(err)) throw err;
-  }
+  ledgerPath(ledger, true);
   return rotateLimit;
 }
 

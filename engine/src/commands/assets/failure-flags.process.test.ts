@@ -351,7 +351,11 @@ void test("failure argparse errors and empty --ref match orch.py differentially"
     assert.equal(actual.status, "handled", `${tc.name}: got ${JSON.stringify(actual)}`);
     assert.deepEqual(
       [actual.exitCode, actual.stdout, actual.stderr],
-      [expected.status, expected.stdout, expected.stderr],
+      [
+        expected.status,
+        expected.stdout,
+        expected.stderr.replaceAll(`see python3 ${ORCH} failure --help`, "see orch failure --help"),
+      ],
       tc.name,
     );
   }
@@ -599,6 +603,20 @@ void test("failure defers on remaining fail-closed flags and empty paths", (t) =
   ];
   for (const tc of cases) {
     const actual = runFailureCommand(tc.args, box.env);
+    if (!tc.name.startsWith("missing custom catalog")) {
+      assert.equal(actual.status, "handled", `${tc.name}: ${JSON.stringify(actual)}`);
+      assert.equal(
+        actual.exitCode,
+        tc.name.startsWith("missing --repo dir") ? 1 : tc.pyExit,
+        tc.name,
+      );
+      if (tc.pyExit === 0) assert.notEqual(actual.stdout, "");
+      else if (tc.name.startsWith("missing --repo dir"))
+        assert.ok(actual.stdout.includes("existing directory"));
+      else if (tc.pyExit === 1) assert.ok(actual.stdout.includes("requires a non-empty path"));
+      else assert.ok(actual.stderr.includes("error:"));
+      continue;
+    }
     assert.equal(
       actual.status,
       "defer",
@@ -617,7 +635,7 @@ void test("failure defers on remaining fail-closed flags and empty paths", (t) =
   }
 });
 
-void test("failure defers any --ref* URL before emitting errors so secrets never leak (F1)", (t) => {
+void test("failure sanitizes --ref* URLs before emitting errors so secrets never leak (F1)", (t) => {
   const box = makeBox(t);
   const url = "https://user:s3cret@h/x/1";
   const cases: { name: string; args: string[]; pyExit: number }[] = [
@@ -648,8 +666,10 @@ void test("failure defers any --ref* URL before emitting errors so secrets never
   ];
   for (const tc of cases) {
     const actual = runFailureCommand(tc.args, box.env);
-    assert.equal(actual.status, "defer", `${tc.name}: got ${JSON.stringify(actual)}`);
-    assert.equal(actual.reason, "--ref URL needs Python", tc.name);
+    assert.equal(actual.status, "handled", `${tc.name}: got ${JSON.stringify(actual)}`);
+    assert.equal(actual.exitCode, 2, tc.name);
+    assert.ok(!actual.stdout.includes("s3cret"), tc.name);
+    assert.ok(!actual.stderr.includes("s3cret"), tc.name);
     const expected = spawnSync("python3", ["-I", ORCH, "failure", ...tc.args], {
       cwd: box.repo,
       env: box.env.env,

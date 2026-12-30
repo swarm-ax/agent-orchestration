@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test, { after } from "node:test";
 
 import { rowsOf } from "../host/ledger.ts";
+import { pythonRegex } from "../parity/regex.ts";
 import {
   calibrationDataset,
   calibrationFit,
@@ -12,6 +13,7 @@ import {
   roundHalfEven,
   type Row,
 } from "./entry.ts";
+import { modelsById } from "./fit.ts";
 import {
   asYaml,
   catalogOf,
@@ -153,4 +155,22 @@ void test("the fit and its estimates match Python's", () => {
 void test("halves round as Python's `round` does", () => {
   const values = [-1.5, -0.5, 0, 0.5, 1.5, 2.5, 2.4, 2.6, 7.5];
   assert.deepEqual(values.map(roundHalfEven), [-2, 0, 0, 0, 2, 2, 2, 3, 8]);
+});
+
+void test("catalog IDs keep scalar key types and refuse missing or unhashable IDs", () => {
+  const found = modelsById(
+    asYaml({
+      models: [
+        { id: 1, name: "numeric" },
+        { id: true, name: "same numeric key" },
+        { id: "1", name: "textual" },
+        { id: null, name: "null" },
+      ],
+    }),
+  );
+  assert.equal(found.get(1)?.get("name"), "same numeric key");
+  assert.equal(found.get("1")?.get("name"), "textual");
+  assert.equal(found.get(null)?.get("name"), "null");
+  for (const model of [{}, { id: [] }, { id: {} }])
+    assert.throws(() => modelsById(asYaml({ models: [model] })), pythonRegex("action: .*catalog"));
 });

@@ -1,103 +1,18 @@
 import * as rev from "../review/entry.ts";
 import { defer } from "./complex-ref.ts";
+import { directMerge, listed, ready, span } from "./delta-ranges-evidence.ts";
 import type { RC } from "./node-reviews.ts";
 import { automatic, mergeUpdate, preserves } from "./replay-probe.ts";
 import { LandingAdviceError } from "./review-evidence.ts";
 import { strict } from "./version-observation.ts";
 export { automatic, preserves, strict };
-type Git = rev.Git;
+export { classifyRows, directMerge, hasEvidence } from "./delta-ranges-evidence.ts";
 const { hasFullCoverage } = rev;
 type Row = rev.Row;
 type Rows = readonly Row[];
 type Pair = readonly [number, Row];
 type Options = rev.ReviewOptions;
-export function hasEvidence(row: Row): boolean {
-  return rev.truthy(row.delta_from) || Object.hasOwn(row, "resolves");
-}
-function listed(row: Row): string[] {
-  return Array.isArray(row.resolves) ? (row.resolves as string[]) : [];
-}
-function ready(row: Row, options: Options) {
-  return ["clean", "nonblocking"].includes(rev.reviewOutcome(row, 1, options));
-}
-export function directMerge(rows: Rows, r: Row, head: string): boolean {
-  const last = rows[1];
-  return (
-    rows.length === 2 &&
-    last?.head === head &&
-    last.delta_from === r.head &&
-    last.result === "clean" &&
-    last.base === r.base
-  );
-}
-// Python checks the first-parent chain separately from the ancestry path of each finding.
-// Only a direct predecessor can use the simple unreviewed-merge recovery below.
-function span(git: Git, row: Row) {
-  const from = String(row.delta_from),
-    head = String(row.head);
-  const range = from + ".." + head;
-  const result = git(["rev-list", "--first-parent", "--parents", range]);
-  const commits = result.text
-    .trim()
-    .split("\n")
-    .map((line) => line.split(" "));
-  if (result.code !== 0 || commits.at(-1)?.at(-1) !== from) return defer("non-descendant delta");
-  const merges = commits.filter((c) => c.length !== 2);
-  const diff = git([
-    "diff",
-    "--quiet",
-    "--no-ext-diff",
-    "--no-textconv",
-    "--ignore-submodules=none",
-    from,
-    head,
-    "--",
-  ]);
-  if (diff.code !== 0 && diff.code !== 1) return defer("unreadable delta");
-  if (!merges.length) return diff.code === 0 ? "delta " + range + " is empty" : null;
-  const all = git(["rev-list", "--ancestry-path", "--merges", range]);
-  if (all.code !== 0 || all.text.trim() !== merges[0]?.[0] || diff.code === 0)
-    return defer("complex delta merge");
-  return "delta " + range + " spans unreviewed merge " + all.text.trim();
-}
-
-export function classifyRows(
-  raw: Git,
-  rows: Rows,
-  options: Options,
-  authors: ReadonlySet<string>,
-): Row[] {
-  const counts = rev.numberedRounds(rows, { ...options });
-  const targets = new Map<string, Pair>();
-  const git = strict(raw);
-  return rows.map((rawRow, i) => {
-    const run = rev.runKey(rawRow.run_id);
-    const author = run !== undefined && authors.has(run);
-    const row: Record<string, unknown> = {
-      ...rawRow,
-      _cap_round: counts[i] ?? 0,
-      _implementer_run: author,
-    };
-    if (rev.truthy(row.delta_from) && rev.reviewCommit(git, row.delta_from) !== row.delta_from)
-      defer("non-commit delta object");
-    if (Object.hasOwn(row, "resolves")) {
-      const eligible = !author && rev.resolutionSourceReady(row, i + 1, options);
-      row.resolves = eligible
-        ? listed(row).filter((id) => {
-            const target = targets.get(id);
-            if (!target || rev.resolutionIssue(row, target[1], target[0], options) !== undefined)
-              return false;
-            if (!rev.truthy(row.delta_from) || ready(target[1], options)) return true;
-            return span(git, row) === null;
-          })
-        : [];
-    }
-    if (run !== undefined && rev.resolutionTarget(row)) targets.set(run, [i + 1, row]);
-    return row;
-  });
-}
-
-type Context = { rc: RC; rows: readonly Pair[]; options: Options; lines: string[] };
+type Context = { rc: RC; probe: boolean; rows: readonly Pair[]; options: Options; lines: string[] };
 function scoped(c: Context, head: unknown) {
   return (
     c.rc.pol.lp.required ||
@@ -169,7 +84,12 @@ function advice(c: Context, [n, row]: Pair, targets: readonly Pair[] | null): ne
       defer("indirect delta recovery");
     // empty_delta_resolution_action names the row's own claim, which a review-only ref keeps unflattened.
     const own = { ...spec, repo: String(row.repo), ref: String(row.ref), delta: null };
-    const resolves = issue.endsWith(" is empty") ? ids : [];
+    const base = String(row.base);
+    const resolves =
+      issue.endsWith(" is empty") ||
+      preserves(rc.git, { base, head: from }, { base, head }, c.probe)
+        ? ids
+        : [];
     const full = rev.reviewFixCommand({ ...rc.a, cmd: "review-round" }, { ...own, resolves });
     const message =
       issue +
@@ -216,7 +136,7 @@ function checkSpans(c: Context, head: string) {
     if (issue === null) continue;
     directIssue = true;
     if (!directMerge(rows, rows[0] ?? {}, head)) defer("indirect non-linear or empty delta");
-    if (!ready(r, c.options) || ready(rows[0] ?? {}, c.options)) defer("nonblocking merge history");
+    if (!ready(r, c.options)) defer("nonblocking merge history");
   }
   return directIssue;
 }
@@ -282,8 +202,8 @@ function sameBase(
   rows: Rows,
   matching: readonly Pair[],
   target: { base: string; head: string },
-  probe: boolean,
 ): Pair[] {
+  const { probe } = c;
   const numbered = rows.map((r, i): Pair => [i + 1, r]);
   const other = numbered.filter(([, r]) => r.base !== target.base);
   if (!other.length) return numbered;
@@ -330,8 +250,8 @@ export function landing(
   const { head } = target;
   if (rows.some((r) => rev.runKey(r.run_id) === undefined)) defer("missing delta run");
   const options = rc.pol.lp.options as unknown as Options;
-  const context = { rc, options, lines };
-  const c = { ...context, rows: sameBase(context, rows, matching, target, probe) };
+  const context = { rc, options, lines, probe };
+  const c = { ...context, rows: sameBase(context, rows, matching, target) };
   const directIssue = checkSpans(c, head);
   if (directIssue && c.rows.length !== rows.length) defer("cross-base delta");
   if (matching.some(([, r]) => r.head !== head) && !directIssue) defer("carried delta");

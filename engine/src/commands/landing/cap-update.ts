@@ -1,10 +1,9 @@
 // A preserved patch still needs an independent review selected after the original verdict.
-import { pyRepr } from "../../core/entry.ts";
 import * as models from "../../reviewer-selection/entry.ts";
 import * as rev from "../review/entry.ts";
-import { Defer, isAscii } from "../review/report-text.ts";
+import { Defer } from "../review/report-text.ts";
 import { freshContextEligible } from "../review/review-models.ts";
-import { authors, updatedRangeAction } from "./cap-eligibility.ts";
+import { authors, capAuthor, updatedRangeAction } from "./cap-eligibility.ts";
 import * as ld from "./entry.ts";
 import { PyValueError } from "./forge/errors.ts";
 import { loadCat, type RC } from "./node-reviews.ts";
@@ -108,15 +107,8 @@ function independent(
   const families = new Set<string>();
   let excluded = false;
   for (const name of names) {
-    if (typeof name !== "string") throw new Defer("cap author name");
-    const model = models.resolveImplementer(catalog, name);
-    if (!model) {
-      if (!isAscii(name)) throw new Defer("cap author spelling");
-      throw new PyValueError(`restore model ${pyRepr(name)} in the catalog and run orch.py check`);
-    }
+    const { author: model, family } = capAuthor(catalog, name);
     if (!freshContextEligible(model, reviewer)) excluded = true;
-    const family = models.family(model);
-    if (family === undefined) throw new Defer("cap author family");
     families.add(family);
   }
   if (families.size > 1)

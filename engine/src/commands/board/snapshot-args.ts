@@ -12,7 +12,7 @@ import {
   type Parsed,
 } from "./args.ts";
 import { nonAscii, requireSnapshotEnvironment } from "./snapshot-host.ts";
-import { unrecognized } from "./snapshot-tick-hints.ts";
+import { optionNames, unrecognized } from "./snapshot-tick-hints.ts";
 
 const VALUED = ["--from", "--out", "--assets", "--repo", "--repo-dir", "--now"];
 const VISIBLE = ["-h", "--help", "--full", "--now", "--from", "--out", "--assets", "--repo"];
@@ -56,19 +56,10 @@ function invalidAdapter(
   const match = closestMatch(value, ADAPTERS);
   if (match === undefined) return usage(problem);
   const corrected = [...argv];
-  corrected[at] = glued ? "--from=" + match : match;
+  corrected[at] = glued ? argv[at]?.split("=", 1)[0] + "=" + match : match;
   const example = snapshotArgs(corrected, env, false);
   const fix = "flags" in example ? "\ncorrected example: " + command(...corrected) : "";
   return usage(problem + `; did you mean ${pyRepr(match)}?` + fix);
-}
-
-function unmodelledOption(token: string): boolean {
-  const name = token.split("=", 1)[0] ?? "";
-  return (
-    name.startsWith("--") &&
-    !OPTIONS.includes(name) &&
-    OPTIONS.some((option) => option.startsWith(name))
-  );
 }
 
 function optionError(
@@ -149,13 +140,6 @@ function argumentError(
   return unknown.length > 0 ? unknownOptions(unknown, positionals.length > 0) : usage(MISSING);
 }
 
-function checkTokens(argv: readonly string[]): void {
-  if (argv.some((token) => token.includes("\0"))) deferNow("NUL byte cannot come from a shell");
-  const separator = argv.indexOf("--");
-  if ((separator < 0 ? argv : argv.slice(0, separator)).some(unmodelledOption))
-    deferNow("flag needs argparse");
-}
-
 // A separator inside the listing run is consumed. After another option
 // closed that run, argparse leaves the separator itself among the extras.
 function appendRemainder(
@@ -169,13 +153,13 @@ function appendRemainder(
   for (let i = ended ? at : at + 1; i < argv.length; i++) target.push(argv[i] ?? "");
 }
 
-/** Exact snapshot options and syntax replies, before host or listing reads. */
+/** Snapshot options and syntax replies, before host or listing reads. */
 export function snapshotArgs(
   argv: readonly string[],
   env: NodeJS.ProcessEnv,
   validateExample = true,
 ): Parsed | SelectionResult {
-  checkTokens(argv);
+  const names = optionNames(argv, OPTIONS);
   requireSnapshotEnvironment(env);
   const help = helpText("snapshot", ["--help"], env);
   const flags = new Map<string, string | true>();
@@ -194,7 +178,7 @@ export function snapshotArgs(
     }
     ended = positionals.length > 0;
     const cut = token.indexOf("=");
-    const name = cut < 0 ? token : token.slice(0, cut);
+    const name = names[at] ?? token;
     if (name === "-h" || name === "--help") return renderHelp(help, cut, token);
     const full = switchFlag(name, token, cut, flags, help);
     if (full === true) continue;

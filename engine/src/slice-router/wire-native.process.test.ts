@@ -109,12 +109,9 @@ await test("native.ts preserves Python fallback when AO_ALLOW_PYTHON is unset or
   assertPreservesPythonFallback(process.execPath, [nativeEntry]);
 });
 
-await test(
-  "native-safe: AO_ALLOW_PYTHON=0 refuses without invoking python and preserves fallback otherwise",
-  { skip: nativeBin === undefined && "AO_TEST_NATIVE_BIN is unset" },
-  () => {
-    assert.ok(nativeBin !== undefined);
-    assertRefusesWithoutPython(nativeBin, []);
-    assertPreservesPythonFallback(nativeBin, []);
-  },
-);
+await test("native-safe: AO_ALLOW_PYTHON=0 refuses without invoking python and preserves fallback otherwise", (t) => {
+  // capability: AO_TEST_NATIVE_BIN is unset
+  if (nativeBin === undefined) return t.skip("AO_TEST_NATIVE_BIN is unset");
+  assertRefusesWithoutPython(nativeBin, []);
+  assertPreservesPythonFallback(nativeBin, []);
+});

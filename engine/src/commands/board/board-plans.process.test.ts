@@ -16,7 +16,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { guardDefer } from "../../../tooling/parity/write-guard.ts";
-import { readBoardPlan } from "./board-plans.ts";
+import { ageText, readBoardPlan } from "./board-plans.ts";
 import { runBoard } from "./entry.ts";
 
 // Differential parity of `board` over plans: the port and `python3 -I orch.py board` read the same
@@ -243,16 +243,11 @@ const cases: Spec[] = [
     },
   },
   // Python's `:g` keeps six digits, ties to even, and turns exponential from 1e6.
-  ...[
-    { mtime: "2025-01-11T20:00:36Z", defers: false }, // 9999.99 h
-    { mtime: "2025-01-11T19:45:00Z", defers: true }, // 10000.25 h
-    { mtime: "1900-01-01T00:00:00Z", defers: true },
-  ].map(({ mtime, defers }) => ({
+  ...["2025-01-11T20:00:36Z", "2025-01-11T19:45:00Z", "1900-01-01T00:00:00Z"].map((mtime) => ({
     name: `the age of a plan last written ${mtime}`,
     args: ["--now", "2026-03-04T12:00:00Z"],
     files: { "x.md": plan("", [row("a1", "pending")]) },
     mtime: new Date(mtime),
-    defers,
   })),
   {
     name: "legacy table",
@@ -318,4 +313,11 @@ void test("board plans: a real plan keeps the health note with AO_BIN_CACHE_DIR"
   } finally {
     rmSync(box, { recursive: true, force: true });
   }
+});
+
+void test("board ages round half-even, carry and switch to scientific notation", () => {
+  assert.deepEqual(
+    [9999.99, 10000.15, 10000.25, 10000.75, 100000.5, 999999.5, 1000005, 1000015].map(ageText),
+    ["9999.99", "10000.1", "10000.2", "10000.8", "100000", "1e+06", "1e+06", "1.00002e+06"],
+  );
 });

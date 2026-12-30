@@ -162,10 +162,10 @@ void test("a base that includes the reviewed head recovers the full range", (t) 
   fx.parity(rows, 3, "the supplied base includes the reviewed head", fx.head);
 });
 
-void test("a missing reviewed object defers the post-cap patch", (t) => {
+void test("a missing reviewed object holds with a recovery command", (t) => {
   const fx = capFixture(t, { max_rounds: 2 });
   const rows = landed(fx, { head: "a".repeat(40) });
-  fx.deferred(rows, "cap patch range");
+  fx.parity(rows, 3, "missing reviewed commits");
 });
 
 void test("a preserved patch on a moved base requires the update chain", (t) => {
@@ -317,7 +317,8 @@ void test("seeded post-cap update selections and author exclusions", (t) => {
     vary();
     rows.push(update);
     if (kind === 12) fx.parity(rows, 3, "restore model 'missing'", base);
-    else if (kind >= 9 && kind <= 11)
+    else if (kind === 10) fx.parity(rows, 3, "missing reviewed commits", base);
+    else if (kind === 9 || kind === 11)
       fx.deferred(rows, kind === 9 ? "unverified ref identity" : "cap patch range", base);
     else fx.parity(rows, kind === 0 ? 0 : 3, kind === 0 ? "" : "review-" + head + "-2", base);
   }

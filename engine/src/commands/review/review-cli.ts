@@ -50,7 +50,7 @@ export const reviewReportContract = (): readonly string[] => [
 /** A string argument, as argparse gives it; anything else is not a parsed command line. */
 function text(a: LandArgs, name: string): string {
   const value = a[name];
-  if (typeof value !== "string") throw new Defer(`--${name} is not a string`);
+  if (typeof value !== "string") throw new TypeError(`--${name} is not a string`);
   return value;
 }
 
@@ -58,7 +58,7 @@ function text(a: LandArgs, name: string): string {
 function texts(a: LandArgs, name: string): readonly string[] {
   const value = a[name] ?? [];
   if (!Array.isArray(value) || !value.every((item) => typeof item === "string"))
-    throw new Defer(`--${name} is not a list of strings`);
+    throw new TypeError(`--${name} is not a list of strings`);
   return value;
 }
 

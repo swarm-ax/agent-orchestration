@@ -40,39 +40,37 @@ function fresh(root: string, name: string): { home: string; args: string[] } {
   return { home, args: ["tick", ...plans, "--now", NOW] };
 }
 
-void test(
-  "the native supervision build gives Node's no-thread answer for an empty Threads cell",
-  { skip: !CLANG && "clang is not on PATH, so scriptc cannot build the native entry here" },
-  () => {
-    const root = mkdtempSync(join(tmpdir(), "orch-supervision-native-"));
-    const binary = join(root, "supervision");
-    const env = {
-      ...process.env,
-      SCRIPTC_CHECKER_SERVER: "0",
-      SCRIPTC_CODEGEN_SERVER: "0",
-      SCRIPTC_STATE_DIR: join(root, "scriptc-state"),
-      SCRIPTC_CACHE_DIR: join(root, "scriptc-cache"),
-    };
-    const build = spawnSync(
-      scriptc,
-      ["build", entry, "--node-islands", "off", "--strip", "--no-keep-llvm", "-o", binary],
-      { encoding: "utf8", env, cwd: engine, timeout: 300_000 },
-    );
-    assert.equal(build.status, 0, `${build.stdout}${build.stderr}`);
-    const node = fresh(root, "node");
-    const native = fresh(root, "native");
-    const options = (home: string) => ({
-      encoding: "utf8" as const,
-      env: { PATH: process.env.PATH ?? "", HOME: home },
-      cwd: home,
-      timeout: 20_000,
-    });
-    const expected = spawnSync(process.execPath, [entry, ...node.args], options(node.home));
-    assert.equal(expected.status, 0, expected.stderr);
-    assert.ok(expected.stdout.includes('"classification":"no-thread"'), expected.stdout);
-    const got = spawnSync(binary, native.args, options(native.home));
-    assert.equal(got.stderr, expected.stderr);
-    assert.equal(got.status, 0);
-    assert.equal(got.stdout, expected.stdout);
-  },
-);
+void test("the native supervision build gives Node's no-thread answer for an empty Threads cell", (t) => {
+  // capability: clang is not on PATH, so scriptc cannot build the native entry here
+  if (!CLANG) return t.skip("clang is not on PATH, so scriptc cannot build the native entry here");
+  const root = mkdtempSync(join(tmpdir(), "orch-supervision-native-"));
+  const binary = join(root, "supervision");
+  const env = {
+    ...process.env,
+    SCRIPTC_CHECKER_SERVER: "0",
+    SCRIPTC_CODEGEN_SERVER: "0",
+    SCRIPTC_STATE_DIR: join(root, "scriptc-state"),
+    SCRIPTC_CACHE_DIR: join(root, "scriptc-cache"),
+  };
+  const build = spawnSync(
+    scriptc,
+    ["build", entry, "--node-islands", "off", "--strip", "--no-keep-llvm", "-o", binary],
+    { encoding: "utf8", env, cwd: engine, timeout: 300_000 },
+  );
+  assert.equal(build.status, 0, `${build.stdout}${build.stderr}`);
+  const node = fresh(root, "node");
+  const native = fresh(root, "native");
+  const options = (home: string) => ({
+    encoding: "utf8" as const,
+    env: { PATH: process.env.PATH ?? "", HOME: home },
+    cwd: home,
+    timeout: 20_000,
+  });
+  const expected = spawnSync(process.execPath, [entry, ...node.args], options(node.home));
+  assert.equal(expected.status, 0, expected.stderr);
+  assert.ok(expected.stdout.includes('"classification":"no-thread"'), expected.stdout);
+  const got = spawnSync(binary, native.args, options(native.home));
+  assert.equal(got.stderr, expected.stderr);
+  assert.equal(got.status, 0);
+  assert.equal(got.stdout, expected.stdout);
+});

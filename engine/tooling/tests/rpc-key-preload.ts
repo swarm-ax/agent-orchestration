@@ -1,12 +1,59 @@
 // Loaded only in the worker under test. Pause at the actual atomic receipt publication.
+import childProcess from "node:child_process";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { mock } from "node:test";
-const target = process.env.TEST_RECEIPT;
+// Test hooks belong to the worker. A frame temporarily replaces its entire environment.
+const {
+  TEST_RECEIPT: target,
+  TEST_PHASE: phase,
+  TEST_LEDGER: ledger,
+  TEST_FAIL: fail,
+} = process.env;
 const journal = process.env.TEST_FSYNC;
-const phase = process.env.TEST_SQLITE_PHASE;
-if (phase !== undefined) {
+const swap = process.env.TEST_SWAP;
+const sqlitePhase = process.env.TEST_SQLITE_PHASE;
+if (swap !== undefined) {
+  // Between dispatch-check's two reads of this file, replace it with a link to the frame pipe.
+  const spawn = childProcess.spawnSync;
+  let listed = false;
+  let done = false;
+  const replace = () => {
+    done = true;
+    fs.rmSync(swap);
+    fs.symlinkSync("/dev/stdin", swap);
+    fs.writeFileSync(swap + ".swapped", "");
+  };
+  mock.method(childProcess, "spawnSync", (file: string, ...args: unknown[]) => {
+    const result = Reflect.apply(spawn, childProcess, [file, ...args]) as unknown;
+    // The dispatch watch reads the file before it lists the git configuration.
+    if (Array.isArray(args[0]) && args[0].includes("config")) listed = true;
+    else if (listed && !done && file === "git") replace();
+    return result;
+  });
+  // An expected-rung check may start no git process between its reads: swap at its own read too.
+  // The caller is the first frame outside this hook, node and the guard, so the watch's read
+  // (which the same function reaches through the journal) does not count.
+  const caller = () =>
+    new Error().stack
+      ?.split("\n")
+      .slice(1)
+      .find(
+        (frame) =>
+          !["node:", "/regular-file.ts", "/rpc-key-preload.ts"].some((part) =>
+            frame.includes(part),
+          ),
+      );
+  for (const name of ["openSync", "readFileSync"] as const) {
+    const real = fs[name] as (...args: unknown[]) => unknown;
+    mock.method(fs, name, (...args: unknown[]) => {
+      if (!done && args[0] === swap && caller()?.includes("/expected-observation.ts") === true)
+        replace();
+      return Reflect.apply(real, fs, args);
+    });
+  }
+} else if (sqlitePhase !== undefined) {
   // Stop once the reservation is committed ("before" the effect), or "after" the effect, when the
   // result is about to be written. With "full" every receipt write fails as on a full disk.
   const prepare = Reflect.get<DatabaseSync, "prepare">(DatabaseSync.prototype, "prepare");
@@ -21,11 +68,11 @@ if (phase !== undefined) {
     return {
       run: (...values: (string | number)[]) => {
         writes++;
-        if (phase === "full")
+        if (sqlitePhase === "full")
           throw Object.assign(new Error("database or disk is full"), { errcode: 13 });
-        if (writes === 2 && phase === "after") pause();
+        if (writes === 2 && sqlitePhase === "after") pause();
         const done = statement.run(...values);
-        if (writes === 1 && phase === "before") pause();
+        if (writes === 1 && sqlitePhase === "before") pause();
         return done;
       },
     };
@@ -42,7 +89,7 @@ if (phase !== undefined) {
   });
   mock.method(fs, "fsyncSync", (fd: number) => {
     const name = names.get(fd) ?? "";
-    if (name === process.env.TEST_FAIL) throw Object.assign(new Error("disk"), { code: "EIO" });
+    if (name === fail) throw Object.assign(new Error("disk"), { code: "EIO" });
     fsync(fd);
     fs.appendFileSync(journal, name + "\n");
   });
@@ -54,8 +101,8 @@ if (phase !== undefined) {
   };
   const open = fs.openSync;
   mock.method(fs, "openSync", (path: fs.PathLike, ...args: unknown[]) => {
-    if (path === process.env.TEST_LEDGER) {
-      if (process.env.TEST_PHASE !== "create") pause();
+    if (path === ledger) {
+      if (phase !== "create") pause();
       else if (typeof args[0] === "number" && (args[0] & fs.constants.O_CREAT) !== 0)
         throw new Error("creation failed after reservation");
     }
@@ -64,9 +111,9 @@ if (phase !== undefined) {
   mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
     const match = to === target;
     const final = match && fs.existsSync(target);
-    if (final && process.env.TEST_PHASE === "after") pause();
+    if (final && phase === "after") pause();
     rename(from, to);
-    if (match && !final && process.env.TEST_PHASE === "before") pause();
+    if (match && !final && phase === "before") pause();
   });
 } else {
   const absent = (path: unknown) => path === "/usr/bin/flock" || path === "/bin/flock";

@@ -1,7 +1,8 @@
-import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
+import { readRegularFile } from "../../regular-file.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent, planTarget } from "../shared/sandbox.ts";
 import type { Host } from "./host.ts";
@@ -31,7 +32,7 @@ function otherPlans(env: PlansEnv, own: string): string[] {
     if (statSync(link).isDirectory()) return [];
     const path = planTarget(link) ?? deferNow("plan changed");
     if (path === own) return [];
-    const text = readFileSync(path, "utf8").toLowerCase();
+    const text = readRegularFile(path, "utf8").toLowerCase();
     // The oracle finds rows only under a Current state heading, in a table with a needs-owner column.
     return text.includes("needs owner") && STATE_HEADING.test(text) ? [path] : [];
   });

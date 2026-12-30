@@ -212,9 +212,9 @@ const capacity: Case[] = [
     ),
   },
   {
-    name: "a cooldown recorded under an account alias",
+    name: "a cooldown under an alias from another harness leaves the offer available",
     edit: cooling({ provider: "bramble-account" }),
-    reason: "a cooldown under a provider alias",
+    says: "escalation 1 of 2",
   },
   {
     name: "the current model is cooling",
@@ -261,48 +261,85 @@ const escalations: Case[] = [
     reason: "other rows name the pull request",
   },
   {
-    name: "an escalation with a parent row needs Python",
+    name: "a malformed parent digest cannot hide a local escalation",
     edit: spent({ parent_digest: "abc" }),
+    says: "escalation 2 of 2",
+  },
+  {
+    name: "a linked escalation can require its parent identity",
+    edit: spent({ parent_digest: "a".repeat(64) }),
     reason: needsPython,
+  },
+  {
+    name: "a legacy escalation counts under its cleaned label",
+    edit: spent({ repo: "orchard-old", ref: "item 7" }),
+    says: "escalation 2 of 2",
   },
   {
     name: "the spent cap on a dry run",
     edit: all(spent(), spent({ ts: recent })),
     append: dry,
-    reason: "the escalation cap records a friction signal",
+    code: 3,
+    says: "escalation cap reached",
   },
   {
     name: "a zero cap on a dry run",
     edit: pref("escalation: {max: 0}"),
     append: dry,
-    reason: "the escalation cap records a friction signal",
+    code: 3,
+    says: "escalation cap reached",
   },
   {
     name: "an orchestrator's spent cap on a dry run",
     edit: all(pref("orchestrator: {max_escalations: 1}"), spent({ role: "orchestrator" })),
     flags: orchestrator,
     append: dry,
-    reason: "the escalation cap records a friction signal",
+    code: 3,
+    says: "escalation cap reached",
   },
   {
-    name: "the spent cap records a friction signal in Python",
+    name: "the spent cap records a friction signal",
     edit: all(spent(), spent({ ts: recent })),
-    reason: "the escalation cap records a friction signal",
+    code: 3,
+    says: "escalation cap reached",
   },
   {
-    name: "an identity correction needs Python",
-    edit: ledgerRow({ event: "identity-correction" }),
+    name: "a correction without a target digest leaves the cap count alone",
+    edit: all(spent(), ledgerRow({ event: "identity-correction" })),
+    says: "escalation 2 of 2",
+  },
+  {
+    name: "a possible forge correction defers",
+    edit: ledgerRow({
+      event: "identity-correction",
+      row_digest: "f".repeat(64),
+      identity: {
+        version: 1,
+        kind: "pr",
+        authority: "github.com",
+        repo_path: "fixture/orchard",
+        item_id: "7",
+        proof: { fetch: "github.com/fixture/orchard" },
+      },
+    }),
     reason: needsPython,
   },
 ];
 
 const caps: Case[] = [
-  ...[{}, orchestrator].map((flags, index): Case => ({
-    name: `the item's own cap decision needs Python (${index})`,
+  {
+    name: "the item's recorded review cap stops a worker",
     edit: cap(identity("item-7")),
-    flags,
-    reason: "other rows name the pull request",
-  })),
+    code: 3,
+    quiet: true,
+    says: "action: run orch.py review-round --cap --ref item-7 --repo-name orchard",
+  },
+  {
+    name: "the item's recorded review cap lets an orchestrator escalate",
+    edit: cap(identity("item-7")),
+    flags: orchestrator,
+    says: "escalate: orchestrator",
+  },
   { name: "another item's cap decision", edit: cap({ ref: "item-8", ...identity("item-8") }) },
   {
     name: "a cap decision under a longer label needs Python",

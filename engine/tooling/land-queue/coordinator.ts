@@ -143,9 +143,10 @@ export async function planShadowCycle(deps: Deps, input: Input): Promise<Plan> {
   const shadowJudged = (wal?.shadowJudged ?? []).filter((key) => open.has(key));
   const skip = prNumbers.length === 0 ? shadowJudged : [];
   const batch = planUnjudged(repo, baseSha, pulls, skip);
-  const { entries, tipSha } = batch;
+  const { entries, mergeTipSha } = batch;
   lines.push(...explain(batch, queued));
-  const probed = entries.length === prNumbers.length && treeOf(repo, tipSha) === expectedProbeTree;
+  const probed =
+    entries.length === prNumbers.length && treeOf(repo, mergeTipSha) === expectedProbeTree;
   if (expectedProbeTree !== "" && !probed)
     return none(`bisect probe invalidated: [${list(entries)}] is not the probed tree`, ...lines);
   if (entries.length === 0)

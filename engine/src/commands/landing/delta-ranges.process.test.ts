@@ -222,3 +222,76 @@ void test("nonblocking target does not need a resolution", (t) => {
     0,
   );
 });
+
+for (const kind of ["serial", "nested", "empty", "clean predecessor", "follow-up predecessor"]) {
+  void test("direct delta merge evidence: " + kind, (t) => {
+    const { git, head, base, prior, delta, parity, commit } = pair(t, {}, true);
+    git("checkout", "-qb", "second");
+    commit("other");
+    if (kind === "nested") {
+      git("checkout", "-qb", "inner");
+      const inner = commit("inner");
+      git("checkout", "-q", "second");
+      commit("outer");
+      git("merge", "--no-ff", inner, "-m", "nested");
+    }
+    git("checkout", "-q", "feat");
+    commit("main2");
+    git("merge", "--no-ff", "second", "-m", "last");
+    const merge = git("rev-parse", "HEAD");
+    if (kind === "empty") {
+      git("read-tree", "--reset", "-u", head);
+      git("commit", "-qm", "restore predecessor tree");
+    } else commit("after");
+    const fix = { ...delta, head: git("rev-parse", "HEAD") };
+    if (kind === "clean predecessor")
+      parity(
+        [
+          { ...prior, result: "clean", finding_classes: undefined },
+          { ...fix, resolves: [] },
+        ],
+        0,
+      );
+    else if (kind === "follow-up predecessor")
+      parity([{ ...prior, finding_classes: { "follow-up": 1 } }, fix], 0);
+    else
+      parity(
+        [prior, fix],
+        3,
+        base,
+        kind === "empty" ? "is empty" : "spans unreviewed merge " + merge,
+      );
+  });
+}
+
+void test("an empty merge carries the clean predecessor and its equivalent patch", (t) => {
+  const { git, head, first, delta, parity } = pair(t, {}, true);
+  git("read-tree", "--reset", "-u", head);
+  git("commit", "-qm", "restore predecessor tree");
+  parity([first, { ...delta, head: git("rev-parse", "HEAD"), resolves: [] }], 0);
+});
+
+void test("a blocking delta without predecessor coverage delegates before the lock", (t) => {
+  const { delta, native } = pair(t);
+  const { actual } = native([{ ...delta, ...findings, resolves: [] }]);
+  assert.deepEqual(actual, { status: "defer", reason: "blocking delta without coverage" });
+});
+
+void test("serial merges preserving the predecessor patch retain the recovery resolution", (t) => {
+  const { git, commit, base, head, prior, delta, parity } = pair(t, {}, true);
+  git("checkout", "-qb", "upstream", base);
+  const advanced = commit("upstream");
+  git("checkout", "-q", "feat");
+  git("read-tree", "--reset", "-u", head);
+  git("commit", "-qm", "restore reviewed feature tree");
+  git("merge", "--no-ff", advanced, "-m", "merge advanced base");
+  parity(
+    [
+      { ...prior, base: advanced },
+      { ...delta, base: advanced, head: git("rev-parse", "HEAD") },
+    ],
+    3,
+    advanced,
+    "--resolves run1",
+  );
+});

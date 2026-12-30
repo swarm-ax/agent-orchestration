@@ -22,8 +22,8 @@ import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 
 import { superviseCommand } from "../lifecycle-supervisor.ts";
+import { detectTarget, hostInfo } from "./host-info.ts";
 import { install } from "./install.ts";
-import { detectTarget, hostInfo } from "./manifest.ts";
 
 const launcher = new URL("../../../bin/orch", import.meta.url).pathname;
 const shipped = new URL("../../../skills/agent-orchestration/scripts/", import.meta.url).pathname;

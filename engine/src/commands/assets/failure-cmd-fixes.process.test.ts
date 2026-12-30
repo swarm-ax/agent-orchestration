@@ -145,7 +145,7 @@ await test("F2: active harness refusal overlay handles refusal matching Python",
   assert.ok(res.stdout.includes("--failure-class refusal"), res.stdout);
 });
 
-await test("F3: empty --ledger and --repo defer cleanly before any write", (t) => {
+await test("F3: empty --ledger and --repo fail before any write", (t) => {
   for (const [name, extra] of [
     ["empty-ledger", ["--ledger", "", "--repo"]],
     ["empty-ledger-eq", ["--ledger=", "--repo"]],
@@ -180,8 +180,10 @@ await test("F3: empty --ledger and --repo defer cleanly before any write", (t) =
         ];
     resetWrite();
     const res = runFailureCommand(argv, box.env);
-    assert.equal(res.status, "defer", `${name}: expected defer, got ${JSON.stringify(res)}`);
-    assert.ok(res.reason.includes("empty path"), res.reason);
+    assert.equal(res.status, "handled", `${name}: ${JSON.stringify(res)}`);
+    assert.equal(res.exitCode, 1);
+    assert.ok(res.stdout.includes("requires a non-empty path"));
+    assert.equal(res.stderr, "");
     assert.equal(writeGuard(["failure"]), undefined, `${name}: writeGuard tripped`);
     assert.equal(existsSync(defaultLedger), false, `${name}: ledger must not be created`);
     assert.deepEqual(
@@ -206,12 +208,23 @@ await test("a friction append that defers under the ledger lock answers a rerun 
   };
   resetWrite();
   const res = runFailureCommand(
-    ["boom", "--ref", "u1", "--role", "implementer", "--ledger", box.ledger, "--repo", box.repo],
+    [
+      "boom",
+      "--ref",
+      "https://user:secret@example.com/acme/repo/issues/1",
+      "--role",
+      "implementer",
+      "--ledger",
+      box.ledger,
+      "--repo",
+      box.repo,
+    ],
     env,
   );
   assert.equal(res.status, "handled", JSON.stringify(res));
   assert.equal(res.exitCode, 1);
   assert.ok(res.stdout.startsWith("action: ledger changed during write; check "), res.stdout);
-  assert.ok(res.stdout.includes(" and rerun failure boom --ref u1 "), res.stdout);
+  assert.ok(res.stdout.includes(" and rerun failure boom --ref "), res.stdout);
+  assert.ok(!res.stdout.includes("secret"));
   assert.equal(readFileSync(box.ledger, "utf8"), initial);
 });

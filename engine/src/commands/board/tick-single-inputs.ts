@@ -17,8 +17,13 @@ const ROLES = ["implementer", "reviewer", "orchestrator"];
 
 export type Thread = { id: string; ref: string; state: string; role: string };
 export type Snapshot = { repo: string; owner: string; threads: Thread[] };
-function exact(value: unknown, keys: readonly string[]): Record<string, unknown> {
-  if (!isMap(value) || Object.keys(value).sort().join() !== [...keys].sort().join())
+function exact(value: unknown, keys: readonly string[], snapshot = false): Record<string, unknown> {
+  if (
+    !isMap(value) ||
+    (snapshot
+      ? keys.some((key) => !Object.hasOwn(value, key)) || Object.hasOwn(value, "signals")
+      : Object.keys(value).sort().join() !== [...keys].sort().join())
+  )
     return deferNow("thread snapshot needs Python");
   return value;
 }
@@ -29,9 +34,9 @@ function word(value: unknown): string {
   return value;
 }
 
-/** Only the keys `repo`, `owner_thread` and `threads` of `id`, `ref`, `state` and `role`. */
+/** Read the snapshot fields used by tick; unknown top-level metadata is ignored. */
 export function readThreads(path: string): Snapshot {
-  const data = exact(readJson(path), ["repo", "owner_thread", "threads"]);
+  const data = exact(readJson(path), ["repo", "owner_thread", "threads"], true);
   const repo = word(own(data, "repo"));
   if (suspiciousRepo(repo)) deferNow("an invalid repo needs Python");
   const rows = own(data, "threads");

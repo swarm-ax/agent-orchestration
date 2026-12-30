@@ -214,16 +214,19 @@ type LP0 = { lock: <T>(w: () => T) => T; readHistory: () => Hist };
 type LockPorts = LP0 & { append: (r: Row) => void; workerStatus?: Stat | undefined };
 /** Case 10: serializes concurrent replacement claims under the review lock. */
 export function claimReplacementLocked(i: LockIn, ports: LockPorts): DispatchDecision {
-  for (const v of [i.ctx.ref, i.ctx.repo, i.ctx.root, i.claim.selection, i.claim.workerRun])
-    ascii(v, "claim");
-  return ports.lock(() => {
+  const plan = () => {
     const hist = ports.readHistory();
     const raw = [...hist.caps.map((r) => r.worker_run), ...hist.rounds.map((r) => r.run_id)];
     const seen = new Set(i.claim.recordedRuns);
     for (const k of raw.map(runKey).filter(has)) seen.add(k);
     const s0 = { ...hist, ...i, resolveFamily: i.ctx.resolveFamily };
     const p = projectCapSlot({ ...s0, workerStatus: ports.workerStatus });
-    const d = planReplacementDispatch(p, { ...i.claim, recordedRuns: seen }, i.ctx);
+    return planReplacementDispatch(p, { ...i.claim, recordedRuns: seen }, i.ctx);
+  };
+  // Reject unsupported inputs before lock creation. Only the locked snapshot can authorize an append.
+  plan();
+  return ports.lock(() => {
+    const d = plan();
     if (d.kind === "bound" && has(d.row)) ports.append(d.row);
     return d;
   });

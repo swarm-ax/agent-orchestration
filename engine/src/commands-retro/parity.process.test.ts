@@ -202,6 +202,7 @@ const cases: Case[] = [
   c("full repeated", retro("--repo", "r", "--full", "--full")),
   c("full without repo", retro("--full")),
   c("paths", retro("--repo", "r", "--paths", "a")),
+  c("separator before paths", retro("--repo", "r", "--", "--paths", "a"), later),
   c("paths empty", retro("--repo", "r", "--paths")),
   c("paths multiple", retro("--repo", "r", "--paths", "a", "b")),
   c("paths before repo flag", retro("--repo", "r", "--paths", "--repo", "r")),

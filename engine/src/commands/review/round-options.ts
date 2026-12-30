@@ -1,13 +1,12 @@
 // #617 P4a: the review options a round judges under, `_review_options` and `_text_only_paths`
 // (orch_review_policy), over the assets view and a policy, with the `Review-options` checks of
 // orch_policy_schema's `_PROCESS_MAPS`. A harness overlay (`harnesses`) defers, so the view's scoped
-// requirement is None; so does a preference the YAML reader could fold into a different number.
-import { preference } from "../../core/assets.ts";
+// requirement is None; so does a continuation window the history reader could interpret differently.
+import { isWholeDecimal, parseAssets, preference } from "../../core/assets.ts";
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import type { ReviewOptions } from "./outcome.ts";
-import { isMap, truthy } from "./projection.ts";
-import type { Row } from "./projection.ts";
+import { isMap, truthy, type Row } from "./projection.ts";
 import { Defer } from "./report-text.ts";
 import { REVIEW_BLOCKING_CLASSES, REVIEW_NONBLOCKING_CLASSES } from "./report.ts";
 import type { RoundAssets } from "./round-inputs.ts";
@@ -88,9 +87,30 @@ export const REVIEW_OPTION_CHECKS: Readonly<Record<string, Check>> = {
   by_harness: harnessScopes,
 };
 
-/** The YAML reader folds `3.0` or `0o3` into an integer Python keeps apart: plain digits only. */
-const ODD_NUMBER = pythonRegex(
-  String.raw`(?:max_rounds|max_self_passes|continuation_hours)(?!["']?[ \t]*:[ \t]*(?:0|[1-9][0-9]*)[ \t]*(?=[#,}\r\n]|$))`,
+/** Some callers supply an unannotated assets view. Recover the numeric spelling only
+ * when a whole decimal or Unicode digits could change the integer check. */
+export function integerPreference(assets: RoundAssets, section: string, key: string): unknown {
+  const path = section + "." + key;
+  const value = preference(assets.map, path);
+  const parent = preference(assets.map, section);
+  if (parent instanceof Map && isWholeDecimal(parent, key)) return undefined;
+  if (
+    !(typeof value === "number" && DECIMAL_LITERAL.test(assets.text)) &&
+    !(typeof value === "string" && NON_ASCII_DIGIT.test(value))
+  )
+    return value === 0 ? 0 : value;
+  const parsed = parseAssets(assets.text, "assets", undefined, true, true);
+  if (!parsed.ok) return value;
+  const source = preference(parsed.assets, section);
+  if (!(source instanceof Map)) return value;
+  const raw = preference(parsed.assets, path);
+  if (raw !== value && typeof value !== "string") return value;
+  return isWholeDecimal(source, key) ? undefined : raw;
+}
+const DECIMAL_LITERAL = pythonRegex(String.raw`\d\.\d`);
+const NON_ASCII_DIGIT = pythonRegex(String.raw`(?![0-9])\d`);
+const ODD_HOURS = pythonRegex(
+  String.raw`continuation_hours(?!["']?[ \t]*:[ \t]*(?:0|[1-9][0-9]*)[ \t]*(?=[#,}\r\n]|$))`,
 );
 
 const map = (value: unknown): Row => (isMap(value) ? value : {});
@@ -110,15 +130,17 @@ function textOnlyPaths(project: Row): readonly unknown[] {
 /** `_review_options(assets, policy)`: `policy` holds plain values, `assets.harness` the view's harness. */
 export function reviewOptions(assets: RoundAssets, policy: Row): ReviewOptions & Row {
   if (assets.map.has("harnesses")) throw new Defer("harness overlays");
-  if (ODD_NUMBER.test(assets.text)) throw new Defer("a review count the YAML reader folds");
   const pref = (key: string, fallback?: unknown): unknown => {
-    const value = preference(assets.map, "review." + key);
+    const value =
+      key === "max_self_passes" || key === "max_rounds"
+        ? integerPreference(assets, "review", key)
+        : preference(assets.map, "review." + key);
     if (typeof value === "number" && Math.abs(value) > Number.MAX_SAFE_INTEGER)
       throw new Defer("a review count past 2**53 or a double's range");
     return value === undefined ? fallback : value;
   };
   const hours = preference(assets.map, "history.continuation_hours");
-  if (typeof hours === "number" && !positive(hours))
+  if (ODD_HOURS.test(assets.text) || (typeof hours === "number" && !positive(hours)))
     throw new Defer("a review count the YAML reader folds");
   const project = map(policy["Review-options"]);
   /** `project.get(key, fallback)`. */

@@ -3,7 +3,7 @@
 // fact reader reads them through `TargetPorts`. Git runs through the checkout's `Git` and the `Exec` port.
 // A URL whose answer depends on Python's version or Unicode tables defers, with a fixed text: a remote
 // URL can hold a credential.
-import { runGit } from "../../../core/entry.ts";
+import { gitEnv } from "../../../core/entry.ts";
 import type { Exec, GitOptions } from "../../../core/entry.ts";
 import { splitLines, strip } from "../../../core/yaml.ts";
 import { pythonRegex } from "../../../parity/regex.ts";
@@ -89,7 +89,7 @@ function hostOf(netloc: string, scheme: string, fallback: number): string | unde
   const info = netloc.slice(netloc.lastIndexOf("@") + 1);
   const split = info.indexOf(":");
   const hostname = split < 0 ? info : info.slice(0, split);
-  if (hostname.includes("%")) throw new Defer("Python's version decides a remote host's zone");
+  // Even where urlsplit preserves the zone, _landing_remote_repo lowers the entire host.
   const port = portOf(split < 0 ? "" : info.slice(split + 1));
   if (port === undefined) return undefined;
   const host = hostname.toLowerCase();
@@ -147,8 +147,8 @@ const passable = (text: string): boolean => !text.includes("\0") && text.isWellF
 
 /**
  * `_advertised`'s run: `git ls-remote --symref -- REMOTE HEAD` from `root` under 5 s, its stdout with
- * universal newlines, or null when it fails, times out or its stdout is not UTF-8. Python reads stderr
- * strictly as well, so a U+FFFD there, which may stand for bytes that are not UTF-8, defers.
+ * universal newlines, or null when it fails, times out or either pipe is not UTF-8. Decode the raw bytes before
+ * replacement could make malformed stderr indistinguishable from a literal U+FFFD.
  */
 export function advertisedHead(
   exec: Exec,
@@ -159,15 +159,27 @@ export function advertisedHead(
   if (!passable(root) || !passable(remote))
     throw new Defer("an ls-remote argument holds NUL or a lone surrogate");
   const args = ["ls-remote", "--symref", "--", remote, "HEAD"];
-  const run = runGit(exec, args, { cwd: root, env, timeoutMs: LS_REMOTE_MS });
-  if (run.code !== 0) return null;
+  const environment = gitEnv(env);
+  if (
+    Object.entries(environment).some(([key, value]) => key.includes("\0") || value.includes("\0"))
+  )
+    return null;
+  const run = exec({
+    file: "git",
+    args,
+    cwd: root,
+    env: environment,
+    timeoutMs: LS_REMOTE_MS,
+    input: new Uint8Array(),
+  });
+  if (run.kind !== "exit" || run.status !== 0) return null;
   let out: string;
   try {
-    out = utf8.decode(run.stdoutBytes);
+    out = utf8.decode(run.stdout);
+    utf8.decode(run.stderr);
   } catch {
     return null;
   }
-  if (run.stderr.includes("\ufffd")) throw new Defer("ls-remote stderr may not be valid UTF-8");
   return out.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
 }
 

@@ -23,22 +23,25 @@ const isKind = (kind: unknown): kind is HighRiskRule["kind"] =>
 
 /** A parsed rule is exactly `{kind, value}`: `auto_activating` compares whole dicts. */
 function rule(entry: Json): HighRiskRule {
-  if (!isMap(entry) || Object.keys(entry).length !== 2) throw new Defer("High risk rule");
+  if (!isMap(entry) || Object.keys(entry).length !== 2)
+    throw new LandingError("repair the malformed High risk rule in the target policy");
   const kind = entry["kind"];
   const value = entry["value"];
-  if (!isKind(kind) || typeof value !== "string") throw new Defer("High risk rule");
+  if (!isKind(kind) || typeof value !== "string")
+    throw new LandingError("repair the malformed High risk rule in the target policy");
   return { kind, value };
 }
 
 function strings(value: unknown, name: string): readonly string[] {
   if (value === undefined) return [];
   if (Array.isArray(value) && value.every((entry) => typeof entry === "string")) return value;
-  throw new Defer(`invalid ${name}`);
+  throw new LandingError(`repair ${name} in the target policy`);
 }
 
 function highRiskRules(policy: JsonObject): readonly HighRiskRule[] {
   const raw = policy["High risk"];
-  if (raw !== undefined && !Array.isArray(raw)) throw new Defer("invalid High risk");
+  if (raw !== undefined && !Array.isArray(raw))
+    throw new LandingError("repair High risk in the target policy");
   return ((raw ?? []) as readonly Json[]).map(rule);
 }
 
@@ -47,7 +50,7 @@ function exclusions(policy: JsonObject, rules: readonly HighRiskRule[]): readonl
   const auto = rules.some((entry) => entry.kind === "class" && entry.value === "auto-activating");
   const options = policy["Review-options"];
   if (!auto || !truthy(options)) return [];
-  if (!isMap(options)) throw new Defer("invalid Review-options");
+  if (!isMap(options)) throw new LandingError("repair Review-options in the target policy");
   return strings(options["auto_activating_exclude"], "auto_activating_exclude");
 }
 

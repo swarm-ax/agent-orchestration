@@ -62,6 +62,7 @@ void test("board lines match Python over the forge cache and never write", () =>
     [flows(5)],
     [flows(entry())],
     [flows(entry({ summary: full }))],
+    [flows(entry({ summary: summary(3, { "🟢": {}, Ｐ: {}, PÉ: {}, P0: {} }) }))],
     [flows(entry({ summary: summary(2, {}, {}) }))],
     [flows(entry({ summary: summary(4) })), { growth: 0 }],
     [flows(entry({ days: 6 }))],

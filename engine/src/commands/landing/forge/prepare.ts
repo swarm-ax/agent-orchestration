@@ -1,7 +1,7 @@
 // F9.11-F9.15 (P10), the rest of `orch_landing_preflight._prepare_landing` after the live range read:
 // the approved range, the coordinates, the missing commits fetched, the receipt checked, the review
 // base and the supplied `--base`/`--head`. It updates the namespace record as Python updates `a`.
-import { isAscii, shellQuote } from "../../../commands-dispatch/pycompat.ts";
+import { shellQuote } from "../../../commands-dispatch/pycompat.ts";
 import { Defer } from "../../review/report-text.ts";
 import { given, landCheckCommand, optStr } from "../command.ts";
 import { forgeRef } from "../forge-item.ts";
@@ -13,7 +13,7 @@ import type { LocalGitPorts } from "./local-git.ts";
 import { isDict } from "./py-json.ts";
 import type { PyJson, PyObject } from "./py-json.ts";
 import { pyTruthy, sameItem } from "./py-value.ts";
-import { checkPreflightReceipt, receiptIssuesSortable } from "./receipt-checks.ts";
+import { checkPreflightReceipt } from "./receipt-checks.ts";
 
 const RANGE_FIELDS = ["repo", "target", "base", "base_ref", "head"];
 const EFFECT_FIELDS = ["merge_queue", "linked_issues", "draft"];
@@ -62,13 +62,6 @@ export function effectCoordinates(current: PyObject): PyObject {
   ]);
 }
 
-/** `--base` or `--head` as `land-check` was given it, lowered as Python's `str.lower` lowers. */
-function supplied(a: Readonly<Record<string, unknown>>, name: string): string | undefined {
-  const value = optStr(a, name);
-  if (value !== undefined && !isAscii(value)) throw new Defer(`a non-ASCII --${name}`);
-  return value?.toLowerCase();
-}
-
 /** F9.13: the recovery a one-call landing prints when the review base is missing. */
 function fetchRecovery(ports: PreparePorts, a: Record<string, unknown>, input: PrepareInput): void {
   const { item, current, repoDir } = input;
@@ -97,12 +90,12 @@ function early(a: Readonly<Record<string, unknown>>, input: PrepareInput) {
     if (pyTruthy(value) && typeof value !== "string")
       throw new Defer(`a receipt ${key} that is not text`);
   }
-  if (input.saved !== null) receiptIssuesSortable(input.current, input.saved);
   return {
     deadline,
     approved: approved as PyJson | undefined,
-    base: supplied(a, "base"),
-    head: supplied(a, "head"),
+    // Both live commits are hex SHAs. No non-ASCII character lowercases to an ASCII hex digit.
+    base: optStr(a, "base")?.toLowerCase(),
+    head: optStr(a, "head")?.toLowerCase(),
     fresh: input.saved === null ? "" : input.freshReceipt(),
     unapproved: landCheckCommand(a, [], ["head", "base"]),
     retry: landCheckCommand(
