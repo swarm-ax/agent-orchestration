@@ -569,15 +569,42 @@ function assertDefers(t: TestContext, argv: string[], opts?: BoxOpts, ledger?: s
   assert.equal(res.status, "defer", res.status === "handled" ? res.stdout : "");
 }
 
-await test("a Known failures atomic group or a wall time in a DST gap defers", (t) => {
-  assertDefers(t, resetArgv("foo", NOW), {
+await test("a Known failures atomic group returns an actionable error", (t) => {
+  const box = makeBox(t, {
     policy: "# Orchestration\n\n- Repo-name: sample-repo\n- Known failures: /(?>foo)/ => rerun\n",
   });
+  const result = runFailureCommand(
+    [...resetArgv("foo", NOW), "--ledger", box.ledger, "--repo", box.repo],
+    box.env,
+  );
+  assert.equal(result.status, "handled");
+  assert.equal(result.exitCode, 1);
+  assert.ok(result.stdout.includes("unsupported repo Known failures pattern '(?>foo)'"));
+  assert.equal(result.stderr, "");
+  assert.equal(existsSync(box.ledger), false);
+});
+
+await test("a wall time in a DST gap is classified without a reset instant", (t) => {
   for (const when of [
     "2026-03-08 02:30 (America/New_York)",
     "Oct 4 at 2:15am (Australia/Lord_Howe)",
-  ])
-    assertDefers(t, resetArgv(`quota exceeded; resets ${when}`, NOW));
+  ]) {
+    const box = makeBox(t);
+    const result = runFailureCommand(
+      [
+        ...resetArgv(`quota exceeded; resets ${when}`, NOW),
+        "--ledger",
+        box.ledger,
+        "--repo",
+        box.repo,
+      ],
+      box.env,
+    );
+    assert.equal(result.status, "handled");
+    assert.equal(result.exitCode, 0);
+    assert.equal(result.stderr, "");
+    assert.equal(existsSync(box.ledger), false);
+  }
 });
 
 await test("a NaN ledger row defers instead of asking for --role", (t) => {

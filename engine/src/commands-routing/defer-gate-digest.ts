@@ -17,6 +17,16 @@ const REQUEST_KEYS =
     " ",
   );
 
+function byCodePoint(left: string, right: string): number {
+  const a = Array.from(left, (c) => c.codePointAt(0) ?? 0);
+  const b = Array.from(right, (c) => c.codePointAt(0) ?? 0);
+  for (let i = 0; i < Math.min(a.length, b.length); i++) {
+    const difference = (a[i] ?? 0) - (b[i] ?? 0);
+    if (difference !== 0) return difference;
+  }
+  return a.length - b.length;
+}
+
 export function deferStamp(nowFlag: string | undefined, env: RoutingEnv): string {
   if (nowFlag === undefined && env.env.TZ !== process.env.TZ)
     deferNow("the time zone needs Python");
@@ -42,8 +52,7 @@ function sortJson(v: unknown, allowFloats: boolean): string {
     sortJson(allowFloats ? catalogScalar(parent, key, value) : value, allowFloats);
   if (Array.isArray(v)) return `[${v.map((x, i) => scalar(v, String(i), x)).join(",")}]`;
   if (!(v instanceof Map)) deferNow("non-JSON value in digest");
-  const keys = [...v.keys()].map(String).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  if (keys.some((k) => Array.from(k).length !== k.length)) deferNow("astral key in digest");
+  const keys = [...v.keys()].map(String).sort(byCodePoint);
   return `{${keys.map((k) => `${dump(k)}:${scalar(v, k, v.get(k))}`).join(",")}}`;
 }
 
@@ -57,7 +66,8 @@ export function inputDigest(c: DeferCall, assets: YamlMap | null, catalog: Catal
   return requestDigest(req, assets, catalog, false);
 }
 
-/** `_selection_gate_inputs`; `request` holds the fields that are not `None`. */
+/** @public Tests exercise Unicode digest ordering without the host's stricter YAML guard.
+ * `_selection_gate_inputs`; `request` holds the fields that are not `None`. */
 export function requestDigest(
   request: ReadonlyMap<string, unknown>,
   assets: YamlMap | null,

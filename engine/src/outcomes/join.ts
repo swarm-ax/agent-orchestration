@@ -1,8 +1,6 @@
 // The outcome join of orch_outcomes.py (`Evidence`): the implementer attempts a ledger records, each
 // with its completion, reviews and escalations. Select calibration and history read the same join.
-import { isAscii } from "../commands-dispatch/pycompat.ts";
 import { entryRole, parsePme } from "../commands/review/ledger-fields.ts";
-import { deferNow } from "../commands/shared/result.ts";
 import { runKey } from "../commands/shared/run-id.ts";
 import { orphan, runIn, selectionPairs } from "./pairs.ts";
 import type { Entry } from "./pairs.ts";
@@ -54,7 +52,6 @@ export function identityOf(canonical: Canonical, row: Row): Rung {
   }
   const [provider = null, model = null, effort = null] =
     named ?? ["provider", "model", "effort"].map((key) => text(row, key));
-  if (effort !== null && !isAscii(effort)) deferNow("a non-ASCII effort");
   return [provider, canonical(model), effort === null ? null : effort.toLowerCase()];
 }
 

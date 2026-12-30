@@ -4,7 +4,7 @@ import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { assetsPath, loadAssets, type YamlMap } from "../../core/entry.ts";
 import { readRegularFile } from "../../regular-file.ts";
 import * as rev from "../review/entry.ts";
-import { defer, nowIso, stampToNow } from "../review/node-round-helpers.ts";
+import { nowIso, stampToNow } from "../review/node-round-helpers.ts";
 import * as p9a from "./entry-p9a.ts";
 import * as ld from "./entry.ts";
 import * as f from "./forge/entry.ts";
@@ -176,8 +176,8 @@ export const seen = <T extends { readonly map: YamlMap }>(
 // Legacy association holds inspect harness overlays first.
 export function checkGlobalPools(assets: YamlMap): void {
   const providers = assets.get("providers");
-  if (providers === undefined || providers === null) return;
-  if (!Array.isArray(providers)) defer("providers is not a list");
+  // orch_harness._pool_rows exposes aliases only from a list of provider mappings.
+  if (!Array.isArray(providers)) return;
   ld.checkedView(new Map([["providers", providers]]));
 }
 

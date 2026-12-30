@@ -22,7 +22,7 @@ export type { PyJson, PyObject };
 
 const pauseBuf = new Int32Array(new SharedArrayBuffer(4));
 const sleepSec = (s: number): void => void Atomics.wait(pauseBuf, 0, 0, Math.max(0, s * 1000));
-export const isEnoent = (err: unknown): boolean => (err as NodeJS.ErrnoException).code === "ENOENT";
+const isEnoent = (err: unknown): boolean => (err as NodeJS.ErrnoException).code === "ENOENT";
 
 function statPlainIndex(index: string, onError: (msg: string) => never): boolean {
   let info;

@@ -369,3 +369,23 @@ void test("aliases, legacy bindings and the same target still need identity chec
   deferred([canonical, { ...foreign, ref: target }], {});
   deferred([canonical, foreign], { [target]: { ...owner, ref: "PR-7" } });
 });
+
+void test("Python recovers mapped evidence and equivalent reordered replays before locking", (t) => {
+  const fx = fixture(t);
+  for (const rows of [
+    ...[
+      { resolves: null },
+      { resolves: ["old"] },
+      { evidence: [] },
+      { evidence: undefined },
+      { report: "bad report" },
+      { candidate_sha256: fx.row.head },
+    ].map((change) => [{ ...fx.row, ...change }]),
+    [fx.row, Object.fromEntries(Object.entries(fx.row).reverse())],
+  ]) {
+    fx.deferred(rows);
+    const { expected } = fx.python(rows);
+    assert.equal(expected.exitCode, 0, expected.stdout);
+    assert.ok(fs.existsSync(fx.receipt + ".py"));
+  }
+});

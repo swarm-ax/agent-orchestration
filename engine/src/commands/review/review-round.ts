@@ -1,13 +1,4 @@
-// The review-round command: review_round_cmd and _review_round (orch_review_rounds.py) from the
-// checkout's compatibility hold to _finish_recording. The checks before the ledger, the round policy,
-// the row, the retry commands and the error reports are ported; the checkout policy, the target, the
-// reviewed range, git, the identity router, the gate, the recorded turn and the report run through
-// ports. Every deferred rule runs before the turn is recorded, so a defer never follows a written
-// row, and the round's lines wait until the store can no longer defer, right before its first byte:
-// a round that defers prints nothing. A row with unexecuted items holds for its required
-// verification, its action rendered before the write. Cross-PR lineage (TypeScript only) starts the
-// first round in the cap step and certifies a clean round after the append. Not wired into cli.ts:
-// the Python command stays authoritative.
+// Buffer output until the first write. Render verification actions before recording a row.
 import { repoAliases, type Aliases } from "../landing/identity.ts";
 import { truthy, type Row } from "./projection.ts";
 import type { RecordedTurn, RecordInput } from "./record-review.ts";
@@ -127,7 +118,7 @@ const action = (ports: { print: Print }, rc: number, text: string): number => {
 };
 const text = (a: Row, name: string): string => {
   const value = a[name];
-  if (typeof value !== "string") throw new Defer(`--${name} is not a string`);
+  if (typeof value !== "string") throw new TypeError(`--${name} is not a string`);
   return value;
 };
 /** `_opt_str(a, name) or default`: a nonempty string, else undefined. */
@@ -175,7 +166,7 @@ function opening<G>(a: Row, ports: RoundPorts<G>): Round | number {
   } = {};
   const ap = named(a.assets) ?? ports.defaultAssets();
   const assets = (): RoundAssets => {
-    if (seen.assets === undefined) throw new Defer("the assets were not read");
+    if (seen.assets === undefined) throw new Error("the assets were not read");
     return seen.assets;
   };
   const pre = preLedger(a, {
@@ -244,7 +235,7 @@ function recordTurn<G>(
   const { repo, repoDir, assets, aliases, target, path } = round;
   const options = roundPolicy(a, target, repoDir, repo, assets, ports);
   const selfLimit = options.max_self_passes;
-  if (typeof selfLimit !== "number") throw new Defer("max_self_passes is not a number");
+  if (typeof selfLimit !== "number") throw new TypeError("max_self_passes is not a number");
   const ref = ports.checkoutRef(repoDir, text(a, "ref"));
   if (truthy(a.cap) || truthy(a.close_and_redesign)) {
     if (ports.cap === undefined) throw new Defer("the cap step is not wired");

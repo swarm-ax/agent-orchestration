@@ -19,7 +19,7 @@ import { readWorktreeAdvisory, type SummaryInput } from "./worktree-summary.ts";
 
 const now = 1_800_000_000;
 const advice = (count: number) =>
-  `${count} worktrees can be retired; from the repository checkout run orch.py worktrees --retire`;
+  `${count} worktrees can be retired; from the repository checkout run orch worktrees --retire`;
 
 function fixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), "ao-worktree-sources-"));

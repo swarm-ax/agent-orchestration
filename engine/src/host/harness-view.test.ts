@@ -100,6 +100,24 @@ void test("collisions name repeated pool IDs and aliases that reach two pools", 
   ]);
 });
 
+void test("collisions quote unusual provider IDs on one line", () => {
+  for (const [id, expected] of [
+    ["café", '"café"'],
+    ["a'b", '"a\'b"'],
+    ["line\nbreak", '"line\\nbreak"'],
+    ["a\u2028b", '"a\\u2028b"'],
+    ["a\u2029b", '"a\\u2029b"'],
+    ["a\u0085b", '"a\\u0085b"'],
+    ["a\u007fb", '"a\\u007fb"'],
+    ["a\u009bb", '"a\\u009bb"'],
+  ] as const) {
+    const raw: YamlMap = new Map([["providers", [new Map([["id", id]]), new Map([["id", id]])]]]);
+    assert.deepEqual(aliasCollisions(raw), [
+      `assets providers: duplicate canonical provider ID ${expected}`,
+    ]);
+  }
+});
+
 void test("pools that probe one account are noted, through a link too", (t) => {
   const root = mkdtempSync(join(tmpdir(), "harness-view-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

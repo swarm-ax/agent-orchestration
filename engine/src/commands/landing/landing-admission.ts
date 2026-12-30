@@ -23,14 +23,10 @@ const ordinary = new Set([
 
 function exempt(row: Row): boolean {
   const findings = row["findings"];
-  if (findings !== undefined && findings !== null && !Array.isArray(findings))
-    return defer("landing findings format");
-  // Python blocks only on `blocking is True`; other truthy values are not modelled.
-  const flag = row["blocking"] ?? false;
-  if (typeof flag !== "boolean") return defer("landing blocking format");
+  // orch_identity_scope_io._is_blocking_row uses identity, not Python truthiness.
   return (
     row["event"] === "implementation" &&
-    !given(row, "blocking") &&
+    row["blocking"] !== true &&
     !given(row, "disputed_authorship") &&
     !given(row, "author_conflict") &&
     !blocking.has((optStr(row, "result") ?? "").toLowerCase()) &&

@@ -170,5 +170,15 @@ export function planBatch(
   }
   const overCap = [...byNumber.keys()].filter((n) => !tried.has(n) && !skipped.has(n));
   const stillWaiting = waiting.filter((item) => !skipped.has(item.number));
-  return { baseSha, tipSha, entries, conflicts, overCap, waiting: stillWaiting, ejected };
+  const mergeTipSha = tipSha;
+  return {
+    baseSha,
+    tipSha,
+    mergeTipSha,
+    entries,
+    conflicts,
+    overCap,
+    waiting: stillWaiting,
+    ejected,
+  };
 }

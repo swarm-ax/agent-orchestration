@@ -1,0 +1,104 @@
+import { strict as assert } from "node:assert";
+import { test } from "node:test";
+
+import { attributeFailure, planAttributedBisect, type PullFiles } from "./attribution.ts";
+import { extractFailurePaths, type FailurePaths } from "./failure-paths.ts";
+
+const evidence = (path: string): FailurePaths => ({
+  primary: [path],
+  secondary: [],
+  ambiguous: false,
+});
+const pulls = (n: number): PullFiles[] =>
+  Array.from({ length: n }, (_, i) => ({ number: i + 1, files: new Set([`file${i + 1}`]) }));
+
+void test("replay 52653722642: #3037 is isolated from nine PRs", () => {
+  const file = "engine/src/commands-routing/defer-write-checks.ts";
+  const batch = [3020, 3087, 3059, 3037, 3043, 3052, 3064, 3062, 3040].map((number) => ({
+    number,
+    files: new Set(number === 3037 ? [file] : [`other/${number}`]),
+  }));
+  const paths = extractFailurePaths(
+    [{ path: "src/commands-routing/defer-write-checks.ts", annotation_level: "failure" }],
+    new Set([file]),
+  );
+  const plan = planAttributedBisect(paths, batch, 0);
+  assert.equal(plan.reason, null);
+  assert.deepEqual(
+    plan.right.map((pull) => pull.number),
+    [3037],
+  );
+  assert.equal(plan.left.length, 8);
+});
+
+void test("missing, overlapping, ambiguous, and all-suspect evidence falls back", () => {
+  assert.equal(attributeFailure(evidence("missing"), pulls(3)).reason, "no-match");
+  assert.equal(
+    attributeFailure({ ...evidence("file1"), ambiguous: true }, pulls(3)).reason,
+    "ambiguous",
+  );
+  assert.equal(
+    attributeFailure(evidence("same"), [
+      { number: 1, files: new Set(["same"]) },
+      { number: 2, files: new Set(["same"]) },
+    ]).reason,
+    "ambiguous",
+  );
+  assert.equal(
+    attributeFailure({ primary: ["file1", "file2"], secondary: [], ambiguous: false }, pulls(2))
+      .reason,
+    "all-suspect",
+  );
+});
+
+void test("descendant closure follows chains regardless of batch order", () => {
+  const batch = [
+    { number: 3, files: new Set(["file3"]), parentNumbers: [2] },
+    { number: 1, files: new Set(["file1"]) },
+    { number: 4, files: new Set(["file4"]) },
+    { number: 2, files: new Set(["file2"]), parentNumbers: [1] },
+  ];
+  const plan = planAttributedBisect(evidence("file1"), batch, 0);
+  assert.equal(plan.reason, null);
+  assert.deepEqual(
+    plan.right.map((pull) => pull.number),
+    [3, 1, 2],
+  );
+  assert.deepEqual(
+    plan.left.map((pull) => pull.number),
+    [4],
+  );
+  assert.equal(
+    planAttributedBisect(
+      evidence("file1"),
+      batch.filter((pull) => pull.number !== 4),
+      0,
+    ).reason,
+    "all-suspect",
+  );
+});
+
+void test("every accepted split preserves the termination bound at every depth", () => {
+  for (let depth = 0; depth <= 5; depth++) {
+    for (let size = 2; size <= 32; size++) {
+      for (let suspectCount = 1; suspectCount < size; suspectCount++) {
+        const batch = pulls(size);
+        const paths = {
+          primary: batch.slice(0, suspectCount).map((p) => `file${p.number}`),
+          secondary: [],
+          ambiguous: false,
+        };
+        const plan = planAttributedBisect(paths, batch, depth);
+        const fits = depth < 5 && Math.max(suspectCount, size - suspectCount) <= 2 ** (4 - depth);
+        assert.equal(
+          plan.reason,
+          fits ? null : "depth-bound",
+          `depth=${depth} size=${size} suspects=${suspectCount}`,
+        );
+        if (fits) assert.equal((plan.left?.length ?? 0) + (plan.right?.length ?? 0), size);
+      }
+    }
+  }
+  assert.equal(planAttributedBisect(evidence("file1"), pulls(10), 1).reason, "depth-bound");
+  assert.throws(() => planAttributedBisect(evidence("file1"), pulls(2), -1), RangeError);
+});

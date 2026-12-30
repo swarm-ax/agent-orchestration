@@ -3,7 +3,7 @@ import { pyRepr } from "../../core/policy-text.ts";
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { trimNoBom as pyStrip } from "../../plan-catalog/queries.ts";
-import { deferNow } from "../shared/result.ts";
+import { finish, handled } from "../shared/result.ts";
 import { failureRegex, parseResetZoned, type KnownEntry } from "./failure-config.ts";
 import { InvalidFailureRegex } from "./failure-regex.ts";
 
@@ -103,9 +103,8 @@ export function parseKnown(items: readonly string[]): KnownEntry[] {
     try {
       return { pattern: failureRegex(rx, "i"), regexText: rx, action };
     } catch (error) {
-      if (error instanceof InvalidFailureRegex)
-        throw new Error(`--known regex ${pyRepr(rx)}: ${error.message}`);
-      return deferNow(`--known regex needs Python: ${rx}`);
+      const reason = error instanceof Error ? error.message : "unsupported expression";
+      throw new Error(`--known regex ${pyRepr(rx)}: ${reason}`);
     }
   });
 }
@@ -208,7 +207,12 @@ export function compileRefusalPatterns(
             out.push(failureRegex(p, freeText ? "i" : "", !freeText));
           } catch (error) {
             if (!(error instanceof InvalidFailureRegex))
-              deferNow(`refusal pattern needs Python: ${p}`);
+              finish(
+                handled(1, [
+                  `error: unsupported refusal pattern ${pyRepr(p)}`,
+                  "action: replace the refusal pattern with a supported expression and rerun failure",
+                ]),
+              );
           }
     }
   }

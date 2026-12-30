@@ -6,11 +6,11 @@ import { parseKeyedArgs, type KeyedArgs } from "./commands/rpc-key-args.ts";
 import { assetsPath } from "./core/assets.ts";
 import { durability, physical } from "./idempotency-durable.ts";
 import { encode, fileFlock, type Completion, type Revalidate } from "./idempotency-store.ts";
-import { pythonRegex } from "./parity/regex.ts";
+import { askNewKey, invalidKeyMessage, validKey, validRetention } from "./rpc-key-validation.ts";
 import { dispatchSliceC } from "./slice-router/entry.ts";
 import { recordedOutputs, resetWrite, writeGuard, writeTarget } from "./slice-router/wrote.ts";
 
-export { encode };
+export { askNewKey, encode, validKey };
 
 type Caller = { cwd: string; env: NodeJS.ProcessEnv };
 type Dispatched =
@@ -26,19 +26,6 @@ export type KeyedGate = {
   admit?: (() => boolean) | undefined;
 };
 export const keyedCommands: ReadonlySet<string> = new Set(["log", "item"]);
-export const validKey = pythonRegex(String.raw`^[A-Za-z0-9._:-]{1,128}\Z`);
-const retention = pythonRegex(String.raw`^[1-9][0-9]{0,5}\Z`);
-const hint = "use a new --idempotency-key after addressing this result";
-/** `_capture`: a recorded refusal asks for a new key once. */
-export function askNewKey(stdout: string): string {
-  const lines = stdout.replaceAll(pythonRegex(String.raw`\n+\Z`, "g"), "").split("\n");
-  const last = lines.at(-1) ?? "";
-  const text =
-    last.startsWith("action: ") || last.includes("; action: ")
-      ? lines.join("\n") + "; "
-      : stdout + "action: ";
-  return text + hint + "\n";
-}
 function capture(
   command: string,
   parsed: KeyedArgs,
@@ -131,8 +118,7 @@ export function keyedMutation(
     if (!validKey.test(key))
       return {
         code: -32000,
-        message:
-          "pass a 1\u2013128 character --idempotency-key using letters, digits, '.', '_', ':' or '-'",
+        message: invalidKeyMessage,
       };
 
     const raw = assetsPath(caller.env, home);
@@ -160,7 +146,7 @@ export function keyedMutation(
       .digest("hex");
     const days = caller.env.AO_IDEMPOTENCY_RETENTION_DAYS ?? "7";
     const env = { ...caller.env, AGENT_ORCHESTRATION_ASSETS: assets };
-    if (!retention.test(days))
+    if (!validRetention.test(days))
       return {
         code: -32000,
         message: "set AO_IDEMPOTENCY_RETENTION_DAYS to a positive whole number of days and retry",

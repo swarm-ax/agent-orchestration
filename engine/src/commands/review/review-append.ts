@@ -135,9 +135,8 @@ const deferral = (error: unknown): Defer =>
   error instanceof Defer ? error : new Defer("the store defers the review row", { cause: error });
 const missing = (error: unknown) => (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
 
-/** The rotation's own deferral under the writers' lock, decided before that lock's file exists:
- *  only Python rotates a ledger beside a rollup. `ledgerPath` already deferred on a path that is not
- *  a regular file. */
+/** Before taking the writers' lock, review append delegates rotation beside a rollup to Python.
+ *  `ledgerPath` already checked that the ledger path can be used as a regular file. */
 function unlocked(real: string, rotateAt: number): void {
   const size = lstatSync(real, { throwIfNoEntry: false })?.size ?? 0;
   if (rotateAt > 0 && size >= rotateAt && rolledUp(real))

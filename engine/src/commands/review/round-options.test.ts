@@ -57,3 +57,25 @@ void test("post_cap_fix_review precedence: policy overrides assets preference, d
     }
   }
 });
+
+void test("review counts distinguish integers from decimals and quoted digits", () => {
+  for (const [spelling, rounds, passes] of [
+    ["007", 7, 7],
+    ["５", 5, 5],
+    ["'５'", 3, 2],
+    ["4.0", 3, 2],
+    ["4 # was 4.0", 4, 4],
+  ] as const) {
+    const assets = roundAssets(
+      `preferences:\n  review:\n    max_rounds: ${spelling}\n    max_self_passes: ${spelling}\n`,
+    );
+    const options = reviewOptions(assets, {});
+    assert.equal(options.max_rounds, rounds);
+    assert.equal(options.max_self_passes, passes);
+  }
+});
+
+void test("max_self_passes reads negative integer zero as Python zero", () => {
+  const assets = roundAssets("preferences:\n  review:\n    max_self_passes: -0\n");
+  assert.ok(Object.is(reviewOptions(assets, {}).max_self_passes, 0));
+});

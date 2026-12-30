@@ -1,4 +1,5 @@
-import type { YamlMap } from "../../core/yaml.ts";
+import { pyRepr } from "../../core/entry.ts";
+import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { truthy } from "../../reviewer-selection/catalog.ts";
 import { shown } from "../../supervision/text.ts";
 import { deferNow } from "../shared/result.ts";
@@ -24,8 +25,6 @@ type Plan = Parameters<typeof findPlanOwner>[0];
 
 export function pauseItem(plan: Plan, selector: string, home: string): string {
   const layout = pauseLayout(plan);
-  // Older compact tables need Python to interpret the item scope.
-  if (layout !== undefined && !layout.columns.has("ref")) deferNow("flag needs argparse");
   const match = layout === undefined ? "missing" : findMatch(layout, selector, undefined);
   if (match === "ambiguous") return match;
   if (match === "missing") return missingItem(selector, plan.path, home, match);
@@ -35,11 +34,22 @@ export function pauseItem(plan: Plan, selector: string, home: string): string {
 const CANCEL =
   "cancel the listed active children and due wakeups through their harness or scheduler adapter; confirm they stopped (references/harnesses.md)";
 
-function followupField(entry: YamlMap, field: string): string {
-  const value = entry.get(field);
-  if (typeof value === "string") return value;
-  if (field === "kind" || truthy(value)) deferNow(`followup ${field} needs Python`);
-  return "";
+// Python applies len/slicing to ref and thread *before* interpolation. Numeric
+// YAML also loses the distinction between 5 and 5.0 in the native reader.
+function followupText(value: YamlValue | undefined, field: string, nested = false): string {
+  if (typeof value === "string") return nested ? pyRepr(value) : value;
+  const repr = nested || field === "kind";
+  if (!repr && !truthy(value)) return "";
+  if (Array.isArray(value) && (repr || value.length <= 100))
+    return "[" + value.map((v) => followupText(v, field, true)).join(", ") + "]";
+  if (value instanceof Map && (repr || value.size <= 100)) {
+    const pairs: string[] = [];
+    value.forEach((v, k) => pairs.push(pyRepr(k) + ": " + followupText(v, field, true)));
+    return "{" + pairs.join(", ") + "}";
+  }
+  if (repr && typeof value === "boolean") return value ? "True" : "False";
+  if (repr && value === null) return "None";
+  return deferNow(`followup ${field} needs Python`);
 }
 
 function collectChildren(
@@ -125,13 +135,26 @@ function followupTargets(
 ): string[] {
   const targets: string[] = [];
   for (const entry of due) {
-    const text = followupField(entry, "ref");
-    const id = followupField(entry, "thread");
-    if (matchingPauseScope(plan, layout, only, text, id, () => snapshot) === undefined) continue;
-    const kind = entry.has("kind") ? followupField(entry, "kind") : "review";
+    const ref = entry.get("ref");
+    const thread = entry.get("thread");
+    // Only strings can match plan labels or thread IDs. Display the original values.
+    if (
+      matchingPauseScope(
+        plan,
+        layout,
+        only,
+        typeof ref === "string" ? ref : "",
+        typeof thread === "string" ? thread : "",
+        () => snapshot,
+      ) === undefined
+    )
+      continue;
+    const text = followupText(ref, "ref");
+    const id = followupText(thread, "thread");
+    const kind = entry.has("kind") ? followupText(entry.get("kind"), "kind") : "review";
     targets.push(
-      `followup due: [${kind}] ${shown(text, 100)}` +
-        (id === "" ? "" : ` (thread ${shown(id, 100)})`),
+      `followup due: [${kind}] ${typeof ref === "string" ? shown(text, 100) : text}` +
+        (id === "" ? "" : ` (thread ${typeof thread === "string" ? shown(id, 100) : id})`),
     );
   }
   return targets;

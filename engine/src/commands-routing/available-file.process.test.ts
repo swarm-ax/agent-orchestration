@@ -1,5 +1,13 @@
 // Differential parity of `--available @file` in select, defer, and escalate against orch.py.
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import { offeredPairs } from "./inputs.ts";
 import { assets, compare, plain, pool, type Case } from "./select-sandbox.process.test.ts";
+import { guarded, handled, type RoutingEnv } from "./types.ts";
 
 const capsJson = JSON.stringify({
   providers: [
@@ -33,6 +41,14 @@ const pairsText = [
 ].join("\n");
 
 const ranked: Case[] = [
+  {
+    name: "invalid UTF-8 matches the unreadable file refusal",
+    args: ["--available", "@invalid.json", "--complexity", "standard", "--risk", "low"],
+    assets: null,
+    files: { "invalid.json": Buffer.from([0xff]) as unknown as string },
+    python: "is not readable",
+  },
+
   {
     name: "UTF-8 capability labels and descriptions match Python",
     args: ["--available", "@unicode.json", "--complexity", "standard", "--risk", "low"],
@@ -195,14 +211,6 @@ const deferred: Case[] = [
     python: "capabilities JSON lists no provider",
   },
   {
-    name: "invalid UTF-8 defers before output",
-    args: ["--available", "@invalid.json", "--complexity", "standard", "--risk", "low"],
-    assets: null,
-    files: { "invalid.json": Buffer.from([0xff]) as unknown as string },
-    reason: "discovery file is not valid UTF-8",
-    python: "is not readable",
-  },
-  {
     name: "select @file with non-ASCII content defers",
     args: ["--available", "@nonascii.txt", "--complexity", "standard", "--risk", "low"],
     assets: null,
@@ -326,3 +334,31 @@ const deferred: Case[] = [
 ];
 
 await compare(ranked, deferred);
+
+void test("unsafe discovery files refuse before creating state", () => {
+  const root = mkdtempSync(join(tmpdir(), "unsafe-offers-"));
+  try {
+    const home = join(root, "home");
+    mkdirSync(home);
+    const env: RoutingEnv = {
+      cwd: root,
+      assetsPath: join(home, "assets.yaml"),
+      repoRoot: root,
+      env: {},
+    };
+    writeFileSync(join(root, "large"), Buffer.alloc(1024 * 1024 + 1));
+    for (const path of ["large", "/dev/null"]) {
+      const before = readdirSync(home);
+      const result = guarded(() => {
+        offeredPairs(`@${path}`, env, "defer");
+        return handled(0, []);
+      });
+      assert.equal(result.kind, "handled");
+      assert.equal(result.exitCode, 1);
+      assert.ok(result.stdout.includes("action: provide a readable regular --available file"));
+      assert.deepEqual(readdirSync(home), before);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -5,8 +5,8 @@
     "repo": "example/parser"
   },
   "passages": [
-    ["SKILL.md", "Use [captured discovery]", "73c1af6624fd2745104920b1e691a93f5f0ac6e021c70253b7495262398cfbd5"],
-    ["references/harnesses.md", "Use complete `provider:model` pairs only when", "a6dae32c13b476099ca39ae80b68572b91bca8b9ab00e68a78998aa380212afd"]
+    ["SKILL.md", "Use [captured discovery]", "0a84e5dec91ed3d1e005ace4f9ba14b9a5cfd6cda0131b2cc9cb9f51288ec3a0"],
+    ["references/harnesses.md", "if it has no file, pass its complete discovered `provider:model` pairs", "948b37923bd7618beba0faa8734c3fea35edf488476929e18afbbcf8fe3bba16"]
   ],
   "replay": [
     {"call": {"action": "discover"}, "response": {"available": ["pool-a:engine-a"]}},

@@ -11,7 +11,7 @@ import {
   launchFlag as flagOf,
   parseLaunchArgs,
 } from "./launch-argv.ts";
-import { missingSpecFile, printBrief } from "./launch-brief.ts";
+import { missingSpecFile } from "./launch-brief.ts";
 import { dispatchLaunch } from "./launch-dispatch.ts";
 import { plainPath, shellQuote } from "./pycompat.ts";
 import {
@@ -110,9 +110,7 @@ function runSpecLaunch(
   }
   // `--available` is checked against assets.yaml before the spec is read.
   if (printing && flags.has("--conversation-language")) deferNow("brief language needs Python");
-  if (printing && !flags.has("--available")) {
-    return printBrief(spec, flagOf(flags, "--harness"), env);
-  }
+  if (printing && flags.has("--available")) deferNow("brief discovery needs Python");
   if (
     missingOptions.some((flag) => flags.has(flag)) &&
     used.length === 0 &&
@@ -124,9 +122,6 @@ function runSpecLaunch(
       `error: 1 problem(s); action: fix ${spec} and rerun launch`,
     ]);
   }
-  if (used.some((flag) => flag !== "--out" && flag !== "--codex-profile") || printing) {
-    return deferNow("a launch resolves models and writes state");
-  }
   return dispatchLaunch(
     spec,
     skillFile("catalog.yaml"),
@@ -137,6 +132,10 @@ function runSpecLaunch(
       paths,
       out: flagOf(flags, "--out"),
       profile: flagOf(flags, "--codex-profile"),
+      resume: flagOf(flags, "--resume"),
+      runResume: flagOf(flags, "--run-resume"),
+      runId: flagOf(flags, "--run-id"),
+      printBrief: printing,
       language: flagOf(flags, "--conversation-language"),
       phase: flagOf(flags, "--phase"),
       ref: flagOf(flags, "--ref"),

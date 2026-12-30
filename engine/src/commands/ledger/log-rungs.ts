@@ -1,0 +1,114 @@
+// `--requested`, `--effective` and `--surface-rule`: the rungs a `log` attempt records, what a
+// mismatch between them says, and the surface a rule decides.
+import { resolve } from "node:path";
+
+import { text, type Flags } from "../../commands-ledger/argv.ts";
+import { refuse } from "../../commands-ledger/types.ts";
+import { pythonRegex } from "../../parity/regex.ts";
+import { loadCatalog, norm, resolver } from "../../reviewer-selection/entry.ts";
+import { skillFile } from "../../skill-dir.ts";
+import { parsePme } from "../review/ledger-fields.ts";
+import { deferNow, handled, type CommandResult } from "../shared/result.ts";
+import { stampOf, type LedgerMutationEnv } from "./common.ts";
+
+const PRINTABLE = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
+
+/** `_canon_pme`: the rung with the catalog's model id, or the spelling where it names a route. */
+function canonical(value: string, env: LedgerMutationEnv, unknown: boolean): string | undefined {
+  // Python loads the catalogs before it reads the rung.
+  const assets = resolve(env.cwd, env.assetsPath);
+  const resolved = resolver(loadCatalog(skillFile("catalog.yaml"), assets));
+  const parsed = parsePme(value, unknown);
+  if (parsed === undefined) return undefined;
+  const [provider, spelled, effort] = parsed;
+  const [model] = resolved(spelled, false, true);
+  const routed = spelled.includes("/") || spelled.includes(":");
+  let name = routed || resolved(spelled, true, true)[0] !== undefined ? spelled : norm(spelled);
+  if (model !== undefined) {
+    const id = model.get("id");
+    if (typeof id !== "string") return deferNow("a model has no string id");
+    const aliases = model.get("aliases");
+    const lower = spelled.toLowerCase();
+    const declared =
+      Array.isArray(aliases) &&
+      aliases.some((alias) => typeof alias === "string" && alias.toLowerCase() === lower);
+    name = routed && declared && lower !== id.toLowerCase() ? spelled : id;
+  }
+  // The row and the warning would need Python's escapes and output encoding.
+  if (!PRINTABLE.test(name)) deferNow("a catalog model id that is not ASCII");
+  return `${provider}:${name}@${effort}`;
+}
+
+export type Rungs = {
+  requested: string | undefined;
+  effective: string | undefined;
+  mismatch: boolean;
+  warning: string | undefined;
+  refusal: CommandResult | undefined;
+};
+
+/** One rung flag, canonical; a value Python cannot read is refused with its flag. */
+function rungOf(
+  flags: Flags,
+  env: LedgerMutationEnv,
+  flag: "--requested" | "--effective",
+  unknown: boolean,
+): { value?: string; refusal?: CommandResult } {
+  const given = text(flags, flag);
+  if (given === "") return {};
+  const value = canonical(given, env, unknown);
+  if (value !== undefined) return { value };
+  const expected = "provider:model@effort or provider/model @ effort";
+  const invalid = `error: invalid ${flag}: ${given} (expected ${expected})`;
+  return {
+    refusal: handled(1, [invalid, `action: rerun log with ${flag} provider:model@effort`]),
+  };
+}
+
+const model = (rung: string): string => rung.slice(0, rung.lastIndexOf("@"));
+
+/**
+ * `--requested` and `--effective` as `_log_attempt_rungs` stores them. `inherited` is the select's
+ * effective rung, which an orchestrator's complete copies when it names none.
+ */
+export function rungsOf(
+  flags: Flags,
+  env: LedgerMutationEnv,
+  role: string,
+  inherited: string,
+): Rungs {
+  const asked = rungOf(flags, env, "--requested", false);
+  const seen =
+    asked.refusal === undefined ? rungOf(flags, env, "--effective", role === "orchestrator") : {};
+  const requested = asked.value;
+  const effective = seen.value ?? (inherited === "" ? undefined : inherited);
+  const mismatch =
+    requested !== undefined &&
+    effective !== undefined &&
+    effective !== requested &&
+    (!effective.endsWith("@unknown") || model(effective) !== model(requested));
+  const warning = mismatch
+    ? `warning: effective ${effective} differs from requested ${requested}; check the thread settings`
+    : undefined;
+  return { requested, effective, mismatch, warning, refusal: asked.refusal ?? seen.refusal };
+}
+
+/** `orch_gate_policy.CONVERSATION_RULES`; every other rule decides `subagent`. */
+const CONVERSATION = ["owner-steers", "other-repo", "stacked", "phases", "children", "hours"];
+export const SURFACE_RULES: readonly string[] = [...CONVERSATION, "bounded-work", "harness"];
+
+/** The flags with the surface `--surface-rule` decides: a select's, never against `--surface`. */
+export function applySurfaceRule(flags: Flags, env: LedgerMutationEnv, event: string): Flags {
+  const rule = text(flags, "--surface-rule");
+  if (rule === "") return flags;
+  const surface = CONVERSATION.includes(rule) ? "conversation" : "subagent";
+  const given = text(flags, "--surface");
+  if (event !== "select" || (given !== "" && given !== surface)) {
+    // Python checks the tier first; only these two it always accepts.
+    if (!["", "default", "ultrafast"].includes(text(flags, "--service-tier")))
+      deferNow("service tier needs Python");
+    stampOf(flags, env);
+    refuse("use --surface-rule with a matching --surface on log --event select");
+  }
+  return new Map(flags).set("--surface", surface);
+}

@@ -178,6 +178,14 @@ for (const [name, ref, source, rows, code, message] of [
   ["includes the plan's cap decision without a base", plan, "live", "cap", 3, "review-round --cap"],
   ["rejects an empty label", "", "live", "plan", 3, "pass a local plan label"],
   ["rejects a forge label", target, "live", "plan", 3, "pass a local plan label"],
+  [
+    "rejects Unicode labels with a state file",
+    "tâche",
+    "file",
+    "plan",
+    3,
+    "pass a local plan label",
+  ],
   ["rejects a forge state file", plan, "file", "plan", 3, "pass a local plan label"],
 ] as const) {
   void test(`land-check --plan-ref ${name}`, (t) => {

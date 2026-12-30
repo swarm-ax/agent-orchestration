@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import re
 import sys
 import unittest
 from unittest.mock import patch
@@ -21,6 +22,21 @@ def errors_of(root):
     return [e for e in repo.run_checks(root).errors if e.startswith("cli")]
 
 
+LAUNCHER = os.path.join(REPO_ROOT, "skills/agent-orchestration/scripts/orch-launcher.sh")
+
+
+def engine_only_commands():
+    """The launcher's ENGINE_ONLY list: commands never handed to Python."""
+    (value,) = re.findall(r"^ENGINE_ONLY='([^']*)'$", read(REPO_ROOT, LAUNCHER), re.M)
+    return set(value.split())
+
+
+def without_engine_flags(spec, live, engine_only):
+    """`spec` minus the flags only the engine has, so anything else still differs from `live`."""
+    return {**spec, "orch": {sub: [f for f in flags if sub not in engine_only or sub not in live["orch"] or f in live["orch"][sub]]
+                             for sub, flags in spec["orch"].items()}}
+
+
 @unittest.skipUnless(os.path.isfile(os.path.join(REPO_ROOT, repo.ORCH_ENTRY)), "orch.py is gone: the spec is the only source")
 class TestMatchesTheParser(unittest.TestCase):
     def test_the_frozen_spec_equals_the_live_parser(self):
@@ -30,11 +46,34 @@ class TestMatchesTheParser(unittest.TestCase):
         spec.loader.exec_module(module)
         choices = next(a for a in module.build_parser()._actions if a.dest == "cmd").choices
         live = {"orch": {sub: sorted(set(p._option_string_actions) - {"-h", "--help"}) for sub, p in sorted(choices.items())}}
+        engine_only = engine_only_commands()
         if os.environ.get("CLI_SPEC_UPDATE") == "1":
+            frozen = json.loads(read(REPO_ROOT, path))["orch"]
+            updated = {sub: sorted(set(flags) | set(frozen.get(sub, ()) if sub in engine_only else ()))
+                       for sub, flags in live["orch"].items()}
             with open(path, "w", encoding="utf-8") as fh:
-                fh.write(json.dumps(live, indent=2) + "\n")
+                fh.write(json.dumps({"orch": updated}, indent=2) + "\n")
         with open(path, encoding="utf-8") as fh:
-            self.assertEqual(json.load(fh), live, "regenerate with: CLI_SPEC_UPDATE=1 python3 -m unittest tests.test_repo_cli_spec; pnpm --dir engine run format")
+            self.assertEqual(without_engine_flags(json.load(fh), live, engine_only), live, "regenerate with: CLI_SPEC_UPDATE=1 python3 -m unittest tests.test_repo_cli_spec; pnpm --dir engine run format")
+
+
+class TestEngineOnlyFlags(unittest.TestCase):
+    live = {"orch": {"only": ["--repo"], "shared": ["--repo"]}}
+
+    def matches(self, only=("--repo",), shared=("--repo",)):
+        spec = {"orch": {"only": list(only), "shared": list(shared)}}
+        return without_engine_flags(spec, self.live, {"only"}) == self.live
+
+    def test_an_engine_only_command_may_add_a_flag(self):
+        self.assertTrue(self.matches(only=["--path", "--repo"]))
+
+    def test_an_engine_only_command_keeps_every_python_flag_unchanged(self):
+        self.assertFalse(self.matches(only=["--path"]))
+        self.assertFalse(self.matches(only=["--path", "--repo DIR"]))
+        self.assertFalse(self.matches(only=[{"flag": "--repo", "required": True}]))
+
+    def test_any_other_command_may_not_add_a_flag(self):
+        self.assertFalse(self.matches(shared=["--path", "--repo"]))
 
 
 class TestReadsTheSpec(unittest.TestCase):

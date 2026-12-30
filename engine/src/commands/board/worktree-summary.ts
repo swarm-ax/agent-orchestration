@@ -35,7 +35,7 @@ const GIT_SECONDS = 2;
 const DEFAULT_MIN_IDLE_HOURS = 24;
 const DEFAULT_ADVISE_OVER = 20;
 const REFRESH_SUMMARY =
-  "refresh worktree eligibility from the repository checkout with orch.py worktrees";
+  "refresh worktree eligibility from the repository checkout with orch worktrees";
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
@@ -261,7 +261,7 @@ function summaryAdvice(
   if (at === undefined) return undefined;
   const advice =
     count > DEFAULT_ADVISE_OVER
-      ? `${count} worktrees can be retired; from the repository checkout run orch.py worktrees --retire`
+      ? `${count} worktrees can be retired; from the repository checkout run orch worktrees --retire`
       : undefined;
   return { at, advice };
 }

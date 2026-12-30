@@ -113,7 +113,31 @@ const delegating = (status: string): void => {
 
 const answered: ReadonlyArray<readonly [string, () => void]> = [
   ["the fixture", () => {}],
+  ["snapshot metadata", () => edit(snapshot, '"repo":', '"metadata": {"source": "test"}, "repo":')],
+  [
+    "an unrelated implementer review",
+    () =>
+      appendFileSync(
+        ledger,
+        `{"event":"review-round","repo":"elsewhere","ref":"item-7","implementer":"model","finding_classes":{"correctness":1}}\n`,
+      ),
+  ],
+  [
+    "an implementer review without finding classes",
+    () =>
+      appendFileSync(
+        ledger,
+        `{"event":"review-round","repo":"orchard","ref":"item-7","result":"findings","implementer":"model"}\n`,
+      ),
+  ],
   ["a plan with no hold", unpaused],
+  [
+    "a ready item with dotted ID",
+    () => {
+      unpaused();
+      edit(plan, "item-7", "item.7");
+    },
+  ],
   [
     "a waiting worker",
     () =>
@@ -299,7 +323,7 @@ const deferred: ReadonlyArray<readonly [string, string[], () => void]> = [
     () =>
       appendFileSync(
         ledger,
-        `{"ts":"${now}","event":"review-round","repo":"orchard","ref":"item-7","result":"findings","implementer":"openai:gpt-5@medium"}\n`,
+        `{"ts":"${now}","event":"review-round","repo":"orchard","ref":"item-7","result":"findings","implementer":"openai:gpt-5@medium","finding_classes":{"correctness":1}}\n`,
       ),
   ],
   ["a malformed snapshot", [], () => writeFileSync(snapshot, "{")],

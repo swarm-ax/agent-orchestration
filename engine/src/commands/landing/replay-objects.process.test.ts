@@ -61,3 +61,26 @@ for (const mode of ["nonGit", "otherRepo", "alternate"]) {
     for (const path of directories) assert.ok(!existsSync(path));
   });
 }
+
+void test("a failed or ambiguous object lookup stops replay before a Git write", () => {
+  for (const path of [null, "relative\n", "/truncated", "/a\n/b\n", "/bad\0path\n", "/bad�\n"]) {
+    const replay = replayObjects((request) => {
+      assert.equal(request.args[0], "rev-parse");
+      if (path === null) return { kind: "timeout" };
+      return { kind: "exit", status: 0, stdout: Buffer.from(path), stderr: Buffer.alloc(0) };
+    });
+    try {
+      const result = replay.exec({
+        file: "git",
+        args: ["merge-tree", "--write-tree", "a", "b"],
+        env: {},
+        cwd: "/",
+        input: new Uint8Array(),
+        timeoutMs: 1000,
+      });
+      assert.equal(result.kind, "error");
+    } finally {
+      replay.close();
+    }
+  }
+});

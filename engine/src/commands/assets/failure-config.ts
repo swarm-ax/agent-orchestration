@@ -1,9 +1,10 @@
+import { pyRepr } from "../../core/policy-text.ts";
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { trimNoBom as pyStrip } from "../../plan-catalog/queries.ts";
 import { ledgerLines } from "../ledger/reader.ts";
 import { parseJson } from "../selection/io.ts";
-import { deferNow } from "../shared/result.ts";
+import { finish, handled } from "../shared/result.ts";
 import { ledgerRefKey } from "./failure-ledger.ts";
 import { failureRegex, InvalidFailureRegex } from "./failure-regex.ts";
 import { isValidZone, parseResetZoned, type ResetStamp } from "./failure-reset.ts";
@@ -111,7 +112,12 @@ function parseKnownItem(item: string, rerun: string): KnownEntry | "free" | "err
     return { pattern: failureRegex(rx, "i"), regexText: rx, action: cmd };
   } catch (error) {
     if (error instanceof InvalidFailureRegex) return "err";
-    return deferNow("repo Known failures regex needs Python");
+    return finish(
+      handled(1, [
+        `error: unsupported repo Known failures pattern ${pyRepr(rx)}`,
+        "action: replace the pattern with a supported expression and rerun failure",
+      ]),
+    );
   }
 }
 

@@ -1,11 +1,11 @@
 import { dirname } from "node:path";
 
 import { runPause, runResume } from "../../commands-plans/entry.ts";
-import { isPrintable, pyStrip } from "../../commands-plans/types.ts";
+import { pyStrip } from "../../commands-plans/types.ts";
 import { pyRepr } from "../../core/entry.ts";
-import { pythonRegex } from "../../parity/regex.ts";
-import { parseFlagsWith, type Rules, type Spec } from "../shared/argv.ts";
-import { deferNow, guarded, handled, type CommandResult } from "../shared/result.ts";
+import { pyPrintable } from "../../host/text.ts";
+import { guarded, handled, type CommandResult } from "../shared/result.ts";
+import { holdArgs, quoted } from "./hold-args.ts";
 import {
   formatScopeList,
   pauseHost,
@@ -27,26 +27,7 @@ import {
 } from "./records.ts";
 
 const PLAN_LINE_MAX = 350;
-const SAFE = pythonRegex(String.raw`^[\x01-\x7f]*\Z`);
-export const RULES: Rules = {
-  token: (token) => {
-    if (!SAFE.test(token)) deferNow("non-ASCII or NUL argument");
-  },
-  value: (value) => SAFE.test(value),
-};
-const SHELL_SAFE = pythonRegex(String.raw`^[A-Za-z0-9_@%+=:,./-]+\Z`);
-
-const spec = (command: string, names: string[]): Spec => ({
-  command,
-  valued: Object.fromEntries(names.map((name) => [name, null])),
-  switches: [],
-  required: [],
-  lastWins: names,
-});
-
-/** `shlex.quote`, for the `--plans-dir` value the oracle echoes. */
-export const quoted = (text: string): string =>
-  SHELL_SAFE.test(text) ? text : `'${text.replaceAll("'", `'"'"'`)}'`;
+export { quoted } from "./hold-args.ts";
 
 const same = (left: Records, right: Records): boolean =>
   left.size === right.size && [...left].every(([key, value]) => right.get(key) === value);
@@ -89,7 +70,7 @@ function requestedKey(
   }
   if (ref !== undefined) {
     const trimmed = pyStrip(ref);
-    if (trimmed === "" || !isPrintable(ref))
+    if (trimmed === "" || !pyPrintable(ref))
       return { error: `invalid ref ${pyRepr(ref)}; use a nonempty single-line ref` };
     return { key: normalizedRefKey(plan, trimmed) };
   }
@@ -138,7 +119,7 @@ function applyPause(
   fail: (message: string) => Edit,
 ): Edit {
   const text = pyStrip(reason);
-  if (text === "" || !isPrintable(reason))
+  if (text === "" || !pyPrintable(reason))
     return fail(`invalid reason ${pyRepr(reason)}; use nonempty single-line text`);
   if (matches.length > 1)
     return fail(`ambiguous ref ${pyRepr(ref ?? "")}; use a repository-qualified ref`);
@@ -221,28 +202,10 @@ export function runPlansHold(
   env: PlansEnv,
 ): CommandResult {
   return guarded(() => {
-    const names = ["--plan", "--item", "--ref", ...(command === "pause" ? ["--reason"] : [])];
-    const flags = parseFlagsWith(RULES, spec(command, names), argv);
-    const name = flags.get("--plan");
-    const reason = flags.get("--reason");
-    const item = flags.get("--item");
-    const ref = flags.get("--ref");
-    if (typeof item === "string" && typeof ref === "string") return deferNow("argparse decides");
-    if (typeof name !== "string" || (command === "pause") !== (typeof reason === "string"))
-      return deferNow("argparse decides");
+    const { name, reason, item, ref } = holdArgs(command, argv, env);
     const input = pauseHost(env, command);
-    const path = locateNamed(env, name);
+    const path = locateNamed(env, name, true);
     if (path === undefined) return (command === "pause" ? runPause : runResume)(argv, env);
-    return editPlan(env, path, (plan) =>
-      decide(
-        command,
-        name,
-        String(reason ?? ""),
-        plan,
-        typeof item === "string" ? item : undefined,
-        typeof ref === "string" ? ref : undefined,
-        input,
-      ),
-    );
+    return editPlan(env, path, (plan) => decide(command, name, reason, plan, item, ref, input));
   });
 }

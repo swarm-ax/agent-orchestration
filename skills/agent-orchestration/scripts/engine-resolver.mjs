@@ -2,7 +2,7 @@
 import { X509Certificate, createHash, createPublicKey, verify } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import process$1 from "node:process";
+import process from "node:process";
 
 // src/parity/regex.ts
 const word = "\\p{L}\\p{N}_";
@@ -513,7 +513,7 @@ async function runResolve([skill = "", expected = ""], options = {}) {
 	try {
 		const { fingerprint } = skillFingerprint(skill);
 		if (fingerprint !== expected) throw new InstallError("error", `The launcher computed ${expected}, not ${fingerprint}`);
-		process$1.stdout.write(await resolveEngine(skill, options));
+		process.stdout.write(await resolveEngine(skill, options));
 		return 0;
 	} catch (error) {
 		console.error(`orch: engine fingerprint: ${messageOf(error)}`);
@@ -521,6 +521,6 @@ async function runResolve([skill = "", expected = ""], options = {}) {
 		return error instanceof InstallError && error.reason === "offline" ? 3 : 1;
 	}
 }
-process$1.exitCode = await runResolve(process$1.argv.slice(2));
+process.exitCode = await runResolve(process.argv.slice(2));
 
 export { PREDICATE_TYPE, resolveEngine, runResolve, signedStatement, skillFingerprint };

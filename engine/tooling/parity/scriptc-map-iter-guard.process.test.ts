@@ -294,27 +294,25 @@ function report(minItems: number, decay: number): string[] {
 console.log(JSON.stringify({ sums: sums(2), report: report(1, 1.5) }));
 `;
 
-await test(
-  "the safe rewrites of both scriptc#5798 repros print Node's values in release and speed builds",
-  { skip: !CLANG && "clang is not on PATH, so scriptc cannot build the executables here" },
-  (t) => {
-    const { dir, env } = scratch(t);
-    const file = join(dir, "safe.ts");
-    writeFileSync(file, SAFE);
-    const node = spawnSync(process.execPath, [file], { encoding: "utf8" });
-    assert.equal(node.status, 0, node.stderr);
-    assert.match(node.stdout, /^\{"sums":\[5\.16,1\.29,/u);
-    for (const level of ["release", "speed"]) {
-      const binary = join(dir, level);
-      const flags = ["--optimization", level, "--node-islands", "off", "--no-keep-llvm"];
-      const build = spawnSync("scriptc", ["build", file, ...flags, "-o", binary], {
-        encoding: "utf8",
-        env,
-        timeout: 300_000,
-      });
-      assert.equal(build.status, 0, `${build.stdout}${build.stderr}`);
-      const run = spawnSync(binary, [], { encoding: "utf8", timeout: 20_000 });
-      assert.deepEqual([level, run.status, run.stdout], [level, 0, node.stdout], run.stderr);
-    }
-  },
-);
+await test("the safe rewrites of both scriptc#5798 repros print Node's values in release and speed builds", (t) => {
+  // capability: clang is not on PATH, so scriptc cannot build the executables here
+  if (!CLANG) return t.skip("clang is not on PATH, so scriptc cannot build the executables here");
+  const { dir, env } = scratch(t);
+  const file = join(dir, "safe.ts");
+  writeFileSync(file, SAFE);
+  const node = spawnSync(process.execPath, [file], { encoding: "utf8" });
+  assert.equal(node.status, 0, node.stderr);
+  assert.match(node.stdout, /^\{"sums":\[5\.16,1\.29,/u);
+  for (const level of ["release", "speed"]) {
+    const binary = join(dir, level);
+    const flags = ["--optimization", level, "--node-islands", "off", "--no-keep-llvm"];
+    const build = spawnSync("scriptc", ["build", file, ...flags, "-o", binary], {
+      encoding: "utf8",
+      env,
+      timeout: 300_000,
+    });
+    assert.equal(build.status, 0, `${build.stdout}${build.stderr}`);
+    const run = spawnSync(binary, [], { encoding: "utf8", timeout: 20_000 });
+    assert.deepEqual([level, run.status, run.stdout], [level, 0, node.stdout], run.stderr);
+  }
+});

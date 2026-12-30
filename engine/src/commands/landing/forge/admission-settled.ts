@@ -1,7 +1,7 @@
 // F15.21, `orch_landing_once.revalidate_settled`: a cached effect stands only while the forge still
 // shows the item and range it recorded; otherwise the replay holds and asks to verify it.
 import { Defer } from "../../review/report-text.ts";
-import { given, landCheckCommand, optStr } from "../command.ts";
+import { given, optStr } from "../command.ts";
 import { parseForgeItem } from "../forge-item.ts";
 import type { AdmissionPorts } from "./admission-ports.ts";
 import { PyValueError } from "./errors.ts";
@@ -9,7 +9,7 @@ import { effectCoordinates } from "./prepare.ts";
 import { isDict, isList, type PyJson } from "./py-json.ts";
 import { sameItem } from "./py-value.ts";
 import { validateAdapter } from "./queue-status.ts";
-import { freshReceipt } from "./queue-text.ts";
+import { settledOutput } from "./settled-output.ts";
 
 /** The hold `revalidate_settled` returns in place of a cached effect. */
 export interface SettledHold {
@@ -46,8 +46,6 @@ export function revalidateSettled<T>(
   a: Record<string, unknown>,
   previous: T,
 ): T | SettledHold {
-  if (a["json"] === true)
-    throw new Defer("orch_json.command_output renders revalidate_settled's JSON hold (B7)");
   if (!("_approved_range" in a)) throw new Defer("Python raises AttributeError without a range");
   const approved = a["_approved_range"] as PyJson;
   exact(approved);
@@ -74,7 +72,5 @@ export function revalidateSettled<T>(
     error = caught.message;
   }
   Object.assign(a, next);
-  const retry = given(a, "receipt") ? freshReceipt(a) : landCheckCommand(a, [], ["base", "head"]);
-  const stdout = `action: hold landing; ${error}; verify the previous outcome before running ${retry}\n`;
-  return { status: 3, stdout, stderr: "" };
+  return { status: 3, stdout: settledOutput(a, error), stderr: "" };
 }

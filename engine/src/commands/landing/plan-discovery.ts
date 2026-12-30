@@ -1,15 +1,17 @@
 // Read-only `land-check --plan` review-chain planner (`orch_review_plan.py`).
-import type { Git } from "../review/entry.ts";
-import type { Entry } from "../review/ledger-read.ts";
-import { Defer } from "../review/report-text.ts";
-import { given, landCheckCommand, optStr, type LandArgs } from "./command.ts";
+import { shellQuote } from "../../commands-dispatch/pycompat.ts";
+import * as rev from "../review/entry.ts";
+import { attach } from "../review/review-adjudicate.ts";
+import { given, landCheckCommand, optStr, orchCommand, type LandArgs } from "./command.ts";
 import { formatReminders, projectLanding } from "./compositor-report.ts";
 import type { CompositorPolicy, CompositorPreflight, CompositorPorts } from "./compositor.ts";
-import type { LandingInputs, LandingPolicy } from "./entry.ts";
+import { aliasRepo, planCommand, type LandingInputs, type LandingPolicy } from "./entry.ts";
 import { parseForgeItem } from "./forge-item.ts";
 import * as po from "./plan-output.ts";
 import { ledgerRefKey } from "./review-authors.ts";
 
+type Git = rev.Git;
+type Entry = rev.Entry;
 type Emit = (line: string) => void;
 type Reminder = Parameters<typeof formatReminders>[1][number] | null | undefined;
 
@@ -77,7 +79,11 @@ function renderPlanOutcome(s: Scope, r: Range, emit: Emit): number {
   const { repo, ref } = lp;
   const commands =
     r.steps.length > 0 ? r.steps : [po.planReviewFix(a, root, repo, ref, target[0], target[1])];
-  return follow([...commands, po.verifyCommand(replay, root, li.receiptMode, commands)]);
+  const scope = orchCommand(a, "scope", [], []) + " ";
+  const after = r.steps.some((step) => step.startsWith(scope))
+    ? planCommand(replay)
+    : po.verifyCommand(replay, root, li.receiptMode, commands);
+  return follow([...commands, after]);
 }
 
 /** `orch_review_plan._plan_range`: the review state of the committed range, or an exit code. */
@@ -103,8 +109,6 @@ function planRange<E extends { ready: readonly unknown[] }, A>(
   let steps: readonly string[] = [];
   pre.gate.protocolReminder = p.protocolReminder(a, pol, entries);
   pre.gate.planAdvice = (_action, next) => {
-    // A scope step makes Python replan after it; that route is not ported.
-    if (next.some((step) => step.includes(" scope "))) throw new Defer("land-check --plan replan");
     steps = next;
   };
   const cap = p.capLandingRecovery(ctx, entries, s.gate.sink);
@@ -118,6 +122,68 @@ function planRange<E extends { ready: readonly unknown[] }, A>(
   return { ready, approved, steps: update ?? steps, update, entries };
 }
 
+function candidateRounds(
+  lp: LandingPolicy,
+  entries: readonly Entry[],
+  key: (ref: unknown) => unknown,
+) {
+  const matched: rev.Positioned<number>[] = [];
+  for (const [pos, raw] of entries) {
+    if (raw.get("event") !== "review-round") continue;
+    const name = aliasRepo(raw.get("repo"), lp.aliases);
+    if (name !== null && lp.trustedNames.has(name) && key(raw.get("ref")) === key(lp.ref))
+      matched.push([pos, rev.reviewRow(raw, { allowFloat: true })]);
+  }
+  // A replacement keeps its slot. Dirty planning validates range-diff shape only
+  // on the final candidate, but requires proven adjudications on all surviving rows.
+  const rounds = new Map<string | number, rev.Row>();
+  for (const [pos, row] of rev.historical(matched, { evidence: rev.roundEvidence }))
+    rounds.set(rev.runKey(row.run_id) ?? pos, row);
+  return attach([...rounds.values()], () =>
+    entries
+      .filter(([, raw]) => raw.get("event") === "ReviewFindingAdjudicated")
+      .map(([, raw]) => rev.reviewRow(raw, { allowFloat: true })),
+  );
+}
+
+/** Only recommend committing the reviewed tree when the index still matches it. */
+function pendingAction(s: Scope, entries: readonly Entry[], key: (ref: unknown) => unknown) {
+  const {
+    lp,
+    git,
+    root,
+    a,
+    target: [base, head],
+  } = s;
+  const rows = candidateRounds(lp, entries, key);
+  if ("message" in rows) return { error: rows.message };
+  const row = rows.rows.at(-1);
+  if (
+    !row ||
+    !rev.truthy(row.candidate_sha256) ||
+    row.base !== base ||
+    row.candidate_parent !== head ||
+    !rev.reviewRowShape(row) ||
+    typeof row.head !== "string" ||
+    !rev.isCommitSha(row.head) ||
+    rev.reviewCommit(git, "HEAD") !== head
+  )
+    return undefined;
+  const diff = (ref: string) =>
+    git([
+      "--no-replace-objects",
+      "diff",
+      "--cached",
+      "--quiet",
+      "--ignore-submodules=none",
+      ref,
+      "--",
+    ]).code;
+  if (diff(head) !== 1 || diff(row.head) !== 0) return undefined;
+  const retry = landCheckCommand(a, ["--repo", root], ["repo", "base", "head"]);
+  return `(cd ${shellQuote(root)} && test "$(git write-tree)" = ${row.head} && git commit) && ${retry}`;
+}
+
 /** A dirty checkout cannot be planned: review it from a clean one. */
 function dirtyStop<E extends { ready: readonly unknown[] }, A>(
   s: Scope,
@@ -125,8 +191,11 @@ function dirtyStop<E extends { ready: readonly unknown[] }, A>(
 ): number {
   const entries = p.readReviewEntries(s.pol.ledgerPath);
   const key = s.pre.item === null ? ledgerRefKey : (ref: unknown) => ref;
-  if (po.hasPendingCandidate(entries, s.lp, key))
-    throw new Defer("land-check --plan candidate recovery");
+  if (po.hasPendingCandidate(entries, s.lp, key)) {
+    const action = pendingAction(s, entries, key);
+    if (typeof action === "object") return stop(p.out, action.error, 1);
+    if (action !== undefined) return stop(p.out, action, 0);
+  }
   const resume = landCheckCommand(s.replay, ["--plan", "--repo", s.root], ["repo"]);
   const range = `${s.target[0]}..${s.target[1]}`;
   return stop(p.out, `review ${range} from a clean checkout, then run ${resume}`, 0);
@@ -160,12 +229,13 @@ export function planDiscovery<E extends { ready: readonly unknown[] }, A>(
     if (typeof polRaw === "number") return polRaw === 0 ? 0 : stop(emit, gate.getAction(), 1);
     const { li, repoDir: root } = preRaw;
     const lp = p.planPolicy?.(polRaw);
-    if (!li || root === undefined || !lp) throw new Defer("land-check --plan ports");
+    if (!li || root === undefined || !lp)
+      return stop(
+        emit,
+        "hold landing; restore the landing policy and checkout inputs, then rerun land-check --plan",
+      );
     const git = gitAt(root);
     p.precheck?.([a, preRaw, polRaw]);
-    // Python holds an inferred project name on a required review; that route is not ported.
-    if (lp.required && !lp.fixedRepo && po.hasRepoRows(p.readReviewEntries(polRaw.ledgerPath), lp))
-      throw new Defer("land-check --plan unverified identity");
     const target = planTarget(a, preRaw, git);
     if (target === null)
       return stop(
@@ -173,6 +243,35 @@ export function planDiscovery<E extends { ready: readonly unknown[] }, A>(
         "pass --base and --head for a committed range with an ancestral base, or use a fetched target",
         1,
       );
+    if (lp.required && !lp.fixedRepo) {
+      const related = p
+        .readReviewEntries(polRaw.ledgerPath)
+        .filter(
+          ([, row]) =>
+            row.get("event") === "review-round" &&
+            ledgerRefKey(row.get("ref")) === ledgerRefKey(lp.ref) &&
+            row.get("base") === target[0] &&
+            row.get("head") === target[1],
+        );
+      if (po.hasRepoRows(related, lp)) {
+        const retry = orchCommand(
+          raw,
+          "land-check",
+          [
+            "--repo",
+            optStr(raw, "_repo_spelling") ?? optStr(raw, "repo") ?? ".",
+            "--ref",
+            optStr(raw, "ref") ?? lp.ref,
+          ],
+          ["risk", "base", "head", "plan", "ledger", "catalog", "assets"],
+        );
+        return stop(
+          emit,
+          `hold landing; name the canonical project and run ${retry} --repo-name "$CANONICAL_PROJECT"`,
+          1,
+        );
+      }
+    }
     const replay = { ...raw };
     const scope: Scope = { a, replay, pre: preRaw, pol: polRaw, li, root, lp, git, target, gate };
     const status = git([

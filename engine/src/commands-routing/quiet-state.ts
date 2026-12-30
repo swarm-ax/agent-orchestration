@@ -51,9 +51,10 @@ export function hasEscalationHost(env: RoutingEnv): boolean {
     const home = dirname(resolve(env.cwd, env.assetsPath));
     return (
       lstatSync(resolve(env.cwd, env.assetsPath), { throwIfNoEntry: false }) !== undefined &&
-      ["plans", "catalog.local.yaml"].some(
-        (name) => lstatSync(join(home, name), { throwIfNoEntry: false }) !== undefined,
-      )
+      (hasLedger(home) ||
+        ["plans", "catalog.local.yaml"].some(
+          (name) => lstatSync(join(home, name), { throwIfNoEntry: false }) !== undefined,
+        ))
     );
   } catch {
     return deferNow("state Python cannot read");

@@ -384,6 +384,7 @@ function buildParsedSpec(
   };
 }
 
+/** @public Used directly by the launch resolution parity tests. */
 export function readLaunchSpec(
   path: string,
   cwd: string,

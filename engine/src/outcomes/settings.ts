@@ -1,7 +1,6 @@
 // `calibration_settings` of orch_calibration.py: the `selection.*` preferences of a calibration.
 import { isPrintableText } from "../commands/landing/forge/forge-text.ts";
-import { deferNow } from "../commands/shared/result.ts";
-import { preference } from "../core/assets.ts";
+import { isWholeDecimal, preference } from "../core/assets.ts";
 import { strip, type YamlMap, type YamlValue } from "../core/yaml.ts";
 
 export type Settings = {
@@ -45,15 +44,20 @@ const named = (value: YamlValue | undefined): string[] =>
 export function calibrationSettings(assets: YamlMap): Settings {
   const read = <T>(key: string, fallback: T, valid: Valid, instead?: YamlValue): T => {
     const own = preference(assets, key) ?? instead;
-    if (typeof own === "number" && !Number.isFinite(own)) deferNow("non-finite setting");
     return valid(own) ? (own as T) : fallback;
   };
   const measuredOff = preference(assets, "select.measured_cost.enabled") === false;
   const window = preference(assets, "select.measured_cost.window_days");
   const tie = preference(assets, "select.tie_margin");
-  // The YAML reader cannot tell `3` from `3.0`, and Python takes only the first.
+  const measured = preference(assets, "select.measured_cost");
   const minimum = preference(assets, "select.measured_cost.min_items");
-  if (typeof minimum === "number" && minimum !== 5) deferNow("a measured cost minimum");
+  const validMinimum =
+    typeof minimum === "number" &&
+    Number.isInteger(minimum) &&
+    minimum > 0 &&
+    minimum <= 2 ** 31 - 1 &&
+    measured instanceof Map &&
+    !isWholeDecimal(measured, "min_items");
   const modes = oneOf("off", "advisory", "auto", "on");
   return {
     mode: read<string | null>(
@@ -76,7 +80,7 @@ export function calibrationSettings(assets: YamlMap): Settings {
     ),
     surcharge: read("selection.calibration_emergency_surcharge", 2, between(0, 5)),
     exclude: named(preference(assets, "selection.calibration_exclude")),
-    minItems: 5,
+    minItems: validMinimum ? minimum : 5,
     unreviewedOkWeight: read("selection.calibration_unreviewed_ok_weight", 0.5, between(0, 1)),
   };
 }

@@ -137,22 +137,19 @@ for (const [name, assets, catalog] of [
   ["harnesses", "harnesses: {codex: {}}"],
   ["invalid map aliases", "providers: [{id: pool, aliases: {codex: 5}}]"],
   ["invalid catalog", "", "[invalid]"],
-  ["worktree retirement", "preferences: {worktrees: {retire: auto}}"],
 ] as const) {
   void test(`unsupported ${name} defers without output or a reviews lock`, (t) => {
     const fx = fixture(t);
     writeFileSync(fx.assets, assets);
     if (catalog) writeFileSync(fx.catalog, catalog);
-    const options =
-      name === "worktree retirement"
-        ? ["--adapter", "github", "--receipt", fx.receipt, "--operation", "merge"]
-        : ["--adapter", fx.adapter, "--available", "pool:reviewer", "--write-receipt", fx.receipt];
-    if (name === "worktree retirement") {
-      const py = fx.python(["--adapter", fx.adapter, "--write-receipt", fx.receipt]);
-      assert.equal(py.exitCode, 0, py.stdout + py.stderr);
-      writeFileSync(fx.ledger, fx.row);
-      rmSync(fx.ledger + ".reviews.lock.sqlite", { force: true });
-    }
+    const options = [
+      "--adapter",
+      fx.adapter,
+      "--available",
+      "pool:reviewer",
+      "--write-receipt",
+      fx.receipt,
+    ];
     const files = () =>
       readdirSync(fx.dir, { recursive: true })
         .map(String)
@@ -164,10 +161,7 @@ for (const [name, assets, catalog] of [
   });
 }
 
-for (const [name, assets, available] of [
-  ["non-array providers", "providers: 123\n", "pool:reviewer"],
-  ["non-ASCII discovery", "", "póol:reviewer"],
-] as const) {
+for (const [name, assets, available] of [["non-ASCII discovery", "", "póol:reviewer"]] as const) {
   void test(`${name} reaches Python before any native review state writes`, (t) => {
     const fx = fixture(t);
     writeFileSync(fx.assets, assets);
@@ -191,6 +185,7 @@ for (const [name, assets, available] of [
 }
 
 for (const [name, assets] of [
+  ["non-array providers", "providers: 123\n"],
   ["bare providers", "providers:\n"],
   ["null providers", "providers: null\n"],
 ] as const) {

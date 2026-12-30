@@ -16,6 +16,12 @@ const two = {
 const growth = (days: string) => `preferences: {board: {issue_growth_days: ${days}}}\n`;
 
 const answers: Spec[] = [
+  ...["30", "30.0", "invalid", "2147483647", "2147483648"].map((days) => ({
+    name: "growth window " + days,
+    assets: growth(days),
+    plans: two,
+    python: FLOW,
+  })),
   { name: "a plan repository", plans: { "r.md": repo("acme/widgets") }, python: FLOW },
   { name: "several repositories, full", plans: two, args: ["--full"], python: FLOW },
   { name: "json", plans: two, args: ["--json"], python: FLOW },
@@ -31,20 +37,14 @@ const answers: Spec[] = [
   { name: "a repository that is not one", plans: { "r.md": repo("nothing") } },
 ];
 
-const defers: Spec[] = [
-  {
-    name: "a longer growth window",
-    assets: growth("30"),
-    plans: two,
-    defers: "board.issue_growth_days needs Python",
-  },
-  ...["Repo: acme/widgets\u00a0\n", "Repo:\u3000\n  - acme/widgets\n"].map((header) => ({
+const defers: Spec[] = ["Repo: acme/widgets\u00a0\n", "Repo:\u3000\n  - acme/widgets\n"].map(
+  (header) => ({
     name: `a wide space in ${JSON.stringify(header)}`,
     // The harness writes latin1, so the header goes in as its UTF-8 bytes.
     plans: { "r.md": plan([row("r1", "pending", "#7")], Buffer.from(header).toString("latin1")) },
     defers: "non-ASCII space in a plan header",
-  })),
-];
+  }),
+);
 
 const owner: OwnerSpec[] = [
   {

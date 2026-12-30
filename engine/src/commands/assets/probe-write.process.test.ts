@@ -1,23 +1,14 @@
-// Differential and unit tests for K6 native `probe` assets writer (#618).
+// Differential and regression tests for the production probe writer (#618).
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { runProbeCommand } from "./entry-k6.ts";
 import { assetsLockPath, withAssetsLock } from "./lock.ts";
+import { runLiveProbeCommand as runProbeCommand } from "./probe-live.ts";
 import { nodeAssetsFileOps, resolveAssetsTarget, type AssetsFileOps } from "./transaction.ts";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
@@ -196,10 +187,17 @@ await test("differential: clears expired group lockout and individual model lock
   });
 });
 
-await test("differential: stamps unseen followup seen_at via K2c editFollowups", (t) => {
-  assertMatchesPython(t, UNSEEN_FOLLOWUP_ASSETS, (f) => ["--assets", f, "--now", NOW], {
-    label: "unseen-followup",
-  });
+await test("unseen followup defers before Python stamps seen_at", (t) => {
+  const home = sandbox(t);
+  const file = join(home, "assets.yaml");
+  writeFileSync(file, UNSEEN_FOLLOWUP_ASSETS, { mode: 0o600 });
+  const args = ["--assets", file, "--now", NOW];
+  const env = makeEnv(home);
+  assert.equal(runProbeCommand(args, { env, home }).status, "defer");
+  assert.equal(readFileSync(file, "utf8"), UNSEEN_FOLLOWUP_ASSETS);
+  const result = runPythonProbe(args, env);
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.ok(readFileSync(file, "utf8").includes("seen_at:"));
 });
 
 await test("differential: --provider and --full flags match Python", (t) => {
@@ -308,245 +306,6 @@ await test("under-lock recomputation survives concurrent update to another provi
   const finalText = readFileSync(file, "utf8");
   assert.ok(finalText.indexOf("manual-alpha") < finalText.indexOf("status: ok"));
   assert.ok(finalText.includes("status_note: concurrent-exhaust-update"));
-});
-
-await test("F1-F4 and F6 regressions: defer before lock K without creating lockfile", (t) => {
-  const cases: ReadonlyArray<{
-    label: string;
-    content: string;
-    argv: (f: string) => string[];
-    env?: Record<string, string>;
-    setup?: (home: string) => void;
-    checkPython?: (pyRes: { exitCode: number; stdout: string }, pyFile: string) => void;
-  }> = [
-    {
-      label: "F1 CODEX_THREAD_ID",
-      content: OK_MANUAL_ASSETS,
-      argv: (f) => ["--assets", f, "--now", NOW],
-      env: { CODEX_THREAD_ID: "codex-thread-1" },
-    },
-    {
-      label: "F1 AGENT_ORCHESTRATION_HARNESS=codex",
-      content: OK_MANUAL_ASSETS,
-      argv: (f) => ["--assets", f, "--now", NOW],
-      env: { AGENT_ORCHESTRATION_HARNESS: "codex" },
-    },
-    {
-      label: "F2 invalid group used_percent",
-      content: [
-        "version: 1",
-        "providers:",
-        "  - id: manual-alpha",
-        "    groups:",
-        "      - name: g1",
-        "        used_percent: banana",
-        "        models: [m1]",
-        "",
-      ].join("\n"),
-      argv: (f) => ["--assets", f, "--now", NOW],
-      checkPython: (pyRes) => assert.equal(pyRes.exitCode, 1),
-    },
-    {
-      label: "F2 invalid group models element",
-      content: [
-        "version: 1",
-        "providers:",
-        "  - id: manual-alpha",
-        "    groups:",
-        "      - name: g1",
-        "        models: [m1, 42]",
-        "",
-      ].join("\n"),
-      argv: (f) => ["--assets", f, "--now", NOW],
-      checkPython: (pyRes) => assert.equal(pyRes.exitCode, 1),
-    },
-    {
-      label: "F3 codex config.toml fast tier",
-      content: OK_MANUAL_ASSETS,
-      argv: (f) => ["--assets", f, "--now", NOW],
-      setup: (home) => {
-        const dir = join(home, ".codex");
-        mkdirSync(dir, { recursive: true });
-        writeFileSync(join(dir, "config.toml"), 'service_tier = "fast"\n', "utf8");
-      },
-    },
-    {
-      label: "F3 claude settings.json fastMode",
-      content: OK_MANUAL_ASSETS,
-      argv: (f) => ["--assets", f, "--now", NOW],
-      setup: (home) => {
-        const dir = join(home, ".claude");
-        mkdirSync(dir, { recursive: true });
-        writeFileSync(join(dir, "settings.json"), '{"fastMode": true}\n', "utf8");
-      },
-    },
-    {
-      label: "F3 pool probe.config_dir",
-      content: [
-        "version: 1",
-        "providers:",
-        "  - id: manual-alpha",
-        "    policy: avoid",
-        "    probe:",
-        "      config_dir: /tmp/custom-claude",
-        "",
-      ].join("\n"),
-      argv: (f) => ["--assets", f, "--now", NOW],
-    },
-    {
-      label: "F3 pool probe.codex_home",
-      content: [
-        "version: 1",
-        "providers:",
-        "  - id: manual-alpha",
-        "    policy: avoid",
-        "    probe:",
-        "      codex_home: /tmp/custom-codex",
-        "",
-      ].join("\n"),
-      argv: (f) => ["--assets", f, "--now", NOW],
-    },
-    {
-      label: "F4 potentially ready followup",
-      content: [
-        "version: 1",
-        "providers:",
-        "  - id: manual-alpha",
-        "    status: ok",
-        "followups:",
-        "  - kind: review",
-        "    ref: pr-1",
-        "    needs: any",
-        "",
-      ].join("\n"),
-      argv: (f) => ["--assets", f, "--now", NOW],
-    },
-    {
-      label: "F6 missing --provider target",
-      content: OK_MANUAL_ASSETS,
-      argv: (f) => ["--assets", f, "--now", NOW, "--provider", "absent-pool"],
-    },
-  ];
-
-  for (const c of cases) {
-    const home = sandbox(t);
-    const file = join(home, "assets.yaml");
-    writeFileSync(file, c.content, { mode: 0o600 });
-    c.setup?.(home);
-    const argv = c.argv(file);
-    const snapshotArgv = [...argv];
-    const env = makeEnv(home, c.env);
-
-    if (c.checkPython !== undefined) {
-      const pyHome = sandbox(t);
-      const pyFile = join(pyHome, "assets.yaml");
-      writeFileSync(pyFile, c.content, { mode: 0o600 });
-      c.checkPython(runPythonProbe(c.argv(pyFile), makeEnv(pyHome, c.env)), pyFile);
-    }
-
-    const res = runProbeCommand(argv, { env, home });
-    assert.equal(res.status, "defer", `${c.label}: expected defer`);
-    assert.deepEqual(argv, snapshotArgv, `${c.label}: argv mutated`);
-    assert.deepEqual(
-      readdirSync(home).filter((n) => n.includes(".lock")),
-      [],
-      `${c.label}: lockfile created`,
-    );
-    assert.equal(readFileSync(file, "utf8"), c.content, `${c.label}: file modified`);
-  }
-});
-
-await test("defer-before-lock leaves argv unmutated, zero output, and creates no lockfile", (t) => {
-  const deferCases: ReadonlyArray<{
-    label: string;
-    content?: string;
-    argv: (f: string) => string[];
-  }> = [
-    {
-      label: "--init",
-      content: OK_MANUAL_ASSETS,
-      argv: (f) => ["--init", "--assets", f, "--now", NOW],
-    },
-    {
-      label: "--fresh",
-      content: OK_MANUAL_ASSETS,
-      argv: (f) => ["--fresh", "--assets", f, "--now", NOW],
-    },
-    {
-      label: "--capabilities",
-      content: OK_MANUAL_ASSETS,
-      argv: (f) => ["--capabilities", "--assets", f, "--now", NOW],
-    },
-    {
-      label: "--idempotency-key",
-      content: OK_MANUAL_ASSETS,
-      argv: (f) => ["--idempotency-key", "k1", "--assets", f, "--now", NOW],
-    },
-    {
-      label: "--available",
-      content: OK_MANUAL_ASSETS,
-      argv: (f) => ["--available", "claude:opus", "--assets", f, "--now", NOW],
-    },
-    {
-      label: "--low-threshold",
-      content: OK_MANUAL_ASSETS,
-      argv: (f) => ["--low-threshold", "80", "--assets", f, "--now", NOW],
-    },
-    {
-      label: "invalid --now",
-      content: OK_MANUAL_ASSETS,
-      argv: (f) => ["--assets", f, "--now", "not-a-date"],
-    },
-    { label: "missing assets file", argv: (f) => ["--assets", f, "--now", NOW] },
-    {
-      label: "live probe required",
-      content: "version: 1\nproviders:\n  - id: codex\n    status: ok\n",
-      argv: (f) => ["--assets", f, "--now", NOW],
-    },
-    {
-      label: "harnesses overlay",
-      content: "version: 1\nharnesses: {}\nproviders:\n  - id: manual-alpha\n    status: ok\n",
-      argv: (f) => ["--assets", f, "--now", NOW],
-    },
-    {
-      label: "approved_fast present",
-      content:
-        "version: 1\npreferences:\n  approved_fast:\n    - target: manual-alpha\n      until: 2026-12-26T00:00:00+00:00\nproviders:\n  - id: manual-alpha\n    status: ok\n",
-      argv: (f) => ["--assets", f, "--now", NOW],
-    },
-    {
-      label: "BOM",
-      content: "\ufeffversion: 1\nproviders:\n  - id: manual-alpha\n    status: ok\n",
-      argv: (f) => ["--assets", f, "--now", NOW],
-    },
-    {
-      label: "CR line ending",
-      content: "version: 1\r\nproviders:\r\n  - id: manual-alpha\r\n    status: ok\r\n",
-      argv: (f) => ["--assets", f, "--now", NOW],
-    },
-    {
-      label: "flow providers",
-      content: "version: 1\nproviders: [{id: manual-alpha}]\n",
-      argv: (f) => ["--assets", f, "--now", NOW],
-    },
-  ];
-
-  for (const c of deferCases) {
-    const home = sandbox(t);
-    const file = join(home, "assets.yaml");
-    if (c.content !== undefined) writeFileSync(file, c.content, { mode: 0o600 });
-    const argv = c.argv(file);
-    const snapshotArgv = [...argv];
-
-    const res = runProbeCommand(argv, { env: makeEnv(home), home });
-    assert.equal(res.status, "defer", `${c.label}: expected defer`);
-    assert.deepEqual(argv, snapshotArgv, `${c.label}: argv mutated`);
-    assert.deepEqual(
-      readdirSync(home).filter((n) => n.includes(".lock")),
-      [],
-      `${c.label}: lockfile created`,
-    );
-  }
 });
 
 await test("contention on lock K returns exit 1 with single action line", (t) => {

@@ -1,7 +1,7 @@
 import { parseFlagsWith, type Flags, type Spec } from "../shared/argv.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { handoffText } from "./handoff-text.ts";
-import { RULES } from "./hold.ts";
+import { holdRules } from "./hold-args.ts";
 import { graphRows, heights, project, type GraphRow } from "./item-graph.ts";
 import { jsonPage, shown } from "./item-meta.ts";
 import { locateNamed, viewPlan, type Plan, type PlansEnv } from "./plan-file.ts";
@@ -44,7 +44,7 @@ export function readQueue(
       pending: Request[];
     }
   | CommandResult {
-  const flags = parseFlagsWith(RULES, { ...SPEC, switches, lastWins: switches }, rest);
+  const flags = parseFlagsWith(holdRules(env), { ...SPEC, switches, lastWins: switches }, rest);
   const host = readHost(env);
   const path = locateNamed(env, plan) ?? deferNow("item mode");
   const file = viewPlan(path);

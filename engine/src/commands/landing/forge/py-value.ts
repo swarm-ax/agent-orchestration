@@ -1,12 +1,11 @@
 // The Python operations orch_landing applies to decoded GitHub JSON: a subscript or `.get` raises
-// what Python raises, and `str()`, `==`, `in`, truthiness and `sorted` agree with Python. What only
-// Python's repr or code point order would decide defers.
-import { isAscii } from "../../../commands-dispatch/pycompat.ts";
+// what Python raises, and `str()`, `==`, `in`, truthiness and `sorted` agree with Python.
 import { pyRepr } from "../../../core/policy-text.ts";
-import { Defer } from "../../review/report-text.ts";
 import { PyAttributeError, PyKeyError, PyTypeError, PyValueError } from "./errors.ts";
-import { floatRepr, isDict, isList, PyFloat, PyInt } from "./py-json.ts";
+import { isDict, isList, PyFloat, PyInt } from "./py-json.ts";
 import type { PyJson } from "./py-json.ts";
+import { reprJson } from "./py-repr.ts";
+export { pyStr } from "./py-repr.ts";
 
 /** A decoded value, or `undefined` for the `None` a `.get` returns. */
 type Value = PyJson | undefined;
@@ -41,31 +40,20 @@ export function pyTruthy(value: Value): boolean {
   return value !== undefined && value !== null && value !== false && value !== 0 && value !== "";
 }
 
-/** `str(value)` (an f-string field) for a scalar; a list or dict defers to Python's repr. A JS
- * number stands for a Python int, so one past the safe range (or not whole) defers. */
-export function pyStr(value: Value): string {
-  if (value === undefined || value === null) return "None";
-  if (typeof value === "boolean") return value ? "True" : "False";
-  if (typeof value === "string") return value;
-  if (typeof value === "number") {
-    if (!Number.isSafeInteger(value)) throw new Defer("Python's int keeps digits a JS number lost");
-    return String(value);
+/** A missing dict key as KeyError prints it. */
+export const keyRepr = reprJson;
+
+/** Python compares Unicode code points, including lone surrogates. */
+export function byCodePoint(left: string, right: string): number {
+  let index = 0;
+  while (index < left.length && index < right.length) {
+    const a = left.codePointAt(index) ?? 0;
+    const b = right.codePointAt(index) ?? 0;
+    if (a !== b) return a - b;
+    index += a > 0xffff ? 2 : 1;
   }
-  if (value instanceof PyFloat) return floatRepr(value.value);
-  if (value instanceof PyInt) return String(value);
-  throw new Defer("Python's repr decides how this JSON container prints");
+  return left.length - right.length;
 }
-
-/** `repr(key)` of a scalar a dict lookup missed, as `KeyError` prints it. */
-export function keyRepr(value: Value): string {
-  if (typeof value !== "string") return pyStr(value);
-  if (!isAscii(value)) throw new Defer("Python's repr decides how this key prints");
-  return pyRepr(value);
-}
-
-/** Python's `str` order for texts without surrogates (code unit order is code point order). */
-export const byCodePoint = (left: string, right: string): number =>
-  left < right ? -1 : left > right ? 1 : 0;
 
 const numeric = (value: Value): number | undefined =>
   typeof value === "boolean" || typeof value === "number"
@@ -80,10 +68,17 @@ const bigEq = (big: PyInt, other: Value): boolean =>
     ? Number.isInteger(other.value) && BigInt(other.value) === big.value
     : other instanceof PyInt && other.value === big.value;
 
-/** `left == right`: `True == 1 == 1.0`; comparing two lists or two dicts defers. */
+/** `left == right`: `True == 1 == 1.0`; lists and dicts compare their items. */
 export function pyEq(left: Value, right: Value): boolean {
-  if ((isList(left) && isList(right)) || (isDict(left) && isDict(right)))
-    throw new Defer("Python compares these JSON containers");
+  if (isList(left) && isList(right))
+    return (
+      left.length === right.length && left.every((item, index) => sameItem(item, right[index]))
+    );
+  if (isDict(left) && isDict(right))
+    return (
+      left.size === right.size &&
+      [...left].every(([key, item]) => right.has(key) && sameItem(item, right.get(key)))
+    );
   if (left instanceof PyInt) return bigEq(left, right);
   if (right instanceof PyInt) return bigEq(right, left);
   const number = numeric(left);
@@ -98,15 +93,6 @@ const isNanFloat = (value: Value): boolean => value instanceof PyFloat && Number
  * equals another. */
 export function sameItem(left: Value, right: Value): boolean {
   if (isNanFloat(left) && isNanFloat(right)) return true;
-  if (isList(left) && isList(right))
-    return (
-      left.length === right.length && left.every((item, index) => sameItem(item, right[index]))
-    );
-  if (isDict(left) && isDict(right))
-    return (
-      left.size === right.size &&
-      [...left].every(([key, item]) => right.has(key) && sameItem(item, right.get(key)))
-    );
   return pyEq(left, right);
 }
 
@@ -124,19 +110,6 @@ export function nextCursor(cursor: Value, cursors: PyJson[], invalid: string): P
   return next;
 }
 
-/** Whether a text holds an astral character: without one, each code unit is its code point. */
-const hasAstral = (text: string): boolean => Array.from(text).length !== text.length;
+export const textAbove = (left: string, right: string): boolean => byCodePoint(left, right) > 0;
 
-/** `left > right` for two texts; an astral character defers, as in `sortedText`. */
-export function textAbove(left: string, right: string): boolean {
-  if (hasAstral(left) || hasAstral(right))
-    throw new Defer("Python compares astral characters by code point");
-  return left > right;
-}
-
-/** `sorted(texts)`; an astral character defers, since code unit order is not Python's then. */
-export function sortedText(texts: Iterable<string>): string[] {
-  const sorted = [...texts];
-  if (sorted.some(hasAstral)) throw new Defer("Python sorts astral characters by code point");
-  return sorted.sort(byCodePoint);
-}
+export const sortedText = (texts: Iterable<string>): string[] => [...texts].sort(byCodePoint);

@@ -13,20 +13,18 @@ const engine = fileURLToPath(new URL("../..", import.meta.url));
 const probe = join(engine, "tooling", "parity", "record-reason-native-probe.ts");
 const CLANG = spawnSync("sh", ["-c", "command -v clang"]).status === 0;
 
-void test(
-  "the native build records an interpolated defer reason as other",
-  { skip: !CLANG && "clang is not on PATH, so scriptc cannot build the native probe here" },
-  () => {
-    const root = mkdtempSync(join(tmpdir(), "orch-record-native-"));
-    try {
-      const binary = join(root, "record-probe");
-      const build = buildNativeProbe(engine, root, probe, binary);
-      assert.equal(build.status, 0, `${build.stdout}${build.stderr}`);
-      const native = spawnSync(binary, [root], { encoding: "utf8", timeout: 20_000 });
-      assert.equal(native.stdout, "true\n", native.stderr);
-      assert.equal(native.status, 0, native.stderr);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  },
-);
+void test("the native build records an interpolated defer reason as other", (t) => {
+  // capability: clang is not on PATH, so scriptc cannot build the native probe here
+  if (!CLANG) return t.skip("clang is not on PATH, so scriptc cannot build the native probe here");
+  const root = mkdtempSync(join(tmpdir(), "orch-record-native-"));
+  try {
+    const binary = join(root, "record-probe");
+    const build = buildNativeProbe(engine, root, probe, binary);
+    assert.equal(build.status, 0, `${build.stdout}${build.stderr}`);
+    const native = spawnSync(binary, [root], { encoding: "utf8", timeout: 20_000 });
+    assert.equal(native.stdout, "true\n", native.stderr);
+    assert.equal(native.status, 0, native.stderr);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
