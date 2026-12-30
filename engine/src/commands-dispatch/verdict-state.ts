@@ -31,6 +31,7 @@ import {
   selectHistoryRow,
   selectAncestors,
   dispatchSubjectOf,
+  suffixedSubject,
   type Subject,
 } from "./verdict-subject.ts";
 
@@ -111,7 +112,9 @@ export function requireAttempt(
   const ref = flagValue(args, "--ref") ?? "";
   const repo = typeof row.repo === "string" ? row.repo : deferNow("receipt repository");
   if (row.ref !== cleanRef(ref)) deferNow("the receipt names another ref");
-  if (!shorthand && unverifiedIdentity(row)) deferNow("unverified receipt");
+  const suffixed = suffixedSubject(ref, repo, accepted);
+  if (!shorthand && unverifiedIdentity(row) && suffixed === undefined)
+    deferNow("unverified receipt");
   const observed = args.flags.has("--observed");
   const prior = boundCandidate(accepted, ref, range !== undefined, observed);
   const run = checkedRun(
@@ -125,7 +128,9 @@ export function requireAttempt(
   const ancestryTip: { value?: string } = {};
   const root = { cwd: env.repoRoot, env: env.env ?? deferNow("no environment") };
   const ancestry = selectAncestors(root, assets, () => ancestryTip.value, journal);
-  const workerScope = shorthand ? undefined : workerSubject(ref, repo, assets, where, ancestry);
+  const workerScope = shorthand
+    ? undefined
+    : (suffixed ?? workerSubject(ref, repo, assets, where, ancestry));
   const identity = workerScope === undefined ? shorthandIdentity(ref) : workerScope.identity;
   if (orchestrator && run.includes("%")) deferNow("an encoded worker turn");
   if (prior !== undefined && !sameIdentity(prior.row.ref_identity, identity))
