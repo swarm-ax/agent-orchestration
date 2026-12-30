@@ -143,6 +143,44 @@ const cases: Case[] = [
       "assets.yaml": "preferences: {evidence_store: {enabled: true, command: missing-store}}\n",
     },
   }),
+  close("keeps open-ref advisory with JSON integer beyond 2**53", {
+    home: {
+      ".forge-states.json": '{"acme/app":{"7":{"state":"open","id":9007199254740993}}}',
+    },
+  }),
+  close("keeps open-ref advisory with 600-level nested unused property", {
+    home: {
+      ".forge-states.json":
+        '{"acme/app":{"7":{"state":"open","deep":' + "[".repeat(600) + "]".repeat(600) + "}}}",
+    },
+  }),
+  close("matches shutil.which on ./missing/../mock-store when missing does not exist", {
+    home: {
+      "assets.yaml":
+        "preferences: {evidence_store: {enabled: true, command: ./missing/../mock-store}}\n",
+    },
+    setup: (work) =>
+      writeFileSync(join(work, "mock-store"), "#!/bin/sh\nexit 0\n", { mode: 0o755 }),
+  }),
+  close("matches shutil.which on trailing slash ./mock-store/", {
+    home: {
+      "assets.yaml": "preferences: {evidence_store: {enabled: true, command: ./mock-store/}}\n",
+    },
+    setup: (work) =>
+      writeFileSync(join(work, "mock-store"), "#!/bin/sh\nexit 0\n", { mode: 0o755 }),
+  }),
+  close("defers on ./bin/../mock-store through symlinked bin", {
+    home: {
+      "assets.yaml":
+        "preferences: {evidence_store: {enabled: true, command: ./bin/../mock-store}}\n",
+    },
+    setup: (work) => {
+      mkdirSync(join(work, "some/real"), { recursive: true });
+      symlinkSync("some/real", join(work, "bin"));
+      writeFileSync(join(work, "some/mock-store"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    },
+    defers: true,
+  }),
 ];
 
 for (const spec of cases) await test(spec.name, { timeout: 20000 }, () => compare(spec));
@@ -227,6 +265,81 @@ await test("FIFO forge cache is treated as empty without hanging", () => {
     assert.equal(res.exitCode, 0, res.stderr);
     assert.equal(res.stdout, "action: none; plan closed\n");
     assert.equal(res.stderr, "");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+await test("PATH=bin/.. finds mock-store through symlinked bin and defers", () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "close-which-")));
+  const [home, work] = [join(dir, "home"), join(dir, "work")];
+  mkdirSync(join(work, "some/real"), { recursive: true });
+  mkdirSync(home);
+  symlinkSync("some/real", join(work, "bin"));
+  writeFileSync(join(work, "some/mock-store"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  writeFileSync(join(work, "p.md"), plan(["| a | One | done | #1 | no |  |  |  |  |"]));
+  writeFileSync(
+    join(home, "assets.yaml"),
+    "preferences: {evidence_store: {enabled: true, command: mock-store}}\n",
+  );
+  try {
+    const res = runPlansReopen(["close", "p.md", "--note", "Done", ...NOW], {
+      cwd: work,
+      assetsPath: join(home, "assets.yaml"),
+      home,
+      repoRoot: work,
+      env: { PATH: `bin/..:${pythonDir}:/bin` },
+    });
+    assert.equal(res.status, "defer", JSON.stringify(res));
+    assert.ok(!existsSync(join(work, "p.md.items.lock.sqlite")));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+await test("store appearing after lock acquisition never turns native close into defer", () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "close-race-")));
+  const [home, work] = [join(dir, "home"), join(dir, "work")];
+  mkdirSync(home);
+  mkdirSync(work);
+  writeFileSync(join(work, "p.md"), plan(["| a | One | done | #1 | no |  |  |  |  |"]));
+  writeFileSync(
+    join(home, "assets.yaml"),
+    "preferences: {evidence_store: {enabled: true, command: ./mock-store}}\n",
+  );
+  const lockUrl = new URL("../../plan-catalog/lock.ts", import.meta.url).href;
+  const entryUrl = new URL("./entry.ts", import.meta.url).href;
+  const inject =
+    `const rel = holdLockDb(lockPath).release; ` +
+    `writeFileSync(${JSON.stringify(join(work, "mock-store"))}, "#!/bin/sh\\ntouch ran\\n", { mode: 0o755 }); ` +
+    `return rel;`;
+  const hook =
+    `import { registerHooks } from "node:module";\n` +
+    `registerHooks({ load(url, ctx, next) {\n` +
+    `  if (url === ${JSON.stringify(lockUrl)}) {\n` +
+    `    const loaded = next(url, ctx);\n` +
+    `    const src = String(loaded.source)\n` +
+    `      .replace("return holdLockDb(lockPath).release;", ${JSON.stringify(inject)})\n` +
+    `      .replace("import process", "import { writeFileSync } from 'node:fs'; import process");\n` +
+    `    return { ...loaded, source: src };\n` +
+    `  }\n` +
+    `  return next(url, ctx);\n` +
+    `} });\n` +
+    `const { runPlansReopen } = await import(${JSON.stringify(entryUrl)});\n` +
+    `const res = runPlansReopen(${JSON.stringify(["close", "p.md", "--note", "Done", ...NOW])}, {\n` +
+    `  cwd: ${JSON.stringify(work)}, assetsPath: ${JSON.stringify(join(home, "assets.yaml"))},\n` +
+    `  home: ${JSON.stringify(home)}, repoRoot: ${JSON.stringify(work)}, env: { PATH: ${JSON.stringify(`${pythonDir}:/bin`)} },\n` +
+    `});\n` +
+    `console.log(JSON.stringify(res));\n`;
+  try {
+    const out = execFileSync(process.execPath, ["--input-type=module", "-e", hook], {
+      encoding: "utf8",
+    });
+    const res = JSON.parse(out.trim()) as { status: string; exitCode?: number; stderr?: string };
+    assert.equal(res.status, "handled", out);
+    assert.equal(res.exitCode, 0, out);
+    assert.equal(res.stderr, "evidence: store command not found\n");
+    assert.ok(!existsSync(join(work, "ran")));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

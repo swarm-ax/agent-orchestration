@@ -9,8 +9,6 @@ import {
   readDescriptor,
   statSync,
 } from "../../regular-file.ts";
-import { JsonDecodeError } from "../landing/forge/errors.ts";
-import { isDict, pyJsonLoads, type PyObject } from "../landing/forge/py-json.ts";
 import { forgeCachePath } from "../shared/sandbox.ts";
 import { forgeRefs, forgeRepo, planRepo } from "./plan-fields.ts";
 import type { Plan, PlansEnv } from "./plan-file.ts";
@@ -18,22 +16,26 @@ import { stateKind, unescape, type Layout } from "./table.ts";
 
 export { forgeRepo };
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
 /** Read-only `_read_forge_cache`: returns `undefined` on absent, non-regular, unreadable, or non-object JSON. */
-function readForgeCache(env: PlansEnv): PyObject | undefined {
+function readForgeCache(env: PlansEnv): Record<string, unknown> | undefined {
   const path = forgeCachePath(env.cwd, env.assetsPath);
   try {
     if (!statSync(path).isFile()) return undefined;
     const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
     try {
       if (!fstatSync(fd).isFile()) return undefined;
-      const parsed = pyJsonLoads(strictUtf8(readDescriptor(fd)));
-      return isDict(parsed) ? parsed : undefined;
+      // Uses native JSON.parse so unused big integers or deep nesting never trigger defensive defers.
+      const parsed: unknown = JSON.parse(strictUtf8(readDescriptor(fd)));
+      return isRecord(parsed) ? parsed : undefined;
     } finally {
       closeSync(fd);
     }
   } catch (error) {
     if (
-      error instanceof JsonDecodeError ||
+      error instanceof SyntaxError ||
       error instanceof TypeError ||
       (error instanceof Error && "code" in error)
     )
@@ -50,7 +52,7 @@ export function cachedOpenRefs(
   options: { folded: StatePrefixes; defaultRepo: string | undefined; forgeBatch: number },
 ): string[] {
   const cache = readForgeCache(env);
-  if (cache === undefined || cache.size === 0) return [];
+  if (cache === undefined || Object.keys(cache).length === 0) return [];
   const defaultRepo = planRepo(plan, options.defaultRepo);
   const refCol = layout.columns.get("ref");
   const open: string[] = [];
@@ -61,9 +63,11 @@ export function cachedOpenRefs(
     const { refs } = forgeRefs(cell, defaultRepo, options.forgeBatch);
     const hasOpen = [...refs].some((ref) => {
       const hash = ref.lastIndexOf("#");
-      const repoMap = cache.get(ref.slice(0, hash));
-      const entry = isDict(repoMap) ? repoMap.get(ref.slice(hash + 1)) : undefined;
-      return isDict(entry) && entry.get("state") === "open";
+      const repo = ref.slice(0, hash);
+      const num = ref.slice(hash + 1);
+      const repoMap = Object.hasOwn(cache, repo) ? cache[repo] : undefined;
+      const entry = isRecord(repoMap) && Object.hasOwn(repoMap, num) ? repoMap[num] : undefined;
+      return isRecord(entry) && Object.hasOwn(entry, "state") && entry.state === "open";
     });
     if (hasOpen) open.push(row.id);
   }

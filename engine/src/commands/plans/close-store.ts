@@ -1,4 +1,4 @@
-import { resolve } from "node:path";
+import { isAbsolute } from "node:path";
 
 import { pyStrip } from "../../commands-plans/types.ts";
 import { pyPrintable } from "../../host/text.ts";
@@ -74,18 +74,22 @@ function isExecutable(path: string): boolean {
   }
 }
 
-/** Read-only `shutil.which` check: defers if the configured store could run, else returns stderr notice. */
+const joinRaw = (dir: string, file: string): string =>
+  dir.endsWith("/") ? dir + file : `${dir}/${file}`;
+
+/** Read-only `shutil.which` check: preserves path components (`bin/..`, trailing `/`) as the OS sees them. */
 export function checkEvidence(env: PlansEnv, spec: EvidenceSpec): string | undefined {
   if (spec === undefined) return undefined;
   if (spec.exe.includes("/")) {
-    if (isExecutable(resolve(env.cwd, spec.exe))) deferNow("an evidence store may be on PATH");
+    const target = isAbsolute(spec.exe) ? spec.exe : joinRaw(env.cwd, spec.exe);
+    if (isExecutable(target)) deferNow("an evidence store may be on PATH");
   } else {
     const rawPath = env.env.PATH;
     if (rawPath === undefined) deferNow("an evidence store may be on PATH");
     if (rawPath !== "")
       for (const dir of rawPath.split(":")) {
-        if (isExecutable(resolve(env.cwd, dir === "" ? "." : dir, spec.exe)))
-          deferNow("an evidence store may be on PATH");
+        const base = dir === "" ? env.cwd : isAbsolute(dir) ? dir : joinRaw(env.cwd, dir);
+        if (isExecutable(joinRaw(base, spec.exe))) deferNow("an evidence store may be on PATH");
       }
   }
   return spec.enabled === true ? "evidence: store command not found\n" : undefined;
