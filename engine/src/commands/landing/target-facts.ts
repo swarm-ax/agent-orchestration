@@ -216,16 +216,17 @@ export function gatherFacts(reader: FactReader, remote: string, range: GatherRan
     baseOnHead = head === null || ancestor(git, base, head);
   }
   const containsHead = head !== null && ancestor(git, head, tip);
-  const read: TargetFacts = { ...facts, base, containsBase, baseOnHead, containsHead };
+  const rangeFacts = { base, containsBase, baseOnHead, containsHead };
   const loaded = reader.ports.tipPolicy(tip);
-  if (loaded === null) return { ...read, refetch: refetch(reader, remote, branch) };
+  if (loaded === null)
+    return Object.assign(facts, rangeFacts, { refetch: refetch(reader, remote, branch) });
   const error = policyError(loaded, range.detail);
   const invalid = new Set(loaded.invalidFields);
   const policy = Object.fromEntries(
     Object.entries(loaded.parsed).filter(([key]) => !invalid.has(key)),
   );
   const { warnings: compatibilityWarnings, skillHold } = loaded;
-  return { ...read, policy, error, compatibilityWarnings, skillHold };
+  return Object.assign(facts, rangeFacts, { policy, error, compatibilityWarnings, skillHold });
 }
 
 /** `gather`'s unknown target for an exception: a timeout, or Python's type name and message. */
