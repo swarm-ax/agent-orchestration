@@ -1,17 +1,17 @@
+import { overPace } from "../commands-routing/reviewer-pacing.ts";
 // `_usable_review_models` (orch_dispatch_reviewer.py) and the offer eligibility it reads from
 // `_candidate_offers` / `_eligible_offer` (orch_dispatch_candidates.py): the catalog model of every
-// offered `provider:model` pair that may review, in offer order. Pacing, service tiers and reset
-// times only describe an offer, so they are not computed.
-import { preference, type YamlMap } from "../core/entry.ts";
+// offered `provider:model` pair that may review, in offer order. Pacing matters here only when
+// Python compares a configured tier threshold for an eligible offer.
+import { preference, type YamlMap, type YamlValue } from "../core/entry.ts";
 import { truthy, type Catalog, type CatalogModel } from "./catalog.ts";
 import { hasEffort, instanceBlocked } from "./efforts.ts";
 import { standingEmergencyAccess } from "./emergency-grants.ts";
-import { tierFloors } from "./floors.ts";
+import { floorNumber, tierFloors } from "./floors.ts";
 import { modelGroup, modelPolicy, avoidMatch } from "./policy.ts";
-import { checkedView } from "./provider-view.ts";
+import { checkedView, offerText } from "./provider-view.ts";
 import { modelLock, providerState, scopeState, type Now } from "./quota.ts";
 import { resolver, type Resolve } from "./resolve.ts";
-import { Defer } from "./text.ts";
 
 type Context = {
   readonly catalog: Catalog;
@@ -34,7 +34,9 @@ export function offerModel(resolve: Resolve, mid: string, pool: YamlMap): Catalo
 function eligible(
   context: Context,
   pair: string,
-): { model: CatalogModel; blocked: Set<string | null> } | undefined {
+):
+  | { model: CatalogModel; pool: YamlMap; group: YamlMap | undefined; blocked: Set<string | null> }
+  | undefined {
   const colon = pair.indexOf(":");
   const provider = colon < 0 ? pair : pair.slice(0, colon);
   const mid = colon < 0 ? "" : pair.slice(colon + 1);
@@ -53,21 +55,34 @@ function eligible(
   const access = context.access(model, provider, context.canonical);
   if (!access.allowed || model.get("coordinator") === true || model.get("rating") === "unrated")
     return undefined;
-  return { model, blocked: instanceBlocked(pool, access.blocked, mid, model, context.resolve) };
+  return {
+    model,
+    pool,
+    group,
+    blocked: instanceBlocked(pool, access.blocked, mid, model, context.resolve),
+  };
 }
 
 /** `_candidate_offers(..., floor=, pick_top=, exclude_coordinator=True)`: the models offered with an effort. */
 function candidateModels(
   context: Context,
   available: readonly string[],
-  floor: number,
+  floor: YamlValue,
+  tiers: YamlMap,
 ): CatalogModel[] {
   const models: CatalogModel[] = [];
   for (const pair of available) {
-    if (typeof pair !== "string") throw new Defer("reviewer selection: an offer is not a string");
-    const offer = eligible(context, pair);
+    const offer = eligible(context, offerText(pair));
     if (offer === undefined) continue;
-    if (hasEffort(offer.model, floor, offer.blocked)) models.push(offer.model);
+    if (!hasEffort(offer.model, floor, offer.blocked)) continue;
+    const t3 = tiers.get("T3");
+    if (
+      typeof t3 !== "number" &&
+      typeof t3 !== "boolean" &&
+      overPace(offer.pool, offer.group, context.now)
+    )
+      floorNumber(tiers, "T3");
+    models.push(offer.model);
   }
   return models;
 }
@@ -78,15 +93,13 @@ export function usableModels(
   input: YamlMap,
   available: readonly string[] | undefined,
   now: Now,
-  floor = 0,
+  floor: YamlValue = 0,
   // A caller that stripped provider aliases must retain their lookup for wildcard grants.
   poolId?: Context["canonical"],
 ): readonly CatalogModel[] | undefined {
   const { assets, poolId: canonical } = checkedView(input);
   if (available === undefined) return undefined;
-  // Python compares the T3 floor with the clock of an over-pace pool, which fails for a non-number.
-  if (typeof tierFloors(assets).get("T3") !== "number")
-    throw new Defer("reviewer selection: the T3 tier floor is not a number");
+  const tiers = tierFloors(assets);
   const resolve = resolver(catalog);
   const context: Context = {
     catalog,
@@ -97,8 +110,8 @@ export function usableModels(
     canonical: poolId ?? canonical,
     avoid: avoidMatch(assets, resolve),
   };
-  const models = candidateModels(context, available, floor);
+  const models = candidateModels(context, available, floor, tiers);
   if (models.length === 0 && preference(assets, "below_tier") === "proceed")
-    return candidateModels(context, available, 0);
+    return candidateModels(context, available, 0, tiers);
   return models;
 }

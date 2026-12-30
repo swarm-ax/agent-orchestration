@@ -84,6 +84,11 @@ const LOCAL = (scores: string, extra = "", rating = "rated, source: aa-v5"): str
 const LETTERS = "a b c d e f g h i j k l".split(" ");
 
 const HANDLED: Case[] = [
+  {
+    name: "a local emergency effort that is not a list",
+    local: "emergency_efforts: max\n" + LOCAL("{high: 1}"),
+  },
+
   { name: "tier floors", assets: prefs("  tier_floors: {T1: 10, T2: 30.5, T3: 45, T4: 60}\n") },
   { name: "tier floors, unknown tier", assets: prefs("  tier_floors: {T9: -1}\n") },
   { name: "tier floors null", assets: prefs("  tier_floors: null\n") },
@@ -230,10 +235,6 @@ const REFUSED: Case[] = [
   },
   { name: "a long score", local: LOCAL("{high: 0.00000000000000}") },
   {
-    name: "a local emergency effort that is not a list",
-    local: "emergency_efforts: max\n" + LOCAL("{high: 1}"),
-  },
-  {
     name: "a numeric local id",
     local: "models:\n  - {id: 123, name: a, family: a, cost: normal, rating: unrated}\n",
   },
@@ -259,7 +260,7 @@ await test("a reviewer-selection rejection defers by its own reason", () => {
   const dir = mkdtempSync(join(tmpdir(), "check-notes-"));
   try {
     writeFileSync(join(dir, "a.yaml"), "");
-    for (const local of ["models:\n  - {id: 123}\n", "emergency_efforts: max\n"]) {
+    for (const local of ["models:\n  - {id: 123}\n", "emergency_efforts: 5\n"]) {
       writeFileSync(join(dir, "catalog.local.yaml"), local);
       const env = { HOME: dir, PATH: process.env.PATH ?? "/usr/bin:/bin" };
       const port = runOpsCommand("check", ["--assets", "a.yaml"], { cwd: dir, env });

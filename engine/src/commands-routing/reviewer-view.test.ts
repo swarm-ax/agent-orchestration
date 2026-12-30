@@ -54,7 +54,7 @@ void test("an alias two pools claim is Python's to route", () => {
       ["aliases", ["x"]],
     ]);
   const run = guarded(() => {
-    viewed(new Map([["providers", [claims("a"), claims("b")]]]), []);
+    viewed(new Map([["providers", [claims("a"), claims("b")]]]), []).poolId("x");
     return handled(0, []);
   });
   assert.deepEqual(run, { kind: "defer", reason: "an ambiguous provider alias" });
