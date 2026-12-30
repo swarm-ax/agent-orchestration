@@ -336,23 +336,20 @@ void test("CLI emits a budget advisory without failing", (t) => {
 
 void test("queue CLI warns at eight shards and when the pool budget is below the timeout floor", (t) => {
   const { root } = setupTempSelectorRepo(t, "ao-select-queue-");
-  const entries = Array.from({ length: 20 }, (_, i) => [
-    `src/area/queue-${i}.process.test.ts`,
-    575,
-  ]);
-  for (const [rel] of entries) writeRepoFile(root, `engine/${rel}`, "export {};\n");
-  writeRepoFile(
-    root,
-    "engine/tooling/test-timing/weights.d/queue.json",
-    JSON.stringify(Object.fromEntries(entries)),
-  );
-  for (const [cap, expected] of [
-    [2, 2],
-    [5, 5],
-    [7, 7],
-    [8, 8],
-    [9, 9],
+  const files = Array.from({ length: 20 }, (_, i) => `src/area/queue-${i}.process.test.ts`);
+  for (const rel of files) writeRepoFile(root, `engine/${rel}`, "export {};\n");
+  for (const [weight, cap, expected] of [
+    [575, 2, 2],
+    [575, 7, 7],
+    [575, 8, 8],
+    [575, 9, 9],
+    [2000, 6, 6],
   ] as const) {
+    writeRepoFile(
+      root,
+      "engine/tooling/test-timing/weights.d/queue.json",
+      JSON.stringify(Object.fromEntries(files.map((file) => [file, weight]))),
+    );
     const proc = spawnSync(
       process.execPath,
       [
@@ -368,7 +365,7 @@ void test("queue CLI warns at eight shards and when the pool budget is below the
     const result = JSON.parse(proc.stdout) as { shardCount: number };
     assert.equal(result.shardCount, expected);
     assert.equal(proc.stderr.includes("::warning::Queue capacity"), expected >= 8);
-    assert.equal(proc.stderr.includes("::warning::Queue suite weight"), expected < 6);
+    assert.equal(proc.stderr.includes("::warning::Queue suite weight"), weight === 2000);
   }
 });
 

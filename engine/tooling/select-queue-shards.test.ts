@@ -33,9 +33,10 @@ void test("queue never exceeds the pool budget", () => {
 });
 
 void test("queue warns when the suite needs more shards than the pool allows", () => {
-  assert.match(queueTimeoutAdvisory(20000, 6) ?? "", /needs 10 shards.*budget allows 6/u);
-  assert.equal(queueTimeoutAdvisory(11503, 6), undefined);
-  assert.match(queueTimeoutAdvisory(11503, 5) ?? "", /needs 6 shards.*budget allows 5/u);
+  assert.equal(queueTimeoutAdvisory(11714, 2), undefined);
+  assert.equal(queueTimeoutAdvisory(20000, 4), undefined);
+  assert.match(queueTimeoutAdvisory(20000, 3) ?? "", /needs 4 shards.*budget allows 3/u);
+  assert.match(queueTimeoutAdvisory(40000, 6) ?? "", /needs 7 shards.*budget allows 6/u);
   assert.equal(queueTimeoutAdvisory(100, 0), undefined);
 });
 

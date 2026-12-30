@@ -191,8 +191,8 @@ export function selectQueueProcessShards(
 }
 
 export function queueTimeoutAdvisory(totalWeight: number, maxShards: number): string | undefined {
-  // Allow 15% imbalance at 3.85 effective workers and 11 minutes of execution.
-  const needed = Math.ceil((totalWeight * 1.15) / (3.85 * 660));
+  // Allow 15% imbalance at 3.85 effective workers; 31 of the job's 35 minutes remain after setup.
+  const needed = Math.ceil((totalWeight * 1.15) / (3.85 * 1860));
   const allowed = Math.min(MAX_QUEUE_SHARDS, Math.max(MIN_QUEUE_SHARDS, maxShards));
   return allowed < needed
     ? `Queue suite weight ${totalWeight}s needs ${needed} shards to avoid the job timeout, but the runner pool budget allows ${allowed}. If shards time out, retry when the pool is less busy or reduce process test weights.`
