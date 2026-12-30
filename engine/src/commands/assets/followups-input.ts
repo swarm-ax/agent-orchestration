@@ -94,10 +94,14 @@ const BOOL = " --add --expire --on-recovery --due --full --stale ";
 const VAL =
   " --assets --catalog --ledger --now --done --rekey --entry --kind --ref --needs --after --plans-dir --available --restore ";
 
+function invalidArgument(message: string): never {
+  finish(handled(2, [], `error: ${message}\naction: correct the followups arguments and retry\n`));
+}
+
 function validateFlagValue(flag: string, val: string): void {
   if (["--assets", "--catalog", "--ledger"].includes(flag) && val.trim() === "")
-    deferNow("empty path option needs Python");
-  if (flag === "--kind" && !VALID_KINDS.has(val)) deferNow("invalid --kind needs Python");
+    invalidArgument(`${flag} requires a non-empty path`);
+  if (flag === "--kind" && !VALID_KINDS.has(val)) invalidArgument("invalid --kind");
 }
 function readFlag(
   argv: readonly string[],
@@ -110,7 +114,7 @@ function readFlag(
   const eq = tok.indexOf("=");
   const flag = eq === -1 ? tok : tok.slice(0, eq);
   if (BOOL.includes(` ${flag} `)) {
-    if (eq !== -1) deferNow(`unexpected value for ${flag}`);
+    if (eq !== -1) invalidArgument(`${flag} does not take a value`);
     flags.add(flag);
     if (OPS.has(flag)) ops.push(flag.slice(2));
     return i;
@@ -118,7 +122,7 @@ function readFlag(
   if (!VAL.includes(` ${flag} `)) deferNow(`unsupported flag ${flag}`);
   const val = eq === -1 ? argv[i + 1] : tok.slice(eq + 1);
   if (val === undefined || (eq === -1 && val.startsWith("-")))
-    deferNow(`option value needs Python: ${flag}`);
+    invalidArgument(`${flag} requires a value`);
   validateFlagValue(flag, val);
   if (flag === "--needs" && val === "") vals.delete(flag);
   else vals.set(flag, val);
@@ -139,10 +143,10 @@ export function parseArgs(argv: readonly string[]): Args {
         unknown.push(argv[++i] ?? "");
     } else i = readFlag(argv, i, vals, flags, ops);
   }
-  if (new Set(ops).size > 1) deferNow("conflicting followups operations");
+  if (new Set(ops).size > 1) invalidArgument("conflicting followups operations");
   if (unknown.length) rejectUnknown(unknown);
   const op = (ops[0] ?? "list") as Op;
   if ((op === "done" || op === "restore") && vals.get(`--${op}`) === "")
-    deferNow("empty followup selector needs Python");
+    invalidArgument(`--${op} requires a non-empty selector`);
   return { vals, flags, op };
 }

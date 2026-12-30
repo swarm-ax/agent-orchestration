@@ -636,37 +636,6 @@ await test("defer-before-lock covers F2, F4, F5, F8, F9, F10 and unported ops", 
       symlinkSync(target, join(dir, "followups-archive.jsonl"));
     },
   );
-  assertDefersCleanly(t, "F10-empty-done", BASE_ASSETS, (a) => [
-    "followups",
-    "--done",
-    "",
-    "--assets",
-    a,
-    "--now",
-    NOW,
-  ]);
-  assertDefersCleanly(t, "F10-invalid-kind", BASE_ASSETS, (a) => [
-    "followups",
-    "--add",
-    "--kind",
-    "bogus",
-    "--ref",
-    "r",
-    "--assets",
-    a,
-    "--now",
-    NOW,
-  ]);
-  assertDefersCleanly(t, "F10-dash-prefixed-value", BASE_ASSETS, (a) => [
-    "followups",
-    "--add",
-    "--ref",
-    "--stale-thing",
-    "--assets",
-    a,
-    "--now",
-    NOW,
-  ]);
   for (const [label, content, args] of [
     [
       "idempotency-key",
@@ -695,6 +664,31 @@ await test("defer-before-lock covers F2, F4, F5, F8, F9, F10 and unported ops", 
     ],
   ] as const) {
     assertDefersCleanly(t, label, content, args);
+  }
+});
+
+await test("invalid followups arguments are refused before any write", (t) => {
+  const dir = makeSandbox(t);
+  const assets = join(dir, "assets.yaml");
+  writeFileSync(assets, BASE_ASSETS);
+  const cases = [
+    ["--done", ""],
+    ["--restore", ""],
+    ["--add", "--kind", "bogus"],
+    ["--add", "--ref", "--stale-thing"],
+    ["--assets", ""],
+    ["--add=yes"],
+    ["--add", "--expire"],
+  ];
+  for (const args of cases) {
+    const before = readdirSync(dir).sort();
+    const result = runFollowups(["followups", ...args], { home: dir, env: { HOME: dir } });
+    assert.equal(result.status, "handled", JSON.stringify(args));
+    assert.equal(result.exitCode, 2, JSON.stringify(args));
+    assert.ok(result.stderr.startsWith("error: "));
+    assert.ok(result.stderr.includes("\naction: "));
+    assert.equal(readFileSync(assets, "utf8"), BASE_ASSETS);
+    assert.deepEqual(readdirSync(dir).sort(), before);
   }
 });
 
