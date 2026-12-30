@@ -6,13 +6,19 @@ import { dirname, join, resolve } from "node:path";
 import * as models from "../reviewer-selection/entry.ts";
 import { assetsPresent, hasLedger, plainAssets } from "./assets-shape.ts";
 import { requireEmptySandbox } from "./inputs.ts";
-import { deferNow, type RoutingEnv } from "./types.ts";
+import { deferNow, finish, handled, type RoutingEnv } from "./types.ts";
 
 /** `resolve` drops a `..` the disk follows through a link; Python opens the path as written. */
 export function requirePlainPath(env: RoutingEnv): void {
   const given = env.assetsPath;
   // Python expands a `~` for the plans directory only.
-  if (given.startsWith("~") || given.endsWith("/")) deferNow("assets path form");
+  if (given.startsWith("~") || given.endsWith("/"))
+    finish(
+      handled(1, [
+        "error: invalid assets path",
+        "action: specify an explicit assets file path and rerun",
+      ]),
+    );
   if (given.split("/").includes("..") || env.cwd.split("/").includes(".."))
     deferNow("assets path form");
 }

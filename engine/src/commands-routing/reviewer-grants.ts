@@ -11,7 +11,7 @@ import {
   unexpired,
 } from "../reviewer-selection/emergency-grants.ts";
 import * as models from "../reviewer-selection/entry.ts";
-import { deferNow } from "./types.ts";
+import { deferNow, finish, handled } from "./types.ts";
 
 const CHOICES: Record<string, readonly string[]> = {
   complexity: ["trivial", "standard", "hard", "frontier"],
@@ -39,17 +39,27 @@ export type Grants = {
   ) => Set<string>;
 };
 
+function invalidGrant(): never {
+  return finish(
+    handled(1, [
+      "error: invalid emergency approval",
+      "action: fix preferences.approved_emergency in assets.yaml and rerun",
+    ]),
+  );
+}
+
 /** `_grant_mismatch` over `complexity` and `risk`: the first condition the call fails. */
 function mismatch(when: YamlValue | undefined, call: Call): string | undefined {
-  if (!(when instanceof Map) || when.size === 0) return deferNow("a grant condition");
+  if (!(when instanceof Map)) return invalidGrant();
   for (const [name, listed] of Array.from(when)) {
+    if (name === "role" || name === "min_headroom") deferNow("a grant condition");
     const choices = name === "complexity" || name === "risk" ? CHOICES[name] : undefined;
     const known =
       choices !== undefined &&
       Array.isArray(listed) &&
       listed.length > 0 &&
       listed.every((one) => typeof one === "string" && choices.includes(one));
-    if (!known) deferNow("a grant condition");
+    if (!known) invalidGrant();
   }
   for (const name of ["complexity", "risk"] as const) {
     const listed = when.get(name);
@@ -78,7 +88,7 @@ function standing(entry: YamlValue, valid: (target: string) => boolean): string 
 
 export function emergencyGrants(assets: YamlMap, catalog: models.Catalog, call: Call): Grants {
   const entries = preference(assets, "approved_emergency") ?? [];
-  if (!Array.isArray(entries)) return deferNow("unreadable approvals");
+  if (!Array.isArray(entries)) return invalidGrant();
   const active: string[] = [];
   const targetOf = emergencyTarget(catalog);
   const off: { model: string; note: string }[] = [];
@@ -92,7 +102,7 @@ export function emergencyGrants(assets: YamlMap, catalog: models.Catalog, call: 
     if ([...entry.keys()].some((key) => !["target", "when", "until"].includes(key)))
       deferNow("a pending grant");
     const target = entry.get("target");
-    if (typeof target !== "string") return deferNow("a conditional grant target");
+    if (typeof target !== "string") return invalidGrant();
     const model = targetOf.model(target) ?? deferNow("a conditional grant target");
     const reason = mismatch(entry.get("when"), call);
     if (reason === undefined) active.push(target);
