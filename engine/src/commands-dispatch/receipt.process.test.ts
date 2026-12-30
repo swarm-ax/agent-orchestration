@@ -448,7 +448,6 @@ const cases: Case[] = [
       row("B", "#7"),
     ];
     const held = (scope: string): Partial<Case> => ({
-      defers: true,
       oracleSays: `hold ${scope} until the owner resumes it`,
     });
     const specs: Case[] = [
@@ -506,7 +505,6 @@ const cases: Case[] = [
   {
     name: "a paused URL ref with a query",
     ref: "https://github.com/o/r/pull/12?diff=split&page=2",
-    defers: true,
     home: paused({ plan: "wait" }),
     oracleSays: whole,
   },

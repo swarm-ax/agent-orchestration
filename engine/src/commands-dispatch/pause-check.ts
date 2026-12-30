@@ -1,20 +1,11 @@
 import { planFile, plansEntries } from "../commands/board/sandbox.ts";
-import { scanPlan, scanPlanText } from "../commands/plans/plan-file.ts";
-import { itemsLayout, unescape, type Layout } from "../commands/plans/table.ts";
+import { scanPlan } from "../commands/plans/plan-file.ts";
+import { itemsLayout } from "../commands/plans/table.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import {
-  isBareRefNumber,
-  labels,
-  pauseRepoOf,
-  pauseView,
-  refKey,
-  sameRef,
-} from "../plan-catalog/pauses.ts";
 import { existsSync, readRegularFile, realpathSync, statSync } from "../regular-file.ts";
 import { watchPlansDir, type ReadJournal } from "./host-watch.ts";
-import { exactHold } from "./pause-hold.ts";
+import { clearOfRef, exactHold, pauseView } from "./pause-hold.ts";
 import { deferNow } from "./result.ts";
-import { snapshotRefs } from "./thread-snapshot.ts";
 import { PULL, PULL_URL } from "./verdict-subject.ts";
 
 const MARKER = "<!-- orch:paused ";
@@ -32,8 +23,6 @@ const JOINS = pythonRegex(String.raw`\)[0-9]|[0-9]\t+[0-9]`);
 const OPAQUE = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._#-]*\Z`);
 const localRef = (ref: string, number: string | undefined, wanted: string | undefined): boolean =>
   (number === undefined && wanted !== undefined) || PULL.test(ref);
-// Text that this port and Python strip and split the same way.
-const PRINTABLE = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 /** The plan's text, as `open` follows links; `undefined` when a link leads nowhere. */
@@ -144,8 +133,6 @@ const ISSUE_URL = pythonRegex(
   String.raw`^https://github\.com/([a-z0-9-]+/[a-z0-9_.-]+)/issues/([1-9][0-9]{0,8})\Z`,
 );
 const SHORT_FORGE = pythonRegex(String.raw`^[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+#([1-9][0-9]{0,8})\Z`);
-const PLAN_REF = pythonRegex(String.raw`^plan:[A-Za-z0-9][A-Za-z0-9_.:-]*\Z`);
-const FIELD_CONTROL = pythonRegex(String.raw`[\x1c-\x1f]`);
 
 function refNumberOf(ref: string): string | undefined {
   return (
@@ -157,89 +144,25 @@ function refNumberOf(ref: string): string | undefined {
   );
 }
 
-function isScopeRef(ref: string): boolean {
-  return (
-    OPAQUE.test(ref) ||
-    PULL.test(ref) ||
-    PULL_URL.test(ref) ||
-    ISSUE_URL.test(ref) ||
-    SHORT_FORGE.test(ref) ||
-    PLAN_REF.test(ref) ||
-    BARE.test(ref)
-  );
-}
-
-function refMatches(query: string, ref: string, bare: boolean, candidate: string): boolean {
-  return (
-    sameRef(query, candidate) ||
-    (bare && candidate.endsWith(ref) && candidate.indexOf("#") === candidate.length - ref.length)
-  );
-}
-
-function scopeMayHold(
-  layout: Layout | undefined,
-  keys: readonly string[],
-  ref: string,
-  repo: string | undefined,
-  wholePlan: boolean,
-): boolean {
-  const query = refKey(ref, repo);
-  // A bare dispatch ref may have a repository override at the entry point. Keep every
-  // possible scope for its number, including a repository alias used as a literal key.
-  const bare = isBareRefNumber(ref);
-  const matches = (candidate: string): boolean => refMatches(query, ref, bare, candidate);
-  const matched = new Set<string>();
-  const refColumn = layout?.columns.get("ref") ?? -1;
-  for (const row of layout?.rows ?? []) {
-    const cell = unescape(row.cells[refColumn] ?? "");
-    if (!PRINTABLE.test(row.id) || !PRINTABLE.test(cell)) return true;
-    const ownLabels = labels(row.id, cell, repo);
-    if (!Array.from(ownLabels).some(matches)) continue;
-    if (wholePlan || keys.includes(`item ${row.id}`)) return true;
-    for (const label of Array.from(ownLabels)) matched.add(label);
-  }
-  return (
-    !wholePlan &&
-    keys.some((key) => {
-      if (!key.startsWith("ref ")) return false;
-      const paused = refKey(key.slice(4), repo);
-      return matched.has(paused) || matches(paused);
-    })
-  );
-}
-
-/** The ref-only path of Python's work_hold, with uncertain input left for Python. */
-function clearOfRef(
-  path: string,
-  text: string,
-  keys: readonly string[],
-  ref: string,
-  own: boolean,
-  journal?: ReadJournal,
-): boolean {
-  if (!isScopeRef(ref) || !keys.every((key) => PRINTABLE.test(key))) return false;
-  // Field indentation uses Python whitespace when discovering the plan's repository.
-  if (FIELD_CONTROL.test(text)) return false;
-  const wholePlan = keys.includes("plan");
-  if (own && wholePlan) return false;
-  try {
-    const threads = snapshotRefs(`${path.slice(0, -".md".length)}.threads.json`, journal);
-    if (threads === undefined) return false;
-    const plan = scanPlanText(text);
-    const layout = itemsLayout(plan);
-    if (layout && (!layout.columns.has("id") || !layout.head.every((cell) => PRINTABLE.test(cell))))
-      return false;
-    const repo = pauseRepoOf(plan.plain, plan.span);
-    if (threads.length > 0) {
-      const query = refKey(ref, repo);
-      const bare = isBareRefNumber(ref);
-      if (threads.some((childRef) => refMatches(query, ref, bare, refKey(childRef, repo))))
-        return false;
+function validatedPauseOrder(
+  plans: readonly ReturnType<typeof planTexts>[number][],
+): ReturnType<typeof planTexts> {
+  const stem = (name: string): string => name.slice(0, -".md".length);
+  const ordered = [...plans].sort((a, b) => {
+    const sa = stem(a.name);
+    const sb = stem(b.name);
+    return sa < sb ? -1 : sa > sb ? 1 : 0;
+  });
+  // Validate every pause record before returning a hold so Python can emit unreadable-state notes.
+  for (const plan of ordered) {
+    if (!MARKER_LINE.test(plan.text)) continue;
+    try {
+      pauseView(plan.text);
+    } catch {
+      return deferNow("invalid pause record");
     }
-    return !scopeMayHold(layout, keys, ref, repo, wholePlan);
-  } catch {
-    return false;
   }
+  return ordered;
 }
 
 function scanPausePlans(
@@ -291,7 +214,6 @@ function scanPausePlans(
           ? mayEqual(path, text, keys, ref)
           : mayHold(path, text, keys, number, localRef(ref, number, wanted), simpleLabel, spelled));
 
-
     if (!held) return undefined;
     if (exact) {
       const verdict = exactHold(path, text, ref, own);
@@ -301,22 +223,8 @@ function scanPausePlans(
     return deferNow("a plan may pause this ref");
   };
   const watch = journal && watchPlansDir(journal, folder);
-  const stem = (name: string): string => name.slice(0, -".md".length);
-  const plans = [...(watch?.plans ?? planTexts(folder))].sort((a, b) => {
-    const sa = stem(a.name);
-    const sb = stem(b.name);
-    return sa < sb ? -1 : sa > sb ? 1 : 0;
-  });
-  // Validate every pause record before returning a hold so Python can emit unreadable-state notes.
-  for (const plan of plans) {
-    if (!plan.text.includes(MARKER)) continue;
-    try {
-      pauseView(plan.text);
-    } catch {
-      return deferNow("invalid pause record");
-    }
-  }
-  for (const plan of plans) {
+  const plans = watch?.plans ?? planTexts(folder);
+  for (const plan of exact ? validatedPauseOrder(plans) : plans) {
     const hold = check(plan);
     if (hold !== undefined) return hold;
   }

@@ -279,7 +279,7 @@ await test("ref-only pause matches Python work_hold for repository-scoped refs a
       [
         "import argparse, json, sys, orch, orch_pause",
         "a = argparse.Namespace(plans_dir=sys.argv[1])",
-        "print(json.dumps([bool(orch_pause.work_hold(orch, a, sys.argv[2], ref=ref))",
+        "print(json.dumps([orch_pause.work_hold(orch, a, sys.argv[2], ref=ref)",
         "                  for ref in json.loads(sys.argv[3])]))",
       ].join("\n"),
       plans,
@@ -289,11 +289,13 @@ await test("ref-only pause matches Python work_hold for repository-scoped refs a
     { cwd: home, env, encoding: "utf8", timeout: 60_000 },
   );
   assert.equal(python.status, 0, python.stderr);
+  const holds: unknown = JSON.parse(python.stdout);
+  assert.ok(Array.isArray(holds));
   assert.deepEqual(
-    JSON.parse(python.stdout),
+    holds.map(Boolean),
     refs.map(([, held]) => held),
   );
-  for (const [ref, held] of refs) {
+  for (const [i, [ref, held]] of refs.entries()) {
     const check = () =>
       requireNoPause(plans, ref, undefined, undefined, undefined, undefined, true);
     const actual = runDispatchCheck(["--ref", ref, "--selection", "sel-1"], {
@@ -302,8 +304,14 @@ await test("ref-only pause matches Python work_hold for repository-scoped refs a
       assetsPath: assets,
     });
     if (held) {
+      const hold: unknown = holds[i];
+      assert.ok(typeof hold === "string");
       assert.throws(check, { message: "a plan may pause this ref" }, ref);
-      assert.deepEqual(actual, { status: "defer", reason: "a plan may pause this ref" }, ref);
+      assert.deepEqual(
+        actual,
+        { status: "handled", exitCode: 0, stdout: `action: ${hold}\n`, stderr: "" },
+        ref,
+      );
     } else {
       assert.doesNotThrow(check, ref);
       assert.equal(actual.status, "handled", ref);

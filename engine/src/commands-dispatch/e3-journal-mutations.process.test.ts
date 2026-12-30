@@ -208,40 +208,44 @@ void test("L15/L8/relevant writes: malformed tail, rotation, cap hit, and retro 
 });
 
 void test("side files and symlink repoints under lock invalidate journal and defer or hold", () => {
-  const sideCases: { name: string; held?: true; exitCode?: number; mutate: (box: Sandbox, ledger: string) => void }[] =
-    [
-      {
-        name: "assets.yaml lowered max_rounds",
-        held: true,
-        mutate: (b) =>
-          writeFileSync(
-            join(b.home, "assets.yaml"),
-            assets.replace("preferences:\n", "preferences:\n  review:\n    max_rounds: 1\n"),
-          ),
+  const sideCases: {
+    name: string;
+    held?: true;
+    exitCode?: number;
+    mutate: (box: Sandbox, ledger: string) => void;
+  }[] = [
+    {
+      name: "assets.yaml lowered max_rounds",
+      held: true,
+      mutate: (b) =>
+        writeFileSync(
+          join(b.home, "assets.yaml"),
+          assets.replace("preferences:\n", "preferences:\n  review:\n    max_rounds: 1\n"),
+        ),
+    },
+    {
+      name: "paused plan added under plans/",
+      held: true,
+      exitCode: 0,
+      mutate: (b) => {
+        mkdirSync(join(b.home, "plans"), { recursive: true });
+        for (const [rel, body] of Object.entries(paused("ref o/r#12", "#12")))
+          writeFileSync(join(b.home, rel), body);
       },
-      {
-        name: "paused plan added under plans/",
-        held: true,
-        exitCode: 0,
-        mutate: (b) => {
-          mkdirSync(join(b.home, "plans"), { recursive: true });
-          for (const [rel, body] of Object.entries(paused("ref o/r#12", "#12")))
-            writeFileSync(join(b.home, rel), body);
-        },
+    },
+    {
+      name: "symlinked ledger parent dir repointed to capped dir",
+      held: true,
+      mutate: (b) => {
+        const alt = join(b.home, "alt-dir");
+        mkdirSync(alt, { recursive: true });
+        writeFileSync(join(alt, "ledger.jsonl"), lines(receipt(), ...rounds(3)));
+        const link = join(b.home, "live-dir");
+        unlinkSync(link);
+        symlinkSync(alt, link);
       },
-      {
-        name: "symlinked ledger parent dir repointed to capped dir",
-        held: true,
-        mutate: (b) => {
-          const alt = join(b.home, "alt-dir");
-          mkdirSync(alt, { recursive: true });
-          writeFileSync(join(alt, "ledger.jsonl"), lines(receipt(), ...rounds(3)));
-          const link = join(b.home, "live-dir");
-          unlinkSync(link);
-          symlinkSync(alt, link);
-        },
-      },
-    ];
+    },
+  ];
   for (const tc of sideCases) {
     const initial = lines(receipt(), ...rounds(1));
     withBox({ name: tc.name, ledger: initial }, (box, env) => {
