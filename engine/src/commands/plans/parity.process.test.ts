@@ -14,7 +14,7 @@ import {
   truncateSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { guardDefer } from "../../../tooling/parity/write-guard.ts";
@@ -515,13 +515,14 @@ function content(path: string): string {
   }
 }
 
-/** Every entry below `dir`: kind, mode and content (or link target), so any stray write shows. */
-function descendants(dir: string): string[] {
-  return readdirSync(dir, { withFileTypes: true, recursive: true }).map((entry) =>
-    relative(dir, join(entry.parentPath, entry.name)),
-  );
+function descendants(dir: string, parent = ""): string[] {
+  return readdirSync(join(dir, parent)).flatMap((name) => {
+    const path = join(parent, name);
+    return lstatSync(join(dir, path)).isDirectory() ? [path, ...descendants(dir, path)] : [path];
+  });
 }
 
+/** Every entry below `dir`: kind, mode and content (or link target), so any stray write shows. */
 function tree(dir: string): Tree {
   const taken: Tree = {};
   for (const name of descendants(dir).sort()) {
