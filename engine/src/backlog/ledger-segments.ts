@@ -85,7 +85,7 @@ export function segmentReader(path: string, env: Env): SegmentReader {
   const load = (suffix: string, limit: number): SegmentLines => {
     if (suffix === "") return activeLines(path, limit);
     const spec = { ...ARCHIVE_SPEC, reduce: (fd: number) => scan(fd, path + suffix, limit) };
-    const loaded = loadArchiveReduced(path + suffix, spec, cacheEnv);
+    const loaded = loadArchiveReduced(path + suffix, spec, cacheEnv, { maxCacheBytes: limit });
     if (loaded.pending !== undefined) pending.set(suffix, loaded.pending);
     return loaded.value;
   };
