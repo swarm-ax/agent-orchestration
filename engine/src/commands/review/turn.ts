@@ -1,17 +1,12 @@
 // One reviewer turn under the reviews lock: _record_review (orch_review_rounds.py) from the turn lookup
 // through the clean-review class checks, and _rebase_review_range. Every I/O step is a hook.
-import { isAscii } from "../../commands-dispatch/pycompat.ts";
-import { requireCoordinates } from "./cap-flow.ts";
-import type { Coordinates } from "./cap-flow.ts";
-import { movedReview } from "./moved.ts";
-import type { Peer, ShadowMatch } from "./moved.ts";
-import { isMap, put, truthy } from "./projection.ts";
-import type { Row } from "./projection.ts";
+import { requireCoordinates, type Coordinates } from "./cap-flow.ts";
+import { movedReview, type Peer, type ShadowMatch } from "./moved.ts";
+import { isMap, put, truthy, type Row } from "./projection.ts";
 import { isCommitSha } from "./refs.ts";
 import { Defer } from "./report-text.ts";
 import { REVIEW_NONBLOCKING_CLASSES } from "./report.ts";
-import { runKey, sameRun, shown } from "./resolutions.ts";
-import type { Retry } from "./resolutions.ts";
+import { runKey, sameRun, shown, type Retry } from "./resolutions.ts";
 import { hashKey, need, pyEquals, PythonRaises } from "./values.ts";
 
 export interface TurnInput {
@@ -83,7 +78,6 @@ export function rebaseReviewRange(
   earlier: readonly Row[],
   flag: string,
 ): Row | string {
-  if (!isAscii(value)) throw new Defer("str.lower");
   const text = value.toLowerCase();
   const cut = text.indexOf("..");
   const oldHead = cut < 0 ? text : text.slice(cut + 2);
@@ -107,7 +101,7 @@ export function rebaseReviewRange(
 function runList(value: unknown): readonly string[] {
   if (value === undefined) return [];
   if (Array.isArray(value) && value.every((run) => typeof run === "string")) return value;
-  throw new Defer("--resolves membership outside a list of run IDs");
+  throw new TypeError("--resolves must be a list of run IDs");
 }
 
 /** Python iteration of `finding_classes`: map keys, list items or string characters. */
