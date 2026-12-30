@@ -25,7 +25,7 @@ import {
   dispatchArgs,
   read,
   framed,
-} from "./rpc-gates-fixture.process.test.ts";
+} from "./rpc-gates-fixture.fixture.ts";
 
 for (const [command, args] of Object.entries(gates)) {
   const req = request(command, args);

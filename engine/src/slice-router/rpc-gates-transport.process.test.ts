@@ -20,7 +20,7 @@ import {
   rpc,
   dispatchArgs,
   read,
-} from "./rpc-gates-fixture.process.test.ts";
+} from "./rpc-gates-fixture.fixture.ts";
 
 function pipe(req: Request, python = false) {
   return defaultRunner(

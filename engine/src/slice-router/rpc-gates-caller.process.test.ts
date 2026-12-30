@@ -21,7 +21,7 @@ import {
   dispatchArgs,
   read,
   framed,
-} from "./rpc-gates-fixture.process.test.ts";
+} from "./rpc-gates-fixture.fixture.ts";
 
 const workerDir = join(state, "worker");
 const catalog = read(join(import.meta.dirname, "../../../skills/agent-orchestration/catalog.yaml"));
