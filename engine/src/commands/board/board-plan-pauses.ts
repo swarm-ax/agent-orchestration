@@ -169,7 +169,7 @@ function pauseReasons(
   const ids = rows.map(({ id }) => id);
   if (!whole) checkPauseUrls(rows, view.keys);
   if (whole || (new Set(ids).size === ids.length && ids.every((id) => ITEM_ID.test(id)))) {
-    const state = refsState(rows.map(({ id, ref }) => [id, ref]));
+    const state = refsState(rows.map(({ id, ref }): [string, string | undefined] => [id, ref]));
     return itemPauseReasons(text, state, ids, plan.repo);
   }
   const repo = plan.repo ?? pauseRepoOf(view.plain, undefined);
