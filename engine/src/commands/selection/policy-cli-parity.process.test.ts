@@ -52,6 +52,13 @@ const CASES: Case[] = [
   usage("signed and grouped numbers", ["--context-tokens", "+1_0"], 0, "keep context"),
   usage("a number that is not one", ["--context-tokens", "1.5"], 2, "invalid int value"),
   usage("a number past double precision", ["--context-tokens", "9".repeat(30)], 0, "refresh"),
+  usage("the most digits Python reads", ["--context-tokens", "9".repeat(4300)], 0, "refresh"),
+  usage(
+    "grouped digits up to the limit",
+    ["--context-tokens", `+${"9_".repeat(4299)}9`],
+    0,
+    "keep",
+  ),
   usage("an unknown flag", ["--bogus"], 2, "unrecognized arguments"),
   usage("exclusive modes", ["--check", "--review-required", "yes"], 2, "not allowed with"),
   usage("a bad choice", ["--review-required", "maybe"], 2, "invalid choice"),
@@ -144,6 +151,38 @@ for (const spec of CASES)
       assert.equal(python.status, spec.exits, python.stdout + python.stderr);
       assert.ok((python.stdout + python.stderr).includes(spec.says), python.stdout + python.stderr);
       assert.deepEqual(port, python);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+const refused: [name: string, args: string[]][] = [
+  ["4301 digits", ["--context-tokens", "9".repeat(4301)]],
+  ["4301 grouped digits", [`--context-tokens=${"9_".repeat(4300)}9`]],
+  ["a window of 5000 digits", ["--context-tokens", "10", "--context-window", "9".repeat(5000)]],
+  ["a window of 5000 digits alone", ["--context-window", "9".repeat(5000)]],
+];
+for (const [name, args] of refused)
+  void test(`policy leaves to Python ${name}`, () => {
+    const dir = mkdtempSync(join(tmpdir(), "policy-digits-"));
+    try {
+      const env = { PATH: process.env.PATH, HOME: dir, LANG: "C.UTF-8", AO_NO_DAEMON: "1" };
+      const run = (command: string, script: string, engine: Record<string, string>) => {
+        const { status, stdout, stderr } = spawnSync(command, [script, "policy", ...args], {
+          cwd: dir,
+          env: { ...env, PYTHONDONTWRITEBYTECODE: "1", AO_LEDGER_CACHE: "0", ...engine },
+          encoding: "utf8",
+        });
+        return { status, stdout, stderr };
+      };
+      const python = run("python3", orch, { AO_ENGINE: "python", AO_NATIVE: "0", AO_OFFLINE: "1" });
+      assert.equal(python.status, 2, python.stdout);
+      assert.ok(python.stderr.includes("invalid int value"), python.stderr);
+      const alone = run(process.execPath, cli, { AO_ENGINE: "ts", AO_ALLOW_PYTHON: "0" });
+      assert.equal(alone.status, 1, alone.stderr);
+      assert.ok(alone.stderr.includes("not ported to the engine"), alone.stderr);
+      assert.deepEqual(run(process.execPath, cli, { AO_ENGINE: "ts" }), python);
+      assert.deepEqual(snapshot(dir), []);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

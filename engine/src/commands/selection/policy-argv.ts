@@ -35,10 +35,12 @@ const SPEC: ArgparseSpec = {
   deferCloseChoice: false,
 };
 
+const long = (arg: string) => Array.from(arg).filter((c) => c >= "0" && c <= "9").length > 4300;
+
 /** The options, or argparse's error. */
 export function policyFlags(argv: readonly string[]): Flags | SelectionResult {
-  // Every command takes a key, whose receipt this port does not write.
-  if (argv.some((arg) => arg.startsWith("--i"))) deferNow("flag needs argparse");
+  // This port writes no receipt for a key, and Python's `int` refuses more than 4300 digits.
+  if (argv.some((arg) => arg.startsWith("--i") || long(arg))) deferNow("flag needs argparse");
   try {
     const { flags, help } = parseArgparse(SPEC, argv);
     if (help) deferNow("policy help");
@@ -54,8 +56,6 @@ export function policyFlags(argv: readonly string[]): Flags | SelectionResult {
 
 /** `int(text)` of a value argparse accepted. */
 export const pyInteger = (flags: Flags, name: string): bigint | undefined => {
-  const text = flags.get(name);
-  if (typeof text !== "string") return undefined;
-  const digits = text.trim().replaceAll("_", "");
-  return digits.startsWith("-") ? -BigInt(digits.slice(1)) : BigInt(digits.replace("+", ""));
+  const text = String(flags.get(name) ?? "").replaceAll("_", "");
+  return text === "" ? undefined : BigInt(text.trim().replace("+", ""));
 };
