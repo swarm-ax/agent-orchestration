@@ -117,11 +117,11 @@ function authorTier(
   const emergency = emergencyEfforts(catalog);
   const rated: number[] = [];
   const all: number[] = [];
-  for (const [effort, value] of scores) {
-    if (typeof value !== "number") continue;
+  scores.forEach((value, effort) => {
+    if (typeof value !== "number") return;
     all.push(value);
     if (!emergency.has(effort)) rated.push(value);
-  }
+  });
   const pool = rated.length > 0 ? rated : all;
   if (pool.length === 0) return undefined;
   const score = Math.max(...pool);
