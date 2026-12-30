@@ -583,3 +583,25 @@ void test("a stale single plan records the date in its nudge zone", () => {
   assert.deepEqual(native.outcome, oracle.outcome);
   assert.ok(readFileSync(state, "utf8").includes('"stale_hint_day": "2026-03-03"'));
 });
+
+void test("single tick prints the approved global tier notice before child health and crossings", () => {
+  const configure = () => {
+    unpaused();
+    delegating("pendiente");
+    utimesSync(plan, 1_700_000_000, 1_700_000_000);
+    writeFileSync(assets, "preferences: {approved_fast: [codex]}\n");
+    mkdirSync(join(home, ".codex"), { recursive: true });
+    writeFileSync(join(home, ".codex", "config.toml"), 'service_tier = "fast"\n');
+  };
+  const args = ["harvest.threads.json", "--now", "2026-03-04T05:06:07Z"];
+  build(configure);
+  const native = engine(args).outcome;
+  build(configure);
+  const oracle = python(args).outcome;
+  assert.equal(oracle.code, 0, oracle.stderr);
+  const notice = oracle.stdout.indexOf("sets fast globally");
+  const health = oracle.stdout.indexOf("child health:");
+  const crossing = oracle.stdout.indexOf("crossing:");
+  assert.ok(notice >= 0 && notice < health && health < crossing, oracle.stdout);
+  assert.deepEqual(native, oracle);
+});

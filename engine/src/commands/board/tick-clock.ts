@@ -9,10 +9,10 @@ import { clock, type Time } from "./state.ts";
 const DAY = pythonRegex(String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}\Z`);
 
 export function nudgeZone(value: unknown, vars: NodeJS.ProcessEnv): string | undefined {
-  if (value === "local") return value;
   if (typeof value !== "string" || value === "UTC") return undefined;
   if (vars.PYTHONTZPATH !== undefined || vars.TZDIR !== undefined)
     return deferNow("configured time zone database needs Python");
+  if (value === "local") return value;
   return resetZone(value) === undefined ? undefined : value;
 }
 

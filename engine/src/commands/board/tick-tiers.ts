@@ -46,20 +46,20 @@ function capped(lines: string[], full: boolean): string[] {
     : [...lines.slice(0, CAP), `… ${lines.length - CAP} more (rerun with --full)`];
 }
 
-/** The default notices, then Python's compact action and optional follow-up. */
-export function tierLines(changes: TierChanges, decision: string, full: boolean): string[] {
-  const lines = capped([...new Set(changes.notes)], full);
+export function tierNotices(changes: TierChanges, full: boolean): string[] {
+  return capped([...new Set(changes.notes)], full);
+}
+
+export function tierActionLines(changes: TierChanges, decision: string, full: boolean): string[] {
   const actions = [...new Set(changes.actions)];
   const first = actions.at(0);
-  if (first === undefined) return [...lines, action(decision || "none")];
+  if (first === undefined) return [action(decision || "none")];
   if (actions.length === 1) {
     const combined = action(decision === "" ? first : `${first}; then ${decision}`);
-    if (Array.from(combined).length <= PLAN_LINE_MAX || decision === "")
-      return [...lines, combined];
-    return [...lines, `next: ${decision}`, action(first)];
+    if (Array.from(combined).length <= PLAN_LINE_MAX || decision === "") return [combined];
+    return [`next: ${decision}`, action(first)];
   }
   return [
-    ...lines,
     ...capped(
       actions.map((step) => `note: ${step}`),
       full,
@@ -70,4 +70,9 @@ export function tierLines(changes: TierChanges, decision: string, full: boolean)
         (decision === "" ? "" : "; then follow the next step"),
     ),
   ];
+}
+
+/** The batch tick prints notices and actions together after its conversation report. */
+export function tierLines(changes: TierChanges, decision: string, full: boolean): string[] {
+  return [...tierNotices(changes, full), ...tierActionLines(changes, decision, full)];
 }

@@ -228,6 +228,21 @@ const cases: Case[] = [
     host({ "assets.yaml": prefs("board", "nudge_timezone: America/Los_Angeles") }, [STALLED]),
   ),
   run(
+    "the local nudge zone matches Python near midnight",
+    host({ "assets.yaml": prefs("board", "nudge_timezone: local") }, [STALLED], {
+      vars: { TZ: "America/Los_Angeles" },
+    }),
+  ),
+  ...["TZDIR", "PYTHONTZPATH"].map((variable) =>
+    defers(
+      `the local nudge zone with ${variable} overridden`,
+      host({ "assets.yaml": prefs("board", "nudge_timezone: local") }, [STALLED], {
+        vars: { TZ: "America/New_York", [variable]: "/nonexistent" },
+      }),
+      "configured time zone database needs Python",
+    ),
+  ),
+  run(
     "an invalid nudge zone uses UTC",
     host({ "assets.yaml": prefs("board", "nudge_timezone: No/Such_Zone") }, [STALLED]),
   ),

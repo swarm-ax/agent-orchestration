@@ -11,7 +11,7 @@ import { tickClock, tickHost } from "./tick-host.ts";
 import { readQuiet } from "./tick-single-read.ts";
 import { capped, observedLines, record } from "./tick-single-state.ts";
 import { targets } from "./tick-single-targets.ts";
-import { tierLines, worktreeSummary } from "./tick-tiers.ts";
+import { tierActionLines, tierNotices, worktreeSummary } from "./tick-tiers.ts";
 
 /** Runs a tick and saves the reduced-ledger caches it read only when it answered with success. */
 export function savingCaches(
@@ -56,14 +56,22 @@ export function singleTick(env: BoardEnv, parsed: Parsed): SelectionResult {
         return advice;
       return `${decision}; ${advice}`;
     };
+    const full = parsed.flags.has("--full");
+    const tierNotes = tierNotices(seen.tiers, full);
     const decisionLines = (decision: string): string[] => {
       const final = withHealth(decision);
-      return tierLines(seen.tiers, final === "none" ? "" : final, parsed.flags.has("--full"));
+      return tierActionLines(seen.tiers, final === "none" ? "" : final, full);
     };
     if (seen.kind === "paused")
-      return handled(0, [...seen.health.lines, ...notes, ...decisionLines(seen.holds.join("; "))]);
+      return handled(0, [
+        ...tierNotes,
+        ...seen.health.lines,
+        ...notes,
+        ...decisionLines(seen.holds.join("; ")),
+      ]);
     if (seen.kind === "closed")
       return handled(0, [
+        ...tierNotes,
         ...seen.health.lines,
         ...notes,
         ...decisionLines(
@@ -77,6 +85,7 @@ export function singleTick(env: BoardEnv, parsed: Parsed): SelectionResult {
     const combined = decision === "" ? seen.holds : [...seen.holds, decision];
     return handled(0, [
       ...advisoryLines,
+      ...tierNotes,
       ...seen.health.lines,
       ...crossings,
       ...notes,
