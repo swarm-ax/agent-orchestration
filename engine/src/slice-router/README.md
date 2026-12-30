@@ -134,10 +134,11 @@ else `~/.local/state`): a 0700 folder, 0600 files. `AO_ENGINE_RECORD=0` turns it
 `python` never record. A record error is silent and changes no answer, exit code or route. A call
 that never reaches the router (unported command, unreadable settings) has no line.
 
-Two fields are optional, on deferred calls too. `lock_wait_ms` is the time `select` and
+Three fields are optional, on deferred calls too. `lock_wait_ms` is the time `select` and
 `dispatch-check` spent taking `.reviews.lock.sqlite` (summed over tries, not the time held); it is
 part of `ms` and omitted when 0. `attempts` counts the tries of a reviewer `select` or
-`dispatch-check` write and is omitted when 1.
+`dispatch-check` write and is omitted when 1. `skill_version` is the installed `SKILL.md`
+front-matter `version` that handled the call, omitted when unavailable or on older rows.
 
 The record is disposable telemetry, not a ledger:
 

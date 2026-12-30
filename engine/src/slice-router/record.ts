@@ -24,6 +24,7 @@ export {
   takeHandlerError,
 } from "../commands/shared/handler-error.ts";
 import { pythonRegex } from "../parity/regex.ts";
+import { skillFile } from "../skill-dir.ts";
 import { STATIC_REASON_LINES } from "./record-reason-catalog.ts";
 import type { Env } from "./router.ts";
 import type { Verdict } from "./shadow.ts";
@@ -49,6 +50,29 @@ const APPEND =
   constants.O_NONBLOCK;
 
 const DAY_FILE = pythonRegex(String.raw`^engine-calls-[0-9]{4}-[0-9]{2}-[0-9]{2}\.jsonl$`);
+const SKILL_VERSION = pythonRegex(String.raw`^ {2}version: *"([0-9]+\.[0-9]+\.[0-9]+)"\s*\Z`);
+let cachedVersion: { value: string | undefined } | undefined;
+
+/** The installed skill's `SKILL.md` version, cached once per process; `undefined` if unavailable. */
+function skillVersion(): string | undefined {
+  if (cachedVersion !== undefined) return cachedVersion.value;
+  let value: string | undefined;
+  try {
+    const [first, ...lines] = readFileSync(skillFile("SKILL.md"), "utf8").split("\n");
+    for (const line of first?.trim() === "---" ? lines : []) {
+      if (line.trim() === "---") break;
+      const found = SKILL_VERSION.exec(line)?.[1];
+      if (found !== undefined) {
+        value = found;
+        break;
+      }
+    }
+  } catch {
+    value = undefined;
+  }
+  cachedVersion = { value };
+  return value;
+}
 /** A day's record file or the file of its shadow differences: what expires. */
 const EXPIRING = pythonRegex(
   String.raw`^engine-calls-[0-9]{4}-[0-9]{2}-[0-9]{2}(\.diffs)?\.jsonl$`,
@@ -281,6 +305,8 @@ interface Row {
   lock_wait_ms?: number | undefined;
   /** Tries of the write, when more than one. */
   attempts?: number | undefined;
+  /** Installed `SKILL.md` version that handled the call; absent when unavailable or on old rows. */
+  skill_version?: string | undefined;
 }
 
 function errorFields(
@@ -320,6 +346,7 @@ export function recordCall(
       shadow: "shadow" in outcome ? outcome.shadow : undefined,
       lock_wait_ms: waited > 0 ? waited : undefined,
       attempts: attempts > 1 ? attempts : undefined,
+      skill_version: skillVersion(),
     };
     const line = JSON.stringify(row) + "\n";
     if (Buffer.byteLength(line) <= LINE_LIMIT) appendDay(dir, row.at, ".jsonl", line);

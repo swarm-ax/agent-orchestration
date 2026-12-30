@@ -22,8 +22,20 @@ import { join } from "node:path";
 import test, { mock } from "node:test";
 
 import { noteHandlerError } from "../commands/shared/handler-error.ts";
+import { readDeferHealth } from "./defer-health.ts";
 import { readRecords, recordCall } from "./record.ts";
 import { runPorted, type Dispatch, type WireOptions } from "./wire.ts";
+
+const EXPECTED_SKILL_VERSION = (() => {
+  const text = readFileSync(
+    new URL("../../../skills/agent-orchestration/SKILL.md", import.meta.url),
+    "utf8",
+  );
+  const line = text.split("\n").find((row) => row.startsWith('  version: "'));
+  const found = line?.slice('  version: "'.length).replace('"', "").trim();
+  assert.notEqual(found, undefined, "SKILL.md front matter must contain a version");
+  return found;
+})();
 
 /** The size at which `record.ts` stops writing to a day's file. */
 const DAY_LIMIT = 1024 * 1024;
@@ -108,8 +120,23 @@ await test("a hybrid call records command, subcommand, flag names, stage, outcom
       return rest;
     });
     assert.deepEqual(rows, [
-      { v: 1, command: "policy", flags: ["--repo", "--full"], stage: 1, exit: 3 },
-      { v: 1, command: "operator-turn", sub: "status", flags: ["--owner"], stage: 1, exit: 3 },
+      {
+        v: 1,
+        command: "policy",
+        flags: ["--repo", "--full"],
+        stage: 1,
+        exit: 3,
+        skill_version: EXPECTED_SKILL_VERSION,
+      },
+      {
+        v: 1,
+        command: "operator-turn",
+        sub: "status",
+        flags: ["--owner"],
+        stage: 1,
+        exit: 3,
+        skill_version: EXPECTED_SKILL_VERSION,
+      },
       {
         v: 1,
         command: "operator-turn",
@@ -117,6 +144,7 @@ await test("a hybrid call records command, subcommand, flag names, stage, outcom
         flags: ["--owner"],
         stage: null,
         defer: "stage not approved",
+        skill_version: EXPECTED_SKILL_VERSION,
       },
     ]);
     assert.deepEqual(
@@ -589,10 +617,45 @@ await test("hybrid records land-check but leaves the answer to Python", async ()
           flags: ["--ref", "--risk"],
           stage: null,
           defer: "stage not approved",
+          skill_version: EXPECTED_SKILL_VERSION,
         },
       ],
     );
   } finally {
+    at.done();
+  }
+});
+
+await test("readRecords and readDeferHealth stay tolerant of old rows without skill_version", () => {
+  pinClock();
+  const at = box();
+  try {
+    ownFolder(at.folder);
+    const oldRow = JSON.stringify({
+      v: 1,
+      at: FIXED_DAY,
+      command: "policy",
+      flags: ["--full"],
+      stage: 1,
+      exit: 0,
+      ms: 5,
+    });
+    writeFileSync(at.file, `${oldRow}\n`);
+    const read = readRecords(at.env);
+    assert.equal(read.skipped, 0);
+    assert.equal(read.records.length, 1);
+    assert.equal(read.records[0]?.skill_version, undefined);
+    const health = readDeferHealth(at.env, {
+      now: Date.parse(FIXED_DAY),
+      proven: new Set(["policy"]),
+    });
+    assert.equal(health.length, 1);
+    const [policyHealth] = health;
+    assert.ok(policyHealth !== undefined);
+    assert.equal(policyHealth.answered, 1);
+    assert.equal(policyHealth.deferred, 0);
+  } finally {
+    mock.timers.reset();
     at.done();
   }
 });
