@@ -96,11 +96,11 @@ function issueOf(raw: string): string | undefined {
 function noteRepo(
   flags: Flags,
   checkout: Where | undefined,
-  assets: ReturnType<typeof logAssets>,
+  assets: LogAssets,
 ): { repo: string; unknown: boolean; fallback: boolean } {
   const named = text(flags, "--repo");
   if (named !== "")
-    return { repo: explicitRepo(named, assets.repoKey), unknown: false, fallback: false };
+    return { repo: explicitRepo(named, assets.aliases), unknown: false, fallback: false };
   const derived =
     checkout === undefined
       ? { repo: undefined, fallback: false }

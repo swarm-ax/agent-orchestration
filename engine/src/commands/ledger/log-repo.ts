@@ -24,7 +24,7 @@ export type Where = {
   env: Readonly<Record<string, string | undefined>>;
   keepGitEnv?: readonly string[];
 };
-type Alias = Aliases | ((name: string) => string);
+
 export type LogCheckout = { root: Where; input: Where };
 
 const DOUBTFUL_EDGE = pythonRegex(String.raw`^[\x00-\x1f\x7f]|[\x00-\x1f\x7f]\Z`);
@@ -140,16 +140,12 @@ export function reviewCheckoutRepo(
  */
 export function logCheckoutRepo(
   where: Where,
-  alias: Alias,
+  aliases: Aliases,
   policy = policyAt(where.cwd),
 ): string | undefined {
   const named = policy.fields.get("Repo-name");
-  if (named !== undefined && validRepoName(named)) return explicitRepo(named, alias);
-  const lookup: LookupAlias = (name) => {
-    if (typeof alias !== "function") return alias.get(name);
-    const mapped = alias(name);
-    return mapped === name ? undefined : mapped;
-  };
+  if (named !== undefined && validRepoName(named)) return explicitRepo(named, aliases);
+  const lookup: LookupAlias = (name) => aliases.get(name);
   return (
     remoteRepo(identityGit(where, ["config", "--get", "remote.origin.url"]), where.env, lookup) ??
     derivedName(commonRepoPath(where, where.cwd) ?? where.cwd, lookup, where.env)
@@ -157,36 +153,36 @@ export function logCheckoutRepo(
 }
 
 /** `_log_repo` without `--repo`, using the Git root or the current directory outside Git. */
-export function itemRepo(where: Where, alias: Alias): string | undefined {
+export function itemRepo(where: Where, aliases: Aliases): string | undefined {
   const top = toplevel(where);
   const root = top === undefined || !isDirectory(top) ? where : { ...where, cwd: top };
-  return logCheckoutRepo(root, alias);
+  return logCheckoutRepo(root, aliases);
 }
 
 /** Note events can use the checkout directory when it has no origin. */
 export function logNoteRepo(
   where: Where,
-  alias: Alias,
+  aliases: Aliases,
 ): { repo: string | undefined; fallback: boolean } {
   if (
     toplevel(where) !== undefined &&
     identityGit(where, ["config", "--get", "remote.origin.url"]).code === 1
   )
-    return { repo: itemRepo(where, alias), fallback: true };
-  return { repo: repoOf("", where, alias), fallback: false };
+    return { repo: itemRepo(where, aliases), fallback: true };
+  return { repo: repoOf("", where, aliases), fallback: false };
 }
 
 /** `_log_repo` returns no name when both the origin and directory look like worktrees. */
 export function repoOf(
   given: string,
   where: Where,
-  alias: Alias = (name) => name,
+  aliases: Aliases = new Map(),
 ): string | undefined {
-  return given === "" ? itemRepo(where, alias) : explicitRepo(given, alias);
+  return given === "" ? itemRepo(where, aliases) : explicitRepo(given, aliases);
 }
 
 /** Only inferred names lose a trailing .git or undergo the suspicious-name check. */
-export function explicitRepo(given: string, alias: Alias): string {
+export function explicitRepo(given: string, aliases: Aliases): string {
   const key = repoKey(given);
-  return typeof alias === "function" ? alias(key) : (alias.get(key) ?? key);
+  return aliases.get(key) ?? key;
 }

@@ -29,7 +29,7 @@ export function logRetroStart(argv: readonly string[], env: LedgerMutationEnv): 
   return guarded(() => {
     const { flags, repo: given, ifDue, claim, closed } = retroArgs(argv);
     const assets = logAssets(env.cwd, env.assetsPath, env.env, true);
-    const repo = explicitRepo(given, assets.repoKey);
+    const repo = explicitRepo(given, assets.aliases);
     const config = configOf(env, assets, repo);
     const routes = routesOf(assets);
     const clock = env.now?.() ?? new Date();

@@ -43,6 +43,7 @@ export function checkProviders(assets: YamlMap, reader: boolean, env: HostInput[
 }
 
 export type Names = {
+  aliases: ReadonlyMap<string, string>;
   /** `_alias_repo` of a repository name. */
   repoKey: (name: string) => string;
   /** `_pool_id`: the pool a provider name belongs to. */
@@ -58,11 +59,7 @@ function ownPool(assets: YamlMap, provider: string): string {
 }
 
 /** Repository aliases use the same closure as review receipts, including cycles. */
-export function namesOf(
-  input: HostInput,
-  assets: YamlMap,
-  scoped = false,
-): Names & { aliases: ReadonlyMap<string, string> } {
+export function namesOf(input: HostInput, assets: YamlMap, scoped = false): Names {
   const aliases = repoAliases(assets);
   const repoKey = (name: string) => aliasRepo(name, aliases) ?? name;
   if (pools(assets).every(([, pool]) => !pool.has("aliases")))
@@ -84,7 +81,7 @@ export function failureNames(
   input: HostInput,
   assets: YamlMap,
   provider: string | undefined,
-): Names & { aliases: ReadonlyMap<string, string> } {
+): Names {
   const aliases = repoAliases(assets);
   const pool =
     provider !== undefined && pools(assets).some(([, p]) => p.has("aliases"))

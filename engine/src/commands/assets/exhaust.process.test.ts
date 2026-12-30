@@ -262,6 +262,23 @@ await test("missing assets creation (0600) and alias resolution", () => {
 
 await test("group exact/substring, F2 carrier exclusion & ok default, F5 probe.kind", () => {
   const cases = [
+    ...[".hidden", "o/.hidden", "o/a b", "a".repeat(81)].map((repo) => ({
+      name: `selection with explicit repo ${repo}`,
+      yaml: BASIC,
+      argv: [
+        "claude",
+        "resets in 1h",
+        "--self",
+        "--coordination",
+        "1",
+        "--available",
+        "codex:gpt-5",
+        "--repo",
+        repo,
+        "--run-id",
+        "selection",
+      ],
+    })),
     {
       name: "group exact",
       yaml: BASIC,
@@ -302,6 +319,7 @@ await test("group exact/substring, F2 carrier exclusion & ok default, F5 probe.k
       assert.equal(ts.status, "handled", tc.name);
       assert.equal(ts.exitCode, py.exitCode, tc.name);
       assert.equal(ts.stdout, py.stdout, tc.name);
+      assert.equal(ts.stderr, py.stderr, tc.name);
       assert.equal(readFileSync(tsSb.assets, "utf8"), py.assetsBytes, tc.name);
       if (py.exitCode === 1) {
         assert.equal(guard, undefined, tc.name);
@@ -311,7 +329,7 @@ await test("group exact/substring, F2 carrier exclusion & ok default, F5 probe.k
           .trim()
           .split("\n")
           .map((l) => JSON.parse(l) as Record<string, unknown>);
-        assert.deepEqual(normRow(tsRows[0] ?? {}), normRow(py.ledgerRows[0] ?? {}), tc.name);
+        assert.deepEqual(tsRows.map(normRow), py.ledgerRows.map(normRow), tc.name);
       }
     } finally {
       pySb.cleanup();

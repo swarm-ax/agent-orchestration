@@ -138,6 +138,21 @@ const cases: Case[] = [
     ledger(three, opened("2026-01-09T01:00:00+00:00"), closed("2026-01-09T02:00:00+00:00", "two")),
   ),
   c(
+    "a self-alias preserves the policy minimum gap",
+    [due().map((part) => (part === "r" ? "WT-self" : part))],
+    {
+      ...policy('- Retro: {"min_gap_hours": 100}', "WT-self"),
+      ...withAssets(
+        prefs("  ledger:\n    repo_aliases:\n      WT-self: WT-self\n"),
+        (
+          opened("2026-01-09T23:00:00+00:00") +
+          closed("2026-01-10T00:00:00+00:00") +
+          three
+        ).replaceAll('"repo":"r"', '"repo":"WT-self"'),
+      ),
+    },
+  ),
+  c(
     "the minimum gap holds",
     [due()],
     ledger(
@@ -319,6 +334,8 @@ for (const spec of cases) {
       }
       const python = play(spec, box, false);
       assert.deepEqual(mask(port), mask(python));
+      if (spec.name.includes("self-alias"))
+        assert.equal(python.results[0]?.stdout.includes("hold retro until"), true);
       if (spec.has !== undefined) assert.match(ledgerText(python.files), spec.has);
     } finally {
       reset(box);

@@ -21,7 +21,7 @@ type Settings = {
 
 /** The `(repo, ref)` keys of the row: its ID, each forge issue or text part of its Ref, the Ref. */
 function refsOf(
-  alias: (name: string) => string,
+  alias: ReadonlyMap<string, string>,
   [id, ref, repo]: readonly [string, string, string],
   named: string | undefined,
   batch: number | undefined,
@@ -56,8 +56,8 @@ function advisory(env: PlansEnv, settings: Settings, at: Located, now: number): 
   const repo =
     (named ?? "") === ""
       ? (itemRepo(env, assets.aliases) ?? "unknown")
-      : explicitRepo(named ?? "", assets.repoKey);
-  const refs = refsOf(assets.repoKey, [row.id, ref, repo], named, settings.forgeBatch);
+      : explicitRepo(named ?? "", assets.aliases);
+  const refs = refsOf(assets.aliases, [row.id, ref, repo], named, settings.forgeBatch);
   const since = unblockedAt(plan, layout, row.id);
   if (frictionLogged(ledgerBeside(assets, false).real, assets, refs, since, now)) return undefined;
   const command = ["orch.py", "log", "--event", "friction", "--ref", row.id, "--repo", repo];
