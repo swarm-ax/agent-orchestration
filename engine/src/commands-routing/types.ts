@@ -99,7 +99,7 @@ export const isConflict = (error: unknown): boolean => error instanceof Conflict
 /** What a broad catch must rethrow: a conflict may be retried, and a spent lock budget must not
  * become a defer. */
 export const mustSurface = (error: unknown): boolean =>
-  isConflict(error) || error instanceof ReviewsLockTimeoutError;
+  isConflict(error) || error instanceof Finished || error instanceof ReviewsLockTimeoutError;
 
 /** Ends the command with a decided result from anywhere below `guarded`. */
 export function finish(result: RoutingResult): never {
