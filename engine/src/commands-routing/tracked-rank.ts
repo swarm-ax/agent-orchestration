@@ -113,6 +113,7 @@ export function rankImplementer(
   const held = pausedFollowups(host.plansDir, due.entries, host.journal);
   if (scan.granted.size > 10) deferNow("a capped note list");
   notes.push(...due.lines(held), ...scan.granted);
+  if (row.serviceTier?.advisory !== undefined) notes.push(row.serviceTier.advisory);
   return { row, rows, measured, notes, poolId, scan, hasCooldown };
 }
 
@@ -126,7 +127,7 @@ export function rankTracked(call: RankCall, host: SelectHost, harness: string): 
     stage: undefined,
     poolId: poolId(row.provider),
     rung: rungOf(row),
-    serviceTier: "default",
+    serviceTier: row.serviceTier?.name ?? "default",
     candidates: [...scoreBreakdown.keys()],
     scoreBreakdown,
     provisional: false,

@@ -15,6 +15,7 @@ import {
   requireClosedAssets,
   requireRankScalars,
 } from "./assets-shape.ts";
+export { unreadableOffer } from "./assets-shape.ts";
 import {
   checkSelectPolicies,
   selectJournal,
@@ -24,6 +25,8 @@ import {
 } from "./select-journal.ts";
 import { loadSelectLedger, type PendingArchiveWrite, type Row } from "./select-ledger.ts";
 import { conflictDefer, deferNow, isFinished, ledgerFile, type RoutingEnv } from "./types.ts";
+
+export { saveArchiveCache } from "./select-ledger.ts";
 
 export type SelectHost = {
   /** The file as written: the ledger's cooldowns are not laid onto it yet. */
@@ -62,10 +65,12 @@ export type Early = (
 
 // Keep the smaller, previously proven YAML subset for spellings check cannot
 // report on (e.g. quoted effort keys). Both readers use the same journal.
+type UntrackedView = { harness: string; selectParity?: boolean };
+
 function untrackedAssets(
   path: string,
   inputs: SelectInputs,
-  harness: string,
+  { harness, selectParity }: UntrackedView,
   env: RoutingEnv["env"],
 ) {
   try {
@@ -73,7 +78,7 @@ function untrackedAssets(
       path,
       0,
       false,
-      (assets) => requireRankScalars(assets, harness, env),
+      (assets) => requireRankScalars(assets, harness, env, selectParity),
       inputs.read,
     );
     return { ...host, assets: rankAliases(host.assets, harness) };
@@ -102,11 +107,11 @@ function loadCheckedAssets(
   path: string,
   inputs: SelectInputs,
   project: ((assets: YamlMap) => YamlMap) | undefined,
-  untracked: { harness: string } | undefined,
+  untracked: UntrackedView | undefined,
   tracked: { harness: string } | undefined,
   env: RoutingEnv["env"],
 ) {
-  if (untracked !== undefined) return untrackedAssets(path, inputs, untracked.harness, env);
+  if (untracked !== undefined) return untrackedAssets(path, inputs, untracked, env);
   if (project === undefined && tracked !== undefined) {
     const { harness } = tracked;
     const checked = checkedAssets(
@@ -128,7 +133,7 @@ function read(
   afterRead: (() => void) | undefined,
   captured: SelectInputs | undefined,
   project?: (assets: YamlMap) => YamlMap,
-  untracked?: { harness: string },
+  untracked?: UntrackedView,
   tracked?: { harness: string },
 ): SelectHost {
   const given = env.assetsPath;
@@ -182,7 +187,7 @@ export function loadSelectHost(
   early?: Early,
   options?: {
     project?: (assets: YamlMap) => YamlMap;
-    readonly untracked?: { harness: string };
+    readonly untracked?: UntrackedView;
     readonly tracked?: { harness: string };
     readonly afterRead?: () => void;
     readonly inputs?: SelectInputs;
