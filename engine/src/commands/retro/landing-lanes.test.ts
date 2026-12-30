@@ -86,6 +86,35 @@ void test("retroRiskMatcher refuses invalid Review-options alongside auto_activa
   }
 });
 
+void test("retroRiskMatcher keeps valid exclusions alongside known and unknown options", () => {
+  const fields = new Map([
+    ["High risk", "class:auto-activating"],
+    [
+      "Review-options",
+      JSON.stringify({
+        auto_activating_exclude: [".github/**"],
+        post_cap_fix_review: "once",
+        future_unknown_opt: "bogus",
+      }),
+    ],
+  ]);
+  const mixed = retroRiskMatcher(fields);
+  assert.ok(mixed !== undefined);
+  assert.equal(mixed(".github/workflows/ci.yml", false), false);
+
+  fields.set("High risk", "src/**");
+  fields.set(
+    "Review-options",
+    JSON.stringify({
+      auto_activating_exclude: [".github/**"],
+      post_cap_fix_review: "bogus",
+    }),
+  );
+  const noAuto = retroRiskMatcher(fields);
+  assert.ok(noAuto !== undefined);
+  assert.equal(noAuto("src/a.ts", false), true);
+});
+
 void test("parseRetroLand unwraps outer backticks and validates shell command", () => {
   assert.equal(parseRetroLand("required-checks"), "required-checks");
   assert.equal(parseRetroLand("`make land PR=1`"), "make land PR=1");
