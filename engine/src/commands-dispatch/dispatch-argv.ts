@@ -5,7 +5,7 @@ import { strip } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { stripUrlCredentials } from "../plan-catalog/ref-credentials.ts";
 import { advisoryLine, argumentChoice, example, hints, usage } from "./dispatch-argv-errors.ts";
-import { handled, type readArgs } from "./result.ts";
+import { handled, type readArgs, withoutPython } from "./result.ts";
 
 const command = DISPATCH_CHECK_SPEC.command;
 const helpFlags = ["-h", "--help"];
@@ -102,9 +102,11 @@ function missingRef(argv: readonly string[]): string {
   );
 }
 
+type HelpEnv = Readonly<Record<string, string | undefined>> | undefined;
+
 type Attempt = {
   argv: readonly string[];
-  env: Readonly<Record<string, string | undefined>>;
+  env: HelpEnv;
   advisory: boolean;
   validate: boolean;
   flags: Args["flags"];
@@ -124,7 +126,8 @@ function consumeSwitch(
       `argument ${help ? "-h/--help" : name}: ignored explicit argument ${pyRepr(inline)}`,
     );
   if (help) {
-    const stdout = helpText(command, ["--help"], env);
+    const allowPython = !withoutPython() && env?.AO_ALLOW_PYTHON !== "0";
+    const stdout = helpText(command, ["--help"], env, allowPython);
     return {
       result:
         stdout === undefined
@@ -174,11 +177,7 @@ function consume(attempt: Attempt, at: number, name: string, token: string): Par
   return inline === undefined ? at + 1 : at;
 }
 
-function parse(
-  input: readonly string[],
-  env: Readonly<Record<string, string | undefined>>,
-  validate: boolean,
-): Parsed {
+function parse(input: readonly string[], env: HelpEnv, validate: boolean): Parsed {
   const argv = [...input];
   try {
     cleanRefs(argv);
@@ -222,10 +221,7 @@ function parse(
   return { args: { flags, positionals: [] }, advisory };
 }
 
-export function parseDispatchArgs(
-  argv: readonly string[],
-  env: Readonly<Record<string, string | undefined>>,
-): Parsed {
+export function parseDispatchArgs(argv: readonly string[], env: HelpEnv): Parsed {
   return parse(argv, env, false);
 }
 
