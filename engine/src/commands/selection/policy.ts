@@ -146,14 +146,14 @@ const retroBom = pythonRegex(String.raw`^\ufeff(?=(?:[-*] )?Retro:)`, "gm");
 
 /** `_selected_repo_policy`: the directory's policy, else the checkout root's. */
 function selectedPolicy(dir: string, full: boolean): [string, Policy] {
-  const load = (at: string): Policy =>
-    readPolicy(
-      at,
-      () => [],
-      false,
-      full,
-      (text) => modelledText(at, text.includes("\\u") ? "\0" : text.replaceAll(retroBom, "")),
-    );
+  const load = (at: string): Policy => {
+    const texts = [at];
+    const seen = (text: string) =>
+      void texts.push(text.includes("\\u") ? "\0" : text.replaceAll(retroBom, ""));
+    const policy = readPolicy(at, () => [], false, full, seen);
+    modelledText(...texts);
+    return policy;
+  };
   let selected = dir;
   let policy = load(dir);
   if (!policy.found && realpathSync(checkoutRoot(dir)) !== realpathSync(dir)) {

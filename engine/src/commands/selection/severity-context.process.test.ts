@@ -180,7 +180,6 @@ const contextCases: Case[] = [
   context("model without a window", tokens("1000", "--context-model", "local-none"), { local }),
   context("float window", tokens("1", "--context-model", "local-small"), {
     local: local.replace("1000", "1000.0"),
-    defers: true,
   }),
   context("invalid policy value", tokens("1"), {
     policy: ['- Context: {"refresh_tokens": 1.5}'],
