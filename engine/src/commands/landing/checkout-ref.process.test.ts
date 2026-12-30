@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 
 import { pythonRegex } from "../../parity/regex.ts";
+import { runWithoutPython } from "../shared/standalone.ts";
 import { landCheckCmd } from "./entry-p9b.ts";
 import { git, makeRepoFixture, runPy } from "./node-compositor-fixture.test.ts";
 
@@ -95,7 +96,9 @@ void test("targetless land-check keeps the review label across conflict recovery
 
   function compare(args: string[], deferReason?: string) {
     const before = readFileSync(ledger, "utf8");
-    const actual = landCheckCmd(args, { cwd: repo, env: { ...env, AO_ALLOW_PYTHON: "0" } });
+    const { result: actual } = runWithoutPython(() =>
+      landCheckCmd(args, { cwd: repo, env: { ...env, AO_ALLOW_PYTHON: "0" } }),
+    );
     let answer: { exitCode: number; stdout: string };
     if (deferReason === undefined) {
       assert.equal(actual.status, "handled", JSON.stringify(actual));
