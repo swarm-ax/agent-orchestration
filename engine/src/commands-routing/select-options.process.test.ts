@@ -437,17 +437,31 @@ void test("cwd Review-skip with --paths and --repo-dir still defers cleanly", ()
 });
 
 for (const [label, extra] of [
-  ["--base", ["--base", "HEAD"]],
-  ["--head", ["--head", "HEAD"]],
-  ["--final-review", ["--final-review"]],
-  ["orchestrator", [...orchestrator]],
+  ["--repo-dir + --base", ["--repo-dir", "/tmp/repo", "--base", "HEAD"]],
+  ["--repo-dir + --head", ["--repo-dir", "/tmp/repo", "--head", "HEAD"]],
+  ["--repo-dir + --final-review", ["--repo-dir", "/tmp/repo", "--final-review"]],
+  ["orchestrator", [...orchestrator, "--repo-dir", "/tmp/repo"]],
 ] as const) {
   void test(`--paths with ${label} still defers with --paths needs Python`, () => {
     const result = guarded(() => {
-      parseSelectOptions([...work, ...extra, "--repo-dir", "/tmp/repo", "--paths", "src/a.ts"]);
+      parseSelectOptions([...work, ...extra, "--paths", "src/a.ts"]);
       return handled(0, []);
     });
     assert.equal(result.kind, "defer");
     assert.equal(result.reason, "--paths needs Python");
+  });
+}
+
+for (const [label, extra] of [
+  ["--base and --head", ["--base", "HEAD~1", "--head", "HEAD"]],
+  ["--final-review", ["--final-review"]],
+  ["--base=", ["--base="]],
+] as const) {
+  void test(`--paths with ${label} and no --repo-dir stays native`, () => {
+    const result = guarded(() => {
+      parseSelectOptions([...work, ...extra, "--paths", "src/a.ts"]);
+      return handled(0, []);
+    });
+    assert.equal(result.kind, "handled");
   });
 }

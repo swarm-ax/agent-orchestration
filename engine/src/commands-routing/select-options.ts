@@ -92,13 +92,13 @@ export function parseSelectOptions(args: readonly string[]): {
   if (missing !== undefined) usageError(SELECT, missing);
   if (extended && !flags.has("--override") && !flags.has("--reason"))
     requireExtendedForm(flags, paths);
-  // Python reads Review-skip from the cwd policy unless a review target (--base/--head/--final-review)
-  // sets `_target_policy`, and repeats `--ledger` in a final review's commands.
+  // Python reads Review-skip from the cwd policy unless a target checkout (`--repo-dir`) with a
+  // review target (`--base`/`--head`/`--final-review`) sets `_target_policy`, and repeats
+  // `--ledger` in a final review's commands.
   if (
     paths.length > 0 &&
-    (flags.has("--base") ||
-      flags.has("--head") ||
-      flags.has("--final-review") ||
+    ((flags.has("--repo-dir") &&
+      (flags.has("--base") || flags.has("--head") || flags.has("--final-review"))) ||
       text(flags, "--role") === "orchestrator" ||
       (!flags.has("--override") && specialImplementer(flags)))
   )
