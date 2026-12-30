@@ -18,6 +18,7 @@ import { runDispatchCheck } from "./entry.ts";
 
 const root = new URL("../../../", import.meta.url).pathname;
 const orch = join(root, "skills/agent-orchestration/scripts/orch.py");
+const cli = join(root, "engine/src/cli.ts");
 const NOW = "2026-03-02T12:00:00+00:00";
 const assets = `version: 1
 preferences:
@@ -41,7 +42,11 @@ function normalizeLedger(text: string): string {
 function tree(dir: string): [string, string][] {
   return readdirSync(dir, { recursive: true })
     .map(String)
-    .filter((name) => !name.split("/").includes(".git"))
+    .filter(
+      (name) =>
+        !name.split("/").includes(".git") &&
+        !name.startsWith(".local/state/agent-orchestration/engine-calls"),
+    )
     .sort()
     .map((name) => {
       const path = join(dir, name);
@@ -220,6 +225,98 @@ void test("flag-based observation defers safely on non-default tier, mismatch, b
       "ledger.jsonl.gates.json": JSON.stringify({
         "dispatch-check:r/github.com/o/r#42": { state: "hold" },
       }),
+    },
+  });
+});
+
+const refIdentity = {
+  version: 1,
+  authority: "github.com",
+  repo_path: "o/r",
+  kind: "pr",
+  item_id: "42",
+  proof: { fetch: "github.com/o/r" },
+};
+
+const priorDispatchRow = (ref: string, withIdentity = true): string =>
+  JSON.stringify({
+    event: "dispatch-check",
+    ts: "2026-03-02T11:00:00+00:00",
+    repo: "r",
+    ref,
+    result: "ok",
+    mismatches: [],
+    missing: [],
+    harness: "t3",
+    provider: "claude",
+    provider_instance: "claude",
+    ...(withIdentity ? { ref_identity: refIdentity } : {}),
+  }) + "\n";
+
+function assertCliDefersWithoutHold(
+  args: (work: string) => string[],
+  options: SandboxOptions = {},
+): void {
+  const noPyBox = makeSandbox(options);
+  const hybridBox = makeSandbox(options);
+  const pyBox = makeSandbox(options);
+  try {
+    const before = tree(noPyBox.home);
+    const noPy = spawnSync(process.execPath, [cli, "dispatch-check", ...args(noPyBox.work)], {
+      cwd: noPyBox.work,
+      encoding: "utf8",
+      input: "",
+      timeout: 60_000,
+      env: { ...noPyBox.env, AO_ENGINE: "ts", AO_ALLOW_PYTHON: "0" },
+    });
+    assert.equal(noPy.status, 1, `expected clean defer exit 1, got ${noPy.status}: ${noPy.stdout}`);
+    assert.equal(noPy.stdout, "");
+    assert.ok(noPy.stderr.includes("error: an observation records a gate\n"));
+    assert.deepEqual(tree(noPyBox.home), before, "no-python defer must not write to home");
+
+    const hybrid = spawnSync(process.execPath, [cli, "dispatch-check", ...args(hybridBox.work)], {
+      cwd: hybridBox.work,
+      encoding: "utf8",
+      input: "",
+      timeout: 60_000,
+      env: { ...hybridBox.env, AO_ENGINE: "hybrid" },
+    });
+    const py = spawnSync("python3", [orch, "dispatch-check", ...args(pyBox.work)], {
+      cwd: pyBox.work,
+      encoding: "utf8",
+      input: "",
+      timeout: 60_000,
+      env: { ...pyBox.env, AO_ENGINE: "python", AO_ALLOW_PYTHON: "1" },
+    });
+    assert.equal(hybrid.status, py.status, "hybrid exit code mismatch");
+    assert.equal(
+      hybrid.stdout.replaceAll(hybridBox.home, "<HOME>"),
+      py.stdout.replaceAll(pyBox.home, "<HOME>"),
+      "hybrid stdout mismatch",
+    );
+    assert.equal(hybrid.stderr, py.stderr, "hybrid stderr mismatch");
+    assert.deepEqual(tree(hybridBox.home), tree(pyBox.home), "hybrid home tree mismatch");
+  } finally {
+    noPyBox.cleanup();
+    hybridBox.cleanup();
+    pyBox.cleanup();
+  }
+}
+
+void test("CLI AO_ALLOW_PYTHON=0 keeps identity/transfer cases as clean defers and hybrid matches Python", () => {
+  assertCliDefersWithoutHold(liveArgs({ "--ref": "https://github.com/o/r/pull/42" }), {
+    homeFiles: { "ledger.jsonl": priorDispatchRow("github.com/o/r#42") },
+  });
+  assertCliDefersWithoutHold(liveArgs({ "--ref": "github.com/o/r#42" }), {
+    homeFiles: { "ledger.jsonl": priorDispatchRow("#42") },
+  });
+  assertCliDefersWithoutHold(liveArgs({ "--ref": "github.com/x/y#42" }));
+  assertCliDefersWithoutHold(liveArgs({ "--ref": "github.com/o/r#42" }), {
+    homeFiles: { "ledger.jsonl": priorDispatchRow("github.com/o/r#42", false) },
+  });
+  assertCliDefersWithoutHold(liveArgs({ "--ref": "github.com/o/r#42" }), {
+    homeFiles: {
+      "assets.yaml": `version: 1\npreferences:\n  pay_per_use: never\n  review:\n    repo_transfers:\n      old: r\nproviders:\n  - id: claude\n    models: [claude-opus-5-5]\n`,
     },
   });
 });

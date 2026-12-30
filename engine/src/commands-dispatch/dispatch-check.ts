@@ -201,6 +201,30 @@ function canRunDirectFlags(
   );
 }
 
+// `holdingIdentity` converts these defers into exit-3 holds under `AO_ALLOW_PYTHON=0`. On the newly
+// ported flag-based `--expected` path, Python accepts these identity cases (exit 0) and uses its
+// own action text for `repo_transfers`, so keep them as a plain deferral matching base behavior.
+const DIRECT_FLAGS_IDENTITY_OR_TRANSFER = new Set([
+  "repository transfers",
+  "repo_transfers needs Python",
+  "cap repository transfer",
+  "preferences.review.repo_transfers requires Python",
+  "local plan",
+  "a local plan may move its rounds here",
+  "no remote proves the ref",
+  "other rows name the pull request",
+  "other rows name the requested item",
+  "two spellings of the ref",
+  "repo name",
+  "unverified ref identity",
+  "local ref collision",
+  "unverified review history",
+  "ref_identity collision needs Python",
+  "legacy ref collision needs Python",
+  "non-local ref_identity needs Python",
+  "mixed review ref spellings",
+]);
+
 function expectedCheck(
   args: ReturnType<typeof readArgs>,
   env: DispatchEnv,
@@ -214,7 +238,12 @@ function expectedCheck(
   const rung = plainExpected(args, ref, expected);
   if (canRunDirectFlags(args, plain, rung, ref, expected) && ref !== undefined) {
     directFlagArgs(args, ref);
-    return withArchiveMemo(() => directObserved(args, finalCheckout(args, env), hooks));
+    const out = guarded(() =>
+      withArchiveMemo(() => directObserved(args, finalCheckout(args, env), hooks)),
+    );
+    if (out.status === "defer" && DIRECT_FLAGS_IDENTITY_OR_TRANSFER.has(out.reason))
+      return deferNow("an observation records a gate");
+    return out;
   }
   if (!plain && rung === undefined) deferNow("an observation records a gate");
   if (args.positionals.length > 0 || ref === undefined || expected === undefined) {
