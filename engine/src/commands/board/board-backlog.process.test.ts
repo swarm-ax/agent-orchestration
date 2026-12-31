@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -17,6 +18,9 @@ import { boardBacklog } from "./board-backlog.ts";
 import { runBoard } from "./entry.ts";
 import { check, NOW, PLANS, type Spec } from "./host-harness.process.test.ts";
 import { plan, row } from "./owner-harness.process.test.ts";
+
+const orch = new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url)
+  .pathname;
 
 // The ranking lines and filing proposal of `board` over ledger friction, against Python's.
 const friction = (signature: string, ref: string, extra: object = {}) =>
@@ -239,4 +243,51 @@ void test("a board that defers after reading the ledger saves no summary", (t) =
   const actual = runBoard(["--now", NOW], { cwd: work, assetsPath, home: state, env: vars });
   assert.equal(actual.status, "defer", JSON.stringify(actual));
   assert.equal(existsSync(cache), false);
+});
+
+// A stale cursor is refused after the ledger was read, where Python has already saved its cache.
+void test("a board that refuses a stale cursor saves its cache, as Python does", (t) => {
+  const box = mkdtempSync(join(tmpdir(), "board-cursor-"));
+  t.after(() => rmSync(box, { recursive: true, force: true }));
+  const state = join(box, "home");
+  const work = join(box, "work");
+  const pdir = join(state, "plans");
+  mkdirSync(state);
+  mkdirSync(work);
+  mkdirSync(pdir);
+  for (const [name, text] of Object.entries(PLANS)) writeFileSync(join(pdir, name), text);
+  const assetsPath = join(state, "assets.yaml");
+  writeFileSync(assetsPath, "providers: []\n");
+  writeFileSync(join(state, "ledger.jsonl.archive-0000000000000001"), unlinked);
+  writeFileSync(join(state, "ledger.jsonl"), unlinked);
+  const cache = join(box, "cache");
+  const later = Date.now() + 10_000;
+  t.mock.method(Date, "now", () => later);
+  const vars = {
+    PATH: process.env.PATH ?? "",
+    HOME: state,
+    LANG: "C.UTF-8",
+    XDG_CACHE_HOME: cache,
+  };
+  const args = ["--json", "--cursor", "p1-0000000000000000", "--now", NOW];
+  const actual = runBoard(args, { cwd: work, assetsPath, home: state, env: vars });
+  assert.equal(actual.status, "handled", JSON.stringify(actual));
+  assert.equal(actual.exitCode, 1);
+  assert.equal(readdirSync(join(cache, "agent-orchestration", "ledger-summary")).length, 1);
+  const saved = join(state, "ledger.jsonl.backlog-cache.json");
+  assert.equal(existsSync(saved), false);
+  const python = spawnSync("python3", ["-I", orch, "board", ...args], {
+    cwd: work,
+    encoding: "utf8",
+    env: {
+      ...vars,
+      AGENT_ORCHESTRATION_ASSETS: assetsPath,
+      PYTHONDONTWRITEBYTECODE: "1",
+      _AO_LAUNCHER_PID: String(process.pid),
+    },
+    timeout: 10_000,
+  });
+  assert.equal(python.status, 1, python.stderr);
+  assert.equal(actual.stdout, python.stdout);
+  assert.equal(existsSync(saved), true);
 });
