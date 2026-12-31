@@ -105,7 +105,14 @@ for (const { name, plans, env, extra = [] } of cases)
         assert.equal(got.outcome.code, 0);
         fixture((ref) => {
           setup(ref, plans, env);
-          assert.deepEqual(effects(got), effects(oracle(ref, args)));
+          const expected = effects(oracle(ref, args));
+          assert.deepEqual(effects(got), {
+            ...expected,
+            outcome: {
+              ...expected.outcome,
+              stdout: expected.outcome.stdout.replaceAll(ref.root, b.root),
+            },
+          });
         });
       });
     });

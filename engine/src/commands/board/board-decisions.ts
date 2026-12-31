@@ -16,6 +16,7 @@ import {
   type PyObject,
 } from "../landing/forge/py-json.ts";
 import { deferNow } from "../selection/types.ts";
+import { localDay } from "./board-plan-time.ts";
 import { BATCH, seconds, type Plan, type Row } from "./board-plans.ts";
 
 export { withProposal, type Proposal } from "./board-proposal.ts";
@@ -215,7 +216,7 @@ export function resolveAnswer(
       if (candidate.id === row.id && same && (asked === undefined || at >= asked)) {
         if (at > newest) [newest, fresh] = [at, []];
         if (at === newest) fresh.push({ text: decision.text, key, source });
-      } else if (at > (earlier?.at ?? -Infinity)) earlier = { at, day: decision.at.slice(0, 10) };
+      } else if (at > (earlier?.at ?? -Infinity)) earlier = { at, day: localDay(decision.at) };
     }
   const [answer] = fresh;
   if (answer !== undefined && fresh.every((other) => other.text === answer.text))

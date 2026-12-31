@@ -19,6 +19,7 @@ import {
   offeredPairs,
   parseRung,
   offerReader,
+  ownerOutput,
   eligiblePairs,
   requireEmptySandbox,
   selectJournal,
@@ -29,7 +30,6 @@ import {
   parseRubric,
   RUBRIC_REFUSAL,
 } from "./inputs.ts";
-import { ownerOutput } from "./owner-result.ts";
 import { requireRefusalHost } from "./real-host.ts";
 import { selectReviewer, type ReviewerCall } from "./reviewer-select.ts";
 import { selectImplementer } from "./select-implementer.ts";

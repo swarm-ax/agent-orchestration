@@ -37,6 +37,10 @@ export type Entry = Parameters<typeof resolveAnswer>[0] & {
   asks: boolean;
 };
 
+export function planOrder(a: { name: string }, b: { name: string }): number {
+  return byCodePoint(a.name.slice(0, -3), b.name.slice(0, -3));
+}
+
 function keyOrder(a: string, b: string): number {
   const left = a.lastIndexOf("#");
   const right = b.lastIndexOf("#");

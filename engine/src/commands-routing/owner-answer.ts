@@ -1,6 +1,5 @@
-import { watchPlansDir } from "../commands-dispatch/host-watch.ts";
 // _selection_owner_answer precedes the review cap and receipt locks.
-import { byCodePoint } from "../commands/landing/forge/py-value.ts";
+import { watchPlansDir } from "../commands-dispatch/host-watch.ts";
 import { cellOf, extraColumns } from "../commands/plans/item-meta.ts";
 import { decisionKeys, forgeRepo, planRepo } from "../commands/plans/plan-fields.ts";
 import { requireDecisionText, scanPlanText, type Plan } from "../commands/plans/plan-file.ts";
@@ -15,11 +14,14 @@ import {
 } from "../commands/plans/table.ts";
 import { preference } from "../core/assets.ts";
 import { defaultStatePrefixes, fold, type StatePrefixes } from "../plan-catalog/states.ts";
-import { answerOwner, type Entry } from "./owner-result.ts";
-import type { SelectHost } from "./select-host.ts";
+import { answerOwner, planOrder, type Entry } from "./owner-result.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
-type Host = Pick<SelectHost, "assets" | "plansDir" | "journal">;
+type Host = {
+  assets: Parameters<typeof preference>[0];
+  plansDir: string;
+  journal: Parameters<typeof watchPlansDir>[0];
+};
 type Options = { repo: string | undefined; batch: number | undefined; folded: StatePrefixes };
 
 function optionsOf({ assets }: Host): Options {
@@ -102,9 +104,7 @@ export function requireNoOwnerDecision(
   const watch = watchPlansDir(host.journal, host.plansDir);
   // _board_paths sorts stems, then _decision_rows takes the first name per real file.
   const plans = new Map<string, { path: string; text: string }>();
-  for (const file of [...watch.plans].sort((a, b) =>
-    byCodePoint(a.name.slice(0, -3), b.name.slice(0, -3)),
-  ))
+  for (const file of [...watch.plans].sort(planOrder))
     if (!plans.has(file.real)) plans.set(file.real, file);
   if (selected !== undefined) {
     const snapshot = plans.get(selected.path);
@@ -118,7 +118,7 @@ export function requireNoOwnerDecision(
     if (!lower.includes("needs owner") && !lower.includes("decisions")) return;
     const options = optionsOf(host);
     if (selected) {
-      const row = itemsLayout(selected)?.rows.find((item) => item.id === ref);
+      const row = itemsLayout(selected, true)?.rows.find((item) => item.id === ref);
       if (!row || asksOwner(row, options)) deferNow("owner decision changed");
       return;
     }
@@ -143,7 +143,7 @@ export function requireNoOwnerDecision(
   const output = env.owner;
   const verify = () => host.journal.verify();
   if (selected !== undefined) {
-    const row = itemsLayout(selected)?.rows.find((item) => item.id === ref);
+    const row = itemsLayout(selected, true)?.rows.find((item) => item.id === ref);
     if (!row) deferNow("open plan and stable item ID required");
     if (!asksOwner(row, options)) return;
     const own = entries(

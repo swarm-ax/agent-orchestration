@@ -1,5 +1,5 @@
 // What a reviewer `select` decides before it reads the ledger whole, which is most of what a
-// deferred call would otherwise pay for. It only defers, on what the holds would defer on anyway.
+// deferred call would otherwise pay for. A reusable owner answer ends the call here.
 import type { SelectInputs } from "./select-journal.ts";
 export type { SelectInputs };
 
