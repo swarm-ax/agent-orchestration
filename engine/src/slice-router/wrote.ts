@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
@@ -46,6 +47,9 @@ export function withBeforeWrite<T>(hook: () => void, work: () => T, deferSync = 
 }
 
 let wrote = false;
+let effects = 0;
+/** How many writes this process has marked. A step that leaves it unchanged can still be handed on. */
+export const effectCount = (): number => effects;
 let target = "";
 let created: string[] = [];
 let targets = new Set<string>();
@@ -56,6 +60,21 @@ const CAT_COMMANDS = new Set(["item", "decide", "pause", "resume", "plan", "tick
 let barred = false;
 let rehearsed = false;
 let trips = 0;
+
+/** Whether `beforeEffects` or `rehearse` is running, so nothing may be written. */
+export const aheadOfEffects = (): boolean => barred || rehearsed;
+
+let batched = false;
+/** Whether a batch is being checked: then a writer must also hold after the other steps wrote. */
+export const aheadOfBatch = (): boolean => batched;
+export function beforeBatch<T>(check: () => T): T {
+  batched = true;
+  try {
+    return check();
+  } finally {
+    batched = false;
+  }
+}
 
 function trip(): never {
   trips++;
@@ -99,8 +118,13 @@ export function beforeEffects<T>(work: () => T): T | undefined {
   }
 }
 
+/** A row id. A dry run ahead of admission takes none, so the ids of the real run do not shift. */
+export const freshId = (): string =>
+  (barred ? "0" : randomUUID()).replaceAll("-", "").padEnd(32, "0");
+
 export function markWrite(path = ""): void {
   beforeWrite?.();
+  effects++;
   wrote = true;
   if (path === "") return;
   target = path;
@@ -115,6 +139,7 @@ export function markAtomicWrite(path: string, syscall: () => void): void {
   try {
     syscall();
   } catch (error) {
+    effects--;
     wrote = priorWrote;
     target = priorTarget;
     throw error;
