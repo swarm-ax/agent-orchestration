@@ -3,6 +3,7 @@
 import { Buffer } from "node:buffer";
 import { spawn } from "node:child_process";
 
+import { signalGroup } from "../lifecycle-supervisor.ts";
 import type { Env } from "./store.ts";
 
 /** `error` is fixed text, safe to log; `pauseMs` is set when no other request should follow. */
@@ -89,11 +90,12 @@ export function ghTransport(env: Env): Transport {
         const child = spawn("gh", [...args, path], {
           env: clean,
           stdio: ["ignore", "pipe", "ignore"],
+          // Its own group: gh can be a wrapper whose child would keep the pipe open.
+          detached: true,
         });
         const chunks: Buffer[] = [];
         const abandon = (error: string): void => {
-          child.kill("SIGKILL");
-          child.stdout.destroy();
+          if (child.pid !== undefined) signalGroup(child.pid, "SIGKILL");
           clearTimeout(timer);
           resolve(failed(error));
         };

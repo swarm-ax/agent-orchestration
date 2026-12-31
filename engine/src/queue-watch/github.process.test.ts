@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -80,10 +81,23 @@ void test("refusals say how long to pause and never carry what GitHub or gh wrot
 void test("without gh it names the action; a stop does not wait for the answer", async (t) => {
   const absent = await ghTransport({ PATH: "/nonexistent" }).get("/x", "");
   assert.match(absent.error, pythonRegex("^cannot run gh; action: "));
-  const slow = ghTransport(fakeGh(t, "", 0, "exec sleep 10").env);
+  const script = 'sleep 60 & echo $! > "$HOME/tmp"; mv "$HOME/tmp" "$HOME/child"; wait';
+  const gh = fakeGh(t, "", 0, script);
+  const slow = ghTransport(gh.env);
   const pending = slow.get("/x", "");
+  const until = async (failure: string, done: () => boolean) => {
+    for (let turn = 0; !done(); turn++) {
+      assert.ok(turn < 3_000_000, failure);
+      await new Promise((next) => setImmediate(next));
+    }
+  };
+  await until("gh did not start", () => existsSync(join(gh.home, "child")));
   slow.cancel();
   assert.equal((await pending).error, "stopping");
+  // The child of a wrapper ends too: it would hold the pipe, and with it the service.
+  const stat = `/proc/${gh.read("child").trim()}/stat`;
+  const ended = () => !existsSync(stat) || readFileSync(stat, "utf8").includes(") Z ");
+  await until("gh outlived the stop", ended);
 });
 
 void test("no token reaches gh, the old test address, the state, the log or an error", async (t) => {
