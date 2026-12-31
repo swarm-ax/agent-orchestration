@@ -19,7 +19,12 @@ export function selectUnbound(flags: Flags, offers: Offers, env: RoutingEnv): Ro
   const row = receiptFields(
     call,
     {
-      ...pick,
+      poolId: pick.poolId,
+      rung: pick.rung,
+      serviceTier: pick.serviceTier,
+      candidates: pick.candidates,
+      provisional: pick.provisional,
+      action: pick.action,
       scoreBreakdown: new Map(pick.scoreBreakdown),
       quotaReasonMask: new Map(pick.quotaReasonMask),
     },
