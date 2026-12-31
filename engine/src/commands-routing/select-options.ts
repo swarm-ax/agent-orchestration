@@ -255,12 +255,21 @@ export function selectEnvironment(
   host: RoutingEnv,
 ): RoutingEnv {
   const assetsPath = text(flags, "--assets");
+  // scriptc fixes the key order. Require every field here, including optional caller context.
   const env: RoutingEnv = {
-    ...host,
+    globalHarness: host.globalHarness,
+    harnessArgv: host.harnessArgv,
+    cwd: host.cwd,
     assetsPath: assetsPath || host.assetsPath,
+    repoRoot: host.repoRoot,
+    env: host.env,
+    selectHooks: host.selectHooks,
+    selectCapture: host.selectCapture,
+    lockMeter: host.lockMeter,
     ledgerPath: ledger,
     clock,
-  };
+    lockBudget: host.lockBudget,
+  } satisfies Required<RoutingEnv>;
   if (assetsPath === "." || assetsPath.endsWith("/.")) deferNow("assets path form");
   if (assetsPath) requirePlainPath(env);
   return env;
