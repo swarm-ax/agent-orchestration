@@ -297,11 +297,12 @@ function showBoard(
   const hasForgeRepo = flagValue(parsed, "--forge-repo") !== undefined;
   const names = plansEntries(pdir);
   const rank = rankHook(env, parsed, pdir, assets, extras);
-  const reconcile = reconcileHook(env, parsed, pdir, assets, extras, rank);
+  const preference = extras?.reconcilePreference === true;
+  const reconciling = preference || parsed.flags.has("--reconcile");
   const empty = (exists: boolean) =>
     emptyBoard(env, parsed, pdir, language, advisory, exists, rank);
   if (names === undefined)
-    return missingPlans(reconcile !== undefined, hasForgeRepo, publishTarget, () => empty(false));
+    return missingPlans(reconciling, hasForgeRepo, publishTarget, () => empty(false));
   if (lexical.test(flag ?? "")) return deferNow("path form needs Python");
   const owner = ownerOpts(parsed, extras);
   if (!hasBoardPlans(names) && owner === undefined && !hasForgeRepo && publishTarget === undefined)
@@ -330,12 +331,13 @@ function showBoard(
     output.page,
     boardFlow(env, assets, parsed.flags.get("--forge-repo")),
     rank,
-    reconcile,
     nudgeHook(extras),
     output.publish,
     { read: readAlerts, format: formatAlertLines },
     assets?.board.prefixes.done?.at(0) ?? "done",
-    extras?.reconcilePreference,
+    reconciling
+      ? { run: reconcileHook(env, parsed, pdir, assets, preference, rank), preference }
+      : undefined,
   );
 }
 
@@ -368,21 +370,19 @@ const reconcileHook = (
   parsed: ReturnType<typeof parseArgs>,
   pdir: string,
   assets: ReturnType<typeof requireRealHost> | undefined,
-  extras: Extras,
+  preference: boolean,
   rank: ReturnType<typeof boardBacklog>,
-) => {
-  const preference = extras?.reconcilePreference === true;
-  if (!preference && !parsed.flags.has("--reconcile")) return undefined;
-  return makeBoardReconcile(
+) =>
+  makeBoardReconcile(
     env,
     parsed.flags,
     !absent(resolve(pdir, NUDGE_STATE)),
     assets?.raw,
     assets?.board.folded,
     assets?.board.prefixes.pending?.[0] ?? "pending",
-    preference ? rank : undefined,
+    preference,
+    rank,
   );
-};
 
 function emptyBoard(
   env: BoardEnv,

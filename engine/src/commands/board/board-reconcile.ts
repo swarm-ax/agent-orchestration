@@ -99,7 +99,8 @@ export const makeBoardReconcile = (
   assetsRaw: Parameters<typeof rf.forgeOpts>[0] | undefined,
   folded: Parameters<typeof collectBoardRows>[2],
   pending: string,
-  preferenceRank: Rank | undefined,
+  preference: boolean,
+  preferenceRank: Rank,
 ): ((
   views: readonly BoardStatus[],
   nowIso: string,
@@ -127,10 +128,7 @@ export const makeBoardReconcile = (
       plain: v.plan.head ?? [],
       span: [0, (v.plan.head ?? []).length] as readonly [number, number],
     }));
-    if (
-      preferenceRank !== undefined &&
-      views.some((v) => v.rows.some((row) => row.needs === null && row.ref !== ""))
-    )
+    if (preference && views.some((v) => v.rows.some((row) => row.needs === null && row.ref !== "")))
       rf.deferNow("board reconciliation of an invalid item row needs Python");
     const pre = admitCache(path, new Set([...wanted.keys(), ...sigRepos]));
     const read: ReconcileRead = {
@@ -144,7 +142,7 @@ export const makeBoardReconcile = (
       explicitForge,
       flowRecs,
     };
-    if (preferenceRank !== undefined) {
+    if (preference) {
       const prepared = preparePreference(read, views, preferenceRank, statesOnly);
       const { states, notes, flowLines, flowActions, proposal, commit, commitStates } = prepared;
       const out = summarizeViews(views, byPlan, states, flags, pending);

@@ -492,12 +492,13 @@ export function planBoard(
   page?: RenderPage,
   flow?: Flow,
   rank?: Rank,
-  reconcile?: Reconcile,
   nudgeOpts?: NudgeOpts,
   publish?: PublishFn,
   alertHook?: AlertHook,
   donePrefix = "done",
-  reconcilePreference = false,
+  // One record: a compiled build throws when `undefined` reaches a parameter typed as a
+  // function with an optional argument, so `Reconcile` is never passed on its own.
+  reconciliation?: { run: Reconcile; preference: boolean },
 ): SelectionResult {
   const vars = env.env ?? process.env;
   checkBoardCaller(vars, parsed);
@@ -534,13 +535,13 @@ export function planBoard(
     .map((plan) => status(ctx, plan, join(pdir, plan.slug + ".md")));
   const health = children?.(all, folded, nowIso) ?? { lines: [], action: null };
   const alertRead = readAlertAction(ctx, pdir, views, alertHook);
-  if (reconcile !== undefined) {
+  if (reconciliation !== undefined) {
     return reportReconciled(
       { ctx, env, vars, pdir, all, views, advisory, owner, publish, alertRead, alertHook },
       health,
-      reconcile,
+      reconciliation.run,
       nudgeOpts,
-      reconcilePreference,
+      reconciliation.preference,
     );
   }
   const plain = runPlainSections(ctx, env, vars, pdir, all, views, owner, flow, rank, nudgeOpts);
