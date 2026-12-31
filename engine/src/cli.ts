@@ -115,4 +115,7 @@ async function entry(): Promise<number | undefined> {
   return nodeMain();
 }
 
-process.exitCode = await entry();
+if (process.argv[2] === "queue-watch" && process.argv[3] === "serve") {
+  const { exitQueueWatchService } = await import("./queue-watch/service-entry.ts");
+  await exitQueueWatchService(process.argv.slice(4), process.env);
+} else process.exitCode = await entry();

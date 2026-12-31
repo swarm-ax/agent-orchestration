@@ -20,11 +20,10 @@ const DELAY_RE = re(
 );
 const REQ_RE = re(String.raw`\brequested[:=]?\s+(\d{1,18}(?:,\d{3})*)\b`, "i");
 const POL_ORDER = ["ending", "spend-first", "normal", "preserve", "avoid"];
+export { fixedClockWriteNote } from "../ledger/write-policy.ts";
 export const WS_RE = re(String.raw`\s+`, "g");
 export const WRITE_FAIL_NOTE =
   "note: failure friction could not be logged; restore read access to assets and write access to the ledger";
-export const SKIP_NOW_NOTE =
-  "note: ledger write skipped with --now and no explicit ledger location; to record it, rerun with --ledger <ledger.jsonl>";
 
 export type Ctx = {
   env: { cwd: string; env: Readonly<Record<string, string | undefined>> };

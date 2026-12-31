@@ -39,6 +39,7 @@ export function handbackFlags(argv: readonly string[], spec: Spec): Flags {
       },
       value: (value, name) => {
         if (PATH_FLAGS.has(name) && pyStrip(value) === "") deferNow("blank path needs Python");
+        if (name === "--run-id" || name === "--effective") return isPrintable(value);
         return name === "--ref" ? isAscii(value) : value !== "" && isPrintable(value);
       },
     },

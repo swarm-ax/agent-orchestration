@@ -3,7 +3,8 @@ import { strip, type YamlMap, type YamlValue } from "../core/yaml.ts";
 import { roundHalfEven } from "../outcomes/fit.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { truthy } from "../reviewer-selection/catalog.ts";
-import { parseTime, type Now } from "../reviewer-selection/quota.ts";
+import { modelGroup, modelPolicy } from "../reviewer-selection/policy.ts";
+import { modelLock, parseTime, scopeState, type Now } from "../reviewer-selection/quota.ts";
 import { deferNow } from "./types.ts";
 
 const DURATION = pythonRegex(String.raw`^([1-9][0-9]{0,5})([mhdw])\Z`);
@@ -143,6 +144,16 @@ function readings(pool: YamlMap, group: YamlMap | undefined, now: Now): Reading[
   return found;
 }
 
+/** `_quota_pace`'s second value: the pool is configured and no binding window is complete. */
+export function paceMissing(pool: YamlMap, group: YamlMap | undefined, now: Now): boolean {
+  if (pool.get("manual_reset") === true || (pool.size === 0 && (group?.size ?? 0) === 0))
+    return false;
+  return !readings(pool, group, now).some(
+    ({ used, reset, duration, observed }) =>
+      used <= 100 && reset > now.ms && reset - duration <= observed && observed <= now.ms,
+  );
+}
+
 /** Python compares the T3 threshold only for an eligible, over-pace offer. */
 export function overPace(pool: YamlMap, group: YamlMap | undefined, now: Now): boolean {
   if (pool.get("manual_reset") === true) return false;
@@ -155,6 +166,32 @@ export function overPace(pool: YamlMap, group: YamlMap | undefined, now: Now): b
       used >= 25 &&
       used > 1.5 * ((100 * (duration / 1000 - (reset / 1000 - now.ms / 1000))) / (duration / 1000)),
   );
+}
+
+/** `_select_manual_reset` previews only when an offer of a `manual_reset` pool is exhausted. */
+export function requireNoResetPreview(
+  pool: YamlMap,
+  status: string,
+  mid: string,
+  model: YamlMap | undefined,
+  now: Now,
+  avoid: Parameters<typeof modelPolicy>[4],
+): void {
+  if (pool.get("manual_reset") !== true) return;
+  // exhausted_tier_candidates skips metered and avoided offers before checking locks.
+  if (
+    pool.get("pay_per_use") === true ||
+    modelPolicy(pool, mid, model, undefined, avoid) === "avoid"
+  )
+    return;
+  const group = modelGroup(pool, mid, model);
+  const lock = modelLock(group, mid, model, now);
+  if (
+    status === "exhausted" ||
+    (group !== undefined && scopeState(group, now).status === "exhausted") ||
+    (lock?.until !== undefined && !lock.expired)
+  )
+    deferNow("a manual reset may be offered");
 }
 
 type Excess = { excess: number; detail: string };
@@ -301,10 +338,14 @@ export function pacing(
   const options = settings(assets);
   const result: Pacing = { valid: false, penalty: 0, surplus: 0, applied: options.mode === "on" };
   if (pool.get("manual_reset") === true) return result;
+  // surplus excludes a declared premium tier even when the offer resolves to default.
+  const tier = pool.get("service_tier");
+  const premium = tier === "fast" || tier === "fast-when-approved" || tier === "ultrafast";
+  const eligible = premium ? { ...offer, spends: false } : offer;
   for (const one of readings(pool, group, now)) {
     if (one.reset <= now.ms) continue;
     plain(one, now, result, options);
-    if (!one.unprobed && options.mode !== "legacy") project(one, now, offer, result, options);
+    if (!one.unprobed && options.mode !== "legacy") project(one, now, eligible, result, options);
   }
   return result;
 }

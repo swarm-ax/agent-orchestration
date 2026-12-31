@@ -90,6 +90,13 @@ const skipped = Array.from({ length: 11 }, (_, i) => "pool" + String(i) + ":unkn
 await compare(
   [
     row(
+      "reserve pacing",
+      "note: pace unavailable",
+      item,
+      both,
+      assets(pool("claude", "policy: preserve"), pool("codex", "policy: preserve")),
+    ),
+    row(
       "manual reset alias",
       grant,
       item,
@@ -424,13 +431,6 @@ await compare(
       item,
       both,
       plain + "followups:\n  - {kind: resume, ref: earlier, needs: T2}\n",
-    ),
-    row(
-      "reserve pacing",
-      "note: pace unavailable",
-      item,
-      both,
-      assets(pool("claude", "policy: preserve"), pool("codex", "policy: preserve")),
     ),
     row(
       "floor reminder",

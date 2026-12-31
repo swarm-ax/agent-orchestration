@@ -1,18 +1,13 @@
 // Admission and observation for follow-ups during probe (#618 O3).
-import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import type { YamlMap } from "../../core/yaml.ts";
 import { strip } from "../../core/yaml.ts";
 import { parseTime } from "../../reviewer-selection/quota.ts";
-import { skillFile } from "../../skill-dir.ts";
 import { deferNow } from "../shared/result.ts";
 import { editFollowups } from "./followups-edit.ts";
 import { stampUnseen } from "./followups-read.ts";
+import { displaySecond } from "./provider-edit.ts";
 
 export { hasInvalidGroupValues } from "./probe-merge.ts";
-
-export function probeHelpCommand(): string {
-  return `python3 ${[skillFile("scripts/orch.py"), "probe", "--help"].map(shellQuote).join(" ")}`;
-}
 
 const UTC = { ms: 0, offsetMinutes: 0 };
 const DATES = ["recorded_at", "after", "seen_at"];
@@ -51,7 +46,7 @@ export function stampUndated(
   const items = assets.get("followups");
   if (!Array.isArray(items) || items.every((item) => !(item instanceof Map) || isDated(item)))
     return text;
-  const iso = typeof nowIso === "string" ? nowIso : nowIso();
+  const iso = displaySecond(typeof nowIso === "string" ? nowIso : nowIso());
   const edit = editFollowups(text, iso, (_assets, entries) => {
     stampUnseen(entries, iso);
   });

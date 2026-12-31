@@ -107,6 +107,21 @@ class EngineOnlyDiscover(unittest.TestCase):
     def assert_never_called_python(self):
         self.assertFalse(self.py_log.exists(), f"orch.py was called: {self.py_log.read_text() if self.py_log.exists() else ''}")
 
+    def test_queue_watch_drops_tokens_before_native_or_bundle_exec(self):
+        self.install_binary()
+        self.enable_bundle()
+        names = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
+        clean = ' '.join(f'${{{name}+present}}' for name in names)
+        self.final.write_text(f'#!/bin/sh\nprintf "<%s>\\n" "{clean}"\n')
+        self.bundle.write_text(f'#!/bin/sh\nprintf "<%s>\\n" "{clean}"\n')
+        for choice in ({}, {"AO_NATIVE": "0"}):
+            with self.subTest(choice=choice):
+                result = self.run_sh("queue-watch", "serve", "--once", **choice,
+                                     **dict.fromkeys(names, "test-marker"))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, b"<   >\n")
+        self.assert_never_called_python()
+
     def test_review_pack_never_calls_python(self):
         self.install_binary()
         for args in (("--help",), ("--diff", "a file", "--sieve-only", "--json")):

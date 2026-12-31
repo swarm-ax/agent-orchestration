@@ -9,7 +9,7 @@ import { createdMicros, lockedStamp } from "../plans/forge-cache.ts";
 import { readCache } from "../plans/forge-file.ts";
 import type { SignatureRead } from "../plans/forge-reconcile.ts";
 import { forgeRefs, forgeRepo } from "../plans/plan-fields.ts";
-import type { Plan, Row } from "./board-plans.ts";
+import { rankingDone, type Plan, type Row } from "./board-plans.ts";
 import * as rf from "./board-reconcile-flow.ts";
 
 const PRIO = pythonRegex(String.raw`^p[0-3]\Z`, "i");
@@ -76,8 +76,14 @@ function addNote(item: Candidate, note: string): void {
 }
 
 /** `add_plan`: what each open row blocks, through `After` and through the refs its hold cites. */
-function addPlan(found: Candidates, cited: Citations, plan: Plan, batch: number): void {
-  const rows = (plan.rows ?? []).filter((row) => row.group !== "done");
+function addPlan(
+  found: Candidates,
+  cited: Citations,
+  plan: Plan,
+  batch: number,
+  lagging: ReadonlySet<string> | undefined,
+): void {
+  const rows = (plan.rows ?? []).filter((row) => !rankingDone(row, lagging));
   const dependents = new Map<string, string[]>();
   for (const row of rows) {
     const target = JSON.stringify([plan.slug, row.id]);
@@ -209,6 +215,7 @@ export function quietLine(
   opts: rf.ForgeOpts,
   now: number,
   target: string | undefined,
+  lagIdsByPlan: ReadonlyMap<string, ReadonlySet<string>>,
 ): string | undefined {
   let cache: PyObject;
   try {
@@ -218,13 +225,14 @@ export function quietLine(
   }
   const found: Candidates = new Map();
   const cited: Citations = new Map();
-  for (const view of views) addPlan(found, cited, view.plan, opts.batchSize);
+  for (const view of views)
+    addPlan(found, cited, view.plan, opts.batchSize, lagIdsByPlan.get(view.plan.slug));
   // A done row in any plan keeps a signature from reopening its issue.
   const closed = new Set<string>();
   for (const plan of all)
     if (plan.span)
       for (const row of plan.rows ?? [])
-        if (plan.closed || row.group === "done")
+        if (plan.closed || rankingDone(row, lagIdsByPlan.get(plan.slug)))
           for (const ref of refsOf(row.ref, plan, opts.batchSize)) closed.add(ref);
   for (const [repo, n] of signatureLinks(cache, now))
     if (!closed.has(`${repo}#${n}`)) candidate(found, repo, n);

@@ -598,3 +598,48 @@ void test("a corrupt permanent forge lock defers before a preference-based claim
   });
   assert.deepEqual(res.tsRes, { status: "defer", reason: "forge cache lock needs Python" });
 });
+
+for (const scenario of ["expired", "reopened", "open"] as const) {
+  void test(`ranking retains reconciled row status: ${scenario}`, () => {
+    const reopened = scenario === "reopened";
+    const created = "2026-03-01T00:00:00Z";
+    const fixture = {
+      assets: reopened
+        ? PREFERENCE
+        : PREFERENCE.replace("true", "true, forge_cache_ttl_seconds: 0"),
+      plans: {
+        "a.md": plan(
+          "acme/widgets",
+          [row("a", reopened ? "in progress" : "pending", "#9")],
+          "- Owner thread: t-1",
+        ),
+      },
+      cache: JSON.stringify({
+        "acme/widgets": {
+          "9": {
+            state: reopened ? "closed" : "open",
+            ts: "2026-03-20T11:59:00+00:00",
+            created_at: created,
+            priority_fields: { priority: "p1" },
+          },
+        },
+      }),
+      gh: reopened
+        ? signatureIssue("Priority: P1").replace("number: 2", "number: 9")
+        : forge(
+            openStates(created)
+              .replace("r1:", "r9:")
+              .replace("OPEN", scenario === "open" ? "OPEN" : "CLOSED"),
+          ),
+    };
+    const base = reopened ? ["--forge-repo", "acme/widgets"] : [];
+    if (reopened) {
+      assertParity(FORGE_ARGS, fixture, "explicit with preference");
+      assertParity(FORGE_ARGS, { ...fixture, assets: "version: 1\n" }, "explicit alone");
+    }
+    for (const flags of [["--mine", "t-1"], [], ["--json"]]) {
+      const out = assertParity([...base, ...flags, "--now", NOW], fixture, scenario);
+      if (flags.includes("--mine")) assert.equal(out.includes("backlog: #9:"), scenario === "open");
+    }
+  });
+}

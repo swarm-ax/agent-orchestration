@@ -687,6 +687,7 @@ export type Rank = (
   plans: readonly Plan[],
   now: string,
   preview?: Uint8Array,
+  lagIdsByPlan?: ReconcileResult["lagIdsByPlan"],
 ) => { lines: readonly string[]; proposal: Proposal | null };
 export type Children = (
   plans: readonly Plan[],

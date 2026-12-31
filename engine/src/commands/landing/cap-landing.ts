@@ -31,6 +31,7 @@ const HOLD_REASONS = new Map<unknown, string>([
   ["ask", "post-cap-policy-hold"],
   ["close-and-redesign", "close-and-redesign"],
 ]);
+const PATCH_READER = new Set(["post-cap range unavailable", "non-ASCII diff path needs Python"]);
 const REVIEW_NEEDED = "cap-reached-final-review-needed";
 
 /** Every cap key match counts, whatever its label: `PR-7`, `demo#7` and the canonical ref share a cap. */
@@ -128,9 +129,8 @@ function landed({ rc, seen, ref, stop, command }: Cap, observed: Observed): Outc
     if (includes || base === range.base) action = patchHold(target, ref, final, base, head);
   } catch (error) {
     if (!(error instanceof Defer)) throw error;
-    // Only a failed range lookup can use the version reader's recovery. Other evidence stays unsupported.
-    if (error.message !== "post-cap range unavailable" || base !== range.base)
-      defer("cap patch range");
+    // On one base, the version reader recovers a failed lookup and the patch reader names any path.
+    if (!PATCH_READER.has(error.message) || base !== range.base) defer("cap patch range");
   }
   if (action === undefined) {
     const result = afterRebase(rc, git, ref, seen, base, head, command);

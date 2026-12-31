@@ -575,3 +575,19 @@ for (const first of [true, false])
       compare(b, [...review, sibling], "c6", sibling);
     }),
   );
+
+await test("a reserve reviewer defers before C6 can refuse Python's dispatch", () =>
+  fixture((b) => {
+    writeFileSync(
+      b.env.assetsPath,
+      "version: 1\nproviders:\n  - {id: claude, policy: preserve}\n  - {id: codex}\n",
+    );
+    const args = [...review, sibling];
+    const before = readFileSync(b.ledger, "utf8");
+    resetWrite();
+    assert.deepEqual(runSelect(args, b.env), { kind: "defer", reason: "a reserve pick" });
+    silent(b, args, before);
+    const oracle = pythonSelect(b, args);
+    assert.equal(oracle.status, 0, oracle.stdout + oracle.stderr);
+    assert.ok(oracle.stdout.includes("action: dispatch reviewer"), oracle.stdout);
+  }));

@@ -1,4 +1,5 @@
 import { loadCatalog, type Catalog } from "../../reviewer-selection/entry.ts";
+export { observationOnly } from "../shared/observation-row.ts";
 import * as rev from "../review/entry.ts";
 import type * as p7a from "./entry-p7a.ts";
 import type * as p8b from "./entry-p8b.ts";

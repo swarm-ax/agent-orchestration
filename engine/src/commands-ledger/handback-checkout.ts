@@ -1,8 +1,12 @@
 import { parseForgeItem } from "../commands/landing/forge-item.ts";
+import { unverified } from "../commands/ledger/attempt.ts";
+import { itemOf, refForm } from "../commands/ledger/log-item.ts";
 import { git, logCheckout, type Where } from "../commands/ledger/log-repo.ts";
 import { reviewCheckoutRef } from "../commands/review/round-ref.ts";
 import { strip } from "../core/yaml.ts";
+import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
+import type { ReportRequest } from "./handback-report.ts";
 import { deferNow, type LedgerEnv } from "./types.ts";
 
 /** Only Git and repository policy use this root. Report and ledger paths stay relative to cwd. */
@@ -20,11 +24,12 @@ export function handbackRef(raw: string, checkout: () => Where): string {
   return reviewCheckoutRef((args) => git(root, args), label);
 }
 
-/**
- * Python records and looks up the cleaned or forge-verified ref; only a ref that is both as typed
- * is modelled here.
- */
-export function requirePlainRef(ref: string): void {
-  if (ref.includes("#") || ref.includes("://") || cleanRef(ref) !== ref)
-    deferNow("receipt intake ref needs Python");
+const receiptNumber = pythonRegex(String.raw`^PR[- #]+([1-9][0-9]*)\Z`, "i");
+export function receiptIdentity(request: ReportRequest, repo: string, checkout: Where): object {
+  const raw = request.ref;
+  const number = receiptNumber.exec(raw)?.[1];
+  if (number !== undefined && !pythonRegex(String.raw`^PR-[1-9][0-9]*\Z`, "i").test(raw))
+    return { ...unverified(number), item_kind: "pr" };
+  const forge = refForm(request.flags, "complete", raw);
+  return itemOf(forge, checkout, checkout, request.flags, repo, raw).item.own;
 }

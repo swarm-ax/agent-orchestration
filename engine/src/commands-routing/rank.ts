@@ -78,6 +78,7 @@ export type Row = {
   blocked?: ReadonlySet<string | null>;
   key: number[];
   pace?: PaceOffer;
+  paceMissing?: boolean;
 };
 
 export type Scan = { advice?: string[]; rows: Row[]; notes: [string, string][] };

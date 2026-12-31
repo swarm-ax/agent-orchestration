@@ -1,7 +1,7 @@
 import { pyTruthy } from "../commands/landing/forge/py-value.ts";
 import { safeRef } from "../commands/ledger/attempt.ts";
 import { logStamp, unlocatedNow, type LedgerMutationEnv } from "../commands/ledger/common.ts";
-import { logAttempt } from "../commands/ledger/log-attempt.ts";
+import { logAttempt, type StageCompletion } from "../commands/ledger/log-attempt.ts";
 import { text } from "./argv.ts";
 import { receiptRun, type HandbackSnapshot, type HandbackRow } from "./handback-attribution.ts";
 import { handbackCheckout } from "./handback-checkout.ts";
@@ -9,6 +9,7 @@ import type { HandbackLookup } from "./handback-lookup.ts";
 import type { ReportRequest } from "./handback-report.ts";
 import { deferNow, guarded, type LedgerEnv, type LedgerCommandResult } from "./types.ts";
 
+export type { StageCompletion };
 export function prepareCompletion(
   env: LedgerEnv,
   request: ReportRequest,
@@ -16,6 +17,7 @@ export function prepareCompletion(
   completion: { run: string; receipt: HandbackRow },
   snapshot: HandbackSnapshot,
   effective: string,
+  stage: StageCompletion | undefined,
   retry: (path: string, savedRung: string) => string,
 ): { projected: readonly HandbackRow[]; record: () => LedgerCommandResult } {
   const { repo, ref, ledger, now } = lookup;
@@ -78,6 +80,7 @@ export function prepareCompletion(
       guarded(() =>
         logAttempt(flags, input, { root: where, input: where }, "complete", ref, undefined, {
           selected,
+          stage,
           retry: retry(text(flags, "--ledger") || ledger, effective),
           rungs: {
             effective,

@@ -36,7 +36,7 @@ function scan(text: string): Delivery {
 }
 
 /** Repository named by the CLI, the item, or the checkout, in that order. */
-function expectedRepo(env: LedgerEnv, request: ReportRequest): string {
+export function expectedRepo(env: LedgerEnv, request: ReportRequest): string {
   const explicit = request.repo ?? "";
   if (explicit.includes("/")) {
     const name = explicit.startsWith("https://")
@@ -95,11 +95,4 @@ export function delivered(
   const final = found.finals.findLast(([repo]) => matches(repo, expected))?.[1];
   if (![...urls, final ?? ""].every((value) => ascii.test(value))) deferNow("non-ASCII delivery");
   return { urls, shas, final };
-}
-
-export function intakeExpectedRepo(env: LedgerEnv, request: ReportRequest, text: string): string {
-  const found = scan(text);
-  return found.finals.length > 0 || found.matches.some((match) => match.url !== undefined)
-    ? expectedRepo(env, request)
-    : "";
 }
