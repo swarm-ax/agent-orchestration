@@ -92,7 +92,7 @@ function requestState(github: Transport, now: () => number) {
       cache.set(path, { pulls: prior.pulls, etag: response.etag });
       return prior.pulls;
     }
-    if (response.status === 404 && pr !== undefined) return [];
+    if (response.status === 404) return null;
     if (response.status !== 200) throw new Error(FAILED);
     const pulls = parsePulls(response.body, pr);
     cache.set(path, { pulls, etag: response.etag });
@@ -106,6 +106,7 @@ async function list(reader: Reader, repo: string, watches: Watch[], signal: Abor
   const found = new Map<number, Pull>();
   for (let page = 1; page <= MAX_PAGES; page++) {
     const pulls = await reader.get(pagePath(repo, page), undefined, signal);
+    if (pulls === null) return new Map<number, Pull>();
     if (pulls === undefined) break;
     for (const pull of pulls) found.set(pull.number, pull);
     if (pulls.length < PAGE || watches.every(({ pr }) => found.has(pr))) break;
@@ -160,7 +161,7 @@ export function createCheck(dir: string, github: Transport, now: () => number) {
       }
       const answer = await reader.get(detail(watch), watch.pr, signal);
       if (answer === undefined) return;
-      [pull] = answer;
+      pull = answer?.[0];
       if (pull === undefined) {
         const since = absent?.since ?? now();
         missing.set(watch.id, { since, next: now() + MISSING_RETRY });
@@ -188,7 +189,8 @@ export function createCheck(dir: string, github: Transport, now: () => number) {
         for (let page = 1; page <= MAX_PAGES; page++) paths.add(pagePath(repo, page));
       for (const key of reader.cache.keys()) if (!paths.has(key)) reader.cache.delete(key);
       for (const key of missing.keys()) if (!ids.has(key)) missing.delete(key);
-      for (const [repo, group] of repos) {
+      for (const repo of repos.keys()) {
+        const group = repos.get(repo) ?? [];
         if (stopped(signal) || reader.pause() > 0) break;
         const pulls = await list(reader, repo, group, signal).catch(() => undefined);
         if (pulls === undefined) {

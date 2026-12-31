@@ -85,7 +85,7 @@ void test("corrupt records and malformed or failed replies preserve the watch an
   for (const result of [
     reply(0),
     reply(200, [{ ...pull, state: "unknown" }], '"wrong"'),
-    reply(404),
+    reply(500),
   ]) {
     assert.notEqual((await f.run(() => result)).error, "");
     assert.deepEqual(readRecords(f.dir)[0]?.record?.watch, watch);
