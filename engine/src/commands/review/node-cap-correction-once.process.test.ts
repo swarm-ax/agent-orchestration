@@ -350,7 +350,7 @@ void test("O18-2 parity: r1..r3, --cap ORIGINAL/FIX/exhaustion, and bound FIX ve
       );
       assert.equal(final.length, 1);
       assert.equal(final[0]?.risk, "high");
-      assert.equal(final[0]?.implementer_run, "impl");
+      assert.equal(final[0].implementer_run, "impl");
     }
   }
 });
