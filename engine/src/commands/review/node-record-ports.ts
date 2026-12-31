@@ -296,7 +296,7 @@ export function nodeRecordPorts(
           path: inp.path,
           aliases: inp.aliases,
           row: inp.record,
-          now: Math.floor(io.parseStamp(inp.now).micros / 1_000_000),
+          now: io.parseStamp(inp.now).micros,
           canonical: (m) => m,
           assets: assets.map,
           commandArgs: a,

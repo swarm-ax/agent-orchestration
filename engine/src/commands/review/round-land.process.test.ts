@@ -15,6 +15,7 @@ import {
 import { join } from "node:path";
 import { after, test } from "node:test";
 
+import { testCliEntry } from "../../../tooling/test-cli-entry.ts";
 import { runReviewRoundCommand } from "./review-round-cli.ts";
 
 const ROOT = realpathSync(new URL("../../../../", import.meta.url).pathname);
@@ -54,7 +55,7 @@ interface Fixture {
   readonly setForge: (data: Record<string, unknown>) => void;
 }
 
-function makeFixture(name: string): Fixture {
+function makeFixture(name: string, policy = ""): Fixture {
   const dir = join(TEMP, name);
   const [repo, home, stubBin] = [join(dir, "repo"), join(dir, "home"), join(dir, "stub-bin")];
   const cfg = join(home, ".config/agent-orchestration");
@@ -71,7 +72,7 @@ function makeFixture(name: string): Fixture {
   git("remote", "add", "origin", "https://github.com/org/demo.git");
   writeFileSync(
     join(repo, "AGENTS.md"),
-    "## Orchestration\n- Repo-name: demo\n- Land: squash merge\n",
+    "## Orchestration\n- Repo-name: demo\n- Land: squash merge\n" + policy,
   );
   writeFileSync(join(repo, "app.ts"), "export const v = 1;\n");
   git("add", ".");
@@ -332,26 +333,102 @@ void test("differential: findings and dirty working tree record round then exit 
   assert.ok(readFileSync(fx.tsLedger, "utf8").includes('"r-dirty"'));
 });
 
+function cleanRound(fx: Fixture, run: string, reviewer = "pool-b:engine-b@high") {
+  return `--ref ${fx.ref} --run-id ${run} --result clean --evidence unit:ok --base ${fx.base} --head ${fx.head} --reviewer ${reviewer} --implementer engine-a`.split(
+    " ",
+  );
+}
+
+function seedSelection(fx: Fixture) {
+  const common = ["--ref", fx.ref, "--ledger", fx.tsLedger, "--catalog", fx.catalog];
+  const author = "pool-a:engine-a@high";
+  const scope = [
+    "scope",
+    "--repo",
+    fx.repo,
+    "--base",
+    fx.base,
+    "--author",
+    author,
+    "--author-role",
+    "orchestrator",
+  ];
+  const select =
+    "log --event select --role implementer --run-id impl --complexity standard --risk high --provider pool-a --model engine-a --effort high".split(
+      " ",
+    );
+  select.push("--repo-dir", fx.repo, "--requested", author, "--effective", author);
+  for (const command of [scope, select]) {
+    const result = spawnSync("python3", [ORCH, ...command, ...common], {
+      cwd: fx.repo,
+      env: fx.pyEnv,
+      encoding: "utf8",
+      timeout: 15000,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+  }
+  return readFileSync(fx.tsLedger);
+}
+
+void test("same-family landing inherits high risk from the engine's previous review", () => {
+  const fx = makeFixture("inherit", '- Review-options: {"cross_family_high_risk": true}\n');
+  const initial = seedSelection(fx);
+  const args = [
+    "review-round",
+    "--repo-dir",
+    fx.repo,
+    "--ledger",
+    fx.tsLedger,
+    "--catalog",
+    fx.catalog,
+    ...cleanRound(fx, "rev", "pool-a:engine-a2@high"),
+  ];
+  const replay = (bin: string, prefix: string[], env: Record<string, string>) => {
+    writeFileSync(fx.tsLedger, initial);
+    writeFileSync(fx.opsFile, "");
+    const run = (...flags: string[]) => {
+      const result = spawnSync(bin, [...prefix, ...args, ...flags], {
+        cwd: fx.repo,
+        env,
+        encoding: "utf8",
+        timeout: 15000,
+      });
+      assert.ifError(result.error);
+      return { rc: result.status, stdout: result.stdout, stderr: result.stderr };
+    };
+    const recorded = run();
+    assert.equal(recorded.rc, 0, JSON.stringify(recorded));
+    const review = readFileSync(fx.tsLedger, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .find((row) => row.event === "review-round");
+    assert.ok(review);
+    assert.deepEqual(
+      [review.risk, review.complexity, review.implementer_run, review.implementer_effort],
+      ["high", "standard", "impl", "high"],
+    );
+    const landed = run("--land", "--adapter", fx.adapter, "--target", fx.ref);
+    assert.equal(landed.rc, 3, JSON.stringify(landed));
+    assert.ok(landed.stdout.includes("held:review-required:"), landed.stdout);
+    assert.ok(landed.stdout.includes("outside fam-a"), landed.stdout);
+    assert.equal(readFileSync(fx.opsFile, "utf8").includes('"queue"'), false);
+    return { recorded, landed };
+  };
+  const expected = replay("python3", [ORCH], fx.pyEnv);
+  const env = { ...fx.tsEnv, AO_NO_DAEMON: "0" };
+  assert.deepEqual(replay(process.execPath, [testCliEntry()], env), expected);
+  const native = process.env.AO_TEST_NATIVE_BIN;
+  if (native !== undefined) assert.deepEqual(replay(native, [], env), expected);
+  assert.equal(existsSync(fx.pyStubLog), false);
+});
+
 void test("differential: clean landable round queues, merges, waits for checks, or holds matching Python", () => {
   const fxQueue = makeFixture("clean-queue");
   fxQueue.setForge({ merge_queue: true });
   const queued = runBoth(fxQueue, [
-    "--ref",
-    fxQueue.ref,
-    "--run-id",
-    "r-queue",
-    "--result",
-    "clean",
-    "--evidence",
-    "unit:ok",
-    "--base",
-    fxQueue.base,
-    "--head",
-    fxQueue.head,
-    "--reviewer",
-    "pool-b:engine-b@high",
-    "--implementer",
-    "engine-a",
+    ...cleanRound(fxQueue, "r-queue"),
     "--land",
     "--risk",
     "high",
@@ -367,24 +444,9 @@ void test("differential: clean landable round queues, merges, waits for checks, 
   const fxNonblocking = makeFixture("clean-nonblocking");
   fxNonblocking.setForge({ merge_queue: true });
   const nb = runBoth(fxNonblocking, [
-    "--ref",
-    fxNonblocking.ref,
-    "--run-id",
-    "r-nb",
-    "--result",
-    "clean",
+    ...cleanRound(fxNonblocking, "r-nb"),
     "--finding-class",
     "follow-up=2",
-    "--evidence",
-    "unit:ok",
-    "--base",
-    fxNonblocking.base,
-    "--head",
-    fxNonblocking.head,
-    "--reviewer",
-    "pool-b:engine-b@high",
-    "--implementer",
-    "engine-a",
     "--land",
     "--risk",
     "high",
@@ -401,27 +463,14 @@ void test("differential: clean landable round queues, merges, waits for checks, 
   const fxMerge = makeFixture("clean-merge");
   fxMerge.setForge({ merge_queue: false });
   const merged = runBoth(fxMerge, [
-    "--ref",
-    fxMerge.ref,
-    "--run-id",
-    "r-merge",
-    "--result",
-    "clean",
-    "--evidence",
-    "unit:ok",
-    "--base",
-    fxMerge.base,
-    "--head",
-    fxMerge.head,
-    "--reviewer",
-    "pool-b:engine-b@high",
-    "--implementer",
-    "engine-a",
+    ...cleanRound(fxMerge, "r-merge"),
     "--land",
     "--risk",
     "low",
     "--adapter",
     fxMerge.adapter,
+    "--target",
+    fxMerge.ref,
   ]);
   assert.equal(merged.rc, 0);
   assert.equal(merged.stdout.trim().split("\n").at(-1), "merged");
@@ -433,22 +482,7 @@ void test("differential: clean landable round queues, merges, waits for checks, 
     checks: [{ name: "Validate", status: "pending", required: true }],
   });
   const waiting = runBoth(fxWait, [
-    "--ref",
-    fxWait.ref,
-    "--run-id",
-    "r-wait",
-    "--result",
-    "clean",
-    "--evidence",
-    "unit:ok",
-    "--base",
-    fxWait.base,
-    "--head",
-    fxWait.head,
-    "--reviewer",
-    "pool-b:engine-b@high",
-    "--implementer",
-    "engine-a",
+    ...cleanRound(fxWait, "r-wait"),
     "--land",
     "--risk",
     "high",
@@ -468,22 +502,7 @@ void test("differential: clean landable round queues, merges, waits for checks, 
   const fxHold = makeFixture("stale-head-hold");
   fxHold.setForge({ merge_queue: true, head: fxHold.base });
   const held = runBoth(fxHold, [
-    "--ref",
-    fxHold.ref,
-    "--run-id",
-    "r-stale-head",
-    "--result",
-    "clean",
-    "--evidence",
-    "unit:ok",
-    "--base",
-    fxHold.base,
-    "--head",
-    fxHold.head,
-    "--reviewer",
-    "pool-b:engine-b@high",
-    "--implementer",
-    "engine-a",
+    ...cleanRound(fxHold, "r-stale-head"),
     "--land",
     "--risk",
     "high",
