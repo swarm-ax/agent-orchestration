@@ -6,7 +6,7 @@ import type { Env } from "./state-dir.ts";
 import { readT3Safety } from "./t3-safety.ts";
 import { createT3SendAdapter } from "./t3-send.ts";
 
-export function deliveryEnabled(env: Env): boolean {
+function deliveryEnabled(env: Env): boolean {
   try {
     const path = assetsPath(env, env["HOME"] ?? homedir());
     const loaded = loadAssets(path, (file) => readRegularFile(file));
