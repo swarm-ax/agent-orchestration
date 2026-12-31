@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 
 import { exitStatus, superviseCommand } from "../src/lifecycle-supervisor.ts";
-import { cgroupCpus, cgroupMemory, readText, type CgroupMemory } from "./cgroup.ts";
+import { cgroupMemory, readText, sharedCpus, type CgroupMemory } from "./cgroup.ts";
 import { refuse, tryLock } from "./scratch-dir.ts";
 
 export { availableParallelism };
@@ -54,7 +54,7 @@ const realHost: SlotHost = {
   memory: cgroupMemory,
 };
 
-export function verifySlotCount(cpus = cgroupCpus()): number {
+export function verifySlotCount(cpus = sharedCpus()): number {
   return slotCount("AO_VERIFY_SLOTS", cpus, 5);
 }
 
@@ -194,7 +194,7 @@ function reportWait(
 }
 
 function waitForLock(kind: SlotKind, host: SlotHost): DatabaseSync {
-  const cpus = kind === "native-build" ? cgroupCpus() : 1;
+  const cpus = kind === "native-build" ? sharedCpus() : 1;
   const count =
     kind === "verify"
       ? verifySlotCount()

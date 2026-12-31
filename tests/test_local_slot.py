@@ -57,10 +57,22 @@ class LocalSlot(unittest.TestCase):
         with self.assertRaisesRegex(sqlite3.OperationalError, "database is locked"):
             self.lock(name)
 
+    def test_a_shared_pool_follows_cpusets_and_quotas_not_affinity(self):
+        level = Path(self.dir.parent) / "level"
+        level.mkdir(parents=True, exist_ok=True)
+        self.assertEqual(local_slot.shared_cpus(20, [], ""), 20)
+        self.assertEqual(local_slot.shared_cpus(20, [], "Cpus_allowed_list:\t0-3,8\n"), 5)
+        self.assertEqual(local_slot.shared_cpus(20, [level], "Cpus_allowed_list:\t0-19\n"), 20)
+        (level / "cpuset.cpus.effective").write_text("4-5\n")
+        self.assertEqual(local_slot.shared_cpus(20, [level], ""), 2)
+        (level / "cpuset.cpus.effective").write_text("0-9,16-25\n")
+        (level / "cpu.max").write_text("800000 100000\n")
+        self.assertEqual(local_slot.shared_cpus(32, [level], ""), 8)
+
     def test_slot_count_is_a_fifth_of_the_cpus_with_an_override(self):
         del os.environ["AO_VERIFY_SLOTS"]
         for cpus, slots in ((1, 1), (4, 1), (9, 1), (10, 2), (14, 2), (15, 3), (19, 3), (20, 4), (64, 12)):
-            with self.subTest(cpus=cpus), patch.object(local_slot, "cgroup_cpus", return_value=cpus):
+            with self.subTest(cpus=cpus), patch.object(local_slot, "shared_cpus", return_value=cpus):
                 self.assertEqual(local_slot.slot_count(), slots)
         os.environ["AO_VERIFY_SLOTS"] = "7"
         self.assertEqual(local_slot.slot_count(20), 7)
@@ -83,7 +95,7 @@ class LocalSlot(unittest.TestCase):
         for cpus, count in ((1, 1), (19, 1), (20, 2), (32, 3)):
             with self.subTest(cpus=cpus), contextlib.ExitStack() as stack:
                 stack.enter_context(patch.object(local_slot.sys, "platform", "linux"))
-                stack.enter_context(patch.object(local_slot, "cgroup_cpus", return_value=cpus))
+                stack.enter_context(patch.object(local_slot, "shared_cpus", return_value=cpus))
                 stack.enter_context(patch.object(local_slot, "read_text", side_effect=lambda path: "MemAvailable: 50331648 kB" if path.name == "meminfo" else "0.01"))
                 names = ["native-build", *(f"native-build-{i}" for i in range(1, count))]
                 for name in names[:-1]:
@@ -112,7 +124,7 @@ class LocalSlot(unittest.TestCase):
             }
             with self.subTest(available=available, load=load, busy_extra=busy_extra), contextlib.ExitStack() as stack:
                 stack.enter_context(patch.object(local_slot.sys, "platform", "linux"))
-                stack.enter_context(patch.object(local_slot, "cgroup_cpus", return_value=32))
+                stack.enter_context(patch.object(local_slot, "shared_cpus", return_value=32))
                 stack.enter_context(patch.object(local_slot, "read_text", side_effect=readings.__getitem__))
                 self.dir.mkdir(exist_ok=True)
                 base = self.lock("native-build")

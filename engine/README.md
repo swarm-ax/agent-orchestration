@@ -69,8 +69,8 @@ isolates compiler state and uses a disposable Zig cache by default. Set
 `ZIG_GLOBAL_CACHE_DIR` to share Zig's global cache across builds. Windows is
 unsupported. CI builds, smoke-tests and discards the executables.
 
-Local native builds share a slot pool sized at one slot per ten available CPUs
-(counting CPU affinity and cgroup quotas), rounded down with a minimum of one.
+Local native builds share a slot pool sized at one slot per ten CPUs of the host or container (cpusets and
+CPU quotas count; the caller's own `taskset` affinity does not), rounded down with a minimum of one.
 Set `AO_NATIVE_BUILD_SLOTS` to a positive integer below 10000 to override the
 size. The first slot shares its lock with older checkouts. Extra slots require
 readable Linux host metrics, a one-minute load below three times the available

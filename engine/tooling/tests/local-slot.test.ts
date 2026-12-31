@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 
-import { cgroupCpus, cgroupMemory } from "../cgroup.ts";
+import { cgroupCpus, cgroupMemory, sharedCpus } from "../cgroup.ts";
 import { acquireVerifySlot, verifySlotCount, withVerifySlot } from "../local-priority.ts";
 import { scratchRoot } from "../scratch-root.ts";
 
@@ -171,9 +171,9 @@ for (const [index, [memory, load, busyExtra, reason]] of nativeCases.entries())
             ? `MemAvailable: ${memory} kB`
             : "MemFree: 123 kB"
           : load === "busy"
-            ? `${cgroupCpus() * 3} 0 0`
+            ? `${sharedCpus() * 3} 0 0`
             : load === "loaded"
-              ? `${cgroupCpus() * 3 - 0.1} 0 0`
+              ? `${sharedCpus() * 3 - 0.1} 0 0`
               : load;
       const slot = acquireVerifySlot("native-build", { ...host, readHostFile });
       try {
@@ -608,4 +608,17 @@ void test("failed work releases the slot", async (t) => {
     /work failed/u,
   );
   lock(dir, "slot-0").close();
+});
+
+void test("a shared pool follows cpusets and quotas, not the caller's affinity", (t) => {
+  const level = mkdtempSync(join(scratchRoot(), "shared-cpus-"));
+  t.after(() => rmSync(level, { recursive: true, force: true }));
+  assert.equal(sharedCpus(20, [], ""), 20);
+  assert.equal(sharedCpus(20, [], "Cpus_allowed_list:\t0-3,8\n"), 5);
+  assert.equal(sharedCpus(20, [level], "Cpus_allowed_list:\t0-19\n"), 20);
+  writeFileSync(join(level, "cpuset.cpus.effective"), "4-5\n");
+  assert.equal(sharedCpus(20, [level], ""), 2);
+  writeFileSync(join(level, "cpuset.cpus.effective"), "0-9,16-25\n");
+  writeFileSync(join(level, "cpu.max"), "800000 100000\n");
+  assert.equal(sharedCpus(32, [level], ""), 8);
 });

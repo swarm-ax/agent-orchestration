@@ -10,8 +10,7 @@ import stat
 import sys
 import time
 
-from .cgroup_memory import cgroup_memory, read_text
-from .suite_weights import cgroup_cpus
+from .cgroup_memory import _cgroup_levels, cgroup_memory, read_text
 from .test_scratch import is_own, try_lock
 
 HELD_ENV = {"verify": "AO_VERIFY_SLOT_HELD", "native-build": "AO_NATIVE_BUILD_SLOT_HELD",
@@ -31,8 +30,32 @@ def lower_priority_locally():
         pass
 
 
+def _listed_cpus(text, fallback):
+    """Count the CPUs in a kernel list such as "0-3,8"; `fallback` when it is absent or malformed."""
+    if re.fullmatch(r"\d+(-\d+)?(,\d+(-\d+)?)*", text) is None:
+        return fallback
+    return sum(int(part.rpartition("-")[2]) - int(part.partition("-")[0]) + 1 for part in text.split(","))
+
+
+def shared_cpus(online=None, levels=None, init=None):
+    """Return the CPUs that size a shared pool, by the rules of `sharedCpus`."""
+    online = online or os.cpu_count() or 1
+    levels = _cgroup_levels() if levels is None else levels
+    init = read_text(Path("/proc/1/status")) if init is None else init
+    # The first process carries a container's CPU set where its cgroup files do not show it.
+    allowed = re.search(r"^Cpus_allowed_list:\s*(\S+)$", init, re.MULTILINE)
+    lists = [read_text(level / "cpuset.cpus.effective").strip() for level in levels]
+    lists.append(allowed[1] if allowed else "")
+    cpus = min(online, *(_listed_cpus(text, online) for text in lists))
+    for level in levels:
+        quota = read_text(level / "cpu.max").split()
+        if len(quota) == 2 and all(value.isdecimal() and int(value) > 0 for value in quota):
+            cpus = min(cpus, max(1, int(quota[0]) // int(quota[1])))
+    return cpus
+
+
 def slot_count(cpus=None):
-    return _slot_count("AO_VERIFY_SLOTS", cgroup_cpus() if cpus is None else cpus, 5)
+    return _slot_count("AO_VERIFY_SLOTS", shared_cpus() if cpus is None else cpus, 5)
 
 
 def _slot_count(name, cpus, divisor):
@@ -143,7 +166,7 @@ def _report_wait(kind, count, share, full, short, block):
 
 
 def _wait_for_lock(kind, now, sleep, memory):
-    cpus = cgroup_cpus() if kind == "native-build" else 1
+    cpus = shared_cpus() if kind == "native-build" else 1
     count = (slot_count() if kind == "verify" else
              _slot_count("AO_NATIVE_BUILD_SLOTS", cpus, 10) if kind == "native-build" else 1)
     directory = _directory()

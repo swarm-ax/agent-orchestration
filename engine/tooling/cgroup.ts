@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { availableParallelism } from "node:os";
+import { availableParallelism, cpus as onlineCpus } from "node:os";
 import { join } from "node:path";
 
 // tools/cgroup_memory.py mirrors `cgroupMemory`.
@@ -26,6 +26,30 @@ export function cgroupCpus(cpus = availableParallelism(), levels = cgroupLevels(
     return quota > 0 && period > 0 ? Math.max(1, Math.floor(quota / period)) : cpus;
   });
   return Math.min(cpus, ...quotas);
+}
+
+/** The number of CPUs in a kernel list such as "0-3,8"; `fallback` when it is absent or malformed. */
+function listedCpus(list: string, fallback: number): number {
+  if (!/^\d+(-\d+)?(,\d+(-\d+)?)*$/u.test(list)) return fallback;
+  return list.split(",").reduce((total, range) => {
+    const [first = 0, last = first] = range.split("-").map(Number);
+    return total + last - first + 1;
+  }, 0);
+}
+
+/**
+ * The CPUs of the host or container, for a pool that several processes share: cpusets and quotas
+ * count, the caller's own affinity does not, so a pinned process sees the same pool as the others.
+ */
+export function sharedCpus(
+  online = onlineCpus().length || availableParallelism(),
+  levels = cgroupLevels(),
+  init = readText("/proc/1/status"),
+): number {
+  // The first process carries a container's CPU set where its cgroup files do not show it.
+  const lists = levels.map((level) => readText(join(level, "cpuset.cpus.effective")));
+  lists.push(/^Cpus_allowed_list:\s*(\S+)$/mu.exec(init)?.[1] ?? "");
+  return cgroupCpus(Math.min(online, ...lists.map((list) => listedCpus(list, online))), levels);
 }
 
 const MEMORY_FILES = ["memory.max", "memory.current", "memory.stat", "memory.pressure"];
