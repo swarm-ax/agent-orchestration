@@ -5,6 +5,7 @@ import * as fs from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { row, run } from "./swarmready-adapter-fixture.process.test.ts";
 import { retireWorktrees } from "./swarmready-adapter.ts";
 import type { RetireRequest } from "./swarmready-call.ts";
 import { answers, fakeHost, type FakeHost } from "./swarmready-fake.test.ts";
@@ -34,6 +35,26 @@ function retire(host: FakeHost, request: Partial<RetireRequest>) {
 
 const setup = (t: TestContext) => fakeHost(t, PREVIEW_UNLESS_APPLIED);
 const mutating = (call: string) => call.includes(" --apply") || call.includes(" --mode auto");
+
+void test("a filtered preview never calls a mutating retire", async (t) => {
+  const listing = [row("/w/a", { branch: "topic" }), row("/w/b")];
+  for (const [request, shape] of [
+    [{ path: "/w/a" }, "retire --path /w/a"],
+    [{ path: "/w/a", platform: "darwin" as const }, "inventory --path /w/a"],
+    [{ branch: "topic" }, "inventory"],
+    [{ platform: "darwin" as const }, "inventory"],
+  ] as const) {
+    const { report, shapes } = await run(t, { ...request, operation: "preview" }, [listing]);
+    assert.deepEqual(shapes, [shape]);
+    if ("branch" in request)
+      assert.deepEqual(
+        report.rows.map((r) => r.path),
+        ["/w/a"],
+      );
+  }
+  const { shapes } = await run(t, { operation: "preview", detached: true }, [listing]);
+  assert.deepEqual(shapes, ["retire --detached"]);
+});
 
 for (const visibility of [undefined, "strict", "unknown", "same-uid-visible"])
   void test(`Linux process visibility for ${visibility ?? "an absent setting"}`, async (t) => {
