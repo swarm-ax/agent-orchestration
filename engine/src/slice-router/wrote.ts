@@ -57,6 +57,9 @@ const CAT_COMMANDS = new Set(["item", "decide", "pause", "resume", "plan", "tick
 let barred = false;
 let trips = 0;
 
+/** Whether `beforeEffects` is running: then not even a cache is saved. */
+export const aheadOfEffects = (): boolean => barred;
+
 /** Called before a lock file is opened: inside `beforeEffects` it may not be. */
 export function markLock(): void {
   if (!barred) return;
