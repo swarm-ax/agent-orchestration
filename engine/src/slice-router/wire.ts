@@ -30,6 +30,7 @@ import {
   knownAssetsPath,
   optedIn,
   probeArgvBeforeConfig,
+  probeDiagnosticsNeedPython,
   readFile,
   routeContext,
   usageBeforeConfig,
@@ -455,16 +456,17 @@ function earlyProbe(
 ): { code: number | undefined } | undefined {
   if (argv[0] !== "probe") return undefined;
   const probe = probeArgvBeforeConfig("probe", argv.slice(1), env);
-  if (probe?.status === "handled") {
+  if (probe === undefined || probe.status === "parsed") return undefined;
+  if (probe.status === "handled" && !probeDiagnosticsNeedPython(env)) {
     write(options.stdout, process.stdout, probe.stdout);
     write(options.stderr, process.stderr, probe.stderr);
     return { code: probe.exitCode };
   }
-  if (probe?.status === "defer")
-    return {
-      code: options.allowPython === false ? refuseDeferred(options, argv, probe.reason) : undefined,
-    };
-  return undefined;
+  const reason =
+    probe.status === "defer" ? probe.reason : "probe diagnostics may use argparse colours";
+  return {
+    code: options.allowPython === false ? refuseDeferred(options, argv, reason) : undefined,
+  };
 }
 
 /**

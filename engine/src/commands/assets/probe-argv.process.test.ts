@@ -24,7 +24,8 @@ const ORCH = fileURLToPath(
 const NOW = "2026-12-25T12:00:00+00:00";
 
 // Answered: syntax, help, and admitted live/capability argv, including both threshold overrides.
-// Deferred with original argv: keyed invocations, mixed capabilities, discovery files, unusual clocks.
+// Deferred natively: keyed invocations, mixed capabilities, discovery files, unusual clocks.
+// The Python bridge still supplies the harness discovery scope.
 // Never on help/error: read assets or evidence, touch caches or locks, or call a sampler.
 const syntax = [
   ["--hel"],
@@ -48,6 +49,11 @@ const syntax = [
   ["--cap", "--ledgre", "--fulll", "extra"],
   ["--", "--help", "--fulll"],
   ["--cap=", "--idempotent"],
+  ["--full", "-="],
+  ["--full", "-=x", "--help"],
+  ["extra", "-=", "--catalog="],
+  ["--help", "-=x"],
+  ["--", "-=x"],
 ];
 
 const sample = { used_percent: 90, window: "5h", resets_at: "2026-12-25T17:00:00+00:00" };
@@ -73,7 +79,7 @@ sys.argv[0] = sys.argv[2]
 raise SystemExit(orch.main(["probe", *sys.argv[4:]]))
 `;
 
-function copies(t: TestContext, provider = "codex") {
+function copies(t: TestContext, providers = ["codex"]) {
   const root = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "ao-probe-argv-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const base = join(root, "base");
@@ -82,7 +88,7 @@ function copies(t: TestContext, provider = "codex") {
   mkdirSync(base);
   writeFileSync(
     join(base, "assets.yaml"),
-    `version: 1\nproviders:\n  - id: ${provider}\n    status: ok\n`,
+    `version: 1\nproviders:\n${providers.map((id) => `  - id: ${id}\n    status: ok\n`).join("")}`,
   );
   for (const dir of [ts, py]) {
     cpSync(base, dir, { recursive: true });
@@ -292,7 +298,6 @@ void test("unsupported probe argv defers unchanged before effects", (t) => {
     ["--provider=codex", "--now", "2026-W52-5"],
   ]) {
     const env = envFor(ts);
-    const argv = ["probe", ...args];
     assert.equal(
       runProbeCommand(args, {
         cwd: ts,
@@ -303,11 +308,76 @@ void test("unsupported probe argv defers unchanged before effects", (t) => {
       }).status,
       "defer",
     );
-    if (!args.includes("--available") && !args.includes("--now"))
-      assert.deepEqual(prepareBridgeArgv(argv, { cwd: ts, env, read: noIO }), {
-        status: "run",
-        argv,
-      });
   }
   assert.deepEqual(snapshot(ts), before);
+});
+
+for (const { flags, exit } of [
+  { flags: ["--idempotency-key", "keep"], exit: 3 },
+  { flags: ["--capabilities", "--provider", "claude"], exit: 0 },
+  { flags: ["--capabilities", "--low-threshold", "80", "--fresh"], exit: 3 },
+]) {
+  void test(`Python fallback preserves discovery scope and argv for ${flags.join(" ")}`, (t) => {
+    const { ts, py } = copies(t, ["claude", "codex"]);
+    const assets = join(ts, "assets.yaml");
+    const discoveryExport = join(ts, "export.json");
+    const env = {
+      ...envFor(ts),
+      XDG_STATE_HOME: join(ts, "state"),
+      AGENT_ORCHESTRATION_ASSETS: assets,
+    };
+    writeFileSync(
+      discoveryExport,
+      JSON.stringify({
+        providers: [{ providerInstanceId: "codex", canRunChildTask: true, models: ["m1"] }],
+      }),
+    );
+    const argv = [
+      "probe",
+      "--assets",
+      "assets.yaml",
+      "--ledger",
+      "ledger.jsonl",
+      "--now",
+      NOW,
+      ...flags,
+    ];
+    const cold = prepareBridgeArgv(argv, {
+      env: { ...env, AO_HARNESS_DISCOVERY_FILE: discoveryExport },
+      cwd: ts,
+    });
+    assert.equal(cold.status, "run");
+    assert.deepEqual(cold.argv.slice(0, argv.length), argv);
+    const [flag, value] = cold.argv.slice(argv.length);
+    assert.equal(flag, "--available");
+    assert.equal(value?.startsWith("@"), true);
+    const warm = prepareBridgeArgv(argv, { env, cwd: ts });
+    assert.deepEqual(warm, cold);
+
+    // Run the injected command with fake providers. Any call to Claude throws.
+    const expected = python(py, cold.argv.slice(1));
+    assert.equal(expected.exitCode, exit, `${expected.stdout}\n${expected.stderr}`);
+    if (exit === 3) assert.equal(readFileSync(join(py, "sampled"), "utf8"), "codex\n");
+    else assert.ok(!readdirSync(py).includes("sampled"));
+
+    const explicit = [...argv, "--available=codex:m1"];
+    assert.deepEqual(prepareBridgeArgv(explicit, { env, cwd: ts }), {
+      status: "run",
+      argv: explicit,
+    });
+  });
+}
+
+void test("argparse colour fallback skips all discovery reads on help and usage errors", async (t) => {
+  const { ts } = copies(t);
+  const env = { ...envFor(ts), FORCE_COLOR: "1" };
+  const read = t.mock.fn(noIO);
+  for (const argv of [
+    ["probe", "--hel"],
+    ["probe", "--available", "--help"],
+  ]) {
+    assert.equal(await runNodePorted(argv, { env, cwd: ts, read }), undefined);
+    assert.deepEqual(prepareBridgeArgv(argv, { env, cwd: ts, read }), { status: "run", argv });
+  }
+  assert.equal(read.mock.callCount(), 0);
 });

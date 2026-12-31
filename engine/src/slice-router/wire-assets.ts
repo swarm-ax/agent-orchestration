@@ -33,11 +33,11 @@ export function probeArgvBeforeConfig(
 ): ReturnType<typeof inspectProbeArgv> | undefined {
   if (command !== "probe" || env.AO_ENGINE === "python" || encodingProblem(argv, env) !== undefined)
     return undefined;
-  const parsed = inspectProbeArgv(argv);
-  if (parsed.status === "handled" && mayColourUsage(env) && (env.NO_COLOR ?? "") === "")
-    return { status: "defer", reason: "probe diagnostics may use argparse colours" } as const;
-  return parsed;
+  return inspectProbeArgv(argv);
 }
+
+export const probeDiagnosticsNeedPython = (env: Env): boolean =>
+  mayColourUsage(env) && (env.NO_COLOR ?? "") === "";
 
 /** Like the standalone help texts, this consults no settings or host state. */
 export const helpWithoutPython = (argv: readonly string[]): string | undefined =>

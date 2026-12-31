@@ -192,6 +192,8 @@ function optionMatches(spec: ArgparseSpec, token: string, all: readonly string[]
   const name = flagName(token);
   if (all.includes(name)) return [name];
   if (token.startsWith("-h")) return ["-h"];
+  // Python 3.14 treats the prefix of -=... as "-", matching every probe option.
+  if (spec.shortHelpClusters === true && name === "-" && token !== "-") return [...all];
   if (spec.complete !== true || !token.startsWith("--") || token === "--") return [];
   const matches = all.filter((flag) => flag.startsWith(name));
   return matches.length > 1 && spec.aliases?.["--repo-dir"] === "--repo"

@@ -221,12 +221,12 @@ function captureOmitted(
 function runBridge(argv: readonly string[], opts: Opts): BridgeArgvResult {
   const { cmd, subArgv: original, globalHarness } = splitLeadingHarness(argv);
   const probe = probeArgvBeforeConfig(cmd, original, opts.env);
-  if (probe !== undefined && probe.status !== "parsed") return run(argv);
-  // Discovery sees resolved probe options, while dispatch and fallback keep the caller's argv.
+  if (probe?.status === "handled") return run(argv);
+  // Supported probe options are resolved for discovery. Deferred calls use the usual bridge.
   const subArgv =
-    probe === undefined
-      ? original
-      : Array.from(probe.flags, ([name, value]) => (value === true ? name : `${name}=${value}`));
+    probe?.status === "parsed"
+      ? Array.from(probe.flags, ([name, value]) => (value === true ? name : `${name}=${value}`))
+      : original;
   const read = opts.read ?? readAssetsBytes;
   const defAssets = bridgeGate(argv, cmd, opts, read);
   if (defAssets === undefined || cmd === undefined) return run(argv);
