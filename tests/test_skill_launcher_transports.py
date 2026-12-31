@@ -139,7 +139,6 @@ class NodeOnlyTransports(unittest.TestCase):
             for cmd in COMMANDS:
                 res = self._run(cmd, extra_env=extra)
                 if cmd == "--rpc":
-                    # Python serves it from the engine dispatch, outside this stub.
                     self.assertNotIn("requires Node 26+ and", res.stderr)
                     continue
                 self.assertEqual(res.returncode, 1, f"{engine}/{cmd}: {res.stdout}")
