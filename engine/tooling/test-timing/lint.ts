@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
 
 import { runEmptyProcessGuard } from "../empty-process-tests.ts";
-import { runAddedWeightGuard } from "./added-weights.ts";
 
 type Diagnostic = {
   labels?: Array<{ span?: { line?: number } }>;
@@ -123,4 +122,3 @@ if (files.length) {
 
 if (runEmptyProcessGuard(explicitFiles.length > 0 ? explicitFiles : undefined) !== 0)
   process.exitCode = 1;
-if (explicitFiles.length === 0 && runAddedWeightGuard() !== 0) process.exitCode = 1;

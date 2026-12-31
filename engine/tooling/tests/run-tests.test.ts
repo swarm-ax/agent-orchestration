@@ -179,7 +179,7 @@ void test("the four, eight and twelve process shards cover and balance the eligi
   // The native and exclusive groups run separately and do not need shard weights.
   const eligible = files.filter(isShardedProcessTest);
   // Stale snapshot keys and unweighted files accumulate across pull requests, so they only warn
-  // here; added-weights.ts makes each change weigh the process tests it adds.
+  // here: an unweighted file is sharded with the default weight.
   assertProcessWeightHealth({
     snapshot: new Map([...loaded.snapshot].filter(([file]) => existing.has(file))),
     fragments: loaded.fragments,
