@@ -162,13 +162,13 @@ function deliveryFixture(t: TestContext, script = 'cat >"$HOME/sent"') {
   endWatch(f.dir, watch, { outcome: "closed", url: "" }, detected);
   const database = join(f.home, "custom", "userdata", "statev2.sqlite");
   const enable = () => writeFileSync(assets, "preferences:\n  queue_watch:\n    delivery: t3\n");
-  const createDatabase = (question: boolean) => {
+  const createDatabase = (question: boolean, version = 2) => {
     mkdirSync(join(database, ".."), { recursive: true });
     const db = new DatabaseSync(database);
     try {
       db.exec(`
         CREATE TABLE ${PREFIX}metadata(projection_name TEXT, schema_version INTEGER);
-        INSERT INTO ${PREFIX}metadata VALUES ('thread-projections',2);
+        INSERT INTO ${PREFIX}metadata VALUES ('thread-projections',${version});
         CREATE TABLE ${PREFIX}threads(thread_id TEXT, archived_at TEXT, deleted_at TEXT);
         INSERT INTO ${PREFIX}threads VALUES ('${WATCH.thread}',NULL,NULL);
         CREATE TABLE ${PREFIX}runtime_requests(thread_id TEXT, kind TEXT, status TEXT);
@@ -252,4 +252,20 @@ void test("the installed version changes during a send", { timeout: 8000 }, asyn
   writeFileSync(join(f.home, "finish"), "");
   assert.deepEqual(await exited, [0, null]);
   assert.equal(f.record()?.delivered.length, 1);
+});
+
+// An idle queue still needs a compatible snapshot before relying on delivery.
+void test("idle delivery health requires a real compatible T3 snapshot", (t) => {
+  for (const [schema, expected] of [
+    [3, "ok"],
+    [2, "t3"],
+  ] as const) {
+    const f = deliveryFixture(t);
+    rmSync(join(f.dir, "watches"), { recursive: true });
+    f.enable();
+    f.createDatabase(false, schema);
+    const run = f.run(["serve", "--once"]);
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(readFileSync(join(f.dir, "watches", "health"), "utf8"), expected);
+  }
 });

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { createCheck, requestState } from "./check.ts";
 import { createDelivery } from "./deliver.ts";
 import type { Reply } from "./github.ts";
 import { applyQueueHook } from "./hook-record.ts";
@@ -357,4 +358,44 @@ void test("refused send backs off one notice while the next notice remains eligi
   time(START + 90_000);
   await run();
   assert.equal(record()?.delivered.length, 1);
+});
+
+// Nine held notices per pass would exhaust the watches' shared hourly budget.
+void test("local holds leave the shared forge budget available to watch PRs", async (t) => {
+  const { dir, end } = fixture(t);
+  for (let pr = 1; pr <= 9; pr++) end("closed", { pr });
+  let now = START + 60_000;
+  let checks = 0;
+  let noticeReads = 0;
+  const watched = { ...pull, number: 10 };
+  addWatch(dir, { ...registration, pr: 10, labels: [] }, START);
+  const github = {
+    cancel() {},
+    get(path: string) {
+      if (path.includes("?state=open")) {
+        checks++;
+        return Promise.resolve(reply([watched]));
+      }
+      noticeReads++;
+      return Promise.resolve(reply({ ...pull, number: Number(path.split("/").at(-1)) }));
+    },
+  };
+  const reader = requestState(github, () => now);
+  const check = createCheck(dir, github, () => now, reader);
+  const delivery = createDelivery(
+    dir,
+    github,
+    () => now,
+    () => ({ target: "question", listener: "none" }),
+    async () => assert.fail("question is pending"),
+    reader,
+  );
+  const signal = new AbortController().signal;
+  for (let i = 0; i < 120; i++) {
+    await check(signal);
+    await delivery();
+    now += 29_000;
+  }
+  assert.equal(checks, 120);
+  assert.equal(noticeReads, 0);
 });
