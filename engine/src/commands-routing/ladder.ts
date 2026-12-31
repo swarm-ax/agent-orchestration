@@ -108,7 +108,8 @@ export function buildLadder(
   select?: { host: SelectHost; harness: string; current?: Current | undefined },
 ): { lines: string[]; notes: string[]; act: string; rungs: Rung[] } {
   const tier = TIERS[Number(coordination)] ?? deferNow("coordination");
-  const start = startOf(scan, select === undefined);
+  // At a phase boundary, as for `defer`, a reserve start is left to Python.
+  const start = startOf(scan, select === undefined || select.current !== undefined);
   const same = sameProvider(scan.rows, start);
   const top = Math.max(...same.map((rung) => rung.score));
   const others = scan.rows.filter((row) => row.provider !== start.provider);

@@ -175,7 +175,32 @@ const ranked: Case[] = [
   ),
 ];
 
+/** Python prints a pace note at a phase boundary too; the ladder's note order there is not ported. */
+const boundary = ["--phase", "supervise", "--current", "claude:claude-opus-5-5@high"];
+const phased = (name: string, policy: string[], more: object): Case =>
+  row(
+    name,
+    `preferences: {quota: {pacing: advisory}}\n${assets(
+      pool("claude", ...policy, window(10, 0.4)),
+      pool("codex", ...policy, window(45, 4)),
+    )}`,
+    [...orchestrator, ...boundary],
+    both,
+    more,
+  );
+
 const deferred: Case[] = [
+  phased("a reserve pace preference at a phase boundary", ["policy: preserve"], {
+    reason: "a pace note at a phase boundary",
+    python: "over over-pace",
+  }),
+  row("a reserve start at a phase boundary", reserves, [...orchestrator, ...boundary], both, {
+    reason: "a reserve pick",
+  }),
+  phased("a pace preference at a phase boundary", [], {
+    reason: "a pace note at a phase boundary",
+    python: "over over-pace",
+  }),
   row(
     "a reserve beside a same-family short reset",
     assets(reserve(), out("other", spent(1))),
