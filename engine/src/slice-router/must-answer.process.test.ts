@@ -62,6 +62,8 @@ type Form = {
   freshHost?: true;
   /** Stores only the engine keeps: each must be written, and Python writes none. */
   engineFiles?: string[];
+  /** Files Python creates that the engine leaves absent. */
+  pythonFiles?: string[];
   env?: Record<string, string>;
 };
 const ALLOWED_ROW_ENV = new Set(["AO_PRIVATE_TERMS"]);
@@ -181,6 +183,18 @@ function python(
   });
 }
 
+function removeOnlyFiles(
+  names: string[],
+  own: Run["files"],
+  other: Run["files"],
+  label: string,
+): void {
+  for (const name of names) {
+    assert.ok(name in own && !(name in other), `${label}-only ${name}`);
+    delete own[name];
+  }
+}
+
 void test("the list covers every dispatcher command and every documented form", () => {
   const listed = new Set(forms.map((form) => form.args[0]));
   for (const command of [...SLICE_A_COMMANDS, ...SLICE_B_COMMANDS, ...SLICE_C_COMMANDS])
@@ -221,7 +235,16 @@ void test("the list covers every dispatcher command and every documented form", 
 });
 
 for (const form of forms) {
-  const { args, expect, exitCode, stage, freshHost = false, engineFiles = [], env: rowEnv } = form;
+  const {
+    args,
+    expect,
+    exitCode,
+    stage,
+    freshHost = false,
+    engineFiles = [],
+    pythonFiles = [],
+    env: rowEnv,
+  } = form;
   void test(args.join(" "), () => {
     const runEnv = resolveRowEnv(rowEnv);
     if (rowEnv !== undefined) setProcessEnv(runEnv);
@@ -245,7 +268,8 @@ for (const form of forms) {
         };
       });
       assert.ok(result);
-      if (stage === 1) assert.deepEqual(tree(box), initial, "a stage 1 form must write nothing");
+      if (stage === 1 || pythonFiles.length > 0)
+        assert.deepEqual(tree(box), initial, "the engine must write nothing");
       if (result.status === "defer") {
         const why = result.reason.replaceAll(box, "<box>");
         assert.ok(
@@ -292,10 +316,8 @@ for (const form of forms) {
         assert.deepEqual(got, want);
         return;
       }
-      for (const name of engineFiles) {
-        assert.ok(name in actualRun.files && !(name in expectedRun.files), `engine-only ${name}`);
-        delete actualRun.files[name];
-      }
+      removeOnlyFiles(engineFiles, actualRun.files, expectedRun.files, "engine");
+      removeOnlyFiles(pythonFiles, expectedRun.files, actualRun.files, "Python");
       assert.deepEqual(actualRun, expectedRun);
     } finally {
       if (rowEnv !== undefined) setProcessEnv(env);

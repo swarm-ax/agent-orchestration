@@ -2,10 +2,13 @@
 import { resolve } from "node:path";
 
 import { assetsPath, spawnUtf8Exec } from "../../core/entry.ts";
-import { loadCatalog, resolveImplementer } from "../../reviewer-selection/entry.ts";
+import * as models from "../../reviewer-selection/entry.ts";
 import { invalid } from "../landing/cap-reservations.ts";
 import { aliasRepo, landCheckCommand, optStr, orchCommand } from "../landing/entry.ts";
+import { stampToNow } from "../ledger/clock.ts";
+import { remergeEmpty } from "./merge-chain.ts";
 import * as rev from "./node-round-adapters.ts";
+import { committedScopeCommand } from "./round-commands.ts";
 
 export type Env = Readonly<Record<string, string | undefined>>;
 export type Authors = { readonly names: Set<unknown>; readonly primary: string };
@@ -19,6 +22,7 @@ export interface CorrectionContext {
   readonly assets: rev.RoundAssets;
   readonly env: Env;
   readonly cwd?: string;
+  readonly shadowMatch?: ((row: rev.Row, admitted: boolean, reader: string) => boolean) | undefined;
   readonly initialTarget?: rev.RoundTarget;
 }
 
@@ -49,7 +53,8 @@ export function capCmd(
   const args = ["--cap", "--ref", ref];
   if (repo !== "") args.push("--repo-name", repo);
   if (root !== "") args.push("--repo-dir", root);
-  return orchCommand(a, "review-round", [...args, ...extra], FILES);
+  for (const arg of extra) args.push(arg);
+  return orchCommand(a, "review-round", args, FILES);
 }
 
 export function makeCorrectionGit(dir: string, env: Env): rev.Git {
@@ -98,13 +103,45 @@ function* authorRows(
 ): Iterable<rev.Row> {
   const refKey = rev.capRefKey(ref);
   for (const [, raw] of rev.reviewEntries(ctx.path, { events: AUTH_EVENTS, strict: true })) {
-    if (
-      contains(raw.get("head")) &&
+    const match =
       aliasRepo(raw.get("repo"), ctx.aliases) === ctx.repo &&
-      rev.capRefKey(raw.get("ref")) === refKey
-    )
-      yield rev.reviewRow(raw, { allowFloat: true });
+      rev.capRefKey(raw.get("ref")) === refKey;
+    const row = rev.reviewRow(raw, { allowFloat: true });
+    if ((ctx.shadowMatch?.(row, match, "scope") ?? match) && contains(row.head)) yield row;
   }
+}
+
+type AuthorRows = (contains: (anchor: unknown) => boolean) => Iterable<rev.Row>;
+
+function intermediateCommits(
+  git: rev.Git,
+  root: string,
+  rows: AuthorRows,
+  names: Set<unknown>,
+  ranges: Set<string>,
+) {
+  const intermediate = new Set<string>();
+  for (const row of rows(() => true)) {
+    if (
+      row.event !== "review-round" ||
+      row.full_rebase !== true ||
+      (row.cap_decision !== "land" && row.cap_decision !== "close-and-redesign")
+    )
+      continue;
+    names.add(row.implementer);
+    const { base: b, head: h } = row;
+    if (
+      !isStr(b) ||
+      !isStr(h) ||
+      !rev.isCommitSha(b) ||
+      !rev.isCommitSha(h) ||
+      ranges.has(b + "." + h)
+    )
+      continue;
+    ranges.add(b + "." + h);
+    for (const sha of readCommits(git, root, b, h).keys()) intermediate.add(sha);
+  }
+  return intermediate;
 }
 
 export function collectAuthors(
@@ -113,14 +150,26 @@ export function collectAuthors(
   spend: rev.Row,
   base: string,
   head: string,
-  rows: (contains: (anchor: unknown) => boolean) => Iterable<rev.Row>,
+  rows: AuthorRows,
+  scope?: { ctx: CorrectionContext; ref: string; includeRebases: boolean },
 ): Authors {
   const original = readCommits(git, ctx.root, spend.base, spend.head);
   const current = readCommits(git, ctx.root, base, head);
   const names = new Set<unknown>([spend.implementer]);
   const scoped = new Map<string, rev.Row[]>();
+  const intermediate =
+    scope?.includeRebases === true
+      ? intermediateCommits(
+          git,
+          ctx.root,
+          rows,
+          names,
+          new Set([String(spend.base) + "." + String(spend.head), base + "." + head]),
+        )
+      : new Set<string>();
   const contains = (anchor: unknown): boolean =>
-    typeof anchor === "string" && (original.has(anchor) || current.has(anchor));
+    typeof anchor === "string" &&
+    (original.has(anchor) || current.has(anchor) || intermediate.has(anchor));
   for (const row of rows(contains)) {
     const anchor = row.head;
     if (
@@ -141,8 +190,17 @@ export function collectAuthors(
   }
   current.forEach((parents, sha) => {
     const mergeKey = JSON.stringify([parents[1], sha]);
-    if (parents.length >= 2 && !original.has(sha) && !scoped.has(mergeKey))
-      defer("cap automatic merge");
+    if (parents.length >= 2 && !original.has(sha) && !scoped.has(mergeKey)) {
+      if (!scope) return defer("cap automatic merge");
+      try {
+        if (parents.length === 2 && remergeEmpty(git, ctx.root, sha, scope.ctx.env)) return;
+      } catch (error) {
+        if (!(error instanceof rev.PyValueError)) throw error;
+      }
+      return invalid(
+        "run " + committedScopeCommand(scope.ctx.a, ctx.root, scope.ref, parents[1] as string, sha),
+      );
+    }
   });
   const matching = scoped.get(JSON.stringify([base, head])) ?? [];
   const first = matching[0];
@@ -164,8 +222,13 @@ export function correctionAuthors(
   spend: rev.Row,
   base: string,
   head: string,
+  includeRebases = false,
 ): Authors {
-  return collectAuthors(ctx, git, spend, base, head, (contains) => authorRows(ctx, ref, contains));
+  return collectAuthors(ctx, git, spend, base, head, (contains) => authorRows(ctx, ref, contains), {
+    ctx,
+    ref,
+    includeRebases,
+  });
 }
 
 export function rangeImplementerFor(
@@ -178,8 +241,26 @@ export function rangeImplementerFor(
 ): string {
   const { primary } = correctionAuthors(ctx, git, ref, spend, base, head);
   const { ap, catPath } = resolveCatalogPaths(ctx);
-  const id = resolveImplementer(loadCatalog(catPath, ap), primary)?.get("id");
+  const id = models.resolveImplementer(models.loadCatalog(catPath, ap), primary)?.get("id");
   return typeof id === "string" ? id : primary;
+}
+
+export function usableFamilies(
+  ctx: CorrectionContext,
+  catalog: models.Catalog,
+  author: models.CatalogModel,
+  bound: rev.Row,
+): Set<string> | undefined {
+  const available = models.discovery({
+    available: ctx.a.available,
+    reviewDiscovery: ctx.a.review_discovery,
+  });
+  if (available === undefined) return undefined;
+  const { assets, offers, poolId } = models.reviewOffers(catalog, ctx.assets.map, available);
+  const risk = isStr(bound.risk) ? bound.risk : "high";
+  const floor = models.authorFloor(catalog, assets, author.get("id"), risk, bound.complexity);
+  const usable = models.usableModels(catalog, assets, offers, stampToNow(ctx.now), floor, poolId);
+  return new Set(models.families(usable));
 }
 
 function nextSelectionId(path: string, head: string): string {
@@ -210,7 +291,8 @@ export function buildUpdatedRangeAction(
   const [b, hd] = [String(base), String(head)];
   const rawRisk = optStr(ctx.a, "risk");
   const sel = nextSelectionId(ctx.path, hd);
-  const { setup, select, common } = correctionSelectionAction(ctx, ref, b, hd, impl, sel);
+  const rawRef = isStr(ctx.a.ref) ? ctx.a.ref : ref;
+  const { setup, select, common } = correctionSelectionAction(ctx, rawRef, b, hd, impl, sel);
   if (selectionOnly) return `${setup}run ${select}`;
   const risk = isStr(rawRisk) ? rawRisk : "high";
   const dispArgs = ["--final-review", ...common, "--selection", sel, "--observed", `${sel}.json`];
@@ -235,7 +317,7 @@ export function buildUpdatedRangeAction(
     "--repo-name",
     ctx.repo,
     "--ref",
-    ref,
+    rawRef,
     "--risk",
     risk,
     "--base",

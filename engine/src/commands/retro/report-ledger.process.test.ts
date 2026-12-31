@@ -409,6 +409,31 @@ const oracle = (box: ReturnType<typeof sandbox>, argv: string[]) => {
   return { exitCode: run.status, stdout: run.stdout, stderr: run.stderr };
 };
 
+for (const [yaml, exitCode] of [
+  ["harnesses: 5\n", 1],
+  ["harnesses: {t3: {bogus: 1}}\n", 1],
+  ["harnesses: {harnesses.t3: {}}\n", 1],
+  ["harnesses: {}\n", 0],
+] as const) {
+  void test(`plain retro-check defers harness assets: ${yaml.trim()}`, () => {
+    const box = sandbox({
+      name: yaml,
+      active: three,
+      files: { "assets.yaml": yaml },
+    });
+    box.env.T3CODE_THREAD_ID = "test-thread";
+    try {
+      const before = tree(box.cfg);
+      const argv = argvOf({ name: yaml });
+      assert.equal(oracle(box, argv).exitCode, exitCode);
+      assert.equal(port(box, argv).status, "defer");
+      assert.deepEqual(tree(box.cfg), before);
+    } finally {
+      rmSync(box.root, { recursive: true, force: true });
+    }
+  });
+}
+
 for (const spec of emptied) {
   void test(`empty value: ${spec.name}`, (t) => {
     const box = sandbox(spec);
@@ -464,6 +489,7 @@ const cleared = [1, 2, 3].flatMap((n) =>
 );
 
 const matched: Case[] = [
+  { name: "a snapshot keyed by a path", active: three, files: snapshot("/tmp/demo") },
   { name: "a missing store command, retro due", active: lines(urgent), files: store("nope") },
   {
     name: "a missing store command, claimed",
@@ -477,7 +503,6 @@ const matched: Case[] = [
 
 const left: Case[] = [
   { name: "a store that would run", active: lines(urgent), files: store("/bin/true") },
-  { name: "a snapshot keyed by a path", active: three, files: snapshot("/tmp/demo") },
   { name: "ref 1 and ref true", active: twice("1", "true", "ref") },
   { name: "run ids past 2**53", active: twice("9007199254740992", "9007199254740993", "run_id") },
   { name: "an infinite run id", active: twice("1e400", "null", "run_id") },

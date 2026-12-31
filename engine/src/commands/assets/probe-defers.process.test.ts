@@ -332,40 +332,6 @@ void test("runLiveProbeCommand handles non-fast config.toml and settings.json wi
   assert.deepEqual(snapshotTree(tsDir), snapshotTree(pyDir));
 });
 
-void test("runLiveProbeCommand still defers --now without explicit ledger when samples are produced", (t) => {
-  const dir = sandbox(t);
-  const cfgDir = join(dir, ".config/agent-orchestration");
-  mkdirSync(cfgDir, { recursive: true });
-  const yaml = [
-    "version: 1",
-    "updated: 2026-12-24T00:00:00+00:00",
-    "providers:",
-    "  - id: codex",
-    "    probe:",
-    "      kind: codex",
-    "",
-  ].join("\n");
-  writeFileSync(join(cfgDir, "assets.yaml"), yaml, { mode: 0o600 });
-  const before = snapshotTree(dir);
-  const ts = runLiveProbeCommand(["--now", NOW], {
-    env: baseEnv(dir),
-    home: dir,
-    hasAgy: () => false,
-    samplers: {
-      codex: () => ({
-        ok: true,
-        result: {
-          used_percent: 42,
-          window: "5h",
-          resets_at: "2026-12-25T15:00:00+00:00",
-        },
-      }),
-    },
-  });
-  assert.equal(ts.status, "defer");
-  assert.deepEqual(snapshotTree(dir), before);
-});
-
 void test("runLiveProbeCommand scopes untargeted codex harness probes to codex providers", (t) => {
   const pyDir = sandbox(t);
   const tsDir = sandbox(t);

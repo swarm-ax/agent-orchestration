@@ -8,7 +8,6 @@ import { strip as pyStrip } from "../../core/yaml.ts";
 import { pythonRegex as re } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { readRegularFile } from "../../regular-file.ts";
-import { repoKey as plainKey } from "../landing/identity.ts";
 import { deferNow } from "../shared/result.ts";
 
 const SUFFIX = ".threads.json";
@@ -22,7 +21,7 @@ const SIGNAL_ASCII = re(String.raw`^[A-Za-z0-9_.-]+\Z`);
 const NON_ASCII = re(String.raw`[^\x00-\x7f]`);
 const NAN_INF = re(String.raw`\b(?:NaN|-?Infinity)\b`);
 const LONG_INT = re(String.raw`(?<![0-9])[0-9]{4301}`);
-const SUSPICIOUS = re(String.raw`[/\\]|^\.|^t3-[a-f0-9]{6,}\Z|^wt(?:-|\Z)|-[a-f0-9]{8,}\Z`, "i");
+const SUSPICIOUS = re(String.raw`[/\\]|^\.|^t3-[a-f0-9]{6,}$|^wt(?:-|$)|-[a-f0-9]{8,}$`, "i");
 const isObj = (v: unknown): v is Record<string, unknown> =>
   v !== null && typeof v === "object" && !Array.isArray(v);
 const str = (v: unknown): v is string => typeof v === "string";
@@ -61,7 +60,6 @@ function parseSnapshot(value: unknown): Snapshot | undefined {
   if (!isObj(value)) return undefined;
   const { repo, threads: rawThreads, owner_thread: owner } = value;
   if (!str(repo) || repo === "" || repo === "unknown") return undefined;
-  if (pyStrip(repo) !== repo) deferNow("snapshot repo needs Python");
   if (SUSPICIOUS.test(repo) || !Array.isArray(rawThreads)) return undefined;
   const threads: SnapThread[] = rawThreads.flatMap((r) => parseThread(r) ?? []);
   if (threads.length !== rawThreads.length) return undefined;
@@ -113,19 +111,6 @@ function readNames(dir: string): string[] {
   }
 }
 
-function matchesRepoFilter(
-  data: unknown,
-  repoKey: (name: string) => string,
-  repoFilter: string,
-): boolean {
-  if (!isObj(data) || !str(data.repo)) return false;
-  if (pyStrip(data.repo) !== data.repo) deferNow("snapshot repo needs Python");
-  const matched = repoKey(data.repo) === repoFilter;
-  // Python keys an unaliased snapshot by its raw name: a path is not its basename there.
-  if (matched && plainKey(data.repo) !== data.repo) deferNow("snapshot repo needs Python");
-  return matched;
-}
-
 type Tally = {
   selections: ReadonlySet<string>;
   active: Map<string, number>;
@@ -150,7 +135,7 @@ function countThreads(plan: string, snap: Snapshot, repo: string, tally: Tally):
 export function snapshotAttempts(
   plansDir: string,
   selections: ReadonlySet<string>,
-  repoKey: (name: string) => string,
+  aliasRepo: (name: string) => string,
   note: (reason: string, detail: string) => void,
   repoFilter?: string,
   /** Whether a closed thread last seen at this stamp still counts; by default every one does. */
@@ -169,13 +154,14 @@ export function snapshotAttempts(
       if (NAN_INF.test(text)) deferNow("snapshot constant");
       if (repoFilter !== undefined) continue;
     }
-    if (repoFilter !== undefined && !matchesRepoFilter(data, repoKey, repoFilter)) continue;
+    const mapped = isObj(data) && str(data.repo) ? aliasRepo(data.repo) : undefined;
+    if (repoFilter !== undefined && mapped !== repoFilter) continue;
     const snap = parseSnapshot(data);
     if (snap === undefined) {
       note("unreadable thread snapshot(s)", plan);
       continue;
     }
-    countThreads(plan, snap, repoKey(snap.repo), { selections, active, note, recent });
+    countThreads(plan, snap, mapped ?? snap.repo, { selections, active, note, recent });
   }
   return active;
 }

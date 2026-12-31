@@ -17,8 +17,9 @@ export function stripUrlCredentials(value: string): string {
     throw error;
   }
 }
+export { numberedHistory, sameShadow } from "./identity-witnesses.ts";
 export { unresolvedRetry } from "./round-retry.ts";
-export const number = ad.pythonRegex(String.raw`^(?:pr[-_ #]+|#)?([0-9]+)\Z`, "i");
+const number = ad.pythonRegex(String.raw`^(?:pr[-_ #]+|#)?([0-9]+)\Z`, "i");
 const route = ad.pythonRegex(
   String.raw`^(https?://[^/?#]+/)([^?#]+)/(pulls?|pull-requests|issues|merge_requests)/([1-9][0-9]*)(?:/[^?#]*)?(?:[?#].*)?\Z`,
   "i",

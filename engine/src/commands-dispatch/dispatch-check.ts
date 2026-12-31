@@ -6,7 +6,7 @@ import {
   pristine,
 } from "./expected-refusal.ts";
 import { normalizeObserved, observedFile, requireBinding } from "./observed.ts";
-import { earlyDispatchHold } from "./pause-hold.ts";
+import { entryHold } from "./pause-hold.ts";
 import { isAscii, isPrintable, pyStrip } from "./pycompat.ts";
 import {
   openDispatchJournal,
@@ -27,8 +27,9 @@ import {
   guarded,
   handled,
   type readArgs,
+  requireNoLocalPlan,
 } from "./result.ts";
-import { plainRefusal, requireRepoName } from "./verdict-claim.ts";
+import { namedRepository, plainRefusal } from "./verdict-claim.ts";
 import {
   finalCheckout,
   finalRange,
@@ -51,6 +52,12 @@ function earlyArgDefers(args: ReturnType<typeof readArgs>, ref: string): void {
     const raw = flagValue(args, name);
     if (raw !== undefined && (!isAscii(raw) || !isPrintable(raw))) deferNow("observed value");
   }
+}
+
+/** A shorthand receipt has its own check in `shorthandScope`. */
+function requireNoReceiptPlan(found: ReturnType<typeof readReceipt>): void {
+  if (typeof found !== "string" && found.row.exact_shorthand !== true)
+    requireNoLocalPlan(found.view.entries);
 }
 
 /** Python refuses an incompatible receipt range before decoding the observation. */
@@ -103,6 +110,7 @@ function selectionRefusal(
       if (!checkRangeFirst)
         file = normalizeObserved(attemptArgs, checkout, assets, prepared.assetsPath, use);
       found = readReceipt(input, prepared, assets, journal, checkout, false, hooks);
+      requireNoReceiptPlan(found);
       if (checkRangeFirst) {
         const refusal = receiptRangeRefusal(attemptArgs, found, checkout);
         if (refusal !== undefined) return refusal;
@@ -125,9 +133,11 @@ function selectionRefusal(
     finalRange(attemptArgs);
     if (found.row.role === "orchestrator" && attemptArgs.flags.has("--final-review"))
       deferNow("orchestrator receipt");
-    requireRepoName(repoName, found);
+    const held = namedRepository(ref, repoName, attemptArgs.flags, found, checkout);
+    if (held !== undefined) return held;
     if (!attemptArgs.flags.has("--final-review")) {
-      const refusal = plainRefusal(ref, found, attemptArgs.flags, checkout);
+      const byName = repoName !== undefined;
+      const refusal = plainRefusal(ref, found, attemptArgs.flags, checkout, byName);
       if (refusal !== undefined) return refusal;
     }
     return { args: attemptArgs, accepted: found, file };
@@ -236,7 +246,7 @@ export function runDispatchCheck(
   const { args } = parsed;
   const result = guarded(() => {
     const env = withDispatchOptions(args, defaultEnv);
-    const held = earlyDispatchHold(args, env);
+    const held = entryHold(args, env);
     if (held !== undefined) return held;
     if (args.flags.has("--selection"))
       return withArchiveMemo(() => selectionRefusal(args, env, hooks));

@@ -34,7 +34,8 @@ function setup() {
       assert.deepEqual(readFileSync(tsLedger), before);
       if (!allowGit) assert.equal(gitCalls().length, calls);
     } else {
-      assert.equal(py.rc, args.includes("--cap") ? 3 : 0, py.stdout);
+      const held = args.includes("--cap") || py.stdout.includes("local plan plan-x overlaps");
+      assert.equal(py.rc, held ? 3 : 0, py.stdout);
       assert.equal(result.status, "handled", JSON.stringify(result));
       assert.equal(result.exitCode, py.rc);
       assert.equal(result.stdout, py.stdout);
@@ -123,9 +124,7 @@ for (const mode of ["self", "cap", "range", "unrelated", "PR-1", "#1", "1"]) {
     );
     if (["PR-1", "#1", "1"].includes(mode)) {
       for (const flags of [self, ["--cap"]]) {
-        // A numbered cap reads the target tip before it defers on a plan.
-        const reads = mode === "PR-1" && flags.includes("--cap");
-        const py = compare(mode, flags, "unported review history", reads);
+        const py = compare(mode, flags);
         assert.equal(py.rc, 3, py.stdout);
         assert.ok(py.stdout.includes("local plan plan-x overlaps"), py.stdout);
       }
@@ -137,12 +136,7 @@ for (const mode of ["self", "cap", "range", "unrelated", "PR-1", "#1", "1"]) {
         : mode === "cap"
           ? ["--cap"]
           : self;
-    const py = compare(
-      forge,
-      args,
-      control ? undefined : "unported review history",
-      mode !== "range",
-    );
+    const py = compare(forge, args);
     if (!control) {
       assert.equal(py.rc, 3, py.stdout);
       assert.ok(py.stdout.includes("local plan plan-x overlaps"), py.stdout);
@@ -266,12 +260,7 @@ for (const [shape, format, overlaps] of [
         json({ ...plan, event: "implementation", run_id: "i1" }) +
           json({ ...plan, event: "review-round", run_id: "r0", result: "clean" }),
       );
-      const py = compare(
-        ref,
-        [...args],
-        overlaps ? "unported review history" : undefined,
-        ref !== "PR-1",
-      );
+      const py = compare(ref, [...args]);
       if (overlaps) {
         assert.equal(py.rc, 3, py.stdout);
         assert.ok(py.stdout.includes("local plan plan-x overlaps"), py.stdout);

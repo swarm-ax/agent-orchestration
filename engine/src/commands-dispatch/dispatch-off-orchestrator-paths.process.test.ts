@@ -7,6 +7,7 @@ import {
   flags,
   identity,
   lines,
+  paused,
   receipt,
   ref,
   rounds,
@@ -463,6 +464,18 @@ const refusedCases: Case[] = [
     env: { AGENT_ORCHESTRATION_ASSETS: "~/assets.yaml" },
     ledger: "",
     args: expected(),
+    defers: true,
+  },
+  // Only the home directory the variable does not name holds a paused plan.
+  {
+    name: "paused plan beside an assets variable under a literal tilde",
+    prepare: tilde,
+    env: { AGENT_ORCHESTRATION_ASSETS: "~/assets.yaml" },
+    files: {
+      "plans/p.md":
+        paused("plan", "#12")["plans/p.md"]?.replace('{"plan":"wait"}', '{"plan":"w"}') ?? "",
+    },
+    args: flags({ "--ref": "p" }),
     defers: true,
   },
   {

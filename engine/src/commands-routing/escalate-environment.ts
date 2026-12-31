@@ -1,5 +1,5 @@
 import { statSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { dirname, resolve, sep } from "node:path";
 
 import { git } from "../commands/ledger/log-repo.ts";
 import { inputAdvisory, resolveScopeInput } from "../commands/review/scope-ref.ts";
@@ -10,10 +10,13 @@ import { writeError } from "./escalate-record.ts";
 import { selectJournal, watchSelectCheckouts } from "./select-journal.ts";
 import { deferNow, finish, ledgerFile, type RoutingEnv } from "./types.ts";
 
+export { labelledItem, requireProvenClaim, requireTypedLabel } from "./escalate-ref.ts";
+
+/** Watches the checkout that holds the working directory, and returns its root as Python reads it. */
 function watchCheckout(
   env: RoutingEnv,
   journal: ReturnType<typeof selectJournal>["journal"],
-): void {
+): string {
   const where = { cwd: env.cwd, env: env.env };
   const probe = () => git(where, ["rev-parse", "--show-toplevel"]);
   const top = probe();
@@ -22,27 +25,32 @@ function watchCheckout(
       const current = probe();
       return current.code === top.code && current.stderr === top.stderr;
     });
-    return;
+    return env.cwd;
   }
-  if (top.code !== 0 || top.stdout.trim() !== env.cwd) deferNow("escalation ref or checkout");
-  const checkout = watchSelectCheckouts(journal, [env.repoRoot], env);
+  const root = top.stdout.trim();
+  const inside = env.cwd === root || env.cwd.startsWith(root + sep);
+  if (top.code !== 0 || root === "" || !inside) deferNow("escalation ref or checkout");
+  const checkout = watchSelectCheckouts(journal, [root], env);
   if (checkout !== undefined) deferNow(checkout);
+  // A checkout created between the root and the working directory would move the root.
+  if (root !== env.cwd) journal.addCheck(() => probe().stdout === top.stdout);
+  return root;
 }
 
 export function escalationInputs(
   flags: Flags,
-  env: RoutingEnv,
-): { pairs: string[]; loaded: ReturnType<typeof loadEscalationHost> } {
-  if (env.repoRoot !== env.cwd) deferNow("escalation ref or checkout");
+  caller: RoutingEnv,
+): { pairs: string[]; loaded: ReturnType<typeof loadEscalationHost>; env: RoutingEnv } {
+  if (caller.repoRoot !== caller.cwd) deferNow("escalation ref or checkout");
   const journal = selectJournal();
-  watchCheckout(env, journal.journal);
+  const env = { ...caller, repoRoot: watchCheckout(caller, journal.journal) };
   const pairs = hostedOffers(flags);
   const loaded = loadEscalationHost(env, journal, text(flags, "--role"), () => {
     const path = ledgerFile(env, dirname(resolve(env.cwd, env.assetsPath)));
     if (statSync(path, { throwIfNoEntry: false })?.isDirectory() === true)
       finish(writeError(text(flags, "--ledger") || path));
   });
-  return { pairs, loaded };
+  return { pairs, loaded, env };
 }
 
 export function escalationRef(

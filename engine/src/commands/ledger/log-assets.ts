@@ -137,6 +137,18 @@ export function failureAssets(
   return { ...view, ...failureNames(input, view.assets, provider) };
 }
 
+/** Python reads the ledger's storage settings from the unscoped file, whatever an overlay says. */
+function keepStorage(view: YamlMap, raw: YamlMap): void {
+  const merged = preference(view, "ledger");
+  if (!(merged instanceof Map)) return;
+  const own = preference(raw, "ledger");
+  for (const key of STORAGE_KEYS) {
+    const value = own instanceof Map ? own.get(key) : undefined;
+    if (value === undefined) merged.delete(key);
+    else merged.set(key, value);
+  }
+}
+
 function readStorage(
   input: HostInput,
   reader: boolean,
@@ -157,7 +169,10 @@ function readStorage(
   checkStorage(raw, env.AO_LEDGER_INDEX === "0");
   if (!scoped) checkOverlays(raw, input, STORAGE_KEYS);
   const assets = scoped ? new Map(effectivePreferences(raw, input)) : raw;
-  if (scoped) assets.delete("harnesses");
+  if (scoped) {
+    assets.delete("harnesses");
+    keepStorage(assets, raw);
+  }
   if (!reader) checkRepoAliases(assets);
   checkProviders(assets, reader, env);
   if (scoped) validateScopedNames(content, opened, assets);

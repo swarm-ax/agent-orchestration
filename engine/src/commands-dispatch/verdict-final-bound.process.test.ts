@@ -170,7 +170,9 @@ function check(spec: Spec): void {
     const state = oracle.state();
     if (spec.oracleLock === true) delete state["home/ledger.jsonl.write.lock.sqlite"];
     assert.deepEqual(engine.state(), state);
-    const added = readFileSync(ledger(engine), "utf8").slice(seed.length);
+    const written = readFileSync(ledger(engine), "utf8");
+    assert.equal(written.slice(0, seed.length), seed);
+    const added = written.slice(seed.length);
     if (passes) assert.equal(added.split("\n").length - 1, spec.adds ?? 1);
     else assert.equal(added, "", "a refusal writes no row");
   } finally {
@@ -402,8 +404,7 @@ run("a bound final review", [
     ),
   },
   {
-    name: "a legacy claim defers",
-    defers: true,
+    name: "a legacy claim replays the same literal turn",
     ...verified,
     ledger: bound(claimed({ exact_run: undefined })),
   },

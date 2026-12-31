@@ -12,6 +12,7 @@ import {
   decideQueueShards,
   FIXED_LANE_JOBS,
   MAX_QUEUE_SHARDS,
+  MIN_QUEUE_SHARDS,
   MAX_TWO_LANE_SHARDS,
   readQueueShardBudget,
 } from "./runner-pool-budget.ts";
@@ -99,9 +100,13 @@ void test("a second lane that is still starting keeps this lane at six shards", 
 void test("the budget never takes the lane past the fair share", () => {
   for (let own = FIXED_LANE_JOBS; own <= FAIR_SHARE - 2; own++) {
     const shards = selectQueueProcessShards(QUEUE_WEIGHT, budget(own, 40));
-    assert.ok(own + shards <= FAIR_SHARE, `own=${own} shards=${shards}`);
+    assert.ok(
+      own + shards <= FAIR_SHARE || shards === MIN_QUEUE_SHARDS,
+      `own=${own} shards=${shards}`,
+    );
   }
-  assert.equal(selectQueueProcessShards(QUEUE_WEIGHT, budget(25, 40)), 3);
+  // Above the share the extra jobs wait for a runner; fewer shards would exceed the job timeout.
+  assert.equal(selectQueueProcessShards(QUEUE_WEIGHT, budget(25, 40)), MIN_QUEUE_SHARDS);
 });
 
 void test("two simultaneous selectors stay inside the pool share for any peer demand", () => {
@@ -109,8 +114,8 @@ void test("two simultaneous selectors stay inside the pool share for any peer de
     [17, 6],
     [19, 5],
     [20, 5],
-    [24, 3],
-    [26, 2],
+    [24, 4],
+    [26, 4],
   ] as const) {
     assert.equal(budget(otherJobs + 1, 40), expected);
   }
@@ -121,7 +126,7 @@ void test("two simultaneous selectors stay inside the pool share for any peer de
       // Each selector excludes its own job and sees the other one.
       const shards = budget(otherJobs + 1, peerDemand);
       assert.ok(
-        otherJobs + 2 * shards <= share,
+        otherJobs + 2 * shards <= share || shards === MIN_QUEUE_SHARDS,
         `peerDemand=${peerDemand} otherJobs=${otherJobs} shards=${shards}`,
       );
     }
@@ -131,11 +136,11 @@ void test("two simultaneous selectors stay inside the pool share for any peer de
   assert.equal(budget(20, 0), MAX_QUEUE_SHARDS);
 });
 
-void test("a saturated pool keeps only the two shard minimum", () => {
+void test("a saturated pool keeps only the shard minimum", () => {
   const cap = budget(200, 200);
-  assert.equal(cap, 2);
-  assert.equal(selectQueueProcessShards(100, cap), 2);
-  assert.equal(selectQueueProcessShards(QUEUE_WEIGHT, cap), 2);
+  assert.equal(cap, MIN_QUEUE_SHARDS);
+  assert.equal(selectQueueProcessShards(100, cap), 4);
+  assert.equal(selectQueueProcessShards(QUEUE_WEIGHT, cap), 4);
 });
 
 void test("an idle peer allows twelve shards outside the burst reserve", () => {

@@ -21,12 +21,12 @@ export function escalationReviewHold(
   const legacy = (row: (typeof host.rows)[number]) => {
     if (unscopedNumberedRow(row, at))
       return { ...row, repo: at.repo, ref: call.ref, ref_identity: at.item.identity };
-    return row.repo === at.repo && row.ref === call.ref && row.ref_identity === undefined
+    return row.repo === at.repo && row.ref === call.read && row.ref_identity === undefined
       ? { ...row, ref_identity: at.item.identity }
       : row;
   };
   const hold = selectHold(
-    { ...call, adjudicated: true },
+    { ...call, ref: call.printed, adjudicated: true },
     { ...host, rows: host.rows.map(legacy), unranked: host.unranked.map(legacy) },
     env,
     at,
@@ -39,7 +39,7 @@ export function capAnswer(
   host: SelectHost,
   env: RoutingEnv,
   at: HeldItem,
-  { ref, role }: Escalation,
+  { ref, printed, role }: Escalation,
   cap: number,
   reviewHold: string | undefined,
   options: {
@@ -64,7 +64,7 @@ export function capAnswer(
   const command = orchCommand(
     { assets: options.assets, ledger: options.ledger },
     "log",
-    ["--event", "friction", "--repo", repo, "--ref", ref],
+    ["--event", "friction", "--repo", repo, "--ref", printed],
     ["assets", "ledger"],
   );
   const exhausted =

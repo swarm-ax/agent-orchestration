@@ -5,7 +5,7 @@ import { logAssets } from "../commands/ledger/log-assets.ts";
 import { logCheckoutRepo } from "../commands/ledger/log-repo.ts";
 import { pyStrip, text, type Flags, type Spec } from "./argv.ts";
 import { handbackFlags, rerun, safeArguments } from "./handback-argv.ts";
-import { handbackQuery, plainRef } from "./handback-query.ts";
+import { handbackQuery } from "./handback-query.ts";
 import { handbackReport, pyRepr, userPath } from "./handback-report.ts";
 import { climbs, isAbsent, isInvalidDir, isMissingPath, requireEmptySandbox } from "./sandbox.ts";
 import { deferNow, guarded, handled, type LedgerCommandResult, type LedgerEnv } from "./types.ts";
@@ -63,14 +63,7 @@ const HANDBACK: Spec = {
 };
 
 /** Flags that alter receipt intake or ledger-backed resolution and still defer there. */
-const INTAKE_FLAGS: readonly string[] = [
-  "--repo-dir",
-  "--effective",
-  "--candidates",
-  "--catalog",
-  "--ledger",
-  "--now",
-];
+const INTAKE_FLAGS: readonly string[] = ["--catalog", "--ledger"];
 function runReport(
   flags: Flags,
   env: LedgerEnv,
@@ -88,11 +81,10 @@ function runReport(
       `action: make ${pyRepr(report)} a readable report and rerun ${rerun(flags, PRESERVED)}`,
     ]);
   }
-  if (repoDir !== "") deferNow("repo-dir changes checkout resolution");
   // A sidecar refusal reads the ledger first; every other report reads only the assets.
   const assets = isAbsent(resolve(env.cwd, assetsPath))
     ? undefined
-    : logAssets(env.cwd, assetsPath, env.env ?? {}, true);
+    : logAssets(env.cwd, assetsPath, env.env ?? {}, true, true);
   return handbackReport(
     { ...env, assetsPath },
     {
@@ -103,6 +95,8 @@ function runReport(
       runId: text(flags, "--run-id"),
       effective: text(flags, "--effective"),
       repo: text(flags, "--repo"),
+      repoDir,
+      catalog: text(flags, "--catalog"),
       receipt: text(flags, "--receipt"),
       hasIntakeFlags: INTAKE_FLAGS.some((name) => flags.has(name)),
       rerun: () => rerun(flags, PRESERVED, false),
@@ -151,7 +145,6 @@ function handbackCommand(flags: Flags, env: LedgerEnv): LedgerCommandResult {
     ]);
   const assetsPath = text(flags, "--assets") || env.assetsPath;
   if (query === "summary" || query === "errors") {
-    if (!plainRef.test(ref)) deferNow("ref needs the cleaning rules");
     return handbackQuery({ ...env, assetsPath }, ref, query, {
       run: flags.has("--run-id") ? text(flags, "--run-id") : undefined,
       repo: text(flags, "--repo"),

@@ -37,7 +37,7 @@ const ROWS =
 /** A caller whose Git reports another repository, on another host and in another time zone. */
 const CALLER = {
   AO_HOST_ID: "caller-host",
-  TZ: "XST5:30",
+  TZ: "Asia/Kathmandu",
   GIT_CONFIG_COUNT: "1",
   GIT_CONFIG_KEY_0: "remote.origin.url",
   GIT_CONFIG_VALUE_0: "git@github.com:o/caller.git",
@@ -227,19 +227,23 @@ await test("the caller's Git decides the repository", () => {
     assert.ok((bytes(box) ?? "").includes('"repo":"caller"'));
     answers(box, "e1", "update", CALLER);
   });
-  // Recorded under the process's repository only: a new event for the caller (defer on TZ mismatch).
+  // Recorded under the process's repository only: a new event for the caller.
   inSandbox((box) => {
     python(box, "e1", "update");
-    defers(box, "e1", "update", CALLER);
+    assert.equal(port(box, "e1", "update", CALLER).status, "handled");
   });
 });
 
 await test("no row is stamped with a host or clock of the engine's", () => {
-  inSandbox((box) => defers(box, "e2", "update", CALLER));
+  inSandbox((box) => {
+    assert.equal(port(box, "e2", "update", CALLER).status, "handled");
+    assert.equal(lastRow(box).host_id, CALLER.AO_HOST_ID);
+    assert.ok(String(lastRow(box).ts).endsWith("+05:45"));
+  });
   inSandbox((box) => {
     python(box, "e1", "ack", { TZ: "XST5:30" });
     assert.ok((bytes(box) ?? "").includes('-05:30","repo"'), bytes(box) ?? "");
-    answers(box, "e1", "ack", { TZ: "XST5:30" });
+    defers(box, "e1", "ack", { TZ: "XST5:30" });
     defers(box, "e2", "ack", { TZ: "XST5:30" });
   });
 });
@@ -552,28 +556,67 @@ process.stdout.write(JSON.stringify(runLedgerMutation("report", process.argv.sli
   });
 }
 
-await test("R3: harness overlay with report_acks and owner_language defers cleanly matching Python", () => {
-  const overlay = [
+/** Appends once in each implementation; output and row must match. */
+function overlayMatches(assets: string, caller: Record<string, string>, stdout?: string): void {
+  let actual!: Run;
+  let actualRow!: Record<string, unknown>;
+  const seed = (box: Box) => writeFileSync(box.env.AGENT_ORCHESTRATION_ASSETS ?? "", assets);
+  inSandbox((box) => {
+    seed(box);
+    actual = port(box, "e-ov", "ack", caller);
+    assert.equal(actual.status, "handled", JSON.stringify(actual));
+    actualRow = lastRow(box);
+  });
+  inSandbox((box) => {
+    seed(box);
+    const expected = python(box, "e-ov", "ack", caller);
+    assert.deepEqual(
+      [actual.exitCode, actual.stdout, actual.stderr],
+      [expected.status, expected.stdout, expected.stderr],
+    );
+    if (stdout !== undefined) assert.equal(expected.stdout.trim(), stdout);
+    assert.deepEqual(normalizeRow(actualRow), normalizeRow(lastRow(box)));
+  });
+}
+
+const overlayOf = (name: string, ...preferences: string[]): string =>
+  [
     "harnesses:",
-    "  t3:",
+    `  ${name}:`,
     "    preferences:",
-    "      report_acks: true",
-    "      owner_language: es",
+    ...preferences.map((l) => `      ${l}`),
     "",
   ].join("\n");
-  const harnessEnv = { T3CODE_THREAD_ID: "thread-1" };
-  inSandbox((box) => {
-    writeFileSync(box.env.AGENT_ORCHESTRATION_ASSETS ?? "", overlay);
-    const actual = port(box, "e-ov", "ack", harnessEnv);
-    assert.equal(actual.status, "defer", JSON.stringify(actual));
-    assert.equal(actual.reason, "harness overlays");
-    assert.equal(bytes(box), null);
-    assert.equal(existsSync(`${box.ledger}.reports.lock`), false);
-    assert.equal(existsSync(`${box.ledger}.write.lock.sqlite`), false);
-    const expected = python(box, "e-ov", "ack", harnessEnv);
-    assert.equal(expected.stdout.trim(), "action: report once in es");
-    assert.equal(lastRow(box).silent, false);
-  });
+const T3 = { T3CODE_THREAD_ID: "thread-1" };
+
+await test("the calling harness's overlay sets report_acks and owner_language", () => {
+  overlayMatches(
+    overlayOf("t3", "report_acks: true", "owner_language: es"),
+    T3,
+    "action: report once in es",
+  );
+});
+
+await test("another harness's overlay, an empty and a malformed section change nothing", () => {
+  overlayMatches(overlayOf("codex", "report_acks: true"), T3, "action: none");
+  overlayMatches("harnesses: {}\n", T3, "action: none");
+  overlayMatches("harnesses: 5\n", T3, "action: none");
+  overlayMatches("harnesses: {t3: 5}\n", T3, "action: none");
+});
+
+await test("an overlay aliases the repository; rotation stays with the unscoped file", () => {
+  overlayMatches(overlayOf("t3", "ledger: {repo_aliases: {proj: orchard}, rotate_bytes: 1}"), T3);
+});
+
+await test("empty values in an overlay's deciding fields answer as Python does", () => {
+  for (const value of ["null", "0", "0.0", '""', "[]", "{}", "false"]) {
+    const base = "preferences: {report_acks: true, owner_language: es}\n";
+    for (const field of ["report_acks", "owner_language", "ledger"])
+      overlayMatches(base + overlayOf("t3", `${field}: ${value}`), T3);
+    overlayMatches(`${base}harnesses: ${value}\n`, T3);
+    overlayMatches(`${base}harnesses: {t3: ${value}}\n`, T3);
+    overlayMatches(`${base}harnesses: {t3: {preferences: ${value}}}\n`, T3);
+  }
 });
 
 const PAUSE_REPORT = `import os, sys, time

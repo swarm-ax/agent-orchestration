@@ -3,6 +3,7 @@ import { test } from "node:test";
 
 import { runCli, type CliDeps } from "./cli.ts";
 import { createGitHub } from "./github.ts";
+import { restStubs } from "./wait-fixture.ts";
 
 const HEAD = "a".repeat(40);
 const WAIT = `next: run in background: node engine/tooling/land-queue/cli.ts wait 5 --head ${HEAD} (stop watching #5 in other PR-watch tools)`;
@@ -72,7 +73,8 @@ function forge({ checks = green, answer, pull = {}, required }: Setup = {}) {
   });
   const deps: CliDeps = {
     runCheck: () => "b".repeat(40),
-    github,
+    github: { ...github, overlapPulls: restStubs.overlapPulls },
+    readState: () => null,
     repo: "o/r",
     requiredPrChecks: required,
     out: (line) => void lines.push(line),
@@ -94,7 +96,12 @@ const WOKEN = [
 void test("enqueue accepts green PR checks without a note", async () => {
   const f = forge();
   assert.equal(await f.run(), 0);
-  assert.deepEqual(f.lines, [ENQUEUED, "dispatched: land-queue.yml ref=main", WAIT]);
+  assert.deepEqual(f.lines, [
+    ENQUEUED,
+    "dispatched: land-queue.yml ref=main",
+    WAIT,
+    "overlap: no overlaps for #5",
+  ]);
   assert.deepEqual(f.writes, WOKEN);
   assert.deepEqual(f.checkReads(), [`commits/${HEAD}/check-runs?per_page=100&page=1`]);
 });
@@ -113,6 +120,7 @@ void test("enqueue accepts unfinished or missing checks with a note", async () =
     "note: #5 required PR checks pending (validate=in_progress, typescript=queued, Native engine (ubuntu-22.04)=missing); queue will wait for green checks",
     "dispatched: land-queue.yml ref=main",
     WAIT,
+    "overlap: no overlaps for #5",
   ]);
   assert.deepEqual(f.writes, WOKEN);
 });

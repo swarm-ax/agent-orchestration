@@ -1,17 +1,16 @@
-import {
-  isErrorExhaustion as qErr,
-  parseTime,
-  recoveredInProbe,
-  type Scope,
-} from "../../circuit/quota-status.ts";
+import { isErrorExhaustion as qErr, type Scope } from "../../circuit/quota-status.ts";
 import { pyRepr as rawRepr } from "../../core/policy-text.ts";
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { norm } from "../../reviewer-selection/text.ts";
 import { deferNow } from "../shared/result.ts";
+import { probeMillis, probeTime } from "./probe-clock.ts";
 
 type Rec = Record<string, unknown>;
-export type ProbeNow = { readonly ms: number; readonly offsetMinutes: number };
+export type ProbeNow = {
+  readonly ms: number;
+  readonly offsetMinutes: number;
+};
 export type ProbeRecord = Omit<Scope, "status" | "windows" | "window" | "used_percent"> & {
   readonly [k: string]: unknown;
   readonly name?: string;
@@ -41,13 +40,10 @@ export type WindowStatuses = { summary: ProbeRecord; windows: ProbeRecord[] };
 export const STATUS_RANK: Readonly<Record<string, number>> = { ok: 0, low: 1, exhausted: 2 };
 const P_ORDER = ["ending", "spend-first", "normal", "preserve", "avoid"];
 const POOL = ["status", "used_percent", "window", "windows", "exhausted_until", "resets_at"];
-const FRAC = pythonRegex(String.raw`\.([0-9]+)`);
 const DIGIT = pythonRegex(String.raw`[0-9]`);
-const NON0 = pythonRegex(String.raw`[1-9]`);
+const DATE_ONLY = pythonRegex(String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}\Z`);
+const DOUBLE_ZONE = pythonRegex(String.raw`[0-9]Z(?:Z|[+-])`);
 const UNPROBED = pythonRegex(String.raw`(?: \(unprobed\)(?: [0-9]+)?)+(?=\n?\Z)`);
-const ISO = pythonRegex(
-  String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?(?:Z|[+-][0-9]{2}:[0-9]{2})?)?\Z`,
-);
 
 const nil = (v: unknown): v is null | undefined => v === undefined || v === null;
 const isDict = (v: unknown): v is Rec => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -85,11 +81,10 @@ export function parseMs(v: unknown, now: ProbeNow): number | undefined {
   if (nil(v)) return undefined;
   const t = typeof v === "string" ? strip(v) : deferNow("timestamp");
   if (!t) return undefined;
-  if (!ISO.test(t)) return DIGIT.test(t) ? deferNow("timestamp") : undefined;
-  const f = FRAC.exec(t)?.[1] ?? "";
-  if (f.length > 3 && NON0.test(f.slice(3))) deferNow("sub-ms");
-  const base = parseTime(t, now.offsetMinutes);
-  return base === null ? undefined : base + (f ? Number(f.slice(0, 3).padEnd(3, "0")) : 0);
+  const time = probeTime(t, now.offsetMinutes);
+  if (time) return probeMillis(time.micros);
+  if (DIGIT.test(t) && !DATE_ONLY.test(t) && !DOUBLE_ZONE.test(t)) deferNow("timestamp");
+  return undefined;
 }
 
 export function restrictivePolicy(ps: readonly unknown[]): string {
@@ -177,17 +172,17 @@ export function scopeRecoveredInProbe(
   reset: string | null | undefined,
   now: ProbeNow,
 ): boolean {
-  parseMs(prev.resets_at, now);
-  parseMs(reset, now);
-  const prevScope: Scope = {
-    ...(isNum(prev.used_percent) ? { used_percent: prev.used_percent } : {}),
-    ...(typeof prev.window === "string" ? { window: prev.window } : {}),
-    resets_at: prev.resets_at ?? null,
-  };
-  return recoveredInProbe(
-    prevScope,
-    { status, percent, ...(!nil(win) ? { window: win } : {}), resetsAt: reset ?? null },
-    now.offsetMinutes,
+  if (status === "exhausted") return false;
+  if (win === "reset" || percent === 0 || (isNum(prev.used_percent) && percent < prev.used_percent))
+    return true;
+  const before = parseMs(prev.resets_at, now);
+  const after = parseMs(reset, now);
+  return (
+    Boolean(prev.window) &&
+    prev.window === win &&
+    before !== undefined &&
+    after !== undefined &&
+    after > before
   );
 }
 

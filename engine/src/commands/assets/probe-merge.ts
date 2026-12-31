@@ -1,7 +1,8 @@
 // Pure expired-lockout clearing helpers for K6 native `probe` writer (#618).
 import { partitions } from "../../commands-routing/reviewer-pacing.ts";
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
-import { parseTime, scopeState, type Now } from "../../reviewer-selection/quota.ts";
+import { scopeStateWithReader, type Now } from "../../reviewer-selection/quota.ts";
+import { parseMs } from "./probe-sample-helpers.ts";
 import { editProviderLines, type YamlFieldValue } from "./provider-edit.ts";
 
 export type ProbeCtx = {
@@ -22,7 +23,7 @@ const numOf = (m: YamlMap, k: string): number | undefined => {
   const v = m.get(k);
   return typeof v === "number" && !Number.isNaN(v) ? v : undefined;
 };
-const tsOf = (v: YamlValue | undefined, now: Now): number => parseTime(v, now) ?? Infinity;
+const tsOf = (v: YamlValue | undefined, now: Now): number => parseMs(v, now) ?? Infinity;
 
 function cloneMap(source: YamlMap): YamlMap {
   const out: YamlMap = new Map();
@@ -87,7 +88,7 @@ function clearLocks(g: YamlMap, now: Now, clearedLocks: string[]): boolean {
   const carrier = isCarrier(g);
   const live: YamlMap = new Map();
   for (const [k, v] of Array.from(locks)) {
-    if ((parseTime(v, now) ?? now.ms) > now.ms) live.set(k, v);
+    if ((parseMs(v, now) ?? now.ms) > now.ms) live.set(k, v);
     else clearedLocks.push(k);
   }
   if (live.size > 0) {
@@ -105,7 +106,8 @@ function clearGroups(rawGroups: readonly YamlValue[], now: Now) {
   for (const raw of rawGroups) {
     if (!isMap(raw)) continue;
     const g = cloneMap(raw);
-    const st = strOf(g, "status") === "exhausted" ? scopeState(g, now) : undefined;
+    const st =
+      strOf(g, "status") === "exhausted" ? scopeStateWithReader(g, now, parseMs) : undefined;
     if (st?.expired === true) {
       g.set("status", st.status);
       for (const k of ["exhausted_until", "status_note", "unparsed"]) g.delete(k);
@@ -165,7 +167,7 @@ export function clearProvider(lines: string[], p: YamlMap, pid: string, ctx: Pro
     );
     emitAll(ctx.emits, pid, locks, "expired individual lockout cleared -> ok");
   }
-  const { status: pSt, expired: pExp } = scopeState(p, ctx.now);
+  const { status: pSt, expired: pExp } = scopeStateWithReader(p, ctx.now, parseMs);
   const reportP = shouldReport(p, pExp, names.length);
   if (groups.length > 0 && partitions(p))
     return clearPart(next, p, pid, groups, names, pExp, reportP, ctx);

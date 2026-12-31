@@ -12,6 +12,7 @@ import {
   type DispatchResult,
   flagValue,
   handled,
+  localPlanEvent,
   transfersSet,
   type readArgs,
   verificationOff,
@@ -127,19 +128,23 @@ function invalidation(
 ): TailInvalidates {
   const { assets, row } = accepted;
   // No narrower reading is modelled for these.
-  return row.exact_shorthand === true ||
+  if (
+    row.exact_shorthand === true ||
     checked.role === "orchestrator" ||
     adopted !== undefined ||
     checked.workerScope?.conservative === true
-    ? () => true
-    : buildDispatchInvalidates(
-        assets,
-        row,
-        checked.subject.repo,
-        checked.subject.ref,
-        [row.run_id, checked.run, checked.bound?.workerRun],
-        rounds,
-      );
+  )
+    return () => true;
+  const relevant = buildDispatchInvalidates(
+    assets,
+    row,
+    checked.subject.repo,
+    checked.subject.ref,
+    [row.run_id, checked.run, checked.bound?.workerRun],
+    rounds,
+  );
+  // A local plan of any repository can hold this call (`requireNoLocalPlan`).
+  return (appended) => localPlanEvent(appended) !== undefined || relevant(appended);
 }
 
 /** Python holds a recorded final review, then reports identity differences, then the context flags and what it cannot read of the observation. */

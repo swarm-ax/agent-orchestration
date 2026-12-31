@@ -71,7 +71,7 @@ function invalidMultiplier(row: Row, line: string, tier: unknown): boolean {
 }
 
 /** What the port copies from a select; a row that carries unmodelled values defers. */
-function checkSelect({ row, line }: Seen, own: object): void {
+export function checkSelect({ row, line }: Seen, own: object): void {
   const tier = row.get("service_tier");
   const identity = row.get("ref_identity");
   const rubric = rubricOf(row);

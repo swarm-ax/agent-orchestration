@@ -1,4 +1,3 @@
-import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { put, runKey } from "../review/entry.ts";
 import type { Entry } from "../review/ledger-read.ts";
@@ -14,7 +13,6 @@ type StrSet = ReadonlySet<string>;
 type FixSpec = Parameters<typeof reviewFixCommand>[1];
 type FixArgs = Omit<FixSpec, "delta" | "rebase" | "resolves"> & { resolves?: readonly string[] };
 type LinkedPol = { ref: string; names: StrSet; trustedNames?: StrSet; aliases: ld.Aliases };
-const SUSPICIOUS = pythonRegex("[/\\\\]|^\\.|^t3-[a-f0-9]{6,}$|^wt(?:-|$)|-[a-f0-9]{8,}$", "i");
 const BLOCKING = ["findings", "blocking", "blocked", "fail", "failed", "redesign"];
 
 export function sanitizeValue(v: unknown, d = 0): unknown {
@@ -33,8 +31,7 @@ export function sanitizeValue(v: unknown, d = 0): unknown {
   return v;
 }
 
-export const suspiciousRepo = (r: unknown): boolean =>
-  typeof r !== "string" || r === "" || r === "unknown" || SUSPICIOUS.test(r);
+export { suspiciousRepo } from "./identity.ts";
 
 export function reviewDiscovery(a: ld.LandArgs): string[] | null {
   sanitizeValue(a);

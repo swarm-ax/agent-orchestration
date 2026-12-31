@@ -8,6 +8,7 @@ import { join } from "node:path";
  */
 export const APPROVED_FORGE_CALLERS: Readonly<Record<string, string>> = {
   "src/singleflight/forge-client.ts": "Shared ForgeClient gateway.",
+  "src/queue-watch/github.ts": "Native budgeted gh api reads; ForgeClient diverges natively.",
   "src/receipt-head.ts":
     "Legacy gh pr view head verification pending ForgeClient migration (#610).",
 };

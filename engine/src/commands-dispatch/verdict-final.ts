@@ -3,12 +3,16 @@
 // replay. A range that moved is Python's. A corrected-candidate cycle (`post_cap_fix_review: once`)
 // is `verdict-final-cycle.ts`.
 import type { PyJson, PyObject } from "../commands/landing/forge/py-json.ts";
-import { sameRun } from "../commands/review/resolutions.ts";
 import { deferNow, type DispatchEnv, flagValue, type readArgs } from "./result.ts";
 import { targetCorrection } from "./verdict-correction.ts";
-import { claimedSlot, requireExactTurns } from "./verdict-final-bound.ts";
+import {
+  claimedSlot,
+  finalRounds,
+  requireExactTurns,
+  unclaimedSlot,
+} from "./verdict-final-bound.ts";
 import { CAP_FIELDS, correctedCycle, type Source as Assets } from "./verdict-final-cycle.ts";
-import { budgetHistory, type BudgetOptions, capped } from "./verdict-holds.ts";
+import type { BudgetOptions } from "./verdict-holds.ts";
 import { finalRange, type Slot } from "./verdict-range.ts";
 import { inheritLegacyCapIdentity, markShadow, type Plan } from "./verdict-rows.ts";
 import { requireFreshPull, scanItem, type BoundGuard, type Source } from "./verdict-state.ts";
@@ -87,13 +91,8 @@ function claimSlot(
     );
     return { shadowed: false, rounds, ...answer };
   }
-  // Python validates the rounds whatever their count; the decision, not the count, admits.
-  capped(rounds, { repo, ref }, budget);
   requireExactTurns(rounds, caps, slot.run);
-  const used = (row: PyObject): boolean => {
-    const turn = text(row.get("run_id"));
-    return row.has("cap_decision") || (slot.run !== "" && sameRun(turn, slot.run));
-  };
+  const history = finalRounds(rounds, { repo, ref }, budget);
   const last = latestCap(caps) ?? deferNow("no review-cap decision");
   if (caps.some((row) => row.has("cap_v1"))) deferNow("a correction cycle");
   if (last.get("decision") !== "final-review") deferNow("the cap decided otherwise");
@@ -104,11 +103,11 @@ function claimSlot(
   if (prior !== undefined || last.has("worker_run") || last.has("selection")) {
     // A shadowed history marks the rows, and a missing turn is reported before the slot.
     if (round || slot.run === "") deferNow("the final review is bound");
-    const history = budgetHistory(rounds, { repo, ref });
     const stop = claimedSlot(last, history, call, repo, prior !== undefined);
     return { shadowed: false, rounds, stop };
   }
-  if (rounds.some(used)) deferNow("a round used the final review or the turn");
+  const stop = unclaimedSlot(history, slot.run, round);
+  if (stop !== undefined) return { shadowed: false, rounds, stop };
   return { claim: claimRow(last, slot, cycle, now, round), shadowed: round, rounds };
 }
 

@@ -18,6 +18,7 @@ import {
   type DispatchHooks,
   flagValue,
   type readArgs,
+  requireNoLocalPlan,
 } from "./result.ts";
 import { selectAncestors, workerSubject } from "./verdict-state.ts";
 type Args = ReturnType<typeof readArgs>;
@@ -84,6 +85,8 @@ function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks) {
     (view.archived === true && !existsSync(view.real))
   )
     deferNow("dispatch ledger");
+  // A local label names no forge change.
+  if (subject.identity.kind !== "local") requireNoLocalPlan(view.entries);
   return {
     args,
     role,

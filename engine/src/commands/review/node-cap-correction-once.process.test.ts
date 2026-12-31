@@ -93,7 +93,7 @@ function makeRepo(name: string, forgeUrl?: string) {
   const h3 = step("4", "r3");
   const hFix = step("5", "fix");
   const hFix2 = step("6", "fix2");
-  return { cwd, base, h1, h2, h3, hFix, hFix2 };
+  return { cwd, git, base, h1, h2, h3, hFix, hFix2 };
 }
 
 function makeTwin(name: string) {
@@ -353,3 +353,242 @@ void test("O18-2 parity: r1..r3, --cap ORIGINAL/FIX/exhaustion, and bound FIX ve
     ]);
   }
 });
+
+function movedRepo(name = "moved") {
+  const { cwd, git, base, h1 } = makeRepo(name);
+  git("checkout", "--detach", base);
+  writeFileSync(
+    join(cwd, "AGENTS.md"),
+    `## Orchestration\n- Repo-name: demo\n- Review-options: {"on_cap":"final-review","max_rounds":1,"cross_family_high_risk":true${name === "once" ? ',"post_cap_fix_review":"once"' : ""}}\n`,
+  );
+  git("commit", "-am", "new base");
+  const next = git("rev-parse", "HEAD");
+  git("update-ref", "refs/remotes/origin/main", next);
+  git("cherry-pick", h1);
+  const preserved = git("rev-parse", "HEAD");
+  writeFileSync(join(cwd, "app.ts"), "export const v = 2;\r\n");
+  git("commit", "-am", "CRLF only");
+  const crlf = git("rev-parse", "HEAD");
+  git("checkout", "--detach", h1);
+  writeFileSync(join(cwd, "app.ts"), "export const v = 2;\r\n");
+  git("commit", "-am", "old CRLF");
+  const oldCr = git("rev-parse", "HEAD");
+  git("checkout", "--detach", preserved);
+  writeFileSync(join(cwd, "z.ts"), "added\n");
+  git("add", "z.ts");
+  git("commit", "-m", "unchanged app.ts is no longer last");
+  const extra = git("rev-parse", "HEAD");
+  git("checkout", "--detach", preserved);
+  writeFileSync(join(cwd, "app.ts"), "changed\n");
+  git("commit", "-am", "new patch");
+  const changed = git("rev-parse", "HEAD");
+  git("checkout", "--detach", h1);
+  git("merge", "--no-edit", next);
+  const merge = git("rev-parse", "HEAD");
+  git("checkout", "--detach", preserved);
+  const heads: Record<string, string> = {
+    crlf,
+    keptCR: crlf,
+    extra,
+    changed,
+    merge,
+    missing: "a".repeat(40),
+  };
+  return { cwd, git, base, h1, next, preserved, changed, oldCr, heads };
+}
+
+// Recording only. Run the same trace on separate ledgers and compare both streams and rows.
+// Changed/missing patches must hold without appending. Missing/wrong selections and excluded
+// authors must ask for selection without appending. Clean, merge, fresh and blocking append one
+// verdict. A second writer replaying the same run must not append another. The --cap query and
+// --merge-from --land are separate routes. Unsupported paths must defer before replay/lock/write.
+let moved: ReturnType<typeof movedRepo> | undefined;
+function movedFixture(mode: string, forged: boolean) {
+  const fixture = forged || mode === "once" ? movedRepo(mode) : (moved ??= movedRepo());
+  if (forged) fixture.git("remote", "set-url", "origin", "https://github.com/acme/demo.git");
+  return fixture;
+}
+function prepareMoved(mode: string) {
+  const forged = ["forged", "cleanedForge"].includes(mode);
+  const repo = movedFixture(mode, forged);
+  const { cwd, git, base, h1, next } = repo;
+  const sb = makeTwin(mode);
+  const ref = forged ? "github.com/acme/demo#401" : mode === "slash" ? "fix/x" : "feature";
+  const head = repo.heads[mode] ?? repo.preserved;
+  git("checkout", "--detach", mode === "missing" ? repo.preserved : head);
+  const shared = {
+    repo: "demo",
+    ref: mode === "slash" ? "fix-x" : mode === "cleanedForge" ? "github.com-acme-demo#401" : ref,
+    base,
+    head: mode === "keptCR" ? repo.oldCr : h1,
+    ts: TS_BASE,
+    ref_identity: forged
+      ? {
+          version: 1,
+          kind: "pr",
+          authority: "github.com",
+          repo_path: "acme/demo",
+          item_id: "401",
+          proof: { fetch: "github.com/acme/demo" },
+        }
+      : refIdentity("demo", ref),
+  };
+  const implementer = "claude-opus-5-5";
+  const review = {
+    ...shared,
+    event: "review-round",
+    role: "reviewer",
+    dirty: false,
+    implementer,
+  };
+  const rows: Row[] = [
+    {
+      ...review,
+      run_id: "r1",
+      charge_v1: 1,
+      result: "findings",
+      finding_classes: { security: 1 },
+    },
+    {
+      ...shared,
+      event: "review-cap",
+      decision: "final-review",
+      worker_run: "final",
+      cycle: "cy",
+    },
+    { ...review, run_id: "final", result: "clean", cap_decision: "land", exact_run: true },
+  ];
+  if (["intermediate", "fresh"].includes(mode))
+    rows.push({
+      ...review,
+      base: next,
+      head: repo.changed,
+      run_id: "earlier",
+      result: "clean",
+      full_rebase: true,
+      cap_decision: "land",
+      implementer: "gpt-6-2-sol",
+    });
+  if (mode === "once") {
+    Object.assign(rows[1] as Row, { cap_v1: 1, spend_run: "r1", candidate: "ORIGINAL" });
+    Object.assign(rows[2] as Row, { cap_cycle: "cy" });
+  }
+  if (mode === "scope")
+    rows.push({
+      ...shared,
+      event: "implementation",
+      ref: "other",
+      model: "gpt-6-2-sol",
+      base: next,
+      head,
+      role: "implementer",
+      run_id: "writer",
+    });
+  const rung = "codex:gpt-6-2-sol@high";
+  if (mode !== "unbound") {
+    const selection = {
+      ...shared,
+      ref: mode === "alias" ? "other" : shared.ref,
+      ...(forged
+        ? { ref_identity: { version: 1, kind: "local", namespace: "demo", local_id: ref } }
+        : {}),
+      base: next,
+      head,
+      role: "reviewer",
+      run_id: "sel",
+      rung,
+    };
+    rows.push(
+      { ...selection, event: "select-receipt" },
+      {
+        ...selection,
+        ...(["once", "families"].includes(mode) ? { review_families: [1] } : {}),
+        event: "select",
+        requested: rung,
+        risk: mode === "intermediate" ? "high" : "low",
+        worker_run: mode === "wrong" ? "other" : "worker",
+        model: "gpt-6-2-sol",
+        provider: "codex",
+        effort: "high",
+      },
+    );
+  }
+  for (const path of [sb.pyLedger, sb.tsLedger])
+    writeFileSync(path, rows.map((r) => JSON.stringify(r) + "\n").join(""));
+  const verdict = mode === "blocking" ? ["findings", "--finding-class", "security=1"] : ["clean"];
+  const range = ["--ref", ref, "--base", next, "--head", head];
+  const worker = ["--run-id", "worker", "--implementer", implementer, "--reviewer", rung];
+  const args = [...range, ...worker, "--evidence", "ev", "--result", ...verdict];
+  return { cwd, sb, args, rows, forged };
+}
+const cases =
+  "forged cleanedForge slash scope once alias crlf keptCR families repeat extra changed merge missing unbound wrong intermediate fresh clean blocking";
+for (const mode of cases.split(" ")) {
+  void test(`post-cap moved base: ${mode}`, () => {
+    const { cwd, sb, args, rows, forged } = prepareMoved(mode);
+    if (
+      forged ||
+      ["scope", "once", "alias", "slash", "crlf", "keptCR", "families"].includes(mode)
+    ) {
+      const common = [...args, "--repo-dir", cwd, "--assets", sb.assets, "--now", NOW];
+      const py = spawnSync(
+        "python3",
+        [ORCH_PY, "review-round", ...common, "--ledger", sb.pyLedger],
+        { cwd, env: { ...sb.env, AO_ENGINE: "python" }, encoding: "utf8" },
+      );
+      assert.equal(
+        py.status,
+        ["scope", "once", "slash", "keptCR", "families"].includes(mode) ? 0 : 1,
+        py.stdout,
+      );
+      const expected =
+        forged || mode === "alias"
+          ? "--final-review"
+          : mode === "slash"
+            ? "selected-review"
+            : mode === "crlf"
+              ? "(app.ts)"
+              : "review complete";
+      assert.ok(py.stdout.includes(expected), py.stdout);
+      const seed = readFileSync(sb.tsLedger, "utf8");
+      const trace = join(sb.home, "commands");
+      writeFileSync(
+        join(sb.home, "git"),
+        '#!/bin/sh\necho "$@" >> "$HOME/commands"\nPATH="${PATH#*:}" exec git "$@"\n',
+        { mode: 0o755 },
+      );
+
+      const ts = runReviewRoundCommand([...common, "--ledger", sb.tsLedger], {
+        cwd,
+        env: { ...sb.env, PATH: sb.home + ":" + sb.env.PATH, AO_ALLOW_PYTHON: "0" },
+        home: sb.home,
+      });
+      assert.equal(ts.status, "defer", JSON.stringify(ts));
+      const commands = readFileSync(trace, "utf8");
+      assert.ok(!commands.includes("merge-tree"), commands);
+      assert.equal(readFileSync(sb.tsLedger, "utf8"), seed);
+      assert.equal(existsSync(sb.tsLedger + ".reviews.lock.sqlite"), false);
+      return;
+    }
+    const { py, ts } = comparePair(cwd, sb, args);
+    assert.equal(ts.stderr, py.stderr);
+    if (mode === "repeat") {
+      const again = comparePair(cwd, sb, args);
+      assert.equal(again.ts.stderr, again.py.stderr);
+    }
+    const written = readNorm(sb.tsLedger).slice(rows.length);
+    if (["clean", "fresh", "blocking", "repeat", "merge"].includes(mode)) {
+      assert.equal(written.length, 1, py.stdout);
+      assert.equal(written[0]?.full_rebase, true);
+      assert.equal(written[0].cap_decision, mode === "blocking" ? "close-and-redesign" : "land");
+    } else {
+      assert.equal(written.length, 0);
+      const messages: Record<string, string> = {
+        extra: "(z.ts)",
+        changed: "(app.ts)",
+        missing: "commit unavailable",
+      };
+      assert.ok(py.stdout.includes(messages[mode] ?? "--final-review"), py.stdout);
+    }
+  });
+}

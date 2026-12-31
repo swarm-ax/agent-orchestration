@@ -148,6 +148,7 @@ function fixture(policy: string) {
     spent,
     cap,
     v1,
+    select,
     claimed,
     verdict,
     args,
@@ -178,6 +179,20 @@ await runCases([
   }),
   made({ name: "once, a decision before the cycle rows: binds", ledger: unclaimed(cap()) }),
   made({ name: "once, an unclaimed slot: binds", ledger: unclaimed(v1()) }),
+  ...(
+    [
+      ["legacy select", [once.select({ exact_run: undefined }), claimed({ cycle: undefined })]],
+      ["exact select", [once.select(), claimed({ cycle: undefined })]],
+      ["unclaimed slot", [v1({ cycle: undefined })]],
+    ] as const
+  ).map(([label, tail]) =>
+    made({
+      name: `once, ${label} with a missing reservation cycle defers`,
+      ledger: unclaimed(v1(), ...tail),
+      defers: true,
+      oracleExitCode: 1,
+    }),
+  ),
   // Python's deduplicated append leaves its lock file: Python runs once on both sandboxes first.
   made({
     name: "once, a claimed slot replays without a row",
@@ -391,8 +406,83 @@ const legacy = (row: Fields, over: Fields = {}): Fields => ({
   ...over,
 });
 const OK = pythonRegex("dispatch-check: ok");
+const plainClaim = (over: Fields = {}): Fields =>
+  plain.cap({ worker_run: "run-1", selection: "sel-1", exact_run: true, ...over });
+await runCases([
+  plain.made({
+    name: "default, a legacy claim without a selection key replays",
+    ledger: plain.unclaimed(plain.select(), legacy(plainClaim({ selection: undefined }))),
+    oracleExitCode: 0,
+  }),
+  plain.made({
+    name: "default, an explicit null selection tells the caller to omit the selection",
+    ledger: plain.unclaimed(plain.select(), legacy(plainClaim({ selection: null }))),
+    oracleExitCode: 1,
+    oracleOutput: pythonRegex("with omit --selection and --worker-run=run-1"),
+  }),
+  plain.made({
+    name: "default, a legacy select replay preserves its non-exact marker in the check",
+    ledger: plain.unclaimed(legacy(plain.select()), plainClaim()),
+    oracleExitCode: 0,
+  }),
+  plain.made({
+    name: "default, an observation replays a legacy select with its unique encoded spelling",
+    args: [
+      ...plain.args({
+        "--worker-run": null,
+        "--provider": null,
+        "--model": null,
+        "--effort": null,
+        "--service-tier": null,
+      }),
+      "--observed",
+      "obs.json",
+    ],
+    prepare: (repo) => {
+      pull(PLAIN)(repo);
+      const view = { providerInstanceId: "claude", model: "claude-opus-5-5", effort: "high" };
+      writeFileSync(
+        join(repo.work, "obs.json"),
+        JSON.stringify({ ...view, childRunId: "run%2D1", serviceTier: "default" }),
+      );
+    },
+    ledger: plain.unclaimed(legacy(plain.select()), plainClaim({ worker_run: "run%2D1" })),
+    oracleExitCode: 0,
+    oracleOutput: pythonRegex("recorded turn: run-1;"),
+  }),
+  plain.made({
+    name: "default, a bound cap can precede the first select binding",
+    ledger: plain.unclaimed(plainClaim()),
+    oracleExitCode: 0,
+  }),
+  plain.made({
+    name: "default, a turn that already reviewed cannot claim the final slot",
+    ledger: plain.unclaimed(plain.cap(), round({ ref: cleanRef(ref), run_id: "run-1" })),
+    oracleExitCode: 3,
+    oracleOutput: pythonRegex("dispatch a fresh reviewer turn"),
+  }),
+]);
 const taken = (over: Fields = {}): Fields =>
   cap({ head: once.first, selection: "sel-previous", exact_run: true, ...over });
+await runCases([
+  made({
+    name: "once, a legacy cap without an identity snapshot defers",
+    defers: true,
+    oracleOutput: pythonRegex("current=same shadow=unresolved"),
+    ledger: unclaimed(cap({ ref_identity: undefined })),
+  }),
+  made({
+    name: "once, a pre-versioned row after the versioned slot does not own its turn",
+    ledger: unclaimed(v1(), taken({ worker_run: "run-1" })),
+  }),
+  made({
+    name: "once, the spend witness cannot be reused as the selection",
+    args: args({ "--selection": "run-20" }),
+    ledger: lines(ranged({ run_id: "run-20" }), ...spent, v1()),
+    oracleExitCode: 3,
+    oracleOutput: pythonRegex("fresh selection and worker IDs"),
+  }),
+]);
 const earlier = taken({ worker_run: "run-00" });
 const percent = (row: Fields): Fields => ({
   ...row,

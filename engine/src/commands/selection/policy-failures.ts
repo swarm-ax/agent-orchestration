@@ -11,8 +11,9 @@ const quoted = pythonRegex("^`([^`]*)`\\Z");
 // warns about, a group opening, a repeat or a single character.
 const escaped = String.raw`\\[\\/.()\[\]{}*+?^$|\-dswDSW]`;
 const member = String.raw`(?:[A-Za-z0-9]-[A-Za-z0-9]|[^\\\[\]&~|^-]|${escaped})`;
+const name = pythonRegex(String.raw`^\(\?P<([A-Za-z_][A-Za-z0-9_]*)>\Z`);
 const token = pythonRegex(
-  String.raw`\\[bB]|${escaped}|\[\^?-?${member}+-?\]|\((?:\?:)?|(?:[*+?]|\{[0-9]{1,5}(?:,[0-9]{0,5})?\})\??|[^\\\[\]{}]`,
+  String.raw`\\[bB]|${escaped}|\[\^?-?${member}+-?\]|\((?:\?(?::|[=!]|<[=!]|P<[A-Za-z_][A-Za-z0-9_]*>))?|(?:[*+?]|\{[0-9]{1,5}(?:,[0-9]{0,5})?\})\??|[^\\\[\]{}]`,
   "g",
 );
 const span = pythonRegex("([A-Za-z0-9])-([A-Za-z0-9])", "g");
@@ -43,6 +44,20 @@ function shape(text: string): string {
 function supported(source: string): boolean {
   const tokens = Array.from(source.matchAll(token), ([text]) => text);
   if (tokens.join("") !== source || !tokens.every(ordered)) return false;
+  const names = new Set<string>();
+  for (let at = 0; at < tokens.length; at++) {
+    const part = tokens[at] ?? "";
+    const named = name.exec(part)?.[1];
+    if (named !== undefined) {
+      if (names.has(named)) return false;
+      names.add(named);
+    }
+    // Python requires fixed width. Prove it for flat atom sequences and defer other lookbehinds.
+    if (part === "(?<=" || part === "(?<!") {
+      const end = tokens.indexOf(")", at + 1);
+      if (end < 0 || tokens.slice(at + 1, end).some((item) => shape(item) !== "a")) return false;
+    }
+  }
   let text = tokens.map(shape).join("");
   for (let before = ""; before !== text;) {
     before = text;
@@ -61,8 +76,12 @@ function entry(item: string): { rendered?: string; error?: string } {
   if (literal && before) return { error: "regex flags unsupported; matching is case-insensitive" };
   if (!lhs.startsWith("/") || !lhs.endsWith("/") || Array.from(lhs).length < 3)
     return { error: `pattern ${pyRepr(lhs)} must be wrapped in /.../` };
-  if (!supported(lhs.slice(1, -1).replaceAll("\\/", "/")))
-    deferNow("Known failures diagnostics or Python re");
+  const pattern = lhs.slice(1, -1).replaceAll("\\/", "/");
+  if (pattern === "(")
+    return {
+      error: `invalid regex ${pyRepr(lhs)}: missing ), unterminated subpattern at position 0`,
+    };
+  if (!supported(pattern)) deferNow("Known failures diagnostics or Python re");
   const action = strip(tail.slice(arrow + 2));
   if (action === "rerun") return { rendered: `${lhs} => rerun` };
   const command = quoted.exec(action)?.[1];

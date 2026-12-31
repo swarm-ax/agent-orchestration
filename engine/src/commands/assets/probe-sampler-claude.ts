@@ -18,7 +18,6 @@ const DECIMAL = pythonRegex(
 );
 const UNDERSCORE = pythonRegex(String.raw`(?<=[0-9])_(?=[0-9])`, "g");
 const NON_HEADER = pythonRegex(String.raw`[^\x20-\x7e]`);
-const WEEK_DATE = pythonRegex(String.raw`^\d{4}-?W\d{2}`);
 const HTTP_ZONE = pythonRegex(String.raw`(?:GMT|UT|UTC|[ECMP][SD]T|[+-]\d{4})\Z`, "i");
 
 type Reply = { status: number; body?: unknown; retryAfter?: string };
@@ -110,12 +109,6 @@ function requestWithCurl(env: s.Env, headers: Record<string, string>): Reply {
   return { status, retryAfter: s.isList(retry) ? s.textOr(retry[0]) : "" };
 }
 
-function resetTime(value: unknown, now: s.ProbeNow): number | undefined {
-  if (typeof value === "string" && WEEK_DATE.test(strip(value)))
-    return deferNow("Claude usage ISO week date needs Python");
-  return s.sampleTime(value, now);
-}
-
 function clock(ms: number): string {
   if (Number.isNaN(s.utcEpoch(ms))) deferNow("Claude usage cache timestamp outside UTC range");
   return `${s.utcSeconds(ms).slice(11, 16)}Z`;
@@ -136,7 +129,7 @@ function standardWindow(
 ): s.UsageWindow | undefined {
   if (!s.isRecord(value) || value.utilization === undefined || value.utilization === null)
     return undefined;
-  const reset = resetTime(value.resets_at, now);
+  const reset = s.sampleTime(value.resets_at, now);
   if (Number.isNaN(reset) || (reset !== undefined && reset <= now.ms)) return undefined;
   const raw = value.utilization;
   const text = typeof raw === "string" ? strip(raw).replace(UNDERSCORE, "") : "";
@@ -277,7 +270,7 @@ export function probeClaude(
 
 function activeCache(raw: unknown, now: s.ProbeNow): boolean {
   const windows = s.isList(raw) ? raw.filter(s.isRecord) : [];
-  const active = (w: s.ProbeConfig) => (resetTime(w.resets_at, now) ?? Infinity) > now.ms;
+  const active = (w: s.ProbeConfig) => (s.sampleTime(w.resets_at, now) ?? Infinity) > now.ms;
   return windows.length > 0 && windows.every(active);
 }
 
@@ -292,7 +285,11 @@ function cachedUsage(
   const result = s.isRecord(entry.result) && finite(fetched) ? entry.result : undefined;
   if (result && Number.isNaN(s.utcEpoch(fetched * 1000)))
     deferNow("Claude cache fetch time outside UTC range");
-  const ts = now.ms / 1000;
+  // Recover whole microseconds before dividing once, as datetime.timestamp does.
+  const whole = Math.trunc(now.ms);
+  const ts = Number.isInteger(now.ms)
+    ? now.ms / 1000
+    : (whole * 1000 + Math.round((now.ms - whole) * 1000)) / 1_000_000;
   if (
     result &&
     !context.fresh &&
