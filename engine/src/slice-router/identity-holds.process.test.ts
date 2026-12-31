@@ -660,5 +660,5 @@ for (const item of ["ABC-7", "07", "0"]) {
 
 void test("review-round defers on a stored forge round without an identity", () => {
   const ref = "forge.example/team/example#7";
-  return afterPython([OTHER_FORGE], ref, ref, ({ ref_identity: _, ...row }) => row);
+  return afterPython([OTHER_FORGE], ref, ref, (row) => ({ ...row, ref_identity: undefined }));
 });
