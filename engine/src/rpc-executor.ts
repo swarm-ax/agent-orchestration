@@ -1,7 +1,9 @@
 import cli from "../contracts/cli-v1.json" with { type: "json" };
 import { helpText } from "./commands/shared/help.ts";
+import { orchCommandWords } from "./commands/shared/orch-command.ts";
 import { decode } from "./commands/shared/rpc-decode.ts";
 import { record } from "./contracts.ts";
+import { strip } from "./core/yaml.ts";
 import {
   invalidSoleKey,
   pipeBoardAction,
@@ -42,6 +44,7 @@ import {
   keyedGates,
   takeKey,
 } from "./slice-router/rpc-gates.ts";
+import { encodingProblem } from "./slice-router/wire-assets.ts";
 
 const supported = new Set([
   "severity",
@@ -61,6 +64,7 @@ type RpcOptions = { durable?: boolean | undefined };
 type Caller = {
   cwd: string;
   env: NodeJS.ProcessEnv;
+  probeBridge?: slices.RouteContext["probeBridge"];
   permit?: Permit;
   pipe?: boolean;
 } & RpcOptions;
@@ -85,6 +89,7 @@ function invoke(
   const route = {
     env: caller.env,
     assets: { preferences: { runtime: { engine: "ts" } } },
+    ...(caller.probeBridge === undefined ? {} : { probeBridge: caller.probeBridge }),
     nativeAvailable: false,
     nodeAvailable: true,
   };
@@ -165,6 +170,17 @@ function prepareCommand(
   if (keyedHelp !== undefined) return keyedHelp;
   if (deferOptions(argv, harness, method)) return defer;
   if (batch && command === "surface") return defer;
+  if (command === "probe" && harness !== null) {
+    if (encodingProblem([harness, ...argv], caller.env) !== undefined || harness.includes("\0"))
+      return defer;
+    const original = orchCommandWords(harness, [command, ...argv]).slice(1);
+    const explicit = strip(harness);
+    return commandAction(command, argv, method, id, {
+      ...caller,
+      env: explicit === "" ? caller.env : { ...caller.env, AGENT_ORCHESTRATION_HARNESS: explicit },
+      probeBridge: { original, snapshot: undefined },
+    });
+  }
   return commandAction(command, argv, method, id, withHarness(caller, harness));
 }
 
@@ -261,7 +277,8 @@ function commandAction(
   );
   if (board !== undefined) return board;
   // Even a surface query can record a gate when an index exists.
-  if (command === "surface" || !supported.has(command)) return defer;
+  if (command === "surface" || (!supported.has(command) && caller.probeBridge === undefined))
+    return defer;
   return () => invoke(command, argv, id, caller, method === "query");
 }
 

@@ -65,7 +65,7 @@ options:
 `;
 
 /**
- * Only selection commands using the shared suggestion builder accept a prefix. Any other
+ * Only commands using the shared suggestion builder accept a prefix. Any other
  * command called with one is Python's: add it here only after checking every command it prints.
  */
 const PREFIXED_COMMANDS: ReadonlySet<string> = new Set([
@@ -73,6 +73,7 @@ const PREFIXED_COMMANDS: ReadonlySet<string> = new Set([
   "surface",
   "severity",
   "policy",
+  "probe",
 ]);
 
 type Invocation = ReturnType<typeof splitLeadingHarness> & {
@@ -90,6 +91,7 @@ export function invocation(original: readonly string[], base: Env): Invocation {
 
 export function allowsPrefix({ cmd, globalHarness, subArgv }: Invocation): boolean {
   if (globalHarness === undefined) return true;
+  if (cmd === "probe") return true; // The probe parser distinguishes --init from keyed calls.
   // These handlers do not own keyed receipts, even for an abbreviated key flag.
   return PREFIXED_COMMANDS.has(cmd ?? "") && !subArgv.some((arg) => arg.startsWith("--i"));
 }

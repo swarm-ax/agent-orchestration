@@ -416,6 +416,7 @@ function admitOmitted(cmd: string, argv: readonly string[], ctx: Ctx): Discovery
     return explicitAdvisory(cmd, ctx, "admit_inline", offeredPairs, [], true);
   }
   if (skipOmitted(cmd, argv, ctx)) return PASS;
+  if (ctx.foreignProbeCache) return { kind: "passthrough", refresh: false };
   if (ctx.conflict !== undefined && ctx.path !== undefined && ctx.h !== undefined)
     return holdWith("hold_conflicting_cache", conflictMessage(cmd, ctx.path, ctx.h, ctx.conflict));
   return (
@@ -591,6 +592,11 @@ function makeCtx(opts: AdmissionOptions) {
       ? safePath({ harness: h ?? "harness", environmentId: envId, env, cwd })
       : undefined;
   const found = readContextCapture(opts, path);
+  const foreignProbeCache =
+    cmd === "probe" &&
+    disc.trimOpt(opts.globalHarness) !== undefined &&
+    found !== undefined &&
+    found.harness !== h;
   const now = opts.now ?? new Date();
   const { ex, conflict } = hosted
     ? resolveHostedCapture(
@@ -599,14 +605,15 @@ function makeCtx(opts: AdmissionOptions) {
         { env, cwd, environmentId: envId, assets, now, read: opts.readCache },
         !hasFlag(argv, "--available"),
       )
-    : { ex: found, conflict: undefined };
+    : { ex: foreignProbeCache ? undefined : found, conflict: undefined };
   const canon = canonicalProviderResolver(assets, h);
   const excl = scanFlag(argv, "--exclude-provider").values;
   return {
     argv,
     h,
     envId,
-    path,
+    path: foreignProbeCache ? undefined : path,
+    foreignProbeCache,
     ex,
     assets,
     assetsFile,

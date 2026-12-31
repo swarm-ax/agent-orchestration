@@ -32,7 +32,13 @@ export type DiscoveryCache = {
   pairs: string[];
 };
 export type ParsedAvailableFile =
-  | { ok: true; pairs: string[]; providers: DiscoveryProvider[] | undefined; capabilities: boolean }
+  | {
+      ok: true;
+      pairs: string[];
+      providers: DiscoveryProvider[] | undefined;
+      capabilities: boolean;
+      cacheHarness?: string;
+    }
   | { ok: false; reason: string; defer?: boolean };
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -232,12 +238,20 @@ export function parseAvailableFileContent(
   if (isRec(data) && Array.isArray(data.providers)) {
     const { providers, pairs, odd } = extractDiscoveryProviders(data, true, strict);
     if (odd) return { ok: false, reason: "capabilities JSON has odd provider shape", defer: true };
+    const cacheHarness =
+      strict && data.schema === 1 && typeof data.harness === "string" ? data.harness : undefined;
     return pairs.length === 0
       ? {
           ok: false,
           reason: `${pathLabel} (capabilities JSON lists no provider that can run a child task)`,
         }
-      : { ok: true, pairs, providers, capabilities: true };
+      : {
+          ok: true,
+          pairs,
+          providers,
+          capabilities: true,
+          ...(cacheHarness === undefined ? {} : { cacheHarness }),
+        };
   }
   if (strict && (looksJson || text.startsWith("\ufeff")))
     return { ok: false, reason: "unsupported discovery file format", defer: true };
