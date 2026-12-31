@@ -10,7 +10,12 @@ import {
 import { pythonRegex } from "../../parity/regex.ts";
 import { casefold } from "../../plan-catalog/states.ts";
 import { deferNow } from "../shared/result.ts";
-import { admitAssetsMapping, admitAssetsText, resolvePoolId } from "./admit.ts";
+import {
+  admitAssetsMapping,
+  admitAssetsText,
+  resolvePoolId,
+  type AdmitAssetsOptions,
+} from "./admit.ts";
 
 export type YamlScalarInput = null | boolean | number | string;
 export type YamlFieldValue =
@@ -35,13 +40,18 @@ const SUBSECOND = pythonRegex(String.raw`^(....-..-..T..:..:..)\.[0-9]+(?=[+-])`
 export const displaySecond = (iso: string): string => iso.replace(SUBSECOND, "$1");
 const updatedLine = pythonRegex(String.raw`^updated:\s*`);
 const versionLine = pythonRegex(String.raw`^version:\s*`);
+const emptyList = pythonRegex(String.raw`\[\s*\]`);
+const emptyProviders = pythonRegex(String.raw`^providers:\s*\[\s*\]\s*\Z`);
 const providersHeader = pythonRegex(String.raw`^providers:\s*(?:#.*)?\Z`);
 const plainScalar = pythonRegex(String.raw`^[A-Za-z0-9._:+/-]+\Z`);
 const RESERVED = new Set(["", "true", "false", "null", "~"]);
 const REGEX_META = ".*+?^${}()|[]\\";
 
-const escapeRegex = (s: string): string =>
-  Array.from(s, (ch) => (REGEX_META.includes(ch) ? `\\${ch}` : ch)).join("");
+function escapeRegex(text: string): string {
+  let escaped = "";
+  for (const ch of text) escaped += REGEX_META.includes(ch) ? `\\${ch}` : ch;
+  return escaped;
+}
 export const leadingIndent = (line: string): number => line.length - lstrip(line).length;
 const isDict = (v: YamlFieldValue): boolean =>
   v instanceof Map || (v !== null && typeof v === "object" && !Array.isArray(v));
@@ -164,10 +174,14 @@ export function formatYamlField(ind: number, key: string, value: YamlFieldValue)
 }
 
 /** Port of the read prelude of Python `_assets_edit`. */
-export function prepareAssetsLines(content: string | undefined, nowIso: string): string[] {
+export function prepareAssetsLines(
+  content: string | undefined,
+  nowIso: string,
+  opts?: AdmitAssetsOptions,
+): string[] {
   if (content === undefined)
     return ["version: 1", `updated: ${displaySecond(nowIso)}`, "providers:"];
-  admitAssetsText(content);
+  admitAssetsText(content, opts);
   const lines = splitLines(content);
   if (lines.length === 0) lines.push("version: 1", `updated: ${displaySecond(nowIso)}`);
   if (!lines.some((line) => line.startsWith("providers:"))) lines.push("providers:");
@@ -242,6 +256,13 @@ export function editProviderLines(
   if (!next.some((line) => line.startsWith("providers:"))) next.push("providers:");
   const resolvedPid = resolvePoolId(assets, pid);
   next = updateTopUpdated(next, nowIso);
+  const rows = assets.get("providers");
+  if (Array.isArray(rows) && rows.length === 0) {
+    const empty = next.findIndex((line) => emptyProviders.test(stripComment(line)));
+    if (empty !== -1) {
+      next[empty] = (next[empty] ?? "").replace(emptyList, "");
+    }
+  }
   const [pstart, pend] = providersSpan(next);
   if (pstart === null) deferNow("providers layout error");
   const [start, end, ind] = findProviderBlock(next, pstart, pend, resolvedPid, assets);

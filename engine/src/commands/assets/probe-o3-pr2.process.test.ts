@@ -163,3 +163,208 @@ void test("a fast default in a pool's claude directory matches Python parity", (
     "manual",
   ]);
 });
+
+// P5 route | answered | deferred unchanged | never
+// Block + flow fields | scoped projection, BOM/CRLF | ambiguous alias, node | edit another pool
+// Flow providers | empty list or inert rows | nonempty provider rewrite | sample before admission
+// Groups | ordered repairs for visible pools | unsupported scalar | lock, sample or write on repair
+// Follow-up stamps | editable rows | unsupported edits | sample or cache before edit admission
+// Lock race | merge unrelated edits or retry on conflict (probe-save-race) | none after sampling | replay a sample
+const SCOPED = `version: 1
+updated: old  # keep date comment
+providers:
+  - id: one
+    aliases: {t3: selected}
+    status: exhausted
+    exhausted_until: 2026-12-01T00:00:00+00:00
+    note: "literal # value" # untouched
+    probe: {kind: future}
+  - id: two
+    aliases: {other: [selected]}
+    groups: [{name: hidden, used_percent: bad}]
+    status: exhausted
+    exhausted_until: 2026-12-01T00:00:00+00:00
+harnesses:
+  t3: {providers: {one: {service_tier: default}}} # keep
+`;
+
+void test("P5: scope limits validation, expiry, discovery and targeted fallback", (t) => {
+  const body = "\ufeff" + SCOPED.replaceAll("\n", "\r\n");
+  const output = parity(t, assets(body), ["--provider", "SELECTED"]);
+  assert.ok(output.includes("one: expired lockout cleared"));
+  parity(t, assets(SCOPED), ["--available", "two:model", "--provider", "two"]);
+  parity(t, assets(SCOPED), ["--provider", "codex"]);
+});
+
+void test("P5: flow rows without edits retain original bytes", (t) => {
+  parity(t, assets("\ufeffversion: 1\r\nproviders: [{id: manual}] # keep\r\n"));
+  parity(t, assets("providers: [] # keep\r\n"));
+});
+
+void test("P5: report every visible group error before filtering by target", (t) => {
+  const output = parity(
+    t,
+    assets(`providers:
+  - id: manual
+  - id: other
+    groups:
+      - {name: true, models: [false]}
+      - {name: second, used_percent: bad, models: [1]}
+      - {name: third, used_percent: '1_0.5'}
+`),
+    ["--provider", "manual"],
+  );
+  assert.equal(output.split("error: ").length, 4);
+});
+
+void test("P5: uneditable or ambiguous inputs leave no files", (t) => {
+  defers(t, assets(SCOPED.replace("other: [selected]", "t3: [selected]")));
+  defers(t, assets(SCOPED.replace("id: one", "id: &pool one")));
+  defers(t, assets("providers: [{id: codex}]\n"));
+});
+
+void test("P5: preserve anchored flow aliases and integral preference thresholds", (t) => {
+  const anchored = SCOPED.replace("aliases: {t3", "aliases: &names {t3");
+  parity(t, assets(anchored, "preferences: {low_threshold: 80.0}\n"), ["--provider", "selected"]);
+  defers(
+    t,
+    assets(SCOPED.replace("status: exhausted", "groups: [{name: meter, used_percent: 1.0}]")),
+  );
+  defers(t, assets(SCOPED.replace("id: two", "id: ONE")));
+  defers(t, assets(SCOPED, "providers: []\n"));
+  defers(t, { ...assets(SCOPED), ".codex/config.toml": " ".repeat((1 << 20) + 1) });
+});
+
+void test("P5: a second writer moves the alias after sampling", (t) => {
+  const original = SCOPED.replace("kind: future", "kind: codex");
+  const other = original
+    .replace("t3: selected", "t3: previous")
+    .replace("other: [selected]", "t3: [selected]");
+  const dir = sandbox(t, assets(original));
+  const file = join(dir, "assets.yaml");
+  const args = argsFor(dir, ["--provider", "selected"]);
+  let calls = 0;
+  const result = runLiveProbeCommand(args, {
+    env: envFor(dir, "t3"),
+    samplers: {
+      codex: () => {
+        calls++;
+        writeFileSync(file, other);
+        return { ok: true, result: { used_percent: 42, window: "5h" } };
+      },
+    },
+  });
+  assert.equal(calls, 1);
+  assert.deepEqual(result, {
+    status: "handled",
+    exitCode: 1,
+    stderr: "",
+    stdout: `action: assets changed during write; rerun orch.py probe ${args.join(" ")}\n`,
+  });
+  assert.equal(readFileSync(file, "utf8"), other);
+  assert.equal(
+    layout(dir).some((name) => name.includes("ledger")),
+    false,
+  );
+});
+
+void test("P5: preflight rejects a bad second target before sampling the first", (t) => {
+  for (const tail of [
+    "  - {id: other, probe: {kind: codex}}",
+    "  - id: other\n    groups: [{name: g, used_percent: invalid}]",
+  ]) {
+    const dir = sandbox(t, assets("providers:\n  - id: codex\n", tail, "\n"));
+    const before = [layout(dir), tree(dir)];
+    let calls = 0;
+    const result = runLiveProbeCommand(argsFor(dir, []), {
+      env: envFor(dir, "t3"),
+      samplers: {
+        codex: () => {
+          calls++;
+          return { ok: false, error: "unexpected sample" };
+        },
+      },
+    });
+    assert.equal(result.status, tail.includes("groups") ? "handled" : "defer");
+    assert.equal(calls, 0);
+    assert.deepEqual([layout(dir), tree(dir)], before);
+  }
+});
+
+for (const [label, extra] of [
+  ["a provider overlay", "harnesses:\n  t3: {providers: {claude: {}}}\n"],
+  ["an anchored field", "    models: &m [a]\n"],
+] as const) {
+  void test(`P5: an unsupported follow-up edit with ${label} defers before sampling`, (t) => {
+    const dir = sandbox(
+      t,
+      assets(
+        "providers:\n  - id: claude\n",
+        extra,
+        "followups:\n  - {kind: review, ref: a, needs: any}\n",
+      ),
+    );
+    const before = [layout(dir), tree(dir)];
+    let calls = 0;
+    const result = runLiveProbeCommand(argsFor(dir, ["--provider", "claude"]), {
+      env: envFor(dir, "t3"),
+      samplers: {
+        claude: (_cfg, _now, { cacheDir }) => {
+          calls++;
+          mkdirSync(cacheDir);
+          writeFileSync(join(cacheDir, "sample.json"), "{}\n");
+          return { ok: false, error: "unverified (fixture)" };
+        },
+      },
+    });
+    assert.deepEqual(result, { status: "defer", reason: "probe follow-ups need Python" });
+    assert.equal(calls, 0);
+    assert.deepEqual([layout(dir), tree(dir)], before);
+  });
+}
+
+for (const heading of ['"providers":', "providers :"]) {
+  void test(`P5: ${heading} defers before group validation`, (t) => {
+    const files = assets(`${heading}
+  - id: manual
+    groups: [{name: g, used_percent: bad}]
+`);
+    const py = sandbox(t, files);
+    const oracle = spawnSync("python3", [ORCH, "probe", ...argsFor(py, [])], {
+      cwd: py,
+      env: envFor(py, "t3"),
+      encoding: "utf8",
+    });
+    assert.ifError(oracle.error);
+    assert.equal(oracle.stderr, "");
+    assert.equal(oracle.status, 0);
+    assert.equal(oracle.stdout, "action: no provider was probed; run select to apply them\n");
+    assert.equal(
+      readFileSync(join(py, "assets.yaml"), "utf8"),
+      files["assets.yaml"] + "providers:\n",
+    );
+    defers(t, files);
+  });
+
+  for (const own of ["[]", "null"]) {
+    void test(`P5: ${heading} ${own} defers before sampling a fallback provider`, (t) => {
+      const dir = sandbox(t, assets(`version: 1\n${heading} ${own}\n`));
+      const before = [layout(dir), tree(dir)];
+      let calls = 0;
+      const result = runLiveProbeCommand(argsFor(dir, ["--provider", "claude"]), {
+        env: envFor(dir, "t3"),
+        samplers: {
+          claude: (_cfg, _now, { cacheDir }) => {
+            calls++;
+            mkdirSync(cacheDir);
+            writeFileSync(join(cacheDir, "sample.json"), "{}\n");
+            return { ok: true, result: { used_percent: 42, window: "5h" } };
+          },
+        },
+      });
+      assert.equal(calls, 0);
+      assert.deepEqual([layout(dir), tree(dir)], before);
+      assert.deepEqual(result, { status: "defer", reason: "providers layout error" });
+    });
+  }
+}
