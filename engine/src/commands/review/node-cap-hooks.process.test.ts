@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -50,7 +50,7 @@ function makeRepo() {
   return { dir, base, textHead, binHead, nonUtf8Head };
 }
 
-function makeHooks(dir: string, base: string, head: string) {
+function makeHooks(dir: string, base: string, head: string, env = gitEnv) {
   return nodeCapHooks(
     { base },
     dir,
@@ -70,7 +70,7 @@ function makeHooks(dir: string, base: string, head: string) {
         version: { head, target: ["main", base, "origin"] },
       },
     },
-    gitEnv,
+    env,
     () => "retry",
   );
 }
@@ -123,6 +123,35 @@ print(json.dumps(rows))
     expected,
   );
 });
+
+for (const [label, size, code] of [
+  ["oversized", 5 * 1024 * 1024, 0],
+  ["timeout", 1, 124],
+  ["unavailable adapter", 1, 127],
+] as const) {
+  void test(`byte patch-id defers when ${label}`, () => {
+    const dir = mkdtempSync(join(box, "byte-pipe-"));
+    const marker = join(dir, "patch-called");
+    writeFileSync(join(dir, "diff"), Buffer.alloc(size, 0xff));
+    writeFileSync(
+      join(dir, "git"),
+      `#!/bin/sh
+case "$2" in
+  diff) cat diff ;;
+  patch-id) : > patch-called; cat >/dev/null; exit ${code} ;;
+  *) exit 2 ;;
+esac
+`,
+      { mode: 0o700 },
+    );
+    const hooks = makeHooks(dir, repo.base, repo.nonUtf8Head, {
+      ...gitEnv,
+      PATH: `${dir}:${gitEnv.PATH}`,
+    });
+    assert.throws(() => hooks.patch.patchId(repo.base, repo.nonUtf8Head), Defer);
+    assert.equal(existsSync(marker), code !== 0);
+  });
+}
 
 void test("nodeCapHooks observe key order and VersionObservation compare", () => {
   const hooks = makeHooks(repo.dir, repo.base, repo.textHead);

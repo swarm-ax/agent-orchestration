@@ -311,6 +311,36 @@ void test("an uninitialized gitlink preserves the plain Python status", () => {
   }
 });
 
+for (const [setting, staged, kind, dirty] of [
+  ["update = !false", false, "raises", undefined],
+  ["ignore = all", true, "ok", false],
+] as const) {
+  void test(`an uninitialized gitlink honors .gitmodules ${setting}`, () => {
+    const checkout = pr(`e2e-submodule-setting-${String(staged)}`);
+    const { cwd, base, keys } = checkout;
+    mkdirSync(`${cwd}/vendor`);
+    checkout.write(
+      ".gitmodules",
+      `[submodule "vendor"]\n\tpath = vendor\n\turl = ./vendor\n\t${setting}\n`,
+    );
+    gitIn(cwd, "add", ".gitmodules");
+    gitIn(cwd, "update-index", "--add", "--cacheinfo", `160000,${base},vendor`);
+    gitIn(cwd, "commit", "-qm", "vendor");
+    const head = gitIn(cwd, "rev-parse", "HEAD");
+    if (staged) gitIn(cwd, "update-index", "--cacheinfo", `160000,${head},vendor`);
+    const [ns] = namespaces(cwd, [clean("12", ...ranged(base, head))]) as [Row];
+    const expected = pythonRange(cwd, ns, {}).answer as [string, Row];
+    assert.equal(expected[0], kind);
+    if (kind === "ok") assert.equal(expected[1].dirty, dirty);
+    assert.deepEqual(tsRange(rangeEnv(), cwd, ns), expected);
+    if (kind === "raises") {
+      const state = stateOf(keys.repo, keys.rows[3]?.[0] ?? "");
+      assert.equal(run(ns, state, { cwd, base, head }).rc, 1);
+    }
+    untouched(String(ns.ledger));
+  });
+}
+
 void test("an initialized or filter-enabled submodule checkout defers without a reviews lock", () => {
   for (const configured of ["initialized", "filter"]) {
     const checkout = pr(`e2e-submodule-${configured}`);

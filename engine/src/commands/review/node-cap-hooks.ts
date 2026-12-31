@@ -1,7 +1,7 @@
 // #617 B7a P4c/O18-1: Node patch-id, VersionObservation compare, cap history, and CapHooks.
 import { createHash } from "node:crypto";
 
-import { spawnUtf8Exec } from "../../core/entry.ts";
+import { GIT_SPAWN_CODE, GIT_TIMEOUT_CODE, spawnUtf8Exec } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import {
   VersionObservation,
@@ -51,6 +51,7 @@ const hashDiff = (t: string, encoding: "utf8" | "latin1") =>
 
 const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const ASCII = new TextEncoder();
+const BYTE_PIPE_LIMIT = 2 * 1024 * 1024;
 const OCTAL = Array.from({ length: 256 }, (_, byte) => `\\0${byte.toString(8).padStart(3, "0")}`);
 
 // scriptc's spawnSync takes string stdin. Pass octal escapes as data to the shell's printf
@@ -99,11 +100,14 @@ function nodePatchId(
   const git = ad.reviewGit(spawnUtf8Exec, options);
   const d = git([...DIFF, base, head, "--"]);
   if (d.code !== 0) return {};
-  const utf8 = validUtf8(d.stdoutBytes);
-  const raw = !utf8 || d.stdoutBytes.includes(0) || hasBinaryPatch(d.stdout);
-  const patchGit =
-    utf8 && !d.stdoutBytes.includes(0) ? git : ad.reviewGit(spawnPatchBytes, options);
+  const bytePipe = !validUtf8(d.stdoutBytes) || d.stdoutBytes.includes(0);
+  if (bytePipe && d.stdoutBytes.length > BYTE_PIPE_LIMIT)
+    throw new h.Defer("binary or non-UTF-8 diff needs Python");
+  const raw = bytePipe || hasBinaryPatch(d.stdout);
+  const patchGit = bytePipe ? ad.reviewGit(spawnPatchBytes, options) : git;
   const id = patchGit(["patch-id", "--verbatim"], d.stdoutBytes);
+  if (bytePipe && (id.code === GIT_TIMEOUT_CODE || id.code === GIT_SPAWN_CODE))
+    throw new h.Defer("binary or non-UTF-8 diff needs Python");
   const words = id.stdout.trim().split(h.SPACES);
   const first = words[0];
   const diff = d.stdoutBytes.length > 0 ? "nonempty" : "empty";

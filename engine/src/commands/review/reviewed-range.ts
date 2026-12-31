@@ -185,10 +185,7 @@ function dirtyState(git: Git, a: Row, head: string): boolean {
   const hasModules = modules.code !== 0 || strip(modules.stdout) !== "";
   if (hasModules && !uninitializedGitlinks(git))
     throw new Defer("a submodule change what Python's git status reads");
-  // The proof above covers this setting. It also suppresses a nested status if a submodule
-  // initializes after inspection.
-  const mode = hasModules ? ["--ignore-submodules=dirty"] : [];
-  const status = git(["status", "--porcelain=v1", "--untracked-files=no", ...mode]);
+  const status = git(["status", "--porcelain=v1", "--untracked-files=no"]);
   if (status.code === 0) return strip(status.text) !== "";
   if (promisor(git)) throw new Defer("Python's git status fetches from the promisor remote");
   throw new PyValueError(GIT_DIR_CHECK);
