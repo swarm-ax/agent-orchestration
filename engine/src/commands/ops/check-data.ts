@@ -78,6 +78,7 @@ function shaped(value: YamlValue, rules: Record<string, Rule>): boolean {
 // What `check` alone also prints nothing for. `history` weighs tiers and warnings, so it keeps the
 // shorter tables above.
 const WINDOW: Record<string, Rule> = {
+  informational: bool,
   window: scalar,
   status: scalar,
   used_percent: scalar,
