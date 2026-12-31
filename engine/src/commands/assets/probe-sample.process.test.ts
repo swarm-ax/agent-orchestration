@@ -111,6 +111,7 @@ void test("differential: probeWindowStatuses, summarizeGroups, recovery, quotaSa
   };
   for (const c of [
     { status: "ok", pct: 0, window: "5h", resetsAt: null },
+    { status: "low", pct: 65, window: "5h", resetsAt: "2026-W52-5T12:00:00.000001Z" },
     { status: "low", pct: 65, window: "5h", resetsAt: "2026-12-25T14:00:00Z" },
     { status: "low", pct: 65, window: "5h", resetsAt: "2026-12-25T11:00:00Z" },
     { status: "exhausted", pct: 0, window: "reset", resetsAt: null },

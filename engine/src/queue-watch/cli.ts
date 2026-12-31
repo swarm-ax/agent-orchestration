@@ -1,31 +1,35 @@
-// `orch queue-watch`: register pull requests to watch, cancel a watch, or list them.
 import { parseArgs } from "node:util";
 
 import { pythonRegex } from "../parity/regex.ts";
+import { healthStatus, RETRY_ACTION } from "./health.ts";
+// `orch queue-watch`: register pull requests to watch, cancel a watch, or list them.
+import { heldNoticeLine } from "./held-health.ts";
 import { addWatch, readRecords, removeWatch, REPO_SLUG, SHA, stateDir, type Env } from "./store.ts";
 
-const USAGE =
-  "usage: queue-watch add <pr> --repo <owner/name> [--head <sha>] [--thread <id>] [--label <queue-label>]... [--inspect <command>] | remove <pr> --repo <owner/name> | status";
+export const USAGE =
+  "usage: queue-watch add <pr> --repo <owner/name> [--head <sha>] [--thread <id>] [--label <queue-label>]... [--inspect <command>] | remove <pr> --repo <owner/name> | status | serve [--once] [--interval <seconds>]";
 const NUMBER = pythonRegex(String.raw`^[1-9][0-9]*\Z`);
-const NO_SERVICE =
-  "action: keep watching with cli.ts wait (or your PR-watch tool); no service checks these watches yet";
 
 const out = (line: string): void => console.log(line);
 
-function status(dir: string): number {
+function status(dir: string, env: Env): number {
   const listed = readRecords(dir);
   const records = listed.flatMap(({ record }) => (record === undefined ? [] : [record]));
   const watches = records.flatMap(({ watch }) => (watch === null ? [] : [watch]));
-  out("queue-watch: not running");
+  const now = Date.now();
+  const health = healthStatus(dir, now);
+  out(`queue-watch: ${health}`);
   out(`watches: ${watches.length}`);
   for (const { repo, pr, head, thread } of watches)
     out(`#${pr} ${repo} head=${head ?? "-"} thread=${thread}`);
   const waiting = records.reduce((sum, { pending }) => sum + pending.length, 0);
   out(`notices waiting for delivery: ${waiting}`);
-  out(NO_SERVICE);
+  const held = heldNoticeLine(env, now, records);
+  if (held !== "") console.error(held);
+  else if (health !== "running") out(RETRY_ACTION);
   const problems = listed.filter(({ problem }) => problem !== "");
   for (const { problem } of problems) console.error(`error: ${problem}`);
-  return problems.length === 0 ? 0 : 2;
+  return problems.length === 0 && held === "" ? 0 : 2;
 }
 
 const OPTIONS = {
@@ -61,7 +65,7 @@ function add(dir: string, values: Values, env: Env, repo: string, pr: number): v
   const inspect = values.inspect ?? "";
   addWatch(dir, { repo, pr, head, thread, labels, inspect }, Date.now());
   out(`registered: ${repo}#${pr} thread=${thread}`);
-  out(NO_SERVICE);
+  if (healthStatus(dir, Date.now()) !== "running") out(RETRY_ACTION);
 }
 
 function dispatch(args: string[], env: Env): number {
@@ -74,7 +78,7 @@ function dispatch(args: string[], env: Env): number {
   const dir = stateDir(env);
   if (dir === undefined) throw new Error("set HOME or XDG_STATE_HOME to an absolute path");
   if (command !== "add") refuseUnused(command, values);
-  if (command === "status" && positionals.length === 1) return status(dir);
+  if (command === "status" && positionals.length === 1) return status(dir, env);
   const number = NUMBER.test(pr) && extra.length === 0 ? Number(pr) : 0;
   const repo = (values.repo ?? "").toLowerCase();
   if (!Number.isSafeInteger(number) || number === 0 || !REPO_SLUG.test(repo))

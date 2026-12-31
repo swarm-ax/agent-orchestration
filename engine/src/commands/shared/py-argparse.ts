@@ -38,6 +38,26 @@ function normalizeDigits(body: string): string {
   return out;
 }
 
+const PY_FLOAT_DIGITS = String.raw`\d(?:_?\d)*`;
+const PY_FLOAT = pythonRegex(
+  String.raw`^[+-]?(?:(?:${PY_FLOAT_DIGITS})?\.${PY_FLOAT_DIGITS}|${PY_FLOAT_DIGITS}\.?)(?:[eE][+-]?${PY_FLOAT_DIGITS})?\Z`,
+);
+const PY_FLOAT_SPECIAL = pythonRegex(String.raw`^([+-]?)(inf(?:inity)?|nan)\Z`, "i");
+const NON_ASCII_DIGITS = pythonRegex(String.raw`(?=[^0-9])\d`, "g");
+
+/** Python's float() grammar, including decimal digits, separators and non-finite values. */
+export function parsePyFloat(value: string): number | undefined {
+  const trimmed = value.replace(PY_TRIM_RE, "");
+  const special = PY_FLOAT_SPECIAL.exec(trimmed);
+  if (special !== null) {
+    const kind = special[2]?.toLowerCase();
+    if (kind === "nan") return Number.NaN;
+    if (kind === "inf" || kind === "infinity") return special[1] === "-" ? -Infinity : Infinity;
+  }
+  if (!PY_FLOAT.test(trimmed)) return undefined;
+  return Number(trimmed.replace(NON_ASCII_DIGITS, normalizeDigits).replaceAll("_", ""));
+}
+
 export type PyIntResult =
   | { readonly ok: true; readonly value: number }
   | { readonly ok: false; readonly overflow: boolean };

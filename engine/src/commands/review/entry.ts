@@ -60,6 +60,7 @@ export * from "./review-append.ts";
 export * from "./review-cli.ts";
 export * from "./review-context.ts";
 export { catalogFile } from "./review-identity.ts";
+export { independent, sameModel } from "./review-models.ts";
 export * from "./review-round.ts";
 export * from "./review-rows.ts";
 export * from "./review-storage.ts";

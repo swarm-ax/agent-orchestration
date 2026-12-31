@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 
 import { spawnUtf8Exec } from "../../core/git-text.ts";
 import { CAP, more, shellQuote } from "../../supervision/text.ts";
-import { admitCache, cachePath, instantOf } from "../plans/forge-cache.ts";
+import { admitCache, cachePath, instantOf, prepareForgeStates } from "../plans/forge-cache.ts";
 import { analyze, collectBoardRows } from "../plans/item-sync-refs.ts";
 import { forgeRepo } from "../plans/plan-fields.ts";
 import * as rf from "./board-reconcile-flow.ts";
@@ -107,22 +107,29 @@ export const makeBoardReconcile = (
       rf.deferNow("board reconciliation of an invalid item row needs Python");
     const pre = admitCache(path, wanted.keys());
     const ledgerPath = join(dirname(resolve(env.cwd, env.assetsPath)), "ledger.jsonl");
+    const ledger = statesOnly ? [] : rankingRows(ledgerPath, vars);
+    const observation = prepareForgeStates(fctx, wanted, opts, instant, pre);
+    const out = summarizeViews(views, byPlan, observation.states, flags, pending);
     const read: ReconcileRead = {
       ctx: fctx,
       path,
       opts,
       at: instant,
       pre,
-      wanted,
+      observation,
+      lagIdsByPlan: out.lagIdsByPlan,
       explicitRaw,
       explicitForge,
       flowRecs,
       assets: assetsRaw,
-      ledger: statesOnly ? [] : rankingRows(ledgerPath, vars),
+      ledger,
     };
-    const { states, notes, flowLines, flowActions, proposal, commit, commitStates } =
-      prepareReconciliation(read, views, rank, statesOnly);
-    const out = summarizeViews(views, byPlan, states, flags, pending);
+    const { notes, flowLines, flowActions, proposal, commit, commitStates } = prepareReconciliation(
+      read,
+      views,
+      rank,
+      statesOnly,
+    );
     return {
       lagIdsByPlan: out.lagIdsByPlan,
       openDonePlans: out.openDonePlans,

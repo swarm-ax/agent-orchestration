@@ -1,7 +1,6 @@
-// A ledger that changes between `scope`'s first read and its reviews lock: the late decision is the
-// early one, so it defers with the tree as the other writer left it.
+// Recheck late receipts under the reviews lock without changing the other writer's ledger.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   copyFileSync,
   appendFileSync,
@@ -12,7 +11,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { after, test } from "node:test";
 
 import { stateTree } from "../../slice-router/host-shape/tree.ts";
@@ -56,6 +55,7 @@ function ledger(): { dir: string; path: string } {
   copyFileSync(`${path}.reviews.lock.sqlite`, `${path}.write.lock.sqlite`);
   return { dir, path };
 }
+const now = "2026-12-01T00:00:00Z";
 const receipt = {
   event: "implementation",
   repo: "widget",
@@ -87,8 +87,8 @@ function raced(ref: string, meanwhile: Meanwhile) {
     { map: new Map(), text: "" },
     { cwd: repo, env: mine },
     { ...receipt, ref },
-    "2026-12-01T00:00:00Z",
-    [],
+    now,
+    ["action: ok"],
     locks,
   );
   return { result, left, after: stateTree(dir), path };
@@ -123,17 +123,6 @@ const LATE: readonly (readonly [string, string, Meanwhile])[] = [
     "a-b",
     append(`${JSON.stringify({ event: "select", repo: "widget", ref: "a b" })}\n`),
   ],
-  [
-    "two receipts for the range",
-    "a b",
-    append(
-      `${JSON.stringify({
-        ...receipt,
-        ref: "a-b",
-        ref_identity: { version: 1, kind: "local", namespace: "widget", local_id: "a b" },
-      })}\n`.repeat(2),
-    ),
-  ],
   ["a ledger that no longer reads", "a b", append("{bad\n")],
   [
     "a write that defers",
@@ -164,3 +153,65 @@ void test("scope answers a late receipt for the same label as Python does", () =
   for (const run of [same, other])
     assert.equal(readFileSync(run.path, "utf8").split("\n").length, 2);
 });
+
+const scripts = resolve(import.meta.dirname, "../../../../skills/agent-orchestration/scripts");
+const pythonRace = String.raw`
+import sys
+sys.path.insert(0, sys.argv[1])
+import orch
+lock = orch._reviews_lock
+def inject(path):
+    with open(path, "ab") as ledger:
+        ledger.write(sys.stdin.buffer.read())
+    return lock(path)
+orch._reviews_lock = inject
+sys.exit(orch.main(sys.argv[2:]))
+`;
+
+for (const effort of ["high", "low"])
+  void test(`scope matches Python when two late receipts have high and ${effort} effort`, () => {
+    const row = {
+      ...receipt,
+      ref: "a-b",
+      ref_identity: { version: 1, kind: "local", namespace: "widget", local_id: "a b" },
+    };
+    const input = `${JSON.stringify(row)}\n${JSON.stringify({ ...row, effort })}\n`;
+    const run = raced("a b", append(input));
+    const { path } = ledger();
+    const py = spawnSync(
+      "python3",
+      [
+        "-c",
+        pythonRace,
+        scripts,
+        "scope",
+        "--base",
+        base,
+        "--head",
+        head,
+        "--ref",
+        "a b",
+        "--ledger",
+        path,
+        "--author-role",
+        receipt.role,
+        "--author",
+        "claude:claude-opus-5-5@high",
+        "--now",
+        now,
+      ],
+      { cwd: repo, env: { ...env, AO_ENGINE: "python" }, input, encoding: "utf8", timeout: 15000 },
+    );
+    assert.equal(py.status, effort === "high" ? 0 : 1, py.stderr);
+    assert.equal(py.stderr, "");
+    assert.deepEqual(run.result, {
+      status: "handled",
+      exitCode: py.status,
+      stdout: py.stdout,
+      stderr: py.stderr,
+    });
+    assert.deepEqual(run.after, run.left);
+    assert.deepEqual(readFileSync(path), Buffer.from(input));
+    assert.deepEqual(readFileSync(run.path), readFileSync(path));
+    assert.equal(writeGuard(["scope"]), undefined);
+  });

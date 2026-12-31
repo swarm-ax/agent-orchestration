@@ -1,16 +1,16 @@
+import { lstatSync } from "node:fs";
 import { dirname } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
 import { readBounded, textOf } from "../ops/files.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
-import { suffixesOf } from "./reader.ts";
+import { ARCHIVE, suffixesOf } from "./reader.ts";
 
 const NUMBER = pythonRegex(String.raw`^[0-9]{16}\Z`);
-const ARCHIVE = pythonRegex(String.raw`^\.archive-[0-9]{16}\Z`);
 const SEGMENT = pythonRegex(String.raw`^\.(archive|rollup)-[0-9]{16}\Z`);
 const TRAILING_NINES = pythonRegex(String.raw`9+\Z`);
-const MAX_INDEX_BYTES = 1024 * 1024;
+export const MAX_INDEX_BYTES = 1024 * 1024;
 
 /** Rollup files beside `real`: streaming readers defer when retention has compacted the ledger. */
 export const rolledUp = (real: string): boolean =>
@@ -23,15 +23,20 @@ export const hasOddArchive = (real: string): boolean =>
 function rollupThrough(path: string): string {
   const text = textOf(readBounded(path, MAX_INDEX_BYTES), MAX_INDEX_BYTES);
   if (text === undefined) return deferNow("unreadable ledger rollup index");
+  return publishedRollup(text)?.through ?? deferNow("invalid ledger rollup index");
+}
+
+export function publishedRollup(text: string): { through: string; data: unknown } | undefined {
   let index: {
     version?: number;
     through?: string;
+    data?: unknown;
     sources?: unknown;
   } | null;
   try {
     index = JSON.parse(text) as typeof index;
   } catch {
-    return deferNow("invalid ledger rollup index");
+    return undefined;
   }
   if (
     index?.version !== 1 ||
@@ -41,8 +46,8 @@ function rollupThrough(path: string): string {
     typeof index.sources !== "object" ||
     Array.isArray(index.sources)
   )
-    return deferNow("invalid ledger rollup index");
-  return index.through;
+    return undefined;
+  return { through: index.through, data: index.data };
 }
 
 /** Next name under the ledger writer lock, including the retention rollups Python counts. */
@@ -64,4 +69,16 @@ export function nextArchive(real: string): string {
         String(Number(last.charAt(firstBelowNine - 1)) + 1) +
         "0".repeat(last.length - firstBelowNine);
   return `${real}.archive-${number}`;
+}
+
+/** Validate the segment namespace even when only the second row of a batch might rotate. */
+export function checkRotationSegments(real: string): void {
+  if (isAbsent(dirname(real))) return;
+  for (const suffix of suffixesOf(real)) {
+    if (!suffix.startsWith(".archive-") && !suffix.startsWith(".rollup")) continue;
+    const info = lstatSync(real + suffix, { throwIfNoEntry: false });
+    if (info?.isFile() !== true || (suffix !== ".rollup" && !SEGMENT.test(suffix)))
+      deferNow("quota history archive needs Python");
+    if (suffix === ".rollup") rollupThrough(real + suffix);
+  }
 }

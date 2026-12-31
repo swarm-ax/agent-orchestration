@@ -38,6 +38,21 @@ class TypeScriptProcessSelectionWorkflow(unittest.TestCase):
         }
         return subprocess.run(["bash", "-e", "-c", self.check_script], env=env, capture_output=True, timeout=5)
 
+    def test_green_land_weights_are_best_effort_and_shared_by_queue_shards(self):
+        unit = self.jobs["ts-unit-and-gates"]
+        refresh = unit.split("- name: Refresh weights from green land runs", 1)[1].split("- name:", 1)[0]
+        self.assertIn("github.workflow == 'ao-land-queue'", refresh)
+        self.assertIn("continue-on-error: true", refresh)
+        self.assertIn("timeout-minutes: 1", refresh)
+        self.assertIn("--status success", refresh)
+        self.assertIn("--limit 3", refresh)
+        step_output = "AO_PROCESS_WEIGHT_OVERRIDES: ${{ steps.process-weights.outputs.weights }}"
+        self.assertIn(step_output, unit.split("- name: Select process test shards", 1)[1])
+        self.assertIn("land_process_weights: ${{ steps.process-weights.outputs.weights }}", unit)
+        job_output = "AO_PROCESS_WEIGHT_OVERRIDES: ${{ needs.ts-unit-and-gates.outputs.land_process_weights }}"
+        self.assertIn(job_output, self.jobs["ts-process-queue"])
+        self.assertNotIn("AO_PROCESS_WEIGHT_OVERRIDES:", self.jobs["ts-process"])
+
     def test_typescript_shards_and_marker_contract(self):
         jobs = self.jobs
         for index in range(1, 5):

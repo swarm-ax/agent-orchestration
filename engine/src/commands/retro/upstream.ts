@@ -1,43 +1,36 @@
 import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
 
 import {
+  deferNow,
   guarded,
   handled,
   type RetroCommandResult,
   type RetroEnv,
 } from "../../commands-retro/types.ts";
-import { holdLockDb } from "../shared/lock-db.ts";
-import type { CommandResult } from "../shared/result.ts";
+import { markLock } from "../../slice-router/wrote.ts";
+import { holdLockDb, unsafeLock } from "../shared/lock-db.ts";
 import { parseUpstream, requestOf, upstreamEnv } from "./args.ts";
-import { readLedger } from "./ledger.ts";
-import { quietSpot, type Spot } from "./quiet.ts";
-import { decide, type Request } from "./route.ts";
-
-type Vars = Readonly<Record<string, string | undefined>>;
+import { upstreamLedger } from "./quiet.ts";
+import { decide, trackingRepo } from "./route.ts";
 
 const RESTORE = "action: restore access to the retro ledger and rerun retro-check";
 const CHANGED = "action: the ledger changed during the check; rerun retro-check";
 
-const decided = (spot: Spot, request: Request, vars: Vars): CommandResult => {
-  const outcome = decide(readLedger(spot.ledger), request, vars);
-  return handled(outcome.code, outcome.lines);
-};
-
-/** Under the lock: a read error is an access problem; anything else means the ledger moved on. */
-function decidedAgain(spot: Spot, request: Request, vars: Vars): CommandResult {
+function underLock(
+  ledger: string,
+  path: string,
+  answer: () => ReturnType<typeof decide>,
+): RetroCommandResult {
+  markLock();
   try {
-    return decided(spot, request, vars);
-  } catch (error) {
-    return handled(1, [(error as NodeJS.ErrnoException).code === undefined ? CHANGED : RESTORE]);
-  }
-}
-
-function writeThenDecide(spot: Spot, request: Request, vars: Vars): CommandResult {
-  try {
-    mkdirSync(spot.dir, { recursive: true });
-    const lock = holdLockDb(spot.lock);
+    mkdirSync(dirname(ledger), { recursive: true });
+    const lock = holdLockDb(path);
     try {
-      return decidedAgain(spot, request, vars);
+      const outcome = answer();
+      return handled(outcome.code, outcome.lines);
+    } catch (error) {
+      return handled(1, [(error as NodeJS.ErrnoException).code === undefined ? CHANGED : RESTORE]);
     } finally {
       lock.release();
     }
@@ -46,19 +39,20 @@ function writeThenDecide(spot: Spot, request: Request, vars: Vars): CommandResul
   }
 }
 
-/**
- * `orch.py retro-check --upstream` in a sandbox without assets, plans, checkout policy or split
- * ledger. The oracle creates the retro lock before it reads the ledger, so the decision is made
- * once before the first write (where anything unusual defers) and again under the lock; a
- * failure after the first write is the oracle's own "restore access" refusal.
- */
-export function runUpstream(argv: readonly string[], env: RetroEnv): RetroCommandResult {
+export function runUpstream(argv: readonly string[], input: RetroEnv): RetroCommandResult {
   return guarded(() => {
     const flags = parseUpstream(argv);
-    const spot = quietSpot(upstreamEnv(flags, env));
     const request = requestOf(flags);
+    const env = upstreamEnv(flags, input);
+    const ledger = upstreamLedger(env, request.repo, trackingRepo(request.upstream));
+    const path = ledger + ".retro.lock.sqlite";
+    if (unsafeLock(path)) deferNow("Python names an unsafe lock sidecar");
+    const wall = Date.now();
     const vars = env.env ?? {};
-    decided(spot, request, vars);
-    return writeThenDecide(spot, request, vars);
+    const answer = () => decide(ledger, request, vars, wall);
+    // Only a modeled answer may create the permanent lock. Re-read after taking it, since another
+    // writer may have rotated the ledger or recorded an issue while we waited.
+    answer();
+    return underLock(ledger, path, answer);
   });
 }

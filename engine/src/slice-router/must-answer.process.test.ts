@@ -181,6 +181,13 @@ function python(
   });
 }
 
+function removeEngineFiles(names: string[], own: Run["files"], other: Run["files"]): void {
+  for (const name of names) {
+    assert.ok(name in own && !(name in other), `engine-only ${name}`);
+    delete own[name];
+  }
+}
+
 void test("the list covers every dispatcher command and every documented form", () => {
   const listed = new Set(forms.map((form) => form.args[0]));
   for (const command of [...SLICE_A_COMMANDS, ...SLICE_B_COMMANDS, ...SLICE_C_COMMANDS])
@@ -245,7 +252,7 @@ for (const form of forms) {
         };
       });
       assert.ok(result);
-      if (stage === 1) assert.deepEqual(tree(box), initial, "a stage 1 form must write nothing");
+      if (stage === 1) assert.deepEqual(tree(box), initial, "the engine must write nothing");
       if (result.status === "defer") {
         const why = result.reason.replaceAll(box, "<box>");
         assert.ok(
@@ -292,10 +299,7 @@ for (const form of forms) {
         assert.deepEqual(got, want);
         return;
       }
-      for (const name of engineFiles) {
-        assert.ok(name in actualRun.files && !(name in expectedRun.files), `engine-only ${name}`);
-        delete actualRun.files[name];
-      }
+      removeEngineFiles(engineFiles, actualRun.files, expectedRun.files);
       assert.deepEqual(actualRun, expectedRun);
     } finally {
       if (rowEnv !== undefined) setProcessEnv(env);

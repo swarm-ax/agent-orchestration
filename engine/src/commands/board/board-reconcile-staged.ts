@@ -15,7 +15,8 @@ export type ReconcileRead = {
   opts: rf.ForgeOpts;
   at: ReturnType<typeof instantOf>;
   pre: PyObject;
-  wanted: ReadonlyMap<string, ReadonlySet<number>>;
+  observation: ReturnType<typeof prepareForgeStates>;
+  lagIdsByPlan: ReconcileResult["lagIdsByPlan"];
   explicitRaw: string | undefined;
   explicitForge: string | undefined;
   flowRecs: Parameters<typeof rf.planFlow>[2];
@@ -29,16 +30,13 @@ export function prepareReconciliation(
   rank: Rank,
   statesOnly: boolean,
 ): Pick<ReconcileResult, "notes" | "flowActions" | "flowLines" | "proposal"> & {
-  states: ReturnType<typeof prepareForgeStates>["states"];
   commit: () => void;
   commitStates: () => void;
 } {
-  const { ctx, path, opts, at, pre, wanted, explicitRaw, explicitForge, flowRecs } = read;
-  const observation = prepareForgeStates(ctx, wanted, opts, at, pre);
+  const { ctx, path, opts, at, pre, observation, explicitRaw, explicitForge, flowRecs } = read;
   const commitStates = commitBoardCache(path, observation.lock, observation.merge);
   if (statesOnly)
     return {
-      states: observation.states,
       notes: [],
       flowActions: [],
       flowLines: [],
@@ -68,12 +66,12 @@ export function prepareReconciliation(
     views.map((view) => view.plan),
     at.iso,
     Buffer.from(pyDumps(mergeRefs(pre))),
+    read.lagIdsByPlan,
     read.ledger,
   );
   const willLock =
     observation.lock || issueStates.lock || signatures.seen.length > 0 || flow.entries.size > 0;
   return {
-    states: observation.states,
     notes: [
       ...[...signatures.incomplete].sort(),
       ...missingLedgerIssues(ledger.wanted, issueStates.states),

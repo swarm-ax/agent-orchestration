@@ -1,6 +1,8 @@
 import { closeSync, constants, fstatSync, openSync, readSync, statSync } from "node:fs";
 
+import { inspectProbeArgv } from "../commands/assets/probe-argv.ts";
 import { canonicalHelp } from "../commands/shared/canonical-help.ts";
+import { mayColourUsage } from "../commands/shared/help.ts";
 import {
   ASSETS_ENV,
   assetsPath,
@@ -22,6 +24,20 @@ import type { WireOptions } from "./wire.ts";
 
 export type { ReadBytes } from "../core/entry.ts";
 export { usageBeforeConfig } from "../commands/shared/usage-order.ts";
+
+/** Probe syntax and fallback decisions precede runtime policy and discovery reads. */
+export function probeArgvBeforeConfig(
+  command: string | undefined,
+  argv: readonly string[],
+  env: Env,
+): ReturnType<typeof inspectProbeArgv> | undefined {
+  if (command !== "probe" || env.AO_ENGINE === "python" || encodingProblem(argv, env) !== undefined)
+    return undefined;
+  return inspectProbeArgv(argv);
+}
+
+export const probeDiagnosticsNeedPython = (env: Env): boolean =>
+  mayColourUsage(env) && (env.NO_COLOR ?? "") === "";
 
 /** Like the standalone help texts, this consults no settings or host state. */
 export const helpWithoutPython = (argv: readonly string[]): string | undefined =>
@@ -105,11 +121,17 @@ export function optedIn(
   return { assets: loaded.assets, engine: settings.engine, released };
 }
 
-export function routeContext(assets: unknown, env: Env, options: WireOptions): RouteContext {
+export function routeContext(
+  assets: unknown,
+  env: Env,
+  options: WireOptions,
+  probeBridge?: RouteContext["probeBridge"],
+): RouteContext {
   const { defaultEngine, allowPython, lastPython, selectCapture } = options;
   return {
     assets,
     env,
+    ...(probeBridge === undefined ? {} : { probeBridge }),
     ...(defaultEngine === undefined ? {} : { defaultEngine }),
     ...(allowPython === undefined ? {} : { allowPython }),
     ...(lastPython === undefined ? {} : { lastPython }),

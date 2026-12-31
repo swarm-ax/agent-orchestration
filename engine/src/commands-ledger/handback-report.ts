@@ -4,7 +4,7 @@ import type { LogAssets } from "../commands/ledger/log-assets.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
 import type { Flags } from "./argv.ts";
 import { validationErrors } from "./handback-actions.ts";
-import { delivered, intakeExpectedRepo } from "./handback-delivery.ts";
+import { delivered, expectedRepo } from "./handback-delivery.ts";
 import { handbackIntake, pyRepr } from "./handback-intake.ts";
 import { readReport, reportStatus, reportTexts, userPath } from "./handback-text.ts";
 import { routeUnfinished } from "./handback-unfinished.ts";
@@ -34,13 +34,6 @@ export type ReportRequest = {
 
 const list = (values: readonly string[]): string =>
   `[${[...new Set(values)].map((value) => JSON.stringify(value)).join(", ")}]`;
-
-/** Refuses a `--receipt` sidecar that does not exist; a present one is recorded by Python. */
-function refuseSidecar(env: LedgerEnv, sidecar: string): LedgerCommandResult {
-  if (!isAbsent(resolve(env.cwd, userPath(env, sidecar))))
-    deferNow("receipt intake records a ledger row");
-  return handled(1, ["action: supply a readable JSON file with --receipt and rerun handback"]);
-}
 
 /** `_delivery_action` for non-logging statuses, plus the refused `--design-block`. */
 function nextAction(
@@ -90,10 +83,10 @@ function maybeIntake(
     return undefined;
   if (request.hasIntakeFlags === true) deferNow("receipt intake flags need Python");
   if (request.receipt !== "" && isAbsent(resolve(env.cwd, userPath(env, request.receipt))))
-    return refuseSidecar(env, request.receipt);
+    return handled(1, ["action: supply a readable JSON file with --receipt and rerun handback"]);
   // Python cannot print a lone surrogate, which only JSON escapes can produce.
   if (texts.some((text) => !text.isWellFormed())) deferNow("lone surrogate needs Python");
-  const expected = intakeExpectedRepo(env, request, texts[0] ?? "");
+  const expected = expectedRepo(env, request);
   return handbackIntake(env, request, raw, declared, firstLine, expected);
 }
 

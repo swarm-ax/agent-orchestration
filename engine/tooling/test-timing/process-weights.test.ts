@@ -18,6 +18,7 @@ import {
   parseWeightFragment,
 } from "./process-weights.ts";
 import {
+  computeLandWeightOverrides,
   computeRefreshedWeights,
   findAbsorbedFragments,
   parseDurationLines,
@@ -302,4 +303,51 @@ void test("parseDurationLines, computeRefreshedWeights, and findAbsorbedFragment
     "deleted-only.json",
     "observed-and-deleted.json",
   ]);
+});
+
+void test("land evidence fills missing weights and refreshes repeated drift for eligible files", () => {
+  const missing = "src/new.process.test.ts";
+  const drift = "src/slower.process.test.ts";
+  const fast = "src/faster.process.test.ts";
+  const steady = "src/steady.process.test.ts";
+  const single = "src/single.process.test.ts";
+  const deleted = "src/deleted.process.test.ts";
+  const snapshot = new Map([
+    [drift, 20],
+    [fast, 75],
+    [steady, 20],
+    [single, 8],
+    [deleted, 5],
+  ]);
+  const existingFiles = new Set([missing, drift, fast, steady, single]);
+  const logs = [
+    `process-file-duration ${missing} 13000ms
+process-file-duration ${drift} 80000ms
+process-file-duration ${drift} 80000ms
+process-file-duration ${fast} 21000ms
+process-file-duration ${steady} 24000ms
+process-file-duration ${single} 90000ms
+process-file-duration ${deleted} 10000ms`,
+    `process-file-duration ${drift} 100000ms
+process-file-duration ${fast} 19000ms
+process-file-duration ${steady} 24000ms
+process-file-duration ${deleted} 10000ms`,
+  ];
+  assert.deepEqual(computeLandWeightOverrides(logs, snapshot, existingFiles), {
+    [fast]: 20,
+    [missing]: 13,
+    [drift]: 90,
+  });
+  assert.deepEqual(computeLandWeightOverrides([], snapshot, existingFiles), {});
+});
+
+void test("invalid optional land weights fall back to the checked-in weights", (t) => {
+  const file = "src/test.process.test.ts";
+  const dir = makeTimingDir(t, { [file]: 5 });
+  for (const observed of ["", "{", '{"src/test.process.test.ts":0}', " ".repeat(65_537)]) {
+    assert.deepEqual(loadProcessWeights(dir, { observed }).weights, new Map([[file, 5]]));
+  }
+  const loaded = loadProcessWeights(dir, { observed: JSON.stringify({ [file]: 12 }) });
+  assert.deepEqual(loaded.weights, new Map([[file, 12]]));
+  assert.deepEqual(loaded.snapshot, new Map([[file, 5]]));
 });

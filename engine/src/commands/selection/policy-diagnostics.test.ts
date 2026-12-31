@@ -276,11 +276,15 @@ void test("keeps the other commands' parsers deferring what only policy answers"
     ["Review-options", '{"by_harness":{"codex":{"extra":true}}}', "unknown policy option"],
     ["Priority", '{"thresholds":{"P3":1}}', "unknown policy option"],
     ["Review-options", '{"post_cap_fix_review":true}', "strict policy options"],
-    ["Skill-version", ">=99.0.0", "typed policy field"],
   ];
   for (const [key, value, message] of cases)
     for (const read of [parseField, dispatchPolicyField])
       assert.throws(() => read(key, value, "."), { message }, `${key}: ${value}`);
+  // `dispatch-check` holds on the version itself, before it parses any field.
+  assert.throws(() => parseField("Skill-version", ">=99.0.0", "."), {
+    message: "typed policy field",
+  });
+  assert.deepEqual(dispatchPolicyField("Skill-version", ">=99.0.0", "."), { errors: [] });
   for (const read of [parseField, dispatchPolicyField])
     assert.deepEqual(read("Board", '{"state_prefixes":{}}', "."), { errors: [] });
 });

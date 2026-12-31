@@ -1,0 +1,328 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
+import test, { type TestContext } from "node:test";
+
+import { deferralReason } from "../shared/result.ts";
+import { parseLiveProbeNow } from "./probe-live-args.ts";
+import {
+  NOW,
+  credentials,
+  oracle,
+  sandbox,
+  stubReply,
+} from "./probe-sampler-claude-fixture.process.test.ts";
+import { probeClaude } from "./probe-sampler-claude.ts";
+
+// Refuse before sending with nothing written. After sending, answer once and never hand over.
+const FAILED = { ok: false, error: "unverified (usage request failed)" };
+const TOKEN = "sk-fake-token";
+
+function setup(t: TestContext, token = "fixture") {
+  const env = sandbox(t);
+  credentials(env.CLAUDE_CONFIG_DIR, { accessToken: token });
+  const cacheDir = join(env.HOME, "cache");
+  return { env, cacheDir, ctx: { cacheDir, fresh: true, cacheTtl: 300 } };
+}
+
+const deferred = (reason: string) => (err: unknown) => deferralReason(err) === reason;
+
+void test("Claude skips a runnable curl reached through a relative PATH entry", (t) => {
+  const { env, cacheDir, ctx } = setup(t);
+  const bin = join(env.HOME, "bin");
+  mkdirSync(bin);
+  const started = join(env.HOME, "started");
+  writeFileSync(join(bin, "curl"), `#!/bin/sh\necho x >> '${started}'\n`, { mode: 0o700 });
+  const PATH = relative(process.cwd(), bin);
+  assert.equal(existsSync(join(PATH, "curl")), true);
+  assert.throws(
+    () => probeClaude({}, NOW, ctx, { env: { ...env, PATH } }),
+    deferred("Claude usage transport needs Python"),
+  );
+  assert.equal(existsSync(started), false);
+  assert.equal(existsSync(cacheDir), false);
+  // Control: the same file runs once its entry is absolute.
+  assert.deepEqual(probeClaude({}, NOW, ctx, { env: { ...env, PATH: bin } }), FAILED);
+  assert.equal(readFileSync(started, "utf8"), "x\n");
+});
+
+void test("Claude skips a directory or a plain file named curl like the shell does", (t) => {
+  const { env, ctx } = setup(t);
+  const [dir, plain, bin] = [join(env.HOME, "dir"), join(env.HOME, "plain"), join(env.HOME, "bin")];
+  mkdirSync(join(dir, "curl"), { recursive: true });
+  mkdirSync(plain);
+  mkdirSync(bin);
+  writeFileSync(join(plain, "curl"), "#!/bin/sh\nexit 9\n", { mode: 0o600 });
+  writeFileSync(join(bin, "curl"), `#!/bin/sh\n${stubReply("", "401", "{}")}`, { mode: 0o700 });
+  for (const first of [dir, plain]) {
+    const got = probeClaude({}, NOW, ctx, { env: { ...env, PATH: `${first}:${bin}` } });
+    assert.deepEqual(got, { ok: false, error: "unverified (HTTP 401)" });
+  }
+});
+
+void test("Claude never hands over to Python after curl has sent the request", (t) => {
+  const { env, cacheDir, ctx } = setup(t);
+  const log = join(env.HOME, "started");
+  writeFileSync(join(env.HOME, "python3"), `#!/bin/sh\necho python >> '${log}'\n`, { mode: 0o700 });
+  for (const body of [
+    '{"five_hour":{"utilization":"abc"}}',
+    '{"five_hour":{"utilization":{}}}',
+    '{"extra_usage":{"is_enabled":true,"utilization":1,"used_credits":1,"decimal_places":true}}',
+    "[]",
+  ]) {
+    writeFileSync(log, "");
+    writeFileSync(
+      join(env.HOME, "curl"),
+      `#!/bin/sh
+echo curl >> '${log}'
+while IFS= read -r line; do :; done
+${stubReply(body, "200", '{"server":["x"]\n}')}`,
+      { mode: 0o700 },
+    );
+    const got = probeClaude({}, NOW, ctx, { env: { ...env, PATH: env.HOME } });
+    assert.deepEqual(got, FAILED, body);
+    assert.equal(readFileSync(log, "utf8"), "curl\n");
+    assert.equal(existsSync(cacheDir), false);
+  }
+});
+
+void test("Claude rejects a write-out without its closing mark", (t) => {
+  const { env, cacheDir, ctx } = setup(t);
+  for (const lines of [
+    `printf '%s429 {}' "\${7%%%*}"\n`,
+    `printf '429 {"retry-after":["9"]}%s' "\${7##*\\}}"\n`,
+    // Without the opening mark, text at its usual offset must not pass for a status.
+    `printf '%s429 {"retry-after":["9"]}%s' '${"x".repeat(40)}' "\${7##*\\}}"\n`,
+    "printf 'plain'\n",
+  ]) {
+    writeFileSync(join(env.HOME, "curl"), `#!/bin/sh\n${lines}`, { mode: 0o700 });
+    assert.deepEqual(probeClaude({}, NOW, ctx, { env: { ...env, PATH: env.HOME } }), FAILED);
+    assert.equal(existsSync(cacheDir), false);
+  }
+});
+
+void test("Claude sends only while the longest backoff still fits the UTC range", (t) => {
+  const { env, cacheDir, ctx } = setup(t);
+  const end = 253402300799000;
+  let calls = 0;
+  const request = () => {
+    calls++;
+    return { status: 429, retryAfter: "86400" };
+  };
+  assert.throws(
+    () => probeClaude({}, { ...NOW, ms: end - 86_399_000 }, ctx, { env, request }),
+    deferred("Claude usage clock outside UTC range"),
+  );
+  assert.equal(calls, 0);
+  assert.equal(existsSync(cacheDir), false);
+  const got = probeClaude({}, { ...NOW, ms: end - 86_400_000 }, ctx, { env, request });
+  assert.deepEqual(got, {
+    ok: false,
+    error: "unverified (HTTP 429, backing off until 23:59Z)",
+  });
+  assert.equal(calls, 1);
+});
+
+void test("Claude bounds Retry-After seconds and dates like Python", (t) => {
+  const { env } = setup(t);
+  const ctx = { cacheDir: "", fresh: true, cacheTtl: 300 };
+  for (const retryAfter of [
+    "9".repeat(4300),
+    "9".repeat(4301),
+    "Thu, 24 Dec 2026 22:14:00 GMT",
+    "Thu, 24 Dec 2026 22:20:00",
+    "Thu, 31 Dec 2026 00:00:00 GMT",
+  ]) {
+    const got = probeClaude({}, NOW, ctx, { env, request: () => ({ status: 429, retryAfter }) });
+    assert.equal(JSON.stringify(got), oracle(env, "claude", [{}, 429, null, retryAfter]));
+  }
+});
+
+void test("Claude discards a reading whose note reflects the token", (t) => {
+  const { env, cacheDir, ctx } = setup(t, TOKEN);
+  const spend = (currency: string) => ({
+    extra_usage: {
+      is_enabled: true,
+      utilization: 5,
+      used_credits: 100,
+      decimal_places: 2,
+      currency,
+    },
+  });
+  for (const [currency, ok] of [
+    [`x${TOKEN}x`, false],
+    ["USD", true],
+  ] as const) {
+    let calls = 0;
+    const got = probeClaude({}, NOW, ctx, {
+      env,
+      request: () => {
+        calls++;
+        return { status: 200, body: spend(currency) };
+      },
+    });
+    assert.equal(calls, 1);
+    assert.equal(got.ok, ok);
+    assert.equal(existsSync(cacheDir), ok);
+    assert.equal(JSON.stringify(got).includes(TOKEN), false);
+    if (!ok) assert.deepEqual(got, FAILED);
+  }
+});
+
+void test("Claude refuses a cache with an unknown shape or a reflected token before sending", (t) => {
+  const { env, cacheDir, ctx } = setup(t, TOKEN);
+  const good = { used_percent: 5, window: "5h", windows: [{ used_percent: 5, window: "5h" }] };
+  const at = NOW.ms / 1000;
+  let calls = 0;
+  const request = () => {
+    calls++;
+    return { status: 500 };
+  };
+  probeClaude({}, NOW, ctx, { env, request: () => ({ status: 429 }) });
+  const file = join(cacheDir, readdirSync(cacheDir)[0] ?? "");
+  for (const [entry, reason] of [
+    [{ result: good, fetched_at: at, extra: 1 }, "schema"],
+    [{ result: null, fetched_at: at }, "schema"],
+    [{ result: [], fetched_at: at }, "schema"],
+    [{ result: { ...good, windows: {} }, fetched_at: at }, "schema"],
+    [{ result: good, fetched_at: "1" }, "schema"],
+    [{ result: good }, "schema"],
+    [{ backoff_until: "1" }, "schema"],
+    [{ result: { ...good, status_note: `a ${TOKEN}` }, fetched_at: at }, "schema"],
+    [{ result: { ...good, windows: [{ window: TOKEN }] }, fetched_at: at }, "schema"],
+    [{ result: { ...good, [`k-${TOKEN}`]: 1 }, fetched_at: at }, "schema"],
+    [{ result: good, fetched_at: at }, ""],
+    [{ backoff_until: 0 }, ""],
+    [{ backoff_until: at }, ""],
+  ] as const) {
+    const before = JSON.stringify(entry);
+    writeFileSync(file, before);
+    calls = 0;
+    const probe = () => probeClaude({}, NOW, ctx, { env, request });
+    if (reason) assert.throws(probe, deferred("Claude usage cache schema needs Python"), before);
+    else assert.equal(probe().ok, false);
+    assert.equal(calls, reason ? 0 : 1, before);
+    assert.equal(readFileSync(file, "utf8"), before);
+  }
+});
+
+void test("Claude refuses an unrepresentable clock even when its cache looks fresh", (t) => {
+  const { env, cacheDir } = setup(t);
+  const ctx = { cacheDir, fresh: false, cacheTtl: 300 };
+  probeClaude({}, NOW, ctx, { env, request: () => ({ status: 429 }) });
+  const file = join(cacheDir, readdirSync(cacheDir)[0] ?? "");
+  const result = { used_percent: 5, window: "5h", windows: [{ used_percent: 5, window: "5h" }] };
+  writeFileSync(file, JSON.stringify({ result, fetched_at: 253402300799 }));
+  const at = (ms: number) => probeClaude({}, { ...NOW, ms }, ctx, { env });
+  assert.deepEqual(at(253402300799000), { ok: true, result });
+  assert.throws(() => at(253402300800000), deferred("Claude usage clock outside UTC range"));
+});
+
+void test("Claude keeps the last reading when a reply has no usable status or body", (t) => {
+  const { env, ctx } = setup(t);
+  const body = { five_hour: { utilization: 9 } };
+  const py = join(env.HOME, "py");
+  const cfg = { _cache_dir: py, _fresh: true, calls: 1 };
+  oracle(env, "claude", [cfg, 200, body, null]);
+  probeClaude({}, NOW, ctx, { env, request: () => ({ status: 200, body }) });
+  const expected = oracle(env, "claude", [cfg, 0, null, null]);
+  for (const reply of [
+    { status: 199, body },
+    { status: 600, body },
+    { status: 200.5, body },
+    { status: 200, body: undefined },
+  ])
+    assert.equal(
+      JSON.stringify(probeClaude({}, NOW, ctx, { env, request: () => reply })),
+      expected,
+    );
+});
+
+void test("Claude writes and quotes whole spend percentages as Python floats", (t) => {
+  const { env, cacheDir, ctx } = setup(t);
+  const py = join(env.HOME, "py");
+  const cap = { utilization: 5 };
+  for (const extra of [
+    { utilization: 7, daily: cap, weekly: cap },
+    { daily: cap },
+    { weekly: cap },
+  ]) {
+    const body = { extra_usage: { is_enabled: true, ...extra } };
+    for (const dir of [py, cacheDir]) rmSync(dir, { recursive: true, force: true });
+    for (const status of [200, 503]) {
+      const expected = oracle(env, "claude", [
+        { _cache_dir: py, _fresh: true, calls: 1 },
+        status,
+        body,
+        null,
+      ]);
+      const got = probeClaude({}, NOW, ctx, { env, request: () => ({ status, body }) });
+      assert.equal(JSON.stringify(got), expected);
+      const [file = ""] = readdirSync(py);
+      assert.equal(
+        readFileSync(join(cacheDir, file), "utf8"),
+        readFileSync(join(py, file), "utf8"),
+      );
+    }
+  }
+});
+
+void test("Claude stamps the cache and backoff from a microsecond clock like Python", (t) => {
+  const { env, cacheDir, ctx } = setup(t);
+  const py = join(env.HOME, "py");
+  const body = {
+    five_hour: { utilization: 9, resets_at: "2026-12-24T22:15:00.654321Z" },
+    seven_day: { utilization: 4, resets_at: "2026-W53-1" },
+  };
+  for (const micros of ["000003", "123457", "654320", "654321", "999999"]) {
+    const iso = `2026-12-25T00:15:00.${micros}+02:00`;
+    const { now } = parseLiveProbeNow(iso, { TZ: "UTC" });
+    for (const [status, retryAfter] of [
+      [200, ""],
+      [429, "90"],
+      [429, "Thu, 24 Dec 2026 22:20:00 GMT"],
+      [429, ""],
+    ] as const) {
+      for (const dir of [py, cacheDir]) rmSync(dir, { recursive: true, force: true });
+      const cfg = { _cache_dir: py, _fresh: true, calls: 1 };
+      const expected = oracle(env, "claude", [cfg, status, body, retryAfter], iso);
+      const got = probeClaude({}, now, ctx, {
+        env,
+        request: () => ({ status, body, retryAfter }),
+      });
+      assert.equal(JSON.stringify(got), expected, micros);
+      const [file = ""] = readdirSync(py);
+      assert.equal(
+        readFileSync(join(cacheDir, file), "utf8"),
+        readFileSync(join(py, file), "utf8"),
+      );
+    }
+  }
+});
+
+void test("Claude stops reusing a cached window at its exact reset instant", (t) => {
+  const { env, cacheDir } = setup(t);
+  const ctx = { cacheDir, fresh: false, cacheTtl: 300 };
+  probeClaude({}, NOW, ctx, { env, request: () => ({ status: 429 }) });
+  const file = join(cacheDir, readdirSync(cacheDir)[0] ?? "");
+  for (const [resets_at, calls] of [
+    ["2026-12-24T22:15:00.000001Z", 0],
+    ["2026-12-24T22:15:00Z", 1],
+  ] as const) {
+    const window = { used_percent: 5, window: "5h", resets_at };
+    const cached = JSON.stringify({
+      result: { ...window, windows: [window] },
+      fetched_at: NOW.ms / 1000,
+    });
+    writeFileSync(file, cached);
+    const cfg = { _cache_dir: cacheDir, calls };
+    const expected = oracle(env, "claude", [cfg, 503, null, null]);
+    let sent = 0;
+    const request = () => {
+      sent++;
+      return { status: 503 };
+    };
+    assert.equal(JSON.stringify(probeClaude({}, NOW, ctx, { env, request })), expected);
+    assert.equal(sent, calls);
+  }
+});

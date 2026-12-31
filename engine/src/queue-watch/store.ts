@@ -12,14 +12,15 @@ import {
   readFileSync,
   unlinkSync,
 } from "node:fs";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { codeOf, replaceFile, syncDir } from "../installer/files.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { sqliteCode } from "../projection/sqlite.ts";
+import { isActionableHold, isHoldTime, type NoticeDecision, type NoticeHold } from "./hold.ts";
 
-export type Env = Readonly<Record<string, string | undefined>>;
+export { stateDir, type Env } from "./state-dir.ts";
 export type Registration = {
   repo: string;
   pr: number;
@@ -46,8 +47,9 @@ export type Notice = {
   url: string;
   inspect: string;
   detectedAt: string;
+  held?: NoticeHold;
 };
-type PullRecord = {
+export type PullRecord = {
   watch: Watch | null;
   pending: Notice[];
   delivered: { notice: Notice; deliveredAt: string }[];
@@ -62,21 +64,18 @@ export const REPO_SLUG = pythonRegex(String.raw`^[A-Za-z0-9_.-]{1,39}/[A-Za-z0-9
 const STAGED = pythonRegex(String.raw`^orch\.tmp\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z`);
 export const SHA = pythonRegex(String.raw`^(?:[0-9a-f]{40}|[0-9a-f]{64})\Z`);
 
-export function stateDir(env: Env): string | undefined {
-  const xdg = env["XDG_STATE_HOME"] ?? "";
-  const home = env["HOME"] ?? "";
-  const state = isAbsolute(xdg) ? xdg : isAbsolute(home) ? join(home, ".local", "state") : "";
-  return state === "" ? undefined : join(state, "agent-orchestration", "queue-watch");
-}
-
 /** A kernel lock that ends with its holder, so a crash leaves nothing to recover. */
-export function tryLock(path: string, waitMs: number): (() => void) | undefined {
+export function tryLock(
+  path: string,
+  waitMs: number,
+  mode: "IMMEDIATE" | "EXCLUSIVE" = "IMMEDIATE",
+): (() => void) | undefined {
   let db: DatabaseSync | undefined;
   try {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     db = new DatabaseSync(path);
     db.exec(`PRAGMA busy_timeout=${waitMs}`);
-    db.exec("BEGIN IMMEDIATE");
+    db.exec(`BEGIN ${mode}`);
   } catch (error) {
     db?.close();
     if (sqliteCode(error) === 5) return undefined;
@@ -89,9 +88,11 @@ export function tryLock(path: string, waitMs: number): (() => void) | undefined 
 }
 
 /** Serializes every change between the service and the commands. */
-function exclusively<T>(dir: string, step: () => T): T {
-  const release = tryLock(join(dir, "state.lock"), 5_000);
-  if (release === undefined) throw new Error(`${dir} is busy; action: rerun`);
+export class StateBusy extends Error {}
+
+export function exclusively<T>(dir: string, step: () => T, waitMs = 5_000): T {
+  const release = tryLock(join(dir, "state.lock"), waitMs);
+  if (release === undefined) throw new StateBusy(`${dir} is busy; action: rerun`);
   try {
     return step();
   } finally {
@@ -104,7 +105,7 @@ const folderOf = (dir: string): string => join(dir, "watches");
 const fileName = (repo: string, pr: number): string =>
   `${repo.toLowerCase().replace("/", "~")}~${pr}.json`;
 
-function recordPath(dir: string, repo: string, pr: number): string {
+export function recordPath(dir: string, repo: string, pr: number): string {
   if (!REPO_SLUG.test(repo) || !Number.isSafeInteger(pr) || pr < 1)
     throw new Error("not a valid pull request; action: pass a number and <owner/name>");
   return join(folderOf(dir), fileName(repo, pr));
@@ -132,8 +133,21 @@ const isAbout = (name: string, value: Watch | Notice): boolean =>
   value.thread.trim() !== "";
 const isWatch = (name: string, watch: Watch): boolean =>
   isAbout(name, watch) && Array.isArray(watch.labels) && isText(...watch.labels);
+const validHold = (held: unknown): boolean =>
+  held === undefined ||
+  (typeof held === "object" &&
+    held !== null &&
+    "reason" in held &&
+    isActionableHold(held.reason) &&
+    "since" in held &&
+    typeof held.since === "number" &&
+    isHoldTime(held.since) &&
+    Object.keys(held).length === 2);
 const isNotice = (name: string, notice: Notice): boolean =>
-  isAbout(name, notice) && isText(notice.outcome, notice.url) && isTime(notice.detectedAt);
+  isAbout(name, notice) &&
+  isText(notice.outcome, notice.url) &&
+  isTime(notice.detectedAt) &&
+  validHold(notice.held);
 
 const textOf = (record: PullRecord): string => `${JSON.stringify(record)}\n`;
 
@@ -162,7 +176,7 @@ function parseRecord(name: string, bytes: Buffer): PullRecord | undefined {
 }
 
 /** `undefined` only when there is no file: whatever else cannot be read is never taken as empty. */
-function readRecord(path: string): PullRecord | undefined {
+export function readRecord(path: string): PullRecord | undefined {
   let bytes: Buffer | undefined;
   try {
     // Without waiting for the writer of a pipe.
@@ -181,6 +195,11 @@ function readRecord(path: string): PullRecord | undefined {
   const record = parseRecord(basename(path), bytes);
   if (record === undefined) throw unusable(path, "not a queue-watch record");
   return record;
+}
+
+/** Reads the current identity after a compare-and-swap, without scanning other files. */
+export function readWatch(dir: string, { repo, pr }: Watch): Watch | null {
+  return readRecord(recordPath(dir, repo, pr))?.watch ?? null;
 }
 
 function readNames(dir: string): string[] {
@@ -211,7 +230,7 @@ const isKept = (deliveredAt: string, now: number): boolean =>
   now - Date.parse(deliveredAt) <= KEEP_MS;
 
 /** The only write: the whole record at once, or the removal of one with nothing left in it. */
-function save(path: string, record: PullRecord, now: number): void {
+export function save(path: string, record: PullRecord, now: number): void {
   record.delivered = record.delivered.filter((entry) => isKept(entry.deliveredAt, now));
   const folder = dirname(path);
   try {
@@ -249,7 +268,7 @@ const isAsRead = (held: Watch | null, read: Watch): held is Watch =>
   held !== null && held.id === read.id && held.head === read.head;
 
 /** Puts `watch` in place. Its thread needs no notice about an earlier head any more. */
-function place(record: PullRecord, watch: Watch): void {
+export function place(record: PullRecord, watch: Watch): void {
   record.watch = watch;
   record.pending = record.pending.filter(
     ({ thread, head }) =>
@@ -257,14 +276,19 @@ function place(record: PullRecord, watch: Watch): void {
   );
 }
 
-/** Registers a pull request, instead of any earlier watch of it. */
-export function addWatch(dir: string, wanted: Registration, now: number): Watch {
+export function newWatch(dir: string, wanted: Registration): Watch {
   const { pr, head, thread, labels, inspect } = wanted;
   const repo = wanted.repo.toLowerCase();
   const watch: Watch = { id: randomUUID(), repo, pr, head, thread, labels, inspect };
   if (!isWatch(basename(recordPath(dir, repo, pr)), watch))
     throw new Error("not a valid watch; action: pass a full commit SHA and a thread");
-  change(dir, repo, pr, now, (record) => {
+  return watch;
+}
+
+/** Registers a pull request, instead of any earlier watch of it. */
+export function addWatch(dir: string, wanted: Registration, now: number): Watch {
+  const watch = newWatch(dir, wanted);
+  change(dir, watch.repo, watch.pr, now, (record) => {
     place(record, watch);
     return true;
   });
@@ -313,12 +337,51 @@ export function endWatch(
   });
 }
 
+/**
+ * Delivery evaluation records an actionable hold, or clears its prior observation.
+ * The pending identity and observation must still match what the evaluator read.
+ * @public
+ */
+export function setNoticeHold(
+  dir: string,
+  notice: Notice,
+  decision: NoticeDecision,
+  now: number,
+): boolean {
+  const reason =
+    decision.action === "hold" && isActionableHold(decision.reason) ? decision.reason : undefined;
+  return change(dir, notice.repo, notice.pr, now, (record) => {
+    const pending = record.pending.find(({ id }) => id === notice.id);
+    if (pending === undefined) return false;
+    const prior = pending.held;
+    if (prior?.reason !== notice.held?.reason || prior?.since !== notice.held?.since) return false;
+    if (reason === prior?.reason) return false;
+    if (reason === undefined) delete pending.held;
+    else {
+      const since = prior?.since ?? now;
+      if (!isHoldTime(since)) throw new Error("invalid hold time; action: check the host clock");
+      pending.held = { reason, since };
+    }
+    return true;
+  });
+}
+
+/** Drops only the observed pending notice, without recording a delivery. */
+export const dropNotice = (dir: string, notice: Notice, now: number): boolean =>
+  change(dir, notice.repo, notice.pr, now, (record) => {
+    const pending = record.pending.filter(({ id }) => id !== notice.id);
+    if (pending.length === record.pending.length) return false;
+    record.pending = pending;
+    return true;
+  });
+
 /** To call after the delivery: a crash in between repeats the notice. `false` when it is gone. */
 export const markDelivered = (dir: string, notice: Notice, now: number): boolean =>
   change(dir, notice.repo, notice.pr, now, (record) => {
     const sent = record.pending.find(({ id }) => id === notice.id);
     if (sent === undefined) return false;
     record.pending = record.pending.filter(({ id }) => id !== notice.id);
+    delete sent.held;
     record.delivered.push({ notice: sent, deliveredAt: new Date(now).toISOString() });
     return true;
   });

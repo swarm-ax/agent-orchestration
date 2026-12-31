@@ -6,7 +6,7 @@ import {
   pristine,
 } from "./expected-refusal.ts";
 import { normalizeObserved, observedFile, requireBinding } from "./observed.ts";
-import { pausedHold } from "./pause-hold.ts";
+import { entryHold } from "./pause-hold.ts";
 import { isAscii, isPrintable, pyStrip } from "./pycompat.ts";
 import {
   openDispatchJournal,
@@ -27,6 +27,7 @@ import {
   guarded,
   handled,
   type readArgs,
+  requireNoLocalPlan,
 } from "./result.ts";
 import { namedRepository, plainRefusal } from "./verdict-claim.ts";
 import {
@@ -53,14 +54,10 @@ function earlyArgDefers(args: ReturnType<typeof readArgs>, ref: string): void {
   }
 }
 
-/** Python's identity admission can hold a pull request receipt for a local plan that reviewed the
- * same range. Such a plan needs an `implementation` and a `review-round` row; which rows form one
- * is not modelled. A shorthand receipt has its own check in `shorthandScope`. */
-function requireNoLocalPlan(found: ReturnType<typeof readReceipt>): void {
-  if (typeof found === "string" || found.row.exact_shorthand === true) return;
-  const { entries } = found.view;
-  const has = (event: string): boolean => entries.some(({ row }) => row.event === event);
-  if (has("implementation") && has("review-round")) deferNow("local plan");
+/** A shorthand receipt has its own check in `shorthandScope`. */
+function requireNoReceiptPlan(found: ReturnType<typeof readReceipt>): void {
+  if (typeof found !== "string" && found.row.exact_shorthand !== true)
+    requireNoLocalPlan(found.view.entries);
 }
 
 /** Python refuses an incompatible receipt range before decoding the observation. */
@@ -109,11 +106,11 @@ function selectionRefusal(
     let assets: ReturnType<typeof receiptAssets>;
     try {
       const journal = openDispatchJournal(prepared, checkout, observedFile(rawObs, checkout));
-      assets = receiptAssets(checkout, prepared.assetsPath);
+      assets = receiptAssets(checkout, prepared.assetsPath, flagValue(args, "--harness"));
       if (!checkRangeFirst)
         file = normalizeObserved(attemptArgs, checkout, assets, prepared.assetsPath, use);
       found = readReceipt(input, prepared, assets, journal, checkout, false, hooks);
-      requireNoLocalPlan(found);
+      requireNoReceiptPlan(found);
       if (checkRangeFirst) {
         const refusal = receiptRangeRefusal(attemptArgs, found, checkout);
         if (refusal !== undefined) return refusal;
@@ -218,10 +215,11 @@ function expectedCheck(
     const rung = plainExpected(args, ref, expected);
     const recorded = rung === undefined ? undefined : expectedObservation(args, ref, rung, env);
     if (recorded !== undefined) return recorded;
-    // A final review binds the turn of its observation.
+    // Python supplies the retry command for a final review without any turn evidence.
     if (
       args.flags.has("--final-review") &&
-      (args.flags.has("--worker-run") || !args.flags.has("--observed"))
+      !args.flags.has("--worker-run") &&
+      !args.flags.has("--observed")
     )
       deferNow("an observation records a gate");
     return directCheck(args, env, hooks);
@@ -249,8 +247,7 @@ export function runDispatchCheck(
   const { args } = parsed;
   const result = guarded(() => {
     const env = withDispatchOptions(args, defaultEnv);
-    // Python checks the pause before it reads the receipt or the observation.
-    const held = pausedHold(args, env);
+    const held = entryHold(args, env);
     if (held !== undefined) return held;
     if (args.flags.has("--selection"))
       return withArchiveMemo(() => selectionRefusal(args, env, hooks));

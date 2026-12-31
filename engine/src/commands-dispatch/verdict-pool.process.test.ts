@@ -101,15 +101,19 @@ const cases: Case[] = [
     },
     { "--model": "claude-fable-5-2" },
   ),
-  unconfigured("unconfigured pool with avoided model defers", "custom-pool", {
-    files: {
-      "assets.yaml": assets.replace("never", "never\n  models:\n    avoid: [claude-opus-5-5]"),
-    },
-    defers: true,
-    refused: true,
-  }),
   unconfigured(
-    "unconfigured pool with ungranted emergency model defers",
+    "unconfigured pool with avoided model holds",
+    "custom-pool",
+    {
+      files: {
+        "assets.yaml": assets.replace("never", "never\n  models:\n    avoid: [claude-opus-5-5]"),
+      },
+      oracleExitCode: 3,
+    },
+    { "--assets": "../home/assets.yaml" },
+  ),
+  unconfigured(
+    "unconfigured pool with ungranted emergency model holds",
     "custom-pool",
     {
       ledger: lines(
@@ -120,134 +124,77 @@ const cases: Case[] = [
           score_breakdown: { "custom-pool:claude-fable-5-2@high": { capability: 2.0 } },
         }),
       ),
-      defers: true,
-      refused: true,
+      oracleExitCode: 3,
     },
     { "--model": "claude-fable-5-2" },
   ),
   unconfigured(
-    "unconfigured pool with mismatched casing defers",
+    "unconfigured pool with mismatched casing holds",
     "custom-pool",
-    { defers: true, refused: true },
+    { oracleExitCode: 3 },
     { "--provider": "Custom-Pool" },
   ),
   {
-    name: "configured pool with pay_per_use matched case-insensitively defers",
+    name: "configured pool with pay_per_use matched case-insensitively holds",
     args: flags({ "--provider": "claude" }),
     files: {
       "assets.yaml": assets.replace("id: claude", "id: Claude") + "    pay_per_use: true\n",
     },
-    defers: true,
-    refused: true,
+    oracleExitCode: 3,
   },
-  {
-    name: "harness overlay defers",
-    files: { "assets.yaml": assets + "harnesses:\n  t3: {}\n" },
-    defers: true,
-  },
+  unconfigured("alias of a metered pool holds", "route_one", {
+    files: aliased("[route_one]", "\n    pay_per_use: true"),
+    oracleExitCode: 3,
+  }),
+  unconfigured(
+    "unconfigured pool with a different observed provider holds",
+    "custom-pool",
+    { oracleExitCode: 3 },
+    { "--provider": "other-pool" },
+  ),
+  { name: "harness overlay", files: { "assets.yaml": assets + "harnesses:\n  t3: {}\n" } },
+  unconfigured(
+    "wrong harness scope",
+    "route_one",
+    { files: aliased("{t3: [route_one]}") },
+    { "--harness": "codex" },
+  ),
+  unconfigured(
+    "unknown harness scope",
+    "route_one",
+    { files: aliased("{t3: [route_one]}") },
+    { "--harness": "unknown" },
+  ),
+  unconfigured("duplicate alias", "route_one", {
+    files: aliased("{t3: [route_one, route_one]}"),
+  }),
+  unconfigured("alias collides with pool", "route_one", { files: aliased("{t3: [claude]}") }),
+  unconfigured("alias shared by two pools", "route_one", {
+    files: {
+      "assets.yaml": (aliased("[x]")["assets.yaml"] ?? "").replace(
+        "providers:\n",
+        "providers:\n  - id: other\n    aliases: [x]\n",
+      ),
+    },
+  }),
 ];
 
 await runCases(cases);
 
 const pinned: [Case, string][] = [
   [
-    unconfigured("alias of a metered pool", "route_one", {
-      files: aliased("[route_one]", "\n    pay_per_use: true"),
-    }),
-    "metered pool",
-  ],
-  [
     unconfigured("malformed harness-scoped alias", "route_one", {
       files: aliased("{t3: 5}"),
     }),
-    "provider aliases",
-  ],
-  [
-    unconfigured(
-      "wrong harness scope",
-      "route_one",
-      { files: aliased("{t3: [route_one]}") },
-      { "--harness": "codex" },
-    ),
-    "provider aliases",
-  ],
-  [
-    unconfigured(
-      "unknown harness scope",
-      "route_one",
-      { files: aliased("{t3: [route_one]}") },
-      { "--harness": "unknown" },
-    ),
-    "provider aliases",
-  ],
-  [
-    unconfigured("duplicate alias", "route_one", {
-      files: aliased("{t3: [route_one, route_one]}"),
-    }),
-    "provider aliases",
+    "invalid provider aliases",
   ],
   [
     unconfigured("non-ASCII alias", "route_one", { files: aliased("{t3: [é]}") }),
-    "provider aliases",
+    "invalid provider aliases",
   ],
   [
-    unconfigured("alias collides with pool", "route_one", { files: aliased("{t3: [claude]}") }),
-    "provider aliases",
-  ],
-  [unconfigured("malformed aliases", "route_one", { files: aliased("5") }), "provider aliases"],
-  [
-    unconfigured("alias shared by two pools", "route_one", {
-      files: {
-        "assets.yaml": (aliased("[x]")["assets.yaml"] ?? "").replace(
-          "providers:\n",
-          "providers:\n  - id: other\n    aliases: [x]\n",
-        ),
-      },
-    }),
-    "provider aliases",
-  ],
-  [
-    unconfigured("unconfigured pool with avoided model", "custom-pool", {
-      files: {
-        "assets.yaml": assets.replace("never", "never\n  models:\n    avoid: [claude-opus-5-5]"),
-      },
-    }),
-    "avoided model",
-  ],
-  [
-    unconfigured(
-      "unconfigured pool with mismatched casing",
-      "custom-pool",
-      {},
-      { "--provider": "Custom-Pool" },
-    ),
-    "provider or effort differs or needs approval",
-  ],
-  [
-    unconfigured(
-      "unconfigured pool with different observed provider",
-      "custom-pool",
-      {},
-      { "--provider": "other-pool" },
-    ),
-    "provider or effort differs or needs approval",
-  ],
-  [
-    {
-      name: "configured pool with pay_per_use matched case-insensitively",
-      args: flags({ "--provider": "claude" }),
-      files: {
-        "assets.yaml": assets.replace("id: claude", "id: Claude") + "    pay_per_use: true\n",
-      },
-    },
-    "metered pool",
-  ],
-  [
-    {
-      name: "harness overlay",
-      files: { "assets.yaml": assets + "harnesses:\n  t3: {}\n" },
-    },
-    "harness overlays",
+    unconfigured("malformed aliases", "route_one", { files: aliased("5") }),
+    "invalid provider aliases",
   ],
 ];
 

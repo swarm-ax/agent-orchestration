@@ -95,11 +95,13 @@ function t3(raw: PyObject, assets: YamlMap, catalog: Catalog): PyObject {
   const nested = mapOf(raw.get("modelSelection"));
   const selection = nested.size > 0 ? nested : raw;
   const instance = either(selection.get("providerInstanceId"), selection.get("instanceId"));
-  const provider = either(instance, raw.get("provider"));
+  let provider = either(instance, raw.get("provider"));
   let named: Pool | undefined;
   if (typeof provider === "string") {
     if (!isAscii(provider)) deferNow("observed settings need Python: value text");
+    // Python strips the T3 provider before it compares it; every other value it reads as written.
     const id = pyStrip(provider);
+    provider = id;
     const [canonical, pool] = canonicalPool(assets, id, "t3");
     named = { id, canonical, pool };
   }

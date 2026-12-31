@@ -136,7 +136,7 @@ export function admit(
 
 export function cascadeDescendants(
   failed: readonly number[],
-  pulls: readonly PullSnapshot[],
+  pulls: readonly (Link & Pick<PullSnapshot, "number">)[],
   defaultBranch: string = DEFAULT_CONFIG.defaultBranch,
 ): Descendant[] {
   const sorted = pulls.toSorted((a, b) => a.number - b.number);
