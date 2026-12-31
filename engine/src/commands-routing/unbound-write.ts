@@ -5,24 +5,17 @@ import {
   ledgerPath,
   requireSafeWriteLock,
 } from "../commands/ledger/store.ts";
-import { reviewEntries } from "../commands/review/ledger-read.ts";
 import { reviewRotation } from "../commands/review/review-storage.ts";
 import type { SelectHost } from "./select-host.ts";
 import { RESTORE_LEDGER } from "./select-lock-preflight.ts";
 import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
 import { receiptHost } from "./unbound-host.ts";
+import { lockedRecheck } from "./unbound-layout.ts";
 
-const events = ["select", "select-receipt", "dispatch-check"];
 const duplicate = "pass a fresh --run-id (or --run-id auto); this ID already exists in the ledger";
 
-function fresh(path: string, run: string): boolean {
-  let used = false;
-  for (const [, row] of reviewEntries(path, { strict: true, events, lastKeyWins: true }))
-    if (row.get("run_id") === run) used = true;
-  return !used;
-}
-
-// Python ranks before the writer lock. Refresh identity only after deduplication.
+// Python ranks before the writer lock. The host identity is created after every check that can
+// hand off, because a call that wrote anything can no longer defer.
 export function writeUnbound(
   host: SelectHost,
   env: RoutingEnv,
@@ -33,28 +26,41 @@ export function writeUnbound(
 ): RoutingResult {
   const path = ledgerPath(host.ledger);
   if (path !== host.ledger) deferNow("redirected receipt ledger");
-  const source = host.journal.readFile(host.ledger + ".gates.json");
-  if (source.kind !== "absent") deferNow("pending unbound gate");
+  const gates = host.ledger + ".gates.json";
+  if (host.journal.readFile(gates).kind !== "absent") deferNow("pending unbound gate");
   const rotation = reviewRotation({ map: host.assets, text: "" }, env.env);
   appendPreflight(path, rotation);
   requireSafeWriteLock({ real: path });
   const receipt = receiptHost(env.env, row);
   if (!host.journal.verify()) deferNow("receipt inputs changed");
+  const recheck = lockedRecheck(path, gates, run);
   try {
-    receipt.initialize();
     env.selectHooks?.beforeLock?.(0);
     const written = appendLocked(
       path,
       true,
-      () => (fresh(path, run) ? receipt.line() : undefined),
+      () => {
+        if (recheck.fresh()) return receipt.line;
+        receipt.host();
+        return undefined;
+      },
       undefined,
       rotation,
+      recheck.orphaned,
     );
-    if (!written) return handled(1, [action(duplicate)]);
+    // Python retries a used ID, and its next layout check refuses the orphaned stream first.
+    if (!written)
+      return handled(
+        1,
+        [action(recheck.orphaned() ? RESTORE_LEDGER : duplicate)],
+        receipt.warning(),
+      );
     lines.splice(lines.length - 1, 0, ...passed());
     return handled(0, lines, receipt.warning());
-  } catch {
-    return handled(1, [action(RESTORE_LEDGER)]);
+  } catch (error) {
+    recheck.surface(error);
+    receipt.host();
+    return handled(1, [action(RESTORE_LEDGER)], receipt.warning());
   }
 }
 export { unboundGate } from "./unbound-gate.ts";

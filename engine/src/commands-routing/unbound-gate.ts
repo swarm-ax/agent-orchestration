@@ -6,6 +6,7 @@ import {
   parseGateStamp,
   recordGate,
 } from "./defer-gate-ports.ts";
+import { assetsOf } from "./quota-hold-inputs.ts";
 import type { SelectHost } from "./select-host.ts";
 import type { RoutingEnv } from "./types.ts";
 
@@ -27,7 +28,7 @@ export function unboundGate(
     ["ui", false],
     ["fail_on_low", false],
   ]);
-  const inputDigest = requestDigest(request, host.assets, host.catalog, true);
+  const inputDigest = requestDigest(request, assetsOf(host, env).map, host.catalog, true);
   const now = parseGateStamp(stamp);
   return () => {
     const notes: string[] = [];

@@ -16,7 +16,8 @@ export type HoldInputs = {
   inputDigest: string;
 };
 
-function assetsOf(host: SelectHost, env: RoutingEnv): HoldInputs["assets"] {
+/** The assets as written: a gate digest never sees the aliases of the current harness. */
+export function assetsOf(host: SelectHost, env: RoutingEnv): HoldInputs["assets"] {
   const path = resolve(env.cwd, env.assetsPath);
   const file = host.journal.readFile(path);
   if (file.kind !== "file") return conflictDefer("the host changed meanwhile");

@@ -331,8 +331,8 @@ function rotate(real: string, fd: number, durable: boolean): number {
 
 /** The ledger, opened under the lock. While it holds no row its directory entry may not be durable
  *  (just created, or left empty by a writer that never synced): sync it before the lock is released. */
-function openLedger(real: string, durable: boolean, rotateAt: number): number {
-  requireSingle(real);
+function openLedger(real: string, durable: boolean, rotateAt: number, admitted = false): number {
+  if (!admitted) requireSingle(real);
   let fd = openPlain(real);
   try {
     if (rotateAt > 0 && fstatSync(fd).size >= rotateAt) fd = rotate(real, fd, durable);
@@ -403,7 +403,8 @@ function syncAndRelease(fd: number, durable: boolean): void {
 
 /**
  * Like `appendLine`, except `decide` runs under the writers' lock before opening the ledger and
- * returns the row to append or `undefined` to skip without modifying the ledger.
+ * returns the row to append or `undefined` to skip without modifying the ledger. `admitted` is asked
+ * after `decide`: true when it already accepted a split layout for this row.
  */
 export function appendLocked(
   real: string,
@@ -411,6 +412,7 @@ export function appendLocked(
   decide: () => string | (() => string) | undefined,
   guard: (() => void) | undefined,
   rotateAt: number,
+  admitted?: () => boolean,
 ): boolean {
   if (isAbsent(dirname(real))) {
     guard?.();
@@ -420,7 +422,7 @@ export function appendLocked(
     guard?.();
     const lineOf = decide();
     if (lineOf === undefined) return undefined;
-    const opened = openLedger(real, durable, rotateAt);
+    const opened = openLedger(real, durable, rotateAt, admitted?.());
     try {
       writeRow(opened, resolveLine(lineOf), real);
       return opened;
