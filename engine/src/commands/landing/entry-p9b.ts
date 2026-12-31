@@ -161,14 +161,19 @@ export function landCheckNamespace(
   }
 }
 
+/** Whether the argv already names the command, alone or behind a leading `--harness`. */
+function startsAtCommand(a0: string): boolean {
+  const name = a0.split("=", 1)[0] ?? "";
+  return a0 === "land-check" || (name.length >= 4 && "--harness".startsWith(name));
+}
+
 export function landCheckCmd(
   argv: readonly string[],
   opts: LandCheckCmdOptions,
   observation?: { meter?: f.LockMeter | undefined; timedOut: boolean },
 ): Exclude<ReturnType<typeof parseLandCheck>, { status: "ok" }> {
   const a0 = argv[0] ?? "";
-  const name = a0.split("=", 1)[0] ?? "";
-  const lead = a0 === "land-check" || (name.length >= 4 && "--harness".startsWith(name));
+  const lead = startsAtCommand(a0);
   const help = helpText("land-check", a0 === "land-check" ? argv.slice(1) : argv, opts.env);
   if (help !== undefined) return { status: "handled", exitCode: 0, stdout: help, stderr: "" };
   // A plain answer would skip the key's receipt, and `--status` answers before any input is read.
