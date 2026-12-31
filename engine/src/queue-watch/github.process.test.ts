@@ -199,6 +199,7 @@ void test("a pause in the headers counts on any answer, also on one that is not 
     [`HTTP/2.0 200 OK\n${spent.join("\r\n")}\r\n`, 0, 10],
     ["HTTP/2.0 429 Too Many Requests\nRetry-After: 9000", 1, 1],
     ["HTTP/2.0 429 Too Ma", 1, undefined],
+    ["HTTP/2.0 abc\nRetry-After: 300\r\n\r\n{}", 1, 5],
   ];
   for (const [text, exit, minutes] of cases) {
     const { pauseMs } = await ghTransport(fakeGh(t, text, exit).env).get("/x", "");
@@ -340,6 +341,19 @@ void test("a stop signals nobody once gh has exited", async (t) => {
   kill.mock.restore();
   process.kill(child, "SIGKILL");
   assert.deepEqual([reply.status, reply.body, reply.error], [0, "", "stopping"]);
+});
+
+void test("gh writes its headers plain, whatever the environment asks for", async (t) => {
+  // As gh does with either variable, also into a pipe.
+  const color = `if [ -n "$CLICOLOR_FORCE$GH_FORCE_TTY" ]; then
+    printf 'HTTP/2.0 200 OK\\n\\033[1;34mEtag\\033[m: "9"\\r\\n\\033[1;34mRetry-After\\033[m: 300\\r\\n\\r\\n[]'
+    exit 0
+  fi`;
+  const gh = fakeGh(t, http("200 OK", ['Etag: "9"', "Retry-After: 300"], "[]"), 0, color);
+  for (const name of ["CLICOLOR_FORCE", "GH_FORCE_TTY"]) {
+    const reply = await ghTransport({ ...gh.env, [name]: "1" }).get("/x", "");
+    assert.deepEqual([reply.status, reply.etag, reply.pauseMs], [200, '"9"', 300_000], name);
+  }
 });
 
 void test("no inherited token reaches gh or an error, and none stays in this process", async (t) => {
