@@ -345,4 +345,26 @@ for (const heading of ['"providers":', "providers :"]) {
     );
     defers(t, files);
   });
+
+  for (const own of ["[]", "null"]) {
+    void test(`P5: ${heading} ${own} defers before sampling a fallback provider`, (t) => {
+      const dir = sandbox(t, assets(`version: 1\n${heading} ${own}\n`));
+      const before = [layout(dir), tree(dir)];
+      let calls = 0;
+      const result = runLiveProbeCommand(argsFor(dir, ["--provider", "claude"]), {
+        env: envFor(dir, "t3"),
+        samplers: {
+          claude: (_cfg, _now, { cacheDir }) => {
+            calls++;
+            mkdirSync(cacheDir);
+            writeFileSync(join(cacheDir, "sample.json"), "{}\n");
+            return { ok: true, result: { used_percent: 42, window: "5h" } };
+          },
+        },
+      });
+      assert.equal(calls, 0);
+      assert.deepEqual([layout(dir), tree(dir)], before);
+      assert.deepEqual(result, { status: "defer", reason: "providers layout error" });
+    });
+  }
 }

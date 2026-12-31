@@ -51,13 +51,8 @@ export function admitProbe(text: string, harness: string | undefined): ProbeView
     },
     { allowHarnesses: true, probe: true },
   );
-  const providers = a.get("providers");
   // ensure_assets appends an empty section if the literal header is missing.
-  if (
-    Array.isArray(providers) &&
-    providers.length > 0 &&
-    !splitLines(text).some((line) => line.startsWith("providers:"))
-  )
+  if (a.has("providers") && !splitLines(text).some((line) => line.startsWith("providers:")))
     deferNow("providers layout error");
   return { a, providerIds };
 }
