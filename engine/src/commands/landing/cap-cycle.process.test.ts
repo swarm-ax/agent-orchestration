@@ -327,3 +327,28 @@ void test("missing spending commits hold with target recovery", (t) => {
   const base = "f".repeat(40);
   fx.parity([...fx.rounds(1, { base }), fx.cap(original)], 3, "missing reviewed commits for");
 });
+
+for (const receipt of [false, true])
+  void test("manual merge at the cap with second-parent receipt " + String(receipt), (t) => {
+    const fx = capFixture(t, options);
+    const rows = [...fx.rounds(1), fx.cap(bound), { ...fx.first, ...verdict }];
+    fx.git("checkout", "-q", "--detach", fx.base);
+    const base = fx.commit("upstream");
+    fx.git("checkout", "-q", "feat");
+    fx.commit("removed");
+    fx.git("merge", "--no-commit", base);
+    fx.git("rm", "-q", "removed");
+    fx.git("commit", "-qm", "manual merge");
+    const head = fx.git("rev-parse", "HEAD");
+    if (receipt)
+      rows.push({
+        event: "implementation",
+        ref: fx.first.ref,
+        repo: "demo",
+        role: "implementer",
+        model: "alpha",
+        base,
+        head,
+      });
+    fx.parity(rows, 3, receipt ? "dispatch the selected reviewer" : "scope --repo", base);
+  });

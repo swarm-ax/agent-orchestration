@@ -59,6 +59,8 @@ const argv = (mode: readonly string[], assets: string, ledger: string): string[]
 
 const disjoint: Record<string, readonly Row[]> = {
   "a foreign review round": [foreign],
+  "a repo differing in case": [{ ...foreign, repo: "Widget" }],
+  "a missing foreign commit": [{ ...foreign, head: "a".repeat(40) }],
   "a foreign row with its own local identity": [{ ...foreign, ref_identity: identity("zzz") }],
   "foreign rows of two projects": [
     foreign,
@@ -98,16 +100,8 @@ const { repo: _repo, ...nameless } = foreign;
 const held: Record<string, { row: Row; assets?: string }> = {
   "no repo": { row: nameless },
   "an empty repo": { row: { ...foreign, repo: " " } },
-  "commits of this checkout": { row: { ...foreign, base, head } },
-  "one commit": { row: { ...foreign, head } },
   "a path-qualified repo": { row: { ...foreign, repo: "acme/widget" } },
-  "a repo differing in case": { row: { ...foreign, repo: "Widget" } },
   "an identity of this project": { row: { ...foreign, ref_identity: identity("widget") } },
-  "an alias of another name": { row: { ...foreign, repo: "Canon" }, assets: ALIAS_CANON },
-  "an aliased old name in another case": {
-    row: { ...foreign, repo: "WIDGET" },
-    assets: ALIAS_CANON,
-  },
 };
 for (const [name, { row, assets = "" }] of Object.entries(held)) {
   for (const [mode, args] of Object.entries(modes)) {
@@ -203,3 +197,36 @@ void test("a relative --repo-dir reads the policy of the caller's directory", (t
   assert.deepEqual(written(box.tsLedger), written(box.pyLedger));
   assert.equal(written(box.tsLedger).length, 1, python.stdout);
 });
+
+// A shared commit holds before recording. A missing object is distinct even under a foreign alias.
+for (const [name, fields] of Object.entries({
+  range: { base, head },
+  single: { head },
+  candidate: { candidate_parent: head },
+  oldRange: { old_head: head, old_base: base, delta_from: head },
+  upper: { head: head.toUpperCase() },
+  absent: { head: "b".repeat(40) },
+  caseAlias: { repo: "Canon" },
+  caseOld: { repo: "WIDGET" },
+})) {
+  for (const [mode, args] of Object.entries(modes)) {
+    void test("foreign alias " + name + " on " + mode, () => {
+      const seed = jsonl([{ ...foreign, ...fields }]);
+      const box = makeBox(ALIAS_CANON + "      zzz: elsewhere\n", seed);
+      const py = runPython(repo.cwd, argv(args, box.assets, box.pyLedger), box.env);
+      const result = runReviewRoundCommand(argv(args, box.assets, box.tsLedger), {
+        cwd: repo.cwd,
+        env: box.env,
+      });
+      assert.equal(result.status, "handled", JSON.stringify(result));
+      assert.equal(result.exitCode, py.rc);
+      assert.equal(result.stdout.replaceAll(box.tsLedger, box.pyLedger), py.stdout);
+      assert.deepEqual(written(box.tsLedger), written(box.pyLedger));
+      if (["single", "range", "upper", "candidate", "oldRange"].includes(name)) {
+        assert.equal(py.rc, 3);
+        assert.ok(py.stdout.includes("canonical project"));
+        assert.equal(readFileSync(box.tsLedger, "utf8"), seed);
+      }
+    });
+  }
+}

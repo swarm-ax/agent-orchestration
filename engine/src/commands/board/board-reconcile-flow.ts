@@ -96,6 +96,22 @@ export function planFlow(
   return { rendered, entries };
 }
 
+export function mergeFlow(
+  latest: PyObject,
+  entries: ReadonlyMap<string, PyObject>,
+  now: number,
+): PyObject {
+  const flows = merged(map(latest.get(KEY)));
+  const changed: string[] = [];
+  entries.forEach((entry, repo) => {
+    const at = lockedStamp(flows.get(repo));
+    if (at !== null && at > now) return;
+    flows.set(repo, entry);
+    changed.push(repo);
+  });
+  return changed.length > 0 ? merged(latest, new Map<string, PyJson>([[KEY, flows]])) : latest;
+}
+
 export function writeFlow(
   cachePath: string,
   entries: ReadonlyMap<string, PyObject>,
@@ -106,11 +122,8 @@ export function writeFlow(
       cachePath,
       () => undefined,
       (latest) => {
-        const flows = merged(map(latest.get(KEY)));
-        const at = lockedStamp(flows.get(repo));
-        if (at !== null && at > now) return undefined;
-        flows.set(repo, entry);
-        return merged(latest, new Map<string, PyJson>([[KEY, flows]]));
+        const next = mergeFlow(latest, new Map([[repo, entry]]), now);
+        return next === latest ? undefined : next;
       },
     );
   });

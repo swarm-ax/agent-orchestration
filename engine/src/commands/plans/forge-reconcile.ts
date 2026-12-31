@@ -231,6 +231,20 @@ export function readIssueSignatures(
   return { incomplete, seen };
 }
 
+/** Apply the open-issue observations used by board's preference-driven reconciliation. */
+export function mergeOpenIssueSignatures(
+  cache: PyObject,
+  seen: SignatureRead["seen"],
+  now: Instant,
+): PyObject {
+  const next = merged(cache);
+  for (const [repo, issues] of seen) {
+    const entries = reconciled(map(next.get(repo)), issues, undefined, now);
+    if (entries.size > 0 || next.has(repo)) next.set(repo, entries);
+  }
+  return next;
+}
+
 /** One locked write of what was read. Returns the notes for what could not be reconciled. */
 export function writeIssueSignatures(
   ctx: ForgeContext,

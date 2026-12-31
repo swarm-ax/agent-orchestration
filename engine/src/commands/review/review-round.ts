@@ -85,7 +85,7 @@ export interface RoundPorts<Gate> extends PolicyPorts {
   readonly logRepo: (root: string, assets: RoundAssets) => string | undefined;
   readonly defaultLedger: (assetsPath: string) => string;
   /** The identity router's `admission_hold(repo=, path=, reader="review-round")`. */
-  readonly admissionHold: (repo: string, path: string) => string | undefined;
+  readonly admissionHold: (repo: string, path: string, held?: Print) => string | undefined;
   /** `get_now(--now).isoformat(timespec="seconds")`. */
   readonly now: () => string;
   /** `core._Gate(a, "review-round", a.ref, assets=, repo=, now=)`. */
@@ -184,7 +184,7 @@ function opening<G>(a: Row, ports: RoundPorts<G>): Round | number {
     logRepo: (repoDir) => ports.logRepo(repoDir, assets()),
     admissionHold: (repo) => {
       seen.path = named(a.ledger) ?? ports.defaultLedger(ap);
-      return ports.admissionHold(repo, seen.path);
+      return ports.admissionHold(repo, seen.path, ports.print);
     },
   });
   if (pre.kind === "exit") {

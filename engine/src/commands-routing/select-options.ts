@@ -10,9 +10,9 @@ import {
   specialImplementer,
   trackedForm,
 } from "./inputs.ts";
-import { requirePlainPath } from "./quiet-state.ts";
 import { requireRefusalHost } from "./real-host.ts";
 import { splitSelectArgs, type SelectArgs } from "./select-argv.ts";
+import { queryFiles, requirePlainPath } from "./select-query-files.ts";
 import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
 
 const ROLES = ["implementer", "reviewer", "orchestrator"];
@@ -22,6 +22,8 @@ export const SELECT: Spec = {
   usage: "usage: orch.py select [options] [--repo-dir DIR]",
   valued: {
     "--assets": null,
+    "--catalog": null,
+    "--plans-dir": null,
     "--base": null,
     "--head": null,
     "--available": null,
@@ -99,7 +101,7 @@ export function parseSelectOptions(
     extended ? EXTENDED_SELECT : SELECT,
     argv,
     new Map([["--exclude-provider", excluded]]),
-    { original, trailingHelp },
+    { original, trailingHelp, missing },
   );
   if (missing !== undefined) usageError(SELECT, missing);
   if (trailingHelp) return { flags, excluded, paths, clock, ledger };
@@ -263,6 +265,7 @@ export function selectEnvironment(
     selectHooks: host.selectHooks,
     selectCapture: host.selectCapture,
     lockMeter: host.lockMeter,
+    queryFiles: queryFiles(flags, host.cwd, assetsPath || host.assetsPath),
     ledgerPath: ledger,
     clock,
     lockBudget: host.lockBudget,

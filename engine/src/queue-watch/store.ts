@@ -366,6 +366,15 @@ export function setNoticeHold(
   });
 }
 
+/** Drops only the observed pending notice, without recording a delivery. */
+export const dropNotice = (dir: string, notice: Notice, now: number): boolean =>
+  change(dir, notice.repo, notice.pr, now, (record) => {
+    const pending = record.pending.filter(({ id }) => id !== notice.id);
+    if (pending.length === record.pending.length) return false;
+    record.pending = pending;
+    return true;
+  });
+
 /** To call after the delivery: a crash in between repeats the notice. `false` when it is gone. */
 export const markDelivered = (dir: string, notice: Notice, now: number): boolean =>
   change(dir, notice.repo, notice.pr, now, (record) => {
