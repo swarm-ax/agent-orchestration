@@ -54,3 +54,16 @@ void test("retargeting between preparation and publish consumes the attempt befo
   assert.throws(() => publish(rows), pythonRegex("already attempted"));
   for (const dir of ["old", "new"]) assert.deepEqual(fs.readdirSync(join(f.cwd, dir)), []);
 });
+
+void test("quota history follows the raw parent without locking the lexical twin", (t) => {
+  const f = fixture(t);
+  for (const dir of ["remote/deep", "remote/out", "out"])
+    fs.mkdirSync(join(f.cwd, dir), { recursive: true });
+  fs.symlinkSync("remote/deep", join(f.cwd, "jump"));
+  const publish = preflightQuotaHistory({ ...f, ledger: "jump/../out/history" }, rows);
+  assert.deepEqual(fs.readdirSync(join(f.cwd, "remote/out")), []);
+  assert.deepEqual(fs.readdirSync(join(f.cwd, "out")), []);
+  publish(rows);
+  assert.ok(fs.readFileSync(join(f.cwd, "remote/out/history"), "utf8").includes("beta"));
+  assert.deepEqual(fs.readdirSync(join(f.cwd, "out")), []);
+});
