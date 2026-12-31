@@ -39,5 +39,5 @@ export function runRetroUpstream(
             ? guarded(() => runReleaseDispatch(argv, env))
             : runDispatch(argv, env)
           : runDeferredRetroCheck(argv, env);
-  return third.status === "defer" ? second : third;
+  return third;
 }

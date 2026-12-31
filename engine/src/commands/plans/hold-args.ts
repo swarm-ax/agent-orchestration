@@ -2,10 +2,11 @@ import { pyRepr } from "../../core/entry.ts";
 import { opaqueArgument } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { skillFile } from "../../skill-dir.ts";
-import { usageError, parseFlagsWith, type Rules, type Spec } from "../shared/argv.ts";
+import { usageError, parseFlagsWith, type Flags, type Rules, type Spec } from "../shared/argv.ts";
 import { finish, handled } from "../shared/result.ts";
 import { jsonPage } from "./item-meta.ts";
 import type { PlansEnv } from "./plan-file.ts";
+import { planPathRules } from "./plan-options.ts";
 
 export const holdRules = (env: PlansEnv): Rules => ({
   token: (token) => opaqueArgument(token, env.env),
@@ -19,9 +20,9 @@ const SHELL_SAFE = pythonRegex(String.raw`^[A-Za-z0-9_@%+=:,./-]+\Z`);
 const spec = (command: string, names: string[]): Spec => ({
   command,
   valued: Object.fromEntries(names.map((name) => [name, null])),
-  switches: [],
+  switches: ["--full"],
   required: [],
-  lastWins: names,
+  lastWins: [...names, "--full"],
 });
 
 /** `shlex.quote`, for the `--plans-dir` value the oracle echoes. */
@@ -47,9 +48,23 @@ export function holdArgs(
   command: "pause" | "resume",
   argv: readonly string[],
   env: PlansEnv,
-): { name: string; reason: string; item: string | undefined; ref: string | undefined } {
-  const names = ["--plan", "--item", "--ref", ...(command === "pause" ? ["--reason"] : [])];
-  const flags = parseFlagsWith(holdRules(env), spec(command, names), argv);
+): {
+  name: string;
+  reason: string;
+  item: string | undefined;
+  ref: string | undefined;
+  flags: Flags;
+} {
+  const names = [
+    "--plan",
+    "--item",
+    "--ref",
+    "--assets",
+    "--plans-dir",
+    "--now",
+    ...(command === "pause" ? ["--reason"] : []),
+  ];
+  const flags = parseFlagsWith(planPathRules(holdRules(env)), spec(command, names), argv);
   const name = flags.get("--plan");
   const reason = flags.get("--reason");
   const item = flags.get("--item");
@@ -68,6 +83,7 @@ export function holdArgs(
           .join(", "),
     );
   return {
+    flags,
     name,
     reason: String(reason ?? ""),
     item: typeof item === "string" ? item : undefined,

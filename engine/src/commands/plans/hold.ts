@@ -1,6 +1,5 @@
 import { dirname } from "node:path";
 
-import { runPause, runResume } from "../../commands-plans/entry.ts";
 import { pyStrip } from "../../commands-plans/types.ts";
 import { pyRepr } from "../../core/entry.ts";
 import { pyPrintable } from "../../host/text.ts";
@@ -13,7 +12,15 @@ import {
   pauseItem,
   type PauseInput,
 } from "./pause-targets.ts";
-import { editPlan, locateNamed, type Edit, type Plan, type PlansEnv } from "./plan-file.ts";
+import {
+  editPlan,
+  locateNamed,
+  missingNamed,
+  type Edit,
+  type Plan,
+  type PlansEnv,
+} from "./plan-file.ts";
+import { flagText, withAssets } from "./plan-options.ts";
 import {
   displayKey,
   holdOf,
@@ -27,6 +34,17 @@ import {
 } from "./records.ts";
 
 const PLAN_LINE_MAX = 350;
+type HoldOptions = {
+  full: boolean;
+  assets: string | undefined;
+  plansDir: string | undefined;
+};
+function retryOptions({ assets, plansDir }: HoldOptions, directory = true): string {
+  const args = [];
+  if (assets !== undefined) args.push("--assets", quoted(assets));
+  if (directory && plansDir !== undefined) args.push("--plans-dir", quoted(plansDir));
+  return args.length === 0 ? "" : " " + args.join(" ");
+}
 export { quoted } from "./hold-args.ts";
 
 const same = (left: Records, right: Records): boolean =>
@@ -84,12 +102,13 @@ function unmatchedResume(
   ref: string | undefined,
   key: string,
   records: Records,
+  options: HoldOptions,
 ): Edit {
   const shownName = pyRepr(name);
   const targetText =
     ref !== undefined && ref !== "" ? ref : item !== undefined && item !== "" ? item : key;
   const shownTarget = pyRepr(targetText);
-  const board = `orch.py board --full --plans-dir ${quoted(dirname(path))}`;
+  const board = `orch.py board --full --plans-dir ${quoted(dirname(path))}${retryOptions(options, false)}`;
   const error = `error: ${shownName} has no unique active pause matching ${shownTarget}`;
   if (records.size === 0) return { result: handled(1, [error, `action: ${board}`]) };
   const commands = [...records.keys()].map((scope) => {
@@ -98,10 +117,10 @@ function unmatchedResume(
     const kind = space < 0 ? shownScope : shownScope.slice(0, space);
     const value = space < 0 ? "" : shownScope.slice(space + 1);
     const flag = value === "" ? [] : [quoted(`--${kind}=${value}`)];
-    return ["orch.py", "resume", "--plan", quoted(name), ...flag].join(" ");
+    return ["orch.py", "resume", "--plan", quoted(name), ...flag].join(" ") + retryOptions(options);
   });
   let decision = "confirm the intended scope with the owner, then run " + commands.join(" or ");
-  if ("action: ".length + decision.length > PLAN_LINE_MAX) {
+  if (!options.full && Array.from("action: " + decision).length > PLAN_LINE_MAX) {
     const keys = formatScopeList([...records.keys()].map(displayKey));
     decision = `review the active scopes (${keys}) with ${board}`;
   }
@@ -124,7 +143,10 @@ function applyPause(
   if (matches.length > 1)
     return fail(`ambiguous ref ${pyRepr(ref ?? "")}; use a repository-qualified ref`);
   const target = matches[0] ?? key;
-  const lines = [`paused: ${scopeOf(plan.path, target)}`, ...pauseOutput(plan, target, input.due)];
+  const lines = [
+    `paused: ${scopeOf(plan.path, target)}`,
+    ...pauseOutput(plan, target, input.due, input.full),
+  ];
   records.set(target, text);
   return { result: handled(0, lines) };
 }
@@ -137,9 +159,13 @@ function applyResume(
   key: string,
   matches: readonly string[],
   records: Records,
+  options: HoldOptions,
 ): { edit: Edit; done: boolean } {
   if (matches.length !== 1)
-    return { edit: unmatchedResume(name, plan.path, item, ref, key, records), done: false };
+    return {
+      edit: unmatchedResume(name, plan.path, item, ref, key, records, options),
+      done: false,
+    };
   const target = matches[0] ?? key;
   records.delete(target);
   const path = plan.path;
@@ -164,6 +190,7 @@ function decide(
   item: string | undefined,
   ref: string | undefined,
   input: PauseInput,
+  options: HoldOptions,
 ): Edit {
   const shownName = pyRepr(name);
   const fail = (problem: string): Edit => ({
@@ -182,7 +209,7 @@ function decide(
   if (command === "pause") {
     edit = applyPause(plan, input, requested.key, matches, ref, reason, records, fail);
   } else {
-    const resumed = applyResume(plan, name, item, ref, requested.key, matches, records);
+    const resumed = applyResume(plan, name, item, ref, requested.key, matches, records, options);
     edit = resumed.edit;
     if (!resumed.done) return edit;
   }
@@ -199,13 +226,27 @@ function decide(
 export function runPlansHold(
   command: "pause" | "resume",
   argv: readonly string[],
-  env: PlansEnv,
+  inputEnv: PlansEnv,
 ): CommandResult {
   return guarded(() => {
-    const { name, reason, item, ref } = holdArgs(command, argv, env);
-    const input = pauseHost(env, command);
-    const path = locateNamed(env, name, true);
-    if (path === undefined) return (command === "pause" ? runPause : runResume)(argv, env);
-    return editPlan(env, path, (plan) => decide(command, name, reason, plan, item, ref, input));
+    const { name, reason, item, ref, flags } = holdArgs(command, argv, inputEnv);
+    const options = {
+      full: flags.has("--full"),
+      assets: flagText(flags, "--assets"),
+      plansDir: flagText(flags, "--plans-dir"),
+    };
+    const env = withAssets(inputEnv, flags);
+    const path = locateNamed(env, name, true, options.plansDir);
+    if (path === undefined) {
+      const missing = missingNamed(env, name, options.plansDir);
+      return handled(1, [
+        `error: plan ${pyRepr(name)} could not be found at ${pyRepr(missing)}`,
+        `action: orch.py board --full${retryOptions(options)}`,
+      ]);
+    }
+    const input = pauseHost(env, command, flags);
+    return editPlan(env, path, (plan) =>
+      decide(command, name, reason, plan, item, ref, input, options),
+    );
   });
 }

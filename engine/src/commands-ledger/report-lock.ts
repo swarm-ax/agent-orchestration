@@ -153,8 +153,16 @@ function isReportMatch(line: string, repo: string, event: string): boolean {
   return row?.event === "report" && row.repo === repo && row.ref === event;
 }
 
-/** Whether a `report` row for this repository and event is already there. */
-function recordedReport(ledger: string, repo: string, event: string): boolean {
+/**
+ * Whether a `report` row for this repository and event is already there. `notes` are the lines
+ * already due, which a ledger that cannot be read still prints.
+ */
+export function recordedReport(
+  ledger: string,
+  repo: string,
+  event: string,
+  notes: readonly string[] = [],
+): boolean {
   let found = false;
   let segments: string[] | undefined;
   try {
@@ -194,7 +202,7 @@ function recordedReport(ledger: string, repo: string, event: string): boolean {
     }
     return false;
   } catch (error) {
-    if (error instanceof LedgerReadError) finish(handled(1, [RESTORE_LEDGER]));
+    if (error instanceof LedgerReadError) finish(handled(1, [...notes, RESTORE_LEDGER]));
     throw error;
   }
 }
@@ -234,7 +242,16 @@ export type ReportWrite = {
   rotateAt: number;
   caller: Readonly<Record<string, string | undefined>>;
   skillVersion: string | undefined;
+  /** The `--now` stamp; without it the row takes the wall clock. */
+  ts?: string;
 };
+
+/** A row on the wall clock is stamped only in UTC, which needs no zone rules. */
+function requireUtcClock(zone: string | undefined): void {
+  if (zone !== process.env.TZ) deferNow("TZ differs from process TZ");
+  if (zone !== undefined && zone !== "" && zone !== "UTC" && zone !== "Etc/UTC")
+    deferNow("the time zone needs Python");
+}
 
 /**
  * Check `.reports.lock`, suppress duplicates without creating `.write.lock.sqlite`, or scan and
@@ -255,9 +272,7 @@ export function recordReport(input: ReportWrite): boolean {
     return true;
   }
   guard();
-  if (caller.TZ !== process.env.TZ) deferNow("TZ differs from process TZ");
-  if (caller.TZ !== undefined && caller.TZ !== "" && caller.TZ !== "UTC" && caller.TZ !== "Etc/UTC")
-    deferNow("the time zone needs Python");
+  if (input.ts === undefined) requireUtcClock(caller.TZ);
   const version = requireReportVersion(skillVersion);
   deferOnUnsafeLock(ledger + LEDGER_LOCK);
   let seen = false;
@@ -280,7 +295,15 @@ export function recordReport(input: ReportWrite): boolean {
         if (missingLock) ensureReportsLock(lock);
         if (seen) return undefined;
         const row = (hostId: string): string =>
-          formatReportRow({ repo, event, kind, silent, host: hostId, skillVersion: version });
+          formatReportRow({
+            repo,
+            event,
+            kind,
+            silent,
+            host: hostId,
+            skillVersion: version,
+            ...(input.ts === undefined ? {} : { ts: input.ts }),
+          });
         return currentHost === undefined ? () => row(host.ensure()) : row(currentHost);
       },
       guard,
