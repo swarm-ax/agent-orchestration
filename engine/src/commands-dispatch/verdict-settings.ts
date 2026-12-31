@@ -57,7 +57,6 @@ const PATH_REMINDER = pythonRegex(String.raw`(?:^|[\s='"(])(?:/|~/|[A-Za-z]:\\)`
 export type FileObservation = {
   run: string | undefined;
   supplied: string | undefined;
-  relaxed: boolean;
   worker: string | undefined;
   /** Original worker spelling for gate evidence and same-thread recovery. */
   rawWorker?: string | undefined;

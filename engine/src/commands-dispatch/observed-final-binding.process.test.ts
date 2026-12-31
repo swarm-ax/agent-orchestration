@@ -88,6 +88,26 @@ const badWorkerNoRun: Fields = {
   options: [{ id: "fastMode", value: false }],
 };
 
+const unverifiedRun: Fields = {
+  ...unverifiedNoRun,
+  childRunId: "run-1",
+  childThreadId: "thread-1",
+};
+
+const boundFinal = (over: { worker?: string; turn?: string }): string => {
+  const turn = over.turn ?? "run-1";
+  return ledger(cap({ worker_run: turn, selection: "sel-1", exact_run: true }), [
+    receipt({
+      ...range,
+      review_families: ["claude"],
+      event: "select",
+      worker_run: turn,
+      exact_run: true,
+      ...(over.worker === undefined ? {} : { worker: over.worker }),
+    }),
+  ]);
+};
+
 const mismatchNoRun: Fields = {
   providerInstanceId: "claude",
   model: "claude-opus-5-5",
@@ -157,7 +177,7 @@ const cases: Case[] = [
     refused: true,
   },
   {
-    name: "final review observed replay missing effort stays with Python",
+    name: "final review observed replay missing effort answers natively",
     args: finalArgs(),
     ledger: ledger(cap({ worker_run: "run-1", selection: "sel-1", exact_run: true }), [
       receipt({
@@ -170,8 +190,23 @@ const cases: Case[] = [
     ]),
     files: { "ledger.jsonl.gates.json": "{}" },
     prepare: writeObserved(unverifiedNoRun),
-    defers: true,
   },
+  // Partial replays of a bound final review.
+  ...(
+    [
+      ["without a turn", unverifiedNoRun, {}],
+      ["without a model", { ...unverifiedRun, model: undefined }, {}],
+      ["against another bound worker", unverifiedRun, { worker: "other", oracleExitCode: 1 }],
+      ["against another bound turn", unverifiedRun, { turn: "other", oracleExitCode: 1 }],
+    ] as const
+  ).map(([name, payload, over]) => ({
+    name: `final review partial replay ${name}`,
+    args: finalArgs(),
+    ledger: boundFinal(over),
+    files: { "ledger.jsonl.gates.json": "{}" },
+    prepare: writeObserved(payload),
+    ...("oracleExitCode" in over ? { oracleExitCode: over.oracleExitCode } : {}),
+  })),
   {
     name: "final review observed with run still binds natively",
     args: finalArgs(),

@@ -184,11 +184,7 @@ const cases = [
       defers: true,
     },
   ),
-  observed(
-    "no effort on replay",
-    { effort: undefined },
-    { ledger: bound(run, true), defers: true },
-  ),
+  observed("no effort on replay", { effort: undefined }, { ledger: bound(run, true) }),
   observed("first observed binding preserves escape spelling"),
   observed("first observed binding omits an invalid worker", { childThreadId: "not an id" }),
   observed("first observed binding uses executed model", {
@@ -332,18 +328,16 @@ for (const ledger of ["active", "empty", "absent", "explicit", "replay"]) {
         assert.deepEqual(state, before);
         return;
       }
-      if (ledger === "replay") {
-        const second = oracle.python(argv);
-        assert.deepEqual(results, [
-          { status, stdout, stderr },
-          { status: second.status, stdout: second.stdout, stderr: second.stderr },
-        ]);
-        assert.deepEqual(state, oracle.state());
-        return;
+      // The writer that loses the bind replays the receipt the other one bound.
+      const second = oracle.python(argv);
+      assert.deepEqual(results, [
+        { status, stdout, stderr },
+        { status: second.status, stdout: second.stdout, stderr: second.stderr },
+      ]);
+      if (ledger !== "replay") {
+        assert.equal(status, 0, stdout);
+        assert.equal(state["home/ledger.jsonl"]?.split('"event":"select"').length, 2);
       }
-      assert.equal(status, 0, stdout);
-      assert.deepEqual(results.filter(Boolean), [{ status, stdout, stderr }]);
-      assert.equal(state["home/ledger.jsonl"]?.split('"event":"select"').length, 2);
       assert.deepEqual(state, oracle.state());
     } finally {
       rmSync(base, { recursive: true, force: true });

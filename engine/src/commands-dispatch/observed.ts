@@ -107,7 +107,6 @@ function refused(args: Args, catalog: FileObservation["catalog"], problem: strin
     catalog,
     run: undefined,
     supplied: undefined,
-    relaxed: false,
     problem,
   };
 }
@@ -146,7 +145,6 @@ export function normalizeObserved(
     const value = values[index];
     if (value !== undefined) args.flags.set(key, value);
   });
-  const relaxed = omitWorker || [provider, model, effort].includes(undefined);
   const rawWorker = seen.get("worker");
   return {
     worker: omitWorker ? undefined : worker,
@@ -155,7 +153,6 @@ export function normalizeObserved(
     catalog,
     run,
     supplied,
-    relaxed,
   };
 }
 
@@ -182,7 +179,6 @@ export function requireBinding(
       deferNow("observed settings need Python: a final review");
     return;
   }
-  if (file?.relaxed === true && found.selectCount !== 0) deferNow("observed binding needs Python");
   if (
     inferred &&
     file?.run === undefined &&
