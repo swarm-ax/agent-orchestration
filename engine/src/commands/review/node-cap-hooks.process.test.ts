@@ -42,7 +42,10 @@ function makeRepo() {
   const textHead = commit("text");
   writeFileSync(join(dir, "blob.bin"), Buffer.from([0x00, 0x01, 0x02, 0xff]));
   const binHead = commit("binary");
-  writeFileSync(join(dir, "raw.txt"), Buffer.from([0xff, 0xfe, 0x0a]));
+  writeFileSync(
+    join(dir, "raw.txt"),
+    Buffer.concat([Buffer.alloc(8193, 0xff), Buffer.from([0xfe, 0x5c, 0x0d, 0x0a])]),
+  );
   const nonUtf8Head = commit("non-utf8");
   return { dir, base, textHead, binHead, nonUtf8Head };
 }
@@ -88,17 +91,36 @@ void test("nodePatchId hashes UTF-8 text diffs and reports empty diffs", () => {
   assert.deepEqual(hooks.patch.patchId(repo.base, repo.base), { diff: "empty" });
 });
 
-void test("nodePatchId defers binary and non-UTF-8 diffs to Python", () => {
-  const hooks = makeHooks(repo.dir, repo.base, repo.textHead);
-  assert.throws(
-    () => hooks.patch.patchId(repo.textHead, repo.binHead),
-    (error: unknown) =>
-      error instanceof Defer && error.message === "binary or non-UTF-8 diff needs Python",
+void test("nodePatchId sends binary and non-UTF-8 diffs intact and hashes their raw bytes", () => {
+  const { dir, base, textHead, binHead, nonUtf8Head } = repo;
+  const pairs = [
+    [base, textHead],
+    [textHead, binHead],
+    [binHead, nonUtf8Head],
+  ];
+  const oracle = String.raw`
+import json, sys
+sys.path.insert(0, "skills/agent-orchestration/scripts")
+from orch_review_range_evidence import _review_patch_id
+rows = []
+for base, head in json.load(sys.stdin):
+    evidence = {}
+    patch = _review_patch_id(None, sys.argv[1], base, head, verified=True, evidence=evidence)
+    rows.append(dict(evidence, **({"patch": [patch[0].decode("ascii"), patch[1].hex()]} if patch else {})))
+print(json.dumps(rows))
+`;
+  const expected: unknown = JSON.parse(
+    execFileSync("python3", ["-B", "-c", oracle, dir], {
+      cwd: new URL("../../../../", import.meta.url),
+      env: gitEnv,
+      encoding: "utf8",
+      input: JSON.stringify(pairs),
+    }),
   );
-  assert.throws(
-    () => hooks.patch.patchId(repo.binHead, repo.nonUtf8Head),
-    (error: unknown) =>
-      error instanceof Defer && error.message === "binary or non-UTF-8 diff needs Python",
+  const hooks = makeHooks(dir, base, textHead);
+  assert.deepEqual(
+    pairs.map(([start, end]) => hooks.patch.patchId(start, end)),
+    expected,
   );
 });
 
