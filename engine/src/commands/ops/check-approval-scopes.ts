@@ -2,12 +2,15 @@ import { partitions, windowsOf } from "../../commands-routing/reviewer-pacing.ts
 import { preference } from "../../core/assets.ts";
 import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { carriesLocks } from "../../outcomes/need-offer.ts";
+import { pythonRegex } from "../../parity/regex.ts";
 import { modelGroup, pools, truthy } from "../../reviewer-selection/entry.ts";
+import { approvalExpiry } from "../../reviewer-selection/quota.ts";
 import { inferredFamily, quotaGroups } from "../assets/followup-pools.ts";
 import { canonicalBoundScope, scopeKeys, windowKey } from "../assets/followups-approvals.ts";
 import { scalarText } from "../assets/followups-render.ts";
 import { instant } from "../prod-check/time.ts";
 
+const BASIC_FRACTION = pythonRegex(String.raw`([^0-9][0-9]{6})([0-9]{2,})([+-][0-9:.,]+)\Z`);
 const BOUND_FIELDS = new Set(["scope", "resets_at", "used_percent"]);
 const STANDARD_WINDOWS = new Set([
   "5h",
@@ -26,7 +29,10 @@ export const validPercent = (value: YamlValue | undefined): value is number =>
 
 export function approvalStamp(value: YamlValue | undefined): ReturnType<typeof instant> {
   if (typeof value !== "string") return undefined;
-  return instant(value.endsWith("Z") ? value.slice(0, -1) + "+00:00" : value);
+  const normalized = value.endsWith("Z") ? value.slice(0, -1) + "+00:00" : value;
+  const parsed = instant(normalized);
+  if (parsed !== undefined || approvalExpiry(value) === undefined) return parsed;
+  return instant(normalized.replace(BASIC_FRACTION, "$1.$2$3"));
 }
 
 export function bindingError(bound: YamlValue | undefined): string | undefined {

@@ -189,7 +189,17 @@ function soleAliases(pools: readonly YamlMap[]): boolean {
   return true;
 }
 
+function hasInformationalWindow(scope: YamlMap): boolean {
+  return maps(scope.get("windows")).some((window) => window.has("informational"));
+}
+
+function maps(value: YamlValue | undefined): YamlMap[] {
+  return Array.isArray(value) ? value.filter((row) => row instanceof Map) : [];
+}
+
 function plainProvider(provider: YamlMap, catalog: YamlMap, diagnostics: boolean): boolean {
+  if (!diagnostics && [provider, ...maps(provider.get("groups"))].some(hasInformationalWindow))
+    return false;
   if (!shaped(provider, CHECK_PROVIDER)) return false;
   // Keep this defer until configuredMetered handles empty models with Python's name fallback.
   if (provider.get("pay_per_use") === true && provider.get("policy") !== "avoid") return false;

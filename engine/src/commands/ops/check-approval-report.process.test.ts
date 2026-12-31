@@ -127,6 +127,11 @@ const routes = [
     exit: 0,
   },
   {
+    name: "compact seconds followed directly by a fraction",
+    assets: approvals("[{target: 'acme:*', until: '20300101T12345678Z'}]"),
+    exit: 0,
+  },
+  {
     name: "invalid offset clock reports its field",
     assets: approvals("[{target: 'acme:*', until: '2030-01-01T01:99:00+00:00'}]"),
     exit: 1,
