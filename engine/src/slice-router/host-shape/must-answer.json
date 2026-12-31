@@ -1936,7 +1936,7 @@
   },
   {
     "args": ["retro-check", "--repo", "orchard", "--dispatch", "12", "--claim", "c-1", "--release"],
-    "expect": "handled: refusal",
+    "expect": "deferred: no retro lock yet",
     "stage": 3
   },
   {

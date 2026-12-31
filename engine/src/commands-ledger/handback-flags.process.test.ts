@@ -311,15 +311,10 @@ void test("handback --query accepts unused metadata flags (parity)", (t) => {
 void test("handback still defers when flags alter resolution, ledger, or intake", (t) => {
   const box = sandbox(t);
   writeFileSync(
-    join(box.work, "r.md"),
-    "STATUS: DONE\nPR https://github.com/o/proj/pull/3, head 0123abc\n",
-  );
-  writeFileSync(
     join(box.work, "receipt.md"),
     'STATUS: BLOCKED\n```orch-receipt\n{"STATUS":"BLOCKED"}\n```\n',
   );
   const cases = [
-    ["--ref", "item-1", "--report", "r.md", "--repo-dir", box.work],
     ["--ref", "item-1", "--report", "receipt.md", "--candidates", "p:m"],
     ["--ref", "item-1", "--report", "missing.md", "--repo-dir", "~/repo"],
     ["--ref", "item-1", "--report", "missing.md", "--repo-dir", "a/../b"],

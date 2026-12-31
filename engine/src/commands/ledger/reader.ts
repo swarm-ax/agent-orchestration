@@ -41,6 +41,12 @@ export type ReadRequest = {
   refs?: readonly string[];
   /** Also fail when the active file or the archive list changed before the last line. */
   stable?: boolean;
+  /** Read again, as `_ledger_snapshot` does, however often a rotation beats the archive listing. */
+  follow?: boolean;
+  /** Also yields a line with a NUL in its first two bytes, which may be UTF-16 or UTF-32. */
+  alternate?: boolean;
+  /** Fails before the line buffer would grow past this many bytes. */
+  maxLine?: number;
   readArchives?: (listed: readonly string[]) => number | undefined;
   /** Throws the caller's error for a failed read; by default every failure defers. */
   fail?: (kind: ReadFailure, reason: string) => never;
@@ -152,7 +158,7 @@ function keyed(block: Buffer, events: readonly string[]): (from: number, to: num
 }
 
 /** Whether the request may want a line of `block`; `undefined` when it wants every line. */
-function wanted(block: Buffer, { events, refs }: ReadRequest) {
+function wanted(block: Buffer, { events, refs, alternate }: ReadRequest) {
   if (events === undefined && refs === undefined) return undefined;
   const any = (values: readonly string[] | undefined) => {
     if (values === undefined) return () => true;
@@ -175,8 +181,12 @@ function wanted(block: Buffer, { events, refs }: ReadRequest) {
     }
     return count >= BRACKETS;
   };
+  const nul = alternate === true ? finder(block, Buffer.from([0])) : () => false;
   return (from: number, to: number): boolean =>
-    (event(from, to) && ref(from, to)) || escaped(from, to) || deep(from, to);
+    nul(from, Math.min(from + 2, to)) ||
+    (event(from, to) && ref(from, to)) ||
+    escaped(from, to) ||
+    deep(from, to);
 }
 
 /** Python also splits on bare CR, which the LF-based ledger readers defer. */
@@ -192,7 +202,7 @@ export function lineEnd(block: Buffer, from: number, to: number): number {
 }
 
 /** The blocks of whole lines of one open segment, checked for size, bare CR and UTF-8. */
-function* blocks(fd: number, fail: Fail): Generator<Buffer> {
+function* blocks(fd: number, fail: Fail, maxLine = Infinity): Generator<Buffer> {
   let buffer = Buffer.alloc(CHUNK);
   let held = 0;
   // Another writer may append meanwhile, so the bytes read decide, not the size at the start.
@@ -216,7 +226,8 @@ function* blocks(fd: number, fail: Fail): Generator<Buffer> {
     held = end - cut;
     // A row that fills the buffer grows it: Python reads a row of any length.
     if (held === buffer.length) {
-      const grown = Buffer.alloc(2 * held);
+      if (held >= maxLine) fail("defer", "ledger line exceeds the read bound");
+      const grown = Buffer.alloc(Math.min(2 * held, maxLine));
       buffer.copy(grown);
       buffer = grown;
     }
@@ -232,7 +243,7 @@ export function* linesOf(
 ): Generator<LedgerLine> {
   const fail = request.fail ?? defers;
   let number = 0;
-  for (const block of blocks(fd, fail)) {
+  for (const block of blocks(fd, fail, request.maxLine)) {
     const want = wanted(block, request);
     for (let from = 0; from < block.length;) {
       let to = block.indexOf(0x0a, from);
@@ -338,43 +349,53 @@ export function* ledgerLines(path: string, request: ReadRequest = {}): Generator
   yield* diskLines(path, request);
 }
 
-function* diskLines(path: string, request: ReadRequest, retry = true): Generator<LedgerLine> {
+function* archiveLines(
+  listed: readonly string[],
+  request: ReadRequest,
+  seen: { pos: number },
+): Generator<LedgerLine> {
   const fail = request.fail ?? defers;
-  const real = located(path, fail);
-  if (real === undefined) return;
-  const active = openSegment(real, fail);
-  try {
-    const listed = archivesOf(real, fail);
-    const current = (): boolean => {
-      const now = named(real, fail);
-      return now?.ino === active?.stat.ino && now?.dev === active?.stat.dev;
-    };
-    const kept = (names: readonly string[]): boolean =>
-      current() && names.join("\n") === listed.join("\n");
-    const firstWrite = (): boolean => retry && active === undefined && listed.length === 0;
-    if (!current()) {
-      if (!firstWrite()) fail("defer", "ledger rotated while reading");
-      yield* diskLines(path, request, false);
-      return;
+  for (const archive of listed) {
+    const segment = openSegment(archive, fail) ?? fail("access", "ledger archive is gone");
+    try {
+      for (const line of linesOf(segment.fd, archive, request, seen)) yield line;
+    } finally {
+      closeSync(segment.fd);
     }
-    const reduced = request.readArchives?.(listed);
-    const seen = { pos: reduced ?? 0 };
-    for (const archive of reduced === undefined ? listed : []) {
-      const segment = openSegment(archive, fail) ?? fail("access", "ledger archive is gone");
-      try {
-        for (const line of linesOf(segment.fd, archive, request, seen)) yield line;
-      } finally {
-        closeSync(segment.fd);
+  }
+}
+
+function* diskLines(path: string, request: ReadRequest): Generator<LedgerLine> {
+  const fail = request.fail ?? defers;
+  // A loop, so that a read again never holds the descriptors of the attempts before it.
+  for (let retry = true; ; retry = false) {
+    const real = located(path, fail);
+    if (real === undefined) return;
+    const active = openSegment(real, fail);
+    try {
+      const listed = archivesOf(real, fail);
+      const current = (): boolean => {
+        const now = named(real, fail);
+        return now?.ino === active?.stat.ino && now?.dev === active?.stat.dev;
+      };
+      const kept = (names: readonly string[]): boolean =>
+        current() && names.join("\n") === listed.join("\n");
+      const firstWrite = (): boolean => retry && active === undefined && listed.length === 0;
+      if (!current()) {
+        if (request.follow !== true && !firstWrite()) fail("defer", "ledger rotated while reading");
+        continue;
       }
+      const reduced = request.readArchives?.(listed);
+      const seen = { pos: reduced ?? 0 };
+      if (reduced === undefined) yield* archiveLines(listed, request, seen);
+      if (active !== undefined)
+        for (const line of linesOf(active.fd, real, request, seen)) yield line;
+      request.afterRead?.();
+      const after = archivesOf(real, fail);
+      if (request.stable !== true || kept(after)) return;
+      if (!firstWrite() || after.length > 0) fail("defer", "ledger rotated while reading");
+    } finally {
+      if (active !== undefined) closeSync(active.fd);
     }
-    if (active !== undefined)
-      for (const line of linesOf(active.fd, real, request, seen)) yield line;
-    request.afterRead?.();
-    const after = archivesOf(real, fail);
-    if (request.stable !== true || kept(after)) return;
-    if (!firstWrite() || after.length > 0) fail("defer", "ledger rotated while reading");
-    yield* diskLines(path, request, false);
-  } finally {
-    if (active !== undefined) closeSync(active.fd);
   }
 }

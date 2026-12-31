@@ -137,7 +137,7 @@ function parity(
     });
     assert.equal(python.status, 0, python.error?.message ?? python.stderr);
     const expected = JSON.parse(python.stdout) as BoardRankingResult;
-    const ledgerRows = backlogRows(ledgerPath);
+    const ledgerRows = backlogRows(ledgerPath, process.env, []);
     const entries = ledgerRows.map(({ line, row }) => [line - 1, row] as const);
     const parsed = readBoardPlan(join(root, "plan.md"), "roadmap", "backlog");
     const actual = boardRanking({

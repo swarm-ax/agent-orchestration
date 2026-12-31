@@ -1,6 +1,6 @@
 // Assets lookup and tolerant loading, matching def_assets and _read_assets (without
 // validation) in skills/agent-orchestration/scripts/orch_assets.py. I/O is injected.
-import { copyNumberSpelling, markDecimal } from "./yaml-decimals.ts";
+import { copyNumberSpelling, isWholeDecimal, markDecimal } from "./yaml-decimals.ts";
 import { parseYaml, strip } from "./yaml.ts";
 import type { YamlMap, YamlOptions, YamlValue } from "./yaml.ts";
 
@@ -93,6 +93,23 @@ export function preferenceString(assets: YamlMap, key: string, fallback: string)
 export function preferenceBoolean(assets: YamlMap, key: string, fallback: boolean): boolean {
   const value = preference(assets, key);
   return typeof value === "boolean" ? value : fallback;
+}
+
+/** Python's `_process_option` for an integer: any other value, empty ones included, is `fallback`. */
+export function preferenceInt(
+  assets: YamlMap,
+  key: string,
+  least: number,
+  fallback: number,
+): number {
+  const at = key.lastIndexOf(".");
+  const section = preference(assets, key.slice(0, at));
+  if (!(section instanceof Map)) return fallback;
+  const value = section.get(key.slice(at + 1));
+  if (typeof value !== "number" || !Number.isInteger(value)) return fallback;
+  // Python bounds these integers for timedelta conversions.
+  if (value < least || value > 2 ** 31 - 1) return fallback;
+  return isWholeDecimal(section, key.slice(at + 1)) ? fallback : value;
 }
 
 /** Non-blank string entries of a list, like `model_avoid_entries`; `fallback` when not a list. */

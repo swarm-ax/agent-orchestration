@@ -1,13 +1,25 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
 import { openPlans } from "../../host/plans.ts";
 import { boardBacklog } from "./board-backlog.ts";
-import { check, PLANS, type Spec } from "./host-harness.process.test.ts";
-import { plan, row } from "./owner-harness.process.test.ts";
+import { runBoard } from "./entry.ts";
+import { check, NOW, plan, PLANS, row, type Spec } from "./host-harness.process.test.ts";
+
+const orch = new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url)
+  .pathname;
 
 // The ranking lines and filing proposal of `board` over ledger friction, against Python's.
 const friction = (signature: string, ref: string, extra: object = {}) =>
@@ -138,6 +150,7 @@ void test("board defers a change between its two reads", async (t) => {
           evidence: true,
           assetsSeen: "",
           full: false,
+          saves: [],
         });
         const plans = openPlans(env, undefined, pdir, "board").plans ?? [];
         writeFileSync(join(box, file), text);
@@ -154,9 +167,126 @@ void test("board leaves a plan it cannot stat to the plan reader", () => {
     symlinkSync("loop.md", join(pdir, "loop.md"));
     const env = { cwd: pdir, assetsPath: join(pdir, "assets.yaml"), home: pdir, env: {} };
     assert.doesNotThrow(() =>
-      boardBacklog(env, undefined, { pdir, evidence: true, assetsSeen: "", full: false }),
+      boardBacklog(env, undefined, {
+        pdir,
+        evidence: true,
+        assetsSeen: "",
+        full: false,
+        saves: [],
+      }),
     );
   } finally {
     rmSync(pdir, { recursive: true, force: true });
   }
+});
+
+void test("board keeps the backlog summary under the caller's cache folder", (t) => {
+  const box = mkdtempSync(join(tmpdir(), "board-cache-"));
+  const held = process.env.XDG_CACHE_HOME;
+  t.after(() => {
+    if (held === undefined) delete process.env.XDG_CACHE_HOME;
+    else process.env.XDG_CACHE_HOME = held;
+    rmSync(box, { recursive: true, force: true });
+  });
+  const state = join(box, "home");
+  const work = join(box, "work");
+  mkdirSync(state);
+  mkdirSync(work);
+  const assetsPath = join(state, "assets.yaml");
+  writeFileSync(assetsPath, "providers: []\n");
+  writeFileSync(join(state, "ledger.jsonl.archive-0000000000000001"), unlinked);
+  writeFileSync(join(state, "ledger.jsonl"), unlinked);
+  const caller = join(box, "caller-cache");
+  const other = join(box, "process-cache");
+  process.env.XDG_CACHE_HOME = other;
+  // Past the cache's racy-stat window, so the archive's lines may be saved.
+  const later = Date.now() + 10_000;
+  t.mock.method(Date, "now", () => later);
+  const vars = {
+    PATH: process.env.PATH ?? "",
+    HOME: state,
+    LANG: "C.UTF-8",
+    XDG_CACHE_HOME: caller,
+  };
+  const actual = runBoard(["--now", NOW], { cwd: work, assetsPath, home: state, env: vars });
+  assert.equal(actual.status, "handled", JSON.stringify(actual));
+  const saved = (cache: string): string[] => {
+    const dir = join(cache, "agent-orchestration", "ledger-summary");
+    return existsSync(dir) ? readdirSync(dir) : [];
+  };
+  assert.equal(saved(caller).length, 1);
+  assert.deepEqual(saved(other), []);
+});
+
+void test("a board that defers after reading the ledger saves no summary", (t) => {
+  const box = mkdtempSync(join(tmpdir(), "board-defer-"));
+  t.after(() => rmSync(box, { recursive: true, force: true }));
+  const state = join(box, "home");
+  const work = join(box, "work");
+  mkdirSync(state);
+  mkdirSync(work);
+  const assetsPath = join(state, "assets.yaml");
+  writeFileSync(assetsPath, "providers: []\n");
+  const dated = friction("gate:slow:check", "r1", { ts: "20260304T010000Z" });
+  writeFileSync(join(state, "ledger.jsonl.archive-0000000000000001"), dated);
+  writeFileSync(join(state, "ledger.jsonl"), unlinked);
+  const cache = join(box, "cache");
+  const later = Date.now() + 10_000;
+  t.mock.method(Date, "now", () => later);
+  const vars = {
+    PATH: process.env.PATH ?? "",
+    HOME: state,
+    LANG: "C.UTF-8",
+    XDG_CACHE_HOME: cache,
+  };
+  const actual = runBoard(["--now", NOW], { cwd: work, assetsPath, home: state, env: vars });
+  assert.equal(actual.status, "defer", JSON.stringify(actual));
+  assert.equal(existsSync(cache), false);
+});
+
+// A stale cursor is refused after the ledger was read, where Python has already saved its cache.
+void test("a board that refuses a stale cursor saves its cache, as Python does", (t) => {
+  const box = mkdtempSync(join(tmpdir(), "board-cursor-"));
+  t.after(() => rmSync(box, { recursive: true, force: true }));
+  const state = join(box, "home");
+  const work = join(box, "work");
+  const pdir = join(state, "plans");
+  mkdirSync(state);
+  mkdirSync(work);
+  mkdirSync(pdir);
+  for (const [name, text] of Object.entries(PLANS)) writeFileSync(join(pdir, name), text);
+  const assetsPath = join(state, "assets.yaml");
+  writeFileSync(assetsPath, "providers: []\n");
+  writeFileSync(join(state, "ledger.jsonl.archive-0000000000000001"), unlinked);
+  writeFileSync(join(state, "ledger.jsonl"), unlinked);
+  const cache = join(box, "cache");
+  const later = Date.now() + 10_000;
+  t.mock.method(Date, "now", () => later);
+  const vars = {
+    PATH: process.env.PATH ?? "",
+    HOME: state,
+    LANG: "C.UTF-8",
+    XDG_CACHE_HOME: cache,
+  };
+  const args = ["--json", "--cursor", "p1-0000000000000000", "--now", NOW];
+  const actual = runBoard(args, { cwd: work, assetsPath, home: state, env: vars });
+  assert.equal(actual.status, "handled", JSON.stringify(actual));
+  assert.equal(actual.exitCode, 1);
+  assert.equal(readdirSync(join(cache, "agent-orchestration", "ledger-summary")).length, 1);
+  const saved = join(state, "ledger.jsonl.backlog-cache.json");
+  assert.equal(existsSync(saved), false);
+  const python = spawnSync("python3", ["-I", orch, "board", ...args], {
+    cwd: work,
+    encoding: "utf8",
+    env: {
+      ...vars,
+      AGENT_ORCHESTRATION_ASSETS: assetsPath,
+      PYTHONDONTWRITEBYTECODE: "1",
+      _AO_LAUNCHER_PID: String(process.pid),
+    },
+    timeout: 10_000,
+  });
+  assert.equal(python.status, 1, python.stderr);
+  assert.equal(actual.stdout, python.stdout);
+  assert.equal(existsSync(saved), true);
 });

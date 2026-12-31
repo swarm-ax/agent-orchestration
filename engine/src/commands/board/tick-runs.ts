@@ -13,7 +13,7 @@ import { requireStandardRun } from "./tick-quirks.ts";
 import { loadTierArchive, scanTierFd, type TierSummary } from "./tick-runs-scan.ts";
 
 export type FastRunsOptions = {
-  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly env: Readonly<Record<string, string | undefined>>;
   readonly pending?: PendingReducedWrite[];
   readonly afterRead?: () => void;
   readonly nowNs?: () => bigint;
@@ -62,7 +62,7 @@ export function requireNoFastRuns(
   catalog: YamlMap,
   ledger: string,
   active: ReadonlySet<string>,
-  options: FastRunsOptions = {},
+  options: FastRunsOptions,
 ): void {
   if (active.size === 0) return;
   checkCatalog(view, catalog);

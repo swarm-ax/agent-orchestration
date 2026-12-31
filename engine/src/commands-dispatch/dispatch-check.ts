@@ -29,7 +29,7 @@ import {
   type readArgs,
   requireNoLocalPlan,
 } from "./result.ts";
-import { plainRefusal, requireRepoName } from "./verdict-claim.ts";
+import { namedRepository, plainRefusal } from "./verdict-claim.ts";
 import {
   finalCheckout,
   finalRange,
@@ -136,9 +136,11 @@ function selectionRefusal(
       (found.row.exact_shorthand !== true || attemptArgs.flags.has("--final-review"))
     )
       deferNow("orchestrator receipt");
-    requireRepoName(repoName, found);
+    const held = namedRepository(ref, repoName, attemptArgs.flags, found, checkout);
+    if (held !== undefined) return held;
     if (!attemptArgs.flags.has("--final-review")) {
-      const refusal = plainRefusal(ref, found, attemptArgs.flags, checkout);
+      const byName = repoName !== undefined;
+      const refusal = plainRefusal(ref, found, attemptArgs.flags, checkout, byName);
       if (refusal !== undefined) return refusal;
     }
     return { args: attemptArgs, accepted: found, file };

@@ -552,28 +552,67 @@ process.stdout.write(JSON.stringify(runLedgerMutation("report", process.argv.sli
   });
 }
 
-await test("R3: harness overlay with report_acks and owner_language defers cleanly matching Python", () => {
-  const overlay = [
+/** Appends once in each implementation; output and row must match. */
+function overlayMatches(assets: string, caller: Record<string, string>, stdout?: string): void {
+  let actual!: Run;
+  let actualRow!: Record<string, unknown>;
+  const seed = (box: Box) => writeFileSync(box.env.AGENT_ORCHESTRATION_ASSETS ?? "", assets);
+  inSandbox((box) => {
+    seed(box);
+    actual = port(box, "e-ov", "ack", caller);
+    assert.equal(actual.status, "handled", JSON.stringify(actual));
+    actualRow = lastRow(box);
+  });
+  inSandbox((box) => {
+    seed(box);
+    const expected = python(box, "e-ov", "ack", caller);
+    assert.deepEqual(
+      [actual.exitCode, actual.stdout, actual.stderr],
+      [expected.status, expected.stdout, expected.stderr],
+    );
+    if (stdout !== undefined) assert.equal(expected.stdout.trim(), stdout);
+    assert.deepEqual(normalizeRow(actualRow), normalizeRow(lastRow(box)));
+  });
+}
+
+const overlayOf = (name: string, ...preferences: string[]): string =>
+  [
     "harnesses:",
-    "  t3:",
+    `  ${name}:`,
     "    preferences:",
-    "      report_acks: true",
-    "      owner_language: es",
+    ...preferences.map((l) => `      ${l}`),
     "",
   ].join("\n");
-  const harnessEnv = { T3CODE_THREAD_ID: "thread-1" };
-  inSandbox((box) => {
-    writeFileSync(box.env.AGENT_ORCHESTRATION_ASSETS ?? "", overlay);
-    const actual = port(box, "e-ov", "ack", harnessEnv);
-    assert.equal(actual.status, "defer", JSON.stringify(actual));
-    assert.equal(actual.reason, "harness overlays");
-    assert.equal(bytes(box), null);
-    assert.equal(existsSync(`${box.ledger}.reports.lock`), false);
-    assert.equal(existsSync(`${box.ledger}.write.lock.sqlite`), false);
-    const expected = python(box, "e-ov", "ack", harnessEnv);
-    assert.equal(expected.stdout.trim(), "action: report once in es");
-    assert.equal(lastRow(box).silent, false);
-  });
+const T3 = { T3CODE_THREAD_ID: "thread-1" };
+
+await test("the calling harness's overlay sets report_acks and owner_language", () => {
+  overlayMatches(
+    overlayOf("t3", "report_acks: true", "owner_language: es"),
+    T3,
+    "action: report once in es",
+  );
+});
+
+await test("another harness's overlay, an empty and a malformed section change nothing", () => {
+  overlayMatches(overlayOf("codex", "report_acks: true"), T3, "action: none");
+  overlayMatches("harnesses: {}\n", T3, "action: none");
+  overlayMatches("harnesses: 5\n", T3, "action: none");
+  overlayMatches("harnesses: {t3: 5}\n", T3, "action: none");
+});
+
+await test("an overlay aliases the repository; rotation stays with the unscoped file", () => {
+  overlayMatches(overlayOf("t3", "ledger: {repo_aliases: {proj: orchard}, rotate_bytes: 1}"), T3);
+});
+
+await test("empty values in an overlay's deciding fields answer as Python does", () => {
+  for (const value of ["null", "0", "0.0", '""', "[]", "{}", "false"]) {
+    const base = "preferences: {report_acks: true, owner_language: es}\n";
+    for (const field of ["report_acks", "owner_language", "ledger"])
+      overlayMatches(base + overlayOf("t3", `${field}: ${value}`), T3);
+    overlayMatches(`${base}harnesses: ${value}\n`, T3);
+    overlayMatches(`${base}harnesses: {t3: ${value}}\n`, T3);
+    overlayMatches(`${base}harnesses: {t3: {preferences: ${value}}}\n`, T3);
+  }
 });
 
 const PAUSE_REPORT = `import os, sys, time

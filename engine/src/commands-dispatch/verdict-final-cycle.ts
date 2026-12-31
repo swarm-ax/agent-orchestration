@@ -156,30 +156,25 @@ function refused(seen: Seen, receipt: rev.Row, ledger: string): CycleAnswer | un
     if (cycle.changed || reserved.selection !== slot.selection) return pending(false);
     if (!rev.sameRun(worker, slot.run)) return pending(true);
   }
-  if (slot.selection === "") return undecided();
+  // Replay can recover the cycle ID from earlier rows, but Python indexes the active row.
+  if (slot.selection === "" || !Object.hasOwn(reserved, "cycle")) return undecided();
   const same = ["cycle", "base", "head"].every((key) => receipt[key] === reserved[key]);
   if (!same || (call.bound && !rev.truthy(worker))) return pending(true);
   return dependent(call, ledger, history, rounds) ? hold(SEPARATE, true) : undefined;
 }
 
 /** The replay or the first binding of the reserved slot. */
-function bindSlot({ call, history, snapshots, cycle }: Seen): CycleAnswer {
+function bindSlot({ call, history, snapshots, cycle }: Seen, ports: Ports): CycleAnswer {
   const { slot } = call;
   const reserved = cycle.slot;
   // `claim` refuses a `--base` other than the reserved one with its own text.
   if (reserved.base !== slot.base || reserved.head !== slot.head) return undecided();
-  if (rev.truthy(reserved.worker_run)) return { replayed: true };
-  // The reservation transitions refuse a turn or selection that another reservation holds.
-  const taken = snapshots.some(
-    (row) =>
-      rev.truthy(row.worker_run) &&
-      (rev.sameRun(row.worker_run, slot.run) || row.selection === slot.selection),
-  );
-  if (taken)
+  if (!ports.allowsDispatchBinding(cycle, slot.selection, slot.run))
     return hold(
       "rerun select --final-review and dispatch-check with fresh selection and worker IDs",
       true,
     );
+  if (rev.truthy(reserved.worker_run)) return { replayed: true };
   return { claim: bindRow(reserved, history.caps[snapshots.indexOf(reserved)], call) };
 }
 
@@ -213,5 +208,5 @@ export function correctedCycle(call: CycleCall, history: History): CycleAnswer {
   const pending = (locked: boolean): CycleAnswer =>
     hold(ports.validateCycle({ ref, repo }, cycle, options) ?? undecided(), locked);
   const seen = { call, history, snapshots, rounds, cycle, pending };
-  return decided(seen) ?? refused(seen, receipt, view.real) ?? bindSlot(seen);
+  return decided(seen) ?? refused(seen, receipt, view.real) ?? bindSlot(seen, ports);
 }

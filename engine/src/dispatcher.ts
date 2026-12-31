@@ -1,9 +1,9 @@
 import { Buffer } from "node:buffer";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute } from "node:path";
 import process from "node:process";
-import { fileURLToPath } from "node:url";
 
+import { bridgeArgs } from "./bridge-script.ts";
 import { exitStatus } from "./exit-status.ts";
 import { emitReply, lossy, lossyEnvironment } from "./rpc-wire.ts";
 import { selfEntry } from "./self-entry.ts";
@@ -12,17 +12,11 @@ import { feedStdin, giveStdin, stdinTaken } from "./stdin-handover.ts";
 
 /** @public Compatibility exports for existing dispatcher callers. */
 export { emitReply, engineDir, lossy, lossyEnvironment } from "./rpc-wire.ts";
-
-export const bridge = fileURLToPath(new URL("../bridge.py", import.meta.url));
+export { bridge, bridgeArgs } from "./bridge-script.ts";
 
 // The downloaded bundle ships no bridge.py, so it hands over like the native binary does.
 function packaged(native: boolean | undefined): boolean {
   return native === true || selfEntry().endsWith(".mjs");
-}
-
-function bridgePath(native: boolean): string {
-  const dir = process.env.AO_ENGINE_DIR ?? "";
-  return native && isAbsolute(dir) ? join(dir, "bridge.py") : bridge;
 }
 
 export function dispatch(argv: string[], input?: Buffer, native?: boolean): number | undefined {
@@ -45,10 +39,10 @@ type Settled = (status: number) => void;
 
 function pythonArgs(argv: readonly string[], native: boolean | undefined): string[] {
   const handover = packaged(native);
-  const path = bridgePath(handover);
+  const bridge = bridgeArgs(handover ? (process.env.AO_ENGINE_DIR ?? "") : "");
   const cli = process.env.AO_PYTHON_CLI ?? "";
-  if (argv.length === 1 && argv[0] === "--rpc") return ["-I", path];
-  return handover && isAbsolute(cli) ? ["-I", cli, ...argv] : ["-I", path, "--cli", ...argv];
+  if (argv.length === 1 && argv[0] === "--rpc") return bridge;
+  return handover && isAbsolute(cli) ? ["-I", cli, ...argv] : [...bridge, "--cli", ...argv];
 }
 
 export interface Captured {

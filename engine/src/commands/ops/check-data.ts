@@ -1,5 +1,3 @@
-export { escalationPreferences } from "./check-escalation.ts";
-
 import { isDeepStrictEqual } from "node:util";
 
 import { preference, pyRepr } from "../../core/entry.ts";

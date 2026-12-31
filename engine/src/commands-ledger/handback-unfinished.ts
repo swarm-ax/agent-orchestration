@@ -1,8 +1,8 @@
 import { shellQuote } from "../commands-dispatch/pycompat.ts";
+import { commandRef } from "../commands/landing/command.ts";
 import { parsePme } from "../commands/review/ledger-fields.ts";
 import { runKey } from "../commands/shared/run-id.ts";
 import { pyRepr } from "../core/entry.ts";
-import { text } from "./argv.ts";
 import { activeReceipt, rung, scopedRows } from "./handback-attribution.ts";
 import { blockedCatalog } from "./handback-catalog.ts";
 import { handbackLookup } from "./handback-lookup.ts";
@@ -58,7 +58,7 @@ export function logCommand(
   effective: string,
 ): string {
   const { flags, ref: raw, designBlock } = request;
-  const shownRef = raw.includes("://") ? raw : ref;
+  const shownRef = commandRef({ ref: raw }, ref);
   const command = [
     "orch.py",
     "log",
@@ -77,8 +77,10 @@ export function logCommand(
     "--repo",
     repo || "<repo>",
   ];
-  for (const flag of ["--assets", "--catalog", "--ledger", "--repo-dir", "--now"])
-    if (flags.has(flag)) command.push(flag, text(flags, flag));
+  for (const flag of ["--assets", "--catalog", "--ledger", "--repo-dir", "--now"]) {
+    const value = flags.get(flag);
+    if (typeof value === "string") command.push(flag, value);
+  }
   return command.map(shellQuote).join(" ");
 }
 
@@ -98,11 +100,11 @@ export function routeUnfinished(
   header: string[],
   validation: { invalid: boolean; invalidEffective: boolean },
 ): LedgerCommandResult {
-  const { flags, ref: raw } = request;
+  const { ref: raw } = request;
   const lookup = handbackLookup(env, request);
   const { repo, ref, limit, auto } = lookup;
   const blocked = status === "blocked";
-  const canCount = !blocked || blockedCatalog(env, text(flags, "--catalog"), header);
+  const canCount = !blocked || blockedCatalog(env, request.catalog, header);
   const { run, effective } = attribution(request, lookup, validation.invalidEffective);
   const missing = missingDesign(request, { repo, ref, run, effective });
   if (missing.length > 0)

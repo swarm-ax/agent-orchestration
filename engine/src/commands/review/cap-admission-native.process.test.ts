@@ -165,12 +165,16 @@ const PLAN_HOLDS: Readonly<Record<string, Case>> = {
   },
 };
 
+function sameHold({ py, ts, seed, expected, written }: ReturnType<typeof run>) {
+  assert.ok(py.stdout.includes("local plan plan-x overlaps"), py.stdout);
+  assert.equal(ts.status, "handled", JSON.stringify({ py, ts }));
+  assert.deepEqual([ts.exitCode, ts.stdout, ts.stderr], [py.rc, py.stdout, ""]);
+  assert.deepEqual([py.rc, expected, written], [3, seed, seed]);
+}
+
 for (const [name, c] of Object.entries(PLAN_HOLDS)) {
   void test("local plan overlap still holds: " + name, (t) => {
-    const { py, ts, seed, written } = run(t, c);
-    assert.ok(py.stdout.includes("local plan plan-x overlaps"), py.stdout);
-    assert.equal(ts.status, "defer", JSON.stringify({ py, ts }));
-    assert.equal(written, seed);
+    sameHold(run(t, c));
   });
 }
 
@@ -192,20 +196,19 @@ for (const [name, refs] of Object.entries(TARGET_REFS))
   for (const [op, flags] of Object.entries({ query: [], close: [CLOSE] })) {
     void test(`local plan overlap still holds with ${name}, ${op}`, (t) => {
       const c: Case = { rows: (r) => [...plan(r.base, r.head), round(r)], flags, refs };
-      const { py, ts, seed, written } = run(t, c);
-      assert.equal(py.rc, 3, py.stdout);
-      assert.ok(py.stdout.includes("local plan plan-x overlaps"), py.stdout);
-      assert.equal(ts.status, "defer", JSON.stringify({ py, ts }));
-      assert.equal(written, seed);
+      sameHold(run(t, c));
     });
   }
 
-// `--self-review` skips the target tip, so a numbered cap may not rely on it there.
+void test("a target tip with a name Python splits differently defers", (t) => {
+  const refs = (r: Repo) => void r.git("update-ref", "refs/remotes/gh\u0085ost/HEAD", r.base);
+  const { ts, seed, written } = run(t, { rows: (r) => [...plan(r.base, r.head), round(r)], refs });
+  assert.deepEqual([ts.status, written], ["defer", seed]);
+});
+
 void test("local plan overlap still holds with --self", (t) => {
   const c: Case = { rows: (r) => plan(r.base, r.head), flags: ["--self"] };
-  const { py, ts, seed, written } = run(t, c);
-  assert.equal(ts.status, "defer", JSON.stringify({ py, ts }));
-  assert.equal(written, seed);
+  sameHold(run(t, c));
 });
 
 // Python may hold or answer these; TS must answer exactly or leave the ledger alone.
