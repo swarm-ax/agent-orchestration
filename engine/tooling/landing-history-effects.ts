@@ -1,15 +1,34 @@
 // Compare the checkout and its actual object stores, not the files Git says it wrote.
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, readdirSync, readlinkSync } from "node:fs";
-import { join } from "node:path";
+import {
+  existsSync,
+  realpathSync,
+  lstatSync,
+  readFileSync,
+  readdirSync,
+  readlinkSync,
+} from "node:fs";
+import { join, resolve } from "node:path";
 
 type Stamp = { identity: string; hash: string; mtime: bigint; ctime: bigint; refresh: boolean };
 type Inventory = Map<string, Stamp>;
 
+function addAlternates(roots: Set<string>, store: string) {
+  const alternates = join(store, "info/alternates");
+  if (existsSync(alternates))
+    for (const line of readFileSync(alternates, "utf8").split("\n")) {
+      if (!line || line.startsWith("#")) continue;
+      if (line.startsWith('"')) throw Error("Supply unquoted frozen alternate paths");
+      roots.add(realpathSync(resolve(store, line)));
+    }
+}
+
 export function inventory(repo: string, shared: readonly string[], before?: Inventory): Inventory {
   const files: Inventory = new Map();
-  for (const root of [repo, ...shared]) {
+  const roots = new Set([repo, ...shared]);
+  for (const root of roots) {
     const store = root === repo ? join(repo, ".git/objects") : root;
+    addAlternates(roots, store);
     const paths = ["", ...readdirSync(root, { recursive: true, encoding: "utf8" })];
     const names = new Set(paths.map((path) => join(root, path)));
     for (const path of names) {

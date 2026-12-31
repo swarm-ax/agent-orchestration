@@ -139,7 +139,7 @@ function withReplay<T>(
       return fail(String(cleanup));
     }
     if (effects.locked && rh.deferralReason(error) !== undefined)
-      return fail("landing inputs changed after locking; check the ledger and rerun land-check");
+      return fail("landing could not finish after locking; check the ledger and rerun land-check");
     throw error;
   }
   try {

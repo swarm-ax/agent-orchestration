@@ -64,10 +64,7 @@ export function nodeCompositorPorts(
       const h = w(e, () => undefined);
       if (h !== undefined) throw new f.PyOSError(h);
     };
-    const [git, exec] = [
-      nf.rangeSnapshot(nf.nodeCheckoutGit(envO, pre.repoDir)),
-      o.exec ?? spawnUtf8Exec,
-    ];
+    const [git, exec] = [nf.nodeCheckoutGit(envO, pre.repoDir), o.exec ?? spawnUtf8Exec];
     const entries = snap.entries();
     return {
       o: Object.assign({}, envO, { assets: pre.assets }),
@@ -312,7 +309,8 @@ export function nodeCompositorPorts(
           if (pol.binding && typeof ld.planBinding(a, pol.lp, entries, pre.replay) !== "object")
             rh.defer("plan transfer ledger changed");
           const rc: nr.RC = { ...ctxOf(ctx), entries };
-          if (!p8.checkCap(rc, alternate)) nr.checkRanges(() => ({ ...rc, catalog }), rows, a);
+          if (!p8.checkCap(rc, alternate))
+            nr.checkRanges(() => ({ ...rc, git: nf.rangeSnapshot(rc.git), catalog }), rows, a);
         },
       });
       const { followups, decidedAssets } = pre;

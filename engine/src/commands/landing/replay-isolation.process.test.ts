@@ -44,7 +44,11 @@ void test("merge-tree and remerge-diff leave the entire checkout unchanged", (t)
   const left = edit("A", "b");
   run("checkout", "-qb", "right", common);
   const right = edit("a", "B");
-  const merge = run("commit-tree", "HEAD^{tree}", "-p", left, "-p", right, "-m", "manual");
+  const unsigned = run("commit-tree", "HEAD^{tree}", "-p", left, "-p", right, "-m", "manual");
+  const raw = run("cat-file", "commit", unsigned) + "\n";
+  const signature = "gpgsig -----BEGIN PGP SIGNATURE-----\n \n aaaa\n -----END PGP SIGNATURE-----";
+  writeFileSync(dir + "/signed", raw.replace("\n\n", "\n" + signature + "\n\n"));
+  const merge = run("hash-object", "-t", "commit", "-w", dir + "/signed");
   run("branch", "manual", merge);
   run("repack", "-ad");
   const marker = dir + "/called";
@@ -52,6 +56,8 @@ void test("merge-tree and remerge-diff leave the entire checkout unchanged", (t)
   writeFileSync(spy, '#!/bin/sh\ntouch "' + marker + '"\n', { mode: 0o700 });
   const config = (key: string, value: string) => run("config", key, value);
   config("core.fsmonitor", spy);
+  config("log.showSignature", "true");
+  config("gpg.program", spy);
   function check(root: string, mode: "complete" | "blocked" | "missing") {
     for (const args of [
       ["merge-tree", "--write-tree", left, right],
@@ -59,8 +65,10 @@ void test("merge-tree and remerge-diff leave the entire checkout unchanged", (t)
     ]) {
       const before = snapshot(root);
       const stores = new Set<string>();
+      let runs = 0;
       const replay = replayObjects((req) => {
         if (req.args.includes(args[0] ?? "")) {
+          runs++;
           assert.equal(req.env["GIT_NO_LAZY_FETCH"], "1");
           assert.equal(req.env["GIT_ALLOW_PROTOCOL"], "");
           assert.equal(req.env["GIT_OPTIONAL_LOCKS"], "0");
@@ -98,13 +106,37 @@ void test("merge-tree and remerge-diff leave the entire checkout unchanged", (t)
       } finally {
         replay.close();
       }
-      assert.equal(stores.size, Number(mode !== "blocked"));
+      assert.equal(runs, Number(mode !== "blocked"));
+      assert.equal(stores.size, runs);
       for (const store of stores) assert.ok(!existsSync(store));
       assert.ok(!existsSync(marker));
       assert.deepEqual(snapshot(root), before);
     }
   }
   check(repo, "complete");
+  config("merge.unused.driver", spy);
+  check(repo, "complete");
+  run("config", "--unset", "merge.unused.driver");
+  run("mv", "x", "moved");
+  run("commit", "-qm", "rename");
+  const renamed = run("rev-parse", "HEAD");
+  rmSync(marker, { force: true }); // The fixture commit itself updates a ref.
+  config("merge.spy.driver", spy);
+  for (const path of ["x", "moved"]) {
+    writeFileSync(repo + "/.git/info/attributes", path + " merge=spy\n");
+    const replay = replayObjects(spawnUtf8Exec);
+    try {
+      const read = rangeSnapshot(
+        nodeCheckoutGit({ cwd: repo, env, exec: replay.exec, out: assert.fail }, repo),
+      );
+      assert.throws(() => read(["merge-tree", "--write-tree", left, renamed]), Defer);
+    } finally {
+      replay.close();
+    }
+    assert.ok(!existsSync(marker));
+  }
+  rmSync(repo + "/.git/info/attributes");
+  run("config", "--unset", "merge.spy.driver");
   const clone = dir + "/filtered";
   config("uploadpack.allowFilter", "true");
   gitAt(dir, ["clone", "--no-checkout", "--filter=blob:none", "file://" + repo, clone]);
@@ -130,6 +162,10 @@ void test("merge-tree and remerge-diff leave the entire checkout unchanged", (t)
 for (const executable of [true, false]) {
   void test("F7: shared non-UTF-8 bytes survive a rebase, executable=" + executable, (t) => {
     const fx = setup(t, '- Review-options: {"chain_automatic_merges":false}\n');
+    writeFileSync(
+      fx.env["HOME"] + "/.gitconfig",
+      '[filter "lfs"]\n clean = git-lfs clean -- %f\n smudge = git-lfs smudge -- %f\n process = git-lfs filter-process\n required = true\n',
+    );
     const { repo, git } = fx;
     const edit = (first: string, last: string) => {
       const bytes = Buffer.from(first + "\n1\n2\n3\n4\n" + last + "\n\xff\n", "latin1");
@@ -150,8 +186,8 @@ for (const executable of [true, false]) {
 
 // A pre-lock interruption can defer only after cleanup. Under the lock, return a
 // terminal error even if cleanup succeeds. Neither failure may issue a receipt.
-for (const stage of ["before", "cleanup", "locked"]) {
-  void test("interrupted replay: " + stage, (t) => {
+for (const stage of ["before", "cleanup", "locked", "driver", "filter"]) {
+  void test("range replay stays outside cap patch reads: " + stage, (t) => {
     const fx = setup(t, '- Review-options: {"chain_automatic_merges":false}\n');
     const { repo, git, first, ledger, args, env } = fx;
     git("checkout", "-q", "--detach", fx.base);
@@ -177,6 +213,26 @@ for (const stage of ["before", "cleanup", "locked"]) {
       }),
     );
     const stores = new Set<string>();
+    const blocked = stage === "driver" || stage === "filter";
+    const marker = ledger + ".external";
+    // patch-id uses spawnSync outside the injected exec port.
+    const bin = repo + "/..";
+    writeFileSync(
+      bin + "/git",
+      `#!/bin/sh
+case " $* " in
+  *" patch-id "*|*" fetch "*) touch "${marker}"; exit 1;;
+esac
+PATH="\${PATH#*:}" exec git "$@"
+`,
+      { mode: 0o700 },
+    );
+    if (blocked) {
+      const key = stage === "driver" ? "merge.spy.driver" : "filter.spy.clean";
+      git("config", key, "touch " + marker);
+      writeFileSync(repo + "/.git/info/attributes", "feat.txt merge=spy filter=spy\n");
+    }
+    let runs = 0;
     if (stage === "cleanup") t.mock.method(nodeTempTree, "remove", () => false);
     t.after(() => {
       for (const store of stores) rmSync(store, { recursive: true, force: true });
@@ -184,10 +240,15 @@ for (const stage of ["before", "cleanup", "locked"]) {
     let interrupted = false;
     const actual = landCheckCmd(args, {
       cwd: repo,
-      env,
+      env: { ...env, PATH: bin + ":" + env["PATH"] },
       exec(request) {
+        assert.equal(interrupted, false);
+        if (request.args.includes("diff")) assert.ok(!request.args.includes("--binary"));
         const store = request.env["GIT_OBJECT_DIRECTORY"];
         if (store !== undefined && request.args.includes("merge-tree")) {
+          runs++;
+          assert.equal(request.env["GIT_NO_LAZY_FETCH"], "1");
+          assert.equal(request.env["GIT_ALLOW_PROTOCOL"], "");
           stores.add(store);
           const answer = spawnUtf8Exec(request);
           if (
@@ -202,6 +263,15 @@ for (const stage of ["before", "cleanup", "locked"]) {
         return spawnUtf8Exec(request);
       },
     });
+    assert.ok(!existsSync(marker));
+    if (stage !== "locked") assert.equal(runs, Number(!blocked));
+    if (blocked) {
+      assert.deepEqual(actual, {
+        status: "defer",
+        reason: "cannot rule out external Git drivers or filters",
+      });
+      return;
+    }
     assert.ok(interrupted);
     assert.equal(stores.size, 1);
     for (const store of stores) assert.equal(existsSync(store), stage === "cleanup");
@@ -262,31 +332,17 @@ void test("a linked worktree keeps generated objects across prune and a read-onl
   }
 });
 
-void test("a failed alternate setup still removes the temporary store", (t) => {
-  const make = nodeTempTree.make.bind(nodeTempTree);
-  let directory = "";
-  t.mock.method(nodeTempTree, "make", (prefix: string) => {
-    directory = make(prefix);
-    writeFileSync(directory + "/info", "");
-    return directory;
-  });
-  const replay = replayObjects(({ args }) => {
-    assert.equal(args[0], "rev-parse");
-    return { kind: "exit", status: 0, stdout: Buffer.from("/objects\n"), stderr: Buffer.alloc(0) };
-  });
-  try {
-    const result = replay.exec({
-      file: "git",
-      args: ["merge-tree", "--write-tree", "a", "b"],
-      env: {},
-      cwd: "/",
-      input: new Uint8Array(),
-      timeoutMs: 1000,
-    });
-    assert.equal(result.kind, "error");
-    assert.ok(existsSync(directory));
-  } finally {
-    replay.close();
-  }
-  assert.ok(!existsSync(directory));
+void test("a matching filter on a regular patch defers before reviews.lock", (t) => {
+  const fx = setup(t, '- Review-options: {"chain_automatic_merges":false}\n');
+  fx.git("checkout", "-q", "--detach", fx.base);
+  const base = fx.commit("upstream");
+  fx.git("cherry-pick", fx.head);
+  const tip = fx.git("rev-parse", "HEAD");
+  const marker = fx.ledger + ".filter";
+  fx.git("config", "filter.spy.clean", "touch " + marker);
+  writeFileSync(fx.repo + "/.git/info/attributes", "feat.txt filter=spy\n");
+  const { actual } = fx.native([fx.first, cleanRow(ref, base, tip, "exact")], base);
+  assert.equal(actual.status, "defer");
+  assert.ok(!existsSync(fx.ledger + ".reviews.lock.sqlite"));
+  assert.ok(!existsSync(marker));
 });

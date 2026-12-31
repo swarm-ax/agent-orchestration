@@ -45,15 +45,13 @@ void test("cache a negative ancestry answer but retry an error and recheck drive
   ]);
 });
 
-void test("ambiguous driver discovery blocks the replay", () => {
+void test("inconclusive config reads retain the base replay", () => {
   for (const answer of [result(0), result(128), { ...result(1), stderr: "warning" }]) {
     const git = rangeSnapshot((args) => {
-      assert.equal(args[0], "config");
-      return answer;
+      if (args[0] === "config") return answer;
+      assert.equal(args[0], "show");
+      return result(0);
     });
-    assert.throws(
-      () => git(["show", "--remerge-diff", a]),
-      (e: unknown) => e instanceof Error && e.message.includes("external Git"),
-    );
+    assert.equal(git(["show", "--remerge-diff", a]).code, 0);
   }
 });

@@ -3,7 +3,10 @@
 // with --replay-controls BASE_ENGINE for the histories that Git has to replay.
 // PRIVATE.json is an ordered array of histories (arrays of review-round ledger
 // rows, oldest first). Supply a disposable copy and the repository's Git object
-// directory. Only aggregate counts and one-based history positions leave here.
+// directory. Use a fresh private copy of every object store without hard links.
+// Freeze outside writers and point all alternates at the copies. Compare once.
+// Never retry flagged histories in place: an extra object can already exist on retry.
+// Only aggregate counts and one-based history positions leave here.
 // This is a normalized range comparison. Set event to review-round, repo to
 // demo and ref to github.com/org/demo#7 to match the disposable checkout.
 // Default missing or null dirty to false and evidence to ["diff-ok"]. Keep
@@ -103,7 +106,8 @@ function review(row: Row) {
   return result;
 }
 
-const shared = synthetic ? [] : [resolve(objects)];
+const shared = [dir + "/home", dir + "/state", dir + "/origin.git"];
+if (!synthetic) shared.push(resolve(objects));
 function run(before: string, cmd?: typeof landCheckCmd) {
   for (const file of readdirSync(dir))
     if (file.startsWith("ledger.jsonl.") || file === "receipt")
@@ -123,7 +127,9 @@ function run(before: string, cmd?: typeof landCheckCmd) {
     }
     if (request.args.includes("merge-tree") || request.args.includes("--remerge-diff")) {
       effects.replayCalls++;
-      writes.push(JSON.stringify(request.args));
+      // Keep the signature guard in the ordered trace above. It does not change
+      // the replay inputs or count as an extra object-producing command.
+      writes.push(JSON.stringify(request.args.filter((arg) => arg !== "--no-show-signature")));
     }
     return spawnUtf8Exec(request);
   };

@@ -127,7 +127,13 @@ export function replayObjects(base: Exec): { exec: Exec; close: () => void } {
         ? store.alternate + ":" + existing
         : store.alternate,
     };
-    return base({ ...request, env });
+    const args =
+      writes && request.args.includes("--remerge-diff")
+        ? request.args.flatMap((arg) =>
+            arg === "--remerge-diff" ? [arg, "--no-show-signature"] : [arg],
+          )
+        : request.args;
+    return base({ ...request, args, env });
   };
   return {
     exec,

@@ -62,3 +62,22 @@ void test("allow only forward refresh of identical loose and ordinary packed obj
   writeFileSync(file, "xyz");
   assert.ok(changes(cruft, read()).packed);
 });
+
+void test("a write to an alternate of an alternate fails the first comparison", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "chain-"));
+  t.after(() => rmSync(dir, { force: true, recursive: true }));
+  const repo = join(dir, "repo");
+  execFileSync("git", ["init", "-q", repo]);
+  const shared = join(dir, "shared");
+  const objects = join(dir, "objects");
+  mkdirSync(join(shared, "info"), { recursive: true });
+  mkdirSync(objects);
+  writeFileSync(join(shared, "info/alternates"), "../objects\n");
+  const before = inventory(repo, [shared]);
+  execFileSync("git", ["hash-object", "-w", "--stdin"], {
+    cwd: repo,
+    env: { ...process.env, GIT_OBJECT_DIRECTORY: objects },
+    input: "deterministic extra object",
+  });
+  assert.ok(changes(before, inventory(repo, [shared])).loose);
+});
