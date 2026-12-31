@@ -154,10 +154,11 @@ await runCases([
   ),
 ]);
 await checkCli(
-  c("full handback after rotation needs no Python handoff", [run("incomplete", "--full")], {
-    ...rotated(row(SELECT)),
-    has: logged,
-  }),
+  c(
+    "full handback after rotation needs no Python handoff",
+    [run("incomplete", "--full", "--catalog", "other.yaml")],
+    { ...rotated(row(SELECT)), work: { "other.yaml": "models: []\n" }, has: logged },
+  ),
 );
 
 const empty = ["[]", "{}", '""', "0", "0.0", "null"];
