@@ -69,9 +69,17 @@ function fixture(folder: string) {
   const source = "forge.example/team/example";
   const ref = source + "#7";
   g("remote", "add", "origin", "git@forge.example:team/example.git");
-  const compare = (label: string, history: Row[], from = start, full = false, deferred?: 0 | 3) => {
-    const path = seeded(history);
-    const before = readFileSync(path);
+  const compare = (
+    label: string,
+    history: Row[],
+    from = start,
+    full = false,
+    deferred?: 0 | 3 | string,
+    missing = false,
+  ) => {
+    const parent = join(box, "absent");
+    const path = missing ? join(parent, "nested", "ledger.jsonl") : seeded(history);
+    const before = missing ? Buffer.alloc(0) : readFileSync(path);
     const argv = [
       "--repo",
       dir,
@@ -97,7 +105,8 @@ function fixture(folder: string) {
     if (deferred !== undefined) assert.deepEqual(tree(box), snapshot, label);
     const actual = readFileSync(path);
     const written = rows(path).slice(history.length);
-    writeFileSync(path, before);
+    if (missing) rmSync(parent, { recursive: true });
+    else writeFileSync(path, before);
     // Give Python the UUID already drawn by the native writer. Compare the entire file, including key order.
     const key = written[0]?.idempotency_key ?? "0".repeat(32);
     assert.ok(typeof key === "string");
@@ -115,7 +124,8 @@ function fixture(folder: string) {
       assert.deepEqual(result, { status: "defer", reason: "scope receipt identity" }, label);
       assert.equal(py.stderr, "");
       const [code, out] = JSON.parse(py.stdout) as [number, string];
-      assert.equal(code, deferred, out);
+      assert.equal(code, typeof deferred === "string" ? 0 : deferred, out);
+      if (typeof deferred === "string") assert.ok(out.includes("candidates: " + deferred), out);
       assert.deepEqual(actual, before);
       if (code === 3) assert.deepEqual(readFileSync(path), before);
       else {
@@ -263,4 +273,31 @@ void test("scope --full retries only the remotes matching the claim or literal p
     middle,
     true,
   );
+});
+
+void test("scope defers ambiguous full retries before creating locks", () => {
+  const { g, start, compare } = fixture("flat");
+  g("remote", "set-url", "origin", "git@github.com:o/example.git");
+  const pr = "github.com/o/example#7";
+  for (const [label, candidate] of [
+    ["https:-github.com-o-example-pull-7", pr],
+    ["https:-github.com-o-example-pull-7-files", pr],
+    ["https:-github.com-o-example-issues-7", "https://github.com/o/example/issues/7"],
+    ["https:-github.com-x-y-pull-7", "none"],
+    ["http:-github.com-o-example-pull-7", pr],
+    ["o/example.git.git#7", pr],
+  ] as const)
+    compare(label, [], start, true, candidate);
+  compare("https:-github.com-o-example-pull-7", []);
+  for (const route of ["issues", "pull", "pulls", "pull-requests", "merge_requests"]) {
+    g("remote", "set-url", "origin", `https://gitlab.com/g/${route}/example.git`);
+    compare(`g/${route}/example#7`, [], start, true, "none (unsupported nonnumeric item ID");
+  }
+});
+
+void test("scope creates missing ledger parents and matches a one-segment forge path", () => {
+  const { g, start, ref, compare } = fixture("nested");
+  compare(ref, [], start, false, undefined, true);
+  g("remote", "set-url", "origin", "https://forge.example/example.git");
+  compare("FORGE.example/example#7", [], start, true);
 });

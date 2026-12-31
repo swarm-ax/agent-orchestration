@@ -1,3 +1,4 @@
+import { pythonRegex } from "../../parity/regex.ts";
 import { appendPreflight, ledgerPath } from "../ledger/store.ts";
 import { deferralReason, type CommandResult } from "../shared/result.ts";
 import * as h from "./node-round-helpers.ts";
@@ -32,6 +33,13 @@ const handled = (exitCode: number, stdout: string): CommandResult => ({
 });
 const CONFLICT = "use the original effective author for this range or reconcile its scope receipt";
 
+// Python inspects flattened URLs, route segments and repeated .git suffixes separately
+// when deriving --full retry candidates. Leave those spellings to its claim parser.
+const RETRY_NEEDS_PARSER = pythonRegex(
+  String.raw`^https?:-|(?:^|/)(?:issues|pulls?|pull-requests|merge_requests)/|\.git\.git#`,
+  "i",
+);
+
 export function recordScope(
   path: string,
   config: h.RoundAssets,
@@ -44,6 +52,8 @@ export function recordScope(
 ): CommandResult {
   const raw = typed.ref;
   const full = options?.full === true;
+  if (full && RETRY_NEEDS_PARSER.test(raw))
+    return { status: "defer", reason: "scope receipt identity" };
   const resolved = resolveScopeInput(typed.repo, raw, where, options?.git, full);
   if (resolved === undefined) return { status: "defer", reason: "scope remote URL" };
   const argv = options?.argv;
