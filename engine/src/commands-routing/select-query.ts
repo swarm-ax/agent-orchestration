@@ -30,10 +30,7 @@ function ladder(flags: Flags, host: SelectHost, env: RoutingEnv, { pairs, contex
     flags.has("--current") !== (current !== undefined)
   )
     deferNow("phase and current required");
-  if (
-    host.assets.has("preferences") ||
-    [...host.rows, ...host.unranked].some((row) => row.event !== "review-round")
-  )
+  if (host.assets.has("preferences") || host.rows.length || host.unranked.length)
     deferNow("orchestrator identity needs Python");
   const ignored = ["--complexity", "--risk"].filter((key) => flags.has(key));
   const result = rankLadder(
@@ -62,7 +59,7 @@ function implementer(flags: Flags, host: SelectHost, env: RoutingEnv, query: Que
   const ref = text(flags, "--ref");
   const call = {
     ref,
-    context: query.context,
+    context: { ...query.context, actionAssets: text(flags, "--assets") || undefined },
     trackedImplementer: true as const,
     adjudicated: true as const,
   };

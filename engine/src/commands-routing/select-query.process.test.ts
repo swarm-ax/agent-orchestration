@@ -47,12 +47,18 @@ await compare(
       python: "surface: conversation",
     },
     {
-      name: "orchestrator ignores worker cap",
-      args: [...orch, "--complexity", "standard", "--risk", "low"],
-      home: { "ledger.jsonl": rounds },
-      env: { AO_LEDGER_CACHE: "0" },
+      name: "explicit assets in cap command",
+      args: [...item, "--assets", "config/assets.yaml"],
       assets: null,
-      python: "ignored",
+      files: { "config/ledger.jsonl": rounds },
+      env: { AO_LEDGER_CACHE: "0" },
+      python: "--assets config/assets.yaml",
+    },
+    {
+      name: "63-character local item",
+      args: item.map((x) => (x === "seed" ? "x".repeat(63) : x)),
+      assets: null,
+      python: "dispatch",
     },
     {
       name: "phased orchestrator",
@@ -63,6 +69,39 @@ await compare(
     },
   ],
   [
+    {
+      name: "orchestrator history requires identity admission",
+      args: [...orch, "--complexity", "standard", "--risk", "low"],
+      home: { "ledger.jsonl": rounds },
+      env: { AO_LEDGER_CACHE: "0" },
+      assets: null,
+      python: "ignored",
+    },
+    ...["5", "#5", "pr-5", "PR #5", "owner/repo#5", "https://github.com/owner/repo/pull/5"].map(
+      (ref) => ({
+        name: "orchestrator identity with " + ref,
+        args: orch.map((x) => (x === "seed" ? "PR-5" : x)),
+        assets: null,
+        home: { "ledger.jsonl": rounds.replaceAll("seed", ref) },
+        env: { AO_LEDGER_CACHE: "0" },
+        python: "action:",
+      }),
+    ),
+    {
+      name: "64-character local item",
+      args: item.map((x) => (x === "seed" ? "x".repeat(64) : x)),
+      assets: null,
+      home: { "ledger.jsonl": rounds.replaceAll("seed", "x".repeat(64)) },
+      env: { AO_LEDGER_CACHE: "0" },
+      python: "review-round --cap",
+    },
+    {
+      name: "rotated cache without active ledger",
+      args: item,
+      assets: null,
+      home: { "ledger.jsonl.archive-0000000000000001": "" },
+      reason: "selection cache update",
+    },
     {
       name: "empty active ledger still populates the cache",
       args: item,

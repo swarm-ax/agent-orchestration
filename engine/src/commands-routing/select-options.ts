@@ -278,7 +278,7 @@ export function selectAvailable(flags: Flags): string | undefined {
   return override === undefined ? undefined : override.provider + ":" + override.model;
 }
 
-const localQuery = pythonRegex(String.raw`^[a-zA-Z][a-zA-Z0-9_.-]{0,63}\Z`);
+const localQuery = pythonRegex(String.raw`^[a-zA-Z][a-zA-Z0-9_.-]{0,62}\Z`);
 const shared = ["--ref", "--assets", "--available", "--role", "--complexity", "--risk"];
 const coordinator = [...shared, "--coordination", "--current", "--phase", "--surface-rule"];
 const worker = [...shared, "--plan"];

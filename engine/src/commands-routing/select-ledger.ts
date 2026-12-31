@@ -144,6 +144,8 @@ export function loadSelectLedger(
     journal.deferWrites();
   };
   const loaded = journal.scanLedger(ledger, (scan) => {
+    if (queryOnly && env.AO_LEDGER_CACHE !== "0" && scan.archives.length)
+      deferNow("selection cache update");
     const result = readRows(
       scan.archives,
       streamLedgerLines(scan.readActiveChunks(), failDefer, () =>
