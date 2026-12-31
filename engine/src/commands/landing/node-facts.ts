@@ -64,7 +64,7 @@ export function nodePreflightFacts(o: Env, opts: NodePreflightFactsOptions): ld.
     full: opts.full === true,
     out,
   };
-  const prepGit: f.PreparePorts = { ...p9a.nodeLocalGit(o), observePreflight: () => undefined };
+  const prepGit = p9a.nodeLocalGit(o);
   const range = (a: ld.LandArgs): f.RangeReadPorts => {
     const [adm, dl] = [p9a.nodeAdmissionPorts(o, a, dec), a["_wait_checks_deadline"]];
     const ad = { raw: a, ledgerRealpath: files.realpath(lp) };
@@ -97,6 +97,7 @@ export function nodePreflightFacts(o: Env, opts: NodePreflightFactsOptions): ld.
     prepare: (a, once, saved) => {
       const local: f.PreparePorts = {
         ...prepGit,
+        observePreflight: () => undefined,
         exec: (req) => {
           if (ld.named(a, "plan_ref") && req.args.includes("--no-write-fetch-head"))
             defer("plan transfer fetch");
@@ -153,9 +154,10 @@ export function nodePolicyFacts(o: Env, opts: NodePolicyFactsOptions): ld.Policy
     const observed = a["_observed_range"];
     const links: unknown = observed instanceof Map ? observed.get("linked_issues") : null;
     const ctx = { git, aliases: ld.repoAliases(as), repoDir: d, ledger: lp, catalog, links };
+    const original = router;
     router = {
-      ...router,
       admissionHold: (repo) => ld.planRefusal(a, repo, opts.entries?.() ?? readLedger(lp), ctx),
+      bundle: () => original.bundle(),
     };
   }
   return {

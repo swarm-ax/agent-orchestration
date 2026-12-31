@@ -163,7 +163,7 @@ export function planBinding(
   const [base, head] = [optStr(a, "base") ?? "", optStr(a, "head") ?? ""];
   if (base === head || !isCommitSha(base) || !isCommitSha(head))
     throw new Defer("plan transfer range");
-  const reviewed = reviewedPlans(entries, p, base, head);
+  const reviewed = reviewedPlans(entries, { aliases: p.aliases, repo, ref }, base, head);
   if (reviewed.size === 1) {
     const match = [...reviewed][0] ?? label;
     if (match === label) return { label };
