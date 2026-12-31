@@ -163,3 +163,129 @@ void test("a fast default in a pool's claude directory matches Python parity", (
     "manual",
   ]);
 });
+
+// P5 route | answered | deferred unchanged | never
+// Block + flow fields | scoped projection, BOM/CRLF | ambiguous alias, node | edit another pool
+// Flow providers | empty list or inert rows | nonempty provider rewrite | sample before admission
+// Groups | ordered repairs for visible pools | unsupported scalar | lock, sample or write on repair
+// Lock race | native retry | none after locking | replay a sample against a different owner
+const SCOPED = `version: 1
+updated: old  # keep date comment
+providers:
+  - id: one
+    aliases: {t3: selected}
+    status: exhausted
+    exhausted_until: 2026-12-01T00:00:00+00:00
+    note: "literal # value" # untouched
+    probe: {kind: future}
+  - id: two
+    aliases: {other: [selected]}
+    groups: [{name: hidden, used_percent: bad}]
+    status: exhausted
+    exhausted_until: 2026-12-01T00:00:00+00:00
+harnesses:
+  t3: {providers: {one: {service_tier: default}}} # keep
+`;
+
+void test("P5: scope limits validation, expiry, discovery and targeted fallback", (t) => {
+  const body = "\ufeff" + SCOPED.replaceAll("\n", "\r\n");
+  const output = parity(t, assets(body), ["--provider", "SELECTED"]);
+  assert.ok(output.includes("one: expired lockout cleared"));
+  parity(t, assets(SCOPED), ["--available", "two:model", "--provider", "two"]);
+  parity(t, assets(SCOPED), ["--provider", "codex"]);
+});
+
+void test("P5: flow rows without edits retain original bytes", (t) => {
+  parity(t, assets("\ufeffversion: 1\r\nproviders: [{id: manual}] # keep\r\n"));
+  parity(t, assets("providers: [] # keep\r\n"));
+});
+
+void test("P5: report every visible group error before filtering by target", (t) => {
+  const output = parity(
+    t,
+    assets(`providers:
+  - id: manual
+  - id: other
+    groups:
+      - {name: true, models: [false]}
+      - {name: second, used_percent: bad, models: [1]}
+      - {name: third, used_percent: '1_0.5'}
+`),
+    ["--provider", "manual"],
+  );
+  assert.equal(output.split("error: ").length, 4);
+});
+
+void test("P5: uneditable or ambiguous inputs leave no files", (t) => {
+  defers(t, assets(SCOPED.replace("other: [selected]", "t3: [selected]")));
+  defers(t, assets(SCOPED.replace("id: one", "id: &pool one")));
+  defers(t, assets("providers: [{id: codex}]\n"));
+});
+
+void test("P5: preserve anchored flow aliases and integral preference thresholds", (t) => {
+  const anchored = SCOPED.replace("aliases: {t3", "aliases: &names {t3");
+  parity(t, assets(anchored, "preferences: {low_threshold: 80.0}\n"), ["--provider", "selected"]);
+  defers(
+    t,
+    assets(SCOPED.replace("status: exhausted", "groups: [{name: meter, used_percent: 1.0}]")),
+  );
+  defers(t, assets(SCOPED.replace("id: two", "id: ONE")));
+  defers(t, assets(SCOPED, "providers: []\n"));
+  defers(t, { ...assets(SCOPED), ".codex/config.toml": " ".repeat((1 << 20) + 1) });
+});
+
+void test("P5: a second writer moves the alias after sampling", (t) => {
+  const original = SCOPED.replace("kind: future", "kind: codex");
+  const other = original
+    .replace("t3: selected", "t3: previous")
+    .replace("other: [selected]", "t3: [selected]");
+  const dir = sandbox(t, assets(original));
+  const file = join(dir, "assets.yaml");
+  const args = argsFor(dir, ["--provider", "selected"]);
+  let calls = 0;
+  const result = runLiveProbeCommand(args, {
+    env: envFor(dir, "t3"),
+    samplers: {
+      codex: () => {
+        calls++;
+        writeFileSync(file, other);
+        return { ok: true, result: { used_percent: 42, window: "5h" } };
+      },
+    },
+  });
+  assert.equal(calls, 1);
+  assert.deepEqual(result, {
+    status: "handled",
+    exitCode: 1,
+    stderr: "",
+    stdout: `action: assets changed during write; rerun orch.py probe ${args.join(" ")}\n`,
+  });
+  assert.equal(readFileSync(file, "utf8"), other);
+  assert.equal(
+    layout(dir).some((name) => name.includes("ledger")),
+    false,
+  );
+});
+
+void test("P5: preflight rejects a bad second target before sampling the first", (t) => {
+  for (const tail of [
+    "  - {id: other, probe: {kind: codex}}",
+    "  - id: other\n    groups: [{name: g, used_percent: invalid}]",
+  ]) {
+    const dir = sandbox(t, assets("providers:\n  - id: codex\n", tail, "\n"));
+    const before = [layout(dir), tree(dir)];
+    let calls = 0;
+    const result = runLiveProbeCommand(argsFor(dir, []), {
+      env: envFor(dir, "t3"),
+      samplers: {
+        codex: () => {
+          calls++;
+          return { ok: false, error: "unexpected sample" };
+        },
+      },
+    });
+    assert.equal(result.status, tail.includes("groups") ? "handled" : "defer");
+    assert.equal(calls, 0);
+    assert.deepEqual([layout(dir), tree(dir)], before);
+  }
+});
