@@ -44,6 +44,8 @@ export type RankCall = {
   overrideBaseline?: boolean;
   /** Ends the command when no offer meets the tier; returns to leave the answer to Python. */
   onEmpty?: (offers: ReturnType<typeof scanItemOffers>) => void;
+  /** `launch`'s configured orchestrator tier and effort cap, and a floor override. */
+  ladder?: { tier: string; cap: string; floor?: number | undefined };
 };
 
 /**
@@ -212,7 +214,7 @@ export function consider(ranking: Ranking, scan: Scanned, pair: string): void {
   };
   attach(
     scan,
-    { pair, provider, model: found, id, ...calibration, effort, rated, key, serviceTier },
+    { pair, provider, model: found, id, ...calibration, effort, rated, blocked, key, serviceTier },
     read,
     state,
     policy,
@@ -224,6 +226,38 @@ export function consider(ranking: Ranking, scan: Scanned, pair: string): void {
 
 export const rungOf = (row: Row): string =>
   `${row.provider}:${strip(row.pair.slice(row.pair.indexOf(":") + 1))}@${row.effort}`;
+
+function rankContext(
+  call: RankCall,
+  host: SelectHost,
+  assets: Context["assets"],
+  author: Context["author"],
+  implementing: boolean,
+) {
+  const { catalog, resolve, now } = host;
+  const bump = call.risk === "high" ? 1 : 0;
+  const base = Math.min(4, COMPLEXITY.indexOf(call.complexity) + 1 + bump);
+  const rt =
+    call.coordination !== undefined
+      ? (call.ladder?.tier ?? `T${Number(call.coordination) + 1}`)
+      : `T${Math.min(4, base + (implementing ? 0 : bump))}`;
+  const floors = models.tierFloors(assets);
+  const floor = call.ladder?.floor ?? Number(floors.get(rt));
+  const context: Context = {
+    ...(call.coordination !== undefined ? { ladderCap: call.ladder?.cap ?? "high" } : {}),
+    assets,
+    unreadableOffer: call.unreadableOffer,
+    floor,
+    taskFloor: call.taskFloor ?? floor,
+    paced: floor >= Number(floors.get("T3")),
+    resolve,
+    now,
+    emergency: models.emergencyEfforts(catalog),
+    avoid: models.avoidMatch(assets, resolve),
+    author,
+  };
+  return { context, rt, floor };
+}
 
 function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean) {
   const { catalog, resolve, now } = host;
@@ -237,27 +271,7 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
   const hasCooldown = assets !== given;
   const author = implementing ? undefined : models.resolveImplementer(catalog, call.implementer);
   if (!implementing && author === undefined) return deferNow("unknown implementer");
-  const bump = call.risk === "high" ? 1 : 0;
-  const base = Math.min(4, COMPLEXITY.indexOf(call.complexity) + 1 + bump);
-  const rt =
-    call.coordination !== undefined
-      ? `T${Number(call.coordination) + 1}`
-      : `T${Math.min(4, base + (implementing ? 0 : bump))}`;
-  const floors = models.tierFloors(assets);
-  const floor = Number(floors.get(rt));
-  const context: Context = {
-    ...(call.coordination !== undefined ? { ladderCap: "high" } : {}),
-    assets,
-    unreadableOffer: call.unreadableOffer,
-    floor,
-    taskFloor: call.taskFloor ?? floor,
-    paced: floor >= Number(floors.get("T3")),
-    resolve,
-    now,
-    emergency: models.emergencyEfforts(catalog),
-    avoid: models.avoidMatch(assets, resolve),
-    author,
-  };
+  const { context, rt, floor } = rankContext(call, host, assets, author, implementing);
   const granted =
     call.overrideBaseline === true
       ? new Set<string>()

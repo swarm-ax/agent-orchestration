@@ -1,6 +1,20 @@
-import { rmSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 
-import { prepareHost, setUp, stageBinary, unwrapped, type Wrap } from "./must-native-host.ts";
+import { tree } from "../../src/slice-router/host-shape/tree.ts";
+import {
+  launch,
+  prepareHost,
+  pythonOracle,
+  setUp,
+  stageBinary,
+  unwrapped,
+  type Engine,
+  type Wrap,
+} from "./must-native-host.ts";
 
 /**
  * Known R4 exception until PR 5b: Python runs every keyed call of the binary. Both engines must share
@@ -29,6 +43,187 @@ export function keyedStaysPython(binary: string, wrap: Wrap = unwrapped): string
         `${args.join(" ")}: exit ${code}, not a silent fall to Python (exit 97) with the host unchanged; ${REASON}; if the binary now owns the receipts, remove the row from KEYED_PYTHON`,
       ];
     });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+const HOLD_MS = 500;
+const WAIT_MS = 20_000;
+type Reply = { code: number | null; stdout: string; stderr: string };
+type Box = Record<string, string>;
+
+/** Whether the process, or one it started, has `file` open. Linux only, as `flock` is. */
+function holds(pid: number, file: string): boolean {
+  try {
+    const dir = `/proc/${pid}/fd`;
+    if (readdirSync(dir).some((fd) => readlinkSync(join(dir, fd)) === file)) return true;
+    const children = readFileSync(`/proc/${pid}/task/${pid}/children`, "utf8");
+    return children.split(" ").some((child) => child !== "" && holds(Number(child), file));
+  } catch {
+    // A descriptor or process that went away while it was listed.
+    return false;
+  }
+}
+
+/** False when the process exits, or the deadline passes, before it reaches the lock. */
+async function reaches(child: ReturnType<typeof spawn>, file: string): Promise<boolean> {
+  const deadline = Date.now() + WAIT_MS;
+  while (Date.now() < deadline && child.exitCode === null && child.signalCode === null) {
+    if (child.pid !== undefined && holds(child.pid, file)) return true;
+    await sleep(10);
+  }
+  return false;
+}
+
+/** Takes `lock` in another process; `cat` keeps it until the returned child's input closes. */
+async function held(lock: string, env: Record<string, string>) {
+  const holder = spawn("/usr/bin/flock", [lock, "sh", "-c", "echo held; exec cat"], {
+    env,
+    timeout: 4 * WAIT_MS,
+  });
+  await new Promise<void>((resolve, reject) => {
+    holder.stdout.once("data", () => resolve());
+    holder.once("error", reject);
+    holder.once("close", (code) => reject(new Error(`flock exited ${code} without the lock`)));
+  });
+  return holder;
+}
+
+function started(engine: Engine, args: string[], cwd: string, env: Record<string, string>) {
+  const child = spawn(engine.file, [...engine.lead, ...args], { cwd, env, timeout: 30_000 });
+  const reply: Reply = { code: null, stdout: "", stderr: "" };
+  child.stdout.on("data", (part) => (reply.stdout += String(part)));
+  child.stderr.on("data", (part) => (reply.stderr += String(part)));
+  child.stdin.end();
+  const done = new Promise<Reply>((resolve, reject) => {
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ ...reply, code }));
+  });
+  return { child, done };
+}
+
+/** Everything written but the lock files and sweep stamp, whose mode follows whoever made them. */
+const state = (files: Box): string =>
+  JSON.stringify(Object.entries(files).filter(([name]) => !/\/(?:lock-|\.sweep)/u.test(name)));
+
+/** Lines per file, without the store's sweep stamp and temporaries: what a second effect grows. */
+const lines = (files: Box): string =>
+  JSON.stringify(
+    Object.entries(files)
+      .filter(([name]) => !/\.sweep|\/\.orch-/u.test(name))
+      .map(([name, text]) => [name, text.split("\n").length])
+      .toSorted(([a], [b]) => String(a).localeCompare(String(b))),
+  );
+
+type Side = { name: string; engine: Engine; env: Record<string, string> };
+type Bench = {
+  node: Side;
+  python: Side;
+  cwd: string;
+  box: string;
+  store: string;
+  reset: () => void;
+};
+type Effect = { answer: string; effect: string };
+
+/** One key in both orders: the second engine must replay the first run and write nothing. */
+function inTurn(bench: Bench, args: string[], problems: string[]): Effect {
+  const { node, python, cwd, box } = bench;
+  const label = args.join(" ");
+  const called = (side: Side): Reply => {
+    const done = launch(side.engine, args, cwd, side.env);
+    return { code: done.status, stdout: done.stdout, stderr: done.stderr };
+  };
+  const fresh: Effect[] = [];
+  for (const [first, second] of [
+    [node, python],
+    [python, node],
+  ] as const) {
+    bench.reset();
+    const before = lines(tree(box));
+    // Not `reset`, which restores the fixture: the second call must find the first's receipt.
+    const one = called(first);
+    const after = tree(box);
+    const two = called(second);
+    const answer = JSON.stringify(one);
+    fresh.push({ answer, effect: lines(after) });
+    if (lines(after) === before)
+      problems.push(`${label}: ${first.name} wrote no receipt or effect (exit ${one.code})`);
+    if (JSON.stringify(two) !== answer || state(tree(box)) !== state(after))
+      problems.push(
+        `${label}: ${second.name} did not replay ${first.name}'s receipt without writing: ${answer} then ${JSON.stringify(two)}`,
+      );
+  }
+  const [own = { answer: "", effect: "" }, oracle = own] = fresh;
+  if (own.answer !== oracle.answer || own.effect !== oracle.effect)
+    problems.push(
+      `${label}: the bundle's first run differs from Python's: ${own.answer} then ${oracle.answer}`,
+    );
+  return oracle;
+}
+
+/** Both engines at once behind the held lock: neither goes on, then they leave one effect. */
+async function atOnce(
+  bench: Bench,
+  args: string[],
+  single: Effect,
+  problems: string[],
+): Promise<void> {
+  const { node, python, cwd, box, store } = bench;
+  const label = args.join(" ");
+  bench.reset();
+  mkdirSync(store, { recursive: true, mode: 0o700 });
+  const digest = createHash("sha256")
+    .update(args.at(-1) ?? "")
+    .digest("hex");
+  const lock = join(store, `lock-${digest.slice(0, 3)}`);
+  const holder = await held(lock, node.env);
+  const racers: ReturnType<typeof started>[] = [];
+  try {
+    const before = lines(tree(box));
+    for (const side of [node, python]) racers.push(started(side.engine, args, cwd, side.env));
+    const waiting = await Promise.all(racers.map(({ child }) => reaches(child, lock)));
+    // Both have the lock file open: now give either the chance to go on without it.
+    await sleep(HOLD_MS);
+    const ran = racers.some(({ child }) => child.exitCode !== null);
+    if (waiting.includes(false) || ran || lines(tree(box)) !== before)
+      problems.push(`${label}: a keyed call did not wait for the held receipt lock`);
+    holder.stdin.end();
+    const replies = await Promise.all(racers.map(({ done }) => done));
+    const same = replies.every((reply) => JSON.stringify(reply) === single.answer);
+    if (!same || lines(tree(box)) !== single.effect)
+      problems.push(
+        `${label}: concurrent bundle and Python calls did not leave one effect: ${JSON.stringify(replies)}`,
+      );
+  } finally {
+    holder.stdin.end();
+    for (const { child } of racers) child.kill("SIGKILL");
+  }
+}
+
+/**
+ * The Node bundle's replacement for `keyedStaysPython`: it may answer keyed calls itself only while
+ * it shares Python's lock and receipts.
+ */
+export async function keyedSharesPython(binary: string, wrap: Wrap = unwrapped): Promise<string[]> {
+  const { root, env } = setUp(wrap);
+  try {
+    const host = prepareHost(root, env.PATH);
+    const box = join(root, "box");
+    const bench: Bench = {
+      node: { name: "bundle", engine: wrap(stageBinary(binary, root), root), env },
+      // Otherwise `orch.py` hands a released command back to the launcher.
+      python: { name: "Python", engine: pythonOracle(), env: { ...env, AO_ENGINE: "python" } },
+      cwd: join(box, "orchard"),
+      box,
+      store: join(env.HOME ?? "", ".config/agent-orchestration/.idempotency"),
+      reset: () => host({ file: "true", lead: [] }, [], env),
+    };
+    const problems: string[] = [];
+    for (const args of KEYED_PYTHON)
+      await atOnce(bench, args, inTurn(bench, args, problems), problems);
+    return problems;
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

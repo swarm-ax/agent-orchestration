@@ -55,12 +55,23 @@ export type Early = (
 
 // Keep the smaller, previously proven YAML subset for spellings check cannot
 // report on (e.g. quoted effort keys). Both readers use the same journal.
-type UntrackedView = { harness: string; selectParity?: boolean };
+/** `ownOrchestratorPrefs`: the caller reads `preferences.orchestrator` itself, so check skips it. */
+type UntrackedView = { harness: string; selectParity?: boolean; ownOrchestratorPrefs?: boolean };
+
+function withoutOrchestrator(assets: YamlMap): YamlMap {
+  const preferences = assets.get("preferences");
+  if (!(preferences instanceof Map) || !preferences.has("orchestrator")) return assets;
+  const rest: YamlMap = new Map();
+  preferences.forEach((value, key) => {
+    if (key !== "orchestrator") rest.set(key, value);
+  });
+  return new Map(assets).set("preferences", rest);
+}
 
 function untrackedAssets(
   path: string,
   inputs: SelectInputs,
-  { harness, selectParity }: UntrackedView,
+  { harness, selectParity, ownOrchestratorPrefs }: UntrackedView,
   env: RoutingEnv["env"],
 ) {
   try {
@@ -68,7 +79,10 @@ function untrackedAssets(
       path,
       0,
       false,
-      (assets) => projectFollowups(requireRankScalars(assets, harness, env, selectParity)),
+      (assets) => {
+        const checked = projectFollowups(requireRankScalars(assets, harness, env, selectParity));
+        return ownOrchestratorPrefs === true ? withoutOrchestrator(checked) : checked;
+      },
       inputs.read,
     );
     return { ...host, assets: rankAliases(host.assets, harness) };

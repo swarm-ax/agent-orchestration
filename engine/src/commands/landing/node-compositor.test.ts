@@ -344,19 +344,58 @@ void test("a failed forge operation stays held when its retry detail cannot be r
   });
 });
 
-void test("an unresolved checkout defers before creating the gate directory or locks", () => {
+void test("GIT_NAMESPACE preserves the same gate identity and hold as Python", () => {
   withTmp((dir) => {
     mkdirSync(join(dir, ".git", "refs"), { recursive: true });
     mkdirSync(join(dir, ".git", "objects"));
     writeFileSync(join(dir, ".git", "HEAD"), "ref: refs/heads/main\n");
     const ledger = join(dir, "state", "ledger.jsonl");
-    const result = landCheckCmd(
-      ["--ref", "item-1", "--risk", "low", "--entry", "invalid", "--ledger", ledger],
-      // A Git variable the engine drops leaves the checkout for Python to resolve.
-      { cwd: dir, env: { HOME: dir, GIT_NAMESPACE: "x" } },
+    const args = [
+      "--ref",
+      "item-1",
+      "--risk",
+      "low",
+      "--entry",
+      "invalid",
+      "--ledger",
+      ledger,
+      "--now",
+      "2026-01-01T00:00:00+00:00",
+    ];
+    const env = { HOME: dir, GIT_NAMESPACE: "x" };
+    const result = landCheckCmd(args, { cwd: dir, env });
+    assert.equal(result.status, "handled");
+    const state = () => ({
+      files: readdirSync(join(dir, "state")).sort(),
+      gates: readFileSync(ledger + ".gates.json", "utf8"),
+      rows: readFileSync(ledger, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => {
+          const row = JSON.parse(line) as Record<string, unknown>;
+          delete row.idempotency_key;
+          return row;
+        }),
+    });
+    const native = state();
+    rmSync(join(dir, "state"), { recursive: true });
+    const orch = join(
+      import.meta.dirname,
+      "../../../../skills/agent-orchestration/scripts/orch.py",
     );
-    assert.equal(result.status, "defer");
-    assert.deepEqual(readdirSync(dir), [".git"]);
+    const py = spawnExec({
+      file: "python3",
+      args: [orch, "land-check", ...args],
+      cwd: dir,
+      env: { ...env, AO_ENGINE: "python" },
+      timeoutMs: 30000,
+      input: new Uint8Array(),
+    });
+    assert.equal(py.kind, "exit");
+    assert.equal(result.exitCode, py.status);
+    assert.equal(result.stdout, Buffer.from(py.stdout).toString());
+    assert.equal(result.stderr, Buffer.from(py.stderr).toString());
+    assert.deepEqual(native, state());
   });
 });
 

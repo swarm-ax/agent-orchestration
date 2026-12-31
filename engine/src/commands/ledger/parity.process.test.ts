@@ -467,7 +467,10 @@ const cases: Case[] = [
   d("GIT_OBJECT_DIRECTORY would be dropped", [args({})], {
     env: () => ({ GIT_OBJECT_DIRECTORY: "/nonexistent" }),
   }),
-  d("no explicit ledger location with --now", [sel()], { unset: [ASSETS] }),
+  c("no explicit ledger location with --now", [sel()], {
+    assetsAt: ".config/agent-orchestration/assets.yaml",
+    unset: [ASSETS],
+  }),
   // fail closed: arguments the oracle parses its own way
   d("a NUL in a value", [sel({ model: "a\u0000b" })]),
   d("a non-ASCII value", [sel({ model: "caf\u00e9" })]),
@@ -480,12 +483,13 @@ const cases: Case[] = [
   d("a constructor flag", [sel({}, "--constructor", "x")]),
   d("a positional", [sel({}, "extra")]),
   ...[
-    "--assets a.yaml|--dry-run|--idempotency-key k",
+    "--dry-run|--idempotency-key k",
     "--rubric size=1|--service-tier fast|--surface-rule r",
     "--failure-stage dispatch|--handback|--json",
   ]
     .flatMap((group) => group.split("|"))
     .map((flags) => d(`unsupported ${flags.split(" ")[0]}`, [sel({}, ...flags.split(" "))])),
+  c("a relative --assets", [sel({}, "--assets", "a.yaml")]),
   c("full on an unreferenced select", [sel({}, "--full")]),
   c("catalog unused by an unreferenced select", [sel({}, "--catalog", "c.yaml")]),
   c("revert derives the repo outside a checkout", [
@@ -533,7 +537,7 @@ await test("a state-changing report flag that is not ported", () => {
   try {
     const port = play(spec, box, true);
     assert.deepEqual(port.results, [
-      { code: null, stdout: "defer", stderr: "flag needs argparse" },
+      { code: null, stdout: "defer", stderr: "--conversation-language needs Python" },
     ]);
     assert.equal(existsSync(join(box, "home/ledger.jsonl")), false);
     assert.equal(existsSync(join(box, "home/ledger.jsonl.reports.lock")), false);

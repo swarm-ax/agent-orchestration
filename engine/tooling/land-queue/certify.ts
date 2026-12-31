@@ -157,15 +157,14 @@ export async function certify(
   let { engine } = input;
   // One wall clock for every call of the publication.
   const deadline = cycle.now() + DEADLINE_MS;
-  const stale =
-    engine !== undefined &&
-    prebuildable(repo, baseSha, candidateSha) &&
-    staleBuilder(repo, cycle.workflowSha, baseSha);
-  if (engine !== undefined && stale) {
-    let released: boolean;
+  if (engine !== undefined && staleBuilder(repo, cycle.workflowSha, baseSha)) {
+    // A batch that changes the producer was not verified by this run, and no release stands in for it.
+    let released = prebuildable(repo, baseSha, candidateSha);
     try {
-      const lookup = github.releasePublished(`engine-src-${engine.sourceHash}`);
-      released = await within(cycle.now, deadline, lookup);
+      if (released) {
+        const lookup = github.releasePublished(`engine-src-${engine.sourceHash}`);
+        released = await within(cycle.now, deadline, lookup);
+      }
     } catch (error) {
       return cycle.clean(String(error));
     }

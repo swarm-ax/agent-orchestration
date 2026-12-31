@@ -388,7 +388,7 @@ const cases: Case[] = [
   held("a correction cycle", { ledger: ledger(cap({ cap_v1: 1 })), refused: true }),
   held("another pinned range", { ledger: ledger(cap({ head: "d".repeat(40) })), refused: true }),
   held("a bound slot", { ledger: ledger(cap({ worker_run: "run-9" })), refused: true }),
-  held("another receipt range", { ledger: ledger(cap(), { head: "d".repeat(40) }), refused: true }),
+  made({ name: "another receipt range", ledger: ledger(cap(), { head: "d".repeat(40) }) }),
   held("a receipt without range", { ledger: lines(receipt(), ...rounds(3), cap()) }),
   held("a round that used it", {
     ledger: lines(receipt(range), round({ ref: cleanRef(ref), cap_decision: "land" }), cap()),

@@ -10,31 +10,9 @@ import { deferNow } from "../selection/types.ts";
 import { THREAD_ID_MAX, type Parsed } from "./args.ts";
 import { boundChildHealth } from "./health.ts";
 import { absent, type BoardEnv } from "./sandbox.ts";
-import { checkCaller, SKILL_DIR_ENV, type TickHost } from "./state.ts";
+import { checkTickCaller, type TickHost } from "./state.ts";
 import { tickPolicy, tickPreferences } from "./tick-policy.ts";
 
-// The engine's launcher and router read these, git reads `GIT_EDITOR` only to edit, and the native
-// binary carries its build stamps (`AO_BUILD_*`) as variables; Python's tick reads none of them.
-const LAUNCHER = new Set([
-  "GIT_EDITOR",
-  "GIT_PAGER",
-  "AO_ENGINE",
-  "AO_ALLOW_PYTHON",
-  "AO_PRIVATE_TERMS",
-  "AO_ENGINE_DIR",
-  "AO_ENGINE_RECORD",
-  "AO_ENGINE_SHADOW",
-  "AO_NATIVE",
-  "AO_PYTHON_CLI",
-  SKILL_DIR_ENV,
-  "AO_BIN_CACHE_DIR",
-  "AO_BIN_PATH",
-  "AO_OFFLINE",
-  "AO_NO_DAEMON",
-  "AO_LEDGER_CACHE",
-  "AO_BUILD_ENGINE_VERSION",
-  "AO_BUILD_SOURCE_TREE",
-]);
 // Policy fields that override what the batch tick reads.
 const OVERRIDES = ["Tick", "Ledger", "Worktrees"];
 // Preferences whose values this port does not read as Python does (an int and a float look alike).
@@ -49,10 +27,7 @@ export type TickOptions = TickHost & { nudgeZone: string };
 export function tickHost(env: BoardEnv, parsed: Parsed): TickOptions {
   const vars = env.env ?? process.env;
   utf8Io(vars);
-  checkCaller(
-    Object.fromEntries(Object.entries(vars).filter(([name]) => !LAUNCHER.has(name))),
-    parsed,
-  );
+  checkTickCaller(vars, parsed);
   const path = resolve(env.cwd, env.assetsPath);
   const input = { cwd: env.cwd, assetsPath: env.assetsPath, env: vars };
   const assets = absent(path) ? undefined : openAssets(input);
