@@ -6,14 +6,20 @@ import {
   type ConversationRow,
   type PlanInput,
 } from "../../supervision/entry.ts";
-import { deferNow } from "../selection/types.ts";
+import { deferNow, deferralReason } from "../selection/types.ts";
 import type { Parsed } from "./args.ts";
 import type { Rows } from "./input.ts";
 import { conversation } from "./listing.ts";
 import { legacySnapshot, planFile, type BoardEnv } from "./sandbox.ts";
 import type { TickHost, Time } from "./state.ts";
 import { recoveryLines, requireRecoverable } from "./tick-recovery.ts";
-import { itemLabel, readTierChanges, tierLines, worktreeSummary } from "./tick-tiers.ts";
+import {
+  itemLabel,
+  readTierChanges,
+  tierActionLines,
+  tierNotices,
+  worktreeSummary,
+} from "./tick-tiers.ts";
 
 const STALL_MINUTES = 60;
 // `_batch_tick`: a thread in these classes is no longer at work (`self-assigned` is #498).
@@ -104,7 +110,7 @@ export function report(
   const ids = new Set(threads.map((row) => (row as { id: string }).id));
   const lines: string[] = [];
   let advisory: string | undefined;
-  let changes: ReturnType<typeof readTierChanges> | undefined;
+  let decision = "";
   when.claim = (claimed) => {
     const found = evaluate({
       now: when.stamp,
@@ -132,8 +138,8 @@ export function report(
       ...recoveryLines(pdir, found.selected, found.alerts, claimed, when.day, full, mine),
       ...health.lines,
       ...(advisory === undefined ? [] : ["note: " + advisory]),
-      ...(changes === undefined ? [] : tierLines(changes, found.decisions.join("; "), full)),
     );
+    decision = found.decisions.join("; ");
     const stalled = found.alerts.some(
       (alert) =>
         (mine === undefined || alert.owning_thread === mine) &&
@@ -158,7 +164,24 @@ export function report(
       : first.alerts.filter((alert) => alert.owning_thread === mine);
   requireRecoverable(scopedAlerts, pdir);
   beforeTierActions?.(scopedAlerts.some((alert) => alert.classification === "stalled"));
-  changes = readTierChanges(env, host, first.active);
+  const readChanges = () => readTierChanges(env, host, first.active, when.stamp);
+  let changes = readChanges();
+  when.beforeWrite = () => {
+    changes = readChanges();
+  };
+  when.afterClaim = (built) => {
+    try {
+      changes = readChanges();
+    } catch (error) {
+      if (deferralReason(error) === undefined) throw error;
+    }
+    const failedWrite = changes.record?.();
+    built.push(
+      ...tierNotices(changes, full),
+      ...(failedWrite === undefined ? [] : [failedWrite]),
+      ...tierActionLines(changes, decision, full),
+    );
+  };
   advisory = worktreeSummary(env, host);
   return lines;
 }

@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
 
-import { requireNoFastRuns } from "../../src/commands/board/tick-runs.ts";
+import { hasFastRuns } from "../../src/commands/board/tick-runs.ts";
 
 const nested = (depth: number): string => "[".repeat(depth) + "]".repeat(depth);
 const lines = [
@@ -21,7 +21,7 @@ try {
     writeFileSync(ledger, `${line}\n`);
     let said = "answered";
     try {
-      requireNoFastRuns(undefined, new Map(), ledger, new Set(["t-1"]));
+      hasFastRuns(undefined, new Map(), ledger, new Set(["t-1"]));
     } catch (error) {
       said = error instanceof Error ? error.message : String(error);
     }

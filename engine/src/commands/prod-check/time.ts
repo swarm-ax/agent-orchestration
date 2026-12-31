@@ -135,6 +135,11 @@ export function timestamp(raw: string): ProductionTime | undefined {
   return instant(raw.replaceAll("Z", "+00:00"));
 }
 
+export function utcTimestamp(raw: string): ProductionTime | undefined {
+  const text = raw.replaceAll("Z", "+00:00");
+  return instant(dateOnly.test(text) ? text + "T00" : text, () => 0);
+}
+
 /** Read the local clock with the caller's TZ, including POSIX rules and absolute zone files. */
 function localOffset(at: Date, env: Env): number {
   // uutils date ignores a custom zone directory that Python's tzset honors.

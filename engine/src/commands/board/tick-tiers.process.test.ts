@@ -125,14 +125,13 @@ const cases: Case[] = [
       ".claude/settings.json": '{"fastMode": true}\n',
     }),
   ),
-  defers(
+  run(
     "a global fast default with an expiring approval",
     host({
       ".codex/config.toml": 'service_tier = "fast"\n',
       "assets.yaml":
         "preferences: {approved_fast: [{target: codex, until: 2026-03-05T00:00:00Z}]}\n",
     }),
-    "conditional or expiring fast tier settings need Python",
   ),
   defers(
     "a fast Codex tier in TOML with an unmodeled profile",
@@ -172,7 +171,7 @@ const cases: Case[] = [
   defers(
     "a fast run after a CR-only ledger separator",
     host({ "ledger.jsonl": usage("default").trimEnd() + "\r" + usage("fast") }),
-    "tier runs need Python",
+    "ledger has carriage returns",
   ),
   run(
     "a fast run of a thread no longer at work",
@@ -263,18 +262,13 @@ const cases: Case[] = [
     host({ "catalog.local.yaml": "quirks:\n  codex: {standard_service_tiers: [default]}\n" }),
     "local quirks change the standard tiers",
   ),
-  defers(
-    "a fast run of a thread at work",
-    host({ "ledger.jsonl": usage("fast") }),
-    "tier runs need Python",
-  ),
-  defers(
+  run("a fast run of a thread at work", host({ "ledger.jsonl": usage("fast") })),
+  run(
     "a fast run in a ledger archive",
     host({
       "ledger.jsonl.archive-0000000000000001": usage("priority"),
       "ledger.jsonl": usage("default"),
     }),
-    "tier runs need Python",
   ),
   defers(
     "assets the host layer cannot read",
@@ -441,13 +435,12 @@ const cases: Case[] = [
       },
     ),
   ),
-  defers(
+  run(
     "a fast run under an escaped key",
     host({
       "ledger.jsonl":
         '{"event": "usage", "source": "codex", "tier_thread": "t-1", "service\\u005ftier": "fast"}\n',
     }),
-    "tier runs need Python",
   ),
   // `_provider_quirk` looks a run's probe kind and model family up as dict keys: Python fails on a
   // list or a mapping, after it has written the claim.

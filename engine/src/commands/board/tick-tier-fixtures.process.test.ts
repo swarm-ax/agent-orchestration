@@ -42,6 +42,7 @@ export function host(
     home: { "plans/p.md": PLAN, ...home },
     homeDirs: ["plans"],
     mutates: true,
+    randomIds: true,
   };
 }
 export const run = (name: string, extra: Partial<Case>): Case =>

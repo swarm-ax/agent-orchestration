@@ -68,6 +68,7 @@ export function claim(
   try {
     try {
       next = nextState(state, when);
+      when.beforeWrite?.();
     } catch (error) {
       if (error instanceof StateError) return failed(RESTORE);
       throw error;
@@ -88,5 +89,6 @@ export function claim(
         : appendQualityClaims(qualityPlan, next.selected, labels, when);
   }
   if (warning !== undefined) lines.unshift("note: " + warning);
+  when.afterClaim?.(lines);
   return handled(0, lines);
 }

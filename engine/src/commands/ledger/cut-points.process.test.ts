@@ -13,7 +13,7 @@ import {
   runPersistentMutation,
   type CutPointOutcome,
 } from "../../../tooling/concurrency/cut-points.ts";
-import { requireNoFastRuns } from "../board/tick-runs.ts";
+import { hasFastRuns } from "../board/tick-runs.ts";
 import { ledgerLines } from "./reader.ts";
 
 const FIRST_ROW = '{"event":"note","id":"first"}\n';
@@ -148,11 +148,11 @@ void test("ledgerLines terminates cleanly under persistent M2 rotation", () => {
   assert.ok(result.outcome.message.includes("ledger rotated while reading"));
 });
 
-void test("requireNoFastRuns is live and linearizable under M1 first creation with a fast usage row", () => {
+void test("hasFastRuns is live and linearizable under M1 first creation with a fast usage row", () => {
   const report = runCutPointMatrix(
     tickSandbox,
     ({ ledger, env }) => {
-      requireNoFastRuns(undefined, new Map(), ledger, new Set(["t-1"]), { env });
+      hasFastRuns(undefined, new Map(), ledger, new Set(["t-1"]), { env });
       return "ok";
     },
     ({ ledger }) => mutateLedgerFirstCreate(ledger, FAST_USAGE_ROW),
@@ -168,11 +168,11 @@ void test("requireNoFastRuns is live and linearizable under M1 first creation wi
   assertLinearizable(report);
 });
 
-void test("requireNoFastRuns defers when both active ledger and archive appear from empty (R1)", () => {
+void test("hasFastRuns defers when both active ledger and archive appear from empty (R1)", () => {
   const report = runCutPointMatrix(
     tickSandbox,
     ({ ledger, env }) => {
-      requireNoFastRuns(undefined, new Map(), ledger, new Set(["t-1"]), { env });
+      hasFastRuns(undefined, new Map(), ledger, new Set(["t-1"]), { env });
       return "ok";
     },
     ({ ledger }) => mutateLedgerRotate(ledger, ARCHIVE_ROW, ACTIVE_ROW, 1),
@@ -193,11 +193,11 @@ void test("requireNoFastRuns defers when both active ledger and archive appear f
   }
 });
 
-void test("requireNoFastRuns calls afterRead at most once across first-creation retry (R2)", () => {
+void test("hasFastRuns calls afterRead at most once across first-creation retry (R2)", () => {
   const box = tickSandbox();
   try {
     let calls = 0;
-    requireNoFastRuns(undefined, new Map(), box.state.ledger, new Set(["t-1"]), {
+    hasFastRuns(undefined, new Map(), box.state.ledger, new Set(["t-1"]), {
       env: box.state.env,
       afterRead: () => {
         calls++;
@@ -210,11 +210,11 @@ void test("requireNoFastRuns calls afterRead at most once across first-creation 
   }
 });
 
-void test("requireNoFastRuns terminates cleanly under persistent M1/M2 churn", () => {
+void test("hasFastRuns terminates cleanly under persistent M1/M2 churn", () => {
   const result = runPersistentMutation(
     tickSandbox,
     ({ ledger, env }) => {
-      requireNoFastRuns(undefined, new Map(), ledger, new Set(["t-1"]), { env });
+      hasFastRuns(undefined, new Map(), ledger, new Set(["t-1"]), { env });
       return "ok";
     },
     ({ ledger }, _root, iteration) => {

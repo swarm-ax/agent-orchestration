@@ -22,24 +22,22 @@ const cases: Case[] = [
   run("a Codex run on Flex", host({ "ledger.jsonl": usage("Flex") })),
   run("a Codex run on flex with spaces", host({ "ledger.jsonl": usage(" flex ") })),
   run("a Codex run on a blank tier", host({ "ledger.jsonl": usage("  ") })),
-  defers("a Claude run on flex", host({ "ledger.jsonl": usage("flex", "t-1", "claude") }), RUN),
+  run("a Claude run on flex", host({ "ledger.jsonl": usage("flex", "t-1", "claude") })),
   run(
     "a fast run with neither a source nor a pool",
     host({ "ledger.jsonl": row({ service_tier: "fast" }) }),
   ),
-  defers(
+  run(
     "a Codex run on flex once a local quirk drops it",
     host({ "ledger.jsonl": usage("flex"), "catalog.local.yaml": keeps("codex") }),
-    RUN,
   ),
-  defers(
+  run(
     "a Codex run on flex in the one native pool, whose quirk drops it",
     host({
       "assets.yaml": pools("  - id: pool-a", "    probe: {kind: codex}"),
       "ledger.jsonl": usage("flex"),
       "catalog.local.yaml": keeps("pool-a"),
     }),
-    RUN,
   ),
   run(
     "a Codex run on flex that one of two native pools keeps standard",
@@ -66,22 +64,20 @@ const cases: Case[] = [
       }),
     }),
   ),
-  defers(
+  run(
     "a Codex run on flex in a pool whose quirk drops it",
     host({
       "ledger.jsonl": row({ source: "codex", provider: "pool-x", service_tier: "flex" }),
       "catalog.local.yaml": keeps("pool-x"),
     }),
-    RUN,
   ),
-  defers(
+  run(
     "a Codex run on flex through an alias of a pool whose quirk drops it",
     host({
       "assets.yaml": pools("  - id: pool-c", "    aliases: [alias-c]"),
       "ledger.jsonl": row({ source: "codex", provider: "alias-c", service_tier: "flex" }),
       "catalog.local.yaml": keeps("pool-c"),
     }),
-    RUN,
   ),
   // T3 runs: the driver, the family a name implies, a configured pool's probe and family.
   run(

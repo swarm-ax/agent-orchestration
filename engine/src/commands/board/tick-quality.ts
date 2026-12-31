@@ -29,16 +29,16 @@ const RW = constants.R_OK | constants.W_OK;
 const RWX = constants.R_OK | constants.W_OK | constants.X_OK;
 const UNWRITABLE_CODES = new Set(["EACCES", "EPERM", "EROFS"]);
 
-export type QualityPlan =
-  | { readonly kind: "unwritable"; readonly namespace: string }
+export type LedgerAppend =
+  | { readonly kind: "unwritable" }
   | {
       readonly kind: "ready";
       readonly real: string;
       readonly limit: number;
       readonly version: string;
       readonly hostId: PreparedHostId;
-      readonly namespace: string;
     };
+export type QualityPlan = LedgerAppend & { readonly namespace: string };
 
 const errCode = (error: unknown): string | undefined =>
   typeof error === "object" && error !== null && "code" in error && typeof error.code === "string"
@@ -85,22 +85,28 @@ export function prepareQualityClaims(
   statePath: string,
 ): QualityPlan {
   const namespace = stateNamespace(statePath);
-  const assets = host.assets;
-  if (assets === undefined) return { kind: "unwritable", namespace };
+  return { ...prepareLedgerAppend(env, host), namespace };
+}
+
+const storageOf = (host: TickHost): NonNullable<TickHost["assets"]>["raw"] =>
+  host.assets?.raw ?? new Map();
+
+export function prepareLedgerAppend(env: BoardEnv, host: TickHost): LedgerAppend {
+  const raw = storageOf(host);
   try {
     if (oddStorageText(readFileSync(resolve(env.cwd, env.assetsPath), "utf8")))
       deferNow("assets need Python to read");
   } catch (error) {
     if (errCode(error) !== "ENOENT") throw error;
   }
-  checkStorage(assets.raw);
-  checkOverlays(assets.raw);
-  const limit = rotateAt(assets.raw);
+  checkStorage(raw);
+  checkOverlays(raw);
+  const limit = rotateAt(raw);
   const version = skillVersion();
   const hostId = prepareHostId(env.env ?? process.env);
   const ledger = join(host.dir, "ledger.jsonl");
   const folder = dirname(ledger);
-  if (isAbsent(folder)) return { kind: "unwritable", namespace };
+  if (isAbsent(folder)) return { kind: "unwritable" };
   let realDir: string;
   try {
     realDir = realpathSync(folder);
@@ -119,8 +125,21 @@ export function prepareQualityClaims(
     (!hasLedger || canAccess(real, RW)) &&
     (!hasLock || canAccess(real + LEDGER_LOCK, RW)) &&
     (hasLedger && hasLock ? true : canAccess(realDir, RWX));
-  if (!writable) return { kind: "unwritable", namespace };
-  return { kind: "ready", real, limit, version, hostId, namespace };
+  if (!writable) return { kind: "unwritable" };
+  return { kind: "ready", real, limit, version, hostId };
+}
+
+export function appendWithHost(
+  plan: Extract<LedgerAppend, { kind: "ready" }>,
+  linesOf: (hostId: string) => string[],
+): boolean {
+  let hostId: string;
+  try {
+    hostId = plan.hostId.ensure();
+  } catch {
+    return false;
+  }
+  return appendBestEffort(plan.real, () => linesOf(hostId), plan.limit);
 }
 
 /** Append deduplicated `stalled-tick` rows; never calls `deferNow` after claim state is written. */
@@ -133,10 +152,6 @@ export function appendQualityClaims(
   const rows = buildQualityRows(plan.namespace, selected, labels, when);
   if (rows.length === 0) return undefined;
   if (plan.kind === "unwritable") return QUALITY_CLAIM_WARNING;
-  const ok = appendBestEffort(
-    plan.real,
-    () => formatQualityLines(rows, plan.hostId.ensure(), plan.version),
-    plan.limit,
-  );
+  const ok = appendWithHost(plan, (hostId) => formatQualityLines(rows, hostId, plan.version));
   return ok ? undefined : QUALITY_CLAIM_WARNING;
 }

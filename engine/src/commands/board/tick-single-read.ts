@@ -23,7 +23,7 @@ export function readQuiet(env: BoardEnv, parsed: Parsed, host: TickHost, when: T
       kind: "paused",
       holds: open.holds,
       health,
-      tiers: readTierChanges(env, host, new Set()),
+      tiers: readTierChanges(env, host, new Set(), when.stamp),
     };
   }
   if (parsed.flags.has("--managed") && !open.hasSpan) {
@@ -40,7 +40,7 @@ export function readQuiet(env: BoardEnv, parsed: Parsed, host: TickHost, when: T
       kind: "closed",
       holds: open.holds,
       health,
-      tiers: readTierChanges(env, host, new Set()),
+      tiers: readTierChanges(env, host, new Set(), when.stamp),
     };
   }
   const review = readReviewState({
@@ -53,7 +53,8 @@ export function readQuiet(env: BoardEnv, parsed: Parsed, host: TickHost, when: T
     threads: open.threads,
   });
   const stale = stalePlan(open, open.threads, when, host);
-  const tiers = readTierChanges(env, host, new Set(open.threads.map((t) => t.id)));
+  const active = new Set(open.threads.map((t) => t.id));
+  const tiers = readTierChanges(env, host, active, when.stamp, snap.repo);
   return {
     kind: "observed",
     threads: open.threads,

@@ -7,9 +7,9 @@ import { requireStandardTiers } from "../ledger/history-host.ts";
 import { action } from "../selection/types.ts";
 import type { BoardEnv } from "./sandbox.ts";
 import type { TickHost } from "./state.ts";
+import { addFastRuns } from "./tick-fast-runs.ts";
 import type { TierChanges } from "./tick-pools.ts";
 import { readPoolChanges } from "./tick-quirks.ts";
-import { requireNoFastRuns } from "./tick-runs.ts";
 import { readWorktreeAdvisory } from "./worktree-summary.ts";
 
 export { itemLabel } from "./tick-quality-label.ts";
@@ -28,15 +28,14 @@ export function readTierChanges(
   env: BoardEnv,
   host: TickHost,
   active: ReadonlySet<string>,
+  now: string,
+  repo?: string,
 ): TierChanges {
   const vars = env.env ?? process.env;
   const catalog = requireStandardTiers({ cwd: env.cwd, assetsPath: env.assetsPath, env: vars });
-  const changes = readPoolChanges(host.assets, catalog, resolve(env.cwd), vars);
-  if (host.flagFast)
-    requireNoFastRuns(host.assets, catalog, join(host.dir, "ledger.jsonl"), active, {
-      env: vars,
-      ...(host.pendingCache === undefined ? {} : { pending: host.pendingCache }),
-    });
+  const changes = readPoolChanges(host.assets, catalog, resolve(env.cwd), vars, now);
+  const ledger = join(host.dir, "ledger.jsonl");
+  if (host.flagFast) addFastRuns(changes, env, host, catalog, ledger, active, now, repo);
   return changes;
 }
 
@@ -47,7 +46,7 @@ function capped(lines: string[], full: boolean): string[] {
 }
 
 export function tierNotices(changes: TierChanges, full: boolean): string[] {
-  return capped([...new Set(changes.notes)], full);
+  return [...capped([...new Set(changes.notes)], full), ...(changes.runNotes ?? [])];
 }
 
 export function tierActionLines(changes: TierChanges, decision: string, full: boolean): string[] {
@@ -70,9 +69,4 @@ export function tierActionLines(changes: TierChanges, decision: string, full: bo
         (decision === "" ? "" : "; then follow the next step"),
     ),
   ];
-}
-
-/** The batch tick prints notices and actions together after its conversation report. */
-export function tierLines(changes: TierChanges, decision: string, full: boolean): string[] {
-  return [...tierNotices(changes, full), ...tierActionLines(changes, decision, full)];
 }
