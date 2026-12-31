@@ -185,7 +185,7 @@ function decisionId(id: string, decision: Decision): string {
   return createHash("sha256").update(payload, "utf8").digest("hex");
 }
 
-function rejected(row: DecisionRow): Set<string> | undefined {
+function rejectedKeys(row: DecisionRow): Set<string> | undefined {
   const read = load(row.rejected === "" ? "[]" : row.rejected);
   if (!isList(read)) return undefined;
   const keys = new Set<string>();
@@ -218,7 +218,7 @@ export function resolveAnswer(
   row: DecisionRow,
   matches: readonly DecisionRow[],
 ): Known & { source?: number } {
-  const refused = rejected(row);
+  const refused = rejectedKeys(row);
   if (refused === undefined) return {};
   const asked = seconds(row.asked);
   let newest = -Infinity;
