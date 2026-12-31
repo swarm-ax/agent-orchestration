@@ -40,7 +40,7 @@ void test("a manual bulk retire previews, applies the eligible paths once and re
   const command = first.ownership.command as string[];
   assert.equal(command[0], process.execPath);
   assert.ok(command[1]?.endsWith("/src/cli.ts") === true);
-  assert.deepEqual(command.slice(1), [
+  assert.deepEqual(command.slice(2), [
     "worktrees",
     "ownership",
     "--repo-dir",
