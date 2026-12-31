@@ -322,7 +322,7 @@ function commandAction(
     if (!allowed || keyed) return error(id, -32602, "Use mutate for commands that can write state");
   }
   const blankSnapshot = pipeSnapshotBlankPath(command, argv, caller, keyed, defer, (args) =>
-    invoke(command, args, id, caller),
+    invoke(command, args, id, caller, method === "query"),
   );
   if (blankSnapshot !== undefined) return blankSnapshot;
   const badKey = invalidSoleKey(command, argv, id, caller, index, flag, key);
@@ -332,7 +332,7 @@ function commandAction(
     command,
     caller,
     () => admit(command, argv, id, caller) === true,
-    () => invoke(command, argv, id, caller),
+    () => invoke(command, argv, id, caller, method === "query"),
   );
   if (board !== undefined) return board;
   // Even a surface query can record a gate when an index exists.
