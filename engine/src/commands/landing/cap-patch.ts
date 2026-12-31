@@ -75,6 +75,11 @@ function patch(rc: RC, range: Range, replayed: boolean): Patch {
   return { id, normalized, files };
 }
 
+/** A merge driver is an external program that each replay runs again: Python alone decides then. */
+export function runsDriver(rc: RC): boolean {
+  return rc.git(["config", "--get-regexp", String.raw`^merge\..*\.driver$`]).code !== 1;
+}
+
 /** The end of `patch_hold_detail`: name the changed files, or refuse an equal but unproven patch. */
 export function patchRefusal(
   rc: RC,

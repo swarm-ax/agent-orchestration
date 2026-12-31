@@ -2,7 +2,7 @@
 import * as rev from "../review/entry.ts";
 import { Defer } from "../review/report-text.ts";
 import { pending, validate } from "./cap-eligibility.ts";
-import { patchRefusal } from "./cap-patch.ts";
+import { patchRefusal, runsDriver } from "./cap-patch.ts";
 import {
   same,
   invalid,
@@ -175,9 +175,12 @@ export function afterRebase(
   if (
     !result.headMoved ||
     (result.kind !== "base-update-preserving-patch" && result.kind !== "base-update-union-conflict")
-  )
+  ) {
+    if (changed) return changed;
+    if (result.replay && runsDriver(rc)) throw new Defer("cap patch range");
     // A forward replay ran, so its object store is in place.
-    return changed ?? refusal(result.replay?.forward === true);
+    return refusal(result.replay?.forward === true);
+  }
   if (typeof seen.final.implementer !== "string") throw new Defer("cap author name");
   return updateRange(rc, seen, base, head);
 }

@@ -6,6 +6,7 @@ import { capAuthor } from "../review/node-cap-update.ts";
 import { entryRole, parsePme, PyValueError, shellQuote } from "../review/node-round-adapters.ts";
 import { freshContextEligible } from "../review/review-models.ts";
 import { lookup, validBinding } from "../review/selection-receipt.ts";
+import { runsDriver } from "./cap-patch.ts";
 import * as ld from "./entry.ts";
 import { ledgerRefKey, loadCat, reviewOnlyForgeRef, type RC } from "./node-reviews.ts";
 
@@ -18,9 +19,7 @@ class MergeScopeError extends PyValueError {}
 
 /** `_verified_automatic_merge` (orch_cap_update.py). What it writes or fetches stays in the replay store. */
 function automaticMerge(rc: RC, sha: string) {
-  // A merge driver is an external program: leave running it to Python.
-  const drivers = rc.git(["config", "--get-regexp", String.raw`^merge\..*\.driver$`]);
-  if (drivers.code !== 1) throw new Defer("cap automatic merge");
+  if (runsDriver(rc)) throw new Defer("cap automatic merge");
   try {
     return remergeEmpty(rc.git, rc.pre.repoDir, sha, rc.o.env);
   } catch (error) {
@@ -105,10 +104,12 @@ function collectIntermediateRebases(
   }
 }
 
-/** Whether the range adds merges. Each needs a scope receipt, or proof that Git made it alone. */
+/** Whether the range adds merges. Each needs a scope receipt, or proof that Git made it alone.
+ * `ref` names the item in an action that holds the landing. Without it the review may still land,
+ * and a later check could defer after the proof ran, so Python decides. */
 function newMerges(
   rc: RC,
-  ref: string,
+  ref: string | undefined,
   current: Map<string, string[]>,
   original: Map<string, string[]>,
   scoped: Set<string>,
@@ -117,6 +118,7 @@ function newMerges(
   current.forEach((parents, sha) => {
     const second = parents[1];
     if (second === undefined || original.has(sha)) return;
+    if (ref === undefined) throw new Defer("cap automatic merge");
     merges.add(sha);
     if (scoped.has(JSON.stringify([second, sha]))) return;
     if (parents.length === 2 && automaticMerge(rc, sha)) return;
@@ -140,8 +142,8 @@ export function authors(
   rc: RC,
   spend: Row,
   slot: Row,
-  ref: string,
   includeRebases = false,
+  ref?: string,
 ): { names: Set<unknown>; primary: string } {
   const original = commits(rc, spend);
   const current = commits(rc, slot);
@@ -190,7 +192,7 @@ export function authors(
 }
 
 function rangeImplementer(rc: RC, ref: string, spend: Row, slot: Row) {
-  const { primary } = authors(rc, spend, slot, ref);
+  const { primary } = authors(rc, spend, slot, false, ref);
   const id = models.resolveImplementer(loadCat(rc.pre), primary)?.get("id");
   return typeof id === "string" ? id : primary;
 }
@@ -302,7 +304,7 @@ export function pending(rc: RC, ref: string, spend: Row, slot: Row): string {
 }
 
 function eligible(rc: RC, spend: Row, slot: Row, row: Row, receipt: Row, bound: Row) {
-  const { names, primary } = authors(rc, spend, slot, String(row.ref));
+  const { names, primary } = authors(rc, spend, slot);
   const catalog = loadCat(rc.pre);
   const resolve = (value: unknown) => models.resolveModel(catalog, value)[0];
   const reviewer = resolve(row.model);

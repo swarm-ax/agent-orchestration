@@ -232,9 +232,8 @@ for (const config of ["", "union", "binary", "driver"])
       assert.equal(existsSync(fx.repo + "/ran"), false);
     });
 
-void test("an author outside the catalog defers before the replay", (t) => {
-  const fx = capFixture(t, { max_rounds: 2 });
-  const { rows, base } = sharedReadme(fx, "union");
+/** A later review of the updated range, and an author that the catalog does not know. */
+function selectUpdate(fx: ReturnType<typeof capFixture>, rows: Row[], base: string) {
   const head = fx.git("rev-parse", "HEAD");
   const reviewer = { role: "reviewer", provider: "local", model: "beta", effort: "high" };
   const range = { repo: "demo", ref, base, head };
@@ -259,6 +258,12 @@ void test("an author outside the catalog defers before the replay", (t) => {
     },
     { ...range, event: "self-review", model: "é" },
   );
+}
+
+void test("an author outside the catalog defers before the replay", (t) => {
+  const fx = capFixture(t, { max_rounds: 2 });
+  const { rows, base } = sharedReadme(fx, "union");
+  selectUpdate(fx, rows, base);
   const { actual } = fx.native(rows, base);
   assert.deepEqual(actual, { status: "defer", reason: "cap patch range" });
 });
@@ -270,5 +275,41 @@ void test("a merge driver is not run to prove an automatic merge", (t) => {
   fx.git("merge", "-q", "--no-edit", base);
   fx.git("config", "merge.mine.driver", "false");
   // As on every call that reaches a new merge, the replay has already run in its own store.
-  assert.throws(() => fx.native(rows, base), /cap automatic merge/);
+  assert.throws(
+    () => fx.native(rows, base),
+    (e) => String(e).includes("cap automatic merge"),
+  );
+});
+
+void test("a selected review of a new merge keeps the merge proof with Python", (t) => {
+  const fx = capFixture(t, { max_rounds: 2 });
+  const { rows, base } = editedReadme(fx);
+  fx.git("checkout", "-q", "feat");
+  fx.git("merge", "-q", "--no-edit", base);
+  selectUpdate(fx, rows, base);
+  assert.throws(
+    () => fx.native(rows, base),
+    (e) => String(e).includes("cap automatic merge"),
+  );
+});
+
+void test("a changed patch found after the replay stays with Python under a merge driver", (t) => {
+  const fx = capFixture(t, { max_rounds: 2 });
+  const { rows, base } = editedReadme(fx, 0o755);
+  fx.commit("later.ts");
+  fx.git("config", "merge.mine.driver", "false");
+  assert.throws(
+    () => fx.native(rows, base),
+    (e) => String(e).includes("cap patch range"),
+  );
+});
+
+void test("a merge driver does not matter on the reviewed base", (t) => {
+  const fx = capFixture(t, { max_rounds: 2 });
+  fx.git("config", "merge.mine.driver", "false");
+  const rows = landed(fx);
+  writeFileSync(fx.repo + "/café.txt", "x\n");
+  fx.git("add", "-A");
+  fx.git("commit", "-qm", "menu");
+  fx.parity(rows, 3, "the PR patch changed after the cap");
 });
