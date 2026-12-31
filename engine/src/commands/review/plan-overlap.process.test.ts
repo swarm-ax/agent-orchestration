@@ -262,6 +262,30 @@ void test("plan overlap: the hold repeats --repo-dir as typed", (t) => {
     answer(t, each, inner, ["--repo-dir", ".."]);
 });
 
+// Python reads the policy of the given directory, or of the repository root when it has none.
+const conflicting = [...reviewed, ...stored(String, ["plan-y"])];
+const modes = {
+  self,
+  cap: ["--cap"],
+  brief: ["--brief"],
+};
+for (const [mode, args] of Object.entries(modes))
+  for (const spelled of ["omitted", "relative", "absolute"] as const)
+    for (const local of [undefined, "gadget"])
+      void test(`plan overlap: ${mode} in a subdirectory, ${spelled} --repo-dir, policy ${local ?? "at the root"}`, (t) => {
+        const inner = join(repo.cwd, local ?? "plain");
+        mkdirSync(inner, { recursive: true });
+        if (local !== undefined)
+          writeFileSync(join(inner, "AGENTS.md"), `## Orchestration\n- Repo-name: ${local}\n`);
+        const dirs = {
+          omitted: [],
+          relative: ["--repo-dir", "."],
+          absolute: ["--repo-dir", inner],
+        };
+        const out = answer(t, { rows: conflicting, hold: "conflict", args }, inner, dirs[spelled]);
+        assert.ok(out.includes(`verified projects: ${local ?? "widget"}\n`), out);
+      });
+
 void test("another command leaves a path to a number near a plan to Python", () => {
   const seed = reviewed.map((row) => JSON.stringify(row) + "\n").join("");
   const { env, assets, tsLedger } = makeBox("", seed);

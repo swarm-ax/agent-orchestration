@@ -147,6 +147,30 @@ function validProject(a: h.Row, checkout: string | undefined) {
   return ad.validRepoName(project) ? project : undefined;
 }
 
+/**
+ * `Repo-name` as `_selected_repo_policy` reads it: a directory's own policy, or else the repository
+ * root's. Python names the project from `root`, and the hold from the directory it was given.
+ */
+function declaredProjects(
+  journal: ReturnType<typeof e1.createReadJournal>,
+  topOf: () => string | undefined,
+  root: string,
+  given: string,
+) {
+  const policyIn = (dir: string) =>
+    ad.loadPolicy(dir, (file) => {
+      const read = journal.readFile(join(dir, file));
+      return read.kind === "file" ? read.bytes : undefined;
+    });
+  const declaredIn = (dir: string) => {
+    const own = policyIn(dir);
+    const name = (own.found ? own : policyIn(topOf() ?? dir)).fields.get("Repo-name");
+    return name !== undefined && ad.validRepoName(name) ? name : undefined;
+  };
+  const checkout = declaredIn(root);
+  return { checkout, verified: given === root ? checkout : declaredIn(given) };
+}
+
 function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.repo_dir) {
   const ref = classify(a);
   const rawRef = typeof a.ref === "string" ? a.ref : "";
@@ -163,11 +187,13 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.r
   const root = h.isStr(a.repo_dir)
     ? h.checkoutPath(a.repo_dir, cwd, env.HOME)
     : (io.toplevel({ cwd, env }) ?? cwd);
-  const policy = ad.loadPolicy(root, (file) => {
-    const read = journal.readFile(join(root, file));
-    return read.kind === "file" ? read.bytes : undefined;
-  });
-  const checkout = policy.fields.get("Repo-name");
+  const topOf = () => (existsSync(join(root, ".git")) ? root : io.toplevel({ cwd: root, env }));
+  const { checkout, verified } = declaredProjects(
+    journal,
+    topOf,
+    root,
+    h.isStr(a.repo_dir) ? root : cwd,
+  );
   const read = ad.checkoutGit({ cwd: root, env });
   const names = () => io.declaredNames(root, read);
   let listing: ReturnType<Git> | undefined;
@@ -195,7 +221,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.r
         a.full === true ||
         po.reviewedPlans(plans).length > 0)
     ) {
-      const top = existsSync(join(root, ".git")) ? root : io.toplevel({ cwd: root, env });
+      const top = topOf();
       if (top !== undefined) {
         ad.watchPlainGit(journal, top, env, ROUND_GIT);
         if (ref.forge?.name.includes("/") === true || a.full === true) loadFetched();
@@ -244,7 +270,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.r
     const found = overlap(plans, sc);
     if (found === undefined) return undefined;
     const at = { cwd, env, assets: h.named(a.assets) ?? ad.assetsPath(env, env.HOME ?? "") };
-    const text = po.planHold(found, a, { ...at, declared: checkout, repoDir: typedDir, aliases });
+    const text = po.planHold(found, a, { ...at, declared: verified, repoDir: typedDir, aliases });
     for (const line of text.data) print?.(line);
     return text.action;
   };
