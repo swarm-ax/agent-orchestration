@@ -7,6 +7,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import {
+  appendFileSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -14,6 +15,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
@@ -27,6 +29,7 @@ import {
   type Box,
 } from "../../tooling/parity/select-journal-fixture.ts";
 import { gatesLockPath, reviewsLockPath } from "../commands/landing/forge/state-files.ts";
+import { LEDGER_LOCK } from "../commands/ledger/store.ts";
 import { holdLockDb } from "../commands/shared/lock-db.ts";
 import { skillFile } from "../skill-dir.ts";
 import { resetWrite } from "../slice-router/wrote.ts";
@@ -53,6 +56,9 @@ const catalogOf = (a: number, b: number): string =>
     rated("engine-a", "family-a", a) + rated("engine-b", "family-b", b),
   ].join("\n");
 const catalog = catalogOf(65, 66);
+
+/** An overlay `check` accepts beside the shipped catalog: its index is one of that catalog's. */
+const overlay = ("models:\n" + rated("engine-a", "family-a", 1)).replace("example", "aa-v5.0.1");
 
 const NOW = "2026-11-20T21:00:00Z";
 const sized = [
@@ -171,7 +177,7 @@ await test("the shipped catalog, a local overlay and an unrelated gate record al
   const shipped = `--catalog=${skillFile("catalog.yaml")}`;
   same(t, boxed(t), [...roles.implementer, ...offers, ...item, shipped]);
   const b = boxed(t);
-  writeFileSync(local(b), "models:\n" + rated("engine-a", "family-a", 1));
+  writeFileSync(local(b), overlay);
   same(t, b, plain);
   assert.equal(rows(b)[0]?.["rung"], "codex:engine-b@high");
   writeFileSync(index(b), gateIndex("item-" + "0".repeat(24)));
@@ -184,16 +190,13 @@ const lockEvents: Record<string, (b: Box) => void> = {
     rmSync(join(b.work, "alt.yaml"));
     mkdirSync(join(b.work, "alt.yaml"));
   },
-  "F5 a dangling local overlay": (b) =>
-    execFileSync("ln", ["-s", "absent", local(b)], { stdio: "ignore" }),
   "F5 a local overlay replaced by a directory": (b) => mkdirSync(local(b)),
   "F8 a mutated catalog": (b) => writeFileSync(join(b.work, "alt.yaml"), catalogOf(1, 66)),
   "F8 a replaced catalog": (b) => {
     writeFileSync(join(b.work, "next"), catalogOf(1, 66));
     renameSync(join(b.work, "next"), join(b.work, "alt.yaml"));
   },
-  "F8 a new local overlay": (b) =>
-    writeFileSync(local(b), "models:\n" + rated("engine-a", "family-a", 1)),
+  "F8 a new local overlay": (b) => writeFileSync(local(b), overlay),
   "F8 a new plan": (b) =>
     writeFileSync(join(dirname(b.ledger), "plans", "new.md"), "# P\n\n## Current state\n"),
   "a run ID another call used": (b) => {
@@ -221,15 +224,15 @@ await test("the review cap repeats --catalog", (t) => {
 });
 
 await test("F6 an input Python cannot rank natively under the lock stops without a defer", (t) => {
-  for (const change of [
-    (path: string) => {
-      rmSync(path);
-      execFileSync("mkfifo", [path]);
-    },
-    (path: string) => writeFileSync(path, "models: [\n"),
-  ]) {
+  const alt = (b: Box) => join(b.work, "alt.yaml");
+  const changes: [string, (b: Box) => void][] = [
+    ["not a regular file", (b) => (rmSync(alt(b)), execFileSync("mkfifo", [alt(b)]))],
+    ["unsupported catalog", (b) => writeFileSync(alt(b), "models: [\n")],
+    ["dangling input", (b) => symlinkSync("absent", local(b))],
+  ];
+  for (const [reason, change] of changes) {
     const b = boxed(t);
-    b.env.selectHooks = { beforeLock: () => change(join(b.work, "alt.yaml")) };
+    b.env.selectHooks = { beforeLock: () => change(b) };
     assert.deepEqual(native(b, plain), {
       status: 1,
       stdout: "action: select inputs changed while waiting for the reviews lock; rerun select\n",
@@ -237,7 +240,7 @@ await test("F6 an input Python cannot rank natively under the lock stops without
     });
     assert.deepEqual(rows(b), []);
     // The rerun it asks for settles the input before the lock.
-    assert.equal(defers(b, plain), "unsupported catalog");
+    assert.equal(defers(b, plain), reason);
   }
 });
 
@@ -356,26 +359,40 @@ for (const [name, change] of Object.entries(afterReceipt))
     assert.equal(rows(first).at(-1)?.["event"], "gate");
   });
 
-await test("a second writer that changes the catalog while both wait for the reviews lock", async (t) => {
-  const first = boxed(t);
-  const second = twin(t, first);
-  const shown: Shown[] = [];
-  for (const [b, engine] of [
-    [first, "native"],
-    [second, "python"],
-  ] as const) {
-    const lock = reviewsLockPath(b.ledger);
-    const held = holdLockDb(lock);
-    const call = launch(b, engine, plain);
-    try {
-      await new Promise((resolve) => setTimeout(resolve, 2500));
-      writeFileSync(join(b.work, "alt.yaml"), catalogOf(1, 66));
-    } finally {
-      held.release();
+// Each engine waits for a lock another call holds while that call changes the state.
+const whileWaiting: Record<string, [(b: Box) => string, (b: Box) => void, string]> = {
+  "changes the catalog before the reviews lock": [
+    (b) => reviewsLockPath(b.ledger),
+    (b) => writeFileSync(join(b.work, "alt.yaml"), catalogOf(1, 66)),
+    "action: dispatch codex/engine-b @ high",
+  ],
+  "uses the run ID before the ledger lock": [
+    (b) => b.ledger + LEDGER_LOCK,
+    (b) => appendFileSync(b.ledger, jsonLine({ event: "select-receipt", run_id: "turn-1" })),
+    "this ID already exists in the ledger",
+  ],
+};
+for (const [name, [lock, change, shows]] of Object.entries(whileWaiting))
+  await test(`a second writer that ${name}`, async (t) => {
+    const first = boxed(t);
+    const second = twin(t, first);
+    const shown: Shown[] = [];
+    for (const [b, engine] of [
+      [first, "native"],
+      [second, "python"],
+    ] as const) {
+      const held = holdLockDb(lock(b));
+      const call = launch(b, engine, plain);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 2500));
+        change(b);
+      } finally {
+        held.release();
+      }
+      shown.push(await call);
     }
-    shown.push(await call);
-  }
-  assert.deepEqual(shown[0], shown[1]);
-  assert.deepEqual(state(first), state(second));
-  assert.equal(rows(first)[0]?.["rung"], "codex:engine-b@high");
-});
+    assert.deepEqual(shown[0], shown[1]);
+    assert.deepEqual(state(first), state(second));
+    assert.ok(shown[0]?.stdout.includes(shows), shown[0]?.stdout);
+    assert.equal(rows(first).length, 1);
+  });
