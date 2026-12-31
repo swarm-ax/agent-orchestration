@@ -5,13 +5,10 @@ import process from "node:process";
 import { parseSkillVersion } from "../daemon-identity.ts";
 import { skillFile } from "../skill-dir.ts";
 import { createCheck, requestState } from "./check.ts";
-import { createDelivery } from "./deliver.ts";
-import { deliveryEnabled } from "./delivery-preference.ts";
 import type { Transport } from "./github.ts";
 import { healthWriter, HEARTBEAT, serviceLock } from "./health.ts";
+import { deliveryCycle } from "./service-delivery.ts";
 import { tryLock, type Env } from "./store.ts";
-import { readT3Safety } from "./t3-safety.ts";
-import { createT3SendAdapter } from "./t3-send.ts";
 
 const GAP = 1000;
 const RELOAD = "skill version changed";
@@ -72,34 +69,6 @@ function watchVersion(path: string, changed: () => void): FSWatcher | undefined 
   } catch {
     return undefined;
   }
-}
-
-function deliveryCycle(
-  dir: string,
-  github: Transport,
-  reader: ReturnType<typeof requestState>,
-  env: Env,
-  signal: AbortSignal,
-) {
-  let adapter: Awaited<ReturnType<typeof createT3SendAdapter>>;
-  const deliver = createDelivery(
-    dir,
-    github,
-    Date.now,
-    (thread) =>
-      adapter?.database == null
-        ? { target: "snapshot-unreadable", listener: "unknown" }
-        : readT3Safety(adapter.database, thread),
-    (thread, text) => adapter?.sendPrepared(thread, text) ?? Promise.resolve(false),
-    reader,
-    signal,
-  );
-  return async () => {
-    adapter = deliveryEnabled(env) ? await createT3SendAdapter(env, () => {}) : null;
-    if (adapter === null || signal.aborted) return { ready: false, error: "" };
-    const { error } = await deliver();
-    return { ready: adapter.database !== null && error === "", error };
-  };
 }
 
 export async function serve(

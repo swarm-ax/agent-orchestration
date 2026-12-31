@@ -250,9 +250,9 @@ void test("delivery opts in, holds without a database or during a question, and 
   rmSync(join(f.home, "custom", "userdata"), { recursive: true });
   f.createDatabase(false);
   check();
-  assert.match(
-    readFileSync(f.sent, "utf8"),
-    /^Automatic tool notice\. This answers no question\./u,
+  assert.equal(
+    readFileSync(f.sent, "utf8").split("\n")[0],
+    "Automatic tool notice. This answers no question.",
   );
   assert.equal(f.record()?.pending.length, 0);
   assert.equal(f.record()?.delivered.length, 1);
@@ -286,7 +286,7 @@ void test("the installed version changes during a send", { timeout: 8000 }, asyn
   await until(() => f.record()?.pending[0]?.held?.reason === "snapshot-unreadable");
   f.createDatabase(false);
   const watchPath = readRecords(f.dir)[0]?.path;
-  assert.ok(watchPath);
+  assert.ok(watchPath !== undefined);
   writeFileSync(watchPath, readFileSync(watchPath));
   await until(() => existsSync(join(f.home, "sending")));
   writeFileSync(skill + ".new", '---\nmetadata:\n  version: "1.0.1"\n---\n');

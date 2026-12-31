@@ -112,8 +112,8 @@ export async function createT3SendAdapter(
   else if (configured.startsWith("~/") || configured.startsWith("~\\"))
     path = join(userHome, configured.slice(2));
   const home = resolve(path);
-  const binary = await activeBinary(home);
-  if (binary === null) return null;
+  const prepared = await activeBinary(home);
+  if (prepared === null) return null;
   const childEnv = { ...env, T3CODE_HOME: home };
 
   async function sendTo(binary: string | null, thread: string, text: string): Promise<boolean> {
@@ -136,6 +136,6 @@ export async function createT3SendAdapter(
     database: await databasePath(home),
     send: async (thread, text) => sendTo(await activeBinary(home), thread, text),
     // Resolve the executable before the service checks question safety.
-    sendPrepared: (thread, text) => sendTo(binary, thread, text),
+    sendPrepared: (thread, text) => sendTo(prepared, thread, text),
   };
 }
