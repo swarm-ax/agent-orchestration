@@ -2,7 +2,11 @@ import { pythonRegex } from "../parity/regex.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { text, type Flags } from "./argv.ts";
 import { calibrated, capabilityLine, cooled, markHandbacks } from "./history.ts";
-import { implementerHost, requireQuietFollowups } from "./implementer-host.ts";
+import {
+  implementerHost,
+  requireFreeInstances,
+  requireQuietFollowups,
+} from "./implementer-host.ts";
 import { implementerStop, STACKED } from "./implementer-stop.ts";
 import { dispatchRef, noteLines, POLICIES, type Row } from "./rank.ts";
 import {
@@ -55,6 +59,7 @@ function ranked(
   ui: boolean,
   surface: string,
   harness: string,
+  counted: true,
 ): RoutingResult {
   const { catalog, resolve, now } = host;
   const { assets: given, shared, poolId, rows } = viewed(host.assets, host.rows);
@@ -62,7 +67,7 @@ function ranked(
   if (rows.some((row, index) => row !== host.rows[index]))
     deferNow("a ledger provider alias needs resolution");
   if (pairs.some((pair) => shared(pair) !== pair)) deferNow("a harness alias needs resolution");
-  const grants = requireDefaults(given, catalog, { ...call, now }, false, true);
+  const grants = requireDefaults(given, catalog, { ...call, now }, false, true, false, counted);
   const assets = cooled(given, rows, resolve, now);
   const floors = models.tierFloors(assets);
   const bump = call.risk === "high" ? 1 : 0;
@@ -187,7 +192,10 @@ export function selectImplementer(
   requireForm(flags, family, surface);
   try {
     const host = implementerHost(env, text(flags, "--plan"), text(flags, "--ref"));
-    return ranked(host, pairs, { complexity, risk }, family, flags.has("--ui"), surface, harness);
+    const asking = { role: "implementer", ref: text(flags, "--ref") || undefined };
+    const counted = requireFreeInstances(host, asking, env);
+    const ui = flags.has("--ui");
+    return ranked(host, pairs, { complexity, risk }, family, ui, surface, harness, counted);
   } catch (error) {
     if (mustSurface(error)) throw error;
     return deferNow(error instanceof Error ? error.message : "implementer ranking needs Python");

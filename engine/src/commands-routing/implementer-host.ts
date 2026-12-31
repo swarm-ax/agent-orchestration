@@ -103,6 +103,7 @@ function checkPlan(host: SelectHost, env: RoutingEnv, plan: string, ref: string)
   };
 }
 
+export { requireFreeInstances } from "./instance-caps.ts";
 export { requireQuietFollowups } from "./select-followups.ts";
 
 export function implementerHost(

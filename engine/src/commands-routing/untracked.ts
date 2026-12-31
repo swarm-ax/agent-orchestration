@@ -1,5 +1,6 @@
 import * as models from "../reviewer-selection/entry.ts";
-import { rankLadder, type Ladder } from "./ladder-rank.ts";
+import { rankUntracked, rankUntrackedLadder } from "./capped-rank.ts";
+import type { Ladder } from "./ladder-rank.ts";
 import { ledgerLines } from "./ledger-lines.ts";
 import { untrackedQuotaHold } from "./quota-hold.ts";
 import {
@@ -17,8 +18,15 @@ import {
   unreadableOffer,
   type SelectHost,
 } from "./select-host.ts";
-import { rankTracked } from "./tracked-rank.ts";
-import { action, deferNow, finish, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
+import {
+  action,
+  deferNow,
+  finish,
+  handled,
+  type RoutingEnv,
+  type RoutingResult,
+  type SelectContext,
+} from "./types.ts";
 
 /** On this host there are no low pools to omit or exhausted pools to wait for. */
 function requireFailOnLowInert(host: SelectHost): void {
@@ -140,10 +148,11 @@ function fullSelection(given: Selection, call: RankCall, host: SelectHost): Rout
 export function selectRanked(
   given: Selection,
   env: RoutingEnv,
-  harness: string,
+  context: SelectContext,
   failOnLow = false,
   full = false,
 ): RoutingResult {
+  const { harness } = context;
   return untracked(env, harness, failOnLow, (host) => {
     const asked = { ...given, available: given.pairs };
     const onEmpty: RankCall["onEmpty"] = (offers) => {
@@ -175,26 +184,24 @@ export function selectRanked(
       }),
     };
     if (full) return fullSelection(given, call, host);
-    if (given.role === "reviewer") {
-      const pick = rankReviewer(call, host);
-      return handled(0, [
-        ...(given.explicit ? REPORT_CONTRACT : []),
-        ...pick.notes,
-        ...ledgerLines(host, true),
-        action(pick.action),
-      ]);
-    }
-    const pick = rankTracked(call, host, harness);
-    return handled(0, [...pick.notes, ...ledgerLines(host), action(pick.action)]);
+    const pick = rankUntracked(call, given.role, host, context, env);
+    const reviewer = given.role === "reviewer";
+    return handled(0, [
+      ...(reviewer && given.explicit && !pick.queued ? REPORT_CONTRACT : []),
+      ...pick.notes,
+      ...ledgerLines(host, reviewer || pick.queued),
+      action(pick.action),
+    ]);
   });
 }
 
 export function selectLadder(
   given: Ladder,
   env: RoutingEnv,
-  harness: string,
+  context: SelectContext,
   failOnLow = false,
 ): RoutingResult {
+  const { harness } = context;
   return untracked(env, harness, failOnLow, (host) => {
     const serviceTier = fastTiers(host.assets, host.catalog, host.now, {
       complexity: given.fastTierComplexity ?? "",
@@ -204,11 +211,11 @@ export function selectLadder(
     const ignored = hasConditionalFastApproval(host.assets)
       ? given.ignored.filter((flag) => flag !== "--complexity" && flag !== "--risk")
       : given.ignored;
-    const { lines, act } = rankLadder({ ...given, ignored }, env, harness, host, {
+    const { notes, action: act } = rankUntrackedLadder({ ...given, ignored }, host, context, env, {
       serviceTier,
       unreadableOffer,
     });
-    return handled(0, [...lines, ...ledgerLines(host, true), action(act)]);
+    return handled(0, [...notes, ...ledgerLines(host, true), action(act)]);
   });
 }
 

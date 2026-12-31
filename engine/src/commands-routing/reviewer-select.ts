@@ -1,7 +1,7 @@
 // The tracked `select` of one item: Python's order of holds, refusals, ranking and record. Every
 // defer comes before the one write. On a relevant tail or host conflict under the reviews lock,
 // it releases the lock and re-reads, at most `ATTEMPTS` times in all, before deferring fail-closed.
-import type { PyJson } from "../commands/landing/forge/py-json.ts";
+import { instanceCaps, queueAction, quotaMask, withinCaps } from "./instance-caps.ts";
 import { ledgerLines } from "./ledger-lines.ts";
 import { REPORT_CONTRACT } from "./rank.ts";
 import {
@@ -9,6 +9,7 @@ import {
   lockCapHold,
   recordSelection,
   runInputs,
+  scoreRow,
 } from "./record-selection.ts";
 import {
   rankReviewer,
@@ -24,7 +25,7 @@ import {
   type SelectInputs,
 } from "./select-early.ts";
 import { saveArchiveCache, withArchiveMemo } from "./select-ledger.ts";
-import { trackedQuotaHold } from "./select-quota-hold.ts";
+import { recordInstanceQueue, trackedQuotaHold } from "./select-quota-hold.ts";
 import { rankOverride, rankTracked, type SelectOverride } from "./tracked-override.ts";
 import {
   action,
@@ -149,12 +150,33 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
     const hold = trackedQuotaHold(offers, call, host, env, held);
     if (hold !== undefined) finish(hold);
   };
-  const pick =
-    call.override !== undefined
-      ? rankOverride({ ...call, override: call.override }, host, call.context.harness)
-      : call.trackedImplementer
-        ? rankTracked({ ...call, onEmpty }, host, call.context.harness)
-        : rankReviewer({ ...call, onEmpty }, host);
+  const { ref, repo, override, context } = call;
+  const role = call.trackedImplementer === true ? "implementer" : "reviewer";
+  const caps = instanceCaps(host, { role, ref, repo }, env);
+  const rank = (available: readonly string[], empty?: () => void) => {
+    const discovery = call.discovery ?? call.available;
+    const within = { ...call, available, discovery, capsCounted: true as const };
+    // Python queues an override on a full instance, whatever else is free.
+    if (override !== undefined)
+      return caps.full.size > 0
+        ? deferNow("instance caps")
+        : rankOverride({ ...within, override }, host, context.harness);
+    const ranked = { ...within, onEmpty: empty ?? onEmpty };
+    return call.trackedImplementer
+      ? rankTracked(ranked, host, context.harness)
+      : rankReviewer(ranked, host);
+  };
+  const { pick, all, capped, queue } = withinCaps(
+    caps,
+    call.available,
+    rank,
+    ({ rung, candidates, stage }) => ({ rungs: [rung, ...candidates], stage }),
+  );
+  if (queue !== undefined) {
+    const lines = [...held.advisories, ...surfaceLines(call.surfaceRule), ...ledgerLines(host)];
+    const next = action(queueAction(caps, queue, ref, context, env));
+    return handled(0, [...lines, ...recordInstanceQueue(call, host, env, held), next]);
+  }
   if (pick.stage !== undefined && pick.stage > 1 && call.c6 !== undefined) {
     const c6Hold = reviewerItemC6(call.c6, host, call, env.env);
     // No receipt follows a C6 hold. Even a concurrent plan change must not bypass it via Python.
@@ -162,19 +184,14 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
   }
   if (host.pendingDefer !== undefined) deferNow(host.pendingDefer);
   const selection = ledgerLines(host);
-  // Natively a map of a narrower value type does not lift into a row's.
-  const scores = new Map<string, PyJson>();
-  for (const [rung, score] of Array.from(pick.scoreBreakdown)) scores.set(rung, score);
-  const mask = new Map<string, PyJson>();
-  for (const [reason, count] of Array.from(pick.quotaReasonMask)) mask.set(reason, count);
   const chosen = {
     poolId: pick.poolId,
     rung: pick.rung,
     serviceTier: pick.serviceTier,
     candidates: pick.candidates,
-    scoreBreakdown: scores,
+    scoreBreakdown: scoreRow(pick.scoreBreakdown),
     provisional: pick.provisional,
-    quotaReasonMask: mask,
+    quotaReasonMask: quotaMask(all.quotaReasonMask, { capped }),
     action: pick.action,
     followup: pick.followup,
     overrideMetadata: "overrideMetadata" in pick ? pick.overrideMetadata : undefined,
@@ -189,6 +206,7 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
     linkedIssues: held.linkedIssues,
     hasCooldown: pick.hasCooldown,
     attempt,
+    capped: caps.configured,
   });
   if (recorded.failed === true) return handled(1, [...held.advisories, action(recorded.action)]);
   saveArchiveCache(host.pending, env.env);

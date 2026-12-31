@@ -1,5 +1,6 @@
 import type { PyJson } from "../commands/landing/forge/py-json.ts";
 import { preference } from "../core/entry.ts";
+import { withinCaps, type Capped, type InstanceCaps } from "./instance-caps.ts";
 import { buildLadder, type Ladder } from "./ladder.ts";
 import type { RecordedPick } from "./record-rows.ts";
 import {
@@ -42,9 +43,11 @@ export function rankLadder(
       risk: given.risk,
       untracked: true,
       coordination: given.coordination,
+      ...(given.capsCounted === true ? { capsCounted: true as const } : {}),
     },
     host,
   );
+  if (scan.rows.length === 0) given.onEmpty?.();
   if (scan.granted.size && select === undefined) deferNow("a pending grant");
   const order = (rows: typeof scan.rows) => {
     orderOffers(host.catalog, rows);
@@ -70,6 +73,27 @@ export function rankLadder(
   ladder.lines.push(...scan.granted);
   if (tierNote !== undefined) ladder.lines.push(tierNote);
   return { ...ladder, excluded: scan.excluded };
+}
+
+/** `rankLadder` within the instance limits. */
+export function rankCappedLadder(
+  given: Ladder,
+  env: RoutingEnv,
+  harness: string,
+  host: SelectHost,
+  caps: InstanceCaps,
+  select?: Parameters<typeof rankLadder>[4],
+): Capped<ReturnType<typeof rankLadder>> {
+  const { current } = given;
+  const rank = (pairs: readonly string[], onEmpty?: () => void) => {
+    // Python refuses a current rung that is not among the free offers.
+    if (onEmpty && current !== undefined && caps.full.has(caps.poolId(current.provider))) onEmpty();
+    const call: Ladder = { ...given, pairs, capsCounted: true, onEmpty: onEmpty ?? given.onEmpty };
+    return rankLadder(call, env, harness, host, select);
+  };
+  return withinCaps(caps, given.pairs, rank, ({ rungs }) => ({
+    rungs: rungs.map(({ row }) => rungOf(row)),
+  }));
 }
 
 export function orchestratorPick(

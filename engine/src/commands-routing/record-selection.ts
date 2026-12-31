@@ -5,9 +5,9 @@ import process from "node:process";
 
 import { localStamp } from "../commands/ledger/clock.ts";
 import { GATE_RECORD_WARNING, planGate } from "./plan-gate.ts";
-export { GATE_RECORD_WARNING, runInputs };
+export { GATE_RECORD_WARNING, runInputs, scoreRow };
 import { identityOf, repoNamer, requireRoot } from "./record-identity.ts";
-import { boundAction, floorRow, receiptRow, reservationRow } from "./record-rows.ts";
+import { boundAction, floorRow, receiptRow, reservationRow, scoreRow } from "./record-rows.ts";
 import type { RecordedCall, RecordedPick } from "./record-rows.ts";
 import { ledgerOf, requireNoPendingGate, runInputs, type SelectHost } from "./record-state.ts";
 import {

@@ -1,7 +1,9 @@
-// The writes of a tracked quota hold: the resume follow-up, then the pending gate.
+// The writes of a tracked `select` that waits: the resume follow-up of a quota hold, then the pending
+// gate; an instance queue writes only the gate.
 import { detectHarness, effectivePreference } from "../commands/assets/followups-actions.ts";
 import { editFollowups } from "../commands/assets/followups-edit.ts";
 import { localStamp } from "../commands/ledger/clock.ts";
+import type { Gate } from "./defer-gate-ports.ts";
 import { prepareResumeFollowup } from "./defer-hold-io.ts";
 import { recordQuotaGate, withQuotaHoldLocks, type QuotaHoldTarget } from "./quota-hold-locks.ts";
 import type { QuotaHold } from "./quota-hold.ts";
@@ -28,8 +30,34 @@ function followupRefusal(
   return checked.status === "defer" ? checked.reason : checked.message;
 }
 
+function selectGate(
+  { ref, repo, inputDigest }: QuotaHoldTarget,
+  now: ReturnType<Gate["now"]>,
+  retryAfter: string | null,
+): Gate {
+  return {
+    gate: "select",
+    label: ref,
+    repo: () => repo,
+    now: () => now,
+    inputs: () => null,
+    inputDigest,
+    retryAfter,
+    grants: new Map(),
+  };
+}
+
+export function writeInstanceQueue(target: QuotaHoldTarget, env: RoutingEnv): string[] {
+  const stamp = env.clock?.stamp ?? localStamp(new Date(target.nowMs));
+  return withQuotaHoldLocks(target, env, stamp, (real, now) => {
+    const gate = selectGate(target, now, null);
+    const hold = { reason: "queue_step", followups: [] };
+    return recordQuotaGate(real, target.assets, env, target.capMarks, gate, hold);
+  });
+}
+
 export function writeQuotaHold(target: QuotaHoldTarget, hold: QuotaHold, env: RoutingEnv): Written {
-  const { assets, ref, repo, inputDigest } = target;
+  const { assets, ref } = target;
   const { needs, after } = hold;
   const stamp = localStamp(new Date(target.nowMs));
   const refusal = followupRefusal(assets, env, stamp);
@@ -50,16 +78,7 @@ export function writeQuotaHold(target: QuotaHoldTarget, hold: QuotaHold, env: Ro
       edit.assets,
       env,
       target.capMarks,
-      {
-        gate: "select",
-        label: ref,
-        repo: () => repo,
-        now: () => now,
-        inputs: () => null,
-        inputDigest,
-        retryAfter: after ?? null,
-        grants: new Map(),
-      },
+      selectGate(target, now, after ?? null),
       { reason: "hold", followups: after === undefined ? [] : edit.followups },
     );
     return { status: edit.inPlace ? "in_place" : "recorded", line: edit.line, gateNotes };

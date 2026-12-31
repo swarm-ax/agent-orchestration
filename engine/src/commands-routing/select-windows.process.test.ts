@@ -102,6 +102,7 @@ const cases = [
     "{quota: {pacing: on}, select: {tie_margin: 0.25}}",
   ),
   work("manual reset", ["manual_reset: true"], [peer]),
+  work("an instance limit", ["max_concurrent: 1"], [peer]),
   work("unprobed", [over, "unprobed: true"], [peer]),
   work("high risk", [sample(80, 25)], [peer], "{quota: {pacing: on}}", "high"),
   work(
@@ -138,13 +139,12 @@ await compare(cases, [
     reason: "assets shape",
   },
   ...[
-    "max_concurrent: 1",
     "windows: [{used_percent: true}]",
     "windows: [{used_percent: 101}]",
     "observed_at: false",
   ].map((field) => ({
     ...work(field, [field], [peer]),
-    reason: field.startsWith("max_concurrent") ? "instance caps" : "assets shape",
+    reason: "assets shape",
   })),
 ]);
 

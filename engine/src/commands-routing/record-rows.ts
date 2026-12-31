@@ -29,6 +29,13 @@ export type RecordedCall = {
   rubric?: string | undefined;
 };
 
+/** Natively a map of a narrower value type does not lift into a row's. */
+export function scoreRow(scores: ReadonlyMap<string, PyObject>): Map<string, PyJson> {
+  const row = new Map<string, PyJson>();
+  for (const [rung, score] of Array.from(scores)) row.set(rung, score);
+  return row;
+}
+
 /** What the record reads of the ranked pick. */
 export type RecordedPick = {
   poolId: string;
