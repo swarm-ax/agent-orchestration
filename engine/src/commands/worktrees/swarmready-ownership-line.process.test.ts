@@ -28,12 +28,15 @@ async function withOwnership(
   const exec: Exec = ({ args }) => {
     const config = args[args.indexOf("--ownership") + 1] ?? "";
     const { command } = JSON.parse(fs.readFileSync(config, "utf8")) as { command: string[] };
-    const [file = "", ...rest] = command.map((arg) => (arg.endsWith("/scripts/orch") ? fake : arg));
+    const rest = command.slice(command.indexOf("worktrees"));
     const own = dirname(config);
     fs.chmodSync(own, dirMode);
-    ran = spawnSync(file, rest, { env, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+    ran = spawnSync(fake, rest, { env, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
     fs.chmodSync(own, 0o700);
-    for (const name of fs.readdirSync(own)) stored += fs.statSync(join(own, name)).size;
+    for (const name of fs.readdirSync(own)) {
+      const stat = fs.statSync(join(own, name));
+      if (stat.isFile()) stored += stat.size;
+    }
     const data = [row("/w/a", { reason: "unknown-orchestration-owner", ownership }), ...others];
     const stdout = Buffer.from(JSON.stringify({ data, error: null }));
     return { kind: "exit", status: 0, stdout, stderr: Buffer.alloc(0) };
@@ -74,19 +77,22 @@ void test("what the ownership command prints on stderr is not stored without a b
   assert.ok(stored < 65_536, String(stored));
 });
 
-void test("unknown ownership everywhere prints one static line without a path", async (t) => {
+void test("an ownership command that never completed gets a diagnostic", async (t) => {
   const { report } = await withOwnership(t, "exit 1");
   assert.equal(
     report.line,
-    "action: ownership unknown for every listed checkout; run orch worktrees ownership --repo-dir DIR --json with the same options to see why",
+    "action: ownership command did not report completion (failed to start, exited early or timed out); run orch worktrees ownership --repo-dir DIR --json with the same options",
   );
   assert.ok(!report.line.includes("/"), report.line);
 });
 
-void test("a row without an ownership state suppresses the line", async (t) => {
+void test("an unrelated row cannot suppress an ownership failure", async (t) => {
   const others = [row("/w/b", { verdict: "already-retired", reason: "already-retired" })];
   const { report } = await withOwnership(t, "exit 1", { others });
-  assert.equal(report.line, undefined);
+  assert.ok(
+    report.line?.includes("ownership command did not report completion") === true,
+    report.line,
+  );
 });
 
 void test("a usable ownership answer adds no line", async (t) => {

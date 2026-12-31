@@ -121,7 +121,7 @@ void test("ownership lets a complete without run_id end no named run", (t) => {
   writeLedger(fx, [{ ...open, run_id: "w" }, done]);
   assert.equal(run(fx).output.unclaimed, "unknown");
   writeLedger(fx, [open, done]);
-  assert.equal(run(fx).output.unclaimed, "clear");
+  assert.equal(run(fx).output.unclaimed, "unknown");
 });
 
 void test("ownership opens nothing for an unverified select and its check", (t) => {
