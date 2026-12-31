@@ -10,7 +10,7 @@ import process from "node:process";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { install, run } from "./installed-bundle.fixture.ts";
+import { install, run, sha256 } from "./installed-bundle.fixture.ts";
 
 const past = { name: "orch_query", arguments: { op: "history" } };
 /** The command status of the tool call `id`. */
@@ -120,7 +120,11 @@ await test("the installed Node bundle starts every transport", { timeout: 180_00
         http_url: string;
         token: string;
         engine_version: string;
+        schema_hash: string;
       };
+      // The documented value: SHA-256 of the contract file as committed (engine/README.md).
+      const wire = readFileSync(new URL("../contracts/wire-v1.json", import.meta.url));
+      assert.equal(http.schema_hash, sha256(wire));
       const answered = await fetch(http.http_url, {
         method: "POST",
         headers: {

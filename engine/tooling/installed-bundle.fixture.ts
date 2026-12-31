@@ -20,7 +20,8 @@ const hosts: Record<string, string> = {
   "darwin-arm64": "darwin-arm64",
 };
 const host = hosts[`${process.platform}-${process.arch}`] ?? "unsupported";
-const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
+export const sha256 = (data: string | Uint8Array): string =>
+  createHash("sha256").update(data).digest("hex");
 
 type Run = { status: number | null; stdout: string; stderr: string };
 

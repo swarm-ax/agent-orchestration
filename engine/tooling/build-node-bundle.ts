@@ -163,23 +163,38 @@ function stampPlugin(
   };
 }
 
-// The skill ships no bridge.py, so the bundle carries it (bridge-script.ts).
-function bridgePlugin(root: string): Plugin {
-  const marker = 'const EMBEDDED: string = "";';
+// Files the skill does not ship, carried in the module that reads them in a checkout.
+const EMBEDS = [
+  {
+    module: "bridge-script.ts",
+    name: "EMBEDDED",
+    file: "bridge.py",
+    value: (bytes: Buffer) => bytes.toString("utf8"),
+  },
+  {
+    module: "daemon-http.ts",
+    name: "EMBEDDED_SCHEMA_HASH",
+    file: "contracts/wire-v1.json",
+    value: (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex"),
+  },
+] as const;
+
+function embedPlugin(root: string, { module, name, file, value }: (typeof EMBEDS)[number]): Plugin {
+  const marker = `const ${name}: string = "";`;
   let embedded = false;
   return {
-    name: "ao-bridge-source",
+    name: `ao-embed-${name}`,
     transform: {
-      filter: { id: /bridge-script\.ts$/u },
+      filter: { id: new RegExp(`${module.replace(".", "\\.")}$`, "u") },
       handler(code) {
-        if (!code.includes(marker)) throw new Error("Missing the bridge.py marker");
+        if (!code.includes(marker)) throw new Error(`Missing the ${file} marker`);
         embedded = true;
-        const source = JSON.stringify(readFileSync(join(root, "bridge.py"), "utf8"));
-        return { code: code.replace(marker, () => `const EMBEDDED: string = ${source};`) };
+        const text = JSON.stringify(value(readFileSync(join(root, file))));
+        return { code: code.replace(marker, () => `const ${name}: string = ${text};`) };
       },
     },
     buildEnd(error) {
-      if (error === undefined && !embedded) throw new Error("The bundle did not load bridge.py");
+      if (error === undefined && !embedded) throw new Error(`The bundle did not load ${file}`);
     },
   };
 }
@@ -257,7 +272,9 @@ export async function bundleSource(engineRoot: string, stamp: BuildStamp): Promi
     cwd: realRoot,
     plugins: [
       stampPlugin(realpathSync(join(realRoot, "src", "build-stamp.ts")), stamp),
-      ...(existsSync(join(realRoot, "src", "bridge-script.ts")) ? [bridgePlugin(realRoot)] : []),
+      ...EMBEDS.filter(({ module }) => existsSync(join(realRoot, "src", module))).map((embed) =>
+        embedPlugin(realRoot, embed),
+      ),
     ],
   });
   let text: string;
