@@ -18,7 +18,7 @@ import {
 import { detectDiscoveryHarness, readAssetsBytes } from "../host/discovery.ts";
 import { hasProvenArgparseError, looksLikeOption } from "./bridge-argparse.ts";
 import { runtimeSettings } from "./router.ts";
-import { encodingProblem } from "./wire-assets.ts";
+import { encodingProblem, probeArgvBeforeConfig } from "./wire-assets.ts";
 
 export type BridgeArgvResult =
   | { status: "exit"; code: number }
@@ -219,7 +219,14 @@ function captureOmitted(
 }
 
 function runBridge(argv: readonly string[], opts: Opts): BridgeArgvResult {
-  const { cmd, subArgv, globalHarness } = splitLeadingHarness(argv);
+  const { cmd, subArgv: original, globalHarness } = splitLeadingHarness(argv);
+  const probe = probeArgvBeforeConfig(cmd, original, opts.env);
+  if (probe?.status === "handled") return run(argv);
+  // Supported probe options are resolved for discovery. Deferred calls use the usual bridge.
+  const subArgv =
+    probe?.status === "parsed"
+      ? Array.from(probe.flags, ([name, value]) => (value === true ? name : `${name}=${value}`))
+      : original;
   const read = opts.read ?? readAssetsBytes;
   const defAssets = bridgeGate(argv, cmd, opts, read);
   if (defAssets === undefined || cmd === undefined) return run(argv);
