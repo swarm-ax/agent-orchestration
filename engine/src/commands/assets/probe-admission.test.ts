@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { beforeEffects } from "../../slice-router/wrote.ts";
 import { deferNow } from "../shared/result.ts";
 import { runLiveProbeCommand, type LiveProbeOptions } from "./probe-live.ts";
 import { runProbeCommand } from "./probe.ts";
@@ -183,3 +184,28 @@ void test("mixed results validate prior readings at publication without replay",
   assert.deepEqual(f.calls, ["sample", "sample", "rename"]);
   assert.equal(fs.readFileSync(f.ledger, "utf8"), prior);
 });
+
+for (const harness of [undefined, "t3"]) {
+  void test(
+    "mixed --available defers before Codex with " + (harness ?? "default") + " harness",
+    (t) => {
+      const text = "providers:\n  - id: codex\n  - id: antigravity\n";
+      const f = fixture(t, text);
+      const env = {
+        ...f.options.env,
+        AGENT_ORCHESTRATION_ASSETS: f.file,
+        AGENT_ORCHESTRATION_HARNESS: harness,
+      };
+      const codex = t.mock.fn(() => good);
+      const args = ["--available=codex:m,antigravity:m", "--now=2026-12-25T12:00:00+00:00"];
+      const result = beforeEffects(() =>
+        runProbeCommand(args, { ...f.options, env, samplers: { codex } }),
+      );
+      assert.deepEqual(result, { status: "defer", reason: "sampler 'antigravity'" });
+      assert.equal(codex.mock.callCount(), 0);
+      assert.deepEqual(f.calls, []);
+      assert.deepEqual(fs.readdirSync(f.home), ["assets.yaml"]);
+      assert.equal(fs.readFileSync(f.file, "utf8"), text);
+    },
+  );
+}
