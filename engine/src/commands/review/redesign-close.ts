@@ -69,12 +69,12 @@ const ranged = (row: Row): Range | undefined => {
  * Q2 (b): the newest round whose head the PR certified. Else the closing row's own range, or, for
  * a review-cap row (which has none), the newest round's.
  */
-function closedRange(input: RedesignClose, certified: ReadonlySet<string>): Range | undefined {
+function closingRanges(input: RedesignClose) {
   const rounds = [...input.rows].reverse().flatMap((review) => {
     const range = review.event === "review-round" ? ranged(review) : undefined;
     return range === undefined ? [] : [range];
   });
-  return rounds.find((range) => certified.has(range.head)) ?? ranged(input.row) ?? rounds[0];
+  return { rounds, fallback: ranged(input.row) ?? rounds[0] };
 }
 
 /**
@@ -87,26 +87,25 @@ export function closeForRedesign(input: RedesignClose, ports: RedesignPorts): st
   let access: LineageWriter | undefined;
   let stage: Stage = "open";
   try {
+    const { rounds, fallback } = closingRanges(input);
+    if (fallback === undefined) return undefined;
     access = ports.writer();
     if (!access.ok)
       return quietOff(access.reason) ? undefined : notRecorded(lineageOff(access.reason));
     const { store } = access;
     const { repo, prRef } = input;
     stage = "read";
-    const range = closedRange(
-      input,
-      certifiedHeads(
-        {
-          db: store.db,
-          path: store.path,
-          read: (fn) => store.read(fn),
-          close: () => store.close(),
-        },
-        repo,
-        prRef,
-      ),
+    const certified = certifiedHeads(
+      {
+        db: store.db,
+        path: store.path,
+        read: (fn) => store.read(fn),
+        close: () => store.close(),
+      },
+      repo,
+      prRef,
     );
-    if (range === undefined) return notRecorded("the closing has no range");
+    const range = rounds.find((candidate) => certified.has(candidate.head)) ?? fallback;
     stage = "range";
     const metrics = ports.metrics(range.base, range.head);
     if (metrics === undefined) return notRecorded("a changed path is not UTF-8");
