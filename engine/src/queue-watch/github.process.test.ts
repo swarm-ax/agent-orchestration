@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import {
   chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -119,21 +122,46 @@ void test("a stop after the answer signals nobody: the group's number may be reu
   );
 });
 
-void test("a stop between the exit of gh and the end of its output signals nobody", async (t) => {
-  const script = 'sleep 60 & echo "$$ $!" > "$HOME/tmp"; mv "$HOME/tmp" "$HOME/pids"';
-  const gh = fakeGh(t, http("200 OK", [], "[]"), 0, script);
+const LEAVES_A_CHILD = 'sleep 60 & echo "$$ $!" > "$HOME/tmp"; mv "$HOME/tmp" "$HOME/pids"';
+
+void test("a child that gh leaves with its output neither delays the answer nor gets a signal", async (t) => {
+  const gh = fakeGh(t, http("200 OK", [], "[]"), 0, LEAVES_A_CHILD);
   const transport = ghTransport(gh.env);
-  const pending = transport.get("/x", "");
-  await until("gh did not start", () => existsSync(join(gh.home, "pids")));
-  const [leader = 0, holder = 0] = gh.read("pids").split(" ").map(Number);
-  t.after(() => process.kill(holder, "SIGKILL"));
-  await until("gh did not exit", () => !existsSync(`/proc/${leader}`));
-  await new Promise((next) => setImmediate(next));
+  const reply = await transport.get("/x", "");
+  const child = Number(gh.read("pids").split(" ")[1]);
+  t.after(() => process.kill(child, "SIGKILL"));
+  assert.deepEqual([reply.status, reply.body], [200, "[]"]);
   const kill = t.mock.method(process, "kill", () => true);
   transport.cancel();
-  assert.equal((await pending).error, "stopping");
   assert.equal(kill.mock.callCount(), 0);
   kill.mock.restore();
+  assert.ok(!ended(child));
+});
+
+void test("the process can end while a child that gh left behind still lives", async (t) => {
+  const gh = fakeGh(t, http("200 OK", [], "[]"), 0, LEAVES_A_CHILD);
+  // It stops the request once gh is gone, for a transport that waits for the end of the output.
+  const program = `
+    import { existsSync, readFileSync } from "node:fs";
+    import { ghTransport } from ${JSON.stringify(new URL("./github.ts", import.meta.url).href)};
+    const transport = ghTransport(process.env);
+    const pids = process.env.HOME + "/pids";
+    setInterval(() => {
+      if (existsSync(pids) && !existsSync("/proc/" + readFileSync(pids, "utf8").split(" ")[0]))
+        transport.cancel();
+    }, 5).unref();
+    await transport.get("/x", "");`;
+  const run = spawn(process.execPath, ["--input-type=module", "--eval", program], {
+    env: gh.env,
+    stdio: "ignore",
+    timeout: 10_000,
+    killSignal: "SIGKILL",
+  });
+  const [code, signal] = (await once(run, "exit")) as [number | null, string | null];
+  const child = Number(gh.read("pids").split(" ")[1]);
+  const lived = !ended(child);
+  process.kill(child, "SIGKILL");
+  assert.deepEqual([code, signal, lived], [0, null, true]);
 });
 
 void test("one stop ends every request in flight, also after another one ended", async (t) => {
@@ -168,4 +196,20 @@ void test("no inherited token reaches gh or an error, and none stays in this pro
   for (const name of names) process.env[name] = MARKER;
   dropTokens();
   for (const name of names) assert.equal(process.env[name], undefined, `${name} stays inherited`);
+});
+
+void test("an answer larger than a pipe is whole, and its file leaves no name behind", async (t) => {
+  const body = JSON.stringify("ñ".repeat(300_000));
+  const gh = fakeGh(t, http("200 OK", [], body));
+  const saved = process.env["TMPDIR"];
+  t.after(() => {
+    if (saved === undefined) delete process.env["TMPDIR"];
+    else process.env["TMPDIR"] = saved;
+  });
+  process.env["TMPDIR"] = join(gh.home, "bin");
+  assert.equal((await ghTransport(gh.env).get("/x", "")).body, body);
+  assert.deepEqual(readdirSync(join(gh.home, "bin")), ["gh"]);
+  process.env["TMPDIR"] = join(gh.home, "absent");
+  const refused = await ghTransport(gh.env).get("/x", "");
+  assert.match(refused.error, pythonRegex("^cannot write a temporary file; action: "));
 });
