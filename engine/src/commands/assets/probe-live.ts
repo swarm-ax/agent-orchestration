@@ -136,6 +136,8 @@ function prepareRefresh(
           admitted: a,
         });
     }
+  // Check the follow-up edit before sampling can write the usage cache.
+  h.stampUndated(next.join("\n"), a, st.nowIso);
   return { next, clr, fast };
 }
 

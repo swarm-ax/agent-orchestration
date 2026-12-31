@@ -1,4 +1,4 @@
-import { strip, stripComment, type YamlMap, type YamlValue } from "../../core/yaml.ts";
+import { splitLines, strip, stripComment, type YamlMap, type YamlValue } from "../../core/yaml.ts";
 import { effectiveAssets } from "../../host/harness-view.ts";
 import { ASCII } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
@@ -51,6 +51,14 @@ export function admitProbe(text: string, harness: string | undefined): ProbeView
     },
     { allowHarnesses: true, probe: true },
   );
+  const providers = a.get("providers");
+  // ensure_assets appends an empty section if the literal header is missing.
+  if (
+    Array.isArray(providers) &&
+    providers.length > 0 &&
+    !splitLines(text).some((line) => line.startsWith("providers:"))
+  )
+    deferNow("providers layout error");
   return { a, providerIds };
 }
 

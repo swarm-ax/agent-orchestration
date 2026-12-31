@@ -168,6 +168,7 @@ void test("a fast default in a pool's claude directory matches Python parity", (
 // Block + flow fields | scoped projection, BOM/CRLF | ambiguous alias, node | edit another pool
 // Flow providers | empty list or inert rows | nonempty provider rewrite | sample before admission
 // Groups | ordered repairs for visible pools | unsupported scalar | lock, sample or write on repair
+// Follow-up stamps | editable rows | unsupported edits | sample or cache before edit admission
 // Lock race | native retry | none after locking | replay a sample against a different owner
 const SCOPED = `version: 1
 updated: old  # keep date comment
@@ -289,3 +290,59 @@ void test("P5: preflight rejects a bad second target before sampling the first",
     assert.deepEqual([layout(dir), tree(dir)], before);
   }
 });
+
+for (const [label, extra] of [
+  ["a provider overlay", "harnesses:\n  t3: {providers: {claude: {}}}\n"],
+  ["an anchored field", "    models: &m [a]\n"],
+] as const) {
+  void test(`P5: an unsupported follow-up edit with ${label} defers before sampling`, (t) => {
+    const dir = sandbox(
+      t,
+      assets(
+        "providers:\n  - id: claude\n",
+        extra,
+        "followups:\n  - {kind: review, ref: a, needs: any}\n",
+      ),
+    );
+    const before = [layout(dir), tree(dir)];
+    let calls = 0;
+    const result = runLiveProbeCommand(argsFor(dir, ["--provider", "claude"]), {
+      env: envFor(dir, "t3"),
+      samplers: {
+        claude: (_cfg, _now, { cacheDir }) => {
+          calls++;
+          mkdirSync(cacheDir);
+          writeFileSync(join(cacheDir, "sample.json"), "{}\n");
+          return { ok: false, error: "unverified (fixture)" };
+        },
+      },
+    });
+    assert.deepEqual(result, { status: "defer", reason: "probe follow-ups need Python" });
+    assert.equal(calls, 0);
+    assert.deepEqual([layout(dir), tree(dir)], before);
+  });
+}
+
+for (const heading of ['"providers":', "providers :"]) {
+  void test(`P5: ${heading} defers before group validation`, (t) => {
+    const files = assets(`${heading}
+  - id: manual
+    groups: [{name: g, used_percent: bad}]
+`);
+    const py = sandbox(t, files);
+    const oracle = spawnSync("python3", [ORCH, "probe", ...argsFor(py, [])], {
+      cwd: py,
+      env: envFor(py, "t3"),
+      encoding: "utf8",
+    });
+    assert.ifError(oracle.error);
+    assert.equal(oracle.stderr, "");
+    assert.equal(oracle.status, 0);
+    assert.equal(oracle.stdout, "action: no provider was probed; run select to apply them\n");
+    assert.equal(
+      readFileSync(join(py, "assets.yaml"), "utf8"),
+      files["assets.yaml"] + "providers:\n",
+    );
+    defers(t, files);
+  });
+}
