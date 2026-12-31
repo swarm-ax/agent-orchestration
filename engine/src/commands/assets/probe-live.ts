@@ -54,8 +54,9 @@ function checkDefer(
 }
 
 function mergeActs(nextIn: string[], st: Ctx, emits: h.ProbeEmit[]) {
-  const threshold = preferenceNumber(st.a, "low_threshold", 85);
-  const exhaustedThreshold = preferenceNumber(st.a, "exhausted_threshold", 98);
+  const threshold = st.p.lowThreshold ?? preferenceNumber(st.a, "low_threshold", 85);
+  const exhaustedThreshold =
+    st.p.exhaustedThreshold ?? preferenceNumber(st.a, "exhausted_threshold", 98);
   const byId = new Map<string, YamlMap>();
   const admitted = h.admitProbe(nextIn.join("\n"), st.harness).a;
   for (const p of listP(admitted)) {
@@ -320,13 +321,12 @@ function readProbeAssets(raw: string, ops: tx.AssetsFileOps, init: boolean): str
 const loadCatalog = (c: string | undefined, r: string, s: boolean) =>
   defaults.loadCatalogOrEmpty(c, r, s) ?? res.deferNow("catalog");
 
-function loadPreflight(argv: readonly string[], o?: LiveProbeOptions) {
+function loadPreflight(p: h.ParsedLiveProbe, o?: LiveProbeOptions) {
   const source = o?.env ?? process.env;
   const home = o?.home ?? source.HOME;
   if (!h.has(home)) res.deferNow("missing HOME");
   const env: h.Env = o?.home === undefined ? source : { ...source, HOME: o.home };
   const harness = h.detectHarness(env);
-  const p = h.parseLiveProbeArgv(argv);
   const cwd = o?.cwd ?? process.cwd();
   const targeted = p.init || p.provider !== undefined || p.available !== undefined;
   if (!targeted && cwd !== process.cwd()) res.deferNow("live probe cwd");
@@ -359,9 +359,10 @@ function loadPreflight(argv: readonly string[], o?: LiveProbeOptions) {
 export function runLiveProbeCommand(
   argv: readonly string[],
   options?: LiveProbeOptions,
+  parsed?: h.ParsedLiveProbe,
 ): res.CommandResult {
   return res.guarded(() => {
-    const pre = loadPreflight(argv, options);
+    const pre = loadPreflight(parsed ?? h.parseLiveProbeArgv(argv), options);
     const { env, p, now, raw, preText, existed, a } = pre;
     const { ps, targets } = discovery.resolveTargets(pre, listP(a), options);
     const fast = checkDefer(a, ps, pre, existed);

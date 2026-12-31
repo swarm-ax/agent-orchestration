@@ -24,6 +24,8 @@ const SPEC: ArgparseSpec = {
     ["--context-window", "--context-model"],
   ],
   ints: COUNTS,
+  floats: [],
+  shortHelpClusters: false,
   variadic: [],
   aliases: { "--repo-dir": "--repo" },
   complete: true,
@@ -33,6 +35,7 @@ const SPEC: ArgparseSpec = {
   positionals: [],
   onChoiceError: () => undefined,
   deferCloseChoice: false,
+  explicitHarness: undefined,
 };
 
 const long = (arg: string) => Array.from(arg).filter((c) => c >= "0" && c <= "9").length > 4300;
