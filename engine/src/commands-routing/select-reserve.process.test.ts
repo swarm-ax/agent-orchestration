@@ -39,7 +39,25 @@ const local = (...models: string[]) => ({
 const model = (id: string, extra = "") =>
   `  - {id: ${id}, family: openai, cost: normal, rating: estimated, scores: {low: 60, high: 70}${extra}}`;
 
+// A declared premium tier never supplies surplus, even when the resolved tier is default.
+const conditional = "service_tier: fast-when-approved";
+const near = window(5, 0.4);
+const premium = pool("codex", conditional, near);
+const premiumReserve = pool("codex", conditional, near, "policy: preserve");
 const reservePicks: Case[] = [
+  row("reserve premium surplus advisory", assets(reserve(), premiumReserve), []),
+  row(
+    "reserve premium surplus ordering",
+    "preferences: {quota: {pacing: on}}\n" +
+      assets(reserve(conditional, near), pool("codex", "policy: preserve")),
+    [],
+  ),
+  row("plain premium surplus", assets(pool("claude"), premium), []),
+  row("reviewer premium surplus", assets(pool("claude"), premium), reviewer),
+  row("orchestrator premium surplus", assets(pool("claude"), premium), orchestrator),
+  row("ordinary surplus remains available", assets(pool("claude"), pool("codex", near)), [], both, {
+    python: "projects spare quota",
+  }),
   row(
     "a reserve beside another family's short reset",
     assets(reserve(), out("codex", spent(1))),
@@ -111,6 +129,27 @@ await compare(reservePicks, deferred);
 
 // Only select can use a manual pool. Leave reset previews and all their effects to Python.
 const manualPools: Case[] = [
+  row(
+    "manual reset peer beside premium surplus",
+    assets(pool("claude", "manual_reset: true"), premium),
+    [],
+  ),
+  row(
+    "manual reset peer changes surplus ordering",
+    "preferences: {quota: {pacing: on}}\n" +
+      assets(pool("claude", conditional, near), pool("codex", "manual_reset: true")),
+    [],
+  ),
+  row(
+    "avoided exhausted manual reset",
+    assets(pool("claude"), out("codex", "manual_reset: true", "policy: avoid")),
+    [],
+  ),
+  row(
+    "metered exhausted manual reset",
+    assets(pool("claude"), out("codex", "manual_reset: true", "pay_per_use: true")),
+    [],
+  ),
   row("a manual reset pool in use", assets(pool("claude", "manual_reset: true")), [], opus),
   row(
     "a manual reset pool reviews",

@@ -3,7 +3,7 @@ import { strip, type YamlMap, type YamlValue } from "../core/yaml.ts";
 import { roundHalfEven } from "../outcomes/fit.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { truthy } from "../reviewer-selection/catalog.ts";
-import { modelGroup } from "../reviewer-selection/policy.ts";
+import { modelGroup, modelPolicy } from "../reviewer-selection/policy.ts";
 import { modelLock, parseTime, scopeState, type Now } from "../reviewer-selection/quota.ts";
 import { deferNow } from "./types.ts";
 
@@ -175,8 +175,15 @@ export function requireNoResetPreview(
   mid: string,
   model: YamlMap | undefined,
   now: Now,
+  avoid: Parameters<typeof modelPolicy>[4],
 ): void {
   if (pool.get("manual_reset") !== true) return;
+  // exhausted_tier_candidates skips metered and avoided offers before checking locks.
+  if (
+    pool.get("pay_per_use") === true ||
+    modelPolicy(pool, mid, model, undefined, avoid) === "avoid"
+  )
+    return;
   const group = modelGroup(pool, mid, model);
   const lock = modelLock(group, mid, model, now);
   if (
@@ -331,10 +338,14 @@ export function pacing(
   const options = settings(assets);
   const result: Pacing = { valid: false, penalty: 0, surplus: 0, applied: options.mode === "on" };
   if (pool.get("manual_reset") === true) return result;
+  // surplus excludes a declared premium tier even when the offer resolves to default.
+  const tier = pool.get("service_tier");
+  const premium = tier === "fast" || tier === "fast-when-approved" || tier === "ultrafast";
+  const eligible = premium ? { ...offer, spends: false } : offer;
   for (const one of readings(pool, group, now)) {
     if (one.reset <= now.ms) continue;
     plain(one, now, result, options);
-    if (!one.unprobed && options.mode !== "legacy") project(one, now, offer, result, options);
+    if (!one.unprobed && options.mode !== "legacy") project(one, now, eligible, result, options);
   }
   return result;
 }

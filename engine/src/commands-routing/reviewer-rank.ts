@@ -162,7 +162,7 @@ function eligible(ranking: Ranking, scan: Scanned, pair: string): Eligible | und
   const suffixOnly = found !== undefined && context.resolve(mid, false, true)[0] === undefined;
   const { pool, status } = models.providerState(context.assets, account, context.now);
   if (ambiguous || (suffixOnly && pool.size === 0)) deferNow("model route needs Python");
-  requireNoResetPreview(pool, status, mid, found, context.now);
+  requireNoResetPreview(pool, status, mid, found, context.now, context.avoid);
   if (author !== undefined && found !== undefined && stageOf(author, found) === undefined) return;
   const note = (reason: string): undefined => {
     scan.notes.push([pair, reason]);

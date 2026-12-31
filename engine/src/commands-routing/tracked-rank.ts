@@ -3,7 +3,7 @@
 import { dueFollowups } from "../outcomes/entry.ts";
 import { pausedFollowups } from "./followup-pauses.ts";
 import { markHandbacks, calibrated, capabilityLine, type Evidence } from "./history.ts";
-import { dispatchRef, noteLines, type Row } from "./rank.ts";
+import { dispatchRef, noteLines, POLICIES, type Row } from "./rank.ts";
 import { previewNotes } from "./reviewer-preview.ts";
 import {
   implementerOffers,
@@ -87,6 +87,7 @@ export type TrackedPick = Omit<
 > & {
   stage: undefined;
   followup: undefined;
+  reserveBaseline?: boolean;
   overrideMetadata?: { overrideReason: string; preOverridePick?: string };
 };
 
@@ -137,6 +138,9 @@ export function rankTracked(call: RankCall, host: SelectHost, harness: string): 
   for (const reason of REASONS) quotaReasonMask.set(reason, scan.excluded.get(reason)?.size ?? 0);
   return {
     stage: undefined,
+    ...(call.overrideBaseline === true
+      ? { reserveBaseline: row.key[4] === POLICIES.indexOf("preserve") }
+      : {}),
     poolId: poolId(row.provider),
     rung: rungOf(row),
     serviceTier: row.serviceTier?.name ?? "default",

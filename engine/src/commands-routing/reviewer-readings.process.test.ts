@@ -121,6 +121,10 @@ const POOLS: PoolCase[] = [
     highRisk: true,
   },
   { name: "spare capacity near a reset", pool: { id: "a", windows: [window(20, 0.5)] } },
+  ...["fast", "fast-when-approved", "ultrafast"].map((tier) => ({
+    name: "no surplus for declared " + tier,
+    pool: { id: "a", service_tier: tier, windows: [window(20, 0.5)] },
+  })),
   { name: "a stale reading", pool: { id: "a", windows: [window(20, 0.5, 3)] } },
   { name: "a manual reset", pool: { id: "a", manual_reset: true, windows: [window(99, 4)] } },
   { name: "an informational window", pool: { id: "a", ...window(99, 4), informational: true } },
