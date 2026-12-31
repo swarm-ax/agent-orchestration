@@ -170,7 +170,7 @@ function foresee({ rc, walk, lines }: Context, matching: readonly Pair[], checkP
 /** Bound reviews times findings and resolutions before comparing their ranges. */
 const MAX_REVIEWS = 64;
 const MAX_PAIRS = 1_000;
-/** Count even repeated graph queries against the pre-lock budget. */
+/** Only cache misses spend the pre-lock Git budget. */
 const MAX_CALLS = 400;
 export function checkSize(rows: readonly Row[], legacy?: RC["pol"]["lp"]["legacyItem"]): boolean {
   if (!rows.some((r) => (!legacy || r.ref !== legacy.ref) && rev.truthy(r.delta_from)))
@@ -179,13 +179,13 @@ export function checkSize(rows: readonly Row[], legacy?: RC["pol"]["lp"]["legacy
   if (rows.length > MAX_REVIEWS || rows.length * marks > MAX_PAIRS) defer("long delta history");
   return true;
 }
-function bounded(git: rev.Git): rev.Git {
+export function bounded(git: rev.Git): rev.Git {
   let calls = 0;
   const reads = new Map<string, ReturnType<rev.Git>>();
   return (args, input) => {
-    if (++calls > MAX_CALLS) defer("long delta history");
     const key = JSON.stringify(args);
-    const result = reads.get(key) ?? git(args, input);
+    const result =
+      reads.get(key) ?? (++calls > MAX_CALLS ? defer("long delta history") : git(args, input));
     const graph = args[0] === "merge-base" || args[0] === "rev-parse";
     if (result.code === 0 && (graph || args[1] === "--parents")) reads.set(key, result);
     return result;

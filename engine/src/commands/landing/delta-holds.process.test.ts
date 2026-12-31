@@ -222,3 +222,27 @@ void test("32 full reviews with 16 findings and 16 resolutions stay native", (t)
     0,
   );
 });
+
+for (const shape of ["alternating", "rolling", "first"]) {
+  for (const count of [6, 8, 10, 14]) {
+    void test(`cached graph reads keep ${shape} fixes native at ${count} rounds`, (t) => {
+      const fx = fixture(t, { max_rounds: 100, chain_automatic_merges: false });
+      let head = fx.head;
+      const rows = [fx.review("0", head, findings)];
+      for (let i = 1; i < count; i++) {
+        const delta_from = head;
+        head = fx.commit("file" + String(i));
+        const resolves = shape === "rolling" || (shape === "alternating" ? i % 2 === 1 : i === 1);
+        const found = shape === "rolling" ? i < count - 1 : shape === "alternating" && !resolves;
+        rows.push(
+          fx.review(String(i), head, {
+            delta_from,
+            ...(resolves ? { resolves: [String(i - 1)] } : {}),
+            ...(found ? findings : {}),
+          }),
+        );
+      }
+      fx.parity(rows, shape === "rolling" ? 3 : 0);
+    });
+  }
+}

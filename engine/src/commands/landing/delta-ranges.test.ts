@@ -7,7 +7,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { checkoutGit } from "../../review-pack/hermetic-git.ts";
-import { landing, preserves } from "./delta-ranges.ts";
+import { RangeFacts } from "./delta-ranges-match.ts";
+import { bounded, landing, preserves } from "./delta-ranges.ts";
 import { LandingError } from "./stop.ts";
 
 const GIT_ENV = {
@@ -229,12 +230,10 @@ function parallel(size: number) {
 void test("the bounds limit the Git calls and the set operations of an admitted history", () => {
   assert.ok(spend(parallel(31), 1_000_000).end.includes("long delta history"));
   assert.equal(spend(parallel(30), 1_000_000).end, "answer");
-  // 60 rows with 15 findings: admitted by size, and stopped at the call bound of the first pass.
+  // Overlapping deltas repeat graph reads, but stay within the process budget.
   const wide = overlapping(15);
-  const { end } = spend(wide, 1_000_000);
-  assert.ok(end.includes("long delta history"), end);
-  // The budget counts requests, but repeated graph reads no longer spawn Git.
-  assert.ok(wide.calls.git > 0 && wide.calls.git < 60);
+  assert.equal(spend(wide, 1_000_000).end, "answer");
+  assert.ok(wide.calls.git > 0 && wide.calls.git < 400);
 });
 void test("unsuccessful graph reads are retried within the same 400-request budget", () => {
   const wide = overlapping(15);
@@ -266,3 +265,35 @@ void test("full reviews with resolutions have no delta probe budget", () => {
   assert.equal(result.reviews.length, 1);
   assert.ok(calls.git > 400);
 });
+
+void test("only uncached reads count against the 400 Git calls", () => {
+  const { rc, calls } = overlapping(1);
+  const git = bounded(rc.git);
+  for (let i = 1; i <= 400; i++) {
+    const args = ["rev-parse", "--verify", String(i)];
+    git(args);
+    git(args);
+    assert.equal(calls.git, i);
+  }
+  assert.throws(
+    () => git(["rev-parse", "--verify", "401"]),
+    (err: unknown) => String(err).includes("long delta history"),
+  );
+  assert.equal(calls.git, 400);
+});
+
+for (const attempts of [31, 32, 33]) {
+  void test(`replay prediction tries at most 32 combinations out of ${attempts}`, (t) => {
+    let tried = 0;
+    const original = Reflect.get(RangeFacts.prototype, "guess");
+    t.mock.method(RangeFacts.prototype, "guess", function (this: RangeFacts) {
+      const guesses = original.call(this);
+      guesses.next = () => ++tried < attempts;
+      return guesses;
+    });
+    const { end } = spend(parallel(1), 1_000_000);
+    if (attempts > 32) assert.ok(end.includes("too many replay answers"), end);
+    else assert.equal(end, "answer");
+    assert.equal(tried, Math.min(attempts, 32));
+  });
+}
