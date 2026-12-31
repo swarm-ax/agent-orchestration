@@ -17,7 +17,7 @@ export type AgyPlan = {
 };
 
 /** `shutil.which`: an executable path that is not a directory. */
-function isExecutable(path: string): boolean {
+export function isExecutable(path: string): boolean {
   try {
     accessSync(path, constants.X_OK);
     return !statSync(path).isDirectory();

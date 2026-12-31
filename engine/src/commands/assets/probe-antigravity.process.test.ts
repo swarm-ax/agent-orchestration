@@ -98,7 +98,7 @@ function tree({ home }: Box) {
     .sort()
     .map((name) => {
       const path = join(home, name);
-      const info = fs.statSync(path);
+      const info = fs.lstatSync(path);
       const opaque = !info.isFile() || name.endsWith(".sqlite");
       return [name, info.mode, opaque ? "" : fs.readFileSync(path, "utf8").replace(ID, "ID")];
     });
@@ -115,6 +115,30 @@ async function native(f: Box, load?: () => Promise<Dispatch>, stdout?: (text: st
     ...(load === undefined ? {} : { load }),
   });
   return { status, ...out };
+}
+
+function oracle(f: Box) {
+  const py = spawnSync("python3", ["-B", ORCH, ...f.argv], {
+    cwd: f.cwd,
+    env: { ...f.env, AO_ENGINE: "python", AO_NATIVE: "0" },
+    encoding: "utf8",
+    timeout: 20_000,
+  });
+  assert.ifError(py.error);
+  return { status: py.status, stdout: py.stdout, stderr: py.stderr };
+}
+
+/** The native run and every reason it deferred for. */
+async function traced(f: Box) {
+  const reasons: string[] = [];
+  const run = await native(f, () =>
+    Promise.resolve((command, argv, ctx) => {
+      const out = dispatchSliceC(command, argv, ctx);
+      if (out.status === "defer") reasons.push(out.reason);
+      return out;
+    }),
+  );
+  return { ...run, reasons };
 }
 
 const TARGET = ["--provider", "antigravity"];
@@ -158,22 +182,12 @@ const answered: readonly (readonly [string, Seed, number, number?])[] = [
 for (const [name, given, count, exit = 0] of answered) {
   void test(`native Antigravity matches Python: ${name}`, async (t) => {
     const f = box(t, given);
-    const py = spawnSync("python3", ["-B", ORCH, ...f.argv], {
-      cwd: f.cwd,
-      env: { ...f.env, AO_ENGINE: "python", AO_NATIVE: "0" },
-      encoding: "utf8",
-      timeout: 20_000,
-    });
-    assert.ifError(py.error);
+    const py = oracle(f);
     assert.equal(py.status, exit, py.stdout + py.stderr);
     assert.equal(calls(f).length, count);
     const expected = tree(f);
     f.seed();
-    assert.deepEqual(await native(f), {
-      status: py.status,
-      stdout: py.stdout,
-      stderr: py.stderr,
-    });
+    assert.deepEqual(await native(f), py);
     assert.deepEqual(tree(f), expected);
   });
 }
@@ -196,14 +210,7 @@ for (const [name, probe, reason, args = []] of [
   void test(`native Antigravity defers untouched: ${name}`, async (t) => {
     const f = box(t, { rows: A + row("other", probe), args: [...ALL, ...args] });
     const before = tree(f);
-    const reasons: string[] = [];
-    const run = await native(f, () =>
-      Promise.resolve((command, argv, ctx) => {
-        const out = dispatchSliceC(command, argv, ctx);
-        if (out.status === "defer") reasons.push(out.reason);
-        return out;
-      }),
-    );
+    const { reasons, ...run } = await traced(f);
     assert.deepEqual(run, { status: undefined, stdout: "", stderr: "" });
     assert.deepEqual(reasons, [reason]);
     assert.deepEqual(calls(f), []);
@@ -285,3 +292,84 @@ for (const [name, agy] of [
     assert.deepEqual(tree(f), expected);
   });
 }
+
+// Python tries every agy on PATH until one starts and never falls back to a shell.
+// The first agy          Native answer
+// Starts                 Runs it, once
+// Cannot be executed     Skipped, as Python skips it
+// May fail to start      Deferred before any request or write
+const foreign = Buffer.from(fs.readFileSync("/bin/sh").subarray(0, 4096));
+foreign.writeUInt16LE(8, 18);
+const orphan = fs.readFileSync("/bin/sh");
+orphan.write("/lib/gone", orphan.indexOf("/lib"), "latin1");
+type Place = (path: string, home: string) => void;
+const file =
+  (text: string | Buffer, mode = 0o700): Place =>
+  (path) =>
+    fs.writeFileSync(path, text, { mode });
+const uncertain = "agy may not start";
+const launchers: readonly (readonly [string, Place, string?])[] = [
+  ["a directory", (path) => fs.mkdirSync(path)],
+  ["a file without execute permission", file(`#!/bin/sh\n${GOOD}`, 0o600)],
+  ["a dangling link", (path) => fs.symlinkSync("gone", path)],
+  [
+    "an executable pipe",
+    (path) => assert.equal(spawnSync("mkfifo", ["-m", "700", path]).status, 0),
+    uncertain,
+  ],
+  ["a CRLF interpreter line", file("#!/bin/sh\r\nexit 3\r\n"), uncertain],
+  ["a deleted interpreter", file("#!/gone/sh\nexit 3\n"), uncertain],
+  ["an interpreter that is a directory", file("#!/usr\nexit 3\n"), uncertain],
+  [
+    "an interpreter without execute permission",
+    (path, home) => {
+      fs.writeFileSync(join(home, "plain"), "", { mode: 0o600 });
+      fs.writeFileSync(path, `#!${home}/plain\n`, { mode: 0o700 });
+    },
+    uncertain,
+  ],
+  ["no interpreter line", file(`exec ../bin/agy "$@"\n`), uncertain],
+  ["an empty file", file(""), uncertain],
+  ["a program for another CPU", file(foreign), uncertain],
+  ["a truncated program", file(foreign.subarray(0, 40)), uncertain],
+  ["a program whose loader is missing", file(orphan), uncertain],
+];
+for (const [name, place, reason] of launchers) {
+  for (const second of [true, false]) {
+    void test(`agy selection matches Python: ${name}, ${second ? "then a good agy" : "alone"}`, async (t) => {
+      const path = second ? "ROOT/first:ROOT/bin" : "ROOT/first";
+      const f = box(t, { rows: A, args: TARGET, path });
+      const seed = () => {
+        f.seed();
+        fs.mkdirSync(join(f.home, "first"));
+        place(join(f.home, "first/agy"), f.home);
+      };
+      seed();
+      const py = oracle(f);
+      // The oracle asks the second agy exactly once and never runs the first.
+      assert.equal(calls(f).length, second ? 1 : 0, py.stdout);
+      const expected = tree(f);
+      seed();
+      const before = tree(f);
+      const { reasons, ...run } = await traced(f);
+      if (reason === undefined) {
+        assert.deepEqual(run, py);
+        assert.deepEqual(tree(f), expected);
+        return;
+      }
+      assert.deepEqual(reasons, [reason]);
+      assert.deepEqual(run, { status: undefined, stdout: "", stderr: "" });
+      assert.deepEqual(tree(f), before);
+    });
+  }
+}
+
+void test("a program built for this CPU runs once", async (t) => {
+  const f = box(t, { rows: A, args: TARGET, path: "ROOT/first:ROOT/bin" });
+  fs.mkdirSync(join(f.home, "first"));
+  fs.copyFileSync("/bin/true", join(f.home, "first/agy"));
+  const py = oracle(f);
+  assert.match(py.stdout, pythonRegex("agy exited 0"));
+  assert.deepEqual(await native(f), py);
+  assert.deepEqual(calls(f), []);
+});

@@ -4,6 +4,8 @@ import { constants as osConstants } from "node:os";
 import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { norm } from "../../reviewer-selection/text.ts";
+import { deferNow } from "../shared/result.ts";
+import { certainlyStarts } from "./probe-agy-launch.ts";
 import { resolveAgy, type AgyCaller, type AgyPlan } from "./probe-agy.ts";
 import * as sampler from "./probe-sampler-common.ts";
 
@@ -178,6 +180,7 @@ export function prepareAntigravity(
   const plan = resolveAgy({ cwd, env, home: cfg.home });
   if (plan === undefined)
     return { installed: false, sample: () => sampler.unverified("agy CLI not installed") };
+  if (!certainlyStarts(plan.command)) deferNow("agy may not start");
   const group = typeof cfg.group === "string" ? cfg.group : "";
   return { installed: true, sample: (now) => readUsage(plan, now, catalog, group, run) };
 }
