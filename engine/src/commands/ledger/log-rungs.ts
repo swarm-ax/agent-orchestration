@@ -1,6 +1,6 @@
 // `--requested`, `--effective` and `--surface-rule`: the rungs a `log` attempt records, what a
 // mismatch between them says, and the surface a rule decides.
-import { closeSync, constants, fstatSync, openSync, readFileSync, statSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { text, type Flags } from "../../commands-ledger/argv.ts";
@@ -17,15 +17,18 @@ const PRINTABLE = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
 
 /** Read a catalog without opening a named pipe in blocking mode. */
 function readCatalogText(path: string): string {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  let fd: number | undefined;
   try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
     if (!fstatSync(fd).isFile()) deferNow("catalog is not a regular file");
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
       .decode(readFileSync(fd))
       .replaceAll("\r\n", "\n")
       .replaceAll("\r", "\n");
+  } catch {
+    return deferNow("catalog file needs Python");
   } finally {
-    closeSync(fd);
+    if (fd !== undefined) closeSync(fd);
   }
 }
 
@@ -40,10 +43,7 @@ export function logCatalog(flags: Flags, env: LedgerMutationEnv): () => Catalog 
     loaded = loadCatalog(
       path,
       assets,
-      (local) =>
-        statSync(local, { throwIfNoEntry: false }) === undefined
-          ? undefined
-          : readCatalogText(local),
+      (local) => (existsSync(local) ? readCatalogText(local) : undefined),
       readCatalogText,
     );
     return loaded;

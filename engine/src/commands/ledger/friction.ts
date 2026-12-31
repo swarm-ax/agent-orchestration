@@ -36,11 +36,20 @@ const ISSUE_URL = pythonRegex(
 export const isIssueUrl = (raw: string): boolean => ISSUE_URL.test(raw.trim().toLowerCase());
 const COMPONENT = pythonRegex(String.raw`^(?:project|skill:[a-z0-9][a-z0-9._-]{0,79})\Z`);
 const SHA = pythonRegex(String.raw`^[0-9a-fA-F]{7,64}\Z`);
-const REVERT_FLAGS = new Set(
-  "--event --ref --note --repo --repo-dir --now --surface --assets --ledger --pr-head --revert-sha".split(
-    " ",
-  ),
+const NOTE_FLAGS = "--event --ref --note --repo --repo-dir --now --surface --assets --ledger";
+const FRICTION_FLAGS = new Set(
+  [
+    NOTE_FLAGS,
+    "--category --severity --issue --unlinked --run-id --component",
+    // Argparse accepts this metadata; Python's note event never uses it.
+    "--complexity --risk --provider --model --effort --reviewer --outcome --role",
+    "--findings --unflagged --failure-class --rubric --service-tier --effective --requested",
+    "--surface-rule --catalog --ui --provisional --handback",
+  ]
+    .join(" ")
+    .split(" "),
 );
+const REVERT_FLAGS = new Set(`${NOTE_FLAGS} --pr-head --revert-sha`.split(" "));
 /**
  * Appends one row beside the assets file, under the same checks as an attempt row. False when
  * the call names no ledger location for its `--now`, so nothing is recorded.
@@ -122,6 +131,8 @@ export function logFriction(
   checkout: LogCheckout | undefined,
   forge?: ForgeRef,
 ): CommandResult {
+  if ([...flags.keys()].some((name) => !FRICTION_FLAGS.has(name)))
+    deferNow("friction flag needs Python");
   const missing = ["--ref", "--note"].filter((name) => text(flags, name).trim() === "");
   if (missing.length > 0) {
     const list = missing.join(", ");

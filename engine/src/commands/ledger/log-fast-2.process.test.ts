@@ -65,6 +65,24 @@ const cases: Case[] = [
     ),
   ),
   c(
+    "the calling harness resolves a scoped provider alias",
+    [pick({ provider: "shared" }, ...fromCatalog)],
+    {
+      ...settings,
+      home: {
+        "assets.yaml": `providers:
+  - id: pool-a
+    aliases: {cli: shared}
+  - id: pool-b
+    aliases: {other: shared}
+    probe: {kind: codex}
+`,
+      },
+      env: () => ({ AGENT_ORCHESTRATION_HARNESS: "cli" }),
+      has: rx`"quota_multiplier":3\.0[,}]`,
+    },
+  ),
+  c(
     "the effective provider outranks the selected provider",
     [pick({ provider: "pool-b" }, ...fromCatalog, "--effective", "alias-a:gpt@low")],
     { ...settings, has: rx`"quota_multiplier":4[,}]` },

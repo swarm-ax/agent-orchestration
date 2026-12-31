@@ -271,6 +271,7 @@ const cases: Case[] = [
   ...[["--dry-run"], ["--full"], ["--phase", "start"], ["--role", "invalid"]].map((flags) =>
     d(`friction with ${flags.join(" ")}`, [rub({}, ...flags)]),
   ),
+  c("argparse rejects invalid friction metadata", [rub({}, "--role", "invalid")]),
   c("friction with a relative --assets", [rub({}, "--assets", "a.yaml")]),
   d("friction with a note that starts with a dash", [rub({ note: "-x" })]),
   d("friction with a value that is empty", [rub({ note: "" })]),
