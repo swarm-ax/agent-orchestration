@@ -311,7 +311,7 @@ function build(options: Options) {
       remove(`${api}/git/refs/heads/${encodeURIComponent(branch).replaceAll("%2F", "/")}`),
   };
 }
-export type PublicationReads = Pick<
+type PublicationReads = Pick<
   ReturnType<typeof restReads>,
   "latestPushRunsRest" | "runJobsRest"
 >;
