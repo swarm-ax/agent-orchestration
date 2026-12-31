@@ -25,7 +25,7 @@ import {
   ownPolicy,
   shadowOf,
 } from "./verdict-final.ts";
-import { budgetOptions, precheckDispatchGate, reviewCapHold } from "./verdict-holds.ts";
+import { budgetOptions, reviewCapHold } from "./verdict-holds.ts";
 import {
   catalogOf,
   checkedSettings,
@@ -43,7 +43,13 @@ import {
   requireAttempt,
   requireSettledOldRows,
 } from "./verdict-state.ts";
-import { adviceOf, record, type PreparedAttempt, type ReadyAttempt } from "./verdict-write.ts";
+import {
+  adviceOf,
+  prepareDispatchGate,
+  record,
+  type PreparedAttempt,
+  type ReadyAttempt,
+} from "./verdict-write.ts";
 
 export { directObserved } from "./direct-observed.ts";
 
@@ -203,7 +209,13 @@ function settingsOf(
 ): DispatchSettings {
   if (!verificationOff(assets)) {
     const catalog = catalogOf(file, args, env.cwd, assetsPath, journal);
-    return checkedSettings(args, row, { assets, assetsPath, catalog, aliasHarness }, binding);
+    return checkedSettings(
+      args,
+      row,
+      { assets, assetsPath, catalog, aliasHarness },
+      { run: file?.run ?? binding.run, worker: file?.worker ?? binding.worker },
+      file?.recoveryWorker,
+    );
   }
   if (args.flags.has("--final-review")) deferNow("dispatch verification is off for a final review");
   return offSettings(row.rung, flagValue(args, "--executed-model"));
@@ -239,7 +251,13 @@ function decide(
     repo: checked.subject.repo,
     ref: checked.subject.ref,
   });
-  precheckDispatchGate(view.real, checked.subject.repo, checked.subject.ref);
+  prepareDispatchGate(
+    settings,
+    view.real,
+    checked.subject.repo,
+    checked.subject.ref,
+    !args.flags.has("--final-review") && checked.bound?.legacy !== true,
+  );
   if (view.malformed !== 0) deferNow("ledger line needs Python");
   const history = checkDispatchHistory(args, accepted, checked, env, now, final, project);
   if ("status" in history) return history;

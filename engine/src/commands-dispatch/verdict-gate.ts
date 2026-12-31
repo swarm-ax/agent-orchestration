@@ -5,13 +5,56 @@ import {
   recordGate,
 } from "../commands-routing/defer-gate-io.ts";
 import { checkGateWrite } from "../commands-routing/defer-write-checks.ts";
-import type { PyJson } from "../commands/landing/forge/py-json.ts";
-import type { Gate } from "../commands/ledger/gate-state.ts";
+import type { PyJson, PyObject } from "../commands/landing/forge/py-json.ts";
+import { gateLabel, gateRepoLabel } from "../commands/ledger/gate-rows.ts";
+import { precheckStrictGateIndex, type Gate } from "../commands/ledger/gate-state.ts";
 import type { ReviewsLockBudget } from "../commands/review/reviews-lock.ts";
 import { readRegularFile } from "../regular-file.ts";
 import { deferNow, type DispatchEnv } from "./result.ts";
-import { precheckDispatchGate, requireNoHold } from "./verdict-holds.ts";
+import type { DispatchSettings } from "./settings-hold.ts";
 import type { ReadyAttempt } from "./verdict-write.ts";
+
+function dispatchGateHeld(index: PyObject, repo: string, ref: string): boolean {
+  return index.has(`dispatch-check:${gateRepoLabel(repo)}/${gateLabel(ref)}`);
+}
+
+function precheckDispatchGate(
+  real: string,
+  repo: string,
+  ref: string,
+): { exists: boolean; held: boolean } {
+  let held = false;
+  const exists = precheckStrictGateIndex(`${real}.gates.json`, (index) => {
+    held = dispatchGateHeld(index, repo, ref);
+  });
+  return { exists, held };
+}
+
+/** Plan dispatch still delegates matching holds to its Python admission path. */
+export function precheckNoDispatchHold(real: string, repo: string, ref: string): boolean {
+  const { exists, held } = precheckDispatchGate(real, repo, ref);
+  if (held) deferNow("a held dispatch-check awaits resolution");
+  return exists;
+}
+
+/** Admit a known resolution before any reviews or ledger lock can be created. */
+export function prepareDispatchGate(
+  settings: DispatchSettings,
+  real: string,
+  repo: string,
+  ref: string,
+  plain: boolean,
+): boolean {
+  const { exists, held } = precheckDispatchGate(real, repo, ref);
+  if (!held || settings.hold !== undefined || settings.missing.length > 0) return exists;
+  if (!plain) deferNow("held gate with a final review or legacy binding");
+  checkGateWrite(real, `${real}.gates.json`);
+  settings.resolution =
+    settings.off === true
+      ? {}
+      : { digest: settings.fingerprint?.() ?? deferNow("dispatch resolution inputs") };
+  return exists;
+}
 
 /** Called with the reviews lock held. An existing index also takes the shared gate lock. */
 export function commitDispatchGate(
@@ -22,11 +65,12 @@ export function commitDispatchGate(
 ): string[] | undefined {
   const { assets, assetsPath, view } = accepted;
   const { repo, ref } = plan.subject;
-  const exists = precheckDispatchGate(view.real, repo, ref);
-  const { hold } = plan.settings;
+  const { exists } = precheckDispatchGate(view.real, repo, ref);
+  const { hold, resolution } = plan.settings;
   if (hold === undefined && (!exists || plan.settings.missing.length > 0))
     return bind() ? [] : undefined;
-  if (hold !== undefined) checkGateWrite(view.real, `${view.real}.gates.json`);
+  if (hold !== undefined || resolution !== undefined)
+    checkGateWrite(view.real, `${view.real}.gates.json`);
 
   const now = parseGateStamp(plan.now);
   const notes: string[] = [];
@@ -53,14 +97,20 @@ export function commitDispatchGate(
     repo: () => repo,
     now: () => now,
     inputs: () => null,
-    inputDigest: hold?.digest,
+    inputDigest: hold?.digest ?? resolution?.digest,
     retryAfter: null,
     grants: new Map<string, PyJson>(),
-    manual: undefined,
+    manual: plan.settings.off === true ? "override" : undefined,
   };
   try {
     recordGate(
-      { ...ports, checkIndex: (index) => requireNoHold(index, repo, ref) },
+      {
+        ...ports,
+        checkIndex: (index) => {
+          if (hold === undefined && resolution === undefined && dispatchGateHeld(index, repo, ref))
+            deferNow("a held dispatch-check awaits resolution");
+        },
+      },
       gate,
       hold === undefined ? null : { reason: hold.reason },
       () => (state.bound = bind()),

@@ -14,7 +14,7 @@ import {
   requirePlainAvoid,
   verificationOff,
 } from "./result.ts";
-import { hold, type DispatchSettings } from "./settings-hold.ts";
+import { hold, passDigest, type Binding, type DispatchSettings } from "./settings-hold.ts";
 import {
   canonicalPool,
   executedModel,
@@ -53,6 +53,7 @@ export type FileObservation = {
   supplied: string | undefined;
   relaxed: boolean;
   worker: string | undefined;
+  recoveryWorker?: string | undefined;
   catalog: Catalog;
   /** Why Python refuses the observation, once nothing it checks first has answered. */
   problem?: string;
@@ -294,20 +295,50 @@ export function checkedSettings(
     aliasHarness: string | undefined;
     assetsPath: string;
   },
-  binding?: { run: string; worker: string | undefined },
+  binding?: Binding,
+  observedWorker?: string,
 ): DispatchSettings {
   const { assets, assetsPath, catalog, aliasHarness } = scope;
   try {
-    return verified(receipt, observedFlags(args), assets, assetsPath, catalog, aliasHarness);
+    const settings = verified(
+      receipt,
+      observedFlags(args),
+      assets,
+      assetsPath,
+      catalog,
+      aliasHarness,
+    );
+    if (settings.missing.length > 0) return settings;
+    const { provider, model, effort } = settings.requested;
+    return {
+      ...settings,
+      fingerprint: () =>
+        passDigest(
+          args,
+          settings,
+          scope,
+          { provider, model, effort, service_tier: "default" },
+          binding,
+        ),
+    };
   } catch (error) {
     if (
       !settingsDeferral(error) ||
-      ["--observed", "--resumed", "--final-review"].some((flag) => args.flags.has(flag))
+      args.flags.has("--final-review") ||
+      (args.flags.has("--observed") && !args.flags.has("--resumed"))
     )
       throw error;
     const [, provider = "", model = "", effort = ""] = RUNG.exec(String(receipt.rung)) ?? [];
     const tier = receipt.service_tier;
     if (typeof tier !== "string" || !serviceTiers.includes(tier)) throw error;
-    return hold(args, { provider, model, effort, service_tier: tier }, scope, binding, assetsPath);
+    return hold(
+      args,
+      { provider, model, effort, service_tier: tier },
+      scope,
+      binding,
+      assetsPath,
+      receipt.candidates,
+      observedWorker,
+    );
   }
 }

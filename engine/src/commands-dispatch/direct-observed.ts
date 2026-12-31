@@ -14,7 +14,7 @@ import {
   verificationOff,
 } from "./result.ts";
 import { finalSlot, requireClaimLocks, requireKeptBase, shadowOf } from "./verdict-final.ts";
-import { budgetOptions, precheckDispatchGate, reviewCapHold } from "./verdict-holds.ts";
+import { budgetOptions, reviewCapHold } from "./verdict-holds.ts";
 import {
   catalogOf,
   checkedSettings,
@@ -24,7 +24,7 @@ import {
   requirePlainChecks,
 } from "./verdict-settings.ts";
 import { stampAndHarness } from "./verdict-stamp.ts";
-import { record, type PreparedAttempt } from "./verdict-write.ts";
+import { prepareDispatchGate, record, type PreparedAttempt } from "./verdict-write.ts";
 
 type Args = ReturnType<typeof readArgs>;
 type DirectUse = Exclude<ObservedUse, "bound">;
@@ -97,14 +97,26 @@ function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks): Prepared
     if ("problem" in expected) return handled(1, [action(expected.problem)]);
     if (observed?.problem !== undefined) return handled(1, [action(observed.problem)]);
     const catalog = catalogOf(observed, args, env.cwd, assetsPath, journal);
-    return checkedSettings(args, expected, { assets, assetsPath, catalog, aliasHarness });
+    return checkedSettings(
+      args,
+      expected,
+      { assets, assetsPath, catalog, aliasHarness },
+      undefined,
+      observed?.recoveryWorker,
+    );
   };
   // Verification off bypasses the settings comparison.
   const settings = off ? offSettings("none:none@none", undefined) : compared();
   if ("status" in settings) return settings;
   journal.addCheck(ancestry.unchanged);
   watchGatesIndex(journal, view.real, { gate: "dispatch-check", repo, ref });
-  const gateIndex = precheckDispatchGate(view.real, repo, ref);
+  const gateIndex = prepareDispatchGate(
+    settings,
+    view.real,
+    repo,
+    ref,
+    !args.flags.has("--final-review"),
+  );
   if (use === "direct-final")
     requireClaimLocks(view.real, gateIndex && settings.missing.length === 0);
   const advisory =

@@ -142,7 +142,18 @@ export function normalizeObserved(
     if (value !== undefined) args.flags.set(key, value);
   });
   const relaxed = omitWorker || [provider, model, effort].includes(undefined);
-  return { worker: omitWorker ? undefined : worker, catalog, run, supplied, relaxed };
+  const recoveryWorker =
+    args.flags.has("--resumed") && harness === "t3" && typeof seen.get("worker") === "string"
+      ? (seen.get("worker") as string)
+      : undefined;
+  return {
+    worker: omitWorker ? undefined : worker,
+    recoveryWorker,
+    catalog,
+    run,
+    supplied,
+    relaxed,
+  };
 }
 
 function isFinalReviewReceipt(found: Accepted): boolean {
