@@ -151,11 +151,12 @@ void test("processes that register and end at once lose no notice", async (t) =>
       const exit = once(run, "exit");
       const output = await text(run.stdout);
       assert.deepEqual(await exit, [0, null]);
-      return output.trim().split("\n");
+      return output.split("\n").filter((id) => id !== "");
     }),
   );
   const [found] = store.readRecords(dir);
-  assert.ok(ended.flat().length >= 40);
+  // Only the last registration of all is sure to end: another one can replace any earlier one first.
+  assert.ok(ended.flat().length > 0);
   assert.deepEqual(found?.record?.pending.map(({ id }) => id).toSorted(), ended.flat().toSorted());
 });
 
