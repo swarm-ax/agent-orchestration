@@ -51,6 +51,22 @@ function same(assets: string | undefined, args: string[]): void {
   });
 }
 
+/** Python's answer, or a defer. */
+function answeredOrDeferred(assets: string | undefined, args: string[]): void {
+  box(assets, (b) => {
+    resetWrite();
+    const native = runSelect(args, b.env);
+    assert.equal(existsSync(b.ledger), false, args.join(" "));
+    if (native.kind === "defer") return;
+    const python = pythonSelect(b, args);
+    assert.deepEqual(
+      native,
+      { kind: "handled", exitCode: python.status, stdout: python.stdout, stderr: python.stderr },
+      args.join(" "),
+    );
+  });
+}
+
 const plain = "version: 1\nproviders:\n  - id: claude\n    status: ok\n";
 const roles = { implementer: impl, reviewer: review, orchestrator };
 for (const [role, args] of Object.entries(roles)) {
@@ -137,3 +153,19 @@ await test("another dispatch.verify or dispatch key stays with Python", () => {
       assert.equal(runSelect(review, b.env).kind, "defer", dispatch);
     });
 });
+
+// Python refuses an empty offer list before it reads anything else, the rubric included.
+for (const [role, args] of Object.entries(roles))
+  for (const assets of [undefined, plain, capped, verifying("off")])
+    for (const offered of ["", " , "]) {
+      const state = assets === undefined ? "first run" : JSON.stringify(assets.slice(-24));
+      await test(`no offers ${JSON.stringify(offered)} before a refused rubric: ${role}, ${state}`, () => {
+        const empty = args.map((value) => (value === offers ? offered : value));
+        for (const extra of [[], ["--rubric", "size=1"], role === "implementer" ? [] : ["--ui"]])
+          answeredOrDeferred(assets, [...empty, ...extra]);
+      });
+      await test(`no offers ${JSON.stringify(offered)} with an item: ${role}, ${state}`, () => {
+        const empty = args.map((value) => (value === offers ? offered : value));
+        answeredOrDeferred(assets, [...empty, ...item, "--rubric", "size=1"]);
+      });
+    }

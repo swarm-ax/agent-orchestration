@@ -405,10 +405,11 @@ function evaluateUntracked(flags: Flags, resolved: Offers, env: RoutingEnv): Rou
     return handled(rc, lines);
   };
   const stop = (rc: number, line: string, next: string) => decided(rc, line, action(next));
-  // Python reads the rubric before it ranks; with no item a good one changes nothing.
+  // Python refuses an empty offer list before it reads the rubric.
+  if (!resolved.discovery.length) return decided(2, NO_OFFERS);
+  // It reads the rubric before it ranks; with no item a good one changes nothing.
   if (flags.has("--rubric") && parseRubric(text(flags, "--rubric")) === undefined)
     return decided(1, action(RUBRIC_REFUSAL));
-  if (!resolved.discovery.length) return decided(2, NO_OFFERS);
   // Python includes a defaults detail line with --full when assets are absent.
   if (full && !present) deferNow("flag needs argparse");
   if (!pairs.length) {
