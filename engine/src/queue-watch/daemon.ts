@@ -71,6 +71,35 @@ function watchVersion(path: string, changed: () => void): (() => void) | undefin
   }
 }
 
+async function waitForNext({
+  events,
+  stopped,
+  reload,
+  interval,
+  backoff,
+  pauseMs,
+  retry,
+  heartbeat,
+}: {
+  events: ReturnType<typeof wakeups>;
+  stopped: () => boolean;
+  reload: () => void;
+  interval: number;
+  backoff: number;
+  pauseMs: number;
+  retry: boolean;
+  heartbeat: () => Promise<void>;
+}): Promise<void> {
+  const due = Date.now() + Math.max(GAP, backoff, pauseMs);
+  while (!stopped() && due - Date.now() > HEARTBEAT) {
+    await events.nap(HEARTBEAT, false);
+    reload();
+    if (!stopped()) await heartbeat();
+  }
+  await events.nap(due - Date.now(), false);
+  if (!retry && backoff === 0 && pauseMs === 0) await events.nap(interval - GAP, true);
+}
+
 export async function serve(
   dir: string,
   github: Transport,
@@ -128,19 +157,22 @@ export async function serve(
         if (once) return errors === 0 ? 0 : 1;
         const backoff = errors === 0 ? 0 : Math.min(interval * 2 ** errors, 120_000);
         const pauseMs = reader.pause();
-        const due = Date.now() + Math.max(GAP, backoff, pauseMs);
-        while (!stopped() && due - Date.now() > HEARTBEAT) {
-          await events.nap(HEARTBEAT, false);
-          reload();
-          if (!stopped())
+        await waitForNext({
+          events,
+          stopped,
+          reload,
+          interval,
+          backoff,
+          pauseMs,
+          retry,
+          heartbeat: async () => {
             health(
               (await check(stop.signal, true)).error === "" && error === "",
               Date.now(),
               delivery.ready,
             );
-        }
-        await events.nap(due - Date.now(), false);
-        if (!retry && backoff === 0 && pauseMs === 0) await events.nap(interval - GAP, true);
+          },
+        });
       }
       if (events.failed()) throw new Error("watch directory became unavailable");
       return once && stop.signal.reason !== RELOAD ? 1 : 0;
