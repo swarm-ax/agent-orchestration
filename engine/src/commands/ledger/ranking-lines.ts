@@ -116,6 +116,6 @@ export function* rankingLines(path: string, request: Request): Generator<LedgerL
   if (located(path, fail) !== real) changed();
   const after = inventory(real, request);
   if (after.size !== files.size) changed();
-  for (const [suffix, stamp] of files)
-    if (after.get(suffix)?.revision !== stamp.revision) changed();
+  for (const suffix of files.keys())
+    if (after.get(suffix)?.revision !== files.get(suffix)?.revision) changed();
 }
