@@ -58,7 +58,10 @@ function cacheJson(value: unknown): string {
       key === "fetched_at" ||
       (key === "backoff_until" && item !== 0) ||
       (key === "used_percent" && ["monthly", "daily", "weekly"].includes(String(value.window)));
-    const text = asFloat && finite(item) ? floatRepr(item) : cacheJson(item);
+    let text = cacheJson(item);
+    if (asFloat && finite(item)) text = floatRepr(item);
+    else if (key === "used_percent" && finite(item) && Number.isInteger(item))
+      text = BigInt(item).toString();
     fields.push(stringifyJsonAscii(key) + ": " + text);
   }
   return "{" + fields.join(", ") + "}";
@@ -97,9 +100,9 @@ function standardWindow(
   const reset = s.sampleTime(value.resets_at, now);
   if (Number.isNaN(reset) || (reset !== undefined && reset <= now.ms)) return undefined;
   const raw = value.utilization;
-  const text = typeof raw === "string" ? s.strip(raw).replace(UNDERSCORE, "") : "";
+  const text = typeof raw === "string" ? s.asciiDigits(s.strip(raw)).replace(UNDERSCORE, "") : "";
   const pct = numeric(raw) ? Number(raw) : DECIMAL.test(text) ? Number(text) : NaN;
-  if (!finite(pct)) deferNow("Claude usage utilization needs Python");
+  if (!finite(pct)) throw new TypeError("invalid utilization");
   return { used_percent: pct, window, resets_at: reset === undefined ? null : s.utcSeconds(reset) };
 }
 
@@ -120,7 +123,9 @@ function fixed(value: number, places: number): string {
   // At a binary tie Python rounds to the even last digit.
   const abs = Math.abs(value);
   const half = 2 ** (-places - 1);
-  if (abs >= 1e21) deferNow("Claude spend amount needs Python");
+  // toFixed switches to exponent notation here. All doubles this large
+  // are integral, but the shortest decimal spelling can lose low digits.
+  if (abs >= 1e21) return BigInt(value).toString() + (places ? "." + "0".repeat(places) : "");
   const out = abs.toFixed(places);
   const even = abs % (4 * half) === half ? out.slice(0, -1) + String(Number(out.at(-1)) - 1) : out;
   return value < 0 || Object.is(value, -0) ? `-${even}` : even;
@@ -134,7 +139,7 @@ function amount(extra: s.ProbeConfig, value: unknown, key: string): string | und
     return fixed(Number(amount_minor) / 10 ** exponent, exponent);
   const [raw, places] = [extra[key], extra.decimal_places];
   if (numeric(raw) && typeof places === "boolean")
-    deferNow("Claude currency precision needs Python");
+    throw new TypeError("invalid currency precision");
   return numeric(raw) && precision(places) ? fixed(Number(raw) / 10 ** places, places) : undefined;
 }
 

@@ -31,7 +31,7 @@ else:
     class Response:
         def __enter__(self): return self
         def __exit__(self, *args): pass
-        def read(self): return json.dumps(body).encode()
+        def read(self): return (body if cmd == "wire" else json.dumps(body)).encode()
     calls = []
     real = urllib.request.urlopen
     def request(req, timeout):

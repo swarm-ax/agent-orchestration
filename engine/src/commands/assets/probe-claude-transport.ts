@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import { isAbsolute, join } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
+import { isDict, pyJsonLoads, PyFloat, PyInt, type PyJson } from "../landing/forge/py-json.ts";
 import { deferNow } from "../shared/result.ts";
 import * as s from "./probe-sampler-common.ts";
 const URL = "https://api.anthropic.com/api/oauth/usage";
@@ -19,6 +20,33 @@ export type Options = {
 export function decodeJson(bytes: Buffer): unknown {
   try {
     return s.readJson(UTF8.decode(bytes));
+  } catch {
+    return undefined;
+  }
+}
+
+// JSON.parse erases the difference between 2 and 2.0. Python accepts only
+// integer precision fields. Keep that distinction at the wire boundary.
+function usageValue(value: PyJson, key: string): unknown {
+  if (value instanceof PyFloat) {
+    if (key === "decimal_places" || key === "exponent") return null;
+    return value.value;
+  }
+  if (value instanceof PyInt) {
+    const n = Number(value.value);
+    if (!Number.isFinite(n)) throw new RangeError("usage integer overflow");
+    return n;
+  }
+  // No usage field is a list, so a list stays opaque.
+  if (!isDict(value)) return value;
+  const fields: [string, unknown][] = [];
+  value.forEach((v, k) => fields.push([k, usageValue(v, k)]));
+  return Object.fromEntries(fields);
+}
+
+function decodeUsage(bytes: Buffer): unknown {
+  try {
+    return usageValue(pyJsonLoads(UTF8.decode(bytes), false, true), "");
   } catch {
     return undefined;
   }
@@ -73,7 +101,7 @@ function requestWithCurl(env: s.Env, headers: Record<string, string>): Reply | u
   // short (exit 18) or times out (exit 28). A successful body must be complete.
   if (status < 300)
     return result.status === 0
-      ? { status, body: decodeJson(out.subarray(0, start)) }
+      ? { status, body: decodeUsage(out.subarray(0, start)) }
       : { status: 0 };
   const headersOut = decodeJson(out.subarray(at + 4, end));
   const retry = s.isRecord(headersOut) ? headersOut["retry-after"] : undefined;
