@@ -1,5 +1,6 @@
 // Disposable histories for the base/head differential. Supply no private data.
-import { renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 
 import {
   cleanRow,
@@ -32,6 +33,55 @@ export function controls(fx: Fixture, ref: string): Record<string, unknown>[][] 
     ],
     [prior, delta],
     [prior, delta],
+  ];
+}
+
+/** Rebases and merges that only a replay settles for the base engine: file modes, deletions beside a
+ * merge attribute, renames, an automatic merge and full reviews over three bases. */
+export function replays(fx: Fixture, ref: string): Record<string, unknown>[][] {
+  const { repo } = fx;
+  type Edit = Record<string, string | null>;
+  const at = (sha: string) => git(repo, ["checkout", "-qf", "--detach", sha]);
+  const change = (from: string, edit: Edit) => {
+    at(from);
+    for (const [path, body] of Object.entries(edit)) {
+      mkdirSync(dirname(repo + "/" + path), { recursive: true });
+      if (body === null) rmSync(repo + "/" + path);
+      else writeFileSync(repo + "/" + path, body);
+      git(repo, ["add", "-A", path]);
+      if (path.endsWith(".sh")) git(repo, ["update-index", "--chmod=+x", path]);
+    }
+    git(repo, ["commit", "-qm", "change"]);
+    return git(repo, ["rev-parse", "HEAD"]);
+  };
+  const text = (name: string, line = -1) =>
+    Array.from({ length: 30 }, (_, i) => (i === line ? "new" : name + String(i))).join("\n") + "\n";
+  const finding = { result: "findings", finding_classes: { "false-pass": 1 } };
+  const full = (base: string, head: string, run: string) => cleanRow(ref, base, head, run);
+  const rebase = (setup: Edit, patch: Edit, upstream: Edit, rebased = patch) => {
+    const old = change(fx.base, setup);
+    const [head, base] = [change(old, patch), change(old, upstream)];
+    const [row, exact] = [full(old, head, "old"), full(base, change(base, rebased), "exact")];
+    return [
+      [row, exact],
+      [{ ...row, ...finding }, exact],
+    ];
+  };
+  const union = { ".gitattributes": "LOG merge=union\n", LOG: text("l"), gone: "g\n" };
+  const merged = { LOG: text("l", 29).replace("l0\n", "new\n") };
+  const [one, two] = [change(fx.base, { "run.sh": "1\n" }), change(fx.base, { "run.sh": "2\n" })];
+  const patches = [fx.base, one, two].map((base) => [base, change(base, { p: "p\n" })] as const);
+  const head = change(fx.base, { q: "q\n" });
+  at(head);
+  git(repo, ["merge", "-q", "--no-ff", "-m", "merge", one]);
+  const merge = git(repo, ["rev-parse", "HEAD"]);
+  return [
+    ...rebase({ a: "a\n" }, { p: "p\n" }, { "run.sh": "u\n" }),
+    ...rebase(union, { LOG: text("l", 29) }, { LOG: text("l", 0), gone: null }, merged),
+    ...rebase({ "d/a": text("a") }, { "d/new": "n\n" }, { "d/a": null, "e/a": text("a") }),
+    ...rebase({ x: text("x") }, { x: null, k: "k\n" }, { x: null, y: text("x") }, { k: "k\n" }),
+    [full(fx.base, head, "old"), full(one, merge, "merge")],
+    patches.map(([base, tip], i) => full(base, tip, String(i))),
   ];
 }
 

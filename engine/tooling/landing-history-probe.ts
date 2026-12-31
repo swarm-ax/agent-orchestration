@@ -1,5 +1,6 @@
 // From engine/: node tooling/landing-history-probe.ts PRIVATE.json BASE_ENGINE OBJECTS
-// Or run with --controls BASE_ENGINE for synthetic identity, diff and partial-clone controls.
+// Or run with --controls BASE_ENGINE for synthetic identity, diff and partial-clone controls, and
+// with --replay-controls BASE_ENGINE for the histories that Git has to replay.
 // PRIVATE.json is an ordered array of histories (arrays of review-round ledger
 // rows, oldest first). Supply a disposable copy and the repository's Git object
 // directory. Only aggregate counts and one-based history positions leave here.
@@ -22,10 +23,12 @@ import {
   runPy,
 } from "../src/commands/landing/node-compositor-fixture.test.ts";
 import { spawnUtf8Exec, type Exec } from "../src/core/entry.ts";
-import { controls, partial } from "./landing-history-controls.ts";
+import { controls, partial, replays } from "./landing-history-controls.ts";
 
 const [input, baseEngine, objects = ""] = process.argv.slice(2);
-const synthetic = input === "--controls";
+const replaying = input === "--replay-controls";
+const isolated = input === "--controls";
+const synthetic = isolated || replaying;
 if ((!synthetic && !objects) || baseEngine === undefined || input === undefined)
   throw Error("Supply PRIVATE.json BASE_ENGINE OBJECTS");
 const previous = (await import(resolve(baseEngine, "src/commands/landing/entry-p9b.ts"))) as {
@@ -46,9 +49,9 @@ const ref = "github.com/org/demo#7";
 const copy = synthetic ? [] : readCopy(input);
 if (!synthetic && !copy.length) throw Error("Supply at least one history");
 const fx = makeRepoFixture(
-  '## Orchestration\n- Repo-name: demo\n- Land: squash merge\n- Review-options: {"max_rounds":20,"chain_automatic_merges":true}\n',
+  `## Orchestration\n- Repo-name: demo\n- Land: squash merge\n- Review-options: {"max_rounds":20,"chain_automatic_merges":${!replaying}}\n`,
 );
-const histories = synthetic ? controls(fx, ref) : copy;
+const histories = replaying ? replays(fx, ref) : isolated ? controls(fx, ref) : copy;
 const { dir, repo, assets } = fx;
 const env = { ...fx.env, PATH: dir + ":" + fx.env["PATH"] };
 const ledger = dir + "/ledger.jsonl",
@@ -205,7 +208,7 @@ PATH="\${PATH#*:}" exec git "$@"
   );
   for (const [i, rows] of histories.entries()) {
     position = i + 1;
-    if (synthetic && position >= 7) partial(fx, position === 7);
+    if (isolated && position >= 7) partial(fx, position === 7);
     const { base, head } = rows.at(-1) ?? {};
     if (
       typeof base !== "string" ||
@@ -228,8 +231,8 @@ PATH="\${PATH#*:}" exec git "$@"
       }),
     );
     const before = rows.map((row) => JSON.stringify(synthetic ? row : review(row)) + "\n").join("");
-    if (synthetic && position === 6) writeFileSync(dir + "/fail-diff", "");
-    if (synthetic && position === 7) rmSync(dir + "/fail-diff");
+    if (isolated && position === 6) writeFileSync(dir + "/fail-diff", "");
+    if (isolated && position === 7) rmSync(dir + "/fail-diff");
     const a = run(before, previous.landCheckCmd),
       b = run(before, landCheckCmd),
       py = a.answer.status === "handled" || b.answer.status === "handled" ? run(before) : undefined;
@@ -239,7 +242,7 @@ PATH="\${PATH#*:}" exec git "$@"
     )
       throw Error("Check Python oracle at history " + (i + 1));
     if (
-      synthetic &&
+      isolated &&
       position === 6 &&
       [a, b].some((side) => !side.calls.some((call) => call.includes('"diff"')))
     )
@@ -264,6 +267,7 @@ PATH="\${PATH#*:}" exec git "$@"
     if ((i + 1) % 25 === 0) console.error("Compared", i + 1);
   }
   console.log(JSON.stringify(report));
+  if (replaying && report.base.effects.replayCalls === 0) throw Error("Expected replays");
   if (
     [
       report.lost,
