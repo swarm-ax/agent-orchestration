@@ -26,6 +26,7 @@ export function auditReport(
   const found = reportAudit(entries, new Date(now), {
     repo: scope.repo,
     repoKey: (name) => assets.repoKey(name),
+    snapshotRepo: (name) => assets.snapshotRepo(name),
     plansDir: join(scope.folder, "plans"),
     since: scope.since,
   });

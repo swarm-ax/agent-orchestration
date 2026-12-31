@@ -59,23 +59,51 @@ const dispatch = {
 const upstream = (repo: string) =>
   argv(repo, "--claim", "c1", "--upstream", TRACKER, "--target-repo", TARGET);
 
+const approval = {
+  exitCode: 0,
+  stdout: `action: obtain owner approval on ${TRACKER} before filing to ${TARGET}; then rerun with --upstream-issue URL\n`,
+};
+const noClaim = (route: "upstream" | "filing") => ({
+  exitCode: 1,
+  stdout:
+    route === "upstream"
+      ? "action: pass the active retro's --claim before routing upstream\n"
+      : "action: start a fresh retro and pass its active --claim before filing\n",
+});
+const priority = (repo: string) => ({
+  exitCode: 1,
+  stdout: `action: hold group; confirm the priority and rerun orch.py retro-check --repo ${repo} --file group --claim c1 --rows 1 --severity P2 --now ${NOW[1]}\n`,
+});
+
 await register(
   names.flatMap(([name, repo, config]) => [
     c(`upstream repo ${name}`, upstream(repo), {
       home: { "assets.yaml": "preferences: {}\n" },
       ...config,
       ledger: BOUND,
+      ...("defers" in config
+        ? { deferredOracle: repo === "workspace/old" ? approval : noClaim("upstream") }
+        : {}),
     }),
     c(`filing repo ${name}`, argv(repo, "--file", "group", "--claim", "c1", "--rows", "1"), {
       ...config,
       ...named,
       ledger: rows(old, start()),
       skillVersion: "1.0.0",
+      ...("defers" in config
+        ? { deferredOracle: repo === "workspace/old" ? priority(repo) : noClaim("filing") }
+        : {}),
     }),
   ]),
 );
 
 await register([
+  c("upstream tracking alias with a request alias miss", upstream("workspace/elsewhere/"), {
+    home: { "assets.yaml": "preferences: {ledger: {repo_aliases: {DEMO-APP: elsewhere}}}\n" },
+    ledger: BOUND.replaceAll('"repo":"demo-app"', '"repo":"elsewhere"'),
+    ...later,
+    deferredOracle: approval,
+  }),
   c("quiet upstream literal path", upstream("workspace/demo-app/"), { ledger: BOUND }),
   c(
     "dispatch literal path reads a reservation",
