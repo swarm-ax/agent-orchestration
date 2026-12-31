@@ -16,7 +16,7 @@ const worker = fileURLToPath(new URL("../cli.ts", import.meta.url));
 type RawStepOutput = { exitCode: number; stdout: string; stderr: string };
 
 const MODEL_VIEW_REFUSAL = pythonRegex(
-  String.raw`^model views unavailable without Python \([^\n]*\)\naction: unset AO_ALLOW_PYTHON \(or set AO_ALLOW_PYTHON=1\) and rerun orch\.py (?:history|board) --models\n\Z`,
+  String.raw`^(?:history|board) --models unavailable without Python \([^\n]*\)\naction: use history --compare or history --calibration --check until #533 ports model views\n\Z`,
 );
 
 function normalizeModelRefusal(output: RawStepOutput, env: NodeJS.ProcessEnv): RawStepOutput {

@@ -238,6 +238,9 @@ void test("R2-F3: keyed gate without admit callback does not invoke generic non-
   }
 });
 
+const MODEL_VIEW_ACTION =
+  "action: use history --compare or history --calibration --check until #533 ports model views\n";
+
 void test("F7/R2-F4: model views refusal uses pipe stderr contract while lookalikes pass through untouched", (t) => {
   const fx = pipeFixture(t, { assetsYaml: "providers: {}\n" });
   const prevCwd = process.cwd();
@@ -259,12 +262,8 @@ void test("F7/R2-F4: model views refusal uses pipe stderr contract while lookali
   const step = res.steps[0];
   assert.equal(step?.status, "failed");
   assert.equal(step.stdout, "");
-  assert.ok(step.stderr.startsWith("error: model views unavailable without Python ("));
-  assert.ok(
-    step.stderr.includes(
-      "\naction: unset AO_ALLOW_PYTHON (or set AO_ALLOW_PYTHON=1) and rerun orch.py history --models\n",
-    ),
-  );
+  assert.ok(step.stderr.startsWith("error: history --models unavailable without Python ("));
+  assert.ok(step.stderr.endsWith(MODEL_VIEW_ACTION));
   assert.equal(fx.pySpawns(), "");
   assert.equal(fx.workerSpawns(), 1);
 
@@ -276,18 +275,24 @@ void test("F7/R2-F4: model views refusal uses pipe stderr contract while lookali
       process.exit(0);
     }`;
   const fxLook = pipeFixture(t, { replyHook: hook });
-  for (const stdout of [
-    "model views unavailable without Python (x)\naction: run something else\n",
-    "model views unavailable without Python (x)\naction: unset AO_ALLOW_PYTHON (or set AO_ALLOW_PYTHON=1) and rerun orch.py history --models\nextra\n",
-    "note: prefix\nmodel views unavailable without Python (x)\naction: unset AO_ALLOW_PYTHON (or set AO_ALLOW_PYTHON=1) and rerun orch.py history --models\n",
-  ]) {
+  const run = (stdout: string) => {
     const reply = JSON.stringify({
       jsonrpc: "2.0",
       id: 1,
       result: { status: 1, stdout, stderr: "" },
     });
-    const out = defaultRunner(["severity"], { ...fxLook.env, REPLY: reply }, 2000);
-    assert.deepEqual(out, { exitCode: 1, stdout, stderr: "" }, stdout);
+    return defaultRunner(["severity"], { ...fxLook.env, REPLY: reply }, 2000);
+  };
+  for (const command of ["history --models", "board --models"]) {
+    const first = `${command} unavailable without Python (x)\n`;
+    const refusal = first + MODEL_VIEW_ACTION;
+    assert.deepEqual(run(refusal), { exitCode: 1, stdout: "", stderr: `error: ${refusal}` });
+    for (const stdout of [
+      `${first}action: run something else\n`,
+      `${refusal}extra\n`,
+      `note: prefix\n${refusal}`,
+    ])
+      assert.deepEqual(run(stdout), { exitCode: 1, stdout, stderr: "" }, stdout);
   }
 });
 
