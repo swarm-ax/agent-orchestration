@@ -10,6 +10,7 @@ import { Defer } from "../review/report-text.ts";
 import { isDict, pyJsonLoads } from "./forge/py-json.ts";
 import { outsidePlan } from "./plan-identity.ts";
 import { planRefusal } from "./plan-overlap.ts";
+import { requireExactPlan } from "./plan-ref.ts";
 import type { LandingPolicy } from "./policy.ts";
 
 const base = "a".repeat(40),
@@ -128,7 +129,7 @@ void test("writer friction may name any item of the same proved repository", () 
     const [entry] = entries([
       {
         event: "friction",
-        ref: "other",
+        ref: "github.com-org-demo#55",
         ref_identity: {
           ...proof,
           item_id: "55",
@@ -151,7 +152,7 @@ void test("observation controls and conflicting receipts never disappear on repl
     event: "report",
     ref_identity: { version: 1, kind: "unverified", item_kind: "unknown", claim: "", item_id: "7" },
   };
-  assert.deepEqual(initial.replay(entries([impl, round, observed])).binding, initial.binding);
+  assert.throws(() => initial.replay(entries([impl, round, observed])), Defer);
   assert.throws(
     () => initial.replay(entries([impl, round, { ...observed, blocking: true }])),
     Defer,
@@ -178,4 +179,32 @@ void test("observation controls and conflicting receipts never disappear on repl
       ),
     Defer,
   );
+});
+
+void test("exact binding and replay reject uncertain rows even without controls", () => {
+  const initial = project([impl, round]);
+  const plain = [impl, round].map((r) => ({ ...r, ref: "plan-x" }));
+  const check = (extra: Raw[]) =>
+    requireExactPlan(entries([...plain, ...extra]), policy, base, head, "plan-x");
+  check([]);
+  for (const event of ["report", "friction", "retro-upstream"]) {
+    const row = {
+      event,
+      ref: "7",
+      ref_identity: {
+        version: 1,
+        kind: "unverified",
+        item_kind: "unknown",
+        item_id: "7",
+        claim: "",
+      },
+    };
+    assert.throws(() => check([row]), Defer);
+    assert.throws(() => initial.replay(entries([impl, round, row])), Defer);
+  }
+  for (const ref of ["plan-x", "github.com-org-demo#55", null]) {
+    const row = { event: "friction", ref, ref_identity: proof };
+    assert.throws(() => check([row]), Defer);
+    assert.throws(() => initial.replay(entries([impl, round, row])), Defer);
+  }
 });

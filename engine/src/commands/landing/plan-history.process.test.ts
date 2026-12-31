@@ -149,3 +149,121 @@ for (const change of ["replacement", "cap", "author", "dirty", "unbound", "uncha
     );
   });
 }
+
+for (const change of ["report", "blocking", "head", "writer"]) {
+  void test("exact plan checks the stored identity before excluding " + change, (t) => {
+    const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Land: squash merge\n");
+    const { dir, repo, assets, base, head } = fx;
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const bin = join(dir, "bin"),
+      calls = join(dir, "calls"),
+      work = join(dir, "work");
+    mkdirSync(bin);
+    const env = {
+      ...github({ ...fx, bin, calls }, false, true),
+      AO_NO_DAEMON: "1",
+      LANG: "C.UTF-8",
+    };
+    writeFileSync(assets, "  landing:\n    merge_queue: off\n", { flag: "a" });
+    const ledger = join(work, "ledger.jsonl"),
+      receipt = join(work, "receipt"),
+      ref = "plan-x";
+    const args = [
+      "--repo",
+      repo,
+      "--ref",
+      target,
+      "--risk",
+      "low",
+      "--target",
+      target,
+      "--adapter",
+      "github",
+      "--plan-ref",
+      ref,
+      "--ledger",
+      ledger,
+      "--assets",
+      assets,
+      "--write-receipt",
+      receipt,
+    ];
+    const ref_identity = { version: 1, kind: "local", namespace: "demo", local_id: ref };
+    const impl = {
+      event: "implementation",
+      ref,
+      repo: "demo",
+      ref_identity,
+      base,
+      head,
+      role: "implementer",
+      model: "gpt-5.4",
+    };
+    const rounds = Array.from({ length: change === "report" ? 3 : 1 }, (_, i) => ({
+      ...cleanRow(ref, base, head, "r" + i),
+      ref_identity,
+    }));
+    const extra =
+      change === "report"
+        ? {
+            event: "report",
+            repo: "demo",
+            ref: "7",
+            ref_identity: {
+              version: 1,
+              kind: "unverified",
+              item_kind: "unknown",
+              item_id: "7",
+              claim: "",
+            },
+          }
+        : {
+            event: "friction",
+            repo: "demo",
+            component: "project",
+            ref: change === "writer" ? "github.com-org-demo#7" : ref,
+            ref_identity: {
+              version: 1,
+              kind: "pr",
+              authority: "github.com",
+              repo_path: "org/demo",
+              item_id: "7",
+              proof: { fetch: "github.com/org/demo" },
+            },
+            ...(change === "head" ? { head } : { blocking: true }),
+          };
+    const files = () =>
+      readdirSync(work)
+        .sort()
+        .map((n) => [n, readFileSync(join(work, n))]);
+    const reset = () => {
+      rmSync(work, { recursive: true, force: true });
+      mkdirSync(work);
+      writeFileSync(calls, "");
+      writeFileSync(receipt, "existing");
+      writeFileSync(ledger, [impl, ...rounds, extra].map((r) => JSON.stringify(r) + "\n").join(""));
+      return files();
+    };
+    const before = reset();
+    const oracle = runPy(args, repo, env);
+    const trace = readFileSync(calls, "utf8");
+    const saved = readFileSync(receipt, "utf8");
+    const hold = change === "report" || change === "blocking";
+    assert.equal(oracle.exitCode, hold ? 3 : 0, oracle.stdout);
+    if (hold) {
+      assert.ok(oracle.stdout.includes("correct-identity"));
+      assert.deepEqual(files(), before);
+    }
+    if (change === "head") assert.ok(oracle.stdout.includes("current=distinct shadow=same"));
+    reset();
+    const direct = landCheckCmd(["land-check", ...args], { cwd: repo, env });
+    assert.equal(readFileSync(calls, "utf8"), trace);
+    if (change === "writer") {
+      assert.deepEqual(direct, { status: "handled", ...oracle });
+      assert.equal(readFileSync(receipt, "utf8"), saved);
+    } else {
+      assert.equal(direct.status, "defer", JSON.stringify(direct));
+      assert.deepEqual(files(), before);
+    }
+  });
+}
