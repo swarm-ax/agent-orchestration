@@ -11,6 +11,7 @@ import { readBounded } from "../commands/ops/files.ts";
 import { Deferral } from "../commands/shared/result.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
 import { intakeReceipt, parseReport, type IntakeResult } from "../receipt.ts";
+import { logCommand } from "./handback-actions.ts";
 import {
   autoClassify,
   localStamp,
@@ -23,7 +24,6 @@ import {
 } from "./handback-intake-ctx.ts";
 import { commitReceipt, scanLedger } from "./handback-intake-io.ts";
 import { userPath } from "./handback-text.ts";
-import { logCommand } from "./handback-unfinished.ts";
 import { deferNow, handled, type LedgerCommandResult, type LedgerEnv } from "./types.ts";
 
 export { pyRepr };

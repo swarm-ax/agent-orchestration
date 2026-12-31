@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import { text, type Flags } from "../../commands-ledger/argv.ts";
 import { refuse } from "../../commands-ledger/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { loadCatalog, norm, resolver } from "../../reviewer-selection/entry.ts";
+import { loadCatalog, norm, resolver, type Catalog } from "../../reviewer-selection/entry.ts";
 import { skillFile } from "../../skill-dir.ts";
 import { parsePme } from "../review/ledger-fields.ts";
 import { resolveRewrites } from "../shared/blank-path.ts";
@@ -25,7 +25,15 @@ function canonical(
   const assets = resolve(env.cwd, env.assetsPath);
   if (resolveRewrites(catalog)) deferNow("catalog path needs Python");
   const catalogPath = catalog === "" ? skillFile("catalog.yaml") : resolve(env.cwd, catalog);
-  const resolved = resolver(loadCatalog(catalogPath, assets));
+  return canonicalLogRung(value, loadCatalog(catalogPath, assets), unknown);
+}
+
+export function canonicalLogRung(
+  value: string,
+  catalog: Catalog,
+  unknown = false,
+): string | undefined {
+  const resolved = resolver(catalog);
   const parsed = parsePme(value, unknown);
   if (parsed === undefined) return undefined;
   const [provider, spelled, effort] = parsed;
