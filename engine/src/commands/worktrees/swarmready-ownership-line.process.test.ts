@@ -115,10 +115,11 @@ void test("the default without an exporter keeps the checkout and explains how t
   assert.equal(report.rows[0]?.reason, "unknown-orchestration-owner");
   assert.equal(report.retired, 0);
   assert.equal(report.ok, true);
-  assert.ok(report.line?.includes("sessions exporter missing") === true);
-  assert.ok(report.line?.includes("export AO_WORKTREES_SESSIONS_COMMAND='[") === true);
-  assert.ok(report.line?.includes("exact checkout ownership evidence") === true);
-  assert.ok(report.line?.includes("orch worktrees --retire --path DIR") === true);
+  const line = report.line ?? "";
+  assert.ok(line.includes("sessions exporter missing"));
+  assert.ok(line.includes("export AO_WORKTREES_SESSIONS_COMMAND='["));
+  assert.ok(line.includes("exact checkout ownership evidence"));
+  assert.ok(line.includes("orch worktrees --retire --path DIR"));
 });
 
 void test("an unregistered path shows its next command before a failing ownership source", async (t) => {
