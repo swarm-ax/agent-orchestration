@@ -48,7 +48,6 @@ function checkDefer(
   savedFast?: defaults.FastTierDefault[],
 ): defaults.FastTierDefault[] {
   if (existed) h.checkProbeGroups(ps, r.given);
-  h.checkFollowups(a, r.harness, r.p.discovery.pairs !== undefined, true);
   const fast = savedFast ?? defaults.fastTierDefaults(a, r);
   defaults.fastTierReport(fast, a, r.now.ms);
   return fast;
@@ -139,8 +138,6 @@ function prepareRefresh(
           admitted: a,
         });
     }
-  // Check the follow-up edit before sampling can write the usage cache.
-  h.stampUndated(next.join("\n"), a, st.nowIso);
   return { next, approvals: approvals.notices, expired, fast };
 }
 
@@ -171,6 +168,7 @@ function applyPlan(
   st: Ctx,
   refreshed: Refresh,
   initial = refreshed,
+  rerunAfterSampling?: readonly string[],
 ) {
   checkSamplePreferences(a, base, st);
   const { next, fast } = refreshed;
@@ -183,15 +181,16 @@ function applyPlan(
     ? pe.finalizeAssetsText(splitLines(base ?? ""), m.next)
     : (pe.finalizeAssetsText([], m.next) ?? "");
   const merged = body ?? base ?? "";
-  const text = h.stampUndated(merged, a, st.nowIso);
-  // Python reads the grants again from the assets it just wrote.
-  const updated =
-    st.p.discovery.pairs === undefined && !fast.length ? a : h.admitProbe(text, st.harness).a;
+  const text = h.stampUndated(merged, h.checkFollowups(a), st.clock.seconds);
+  // Use the refreshed view for reports that read grants or follow-ups.
+  const needsView =
+    fast.length > 0 || st.harness === undefined || st.p.discovery.pairs !== undefined;
+  const updated = text !== base && needsView ? h.admitProbe(text, st.harness).a : a;
   return {
     bytes: body === undefined && text === merged ? undefined : Buffer.from(bom + text, "utf8"),
     emits,
     fastTier: defaults.fastTierReport(fast, updated, st.now.ms),
-    summary: discovery.probeFollowups(updated, st),
+    summary: discovery.probeFollowups(updated, st, rerunAfterSampling),
     tally: m.tally,
     worst: m.worst,
   };
@@ -246,7 +245,7 @@ const claudeDirOf = (r: Pre) => (configured: unknown) => {
 function commitLive(
   st: Ctx,
   dry: ReturnType<typeof applyPlan>,
-  argv: readonly string[],
+  rerun: readonly string[],
   o?: LiveProbeOptions,
   evidence?: ReturnType<typeof defaults.planProbeEvidence>,
 ): res.CommandResult {
@@ -261,7 +260,6 @@ function commitLive(
   if (unsaved) return discovery.renderProbe(dry, dry.emits, finalEvidence(), options);
   if (evidence !== undefined && dry.bytes === undefined && st.acts.length === 0)
     return discovery.renderProbe(dry, dry.emits, evidence(), options);
-  const rerun = o?.rerunArgv ?? ["orch.py", "probe", ...argv];
   const txOpts: tx.AssetsTransactionOptions = {
     ...o,
     argv: rerun,
@@ -370,8 +368,9 @@ export function runLiveProbeCommand(
     const samplable = targets.filter((x) => h.inferProbe(x) !== undefined);
     const refreshed = prepareRefresh(preText, a, pre, fast, ps, samplable);
     const initial: Ctx = { ...pre, acts: [], history: { kind: "none" }, refresh: refreshed };
-    const pending = () =>
-      samplable.length > 0 || applyPlan(pre, initial, refreshed).bytes !== undefined;
+    // Admit both the observation edit and the read-only report before sampling or locking assets.
+    const preview = applyPlan(pre, initial, refreshed);
+    const pending = () => samplable.length > 0 || preview.bytes !== undefined;
     const evidence = p.capabilities
       ? defaults.planProbeEvidence(ledgerPath(pre), pre, pending)
       : undefined;
@@ -390,11 +389,11 @@ export function runLiveProbeCommand(
       now,
       local,
     );
-    const history = planQuotaHistory(pre, samples);
-    const st: Ctx = { ...initial, acts, history };
-    const dry = applyPlan(pre, st, refreshed);
-    if (history.kind === "append" && !options?.onQuotaSamples)
-      defaults.preflightQuotaSamples(history.ledger, history.samples, pre.nowIso, history.min, env);
-    return commitLive(st, dry, argv, options, evidence);
+    const st: Ctx = { ...initial, acts, history: planQuotaHistory(pre, samples) };
+    const rerun = options?.rerunArgv ?? ["orch.py", "probe", ...argv];
+    const dry = acts.length === 0 ? preview : applyPlan(pre, st, refreshed, refreshed, rerun);
+    if (st.history.kind === "append" && !options?.onQuotaSamples)
+      defaults.preflightQuotaSamples(st.history.ledger, samples, pre.nowIso, st.history.min, env);
+    return commitLive(st, dry, rerun, options, evidence);
   });
 }
