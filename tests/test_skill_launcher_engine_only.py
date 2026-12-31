@@ -121,6 +121,15 @@ class EngineOnlyDiscover(unittest.TestCase):
         self.assertIn(b"review-pack requires", pinned.stderr)
         self.assert_never_called_python()
 
+    def test_queue_watch_never_calls_python(self):
+        self.install_binary()
+        res = self.run_sh("queue-watch", "status")
+        self.assertEqual((res.returncode, res.stdout), (0, b"engine|released=|engine=|queue-watch status\n"))
+        pinned = self.run_sh("queue-watch", "status", AO_ENGINE="python")
+        self.assertEqual(pinned.returncode, 1)
+        self.assertIn(b"note: queue-watch requires the TypeScript engine\naction: remove the python pin and rerun", pinned.stderr)
+        self.assert_never_called_python()
+
     def test_review_pack_pin_uses_only_the_relevant_action(self):
         for source in ("environment", "assets"):
             with self.subTest(source=source):

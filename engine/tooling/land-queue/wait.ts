@@ -12,6 +12,10 @@ export type WaitDeps = {
   sleep?: (ms: number) => Promise<unknown>;
   now?: () => number;
   graceMs?: number;
+  /** Called once per pull request after the arguments are accepted; `head` may be empty. */
+  started?: (pr: number, head: string) => void;
+  /** Called when the wait ends on one pull request. */
+  exited?: (pr: number, head: string) => void;
 };
 
 const QUEUE_LABELS = [DEFAULT_CONFIG.landLabel, DEFAULT_CONFIG.urgentLabel];
@@ -212,12 +216,15 @@ export async function waitForQueue(
       ? Math.min(2_000, Math.max(1, Math.floor(timeoutMs / 4)))
       : 0;
   const finish = (result: Result) => {
+    const known = result.expectedHead ?? result.head;
+    if (result.pr !== null && known !== null) deps.exited?.(result.pr, known);
     out(json === true ? JSON.stringify(result) : describe(result));
     return EXIT_CODES[result.outcome];
   };
   const delays = [Math.min(15, interval), Math.min(22, interval), interval];
   const controller = new AbortController();
   const window = { deadline, reserveMs, signal: controller.signal };
+  for (const pr of prs) deps.started?.(pr, head ?? "");
   try {
     for (let tick = 0; ; tick++) {
       const result = await poll(deps, prs, head, window);
