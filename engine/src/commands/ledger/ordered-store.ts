@@ -140,7 +140,8 @@ function switchLocked(state: State): boolean {
   reserve(state, true);
   return true;
 }
-type Lines = (ordered: boolean) => readonly string[];
+type PreparedRow = string | (() => string);
+type Lines = (ordered: boolean) => readonly PreparedRow[];
 
 // Insert the field without parsing JSON again (Python floats and large integers must survive).
 function numbered(unit: string, order: number): string {
@@ -148,7 +149,11 @@ function numbered(unit: string, order: number): string {
   return prefix + unit.slice(1).replaceAll("\n{", "\n" + prefix);
 }
 
-function commit(state: State, plain: readonly string[], numberedRows: readonly string[]): void {
+function commit(
+  state: State,
+  plain: readonly PreparedRow[],
+  numberedRows: readonly PreparedRow[],
+): void {
   const { options, real, usage, desired } = state;
   const splitUsage = options.split && options.telemetry;
   const target = splitUsage ? usage : real;
@@ -163,9 +168,12 @@ function commit(state: State, plain: readonly string[], numberedRows: readonly s
   const write = (ordered: boolean, both: boolean) => {
     if (options.guard?.() === false) return;
     validateStream(target, limit);
+    const rows = (ordered ? numberedRows : plain).map((row) =>
+      typeof row === "string" ? row : row(),
+    );
     const order = ordered ? reserve(state, both) : undefined;
     let first = true;
-    for (const row of ordered ? numberedRows : plain) {
+    for (const row of rows) {
       const fd = openStream(target, options.durable, limit, changed);
       try {
         changed();

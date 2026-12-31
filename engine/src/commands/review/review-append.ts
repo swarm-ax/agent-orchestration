@@ -229,10 +229,7 @@ export function reviewWriter(path: string, assets: StorageAssets, env: WriterEnv
             ready: begin,
             locks: env.locks,
           },
-          (ordered) => {
-            const value = lineOf(ordered);
-            return [typeof value === "string" ? value : value()];
-          },
+          (ordered) => [lineOf(ordered)],
         );
         if (hold !== undefined) return hold;
       } else appendLine(real, line, env.durable !== false, admitted, begin, rotateAt, env.locks);
