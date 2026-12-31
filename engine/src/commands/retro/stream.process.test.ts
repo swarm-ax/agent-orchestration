@@ -427,6 +427,30 @@ void test("defers without a retro lock when the SQLite path is too long", () => 
   }
 });
 
+void test("defers when a missing ledger folder name exceeds 255 bytes", () => {
+  const [mine, real] = [sandbox({}, false), sandbox({}, false)];
+  try {
+    const args = (box: Box): string[] => [
+      ...RELEASE,
+      "--ledger",
+      join(box.cfg, "missing", "a".repeat(300), "ledger.jsonl"),
+    ];
+    const before = tree(mine.cfg);
+    assert.deepEqual(python(real, args(real)), {
+      exitCode: 1,
+      stdout: "action: restore access to the retro ledger and rerun retro-check\n",
+      stderr: "",
+    });
+    assert.deepEqual(port(mine, args(mine)), {
+      status: "defer",
+      reason: "ledger folder name is too long",
+    });
+    assert.deepEqual(tree(mine.cfg), before);
+  } finally {
+    for (const { root } of [mine, real]) rmSync(root, { recursive: true, force: true });
+  }
+});
+
 for (const [name, segments] of unlocked)
   void test(`defers without a write or a lock: ${name}`, () => {
     const box = sandbox(segments, false);

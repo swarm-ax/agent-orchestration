@@ -67,7 +67,10 @@ export function hostIdPath(env: Env): string {
   return join(state, "agent-orchestration", "host-id");
 }
 
-export function resolveLedgerDir(dir: string): { realDir: string; missing: boolean } {
+export function resolveLedgerDir(
+  dir: string,
+  checkMissingNames = false,
+): { realDir: string; missing: boolean } {
   const tail: string[] = [];
   for (let cur = dir; ; cur = dirname(cur)) {
     if (!isAbsent(cur)) {
@@ -82,7 +85,10 @@ export function resolveLedgerDir(dir: string): { realDir: string; missing: boole
       return { realDir: join(base, ...tail.reverse()), missing: tail.length > 0 };
     }
     if (dirname(cur) === cur) return deferNow("ledger folder is missing");
-    tail.push(basename(cur));
+    const name = basename(cur);
+    if (checkMissingNames && Buffer.byteLength(name) > 255)
+      return deferNow("ledger folder name is too long");
+    tail.push(name);
   }
 }
 
@@ -101,7 +107,7 @@ export function ensureDirs(dir: string, leafMode: number): void {
 
 /** Read-only check of the directory where a new file or its ancestors would be created. */
 export function checkLedgerDirCreatable(dir: string): string {
-  const { realDir, missing } = resolveLedgerDir(dir);
+  const { realDir, missing } = resolveLedgerDir(dir, true);
   if (!missing) allow(realDir, WX);
   return realDir;
 }
