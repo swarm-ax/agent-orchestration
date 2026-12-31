@@ -5,8 +5,9 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 
+import { recordWaitExit } from "./hook-record.ts";
 import { queryNotice } from "./notice-query.ts";
-import type { Notice } from "./store.ts";
+import { addWatch, endWatch, readRecord, recordPath, type Notice } from "./store.ts";
 
 // Route                             Answer        Deferred unchanged / forbidden
 // Disabled, batching                hold          pending, no reads
@@ -53,24 +54,22 @@ function fixture(t: TestContext) {
   const at = (ms: number) => queryNotice({ ...input, now: epoch + ms }).action;
   const run = (ms: number) => db.prepare(`INSERT INTO ${p}runs VALUES ('target',?)`).run(stamp(ms));
   const watch = (fields: object) =>
-    db
-      .prepare(`UPDATE ${p}threads SET payload_json=?`)
-      .run(
-        JSON.stringify({
-          pullRequests: [
-            {
-              repository: "org/repo",
-              number: 8,
-              watch: { headSha: notice.head, startedAt: stamp(-1000) },
-              ...fields,
-            },
-          ],
-        }),
-      );
+    db.prepare(`UPDATE ${p}threads SET payload_json=?`).run(
+      JSON.stringify({
+        pullRequests: [
+          {
+            repository: "org/repo",
+            number: 8,
+            watch: { headSha: notice.head, startedAt: stamp(-1000) },
+            ...fields,
+          },
+        ],
+      }),
+    );
   return { dir, db, input, at, run, watch };
 }
 
-test("no adapter, batching, forge uncertainty and replacement", (t) => {
+void test("no adapter, batching, forge uncertainty and replacement", (t) => {
   const { input, at, dir } = fixture(t);
   const absent = join(dir, "missing");
   assert.equal(queryNotice({ ...input, database: null }).action, "hold");
@@ -88,7 +87,7 @@ test("no adapter, batching, forge uncertainty and replacement", (t) => {
   assert.deepEqual(readdirSync(dir), ["fake #1.sqlite"]);
 });
 
-test("fresh safety check on every call, including approvals and both user input modes", (t) => {
+void test("fresh safety check on every call, including approvals and both user input modes", (t) => {
   const { db, at } = fixture(t);
   db.exec(`INSERT INTO ${p}runtime_requests VALUES ('target','command','pending','live')`);
   assert.equal(at(10000), "send");
@@ -102,7 +101,7 @@ test("fresh safety check on every call, including approvals and both user input 
   assert.equal(at(90000), "hold");
 });
 
-test("missing target, archived and deleted", (t) => {
+void test("missing target, archived and deleted", (t) => {
   const { db, at } = fixture(t);
   db.exec(`UPDATE ${p}threads SET archived_at='date'`);
   assert.equal(at(10000), "drop");
@@ -112,7 +111,7 @@ test("missing target, archived and deleted", (t) => {
   assert.equal(at(90000), "hold");
 });
 
-test("activity without direct evidence only buys time", (t) => {
+void test("activity without direct evidence only buys time", (t) => {
   const { db, at, run, input } = fixture(t);
   run(1);
   db.exec(`INSERT INTO ${p}turn_items VALUES ('target','command_execution','running')`);
@@ -130,7 +129,7 @@ test("activity without direct evidence only buys time", (t) => {
   });
 });
 
-test("only the matching watch with a subsequent run can suppress", (t) => {
+void test("only the matching watch with a subsequent run can suppress", (t) => {
   const { at, watch, run } = fixture(t);
   watch({});
   run(-1);
@@ -150,7 +149,7 @@ test("only the matching watch with a subsequent run can suppress", (t) => {
   }
 });
 
-test("exit receipt cut, orphan, time bounds and every identity component", (t) => {
+void test("exit receipt cut, orphan, time bounds and every identity component", (t) => {
   const { at, run, dir, input } = fixture(t);
   const folder = join(dir, "wait-exited");
   mkdirSync(folder);
@@ -181,4 +180,44 @@ test("exit receipt cut, orphan, time bounds and every identity component", (t) =
     assert.equal(at(45000), "send");
   }
   assert.equal(queryNotice({ ...input, notice: { ...notice, id: "../unsafe" } }).action, "send");
+});
+
+void test("a busy database or replaced request projection cannot clear the question guard", (t) => {
+  const { db, at } = fixture(t);
+  db.exec("BEGIN EXCLUSIVE");
+  assert.equal(at(60000), "hold");
+  db.exec("ROLLBACK");
+  db.exec(`DROP TABLE ${p}runtime_requests;
+ CREATE VIEW ${p}runtime_requests AS SELECT 'target' AS thread_id, 'command' AS kind, 'pending' AS status`);
+  assert.equal(at(60000), "hold");
+});
+
+void test("real hook receipts before and after end never mutate or cover another visit", (t) => {
+  const { dir, input, run } = fixture(t);
+  run(100);
+  const path = recordPath(dir, notice.repo, notice.pr);
+  for (const before of [true, false]) {
+    const watch = addWatch(
+      dir,
+      {
+        repo: notice.repo,
+        pr: notice.pr,
+        thread: notice.thread,
+        head: notice.head,
+        inspect: "inspect",
+        labels: ["queue"],
+      },
+      epoch - 5000,
+    );
+    if (before) recordWaitExit(dir, watch, "dequeued", epoch - 1);
+    endWatch(dir, watch, notice, epoch);
+    const bytes = readFileSync(path);
+    const pending = readRecord(path)?.pending.at(-1);
+    assert.ok(pending);
+    const query = () => queryNotice({ ...input, notice: pending, now: epoch + 45000 }).action;
+    assert.equal(query(), before ? "suppress" : "send");
+    if (!before) recordWaitExit(dir, watch, "dequeued", epoch + 1);
+    assert.equal(query(), "suppress");
+    assert.deepEqual(readFileSync(path), bytes);
+  }
 });
