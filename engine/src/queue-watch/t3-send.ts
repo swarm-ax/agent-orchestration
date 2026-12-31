@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import { spawn } from "node:child_process";
 import {
   accessSync,
@@ -13,6 +14,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
 import { pythonRegex } from "../parity/regex.ts";
+import { giveStdin } from "../stdin-handover.ts";
 
 const versionName = pythonRegex("^[A-Za-z0-9][A-Za-z0-9.+-]*\\Z");
 
@@ -99,7 +101,7 @@ function sendNotice(
     child.stdin.on("error", () => {
       stdinFailed = true;
     });
-    child.stdin.end(text);
+    giveStdin(child, Buffer.from(text));
   });
 }
 
