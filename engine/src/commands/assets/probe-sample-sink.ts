@@ -5,6 +5,7 @@ import { fixedClockWriteNote } from "../ledger/write-policy.ts";
 import * as res from "../shared/result.ts";
 import type { ProbeHistory } from "./probe-barrier.ts";
 import type * as h from "./probe-live-args.ts";
+import type { ProbeCaller } from "./probe-paths.ts";
 import { preflightQuotaHistory } from "./probe-quota-history.ts";
 import type { QuotaSampleRow } from "./probe-sample-helpers.ts";
 
@@ -32,6 +33,7 @@ type Input = {
   ledger: string;
   env: h.Env;
   cwd: string;
+  caller: ProbeCaller;
   nowIso: string;
   a: YamlMap;
   preText: string | undefined;
@@ -54,12 +56,14 @@ export function planQuotaHistory(
   const note = fixedClockWriteNote(st.p, st.env);
   if (note !== undefined) return { kind: "skip", note };
   const { ledger } = st;
+  const env =
+    !st.env.AO_HOST_ID && !st.env.XDG_STATE_HOME ? { ...st.env, HOME: st.caller.home } : st.env;
   const min = sampleMinutes(st.a);
   const publish = preflightQuotaHistory(
     {
       ledger,
       cwd: st.cwd,
-      env: st.env,
+      env,
       assetsText: st.preText,
       splitPolicy: "defer",
       iso: st.nowIso,

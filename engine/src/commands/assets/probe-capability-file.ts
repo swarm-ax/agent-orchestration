@@ -22,6 +22,8 @@ export function readCapabilityAssets(path: string, real: string): Buffer {
   if (segment === undefined) deferNow("probe needs an existing plain assets file");
   const { fd, stat } = segment;
   try {
+    const bound = lstatSync(real, { throwIfNoEntry: false });
+    if (bound?.dev !== stat.dev || bound.ino !== stat.ino) deferNow("assets target changed");
     if (stat.size > MAX_ASSETS_BYTES) deferNow("assets are too large for native probe");
     const bytes = Buffer.alloc(stat.size + 1);
     const size = readSync(fd, bytes, 0, bytes.length, null);
