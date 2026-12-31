@@ -1,4 +1,4 @@
-export { holdOnRedMain } from "./main-health.ts";
+export { holdOnRedMain, spareHeld } from "./main-health.ts";
 import { checkAdmission } from "./admission-checks.ts";
 import type { GitHub } from "./github.ts";
 import { reviewGateProblem } from "./review-gate.ts";

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { GREEN, job, RED } from "./coordinator-harness.process.test.ts";
 import { liveFixture } from "./live-harness.process.test.ts";
 
 void test("a red main batches only urgent pulls, ejects nothing and resumes", async (t) => {
@@ -41,3 +42,30 @@ void test("a red main batches only urgent pulls, ejects nothing and resumes", as
     [1],
   );
 });
+
+for (const failure of ["verify", "certification"] as const)
+  void test(`a failed urgent parent leaves its held child queued (${failure})`, async (t) => {
+    const f = liveFixture(t);
+    f.publications.push({
+      id: 1,
+      displayTitle: "t",
+      status: "completed",
+      conclusion: "failure",
+      event: "push",
+      createdAt: "2026-12-31T00:00:00Z",
+      runStartedAt: null,
+      updatedAt: "2026-12-31T00:00:00Z",
+    });
+    f.open(1, { labels: ["land-urgent"] });
+    f.open(2, { baseRef: "b1" });
+    await f.plan(10);
+    if (failure === "verify") f.fail(job({ name: "typescript / ts-bridge app-secret" }));
+    else f.edit(1, { unresolvedThreadCount: 1 });
+    f.forget();
+    await f.finalize(10, failure === "verify" ? RED : GREEN);
+    assert.deepEqual(
+      f.comments.map(({ pr }) => pr),
+      [1],
+    );
+    assert.deepEqual(f.labelled(), [2]);
+  });

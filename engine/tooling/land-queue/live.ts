@@ -1,6 +1,7 @@
 import {
   admit,
   holdOnRedMain,
+  spareHeld,
   cascadeDescendants,
   rejectionReasons,
   reviewDecisions,
@@ -99,7 +100,8 @@ async function ejectBatch(cycle: Cycle, wal: ActiveWal, refSha: Sha, rejection: 
   for (const { number, ancestor } of cascadeDescendants([...reasons.keys()], open))
     reasons.set(number, [`ancestor-ejected:#${ancestor}`]);
   await abandon(cycle, wal, refSha);
-  await eject(cycle, open, reasons, jobUrl);
+  const ejectable = await spareHeld(open, wal.pulls, cycle.github, cycle.runUrl);
+  await eject(cycle, ejectable, reasons, jobUrl);
   await continueQueue(cycle, new Set(reasons.keys()), wal);
 }
 

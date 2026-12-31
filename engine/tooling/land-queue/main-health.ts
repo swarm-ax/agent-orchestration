@@ -88,3 +88,18 @@ export async function holdOnRedMain(
   );
   return { candidates, lines: [redMainLine(red)] };
 }
+
+/**
+ * For an ejection at the end of a batch: its members are ejected as usual, and any other pull that a
+ * red main holds reads as unqueued, so a failed urgent parent does not take its held children along.
+ */
+export async function spareHeld(
+  open: PullSnapshot[],
+  members: readonly { number: number }[],
+  github: Reads,
+  runUrl: string,
+): Promise<PullSnapshot[]> {
+  const batch = new Set(members.map(({ number }) => number));
+  const { candidates } = await holdOnRedMain(open, github, runUrl);
+  return open.map((pull, index) => (batch.has(pull.number) ? pull : (candidates[index] ?? pull)));
+}
