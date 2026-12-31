@@ -153,3 +153,90 @@ void test("a foreign commit arriving at the reviews lock prevents the append", (
   assert.equal(py.rc, 3, py.stdout);
   assert.equal(readFileSync(pyLedger, "utf8"), seed);
 });
+
+for (const dirty of [false, true]) {
+  void test("target warnings precede shared commit diagnostics, dirty=" + String(dirty), () => {
+    const seed =
+      JSON.stringify({
+        event: "review-round",
+        repo: "other",
+        ref: "topic",
+        run_id: "r0",
+        role: "reviewer",
+        result: "clean",
+        head,
+      }) + "\n";
+    const { env, assets, tsLedger, pyLedger } = makeBox("", seed);
+    const args = (ledger: string) => [
+      "--ref",
+      "topic",
+      "--run-id",
+      "r1",
+      "--result",
+      "clean",
+      "--base",
+      base.slice(0, 10),
+      "--head",
+      dirty ? tree : head,
+      ...(dirty ? ["--dirty"] : []),
+      "--evidence",
+      "ci",
+      "--repo-dir",
+      cwd,
+      "--assets",
+      assets,
+      "--ledger",
+      ledger,
+    ];
+    const py = runPython(cwd, args(pyLedger), env);
+    assert.ok(
+      py.stdout.startsWith("warning: target ") && py.stdout.includes("\nverified projects:"),
+    );
+    const got = runReviewRoundCommand(args(tsLedger), { cwd, env });
+    assert.equal(got.status, "handled");
+    assert.equal(got.stdout.replaceAll(tsLedger, pyLedger), py.stdout);
+    assert.equal(got.exitCode, py.rc);
+    assert.equal(readFileSync(tsLedger, "utf8"), seed);
+  });
+}
+
+for (const flags of [
+  ["--result", "clean", "--merge-from", base + ".." + head],
+  ["--result", "clean", "--resolves", "1"],
+  ["--result", "design-gap", "--finding-class", "security=2"],
+  ["--result", "regression"],
+  ["--result", "findings"],
+  [],
+]) {
+  void test(
+    "delegate dirty advisory or escalation before Git and locking: " + flags.join(" "),
+    () => {
+      const { env, assets, tsLedger, gitCalls } = makeBox();
+      const args = [
+        "--ref",
+        "https://github.com/acme/widget/pull/42",
+        "--run-id",
+        "r1",
+        "--dirty",
+        "--base",
+        base,
+        "--head",
+        head,
+        "--evidence",
+        "ci",
+        "--assets",
+        assets,
+        "--ledger",
+        tsLedger,
+        ...flags,
+      ];
+      assert.deepEqual(runReviewRoundCommand(args, { cwd, env }), {
+        status: "defer",
+        reason: "dirty is not ported",
+      });
+      assert.deepEqual(gitCalls(), []);
+      assert.equal(existsSync(tsLedger + ".reviews.lock.sqlite"), false);
+      assert.equal(readFileSync(tsLedger, "utf8"), "");
+    },
+  );
+}

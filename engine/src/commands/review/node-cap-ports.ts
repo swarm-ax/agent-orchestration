@@ -55,6 +55,10 @@ export function deferCapFlags(a: rev.Row, admitted = false): void {
     if (
       k === "dirty" &&
       admitted &&
+      // Python resolves prior-round advisories and the implementer rung for escalation.
+      (a.self_review === true || a.result === "clean") &&
+      !h.isSet(a.merge_from) &&
+      resList(a).length === 0 &&
       a.cap !== true &&
       a.close_and_redesign !== true &&
       a.land !== true

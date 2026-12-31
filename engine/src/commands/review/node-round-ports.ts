@@ -112,8 +112,8 @@ export function nodeRoundPorts(
       selected
         ? boundRepo
         : h.wrapDefer(() => ad.reviewCheckoutRepo({ cwd: root, env }, io.repoAliases(s.map), root)),
-    admissionHold: (repo, path) => {
-      if (admission) return admission.admissionHold(repo, print);
+    admissionHold: (repo, path, held) => {
+      if (admission) return admission.admissionHold(repo, print, held);
       const raw = h.isStr(a.ref) ? a.ref : "";
       if (raw.trim() === "") return undefined;
       const clean = ad.cleanRef(raw.trim());

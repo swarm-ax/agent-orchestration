@@ -276,7 +276,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.r
   };
   const overlap = (seen: po.PlanRows, sc: rs.RoundScope) =>
     po.planOverlap(seen, sc.request, a, aliases, git);
-  const admit = (repo: string, print?: h.Print) => {
+  const admit = (repo: string, print?: h.Print, held = print) => {
     if (hold !== undefined || ref.raw === "") return hold;
     const sc = scopeFor(repo);
     if (a.cmd !== "review-round") {
@@ -288,7 +288,9 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.r
     if (found === undefined) return undefined;
     const at = { cwd, env, assets: h.named(a.assets) ?? ad.assetsPath(env, env.HOME ?? "") };
     const text = po.planHold(found, a, { ...at, declared: verified, repoDir: typedDir, aliases });
-    for (const line of text.data) print?.(line);
+    // Queue new diagnostics behind target warnings. Keep existing plan output order.
+    const emit = sc.conflict || a.dirty === true ? held : print;
+    for (const line of text.data) emit?.(line);
     return text.action;
   };
   if (hold === undefined && ref.raw !== "" && !h.isSet(a.selection) && projCanon !== undefined)
