@@ -22,6 +22,7 @@ const VARIABLES = [
   "CI",
   "AO_VERIFY_SLOT",
   "AO_VERIFY_SLOTS",
+  "AO_NATIVE_BUILD_SLOTS",
   "AO_VERIFY_SLOT_DIR",
   "AO_VERIFY_SLOT_HELD",
   "AO_NATIVE_BUILD_SLOT_HELD",
@@ -45,7 +46,12 @@ function sandbox(t: TestContext, env: Record<string, string> = {}) {
   const saved = VARIABLES.map((name) => [name, process.env[name]] as const);
   for (const name of VARIABLES) Reflect.deleteProperty(process.env, name);
   const dir = join(root, "slots");
-  Object.assign(process.env, { HOME: root, AO_VERIFY_SLOT_DIR: dir, ...env });
+  Object.assign(process.env, {
+    HOME: root,
+    AO_VERIFY_SLOT_DIR: dir,
+    AO_NATIVE_BUILD_SLOTS: "1",
+    ...env,
+  });
   const lines: string[] = [];
   t.mock.method(process.stderr, "write", (text: string) => lines.push(text) > 0);
   t.after(() => {
@@ -99,6 +105,72 @@ void test("the slot count is a fifth of the CPUs, with an override", (t) => {
     assert.throws(() => acquireVerifySlot("verify", noWait), /AO_VERIFY_SLOTS must be a positive/u);
   }
 });
+
+void test("native-build validates its own override", (t) => {
+  sandbox(t);
+  for (const bad of ["0", "-1", "two", "1.5", "10000"]) {
+    process.env["AO_NATIVE_BUILD_SLOTS"] = bad;
+    assert.throws(
+      () => acquireVerifySlot("native-build", noWait),
+      /AO_NATIVE_BUILD_SLOTS must be a positive/u,
+    );
+  }
+});
+
+const unavailable = "host MemAvailable or 1-minute load unavailable";
+const nativeCases = [
+  [24 * 2 ** 20, "0.01", false, ""],
+  [24 * 2 ** 20 - 1, "0.01", false, "host MemAvailable below 24 GiB"],
+  [36 * 2 ** 20, "busy", false, "host 1-minute load at or above the CPU count"],
+  [36 * 2 ** 20, "", false, unavailable],
+  [0, "0.01", false, unavailable],
+  [36 * 2 ** 20 - 1, "0.01", true, "host MemAvailable below 36 GiB for concurrent native builds"],
+  [36 * 2 ** 20, "0.01", true, ""],
+] as const;
+
+for (const [index, [memory, load, busyExtra, reason]] of nativeCases.entries())
+  void test(
+    `native-build host admission case ${index + 1}`,
+    { skip: process.platform !== "linux" },
+    (t) => {
+      const { dir, lines } = sandbox(t, { AO_NATIVE_BUILD_SLOTS: "003" });
+      mkdirSync(dir);
+      const base = lock(dir, "native-build");
+      // Simulate an older checkout occupying slot 0 and a live extra holder above a free slot.
+      const extra = busyExtra ? lock(dir, "native-build-3") : undefined;
+      t.after(() => {
+        if (base.isOpen) base.close();
+        extra?.close();
+      });
+      const host = reason === "" ? noWait : clock(base, 6);
+      const readHostFile = (path: string) =>
+        path === "/proc/meminfo"
+          ? memory
+            ? `MemAvailable: ${memory} kB`
+            : "MemFree: 123 kB"
+          : load === "busy"
+            ? `${cgroupCpus()} 0 0`
+            : load;
+      const slot = acquireVerifySlot("native-build", { ...host, readHostFile });
+      try {
+        assert.throws(
+          () => lock(dir, reason === "" ? "native-build-1" : "native-build"),
+          /database is locked/u,
+        );
+        if (reason === "") {
+          assert.deepEqual(lines, []);
+          acquireVerifySlot("verify", noWait).release();
+          assert.equal(existsSync(join(dir, "slot-0.lock.sqlite")), false);
+        } else {
+          assert.equal(slot.waitedMs, 6_000);
+          assert.equal(lines.length, 1);
+          assert.equal(lines[0]?.includes(reason), true);
+        }
+      } finally {
+        slot.release();
+      }
+    },
+  );
 
 void test("a held slot excludes others, stays empty on disk and is private", (t) => {
   const { dir } = sandbox(t, { AO_VERIFY_SLOTS: "1" });

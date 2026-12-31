@@ -65,6 +65,7 @@ function fixture(pages: Response[], wal: QueueWal | null = null, cwd?: string) {
     lines,
     run: (pr = 5, head = HEAD) =>
       runCli(["overlap", String(pr), "--head", head], {
+        env: {},
         github,
         repo: "o/r",
         readState: () => wal,
@@ -274,6 +275,7 @@ void test("enqueue wakes the workflow even when the overlap read fails", async (
     },
   });
   const code = await runCli(["enqueue", "5", "--head", HEAD], {
+    env: {},
     github,
     repo: "o/r",
     readState: () => null,

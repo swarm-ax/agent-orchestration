@@ -99,6 +99,7 @@ function forge(setup: Setup = {}) {
     },
   });
   const deps = {
+    env: {},
     runCheck: (bin: string, args: string[], cwd: string) =>
       bin === "git" ? OTHER : (setup.runCheck?.(bin, args, cwd) ?? ""),
     github,

@@ -59,7 +59,7 @@ const DEFERS: Record<string, readonly string[]> = {
   pause: [ARGPARSE],
   plan: [ARGPARSE],
   policy: [ARGPARSE],
-  probe: ["flag", "probe option needs argparse or the Python probe"],
+  probe: ["probe --idempotency-key needs Python"],
   "prod-check": [ARGPARSE],
   report: [ARGPARSE],
   resume: [ARGPARSE],

@@ -67,6 +67,7 @@ type UntrackedView = {
   ownOrchestratorPrefs?: boolean;
   /** No item: the call locks nothing, so it may answer what an item call leaves to Python. */
   lockFree?: boolean;
+  query?: boolean;
 };
 
 function withoutOrchestrator(assets: YamlMap): YamlMap {
@@ -142,10 +143,14 @@ function untrackedAssets(
   return { ...host, assets: rankAliases(host.assets, harness) };
 }
 
-/** Only the untracked ranking answers without an assets.yaml. */
+function isQuery(view?: UntrackedView): boolean {
+  return view?.query === true;
+}
+
+/** The untracked ranking and read-only item queries accept first-run defaults. */
 function isFirstRun(env: RoutingEnv, untracked: UntrackedView | undefined): boolean {
   if (assetsPresent(env)) return false;
-  if (untracked?.lockFree !== true) deferNow("no assets file");
+  if (untracked?.lockFree !== true && !isQuery(untracked)) deferNow("no assets file");
   return true;
 }
 
@@ -249,7 +254,7 @@ function read(
   early?.({ assets, plansDir, journal }, watchDefer !== undefined);
   const file = ledgerFile(env, folder);
   if (queryOnly) requireQueryOnly(journal, file, env);
-  const ledger = loadSelectLedger(file, env.env, journal, afterRead);
+  const ledger = loadSelectLedger(file, env.env, journal, afterRead, isQuery(untracked));
   const pendingDefer = watchDefer ?? plansDefer ?? ledger.pendingDefer;
   return {
     assets,
