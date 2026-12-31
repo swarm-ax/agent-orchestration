@@ -38,9 +38,8 @@ void test("a manual bulk retire previews, applies the eligible paths once and re
   assert.deepEqual(first.user, { retire: "advise", autoRetireEnabled: false });
   assert.deepEqual(first.ownership.requiredSources, ["plans", "ledger"]);
   const command = first.ownership.command as string[];
-  assert.deepEqual(command.slice(0, 2), ["/bin/sh", "-c"]);
-  assert.match(command[5] ?? "", pythonRegex(String.raw`agent-orchestration\/scripts\/orch$`));
-  assert.deepEqual(command.slice(6), [
+  assert.match(command[0] ?? "", pythonRegex(String.raw`agent-orchestration\/scripts\/orch$`));
+  assert.deepEqual(command.slice(1), [
     "worktrees",
     "ownership",
     "--repo-dir",

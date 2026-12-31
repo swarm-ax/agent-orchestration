@@ -1,29 +1,40 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import * as fs from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import type { Exec } from "../../core/git-exec.ts";
 import { row, scratch } from "./swarmready-adapter-fixture.process.test.ts";
 import { retireWorktrees } from "./swarmready-adapter.ts";
 
+type Seen = { report: Awaited<ReturnType<typeof retireWorktrees>> } & {
+  ran: SpawnSyncReturns<string>;
+  /** Bytes the run's private directory holds once the ownership command ended. */
+  stored: number;
+  repo: string;
+};
+
 /** A retire whose scripted `swarmready` really runs the ownership argv, with `script` as `orch`. */
-async function withOwnership(t: TestContext, script: string, ownership = "unknown") {
+async function withOwnership(
+  t: TestContext,
+  script: string,
+  { ownership = "unknown", dirMode = 0o700 } = {},
+): Promise<Seen> {
   const { repo, assetsFile, env, dir } = scratch(t);
   const fake = join(dir, "fake orch");
   fs.writeFileSync(fake, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
-  const outputs: string[] = [];
+  let ran: SpawnSyncReturns<string> | undefined;
+  let stored = 0;
   const exec: Exec = ({ args }) => {
     const config = args[args.indexOf("--ownership") + 1] ?? "";
     const { command } = JSON.parse(fs.readFileSync(config, "utf8")) as { command: string[] };
-    const [shell = "", flag = "", wrapper = "", name = "", log = "", , ...rest] = command;
-    // A second run stands for SwarmReady's retry, whose failure must not replace the first one.
-    for (const attempt of ["1", "2"]) {
-      const argv = [flag, wrapper, name, log, fake, ...rest];
-      const ran = spawnSync(shell, argv, { env: { ...env, ATTEMPT: attempt }, encoding: "utf8" });
-      outputs.push(`${ran.status}:${ran.stdout}:${ran.stderr}`);
-    }
+    const [file = "", ...rest] = command.map((arg) => (arg.endsWith("/scripts/orch") ? fake : arg));
+    const own = dirname(config);
+    fs.chmodSync(own, dirMode);
+    ran = spawnSync(file, rest, { env, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+    fs.chmodSync(own, 0o700);
+    for (const name of fs.readdirSync(own)) stored += fs.statSync(join(own, name)).size;
     const data = [row("/w/a", { reason: "unknown-orchestration-owner", ownership })];
     const stdout = Buffer.from(JSON.stringify({ data, error: null }));
     return { kind: "exit", status: 0, stdout, stderr: Buffer.alloc(0) };
@@ -38,37 +49,44 @@ async function withOwnership(t: TestContext, script: string, ownership = "unknow
     exec,
     locate: () => Promise.resolve({ ok: true, path: "/bin/swarmready", source: "cache" }),
   });
-  return { report, outputs };
+  assert.ok(ran !== undefined);
+  return { report, ran, stored, repo };
 }
 
-const because = "action: ownership unknown, every checkout is kept: ";
-
-void test("a failed ownership command names the first run's failure", async (t) => {
-  const { report, outputs } = await withOwnership(
-    t,
-    `echo "note: installing" >&2; echo "orch: action: run install $ATTEMPT\tand rerun" >&2; printf out; exit 1`,
-  );
-  assert.equal(report.line, `${because}orch: action: run install 1 and rerun`);
-  // Stdout and the exit status pass through.
-  assert.equal(outputs[0], "1:out:");
-});
-
-void test("an incomplete ownership answer names the source failure", async (t) => {
+void test("the line never repeats what the ownership command printed", async (t) => {
   const { report } = await withOwnership(
     t,
-    `echo "ownership: sessions: incomplete sessions export" >&2
-echo "ownership: note: plans: p item 1 has no locator" >&2
-echo '{"complete":false}'`,
+    `echo 'ownership: sessions: Unexpected token, "token=hunter2" is not valid JSON' >&2; exit 1`,
   );
-  assert.equal(report.line, `${because}ownership: sessions: incomplete sessions export`);
+  assert.ok(!(report.line ?? "").includes("hunter2"), report.line);
 });
 
-void test("an unusable ownership answer without a failure says it was rejected", async (t) => {
-  const { report } = await withOwnership(t, `echo "note: x" >&2; echo '{}'`);
-  assert.equal(report.line, `${because}SwarmReady rejected the ownership answer or it timed out`);
+void test("a private directory that takes no new file leaves the ownership query alone", async (t) => {
+  const { ran } = await withOwnership(t, "printf answer", { dirMode: 0o500 });
+  assert.deepEqual([ran.status, ran.stdout], [0, "answer"]);
+});
+
+void test("what the ownership command prints on stderr is not stored without a bound", async (t) => {
+  const { ran, stored } = await withOwnership(
+    t,
+    "head -c 1048576 /dev/zero >&2; printf answer; exit 3",
+  );
+  assert.deepEqual([ran.status, ran.stdout], [3, "answer"]);
+  assert.ok(stored < 65_536, String(stored));
+});
+
+void test("unknown ownership everywhere names the command that shows why", async (t) => {
+  const { report, repo } = await withOwnership(t, "exit 1");
+  const line = report.line ?? "";
+  assert.ok(
+    line.startsWith("action: ownership unknown for every checkout, so all are kept; "),
+    line,
+  );
+  assert.ok(line.includes(`/scripts/orch worktrees ownership --repo-dir ${repo} --json`), line);
+  assert.ok(line.includes(" AO_SWARMREADY_BIN=/bin/swarmready "), line);
 });
 
 void test("a usable ownership answer adds no line", async (t) => {
-  const { report } = await withOwnership(t, "echo warning >&2", "snapshot");
+  const { report } = await withOwnership(t, "echo warning >&2", { ownership: "snapshot" });
   assert.equal(report.line, undefined);
 });

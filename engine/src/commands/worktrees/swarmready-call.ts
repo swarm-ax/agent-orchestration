@@ -34,7 +34,7 @@ export type SwarmreadyRow = {
   message?: string;
   next?: string;
   secondary?: unknown;
-  /** How `swarmready` read the ownership source: `unknown` when its answer was unusable. */
+  /** How `swarmready` read the ownership source: `unknown` when it could not use the answer. */
   ownership?: unknown;
 };
 export type Run = {
@@ -45,8 +45,8 @@ export type Run = {
   darwin: boolean;
   common: string[];
   retireArgs: string[];
-  /** The file that holds the ownership command's stderr. */
-  ownershipErrors: string;
+  /** The ownership query `swarmready` was configured to run. */
+  ownershipArgv: string[];
   /** A registration has a non-UTF-8 name: from git, or from any row before filtering. */
   nonUtf8: boolean;
   /** Each checked-out branch's path, read from git before any call. */
