@@ -1,0 +1,146 @@
+// The coordinator a `select` stop names comes from the plans Python can open, however odd they are.
+import { compare, plain, type Case } from "./select-sandbox.process.test.ts";
+
+const work = (offers: string, level = "hard/medium", ...more: string[]): string[] => {
+  const [complexity = "", risk = ""] = level.split("/");
+  return ["--available", offers, "--complexity", complexity, "--risk", risk, ...more];
+};
+const plan = (owner: string, target: string) =>
+  `# Garden\n\n## Current state\n\n- Owner thread: ${owner}\n- Reports to: ${target}\n`;
+const thread = {
+  env: { T3CODE_THREAD_ID: "thread-1", AGENT_ORCHESTRATION_HARNESS: "t3" },
+};
+const MISS = "action: no tier match: ask the user";
+const ranked: Case[] = [];
+
+// Python skips a plan it cannot open, replaces bytes that are not UTF-8 and ignores a plans folder
+// it cannot list. None of them hides the coordinator another plan names.
+const parent = plan("thread-1", "parent");
+const latin = Buffer.from("caf\u00e9 \u0080\n", "latin1");
+const oddPlans: Record<string, Partial<Case> & { files?: Record<string, string> }> = {
+  "an unreadable plan": {
+    home: { "plans/a.md": parent },
+    locked: ["../home/plans/a.md"],
+  },
+  "a plan that is not UTF-8": {
+    home: { "plans/a.md": Buffer.concat([Buffer.from(plan("thread-2", "other")), latin]) },
+  },
+  "a dangling plan": { home: { "plans/z.txt": "" }, links: { "plans/a.md": "gone.md" } },
+  "a plan that links to itself": { home: { "plans/z.txt": "" }, links: { "plans/a.md": "a.md" } },
+  "a linked plan": {
+    home: { "plans/z.txt": plan("thread-2", "x") },
+    links: { "plans/a.md": "z.txt" },
+  },
+  "a folder named like a plan": { home: { "plans/a.md/in.txt": "" } },
+  "a plan with text newer Unicode reads otherwise": {
+    home: {
+      "plans/a.md": plan("thread-2", "other") + "\u{1fae9} \u0378 \u0001\u001c\u0085\ufeff\n",
+    },
+  },
+  "an empty plan": { home: { "plans/a.md": "" } },
+};
+for (const [name, { home, ...rest }] of Object.entries(oddPlans))
+  for (const [other, more, said] of [
+    ["alone", {}, MISS],
+    ["beside the owned plan", { "plans/b.md": parent }, "ask coordinator parent:"],
+  ] as const)
+    for (const [form, args, text, python] of [
+      ["stacked", work("x:nope", "hard/medium", "--surface-rule", "stacked"), plain, said],
+      ["UI", work("x:nope", "hard/medium", "--ui", "--prefer-family", "anthropic"), plain, said],
+    ] as const)
+      ranked.push({
+        name: `${form} stop, ${name} ${other}`,
+        args,
+        assets: text,
+        ...rest,
+        home: { ...home, ...more },
+        ...thread,
+        python: python === MISS ? "action: no tier match: " : python,
+      });
+// Python opens a plan by the bytes of its name, whatever they spell.
+const other = plan("thread-1", "other");
+const named: [string, Partial<Case>, string][] = [
+  ["the only plan", { rawPlans: { "caf\u00e9.md": parent } }, "ask coordinator parent:"],
+  [
+    "a second plan of the thread",
+    { home: { "plans/a.md": parent }, rawPlans: { "caf\u00e9.md": other } },
+    "action: no tier match: ",
+  ],
+  [
+    "names that decode alike",
+    { rawPlans: { "\u00e9.md": parent, "\u00ea.md": plan("thread-2", "other") } },
+    "ask coordinator parent:",
+  ],
+  [
+    "a name the shell could expand",
+    { rawPlans: { "-n $(x) `y` 'q' \"%s\\\n\u00e9*.md": parent } },
+    "ask coordinator parent:",
+  ],
+  [
+    "a log",
+    { home: { "plans/a.md": parent }, rawPlans: { "caf\u00e9.log.md": other } },
+    "ask coordinator parent:",
+  ],
+  [
+    "an unreadable one beside the owned plan",
+    {
+      home: { "plans/a.md": parent },
+      rawPlans: { "caf\u00e9.md": other },
+      locked: ["../home/plans/caf\u00e9.md"],
+    },
+    "ask coordinator parent:",
+  ],
+];
+if (process.platform === "linux")
+  for (const [name, more, python] of named)
+    for (const [form, ...flags] of [
+      ["stacked", "--surface-rule", "stacked"],
+      ["UI", "--ui", "--prefer-family", "anthropic"],
+    ] as const)
+      ranked.push({
+        name: `${form} stop, a plan name that is not UTF-8, ${name}`,
+        args: work("x:nope", "hard/medium", ...flags),
+        assets: plain,
+        ...thread,
+        ...more,
+        python,
+      });
+const stackedMiss = work("x:nope", "hard/medium", "--surface-rule", "stacked");
+const coordinators: Record<string, Partial<Case>> = {
+  "a plans folder that is a file": { home: { plans: "" } },
+  "a dangling plans folder": { links: { plans: "gone" } },
+  "a coordinator outside ASCII": { home: { "plans/a.md": plan("thread-1", "p\u00e4rent") } },
+  "a coordinator that does not print": { home: { "plans/a.md": plan("thread-1", "pa\u200brent") } },
+  "a coordinator with a replaced byte": {
+    home: { "plans/a.md": Buffer.from(plan("thread-1", "p\u00e4rent"), "latin1") },
+  },
+  "a thread outside ASCII": {
+    home: { "plans/a.md": plan("thr\u00e9ad", "parent") },
+    env: { ...thread.env, T3CODE_THREAD_ID: "thr\u00e9ad" },
+  },
+  "a thread newer than Unicode 16": {
+    home: { "plans/a.md": plan("thr\u088fad", "parent") },
+    env: { ...thread.env, T3CODE_THREAD_ID: "thr\u088fad" },
+  },
+  "a coordinator newer than Unicode 16": {
+    home: { "plans/a.md": plan("thread-1", "par\u088fent") },
+  },
+  "a thread with a comma": {
+    home: { "plans/a.md": plan("a,b", "parent") },
+    env: { ...thread.env, T3CODE_THREAD_ID: "a,b" },
+  },
+  "a thread past the length limit": {
+    home: { "plans/a.md": plan("t".repeat(201), "parent") },
+    env: { ...thread.env, T3CODE_THREAD_ID: "t".repeat(201) },
+  },
+};
+for (const [name, more] of Object.entries(coordinators))
+  ranked.push({
+    name: `stacked stop, ${name}`,
+    args: stackedMiss,
+    assets: plain,
+    ...thread,
+    ...more,
+  });
+
+await compare(ranked, []);

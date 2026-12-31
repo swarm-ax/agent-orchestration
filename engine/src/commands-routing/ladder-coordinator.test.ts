@@ -158,3 +158,26 @@ void test("the journal rechecks only the coordinator it answered", () => {
       assert.equal(host.journal.verify(), unchanged);
     });
 });
+
+void test("an id only some Pythons print names no coordinator", () => {
+  const id = "p\u{1fae9}";
+  for (const [thread, target] of [
+    [id, "coord-1"],
+    ["t-1", id],
+    ["\ufffd", "coord-1"],
+  ] as const)
+    withPlans({ "a.md": planDoc(thread, `- Reports to: ${target}`) }, (plansDir) => {
+      const env = makeEnv({ T3CODE_THREAD_ID: thread });
+      assert.equal(coordinatorTarget(makeHost(plansDir), env, "t3", "user"), undefined);
+      assert.throws(() => coordinatorTarget(makeHost(plansDir), env, "t3"), {
+        message: "coordinator thread needs Python",
+      });
+    });
+  // With no coordinator to name, every Python asks the user.
+  withPlans({ "a.md": planDoc("t-1", "- Reports to: coord-1") }, (plansDir) =>
+    assert.equal(
+      coordinatorTarget(makeHost(plansDir), makeEnv({ T3CODE_THREAD_ID: id }), "t3"),
+      undefined,
+    ),
+  );
+});

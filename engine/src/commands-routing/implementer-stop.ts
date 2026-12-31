@@ -22,7 +22,13 @@ export const STACKED = "surface: conversation (stacked)";
 const GATED = "pay-per-use/avoid, skipped";
 const EMERGENCY = "emergency, skipped";
 
-export type Asking = { host: SelectHost; env: RoutingEnv; harness: string };
+export type Asking = {
+  host: SelectHost;
+  env: RoutingEnv;
+  harness: string;
+  /** Who gets a question when only some Pythons accept the coordinator's id. */
+  unsettled?: "user";
+};
 
 const poolGated = (reason: string): boolean =>
   reason === GATED ||
@@ -52,8 +58,13 @@ function spendable({ scan, assets, shared }: ScanOffers, { now, resolve }: Selec
 }
 
 /** Python sends a question to the coordinator an owned plan names, else to the user. */
-function ask({ host, env, harness }: Asking, question: string, rest: string, user: string): string {
-  const target = coordinatorTarget(host, env, harness);
+function ask(
+  { host, env, harness, unsettled }: Asking,
+  question: string,
+  rest: string,
+  user: string,
+): string {
+  const target = coordinatorTarget(host, env, harness, unsettled);
   return action(target === undefined ? user : coordinatorApproval(target, question, rest));
 }
 
@@ -151,7 +162,8 @@ export function formStop(
 ): RoutingResult | undefined {
   const { rows, notes } = given.offers.scan;
   if (rows.length > 0 || !(surface || ui)) return undefined;
-  if (surface) return noOfferStop({ ...given, first: [STACKED] }, asking);
+  const asks: Asking = { ...asking, unsettled: "user" };
+  if (surface) return noOfferStop({ ...given, first: [STACKED] }, asks);
   const reordered = asking.host.rows.length > 0 && notes.some(([, reason]) => belowFloor(reason));
-  return reordered ? undefined : noOfferStop(given, asking);
+  return reordered ? undefined : noOfferStop(given, asks);
 }
