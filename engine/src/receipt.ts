@@ -2,7 +2,7 @@ import { Buffer } from "node:buffer";
 import { readFileSync } from "node:fs";
 
 import { pythonRegex } from "./parity/regex.ts";
-import { readReport, storeReport, type Pointer } from "./receipt-archive.ts";
+import { readReport, storeReport, reportPointer, type Pointer } from "./receipt-archive.ts";
 import { prPattern, shaPattern, verifyHead } from "./receipt-head.ts";
 
 const statuses = ["DONE", "BLOCKED", "INCOMPLETE", "ESCALATE"];
@@ -269,6 +269,7 @@ export function prepareReceipt(
   check: string;
   status: string | undefined;
   pr: string | null | undefined;
+  preview: () => IntakeResult;
   save: () => IntakeResult;
 } {
   const report = Buffer.from(request.raw, "base64");
@@ -301,25 +302,34 @@ export function prepareReceipt(
     receipt = null;
     check = "invalid";
   }
+  const preview = (): IntakeResult => {
+    if (check === "missing") return { check };
+    const pointer = reportPointer(request.directory, report);
+    const saved = sidecar === undefined ? undefined : reportPointer(request.directory, sidecar);
+    const input = { receipt, check, pointer, sidecar: saved, observed };
+    return {
+      check,
+      pointer,
+      sidecar: saved,
+      status: receipt?.STATUS,
+      pr: receipt?.PR,
+      head: receipt?.HEAD,
+      observed,
+      summary: receiptSummary(input, request.budget),
+    };
+  };
+  const result = preview();
   return {
     check,
     status: receipt?.STATUS,
     pr: receipt?.PR,
+    preview: () => result,
     save: (): IntakeResult => {
-      if (check === "missing") return { check };
-      const pointer = storeReport(request.directory, report);
-      const saved = sidecar === undefined ? undefined : storeReport(request.directory, sidecar);
-      const input = { receipt, check, pointer, sidecar: saved, observed };
-      return {
-        check,
-        pointer,
-        sidecar: saved,
-        status: receipt?.STATUS,
-        pr: receipt?.PR,
-        head: receipt?.HEAD,
-        observed,
-        summary: receiptSummary(input, request.budget),
-      };
+      if (check !== "missing") {
+        storeReport(request.directory, report);
+        if (sidecar !== undefined) storeReport(request.directory, sidecar);
+      }
+      return result;
     },
   };
 }

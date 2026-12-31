@@ -2,13 +2,8 @@ import { prepareReceipt } from "../receipt.ts";
 import { validationErrors } from "./handback-actions.ts";
 import { receiptBinding } from "./handback-binding.ts";
 import { handbackRef, receiptIdentity } from "./handback-checkout.ts";
-import {
-  localStamp,
-  preference,
-  prepareIntakeContext,
-  prepareSeal,
-} from "./handback-intake-ctx.ts";
-import { commitReceipt } from "./handback-intake-io.ts";
+import { logStamp, preference, prepareIntakeContext, prepareSeal } from "./handback-intake-ctx.ts";
+import { type Pair, archiveOnly, commitReceipt, pairedCompletion } from "./handback-intake-io.ts";
 import type { ReportRequest } from "./handback-report.ts";
 import { sidecar } from "./handback-text.ts";
 import { routeUnfinished } from "./handback-unfinished.ts";
@@ -43,6 +38,7 @@ function nextAction(
   request: ReportRequest,
   firstLine: number,
   receipt: ReturnType<typeof prepareReceipt>,
+  stage: Pair["stage"],
 ): LedgerCommandResult {
   const { check, status, pr } = receipt;
   if (check === "head-mismatch" && pr === null && !request.repoDir)
@@ -70,7 +66,7 @@ function nextAction(
     firstLine,
     [],
     { invalid: false, invalidEffective: false },
-    true,
+    stage,
   );
 }
 
@@ -85,8 +81,7 @@ export function handbackIntake(
   const { env: vars, skillVersion } = env;
   if (vars === undefined || skillVersion === undefined || vars.TZ !== process.env.TZ)
     deferNow("receipt intake needs environment and skill version");
-  if (raw.length > REPORT_BYTES || validationErrors(request).errors.length)
-    deferNow("receipt size or flags need Python");
+  if (raw.length > REPORT_BYTES) deferNow("receipt size or flags need Python");
   const { assets, root, repo, ledger } = prepareIntakeContext(
     env,
     vars,
@@ -94,14 +89,13 @@ export function handbackIntake(
     request.repoDir,
   );
   const ref = handbackRef(request.ref, () => ({ cwd: root, env: vars }));
-  const identity = receiptIdentity(request, repo, { cwd: root, env: vars });
-  const { target, seal } = prepareSeal(env, vars, skillVersion, assets);
+  const directory = ledger + ".receipts";
   const receipt = prepareReceipt(
     {
       mode: "intake",
       raw: raw.toString("base64"),
       ...sidecar(env, request.receipt),
-      directory: target.ledger + ".receipts",
+      directory,
       checkout: root,
       ...receiptBinding(request, expectedRepo, ledger, repo, ref),
       ...(declared === "" ? {} : { declared }),
@@ -111,23 +105,24 @@ export function handbackIntake(
     },
     vars,
   );
-  const action = nextAction(env, request, firstLine, receipt);
+  if (receipt.check === "missing") deferNow("receipt block is missing");
+  const { errors } = validationErrors(request);
+  if (errors.length) {
+    archiveOnly(directory, receipt);
+    return handled(1, [...errors, "action: correct the handback flags and rerun handback"]);
+  }
+  const identity = receiptIdentity(request, repo, { cwd: root, env: vars });
+  const { target, seal } = prepareSeal(env, vars, skillVersion, assets);
+  const ts = logStamp(request.flags, { ...env, env: vars, skillVersion });
+  const completion = pairedCompletion(target);
+  const action = nextAction(env, request, firstLine, receipt, completion.stage);
   if (action.status === "defer") return action;
-  const { summary } = commitReceipt(
+  const summary = commitReceipt(
     target,
     vars,
-    () => {
-      const result = receipt.save();
-      if (result.pointer === undefined || result.summary === undefined)
-        throw new Error("missing receipt");
-      return { result, pointer: result.pointer, summary: result.summary };
-    },
-    localStamp(new Date()),
-    repo,
-    ref,
-    request.runId || null,
-    identity,
-    seal,
+    receipt,
+    { ts, repo, ref, run: request.runId || null, identity, seal },
+    completion,
   );
   return {
     status: "handled",

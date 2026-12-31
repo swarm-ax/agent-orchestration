@@ -75,6 +75,11 @@ function syncDirectory(path: string): void {
   }
 }
 
+export function reportPointer(directory: string, bytes: Buffer): Pointer {
+  const sha256 = sha(bytes);
+  return { path: join(directory, sha256), mode: "0600", sha256 };
+}
+
 export function storeReport(directory: string, bytes: Buffer): Pointer {
   mkdirSync(dirname(directory), { recursive: true, mode: 0o700 });
   try {
@@ -84,8 +89,7 @@ export function storeReport(directory: string, bytes: Buffer): Pointer {
   }
   privateDirectory(directory);
   syncDirectory(dirname(directory));
-  const sha256 = sha(bytes);
-  const pointer: Pointer = { path: join(directory, sha256), mode: "0600", sha256 };
+  const pointer = reportPointer(directory, bytes);
   const staging = mkdtempSync(join(directory, ".report-"));
   const staged = join(staging, "report");
   try {
