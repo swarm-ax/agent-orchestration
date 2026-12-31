@@ -2,7 +2,7 @@
 import * as rev from "../review/entry.ts";
 import { defer } from "./complex-ref.ts";
 import { listed, ready } from "./delta-ranges-evidence.ts";
-import { keyOf, type Range, type Source } from "./delta-ranges-match.ts";
+import { keyOf, RangeFacts, type Range, type Source } from "./delta-ranges-match.ts";
 
 const { hasFullCoverage } = rev;
 type Row = rev.Row;
@@ -10,7 +10,7 @@ export type Pair = readonly [number, Row];
 export type Delta = { base: string; from: string; head: string };
 
 const NON_CLEAN = new Set<unknown>(rev.REVIEW_RESULTS.slice(1));
-const found = (row: Row): boolean => NON_CLEAN.has(row.result);
+export const found = (row: Row): boolean => NON_CLEAN.has(row.result);
 export const runOf = (row: Row): string => rev.runKey(row.run_id) ?? "";
 export const rangeOf = (r: Row): Range => ({ base: String(r.base), head: String(r.head) });
 export const byAuthor = (row: Row): boolean =>
@@ -32,11 +32,12 @@ export class DeltaWalk {
   /** Whether a review has another base than the landing. */
   readonly crossed: boolean;
   readonly from: Source;
+  readonly facts: RangeFacts;
   private readonly known = new Map<string, ReadonlySet<string>>();
   readonly target: Range;
   private readonly scopes: ReadonlySet<unknown> | undefined;
 
-  constructor(from: Source, rows: readonly Row[], target: Range) {
+  constructor(from: Source, rows: readonly Row[], target: Range, guess?: boolean) {
     this.target = target;
     const authors = from.entries?.filter(([, r]) => r.get("event") === "implementation");
     if (authors) this.scopes = new Set<unknown>(authors.map(([, r]): unknown => r.get("head")));
@@ -46,6 +47,7 @@ export class DeltaWalk {
     this.options = from.pol.lp.options as unknown as rev.ReviewOptions;
     this.paths = (from.pol.lp.options as { text_only_paths?: string[] }).text_only_paths ?? [];
     this.from = from;
+    this.facts = new RangeFacts(from, this.paths, guess);
   }
   covers(base: string, head: string, n = Infinity): boolean {
     const earlier = this.rows.filter(([m]) => m < n).map(([m, row]): [unknown, Row] => [m, row]);
@@ -59,9 +61,10 @@ export class DeltaWalk {
     return this.from.pol.lp.required || heads.some((head) => this.scopes?.has(head) !== false);
   }
   /** `qualifies` for a review that needs no receipt while its range has no recorded author. */
-  private qualifies(row: Row): boolean {
+  qualifies(row: Row, enclosing?: Range): boolean {
     if (byAuthor(row)) return false;
-    if (this.scoped(row.head)) defer("scoped predecessor qualification");
+    if (this.scoped(row.head, enclosing?.head))
+      defer(enclosing ? "scoped contained finding" : "scoped predecessor qualification");
     return true;
   }
   commits(range: Range, ...flags: string[]): ReadonlySet<string> {
@@ -74,16 +77,45 @@ export class DeltaWalk {
     this.known.set(key, commits);
     return commits;
   }
-  /** Heads inside a delta that a review with findings examined. A fix there may count, unless it
-   * is `counted` already: that needs Python. */
-  private between(delta: Delta, counted: ReadonlySet<number>): string[] {
-    const inner = this.commits({ base: delta.from, head: delta.head }, "--ancestry-path");
-    const inside = this.rows.filter(([, r]) => r.base === delta.base && inner.has(String(r.head)));
-    if (inside.some(([n, row]) => !counted.has(n) && listed(row).length > 0))
-      defer("nested delta qualification");
-    return inside.flatMap(([, row]) =>
-      found(row) && row.head !== delta.head ? [String(row.head)] : [],
-    );
+  private path({ from, head }: Delta): ReadonlySet<string> {
+    return this.commits({ base: from, head }, "--ancestry-path");
+  }
+  /** `_commits_preserved`: only automatic merges follow `from`. */
+  kept(from: string, to: string): boolean {
+    if (from === to) return true;
+    const range = { base: from, head: to };
+    const merges = this.commits(range, "--ancestry-path", "--parents", "--min-parents=2");
+    const clean = (line: string) => {
+      const [sha = "", ...parents] = line.split(" ");
+      return parents.length === 2 && this.facts.automatic(sha);
+    };
+    return this.path({ base: "", from, head: to }).size > 0 && Array.from(merges).every(clean);
+  }
+  /** Heads inside a delta that a review with findings examined before round `before`. */
+  between(delta: Delta, before = Infinity): string[] {
+    return this.rows.flatMap(([n, row]) => {
+      const head = String(row.head);
+      const outer = row.base !== delta.base || head === delta.from || head === delta.head;
+      return outer || n >= before || !found(row) || !this.path(delta).has(head) ? [] : [head];
+    });
+  }
+  /** `_contained_resolutions`: a fix inside the span that is not `counted` already clears nothing
+   * without a qualified author. */
+  private checkNested(span: Delta, counted: ReadonlySet<number>): void {
+    const commits = this.path(span);
+    for (const [n, fix] of this.rows) {
+      const [own, last] = [rangeOf(fix), String(fix.head)];
+      if (counted.has(n) || own.base !== span.base || !deltaOf(fix) || !commits.has(last)) continue;
+      const inside = listed(fix).some((run) => {
+        const target = this.rows.findLast(([m, r]) => m < n && r.run_id === run)?.[1];
+        return (
+          target !== undefined && target.head !== span.head && commits.has(String(target.head))
+        );
+      });
+      if (!inside || !this.kept(last, span.head)) continue;
+      if (this.scoped(last) || this.links().some((link) => this.facts.matches(own, link)))
+        defer("nested delta qualification");
+    }
   }
   /** The ranges a review may stand for: the landing and each delta predecessor. */
   links(): Range[] {
@@ -91,7 +123,11 @@ export class DeltaWalk {
     return [this.target, ...deltas.map(({ base, from }) => ({ base, head: from }))];
   }
   /** The heads a delta at round `n` depends on, and the runs that fixes on the way resolved. */
-  chain(n: number, delta: Delta): { heads: Set<string>; resolved: Set<string> } {
+  private chain(
+    n: number,
+    delta: Delta,
+    before?: number,
+  ): { heads: Set<string>; resolved: Set<string> } {
     const heads = new Set([delta.from]);
     const resolved = new Set<string>();
     const history = [delta];
@@ -107,13 +143,17 @@ export class DeltaWalk {
       if (listed(prior).length > 0 && this.qualifies(prior))
         for (const run of listed(prior)) resolved.add(run);
     }
-    for (const span of history) for (const head of this.between(span, counted)) heads.add(head);
+    for (const span of history) {
+      for (const head of this.between(span, before)) heads.add(head);
+      this.checkNested(span, counted);
+    }
     return { heads, resolved };
   }
   /** `_delta_review_requirements`: the runs that a delta at round `n` must resolve. */
-  needs(n: number, delta: Delta): string[] {
-    const { heads, resolved } = this.chain(n, delta);
-    const required = this.rows.flatMap(([, prior]) => {
+  needs(n: number, delta: Delta, historical = false): string[] {
+    const { heads, resolved } = this.chain(n, delta, historical ? n : undefined);
+    const required = this.rows.flatMap(([m, prior]) => {
+      if (historical && m >= n) return [];
       if (prior.base !== delta.base || this.ready(prior) || !heads.has(String(prior.head)))
         return [];
       if (!rev.truthy(prior.run_id) || resolved.has(runOf(prior))) return [];

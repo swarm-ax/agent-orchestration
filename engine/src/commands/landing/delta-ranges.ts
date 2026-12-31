@@ -3,9 +3,9 @@ import * as rev from "../review/entry.ts";
 import { deltaResolutionIssues } from "../review/range-delta-git.ts";
 import { emptyDeltaAction } from "../review/range-diff-git.ts";
 import { defer } from "./complex-ref.ts";
-import { checkAuthors } from "./delta-ranges-authors.ts";
+import { checkAuthors, type PassCheck } from "./delta-ranges-authors.ts";
 import { emptyDelta, listed } from "./delta-ranges-evidence.ts";
-import { chainFindings, checkOpen } from "./delta-ranges-open.ts";
+import { checkRanges, inheritedFindings } from "./delta-ranges-inherited.ts";
 import { DeltaWalk, deltaOf, rangeOf, runOf, unresolved, type Pair } from "./delta-ranges-walk.ts";
 import type { RC } from "./node-reviews.ts";
 import { LandingAdviceError } from "./review-evidence.ts";
@@ -72,8 +72,12 @@ function decides({ rc, walk }: Context, eligible: readonly Pair[], { pair, runs 
     const open = eligible.map(([, r]) => r);
     return deltaResolutionIssues(rc.git, rc.pre.repoDir, row, open, walk.all).length > 0;
   }
-  // A wider review can replace same-head fixes only when it qualifies.
-  if (eligible.every(([, r]) => listed(r).length > 0)) defer("competing delta qualification");
+  // Only a qualified wider review can replace same-head fixes that cannot qualify.
+  const fix = ([, r]: Pair) => deltaOf(r) !== undefined && listed(r).length > 0;
+  const asks = () =>
+    walk.scoped(row.head, ...eligible.map(([, r]) => r.head)) ||
+    walk.rows.some(([, r]) => r.role === "implementer");
+  if (eligible.every(fix) && asks()) defer("competing delta qualification");
   return false;
 }
 /** `_landing_delta_reviews`. */
@@ -95,22 +99,69 @@ function deltaReviews(c: Context, matching: readonly Pair[]): Pair[] {
   if (pending && decides(c, eligible, pending)) advise(c, pending);
   return unresolved(eligible);
 }
+/** `_landing_stale_review` for a review of the same base; another base needs a range-diff. */
+function stale(c: Context, { base, head }: DeltaWalk["target"]): never {
+  const { rc, walk, lines } = c;
+  const heads = walk.rows
+    .filter(([, r]) => r.base === base && walk.covers(base, String(r.head)))
+    .map(([, r]) => String(r.head))
+    .reverse();
+  const follows = (sha: string) => rc.git(["merge-base", "--is-ancestor", sha, head]).code === 0;
+  const from = heads.find(follows) ?? heads[0];
+  if (from === undefined || rev.truthy(rc.pol.lp.options["text_only_paths"]))
+    return defer("stale delta history");
+  lines.push(`review evidence: stale ${base}..${from}`);
+  const resolves = walk.needs(Infinity, { base, from, head });
+  const { repo, ref } = rc.pol.lp;
+  if (resolves.length > 0)
+    fullReview(c, { base, head, delta_from: from, repo: repo ?? "", ref }, resolves);
+  const command = fixCommand(c, { base, head, from, resolves });
+  const action = `re-review the delta ${from}..${head} and record with ${command}`;
+  throw new LandingAdviceError(action, [command], lines);
+}
+type Result = { reviews: Pair[]; inheritedFindings: Row[]; head: string; lines: string[] };
+/** The decision of one walk. Each defer that only a later step would raise comes from here too. */
+function decide(c: Context, matching: readonly Pair[], checkPass: PassCheck): Result {
+  const { walk, lines } = c;
+  const { target } = walk;
+  if (matching.length === 0) return stale(c, target);
+  const inherited = inheritedFindings(walk, matching, target);
+  const reviews = deltaReviews(c, matching);
+  if (reviews.every(([, row]) => walk.ready(row))) {
+    // The recovery command of an inherited finding reads its landing target (full-ranges.ts).
+    if (inherited.some((r) => r._landing_target === undefined))
+      defer("finding outside delta history");
+    if (inherited.some((r) => recoversMerge(walk, r))) defer("inherited merge recovery");
+    if (inherited.length === 0) checkPass(reviews);
+  }
+  return { reviews, inheritedFindings: inherited, head: target.head, lines };
+}
+/** Whether full-ranges.ts leaves the recovery of an inherited finding across a merge to Python. */
+function recoversMerge(walk: DeltaWalk, row: Row): boolean {
+  const { base, head } = walk.target;
+  if (row.base === base || row.head === head || !rev.resolutionTarget(row)) return false;
+  return walk.commits({ base: String(row.head), head }, "--merges").size > 0;
+}
 export function landing(
   rc: RC,
   rows: readonly Row[],
   matching: readonly Pair[],
   target: DeltaWalk["target"],
   lines: string[],
-  _probe: boolean,
-): { reviews: Pair[]; inheritedFindings: Row[]; head: string; lines: string[] } {
+  probe: boolean,
+): Result {
   if (rows.some((r) => typeof (r.run_id ?? "") !== "string")) defer("missing delta run");
   const { o, pre, pol, git, entries } = rc;
-  const c = { rc, lines, walk: new DeltaWalk({ o, pre, pol, git, entries }, rows, target) };
-  const checkPass = checkAuthors({ ...rc }, c.walk, matching, lines);
-  if (matching.length === 0) defer("stale delta history");
-  checkOpen(c.walk, matching);
-  const reviews = deltaReviews(c, matching);
-  const inherited = chainFindings(c.walk, matching);
-  if (inherited.length === 0 && reviews.every(([, row]) => c.walk.ready(row))) checkPass(reviews);
-  return { reviews, inheritedFindings: inherited, head: target.head, lines };
+  const walk = (guess?: boolean) =>
+    new DeltaWalk({ o, pre, pol, git, entries }, rows, target, guess);
+  const checkPass = checkAuthors({ ...rc }, walk(), matching, lines);
+  checkRanges(walk(), matching);
+  // Before the lock, both answers of each replay come first: a call that defers replays nothing.
+  for (const guess of probe ? [false, true] : [])
+    try {
+      decide({ rc, walk: walk(guess), lines: [...lines] }, matching, checkPass);
+    } catch (err) {
+      if (!(err instanceof LandingAdviceError)) throw err;
+    }
+  return decide({ rc, walk: walk(), lines }, matching, checkPass);
 }
