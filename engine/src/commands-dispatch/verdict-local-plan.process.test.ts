@@ -5,6 +5,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { pythonRegex } from "../parity/regex.ts";
+import { cleanRef } from "../projection/clean-ref.ts";
 import {
   flags,
   lines,
@@ -191,5 +192,55 @@ for (const label of ["item-7", "beds"])
       ...observe,
       oracleExitCode: 0,
     });
+
+// The other identities `select` writes: a forge issue, and claims that no remote proves.
+const claimed = { version: 1, kind: "unverified", claim: "github.com/o/r" };
+const forged: [string, string, Fields][] = [
+  [
+    "an issue URL",
+    "https://github.com/o/r/issues/12",
+    {
+      version: 1,
+      authority: "github.com",
+      repo_path: "o/r",
+      kind: "issue",
+      item_id: "12",
+      proof: { fetch: "github.com/o/r", route: "issues" },
+    },
+  ],
+  [
+    "an unproven issue URL",
+    "https://github.com/o/r/issues/12",
+    { ...claimed, item_kind: "issue", item_id: "12" },
+  ],
+  [
+    "a claim ref",
+    "github.com/o/r#12-slice-3",
+    { ...claimed, item_kind: "unknown", item_id: "12-slice-3" },
+  ],
+];
+for (const [form, ref, identity] of forged)
+  for (const role of ["implementer", "reviewer", "orchestrator"])
+    cases.push({
+      name: `local plan beside a ${role} receipt for ${form}`,
+      args: flags({ "--ref": ref }),
+      ledger: lines(receipt({ role, ref: cleanRef(ref), ref_identity: identity }), ...plan({})),
+      prepare: (repo) => void pull(repo),
+      defers: true,
+      oracleOutput: hold,
+    });
+// `--resumed` names the worker run again, with and without a receipt.
+for (const [form, args, ledger] of [
+  ["a receipt", flags(), [receipt(), ...plan({})]],
+  ["--expected", direct("flags"), plan({})],
+] as const)
+  cases.push({
+    name: `local plan beside a resumed dispatch with ${form}`,
+    args: [...args, "--resumed"],
+    ledger: lines(...ledger),
+    prepare: (repo) => void pull(repo),
+    defers: true,
+    oracleOutput: hold,
+  });
 
 await runCases(cases);
