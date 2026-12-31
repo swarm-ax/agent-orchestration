@@ -10,7 +10,10 @@ import { deferNow } from "./types.ts";
 
 export type Escalation = {
   role: string;
+  /** The ledger label, the spelling the item readers take, and the one a printed command takes. */
   ref: string;
+  read: string;
+  printed: string;
   cause: string;
   complexity: string;
   risk: string;

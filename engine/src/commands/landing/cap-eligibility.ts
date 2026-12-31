@@ -1,9 +1,9 @@
 // The author scope and reviewer checks for a bound correction, before the landing lock.
-import { shellQuote, isAscii } from "../../commands-dispatch/pycompat.ts";
-import { pyRepr } from "../../core/entry.ts";
+import { shellQuote } from "../../commands-dispatch/pycompat.ts";
 import * as models from "../../reviewer-selection/entry.ts";
 import * as rev from "../review/entry.ts";
 import { entryRole, ledgerRefKey, parsePme } from "../review/ledger-fields.ts";
+import { capAuthor } from "../review/node-cap-update.ts";
 import { freshContextEligible } from "../review/review-models.ts";
 import { lookup, validBinding } from "../review/selection-receipt.ts";
 import * as ld from "./entry.ts";
@@ -245,21 +245,6 @@ export function pending(rc: RC, ref: string, spend: Row, slot: Row): string {
   const action = (selection: unknown) =>
     rev.truthy(slot.worker_run) ? "review" : rev.truthy(selection) ? "dispatch" : "recover";
   return rev.pendingCorrection({ a, root, repo, ref, slot, action, select, implementer });
-}
-
-export function capAuthor(
-  catalog: models.Catalog,
-  name: unknown,
-): { author: models.CatalogModel; family: string } {
-  if (typeof name !== "string") throw new Defer("cap author name");
-  const author = models.resolveImplementer(catalog, name);
-  if (!author) {
-    if (!isAscii(name)) throw new Defer("cap author spelling");
-    throw new PyValueError(`restore model ${pyRepr(name)} in the catalog and run orch.py check`);
-  }
-  const family = models.family(author);
-  if (family === undefined) throw new Defer("cap author family");
-  return { author, family };
 }
 
 function eligible(rc: RC, spend: Row, slot: Row, row: Row, receipt: Row, bound: Row) {

@@ -181,7 +181,6 @@ const cases: Case[] = [
   {
     name: "verification off",
     files: { "assets.yaml": assets.replace("never", "never\n  dispatch:\n    verify: off") },
-    defers: true,
   },
   {
     name: "metered pool",

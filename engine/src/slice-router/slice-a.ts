@@ -62,7 +62,7 @@ const dispatchEnv = (env: SliceAEnv, vars: RouteContext["env"]): DispatchEnv => 
 });
 
 const HANDLERS: Record<SliceACommand, Handler> = {
-  classify: runClassify,
+  classify: (argv, env, vars) => runClassify(argv, { ...env, env: vars }),
   surface: (argv, env, vars) => runSurface(argv, selectionEnv(env, vars)),
   policy: (argv, env, vars, harness) => runPolicy(argv, selectionEnv(env, vars), harness),
   severity: (argv, env, vars) => runSeverity(argv, selectionEnv(env, vars)),

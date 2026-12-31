@@ -328,12 +328,13 @@ export class UnreadableRepositoryPolicy extends Error {
   }
 }
 
-function policyFile(path: string): "absent" | "readable" | "unreadable" {
+function policyFile(path: string): "dangling" | "absent" | "readable" | "unreadable" {
   let bytes: Buffer;
   try {
     if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return "absent";
     const info = statSync(path, { throwIfNoEntry: false });
-    if (info?.isFile() !== true || (info.mode & 0o444) === 0) return "unreadable";
+    if (info === undefined) return "dangling";
+    if (!info.isFile() || (info.mode & 0o444) === 0) return "unreadable";
     bytes = readRegularFile(path);
   } catch {
     return "unreadable";
@@ -349,8 +350,11 @@ function policyFile(path: string): "absent" | "readable" | "unreadable" {
 
 export function requireReadablePolicy(root: string): void {
   const primary = policyFile(join(root, ".agents/orchestration.md"));
+  if (primary === "dangling") deferNow("repository policy cannot be read");
   if (primary === "unreadable") throw new UnreadableRepositoryPolicy();
-  if (policyFile(join(root, "AGENTS.md")) !== "unreadable") return;
+  const fallback = policyFile(join(root, "AGENTS.md"));
+  if (fallback === "dangling") deferNow("repository policy cannot be read");
+  if (fallback !== "unreadable") return;
   // With a primary policy, Python only consults AGENTS.md for a duplicate-policy warning.
   if (primary === "readable") deferNow("repository policy cannot be read");
   throw new UnreadableRepositoryPolicy();

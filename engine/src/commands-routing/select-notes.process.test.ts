@@ -89,6 +89,38 @@ const skipped = Array.from({ length: 11 }, (_, i) => "pool" + String(i) + ":unkn
 
 await compare(
   [
+    row(
+      "manual reset alias",
+      grant,
+      item,
+      "route:gpt-6-2-sol," + opus,
+      skip(
+        "risk: [high]",
+        plain + "    aliases: [route]\n    manual_reset: true\n    policy: avoid\n",
+      ),
+    ),
+    row(
+      "high risk reviewer preview",
+      grant,
+      [...item, ...high],
+      "claude:claude-opus-5-5," + sol,
+      skip("risk: [low]", exhausted.replace("id: claude", "id: claude\n    efforts: [high]")),
+    ),
+    row(
+      "reset before exclusion",
+      grant,
+      item,
+      both,
+      skip("risk: [high]", plain + "    manual_reset: true\n    policy: avoid\n"),
+    ),
+    row(
+      "stale after grants",
+      "stale follow-up",
+      item,
+      both,
+      skip("risk: [high]") +
+        "followups:\n  - {kind: resume, ref: older, needs: T2, recorded_at: 2001-01-01T00:00:00Z}\n",
+    ),
     ...["2026-01-01T01:00:00Z", "2025-12-01T00:00:00Z"].map((recorded) =>
       row(
         `numeric follow-up need recorded at ${recorded}`,
@@ -270,14 +302,6 @@ await compare(
       "claude:claude-sonnet-5-5,codex:gpt-oss-120b",
     ),
     row("same model", "[note] same-family review (same-model", [...review, "--full"], opus),
-    row(
-      "stale after grants",
-      "stale follow-up",
-      item,
-      both,
-      skip("risk: [high]") +
-        "followups:\n  - {kind: resume, ref: older, needs: T2, recorded_at: 2001-01-01T00:00:00Z}\n",
-    ),
     {
       ...row(
         "measured cost",
@@ -388,20 +412,6 @@ await compare(
       prefer("emergency", '{target: "codex:*", until: reset}'),
     ),
     row(
-      "reset before exclusion",
-      grant,
-      item,
-      both,
-      skip("risk: [high]", plain + "    manual_reset: true\n    policy: avoid\n"),
-    ),
-    row(
-      "high risk reviewer preview",
-      grant,
-      [...item, ...high],
-      "claude:claude-opus-5-5," + sol,
-      skip("risk: [low]", exhausted.replace("id: claude", "id: claude\n    efforts: [high]")),
-    ),
-    row(
       "unmet preference scan",
       grant,
       [...item, "--prefer-family", "missing"],
@@ -433,16 +443,6 @@ await compare(
         "    window: 7d",
         "    used_percent: 90",
         "    resets_at: 2099-01-01T00:00:00Z",
-      ),
-    ),
-    row(
-      "manual reset alias",
-      grant,
-      item,
-      "route:gpt-6-2-sol," + opus,
-      skip(
-        "risk: [high]",
-        plain + "    aliases: [route]\n    manual_reset: true\n    policy: avoid\n",
       ),
     ),
     row("wait", "action: hold until the earliest reset", item, sol, exhausted),

@@ -15,6 +15,7 @@ const ROW_IDS = pythonRegex(String.raw`^[0-9]{1,12}(?:,[0-9]{1,12})*\Z`);
 
 export type Ask = {
   repo: string;
+  rawRepo: string;
   file: string;
   claim: string | undefined;
   rows: string | undefined;
@@ -122,7 +123,7 @@ function sameRows(rows: readonly number[], prior: unknown): boolean {
 
 function retry(ask: Ask, suggested: string): string {
   const closed = ask.closed.flatMap((issue) => ["--closed-issue", issue]);
-  const command = ["orch.py", "retro-check", "--repo", ask.repo, "--file", ask.file];
+  const command = ["orch.py", "retro-check", "--repo", ask.rawRepo, "--file", ask.file];
   command.push("--claim", ask.claim ?? "", "--rows", ask.rows ?? "", "--severity", suggested);
   return [...command, ...closed, ...ask.kept].map(shellQuote).join(" ");
 }

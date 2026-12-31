@@ -55,8 +55,12 @@ export function rowOf(
   const kept = prior?.get("surface");
   const selection: [string, string][] = [];
   for (const name of CORE) {
-    const value = text(flags, `--${name}`) || carried(prior, name);
-    if (value !== "") selection.push([name, value]);
+    const flag = `--${name}`;
+    if (flags.has(flag)) selection.push([name, text(flags, flag)]);
+    else {
+      const value = carried(prior, name);
+      if (value !== "") selection.push([name, value]);
+    }
   }
   const row: Record<string, unknown> = {
     ts,

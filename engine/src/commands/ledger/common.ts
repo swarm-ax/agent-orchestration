@@ -15,11 +15,10 @@ import {
   hostLine,
   ledgerPath,
   prepareHostId,
-  requireSafeWriteLock,
   rolledUp,
 } from "./store.ts";
 
-export { requireSafeWriteLock };
+export { appendPreflight, requireSafeWriteLock } from "./store.ts";
 export { safeAttemptTarget } from "./log-handback-select.ts";
 
 export type LedgerMutationEnv = LedgerEnv & {
@@ -83,11 +82,12 @@ export function ledgerAt(assets: LogAssets, ledger: string): Target {
 }
 
 /** A failure after the first byte may have left the row, so it is reported, never deferred. */
-function loudly<T>(target: Target, write: () => T): T {
+function loudly<T>(target: Target, write: () => T, onFailure?: () => never): T {
   try {
     return write();
   } catch (error) {
     if (!(error instanceof AppendFailed)) throw error;
+    if (onFailure !== undefined) return onFailure();
     const action = `action: inspect ${target.ledger} before any rerun`;
     return finish(handled(1, [], `error: ${error.message}\n${action}\n`));
   }
@@ -110,19 +110,30 @@ export function writeOnce(
   makeLine: (host: string) => string,
   env: LedgerMutationEnv,
   logged: () => boolean,
+  onFailure?: () => never,
 ): boolean {
   // A defer leaves the tree as it was, so the ledger is judged before the lock file can be made.
   // Python creates a missing host id before it looks for the duplicate.
   const seen = logged();
   if (seen && prepareHostId(env.env).value === undefined) deferNow("host id needs Python");
-  return loudly(target, () => {
-    // The row is built before the lock, as `writeWithHost` builds it: a defer on it makes no lock
-    // file. It is built under the lock only if the row found above is gone by then.
-    const line = seen ? undefined : hostLine(env.env, makeLine);
-    const decide = (): string | (() => string) | undefined =>
-      logged() ? undefined : (line ?? hostLine(env.env, makeLine));
-    return appendLocked(target.real, env.durable !== false, decide, target.check, target.rotateAt);
-  });
+  return loudly(
+    target,
+    () => {
+      // The row is built before the lock, as `writeWithHost` builds it: a defer on it makes no lock
+      // file. It is built under the lock only if the row found above is gone by then.
+      const line = seen ? undefined : hostLine(env.env, makeLine);
+      const decide = (): string | (() => string) | undefined =>
+        logged() ? undefined : (line ?? hostLine(env.env, makeLine));
+      return appendLocked(
+        target.real,
+        env.durable !== false,
+        decide,
+        target.check,
+        target.rotateAt,
+      );
+    },
+    onFailure,
+  );
 }
 
 export function sealParts(env: LedgerMutationEnv): { key: string; version: string } {

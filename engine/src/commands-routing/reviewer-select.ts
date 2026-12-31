@@ -127,7 +127,7 @@ function capHoldResult(
 ): RoutingResult {
   // The hold's commands repeat --ledger.
   if (env.ledgerPath !== undefined) deferNow("--ledger hold needs Python");
-  if (prepared.call.range && !host.journal.verify())
+  if ((prepared.call.range || host.queryOnly === true) && !host.journal.verify())
     deferNow("review inputs changed during select");
   if (!host.journal.directoryUnchanged(host.plansDir)) deferNow("plan changed");
   if (prepared.call.runId !== undefined && prepared.call.runId !== "") lockCapHold(host, env);

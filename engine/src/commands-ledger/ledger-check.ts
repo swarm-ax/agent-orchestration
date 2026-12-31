@@ -80,6 +80,7 @@ function auditedFolder(
     needsLock,
     options: {
       repoKey: (name) => history.repoKey(name),
+      snapshotRepo: (name) => history.snapshotRepo(name),
       ttlHours,
       plansDir,
       ...(repo === undefined ? {} : { repo }),

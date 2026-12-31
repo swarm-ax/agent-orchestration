@@ -1,0 +1,63 @@
+import { join } from "node:path";
+
+import { shellQuote } from "../commands-dispatch/pycompat.ts";
+import type { ReadJournal } from "../commands/review/entry-e1.ts";
+import { loadPolicy } from "../core/policy.ts";
+import { action, deferNow, finish, handled, isFinished } from "./types.ts";
+
+export function checkSelectPolicies(
+  journal: ReadJournal,
+  roots: readonly string[],
+  plainRoot: string | undefined,
+  mode: "rank" | "item" | "strict",
+  validateHold: () => void,
+): boolean {
+  let relaxed = false;
+  let board = false;
+  try {
+    for (const root of new Set(roots)) {
+      let primary = false;
+      const read = (file: string) => {
+        const path = join(root, file);
+        const entry = journal.readFile(path);
+        if (entry.kind === "absent") return undefined;
+        if (entry.kind === "dangling" && mode === "rank" && !primary) {
+          validateHold();
+          finish(
+            handled(1, [
+              action(
+                `hold; run orch.py policy --check --repo-dir ${shellQuote(root)} and repair the policy`,
+              ),
+            ]),
+          );
+        }
+        if (entry.kind !== "file" || (mode === "strict" && root === plainRoot && entry.symlink))
+          return deferNow("invalid policy");
+        if (mode === "item" && entry.symlink) relaxed = true;
+        return entry.bytes;
+      };
+      for (const file of [".agents/orchestration.md", "AGENTS.md"]) {
+        const bytes = read(file);
+        if (bytes !== undefined) {
+          try {
+            new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+          } catch {
+            if (mode === "strict") deferNow("invalid policy");
+            relaxed = true;
+          }
+        }
+        if (file === ".agents/orchestration.md") primary = bytes !== undefined;
+      }
+      if (root === plainRoot) {
+        const policy = loadPolicy(root, read);
+        if (policy.errors.length) deferNow("invalid policy");
+        board = policy.fields.has("Board");
+      }
+    }
+  } catch (error) {
+    if (isFinished(error)) throw error;
+    return deferNow("repository policy cannot be read");
+  }
+  if (board) deferNow("repository policy overrides Board options");
+  return relaxed;
+}

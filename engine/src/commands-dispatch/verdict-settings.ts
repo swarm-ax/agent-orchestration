@@ -8,7 +8,13 @@ import { resolver } from "../reviewer-selection/resolve.ts";
 import { modelSnapshotBase } from "../reviewer-selection/text.ts";
 import { skillFile } from "../skill-dir.ts";
 import { isAscii, isPrintable, pyStrip } from "./pycompat.ts";
-import { deferNow, flagValue, type readArgs } from "./result.ts";
+import {
+  deferNow,
+  flagValue,
+  type readArgs,
+  requirePlainAvoid,
+  verificationOff,
+} from "./result.ts";
 
 const RUNG = pythonRegex(
   String.raw`^([A-Za-z0-9._-]+):([^@\s]+)@(none|low|medium|high|xhigh|max|ultra)\Z`,
@@ -60,6 +66,8 @@ export type VerifiedSettings = {
   requested: { provider: string; model: string; effort: string };
   reported: Record<DispatchField, string | null>;
   missing: DispatchField[];
+  /** Verification is off: nothing was compared, so nothing is recorded as verified. */
+  off?: boolean;
 };
 
 function optionalValue(raw: string | undefined): string | null {
@@ -142,14 +150,23 @@ export function canonicalPool(
 
 /** The assets ask Python to check, and name their avoided models as it reads them. */
 export function requirePlainChecks(assets: YamlMap): void {
-  if ((preference(assets, "dispatch.verify") ?? "check") !== "check")
-    deferNow("dispatch verification is not check");
-  const models = assets.get("preferences");
-  const namespace = models instanceof Map ? models.get("models") : undefined;
-  if (namespace !== undefined && !(namespace instanceof Map)) deferNow("model preferences");
-  const listed: unknown = preference(assets, "models.avoid") ?? [];
-  if (!Array.isArray(listed) || listed.some((name) => typeof name !== "string" || name === ""))
-    deferNow("models.avoid needs Python");
+  if (verificationOff(assets)) deferNow("dispatch verification is not check");
+  requirePlainAvoid(assets);
+}
+
+/** What `bind` writes for an `off` verdict: the rung as the receipt spells it. */
+export function offSettings(rung: unknown, executed: string | undefined): VerifiedSettings {
+  const [, provider = "", model = "", effort = ""] = RUNG.exec(String(rung)) ?? deferNow("rung");
+  return {
+    off: true,
+    provider,
+    model,
+    effort,
+    executed: executed === undefined ? null : optionalValue(executed),
+    requested: { provider, model, effort },
+    reported: { provider: null, model: null, effort: null, service_tier: null },
+    missing: [],
+  };
 }
 
 function validWhen(when: YamlMap, context: Readonly<Record<string, unknown>>): boolean {
