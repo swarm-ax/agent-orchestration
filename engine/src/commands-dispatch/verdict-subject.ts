@@ -1,6 +1,6 @@
 import { aliasRepo, type Aliases, repoAliases, repoKey } from "../commands/landing/identity.ts";
 import { safeRef } from "../commands/ledger/attempt.ts";
-import { git, repoOf } from "../commands/ledger/log-repo.ts";
+import { checkoutPolicy, git, repoOf, toplevel } from "../commands/ledger/log-repo.ts";
 import { preference, type YamlMap } from "../core/entry.ts";
 import {
   ambiguousPath,
@@ -97,6 +97,13 @@ export function ownPolicy(
   const where = { cwd: env.repoRoot, env: env.env ?? deferNow("no environment") };
   const aliases = repoAliases(assets);
   return repoOf("", where, aliases) === repo;
+}
+
+/** Whether the call runs at the top of a checkout whose policy declares this `Repo-name`, the only
+ * name Python lists as a verified project. */
+export function declaresRepo(repo: string, { cwd, env }: DispatchEnv): boolean {
+  const where = { cwd, env: env ?? deferNow("no environment") };
+  return toplevel(where) === cwd && checkoutPolicy(where).fields.get("Repo-name") === repo;
 }
 
 /** The labels that spell the number, leading zeros and all. */

@@ -30,6 +30,7 @@ export function formatBacklogNote(
       ledger: where.ledger,
       now: where.now,
       rows: source,
+      saves: [],
     },
     () => deferNow("an unreadable plan"),
   );

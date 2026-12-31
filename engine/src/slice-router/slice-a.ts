@@ -7,7 +7,12 @@
  */
 import { runDispatchCheck, runLaunch, type DispatchResult } from "../commands-dispatch/entry.ts";
 import type { DispatchEnv } from "../commands-dispatch/result.ts";
-import { runDefer, runEscalate, runSelect, type RoutingResult } from "../commands-routing/entry.ts";
+import {
+  runDefer,
+  runEscalate,
+  runSelectCommand,
+  type RoutingResult,
+} from "../commands-routing/entry.ts";
 import {
   runClassify,
   runPolicy,
@@ -61,7 +66,7 @@ const HANDLERS: Record<SliceACommand, Handler> = {
   surface: (argv, env, vars) => runSurface(argv, selectionEnv(env, vars)),
   policy: (argv, env, vars, harness) => runPolicy(argv, selectionEnv(env, vars), harness),
   severity: (argv, env, vars) => runSeverity(argv, selectionEnv(env, vars)),
-  select: runSelect,
+  select: runSelectCommand,
   defer: runDefer,
   escalate: runEscalate,
   "dispatch-check": (argv, env, vars) => runDispatchCheck(argv, dispatchEnv(env, vars)),

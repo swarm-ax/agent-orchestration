@@ -1,15 +1,15 @@
 // `board_ranking` for `board_cmd`: recurring and quiet lines and the filing proposal.
 import { dirname, join, resolve } from "node:path";
 
-import { assetsText, optional } from "../../backlog/host-files.ts";
+import { assetsText, optional, type Saves } from "../../backlog/host-files.ts";
 import { openPlans } from "../../host/plans.ts";
 import type { AssetsView } from "../../host/types.ts";
 import { parseInstant } from "../../supervision/text.ts";
-import { deferNow } from "../selection/types.ts";
+import { deferNow, type SelectionResult } from "../selection/types.ts";
 import { boardRanking } from "./board-ranking.ts";
 import type { Rank } from "./board-view.ts";
 import { checkPriorityPolicy, quietRows, rankingRows } from "./extras-ledger.ts";
-import { forgeCachePath, planStamps, stampOf, type BoardEnv } from "./sandbox.ts";
+import { forgeCachePath, planStamps, stampOf, type BoardEnv, type BoardRun } from "./sandbox.ts";
 
 type Ask = {
   pdir: string;
@@ -22,7 +22,20 @@ type Ask = {
   repo?: string | undefined;
   reconciling?: boolean;
   retry?: NonNullable<Parameters<typeof boardRanking>[0]["flags"]>["retry"];
+  /** Takes the ledger read's cache writes, for the board to run once it has answered. */
+  saves: Saves;
 };
+
+/** Runs a board and saves the ledger caches it read only when it answered: a defer writes nothing. */
+export function savingBacklog(
+  env: BoardEnv,
+  run: (env: BoardRun) => SelectionResult,
+): SelectionResult {
+  const saves: Saves = [];
+  const result = run({ ...env, saves });
+  if (result.kind === "handled") for (const save of saves) save();
+  return result;
+}
 
 /** Call before the board reads its plans: the ranking reads them again. */
 export function boardBacklog(env: BoardEnv, assets: AssetsView | undefined, ask: Ask): Rank {
@@ -38,7 +51,8 @@ export function boardBacklog(env: BoardEnv, assets: AssetsView | undefined, ask:
     const assetsPath = resolve(env.cwd, env.assetsPath);
     const vars = env.env ?? process.env;
     const at = parseInstant(now)?.micros ?? deferNow("time needs Python");
-    const rows = ledger ?? rankingRows(join(dirname(assetsPath), "ledger.jsonl"), vars);
+    const rows = ledger ?? rankingRows(join(dirname(assetsPath), "ledger.jsonl"), vars, ask.saves);
+    // A model event appended since the first ledger read is among these rows.
     quietRows(
       rows.map(({ row }) => row),
       at / 1e6,

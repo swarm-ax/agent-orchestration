@@ -43,6 +43,10 @@ export type ReadRequest = {
   stable?: boolean;
   /** Read again, as `_ledger_snapshot` does, however often a rotation beats the archive listing. */
   follow?: boolean;
+  /** Also yields a line with a NUL in its first two bytes, which may be UTF-16 or UTF-32. */
+  alternate?: boolean;
+  /** Fails before the line buffer would grow past this many bytes. */
+  maxLine?: number;
   readArchives?: (listed: readonly string[]) => number | undefined;
   /** Throws the caller's error for a failed read; by default every failure defers. */
   fail?: (kind: ReadFailure, reason: string) => never;
@@ -154,7 +158,7 @@ function keyed(block: Buffer, events: readonly string[]): (from: number, to: num
 }
 
 /** Whether the request may want a line of `block`; `undefined` when it wants every line. */
-function wanted(block: Buffer, { events, refs }: ReadRequest) {
+function wanted(block: Buffer, { events, refs, alternate }: ReadRequest) {
   if (events === undefined && refs === undefined) return undefined;
   const any = (values: readonly string[] | undefined) => {
     if (values === undefined) return () => true;
@@ -177,8 +181,12 @@ function wanted(block: Buffer, { events, refs }: ReadRequest) {
     }
     return count >= BRACKETS;
   };
+  const nul = alternate === true ? finder(block, Buffer.from([0])) : () => false;
   return (from: number, to: number): boolean =>
-    (event(from, to) && ref(from, to)) || escaped(from, to) || deep(from, to);
+    nul(from, Math.min(from + 2, to)) ||
+    (event(from, to) && ref(from, to)) ||
+    escaped(from, to) ||
+    deep(from, to);
 }
 
 /** Python also splits on bare CR, which the LF-based ledger readers defer. */
@@ -194,7 +202,7 @@ export function lineEnd(block: Buffer, from: number, to: number): number {
 }
 
 /** The blocks of whole lines of one open segment, checked for size, bare CR and UTF-8. */
-function* blocks(fd: number, fail: Fail): Generator<Buffer> {
+function* blocks(fd: number, fail: Fail, maxLine = Infinity): Generator<Buffer> {
   let buffer = Buffer.alloc(CHUNK);
   let held = 0;
   // Another writer may append meanwhile, so the bytes read decide, not the size at the start.
@@ -218,7 +226,8 @@ function* blocks(fd: number, fail: Fail): Generator<Buffer> {
     held = end - cut;
     // A row that fills the buffer grows it: Python reads a row of any length.
     if (held === buffer.length) {
-      const grown = Buffer.alloc(2 * held);
+      if (held >= maxLine) fail("defer", "ledger line exceeds the read bound");
+      const grown = Buffer.alloc(Math.min(2 * held, maxLine));
       buffer.copy(grown);
       buffer = grown;
     }
@@ -234,7 +243,7 @@ export function* linesOf(
 ): Generator<LedgerLine> {
   const fail = request.fail ?? defers;
   let number = 0;
-  for (const block of blocks(fd, fail)) {
+  for (const block of blocks(fd, fail, request.maxLine)) {
     const want = wanted(block, request);
     for (let from = 0; from < block.length;) {
       let to = block.indexOf(0x0a, from);

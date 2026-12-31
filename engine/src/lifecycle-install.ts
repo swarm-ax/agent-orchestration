@@ -11,6 +11,7 @@ import {
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import { record } from "./contracts.ts";
+import { engineFile } from "./engine-paths.ts";
 import { isHooksEnabled } from "./lifecycle-events.ts";
 import {
   defaultCacheDir,
@@ -205,7 +206,7 @@ function resolveTarget(options: HookInstallOptions) {
   const env = options.env ?? process.env;
   const root = resolve(options.root ?? process.cwd());
   const path = resolve(root, options.configPath ?? CONFIG_FILES[options.harness]);
-  const engineDir = resolve(options.engineDir ?? join(import.meta.dirname, ".."));
+  const engineDir = resolve(options.engineDir ?? engineFile(""));
   const cacheDir = resolve(options.cacheDir ?? defaultCacheDir(env));
   const shown = relative(root, path);
   const display = shown.startsWith("..") || isAbsolute(shown) ? path : shown;

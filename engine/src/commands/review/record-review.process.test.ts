@@ -368,7 +368,7 @@ void test("a warm review snapshot reads the archive cache without streaming the 
   const now = Date.now() + 10_000;
   t.mock.method(Date, "now", () => now);
   const batch = loadGovernanceArchives([archive], process.env, { reviewLines: true });
-  assert.equal(persistGovernanceSummaries(batch.pending), 1);
+  assert.equal(persistGovernanceSummaries(batch.pending, process.env), 1);
   const inode = fs.statSync(archive).ino;
   const original = fs.readSync;
   let bytes = 0;

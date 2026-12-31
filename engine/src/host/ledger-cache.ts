@@ -149,7 +149,7 @@ export function summaryVersion(spec: LedgerSummarySpec): string {
   );
 }
 
-export function ledgerCacheDir(env: Env = process.env): string | undefined {
+export function ledgerCacheDir(env: Env): string | undefined {
   for (const [raw, sfx] of [
     [env.XDG_CACHE_HOME ?? "", ""],
     [env.HOME ?? "", ".cache"],
@@ -169,20 +169,13 @@ function canonicalArchivePath(archivePath: string): string {
   }
 }
 
-export function cachePathForArchive(
-  archivePath: string,
-  env: Env = process.env,
-): string | undefined {
+export function cachePathForArchive(archivePath: string, env: Env): string | undefined {
   const dir = ledgerCacheDir(env);
   if (dir === undefined) return undefined;
   return join(dir, `${sha256(canonicalArchivePath(archivePath))}.json`);
 }
 
-function reducedCachePath(
-  archivePath: string,
-  version: string,
-  env: Env = process.env,
-): string | undefined {
+function reducedCachePath(archivePath: string, version: string, env: Env): string | undefined {
   const dir = ledgerCacheDir(env);
   if (dir === undefined) return undefined;
   return join(dir, `${sha256(canonicalArchivePath(archivePath))}.${version.slice(0, 16)}.json`);
@@ -246,13 +239,24 @@ function buildArchiveKey(fd: number, before: fs.BigIntStats): ArchiveKey {
   };
 }
 
+/** Ours alone to write, so no other user chose what it says. */
+const privateFile = (info: fs.Stats): boolean =>
+  info.uid === (process.geteuid?.() ?? info.uid) && (info.mode & 0o022) === 0;
+
+/** The one size bound of a cache file: what is not read back is not written. */
+const fitsCache = (bytes: number): boolean => bytes <= MAX_CACHE_BYTES;
+
 function readCacheJson(cacheFile: string): Row | undefined {
   let fd: number | undefined;
   try {
     fd = fs.openSync(cacheFile, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
     const info = fs.fstatSync(fd);
-    if (!info.isFile() || info.size > MAX_CACHE_BYTES) return undefined;
-    const raw: unknown = JSON.parse(fs.readFileSync(fd, "utf8"));
+    if (!info.isFile() || !privateFile(info)) return undefined;
+    if (!fitsCache(info.size)) return undefined;
+    const bytes = fs.readFileSync(fd);
+    // Decoding would turn a damaged byte into U+FFFD: a miss instead, and the archive is read.
+    if (!isUtf8(bytes)) return undefined;
+    const raw: unknown = JSON.parse(bytes.toString("utf8"));
     return isObj(raw) ? raw : undefined;
   } catch {
     return undefined;
@@ -391,7 +395,7 @@ function summarizeFd(fd: number, f: FilterSets): Acc {
 export function loadArchiveSummary(
   archivePath: string,
   spec: LedgerSummarySpec,
-  env: Env = process.env,
+  env: Env,
   options: LoadOptions = {},
 ): LoadedArchive {
   const kept = new Set<unknown>(spec.keptEvents);
@@ -444,7 +448,7 @@ export function loadArchiveSummary(
 export function loadArchiveSummaries(
   archivePaths: readonly string[],
   spec: LedgerSummarySpec,
-  env: Env = process.env,
+  env: Env,
   options: LoadOptions = {},
 ): ArchiveBatch {
   requireStrict(spec);
@@ -475,6 +479,7 @@ export function loadArchiveSummaries(
 }
 
 function writeCacheBytes(dir: string, target: string, data: Buffer): boolean {
+  if (!fitsCache(data.length)) return false;
   const tmp = join(
     dir,
     `.ledger-summary.${process.pid}.${++writeSeq}.${randomBytes(6).toString("hex")}.tmp`,
@@ -515,7 +520,7 @@ function writeOneSummary(dir: string, target: string, summary: ArchiveSummary): 
 export function loadArchiveReduced<T>(
   archivePath: string,
   spec: ReducedArchiveSpec<T>,
-  env: Env = process.env,
+  env: Env,
   options: Pick<LoadOptions, "afterRead" | "nowNs"> = {},
 ): ReducedArchiveResult<T> {
   const version = sha256(JSON.stringify([LEDGER_SUMMARY_FORMAT, spec.id, spec.version]));
@@ -556,7 +561,7 @@ export function loadArchiveReduced<T>(
       statStamp(before) === statStamp(after);
     if (!stable) return { value, hit: false };
     const payload = JSON.stringify({ key, version, data: value }) + "\n";
-    if (Buffer.byteLength(payload, "utf8") > MAX_CACHE_BYTES) return keep({ value, hit: false });
+    if (!fitsCache(Buffer.byteLength(payload, "utf8"))) return keep({ value, hit: false });
     const pending = { archivePath, version, payload, mtimeNs: key.mtimeNs, ctimeNs: key.ctimeNs };
     return keep({ value, hit: false, pending });
   } finally {
@@ -566,7 +571,7 @@ export function loadArchiveReduced<T>(
 
 export function persistReducedWrites(
   pending: readonly PendingReducedWrite[],
-  env: Env = process.env,
+  env: Env,
   options: Pick<LoadOptions, "nowNs"> = {},
 ): number {
   const dir = pending.length === 0 ? undefined : ensureCacheDir(env);
@@ -596,7 +601,7 @@ function ensureCacheDir(env: Env): string | undefined {
 
 export function persistArchiveSummaries(
   pending: readonly PendingArchiveWrite[],
-  env: Env = process.env,
+  env: Env,
   options: Pick<LoadOptions, "nowNs"> = {},
 ): number {
   const nowNs = options.nowNs ?? defaultNowNs;
@@ -723,7 +728,7 @@ const REVIEW_SPEC: ReducedArchiveSpec<GovernanceArchiveSummary> = {
 
 export function loadGovernanceArchive(
   archivePath: string,
-  env: Env = process.env,
+  env: Env,
   options: Pick<LoadOptions, "afterRead" | "nowNs" | "reviewLines"> = {},
 ): LoadedGovernanceArchive {
   const {
@@ -741,7 +746,7 @@ export function loadGovernanceArchive(
 
 export function loadGovernanceArchives(
   archivePaths: readonly string[],
-  env: Env = process.env,
+  env: Env,
   options: LoadOptions = {},
 ): GovernanceArchiveBatch {
   const [entries, pending]: [GovernanceArchiveEntry[], PendingReducedWrite[]] = [[], []];
@@ -783,6 +788,6 @@ export function loadGovernanceArchives(
 
 export const persistGovernanceSummaries = (
   pending: readonly PendingReducedWrite[],
-  env: Env = process.env,
+  env: Env,
   options: Pick<LoadOptions, "nowNs"> = {},
 ): number => persistReducedWrites(pending, env, options);
