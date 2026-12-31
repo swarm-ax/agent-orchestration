@@ -1,13 +1,14 @@
-// `--available @file` of `review-round` and `land-check`, and `--from-report` beside a `swarmready` on
-// PATH, through the CLI with Python disabled, against the Python oracle.
+// `--available @file` of `review-round` and `land-check`, and `--from-report` with and without a
+// `swarmready` on PATH, through the CLI with Python disabled, against the Python oracle.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, cpSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 
 import { makeRepoFixture } from "../landing/node-compositor-fixture.test.ts";
 import { expandAvailable, harnessView } from "./caller-view.ts";
+import { runReviewRoundCommand } from "./review-round-cli.ts";
 import { parseAssets } from "./round-adapters.ts";
 
 const ROOT = resolve(import.meta.dirname, "../../../..");
@@ -84,13 +85,30 @@ void test("--available @file reads or refuses each file as Python does", () => {
   }
 });
 
-void test("--from-report runs beside a swarmready on PATH, whose evidence store is retired", () => {
+void test("--from-report defers unrecorded where the evidence store can act, and runs elsewhere", () => {
   const argv = [...round, ...setting, "--from-report", join(fx.dir, "report.md")];
-  const { python, engine } = both(argv, { PATH: `${bin}:${fx.env.PATH ?? ""}` });
-  // Python still stores the report until its removal; the retired step is the only difference.
-  assert.equal(python.stderr, "evidence: stored\n");
-  assert.deepEqual(engine, { ...python, stderr: "" });
+  // The test runner's PATH holds no swarmready.
+  const { python, engine } = both(argv);
+  assert.deepEqual(engine, python);
   assert.equal(engine.status, 0);
+  const state = join(fx.dir, "deferred");
+  cpSync(join(fx.dir, "state"), state, { recursive: true });
+  const before = readdirSync(state);
+  const env = { ...fx.env, PATH: `${bin}:${fx.env.PATH ?? process.env.PATH}`, AO_NO_DAEMON: "1" };
+  const args = [...argv.slice(1), "--assets", join(state, "assets.yaml")];
+  assert.deepEqual(runReviewRoundCommand(args, { cwd: fx.dir, env, home: fx.env.HOME }), {
+    status: "defer",
+    reason: "the imported report store runs after the write",
+  });
+  assert.deepEqual(readdirSync(state), before);
+});
+
+void test("a file the bounded reader refuses but Python reads defers", () => {
+  writeFileSync(join(fx.dir, "large.txt"), "codex:m\n" + "#".repeat(1024 * 1024));
+  const a = { available: "@ large.txt" };
+  const read = () => expandAvailable(a, "review-round", { cwd: fx.dir, env: {} });
+  assert.throws(read, { message: "--available file needs Python" });
+  assert.equal(a.available, "@ large.txt");
 });
 
 void test("a capabilities file implies t3, and the overlay's pools filter the offers", () => {

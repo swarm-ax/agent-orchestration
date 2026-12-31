@@ -5,6 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { assetsPath } from "../../core/entry.ts";
 import { repoKey } from "../landing/identity.ts";
 import { harnessView } from "./caller-view.ts";
+import { evidenceStore } from "./evidence-store.ts";
 import { nodeRecordPorts, runNodeRecord } from "./node-record-ports.ts";
 import * as ad from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
@@ -189,6 +190,7 @@ export function nodeRoundPorts(
           : { ...rp, cap: { ...rp.cap, lineageStart: ctx.lineageStart } },
       );
     },
+    reportStore: evidenceStore({ path: env.PATH }),
     finish: (input, gate, retries, out) => {
       const gates = io.nodeGatePorts(input.path, last, env, cwd, print);
       const g = (inputs: unknown, manual?: string) => ({

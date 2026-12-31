@@ -55,6 +55,7 @@ const DEFERRED = [
     "accepted-risk=9007199254740991",
   ],
   ["--text-only", "--delta-from", C],
+  report("clean.md"),
 ];
 const roundArgv = fc.record({
   harness: seldom(["--harness", "codex"]),
