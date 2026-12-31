@@ -152,6 +152,13 @@ await compare(
     row("surface", "surface: conversation", ["--surface-rule", "stacked"]),
     quarantine("failure", []),
     quarantine("friction", ["--surface-rule", "stacked"]),
+    row(
+      "reserve pacing",
+      "note: pace unavailable",
+      item,
+      both,
+      assets(pool("claude", "policy: preserve"), pool("codex", "policy: preserve")),
+    ),
     row("family preference", "[note] preferred option unavailable", [
       "--ui",
       "--prefer-family",
@@ -424,13 +431,6 @@ await compare(
       item,
       both,
       plain + "followups:\n  - {kind: resume, ref: earlier, needs: T2}\n",
-    ),
-    row(
-      "reserve pacing",
-      "note: pace unavailable",
-      item,
-      both,
-      assets(pool("claude", "policy: preserve"), pool("codex", "policy: preserve")),
     ),
     row(
       "floor reminder",
