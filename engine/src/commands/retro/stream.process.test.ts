@@ -326,10 +326,43 @@ for (const field of FIELDS)
     }
   });
 
-// Without a retro lock every outcome is Python's: none is read, and no file is created.
+// Dispatch release routes:
+// - Missing lock and no match in a stable ledger: refuse without creating a lock or writing a row.
+// - Missing lock with a match, or a lock appearing during the read: defer without locking or writing.
+// - Empty lock: defer without reading the ledger or opening the lock.
+// - Existing lock: decide from the ledger under that lock (the cases above).
+const missingReservation = {
+  exitCode: 1,
+  stdout: "action: pass the reservation's --dispatch ref and its --claim if it has one\n",
+  stderr: "",
+};
+for (const [name, segments] of [
+  ["absent ledger", {}],
+  ["unrelated active row", { "ledger.jsonl": HELD.replace('"c-1"', '"c-2"') }],
+  ["unrelated archive", { [ARCHIVE]: filler(1) }],
+] satisfies [string, Segments][])
+  void test(`refuses without a retro lock: ${name}`, () => {
+    const mine = sandbox(segments, false);
+    const real = sandbox(segments, false);
+    try {
+      const before = tree(mine.cfg);
+      assert.deepEqual(python(real, RELEASE), missingReservation);
+      assert.deepEqual(
+        tree(real.cfg).filter(([file]) => file !== LOCK),
+        before,
+      );
+      assert.deepEqual(port(mine, RELEASE), { status: "handled", ...missingReservation });
+      assert.deepEqual(
+        readdirSync(mine.cfg).sort(),
+        before.map(([file]) => file),
+      );
+      assert.deepEqual(tree(mine.cfg), before);
+    } finally {
+      for (const box of [mine, real]) rmSync(box.root, { recursive: true, force: true });
+    }
+  });
+
 const unlocked: [string, Segments][] = [
-  ["no ledger", {}],
-  ["no matching reservation", { [ARCHIVE]: filler(1) }],
   ["a live reservation", { [ARCHIVE]: HELD, "ledger.jsonl": "" }],
   ["an already released one", { "ledger.jsonl": HELD.replace('"reserved"', '"released"') }],
   ["an expired one", { "ledger.jsonl": HELD.replace("T13:00", "T11:30") }],
@@ -349,29 +382,26 @@ for (const [name, segments] of unlocked)
     }
   });
 
-// The real order: the release finds no lock, and `orch.py` creates it and reserves before the release
-// would take it.
+// The release finds no lock and finishes reading before `orch.py` creates the lock and reserves.
 void test("defers: a dispatch creates the retro lock while the release runs", (t) => {
   const box = sandbox({ "ledger.jsonl": "" }, false);
   const lock = join(box.cfg, LOCK);
   const lstat = fs.lstatSync;
   let after: [string, string][] | undefined;
+  let checks = 0;
   t.mock.method(fs, "lstatSync", (...args: Parameters<typeof lstat>) => {
-    try {
-      return lstat(...args);
-    } finally {
-      if (after === undefined && args[0] === lock) {
-        const argv = ["--repo", "demo", "--dispatch", "12", "--claim", "c-1", "--now", LIVE];
-        const run = spawnSync("python3", [ORACLE, "retro-check", ...argv], {
-          cwd: box.work,
-          env: box.env,
-          encoding: "utf8",
-          timeout: 60_000,
-        });
-        assert.equal(run.status, 0, run.stdout + run.stderr);
-        after = tree(box.cfg);
-      }
+    if (args[0] === lock && ++checks === 2) {
+      const argv = ["--repo", "demo", "--dispatch", "12", "--claim", "c-1", "--now", LIVE];
+      const run = spawnSync("python3", [ORACLE, "retro-check", ...argv], {
+        cwd: box.work,
+        env: box.env,
+        encoding: "utf8",
+        timeout: 60_000,
+      });
+      assert.equal(run.status, 0, run.stdout + run.stderr);
+      after = tree(box.cfg);
     }
+    return lstat(...args);
   });
   syncBuiltinESMExports();
   t.after(() => {
@@ -382,7 +412,7 @@ void test("defers: a dispatch creates the retro lock while the release runs", (t
   const result = port(box, RELEASE);
   t.mock.restoreAll();
   syncBuiltinESMExports();
-  assert.equal(result.status, "defer");
+  assert.deepEqual(result, { status: "defer", reason: "retro lock appeared during release" });
   assert.deepEqual(tree(box.cfg), after);
   // What the router runs next releases the reservation the dispatch made.
   assert.equal(python(box, RELEASE).stdout, "ok: released dispatch reservation for 12\n");

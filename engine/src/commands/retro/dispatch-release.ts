@@ -84,11 +84,20 @@ export function runReleaseDispatch(argv: readonly string[], env: RetroEnv): Retr
   const ref = dispatchRef(dispatch);
   const claim = flagText(flags, "--claim");
   const signature = flagText(flags, "--signature");
-  // Only an existing retro lock is taken, and everything is read under it: an answer read before a
-  // lock this run creates could miss a dispatch that created it meanwhile, and a defer under a new
-  // lock would leave that file behind. An empty file is one still being created.
-  if ((lstatSync(ledger + ".retro.lock.sqlite", { throwIfNoEntry: false })?.size ?? 0) === 0)
-    deferNow("no retro lock yet");
+  const lockPath = ledger + ".retro.lock.sqlite";
+  const lock = lstatSync(lockPath, { throwIfNoEntry: false });
+  if (lock === undefined) {
+    const { rows } = releaseRows(ledger, repo, true);
+    const { now } = nowFromFlags(flags, at.env);
+    if (findReleaseMatch(rows, ref, claim, signature, now) !== undefined)
+      deferNow("no retro lock yet");
+    // A dispatch may have taken the lock and reserved after we read the ledger.
+    if (lstatSync(lockPath, { throwIfNoEntry: false }) !== undefined)
+      deferNow("retro lock appeared during release");
+    return handled(1, [RELEASE_MISSING]);
+  }
+  // An empty file may belong to a writer that is still creating the lock.
+  if (lock.size === 0) deferNow("no retro lock yet");
   // Deferring from under the lock hands over before any ledger row, and Python takes the same lock.
   return withRetroLock(at.env, ledger, () => {
     const { rows, inexact } = releaseRows(ledger, repo);
