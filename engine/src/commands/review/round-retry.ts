@@ -60,13 +60,13 @@ function sameRepo(claim: string, repo: string, project: string): boolean {
   return names.some((name) => fold(name) === fold(claim));
 }
 
-function remoteChoices(
+export function remoteChoices(
   identity: Row,
   remotes: Set<string>,
   id: string,
   project: string,
   inputClaim: string,
-) {
+): string[] {
   const choices: string[] = [];
   const claim =
     identity.kind === "unknown"

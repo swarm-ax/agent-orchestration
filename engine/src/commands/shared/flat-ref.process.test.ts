@@ -32,10 +32,11 @@ const env = {
   LANG: "C.UTF-8",
 };
 spawnSync("git", ["init", "-q"], { cwd: work, env });
-spawnSync("git", ["remote", "add", "origin", "https://github.com/owner/repo.git"], {
-  cwd: work,
-  env,
-});
+for (const [name, url] of [
+  ["origin", "https://github.com/owner/repo.git"],
+  ["gitlab", "https://gitlab.com/group/repo.git"],
+] as const)
+  spawnSync("git", ["remote", "add", name, url], { cwd: work, env });
 
 const FLAT = "https:-github.com-owner-repo-pull-42";
 const PR = "https://github.com/owner/repo/pull/42";

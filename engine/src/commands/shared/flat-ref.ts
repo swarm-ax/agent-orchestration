@@ -100,7 +100,7 @@ function readOnly(command: string, argv: readonly string[]): boolean {
   return command === "handback" && flags.includes("--query") && !reports;
 }
 
-const echoed = (arg: string): string =>
+export const echoed = (arg: string): string =>
   CONTROL.test(arg) || CREDENTIAL.test(arg) ? "<redacted-argument>" : shellQuote(arg);
 
 /**
