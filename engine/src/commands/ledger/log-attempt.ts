@@ -1,7 +1,7 @@
 // One `log` select or complete: what it takes from the ledger, its rungs and its row.
 import type { CommandResult } from "../shared/result.ts";
 import { sealParts, type LedgerMutationEnv } from "./common.ts";
-import { failureSignal } from "./log-item.ts";
+import { failureSignal, type Row } from "./log-item.ts";
 import { handbackCheck, receiptOf, refuseRun, safeAttemptTarget, tierOf } from "./log-receipt.ts";
 import type { LogCheckout } from "./log-repo.ts";
 import { failureOf, identityOf, rowOf } from "./log-row.ts";
@@ -9,6 +9,10 @@ import { rungsOf } from "./log-rungs.ts";
 import { carried, fullNotes, placeOf, warningsOf } from "./log-select.ts";
 import { text, type Flags } from "./log-text.ts";
 import { surfaceDefault, writeAttempt } from "./log-write.ts";
+
+const roleOf = (flags: Flags, event: string, prior: Row | undefined): string =>
+  text(flags, "--role") ||
+  (event === "complete" && prior === undefined ? "unknown" : "implementer");
 
 const needsSafeTarget = (flags: Flags): boolean => flags.has("--full") || flags.has("--catalog");
 
@@ -24,11 +28,9 @@ export function logAttempt(
   const place = placeOf(flags, env, checked, event, ref, forge);
   const { assets, repo, ts, target, item, attempt } = place;
   if (needsSafeTarget(flags)) safeAttemptTarget(target, checked);
-  const handback = handbackCheck(flags, event, target, checked, repo, item.ref, assets, ts);
-  const prior = attempt.select?.row;
-  const role =
-    text(flags, "--role") ||
-    (event === "complete" && prior === undefined ? "unknown" : "implementer");
+  const handback = handbackCheck(flags, event, checked, place);
+  const prior = handback?.prior ?? attempt.select?.row;
+  const role = roleOf(flags, event, prior);
   const copies = event === "complete" && role === "orchestrator" && !flags.has("--effective");
   const rungFlags =
     handback === undefined ? flags : new Map(flags).set("--effective", handback.effective);
