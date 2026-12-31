@@ -111,12 +111,15 @@ export function parseSelectOptions(
       (!flags.has("--override") && specialImplementer(flags)))
   )
     deferNow("--paths needs Python");
-  if (
-    ledger !== undefined &&
-    ["--base", "--head", "--final-review"].some((name) => flags.has(name))
-  )
-    deferNow("--ledger needs Python");
+  requireUnrepeatedFiles(flags, ledger);
   return { flags, excluded, paths, clock, ledger };
+}
+
+/** Python repeats `--catalog` and `--ledger` in the commands a review range prints. */
+function requireUnrepeatedFiles(flags: Flags, ledger: string | undefined): void {
+  if (!["--base", "--head", "--final-review"].some((name) => flags.has(name))) return;
+  if (ledger !== undefined) deferNow("--ledger needs Python");
+  if (flags.has("--catalog")) deferNow("--catalog with a review range needs Python");
 }
 
 function requireExtendedForm(flags: Flags, paths: readonly string[]): void {

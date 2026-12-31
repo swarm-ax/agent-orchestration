@@ -19,6 +19,7 @@ import {
   type Box,
 } from "../../tooling/parity/select-journal-fixture.ts";
 import { pythonRegex } from "../parity/regex.ts";
+import { skillFile } from "../skill-dir.ts";
 import { writeGuard } from "../slice-router/wrote.ts";
 import { runSelect } from "./entry.ts";
 
@@ -472,6 +473,18 @@ const reservationCases: Example[] = [
 
 for (const spec of [...foreignCases, ...reservationCases])
   await test("select correction " + spec.name, () => fixture((b) => exercise(b, spec)));
+
+// Python repeats `--catalog` in the dispatch-check and recovery commands of a review range.
+for (const spec of [
+  { name: "stored slot", rounds: "complete", snapshot: "current", final: "open" },
+  { name: "replayed reservation", rounds: "fix", snapshot: "prior", final: "open" },
+] satisfies Example[])
+  await test(`--catalog with a ${spec.name} stays with Python`, () =>
+    fixture((b) => {
+      const extra = ["--catalog", skillFile("catalog.yaml")];
+      const reason = "--catalog with a review range needs Python";
+      exercise(b, { ...spec, extra, reason });
+    }));
 
 await test("select correction delegates verified repository transfers before locking", () =>
   fixture((b) => {
