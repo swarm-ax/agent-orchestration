@@ -223,6 +223,81 @@ for (const [target, home] of owned)
       ...(target === "parent" && name !== "excluded" ? { python: "ask coordinator parent:" } : {}),
     });
 
+// Python skips a plan it cannot open, replaces bytes that are not UTF-8 and ignores a plans folder
+// it cannot list. None of them hides the coordinator another plan names.
+const parent = plan("thread-1", "parent");
+const latin = Buffer.from("caf\u00e9 \u0080\n", "latin1");
+const oddPlans: Record<string, Partial<Case> & { files?: Record<string, string> }> = {
+  "an unreadable plan": {
+    home: { "plans/a.md": parent },
+    locked: ["../home/plans/a.md"],
+  },
+  "a plan that is not UTF-8": {
+    home: { "plans/a.md": Buffer.concat([Buffer.from(plan("thread-2", "other")), latin]) },
+  },
+  "a dangling plan": { home: { "plans/z.txt": "" }, links: { "plans/a.md": "gone.md" } },
+  "a plan that links to itself": { home: { "plans/z.txt": "" }, links: { "plans/a.md": "a.md" } },
+  "a linked plan": {
+    home: { "plans/z.txt": plan("thread-2", "x") },
+    links: { "plans/a.md": "z.txt" },
+  },
+  "a folder named like a plan": { home: { "plans/a.md/in.txt": "" } },
+  "a plan with text newer Unicode reads otherwise": {
+    home: {
+      "plans/a.md": plan("thread-2", "other") + "\u{1fae9} \u0378 \u0001\u001c\u0085\ufeff\n",
+    },
+  },
+  "an empty plan": { home: { "plans/a.md": "" } },
+};
+for (const [name, { home, ...rest }] of Object.entries(oddPlans))
+  for (const [other, more, said] of [
+    ["alone", {}, MISS],
+    ["beside the owned plan", { "plans/b.md": parent }, "ask coordinator parent:"],
+  ] as const)
+    for (const [form, args, text, python] of [
+      ["stacked", work("x:nope", "hard/medium", "--surface-rule", "stacked"), plain, said],
+      ["UI", work("x:nope", "hard/medium", "--ui", "--prefer-family", "anthropic"), plain, said],
+    ] as const)
+      ranked.push({
+        name: `${form} stop, ${name} ${other}`,
+        args,
+        assets: text,
+        ...rest,
+        home: { ...home, ...more },
+        ...thread,
+        python: python === MISS ? "action: no tier match: " : python,
+      });
+const stackedMiss = work("x:nope", "hard/medium", "--surface-rule", "stacked");
+const coordinators: Record<string, Partial<Case>> = {
+  "a plans folder that is a file": { home: { plans: "" } },
+  "a dangling plans folder": { links: { plans: "gone" } },
+  "a coordinator outside ASCII": { home: { "plans/a.md": plan("thread-1", "p\u00e4rent") } },
+  "a coordinator that does not print": { home: { "plans/a.md": plan("thread-1", "pa\u200brent") } },
+  "a coordinator with a replaced byte": {
+    home: { "plans/a.md": Buffer.from(plan("thread-1", "p\u00e4rent"), "latin1") },
+  },
+  "a thread outside ASCII": {
+    home: { "plans/a.md": plan("thr\u00e9ad", "parent") },
+    env: { ...thread.env, T3CODE_THREAD_ID: "thr\u00e9ad" },
+  },
+  "a thread with a comma": {
+    home: { "plans/a.md": plan("a,b", "parent") },
+    env: { ...thread.env, T3CODE_THREAD_ID: "a,b" },
+  },
+  "a thread past the length limit": {
+    home: { "plans/a.md": plan("t".repeat(201), "parent") },
+    env: { ...thread.env, T3CODE_THREAD_ID: "t".repeat(201) },
+  },
+};
+for (const [name, more] of Object.entries(coordinators))
+  ranked.push({
+    name: `stacked stop, ${name}`,
+    args: stackedMiss,
+    assets: plain,
+    ...thread,
+    ...more,
+  });
+
 // Python ranks the offers below the tier too, and keeps the lines that ranking takes from the ledger.
 const ago = (hours: number): string =>
   new Date(Date.now() - hours * 3_600_000).toISOString().slice(0, 19) + "+00:00";

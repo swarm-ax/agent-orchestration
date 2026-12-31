@@ -1,16 +1,15 @@
-import { planTexts } from "../commands-dispatch/pause-check.ts";
-import { scanPlanText } from "../commands/plans/plan-file.ts";
 import { isClosed } from "../commands/plans/table.ts";
 import { strip } from "../core/yaml.ts";
 import { detectDiscoveryHarness } from "../host/discovery-harness.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { ownerThreadOf } from "../plan-catalog/pauses.ts";
 import { scanFieldValues } from "../plan-catalog/queries.ts";
+import { readablePlans } from "./readable-plans.ts";
 import type { SelectHost } from "./select-host.ts";
-import { deferNow, type RoutingEnv } from "./types.ts";
+import type { RoutingEnv } from "./types.ts";
 
-const asciiThread = pythonRegex(String.raw`^[!-~]{1,200}\Z`);
-const asciiSpace = pythonRegex(String.raw`[\t-\r ]`);
+// `_thread_id`: up to 200 printable characters with no space, comma or bar.
+const threadId = pythonRegex(String.raw`^[^\p{C}\p{Z},|]{1,200}\Z`, "u");
 const reportsTo = new Set(["reports to"]);
 
 function stripTicks(value: string): string {
@@ -22,12 +21,8 @@ function stripTicks(value: string): string {
 }
 
 function validTarget(raw: string, thread: string): string | undefined {
-  if (raw === "" || raw.length > 200 || raw.includes("\ufffd")) return undefined;
-  if (raw.startsWith("<") && raw.endsWith(">")) return undefined;
-  if (raw === thread || raw.includes(",") || raw.includes("|") || asciiSpace.test(raw))
-    return undefined;
-  if (!asciiThread.test(raw)) deferNow("coordinator target needs Python");
-  return raw;
+  if (!threadId.test(raw) || raw.includes("\ufffd") || raw === thread) return undefined;
+  return raw.startsWith("<") && raw.endsWith(">") ? undefined : raw;
 }
 
 /** Format a coordinator approval prompt matching `orch_coordinator_routing.approval`. */
@@ -44,8 +39,8 @@ export function coordinatorApproval(
 
 /**
  * Port of `orch_coordinator_routing.coordinator` without an explicit `--plan`.
- * Returns the coordinator thread ID when exactly one open, owned plan matches;
- * defers on unreadable, symlinked, malformed, or non-ASCII plan/thread inputs.
+ * Returns the coordinator thread ID when exactly one open, owned plan matches. Python reads each
+ * plan once and nothing depends on it later, so this read is not journaled and never defers.
  */
 export function coordinatorTarget(
   host: SelectHost,
@@ -55,12 +50,9 @@ export function coordinatorTarget(
   const marker =
     harness === "t3" ? "T3CODE_THREAD_ID" : harness === "codex" ? "CODEX_THREAD_ID" : "";
   const thread = strip(env.env[marker] ?? "");
-  if (thread === "") return undefined;
-  if (!asciiThread.test(thread) || thread.includes(",") || thread.includes("|"))
-    deferNow("coordinator thread needs Python");
+  if (!threadId.test(thread)) return undefined;
   const matches: (string | undefined)[] = [];
-  for (const { text } of planTexts(host.queryPlansDir ?? host.plansDir, host.journal)) {
-    const plan = scanPlanText(text);
+  for (const plan of readablePlans(host.queryPlansDir ?? host.plansDir)) {
     if (plan.span === undefined || isClosed(plan)) continue;
     if (ownerThreadOf(plan.plain, plan.span) !== thread) continue;
     const values = scanFieldValues(plan.plain.slice(0, plan.span[1]), reportsTo);
