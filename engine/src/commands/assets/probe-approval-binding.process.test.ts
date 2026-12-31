@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 
-import { splitLines } from "../../core/yaml.ts";
+import { pythonRegex } from "../../parity/regex.ts";
 import { runProbeCommand } from "./probe.ts";
 import { nodeAssetsFileOps } from "./transaction.ts";
 
@@ -68,7 +68,7 @@ function parity(
   assets: string,
   flags: string[],
   files: Record<string, string> = {},
-  verify?: (text: string) => void,
+  verify?: (text: string, stdout: string) => void,
 ) {
   const py = fixture(t, assets, files);
   const ts = fixture(t, assets, files);
@@ -85,7 +85,7 @@ function parity(
       },
     },
   });
-  verify?.(saved(py));
+  verify?.(saved(py), expected.stdout);
   const localize = (text: string) => text.replaceAll(py.cwd, ts.cwd);
   assert.deepEqual(got, {
     ...expected,
@@ -95,19 +95,20 @@ function parity(
   assert.equal(saved(ts), saved(py));
   assert.deepEqual(staged, saved(py) === assets ? [] : [saved(ts)]);
   if (readdirSync(py.cwd).includes("ledger.jsonl")) {
-    const history = ({ cwd }: typeof ts) =>
-      splitLines(readFileSync(join(cwd, "ledger.jsonl"), "utf8")).map((line) => {
-        const row: Record<string, unknown> = JSON.parse(line);
-        Reflect.deleteProperty(row, "idempotency_key");
-        return row;
-      });
-    assert.deepEqual(history(ts), history(py));
+    const history = ({ cwd }: typeof ts) => {
+      const bytes = readFileSync(join(cwd, "ledger.jsonl"), "utf8");
+      const key = pythonRegex('"idempotency_key":"[0-9a-f]{32}"', "g");
+      assert.match(bytes, key);
+      return bytes.replaceAll(key, '"idempotency_key":"normalized"');
+    };
+    assert.equal(history(ts), history(py));
   } else assert.ok(!readdirSync(ts.cwd).includes("ledger.jsonl"));
-  return expected.stdout;
 }
 
 void test("P20 binds manual resets by exact pool and normalized window", (t) => {
-  const assets = HEADER + `  - id: other
+  const assets =
+    HEADER +
+    `  - id: other
     resets_at: 2026-12-25T12:01:00+00:00
   - id: work
     window: 5h
@@ -124,19 +125,23 @@ preferences:
 });
 
 function codex(reset: string, used: number) {
-  return JSON.stringify({
-    timestamp: NOW,
-    payload: {
-      type: "token_count",
-      rate_limits: { primary: { used_percent: used, window_minutes: 300, resets_at: reset } },
-    },
-  }) + "\n";
+  return (
+    JSON.stringify({
+      timestamp: NOW,
+      payload: {
+        type: "token_count",
+        rate_limits: { primary: { used_percent: used, window_minutes: 300, resets_at: reset } },
+      },
+    }) + "\n"
+  );
 }
 
 const rollout = ".codex/sessions/2026/12/25/rollout-binding.jsonl";
 
 void test("P20 stages fresh quota and the grant binding in the same edit", (t) => {
-  const assets = HEADER + `  - id: codex
+  const assets =
+    HEADER +
+    `  - id: codex
     status: ok
     window: 5h
     resets_at: ${SOON}
@@ -146,13 +151,19 @@ preferences:
   approved_fast: [{target: codex, until: "reset:session"}]
 `;
   parity(t, assets, ["--provider", "codex"], { [rollout]: codex(LATER, 21) }, (text) => {
-    assert.ok(text.includes(`"scope": "('codex', None, 18000)", "resets_at": "${LATER}", "used_percent": 21`));
+    assert.ok(
+      text.includes(
+        `"scope": "('codex', None, 18000)", "resets_at": "${LATER}", "used_percent": 21`,
+      ),
+    );
     assert.ok(text.includes(`"target": "codex", "until": "${LATER}"`));
   });
 });
 
 void test("P20 excludes a failed sampler and a pool outside --provider from a binding", (t) => {
-  const assets = HEADER + `  - id: codex
+  const assets =
+    HEADER +
+    `  - id: codex
     used_percent: 75
     resets_at: ${LATER}
   - id: work
@@ -164,8 +175,55 @@ preferences:
   parity(t, assets, ["--provider", "codex"], {}, (text) => assert.equal(text, assets));
 });
 
+void test("P20 keeps a dated fast grant with an expired deadline when fast is configured", (t) => {
+  const expired = "2026-12-24T22:00:00+00:00";
+  const assets =
+    HEADER +
+    `  - id: codex
+preferences:
+  approved_fast: [{target: codex, until: "${expired}"}]
+  approved_emergency: [{target: "codex:*", until: reset}]
+`;
+  const files = {
+    ".codex/config.toml": 'service_tier = "priority"\n',
+    [rollout]: codex(LATER, 21),
+  };
+  parity(t, assets, ["--provider", "codex"], files, (text, stdout) => {
+    assert.ok(text.includes(`approved_fast: [{target: codex, until: "${expired}"}]`));
+    assert.ok(text.includes(`"target": "codex:*", "until": "${LATER}"`));
+    assert.ok(stdout.includes(`approval for codex expired at ${expired}`));
+    assert.ok(!stdout.includes("expired approval: approved_fast codex"));
+  });
+});
+
+const BOUND =
+  HEADER +
+  `  - id: work
+    windows: [{window: five_hour, used_percent: 59, resets_at: "${LATER}"}]
+  - id: other
+    windows: [{window: 5h, used_percent: 0, resets_at: "${LATER}"}]
+preferences:
+  approved_fast:
+    - {target: work, until: next-reset, bound: [{scope: "('work', None, 18000)", used_percent: 80}]}
+`;
+void test("P20 ignores another pool when checking a bound approval", (t) => {
+  parity(t, BOUND, ["--provider", "other"], {}, (text) => assert.equal(text, BOUND));
+});
+
+void test("P20 compares a bound scope by canonical window when its pool is observed", (t) => {
+  parity(t, BOUND, ["--provider", "work"], {}, (text, stdout) => {
+    assert.ok(text.includes("approved_fast: []"));
+    assert.equal(
+      stdout,
+      `advisory: grant work ended at observed reset ${NOW}\naction: no provider was probed; run select to apply them\n`,
+    );
+  });
+});
+
 void test("P20 leaves the file alone where the oracle would bind an unobserved absolute reset", (t) => {
-  const assets = HEADER + `  - id: work
+  const assets =
+    HEADER +
+    `  - id: work
     resets_at: ${LATER}
   - id: selected
 preferences:
@@ -174,8 +232,13 @@ preferences:
   const py = fixture(t, assets);
   const ts = fixture(t, assets);
   const flags = ["--provider", "selected"];
-  assert.equal(oracle(py, flags).stdout, "action: no provider was probed; run select to apply them\n");
-  assert.equal(saved(py), `version: 1
+  assert.equal(
+    oracle(py, flags).stdout,
+    "action: no provider was probed; run select to apply them\n",
+  );
+  assert.equal(
+    saved(py),
+    `version: 1
 updated: ${NOW}
 providers:
   - id: work
@@ -184,8 +247,55 @@ providers:
 preferences:
   approved_fast:
     - {"target": "work", "until": "${LATER}"}
-`);
+`,
+  );
   assert.equal(runProbeCommand(argv(ts.cwd, flags), ts).status, "defer");
   assert.equal(saved(ts), assets);
   assert.deepEqual(readdirSync(ts.cwd), ["assets.yaml"]);
+});
+
+void test("P20 preserves a conflicting writer after an atomic plan is staged", (t) => {
+  const assets =
+    HEADER +
+    `  - id: codex
+    used_percent: 80
+    resets_at: ${SOON}
+preferences:
+  approved_fast: [{target: codex, until: next-reset}]
+`;
+  const f = fixture(t, assets);
+  const competing = assets.replace("used_percent: 80", "used_percent: 75");
+  const args = argv(f.cwd, ["--provider", "codex"]);
+  let samples = 0;
+  let staged = 0;
+  const result = runProbeCommand(args, {
+    ...f,
+    samplers: {
+      codex() {
+        samples += 1;
+        return { ok: true, result: { window: "5h", used_percent: 21, resets_at: LATER } };
+      },
+    },
+    hooks: {
+      afterStage({ targetPath, stagedPath }) {
+        staged += 1;
+        const bytes = readFileSync(stagedPath ?? assert.fail("expected staged file"), "utf8");
+        assert.ok(bytes.includes("used_percent: 21"));
+        assert.ok(bytes.includes(`"scope": "('codex', None, 18000)"`));
+        writeFileSync(targetPath, competing);
+      },
+    },
+  });
+  assert.deepEqual(result, {
+    status: "handled",
+    exitCode: 1,
+    stdout: `action: assets changed during write; rerun orch.py probe ${args.join(" ")}\n`,
+    stderr: "",
+  });
+  assert.equal(samples, 1);
+  assert.equal(staged, 1);
+  assert.equal(saved(f), competing);
+  assert.ok(
+    !readdirSync(f.cwd).some((name) => name.startsWith("ledger") || name.startsWith(".orch-")),
+  );
 });
