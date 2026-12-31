@@ -8,6 +8,7 @@ import { emptyDelta, listed } from "./delta-ranges-evidence.ts";
 import { checkRanges, inheritedFindings } from "./delta-ranges-inherited.ts";
 import {
   DeltaWalk,
+  bounded,
   deltaOf,
   found,
   rangeOf,
@@ -129,7 +130,6 @@ function stale(c: Context, { base, head }: DeltaWalk["target"]): never {
   throw new LandingAdviceError(action, [command], lines);
 }
 type Result = { reviews: Pair[]; inheritedFindings: Row[]; head: string; lines: string[] };
-/** The decision of one walk. Each defer that only a later step would raise comes from here too. */
 function decide(c: Context, matching: readonly Pair[], checkPass: PassCheck): Result {
   const { walk, lines } = c;
   const { target } = walk;
@@ -145,13 +145,11 @@ function decide(c: Context, matching: readonly Pair[], checkPass: PassCheck): Re
   }
   return { reviews, inheritedFindings: inherited, head: target.head, lines };
 }
-/** Whether full-ranges.ts leaves the recovery of an inherited finding across a merge to Python. */
 function recoversMerge(walk: DeltaWalk, row: Row): boolean {
   const { base, head } = walk.target;
   if (row.base === base || row.head === head || !rev.resolutionTarget(row)) return false;
   return walk.commits({ base: String(row.head), head }, "--merges").size > 0;
 }
-/** The most combinations of replay answers that one landing tries. */
 const MAX_GUESSES = 32;
 /** Try every replay answer before the lock, without running a replay. */
 function foresee({ rc, walk, lines }: Context, matching: readonly Pair[], checkPass: PassCheck) {
@@ -167,29 +165,14 @@ function foresee({ rc, walk, lines }: Context, matching: readonly Pair[], checkP
   } while (guesses.next());
   walk.facts.guesses = undefined;
 }
-/** Bound reviews times findings and resolutions before comparing their ranges. */
 const MAX_REVIEWS = 64;
 const MAX_PAIRS = 1_000;
-/** Only cache misses spend the pre-lock Git budget. */
-const MAX_CALLS = 400;
 export function checkSize(rows: readonly Row[], legacy?: RC["pol"]["lp"]["legacyItem"]): boolean {
   if (!rows.some((r) => (!legacy || r.ref !== legacy.ref) && rev.truthy(r.delta_from)))
     return false;
   const marks = rows.reduce((sum, row) => sum + (found(row) ? 1 : 0) + listed(row).length, 0);
   if (rows.length > MAX_REVIEWS || rows.length * marks > MAX_PAIRS) defer("long delta history");
   return true;
-}
-export function bounded(git: rev.Git): rev.Git {
-  let calls = 0;
-  const reads = new Map<string, ReturnType<rev.Git>>();
-  return (args, input) => {
-    const key = JSON.stringify(args);
-    const result =
-      reads.get(key) ?? (++calls > MAX_CALLS ? defer("long delta history") : git(args, input));
-    const graph = args[0] === "merge-base" || args[0] === "rev-parse";
-    if (result.code === 0 && (graph || args[1] === "--parents")) reads.set(key, result);
-    return result;
-  };
 }
 export function landing(
   from: RC,
@@ -199,13 +182,14 @@ export function landing(
   lines: string[],
   probe: boolean,
 ): Result {
-  const probeDelta = checkSize(rows, from.pol.lp.legacyItem) && probe;
-  const rc = { ...from, git: probeDelta ? bounded(from.git) : from.git };
+  let probeDelta = checkSize(rows, from.pol.lp.legacyItem) && probe;
+  const rc = { ...from, git: probeDelta ? bounded(from.git, () => probeDelta) : from.git };
   if (rows.some((r) => typeof (r.run_id ?? "") !== "string")) defer("missing delta run");
   const { o, pre, pol, git, entries } = rc;
   const walk = new DeltaWalk({ o, pre, pol, git, entries }, rows, target);
   const checkPass = checkAuthors({ ...rc }, walk, matching, lines);
   checkRanges(walk, matching);
   if (probeDelta) foresee({ rc, walk, lines }, matching, checkPass);
+  probeDelta = false;
   return decide({ rc, walk, lines }, matching, checkPass);
 }

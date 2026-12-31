@@ -91,7 +91,10 @@ function compare(fx: Fixture, rows: Row[], base: string) {
   try {
     return fx.run(rows, base);
   } catch (err) {
-    if (err instanceof assert.AssertionError && fx.memo.state.replayed) return undefined;
+    if (err instanceof assert.AssertionError && fx.memo.state.replayed) {
+      assert.equal(err.message.includes("long delta history"), false, err.message);
+      return undefined;
+    }
     throw err;
   }
 }

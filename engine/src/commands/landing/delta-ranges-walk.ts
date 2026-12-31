@@ -204,3 +204,19 @@ export class DeltaWalk {
     return [...new Set(required)].sort();
   }
 }
+const MAX_CALLS = 400;
+export function bounded(git: rev.Git, predicting: () => boolean): rev.Git {
+  let calls = 0;
+  const reads = new Map<string, ReturnType<rev.Git>>();
+  return (args, input) => {
+    const key = JSON.stringify(args);
+    const hit = input === undefined ? reads.get(key) : undefined;
+    if (hit || !predicting()) return hit ?? git(args, input);
+    if (++calls > MAX_CALLS) defer("long delta history");
+    const result = git(args, input);
+    const negative = result.code === 1 && ["diff", "merge-base", "config"].includes(args[0] ?? "");
+    const conflict = args[0] === "merge-file" && result.code > 0 && result.code <= 127;
+    if (input === undefined && (result.code === 0 || negative || conflict)) reads.set(key, result);
+    return result;
+  };
+}

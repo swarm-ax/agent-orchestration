@@ -246,3 +246,27 @@ for (const shape of ["alternating", "rolling", "first"]) {
     });
   }
 }
+
+for (const [old, deltas] of [
+  [5, 5],
+  [4, 7],
+  [5, 6],
+] as const) {
+  void test(`rebuilt branch with ${old} prior findings and ${deltas} deltas stays native`, (t) => {
+    const fx = fixture(t, { max_rounds: 40 });
+    const rows = Array.from({ length: old }, (_, i) =>
+      fx.review("prior" + String(i), fx.commit("old" + String(i)), findings),
+    );
+    fx.at(fx.base);
+    const base = fx.commit("upstream");
+    let head = fx.commit("new");
+    rows.push(fx.review("full", head, {}, base));
+    for (let i = 1; i <= deltas; i++) {
+      const delta_from = head;
+      head = fx.commit("new" + String(i));
+      const extra = i % 2 ? findings : { resolves: [String(i - 1)] };
+      rows.push(fx.review(String(i), head, { delta_from, ...extra }, base));
+    }
+    fx.parity(rows, deltas % 2 ? 3 : 0, base);
+  });
+}

@@ -3,12 +3,12 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
 
 import { checkoutGit } from "../../review-pack/hermetic-git.ts";
 import { RangeFacts } from "./delta-ranges-match.ts";
-import { bounded, landing, preserves } from "./delta-ranges.ts";
+import { bounded } from "./delta-ranges-walk.ts";
+import { landing, preserves } from "./delta-ranges.ts";
 import { LandingError } from "./stop.ts";
 
 const GIT_ENV = {
@@ -20,16 +20,16 @@ const GIT_ENV = {
 };
 
 void test("preserves rejects invalid, missing, and symbolic identical SHAs and accepts real commits", () => {
-  const dir = mkdtempSync(join(tmpdir(), "delta-ranges-"));
+  const dir = mkdtempSync(`${tmpdir()}/delta-ranges-`);
   try {
     const run = (...args: string[]) =>
       execFileSync("git", ["-C", dir, ...args], { env: GIT_ENV, encoding: "utf8" }).trim();
     run("init", "-q", "-b", "main");
-    writeFileSync(join(dir, "index.txt"), "base\n");
+    writeFileSync(`${dir}/index.txt`, "base\n");
     run("add", "index.txt");
     run("commit", "-qm", "base");
     const base = run("rev-parse", "HEAD");
-    writeFileSync(join(dir, "index.txt"), "head\n");
+    writeFileSync(`${dir}/index.txt`, "head\n");
     run("commit", "-qam", "head");
     const head = run("rev-parse", "HEAD");
 
@@ -266,20 +266,45 @@ void test("full reviews with resolutions have no delta probe budget", () => {
   assert.ok(calls.git > 400);
 });
 
-void test("only uncached reads count against the 400 Git calls", () => {
+void test("stable Git answers count once and only prediction can exhaust the budget", () => {
   const { rc, calls } = overlapping(1);
-  const git = bounded(rc.git);
-  for (let i = 1; i <= 400; i++) {
+  let predicting = true;
+  let replays = 0;
+  const git = bounded(
+    (args) => {
+      if (args[0] === "merge-tree") replays++;
+      const result = rc.git(args);
+      if (args[0] === "merge-file") return { ...result, code: 3 };
+      return args[0] === "merge-base" || args[0] === "config" ? { ...result, code: 1 } : result;
+    },
+    () => predicting,
+  );
+  const reads = [
+    ["diff-tree", "-r", "a", "b"],
+    ["merge-base", "--is-ancestor", "a", "b"],
+    ["diff", "--quiet", "a", "b"],
+    ["config", "--get", "merge.renormalize"],
+    ["merge-file", "--object-id", "--stdout", "a", "b", "c"],
+  ];
+  for (const args of reads) git(args);
+  for (let i = reads.length + 1; i <= 400; i++) {
     const args = ["rev-parse", "--verify", String(i)];
     git(args);
     git(args);
     assert.equal(calls.git, i);
   }
+  for (const args of reads) git(args);
   assert.throws(
     () => git(["rev-parse", "--verify", "401"]),
     (err: unknown) => String(err).includes("long delta history"),
   );
   assert.equal(calls.git, 400);
+  assert.equal(replays, 0);
+  predicting = false;
+  git(["merge-tree", "a", "b"]);
+  git(["rev-parse", "--verify", "401"]);
+  assert.equal(replays, 1);
+  assert.equal(calls.git, 402);
 });
 
 for (const attempts of [31, 32, 33]) {
