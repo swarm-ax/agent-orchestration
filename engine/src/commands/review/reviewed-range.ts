@@ -1,7 +1,6 @@
 // reviewed_range in orch_review_inputs.py. Leave forge discovery, staged trees, and
 // git operations whose result depends on non-hermetic checkout state to Python.
 import { lstatSync } from "node:fs";
-import { join } from "node:path";
 
 import { pyRepr } from "../../core/entry.ts";
 import { lstrip, strip } from "../../core/yaml.ts";
@@ -156,7 +155,8 @@ function uninitializedGitlinks(git: Git): boolean {
   const index = git(["ls-files", "--stage", "--full-name", "-z"]);
   if (top.code !== 0 || index.code !== 0) return false;
   try {
-    const root = UTF8_PATH.decode(top.stdoutBytes).slice(0, -1);
+    const topPath = UTF8_PATH.decode(top.stdoutBytes).slice(0, -1);
+    const root = topPath === "/" ? "" : topPath;
     const records = UTF8_PATH.decode(index.stdoutBytes).split("\0");
     const links = records.filter((line) => line.startsWith("160000 "));
     return (
@@ -167,7 +167,7 @@ function uninitializedGitlinks(git: Git): boolean {
         return (
           tab >= 0 &&
           !path.split("/").some((part) => part === "" || part === "." || part === "..") &&
-          lstatSync(join(root, path, ".git"), { throwIfNoEntry: false }) === undefined
+          lstatSync(`${root}/${path}/.git`, { throwIfNoEntry: false }) === undefined
         );
       })
     );
