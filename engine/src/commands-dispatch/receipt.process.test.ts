@@ -292,7 +292,11 @@ const cases: Case[] = [
     defers: true,
     home: { "assets.yaml": "preferences:\n  ledger:\n    layout: ordered\n" },
   },
-  { name: "harness overlays", defers: true, home: { "assets.yaml": "harnesses:\n  t3: {}\n" } },
+  {
+    name: "harness overlays without an environment",
+    defers: true,
+    home: { "assets.yaml": "harnesses:\n  t3: {}\n" },
+  },
   {
     name: "duplicate provider IDs",
     defers: true,
@@ -310,7 +314,6 @@ const cases: Case[] = [
   },
   {
     name: "version floor",
-    defers: true,
     work: { "AGENTS.md": "## Orchestration\n\n- Skill-version: 999.0.0\n" },
   },
   { name: "--repo-name", extra: ["--repo-name", "r"], defers: true },

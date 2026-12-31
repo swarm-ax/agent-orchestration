@@ -69,6 +69,14 @@ isolates compiler state and uses a disposable Zig cache by default. Set
 `ZIG_GLOBAL_CACHE_DIR` to share Zig's global cache across builds. Windows is
 unsupported. CI builds, smoke-tests and discards the executables.
 
+Local native builds share a slot pool sized at one slot per ten available CPUs
+(counting CPU affinity and cgroup quotas), rounded down with a minimum of one.
+Set `AO_NATIVE_BUILD_SLOTS` to a positive integer below 10000 to override the
+size. The first slot shares its lock with older checkouts. Extra slots require
+readable Linux host metrics, a one-minute load below the available CPU count,
+and at least 24 GiB of host `MemAvailable` plus 12 GiB for each other extra
+slot held. All slots still apply the existing cgroup memory pressure check.
+
 The Linux native CI job sets `AO_REQUIRE_ENGINE_SANDBOX=1` to fail the isolation
 proof if Bubblewrap cannot run. With the variable unset, the sandbox-specific
 Python tests skip on hosts where the sandbox is unavailable.

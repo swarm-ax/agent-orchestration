@@ -251,6 +251,7 @@ function baseEnv(
     AO_TEST_TMPDIR: rootDir,
     AO_VERIFY_SLOT_DIR: slotDir,
     AO_VERIFY_SLOTS: "1",
+    AO_NATIVE_BUILD_SLOTS: "1",
   };
   return { ...env, ...extra };
 }

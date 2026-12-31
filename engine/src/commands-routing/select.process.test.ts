@@ -62,6 +62,16 @@ const local = [
 ].join("\n");
 
 const ranked: Case[] = [
+  {
+    name: "reserve beside an exhausted pool",
+    args: work("standard", "low"),
+    assets: assets(pool("claude", "policy: preserve"), "  - id: codex\n    status: exhausted"),
+  },
+  {
+    name: "reserve pool is noted as unpaced",
+    args: work("trivial", "low"),
+    assets: assets(pool("claude", "policy: preserve"), pool("codex", "policy: preserve")),
+  },
   { name: "reference outside Git", args: work("standard", "low", "--ref", "PR-1"), assets: plain },
   {
     name: "unreadable repo policy",
@@ -425,11 +435,6 @@ const deferred: Case[] = [
     python: "x/local-b @ low",
   },
   {
-    name: "reserve pool is noted as unpaced",
-    args: work("trivial", "low"),
-    assets: assets(pool("claude", "policy: preserve"), pool("codex", "policy: preserve")),
-  },
-  {
     name: "degraded below the tier",
     args: reviewerOf("claude-opus-5-5", "high", "hard"),
     assets: assets(pool("claude", "efforts: [low]"), pool("codex", "efforts: [low, medium]")),
@@ -448,11 +453,6 @@ const deferred: Case[] = [
     name: "high risk review may wait",
     args: reviewerOf("claude-opus-5-5", "high"),
     assets: assets(pool("claude", "efforts: [low]"), "  - id: codex\n    status: exhausted"),
-  },
-  {
-    name: "reserve beside an exhausted pool",
-    args: work("standard", "low"),
-    assets: assets(pool("claude", "policy: preserve"), "  - id: codex\n    status: exhausted"),
   },
   {
     name: "two routes to one model",

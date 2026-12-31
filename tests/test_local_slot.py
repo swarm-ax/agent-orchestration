@@ -39,7 +39,8 @@ class LocalSlot(unittest.TestCase):
         for name in ("CI", "AO_VERIFY_SLOT", "AO_VERIFY_SLOT_HELD", "AO_NATIVE_BUILD_SLOT_HELD",
                      "AO_REPLAY_SLOT_HELD", "AO_VERIFY_MEM_MAX_RATIO", "AO_VERIFY_MEM_PSI_FULL", "XDG_RUNTIME_DIR"):
             os.environ.pop(name, None)
-        os.environ.update(HOME=str(self.root), AO_VERIFY_SLOT_DIR=str(self.dir), AO_VERIFY_SLOTS="1")
+        os.environ.update(HOME=str(self.root), AO_VERIFY_SLOT_DIR=str(self.dir), AO_VERIFY_SLOTS="1",
+                          AO_NATIVE_BUILD_SLOTS="1")
         self.enterContext(patch.object(local_slot, "_warned", None))
         self.stderr = self.enterContext(contextlib.redirect_stderr(io.StringIO()))
 
@@ -68,6 +69,67 @@ class LocalSlot(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "AO_VERIFY_SLOTS must be a positive"):
                 with local_slot.verify_slot(sleep=no_wait, memory=lambda: (0.79, 14.9)):
                     pass
+
+    def test_native_build_validates_its_own_override(self):
+        for bad in ("0", "-1", "two", "1.5", "10000"):
+            os.environ["AO_NATIVE_BUILD_SLOTS"] = bad
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "AO_NATIVE_BUILD_SLOTS must be a positive"):
+                with local_slot.verify_slot("native-build", sleep=no_wait, memory=lambda: (0, 0)):
+                    pass
+
+    def test_native_build_defaults_to_one_slot_per_ten_cpus(self):
+        del os.environ["AO_NATIVE_BUILD_SLOTS"]
+        self.dir.mkdir()
+        for cpus, count in ((1, 1), (19, 1), (20, 2), (32, 3)):
+            with self.subTest(cpus=cpus), contextlib.ExitStack() as stack:
+                stack.enter_context(patch.object(local_slot.sys, "platform", "linux"))
+                stack.enter_context(patch.object(local_slot, "cgroup_cpus", return_value=cpus))
+                stack.enter_context(patch.object(local_slot, "read_text", side_effect=lambda path: "MemAvailable: 50331648 kB" if path.name == "meminfo" else "0.01"))
+                names = ["native-build", *(f"native-build-{i}" for i in range(1, count))]
+                for name in names[:-1]:
+                    stack.callback(self.lock(name).close)
+                with local_slot.verify_slot("native-build", sleep=no_wait, memory=lambda: (0, 0)):
+                    self.taken(names[-1])
+                stack.callback(self.lock(names[-1]).close)
+                with self.assertRaisesRegex(AssertionError, "slot must be free"):
+                    with local_slot.verify_slot("native-build", sleep=no_wait, memory=lambda: (0, 0)):
+                        pass
+
+    def test_native_build_admits_extra_slots_against_host_memory_and_load(self):
+        os.environ["AO_NATIVE_BUILD_SLOTS"] = "003"
+        for available, load, busy_extra, reason in (
+                (24 * 2**20, "0.01", False, ""),
+                (24 * 2**20 - 1, "0.01", False, "host MemAvailable below 24 GiB"),
+                (36 * 2**20, "32 0 0", False, "host 1-minute load at or above the CPU count"),
+                (36 * 2**20, "", False, "host MemAvailable or 1-minute load unavailable"),
+                (0, "0.01", False, "host MemAvailable or 1-minute load unavailable"),
+                (36 * 2**20 - 1, "0.01", True, "host MemAvailable below 36 GiB for concurrent native builds"),
+                (36 * 2**20, "0.01", True, "")):
+            readings = {
+                Path("/proc/meminfo"): f"MemAvailable: {available} kB" if available else "MemFree: 123 kB",
+                Path("/proc/loadavg"): load,
+            }
+            with self.subTest(available=available, load=load, busy_extra=busy_extra), contextlib.ExitStack() as stack:
+                stack.enter_context(patch.object(local_slot.sys, "platform", "linux"))
+                stack.enter_context(patch.object(local_slot, "cgroup_cpus", return_value=32))
+                stack.enter_context(patch.object(local_slot, "read_text", side_effect=readings.__getitem__))
+                self.dir.mkdir(exist_ok=True)
+                base = self.lock("native-build")
+                stack.callback(base.close)
+                if busy_extra:
+                    stack.callback(self.lock("native-build-3").close)
+                clock = Clock(base, 6)
+                self.stderr.seek(0)
+                self.stderr.truncate()
+                with local_slot.verify_slot("native-build", now=clock.now,
+                                            sleep=clock.sleep if reason else no_wait,
+                                            memory=lambda: (0, 0)) as waited:
+                    self.taken("native-build" if reason else "native-build-1")
+                    self.assertEqual(waited, 6 if reason else 0)
+                    if reason:
+                        self.assertIn(reason, self.stderr.getvalue())
+                    else:
+                        self.assertEqual(self.stderr.getvalue(), "")
 
     def test_held_slot_excludes_others_stays_empty_and_is_private(self):
         with local_slot.verify_slot(sleep=no_wait, memory=lambda: (0.79, 14.9)):

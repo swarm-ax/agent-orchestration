@@ -1,8 +1,12 @@
-import { flags, runCases, type Case } from "./verdict-harness.process.test.ts";
+import { assets, flags, runCases, type Case } from "./verdict-harness.process.test.ts";
 
 // Every string of a T3 observation, with the text Python's `str.strip` and `str.isprintable` treat
-// differently: the engine answers as `orch.py` does, or defers.
+// differently: the engine answers as `orch.py` does, with and without a harness overlay, or defers.
 const TAB = "\t";
+const overlays = {
+  "no overlay": assets,
+  "an empty overlay": `${assets}harnesses:\n  t3: {}\n`,
+};
 const fromFile = flags({
   "--provider": null,
   "--model": null,
@@ -43,6 +47,7 @@ const answered: Record<string, object> = {
   "a provider inside spaces and separators": { ...run, providerInstanceId: " \x1cclaude\n " },
   "an instance ID with a tab": { ...run, providerInstanceId: "", instanceId: `claude${TAB}` },
   "a bare provider with a tab": { ...run, providerInstanceId: null, provider: `claude${TAB}` },
+  "a blank provider": { ...run, providerInstanceId: `${TAB} ` },
   "a model with a tab": { ...run, model: `claude-opus-5-5${TAB}` },
   "a model inside spaces": { ...run, model: " claude-opus-5-5 " },
   "an effort with a tab": { ...run, ...effort(`high${TAB}`) },
@@ -52,10 +57,8 @@ const answered: Record<string, object> = {
   "a service tier with a tab": { ...run, serviceTier: `default${TAB}` },
 };
 
-/** Observations the engine defers: those Python finds different record a gate. */
+/** Observations Python refuses, or finds different: it records a gate, so the engine defers. */
 const deferred: Record<string, object> = {
-  // The engine leaves an empty ID to Python.
-  "a blank provider": { ...run, providerInstanceId: `${TAB} ` },
   "another provider": { ...run, providerInstanceId: "other" },
   "another provider with a tab": { ...run, providerInstanceId: `other${TAB}` },
   "another instance ID with a tab": { ...run, providerInstanceId: "", instanceId: `other${TAB}` },
@@ -73,14 +76,16 @@ type Form = keyof typeof forms;
 const every = Object.keys(forms) as Form[];
 
 const cases = (table: Record<string, object>, defers: boolean, only = every): Case[] =>
-  only.flatMap((form) =>
-    Object.entries(table).map(([name, observed]) => ({
-      name: `${form}: ${name}`,
-      args: forms[form],
-      files: { "observed.json": JSON.stringify(observed) },
-      ...(form === "a receipt" ? {} : { ledger: "" }),
-      ...(defers ? { defers } : {}),
-    })),
+  Object.entries(overlays).flatMap(([under, text]) =>
+    only.flatMap((form) =>
+      Object.entries(table).map(([name, observed]) => ({
+        name: `${form}, ${under}: ${name}`,
+        args: forms[form],
+        files: { "assets.yaml": text, "observed.json": JSON.stringify(observed) },
+        ...(form === "a receipt" ? {} : { ledger: "" }),
+        ...(defers ? { defers } : {}),
+      })),
+    ),
   );
 
 await runCases([

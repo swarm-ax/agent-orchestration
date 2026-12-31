@@ -17,6 +17,7 @@ function implementerDecision(call: DeferCall, host: DeferHost, env: RoutingEnv):
       { available, complexity: call.complexity, risk: call.risk, implementer: "" },
       host,
       detectHarness(env.env) ?? "",
+      "defer",
     );
   const all = decide(call.pairs) ?? deferNow("no offer meets the tier");
   // Python compares the offered spelling against canonical cap keys.
