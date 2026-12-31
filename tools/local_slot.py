@@ -44,10 +44,10 @@ def shared_cpus(online=None, levels=None, init=None):
     online = online or os.cpu_count() or 1
     levels = _cgroup_levels() if levels is None else levels
     init = read_text(Path("/proc/1/status")) if init is None else init
-    # The first process carries a container's CPU set where its cgroup files do not show it.
-    allowed = re.search(r"^Cpus_allowed_list:\s*(\S+)$", init, re.MULTILINE)
-    lists = [read_text(level / "cpuset.cpus.effective").strip() for level in levels]
-    lists.append(allowed[1] if allowed else "")
+    lists = [text for level in levels if (text := read_text(level / "cpuset.cpus.effective").strip())]
+    if not lists:  # Without a cpuset file, the first process carries a container's CPU set.
+        allowed = re.search(r"^Cpus_allowed_list:\s*(\S+)$", init, re.MULTILINE)
+        lists = [allowed[1] if allowed else ""]
     cpus = min(online, *(_listed_cpus(text, online) for text in lists))
     for level in levels:
         quota = read_text(level / "cpu.max").split()
@@ -132,19 +132,22 @@ def _try_extra_native_slot(directory, count, room):
         if candidate is None:
             return None, None
         # Hold the candidate before listing siblings so simultaneous starts see each other.
-        busy = 0
+        busy = first = 0
         for name in os.listdir(directory):
-            if name == own or re.fullmatch(r"native-build-[1-9][0-9]*\.lock\.sqlite", name) is None:
+            if name == own or re.fullmatch(r"native-build(-[1-9][0-9]*)?\.lock\.sqlite", name) is None:
                 continue
             other = try_lock(os.path.join(directory, name), create=False)
-            if other is None:
+            if other is None and name == "native-build.lock.sqlite":
+                first = 1
+            elif other is None:
                 busy += 1
             else:
                 other.close()
         needed = 24 + 12 * busy
         if available < needed * 2**20:
             return None, f"host MemAvailable below {needed} GiB for concurrent native builds"
-        reserved = 12 * (busy + 1)
+        # A first build that has just started has not used its share of the cgroup limit yet.
+        reserved = 12 * (first + busy + 1)
         if room < reserved * 2**30:
             return None, f"less than {reserved} GiB left in the cgroup for concurrent native builds"
         db, candidate = candidate, None

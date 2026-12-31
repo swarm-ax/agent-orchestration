@@ -64,6 +64,7 @@ class LocalSlot(unittest.TestCase):
         self.assertEqual(local_slot.shared_cpus(20, [], "Cpus_allowed_list:\t0-3,8\n"), 5)
         self.assertEqual(local_slot.shared_cpus(20, [level], "Cpus_allowed_list:\t0-19\n"), 20)
         (level / "cpuset.cpus.effective").write_text("4-5\n")
+        self.assertEqual(local_slot.shared_cpus(20, [level], "Cpus_allowed_list:\t0\n"), 2)
         self.assertEqual(local_slot.shared_cpus(20, [level], ""), 2)
         (level / "cpuset.cpus.effective").write_text("0-9,16-25\n")
         (level / "cpu.max").write_text("800000 100000\n")
@@ -109,9 +110,9 @@ class LocalSlot(unittest.TestCase):
                 (0, float("inf"), False, "host MemAvailable unavailable"),
                 (36 * 2**20 - 1, float("inf"), True, "host MemAvailable below 36 GiB for concurrent native builds"),
                 (36 * 2**20, float("inf"), True, ""),
-                (64 * 2**20, 12 * 2**30, False, ""),
-                (64 * 2**20, 12 * 2**30 - 1, False, "less than 12 GiB left in the cgroup"),
-                (64 * 2**20, 24 * 2**30 - 1, True, "less than 24 GiB left in the cgroup")):
+                (64 * 2**20, 24 * 2**30, False, ""),
+                (64 * 2**20, 24 * 2**30 - 1, False, "less than 24 GiB left in the cgroup"),
+                (64 * 2**20, 36 * 2**30 - 1, True, "less than 36 GiB left in the cgroup")):
             reading = f"MemAvailable: {available} kB" if available else "MemFree: 123 kB"
             with self.subTest(available=available, room=room, busy_extra=busy_extra), contextlib.ExitStack() as stack:
                 stack.enter_context(patch.object(local_slot.sys, "platform", "linux"))

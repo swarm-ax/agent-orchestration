@@ -74,7 +74,7 @@ slot (shared with older checkouts) needs only the cgroup memory pressure check
 that every slot applies. Each further build also needs readable Linux host
 metrics, at least 24 GiB of host `MemAvailable` plus 12 GiB for each other extra
 slot held, and, under a cgroup memory limit, 12 GiB of unused limit for itself
-and for each of those holders. Droppable file cache counts as free. Set
+and for each build already running, the first one included. Droppable file cache counts as free. Set
 `AO_NATIVE_BUILD_SLOTS` to a positive integer below 10000 to cap the pool.
 
 Heavy verification commands share a pool of two slots per five CPUs of the host

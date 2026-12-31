@@ -124,9 +124,9 @@ const nativeCases = [
   [0, Infinity, false, unavailable],
   [36 * 2 ** 20 - 1, Infinity, true, "host MemAvailable below 36 GiB for concurrent native builds"],
   [36 * 2 ** 20, Infinity, true, ""],
-  [64 * 2 ** 20, 12 * 2 ** 30, false, ""],
-  [64 * 2 ** 20, 12 * 2 ** 30 - 1, false, "less than 12 GiB left in the cgroup"],
-  [64 * 2 ** 20, 24 * 2 ** 30 - 1, true, "less than 24 GiB left in the cgroup"],
+  [64 * 2 ** 20, 24 * 2 ** 30, false, ""],
+  [64 * 2 ** 20, 24 * 2 ** 30 - 1, false, "less than 24 GiB left in the cgroup"],
+  [64 * 2 ** 20, 36 * 2 ** 30 - 1, true, "less than 36 GiB left in the cgroup"],
 ] as const;
 
 for (const [index, [memory, room, busyExtra, reason]] of nativeCases.entries())
@@ -591,6 +591,7 @@ void test("a shared pool follows cpusets and quotas, not the caller's affinity",
   assert.equal(sharedCpus(20, [], "Cpus_allowed_list:\t0-3,8\n"), 5);
   assert.equal(sharedCpus(20, [level], "Cpus_allowed_list:\t0-19\n"), 20);
   writeFileSync(join(level, "cpuset.cpus.effective"), "4-5\n");
+  assert.equal(sharedCpus(20, [level], "Cpus_allowed_list:\t0\n"), 2);
   assert.equal(sharedCpus(20, [level], ""), 2);
   writeFileSync(join(level, "cpuset.cpus.effective"), "0-9,16-25\n");
   writeFileSync(join(level, "cpu.max"), "800000 100000\n");

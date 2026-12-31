@@ -141,16 +141,19 @@ function tryExtraNativeSlot(
     // Hold the candidate before listing siblings so simultaneous starts see each other.
     const own = `native-build-${index - 1}.lock.sqlite`;
     let busy = 0;
+    let first = 0;
     for (const name of readdirSync(directory)) {
-      if (name === own || !/^native-build-[1-9][0-9]*\.lock\.sqlite$/u.test(name)) continue;
+      if (name === own || !/^native-build(-[1-9][0-9]*)?\.lock\.sqlite$/u.test(name)) continue;
       const other = tryLock(join(directory, name), false);
-      if (other === undefined) busy++;
+      if (other === undefined && name === "native-build.lock.sqlite") first = 1;
+      else if (other === undefined) busy++;
       else other.close();
     }
     const needed = 24 + 12 * busy;
     if (available < needed * 2 ** 20)
       return { block: `host MemAvailable below ${needed} GiB for concurrent native builds` };
-    const reserved = 12 * (busy + 1);
+    // A first build that has just started has not used its share of the cgroup limit yet.
+    const reserved = 12 * (first + busy + 1);
     if (room < reserved * 2 ** 30)
       return { block: `less than ${reserved} GiB left in the cgroup for concurrent native builds` };
     const db = candidate;

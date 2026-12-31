@@ -46,9 +46,9 @@ export function sharedCpus(
   levels = cgroupLevels(),
   init = readText("/proc/1/status"),
 ): number {
-  // The first process carries a container's CPU set where its cgroup files do not show it.
-  const lists = levels.map((level) => readText(join(level, "cpuset.cpus.effective")));
-  lists.push(/^Cpus_allowed_list:\s*(\S+)$/mu.exec(init)?.[1] ?? "");
+  let lists = levels.map((level) => readText(join(level, "cpuset.cpus.effective"))).filter(Boolean);
+  // Without a cpuset file, the first process carries a container's CPU set.
+  if (lists.length === 0) lists = [/^Cpus_allowed_list:\s*(\S+)$/mu.exec(init)?.[1] ?? ""];
   return cgroupCpus(Math.min(online, ...lists.map((list) => listedCpus(list, online))), levels);
 }
 
