@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, readdirSync, rmSync, utimesSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 
@@ -71,8 +79,9 @@ void test("a receipts directory that cannot be created or entered", () => {
   open();
   mkdirSync(store);
   close(store, 0o000);
-  for (const python of [true, false])
-    assert.deepEqual(call(python, keyed(COMMANDS["scope"] ?? [])), REFUSED);
+  for (const name of ["scope", "log"])
+    for (const python of [true, false])
+      assert.deepEqual(call(python, keyed(COMMANDS[name] ?? [])), REFUSED);
 });
 
 void test("a read-only directory answers a stored key until its next sweep", () => {
@@ -89,4 +98,107 @@ void test("a read-only directory answers a stored key until its next sweep", () 
   open();
   assert.equal(receipts().length, 1);
   rmSync(store, { recursive: true });
+});
+
+// Python cleans the store before it looks at the key, so what stops the cleaning stops the call.
+const pr = join(state, "pr.json");
+const queue = keyed([...adapted, "--receipt", pr, "--operation", "queue"]);
+const inside = (name: string, mode: number, text = "") => {
+  writeFileSync(join(store, name), text, { mode: 0o600 });
+  if (mode !== 0o600) close(join(store, name), mode);
+};
+const swept = (seconds: number) => {
+  writeFileSync(join(store, ".sweep"), "");
+  utimesSync(join(store, ".sweep"), seconds, seconds);
+};
+const expired = "ab".repeat(32);
+const settled = JSON.stringify({ fingerprint: "f", result: { status: 0, stdout: "", stderr: "" } });
+const old = (mode: number) => {
+  inside(`${expired}.json`, mode, settled);
+  utimesSync(join(store, `${expired}.json`), 1, 1);
+};
+const now = () => Date.now() / 1000 - 60;
+const STORES: Record<string, { before: () => void; refused: boolean }> = {
+  "a store that cannot be listed": { before: () => close(store, 0o300), refused: true },
+  "a sweep lock that cannot be opened": {
+    before: () => inside(".sweep.lock", 0o400),
+    refused: true,
+  },
+  "a store whose sweep mark cannot be written": {
+    before: () => {
+      inside(".sweep.lock", 0o600);
+      close(store);
+    },
+    refused: true,
+  },
+  "that sweep lock under a sweep long past": {
+    before: () => {
+      swept(1);
+      inside(".sweep.lock", 0o400);
+    },
+    refused: true,
+  },
+  "an expired receipt whose lock cannot be opened": {
+    before: () => {
+      old(0o600);
+      inside(`lock-${expired.slice(0, 3)}`, 0o400);
+    },
+    refused: true,
+  },
+  "an expired receipt that cannot be read": { before: () => old(0o000), refused: true },
+  "an expired receipt, which goes": { before: () => old(0o600), refused: false },
+  "a store that cannot be listed, swept a minute ago": {
+    before: () => {
+      swept(now());
+      close(store, 0o300);
+    },
+    refused: false,
+  },
+  "a sweep lock that cannot be opened, swept a minute ago": {
+    before: () => {
+      swept(now());
+      inside(".sweep.lock", 0o400);
+    },
+    refused: false,
+  },
+};
+for (const [label, { before, refused }] of Object.entries(STORES))
+  void test(`${label}: a queue ${refused ? "asks no forge" : "runs once"} on either engine`, () => {
+    const seen = [true, false].map((python) => {
+      fresh();
+      approve();
+      const ready = call(true, [...adapted, "--write-receipt", pr]);
+      assert.equal(ready.status, 0, ready.stdout + ready.stderr);
+      const prior = operations().length;
+      mkdirSync(store);
+      before();
+      const first = call(python, queue);
+      const ran = operations().slice(prior);
+      open();
+      return { first, ran, tree: tree() };
+    });
+    assert.deepEqual(seen[1], seen[0]);
+    if (refused) assert.deepEqual([seen[1]?.first, seen[1]?.ran], [REFUSED, []]);
+    else assert.deepEqual([seen[1]?.first.status, seen[1]?.ran.at(-1)], [0, "queue"]);
+  });
+
+void test("a reservation past the retention still stops both engines before the forge", () => {
+  for (const python of [true, false]) {
+    fresh();
+    approve();
+    assert.equal(call(python, keyed(COMMANDS["land-check --adapter"] ?? [])).status, 0);
+    const [path, ran] = [join(store, receipts()[0] ?? ""), operations()];
+    const { fingerprint, ledger } = JSON.parse(readFileSync(path, "utf8")) as Record<
+      string,
+      string
+    >;
+    writeFileSync(path, JSON.stringify({ fingerprint, ledger }));
+    for (const engine of [true, false]) {
+      utimesSync(path, 1, 1);
+      const held = call(engine, keyed(COMMANDS["land-check --adapter"] ?? []));
+      assert.equal(held.status, 1);
+      assert.ok(held.stdout.startsWith("action: inspect the interrupted mutation"), held.stdout);
+      assert.deepEqual(operations(), ran);
+    }
+  }
 });

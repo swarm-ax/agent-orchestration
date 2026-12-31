@@ -44,7 +44,7 @@ type Caller = { cwd: string; env: NodeJS.ProcessEnv };
 type Options = {
   durable?: Caller | undefined;
   revalidate?: Revalidate | undefined;
-  /** Asked only for a key with no receipt, before the store writes: `false` leaves it unused. */
+  /** Asked only for a key no receipt answers, before the store writes: `false` leaves it unused. */
   admit?: (() => boolean) | undefined;
 };
 export type IdempotencyBackend = (
@@ -170,6 +170,10 @@ function unreadable(error: unknown): Outcome {
   );
 }
 
+/** Whether `existing` still answers its key: a result expires, a reservation never does. */
+export const answers = (slot: Slot, existing: Receipt, expiry: number): boolean =>
+  existing.result === undefined || slot.written() > expiry;
+
 /** Replays, refuses or runs the mutation once. The caller holds the lock that covers `slot`. */
 export function settle(
   slot: Slot,
@@ -185,7 +189,7 @@ export function settle(
   } catch (error) {
     return unreadable(error);
   }
-  if (existing && (existing.result === undefined || slot.written() > expiry)) {
+  if (existing && answers(slot, existing, expiry)) {
     if (existing.fingerprint !== reservation.fingerprint) return refused(CONFLICT);
     if (durable)
       syncReceipt(slot.path, existing.ledger ?? reservation.ledger, existing.outputs, durable);

@@ -294,7 +294,14 @@ for (const kind of ["board", "alias", "url"]) {
         const before = tree(home);
         const actual = run(false, input);
         const after = tree(home);
-        if (!pythonFirst) delete after[lock().slice(home.length + 1)];
+        // The engine declines an alias before the store. The others it declines while holding the
+        // key, after it cleaned the store as Python does.
+        const left = [lock(), join(root, ".sweep"), join(root, ".sweep.lock")];
+        if (!pythonFirst && kind !== "alias")
+          for (const path of left) {
+            assert.ok(existsSync(path), path);
+            delete after[path.slice(home.length + 1)];
+          }
         const pending = existsSync(receipt()) && !Object.hasOwn(parse(read(receipt())), "result");
         const fallback = run(true, input);
         assert.equal(

@@ -16,6 +16,7 @@ import {
   DEFERRED,
   env,
   FOUR,
+  fresh,
   fx,
   keyed,
   ledger,
@@ -333,6 +334,36 @@ void test("both engines record the same outputs for a round over a range and for
     assert.equal(seen[0]?.status, 0);
     assert.deepEqual(seen[1], seen[0]);
   }
+});
+
+void test("a receipt written over the ledger is an output file on both engines", () => {
+  const seen = [true, false].map((python) => {
+    fresh();
+    approve();
+    const first = call(python, keyed([...adapted, "--write-receipt", ledger]));
+    const { streams, files } = receipt();
+    return { first, streams, files };
+  });
+  assert.deepEqual(seen[0]?.files, [{ path: ledger, transient: true }]);
+  assert.deepEqual(seen[1], seen[0]);
+});
+
+void test("a round that rotates the ledger names the ledger alone on both engines", () => {
+  const seen = [true, false].map((python) => {
+    fresh();
+    writeFileSync(
+      fx.assets,
+      ASSETS.replace("preferences:", "preferences:\n  ledger: {rotate_bytes: 10}"),
+    );
+    add({ ts: "2026-12-01T00:00:00Z", event: "friction", note: "old" });
+    const first = call(python, keyed(recorded));
+    assert.equal(first.status, 0, first.stdout + first.stderr);
+    assert.ok(existsSync(`${ledger}.archive-0000000000000001`));
+    const { streams, files } = receipt();
+    return { first, streams, files: files?.filter(({ path }) => !path.endsWith("-cache.json")) };
+  });
+  assert.deepEqual(seen[0]?.streams, [ledger]);
+  assert.deepEqual(seen[1], seen[0]);
 });
 
 void test("land-check: a held first run completes its receipt with the gate index", () => {

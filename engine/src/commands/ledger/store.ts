@@ -321,7 +321,8 @@ function syncLedgerDir(real: string, durable: boolean): void {
 function rotate(real: string, fd: number, durable: boolean): number {
   const archive = nextArchive(real);
   fsyncSync(fd);
-  markWrite(archive);
+  // The new ledger below names the rotation; Python records no archive.
+  markUnlink(archive);
   renameSync(real, archive);
   syncLedgerDir(real, durable);
   const next = openPlain(real);

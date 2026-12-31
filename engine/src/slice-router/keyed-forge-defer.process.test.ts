@@ -7,6 +7,7 @@ import {
   rmSync,
   symlinkSync,
   unlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -102,9 +103,9 @@ const corrected = () => {
   approve();
   row("identity-correction");
 };
-const saved = () => {
+const saved = (args = preflight) => {
   approve();
-  assert.equal(call(true, preflight).status, 0);
+  assert.equal(call(true, args).status, 0);
   rmSync(join(fx.dir, "calls"));
 };
 
@@ -133,6 +134,16 @@ const FORESEEN: Record<string, Case> = {
     () => {
       saved();
       writeFileSync(join(state, "ledger.jsonl"), "");
+      row("identity-correction");
+    },
+  ],
+  "a ledger row under a key whose stored result expired": [
+    preflight,
+    () => {
+      saved(keyed(preflight));
+      const kept = receipts()[0] ?? "";
+      utimesSync(join(store, kept), 1, 1);
+      rmSync(join(store, `lock-${kept.slice(0, 3)}`));
       row("identity-correction");
     },
   ],

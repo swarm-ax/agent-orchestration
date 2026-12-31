@@ -103,6 +103,11 @@ const CASES: Record<string, Case> = {
     before: approve,
     status: 0,
   },
+  "a preflight whose receipt is named like a ledger rotation": {
+    args: [...adapted, "--write-receipt", `${ledger}.archive-preflight.json`],
+    before: approve,
+    status: 0,
+  },
   "a preflight with a new CI advisory": {
     args: [...adapted, "--write-receipt", pr],
     before: mystery,

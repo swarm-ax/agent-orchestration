@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { holdFlock } from "./commands/landing/forge/flock.ts";
 import { useFlock } from "./commands/landing/forge/node-locks.ts";
 import {
+  answers,
   attempt,
   parseReceipt,
   PythonReceipt,
@@ -89,23 +90,24 @@ function read(path: string): Receipt | undefined {
   }
   return parseReceipt(decoder.decode(bytes));
 }
-const swept = (root: string, now: number): boolean => {
-  const age = now - (fs.statSync(join(root, ".sweep"), { throwIfNoEntry: false })?.mtimeMs ?? 0);
-  return age >= 0 && age < 3600000;
-};
+/** `_sweep`, before the key is looked at: a store it may not clean runs nothing, as in Python. */
 function sweep(root: string, now: number, expiry: number) {
   const stamp = join(root, ".sweep");
-  const recent = () => swept(root, now);
+  const written = () => fs.statSync(stamp, { throwIfNoEntry: false })?.mtimeMs ?? 0;
+  const recent = () => {
+    const age = now - access(written);
+    return age >= 0 && age < 3600000;
+  };
   if (
     recent() ||
     locked(stamp + ".lock", true, () => {
       if (recent()) return false;
-      publish(stamp, "");
+      access(() => publish(stamp, ""));
       return true;
     }) !== true
   )
     return;
-  for (const name of fs.readdirSync(root)) {
+  for (const name of access(() => fs.readdirSync(root))) {
     if (!filename.test(name)) continue;
     const path = join(root, name);
     try {
@@ -114,13 +116,14 @@ function sweep(root: string, now: number, expiry: number) {
           if (read(path)?.result !== undefined && fs.statSync(path).mtimeMs <= expiry)
             fs.unlinkSync(path);
         });
-    } catch {
-      continue;
-    } // An invalid or concurrently removed sibling cannot authorize a retry.
+    } catch (error) {
+      // An invalid or concurrently removed sibling cannot authorize a retry.
+      if (error instanceof UnreadReceipt) throw error;
+    }
   }
 }
 // The caller supplies the canonical scope, validated retention and Python argument fingerprint.
-// Undefined alone permits fallback. Never let a cleanup error turn a commit into a retry.
+// Undefined alone permits fallback. Nothing after the mutation may turn a commit into a retry.
 export const fileFlock: IdempotencyBackend = (
   root,
   key,
@@ -134,9 +137,23 @@ export const fileFlock: IdempotencyBackend = (
   const now = Date.now(),
     expiry = now - days * 86400000;
   const { admit } = options;
-  const outcome = attempt((state) => {
+  const slot = {
+    path,
+    read: () => read(path),
+    written: () => fs.statSync(path).mtimeMs,
+    write: (text: string) => access(() => publish(path, text)),
+  };
+  const stored = (): boolean => {
+    if (!access(() => fs.lstatSync(path, { throwIfNoEntry: false }))) return false;
+    try {
+      const existing = read(path);
+      return existing !== undefined && answers(slot, existing, expiry);
+    } catch {
+      return true; // `settle` names what is wrong with it.
+    }
+  };
+  return attempt((state) => {
     fs.accessSync(flock, fs.constants.X_OK);
-    const stored = () => access(() => fs.lstatSync(path, { throwIfNoEntry: false }));
     if (admit && !stored() && !admit()) return;
     if (!fs.lstatSync(root, { throwIfNoEntry: false })) {
       try {
@@ -149,26 +166,11 @@ export const fileFlock: IdempotencyBackend = (
     if (info.isFile())
       return refused(`set ${BACKEND_ENV}=sqlite and retry: ${root} is a SQLite receipt store`);
     if (!info.isDirectory()) return undefined;
-    // Python sweeps before it looks at the key, so a due sweep needs the directory writable.
-    access(() => swept(root, now) || fs.accessSync(root, fs.constants.W_OK));
-    const slot = {
-      path,
-      read: () => read(path),
-      written: () => fs.statSync(path).mtimeMs,
-      write: (text: string) => access(() => publish(path, text)),
-    };
+    sweep(root, now, expiry);
     return locked(lock(root, name), true, () =>
       settle(slot, expiry, reservation, invoke, options, state),
     );
   });
-  if (outcome && "result" in outcome) {
-    try {
-      sweep(root, now, expiry);
-    } catch {
-      // Cleanup is opportunistic and runs only after releasing the key.
-    }
-  }
-  return outcome;
 };
 
 /**

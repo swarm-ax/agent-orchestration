@@ -525,7 +525,7 @@ for (const phase of ["defer", "throw"]) {
           "inspect the interrupted mutation and its receipt before retrying with a fresh key",
       });
       assert.equal(read(receipt()), bytes.slice(0, bytes.indexOf(', "result":')) + "}");
-      assert.equal(existsSync(join(root, ".sweep")), false);
+      assert.ok(existsSync(join(root, ".sweep")), "the store is cleaned first, as Python does");
       const refused = run(true, input);
       assert.equal(parse(refused).error?.code, -32000);
       assert.equal(run(false, input), refused);

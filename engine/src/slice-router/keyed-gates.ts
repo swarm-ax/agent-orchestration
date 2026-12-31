@@ -47,16 +47,17 @@ function first(work: () => ReturnType<KeyedRun>, ledger: string): ReturnType<Key
     if (status === 2 && stderr.startsWith("usage: ")) return undefined;
     const made = recordedOutputs().map((path): [string, boolean] => [path, false]);
     const wrote = [...writeTargets(), ...made];
-    const own = (path: string) => path === ledger || path.startsWith(ledger + ".archive-");
+    // A ledger write is never transient; an output file of that name is.
+    const own = ([path, transient]: [string, boolean]) => path === ledger && !transient;
     const range = recordedForgeRange();
     return {
       ...(range === undefined
         ? {}
         : { forge_range: toJson(range as Parameters<typeof toJson>[0]) }),
       result: { status, stdout: status === 0 ? answer.stdout : askNewKey(answer.stdout), stderr },
-      streams: wrote.some(([path]) => own(path)) ? [ledger] : [],
+      streams: wrote.some(own) ? [ledger] : [],
       files: wrote
-        .filter(([path]) => !own(path))
+        .filter((write) => !own(write))
         .sort(([a], [b]) => (a < b ? -1 : 1))
         .map(([path, transient]) => ({ path, transient })),
     };
