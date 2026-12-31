@@ -8,6 +8,7 @@ import {
   createdMicros,
   forgeStates,
   instantOf,
+  prepareForgeStates,
 } from "../plans/forge-cache.ts";
 import { readIssueSignatures, writeIssueSignatures } from "../plans/forge-reconcile.ts";
 import { analyze, collectBoardRows } from "../plans/item-sync-refs.ts";
@@ -131,21 +132,23 @@ export const makeBoardReconcile = (
     if (preference && views.some((v) => v.rows.some((row) => row.needs === null && row.ref !== "")))
       rf.deferNow("board reconciliation of an invalid item row needs Python");
     const pre = admitCache(path, new Set([...wanted.keys(), ...sigRepos]));
-    const read: ReconcileRead = {
-      ctx: fctx,
-      path,
-      opts,
-      at: instant,
-      pre,
-      wanted,
-      explicitRaw,
-      explicitForge,
-      flowRecs,
-    };
     if (preference) {
+      const observation = prepareForgeStates(fctx, wanted, opts, instant, pre);
+      const out = summarizeViews(views, byPlan, observation.states, flags, pending);
+      const read: ReconcileRead = {
+        ctx: fctx,
+        path,
+        opts,
+        at: instant,
+        pre,
+        observation,
+        lagIdsByPlan: out.lagIdsByPlan,
+        explicitRaw,
+        explicitForge,
+        flowRecs,
+      };
       const prepared = preparePreference(read, views, preferenceRank, statesOnly);
-      const { states, notes, flowLines, flowActions, proposal, commit, commitStates } = prepared;
-      const out = summarizeViews(views, byPlan, states, flags, pending);
+      const { notes, flowLines, flowActions, proposal, commit, commitStates } = prepared;
       return {
         lagIdsByPlan: out.lagIdsByPlan,
         openDonePlans: out.openDonePlans,
@@ -181,7 +184,15 @@ export const makeBoardReconcile = (
         ? new Set<string>()
         : writeIssueSignatures(fctx, signatures, instant);
     rf.writeFlow(path, flow.entries, instant.micros);
-    const quiet = quietLine(path, views, all, opts, instant.micros, explicitForge);
+    const quiet = quietLine(
+      path,
+      views,
+      all,
+      opts,
+      instant.micros,
+      explicitForge,
+      out.lagIdsByPlan,
+    );
     const claim = cmd(
       flags,
       ["board", "--nudge", "--reconcile", ...(full ? ["--full"] : [])],

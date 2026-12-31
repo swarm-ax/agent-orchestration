@@ -1,7 +1,7 @@
 import { pyDumps } from "../landing/forge/executable.ts";
 import type { PyObject } from "../landing/forge/py-json.ts";
 import { sameItem } from "../landing/forge/py-value.ts";
-import { instantOf, prepareForgeStates } from "../plans/forge-cache.ts";
+import type { instantOf, prepareForgeStates } from "../plans/forge-cache.ts";
 import { updateCache } from "../plans/forge-file.ts";
 import { mergeOpenIssueSignatures, readIssueSignatures } from "../plans/forge-reconcile.ts";
 import { Deferral } from "../shared/result.ts";
@@ -15,7 +15,8 @@ export type ReconcileRead = {
   opts: rf.ForgeOpts;
   at: ReturnType<typeof instantOf>;
   pre: PyObject;
-  wanted: ReadonlyMap<string, ReadonlySet<number>>;
+  observation: ReturnType<typeof prepareForgeStates>;
+  lagIdsByPlan: ReconcileResult["lagIdsByPlan"];
   explicitRaw: string | undefined;
   explicitForge: string | undefined;
   flowRecs: Parameters<typeof rf.planFlow>[2];
@@ -54,16 +55,13 @@ export function preparePreference(
   rank: Rank,
   statesOnly: boolean,
 ): Pick<ReconcileResult, "notes" | "flowActions" | "flowLines" | "proposal"> & {
-  states: ReturnType<typeof prepareForgeStates>["states"];
   commit: () => void;
   commitStates: () => void;
 } {
-  const { ctx, path, opts, at, pre, wanted, explicitRaw, explicitForge, flowRecs } = read;
-  const observation = prepareForgeStates(ctx, wanted, opts, at, pre);
+  const { ctx, path, opts, at, pre, observation, explicitRaw, explicitForge, flowRecs } = read;
   const commitStates = commitPreference(path, observation.lock, observation.merge);
   if (statesOnly)
     return {
-      states: observation.states,
       notes: [],
       flowActions: [],
       flowLines: [],
@@ -85,10 +83,10 @@ export function preparePreference(
     views.map((view) => view.plan),
     at.iso,
     Buffer.from(pyDumps(mergeRefs(pre))),
+    read.lagIdsByPlan,
   );
   const willLock = observation.lock || signatures.seen.length > 0 || flow.entries.size > 0;
   return {
-    states: observation.states,
     notes: [...signatures.incomplete].sort(),
     flowActions: flow.rendered.actions,
     flowLines: [...flow.rendered.lines, ...ranking.lines],
