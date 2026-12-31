@@ -245,14 +245,15 @@ export function fullRanges(
       ([, r]) =>
         r.get("event") === "implementation" && r.get("base") === base && r.get("head") === head,
     );
+  // An unscoped optional review needs no identity receipt. Author runs never set the cutoff.
+  const optional = !rc.pol.lp.required && rc.a.risk !== "high" && !receipt;
+  const last = reviews.findLast(([, r]) => exactClean(r) && !deltas.byAuthor(r));
   const unqualified = (r: Row) =>
-    exactClean(r) &&
-    (rc.pol.lp.required || rc.a.risk === "high" || receipt || r.role !== "reviewer");
-  if (pending.some((x) => rows.slice(Number(x._position)).some(unqualified)))
+    exactClean(r) && (!optional || (r.role !== "reviewer" && deltas.byAuthor(r)));
+  // One-based positions: the earliest finding's suffix includes all later ones.
+  const firstOpen = pending[0];
+  if (firstOpen && rows.slice(Number(firstOpen._position)).some(unqualified))
     defer("review qualification");
-  const last = reviews.findLast(
-    ([, r]) => exactClean(r) && r.role !== "implementer" && !rev.truthy(r._implementer_run),
-  );
   const start = last?.[0] ?? first[0];
   const inheritedFindings = inherited(rc.git, rows, target, start, pending);
   return { reviews, head, inheritedFindings, lines: reports(text, equiv, target, rc) };

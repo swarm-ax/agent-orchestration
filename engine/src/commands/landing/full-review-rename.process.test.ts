@@ -9,7 +9,7 @@ import { landCheckCmd } from "./entry-p9b.ts";
 import { findings, ref, setup } from "./full-range-fixture.process.test.ts";
 import { cleanRow, runPy } from "./node-compositor-fixture.test.ts";
 
-function history(fx: ReturnType<typeof setup>, conflict: boolean) {
+function history(fx: ReturnType<typeof setup>, conflict: boolean, fix = true) {
   const { git, repo, env, ledger } = fx;
   const edit = (file: string, last: string) =>
     writeFileSync(
@@ -43,9 +43,10 @@ function history(fx: ReturnType<typeof setup>, conflict: boolean) {
     git("-c", "core.editor=true", "rebase", "--continue");
   } else git("rebase", "-q", "upstream");
   assert.equal(git("rev-parse", "HEAD^"), base);
-  edit("y", "fixed");
-  const head = commit("fix finding");
-  writeFileSync(ledger, JSON.stringify(cleanRow(ref, base, head, "exact")) + "\n", { flag: "a" });
+  if (fix) edit("y", "fixed");
+  const head = fix ? commit("fix finding") : git("rev-parse", "HEAD");
+  const exact = cleanRow(ref, base, head, "exact");
+  writeFileSync(ledger, JSON.stringify(exact) + "\n", { flag: "a" });
   writeFileSync(
     join(dirname(ledger), "forge"),
     JSON.stringify({
@@ -58,6 +59,7 @@ function history(fx: ReturnType<typeof setup>, conflict: boolean) {
       merge_queue: false,
     }),
   );
+  return { base, rows: [row, exact] };
 }
 
 function effects(ledger: string) {
@@ -100,7 +102,7 @@ for (const policy of ["default", "merge.renames=true"]) {
         head: git("rev-parse", "HEAD"),
       });
       assert.equal(expected.rows, before.rows);
-      await t.test("native approval and receipt match Python", { todo: "#3429 part 2" }, () => {
+      await t.test("native approval and receipt match Python", () => {
         assert.deepEqual(
           { answer, ...actual },
           { answer: { status: "handled", ...py }, ...expected },
@@ -109,3 +111,9 @@ for (const policy of ["default", "merge.renames=true"]) {
     });
   }
 }
+
+void test("an unchanged patch across a rename still carries the prior finding", (t) => {
+  const fx = setup(t);
+  const { rows, base } = history(fx, false, false);
+  fx.parity(rows, 3, base);
+});
