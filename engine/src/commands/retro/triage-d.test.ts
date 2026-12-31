@@ -45,7 +45,7 @@ const filing = (ref: string, severity: string) =>
   row("filing", ref, START - 120 * MINUTE, { severity });
 
 const ask = (host: Host, ref: string, ms: number) =>
-  decide(host, { repo: "example", ref, claim: undefined }, { ts: iso(ms), now: ms });
+  decide(host, { repo: "example", ref, claim: undefined, orch: ["orch.py"] }, { ts: iso(ms), now: ms });
 
 // tests.test_retro_overlay_precision.TestRetroOverlayPrecision.test_many_unclosed_nested_flow_starts_complete
 await test("parseYaml completes 2000 unclosed nested flow starts and a 600-deep list", () => {
