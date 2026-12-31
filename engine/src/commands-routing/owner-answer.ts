@@ -94,13 +94,7 @@ function entries(
 
 const overlaps = (a: Set<string>, b: Set<string>): boolean => [...a].some((key) => b.has(key));
 
-export function requireNoOwnerDecision(
-  host: Host,
-  env: Pick<RoutingEnv, "owner">,
-  ref: string,
-  selected?: Plan,
-): void {
-  if (env.owner) env.owner.note = "";
+function watchedPlans(host: Host, ref: string, selected: Plan | undefined) {
   const watch = watchPlansDir(host.journal, host.plansDir);
   // _board_paths sorts stems, then _decision_rows takes the first name per real file.
   const plans = new Map<string, { path: string; text: string }>();
@@ -129,6 +123,41 @@ export function requireNoOwnerDecision(
       if (overlaps(row.keys, wanted) || overlaps(row.keys, relevant))
         deferNow("owner decision changed");
   });
+  return { plans, relevant };
+}
+
+function explicitAnswer(
+  selected: Plan,
+  ref: string,
+  options: Options,
+  plans: ReturnType<typeof watchedPlans>["plans"],
+  output: RoutingEnv["owner"],
+  verify: () => boolean,
+): void {
+  const row = itemsLayout(selected, true)?.rows.find((item) => item.id === ref);
+  if (!row) deferNow("open plan and stable item ID required");
+  if (!asksOwner(row, options)) return;
+  const own = entries(
+    { path: selected.path, text: selected.base.bytes.toString("utf8") },
+    options,
+    undefined,
+  );
+  const target = own.find((item) => item.id === ref);
+  if (!target || !output) deferNow("open plan and stable item ID required");
+  if (target.keys.size)
+    for (const [real, file] of Array.from(plans))
+      if (real !== selected.path) own.push(...entries(file, options, undefined));
+  return answerOwner(output, target, own, verify);
+}
+
+export function requireNoOwnerDecision(
+  host: Host,
+  env: Pick<RoutingEnv, "owner">,
+  ref: string,
+  selected?: Plan,
+): void {
+  if (env.owner) env.owner.note = "";
+  const { plans, relevant } = watchedPlans(host, ref, selected);
   // No answer or earlier note exists without a Decisions column somewhere,
   // including in closed plans. Thread ownership never filters these rows.
   const files = [...plans.values()].filter(({ text }) =>
@@ -142,22 +171,7 @@ export function requireNoOwnerDecision(
   const options = optionsOf(host);
   const output = env.owner;
   const verify = () => host.journal.verify();
-  if (selected !== undefined) {
-    const row = itemsLayout(selected, true)?.rows.find((item) => item.id === ref);
-    if (!row) deferNow("open plan and stable item ID required");
-    if (!asksOwner(row, options)) return;
-    const own = entries(
-      { path: selected.path, text: selected.base.bytes.toString("utf8") },
-      options,
-      undefined,
-    );
-    const target = own.find((item) => item.id === ref);
-    if (!target || !output) deferNow("open plan and stable item ID required");
-    if (target.keys.size)
-      for (const [real, file] of Array.from(plans))
-        if (real !== selected.path) own.push(...entries(file, options, undefined));
-    return answerOwner(output, target, own, verify);
-  }
+  if (selected !== undefined) return explicitAnswer(selected, ref, options, plans, output, verify);
   let rows: Entry[];
   let wanted: Set<string>;
   try {
