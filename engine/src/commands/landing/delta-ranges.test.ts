@@ -178,7 +178,7 @@ for (const [name, history, expected] of [
   ["A2: overlapping spans below the former bound", overlapping(15), "hold"],
   ["A2: parallel spans below the former bound", parallel(30), "nested delta qualification"],
 ] as const)
-  void test(name, () => {
+  void test(name, { timeout: 120_000 }, () => {
     const { rc, rows, target, replays } = history;
     let outcome = "answer";
     try {

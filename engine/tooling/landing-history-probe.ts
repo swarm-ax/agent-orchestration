@@ -2,6 +2,14 @@
 // PRIVATE.json is an ordered array of histories (arrays of review-round ledger
 // rows, oldest first). Supply a disposable copy and the repository's Git object
 // directory. Only aggregate counts and one-based history positions leave here.
+// This is a normalized range comparison. Set event to review-round, repo to
+// demo and ref to github.com/org/demo#7 to match the disposable checkout.
+// Default missing or null dirty to false and evidence to ["diff-ok"]. Keep
+// non-null base, head, result, finding_classes, delta_from, resolves, run_id,
+// role, ts, model and family. Drop everything else, including cap_decision,
+// implementer, author_family, scope, old_base, old_head and unexecuted, to
+// isolate range matching from historical caps, identity and scope checks.
+// Coverage claims apply only to this projection.
 import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { isDeepStrictEqual as equal } from "node:util";

@@ -2,14 +2,39 @@
 // A defer must leave the ledger and receipt alone, even in the known cases
 // where Git already replayed. Count replay commands independently of the exit.
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, readdirSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { spawnUtf8Exec, type Exec } from "../../core/entry.ts";
 import { runWithoutPython } from "../shared/standalone.ts";
 import { landCheckCmd } from "./entry-p9b.ts";
 import { findings, ref, setup } from "./full-range-fixture.process.test.ts";
-import { cleanRow, makeAdapter } from "./node-compositor-fixture.test.ts";
+import { cleanRow, makeAdapter, runPy } from "./node-compositor-fixture.test.ts";
+
+function recorded(ledger: string, before: string) {
+  const receipt = join(dirname(ledger), "receipt");
+  const contents = readFileSync(ledger, "utf8");
+  assert.ok(contents.startsWith(before), "land-check changed existing ledger rows");
+  const events = contents
+    .slice(before.length)
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => {
+      const {
+        ts: _ts,
+        idempotency_key: _key,
+        ...event
+      } = JSON.parse(line) as Record<string, unknown>;
+      return event;
+    });
+  return {
+    receipt: existsSync(receipt)
+      ? (JSON.parse(readFileSync(receipt, "utf8")) as unknown)
+      : undefined,
+    events,
+  };
+}
 
 function fixture(t: TestContext, max = 100, options: object = {}) {
   const fx = setup(
@@ -41,6 +66,8 @@ function fixture(t: TestContext, max = 100, options: object = {}) {
     );
     const before = rows.map((r) => JSON.stringify(r) + "\n").join("");
     writeFileSync(ledger, before);
+    const dir = dirname(ledger);
+    const files = new Set(readdirSync(dir));
     let calls = 0;
     // Fixed Git graph. Reuse identical queries within each temporary object store,
     // counting all requested replays even when the same tree already exists.
@@ -66,6 +93,18 @@ function fixture(t: TestContext, max = 100, options: object = {}) {
     if (answer.status === "defer") {
       assert.equal(readFileSync(ledger, "utf8"), before);
       assert.equal(existsSync(repo + "/../receipt"), false);
+    } else {
+      const actual = recorded(ledger, before);
+      for (const name of readdirSync(dir)) {
+        if (!files.has(name) && (name === "receipt" || name.startsWith("ledger.jsonl.")))
+          rmSync(join(dir, name), { recursive: true, force: true });
+      }
+      writeFileSync(ledger, before);
+      const py = runPy(args, repo, env);
+      assert.deepEqual(
+        { answer, ...actual },
+        { answer: { status: "handled", ...py }, ...recorded(ledger, before) },
+      );
     }
     assert.deepEqual(
       [answer.status === "handled" ? answer.exitCode : answer.reason, calls],
@@ -219,7 +258,7 @@ for (const [shape, n] of [
   ["alternating", 31],
   ["clean start", 31],
 ] as const)
-  void test(`B2/B9: ${shape} fixes in ${n} rounds`, (t) => {
+  void test(`B2/B9: ${shape} fixes in ${n} rounds`, { timeout: 180_000 }, (t) => {
     const fx = fixture(t);
     let head = fx.head;
     const cleanStart = shape === "clean start";
