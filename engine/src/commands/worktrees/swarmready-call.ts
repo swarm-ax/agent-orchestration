@@ -45,8 +45,6 @@ export type Run = {
   darwin: boolean;
   common: string[];
   retireArgs: string[];
-  /** The ownership query `swarmready` was configured to run. */
-  ownershipArgv: string[];
   /** A registration has a non-UTF-8 name: from git, or from any row before filtering. */
   nonUtf8: boolean;
   /** Each checked-out branch's path, read from git before any call. */

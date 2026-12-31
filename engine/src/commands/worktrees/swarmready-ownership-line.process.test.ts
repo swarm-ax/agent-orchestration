@@ -6,20 +6,19 @@ import { test, type TestContext } from "node:test";
 
 import type { Exec } from "../../core/git-exec.ts";
 import { row, scratch } from "./swarmready-adapter-fixture.process.test.ts";
-import { retireWorktrees } from "./swarmready-adapter.ts";
+import { retireWorktrees, type SwarmreadyRow } from "./swarmready-adapter.ts";
 
 type Seen = { report: Awaited<ReturnType<typeof retireWorktrees>> } & {
   ran: SpawnSyncReturns<string>;
   /** Bytes the run's private directory holds once the ownership command ended. */
   stored: number;
-  repo: string;
 };
 
 /** A retire whose scripted `swarmready` really runs the ownership argv, with `script` as `orch`. */
 async function withOwnership(
   t: TestContext,
   script: string,
-  { ownership = "unknown", dirMode = 0o700 } = {},
+  { ownership = "unknown", dirMode = 0o700, others = [] as SwarmreadyRow[] } = {},
 ): Promise<Seen> {
   const { repo, assetsFile, env, dir } = scratch(t);
   const fake = join(dir, "fake orch");
@@ -35,7 +34,7 @@ async function withOwnership(
     ran = spawnSync(file, rest, { env, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
     fs.chmodSync(own, 0o700);
     for (const name of fs.readdirSync(own)) stored += fs.statSync(join(own, name)).size;
-    const data = [row("/w/a", { reason: "unknown-orchestration-owner", ownership })];
+    const data = [row("/w/a", { reason: "unknown-orchestration-owner", ownership }), ...others];
     const stdout = Buffer.from(JSON.stringify({ data, error: null }));
     return { kind: "exit", status: 0, stdout, stderr: Buffer.alloc(0) };
   };
@@ -50,7 +49,7 @@ async function withOwnership(
     locate: () => Promise.resolve({ ok: true, path: "/bin/swarmready", source: "cache" }),
   });
   assert.ok(ran !== undefined);
-  return { report, ran, stored, repo };
+  return { report, ran, stored };
 }
 
 void test("the line never repeats what the ownership command printed", async (t) => {
@@ -75,15 +74,19 @@ void test("what the ownership command prints on stderr is not stored without a b
   assert.ok(stored < 65_536, String(stored));
 });
 
-void test("unknown ownership everywhere names the command that shows why", async (t) => {
-  const { report, repo } = await withOwnership(t, "exit 1");
-  const line = report.line ?? "";
-  assert.ok(
-    line.startsWith("action: ownership unknown for every checkout, so all are kept; "),
-    line,
+void test("unknown ownership everywhere prints one static line without a path", async (t) => {
+  const { report } = await withOwnership(t, "exit 1");
+  assert.equal(
+    report.line,
+    "action: ownership unknown for every listed checkout; run orch worktrees ownership --repo-dir DIR --json with the same options to see why",
   );
-  assert.ok(line.includes(`/scripts/orch worktrees ownership --repo-dir ${repo} --json`), line);
-  assert.ok(line.includes(" AO_SWARMREADY_BIN=/bin/swarmready "), line);
+  assert.ok(!report.line.includes("/"), report.line);
+});
+
+void test("a row without an ownership state suppresses the line", async (t) => {
+  const others = [row("/w/b", { verdict: "already-retired", reason: "already-retired" })];
+  const { report } = await withOwnership(t, "exit 1", { others });
+  assert.equal(report.line, undefined);
 });
 
 void test("a usable ownership answer adds no line", async (t) => {

@@ -185,7 +185,7 @@ export function configure(
   request: RetireRequest,
   env: NodeJS.ProcessEnv,
   user: Record<string, unknown>,
-): { common: string[]; retireArgs: string[]; ownershipArgv: string[] } {
+): { common: string[]; retireArgs: string[] } {
   const write = (name: string, value: object) => {
     const path = join(dir, name);
     writeStaged(path, JSON.stringify(value) + "\n", 0o600);
@@ -204,15 +204,6 @@ export function configure(
   });
   const sessions =
     request.sessionsFile === undefined ? [] : ["--sessions-file", resolve(request.sessionsFile)];
-  const command = [
-    skillFile("scripts/orch"),
-    "worktrees",
-    "ownership",
-    "--repo-dir",
-    "{repo-dir}",
-    ...sessions,
-    "--json",
-  ];
   const ownership = write("ownership.json", {
     repo: repository(root),
     requiredSources: [
@@ -221,7 +212,15 @@ export function configure(
       ...(sessions.length > 0 || env[sessionsCommandEnv] !== undefined ? ["sessions"] : []),
     ],
     maxAgeMs: 15 * 60_000,
-    command,
+    command: [
+      skillFile("scripts/orch"),
+      "worktrees",
+      "ownership",
+      "--repo-dir",
+      "{repo-dir}",
+      ...sessions,
+      "--json",
+    ],
     timeoutMs: ownershipTimeoutMs(request, env),
   });
   const common = ["--ownership", ownership, "--min-idle-hours", String(policy.minIdleHours)];
@@ -236,6 +235,5 @@ export function configure(
   // Swarmready only supports this opt-in for previews and explicit path retirement.
   if (request.platform === "linux" && request.mode === "manual" && linuxOptIn)
     retireArgs.push("--process-visibility", "same-uid-visible");
-  const ownershipArgv = command.map((arg) => (arg === "{repo-dir}" ? root : arg));
-  return { common, retireArgs, ownershipArgv };
+  return { common, retireArgs };
 }

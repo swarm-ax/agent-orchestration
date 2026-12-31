@@ -1,5 +1,4 @@
 /** What a run's rows mean: which checkouts `--path` may retire and the one line worth showing. */
-import { ASSETS_ENV } from "../../core/assets.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { shellQuote } from "../../supervision/text.ts";
 import type { Answer, Run, SwarmreadyRow } from "./swarmready-call.ts";
@@ -23,22 +22,6 @@ export function candidates(run: Run, rows: SwarmreadyRow[]): string[] {
   });
 }
 
-/** Whether `swarmready` could not use the ownership answer for any checkout. */
-const unowned = (rows: SwarmreadyRow[]): boolean =>
-  rows.some((row) => row.ownership === "unknown") &&
-  rows.every((row) => row.ownership === undefined || row.ownership === "unknown");
-
-/**
- * The same ownership query, for a person to run: its own output says why it was unusable. It
- * names the two variables this run set, which the person's shell may lack.
- */
-function ownershipCheck(run: Run): string {
-  const set = [ASSETS_ENV, "AO_SWARMREADY_BIN"].map(
-    (name) => `${name}=${shellQuote(run.env[name] ?? "")}`,
-  );
-  return oneLine([...set, ...run.ownershipArgv.map(shellQuote)].join(" "));
-}
-
 /** The one line worth showing, most urgent first. */
 export function lineFor(run: Run, policy: WorktreePolicy, answer: Answer): string | undefined {
   const prefix = run.request.mode === "auto" ? "note:" : "action:";
@@ -52,9 +35,9 @@ export function lineFor(run: Run, policy: WorktreePolicy, answer: Answer): strin
       return `action: worktrees kept (${row.reason}): container ${found[1]} has a missing bind-mount source; run docker inspect ${found[1]} (or podman), restore the source or stop that container, then rerun`;
   }
   if (answer.failure !== undefined) return `${prefix} ${oneLine(answer.failure)}`;
-  // The query's own output is never repeated here: it may quote private data.
-  if (unowned(answer.rows))
-    return `${prefix} ownership unknown for every checkout, so all are kept; run ${ownershipCheck(run)} to see why, fix that, then rerun`;
+  // Static text: the query's output may quote private data, and a built command may not run as is.
+  if (answer.rows.length > 0 && answer.rows.every((row) => row.ownership === "unknown"))
+    return `${prefix} ownership unknown for every listed checkout; run orch worktrees ownership --repo-dir DIR --json with the same options to see why`;
   if (run.request.operation !== "retire" || run.request.mode !== "auto") return undefined;
   if (policy.retire !== "auto")
     return "note: retirement is not automatic under this policy; every worktree is kept";
