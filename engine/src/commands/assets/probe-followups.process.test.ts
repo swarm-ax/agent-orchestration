@@ -194,9 +194,9 @@ for (const [harness, flags] of [
   });
 }
 
-void test("a pause record corrupted by the sampler's concurrent writer produces a native retry", (t) => {
+void test("a pause record corrupted during an external sample produces a native retry", (t) => {
   const assets =
-    BASE.replace("    status: ok", "    probe: {kind: codex}\n    status: ok") +
+    BASE.replace("    status: ok", "    probe: {kind: antigravity}\n    status: ok") +
     "followups:\n" +
     DATED;
   const ts = seed(t, assets, { "catalog.yaml": CATALOG, "plans/project.md": LEGACY_PLAN });
@@ -208,7 +208,7 @@ void test("a pause record corrupted by the sampler's concurrent writer produces 
   const got = runProbeCommand(argv, {
     env: env(ts, "t3"),
     samplers: {
-      codex: () => {
+      antigravity: () => {
         calls++;
         writeFileSync(path, broken);
         return { ok: false, error: "unverified (fixture)" };
@@ -372,4 +372,70 @@ void test("one admitted probe saves the observation before publishing its quota 
   assert.equal(got.exitCode, 0, got.stdout + got.stderr);
   assert.ok(got.stdout.includes("1 follow-up(s) due above"));
   assert.deepEqual(effects, ["sample", "save", "publish"]);
+});
+
+// Recovery and pause admission     Answered                  Defer unchanged
+// Host inventory                   Report eligible entries   Unreadable active pause before any readout
+// Explicit offers, local readout   Keep a closed pool native Unreadable newly eligible pause after only local I/O
+// External sample                  Keep native retry         Never replay an external effect
+const EXHAUSTED_CODEX =
+  "version: 1\nproviders:\n  - id: codex\n    family: openai\n    status: exhausted\nfollowups:\n" +
+  DATED;
+const BROKEN_PAUSE = LEGACY_PLAN.replace('{"item owner-id": "waiting"}', "{");
+
+function readExhaustedPool(
+  t: TestContext,
+  plan: string,
+  harness: string | undefined,
+  used: number,
+) {
+  const home = seed(t, EXHAUSTED_CODEX, { "catalog.yaml": CATALOG, "plans/project.md": plan });
+  const before = layout(home);
+  const flags = harness === undefined ? [] : ["--available", "codex:fixture-model"];
+  let calls = 0;
+  const result = runProbeCommand(args(home, flags), {
+    env: env(home, harness),
+    samplers: {
+      codex: () => {
+        calls++;
+        return { ok: true, result: { used_percent: used, window: "5h" } };
+      },
+    },
+  });
+  return { result, calls, before, home };
+}
+
+for (const [plan, text] of [
+  ["a corrupt pause", BROKEN_PAUSE],
+  ["an irregular legacy table", LEGACY_PLAN + "| short | Second |\n"],
+] as const) {
+  for (const harness of [undefined, "t3"]) {
+    void test("recovery with " + plan + " in " + (harness ?? "host"), (t) => {
+      const { result, calls, before, home } = readExhaustedPool(t, text, harness, 5);
+      assert.deepEqual(
+        { decision: result.status, calls, assets: readAssets(home), layout: layout(home) },
+        {
+          decision: "defer",
+          calls: harness === undefined ? 0 : 1,
+          assets: EXHAUSTED_CODEX,
+          layout: before,
+        },
+      );
+    });
+  }
+}
+
+void test("explicit offers skip a corrupt pause if local quota stays exhausted", (t) => {
+  const { result, calls, home } = readExhaustedPool(t, BROKEN_PAUSE, "t3", 100);
+  assert.equal(result.status, "handled");
+  assert.equal(result.exitCode, 4, result.stdout + result.stderr);
+  assert.equal(calls, 1);
+  assert.ok(readAssets(home).includes("used_percent: 100"));
+});
+
+void test("host admission omits a hold for a follow-up that stays pending", (t) => {
+  const assets = EXHAUSTED_CODEX.replace("id: codex", "id: manual");
+  const got = compare(t, assets, [], undefined, { "plans/project.md": LEGACY_PLAN });
+  assert.equal(got.stdout, "action: no provider was probed; run select to apply them\n");
+  assert.equal(got.writes, 0);
 });

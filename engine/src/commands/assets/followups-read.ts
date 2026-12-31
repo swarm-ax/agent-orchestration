@@ -96,6 +96,7 @@ type ReportOptions = {
   plans: string;
   full: boolean;
   dueOnly: boolean;
+  checkActivePauses?: boolean;
 };
 
 /** Render a read-only decision from one effective asset view and its loaded catalog. */
@@ -103,24 +104,29 @@ export function renderFollowups(
   assets: YamlMap,
   entries: YamlMap[],
   now: models.Now,
-  { catalog, available, plans, full, dueOnly }: ReportOptions,
+  { catalog, available, plans, full, dueOnly, checkActivePauses = false }: ReportOptions,
 ): { lines: string[]; holds: string[]; count: number } {
   const view = models.viewed(assets, []);
   const ready = readiness(view.assets, catalog, available, now, view.poolId, !dueOnly);
   const checked = entries
     .map((entry) => ({ entry, ...ready(entry) }))
     .filter((e) => !dueOnly || e.usable !== "");
-  const holdEntries = checked.map(({ entry }) => entry);
-  const holds = planHolds(plans, holdEntries);
+  const paused = planHolds(plans, checkActivePauses ? entries : checked.map(({ entry }) => entry));
+  const holds = new Set<string>();
   const needsLabels =
-    !dueOnly || (full && available !== undefined && checked.some(({ entry }) => !holds.has(entry)));
+    !dueOnly ||
+    (full && available !== undefined && checked.some(({ entry }) => !paused.has(entry)));
   const exposed = needsLabels ? models.exposedModels(catalog, assets, available) : undefined;
   const groups = new Map<string, string[]>();
   const due: string[] = [];
   const pending: string[] = [];
   let count = 0;
   for (const { entry, matched, usable } of checked) {
-    if (holds.has(entry)) continue;
+    const hold = paused.get(entry);
+    if (hold !== undefined) {
+      holds.add(hold);
+      continue;
+    }
     const kind = field(entry, "kind", "review");
     const ref = field(entry, "ref", "");
     const raw = field(entry, "needs", available === undefined ? "None" : "");
@@ -144,7 +150,7 @@ export function renderFollowups(
   const grouped = Array.from(groups, ([key, refs]) => key + cap(refs, full).join(", "));
   const lines = cap(due.concat(grouped), full).concat(pending);
   if (!dueOnly && !lines.length) lines.push("no followups");
-  return { lines: cap(lines, full), holds: [...new Set(holds.values())], count };
+  return { lines: cap(lines, full), holds: [...holds], count };
 }
 
 export function needLabel(

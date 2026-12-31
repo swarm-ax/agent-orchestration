@@ -66,6 +66,7 @@ type ReportScope = {
   catalog: YamlMap;
   clock: { micros: bigint };
   now: Now;
+  admitHostPauses?: boolean;
 };
 
 export type ProbeFollowupSummary = { lines: string[]; holds: string[]; count: number };
@@ -80,7 +81,7 @@ export function probeFollowups(
   try {
     return readProbeFollowups(assets, st);
   } catch (error) {
-    // A sample can make a follow-up ready or race a pause edit. Replaying it is unsafe.
+    // A live sample can make a follow-up ready or race a pause edit. Replaying it is unsafe.
     if (rerunAfterSampling !== undefined)
       finish(
         handled(1, [
@@ -122,5 +123,6 @@ function readProbeFollowups(assets: YamlMap, st: ReportScope): ProbeFollowupSumm
     plans: join(dirname(st.raw), "plans"),
     full: st.p.full,
     dueOnly: true,
+    checkActivePauses: available === undefined && st.admitHostPauses === true,
   });
 }

@@ -339,8 +339,8 @@ export function runLiveProbeCommand(
     const fast = checkDefer(a, ps, pre, existed);
     const samplable = targets.filter((x) => h.inferProbe(x) !== undefined);
     const refreshed = prepareRefresh(preText, a, pre, fast, ps, samplable);
-    // Admit the listing before prepareTargets performs any local readout.
-    const summary = discovery.probeFollowups(refreshed.assets, pre);
+    // Check active host pauses before a readout can make a follow-up ready.
+    const summary = discovery.probeFollowups(refreshed.assets, { ...pre, admitHostPauses: true });
     const initial = { ...pre, history: { kind: "none" } as const, refresh: refreshed };
     const pending = () =>
       samplable.length > 0 ||
@@ -371,7 +371,7 @@ export function runLiveProbeCommand(
       pre,
       { ...initial, ...known },
       refreshed,
-      known.acts.length === 0 ? { summary } : { rerun },
+      known.acts.length === 0 ? { summary } : undefined,
     );
     const history = defaults.planQuotaHistory(
       pre,
