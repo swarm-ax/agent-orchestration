@@ -13,7 +13,6 @@ import { finalRange, type Slot } from "./verdict-range.ts";
 import { inheritLegacyCapIdentity, markShadow, type Plan } from "./verdict-rows.ts";
 import { requireFreshPull, scanItem, type BoundGuard, type Source } from "./verdict-state.ts";
 
-export { unprovenForeignPull } from "./verdict-foreign.ts";
 export { otherRef } from "./verdict-other-ref.ts";
 export { ownPolicy } from "./verdict-subject.ts";
 export { mismatchedImplementerRange, rangeRetry } from "./verdict-implementer-range.ts";
