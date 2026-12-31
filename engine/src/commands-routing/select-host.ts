@@ -19,6 +19,7 @@ export { unreadableOffer } from "./assets-shape.ts";
 import { datedFollowups, projectFollowups } from "./select-followups.ts";
 import {
   checkSelectPolicies,
+  requireQueryOnly,
   selectJournal,
   watchSelectCheckouts,
   watchSelectPlans,
@@ -172,11 +173,6 @@ function policyMode(repoDir: string, untracked?: UntrackedView, tracked?: { read
   return tracked?.readOnly === true && repoDir === "" ? "item" : "strict";
 }
 
-function requireQueryOnly(journal: SelectHost["journal"], file: string): void {
-  if (journal.readFile(file + ".gates.json").kind !== "absent")
-    deferNow("query requires a gate update");
-}
-
 
 function read(
   env: RoutingEnv,
@@ -232,7 +228,7 @@ function read(
   const plansDefer = watchSelectPlans(journal, plansDir);
   early?.({ assets, plansDir, journal }, watchDefer !== undefined);
   const file = ledgerFile(env, folder);
-  if (queryOnly) requireQueryOnly(journal, file);
+  if (queryOnly) requireQueryOnly(journal, file, env);
   const ledger = loadSelectLedger(file, env.env, journal, afterRead);
   const pendingDefer = watchDefer ?? plansDefer ?? ledger.pendingDefer;
   return {

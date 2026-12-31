@@ -105,3 +105,10 @@ export function requireSafeReceiptLocks(ledger: string): void {
   deferOnUnsafeLock(reviewsLockPath(ledger));
   deferOnUnsafeLock(ledger + LEDGER_LOCK);
 }
+
+export function requireQueryOnly(journal: ReadJournal, file: string, env: RoutingEnv): void {
+  if (env.env.AO_LEDGER_CACHE !== "0" && lstatSync(file, { throwIfNoEntry: false }) !== undefined)
+    deferNow("selection cache update");
+  if (journal.readFile(file + ".gates.json").kind !== "absent")
+    deferNow("query requires a gate update");
+}

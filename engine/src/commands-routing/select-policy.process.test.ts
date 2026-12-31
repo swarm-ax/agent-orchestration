@@ -44,6 +44,13 @@ await compare(
   ],
   [
     {
+      name: "empty active ledger still populates the cache",
+      args: tracked,
+      assets: plain,
+      home: { "ledger.jsonl": "" },
+      reason: "selection cache update",
+    },
+    {
       name: "an existing gate outside Git",
       args: tracked,
       assets: plain,
@@ -89,6 +96,7 @@ for (const change of ["create checkout", "replace link", "remove target", "edit 
       rmSync(join(b.work, ".git"), { recursive: true });
       renameSync(link, target);
       symlinkSync(target, link);
+      b.env.env = { ...b.env.env, AO_LEDGER_CACHE: "0" };
       const host = loadSelectHost(b.env, "", undefined, {
         inputs: selectJournal(),
         tracked: { harness: "t3", readOnly: true },
