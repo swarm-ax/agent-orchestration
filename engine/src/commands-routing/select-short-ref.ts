@@ -1,7 +1,7 @@
 // #3391: a review row whose `--ref` names no verified repository matches no spelling of its item
 // afterwards, so `review-round --selection` can never bind it. A reviewer `select` refuses such a ref
 // before any row, ranking or lock, whether or not the engine models the rest of the call.
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 import cli from "../../contracts/cli-v1.json" with { type: "json" };
 import { shellQuote } from "../commands-dispatch/pycompat.ts";
@@ -10,14 +10,7 @@ import { echoed } from "../commands/shared/flat-ref.ts";
 import { expandUser } from "../commands/shared/paths.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { runSelect } from "./select.ts";
-import {
-  action,
-  guarded,
-  handled,
-  ledgerFile,
-  type RoutingEnv,
-  type RoutingResult,
-} from "./types.ts";
+import { action, guarded, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
 
 const NAMES: readonly string[] = cli.orch.select;
 const NUMERIC = pythonRegex(String.raw`^[1-9][0-9]*\Z`);
@@ -75,8 +68,7 @@ function shortRefHold(argv: readonly string[], env: RoutingEnv): RoutingResult |
   const ref = shortRef(held.value, where, repo, dir !== undefined);
   if (ref === undefined) return undefined;
   const assets = resolve(env.cwd, text("--assets") || env.assetsPath);
-  const ledgerPath = text("--ledger") || undefined;
-  const ledger = ledgerFile({ ...env, ledgerPath }, dirname(assets));
+  const ledger = resolve(env.cwd, text("--ledger") || join(dirname(assets), "ledger.jsonl"));
   if (startedShort(ref, { where, repo, assets, ledger })) return undefined;
   return handled(3, [action(refusal(argv, held, ref, root, dir))]);
 }
