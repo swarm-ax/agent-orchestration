@@ -381,7 +381,16 @@ function evaluateSelection(
       return selfOffers(next);
     });
   }
-  const query = selectQuery(flags, resolved, env);
+  const query = selectQuery(
+    flags,
+    {
+      pairs: resolved.pairs,
+      context: resolved.context,
+      inputs: resolved.inputs,
+      paths: resolved.paths,
+    },
+    env,
+  );
   if (query !== undefined) return query;
   if (!flags.has("--override") && specialImplementer(flags))
     return implementerForm(flags, resolved, env);
