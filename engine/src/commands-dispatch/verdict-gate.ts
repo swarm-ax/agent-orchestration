@@ -41,13 +41,14 @@ export function precheckNoDispatchHold(real: string, repo: string, ref: string):
 export function prepareDispatchGate(
   settings: DispatchSettings,
   real: string,
-  repo: string,
-  ref: string,
-  plain: boolean,
+  { repo, ref }: { repo: string; ref: string },
+  final: boolean,
+  binding?: { legacy: boolean },
 ): boolean {
   const { exists, held } = precheckDispatchGate(real, repo, ref);
   if (!held || settings.hold !== undefined || settings.missing.length > 0) return exists;
-  if (!plain) deferNow("held gate with a final review or legacy binding");
+  if (final || binding?.legacy === true)
+    deferNow("held gate with a final review or legacy binding");
   checkGateWrite(real, `${real}.gates.json`);
   settings.resolution =
     settings.off === true

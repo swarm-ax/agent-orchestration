@@ -254,9 +254,9 @@ function decide(
   prepareDispatchGate(
     settings,
     view.real,
-    checked.subject.repo,
-    checked.subject.ref,
-    !args.flags.has("--final-review") && checked.bound?.legacy !== true,
+    checked.subject,
+    args.flags.has("--final-review"),
+    checked.bound,
   );
   if (view.malformed !== 0) deferNow("ledger line needs Python");
   const history = checkDispatchHistory(args, accepted, checked, env, now, final, project);

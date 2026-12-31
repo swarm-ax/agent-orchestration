@@ -113,9 +113,8 @@ function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks): Prepared
   const gateIndex = prepareDispatchGate(
     settings,
     view.real,
-    repo,
-    ref,
-    !args.flags.has("--final-review"),
+    { repo, ref },
+    args.flags.has("--final-review"),
   );
   if (use === "direct-final")
     requireClaimLocks(view.real, gateIndex && settings.missing.length === 0);

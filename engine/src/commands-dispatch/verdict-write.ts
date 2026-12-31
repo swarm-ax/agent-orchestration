@@ -239,6 +239,14 @@ function finishHold(
   ]);
 }
 
+function recordsCheckAfterGate(plan: Plan): boolean {
+  return (
+    plan.settings.off !== true &&
+    plan.replayed !== true &&
+    (plan.receipt !== null || plan.slot !== undefined || plan.settings.resolution !== undefined)
+  );
+}
+
 export function record(
   initial: ReadyAttempt,
   rebuild: () => PreparedAttempt,
@@ -272,12 +280,7 @@ export function record(
   const status = off ? "dispatch-check: off" : verdict;
   let checkFailed = outcome.checkFailed === true;
   try {
-    if (
-      !off &&
-      plan.replayed !== true &&
-      (plan.receipt !== null || plan.slot !== undefined || plan.settings.resolution !== undefined)
-    )
-      outcome.write(checkRow(plan), () => undefined);
+    if (recordsCheckAfterGate(plan)) outcome.write(checkRow(plan), () => undefined);
   } catch {
     checkFailed = true;
   }
