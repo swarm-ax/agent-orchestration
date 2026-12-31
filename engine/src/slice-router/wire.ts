@@ -3,7 +3,6 @@
 import { writeSync } from "node:fs";
 
 import { captureDispatch, type Captured } from "../dispatcher.ts";
-import { splitLeadingHarness } from "./bridge-discovery.ts";
 import { deferHealthNote, failureNote, discoveryOutput, deferredRefusal } from "./failure-note.ts";
 import {
   LockMeter,
@@ -36,6 +35,7 @@ import {
   wireAssets,
   type ReadBytes,
 } from "./wire-assets.ts";
+import { allowsPrefix, hasRoutableCommand, invocation, rootAnswer } from "./wire-root.ts";
 import { resetWrite, writeGuard } from "./wrote.ts";
 
 /** What the running executable is: the native binary has no Node, the Node source has no native. */
@@ -52,7 +52,7 @@ export type Dispatch = (
   command: string,
   argv: readonly string[],
   ctx: { route: RouteContext; cwd: string; assetsPath?: string },
-  policyHarness?: string,
+  globalHarness?: string,
 ) => Dispatched;
 /** A followed command's hook: Python's exit code once it ran, or `undefined` before it runs. */
 export type Follow = (
@@ -136,7 +136,7 @@ interface Call {
   env: Env;
   cwd: string;
   assetsPath?: string;
-  policyHarness?: string | undefined;
+  globalHarness?: string | undefined;
   answers: boolean;
   shadow: boolean;
   /** Why the call is Python's when the engine may not answer it. */
@@ -149,14 +149,14 @@ interface Call {
 async function timed(
   options: WireOptions,
   [command = "", ...argv]: readonly string[],
-  { route, cwd, assetsPath, policyHarness, answers }: Call,
+  { route, cwd, assetsPath, globalHarness, answers }: Call,
 ): Promise<{ result: Dispatched; ms: number } | undefined> {
   try {
     const dispatch = await options.load(command, argv);
     const before = Date.now();
     resetHandlerError();
     const context = assetsPath === undefined ? { route, cwd } : { route, cwd, assetsPath };
-    const result = dispatch(command, argv, context, policyHarness);
+    const result = dispatch(command, argv, context, globalHarness);
     return { result, ms: Date.now() - before };
   } catch (error) {
     // A form the engine only compares must not fail with it.
@@ -376,15 +376,20 @@ function gate(
 }
 
 function bridgeCall(
+  original: readonly string[],
   argv: readonly string[],
   command: string,
   shadow: boolean,
   options: WireOptions,
   ctx: { env: Env; cwd: string; read: ReadBytes },
 ): ReturnType<BridgeHook> {
+  // The admitted selection queries need no discovery. Replay the original prefix for shadow.
+  const offset = original.length - argv.length;
+  if (offset > 0)
+    return { status: "run", argv: [...argv], pythonPrefix: original.slice(0, offset) };
   if (options.beforeRun === undefined || command === "check" || (command === "select" && !shadow))
-    return { status: "run", argv: [...argv], pythonPrefix: undefined };
-  return options.beforeRun(argv, { ...ctx, stdout: options.stdout, stderr: options.stderr });
+    return { status: "run", argv: [...original], pythonPrefix: undefined };
+  return options.beforeRun(original, { ...ctx, stdout: options.stdout, stderr: options.stderr });
 }
 
 /** Routing drops the router's warnings; the one a removed command leaves is worth showing. */
@@ -393,49 +398,45 @@ function warnStaleOverride(warnings: readonly string[], options: WireOptions): v
     write(options.stderr, process.stderr, `warning: ${WORKTREES_OVERRIDE}\n`);
 }
 
-function policyInvocation(argv: readonly string[]): { argv: readonly string[]; harness?: string } {
-  const [flag, value, command] = argv;
-  if (flag?.startsWith("--harness=") === true && value === "policy")
-    return { argv: argv.slice(1), harness: flag.slice("--harness=".length) };
-  if (flag === "--harness" && value !== undefined && !value.startsWith("-") && command === "policy")
-    return { argv: argv.slice(2), harness: value };
-  return { argv };
+function writeUsage(
+  options: WireOptions,
+  { stdout, stderr, exitCode }: Extract<Dispatched, { status: "handled" }>,
+): number {
+  write(options.stdout, process.stdout, stdout);
+  write(options.stderr, process.stderr, stderr);
+  return exitCode;
 }
 
 async function withoutPython(original: readonly string[], options: WireOptions): Promise<number> {
-  const { argv, harness } = policyInvocation(original);
-  const env = options.env ?? process.env;
+  const parsed = invocation(original, options.env ?? process.env);
+  const { argv, env, cmd, subArgv, globalHarness } = parsed;
   const cwd = options.cwd ?? process.cwd();
   const encoding = encodingProblem(original, env);
   if (encoding !== undefined) return refuse(options, encoding);
   if (env.AO_ENGINE === "python") return refuse(options, pythonRefusal(options));
-  const help = helpWithoutPython(argv);
+  const root = rootAnswer(parsed);
+  const admitted = allowsPrefix(parsed);
+  const help = helpWithoutPython(admitted ? argv : original);
   if (help !== undefined) {
     write(options.stdout, process.stdout, help);
     return 0;
   }
   const path = knownAssetsPath(env);
   const read = options.read ?? readFile;
-  const { cmd, subArgv, globalHarness } = splitLeadingHarness(argv);
-  const usageEnv =
-    globalHarness === undefined ? env : { ...env, AGENT_ORCHESTRATION_HARNESS: globalHarness };
-  const pre = usageBeforeConfig(cmd ?? "", subArgv, usageEnv, cwd, path ?? "", read);
-  if (pre?.status === "handled") {
-    write(options.stdout, process.stdout, pre.stdout);
-    write(options.stderr, process.stderr, pre.stderr);
-    return pre.exitCode;
-  }
+  const pre = root ?? usageBeforeConfig(cmd ?? "", subArgv, env, cwd, path ?? "", read);
+  if (pre?.status === "handled") return writeUsage(options, pre);
+  if (!admitted) return refuseDeferred(options, argv, "--harness");
   const loaded = wireAssets(path, read);
   if ("error" in loaded) return refuse(options, loaded.error);
   const route = routeContext(loaded.assets, env, options);
-  const chosen = routeCommand(argv[0] ?? "", route);
+  const chosen = routeCommand(cmd ?? "", route);
   warnStaleOverride(chosen.warnings, options);
   if (chosen.runtime === "unavailable") return refuse(options, chosen.reason);
   const result = await answer(argv, options, {
     route,
     env,
     cwd,
-    policyHarness: harness,
+    globalHarness,
     answers: true,
     shadow: false,
     held: "",
@@ -455,19 +456,21 @@ export async function runPorted(
   options: WireOptions,
 ): Promise<number | undefined> {
   if (options.allowPython === false) return withoutPython(argv, options);
-  const command = argv[0];
   const started = Date.now();
-  const env = options.env ?? process.env;
-  const follow = command === undefined ? undefined : options.follow?.get(command);
-  if (command === undefined || (!ported.has(command) && follow === undefined)) return undefined;
+  const base = options.env ?? process.env;
+  const parsed = invocation(argv, base);
   const read = options.read ?? readFile;
-  const loaded = optedIn(argv, env, read, options);
+  if (!hasRoutableCommand(parsed)) return undefined;
+  const { cmd: command, env, globalHarness } = parsed;
+  const follow = options.follow?.get(command);
+  if (!ported.has(command) && follow === undefined) return undefined;
+  const loaded = optedIn(argv, base, read, options);
   if (loaded === undefined) return undefined;
   const hybrid = loaded.engine === "hybrid";
   const cwd = options.cwd ?? process.cwd();
   const followed = follow !== undefined;
   const lockMeter = new LockMeter();
-  const call = gate(argv, options, {
+  const call = gate(parsed.argv, options, {
     env,
     cwd,
     hybrid,
@@ -481,7 +484,7 @@ export async function runPorted(
     record({ defer: held });
     return undefined;
   }
-  const bridged = bridgeCall(argv, command, shadow, options, { env, cwd, read });
+  const bridged = bridgeCall(argv, parsed.argv, command, shadow, options, { env: base, cwd, read });
   if (bridged.status === "exit") return bridged.code;
   const { argv: runArgv, pythonPrefix: py } = bridged;
   if (ported.has(command)) {
@@ -489,7 +492,14 @@ export async function runPorted(
     warnStaleOverride(routeCommand(command, route).warnings, options);
     // Only `hybrid` records.
     if (hybrid) route.lockMeter = lockMeter;
-    const handled = await answer(runArgv, options, { route, env, cwd, py, ...call });
+    const handled = await answer(runArgv, options, {
+      route,
+      env,
+      cwd,
+      py,
+      globalHarness,
+      ...call,
+    });
     if (handled !== undefined) return handled;
   }
   return follow?.(runArgv.slice(1), { env, cwd, read, stderr: options.stderr ?? note }, py);

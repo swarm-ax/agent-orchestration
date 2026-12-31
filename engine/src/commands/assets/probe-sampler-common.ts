@@ -2,8 +2,8 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 
 import { pyRepr } from "../../core/policy-text.ts";
-import { strip } from "../../core/yaml.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { inUtcRange, probeMillis, probeTime } from "./probe-clock.ts";
 import type { Env, ProbeSampleOutcome, ProbeSamplerContext } from "./probe-live-args.ts";
 import type { ProbeNow, ProbeRecord } from "./probe-sample-helpers.ts";
 export type { ProbeNow, ProbeRecord, Env, ProbeSamplerContext, ProbeSampleOutcome };
@@ -28,48 +28,17 @@ export function resetSample(): ProbeRecord {
 export const utcSeconds = (ms: number): string =>
   `${new Date(Math.floor(ms / 1000) * 1000).toISOString().slice(0, 19)}+00:00`;
 
-// Python's datetime.fromisoformat also accepts compact dates, arbitrary separators and fractions.
-const DATE = pythonRegex(String.raw`^(\d{4})(-?)(\d{2})\2(\d{2})(.*)\Z`, "s");
-const CLOCK = pythonRegex(
-  String.raw`^.(\d{2})(?:(:?)(\d{2})(?:\2(\d{2}))?)?(?:[.,](\d+))?(Z|[+-].+)?\Z`,
-  "s",
-);
 const TRAILING_SLASHES = pythonRegex(String.raw`/+\Z`);
-const OFFSET = pythonRegex(
-  String.raw`^([+-])(\d{2})(?:(:?)(\d{2})(?:\3(\d{2}))?)?(?:[.,](\d+))?\Z`,
-);
-
-function offsetSeconds(zone: string | undefined, now: ProbeNow): number {
-  if (zone === undefined) return now.offsetMinutes * 60;
-  if (zone === "Z") return 0;
-  const m = OFFSET.exec(zone);
-  if (!m) return NaN;
-  const base = Number(m[2]) * 3600 + Number(m[4] ?? 0) * 60 + Number(m[5] ?? 0);
-  if (base === 0) return 0;
-  return (m[1] === "-" ? -1 : 1) * (base + Number(`0.${m[6]?.slice(0, 6) ?? "0"}`));
-}
 
 // NaN distinguishes a valid datetime that overflows in UTC from an unparseable value.
 export const utcEpoch = (ms: number): number =>
   ms >= -62_135_596_800_000 && ms < 253_402_300_800_000 ? ms : NaN;
 
 export function sampleTime(value: unknown, now: ProbeNow): number | undefined {
-  if (typeof value !== "string" && typeof value !== "number") return undefined;
-  const date = DATE.exec(strip(String(value)));
-  if (!date) return undefined;
-  const [, year, dashed, month, day, tail = ""] = date;
-  const clock = CLOCK.exec(tail || (dashed === "-" ? "T23:59:59" : "T00"));
-  if (clock === null || year === "0000") return undefined;
-  const h = Number(clock[1]);
-  const minute = Number(clock[3] ?? 0);
-  const s = Number(clock[4] ?? 0);
-  const off = offsetSeconds(clock[6], now);
-  if (h > 23 || minute > 59 || s > 59 || !(Math.abs(off) < 86_400)) return undefined;
-  const at = new Date(0);
-  at.setUTCFullYear(Number(year), Number(month) - 1, Number(day));
-  if (at.getUTCMonth() !== Number(month) - 1 || at.getUTCDate() !== Number(day)) return undefined;
-  at.setUTCHours(h, minute, s);
-  return utcEpoch(at.getTime() + Number(`0.${clock[5]?.slice(0, 6) ?? "0"}`) * 1000 - off * 1000);
+  const stamp = probeTime(value, now.offsetMinutes);
+  if (!stamp) return undefined;
+  if (!inUtcRange(stamp.micros)) return NaN;
+  return probeMillis(stamp.micros);
 }
 
 function roundPercent(p: number): number {

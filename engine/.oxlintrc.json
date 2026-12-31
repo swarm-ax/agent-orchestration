@@ -105,6 +105,12 @@
   "jsPlugins": ["./tooling/regex-rule.ts"],
   "overrides": [
     {
+      "files": ["src/queue-watch/service-entry.ts"],
+      "rules": {
+        "unicorn/no-process-exit": "off"
+      }
+    },
+    {
       "files": [
         "src/commands-dispatch/launch-dispatch.test.ts",
         "src/commands-dispatch/launch-payload.test.ts",

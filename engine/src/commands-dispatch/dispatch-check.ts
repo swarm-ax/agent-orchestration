@@ -27,6 +27,7 @@ import {
   guarded,
   handled,
   type readArgs,
+  requireNoLocalPlan,
 } from "./result.ts";
 import { namedRepository, plainRefusal } from "./verdict-claim.ts";
 import {
@@ -53,14 +54,10 @@ function earlyArgDefers(args: ReturnType<typeof readArgs>, ref: string): void {
   }
 }
 
-/** Python's identity admission can hold a pull request receipt for a local plan that reviewed the
- * same range. Such a plan needs an `implementation` and a `review-round` row; which rows form one
- * is not modelled. A shorthand receipt has its own check in `shorthandScope`. */
-function requireNoLocalPlan(found: ReturnType<typeof readReceipt>): void {
-  if (typeof found === "string" || found.row.exact_shorthand === true) return;
-  const { entries } = found.view;
-  const has = (event: string): boolean => entries.some(({ row }) => row.event === event);
-  if (has("implementation") && has("review-round")) deferNow("local plan");
+/** A shorthand receipt has its own check in `shorthandScope`. */
+function requireNoReceiptPlan(found: ReturnType<typeof readReceipt>): void {
+  if (typeof found !== "string" && found.row.exact_shorthand !== true)
+    requireNoLocalPlan(found.view.entries);
 }
 
 /** Python refuses an incompatible receipt range before decoding the observation. */
@@ -113,7 +110,7 @@ function selectionRefusal(
       if (!checkRangeFirst)
         file = normalizeObserved(attemptArgs, checkout, assets, prepared.assetsPath, use);
       found = readReceipt(input, prepared, assets, journal, checkout, false, hooks);
-      requireNoLocalPlan(found);
+      requireNoReceiptPlan(found);
       if (checkRangeFirst) {
         const refusal = receiptRangeRefusal(attemptArgs, found, checkout);
         if (refusal !== undefined) return refusal;

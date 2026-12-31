@@ -8,8 +8,7 @@ import { pythonRegex } from "../parity/regex.ts";
 import { runQueueWatch } from "./cli.ts";
 
 const HEAD = "a".repeat(40);
-const WAIT =
-  "action: keep watching with cli.ts wait (or your PR-watch tool); no service checks these watches yet";
+const WAIT = "action: keep watching with cli.ts wait (or your PR-watch tool)";
 
 function fixture(t: TestContext) {
   const home = mkdtempSync(join(tmpdir(), "ao-queue-watch-"));
@@ -27,7 +26,7 @@ function fixture(t: TestContext) {
   return Object.assign(run, { touched: () => existsSync(join(home, ".local")) });
 }
 
-void test("add registers, status lists and remove cancels; each says that nothing checks yet", (t) => {
+void test("add registers, status lists and remove cancels; shows when the service is stopped", (t) => {
   const run = fixture(t);
   const add = ["add", "1", "--repo", "Org/r", "--head", HEAD.toUpperCase(), "--label", "Land"];
   assert.deepEqual(run(...add, "--thread", "t1"), [0, "registered: org/r#1 thread=t1", WAIT]);
@@ -57,7 +56,6 @@ void test("what a command cannot use is refused and registers nothing", (t) => {
   const usage = "^error: usage: ";
   const cases: [string[], string][] = [
     [["add", "1", ...thread], usage],
-    [["serve"], usage],
     [["status", "", "extra"], usage],
     [add("0", "o/r", ...thread), usage],
     [add("1\n", "o/r", ...thread), usage],

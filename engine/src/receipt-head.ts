@@ -8,17 +8,20 @@ export const prPattern = pythonRegex(
   "i",
 );
 
+type Environment = Readonly<Record<string, string | undefined>>;
 type HeadRequest = {
+  env: Environment;
   checkout: string;
   expectedRepo: string | undefined;
   expectedPr: string | undefined;
 };
 type HeadResult = { check: string; observed?: string };
 
-function observe(command: string, args: string[], cwd: string): string {
+function observe(command: string, args: string[], cwd: string, env: Environment): string {
   try {
     return execFileSync(command, args, {
       cwd,
+      env,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
       timeout: 5000,
@@ -47,11 +50,13 @@ function forgeHead(
   repo: string,
   number: string,
   cwd: string,
+  env: Environment,
 ): HeadResult {
   const raw = observe(
     "gh",
     ["pr", "view", number, "--repo", repo, "--json", "headRefOid,state"],
     cwd,
+    env,
   );
   try {
     const result = JSON.parse(raw) as { headRefOid?: unknown; state?: unknown } | null;
@@ -96,8 +101,14 @@ export function verifyHead(
       targetRepo,
       request.expectedPr ?? declaredNumber,
       request.checkout,
+      request.env,
     );
   }
-  const observed = observe("git", ["rev-parse", "--verify", "HEAD^{commit}"], request.checkout);
+  const observed = observe(
+    "git",
+    ["rev-parse", "--verify", "HEAD^{commit}"],
+    request.checkout,
+    request.env,
+  );
   return compare(receipt.HEAD, observed.toLowerCase(), "checkout");
 }
