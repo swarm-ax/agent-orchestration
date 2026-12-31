@@ -1,7 +1,7 @@
 // Attribution and latest-outcome matching for log's implementer receipts.
 import { preference } from "../../core/assets.ts";
 import { JsonDecodeError } from "../landing/forge/errors.ts";
-import { isDict, pyJsonLoads, type PyObject } from "../landing/forge/py-json.ts";
+import { isDict, pyJsonLoads, type PyJson, type PyObject } from "../landing/forge/py-json.ts";
 import { pyTruthy } from "../landing/forge/py-value.ts";
 import { parseJson } from "../selection/io.ts";
 import { deferNow } from "../shared/result.ts";
@@ -14,7 +14,7 @@ export type Seen = { row: PyObject; line: string };
 export type Receipt = {
   select?: Seen;
   complete?: Seen;
-  merged?: PyObject;
+  merged?: Map<string, PyJson>;
   overrides: Map<string, unknown>;
   sources: Map<string, string>;
 };
@@ -31,7 +31,12 @@ export function matchingOutcome(row: PyObject | undefined, scope: Scope): string
     : undefined;
 }
 
-function inheritCompletion(receipt: Receipt, row: PyObject, line: string): void {
+function inheritCompletion(
+  receipt: Receipt,
+  merged: Map<string, PyJson>,
+  row: PyObject,
+  line: string,
+): void {
   const inherited = parseJson(line);
   if (typeof inherited !== "object" || inherited === null || Array.isArray(inherited))
     deferNow("handback completion fields need Python");
@@ -40,7 +45,9 @@ function inheritCompletion(receipt: Receipt, row: PyObject, line: string): void 
     if (row.has(key)) receipt.sources.set(key, line);
   }
   receipt.complete = { row, line };
-  receipt.merged = new Map([...(receipt.merged ?? []), ...row]);
+  row.forEach((value, key) => {
+    merged.set(key, value);
+  });
 }
 
 export function decodeReceipt(line: string): PyObject | undefined {
@@ -70,12 +77,16 @@ export function collectReceipt(receipt: Receipt, line: string, scope: Scope): vo
   if (event === "select") {
     if (receipt.select !== undefined) deferNow("multiple handback selections need Python");
     receipt.select = { row, line };
-    receipt.merged = row;
+    const merged = new Map<string, PyJson>();
+    row.forEach((value, key) => {
+      merged.set(key, value);
+    });
+    receipt.merged = merged;
     return;
   }
   if (receipt.merged === undefined || matchingOutcome(row, scope) === undefined)
     deferNow("earlier handback completion needs Python");
-  inheritCompletion(receipt, row, line);
+  inheritCompletion(receipt, receipt.merged, row, line);
 }
 
 export function requireRecentReceipt(row: PyObject, assets: LogAssets, now: string): void {

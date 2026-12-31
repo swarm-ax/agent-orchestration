@@ -22,7 +22,9 @@ function carriedSelection(
   const override = pyTruthy(receipt.merged.get("provider"));
   const row = new Map(select.row);
   if (override && complete !== undefined) {
-    for (const [key, value] of receipt.overrides) row.set(key, value);
+    receipt.overrides.forEach((value, key) => {
+      row.set(key, value);
+    });
     const line = ["rubric", "quota_multiplier"]
       .map((key) => receipt.sources.get(key) ?? select.line)
       .join("\n");
