@@ -14,8 +14,8 @@ const run = (id: number, conclusion: string): WorkflowRunSnapshot => ({
   runStartedAt: null,
   updatedAt: "2026-12-31T00:00:00Z",
 });
-const job = (name: string, conclusion: string): WorkflowJobSnapshot => ({
-  id: 1,
+const job = (name: string, conclusion: string | null, id = 1): WorkflowJobSnapshot => ({
+  id,
   name,
   status: "completed",
   conclusion,
@@ -23,7 +23,8 @@ const job = (name: string, conclusion: string): WorkflowJobSnapshot => ({
   completedAt: null,
 });
 const forge = (runs: WorkflowRunSnapshot[], jobs: Record<number, WorkflowJobSnapshot[]> = {}) => ({
-  latestPushRunsRest: () => Promise.resolve(runs),
+  latestPushRunsRest: (_file: string, page = 1) =>
+    Promise.resolve(runs.slice(30 * (page - 1), 30 * page)),
   runJobsRest: (id: number) => Promise.resolve(jobs[id] ?? []),
 });
 const BUILD = [job("verify", "success"), job("build / build (linux-x64)", "failure")];
@@ -51,4 +52,30 @@ void test("a failed read does not hold the queue", async () => {
   const health = await mainHealth(github, HERE);
   assert.equal(health.red, undefined);
   assert.match(health.note ?? "", /could not read.*502/u);
+});
+
+void test("inconclusive pushes do not hide an older build failure", async () => {
+  const runs = [8, 7, 6, 5, 4, 3].map((id) => run(id, "failure"));
+  const jobs = Object.fromEntries(runs.map(({ id }) => [id, VERIFY]));
+  assert.deepEqual(await mainHealth(forge([...runs, run(2, "failure")], { ...jobs, 2: BUILD }), HERE), RED);
+});
+
+void test("a rerun of the failed build holds until it ends well", async () => {
+  const retried = (conclusion: string | null) => [
+    ...BUILD,
+    job("build / build (linux-x64)", conclusion, 2),
+  ];
+  const pending = { ...run(2, "success"), status: "in_progress", conclusion: null };
+  for (const conclusion of [null, "cancelled"]) {
+    const runs = [pending, run(1, "success")];
+    assert.deepEqual(await mainHealth(forge(runs, { 2: retried(conclusion) }), HERE), RED);
+  }
+  const done = [run(2, "failure"), run(1, "success")];
+  assert.deepEqual(await mainHealth(forge(done, { 2: retried("success") }), HERE), {});
+});
+
+void test("only undecided failures as far back as read hold the queue", async () => {
+  const runs = Array.from({ length: 90 }, (_, index) => run(90 - index, "failure"));
+  const health = await mainHealth(forge(runs), HERE);
+  assert.match(health.red ?? "", /runs\/90$/u);
 });

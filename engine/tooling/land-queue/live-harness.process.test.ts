@@ -171,7 +171,7 @@ export function liveFixture(t: TestContext): LiveFixture {
     actionsStatus: { postStatus: statusBy("actions") },
     github: {
       statusesRest: () => Promise.resolve([]),
-      latestPushRunsRest: () => Promise.resolve(publications),
+      latestPushRunsRest: (_file, page) => Promise.resolve(page === 1 ? publications : []),
       runJobsRest: () =>
         Promise.resolve([
           {

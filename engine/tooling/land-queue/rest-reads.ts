@@ -369,13 +369,14 @@ function build({ repo, getPage, threads }: Api) {
       }
       return { runs: [...runs.values()], truncated };
     },
-    async latestPushRunsRest(workflowFile: string): Promise<WorkflowRunSnapshot[]> {
+    async latestPushRunsRest(workflowFile: string, page = 1): Promise<WorkflowRunSnapshot[]> {
       const path = `${api}/actions/workflows/${encodeURIComponent(workflowFile)}/runs`;
-      const page = object(await get(`${path}?branch=main&event=push&status=completed&per_page=20`), "page");
-      return list(page["workflow_runs"], "workflow runs").map(workflowRun);
+      const found = await get(`${path}?branch=main&event=push&per_page=30&page=${page}`);
+      return list(object(found, "page")["workflow_runs"], "workflow runs").map(workflowRun);
     },
-    async runJobsRest(runId: number) {
-      const path = `${api}/actions/runs/${runId}/jobs?per_page=100&page=`;
+    async runJobsRest(runId: number, everyAttempt = false) {
+      const filter = everyAttempt ? "filter=all&" : "";
+      const path = `${api}/actions/runs/${runId}/jobs?${filter}per_page=100&page=`;
       return every(path, "workflow job", "jobs", workflowJob);
     },
     async mergedPullsSinceRest(sinceIso: string, baseBranch: string) {
