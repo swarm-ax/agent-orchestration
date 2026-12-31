@@ -50,6 +50,7 @@ const ranked: Case[] = [
     "--repo-dir=  ",
     "--run-id",
   ]),
+  run("a UI task a reviewer ignores", [...offers, ...review, "--ui"]),
   run("a switch with a value", [...offers, ...review, "--ui=1"]),
 ];
 
@@ -61,7 +62,6 @@ const stays = (name: string, args: string[], reason: string): Case => ({
 const deferred: Case[] = [
   stays("an item call with a UI task", item, "--ui needs Python"),
   stays("a receipt", ["--run-id", "auto"], "--run-id needs Python"),
-  stays("a UI task", ["--ui"], "--ui needs Python"),
 ];
 
 await compare(ranked, deferred);
