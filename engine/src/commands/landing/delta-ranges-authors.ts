@@ -51,13 +51,14 @@ function checkConflicts(
   if ((unread && bad.has(keyOf(w.target))) || mayLose(git, w, bad) || asked())
     defer("conflicting scope on a contributing range");
 }
+export type PassCheck = (reviews: readonly Pair[]) => void;
 /** Returns the check that a landing that passes still needs. */
 export function checkAuthors(
   rc: RC,
   w: DeltaWalk,
   matching: readonly Pair[],
   lines: readonly string[],
-): (reviews: readonly Pair[]) => void {
+): PassCheck {
   const { lp } = rc.pol;
   const issues: string[] = [];
   const receipt = receiptFor(lp, rc.entries ?? [], (line) => void issues.push(line));

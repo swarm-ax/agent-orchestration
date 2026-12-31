@@ -173,6 +173,7 @@ export function fullRanges(
   head: string,
   probe = false,
 ): Match {
+  deltas.checkSize(rows, rawRc.pol.lp.legacyItem);
   const rc: RC = { ...rawRc, git: deltas.strict(rawRc.git) };
   const target = { base, head };
   type Options = rev.ReviewOptions & { text_only_paths?: string[] };
@@ -341,6 +342,7 @@ export function checkRanges(context: () => RC & { catalog: Catalog }, rows: Row[
   const rawRc = context();
   // landingRows rejects legacy deltas and nonempty or malformed resolutions before classification.
   const legacy = rawRc.pol.lp.legacyItem;
+  deltas.checkSize(rows, legacy);
   if (exact && legacy && rows.every((r) => r.ref === legacy.ref || !deltas.hasEvidence(r))) return;
   const rc = { ...rawRc, git: deltas.strict(rawRc.git) };
   if (

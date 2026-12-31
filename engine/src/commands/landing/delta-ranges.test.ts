@@ -45,9 +45,9 @@ void test("preserves rejects invalid, missing, and symbolic identical SHAs and a
   }
 });
 
-void test("delta predecessor walk terminates on a 1,100-round chain containing a cycle", () => {
+void test("delta predecessor walk terminates on a 60-round chain containing a cycle", () => {
   const base = "0".repeat(40);
-  const heads = Array.from({ length: 1100 }, (_, n) => (n + 1).toString(16).padStart(40, "0"));
+  const heads = Array.from({ length: 60 }, (_, n) => (n + 1).toString(16).padStart(40, "0"));
   const rows: Record<string, unknown>[] = heads.map((head, n) => ({
     base,
     head,
@@ -65,7 +65,9 @@ void test("delta predecessor walk terminates on a 1,100-round chain containing a
   };
   const allRows = [...rows, late];
   const lastRow = rows[rows.length - 1] as Record<string, unknown>;
+  const asked = new Map<string, number>();
   const git = (args: readonly string[]) => {
+    asked.set(args.join(" "), (asked.get(args.join(" ")) ?? 0) + 1);
     const out = (text: string, code = 0) => ({
       code,
       text,
@@ -97,16 +99,154 @@ void test("delta predecessor walk terminates on a 1,100-round chain containing a
       },
     },
   } as unknown as Parameters<typeof landing>[0];
-  assert.throws(
-    () =>
-      landing(
-        rc,
-        allRows,
-        [[rows.length, lastRow]],
-        { base, head: heads[heads.length - 1] as string },
-        [],
-        false,
-      ),
-    (err: unknown) => err instanceof LandingError && err.message.includes("--resolves late"),
-  );
+  // Bound the set lookups, not the time: a walk that rescans the history per round and span is cubic.
+  const has = Reflect.get(Set.prototype, "has") as (this: Set<unknown>, value: unknown) => boolean;
+  const limit = 10 * rows.length ** 2;
+  let lookups = 0;
+  Set.prototype.has = function (this: Set<unknown>, value: unknown) {
+    if (++lookups > limit) throw new Error("more than " + String(limit) + " set lookups");
+    return has.call(this, value);
+  };
+  try {
+    assert.throws(
+      () =>
+        landing(
+          rc,
+          allRows,
+          [[rows.length, lastRow]],
+          { base, head: heads[heads.length - 1] as string },
+          [],
+          false,
+        ),
+      (err: unknown) => err instanceof LandingError && err.message.includes("--resolves late"),
+    );
+  } finally {
+    Set.prototype.has = has;
+  }
+  // Each span is read once, and the advice reads the last one again.
+  const spans = [...asked].filter(([args]) => args.startsWith("rev-list --ancestry-path"));
+  assert.ok(spans.length >= rows.length - 2);
+  assert.ok(spans.filter(([, times]) => times > 1).length <= 1);
+});
+
+/** `size` first reviews, findings, overlapping deltas and consecutive deltas on one line of commits. */
+function overlapping(size: number) {
+  const base = "0".repeat(40);
+  const sha = (n: number) => (n + 1).toString(16).padStart(40, "0");
+  const review = (n: number, from?: number): Record<string, unknown> => ({
+    base,
+    head: sha(n),
+    dirty: false,
+    result: "clean",
+    ...(from === undefined ? {} : { delta_from: sha(from) }),
+  });
+  const each = (row: (n: number) => Record<string, unknown>) =>
+    Array.from({ length: size }, (_, n) => row(n));
+  const late = { result: "findings", finding_classes: { security: 1 } };
+  const rows = [
+    ...each((n) => review(n)),
+    ...each((n) => ({ ...review(size + n), ...late })),
+    ...each((n) => review(2 * size, n)),
+    ...each((n) => review(2 * size + n + 1, 2 * size + n)),
+  ].map((row, n) => ({ ...row, run_id: "run" + String(n) }));
+  const calls = { git: 0 };
+  const git = (args: readonly string[]) => {
+    calls.git++;
+    const [from = "", to = ""] = (args.at(-1) ?? "").split("..");
+    const first = parseInt(from, 16);
+    const line = Array.from({ length: Math.max(0, parseInt(to, 16) - first) }, (_, n) =>
+      sha(first + n),
+    );
+    const text =
+      args[0] === "rev-list" &&
+      !args.some((arg) => arg.includes("merges") || arg.includes("parents="))
+        ? line.reverse().join("\n")
+        : "";
+    const code = args[0] === "diff" && args.includes("--quiet") ? 1 : 0;
+    return { code, text, stdout: text, stderr: "", stdoutBytes: Buffer.from(text) };
+  };
+  const options = { max_rounds: 6, chain_automatic_merges: false };
+  const lp = { repo: "example", ref: "github.com/org/example#42", required: false, options };
+  const rc = { a: {}, git, entries: [], pre: { repoDir: "/repo" }, pol: { lp } };
+  return {
+    rows,
+    calls,
+    target: { base, head: sha(3 * size) },
+    rc: rc as unknown as Parameters<typeof landing>[0],
+  };
+}
+/** What `landing` ends with, and the set operations that it spends. */
+function spend({ rows, rc, target }: ReturnType<typeof overlapping>, limit: number) {
+  const { has, add } = Object.fromEntries(
+    ["has", "add"].map((name) => [name, Reflect.get(Set.prototype, name) as unknown]),
+  ) as Record<"has" | "add", (this: Set<unknown>, value: unknown) => never>;
+  let count = 0;
+  const step = () => {
+    if (++count > limit) throw new Error("more than " + String(limit) + " set operations");
+  };
+  Set.prototype.has = function (this: Set<unknown>, value: unknown) {
+    step();
+    return has.call(this, value);
+  };
+  Set.prototype.add = function (this: Set<unknown>, value: unknown) {
+    step();
+    return add.call(this, value);
+  };
+  try {
+    landing(rc, rows, [[rows.length, rows.at(-1) ?? {}]], target, [], true);
+    return { count, end: "answer" };
+  } catch (err) {
+    return { count, end: err instanceof LandingError ? "answer" : String(err) };
+  } finally {
+    Object.assign(Set.prototype, { has, add });
+  }
+}
+void test("a delta history past the size bound defers before its walk", () => {
+  // The largest history of four equal groups that is admitted has 15 of each; 16 pass 1,000 pairs.
+  for (const size of [16, 400]) {
+    const history = overlapping(size);
+    const { count, end } = spend(history, 100_000);
+    assert.ok(end.includes("long delta history"), end);
+    assert.equal(history.calls.git, 0);
+    assert.ok(count <= history.rows.length);
+  }
+});
+/** A finding and its fix, `size` deltas across that fix, and `size` later deltas from their head. */
+function parallel(size: number) {
+  const { rows, rc, calls } = overlapping(3);
+  const [first = {}, , , finding = {}] = rows;
+  const sha = (n: number) => (n + 1).toString(16).padStart(40, "0");
+  const after = (n: number, from: number) => ({ ...first, head: sha(n), delta_from: sha(from) });
+  const all = [
+    first,
+    { ...finding, head: sha(1) },
+    { ...after(2, 1), resolves: ["run1"] },
+    ...Array.from({ length: size }, () => after(3, 0)),
+    ...Array.from({ length: size }, () => after(4, 3)),
+  ].map((row, n) => ({ ...row, run_id: "run" + String(n) }));
+  return { rows: all, rc, calls, target: { base: "0".repeat(40), head: sha(4) } };
+}
+void test("the bounds limit the Git calls and the set operations of an admitted history", () => {
+  assert.ok(spend(parallel(31), 1_000_000).end.includes("long delta history"));
+  assert.equal(spend(parallel(30), 1_000_000).end, "answer");
+  // 60 rows with 15 findings: admitted by size, and stopped at the call bound of the first pass.
+  const wide = overlapping(15);
+  const { end } = spend(wide, 1_000_000);
+  assert.ok(end.includes("long delta history"), end);
+  // The budget counts requests, but repeated graph reads no longer spawn Git.
+  assert.ok(wide.calls.git > 0 && wide.calls.git < 60);
+});
+void test("unsuccessful graph reads are retried within the same 400-request budget", () => {
+  const wide = overlapping(15);
+  const git = wide.rc.git;
+  const rc = {
+    ...wide.rc,
+    git: (args: readonly string[]) => {
+      const result = git(args);
+      return args[0] === "rev-parse" || args[1] === "--parents" ? { ...result, code: 1 } : result;
+    },
+  };
+  const { end } = spend({ ...wide, rc }, 1_000_000);
+  assert.ok(end.includes("long delta history"), end);
+  assert.equal(wide.calls.git, 400);
 });

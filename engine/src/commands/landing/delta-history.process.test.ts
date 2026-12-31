@@ -1,56 +1,7 @@
-// Delta histories that land-check answers as Python does: every case in `cases` once deferred with `was`.
-import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
-import { test, type TestContext } from "node:test";
+// Delta histories on one chain. Every parity case once deferred with `was`.
+import { defersAll, delta, findings, parity, receipt } from "./delta-fixture.process.test.ts";
 
-import { findings, ref, setup } from "./full-range-fixture.process.test.ts";
-import { cleanRow } from "./node-compositor-fixture.test.ts";
-
-type Row = Record<string, unknown>;
-type Fixture = ReturnType<typeof fixture>;
-type Case = {
-  name: string;
-  /** The reason the case deferred with before the port. */
-  was: string;
-  code: number;
-  /** What Python must print, so a case cannot pass for another cause. */
-  shows: string;
-  options?: Row;
-  rows: (fx: Fixture) => Row[];
-};
-
-function fixture(t: TestContext, options: Row = {}) {
-  const policy = { max_rounds: 6, chain_automatic_merges: false, ...options };
-  const fx = setup(t, "- Review-options: " + JSON.stringify(policy) + "\n");
-  const review = (run: string, base: string, head: string, extra: Row = {}): Row => ({
-    ...cleanRow(ref, base, head, run),
-    ...extra,
-  });
-  const at = (sha: string) => fx.git("checkout", "-q", "--detach", sha);
-  const merge = (sha: string) => {
-    fx.git("merge", "-q", "--no-ff", sha, "-m", "merge");
-    return fx.git("rev-parse", "HEAD");
-  };
-  /** Commit `text` to `file` on the current head. */
-  const edit = (file: string, text: string) => {
-    writeFileSync(fx.repo + "/" + file, text);
-    fx.git("add", file);
-    fx.git("commit", "-qm", "edit");
-    return fx.git("rev-parse", "HEAD");
-  };
-  /** A commit beside the current head, which stays checked out. */
-  const beside = (from: string, file: string) => {
-    const here = fx.git("rev-parse", "HEAD");
-    at(from);
-    const sha = fx.commit(file);
-    at(here);
-    return sha;
-  };
-  return { ...fx, review, at, merge, edit, beside };
-}
-const delta = (from: string, ...resolves: string[]) => ({ delta_from: from, resolves });
-
-const cases: Case[] = [
+parity([
   {
     name: "an unreviewed merge between a finding and a later delta",
     was: "non-descendant delta",
@@ -176,27 +127,9 @@ const cases: Case[] = [
       ];
     },
   },
-];
+]);
 
-for (const { name, was, code, shows, options, rows } of cases)
-  void test(`${was}: ${name}`, (t) => {
-    const fx = fixture(t, options);
-    const all = rows(fx);
-    const target = all.at(-1)?.["event"] === undefined ? all.pop() : undefined;
-    fx.parity(all, code, typeof target?.["base"] === "string" ? target["base"] : fx.base, shows);
-  });
-
-// What still needs Python leaves the call before the lock and before a replay.
-const receipt = (base: string, head: string): Row => ({
-  event: "implementation",
-  role: "implementer",
-  repo: "demo",
-  model: "alpha",
-  ref,
-  base,
-  head,
-});
-const defers: { reason: string; name: string; options?: Row; rows: (fx: Fixture) => Row[] }[] = [
+defersAll([
   {
     name: "an author receipt on the range of a fix",
     reason: "scoped predecessor qualification",
@@ -230,46 +163,6 @@ const defers: { reason: string; name: string; options?: Row; rows: (fx: Fixture)
     },
   },
   {
-    name: "a delta whose finding an inner fix resolved",
-    reason: "nested delta qualification",
-    rows: ({ review, base, head, commit }) => {
-      const [two, three, four] = [commit("a"), commit("b"), commit("c")];
-      return [
-        review("one", base, head),
-        review("two", base, two, { ...findings, delta_from: head }),
-        review("fix", base, three, delta(two, "two")),
-        review("wide", base, four, { delta_from: head }),
-      ];
-    },
-  },
-  {
-    name: "a finding on the head that one of two deltas resolves",
-    reason: "multiple delta destinations",
-    rows: ({ review, base, head, commit }) => {
-      const two = commit("a");
-      return [
-        review("one", base, head, findings),
-        review("fix", base, two, delta(head, "one")),
-        review("last", base, two, { ...findings, delta_from: head }),
-      ];
-    },
-  },
-  {
-    name: "a finding of an inner range that an automatic merge follows",
-    reason: "cross-base delta",
-    rows: ({ review, base, head, commit, beside, merge }) => {
-      const [two, three] = [commit("a"), commit("b")];
-      const last = merge(beside(base, "side"));
-      return [
-        review("one", base, head),
-        review("two", base, two, { delta_from: head }),
-        review("three", base, three, { delta_from: two }),
-        review("wide", base, last, { delta_from: head }),
-        review("late", two, three, findings),
-      ];
-    },
-  },
-  {
     name: "a chained merge of a commit that the landing base lacks",
     reason: "merge chain",
     options: { chain_automatic_merges: true },
@@ -278,9 +171,4 @@ const defers: { reason: string; name: string; options?: Row; rows: (fx: Fixture)
       return [review("one", base, head, findings), review("two", base, last, delta(head, "one"))];
     },
   },
-];
-for (const { name, reason, options, rows } of defers)
-  void test(`still defers, ${reason}: ${name}`, (t) => {
-    const fx = fixture(t, options);
-    assert.deepEqual(fx.native(rows(fx)).actual, { status: "defer", reason });
-  });
+]);

@@ -301,6 +301,7 @@ export function nodeCompositorPorts(
         },
         checkNames,
         checkRanges: (rows, entries) => {
+          nr.checkSize(rows, pol.lp.legacyItem);
           if (pol.binding && typeof ld.planBinding(a, pol.lp, entries, pre.replay) !== "object")
             rh.defer("plan transfer ledger changed");
           const rc: nr.RC = { ...ctxOf(ctx), entries };

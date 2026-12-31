@@ -130,7 +130,7 @@ function shared(fx: Fixture) {
   return { two, up, other, rebased: fx.edit("early", "one\n") };
 }
 // The fixture fails a call that replays and then defers. The range matcher needs no replay here.
-void test("a predecessor that only a replay compares with the landing defers before it", (t) => {
+void test("a predecessor that only a replay compares with the landing", (t) => {
   const fx = fixture(t);
   const { two, up, other, rebased } = shared(fx);
   const rows = [
@@ -138,8 +138,7 @@ void test("a predecessor that only a replay compares with the landing defers bef
     fx.review("other", other, {}, up),
     fx.review("last", rebased, { ...findings, delta_from: two }, up),
   ];
-  const reason = "contained recovery target";
-  assert.deepEqual(fx.native(rows, up).actual, { status: "defer", reason });
+  fx.parity(rows, 3, up, "review findings: last");
 });
 void test("a finding of another base that only a replay compares defers before it", (t) => {
   const fx = fixture(t);
@@ -163,4 +162,42 @@ void test("a rebased fix that the range matcher can only replay defers before it
   ];
   const reason = "replay of a rewritten delta";
   assert.deepEqual(fx.native(rows, up).actual, { status: "defer", reason });
+});
+void test("replay answers that differ from each other defer before any of them", (t) => {
+  const fx = fixture(t);
+  const { two, up, rebased } = shared(fx);
+  const last = fx.edit("early", "two\n");
+  fx.at(two);
+  const wider = fx.commit("z");
+  fx.at(last);
+  // Only the first of the two reviews on the old commits matches the rebased predecessor.
+  const rows = [
+    fx.review("one", rebased, {}, up),
+    fx.review("late", two, findings, up),
+    fx.review("fix", wider, { resolves: ["late"] }, up),
+    fx.review("last", last, { delta_from: rebased }, up),
+  ];
+  const reason = "finding outside delta history";
+  assert.deepEqual(fx.native(rows, up).actual, { status: "defer", reason });
+});
+
+void test("65 reviews defer before replaying a deletion cherry-picked onto another base", (t) => {
+  const fx = fixture(t, { max_rounds: 100 });
+  const old = fx.commit("gone");
+  fx.git("rm", "gone");
+  fx.git("commit", "-qm", "delete");
+  const deleted = fx.git("rev-parse", "HEAD");
+  fx.at(old);
+  const base = fx.commit("side");
+  fx.git("cherry-pick", deleted);
+  const rows = Array.from({ length: 65 }, (_, i) =>
+    fx.review(String(i), deleted, i === 0 ? { delta_from: old } : {}, old),
+  );
+  assert.deepEqual(fx.native(rows, base).actual, { status: "defer", reason: "long delta history" });
+});
+void test("eleven reviews with a final delta stay native", (t) => {
+  const fx = fixture(t, { max_rounds: 100 });
+  const rows = Array.from({ length: 10 }, (_, i) => fx.review(String(i), fx.head));
+  rows.push(fx.review("last", fx.commit("fix"), { delta_from: fx.head }));
+  fx.parity(rows, 0);
 });

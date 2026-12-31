@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { fullRanges } from "./full-ranges.ts";
+import { checkRanges, fullRanges } from "./full-ranges.ts";
 import { LandingAdviceError } from "./review-evidence.ts";
 
 for (const unreadable of ["before", "after"]) {
@@ -38,3 +38,62 @@ for (const unreadable of ["before", "after"]) {
     );
   });
 }
+
+// No delta keeps the ordinary route. Admitted deltas reach matching. Oversized histories
+// must leave both passes before Git, replay or any caller-owned lock or write.
+for (const [size, marks, over] of [
+  [11, 13, false],
+  [63, 0, false],
+  [64, 0, false],
+  [65, 0, true],
+  [27, 37, false],
+  [25, 40, false],
+  [13, 77, true],
+] as const) {
+  void test(`delta admission: ${size} reviews and ${marks} resolutions`, () => {
+    const [base, head, old] = ["1".repeat(40), "2".repeat(40), "3".repeat(40)] as const;
+    const row = { ref: "item", base, head: old, result: "clean", dirty: false };
+    const rows = Array.from({ length: size }, (_, i) => ({
+      ...row,
+      run_id: String(i),
+      ...(i ? {} : { delta_from: base, resolves: Array<string>(marks).fill("fix") }),
+    }));
+    const calls = { git: 0, replay: 0 };
+    const git = (args: readonly string[]) => {
+      calls.git++;
+      if (args.includes("merge-tree") || args.includes("--remerge-diff")) calls.replay++;
+      throw new Error("reached Git");
+    };
+    const names = new Set(["demo"]);
+    const lp = { ref: "item", repo: "demo", names, trustedNames: names, options: {} };
+    const rc = { git, pol: { lp }, a: {} } as unknown as ReturnType<
+      Parameters<typeof checkRanges>[0]
+    >;
+    for (const run of [
+      () => checkRanges(() => rc, rows, { base, head }),
+      () => fullRanges(rc, rows, base, head, true),
+      () => fullRanges(rc, rows, base, head),
+    ]) {
+      assert.throws(
+        run,
+        (error: unknown) =>
+          error instanceof Error && error.message === (over ? "long delta history" : "reached Git"),
+      );
+    }
+    if (over) assert.deepEqual(calls, { git: 0, replay: 0 });
+  });
+}
+void test("long full-only history keeps its native answer", () => {
+  const base = "1".repeat(40),
+    head = "2".repeat(40);
+  const rows = Array.from({ length: 65 }, (_, i) => ({
+    ref: "item",
+    base,
+    head,
+    dirty: false,
+    result: "clean",
+    run_id: String(i),
+  }));
+  const rc = { a: {}, pol: { lp: { options: {} } } } as unknown as Parameters<typeof fullRanges>[0];
+  assert.equal(fullRanges(rc, rows, base, head).reviews.length, 65);
+});

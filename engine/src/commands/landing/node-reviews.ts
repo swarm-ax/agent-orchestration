@@ -41,7 +41,7 @@ export { validatedOwners } from "./legacy-owners.ts";
 export { ledgerNames, legacyCheck } from "./legacy-checkout.ts";
 export { governanceSnapshot, ledgerRefKey, watchInputs } from "./governance.ts";
 export { planFollowups, planRetro } from "./entry-p8b.ts";
-export { checkRanges } from "./entry-p6b.ts";
+export { checkRanges, checkSize } from "./entry-p6b.ts";
 export { transfersSet } from "../shared/standalone.ts";
 export { protocolReminder, protocolSelectionCheck } from "./protocol-advisories.ts";
 type Row = rev.Row;

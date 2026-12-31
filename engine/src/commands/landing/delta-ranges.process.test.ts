@@ -271,10 +271,9 @@ void test("an empty merge carries the clean predecessor and its equivalent patch
   parity([first, { ...delta, head: git("rev-parse", "HEAD"), resolves: [] }], 0);
 });
 
-void test("a blocking delta without predecessor coverage delegates before the lock", (t) => {
-  const { delta, native } = pair(t);
-  const { actual } = native([{ ...delta, ...findings, resolves: [] }]);
-  assert.deepEqual(actual, { status: "defer", reason: "blocking delta without coverage" });
+void test("a blocking delta without predecessor coverage names its own recovery", (t) => {
+  const { delta, parity, base } = pair(t);
+  parity([{ ...delta, ...findings, resolves: [] }], 3, base, "--resolves run2");
 });
 
 void test("serial merges preserving the predecessor patch retain the recovery resolution", (t) => {
