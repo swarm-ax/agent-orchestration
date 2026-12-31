@@ -185,7 +185,8 @@ export function nodeCompositorPorts(
       // A plan's holds replay the arguments as given, before the range is inferred into `a`.
       const replay = a["plan"] === true ? { ...res.replay } : res.replay;
       Object.assign(a, res.a);
-      if (rawNoBase) Object.assign(replay, { _raw_no_base: true });
+      // `a` now holds the inferred range, which retry commands keep; admission also needs the raw fact.
+      if (rawNoBase) [a, replay].forEach((args) => Object.assign(args, { _raw_no_base: true }));
       const prepared: NodePre["prepared"] = res.prepared
         ? { item: res.prepared.item, state: res.prepared.state, saved: res.saved }
         : null;
@@ -209,7 +210,7 @@ export function nodeCompositorPorts(
       };
       const pfO = {
         a,
-        admissionArgs: replay,
+        admissionArgs: a["plan"] === true ? replay : undefined,
         repoDir,
         assets,
         rawAssets,
