@@ -376,6 +376,7 @@ jobs:
       dependencies: ${{ steps.dependencies.outcome }}
       comments: ${{ steps.comments.outcome }}
       diff_base: ${{ steps.diff-base.outputs.sha }}
+      land_process_weights: ${{ steps.process-weights.outputs.weights }}
       process_shards: ${{ steps.process-selection.outputs.shards }}
       process_full: ${{ steps.process-selection.outputs.full }}
       queue_shards: ${{ github.event_name != 'pull_request' && steps.process-selection.outputs.shards || '' }}
@@ -484,9 +485,35 @@ jobs:
           path: engine/swarmready-flaky-recovery.json
           if-no-files-found: error
           retention-days: 7
+      - name: Refresh weights from green land runs
+        id: process-weights
+        if: inputs.base_sha != '' && github.workflow == 'ao-land-queue' && github.ref == 'refs/heads/main' && vars.AO_PROCESS_WEIGHT_REFRESH != 'off'
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          scratch=$(mktemp -d)
+          trap 'rm -rf "$scratch"' EXIT
+          since=$(date -u -d '7 days ago' +%F)
+          runs=$(timeout 8s gh run list --repo "$GITHUB_REPOSITORY" --workflow land-queue.yml --branch main \
+            --status success --created ">=$since" --limit 3 --json databaseId --jq '.[].databaseId')
+          logs=()
+          for id in $runs; do
+            [[ "$id" =~ ^[1-9][0-9]*$ ]] || continue
+            if timeout 8s gh api --allow-escape-sequences "repos/$GITHUB_REPOSITORY/actions/runs/$id/logs" > "$scratch/run.zip" &&
+              timeout 3s unzip -p "$scratch/run.zip" '[0-9]*_typescript _ ts-process-queue (*).txt' > "$scratch/$id.log" 2>/dev/null; then
+              echo "Using process timing evidence from green land run $id"
+              logs+=(--log "$scratch/$id.log")
+            fi
+          done
+          if (( ${#logs[@]} )); then
+            env -u GH_TOKEN node tooling/test-timing/refresh-weights.ts "${logs[@]}" --github-output "$GITHUB_OUTPUT"
+          fi
       - name: Select process test shards
         id: process-selection
         env:
+          AO_PROCESS_WEIGHT_OVERRIDES: ${{ steps.process-weights.outputs.weights }}
           EVENT_NAME: ${{ inputs.base_sha != '' && 'merge_group' || github.event_name }}
           CANDIDATE_BASE: ${{ steps.diff-base.outputs.sha }}
           # Queue runs size their shards from the shared runner pool; a failed read uses a static budget.
@@ -594,6 +621,7 @@ jobs:
     defaults: *engine-defaults
     env:
       AO_PROCESS_SHARD: ${{ matrix.shard }}
+      AO_PROCESS_WEIGHT_OVERRIDES: ${{ needs.ts-unit-and-gates.outputs.land_process_weights }}
       AO_REQUIRE_ENGINE_SANDBOX: "1"
     steps:
       - *checkout
