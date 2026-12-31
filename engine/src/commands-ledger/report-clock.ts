@@ -11,7 +11,8 @@ const NAME = pythonRegex(String.raw`^[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+)
 const BARE_NAME = pythonRegex(String.raw`^[A-Za-z_]+\Z`);
 
 function zonePath({ TZ, TZDIR }: Caller): string | undefined {
-  if (TZDIR !== undefined) return undefined;
+  if (TZDIR !== undefined || (process.platform !== "linux" && process.platform !== "darwin"))
+    return undefined;
   if (TZ === undefined) return "/etc/localtime";
   if (
     !NAME.test(TZ) ||
