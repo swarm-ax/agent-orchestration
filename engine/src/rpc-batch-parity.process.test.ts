@@ -329,6 +329,29 @@ sys.addaudithook(event)`),
   };
 }
 
+void test("a refused batch leaves no ledger cache behind", (t) => {
+  const box = makeBox(t);
+  const env = { ...box.env, XDG_CACHE_HOME: join(box.root, "cache") };
+  // Past the cache's racy-stat window, so the archive's lines may be saved.
+  const node = nodeHook("const now = Date.now; Date.now = () => now() + 10_000;");
+  const prepare: Prepare = ({ root, store, lock, ledger }) => {
+    fs.chmodSync(root, 0o700);
+    fs.mkdirSync(store);
+    fs.mkdirSync(lock);
+    fs.writeFileSync(ledger + ".archive-0000000000000001", '{"event":"friction","ref":"x"}\n');
+    fs.writeFileSync(ledger, "");
+  };
+  const now = "2026-12-31T10:00:00Z";
+  const backlog = mutate(1, "backlog", ["--repo", "orchard", "--now", now]);
+  const cached = (batch: unknown) => {
+    reset(box, prepare);
+    const run = runTs({ ...box, env }, batch, { veto: "context", node });
+    return [run.stdout.includes('"status":0'), fs.existsSync(env.XDG_CACHE_HOME)];
+  };
+  assert.deepEqual(cached(backlog), [true, true]);
+  assert.deepEqual(cached([backlog, keyed(2)]), [false, false]);
+});
+
 void test("a change at the lock, after the first write, is answered like Python or never repeated", (t) => {
   // capability: keyed writes require flock
   if (!flock) return t.skip("keyed writes require flock");
