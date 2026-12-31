@@ -171,6 +171,33 @@ void test("a same-size archive rewrite that preserves its Python identity cannot
   assert.ok(agree(oracle, engine).includes("pool-b effort quarantined"));
 });
 
+void test("a same-size archive rewrite from a null to a numeric result invalidates the cache hit", (t) => {
+  const original = evidence + jsonl([{ ...checks(NOW, 1)[0], result: null, verified: true }]);
+  const rewritten = original.replace('"result":null', '"result":1234');
+  const mtime = 1_700_000_000;
+  assert.equal(Buffer.byteLength(rewritten), Buffer.byteLength(original));
+  const [oracle, engine] = warm(t, ({ cwd }) => {
+    const path = join(cwd, archive);
+    writeFileSync(path, original);
+    utimesSync(path, mtime, mtime);
+  });
+  assert.ok(agree(oracle, engine).includes("1/5 consecutive verified checks"));
+
+  for (const { cwd } of [oracle, engine]) {
+    const path = join(cwd, archive);
+    writeFileSync(path, rewritten);
+    utimesSync(path, mtime, mtime);
+  }
+  const cached = unchanged(oracle, () => python(args, oracle));
+  assert.equal(cached.exitCode, 0, cached.stderr);
+  assert.ok(cached.stdout.includes("1/5 consecutive verified checks"));
+  const actual = unchanged(engine, () => native(args, engine));
+  assert.equal(actual.status, "defer", JSON.stringify(actual));
+
+  for (const box of [oracle, engine]) box.env.AO_LEDGER_CACHE = "0";
+  assert.ok(agree(oracle, engine).includes("0/5 consecutive verified checks"));
+});
+
 void test("unknown version, bad digest, packed corruption and due verification defer without effects", (t) => {
   for (const [key, before, after] of [
     ["version", '"[0-9a-f]{64}"', '"unknown"'],

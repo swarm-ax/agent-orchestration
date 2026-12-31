@@ -83,10 +83,10 @@ function signature(row: Row): string {
   return JSON.stringify(
     FIELDS.map((key) => {
       const value = row[key];
+      if (value === null || value === undefined) return null;
       if (typeof value === "string" || typeof value === "boolean") return value;
-      return Array.isArray(value)
-        ? value.filter((item: unknown) => typeof item === "string")
-        : null;
+      if (Array.isArray(value)) return value.filter((item: unknown) => typeof item === "string");
+      return { unsupported: true };
     }),
   );
 }
