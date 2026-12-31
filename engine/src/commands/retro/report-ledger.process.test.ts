@@ -380,7 +380,7 @@ const emptied: Case[] = [
     EMPTY.map((value) => {
       const path = key.split(".");
       const yaml = path
-        .map((part, at) => `${"  ".repeat(at)}${part}:`)
+        .map((part, depth) => `${"  ".repeat(depth)}${part}:`)
         .join("\n")
         .concat(` ${value}\n`);
       return { name: `assets ${key} ${value}`, active: three, files: { "assets.yaml": yaml } };
