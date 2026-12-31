@@ -58,6 +58,18 @@ const answers: Spec[] = [
   { name: "launcher variables without assets", assets: null, plans: PLANS, env: LAUNCHER },
   { name: "python engine pin", plans: PLANS, env: { AO_ENGINE: "python" } },
   {
+    name: "variables Python does not read",
+    plans: PLANS,
+    env: {
+      ORCH_BIN: "/nonexistent/orch",
+      AO_NATIVE: "0",
+      AO_CMD_GUARD: "1",
+      AO_PLAN_LOCK_FD: "9",
+      AO_PRIVATE_TERMS: "/nonexistent",
+      GIT_PAGER: "cat",
+    },
+  },
+  {
     name: "future backlog events",
     plans: { "simple.md": plan([row("a1", "running")], "Owner thread: owner-1") },
     home: {
@@ -310,6 +322,13 @@ const adversarial: Spec[] = [
     plans: PLANS,
     env: { AO_PYTHON_CLI: "orch.py" },
     defers: "steering variable",
+  },
+  {
+    name: "structured plan store with an unusable ORCH_BIN",
+    assets: "preferences: {plans: {state: structured}}\n",
+    plans: PLANS,
+    env: { ORCH_BIN: "/nonexistent/orch" },
+    defers: "plans.state is not markdown",
   },
   {
     name: "ledger cache switch",

@@ -76,7 +76,7 @@ function retroPolicy(env: Where, assets: LogAssets, repo: string): ReadonlyMap<s
   if ([".agents/orchestration.md", "AGENTS.md"].every((file) => isAbsent(join(root, file))))
     return new Map();
   const policy = openPolicy(root);
-  if (!policy.found || repoOf("", env, assets.repoKey) !== repo) return new Map();
+  if (!policy.found || repoOf("", env, assets.aliases) !== repo) return new Map();
   compatibility(root);
   return retroOptions(policy);
 }

@@ -96,7 +96,7 @@ export function ownPolicy(
   if (repoDir) return true;
   const where = { cwd: env.repoRoot, env: env.env ?? deferNow("no environment") };
   const aliases = repoAliases(assets);
-  return repoOf("", where, (name) => aliasRepo(name, aliases) ?? name) === repo;
+  return repoOf("", where, aliases) === repo;
 }
 
 /** Whether the call runs at the top of a checkout whose policy declares this `Repo-name`, the only
