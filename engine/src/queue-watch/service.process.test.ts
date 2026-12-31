@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { CLI, fixture, until } from "./service-test-fixture.ts";
+import { CLI, fixture, until } from "./service.fixture.ts";
 import { addWatch, endWatch, readRecords, tryLock } from "./store.ts";
 
 const ENTRIES = [CLI, fileURLToPath(new URL("../native.ts", import.meta.url))];
