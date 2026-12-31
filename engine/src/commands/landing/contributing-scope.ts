@@ -6,6 +6,7 @@ import { qualifyingReview, receiptModel } from "../review/qualifying.ts";
 import { defer } from "./complex-ref.ts";
 import { LandingError } from "./entry.ts";
 import type { RC } from "./node-review-context.ts";
+import type { Replay } from "./range-plan.ts";
 import { preserves } from "./replay-probe.ts";
 
 const CONFLICT = "reconcile conflicting scope author receipts for the current range";
@@ -59,7 +60,7 @@ function qualified(rc: RC, ctx: ScopeContext, x: Numbered): boolean {
   return qualifyingReview([x.row], [x.row], catalog, author, family, options) !== undefined;
 }
 
-function reach(rc: RC, relevant: readonly Relevant[], x: Numbered): Reach {
+function reach(rc: RC, relevant: readonly Relevant[], x: Numbered, replay?: Replay): Reach {
   let found: Reach;
   // Fresh ranges: a compiled build copies a wider record into a narrower one.
   const old = { base: x.base, head: x.head };
@@ -69,8 +70,8 @@ function reach(rc: RC, relevant: readonly Relevant[], x: Numbered): Reach {
     if (r.base === x.base && r.head === x.head) link = "sure";
     else {
       const next = { base: r.base, head: r.head };
-      if (preserves(rc.git, old, next, true)) link = "sure";
-      else if (preserves(rc.git, old, next, true, true)) link = "maybe";
+      if (preserves(rc.git, old, next, true, false, replay)) link = "sure";
+      else if (preserves(rc.git, old, next, true, true, replay)) link = "maybe";
     }
     if (link === "sure" && r.sure) return "sure";
     if (link !== undefined) found = "maybe";
@@ -91,18 +92,24 @@ function finalCut(rows: Numbered[], target: Span): number {
 }
 
 /** The ranges the target's delta chain depends on, each with the last row position that counts. */
-function contributing(rc: RC, ctx: ScopeContext, rows: Numbered[], target: Span): Relevant[] {
+function contributing(
+  rc: RC,
+  ctx: ScopeContext,
+  rows: Numbered[],
+  target: Span,
+  replay?: Replay,
+): Relevant[] {
   const deltas = rows.filter((x) => rev.truthy(x.row.delta_from));
   const relevant: Relevant[] = [];
   // Only reviews that survive the cut start the walk; earlier history still serves them.
   const cut = finalCut(rows, target);
   for (const x of deltas.filter((d) => d.n >= cut)) {
     const sure = x.base === target.base && x.head === target.head;
-    if (sure || preserves(rc.git, { base: x.base, head: x.head }, target, true, true))
+    if (sure || preserves(rc.git, { base: x.base, head: x.head }, target, true, true, replay))
       relevant.push({ base: x.base, head: x.head, cutoff: x.n + 1, sure });
   }
   for (const x of [...deltas].reverse()) {
-    const link = reach(rc, relevant, x);
+    const link = reach(rc, relevant, x, replay);
     if (link === undefined) continue;
     const sure = link === "sure" && qualified(rc, ctx, x);
     relevant.push({ base: x.base, head: String(x.row.delta_from), cutoff: x.n, sure });
@@ -116,14 +123,15 @@ export function contributingScope(
   ctx: ScopeContext,
   rows: readonly rev.Row[],
   target: Span,
+  replay?: Replay,
 ): void {
   const findings = rows.some((r) => NOT_CLEAN.has(r.result));
   if (!findings && !rows.some((r) => rev.truthy(r.delta_from))) return;
   const all = readable(rows, ctx.impl);
   const bad = all.filter((x) => conflicting(ctx, x.base, x.head));
   if (bad.length === 0) return;
-  const relevant = contributing(rc, ctx, all, target);
-  const reached = bad.map((x) => reach(rc, relevant, x));
+  const relevant = contributing(rc, ctx, all, target, replay);
+  const reached = bad.map((x) => reach(rc, relevant, x, replay));
   if (reached.includes("sure")) throw new LandingError(CONFLICT);
   // With findings, Python also reads full reviews and resolutions outside the delta chain.
   const contained = (x: Numbered) => !rev.truthy(x.row.delta_from) || x.row.resolves !== undefined;

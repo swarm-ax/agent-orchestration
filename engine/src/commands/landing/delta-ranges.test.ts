@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { runInNewContext } from "node:vm";
 
 import { checkoutGit } from "../../review-pack/hermetic-git.ts";
 import { landing, preserves } from "./delta-ranges.ts";
@@ -178,11 +179,12 @@ for (const [name, history, expected] of [
   ["A2: overlapping spans below the former bound", overlapping(15), "hold"],
   ["A2: parallel spans below the former bound", parallel(30), "nested delta qualification"],
 ] as const)
-  void test(name, { timeout: 120_000 }, () => {
+  void test(name, () => {
     const { rc, rows, target, replays } = history;
     let outcome = "answer";
     try {
-      landing(rc, rows, [[rows.length, rows.at(-1) ?? {}]], target, [], true);
+      const check = () => landing(rc, rows, [[rows.length, rows.at(-1) ?? {}]], target, [], true);
+      runInNewContext("check()", { check }, { timeout: 120_000 });
     } catch (error) {
       if (!(error instanceof Error)) throw error;
       outcome = error instanceof LandingError ? "hold" : error.message;

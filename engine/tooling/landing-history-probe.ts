@@ -1,4 +1,5 @@
 // From engine/: node tooling/landing-history-probe.ts PRIVATE.json BASE_ENGINE OBJECTS
+// Or run with --controls BASE_ENGINE for synthetic identity, diff and partial-clone controls.
 // PRIVATE.json is an ordered array of histories (arrays of review-round ledger
 // rows, oldest first). Supply a disposable copy and the repository's Git object
 // directory. Only aggregate counts and one-based history positions leave here.
@@ -21,9 +22,11 @@ import {
   runPy,
 } from "../src/commands/landing/node-compositor-fixture.test.ts";
 import { spawnUtf8Exec, type Exec } from "../src/core/entry.ts";
+import { controls, partial } from "./landing-history-controls.ts";
 
-const [input, baseEngine, objects] = process.argv.slice(2);
-if (objects === undefined || baseEngine === undefined || input === undefined)
+const [input, baseEngine, objects = ""] = process.argv.slice(2);
+const synthetic = input === "--controls";
+if ((!synthetic && !objects) || baseEngine === undefined || input === undefined)
   throw Error("Supply PRIVATE.json BASE_ENGINE OBJECTS");
 const previous = (await import(resolve(baseEngine, "src/commands/landing/entry-p9b.ts"))) as {
   landCheckCmd: typeof landCheckCmd;
@@ -38,12 +41,14 @@ function readCopy(path: string): Row[][] {
   }
   throw Error("Supply a readable JSON array of review histories");
 }
-const histories = readCopy(input);
-if (!histories.length) throw Error("Supply at least one history");
+
 const ref = "github.com/org/demo#7";
+const copy = synthetic ? [] : readCopy(input);
+if (!synthetic && !copy.length) throw Error("Supply at least one history");
 const fx = makeRepoFixture(
   '## Orchestration\n- Repo-name: demo\n- Land: squash merge\n- Review-options: {"max_rounds":20,"chain_automatic_merges":true}\n',
 );
+const histories = synthetic ? controls(fx, ref) : copy;
 const { dir, repo, assets } = fx;
 const env = { ...fx.env, PATH: dir + ":" + fx.env["PATH"] };
 const ledger = dir + "/ledger.jsonl",
@@ -99,11 +104,20 @@ function run(before: string, cmd?: typeof landCheckCmd) {
     if (file.startsWith("ledger.jsonl.") || file === "receipt")
       rmSync(dir + "/" + file, { recursive: true, force: true });
   writeFileSync(ledger, before);
+  const calls: string[] = [],
+    writes: string[] = [];
+  const packs = () => readdirSync(repo + "/.git/objects/pack").sort();
+  const initial = packs();
   const effects = { git: 0, replayCalls: 0, lockFiles: 0, events: 0, receipts: 0 };
   const exec: Exec = (request) => {
-    if (request.file === "git") effects.git++;
-    if (request.args.includes("merge-tree") || request.args.includes("--remerge-diff"))
+    if (request.file === "git") {
+      calls.push(JSON.stringify(request.args));
+      effects.git++;
+    }
+    if (request.args.includes("merge-tree") || request.args.includes("--remerge-diff")) {
       effects.replayCalls++;
+      writes.push(JSON.stringify(request.args));
+    }
     return spawnUtf8Exec(request);
   };
   const answer = cmd
@@ -122,10 +136,11 @@ function run(before: string, cmd?: typeof landCheckCmd) {
   const saved: unknown = existsSync(receipt) ? JSON.parse(readFileSync(receipt, "utf8")) : null;
   effects.events = events.length;
   effects.receipts = Number(saved !== null);
-  effects.lockFiles = readdirSync(dir).filter(
-    (name) => name.startsWith("ledger.jsonl.") && name.includes("lock"),
-  ).length;
-  return { answer, events, saved, effects };
+  const locks = readdirSync(dir)
+    .filter((name) => name.startsWith("ledger.jsonl.") && name.includes("lock"))
+    .sort();
+  effects.lockFiles = locks.length;
+  return { answer, events, saved, effects, calls, writes, locks, packed: !equal(initial, packs()) };
 }
 
 const stats = () => ({
@@ -140,6 +155,11 @@ const report = {
   histories: histories.length,
   base: stats(),
   head: stats(),
+  orderedGitChanges: [] as number[],
+  extraEffects: [] as number[],
+  lockChanges: [] as number[],
+  packChanges: [] as number[],
+  writeChanges: [] as number[],
   lost: [] as number[],
   gained: [] as number[],
 };
@@ -167,7 +187,7 @@ function count(
 
 let position = 0;
 try {
-  writeFileSync(repo + "/.git/objects/info/alternates", resolve(objects) + "\n");
+  if (!synthetic) writeFileSync(repo + "/.git/objects/info/alternates", resolve(objects) + "\n");
   // Pin policy discovery to the fixture in both engines. The original Git
   // objects still supply every range, diff, ancestry check and replay.
   const policy = git(repo, ["ls-tree", fx.base, "--", "AGENTS.md"]);
@@ -175,6 +195,7 @@ try {
     dir + "/git",
     `#!/bin/sh
 case " $* " in
+  *" diff "*) if test -f "\${0%/*}/fail-diff"; then exit 128; fi;;
   *" ls-tree -z "*" -- .agents AGENTS.md ") printf '%s\\0' '${policy}'; exit 0;;
   *" log -G Repo-name "*" -- .agents/orchestration.md AGENTS.md ") exit 0;;
 esac
@@ -184,6 +205,7 @@ PATH="\${PATH#*:}" exec git "$@"
   );
   for (const [i, rows] of histories.entries()) {
     position = i + 1;
+    if (synthetic && position >= 7) partial(fx, position === 7);
     const { base, head } = rows.at(-1) ?? {};
     if (
       typeof base !== "string" ||
@@ -205,7 +227,9 @@ PATH="\${PATH#*:}" exec git "$@"
         merge_queue: false,
       }),
     );
-    const before = rows.map((row) => JSON.stringify(review(row)) + "\n").join("");
+    const before = rows.map((row) => JSON.stringify(synthetic ? row : review(row)) + "\n").join("");
+    if (synthetic && position === 6) writeFileSync(dir + "/fail-diff", "");
+    if (synthetic && position === 7) rmSync(dir + "/fail-diff");
     const a = run(before, previous.landCheckCmd),
       b = run(before, landCheckCmd),
       py = a.answer.status === "handled" || b.answer.status === "handled" ? run(before) : undefined;
@@ -214,13 +238,46 @@ PATH="\${PATH#*:}" exec git "$@"
       (py.answer.status !== "handled" || ![0, 3].includes(py.answer.exitCode))
     )
       throw Error("Check Python oracle at history " + (i + 1));
+    if (
+      synthetic &&
+      position === 6 &&
+      [a, b].some((side) => !side.calls.some((call) => call.includes('"diff"')))
+    )
+      throw Error("Expected both engines to encounter the failed diff");
     const was = count(report.base, a, py, i + 1),
       now = count(report.head, b, py, i + 1);
+    if (!equal(a.calls, b.calls)) report.orderedGitChanges.push(position);
+    if (!equal(a.locks, b.locks)) report.lockChanges.push(position);
+    if (a.packed || b.packed) report.packChanges.push(position);
+    if (!equal(a.events, b.events) || !equal(a.saved, b.saved)) report.writeChanges.push(position);
+    let cursor = 0;
+    for (const call of b.writes) {
+      const match = a.writes.indexOf(call, cursor);
+      if (match < 0) {
+        report.extraEffects.push(position);
+        break;
+      }
+      cursor = match + 1;
+    }
     if (was && !now) report.lost.push(i + 1);
     if (!was && now) report.gained.push(i + 1);
     if ((i + 1) % 25 === 0) console.error("Compared", i + 1);
   }
   console.log(JSON.stringify(report));
+  if (
+    [
+      report.lost,
+      report.gained,
+      report.extraEffects,
+      report.packChanges,
+      report.lockChanges,
+      report.writeChanges,
+      report.head.afterReplay,
+      report.head.differences,
+      report.head.effectDifferences,
+    ].some((list) => list.length)
+  )
+    process.exitCode = 1;
 } catch {
   throw Error(
     "Check the review rows, Git objects and Python oracle at history " + String(position),

@@ -38,15 +38,6 @@ function rewritten(git: Git, from: string, head: string): boolean {
   const line = git(["rev-list", "--first-parent", "--parents", from + ".." + head]);
   return line.code !== 0 || !line.text.trimEnd().endsWith(" " + from);
 }
-/** The Git of the range matcher before the lock. A history with a rewritten fix often defers later,
- * so it defers here rather than replay first. */
-export function matcherGit(git: Git, rows: Rows): Git {
-  if (!rows.some((row) => row._rewritten === true)) return git;
-  return (args, input) =>
-    args[0] === "merge-tree" || args.includes("--remerge-diff")
-      ? defer("replay of a rewritten delta")
-      : git(args, input);
-}
 /** `_filter_delta_resolutions`: a delta resolves a blocking finding only when Git shows the fix. */
 function deltaResolves(git: Git, row: Row, targets: readonly Row[], checked: Rows, o: Options) {
   const blocking = targets.filter((target) => !ready(target, o));

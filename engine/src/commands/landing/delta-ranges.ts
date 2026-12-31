@@ -10,13 +10,7 @@ import { DeltaWalk, deltaOf, rangeOf, runOf, unresolved, type Pair } from "./del
 import type { RC } from "./node-reviews.ts";
 import { LandingAdviceError } from "./review-evidence.ts";
 export { automatic, preserves } from "./replay-probe.ts";
-export {
-  classifyRows,
-  directMerge,
-  hasEvidence,
-  matcherGit,
-  strict,
-} from "./delta-ranges-evidence.ts";
+export { classifyRows, hasEvidence, strict } from "./delta-ranges-evidence.ts";
 type Row = rev.Row;
 type Context = { rc: RC; walk: DeltaWalk; lines: string[] };
 type Pending = { pair: Pair; runs: string[] | null };

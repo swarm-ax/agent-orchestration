@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { Defer } from "../review/report-text.ts";
 import { fullRanges } from "./full-ranges.ts";
+import { planRanges, snapshot } from "./range-plan.ts";
 import { LandingAdviceError } from "./review-evidence.ts";
 
 for (const unreadable of ["before", "after"]) {
@@ -38,3 +40,54 @@ for (const unreadable of ["before", "after"]) {
     );
   });
 }
+
+for (const same of [true, false]) {
+  void test("both native continuations precede a single replay, result " + String(same), () => {
+    const trace: string[] = [];
+    const result = planRanges((decide) => {
+      const execute = () => {
+        trace.push("execute");
+        return same;
+      };
+      const found = decide("pair", undefined, execute);
+      assert.equal(decide("pair", undefined, execute), found);
+      trace.push(String(found));
+      return { reviews: [], head: String(found), inheritedFindings: [], lines: [] };
+    }, false);
+    assert.deepEqual(trace, ["false", "true", "execute"]);
+    assert.equal(result.head, String(same));
+  });
+}
+
+void test("one unsupported continuation prevents every replay", () => {
+  let calls = 0;
+  assert.throws(
+    () =>
+      planRanges((decide) => {
+        if (decide("pair", undefined, () => ++calls > 0)) throw new Defer("unsupported");
+        return { reviews: [], head: "", inheritedFindings: [], lines: [] };
+      }, false),
+    Defer,
+  );
+  assert.equal(calls, 0);
+});
+
+void test("snapshots share successful object reads but never refs or failures", () => {
+  let calls = 0;
+  const read = () => ({
+    code: ++calls === 1 ? 1 : 0,
+    text: "",
+    stdout: "",
+    stderr: "",
+    stdoutBytes: new Uint8Array(),
+  });
+  const git = snapshot(read);
+  const tree = ["rev-parse", "a".repeat(40) + "^{tree}"];
+  git(tree);
+  git(tree);
+  git(tree);
+  git(["rev-parse", "HEAD"]);
+  git(["rev-parse", "HEAD"]);
+  snapshot(read)(tree);
+  assert.equal(calls, 5);
+});

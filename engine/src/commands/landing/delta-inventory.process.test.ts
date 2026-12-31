@@ -1,10 +1,10 @@
 // Characterization only. A successful or blocked answer must stay native.
-// A defer must leave the ledger and receipt alone, even in the known cases
-// where Git already replayed. Count replay commands independently of the exit.
+// A defer must leave the ledger and receipt alone and precede every replay.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { runInNewContext } from "node:vm";
 
 import { spawnUtf8Exec, type Exec } from "../../core/entry.ts";
 import { runWithoutPython } from "../shared/standalone.ts";
@@ -128,7 +128,7 @@ void test("A3: deletion carried to another base with one delta in 65 reviews", (
       fx.review(String(i), deleted, i === 0 ? { delta_from: old } : {}, old),
     ),
     0,
-    132,
+    1,
     base,
   );
 });
@@ -258,29 +258,32 @@ for (const [shape, n] of [
   ["alternating", 31],
   ["clean start", 31],
 ] as const)
-  void test(`B2/B9: ${shape} fixes in ${n} rounds`, { timeout: 180_000 }, (t) => {
-    const fx = fixture(t);
-    let head = fx.head;
-    const cleanStart = shape === "clean start";
-    const rows = [fx.review("0", head, cleanStart ? {} : findings)];
-    for (let i = 1; i < n; i++) {
-      const delta_from = head;
-      head = fx.commit("file" + String(i));
-      const fixes =
-        shape === "rolling" || (shape === "first" ? i === 1 : i % 2 === (cleanStart ? 0 : 1));
-      const found = shape === "rolling" ? i < n - 1 : shape !== "first" && !fixes;
-      rows.push(
-        fx.review(String(i), head, {
-          delta_from,
-          ...(fixes ? { resolves: [String(i - 1)] } : {}),
-          ...(found ? findings : {}),
-        }),
+  void test(`B2/B9: ${shape} fixes in ${n} rounds`, (t) => {
+    const check = () => {
+      const fx = fixture(t);
+      let head = fx.head;
+      const cleanStart = shape === "clean start";
+      const rows = [fx.review("0", head, cleanStart ? {} : findings)];
+      for (let i = 1; i < n; i++) {
+        const delta_from = head;
+        head = fx.commit("file" + String(i));
+        const fixes =
+          shape === "rolling" || (shape === "first" ? i === 1 : i % 2 === (cleanStart ? 0 : 1));
+        const found = shape === "rolling" ? i < n - 1 : shape !== "first" && !fixes;
+        rows.push(
+          fx.review(String(i), head, {
+            delta_from,
+            ...(fixes ? { resolves: [String(i - 1)] } : {}),
+            ...(found ? findings : {}),
+          }),
+        );
+      }
+      fx.check(
+        rows,
+        cleanStart ? 0 : n === 31 ? "contained recovery target" : shape === "rolling" ? 3 : 0,
       );
-    }
-    fx.check(
-      rows,
-      cleanStart ? 0 : n === 31 ? "contained recovery target" : shape === "rolling" ? 3 : 0,
-    );
+    };
+    runInNewContext("check()", { check }, { timeout: 180_000 });
   });
 
 // F8 changes a distinct file per follow-up. F9 repeatedly edits the same file.
@@ -384,39 +387,35 @@ void test("cross-base findings followed by full reviews", (t) => {
   const last = range(lastBase, final);
   // Two pairs have identical row shapes. Keep the sample order for comparison.
   const cases = [
-    [3, [original, delta, blocked, blocked]],
-    [3, [original, delta, blocked]],
-    [3, [original, delta, blocked]],
-    [3, [original, range(up, rebased, regression), resolved, last]],
-    [4, [original, delta, range(old, third, { ...findings, delta_from: second }), clean]],
-    [
-      4,
-      [original, blocked, range(up, next, { ...findings, delta_from: rebased }), laterClean, last],
-    ],
-    [3, [original, delta, clean]],
-    [3, [original, blocked, resolved, last]],
-    [1, [original, blocked, range(up, next, { ...regression, delta_from: rebased }), laterClean]],
-    [5, [original, delta, blocked, range(lastBase, final, findings)]],
-    [4, [original, range(old, second, { ...regression, delta_from: first }), delta, clean]],
-    [1, [original, range(old, second, { delta_from: first }), blocked, range(up, next, findings)]],
-    [2, [original, delta, blocked, laterClean]],
-    [3, [original, delta, clean]],
+    [original, delta, blocked, blocked],
+    [original, delta, blocked],
+    [original, delta, blocked],
+    [original, range(up, rebased, regression), resolved, last],
+    [original, delta, range(old, third, { ...findings, delta_from: second }), clean],
+    [original, blocked, range(up, next, { ...findings, delta_from: rebased }), laterClean, last],
+    [original, delta, clean],
+    [original, blocked, resolved, last],
+    [original, blocked, range(up, next, { ...regression, delta_from: rebased }), laterClean],
+    [original, delta, blocked, range(lastBase, final, findings)],
+    [original, range(old, second, { ...regression, delta_from: first }), delta, clean],
+    [original, range(old, second, { delta_from: first }), blocked, range(up, next, findings)],
+    [original, delta, blocked, laterClean],
+    [original, delta, clean],
   ] as const;
-  function check(history: readonly ReturnType<typeof range>[], count: number, reason = full) {
+  function check(history: readonly ReturnType<typeof range>[], reason = full) {
     const target = history.at(-1);
     assert.ok(target);
     fx.at(target.head);
     fx.check(
       history.map(({ base, head, extra }, i) => fx.review(String(i), head, extra, base)),
       reason,
-      count,
+      0,
       target.base,
     );
   }
-  for (const [count, history] of cases) check(history, count);
+  for (const history of cases) check(history);
   check(
     [original, clean, range(up, next, { delta_from: rebased }), range(lastBase, carried)],
-    3,
     "multiple delta destinations",
   );
 });
@@ -501,27 +500,27 @@ function generatedLedger(g: Graph): Row[] {
 
 // Reset the original linear congruential generator at the start of each excluded
 // history. Replaying these states avoids generating hundreds of unrelated repos.
-for (const [seed, index, start, reason, replays] of [
-  [618, 0, 618, "conflicting scope on a contributing range", 2],
-  [618, 9, 1560759616, "full review over delta history", 1],
-  [618, 10, 1125867660, "full review over delta history", 2],
-  [618, 21, 2732111331, "conflicting scope on a contributing range", 1],
-  [3429, 52, 3747834222, "conflicting scope on a contributing range", 2],
-  [34290, 61, 2426896419, "multiple delta destinations", 2],
-  [34290, 72, 87545398, "full review over delta history", 2],
-  [34290, 80, 1793031276, "merge chain", 3],
-  [34290, 106, 3512747268, "cross-base delta", 1],
-  [34290, 196, 2337144830, "merge chain", 3],
-  [34290, 237, 1143095951, "conflicting scope on a contributing range", 2],
-  [34290, 240, 3553957015, "conflicting scope on a carried review", 2],
-  [34290, 255, 4158594596, "conflicting scope on a contributing range", 2],
-  [34291, 3, 4285855231, "conflicting scope on a contributing range", 3],
-  [34291, 24, 3708992676, "conflicting scope on a contributing range", 2],
-  [34291, 34, 3850844856, "conflicting scope on a contributing range", 3],
-  [34291, 52, 1787287664, "conflicting scope on a contributing range", 2],
-  [34291, 60, 2770912140, "conflicting scope on a contributing range", 2],
-  [34291, 207, 2817047821, "conflicting scope on a carried review", 3],
-  [34291, 230, 3544228182, "cross-base delta", 2],
+for (const [seed, index, start, reason] of [
+  [618, 0, 618, "conflicting scope on a contributing range"],
+  [618, 9, 1560759616, "full review over delta history"],
+  [618, 10, 1125867660, "full review over delta history"],
+  [618, 21, 2732111331, "conflicting scope on a contributing range"],
+  [3429, 52, 3747834222, "conflicting scope on a contributing range"],
+  [34290, 61, 2426896419, "multiple delta destinations"],
+  [34290, 72, 87545398, "full review over delta history"],
+  [34290, 80, 1793031276, "merge chain"],
+  [34290, 106, 3512747268, "cross-base delta"],
+  [34290, 196, 2337144830, "merge chain"],
+  [34290, 237, 1143095951, "conflicting scope on a contributing range"],
+  [34290, 240, 3553957015, "conflicting scope on a carried review"],
+  [34290, 255, 4158594596, "conflicting scope on a contributing range"],
+  [34291, 3, 4285855231, "conflicting scope on a contributing range"],
+  [34291, 24, 3708992676, "conflicting scope on a contributing range"],
+  [34291, 34, 3850844856, "conflicting scope on a contributing range"],
+  [34291, 52, 1787287664, "conflicting scope on a contributing range"],
+  [34291, 60, 2770912140, "conflicting scope on a contributing range"],
+  [34291, 207, 2817047821, "conflicting scope on a carried review"],
+  [34291, 230, 3544228182, "cross-base delta"],
 ] as const)
   void test(`generated replay exclusion ${seed}/${index}`, (t) => {
     state = start;
@@ -533,5 +532,5 @@ for (const [seed, index, start, reason, replays] of [
     };
     const fx = fixture(t, 6, options);
     const g = graph(fx);
-    fx.check(generatedLedger(g), reason, replays, g.target);
+    fx.check(generatedLedger(g), reason, 0, g.target);
   });

@@ -1,10 +1,22 @@
 import { pyRepr } from "../../core/policy-text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import type { Catalog } from "../../reviewer-selection/entry.ts";
 import * as rev from "../review/entry.ts";
 import { defer } from "./complex-ref.ts";
 import * as deltas from "./delta-ranges.ts";
-import type { RC } from "./node-reviews.ts";
+import {
+  contributingScope,
+  type ScopeContext,
+  type RC,
+  type Catalog,
+} from "./node-review-context.ts";
+import {
+  checkRangeObjects,
+  requireLinear,
+  planRanges,
+  reports,
+  snapshot,
+  type Replay,
+} from "./range-plan.ts";
 import { authorRuns } from "./review-authors.ts";
 import { LandingAdviceError } from "./review-evidence.ts";
 import { reviewDecisions } from "./review-rows-gate.ts";
@@ -86,7 +98,7 @@ function outside(git: Git, paths: readonly string[], from: string, to: string) {
   }
   return [...bad, ...binary.filter((x) => !bad.includes(x)).sort(byCodePoint), ...metadata];
 }
-function matcher(git: Git, paths: string[], automaticAllowed: boolean, probe: boolean) {
+function matcher(git: Git, paths: string[], automaticAllowed: boolean, replay: Replay) {
   return (old: Range, next: Range) => {
     const text =
       paths.length > 0 &&
@@ -95,8 +107,9 @@ function matcher(git: Git, paths: string[], automaticAllowed: boolean, probe: bo
       ancestor(git, old.head, next.head) &&
       !outside(git, paths, old.head, next.head).length;
     if (text) return "text-only delta";
-    if (automaticAllowed && deltas.automatic(git, old, next, probe)) return "automatic merge";
-    return deltas.preserves(git, old, next, probe) ? "equivalent patch" : "";
+    if (automaticAllowed && deltas.automatic(git, old, next, true, false, replay))
+      return "automatic merge";
+    return deltas.preserves(git, old, next, true, false, replay) ? "equivalent patch" : "";
   };
 }
 type Span = Pick<Row, "base" | "head">;
@@ -107,10 +120,6 @@ function fix(rc: RC, current: Span, rows: Rows, delta: string | null = null): st
   const sp = { ...current, repo: repo ?? "", ref, repoDir: rc.pre.repoDir, delta };
   const a = { ...rc.a, cmd: "review-round" };
   return rev.reviewFixCommand(a, { ...sp, rebase: null, resolves });
-}
-function requireLinear(git: Git, prior: string, head: string, reason = "merge chain") {
-  const merges = git(["rev-list", "--merges", "-1", prior + ".." + head]);
-  if (merges.code !== 0 || merges.text.trim()) defer(reason);
 }
 function stale(rc: RC, rows: Rows, target: Range, paths: string[], open: Row[]) {
   const { base, head } = target;
@@ -167,22 +176,43 @@ function inherited(git: Git, rows: Rows, target: Range, start: number, open: Row
 }
 type Match = ReturnType<import("./review-evidence.ts").LandingReviewEvidencePorts["landingReview"]>;
 export function fullRanges(
-  rawRc: RC,
+  raw: RC,
   rows: Rows,
   base: string,
   head: string,
   probe = false,
+  scope?: ScopeContext,
 ): Match {
-  const rc: RC = { ...rawRc, git: deltas.strict(rawRc.git) };
+  const rc = { ...raw, git: snapshot(deltas.strict(raw.git)) };
+  return planRanges(
+    (replay) => {
+      const uncertain: Replay = (key, same, run) => same ?? replay(key, same, run);
+      if (scope) contributingScope(rc, scope, rows, { base, head }, uncertain);
+      const result = matchRanges(rc, rows, base, head, probe, replay);
+      if (probe) checkRecovery(rc, result, { base, head }, replay);
+      return result;
+    },
+    probe,
+    rows.some((r) => r._rewritten === true),
+  );
+}
+function matchRanges(
+  rc: RC,
+  rows: Rows,
+  base: string,
+  head: string,
+  probe: boolean,
+  replay: Replay,
+): Match {
   const target = { base, head };
   type Options = rev.ReviewOptions & { text_only_paths?: string[] };
   const options = rc.pol.lp.options as unknown as Options;
   const paths = options.text_only_paths ?? [];
   const match = matcher(
-    probe ? deltas.matcherGit(rc.git, rows) : rc.git,
+    rc.git,
     paths,
     rc.pol.lp.options["chain_automatic_merges"] === false,
-    probe,
+    replay,
   );
   const open = rev.openFindings(
     rows.map((r, i) => ({ ...r, _position: i + 1 })),
@@ -229,7 +259,7 @@ export function fullRanges(
       !open.length
     )
       return stale(rc, rows, target, paths, open);
-    const lines = reports(text, equiv, target, rc);
+    const lines = reports(text, equiv, label(target), rc.a.full === true);
     return deltas.landing(rc, rows, reviews, target, lines, probe);
   }
   const first = reviews[0];
@@ -255,24 +285,13 @@ export function fullRanges(
   );
   const start = last?.[0] ?? first[0];
   const inheritedFindings = inherited(rc.git, rows, target, start, pending);
-  return { reviews, head, inheritedFindings, lines: reports(text, equiv, target, rc) };
+  return {
+    reviews,
+    head,
+    inheritedFindings,
+    lines: reports(text, equiv, label(target), rc.a.full === true),
+  };
 }
-function reports(text: Set<string>, equiv: Map<string, string>, target: Range, rc: RC) {
-  const capped = (items: string[]) =>
-    rc.a.full === true || items.length <= 10
-      ? items
-      : [...items.slice(0, 10), `… ${items.length - 10} more (rerun with --full)`];
-  const lines = [
-    ...capped(
-      [...text].sort().map((k) => "review evidence: text-only delta " + k + " -> " + label(target)),
-    ),
-    ...capped(
-      [...equiv.keys()].sort().map((k) => "review evidence: " + String(equiv.get(k)) + " " + k),
-    ),
-  ];
-  return lines;
-}
-
 export function rebased(rc: RC, [base, head]: readonly [string, string], rows: Rows): string {
   const cmd = fix(rc, { base, head }, rows);
   return `review the full range ${base}..${head} and record with ${cmd}`;
@@ -288,16 +307,21 @@ function classify(rc: RC & { catalog: Catalog }, rows: Rows) {
   for (const id of rev.disqualifiedRuns(rows, () => rc.catalog)) runs.add(id);
   return deltas.classifyRows(rc.git, rows, options, runs);
 }
-function checkRecovery(rc: RC, reviews: Match["reviews"], inheritedRows: Rows, target: Range) {
+function checkRecovery(rc: RC, match: Match, target: Range, replay: Replay) {
+  const { reviews, inheritedFindings: inheritedRows } = match;
   const options = rc.pol.lp.options as unknown as rev.ReviewOptions;
   const { blocked } = reviewDecisions(reviews, options);
   for (const row of blocked) {
     if (row.base === target.base) continue;
     const old = range(row);
-    if (deltas.preserves(rc.git, old, target) || deltas.preserves(rc.git, target, old)) continue;
+    if (
+      deltas.preserves(rc.git, old, target, true, false, replay) ||
+      deltas.preserves(rc.git, target, old, true, false, replay)
+    )
+      continue;
     if (
       rc.pol.lp.options["chain_automatic_merges"] === false &&
-      deltas.automatic(rc.git, old, target)
+      deltas.automatic(rc.git, old, target, true, false, replay)
     )
       continue;
     defer("indirect review recovery");
@@ -307,27 +331,6 @@ function checkRecovery(rc: RC, reviews: Match["reviews"], inheritedRows: Rows, t
     if (row.base === target.base || row.head === target.head || !rev.resolutionTarget(row))
       continue;
     requireLinear(rc.git, String(row.head), target.head, "inherited merge recovery");
-  }
-}
-
-function checkRangeObjects(rc: RC, rows: Rows, base: string, head: string): void {
-  for (const r of rows)
-    if (rev.reviewCommit(rc.git, r.base) !== r.base || rev.reviewCommit(rc.git, r.head) !== r.head)
-      defer("non-commit review object");
-  const { localTip, localRemote } = rc.pre.li;
-  // A supplied base that is its own merge base is never replaced, whatever base the rows have.
-  if (
-    (localTip !== null && rows.some((r) => r.base !== base)) ||
-    ((localTip !== null || localRemote !== null) &&
-      rev.uniqueMergeBase(rc.git, base, head) !== base)
-  )
-    defer("local review base");
-  if (rc.pol.lp.options["chain_automatic_merges"] !== false) {
-    const shallow = rc.git(["rev-parse", "--is-shallow-repository"]);
-    if (shallow.code !== 0 || shallow.text.trim() !== "false") defer("shallow history");
-    for (const r of rows)
-      if (r.head !== head && !deltas.directMerge(rows, r, head))
-        requireLinear(rc.git, String(r.head), head);
   }
 }
 
@@ -342,7 +345,7 @@ export function checkRanges(context: () => RC & { catalog: Catalog }, rows: Row[
   // landingRows rejects legacy deltas and nonempty or malformed resolutions before classification.
   const legacy = rawRc.pol.lp.legacyItem;
   if (exact && legacy && rows.every((r) => r.ref === legacy.ref || !deltas.hasEvidence(r))) return;
-  const rc = { ...rawRc, git: deltas.strict(rawRc.git) };
+  const rc = { ...rawRc, git: snapshot(deltas.strict(rawRc.git)) };
   if (
     rows.some(
       (r) => rev.truthy(r.cap_decision) && !(r.cap_decision === "land" && r.result === "clean"),
@@ -360,11 +363,7 @@ export function checkRanges(context: () => RC & { catalog: Catalog }, rows: Row[
   checkRangeObjects({ ...rc }, rows, base, head);
   try {
     const checked = classify(rc, rows);
-    const { reviews, inheritedFindings } = fullRanges({ ...rc }, checked, base, head, true);
-    checkRecovery({ ...rc, git: deltas.matcherGit(rc.git, checked) }, reviews, inheritedFindings, {
-      base,
-      head,
-    });
+    fullRanges({ ...rc }, checked, base, head, true);
   } catch (e) {
     if (!(e instanceof LandingAdviceError)) throw e;
   }
