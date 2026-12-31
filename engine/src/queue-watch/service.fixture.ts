@@ -19,7 +19,7 @@ export function fixture(
   dir: string;
   env: NodeJS.ProcessEnv;
   run(argv: string[], entry?: string, nodeArgs?: string[]): SpawnSyncReturns<string>;
-  start(entry: string): ChildProcess;
+  start(entry: string, stderr?: string[]): ChildProcess;
 } {
   const home = mkdtempSync(join(tmpdir(), "ao-queue-service-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -37,8 +37,12 @@ export function fixture(
       encoding: "utf8",
       timeout: 4000,
     });
-  const start = (entry: string) => {
-    const child = spawn(process.execPath, args(entry, ["serve"]), { env, stdio: "ignore" });
+  const start = (entry: string, stderr?: string[]) => {
+    const child = spawn(process.execPath, args(entry, ["serve"]), {
+      env,
+      stdio: ["ignore", "ignore", stderr === undefined ? "ignore" : "pipe"],
+    });
+    child.stderr?.on("data", (chunk: Buffer) => stderr?.push(chunk.toString("utf8")));
     t.after(() => {
       child.kill("SIGKILL");
     });

@@ -7,7 +7,7 @@ import { skillFile } from "../skill-dir.ts";
 import { createCheck, requestState } from "./check.ts";
 import type { Transport } from "./github.ts";
 import { healthWriter, HEARTBEAT, invalidateDeliveryHealth, serviceLock } from "./health.ts";
-import { deliveryCycle } from "./service-delivery.ts";
+import { deliveryCycle, deliveryAvailable } from "./service-delivery.ts";
 import { tryLock, type Env } from "./store.ts";
 
 const GAP = 1000;
@@ -71,6 +71,27 @@ function watchVersion(path: string, changed: () => void): (() => void) | undefin
   }
 }
 
+function monitorVersion(env: Env, changed: () => void) {
+  const skill = skillFile("SKILL.md", env);
+  let version = parseSkillVersion(skill);
+  const check = () => {
+    const current = parseSkillVersion(skill);
+    if (current === undefined || current === version) return;
+    const previous = version;
+    version = current;
+    if (previous !== undefined && deliveryAvailable(env)) changed();
+  };
+  return { check, close: watchVersion(skill, check) };
+}
+
+function serviceExitCode(once: boolean, reason: unknown): number {
+  if (reason === RELOAD) {
+    console.error("queue-watch: installed skill version changed; exiting for supervisor restart");
+    return 0;
+  }
+  return once ? 1 : 0;
+}
+
 async function waitForNext({
   events,
   stopped,
@@ -116,17 +137,10 @@ export async function serve(
     invalidateDeliveryHealth(dir, Date.now());
     const stop = new AbortController();
     const events = wakeups(folder, stop, github);
-    const skill = skillFile("SKILL.md", env);
-    let version = parseSkillVersion(skill);
-    const reload = () => {
-      const current = parseSkillVersion(skill);
-      if (current === undefined) return;
-      version ??= current;
-      if (version === current) return;
+    const { check: reload, close: closeVersionWatch } = monitorVersion(env, () => {
       stop.abort(RELOAD);
       github.cancel();
-    };
-    const versionWatch = watchVersion(skill, reload);
+    });
     const reader = requestState(github, Date.now);
     const check = createCheck(dir, github, Date.now, reader);
     const deliver = deliveryCycle(dir, github, reader, env, stop.signal);
@@ -176,9 +190,9 @@ export async function serve(
         });
       }
       if (events.failed()) throw new Error("watch directory became unavailable");
-      return once && stop.signal.reason !== RELOAD ? 1 : 0;
+      return serviceExitCode(once, stop.signal.reason);
     } finally {
-      versionWatch?.();
+      closeVersionWatch?.();
       events.close();
     }
   } finally {

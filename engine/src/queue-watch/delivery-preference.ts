@@ -16,10 +16,14 @@ export function deliveryEnabled(env: Env): boolean {
   }
 }
 
+export function configuredT3Adapter(env: Env): ReturnType<typeof createT3SendAdapter> {
+  return deliveryEnabled(env) ? createT3SendAdapter(env, () => {}) : null;
+}
+
 export function callerDeliveryEnabled(env: Env): boolean {
   const thread = env["T3CODE_THREAD_ID"] ?? "";
-  if (thread.trim() === "" || !deliveryEnabled(env)) return false;
-  const adapter = createT3SendAdapter(env, () => {});
+  if (thread.trim() === "") return false;
+  const adapter = configuredT3Adapter(env);
   const target = readT3Safety(adapter?.database ?? null, thread)?.target;
   return target === "clear" || target === "question";
 }
