@@ -31,6 +31,7 @@ const seeded: Row[] = [
     name: "slot claimed by the same turn",
     ledger: decided(cap()) + sameClaim.rows,
     expect: "deferred",
+    exit: 0,
   },
   {
     name: "slot claimed by the same turn through a selection",
@@ -59,6 +60,7 @@ const seeded: Row[] = [
     name: "a round of another turn records a cap decision",
     ledger: decided(cap(), round({ run_id: "run-9", round: 4, cap_decision: "land" })),
     expect: "deferred",
+    exit: 0,
   },
   {
     name: "final review spent by the claiming turn",
@@ -84,6 +86,7 @@ const seeded: Row[] = [
       round({ ref: cleanRef(ref), run_id: "run-9", round: 4, cap_decision: "close-and-redesign" }),
     ),
     expect: "deferred",
+    exit: 3,
   },
   {
     name: "older decision claimed by another turn, latest unclaimed",
@@ -92,6 +95,7 @@ const seeded: Row[] = [
       cap(),
     ),
     expect: "answered",
+    exit: 0,
   },
   {
     name: "latest decision claimed by another turn",
@@ -105,6 +109,7 @@ const seeded: Row[] = [
     ledger: lines(...history.slice(0, 2)) + earlier.rows + lines(...history.slice(2), cap()),
     files: { "ledger.jsonl.gates.json": earlier.gates ?? "{}" },
     expect: "answered",
+    exit: 0,
   },
   {
     name: "another pull request's claimed slot",
@@ -113,16 +118,19 @@ const seeded: Row[] = [
       cap({ ref: "github.com/o/r#13", ref_identity: otherPull, worker_run: RIVAL }),
     ),
     expect: "answered",
+    exit: 0,
   },
   {
     name: "slot claimed by an encoded turn",
     ledger: decided(cap({ worker_run: "rival%2D1", exact_run: true })),
     expect: "deferred",
+    exit: 3,
   },
   {
     name: "another repository's round shares the number",
     ledger: decided(cap(), shadow),
     expect: "deferred",
+    exit: 0,
   },
   {
     name: "another repository's claim shares the number",
@@ -133,6 +141,7 @@ const seeded: Row[] = [
       worker_run: RIVAL,
     }),
     expect: "deferred",
+    exit: 0,
   },
   {
     name: "no review-cap decision",

@@ -29,9 +29,19 @@ const observed = {
 const withPreference = (text: string) => assets.replace("preferences:\n", `preferences:\n${text}`);
 
 const flagRows: Row[] = [
-  { name: "provider flag missing", args: argv({ "--provider": null }), expect: "answered" },
-  { name: "model flag missing", args: argv({ "--model": null }), expect: "answered" },
-  { name: "service tier flag missing", args: argv({ "--service-tier": null }), expect: "answered" },
+  {
+    name: "provider flag missing",
+    args: argv({ "--provider": null }),
+    expect: "answered",
+    exit: 0,
+  },
+  { name: "model flag missing", args: argv({ "--model": null }), expect: "answered", exit: 0 },
+  {
+    name: "service tier flag missing",
+    args: argv({ "--service-tier": null }),
+    expect: "answered",
+    exit: 0,
+  },
   {
     name: "only the executed model flag",
     args: argv({
@@ -41,9 +51,15 @@ const flagRows: Row[] = [
       "--executed-model": "claude-opus-5-5",
     }),
     expect: "answered",
+    exit: 0,
   },
-  { name: "empty provider flag", args: argv({ "--provider": "" }), expect: "answered" },
-  { name: "unknown effort flag", args: argv({ "--effort": "unknown" }), expect: "answered" },
+  { name: "empty provider flag", args: argv({ "--provider": "" }), expect: "answered", exit: 0 },
+  {
+    name: "unknown effort flag",
+    args: argv({ "--effort": "unknown" }),
+    expect: "answered",
+    exit: 0,
+  },
 ];
 
 const holds: Row[] = [

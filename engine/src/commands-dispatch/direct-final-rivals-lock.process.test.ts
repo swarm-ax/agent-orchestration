@@ -24,6 +24,7 @@ import {
   earlier,
   otherPull,
 } from "./direct-final-rivals.fixture.ts";
+import { python } from "./direct-final-sandbox.fixture.ts";
 import { assets, lines, round } from "./verdict-harness.process.test.ts";
 
 // Rivals on an explicit final turn without a receipt (B11a, #3495) appearing between the pre-read
@@ -37,19 +38,22 @@ const locked: Row[] = [
     inject: {
       at: "beforeLock",
       change: (box) =>
-        assert.equal(box.python(argv({ ...complete, "--worker-run": RIVAL })).status, 0),
+        assert.equal(python(box, argv({ ...complete, "--worker-run": RIVAL })).status, 0),
     },
     expect: "deferred",
+    exit: 3,
   },
   {
     name: "another turn's claim appears inside the lock",
     inject: { at: "insideLock", change: plant(otherClaim) },
     expect: "deferred",
+    exit: 3,
   },
   {
     name: "the same turn's claim appears inside the lock",
     inject: { at: "insideLock", change: plant(sameClaim) },
     expect: "deferred",
+    exit: 0,
   },
   {
     name: "a round of the same turn appears inside the lock",
@@ -58,6 +62,7 @@ const locked: Row[] = [
       change: append(lines(round({ ref: history[0]?.ref, run_id: "run-1", round: 4 }))),
     },
     expect: "deferred",
+    exit: 3,
   },
   {
     name: "another pull request's claim appears inside the lock",
@@ -68,16 +73,19 @@ const locked: Row[] = [
       ),
     },
     expect: "answered",
+    exit: 0,
   },
   {
     name: "another turn's check row appears inside the lock",
     inject: { at: "insideLock", change: plant(earlier) },
     expect: "answered",
+    exit: 0,
   },
   {
     name: "another repository's round sharing the number appears inside the lock",
     inject: { at: "insideLock", change: append(lines(shadow)) },
     expect: "deferred",
+    exit: 0,
   },
   {
     name: "the observation names another turn at the lock",
@@ -103,11 +111,13 @@ const locked: Row[] = [
       change: (box) => box.repo.git("update-ref", "refs/remotes/origin/main", range.head),
     },
     expect: "answered",
+    exit: 0,
   },
   {
     name: "a new commit on the checkout at the lock",
     inject: { at: "beforeLock", change: (box) => box.repo.commit("note.txt", "z") },
     expect: "answered",
+    exit: 0,
   },
   {
     name: "dispatch verification turns off at the lock",
@@ -120,6 +130,7 @@ const locked: Row[] = [
         ),
     },
     expect: "deferred",
+    exit: 0,
   },
 ];
 
@@ -127,6 +138,7 @@ const locks: Row[] = LOCKS.map((missing) => ({
   name: `partial settings without ${missing}`,
   locks: LOCKS.filter((lock) => lock !== missing),
   expect: missing.includes("gates") ? "answered" : "deferred",
+  exit: 0,
 }));
 locks.push({
   name: "complete settings without a gate index or its lock",
@@ -134,6 +146,7 @@ locks.push({
   locks: LOCKS.filter((lock) => !lock.includes("gates")),
   prepare: (repo) => rmSync(join(repo.work, "../home/ledger.jsonl.gates.json")),
   expect: "answered",
+  exit: 0,
 });
 locks.push(
   ...LOCKS.map((missing): Row => ({
@@ -141,6 +154,7 @@ locks.push(
     args: argv(complete),
     locks: LOCKS.filter((lock) => lock !== missing),
     expect: "deferred",
+    exit: 0,
   })),
 );
 

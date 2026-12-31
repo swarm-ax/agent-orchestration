@@ -6,20 +6,14 @@ import test from "node:test";
 
 import { holdLockDb } from "../commands/shared/lock-db.ts";
 import { signalGroup } from "../lifecycle-supervisor.ts";
-import { pythonRegex } from "../parity/regex.ts";
-import {
-  argv,
-  requireFreshKeys,
-  RIVAL,
-  stateOf,
-  twins,
-} from "./direct-final-harness.process.test.ts";
+import { argv, RIVAL, twins } from "./direct-final-harness.process.test.ts";
+import { python, requireFreshKeys, stateOf } from "./direct-final-sandbox.fixture.ts";
 import { root, type Sandbox } from "./verdict-harness.process.test.ts";
 
 // Real two-process races for one final-review slot on the direct observation route (B11a, #3495).
 // Each contender is its own process group: the native engine (falling back to orch.py when it
 // defers) or orch.py alone. While this process holds the reviews lock, each contender reports on
-// fd 3 that it has read the free slot and reached the lock; only then is the lock released. The
+// fd 3 that it has read the free slot and is asking for the lock; only then is the lock released. The
 // engine also reports that it got inside, so a defer before the lock fails the race.
 // Exactly one claims the slot, by the backend the contender reports; the race leaves the files,
 // and each side the output, that `orch.py` gives the same two calls in the winner's order.
@@ -28,12 +22,10 @@ const entry = new URL("./entry.ts", import.meta.url).href;
 const orch = join(root, "skills/agent-orchestration/scripts/orch.py");
 const DEADLINE_MS = 120_000;
 const GRACE_MS = 5_000;
-const SETTLE_MS = 500;
-const BACKEND = pythonRegex("^backend (.*)$", "mu");
 // How the engine defers a claim it lost, once inside its lock.
 const LOST = 'python-fallback "review history"';
 
-// The engine's `dispatch-check` with a ready signal at its lock; a defer runs orch.py, as the
+// The engine's `dispatch-check` with a ready signal once it finds the lock busy; a defer runs orch.py, as the
 // launcher does.
 const engineDriver = `
 import { writeSync } from "node:fs";
@@ -42,12 +34,20 @@ const [entry, orch, repoRoot, json] = process.argv.slice(1);
 const args = JSON.parse(json);
 const { runDispatchCheck } = await import(entry);
 const tell = (line) => writeSync(3, line + "\\n");
-let ready = false;
+let armed = false;
 const env = { cwd: process.cwd(), repoRoot, env: process.env, assetsPath: process.env.AGENT_ORCHESTRATION_ASSETS };
 const result = runDispatchCheck(args, env, {
   beforeLock() {
-    if (!ready) tell("ready");
-    ready = true;
+    if (armed) return;
+    armed = true;
+    // The journal check follows this hook; the first sleep after it is the retry of a lock found
+    // busy, so the check has passed.
+    const wait = Atomics.wait;
+    Atomics.wait = (...inner) => {
+      Atomics.wait = wait;
+      tell("ready");
+      return wait(...inner);
+    };
   },
   insideLock() {
     tell("locked");
@@ -151,7 +151,8 @@ function start(side: Side, box: Sandbox, args: string[]): Contender {
       shut.add(child);
       // The group is gone, so its number may be reused: stop the watchdog before it acts.
       watchdog?.kill("SIGKILL");
-      const backend = BACKEND.exec(out.signals)?.[1] ?? "none";
+      const named = out.signals.split("\n").find((line) => line.startsWith("backend "));
+      const backend = named?.slice("backend ".length) ?? "none";
       const locked = out.signals.includes("locked\n");
       resolve({ code, stdout: out.stdout, stderr: out.stderr, backend, locked });
     }),
@@ -177,17 +178,13 @@ const rows = (box: Sandbox) =>
     .filter((line) => line !== "")
     .map((line) => JSON.parse(line) as Record<string, unknown>);
 
-/** Holds the reviews lock until every contender has read the free slot and reached the lock. */
+/** Holds the reviews lock until every contender has read the free slot and is asking for it. */
 async function contend(box: Sandbox, sides: readonly Side[], calls: string[][]): Promise<Exit[]> {
   const held = holdLockDb(join(box.home, "ledger.jsonl.reviews.lock.sqlite"));
   const contenders = sides.map((side, at) => start(side, box, calls[at] ?? []));
   try {
     try {
       await Promise.all(contenders.map((one) => one.ready));
-      // The engine checks its journal between its ready signal and the lock request.
-      await new Promise((resolve) =>
-        AbortSignal.timeout(SETTLE_MS).addEventListener("abort", resolve),
-      );
     } finally {
       held.release();
     }
@@ -224,13 +221,14 @@ async function race(sides: [Side, Side]): Promise<void> {
     const calls = runs.map((run) => argv({ "--worker-run": run }));
     const initial = readFileSync(join(box.home, "ledger.jsonl"), "utf8");
     const exits = await contend(box, sides, calls);
+    for (const exit of exits) assert.notEqual(exit.code, null, JSON.stringify(exit));
     const claims = rows(box).filter((row) => row.event === "review-cap" && "worker_run" in row);
     assert.equal(claims.length, 1, JSON.stringify({ exits, claims }));
     const winner = runs.indexOf(String(claims[0]?.worker_run));
     assert.ok(winner >= 0);
     requireBackends(sides, exits, winner);
     const order = [winner, 1 - winner];
-    const expected = order.map((at) => serial.python(calls[at] ?? []));
+    const expected = order.map((at) => python(serial, calls[at] ?? []));
     const printed = (text: string) =>
       text.replaceAll(join(serial.home, ".."), join(box.home, ".."));
     for (const [step, at] of order.entries()) {

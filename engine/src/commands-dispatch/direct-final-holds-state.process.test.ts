@@ -55,6 +55,7 @@ const holds: Row[] = [
     name: "a plan pausing this pull request",
     files: paused("ref o/r#12"),
     expect: "answered",
+    exit: 0,
   },
   {
     name: "invalid dispatch verification setting",
