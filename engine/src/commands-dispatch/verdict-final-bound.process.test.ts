@@ -373,15 +373,13 @@ run("a bound final review", [
     ledger: bound(claimed()),
   },
   {
-    name: "another head defers",
-    defers: true,
+    name: "another head is answered with the receipt's range",
     ...retry,
     args: final({ "--head": OTHER }),
     ledger: bound(claimed()),
   },
   {
-    name: "another base defers",
-    defers: true,
+    name: "another base is answered with the receipt's range",
     ...retry,
     args: final({ "--base": OTHER }),
     ledger: bound(claimed()),

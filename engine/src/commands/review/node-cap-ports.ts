@@ -16,6 +16,7 @@ import {
 import { validateLandArgs } from "./round-land.ts";
 
 export { deferralReason } from "./node-round-helpers.ts";
+export { expandAvailable } from "./caller-view.ts";
 
 export { withArchiveMemo } from "./entry-e1.ts";
 // The CLI adapter takes the lock budget from here, to stay within its import limit.
@@ -236,10 +237,9 @@ export function capFlow(
 
 /** Real `RoundPorts<Gate>` with P5 `--cap`, `--resolves` / `#1117`, and linked-issue support. */
 export function nodeRoundCapPorts(a: rev.Row, o: Opts): rev.RoundPorts<Gate> {
-  const base = nodeRoundPorts(a, o);
+  const base = nodeRoundPorts(a, o, deferCapFlags);
   return {
     ...base,
-    compatibility: (root) => (deferCapFlags(a), rev.compatibility(root)),
     cap: (turn) => rev.capTurn(turn, nodeCapDecideHooks(turn, o)),
     record: (inp, ctx) => {
       const repo = h.isStr(inp.record.repo) ? inp.record.repo : "";

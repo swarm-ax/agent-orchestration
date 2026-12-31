@@ -8,7 +8,7 @@ import {
   type RetroEnv,
 } from "../../commands-retro/types.ts";
 import { holdLockDb } from "../shared/lock-db.ts";
-import { parseUpstream, requestOf } from "./args.ts";
+import { parseUpstream, requestOf, upstreamEnv } from "./args.ts";
 import { hasSteeringEnv, requirePlainAssets, requirePlainPolicy } from "./deferred-guards.ts";
 import { requireCleanArchives, resolveAssets } from "./deferred.ts";
 import { readLedger } from "./ledger.ts";
@@ -23,8 +23,9 @@ function sameNames(left: readonly string[], right: readonly string[]): boolean {
   return left.length === right.length && left.every((name, i) => name === right[i]);
 }
 
-export function runDeferredUpstream(argv: readonly string[], env: RetroEnv): RetroCommandResult {
+export function runDeferredUpstream(argv: readonly string[], input: RetroEnv): RetroCommandResult {
   const flags = parseUpstream(argv);
+  const env = upstreamEnv(flags, input);
   if (hasSteeringEnv(env.env)) deferNow("steering variable");
   const request = requestOf(flags);
   const assetsPath = resolveAssets(env);

@@ -19,6 +19,8 @@ export type ReportRequest = {
   runId: string;
   effective?: string;
   repo?: string;
+  repoDir: string;
+  catalog: string;
   receipt: string;
   hasIntakeFlags?: boolean;
   /** `orch.py handback ...` as the corrective command spells it, without `--design-block`. */

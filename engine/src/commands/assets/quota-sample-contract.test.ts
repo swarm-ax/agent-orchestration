@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { auditLines } from "../ledger/audit.ts";
-import { runDeferredRetroCheck } from "../retro/deferred.ts";
+import { runPlainReport } from "../retro/report.ts";
 import { runLiveProbeCommand } from "./entry-probe-live.ts";
 import type { QuotaSampleRow } from "./probe-sample-helpers.ts";
 import { appendQuotaSamples } from "./probe-sample-sink.ts";
@@ -153,7 +153,7 @@ void test("samples do not create audit gaps or alter daily counts or retro outpu
   );
   const audit = () => auditLines(b.ledger, new Date(stamp(5)), false);
   const retro = () =>
-    runDeferredRetroCheck(["--repo", "example"], {
+    runPlainReport(["--repo", "example"], {
       cwd: b.home,
       assetsPath: assets,
       env: { HOME: b.home, PATH: "/usr/bin:/bin" },

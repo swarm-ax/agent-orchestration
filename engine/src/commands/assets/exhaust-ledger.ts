@@ -44,7 +44,7 @@ export function prepareLedger(
     event: "friction",
     source: "exhaust",
     ts,
-    repo: repoOf(vals.get("--repo") ?? "", { cwd: e.cwd, env: e.env }, la.repoKey) || "unknown",
+    repo: repoOf(vals.get("--repo") ?? "", { cwd: e.cwd, env: e.env }, la.aliases) ?? "unknown",
     ref: ledgerRefKey(vals.get("--ref")) ?? "exhaust",
     category: "unknown",
     severity: "P3",

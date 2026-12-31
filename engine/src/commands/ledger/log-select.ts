@@ -6,7 +6,7 @@ import {
   ledgerAt,
   ledgerBeside,
   requireSafeWriteLock,
-  stampOf,
+  logStamp,
   type LedgerMutationEnv,
   type Target,
 } from "./common.ts";
@@ -71,7 +71,7 @@ function invalidMultiplier(row: Row, line: string, tier: unknown): boolean {
 }
 
 /** What the port copies from a select; a row that carries unmodelled values defers. */
-function checkSelect({ row, line }: Seen, own: object): void {
+export function checkSelect({ row, line }: Seen, own: object): void {
   const tier = row.get("service_tier");
   const identity = row.get("ref_identity");
   const rubric = rubricOf(row);
@@ -170,9 +170,9 @@ export function placeOf(
   const explicit = text(flags, "--repo");
   const repo =
     explicit === "" && flags.has("--repo-dir")
-      ? logCheckoutRepo(checked.root, assets.repoKey, undefined, false)
-      : repoOf(explicit, checked.root, assets.repoKey, false);
-  const ts = stampOf(flags, env);
+      ? logCheckoutRepo(checked.root, assets.aliases)
+      : repoOf(explicit, checked.root, assets.aliases);
+  const ts = logStamp(flags, env);
   if (repo === undefined)
     return refuse(
       "set Repo-name in repo policy or pass --repo <canonical name>, then rerun log",

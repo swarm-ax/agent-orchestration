@@ -27,7 +27,7 @@ export function viewed(assets: YamlMap, rows: readonly Row[]): View {
  * Whether either catalog writes this whole number as a decimal (`57.0`). The YAML read here forgets
  * it, and Python keeps it on a receipt.
  */
-function writtenAsDecimal(value: number, plansDir: string): boolean {
+export function writtenAsDecimal(value: number, plansDir: string): boolean {
   const literal = pythonRegex(String.raw`(?<![0-9.])${value}\.0+(?![0-9])`);
   const files = [skillFile("catalog.yaml"), join(dirname(plansDir), "catalog.local.yaml")];
   return files.some((file) => existsSync(file) && literal.test(readRegularFile(file, "utf8")));

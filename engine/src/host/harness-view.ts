@@ -326,15 +326,12 @@ export function aliasCollisions(assets: YamlMap): string[] {
   return errors;
 }
 
-/** The assets with the calling harness's preferences; its pool overrides are not modelled here. */
+/** The assets as the calling harness sees them; `raw` itself without an overlay of its own. */
 export function effectivePreferences(raw: YamlMap, input: Caller): YamlMap {
   const { harness } = openThread(input);
   const scopes = raw.get("harnesses");
   const scope = harness !== undefined && scopes instanceof Map ? scopes.get(harness) : undefined;
   if (!(scope instanceof Map)) return raw;
-  const providers = scope.get("providers");
-  if (providers instanceof Map && providers.size > 0)
-    deferNow("harness provider overrides need Python");
   return effectiveAssets(raw, harness).assets;
 }
 

@@ -40,6 +40,8 @@ type Deps = {
   defer: (r: string) => never;
 };
 export type RoundScope = {
+  /** The request as `derive` reads it, for the local-plan overlap. */
+  request: SourceRow;
   shadowMatch: (r: Row, ok: boolean, rd: string, p?: (l: string) => void, ns?: Names) => boolean;
   isSame: (r: Row) => boolean;
   differences: readonly Mark[];
@@ -93,7 +95,7 @@ function decodeStored(f: ad.PyJson | undefined): Decoded | undefined {
   if (a.includes("/") || repository(repo) !== repo || !ITEM.test(it)) return undefined;
   return decodeProof(k, repo, it, pr);
 }
-function decodeRow(row: Py): Decoded | undefined {
+export function decodeRow(row: Py): Decoded | undefined {
   if (row.has("ref_identity")) return decodeStored(row.get("ref_identity"));
   const [val, ns] = [str(row, "ref"), str(row, "repo")];
   if (!ne(val)) return undefined;
@@ -222,6 +224,25 @@ const isExact = (e: Entry, q: Req, al: ad.Aliases) => {
   const okK = x !== undefined && (x[0] === "local" || (x[0] === "legacy" && e.rv === q.trimmed));
   return okK && x[2] === q.raw && canonProj(x[1], al) === q.repo;
 };
+/**
+ * A numbered item on a non-GitHub forge, stored without a kind, so it never completes a derivation.
+ * Request, row and label must all be typed as `authority/path#item`: any other spelling is counted
+ * differently by Python, so it defers. Admitted once the request proves the identical identity.
+ */
+const ownForge = (e: Entry, q: Req) => {
+  const [kind, repo, item] = e.decoded ?? [];
+  const stored = e.row.get("ref_identity");
+  const typed = `${repo}#${item}`;
+  return (
+    kind === "unknown" &&
+    ad.isDict(stored) &&
+    str(stored, "kind") === "unknown" &&
+    NUM.test(item ?? "") &&
+    [e.rv, q.raw, q.label].every((spelling) => spelling === typed)
+  );
+};
+const sameDecoded = (a?: Decoded, b?: Decoded) =>
+  a !== undefined && b !== undefined && a.every((v, i) => v === b[i]);
 const deferWhy = (q: Req, raw: string | undefined, forge: boolean) => {
   if (raw !== q.label)
     return q.raw.includes("://") ? "--ref URL needs argparse" : "mixed review ref spellings";
@@ -247,7 +268,7 @@ function preGitCheck(q: Req, d: Deps, scan: ScopeScan, isPr: boolean, forge: boo
   for (const e of scan.hits) {
     const cc = canonProj(e.proj ?? e.source.project, d.aliases);
     if (isPr) checkLocalPr(e, cc, q, d);
-    else if ((cc === undefined || cc === q.repo) && !isExact(e, q, d.aliases)) {
+    else if ((cc === undefined || cc === q.repo) && !isExact(e, q, d.aliases) && !ownForge(e, q)) {
       if (e.hit[1] || !complete(e.source.derivation) || routeBad(e.source) || isLocalClash(e, q))
         d.defer(deferWhy(q, e.rv, forge));
     }
@@ -295,8 +316,11 @@ function evalScope(q: Req, d: Deps, scan: ScopeScan, claim?: Claim) {
       if (isTied(e, cEp, cc)) d.defer("cross-project ref requires Python admission");
       return "distinct" as const;
     }
+    // The pre-check passed over this entry, so nothing short of the proof may answer for it.
+    const own = ownForge(e, q);
+    if (own && !(same && sameDecoded(reqDec, e.decoded))) d.defer(deferWhy(q, e.rv, forge));
     if (same && checkTransfer(cAuth, cEp)) return "distinct" as const;
-    const hitSame = isExact(e, q, d.aliases) || (isPr && q.cap && same);
+    const hitSame = own || isExact(e, q, d.aliases) || (isPr && q.cap && same);
     const res = hitSame ? "same" : provenMatch(reqSrc, e.source, d.aliases);
     if (res === undefined) d.defer(deferWhy(q, e.rv, forge));
     if (res === "same" && e.rv !== q.label) hasMixed = true;
@@ -308,7 +332,7 @@ function evalScope(q: Req, d: Deps, scan: ScopeScan, claim?: Claim) {
     byDig.set(e.digest, res);
     if (res === "same") sameRefs.add(e.rv ?? "");
   }
-  return { byDig, sameRefs, reqDec, hasMixed };
+  return { byDig, sameRefs, reqDec, reqSrc, hasMixed };
 }
 const isSkip = (r: ad.PyObject) =>
   (!ad.pyTruthy(r.get("ref")) && !r.has("ref_identity")) ||
@@ -328,7 +352,7 @@ function advisoryLabel(raw: string, claim?: Claim): string {
 }
 export function buildRoundScope(q: Req, d: Deps, scan: ScopeScan): RoundScope {
   const claim = q.trimmed === "" ? undefined : rawClaim(q.trimmed);
-  const { byDig, sameRefs, reqDec, hasMixed } = evalScope(q, d, scan, claim);
+  const { byDig, sameRefs, reqDec, reqSrc, hasMixed } = evalScope(q, d, scan, claim);
   let reported = false;
   const differences: Mark[] = [];
   const sameRow = (r: Py) =>
@@ -356,5 +380,5 @@ export function buildRoundScope(q: Req, d: Deps, scan: ScopeScan): RoundScope {
     return allowed;
   };
   const resetShadow = () => ((reported = false), (differences.length = 0));
-  return { shadowMatch, isSame, differences, resetShadow, hasMixed };
+  return { request: reqSrc, shadowMatch, isSame, differences, resetShadow, hasMixed };
 }

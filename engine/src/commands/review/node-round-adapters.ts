@@ -19,6 +19,7 @@ export {
   type Cycle,
 } from "./cap-flow.ts";
 export { hasFullCoverage } from "./coverage.ts";
+export { evidenceStore } from "./evidence-store.ts";
 export { isHygieneDelta } from "./hygiene-delta.ts";
 export { entryRole, parsePme } from "./ledger-fields.ts";
 export { LedgerAccessError, MalformedRowError, reviewEntries } from "./ledger-read.ts";
@@ -53,7 +54,7 @@ export type { RoundAssets, RoundTarget } from "./round-inputs.ts";
 export { roundLineage } from "./round-lineage.ts";
 export { explicitCrossFamily, sameFamilyAllowed } from "./cap-update.ts";
 export { reviewOptions } from "./round-options.ts";
-export { compatibility, projectOptions, selectedPolicy } from "./round-policy.ts";
+export { projectOptions, selectedPolicy } from "./round-policy.ts";
 export { reviewCheckoutRef } from "./round-ref.ts";
 export { reviewRow } from "./row-types.ts";
 export { lookup, validBinding } from "./selection-receipt.ts";
