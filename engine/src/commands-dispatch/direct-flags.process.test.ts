@@ -110,7 +110,10 @@ function formatResult(result: ReturnType<typeof runDispatchCheck>) {
   };
 }
 
-function assertMatchesPython(args: (work: string) => string[], options: SandboxOptions = {}): void {
+function assertMatchesPython(
+  args: (work: string) => string[],
+  options: SandboxOptions = {},
+): number {
   const pyBox = makeSandbox(options);
   const tsBox = makeSandbox(options);
   try {
@@ -132,6 +135,7 @@ function assertMatchesPython(args: (work: string) => string[], options: SandboxO
     assert.equal(ts.stdout, py.stdout, "stdout mismatch");
     assert.equal(ts.stderr, py.stderr, "stderr mismatch");
     assert.deepEqual(tree(tsBox.home), tree(pyBox.home), "home tree mismatch");
+    return ts.exitCode;
   } finally {
     pyBox.cleanup();
     tsBox.cleanup();
@@ -215,8 +219,11 @@ void test("flag-based observation with existing empty gates index matches Python
   });
 });
 
-void test("flag-based observation defers safely on non-default tier, mismatch, held gate", () => {
-  assertDefers(liveArgs({ "--service-tier": "fast" }));
+void test("flag-based observation records a mismatch for the fast tier, matching Python", () => {
+  assert.equal(assertMatchesPython(liveArgs({ "--service-tier": "fast" })), 3);
+});
+
+void test("flag-based observation defers safely on effort edits and a held gate", () => {
   assertDefers(liveArgs({ "--effort": "low" }));
   assertDefers(liveArgs(), {
     homeFiles: {
