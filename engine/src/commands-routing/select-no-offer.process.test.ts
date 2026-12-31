@@ -151,6 +151,11 @@ const shapes: Record<string, Shape> = {
     home: low,
     python: MISS,
   },
+  "an avoided pool whose exhaustion passed": {
+    offers: OPUS,
+    assets: assets(spent("claude", "exhausted_until: 2001-01-01T00:00:00+00:00", "policy: avoid")),
+    python: NONE,
+  },
   "a stale follow-up": {
     offers: "x:nope",
     assets:
@@ -362,6 +367,70 @@ ranked.push(
     python: MISS,
   },
 );
+
+// Two quarantined pools show which offer below the tier Python ranks first: only its line is printed.
+const quarantined = {
+  "ledger.jsonl": [...checks("alpha"), ...checks("zeta")]
+    .map((row) => JSON.stringify(row) + "\n")
+    .join(""),
+};
+const t3 = { AO_LEDGER_CACHE: "0", T3CODE_THREAD_ID: "t-1", AGENT_ORCHESTRATION_HARNESS: "t3" };
+const window = (used: number, hours: number) =>
+  `windows: [{window: 7d, used_percent: ${used}, resets_at: ${ago(-hours)}, observed_at: ${ago(0.1)}}]`;
+const firsts: Omit<Case, "name" | "env">[] = [
+  {
+    args: work("alpha:costly,zeta:unsure"),
+    assets: plain,
+    home: {
+      ...quarantined,
+      ...local(
+        model("costly", "high: 21.5", "cost: expensive", "confidence: high"),
+        model("unsure", "high: 21.5", "confidence: low"),
+      ),
+    },
+    python: "t3/zeta",
+  },
+  {
+    args: work("alpha:older,zeta:newer"),
+    assets: plain,
+    home: {
+      ...quarantined,
+      ...local(model("older", "high: 21.5"), model("newer", "high: 21.5", "replaces: older")),
+    },
+    python: "t3/zeta",
+  },
+  {
+    args: work("alpha:claude-sonnet-5-5,zeta:claude-sonnet-5-5"),
+    assets:
+      assets(
+        pool("alpha", window(30, 20), `resets_at: ${ago(-9)}`),
+        pool("zeta", window(20, 20), `resets_at: ${ago(-99)}`),
+      ) + prefs("quota: {pacing: on}", "select: {tie_margin: 9}"),
+    home: quarantined,
+    python: "t3/alpha",
+  },
+  {
+    args: work("alpha:claude-opus-5-5,zeta:claude-sonnet-5-5", "standard/low"),
+    assets:
+      assets(pool("alpha", "efforts: [high]"), pool("zeta")) +
+      prefs(
+        "tier_floors: {T2: 59}",
+        "approved_emergency:",
+        `  - {target: claude-opus-5-5@max, until: "${reset}"}`,
+      ),
+    home: quarantined,
+    python: "t3/zeta",
+  },
+  {
+    args: work("alpha:claude-sonnet-5-5"),
+    assets:
+      assets(pool("alpha", "service_tier: fast-when-approved")) +
+      prefs("approved_fast:", `  - {target: alpha, until: "${reset}", when: {risk: [high]}}`),
+    python: "note: grant for alpha skipped",
+  },
+];
+for (const [at, spec] of firsts.entries())
+  ranked.push({ ...spec, name: `the first offer below the tier, ${at}`, env: t3 });
 
 const waiting = assets(pool("claude"), spent("codex", `resets_at: ${reset}`));
 const stage = work(`${SONNET},codex:claude-opus-5-5`, "hard/high");
