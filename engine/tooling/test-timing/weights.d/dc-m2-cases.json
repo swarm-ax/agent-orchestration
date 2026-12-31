@@ -1,0 +1,7 @@
+{
+  "src/commands-dispatch/direct-final-fields.process.test.ts": 54,
+  "src/commands-dispatch/direct-final-harness.process.test.ts": 2,
+  "src/commands-dispatch/direct-final-holds.process.test.ts": 26,
+  "src/commands-dispatch/direct-final-race.process.test.ts": 12,
+  "src/commands-dispatch/direct-final-rivals.process.test.ts": 36
+}
