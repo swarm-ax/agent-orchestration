@@ -28,7 +28,7 @@ import {
   type SelectInputs,
 } from "./inputs.ts";
 import { requireRefusalHost } from "./real-host.ts";
-import { selectReviewer, type ReviewerCall } from "./reviewer-select.ts";
+import { selectReviewer, selectUnbound, type ReviewerCall } from "./reviewer-select.ts";
 import { selectImplementer } from "./select-implementer.ts";
 import {
   ITEM,
@@ -146,6 +146,7 @@ function selectItem(
 ): RoutingResult {
   if (!resolved.pairs.length && resolved.discovery.length)
     deferNow("all excluded item may write a gate");
+  if (name === "--run-id") return selectUnbound(flags, resolved, env);
   const call = itemCall(flags, resolved);
   if (call === undefined || !assetsPresent(env) || env.repoRoot === "")
     return deferNow(`${name} needs Python`);

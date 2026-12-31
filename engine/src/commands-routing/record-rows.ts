@@ -127,6 +127,15 @@ export function receiptRow(
   stamp: Stamp,
   inputs: { run: string; rubric: PyObject | null },
 ): Row {
+  return decorated(receiptFields(call, pick, stamp, inputs), stamp);
+}
+
+export function receiptFields(
+  call: RecordedCall,
+  pick: RecordedPick,
+  stamp: Pick<Stamp, "now" | "repo">,
+  inputs: { run: string; rubric: PyObject | null },
+): Map<string, PyJson> {
   const { now, repo } = stamp;
   // Copied by hand: the native binary does not convert a list of strings into a row's list.
   const candidates: PyJson[] = [];
@@ -170,7 +179,7 @@ export function receiptRow(
   recordOverride(row, pick);
   recordTelemetry(row, call, pick);
   if (call.surfaceRule !== undefined) row.set("surface_rule", call.surfaceRule);
-  return decorated(row, stamp);
+  return row;
 }
 
 function recordTelemetry(row: Map<string, PyJson>, call: RecordedCall, pick: RecordedPick): void {

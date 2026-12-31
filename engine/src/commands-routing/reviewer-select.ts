@@ -231,3 +231,4 @@ function surfaceLines(rule?: string): string[] {
   const surface = ["bounded-work", "harness"].includes(rule) ? "subagent" : "conversation";
   return [`surface: ${surface} (${rule})`];
 }
+export { selectUnbound } from "./select-unbound.ts";
