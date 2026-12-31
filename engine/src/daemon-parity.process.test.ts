@@ -314,8 +314,8 @@ for (const durable of [true, false]) {
       const entered = ready();
       const batch = remote(
         JSON.stringify([
-          // An ordinary keyed land-check can finish in TypeScript. A first forge read
-          // reaches the slow Python fixture in both durability modes.
+          // A keyed land-check can finish in TypeScript. RPC leaves one with --json to the
+          // slow Python fixture in both durability modes.
           call(1, "land-check", [
             "--ref",
             "github.com/org/demo#15",
@@ -323,8 +323,7 @@ for (const durable of [true, false]) {
             "low",
             "--target",
             "github.com/org/demo#15",
-            "--adapter",
-            "fixture",
+            "--json",
             "--idempotency-key=slow",
           ]),
           fast,
