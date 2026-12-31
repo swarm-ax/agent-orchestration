@@ -30,7 +30,7 @@ export {
   requireSettled,
 } from "../host/select-doubt.ts";
 
-export { namesItem, observationOnly, signal } from "./verdict-labels.ts";
+export { namesItem, signal, signalBeforeObservations } from "./verdict-labels.ts";
 export { selectAncestors } from "../commands-routing/select-ancestors.ts";
 
 const ODD = pythonRegex(
@@ -56,6 +56,8 @@ export type Subject = {
   /** Scan and invalidate the entire ledger when the identity is not a numeric pull request. */
   conservative?: true;
   trackedImplementer?: true;
+  /** The call names a repository: an observation is read like every row. */
+  byName?: boolean;
   ref: string;
   repo: string;
   aliases?: Aliases;
@@ -295,7 +297,9 @@ export function withOldRows(
   run: unknown,
   [unclaimable, flags]: readonly [boolean, ReadonlyMap<string, string | boolean>],
 ): Subject | undefined {
-  if (subject === undefined || unclaimable || flags.has("--final-review")) return subject;
+  if (subject === undefined) return subject;
+  if (flags.has("--repo-name")) return { ...subject, byName: true };
+  if (unclaimable || flags.has("--final-review")) return subject;
   const oldRow = oldShorthandRows(subject, assets, run);
   return oldRow === undefined ? subject : { ...subject, oldRow };
 }

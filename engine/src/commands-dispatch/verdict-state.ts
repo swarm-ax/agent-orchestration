@@ -35,6 +35,7 @@ import {
   dispatchReviewRow,
   withOldRows,
   signal,
+  signalBeforeObservations,
   namesItem,
   type Subject,
 } from "./verdict-subject.ts";
@@ -350,7 +351,7 @@ export function scanItem(
       if (withoutPython()) continue;
       corrected = true;
     }
-    if (signal(row)) continue;
+    if ((subject.byName === true ? signalBeforeObservations : signal)(row)) continue;
     if (!namesItem(row, subject.names)) continue;
     noteOwn(row, sameRepo(row.repo, subject), doubts);
     const proven = selecting ? numbered?.(row) : undefined;

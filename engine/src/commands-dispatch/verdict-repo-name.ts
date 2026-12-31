@@ -23,7 +23,6 @@ import {
   declaresRepo,
   dispatchSubjectOf,
   hasParentLink,
-  observationOnly,
   PULL,
   PULL_URL,
   sameIdentity,
@@ -48,17 +47,6 @@ function mentions(value: unknown, names: Subject["names"]): boolean {
   if (typeof value === "string") return value.includes("%") || names(value);
   if (typeof value !== "object" || value === null) return false;
   return Object.values(value).some((item) => mentions(item, names));
-}
-
-/** An observation spelling the item's number.
- * `--repo-name` receipts do not pass over one, so it is left to Python. */
-function observed(ref: string, rows: Accepted["view"]["entries"]): boolean {
-  const number = pythonRegex(String.raw`[0-9]+$`).exec(ref)?.[0];
-  const names = (text: string): boolean =>
-    number === undefined || pythonRegex(String.raw`(?:^|[^0-9])0*${number}(?:[^0-9]|$)`).test(text);
-  return rows.some(
-    ({ row }) => observationOnly(row) && mentions([row.ref, row.ref_identity], names),
-  );
 }
 
 function agrees(row: Row, subject: Subject): boolean {
@@ -138,7 +126,6 @@ export function namedRepository(
   // Python adds an unresolved-input advisory, naming the items the checkout could mean.
   if (row.exact_shorthand === true && flags.has("--full")) deferNow("a shorthand receipt");
   if (name === undefined) return undefined;
-  if (observed(ref, accepted.view.entries)) deferNow("an observation beside --repo-name");
   // Python never read the marker `withBareNumber` adds, so it refuses this ref.
   if (accepted.bareNumber) deferNow("a shorthand receipt");
   if (matchesRepoName(name, row.repo, assets)) {

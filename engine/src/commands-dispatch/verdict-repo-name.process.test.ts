@@ -127,6 +127,27 @@ const shorthandDoubts: Case[] = [
     defers: true,
     refused: true,
   },
+  shorthand("named beside an unverified observation", {
+    ledger: lines(short, {
+      event: "friction",
+      repo: "r",
+      ref: "#12",
+      ref_identity: unverified,
+      ts: "2026-03-01T13:00:00+00:00",
+    }),
+  }),
+  {
+    name: "a pull request named by its repository beside the skill's own unverified friction",
+    args: flags({ "--repo-name": "r" }),
+    ledger: lines(receipt(), {
+      event: "friction",
+      component: "skill:agent-orchestration",
+      repo: "r",
+      ref: "#12",
+      ref_identity: unverified,
+      ts: "2026-03-01T13:00:00+00:00",
+    }),
+  },
   shorthand("named beside a round", {
     ledger: lines(short, ...rounds(3).map((row) => ({ ...row, ref: "#12" }))),
     defers: true,
