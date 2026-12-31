@@ -76,10 +76,10 @@ function monitorVersion(env: Env, changed: () => void) {
   let version = parseSkillVersion(skill);
   const check = () => {
     const current = parseSkillVersion(skill);
-    if (current === undefined || current === version) return;
-    const previous = version;
-    version = current;
-    if (previous !== undefined && deliveryAvailable(env)) changed();
+    if (current === undefined) return;
+    // Keep the running version so a later opt-in can still restart stale code.
+    version ??= current;
+    if (current !== version && deliveryAvailable(env)) changed();
   };
   return { check, close: watchVersion(skill, check) };
 }
