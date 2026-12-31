@@ -70,8 +70,6 @@ export function decideNotice(input: Input): Decision {
     !fact.visit.trim()
   )
     return { action: "hold", reason: "identity" };
-  if (forge === "reopened" && fact.outcome === "closed")
-    return { action: "drop", reason: "obsolete" };
   if (target !== "clear") return { action: "hold", reason: target };
   if (proof !== null && sameFact(fact, proof.fact))
     return { action: "suppress", reason: proof.kind };

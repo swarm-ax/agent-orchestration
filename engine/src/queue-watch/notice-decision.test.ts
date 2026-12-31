@@ -39,20 +39,20 @@ void test("disabled, invalid clock, batching and fresh forge evidence", () => {
   assert.equal(decide({ fact: { ...fact, outcome: "unavailable" } }).action, "send");
 });
 
-void test("only fresh obsolescence overrides a held question", () => {
-  for (const forge of ["merged", "requeued"] as const)
-    assert.equal(decide({ forge, target: "question" }).action, "drop");
-  const closed = { ...fact, outcome: "closed" } as const;
-  assert.equal(decide({ fact: closed, forge: "reopened" }).action, "drop");
-  assert.equal(decide({ forge: "reopened" }).action, "send");
-  const changed = { ...fact, outcome: "head-changed" } as const;
-  assert.equal(decide({ fact: changed, forge: "head-changed" }).action, "send");
-});
-
-void test("B1 a push without requeue preserves an outstanding departure", () => {
-  const forge = "head-changed";
-  assert.deepEqual(decide({ forge, target: "question" }), { action: "hold", reason: "question" });
-  assert.equal(decide({ forge, target: "clear" }).action, "send");
+void test("B1/B3 only merge or requeue retires a notice after a push or reopening", () => {
+  for (const outcome of ["closed", "dequeued", "head-changed", "unavailable"] as const) {
+    const pending = { ...fact, outcome };
+    for (const forge of ["reopened", "head-changed", "current"] as const) {
+      const input = { fact: pending, forge };
+      assert.deepEqual(decide({ ...input, target: "question" }), {
+        action: "hold",
+        reason: "question",
+      });
+      assert.equal(decide({ ...input, target: "clear" }).action, "send");
+    }
+    for (const forge of ["merged", "requeued"] as const)
+      assert.equal(decide({ fact: pending, forge, target: "question" }).action, "drop");
+  }
 });
 
 void test("B2 a sustained 404 without a known head is deliverable and null is no wildcard", () => {
