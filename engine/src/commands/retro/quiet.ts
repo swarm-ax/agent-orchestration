@@ -35,7 +35,8 @@ export function upstreamLedger(env: RetroEnv, repo: string): string {
   } else {
     if (assets.has("harnesses")) deferNow("harness overlays need Python");
     // An alias of the tracking repo may bind it to this claim even if this repo is not an alias key.
-    if (pyTruthy(preference(assets, "ledger.repo_aliases"))) deferNow("repo aliases need Python");
+    const aliases = preference(assets, "ledger.repo_aliases");
+    if (aliases instanceof Map && pyTruthy(aliases.size)) deferNow("repo aliases need Python");
     requirePlainPolicy(resolve(env.cwd), env.env);
   }
   return join(realPathOf(dir), "ledger.jsonl");

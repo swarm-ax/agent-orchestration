@@ -20,8 +20,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { setTimeout } from "node:timers/promises";
 
+import { dispatchSliceC } from "../../slice-router/entry.ts";
 import { holdLockDb } from "../shared/lock-db.ts";
-import { runRetroUpstream } from "./entry.ts";
 import {
   BOUND,
   build,
@@ -263,15 +263,20 @@ for (const [name, edit] of Object.entries(edits)) {
   );
 }
 
-await test("upstream uses TZ as given and an existing lock needs no PATH", () => {
+await test("Slice C passes upstream TZ as given and the existing lock needs no PATH", () => {
   const spec = c("timezone", via(), { ledger: BOUND, prepare: seedRetroLock });
   const box = build(spec);
   const saved = process.env.TZ;
   const run = (TZ: string | undefined) =>
-    runRetroUpstream("retro-check", spec.args.slice(1), {
+    dispatchSliceC("retro-check", spec.args.slice(1), {
       cwd: box.work,
       assetsPath: box.assets,
-      env: { TZ },
+      route: {
+        assets: { preferences: { runtime: { engine: "ts" } } },
+        env: TZ === undefined ? {} : { TZ },
+        nativeAvailable: true,
+        nodeAvailable: true,
+      },
     });
   try {
     process.env.TZ = "UTC";
