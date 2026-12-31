@@ -51,7 +51,7 @@ export function fastMultiplier(catalog: YamlMap, assets: LogAssets, provider: st
   const pool = providers?.find((each) => each instanceof Map && each.get("id") === canonical);
   const probe = inferProbe(pool instanceof Map ? pool : new Map([["id", provider]]), canonical);
   if (probe === UNPROVEN) return deferNow("fast provider probe needs Python");
-  const backend = probe?.get("kind");
+  const backend = probe instanceof Map ? probe.get("kind") : undefined;
   const quirks = catalog.get("quirks");
   for (const key of [provider, canonical, backend]) {
     const quirk = typeof key === "string" && quirks instanceof Map ? quirks.get(key) : undefined;
