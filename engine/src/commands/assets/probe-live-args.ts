@@ -12,7 +12,19 @@ import type { StatusCommandOptions } from "./status.ts";
 
 type Rec = Readonly<Record<string, unknown>>;
 export type Env = Readonly<Record<string, string | undefined>>;
-export { parseLiveProbeArgv, type ParsedLiveProbe } from "./probe-argv.ts";
+export type ParsedLiveProbe = {
+  readonly assets: string | undefined;
+  readonly catalog: string | undefined;
+  readonly now: string | undefined;
+  readonly available: string[] | undefined;
+  readonly provider: string | undefined;
+  readonly ledger: string | undefined;
+  readonly init: boolean;
+  readonly fresh: boolean;
+  readonly full: boolean;
+  readonly lowThreshold: number | undefined;
+  readonly exhaustedThreshold: number | undefined;
+};
 export type EnvProbes = {
   dirExists: (p: string) => boolean;
   fileExists: (p: string) => boolean;
@@ -33,6 +45,7 @@ export type SampleAct =
   | { ok: false; text: string }
   | { ok: true; pid: string; cfg: Rec; res: sh.ProbeRecord };
 export type { StatusCommandOptions };
+export { parseLiveProbeArgv } from "./probe-argv.ts";
 export * from "./probe-caller.ts";
 export type { ProbeEmit, ProbeRecord, QuotaSampleRow } from "./probe-sample-helpers.ts";
 export { clearProvider, has, isMap, mergeAccountSample, mergeGroupSample };

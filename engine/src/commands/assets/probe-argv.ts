@@ -9,11 +9,11 @@ import {
   type CommandResult,
 } from "../shared/result.ts";
 import { selectionHelp } from "../shared/selection-help.ts";
+import type { ParsedLiveProbe } from "./probe-live-args.ts";
 
 const KEY = "--idempotency-key";
 const LOW = "--low-threshold";
 const EXHAUSTED = "--exhausted-threshold";
-const PATHS = ["--assets", "--catalog", "--ledger"];
 // Registration order controls ambiguity diagnostics. The key is hidden from suggestions.
 const VISIBLE = (
   "-h --help --full --assets --now --catalog --capabilities --ledger --init --provider " +
@@ -22,35 +22,29 @@ const VISIBLE = (
 const CAPABILITY_FLAGS = new Set(["--capabilities", "--full", "--assets", "--ledger", "--now"]);
 const PROBE_SPEC: ArgparseSpec = {
   command: "probe",
-  options: [...VISIBLE, KEY],
-  visible: VISIBLE,
+  usageTail: "",
   valued: {},
   switches: ["--full", "--capabilities", "--init", "--fresh"],
   required: [],
+  exclusive: [],
+  ints: [],
   floats: [LOW, EXHAUSTED],
-  paths: PATHS,
-  complete: true,
   shortHelpClusters: true,
+  variadic: [],
+  aliases: {},
+  complete: true,
+  options: [...VISIBLE, KEY],
+  visible: VISIBLE,
+  paths: ["--assets", "--catalog", "--ledger"],
+  positionals: [],
+  onChoiceError: () => undefined,
+  deferCloseChoice: false,
 };
 
 type ParsedProbe = {
   status: "parsed";
   mode: "live" | "capabilities";
   flags: Flags;
-};
-
-export type ParsedLiveProbe = {
-  readonly assets: string | undefined;
-  readonly catalog: string | undefined;
-  readonly now: string | undefined;
-  readonly available: string[] | undefined;
-  readonly provider: string | undefined;
-  readonly ledger: string | undefined;
-  readonly init: boolean;
-  readonly fresh: boolean;
-  readonly full: boolean;
-  readonly lowThreshold: number | undefined;
-  readonly exhaustedThreshold: number | undefined;
 };
 
 /** Syntax and mode admission run before either pipeline touches caller state. */

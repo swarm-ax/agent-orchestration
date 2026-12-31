@@ -30,6 +30,8 @@ const make = (
   required: extra.required ?? [],
   exclusive: extra.exclusive ?? [],
   ints: extra.ints ?? [],
+  floats: extra.floats ?? [],
+  shortHelpClusters: extra.shortHelpClusters ?? false,
   variadic: extra.variadic ?? [],
   aliases: extra.aliases ?? {},
   complete: true,

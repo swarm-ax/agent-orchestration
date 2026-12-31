@@ -13,25 +13,21 @@ function capabilityArgs(flags: Flags) {
   };
 }
 
-export function runProbeCapabilities(
+export const runProbeCapabilities = (
   argv: readonly string[],
   options?: ProbeCapabilitiesOptions,
-): CommandResult {
-  return guarded(() => {
-    const parsed = inspectProbeArgv(argv);
-    if (parsed.status !== "parsed") return parsed;
-    if (parsed.mode !== "capabilities") deferNow("probe --capabilities is required");
-    return runParsedProbeCapabilities(argv, capabilityArgs(parsed.flags), options);
-  });
-}
+): CommandResult => runProbeCommand(argv, options, "capabilities");
 
 export function runProbeCommand(
   argv: readonly string[],
   options?: LiveProbeOptions & ProbeCapabilitiesOptions,
+  requiredMode?: "capabilities",
 ): CommandResult {
   return guarded(() => {
     const parsed = inspectProbeArgv(argv);
     if (parsed.status !== "parsed") return parsed;
+    if (requiredMode !== undefined && parsed.mode !== requiredMode)
+      deferNow("probe --capabilities is required");
     return parsed.mode === "capabilities"
       ? runParsedProbeCapabilities(argv, capabilityArgs(parsed.flags), options)
       : runLiveProbeCommand(argv, options, liveProbeArgs(parsed.flags));

@@ -24,6 +24,8 @@ const SPEC: ArgparseSpec = {
     ["--context-window", "--context-model"],
   ],
   ints: COUNTS,
+  floats: [],
+  shortHelpClusters: false,
   variadic: [],
   aliases: { "--repo-dir": "--repo" },
   complete: true,
