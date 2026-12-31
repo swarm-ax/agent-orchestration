@@ -8,7 +8,6 @@ import {
   readRecords,
   setNoticeHold,
   type Notice,
-  type PullRecord,
 } from "./store.ts";
 
 type Input = Parameters<typeof decideNotice>[0];
@@ -68,15 +67,6 @@ function forgeState(reply: Reply | undefined, notice: Notice): Input["forge"] {
   }
 }
 
-function laterVisit(record: PullRecord, index: number, detectedAt: number): boolean {
-  // The active watch follows all ended watches. The pending array preserves end order.
-  return (
-    record.watch !== null ||
-    index < record.pending.length - 1 ||
-    record.delivered.some(({ notice }) => Date.parse(notice.detectedAt) > detectedAt)
-  );
-}
-
 function observeSafety(readSafety: ReadSafety, thread: string): Safety {
   try {
     return readSafety(thread) ?? UNREADABLE;
@@ -96,6 +86,12 @@ export function createDelivery(
   let pausedUntil = 0;
   const pause = () => Math.max(0, pausedUntil - now());
   let active: Promise<Result> | undefined;
+  const accepted = new Map<string, Notice>();
+
+  const recordAcceptance = (notice: Notice, time: number): void => {
+    markDelivered(dir, notice, time);
+    accepted.delete(notice.id);
+  };
 
   const readForge = async (notice: Notice): Promise<Input["forge"]> => {
     if (pause() > 0) return "unknown";
@@ -127,14 +123,10 @@ export function createDelivery(
       return "";
     }
 
-    const observed = await readForge(notice);
-    const record = readRecord(path);
-    const index = record?.pending.findIndex(({ id }) => id === notice.id) ?? -1;
-    const pending = record?.pending[index];
-    if (record === undefined || pending === undefined) return "";
+    const forge = await readForge(notice);
+    const pending = readRecord(path)?.pending.find(({ id }) => id === notice.id);
+    if (pending === undefined) return "";
 
-    const forge =
-      observed === "merged" || !laterVisit(record, index, detectedAt) ? observed : "requeued";
     const time = now();
     const text = fact === null ? "" : messageOf(fact, pending.inspect);
     const safety = observeSafety(readSafety, pending.thread);
@@ -157,7 +149,8 @@ export function createDelivery(
         break;
       case "send":
         if ((await send(pending.thread, text).catch(() => false)) === true) {
-          markDelivered(dir, pending, time);
+          accepted.set(pending.id, pending);
+          recordAcceptance(pending, time);
         } else {
           setNoticeHold(dir, pending, decision, time);
           return SEND_ERROR;
@@ -169,6 +162,14 @@ export function createDelivery(
 
   const pass = async (): Promise<Result> => {
     let error = "";
+    // Retain an accepted ID across failed writes, even if its record cannot currently be read.
+    for (const notice of accepted.values()) {
+      try {
+        recordAcceptance(notice, now());
+      } catch {
+        error = STATE_ERROR;
+      }
+    }
     try {
       for (const { path, record } of readRecords(dir)) {
         if (record === undefined) {
@@ -176,6 +177,7 @@ export function createDelivery(
           continue;
         }
         for (const notice of record.pending) {
+          if (accepted.has(notice.id)) continue;
           const problem = await evaluate(path, notice).catch(() => STATE_ERROR);
           if (problem !== "") error = problem;
         }

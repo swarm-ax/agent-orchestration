@@ -6,6 +6,7 @@ import { test, type TestContext } from "node:test";
 
 import { createDelivery } from "./deliver.ts";
 import type { Reply } from "./github.ts";
+import { applyQueueHook } from "./hook-record.ts";
 import type { decideNotice } from "./notice-decision.ts";
 import { addWatch, endWatch, readRecord, recordPath, removeWatch } from "./store.ts";
 
@@ -44,10 +45,13 @@ const reply = (data: unknown = pull, status = 200): Reply => ({
  * Too young / listener margin   Wait             Pending notice          Send, early external reads
  * Unknown forge or safety       Visible hold     Pending ID              Guess obsolete or heard
  * Late question / push / reopen Hold, then send  Original fact           Treat changed head/state as a later visit
- * Merge / later visit / gone    Drop by ID       Other IDs and watch     Send or record delivery
+ * Merge / gone                 Drop by ID       Other IDs and watch     Send or record delivery
+ * Manual add or wait           Send old notice  New watch               Infer a re-queue
+ * Real enqueue hook            Drop stale IDs   Delivered visit history Remove unrelated PRs
  * Exact proof / foreign proof   Record / send    Unrelated facts         Suppress from activity or a different visit
  * Refusal / success             Retry / record   Other notices           Ack before true
- * Send-record interruption      Same-key repeat  Pending until ack       Resend after recorded ack
+ * Record failure in-process    Retry record     Pending until ack       Read forge/safety or send again
+ * Restart after acceptance     Same-key repeat  Pending until ack       Resend after recorded ack
  * Removal during forge read    Skip             Replacement ID          Send stale ID or delete replacement
  * One unreadable record         Report problem   Unreadable record       Stop other notices or overwrite corruption
  * Persistent absence           Send unavailable Null head and visit     Include untrusted forge text
@@ -77,31 +81,32 @@ function fixture(t: TestContext) {
     },
     record: (pr = 1) => readRecord(recordPath(dir, registration.repo, pr)),
   };
-  const run = createDelivery(
-    dir,
-    {
-      cancel: () => assert.fail("delivery does not own the transport"),
-      get: (path, etag) => {
-        assert.equal(etag, "");
-        events.push("forge");
-        const pr = Number(path.split("/").at(-1));
-        assert.equal(path, `/repos/o/r/pulls/${pr}`);
-        return Promise.resolve(f.forge(pr));
+  const evaluator = () =>
+    createDelivery(
+      dir,
+      {
+        cancel: () => assert.fail("delivery does not own the transport"),
+        get: (path, etag) => {
+          assert.equal(etag, "");
+          events.push("forge");
+          const pr = Number(path.split("/").at(-1));
+          assert.equal(path, `/repos/o/r/pulls/${pr}`);
+          return Promise.resolve(f.forge(pr));
+        },
       },
-    },
-    () => clock,
-    () => {
-      events.push("safety");
-      return f.readSafety();
-    },
-    (thread, message) => {
-      assert.equal(thread, registration.thread);
-      events.push("send");
-      messages.push(message);
-      return Promise.resolve(f.accept());
-    },
-  );
-  return { ...f, f, run };
+      () => clock,
+      () => {
+        events.push("safety");
+        return f.readSafety();
+      },
+      (thread, message) => {
+        assert.equal(thread, registration.thread);
+        events.push("send");
+        messages.push(message);
+        return Promise.resolve(f.accept());
+      },
+    );
+  return { ...f, f, run: evaluator(), evaluator };
 }
 
 void test("a question opened during the fresh forge observation holds a dequeued or closed notice", async (t) => {
@@ -148,26 +153,71 @@ void test("batch and listener margins, unknown forge and missing safety leave th
   assert.equal(record()?.pending.length, 0);
 });
 
-void test("merged, re-registered and gone notices drop without an acknowledgement", async (t) => {
-  for (const reason of ["merged", "active visit", "ended visit", "gone"]) {
-    const { f, end, run, record, register, messages } = fixture(t);
+void test("merged and gone notices drop without an acknowledgement", async (t) => {
+  for (const reason of ["merged", "gone"]) {
+    const { f, end, run, record, messages } = fixture(t);
     end();
     f.safety = { target: "question", listener: "none", proof: null };
     await run();
     assert.equal(record()?.pending[0]?.held?.reason, "question");
     if (reason === "merged") f.forge = () => reply({ ...pull, merged: true, state: "closed" });
-    if (reason === "active visit") register();
-    if (reason === "ended visit") end();
-    if (reason === "gone") f.safety = { target: "gone", listener: "none", proof: null };
+    else f.safety = { target: "gone", listener: "none", proof: null };
     await run();
-    assert.equal(record()?.pending.length ?? 0, reason === "ended visit" ? 1 : 0);
-    assert.equal(record()?.delivered.length ?? 0, 0);
+    assert.equal(record(), undefined);
     assert.equal(messages.length, 0);
-    assert.equal(
-      record()?.watch !== null && record()?.watch !== undefined,
-      reason === "active visit",
-    );
   }
+});
+
+void test("manual add and wait registrations do not imply a new queue visit", async (t) => {
+  for (const [kind, thread] of [
+    ["add", "other-thread"],
+    ["add", registration.thread],
+    ["wait", "other-thread"],
+  ] as const) {
+    const { dir, end, run, record, register, messages } = fixture(t);
+    const notice = end(kind === "wait" ? "head-changed" : "dequeued");
+    const watch =
+      kind === "add"
+        ? register({ thread })
+        : applyQueueHook(
+            dir,
+            {
+              kind,
+              wanted: { ...registration, thread, head: "b".repeat(40) },
+              previous: null,
+            },
+            START + 1,
+          );
+    assert.ok(watch);
+    await run();
+    assert.equal(messages.length, 1, kind + " " + thread);
+    assert.equal(record()?.delivered[0]?.notice.id, notice.id);
+    assert.equal(record()?.watch?.id, watch.id);
+  }
+});
+
+void test("actual re-enqueue removes all pending notices and keeps distinct visits on the same head", async (t) => {
+  const { dir, end, run, record, messages } = fixture(t);
+  const delivered = end();
+  await run();
+  assert.equal(messages.length, 1);
+  end("dequeued", { thread: "other-thread" });
+  end("dequeued", { thread: "third-thread" });
+  end("closed", { pr: 2 });
+  assert.equal(record()?.pending.length, 2);
+  const second = applyQueueHook(dir, { kind: "enqueue", wanted: registration }, START + 1);
+  assert.ok(second);
+  assert.deepEqual(record()?.pending, []);
+  assert.equal(record(2)?.pending.length, 1);
+  assert.equal(record()?.delivered[0]?.notice.id, delivered.id);
+  assert.equal(endWatch(dir, second, { outcome: "dequeued", url: "" }, START + 2), true);
+  await run();
+  assert.equal(messages.length, 3);
+  assert.deepEqual(
+    record()?.delivered.map(({ notice }) => notice.id),
+    [delivered.id, second.id],
+  );
+  assert.notEqual(messages[0], messages[1]);
 });
 
 void test("only proof for the exact closed-watch visit suppresses the message", async (t) => {
@@ -191,7 +241,7 @@ void test("only proof for the exact closed-watch visit suppresses the message", 
 });
 
 void test("unavailable with null head, refusal and a send-record cut preserve a stable fact key", async (t) => {
-  const { f, dir, end, run, record, messages } = fixture(t);
+  const { f, dir, end, run, evaluator, record, messages } = fixture(t);
   const watch = end("unavailable", { head: null });
   f.forge = () => reply({ message: "untrusted forge text" }, 404);
   f.accept = () => false;
@@ -208,8 +258,9 @@ void test("unavailable with null head, refusal and a send-record cut preserve a 
   renameSync(path + ".saved", path);
   assert.equal(record()?.pending.length, 1);
   f.accept = () => true;
-  await run();
-  await run();
+  const restarted = evaluator();
+  await restarted();
+  await restarted();
   assert.equal(messages.length, 3);
   assert.equal(new Set(messages).size, 1);
   const message = messages[0] ?? "";
@@ -269,4 +320,24 @@ void test("a drop racing with replacement only removes the observed notice ID", 
   assert.equal(record()?.pending[0]?.outcome, "closed");
   assert.equal(record()?.delivered.length, 0);
   assert.equal(messages.length, 0);
+});
+
+void test("an accepted send only retries the record within the same evaluator", async (t) => {
+  const { f, dir, end, run, record, messages, events } = fixture(t);
+  const watch = end();
+  const path = recordPath(dir, watch.repo, watch.pr);
+  f.accept = () => {
+    renameSync(path, path + ".saved");
+    writeFileSync(path, "interrupted");
+    return true;
+  };
+  assert.notEqual((await run()).error, "");
+  assert.notEqual((await run()).error, "");
+  renameSync(path + ".saved", path);
+  f.accept = () => assert.fail("the notice was already accepted");
+  events.length = 0;
+  assert.equal((await run()).error, "");
+  assert.deepEqual(events, []);
+  assert.equal(messages.length, 1);
+  assert.equal(record()?.delivered[0]?.notice.id, watch.id);
 });
