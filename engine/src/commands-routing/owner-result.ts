@@ -5,19 +5,15 @@ import { byCodePoint } from "../commands/landing/forge/py-value.ts";
 import { orchCommand } from "../commands/shared/orch-command.ts";
 import { PLAN_LINE_MAX, shown, width } from "../supervision/text.ts";
 import { text, type Flags } from "./argv.ts";
-import { action, deferNow, finish, handled, type RoutingEnv } from "./types.ts";
+import { action, deferNow, finish, handled } from "./types.ts";
 
 export type OwnerOutput = {
   note: string;
   command: (path: string, id: string, answer: Answer) => string;
 };
 
-// selectEnvironment creates a fresh key for each invocation, shared by retries.
-const outputs = new WeakMap<RoutingEnv, OwnerOutput>();
-export const outputFor = (env: RoutingEnv): OwnerOutput | undefined => outputs.get(env);
-
-export function ownerOutput(env: RoutingEnv, flags: Flags, harness: () => string): OwnerOutput {
-  const output: OwnerOutput = {
+export function ownerOutput(flags: Flags, harness: () => string): OwnerOutput {
+  return {
     note: "",
     command(path, id, answer) {
       const target = [path, id, answer.text];
@@ -33,8 +29,6 @@ export function ownerOutput(env: RoutingEnv, flags: Flags, harness: () => string
         : line;
     },
   };
-  outputs.set(env, output);
-  return output;
 }
 
 export type Entry = DecisionRow & {

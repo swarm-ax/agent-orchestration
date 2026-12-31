@@ -170,6 +170,7 @@ export function selectImplementer(
   pairs: readonly string[],
   env: RoutingEnv,
   harness: string,
+  owner: import("./owner-result.ts").OwnerOutput,
 ): RoutingResult {
   const family = text(flags, "--prefer-family").toLowerCase();
   const surface = text(flags, "--surface-rule");
@@ -186,7 +187,7 @@ export function selectImplementer(
     deferNow("untracked implementer arguments");
   requireForm(flags, family, surface);
   try {
-    const host = implementerHost(env, text(flags, "--plan"), text(flags, "--ref"));
+    const host = implementerHost(env, text(flags, "--plan"), text(flags, "--ref"), owner);
     return ranked(host, pairs, { complexity, risk }, family, flags.has("--ui"), surface, harness);
   } catch (error) {
     if (mustSurface(error)) throw error;

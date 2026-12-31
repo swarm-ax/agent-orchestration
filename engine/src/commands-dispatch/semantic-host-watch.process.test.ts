@@ -54,7 +54,7 @@ void test("plans/ semantic verification keeps unrelated plan edits and fails clo
       const journal = createReadJournal();
       requireNoOwnerDecision(
         { assets, plansDir, journal },
-        { cwd: root, repoRoot: root, assetsPath: join(root, "assets.yaml"), env: {} },
+        { note: "", command: () => assert.fail("unexpected answer") },
         ref,
       );
       requireNoPause(plansDir, ref, "7", undefined, undefined, journal);

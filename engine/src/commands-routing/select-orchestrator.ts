@@ -48,6 +48,7 @@ export function selectOrchestratorRef(
   flags: Flags,
   initial: SelfOffers,
   env: RoutingEnv,
+  owner: import("./owner-result.ts").OwnerOutput,
   refresh: () => SelfOffers,
 ): RoutingResult {
   const ref = text(flags, "--ref");
@@ -68,11 +69,12 @@ export function selectOrchestratorRef(
     let offers = initial;
     for (let attempt = 0; ; attempt++) {
       try {
-        return attemptSelection({ ref, runId, coordination, current }, offers, env, attempt);
+        return attemptSelection({ ref, runId, coordination, current }, offers, env, attempt, owner);
       } catch (error) {
         if (!isConflict(error) || attempt + 1 >= ATTEMPTS) throw error;
       }
       env.selectHooks?.onReload?.();
+      owner.note = "";
       offers = refresh();
     }
   });
@@ -93,9 +95,10 @@ function attemptSelection(
   { inputs, pairs, harness }: SelfOffers,
   env: RoutingEnv,
   attempt: number,
+  owner: import("./owner-result.ts").OwnerOutput,
 ): RoutingResult {
   if (pairs.length === 0 || badPairs(pairs).length > 0) deferNow("--ref needs Python");
-  const host = loadSelfHost(ref, inputs, env, harness, runId !== undefined);
+  const host = loadSelfHost(ref, inputs, env, harness, runId !== undefined, owner);
   const ladder = rankLadder(
     { coordination, risk: "", ignored: [], pairs, current },
     env,

@@ -117,6 +117,7 @@ export function implementerHost(
   env: RoutingEnv,
   plan: string,
   ref: string,
+  owner: import("./owner-result.ts").OwnerOutput,
 ): SelectHost & { passed: () => void } {
   let selected: ReturnType<typeof selectedQueue> | undefined;
   const host = loadSelectHost(
@@ -126,7 +127,7 @@ export function implementerHost(
       if (!plan && !ref) return;
       if (!plan || !ref || !env.repoRoot) deferNow("plan, ref and checkout required");
       selected = selectedQueue(plan, ref, env);
-      requireNoOwnerDecision(early, env, ref, selected.file);
+      requireNoOwnerDecision(early, owner, ref, selected.file);
     },
     {
       project: (assets) => projectFollowups(projectSelectionAssets(assets)),

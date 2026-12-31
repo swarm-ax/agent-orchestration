@@ -14,8 +14,8 @@ import {
 } from "../commands/plans/table.ts";
 import { preference } from "../core/assets.ts";
 import { defaultStatePrefixes, fold, type StatePrefixes } from "../plan-catalog/states.ts";
-import { answerOwner, outputFor, planOrder, type Entry, type OwnerOutput } from "./owner-result.ts";
-import { deferNow, type RoutingEnv } from "./types.ts";
+import { answerOwner, planOrder, type Entry, type OwnerOutput } from "./owner-result.ts";
+import { deferNow } from "./types.ts";
 
 type Host = {
   assets: Parameters<typeof preference>[0];
@@ -131,7 +131,7 @@ function explicitAnswer(
   ref: string,
   options: Options,
   plans: ReturnType<typeof watchedPlans>["plans"],
-  output: OwnerOutput | undefined,
+  output: OwnerOutput,
   verify: () => boolean,
 ): void {
   const row = itemsLayout(selected, true)?.rows.find((item) => item.id === ref);
@@ -143,7 +143,7 @@ function explicitAnswer(
     undefined,
   );
   const target = own.find((item) => item.id === ref);
-  if (!target || !output) deferNow("open plan and stable item ID required");
+  if (!target) deferNow("open plan and stable item ID required");
   if (target.keys.size)
     for (const [real, file] of Array.from(plans))
       if (real !== selected.path) own.push(...entries(file, options, undefined));
@@ -152,12 +152,11 @@ function explicitAnswer(
 
 export function requireNoOwnerDecision(
   host: Host,
-  env: RoutingEnv,
+  output: OwnerOutput,
   ref: string,
   selected?: Plan,
 ): void {
-  const output = outputFor(env);
-  if (output) output.note = "";
+  output.note = "";
   const { plans, relevant } = watchedPlans(host, ref, selected);
   // No answer or earlier note exists without a Decisions column somewhere,
   // including in closed plans. Thread ownership never filters these rows.
@@ -187,6 +186,5 @@ export function requireNoOwnerDecision(
   for (const candidate of candidates) for (const key of candidate.keys) relevant.add(key);
   const [target] = candidates;
   if (candidates.length !== 1 || target === undefined) return;
-  if (!output) deferNow("owner decision changed");
   answerOwner(output, target, rows, verify);
 }

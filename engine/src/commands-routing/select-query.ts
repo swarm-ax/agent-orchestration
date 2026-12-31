@@ -86,6 +86,7 @@ export function selectQuery(
   flags: Flags,
   query: Query,
   env: RoutingEnv,
+  owner: import("./owner-result.ts").OwnerOutput,
 ): RoutingResult | undefined {
   const form = queryForm(flags, env);
   if (
@@ -101,8 +102,8 @@ export function selectQuery(
     env,
     "",
     (early) => {
-      if (form === "plan") checkSelectionPlan(early, env, text(flags, "--plan"), ref, true);
-      else requireNoOwnerDecision(early, env, ref);
+      if (form === "plan") checkSelectionPlan(early, env, owner, text(flags, "--plan"), ref, true);
+      else requireNoOwnerDecision(early, owner, ref);
     },
     {
       inputs: query.inputs,
