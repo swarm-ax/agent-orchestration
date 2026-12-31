@@ -44,7 +44,15 @@ function fixture(t: TestContext, platform: NodeJS.Platform = "linux") {
       ? join(home, "Library", "LaunchAgents", "io.github.swarm-ax.ao-queue-watch.plist")
       : join(config, "systemd", "user", "ao-queue-watch.service");
   mkdirSync(dirname(launcher), { recursive: true });
-  writeFileSync(launcher, "#!/bin/sh\nexit 99\n");
+  writeFileSync(
+    launcher,
+    String.raw`#!/bin/sh
+[ "$*" = "queue-watch status --help" ] || exit 99
+[ ! -f "$HOME/fail-launcher" ] || exit 1
+[ -z "${"\$"}{AO_NATIVE:-}${"\$"}{GH_TOKEN:-}" ] || exit 98
+if [ -f "$HOME/uncached" ]; then printf '%s\n' fallback >> "$HOME/commands"; fi
+`,
+  );
   writeFileSync(join(skill, "SKILL.md"), "test skill\n");
   const log = join(home, "commands");
   const loaded = join(home, "loaded");
@@ -56,6 +64,10 @@ function fixture(t: TestContext, platform: NodeJS.Platform = "linux") {
     AO_SKILL_DIR: skill,
     AO_NODE: "/unexpected/node",
     GH_TOKEN: "test-token",
+    T3CODE_HOME: join(home, "profile"),
+    AGENT_ORCHESTRATION_ASSETS: join(home, "assets"),
+    GH_CONFIG_DIR: join(home, "gh-config"),
+    AO_BIN_CACHE_DIR: join(home, "engine-cache"),
   };
   const script = String.raw`#!/bin/sh
 printf '%s\n' "$*" >> "$HOME/commands"
@@ -83,6 +95,11 @@ esac
 `;
   for (const name of ["systemctl", "launchctl"])
     writeFileSync(join(home, name), script, { mode: 0o700 });
+  writeFileSync(
+    join(home, "gh"),
+    '#!/bin/sh\n[ "$*" = "auth status" ] && [ ! -f "$HOME/fail-gh" ]\n',
+    { mode: 0o700 },
+  );
   const lines: string[] = [];
   t.mock.method(console, "log", (line: string) => void lines.push(line));
   t.mock.method(console, "error", (line: string) => void lines.push(line));
@@ -250,4 +267,50 @@ void test("flags are specific to lifecycle and installed skill paths exclude che
   );
   assert.doesNotMatch(f.readLog(), pythonRegex(String.raw`enable|disable|reload`));
   assert.equal(existsSync(f.dir), false);
+});
+
+void test("preflight failures preserve the supervisor and the filesystem", (t) => {
+  const f = fixture(t);
+  for (const failure of ["fail-gh", "fail-launcher"]) {
+    f.flags(failure, true);
+    const result = f.run("install", "--apply");
+    assert.equal(result.code, 2, result.output);
+    assert.ok(result.output.includes("action:"));
+    assert.equal(existsSync(f.dir), false);
+    assert.equal(existsSync(f.unit), false);
+    f.flags(failure, false);
+  }
+  assert.doesNotMatch(f.readLog(), pythonRegex("enable|bootstrap|daemon-reload"));
+});
+
+void test("startup without the service lease fails before recording enablement", (t) => {
+  const f = fixture(t);
+  f.flags("no-lease", true);
+  const result = f.run("install", "--apply");
+  assert.equal(result.code, 2, result.output);
+  assert.ok(result.output.includes("action:"));
+  assert.equal(existsSync(f.marker), false);
+});
+
+void test("a new uncached skill uses fallback and can replace the owned unit", (t) => {
+  const f = fixture(t);
+  const first = f.run("install", "--apply");
+  assert.equal(first.code, 0, first.output);
+  f.flags("uncached", true);
+  f.env.T3CODE_HOME = join(f.home, "second-profile");
+  mkdirSync(join(f.home, "unrelated-bin"));
+  f.env.PATH = [f.env.PATH, join(f.home, "unrelated-bin")].join(":");
+  const next = f.run("install", "--apply");
+  assert.equal(next.code, 0, next.output);
+  const text = readFileSync(f.unit, "utf8");
+  for (const key of [
+    "T3CODE_HOME",
+    "AGENT_ORCHESTRATION_ASSETS",
+    "GH_CONFIG_DIR",
+    "AO_BIN_CACHE_DIR",
+  ])
+    assert.ok(text.includes(key), key);
+  assert.doesNotMatch(text, pythonRegex("AO_NATIVE|unrelated-bin|test-token"));
+  assert.ok(f.readLog().includes("fallback"));
+  assert.ok(f.readLog().includes("daemon-reload"));
 });
