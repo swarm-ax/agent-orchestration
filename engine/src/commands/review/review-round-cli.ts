@@ -25,7 +25,7 @@ import type { ScopeCommandContext, ScopeCommandResult } from "./scope-cli.ts";
 /** Runs `review-round` over real P4c/P5 Node ports, deferring unported routes silently. */
 export function runReviewRoundCommand(
   argv: readonly string[],
-  ctx: Pick<ScopeCommandContext, "cwd" | "env" | "home" | "globalHarness"> & {
+  ctx: Pick<ScopeCommandContext, "cwd" | "env" | "home" | "globalHarness" | "harnessArgv"> & {
     lockMeter?: LockMeter | undefined;
   },
 ): ScopeCommandResult {
@@ -42,7 +42,7 @@ export function runReviewRoundCommand(
     if (error instanceof Defer) return { status: "defer", reason: error.message };
     throw error;
   }
-  const parsed = parseReviewRound(["review-round", ...safe], {
+  const parsed = parseReviewRound([...(ctx.harnessArgv ?? []), "review-round", ...safe], {
     cwd: ctx.cwd,
     home: ctx.home ?? ctx.env.HOME,
     globalHarness: ctx.globalHarness,
@@ -85,7 +85,7 @@ export function runReviewRoundCommand(
               admission.retryRemotes(repo),
               admission.retryClaim,
               repo,
-              safe,
+              [...(ctx.harnessArgv ?? []), "review-round", ...safe],
             );
             if (retry !== undefined) out.push(retry);
           },

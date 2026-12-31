@@ -1,5 +1,5 @@
 import { flagText, parseFlags, type Spec } from "../../commands-retro/argv.ts";
-import { deferNow, type RetroEnv } from "../../commands-retro/types.ts";
+import { deferNow, orchWords, type RetroEnv } from "../../commands-retro/types.ts";
 import { spawnTextExec } from "../../core/entry.ts";
 import { PyValueError } from "../landing/forge/errors.ts";
 import { policyAtCommit } from "../review/policy-at-commit.ts";
@@ -65,9 +65,14 @@ function resolveRepoDir(rawRoot: string | undefined, env: RetroEnv): string | Co
   return root;
 }
 
-function invalidPolicy(source: string, invalid: readonly string[], root: string): CommandResult {
+function invalidPolicy(
+  source: string,
+  invalid: readonly string[],
+  root: string,
+  orch: readonly string[],
+): CommandResult {
   const names = invalid.length > 0 ? [...invalid].sort().join(", ") : "unreadable";
-  const check = ["orch.py", "policy", "--check", "--repo", root].map(shellQuote).join(" ");
+  const check = [...orch, "policy", "--check", "--repo", root].map(shellQuote).join(" ");
   return handled(3, [
     `error: invalid retro policy in ${source} (${names})`,
     `action: fix the retro policy and run ${check}`,
@@ -100,7 +105,12 @@ function invalidLandingFields(
   return invalid;
 }
 
-function loadLandingPolicy(git: Git, root: string, base: string): LoadedLanding {
+function loadLandingPolicy(
+  git: Git,
+  root: string,
+  base: string,
+  orch: readonly string[],
+): LoadedLanding {
   let policy: ReturnType<typeof policyAtCommit>;
   try {
     policy = policyAtCommit(root, base, git);
@@ -116,7 +126,7 @@ function loadLandingPolicy(git: Git, root: string, base: string): LoadedLanding 
   const readError = policy.errors.some((err) => err.startsWith("cannot read "));
   if (invalid.size > 0 || readError)
     return {
-      error: invalidPolicy(policy.source ?? ".agents/orchestration.md", [...invalid], root),
+      error: invalidPolicy(policy.source ?? ".agents/orchestration.md", [...invalid], root, orch),
     };
   if (rules === undefined || land === undefined) return { error: handled(3, [LANDING_NO_POLICY]) };
   return { policy, rules, land };
@@ -128,13 +138,14 @@ function renderLanding(
   base: string,
   head: string,
   repoDir: string | undefined,
+  orch: readonly string[],
 ): CommandResult {
   const owner =
     lane === "owner-decision" ? "obtain the owner's decision on this exact range; " : "";
   const review =
     lane === "reviewed-pr" ? "obtain a clean cross-family review on this exact range; " : "";
   const hold = owner !== "" ? "hold landing; " : "";
-  const verify = retroVerification(land, base, head, repoDir);
+  const verify = retroVerification(land, base, head, repoDir, orch);
   return handled(owner !== "" ? 3 : 0, [
     `action: ${hold}lane ${lane} for ${base}..${head}; ${owner}${review}${verify}`,
   ]);
@@ -148,8 +159,9 @@ function evaluateLane(
   assetsPath: string,
   requested: RetroLane,
   repoDir: string | undefined,
+  orch: readonly string[],
 ): CommandResult {
-  const loaded = loadLandingPolicy(git, root, base);
+  const loaded = loadLandingPolicy(git, root, base, orch);
   if ("error" in loaded) return loaded.error;
   const fork = landingMergeBase(git, base, head);
   if (fork === undefined) return holdVerify(LANDING_NO_MERGE_BASE);
@@ -172,7 +184,7 @@ function evaluateLane(
   if (fallback === undefined) return holdVerify("invalid preferences.retro.default_lane in assets");
   const risk = retroRiskMatcher(loaded.policy.fields);
   const lane = maxLane(requested, classifyLandingChanges(loaded.rules, fallback, risk, changes));
-  return renderLanding(lane, loaded.land, base, head, repoDir);
+  return renderLanding(lane, loaded.land, base, head, repoDir, orch);
 }
 
 export function runLandingLane(argv: readonly string[], env: RetroEnv): CommandResult {
@@ -202,5 +214,5 @@ export function runLandingLane(argv: readonly string[], env: RetroEnv): CommandR
   if (base === undefined || head === undefined || baseArg === "HEAD" || headArg === "HEAD")
     return handled(3, [LANDING_BAD_SHA]);
   const requested = (flagText(flags, "--landing-lane") ?? "reviewed-pr") as RetroLane;
-  return evaluateLane(git, root, base, head, assetsPath, requested, rawRoot);
+  return evaluateLane(git, root, base, head, assetsPath, requested, rawRoot, orchWords(env));
 }

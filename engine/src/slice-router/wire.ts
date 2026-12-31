@@ -35,7 +35,7 @@ import {
   wireAssets,
   type ReadBytes,
 } from "./wire-assets.ts";
-import { invocation, rootAnswer } from "./wire-root.ts";
+import { invocation, PREFIXED_COMMANDS, rootAnswer } from "./wire-root.ts";
 import { resetWrite, writeGuard } from "./wrote.ts";
 
 /** What the running executable is: the native binary has no Node, the Node source has no native. */
@@ -151,6 +151,8 @@ async function timed(
   [command = "", ...argv]: readonly string[],
   { route, cwd, assetsPath, globalHarness, answers }: Call,
 ): Promise<{ result: Dispatched; ms: number } | undefined> {
+  if (globalHarness !== undefined && !PREFIXED_COMMANDS.has(command))
+    return { result: { status: "defer", reason: "--harness" }, ms: 0 };
   try {
     const dispatch = await options.load(command, argv);
     const before = Date.now();
@@ -426,7 +428,7 @@ async function withoutPython(original: readonly string[], options: WireOptions):
   }
   const loaded = wireAssets(path, read);
   if ("error" in loaded) return refuse(options, loaded.error);
-  const route = routeContext(loaded.assets, env, options, globalHarness);
+  const route = routeContext(loaded.assets, env, options, parsed);
   const chosen = routeCommand(cmd ?? "", route);
   warnStaleOverride(chosen.warnings, options);
   if (chosen.runtime === "unavailable") return refuse(options, chosen.reason);
@@ -493,7 +495,7 @@ export async function runPorted(
   if (bridged.status === "exit") return bridged.code;
   const { argv: runArgv, pythonPrefix: py } = bridged;
   if (ported.has(command)) {
-    const route = routeContext(loaded.assets, env, options, globalHarness);
+    const route = routeContext(loaded.assets, env, options, parsed);
     warnStaleOverride(routeCommand(command, route).warnings, options);
     // Only `hybrid` records.
     if (hybrid) route.lockMeter = lockMeter;

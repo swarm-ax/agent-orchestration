@@ -29,7 +29,7 @@ export function unresolvedRetry(
           ? "--ref=" + value
           : shellQuote(arg),
     );
-    return "orch.py review-round " + args.join(" ");
+    return "orch.py " + args.join(" ");
   });
   const note = !numeric && id ? "unsupported nonnumeric item ID; " : "";
   const candidates = choices.join(", ") || `none (${note}set FULL_REF to a verified item)`;

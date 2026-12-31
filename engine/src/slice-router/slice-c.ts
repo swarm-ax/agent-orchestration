@@ -94,6 +94,7 @@ const retro =
       cwd: scope.cwd,
       assetsPath: scope.assetsPath,
       env: scope.env,
+      globalHarness: scope.globalHarness,
       skillVersion: ctx.skillVersion ?? installedVersion(scope.env),
     });
 

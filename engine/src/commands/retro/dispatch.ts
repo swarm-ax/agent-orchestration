@@ -1,7 +1,7 @@
 // `retro-check --dispatch` on a plain host: decides before the first write and again locked.
 
 import { flagText, parseFlags, type Spec } from "../../commands-retro/argv.ts";
-import { deferNow, guarded, handled } from "../../commands-retro/types.ts";
+import { deferNow, guarded, handled, orchWords } from "../../commands-retro/types.ts";
 import type { RetroCommandResult, RetroEnv } from "../../commands-retro/types.ts";
 import { ledgerAt, sealParts, stampOf } from "../ledger/common.ts";
 import { failureAssets } from "../ledger/log-assets.ts";
@@ -49,6 +49,7 @@ export function runDispatch(argv: readonly string[], env: RetroEnv): RetroComman
       signature: flagText(flags, "--signature"),
       assets: flagText(flags, "--assets"),
       ledger: flagText(flags, "--ledger"),
+      orch: orchWords(env),
     };
     const vars = env.env ?? {};
     if (vars.TZ !== process.env.TZ) deferNow("TZ differs");

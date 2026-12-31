@@ -167,7 +167,8 @@ export function landCheckCmd(
   observation?: { meter?: f.LockMeter | undefined; timedOut: boolean },
 ): Exclude<ReturnType<typeof parseLandCheck>, { status: "ok" }> {
   const a0 = argv[0] ?? "";
-  const lead = a0 === "land-check" || a0 === "--harness" || a0.startsWith("--harness=");
+  const name = a0.split("=", 1)[0] ?? "";
+  const lead = a0 === "land-check" || (name.length >= 4 && "--harness".startsWith(name));
   const help = helpText("land-check", a0 === "land-check" ? argv.slice(1) : argv, opts.env);
   if (help !== undefined) return { status: "handled", exitCode: 0, stdout: help, stderr: "" };
   // A plain answer would skip the key's receipt, and `--status` answers before any input is read.

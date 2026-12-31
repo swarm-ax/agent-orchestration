@@ -67,7 +67,7 @@ function describeProcess(pid: number): string {
 }
 
 export function selectLockAction(error: ReviewsLockTimeoutError, argv: readonly string[]): string {
-  const rerun = ["orch.py", "select", ...argv].map(quoteSingleLine).join(" ");
+  const rerun = ["orch.py", ...argv].map(quoteSingleLine).join(" ");
   const path = error.path.replaceAll("\r", "\\r").replaceAll("\n", "\\n");
   return `${error.lockName} lock busy (${path}); shared lock wait budget exhausted (${error.limitMs} ms)${holder(error.path)}; rerun ${rerun} after the holder finishes, or set AO_REVIEWS_LOCK_TIMEOUT_MS to wait longer`;
 }
