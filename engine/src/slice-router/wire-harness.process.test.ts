@@ -202,11 +202,14 @@ const matrix = {
   "dispatch-check": {
     success: {
       args: [
-        ...expected,
+        "--ref",
+        "r",
+        "--expected",
+        "codex:gpt-6-2-sol@high",
         "--provider",
         "codex",
         "--model",
-        "gpt-5.4",
+        "gpt-6-2-sol",
         "--effort",
         "high",
         "--service-tier",
@@ -359,7 +362,7 @@ for (const [command, route] of Object.entries<Route>(matrix)) {
       const keyed = kind === "keyed";
       const oracle = exercise(initial, "python", command, shape, keyed);
       const [[code, stdout, stderr] = []] = oracle.trace;
-      if (kind === "success") assert.equal(code, 0, String(stdout) + String(stderr));
+      if (kind === "success" || keyed) assert.equal(code, 0, String(stdout) + String(stderr));
       if (kind === "choice") assert.ok(String(stderr).includes("invalid choice"), String(stderr));
       if (shape.says !== undefined) assert.ok(String(stdout).includes(shape.says), String(stdout));
       assert.deepEqual(exercise(initial, "engine", command, shape, keyed), oracle);
