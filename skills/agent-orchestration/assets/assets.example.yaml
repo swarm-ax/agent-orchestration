@@ -14,6 +14,8 @@ preferences:
     # The launcher greps for engine and engine_install without parsing YAML: keep each on one plain line, as here, and name them elsewhere only in comments (see assets-updates.md).
     engine_install: auto  # auto | ask | off. auto downloads a missing pinned engine in the background after the first miss when AO_ENGINE or RELEASED routes to the engine (unless pinned to python); ask prints one action: line per engine version when AO_ENGINE selects it. AO_ENGINE_INSTALL overrides.
     # slice_overrides: {}  # Inside the engine, per command (router commands only): {classify: python} returns it to Python; native | node pick a runtime (see assets-updates.md).
+  queue_watch:
+    delivery: off  # Set to t3 to deliver notices when the queue-watch service is running.
   daemon:
     mode: off  # auto or on connects engine --rpc to a running daemon. AO_NO_DAEMON=1 disables it.
     # durability: on  # Syncs keyed writes before reply, including local fallback.

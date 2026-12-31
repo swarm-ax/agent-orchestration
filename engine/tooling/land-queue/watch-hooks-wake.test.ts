@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 
 import {
@@ -164,4 +165,46 @@ void test("unreadable registration state keeps bytes and the wake result", async
   assert.equal(q.posts(), 1);
   assert.equal(readFileSync(path, "utf8"), "invalid");
   assert.match(String(warnings.mock.calls[0]?.arguments[0]), /queue-watch.*action:/u);
+});
+
+// Only a healthy service with active delivery and a successful hook can replace the hint.
+void test("enqueue keeps the wait hint unless the service is healthy and delivering", async (t) => {
+  for (const [health, callerExists] of [
+    ["ok", true],
+    ["failed", true],
+    ["t3", false],
+    ["t3", true],
+  ] as const) {
+    const { env, dir } = watchHome(t, "running");
+    const assets = join(env.HOME, "assets.yaml");
+    writeFileSync(assets, "preferences:\n  queue_watch:\n    delivery: t3\n");
+    writeFileSync(join(dir, "watches", "health"), health);
+    const t3 = join(env.HOME, ".t3");
+    const version = join(t3, "runtime", "versions", "1");
+    mkdirSync(version, { recursive: true });
+    mkdirSync(join(t3, "userdata"));
+    writeFileSync(join(version, "t3"), "#!/bin/sh\nexit 99\n", { mode: 0o700 });
+    writeFileSync(join(t3, "runtime", "service-state.json"), '{"activeVersion":"1"}');
+    const db = new DatabaseSync(join(t3, "userdata", "statev2.sqlite"));
+    const prefix = "orchestration_v2_projection_";
+    try {
+      db.exec(`
+        CREATE TABLE ${prefix}metadata(projection_name TEXT, schema_version INTEGER);
+        INSERT INTO ${prefix}metadata VALUES ('thread-projections',2);
+        CREATE TABLE ${prefix}threads(thread_id TEXT, archived_at TEXT, deleted_at TEXT);
+        CREATE TABLE ${prefix}runtime_requests(thread_id TEXT, kind TEXT, status TEXT);
+      `);
+      if (callerExists)
+        db.prepare(`INSERT INTO ${prefix}threads VALUES (?,NULL,NULL)`).run(env.T3CODE_THREAD_ID);
+    } finally {
+      db.close();
+    }
+    const q = queue({ env: { ...env, AGENT_ORCHESTRATION_ASSETS: assets } });
+    assert.equal(await q.run(...enqueue), 0);
+    assert.equal(records(dir)[0]?.watch?.thread, env.T3CODE_THREAD_ID);
+    assert.equal(
+      q.lines.some((line) => line.startsWith("next: run in background:")),
+      health !== "t3" || !callerExists,
+    );
+  }
 });
