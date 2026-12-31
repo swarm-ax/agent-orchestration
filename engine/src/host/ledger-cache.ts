@@ -6,6 +6,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { BRACKETS, hasBareCarriageReturn, lineEnd } from "../commands/ledger/reader.ts";
 import { parseJson } from "../commands/selection/io.ts";
 import { strip as pyStrip } from "../core/yaml.ts";
+import { aheadOfEffects } from "../slice-router/wrote.ts";
 import type { Row } from "./ledger.ts";
 
 export const LEDGER_SUMMARY_FORMAT = 1;
@@ -588,7 +589,7 @@ export function persistReducedWrites(
 }
 
 function ensureCacheDir(env: Env): string | undefined {
-  if (env.AO_LEDGER_CACHE === "0") return undefined;
+  if (env.AO_LEDGER_CACHE === "0" || aheadOfEffects()) return undefined;
   const dir = ledgerCacheDir(env);
   if (dir === undefined) return undefined;
   try {
