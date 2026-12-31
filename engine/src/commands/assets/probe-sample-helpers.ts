@@ -42,6 +42,7 @@ const P_ORDER = ["ending", "spend-first", "normal", "preserve", "avoid"];
 const POOL = ["status", "used_percent", "window", "windows", "exhausted_until", "resets_at"];
 const DIGIT = pythonRegex(String.raw`[0-9]`);
 const DATE_ONLY = pythonRegex(String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}\Z`);
+const DOUBLE_ZONE = pythonRegex(String.raw`[0-9]Z(?:Z|[+-])`);
 const UNPROBED = pythonRegex(String.raw`(?: \(unprobed\)(?: [0-9]+)?)+(?=\n?\Z)`);
 
 const nil = (v: unknown): v is null | undefined => v === undefined || v === null;
@@ -82,7 +83,7 @@ export function parseMs(v: unknown, now: ProbeNow): number | undefined {
   if (!t) return undefined;
   const time = probeTime(t, now.offsetMinutes);
   if (time) return probeMillis(time.micros);
-  if (DIGIT.test(t) && !DATE_ONLY.test(t)) deferNow("timestamp");
+  if (DIGIT.test(t) && !DATE_ONLY.test(t) && !DOUBLE_ZONE.test(t)) deferNow("timestamp");
   return undefined;
 }
 

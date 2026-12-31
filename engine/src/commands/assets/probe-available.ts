@@ -71,7 +71,7 @@ export function probeFollowups(a: YamlMap, st: Scope): Summary {
       entry instanceof Map && !isExpired(entry, a, st.now.ms, st.harness),
   );
   try {
-    return followupSummary(a, active, {
+    return followupSummary(a, active, st.now, {
       args: {
         vals: new Map([["--available", offers.join(",")]]),
         flags: new Set(st.p.full ? ["--due", "--full"] : ["--due"]),
