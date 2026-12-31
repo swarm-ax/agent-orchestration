@@ -138,3 +138,10 @@ await test("launch leaves a manual reset pool to Python", (t) => {
   const result = compare(t, { role: "implementer", pool: "manual_reset: true" });
   assert.equal(result.defer, "assets shape");
 });
+
+/** `launch` prints no note for an offer only `select` answers, so it leaves it to Python. */
+for (const role of ["implementer", "orchestrator"])
+  await test(`launch leaves a vendor route without a pool to Python: ${role}`, (t) => {
+    const result = compare(t, { role, offers: "mystery:vendor/claude-opus-5-5" });
+    assert.equal(result.defer, "model route needs Python");
+  });

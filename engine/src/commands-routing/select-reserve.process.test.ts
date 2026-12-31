@@ -126,6 +126,14 @@ const ranked: Case[] = [
     `${sol},mystery:vendor/claude-opus-5-5`,
     { python: "vendor-qualified route requires a pool" },
   ),
+  ...[reviewer, orchestrator].map((role) =>
+    row(
+      `a vendor-qualified route without a pool: ${role[1]}`,
+      assets(pool("codex")),
+      role,
+      `${sol},mystery:vendor/claude-opus-5-5`,
+    ),
+  ),
   row("an ambiguous alias", assets(pool("codex")), [], `${sol},codex:twin`, {
     ...local(model("twin-a", ", aliases: [twin]"), model("twin-b", ", aliases: [twin]")),
     python: "ambiguous catalog model",

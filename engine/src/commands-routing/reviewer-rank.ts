@@ -48,8 +48,8 @@ export type RankCall = {
   untracked?: boolean;
   /** Ends the command for an `--implementer` outside the catalog; returns to leave it to Python. */
   onUnknownImplementer?: () => void;
-  /** Set by `select`; `launch` and `defer` leave a reserve pick to Python. */
-  answersReserve?: boolean;
+  /** Set by `select`: `launch`, `defer` and `exhaust` leave what only it answers to Python. */
+  forSelect?: boolean;
   serviceTier?: RankServiceTier;
   unreadableOffer?: Context["unreadableOffer"];
   /** Only ranking-context notes survive replacement of the baseline pick. */
@@ -102,6 +102,7 @@ type Ranking = {
   highRisk: boolean;
   previewGrants?: PreviewGrant[] | undefined;
   untracked?: boolean;
+  forSelect?: boolean | undefined;
   grants: ReturnType<typeof requireDefaults>;
   serviceTier?: RankServiceTier | undefined;
   shared: View["shared"];
@@ -174,6 +175,7 @@ function eligible(ranking: Ranking, scan: Scanned, pair: string): Eligible | und
   const { pool, status } = models.providerState(context.assets, account, context.now);
   // A suffix-only match needs a configured pool.
   const unpooled = suffix && pool.size === 0;
+  if ((unpooled || ambiguous) && ranking.forSelect !== true) deferNow("model route needs Python");
   const found = unpooled ? undefined : resolved;
   requireNoResetPreview(pool, status, mid, found, context.now);
   if (author !== undefined && found !== undefined && stageOf(author, found) === undefined) return;
@@ -314,6 +316,7 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
     highRisk: call.risk === "high" || rt === "T4",
     previewGrants: implementing && call.risk === "high" ? previewGrants : undefined,
     untracked: call.untracked === true,
+    forSelect: call.forSelect,
     grants,
     serviceTier: call.serviceTier,
     shared,
@@ -374,7 +377,7 @@ function rank(call: RankCall, host: SelectHost): Pick {
     const row = sorted.find((one) => stageOf(author, one.model) === stage);
     if (row === undefined) continue;
     const scanned = { offers, host, available: call.available, tier: rt, floor: offers.floor };
-    const reserved = reserveNotes(row, meet, scanned, call.answersReserve ?? false);
+    const reserved = reserveNotes(row, meet, scanned, call.forSelect ?? false);
     const exposed = models.exposedModels(
       catalog,
       assets,

@@ -149,7 +149,7 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
     const hold = trackedQuotaHold(offers, call, host, env, held);
     if (hold !== undefined) finish(hold);
   };
-  const ranking = { ...call, onEmpty, answersReserve: true };
+  const ranking = { ...call, onEmpty, forSelect: true };
   const pick =
     call.override !== undefined
       ? rankOverride({ ...ranking, override: call.override }, host, call.context.harness)

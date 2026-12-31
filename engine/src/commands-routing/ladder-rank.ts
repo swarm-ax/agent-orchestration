@@ -39,6 +39,7 @@ export function rankLadder(
       implementer: "",
       complexity: "",
       ...select,
+      forSelect: true,
       risk: given.risk,
       untracked: true,
       coordination: given.coordination,

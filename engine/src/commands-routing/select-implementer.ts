@@ -86,7 +86,8 @@ function ranked(
     granted: new Set(),
     excluded: new Map(),
   };
-  for (const pair of pairs) consider({ context, grants, shared, poolId, highRisk }, scan, pair);
+  for (const pair of pairs)
+    consider({ context, grants, shared, poolId, highRisk, forSelect: true }, scan, pair);
   if (scan.granted.size) deferNow("skipped implementer offers");
   const stop = implementerStop(scan, host, surface, ui);
   if (stop !== undefined) return stop;

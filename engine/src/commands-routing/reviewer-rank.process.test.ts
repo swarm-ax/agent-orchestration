@@ -25,7 +25,7 @@ type Case = {
   risk?: string;
   implementer?: string;
   ledger?: object[];
-  answersReserve?: boolean;
+  forSelect?: boolean;
 };
 
 const stamp = (hours: number): string =>
@@ -168,9 +168,17 @@ const left: [Case, string][] = [
       name: "a reserve pick for a caller that prints no pick notes",
       offers: [SOL],
       pools: pool("codex", "policy: preserve"),
-      answersReserve: false,
+      forSelect: false,
     },
     "a reserve pick",
+  ],
+  [
+    {
+      name: "a vendor route for a caller that is not select",
+      offers: [SOL, "mystery:vendor/claude-opus-5-5"],
+      forSelect: false,
+    },
+    "model route needs Python",
   ],
   [
     { name: "a fast pool", offers: [SOL], pools: pool("codex", "service_tier: fast") },
@@ -241,7 +249,7 @@ function within(spec: Case, run: (home: string, rank: () => Pick | string) => vo
           implementer: spec.implementer ?? "claude-opus-5-5",
           complexity: "standard",
           risk: spec.risk ?? "low",
-          answersReserve: spec.answersReserve ?? true,
+          forSelect: spec.forSelect ?? true,
         };
         pick = rankReviewer(call, loadSelectHost(env));
         return handled(0, []);
