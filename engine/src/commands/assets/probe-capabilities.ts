@@ -2,10 +2,8 @@ import { lstatSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 
 import { assetsPath } from "../../core/entry.ts";
-import { parseEntryLine, retention, type Row } from "../../host/ledger.ts";
-import { capabilityFailure, probeCapabilityLines } from "../../outcomes/capabilities.ts";
-import { ledgerLines, type ReadFailure } from "../ledger/reader.ts";
-import { deferNow, finish, guarded, handled, type CommandResult } from "../shared/result.ts";
+import { probeCapabilityLines } from "../../outcomes/capabilities.ts";
+import { deferNow, guarded, type CommandResult } from "../shared/result.ts";
 import {
   catalogPathFromCwd,
   collapseParents,
@@ -13,7 +11,8 @@ import {
   hasFastTierDefault,
   planCapabilityAssets,
 } from "./probe-capability-assets.ts";
-import { evidenceMicros, probeClock } from "./probe-clock.ts";
+import { probeClock } from "./probe-clock.ts";
+import { ACTION, readEvidence } from "./probe-evidence.ts";
 
 export type ProbeCapabilitiesOptions = {
   readonly cwd?: string;
@@ -21,9 +20,6 @@ export type ProbeCapabilitiesOptions = {
   readonly home?: string;
 };
 
-const ACTION = "action: no provider was probed; run select to apply them";
-const LEDGER_ADVISORY =
-  "advisory: restore read access to the ledger and rerun probe --capabilities";
 const exists = (path: string): boolean => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
 const nonempty = (value: string | undefined): string | undefined =>
   value === "" ? undefined : value;
@@ -62,54 +58,6 @@ function checkFastTierConfig(
   }
 }
 
-function failLedger(kind: ReadFailure, reason: string, pendingWork: boolean): never {
-  if (pendingWork) deferNow(reason);
-  if (kind === "encoding" || kind === "access" || kind === "unreachable")
-    return finish(handled(0, [LEDGER_ADVISORY, ACTION]));
-  return deferNow(reason);
-}
-
-function readEvidence(
-  ledger: string,
-  useCache: boolean,
-  pendingWork: boolean,
-  stamps: Map<string, bigint>,
-  wallClockMs?: number,
-): Row[] {
-  if (
-    useCache &&
-    (exists(ledger + ".selection-cache.json") || exists(ledger + ".archives.selection-cache.json"))
-  )
-    deferNow("cached capability evidence needs Python");
-  const keep = retention();
-  const rows: Row[] = [];
-  for (const { text } of ledgerLines(ledger, {
-    stable: true,
-    fail: (kind, reason) => failLedger(kind, reason, pendingWork),
-  })) {
-    const row = parseEntryLine(text, true);
-    if (row === undefined) continue;
-    if (row.event !== "dispatch-check") {
-      // The Python ranking summary retains only attributable negative failure and friction rows.
-      if ((row.event !== "failure" && row.event !== "friction") || !capabilityFailure(row))
-        continue;
-    }
-    keep(text.length);
-    if (typeof row.ts === "string") {
-      const stamp = evidenceMicros(row.ts);
-      if (
-        wallClockMs !== undefined &&
-        stamp >= BigInt(wallClockMs) * 1000n &&
-        stamp < BigInt(wallClockMs + 1) * 1000n
-      )
-        deferNow("ledger evidence is within the wall clock current millisecond");
-      stamps.set(row.ts, stamp);
-    }
-    rows.push(row);
-  }
-  return rows;
-}
-
 /** Capability evidence and provably missing accounts, without sampling or editing assets. */
 export function runParsedProbeCapabilities(
   argv: readonly string[],
@@ -134,10 +82,10 @@ export function runParsedProbeCapabilities(
     const beside = dirname(resolve(assets));
     const full = p.full;
     const clock = { seconds: resolved.seconds, ms: resolved.now.ms };
-    const plan = planCapabilityAssets(assets, env, clock, full, home);
     const givenLedger = p.ledger;
     const ledger =
       givenLedger === undefined ? join(beside, "ledger.jsonl") : fileArg(cwd, givenLedger);
+    const plan = planCapabilityAssets(assets, env, clock, full, ledger, home);
     const rows = readEvidence(
       ledger,
       env.AO_LEDGER_CACHE !== "0",
