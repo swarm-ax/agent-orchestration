@@ -16,7 +16,8 @@ import test, { type TestContext } from "node:test";
 import { testCliEntry } from "../../tooling/test-cli-entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { skillFile } from "../skill-dir.ts";
-import { PREFIXED_COMMANDS } from "./wire-root.ts";
+import { PORTED_COMMANDS } from "./router.ts";
+import { allowsPrefix, invocation } from "./wire-root.ts";
 
 const cli = testCliEntry();
 function run(home: string, python: boolean, args: string[], env: Record<string, string> = {}) {
@@ -351,7 +352,10 @@ function exercise(
 }
 
 await test("the differential covers the whole prefixed allowlist", () => {
-  assert.deepEqual(new Set(Object.keys(matrix)), PREFIXED_COMMANDS);
+  const allowed = PORTED_COMMANDS.filter((command) =>
+    allowsPrefix(invocation(["--harness=demo", command], {})),
+  );
+  assert.deepEqual(new Set(Object.keys(matrix)), new Set(allowed));
 });
 
 for (const [command, route] of Object.entries<Route>(matrix)) {

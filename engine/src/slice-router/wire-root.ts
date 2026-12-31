@@ -68,7 +68,7 @@ options:
  * Commands whose printed `orch.py` retries keep a leading `--harness` as `orch.py` does. Any other
  * command called with one is Python's: add it here only after checking every command it prints.
  */
-export const PREFIXED_COMMANDS: ReadonlySet<string> = new Set([
+const PREFIXED_COMMANDS: ReadonlySet<string> = new Set([
   "classify",
   "surface",
   "severity",
