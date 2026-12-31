@@ -1,6 +1,10 @@
 // Replay the ledger's reservations before using a verdict (orch_review_correction.replay_cycle).
+import { createHash } from "node:crypto";
+
+import { pythonRegex } from "../../parity/regex.ts";
 import * as rev from "../review/entry.ts";
-import { Defer } from "../review/report-text.ts";
+import { gitBytes, hashGitBlobs, parseRawDiff } from "../review/manifest-git.ts";
+import { Defer, PyValueError } from "../review/node-round-adapters.ts";
 import { pending, validate } from "./cap-eligibility.ts";
 import {
   same,
@@ -12,13 +16,46 @@ import {
 } from "./cap-reservations.ts";
 import { updateRange } from "./cap-update.ts";
 import * as c from "./entry-l4b.ts";
-import { PyValueError } from "./forge/errors.ts";
 import type { RC } from "./node-reviews.ts";
-import { probeReplay } from "./replay-probe.ts";
 
 type Row = rev.Row;
 type Range = c.CapRange;
 type Input = { rc: RC; seen: rev.CapHistory; ref: string; command: (...extra: string[]) => string };
+
+// Read the commit itself: rev-list can hide a parent at a shallow boundary.
+export function committedCandidate(
+  rc: RC,
+  base: string,
+  head: string,
+): { tree: string; parent: string; digest: string } | null {
+  const { repoDir: root } = rc.pre;
+  const { env } = rc.o;
+  const header =
+    gitBytes(root, ["cat-file", "commit", head], env).toString("latin1").split("\n\n")[0] ?? "";
+  const lines = header.split("\n");
+  const tree = lines[0]?.slice(5) ?? "";
+  const parents = lines.filter((line) => line.startsWith("parent "));
+  if (parents.length !== 1) return null;
+  const parent = parents[0]?.slice(7) ?? "";
+  if (!rev.isCommitSha(tree) || !rev.isCommitSha(parent)) throw new Defer("cap commit header");
+  const flags = ["--raw", "-r", "-z", "--no-abbrev", "--no-renames", "--ignore-submodules=none"];
+  const entries = parseRawDiff(gitBytes(root, ["diff-tree", ...flags, base, head, "--"], env));
+  const blob = (mode: string) => mode !== "000000" && mode !== "160000";
+  const ids = entries.filter((e) => blob(e.newMode)).map((e) => e.newOid);
+  const hashes = hashGitBlobs(root, ids, env);
+  const digest = createHash("sha256").update(base + "\0" + tree + "\0");
+  for (const { path, newMode, newOid } of entries) {
+    const content = blob(newMode)
+      ? hashes.get(newOid)
+      : createHash("sha256").update(newOid).digest();
+    if (!content) throw new Defer("cap candidate blob");
+    digest
+      .update(path)
+      .update("\0" + newMode)
+      .update(content);
+  }
+  return { tree, parent, digest: digest.digest("hex") };
+}
 
 function nonblocking(row: Row, options: Row) {
   if (rev.truthy(row.unexecuted) || !["clean", "findings"].includes(String(row.result)))
@@ -124,6 +161,50 @@ export function recoverCycle(input: Input, spend: Row, current: Range): Recovery
   }
 }
 
+// Python compares both the verbatim patch ID and normalized bytes. Latin-1 keeps one
+// code unit per byte, including CR, binary patches and Git's quoted path headers.
+const indexLine = pythonRegex(String.raw`^index [0-9a-f]+\.\.[0-9a-f]+(?: [0-7]+)?\n`, "gm");
+const hunk = pythonRegex(String.raw`^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@`, "gm");
+const flags =
+  "--no-ext-diff --no-textconv --no-color --no-renames --binary --full-index --src-prefix=a/ --dst-prefix=b/ --unified=3 --submodule=short --ignore-submodules=none";
+
+function patch(git: rev.Git, range: Range) {
+  const files = new Map<string, string>();
+  const empty = { id: "", normalized: "", files };
+  const diff = git(["diff", ...flags.split(" "), range.base, range.head, "--"]);
+  if (diff.code !== 0) return empty;
+  const result = git(["patch-id", "--verbatim"], diff.stdoutBytes);
+  const ids = result.stdout.trim().split(" ");
+  if (result.code !== 0 || ids.length !== 2 || result.stdout.trim().includes("\n")) return empty;
+  const normalized = Buffer.from(diff.stdoutBytes)
+    .toString("latin1")
+    .replace(indexLine, "")
+    .replace(hunk, "@@ -0$1 +0$2 @@");
+  for (const section of ("\n" + normalized.slice(0, -1)).split("\ndiff --git ").slice(1)) {
+    const end = section.indexOf("\n");
+    const header = section.slice(0, end);
+    const path = header.slice(2, (header.length - 1) / 2);
+    const key = header === "a/" + path + " b/" + path ? path : header;
+    files.set(key, section.slice(end + 1));
+  }
+  return { id: ids[0], normalized, files };
+}
+
+function patchRefusal(git: rev.Git, old: Range, next: Range, close: string) {
+  const before = patch(git, old);
+  const after = patch(git, next);
+  if (before.id === after.id && before.normalized === after.normalized)
+    return { reason: "post-cap-range-ineligible", action: close };
+  const keys = new Set([...before.files.keys(), ...after.files.keys()]);
+  const paths = [...keys]
+    .filter((k) => before.files.get(k) !== after.files.get(k))
+    .sort()
+    .map((k) => Buffer.from(k, "latin1").toString("utf8"))
+    .join(", ");
+  const prefix = paths ? "the PR patch changed after the cap (" + paths + "), so " : "";
+  return { reason: "post-cap-patch-changed", action: prefix + close };
+}
+
 export function afterRebase(
   rc: RC,
   git: rev.Git,
@@ -134,26 +215,6 @@ export function afterRebase(
   command: Input["command"],
 ): ReturnType<typeof updateRange> {
   const old = { base: String(seen.final.base), head: String(seen.final.head) };
-  if ([old.base, old.head, base, head].every(rev.isCommitSha)) {
-    const a = rev.uniqueMergeBase(git, old.base, old.head);
-    const b = rev.uniqueMergeBase(git, base, head);
-    if (
-      a !== undefined &&
-      b !== undefined &&
-      a !== b &&
-      git(["merge-base", "--is-ancestor", a, b]).code === 0
-    ) {
-      const probe = probeReplay(
-        git,
-        { base: a, head: old.head },
-        { base: b, head },
-        {
-          allowUnionConflict: true,
-        },
-      );
-      if (probe === false) throw new Defer("cap patch range");
-    }
-  }
   const observation = new c.VersionObservation(git, rc.pre.repoDir, ref);
   const result = observation.transition(seen.final, base, head, { allowUnionConflict: true });
   if (result.error) {
@@ -165,11 +226,10 @@ export function afterRebase(
     };
   }
   if (
-    old.base === base ||
     !result.headMoved ||
     (result.kind !== "base-update-preserving-patch" && result.kind !== "base-update-union-conflict")
   )
-    throw new Defer("cap patch range");
+    return patchRefusal(git, old, { base, head }, command("--close-and-redesign"));
   if (typeof seen.final.implementer !== "string") throw new Defer("cap author name");
   return updateRange(rc, seen, base, head);
 }

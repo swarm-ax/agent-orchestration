@@ -318,8 +318,8 @@ void test("seeded post-cap update selections and author exclusions", (t) => {
     rows.push(update);
     if (kind === 12) fx.parity(rows, 3, "restore model 'missing'", base);
     else if (kind === 10) fx.parity(rows, 3, "missing reviewed commits", base);
-    else if (kind === 9 || kind === 11)
-      fx.deferred(rows, kind === 9 ? "unverified ref identity" : "cap patch range", base);
+    else if (kind === 11) fx.parity(rows, 3, "patch changed after the cap (changed)", base);
+    else if (kind === 9) fx.deferred(rows, "unverified ref identity", base);
     else fx.parity(rows, kind === 0 ? 0 : 3, kind === 0 ? "" : "review-" + head + "-2", base);
   }
 });
@@ -412,18 +412,18 @@ for (const checkoutPolicy of [true, false])
     },
   );
 
-void test("conflicting cap replay leaves the checkout object database untouched on defer", (t) => {
+void test("conflicting cap replay reports the changed patch", (t) => {
   const fx = capFixture(t, { max_rounds: 2 });
   const rows = landed(fx);
   fx.git("checkout", "-q", "--detach", fx.base);
   const base = fx.commit("feat.txt");
   writeFileSync(fx.repo + "/feat.txt", "resolved\n");
   fx.git("commit", "-qam", "resolve");
-  fx.deferred(rows, "cap patch range", base);
+  fx.parity(rows, 3, "patch changed after the cap", base);
 });
 
 for (const variant of ["confined", "unrelated", "byte"]) {
-  void test("REC-" + variant + " defers before conflict replay", (t) => {
+  void test("REC-" + variant + " names the changed patch", (t) => {
     const fx = capFixture(t, { max_rounds: 2 });
     const commit = (content: string) => {
       writeFileSync(fx.repo + "/feat.txt", content);
@@ -444,7 +444,8 @@ for (const variant of ["confined", "unrelated", "byte"]) {
     );
     const result = fx.compare(rows, next);
     assert.equal(result.py.exitCode, 3);
-    assert.equal(result.reason, "cap patch range");
+    assert.equal(result.reason, null);
+    assert.ok(result.py.stdout.includes("patch changed after the cap"));
   });
 }
 
@@ -455,5 +456,16 @@ void test("advanced supplied cap base uses the original merge base", (t) => {
   const rows = landed(fx).map((row) => ({ ...row, base: supplied }));
   const base = fx.commit("upstream");
   fx.git("cherry-pick", fx.head);
+  fx.parity(rows, 3, "dispatch the selected reviewer", base);
+});
+
+// A merge absent from the original range needs an author or proof it was automatic.
+void test("a clean merge of the new base requests a fresh review", (t) => {
+  const fx = capFixture(t, { max_rounds: 2 });
+  const rows = landed(fx);
+  fx.git("checkout", "-q", "--detach", fx.base);
+  const base = fx.commit("upstream");
+  fx.git("checkout", "-q", "feat");
+  fx.git("merge", "-q", "--no-edit", base);
   fx.parity(rows, 3, "dispatch the selected reviewer", base);
 });

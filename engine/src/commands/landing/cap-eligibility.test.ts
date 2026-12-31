@@ -8,7 +8,12 @@ import { fakeGit } from "./target-fake.test.ts";
 
 void test("rev-list failure asks for the missing author history in the right checkout", () => {
   const calls: unknown[] = [];
-  const rc = { pre: { repoDir: "/repo dir" }, git: fakeGit({}, calls) } as RC;
+  const rc = {
+    pol: { lp: { repo: "demo", ref: "7" } },
+    o: { env: {} },
+    pre: { repoDir: "/repo dir" },
+    git: fakeGit({}, calls),
+  } as unknown as RC;
   const range = { base: "a".repeat(40), head: "b".repeat(40) };
   assert.throws(
     () => authors(rc, range, range),
@@ -45,8 +50,10 @@ void test("scope evidence ignores ref metadata and equivalent cap reference spel
   };
   const row = (extra: Record<string, string>) => new Map(Object.entries({ ...author, ...extra }));
   const rc = {
+    o: { env: {} },
+    pre: { repoDir: "/repo" },
     pol: { lp: { repo, ref, aliases: new Map() } },
-    git: () => ({ code: 0, text: head + " " + base }),
+    git: () => ({ code: 0, stdout: head + " " + base }),
     entries: [
       [0, row({})],
       [1, row({ ref_identity: "old", ref_shadow: "new" })],

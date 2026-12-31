@@ -1,14 +1,15 @@
 // `landing_recovery` (orch_review_cap.py) over the landing's ledger snapshot (#617).
 // Unreadable evidence defers before the reviews lock.
-import { shellQuote } from "../../commands-dispatch/pycompat.ts";
-import { preference } from "../../core/assets.ts";
+
 import * as rev from "../review/entry.ts";
 import { capCmd, patchHold, projectCapHistory } from "../review/node-cap-step.ts";
-import { Defer, defer } from "../review/node-round-helpers.ts";
-import { afterRebase, recoverCycle } from "./cap-cycle.ts";
+import { shellQuote, PyValueError } from "../review/node-round-adapters.ts";
+import { Defer, defer, preference } from "../review/node-round-helpers.ts";
+import { committedCandidate, afterRebase, recoverCycle } from "./cap-cycle.ts";
 import { strict } from "./delta-ranges.ts";
 import * as ld from "./entry.ts";
 import { observeClaim, nodeReviewEvidence, type RC, transfersSet } from "./node-reviews.ts";
+import { probeReplay } from "./replay-probe.ts";
 import { suspiciousRepo } from "./review-linked-gate.ts";
 
 type Row = rev.Row;
@@ -50,7 +51,18 @@ function history(rc: RC, emit: Emit): rev.CapHistory {
       continue;
     scoped.push([pos, rev.reviewRow(raw)]);
   }
-  return projectCapHistory(scoped, "cap adjudication history");
+  const dispositions = () => {
+    const rows: Row[] = [];
+    for (const [, raw] of rc.entries ?? [])
+      if (raw.get("event") === "ReviewFindingAdjudicated") rows.push(rev.reviewRow(raw));
+    return rows;
+  };
+  try {
+    return projectCapHistory(scoped, undefined, dispositions);
+  } catch (error) {
+    if (error instanceof PyValueError) return defer("cap adjudication history");
+    throw error;
+  }
 }
 
 /** `coordinates` (orch_review_correction.py) read the PR range; anything it would refuse defers. */
@@ -72,22 +84,90 @@ const counting = (rc: RC): string => options(rc).round_counting ?? "patch";
 const numbered = (rounds: readonly Row[], rc: RC): number[] =>
   rev.numberedRounds(rounds, { round_counting: counting(rc) });
 
+const FULL = "requires a full clean independent review";
+const WRONG_BASE = "review base differs from the landing base";
+const rangeDiff = (row: Row) =>
+  ["scope", "old_base", "old_head"].some((k) => Object.hasOwn(row, k));
+
+function independent(row: Row) {
+  return (
+    row.dirty === true &&
+    row.result === "clean" &&
+    row.role === "reviewer" &&
+    !truthy(row.resolves) &&
+    !truthy(row._implementer_run) &&
+    !truthy(row.cap_decision) &&
+    !Object.hasOwn(row, "delta_from") &&
+    !rangeDiff(row)
+  );
+}
+
+function stagedMismatch(rc: RC, row: Row, base: string, head: string) {
+  const committed = committedCandidate(rc, base, head);
+  if (!committed) return "expected a single parent for the landing commit";
+  const { tree, parent, digest } = committed;
+  if (row.base !== base) return WRONG_BASE;
+  if (row.candidate_parent === head) return "recorded at the landing head instead of its parent";
+  if (row.candidate_parent !== parent)
+    return "commit parent differs from the reviewed checkout HEAD";
+  if (row.head !== tree) return "committed tree differs from the reviewed tree";
+  if (row.candidate_sha256 !== digest) return "content digest differs from the review";
+  return independent(row) && !truthy(row.finding_classes) ? null : FULL;
+}
+
+function manifestMismatch(rc: RC, row: Row, base: string, head: string) {
+  if (rc.git(["--no-replace-objects", "merge-base", "--is-ancestor", base, head]).code !== 0)
+    return "landing base is not an ancestor of landing head";
+  const digest = rev.committedManifest(rc.pre.repoDir, base, head, rc.o.env);
+  if (row.base !== base) return WRONG_BASE;
+  if (row.head === head) return "recorded at the landing head";
+  if (!rev.validDigest(row.candidate_manifest_sha256) || !rev.reviewRowShape(row))
+    return "malformed candidate manifest";
+  const counts = truthy(row.finding_classes) ? row.finding_classes : {};
+  const allowed = (key: string) => rev.REVIEW_NONBLOCKING_CLASSES.some((kind) => kind === key);
+  if (
+    !independent(row) ||
+    Object.hasOwn(row, "unexecuted") ||
+    !rev.isMap(counts) ||
+    Object.keys(counts).some((k) => !allowed(k))
+  )
+    return FULL;
+  return digest === row.candidate_manifest_sha256
+    ? null
+    : "committed tree differs from the reviewed working tree";
+}
+
+function limitCandidate(rc: RC, row: Row, [base, head]: Observed, emit: Emit): Row {
+  const staged = truthy(row.candidate_sha256);
+  if (
+    base === undefined ||
+    head === undefined ||
+    (!staged && !truthy(row.candidate_manifest_sha256))
+  )
+    return row;
+  const reason = staged
+    ? stagedMismatch(rc, row, base, head)
+    : manifestMismatch(rc, row, base, head);
+  if (!reason) return { ...row, head, dirty: false, ...(!staged ? { _manifest_bound: true } : {}) };
+  emit((staged ? "candidate" : "manifest") + " not applied: " + reason);
+  return row;
+}
+
 /** The round that reached the limit, when its clean review covers the landing range. */
-function limitRun(rounds: readonly Row[], rc: RC, limit: number, observed: Observed) {
+function limitRun(rounds: readonly Row[], rc: RC, limit: number, observed: Observed, emit: Emit) {
   const counts = numbered(rounds, rc);
-  const last = rounds.findLast((r, i) => counts[i] === limit && !truthy(r.cap_decision)) ?? {};
-  if (truthy(last.candidate_sha256) || truthy(last.candidate_manifest_sha256))
-    defer("cap candidate");
+  const prior = rounds.findLast((r, i) => counts[i] === limit && !truthy(r.cap_decision)) ?? {};
+  const last = limitCandidate(rc, prior, observed, emit);
   const [base, head] = observed;
   const run = rev.runKey(last.run_id);
   const clean = last.result === "clean" && last.dirty === false;
-  const ranged = ["scope", "old_base", "old_head"].some((k) => Object.hasOwn(last, k));
+
   if (
     counts.at(-1) !== limit ||
     run === undefined ||
     !clean ||
     deltaBlocksCapLanding(last, rounds, [base, head]) ||
-    ranged ||
+    rangeDiff(last) ||
     base === undefined ||
     head === undefined ||
     last.base !== base ||
@@ -95,6 +175,34 @@ function limitRun(rounds: readonly Row[], rc: RC, limit: number, observed: Obser
   )
     return undefined;
   return run;
+}
+
+// Check merge attributes before a writing replay. A negative content probe cannot
+// distinguish a changed patch from an ORT resolution and never decides the verdict.
+function probeUpdate(
+  git: rev.Git,
+  old: ld.FinalRange,
+  base: string,
+  head: string,
+  author: unknown,
+) {
+  if (base === old.base || ![old.base, old.head, base, head].every(rev.isCommitSha)) return;
+  const from = rev.uniqueMergeBase(git, old.base, old.head);
+  const to = rev.uniqueMergeBase(git, base, head);
+  if (
+    from === undefined ||
+    to === undefined ||
+    from === to ||
+    git(["merge-base", "--is-ancestor", from, to]).code !== 0
+  )
+    return;
+  if (typeof author !== "string") defer("cap author name");
+  probeReplay(
+    git,
+    { base: from, head: old.head },
+    { base: to, head },
+    { allowUnionConflict: true },
+  );
 }
 
 /** A final `land` counts on its own range. Later commits need the recovery the patch allows. */
@@ -121,29 +229,15 @@ function landed({ rc, seen, ref, stop, command }: Cap, observed: Observed): Outc
   const env = rc.o.env;
   const git = rev.reviewGit(rc.exec, { cwd: root, env, keepEnv: Object.keys(env) });
   const target = { a: rc.a, root, repo: rc.pol.lp.repo ?? "", env, git };
-  let action: string | undefined;
-  try {
-    const includes =
-      base !== range.base && rev.uniqueMergeBase(git, range.head, base) === range.head;
-    if (includes || base === range.base) action = patchHold(target, ref, final, base, head);
-  } catch (error) {
-    if (!(error instanceof Defer)) throw error;
-    // Only a failed range lookup can use the version reader's recovery. Other evidence stays unsupported.
-    if (error.message !== "post-cap range unavailable" || base !== range.base)
-      defer("cap patch range");
+  if (base !== range.base && rev.uniqueMergeBase(git, range.head, base) === range.head) {
+    const action = patchHold(target, ref, final, base, head);
+    if (action !== undefined) return stop("post-cap-base-includes-reviewed-head", action);
   }
-  if (action === undefined) {
-    const result = afterRebase(rc, git, ref, seen, base, head, command);
-    return result
-      ? stop(result.reason, result.action)
-      : { stopped: null, recovery: null, final: { base, head } };
-  }
-  return stop(patchReason(action), action);
-}
-
-function patchReason(action: string): string {
-  if (action.startsWith("the supplied base")) return "post-cap-base-includes-reviewed-head";
-  return action.startsWith("the PR patch") ? "post-cap-patch-changed" : "post-cap-range-ineligible";
+  probeUpdate(git, range, base, head, final.implementer);
+  const result = afterRebase(rc, git, ref, seen, base, head, command);
+  return result
+    ? stop(result.reason, result.action)
+    : { stopped: null, recovery: null, final: { base, head } };
 }
 
 type Cap = Readonly<{
@@ -192,7 +286,7 @@ function pendingCommand({ rc, seen, command }: Cap, correcting: boolean): string
 /** The limit is spent and no decision has a verdict: only the limit round itself may still land. */
 function undecided(cap: Cap, pending: string, observed: Observed, emit: Emit): Outcome {
   const { rc, seen, limit } = cap;
-  const run = limitRun(seen.rounds, rc, limit, observed);
+  const run = limitRun(seen.rounds, rc, limit, observed, emit);
   // Python leaves a generated checkout name out of the gate history until a decision exists.
   const generated = suspiciousRepo(ld.repoKey(rc.pre.repoDir));
   if (generated && seen.rounds.some((r) => truthy(r.cap_decision)))

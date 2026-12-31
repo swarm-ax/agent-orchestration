@@ -151,7 +151,7 @@ export function collectAuthors(
   base: string,
   head: string,
   rows: AuthorRows,
-  scope?: { ctx: CorrectionContext; ref: string; includeRebases: boolean },
+  scope?: { env: Env; command: (base: string, head: string) => string; includeRebases: boolean },
 ): Authors {
   const original = readCommits(git, ctx.root, spend.base, spend.head);
   const current = readCommits(git, ctx.root, base, head);
@@ -193,13 +193,11 @@ export function collectAuthors(
     if (parents.length >= 2 && !original.has(sha) && !scoped.has(mergeKey)) {
       if (!scope) return defer("cap automatic merge");
       try {
-        if (parents.length === 2 && remergeEmpty(git, ctx.root, sha, scope.ctx.env)) return;
+        if (parents.length === 2 && remergeEmpty(git, ctx.root, sha, scope.env)) return;
       } catch (error) {
         if (!(error instanceof rev.PyValueError)) throw error;
       }
-      return invalid(
-        "run " + committedScopeCommand(scope.ctx.a, ctx.root, scope.ref, parents[1] as string, sha),
-      );
+      return invalid("run " + scope.command(parents[1] as string, sha));
     }
   });
   const matching = scoped.get(JSON.stringify([base, head])) ?? [];
@@ -225,8 +223,8 @@ export function correctionAuthors(
   includeRebases = false,
 ): Authors {
   return collectAuthors(ctx, git, spend, base, head, (contains) => authorRows(ctx, ref, contains), {
-    ctx,
-    ref,
+    env: ctx.env,
+    command: (b, h) => committedScopeCommand(ctx.a, ctx.root, ref, b, h),
     includeRebases,
   });
 }
