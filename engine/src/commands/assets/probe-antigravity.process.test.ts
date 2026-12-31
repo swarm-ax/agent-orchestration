@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { pythonRegex } from "../../parity/regex.ts";
+import { executeRpc } from "../../rpc-executor.ts";
 import { dispatchSliceC } from "../../slice-router/slice-c.ts";
 import { runNodePorted } from "../../slice-router/wire-node.ts";
 import type { Dispatch } from "../../slice-router/wire.ts";
@@ -14,6 +15,7 @@ import type { Dispatch } from "../../slice-router/wire.ts";
 // Deferred: no agy call and no change to any file.
 // Never: a second call for a target, or Python after a call, however the transport ends.
 const ORCH = resolve(import.meta.dirname, "../../../../skills/agent-orchestration/scripts/orch.py");
+const BRIDGE = resolve(import.meta.dirname, "../../../bridge.py");
 const NOW = "2026-12-25T12:00:00+00:00";
 const HEAD = "version: 1\nproviders:\n";
 const A = "  - id: antigravity\n";
@@ -244,3 +246,42 @@ void test("agy runs before any lock or write", async (t) => {
   assert.equal(run.status, 0);
   assert.equal(fs.readFileSync(join(f.home, "seen"), "utf8"), "assets.yaml\ncatalog.local.yaml\n");
 });
+
+for (const [name, agy] of [
+  ["a good reading", GOOD],
+  ["a failed agy", "exit 7"],
+  ["another writer", `echo "# edit" >> ROOT/cfg/assets.yaml\n${GOOD}`],
+] as const) {
+  void test(`a prefixed RPC probe asks agy once and matches Python: ${name}`, (t) => {
+    const f = box(t, { rows: A, args: ["--available", "antigravity:m"], agy });
+    const request = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "mutate",
+      params: { command: "probe", argv: f.argv.slice(1), harness: "codex" },
+    });
+    const py = spawnSync("python3", ["-I", "-B", BRIDGE], {
+      cwd: f.cwd,
+      env: { ...f.env, AO_ENGINE: "python", AO_NATIVE: "0" },
+      input: request,
+      encoding: "utf8",
+      timeout: 20_000,
+    });
+    assert.equal(py.status, 0, py.stderr);
+    assert.equal(calls(f).length, 1);
+    const expected = tree(f);
+    f.seed();
+    // `undefined` is a deferral, which a transport hands to Python.
+    const reply = executeRpc(Buffer.from(request), {
+      cwd: f.cwd,
+      env: f.env,
+      umask: process.umask(),
+    });
+    assert.ok(reply !== undefined, "deferred");
+    const answer: unknown = JSON.parse(reply);
+    assert.deepEqual(answer, JSON.parse(py.stdout));
+    assert.partialDeepStrictEqual(answer, { result: { status: 0 } });
+    assert.equal(calls(f).length, 1);
+    assert.deepEqual(tree(f), expected);
+  });
+}
