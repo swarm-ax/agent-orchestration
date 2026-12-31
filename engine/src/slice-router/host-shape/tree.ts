@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 
 import { guardDefer, isWriteGuardOutput } from "../../../tooling/parity/write-guard.ts";
 import { backlogMicros } from "../../backlog/timestamp.ts";
+import { holdLockDb } from "../../commands/shared/lock-db.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { lineageDump } from "./lineage-dump.ts";
 import { isLaunchCommand, maskLaunchClientRequestIds } from "./scrub-launch.ts";
@@ -378,7 +379,12 @@ function commit(dir: string, path: string): { base: string; head: string } {
  * A fresh copy of the host in `box` (`home`, and the checkout `orchard`) with `{box}` and `{now}`
  * filled in its ledger, and the two commits of its checkout.
  */
-export function buildHost(box: string, now: string, path: string): { base: string; head: string } {
+export function buildHost(
+  box: string,
+  now: string,
+  path: string,
+  retroLock = false,
+): { base: string; head: string } {
   const shape = fileURLToPath(new URL("./", import.meta.url));
   const home = join(box, "home");
   const work = join(box, "orchard");
@@ -400,6 +406,7 @@ export function buildHost(box: string, now: string, path: string): { base: strin
   const ledger = join(state, "ledger.jsonl");
   const rows = readFileSync(ledger, "utf8").replaceAll("{box}", box).replaceAll("{now}", now);
   writeFileSync(ledger, rows);
+  if (retroLock) holdLockDb(ledger + ".retro.lock.sqlite").release();
   // Git keeps no directory or private file modes, and the receipt store requires both.
   const receipts = `${ledger}.receipts`;
   chmodSync(receipts, 0o700);

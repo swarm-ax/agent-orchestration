@@ -1913,6 +1913,7 @@
       "issue.md"
     ],
     "expect": "handled: refusal",
+    "retroLock": true,
     "stage": 3
   },
   {

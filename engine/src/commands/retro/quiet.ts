@@ -3,7 +3,7 @@ import { dirname, join, resolve } from "node:path";
 
 import type { RetroEnv } from "../../commands-retro/types.ts";
 import { preference } from "../../core/assets.ts";
-import { pyTruthy } from "../landing/forge/py-value.ts";
+import { casefold } from "../../plan-catalog/states.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent, realPathOf } from "../shared/sandbox.ts";
 import { hasSteeringEnv, requirePlainAssets, requirePlainPolicy } from "./deferred-guards.ts";
@@ -21,7 +21,7 @@ function requireNoCheckout(cwd: string): void {
   }
 }
 
-export function upstreamLedger(env: RetroEnv, repo: string): string {
+export function upstreamLedger(env: RetroEnv, repo: string, tracking: string | undefined): string {
   if (hasSteeringEnv(env.env)) deferNow("steering variable");
   const assetsPath = resolveAssets(env);
   const assets = requirePlainAssets(assetsPath, repo);
@@ -36,7 +36,12 @@ export function upstreamLedger(env: RetroEnv, repo: string): string {
     if (assets.has("harnesses")) deferNow("harness overlays need Python");
     // An alias of the tracking repo may bind it to this claim even if this repo is not an alias key.
     const aliases = preference(assets, "ledger.repo_aliases");
-    if (aliases instanceof Map && pyTruthy(aliases.size)) deferNow("repo aliases need Python");
+    if (
+      tracking !== undefined &&
+      aliases instanceof Map &&
+      Array.from(aliases.keys()).some((key) => casefold(key) === tracking)
+    )
+      deferNow("repo aliases need Python");
     requirePlainPolicy(resolve(env.cwd), env.env);
   }
   return join(realPathOf(dir), "ledger.jsonl");

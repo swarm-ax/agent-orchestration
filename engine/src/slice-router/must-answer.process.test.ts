@@ -60,6 +60,7 @@ type Form = {
   stage?: number;
   retired?: string;
   freshHost?: true;
+  retroLock?: true;
   /** Stores only the engine keeps: each must be written, and Python writes none. */
   engineFiles?: string[];
   env?: Record<string, string>;
@@ -116,8 +117,8 @@ Object.assign(process.env, env);
 const now = `${new Date(Date.now() - 60_000).toISOString().slice(0, 19)}+00:00`;
 
 /** A fresh copy of the host, and the two commits of its checkout. */
-function build(freshHost: boolean) {
-  const shas = buildHost(box, now, env.PATH ?? "");
+function build(freshHost: boolean, retroLock = false) {
+  const shas = buildHost(box, now, env.PATH ?? "", retroLock);
   if (freshHost) rmSync(join(box, fixtureHostId));
   return shas;
 }
@@ -166,8 +167,9 @@ function python(
   argv: string[],
   freshHost: boolean,
   runEnv: Record<string, string>,
+  retroLock: boolean,
 ): Run {
-  build(freshHost);
+  build(freshHost, retroLock);
   return observe(box, work, runEnv.PATH ?? "", [command, ...argv], () => {
     const done = runOrchPython([command, ...argv], {
       cwd: work,
@@ -221,12 +223,21 @@ void test("the list covers every dispatcher command and every documented form", 
 });
 
 for (const form of forms) {
-  const { args, expect, exitCode, stage, freshHost = false, engineFiles = [], env: rowEnv } = form;
+  const {
+    args,
+    expect,
+    exitCode,
+    stage,
+    freshHost = false,
+    retroLock = false,
+    engineFiles = [],
+    env: rowEnv,
+  } = form;
   void test(args.join(" "), () => {
     const runEnv = resolveRowEnv(rowEnv);
     if (rowEnv !== undefined) setProcessEnv(runEnv);
     try {
-      const shas = build(freshHost);
+      const shas = build(freshHost, retroLock);
       const [command = "", ...argv] = args.map((arg) =>
         arg
           .replaceAll("{base}", shas.base)
@@ -261,7 +272,7 @@ for (const form of forms) {
       const actual = refusal(engine.outcome) ? "handled: refusal" : "handled";
       assert.equal(expect, actual, "the engine's answer changed kind; flip its row");
       const actualRun = comparable(engine, true);
-      const expectedRun = comparable(python(command, argv, freshHost, runEnv), true);
+      const expectedRun = comparable(python(command, argv, freshHost, runEnv, retroLock), true);
       if (
         command === "history" &&
         argv.includes("--models") &&

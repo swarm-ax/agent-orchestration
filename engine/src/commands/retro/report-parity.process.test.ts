@@ -12,6 +12,7 @@ import {
   retro,
   rows,
   snapshot,
+  seedRetroLock,
   start,
   timed,
   via,
@@ -43,6 +44,7 @@ await register([
   c("upstream launcher with a live ledger", timed(), {
     env: { AO_ENGINE: "node" },
     ledger: rows(start()),
+    prepare: seedRetroLock,
   }),
   c("upstream absent ledger and linked lock", via(), {
     home: plain,
