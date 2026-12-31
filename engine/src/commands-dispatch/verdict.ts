@@ -12,8 +12,10 @@ import {
   type DispatchResult,
   flagValue,
   handled,
+  localPlanEvent,
   transfersSet,
   type readArgs,
+  verificationOff,
 } from "./result.ts";
 import {
   type FinalHistory,
@@ -26,10 +28,11 @@ import {
 import { budgetOptions, precheckDispatchGate, reviewCapHold } from "./verdict-holds.ts";
 import {
   catalogOf,
+  checkedSettings,
+  type DispatchSettings,
   type FileObservation,
-  observedFlags,
+  offSettings,
   observationAdvisory,
-  verified,
 } from "./verdict-settings.ts";
 import { stampAndHarness } from "./verdict-stamp.ts";
 import {
@@ -98,7 +101,10 @@ function checkDispatchHistory(
   journal.addCheck(checked.ancestry.unchanged);
   requireSettledOldRows(checked.workerScope, view.entries, assets);
   requireUnshadowed(args, checked.bound, history.shadowed);
-  if (slot.slot === undefined) {
+  // Python reads no review cap for an orchestrator, so it has no advisory to print either.
+  if (checked.role === "orchestrator") {
+    if (history.shadowed) deferNow("receipt shadow needs Python");
+  } else if (slot.slot === undefined) {
     const { repo, ref } = checked.subject;
     const advice = adviceOf({
       shadow: history.shadowed ? "cap" : undefined,
@@ -118,19 +124,27 @@ function invalidation(
   accepted: Accepted,
   checked: ReturnType<typeof requireAttempt>,
   rounds: ReturnType<typeof shadowOf>["rounds"],
-  wholeLedger: boolean,
+  adopted: string | undefined,
 ): TailInvalidates {
   const { assets, row } = accepted;
-  return wholeLedger
-    ? () => true
-    : buildDispatchInvalidates(
-        assets,
-        row,
-        checked.subject.repo,
-        checked.subject.ref,
-        [row.run_id, checked.run, checked.bound?.workerRun],
-        rounds,
-      );
+  // No narrower reading is modelled for these.
+  if (
+    row.exact_shorthand === true ||
+    checked.role === "orchestrator" ||
+    adopted !== undefined ||
+    checked.workerScope?.conservative === true
+  )
+    return () => true;
+  const relevant = buildDispatchInvalidates(
+    assets,
+    row,
+    checked.subject.repo,
+    checked.subject.ref,
+    [row.run_id, checked.run, checked.bound?.workerRun],
+    rounds,
+  );
+  // A local plan of any repository can hold this call (`requireNoLocalPlan`).
+  return (appended) => localPlanEvent(appended) !== undefined || relevant(appended);
 }
 
 /** Python holds a recorded final review, then reports identity differences, then the context flags and what it cannot read of the observation. */
@@ -140,9 +154,11 @@ function historyRefusal(
   stop: FinalHistory["stop"],
   advice: string[],
   problem: string | undefined,
+  off: boolean | undefined,
 ): DispatchResult | undefined {
   if (stop?.locked === false) return handled(stop.exitCode, [...advice, action(stop.text)]);
-  const mismatch = contextMismatch(args, row) ?? problem;
+  // With verification off Python never reads `--role`, `--complexity` or `--risk`.
+  const mismatch = (off === true ? undefined : contextMismatch(args, row)) ?? problem;
   return mismatch === undefined ? undefined : handled(1, [...advice, action(mismatch)]);
 }
 
@@ -160,15 +176,37 @@ function boundWorkerMismatch(
 
 function advisoryFor(
   harness: string,
-  settings: ReturnType<typeof verified>,
+  settings: DispatchSettings,
   run: string,
   boundWorker: string | undefined,
   fileWorker: string | undefined,
+  shadow: ReadyAttempt["plan"]["shadow"],
 ): string | undefined {
+  if (settings.hold !== undefined) {
+    if (shadow !== undefined) deferNow("mismatch identity shadow needs Python");
+    return undefined;
+  }
   if (harness !== "t3" || settings.missing.length === 0) return undefined;
   const worker =
     fileWorker !== undefined && fileWorker !== "" ? fileWorker : (boundWorker ?? fileWorker);
   return observationAdvisory(settings, run, worker);
+}
+
+/** What the verdict records: the compared settings, or the receipt's rung when nothing is. */
+function settingsOf(
+  args: Args,
+  { row, assets, assetsPath, journal }: Accepted,
+  env: DispatchEnv,
+  aliasHarness: string | undefined,
+  binding: { run: string; worker: string | undefined },
+  file?: FileObservation,
+): DispatchSettings {
+  if (!verificationOff(assets)) {
+    const catalog = catalogOf(file, args, env.cwd, assetsPath, journal);
+    return checkedSettings(args, row, { assets, assetsPath, catalog, aliasHarness }, binding);
+  }
+  if (args.flags.has("--final-review")) deferNow("dispatch verification is off for a final review");
+  return offSettings(row.rung, flagValue(args, "--executed-model"));
 }
 
 function decide(
@@ -178,21 +216,21 @@ function decide(
   file?: FileObservation,
 ): PreparedAttempt {
   const vars = env.env ?? deferNow("no environment");
-  if (accepted.row.role !== "orchestrator")
+  // A shorthand orchestrator's checkout is watched by its scope check.
+  if (accepted.row.role !== "orchestrator" || accepted.row.exact_shorthand !== true)
     watchDispatchGit(accepted.journal, env.cwd, env.repoRoot, vars);
   const checked = requireAttempt(args, accepted, env);
   const { assets, assetsPath, row, view, journal } = accepted;
-  const conservativeScope = checked.workerScope?.conservative === true;
   if (transfersSet(preference(assets, "review.repo_transfers"))) deferNow("repository transfers");
   const project = reviewProject(args, row.repo, assets, env);
   const { now, harness, aliasHarness } = stampAndHarness(args, vars, env.cwd, assetsPath);
-  const settings = verified(
-    row,
-    observedFlags(args),
-    assets,
-    assetsPath,
-    catalogOf(file, args, env.cwd, assetsPath),
+  const settings = settingsOf(
+    args,
+    accepted,
+    env,
     aliasHarness,
+    { run: checked.run, worker: checked.bound?.worker },
+    file,
   );
   const final = finalSlot(args, checked.run, accepted, env, checked.ancestryTip);
   if (checked.subject.ref.length > 160) deferNow("an advisory would shorten the ref");
@@ -209,14 +247,21 @@ function decide(
   const shorthand = row.exact_shorthand === true;
   const shadow = shorthand ? "dispatch" : shadowed ? "cap" : undefined;
   const refusalAdvice = adviceOf({ shadow, subject: checked.subject });
-  const refused = historyRefusal(args, row, stop, refusalAdvice, file?.problem);
+  const refused = historyRefusal(args, row, stop, refusalAdvice, file?.problem, settings.off);
   if (refused !== undefined) return refused;
   const workerMismatch = boundWorkerMismatch(checked.bound, file, refusalAdvice);
   if (workerMismatch !== undefined) return workerMismatch;
   const { refusal, adopted } = observedIdentity(file, checked.run, checked.bound, accepted);
   if (refusal !== undefined) return handled(1, [...refusalAdvice, action(refusal)]);
   const worker = file?.worker;
-  const advisory = advisoryFor(harness, settings, checked.run, checked.bound?.worker, worker);
+  const advisory = advisoryFor(
+    harness,
+    settings,
+    checked.run,
+    checked.bound?.worker,
+    worker,
+    shadow,
+  );
   const plan: ReadyAttempt["plan"] = {
     role: checked.role,
     now,
@@ -235,12 +280,7 @@ function decide(
     bound: checked.bound,
     ...(advisory === undefined ? {} : { advisory }),
   };
-  const invalidates = invalidation(
-    accepted,
-    checked,
-    rounds,
-    shorthand || adopted !== undefined || conservativeScope,
-  );
+  const invalidates = invalidation(accepted, checked, rounds, adopted);
   return { plan, accepted, invalidates };
 }
 

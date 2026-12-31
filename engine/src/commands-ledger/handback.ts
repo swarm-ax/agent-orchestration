@@ -63,13 +63,7 @@ const HANDBACK: Spec = {
 };
 
 /** Flags that alter receipt intake or ledger-backed resolution and still defer there. */
-const INTAKE_FLAGS: readonly string[] = [
-  "--effective",
-  "--candidates",
-  "--catalog",
-  "--ledger",
-  "--now",
-];
+const INTAKE_FLAGS: readonly string[] = ["--catalog", "--ledger"];
 function runReport(
   flags: Flags,
   env: LedgerEnv,

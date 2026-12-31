@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 
 import { createCorrectionPorts, nodeCapHooks } from "./node-cap-hooks.ts";
 import * as st from "./node-cap-step.ts";
+import { precheckUpdate, updateHooks } from "./node-cap-update.ts";
 import * as lk from "./node-linked-port.ts";
 import * as rev from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
@@ -46,11 +47,26 @@ const asOpts = (o: rev.Row) => o as unknown as rev.ReviewOptions;
 const resList = (r: rev.Row) => (Array.isArray(r.resolves) ? (r.resolves as string[]) : []);
 const emptyRetry: rev.Retry = () => "";
 
-export function deferCapFlags(a: rev.Row): void {
+export function deferCapFlags(a: rev.Row, admitted = false): void {
   h.deferKey(a);
   if (h.isStr(a.available)) h.checkInlineAvailable(a.available);
   if (a.land === true && validateLandArgs(a) !== undefined) return;
-  for (const k of DEFER_CAP) if (h.isSet(a[k])) h.defer(`${k} is not ported`);
+  for (const k of DEFER_CAP) {
+    if (
+      k === "dirty" &&
+      admitted &&
+      !h.isSet(a.selection) &&
+      // Python resolves prior-round advisories and the implementer rung for escalation.
+      (a.self_review === true || a.result === "clean") &&
+      !h.isSet(a.merge_from) &&
+      resList(a).length === 0 &&
+      a.cap !== true &&
+      a.close_and_redesign !== true &&
+      a.land !== true
+    )
+      continue;
+    if (h.isSet(a[k])) h.defer(`${k} is not ported`);
+  }
   if (a.land === true && a.merge_from !== undefined && a.merge_from !== null)
     h.defer("--merge-from with --land is not ported");
 }
@@ -192,13 +208,20 @@ function precheckRecord(hc: st.HoldCtx, inp: RI, o: Opts): void {
   const r = inp.record;
   const seen = st.nodeCapHistory(inp.path, hc.repo, r.ref, inp.aliases, sameFn(o.admission));
   const idx = seen.rounds.findIndex((x) => rev.sameRun(x.run_id, r.run_id));
-  const [prev, ref] = [idx < 0 ? undefined : seen.rounds[idx], String(r.ref)];
+  const prev = idx < 0 ? undefined : seen.rounds[idx];
   if (prev === undefined) {
+    // Versioned cycles expose their verdict only during replay. Their reservation
+    // already pins its range, so admission must run against that range first.
+    const cycle = rev.truthy(seen.decision.cap_v1) || rev.correctionEnabled(inp.options);
+    const pinned = cycle ? seen.decision : seen.final;
+    if (
+      (cycle || seen.final.cap_decision === "land") &&
+      rev.truthy(pinned) &&
+      r.base !== pinned.base
+    )
+      precheckUpdate(inp, hc.a.ref, r.ref, hc.repo, sameFn(o.admission));
     if (h.isStr(r.ref) && !o.admission?.identity && portedLocalRef(hc.a.ref, r.ref) === undefined)
       h.defer("non-local ref_identity needs Python");
-    const fin = seen.final;
-    if (fin.cap_decision === "land" && st.patchHold(hc, ref, fin, r.base, r.head) === undefined)
-      h.defer("selected_review is not ported");
   }
   const explicit = resList(r);
   if (explicit.length > 0 && (o.linkedIssues?.length ?? 0) > 0)
@@ -210,8 +233,8 @@ export function capFlow(
   inp: RI,
   retry: rev.Retry,
   names: SSet,
-  assets?: h.RoundAssets,
-  cwd?: string,
+  assets: h.RoundAssets,
+  cwd: string,
   shadowMatch?: (row: rev.Row, admitted: boolean, reader: string) => boolean,
 ): rev.CapHooks {
   const key = (l: unknown) => rev.capRefKey(l) ?? null;
@@ -221,6 +244,18 @@ export function capFlow(
     key,
     ...(shadowMatch ? { shadowMatch } : {}),
   };
+  const ctx = {
+    ...hc,
+    shadowMatch,
+    path: inp.path,
+    aliases: inp.aliases,
+    now: inp.now,
+    assets,
+    cwd,
+    ...(inp.target ? { initialTarget: inp.target } : {}),
+  };
+  const capRuns = () => h.reviewAuthorRuns(inp.path, inp.record.ref, names, inp.aliases, ar);
+  const update = updateHooks(ctx, String(inp.record.ref), capRuns);
   return {
     ...nodeCapHooks(hc.a, hc.root, hc.repo, inp, hc.env, retry, assets, cwd, shadowMatch),
     capCommand: (r, rp) => st.capCmd(hc.a, r, rp, hc.root),
@@ -230,14 +265,16 @@ export function capFlow(
         ? `run ${cmd}, then report it to the user with the evidence`
         : `run ${cmd}`;
     },
-    checkCapRebase: (row, fin, rounds) => st.checkCapRebase(hc, row, fin, rounds),
-    capRuns: () => h.reviewAuthorRuns(inp.path, inp.record.ref, names, inp.aliases, ar),
+    checkCapRebase: (row, fin, rounds) =>
+      st.checkCapRebase(hc, row, fin, rounds, update.updatedRangeAction),
+    ...update,
+    capRuns,
   };
 }
 
 /** Real `RoundPorts<Gate>` with P5 `--cap`, `--resolves` / `#1117`, and linked-issue support. */
 export function nodeRoundCapPorts(a: rev.Row, o: Opts): rev.RoundPorts<Gate> {
-  const base = nodeRoundPorts(a, o, deferCapFlags);
+  const base = nodeRoundPorts(a, o, (args) => deferCapFlags(args, o.admission !== undefined));
   return {
     ...base,
     cap: (turn) => rev.capTurn(turn, nodeCapDecideHooks(turn, o)),

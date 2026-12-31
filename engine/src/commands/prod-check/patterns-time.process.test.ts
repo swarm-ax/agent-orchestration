@@ -196,6 +196,13 @@ const cases: Case[] = [
     action: "delegate with production scope",
   },
   {
+    name: "a stray Z before the offset invalidates now and uses the wall clock",
+    policy: prod,
+    flags: window("1999-01-01T00:00:00Z+00:00", "2000-01-01T00:00Z"),
+    code: 0,
+    action: "delegate with production scope",
+  },
+  {
     name: "invalid now uses the wall clock",
     policy: prod,
     flags: window("2026-02-30T24:00:00Z", "2000-01-01T00:00Z"),

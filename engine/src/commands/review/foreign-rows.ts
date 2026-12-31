@@ -4,6 +4,7 @@
 import { pythonRegex } from "../../parity/regex.ts";
 import { repoKey, validRepoName, type Aliases } from "../landing/identity.ts";
 import { policyAtCommit } from "./policy-at-commit.ts";
+import { isCommitSha } from "./refs.ts";
 import type { Git } from "./refs.ts";
 
 interface Fields {
@@ -37,7 +38,7 @@ function ownLocal(row: Fields, repo: string, label: string): boolean {
 }
 
 /** The row's project when nothing but its label links it to another one, else undefined. */
-export function isolatedProject(row: Fields, label: string): string | undefined {
+function isolated(row: Fields, label: string, allowed: string[]): string | undefined {
   const repo = row.get("repo");
   if (typeof repo !== "string" || !validRepoName(repo)) return undefined;
   // A numbered or qualified label can name a forge item, which Python compares across projects.
@@ -45,9 +46,12 @@ export function isolatedProject(row: Fields, label: string): string | undefined 
   const event = row.get("event");
   if (typeof event !== "string" || !EVENTS.includes(event)) return undefined;
   for (const key of row.keys())
-    if (typeof key !== "string" || !KEYS.includes(key)) return undefined;
+    if (typeof key !== "string" || !allowed.includes(key)) return undefined;
   return ownLocal(row, repo, label) ? repo : undefined;
 }
+
+export const isolatedProject = (row: Fields, label: string): string | undefined =>
+  isolated(row, label, KEYS);
 
 const LOG = "--no-replace-objects log --all -m --root --no-textconv --format=%H%x20%P -GRepo-name";
 const POLICIES = [".agents/orchestration.md", "AGENTS.md"];
@@ -101,4 +105,83 @@ export function disjointFrom(
   if (name(other) === name(repo)) return false;
   const declared = history();
   return declared !== undefined && declared.every((past) => name(past) !== name(other));
+}
+
+const COMMITS = ["base", "head", "old_base", "old_head", "delta_from", "candidate_parent"];
+const REVIEW_KEYS = [...KEYS, ...COMMITS];
+const REASON = "cross-project ref requires Python admission";
+
+export function recordedCommits(row: Fields): string[] {
+  return COMMITS.flatMap((field) => {
+    const value = row.get(field);
+    if (typeof value !== "string" || !isCommitSha(value.toLowerCase())) return [];
+    return [value.toLowerCase()];
+  });
+}
+
+export interface Evidence {
+  shared(
+    ids: ReadonlySet<string>,
+    projects: ReadonlySet<string>,
+    repo: string,
+  ): boolean | undefined;
+  defer(reason: string): never;
+}
+
+/** Collect only formerly deferred, exact local reviews. Python compares checkout labels
+ * in the candidate's own namespace, so these distinct rows need no checkout advisory. */
+function collectEvidence(
+  q: { raw: string; label: string; repo: string },
+  d: Evidence,
+  forge: boolean,
+) {
+  const ids = new Set<string>();
+  const projects = new Set<string>();
+  const digests = new Set<string>();
+  return {
+    add(row: Fields, digest: string) {
+      const event = row.get("event");
+      const project = isolated(row, q.raw, REVIEW_KEYS);
+      if (
+        forge ||
+        q.raw !== q.label ||
+        project === undefined ||
+        (event !== "review-round" && event !== "self-review")
+      )
+        return d.defer(REASON);
+      projects.add(project);
+      digests.add(digest);
+      for (const id of recordedCommits(row)) ids.add(id);
+    },
+    has: (digest: () => string) => digests.size > 0 && digests.has(digest()),
+    conflict(): boolean {
+      if (projects.size === 0) return false;
+      const result = d.shared(ids, projects, q.repo);
+      if (result === undefined) return d.defer(REASON);
+      return result;
+    },
+  };
+}
+
+export const foreignEvidence: typeof collectEvidence = collectEvidence;
+
+/** Python's batch_check_present_commits. A partial reply cannot establish absence. */
+export function sharedCommit(git: Git, ids: ReadonlySet<string>): boolean | undefined {
+  if (!ids.size) return false;
+  const requested = [...ids];
+  const result = git(
+    ["cat-file", "--batch-check=%(objectname) %(objecttype)"],
+    Buffer.from(requested.join("\n") + "\n"),
+  );
+  const lines = result.stdout.split("\n");
+  if (result.code !== 0 || lines.pop() !== "" || lines.length !== requested.length)
+    return undefined;
+  let shared = false;
+  for (const [index, id] of requested.entries()) {
+    const line = lines[index];
+    if (line === id + " commit") shared = true;
+    else if (!["missing", "blob", "tree", "tag"].some((kind) => line === id + " " + kind))
+      return undefined;
+  }
+  return shared;
 }

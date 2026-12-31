@@ -63,6 +63,23 @@ const local = [
 
 const ranked: Case[] = [
   {
+    name: "reserve beside an exhausted pool",
+    args: work("standard", "low"),
+    assets: assets(pool("claude", "policy: preserve"), "  - id: codex\n    status: exhausted"),
+  },
+  {
+    name: "reserve pool is noted as unpaced",
+    args: work("trivial", "low"),
+    assets: assets(pool("claude", "policy: preserve"), pool("codex", "policy: preserve")),
+  },
+  { name: "reference outside Git", args: work("standard", "low", "--ref", "PR-1"), assets: plain },
+  {
+    name: "unreadable repo policy",
+    args: work("standard", "low"),
+    assets: plain,
+    links: { "../work/AGENTS.md": "nowhere" },
+  },
+  {
     name: "valid model routing policy",
     args: reviewerOf("codex:gpt-6-2-sol"),
     assets: plain,
@@ -418,11 +435,6 @@ const deferred: Case[] = [
     python: "x/local-b @ low",
   },
   {
-    name: "reserve pool is noted as unpaced",
-    args: work("trivial", "low"),
-    assets: assets(pool("claude", "policy: preserve"), pool("codex", "policy: preserve")),
-  },
-  {
     name: "degraded below the tier",
     args: reviewerOf("claude-opus-5-5", "high", "hard"),
     assets: assets(pool("claude", "efforts: [low]"), pool("codex", "efforts: [low, medium]")),
@@ -435,18 +447,12 @@ const deferred: Case[] = [
     links: { "ledger.jsonl": "x" },
   },
   { name: "ignored coordination", args: work("hard", "low", "--coordination", "1"), assets: plain },
-  { name: "recording flags", args: work("standard", "low", "--ref", "PR-1"), assets: plain },
   { name: "run id", args: work("standard", "low", "--run-id", "auto"), assets: plain },
   { name: "nothing meets the tier", args: offering("x:nope"), assets: plain },
   {
     name: "high risk review may wait",
     args: reviewerOf("claude-opus-5-5", "high"),
     assets: assets(pool("claude", "efforts: [low]"), "  - id: codex\n    status: exhausted"),
-  },
-  {
-    name: "reserve beside an exhausted pool",
-    args: work("standard", "low"),
-    assets: assets(pool("claude", "policy: preserve"), "  - id: codex\n    status: exhausted"),
   },
   {
     name: "two routes to one model",
@@ -498,12 +504,6 @@ const deferred: Case[] = [
     args: work("standard", "low"),
     assets: plain,
     assetsAt: "assets.yaml/",
-  },
-  {
-    name: "unreadable repo policy",
-    args: work("standard", "low"),
-    assets: plain,
-    links: { "../work/AGENTS.md": "nowhere" },
   },
 ];
 

@@ -5,7 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 
 import { preference } from "../core/assets.ts";
-import type { YamlMap } from "../core/yaml.ts";
+import { lstrip, splitLines, strip, type YamlMap } from "../core/yaml.ts";
 import { casefold } from "../plan-catalog/states.ts";
 import { trimOpt } from "./discovery-harness.ts";
 import { HARNESS_ID } from "./text.ts";
@@ -165,13 +165,14 @@ function isOddProvider(e: Record<string, unknown>, rawModels: readonly unknown[]
 function parseProviderEntry(
   e: Record<string, unknown>,
   strictT3: boolean,
+  clean: (text: string) => string,
 ): { provider?: DiscoveryProvider; odd: boolean } {
   const rawModels = Array.isArray(e.models)
     ? (e.models as unknown[]).map((m): unknown => (isRec(m) ? m.id : m))
     : [];
   if (strictT3 && isOddProvider(e, rawModels)) return { odd: true };
   const rawId = e.providerInstanceId ?? e.id;
-  if (typeof rawId !== "string" || rawId.trim() === "") return { odd: false };
+  if (typeof rawId !== "string" || clean(rawId) === "") return { odd: false };
   const flag = strictT3
     ? e.canRunChildTask === true
     : typeof e.canRunChildTask === "boolean"
@@ -179,10 +180,10 @@ function parseProviderEntry(
       : e.can_run_child === true;
   const canRun = flag && !pyTruthy(e.disabled) && e.enabled !== false;
   const models = rawModels
-    .filter((m): m is string => typeof m === "string" && m.trim() !== "")
-    .map((m) => m.trim());
+    .filter((m): m is string => typeof m === "string" && clean(m) !== "")
+    .map(clean);
   return {
-    provider: { id: rawId.trim(), can_run_child: canRun, canRunChildTask: canRun, models },
+    provider: { id: clean(rawId), can_run_child: canRun, canRunChildTask: canRun, models },
     odd: false,
   };
 }
@@ -191,13 +192,14 @@ function parseProviderEntry(
 export function extractDiscoveryProviders(
   data: Record<string, unknown>,
   strictT3 = false,
+  pythonWhitespace = false,
 ): { providers: DiscoveryProvider[]; pairs: string[]; odd: boolean } {
   const providers: DiscoveryProvider[] = [];
   const pairs: string[] = [];
   let odd = false;
   for (const e of Array.isArray(data.providers) ? (data.providers as unknown[]) : []) {
     if (!isRec(e)) continue;
-    const res = parseProviderEntry(e, strictT3);
+    const res = parseProviderEntry(e, strictT3, pythonWhitespace ? strip : (part) => part.trim());
     if (res.odd) odd = true;
     if (res.provider === undefined) continue;
     providers.push(res.provider);
@@ -208,24 +210,27 @@ export function extractDiscoveryProviders(
 }
 
 /** Parse `--available @file` payload as orch.py `_expand_available` / `_t3_available_pairs` does. */
-/** Parse `--available @file` payload as orch.py `_expand_available` / `_t3_available_pairs` does. */
-export function parseAvailableFileContent(pathLabel: string, text: string): ParsedAvailableFile {
-  const looksJson = text.trimStart().startsWith("{") || text.trimStart().startsWith("[");
+export function parseAvailableFileContent(
+  pathLabel: string,
+  text: string,
+  strict = false,
+): ParsedAvailableFile {
+  const initial = (strict ? lstrip(text) : text.trimStart())[0];
+  const looksJson = initial === "{" || initial === "[";
   let data: unknown;
-  let ok = true;
   try {
     data = JSON.parse(text);
   } catch {
-    ok = false;
+    data = undefined;
   }
-  if (looksJson && !ok)
+  if (looksJson && data === undefined)
     return text.includes("NaN") || text.includes("Infinity")
       ? { ok: false, reason: "discovery JSON may use Python NaN/Infinity", defer: true }
       : { ok: false, reason: `${pathLabel} (not valid JSON)` };
-  if (ok && looksJson && hasLongInt(text))
+  if (looksJson && hasLongInt(text))
     return { ok: false, reason: "discovery JSON has >4300-digit integer", defer: true };
-  if (ok && isRec(data) && Array.isArray(data.providers)) {
-    const { providers, pairs, odd } = extractDiscoveryProviders(data, true);
+  if (isRec(data) && Array.isArray(data.providers)) {
+    const { providers, pairs, odd } = extractDiscoveryProviders(data, true, strict);
     if (odd) return { ok: false, reason: "capabilities JSON has odd provider shape", defer: true };
     return pairs.length === 0
       ? {
@@ -234,12 +239,14 @@ export function parseAvailableFileContent(pathLabel: string, text: string): Pars
         }
       : { ok: true, pairs, providers, capabilities: true };
   }
-  const pairs = text
-    .replaceAll("\r\n", "\n")
-    .replaceAll("\r", "\n")
-    .split("\n")
+  if (strict && (looksJson || text.startsWith("\ufeff")))
+    return { ok: false, reason: "unsupported discovery file format", defer: true };
+  const lines = strict
+    ? splitLines(text)
+    : text.replaceAll("\r\n", "\n").replaceAll("\r", "\n").split("\n");
+  const pairs = lines
     .flatMap((l) => (l.includes("#") ? l.slice(0, l.indexOf("#")) : l).split(","))
-    .map((p) => p.trim())
+    .map(strict ? strip : (part) => part.trim())
     .filter((t) => t !== "");
   return { ok: true, pairs, providers: undefined, capabilities: false };
 }

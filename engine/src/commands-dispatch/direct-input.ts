@@ -18,6 +18,7 @@ import {
   type DispatchHooks,
   flagValue,
   type readArgs,
+  requireNoLocalPlan,
 } from "./result.ts";
 import { selectAncestors, workerSubject } from "./verdict-state.ts";
 type Args = ReturnType<typeof readArgs>;
@@ -60,7 +61,7 @@ function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks) {
     env,
     observedFile(flagValue(args, "--observed"), env),
   );
-  const assets = receiptAssets(env, assetsPath);
+  const assets = receiptAssets(env, assetsPath, flagValue(args, "--harness"));
   checkDispatchPause(home, ref, journal);
   watchDispatchGit(journal, env.cwd, env.repoRoot, vars);
   const where = args.flags.has("--repo-dir") ? { ...env, cwd: env.repoRoot } : env;
@@ -84,6 +85,8 @@ function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks) {
     (view.archived === true && !existsSync(view.real))
   )
     deferNow("dispatch ledger");
+  // A local label names no forge change.
+  if (subject.identity.kind !== "local") requireNoLocalPlan(view.entries);
   return {
     args,
     role,

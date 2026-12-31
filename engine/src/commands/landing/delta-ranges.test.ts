@@ -110,3 +110,82 @@ void test("delta predecessor walk terminates on a 1,100-round chain containing a
     (err: unknown) => err instanceof LandingError && err.message.includes("--resolves late"),
   );
 });
+
+/** `size` first reviews, findings, overlapping deltas and consecutive deltas on one line of commits. */
+function overlapping(size: number) {
+  const base = "0".repeat(40);
+  const sha = (n: number) => (n + 1).toString(16).padStart(40, "0");
+  const review = (n: number, from?: number): Record<string, unknown> => ({
+    base,
+    head: sha(n),
+    dirty: false,
+    result: "clean",
+    ...(from === undefined ? {} : { delta_from: sha(from) }),
+  });
+  const each = (row: (n: number) => Record<string, unknown>) =>
+    Array.from({ length: size }, (_, n) => row(n));
+  const late = { result: "findings", finding_classes: { security: 1 } };
+  const rows = [
+    ...each((n) => review(n)),
+    ...each((n) => ({ ...review(size + n), ...late })),
+    ...each((n) => review(2 * size, n)),
+    ...each((n) => review(2 * size + n + 1, 2 * size + n)),
+  ].map((row, n) => ({ ...row, run_id: "run" + String(n) }));
+  let replays = 0;
+  const git = (args: readonly string[]) => {
+    if (args.includes("merge-tree") || args.includes("--remerge-diff")) replays++;
+    const [from = "", to = ""] = (args.at(-1) ?? "").split("..");
+    const first = parseInt(from, 16);
+    const line = Array.from({ length: Math.max(0, parseInt(to, 16) - first) }, (_, n) =>
+      sha(first + n),
+    );
+    const text =
+      args[0] === "rev-list" &&
+      !args.some((arg) => arg.includes("merges") || arg.includes("parents="))
+        ? line.reverse().join("\n")
+        : "";
+    const code = args[0] === "diff" && args.includes("--quiet") ? 1 : 0;
+    return { code, text, stdout: text, stderr: "", stdoutBytes: Buffer.from(text) };
+  };
+  const options = { max_rounds: 6, chain_automatic_merges: false };
+  const lp = { repo: "example", ref: "github.com/org/example#42", required: false, options };
+  const rc = { a: {}, git, entries: [], pre: { repoDir: "/repo" }, pol: { lp } };
+  return {
+    rows,
+    replays: () => replays,
+    target: { base, head: sha(3 * size) },
+    rc: rc as unknown as Parameters<typeof landing>[0],
+  };
+}
+/** A finding and its fix, `size` deltas across that fix, and `size` later deltas from their head. */
+function parallel(size: number) {
+  const { rows, rc, replays } = overlapping(3);
+  const [first = {}, , , finding = {}] = rows;
+  const sha = (n: number) => (n + 1).toString(16).padStart(40, "0");
+  const after = (n: number, from: number) => ({ ...first, head: sha(n), delta_from: sha(from) });
+  const all = [
+    first,
+    { ...finding, head: sha(1) },
+    { ...after(2, 1), resolves: ["run1"] },
+    ...Array.from({ length: size }, () => after(3, 0)),
+    ...Array.from({ length: size }, () => after(4, 3)),
+  ].map((row, n) => ({ ...row, run_id: "run" + String(n) }));
+  return { rows: all, rc, replays, target: { base: "0".repeat(40), head: sha(4) } };
+}
+
+for (const [name, history, expected] of [
+  ["A1: long overlapping history", overlapping(400), "hold"],
+  ["A2: overlapping spans below the former bound", overlapping(15), "hold"],
+  ["A2: parallel spans below the former bound", parallel(30), "nested delta qualification"],
+] as const)
+  void test(name, { timeout: 120_000 }, () => {
+    const { rc, rows, target, replays } = history;
+    let outcome = "answer";
+    try {
+      landing(rc, rows, [[rows.length, rows.at(-1) ?? {}]], target, [], true);
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      outcome = error instanceof LandingError ? "hold" : error.message;
+    }
+    assert.deepEqual([outcome, replays()], [expected, 0]);
+  });

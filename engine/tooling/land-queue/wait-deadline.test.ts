@@ -188,6 +188,7 @@ void test(
             },
           });
           const code = await runCli(["wait", "5", "--timeout", "1"], {
+            env: {},
             github,
             repo: "o/r",
             graceMs: 1200,

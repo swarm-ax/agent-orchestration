@@ -58,7 +58,7 @@ function checkSidecars(path: string): boolean {
   }
   return exists;
 }
-export function ensurePrivateFile(path: string): void {
+export function ensurePrivateFile(path: string, onCreate?: () => void): void {
   if (checkSidecars(path)) return;
   let fd: number;
   try {
@@ -74,7 +74,11 @@ export function ensurePrivateFile(path: string): void {
     }
     throw error;
   }
-  closeSync(fd);
+  try {
+    onCreate?.();
+  } finally {
+    closeSync(fd);
+  }
   privateFile(path);
 }
 export function open(path: string): DatabaseSync {
@@ -109,6 +113,7 @@ export type LockDbOptions = {
   limit?: Deadline;
   journalMode?: JournalMode;
   election?: boolean;
+  publish?: { onEffect: () => void; beforeOpen: () => () => void } | undefined;
 };
 export type LockDbHandle = {
   db: DatabaseSync;
@@ -116,28 +121,32 @@ export type LockDbHandle = {
   sqliteVersion: number;
   release: () => void;
 };
-/** Whether `db` holds the lock table; an empty database may still get one, and any other throws. */
-function hasLockGuard(db: DatabaseSync): boolean {
+/** Whether `db` is still empty, so that it may get the lock table; an unknown schema throws. */
+function lacksLockGuard(db: DatabaseSync): boolean {
   const version = db.prepare("PRAGMA user_version").get()?.user_version;
-  if (version === 0 && !db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get()) return false;
+  if (version === 0 && !db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get()) return true;
   if (version !== 1) throw new Error("Invalid permanent lock schema");
-  const rows = db.prepare("SELECT id FROM guard").all();
-  if (rows.length !== 1 || rows[0]?.id !== 1) throw new Error("Invalid permanent lock");
-  return true;
+  return false;
 }
-function initLockGuard(db: DatabaseSync): boolean {
-  if (hasLockGuard(db)) return false;
+function initLockGuard(db: DatabaseSync, onEffect?: () => void): boolean {
+  if (!lacksLockGuard(db)) return false;
+  onEffect?.();
   db.exec(
     "CREATE TABLE guard(id INTEGER PRIMARY KEY CHECK(id=1)); INSERT OR IGNORE INTO guard VALUES(1); PRAGMA user_version=1",
   );
-  return hasLockGuard(db);
+  return true;
+}
+
+function validateLockGuard(db: DatabaseSync): void {
+  const rows = db.prepare("SELECT id FROM guard").all();
+  if (rows.length !== 1 || rows[0]?.id !== 1) throw new Error("Invalid permanent lock");
 }
 /** Whether `acquireLockDb` accepts the database at `path`, read without a lock or a write. */
 export function readableLockDb(path: string): boolean {
   let db: DatabaseSync | undefined;
   try {
     db = new DatabaseSync(pathToFileURL(path).href + "?immutable=1", { readOnly: true });
-    hasLockGuard(db);
+    if (!lacksLockGuard(db)) validateLockGuard(db);
     return true;
   } catch {
     return false;
@@ -146,20 +155,37 @@ export function readableLockDb(path: string): boolean {
   }
 }
 export function acquireLockDb(path: string, options?: LockDbOptions): LockDbHandle {
-  ensurePrivateFile(path);
+  const publish = options?.publish;
+  ensurePrivateFile(path, publish?.onEffect);
   const limit = options?.limit;
   const singleAttempt = options?.election === true || limit === undefined;
   const openBusyTimeout = options?.election === true ? 1000 : 0;
   const journalMode = options?.journalMode ?? "delete";
-  const openConn = () => openProjectionWithMode(path, { journalMode, openBusyTimeout });
+  const sqlitePath = publish === undefined ? path : `${pathToFileURL(path).href}?mode=rw`;
+  let verifyName: (() => void) | undefined;
+  const openConn = () => {
+    verifyName = publish?.beforeOpen();
+    return openProjectionWithMode(sqlitePath, { journalMode, openBusyTimeout });
+  };
   const conn = singleAttempt ? openConn() : retry(limit, openConn);
   const db = conn.db;
   let initialized = false;
+  const statement = (sql: string): void => {
+    if (singleAttempt) db.exec(sql);
+    else retry(limit, () => db.exec(sql));
+  };
   try {
-    const begin = () => db.exec("BEGIN IMMEDIATE");
-    if (singleAttempt) begin();
-    else retry(limit, begin);
-    initialized = initLockGuard(db);
+    if (publish !== undefined) db.exec("PRAGMA synchronous=FULL");
+    statement("BEGIN IMMEDIATE");
+    verifyName?.();
+    initialized = initLockGuard(db, publish?.onEffect);
+    if (initialized && publish !== undefined) {
+      statement("COMMIT");
+      initialized = false;
+      statement("BEGIN IMMEDIATE");
+      verifyName?.();
+    }
+    validateLockGuard(db);
   } catch (error) {
     db.close();
     throw error;

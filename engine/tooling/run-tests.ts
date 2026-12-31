@@ -18,7 +18,7 @@ import {
 } from "./run-test-files.ts";
 import { withScratchDir } from "./scratch-dir.ts";
 import { recoverTestFiles, startTestRecovery, type FileResult } from "./test-recovery.ts";
-import { loadProcessWeights } from "./test-timing/process-weights.ts";
+import { loadProcessWeights, readObservedProcessWeights } from "./test-timing/process-weights.ts";
 
 const ENGINE_TEST_SCRATCH_BYTES = 256 * 2 ** 20;
 
@@ -103,16 +103,27 @@ export const processWeights: Map<string, number> = new Proxy(new Map<string, num
   },
 });
 
+let observedProcessWeights: ReadonlyMap<string, number> | undefined;
+function observedWeight(file: string): number | undefined {
+  observedProcessWeights ??= readObservedProcessWeights();
+  return observedProcessWeights.get(file);
+}
+
 function processWeight(path: string): number {
-  return processWeights.get(normalizeEnginePath(path)) ?? DEFAULT_PROCESS_WEIGHT;
+  const file = normalizeEnginePath(path);
+  return observedWeight(file) ?? processWeights.get(file) ?? DEFAULT_PROCESS_WEIGHT;
 }
 
 export function fileTimeoutMs(path: string): number {
-  return Math.max(180_000, Math.ceil(3_000 * processWeight(path)));
+  const file = normalizeEnginePath(path);
+  const weight = Math.max(observedWeight(file) ?? 0, processWeights.get(file) ?? 0);
+  return Math.max(180_000, Math.ceil(3_000 * weight));
 }
 
 export function warnMissingProcessWeights(paths: readonly string[]): void {
-  const missing = paths.filter((path) => !processWeights.has(path)).length;
+  const missing = paths.filter(
+    (path) => observedWeight(path) === undefined && !processWeights.has(path),
+  ).length;
   if (missing >= 30) {
     console.warn(
       `warning: ${missing} process files lack weights in tooling/test-timing/process-weights.json`,

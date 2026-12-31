@@ -1,5 +1,5 @@
 {
   "src/daemon-veto.process.test.ts": 4,
-  "src/rpc-batch-parity.process.test.ts": 88,
+  "src/rpc-batch-parity.process.test.ts": 250,
   "src/rpc-np0c3-s2.process.test.ts": 32
 }

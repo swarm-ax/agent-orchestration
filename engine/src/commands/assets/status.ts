@@ -25,8 +25,6 @@ import {
   type AssetsTransactionOptions,
 } from "./transaction.ts";
 
-export { formatStatusNow } from "./status-now.ts";
-
 export type StatusCommandOptions = {
   readonly env?: Readonly<Record<string, string | undefined>>;
   readonly home?: string;

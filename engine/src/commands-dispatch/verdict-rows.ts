@@ -3,9 +3,9 @@ import { unverified } from "../commands/ledger/attempt.ts";
 import type { Row } from "../commands/review/projection.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { rowToPyObject } from "./dispatch-ledger.ts";
+import type { DispatchSettings } from "./settings-hold.ts";
 import type { Slot, Stop } from "./verdict-range.ts";
 import type { DispatchRole } from "./verdict-role.ts";
-import type { verified } from "./verdict-settings.ts";
 import type { BoundGuard } from "./verdict-state.ts";
 import type { Subject } from "./verdict-subject.ts";
 
@@ -14,7 +14,7 @@ export type Plan = {
   now: string;
   subject: Pick<Subject, "repo" | "ref" | "identity">;
   receipt: PyObject | null;
-  settings: ReturnType<typeof verified>;
+  settings: DispatchSettings;
   run: string;
   worker?: string | undefined;
   adopted?: string | undefined;
@@ -66,7 +66,7 @@ export function boundRow(plan: Plan): Row {
   const { receipt, subject, now, settings, run, worker, shadow } = plan;
   if (receipt === null) throw new Error("no receipt to bind");
   const { provider, model, effort, executed, requested, missing } = settings;
-  const isOk = missing.length === 0;
+  const isOk = settings.off !== true && missing.length === 0;
   const writtenProvider = isOk ? provider : requested.provider;
   const writtenModel = isOk ? model : requested.model;
   const writtenEffort = isOk ? effort : requested.effort;
@@ -110,14 +110,15 @@ export function boundRow(plan: Plan): Row {
 export function checkRow(plan: Plan): Row {
   const { subject, settings, now, run, harness, shadow } = plan;
   const { provider, model, effort, executed, missing } = settings;
-  const isOk = missing.length === 0;
+  const { hold } = settings;
+  const isOk = hold === undefined && missing.length === 0;
   return {
     event: "dispatch-check",
     ts: now,
     repo: subject.repo,
     ref: cleanRef(subject.ref),
-    result: isOk ? "ok" : "unverified",
-    mismatches: [],
+    result: hold === undefined ? (isOk ? "ok" : "unverified") : "mismatch",
+    mismatches: hold?.mismatches ?? [],
     missing: [...missing],
     ...(isOk && run !== ""
       ? {

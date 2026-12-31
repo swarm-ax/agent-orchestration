@@ -1,5 +1,6 @@
 import type { Policy } from "../../core/entry.ts";
-import { bundledFamilies, models } from "./models-field.ts";
+import type { Catalog } from "../../reviewer-selection/entry.ts";
+import { catalogFamilies, models } from "./models-field.ts";
 import { linkErrors } from "./policy-check.ts";
 import { policyFailures } from "./policy-failures.ts";
 import { MAPS, PLAIN, splitItems, type Field } from "./policy-fields.ts";
@@ -9,6 +10,7 @@ import { dropUnknown, skillVersionField, type UnknownKeys } from "./policy-versi
 
 export { automaticRiskGlobs, globDiagnostics, globLines, policyRisk } from "./policy-risk.ts";
 export { policyFlags, pyInteger, type Flags } from "./policy-argv.ts";
+export { policyRepo } from "./policy-repo.ts";
 export { activationNotice } from "./policy-check.ts";
 export { settledText } from "./policy-options.ts";
 export { compatibilityWarnings } from "./policy-version.ts";
@@ -37,7 +39,7 @@ export function contextPolicyFields(
 export function typedPolicy(
   dir: string,
   policy: Policy,
-  assetsPath: string,
+  catalog: Catalog,
   checkLinks: boolean,
 ): { fields: Map<string, Field>; automatic: boolean; globs: GlobReport; unknown: UnknownKeys } {
   const unknown: UnknownKeys = [];
@@ -54,7 +56,7 @@ export function typedPolicy(
       policy.warnings.push(...risk.warnings);
       field = risk;
     } else if (key === "Models")
-      field = models(splitItems(value), { families: bundledFamilies(assetsPath), checkNote });
+      field = models(splitItems(value), { families: catalogFamilies(catalog), checkNote });
     else if (key === "Known failures") field = policyFailures(value);
     else if (key === "Skill-version") field = skillVersionField(policy);
     else if (PLAIN.includes(key) || (key === "Retro land" && !lanes))

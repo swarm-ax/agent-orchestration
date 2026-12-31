@@ -3,6 +3,7 @@ import { pythonOutputIsUtf8 } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { Deferral as CommandDeferral } from "../shared/result.ts";
 
+export { orchCommand } from "../shared/orch-command.ts";
 export { deferralReason } from "../shared/result.ts";
 
 export { modelledText, utf8 } from "../../host/text.ts";

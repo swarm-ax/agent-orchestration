@@ -1,6 +1,7 @@
-import { closeSync } from "node:fs";
+import { closeSync, lstatSync } from "node:fs";
 
 import {
+  archivesOf,
   linesOf,
   openSegment,
   streamLedgerLines,
@@ -132,7 +133,10 @@ export function loadSelectLedger(
   env: RoutingEnv["env"],
   journal: ReadJournal,
   afterRead?: () => void,
+  queryOnly = false,
 ): LoadedLedger {
+  if (queryOnly && env.AO_LEDGER_CACHE !== "0" && lstatSync(ledger, { throwIfNoEntry: false }))
+    deferNow("selection cache update");
   const direct = env["PYTHONINTMAXSTRDIGITS"] !== undefined;
   let pendingDefer: string | undefined;
   const defer = (reason: string) => {
@@ -140,6 +144,8 @@ export function loadSelectLedger(
     journal.deferWrites();
   };
   const loaded = journal.scanLedger(ledger, (scan) => {
+    if (queryOnly && env.AO_LEDGER_CACHE !== "0" && scan.archives.length)
+      deferNow("selection cache update");
     const result = readRows(
       scan.archives,
       streamLedgerLines(scan.readActiveChunks(), failDefer, () =>
@@ -164,4 +170,14 @@ export function saveArchiveCache(
   } catch {
     // Cache write failures must never change output or exit code.
   }
+}
+
+export function requireQueryOnly(journal: ReadJournal, file: string, env: RoutingEnv): void {
+  if (
+    env.env.AO_LEDGER_CACHE !== "0" &&
+    (lstatSync(file, { throwIfNoEntry: false }) !== undefined || archivesOf(file).length > 0)
+  )
+    deferNow("selection cache update");
+  if (journal.readFile(file + ".gates.json").kind !== "absent")
+    deferNow("query requires a gate update");
 }

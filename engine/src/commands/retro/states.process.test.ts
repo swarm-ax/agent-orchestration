@@ -68,7 +68,7 @@ const cases: Case[] = [
     retro("--repo", "r", "--upstream", "u", "--claim", "c", "--rows", "1", "--diff-base", "m"),
   ),
   c("target without upstream still refuses", retro("--repo", "r", "--target-repo", "o/r")),
-  // no ledger: the oracle creates the retro lock, then refuses
+  // Flags can refuse without a lock. A modeled ledger decision can initialize it.
   c("empty sandbox", via()),
   c(
     "empty sandbox with the clock",
@@ -245,7 +245,7 @@ const cases: Case[] = [
       ...later,
     }),
   ),
-  c("carriage returns", timed(), tracked(BOUND.replaceAll("\n", "\r\n"), { ...live, ...later })),
+  c("carriage returns", timed(), tracked(BOUND.replaceAll("\n", "\r\n"), live)),
   c(
     "invalid UTF-8",
     timed(),
@@ -256,27 +256,40 @@ const cases: Case[] = [
     }),
   ),
   c("a ledger of 1 MiB", timed(), tracked(BOUND + " ".repeat((1 << 20) - BOUND.length), live)),
-  c("a ledger over 1 MiB", timed(), tracked(BOUND + " ".repeat(1 << 20), { ...live, ...later })),
+  c("a ledger over 1 MiB", timed(), tracked(BOUND + " ".repeat(1 << 20), live)),
   // anything else the oracle reads defers and leaves the sandbox alone
   c("assets present", via(), { home: { "assets.yaml": "providers: []\n" } }),
   c("assets link", via(), { ...later, links: { home: { "assets.yaml": "missing.yaml" } } }),
   c("assets under a file", via(), { ...later, files: { f: "" }, assetsEnv: "work/f/assets.yaml" }),
   c("assets directory is a file", via(), { ...later, files: { "../home/.config": "x" } }),
   c("ledger link", via(), {
+    retroLock: true,
+    deferReason: "not a regular file",
     ...later,
     home: { "real.jsonl": BOUND },
     links: { home: { "ledger.jsonl": "real.jsonl" } },
   }),
   c("ledger broken link", via(), {
+    retroLock: true,
+    deferReason: "not a regular file",
     ...later,
     links: { home: { "ledger.jsonl": "missing.jsonl" } },
   }),
   c("ledger link to a device", via(), {
+    retroLock: true,
+    deferReason: "not a regular file",
     ...later,
     links: { home: { "ledger.jsonl": "/dev/zero" } },
   }),
-  c("ledger directory", via(), { ...later, home: { "ledger.jsonl/x": "" } }),
+  c("ledger directory", via(), {
+    retroLock: true,
+    deferReason: "not a regular file",
+    ...later,
+    home: { "ledger.jsonl/x": "" },
+  }),
   c("ledger FIFO", via(), {
+    retroLock: true,
+    deferReason: "not a regular file",
     ...later,
     emptyAssetsDir: true,
     prepare: (box) => void spawnSync("mkfifo", [join(box.adir, "ledger.jsonl")]),
@@ -294,7 +307,6 @@ const cases: Case[] = [
     home: { "ledger.jsonl.usage.jsonl": "" },
   }),
   c("ledger archive", via(), {
-    ...later,
     ledger: BOUND,
     home: { "ledger.jsonl.archive-0000000000000001": "" },
   }),
@@ -303,18 +315,24 @@ const cases: Case[] = [
     ledger: BOUND,
     home: { "ledger.jsonl.rollup-0000000000000001": "" },
   }),
-  c("other ledger names", via(), { ...later, home: { "ledger.txt": "" } }),
+  c("other ledger names", via(), { home: { "ledger.txt": "" } }),
   c("plans present", via(), { ...later, home: { "plans/p.md": "x" } }),
   c("WAL symlink with plain assets", via(), {
+    retroLock: true,
+    deferReason: "Python names an unsafe lock sidecar",
     ...later,
     home: { "assets.yaml": "providers: []\n" },
     links: { home: { "ledger.jsonl.retro.lock.sqlite-wal": "assets.yaml" } },
   }),
   c("SHM directory with plain assets", via(), {
+    retroLock: true,
+    deferReason: "Python names an unsafe lock sidecar",
     ...later,
     home: { "assets.yaml": "providers: []\n", "ledger.jsonl.retro.lock.sqlite-shm/x": "kept" },
   }),
   c("public journal with plain assets", via(), {
+    retroLock: true,
+    deferReason: "Python names an unsafe lock sidecar",
     ...later,
     umask: 0o022,
     home: { "assets.yaml": "providers: []\n", "ledger.jsonl.retro.lock.sqlite-journal": "kept" },

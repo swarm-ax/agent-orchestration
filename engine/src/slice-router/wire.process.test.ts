@@ -74,14 +74,14 @@ function run(
 const viaCli = (args: string[], dir: { home: string; cwd: string }, env = {}, input = "") =>
   run(process.execPath, [cli, ...args], dir, { PATH: "", ...env }, input);
 
-function expectHandled(args: string[], env: Record<string, string>, assets?: string) {
+function expectHandled(args: string[], env: Record<string, string>, assets?: string, entry = cli) {
   const dir = sandbox(assets);
   try {
     const expected = run(orch.file, [...orch.lead, ...args], dir, {
       PATH: process.env.PATH ?? "",
       _AO_HANDED_OFF: "1",
     });
-    const actual = viaCli(args, dir, env);
+    const actual = run(process.execPath, [entry, ...args], dir, { PATH: "", ...env });
     assert.equal(actual.stderr.includes(bridgeFailure), false, actual.stderr);
     assert.deepEqual(
       [actual.status, actual.stdout, actual.stderr],
@@ -122,6 +122,43 @@ function expectRefused(args: string[], env: Record<string, string>) {
 }
 
 const engine = (name: string) => `preferences:\n  runtime:\n    engine: ${name}\n`;
+
+await test("root help and invalid prefixes stay with Python when available", () => {
+  for (const args of [
+    ["--help"],
+    ["-h"],
+    ["--harness", "custom", "--help"],
+    ["--harness"],
+    ["--harness", "--help"],
+    ["--harness=demo"],
+  ])
+    expectBridge(args, { AO_ENGINE: "ts" });
+});
+
+await test("only admitted prefixed forms run without the Python bridge", () => {
+  expectHandled(["--harness=demo", "classify", ...rubric], { AO_ENGINE: "ts" });
+  expectHandled(["--harness", "first", "--harness=demo", "surface"], { AO_ENGINE: "ts" });
+  const overlay =
+    "harnesses:\n  demo:\n    preferences:\n      severity_scale:\n" +
+    [0, 1, 2, 3, 4].map((n) => `        P${n}: Custom ${n}\n`).join("");
+  expectHandled(["--harness=first", "--harness", "demo", "severity"], { AO_ENGINE: "ts" }, overlay);
+  expectBridge(["--harness", "demo", "board", "--help"], { AO_ENGINE: "ts" });
+  expectBridge(["--harness", "demo", "log", "--event", "bogus"], { AO_ENGINE: "ts" });
+  const pick = ["--available", "x:y", "--implementer", "m", "--ref", "#7"];
+  expectBridge(["--har", "demo", "select", ...pick], { AO_ENGINE: "ts" });
+  expectBridge(["--harness=demo", "surface"], { AO_ENGINE: "python" });
+});
+
+await test("native entry handles root and prefixed commands with Python disabled", () => {
+  const native = new URL("../native.ts", import.meta.url).pathname;
+  for (const args of [
+    ["--help"],
+    ["--harness", "--bad"],
+    ["--harness=t3", "surface"],
+    ["--harness", "demo", "classify", ...rubric],
+  ])
+    expectHandled(args, { AO_ALLOW_PYTHON: "0" }, undefined, native);
+});
 
 await test("hybrid answers select while the default still uses Python", () => {
   const args = ["select", "--available", "claude:claude-opus-5-5", "--role", "reviewer"];

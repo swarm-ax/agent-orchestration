@@ -1,10 +1,6 @@
-import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
-
 import { pyRepr } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
-import { catalogModels, Defer, loadCatalog } from "../../reviewer-selection/entry.ts";
-import { skillFile } from "./io.ts";
+import { catalogModels, type Catalog } from "../../reviewer-selection/entry.ts";
 import type { Field } from "./policy-fields.ts";
 import { deferNow } from "./types.ts";
 
@@ -85,21 +81,13 @@ export function models(items: string[], validation?: Validation): Field {
   };
 }
 
-export function bundledFamilies(assetsPath: string): string[] {
-  const local = join(dirname(assetsPath), "catalog.local.yaml");
-  if (existsSync(local)) deferNow("Models catalog validation");
-  try {
-    const catalog = loadCatalog(skillFile("catalog.yaml"), assetsPath, () => undefined);
-    const families = catalogModels(catalog).flatMap((model) => {
-      const family = model.get("family");
-      if (family === undefined || family === "") return [];
-      if (typeof family !== "string" || !familyName.test(family))
-        return deferNow("Models catalog validation");
-      return [family.toLowerCase()];
-    });
-    return [...new Set(families)].sort();
-  } catch (error) {
-    if (error instanceof Defer) deferNow("Models catalog validation");
-    throw error;
-  }
+export function catalogFamilies(catalog: Catalog): string[] {
+  const families = catalogModels(catalog).flatMap((model) => {
+    const family = model.get("family");
+    if (family === undefined || family === "") return [];
+    if (typeof family !== "string" || !familyName.test(family))
+      return deferNow("Models catalog validation");
+    return [family.toLowerCase()];
+  });
+  return [...new Set(families)].sort();
 }

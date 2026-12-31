@@ -146,16 +146,16 @@ const earlyDefers: EarlyCase[] = [
     home: { "ledger.jsonl": "", "ledger.jsonl.order": "" },
   },
   {
-    name: "date-only --now reads past prepareReceiptInput to Skill-version policy",
+    name: "date-only --now reads past prepareReceiptInput to the pause record",
     args: ["--ref", "x", "--selection", "sel-1", "--now", "2026-03-02"],
-    reason: "repository policy needs Python",
+    reason: "invalid pause record",
     home: {
       "assets.yaml": "harnesses:\n  t3: {}\n",
       "plans/p.md": "## Current state\n<!-- orch:paused {] -->\n",
       "ledger.jsonl": "",
       "ledger.jsonl.order": "",
     },
-    work: { "AGENTS.md": "## Orchestration\n\n- Skill-version: 999.0.0\n" },
+    work: { "AGENTS.md": "## Orchestration\n\n- Skill-version: >=0.0.1\n" },
   },
   {
     name: "malformed --now defers before reading policy, assets, plans, or ledger",
@@ -167,17 +167,17 @@ const earlyDefers: EarlyCase[] = [
       "ledger.jsonl": "",
       "ledger.jsonl.order": "",
     },
-    work: { "AGENTS.md": "## Orchestration\n\n- Skill-version: 999.0.0\n" },
+    work: { "AGENTS.md": "## Orchestration\n\n- Skill-version: >=0.0.1\n" },
   },
   {
-    name: "lexical parent --ledger reads past prepareReceiptInput to Skill-version policy",
+    name: "lexical parent --ledger reads past prepareReceiptInput to the ledger layout",
     args: ["--ref", "x", "--selection", "sel-1", "--ledger", "a/../l.jsonl", "--now", NOW],
-    reason: "repository policy needs Python",
+    reason: "ledger layout",
     home: {
-      "assets.yaml": "harnesses:\n  t3: {}\n",
+      "assets.yaml": "preferences:\n  ledger:\n    layout: ordered\n",
       "plans/p.md": "## Current state\n<!-- orch:paused {] -->\n",
     },
-    work: { "AGENTS.md": "## Orchestration\n\n- Skill-version: 999.0.0\n" },
+    work: { "AGENTS.md": "## Orchestration\n\n- Skill-version: >=0.0.1\n" },
   },
   {
     name: "trailing-slash --ledger path defers before reading policy, assets, plans, or ledger",
@@ -187,7 +187,7 @@ const earlyDefers: EarlyCase[] = [
       "assets.yaml": "harnesses:\n  t3: {}\n",
       "plans/p.md": "## Current state\n<!-- orch:paused {] -->\n",
     },
-    work: { "AGENTS.md": "## Orchestration\n\n- Skill-version: 999.0.0\n" },
+    work: { "AGENTS.md": "## Orchestration\n\n- Skill-version: >=0.0.1\n" },
   },
   {
     name: "orchestrator receipt defers on a path-shaped ref",
@@ -339,11 +339,14 @@ const earlyDefers: EarlyCase[] = [
     },
   },
   {
-    name: "dispatch.verify off defers before reading a split ledger",
+    name: "dispatch.verify off with avoided models defers before reading a split ledger",
     args: ["--ref", ref, "--selection", "sel-1", "--now", NOW],
-    reason: "dispatch verification is not check",
+    reason: "dispatch verification is off with avoided models",
     home: {
-      "assets.yaml": assets.replace("never", "never\n  dispatch:\n    verify: off"),
+      "assets.yaml": assets.replace(
+        "never",
+        "never\n  dispatch:\n    verify: off\n  models:\n    avoid: [x]",
+      ),
       "ledger.jsonl": "",
       "ledger.jsonl.order": "",
     },

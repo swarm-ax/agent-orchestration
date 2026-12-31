@@ -2,119 +2,25 @@
 // `orch.py`: the same answer and the same rows in every segment; a deferral writes nothing.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import fs, {
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import fs, { readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
-import { pythonRegex } from "../../parity/regex.ts";
-import { holdLockDb } from "../shared/lock-db.ts";
-import { runRetroUpstream, type RetroCommandResult } from "./entry.ts";
-
-const SKILL = join(import.meta.dirname, "../../../../skills/agent-orchestration");
-const ORACLE = join(SKILL, "scripts/orch.py");
-const VERSION = pythonRegex(String.raw`version: *"([0-9.]+)"`).exec(
-  readFileSync(join(SKILL, "SKILL.md"), "utf8"),
-)?.[1];
-const KEY = pythonRegex(String.raw`("idempotency_key": ?")[0-9a-f]{32}`, "g");
-const NOW = "2026-12-20T12:00:00-05:00";
-const LIVE = "2026-12-20T11:00:00-05:00";
-const RELEASE = ["--repo", "demo", "--dispatch", "12", "--claim", "c-1", "--release"];
-const ARCHIVE = "ledger.jsonl.archive-0000000000000001";
-const LOCK = "ledger.jsonl.retro.lock.sqlite";
-
-const lines = (...rows: object[]): string => rows.map((row) => JSON.stringify(row) + "\n").join("");
-const HELD = lines({
-  ts: LIVE,
-  event: "dispatch",
-  repo: "demo",
-  ref: "12",
-  claim: "c-1",
-  reservation_state: "reserved",
-  expires_at: "2026-12-20T13:00:00-05:00",
-});
-type Segments = Record<string, string | Buffer>;
-type Box = {
-  root: string;
-  cfg: string;
-  work: string;
-  assetsPath: string;
-  env: Record<string, string>;
-};
-
-/**
- * One sandbox with assets, so both engines take the configured-host route. `locked`: with the retro
- * lock that the dispatch of any reservation leaves behind.
- */
-function sandbox(segments: Segments, locked = true): Box {
-  const root = mkdtempSync(join(tmpdir(), "retro-stream-"));
-  const cfg = join(root, "cfg");
-  const work = join(root, "work");
-  const state = join(root, "state/agent-orchestration");
-  for (const dir of [cfg, work, state]) mkdirSync(dir, { recursive: true });
-  writeFileSync(join(state, "host-id"), "0123456789abcdef0123456789abcdef\n", { mode: 0o600 });
-  const assetsPath = join(cfg, "assets.yaml");
-  writeFileSync(assetsPath, "providers: []\n");
-  for (const [name, content] of Object.entries(segments)) writeFileSync(join(cfg, name), content);
-  if (locked) holdLockDb(join(cfg, LOCK)).release();
-  const env: Record<string, string> = {
-    PATH: process.env.PATH ?? "/usr/bin:/bin",
-    HOME: root,
-    XDG_STATE_HOME: join(root, "state"),
-    XDG_CACHE_HOME: join(root, "cache"),
-    XDG_CONFIG_HOME: join(root, ".config"),
-    AGENT_ORCHESTRATION_ASSETS: assetsPath,
-    LANG: "C.UTF-8",
-    PYTHONDONTWRITEBYTECODE: "1",
-    _AO_HANDED_OFF: "1",
-    ...(process.env.TZ === undefined ? {} : { TZ: process.env.TZ }),
-  };
-  return { root, cfg, work, assetsPath, env };
-}
-
-/** Every ledger segment, with the writer's random key masked. */
-const segmentsOf = (cfg: string): string[] =>
-  readdirSync(cfg)
-    .filter((name) => name === "ledger.jsonl" || name.startsWith("ledger.jsonl.archive-"))
-    .sort()
-    .map((name) => readFileSync(join(cfg, name), "latin1").replaceAll(KEY, "$1<key>"));
-
-/** Every file beside the ledger with its bytes. */
-const tree = (cfg: string): [string, string][] =>
-  readdirSync(cfg)
-    .sort()
-    .map((name) => [name, readFileSync(join(cfg, name), "latin1")]);
-
-const port = (box: Box, argv: string[]): RetroCommandResult =>
-  runRetroUpstream("retro-check", [...argv, "--now", NOW], {
-    cwd: box.work,
-    assetsPath: box.assetsPath,
-    env: box.env,
-    skillVersion: VERSION,
-  });
-
-/** `orch.py retro-check` over `box`, at the same clock. */
-function python(
-  box: Box,
-  argv: string[],
-): { exitCode: number | null; stdout: string; stderr: string } {
-  const run = spawnSync("python3", [ORACLE, "retro-check", ...argv, "--now", NOW], {
-    cwd: box.work,
-    env: box.env,
-    encoding: "utf8",
-    timeout: 60_000,
-  });
-  return { exitCode: run.status, stdout: run.stdout, stderr: run.stderr };
-}
+import {
+  ARCHIVE,
+  HELD,
+  LIVE,
+  RELEASE,
+  lines,
+  port,
+  python,
+  sandbox,
+  segmentsOf,
+  tree,
+  type Box,
+  type Segments,
+} from "../../../tooling/process-fixtures/retro-release.fixture.ts";
 
 /** Rows of other events, `size` bytes of them or a little more. */
 const filler = (size: number): string => {
@@ -325,68 +231,6 @@ for (const field of FIELDS)
       }
     }
   });
-
-// Without a retro lock every outcome is Python's: none is read, and no file is created.
-const unlocked: [string, Segments][] = [
-  ["no ledger", {}],
-  ["no matching reservation", { [ARCHIVE]: filler(1) }],
-  ["a live reservation", { [ARCHIVE]: HELD, "ledger.jsonl": "" }],
-  ["an already released one", { "ledger.jsonl": HELD.replace('"reserved"', '"released"') }],
-  ["an expired one", { "ledger.jsonl": HELD.replace("T13:00", "T11:30") }],
-  // Another writer has made the file and not yet its schema.
-  ["a lock still being created", { "ledger.jsonl": HELD, [LOCK]: "" }],
-];
-for (const [name, segments] of unlocked)
-  void test(`defers without a write or a lock: ${name}`, () => {
-    const box = sandbox(segments, false);
-    try {
-      const before = tree(box.cfg);
-      const result = port(box, RELEASE);
-      assert.equal(result.status === "defer" ? result.reason : result.stdout, "no retro lock yet");
-      assert.deepEqual(tree(box.cfg), before);
-    } finally {
-      rmSync(box.root, { recursive: true, force: true });
-    }
-  });
-
-// The real order: the release finds no lock, and `orch.py` creates it and reserves before the release
-// would take it.
-void test("defers: a dispatch creates the retro lock while the release runs", (t) => {
-  const box = sandbox({ "ledger.jsonl": "" }, false);
-  const lock = join(box.cfg, LOCK);
-  const lstat = fs.lstatSync;
-  let after: [string, string][] | undefined;
-  t.mock.method(fs, "lstatSync", (...args: Parameters<typeof lstat>) => {
-    try {
-      return lstat(...args);
-    } finally {
-      if (after === undefined && args[0] === lock) {
-        const argv = ["--repo", "demo", "--dispatch", "12", "--claim", "c-1", "--now", LIVE];
-        const run = spawnSync("python3", [ORACLE, "retro-check", ...argv], {
-          cwd: box.work,
-          env: box.env,
-          encoding: "utf8",
-          timeout: 60_000,
-        });
-        assert.equal(run.status, 0, run.stdout + run.stderr);
-        after = tree(box.cfg);
-      }
-    }
-  });
-  syncBuiltinESMExports();
-  t.after(() => {
-    t.mock.restoreAll();
-    syncBuiltinESMExports();
-    rmSync(box.root, { recursive: true, force: true });
-  });
-  const result = port(box, RELEASE);
-  t.mock.restoreAll();
-  syncBuiltinESMExports();
-  assert.equal(result.status, "defer");
-  assert.deepEqual(tree(box.cfg), after);
-  // What the router runs next releases the reservation the dispatch made.
-  assert.equal(python(box, RELEASE).stdout, "ok: released dispatch reservation for 12\n");
-});
 
 // Another writer acting while the release reads.
 

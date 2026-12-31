@@ -1,4 +1,4 @@
-import { parseArgs, promisify } from "node:util";
+import { parseArgs } from "node:util";
 
 import { admit, withAncestors } from "./admission.ts";
 import { git, isSha, redact } from "./git-ops.ts";
@@ -13,15 +13,16 @@ import {
 import { reviewGate, type GateOptions } from "./review-gate.ts";
 import { readWal, type ActiveWal, type ProbeSlot, type QueueWal } from "./state.ts";
 import { DEFAULT_CONFIG, type PullSnapshot } from "./types.ts";
-import { waitForQueue, type WaitDeps } from "./wait.ts";
+import { changeAroundWake, watchedWait, type WatchedWaitDeps } from "./watch-hooks.ts";
 
-export type CliDeps = Omit<WaitDeps, "github"> & {
+export type CliDeps = Omit<WatchedWaitDeps, "github"> & {
   github: Pick<
     GitHub,
     | "pullRest"
     | "pullStatusRest"
     | "failureCommentsRest"
     | "openPullsRest"
+    | "overlapPulls"
     | "unresolvedThreadCount"
     | "queuedAtRest"
     | "postStatus"
@@ -34,13 +35,13 @@ export type CliDeps = Omit<WaitDeps, "github"> & {
     | "runJobsRest"
     | "mergedPullsSinceRest"
   >;
-  repo: string;
+  overlapDir?: string;
   runCheck?: Parameters<typeof reviewGate>[3];
   readState?: (() => QueueWal | null) | undefined;
   requiredPrChecks?: readonly string[] | undefined;
 };
 const USAGE =
-  "usage: enqueue <pr> --head <sha> [--risk low|medium|high] [--ref <ref>] [--plan-ref <slug>] [--repo-name <name>] [--repo-dir <dir>] [--mechanical-release] [--urgent] | withdraw <pr> | status [--json] | metrics [--hours <n>] [--json] | wait <pr>... [--head <sha>] [--interval <sec>] [--timeout <sec>] [--json]\n" +
+  "usage: enqueue <pr> --head <sha> [--risk low|medium|high] [--ref <ref>] [--plan-ref <slug>] [--repo-name <name>] [--repo-dir <dir>] [--mechanical-release] [--urgent] | overlap <pr> --head <sha> | withdraw <pr> | status [--json] | metrics [--hours <n>] [--json] | wait <pr>... [--head <sha>] [--interval <sec>] [--timeout <sec>] [--json]\n" +
   "wait exit codes: merged=0 ejected=1 error=2 head-changed=3 withdrawn=4 closed=5 timeout=8";
 type RestPull = Pick<PullSnapshot, "number" | "headSha" | "labels">;
 const WORKFLOW = "land-queue.yml";
@@ -137,11 +138,12 @@ async function enqueue(
   await github.addLabel(n, label);
   out(`enqueued: #${n} head=${head} label=${label}`);
   if (checks.status === "pending") out(formatPrChecksPendingNote(n, checks.pending));
-  const code = await wake(deps);
+  const code = await changeAroundWake(deps, n, { kind: "enqueue", head }, () => wake(deps));
   if (code === 0)
     out(
       `next: run in background: node engine/tooling/land-queue/cli.ts wait ${n} --head ${head} (stop watching #${n} in other PR-watch tools)`,
     );
+  await (await import("./overlap.ts")).warnOverlap(n, head, deps, () => wal);
   return code;
 }
 async function status({ github, readState, out }: CliDeps, json: boolean) {
@@ -230,7 +232,8 @@ async function metrics(argv: readonly string[], { github, now = Date.now, out }:
   return 0;
 }
 export async function runCli(argv: readonly string[], deps: CliDeps): Promise<number> {
-  if (argv[0] === "wait") return waitForQueue(argv.slice(1), deps, USAGE);
+  if (argv[0] === "overlap") return (await import("./overlap.ts")).runOverlap(argv.slice(1), deps);
+  if (argv[0] === "wait") return watchedWait(argv.slice(1), deps, USAGE);
   if (argv[0] === "metrics") return metrics(argv.slice(1), deps);
   const { values, positionals } = parseArgs({
     args: [...argv],
@@ -259,7 +262,9 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
     for (const label of queueLabels(await deps.github.pullRest(number)))
       await deps.github.removeLabel(number, label);
     deps.out(`withdrawn: #${number}`);
-    return wake(deps, () => othersIdle(deps, number));
+    return changeAroundWake(deps, number, { kind: "withdraw" }, () =>
+      wake(deps, () => othersIdle(deps, number)),
+    );
   }
   throw new Error(USAGE);
 }
@@ -271,11 +276,10 @@ if (import.meta.main) {
     if (repo === "") throw new Error("set GITHUB_REPOSITORY or run inside a GitHub clone");
     process.exitCode = await runCli(process.argv.slice(2), {
       github: createGitHub({ repo, token }),
+      env: process.env,
       repo,
       readState: url === "origin" ? undefined : () => readWal(process.cwd(), "origin").wal,
       out: (line) => console.log(line),
-      sleep: promisify(setTimeout),
-      now: Date.now,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
