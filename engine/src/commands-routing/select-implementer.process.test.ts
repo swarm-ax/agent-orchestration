@@ -184,6 +184,11 @@ await compare(
     },
     {
       ...local,
+      name: "stable ID with its own answer and no Ref",
+      home: { [file]: recorded },
+    },
+    {
+      ...local,
       name: "a decision in another plan with the same ID",
       home: { [file]: garden, "plans/q.md": recorded },
     },
@@ -221,13 +226,6 @@ await compare(
     },
   ],
   [
-    {
-      ...local,
-      name: "stable ID with its own answer and no Ref",
-      home: { [file]: recorded },
-      reason: "an owner decision may be open for this ref",
-      python: "owner answer: blue",
-    },
     {
       ...local,
       name: "external plan with a thread pause",

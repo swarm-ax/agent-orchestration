@@ -1,3 +1,9 @@
+// Ref lookup: one open question can reuse its own or a closed peer's latest
+// answer before any ledger read, lock or write. Ambiguous targets continue.
+// Explicit plan: use only the selected ID, even with no Ref. Never borrow by ID alone.
+// Older decisions prefix the normal result once. Rejected, invalid and conflicting
+// records continue silently. Neither route may leak a note on a downstream defer.
+// Uncertain table boundaries, unsupported ranges and plan changes still defer cleanly.
 // Inputs for the whole-command differential in reviewer-select.process.test.ts.
 import type { Case } from "./reviewer-other-cases.test.ts";
 
@@ -256,19 +262,22 @@ const matches: Case[] = [
   },
 ];
 
-type Deferred = Case & { reason: string };
-export const ownerDefers: Deferred[] = [
-  ...matches.map((spec): Deferred => ({
-    ...spec,
-    reason: "an owner decision may be open for this ref",
-  })),
+ownerAnswers.push(
+  ...matches,
+  { name: "a leading dash and quote", args, plan: record.replace('"yes"', `"-don't"`), expected: hold },
+  { name: "a long answer", args, plan: record.replace('"yes"', '"' + "x".repeat(360) + '"'), expected: hold },
+  { name: "a local day across UTC midnight", args, plan: record.replace(at, "2025-12-31T23:00:00-03:00").replace("Ship?", "Later?"), expected: note },
+  { name: "a malformed peer beside a valid answer", args, plan: record, home: other(old.replace(history,"{")), expected: hold },
+  { name: "a legacy ID with history", args, plan: record.replace("| ID |", "| Item |"), expected: hold },
   {
     name: "the exact canonical pull label despite unrelated prose",
     args: [...args.slice(0, -1), "github.com/acme/orchard#7"],
     plan: "\u{33479}\n" + head + row("github.com/acme/orchard#7"),
     expected: hold,
-    reason: "an owner decision may be open for this ref",
   },
+);
+type Deferred = Case & { reason: string };
+export const ownerDefers: Deferred[] = [
   {
     name: "an uncertain column boundary in a matching table",
     args,
@@ -310,13 +319,6 @@ export const ownerDefers: Deferred[] = [
     plan: head.replace("Repo: acme/orchard", "Repo: ı/orchard") + row("#7"),
     expected: silent,
     reason: "a plan that names this ref needs Python",
-  },
-  {
-    name: "a legacy ID with history",
-    args,
-    plan: record.replace("| ID |", "| Item |"),
-    expected: hold,
-    reason: "an owner decision may be open for this ref",
   },
   {
     name: "a custom range limit",
