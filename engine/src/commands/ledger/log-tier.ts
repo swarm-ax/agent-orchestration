@@ -34,7 +34,8 @@ export function tierOf(
   if (pricing === undefined)
     return { service_tier: tier, quota_multiplier: tier === "ultrafast" ? null : 1 };
 
-  const provider =
-    effective?.split(":")[0] || text(flags, "--provider") || carried(row, "provider");
+  const reported = effective?.split(":")[0] ?? "";
+  const given = text(flags, "--provider");
+  const provider = reported !== "" ? reported : given !== "" ? given : carried(row, "provider");
   return { service_tier: tier, quota_multiplier: fastMultiplier(pricing, assets, provider) };
 }
