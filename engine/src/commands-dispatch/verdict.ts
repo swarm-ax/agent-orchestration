@@ -12,6 +12,7 @@ import {
   type DispatchResult,
   flagValue,
   handled,
+  localPlanEvent,
   transfersSet,
   type readArgs,
 } from "./result.ts";
@@ -130,12 +131,8 @@ function invalidation(
     [row.run_id, checked.run, checked.bound?.workerRun],
     rounds,
   );
-  // A local plan of any repository can hold this call (`requireNoLocalPlan`). Its rows never carry
-  // a pull request's identity.
-  return (appended) =>
-    ((appended.event === "implementation" || appended.event === "review-round") &&
-      (appended.ref_identity as { kind?: unknown } | undefined)?.kind !== "pr") ||
-    relevant(appended);
+  // A local plan of any repository can hold this call (`requireNoLocalPlan`).
+  return (appended) => localPlanEvent(appended) !== undefined || relevant(appended);
 }
 
 /** Python holds a recorded final review, then reports identity differences, then the context flags and what it cannot read of the observation. */

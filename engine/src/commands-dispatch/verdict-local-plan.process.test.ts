@@ -243,4 +243,55 @@ for (const [form, args, ledger] of [
     oracleOutput: hold,
   });
 
+// Python never reads a forge identity as local, so such rows are no plan and the engine answers.
+const forge = { version: 1, authority: "github.com", repo_path: "o/q", item_id: "99" };
+const proof = { fetch: "github.com/o/q" };
+const pullIdentity = { ...forge, kind: "pr", proof };
+const notLocal: [string, Fields][] = [
+  ["pull request", pullIdentity],
+  ["issue", { ...forge, kind: "issue", proof: { ...proof, route: "issues" } }],
+  ["unknown-kind", { ...forge, kind: "unknown", proof }],
+  ["unverified", { ...claimed, claim: "github.com/o/q", item_kind: "unknown", item_id: "99" }],
+];
+const other = (identity: Fields): Fields[] =>
+  plan({ ref: cleanRef("github.com/o/q#99"), run_id: "other-1", ref_identity: identity });
+for (const [kind, identity] of notLocal)
+  for (const role of ["implementer", "reviewer"])
+    for (const [form, args, first] of [
+      ["--expected", direct("flags", { "--role": role }), []],
+      ["a receipt", flags(), [receipt({ role })]],
+    ] as const)
+      cases.push({
+        name: `another item's ${kind} rows beside a ${role} with ${form}`,
+        args,
+        ledger: lines(...first, ...other(identity)),
+        prepare: (repo) => void pull(repo),
+        oracleExitCode: 0,
+      });
+// A plan needs both of its rows to be local.
+for (const [half, local, remote] of [
+  ["implementation", plan({}).slice(0, 1), other(pullIdentity).slice(1)],
+  ["review", plan({}).slice(1), other(pullIdentity).slice(0, 1)],
+] as const)
+  for (const [form, args, first] of [
+    ["--expected", direct("flags"), []],
+    ["a receipt", flags(), [receipt()]],
+  ] as const)
+    cases.push({
+      name: `a local ${half} beside a pull request's other row with ${form}`,
+      args,
+      ledger: lines(...first, ...local, ...remote),
+      prepare: (repo) => void pull(repo),
+      oracleExitCode: 0,
+    });
+
+// Python can label a row without a project as local, whatever its identity says.
+cases.push({
+  name: "rows without a project beside --expected",
+  args: direct("flags"),
+  ledger: lines(...other(pullIdentity).map((row) => ({ ...row, repo: undefined }))),
+  prepare: (repo) => void pull(repo),
+  defers: true,
+});
+
 await runCases(cases);
