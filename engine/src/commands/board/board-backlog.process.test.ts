@@ -16,8 +16,7 @@ import test from "node:test";
 import { openPlans } from "../../host/plans.ts";
 import { boardBacklog } from "./board-backlog.ts";
 import { runBoard } from "./entry.ts";
-import { check, NOW, PLANS, type Spec } from "./host-harness.process.test.ts";
-import { plan, row } from "./owner-harness.process.test.ts";
+import { check, NOW, plan, PLANS, row, type Spec } from "./host-harness.process.test.ts";
 
 const orch = new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url)
   .pathname;
