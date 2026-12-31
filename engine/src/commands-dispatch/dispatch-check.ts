@@ -27,7 +27,6 @@ import {
   handled,
   type readArgs,
 } from "./result.ts";
-import { matchesRepoName, shorthandScope } from "./shorthand-scope.ts";
 import { claimRefusal } from "./verdict-claim.ts";
 import {
   finalCheckout,
@@ -35,6 +34,7 @@ import {
   rangeRetry,
   unprovenForeignPull,
 } from "./verdict-final.ts";
+import { namedRepository, shorthandScope } from "./verdict-repo-name.ts";
 import { directObserved, runVerdict, type LoadedAttempt } from "./verdict.ts";
 
 const named = ["--worker-run", "--harness", "--observed"];
@@ -58,12 +58,13 @@ function refusedRef(
   found: Parameters<typeof unprovenForeignPull>[1],
   checkout: DispatchEnv,
   repoDir: boolean,
+  byName: boolean,
 ): DispatchResult | undefined {
   // `--repo-dir` names the checkout whose remotes would prove the ref.
   const proving = repoDir ? { ...checkout, cwd: checkout.repoRoot } : checkout;
   const unproven = unprovenForeignPull(ref, found, proving);
   if (unproven !== undefined) return unproven;
-  const scoped = shorthandScope(ref, found, checkout, repoDir);
+  const scoped = shorthandScope(ref, found, checkout, repoDir, byName);
   if (scoped.status === "defer") deferNow(scoped.reason);
   return scoped.status === "refuse" ? handled(1, [action(scoped.message)]) : undefined;
 }
@@ -134,15 +135,18 @@ function selectionRefusal(
       (found.row.exact_shorthand !== true || attemptArgs.flags.has("--final-review"))
     )
       deferNow("orchestrator receipt");
-    if (repoName !== undefined) {
-      if (found.row.exact_shorthand === true) deferNow("a shorthand receipt");
-      if (!matchesRepoName(repoName, found.row.repo, assets))
-        deferNow("the receipt is for another repository");
-    }
+    const held = namedRepository(ref, repoName, attemptArgs.flags, found, checkout);
+    if (held !== undefined) return held;
     if (!attemptArgs.flags.has("--final-review")) {
       const refusal =
         claimRefusal(ref, found, attemptArgs.flags) ??
-        refusedRef(ref, found, checkout, attemptArgs.flags.has("--repo-dir"));
+        refusedRef(
+          ref,
+          found,
+          checkout,
+          attemptArgs.flags.has("--repo-dir"),
+          repoName !== undefined,
+        );
       if (refusal !== undefined) return refusal;
     }
     return { args: attemptArgs, accepted: found, file };
