@@ -40,7 +40,11 @@ function checkLayout(path: string, limit: number): string {
 
 // Keep admission independent of sampling. The live caller can skip this whole operation,
 // and can still validate a known batch before it commits the assets edit.
-export function preflightQuotaHistory(input: HistoryInput, known?: Rows): (samples: Rows) => void {
+export function preflightQuotaHistory(
+  input: HistoryInput,
+  known?: Rows,
+  sink?: (rows: Rows) => void,
+): (samples: Rows) => void {
   const { ledger, cwd, iso, min } = input;
   if (
     !isAbsolute(cwd) ||
@@ -69,6 +73,7 @@ export function preflightQuotaHistory(input: HistoryInput, known?: Rows): (sampl
     if (samples.length === 0) return;
     if (checkLayout(path, limit) !== real) deferNow("quota history path changed");
     checkHost(env, real);
+    if (sink) return sink(samples);
     store.prepareLedgerDir(real);
     let failure: unknown;
     const ok = store.appendBestEffort(

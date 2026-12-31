@@ -290,3 +290,86 @@ for (const [label, body, files] of [
     assert.deepEqual(layout(ts), before);
   });
 }
+
+// P13a admission             Answer or effect               Defer unchanged             Must never happen
+// Follow-ups with mixed calls Admit report before readouts  Invalid applicable pause    Run either sampler on a bad report
+// Valid observation          Use one assets publication     Unsupported quota history   Run an external sampler
+// Valid snapshot and history  Sample, save the stamp, publish                           Publish before saving the stamp
+const LIVE = BASE.replace("    status: ok", "    probe: {kind: codex}\n    status: ok").replace(
+  "  - id: hidden\n",
+  "  - id: hidden\n    probe: {kind: antigravity}\n",
+);
+const OBSERVED_BY_PROBE = "followups:\n  - {ref: work, needs: any}\n";
+
+void test("a mixed probe admits the follow-up report before any readout", (t) => {
+  const assets = LIVE + "followups:\n" + DATED;
+  const ts = seed(t, assets, { "catalog.yaml": CATALOG, plans: "not a directory" });
+  const before = layout(ts);
+  const calls: string[] = [];
+  const sample = (kind: string) => () => {
+    calls.push(kind);
+    return { ok: false, error: "unverified (fixture)" } as const;
+  };
+  const got = runProbeCommand(
+    args(ts, ["--available", "local:fixture-model,hidden:fixture-model"]),
+    {
+      env: env(ts, "t3"),
+      samplers: { codex: sample("codex"), antigravity: sample("antigravity") },
+    },
+  );
+  assert.deepEqual(calls, []);
+  assert.equal(got.status, "defer", JSON.stringify(got));
+  assert.equal(readAssets(ts), assets);
+  assert.deepEqual(layout(ts), before);
+});
+
+void test("an admitted observation cannot bypass the retained quota history preflight", (t) => {
+  const assets = LIVE + OBSERVED_BY_PROBE;
+  const ts = seed(t, assets, { "catalog.yaml": CATALOG, "history.order": "split" });
+  const before = layout(ts);
+  let calls = 0;
+  const flags = ["--available", "hidden:fixture-model", "--ledger", join(ts, "history")];
+  const got = runProbeCommand(args(ts, flags), {
+    env: env(ts, "t3"),
+    samplers: {
+      antigravity: () => {
+        calls++;
+        return { ok: true, result: { used_percent: 20, window: "5h" } };
+      },
+    },
+  });
+  assert.equal(got.status, "defer", JSON.stringify(got));
+  assert.equal(calls, 0);
+  assert.equal(readAssets(ts), assets);
+  assert.deepEqual(layout(ts), before);
+});
+
+void test("one admitted probe saves the observation before publishing its quota sample", (t) => {
+  const assets = LIVE + OBSERVED_BY_PROBE;
+  const ts = seed(t, assets, { "catalog.yaml": CATALOG });
+  const effects: string[] = [];
+  const flags = ["--available", "hidden:fixture-model", "--ledger", join(ts, "history")];
+  const got = runProbeCommand(args(ts, flags), {
+    env: env(ts, "t3"),
+    samplers: {
+      antigravity: () => {
+        effects.push("sample");
+        assert.equal(readAssets(ts), assets);
+        return { ok: true, result: { used_percent: 20, window: "5h" } };
+      },
+    },
+    hooks: { afterRename: () => effects.push("save") },
+    onQuotaSamples: (_ledger, rows) => {
+      effects.push("publish");
+      assert.deepEqual(
+        rows.map((row) => row.provider),
+        ["hidden"],
+      );
+      assert.equal(readAssets(ts).split(`seen_at: ${NOW}`).length - 1, 1);
+    },
+  });
+  assert.equal(got.status, "handled");
+  assert.equal(got.exitCode, 0, got.stdout + got.stderr);
+  assert.ok(got.stdout.includes("1 follow-up(s) due above"));
+  assert.deepEqual(effects, ["sample", "save", "publish"]);
+});

@@ -32,7 +32,6 @@ export {
 } from "../../reviewer-selection/provider-view.ts";
 export { discovery } from "../../reviewer-selection/family.ts";
 export { standingEmergencyAccess } from "../../reviewer-selection/emergency-grants.ts";
-export { planRefusal } from "./plan-overlap.ts";
 export { planBinding, requirePlanProof } from "./plan-ref.ts";
 export { withArchiveMemo } from "../../host/ledger-cache.ts";
 export { expandAvailable, harnessView } from "../review/caller-view.ts";
