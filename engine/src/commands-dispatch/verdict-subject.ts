@@ -29,6 +29,8 @@ export {
   plainSelectIgnore,
   requireSettled,
 } from "../host/select-doubt.ts";
+
+export { namesItem, signal } from "./verdict-labels.ts";
 export { selectAncestors } from "../commands-routing/select-ancestors.ts";
 
 const ODD = pythonRegex(
