@@ -28,14 +28,8 @@ import {
   handled,
   type readArgs,
 } from "./result.ts";
-import { matchesRepoName, shorthandScope } from "./shorthand-scope.ts";
-import { claimRefusal } from "./verdict-claim.ts";
-import {
-  finalCheckout,
-  mismatchedImplementerRange,
-  rangeRetry,
-  unprovenForeignPull,
-} from "./verdict-final.ts";
+import { plainRefusal, requireRepoName } from "./verdict-claim.ts";
+import { finalCheckout, mismatchedImplementerRange, rangeRetry } from "./verdict-final.ts";
 import { directObserved, runVerdict, type LoadedAttempt } from "./verdict.ts";
 
 const named = ["--worker-run", "--harness", "--observed"];
@@ -52,21 +46,6 @@ function earlyArgDefers(args: ReturnType<typeof readArgs>, ref: string): void {
     const raw = flagValue(args, name);
     if (raw !== undefined && (!isAscii(raw) || !isPrintable(raw))) deferNow("observed value");
   }
-}
-
-function refusedRef(
-  ref: string,
-  found: Parameters<typeof unprovenForeignPull>[1],
-  checkout: DispatchEnv,
-  repoDir: boolean,
-): DispatchResult | undefined {
-  // `--repo-dir` names the checkout whose remotes would prove the ref.
-  const proving = repoDir ? { ...checkout, cwd: checkout.repoRoot } : checkout;
-  const unproven = unprovenForeignPull(ref, found, proving);
-  if (unproven !== undefined) return unproven;
-  const scoped = shorthandScope(ref, found, checkout, repoDir);
-  if (scoped.status === "defer") deferNow(scoped.reason);
-  return scoped.status === "refuse" ? handled(1, [action(scoped.message)]) : undefined;
 }
 
 function selectionRefusal(
@@ -135,15 +114,9 @@ function selectionRefusal(
       (found.row.exact_shorthand !== true || attemptArgs.flags.has("--final-review"))
     )
       deferNow("orchestrator receipt");
-    if (repoName !== undefined) {
-      if (found.row.exact_shorthand === true) deferNow("a shorthand receipt");
-      if (!matchesRepoName(repoName, found.row.repo, assets))
-        deferNow("the receipt is for another repository");
-    }
+    requireRepoName(repoName, found);
     if (!attemptArgs.flags.has("--final-review")) {
-      const refusal =
-        claimRefusal(ref, found, attemptArgs.flags) ??
-        refusedRef(ref, found, checkout, attemptArgs.flags.has("--repo-dir"));
+      const refusal = plainRefusal(ref, found, attemptArgs.flags, checkout);
       if (refusal !== undefined) return refusal;
     }
     return { args: attemptArgs, accepted: found, file };
