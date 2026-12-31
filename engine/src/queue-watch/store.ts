@@ -18,6 +18,7 @@ import { DatabaseSync } from "node:sqlite";
 import { codeOf, replaceFile, syncDir } from "../installer/files.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { sqliteCode } from "../projection/sqlite.ts";
+import { isActionableHold, isHoldTime, type NoticeDecision, type NoticeHold } from "./hold.ts";
 
 export { stateDir, type Env } from "./state-dir.ts";
 export type Registration = {
@@ -46,6 +47,7 @@ export type Notice = {
   url: string;
   inspect: string;
   detectedAt: string;
+  held?: NoticeHold;
 };
 export type PullRecord = {
   watch: Watch | null;
@@ -131,8 +133,21 @@ const isAbout = (name: string, value: Watch | Notice): boolean =>
   value.thread.trim() !== "";
 const isWatch = (name: string, watch: Watch): boolean =>
   isAbout(name, watch) && Array.isArray(watch.labels) && isText(...watch.labels);
+const validHold = (held: unknown): boolean =>
+  held === undefined ||
+  (typeof held === "object" &&
+    held !== null &&
+    "reason" in held &&
+    isActionableHold(held.reason) &&
+    "since" in held &&
+    typeof held.since === "number" &&
+    isHoldTime(held.since) &&
+    Object.keys(held).length === 2);
 const isNotice = (name: string, notice: Notice): boolean =>
-  isAbout(name, notice) && isText(notice.outcome, notice.url) && isTime(notice.detectedAt);
+  isAbout(name, notice) &&
+  isText(notice.outcome, notice.url) &&
+  isTime(notice.detectedAt) &&
+  validHold(notice.held);
 
 const textOf = (record: PullRecord): string => `${JSON.stringify(record)}\n`;
 
@@ -322,12 +337,42 @@ export function endWatch(
   });
 }
 
+/**
+ * Delivery evaluation records an actionable hold, or clears its prior observation.
+ * The pending identity and observation must still match what the evaluator read.
+ * @public
+ */
+export function setNoticeHold(
+  dir: string,
+  notice: Notice,
+  decision: NoticeDecision,
+  now: number,
+): boolean {
+  const reason =
+    decision.action === "hold" && isActionableHold(decision.reason) ? decision.reason : undefined;
+  return change(dir, notice.repo, notice.pr, now, (record) => {
+    const pending = record.pending.find(({ id }) => id === notice.id);
+    if (pending === undefined) return false;
+    const prior = pending.held;
+    if (prior?.reason !== notice.held?.reason || prior?.since !== notice.held?.since) return false;
+    if (reason === prior?.reason) return false;
+    if (reason === undefined) delete pending.held;
+    else {
+      const since = prior?.since ?? now;
+      if (!isHoldTime(since)) throw new Error("invalid hold time; action: check the host clock");
+      pending.held = { reason, since };
+    }
+    return true;
+  });
+}
+
 /** To call after the delivery: a crash in between repeats the notice. `false` when it is gone. */
 export const markDelivered = (dir: string, notice: Notice, now: number): boolean =>
   change(dir, notice.repo, notice.pr, now, (record) => {
     const sent = record.pending.find(({ id }) => id === notice.id);
     if (sent === undefined) return false;
     record.pending = record.pending.filter(({ id }) => id !== notice.id);
+    delete sent.held;
     record.delivered.push({ notice: sent, deliveredAt: new Date(now).toISOString() });
     return true;
   });

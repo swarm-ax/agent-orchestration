@@ -1,85 +1,26 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import test, { type TestContext } from "node:test";
+import { join } from "node:path";
+import test from "node:test";
 
 import { pythonRegex } from "../../parity/regex.ts";
-
-const SCRIPTS = resolve(import.meta.dirname, "../../../../skills/agent-orchestration/scripts");
-const ISO = "2026-12-25T00:15:00+02:00";
-const NOW = { ms: Date.parse(ISO), offsetMinutes: 120 };
-const FUTURE = "2026-12-25T01:00:00Z";
-const DRIVER = String.raw`
-import json, sys
-import urllib.request
-from urllib.error import HTTPError
-
-sys.path.insert(0, sys.argv[1])
-import orch_core as core
-import orch_probe
-import orch_quota_probes as probes
-
-cmd, iso, data = json.load(sys.stdin)
-now = core.datetime.fromisoformat(iso)
-if cmd == "ledger":
-    for path, result, delay, interval in data:
-        rows = list(orch_probe._quota_samples(core, "demo", result))
-        core._ledger.append_quota_samples(core, path, rows, now + core.timedelta(seconds=delay), interval)
-    output = None
-else:
-    cfg, status, body, retry = data
-    class Response:
-        def __enter__(self): return self
-        def __exit__(self, *args): pass
-        def read(self): return json.dumps(body).encode()
-    def request(req, timeout):
-        assert req.full_url == probes.ANTHROPIC_USAGE_URL and timeout == 15
-        assert req.get_header("Authorization") == "Bearer fixture"
-        assert req.get_header("Anthropic-beta") == "oauth-2025-04-20"
-        assert req.get_header("Accept") == "application/json"
-        if status == 0:
-            raise OSError("mock transport failure")
-        if status >= 400:
-            raise HTTPError(req.full_url, status, "", {"Retry-After": retry}, None)
-        return Response()
-    urllib.request.urlopen = request
-    result, error = probes.probe_claude(core, cfg, now)
-    output = {"ok": False, "error": error} if error else {"ok": True, "result": result}
-print(json.dumps(output))
-`;
-
-function sandbox(t: TestContext) {
-  const HOME = mkdtempSync(join(tmpdir(), "ao-claude-"));
-  t.after(() => rmSync(HOME, { recursive: true, force: true }));
-  return { HOME, CLAUDE_CONFIG_DIR: join(HOME, "account"), AO_HOST_ID: "fixture-host" };
-}
-
-function oracle(env: ReturnType<typeof sandbox>, cmd: string, data: unknown, iso = ISO): string {
-  const run = spawnSync("/usr/bin/env", ["python3", "-c", DRIVER, SCRIPTS], {
-    env: { ...env, PATH: process.env.PATH, PYTHONDONTWRITEBYTECODE: "1" },
-    input: JSON.stringify([cmd, iso, data]),
-    encoding: "utf8",
-  });
-  assert.equal(run.status, 0, run.stderr);
-  return JSON.stringify(JSON.parse(run.stdout));
-}
-
-function credentials(dir: string, contents: unknown) {
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, ".credentials.json"), JSON.stringify(contents));
-}
-
+import {
+  ISO,
+  NOW,
+  FUTURE,
+  sandbox,
+  oracle,
+  credentials,
+  stubReply,
+} from "./probe-sampler-claude-fixture.process.test.ts";
 void test("Claude matches the Python OAuth request, window order, rounding and spend details", async (t) => {
   const env = sandbox(t);
   const { probeClaude } = await import("./probe-sampler-claude.ts");
@@ -171,10 +112,9 @@ void test("Claude matches cache reuse, fresh checks, backoff and stale notes", a
   }
 });
 
-void test("Claude skips overflowed resets and defers unsupported response shapes before caching", async (t) => {
+void test("Claude skips overflowed resets and rejects unsupported response shapes before caching", async (t) => {
   const env = sandbox(t);
   const { probeClaude } = await import("./probe-sampler-claude.ts");
-  const { deferralReason } = await import("../shared/result.ts");
   credentials(env.CLAUDE_CONFIG_DIR, { accessToken: "fixture" });
   const body = {
     five_hour: { utilization: 99, resets_at: "9999-12-31T23:30:00-01:00" },
@@ -186,10 +126,18 @@ void test("Claude skips overflowed resets and defers unsupported response shapes
     JSON.stringify(probeClaude({}, NOW, context, { env, request: () => ({ status: 200, body }) })),
     oracle(env, "claude", [{}, 200, body, null]),
   );
-  assert.throws(
-    () => probeClaude({}, NOW, context, { env, request: () => ({ status: 200, body: [] }) }),
-    (err) => deferralReason(err) !== undefined,
+  let calls = 0;
+  assert.deepEqual(
+    probeClaude({}, NOW, context, {
+      env,
+      request: () => {
+        calls++;
+        return { status: 200, body: [] };
+      },
+    }),
+    { ok: false, error: "unverified (usage request failed)" },
   );
+  assert.equal(calls, 1);
   assert.equal(existsSync(context.cacheDir), false);
 });
 
@@ -294,8 +242,7 @@ done
 IFS= read -r auth && [ "$auth" = "Authorization: Bearer fixture" ] || exit 1
 IFS= read -r beta && [ "$beta" = "anthropic-beta: oauth-2025-04-20" ] || exit 1
 IFS= read -r accept && [ "$accept" = "Accept: application/json" ] || exit 1
-printf '%s\n%s' 'unread error body' '429 {"retry-after":["90"]}'
-`,
+${stubReply("unread error body", "429", '{"retry-after":["90"]\n}')}`,
     { mode: 0o700 },
   );
   const got = probeClaude(
@@ -418,24 +365,207 @@ void test("the quota sink accepts Z and rejects clocks without a supported UTC s
   assert.equal(row.ts, "2026-12-25T00:15:00+00:00");
 });
 
-void test("Claude defers without caching a 429 when curl cannot emit response headers", async (t) => {
+// Before send: refuse invalid inputs with no write. After send: settle once, never replay,
+// follow a redirect, expose credentials or publish an unreadable response.
+void test("Claude settles curl framing, redirects and missing headers once", async (t) => {
+  const env = sandbox(t);
+  const { probeClaude } = await import("./probe-sampler-claude.ts");
+  credentials(env.CLAUDE_CONFIG_DIR, { accessToken: "fixture" });
+  const count = join(env.HOME, "calls");
+  const cacheDir = join(env.HOME, "cache");
+  for (const [code, headers, status, retry] of [
+    ["302", "{}", 302, ""],
+    ["401", "{}", 401, ""],
+    ["500", "{}", 500, ""],
+    ["000", "{}", 0, ""],
+    ["200", "{}", 0, ""],
+    ["429", "", 429, ""],
+    ["429", "[]", 429, ""],
+    ["429", '{"server":["test"],\n"retry-after":["120"]\n}', 429, "120"],
+    ["429", '{"retry-after":[42]}', 429, ""],
+    ["429", '{"retry-after":"9"}', 429, ""],
+    ["429", '{"retry-after":["90","12"]}', 429, "90"],
+  ] as const) {
+    rmSync(cacheDir, { recursive: true, force: true });
+    writeFileSync(count, "");
+    writeFileSync(
+      join(env.HOME, "curl"),
+      `#!/bin/sh
+echo x >> "$HOME/calls"
+while IFS= read -r line; do :; done
+case "$*" in *fixture*|*-L*|*--location*) exit 1;; esac
+echo fixture >&2
+${stubReply("", code, headers)}`,
+      { mode: 0o700 },
+    );
+    const got = probeClaude(
+      {},
+      NOW,
+      { cacheDir, fresh: true, cacheTtl: 0 },
+      { env: { ...env, PATH: env.HOME } },
+    );
+    assert.equal(JSON.stringify(got), oracle(env, "claude", [{ calls: 1 }, status, null, retry]));
+    assert.equal(readFileSync(count, "utf8"), "x\n");
+    assert.equal(existsSync(cacheDir), status === 429);
+  }
+});
+
+void test("Claude rejects invalid inputs before sending", async (t) => {
+  const env = sandbox(t);
+  const { probeClaude } = await import("./probe-sampler-claude.ts");
+  const { deferralReason } = await import("../shared/result.ts");
+  const ctx = { cacheDir: join(env.HOME, "cache"), fresh: true, cacheTtl: 0 };
+  let calls = 0;
+  const request = () => {
+    calls++;
+    return { status: 429 };
+  };
+  for (const token of ["fake\rX", "fake\nX", "fake\0", "fake"]) {
+    credentials(env.CLAUDE_CONFIG_DIR, { accessToken: token });
+    assert.throws(
+      () =>
+        probeClaude({}, token === "fake" ? { ...NOW, ms: 253402300800000 } : NOW, ctx, {
+          env,
+          request,
+        }),
+      (err) => deferralReason(err) !== undefined,
+    );
+  }
+  for (const mode of [0o600, 0o700]) {
+    const file = join(env.HOME, "curl");
+    rmSync(file, { force: true });
+    writeFileSync(file, "#!/no/such/interpreter\n", { mode });
+    assert.throws(
+      () => probeClaude({}, NOW, ctx, { env: { ...env, PATH: env.HOME } }),
+      (err) => deferralReason(err) === "Claude usage transport needs Python",
+    );
+  }
+  assert.equal(calls, 0);
+  assert.equal(existsSync(ctx.cacheDir), false);
+});
+
+void test("Claude settles one injected response and matches Python cache publication", async (t) => {
+  const env = sandbox(t);
+  const { probeClaude } = await import("./probe-sampler-claude.ts");
+  credentials(env.CLAUDE_CONFIG_DIR, { accessToken: "fixture" });
+  const body = { five_hour: { utilization: 43.25, resets_at: FUTURE } };
+  const cacheDir = join(env.HOME, "native");
+  const py = join(env.HOME, "oracle");
+  const ctx = { cacheDir, fresh: true, cacheTtl: 300 };
+  for (const [status, retryAfter, event] of [
+    [200, "", ""],
+    [302, "", ""],
+    [404, "", ""],
+    [503, "", ""],
+    [0, "", ""],
+    [429, "", ""],
+    [429, "-1", ""],
+    [429, "１２", ""],
+    [429, "9".repeat(4301), ""],
+    [429, "60", ""],
+    [429, "Fri, 25 Dec 2026 00:17:00 +0200", ""],
+    [200, "", "remove"],
+    [200, "", "replace"],
+    [429, "60", "change"],
+    [200, "", "interrupt"],
+  ] as const) {
+    const file = (dir: string) => join(dir, readdirSync(dir)[0] ?? "");
+    const expected = oracle(env, "claude", [
+      { _cache_dir: py, _fresh: true, calls: 1, event },
+      status,
+      body,
+      retryAfter,
+    ]);
+    let calls = 0;
+    const got = probeClaude({}, NOW, ctx, {
+      env,
+      request: () => {
+        calls++;
+        if (event) {
+          const path = file(cacheDir);
+          if (event !== "change") rmSync(path);
+          if (event === "interrupt") mkdirSync(path);
+          if (event === "change" || event === "replace") writeFileSync(path, "{}");
+        }
+        if (!status) throw new Error("timeout fixture");
+        return { status, body, retryAfter };
+      },
+    });
+    assert.equal(calls, 1);
+    assert.equal(JSON.stringify(got), expected);
+    assert.equal(JSON.stringify(got).includes("fixture"), false);
+    if (event === "interrupt") {
+      assert.equal(statSync(file(cacheDir)).isDirectory(), true);
+      assert.equal(
+        readdirSync(py).some(
+          (name) => name.startsWith("claude-") && statSync(join(py, name)).isDirectory(),
+        ),
+        true,
+      );
+    } else {
+      const bytes = readFileSync(file(cacheDir), "utf8");
+      assert.equal(bytes, readFileSync(file(py), "utf8"));
+      assert.equal(bytes.includes("fixture"), false);
+    }
+    if (status === 429)
+      for (const dir of [cacheDir, py]) {
+        const path = file(dir);
+        writeFileSync(
+          path,
+          readFileSync(path, "utf8").replace(
+            pythonRegex('"backoff_until": [0-9.]+'),
+            '"backoff_until": 0',
+          ),
+        );
+      }
+  }
+});
+
+void test("Claude checks cache freshness, schema and UTC bounds before requesting", async (t) => {
   const env = sandbox(t);
   const { probeClaude } = await import("./probe-sampler-claude.ts");
   const { deferralReason } = await import("../shared/result.ts");
   credentials(env.CLAUDE_CONFIG_DIR, { accessToken: "fixture" });
-  writeFileSync(join(env.HOME, "curl"), "#!/bin/sh\nprintf '\\n429 '\n", { mode: 0o700 });
   const cacheDir = join(env.HOME, "cache");
-  assert.throws(
-    () =>
-      probeClaude(
-        {},
-        NOW,
-        { cacheDir, fresh: true, cacheTtl: 0 },
-        { env: { ...env, PATH: env.HOME } },
-      ),
-    (err) => deferralReason(err) !== undefined,
-  );
-  assert.equal(existsSync(cacheDir), false);
+  const ctx = { cacheDir, fresh: false, cacheTtl: 300 };
+  const body = { five_hour: { utilization: 20 } };
+  let calls = 0;
+  const request = () => {
+    calls++;
+    return { status: 200, body };
+  };
+  const expected = oracle(env, "claude", [{ _cache_dir: cacheDir, calls: 1 }, 200, body, ""]);
+  const path = join(cacheDir, readdirSync(cacheDir)[0] ?? "");
+  const raw = readFileSync(path, "utf8");
+  const data = JSON.parse(raw) as { fetched_at: number };
+  for (const [before, count] of [
+    [raw, 0],
+    ["{", 1],
+    [JSON.stringify({ ...data, fetched_at: data.fetched_at + 1 }), 1],
+    [JSON.stringify({ ...data, fetched_at: data.fetched_at - 300 }), 1],
+  ] as const) {
+    writeFileSync(path, before);
+    assert.equal(
+      oracle(env, "claude", [{ _cache_dir: cacheDir, calls: count }, 200, body, ""]),
+      expected,
+    );
+    writeFileSync(path, before);
+    calls = 0;
+    assert.equal(JSON.stringify(probeClaude({}, NOW, ctx, { env, request })), expected);
+    assert.equal(calls, count);
+    assert.equal(readFileSync(path, "utf8"), raw);
+  }
+  for (const entry of [{ unknown: 1 }, { ...data, fetched_at: 1e20 }, { backoff_until: 1e20 }]) {
+    const before = JSON.stringify(entry);
+    writeFileSync(path, before);
+    calls = 0;
+    assert.throws(
+      () => probeClaude({}, NOW, ctx, { env, request }),
+      (err) => deferralReason(err) !== undefined,
+    );
+    assert.equal(calls, 0);
+    assert.equal(readFileSync(path, "utf8"), before);
+  }
 });
 
 void test("history compares exact week instants before formatting the ledger second", async (t) => {

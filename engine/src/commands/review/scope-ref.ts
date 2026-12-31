@@ -23,6 +23,7 @@ export type ResolvedScopeRef = {
   readonly hasClaim: boolean;
   readonly verified: boolean;
   readonly itemId: string;
+  readonly project: string;
   readonly claimName: string;
   readonly kind?: "pr" | "issue" | undefined;
   readonly fetched: readonly string[];
@@ -214,6 +215,7 @@ function resolveScopeRef(
     label,
     ...res,
     hasClaim: parsed !== undefined,
+    project: repo,
     claimName,
     kind,
     fetched: [...fetched].sort(),
@@ -260,14 +262,40 @@ function retryCommand(argv: readonly string[], value: string): string {
   return `orch.py ${tokens.join(" ")}`;
 }
 
+// _same_repo compares the literal project and remote spellings, without alias expansion.
+function retryMatches(r: ResolvedScopeRef, repo: string): boolean {
+  if (r.identity.kind === "unknown") {
+    const proof = r.identity.proof;
+    return typeof proof === "object" && repo === proof.fetch;
+  }
+  const claim = r.claimName;
+  if (claim === "") return true;
+  const path = repo.slice(repo.indexOf("/") + 1);
+  const fold = (value: string) => (repo.startsWith("github.com/") ? value.toLowerCase() : value);
+  const matches = (value: string) => fold(value) === fold(claim);
+  const slash = claim.indexOf("/");
+  if (slash < 0)
+    return [
+      repo.replaceAll("/", "-"),
+      path.replaceAll("/", "-"),
+      path.slice(path.lastIndexOf("/") + 1),
+      r.project,
+    ].some(matches);
+  const full = qualifiedRepo(claim);
+  if (full !== null) return fold(full) === fold(repo);
+  const host = claim.slice(0, slash).toLowerCase();
+  const qualified = host.includes(".") || host.includes(":") || host === "localhost";
+  return matches(path) || (qualified && repository(host + claim.slice(slash)) === repo);
+}
+
 /** `orch_identity_corrections.retry` advisory line for `--full` on an unresolved claim ref. */
 export function inputAdvisory(r: ResolvedScopeRef, argv: readonly string[]): string {
   const num = POS_INT.test(r.itemId);
   const choices: string[] = [];
-  if (num && r.claimName === "")
+  if (num)
     for (const raw of r.fetched) {
       const repo = repository(raw);
-      if (repo === null) continue;
+      if (repo === null || !retryMatches(r, repo)) continue;
       const gh = repo.startsWith("github.com/");
       const kinds = r.kind ? [r.kind] : gh ? (["pr"] as const) : (["pr", "issue"] as const);
       const scheme = repo.slice(0, repo.indexOf("/")).endsWith(":443") ? "http" : "https";
@@ -280,7 +308,8 @@ export function inputAdvisory(r: ResolvedScopeRef, argv: readonly string[]): str
             : `${scheme}://${repo}/-/${k === "issue" ? "issues" : "merge_requests"}/${r.itemId}`,
         );
     }
-  const note = num ? "set FULL_REF" : "unsupported nonnumeric item ID; set FULL_REF";
+  const note =
+    num || r.itemId === "" ? "set FULL_REF" : "unsupported nonnumeric item ID; set FULL_REF";
   const cmds = (choices.length > 0 ? choices : [undefined]).map((c) =>
     retryCommand(argv, c === undefined ? '"${FULL_REF:?}"' : shQuote(c)),
   );
