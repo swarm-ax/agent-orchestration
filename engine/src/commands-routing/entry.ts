@@ -1,6 +1,7 @@
 export { runDefer } from "./defer.ts";
 export { runEscalate } from "./escalate.ts";
 export { runSelect } from "./select.ts";
+export { runSelectCommand } from "./select-short-ref.ts";
 // The reviewer `select` of an item, cut by cut; `runSelect` answers it.
 export { loadSelectHost, type SelectHost } from "./select-host.ts";
 export { selectHold, type HeldCall, type SelectHold } from "./select-holds.ts";

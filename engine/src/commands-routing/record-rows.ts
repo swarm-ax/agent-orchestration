@@ -1,4 +1,4 @@
-import { pyStrip, shellQuote } from "../commands-dispatch/pycompat.ts";
+import { shellQuote } from "../commands-dispatch/pycompat.ts";
 // What a reviewer `select` records for a pick: the rows of `receipt_row` and `record_floor`, the
 // rubric they carry and the bind suffix of the action.
 import { orchCommand } from "../commands/landing/command.ts";
@@ -8,6 +8,7 @@ import type { Row } from "../commands/review/projection.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import type { ReviewRange } from "./argv.ts";
+import { parseRubric } from "./inputs.ts";
 import { deferNow, type SelectContext } from "./types.ts";
 
 /** What the record reads of the call. */
@@ -63,7 +64,6 @@ export type Stamp = {
   capMarks?: readonly string[] | undefined;
 };
 
-const SCORES = ["size", "uncertainty", "deps", "consequences", "verification", "coordination"];
 const ITEM = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9_.:-]*\Z`);
 const QUOTA_REASON_KEYS: readonly string[] = ["exhausted", "capacity", "capped", "over_pace"];
 const QUOTA_REASON_SET = new Set<string>(QUOTA_REASON_KEYS);
@@ -104,21 +104,8 @@ function decorated(
   return row as unknown as Row;
 }
 
-/** `_parse_rubric`, with the six scores in `RUBRIC_KEYS` order. */
 export function rubricOf(text: string): PyObject {
-  const found = new Map<string, number>();
-  for (const part of text.split(",")) {
-    const cut = part.indexOf("=");
-    const key = pyStrip(part.slice(0, Math.max(cut, 0)));
-    const value = pyStrip(part.slice(cut + 1));
-    if (cut < 0 || !SCORES.includes(key) || found.has(key) || !["0", "1", "2"].includes(value))
-      return deferNow("the rubric is refused");
-    found.set(key, Number(value));
-  }
-  if (found.size !== SCORES.length) return deferNow("the rubric is refused");
-  const ordered = new Map<string, PyJson>();
-  for (const key of SCORES) ordered.set(key, found.get(key) ?? 0);
-  return ordered;
+  return parseRubric(text) ?? deferNow("the rubric is refused");
 }
 
 export function receiptRow(

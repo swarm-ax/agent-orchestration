@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import process from "node:process";
 
+import { bridgeArgs, hasBridge } from "./bridge-script.ts";
 import { record } from "./contracts.ts";
 import { scriptsRoot } from "./daemon-checkout.ts";
 import {
@@ -12,7 +13,6 @@ import {
   isInvalidRequestHeader,
 } from "./daemon-frames.ts";
 import { PYTHON_UNAVAILABLE } from "./daemon-path.ts";
-import { bridge } from "./dispatcher.ts";
 import { signalGroup } from "./lifecycle-supervisor.ts";
 import { selfEntry } from "./self-entry.ts";
 
@@ -73,7 +73,7 @@ function spawnLaneWorker(durable: boolean, kind: "python" | "ts", python = "pyth
     ts ? process.execPath : python,
     ts
       ? [workerCli, "--rpc-worker", durable ? "--durable" : "--no-durable"]
-      : ["-I", bridge, "--serve", ...(durable ? ["--durable"] : [])],
+      : [...bridgeArgs(), "--serve", ...(durable ? ["--durable"] : [])],
     {
       stdio: ["pipe", "pipe", "inherit"],
       detached: process.platform !== "win32",
@@ -286,7 +286,7 @@ export class LanePool {
   }
 
   private blockPython(line: string, req: unknown, check: boolean, guard?: PoolOpts["guard"]) {
-    const files = () => existsSync(bridge) && existsSync(scriptsRoot + "/orch.py");
+    const files = () => hasBridge() && existsSync(scriptsRoot + "/orch.py");
     if (this.opts.canUsePython?.() === false || (check && !files()))
       return rpcErrorReply(req, line, -32000, PYTHON_UNAVAILABLE);
     return guard?.();

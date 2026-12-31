@@ -167,7 +167,7 @@ const cases: RepoNameCase[] = [
     preferences: "  ledger:\n    repo_aliases:\n      old-r: r",
     defers: true,
   },
-  { name: "mismatched repo name defers", repoName: "other-repo", defers: true },
+  { name: "mismatched repo name holds", repoName: "other-repo" },
   { name: "non-ASCII repo name defers", repoName: "café", defers: true },
   { name: "missing receipt with repo name defers", repoName: "r", noReceipt: true, defers: true },
   {

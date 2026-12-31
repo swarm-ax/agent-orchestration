@@ -199,3 +199,13 @@ export function remotePorts(input: {
     forgeRemotes: (repo, names) => checkoutForgeRemotes(git, repo, names),
   };
 }
+
+// A conservative subset of parse_repo_endpoint. Uncertain fetch identities stay with Python.
+const SIMPLE_ENDPOINT = pythonRegex(
+  String.raw`^(?:[a-z0-9][a-z0-9-]*\.)+[a-z0-9]+/[A-Za-z0-9_~][A-Za-z0-9_~-]*/[A-Za-z_~-][A-Za-z0-9_~-]*\Z`,
+);
+export function hasSimpleFetchEndpoint(git: Git): boolean {
+  return fetchRepositories(git, git(["remote"]).text.split("\n")).some(([, repo]) =>
+    SIMPLE_ENDPOINT.test(repo),
+  );
+}

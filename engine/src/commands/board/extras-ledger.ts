@@ -1,7 +1,7 @@
 // The ledger rows behind `board_cmd`: whether one adds backlog evidence, which the ranking reads,
 // and whether one adds a model event, which is not ported and defers.
 import { rowTruthy } from "../../backlog/distinct.ts";
-import { backlogRows } from "../../backlog/host-files.ts";
+import { backlogRows, type Saves } from "../../backlog/host-files.ts";
 import { UnsupportedBacklog } from "../../backlog/identity.ts";
 import { preference } from "../../core/assets.ts";
 import type { YamlMap } from "../../core/yaml.ts";
@@ -187,14 +187,14 @@ export function quietLedger(
   return quietRows(candidates(path, reconcile), now, reconcile);
 }
 
-// The streaming backlog reader accepts an environment for archive-cache writes. Board admission
-// uses the same no-write call with the whole-file reader, which ignores the optional environment.
-const readRankRows: (path: string, env: NodeJS.ProcessEnv) => ReturnType<typeof backlogRows> =
-  backlogRows;
-
-export function rankingRows(path: string, env: NodeJS.ProcessEnv): ReturnType<typeof backlogRows> {
+// Admission passes no `saves`, so it reads the ledger and writes no cache.
+export function rankingRows(
+  path: string,
+  env: NodeJS.ProcessEnv,
+  saves: Saves = [],
+): ReturnType<typeof backlogRows> {
   try {
-    return readRankRows(path, { ...env, AO_LEDGER_CACHE: "0" });
+    return backlogRows(path, env, saves);
   } catch (error) {
     if (error instanceof UnsupportedBacklog) deferNow(error.message);
     throw error;

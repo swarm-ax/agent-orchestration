@@ -1,6 +1,14 @@
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
-import { mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
@@ -155,6 +163,42 @@ function stampPlugin(
   };
 }
 
+// Files the skill does not ship, carried in the module that reads them in a checkout.
+const EMBEDS = [
+  {
+    module: "bridge-script.ts",
+    name: "EMBEDDED",
+    file: "bridge.py",
+    value: (bytes: Buffer) => bytes.toString("utf8"),
+  },
+  {
+    module: "daemon-http.ts",
+    name: "EMBEDDED_SCHEMA_HASH",
+    file: "contracts/wire-v1.json",
+    value: (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex"),
+  },
+] as const;
+
+function embedPlugin(root: string, { module, name, file, value }: (typeof EMBEDS)[number]): Plugin {
+  const marker = `const ${name}: string = "";`;
+  let embedded = false;
+  return {
+    name: `ao-embed-${name}`,
+    transform: {
+      filter: { id: new RegExp(`${module.replace(".", "\\.")}$`, "u") },
+      handler(code) {
+        if (!code.includes(marker)) throw new Error(`Missing the ${file} marker`);
+        embedded = true;
+        const text = JSON.stringify(value(readFileSync(join(root, file))));
+        return { code: code.replace(marker, () => `const ${name}: string = ${text};`) };
+      },
+    },
+    buildEnd(error) {
+      if (error === undefined && !embedded) throw new Error(`The bundle did not load ${file}`);
+    },
+  };
+}
+
 function containsRootPath(text: string, root: string): boolean {
   const prefix = root.replace(/\/+$/u, "");
   if (prefix === "") return false;
@@ -226,7 +270,12 @@ export async function bundleSource(engineRoot: string, stamp: BuildStamp): Promi
   const bundle = await rolldown({
     ...inputOptions,
     cwd: realRoot,
-    plugins: [stampPlugin(realpathSync(join(realRoot, "src", "build-stamp.ts")), stamp)],
+    plugins: [
+      stampPlugin(realpathSync(join(realRoot, "src", "build-stamp.ts")), stamp),
+      ...EMBEDS.filter(({ module }) => existsSync(join(realRoot, "src", module))).map((embed) =>
+        embedPlugin(realRoot, embed),
+      ),
+    ],
   });
   let text: string;
   try {

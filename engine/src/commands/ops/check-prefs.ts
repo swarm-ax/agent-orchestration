@@ -92,7 +92,7 @@ const RULES = new Map<string, Rule>([
   ["runtime.engine", oneOf("python hybrid ts")],
   ["runtime.engine_install", oneOf("auto ask off")],
   ["runtime.native", flag],
-  // Each entry is read against the catalog by `preferenceWarnings`.
+  // The full check validates each entry against the catalog.
   ["approved_emergency", Array.isArray],
   ["models.avoid", listOf(named)],
   ["catalog.stale_days", (value) => value === null || whole(0, Number.MAX_SAFE_INTEGER)(value)],
