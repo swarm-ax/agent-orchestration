@@ -1,12 +1,22 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
 import { testCliEntry } from "../../tooling/test-cli-entry.ts";
+import { pythonRegex } from "../parity/regex.ts";
 import { skillFile } from "../skill-dir.ts";
+import { PREFIXED_COMMANDS } from "./wire-root.ts";
 
 const cli = testCliEntry();
 function run(home: string, python: boolean, args: string[], env: Record<string, string> = {}) {
@@ -33,40 +43,18 @@ function run(home: string, python: boolean, args: string[], env: Record<string, 
 for (const prefix of [[], ["--harness", "demo"]]) {
   await test("keyed log rejects a changed harness after " + (prefix[1] ?? "no prefix"), (t) => {
     const args = "log --event friction --ref r --repo r --note n --idempotency-key k1".split(" ");
-    const exercise = (python: boolean) => {
+    const keyedLog = (python: boolean) => {
       const home = mkdtempSync(join(tmpdir(), "wire-key-"));
       execFileSync("git", ["init", "-q", home]);
       t.after(() => rmSync(home, { recursive: true, force: true }));
       assert.equal(run(home, python, [...prefix, ...args])[0], 0);
       return run(home, python, ["--harness", "other", ...args]);
     };
-    const oracle = exercise(true);
+    const oracle = keyedLog(true);
     assert.equal(oracle[0], 1);
-    assert.deepEqual(exercise(false), oracle);
+    assert.deepEqual(keyedLog(false), oracle);
   });
 }
-
-await test("land-check retry repeats the explicit harness", (t) => {
-  const home = mkdtempSync(join(tmpdir(), "wire-retry-"));
-  execFileSync("git", ["init", "-q", home]);
-  t.after(() => rmSync(home, { recursive: true, force: true }));
-  const args = [
-    "--harness",
-    "demo",
-    "land-check",
-    "--ref",
-    "o/r#1",
-    "--risk",
-    "low",
-    "--base",
-    "a".repeat(40),
-    "--head",
-    "b".repeat(40),
-  ];
-  const oracle = run(home, true, args);
-  assert.ok(String(oracle[1]).includes("--harness demo land-check"));
-  assert.deepEqual(run(home, false, args), oracle);
-});
 
 await test("prefixed followups retries keep the explicit harness", (t) => {
   const home = mkdtempSync(join(tmpdir(), "wire-followups-"));
@@ -88,7 +76,12 @@ await test("prefixed followups retries keep the explicit harness", (t) => {
 await test("a prefixed command outside the verified list is left to Python", (t) => {
   const home = mkdtempSync(join(tmpdir(), "wire-unlisted-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  for (const command of [["followups"], ["board", "--nudge"], ["exhaust", "pool", "limit"]]) {
+  for (const command of [
+    ["followups"],
+    ["board", "--nudge"],
+    ["exhaust", "pool", "limit"],
+    ["log", "--help"],
+  ]) {
     const args = ["--harness", "demo", ...command];
     const [status, stdout, stderr] = run(home, false, args, { AO_ALLOW_PYTHON: "0" });
     assert.deepEqual([status, stdout], [1, ""], command.join(" "));
@@ -96,121 +89,249 @@ await test("a prefixed command outside the verified list is left to Python", (t)
   }
 });
 
-await test("scope retry repeats the harness words as typed", (t) => {
-  const home = mkdtempSync(join(tmpdir(), "wire-scope-"));
-  const state = mkdtempSync(join(tmpdir(), "wire-scope-ledger-"));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
-  t.after(() => rmSync(state, { recursive: true, force: true }));
+function checkout(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), "wire-prefixed-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const seed = join(dir, "seed");
   const git = (...args: string[]) =>
     execFileSync("git", ["-c", "user.name=a", "-c", "user.email=a@b", ...args], {
-      cwd: home,
+      cwd: seed,
       encoding: "utf8",
     }).trim();
-  git("init", "-q");
+  mkdirSync(seed);
+  const policy = "## Orchestration\n- Repo-name: demo\n- Review-signal: none\n";
+  writeFileSync(
+    join(seed, "AGENTS.md"),
+    policy + '- Retro lanes: {"default": "direct"}\n- Retro land: required-checks\n',
+  );
+  writeFileSync(
+    join(seed, "threads.json"),
+    '{"threads": [{"threadId": "worker", "status": "idle"}]}',
+  );
+  writeFileSync(
+    join(seed, "severity.yaml"),
+    [
+      "harnesses:",
+      "  demo:",
+      "    preferences:",
+      "      severity_scale:",
+      ...["harness override", "high", "medium", "low", "informational"].map(
+        (description, level) => `        P${level}: ${description}`,
+      ),
+      "",
+    ].join("\n"),
+  );
+  git("init", "-q", "-b", "main");
   git("remote", "add", "origin", "https://github.com/acme/demo.git");
-  git("commit", "-q", "--allow-empty", "-m", "base");
-  const base = git("rev-parse", "HEAD");
-  git("commit", "-q", "--allow-empty", "-m", "head");
-  const ledger = join(state, "ledger.jsonl");
-  const args = [
-    "--harness=demo",
-    "scope",
-    "--base",
-    base,
-    "--head",
-    git("rev-parse", "HEAD"),
-    "--ref",
-    "#12",
-    "--author",
-    "claude:claude-opus-5-5@high",
-    "--author-role",
-    "implementer",
-    "--ledger",
-    ledger,
-    "--full",
-  ];
-  const oracle = run(home, true, args);
-  assert.ok(String(oracle[1]).includes("retry: orch.py --harness=demo scope"), String(oracle[1]));
-  rmSync(ledger);
-  assert.deepEqual(run(home, false, args, { AO_ALLOW_PYTHON: "0" }), oracle);
-});
-
-/** A temporary home with a two-commit checkout, removed after the test. */
-function checkout(t: TestContext, policy = "") {
-  const home = mkdtempSync(join(tmpdir(), "wire-repo-"));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
-  const git = (...args: string[]) =>
-    execFileSync("git", ["-c", "user.name=a", "-c", "user.email=a@b", ...args], {
-      cwd: home,
-      encoding: "utf8",
-    }).trim();
-  git("init", "-q");
-  writeFileSync(join(home, "AGENTS.md"), "## Orchestration\n- Repo-name: demo\n" + policy);
   git("add", ".");
   git("commit", "-q", "-m", "base");
   const base = git("rev-parse", "HEAD");
+  git("update-ref", "refs/remotes/origin/main", base);
+  git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
   git("commit", "-q", "--allow-empty", "-m", "head");
-  return { home, base, head: git("rev-parse", "HEAD") };
+  const head = git("rev-parse", "HEAD");
+  return { dir, seed, base, head };
 }
 
-await test("prefixed retro-check answers natively and repeats the harness", (t) => {
-  const policy = '- Retro lanes: {"default": "direct"}\n- Retro land: required-checks\n';
-  const { home, base, head } = checkout(t, policy);
-  const args = ["--harness", "demo", "retro-check", "--repo", "demo", "--landing-lane", "direct"];
-  args.push("--base", base, "--head", head);
-  const oracle = run(home, true, args);
-  assert.ok(String(oracle[1]).includes("orch.py --harness demo land-check"), String(oracle[1]));
-  assert.deepEqual(run(home, false, args, { AO_ALLOW_PYTHON: "0" }), oracle);
-  const own = { AO_ALLOW_PYTHON: "0", AGENT_ORCHESTRATION_HARNESS: "demo" };
-  assert.equal(run(home, false, args, own)[0], 1);
-});
+type Shape = {
+  args: string[];
+  native?: boolean;
+  says?: string;
+};
+type Route = {
+  success: Shape;
+  choice?: Shape;
+  retry: Shape;
+};
 
-await test("prefixed snapshot answers natively", (t) => {
-  const home = mkdtempSync(join(tmpdir(), "wire-snapshot-"));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
-  const listing = '{"threads": [{"threadId": "worker", "status": "idle"}]}';
-  writeFileSync(join(home, "threads.json"), listing);
-  const args = "--harness demo snapshot --from t3 threads.json --out out.json".split(" ");
-  const exercise = (python: boolean) => {
-    const result = run(home, python, args, { AO_ALLOW_PYTHON: "0" });
-    return [...result, readFileSync(join(home, "out.json"), "utf8")];
-  };
-  const oracle = exercise(true);
-  assert.equal(oracle[0], 0);
-  assert.deepEqual(exercise(false), oracle);
-});
+const scores = [
+  "--size",
+  "2",
+  "--uncertainty",
+  "1",
+  "--deps",
+  "2",
+  "--consequences",
+  "1",
+  "--verification",
+  "1",
+  "--coordination",
+  "2",
+];
+const available = ["--available", "codex:gpt-6-2-sol"];
+const expected = ["--ref", "r", "--expected", "codex:gpt-5.4@high"];
 
-// The engine builds these examples itself, so Python is disallowed.
-for (const line of [
-  "land-check --ref x --risk hgh",
-  "scope --base main --role implementor",
-  "review-round --ref x --result claen",
-  "dispatch-check --ref r --expected codex:gpt-5.4@high --role reviwer",
-  "select --available codex:gpt-5.4 --role reviwer",
-  "snapshot x --from code",
-]) {
-  const [command = "", ...rest] = line.split(" ");
-  await test(`a prefixed ${command} corrected example keeps the harness words`, (t) => {
-    const { home } = checkout(t);
-    const args = ["--harness=demo", command, ...rest];
-    const oracle = run(home, true, args);
-    assert.ok(String(oracle[2]).includes("orch.py --harness=demo " + command), String(oracle[2]));
-    assert.deepEqual(run(home, false, args, { AO_ALLOW_PYTHON: "0" }), oracle);
-  });
+// Each success and native retry must work with the bridge disabled. Retry inputs exercise the
+// route's own retry or refusal. classify, severity, policy and snapshot have no gate retry.
+// Reads use only the copied checkout and assets. No route may touch a live forge, and pure
+// queries and choice errors must leave the checkout unchanged.
+const matrix = {
+  classify: {
+    success: { args: scores, native: true },
+    choice: { args: ["--size", "9", ...scores.slice(2)] },
+    retry: { args: ["--size", "2"] },
+  },
+  surface: {
+    success: { args: ["--phases", "1"], native: true },
+    retry: { args: ["--phases", "3", "--children", "4", "--owner-steers"] },
+  },
+  severity: {
+    success: { args: ["--assets", "severity.yaml"], native: true, says: "P0: harness override" },
+    retry: { args: ["--assets", "missing.yaml"] },
+  },
+  policy: {
+    success: { args: ["--review-required", "yes"], native: true },
+    choice: { args: ["--review-required", "yesx"] },
+    retry: { args: ["--repo", "missing"] },
+  },
+  select: {
+    success: { args: [...available, "--complexity", "standard", "--risk", "low"], native: true },
+    choice: { args: ["--available", "codex:gpt-5.4", "--role", "reviwer"], native: true },
+    retry: { args: ["--available", "x:unknown"] },
+  },
+  "dispatch-check": {
+    success: {
+      args: [
+        ...expected,
+        "--provider",
+        "codex",
+        "--model",
+        "gpt-5.4",
+        "--effort",
+        "high",
+        "--service-tier",
+        "default",
+        "--worker-run",
+        "worker",
+      ],
+      native: true,
+    },
+    choice: { args: [...expected, "--role", "reviwer"], native: true },
+    retry: { args: [...expected, "--selection", "missing"] },
+  },
+  scope: {
+    success: { args: ["--base", "{base}", "--head", "{head}"], native: true },
+    choice: { args: ["--base", "main", "--role", "implementor"], native: true },
+    retry: {
+      args: [
+        "--base",
+        "{base}",
+        "--head",
+        "{head}",
+        "--ref",
+        "#12",
+        "--author",
+        "claude:claude-opus-5-5@high",
+        "--author-role",
+        "implementer",
+        "--ledger",
+        "ledger.jsonl",
+        "--full",
+      ],
+      native: true,
+      says: "retry: orch.py --harness=demo scope",
+    },
+  },
+  "review-round": {
+    success: { args: ["--ref", "r", "--text-only"], native: true },
+    choice: { args: ["--ref", "x", "--result", "claen"], native: true },
+    retry: { args: ["--ref", "r", "--run-id", "worker", "--base", "{base}", "--head", "{head}"] },
+  },
+  "land-check": {
+    success: {
+      args: ["--ref", "PR-1", "--risk", "low", "--base", "{base}", "--head", "{head}"],
+      native: true,
+    },
+    choice: { args: ["--ref", "x", "--risk", "hgh"], native: true },
+    retry: {
+      args: ["--ref", "o/r#1", "--risk", "low", "--base", "a".repeat(40), "--head", "b".repeat(40)],
+      native: true,
+      says: "retry: orch.py --harness demo land-check",
+    },
+  },
+  "retro-check": {
+    success: { args: ["--repo", "demo"], native: true },
+    choice: { args: ["--repo", "demo", "--landing-lane", "direc"] },
+    retry: {
+      args: ["--repo", "demo", "--landing-lane", "direct", "--base", "{base}", "--head", "{head}"],
+      native: true,
+      says: "orch.py --harness demo land-check",
+    },
+  },
+  snapshot: {
+    success: { args: ["--from", "t3", "threads.json", "--out", "out.json"], native: true },
+    choice: { args: ["threads.json", "--from", "code"], native: true },
+    retry: { args: ["--from", "t3", "missing.json"] },
+  },
+} satisfies Record<string, Route>;
+
+function state(home: string) {
+  return Object.fromEntries(
+    readdirSync(home, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile() && !entry.parentPath.startsWith(join(home, ".git")))
+      .map(({ name, parentPath }) => {
+        const path = join(parentPath, name);
+        const contents = path.endsWith(".lock.sqlite")
+          ? "<SQLite lock>"
+          : readFileSync(path, "utf8")
+              .replaceAll(home, "<home>")
+              .replaceAll(pythonRegex(`"ts"(: ?)"[^"]+"`, "g"), '"ts"$1"<timestamp>"');
+        return [path.slice(home.length + 1), contents];
+      }),
+  );
 }
 
-// The engine leaves these usage errors to Python.
-for (const line of [
-  "classify --size 9",
-  "policy --review-required yesx",
-  "retro-check --repo demo --landing-lane direc",
-]) {
-  const [command = "", ...rest] = line.split(" ");
-  await test(`a prefixed ${command} choice error reads as Python's`, (t) => {
-    const { home } = checkout(t);
-    const args = ["--harness=demo", command, ...rest];
-    const oracle = run(home, true, args);
-    assert.ok(String(oracle[2]).includes("invalid choice"), String(oracle[2]));
-    assert.deepEqual(run(home, false, args), oracle);
-  });
+type Mode = "python" | "engine" | "native";
+
+function exercise(
+  { dir, seed, base, head }: ReturnType<typeof checkout>,
+  mode: Mode,
+  command: string,
+  shape: Shape,
+  keyed: boolean,
+) {
+  const home = join(dir, "run");
+  cpSync(seed, home, { recursive: true });
+  if (command === "scope" || command === "dispatch-check" || command === "surface") {
+    const local = join(home, ".local", "state", "agent-orchestration");
+    mkdirSync(local, { recursive: true });
+    writeFileSync(join(local, "host-id"), "a".repeat(32) + "\n");
+  }
+  const args = shape.args.map((arg) => arg.replace("{base}", base).replace("{head}", head));
+  if (keyed) args.push("--idempotency-key", "k1");
+  const env = mode === "native" ? { AO_ALLOW_PYTHON: "0" } : {};
+  const trace = (keyed ? ["demo", "demo", "other"] : ["demo"]).map((harness) =>
+    run(home, mode === "python", ["--harness=" + harness, command, ...args], env).map((part) =>
+      typeof part === "string" ? part.replaceAll(home, "<home>") : part,
+    ),
+  );
+  const files = state(home);
+  rmSync(home, { recursive: true });
+  return { trace, files };
+}
+
+await test("the differential covers the whole prefixed allowlist", () => {
+  assert.deepEqual(new Set(Object.keys(matrix)), PREFIXED_COMMANDS);
+});
+
+for (const [command, route] of Object.entries<Route>(matrix)) {
+  for (const [kind, shape] of Object.entries<Shape | undefined>({
+    ...route,
+    keyed: route.success,
+  })) {
+    if (shape === undefined) continue;
+    await test(`prefixed ${command}: ${kind}`, (t) => {
+      const initial = checkout(t);
+      const keyed = kind === "keyed";
+      const oracle = exercise(initial, "python", command, shape, keyed);
+      const [[code, stdout, stderr] = []] = oracle.trace;
+      if (kind === "success") assert.equal(code, 0, String(stdout) + String(stderr));
+      if (kind === "choice") assert.ok(String(stderr).includes("invalid choice"), String(stderr));
+      if (shape.says !== undefined) assert.ok(String(stdout).includes(shape.says), String(stdout));
+      assert.deepEqual(exercise(initial, "engine", command, shape, keyed), oracle);
+      if (shape.native === true && !keyed) {
+        assert.deepEqual(exercise(initial, "native", command, shape, false), oracle);
+      }
+    });
+  }
 }

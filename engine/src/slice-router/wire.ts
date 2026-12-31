@@ -151,8 +151,6 @@ async function timed(
   [command = "", ...argv]: readonly string[],
   { route, cwd, assetsPath, globalHarness, answers }: Call,
 ): Promise<{ result: Dispatched; ms: number } | undefined> {
-  if (globalHarness !== undefined && !PREFIXED_COMMANDS.has(command))
-    return { result: { status: "defer", reason: "--harness" }, ms: 0 };
   try {
     const dispatch = await options.load(command, argv);
     const before = Date.now();
@@ -412,6 +410,9 @@ async function withoutPython(original: readonly string[], options: WireOptions):
   const encoding = encodingProblem(original, env);
   if (encoding !== undefined) return refuse(options, encoding);
   if (env.AO_ENGINE === "python") return refuse(options, pythonRefusal(options));
+  const root = rootAnswer(parsed);
+  if (root === undefined && globalHarness !== undefined && !PREFIXED_COMMANDS.has(cmd ?? ""))
+    return refuseDeferred(options, argv, "--harness");
   const help = helpWithoutPython(argv);
   if (help !== undefined) {
     write(options.stdout, process.stdout, help);
@@ -420,7 +421,8 @@ async function withoutPython(original: readonly string[], options: WireOptions):
   const path = knownAssetsPath(env);
   const read = options.read ?? readFile;
   const pre =
-    rootAnswer(parsed) ?? usageBeforeConfig(cmd ?? "", subArgv, env, cwd, path ?? "", read);
+    root ??
+    usageBeforeConfig(cmd ?? "", subArgv, env, cwd, path ?? "", read, globalHarness !== undefined);
   if (pre?.status === "handled") {
     write(options.stdout, process.stdout, pre.stdout);
     write(options.stderr, process.stderr, pre.stderr);
@@ -469,6 +471,7 @@ export async function runPorted(
     return root.exitCode;
   }
   if (command === undefined) return undefined;
+  if (globalHarness !== undefined && !PREFIXED_COMMANDS.has(command)) return undefined;
   const follow = options.follow?.get(command);
   if (!ported.has(command) && follow === undefined) return undefined;
   const loaded = optedIn(argv, base, read, options);
