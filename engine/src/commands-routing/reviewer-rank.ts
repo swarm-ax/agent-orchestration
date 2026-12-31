@@ -1,5 +1,5 @@
 import { attach, bands, compareOffers, paceAdvice, penalize, spareAdvisory } from "./pace-order.ts";
-export { spareAdvisory, paceAdvice, bands, penalize };
+export { spareAdvisory, paceAdvice, bands, compareOffers, penalize };
 // Cut 3 of the reviewer `select`: the pick over the real pools `loadSelectHost` reads, when a
 // reviewer meets the tier. Everything Python would answer otherwise defers by name. Reads only.
 
@@ -8,10 +8,10 @@ import * as models from "../reviewer-selection/entry.ts";
 import { cooled } from "./history.ts";
 import {
   noteLines,
-  bestEffort,
   catalogSkip,
   COSTS,
   dispatchRef,
+  offerEffort,
   POLICIES,
   precedence,
   quota,
@@ -21,7 +21,7 @@ import {
   type Scan,
 } from "./rank.ts";
 import { requireOneRoute, sameFamily, stageOf, supersede } from "./reviewer-identity.ts";
-export { requireOneRoute, sameFamily };
+export { requireOneRoute, sameFamily, supersede };
 export { reserveNotes } from "./pace-order.ts";
 import { paceMissing, pacing, partitions, requireNoResetPreview } from "./reviewer-pacing.ts";
 import { requireDefaults, scores, spendsSpare, viewed, type View } from "./reviewer-view.ts";
@@ -38,6 +38,8 @@ export type RankCall = {
   risk: string;
   coordination?: string;
   taskFloor?: number;
+  /** Rank the strongest effort of every offer, whatever its score, against the same tier. */
+  belowTier?: boolean;
   untracked?: boolean;
   serviceTier?: RankServiceTier;
   unreadableOffer?: Context["unreadableOffer"];
@@ -190,7 +192,7 @@ export function consider(ranking: Ranking, scan: Scanned, pair: string): void {
   const cost = COSTS.indexOf(found.get("cost") as string);
   if (cost < 0) deferNow("model cost");
   const blocked = models.instanceBlocked(pool, offer.emergency, mid, found, context.resolve);
-  const best = bestEffort(found, blocked, context.floor, context.ladderCap);
+  const best = offerEffort({ ...context, emergency: offer.emergency }, found, blocked);
   if (typeof best === "string") {
     scan.notes.push([pair, best]);
     return;
@@ -198,7 +200,8 @@ export function consider(ranking: Ranking, scan: Scanned, pair: string): void {
   const serviceTier = ranking.serviceTier?.(pool, found, provider, ranking.poolId, scan.granted);
   const spare = serviceTier === undefined ? legacySpare : serviceTier.name === "default";
   const policy = models.modelPolicy(pool, mid, found, group, context.avoid);
-  const nearFloor = best.top < context.floor + 3;
+  const asked = context.top === true ? (context.taskFloor ?? context.floor) : context.floor;
+  const nearFloor = best.top < asked + 3;
   const spends = spare && found.get("cost") !== "emergency" && !context.emergency.has(best.effort);
   const read = pacing(pool, group, context.now, { highRisk, policy, spends }, context.assets);
   const key = precedence(context, found, pool, { group, policy, state, nearFloor, cost, best });
@@ -245,7 +248,8 @@ function rankContext(
     ...(call.coordination !== undefined ? { ladderCap: call.ladder?.cap ?? "high" } : {}),
     assets,
     unreadableOffer: call.unreadableOffer,
-    floor,
+    floor: call.belowTier === true ? 0 : floor,
+    top: call.belowTier === true,
     taskFloor: call.taskFloor ?? floor,
     paced: floor >= Number(floors.get("T3")),
     resolve,

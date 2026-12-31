@@ -3,7 +3,7 @@ import * as models from "../reviewer-selection/entry.ts";
 import { text, type Flags } from "./argv.ts";
 import { calibrated, capabilityLine, cooled, markHandbacks } from "./history.ts";
 import { implementerHost, requireQuietFollowups } from "./implementer-host.ts";
-import { implementerStop, STACKED } from "./implementer-stop.ts";
+import { formStop, STACKED } from "./implementer-stop.ts";
 import { dispatchRef, noteLines, POLICIES, type Row } from "./rank.ts";
 import {
   bands,
@@ -55,6 +55,7 @@ function ranked(
   ui: boolean,
   surface: string,
   harness: string,
+  env: RoutingEnv,
 ): RoutingResult {
   const { catalog, resolve, now } = host;
   const { assets: given, shared, poolId, rows } = viewed(host.assets, host.rows);
@@ -84,20 +85,25 @@ function ranked(
     granted: new Set(),
     excluded: new Map(),
   };
+  const offers = { author: undefined, assets, shared, poolId, grants, scan };
   for (const pair of pairs) consider({ context, grants, shared, poolId, highRisk }, scan, pair);
   if (scan.granted.size) deferNow("skipped implementer offers");
-  const stop = implementerStop(scan, host, surface, ui);
-  if (stop !== undefined) return stop;
+  const below = { ...call, available: pairs, implementer: "" };
+  const stop = formStop({ offers, tier, floor, below }, { host, env, harness }, surface, ui);
+  if (stop !== undefined) {
+    host.passed();
+    return stop;
+  }
   requireOneRoute(scan.rows);
   if (family) applyFamilyKeys(scan.rows, family);
   penalize(scan.rows);
   const evidence = { rows, assets, catalog, resolve, now: now.ms, ...call };
   const lines = markHandbacks(scan.rows, evidence);
   const original = [...scan.rows];
-  const sort = (offers: Row[]) => {
-    orderOffers(catalog, offers);
-    bands(offers, assets);
-    return offers[0];
+  const sort = (order: Row[]) => {
+    orderOffers(catalog, order);
+    bands(order, assets);
+    return order[0];
   };
   sort(scan.rows);
   const order = calibrated(scan.rows, evidence, undefined, true);
@@ -110,7 +116,6 @@ function ranked(
   if (advisory !== undefined) lines.push(advisory);
   if (surface) lines.unshift(STACKED);
   else if (pick.key[0] === 1 || pick.key[1] === 1) lines.push(preferenceNote(pick));
-  const offers = { author: undefined, assets, shared, poolId, grants, scan };
   lines.push(...reserveNotes(pick, scan.rows, { offers, host, available: pairs, tier, floor }));
   lines.push(...spareAdvisory(scan, paceAdvice(original, pick, sort)));
   if (scan.notes.length > 0) lines.push(...noteLines(scan.notes));
@@ -187,7 +192,8 @@ export function selectImplementer(
   requireForm(flags, family, surface);
   try {
     const host = implementerHost(env, text(flags, "--plan"), text(flags, "--ref"));
-    return ranked(host, pairs, { complexity, risk }, family, flags.has("--ui"), surface, harness);
+    const ui = flags.has("--ui");
+    return ranked(host, pairs, { complexity, risk }, family, ui, surface, harness, env);
   } catch (error) {
     if (mustSurface(error)) throw error;
     return deferNow(error instanceof Error ? error.message : "implementer ranking needs Python");

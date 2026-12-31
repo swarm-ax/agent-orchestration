@@ -5,6 +5,7 @@ import process from "node:process";
 import { fmtOff } from "../commands/assets/exhaust-reset.ts";
 import { preference } from "../core/entry.ts";
 import { exhaustedTier, type Exhausted, type Offers } from "./exhausted-tier.ts";
+export { noOfferStop, type Asking } from "./implementer-stop.ts";
 import { ledgerLines } from "./ledger-lines.ts";
 import { noteLines } from "./rank.ts";
 import type { RankCall } from "./reviewer-rank.ts";
