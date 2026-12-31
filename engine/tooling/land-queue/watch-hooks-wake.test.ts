@@ -165,3 +165,17 @@ void test("unreadable registration state keeps bytes and the wake result", async
   assert.equal(readFileSync(path, "utf8"), "invalid");
   assert.match(String(warnings.mock.calls[0]?.arguments[0]), /queue-watch.*action:/u);
 });
+
+// Only a healthy service with active delivery and a successful hook can replace the hint.
+void test("enqueue keeps the wait hint unless the service is healthy and delivering", async (t) => {
+  for (const health of ["ok", "failed", "t3"] as const) {
+    const { env, dir } = watchHome(t, "running");
+    const assets = join(env.HOME, "assets.yaml");
+    writeFileSync(assets, "preferences:\n  queue_watch:\n    delivery: t3\n");
+    writeFileSync(join(dir, "watches", "health"), health);
+    const q = queue({ env: { ...env, AGENT_ORCHESTRATION_ASSETS: assets } });
+    assert.equal(await q.run(...enqueue), 0);
+    assert.equal(records(dir)[0]?.watch?.thread, env.T3CODE_THREAD_ID);
+    assert.equal(q.lines.some((line) => line.startsWith("next: run in background:")), health !== "t3");
+  }
+});

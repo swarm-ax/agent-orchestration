@@ -341,3 +341,19 @@ void test("an accepted send only retries the record within the same evaluator", 
   assert.equal(messages.length, 1);
   assert.equal(record()?.delivered[0]?.notice.id, watch.id);
 });
+
+void test("refused send backs off one notice while the next notice remains eligible", async (t) => {
+  const { f, end, record, run, messages, time } = fixture(t);
+  end();
+  f.accept = () => false;
+  await run();
+  end("closed", { pr: 2 });
+  f.accept = () => true;
+  await run();
+  assert.equal(messages.length, 2);
+  assert.equal(record()?.pending.length, 1);
+  assert.equal(record(2)?.delivered.length, 1);
+  time(START + 90_000);
+  await run();
+  assert.equal(record()?.delivered.length, 1);
+});

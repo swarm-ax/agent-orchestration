@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
-import { addWatch, readRecords, stateDir, tryLock } from "./store.ts";
+import { addWatch, endWatch, readRecords, stateDir, tryLock } from "./store.ts";
 
 const CLI = fileURLToPath(new URL("../cli.ts", import.meta.url));
 const ENTRIES = [CLI, fileURLToPath(new URL("../native.ts", import.meta.url))];
@@ -26,7 +27,7 @@ const WATCH = {
 function fixture(t: TestContext, gh: string) {
   const home = mkdtempSync(join(tmpdir(), "ao-queue-service-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  const env = { HOME: home, PATH: `${home}${delimiter}/usr/bin${delimiter}/bin` };
+  const env: NodeJS.ProcessEnv = { HOME: home, PATH: `${home}${delimiter}/usr/bin${delimiter}/bin` };
   const dir = stateDir(env);
   assert.ok(dir !== undefined);
   writeFileSync(join(home, "gh"), `#!/bin/sh\n${gh}\n`, { mode: 0o755 });
@@ -44,7 +45,7 @@ function fixture(t: TestContext, gh: string) {
     });
     return child;
   };
-  return { home, dir, run, start };
+  return { home, dir, env, run, start };
 }
 
 async function until(check: () => boolean) {
@@ -165,3 +166,109 @@ void test(
     assert.ok(f.run(["status"]).stdout.startsWith("queue-watch: not running\n"));
   },
 );
+
+// Route                        Answer                      Defers / must never happen
+// Off or missing executable    Watch as before             Pending unchanged, no delivery reads
+// Executable, missing database  Visible hold                Keep pending; resolve next cycle
+// Question during forge read    Visible hold                Fake CLI receives nothing
+// Send refuses                  Back off this notice        Watch other PRs; no delivered record
+// Send accepts                  Commit acknowledgement      Never acknowledge before exit 0
+// Skill replaced during send    Finish and exit 0            No second send from old version
+
+const PREFIX = "orchestration_v2_projection_";
+const GH_DELIVERY = GH_CLOSED.replace(JSON.stringify(PR), JSON.stringify({ ...PR, merged: false }));
+
+function deliveryFixture(t: TestContext, script = 'cat >"$HOME/sent"') {
+  const f = fixture(t, GH_DELIVERY);
+  f.env.T3CODE_HOME = "~/custom";
+  const assets = join(f.home, "assets.yaml");
+  f.env.AGENT_ORCHESTRATION_ASSETS = assets;
+  const t3 = join(f.home, "custom", "runtime");
+  const executable = join(t3, "versions", "1", "t3");
+  mkdirSync(join(t3, "versions", "1"), { recursive: true });
+  writeFileSync(executable, "#!/bin/sh\n" + script, { mode: 0o755 });
+  const active = join(t3, "service-state.json");
+  writeFileSync(active, '{"activeVersion":"1"}');
+  const detected = Date.now() - 60_000;
+  const watch = addWatch(f.dir, { ...WATCH, head: HEAD }, detected);
+  endWatch(f.dir, watch, { outcome: "closed", url: "" }, detected);
+  const database = join(f.home, "custom", "userdata", "statev2.sqlite");
+  const enable = () => writeFileSync(assets, "preferences:\n  queue_watch:\n    delivery: t3\n");
+  const createDatabase = (question: boolean) => {
+    mkdirSync(join(database, ".."), { recursive: true });
+    const db = new DatabaseSync(database);
+    try {
+      db.exec(`
+        CREATE TABLE ${PREFIX}metadata(projection_name TEXT, schema_version INTEGER);
+        INSERT INTO ${PREFIX}metadata VALUES ('thread-projections',2);
+        CREATE TABLE ${PREFIX}threads(thread_id TEXT, archived_at TEXT, deleted_at TEXT);
+        INSERT INTO ${PREFIX}threads VALUES ('${WATCH.thread}',NULL,NULL);
+        CREATE TABLE ${PREFIX}runtime_requests(thread_id TEXT, kind TEXT, status TEXT);
+        ${question ? `INSERT INTO ${PREFIX}runtime_requests VALUES ('${WATCH.thread}','user_input','pending');` : ""}
+      `);
+    } finally {
+      db.close();
+    }
+  };
+  return {
+    ...f, active, enable, createDatabase,
+    sent: join(f.home, "sent"),
+    record: () => readRecords(f.dir)[0]?.record,
+  };
+}
+
+void test("delivery opts in, holds without a database or during a question, and records true", (t) => {
+  const f = deliveryFixture(t);
+  const check = () => {
+    const run = f.run(["serve", "--once"]);
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.stderr, "");
+  };
+  check();
+  assert.equal(f.record()?.pending[0]?.held, undefined);
+  f.enable();
+  check();
+  assert.equal(f.record()?.pending[0]?.held?.reason, "snapshot-unreadable");
+  f.createDatabase(true);
+  check();
+  assert.equal(f.record()?.pending[0]?.held?.reason, "question");
+  assert.equal(existsSync(f.sent), false);
+  rmSync(join(f.home, "custom", "userdata"), { recursive: true });
+  f.createDatabase(false);
+  check();
+  assert.match(readFileSync(f.sent, "utf8"), /^Automatic tool notice\. This answers no question\./u);
+  assert.equal(f.record()?.pending.length, 0);
+  assert.equal(f.record()?.delivered.length, 1);
+  rmSync(f.sent);
+  check();
+  assert.equal(existsSync(f.sent), false);
+});
+
+void test("opted-in delivery with no T3 leaves the notice untouched and stays quiet", (t) => {
+  const f = deliveryFixture(t);
+  f.enable();
+  rmSync(f.active);
+  const run = f.run(["serve", "--once"]);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.stderr, "");
+  assert.equal(f.record()?.pending[0]?.held, undefined);
+  assert.equal(existsSync(f.sent), false);
+});
+
+void test("the installed version changes during a send", { timeout: 8000 }, async (t) => {
+  const f = deliveryFixture(t, 'cat >"$HOME/sending"\nwhile [ ! -e "$HOME/finish" ]; do sleep 0.05; done\nmv "$HOME/sending" "$HOME/sent"');
+  f.enable();
+  f.createDatabase(false);
+  f.env.AO_SKILL_DIR = f.home;
+  const skill = join(f.home, "SKILL.md");
+  writeFileSync(skill, '---\nmetadata:\n  version: "1.0.0"\n---\n');
+  const child = f.start(CLI);
+  const exited = once(child, "exit");
+  await until(() => existsSync(join(f.home, "sending")));
+  writeFileSync(skill + ".new", '---\nmetadata:\n  version: "1.0.1"\n---\n');
+  renameSync(skill + ".new", skill);
+  assert.equal(f.record()?.pending.length, 1);
+  writeFileSync(join(f.home, "finish"), "");
+  assert.deepEqual(await exited, [0, null]);
+  assert.equal(f.record()?.delivered.length, 1);
+});
