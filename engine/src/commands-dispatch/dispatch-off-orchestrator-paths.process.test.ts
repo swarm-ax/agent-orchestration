@@ -154,7 +154,7 @@ const verificationCases: Case[] = [
       ...offAssets,
       "ledger.jsonl.gates.json": gates("r/github.com/o/r#12"),
     },
-    defers: true,
+    oracleExitCode: 0,
   },
   {
     name: "off beside another held dispatch",
@@ -181,7 +181,7 @@ const verificationCases: Case[] = [
     files: { ...offAssets, "ledger.jsonl.gates.json": gates("r/item-c39b2b45f65f6a534ee3dfd4") },
     ledger: "",
     args: expected(),
-    defers: true,
+    oracleExitCode: 0,
   },
   {
     name: "off expected at the review cap",
@@ -279,8 +279,8 @@ const orchestratorCases: Case[] = [
   {
     name: "orchestrator other settings",
     ledger: own,
-    args: onItem({ "--effort": "low" }),
-    defers: true,
+    args: onItem({ "--effort": "low", "--assets": "../home/assets.yaml" }),
+    oracleExitCode: 3,
   },
   {
     name: "orchestrator other ref",
