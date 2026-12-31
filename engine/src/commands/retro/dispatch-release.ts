@@ -11,7 +11,7 @@ import { stampOf } from "../ledger/common.ts";
 import { active, snapshot } from "./dispatch-decide.ts";
 import { prepareRetroWrite, withRetroLock } from "./dispatch.ts";
 import { dispatchIdentity, dispatchRef, type Row } from "./ledger.ts";
-import { locate } from "./locate.ts";
+import { checkRetroLockCreatable, locate } from "./locate.ts";
 import { releaseRows } from "./release-rows.ts";
 import { isIllegalTransition, updated } from "./reservations.ts";
 
@@ -87,6 +87,7 @@ export function runReleaseDispatch(argv: readonly string[], env: RetroEnv): Retr
   const lockPath = ledger + ".retro.lock.sqlite";
   const lock = lstatSync(lockPath, { throwIfNoEntry: false });
   if (lock === undefined) {
+    checkRetroLockCreatable(ledger);
     const { rows } = releaseRows(ledger, repo, true);
     const { now } = nowFromFlags(flags, at.env);
     if (findReleaseMatch(rows, ref, claim, signature, now) !== undefined)

@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs, {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -327,7 +328,8 @@ for (const field of FIELDS)
   });
 
 // Dispatch release routes:
-// - Missing lock and no match in a stable ledger: refuse without creating a lock or writing a row.
+// - Missing lock, creatable lock path, stable ledger without a match: refuse without writing.
+// - Missing lock with an uncreatable path: defer without attempting to create the lock.
 // - Missing lock with a match, or a lock appearing during the read: defer without locking or writing.
 // - Empty lock: defer without reading the ledger or opening the lock.
 // - Existing lock: decide from the ledger under that lock (the cases above).
@@ -369,6 +371,62 @@ const unlocked: [string, Segments][] = [
   // Another writer has made the file and not yet its schema.
   ["a lock still being created", { "ledger.jsonl": HELD, [LOCK]: "" }],
 ];
+
+void test("defers without a retro lock when an unsafe sidecar remains", () => {
+  const box = sandbox({ [LOCK + "-journal"]: "" }, false);
+  try {
+    chmodSync(join(box.cfg, LOCK + "-journal"), 0o644);
+    const before = tree(box.cfg);
+    assert.equal(port(box, RELEASE).status, "defer");
+    assert.deepEqual(tree(box.cfg), before);
+  } finally {
+    rmSync(box.root, { recursive: true, force: true });
+  }
+});
+
+for (const [name, relative] of [
+  ["the default ledger parent", undefined],
+  ["an explicit ledger parent", "ledger.jsonl"],
+  ["a missing ledger parent", "missing/ledger.jsonl"],
+] as const)
+  void test(`defers without a retro lock when ${name} cannot host it`, (t) => {
+    if (process.getuid?.() === 0) return t.skip("root can create files in a mode-0500 directory");
+    const segments = { "ledger.jsonl": HELD.replace('"c-1"', '"c-2"') };
+    const boxes = [sandbox(segments, false), sandbox(segments, false)] as const;
+    const [mine, real] = boxes;
+    try {
+      for (const { cfg } of boxes) chmodSync(cfg, 0o500);
+      const args = (box: Box): string[] =>
+        relative === undefined ? RELEASE : [...RELEASE, "--ledger", join(box.cfg, relative)];
+      const before = tree(mine.cfg);
+      assert.deepEqual(python(real, args(real)), {
+        exitCode: 1,
+        stdout: "action: restore access to the retro ledger and rerun retro-check\n",
+        stderr: "",
+      });
+      assert.equal(port(mine, args(mine)).status, "defer");
+      assert.deepEqual(tree(mine.cfg), before);
+    } finally {
+      for (const { cfg, root } of boxes) {
+        chmodSync(cfg, 0o700);
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  });
+
+void test("defers without a retro lock when the SQLite path is too long", () => {
+  const box = sandbox({}, false);
+  try {
+    const directory = join(box.cfg, "a".repeat(200), "b".repeat(200), "c".repeat(100));
+    mkdirSync(directory, { recursive: true });
+    const argv = [...RELEASE, "--ledger", join(directory, "ledger.jsonl")];
+    assert.equal(port(box, argv).status, "defer");
+    assert.deepEqual(readdirSync(directory), []);
+  } finally {
+    rmSync(box.root, { recursive: true, force: true });
+  }
+});
+
 for (const [name, segments] of unlocked)
   void test(`defers without a write or a lock: ${name}`, () => {
     const box = sandbox(segments, false);

@@ -99,6 +99,13 @@ export function ensureDirs(dir: string, leafMode: number): void {
   if (!statSync(dir).isDirectory()) throw new Error("directory path is not a directory");
 }
 
+/** Read-only check of the directory where a new file or its ancestors would be created. */
+export function checkLedgerDirCreatable(dir: string): string {
+  const { realDir, missing } = resolveLedgerDir(dir);
+  if (!missing) allow(realDir, WX);
+  return realDir;
+}
+
 export function prepareLedgerDir(real: string): void {
   const folder = dirname(real);
   if (!isAbsent(folder)) return;
