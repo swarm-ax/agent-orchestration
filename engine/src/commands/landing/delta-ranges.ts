@@ -6,7 +6,15 @@ import { defer } from "./complex-ref.ts";
 import { checkAuthors, type PassCheck } from "./delta-ranges-authors.ts";
 import { emptyDelta, listed } from "./delta-ranges-evidence.ts";
 import { checkRanges, inheritedFindings } from "./delta-ranges-inherited.ts";
-import { DeltaWalk, deltaOf, rangeOf, runOf, unresolved, type Pair } from "./delta-ranges-walk.ts";
+import {
+  DeltaWalk,
+  deltaOf,
+  found,
+  rangeOf,
+  runOf,
+  unresolved,
+  type Pair,
+} from "./delta-ranges-walk.ts";
 import type { RC } from "./node-reviews.ts";
 import { LandingAdviceError } from "./review-evidence.ts";
 export { automatic, preserves } from "./replay-probe.ts";
@@ -160,6 +168,14 @@ function foresee({ rc, walk, lines }: Context, matching: readonly Pair[], checkP
   } while (guesses.next());
   walk.facts.guesses = undefined;
 }
+/** The walk compares every delta with every finding and resolution, some once per earlier delta. A
+ * ledger past these bounds goes to Python. Real ones hold about ten reviews and under 200 pairs. */
+const MAX_REVIEWS = 2_000;
+const MAX_PAIRS = 20_000;
+function checkSize(rows: readonly Row[]): void {
+  const marks = rows.reduce((sum, row) => sum + (found(row) ? 1 : 0) + listed(row).length, 0);
+  if (rows.length > MAX_REVIEWS || rows.length * marks > MAX_PAIRS) defer("long delta history");
+}
 export function landing(
   rc: RC,
   rows: readonly Row[],
@@ -168,6 +184,7 @@ export function landing(
   lines: string[],
   probe: boolean,
 ): Result {
+  checkSize(rows);
   if (rows.some((r) => typeof (r.run_id ?? "") !== "string")) defer("missing delta run");
   const { o, pre, pol, git, entries } = rc;
   const walk = new DeltaWalk({ o, pre, pol, git, entries }, rows, target);
