@@ -55,7 +55,9 @@ for (const ref of ["EX-7", "#42", "forge.example/acme/widget#42"]) {
       const trace = (python: boolean) => {
         writeFileSync(tsLedger, seed);
         rmSync(index, { force: true });
-        const steps = ref === "#42" ? [gap] : [gap, gap, clean, finding];
+        const last =
+          ref === "EX-7" ? finding : ["--run-id", "regression", "--result", "regression"];
+        const steps = ref === "#42" ? [gap] : [gap, gap, clean, last];
         return steps.map((step) => {
           const argv = [...shared, ...step];
           const result = python
@@ -82,13 +84,84 @@ for (const ref of ["EX-7", "#42", "forge.example/acme/widget#42"]) {
         actual.map((step) => step.rc),
         ref === "#42" ? [3] : [3, 3, 0, 0],
       );
-      assert.ok(actual[0]?.index?.includes('"inputs":null'));
+      assert.equal(actual[0]?.index?.includes('"inputs":null'), true);
       if (ref !== "#42") {
-        assert.equal(actual[0]?.ledger, actual[1]?.ledger);
+        assert.equal(actual[0].ledger, actual[1]?.ledger);
         assert.equal(actual[2]?.index, null);
-        assert.ok(actual[2]?.ledger.includes("resolved-unclassified"));
-        assert.ok(actual[3]?.index?.includes('"reason":"continue"'));
+        assert.ok(actual[2].ledger.includes("resolved-unclassified"));
+        const reason = ref === "EX-7" ? "continue" : "redesign";
+        assert.equal(actual[3]?.index?.includes(`"reason":"${reason}"`), true);
+        assert.equal(actual[3].ledger.includes('"event":"friction"'), reason === "redesign");
       }
+    },
+  );
+}
+
+// A reused legacy run under a project alias must stop before any gate is recorded.
+// A foreign project sharing the checkout's commit must also hold without creating an index.
+for (const alias of [true, false]) {
+  void test(
+    alias
+      ? "a moved legacy run cannot replace aliased findings"
+      : "shared commits hold a foreign review before gate creation",
+    (t) => {
+      pinUuid(t);
+      const { cwd, base, head } = makeRepo();
+      const ref = "topic";
+      const prior = {
+        event: "review-round",
+        repo: "other",
+        ref,
+        run_id: "a:b",
+        role: "reviewer",
+        result: "findings",
+        ...(alias ? { finding_classes: { security: 1 } } : {}),
+        head,
+        base,
+      };
+      const seed = JSON.stringify(prior) + "\n";
+      const config = alias ? "preferences: {ledger: {repo_aliases: {other: widget}}}\n" : "";
+      const { tsLedger, assets, env } = makeBox(config, seed);
+      const argv = [
+        "--repo-dir",
+        cwd,
+        "--assets",
+        assets,
+        "--ledger",
+        tsLedger,
+        "--now",
+        NOW,
+        "--ref",
+        ref,
+        "--base",
+        base,
+        "--head",
+        head,
+        "--evidence",
+        "green",
+        "--result",
+        "clean",
+        "--run-id",
+        alias ? "a%3Ab" : "fresh",
+      ];
+      const expected = runPython(cwd, argv, env);
+      const unchanged = () => {
+        assert.equal(readFileSync(tsLedger, "utf8"), seed);
+        assert.equal(existsSync(tsLedger + ".gates.json"), false);
+      };
+      unchanged();
+      const actual = runReviewRoundCommand(argv, { cwd, env: { ...env, AO_ALLOW_PYTHON: "0" } });
+      assert.equal(actual.status, "handled", JSON.stringify({ actual, expected }));
+      assert.equal(actual.exitCode, alias ? 1 : 3);
+      assert.deepEqual(
+        { rc: actual.exitCode, stdout: actual.stdout, stderr: actual.stderr },
+        expected,
+      );
+      assert.ok(
+        expected.stdout.includes(alias ? "dispatch a fresh reviewer turn" : "verified projects:"),
+        expected.stdout,
+      );
+      unchanged();
     },
   );
 }
