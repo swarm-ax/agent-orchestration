@@ -63,6 +63,9 @@ void test("refusals say how long to pause and never carry what GitHub or gh wrot
     [http("401 Unauthorized", [], MARKER), 1, 0],
     [http("429 Too Many Requests", ["Retry-After: 120"], MARKER), 1, 120_000],
     [http("403 Forbidden", [], `secondary rate limit ${MARKER}`), 1, 60_000],
+    [http("429 Too Many Requests", [], MARKER), 1, 60_000],
+    [http("429 Too Many Requests", ["Retry-After: 1"], MARKER), 1, 60_000],
+    [http("429 Too Many Requests", ["Retry-After: soon"], MARKER), 1, 60_000],
     [http("403 Forbidden", [], MARKER), 1, undefined],
     [http("500 Oops", [], MARKER), 1, undefined],
     ["", 4, 0],
@@ -133,5 +136,13 @@ void test("no token reaches gh, the old test address, the state, the log or an e
         assert.ok(!readFileSync(join(state, name), "utf8").includes(MARKER), name);
   }
   assert.equal(requests, 0);
+  const names = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"];
+  const saved = names.map((name) => [name, process.env[name]] as const);
+  t.after(() => {
+    for (const [name, value] of saved) if (value !== undefined) process.env[name] = value;
+  });
+  for (const name of names) process.env[name] = MARKER;
+  await runQueueWatch(["serve", "--once"], fakeGh(t, http("200 OK", [], "[]")).env);
+  for (const name of names) assert.equal(process.env[name], undefined, `${name} stays inherited`);
   assert.ok(lines.length > 0 && !lines.join("\n").includes(MARKER));
 });

@@ -42,6 +42,7 @@ export type Health = {
 
 /** Longest time between two health writes while something is watched. */
 export const HEARTBEAT_MS = 5 * 60_000;
+// Two missed heartbeats. Design v3 said 3 minutes, which needs a disk write in every check.
 const STALE_MS = 12 * 60_000;
 const MAX_ERRORS = 3;
 export const REPO_SLUG = pythonRegex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$");

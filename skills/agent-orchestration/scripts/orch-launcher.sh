@@ -1155,6 +1155,8 @@ skill_dispatch() {
   if "$engine_only"; then
     unset _AO_RELEASED
     engine_command=$1
+    # An always-on process: gh reads its own login, so no token may stay in its environment.
+    [ "$1" != queue-watch ] || unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
     edit=
     what=
     if [ "${AO_ENGINE:-}" = python ] || python_pinned; then engine_only_fail pin; fi

@@ -2,6 +2,7 @@
 // or forwards a token, and nothing gh prints on stderr is read.
 import { Buffer } from "node:buffer";
 import { spawn } from "node:child_process";
+import process from "node:process";
 
 import { signalGroup } from "../lifecycle-supervisor.ts";
 import type { Env } from "./store.ts";
@@ -23,6 +24,7 @@ export type Transport = {
 
 const REQUEST_MS = 15_000;
 const HOUR_MS = 3_600_000;
+const MIN_LIMIT_MS = 60_000;
 // gh prefers these over its own login; GH_DEBUG prints requests.
 const DROPPED = new Set([
   "GH_TOKEN",
@@ -41,15 +43,23 @@ const failed = (error: string, pauseMs?: number): Reply => ({
   pauseMs,
 });
 
+/**
+ * Removes inherited tokens from this process too. The launcher does it before the engine starts, and
+ * a service unit has to start it without them: /proc keeps the environment a process began with.
+ */
+export function dropTokens(): void {
+  for (const name of DROPPED) delete process.env[name];
+}
+
 /** How long GitHub asks to wait, or `undefined` when this is not a rate limit. */
 function rateLimitMs(headers: Map<string, string>, body: string): number | undefined {
   const after = Number(headers.get("retry-after") ?? "");
   if (after > 0) return Math.min(after * 1000, HOUR_MS);
   if (headers.get("x-ratelimit-remaining") === "0") {
     const reset = Number(headers.get("x-ratelimit-reset") ?? "") * 1000 - Date.now();
-    return Math.min(Math.max(reset, 60_000), HOUR_MS);
+    return Math.min(Math.max(reset, MIN_LIMIT_MS), HOUR_MS);
   }
-  return body.toLowerCase().includes("rate limit") ? 60_000 : undefined;
+  return body.toLowerCase().includes("rate limit") ? MIN_LIMIT_MS : undefined;
 }
 
 /** Reads `gh api --include` output. gh exits 1 on a 304, so the status line decides, not the code. */
@@ -66,7 +76,8 @@ function parseReply(text: string, path: string): Reply {
   }
   const body = text.slice(end + 4);
   const known = status === 200 || status === 304 || status === 404;
-  const limited = status === 403 || status === 429 ? rateLimitMs(headers, body) : undefined;
+  let limited = status === 403 || status === 429 ? rateLimitMs(headers, body) : undefined;
+  if (status === 429) limited = Math.max(limited ?? 0, MIN_LIMIT_MS);
   return {
     status,
     etag: headers.get("etag") ?? "",

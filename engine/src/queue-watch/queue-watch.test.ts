@@ -105,10 +105,10 @@ function fixture(t: TestContext, answer: Answer) {
         }
       } finally {
         stop("SIGTERM");
-        process.removeListener("SIGTERM", stop);
-        process.removeListener("SIGINT", stop);
       }
-      return running;
+      const code = await running;
+      assert.equal(process.listeners("SIGTERM").length, before);
+      return code;
     },
     add: async (pr: number, repo = "o/r", head = HEAD) =>
       assert.equal(
@@ -319,6 +319,37 @@ void test("a stop makes no further request and is not a failure", async (t) => {
   assert.equal(cancelled, 1);
   assert.equal(f.reads.length, 1);
   assert.deepEqual([f.health().stopped, f.health().lastError], [true, ""]);
+});
+
+void test("a single check also ends its request on SIGTERM, and leaves no handler", async (t) => {
+  const before = (["SIGTERM", "SIGINT"] as const).map((name) => process.listeners(name).length);
+  let release = (_reply: Reply): void => {};
+  const f = fixture(t, () => new Promise<Reply>((resolve) => (release = resolve)));
+  await f.add(1);
+  const running = f.once();
+  await turns(1_000);
+  const stop = process.listeners("SIGTERM").at(before[0] ?? 0);
+  stop?.("SIGTERM");
+  release(reply(0, {}, { error: "stopping" }));
+  assert.equal(await running, 1, "it did not finish its check");
+  assert.equal(f.cancelled, 1);
+  assert.deepEqual(
+    (["SIGTERM", "SIGINT"] as const).map((name) => process.listeners(name).length),
+    before,
+  );
+});
+
+void test("a pull request GitHub does not show keeps its watch and degrades the health", async (t) => {
+  const f = fixture(t, () => reply(404));
+  await f.add(1);
+  assert.equal(await f.once(), 1);
+  assert.deepEqual(f.names("watches"), ["o__r__1.json"]);
+  const { consecutiveErrors, lastOkAt, lastError } = f.health();
+  assert.deepEqual([consecutiveErrors, lastOkAt], [1, ""]);
+  assert.match(lastError, pythonRegex("^o/r#1: HTTP 404; action: "));
+  // It stays degraded between the retries, and the other watches keep their pace.
+  await f.until(() => f.health().consecutiveErrors >= 3);
+  assert.equal(f.reads.filter((path) => path === "/repos/o/r/pulls/1").length, 2);
 });
 
 void test("a deleted watches folder makes no busy loop, and the timer finds the new one", async (t) => {

@@ -39,7 +39,7 @@ type Session = {
   /** Last answer of each path, for its 304. */
   replies: Map<string, { etag: string; pulls: Pull[] }>;
   /** Watches whose pull request GitHub does not show, by watch id. */
-  missing: Map<string, { since: number; retryAt: number }>;
+  missing: Map<string, { since: number; retryAt: number; name: string }>;
   /** Requests that used quota since `hourStart`. */
   spent: number;
   hourStart: number;
@@ -170,8 +170,11 @@ async function check(
     if (pull === undefined) {
       // A 404 can also be lost access, so it ends the watch only when it lasts.
       const since = missing?.since ?? now;
-      if (now - since >= MISSING_END_MS) finish(service, watch, "unavailable", "");
-      else session.missing.set(watch.id, { since, retryAt: now + MISSING_RETRY_MS });
+      const name = `${watch.repo}#${watch.pr}`;
+      session.missing.set(watch.id, { since, retryAt: now + MISSING_RETRY_MS, name });
+      if (now - since < MISSING_END_MS) return;
+      finish(service, watch, "unavailable", "");
+      session.missing.delete(watch.id);
       return;
     }
   }
@@ -265,10 +268,8 @@ export async function serve(service: Service, intervalMs: number, once: boolean)
     service.github.cancel();
     wake(true);
   };
-  if (!once) {
-    process.on("SIGTERM", stop);
-    process.on("SIGINT", stop);
-  }
+  process.on("SIGTERM", stop);
+  process.on("SIGINT", stop);
   const watcher = watchFolder(folder, () => {
     changed = true;
     wake(false);
@@ -303,14 +304,20 @@ export async function serve(service: Service, intervalMs: number, once: boolean)
       changed = false;
       const failure = await cycle(service, session);
       if (session.stopped()) break;
-      if (failure === undefined) {
+      const [missing] = session.missing.values();
+      const problem =
+        missing === undefined
+          ? ""
+          : `${missing.name}: HTTP 404; action: check that gh can see it, or run orch queue-watch remove`;
+      const error = failure?.message ?? problem;
+      if (error === "") {
         health.consecutiveErrors = 0;
         health.lastOkAt = new Date(service.now()).toISOString();
       } else {
         health.consecutiveErrors += 1;
-        service.log(`error: ${failure.message}`);
+        if (failure !== undefined || error !== health.lastError) service.log(`error: ${error}`);
       }
-      health.lastError = failure?.message ?? "";
+      health.lastError = error;
       health.activeWatches = readWatches(service.dir).length;
       saveHealth();
       if (once) break;
@@ -325,11 +332,13 @@ export async function serve(service: Service, intervalMs: number, once: boolean)
       }
     }
   } finally {
+    process.off("SIGTERM", stop);
+    process.off("SIGINT", stop);
     watcher.close();
     health.stopped = true;
     saveHealth();
     release();
   }
-  // Only a single check reports its failure; a service told to stop stopped cleanly.
-  return once && health.consecutiveErrors > 0 ? 1 : 0;
+  // Only a single check reports that it failed or was cut; a service told to stop stopped cleanly.
+  return once && (health.consecutiveErrors > 0 || session.stopped()) ? 1 : 0;
 }

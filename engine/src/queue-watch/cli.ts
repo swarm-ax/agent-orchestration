@@ -6,7 +6,7 @@ import { parseArgs } from "node:util";
 
 import { pythonRegex } from "../parity/regex.ts";
 import { serve } from "./daemon.ts";
-import { ghTransport } from "./github.ts";
+import { dropTokens, ghTransport } from "./github.ts";
 import {
   addWatch,
   healthProblem,
@@ -110,6 +110,7 @@ async function dispatch(args: string[], env: Env): Promise<number> {
 }
 
 export async function runQueueWatch(args: string[], env: Env = process.env): Promise<number> {
+  dropTokens();
   try {
     return await dispatch(args, env);
   } catch (error) {
