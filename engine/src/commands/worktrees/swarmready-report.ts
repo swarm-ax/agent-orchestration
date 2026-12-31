@@ -23,21 +23,24 @@ export function candidates(run: Run, rows: SwarmreadyRow[]): string[] {
   });
 }
 
+function missingRegistration(run: Run, rows: SwarmreadyRow[]): string | undefined {
+  if (run.request.path === undefined) return undefined;
+  const missing = rows.find((row) => row.reason === "registration-missing");
+  if (missing === undefined) return undefined;
+  const next =
+    typeof missing.next === "string" && missing.next !== ""
+      ? oneLine(missing.next)
+      : `git -C ${shellQuote(run.root)} worktree list --porcelain`;
+  return `registration-missing. Run ${next}`;
+}
+
 /** The one line worth showing, most urgent first. */
 export function lineFor(run: Run, policy: WorktreePolicy, answer: Answer): string | undefined {
   const prefix = run.request.mode === "auto" ? "note:" : "action:";
   // Nothing below may say a checkout was kept when the outcome is unknown.
   if (answer.unanswered === true) return `${prefix} ${oneLine(String(answer.failure))}`;
-  if (run.request.path !== undefined) {
-    const missing = answer.rows.find((row) => row.reason === "registration-missing");
-    if (missing !== undefined) {
-      const next =
-        typeof missing.next === "string" && missing.next !== ""
-          ? oneLine(missing.next)
-          : `git -C ${shellQuote(run.root)} worktree list --porcelain`;
-      return `${prefix} registration-missing. Run ${next}`;
-    }
-  }
+  const registration = missingRegistration(run, answer.rows);
+  if (registration !== undefined) return `${prefix} ${registration}`;
   if (run.nonUtf8 || nonUtf8(answer.rows))
     return `action: a registered worktree has a non-UTF-8 name, so every worktree is kept (non-utf8-registration); run git -C ${shellQuote(run.root)} worktree list --porcelain -z | od -An -tx1, rename or remove it, then rerun`;
   for (const row of answer.rows) {
