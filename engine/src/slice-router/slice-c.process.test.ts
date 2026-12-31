@@ -18,6 +18,7 @@ import test from "node:test";
 import {
   guardDefer,
   type Spec,
+  seedUpstreamLock,
   ro,
   mut,
   dfr,
@@ -306,15 +307,14 @@ const specs: Spec[] = [
   ro("backlog of an empty sandbox", [["backlog", "--repo", "r"]]),
   ro("retro-check of an empty ledger", [["retro-check", "--repo", "r"]]),
   ro("retro-check mode refusal", [["retro-check", "--repo", "r", "--severity", "P1"]]),
-  // `retro-check --upstream` is decided in `commands/retro` on a quiet host: the refusals before any
-  // write, then the routing from the plain ledger (which takes the retro lock, like the oracle).
+  // Upstream routing takes an existing retro lock to decide from the ledger.
   ro("retro-check --upstream without the active claim", [
     ["retro-check", "--repo", "r", "--upstream", "1"],
   ]),
-  mut("retro-check --upstream of an unknown retro", [["retro-check", ...ROUTE]], {
+  ro("retro-check --upstream of an unknown retro", [["retro-check", ...ROUTE]], {
     home: { "ledger.jsonl": "" },
   }),
-  mut(
+  ro(
     "retro-check --upstream of a live retro holds for owner approval",
     [["retro-check", ...ROUTE]],
     {
@@ -327,7 +327,7 @@ const specs: Spec[] = [
     [["retro-check", ...ROUTE, "--upstream-issue", `https://github.com/${TARGET}/issues/42`]],
     { home: { "ledger.jsonl": BOUND } },
   ),
-  mut("retro-check --upstream beside an assets file", [["retro-check", ...ROUTE]], {
+  ro("retro-check --upstream beside an assets file", [["retro-check", ...ROUTE]], {
     home: { "ledger.jsonl": BOUND, "assets.yaml": "{}\n" },
   }),
   ro("retro-check with a ledger", [["retro-check", "--repo", "r"]], {
@@ -428,6 +428,8 @@ function build(spec: Spec, base: string): Box {
   mkdirSync(work);
   const identity = { ".local/state/agent-orchestration/host-id": HOST };
   lay(home, { ...spec.home, ...(spec.host === true ? identity : {}) });
+  if (spec.steps.some(([, ...args]) => args.includes("--upstream") && args.includes("--claim")))
+    seedUpstreamLock(home);
   lay(work, spec.work ?? {});
   if (spec.cwd !== undefined) mkdirSync(join(work, spec.cwd), { recursive: true });
   const path = process.env.PATH ?? "";

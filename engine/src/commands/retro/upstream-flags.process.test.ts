@@ -1,8 +1,22 @@
-import { BOUND, c, later, register, timed, TRACKER, via } from "./harness.process.test.ts";
+import { join } from "node:path";
+
+import {
+  BOUND,
+  c,
+  later,
+  register,
+  seedRetroLock,
+  timed,
+  TRACKER,
+  via,
+} from "./harness.process.test.ts";
 
 // `--assets` on the `retro-check --upstream` route.
 const ALT = ["--assets", "alt/assets.yaml"];
-const bound = { files: { "alt/ledger.jsonl": BOUND } };
+const bound = {
+  files: { "alt/ledger.jsonl": BOUND },
+  prepare: (box: Parameters<typeof seedRetroLock>[0]) => seedRetroLock(box, join(box.work, "alt")),
+};
 await register([
   c("upstream --assets reads the ledger beside it", via(...ALT), bound),
   c("upstream --assets with --now asks for approval", timed(...ALT), bound),
@@ -10,7 +24,7 @@ await register([
     ...bound,
     ...later,
   }),
-  c("upstream without --assets", via(), { ledger: BOUND }),
+  c("upstream without --assets", via(), { ledger: BOUND, prepare: seedRetroLock }),
   c("upstream --assets blank", via("--assets", " ")),
   c("upstream --assets without a value", via("--assets")),
   // Python opens the assets path as typed: a trailing `/` demands a directory there.

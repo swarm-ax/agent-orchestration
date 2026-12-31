@@ -75,7 +75,7 @@ function refusalOf(
     return "use --upstream TRACKING-ISSUE with --target-repo OWNER/REPO and the active --claim";
   if (get("--diff-base") !== undefined)
     return "use --dispatch ITEM for --diff-base, --new-path or --deleted-path";
-  return get("--signature") === undefined ? undefined : "use --dispatch ITEM with --signature";
+  return undefined;
 }
 
 /** The routing request, or the refusal the oracle prints before it touches any state. */

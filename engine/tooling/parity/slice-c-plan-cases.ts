@@ -1,3 +1,6 @@
+import { join } from "node:path";
+
+import { holdLockDb } from "../../src/commands/shared/lock-db.ts";
 import type { RouteContext, SliceCCommand } from "../../src/slice-router/entry.ts";
 export { guardDefer } from "./write-guard.ts";
 
@@ -204,3 +207,7 @@ export const planCases: Spec[] = [
 ];
 
 export { type Spec, ro, mut, dfr, words, plan, P, LEDGER };
+
+export function seedUpstreamLock(home: string): void {
+  holdLockDb(join(home, "ledger.jsonl.retro.lock.sqlite")).release();
+}

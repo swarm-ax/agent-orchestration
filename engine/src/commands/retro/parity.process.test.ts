@@ -14,6 +14,7 @@ import {
   timed,
   retro,
   register,
+  seedRetroLock,
   type Case,
 } from "./harness.process.test.ts";
 
@@ -427,4 +428,4 @@ const cases: Case[] = [
   ),
 ];
 
-await register(cases);
+await register(cases.map((spec) => ({ ...spec, prepare: seedRetroLock })));
