@@ -121,16 +121,21 @@ function invalidation(
   wholeLedger: boolean,
 ): TailInvalidates {
   const { assets, row } = accepted;
-  return wholeLedger
-    ? () => true
-    : buildDispatchInvalidates(
-        assets,
-        row,
-        checked.subject.repo,
-        checked.subject.ref,
-        [row.run_id, checked.run, checked.bound?.workerRun],
-        rounds,
-      );
+  if (wholeLedger) return () => true;
+  const relevant = buildDispatchInvalidates(
+    assets,
+    row,
+    checked.subject.repo,
+    checked.subject.ref,
+    [row.run_id, checked.run, checked.bound?.workerRun],
+    rounds,
+  );
+  // A local plan of any repository can hold this call (`requireNoLocalPlan`). Its rows never carry
+  // a pull request's identity.
+  return (appended) =>
+    ((appended.event === "implementation" || appended.event === "review-round") &&
+      (appended.ref_identity as { kind?: unknown } | undefined)?.kind !== "pr") ||
+    relevant(appended);
 }
 
 /** Python holds a recorded final review, then reports identity differences, then the context flags and what it cannot read of the observation. */

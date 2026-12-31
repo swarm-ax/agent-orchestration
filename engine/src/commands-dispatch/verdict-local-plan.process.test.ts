@@ -1,11 +1,16 @@
-// A pull request receipt beside a local plan that reviewed the same range: Python's identity
-// admission can hold it (exit 3, nothing written), so the engine must leave the call to Python.
+// A dispatch-check beside a local plan that reviewed the same range: Python's identity admission
+// can hold it (exit 3, nothing written), so the engine must leave such a call to Python. The cases
+// cross every form of the call with the plan's rows.
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { pythonRegex } from "../parity/regex.ts";
 import {
   flags,
   lines,
   pull,
   receipt,
+  rounds,
   runCases,
   shasOf,
   type Case,
@@ -31,6 +36,7 @@ const spellings: [string, Fields][] = [
     { ref_identity: { version: 1, kind: "local", namespace: "r", local_id: "plan:work" } },
   ],
 ];
+const unverified = { version: 1, kind: "unverified", item_kind: "unknown", claim: "" };
 /** A checkout none of whose remotes is the pull request's repository. */
 const elsewhere = { repoName: "s", remote: "https://github.com/o/s.git" };
 
@@ -71,5 +77,119 @@ for (const role of ["reviewer", "implementer"])
     prepare: (repo) => void pull(repo),
     oracleExitCode: 0,
   });
+
+const hold = pythonRegex("hold review; local plan plan:work");
+/** An observation the worker's settings match, for `--observed`. */
+const seen = JSON.stringify({
+  providerInstanceId: "claude",
+  model: "claude-opus-5-5",
+  effort: "high",
+  serviceTier: "default",
+  childRunId: "run-1",
+  childThreadId: "thread-1",
+});
+const observe: Pick<Case, "prepare"> = {
+  prepare: (repo) => {
+    pull(repo);
+    writeFileSync(join(repo.work, "seen.json"), seen);
+  },
+};
+const unsettled = { "--provider": null, "--model": null, "--effort": null, "--service-tier": null };
+/** `--expected`, with the settings as flags or from an observation. */
+const direct = (mode: string, over: Record<string, string | null> = {}): string[] =>
+  flags({
+    "--selection": null,
+    "--expected": "claude:claude-opus-5-5@high",
+    ...(mode === "flags"
+      ? {}
+      : { ...unsettled, "--worker-run": null, "--observed": "seen.json", "--harness": "t3" }),
+    ...over,
+  });
+const url = "https://github.com/o/r/pull/12";
+for (const [spelling, identity] of spellings)
+  for (const mode of ["flags", "observed"]) {
+    for (const role of ["implementer", "reviewer", "orchestrator"])
+      cases.push({
+        name: `local plan beside --expected for a ${role}, ${mode}, ${spelling}`,
+        args: direct(mode, { "--role": role }),
+        ledger: lines(...plan(identity)),
+        ...observe,
+        defers: true,
+        oracleOutput: hold,
+      });
+    cases.push({
+      name: `local plan beside --expected by a pull URL, ${mode}, ${spelling}`,
+      args: direct(mode, { "--ref": url }),
+      ledger: lines(...plan(identity)),
+      ...observe,
+      defers: true,
+      oracleOutput: hold,
+    });
+  }
+cases.push(
+  {
+    // Python's plan match does not read the project.
+    name: "another repository's local plan beside --expected",
+    args: direct("flags"),
+    ledger: lines(...plan({}).map((row) => ({ ...row, repo: "q" }))),
+    prepare: (repo) => void pull(repo),
+    defers: true,
+    oracleOutput: pythonRegex("hold review"),
+  },
+  {
+    // The review cap would answer before the plan is read.
+    name: "local plan beside --expected at the review cap",
+    args: direct("flags"),
+    ledger: lines(...rounds(3), ...plan({})),
+    prepare: (repo) => void pull(repo),
+    defers: true,
+    oracleOutput: hold,
+  },
+  {
+    name: "local plan beside --expected for a final review",
+    args: [
+      ...direct("observed", {
+        "--role": "reviewer",
+        "--base": range.base,
+        "--head": range.head,
+      }),
+      "--final-review",
+    ],
+    ledger: lines(...plan({})),
+    ...observe,
+    defers: true,
+  },
+);
+for (const role of ["implementer", "reviewer", "orchestrator"])
+  for (const number of ["#12", "12"])
+    cases.push({
+      name: `local plan beside a shorthand ${role} receipt ${number}`,
+      args: flags({ "--ref": number }),
+      ledger: lines(
+        receipt({
+          role,
+          ref: number,
+          exact_shorthand: true,
+          ref_identity: { ...unverified, item_id: "12" },
+        }),
+        ...plan({}),
+      ),
+      prepare: (repo) => void pull(repo),
+      defers: true,
+      oracleOutput: hold,
+    });
+// A local label names no forge change, so no plan holds it and the engine still answers.
+for (const label of ["item-7", "beds"])
+  for (const mode of ["plain", "flags", "observed"])
+    cases.push({
+      name: `local plan beside --expected for the label ${label}, ${mode}`,
+      args:
+        mode === "plain"
+          ? direct("flags", { "--ref": label, "--worker-run": null, ...unsettled })
+          : direct(mode, { "--ref": label }),
+      ledger: lines(...plan({})),
+      ...observe,
+      oracleExitCode: 0,
+    });
 
 await runCases(cases);

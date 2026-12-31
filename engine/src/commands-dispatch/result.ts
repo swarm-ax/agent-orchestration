@@ -25,6 +25,15 @@ export type DispatchEnv = {
   lockMeter?: LockMeter | undefined;
 };
 
+/** Python's identity admission can hold a call on a forge change for a local plan that reviewed the
+ * same range. Such a plan needs an `implementation` and a `review-round` row; which rows form one
+ * is not modelled, so a ledger with both is left to Python. */
+export function requireNoLocalPlan(entries: readonly { readonly row: unknown }[]): void {
+  const has = (event: string): boolean =>
+    entries.some(({ row }) => (row as { event?: unknown } | null)?.event === event);
+  if (has("implementation") && has("review-round")) deferNow("local plan");
+}
+
 /** `defer` means: run the Python oracle (fail closed, never a guess). */
 export type DispatchResult =
   | { status: "handled"; exitCode: number; stdout: string; stderr: string }
