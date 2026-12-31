@@ -7,7 +7,7 @@ import { reviewAuthorRuns } from "../commands/review/node-round-helpers.ts";
 import { readRegularFile } from "../regular-file.ts";
 import type { Accepted } from "./receipt-lookup.ts";
 import { deferNow, type DispatchEnv, flagValue, type readArgs } from "./result.ts";
-import { capped } from "./verdict-holds.ts";
+import { budgetHistory, capped } from "./verdict-holds.ts";
 import type { Slot, Stop } from "./verdict-range.ts";
 import type { Plan } from "./verdict-rows.ts";
 
@@ -132,7 +132,7 @@ type Seen = {
   call: CycleCall;
   history: History;
   snapshots: rev.Row[];
-  rounds: rev.Row[];
+  rounds: readonly rev.Row[];
   cycle: rev.CorrectionCycle;
   pending: (locked: boolean) => CycleAnswer;
 };
@@ -199,7 +199,8 @@ export function correctedCycle(call: CycleCall, history: History): CycleAnswer {
   const options = cappedOptions(ports, history);
   if (options === undefined)
     return rev.truthy(decision?.cap_v1) ? hold(rev.CORRECTION_DISABLED, false) : undecided();
-  const rounds = history.rounds.map((row) => rev.reviewRow(row));
+  // `review-round --resolves` repeats a round: the spend is counted over one row a turn.
+  const rounds = budgetHistory(history.rounds, { repo, ref });
   let cycle: rev.CorrectionCycle;
   try {
     const before = { rounds, snapshots, decision: decision ?? {}, final: {} };

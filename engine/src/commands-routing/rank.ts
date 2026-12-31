@@ -75,6 +75,7 @@ export type Row = {
   serviceTier?: ServiceTier | undefined;
   /** Rated efforts the pool offers up to the cap, lowest effort first. */
   rated: [string, number][];
+  blocked?: ReadonlySet<string | null>;
   key: number[];
   pace?: PaceOffer;
 };

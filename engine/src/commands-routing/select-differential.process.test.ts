@@ -526,12 +526,17 @@ await test("C6 holds on an unexpected discovery read failure", () =>
         throw new Error("unavailable");
       },
     });
-    const lines = reviewerItemC6({ freshCache: cache, harness: "t3", excludeProviders: [] }, host, {
-      implementer: author,
-      complexity: "standard",
-      risk: "low",
-      available: [sibling],
-    });
+    const lines = reviewerItemC6(
+      { freshCache: cache, harness: "t3", excludeProviders: [] },
+      host,
+      {
+        implementer: author,
+        complexity: "standard",
+        risk: "low",
+        available: [sibling],
+      },
+      {},
+    );
     assert.equal(lines?.[0]?.startsWith("error: cannot verify"), true);
     assert.equal(lines[1]?.startsWith("action: rerun select without --available"), true);
     silent(b, [...review, sibling], "");

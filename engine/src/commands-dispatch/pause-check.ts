@@ -144,6 +144,12 @@ const ISSUE_URL = pythonRegex(
 );
 const SHORT_FORGE = pythonRegex(String.raw`^[a-z0-9][a-z0-9-]*/[a-z0-9_.-]+#([1-9][0-9]{0,8})\Z`);
 const PLAN_REF = pythonRegex(String.raw`^plan:[A-Za-z0-9][A-Za-z0-9_.:-]*\Z`);
+// A claim whose item is not a number (`github.com/o/r#own-1`, `#own-1`): Python's `_ref_key` leaves it
+// as typed, so only an equal label or record names it.
+const NAMED_CLAIM = pythonRegex(
+  String.raw`^(?:github\.com/[a-z0-9_.~-]+/[a-z0-9_.~-]+)?#(?![0-9]+\Z)[a-z0-9][a-z0-9_.:-]*\Z`,
+  "i",
+);
 const FIELD_CONTROL = pythonRegex(String.raw`[\x1c-\x1f]`);
 
 function refNumberOf(ref: string): string | undefined {
@@ -164,6 +170,7 @@ function isScopeRef(ref: string): boolean {
     ISSUE_URL.test(ref) ||
     SHORT_FORGE.test(ref) ||
     PLAN_REF.test(ref) ||
+    NAMED_CLAIM.test(ref) ||
     BARE.test(ref)
   );
 }

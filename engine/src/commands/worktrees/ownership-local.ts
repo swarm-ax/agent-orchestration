@@ -201,6 +201,11 @@ function itemLine({ source, start, columns }: Table, id: string): number {
 export type PlanHost = {
   mentions: (content: string) => boolean;
   ids: ReadonlySet<string> | undefined;
+  request?: Set<string>;
+  /** Every thread an unlocated active item names, listed or not. */
+  named: Set<string>;
+  /** Active items that name neither a checkout nor a thread. */
+  unattributed: Set<string>;
 };
 type PlanContext = PlanHost & {
   repo: string;
@@ -257,25 +262,33 @@ function planFile(path: string, context: PlanContext): Claim[] {
     throw new Error(`${reason(error)}; ${action}`);
   }
 }
-/** An active item without a locator: the export decides only if it lists all of its threads. */
+/** An active item without a locator: the export decides if it lists all of its threads; one
+ * that names none only keeps unclaimed checkouts protected. */
 function unlocated(
   { at, path, id }: { at: string; path: string; id: string },
   named: string[],
-  listed: ReadonlySet<string> | undefined,
+  { ids: listed, request, named: threadsNamed, unattributed }: PlanHost,
 ): void {
   const threads = [...new Set(named.map((thread) => thread.trim()))].filter(
     (thread) => thread !== "",
   );
   const missing = `active item ${id} has no ownership locator`;
+  if (threads.length === 0) {
+    note(`note: plans: ${at}: ${missing} and no thread; unclaimed checkouts stay protected`);
+    unattributed.add(at);
+    return;
+  }
+  for (const thread of threads) threadsNamed.add(thread);
   const unlisted = threads.filter((thread) => listed?.has(thread) !== true);
-  if (threads.length > 0 && unlisted.length === 0) {
+  if (unlisted.length === 0) {
     note(`plans: ${at}: ${missing}; the sessions export decides for its threads`);
     return;
   }
-  const without =
-    threads.length === 0
-      ? "no thread"
-      : `thread ${unlisted.join(", ")} is not in ${listed === undefined ? "a valid" : "the"} sessions export`;
+  if (request !== undefined) {
+    for (const thread of unlisted) request.add(thread);
+    return;
+  }
+  const without = `thread ${unlisted.join(", ")} is not in ${listed === undefined ? "a valid" : "the"} sessions export`;
   throw new Error(
     `${missing} and ${without}; action: add a Branch or path to item ${id} in ${path}, ` +
       "or list its thread in Threads and pass a current --sessions-file that has it",
@@ -326,7 +339,7 @@ function itemClaims(path: string, input: Buffer, current: boolean, context: Plan
         const threads = field("threads").split(",");
         for (const { thread } of anchors) if (text(thread)) threads.push(thread);
         const at = `${path}:${lineOf()}`;
-        unlocated({ at, path, id }, threads, context.ids);
+        unlocated({ at, path, id }, threads, context);
       }
       return activeClaims(rows, id, repo);
     } catch (error) {

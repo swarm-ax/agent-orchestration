@@ -1,4 +1,4 @@
-// Only the note can use opaque text. Other flags flow into identifiers, paths and option parsing.
+// Notes and repository names can use Unicode. Other flags flow into identifiers, paths and option parsing.
 import { text, type Flags, type Spec } from "../../commands-ledger/argv.ts";
 import { ASCII, printable, pyPrintable, utf8Io } from "../../host/text.ts";
 import { parseFlagsWith, type Rules } from "../shared/argv.ts";
@@ -24,7 +24,7 @@ export function parseLog(
     value: (value, name) => {
       if (!rules.value(value, name)) return false;
       if (!ASCII.test(value)) {
-        if (name !== "--note") deferNow("non-ASCII argument");
+        if (name !== "--note" && name !== "--repo") deferNow("non-ASCII argument");
         utf8Io(env);
         printable(value, env);
       }
