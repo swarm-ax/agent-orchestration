@@ -8,6 +8,7 @@ import { strip as pyStrip } from "../../core/yaml.ts";
 import { pythonRegex as re } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { readRegularFile } from "../../regular-file.ts";
+import { repoKey as plainKey } from "../landing/identity.ts";
 import { deferNow } from "../shared/result.ts";
 
 const SUFFIX = ".threads.json";
@@ -119,7 +120,10 @@ function matchesRepoFilter(
 ): boolean {
   if (!isObj(data) || !str(data.repo)) return false;
   if (pyStrip(data.repo) !== data.repo) deferNow("snapshot repo needs Python");
-  return repoKey(data.repo) === repoFilter;
+  const matched = repoKey(data.repo) === repoFilter;
+  // Python keys an unaliased snapshot by its raw name: a path is not its basename there.
+  if (matched && plainKey(data.repo) !== data.repo) deferNow("snapshot repo needs Python");
+  return matched;
 }
 
 type Tally = {

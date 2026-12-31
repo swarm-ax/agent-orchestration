@@ -2,7 +2,15 @@
 // writes. Forms the port does not model defer.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -420,3 +428,118 @@ for (const spec of emptied) {
     }
   });
 }
+
+// Shapes the cross-family review of #3381 found: answered as Python does, or deferred unwritten.
+const signal = (more: object): object => friction({ signature: "tool:git:lock", ...more });
+const twice = (one: string, two: string, key: string): string =>
+  three +
+  lines(signal({ [key]: HOLE })).replace(JSON.stringify(HOLE), one) +
+  lines(signal({ [key]: HOLE })).replace(JSON.stringify(HOLE), two);
+const picked = (version: string): object[] =>
+  [1, 2, 3].map((n) => ({
+    ts: at("10"),
+    event: "select",
+    repo: "demo",
+    ref: `s${version}${String(n)}`,
+    skill_version: version,
+  }));
+const snapshot = (repo: string): Record<string, string> => ({
+  "plans/p.threads.json": JSON.stringify({
+    repo,
+    updated_at: at("10"),
+    threads: [{ id: "a", ref: "20", state: "running", role: "implementer" }],
+  }),
+});
+const store = (command: string, enabled = "true"): Record<string, string> => ({
+  "assets.yaml": `preferences:\n  evidence_store:\n    enabled: ${enabled}\n    command: ${command}\n`,
+});
+const cleared = [1, 2, 3].flatMap((n) =>
+  ["held", "resolved-override"].map((reason) => ({
+    ts: at("11"),
+    event: "gate",
+    gate: "\udc00",
+    reason,
+    ref: `demo/${String(n)}`,
+  })),
+);
+
+const matched: Case[] = [
+  { name: "a missing store command, retro due", active: lines(urgent), files: store("nope") },
+  {
+    name: "a missing store command, claimed",
+    active: lines(urgent, start(at("11"))),
+    flags: ["--claim", "c-1"],
+    files: store("nope"),
+  },
+  { name: "a missing store command, nothing due", active: lines(friction()), files: store("nope") },
+  { name: "a disabled store", active: lines(urgent), files: store("/bin/true", "false") },
+];
+
+const left: Case[] = [
+  { name: "a store that would run", active: lines(urgent), files: store("/bin/true") },
+  { name: "a snapshot keyed by a path", active: three, files: snapshot("/tmp/demo") },
+  { name: "ref 1 and ref true", active: twice("1", "true", "ref") },
+  { name: "run ids past 2**53", active: twice("9007199254740992", "9007199254740993", "run_id") },
+  { name: "an infinite run id", active: twice("1e400", "null", "run_id") },
+  {
+    name: "full-width version digits",
+    active:
+      three +
+      lines(...picked("\uff11.0.0"), ...picked("2.0.0")) +
+      lines(signal({}), signal({ ref: "8" })),
+  },
+  {
+    name: "a no-break space in a repository",
+    active: three + lines(signal({}), signal({ repo: "de\u00a0mo" })),
+  },
+  { name: "a lone surrogate, retro running", active: lines(...cleared, start(at("11"))) },
+  {
+    name: "a lone surrogate, wrong claim",
+    active: lines(...cleared, start(at("11"))),
+    flags: ["--claim", "c-2"],
+  },
+];
+
+for (const spec of matched) {
+  void test(`matches: ${spec.name}`, () => {
+    const box = sandbox(spec);
+    try {
+      const result = port(box, argvOf(spec));
+      assert.ok(result.status === "handled", result.status === "defer" ? result.reason : "");
+      const { exitCode, stdout, stderr } = result;
+      assert.deepEqual({ exitCode, stdout, stderr }, oracle(box, argvOf(spec)));
+    } finally {
+      rmSync(box.root, { recursive: true, force: true });
+    }
+  });
+}
+
+for (const spec of left) {
+  void test(`defers without a write: ${spec.name}`, () => {
+    const box = sandbox(spec);
+    try {
+      const before = tree(box.cfg);
+      assert.equal(port(box, argvOf(spec)).status, "defer");
+      assert.deepEqual(tree(box.cfg), before);
+    } finally {
+      rmSync(box.root, { recursive: true, force: true });
+    }
+  });
+}
+
+// Python follows `link` before `..`, so it reads another ledger than the normalized name does.
+void test("defers without a write: an assets path that climbs out of a link", () => {
+  const box = sandbox({ name: "link", active: three });
+  try {
+    mkdirSync(join(box.root, "other/child"), { recursive: true });
+    symlinkSync(join(box.root, "other/child"), join(box.cfg, "link"));
+    writeFileSync(join(box.root, "other/assets.yaml"), "providers: []\n");
+    const assetsPath = `${box.cfg}/link/../assets.yaml`;
+    const env = { ...box.env, AGENT_ORCHESTRATION_ASSETS: assetsPath };
+    const before = readdirSync(box.cfg).sort();
+    assert.equal(port({ ...box, assetsPath, env }, argvOf({ name: "" })).status, "defer");
+    assert.deepEqual(readdirSync(box.cfg).sort(), before);
+  } finally {
+    rmSync(box.root, { recursive: true, force: true });
+  }
+});

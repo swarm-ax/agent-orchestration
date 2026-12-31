@@ -63,11 +63,18 @@ function report(argv: readonly string[], env: RetroEnv): RetroCommandResult {
     tail += "; classify unknown friction when grouping evidence for filing";
   formatAdvisories(clusterSignatures(signed)).forEach(print);
   if (gates) tail += "; review gate clears in the next retro (history --gates)";
-  print(decision(state, rawNow, claim, name, { audit: audit.action, gates, tail }));
-  if (!lines.every((line) => line.isWellFormed())) deferNow("lone surrogate");
-  return handled(0, lines);
+  const closing = decision(state, rawNow, claim, name, { audit: audit.action, gates, tail });
+  print(closing);
+  // Python archives these two answers, and only these.
+  const archived = claim !== undefined || closing.startsWith("action: run retro ");
+  return handled(0, lines, archived ? audit.archive() : "");
 }
 
 export function runPlainReport(argv: readonly string[], env: RetroEnv): RetroCommandResult {
-  return guarded(() => report(argv, env), "the retro report needs Python");
+  return guarded(() => {
+    const result = report(argv, env);
+    // Python fails to print a lone surrogate, whichever branch prints it.
+    if (result.status === "handled" && !result.stdout.isWellFormed()) deferNow("lone surrogate");
+    return result;
+  }, "the retro report needs Python");
 }

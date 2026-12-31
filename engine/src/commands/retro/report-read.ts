@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path";
 
 import { deferNow, type RetroEnv } from "../../commands-retro/types.ts";
 import { retention } from "../../host/ledger.ts";
+import { pythonRegex } from "../../parity/regex.ts";
 import { hasSteeringEnv, requirePlainAssets, requirePlainPolicy } from "./deferred-guards.ts";
 import { resolveAssets } from "./deferred.ts";
 import { positionedRows, truthy, type Row } from "./ledger.ts";
@@ -11,6 +12,19 @@ import { reportEntry } from "./report-entries.ts";
 import { reportInputs } from "./report-inputs.ts";
 
 type Entry = readonly [number, Row];
+
+// Unicode digits and spaces, which only Python classifies, and digits past a double's precision.
+const UNSAFE = pythonRegex(String.raw`[^\x00-\x7f]|[0-9]{16}`);
+
+/**
+ * The advisory compares and hashes these as Python values, where `1 == True`, long integers differ
+ * and a list raises: only text and absent values read the same here.
+ */
+const plainSignal = (row: Row): boolean =>
+  [row.signature, row.repo, row.ref, row.run_id, row.ts].every(
+    (value) => value === undefined || value === null || typeof value === "string",
+  ) &&
+  [row.repo, row.skill_version].every((value) => typeof value !== "string" || !UNSAFE.test(value));
 
 export type ReportRead = ReturnType<typeof reportInputs> & {
   assetsPath: string;
@@ -42,9 +56,6 @@ export function readReport(argv: readonly string[], env: RetroEnv): ReportRead {
     keep(JSON.stringify(entry[1]).length);
     entries.push(entry);
   }
-  // The advisory hashes these: a list or an object ends Python with a TypeError.
-  const nested = (value: unknown): boolean => typeof value === "object" && value !== null;
-  if (signed.some((row) => [row.signature, row.repo, row.ref, row.run_id, row.ts].some(nested)))
-    deferNow("a signal field needs Python");
+  if (signed.some((row) => !plainSignal(row))) deferNow("a signal field needs Python");
   return { ...inputs, assetsPath, folder, ledger, entries, signed };
 }
