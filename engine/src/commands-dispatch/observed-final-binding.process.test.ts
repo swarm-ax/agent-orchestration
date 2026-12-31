@@ -8,6 +8,7 @@ import {
   flags,
   identity,
   lines,
+  makeLock,
   pull,
   receipt,
   ref,
@@ -87,6 +88,17 @@ const badWorkerNoRun: Fields = {
   childThreadId: "bad id",
   options: [{ id: "fastMode", value: false }],
 };
+
+// The locks an install holds once a receipt is bound.
+const LOCKS = ["reviews", "write", "retro", "gates.json"].map(
+  (name) => `ledger.jsonl.${name}.lock.sqlite`,
+);
+const withLocks =
+  (payload: Fields, junk?: string) =>
+  (repo: Checkout): void => {
+    writeObserved(payload)(repo);
+    for (const lock of LOCKS) makeLock(join(repo.work, "../home", lock), lock === junk);
+  };
 
 const unverifiedRun: Fields = {
   ...unverifiedNoRun,
@@ -189,7 +201,7 @@ const cases: Case[] = [
       }),
     ]),
     files: { "ledger.jsonl.gates.json": "{}" },
-    prepare: writeObserved(unverifiedNoRun),
+    prepare: withLocks(unverifiedNoRun),
   },
   // Partial replays of a bound final review.
   ...(
@@ -204,9 +216,41 @@ const cases: Case[] = [
     args: finalArgs(),
     ledger: boundFinal(over),
     files: { "ledger.jsonl.gates.json": "{}" },
-    prepare: writeObserved(payload),
+    prepare: withLocks(payload),
     ...("oracleExitCode" in over ? { oracleExitCode: over.oracleExitCode } : {}),
   })),
+  {
+    name: "final review partial replay under an unusable write lock",
+    args: finalArgs(),
+    ledger: boundFinal({}),
+    files: { "ledger.jsonl.gates.json": "{}" },
+    prepare: withLocks(unverifiedRun, "ledger.jsonl.write.lock.sqlite"),
+    oracleExitCode: 1,
+  },
+  {
+    name: "final review partial replay without the permanent locks",
+    args: finalArgs(),
+    ledger: boundFinal({}),
+    files: { "ledger.jsonl.gates.json": "{}" },
+    prepare: writeObserved(unverifiedRun),
+    strictState: true,
+    defers: true,
+  },
+  {
+    name: "final review partial replay against an unclaimed cap slot",
+    args: finalArgs(),
+    ledger: ledger(cap(), [
+      receipt({
+        ...range,
+        review_families: ["claude"],
+        event: "select",
+        worker_run: "run-1",
+        exact_run: true,
+      }),
+    ]),
+    files: { "ledger.jsonl.gates.json": "{}" },
+    prepare: withLocks(unverifiedRun),
+  },
   {
     name: "final review observed with run still binds natively",
     args: finalArgs(),

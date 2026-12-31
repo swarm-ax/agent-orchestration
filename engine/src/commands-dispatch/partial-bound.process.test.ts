@@ -9,7 +9,7 @@
 // reservation, a bound shorthand receipt, a gate index that turns invalid at the gate lock.
 // Never: a pass where Python refuses, or any write by a deferred call.
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
@@ -19,7 +19,9 @@ import { guardDefer } from "../../tooling/parity/write-guard.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { runDispatchCheck } from "./entry.ts";
 import {
+  assets,
   lines,
+  makeLock,
   NOW,
   paused,
   receipt,
@@ -56,7 +58,20 @@ const seen = (extra: Fields) =>
     ...extra,
   });
 const NO_EFFORT = { effort: undefined };
-function observed(name: string, extra: Fields, spec: Partial<Case> = {}): Case {
+// The locks an install holds once a receipt is bound.
+const REVIEWS_LOCK = "ledger.jsonl.reviews.lock.sqlite";
+const WRITE_LOCK = "ledger.jsonl.write.lock.sqlite";
+const GATE_LOCK = "ledger.jsonl.gates.json.lock.sqlite";
+const RETRO_LOCK = "ledger.jsonl.retro.lock.sqlite";
+const ALL_LOCKS = [REVIEWS_LOCK, WRITE_LOCK, GATE_LOCK, RETRO_LOCK];
+const without = (lock: string) => ALL_LOCKS.filter((name) => name !== lock);
+type Locks = { locks?: string[]; junk?: string };
+function observed(
+  name: string,
+  extra: Fields,
+  spec: Partial<Case> = {},
+  { locks = ALL_LOCKS, junk }: Locks = {},
+): Case {
   return {
     name,
     args,
@@ -65,10 +80,17 @@ function observed(name: string, extra: Fields, spec: Partial<Case> = {}): Case {
     ledger: bound(),
     prepare({ work }) {
       writeFileSync(join(work, "seen.json"), seen(extra));
+      for (const lock of locks) makeLock(join(work, "../home", lock), lock === junk);
     },
+    // A defer is compared over the whole directory, Git's and the caches included.
+    ...(spec.defers === true ? { strictState: true } : {}),
     ...spec,
   };
 }
+const OFF = {
+  ...gates,
+  "assets.yaml": assets.replace("never", "never\n  dispatch:\n    verify: off"),
+};
 function bound(over: Fields = {}, role = "reviewer"): string {
   const select = { event: "select", worker_run: run, exact_run: true, verified: true, ...over };
   return lines(receipt({ role }), receipt({ role, ...select }));
@@ -265,35 +287,147 @@ await runCases([
     ledger: bound({}, "implementer") + lines(RETRO),
     defers: true,
   }),
+  // An unusable ledger lock: Python asks to restore access, with verification on or off.
+  ...(
+    [
+      ["a partial observation", NO_EFFORT, {}, 1],
+      ["a complete observation", {}, {}, 1],
+      ["a partial observation with verification off", NO_EFFORT, { files: OFF }, 1],
+      ["a turn alone with verification off", { model: undefined }, { files: OFF }, 1],
+      ["an implementer replay", NO_EFFORT, { ledger: bound({}, "implementer") }, 1],
+      ["a resumed mismatch", XHIGH, { args: RESUMED }, 3],
+    ] as const
+  ).map(([name, extra, spec, oracleExitCode]) =>
+    observed(
+      `an unusable write lock under ${name}`,
+      extra,
+      { ...spec, oracleExitCode },
+      { junk: WRITE_LOCK },
+    ),
+  ),
+  ...[REVIEWS_LOCK, GATE_LOCK, RETRO_LOCK].map((lock) =>
+    observed(
+      `an unusable ${lock}`,
+      {},
+      { ledger: bound({}, "implementer"), defers: true },
+      { junk: lock },
+    ),
+  ),
+  // A replay that would have to create a permanent lock stays Python's, leaving no file.
+  ...[REVIEWS_LOCK, WRITE_LOCK].map((lock) =>
+    observed(`no ${lock} yet`, NO_EFFORT, { defers: true }, { locks: without(lock) }),
+  ),
+  // Complete settings, so the `ok` verdict would take the gate lock.
+  observed(
+    "no gate lock yet",
+    { childThreadId: "bad id" },
+    { defers: true },
+    { locks: without(GATE_LOCK) },
+  ),
+  // Native before this slice, so it stays answered and creates the locks as orch.py does.
+  observed("a complete replay without locks", {}, {}, { locks: [] }),
+  observed(
+    "no retro lock yet for an implementer",
+    NO_EFFORT,
+    { ledger: bound({}, "implementer"), defers: true },
+    { locks: without(RETRO_LOCK) },
+  ),
+  observed("an unverified replay needs no gate lock", NO_EFFORT, {}, { locks: without(GATE_LOCK) }),
+  observed(
+    "a resumed mismatch without a gate lock",
+    XHIGH,
+    { args: RESUMED, defers: true },
+    { locks: without(GATE_LOCK) },
+  ),
 ]);
 
-// Python ignores the entries and holds; the engine leaves it to Python, writing no row or gate.
-void test("a resumed mismatch whose gate index turns invalid at the lock defers", () => {
-  const base = realpathSync(mkdtempSync("/tmp/partial-bound-index-"));
+// Python ignores the entries and holds; the engine leaves it to Python, writing no file.
+for (const locks of [ALL_LOCKS, []]) {
+  void test(`a gate index that turns invalid at the lock defers, ${locks.length} locks`, () => {
+    const base = realpathSync(mkdtempSync("/tmp/partial-bound-index-"));
+    try {
+      mkdirSync(join(base, "a"));
+      const spec = observed("index", XHIGH, { strictState: true }, { locks });
+      const box = sandbox(spec, join(base, "a"));
+      const gatesFile = join(box.home, "ledger.jsonl.gates.json");
+      const before = box.state();
+      const argv = RESUMED;
+      const env = {
+        cwd: box.cwd,
+        assetsPath: box.env.AGENT_ORCHESTRATION_ASSETS,
+        repoRoot: box.work,
+      };
+      const hook = { reached: false };
+      const beforeGateLock = () => {
+        hook.reached = true;
+        writeFileSync(gatesFile, '{"x":1}');
+      };
+      const actual = guardDefer(["dispatch-check", ...argv], () =>
+        runDispatchCheck(argv, { ...env, env: box.env }, { beforeGateLock }),
+      );
+      assert.equal(actual.status, "defer", JSON.stringify(actual));
+      assert.equal(hook.reached, locks.length > 0);
+      const key = "home/ledger.jsonl.gates.json";
+      assert.deepEqual(box.state(), hook.reached ? { ...before, [key]: '{"x":1}' } : before);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+}
+
+// Both engines wait 30 s for the write lock, then ask to restore access.
+void test("a write lock held past the wait", { timeout: 120_000 }, async () => {
+  const base = realpathSync(mkdtempSync("/tmp/partial-bound-busy-"));
+  const holders: ReturnType<typeof spawn>[] = [];
   try {
-    mkdirSync(join(base, "a"));
-    const box = sandbox(observed("index", { model: undefined, effort: "xhigh" }), join(base, "a"));
-    const gatesFile = join(box.home, "ledger.jsonl.gates.json");
-    const ledger = readFileSync(join(box.home, "ledger.jsonl"), "utf8");
-    const argv = [...args, "--resumed"];
-    const env = {
-      cwd: box.cwd,
-      assetsPath: box.env.AGENT_ORCHESTRATION_ASSETS,
-      repoRoot: box.work,
-    };
-    const beforeGateLock = () => writeFileSync(gatesFile, '{"x":1}');
-    const actual = guardDefer(["dispatch-check", ...argv], () =>
-      runDispatchCheck(argv, { ...env, env: box.env }, { beforeGateLock }),
+    const off = observed("busy", { model: undefined }, { files: OFF });
+    const [native, oracle] = ["native", "oracle"].map((name) => {
+      mkdirSync(join(base, name));
+      return sandbox(off, join(base, name));
+    });
+    assert.ok(native && oracle);
+    for (const box of [native, oracle]) {
+      const holder = spawn("python3", ["-c", HOLD, join(box.home, WRITE_LOCK)]);
+      holders.push(holder);
+      await new Promise((resolve) => holder.stdout.once("data", resolve));
+    }
+    const [actual, expected] = await Promise.all([
+      writer(native, args),
+      invoke("python3", [orch, "dispatch-check", ...args], {
+        cwd: oracle.cwd,
+        env: oracle.env,
+        encoding: "utf8",
+      }).then(
+        () => ({ status: 0, stdout: "", stderr: "" }),
+        (error: { code: number; stdout: string; stderr: string }) => ({
+          status: error.code,
+          stdout: error.stdout,
+          stderr: error.stderr,
+        }),
+      ),
+    ]);
+    assert.equal(expected.status, 1, expected.stdout);
+    assert.deepEqual(actual, expected);
+    assert.equal(
+      readFileSync(join(native.home, "ledger.jsonl.gates.json"), "utf8"),
+      readFileSync(join(oracle.home, "ledger.jsonl.gates.json"), "utf8"),
     );
-    assert.equal(actual.status, "defer", JSON.stringify(actual));
-    assert.equal(readFileSync(gatesFile, "utf8"), '{"x":1}');
-    assert.equal(readFileSync(join(box.home, "ledger.jsonl"), "utf8"), ledger);
   } finally {
+    for (const holder of holders) holder.kill();
     rmSync(base, { recursive: true, force: true });
   }
 });
 
 const invoke = promisify(execFile);
+const orch = new URL("../../../skills/agent-orchestration/scripts/orch.py", import.meta.url)
+  .pathname;
+const HOLD = `
+import sqlite3, sys, time
+db = sqlite3.connect(sys.argv[1], isolation_level=None)
+db.execute("BEGIN EXCLUSIVE")
+print("held", flush=True)
+time.sleep(120)
+`;
 const entry = new URL("./entry.ts", import.meta.url).href;
 const script = `
   import {runDispatchCheck} from "${entry}";
@@ -310,7 +444,7 @@ async function writer(box: ReturnType<typeof sandbox>, argv: string[]) {
     const { stdout, stderr } = await invoke(
       process.execPath,
       ["--input-type=module", "-e", script, "--", ...argv],
-      { cwd: box.cwd, env: box.env, encoding: "utf8", timeout: 30000 },
+      { cwd: box.cwd, env: box.env, encoding: "utf8", timeout: 60000 },
     );
     return { status: 0, stdout, stderr };
   } catch (error) {

@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { pythonRegex } from "../parity/regex.ts";
 import {
   lines,
+  makeLock,
   paused,
   rounds,
   NOW,
@@ -184,7 +185,19 @@ const cases = [
       defers: true,
     },
   ),
-  observed("no effort on replay", { effort: undefined }, { ledger: bound(run, true) }),
+  observed(
+    "no effort on replay",
+    { effort: undefined },
+    {
+      ledger: bound(run, true),
+      // A partial replay is answered only where the permanent locks already exist.
+      prepare({ work }) {
+        writeFileSync(join(work, "seen.json"), seen({ effort: undefined }));
+        for (const name of ["reviews", "write", "gates.json"])
+          makeLock(join(work, "../home", `ledger.jsonl.${name}.lock.sqlite`));
+      },
+    },
+  ),
   observed("first observed binding preserves escape spelling"),
   observed("first observed binding omits an invalid worker", { childThreadId: "not an id" }),
   observed("first observed binding uses executed model", {

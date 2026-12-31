@@ -107,6 +107,7 @@ function refused(args: Args, catalog: FileObservation["catalog"], problem: strin
     catalog,
     run: undefined,
     supplied: undefined,
+    relaxed: false,
     problem,
   };
 }
@@ -145,6 +146,7 @@ export function normalizeObserved(
     const value = values[index];
     if (value !== undefined) args.flags.set(key, value);
   });
+  const relaxed = omitWorker || [provider, model, effort].includes(undefined);
   const rawWorker = seen.get("worker");
   return {
     worker: omitWorker ? undefined : worker,
@@ -153,6 +155,7 @@ export function normalizeObserved(
     catalog,
     run,
     supplied,
+    relaxed,
   };
 }
 
