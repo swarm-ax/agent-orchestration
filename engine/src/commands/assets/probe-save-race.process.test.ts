@@ -227,6 +227,24 @@ for (const [label, competing, action] of cases) {
   });
 }
 
+void test("live probe save retains an unrelated writer edit with an explicit offers file", (t) => {
+  const competing = BASE.replace(OTHER, OTHER.replace("ok", "low"));
+  const py = fixture(t, competing, BASE, null);
+  const ts = fixture(t, competing, BASE, null);
+  for (const f of [py, ts]) {
+    const offers = join(f.cwd, "offers");
+    writeFileSync(offers, "selected:fixture # use the scoped alias\n");
+    f.args.push("--available", "@" + offers);
+  }
+  const expected = python(py);
+  assert.equal(expected.exitCode, 0, expected.stdout + expected.stderr);
+  assert.deepEqual(native(ts), expected);
+  assertSampledOnce(py);
+  assertSampledOnce(ts);
+  assert.deepEqual(readFileSync(ts.file), readFileSync(py.file));
+  assert.equal(history(ts), history(py));
+});
+
 void test("live probe save: a changed failed probe leaves the successful sample intact", (t) => {
   const claude =
     '  - id: claude\n    status: ok\n    probe: {kind: claude, config_dir: "~/.claude-fixture"}\n';

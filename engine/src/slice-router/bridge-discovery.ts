@@ -12,10 +12,15 @@ import {
   hasFlag,
   hasHelpFlag,
   hookRejectionNote,
+  readAvailableSnapshot,
   tryLoadAssetsMap,
   type DiscoveryEnv,
 } from "../host/discovery-guard.ts";
-import { detectDiscoveryHarness, readAssetsBytes } from "../host/discovery.ts";
+import {
+  detectDiscoveryHarness,
+  readAssetsBytes,
+  type ParsedAvailableFile,
+} from "../host/discovery.ts";
 import { hasProvenArgparseError, looksLikeOption } from "./bridge-argparse.ts";
 import { runtimeSettings } from "./router.ts";
 import { encodingProblem, probeArgvBeforeConfig } from "./wire-assets.ts";
@@ -25,6 +30,7 @@ export type BridgeArgvResult =
   | {
       status: "run";
       argv: string[];
+      probeSnapshot?: ParsedAvailableFile | undefined;
       pythonPrefix?: readonly string[] | undefined;
       afterSuccess?: (() => void) | undefined;
     };
@@ -160,12 +166,17 @@ function applyAdmitted(
     ctx.globalHarness === undefined &&
     (opts.env.AGENT_ORCHESTRATION_HARNESS ?? "").trim() === "";
   const sep = ctx.argv.indexOf("--");
-  const av = ["--available", `@${admitted.cachePath}`];
+  const offered = `@${admitted.cachePath}`;
+  const av = ["--available", offered];
   const next =
     sep < 0 ? [...ctx.argv, ...av] : [...ctx.argv.slice(0, sep), ...av, ...ctx.argv.slice(sep)];
-  return needPrefix
-    ? { status: "run", argv: next, pythonPrefix: ["--harness", admitted.harness as string] }
-    : { status: "run", argv: next };
+  const snapshot = ctx.cmd === "probe" ? readAvailableSnapshot(offered, opts.cwd) : undefined;
+  return {
+    status: "run",
+    argv: next,
+    ...(snapshot === undefined ? {} : { probeSnapshot: snapshot }),
+    ...(needPrefix ? { pythonPrefix: ["--harness", admitted.harness as string] } : {}),
+  };
 }
 function refreshOmitted(
   opts: Parameters<typeof admitDiscovery>[0],
@@ -240,7 +251,25 @@ function runBridge(argv: readonly string[], opts: Opts): BridgeArgvResult {
         ? undefined
         : tryLoadAssetsMap(opts.env, opts.cwd, flag, read);
   if (assets === undefined && !autoSave) return run(argv);
+  return runWithAssets(
+    { argv, subArgv, cmd, globalHarness, assetsArg: flag ?? undefined },
+    opts,
+    assets,
+    read,
+  );
+}
+
+function runWithAssets(
+  ctx: Ctx,
+  opts: Opts,
+  assets: YamlMap | undefined,
+  read: ReadBytes,
+): BridgeArgvResult {
   const { env, cwd } = opts;
+  const { argv, subArgv, cmd, globalHarness, assetsArg: flag } = ctx;
+  const availability = cmd === "probe" ? extractFlag(subArgv, "--available") : undefined;
+  const probeSnapshot =
+    availability?.startsWith("@") === true ? readAvailableSnapshot(availability, cwd) : undefined;
   const admitOpts = {
     command: cmd,
     argv: subArgv,
@@ -267,12 +296,10 @@ function runBridge(argv: readonly string[], opts: Opts): BridgeArgvResult {
     };
   }
   const admitted = refreshOmitted(admitOpts, flag, opts.selectCapture);
-  return applyAdmitted(
-    { argv, subArgv, cmd, globalHarness, assetsArg: flag ?? undefined },
-    admitted,
-    opts,
-    assets,
-  );
+  const result = applyAdmitted(ctx, admitted, opts, assets);
+  return result.status === "run" && probeSnapshot !== undefined
+    ? { ...result, probeSnapshot }
+    : result;
 }
 export function applyDiscoveryBridge(argv: readonly string[], opts: Opts): BridgeArgvResult {
   const res = runBridge(argv, opts);
@@ -293,7 +320,6 @@ export function prepareBridgeArgv(
   // Only a rewritten select is bridged with cached discovery.
   if (res.status === "run" && res.argv.length > argv.length)
     reportSelectHookRejection(argv, { ...opts, env, cwd });
-  return res.status === "run" && res.pythonPrefix !== undefined
-    ? { status: "run", argv: [...res.pythonPrefix, ...res.argv] }
-    : res;
+  if (res.status !== "run" || res.afterSuccess !== undefined) return res;
+  return { status: "run", argv: [...(res.pythonPrefix ?? []), ...res.argv] };
 }

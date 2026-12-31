@@ -41,6 +41,13 @@ export function callerPath(cwd: string, path: string): string {
   return isAbsolute(path) ? path : join(cwd, path);
 }
 
+export function capabilityPath(cwd: string, path: string): string {
+  if (!isAbsolute(cwd) || path.startsWith("//") || path.endsWith("/") || path.includes("\ufffd"))
+    deferNow("probe path needs Python");
+  if (path === "." || path.endsWith("/.")) deferNow("probe path needs Python path resolution");
+  return collapseParents(catalogPathFromCwd(cwd, path));
+}
+
 // Keep `..` uncollapsed so POSIX resolves symlinks before parent segments, matching Python.
 export function catalogPathFromCwd(cwd: string, path: string): string {
   if (!isAbsolute(cwd)) deferNow("live probe cwd");
@@ -89,4 +96,13 @@ export function checkProbeAccess(real: string): void {
     )
       deferNow("assets lock needs Python");
   }
+}
+
+type Caller = { env: NodeJS.ProcessEnv; home: string; cwd: string };
+export function liveCaller(o?: Partial<Caller>): Caller {
+  const source = o?.env ?? process.env;
+  const home = o?.home ?? source.HOME;
+  if (home === undefined || home === "") deferNow("missing HOME");
+  const env = o?.home === undefined ? source : { ...source, HOME: o.home };
+  return { env, home, cwd: o?.cwd ?? process.cwd() };
 }
