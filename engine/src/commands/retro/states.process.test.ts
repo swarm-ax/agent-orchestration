@@ -18,6 +18,7 @@ import {
   retro,
   rows,
   snapshot,
+  seedRetroLock,
   start,
   T0,
   TARGET,
@@ -68,7 +69,7 @@ const cases: Case[] = [
     retro("--repo", "r", "--upstream", "u", "--claim", "c", "--rows", "1", "--diff-base", "m"),
   ),
   c("target without upstream still refuses", retro("--repo", "r", "--target-repo", "o/r")),
-  // no ledger: the oracle creates the retro lock, then refuses
+  // Flags can refuse without a lock. Ledger decisions require an initialized lock.
   c("empty sandbox", via()),
   c(
     "empty sandbox with the clock",
@@ -105,11 +106,13 @@ const cases: Case[] = [
     home: { "ledger.jsonl.retro.lock.sqlite": "" },
   }),
   c("private empty lock already there", via(), {
+    ...later,
     home: { "ledger.jsonl.retro.lock.sqlite": "" },
     prepare: (box) => chmodSync(join(box.adir, "ledger.jsonl.retro.lock.sqlite"), 0o600),
   }),
   c("lock file of an earlier release", via(), { home: { "ledger.jsonl.retro.lock": "" } }),
   c("private lock with content", via(), {
+    ...later,
     umask: 0o077,
     home: { "ledger.jsonl.retro.lock.sqlite": "kept" },
   }),
@@ -160,6 +163,7 @@ const cases: Case[] = [
     prepare: (box) => chmodSync(join(box.adir, "ledger.jsonl.retro.lock.sqlite"), 0),
   }),
   c("directory without write access", via(), {
+    ...later,
     needsUser: true,
     emptyAssetsDir: true,
     prepare: (box) => chmodSync(box.adir, 0o500),
@@ -245,7 +249,7 @@ const cases: Case[] = [
       ...later,
     }),
   ),
-  c("carriage returns", timed(), tracked(BOUND.replaceAll("\n", "\r\n"), { ...live, ...later })),
+  c("carriage returns", timed(), tracked(BOUND.replaceAll("\n", "\r\n"), live)),
   c(
     "invalid UTF-8",
     timed(),
@@ -256,7 +260,7 @@ const cases: Case[] = [
     }),
   ),
   c("a ledger of 1 MiB", timed(), tracked(BOUND + " ".repeat((1 << 20) - BOUND.length), live)),
-  c("a ledger over 1 MiB", timed(), tracked(BOUND + " ".repeat(1 << 20), { ...live, ...later })),
+  c("a ledger over 1 MiB", timed(), tracked(BOUND + " ".repeat(1 << 20), live)),
   // anything else the oracle reads defers and leaves the sandbox alone
   c("assets present", via(), { home: { "assets.yaml": "providers: []\n" } }),
   c("assets link", via(), { ...later, links: { home: { "assets.yaml": "missing.yaml" } } }),
@@ -294,7 +298,6 @@ const cases: Case[] = [
     home: { "ledger.jsonl.usage.jsonl": "" },
   }),
   c("ledger archive", via(), {
-    ...later,
     ledger: BOUND,
     home: { "ledger.jsonl.archive-0000000000000001": "" },
   }),
@@ -303,7 +306,7 @@ const cases: Case[] = [
     ledger: BOUND,
     home: { "ledger.jsonl.rollup-0000000000000001": "" },
   }),
-  c("other ledger names", via(), { ...later, home: { "ledger.txt": "" } }),
+  c("other ledger names", via(), { home: { "ledger.txt": "" } }),
   c("plans present", via(), { ...later, home: { "plans/p.md": "x" } }),
   c("WAL symlink with plain assets", via(), {
     ...later,
@@ -399,6 +402,17 @@ const cases: Case[] = [
   c("unknown command is not mine", ["nonsense"], later),
 ];
 
+for (const spec of cases.slice(cases.findIndex((item) => item.name === "empty sandbox"))) {
+  const lockFixture = Object.hasOwn(spec.home ?? {}, "ledger.jsonl.retro.lock.sqlite");
+  const canSeed =
+    spec.defers !== true || (spec.ledger !== undefined && spec.links?.home === undefined);
+  if (!canSeed || lockFixture) continue;
+  const prepare = spec.prepare;
+  spec.prepare = (box) => {
+    prepare?.(box);
+    seedRetroLock(box);
+  };
+}
 await register(cases);
 
 await test("a flag value with a NUL byte defers", () => {
@@ -438,6 +452,7 @@ await test("the real clock decides a retro that started an hour ago", () => {
     name: "clock",
     args: via(),
     ...tracked(rows(start({ ts: hour }), filing()), live),
+    prepare: seedRetroLock,
   };
   const [mine, real] = [build(spec), build(spec)];
   try {

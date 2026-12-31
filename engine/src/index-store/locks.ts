@@ -115,10 +115,10 @@ export type LockDbHandle = {
   sqliteVersion: number;
   release: () => void;
 };
-function initLockGuard(db: DatabaseSync): boolean {
+export function initLockGuard(db: DatabaseSync, initialize = true): boolean {
   const version = db.prepare("PRAGMA user_version").get()?.user_version;
   let initialized = false;
-  if (version === 0 && !db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get()) {
+  if (initialize && version === 0 && !db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get()) {
     db.exec(
       "CREATE TABLE guard(id INTEGER PRIMARY KEY CHECK(id=1)); INSERT OR IGNORE INTO guard VALUES(1); PRAGMA user_version=1",
     );
