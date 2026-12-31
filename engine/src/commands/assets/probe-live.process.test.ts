@@ -215,7 +215,7 @@ void test("CLI differential: probe --init creates assets.yaml and unsaved probe 
   }
 });
 
-void test("CLI differential: unknown kind and --provider match Python; invalid groups defer", (t) => {
+void test("CLI differential: unknown kind and --provider match Python; invalid groups report repairs", (t) => {
   const badHome = sandbox(t);
   const badFile = join(badHome, "assets.yaml");
   const badYaml = [
@@ -234,7 +234,8 @@ void test("CLI differential: unknown kind and --provider match Python; invalid g
     home: badHome,
     hasAgy: () => false,
   });
-  assert.equal(badRes.status, "defer");
+  assert.equal(badRes.status, "handled");
+  assert.equal(badRes.exitCode, 1);
   assert.equal(readFileSync(badFile, "utf8"), badYaml);
 
   const cases: { label: string; yaml: string; extra: string[] }[] = [
@@ -467,5 +468,19 @@ void test("live differential: expired lockout clear + sample merge + policy noti
       codex: { result: null, error: "unverified (no rollout logs for today/yesterday)" },
     },
     expectCreated: true,
+  });
+});
+
+void test("P5: append a sampled pool to an empty flow list with its comment and BOM", (t) => {
+  assertStubbedMatchesPython(t, {
+    label: "empty flow list",
+    initial: "\ufeffversion: 1\r\nproviders: [ ]  # keep []\r\n",
+    argvFor: (file) => ["--assets", file, "--now", NOW, "--provider", "codex"],
+    stubs: {
+      codex: {
+        error: null,
+        result: { used_percent: 42, window: "5h", resets_at: "2026-12-25T16:00:00+00:00" },
+      },
+    },
   });
 });
