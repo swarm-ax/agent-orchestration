@@ -35,10 +35,26 @@ export type LedgerMutationEnv = LedgerEnv & {
 
 const VERSION = pythonRegex(String.raw`^(?:[0-9]+\.[0-9]+\.[0-9]+|unknown)\Z`);
 
+/** `_skip_reason`: `--now` with no `--ledger`, `--assets` or assets variable records nothing. */
+export const unlocatedNow = (flags: Flags, vars: LedgerMutationEnv["env"]): boolean =>
+  text(flags, "--now") !== "" &&
+  text(flags, "--ledger") === "" &&
+  text(flags, "--assets") === "" &&
+  (vars[ASSETS_ENV] ?? "") === "";
+
+export const SKIP_REASON =
+  "--now and no explicit ledger location; to record it, rerun with --ledger <ledger.jsonl>";
+export const SKIP_NOTE = `note: ledger write skipped with ${SKIP_REASON}`;
+
+/** The row's timestamp for a writer that has no skipped-write answer: that case defers. */
 export function stampOf(flags: Flags, env: LedgerMutationEnv): string {
+  if (unlocatedNow(flags, env.env)) deferNow("--now without an explicit ledger location");
+  return logStamp(flags, env);
+}
+
+/** The row's timestamp; the caller checks `unlocatedNow` before it writes. */
+export function logStamp(flags: Flags, env: LedgerMutationEnv): string {
   const given = text(flags, "--now");
-  if (given !== "" && text(flags, "--ledger") === "" && (env.env[ASSETS_ENV] ?? "") === "")
-    deferNow("--now without an explicit ledger location");
   if (given !== "") return flagStamp(given);
   // The local wall-clock offset comes from this process's zone, so the caller's `TZ` must match it.
   if (env.env.TZ !== process.env.TZ) deferNow("TZ differs from process TZ");

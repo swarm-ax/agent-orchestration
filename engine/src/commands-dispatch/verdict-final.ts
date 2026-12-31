@@ -16,7 +16,7 @@ import { requireFreshPull, scanItem, type BoundGuard, type Source } from "./verd
 export { otherRef } from "./verdict-other-ref.ts";
 export { ownPolicy } from "./verdict-subject.ts";
 export { mismatchedImplementerRange, rangeRetry } from "./verdict-implementer-range.ts";
-export { finalCheckout, finalFlags, requireKeptBase } from "./verdict-range.ts";
+export { finalCheckout, finalFlags, finalRange, requireKeptBase } from "./verdict-range.ts";
 
 type Subject = Parameters<typeof scanItem>[2];
 type Target = NonNullable<ReturnType<typeof targetCorrection>["once"]>;

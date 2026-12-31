@@ -1,8 +1,11 @@
 import { runPlan } from "../../commands-plans/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { parseFlagsWith } from "../shared/argv.ts";
 import { guarded, handled, type CommandResult } from "../shared/result.ts";
 import { runPlansClose } from "./close.ts";
+import { holdRules } from "./hold-args.ts";
 import { editPlan, locateNamed, type PlansEnv } from "./plan-file.ts";
+import { flagText, planPathRules, withAssets } from "./plan-options.ts";
 import { holdHost } from "./read-host.ts";
 
 const CLOSED = pythonRegex(String.raw`^<!-- orch:closed [^ ]+ -->\Z`);
@@ -12,14 +15,34 @@ const CLOSED = pythonRegex(String.raw`^<!-- orch:closed [^ ]+ -->\Z`);
  * Current state. `plan close` goes to `close.ts`; every other spelling and a plan that does not
  * exist stay with the refusals of `commands-plans`.
  */
-export function runPlansReopen(argv: readonly string[], env: PlansEnv): CommandResult {
+export function runPlansReopen(argv: readonly string[], inputEnv: PlansEnv): CommandResult {
   return guarded(() => {
-    const [operation, name] = argv;
-    if (operation === "close") return runPlansClose(argv, env);
-    const plain = argv.length === 2 && operation === "reopen" && name !== undefined;
-    if (!plain || name.startsWith("-")) return runPlan(argv, env);
+    const [operation, name, ...rest] = argv;
+    if (operation === "close") return runPlansClose(argv, inputEnv);
+    if (operation !== "reopen" || name === undefined || name.startsWith("-"))
+      return runPlan(argv, inputEnv);
+    const flags = parseFlagsWith(
+      planPathRules(holdRules(inputEnv)),
+      {
+        command: "plan",
+        valued: {
+          "--assets": null,
+          "--plans-dir": null,
+          "--now": null,
+          "--note": null,
+          "--outcome": ["done", "dropped"],
+        },
+        switches: ["--full"],
+        required: [],
+        lastWins: ["--assets", "--plans-dir", "--now", "--note", "--outcome", "--full"],
+      },
+      rest,
+    );
+    const env = withAssets(inputEnv, flags);
     holdHost(env, true);
-    const path = locateNamed(env, name, true);
+    if (flags.has("--note") || flags.has("--outcome"))
+      return handled(1, ["action: pass --note and --outcome only to plan close"]);
+    const path = locateNamed(env, name, true, flagText(flags, "--plans-dir"));
     if (path === undefined) return runPlan(argv, env);
     return editPlan(env, path, (plan) => {
       if (plan.span === undefined)
