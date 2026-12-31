@@ -5,8 +5,6 @@ import { DEFAULT_CONFIG as CONFIG, type PullSnapshot } from "./types.ts";
 const PUBLISH_WORKFLOW = "engine-publish.yml";
 // Job names of the reusable build: "build / build (linux-x64)" and its assembly job.
 const BUILD_JOB = /^build \/ /u;
-const MAX_RUN_PAGES = 3;
-
 export type MainHealth = { red?: string; note?: string };
 type Reads = Pick<GitHub, "latestPushRunsRest" | "runJobsRest">;
 
@@ -32,20 +30,18 @@ function buildResult(jobs: WorkflowJobSnapshot[]): "success" | "failure" | undef
 export async function mainHealth(github: Reads, runUrl: string): Promise<MainHealth> {
   const link = (id: number) => runUrl.replace(/\/runs\/.*$/u, `/runs/${id}`);
   try {
-    let undecided: number | undefined;
-    for (let page = 1; page <= MAX_RUN_PAGES; page++) {
+    // No page or run limit: any limit either forgets a broken build or holds on an unbroken one.
+    // A success ends the read, so the history read is only the pushes since the last one.
+    for (let page = 1; ; page++) {
       const runs = await github.latestPushRunsRest(PUBLISH_WORKFLOW, page);
+      if (runs.length === 0) return {};
       for (const run of runs) {
         if (run.conclusion === "success") return {};
         const result = buildResult(await github.runJobsRest(run.id, true));
         if (result === "success") return {};
         if (result === "failure") return { red: link(run.id) };
-        if (run.conclusion === "failure") undecided ??= run.id;
       }
-      if (runs.length === 0) return {};
     }
-    // Only failures and unfinished runs as far back as read: do not assume main builds.
-    return undecided === undefined ? {} : { red: link(undecided) };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     return { note: `- could not read the publication of main; not holding the queue: ${reason}` };

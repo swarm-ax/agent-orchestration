@@ -74,8 +74,12 @@ void test("a rerun of the failed build holds until it ends well", async () => {
   assert.deepEqual(await mainHealth(forge(done, { 2: retried("success") }), HERE), {});
 });
 
-void test("only undecided failures as far back as read hold the queue", async () => {
-  const runs = Array.from({ length: 90 }, (_, index) => run(90 - index, "failure"));
-  const health = await mainHealth(forge(runs), HERE);
-  assert.match(health.red ?? "", /runs\/90$/u);
+void test("no amount of inconclusive pushes forgets a failure or invents one", async () => {
+  const many = (conclusion: string) =>
+    Array.from({ length: 90 }, (_, index) => run(100 - index, conclusion));
+  const cancelled = await mainHealth(forge([...many("cancelled"), run(2, "failure")], { 2: BUILD }), HERE);
+  assert.deepEqual(cancelled, RED);
+  const jobs = Object.fromEntries(many("failure").map(({ id }) => [id, VERIFY]));
+  assert.deepEqual(await mainHealth(forge([...many("failure"), run(2, "success")], jobs), HERE), {});
+  assert.deepEqual(await mainHealth(forge(many("failure"), jobs), HERE), {});
 });
