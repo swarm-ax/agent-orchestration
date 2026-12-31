@@ -69,6 +69,16 @@ function refusedRef(
   return scoped.status === "refuse" ? handled(1, [action(scoped.message)]) : undefined;
 }
 
+/** Python refuses an incompatible receipt range before decoding the observation. */
+function receiptRangeRefusal(
+  args: ReturnType<typeof readArgs>,
+  found: ReturnType<typeof readReceipt>,
+  checkout: DispatchEnv,
+): DispatchResult | undefined {
+  if (typeof found === "string") return undefined;
+  return rangeRetry(args, found, checkout) ?? mismatchedImplementerRange(args, found, checkout);
+}
+
 function selectionRefusal(
   args: ReturnType<typeof readArgs>,
   env: DispatchEnv,
@@ -110,13 +120,8 @@ function selectionRefusal(
         file = normalizeObserved(attemptArgs, checkout, assets, prepared.assetsPath, use);
       found = readReceipt(input, prepared, assets, journal, checkout, false, hooks);
       if (checkRangeFirst) {
-        // Python refuses an incompatible receipt range before decoding the observation.
-        if (typeof found !== "string") {
-          const refusal =
-            rangeRetry(attemptArgs, found, checkout) ??
-            mismatchedImplementerRange(attemptArgs, found, checkout);
-          if (refusal !== undefined) return refusal;
-        }
+        const refusal = receiptRangeRefusal(attemptArgs, found, checkout);
+        if (refusal !== undefined) return refusal;
         file = normalizeObserved(attemptArgs, checkout, assets, prepared.assetsPath);
       }
     } catch (error) {
