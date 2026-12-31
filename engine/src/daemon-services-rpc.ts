@@ -1,6 +1,3 @@
-import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-
 import { record } from "./contracts.ts";
 import { invalidRequestReply } from "./daemon-frames.ts";
 import type { DaemonRuntimeServices } from "./daemon-runtime-services.ts";
@@ -19,6 +16,7 @@ import {
   type Shape,
   type Validator,
 } from "./rpc-shape.ts";
+import { ownerRoot } from "./self-entry.ts";
 import type {
   CachedPrEntry,
   CursorAdvanceInput,
@@ -29,7 +27,7 @@ import type { EffortCeiling, PutEtagEntryInput } from "./state-store/entry.ts";
 import type { CleanLandInput, PreBriefReviewInput, WakeupEvent } from "./wakeup/entry.ts";
 
 // This file sits at <checkout>/engine/src; the doctor reports that checkout as the owner.
-const checkoutRoot = resolve(fileURLToPath(new URL("../..", import.meta.url)));
+const checkoutRoot = ownerRoot();
 
 const textList: Validator<string[]> = (value): value is string[] =>
   Array.isArray(value) && value.length > 0 && value.every(text);

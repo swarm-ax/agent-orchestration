@@ -14,7 +14,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { skillFile } from "../skill-dir.ts";
-import { resolvePlanPath } from "./launch-plan-gate.ts";
+import { resolvePlanPath } from "./launch-plan-read.ts";
 import { runLaunch } from "./launch.ts";
 import { guarded } from "./result.ts";
 
@@ -62,6 +62,11 @@ const pyLaunch = (ctx: ReturnType<typeof box>, args: string[] = ["task.launch.ya
     env: ctx.env,
     encoding: "utf8",
   });
+
+function asHandled(py: ReturnType<typeof pyLaunch>) {
+  assert.ifError(py.error);
+  return { status: "handled", exitCode: py.status, stdout: py.stdout, stderr: py.stderr };
+}
 
 function specYaml(fields: Record<string, string>): string {
   return (
@@ -117,19 +122,29 @@ for (const tc of [
   });
 }
 
-await test("paused plan defers without writing payload", (t) => {
+await test("a whole-plan hold removes the selected stale output", (t) => {
   const ctx = box(t, ASSETS_CODEX_ONLY);
   writeFileSync(
     join(ctx.plans, "paused.md"),
     '# Paused\n\n## Current state\n\n<!-- orch:paused {"plan": "hold"} -->\n',
   );
   writeOrchSpec(ctx, "paused wave", { plan: ".config/agent-orchestration/plans/paused.md" });
-  const ts = runLaunch(["task.launch.yaml"], ctx);
-  assert.deepEqual(ts, { status: "defer", reason: "plan may pause this launch" });
-  assert.equal(existsSync(ctx.payload), false);
+  const out = join(ctx.cwd, "custom.json");
+  const stale = '{"modelSelection":{},"clientRequestId":"stale"}\n';
+  writeFileSync(ctx.payload, stale);
+  const args = ["task.launch.yaml", "--out", "custom.json"];
+  writeFileSync(out, stale);
+  const py = pyLaunch(ctx, args);
+  assert.equal(py.status, 0, py.stdout + py.stderr);
+  assert.ok(py.stdout.includes("action: hold plan paused until the owner resumes it"));
+  assert.equal(existsSync(out), false);
+  writeFileSync(out, stale);
+  assert.deepEqual(runLaunch(args, ctx), asHandled(py));
+  assert.equal(existsSync(out), false);
+  assert.equal(readFileSync(ctx.payload, "utf8"), stale);
 });
 
-await test("F1a: link/../wave.md follows symlink before collapsing .. and defers on paused target", (t) => {
+await test("F1a: link/../wave.md follows symlink before collapsing .. and holds on paused target", (t) => {
   const ctx = box(t, ASSETS_CODEX_ONLY);
   mkdirSync(join(ctx.cwd, "real/nested"), { recursive: true });
   writeFileSync(join(ctx.cwd, "wave.md"), VALID_SINGLE_PLAN);
@@ -144,7 +159,7 @@ await test("F1a: link/../wave.md follows symlink before collapsing .. and defers
   assert.equal(py.stdout.includes("action: hold plan wave"), true);
   assert.equal(existsSync(ctx.payload), false);
   const ts = runLaunch(["task.launch.yaml"], ctx);
-  assert.deepEqual(ts, { status: "defer", reason: "plan may pause this launch" });
+  assert.deepEqual(ts, asHandled(py));
   assert.equal(existsSync(ctx.payload), false);
 });
 
@@ -163,7 +178,7 @@ await test("F1b: quoted plan with trailing space is preserved and rejected like 
   assert.equal(existsSync(ctx.payload), false);
 });
 
-await test("F1c: invalid UTF-8 symlink target defers instead of decoding to U+FFFD", (t) => {
+await test("F1c: invalid UTF-8 symlink target defers without opening a different plan", (t) => {
   const ctx = box(t, ASSETS_CODEX_ONLY);
   // Route the U+FFFD fallback branch to an ASCII final destination (#861#issuecomment-8174960677)
   // so following the lossy replacement string would reach a valid ASCII plan instead of deferring.
@@ -243,20 +258,20 @@ await test("F3: provider without effort_key removes stale payload and matches Py
   assert.equal(existsSync(ctx.payload), false);
 });
 
-await test("resolvePlanPath defers on tilde, NUL, leading //, and >40 symlink hops", (t) => {
+await test("resolvePlanPath expands HOME and resolves double slash and long finite link chains", (t) => {
   const ctx = box(t, ASSETS_CODEX_ONLY);
   const specAbs = join(ctx.cwd, "task.launch.yaml");
-  for (const plan of ["~/wave.md", "wave\0.md", "//server/wave.md"]) {
-    assert.deepEqual(
-      guarded(() => ({
-        status: "handled",
-        exitCode: 0,
-        stdout: resolvePlanPath(specAbs, plan),
-        stderr: "",
-      })),
-      { status: "defer", reason: "plan path needs Python" },
-    );
-  }
+  assert.equal(resolvePlanPath(specAbs, "~/wave.md", ctx.cwd), join(ctx.cwd, "wave.md"));
+  assert.equal(resolvePlanPath(specAbs, "//server/wave.md"), "/server/wave.md");
+  assert.deepEqual(
+    guarded(() => ({
+      status: "handled",
+      exitCode: 0,
+      stdout: resolvePlanPath(specAbs, "wave\0.md"),
+      stderr: "",
+    })),
+    { status: "defer", reason: "plan path needs Python" },
+  );
   symlinkSync("loop-b", join(ctx.cwd, "loop-a"));
   symlinkSync("loop-a", join(ctx.cwd, "loop-b"));
   assert.deepEqual(
@@ -272,15 +287,9 @@ await test("resolvePlanPath defers on tilde, NUL, leading //, and >40 symlink ho
   for (let i = 1; i <= 41; i++) {
     symlinkSync(`chain-${i - 1}.md`, join(ctx.cwd, `chain-${i}.md`));
   }
-  assert.deepEqual(
-    guarded(() => ({
-      status: "handled",
-      exitCode: 0,
-      stdout: resolvePlanPath(specAbs, "chain-41.md"),
-      stderr: "",
-    })),
-    { status: "defer", reason: "plan path symlink loop" },
-  );
+  assert.equal(resolvePlanPath(specAbs, "chain-41.md"), join(ctx.cwd, "chain-0.md"));
+  symlinkSync(".", join(ctx.cwd, "here"));
+  assert.equal(resolvePlanPath(specAbs, "here/here/chain-41.md"), join(ctx.cwd, "chain-0.md"));
 });
 
 await test("F1 (PR #2808): compiled orchestrator with invalid plan and --paths /abs defers before plan-check", (t) => {
@@ -318,4 +327,67 @@ await test("F1 (PR #2808): compiled orchestrator with invalid plan and --paths /
   const ts = runLaunch(["task.launch.yaml", "--paths", "/abs"], ctx);
   assert.equal(ts.status, "defer", JSON.stringify(ts));
   assert.equal(existsSync(ctx.payload), true);
+});
+
+for (const kind of ["directory", "invalid UTF-8", "invalid pause marker"]) {
+  await test(`explicit plan with ${kind} reports the Python pause diagnostic`, (t) => {
+    const ctx = box(t);
+    const path = join(ctx.cwd, "bad.md");
+    if (kind === "directory") mkdirSync(path);
+    else if (kind === "invalid UTF-8") writeFileSync(path, Buffer.from([0xff]));
+    else writeFileSync(path, VALID_SINGLE_PLAN + "<!-- orch:paused broken -->\n");
+    writeOrchSpec(ctx, "bad plan", { plan: "bad.md" });
+    const py = pyLaunch(ctx);
+    assert.equal(py.status, 1, py.stdout + py.stderr);
+    assert.ok(py.stdout.includes("error: cannot check owner pause scope"));
+    assert.deepEqual(runLaunch(["task.launch.yaml"], ctx), asHandled(py));
+  });
+}
+
+await test("scanned holds follow plan slug order and retain malformed-plan notes", (t) => {
+  const ctx = box(t);
+  writeOrchSpec(ctx, "match");
+  for (const filename of ["a-.md", "a.md"])
+    writeFileSync(
+      join(ctx.plans, filename),
+      VALID_SINGLE_PLAN + '<!-- orch:paused {"ref match": "wait"} -->\n',
+    );
+  writeFileSync(join(ctx.plans, "b.md"), Buffer.from([0xff]));
+  const py = pyLaunch(ctx);
+  assert.equal(py.status, 0, py.stdout + py.stderr);
+  assert.ok(py.stdout.includes("note: unreadable pause state in ~/"));
+  assert.ok(py.stdout.includes("action: hold ref a/match"));
+  assert.deepEqual(runLaunch(["task.launch.yaml"], ctx), asHandled(py));
+});
+
+await test("unreadable plans past the cap are summarized like Python", (t) => {
+  const ctx = box(t);
+  writeOrchSpec(ctx, "match");
+  for (let n = 10; n < 21; n++)
+    writeFileSync(join(ctx.plans, `bad-${String(n)}.md`), Buffer.from([0xff]));
+  writeFileSync(
+    join(ctx.plans, "z-paused.md"),
+    VALID_SINGLE_PLAN + '<!-- orch:paused {"ref match": "wait"} -->\n',
+  );
+  const py = pyLaunch(ctx);
+  assert.equal(py.status, 0, py.stdout + py.stderr);
+  assert.ok(py.stdout.includes("note: … 1 more (rerun with --full)"));
+  assert.deepEqual(runLaunch(["task.launch.yaml"], ctx), asHandled(py));
+});
+
+await test("a sidecar the shared reader defers leaves the stale output untouched", (t) => {
+  const ctx = box(t);
+  writeOrchSpec(ctx, "unrelated", { plan: "plan.md" });
+  writeFileSync(
+    join(ctx.cwd, "plan.md"),
+    VALID_SINGLE_PLAN + '<!-- orch:paused {"ref match": "wait"} -->\n',
+  );
+  writeFileSync(join(ctx.cwd, "plan.threads.json"), "{");
+  const stale = '{"modelSelection":{},"clientRequestId":"stale"}\n';
+  writeFileSync(ctx.payload, stale);
+  assert.deepEqual(runLaunch(["task.launch.yaml"], ctx), {
+    status: "defer",
+    reason: "a pause lists child threads",
+  });
+  assert.equal(readFileSync(ctx.payload, "utf8"), stale);
 });

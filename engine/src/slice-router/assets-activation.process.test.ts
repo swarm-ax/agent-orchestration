@@ -104,7 +104,7 @@ void test("probe and asset writers defer unsupported forms before any lock or wr
     ["exhaust", ["alpha", "limit", "--unknown"], "flag --unknown"],
     ["followups", ["--unknown"], "unsupported flag --unknown"],
     ["probe", ["--available", "alpha"], "probe --available needs discovery"],
-    ["probe", ["--capabilities", "--fresh"], "probe option needs argparse or the Python probe"],
+    ["probe", ["--capabilities", "--h"], "probe option needs argparse or the Python probe"],
     ["probe", ["--fresh"], "sampler 'claude'"],
   ];
   for (const [command, argv, reason] of deferrals) {

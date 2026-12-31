@@ -34,7 +34,8 @@ function setup() {
       assert.deepEqual(readFileSync(tsLedger), before);
       if (!allowGit) assert.equal(gitCalls().length, calls);
     } else {
-      assert.equal(py.rc, args.includes("--cap") ? 3 : 0, py.stdout);
+      const held = args.includes("--cap") || py.stdout.includes("local plan plan-x overlaps");
+      assert.equal(py.rc, held ? 3 : 0, py.stdout);
       assert.equal(result.status, "handled", JSON.stringify(result));
       assert.equal(result.exitCode, py.rc);
       assert.equal(result.stdout, py.stdout);
@@ -62,10 +63,16 @@ for (const witness of [true, false]) {
   for (const args of [self, ["--cap"]]) {
     void test(
       (witness ? "ID14a commit witness " : "ID14b unrelated self-review ") + args[0],
-      () => {
+      (t) => {
+        pinUuid(t);
         const { compare, tsLedger, head } = setup();
         writeFileSync(tsLedger, json(witness ? { ...prior, head } : prior));
-        const py = compare(forge, args, "mixed review ref spellings");
+        const py = compare(
+          forge,
+          args,
+          witness ? "cross-project ref requires Python admission" : undefined,
+          witness,
+        );
         if (witness) assert.equal(py.rc, 3, py.stdout);
       },
     );
@@ -117,7 +124,7 @@ for (const mode of ["self", "cap", "range", "unrelated", "PR-1", "#1", "1"]) {
     );
     if (["PR-1", "#1", "1"].includes(mode)) {
       for (const flags of [self, ["--cap"]]) {
-        const py = compare(mode, flags, "unported review history");
+        const py = compare(mode, flags);
         assert.equal(py.rc, 3, py.stdout);
         assert.ok(py.stdout.includes("local plan plan-x overlaps"), py.stdout);
       }
@@ -129,12 +136,7 @@ for (const mode of ["self", "cap", "range", "unrelated", "PR-1", "#1", "1"]) {
         : mode === "cap"
           ? ["--cap"]
           : self;
-    const py = compare(
-      forge,
-      args,
-      control ? undefined : "unported review history",
-      mode !== "range",
-    );
+    const py = compare(forge, args);
     if (!control) {
       assert.equal(py.rc, 3, py.stdout);
       assert.ok(py.stdout.includes("local plan plan-x overlaps"), py.stdout);
@@ -181,18 +183,19 @@ for (const kind of [
       row.ref_identity =
         kind === "null" ? null : { ...id, [kind]: kind === "external" ? "unverified" : "other" };
     writeFileSync(tsLedger, json(row));
-    if (kind === "valid" || kind === "legacy") {
+    if (kind === "valid" || kind === "legacy" || kind === "namespace") {
       const py = compare(ref, self);
-      assert.ok(py.stdout.includes("self-review: 2/2"), py.stdout);
+      if (kind === "namespace") assert.ok(py.stdout.includes("shadow=distinct"), py.stdout);
+      else assert.ok(py.stdout.includes("self-review: 2/2"), py.stdout);
       compare(ref, ["--cap"]);
     } else {
-      const py = compare(ref, self, "local ref collision");
-      if (kind === "namespace") assert.ok(py.stdout.includes("shadow=distinct"), py.stdout);
+      compare(ref, self, "local ref collision");
     }
   });
 }
 for (const label of ["pr_1", "PR 001", "pr#1", "item"]) {
-  void test("ID17a short form or padded item " + label, () => {
+  void test("ID17a short form or padded item " + label, (t) => {
+    pinUuid(t);
     const { tsLedger, compare } = setup();
     writeFileSync(
       tsLedger,
@@ -202,7 +205,7 @@ for (const label of ["pr_1", "PR 001", "pr#1", "item"]) {
         ref_identity: label === "item" ? { ...prior.ref_identity, item_id: "001" } : undefined,
       }),
     );
-    compare(forge, self, "mixed review ref spellings");
+    compare(forge, self);
   });
 }
 void test("ID17b identity without a ref", () => {
@@ -219,7 +222,7 @@ void test("ID17b identity without a ref", () => {
       },
     }),
   );
-  assert.equal(compare(forge, self, "unported review history").rc, 3);
+  assert.equal(compare(forge, self, "cross-project ref requires Python admission", true).rc, 3);
 });
 
 for (const [shape, format, overlaps] of [
@@ -257,12 +260,7 @@ for (const [shape, format, overlaps] of [
         json({ ...plan, event: "implementation", run_id: "i1" }) +
           json({ ...plan, event: "review-round", run_id: "r0", result: "clean" }),
       );
-      const py = compare(
-        ref,
-        [...args],
-        overlaps ? "unported review history" : undefined,
-        ref !== "PR-1",
-      );
+      const py = compare(ref, [...args]);
       if (overlaps) {
         assert.equal(py.rc, 3, py.stdout);
         assert.ok(py.stdout.includes("local plan plan-x overlaps"), py.stdout);

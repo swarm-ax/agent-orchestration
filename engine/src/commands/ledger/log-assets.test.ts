@@ -37,11 +37,11 @@ void test("log keeps deferring on repository aliases and the storage it does not
     read(ledger("    index_timeout_ms: 6000\n")),
     "ledger.index_timeout_ms needs Python",
   );
-  assert.equal(read(ledger("    rotate_bytes: 25_000_000\n")), "assets need Python to read");
-  assert.equal(read(ledger("    rotate_bytes: -1\n")), "assets need Python to read");
-  assert.equal(read(ledger("    rotate_bytes: 2147483648\n")), "ledger.rotate_bytes needs Python");
+  assert.equal(read(ledger("    rotate_bytes: 25_000_000\n")), ROTATE_BYTES);
+  assert.equal(read(ledger("    rotate_bytes: -1\n")), ROTATE_BYTES);
+  assert.equal(read(ledger("    rotate_bytes: 2147483648\n")), 2147483648);
   const overlay = "harnesses:\n  cli:\n    preferences:\n      ledger: {rotate_bytes: 9}\n";
-  assert.equal(read(overlay), "harness preferences need Python");
+  assert.equal(read(overlay), ROTATE_BYTES);
   assert.equal(read("{}\n", { AO_LEDGER_INDEX: "yes" }), "AO_LEDGER_INDEX is invalid");
 });
 

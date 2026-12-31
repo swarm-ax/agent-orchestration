@@ -364,12 +364,15 @@ void test("a key cannot supply a missing item or acquire argument", () => {
   untouched(inputs.join(""));
 });
 void test("missing flock defers before creating state", () => untouched(frame(log()), true));
-void test("durable mode defers before creating state", () => {
+void test("durable RPC worker commits and replays without deferral", () => {
   writeFileSync(
     assets,
     read(assets).replace("preferences:", "preferences:\n  daemon:\n    durability: on"),
   );
-  untouched(frame(log()));
+  const answer = run(false, frame(log()));
+  finalized(key, answer);
+  assert.equal(run(false, frame(log())), answer);
+  assert.equal(effects(), 1);
 });
 void test("invalid retention refuses before reservation", () => {
   const input = ["0", "-1", "01", "1000000"]

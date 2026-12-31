@@ -12,15 +12,14 @@ const root = resolve(import.meta.dirname, "../../../..");
 const script = `import json,sys
 sys.path.insert(0, sys.argv[1] + '/skills/agent-orchestration/scripts')
 import orch
-catalog = orch.load_catalog_with_local(sys.argv[3], sys.argv[4]) if len(sys.argv) > 3 else None
-p=orch._load_repo_policy(sys.argv[2], catalog=catalog, check_fs=False, base_tip='HEAD')
+p=orch._load_repo_policy(sys.argv[2], check_fs=False, base_tip='HEAD')
 print(json.dumps(dict(parsed=p['parsed'], errors=p['errors'], warnings=p['warnings'])))`;
 
-function compare(lines: string, models?: "valid" | "invalid" | "warning"): void {
+function compare(lines: string, expect: "valid" | "invalid" | "warning" = "valid"): void {
   const dir = mkdtempSync(join(tmpdir(), "tip-policy-"));
   try {
     writeFileSync(join(dir, "AGENTS.md"), `## Orchestration\n${lines}\n`);
-    if (models === "warning") {
+    if (expect === "warning") {
       mkdirSync(join(dir, ".agents"));
       writeFileSync(join(dir, ".agents", "orchestration.md"), lines + "\n");
     }
@@ -32,14 +31,7 @@ function compare(lines: string, models?: "valid" | "invalid" | "warning"): void 
       const git = spawnSync("git", args, { cwd: dir, encoding: "utf8" });
       assert.equal(git.status, 0, git.stderr);
     }
-    const catalogPath = join(dir, "catalog.yaml");
-    const assetsPath = join(dir, "assets.yaml");
-    writeFileSync(
-      catalogPath,
-      "models: [{id: demo, family: anthropic}, {id: second, family: openai}]",
-    );
-    const catalog = models === undefined ? [] : [catalogPath, assetsPath];
-    const py = spawnSync("python3", ["-c", script, root, dir, ...catalog], {
+    const py = spawnSync("python3", ["-c", script, root, dir], {
       encoding: "utf8",
       env: { ...process.env, AO_ENGINE: "python" },
     });
@@ -51,7 +43,6 @@ function compare(lines: string, models?: "valid" | "invalid" | "warning"): void 
         assets: new Map(),
         emit: () => {},
         ledgerPath: join(dir, "ledger"),
-        ...(models === undefined ? {} : { catalog: { catalogPath, assetsPath } }),
       },
     );
     const expected = JSON.parse(py.stdout) as {
@@ -59,8 +50,9 @@ function compare(lines: string, models?: "valid" | "invalid" | "warning"): void 
       errors: string[];
       warnings: string[];
     };
-    if (models === "invalid" || models === "warning") {
-      assert.ok((models === "invalid" ? expected.errors : expected.warnings).length > 0, py.stdout);
+    if (expect === "warning") assert.ok(expected.warnings.length > 0, py.stdout);
+    if (expect === "invalid") {
+      assert.ok(expected.errors.length > 0, py.stdout);
       assert.throws(() => facts.identityPolicy("HEAD"), Deferral);
     } else assert.deepEqual(facts.identityPolicy("HEAD"), expected.parsed);
   } finally {
@@ -106,8 +98,7 @@ void test("retro lane named __proto__ survives parsing", () => {
 
 void test("typed tip Models matches Python with both arrows and unchecked note links", () => {
   compare(
-    "- Models: interface → family:Anthropic (details (nested; note)); automation -> family:openai ([guide](absent.md))",
-    "valid",
+    "- Models: interface → family:Anthropic (details (nested; note)); automation -> family:openai ([guide](absent.md)); text → family:unknown",
   );
 });
 
@@ -115,14 +106,13 @@ for (const raw of [
   "→ family:anthropic",
   "interface → family:anthropic stray",
   "describe models in prose",
-  "interface → family:unknown",
 ]) {
   void test(`tip Models defers Python's diagnostic for ${raw}`, () => {
     compare("- Models: " + raw, "invalid");
   });
 }
 
-void test("tip Models defers when Python warns about competing policy files", () => {
+void test("tip Models matches Python beside a competing policy file", () => {
   compare("- Models: interface → family:anthropic", "warning");
 });
 
@@ -135,7 +125,6 @@ void test("tip Surface matches Python for valid options, boundaries, and combine
   compare('- Surface: {"delegate_high_risk":false,"delegate_high_risk":true}');
   compare(
     '- Surface: {"delegate_high_risk":true,"orchestrator_min_phases":4}\n- High risk: src/**\n- Land: squash merge\n- Models: interface → family:anthropic',
-    "valid",
   );
 });
 
@@ -170,7 +159,7 @@ void test("tip Surface reads .agents/orchestration.md natively under AO_ALLOW_PY
   }
 });
 
-void test("tip Surface defers invalid, malformed, and unknown-key values", () => {
+void test("tip Surface defers invalid and malformed values", () => {
   for (const raw of [
     '{"orchestrator_min_phases":0}',
     '{"orchestrator_min_phases":-1}',
@@ -181,7 +170,6 @@ void test("tip Surface defers invalid, malformed, and unknown-key values", () =>
     '{"delegate_high_risk":1}',
     "[]",
     "{bad",
-    '{"unknown_option":true}',
   ]) {
     assert.throws(() => compare(`- Surface: ${raw}`), Deferral, raw);
   }
@@ -192,4 +180,31 @@ void test("Retro land preserves shlex quoting, substitutions and literal spaces"
   compare("- Retro lanes: {}\n- Retro land: ./check --name='café'");
   for (const command of ["'' arg", "run 'bad", "echo `invalid`"])
     compare("- Retro lanes: {}\n- Retro land: " + command, "invalid");
+});
+
+void test("every other valid tip field keeps the value Python parses", () => {
+  for (const line of [
+    'Context: {"refresh_tokens":null,"refresh_percent":50}',
+    'Usage: {"flag_unapproved_fast":false}',
+    'Release: {"notify":"none"}',
+    'Supervision: {"child_health":{"window_hours":2,"unknown":1}}',
+    'Tick: {"signals":["a.b"],"stall_minutes_by_work_type":{"impl":5}}',
+    'Board: {"state_prefixes":{"done":["shipped"]},"nudge_timezone":"Europe/Madrid"}',
+    'Refusal: {"retries":0}',
+    'Ledger: {"daily_min_ratio":1.0,"daily_timezone":"local"}',
+    'Priority: {"thresholds":{"P0":1.5,"unknown":3}}',
+    'Review-options: {"after_cap_blocking":["security"],"by_harness":{"a":{"x":1}}}',
+    'Surface: {"unknown_option":true}',
+    'Merged-result env: ["CI","A_1"]',
+    "Prod: infra/**; deploy/(a;b)*",
+    "Review-skip: codex -> docs/**; claude->*.md",
+    "Report-acks: false",
+    "Rebalance: off",
+    "Worker-self-review: full",
+    "Prod-changes: direct-on-incident",
+    "Prod-window-override: ask",
+    "Skill-version: >=999999.0.0",
+    "High risk: src/(a;b); ./src/[a-z]*; source:app/[id]/a..b.ts; class:keys (x; y): z",
+  ])
+    compare("- " + line);
 });

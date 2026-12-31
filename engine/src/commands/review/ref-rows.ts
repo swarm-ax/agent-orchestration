@@ -41,10 +41,10 @@ export function refRows(
   const [rk, rows, ids] = [ledgerRefKey(ref), [] as Entry[], new Set<string>()];
   for (const [pos, row] of reviewEntries(path, events ? { events, strict } : { strict })) {
     const found = shas(row);
-    const [repo, rf, event] = [row.get("repo"), row.get("ref"), row.get("event")];
+    const [rf] = [row.get("ref")];
     const ok =
       found.length > 0 &&
-      shadowMatch({ repo, ref: rf, event }, ledgerRefKey(rf) === rk, "checkout");
+      shadowMatch(row as unknown as Record<string, unknown>, ledgerRefKey(rf) === rk, "checkout");
     if (!ok) continue;
     rows.push([pos, row]);
     for (const s of found) ids.add(s);

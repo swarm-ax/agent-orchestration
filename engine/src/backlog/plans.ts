@@ -1,7 +1,7 @@
 import type { Plan, Row } from "../commands/board/board-plans.ts";
 import { decisionKeys } from "../commands/plans/plan-fields.ts";
 import { deferNow } from "../commands/shared/result.ts";
-import { printable, pyPrintable } from "../host/text.ts";
+import { printable, pyPlanPrintable } from "../host/text.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { forgeMatches } from "../plan-catalog/pauses.ts";
 import type { StatePrefixes } from "../plan-catalog/states.ts";
@@ -50,7 +50,8 @@ function references(
   locale: Locale,
 ) {
   // Pause reasons are JSON strings, so they can contain characters escaped in the plan.
-  if (!pyPrintable(text.replace(refWhitespace, ""))) deferNow("plan forge reference needs Python");
+  if (!pyPlanPrintable(text.replace(refWhitespace, "")))
+    deferNow("plan forge reference needs Python");
   printable(text, locale);
   const issues: Ref[] = [];
   const all: Ref[] = [];

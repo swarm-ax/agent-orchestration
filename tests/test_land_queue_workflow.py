@@ -245,6 +245,16 @@ class LandQueueWorkflow(unittest.TestCase):
         self.assertIn("          GH_TOKEN: ${{ github.token }}\n", hashing)
         self.assertNotIn("steps.app", hashing)
 
+    def test_the_engine_build_keeps_files_only_for_a_publication(self):
+        self.assertIn("      engine_upload: ${{ steps.engine.outputs.engine_upload }}\n", self.jobs["plan"])
+        inputs = dict(re.findall(r"(?m)^      (\w+): (.+)$", self.jobs["engine-build"].split("    with:\n")[1]))
+        publishes = "${{ needs.plan.outputs.engine_upload == 'true' }}"
+        self.assertEqual(inputs, {
+            "sha": "${{ needs.plan.outputs.candidate_sha }}", "source_hash": "${{ needs.plan.outputs.source_hash }}",
+            "manifest": publishes, "upload": publishes, "verify_only": publishes.replace("==", "!=")})
+        for name in ("on-fail-engine-build", "certify-and-land"):
+            self.assertNotIn("engine_upload", self.jobs[name])
+
     def test_only_the_live_job_token_can_write_and_only_statuses(self):
         granted = {name: re.search(r"(?m)^    permissions: (\{.*?\})", body)[1] for name, body in self.jobs.items()}
         reads = "{ actions: read, contents: read }"
@@ -327,8 +337,9 @@ class LandQueuePreflight(unittest.TestCase):
         self.assertEqual(install.strip().splitlines()[:-1], [scrub])
         self.assertIn("name: Check types and lint", after)
         self.assertEqual([line.strip() for line in checks.strip().splitlines()], [
-            scrub, safe + "exec tsrs --noEmit", safe + "exec oxlint --deny-warnings .",
+            scrub, safe + "exec oxlint --type-aware --type-check --deny-warnings .",
         ])
+        self.assertNotIn("tsrs", self.text)
 
     def test_guard_handles_root_nested_and_unusual_names_and_checks_the_base(self):
         guard = textwrap.dedent(scripts(self.text)[0].removeprefix(" |\n"))

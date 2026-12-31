@@ -90,7 +90,7 @@ await runCases([
     ...configured,
     env: (box) => ({ ...configured.env(box), AO_LEDGER_INDEX: "1", AO_ENGINE: "ts" }),
   }),
-  d("handback defers a T3 receipt budget overlay", [query("item-1")], {
+  c("handback reads the calling harness's receipt budget", [query("item-1")], {
     ...configured,
     home: {
       "assets.yaml": [

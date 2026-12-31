@@ -449,14 +449,13 @@ providers:
     prepare: observed("claude", { executedModel: "claude-opus-5-5-high" }),
   },
   {
-    name: "a suffix in place of a reported effort stays with Python",
+    name: "a suffix in place of a reported effort",
     args: args(),
     ledger: poolReceipt("claude"),
     files: { "assets.yaml": assets },
     prepare: observed("claude", { executedModel: "claude-opus-5-5-high" }, [
       { id: "fastMode", value: false },
     ]),
-    defers: true,
   },
   {
     name: "an executed model suffixed with another effort stays with Python",

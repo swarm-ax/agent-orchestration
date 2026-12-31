@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   lstatSync,
   mkdirSync,
@@ -491,7 +492,7 @@ void test("parity: corrupt lines, odd values, and deferrals", () => {
     base,
     "handled",
   );
-  // Thread-less repo event beside plans/ defers
+  // Thread-less repo event beside plans/ is answered: a plan without Current state owns nothing
   checkParity(
     {
       files: {
@@ -508,7 +509,7 @@ void test("parity: corrupt lines, odd values, and deferrals", () => {
       },
     },
     base,
-    "defer",
+    "handled",
   );
   // Non-directory `plans` beside any quality event (even with thread_key) defers
   checkParity(
@@ -547,4 +548,268 @@ void test("parity: corrupt lines, odd values, and deferrals", () => {
   // Conflicting flags defer
   checkParity({}, [...base, "--gates"], "defer");
   checkParity({}, [...base, "--quality-events", "--no-quality-events"], "defer");
+});
+
+void test("parity: configured quality signals", () => {
+  const ledger =
+    usageRow() +
+    ["findings", "regression", "clean"]
+      .map((result, at) =>
+        row({
+          ts: `2026-12-01T10:1${at}:00+00:00`,
+          event: "review-round",
+          thread_key: "t-1",
+          ref: "item-1",
+          result,
+        }),
+      )
+      .join("") +
+    row({
+      ts: "2026-12-01T10:20:00+00:00",
+      event: "friction",
+      thread_key: "t-1",
+      ref: "item-1",
+      category: "tooling",
+      severity: "high",
+    });
+  const base = ["--role", "orchestrator", "--context", "--now", "2026-12-01T14:00:00+00:00"];
+  for (const signals of [
+    "{review-round.result.clean: stall, friction.category.tooling.severity.high: missed_notice}",
+    "{friction.category.tooling.severity.low: rework}",
+    "{}",
+    "[]",
+    "off",
+    "{complete.outcome.ok: unknown}",
+    "{complete.outcome: rework}",
+    "{complete.cause.ok: rework}",
+    "{nothing.outcome.ok: rework}",
+    "{complete.outcome.a b: rework}",
+  ])
+    for (const view of ["--quality-events", "--no-quality-events"])
+      checkParity(
+        {
+          files: {
+            "assets.yaml": `preferences:\n  history:\n    quality_signals: ${signals}\n`,
+            "ledger.jsonl": ledger,
+          },
+        },
+        [...base, view],
+        "handled",
+      );
+});
+
+void test("parity: unknown windows and unlinked rows name their next command", () => {
+  const base = ["--role", "orchestrator", "--context", "--now", "2026-12-01T14:00:00+00:00"];
+  const bare = (model: string | null, extra: Record<string, unknown> = {}): string =>
+    usageRow({ model, usage: {}, ...extra });
+  const linked = bare("m-b") + bare("m-a") + bare("m-b") + bare("m-a") + bare(null);
+  const covered = linked.concat(
+    ...["complete", "stalled-tick"].map((event) =>
+      row({ ts: "2026-12-01T10:10:00+00:00", event, thread_key: "t-1", ref: "item-1" }),
+    ),
+  );
+  const unlinked = { thread_key: null, ref: null };
+  const seen: string[] = [];
+  for (const ledger of [
+    linked,
+    covered,
+    bare(null),
+    bare("m", unlinked),
+    bare("m", { ...unlinked, source: "codex" }) + bare("m", { ...unlinked, source: "codex" }),
+    bare(null, { ...unlinked, source: "t3" }),
+    bare(null, { ...unlinked, source: "other" }),
+    bare(null, unlinked) + bare(null, { ...unlinked, source: "codex" }),
+  ])
+    for (const extra of [[], ["--hide-amounts", "--last", "007", "--no-quality-events"]])
+      seen.push(
+        checkParity({ files: { "ledger.jsonl": ledger } }, [...base, ...extra], "handled").stdout ??
+          "",
+      );
+  for (const path of [
+    "note: add context_window for m-a in ",
+    'then set -- --from codex --sessions "',
+    'action: recapture in a fresh ledger with the command above, then report on "$usage_ledger"',
+    "note: no eligible events for ",
+  ])
+    assert.ok(seen.join("").includes(path), path);
+  checkParity({ files: { "ledger.jsonl": linked } }, [...base, "--ref", "item-1"], "handled");
+  const enabledNone = "preferences:\n  history:\n    quality_signals: {}\n";
+  const files = { "assets.yaml": enabledNone, "ledger.jsonl": linked };
+  const named = checkParity({ files }, [...base, "--quality-events"], "handled");
+  assert.ok(
+    (named.stdout ?? "").includes("action: update the local catalog as above"),
+    named.stdout,
+  );
+});
+
+const OWNER = "thread-owner-1";
+const ownerHash = createHash("sha256").update(OWNER).digest("hex");
+
+const ownedPlan = (
+  rows: readonly string[],
+  fields = `- Owner thread: \`${OWNER}\`\n- Repo: acme/orchard\n`,
+  head = "| ID | Item | State | PR / issue | Needs owner |",
+): string =>
+  [
+    "# Plan — café",
+    "",
+    "## Current state",
+    "",
+    fields,
+    head,
+    `|${" --- |".repeat(head.split("|").length - 2)}`,
+    ...rows,
+    "",
+  ].join("\n");
+
+// Thread-less events: only a plan's owner links them to the owner's usage rows.
+const threadless = (ref: string, repo: string | undefined = "orchard"): string =>
+  row({
+    ts: "2026-12-01T10:10:00+00:00",
+    event: "review-round",
+    repo,
+    ref,
+    result: "regression",
+  }) +
+  row({
+    ts: "2026-12-01T10:11:00+00:00",
+    event: "complete",
+    repo,
+    ref,
+    outcome: "rework",
+  });
+
+const ownedUsage = (): string =>
+  usageRow({ thread_key: ownerHash, ref: undefined, repo: undefined });
+
+const ownerArgs =
+  "--role orchestrator --context --quality-events --now 2026-12-01T14:00:00+00:00".split(" ");
+
+const snapshotFile = (extra: Record<string, unknown> = {}): string =>
+  JSON.stringify({
+    repo: "orchard",
+    threads: [{ id: OWNER, ref: "item-1", state: "running", role: "orchestrator" }],
+    ...extra,
+  });
+
+void test("parity: plan item owners link thread-less events", () => {
+  const plain = ownedPlan(["| item-1 | work | pending | | no |"]);
+  const cases: [name: string, files: Record<string, string>][] = [
+    ["id", { "plans/demo.md": plain, "ledger.jsonl": ownedUsage() + threadless("item-1") }],
+    [
+      "CRLF",
+      {
+        "plans/demo.md": plain.replaceAll("\n", "\r\n"),
+        "ledger.jsonl": ownedUsage() + threadless("item-1"),
+      },
+    ],
+    [
+      "forge numbers",
+      {
+        "plans/demo.md": ownedPlan(["| a | work | pending | #7, #20-#22 | no |"]),
+        "ledger.jsonl": ownedUsage() + threadless("#7") + threadless("PR-7") + threadless("#20"),
+      },
+    ],
+    [
+      "named forge repo and link",
+      {
+        "plans/demo.md": ownedPlan([
+          "| a | work | pending | acme/cedar#9 [#4](https://github.com/acme/maple/pull/4) | no |",
+        ]),
+        "ledger.jsonl":
+          ownedUsage() + threadless("#9", "cedar") + threadless("PR-4", "maple") + threadless("#9"),
+      },
+    ],
+    [
+      "run label",
+      {
+        "plans/demo.md": ownedPlan(["| a | work | pending | TICKET-5 | no |"]),
+        "ledger.jsonl": ownedUsage() + threadless("TICKET-5"),
+      },
+    ],
+    [
+      "legacy IDs",
+      {
+        "plans/demo.md": ownedPlan(
+          ["| A1 | port \\| pipes | pending | | no |"],
+          undefined,
+          "| Work | What | State | PR / issue | Needs owner |",
+        ),
+        "ledger.jsonl": ownedUsage() + threadless("A1"),
+      },
+    ],
+    [
+      "snapshot owner and repo",
+      {
+        "plans/demo.md": ownedPlan(["| item-1 | work | pending | | no |"], ""),
+        "plans/demo.threads.json": snapshotFile({ owner_thread: OWNER }),
+        "ledger.jsonl": ownedUsage() + threadless("item-1"),
+      },
+    ],
+    [
+      "default repo and alias",
+      {
+        "assets.yaml":
+          "version: 1\npreferences:\n  board:\n    default_repo: Acme/Grove\n  ledger:\n    repo_aliases:\n      grove: orchard\n",
+        "plans/demo.md": ownedPlan(
+          ["| item-1 | work | pending | | no |"],
+          `- Owner thread: ${OWNER}\n`,
+        ),
+        "ledger.jsonl": ownedUsage() + threadless("item-1"),
+      },
+    ],
+    [
+      "repo from the ref's only ledger repo",
+      {
+        "plans/demo.md": ownedPlan(
+          ["| item-1 | work | pending | | no |"],
+          `- Owner thread: ${OWNER}\n`,
+        ),
+        "ledger.jsonl": ownedUsage() + threadless("item-1"),
+      },
+    ],
+  ];
+  for (const [name, files] of cases) {
+    const linked = checkParity({ files }, ownerArgs, "handled");
+    const bare = Object.fromEntries(
+      Object.entries(files).filter(([file]) => !file.startsWith("plans/")),
+    );
+    const unlinked = checkParity({ files: bare }, ownerArgs, "handled");
+    assert.notEqual(linked.stdout, unlinked.stdout, `${name}: the owner changes the answer`);
+  }
+});
+
+void test("parity: plans that name no single owner, and ones Python alone reads", () => {
+  const ledger = ownedUsage() + threadless("item-1");
+  const item = ["| item-1 | work | pending | | no |"];
+  const other = ownedPlan(item, "- Owner thread: other-thread\n- Repo: acme/orchard\n");
+  checkParity(
+    { files: { "plans/a.md": ownedPlan(item), "plans/b.md": other, "ledger.jsonl": ledger } },
+    ownerArgs,
+    "handled",
+  );
+  checkParity(
+    {
+      files: {
+        "plans/a.md": ownedPlan(item, "- Owner thread: <owning-thread-id>\n"),
+        "plans/a.log.md": ownedPlan(item),
+        "ledger.jsonl": ledger,
+      },
+    },
+    ownerArgs,
+    "handled",
+  );
+  const deferred: Setup[] = [
+    {
+      files: {
+        "plans/a.md": ownedPlan(item, ""),
+        "plans/a.threads.json": "{",
+        "ledger.jsonl": ledger,
+      },
+    },
+    { files: { "plans/a.md/x": "", "ledger.jsonl": ledger } },
+    { files: { "ledger.jsonl": ledger }, fifos: ["plans/a.md"] },
+    { files: { "plans/a.md": Buffer.from([0xff, 0x0a]), "ledger.jsonl": ledger } },
+  ];
+  for (const setup of deferred) checkParity(setup, ownerArgs, "defer");
 });

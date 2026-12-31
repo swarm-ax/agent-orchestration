@@ -2,18 +2,11 @@ import { lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 import { isAbsent, requireNoAssetsOrLedger } from "../commands/shared/sandbox.ts";
-import { pythonRegex } from "../parity/regex.ts";
+import { hasSteeringEnv } from "../commands/shared/steering-env.ts";
 import { deferNow, type RetroEnv } from "./types.ts";
 
-/** Variables that steer git, the ledger caches or the engine; the oracle reads them. */
-const STEERING = pythonRegex(String.raw`^(?:AO_|ORCH_|GIT_|AGENT_ORCHESTRATION_(?!ASSETS\Z))`);
-
-export function requireNoSteering(
-  env: RetroEnv["env"],
-  allow: ReadonlySet<string> = new Set(),
-): void {
-  if (Object.keys(env ?? {}).some((key) => !allow.has(key) && STEERING.test(key)))
-    deferNow("steering variable");
+export function requireNoSteering(env: RetroEnv["env"]): void {
+  if (hasSteeringEnv(env)) deferNow("steering variable");
 }
 
 /**

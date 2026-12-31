@@ -34,6 +34,7 @@ function facts(overrides: Partial<PolicyFacts> = {}): PolicyFacts {
   return {
     router: { admissionHold: () => null, bundle: () => null },
     now: () => NOW,
+    checkoutRef: (ref) => ref,
     projectRepoName: () => "repo-p",
     isWorkTree: () => true,
     logRepo: () => "repo-l",

@@ -161,7 +161,7 @@ export function runReviewRoundBrief(
       return facts.skillHold ?? undefined;
     },
     logRepo: () => ports.logRepo(root, roundAssets),
-    admissionHold: (repo) => admission.admissionHold(repo),
+    admissionHold: (repo) => admission.admissionHold(repo, (line) => lines.push(line)),
   });
   if (pre.kind === "exit") return finish(pre.rc, [...lines, ...pre.lines]);
   nowIso(a.now);

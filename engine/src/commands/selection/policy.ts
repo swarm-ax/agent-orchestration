@@ -16,9 +16,14 @@ import {
   compatibilityWarnings,
   contextPolicyFields,
   automaticRiskGlobs,
+  globLines,
+  policyFlags,
+  pyInteger,
+  settledText,
   typedPolicy,
   type Field,
-  type RiskField,
+  type Flags,
+  type GlobReport,
 } from "./policy-diagnostics.ts";
 import { assetsFile, regularFile } from "./severity.ts";
 import {
@@ -28,8 +33,6 @@ import {
   guardedUtf8,
   handled,
   modelledText,
-  readFlags,
-  wholeNumber,
   type SelectionEnv,
   type SelectionResult,
   utf8,
@@ -82,7 +85,7 @@ function report(
   policy: Policy,
   command: string,
   full: boolean,
-  risk?: RiskField,
+  globs: GlobReport,
 ): [number, string[]] {
   const lines = [
     ...capped(
@@ -94,14 +97,8 @@ function report(
       full,
     ),
   ];
-  if (risk !== undefined && risk.issues.length > 0) {
-    lines.push(
-      ...capped(
-        risk.issues.map((text) => "error: " + text),
-        full,
-      ),
-    );
-    lines.push(...capped(risk.repairs, full).map(action));
+  if (globs.issues.length > 0) {
+    lines.push(...globLines(globs, (items) => capped(items, full)));
     lines.push(
       action(
         "repair the policy globs: list the allowed characters instead of negated classes and use normalized repo-relative paths, then rerun policy --check",
@@ -124,9 +121,13 @@ function publishMode(
   requirement: string,
   full: boolean,
   notes: readonly string[],
-  risk?: RiskField,
+  globs: GlobReport,
 ): SelectionResult {
-  if (policy.invalidFields.has("Publish-mode")) deferNow("repair line names orch.py");
+  if (policy.invalidFields.has("Publish-mode")) {
+    const reasons = policy.errors.filter((error) => error.includes("Publish-mode"));
+    const lines = reasons.map((reason) => `error: ${policy.source}: ${reason}`);
+    return handled(1, [...notes, ...lines, policyDecision(policy, command).line]);
+  }
   const fallback = requirement === "yes" ? "ready+hold" : "queue-on-publish";
   let mode = policy.fields.get("Publish-mode") ?? fallback;
   const lines = [...notes];
@@ -138,20 +139,18 @@ function publishMode(
   }
   lines.push(`PUBLISH_MODE: ${mode}`);
   if (policy.errors.length === 0) return handled(0, lines);
-  const [code, rest] = report(policy, command, full, risk);
+  const [code, rest] = report(policy, command, full, globs);
   return handled(code, [...lines, ...rest]);
 }
-
-const retroBom = pythonRegex(String.raw`^\ufeff(?=(?:[-*] )?Retro:)`, "gm");
 
 /** `_selected_repo_policy`: the directory's policy, else the checkout root's. */
 function selectedPolicy(dir: string, full: boolean): [string, Policy] {
   const load = (at: string): Policy => {
-    const texts = [at];
-    const seen = (text: string) =>
-      void texts.push(text.includes("\\u") ? "\0" : text.replaceAll(retroBom, ""));
+    modelledText(at);
+    const texts: string[] = [];
+    const seen = (text: string) => void texts.push(text);
     const policy = readPolicy(at, () => [], false, full, seen);
-    modelledText(...texts);
+    settledText(texts);
     return policy;
   };
   let selected = dir;
@@ -211,20 +210,15 @@ function thresholds(policy: Policy, path: string, env: SelectionEnv): [Layer[], 
 }
 
 /** `_context_refresh_action`: compare observed input tokens with the effective threshold. */
-function contextRefresh(
-  flags: ReturnType<typeof readFlags>,
-  dir: string,
-  env: SelectionEnv,
-): SelectionResult {
-  const input = wholeNumber(String(flags.get("--context-tokens")));
-  const given = flags.get("--context-window");
-  let window: YamlValue | undefined = given === undefined ? undefined : wholeNumber(String(given));
-  if (input < 0 || (window !== undefined && Number(window) <= 0))
+function contextRefresh(flags: Flags, dir: string, env: SelectionEnv): SelectionResult {
+  const input = pyInteger(flags, "--context-tokens") ?? 0n;
+  let window = pyInteger(flags, "--context-window");
+  if (input < 0n || (window !== undefined && window <= 0n))
     return handled(1, [
       action("pass a non-negative input-token count and a positive context-window size"),
     ]);
   const [selected, policy] = selectedPolicy(dir, false);
-  const unknown = contextPolicyFields(policy, selected);
+  const { unknown } = contextPolicyFields(policy, selected);
   const notes = compatibilityWarnings(selected, policy, unknown, homeOf(env));
   const path = assetsFile(flags, env);
   const [layers, warnings] = thresholds(policy, path, env);
@@ -234,34 +228,22 @@ function contextRefresh(
   const answer = (text: string) => handled(0, [...notes, ...warnings, action(text)]);
   if (value === null)
     return answer("keep context (token threshold disabled; refresh on harness signals)");
-  let threshold = Number(value);
+  let threshold = BigInt(Number(value));
   if (key === "refresh_percent") {
     const model = flagText(flags, "--context-model", "");
-    if (window === undefined && model !== "") window = modelWindow(model, path);
-    if (window === undefined || (given === undefined && !positive(window)))
+    const size = window === undefined && model !== "" ? modelWindow(model, path) : undefined;
+    if (positive(size)) window = BigInt(Number(size));
+    if (window === undefined)
       return answer(
         "keep context (unknown window; pass --context-window or refresh on harness signals)",
       );
-    const scaled = Number(window) * threshold + 99;
-    if (!Number.isSafeInteger(scaled)) deferNow("window size");
-    threshold = Math.floor(scaled / 100);
+    threshold = (window * threshold + 99n) / 100n;
   }
-  if (!Number.isSafeInteger(threshold)) deferNow("threshold size");
   return answer(
     input >= threshold
       ? `refresh context (reached ${threshold} input tokens)`
       : `keep context (below ${threshold} input tokens)`,
   );
-}
-
-/** Flag combinations argparse rejects, and option-like values it reads differently. */
-function contextFlags(flags: ReturnType<typeof readFlags>, argv: readonly string[]): void {
-  const model = argv.indexOf("--context-model");
-  if (model >= 0 && argv[model + 1]?.startsWith("-") === true) deferNow("flag value");
-  if (flags.has("--context-window") && flags.has("--context-model")) deferNow("exclusive flags");
-  if (flags.has("--context-window")) wholeNumber(String(flags.get("--context-window")));
-  if (flags.has("--context-tokens") && (flags.has("--check") || flags.has("--review-required")))
-    deferNow("exclusive modes");
 }
 
 // The engine's git keeps only some `GIT_*` variables and Python's keeps all of them, so any
@@ -293,7 +275,7 @@ const oddRepo = pythonRegex(String.raw`^(?:~|//)`);
 const HARNESS_VARS = ["AGENT_ORCHESTRATION_HARNESS", "T3CODE_THREAD_ID", "CODEX_THREAD_ID"];
 
 /** Inputs Python may read otherwise, or that can steer it to another repository or harness. */
-function steeringInputs(flags: ReturnType<typeof readFlags>, env: SelectionEnv): void {
+function steeringInputs(flags: Flags, env: SelectionEnv): void {
   const host = env.env ?? process.env;
   const harness = HARNESS_VARS.map((name) => host[name] ?? "");
   // The start directory is made of the working directory and `--repo`, both checked here.
@@ -317,29 +299,10 @@ export function runPolicy(
       ? input
       : { ...input, env: { ...input.env, AGENT_ORCHESTRATION_HARNESS: harness } };
   return guardedUtf8(env, () => {
-    const args = argv.map((arg) =>
-      arg === "--repo-dir" || arg.startsWith("--repo-dir=") ? "--repo" + arg.slice(10) : arg,
-    );
-    const flags = readFlags(
-      args,
-      [
-        "--repo",
-        "--assets",
-        "--review-required",
-        "--context-tokens",
-        "--context-window",
-        "--context-model",
-      ],
-      ["--full", "--check"],
-    );
-    const names = args.filter((t) => t.startsWith("--")).map((t) => t.split("=", 1).join(""));
-    if (new Set(names).size !== names.length) deferNow("repeated flag");
+    modelledText(...argv);
+    const flags = policyFlags(argv);
+    if (!(flags instanceof Map)) return flags;
     const requirement = flags.get("--review-required");
-    if (requirement !== undefined && requirement !== "yes" && requirement !== "no")
-      deferNow("argparse choice");
-    if (requirement !== undefined && flags.has("--check")) deferNow("exclusive modes");
-    if ([...flags.values()].includes("")) deferNow("empty value");
-    contextFlags(flags, args);
     steeringInputs(flags, env);
     const given = flagText(flags, "--repo", "");
     // Python expands `~`, keeps a leading `//` and rebuilds a path whose `..` crosses a missing part.
@@ -349,7 +312,7 @@ export function runPolicy(
     if ([start, spelled].some((at) => kindOf(at) !== "directory"))
       deferNow("--repo is not a directory");
     if (flags.has("--context-tokens")) return contextRefresh(flags, start, env);
-    if (flags.has("--context-window") || flags.has("--context-model"))
+    if (flags.has("--context-window") || flagText(flags, "--context-model", "") !== "")
       return handled(1, [action("use --context-window or --context-model with --context-tokens")]);
     const full = flags.has("--full");
     const path = assetsFile(flags, env);
@@ -361,36 +324,37 @@ export function runPolicy(
       if (lines.length > 0) return handled(1, lines);
     }
     requireCatalog(path);
-    return showPolicy(start, path, full, check, requirement, assets, homeOf(env), explicit);
+    return showPolicy(start, path, { full, check, requirement }, assets, env, explicit);
   });
 }
+
+type Mode = { full: boolean; check: boolean; requirement: string | true | undefined };
 
 function showPolicy(
   start: string,
   assetsPath: string,
-  full: boolean,
-  check: boolean,
-  requirement: string | true | undefined,
+  { full, check, requirement }: Mode,
   assets: YamlMap,
-  home: string | undefined,
+  env: SelectionEnv,
   explicit?: string,
 ): SelectionResult {
   const [dir, policy] = selectedPolicy(start, full);
-  const { fields, risk, unknown } = typedPolicy(dir, policy, assetsPath, check);
-  const notes = compatibilityWarnings(dir, policy, unknown, home);
+  const { fields, automatic, globs, unknown } = typedPolicy(dir, policy, assetsPath, check);
+  const notes = compatibilityWarnings(dir, policy, unknown, homeOf(env));
   const command = repairCommand(dir, explicit);
   if (typeof requirement === "string")
-    return publishMode(policy, command, requirement, full, notes, risk);
+    return publishMode(policy, command, requirement, full, notes, globs);
   if (!policy.found) return handled(0, [policyDecision(policy, "").line]);
+  const review = fields.get("Review-options")?.values ?? {};
   const lines = [
     ...notes,
     `policy: ${policy.source}`,
-    ...(risk?.automatic === true ? activationNotice(assets) : []),
+    ...(automatic ? activationNotice(assets, review, env) : []),
   ];
   for (const [key, raw] of Array.from(policy.fields)) {
     lines.push(...fieldLines(key, raw, fields.get(key), full));
-    if (key === "High risk" && risk?.automatic === true) lines.push(...automaticRiskGlobs(full));
+    if (key === "High risk" && automatic) lines.push(...automaticRiskGlobs(full));
   }
-  const [code, rest] = report(policy, command, full, risk);
+  const [code, rest] = report(policy, command, full, globs);
   return handled(code, [...lines, ...rest]);
 }

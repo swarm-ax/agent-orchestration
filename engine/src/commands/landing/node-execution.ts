@@ -7,12 +7,10 @@ import * as state from "../../state-store/entry.ts";
 import { toplevel } from "../ledger/log-repo.ts";
 import { Defer, wrapDefer } from "../review/node-round-helpers.ts";
 import { readPolicy } from "../selection/io.ts";
-import { harnessAliases, optStr, orchCommand, type LandArgs } from "./entry.ts";
+import { harnessView, optStr, orchCommand, type LandArgs } from "./entry.ts";
 import * as f from "./forge/entry.ts";
 import * as nf from "./node-forge.ts";
 
-export const OWNER_LANGUAGE = pythonRegex(String.raw`^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z`);
-export const INVALID_RISK_PATH = pythonRegex(String.raw`^[/~]|[{},\\]|\s|\.\.|\*\*\*|:|\[\]|\]\(`);
 const URL_KEY = pythonRegex(String.raw`\Ahttps?:-`, "i");
 const FIX_TAIL =
   ' --from-report "$REVIEW_REPORT_FILE" --run-id "$REVIEW_RUN_ID"' +
@@ -66,7 +64,7 @@ export const nodeAdvicePorts = (o: nf.NodeLandingEnv): f.AdvicePorts => ({
     const p = landingAssets(o, a);
     const res = parseAssets(existsSync(p) ? readRegularFile(p, "utf8") : "", p);
     if (!res.ok) throw new Defer("assets could not be parsed");
-    return harnessAliases(res.assets, o.env, a["current_harness"]);
+    return harnessView({ map: res.assets, text: "" }, o.env, a).map;
   },
   policy: (dir) => wrapDefer(() => readPolicy(dir, () => [], false)),
   repoDir: (dir) => defaultRepoDir(dir, o.env, o.cwd),
@@ -162,7 +160,7 @@ export const nodeStatusPorts = (
     }
     const parsed = parseAssets(text, assetsFile);
     if (!parsed.ok) return null;
-    assets = harnessAliases(parsed.assets, o.env, a["current_harness"]);
+    assets = harnessView({ map: parsed.assets, text }, o.env, a).map;
     return assets;
   };
   return {

@@ -1,14 +1,19 @@
 // Streaming ledger reader and O((N + E) log E) quality-event join for `history --context`.
-import { join } from "node:path";
 
-import { plansEntries } from "../commands/board/sandbox.ts";
-import { aliasRepo, repoAliases, type Aliases } from "../commands/landing/identity.ts";
+import { repoAliases, type Aliases } from "../commands/landing/identity.ts";
 import { instant } from "../commands/ledger/gate-rows.ts";
 import { Defer } from "../commands/review/report-text.ts";
 import { strip as pyStrip, type YamlMap } from "../core/yaml.ts";
 import { entriesOf } from "../host/ledger.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
+import {
+  canonRepo,
+  ownerKey,
+  planOwners,
+  type Owners,
+  type OwnerSource,
+} from "./history-context-owners.ts";
 import { deferNow } from "./types.ts";
 
 export const SIGNAL_NAMES = ["rework", "stall", "missed notice"] as const;
@@ -28,14 +33,73 @@ export const COST_METRICS = [
   "output",
   "estimated USD",
 ] as const;
-const SELECTORS: Record<string, [number, string]> = {
-  "review-round": [1, "result:findings:1 result:regression:1 result:design-gap:1"],
-  escalate: [1, "cause:rework:1 cause:findings:1"],
-  complete: [3, "outcome:rework:1 outcome:stall:2"],
-  friction: [2, "failure_class:context-cap:2"],
-  "stalled-tick": [4, "classification:stalled:4"],
-  "board-nudge": [4, "reason:lag:4 reason:stale:4"],
+const EVENT_FIELDS: Record<string, readonly string[]> = {
+  "review-round": ["result"],
+  friction: ["category", "severity", "failure_class"],
+  escalate: ["cause"],
+  complete: ["outcome"],
+  "stalled-tick": ["classification"],
+  "board-nudge": ["reason"],
 };
+const DEFAULT_SIGNALS = (
+  "review-round.result.findings=rework review-round.result.regression=rework " +
+  "review-round.result.design-gap=rework escalate.cause.rework=rework " +
+  "escalate.cause.findings=rework complete.outcome.rework=rework complete.outcome.stall=stall " +
+  "friction.failure_class.context-cap=stall stalled-tick.classification.stalled=missed_notice " +
+  "board-nudge.reason.lag=missed_notice board-nudge.reason.stale=missed_notice"
+)
+  .split(" ")
+  .map((pair): [unknown, unknown] => {
+    const [selector = "", signal = ""] = pair.split("=");
+    return [selector, signal];
+  });
+const SIGNAL_VALUE = pythonRegex(String.raw`^[A-Za-z0-9_-]+\Z`);
+
+type Rule = { fields: [field: string, value: string][]; bit: number };
+type Selector = { configured: number; rules: Rule[] };
+export type Selectors = { byEvent: Map<string, Selector>; enabled: number };
+
+function selectorRule(selector: string, signal: unknown): [event: string, Rule] | undefined {
+  const [event = "", ...parts] = selector.split(".");
+  const at = SIGNAL_KEYS.findIndex((key) => key === signal);
+  const allowed = Object.hasOwn(EVENT_FIELDS, event) ? EVENT_FIELDS[event] : undefined;
+  if (at < 0 || allowed === undefined || parts.length === 0 || parts.length % 2 !== 0)
+    return undefined;
+  const fields: Rule["fields"] = [];
+  for (let i = 0; i < parts.length; i += 2) {
+    const [field = "", value = ""] = parts.slice(i, i + 2);
+    if (!allowed.includes(field) || !SIGNAL_VALUE.test(value)) return undefined;
+    fields.push([field, value]);
+  }
+  return [event, { fields, bit: 1 << at }];
+}
+
+/** Python calls `split` on each key before it can judge the entries after it. */
+function ruleOf(key: unknown, signal: unknown): [event: string, Rule] | undefined {
+  if (typeof key !== "string") return deferNow("quality preferences need Python");
+  return selectorRule(key, signal);
+}
+
+/** `history.quality_signals`; anything but a valid mapping reads as the default one. */
+export function qualitySelectors(preferred: unknown): Selectors {
+  const own: [unknown, unknown][] =
+    preferred instanceof Map ? [...(preferred as Map<unknown, unknown>)] : [];
+  const valid =
+    preferred instanceof Map && own.every(([key, signal]) => ruleOf(key, signal) !== undefined);
+  const selectors: Selectors = { byEvent: new Map(), enabled: 0 };
+  const entries: [unknown, unknown][] = valid ? own : DEFAULT_SIGNALS;
+  for (const [key, signal] of entries) {
+    const found = ruleOf(key, signal);
+    if (found === undefined) continue;
+    const [event, rule] = found;
+    const selector = selectors.byEvent.get(event) ?? { configured: 0, rules: [] };
+    selector.configured |= rule.bit;
+    selector.rules.push(rule);
+    selectors.byEvent.set(event, selector);
+    selectors.enabled |= rule.bit;
+  }
+  return selectors;
+}
 
 type Row = Record<string, unknown>;
 const idOf = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : null);
@@ -77,10 +141,6 @@ const eventSeconds: typeof seconds = (v) => {
     deferNow("ledger evidence timestamp needs Python");
   return seconds(v);
 };
-const canonRepo = (v: unknown, aliases: Aliases): string | null => {
-  const c = aliasRepo(v, aliases);
-  return c !== null && c !== "" && c !== "unknown" ? c : null;
-};
 export const push = <K, V>(m: Map<K, V[]>, k: K, v: V): void => {
   const list = m.get(k);
   if (list === undefined) m.set(k, [v]);
@@ -100,6 +160,7 @@ const numericStamp = (stamp: number): number => stamp;
 
 export type UsageRow = {
   model: unknown;
+  source: unknown;
   window: number | undefined;
   tokens: number | undefined;
   estimated: boolean;
@@ -113,7 +174,12 @@ export type UsageRow = {
   tier: 0 | 1 | 2;
 };
 type QEvent = [number, string | null, string | null, string | null, number, number];
-export type Evidence = { rows: UsageRow[]; events: QEvent[]; refRepos: Map<string, string | null> };
+export type Evidence = {
+  rows: UsageRow[];
+  events: QEvent[];
+  refRepos: Map<string, string | null>;
+  aliases: Aliases;
+};
 
 function projectUsage(
   row: Row,
@@ -131,6 +197,7 @@ function projectUsage(
     RUN_ID.test(row.tier_thread);
   return {
     model: row.model,
+    source: row.source,
     window: metric(obj(usage.context_window).value),
     tokens: metric(ctx.value),
     estimated: ctx.provenance === "estimated",
@@ -153,21 +220,21 @@ function projectUsage(
 }
 
 function qualityEvent(
+  selectors: Selectors,
   event: string | null,
   row: Row,
   ref: string | null,
   aliases: Aliases,
   stampOf: typeof seconds,
 ): QEvent | undefined {
-  const group = event !== null && Object.hasOwn(SELECTORS, event) ? SELECTORS[event] : undefined;
+  const group = event === null ? undefined : selectors.byEvent.get(event);
   const stamp = group === undefined ? undefined : stampOf(row.ts);
   if (group === undefined || stamp === undefined) return undefined;
   let matches = 0;
-  for (const rule of group[1].split(" ")) {
-    const [field = "", value = "", bit = "0"] = rule.split(":");
-    if (row[field] === value) matches |= Number(bit);
-  }
-  return [stamp, idOf(row.thread_key), canonRepo(idOf(row.repo), aliases), ref, group[0], matches];
+  for (const { fields, bit } of group.rules)
+    if (fields.every(([field, value]) => row[field] === value)) matches |= bit;
+  const repo = canonRepo(idOf(row.repo), aliases);
+  return [stamp, idOf(row.thread_key), repo, ref, group.configured, matches];
 }
 
 function appendUsage(rows: UsageRow[], usage: UsageRow, last: number | undefined, oldest: number) {
@@ -188,26 +255,35 @@ function contextAliases(assets: YamlMap): Aliases {
   }
 }
 
+function trackItem(
+  refRepos: Evidence["refRepos"],
+  row: Row,
+  aliases: ReturnType<typeof contextAliases>,
+) {
+  const label =
+    typeof row.ref === "string" && pyStrip(row.ref) !== "" ? (cleanRef(row.ref) ?? "item") : null;
+  const repo = label === null ? null : canonRepo(row.repo, aliases);
+  if (label !== null && repo !== null) {
+    const prev = refRepos.get(label);
+    refRepos.set(label, prev === undefined || prev === repo ? repo : null);
+  }
+  return { label, ref: label ?? idOf(row.ref) };
+}
+
 export function readEvidence(
   folder: string,
   assets: YamlMap,
   wanted: string,
   last?: number,
   eventView = false,
+  selectors = qualitySelectors(undefined),
 ): Evidence {
   const aliases = contextAliases(assets);
-  const found: Evidence = { rows: [], events: [], refRepos: new Map() };
+  const found: Evidence = { rows: [], events: [], refRepos: new Map(), aliases };
   const stampOf = eventView ? eventSeconds : seconds;
   let oldest = 0;
   for (const [, row] of entriesOf(folder, undefined, true)) {
-    const label =
-      typeof row.ref === "string" && pyStrip(row.ref) !== "" ? (cleanRef(row.ref) ?? "item") : null;
-    const ref = label ?? idOf(row.ref);
-    const repo = label === null ? null : canonRepo(row.repo, aliases);
-    if (label !== null && repo !== null) {
-      const prev = found.refRepos.get(label);
-      found.refRepos.set(label, prev === undefined || prev === repo ? repo : null);
-    }
+    const { label, ref } = trackItem(found.refRepos, row, aliases);
     const event = idOf(row.event);
     if (event === "runtime-evidence") deferNow("runtime evidence needs Python");
     if (event === "usage") {
@@ -215,28 +291,39 @@ export function readEvidence(
       oldest = appendUsage(found.rows, projectUsage(row, ref, aliases, stampOf), last, oldest);
       continue;
     }
-    const q = qualityEvent(event, row, ref, aliases, stampOf);
+    const q = qualityEvent(selectors, event, row, ref, aliases, stampOf);
     if (q !== undefined) found.events.push(q);
   }
   if (oldest !== 0) found.rows = found.rows.slice(oldest).concat(found.rows.slice(0, oldest));
   return found;
 }
 
-export function requireModelled(
-  folder: string,
-  checkTiers: () => void,
-  { rows, events }: Evidence,
-): void {
-  if (events.length > 0) {
-    const plans = plansEntries(join(folder, "plans"));
-    if (plans !== undefined && events.some((e) => e[1] === null && e[3] !== null && e[2] !== null))
-      deferNow("plan owners need Python");
-  }
+/** The thread that owns each thread-less event's item. */
+export const itemOwners = (source: OwnerSource, { events, aliases, refRepos }: Evidence): Owners =>
+  planOwners(
+    source,
+    events.map((e) => ({ thread: e[1] !== null, item: e[2] !== null && e[3] !== null })),
+    aliases,
+    refRepos,
+  );
+
+export function requireModelled(checkTiers: () => void, { rows }: Evidence): void {
   if (rows.some((r) => r.tier === 2)) deferNow("a fast service tier needs Python");
   if (rows.some((r) => r.tier === 1)) checkTiers();
 }
 
 const scopeKey = (...parts: (string | null)[]): string => JSON.stringify(parts);
+
+const threadScopes = (thread: string, ref: string | null): string[] => [
+  scopeKey("thread", thread, ref),
+  scopeKey("any-item", thread, null),
+];
+
+function itemScopes(repo: string, ref: string, owners: Owners): string[] {
+  const owner = owners.get(ownerKey(repo, ref));
+  const item = scopeKey("item", repo, ref);
+  return owner === undefined ? [item] : [item, ...threadScopes(owner, ref)];
+}
 /** Per-row 6-bit mask: bits 0..2 = eligible, bits 3..5 = positive. */
 export type Derived = {
   masks: number[];
@@ -249,16 +336,16 @@ export type Derived = {
 type Recorded = { stamp: number; id: number; positive: boolean };
 const eventStamp = (event: Recorded): number => event.stamp;
 
-function indexEvents(events: readonly QEvent[], now: number) {
+function indexEvents(events: readonly QEvent[], now: number, owners: Owners) {
   const recorded = new Map<string, Recorded[]>();
   const positives = new Map<string, number[]>();
   for (const [id, [stamp, thread, repo, ref, configured, matches]] of events.entries()) {
     if (stamp > now) continue;
     const scopes =
       thread !== null
-        ? [scopeKey("thread", thread, ref), scopeKey("any-item", thread, null)]
+        ? threadScopes(thread, ref)
         : ref !== null && repo !== null
-          ? [scopeKey("item", repo, ref)]
+          ? itemScopes(repo, ref, owners)
           : [];
     for (const scope of scopes)
       for (let i = 0; i < 3; i++) {
@@ -355,8 +442,9 @@ export function derivedQuality(
   now: number,
   eventBuckets?: readonly string[],
   windowSeconds = WINDOW_SECONDS,
+  owners: Owners = new Map(),
 ): Derived {
-  const index = indexEvents(events, now);
+  const index = indexEvents(events, now, owners);
   const output: Derived = {
     masks: [],
     starts: [undefined, undefined, undefined],

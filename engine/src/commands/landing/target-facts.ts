@@ -28,19 +28,23 @@ export type FactReader = {
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
-const noFacts = (remote: string, base: string | null): TargetFacts => ({
+const initialFacts = (
+  remote: string,
+  base: string | null,
+  branchFacts?: Pick<TargetFacts, "branch" | "named" | "tip" | "local" | "authority">,
+): TargetFacts => ({
   remote,
-  branch: null,
-  named: false,
-  tip: null,
+  branch: branchFacts?.branch ?? null,
+  named: branchFacts?.named ?? false,
+  tip: branchFacts?.tip ?? null,
   base,
   containsBase: false,
   containsHead: false,
   baseOnHead: false,
   policy: {},
   error: "",
-  local: null,
-  authority: null,
+  local: branchFacts?.local ?? null,
+  authority: branchFacts?.authority ?? null,
   compatibilityWarnings: [],
   skillHold: null,
   refetch: "",
@@ -187,12 +191,39 @@ export type GatherRange = {
   readonly detail: boolean;
 };
 
+function tipDetails(
+  reader: FactReader,
+  remote: string,
+  branch: string,
+  tip: string,
+  detail: boolean,
+): Pick<TargetFacts, "policy" | "error" | "compatibilityWarnings" | "skillHold" | "refetch"> {
+  const loaded = reader.ports.tipPolicy(tip);
+  if (loaded === null)
+    return {
+      policy: {},
+      error: "",
+      compatibilityWarnings: [],
+      skillHold: null,
+      refetch: refetch(reader, remote, branch),
+    };
+  const error = policyError(loaded, detail);
+  const invalid = new Set(loaded.invalidFields);
+  return {
+    policy: Object.fromEntries(Object.entries(loaded.parsed).filter(([key]) => !invalid.has(key))),
+    error,
+    compatibilityWarnings: loaded.warnings,
+    skillHold: loaded.skillHold,
+    refetch: "",
+  };
+}
+
 /** `_gather`: one remote's target facts. */
 export function gatherFacts(reader: FactReader, remote: string, range: GatherRange): TargetFacts {
   const { git } = reader;
   const { head, baseRef } = range;
   const { branch, authority } = located(reader, remote, range);
-  if (branch === "") return noFacts(remote, range.base);
+  if (branch === "") return initialFacts(remote, range.base);
   const commit = `refs/remotes/${remote}/${branch}^{commit}`;
   const out = git(["rev-parse", "--verify", "--quiet", "--end-of-options", commit]);
   const local = out.code === 0 && isCommitSha(strip(out.text)) ? strip(out.text) : null;
@@ -200,8 +231,8 @@ export function gatherFacts(reader: FactReader, remote: string, range: GatherRan
     authority === null || authority === "" ? undefined : reviewCommit(git, authority);
   const tip = authorized ?? local;
   const named = baseRef !== null && baseRef !== "";
-  const facts = { ...noFacts(remote, range.base), branch, named, tip, local, authority };
-  if (tip === null) return facts;
+  if (tip === null)
+    return initialFacts(remote, range.base, { branch, named, tip, local, authority });
   let { base } = range;
   let [containsBase, baseOnHead] = [false, true];
   if (base === null) {
@@ -212,16 +243,30 @@ export function gatherFacts(reader: FactReader, remote: string, range: GatherRan
     baseOnHead = head === null || ancestor(git, base, head);
   }
   const containsHead = head !== null && ancestor(git, head, tip);
-  const read = { ...facts, base, containsBase, baseOnHead, containsHead };
-  const loaded = reader.ports.tipPolicy(tip);
-  if (loaded === null) return { ...read, refetch: refetch(reader, remote, branch) };
-  const error = policyError(loaded, range.detail);
-  const invalid = new Set(loaded.invalidFields);
-  const policy = Object.fromEntries(
-    Object.entries(loaded.parsed).filter(([key]) => !invalid.has(key)),
-  );
-  const { warnings: compatibilityWarnings, skillHold } = loaded;
-  return { ...read, policy, error, compatibilityWarnings, skillHold };
+  const {
+    policy,
+    error,
+    compatibilityWarnings,
+    skillHold,
+    refetch: restore,
+  } = tipDetails(reader, remote, branch, tip, range.detail);
+  return {
+    remote,
+    branch,
+    named,
+    tip,
+    base,
+    containsBase,
+    containsHead,
+    baseOnHead,
+    policy,
+    error,
+    local,
+    authority,
+    compatibilityWarnings,
+    skillHold,
+    refetch: restore,
+  };
 }
 
 /** `gather`'s unknown target for an exception: a timeout, or Python's type name and message. */

@@ -59,21 +59,25 @@ export function quotaHold(offers: Offers, call: RankCall, host: SelectHost): Quo
       : fmtOff(found.reset.ms + RESUME_MARGIN_MS, found.reset.off);
   return {
     notes,
-    tail: [...scan.granted, ...ledgerLines(host)],
+    tail: [...scan.granted, ...ledgerLines(host, call.untracked === true)],
     needs: found.needs,
     after,
     until: `hold ${reviewing ? "the review " : ""}until ${after ?? "the earliest reset (time unknown)"}`,
   };
 }
 
-/** Without an item Python writes nothing. */
+/**
+ * Without an item Python writes nothing. A scalar `followups: 7` stays the advisory of an untracked
+ * call and the hold exits 4; Python prints the same lines, then crashes with exit 1 on its lookup
+ * of a recorded follow-up, before it can print the action.
+ */
 export function untrackedQuotaHold(
   offers: Offers,
   call: RankCall,
   host: SelectHost,
   env: RoutingEnv,
 ): RoutingResult | undefined {
-  const hold = quotaHold(offers, call, host);
+  const hold = quotaHold(offers, { ...call, untracked: true }, host);
   if (hold === undefined) return undefined;
   if (env.env.TZ !== process.env.TZ) deferNow("the time zone needs Python");
   if (!host.journal.verify()) deferNow("the host changed meanwhile");

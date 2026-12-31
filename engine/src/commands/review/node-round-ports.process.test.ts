@@ -2,7 +2,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
-  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -13,7 +12,6 @@ import {
 } from "node:fs";
 import { after, test } from "node:test";
 
-import { parseAssets } from "../../core/entry.ts";
 import { recordGate, type Gate } from "../ledger/gate-state.ts";
 import { parseReviewRound } from "../shared/namespace.ts";
 import {
@@ -21,7 +19,6 @@ import {
   nodeGatePorts,
   nodeRecordPorts,
   nowIso,
-  reportStorePossible,
   runReviewRound,
   workingTreeManifest,
   type Row,
@@ -141,37 +138,13 @@ void test("nodeGatePorts writes gate index and appends hold/resolution rows over
   assert.deepEqual([r2.event, r2.reason, printed], ["gate", "resolved-unchanged", []]);
 });
 
-void test("nowIso and reportStorePossible honor strict ISO timestamps and evidence_store settings", () => {
+void test("nowIso honors strict ISO timestamps", () => {
   assert.equal(nowIso("2026-12-25T10:00:00Z"), "2026-12-25T10:00:00+00:00");
   const stamp = nowIso(undefined);
   assert.equal(stamp.length, 25);
   assert.equal(stamp[10], "T");
   assert.throws(() => nowIso("2026-12-25"), Defer);
   assert.throws(() => nowIso("not-a-date"), Defer);
-  const [emptyBin, fakeBin] = [join(TEMP, "empty-bin"), join(TEMP, "fake-bin")];
-  mkdirSync(emptyBin, { recursive: true });
-  mkdirSync(fakeBin, { recursive: true });
-  writeFileSync(join(fakeBin, "swarmready"), "#!/bin/sh\nexit 0\n");
-  chmodSync(join(fakeBin, "swarmready"), 0o755);
-  const parse = (text: string) => {
-    const loaded = parseAssets(text, "assets.yaml");
-    assert.ok(loaded.ok);
-    return { map: loaded.assets, text };
-  };
-  assert.equal(reportStorePossible(parse(""), { PATH: emptyBin }), false);
-  assert.equal(reportStorePossible(parse(""), { PATH: fakeBin }), true);
-  assert.equal(
-    reportStorePossible(parse("preferences:\n  evidence_store:\n    enabled: false\n"), {
-      PATH: fakeBin,
-    }),
-    false,
-  );
-  assert.equal(
-    reportStorePossible(parse("preferences:\n  evidence_store:\n    enabled: true\n"), {
-      PATH: emptyBin,
-    }),
-    true,
-  );
 });
 
 void test("retired identity fixed values and nodeRecordPorts defaults are safe without heavy identity", () => {

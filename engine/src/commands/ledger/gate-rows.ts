@@ -96,7 +96,12 @@ function frictionKind(gate: string, reason: string): string | undefined {
 
 type Decision = { gate: string; ref: string; reason: string; ts: string };
 /** `_append_gate`: the gate row and, for a tracked hold (`detail` given), its friction signal. */
-export function appendGate(append: Append, decision: Decision, detail?: string): void {
+export function appendGate(
+  append: Append,
+  decision: Decision,
+  detail?: string,
+  checkoutRef?: string,
+): void {
   const { gate, ref, reason, ts } = decision;
   const row = { event: "gate", gate, ref, reason, ts, component: COMPONENT };
   const kind = detail === undefined ? undefined : frictionKind(gate, reason);
@@ -104,13 +109,14 @@ export function appendGate(append: Append, decision: Decision, detail?: string):
   if (!TOKEN.test(gate) || !TOKEN.test(reason)) deferNow("friction signature token");
   const signature = `${kind}:${gate}:${reason}`;
   const slash = ref.indexOf("/");
+  const item = slash < 0 ? "" : ref.slice(slash + 1);
   const companion = {
     event: "friction",
     signature,
     source: gate,
     ts,
     repo: (slash < 0 ? ref : ref.slice(0, slash)) || "unknown",
-    ref: cleanRef(slash < 0 ? "" : ref.slice(slash + 1)) ?? gate,
+    ref: item === checkoutRef ? item : (cleanRef(item) ?? gate),
     category: "unknown",
     severity: "P3",
     component: COMPONENT,

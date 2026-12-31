@@ -262,13 +262,22 @@ function selectWithOffers(
   request: SelectRequest,
   resolved: Offers,
   env: RoutingEnv,
+  onInputRefusal?: () => void,
 ): RoutingResult {
-  const res = guarded(() => evaluateSelection(flags, request, resolved, env), request.argv);
+  const res = guarded(
+    () => evaluateSelection(flags, request, resolved, env),
+    request.argv,
+    onInputRefusal,
+  );
   // A retry may have replaced the context. Never print a note on defer.
   const { note } = resolved.context;
-  return note !== "" && res.kind === "handled"
-    ? { kind: "handled", exitCode: res.exitCode, stdout: res.stdout, stderr: note + res.stderr }
-    : res;
+  if (note === "" || res.kind !== "handled") return res;
+  return {
+    kind: "handled",
+    exitCode: res.exitCode,
+    stdout: res.stdout,
+    stderr: note + res.stderr,
+  };
 }
 
 function implementerForm(flags: Flags, resolved: Offers, env: RoutingEnv): RoutingResult {
@@ -323,8 +332,11 @@ function routeSelect(argv: readonly string[], host: RoutingEnv): RoutingResult {
     if (ITEM.some((name) => flags.has(name))) deferNow("item selection needs discovery refresh");
     const refreshed = resolveSelectOffers(flags, request, env, staged);
     if ("held" in refreshed) return deferNow("captured discovery cannot be admitted");
-    const result = selectWithOffers(flags, request, refreshed, env);
-    if (result.kind === "defer") return result;
+    const outcome = { inputRefused: false };
+    const result = selectWithOffers(flags, request, refreshed, env, () => {
+      outcome.inputRefused = true;
+    });
+    if (result.kind === "defer" || outcome.inputRefused) return result;
     if (!("held" in resolveSelectOffers(flags, request, env)))
       return deferNow("discovery was refreshed concurrently");
     commitSelectDiscovery(staged);

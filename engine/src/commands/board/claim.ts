@@ -9,7 +9,15 @@ export { activeWorkerIds };
 import type { Rows } from "./input.ts";
 import type { BoardEnv } from "./sandbox.ts";
 import { writeAtomic } from "./snapshot.ts";
-import { clock, failed, nextState, RESTORE, STATE, StateError, type TickHost } from "./state.ts";
+import {
+  failed,
+  nextState,
+  RESTORE,
+  STATE,
+  StateError,
+  type TickHost,
+  type Time,
+} from "./state.ts";
 import {
   appendQualityClaims,
   isNonRegularFile,
@@ -30,8 +38,8 @@ export function claim(
   names: readonly string[],
   input: Rows,
   host: TickHost,
+  when: Time,
 ): SelectionResult {
-  const when = clock(parsed, env.env ?? process.env);
   const state = join(pdir, STATE);
   const labels = new Map<string, string>();
   let ahead: ReturnType<typeof nextState> | undefined;

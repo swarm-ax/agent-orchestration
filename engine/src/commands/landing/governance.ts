@@ -151,7 +151,7 @@ function predicate(scope: Scope, entries: Entry[]): guard.TailInvalidates {
     else {
       const row = rev.reviewRow(r, { allowFloat: true });
       check(row);
-      // Python reads a review-only ref flattened, so its rows meet the policy ref in that form.
+      // Keep row matching aligned with the policy label when the checkout cannot verify it.
       const own = raw !== undefined && row.ref === raw ? { ...row, ref: p.ref } : row;
       if (ownRound(p, own)) matched.push([position, own]);
     }

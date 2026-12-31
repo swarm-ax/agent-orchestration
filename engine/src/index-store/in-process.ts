@@ -250,16 +250,19 @@ export function refreshInProcessProjection(options: InProcessOptions): InProcess
   );
 }
 
+type ProjectionQueryValue = {
+  generation: string;
+  revision: string;
+  scanned: number;
+  bytes: number;
+  total: number;
+} & Record<string, unknown>;
+
 export function queryInProcessProjection(
   options: InProcessOptions & { refresh?: boolean },
   query: unknown,
-): InProcessResult<
-  { generation: string; revision: string; scanned: number; bytes: number; total: number } & Record<
-    string,
-    unknown
-  >
-> {
-  return openInProcessProjection(
+): InProcessResult<ProjectionQueryValue> {
+  return openInProcessProjection<ProjectionQueryValue>(
     options,
     (db, session) => {
       const files = canonical(options.files);

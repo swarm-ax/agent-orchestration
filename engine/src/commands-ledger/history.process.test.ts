@@ -80,6 +80,21 @@ followups:
 const many = Array.from({ length: 14 }, (_, at) => select(`item-${at}`)).join("");
 const ledger = (body: string | Buffer): Setup => ({ home: { "ledger.jsonl": body } });
 const BY_MODEL = ["--by", "model,effort", "--role", "implementer"];
+const byRole = (role: string): string[] => ["--by", "model,effort", "--role", role];
+const orchestrated = (ref: string, effective: unknown, extra = {}): string =>
+  select(ref, { role: "orchestrator", effective, ...extra }) +
+  complete(ref, { role: "orchestrator", unflagged: 3, findings: 1, outcome: "rework" });
+const ORCHESTRATED = ledger(
+  orchestrated("a", "claude:opus@XHIGH") +
+    orchestrated("b", "claude:opus@unknown") +
+    orchestrated("c", "openrouter/anthropic/claude-opus-5@high") +
+    orchestrated("d", "openrouter/a:b@high") +
+    orchestrated("e", "no rung") +
+    orchestrated("f", 7, { unflagged: true }) +
+    complete("f", { role: "orchestrator", unflagged: 4 }) +
+    line({ event: "escalate", ref: "a", role: "orchestrator", from: "claude:opus@low" }) +
+    line({ event: "escalate", ref: "a", role: "orchestrator", from: "", effective: "p:m@low" }),
+);
 const GROUPED: Setup = {
   home: {
     "catalog.local.yaml": "models:\n  - id: trial-model\n    aliases: [trial]\n    cost: flat\n",
@@ -338,6 +353,15 @@ const handled: [string, string[], Setup][] = [
   ["grouping across archives with capping", BY_MODEL, GROUPED],
   ["full grouping", [...BY_MODEL, "--full"], GROUPED],
   ["empty grouping", BY_MODEL, {}],
+  ["grouping reviewer attempts", byRole("reviewer"), rich],
+  ["grouping orchestrator attempts by effective rung", byRole("orchestrator"), ORCHESTRATED],
+  ["grouping the role a legacy log lacks", byRole("unknown"), rich],
+  ["grouping names an ignored ref", [...BY_MODEL, "--ref", "PR-1"], rich],
+  ["grouping names an ignored ref and last", [...BY_MODEL, "--last", "1", "--ref", "a"], rich],
+  ["grouping at a pinned time", [...BY_MODEL, "--now", "2026-02-01T00:00:00+00:00"], rich],
+  ["grouping without a role", ["--by", "model,effort"], rich],
+  ["grouping by an unknown key", ["--by", "effort", "--role", "reviewer"], rich],
+  ["grouping by an unknown key without a role", ["--by", "model"], rich],
   [
     "grouping orders tied effort lists by Unicode code point",
     BY_MODEL,

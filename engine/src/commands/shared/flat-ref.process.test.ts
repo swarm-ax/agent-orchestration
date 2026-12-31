@@ -233,7 +233,7 @@ for (const [name, other] of [
   });
 
 void test("a query that defers at run time in a held batch is answered, not deferred", () => {
-  const history = { command: "history", argv: ["--by", "model"] };
+  const history = { command: "history", argv: ["--json"] };
   const query = { jsonrpc: "2.0", id: 2, method: "query", params: history };
   const before = files();
   const reply = executeRpc(
