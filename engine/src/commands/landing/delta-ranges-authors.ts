@@ -45,9 +45,9 @@ function checkConflicts(
     if (lines.length > 0) defer("conflicting scope on a carried review");
     return;
   }
-  // Python also reads the landing range, unless only its author reviewed that.
+  // The pass under the lock reads the landing range only for a review by someone else.
   const own = w.all.filter((row) => keyOf(rangeOf(row)) === keyOf(w.target));
-  const unread = own.length === 0 || (w.crossed && own.every(byAuthor));
+  const unread = own.every(byAuthor);
   if ((unread && bad.has(keyOf(w.target))) || mayLose(git, w, bad) || asked())
     defer("conflicting scope on a contributing range");
 }

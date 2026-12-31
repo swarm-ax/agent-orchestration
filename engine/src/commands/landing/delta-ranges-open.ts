@@ -1,7 +1,7 @@
 // Open findings of a delta history that lie on its single chain. Others need the inherited walk.
 import * as rev from "../review/entry.ts";
 import { defer } from "./complex-ref.ts";
-import { directMerge, hasEvidence } from "./delta-ranges-evidence.ts";
+import { directMerge } from "./delta-ranges-evidence.ts";
 import { keyOf, mayMatch, mayText, readOnly, within, type Range } from "./delta-ranges-match.ts";
 import { byAuthor, deltaOf, rangeOf, type DeltaWalk, type Pair } from "./delta-ranges-walk.ts";
 
@@ -15,10 +15,7 @@ function reaches(w: DeltaWalk, open: readonly Pair[]): boolean {
   };
   const may = (git: rev.Git) => owns.some((own) => w.links().some((l) => mayMatch(git, own, l)));
   const read = readOnly(w.from.git);
-  if (owns.some(inner) || may(read.git)) return true;
-  if (!read.asked()) return false;
-  // Only a replay can tell. Spend it where nothing else on another base needs Python.
-  return w.all.some((r) => r.base !== w.target.base && hasEvidence(r)) || may(w.from.git);
+  return owns.some(inner) || may(read.git) || read.asked();
 }
 /** Whether full reviews of the landing alone decide: the last rows, on ranges of one base. */
 function fullDecides(w: DeltaWalk, matching: readonly Pair[]): boolean {
@@ -56,10 +53,17 @@ export function checkOpen(w: DeltaWalk, matching: readonly Pair[]): void {
 }
 /** Python also carries findings back to a predecessor that the landing range matches. */
 function returns(w: DeltaWalk, heads: readonly string[]): boolean {
-  const [{ git }, { base, head }] = [w.from, w.target];
+  const [{ git, asked }, { base, head }] = [readOnly(w.from.git), w.target];
   const text = (from: string, to: string) => mayText(git, w.paths, from, to);
   const same = (from: string) => mayMatch(git, w.target, { base, head: from });
-  return heads.some((from) => text(from, head) || text(head, from) || same(from));
+  return heads.some((from) => text(from, head) || text(head, from) || same(from)) || asked();
+}
+/** A fix clears a later finding only when no merge or other branch may drop it before the landing. */
+function linear(w: DeltaWalk, heads: ReadonlySet<string>): boolean {
+  const commits = w.commits(w.target);
+  return (
+    w.commits(w.target, "--merges").size === 0 && Array.from(heads).every((h) => commits.has(h))
+  );
 }
 /** The findings that the one delta of the landing leaves open on its chain. */
 export function chainFindings(w: DeltaWalk, matching: readonly Pair[]): rev.Row[] {
@@ -76,7 +80,8 @@ export function chainFindings(w: DeltaWalk, matching: readonly Pair[]): rev.Row[
   for (const [i, x] of open) {
     if (x.base !== delta.base || x.head === delta.head) continue;
     if (!heads.has(String(x.head))) defer("finding outside delta history");
-    if (i > start && (!ready || w.scoped(delta.head))) defer("contained recovery target");
+    if (i > start && (!ready || !linear(w, heads) || w.scoped(delta.head)))
+      defer("contained recovery target");
   }
   if (ready) return [];
   if (returns(w, Array.from(heads))) defer("contained recovery target");
