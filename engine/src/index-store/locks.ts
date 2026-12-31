@@ -1,5 +1,5 @@
 import { closeSync, constants, lstatSync, openSync, type Stats } from "node:fs";
-import type { DatabaseSync } from "node:sqlite";
+import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 
 import {
@@ -121,21 +121,38 @@ export type LockDbHandle = {
   sqliteVersion: number;
   release: () => void;
 };
-function initLockGuard(db: DatabaseSync, onEffect?: () => void): boolean {
+/** Whether `db` is still empty, so that it may get the lock table; an unknown schema throws. */
+function lacksLockGuard(db: DatabaseSync): boolean {
   const version = db.prepare("PRAGMA user_version").get()?.user_version;
-  if (version === 0 && !db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get()) {
-    onEffect?.();
-    db.exec(
-      "CREATE TABLE guard(id INTEGER PRIMARY KEY CHECK(id=1)); INSERT OR IGNORE INTO guard VALUES(1); PRAGMA user_version=1",
-    );
-    return true;
-  } else if (version !== 1) throw new Error("Invalid permanent lock schema");
+  if (version === 0 && !db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get()) return true;
+  if (version !== 1) throw new Error("Invalid permanent lock schema");
   return false;
+}
+function initLockGuard(db: DatabaseSync, onEffect?: () => void): boolean {
+  if (!lacksLockGuard(db)) return false;
+  onEffect?.();
+  db.exec(
+    "CREATE TABLE guard(id INTEGER PRIMARY KEY CHECK(id=1)); INSERT OR IGNORE INTO guard VALUES(1); PRAGMA user_version=1",
+  );
+  return true;
 }
 
 function validateLockGuard(db: DatabaseSync): void {
   const rows = db.prepare("SELECT id FROM guard").all();
   if (rows.length !== 1 || rows[0]?.id !== 1) throw new Error("Invalid permanent lock");
+}
+/** Whether `acquireLockDb` accepts the database at `path`, read without a lock or a write. */
+export function readableLockDb(path: string): boolean {
+  let db: DatabaseSync | undefined;
+  try {
+    db = new DatabaseSync(pathToFileURL(path).href + "?immutable=1", { readOnly: true });
+    if (!lacksLockGuard(db)) validateLockGuard(db);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    db?.close();
+  }
 }
 export function acquireLockDb(path: string, options?: LockDbOptions): LockDbHandle {
   const publish = options?.publish;

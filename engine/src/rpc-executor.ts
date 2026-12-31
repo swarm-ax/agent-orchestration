@@ -34,6 +34,7 @@ import {
   validFrictionPrefix,
 } from "./rpc-idempotency.ts";
 import {
+  effectCount,
   resetWrite,
   vetoesPython,
   withSyncMode,
@@ -346,16 +347,16 @@ function execute(request: unknown, caller: Caller | undefined): string | undefin
   const blocked = findBlockedBatchStep(steps, held, defer);
   if (blocked !== undefined) return stop(blocked);
   const replies: Reply[] = [];
-  let committed = false;
+  const start = effectCount();
   for (const item of steps) {
     const unsafe = held && (item.mutation || item.action === defer);
     let response = evalStep(item, unsafe);
+    const committed = effectCount() !== start;
     if (response === defer) {
       if (!held && !committed) return stop(item);
       response = held ? notRunReply(item.id) : lateDeferReply(item.id);
       if (committed) caller?.onRefuse?.();
     }
-    if (!unsafe && item.mutation && typeof item.action === "function") committed = true;
     if (item.advise === true && response.error) adviseRetry(response.error);
     if (!item.notify) replies.push(response);
   }

@@ -88,6 +88,7 @@ function files(root: string): string[] {
         walk(path);
       } else if (info.isSymbolicLink()) seen.push(entry + "to " + fs.readlinkSync(path));
       else if (name.endsWith(".sqlite")) seen.push(entry + "sqlite");
+      else if ((info.mode & 0o400) === 0) seen.push(`${entry}${info.size} bytes`);
       else seen.push(entry + plain(fs.readFileSync(path, "utf8")));
     }
   };
@@ -161,6 +162,8 @@ const ledgerDirectory: Prepare = ({ ledger }) => {
   fs.rmSync(ledger, { force: true });
   fs.mkdirSync(ledger);
 };
+const brokenLedgerLock: Prepare = ({ ledger }) =>
+  fs.writeFileSync(ledger + ".write.lock.sqlite", "bad".repeat(300), { mode: 0o600 });
 const inStore =
   (change: Prepare): Prepare =>
   (box) => {
@@ -204,6 +207,8 @@ void test("a keyed step that TypeScript cannot answer stops the batch before any
     "lock is a directory": inStore(({ lock }) => fs.mkdirSync(lock)),
     "lock is a link": inStore(({ lock }) => fs.symlinkSync("missing", lock)),
     "lock cannot be opened": inStore(({ lock }) => fs.writeFileSync(lock, "", { mode: 0o400 })),
+    "lock cannot be read": inStore(({ lock }) => fs.writeFileSync(lock, "", { mode: 0o200 })),
+    "ledger lock is no database": brokenLedgerLock,
     "store cannot hold a lock": ({ store }) => fs.mkdirSync(store, { mode: 0o500 }),
     "store is a link": ({ store, cwd }) => fs.symlinkSync(cwd, store),
     "store cannot hold a receipt": inStore(({ store, lock }) => {
@@ -225,6 +230,8 @@ void test("a keyed step that TypeScript cannot answer stops the batch before any
   const { "lock is a directory": lock } = cases;
   assert.ok(lock !== undefined);
   assertBlocked(box, lock, [keyed(2), snapshot(3)], [2, 3]);
+  assertBlocked(box, brokenLedgerLock, [keyed(2), snapshot(3)], [2, 3]);
+  assertBlocked(box, brokenLedgerLock, [query(1, "severity"), keyed(2)], [1, 2]);
   // A null id asks for a reply. A missing id does not.
   assertBlocked(box, lock, [snapshot(null), log(undefined), keyed(2)], [null, 2]);
 });
@@ -235,6 +242,7 @@ void test("a single keyed call refused under the veto creates no store and no lo
   const box = makeBox(t);
   for (const prepare of [
     ledgerDirectory,
+    brokenLedgerLock,
     inStore(({ receipt }) => fs.symlinkSync("missing", receipt)),
   ]) {
     reset(box, prepare);
@@ -243,6 +251,11 @@ void test("a single keyed call refused under the veto creates no store and no lo
     assert.equal((JSON.parse(run.stdout) as Reply).error?.code, REFUSED);
     assert.deepEqual(run.files, before);
   }
+  // With Python allowed too, a ledger lock that can never be taken hands the call on untouched.
+  reset(box, brokenLedgerLock);
+  const before = files(box.root);
+  const open = runTs(box, keyed());
+  assert.deepEqual([open.stdout, open.files], [DEFER, before]);
 });
 
 void test("a query that defers while it runs discards the replies before it", (t) => {
@@ -403,6 +416,43 @@ void test("a change at the lock, after the first write, is answered like Python 
   }
 });
 
+void test("a step that wrote nothing does not commit its batch, whatever its method", (t) => {
+  // capability: keyed writes require flock
+  if (!flock) return t.skip("keyed writes require flock");
+  const box = makeBox(t);
+  const names = () => files(box.root).map((file) => file.split(" ")[0]);
+  const empty = inStore(() => {});
+  const mode = atLock(box, `mkdir ${box.lock}`);
+  reset(box, empty);
+  fs.mkdirSync(box.lock);
+  const eventOnly = names();
+  for (const first of [mutate(1, "severity", []), query(1, "severity")]) {
+    const batch = [first, keyed(2)];
+    reset(box, empty);
+    assert.deepEqual(codes(runPython(box, batch, mode)), [
+      [1, undefined],
+      [2, REFUSED],
+    ]);
+    reset(box, empty);
+    assert.equal(runTs(box, batch, mode).stdout, DEFER);
+    assert.deepEqual(names(), eventOnly);
+    reset(box, empty);
+    assert.deepEqual(codes(runTs(box, batch, { ...mode, veto: "context" })), [
+      [1, REFUSED],
+      [2, REFUSED],
+    ]);
+    assert.deepEqual(names(), eventOnly);
+  }
+  // A keyed step that failed without a row still recorded its receipt, so its reply stands.
+  const failed = mutate(1, "log", ["--event", "friction", "--idempotency-key", "other"]);
+  reset(box, empty);
+  assert.deepEqual(codes(runTs(box, [failed, keyed(2)], mode)), [
+    [1, undefined],
+    [2, -32603],
+  ]);
+  assert.equal(names().filter((name) => name?.endsWith(".json") === true).length, 2);
+});
+
 void test("the check ahead of a batch takes no row id from the run", (t) => {
   const box = makeBox(t);
   const mode: Mode = {
@@ -417,14 +467,19 @@ syncBuiltinESMExports();`),
 count = itertools.count(1)
 uuid.uuid4 = lambda: uuid.UUID("00000000-0000-4000-8000-%012d" % next(count))`),
   };
-  for (const batch of [log(1), [log(1), query(2, "severity")], [log(1), log(2)]]) {
+  // `log` takes no `--now` beside a key, so only the clock of the rows is left out.
+  const written = () => fs.readFileSync(box.ledger, "utf8").replaceAll(clock, "TS");
+  const other = mutate(2, "log", [...row, "--idempotency-key", "other"]);
+  const batches = [log(1), [log(1), query(2, "severity")], [log(1), log(2)]];
+  if (flock) batches.push([keyed(1), log(2)], [keyed(1), other], [log(1), keyed(2)]);
+  for (const batch of batches) {
     reset(box, () => {});
     const python = runPython(box, batch, mode);
-    const rows = fs.readFileSync(box.ledger, "utf8");
+    const rows = written();
     assert.ok(rows.includes('"idempotency_key":"00000000000040008000000000000001"'), rows);
     reset(box, () => {});
     assert.deepEqual(runTs(box, batch, mode), python);
-    assert.equal(fs.readFileSync(box.ledger, "utf8"), rows);
+    assert.equal(written(), rows);
   }
 });
 

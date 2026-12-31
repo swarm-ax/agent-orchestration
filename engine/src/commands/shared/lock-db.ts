@@ -5,10 +5,11 @@ import {
   acquireLockDb,
   busy,
   deadline,
+  readableLockDb,
   type LockDbHandle,
   type Settings,
 } from "../../index-store/locks.ts";
-import { markLock } from "../../slice-router/wrote.ts";
+import { aheadOfEffects, markLock } from "../../slice-router/wrote.ts";
 import { Defer } from "../review/report-text.ts";
 import { deferNow } from "./result.ts";
 
@@ -74,12 +75,21 @@ function requireSafeLock(path: string): void {
   if (unsafeLock(path)) throw new Error("unsafe lock database");
 }
 
+/** Whether the lock at `path` can be taken once it is free, judged without a lock or a write. */
+export function usableLockDb(path: string): boolean {
+  const found = (suffix: string) => lstatSync(path + suffix, { throwIfNoEntry: false });
+  if (unsafeLock(path)) return false;
+  // Beside a sidecar the file is another writer's unfinished work, which only the lock can judge.
+  return found("") === undefined || SIDECARS.some(found) || readableLockDb(path);
+}
+
 /** The exclusive lock Python's `_sqlite_lock` (orch_ledger.py) takes on the same permanent file. */
 export function holdLockDb(
   path: string,
   wait: Settings = WAIT,
   onEffect?: () => void,
 ): LockDbHandle {
+  if (aheadOfEffects() && !usableLockDb(path)) throw new Error("unusable lock database");
   markLock();
   requireSafeLock(path);
   const publish =
