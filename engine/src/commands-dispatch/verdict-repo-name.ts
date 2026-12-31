@@ -4,7 +4,6 @@
 import { dirname } from "node:path";
 
 import { preference } from "../core/entry.ts";
-import { observationOnly } from "../host/other-identity.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { skillFile } from "../skill-dir.ts";
@@ -24,6 +23,7 @@ import {
   declaresRepo,
   dispatchSubjectOf,
   hasParentLink,
+  observationOnly,
   PULL,
   PULL_URL,
   sameIdentity,
@@ -53,10 +53,12 @@ function mentions(value: unknown, names: Subject["names"]): boolean {
 /** An observation spelling the item's number.
  * `--repo-name` receipts do not pass over one, so it is left to Python. */
 function observed(ref: string, rows: Accepted["view"]["entries"]): boolean {
-  const number = /\d+$/u.exec(ref)?.[0];
+  const number = pythonRegex(String.raw`[0-9]+$`).exec(ref)?.[0];
   const names = (text: string): boolean =>
-    number === undefined || new RegExp(String.raw`(?:^|\D)0*${number}(?:\D|$)`, "u").test(text);
-  return rows.some(({ row }) => observationOnly(row) && mentions([row.ref, row.ref_identity], names));
+    number === undefined || pythonRegex(String.raw`(?:^|[^0-9])0*${number}(?:[^0-9]|$)`).test(text);
+  return rows.some(
+    ({ row }) => observationOnly(row) && mentions([row.ref, row.ref_identity], names),
+  );
 }
 
 function agrees(row: Row, subject: Subject): boolean {

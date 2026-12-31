@@ -3,6 +3,8 @@
 import { observationOnly } from "../host/other-identity.ts";
 import { deferNow } from "./result.ts";
 
+export { observationOnly };
+
 // A gate's record, the skill's own friction signal and an unproven observation: no reader of this
 // verdict admits by them.
 export const signal = (row: Record<string, unknown>): boolean =>

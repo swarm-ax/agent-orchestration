@@ -30,7 +30,7 @@ export {
   requireSettled,
 } from "../host/select-doubt.ts";
 
-export { namesItem, signal } from "./verdict-labels.ts";
+export { namesItem, observationOnly, signal } from "./verdict-labels.ts";
 export { selectAncestors } from "../commands-routing/select-ancestors.ts";
 
 const ODD = pythonRegex(

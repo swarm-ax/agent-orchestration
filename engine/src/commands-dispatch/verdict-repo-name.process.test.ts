@@ -123,7 +123,7 @@ const shorthandDoubts: Case[] = [
       ref_identity: unverified,
       ts: "2026-03-01T13:00:00+00:00",
     }),
-    policy: "Review-options: {\"max_rounds\":4,\"round_counting\":\"review\"}",
+    policy: 'Review-options: {"max_rounds":4,"round_counting":"review"}',
     defers: true,
     refused: true,
   },
