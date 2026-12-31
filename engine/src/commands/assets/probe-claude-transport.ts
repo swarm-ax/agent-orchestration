@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import { isAbsolute, join } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
-import { isDict, pyJsonLoads, PyFloat, PyInt, type PyJson } from "../landing/forge/py-json.ts";
+import { isDict, isList, pyJsonLoadsLenient, type PyJson } from "../landing/forge/py-json.ts";
 import { deferNow } from "../shared/result.ts";
 import * as s from "./probe-sampler-common.ts";
 const URL = "https://api.anthropic.com/api/oauth/usage";
@@ -12,41 +12,21 @@ const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const DIGITS = pythonRegex(String.raw`^[0-9]+\Z`);
 const HTTP_ZONE = pythonRegex(String.raw`(?:GMT|UT|UTC|[ECMP][SD]T|[+-]\d{4})\Z`, "i");
 
-export type Reply = { status: number; body?: unknown; retryAfter?: string };
+type Reply = { status: number; body?: unknown; retryAfter?: string };
+export type Decoded = {
+  status: number;
+  body?: PyJson | undefined;
+  retryAfter?: string | undefined;
+};
 export type Options = {
   env?: s.Env;
   request?: (url: string, headers: Record<string, string>) => Reply;
 };
-export function decodeJson(bytes: Buffer): unknown {
-  try {
-    return s.readJson(UTF8.decode(bytes));
-  } catch {
-    return undefined;
-  }
-}
 
-// JSON.parse erases the difference between 2 and 2.0. Python accepts only
-// integer precision fields. Keep that distinction at the wire boundary.
-function usageValue(value: PyJson, key: string): unknown {
-  if (value instanceof PyFloat) {
-    if (key === "decimal_places" || key === "exponent") return null;
-    return value.value;
-  }
-  if (value instanceof PyInt) {
-    const n = Number(value.value);
-    if (!Number.isFinite(n)) throw new RangeError("usage integer overflow");
-    return n;
-  }
-  // No usage field is a list, so a list stays opaque.
-  if (!isDict(value)) return value;
-  const fields: [string, unknown][] = [];
-  value.forEach((v, k) => fields.push([k, usageValue(v, k)]));
-  return Object.fromEntries(fields);
-}
-
-function decodeUsage(bytes: Buffer): unknown {
+/** The document as Python reads it: ints apart from floats, NaN, and any depth it accepts. */
+export function decodeJson(bytes: Buffer): PyJson | undefined {
   try {
-    return usageValue(pyJsonLoads(UTF8.decode(bytes), false, true), "");
+    return pyJsonLoadsLenient(UTF8.decode(bytes));
   } catch {
     return undefined;
   }
@@ -66,7 +46,7 @@ function findCurl(env: s.Env): string {
   return deferNow("Claude usage transport needs Python");
 }
 
-function requestWithCurl(env: s.Env, headers: Record<string, string>): Reply | undefined {
+function requestWithCurl(env: s.Env, headers: Record<string, string>): Decoded | undefined {
   // The body and headers are untrusted and curl spreads header_json over several lines.
   // A mark unknown to the server delimits the write-out and proves it arrived complete.
   const mark = `ao-${randomUUID()}`;
@@ -101,11 +81,11 @@ function requestWithCurl(env: s.Env, headers: Record<string, string>): Reply | u
   // short (exit 18) or times out (exit 28). A successful body must be complete.
   if (status < 300)
     return result.status === 0
-      ? { status, body: decodeUsage(out.subarray(0, start)) }
+      ? { status, body: decodeJson(out.subarray(0, start)) }
       : { status: 0 };
   const headersOut = decodeJson(out.subarray(at + 4, end));
-  const retry = s.isRecord(headersOut) ? headersOut["retry-after"] : undefined;
-  return { status, retryAfter: s.isList(retry) && typeof retry[0] === "string" ? retry[0] : "" };
+  const retry = isDict(headersOut) ? headersOut.get("retry-after") : undefined;
+  return { status, retryAfter: isList(retry) && typeof retry[0] === "string" ? retry[0] : "" };
 }
 
 export function retrySeconds(value: string | undefined, ts: number): number {
@@ -116,7 +96,7 @@ export function retrySeconds(value: string | undefined, ts: number): number {
   return Math.min(Math.max(0, Math.trunc(at / 1000 - ts)), 86_400);
 }
 
-export function requestUsage(env: s.Env, token: string, options: Options): Reply | undefined {
+export function requestUsage(env: s.Env, token: string, options: Options): Decoded | undefined {
   const headers = {
     Authorization: `Bearer ${token}`,
     "anthropic-beta": "oauth-2025-04-20",
@@ -124,7 +104,9 @@ export function requestUsage(env: s.Env, token: string, options: Options): Reply
   };
   if (!options.request) return requestWithCurl(env, headers);
   try {
-    return options.request(URL, headers);
+    const { status, body, retryAfter } = options.request(URL, headers);
+    const decoded = body === undefined ? body : decodeJson(Buffer.from(JSON.stringify(body)));
+    return { status, body: decoded, retryAfter };
   } catch {
     return { status: 0 };
   }

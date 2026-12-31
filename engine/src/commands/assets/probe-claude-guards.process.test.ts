@@ -256,10 +256,58 @@ void test("Claude reads caches with extra, missing or mistyped fields like Pytho
       );
       assert.equal(JSON.stringify(got), expected, before);
       assert.equal(calls, count, before);
-      assert.deepEqual(
-        JSON.parse(readFileSync(join(cacheDir, name), "utf8")),
-        JSON.parse(readFileSync(join(py, name), "utf8")),
+      assert.equal(
+        readFileSync(join(cacheDir, name), "utf8"),
+        readFileSync(join(py, name), "utf8"),
         before,
+      );
+    }
+  }
+});
+
+// Python keeps 5 and 5.0 apart. So must the note and every field a 429 writes back.
+void test("Claude keeps the numeric spelling of a cache in its note and its rewrite", (t) => {
+  const { env, cacheDir } = setup(t);
+  const py = join(env.HOME, "py");
+  oracle(env, "claude", [{ _cache_dir: py }, 200, { five_hour: { utilization: 9 } }, null]);
+  const [name = ""] = readdirSync(py);
+  mkdirSync(cacheDir);
+  const at = String(NOW.ms / 1000);
+  const result = (used: string, window: string) =>
+    `{"result":{"used_percent":${used},"window":${window}},"fetched_at":1}`;
+  for (const before of [
+    result("5.0", '"5h"'),
+    result("5", '"monthly"'),
+    result("5.0", '"weekly"'),
+    result("1e-7", '"7d"'),
+    result("NaN", '"7d"'),
+    result("true", "null"),
+    result("9007199254740993", "2.0"),
+    result("[1.0,2,null]", '{"a":-0.0,"b":"c"}'),
+    result('["🌿"]', '{"🌿":2}'),
+    `{"result":null,"fetched_at":${at}}`,
+    `{"result":{"windows":[{"used_percent":1.0,"window":"5h"}]},"fetched_at":${at}.0}`,
+    `{"fetched_at":true,"backoff_until":1,"schema":2.0}`,
+    '{"b":1E2,"10":-0,"2":-0.0,"__proto__":9007199254740993,"n":NaN,"i":[-Infinity,1e999]}',
+    '{"text":"\\u00e9é\\u007f\\/","text":"last","s":"é\\u007f\\/\\n"}',
+    `{"big":1${"0".repeat(4299)},"used_percent":3.0,"window":"5h"}`,
+    `{"result":{"used_percent":5.0,"window":"5h"},"fetched_at":1,"deep":${"[".repeat(300)}2.0${"]".repeat(300)}}`,
+  ]) {
+    for (const status of [503, 429]) {
+      for (const dir of [py, cacheDir]) writeFileSync(join(dir, name), before);
+      const cfg = { _cache_dir: py, _fresh: true, calls: 1 };
+      const expected = oracle(env, "claude", [cfg, status, null, "90"]);
+      let calls = 0;
+      const request = () => {
+        calls++;
+        return { status, retryAfter: "90" };
+      };
+      const got = probeClaude({}, NOW, { cacheDir, fresh: true, cacheTtl: 300 }, { env, request });
+      assert.equal(JSON.stringify(got), expected, before.slice(0, 200));
+      assert.equal(calls, 1);
+      assert.equal(
+        readFileSync(join(cacheDir, name), "utf8"),
+        readFileSync(join(py, name), "utf8"),
       );
     }
   }

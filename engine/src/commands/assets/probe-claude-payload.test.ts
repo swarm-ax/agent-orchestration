@@ -108,7 +108,6 @@ void test("Claude contains malformed payloads and reflected credentials", (t) =>
     "",
     standard("NaN"),
     standard("Infinity"),
-    standard(Infinity),
     standard("1e999"),
     standard({}),
     standard("4__3"),
@@ -129,12 +128,19 @@ void test("Claude contains malformed payloads and reflected credentials", (t) =>
   }
 });
 
+const nested = (open: string, close: string, depth: number) =>
+  `{"five_hour":{"utilization":4},"foo":${open.repeat(depth)}0${close.repeat(depth)}}`;
+const spent = (used: string, limit: string, exponent: string) =>
+  `{"spend":{"enabled":true,"percent":5,"used":{"amount_minor":${used},"exponent":${exponent}},"limit":{"amount_minor":${limit},"exponent":${exponent}}}}`;
+const credits = (used: string, limit: string, places: string) =>
+  `{"extra_usage":{"is_enabled":true,"utilization":5,"used_credits":${used},"monthly_limit":${limit},"decimal_places":${places}}}`;
 void test("Claude preserves precision types and rejects invalid JSON on the wire", (t) => {
   const env = sandbox(t);
   credentials(env.CLAUDE_CONFIG_DIR, { accessToken: "fixture" });
   const cacheDir = join(env.HOME, "cache");
   const ctx = { cacheDir, cacheTtl: 300, fresh: true };
   const count = join(env.HOME, "count");
+  const py = join(env.HOME, "py");
   for (const [raw, valid] of [
     [
       '{"extra_usage":{"is_enabled":true,"utilization":45,"used_credits":125,"decimal_places":2.0}}',
@@ -145,8 +151,40 @@ void test("Claude preserves precision types and rejects invalid JSON on the wire
     ['{"five_hour":{"utilization":7}}', true],
     ['{"five_hour":{"utilization":10000000000000000000000000}}', true],
     ['{"five_hour":{"utilization":7,"x":[1.5,{}]},"seven_day":[1],"extra_usage":[[]]}', true],
-    // Python reads past this ignored field. An integer beyond a double fails closed here.
-    [`{"five_hour":{"utilization":7},"ignored":1${"0".repeat(400)}}`, false],
+    [`{"five_hour":{"utilization":7},"ignored":1${"0".repeat(4299)}}`, true],
+    [`{"five_hour":{"utilization":7},"ignored":1${"0".repeat(4300)}}`, false],
+    // Ignored metadata has no say in a valid reading, however deep it nests.
+    [nested("[", "]", 200), true],
+    [nested("[", "]", 201), true],
+    [nested('{"a":', "}", 201), true],
+    [nested('[{"a": [], "b" : {} , "c":[1 , ', "]}]", 100), true],
+    [nested("[", "]", 900), true],
+    [nested("[", "]", 201).replace("]]", "}]"), false],
+    [nested('{"a":', "}", 201).replace("}}", "},}"), false],
+    // An int divides once, from all its digits. NaN and infinities print as text.
+    ...["9007199254740993", "-9007199254740993", "123456789012345678901234567890", "true"].flatMap(
+      (n) => [
+        [spent(n, "1", "2"), true] as const,
+        [spent("1", n, "3"), true] as const,
+        [credits(n, "1", "2"), true] as const,
+        [credits("1", n, "3"), true] as const,
+      ],
+    ),
+    ...["NaN", "Infinity", "-Infinity", "1e999", "9007199254740993.0"].flatMap((n) => [
+      [spent(n, "1", "2"), true] as const,
+      [spent("1", n, "0"), true] as const,
+      [credits(n, "1", "2"), true] as const,
+      [credits("1", n, "0"), true] as const,
+    ]),
+    [spent(`1${"0".repeat(400)}`, "1", "2"), false],
+    [credits("1", `1${"0".repeat(400)}`, "2"), false],
+    [credits("NaN", "1", "true"), false],
+    [credits("1", "2", '2,"currency":2.0'), true],
+    [credits("1", "2", '2,"currency":["🌿",1.0]').replace("1.0", '"x"'), true],
+    [spent("NaN", "1", "7"), true],
+    ['{"five_hour":{"utilization":7,"resets_at":20270102.0}}', true],
+    ['{"extra_usage":{"is_enabled":true,"utilization":NaN},"spend":{"percent":6}}', true],
+    ['{"five_hour":{"utilization":Infinity}}', false],
     [`{"extra_usage":{"is_enabled":true,"utilization":1${"0".repeat(400)}}}`, false],
     ["", false],
     ["{", false],
@@ -167,7 +205,16 @@ ${stubReply(raw, "200", '{"server":["x"]\n}')}`,
     const got = probeClaude({}, NOW, ctx, { env: { ...env, PATH: env.HOME } });
     assert.equal(readFileSync(count, "utf8"), "1\n");
     if (!valid) assert.deepEqual(got, { ok: false, error: "unverified (usage request failed)" });
-    else assert.equal(JSON.stringify(got), oracle(env, "wire", [{ calls: 1 }, 200, raw, null]));
+    else {
+      rmSync(py, { recursive: true, force: true });
+      const expected = oracle(env, "wire", [{ calls: 1, _cache_dir: py }, 200, raw, null]);
+      assert.equal(JSON.stringify(got), expected, raw.slice(0, 200));
+      const [file = ""] = readdirSync(py);
+      assert.equal(
+        readFileSync(join(cacheDir, file), "utf8"),
+        readFileSync(join(py, file), "utf8"),
+      );
+    }
     assert.equal(existsSync(cacheDir), valid);
   }
 });
