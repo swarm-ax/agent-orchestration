@@ -3,11 +3,10 @@ import { orchCommand } from "../commands/landing/command.ts";
 import { PyFloat, type PyJson } from "../commands/landing/forge/py-json.ts";
 import { localStamp } from "../commands/ledger/clock.ts";
 import type { ReviewWrite } from "../commands/review/review-append.ts";
-import { text, type Flags } from "./argv.ts";
 import { marked } from "./escalate-marks.ts";
 import type { SelectHold } from "./select-holds.ts";
 import type { SelectHost } from "./select-host.ts";
-import { deferNow, type RoutingEnv } from "./types.ts";
+import { deferNow, type GivenPaths, type RoutingEnv } from "./types.ts";
 
 export const escalationStamp = ({ now }: SelectHost, env: RoutingEnv): string =>
   env.clock?.stamp ?? localStamp(new Date(now.ms));
@@ -30,7 +29,7 @@ export type RecordCall = {
   score: unknown;
   runId: string;
   identity: Record<string, unknown>;
-  flags: Flags;
+  paths: GivenPaths;
   review: SelectHold;
   approved?: boolean;
 };
@@ -94,17 +93,11 @@ export function escalationRows(
 /** The verification command carries the same explicit paths as the escalation. */
 export function escalationFollow(given: RecordCall, run: string): string {
   const selection = run.startsWith("-") ? [`--selection=${run}`] : ["--selection", run];
-  const preserve = ["assets", "catalog", "ledger"];
-  const givenPaths = Object.fromEntries(
-    preserve
-      .filter((name) => given.flags.has(`--${name}`))
-      .map((name) => [name, text(given.flags, `--${name}`)]),
-  );
   const command = orchCommand(
-    givenPaths,
+    given.paths,
     "dispatch-check",
     [...selection, "--ref", given.call.printed, "--resumed"],
-    preserve,
+    ["assets", "catalog", "ledger"],
   );
   return `; verify with ${command} --observed "$DISPATCH_OBSERVATION"; continue and re-review after the change`;
 }

@@ -1,11 +1,12 @@
 // The review cap advisories of a typed number, whose rounds a proven pull request recorded: the
 // line `escalate` prints and the `ref_shadow` mark on every row it writes, against Python.
-import { copyFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 import {
   ledgerRow,
   replace,
+  root,
   runCases,
   type Case,
   type Edit,
@@ -168,6 +169,18 @@ const advised: Case[] = [
     says: `${same}action: no escalation`,
   },
   {
+    name: "rounds of pr-41 up to the cap need Python when no identity was recorded",
+    edit: all(...["1", "2", "3"].map((run) => round({ ref: "pr-41", run_id: `review-${run}` }))),
+    flags: { "--ref": "pr-41" },
+    reason: "other rows name the pull request",
+  },
+  {
+    name: "a bare dispatch check of pr-41 stays native",
+    edit: ledgerRow({ event: "dispatch-verify", ref: "pr-41", run_id: "run-41" }),
+    flags: { "--ref": "pr-41" },
+    says: "escalation 1 of 2",
+  },
+  {
     name: "a number's own rounds need Python",
     edit: round({ ref: "#41" }),
     flags: typed,
@@ -256,4 +269,105 @@ const heldAdvised: Case = {
   says: "current=distinct shadow=same\naction: run orch.py review-round --cap",
 };
 
-runCases([heldAdvised, ...advised, ...identity, ...spentRounds, label, ...unproven]);
+/** The cap command must read the ledger, assets and catalog this call read, not the default ones. */
+const spare: Edit = (config) => {
+  const to = join(config, "../../../orchard/spare");
+  mkdirSync(to);
+  for (const name of ["assets.yaml", "ledger.jsonl"])
+    copyFileSync(join(config, name), join(to, name));
+};
+const ASSETS = ["--assets", "spare/assets.yaml"];
+const LEDGER = ["--ledger=./spare/ledger.jsonl"];
+const CATALOG = ["--catalog", join(root, "skills/agent-orchestration/catalog.yaml")];
+const reviewer = { "--role": "reviewer", "--implementer": "claude-haiku-5-5" };
+const forgeRef = "github.com/maintainers/orchard#41";
+const noEscalation = replace(
+  "assets.yaml",
+  "preferences:",
+  "preferences:\n  orchestrator: {max_escalations: 0}",
+);
+const CAP = "action: run orch.py review-round --cap --ref 'github.com-maintainers-orchard#41'";
+const repeated = [
+  ["no path flag", [], ""],
+  ["--ledger", LEDGER, " --ledger ./spare/ledger.jsonl"],
+  ["--assets", ASSETS, " --assets spare/assets.yaml"],
+  ["both", [...LEDGER, ...ASSETS], " --assets spare/assets.yaml --ledger ./spare/ledger.jsonl"],
+  ["--catalog", CATALOG, ` --catalog ${CATALOG[1] ?? ""}`],
+] as const;
+const continued = (
+  [
+    ["worker", {}, own],
+    ["worker", {}, forgeRef],
+    ["reviewer", reviewer, own],
+    ["reviewer", reviewer, forgeRef],
+    ["orchestrator with no escalation left", orchestrator, own],
+    ["orchestrator with no escalation left", orchestrator, forgeRef],
+  ] as const
+).flatMap(([who, flags, ref]) =>
+  repeated.map(([name, append, tail]): Case => ({
+    name: `${who} at the cap of ${ref}: the command repeats ${name}`,
+    edit: all(capped, noEscalation, spare),
+    flags: { ...flags, "--ref": ref, "--run-id": null },
+    append,
+    code: 3,
+    says: `${CAP} --repo-name orchard${tail}\n`,
+  })),
+);
+/** With no escalation and no review round left to spend, the friction command names the recorded ref. */
+const exhausted = (
+  [
+    ["a URL whose round uses the forge ref", [PULL], own, "'github.com-maintainers-orchard#41'"],
+    ["a forge ref whose round uses the URL", [URL_PULL], forgeRef, URL_PULL.ref],
+    ["a URL recorded alike", [URL_PULL], own, own],
+    ["a URL without rounds", [{ ref: "item-7" }], own, own],
+    ["a URL whose last round uses it", [PULL, URL_PULL], own, own],
+  ] as const
+).flatMap(([name, rounds, ref, printed]) =>
+  [{}, orchestrator].map((flags): Case => ({
+    name: `the friction command of ${"--role" in flags ? "an orchestrator" : "a worker"} on ${name}`,
+    edit: all(
+      ...rounds.map((fields, run) => round({ ...fields, run_id: `review-${run}` })),
+      noEscalation,
+      replace("assets.yaml", "preferences:", "preferences:\n  escalation: {max: 0}"),
+      spare,
+    ),
+    flags: { ...flags, "--ref": ref },
+    append: [...LEDGER, ...ASSETS, ...CATALOG],
+    code: 3,
+    says: `--ref ${printed} --assets spare/assets.yaml --ledger ./spare/ledger.jsonl --note`,
+  })),
+);
+
+/** The verification command of a switch repeats the catalog too. */
+const switched: Case = {
+  name: "the verification command repeats every path flag",
+  edit: spare,
+  append: [...LEDGER, ...ASSETS, ...CATALOG],
+  says: ` --catalog ${CATALOG[1] ?? ""} --ledger ./spare/ledger.jsonl --observed`,
+};
+
+/** A host without an assets file repeats them alike. */
+const unset: Case[] = repeated.slice(0, 2).map(([name, append, tail]) => ({
+  name: `worker without an assets file at the cap: the command repeats ${name}`,
+  edit: all(capped, spare, (config) => {
+    rmSync(join(config, "assets.yaml"));
+  }),
+  flags: { "--ref": own, "--run-id": null },
+  append,
+  code: 3,
+  quiet: true,
+  says: `${CAP} --repo-name orchard${tail}\n`,
+}));
+
+runCases([
+  heldAdvised,
+  ...advised,
+  ...identity,
+  ...spentRounds,
+  label,
+  ...unproven,
+  ...continued,
+  ...unset,
+  ...exhausted,
+  switched,
+]);

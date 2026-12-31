@@ -8,7 +8,14 @@ import { recordCap } from "./escalate-record.ts";
 import type { Escalation } from "./escalate-step.ts";
 import { selectHold, type HeldItem, type SelectHold } from "./select-holds.ts";
 import type { SelectHost } from "./select-host.ts";
-import { action, deferNow, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
+import {
+  action,
+  deferNow,
+  handled,
+  type GivenPaths,
+  type RoutingEnv,
+  type RoutingResult,
+} from "./types.ts";
 
 /** Review cap rows with legacy local labels name the same item as their stamped counterparts. */
 export function escalationReviewHold(
@@ -17,17 +24,23 @@ export function escalationReviewHold(
   at: HeldItem,
   call: Escalation,
   ledger: string,
+  paths: GivenPaths,
 ): SelectHold {
   requireResolvedCorrections(host.rows);
   const legacy = (row: (typeof host.rows)[number]) => {
     if (unscopedNumberedRow(row, at))
       return { ...row, repo: at.repo, ref: call.ref, ref_identity: at.item.identity };
-    return row.repo === at.repo && row.ref === call.read && row.ref_identity === undefined
+    // Python advises on a round that a label such as `pr-41` cannot prove, so that round stays bare.
+    const unproven = at.item.identity["external"] !== undefined && row.event === "review-round";
+    return !unproven &&
+      row.repo === at.repo &&
+      row.ref === call.read &&
+      row.ref_identity === undefined
       ? { ...row, ref_identity: at.item.identity }
       : row;
   };
   return selectHold(
-    { ...call, ref: call.printed, adjudicated: true, escalationLedger: ledger },
+    { ...call, ref: call.printed, adjudicated: true, escalationLedger: ledger, givenPaths: paths },
     { ...host, rows: host.rows.map(legacy), unranked: host.unranked.map(legacy) },
     env,
     at,
@@ -61,9 +74,9 @@ export function capAnswer(
   );
   if (!ON_CAP.has(policy)) return deferNow("escalation review hold");
   const command = orchCommand(
-    { assets: options.assets, ledger: options.ledger },
+    { ref: printed, assets: options.assets, ledger: options.ledger },
     "log",
-    ["--event", "friction", "--repo", repo, "--ref", printed],
+    ["--event", "friction", "--repo", repo, "--ref", review.recorded ?? ref],
     ["assets", "ledger"],
   );
   const exhausted =

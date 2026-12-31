@@ -17,7 +17,7 @@ import {
   numberedHold,
 } from "./select-numbered.ts";
 import * as subject from "./select-subject.ts";
-import { deferNow, type RoutingEnv, type SelectContext } from "./types.ts";
+import { deferNow, type GivenPaths, type RoutingEnv, type SelectContext } from "./types.ts";
 
 export type HeldCall = {
   context?: SelectContext;
@@ -34,11 +34,15 @@ export type HeldCall = {
   adjudicated?: true;
   /** The ledger `escalate` was given. It admits a number's identity before it reads a review cap. */
   escalationLedger?: string;
+  /** The path flags `escalate` was given, which its cap command repeats as typed. */
+  givenPaths?: GivenPaths;
 };
 
 export type SelectHold = {
   /** The action line; Python prints the advisories, this, and nothing else. */
   hold?: string | undefined;
+  /** The ref of the last round the item's cap counts, which Python names in the commands it prints. */
+  recorded?: string | undefined;
   /** Printed first: before the report contract, and also before `hold`. */
   advisories: string[];
   /** The rows of the pick carry the advisory's mark. */
@@ -114,8 +118,13 @@ const correctionDisabled = (
   decision !== undefined &&
   truthy(decision.get("cap_v1"));
 
+function lastRef(rounds: Scan["rounds"]): string | undefined {
+  const ref = rounds.at(-1)?.get("ref");
+  return typeof ref === "string" ? ref : undefined;
+}
+
 const savedCapAction = (
-  actionArgs: { ref: string; current_harness: string; assets: string | undefined },
+  actionArgs: GivenPaths & { ref: string; current_harness: string },
   decision: Scan["rounds"][number],
   repo: string,
   checkout: string | undefined,
@@ -164,13 +173,13 @@ function capHold(
     checkout,
     range,
     current_harness,
-    assets,
+    paths,
     correction,
     history,
     trackedImplementer,
   }: {
     current_harness: string;
-    assets: string | undefined;
+    paths: GivenPaths;
     ref: string;
     repo: string;
     own: boolean;
@@ -185,7 +194,7 @@ function capHold(
   requireCapRows(caps, range, ref);
   const options = policyOptions(host, env, own);
   const decision = recordedCap(caps);
-  const actionArgs = { ref, current_harness, assets };
+  const actionArgs = { ref, current_harness, ...paths };
   if (decision !== undefined && decision.get("decision") !== "final-review")
     return savedCapAction(actionArgs, decision, repo, checkout);
   const budget = budgetRows(rounds, ref);
@@ -199,7 +208,7 @@ function capHold(
   if (decision !== undefined) return savedCapAction(actionArgs, decision, repo, checkout);
   if (!reached && range?.final !== true) return undefined;
   if (!ON_CAP.has(options.on_cap)) deferNow("on_cap needs Python");
-  const canonical = rounds.at(-1)?.get("ref") ?? ref;
+  const canonical = lastRef(rounds) ?? ref;
   return capAction(actionArgs, canonical, repo, { on_cap: options.on_cap }, checkout);
 }
 
@@ -271,6 +280,9 @@ function itemLinkedIssues(
       for (const x of r["linked_issues"]) if (typeof x === "string") out.add(x);
   return [...out];
 }
+
+const actionPaths = ({ givenPaths, context }: HeldCall): GivenPaths =>
+  givenPaths ?? { assets: context?.actionAssets };
 
 /** The ref an advisory names: the typed one, where the call reads the item under another. */
 const advisedRef = ({ advised, ref }: HeldCall): string => advised ?? ref;
@@ -366,7 +378,7 @@ function held(
     own,
     range: hasRange ? { final: call.rangeFinal === true, head: call.rangeHead } : undefined,
     current_harness: call.context?.actionHarness ?? "",
-    assets: call.context?.actionAssets,
+    paths: actionPaths(call),
     checkout: inside ? root : undefined,
     correction,
     history: call.adjudicated ? () => host.rows : undefined,
@@ -381,6 +393,7 @@ function held(
   const linkedIssues = itemLinkedIssues([...host.rows, ...host.unranked], item);
   return {
     hold,
+    recorded: lastRef(rounds),
     advisories,
     shadowed,
     aliased: aliases.length > 0,

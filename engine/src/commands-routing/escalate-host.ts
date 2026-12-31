@@ -10,7 +10,13 @@ import {
   requireTypedLabel,
 } from "./escalate-environment.ts";
 import { escalationFindings, escalationHistory } from "./escalate-history.ts";
-import { escalationRoute, ignoredRoleFlags, invalidOffers, inputs } from "./escalate-inputs.ts";
+import {
+  escalationRoute,
+  givenPaths,
+  ignoredRoleFlags,
+  invalidOffers,
+  inputs,
+} from "./escalate-inputs.ts";
 import { cooledView, coolingNotes, escalationPolicy } from "./escalate-policy.ts";
 import { recordEscalation } from "./escalate-record.ts";
 import { heldItem } from "./select-holds.ts";
@@ -69,7 +75,8 @@ export function runHostedEscalation(
   requireTypedLabel(host, typed, call);
   const at = { ...typed, item: labelledItem(typed.item, call.ref) };
   const ledger = text(flags, "--ledger") || host.ledger;
-  const review = escalationReviewHold(host, env, typed, call, ledger);
+  const paths = givenPaths(flags);
+  const review = escalationReviewHold(host, env, typed, call, ledger, paths);
   // Python admits the item's identity for every role, before it reads the approved target.
   if (review.hold?.startsWith(IDENTITY_HOLD) === true)
     return settle(handled(3, [action(review.hold)]), cooling);
@@ -117,7 +124,7 @@ export function runHostedEscalation(
         score,
         runId: flags.has("--run-id") ? text(flags, "--run-id") : "auto",
         identity: ref?.identity ?? at.item.identity,
-        flags,
+        paths,
         review,
         ...(call.approved ? { approved: true } : {}),
       },

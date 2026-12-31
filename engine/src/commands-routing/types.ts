@@ -23,6 +23,13 @@ export type SelectContext = {
   note: string;
 };
 
+/** The path flags a call gave, as typed. */
+export type GivenPaths = {
+  assets?: string | undefined;
+  catalog?: string | undefined;
+  ledger?: string | undefined;
+};
+
 type SelectHooks = {
   beforeLock?: (attempt: number) => void;
   onReload?: () => void;

@@ -12,7 +12,7 @@ import {
   requireInlineText,
   type Rung,
 } from "./inputs.ts";
-import { deferNow, type RoutingResult } from "./types.ts";
+import { deferNow, type GivenPaths, type RoutingResult } from "./types.ts";
 
 export function invalidOffers(pairs: readonly string[]): RoutingResult | undefined {
   const bad = badPairs(pairs);
@@ -154,3 +154,11 @@ export function inputs(flags: Flags, current: Rung): Escalation {
 
 export const hostedOffers = (flags: Flags): string[] =>
   offeredPairs(requireInlineText(text(flags, "--available")));
+
+/** Python repeats these flags, as typed, in the commands it prints. */
+export function givenPaths(flags: Flags): GivenPaths {
+  const given: GivenPaths = {};
+  for (const name of ["assets", "catalog", "ledger"] as const)
+    if (flags.has(`--${name}`)) given[name] = text(flags, `--${name}`);
+  return given;
+}
