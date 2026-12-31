@@ -39,13 +39,15 @@ function readRaw(path: Buffer): Buffer | undefined {
     }
   }
   const octal = Array.from(path, (byte) => "\\" + byte.toString(8).padStart(3, "0")).join("");
-  const { status, stdout } = spawnSync("/bin/sh", ["-c", CAT, "sh", octal], {
+  const result = spawnSync("/bin/sh", ["-c", CAT, "sh", octal], {
     env: { LC_ALL: "C" },
     maxBuffer: MAX_BYTES,
     stdio: ["ignore", "pipe", "ignore"],
   });
-  if (status === UNREADABLE) return undefined;
-  return status === 0 ? stdout : deferNow("a plan name that is not UTF-8 needs Python");
+  if (result.status === UNREADABLE) return undefined;
+  return result.status === 0
+    ? result.stdout
+    : deferNow("a plan name that is not UTF-8 needs Python");
 }
 
 /** The plans Python can open: it skips the others, and a folder it cannot list has none. */
