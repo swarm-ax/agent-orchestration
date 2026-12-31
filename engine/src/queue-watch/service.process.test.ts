@@ -290,3 +290,34 @@ void test(
     assert.deepEqual(await exited, [0, null]);
   },
 );
+
+for (const mode of ["off", "no T3"]) {
+  void test(
+    `a skill update keeps watching when delivery is ${mode}`,
+    { timeout: 8000 },
+    async (t) => {
+      const f = deliveryFixture(t);
+      if (mode === "no T3") {
+        f.enable();
+        rmSync(f.active);
+      }
+      f.env.AO_SKILL_DIR = f.home;
+      const skill = join(f.home, "SKILL.md");
+      writeFileSync(skill, '---\nmetadata:\n  version: "1.0.0"\n---\n');
+      const child = f.start(CLI);
+      const exited = once(child, "exit");
+      await until(() => existsSync(join(f.dir, "watches", "health")));
+      writeFileSync(skill + ".new", '---\nmetadata:\n  version: "1.0.1"\n---\n');
+      renameSync(skill + ".new", skill);
+      addWatch(f.dir, { ...WATCH, head: HEAD }, Date.now());
+      const watched = until(() => f.record()?.watch === null);
+      assert.equal(
+        await Promise.race([watched.then(() => "watched"), exited.then(() => "exited")]),
+        "watched",
+      );
+      child.kill("SIGTERM");
+      assert.deepEqual(await exited, [0, null]);
+      assert.equal(existsSync(f.sent), false);
+    },
+  );
+}
