@@ -7,6 +7,7 @@ const MAX_PAGES = 10;
 const MISSING_RETRY = 10 * 60_000;
 const UNAVAILABLE = "GitHub cannot see a watched PR; action: check gh auth status and PR access";
 const FAILED = "queue watch check failed; action: check gh auth status and queue-watch status";
+const UNREADABLE = "a queue watch record cannot be read; action: run queue-watch status";
 
 type Pull = {
   number: number;
@@ -48,9 +49,9 @@ function outcome(pull: Pull, watch: Watch): string | undefined {
 const base = (repo: string) => `/repos/${repo}/pulls`;
 const pagePath = (repo: string, page: number) =>
   `${base(repo)}?state=open&per_page=${PAGE}&page=${page}`;
-const detail = (watch: Watch) => `${base(watch.repo)}/${watch.pr}`;
+export const pullDetailPath = (repo: string, pr: number): string => `${base(repo)}/${pr}`;
 
-function parsePulls(body: string, pr: number | undefined): Pull[] {
+export function parsePulls(body: string, pr: number | undefined): Pull[] {
   const value: unknown = JSON.parse(body);
   const pulls: unknown[] = pr !== undefined ? [value] : Array.isArray(value) ? value : [null];
   if (!pulls.every(isPull) || (pr !== undefined && pulls[0]?.number !== pr))
@@ -129,17 +130,19 @@ function finish(dir: string, original: Watch, pull: Pull | undefined, now: numbe
   return !endWatch(dir, watch, notice, now) && readWatch(dir, watch) !== null;
 }
 
-function byRepository(dir: string): Map<string, Watch[]> {
+/** An unreadable record is reported, and the watches in the other records are still checked. */
+function byRepository(dir: string): { repos: Map<string, Watch[]>; error: string } {
   const repos = new Map<string, Watch[]>();
+  let error = "";
   for (const { record, problem } of readRecords(dir)) {
-    if (problem !== "") throw new Error(FAILED);
+    if (problem !== "") error = UNREADABLE;
     const watch = record?.watch;
     if (watch === undefined || watch === null) continue;
     const group = repos.get(watch.repo) ?? [];
     group.push(watch);
     repos.set(watch.repo, group);
   }
-  return repos;
+  return { repos, error };
 }
 
 export function createCheck(dir: string, github: Transport, now: () => number) {
@@ -159,7 +162,7 @@ export function createCheck(dir: string, github: Transport, now: () => number) {
         result.error = UNAVAILABLE;
         return;
       }
-      const answer = await reader.get(detail(watch), watch.pr, signal);
+      const answer = await reader.get(pullDetailPath(watch.repo, watch.pr), watch.pr, signal);
       if (answer === undefined) return;
       pull = answer?.[0];
       if (pull === undefined) {
@@ -175,16 +178,18 @@ export function createCheck(dir: string, github: Transport, now: () => number) {
   return async (signal: AbortSignal, maintenanceOnly = false): Promise<Check> => {
     const result = { error: "", pauseMs: reader.pause(), retry: false };
     if (stopped(signal)) return result;
+    let unreadable = "";
     try {
       if (now() >= tidyAt) {
         tidy(dir, now());
         tidyAt = now() + HOUR;
       }
       if (maintenanceOnly || result.pauseMs > 0) return result;
-      const repos = byRepository(dir);
+      const { repos, error } = byRepository(dir);
+      unreadable = error;
       const watches = [...repos.values()].flat();
       const ids = new Set(watches.map(({ id }) => id));
-      const paths = new Set(watches.map(detail));
+      const paths = new Set(watches.map(({ repo, pr }) => pullDetailPath(repo, pr)));
       for (const repo of repos.keys())
         for (let page = 1; page <= MAX_PAGES; page++) paths.add(pagePath(repo, page));
       for (const key of reader.cache.keys()) if (!paths.has(key)) reader.cache.delete(key);
@@ -205,6 +210,8 @@ export function createCheck(dir: string, github: Transport, now: () => number) {
     } catch {
       result.error = FAILED;
     }
+    // Both: a failing pull request must not hide the unreadable record, nor the reverse.
+    result.error = [unreadable, result.error].filter(Boolean).join("; ");
     result.pauseMs = reader.pause();
     return result;
   };

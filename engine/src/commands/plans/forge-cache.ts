@@ -16,6 +16,8 @@ import {
   type ForgeOptions,
 } from "./forge-gh.ts";
 
+export { cachePath };
+
 export type ForgeState = "open" | "closed" | "merged";
 /** `now` and its `isoformat()`, the stamp written to the cache. */
 export interface Instant {
@@ -154,6 +156,27 @@ function mergeCache(
       result.set(repo, changes > 0 ? current : merged(entries));
   }
   return result;
+}
+
+/** Observe before board output admission. Replay only the observed changes against the locked cache. */
+export function prepareForgeStates(
+  ctx: ForgeContext,
+  wanted: ReadonlyMap<string, ReadonlySet<number>>,
+  options: ForgeOptions,
+  now: Instant,
+  cache: PyObject,
+): {
+  states: Map<string, ForgeState>;
+  merge: (latest: PyObject) => PyObject;
+  lock: boolean;
+} {
+  const cached = options.ttlSeconds > 0;
+  const before = cached ? cache : EMPTY;
+  const { states, updated } = lookup(ctx, options, wanted, before, now);
+  const changed = cached && !sameItem(updated, before);
+  const merge = (latest: PyObject): PyObject =>
+    changed ? mergeCache(latest, before, updated, wanted.keys()) : latest;
+  return { states, merge, lock: cached && wanted.size > 0 };
 }
 
 /** `_forge_states`: the state of each wanted `repo#n` the cache or the forge knows. */

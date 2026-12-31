@@ -246,7 +246,10 @@ const deferred: Case[] = [
         "--risk=low",
         "--available=claude:claude-opus-5-5",
       ]),
-      reason: "flag needs argparse",
+      reason:
+        command === "select" && flag.startsWith("--cat")
+          ? "recording with alternate select inputs"
+          : "flag needs argparse",
     })),
   ),
   cmd("select", "--plans-dir stays deferred", ["--plans-dir", "plans"]),

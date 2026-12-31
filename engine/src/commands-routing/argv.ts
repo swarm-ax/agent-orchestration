@@ -313,7 +313,11 @@ function scanFlags(
   return { found, extras };
 }
 
-function runParse(state: ParseState, append?: ReadonlyMap<string, string[]>): Flags {
+function runParse(
+  state: ParseState,
+  append?: ReadonlyMap<string, string[]>,
+  missingValue?: string,
+): Flags {
   const { found, extras } = scanFlags(state, append);
   const missing = state.spec.required.filter((name) => !found.has(name));
   if (missing.length > 0) {
@@ -323,6 +327,8 @@ function runParse(state: ParseState, append?: ReadonlyMap<string, string[]>): Fl
     );
   }
   if (extras.length > 0 && state.trailingHelp !== true) {
+    if (missingValue !== undefined && (found.has("--catalog") || found.has("--plans-dir")))
+      deferNow("flag value needs argparse");
     if (state.silent === true) throw new SilentParseError("unrecognized arguments");
     return finish(
       handled(
@@ -339,7 +345,7 @@ export function parseFlags(
   spec: Spec,
   argv: readonly string[],
   append?: ReadonlyMap<string, string[]>,
-  select?: { original: readonly string[]; trailingHelp: boolean },
+  select?: { original: readonly string[]; trailingHelp: boolean; missing?: string | undefined },
 ): Flags {
   const meta = COMMAND_OPTIONS[spec.command];
   const sanitized = sanitizeRefArgs(meta, argv, () => usageError(spec, REF_ERROR));
@@ -352,7 +358,7 @@ export function parseFlags(
     trailingHelp: select?.trailingHelp,
     advisory: sanitized.advisory,
   };
-  const found = runParse(state, append);
+  const found = runParse(state, append, select?.missing);
   if (Object.keys(unhandled).some((name) => found.has(name))) deferNow("flag needs argparse");
   if (state.advisory !== "") deferNow("a URL can draw an advisory");
   return found;

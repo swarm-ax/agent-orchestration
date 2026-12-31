@@ -123,7 +123,7 @@ export function rankImplementer(
     },
     poolId,
   );
-  const held = pausedFollowups(host.plansDir, due.entries, host.journal);
+  const held = pausedFollowups(host.queryPlansDir ?? host.plansDir, due.entries, host.journal);
   if (scan.granted.size > 10) deferNow("a capped note list");
   notes.push(...due.lines(held), ...scan.granted);
   if (row.serviceTier?.advisory !== undefined) notes.push(row.serviceTier.advisory);
