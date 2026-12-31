@@ -44,6 +44,8 @@ const WRITES: Record<string, (store: Store, dir: string, seed: Seed) => unknown>
     endWatch(dir, watch, { outcome: "closed", url: "" }, now),
   cancel: ({ removeWatch }, dir, { now }) => removeWatch(dir, "o/r", 1, now),
   "cancel the whole file": ({ removeWatch }, dir, { now }) => removeWatch(dir, "o/r", 2, now),
+  "record a hold": ({ setNoticeHold }, dir, { notice, now }) =>
+    setNoticeHold(dir, notice, { action: "hold", reason: "question" }, now),
   deliver: ({ markDelivered }, dir, { notice, now }) => markDelivered(dir, notice, now),
   expire: ({ tidy }, dir, { now }) => tidy(dir, now + 8 * 86_400_000),
 };
