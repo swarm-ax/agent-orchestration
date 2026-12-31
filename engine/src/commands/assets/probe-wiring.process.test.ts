@@ -37,7 +37,7 @@ function fixture(t: TestContext, yaml = LIVE) {
   return { home, file, ledger, env, args };
 }
 
-function seed({ home, env }: ReturnType<typeof fixture>) {
+function seedCodex({ env }: ReturnType<typeof fixture>) {
   const sessions = join(env.CODEX_HOME, "sessions/2026/12/25");
   fs.mkdirSync(sessions, { recursive: true });
   const primary = { used_percent: 99, window_minutes: 300, resets_at: RESET };
@@ -48,6 +48,11 @@ function seed({ home, env }: ReturnType<typeof fixture>) {
       payload: { type: "token_count", rate_limits: { primary } },
     }) + "\n",
   );
+}
+
+function seed(box: ReturnType<typeof fixture>) {
+  seedCodex(box);
+  const { home, env } = box;
   const groups = [
     {
       name: "A",
@@ -267,3 +272,156 @@ void test("history changed after assets commit reports a rerun without deferring
   assert.ok(result.stdout.includes("assets saved but quota history changed; rerun"));
   assert.equal(fs.existsSync(ts.ledger), false);
 });
+
+// P21 fixture contract:
+// Answered: default fixed-clock probes save assets and print the skip note only with samples.
+// Explicit ledger, assets, or assets environment override retain the history write.
+// Unsaved probes print the no-assets note without a history note or persistent writes.
+// Deferred unchanged: invalid assets group values still refuse before sampling or locking.
+// Never on a skipped call: inspect or lock quota history, create a ledger, or lose the assets update.
+const DEFAULT_ASSETS = ".config/agent-orchestration/assets.yaml";
+const SKIP_NOTE =
+  "note: ledger write skipped with --now and no explicit ledger location; to record it, rerun with --ledger <ledger.jsonl>";
+const CODEX_ONLY = EMPTY + "  - id: codex\n";
+const DEFAULT_LEDGER = ".config/agent-orchestration/ledger.jsonl";
+
+function inventory(home: string) {
+  return fs
+    .readdirSync(home, { recursive: true, encoding: "utf8" })
+    .sort((left, right) => left.localeCompare(right))
+    .map((name) => {
+      const path = join(home, name);
+      const stat = fs.lstatSync(path);
+      const mode = stat.mode & 0o777;
+      if (stat.isDirectory()) return { name, mode, directory: true };
+      if (name === DEFAULT_LEDGER || name === "explicit.jsonl")
+        return { name, mode, rows: rows(path) };
+      const bytes = fs.readFileSync(path);
+      // SQLite records the library version at bytes 96–99. Compare every other byte.
+      if (
+        name.endsWith(".lock.sqlite") &&
+        bytes.subarray(0, 16).toString() === "SQLite format 3\0"
+      ) {
+        assert.ok(bytes.readUInt32BE(96) >= 3_000_000);
+        bytes.fill(0, 96, 100);
+      }
+      return { name, mode, digest: createHash("sha256").update(bytes).digest("hex") };
+    });
+}
+
+type HistoryCase = {
+  name: string;
+  skips?: boolean;
+  env?: string;
+  blockedLedger?: boolean;
+  flag?: string;
+  path?: string;
+  yaml?: string;
+  unchanged?: boolean;
+  missing?: boolean;
+  init?: boolean;
+  deferred?: boolean;
+};
+
+const historyCases: readonly HistoryCase[] = [
+  { name: "default location", skips: true },
+  { name: "empty assets override", env: "", skips: true },
+  { name: "writer preferences and unusable ledger", blockedLedger: true, skips: true },
+  { name: "explicit ledger", flag: "--ledger", path: "explicit.jsonl" },
+  { name: "explicit assets", flag: "--assets", path: DEFAULT_ASSETS },
+  { name: "assets environment override", env: DEFAULT_ASSETS },
+  { name: "no samples", yaml: EMPTY, unchanged: true },
+  { name: "unsaved", missing: true, unchanged: true },
+  { name: "init at the default location", missing: true, init: true, skips: true },
+  {
+    name: "unsupported assets",
+    yaml: CODEX_ONLY + "    groups:\n      - name: g\n        used_percent: bad\n",
+    deferred: true,
+  },
+];
+
+for (const route of historyCases) {
+  void test(`fixed-clock history policy differential: ${route.name}`, (t) => {
+    const start = fixture(t, route.yaml ?? CODEX_ONLY);
+    // Copy only the synthetic Codex rollout. No provider subprocess, credentials, or usage cache.
+    seedCodex(start);
+    const configDir = join(start.home, ".config/agent-orchestration");
+    fs.mkdirSync(configDir, { recursive: true });
+    if (route.blockedLedger === true) {
+      fs.appendFileSync(
+        start.file,
+        "preferences:\n  ledger:\n    layout: split\n    rotate_bytes: 100\n",
+      );
+      fs.writeFileSync(join(start.home, DEFAULT_LEDGER + ".write.lock.sqlite"), "unusable lock");
+    }
+    if (route.missing === true) fs.unlinkSync(start.file);
+    else fs.renameSync(start.file, join(start.home, DEFAULT_ASSETS));
+
+    function copy() {
+      const box = fixture(t);
+      fs.unlinkSync(box.file);
+      fs.cpSync(start.home, box.home, { recursive: true });
+      // Apply the same replacement event to each copy before entering the engine.
+      if (route.blockedLedger === true) fs.mkdirSync(join(box.home, DEFAULT_LEDGER));
+      const path = route.path === undefined ? undefined : join(box.home, route.path);
+      const args = [
+        "--now",
+        NOW,
+        ...(route.init === true ? ["--init"] : []),
+        ...(route.flag === undefined
+          ? []
+          : [route.flag, path ?? assert.fail("explicit option requires a path")]),
+      ];
+      const env = {
+        ...box.env,
+        ...(route.env === undefined
+          ? {}
+          : {
+              AGENT_ORCHESTRATION_ASSETS: route.env === "" ? "" : join(box.home, route.env),
+            }),
+      };
+      return { ...box, args, env };
+    }
+
+    const py = copy();
+    const ts = copy();
+    const before = inventory(start.home);
+    const expected = oracle(py);
+    const actual = assets.runProbeCommand(ts.args, ts);
+    if (route.deferred === true) {
+      assert.equal(actual.status, "defer");
+      assert.equal(expected.exitCode, 1);
+      assert.ok(expected.stdout.includes("action: correct the listed provider group fields"));
+      const pyFiles = inventory(py.home);
+      // Python's ensure_assets takes the assets lock before validating provider groups.
+      const lock = DEFAULT_ASSETS + ".lock.sqlite";
+      assert.equal(pyFiles.filter(({ name }) => name === lock).length, 1);
+      assert.deepEqual(
+        pyFiles.filter(({ name }) => name !== lock),
+        before,
+      );
+      assert.deepEqual(inventory(ts.home), before);
+      return;
+    }
+    const stdout = expected.stdout.replaceAll(py.home, "<HOME>");
+    assert.deepEqual(actual, { ...expected, stdout: stdout.replaceAll("<HOME>", ts.home) });
+    assert.deepEqual(inventory(ts.home), inventory(py.home));
+    assert.equal(stdout.includes(SKIP_NOTE), route.skips === true);
+    if (route.skips === true) assert.ok(stdout.startsWith(SKIP_NOTE + "\n"));
+    const ledger = join(ts.home, route.flag === "--ledger" ? "explicit.jsonl" : DEFAULT_LEDGER);
+    if (route.blockedLedger === true) {
+      assert.ok(fs.statSync(ledger).isDirectory());
+      assert.equal(fs.readFileSync(ledger + ".write.lock.sqlite", "utf8"), "unusable lock");
+    } else if (route.skips === true || route.unchanged === true) {
+      assert.equal(fs.existsSync(ledger), false);
+      assert.equal(fs.existsSync(ledger + ".write.lock.sqlite"), false);
+    } else {
+      assert.equal(rows(ledger).length, 1);
+    }
+    if (route.unchanged !== true)
+      assert.ok(
+        fs.readFileSync(join(ts.home, DEFAULT_ASSETS), "utf8").includes("used_percent: 99"),
+      );
+    if (route.missing === true && route.init !== true) assert.deepEqual(inventory(ts.home), before);
+  });
+}

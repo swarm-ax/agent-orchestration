@@ -20,7 +20,11 @@ export type LiveProbeOptions = h.StatusCommandOptions &
     readonly onQuotaSamples?: QuotaSampleSink;
   };
 type Pre = ReturnType<typeof loadPreflight>;
-type Ctx = Pre & { samples: Rows; acts: readonly h.SampleAct[] };
+type QuotaHistory =
+  | { kind: "none" }
+  | { kind: "skip"; note: string }
+  | { kind: "append"; ledger: string; samples: Rows; min: number };
+type Ctx = Pre & { history: QuotaHistory; acts: readonly h.SampleAct[] };
 
 const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const listP = (a: YamlMap) =>
@@ -110,12 +114,12 @@ function mergeActs(nextIn: string[], st: Ctx, a: YamlMap, emits: h.ProbeEmit[]) 
 }
 
 function checkSamplePreferences(a: YamlMap, base: string | undefined, st: Ctx) {
-  if (st.samples.length && (st.existed || st.p.init)) {
+  if (st.history.kind === "append") {
     const layout = preference(a, "ledger.layout");
     if (layout !== undefined && layout !== "single") res.deferNow("quota ledger layout");
     if (!defaults.supportsRotation(preference(a, "ledger.rotate_bytes"), base ?? ""))
       res.deferNow("quota ledger rotation");
-    if (sampleMinutes(a) !== sampleMinutes(st.a)) res.deferNow("quota sampling interval changed");
+    if (sampleMinutes(a) !== st.history.min) res.deferNow("quota sampling interval changed");
   }
 }
 
@@ -178,19 +182,27 @@ function applyPlan(
   };
 }
 
-const ledgerPath = (st: Pre) => st.p.ledger ?? join(dirname(resolve(st.raw)), "ledger.jsonl");
-
 function sampleMinutes(a: YamlMap): number {
   const m = preference(a, "ledger.quota_sample_min_minutes");
   return typeof m === "number" && Number.isInteger(m) && m >= 0 ? m : 15;
 }
 
+function planQuotaHistory(st: Pre, samples: Rows): QuotaHistory {
+  if (samples.length === 0 || (!st.existed && !st.p.init)) return { kind: "none" };
+  const note = defaults.fixedClockWriteNote(st.p, st.env);
+  if (note !== undefined) return { kind: "skip", note };
+  return {
+    kind: "append",
+    ledger: st.p.ledger ?? join(dirname(resolve(st.raw)), "ledger.jsonl"),
+    min: sampleMinutes(st.a),
+    samples,
+  };
+}
+
 function flushSamples(st: Ctx, emits: h.ProbeEmit[], sink?: QuotaSampleSink): boolean {
-  const { samples } = st;
-  if (samples.length === 0) return true;
-  const min = sampleMinutes(st.a);
+  if (st.history.kind !== "append") return true;
+  const { ledger, samples, min } = st.history;
   try {
-    const ledger = ledgerPath(st);
     if (sink) sink(ledger, samples, st.nowIso, min);
     else defaults.appendQuotaSamples(ledger, samples, st.nowIso, min, st.env);
   } catch (error) {
@@ -268,6 +280,7 @@ function commitLive(
       `action: assets saved but quota history changed; rerun ${rerun.map(h.shellQuote).join(" ")}`,
     ]);
   return res.handled(out.worst, [
+    ...(st.history.kind === "skip" ? [st.history.note] : []),
     ...h.formatProbeOutput(emits, st.p.full),
     ...out.summary.lines,
     ...defaults.fastTierLines(
@@ -356,18 +369,11 @@ export function runLiveProbeCommand(
       now,
       local,
     );
-    const skipL =
-      p.now !== undefined &&
-      p.ledger === undefined &&
-      p.assets === undefined &&
-      !h.has(env.AGENT_ORCHESTRATION_ASSETS);
-    const st: Ctx = { ...pre, acts, samples };
+    const history = planQuotaHistory(pre, samples);
+    const st: Ctx = { ...pre, acts, history };
     const dry = applyPlan(preText, existed, st, refreshed);
-    if (samples.length > 0 && (existed || p.init)) {
-      if (skipL) res.deferNow("quota ledger");
-      if (!options?.onQuotaSamples)
-        defaults.preflightQuotaSamples(ledgerPath(pre), samples, pre.nowIso, sampleMinutes(a), env);
-    }
+    if (history.kind === "append" && !options?.onQuotaSamples)
+      defaults.preflightQuotaSamples(history.ledger, history.samples, pre.nowIso, history.min, env);
     return commitLive(st, dry, argv, options);
   });
 }
