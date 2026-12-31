@@ -10,6 +10,7 @@ import { resolve } from "node:path";
 
 import { ASSETS_ENV } from "../../core/assets.ts";
 import { messageOf, removeScratch } from "../../installer/files.ts";
+import { shellQuote } from "../../supervision/text.ts";
 import { checkoutRoot } from "../selection/io.ts";
 import { locateInstalled, locateSwarmready, type Located } from "./swarmready-bin.ts";
 import {
@@ -60,6 +61,20 @@ function preview(run: Run, retireVerdicts: boolean): Answer {
   const selected = path !== undefined ? ["--path", path] : detached === true ? ["--detached"] : [];
   const useRetire = retireVerdicts && !run.darwin && (path === undefined || !run.nonUtf8);
   const answer = call(run, useRetire ? "retire" : "inventory", selected);
+  // Preserve inventory's failed lookup for an unregistered path in a manual listing.
+  if (
+    useRetire &&
+    path !== undefined &&
+    run.request.operation === "preview" &&
+    answer.unanswered !== true &&
+    answer.failure === undefined &&
+    answer.rows.length === 1 &&
+    answer.rows[0]?.verdict === "keep" &&
+    answer.rows[0].reason === "registration-missing"
+  )
+    throw new Error(
+      `registration-missing: --path must match a registered worktree in --repo-dir. Next: git -C ${shellQuote(run.root)} worktree list --porcelain`,
+    );
   const rows = filtered(run, answer.rows);
   if (answer.unanswered !== true) return { rows, failure: answer.failure };
   return { rows: rows.filter(isRetired), failure: answer.failure, unanswered: true };
