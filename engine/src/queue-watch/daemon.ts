@@ -1,4 +1,4 @@
-import { mkdirSync, watch, type FSWatcher } from "node:fs";
+import { mkdirSync, watch } from "node:fs";
 import { dirname, join } from "node:path";
 import process from "node:process";
 
@@ -58,14 +58,14 @@ function wakeups(folder: string, stop: AbortController, github: Transport) {
   };
 }
 
-function watchVersion(path: string, changed: () => void): FSWatcher | undefined {
+function watchVersion(path: string, changed: () => void): (() => void) | undefined {
   try {
     const watcher = watch(dirname(path), (_event, name) => {
       if (name === null || name === "SKILL.md") changed();
     });
     // The cycle check also covers directory swaps and platforms without fs.watch.
     watcher.on("error", () => watcher.close());
-    return watcher;
+    return () => watcher.close();
   } catch {
     return undefined;
   }
@@ -145,7 +145,7 @@ export async function serve(
       if (events.failed()) throw new Error("watch directory became unavailable");
       return once && stop.signal.reason !== RELOAD ? 1 : 0;
     } finally {
-      versionWatch?.close();
+      versionWatch?.();
       events.close();
     }
   } finally {

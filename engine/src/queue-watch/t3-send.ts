@@ -1,6 +1,14 @@
 import { spawn } from "node:child_process";
-import { constants } from "node:fs";
-import { access, open, realpath, stat } from "node:fs/promises";
+import {
+  accessSync,
+  closeSync,
+  constants,
+  fstatSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -17,36 +25,36 @@ type T3SendAdapter = Readonly<{
   sendPrepared(thread: string, text: string): Promise<boolean>;
 }>;
 
-async function activeBinary(home: string): Promise<string | null> {
+function activeBinary(home: string): string | null {
   try {
     const runtime = join(home, "runtime");
-    const state = await open(
+    const state = openSync(
       join(runtime, "service-state.json"),
       constants.O_RDONLY | constants.O_NONBLOCK,
     );
     let version: unknown;
     try {
-      if (!(await state.stat()).isFile()) return null;
-      const data = JSON.parse(await state.readFile("utf8")) as { activeVersion?: unknown } | null;
+      if (!fstatSync(state).isFile()) return null;
+      const data = JSON.parse(readFileSync(state, "utf8")) as { activeVersion?: unknown } | null;
       version = data?.activeVersion;
     } finally {
-      await state.close();
+      closeSync(state);
     }
     if (typeof version !== "string" || !versionName.test(version)) return null;
 
     const binary = join(runtime, "versions", version, "t3");
-    if (!(await stat(binary)).isFile()) return null;
-    await access(binary, constants.X_OK);
+    if (!statSync(binary).isFile()) return null;
+    accessSync(binary, constants.X_OK);
     return binary;
   } catch {
     return null;
   }
 }
 
-async function databasePath(home: string): Promise<string | null> {
+function databasePath(home: string): string | null {
   try {
-    const path = await realpath(join(home, "userdata", "statev2.sqlite"));
-    return (await stat(path)).isFile() ? path : null;
+    const path = realpathSync(join(home, "userdata", "statev2.sqlite"));
+    return statSync(path).isFile() ? path : null;
   } catch {
     return null;
   }
@@ -99,11 +107,11 @@ function sendNotice(
  * The CLI can answer a pending user_input question. The caller must check
  * question safety immediately before calling send.
  */
-export async function createT3SendAdapter(
+export function createT3SendAdapter(
   env: NodeJS.ProcessEnv,
   onFailure: (reason: string) => void,
   deadline: Deadline = {},
-): Promise<T3SendAdapter | null> {
+): T3SendAdapter | null {
   const configured = env["T3CODE_HOME"]?.trim() ?? "";
   const userHome = env["HOME"] ?? homedir();
   let path = configured;
@@ -112,7 +120,7 @@ export async function createT3SendAdapter(
   else if (configured.startsWith("~/") || configured.startsWith("~\\"))
     path = join(userHome, configured.slice(2));
   const home = resolve(path);
-  const prepared = await activeBinary(home);
+  const prepared = activeBinary(home);
   if (prepared === null) return null;
   const childEnv = { ...env, T3CODE_HOME: home };
 
@@ -133,8 +141,8 @@ export async function createT3SendAdapter(
   }
 
   return {
-    database: await databasePath(home),
-    send: async (thread, text) => sendTo(await activeBinary(home), thread, text),
+    database: databasePath(home),
+    send: (thread, text) => sendTo(activeBinary(home), thread, text),
     // Resolve the executable before the service checks question safety.
     sendPrepared: (thread, text) => sendTo(prepared, thread, text),
   };

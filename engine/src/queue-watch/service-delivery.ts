@@ -13,7 +13,7 @@ export function deliveryCycle(
   env: Env,
   signal: AbortSignal,
 ): () => Promise<{ ready: boolean; error: string }> {
-  let adapter: Awaited<ReturnType<typeof createT3SendAdapter>>;
+  let adapter: ReturnType<typeof createT3SendAdapter>;
   const readSafety = (thread: string) => {
     const database = adapter?.database ?? null;
     return database === null
@@ -30,7 +30,7 @@ export function deliveryCycle(
     signal,
   );
   return async () => {
-    adapter = deliveryEnabled(env) ? await createT3SendAdapter(env, () => {}) : null;
+    adapter = deliveryEnabled(env) ? createT3SendAdapter(env, () => {}) : null;
     if (adapter === null || signal.aborted) return { ready: false, error: "" };
     const { error } = await deliver();
     return { ready: adapter.database !== null && error === "", error };
