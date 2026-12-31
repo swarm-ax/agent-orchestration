@@ -1,0 +1,191 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { test, type TestContext } from "node:test";
+
+import { splitLines } from "../../core/yaml.ts";
+import { runProbeCommand } from "./probe.ts";
+import { nodeAssetsFileOps } from "./transaction.ts";
+
+// Route                      Answers                             Defers unchanged                 Never
+// Dated deadlines            Prune or preserve before sampling   Unrepresentable date             Drop a preserved fast grant
+// Manual reset/reset:window  Exact earliest matching reset      Unobserved candidate wins        Bind to a different pool
+// Verified next-reset        Compare/bind current scope keys    Unsupported grant or identity    Use a stale reading
+// Failed or omitted pool     Leave next-reset pending            Unsafe absolute reset candidate   Write an old quota reading
+// Assets save                One edit for quota and grants       Conflicting in-lock state         Stage half a plan or sample again
+
+const ORCH = resolve(import.meta.dirname, "../../../../skills/agent-orchestration/scripts/orch.py");
+const NOW = "2026-12-25T12:00:00+00:00";
+const SOON = "2026-12-25T08:00:00.123456-05:00";
+const LATER = "2026-12-25T16:00:00+00:00";
+const HEADER = "version: 1\nproviders:\n";
+
+function fixture(t: TestContext, assets: string, files: Record<string, string> = {}) {
+  const cwd = mkdtempSync(join(tmpdir(), "probe-binding-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  for (const [name, contents] of Object.entries({ "assets.yaml": assets, ...files })) {
+    const path = join(cwd, name);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, contents);
+  }
+  return {
+    cwd,
+    env: {
+      HOME: cwd,
+      TMPDIR: cwd,
+      PATH: "/usr/bin:/bin",
+      TZ: "UTC",
+      AGENT_ORCHESTRATION_HARNESS: "t3",
+      AO_ENGINE: "python",
+      AO_NATIVE: "0",
+      AO_HOST_ID: "probe-binding-test",
+      AO_LEDGER_CACHE: "0",
+    },
+  };
+}
+
+function argv(cwd: string, flags: string[]) {
+  return ["--assets", join(cwd, "assets.yaml"), "--now", NOW, ...flags];
+}
+
+function oracle(f: ReturnType<typeof fixture>, flags: string[]) {
+  const out = spawnSync("python3", ["-I", "-B", ORCH, "probe", ...argv(f.cwd, flags)], {
+    ...f,
+    encoding: "utf8",
+    timeout: 15_000,
+  });
+  assert.ifError(out.error);
+  assert.equal(out.status, 0, out.stdout + out.stderr);
+  return { status: "handled", exitCode: out.status, stdout: out.stdout, stderr: out.stderr };
+}
+
+const saved = (f: ReturnType<typeof fixture>) => readFileSync(join(f.cwd, "assets.yaml"), "utf8");
+
+function parity(
+  t: TestContext,
+  assets: string,
+  flags: string[],
+  files: Record<string, string> = {},
+  verify?: (text: string) => void,
+) {
+  const py = fixture(t, assets, files);
+  const ts = fixture(t, assets, files);
+  const expected = oracle(py, flags);
+  const ops = nodeAssetsFileOps();
+  const staged: string[] = [];
+  const got = runProbeCommand(argv(ts.cwd, flags), {
+    ...ts,
+    ops: {
+      ...ops,
+      writeStaged(dir, bytes, durable) {
+        staged.push(bytes.toString("utf8"));
+        return ops.writeStaged(dir, bytes, durable);
+      },
+    },
+  });
+  verify?.(saved(py));
+  const localize = (text: string) => text.replaceAll(py.cwd, ts.cwd);
+  assert.deepEqual(got, {
+    ...expected,
+    stdout: localize(expected.stdout),
+    stderr: localize(expected.stderr),
+  });
+  assert.equal(saved(ts), saved(py));
+  assert.deepEqual(staged, saved(py) === assets ? [] : [saved(ts)]);
+  if (readdirSync(py.cwd).includes("ledger.jsonl")) {
+    const history = ({ cwd }: typeof ts) =>
+      splitLines(readFileSync(join(cwd, "ledger.jsonl"), "utf8")).map((line) => {
+        const row: Record<string, unknown> = JSON.parse(line);
+        Reflect.deleteProperty(row, "idempotency_key");
+        return row;
+      });
+    assert.deepEqual(history(ts), history(py));
+  } else assert.ok(!readdirSync(ts.cwd).includes("ledger.jsonl"));
+  return expected.stdout;
+}
+
+void test("P20 binds manual resets by exact pool and normalized window", (t) => {
+  const assets = HEADER + `  - id: other
+    resets_at: 2026-12-25T12:01:00+00:00
+  - id: work
+    window: 5h
+    resets_at: ${SOON}
+    windows: [{window: weekly, resets_at: "${LATER}"}]
+preferences:
+  approved_emergency: [{target: "work:*", until: reset}]
+  approved_fast: [{target: work, until: "reset:7d"}]
+`;
+  parity(t, assets, ["--provider", "work"], {}, (text) => {
+    assert.ok(text.includes(`"target": "work:*", "until": "${SOON}"`));
+    assert.ok(text.includes(`"target": "work", "until": "${LATER}"`));
+  });
+});
+
+function codex(reset: string, used: number) {
+  return JSON.stringify({
+    timestamp: NOW,
+    payload: {
+      type: "token_count",
+      rate_limits: { primary: { used_percent: used, window_minutes: 300, resets_at: reset } },
+    },
+  }) + "\n";
+}
+
+const rollout = ".codex/sessions/2026/12/25/rollout-binding.jsonl";
+
+void test("P20 stages fresh quota and the grant binding in the same edit", (t) => {
+  const assets = HEADER + `  - id: codex
+    status: ok
+    window: 5h
+    resets_at: ${SOON}
+    used_percent: 90
+preferences:
+  approved_emergency: [{target: "codex:*", until: next-reset}]
+  approved_fast: [{target: codex, until: "reset:session"}]
+`;
+  parity(t, assets, ["--provider", "codex"], { [rollout]: codex(LATER, 21) }, (text) => {
+    assert.ok(text.includes(`"scope": "('codex', None, 18000)", "resets_at": "${LATER}", "used_percent": 21`));
+    assert.ok(text.includes(`"target": "codex", "until": "${LATER}"`));
+  });
+});
+
+void test("P20 excludes a failed sampler and a pool outside --provider from a binding", (t) => {
+  const assets = HEADER + `  - id: codex
+    used_percent: 75
+    resets_at: ${LATER}
+  - id: work
+    used_percent: 70
+    resets_at: ${SOON}
+preferences:
+  approved_fast: [{target: codex, until: next-reset}, {target: work, until: next-reset}]
+`;
+  parity(t, assets, ["--provider", "codex"], {}, (text) => assert.equal(text, assets));
+});
+
+void test("P20 leaves the file alone where the oracle would bind an unobserved absolute reset", (t) => {
+  const assets = HEADER + `  - id: work
+    resets_at: ${LATER}
+  - id: selected
+preferences:
+  approved_fast: [{target: work, until: reset}]
+`;
+  const py = fixture(t, assets);
+  const ts = fixture(t, assets);
+  const flags = ["--provider", "selected"];
+  assert.equal(oracle(py, flags).stdout, "action: no provider was probed; run select to apply them\n");
+  assert.equal(saved(py), `version: 1
+updated: ${NOW}
+providers:
+  - id: work
+    resets_at: ${LATER}
+  - id: selected
+preferences:
+  approved_fast:
+    - {"target": "work", "until": "${LATER}"}
+`);
+  assert.equal(runProbeCommand(argv(ts.cwd, flags), ts).status, "defer");
+  assert.equal(saved(ts), assets);
+  assert.deepEqual(readdirSync(ts.cwd), ["assets.yaml"]);
+});
