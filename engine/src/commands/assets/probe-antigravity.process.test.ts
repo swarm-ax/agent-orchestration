@@ -260,7 +260,7 @@ for (const [name, agy] of [
       method: "mutate",
       params: { command: "probe", argv: f.argv.slice(1), harness: "codex" },
     });
-    const py = spawnSync("python3", ["-I", "-B", BRIDGE], {
+    const py = spawnSync("sh", ["-c", `umask 022; exec python3 -I -B "$0"`, BRIDGE], {
       cwd: f.cwd,
       env: { ...f.env, AO_ENGINE: "python", AO_NATIVE: "0" },
       input: request,
@@ -275,7 +275,7 @@ for (const [name, agy] of [
     const reply = executeRpc(Buffer.from(request), {
       cwd: f.cwd,
       env: f.env,
-      umask: process.umask(),
+      umask: 0o022,
     });
     assert.ok(reply !== undefined, "deferred");
     const answer: unknown = JSON.parse(reply);
