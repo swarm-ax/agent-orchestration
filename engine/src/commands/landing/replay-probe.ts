@@ -3,36 +3,10 @@
 import * as rev from "../review/entry.ts";
 import { defer } from "./complex-ref.ts";
 import type { Replay } from "./range-plan.ts";
+import { changes, holds, plainMerge, proven } from "./replay-proof.ts";
 import { matchesUnionBlob } from "./version-union-conflict.ts";
 
 type Range = { base: string; head: string };
-
-function changes(git: rev.Git, from: string, to: string) {
-  const result = git([
-    "diff-tree",
-    "-r",
-    "--no-commit-id",
-    "--no-renames",
-    "--raw",
-    "--no-abbrev",
-    "--ignore-submodules=none",
-    "-z",
-    from,
-    to,
-    "--",
-  ]);
-  if (result.code !== 0 || result.stdout.includes("\uFFFD") || result.stdout.includes("\r"))
-    return undefined;
-  const fields = result.stdout.split("\0");
-  if (fields.pop() !== "" || fields.length % 2) return undefined;
-  const paths = new Map<string, string>();
-  for (let i = 0; i < fields.length; i += 2) {
-    const path = fields[i + 1] ?? "";
-    if (!path) return undefined;
-    paths.set(path, fields[i] ?? "");
-  }
-  return paths;
-}
 
 // --stdout keeps the overlap probe read-only even when the inputs are object IDs.
 function overlap(
@@ -57,32 +31,7 @@ function overlap(
       ? "conflict"
       : false;
   if (result.code !== 0) return undefined;
-  const blob = git(["cat-file", "blob", target]);
-  if (blob.code !== 0) return undefined;
-  const bytes = blob.stdoutBytes;
-  return (
-    bytes.length === result.stdoutBytes.length &&
-    bytes.every((byte, i) => byte === result.stdoutBytes[i])
-  );
-}
-
-function checkMergeAttributes(git: rev.Git, old: Range, next: Range, path: string) {
-  // merge-file ignores merge drivers. An unknown result here must not trigger a writing replay.
-  for (const source of ["", next.base, old.head, next.head]) {
-    const flags = source === "" ? [] : ["--source=" + source];
-    const attr = git(["check-attr", ...flags, "-z", "merge", "--", path]);
-    const prefix = path + "\0merge\0";
-    // An explicit text driver can be overridden in Git config.
-    if (attr.code === 0 && attr.stdout === prefix + "text\0") {
-      const driver = git(["config", "--get", "merge.text.driver"]);
-      if (driver.code === 1 && driver.stderr === "") continue;
-    }
-    if (
-      attr.code !== 0 ||
-      (attr.stdout !== prefix + "unspecified\0" && attr.stdout !== prefix + "set\0")
-    )
-      return defer("non-default merge attribute");
-  }
+  return holds(git, target, result.stdoutBytes);
 }
 
 // Disjoint additions and modifications of regular files need no content merge or rename detection.
@@ -91,28 +40,24 @@ export function probeReplay(
   git: rev.Git,
   old: Range,
   next: Range,
-  options: { allowUnionConflict?: boolean; planned?: boolean } = {},
+  options: { allowUnionConflict?: boolean } = {},
 ): boolean | "conflict" | undefined {
   const upstream = changes(git, old.base, next.base);
   const patch = changes(git, old.base, old.head);
   if (!upstream || !patch) return undefined;
-  const modes = [":000000 100644 ", ":100644 100644 "];
-  if (options.planned === true) modes.push(":100644 000000 ");
   for (const change of [...upstream.values(), ...patch.values()])
-    if (!modes.some((mode) => change.startsWith(mode))) return undefined;
+    if (!change.startsWith(":000000 100644 ") && !change.startsWith(":100644 100644 "))
+      return undefined;
   const actual = changes(git, next.base, next.head);
   if (!actual) return undefined;
-  let expected = patch.size;
   for (const path of patch.keys()) {
     const left = upstream.get(path);
     const right = patch.get(path) ?? "";
     if (left === undefined) {
       if (actual.get(path) !== right) return false;
-    } else if (options.planned === true && left === right) {
-      if (actual.has(path)) return false;
-      expected--;
     } else {
-      checkMergeAttributes(git, old, next, path);
+      // An unknown driver must not trigger a writing replay.
+      if (!plainMerge(git, old, next, path)) return defer("non-default merge attribute");
       const same = overlap(
         git,
         left,
@@ -124,7 +69,7 @@ export function probeReplay(
       if (actual.get(path)?.startsWith(":100644 100644 ") !== true) return undefined;
     }
   }
-  if (actual.size !== expected) return false;
+  if (actual.size !== patch.size) return false;
   return true;
 }
 
@@ -133,7 +78,7 @@ const ancestor = (git: Git, a: string, b: string) =>
   git(["merge-base", "--is-ancestor", a, b]).code === 0;
 // ORT can keep what the probe calls changed (Myers merge-file, add/add under renormalize). Every
 // path that both sides changed reads its merge attribute first: note that the probe met one.
-function probeContent(git: Git, old: Range, next: Range, planned = false) {
+function probeContent(git: Git, old: Range, next: Range) {
   const seen = { shared: false };
   const same = probeReplay(
     (args, input) => {
@@ -142,7 +87,6 @@ function probeContent(git: Git, old: Range, next: Range, planned = false) {
     },
     old,
     next,
-    { planned },
   );
   return { same, shared: seen.shared };
 }
@@ -164,24 +108,17 @@ export function preserves(
   if (!rev.isCommitSha(tree)) return false;
   if (a === b) return git(["rev-parse", old.head + "^{tree}"]).text.trim() === tree;
   if (!ancestor(git, a, b)) return false;
+  const from = { base: a, head: old.head };
+  const to = { base: b, head: next.head };
+  if (probe) {
+    const { same, shared } = probeContent(git, from, to);
+    if (same !== undefined) return same === true || (shared && unsure);
+  }
   const execute = () => replayTree(git, a, b, old.head, tree);
-  if (!probe && !plan) return execute();
-  const { same, shared } = probeContent(
-    git,
-    { base: a, head: old.head },
-    { base: b, head: next.head },
-    plan !== undefined,
-  );
-  if (unsure && shared && same !== undefined) return true;
-  if (plan)
-    return plan(
-      ["patch", a, b, old.head, tree].join(" "),
-      same === undefined ? undefined : same === true,
-      execute,
-    );
-  return same === undefined ? execute() : same === true || (shared && unsure);
+  if (!plan) return execute();
+  return plan(["patch", a, b, old.head, tree].join(" "), execute, () => proven(git, from, to));
 }
-function replayTree(git: Git, a: string, b: string, head: string, tree: string) {
+function replayTree(git: Git, a: string, b: string, head: string, tree: string): boolean {
   const args = ["merge-tree", "--write-tree"];
   let replay = git([...args, "--merge-base=" + a, b, head]);
   if (replay.code === 129 && rev.uniqueMergeBase(git, b, head) === a)
@@ -206,19 +143,18 @@ export function automatic(
   plan?: Replay,
 ): boolean {
   if (!mergeUpdate(git, old, next)) return false;
-  const execute = () => remerge(git, next.head);
-  if ((probe || plan) && rev.uniqueMergeBase(git, old.head, next.base) === old.base) {
-    const { same, shared } = probeContent(git, old, next, plan !== undefined);
+  const direct = () => rev.uniqueMergeBase(git, old.head, next.base) === old.base;
+  if (probe && direct()) {
+    const { same, shared } = probeContent(git, old, next);
     if (same === false)
       git(["diff", "--no-ext-diff", "--no-textconv", "--binary", next.base, next.head, "--"]);
-    if (same !== undefined)
-      return plan
-        ? plan("merge " + next.head, same === true, execute)
-        : same === true || (shared && unsure);
+    if (same !== undefined) return same === true || (shared && unsure);
   }
-  return plan ? plan("merge " + next.head, undefined, execute) : execute();
+  const execute = () => remerge(git, next.head);
+  if (!plan) return execute();
+  return plan("merge " + next.head, execute, () => (direct() ? proven(git, old, next) : undefined));
 }
-function remerge(git: Git, head: string) {
+function remerge(git: Git, head: string): boolean {
   const flags =
     "--remerge-diff --no-color --no-ext-diff --no-textconv --no-renames --binary --full-index --src-prefix=a/ --dst-prefix=b/ --unified=3 --submodule=short --ignore-submodules=none";
   const diff = git(["show", ...flags.split(" "), "--format=", head, "--"]);

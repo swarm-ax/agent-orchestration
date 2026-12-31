@@ -12,7 +12,8 @@ import {
 import {
   checkRangeObjects,
   requireLinear,
-  planRanges,
+  explore,
+  settle,
   reports,
   snapshot,
   type Replay,
@@ -98,7 +99,13 @@ function outside(git: Git, paths: readonly string[], from: string, to: string) {
   }
   return [...bad, ...binary.filter((x) => !bad.includes(x)).sort(byCodePoint), ...metadata];
 }
-function matcher(git: Git, paths: string[], automaticAllowed: boolean, replay: Replay) {
+function matcher(
+  git: Git,
+  paths: string[],
+  automaticAllowed: boolean,
+  probe: boolean,
+  replay: Replay,
+) {
   return (old: Range, next: Range) => {
     const text =
       paths.length > 0 &&
@@ -107,9 +114,9 @@ function matcher(git: Git, paths: string[], automaticAllowed: boolean, replay: R
       ancestor(git, old.head, next.head) &&
       !outside(git, paths, old.head, next.head).length;
     if (text) return "text-only delta";
-    if (automaticAllowed && deltas.automatic(git, old, next, true, false, replay))
+    if (automaticAllowed && deltas.automatic(git, old, next, probe, false, replay))
       return "automatic merge";
-    return deltas.preserves(git, old, next, true, false, replay) ? "equivalent patch" : "";
+    return deltas.preserves(git, old, next, probe, false, replay) ? "equivalent patch" : "";
   };
 }
 type Span = Pick<Row, "base" | "head">;
@@ -180,20 +187,16 @@ export function fullRanges(
   rows: Rows,
   base: string,
   head: string,
-  probe = false,
   scope?: ScopeContext,
 ): Match {
   const rc = { ...raw, git: snapshot(deltas.strict(raw.git)) };
-  return planRanges(
-    (replay) => {
-      const uncertain: Replay = (key, same, run) => same ?? replay(key, same, run);
-      if (scope) contributingScope(rc, scope, rows, { base, head }, uncertain);
-      const result = matchRanges(rc, rows, base, head, probe, replay);
-      if (probe) checkRecovery(rc, result, { base, head }, replay);
-      return result;
-    },
-    probe,
-    rows.some((r) => r._rewritten === true),
+  const read = (replay: Replay, planned: boolean) => {
+    if (scope) contributingScope(rc, scope, rows, { base, head }, replay);
+    return matchRanges(rc, rows, base, head, planned, replay);
+  };
+  return settle(
+    (replay) => read(replay, true),
+    (replay) => read(replay, false),
   );
 }
 function matchRanges(
@@ -212,6 +215,7 @@ function matchRanges(
     rc.git,
     paths,
     rc.pol.lp.options["chain_automatic_merges"] === false,
+    probe,
     replay,
   );
   const open = rev.openFindings(
@@ -363,7 +367,13 @@ export function checkRanges(context: () => RC & { catalog: Catalog }, rows: Row[
   checkRangeObjects({ ...rc }, rows, base, head);
   try {
     const checked = classify(rc, rows);
-    fullRanges({ ...rc }, checked, base, head, true);
+    const rewritten = checked.some((row) => row._rewritten === true);
+    explore((replay) => {
+      // A history with a rewritten fix often defers later, so it defers here rather than replay.
+      const ask: Replay = rewritten ? () => defer("replay of a rewritten delta") : replay;
+      const found = matchRanges({ ...rc }, checked, base, head, true, ask);
+      checkRecovery(rc, found, { base, head }, ask);
+    });
   } catch (e) {
     if (!(e instanceof LandingAdviceError)) throw e;
   }

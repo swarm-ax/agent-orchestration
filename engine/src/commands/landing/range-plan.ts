@@ -6,16 +6,14 @@ import { defer } from "./complex-ref.ts";
 import { directMerge } from "./delta-ranges-evidence.ts";
 import { LandingError } from "./entry.ts";
 import type { RC } from "./node-review-context.ts";
-import type { LandingReviewEvidencePorts } from "./review-evidence.ts";
 
 type Git = rev.Git;
-type Match = ReturnType<LandingReviewEvidencePorts["landingReview"]>;
-type Result = Match | LandingError;
-type Proof = { key: string; expected: boolean; execute: () => boolean };
+/** Decides a comparison that the probe leaves to a Git replay. `key` names the compared trees and
+ * `proven` is what plain reads establish about them, if anything. */
 export type Replay = (
   key: string,
-  estimate: boolean | undefined,
   execute: () => boolean,
+  proven: () => boolean | undefined,
 ) => boolean;
 
 function stable(args: readonly string[]): boolean {
@@ -37,80 +35,65 @@ export function snapshot(git: Git): Git {
     const previous = reads.get(key);
     if (previous) return previous;
     const result = git(args);
-    if (result.code === 0 && result.stderr === "") reads.set(key, result);
+    // Two known commits stay unrelated, so a clean "not an ancestor" is an answer too.
+    const read = result.code === 0 || (result.code === 1 && args[1] === "--is-ancestor");
+    if (read && result.stderr === "") reads.set(key, result);
     return result;
   };
 }
 
-// A leaf contains the complete native answer, including recovery and evidence lines.
-// Unknown comparisons branch only when reached. Repeated pairs share the same decision
-// along a path. No evidence reader is called once execution begins.
-type Leaf = { proofs: Proof[]; result: Result };
-function leaves(read: (replay: Replay) => Match, rewritten: boolean): Leaf[] {
-  const pending: Map<string, boolean>[] = [new Map<string, boolean>()];
-  const plans: Leaf[] = [];
-  while (pending.length) {
+const MAX_PLANS = 32;
+/** Before any replay: look for outcomes of the undecided comparisons that lead to a native answer.
+ * Throws the first defer when every combination defers. Past the bound the question stays open and
+ * the replay decides, so the bound never takes an answer away. */
+export function explore(read: (replay: Replay) => unknown): void {
+  const proofs = new Map<string, boolean | undefined>();
+  const pending = [new Map<string, boolean>()];
+  let reason: Defer | undefined;
+  for (let n = 0; n < MAX_PLANS; n++) {
     const chosen = pending.pop();
     if (!chosen) break;
-    const proofs = new Map<string, Proof>();
-    const replay: Replay = (key, estimate, execute) => {
-      const known = proofs.get(key);
-      if (known) return known.expected;
-      if (rewritten && estimate === undefined) return defer("replay of a rewritten delta");
-      let expected = estimate ?? chosen.get(key);
-      if (expected === undefined) {
-        pending.push(new Map(chosen).set(key, true));
-        expected = false;
-        chosen.set(key, false);
-      }
-      proofs.set(key, { key, expected, execute });
-      return expected;
+    const replay: Replay = (key, _execute, proven) => {
+      if (!proofs.has(key)) proofs.set(key, proven());
+      const known = proofs.get(key) ?? chosen.get(key);
+      if (known !== undefined) return known;
+      pending.push(new Map(chosen).set(key, false));
+      chosen.set(key, true);
+      return true;
     };
-    let result: Result;
     try {
-      result = read(replay);
+      read(replay);
+      return;
     } catch (e) {
-      if (!(e instanceof LandingError)) throw e;
-      result = e;
+      if (e instanceof LandingError) return;
+      if (!(e instanceof Defer)) throw e;
+      reason ??= e;
     }
-    plans.push({ proofs: Array.from(proofs.values()), result });
   }
-  return plans;
+  if (reason && pending.length === 0) throw reason;
 }
 
-export function planRanges(
-  read: (replay: Replay) => Match,
-  probe: boolean,
-  rewritten = false,
-): Match {
-  const plans = leaves(read, rewritten);
+/** Under the lock: Git decides. `plan` is explored before the first replay, each distinct replay
+ * runs once, and a defer that would follow one becomes a hold. */
+export function settle<T>(plan: (replay: Replay) => unknown, read: (replay: Replay) => T): T {
   const answers = new Map<string, boolean>();
-  for (const { proofs, result } of plans) {
-    if (
-      !probe &&
-      !proofs.every(({ key, expected, execute }) => {
-        let answer = answers.get(key);
-        if (answer === undefined) {
-          try {
-            answer = execute();
-          } catch (e) {
-            if (!(e instanceof Defer)) throw e;
-            throw new LandingError("restore readable Git replay output and rerun land-check");
-          }
-          answers.set(key, answer);
-        }
-        return answer === expected;
-      })
-    )
-      continue;
-    if (result instanceof LandingError) throw result;
-    return result;
+  const state = { replayed: false };
+  try {
+    return read((key, execute) => {
+      const known = answers.get(key);
+      if (known !== undefined) return known;
+      if (!state.replayed) explore(plan);
+      state.replayed = true;
+      const same = execute();
+      answers.set(key, same);
+      return same;
+    });
+  } catch (e) {
+    if (!state.replayed || !(e instanceof Defer)) throw e;
+    throw new LandingError(
+      "could not verify the reviewed patch with Git; re-review the current range",
+    );
   }
-  // A read-only witness is never enough to authorize a landing. If Git contradicts
-  // the witness, stop natively without issuing a receipt or repeating the command.
-  throw new LandingError(
-    "could not verify the reviewed patch with Git; re-review the current range",
-  );
 }
 
 export function reports(

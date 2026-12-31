@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { Defer } from "../review/report-text.ts";
+import { LandingError } from "./entry.ts";
 import { fullRanges } from "./full-ranges.ts";
-import { planRanges, snapshot } from "./range-plan.ts";
+import { explore, settle, snapshot, type Replay } from "./range-plan.ts";
 import { LandingAdviceError } from "./review-evidence.ts";
 
 for (const unreadable of ["before", "after"]) {
@@ -41,35 +42,50 @@ for (const unreadable of ["before", "after"]) {
   });
 }
 
-for (const same of [true, false]) {
-  void test("both native continuations precede a single replay, result " + String(same), () => {
+const open = () => undefined;
+void test("Git decides an open comparison once, after a plan finds a native answer", () => {
+  for (const same of [true, false]) {
     const trace: string[] = [];
-    const result = planRanges((decide) => {
-      const execute = () => {
-        trace.push("execute");
-        return same;
-      };
-      const found = decide("pair", undefined, execute);
-      assert.equal(decide("pair", undefined, execute), found);
-      trace.push(String(found));
-      return { reviews: [], head: String(found), inheritedFindings: [], lines: [] };
-    }, false);
-    assert.deepEqual(trace, ["false", "true", "execute"]);
-    assert.equal(result.head, String(same));
-  });
-}
+    const execute = () => trace.push("execute") > 0 && same;
+    const read = (name: string) => (replay: Replay) => {
+      const found = replay("pair", execute, open);
+      trace.push(name + String(found));
+      return replay("pair", execute, open) === found && found;
+    };
+    assert.equal(settle(read("plan "), read("read ")), same);
+    assert.deepEqual(trace, ["plan true", "execute", "read " + String(same)]);
+  }
+});
 
-void test("one unsupported continuation prevents every replay", () => {
-  let calls = 0;
-  assert.throws(
-    () =>
-      planRanges((decide) => {
-        if (decide("pair", undefined, () => ++calls > 0)) throw new Defer("unsupported");
-        return { reviews: [], head: "", inheritedFindings: [], lines: [] };
-      }, false),
-    Defer,
-  );
-  assert.equal(calls, 0);
+void test("no replay starts when every outcome defers, or when reads prove one that does", () => {
+  const never = () => assert.fail("replayed");
+  const all = (replay: Replay) => {
+    replay("a", never, open);
+    replay("b", never, open);
+    throw new Defer("unsupported");
+  };
+  assert.throws(() => settle(all, all), new Defer("unsupported"));
+  const one = (replay: Replay) => {
+    if (!replay("a", never, () => false)) throw new Defer("unsupported");
+  };
+  assert.throws(() => settle(one, one), new Defer("unsupported"));
+});
+
+void test("a defer that would follow a replay is a hold", () => {
+  const read = (replay: Replay) => {
+    if (!replay("a", () => false, open)) throw new Defer("unsupported");
+  };
+  assert.throws(() => settle(read, read), LandingError);
+});
+
+void test("more open comparisons than the search covers leave the decision to Git", () => {
+  let plans = 0;
+  explore((replay) => {
+    plans++;
+    for (let i = 0; i < 20; i++) replay(String(i), () => true, open);
+    throw new Defer("unsupported");
+  });
+  assert.equal(plans, 32);
 });
 
 void test("snapshots share successful object reads but never refs or failures", () => {

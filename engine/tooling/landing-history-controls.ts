@@ -37,7 +37,8 @@ export function controls(fx: Fixture, ref: string): Record<string, unknown>[][] 
 }
 
 /** Rebases and merges that only a replay settles for the base engine: file modes, deletions beside a
- * merge attribute, renames, an automatic merge and full reviews over three bases. */
+ * merge attribute, renames, an automatic merge, full reviews
+ * over three bases and content that both sides edit. */
 export function replays(fx: Fixture, ref: string): Record<string, unknown>[][] {
   const { repo } = fx;
   type Edit = Record<string, string | null>;
@@ -52,7 +53,9 @@ export function replays(fx: Fixture, ref: string): Record<string, unknown>[][] {
       if (path.endsWith(".sh")) git(repo, ["update-index", "--chmod=+x", path]);
     }
     git(repo, ["commit", "-qm", "change"]);
-    return git(repo, ["rev-parse", "HEAD"]);
+    const sha = git(repo, ["rev-parse", "HEAD"]);
+    git(repo, ["branch", "keep-" + sha]);
+    return sha;
   };
   const text = (name: string, line = -1) =>
     Array.from({ length: 30 }, (_, i) => (i === line ? "new" : name + String(i))).join("\n") + "\n";
@@ -68,20 +71,31 @@ export function replays(fx: Fixture, ref: string): Record<string, unknown>[][] {
     ];
   };
   const union = { ".gitattributes": "LOG merge=union\n", LOG: text("l"), gone: "g\n" };
-  const merged = { LOG: text("l", 29).replace("l0\n", "new\n") };
   const [one, two] = [change(fx.base, { "run.sh": "1\n" }), change(fx.base, { "run.sh": "2\n" })];
   const patches = [fx.base, one, two].map((base) => [base, change(base, { p: "p\n" })] as const);
+  const both = text("l", 29).replace("l0\n", "new\n");
+  const [edited] = rebase(
+    { "run.sh": text("l") },
+    { "run.sh": text("l", 29) },
+    { "run.sh": text("l", 0) },
+    { "run.sh": both },
+  );
+  const overlap = edited ?? [];
   const head = change(fx.base, { q: "q\n" });
   at(head);
   git(repo, ["merge", "-q", "--no-ff", "-m", "merge", one]);
   const merge = git(repo, ["rev-parse", "HEAD"]);
   return [
     ...rebase({ a: "a\n" }, { p: "p\n" }, { "run.sh": "u\n" }),
-    ...rebase(union, { LOG: text("l", 29) }, { LOG: text("l", 0), gone: null }, merged),
+    ...rebase(union, { LOG: text("l", 29) }, { LOG: text("l", 0), gone: null }, { LOG: both }),
     ...rebase({ "d/a": text("a") }, { "d/new": "n\n" }, { "d/a": null, "e/a": text("a") }),
     ...rebase({ x: text("x") }, { x: null, k: "k\n" }, { x: null, y: text("x") }, { k: "k\n" }),
     [full(fx.base, head, "old"), full(one, merge, "merge")],
     patches.map(([base, tip], i) => full(base, tip, String(i))),
+    overlap,
+    // The next two run in a partial clone, online and then offline.
+    overlap,
+    overlap,
   ];
 }
 

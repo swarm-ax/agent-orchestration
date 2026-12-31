@@ -165,6 +165,7 @@ const report = {
   writeChanges: [] as number[],
   lost: [] as number[],
   gained: [] as number[],
+  changed: [] as number[],
 };
 function count(
   side: ReturnType<typeof stats>,
@@ -208,7 +209,8 @@ PATH="\${PATH#*:}" exec git "$@"
   );
   for (const [i, rows] of histories.entries()) {
     position = i + 1;
-    if (isolated && position >= 7) partial(fx, position === 7);
+    if (synthetic && position > histories.length - 2)
+      partial(fx, position === histories.length - 1);
     const { base, head } = rows.at(-1) ?? {};
     if (
       typeof base !== "string" ||
@@ -264,21 +266,26 @@ PATH="\${PATH#*:}" exec git "$@"
     }
     if (was && !now) report.lost.push(i + 1);
     if (!was && now) report.gained.push(i + 1);
+    if (was && now && !equal(a.answer, b.answer)) report.changed.push(i + 1);
     if ((i + 1) % 25 === 0) console.error("Compared", i + 1);
   }
   console.log(JSON.stringify(report));
   if (replaying && report.base.effects.replayCalls === 0) throw Error("Expected replays");
+  // Both engines never fetch, so a partial clone may differ from Python in the same way.
+  const fresh = (key: "differences" | "effectDifferences") =>
+    report.head[key].filter((at) => !report.base[key].includes(at));
   if (
     [
       report.lost,
       report.gained,
+      report.changed,
       report.extraEffects,
       report.packChanges,
       report.lockChanges,
       report.writeChanges,
       report.head.afterReplay,
-      report.head.differences,
-      report.head.effectDifferences,
+      fresh("differences"),
+      fresh("effectDifferences"),
     ].some((list) => list.length)
   )
     process.exitCode = 1;

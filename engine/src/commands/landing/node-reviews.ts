@@ -73,7 +73,7 @@ function matchRange(rc: RC, ctx: ScopeContext, rows: readonly Row[], allow: bool
   const badLeg = (r: Row) => r.ref === p.legacyItem?.ref && (r.base !== base || r.head !== head);
   if (p.legacyItem && rows.some(badLeg))
     throw new ld.LandingError("record a full independent review of the exact landing range");
-  if (rows.length) return p6b.fullRanges(rc, rows, base, head, false, ctx);
+  if (rows.length) return p6b.fullRanges(rc, rows, base, head, ctx);
   const fix = p9a.landingReviewFix(rc.a, rc.pre.repoDir, p.repo, p.ref, base, head);
   const al = `ask the owner to decide whether to map that name to ${p.repo} in preferences.ledger.repo_aliases`;
   const t = ` for ledger repository ${p.repo}; if already recorded under another name, ${al}`;
