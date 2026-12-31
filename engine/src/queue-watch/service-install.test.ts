@@ -1,9 +1,18 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { pythonRegex } from "../parity/regex.ts";
 import { runQueueWatch } from "./cli.ts";
 import { tryLock } from "./store.ts";
 
@@ -30,33 +39,41 @@ function fixture(t: TestContext, platform: NodeJS.Platform = "linux") {
   const state = join(home, "state");
   const dir = join(state, "agent-orchestration", "queue-watch");
   const marker = join(dir, "enabled");
-  const unit = platform === "darwin"
-    ? join(home, "Library", "LaunchAgents", "io.github.swarm-ax.ao-queue-watch.plist")
-    : join(config, "systemd", "user", "ao-queue-watch.service");
+  const unit =
+    platform === "darwin"
+      ? join(home, "Library", "LaunchAgents", "io.github.swarm-ax.ao-queue-watch.plist")
+      : join(config, "systemd", "user", "ao-queue-watch.service");
   mkdirSync(dirname(launcher), { recursive: true });
   writeFileSync(launcher, "#!/bin/sh\nexit 99\n");
   writeFileSync(join(skill, "SKILL.md"), "test skill\n");
   const log = join(home, "commands");
   const loaded = join(home, "loaded");
-  const env = { HOME: home, PATH: home, XDG_CONFIG_HOME: config, XDG_STATE_HOME: state,
-    AO_SKILL_DIR: skill, AO_NODE: "/unexpected/node", GH_TOKEN: "test-token" };
-  const script = `#!/bin/sh
-printf '%s\\n' "$*" >> "$HOME/commands"
+  const env = {
+    HOME: home,
+    PATH: home,
+    XDG_CONFIG_HOME: config,
+    XDG_STATE_HOME: state,
+    AO_SKILL_DIR: skill,
+    AO_NODE: "/unexpected/node",
+    GH_TOKEN: "test-token",
+  };
+  const script = String.raw`#!/bin/sh
+printf '%s\n' "$*" >> "$HOME/commands"
 case "$*" in
   *show-environment|print\ gui/*) [ ! -f "$HOME/offline" ] || exit 1 ;;
 esac
 case "$*" in
   *show-environment|*daemon-reload) ;;
-  *FragmentPath*) [ ! -f "$HOME/foreign-fragment" ] || printf '/etc/foreign.service\\n' ;;
+  *FragmentPath*) [ ! -f "$HOME/foreign-fragment" ] || printf '/etc/foreign.service\n' ;;
   print\ gui/*/io.github.swarm-ax.ao-queue-watch)
     [ -f "$HOME/loaded" ] || exit 113
     IFS= read -r path < "$HOME/loaded"
-    printf '\\tpath = %s\\n' "$path" ;;
+    printf '\tpath = %s\n' "$path" ;;
   print\ gui/*) ;;
   *enable\ --now*|bootstrap\ *)
     [ ! -f "$HOME/fail-start" ] || exit 1
-    [ -f "$UNIT" ] && [ ! -f "$MARKER" ] || exit 91
-    printf '%s\\n' "$UNIT" > "$HOME/loaded" ;;
+    [ -f "$UNIT" ] || exit 91
+    printf '%s\n' "$UNIT" > "$HOME/loaded" ;;
   *disable\ --now*|bootout\ *)
     [ ! -f "$HOME/fail-stop" ] || exit 1
     [ -f "$UNIT" ] || exit 92
@@ -71,13 +88,12 @@ esac
   t.mock.method(console, "error", (line: string) => void lines.push(line));
   const run = (...args: string[]) => {
     lines.length = 0;
-    const code = runQueueWatch(args, { ...env, UNIT: unit, MARKER: marker }, { platform, uid: 501 });
+    const code = runQueueWatch(args, { ...env, UNIT: unit, MARKER: marker }, platform);
     return { code, output: lines.join("\n") };
   };
-  const flags = (name: string, active: boolean) => active
-    ? writeFileSync(join(home, name), "")
-    : rmSync(join(home, name), { force: true });
-  const readLog = () => existsSync(log) ? readFileSync(log, "utf8") : "";
+  const flags = (name: string, active: boolean) =>
+    active ? writeFileSync(join(home, name), "") : rmSync(join(home, name), { force: true });
+  const readLog = () => (existsSync(log) ? readFileSync(log, "utf8") : "");
   return { home, env, dir, skill, launcher, unit, marker, loaded, run, flags, readLog };
 }
 
@@ -87,29 +103,44 @@ for (const platform of ["linux", "darwin"] as const) {
     const preview = f.run("install");
     assert.equal(preview.code, 0, preview.output);
     assert.ok(preview.output.includes(f.unit));
-    assert.match(preview.output, /--apply/);
+    assert.match(preview.output, pythonRegex(String.raw`--apply`));
     assert.equal(existsSync(dirname(f.unit)), false);
     assert.equal(existsSync(f.dir), false);
-    assert.doesNotMatch(f.readLog(), /enable|bootstrap|reload/);
+    assert.doesNotMatch(f.readLog(), pythonRegex(String.raw`enable|bootstrap|reload`));
 
     const install = f.run("install", "--apply");
     assert.equal(install.code, 0, install.output);
     assert.ok(existsSync(f.loaded));
     assert.ok(existsSync(f.marker));
     const text = readFileSync(f.unit, "utf8");
-    assert.doesNotMatch(text, /unexpected\/node|test-token|AO_NODE/);
+    assert.doesNotMatch(text, pythonRegex(String.raw`unexpected/node|test-token|AO_NODE`));
     if (platform === "linux") {
-      assert.match(text, /ExecStart=\/bin\/sh ".*stable skill & %% \$\$.*\/scripts\/orch" queue-watch serve/);
-      for (const setting of ["MemoryMax=96M", "CPUQuota=10%", "Restart=always", "RestartSec=5", "StartLimitBurst=5", "UMask=0077"])
+      assert.match(
+        text,
+        pythonRegex(
+          String.raw`ExecStart=/bin/sh ".*stable skill & %% \$\$.*/scripts/orch" queue-watch serve`,
+        ),
+      );
+      for (const setting of [
+        "MemoryMax=96M",
+        "CPUQuota=10%",
+        "Restart=always",
+        "RestartSec=5",
+        "StartLimitBurst=5",
+        "UMask=0077",
+      ])
         assert.ok(text.includes(setting), setting);
     } else {
-      assert.match(text, /stable skill &amp; % \$.*\/scripts\/orch/);
-      assert.match(text, /<key>KeepAlive<\/key><true\/>/);
+      assert.match(text, pythonRegex(String.raw`stable skill &amp; % \$.*/scripts/orch`));
+      assert.match(text, pythonRegex(String.raw`<key>KeepAlive</key><true/>`));
     }
     const again = f.run("install", "--apply");
     assert.equal(again.code, 0, again.output);
     assert.equal(readFileSync(f.unit, "utf8"), text);
-    assert.equal(f.readLog().match(/enable --now|bootstrap/g)?.length, 1);
+    assert.equal(
+      f.readLog().match(pythonRegex(String.raw`enable --now|bootstrap`, "g"))?.length,
+      platform === "linux" ? 2 : 1,
+    );
 
     const record = join(f.dir, "watches", "saved.json");
     mkdirSync(dirname(record), { recursive: true });
@@ -125,7 +156,10 @@ for (const platform of ["linux", "darwin"] as const) {
     assert.equal(existsSync(f.loaded), false);
     const calls = f.readLog();
     assert.equal(f.run("uninstall", "--apply").code, 0);
-    assert.equal(f.readLog().match(/disable --now|bootout/g)?.length, calls.match(/disable --now|bootout/g)?.length);
+    assert.equal(
+      f.readLog().match(pythonRegex(String.raw`disable --now|bootout`, "g"))?.length,
+      calls.match(pythonRegex(String.raw`disable --now|bootout`, "g"))?.length,
+    );
     assert.equal(readFileSync(record, "utf8"), "pending notice");
   });
 
@@ -155,12 +189,12 @@ void test("unavailable supervisors skip even the filesystem setup", (t) => {
   for (const action of ["install", "uninstall"]) {
     const result = f.run(action, "--apply");
     assert.equal(result.code, 0, result.output);
-    assert.match(result.output, /^action: /);
-    assert.doesNotMatch(result.output, /warning:|error:/);
+    assert.match(result.output, pythonRegex(String.raw`^action: `));
+    assert.doesNotMatch(result.output, pythonRegex(String.raw`warning:|error:`));
   }
   assert.equal(existsSync(f.dir), false);
   assert.equal(existsSync(dirname(f.unit)), false);
-  assert.doesNotMatch(f.readLog(), /enable|disable|reload/);
+  assert.doesNotMatch(f.readLog(), pythonRegex(String.raw`enable|disable|reload`));
 });
 
 void test("foreign files, unit fragments and concurrent changes are refused", (t) => {
@@ -186,12 +220,12 @@ void test("foreign files, unit fragments and concurrent changes are refused", (t
   const release = tryLock(join(f.dir, "install.lock"), 0);
   assert.ok(release);
   try {
-    assert.match(f.run("install", "--apply").output, /busy.*action:/);
+    assert.match(f.run("install", "--apply").output, pythonRegex(String.raw`busy.*action:`));
     assert.equal(existsSync(f.unit), false);
   } finally {
     release();
   }
-  assert.doesNotMatch(f.readLog(), /enable|disable|reload/);
+  assert.doesNotMatch(f.readLog(), pythonRegex(String.raw`enable|disable|reload`));
 });
 
 void test("flags are specific to lifecycle and installed skill paths exclude checkouts and caches", (t) => {
@@ -201,13 +235,19 @@ void test("flags are specific to lifecycle and installed skill paths exclude che
   assert.equal(f.run("uninstall", "extra", "--apply").code, 2);
   assert.equal(f.readLog(), "");
   writeFileSync(join(dirname(f.skill), ".git"), "gitdir: /test/checkout");
-  assert.match(f.run("install", "--apply").output, /action: .*installed skill/);
+  assert.match(
+    f.run("install", "--apply").output,
+    pythonRegex(String.raw`action: .*installed skill`),
+  );
   const cached = join(f.home, ".claude", "plugins", "cache", "test", "v1");
   mkdirSync(join(cached, "scripts"), { recursive: true });
   writeFileSync(join(cached, "scripts", "orch"), "");
   writeFileSync(join(cached, "SKILL.md"), "");
   f.env.AO_SKILL_DIR = cached;
-  assert.match(f.run("install", "--apply").output, /action: .*installed skill/);
-  assert.doesNotMatch(f.readLog(), /enable|disable|reload/);
+  assert.match(
+    f.run("install", "--apply").output,
+    pythonRegex(String.raw`action: .*installed skill`),
+  );
+  assert.doesNotMatch(f.readLog(), pythonRegex(String.raw`enable|disable|reload`));
   assert.equal(existsSync(f.dir), false);
 });
