@@ -250,3 +250,19 @@ void test("unsuccessful graph reads are retried within the same 400-request budg
   assert.ok(end.includes("long delta history"), end);
   assert.equal(wide.calls.git, 400);
 });
+
+void test("full reviews with resolutions have no delta probe budget", () => {
+  const { rc, calls, target } = overlapping(1);
+  const full = { ...target, result: "clean", run_id: "full", dirty: false, resolves: [] };
+  const later = Array.from({ length: 401 }, (_, i) => ({
+    base: target.base,
+    head: (i + 5).toString(16).padStart(40, "0"),
+    result: "findings",
+    finding_classes: { security: 1 },
+    run_id: String(i),
+    dirty: false,
+  }));
+  const result = landing(rc, [full, ...later], [[1, full]], target, [], true);
+  assert.equal(result.reviews.length, 1);
+  assert.ok(calls.git > 400);
+});

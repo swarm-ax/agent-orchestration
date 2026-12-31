@@ -201,3 +201,24 @@ void test("eleven reviews with a final delta stay native", (t) => {
   rows.push(fx.review("last", fx.commit("fix"), { delta_from: fx.head }));
   fx.parity(rows, 0);
 });
+
+void test("65 full reviews with empty resolutions stay native", (t) => {
+  const fx = fixture(t, { max_rounds: 100 });
+  fx.parity(
+    Array.from({ length: 65 }, (_, i) => fx.review(String(i), fx.head, { resolves: [] })),
+    0,
+  );
+});
+
+void test("32 full reviews with 16 findings and 16 resolutions stay native", (t) => {
+  const fx = fixture(t, { max_rounds: 100 });
+  const fixed = fx.commit("fixed");
+  const runs = Array.from({ length: 16 }, (_, i) => "finding" + String(i));
+  fx.parity(
+    [
+      ...runs.map((run) => fx.review(run, fx.head, findings)),
+      ...runs.map((run) => fx.review("fix-" + run, fixed, { resolves: [run] })),
+    ],
+    0,
+  );
+});

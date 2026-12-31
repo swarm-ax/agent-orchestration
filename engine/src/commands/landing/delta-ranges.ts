@@ -4,7 +4,7 @@ import { deltaResolutionIssues } from "../review/range-delta-git.ts";
 import { emptyDeltaAction } from "../review/range-diff-git.ts";
 import { defer } from "./complex-ref.ts";
 import { checkAuthors, type PassCheck } from "./delta-ranges-authors.ts";
-import { emptyDelta, hasEvidence, listed } from "./delta-ranges-evidence.ts";
+import { emptyDelta, listed } from "./delta-ranges-evidence.ts";
 import { checkRanges, inheritedFindings } from "./delta-ranges-inherited.ts";
 import {
   DeltaWalk,
@@ -172,10 +172,12 @@ const MAX_REVIEWS = 64;
 const MAX_PAIRS = 1_000;
 /** Count even repeated graph queries against the pre-lock budget. */
 const MAX_CALLS = 400;
-export function checkSize(rows: readonly Row[], legacy?: RC["pol"]["lp"]["legacyItem"]): void {
-  if (!rows.some((r) => (!legacy || r.ref !== legacy.ref) && hasEvidence(r))) return;
+export function checkSize(rows: readonly Row[], legacy?: RC["pol"]["lp"]["legacyItem"]): boolean {
+  if (!rows.some((r) => (!legacy || r.ref !== legacy.ref) && rev.truthy(r.delta_from)))
+    return false;
   const marks = rows.reduce((sum, row) => sum + (found(row) ? 1 : 0) + listed(row).length, 0);
   if (rows.length > MAX_REVIEWS || rows.length * marks > MAX_PAIRS) defer("long delta history");
+  return true;
 }
 function bounded(git: rev.Git): rev.Git {
   let calls = 0;
@@ -197,13 +199,13 @@ export function landing(
   lines: string[],
   probe: boolean,
 ): Result {
-  checkSize(rows);
-  const rc = { ...from, git: probe ? bounded(from.git) : from.git };
+  const probeDelta = checkSize(rows, from.pol.lp.legacyItem) && probe;
+  const rc = { ...from, git: probeDelta ? bounded(from.git) : from.git };
   if (rows.some((r) => typeof (r.run_id ?? "") !== "string")) defer("missing delta run");
   const { o, pre, pol, git, entries } = rc;
   const walk = new DeltaWalk({ o, pre, pol, git, entries }, rows, target);
   const checkPass = checkAuthors({ ...rc }, walk, matching, lines);
   checkRanges(walk, matching);
-  if (probe) foresee({ rc, walk, lines }, matching, checkPass);
+  if (probeDelta) foresee({ rc, walk, lines }, matching, checkPass);
   return decide({ rc, walk, lines }, matching, checkPass);
 }
