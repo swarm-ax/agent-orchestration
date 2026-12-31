@@ -24,14 +24,10 @@ const notText = (row: Row, key: string): boolean => {
  * The rows of `repo`, the only ones kept. `inexact` marks those only Python may rewrite: bytes this
  * writer would not repeat, or a number that is no safe integer.
  */
-export function releaseRows(
-  ledger: string,
-  repo: string,
-  stable = false,
-): { rows: Row[]; inexact: Set<Row> } {
+export function releaseRows(ledger: string, repo: string): { rows: Row[]; inexact: Set<Row> } {
   const rows: Row[] = [];
   const inexact = new Set<Row>();
-  for (const { text } of ledgerLines(ledger, { follow: !stable, stable, events: EVENTS })) {
+  for (const { text } of ledgerLines(ledger, { follow: true, events: EVENTS })) {
     for (const row of parseRows(text)) {
       const event = get(row, "event");
       if (typeof event !== "string" || !EVENTS.includes(event)) continue;

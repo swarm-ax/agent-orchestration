@@ -5,10 +5,10 @@ import { pathToFileURL } from "node:url";
 
 import { requirePlainLock } from "../ledger/lock-probe.ts";
 import { openSegment } from "../ledger/reader.ts";
-import { deferNow, handled, type CommandResult } from "../shared/result.ts";
-import { AssetsContentionError, assetsLockPath } from "./lock.ts";
+import { deferNow } from "../shared/result.ts";
+import { assetsLockPath } from "./lock.ts";
 import { checkProbeAccess } from "./probe-caller.ts";
-import { editAssetsTransaction, resolveAssetsTarget } from "./transaction.ts";
+import { resolveAssetsTarget } from "./transaction.ts";
 
 const MAX_ASSETS_BYTES = 1024 * 1024;
 
@@ -33,17 +33,12 @@ export function readCapabilityAssets(path: string): Buffer {
   }
 }
 
-export type CapabilityPlan = {
-  base: Buffer;
-  bytes?: Buffer;
-  messages: string[];
-  count: number;
-  durability: boolean;
-};
-
-export function requireReadOnlyCapabilityAssets(path: string, plan: CapabilityPlan): void {
-  if (plan.bytes !== undefined || plan.count > 0)
-    deferNow("capability assets refresh needs Python");
+export function requireReadOnlyCapabilityAssets(
+  path: string,
+  snapshot: string | undefined,
+  pendingWork: boolean,
+): void {
+  if (snapshot === undefined || pendingWork) deferNow("capability assets refresh needs Python");
   const lock = assetsLockPath(resolveAssetsTarget(path));
   if (lstatSync(lock, { throwIfNoEntry: false }) === undefined)
     deferNow("capability assets lock needs Python");
@@ -74,30 +69,6 @@ export function requireReadOnlyCapabilityAssets(path: string, plan: CapabilityPl
   } finally {
     db.close();
   }
-  if (!readCapabilityAssets(path).equals(plan.base)) deferNow("assets changed during the probe");
-}
-
-export function commitCapabilityAssets(
-  path: string,
-  plan: CapabilityPlan,
-  argv: readonly string[],
-  lines: string[],
-): CommandResult {
-  if (plan.bytes === undefined && plan.count === 0) return handled(0, lines);
-  const rerun = ["orch.py", "probe", ...argv];
-  try {
-    editAssetsTransaction(
-      path,
-      ({ bytes }) => {
-        if (!bytes.equals(plan.base))
-          throw new AssetsContentionError("concurrent-modification", path, rerun);
-        return plan.bytes;
-      },
-      { argv: rerun, durability: plan.durability },
-    );
-  } catch (error) {
-    if (error instanceof AssetsContentionError) return handled(1, [error.actionLine]);
-    return handled(1, ["action: check assets access and rerun probe --capabilities"]);
-  }
-  return handled(0, lines);
+  if (!readCapabilityAssets(path).equals(Buffer.from(snapshot, "utf8")))
+    deferNow("assets changed during the probe");
 }

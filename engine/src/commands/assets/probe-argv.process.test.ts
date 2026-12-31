@@ -1,30 +1,24 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import {
-  cpSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { dirname, join } from "node:path";
-import { test, type TestContext } from "node:test";
-import { fileURLToPath } from "node:url";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
 
-import { pythonRegex } from "../../parity/regex.ts";
+import {
+  copies,
+  envFor,
+  grouped,
+  noIO,
+  NOW,
+  python,
+  sample,
+  snapshot,
+} from "../../host/probe-argv.fixture.ts";
 import { prepareBridgeArgv } from "../../slice-router/bridge-discovery.ts";
 import { runNodePorted } from "../../slice-router/wire-node.ts";
 import { runProbeCommand } from "./probe.ts";
 
-const ORCH = fileURLToPath(
-  new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url),
-);
-const NOW = "2026-12-25T12:00:00+00:00";
-
 // Answered: syntax, help, and admitted live/capability argv, including both threshold overrides.
-// Deferred natively: keyed invocations, mixed capabilities, discovery files, unusual clocks.
+// Deferred natively: keyed invocations, unadmitted capability flags, unusual clocks.
 // The Python bridge still supplies the harness discovery scope.
 // Never on help/error: read assets or evidence, touch caches or locks, or call a sampler.
 const syntax = [
@@ -55,107 +49,6 @@ const syntax = [
   ["--help", "-=x"],
   ["--", "-=x"],
 ];
-
-const sample = { used_percent: 90, window: "5h", resets_at: "2026-12-25T17:00:00+00:00" };
-const grouped = { groups: [{ name: "fixture", models: ["model"], ...sample }] };
-const oracle = String.raw`
-import json, shutil, socket, sys
-from pathlib import Path
-sys.path.insert(0, sys.argv[1])
-import orch
-def forbidden(*args, **kwargs):
-    raise AssertionError("unexpected provider or network")
-sample = json.loads(sys.argv[3])
-def codex(*args, **kwargs):
-    if sample is None:
-        return None, f"unverified (no sessions dir at {Path.home()}/.codex/sessions)"
-    Path("sampled").write_text("codex\n")
-    return sample, None
-socket.create_connection = socket.socket.connect = forbidden
-shutil.which = lambda *args, **kwargs: None
-orch.probe_codex = codex
-orch.probe_claude = orch.probe_antigravity = forbidden
-sys.argv[0] = sys.argv[2]
-raise SystemExit(orch.main(["probe", *sys.argv[4:]]))
-`;
-
-function copies(t: TestContext, providers = ["codex"]) {
-  const root = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "ao-probe-argv-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const base = join(root, "base");
-  const ts = join(root, "ts");
-  const py = join(root, "py");
-  mkdirSync(base);
-  writeFileSync(
-    join(base, "assets.yaml"),
-    `version: 1\nproviders:\n${providers.map((id) => `  - id: ${id}\n    status: ok\n`).join("")}`,
-  );
-  for (const dir of [ts, py]) {
-    cpSync(base, dir, { recursive: true });
-  }
-  return { ts, py };
-}
-
-const envFor = (cwd: string) => ({
-  HOME: cwd,
-  TMPDIR: cwd,
-  PATH: "/usr/bin:/bin",
-  TZ: "UTC",
-  LC_ALL: "C",
-  AO_ENGINE: "ts",
-  T3CODE_THREAD_ID: "fixture",
-  AO_LEDGER_CACHE: "0",
-  AO_REQUIRE_ENGINE_SANDBOX: "1",
-});
-
-function python(
-  cwd: string,
-  args: readonly string[],
-  reading: typeof sample | typeof grouped | null = sample,
-) {
-  const child = spawnSync(
-    "python3",
-    ["-I", "-B", "-c", oracle, dirname(ORCH), ORCH, JSON.stringify(reading), ...args],
-    { cwd, env: envFor(cwd), encoding: "utf8", timeout: 10_000 },
-  );
-  assert.ifError(child.error);
-  assert.equal(child.signal, null);
-  return { status: "handled", exitCode: child.status, stdout: child.stdout, stderr: child.stderr };
-}
-
-function fileBytes(path: string, name: string): Buffer | string {
-  const bytes = readFileSync(path);
-  if (name.endsWith(".lock.sqlite")) {
-    assert.equal(bytes.subarray(0, 16).toString(), "SQLite format 3\0");
-    // SQLite header bytes 96–99 are the writer library's version.
-    bytes.fill(0, 96, 100);
-  }
-  if (name.endsWith(".jsonl")) {
-    // Every new sample gets a random idempotency key in each engine.
-    return bytes
-      .toString()
-      .replaceAll(
-        pythonRegex('"idempotency_key":"[0-9a-f]{32}"', "g"),
-        '"idempotency_key":"<uuid>"',
-      );
-  }
-  return bytes;
-}
-
-function snapshot(cwd: string): unknown {
-  return readdirSync(cwd, { withFileTypes: true })
-    .sort((a, b) => a.name.localeCompare(b.name))
-    .map((entry) => [
-      entry.name,
-      entry.isDirectory()
-        ? snapshot(join(cwd, entry.name))
-        : fileBytes(join(cwd, entry.name), entry.name),
-    ]);
-}
-
-function noIO(): never {
-  return assert.fail("probe argv decision attempted I/O");
-}
 
 for (const args of syntax) {
   void test(`probe syntax matches Python for ${JSON.stringify(args)}`, async (t) => {
@@ -293,8 +186,7 @@ void test("unsupported probe argv defers unchanged before effects", (t) => {
     ["--cap", "--cat=custom.yaml"],
     ["--cap", "--prov=codex"],
     ["--cap", "--fr"],
-    ["--cap", "--av=codex:model"],
-    ["--available", "@offers"],
+    ["--provider=codex", "--now", "2026-W52-5"],
   ]) {
     const env = envFor(ts);
     assert.equal(

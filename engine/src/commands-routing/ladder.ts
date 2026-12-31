@@ -69,7 +69,8 @@ export function providerSwitch(
 
 /** A plan can name a coordinator to ask before the switch; only an empty plans directory cannot. */
 function requireNoPlans(env: RoutingEnv): void {
-  const plans = join(dirname(resolve(env.cwd, env.assetsPath)), "plans");
+  const plans =
+    env.queryFiles?.plansDir ?? join(dirname(resolve(env.cwd, env.assetsPath)), "plans");
   try {
     if (readdirSync(plans).length === 0) return;
   } catch (error) {
