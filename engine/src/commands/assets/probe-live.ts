@@ -352,14 +352,8 @@ export function runLiveProbeCommand(
       : samplers;
     const plans = defaults.prepareTargets(
       targets,
-      {
-        ...pre,
-        cacheDir,
-        fresh: p.fresh,
-        cacheTtl,
-        publicAgy: !p.capabilities && options?.samplers === undefined,
-      },
-      samplers,
+      { ...pre, cacheDir, fresh: p.fresh, cacheTtl },
+      options?.samplers,
       local,
     );
     const known = defaults.collectProbeResults(

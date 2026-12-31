@@ -14,8 +14,7 @@ type Context = h.ProbeSamplerContext & {
   now: ProbeNow;
   ops: AssetsFileOps;
   catalog: YamlMap;
-  /** No injected samplers, and not `--capabilities`: agy may run. */
-  publicAgy: boolean;
+  p: Pick<h.ParsedLiveProbe, "capabilities">;
 };
 
 function identity(kind: string, cfg: h.ProbeRecord, c: Context): string {
@@ -40,7 +39,8 @@ function identity(kind: string, cfg: h.ProbeRecord, c: Context): string {
 export function prepareTargets(
   targets: readonly YamlMap[],
   c: Context,
-  supplied: h.ProbeSamplers,
+  /** Injected samplers; `undefined` on the public route, the only one that may run agy. */
+  supplied: h.ProbeSamplers | undefined,
   local: h.ProbeSamplers,
 ): ProbeTarget[] {
   const accounts = new Set<string>();
@@ -55,7 +55,7 @@ export function prepareTargets(
     if (typeof kind !== "string") deferNow("invalid probe kind");
     const fn = Object.hasOwn(local, kind) ? local[kind] : undefined;
     const agy =
-      kind === "antigravity" && c.publicAgy
+      kind === "antigravity" && supplied === undefined && !c.p.capabilities
         ? prepareAntigravity(cfg, { cwd: c.cwd, env: c.env, catalog: h.yamlToPlain(c.catalog) })
         : undefined;
     const sample = agy?.sample ?? (fn && ((now) => fn(cfg, now, context)));
@@ -72,7 +72,7 @@ export function prepareTargets(
         ? { kind: "verified", pid, cfg, result: out.result }
         : { kind: "unverified", pid, text: out.error };
     };
-    if (agy ? !agy.installed : kind === "codex" || !Object.hasOwn(supplied, kind))
+    if (agy ? !agy.installed : kind === "codex" || !Object.hasOwn(supplied ?? {}, kind))
       return () => ({ kind: "local", sample: run() });
     const key = identity(kind, cfg, c);
     if (accounts.has(key)) deferNow("overlapping probe accounts");
