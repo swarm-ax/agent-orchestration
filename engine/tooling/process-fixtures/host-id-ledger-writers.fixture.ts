@@ -86,6 +86,8 @@ export const ledgerWriters = {
       now,
       "demo",
       "pr-1",
+      null,
+      { version: 1, kind: "local", namespace: "demo", local_id: "pr-1", external: "unverified" },
       { version, key: "k" },
     );
     return readFileSync(box.ledger, "utf8");

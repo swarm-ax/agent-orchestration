@@ -589,7 +589,7 @@ const VALID_HEAD_RECEIPT = JSON.stringify({
 });
 
 for (const repo of ["legacy", " legacy\t"]) {
-  await test(`a recent selection under ${JSON.stringify(repo)} uses Python receipt resolution`, () => {
+  await test(`a recent selection under ${JSON.stringify(repo)} needs a second write`, () => {
     const report = `STATUS: BLOCKED\n\n\`\`\`orch-receipt\n${VALID_BLOCKED_RECEIPT}\n\`\`\`\n`;
     const box = sandbox(report, { assets: REAL_ASSETS });
     try {
@@ -601,35 +601,28 @@ for (const repo of ["legacy", " legacy\t"]) {
         ref: "task-1",
         role: "implementer",
         run_id: "selected-run",
+        effective: "openai:gpt@low",
       })}\n`;
       writeFileSync(ledger, selection);
       const args = ["--ref", "task-1", "--report", "r.md"];
       const actual = runLedgerMutation("handback", args, { ...box.paths, skillVersion: "0.0.0" });
       assert.deepEqual(actual, {
         status: "defer",
-        reason: "receipt intake needs ledger resolution",
+        reason: "receipt and completion need Python",
       });
       assert.deepEqual(readdirSync(box.home).sort(), ["assets.yaml", "ledger.jsonl"]);
       assert.equal(readFileSync(ledger, "utf8"), selection);
-
-      const expected = spawnSync("python3", ["-I", orch, "handback", ...args], {
-        cwd: box.work,
-        env: { ...box.env, AO_ENGINE: "python" },
-        encoding: "utf8",
-      });
-      assert.equal(expected.status, 0, expected.stdout + expected.stderr);
-      assert.ok(expected.stdout.includes("--run-id selected-run --effective"), expected.stdout);
     } finally {
       rmSync(box.dir, { recursive: true, force: true });
     }
   });
 }
 
-await test("F2: previewCheck deferrals leave report, sidecar, and ledger untouched", () => {
+await test("F2: unsupported receipt flags and missing blocks leave the tree untouched", () => {
   const reportText = `STATUS: BLOCKED\n\n\`\`\`orch-receipt\n${VALID_HEAD_RECEIPT}\n\`\`\`\n`;
   const box = sandbox(reportText, { assets: REAL_ASSETS });
   try {
-    const args = ["--ref", "task-1", "--report", "r.md"];
+    const args = ["--ref", "task-1", "--report", "r.md", "--run-id", "invalid!"];
     const result = runLedgerMutation("handback", args, { ...box.paths, skillVersion: "0.0.0" });
     assert.equal(result.status, "defer");
     assert.deepEqual(readdirSync(box.home), ["assets.yaml"]);
@@ -655,7 +648,16 @@ await test("F2: previewCheck deferrals leave report, sidecar, and ledger untouch
   const sidecarBox = sandbox("STATUS: BLOCKED\n", { assets: REAL_ASSETS });
   try {
     writeFileSync(join(sidecarBox.work, "sidecar.json"), VALID_HEAD_RECEIPT);
-    const args = ["--ref", "task-1", "--report", "r.md", "--receipt", "sidecar.json"];
+    const args = [
+      "--ref",
+      "task-1",
+      "--report",
+      "r.md",
+      "--receipt",
+      "sidecar.json",
+      "--run-id",
+      "invalid!",
+    ];
     const result = runLedgerMutation("handback", args, {
       ...sidecarBox.paths,
       skillVersion: "0.0.0",

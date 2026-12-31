@@ -22,6 +22,12 @@ const completionOutput = (exit: number, lines: string[]): string =>
 
 const handbackClock = (explicit: number | undefined): number => explicit ?? Date.now() * 1000;
 
+function shouldRecord(auto: boolean, fields: string[], receiptOnly: boolean): boolean {
+  const record = auto && fields.every((value) => value !== "");
+  if (record && receiptOnly) deferNow("receipt and completion need Python");
+  return record;
+}
+
 export function routeUnfinished(
   env: LedgerEnv,
   request: ReportRequest,
@@ -29,6 +35,7 @@ export function routeUnfinished(
   line: number,
   header: string[],
   validation: { invalid: boolean; invalidEffective: boolean },
+  receiptOnly = false,
 ): LedgerCommandResult {
   const { ref: raw, catalog: catalogName } = request;
   const settings = handbackLookup(env, request);
@@ -55,19 +62,18 @@ export function routeUnfinished(
       ...header,
       `action: supply ${missing.join(", ")} and run ${request.rerunDesign()}`,
     ]);
-  const prepared =
-    auto && [repo, ref, run, effective].every((value) => value !== "")
-      ? prepareCompletion(
-          env,
-          request,
-          lookup,
-          completion,
-          snapshot,
-          canonicalLogRung(effective, load()) ?? deferNow("handback effective rung needs Python"),
-          (path, savedRung) =>
-            completionRetry(path, logCommand(request, repo, ref, run, savedRung)),
-        )
-      : undefined;
+  const record = shouldRecord(auto, [repo, ref, run, effective], receiptOnly);
+  const prepared = record
+    ? prepareCompletion(
+        env,
+        request,
+        lookup,
+        completion,
+        snapshot,
+        canonicalLogRung(effective, load()) ?? deferNow("handback effective rung needs Python"),
+        (path, savedRung) => completionRetry(path, logCommand(request, repo, ref, run, savedRung)),
+      )
+    : undefined;
   const observation: string[] = [];
   const count =
     limit && effective && (!blocked || blockedView !== undefined)
