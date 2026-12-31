@@ -14,9 +14,18 @@ import {
 import { MAX_INDEX_BYTES, publishedRollup } from "./rotate-segment.ts";
 
 type Fail = NonNullable<ReadRequest["fail"]>;
+export type RankingSidecars = {
+  names: readonly string[];
+  prepare: (
+    real: string,
+    segments: readonly string[],
+    read: (suffix: string, limit: number) => Buffer | undefined,
+  ) => ((suffix: string, fd: number) => void) | undefined;
+};
 type Request = {
   fail: Fail;
   checkLayout: (suffixes: readonly string[]) => void;
+  sidecars?: RankingSidecars;
   afterRead?: () => void;
 };
 type SegmentState = { revision: string; size: number };
@@ -30,7 +39,8 @@ function inventory(real: string, request: Request): Map<string, SegmentState> {
   request.checkLayout(suffixes);
   const files = new Map<string, SegmentState>();
   for (const suffix of ["", ...suffixes]) {
-    if (suffix && !ARCHIVE.test(suffix) && !suffix.startsWith(".rollup")) continue;
+    const sidecar = request.sidecars?.names.includes(suffix) === true;
+    if (suffix && !sidecar && !ARCHIVE.test(suffix) && !suffix.startsWith(".rollup")) continue;
     let info: BigIntStats | undefined;
     try {
       info = lstatSync(real + suffix, { bigint: true, throwIfNoEntry: false });
@@ -43,7 +53,7 @@ function inventory(real: string, request: Request): Map<string, SegmentState> {
       if (suffix) changed();
       continue;
     }
-    if (!info.isFile() && !info.isDirectory()) deferNow("unsafe ledger segment");
+    if (!info.isFile() && (sidecar || !info.isDirectory())) deferNow("unsafe ledger segment");
     files.set(suffix, { revision: revision(info), size: Number(info.size) });
   }
   return files;
@@ -110,10 +120,26 @@ export function* rankingLines(path: string, request: Request): Generator<LedgerL
   const real = located(path, fail);
   if (real === undefined) return;
   const files = inventory(real, request);
+  const selected = projection(real, files, fail);
+  const sidecars = request.sidecars;
+  const inspect = sidecars?.prepare(real, selected, (suffix, limit) => {
+    const state = files.get(suffix);
+    if (state === undefined || !sidecars.names.includes(suffix)) return undefined;
+    if (state.size > limit) deferNow("ledger cache exceeds the read bound");
+    const fd = openVersion(real + suffix, state, fail);
+    try {
+      const bytes = Buffer.alloc(state.size + 1);
+      if (readSync(fd, bytes, 0, bytes.length, null) !== state.size) changed();
+      return bytes.subarray(0, state.size);
+    } finally {
+      closeSync(fd);
+    }
+  });
   const seen = { pos: 0 };
-  for (const suffix of projection(real, files, fail)) {
+  for (const suffix of selected) {
     const fd = openVersion(real + suffix, files.get(suffix) ?? changed(), fail);
     try {
+      inspect?.(suffix, fd);
       yield* linesOf(fd, real + suffix, { fail, universal: true, maxLine: 8 * 1024 * 1024 }, seen);
     } finally {
       closeSync(fd);

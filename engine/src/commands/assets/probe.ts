@@ -10,6 +10,7 @@ function capabilityArgs(flags: Flags) {
     ledger: probeValue(flags, "--ledger"),
     now: probeValue(flags, "--now"),
     full: flags.has("--full"),
+    fresh: flags.has("--fresh"),
   };
 }
 
