@@ -62,7 +62,7 @@ export function sameFamily(stage: 1 | 2 | 3, native: boolean, rt: string): strin
 export function preferExactRoutes(rows: Row[]): void {
   const tied = new Map<string, number[]>();
   for (const [at, row] of rows.entries()) {
-    const route = [row.provider, row.id, ...row.key].join("\n");
+    const route = `${row.provider}\n${row.id}\n${row.key.join(",")}`;
     tied.set(route, [...(tied.get(route) ?? []), at]);
   }
   for (const places of tied.values()) {
