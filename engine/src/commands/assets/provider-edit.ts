@@ -47,8 +47,11 @@ const plainScalar = pythonRegex(String.raw`^[A-Za-z0-9._:+/-]+\Z`);
 const RESERVED = new Set(["", "true", "false", "null", "~"]);
 const REGEX_META = ".*+?^${}()|[]\\";
 
-const escapeRegex = (s: string): string =>
-  Array.from(s, (ch) => (REGEX_META.includes(ch) ? `\\${ch}` : ch)).join("");
+function escapeRegex(text: string): string {
+  let escaped = "";
+  for (const ch of text) escaped += REGEX_META.includes(ch) ? `\\${ch}` : ch;
+  return escaped;
+}
 export const leadingIndent = (line: string): number => line.length - lstrip(line).length;
 const isDict = (v: YamlFieldValue): boolean =>
   v instanceof Map || (v !== null && typeof v === "object" && !Array.isArray(v));

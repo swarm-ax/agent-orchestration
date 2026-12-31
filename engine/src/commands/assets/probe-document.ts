@@ -79,7 +79,11 @@ function indexRows(rows: YamlValue | undefined): Map<string, YamlMap> {
   return byId;
 }
 
-export function probeSaveRows(before: ProbeView, current: ProbeView, sampled: readonly string[]) {
+export function probeSaveRows(
+  before: ProbeView,
+  current: ProbeView,
+  sampled: readonly string[],
+): (id: string) => boolean {
   if (
     !isDeepStrictEqual(before.overlay, current.overlay) ||
     !isDeepStrictEqual(before.providerIds, current.providerIds)

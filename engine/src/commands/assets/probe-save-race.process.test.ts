@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import { pythonRegex } from "../../parity/regex.ts";
 import { runLiveProbeCommand } from "./entry-probe-live.ts";
 import { probeAntigravity } from "./probe-sampler-antigravity.ts";
 import type { AssetsHooks } from "./transaction.ts";
@@ -164,7 +165,7 @@ function assertRetry(f: Fixture, got: ReturnType<typeof native>, competing: stri
 
 function history(f: Fixture) {
   const bytes = readFileSync(f.ledger, "utf8");
-  const key = /"idempotency_key":"[0-9a-f]{32}"/;
+  const key = pythonRegex('"idempotency_key":"[0-9a-f]{32}"');
   assert.match(bytes, key);
   return bytes.replace(key, '"idempotency_key":"normalized"');
 }
