@@ -166,9 +166,9 @@ function applyAdmitted(
     return { status: "exit", code: admitted.exitCode };
   }
   if (admitted.kind !== "admitted") return run(ctx.argv);
-  const injects = admitted.event === "admit_cache" && admitted.cachePath !== undefined;
+  const path = admitted.event === "admit_cache" ? admitted.cachePath : undefined;
   if (
-    (injects || admitted.offlineNote !== undefined) &&
+    (path !== undefined || admitted.offlineNote !== undefined) &&
     hasProvenArgparseError(ctx.cmd, ctx.subArgv, true)
   )
     return run(ctx.argv);
@@ -176,7 +176,7 @@ function applyAdmitted(
     if (opts.passiveProbe === true) return { status: "defer" };
     emit(opts.stderr, 2, staleAdvice(opts.env, admitted.offlineNote));
   }
-  return injects ? injectCache(ctx, opts, admitted.cachePath, admitted.harness) : run(ctx.argv);
+  return path === undefined ? run(ctx.argv) : injectCache(ctx, opts, path, admitted.harness);
 }
 
 function injectCache(ctx: Ctx, opts: Opts, path: string, harness: string | undefined): BridgeRun {
