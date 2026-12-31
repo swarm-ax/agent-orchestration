@@ -103,7 +103,7 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 if [ -n "$target" ] && [ "$target" != "$tree" ]; then
-  printf '{"data":[],"error":null}'
+  printf '{"data":[{"path":"%s","verdict":"keep","reason":"registration-missing","next":"git -C %s/repo worktree list --porcelain"}],"error":null}' "$target" "\${CALLS%/*}"
   exit
 fi
 verdict=keep
@@ -141,11 +141,25 @@ void test("Linux path and bulk previews honor an exact trusted mount rule and ke
       assert.equal(report.retired, 0);
     }
   }
-  host.env.RUNTIME = "monitor";
-  const absent = await retire(host, { operation: "preview", path: join(host.top, "missing") });
-  assert.equal(absent.ok, true, absent.line);
-  assert.deepEqual(absent.rows, []);
   assert.ok(fs.existsSync(host.tree));
+  assert.deepEqual(host.calls().filter(mutating), []);
+});
+
+void test("Linux path preview reports a missing registration as a failed lookup", async (t) => {
+  const host = fakeHost(t, MOUNT_PREVIEW);
+  const unregistered = join(host.top, "unregistered");
+  const subdirectory = join(host.tree, "subdirectory");
+  fs.mkdirSync(unregistered);
+  fs.mkdirSync(subdirectory);
+  for (const path of [join(host.top, "missing"), unregistered, subdirectory]) {
+    const report = await retire(host, { operation: "preview", path });
+    assert.equal(report.ok, false, path);
+    assert.deepEqual(report.rows, []);
+    assert.equal(
+      report.line,
+      `action: worktrees could not be retired (registration-missing: --path must match a registered worktree in --repo-dir. Next: git -C ${host.repo} worktree list --porcelain); orch removes nothing itself; check git worktree list, then rerun`,
+    );
+  }
   assert.deepEqual(host.calls().filter(mutating), []);
 });
 
