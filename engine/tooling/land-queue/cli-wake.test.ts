@@ -115,7 +115,7 @@ void test("enqueue, normal or urgent, wakes an idle queue or queues behind a run
       assert.equal(q.lines[1], "dispatched: land-queue.yml ref=main");
       assert.equal(
         q.lines[2],
-        `next: run in background: node engine/tooling/land-queue/cli.ts wait 5 --head ${HEAD} (stop watching #5 in other PR-watch tools)`,
+        `next: keep one PR watch on #5, the owner's, until it merges or closes; without a PR watch, run in background: node engine/tooling/land-queue/cli.ts wait 5 --head ${HEAD}`,
       );
     }
 });
@@ -128,7 +128,7 @@ void test("enqueue leaves an unstarted run to read the label", async () => {
       assert.equal(q.posts(), 0, waiting);
       assert.deepEqual(q.lines, [
         `enqueued: #5 head=${HEAD} label=${argv.includes("--urgent") ? "land-urgent" : "land"}`,
-        `next: run in background: node engine/tooling/land-queue/cli.ts wait 5 --head ${HEAD} (stop watching #5 in other PR-watch tools)`,
+        `next: keep one PR watch on #5, the owner's, until it merges or closes; without a PR watch, run in background: node engine/tooling/land-queue/cli.ts wait 5 --head ${HEAD}`,
       ]);
     }
 });

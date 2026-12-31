@@ -372,7 +372,7 @@ void test("enqueue writes the head marker then the label", async () => {
   assert.deepEqual(plain.log, [`body text\n\n<!-- ao-land-head: ${HEAD} -->`, "add land"]);
   assert.deepEqual(plain.lines, [
     `enqueued: #5 head=${HEAD} label=land`,
-    `next: run in background: node engine/tooling/land-queue/cli.ts wait 5 --head ${HEAD} (stop watching #5 in other PR-watch tools)`,
+    `next: keep one PR watch on #5, the owner's, until it merges or closes; without a PR watch, run in background: node engine/tooling/land-queue/cli.ts wait 5 --head ${HEAD}`,
   ]);
   const urgent = cli(node({ body: `x\n\n<!-- ao-land-head: ${OLD} -->`, labels: ["land"] }));
   assert.equal(await urgent.run("enqueue", "5", "--head", HEAD, "--urgent"), 0);

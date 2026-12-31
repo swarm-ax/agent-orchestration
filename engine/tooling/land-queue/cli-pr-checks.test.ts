@@ -5,7 +5,7 @@ import { runCli, type CliDeps } from "./cli.ts";
 import { createGitHub } from "./github.ts";
 
 const HEAD = "a".repeat(40);
-const WAIT = `next: run in background: node engine/tooling/land-queue/cli.ts wait 5 --head ${HEAD} (stop watching #5 in other PR-watch tools)`;
+const WAIT = `next: keep one PR watch on #5, the owner's, until it merges or closes; without a PR watch, run in background: node engine/tooling/land-queue/cli.ts wait 5 --head ${HEAD}`;
 const ENQUEUED = `enqueued: #5 head=${HEAD} label=land`;
 const NAMES = ["validate", "typescript", "Native engine (ubuntu-22.04)"];
 

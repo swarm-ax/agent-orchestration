@@ -140,7 +140,7 @@ async function enqueue(
   const code = await wake(deps);
   if (code === 0)
     out(
-      `next: run in background: node engine/tooling/land-queue/cli.ts wait ${n} --head ${head} (stop watching #${n} in other PR-watch tools)`,
+      `next: keep one PR watch on #${n}, the owner's, until it merges or closes; without a PR watch, run in background: node engine/tooling/land-queue/cli.ts wait ${n} --head ${head}`,
     );
   return code;
 }
