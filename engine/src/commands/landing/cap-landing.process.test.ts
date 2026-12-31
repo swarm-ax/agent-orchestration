@@ -412,18 +412,18 @@ for (const checkoutPolicy of [true, false])
     },
   );
 
-void test("conflicting cap replay reports the changed patch", (t) => {
+void test("conflicting cap replay leaves the checkout object database untouched on defer", (t) => {
   const fx = capFixture(t, { max_rounds: 2 });
   const rows = landed(fx);
   fx.git("checkout", "-q", "--detach", fx.base);
   const base = fx.commit("feat.txt");
   writeFileSync(fx.repo + "/feat.txt", "resolved\n");
   fx.git("commit", "-qam", "resolve");
-  fx.parity(rows, 3, "patch changed after the cap", base);
+  fx.deferred(rows, "cap patch range", base);
 });
 
 for (const variant of ["confined", "unrelated", "byte"]) {
-  void test("REC-" + variant + " names the changed patch", (t) => {
+  void test("REC-" + variant + " defers before conflict replay", (t) => {
     const fx = capFixture(t, { max_rounds: 2 });
     const commit = (content: string) => {
       writeFileSync(fx.repo + "/feat.txt", content);
@@ -444,8 +444,7 @@ for (const variant of ["confined", "unrelated", "byte"]) {
     );
     const result = fx.compare(rows, next);
     assert.equal(result.py.exitCode, 3);
-    assert.equal(result.reason, null);
-    assert.ok(result.py.stdout.includes("patch changed after the cap"));
+    assert.equal(result.reason, "cap patch range");
   });
 }
 

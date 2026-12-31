@@ -262,3 +262,13 @@ void test("an author outside the catalog defers before the replay", (t) => {
   const { actual } = fx.native(rows, base);
   assert.deepEqual(actual, { status: "defer", reason: "cap patch range" });
 });
+
+void test("a merge driver is not run to prove an automatic merge", (t) => {
+  const fx = capFixture(t, { max_rounds: 2 });
+  const { rows, base } = editedReadme(fx);
+  fx.git("checkout", "-q", "feat");
+  fx.git("merge", "-q", "--no-edit", base);
+  fx.git("config", "merge.mine.driver", "false");
+  // As on every call that reaches a new merge, the replay has already run in its own store.
+  assert.throws(() => fx.native(rows, base), /cap automatic merge/);
+});

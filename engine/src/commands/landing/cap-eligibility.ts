@@ -18,6 +18,9 @@ class MergeScopeError extends PyValueError {}
 
 /** `_verified_automatic_merge` (orch_cap_update.py). What it writes or fetches stays in the replay store. */
 function automaticMerge(rc: RC, sha: string) {
+  // A merge driver is an external program: leave running it to Python.
+  const drivers = rc.git(["config", "--get-regexp", String.raw`^merge\..*\.driver$`]);
+  if (drivers.code !== 1) throw new Defer("cap automatic merge");
   try {
     return remergeEmpty(rc.git, rc.pre.repoDir, sha, rc.o.env);
   } catch (error) {
@@ -284,8 +287,7 @@ export function updatedRangeAction(
 
 export function pending(rc: RC, ref: string, spend: Row, slot: Row): string {
   const { a, pre, pol } = rc;
-  const root = pre.repoDir;
-  const repo = pol.lp.repo ?? "";
+  const [root, repo] = [pre.repoDir, pol.lp.repo ?? ""];
   const implementer = () => rangeImplementer(rc, ref, spend, slot);
   const select = (base: string, head: string) =>
     updatedRangeAction(rc, ref, spend, base, head, true);
