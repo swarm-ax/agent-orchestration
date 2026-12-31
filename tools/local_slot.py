@@ -58,7 +58,7 @@ def shared_cpus(online=None, levels=None, init=None):
 
 def slot_count(cpus=None):
     cpus = shared_cpus() if cpus is None else cpus
-    return _slot_count("AO_VERIFY_SLOTS", max(1, cpus * 2 // 5))
+    return _slot_count("AO_VERIFY_SLOTS", max(1, min(8, cpus * 2 // 5)))
 
 
 def _slot_count(name, fallback):

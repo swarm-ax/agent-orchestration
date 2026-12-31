@@ -95,7 +95,7 @@ void test("the slot count is two fifths of the CPUs, with an override", (t) => {
     [14, 5],
     [15, 6],
     [20, 8],
-    [64, 25],
+    [64, 8],
   ] as const;
   for (const [cpus, slots] of table) assert.equal(verifySlotCount(cpus), slots, `${cpus} CPUs`);
   process.env["AO_VERIFY_SLOTS"] = "7";

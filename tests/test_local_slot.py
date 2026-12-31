@@ -71,7 +71,7 @@ class LocalSlot(unittest.TestCase):
 
     def test_slot_count_is_two_fifths_of_the_cpus_with_an_override(self):
         del os.environ["AO_VERIFY_SLOTS"]
-        for cpus, slots in ((1, 1), (4, 1), (5, 2), (10, 4), (14, 5), (15, 6), (20, 8), (64, 25)):
+        for cpus, slots in ((1, 1), (4, 1), (5, 2), (10, 4), (14, 5), (15, 6), (20, 8), (64, 8)):
             with self.subTest(cpus=cpus), patch.object(local_slot, "shared_cpus", return_value=cpus):
                 self.assertEqual(local_slot.slot_count(), slots)
         os.environ["AO_VERIFY_SLOTS"] = "7"

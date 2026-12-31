@@ -79,7 +79,7 @@ and for each of those holders. Droppable file cache counts as free. Set
 
 Heavy verification commands share a pool of two slots per five CPUs of the host
 or container (cpusets and CPU quotas count; the caller's own `taskset` affinity
-does not), rounded down with a minimum of one. `AO_VERIFY_SLOTS` overrides it.
+does not), rounded down, at least one and at most eight. `AO_VERIFY_SLOTS` overrides it.
 
 The Linux native CI job sets `AO_REQUIRE_ENGINE_SANDBOX=1` to fail the isolation
 proof if Bubblewrap cannot run. With the variable unset, the sandbox-specific

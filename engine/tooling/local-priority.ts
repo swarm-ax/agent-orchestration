@@ -59,7 +59,7 @@ const realHost: SlotHost = {
 };
 
 export function verifySlotCount(cpus = sharedCpus()): number {
-  return slotCount("AO_VERIFY_SLOTS", Math.max(1, Math.floor((cpus * 2) / 5)));
+  return slotCount("AO_VERIFY_SLOTS", Math.max(1, Math.min(8, Math.floor((cpus * 2) / 5))));
 }
 
 function slotCount(name: string, fallback: number): number {
