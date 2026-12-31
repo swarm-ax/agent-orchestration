@@ -24,6 +24,15 @@ export type SelectContext = {
   note: string;
 };
 
+/** What the commands an answer prints repeat of the call. */
+export const repeatedFlags = (
+  context: SelectContext | undefined,
+): { current_harness: string; assets: string | undefined; catalog: string | undefined } => ({
+  current_harness: context?.actionHarness ?? "",
+  assets: context?.actionAssets,
+  catalog: context?.actionCatalog,
+});
+
 /** A recording whose ranking inputs Python opens only once it holds the reviews lock. */
 export type LockedInputs = {
   /** The lock is held and every input is read again: the call can no longer defer. */

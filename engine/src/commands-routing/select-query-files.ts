@@ -1,5 +1,5 @@
 // `select --catalog` and `--plans-dir`: the two inputs a call may read from somewhere else.
-import { accessSync, constants, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { plainCatalogRules } from "../commands/ops/check-local.ts";
@@ -56,44 +56,15 @@ export type QueryFiles = {
   recorded?: string;
 };
 
-/** Whether Python's `open` of a ranking input fails; an optional one it cannot stat is absent. */
-function unreadable(path: string, optional: boolean): boolean {
-  try {
-    if (statSync(path).isDirectory()) return true;
-  } catch {
-    return !optional;
-  }
-  try {
-    accessSync(path, constants.R_OK);
-    return false;
-  } catch {
-    return true;
-  }
-}
+/** The overlay beside the assets, which every catalog read merges. */
+export const localCatalog = (assets: string): string => join(dirname(assets), "catalog.local.yaml");
 
-const localCatalog = (assets: string): string => join(dirname(assets), "catalog.local.yaml");
-
-/** Under the lock Python reports a catalog it cannot open as lost ledger access. */
-export const lostCatalog = (path: string): boolean => unreadable(path, false);
-export const lostLocalCatalog = (assets: string): boolean => unreadable(localCatalog(assets), true);
-
-export function recordedCatalog(
-  path: string,
-  assets: string,
-  inputs: SelectInputs,
-): models.Catalog {
-  requirePlainLocal(assets, inputs);
-  return readCatalog(path, assets, inputs);
-}
-
-function requirePlainLocal(assets: string, inputs: SelectInputs): void {
+export function requirePlainLocal(assets: string, inputs: SelectInputs): void {
   const local = inputs.read(localCatalog(assets), 1 << 20);
   if (local !== undefined) parseYaml(local, { number: requirePlainWhole });
 }
 
-const UNRECORDED = [
-  "--plan",
-  "--plans-dir",
+const DIRECT = [
   "--override",
   "--reason",
   "--surface-rule",
@@ -112,7 +83,7 @@ function recordingFiles(flags: Flags, cwd: string): QueryFiles {
     text(flags, "--role") === "orchestrator" ||
     offers === "" ||
     offers.startsWith("@") ||
-    UNRECORDED.some((key) => flags.has(key))
+    ["--plan", "--plans-dir", ...DIRECT].some((key) => flags.has(key))
   )
     deferNow("recording with alternate select inputs");
   const recorded = pathOf(cwd, text(flags, "--catalog"));
@@ -129,7 +100,7 @@ function joinLiteral(cwd: string, given: string): string {
   return cwd.endsWith("/") ? cwd + given : cwd + "/" + given;
 }
 
-function readCatalog(path: string, assets: string, inputs: SelectInputs): models.Catalog {
+export function readCatalog(path: string, assets: string, inputs: SelectInputs): models.Catalog {
   const source = inputs.read(path, 1 << 20) ?? deferNow("missing catalog");
   const normalized = source.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
   const catalog = parseYaml(normalized, { number: requirePlainWhole });
@@ -153,18 +124,7 @@ export function queryFiles(flags: Flags, cwd: string, assetsPath: string): Query
   if (!flags.has("--catalog") && !flags.has("--plans-dir")) return undefined;
   if (["--ref", "--run-id", "--plan"].some((key) => flags.has(key)))
     return recordingFiles(flags, cwd);
-  if (
-    !flags.has("--available") ||
-    [
-      "--override",
-      "--reason",
-      "--surface-rule",
-      "--prefer-family",
-      "--base",
-      "--head",
-      "--final-review",
-    ].some((key) => flags.has(key))
-  )
+  if (!flags.has("--available") || DIRECT.some((key) => flags.has(key)))
     deferNow("alternate select inputs need a direct query");
   if (
     assetsPath.startsWith("~") ||

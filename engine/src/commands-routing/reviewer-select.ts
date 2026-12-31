@@ -3,15 +3,13 @@
 // it releases the lock and re-reads, at most `ATTEMPTS` times in all, before deferring fail-closed.
 import type { PyJson } from "../commands/landing/forge/py-json.ts";
 import { ledgerLines } from "./ledger-lines.ts";
-import { holdInputs } from "./quota-hold-inputs.ts";
 import { REPORT_CONTRACT } from "./rank.ts";
-import { idInUse, lockedInputs } from "./record-locked.ts";
 import {
-  GATE_RECORD_WARNING,
   lockCapHold,
+  lockedInputs,
   recordSelection,
+  requireLockedInputs,
   runInputs,
-  runUsed,
 } from "./record-selection.ts";
 import {
   rankReviewer,
@@ -27,8 +25,7 @@ import {
   type SelectInputs,
 } from "./select-early.ts";
 import { saveArchiveCache, withArchiveMemo } from "./select-ledger.ts";
-import { RESTORE_LEDGER } from "./select-lock-preflight.ts";
-import { trackedQuotaHold } from "./select-quota-hold.ts";
+import { gateDigest, requireAnswerableHold, trackedQuotaHold } from "./select-quota-hold.ts";
 import { rankOverride, rankTracked, type SelectOverride } from "./tracked-override.ts";
 import {
   action,
@@ -149,14 +146,9 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
     return capHoldResult(held, host, prepared, env);
   }
   const call = prepared.filter();
-  const { lockedInputs: locked } = env;
-  if (locked?.held === true && call.runId !== undefined && runUsed(host.rows, call.runId))
-    idInUse(held.advisories);
+  requireLockedInputs(call, host, env, held.advisories);
   runInputs(call, host);
-  if (host.catalogLost === true) return handled(1, [...held.advisories, action(RESTORE_LEDGER)]);
   const onEmpty: RankCall["onEmpty"] = (offers) => {
-    // Its gate and follow-up need the gate index read as Python reads it (#3447).
-    if (locked !== undefined) deferNow("a hold with --catalog needs Python");
     const hold = trackedQuotaHold(offers, call, host, env, held);
     if (hold !== undefined) finish(hold);
   };
@@ -169,9 +161,10 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
   if (pick.stage !== undefined && pick.stage > 1 && call.c6 !== undefined) {
     const c6Hold = reviewerItemC6(call.c6, host, call, env.env);
     // No receipt follows a C6 hold. Even a concurrent plan change must not bypass it via Python.
-    if (c6Hold !== undefined && locked !== undefined)
-      deferNow("a cross-family check with --catalog needs Python");
-    if (c6Hold !== undefined) return handled(1, [...held.advisories, ...c6Hold]);
+    if (c6Hold !== undefined) {
+      requireAnswerableHold(env);
+      return handled(1, [...held.advisories, ...c6Hold]);
+    }
   }
   if (host.pendingDefer !== undefined) deferNow(host.pendingDefer);
   const selection = ledgerLines(host);
@@ -195,28 +188,25 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
     aliased: held.aliased === true,
     capMarks: held.capMarks,
   };
-  const context = {
+  const recorded = recordSelection(call, host, chosen, env, {
     item: at?.item,
     tip: at?.tip,
     observedRuns: held.roundRuns,
     linkedIssues: held.linkedIssues,
     hasCooldown: pick.hasCooldown,
     attempt,
-  };
-  const digest = () => holdInputs(call, host, env).inputDigest;
-  const recorded = recordSelection(call, host, chosen, env, context, digest);
+    digest: gateDigest(call, host, env),
+  });
   if (recorded.failed === true) return handled(1, [...held.advisories, action(recorded.action)]);
   saveArchiveCache(host.pending, env.env);
   const contract = call.explicit && !call.trackedImplementer ? REPORT_CONTRACT : [];
-  const gateNote =
-    recorded.gateNotes ?? (recorded.gateWarning === true ? [GATE_RECORD_WARNING] : []);
   return handled(0, [
     ...held.advisories,
     ...contract,
     ...surfaceLines(call.surfaceRule),
     ...pick.notes,
     ...selection,
-    ...gateNote,
+    ...(recorded.gateNotes ?? []),
     action(recorded.action),
   ]);
 }

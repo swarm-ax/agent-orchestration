@@ -10,17 +10,31 @@ import { runKey, sameRun } from "../commands/review/resolutions.ts";
 import { type RecordedCall, rubricOf } from "./record-rows.ts";
 import type { SelectHost } from "./select-host.ts";
 export type { SelectHost };
-import { deferNow } from "./types.ts";
+import { ID_IN_USE, RESTORE_LEDGER } from "./select-lock-preflight.ts";
+import { action, deferNow, finish, handled, type LockedInputs, type RoutingEnv } from "./types.ts";
 
 const SELECTION_EVENTS = ["select", "select-receipt", "dispatch-check"];
 
 export const ledgerOf = (host: SelectHost): string => host.ledger;
 
 /** Whether a selection row already holds the run ID. */
-export function runUsed(rows: SelectHost["rows"], run: string): boolean {
+function used(rows: SelectHost["rows"], run: string): boolean {
   return rows.some(
     (row) => SELECTION_EVENTS.includes(row["event"] as string) && sameRun(row["run_id"], run),
   );
+}
+
+/** Once the lock is held, a used run ID and then a catalog that cannot be opened end the call. */
+export function requireLockedInputs(
+  { runId }: RecordedCall,
+  { rows, catalogLost }: SelectHost,
+  env: RoutingEnv,
+  lines: readonly string[],
+): void {
+  if (env.lockedInputs?.held !== true) return;
+  const stop = (text: string) => finish(handled(1, [...lines, action(text)]));
+  if (runId !== undefined && used(rows, runId)) stop(ID_IN_USE);
+  if (catalogLost === true) stop(RESTORE_LEDGER);
 }
 
 /** `selection_inputs`: the run ID and rubric. Python words every refusal. */
@@ -30,7 +44,7 @@ export function runInputs(
 ): { runId: string | undefined; rubric: PyObject | null } {
   try {
     const runId = call.runId === "auto" ? randomUUID().replaceAll("-", "") : call.runId;
-    if (runId !== undefined && (runKey(runId) === undefined || runUsed(host.rows, runId)))
+    if (runId !== undefined && (runKey(runId) === undefined || used(host.rows, runId)))
       return deferNow("the run ID is refused");
     return { runId, rubric: call.rubric === undefined ? null : rubricOf(call.rubric) };
   } catch (error) {
@@ -46,7 +60,10 @@ export function requireNoPendingGate(
   ref: string,
   repo: () => string,
   index = realpathSync.native(ledger) + ".gates.json",
+  locked?: LockedInputs,
 ): string | undefined {
+  // Under the reviews lock a gate left pending resolves after the receipt instead.
+  if (locked?.held === true) return undefined;
   const repoName = repo();
   const loaded = watchGatesSemantic(journal, index, { gate: "select", repo: repoName, ref });
   if (!loaded) return undefined;

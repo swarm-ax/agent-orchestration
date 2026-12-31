@@ -5,14 +5,20 @@ import { lstatSync } from "node:fs";
 
 import type { PyJson } from "../commands/landing/forge/py-json.ts";
 import { skillVersion } from "../commands/ops/usage-store.ts";
-import type { Row } from "../commands/review/projection.ts";
 import { reviewWriter, type ReviewWrite } from "../commands/review/review-append.ts";
-import { underReviewsLock, type ReviewsLock } from "../commands/review/reviews-lock.ts";
-import { gatePorts, GATE_RECORD_WARNING, recordGate, type Gate } from "./defer-gate-ports.ts";
+import { underReviewsLock } from "../commands/review/reviews-lock.ts";
+import {
+  gatePorts,
+  GATE_RECORD_WARNING,
+  parseGateStamp,
+  recordGate,
+  type Gate,
+} from "./defer-gate-ports.ts";
 import type { Target } from "./record-write.ts";
-import { selectionRecorded } from "./select-ledger.ts";
+import { selectionRecorded, type Row } from "./select-ledger.ts";
 import {
   checkSelectLocks,
+  ID_IN_USE,
   ledgerAccessFailed,
   RESTORE_LEDGER,
   surfaceLockTimeout,
@@ -21,6 +27,7 @@ import {
 import {
   action,
   conflictDefer,
+  deferNow,
   finish,
   handled,
   isConflict,
@@ -29,14 +36,8 @@ import {
   type RoutingResult,
 } from "./types.ts";
 
-const ID_IN_USE = "pass a fresh --run-id (or --run-id auto); this ID already exists in the ledger";
 const CHANGED = "select inputs changed while waiting for the reviews lock; rerun select";
 const ATTEMPTS = 3;
-
-type Written = { refused?: string; notes: string[] };
-
-export const idInUse = (lines: readonly string[]): never =>
-  finish(handled(1, [...lines, action(ID_IN_USE)]));
 
 const inHand = (error: unknown): boolean => mustSurface(error) && !isConflict(error);
 
@@ -58,39 +59,22 @@ export function lockedInputs(select: (locked: LockedInputs) => RoutingResult): L
   return { held: false, again };
 }
 
-/** Runs `work` under the reviews lock while `verify` holds, else `again`. */
-export function underLockedInputs<T>(
-  real: string,
-  locks: ReviewsLock,
-  verify: () => boolean,
-  { held, again }: LockedInputs,
-  work: (seen: string | undefined) => T,
-): T {
-  if (held) return work(undefined);
-  return underReviewsLock(real, locks, () => {
-    const seen = stampOf(real);
-    if (!verify()) return again();
-    try {
-      return work(seen);
-    } catch (error) {
-      if (inHand(error) || ledgerAccessFailed(error)) throw error;
-      return finish(handled(1, [action(CHANGED)]));
-    }
-  });
-}
-
 function stampOf(real: string): string {
   const info = lstatSync(real, { throwIfNoEntry: false });
   return info === undefined ? "" : `${info.dev}:${info.ino}:${info.size}`;
 }
 
+/** `failed`: the ledger write broke off; the action is all Python prints, with exit 1. */
+export type Recorded = { action: string; failed?: true; gateNotes?: readonly string[] };
+
 type Receipt = {
   locked: LockedInputs;
   row: Row;
   run: string;
-  gate: Pick<Gate, "label" | "repo" | "now">;
-  /** The digest of the gate inputs; only a gate left pending needs it. */
-  digest: () => string;
+  action: string;
+  gate: Pick<Gate, "label" | "repo"> & { stamp: string };
+  /** The digest of the gate inputs; a gate left pending warns without it. */
+  digest: string | undefined;
   marks: PyJson[];
   cwd: string;
 };
@@ -98,7 +82,8 @@ type Receipt = {
 /** `gate.passed()`: a gate another call left pending meanwhile resolves, in any ledger layout. */
 function passGate(real: string, target: Target, receipt: Receipt, writer: ReviewWrite): string[] {
   const notes: string[] = [];
-  const { gate, digest, marks, cwd } = receipt;
+  const { digest, marks, cwd } = receipt;
+  const { stamp, ...gate } = receipt.gate;
   const append = (event: Record<string, string>) => {
     const marked = new Map<string, PyJson>(Object.entries(event));
     if (marks.length > 0) marked.set("ref_shadow", marks);
@@ -108,8 +93,9 @@ function passGate(real: string, target: Target, receipt: Receipt, writer: Review
     const ports = gatePorts(real, { map: target.assets, text: "" }, cwd, target.env, notes);
     const passed: Gate = {
       ...gate,
+      now: () => parseGateStamp(stamp),
       gate: "select",
-      inputs: () => null,
+      inputs: () => deferNow("the gate inputs need Python"),
       inputDigest: digest,
       retryAfter: null,
       grants: new Map(),
@@ -122,20 +108,8 @@ function passGate(real: string, target: Target, receipt: Receipt, writer: Review
   return notes;
 }
 
-/** `digest`, computed now: the journal that vouches for its inputs closes under the lock. */
-function readNow(digest: () => string): () => string {
-  try {
-    const value = digest();
-    return () => value;
-  } catch (error) {
-    return () => {
-      throw error;
-    };
-  }
-}
-
 /** `receipts.record`, then `gate.passed()`, in Python's lock order. */
-export function recordLocked(target: Target, given: Receipt): Written {
+export function recordLocked(target: Target, given: Receipt): Recorded {
   const { ledger, env, journal, locks } = target;
   const { locked, row, run } = given;
   const file = journal.readFile(target.assetsPath);
@@ -147,7 +121,6 @@ export function recordLocked(target: Target, given: Receipt): Written {
     locks,
     ordered: true,
   });
-  const receipt = { ...given, digest: readNow(given.digest) };
   const verify = () =>
     journal.verify(target.invalidates === undefined ? {} : { invalidates: target.invalidates });
   try {
@@ -157,18 +130,26 @@ export function recordLocked(target: Target, given: Receipt): Written {
       writer.check();
       target.hooks?.beforeLock?.(target.attempt ?? 0);
     }
-    return underLockedInputs(real, locks, verify, locked, (seen) => {
-      const refused = writer(row, () =>
-        (seen === undefined || seen !== stampOf(real)) && selectionRecorded(real, run)
-          ? ID_IN_USE
-          : undefined,
-      );
-      if (refused !== undefined) return { refused, notes: [] };
-      return { notes: passGate(real, target, receipt, writer) };
+    const record = (seen?: string): Recorded => {
+      const used = () => seen !== stampOf(real) && selectionRecorded(real, run);
+      const refused = writer(row, () => (used() ? ID_IN_USE : undefined));
+      if (refused !== undefined) return { action: refused, failed: true };
+      return { action: given.action, gateNotes: passGate(real, target, given, writer) };
+    };
+    if (locked.held) return record();
+    return underReviewsLock(real, locks, () => {
+      const seen = stampOf(real);
+      if (!verify()) return locked.again();
+      try {
+        return record(seen);
+      } catch (error) {
+        if (inHand(error) || ledgerAccessFailed(error)) throw error;
+        return finish(handled(1, [action(CHANGED)]));
+      }
     });
   } catch (error) {
     surfaceLockTimeout(error);
     if (!ledgerAccessFailed(error)) throw error;
-    return { refused: RESTORE_LEDGER, notes: [] };
+    return { action: RESTORE_LEDGER, failed: true };
   }
 }

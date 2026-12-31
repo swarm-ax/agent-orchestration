@@ -3,19 +3,17 @@
 import { resolve } from "node:path";
 import process from "node:process";
 
-import { localStamp } from "../commands/ledger/clock.ts";
-import { parseGateStamp } from "./defer-gate-ports.ts";
 import { GATE_RECORD_WARNING, planGate } from "./plan-gate.ts";
-export { GATE_RECORD_WARNING, runInputs, runUsed };
-import { identityOf, repoNamer, requireRoot } from "./record-identity.ts";
-import { recordLocked } from "./record-locked.ts";
+export { lockedInputs, requireLockedInputs, runInputs, type Recorded };
+import { identityOf, repoNamer, requireRoot, stampText } from "./record-identity.ts";
+import { lockedInputs, recordLocked, type Recorded } from "./record-locked.ts";
 import { boundAction, floorRow, receiptRow, reservationRow, shadowMarks } from "./record-rows.ts";
 import type { RecordedCall, RecordedPick } from "./record-rows.ts";
 import {
   ledgerOf,
   requireNoPendingGate,
+  requireLockedInputs,
   runInputs,
-  runUsed,
   type SelectHost,
 } from "./record-state.ts";
 import {
@@ -30,20 +28,10 @@ import {
 import { selectInvalidates, type SelectTailContext } from "./select-tail.ts";
 import { conflictDefer, deferNow, lockBudget, mustSurface, type RoutingEnv } from "./types.ts";
 
-/** `failed`: the ledger write broke off; the action is all Python prints, with exit 1. */
-export type Recorded = {
-  action: string;
-  failed?: true;
-  gateWarning?: true;
-  gateNotes?: readonly string[];
-};
-
-const recordedOutcome = (action: string, gateWarning: boolean): Recorded =>
-  gateWarning ? { action, gateWarning: true } : { action };
-
-/** The `ts` of the rows, in the offset of an explicit `--now`. */
-const stampText = (host: SelectHost, env: RoutingEnv): string =>
-  env.clock?.stamp ?? localStamp(new Date(host.now.ms));
+const recordedOutcome = (action: string, gateWarning: boolean): Recorded => ({
+  action,
+  gateNotes: gateWarning ? [GATE_RECORD_WARNING] : [],
+});
 
 function write(
   call: RecordedCall,
@@ -51,7 +39,6 @@ function write(
   pick: RecordedPick,
   env: RoutingEnv,
   c?: SelectTailContext,
-  digest?: () => string,
 ): Recorded {
   if (host.pendingDefer !== undefined) deferNow(host.pendingDefer);
   if (pick.followup !== undefined) deferNow("a follow-up would be written");
@@ -96,12 +83,15 @@ function write(
     scopeShadowed: call.range?.scopeShadowed === true,
   };
   const real = writableLedger(ledger);
-  const locked = env.lockedInputs;
-  // Under the lock a gate left pending resolves after the receipt instead.
-  const gatesIndex =
-    locked?.held === true
-      ? undefined
-      : requireNoPendingGate(host.journal, ledger, call.ref, () => named(""), real + ".gates.json");
+  const { lockedInputs: locked, cwd } = env;
+  const gatesIndex = requireNoPendingGate(
+    host.journal,
+    ledger,
+    call.ref,
+    () => named(""),
+    real + ".gates.json",
+    locked,
+  );
   const row =
     runId === undefined
       ? floorRow(call, stamp)
@@ -123,18 +113,22 @@ function write(
     attempt: c?.attempt,
   };
   const action = runId === undefined ? pick.action : boundAction(pick.action, runId, call);
-  if (locked !== undefined && runId !== undefined && digest !== undefined) {
-    const now = parseGateStamp(stamp.now);
-    const gate = { label: call.ref, repo: () => named(""), now: () => now };
-    const marks = shadowMarks(stamp);
-    const receipt = { locked, row, run: runId, gate, digest, marks, cwd: env.cwd };
-    const { refused, notes } = recordLocked(target, receipt);
-    if (refused !== undefined) return { action: refused, failed: true };
-    return { action, gateNotes: notes };
-  }
-  const written = append(target, row, runId);
-  if (!written.ok) return { action: RESTORE_LEDGER, failed: true };
-  return recordedOutcome(action, written.gateWarning);
+  const gate = { label: call.ref, repo: () => named(""), stamp: stamp.now };
+  const receipt = { row, action, gate, digest: c?.digest, marks: shadowMarks(stamp), cwd };
+  return writeRow(target, receipt, runId, locked);
+}
+
+function writeRow(
+  target: Parameters<typeof recordLocked>[0],
+  receipt: Omit<Parameters<typeof recordLocked>[1], "run" | "locked">,
+  run: string | undefined,
+  locked: RoutingEnv["lockedInputs"],
+): Recorded {
+  if (locked !== undefined && run !== undefined)
+    return recordLocked(target, { ...receipt, run, locked });
+  const { ok, gateWarning } = append(target, receipt.row, run);
+  if (!ok) return { action: RESTORE_LEDGER, failed: true };
+  return recordedOutcome(receipt.action, gateWarning);
 }
 
 function observed(context: SelectTailContext | undefined, run: string | undefined): string[] {
@@ -148,9 +142,7 @@ export function lockCapHold(host: SelectHost, env: RoutingEnv): void {
   const locked = env.lockedInputs;
   if (locked?.held === true) return;
   try {
-    const { journal } = host;
-    const current = () => journal.verifySnapshot() || locked?.again() !== undefined;
-    verifyUnderReviewsLock(ledgerOf(host), journal, lockBudget(env), current);
+    verifyUnderReviewsLock(ledgerOf(host), host.journal, lockBudget(env), locked?.again);
   } catch (error) {
     if (mustSurface(error)) throw error;
     if (ledgerAccessFailed(error)) finishLedgerFailure();
@@ -165,10 +157,9 @@ export function recordSelection(
   pick: RecordedPick,
   env: RoutingEnv,
   context?: SelectTailContext,
-  digest?: () => string,
 ): Recorded {
   try {
-    return write(call, host, pick, env, context, digest);
+    return write(call, host, pick, env, context);
   } catch (error) {
     if (mustSurface(error)) throw error;
     if (error instanceof SelectLedgerAccessFailure) return { action: RESTORE_LEDGER, failed: true };

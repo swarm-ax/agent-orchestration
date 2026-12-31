@@ -199,7 +199,7 @@ export type Gate = {
   repo: () => string;
   now: () => { stamp: string; micros: number };
   inputs: () => PyJson;
-  inputDigest?: string | (() => string) | undefined;
+  inputDigest?: string | undefined;
   retryAfter: string | null;
   grants: PyObject;
   manual?: string | undefined; // `passed(manual=...)`
@@ -242,9 +242,8 @@ export function recordGate(
     const previous = state.get(key) as PyObject | undefined;
     if (hold === null && previous === undefined) return;
     const now = gate.now();
-    const given = typeof gate.inputDigest === "function" ? gate.inputDigest() : gate.inputDigest;
-    const inputs = given === undefined ? gate.inputs() : null;
-    const digest = given ?? (inputs === null ? null : gateDigest(inputs));
+    const inputs = gate.inputDigest === undefined ? gate.inputs() : null;
+    const digest = gate.inputDigest ?? (inputs === null ? null : gateDigest(inputs));
     if (hold !== null) {
       const followups = sortedText((hold.followups ?? []).map(gateFollowup));
       state.set(
