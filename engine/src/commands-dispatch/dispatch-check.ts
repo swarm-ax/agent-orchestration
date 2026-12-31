@@ -134,10 +134,7 @@ function selectionRefusal(
     }
     // The receipt does not answer an incomplete range: it still needs both ends.
     finalRange(attemptArgs);
-    if (
-      found.row.role === "orchestrator" &&
-      (found.row.exact_shorthand !== true || attemptArgs.flags.has("--final-review"))
-    )
+    if (found.row.role === "orchestrator" && attemptArgs.flags.has("--final-review"))
       deferNow("orchestrator receipt");
     const held = namedRepository(ref, repoName, attemptArgs.flags, found, checkout);
     if (held !== undefined) return held;
@@ -158,13 +155,16 @@ function withDispatchOptions(
   defaultEnv: DispatchEnv,
 ): DispatchEnv {
   const assetsPath = flagValue(args, "--assets");
-  if (assetsPath !== undefined && (assetsPath.startsWith("~") || assetsPath.includes("\0")))
-    deferNow("dispatch assets path form");
-  const catalog = flagValue(args, "--catalog");
-  if (catalog?.startsWith("~") === true || catalog?.includes("\0") === true)
-    deferNow("dispatch catalog path form");
+  if (assetsPath?.includes("\0") === true) deferNow("dispatch assets path form");
+  if (flagValue(args, "--catalog")?.includes("\0") === true) deferNow("dispatch catalog path form");
   if (args.flags.has("--idempotency-key")) deferNow("dispatch idempotency receipt");
-  return assetsPath === undefined ? defaultEnv : { ...defaultEnv, assetsPath };
+  if (assetsPath === undefined) return defaultEnv;
+  // Python opens a `~` that the shell left alone as a directory of that name, and a `..` after a
+  // missing one fails there while a lexical join drops both.
+  if (assetsPath.startsWith("~") && assetsPath.split("/").includes(".."))
+    deferNow("dispatch assets path form");
+  const literal = assetsPath.startsWith("~") ? `${defaultEnv.cwd}/${assetsPath}` : assetsPath;
+  return { ...defaultEnv, assetsPath: literal };
 }
 
 // Python accepts these identity cases on the flag-based `--expected` path (exit 0) and words
@@ -216,7 +216,8 @@ function expectedCheck(
     deferNow("argparse decides");
   if (!pristine(env)) {
     const rung = plainExpected(args, ref, expected);
-    if (rung !== undefined) return expectedObservation(args, ref, rung, env);
+    const recorded = rung === undefined ? undefined : expectedObservation(args, ref, rung, env);
+    if (recorded !== undefined) return recorded;
     // A final review binds the turn of its observation.
     if (
       args.flags.has("--final-review") &&

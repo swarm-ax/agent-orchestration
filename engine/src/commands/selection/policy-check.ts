@@ -13,7 +13,7 @@ import { asMap, commentLine, harnessView, regularFile } from "./severity.ts";
 import { action, deferNow, type SelectionEnv } from "./types.ts";
 
 export { contextPreferences } from "./policy-asset-layout.ts";
-export { kindOf, linkErrors } from "./policy-links.ts";
+export { linkErrors } from "./policy-links.ts";
 
 export const orchCommand = (...words: string[]): string =>
   ["orch.py", ...words].map(shellQuote).join(" ");

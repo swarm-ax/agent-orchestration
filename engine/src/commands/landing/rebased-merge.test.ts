@@ -221,6 +221,8 @@ void test("checkCapRebase derives full_rebase and real selectedReview rejects in
       } as unknown as Parameters<typeof capFlow>[1],
       () => "retry",
       new Set(["example"]),
+      { map: new Map(), text: "" },
+      fx.dir,
     );
     const derived = hooks.checkCapRebase(review, final, [final]);
     assert.equal(typeof derived, "object", JSON.stringify(derived));
@@ -253,11 +255,12 @@ void test("checkCapRebase derives full_rebase and real selectedReview rejects in
     assert.deepEqual(blocked, { full_rebase: true, cap_decision: "close-and-redesign" });
     assert.equal(capRebaseReceipt({ ...review, ...(blocked as Record<string, unknown>) }), false);
     for (const badRange of [{ head: fx.tip }, { head: fx.merge }, { head: fx.head }]) {
-      assert.throws(
-        () => hooks.checkCapRebase({ ...review, ...badRange }, final, [final]),
-        (err: unknown) =>
-          err instanceof Error && err.message.includes("post-cap range unavailable"),
-        JSON.stringify(badRange),
+      const held = hooks.checkCapRebase({ ...review, ...badRange }, final, [final]);
+      assert.equal(typeof held, "string", JSON.stringify(badRange));
+      assert.ok(
+        typeof held === "string" &&
+          ["--close-and-redesign", "retry ", "--final-review"].some((flag) => held.includes(flag)),
+        JSON.stringify(held),
       );
     }
 
@@ -476,11 +479,13 @@ void test("R3-F1: patchHold defers on moved-base hunk-context edit + extra file 
       } as unknown as Parameters<typeof capFlow>[1],
       () => "retry",
       new Set(["example"]),
+      { map: new Map(), text: "" },
+      fx.dir,
     );
     const bigRebaseHold = hooks.checkCapRebase(bigReview, bigFinal, [bigFinal]);
     assert.equal(typeof bigRebaseHold, "string");
     assert.ok(
-      (bigRebaseHold as string).includes("the PR patch changed after the cap (g)"),
+      (bigRebaseHold as string).includes("the PR patch changed after the cap (big.txt, g)"),
       JSON.stringify(bigRebaseHold),
     );
   } finally {

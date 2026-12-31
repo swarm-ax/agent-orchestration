@@ -1,7 +1,13 @@
-import { flagText, parseFlags, type Flags, type Spec } from "../../commands-retro/argv.ts";
-import { PLAIN_REPO } from "../../commands-retro/retro-check.ts";
+import {
+  flagText,
+  literalRepo,
+  parseFlags,
+  type Flags,
+  type Spec,
+} from "../../commands-retro/argv.ts";
 import { deferNow, refuse, type RetroEnv } from "../../commands-retro/types.ts";
 import { blankPathOption, resolveRewrites } from "../shared/blank-path.ts";
+import { retroRepo } from "./deferred.ts";
 import type { Request } from "./route.ts";
 
 const RETRO_UPSTREAM: Spec = {
@@ -38,7 +44,7 @@ const UNPORTED = ["--ledger", "--repo-dir", "--plans-dir", "--full"];
 
 /** The flags of a retro-check that routes upstream, or defer when it does not. */
 export function parseUpstream(argv: readonly string[]): Flags {
-  const flags = parseFlags(RETRO_UPSTREAM, argv);
+  const flags = parseFlags(RETRO_UPSTREAM, argv, literalRepo);
   if (!flags.has("--upstream")) deferNow("not an upstream route");
   if (blankPathOption(argv, ["--assets", "--ledger"])) deferNow("blank path needs Python");
   const unported = UNPORTED.find((name) => flags.has(name));
@@ -75,8 +81,7 @@ function refusalOf(
 /** The routing request, or the refusal the oracle prints before it touches any state. */
 export function requestOf(flags: Flags): Request {
   const get = (name: string): string | undefined => flagText(flags, name);
-  const repo = get("--repo") ?? "";
-  if (!PLAIN_REPO.test(repo)) deferNow("repository name needs normalising");
+  const repo = retroRepo(get("--repo") ?? "");
   const problem = refusalOf(get, flags.has("--release"));
   if (problem !== undefined) refuse(problem);
   return {

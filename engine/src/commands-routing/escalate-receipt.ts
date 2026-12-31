@@ -1,14 +1,20 @@
 import { rowToPyObject } from "../commands-dispatch/dispatch-ledger.ts";
 import { orchCommand } from "../commands/landing/command.ts";
 import { PyFloat, type PyJson } from "../commands/landing/forge/py-json.ts";
+import { localStamp } from "../commands/ledger/clock.ts";
 import type { ReviewWrite } from "../commands/review/review-append.ts";
 import { text, type Flags } from "./argv.ts";
-import { deferNow } from "./types.ts";
+import type { SelectHost } from "./select-host.ts";
+import { deferNow, type RoutingEnv } from "./types.ts";
+
+export const escalationStamp = ({ now }: SelectHost, env: RoutingEnv): string =>
+  env.clock?.stamp ?? localStamp(new Date(now.ms));
 
 export type RecordCall = {
   call: {
     role: string;
     ref: string;
+    printed: string;
     complexity: string;
     risk: string;
     cause: string;
@@ -94,7 +100,7 @@ export function escalationFollow(given: RecordCall, run: string): string {
   const command = orchCommand(
     givenPaths,
     "dispatch-check",
-    [...selection, "--ref", given.call.ref, "--resumed"],
+    [...selection, "--ref", given.call.printed, "--resumed"],
     preserve,
   );
   return `; verify with ${command} --observed "$DISPATCH_OBSERVATION"; continue and re-review after the change`;

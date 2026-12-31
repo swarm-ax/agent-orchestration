@@ -1,25 +1,19 @@
 // The exact-range plan transfer. Unported identity and history shapes stay with the Python router.
-import { isAscii, isPrintable, shellQuote } from "../../commands-dispatch/pycompat.ts";
+import { isAscii, shellQuote } from "../../commands-dispatch/pycompat.ts";
 import { pythonRegex as rx } from "../../parity/regex.ts";
 import type { Entry } from "../review/ledger-read.ts";
-import { isCommitSha, isTelemetry, reviewCommit, type Git } from "../review/refs.ts";
+import { isCommitSha, reviewCommit, type Git } from "../review/refs.ts";
 import { Defer } from "../review/report-text.ts";
-import { given, landCheckCommand, optStr, type LandArgs } from "./command.ts";
+import { given, landCheckCommand, optStr, withoutPython, type LandArgs } from "./command.ts";
 import { parseForgeItem } from "./forge-item.ts";
 import { aliasRepo } from "./identity.ts";
-import { isPlainRef } from "./plain-ref.ts";
+import { claim, safe, local, outsidePlan, unboundCap } from "./plan-identity.ts";
 import type { LandingPolicy } from "./policy.ts";
 
 const INVALID =
   "hold landing; pass a local plan label with --plan-ref, --adapter and --target HOST/REPO#NUMBER";
 const DISCOVERY_OMIT =
   "operation receipt write_receipt adapter forge_state target merge_method".split(" ");
-const short = rx(String.raw`^(?:pr[-_ #]+|#)?[0-9]+\Z`, "i");
-const flat = rx("^https?:-", "i");
-const claim = (ref: string) =>
-  ref.includes("#") || ref.includes("://") || flat.test(ref) || short.test(ref);
-const safe = (ref: string) => ref.length > 0 && ref.trim() === ref && isPrintable(ref);
-const local = (ref: string) => isAscii(ref) && isPlainRef(ref) && !claim(ref);
 const targetShape = rx(
   String.raw`^(?:[a-z0-9]+(?:-[a-z0-9]+)*\.)+[a-z0-9]+/(?:[A-Za-z0-9_~-]+/)+[A-Za-z0-9_~-]+#[1-9][0-9]*\Z`,
 );
@@ -33,8 +27,11 @@ export function planRefArgumentHold(a: LandArgs): string | undefined {
     !given(a, "target")
   )
     return INVALID;
+  const github = a["adapter"] === "github";
+  // An arbitrary executable can write even on read. Standalone retains its existing exact-only path.
+  if (!github && !withoutPython()) throw new Defer("plan transfer executable adapter");
   if (
-    !local(label) ||
+    (github ? !safe(label) || claim(label) || a["plan"] === true : !local(label)) ||
     !targetShape.test(optStr(a, "target") ?? "") ||
     ["operation", "receipt", "clear_followup"].some((key) => optStr(a, key) !== undefined)
   )
@@ -60,16 +57,22 @@ function validatePlanPayload(raw: Entry[1]): void {
 }
 
 // Check the original response before prepareRange can fetch objects or report forge CI.
-export function requirePlanProof(a: LandArgs, raw: Entry[1], git: Git): void {
+export function requirePlanProof(
+  a: LandArgs,
+  raw: Entry[1],
+  git: Git,
+  remoteRepo: (url: string) => string | null,
+): void {
   const target = optStr(a, "target") ?? "";
   const item = parseForgeItem(target);
+  const url = git(["remote", "get-url", "--", "origin"]).text.trim();
   if (
     !item ||
     target !== raw.get("target") ||
     item.repo !== raw.get("repo") ||
     a["ref"] !== target ||
     git(["remote"]).text.trim() !== "origin" ||
-    git(["remote", "get-url", "--", "origin"]).text.trim() !== `https://${item.repo}.git`
+    (a["adapter"] === "github" ? remoteRepo(url) !== item.repo : url !== `https://${item.repo}.git`)
   )
     throw new Defer("plan transfer live identity");
   validatePlanPayload(raw);
@@ -80,7 +83,8 @@ export function requirePlanProof(a: LandArgs, raw: Entry[1], git: Git): void {
   }
 }
 
-function planLedgerName(row: Entry[1], p: LandingPolicy): string {
+type PlanProject = Pick<LandingPolicy, "aliases" | "repo" | "ref">;
+function planLedgerName(row: Entry[1], p: PlanProject): string {
   const name = row.get("ref");
   if (typeof name !== "string" || !local(name) || aliasRepo(row.get("repo"), p.aliases) !== p.repo)
     throw new Defer("plan transfer ledger identity");
@@ -98,19 +102,21 @@ function planLedgerName(row: Entry[1], p: LandingPolicy): string {
   return name;
 }
 
-function reviewedPlans(entries: readonly Entry[], p: LandingPolicy, base: string, head: string) {
+function reviewedPlans(entries: readonly Entry[], p: PlanProject, base: string, head: string) {
   const implementations = new Set<string>();
   const reviewed = new Set<string>();
   for (const [, row] of entries) {
     const event = row.get("event");
-    if (isTelemetry(event) || event === "friction") continue;
-    const name = planLedgerName(row, p);
-    if (
-      event === "review-cap" &&
-      !row.has("base") &&
-      ["ask", "close-and-redesign"].some((decision) => decision === row.get("decision"))
-    )
+    if (outsidePlan(row, p.ref)) {
+      if (
+        row.get("component") === "skill:agent-orchestration" &&
+        (event === "implementation" || event === "review-round")
+      )
+        throw new Defer("plan transfer skill history");
       continue;
+    }
+    const name = planLedgerName(row, p);
+    if (unboundCap(row)) continue;
     if (
       row.get("base") !== base ||
       row.get("head") !== head ||
@@ -129,6 +135,19 @@ function reviewedPlans(entries: readonly Entry[], p: LandingPolicy, base: string
   return reviewed;
 }
 
+// A verified overlap alone cannot widen the pre-existing approval path.
+export function requireExactPlan(
+  entries: readonly Entry[],
+  project: PlanProject,
+  base: string,
+  head: string,
+  label: string,
+): void {
+  const reviewed = reviewedPlans(entries, project, base, head);
+  if (reviewed.size !== 1 || !reviewed.has(label))
+    throw new Defer("plan transfer requires bound reviews");
+}
+
 type Binding = { readonly label: string };
 export function planBinding(
   a: LandArgs,
@@ -144,7 +163,7 @@ export function planBinding(
   const [base, head] = [optStr(a, "base") ?? "", optStr(a, "head") ?? ""];
   if (base === head || !isCommitSha(base) || !isCommitSha(head))
     throw new Defer("plan transfer range");
-  const reviewed = reviewedPlans(entries, p, base, head);
+  const reviewed = reviewedPlans(entries, { aliases: p.aliases, repo, ref }, base, head);
   if (reviewed.size === 1) {
     const match = [...reviewed][0] ?? label;
     if (match === label) return { label };

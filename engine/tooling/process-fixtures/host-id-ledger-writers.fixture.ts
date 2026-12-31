@@ -62,6 +62,7 @@ export const ledgerWriters = {
       silent: false,
       host,
       skillVersion: version,
+      ts: now,
     }),
   launch: (_box: Box, host: string): string =>
     renderSelectLedgerLine({ event: "select", host_id: host }),

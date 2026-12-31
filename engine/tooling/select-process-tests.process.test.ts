@@ -365,7 +365,7 @@ void test("queue CLI warns at eight shards and when the pool budget is below the
   const files = Array.from({ length: 20 }, (_, i) => `src/area/queue-${i}.process.test.ts`);
   for (const rel of files) writeRepoFile(root, `engine/${rel}`, "export {};\n");
   for (const [weight, cap, expected] of [
-    [575, 2, 2],
+    [575, 2, 4],
     [575, 7, 7],
     [575, 8, 8],
     [575, 9, 9],
@@ -436,6 +436,6 @@ void test("queue events read the runner pool only when the workflow configures i
   };
   const queue = run("merge_group");
   assert.match(queue.stderr, /::notice::Runner pool unavailable/u);
-  assert.equal(queue.output, 'shards=["1/2","2/2"]\nshard_count=2\nfull=true\n');
+  assert.equal(queue.output, 'shards=["1/4","2/4","3/4","4/4"]\nshard_count=4\nfull=true\n');
   assert.doesNotMatch(run("pull_request").stderr, /Runner pool/u);
 });
