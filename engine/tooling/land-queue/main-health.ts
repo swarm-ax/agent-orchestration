@@ -8,8 +8,10 @@ const BUILD_JOB = /^build \/ /u;
 const ASSEMBLY_JOB = "build / engine-assemble";
 // Shared by every read below, so a slow forge cannot use up the plan job's own time limit.
 const READ_BUDGET_MS = 120_000;
+// How a job ends when it did not build; cancelled and skipped say nothing.
+const FAILED = new Set<string | null>(["failure", "timed_out"]);
 export type MainHealth = { red?: string; note?: string };
-type Reads = Pick<GitHub, "latestPushRunsRest" | "runJobsRest">;
+type Reads = Pick<GitHub, "within">;
 
 /**
  * The build result of one run over all its attempts. The assembly needs every build leg, so its
@@ -20,10 +22,10 @@ function buildResult(jobs: WorkflowJobSnapshot[]): "success" | "failure" | undef
   const build = jobs.filter((job) => BUILD_JOB.test(job.name)).toSorted((a, b) => a.id - b.id);
   const assembly = build.findLast(
     (job) =>
-      job.name === ASSEMBLY_JOB && (job.conclusion === "success" || job.conclusion === "failure"),
+      job.name === ASSEMBLY_JOB && (job.conclusion === "success" || FAILED.has(job.conclusion)),
   );
   if (assembly?.conclusion === "success") return "success";
-  return build.some((job) => job.conclusion === "failure") ? "failure" : undefined;
+  return build.some((job) => FAILED.has(job.conclusion)) ? "failure" : undefined;
 }
 
 /**
@@ -36,18 +38,18 @@ export async function mainHealth(
   runUrl: string,
   now: () => number = Date.now,
 ): Promise<MainHealth> {
-  const deadline = now() + READ_BUDGET_MS;
+  const window = { deadline: now() + READ_BUDGET_MS, signal: AbortSignal.timeout(READ_BUDGET_MS) };
+  const reads = github.within(window);
   const link = (id: number) => runUrl.replace(/\/runs\/.*$/u, `/runs/${id}`);
   try {
     // No page or run limit: any limit either forgets a broken build or holds on an unbroken one.
     // A success ends the read, so the history read is only the pushes since the last one.
     for (let page = 1; ; page++) {
-      const runs = await github.latestPushRunsRest(PUBLISH_WORKFLOW, page);
+      const runs = await reads.latestPushRunsRest(PUBLISH_WORKFLOW, page);
       if (runs.length === 0) return {};
       for (const run of runs) {
         if (run.conclusion === "success") return {};
-        if (now() > deadline) throw new Error(`no answer within ${READ_BUDGET_MS / 1000} s`);
-        const result = buildResult(await github.runJobsRest(run.id, true));
+        const result = buildResult(await reads.runJobsRest(run.id, true));
         if (result === "success") return {};
         if (result === "failure") return { red: link(run.id) };
       }

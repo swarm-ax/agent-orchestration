@@ -35,7 +35,7 @@ type LiveFixture = Record<"repo" | "bare", string> & {
   pulls: PullSnapshot[];
   comments: { pr: number; key: string; body: string }[];
   /** Push publications of main, newest first; a failed one failed in its build. */
-  publications: Awaited<ReturnType<LiveDeps["github"]["latestPushRunsRest"]>>;
+  publications: Awaited<ReturnType<ReturnType<LiveDeps["github"]["within"]>["latestPushRunsRest"]>>;
   dispatches: Dispatch[];
   runs: Map<number, { status: string; run_attempt: number }>;
   failures: Map<string, Error>;
@@ -171,18 +171,20 @@ export function liveFixture(t: TestContext): LiveFixture {
     actionsStatus: { postStatus: statusBy("actions") },
     github: {
       statusesRest: () => Promise.resolve([]),
-      latestPushRunsRest: (_file, page) => Promise.resolve(page === 1 ? publications : []),
-      runJobsRest: () =>
-        Promise.resolve([
-          {
-            id: 1,
-            name: "build / build (linux-x64)",
-            status: "completed",
-            conclusion: "failure",
-            startedAt: null,
-            completedAt: null,
-          },
-        ]),
+      within: () => ({
+        latestPushRunsRest: (_file, page) => Promise.resolve(page === 1 ? publications : []),
+        runJobsRest: () =>
+          Promise.resolve([
+            {
+              id: 1,
+              name: "build / build (linux-x64)",
+              status: "completed",
+              conclusion: "failure",
+              startedAt: null,
+              completedAt: null,
+            },
+          ]),
+      }),
       checkRunsRest: () =>
         Promise.resolve(
           ["validate", "typescript", "Native engine (ubuntu-22.04)"].map((name, index) => ({

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { createGitHub } from "./github.ts";
 import { mainHealth } from "./main-health.ts";
 import type { WorkflowJobSnapshot, WorkflowRunSnapshot } from "./rest-reads.ts";
 
@@ -22,11 +23,14 @@ const job = (name: string, conclusion: string | null, id = 1): WorkflowJobSnapsh
   startedAt: null,
   completedAt: null,
 });
-const forge = (runs: WorkflowRunSnapshot[], jobs: Record<number, WorkflowJobSnapshot[]> = {}) => ({
-  latestPushRunsRest: (_file: string, page = 1) =>
-    Promise.resolve(runs.slice(30 * (page - 1), 30 * page)),
-  runJobsRest: (id: number) => Promise.resolve(jobs[id] ?? []),
-});
+const forge = (runs: WorkflowRunSnapshot[], jobs: Record<number, WorkflowJobSnapshot[]> = {}) => {
+  const reads = {
+    latestPushRunsRest: (_file: string, page = 1) =>
+      Promise.resolve(runs.slice(30 * (page - 1), 30 * page)),
+    runJobsRest: (id: number) => Promise.resolve(jobs[id] ?? []),
+  };
+  return { within: () => reads };
+};
 const BUILD = [job("verify", "success"), job("build / build (linux-x64)", "failure")];
 const ASSEMBLY = "build / engine-assemble";
 const VERIFY = [job("verify", "failure")];
@@ -49,7 +53,11 @@ void test("cancelled runs and failures outside the build do not release or hold"
 });
 
 void test("a failed read does not hold the queue", async () => {
-  const github = { ...forge([]), latestPushRunsRest: () => Promise.reject(new Error("502")) };
+  const failing = {
+    ...forge([]).within(),
+    latestPushRunsRest: () => Promise.reject(new Error("502")),
+  };
+  const github = { within: () => failing };
   const health = await mainHealth(github, HERE);
   assert.equal(health.red, undefined);
   assert.match(health.note ?? "", /could not read.*502/u);
@@ -116,12 +124,25 @@ void test("legs that pass before the assembly exists decide nothing", async () =
   assert.deepEqual(await mainHealth(forge([running, run(2, "failure")], jobs), HERE), RED);
 });
 
-void test("reads that outlast their budget do not hold the queue", async () => {
-  let clock = 0;
-  const slow = () => (clock += 50_000);
-  const runs = [5, 4, 3, 2].map((id) => run(id, "failure"));
-  const jobs = Object.fromEntries(runs.map(({ id }) => [id, id === 2 ? BUILD : VERIFY]));
-  const health = await mainHealth(forge(runs, jobs), HERE, slow);
+void test("an assembly that timed out holds the queue", async () => {
+  const jobs = [job("build / engine-assemble", "timed_out")];
+  const github = forge([run(2, "failure"), run(1, "success")], { 2: jobs });
+  assert.deepEqual(await mainHealth(github, HERE), RED);
+});
+
+void test("retries that outlast the read budget do not hold the queue", async () => {
+  let clock = Date.now();
+  const github = createGitHub({
+    repo: "o/r",
+    token: "t",
+    now: () => clock,
+    sleep: (ms) => Promise.resolve(void (clock += ms)),
+    transport: () => {
+      clock += 1000;
+      return Promise.resolve(new Response("{}", { status: 503, headers: { "retry-after": "70" } }));
+    },
+  });
+  const health = await mainHealth(github, HERE, () => clock);
   assert.equal(health.red, undefined);
-  assert.match(health.note ?? "", /no answer within 120 s/u);
+  assert.match(health.note ?? "", /could not read the publication of main/u);
 });
