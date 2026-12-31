@@ -1,5 +1,6 @@
 import {
   admit,
+  holdOnRedMain,
   cascadeDescendants,
   rejectionReasons,
   reviewDecisions,
@@ -172,7 +173,9 @@ export async function planLiveCycle(deps: LiveDeps, input: Input): Promise<Plan>
   if (waits.length > 0 && !attaching) return none(waits.join("; "));
   const open = await github.openPulls();
   const selected = steps.selectPulls(open, turn.wal, []);
-  const candidates = probing ? probes.labelOnly(selected, prNumbers) : selected;
+  const wanted = probing ? probes.labelOnly(selected, prNumbers) : selected;
+  const { candidates, lines } = await holdOnRedMain(wanted, github, runUrl);
+  log.push(...lines);
   const queued = new Set(candidates.filter((p) => queueLabels(p).length > 0).map((p) => p.number));
   if (queued.size === 0) return none("no queued pull requests");
   const { admitted } = admit(candidates);
@@ -196,7 +199,9 @@ export async function planLiveCycle(deps: LiveDeps, input: Input): Promise<Plan>
   const same = entries.length === prNumbers.length;
   if (expectedProbeTree !== "" && !(same && steps.treeOf(repo, mergeTipSha) === expectedProbeTree))
     return none(`bisect probe invalidated: [${list(entries)}] is not the probed tree`);
-  if (!probing) await eject(cycle, open, rejectionReasons(open, batch, blocked), runUrl);
+  // Held pulls carry no labels in `candidates`, so ejection skips them.
+  if (!probing)
+    await eject(cycle, candidates, rejectionReasons(candidates, batch, blocked), runUrl);
   if (entries.length === 0) return none("nothing to batch");
   const own = probing ? probes.attachedTo(turn.wal, lane) : cycle.own;
   const write = state.batchWriter(repo, REMOTE, own);
