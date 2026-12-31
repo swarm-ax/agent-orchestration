@@ -122,6 +122,13 @@ void test("blank probe paths keep the Python error on stdin RPC and the daemon",
       );
     });
   }
+  const query = JSON.stringify({ ...rpc(["--ledger="], "codex"), method: "query" });
+  const refusal = node(["--rpc"], ts, { ...env(ts), PATH: ts }, query);
+  assert.equal(refusal.status, 0, refusal.stderr);
+  assert.deepEqual(json(refusal.stdout).error, {
+    code: -32602,
+    message: "Use mutate for commands that can write state",
+  });
   assert.deepEqual(snapshot(ts), before);
   assert.deepEqual(snapshot(py), before);
 });

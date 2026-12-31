@@ -90,6 +90,7 @@ export function parserReply<T>(
   argv: string[],
   id: unknown,
   caller: BasicCaller,
+  method: string,
   deferToken: T,
 ): RpcReply | T | undefined {
   if (argv.includes("--help") || argv.includes("-h")) {
@@ -100,6 +101,12 @@ export function parserReply<T>(
   }
   const flags: readonly string[] = cli.orch[command as keyof typeof cli.orch];
   if (argv.some((arg) => arg.startsWith("--") && !flags.includes(arg.split("=")[0] ?? "")))
+    return deferToken;
+  if (
+    command === "probe" &&
+    method === "mutate" &&
+    blankPathOption(argv, ["--assets", "--catalog", "--ledger"])
+  )
     return deferToken;
   if (argv.length === 0 && (command === "item" || command === "plan-check")) {
     const usage =

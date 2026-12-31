@@ -1,5 +1,4 @@
 import cli from "../contracts/cli-v1.json" with { type: "json" };
-import { blankPathOption } from "./commands/shared/blank-path.ts";
 import { helpText } from "./commands/shared/help.ts";
 import { decode } from "./commands/shared/rpc-decode.ts";
 import { record } from "./contracts.ts";
@@ -231,7 +230,7 @@ function commandAction(
   id: unknown,
   caller: Caller,
 ): Action {
-  const answer = parserReply(command, argv, id, caller, defer);
+  const answer = parserReply(command, argv, id, caller, method, defer);
   if (answer !== undefined) return answer;
   const index = argv.findIndex(
     (arg) => arg === "--idempotency-key" || arg.startsWith("--idempotency-key="),
@@ -270,8 +269,6 @@ function commandAction(
     () => invoke(command, argv, id, caller, method === "query"),
   );
   if (board !== undefined) return board;
-  if (command === "probe" && blankPathOption(argv, ["--assets", "--catalog", "--ledger"]))
-    return defer;
   // Even a surface query can record a gate when an index exists.
   if (command === "surface" || (!supported.has(command) && caller.probeBridge === undefined))
     return defer;
