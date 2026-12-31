@@ -176,6 +176,8 @@ type SelectRequest = {
   argv: readonly string[];
   excluded: readonly string[];
   paths: string[];
+  globalHarness: string | undefined;
+  harnessArgv: readonly string[];
 };
 
 type Offers = {
@@ -255,7 +257,7 @@ function resolveSelectOffers(
     range,
     discovery,
     inputs,
-    context: selectContext(admitted, source.capabilities, env.env, env.globalHarness),
+    context: selectContext(admitted, source.capabilities, env.env, request.globalHarness),
     c6,
   };
 }
@@ -269,7 +271,7 @@ function selectWithOffers(
 ): RoutingResult {
   const res = guarded(
     () => evaluateSelection(flags, request, resolved, env),
-    [...(env.harnessArgv ?? []), "select", ...request.argv],
+    [...request.harnessArgv, "select", ...request.argv],
     onInputRefusal,
   );
   // A retry may have replaced the context. Never print a note on defer.
@@ -324,7 +326,15 @@ function routeSelect(argv: readonly string[], host: RoutingEnv): RoutingResult {
       const refused = selectOverrideRefusal(flags, env);
       if (refused !== undefined) return refused;
     }
-    const request = { argv, excluded, paths, available: selectAvailable(flags) };
+    // The original invocation belongs to the request, independent of resolved paths and options.
+    const request: SelectRequest = {
+      available: selectAvailable(flags),
+      argv,
+      excluded,
+      paths,
+      globalHarness: host.globalHarness,
+      harnessArgv: host.harnessArgv ?? [],
+    };
     const resolved = resolveSelectOffers(flags, request, env);
     if (!("held" in resolved)) return selectWithOffers(flags, request, resolved, env);
     if (!resolved.missingCache || flags.has("--available") || env.env.AO_OFFLINE === "1")
