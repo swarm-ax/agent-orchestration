@@ -2,12 +2,13 @@ import {
   gatePorts,
   GATE_RECORD_WARNING,
   parseGateStamp,
+  precheckStrictGateIndex,
   recordGate,
 } from "../commands-routing/defer-gate-io.ts";
 import { checkGateWrite } from "../commands-routing/defer-write-checks.ts";
 import type { PyJson, PyObject } from "../commands/landing/forge/py-json.ts";
 import { gateLabel, gateRepoLabel } from "../commands/ledger/gate-rows.ts";
-import { precheckStrictGateIndex, type Gate } from "../commands/ledger/gate-state.ts";
+import type { Gate } from "../commands/ledger/gate-state.ts";
 import type { ReviewsLockBudget } from "../commands/review/reviews-lock.ts";
 import { readRegularFile } from "../regular-file.ts";
 import { deferNow, type DispatchEnv } from "./result.ts";
