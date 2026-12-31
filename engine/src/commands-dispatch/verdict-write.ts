@@ -114,7 +114,7 @@ function bind(
     env,
     () => {
       beforeVerify?.();
-      return appendBound(write, cur);
+      return cur.plan.settings.hold === undefined ? appendBound(write, cur) : verifyJournal(cur);
     },
     hooks?.beforeGateLock,
   );
@@ -134,7 +134,7 @@ function serialized(
   const next = rebuild();
   if ("status" in next) return next;
   if (!sameTarget(initial, next)) tailChanged();
-  if (next.plan.run === "") return missingTurn(next.plan);
+  if (next.plan.run === "" && next.plan.settings.hold === undefined) return missingTurn(next.plan);
   const write = makeWriter(next.accepted, real, env);
   const box: { out?: LoopOutcome | undefined } = {};
   withDispatchLocks(real, next.plan.role === "implementer", env.lockBudget, () => {
@@ -156,7 +156,8 @@ function directCheck(
 ): Committed | undefined {
   let checkFailed = false;
   const append = () => {
-    if (cur.plan.settings.off === true) return verifyJournal(cur);
+    if (cur.plan.settings.off === true || cur.plan.settings.hold !== undefined)
+      return verifyJournal(cur);
     try {
       return (
         write(checkRow(cur.plan), () => (verifyJournal(cur) ? undefined : RETRY_HOLD)) !==
@@ -186,7 +187,8 @@ function commitLocked(
     if (attempt > 0) hooks?.onReload?.(attempt, false);
     const cur = attempt === 0 ? initial : rebuild();
     if ("status" in cur) return cur;
-    if (cur.plan.run === "" && cur.plan.receipt !== null) return missingTurn(cur.plan);
+    if (cur.plan.run === "" && cur.plan.receipt !== null && cur.plan.settings.hold === undefined)
+      return missingTurn(cur.plan);
     const real = cur.accepted.view.real;
     // An `off` check without a receipt writes no ledger row, so an unwritable ledger passes.
     const writes = cur.plan.settings.off !== true || cur.plan.receipt !== null;
@@ -208,6 +210,23 @@ function commitLocked(
   }
   if (conflicts !== MAX_ATTEMPTS) tailChanged();
   return serialized(initial, rebuild, env, hooks);
+}
+
+function finishHold(
+  { current, write, notes }: Committed,
+  hold: NonNullable<Plan["settings"]["hold"]>,
+): DispatchResult {
+  let decision = hold.decision;
+  try {
+    write(checkRow(current.plan), () => undefined);
+  } catch {
+    decision += "; restore ledger access and rerun the same check";
+  }
+  return handled(3, [
+    `dispatch-check: mismatch (${hold.mismatches.join(", ")})`,
+    ...notes,
+    action(decision),
+  ]);
 }
 
 export function record(
@@ -233,7 +252,8 @@ export function record(
   if (outcome.status !== "done") return outcome;
   const { plan, accepted } = outcome.current;
   const advice = adviceOf(plan);
-  const { missing } = plan.settings;
+  const { missing, hold } = plan.settings;
+  if (hold !== undefined) return finishHold(outcome, hold);
   const off = plan.settings.off === true;
   const verdict =
     missing.length === 0

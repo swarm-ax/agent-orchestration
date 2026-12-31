@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import { readPolicy } from "../commands/selection/io.ts";
 import { dispatchPolicyField } from "../commands/selection/policy-fields.ts";
 import type { FieldCheck } from "../core/entry.ts";
+import { policyHold } from "./harness-scope.ts";
 import { heldPause } from "./held-plan.ts";
 import { isAscii, isPrintable, pyStrip } from "./pycompat.ts";
 import { receiptAssets } from "./receipt-lookup.ts";
@@ -25,7 +26,7 @@ function quietPolicy(root: string): boolean {
 }
 
 /** The hold, or `undefined` to leave the call to the checks that follow, which defer on any doubt. */
-export function pausedHold(
+function pausedHold(
   args: ReturnType<typeof readArgs>,
   env: DispatchEnv,
 ): DispatchResult | undefined {
@@ -44,4 +45,11 @@ export function pausedHold(
     // Not modelled.
     return undefined;
   }
+}
+
+export function earlyDispatchHold(
+  args: ReturnType<typeof readArgs>,
+  env: DispatchEnv,
+): DispatchResult | undefined {
+  return policyHold(args, env) ?? pausedHold(args, env);
 }
