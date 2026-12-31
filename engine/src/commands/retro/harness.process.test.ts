@@ -60,6 +60,7 @@ export type Case = {
   defers?: boolean;
   /** Skip when running as root (permission bits do not bind root). */
   needsUser?: boolean;
+  skillVersion?: string;
 };
 
 export const T0 = "2026-12-21T10:00:00+00:00";
@@ -224,6 +225,7 @@ export async function register(cases: readonly Case[]): Promise<void> {
             cwd: mine.work,
             assetsPath: mine.assets,
             env: mine.env,
+            skillVersion: spec.skillVersion,
           }),
         );
         assert.equal(fdCount(), fds, "the handler leaked a descriptor");
