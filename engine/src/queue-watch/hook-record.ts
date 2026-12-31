@@ -66,17 +66,11 @@ export function applyQueueHook(
       if (hook.kind === "wait") {
         if (held !== null && held.thread !== thread) return null;
         if (held !== null && held.head === hook.wanted.head) return held;
-        if (hook.previous?.head === hook.wanted.head) {
-          const priorId = hook.previous.id;
-          const departed = (notice: Notice) =>
-            notice.id === priorId && notice.outcome === "dequeued";
-          if (
-            held !== null ||
-            (!record.pending.some(departed) &&
-              !record.delivered.some(({ notice }) => departed(notice)))
-          )
-            return null;
-        }
+        if (
+          hook.previous?.head === hook.wanted.head &&
+          (held !== null || !wasDequeued(record, hook.previous.id))
+        )
+          return null;
       }
       const watch = newWatch(dir, hook.wanted);
       place(record, watch);
@@ -85,6 +79,18 @@ export function applyQueueHook(
     },
     0,
   );
+}
+
+function wasDequeued(record: PullRecord | undefined, id: string): boolean {
+  const departed = (notice: Notice) => notice.id === id && notice.outcome === "dequeued";
+  return (
+    record?.pending.some(departed) === true ||
+    record?.delivered.some(({ notice }) => departed(notice)) === true
+  );
+}
+
+export function hasWaitDeparture(dir: string, { repo, pr, id }: ExitWatch): boolean {
+  return wasDequeued(readRecord(recordPath(dir, repo, pr)), id);
 }
 
 /** Pin the identity before the forge read. Record replacement is atomic. */

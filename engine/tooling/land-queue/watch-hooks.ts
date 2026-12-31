@@ -141,7 +141,6 @@ export function watchedWait(
         }
       },
       queued: async (pr, head) => {
-        exits.delete(pr);
         try {
           const at = await (open ??= session(deps, false));
           if (at === undefined) return;
@@ -153,10 +152,13 @@ export function watchedWait(
             if (watch !== null) {
               seen.set(pr, watch);
               exits.set(pr, watch);
+              return;
             }
           } catch (error) {
             if (!(error instanceof store.StateBusy)) throw error;
           }
+          const prior = exits.get(pr);
+          if (prior !== undefined && store.hasWaitDeparture(dir, prior)) exits.delete(pr);
         } catch {
           warning(pr, "could not register the watch");
         }
