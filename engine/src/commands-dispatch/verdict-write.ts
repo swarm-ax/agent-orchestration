@@ -5,8 +5,11 @@
 import { AppendFailed } from "../commands/ledger/store.ts";
 import { skillVersion } from "../commands/ops/usage-store.ts";
 import { reviewWriter, type ReviewWrite } from "../commands/review/review-append.ts";
-import { readRegularFile } from "../regular-file.ts";
-import { saveGovernanceCache, type TailInvalidates } from "./dispatch-ledger.ts";
+import {
+  dispatchAssetsBytes,
+  saveGovernanceCache,
+  type TailInvalidates,
+} from "./dispatch-ledger.ts";
 import type { Accepted } from "./receipt-lookup.ts";
 import {
   action,
@@ -72,14 +75,14 @@ const missingTurn = (p: Plan): DispatchResult =>
   ]);
 
 function makeWriter(
-  { assets, assetsPath }: ReadyAttempt["accepted"],
+  { assets, assetsPath, journal }: ReadyAttempt["accepted"],
   real: string,
   env: DispatchEnv,
   writes = true,
 ): ReviewWrite {
   const write = reviewWriter(
     real,
-    { map: assets, text: readRegularFile(assetsPath, "utf8") },
+    { map: assets, text: dispatchAssetsBytes(journal, assetsPath)?.toString("utf8") ?? "" },
     { env: env.env ?? {}, skillVersion: skillVersion() },
   );
   if (writes) write.check();
