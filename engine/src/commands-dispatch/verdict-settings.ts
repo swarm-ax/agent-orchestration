@@ -1,21 +1,36 @@
 // `_check_dispatch` for settings that are the receipt's and need no approval; else Python answers.
+import type { ReadJournal } from "../commands/review/read-journal.ts";
 import { preference, type YamlMap } from "../core/entry.ts";
-import { providerQuirk, UNPROVEN } from "../host/quirks.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { type Catalog, loadCatalog } from "../reviewer-selection/catalog.ts";
 import { avoidMatch, modelPolicy } from "../reviewer-selection/policy.ts";
-import { resolver } from "../reviewer-selection/resolve.ts";
-import { modelSnapshotBase } from "../reviewer-selection/text.ts";
 import { skillFile } from "../skill-dir.ts";
-import { isAscii, isPrintable, pyStrip } from "./pycompat.ts";
+import { isPrintable, serviceTiers } from "./pycompat.ts";
 import {
   deferNow,
-  effectiveAssets,
   flagValue,
+  isDeferral,
   type readArgs,
   requirePlainAvoid,
   verificationOff,
 } from "./result.ts";
+import { hold, type DispatchSettings } from "./settings-hold.ts";
+import {
+  canonicalPool,
+  executedModel,
+  fields as DISPATCH_FIELDS,
+  isStandardTier,
+  observedFlags,
+  optionalValue,
+  snapshotResolver,
+  standardTiers,
+  type DispatchField,
+  type Observed,
+  type VerifiedSettings,
+} from "./settings-normalize.ts";
+
+export { canonicalPool, isStandardTier } from "./settings-normalize.ts";
+export type { DispatchSettings } from "./settings-hold.ts";
 
 const ALIAS = pythonRegex(String.raw`^[A-Za-z0-9._/-]+\Z`);
 const RUNG = pythonRegex(
@@ -27,28 +42,11 @@ const WHEN_CHOICES: Record<string, readonly string[]> = {
   role: ["implementer", "reviewer", "orchestrator"],
 };
 
-const DISPATCH_FIELDS = ["provider", "model", "effort", "service_tier"] as const;
-type DispatchField = (typeof DISPATCH_FIELDS)[number];
 const SECRET_REMINDER = pythonRegex(
   String.raw`\b(?:(?:token|secret|password)\s*[=:]|(?:gh[pousr]_|github_pat_|sk-|AKIA)\w{8,})`,
   "i",
 );
 const PATH_REMINDER = pythonRegex(String.raw`(?:^|[\s='"(])(?:/|~/|[A-Za-z]:\\)`);
-
-export type Observed = Record<
-  "provider" | "model" | "effort" | "tier" | "executed",
-  string | undefined
->;
-
-export function observedFlags(args: ReturnType<typeof readArgs>): Observed {
-  return {
-    provider: flagValue(args, "--provider"),
-    model: flagValue(args, "--model"),
-    effort: flagValue(args, "--effort"),
-    tier: flagValue(args, "--service-tier"),
-    executed: flagValue(args, "--executed-model"),
-  };
-}
 
 export type FileObservation = {
   run: string | undefined;
@@ -59,47 +57,6 @@ export type FileObservation = {
   /** Why Python refuses the observation, once nothing it checks first has answered. */
   problem?: string;
 };
-
-export type VerifiedSettings = {
-  provider: string;
-  model: string;
-  effort: string;
-  executed: string | null;
-  requested: { provider: string; model: string; effort: string };
-  reported: Record<DispatchField, string | null>;
-  missing: DispatchField[];
-  /** Verification is off: nothing was compared, so nothing is recorded as verified. */
-  off?: boolean;
-};
-
-function optionalValue(raw: string | undefined): string | null {
-  if (raw === undefined) return null;
-  const text = pyStrip(raw);
-  if (["", "unknown", "unverified"].includes(text.toLowerCase())) return null;
-  if (!isAscii(text)) deferNow("observed value");
-  return isPrintable(raw) ? text : null;
-}
-
-function pool(assets: YamlMap, id: string): YamlMap | undefined {
-  const providers = assets.get("providers");
-  const lower = id.toLowerCase();
-  return (Array.isArray(providers) ? providers : []).find((entry): entry is YamlMap => {
-    if (!(entry instanceof Map)) return false;
-    const raw = entry.get("id");
-    return typeof raw === "string" && raw.toLowerCase() === lower;
-  });
-}
-
-/** Canonical provider ID under the selected harness, as `canonical_provider` names it. */
-export function canonicalPool(
-  assets: YamlMap,
-  id: string,
-  harness?: string,
-): [string, YamlMap | undefined] {
-  const named = effectiveAssets(assets, harness).canonicalProvider(id);
-  const found = pool(assets, named);
-  return [found === undefined ? named : (found.get("id") as string), found];
-}
 
 /** The assets ask Python to check, and name their avoided models as it reads them. */
 export function requirePlainChecks(assets: YamlMap): void {
@@ -172,13 +129,7 @@ function approvedModel(
   context: Readonly<Record<string, unknown>>,
   harness?: string,
 ): { canonical: string; reportedModel: string | null } {
-  const resolve = resolver(catalog);
-  const resolveSnapshot: typeof resolve = (name, allowPrefixes, allowFuzzy) => {
-    const [model, ambiguous] = resolve(name, allowPrefixes, allowFuzzy);
-    if (model !== undefined || ambiguous) return [model, ambiguous];
-    const base = modelSnapshotBase(name);
-    return base === name ? [undefined, false] : resolve(base, allowPrefixes, allowFuzzy);
-  };
+  const resolveSnapshot = snapshotResolver(catalog);
   const prefixes = observed.model === null || observed.executed !== null;
   const want = resolveSnapshot(mid, prefixes, true)[0];
   const got =
@@ -248,30 +199,17 @@ export function readDispatchCatalog(
   return loadCatalog(named.startsWith("/") ? named : `${cwd}/${named}`, assetsPath);
 }
 
-export const catalogOf = (
+export function catalogOf(
   file: FileObservation | undefined,
   args: ReturnType<typeof readArgs>,
   cwd: string,
   assetsPath: string,
-): Catalog => file?.catalog ?? readDispatchCatalog(args, cwd, assetsPath);
-
-/** A tier whose equality under Python's casefold is proven. */
-export function isStandardTier(tier: string, configured: unknown): boolean {
-  const standard = Array.isArray(configured) ? configured : ["default", "standard", "auto"];
-  return standard.some(
-    (name: unknown) => typeof name === "string" && isAscii(name) && name.toLowerCase() === tier,
-  );
-}
-
-/** The tiers a pool counts as standard, under the name Python reads them by. */
-function standardTiers(
-  catalog: Catalog,
-  config: YamlMap | undefined,
-  provider: string,
-  canonical: string,
-): unknown {
-  const tiers = providerQuirk(catalog, config, provider, canonical, "standard_service_tiers");
-  return tiers === UNPROVEN ? deferNow("observed settings need Python: pool policy") : tiers;
+  journal: ReadJournal,
+): Catalog {
+  if (file !== undefined) return file.catalog;
+  const named = flagValue(args, "--catalog");
+  if (named !== undefined) journal.readFile(named.startsWith("/") ? named : `${cwd}/${named}`);
+  return readDispatchCatalog(args, cwd, assetsPath);
 }
 
 function observedTier(raw: string | null, standard: () => unknown): string | null {
@@ -279,18 +217,6 @@ function observedTier(raw: string | null, standard: () => unknown): string | nul
   return isStandardTier(raw.toLowerCase(), standard())
     ? "default"
     : deferNow("a service tier other than default");
-}
-
-/**
- * A harness may name the executed model `<id>-<effort>`. Only the receipt's effort passes here; any
- * other suffix stays unresolved, so Python reports it.
- */
-function executedModel(executed: string | null, effort: string, catalog: Catalog): string | null {
-  if (executed === null || !executed.endsWith(`-${effort}`)) return executed;
-  const resolve = resolver(catalog);
-  const id = executed.slice(0, -effort.length - 1);
-  const exact = resolve(executed, true, true)[0] === undefined;
-  return exact && resolve(id, true, true)[0]?.get("id") === id ? id : executed;
 }
 
 export function verified(
@@ -344,4 +270,44 @@ export function verified(
   const missing = DISPATCH_FIELDS.filter((field) => reported[field] === null);
   const requested = { provider: rawProvider, model: mid, effort };
   return { provider, model: canonical, effort, executed, requested, reported, missing };
+}
+
+const settingsDefers = new Set([
+  "model differs or is not in the catalog",
+  "avoided model",
+  "emergency",
+  "metered pool",
+  "a service tier other than default",
+  "provider or effort differs or needs approval",
+  "observed settings need Python: pool policy",
+]);
+
+export const settingsDeferral = (error: unknown): boolean =>
+  isDeferral(error) && settingsDefers.has(error.message);
+
+export function checkedSettings(
+  args: ReturnType<typeof readArgs>,
+  receipt: Readonly<Record<string, unknown>>,
+  scope: {
+    assets: YamlMap;
+    catalog: Catalog;
+    aliasHarness: string | undefined;
+    assetsPath: string;
+  },
+  binding?: { run: string; worker: string | undefined },
+): DispatchSettings {
+  const { assets, assetsPath, catalog, aliasHarness } = scope;
+  try {
+    return verified(receipt, observedFlags(args), assets, assetsPath, catalog, aliasHarness);
+  } catch (error) {
+    if (
+      !settingsDeferral(error) ||
+      ["--observed", "--resumed", "--final-review"].some((flag) => args.flags.has(flag))
+    )
+      throw error;
+    const [, provider = "", model = "", effort = ""] = RUNG.exec(String(receipt.rung)) ?? [];
+    const tier = receipt.service_tier;
+    if (typeof tier !== "string" || !serviceTiers.includes(tier)) throw error;
+    return hold(args, { provider, model, effort, service_tier: tier }, scope, binding, assetsPath);
+  }
 }

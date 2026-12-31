@@ -28,11 +28,11 @@ import {
 import { budgetOptions, precheckDispatchGate, reviewCapHold } from "./verdict-holds.ts";
 import {
   catalogOf,
+  checkedSettings,
+  type DispatchSettings,
   type FileObservation,
-  observedFlags,
   offSettings,
   observationAdvisory,
-  verified,
 } from "./verdict-settings.ts";
 import { stampAndHarness } from "./verdict-stamp.ts";
 import {
@@ -176,11 +176,16 @@ function boundWorkerMismatch(
 
 function advisoryFor(
   harness: string,
-  settings: ReturnType<typeof verified>,
+  settings: DispatchSettings,
   run: string,
   boundWorker: string | undefined,
   fileWorker: string | undefined,
+  shadow: ReadyAttempt["plan"]["shadow"],
 ): string | undefined {
+  if (settings.hold !== undefined) {
+    if (shadow !== undefined) deferNow("mismatch identity shadow needs Python");
+    return undefined;
+  }
   if (harness !== "t3" || settings.missing.length === 0) return undefined;
   const worker =
     fileWorker !== undefined && fileWorker !== "" ? fileWorker : (boundWorker ?? fileWorker);
@@ -190,18 +195,18 @@ function advisoryFor(
 /** What the verdict records: the compared settings, or the receipt's rung when nothing is. */
 function settingsOf(
   args: Args,
-  { row, assets, assetsPath }: Accepted,
+  { row, assets, assetsPath, journal }: Accepted,
   env: DispatchEnv,
   aliasHarness: string | undefined,
+  binding: { run: string; worker: string | undefined },
   file?: FileObservation,
-): ReturnType<typeof verified> {
-  const observed = observedFlags(args);
+): DispatchSettings {
   if (!verificationOff(assets)) {
-    const catalog = catalogOf(file, args, env.cwd, assetsPath);
-    return verified(row, observed, assets, assetsPath, catalog, aliasHarness);
+    const catalog = catalogOf(file, args, env.cwd, assetsPath, journal);
+    return checkedSettings(args, row, { assets, assetsPath, catalog, aliasHarness }, binding);
   }
   if (args.flags.has("--final-review")) deferNow("dispatch verification is off for a final review");
-  return offSettings(row.rung, observed.executed);
+  return offSettings(row.rung, flagValue(args, "--executed-model"));
 }
 
 function decide(
@@ -219,7 +224,14 @@ function decide(
   if (transfersSet(preference(assets, "review.repo_transfers"))) deferNow("repository transfers");
   const project = reviewProject(args, row.repo, assets, env);
   const { now, harness, aliasHarness } = stampAndHarness(args, vars, env.cwd, assetsPath);
-  const settings = settingsOf(args, accepted, env, aliasHarness, file);
+  const settings = settingsOf(
+    args,
+    accepted,
+    env,
+    aliasHarness,
+    { run: checked.run, worker: checked.bound?.worker },
+    file,
+  );
   const final = finalSlot(args, checked.run, accepted, env, checked.ancestryTip);
   if (checked.subject.ref.length > 160) deferNow("an advisory would shorten the ref");
   watchGatesIndex(journal, view.real, {
@@ -242,7 +254,14 @@ function decide(
   const { refusal, adopted } = observedIdentity(file, checked.run, checked.bound, accepted);
   if (refusal !== undefined) return handled(1, [...refusalAdvice, action(refusal)]);
   const worker = file?.worker;
-  const advisory = advisoryFor(harness, settings, checked.run, checked.bound?.worker, worker);
+  const advisory = advisoryFor(
+    harness,
+    settings,
+    checked.run,
+    checked.bound?.worker,
+    worker,
+    shadow,
+  );
   const plan: ReadyAttempt["plan"] = {
     role: checked.role,
     now,

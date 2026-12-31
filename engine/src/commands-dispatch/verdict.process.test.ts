@@ -31,7 +31,11 @@ import {
   type Fields,
 } from "./verdict-harness.process.test.ts";
 
-const emergency = (name: string, grant: string, defers: boolean): Case => {
+const emergency = (
+  name: string,
+  grant: string,
+  expected: Pick<Case, "defers" | "oracleExitCode">,
+): Case => {
   const fable = "claude:claude-fable-5-2@high";
   const over = {
     rung: fable,
@@ -40,7 +44,7 @@ const emergency = (name: string, grant: string, defers: boolean): Case => {
   };
   return {
     name,
-    defers,
+    ...expected,
     args: flags({ "--model": "claude-fable-5-2" }),
     ledger: lines(receipt(over)),
     files: {
@@ -77,26 +81,32 @@ const cases: Case[] = [
     },
     defers: true,
   },
-  ...[
-    ["an emergency model granted", "claude-fable-5-2", false],
+  ...(
     [
-      "an emergency model granted for the task",
-      "{target: claude-fable-5-2, when: {risk: [low]}}",
-      false,
-    ],
-    [
-      "an emergency grant for another task",
-      "{target: claude-fable-5-2, when: {risk: [high]}}",
-      true,
-    ],
-    [
-      "an emergency grant with an end and a task",
-      "{target: claude-fable-5-2, when: {risk: [low]}, until: 2026-01-01}",
-      true,
-    ],
-    ["an emergency grant with an end", "{target: claude-fable-5-2, until: 2027-01-01}", true],
-    ["an emergency model without a grant", "codex:*", true],
-  ].map(([name, grant, defers]) => emergency(name as string, grant as string, defers as boolean)),
+      ["an emergency model granted", "claude-fable-5-2", {}],
+      [
+        "an emergency model granted for the task",
+        "{target: claude-fable-5-2, when: {risk: [low]}}",
+        {},
+      ],
+      [
+        "an emergency grant for another task",
+        "{target: claude-fable-5-2, when: {risk: [high]}}",
+        { defers: true },
+      ],
+      [
+        "an emergency grant with an end and a task",
+        "{target: claude-fable-5-2, when: {risk: [low]}, until: 2026-01-01}",
+        { defers: true },
+      ],
+      [
+        "an emergency grant with an end",
+        "{target: claude-fable-5-2, until: 2027-01-01}",
+        { defers: true },
+      ],
+      ["an emergency model without a grant", "codex:*", { oracleExitCode: 3 }],
+    ] as const
+  ).map(([name, grant, expected]) => emergency(name, grant, expected)),
   {
     name: "repository aliases",
     files: {
@@ -121,7 +131,11 @@ const cases: Case[] = [
   { name: "invalid gate index", files: { "ledger.jsonl.gates.json": "[]" }, defers: true },
   { name: "a ref outside github.com", args: flags({ "--ref": "o/r#12" }), defers: true },
   { name: "another repository", ledger: lines(receipt({ repo: "s" })) },
-  { name: "unreadable rung tier", ledger: lines(receipt({ service_tier: "fast" })), defers: true },
+  {
+    name: "fast rung without approval",
+    ledger: lines(receipt({ service_tier: "fast" })),
+    oracleExitCode: 3,
+  },
   { name: "bound receipt", before: flags() },
   { name: "implementer", ledger: lines(receipt({ role: "implementer" })) },
   { name: "range receipt", ledger: lines(receipt({ base: "a", head: "b" })), defers: true },
@@ -137,33 +151,35 @@ const cases: Case[] = [
   { name: "other remote", remote: "https://github.com/o/other.git", defers: true },
   { name: "no worker run", args: flags({ "--worker-run": null }), defers: true },
   { name: "no provider", args: flags({ "--provider": null }) },
-  { name: "other provider", args: flags({ "--provider": "codex" }), defers: true },
-  { name: "other model", args: flags({ "--model": "claude-sonnet-5-5" }), defers: true },
-  { name: "other executed", args: flags({ "--executed-model": "nothing" }), defers: true },
+  { name: "other provider", args: flags({ "--provider": "codex" }), oracleExitCode: 3 },
+  { name: "other model", args: flags({ "--model": "claude-sonnet-5-5" }), oracleExitCode: 3 },
+  { name: "other executed", args: flags({ "--executed-model": "nothing" }), oracleExitCode: 3 },
   { name: "other effort", args: flags({ "--effort": "low" }), defers: true },
-  { name: "fast tier", args: flags({ "--service-tier": "fast" }), defers: true },
+  { name: "fast tier", args: flags({ "--service-tier": "fast" }), oracleExitCode: 3 },
   { name: "unknown model", args: flags({ "--model": "unknown" }) },
   {
     name: "avoided model",
+    args: flags({ "--assets": "../home/assets.yaml" }),
     files: {
       "assets.yaml": assets.replace("never", "never\n  models:\n    avoid: [claude-opus-5-5]"),
     },
-    defers: true,
+    oracleExitCode: 3,
   },
   {
     name: "avoided dated snapshot model",
+    args: flags({ "--assets": "../home/assets.yaml" }),
     files: {
       "assets.yaml": assets.replace(
         "never",
         "never\n  models:\n    avoid: [claude-opus-5-5-20260101]",
       ),
     },
-    defers: true,
-    refused: true,
+    oracleExitCode: 3,
   },
   {
     name: "avoided dated snapshot model without observed values",
     args: flags({
+      "--assets": "../home/assets.yaml",
       "--provider": null,
       "--model": null,
       "--effort": null,
@@ -175,8 +191,7 @@ const cases: Case[] = [
         "never\n  models:\n    avoid: [claude-opus-5-5-20260101]",
       ),
     },
-    defers: true,
-    refused: true,
+    oracleExitCode: 3,
   },
   {
     name: "verification off",
@@ -185,7 +200,7 @@ const cases: Case[] = [
   {
     name: "metered pool",
     files: { "assets.yaml": assets + "    pay_per_use: true\n" },
-    defers: true,
+    oracleExitCode: 3,
   },
   { name: "a round of this pull request", ledger: lines(receipt(), ...rounds(1)) },
   { name: "two rounds under the recorded ref", ledger: lines(receipt(), ...rounds(2)) },
