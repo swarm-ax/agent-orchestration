@@ -372,7 +372,7 @@ export function checkRanges(context: () => RC & { catalog: Catalog }, rows: Row[
       // A history with a rewritten fix often defers later, so it defers here rather than replay.
       const ask: Replay = rewritten ? () => defer("replay of a rewritten delta") : replay;
       const found = matchRanges({ ...rc }, checked, base, head, true, ask);
-      checkRecovery(rc, found, { base, head }, ask);
+      checkRecovery({ ...rc }, found, { base, head }, ask);
     });
   } catch (e) {
     if (!(e instanceof LandingAdviceError)) throw e;

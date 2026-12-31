@@ -70,7 +70,7 @@ function moves(git: rev.Git, { from, tip }: Side): string[] | undefined {
  * directory that the renaming side emptied. */
 function renames(git: rev.Git, side: Side, across: Side): Renames {
   const other = across.paths;
-  const none = { open: [], conflict: false };
+  const none: Renames = { open: [], conflict: false };
   const [gone, added] = [having(side.paths, "D"), having(side.paths, "A")];
   if (gone.length === 0 || added.length === 0) return none;
   const incoming = having(other, "A");
@@ -86,16 +86,14 @@ function renames(git: rev.Git, side: Side, across: Side): Renames {
   if (moved?.length === 0) return none;
   // Moved here and deleted there is a conflict, unless the other side may have moved it too.
   const lost = (moved ?? []).filter((path) => status(other.get(path)) === "D");
-  const theirs = lost.length > 0 ? moves(git, across) : [];
+  const alone = lost.length > 0 && moves(git, across)?.length === 0;
   // Both files directly in the emptied directory: Git asks where the new one belongs.
-  const homes = new Set(
-    (moved ?? []).map((path) => parents(path).at(-1)).filter((dir) => emptied.has(dir ?? "")),
-  );
-  const homeless = incoming.some((path) => homes.has(parents(path).at(-1)));
+  const home = (path: string) => parents(path).at(-1) ?? "";
+  const homes = new Set((moved ?? []).map(home).filter((dir) => emptied.has(dir)));
+  const homeless = incoming.some((path) => homes.has(home(path)));
   return {
     open: [...gone, ...added, ...incoming.filter((p) => parents(p).some((d) => emptied.has(d)))],
-    conflict:
-      (lost.length > 0 && theirs?.length === 0) || (homeless && having(other, "D").length === 0),
+    conflict: alone || (homeless && having(other, "D").length === 0),
   };
 }
 /** Whether the file at `target` has exactly these bytes, if it can be read. */
