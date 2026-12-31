@@ -69,11 +69,10 @@ await test("a deferred command, or one that is not ported, leaves the work to Py
 
 await test("valid prefixed commands outside the allowlist defer before config reads", async () => {
   for (const args of [
-    ...["classify", "surface", "severity", "policy"].map((name) => [
-      name,
-      "--idempotency-key",
-      "k",
-    ]),
+    "classify --size 1 --uncertainty 1 --deps 1 --consequences 1 --verification 1 --coordination 1 --idempotency-key k".split(
+      " ",
+    ),
+    ...["surface", "severity", "policy"].map((name) => [name, "--idempotency-key", "k"]),
     ["select", "--implementer", "m", "--ref", "#7"],
     ["select", "--implementer", "m", "--ref", "other/x#7", "--idempotency-key", "k"],
     ["log", "--event", "friction"],
