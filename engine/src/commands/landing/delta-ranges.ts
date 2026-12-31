@@ -169,15 +169,21 @@ function foresee({ rc, walk, lines }: Context, matching: readonly Pair[], checkP
   walk.facts.guesses = undefined;
 }
 /** The walk compares every delta with every finding and resolution, some once per earlier delta. A
- * ledger past these bounds goes to Python. Real ones hold about ten reviews and under 200 pairs. */
-const MAX_REVIEWS = 2_000;
-const MAX_PAIRS = 20_000;
+ * ledger past these bounds goes to Python. Real ones hold at most 11 reviews and 143 pairs. */
+const MAX_REVIEWS = 64;
+const MAX_PAIRS = 1_000;
+/** The most Git calls of the pass before the lock. Each is a process of about 2 ms. */
+const MAX_CALLS = 400;
 function checkSize(rows: readonly Row[]): void {
   const marks = rows.reduce((sum, row) => sum + (found(row) ? 1 : 0) + listed(row).length, 0);
   if (rows.length > MAX_REVIEWS || rows.length * marks > MAX_PAIRS) defer("long delta history");
 }
+function bounded(git: rev.Git): rev.Git {
+  let calls = 0;
+  return (args, input) => (++calls > MAX_CALLS ? defer("long delta history") : git(args, input));
+}
 export function landing(
-  rc: RC,
+  from: RC,
   rows: readonly Row[],
   matching: readonly Pair[],
   target: DeltaWalk["target"],
@@ -185,6 +191,7 @@ export function landing(
   probe: boolean,
 ): Result {
   checkSize(rows);
+  const rc = { ...from, git: probe ? bounded(from.git) : from.git };
   if (rows.some((r) => typeof (r.run_id ?? "") !== "string")) defer("missing delta run");
   const { o, pre, pol, git, entries } = rc;
   const walk = new DeltaWalk({ o, pre, pol, git, entries }, rows, target);

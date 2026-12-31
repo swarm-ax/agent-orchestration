@@ -45,9 +45,9 @@ void test("preserves rejects invalid, missing, and symbolic identical SHAs and a
   }
 });
 
-void test("delta predecessor walk terminates on a 1,100-round chain containing a cycle", () => {
+void test("delta predecessor walk terminates on a 60-round chain containing a cycle", () => {
   const base = "0".repeat(40);
-  const heads = Array.from({ length: 1100 }, (_, n) => (n + 1).toString(16).padStart(40, "0"));
+  const heads = Array.from({ length: 60 }, (_, n) => (n + 1).toString(16).padStart(40, "0"));
   const rows: Record<string, unknown>[] = heads.map((head, n) => ({
     base,
     head,
@@ -201,13 +201,37 @@ function spend({ rows, rc, target }: ReturnType<typeof overlapping>, limit: numb
     Object.assign(Set.prototype, { has, add });
   }
 }
-void test("a delta history past the bound defers before its walk, and the bound limits the walk", () => {
-  for (const size of [71, 400]) {
+void test("a delta history past the size bound defers before its walk", () => {
+  // The largest history of four equal groups that is admitted has 15 of each; 16 pass 1,000 pairs.
+  for (const size of [16, 400]) {
     const history = overlapping(size);
-    const { count, end } = spend(history, 10_000_000);
+    const { count, end } = spend(history, 100_000);
     assert.ok(end.includes("long delta history"), end);
     assert.equal(history.calls.git, 0);
     assert.ok(count <= history.rows.length);
   }
-  assert.equal(spend(overlapping(70), 2_000_000).end, "answer");
+});
+/** A finding and its fix, `size` deltas across that fix, and `size` later deltas from their head. */
+function parallel(size: number) {
+  const { rows, rc, calls } = overlapping(3);
+  const [first = {}, , , finding = {}] = rows;
+  const sha = (n: number) => (n + 1).toString(16).padStart(40, "0");
+  const after = (n: number, from: number) => ({ ...first, head: sha(n), delta_from: sha(from) });
+  const all = [
+    first,
+    { ...finding, head: sha(1) },
+    { ...after(2, 1), resolves: ["run1"] },
+    ...Array.from({ length: size }, () => after(3, 0)),
+    ...Array.from({ length: size }, () => after(4, 3)),
+  ].map((row, n) => ({ ...row, run_id: "run" + String(n) }));
+  return { rows: all, rc, calls, target: { base: "0".repeat(40), head: sha(4) } };
+}
+void test("the bounds limit the Git calls and the set operations of an admitted history", () => {
+  assert.ok(spend(parallel(31), 1_000_000).end.includes("long delta history"));
+  assert.equal(spend(parallel(30), 1_000_000).end, "answer");
+  // 60 rows with 15 findings: admitted by size, and stopped at the call bound of the first pass.
+  const wide = overlapping(15);
+  const { end } = spend(wide, 1_000_000);
+  assert.ok(end.includes("long delta history"), end);
+  assert.equal(wide.calls.git, 400);
 });
