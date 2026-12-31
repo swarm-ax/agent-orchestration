@@ -41,7 +41,7 @@ export type ProbeSampleOutcome =
 type ProbeSamplerFn = (c: Rec, n: sh.ProbeNow, x: ProbeSamplerContext) => ProbeSampleOutcome;
 export type ProbeSamplers = Readonly<Partial<Record<string, ProbeSamplerFn>>>;
 export type SampleAct =
-  | { ok: false; text: string }
+  | { ok: false; text: string; pid?: string }
   | { ok: true; pid: string; cfg: Rec; res: sh.ProbeRecord };
 export type { StatusCommandOptions };
 export * from "./probe-caller.ts";
@@ -222,7 +222,7 @@ export function sampleTargets(
       acts.push({ ok: false, text: `${pid}: unverified (unknown probe kind ${kind})` });
     } else {
       const out = fn(cfg, now, opts);
-      if (!out.ok) acts.push({ ok: false, text: `${pid}: ${out.error}` });
+      if (!out.ok) acts.push({ ok: false, pid, text: `${pid}: ${out.error}` });
       else {
         samples.push(...sh.quotaSamples(pid, out.result));
         acts.push({ ok: true, pid, cfg, res: out.result });

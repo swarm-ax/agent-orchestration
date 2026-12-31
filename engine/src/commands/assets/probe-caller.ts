@@ -9,7 +9,13 @@ import type { ProbeSamplers } from "./probe-live-args.ts";
 import type { AssetsFileOps } from "./transaction.ts";
 
 export { detectHarness };
-export { admitProbe, probeDocument, checkProbeGroups, checkProbeLayout } from "./probe-document.ts";
+export {
+  admitProbe,
+  probeDocument,
+  probeSaveRows,
+  checkProbeGroups,
+  checkProbeLayout,
+} from "./probe-document.ts";
 export { planProbeApprovals } from "./probe-approvals.ts";
 export { checkFollowups, probeHelpCommand, stampUndated } from "./probe-inert.ts";
 export { shellQuote } from "../../commands-dispatch/pycompat.ts";

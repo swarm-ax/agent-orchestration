@@ -329,7 +329,7 @@ void test("Check #65: under-lock state change that defers fails closed without w
   };
 
   const res = runLiveProbeCommand(["--assets", file, "--now", NOW], {
-    env: makeEnv(home),
+    env: makeEnv(home, { AGENT_ORCHESTRATION_HARNESS: "t3" }),
     home,
     ops: racingOps,
     samplers: {

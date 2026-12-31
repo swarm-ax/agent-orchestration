@@ -1,13 +1,20 @@
+import { isDeepStrictEqual } from "node:util";
+
 import { splitLines, strip, stripComment, type YamlMap, type YamlValue } from "../../core/yaml.ts";
 import { effectiveAssets } from "../../host/harness-view.ts";
 import { ASCII } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { deferNow, finish, handled } from "../shared/result.ts";
-import { admitAssetsMapping } from "./admit.ts";
+import { admitAssetsMapping, resolvePoolId } from "./admit.ts";
 import { scopedProviders } from "./provider-aliases.ts";
 import { formatNumber, providersSpan, leadingIndent, editProviderLines } from "./provider-edit.ts";
 
-type ProbeView = { a: YamlMap; providerIds: ReadonlySet<string> | undefined };
+type ProbeView = {
+  a: YamlMap;
+  providerIds: ReadonlySet<string> | undefined;
+  sourceRows: YamlValue | undefined;
+  overlay: YamlMap | undefined;
+};
 
 export function probeDocument(
   snapshot: string | undefined,
@@ -31,6 +38,8 @@ export function probeDocument(
 
 export function admitProbe(text: string, harness: string | undefined): ProbeView {
   let providerIds: ReadonlySet<string> | undefined;
+  let sourceRows: YamlValue | undefined;
+  let overlay: YamlMap | undefined;
   const a = admitAssetsMapping(
     text,
     (source) => {
@@ -38,6 +47,8 @@ export function admitProbe(text: string, harness: string | undefined): ProbeView
       if (scopes !== undefined && !(scopes instanceof Map)) deferNow("invalid harnesses");
       const own = harness === undefined || scopes === undefined ? undefined : scopes.get(harness);
       if (own !== undefined && !(own instanceof Map)) deferNow("invalid harness overlay");
+      overlay = own;
+      sourceRows = source.get("providers");
       const overrides = own === undefined ? undefined : own.get("providers");
       if (overrides !== undefined && !(overrides instanceof Map))
         deferNow("invalid provider overlay");
@@ -54,7 +65,33 @@ export function admitProbe(text: string, harness: string | undefined): ProbeView
   // ensure_assets appends an empty section if the literal header is missing.
   if (a.has("providers") && !splitLines(text).some((line) => line.startsWith("providers:")))
     deferNow("providers layout error");
-  return { a, providerIds };
+  return { a, providerIds, sourceRows, overlay };
+}
+
+function indexRows(rows: YamlValue | undefined): Map<string, YamlMap> {
+  const byId = new Map<string, YamlMap>();
+  if (!Array.isArray(rows)) return byId;
+  for (const row of rows) {
+    if (!(row instanceof Map)) continue;
+    const id = row.get("id");
+    if (typeof id === "string") byId.set(id, row);
+  }
+  return byId;
+}
+
+export function probeSaveRows(before: ProbeView, current: ProbeView, sampled: readonly string[]) {
+  if (
+    !isDeepStrictEqual(before.overlay, current.overlay) ||
+    !isDeepStrictEqual(before.providerIds, current.providerIds)
+  )
+    deferNow("probe harness view changed");
+  const oldRows = indexRows(before.sourceRows);
+  const newRows = indexRows(current.sourceRows);
+  const unchanged = (id: string) =>
+    isDeepStrictEqual(oldRows.get(id), newRows.get(id)) &&
+    resolvePoolId(before.a, id) === resolvePoolId(current.a, id);
+  if (!sampled.every(unchanged)) deferNow("sampled provider changed");
+  return unchanged;
 }
 
 const ROW = pythonRegex(String.raw`^\s*-\s+id:`);

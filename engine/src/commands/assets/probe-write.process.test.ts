@@ -365,7 +365,7 @@ await test("probe answers an unsupported shape found under lock K with a rerun a
   const home = sandbox(t);
   const file = join(home, "assets.yaml");
   writeFileSync(file, EXPIRED_PROVIDER_ASSETS, { mode: 0o600 });
-  const unsupported = `\ufeff${EXPIRED_PROVIDER_ASSETS}`;
+  const unsupported = EXPIRED_PROVIDER_ASSETS.replace("providers:", '"providers":');
   const marker = join(home, "preflight-read");
   await rewriteUnderLock(t, resolveAssetsTarget(file), unsupported, marker);
   const argv = ["--assets", file, "--now", NOW];

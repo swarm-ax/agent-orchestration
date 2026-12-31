@@ -169,7 +169,7 @@ void test("a fast default in a pool's claude directory matches Python parity", (
 // Flow providers | empty list or inert rows | nonempty provider rewrite | sample before admission
 // Groups | ordered repairs for visible pools | unsupported scalar | lock, sample or write on repair
 // Follow-up stamps | editable rows | unsupported edits | sample or cache before edit admission
-// Lock race | native retry | none after locking | replay a sample against a different owner
+// Lock race | merge unrelated edits or retry on conflict (probe-save-race) | none after sampling | replay a sample
 const SCOPED = `version: 1
 updated: old  # keep date comment
 providers:

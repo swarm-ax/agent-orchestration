@@ -7,6 +7,7 @@ import { test, type TestContext } from "node:test";
 
 import { runLiveProbeCommand } from "./entry-probe-live.ts";
 import { probeAntigravity } from "./probe-sampler-antigravity.ts";
+import type { AssetsHooks } from "./transaction.ts";
 
 const ORCH = resolve(import.meta.dirname, "../../../../skills/agent-orchestration/scripts/orch.py");
 const NOW = "2026-12-25T12:00:00+00:00";
@@ -80,6 +81,11 @@ const cases = [
   ],
   ["active harness overlay", BASE.replace("service_tier: default", "service_tier: fast"), "retry"],
   ["unsupported document", BASE.replace(OTHER, OTHER + "    reserve: 1.0\n"), "retry"],
+  [
+    "groups invalidated",
+    BASE.replace(OTHER, OTHER + "    groups: [{name: g, models: [false]}]\n"),
+    "retry",
+  ],
 ] as const;
 
 function fixture(t: TestContext, competing: string, initial = BASE, selected = "selected") {
@@ -128,10 +134,11 @@ function python(f: Fixture) {
   return { status: "handled", exitCode: out.status, stdout: out.stdout, stderr: out.stderr };
 }
 
-function native(f: Fixture) {
+function native(f: Fixture, hooks?: AssetsHooks) {
   return runLiveProbeCommand(f.args, {
     env: f.env,
     samplers: { antigravity: (cfg, now, ctx) => probeAntigravity(cfg, now, ctx, { env: f.env }) },
+    ...(hooks === undefined ? {} : { hooks }),
   });
 }
 
@@ -198,4 +205,52 @@ void test("live probe save: an alias claims a sampled fallback ID", (t) => {
   assert.ok(readFileSync(py.file, "utf8").includes("id: spare\n    status: ok\n"));
   assertRetry(ts, native(ts), competing);
   assertSampledOnce(ts);
+});
+
+void test("live probe save: keep the writer's status after an earlier expiry was reported", (t) => {
+  const reset = "2026-12-24T00:00:00+00:00";
+  const initial = BASE.replace(
+    OTHER,
+    OTHER.replace("ok", "exhausted") + `    exhausted_until: ${reset}\n`,
+  );
+  const changed =
+    BASE.replace(OTHER, OTHER.replace("ok", "low")) +
+    `preferences:\n  approved_fast: [{target: spare, until: "${reset}"}]\n`;
+  const py = fixture(t, changed, initial);
+  const ts = fixture(t, changed, initial);
+  const expected = python(py);
+  assert.deepEqual(expected, {
+    status: "handled",
+    exitCode: 0,
+    stdout:
+      "spare: expired lockout cleared -> ok\n" +
+      REPORT.replace(
+        "action: ",
+        `expired approval: approved_fast spare (until ${reset})\naction: `,
+      ),
+    stderr: "",
+  });
+  assert.deepEqual(native(ts), expected);
+  assertSampledOnce(ts);
+  assert.deepEqual(readFileSync(ts.file), readFileSync(py.file));
+  assert.equal(history(ts), history(py));
+});
+
+void test("live probe save: reapply the sample when staging sees a newer replacement", (t) => {
+  const first = BASE.replace("first  # first date", "second  # writer date");
+  const last = first.replace(OTHER, OTHER.replace("ok", "low"));
+  const ts = fixture(t, first);
+  const py = fixture(t, last);
+  const attempts: number[] = [];
+  const got = native(ts, {
+    afterStage: ({ attempt }) => {
+      attempts.push(attempt);
+      if (attempt === 1) writeFileSync(ts.file, last);
+    },
+  });
+  assert.deepEqual(attempts, [1, 2]);
+  assertSampledOnce(ts);
+  assert.deepEqual(got, python(py));
+  assert.deepEqual(readFileSync(ts.file), readFileSync(py.file));
+  assert.equal(history(ts), history(py));
 });
