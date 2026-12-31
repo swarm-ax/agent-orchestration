@@ -39,6 +39,7 @@ const PROBE_SPEC: ArgparseSpec = {
   positionals: [],
   onChoiceError: () => undefined,
   deferCloseChoice: false,
+  explicitHarness: undefined,
 };
 
 type ParsedProbe = {

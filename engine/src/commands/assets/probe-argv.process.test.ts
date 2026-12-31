@@ -295,7 +295,6 @@ void test("unsupported probe argv defers unchanged before effects", (t) => {
     ["--cap", "--fr"],
     ["--cap", "--av=codex:model"],
     ["--available", "@offers"],
-    ["--provider=codex", "--now", "2026-W52-5"],
   ]) {
     const env = envFor(ts);
     assert.equal(
@@ -380,4 +379,51 @@ void test("argparse colour fallback skips all discovery reads on help and usage 
     assert.deepEqual(prepareBridgeArgv(argv, { env, cwd: ts, read }), { status: "run", argv });
   }
   assert.equal(read.mock.callCount(), 0);
+});
+
+void test("the final invalid clock defers before reading assets or calling a sampler", (t) => {
+  const { ts } = copies(t);
+  const before = snapshot(ts);
+  const effect = t.mock.fn(noIO);
+  assert.deepEqual(
+    runProbeCommand(["--provider=codex", "--now", NOW, "--n=2026-02-30"], {
+      cwd: ts,
+      env: envFor(ts),
+      ops: { readFile: effect },
+      samplers: { codex: effect },
+    }),
+    { status: "defer", reason: "invalid or unsupported probe date" },
+  );
+  assert.equal(effect.mock.callCount(), 0);
+  assert.deepEqual(snapshot(ts), before);
+});
+
+void test("probe argv handling leaves the leading harness admission guard in place", async (t) => {
+  const { ts } = copies(t);
+  const effect = t.mock.fn(noIO);
+  const argv = ["--harness=demo", "probe", "--provider=codex", "--low=95"];
+  for (const allowPython of [true, false]) {
+    let stderr = "";
+    assert.equal(
+      await runNodePorted(argv, {
+        cwd: ts,
+        env: envFor(ts),
+        read: effect,
+        load: effect,
+        stdout: effect,
+        stderr: (text) => {
+          stderr += text;
+        },
+        allowPython,
+      }),
+      allowPython ? undefined : 1,
+    );
+    assert.equal(
+      stderr,
+      allowPython
+        ? ""
+        : "error: --harness\naction: this orch probe call is not ported to the engine; rerun with AO_ALLOW_PYTHON unset so Python answers\n",
+    );
+  }
+  assert.equal(effect.mock.callCount(), 0);
 });

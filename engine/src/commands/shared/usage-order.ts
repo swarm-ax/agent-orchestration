@@ -41,6 +41,7 @@ const make = (
   positionals: extra.positionals ?? [],
   onChoiceError: () => undefined,
   deferCloseChoice: false,
+  explicitHarness: undefined,
 });
 
 const FULL_LOG_SPEC = make(

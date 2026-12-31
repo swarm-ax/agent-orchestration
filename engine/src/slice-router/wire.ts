@@ -457,11 +457,8 @@ function earlyProbe(
   if (argv[0] !== "probe") return undefined;
   const probe = probeArgvBeforeConfig("probe", argv.slice(1), env);
   if (probe === undefined || probe.status === "parsed") return undefined;
-  if (probe.status === "handled" && !probeDiagnosticsNeedPython(env)) {
-    write(options.stdout, process.stdout, probe.stdout);
-    write(options.stderr, process.stderr, probe.stderr);
-    return { code: probe.exitCode };
-  }
+  if (probe.status === "handled" && !probeDiagnosticsNeedPython(env))
+    return { code: writeUsage(options, probe) };
   const reason =
     probe.status === "defer" ? probe.reason : "probe diagnostics may use argparse colours";
   return {
