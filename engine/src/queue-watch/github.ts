@@ -1,0 +1,217 @@
+// Conditional reads through `gh api`: gh authenticates itself, so this process never obtains, holds
+// or forwards a token, and nothing that GitHub or gh writes reaches an error text.
+import { Buffer } from "node:buffer";
+import { spawn } from "node:child_process";
+import process from "node:process";
+
+import { codeOf } from "../installer/files.ts";
+import { signalGroup } from "../lifecycle-supervisor.ts";
+import { pythonRegex } from "../parity/regex.ts";
+
+type Env = Readonly<Record<string, string | undefined>>;
+type Headers = ReadonlyMap<string, string>;
+export type Reply = {
+  /** 200, 304 or 4xx for a complete answer. 0 for a failed check: the caller keeps its ETag. */
+  status: number;
+  /** Of a 200 or a 304, for the next read. */
+  etag: string;
+  /** The JSON object or array of a 200. */
+  body: string;
+  /** Fixed text, safe to log; empty for 200, 304 and 404. */
+  error: string;
+  /** Set, also on a 200, when no other request should follow for this long. */
+  pauseMs: number | undefined;
+};
+/**
+ * A process that gh leaves behind can hold the pipe of a request that already ended here. It gets no
+ * signal, and it keeps the event loop alive, so the entry point that uses this must call
+ * `process.exit` once its own work is done.
+ */
+export type Transport = {
+  /** Never rejects, and never returns part of an answer. */
+  get: (path: string, etag: string) => Promise<Reply>;
+  /** Ends every request in flight; does nothing to one that already ended. */
+  cancel: () => void;
+};
+
+const REQUEST_MS = 15_000;
+/** Far above a page of 100 pull requests with the longest descriptions. */
+const MAX_BYTES = 32 * 1024 * 1024;
+const MIN_LIMIT_MS = 60_000;
+/** Longer waits are asked for again: a timer cannot hold every number a header can. */
+const MAX_PAUSE_MS = 24 * 3_600_000;
+const DIGITS = pythonRegex(String.raw`^[0-9]+\Z`);
+const HTTP_DATE = pythonRegex(
+  String.raw`^[A-Z][a-z]{2}, [0-9]{2} [A-Z][a-z]{2} [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT\Z`,
+);
+const STATUS_LINE = pythonRegex(String.raw`^HTTP/[0-9.]+ ([0-9]{3})(?: .*)?\Z`);
+// gh prefers these over its own login; GH_DEBUG prints requests.
+const DROPPED = new Set([
+  "GH_TOKEN",
+  "GITHUB_TOKEN",
+  "GH_ENTERPRISE_TOKEN",
+  "GITHUB_ENTERPRISE_TOKEN",
+  "GH_DEBUG",
+  "GH_HOST",
+]);
+
+/**
+ * Removes inherited tokens from this process too. The launcher does it before the engine starts, and
+ * a service unit has to start it without them: /proc keeps the environment a process began with.
+ */
+export function dropTokens(): void {
+  for (const name of DROPPED) delete process.env[name];
+}
+
+const failed = (error: string, pauseMs?: number): Reply => ({
+  status: 0,
+  etag: "",
+  body: "",
+  error,
+  pauseMs,
+});
+
+/** How long to wait before any other request: the longest that the answer asks for. */
+export function pauseOf(
+  status: number,
+  headers: Headers,
+  body: string,
+  now: number,
+): number | undefined {
+  const after = headers.get("retry-after") ?? "";
+  const reset = headers.get("x-ratelimit-reset") ?? "";
+  const spent = headers.get("x-ratelimit-remaining") === "0";
+  const waits: number[] = [];
+  if (DIGITS.test(after)) waits.push(Number(after) * 1000);
+  if (HTTP_DATE.test(after)) waits.push(Date.parse(after) - now);
+  if (spent && DIGITS.test(reset)) waits.push(Number(reset) * 1000 - now);
+  const named = after !== "" || spent || body.toLowerCase().includes("rate limit");
+  if (status === 429 || (status === 403 && named)) waits.push(MIN_LIMIT_MS);
+  // A date that does not exist is NaN, which is not longer than anything.
+  const longest = waits.reduce((most, wait) => (wait > most ? wait : most), 0);
+  if (longest > 0) return Math.min(longest, MAX_PAUSE_MS);
+  // Without a login every other request would fail too.
+  return status === 401 ? 0 : undefined;
+}
+
+/** `undefined` when the bytes are not UTF-8. */
+function decode(bytes: Buffer): string | undefined {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return undefined;
+  }
+}
+
+function isDocument(text: string): boolean {
+  try {
+    const value: unknown = JSON.parse(text);
+    return typeof value === "object" && value !== null;
+  } catch {
+    return false;
+  }
+}
+
+/** gh exits 1 for every status but 2xx; `code` is null when a signal ended it. */
+function isWhole(status: number, code: number | null, body: string): boolean {
+  if (status === 200) return code === 0 && isDocument(body);
+  return code === 1 && (status === 304 ? body === "" : isDocument(body));
+}
+
+function readHeaders(lines: string[]): Headers {
+  const headers = new Map<string, string>();
+  for (const line of lines) {
+    const colon = line.indexOf(":");
+    if (colon > 0) headers.set(line.slice(0, colon).toLowerCase(), line.slice(colon + 1).trim());
+  }
+  return headers;
+}
+
+/** Judges what `gh api --include` wrote until every writer closed the pipe, and how it ended. */
+function replyOf(bytes: Buffer, code: number | null, path: string): Reply {
+  if (code === 4)
+    return failed(
+      "gh has no login of its own (GH_TOKEN is not used); action: run gh auth login",
+      0,
+    );
+  const end = bytes.indexOf("\r\n\r\n");
+  const [first = "", ...lines] = bytes.toString("utf8", 0, Math.max(end, 0)).split("\n");
+  const status = Number(STATUS_LINE.exec(first)?.[1] ?? "0");
+  if (status === 0) return failed("gh api got no answer from GitHub");
+  const headers = readHeaders(lines);
+  const body = decode(bytes.subarray(end + 4));
+  const pauseMs = pauseOf(status, headers, body ?? "", Date.now());
+  const refused = status >= 400 && status < 500;
+  if (status !== 200 && status !== 304 && !refused)
+    return failed(`HTTP ${status} for GET ${path}`, pauseMs);
+  if (body === undefined || !isWhole(status, code, body))
+    return failed(`incomplete answer (HTTP ${status}) for GET ${path}`, pauseMs);
+  return {
+    status,
+    etag: refused ? "" : (headers.get("etag") ?? ""),
+    body: status === 200 ? body : "",
+    error: refused && status !== 404 ? `HTTP ${status} for GET ${path}` : "",
+    pauseMs,
+  };
+}
+
+const cannotRun = (error: unknown): string =>
+  `cannot run gh (${codeOf(error)}); action: check that gh runs with the service's PATH and environment`;
+
+export function ghTransport(env: Env): Transport {
+  const clean: Record<string, string> = { GH_PROMPT_DISABLED: "1" };
+  for (const [name, value] of Object.entries(env))
+    if (value !== undefined && !DROPPED.has(name)) clean[name] = value;
+  const inFlight = new Set<() => void>();
+  const start = (path: string, etag: string, resolve: (reply: Reply) => void): void => {
+    const args = ["api", "--include", "--method", "GET", "--hostname", "github.com"];
+    if (etag !== "") args.push("-H", `If-None-Match: ${etag}`);
+    const child = spawn("gh", [...args, path], {
+      env: clean,
+      stdio: ["ignore", "pipe", "ignore"],
+      // Its own group: gh can be a wrapper, and a stop has to end its child too.
+      detached: true,
+    });
+    let chunks: Buffer[] = [];
+    let size = 0;
+    const settle = (reply: Reply): void => {
+      clearTimeout(timer);
+      inFlight.delete(stop);
+      chunks = [];
+      resolve(reply);
+    };
+    const abandon = (error: string): void => {
+      // Once gh has exited, another process group can have its number.
+      const runs = child.exitCode === null && child.signalCode === null;
+      if (runs && child.pid !== undefined) signalGroup(child.pid, "SIGKILL");
+      settle(failed(error));
+    };
+    const stop = (): void => abandon("stopping");
+    const timer = setTimeout(() => abandon("gh api timed out"), REQUEST_MS);
+    inFlight.add(stop);
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (!inFlight.has(stop)) return;
+      chunks.push(chunk);
+      size += chunk.length;
+      if (size > MAX_BYTES) abandon(`answer over ${MAX_BYTES} bytes for GET ${path}`);
+    });
+    child.on("error", (error) => settle(failed(cannotRun(error), 0)));
+    // Not "exit": a process that gh started can still be writing then.
+    child.on("close", (code) => {
+      if (inFlight.has(stop)) settle(replyOf(Buffer.concat(chunks), code, path));
+    });
+  };
+  return {
+    cancel: () => {
+      for (const stop of inFlight) stop();
+    },
+    get: (path, etag) =>
+      new Promise<Reply>((resolve) => {
+        try {
+          start(path, etag, resolve);
+        } catch (error) {
+          resolve(failed(cannotRun(error), 0));
+        }
+      }),
+  };
+}
