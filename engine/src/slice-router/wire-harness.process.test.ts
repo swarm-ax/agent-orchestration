@@ -67,16 +67,28 @@ await test("prefixed followups retries keep the explicit harness", (t) => {
 await test("a prefixed command outside the verified list is left to Python", (t) => {
   const home = mkdtempSync(join(tmpdir(), "wire-unlisted-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  for (const command of [
-    ["followups"],
-    ["board", "--nudge"],
-    ["exhaust", "pool", "limit"],
-    ["log", "--help"],
-  ]) {
+  for (const command of [["followups"], ["board", "--nudge"], ["exhaust", "pool", "limit"]]) {
     const args = ["--harness", "demo", ...command];
     const [status, stdout, stderr] = run(home, false, args, { AO_ALLOW_PYTHON: "0" });
     assert.deepEqual([status, stdout], [1, ""], command.join(" "));
     assert.ok(String(stderr).includes("--harness"), String(stderr));
+  }
+});
+
+await test("prefixed log help and usage errors work without Python or valid assets", (t) => {
+  const home = mkdtempSync(join(tmpdir(), "wire-log-help-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const assets = join(home, "assets.yaml");
+  writeFileSync(assets, "- invalid\n");
+  for (const [flags, code] of [
+    [["--help"], 0],
+    [["--event", "bogus"], 2],
+  ] as const) {
+    const args = ["--harness=t3", "log", ...flags];
+    const env = { AGENT_ORCHESTRATION_ASSETS: assets };
+    const oracle = run(home, true, args, env);
+    assert.equal(oracle[0], code);
+    assert.deepEqual(run(home, false, args, { ...env, AO_ALLOW_PYTHON: "0" }), oracle);
   }
 });
 

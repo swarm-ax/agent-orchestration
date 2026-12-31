@@ -420,9 +420,8 @@ async function withoutPython(original: readonly string[], options: WireOptions):
   if (encoding !== undefined) return refuse(options, encoding);
   if (env.AO_ENGINE === "python") return refuse(options, pythonRefusal(options));
   const root = rootAnswer(parsed);
-  if (root === undefined && !allowsPrefix(parsed))
-    return refuseDeferred(options, argv, "--harness");
-  const help = helpWithoutPython(argv);
+  const admitted = allowsPrefix(parsed);
+  const help = helpWithoutPython(admitted ? argv : original);
   if (help !== undefined) {
     write(options.stdout, process.stdout, help);
     return 0;
@@ -431,8 +430,17 @@ async function withoutPython(original: readonly string[], options: WireOptions):
   const read = options.read ?? readFile;
   const pre =
     root ??
-    usageBeforeConfig(cmd ?? "", subArgv, env, cwd, path ?? "", read, globalHarness !== undefined);
+    usageBeforeConfig(
+      cmd ?? "",
+      subArgv,
+      env,
+      cwd,
+      path ?? "",
+      read,
+      globalHarness !== undefined && admitted,
+    );
   if (pre?.status === "handled") return writeUsage(options, pre);
+  if (!admitted) return refuseDeferred(options, argv, "--harness");
   const loaded = wireAssets(path, read);
   if ("error" in loaded) return refuse(options, loaded.error);
   const route = routeContext(loaded.assets, env, options, parsed);

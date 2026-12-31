@@ -67,8 +67,8 @@ await test("a deferred command, or one that is not ported, leaves the work to Py
   }
 });
 
-await test("prefixed commands outside the allowlist defer before usage or config reads", async () => {
-  for (const args of [["log", "--help"], ["followups"], ["board", "--nudge"]]) {
+await test("valid prefixed commands outside the allowlist defer before config reads", async () => {
+  for (const args of [["log", "--event", "friction"], ["followups"], ["board", "--nudge"]]) {
     const argv = ["--harness=demo", ...args];
     for (const allowPython of [true, false]) {
       const { log, options } = harness({ allowPython });
