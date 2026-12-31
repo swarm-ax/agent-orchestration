@@ -23,3 +23,4 @@ export { shellQuote } from "../../commands-dispatch/pycompat.ts";
 export { compareCodePoints } from "../../commands-ledger/history-shared.ts";
 export { watchPlainGit } from "./git-watch.ts";
 export { policyAtCommit } from "./policy-at-commit.ts";
+export { observationOnly } from "../shared/observation-row.ts";
