@@ -50,7 +50,6 @@ export type RoutingEnv = {
   selectCapture?: SelectCapture | undefined;
   /** For the call's record: tries, and `lockBudget`'s wait once the command ends. */
   lockMeter?: LockMeter | undefined;
-  owner?: import("./owner-result.ts").OwnerOutput | undefined;
   queryFiles?: import("./select-query-files.ts").QueryFiles | undefined;
   /** `--ledger`; else the ledger beside the assets. */
   ledgerPath?: string | undefined;

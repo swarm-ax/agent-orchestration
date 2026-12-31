@@ -275,8 +275,7 @@ function selectWithOffers(
   env: RoutingEnv,
   onInputRefusal?: () => void,
 ): RoutingResult {
-  const owner = ownerOutput(flags, () => resolved.context.actionHarness);
-  env.owner = owner;
+  const owner = ownerOutput(env, flags, () => resolved.context.actionHarness);
   const res = guarded(
     () => evaluateSelection(flags, request, resolved, env),
     request.argv,

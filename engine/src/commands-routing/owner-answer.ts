@@ -14,7 +14,7 @@ import {
 } from "../commands/plans/table.ts";
 import { preference } from "../core/assets.ts";
 import { defaultStatePrefixes, fold, type StatePrefixes } from "../plan-catalog/states.ts";
-import { answerOwner, planOrder, type Entry } from "./owner-result.ts";
+import { answerOwner, outputFor, planOrder, type Entry, type OwnerOutput } from "./owner-result.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
 
 type Host = {
@@ -131,7 +131,7 @@ function explicitAnswer(
   ref: string,
   options: Options,
   plans: ReturnType<typeof watchedPlans>["plans"],
-  output: RoutingEnv["owner"],
+  output: OwnerOutput | undefined,
   verify: () => boolean,
 ): void {
   const row = itemsLayout(selected, true)?.rows.find((item) => item.id === ref);
@@ -152,11 +152,12 @@ function explicitAnswer(
 
 export function requireNoOwnerDecision(
   host: Host,
-  env: Pick<RoutingEnv, "owner">,
+  env: RoutingEnv,
   ref: string,
   selected?: Plan,
 ): void {
-  if (env.owner) env.owner.note = "";
+  const output = outputFor(env);
+  if (output) output.note = "";
   const { plans, relevant } = watchedPlans(host, ref, selected);
   // No answer or earlier note exists without a Decisions column somewhere,
   // including in closed plans. Thread ownership never filters these rows.
@@ -169,7 +170,6 @@ export function requireNoOwnerDecision(
   )
     return;
   const options = optionsOf(host);
-  const output = env.owner;
   const verify = () => host.journal.verify();
   if (selected !== undefined) return explicitAnswer(selected, ref, options, plans, output, verify);
   let rows: Entry[];

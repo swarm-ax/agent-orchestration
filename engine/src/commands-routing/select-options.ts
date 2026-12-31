@@ -288,7 +288,6 @@ export function selectEnvironment(
     selectHooks: host.selectHooks,
     selectCapture: host.selectCapture,
     lockMeter: host.lockMeter,
-    owner: undefined,
     queryFiles: queryFiles(flags, host.cwd, assetsPath || host.assetsPath),
     ledgerPath: ledger,
     clock,

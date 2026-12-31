@@ -52,7 +52,11 @@ void test("plans/ semantic verification keeps unrelated plan edits and fails clo
     const assets = new Map();
     const setupSelect = (ref = "github.com/acme/orchard#7") => {
       const journal = createReadJournal();
-      requireNoOwnerDecision({ assets, plansDir, journal }, {}, ref);
+      requireNoOwnerDecision(
+        { assets, plansDir, journal },
+        { cwd: root, repoRoot: root, assetsPath: join(root, "assets.yaml"), env: {} },
+        ref,
+      );
       requireNoPause(plansDir, ref, "7", undefined, undefined, journal);
       return journal;
     };
