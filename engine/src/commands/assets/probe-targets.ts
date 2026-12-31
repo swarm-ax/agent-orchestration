@@ -14,7 +14,7 @@ type Context = h.ProbeSamplerContext & {
   now: ProbeNow;
   ops: AssetsFileOps;
   catalog: YamlMap;
-  p: Pick<h.ParsedLiveProbe, "capabilities">;
+  p: h.ParsedLiveProbe;
 };
 
 function identity(kind: string, cfg: h.ProbeRecord, c: Context): string {
@@ -45,7 +45,6 @@ export function prepareTargets(
 ): ProbeTarget[] {
   const accounts = new Set<string>();
   const { cwd, cacheDir, cacheTtl, fresh } = c;
-  const context = { cwd, cacheDir, cacheTtl, fresh };
   const plans = targets.map((row): (() => ProbeTarget) => {
     const pid = h.strOf(row, "id");
     if (!h.has(pid)) deferNow("missing probe id");
@@ -58,7 +57,8 @@ export function prepareTargets(
       kind === "antigravity" && supplied === undefined && !c.p.capabilities
         ? prepareAntigravity(cfg, { cwd: c.cwd, env: c.env, catalog: h.yamlToPlain(c.catalog) })
         : undefined;
-    const sample = agy?.sample ?? (fn && ((now) => fn(cfg, now, context)));
+    const sample =
+      agy?.sample ?? (fn && ((now) => fn(cfg, now, { cwd, cacheDir, cacheTtl, fresh })));
     if (sample === undefined) {
       if (h.BUILTIN.has(kind)) deferNow(`sampler '${kind}'`);
       return () => ({
