@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 
+import { stagePath } from "../installer/files.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { runQueueWatch } from "./cli.ts";
 import {
@@ -104,39 +105,47 @@ type Route = {
   removed: Expected;
   /** Another thread's watch and notice took its place. */
   replaced: Expected;
+  /** Another reader of the same watch set its head. */
+  adopted: Expected;
 };
 const SEED = "t1 | t1a t2a | t1a";
 const REPLACED = "t3a | t3a | ";
+const ADOPTED = "t1a | t1a t2a | t1a";
 const ROUTES: Record<string, Route> = {
   "register a new head": {
     run: ({ dir }) => void addWatch(dir, wanted({ head: OTHER }), NOW),
     answered: [undefined, "t1b | t2a | t1a"],
     removed: [undefined, "t1b |  | "],
     replaced: [undefined, "t1b | t3a | "],
+    adopted: [undefined, "t1b | t2a | t1a"],
   },
   "register another thread": {
     run: ({ dir }) => void addWatch(dir, wanted({ thread: "t2" }), NOW),
     answered: [undefined, "t2a | t1a t2a | t1a"],
     removed: [undefined, "t2a |  | "],
     replaced: [undefined, "t2a | t3a | "],
+    adopted: [undefined, "t2a | t1a t2a | t1a"],
   },
   "adopt a head": {
     run: ({ dir, watch }) => adoptHead(dir, watch, OTHER, NOW),
     answered: [true, "t1b | t2a | t1a"],
     removed: [false, "no file"],
     replaced: [false, REPLACED],
+    adopted: [false, ADOPTED],
   },
   "end with a notice": {
     run: ({ dir, watch }) => endWatch(dir, watch, CLOSED, NOW),
     answered: [true, "- | t1a t2a t1 | t1a"],
     removed: [false, "no file"],
     replaced: [false, REPLACED],
+    adopted: [false, ADOPTED],
   },
   "end without one": {
     run: ({ dir, watch }) => endWatch(dir, watch, undefined, NOW),
     answered: [true, "- | t1a t2a | t1a"],
     removed: [false, "no file"],
     replaced: [false, REPLACED],
+    adopted: [false, ADOPTED],
   },
   // By pull request, not by watch: the only route that may drop the notice of another thread.
   cancel: {
@@ -144,18 +153,21 @@ const ROUTES: Record<string, Route> = {
     answered: [true, "- |  | t1a"],
     removed: [false, "no file"],
     replaced: [true, "no file"],
+    adopted: [true, "- |  | t1a"],
   },
   deliver: {
     run: ({ dir, notice }) => markDelivered(dir, notice, NOW),
     answered: [true, "t1 | t2a | t1a t1a"],
     removed: [false, "no file"],
     replaced: [false, REPLACED],
+    adopted: [true, "t1a | t2a | t1a t1a"],
   },
   expire: {
     run: ({ dir }) => tidy(dir, NOW + 8 * DAY),
     answered: [undefined, "t1 | t1a t2a | "],
     removed: [undefined, "no file"],
     replaced: [undefined, REPLACED],
+    adopted: [undefined, "t1a | t1a t2a | "],
   },
 };
 
@@ -206,21 +218,23 @@ for (const [name, route] of Object.entries(ROUTES))
     const replacement = fixture(t);
     replacement.notice({ thread: "t3" });
     addWatch(replacement.dir, wanted({ thread: "t3" }), NOW);
-    const text = readFileSync(replacement.path, "utf8");
-    for (const [event, expected] of [
-      ["removed", route.removed],
-      ["replaced", route.replaced],
-    ] as const) {
+    const other = readFileSync(replacement.path, "utf8");
+    for (const event of ["removed", "replaced", "adopted"] as const) {
       const f = seeded(t);
+      const text = readFileSync(f.path, "utf8");
       let inode = 0;
       atTheLock(t, () => {
         rmSync(f.path);
-        if (event === "replaced") writeFileSync(f.path, text);
-        inode = event === "replaced" ? statSync(f.path).ino : 0;
+        if (event === "removed") return;
+        const adopted = text.replace('"head":null', `"head":"${HEAD}"`);
+        writeFileSync(f.path, event === "replaced" ? other : adopted);
+        inode = statSync(f.path).ino;
       });
+      const expected = route[event];
       assert.deepEqual([route.run(f.seed), summary(f.record())], expected, event);
       // Refused is not written again either.
-      if (expected[1] === REPLACED) assert.equal(statSync(f.path).ino, inode, event);
+      if (expected[1] === REPLACED || expected[1] === ADOPTED)
+        assert.equal(statSync(f.path).ino, inode, event);
       f.unharmed(event);
     }
     const damaged = seeded(t);
@@ -353,6 +367,43 @@ void test("a new head makes only older notices of the same thread obsolete", (t)
   assert.deepEqual(f.pending(), ["t1 "]);
 });
 
+void test("of two readers of a watch without a head, only the first one sets it", (t) => {
+  const f = fixture(t);
+  f.notice();
+  addWatch(f.dir, wanted({ head: null }), NOW);
+  const [first, second] = [f.record()?.watch, f.record()?.watch];
+  assert.ok(first && second);
+  assert.equal(adoptHead(f.dir, first, HEAD, NOW), true);
+  assert.equal(adoptHead(f.dir, second, OTHER, NOW), false);
+  assert.equal(endWatch(f.dir, second, CLOSED, NOW), false, "it judged a watch without a head");
+  assert.deepEqual([f.record()?.watch?.head, f.pending()], [HEAD, ["t1 a"]]);
+  // Whoever reads it again can end it, but its head is set once.
+  const current = f.record()?.watch;
+  assert.ok(current);
+  assert.equal(adoptHead(f.dir, current, OTHER, NOW), false);
+  assert.equal(endWatch(f.dir, current, CLOSED, NOW), true);
+  assert.deepEqual(f.pending(), ["t1 a", "t1 a"]);
+});
+
+void test("only what the writer stages is a leftover, whatever a repository is called", (t) => {
+  const f = fixture(t);
+  const id = "01234567-89ab-cdef-0123-456789abcdef";
+  const repos = ["orch.tmp.x/r", `orch.tmp.${id.slice(0, 30)}/r`, "orch.tmp./orch.tmp."];
+  for (const repo of repos) f.notice({ repo });
+  const foreign = [
+    "orch.tmp.notes",
+    `orch.tmp.${id}.json.bak`,
+    `orch.tmp.${id}\n`,
+    `x.orch.tmp.${id}`,
+  ];
+  for (const name of foreign) writeFileSync(join(f.folder, name), "");
+  const kept = f.names();
+  for (let turn = 0; turn < 3; turn++) writeFileSync(stagePath(f.folder), "{");
+  tidy(f.dir, NOW);
+  assert.deepEqual(f.names(), kept);
+  for (const repo of repos) assert.deepEqual(f.pending(1, repo), ["t1 a"], repo);
+});
+
 void test("cancelling drops the notices of that pull request and of no other", (t) => {
   const f = fixture(t);
   const delivered = f.notice();
@@ -398,7 +449,7 @@ void test(
     }
     assert.equal(endWatch(f.dir, watch, CLOSED, NOW), true, "and the retry works");
     assert.deepEqual(f.pending(), ["t1 a", "t2 "]);
-    mkdirSync(join(f.folder, "orch.tmp.folder"));
+    mkdirSync(stagePath(f.folder));
     assert.throws(() => tidy(f.dir, NOW), pythonRegex("^Error: cannot write .*; action: "));
   },
 );
@@ -413,6 +464,7 @@ void test("a record it cannot use is an error everywhere, and stays as it is", (
     const message = `cannot read ${f.path} (${reason}); action: `;
     for (const step of [
       () => addWatch(f.dir, wanted(), NOW),
+      () => adoptHead(f.dir, watch, OTHER, NOW),
       () => removeWatch(f.dir, "o/r", 1, NOW),
       () => endWatch(f.dir, watch, CLOSED, NOW),
       () => markDelivered(f.dir, notice, NOW),
@@ -443,6 +495,38 @@ void test("a record it cannot use is an error everywhere, and stays as it is", (
     refuses(to, "not a queue-watch record");
     assert.equal(readFileSync(f.path, "utf8"), text.replace(from, to));
   }
+  // One identity for two things: confirming or ending one would act on both.
+  const twice = JSON.parse(text) as { watch: Watch; pending: Notice[]; delivered: unknown[] };
+  const again = { ...notice, outcome: "merged" };
+  const history = { notice: again, deliveredAt: notice.detectedAt };
+  for (const [name, over] of Object.entries({
+    "two notices to deliver": { pending: [notice, again] },
+    "one to deliver and one delivered": { delivered: [history] },
+    "two delivered": { pending: [], delivered: [history, history] },
+    "a watch and its notice": { watch: { ...twice.watch, id: notice.id } },
+  })) {
+    const written = `${JSON.stringify({ ...twice, ...over })}\n`;
+    writeFileSync(f.path, written);
+    refuses(name, "not a queue-watch record");
+    assert.equal(readFileSync(f.path, "utf8"), written, name);
+  }
+  // Writing it again would lose what these say.
+  const cut = (at: string): Buffer => {
+    const bytes = Buffer.from(text);
+    bytes[bytes.indexOf(at) + at.length - 1] = 0xff;
+    return bytes;
+  };
+  for (const [name, bytes] of Object.entries({
+    "a byte of the thread": cut('"thread":"t'),
+    "a byte of the label": cut('"labels":["l'),
+    "a byte of the outcome": cut('"outcome":"c'),
+    "a byte of the address": cut('"url":"h'),
+    "a list that is there twice": Buffer.from(text.replace("{", '{"pending":[{}],')),
+  })) {
+    writeFileSync(f.path, bytes);
+    refuses(name, "not a queue-watch record");
+    assert.ok(readFileSync(f.path).equals(bytes), name);
+  }
   rmSync(f.path);
   mkdirSync(f.path);
   refuses("folder", "not a regular file");
@@ -454,6 +538,16 @@ void test("a record it cannot use is an error everywhere, and stays as it is", (
   rmSync(f.path);
   writeFileSync(f.path, text, { mode: 0 });
   refuses("no permission", "EACCES");
+});
+
+void test("any text that is whole stays as it was, also the replacement character", (t) => {
+  const f = fixture(t);
+  const said = 'hilo ñ 🧵 \u2028 \ufffd \u0000 \\ " \ud800';
+  const notice = f.notice({ thread: said, inspect: said, labels: [said] });
+  assert.deepEqual([notice.thread, notice.inspect], [said, said]);
+  addWatch(f.dir, wanted({ thread: "t2" }), NOW);
+  assert.equal(markDelivered(f.dir, notice, NOW), true);
+  assert.equal(f.record()?.delivered[0]?.notice.thread, said);
 });
 
 void test("a folder it cannot read is not an empty one", (t) => {

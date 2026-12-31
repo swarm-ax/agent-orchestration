@@ -159,7 +159,7 @@ void test("processes that register and end at once lose no notice", async (t) =>
   assert.deepEqual(found?.record?.pending.map(({ id }) => id).toSorted(), ended.flat().toSorted());
 });
 
-void test("a pipe in the place of a record fails at once", (t) => {
+void test("a pipe in the place of a record or of the lock fails at once", (t) => {
   const home = folder(t);
   const watches = join(home, "agent-orchestration", "queue-watch", "watches");
   mkdirSync(watches, { recursive: true });
@@ -181,4 +181,13 @@ void test("a pipe in the place of a record fails at once", (t) => {
     assert.deepEqual([run.status, run.signal], [2, null], args[0]);
     assert.ok(run.stderr.includes("o~r~1.json (not a regular file); action: "), run.stderr);
   }
+  const dir = folder(t);
+  const lock = join(dir, "state.lock");
+  execFileSync("mkfifo", [lock]);
+  assert.throws(
+    () => store.addWatch(dir, watchOf(1), Date.now()),
+    (error: Error) =>
+      error.message.startsWith(`cannot lock ${lock} (`) && error.message.includes("; action: "),
+  );
+  assert.deepEqual(readdirSync(dir), ["state.lock"]);
 });
