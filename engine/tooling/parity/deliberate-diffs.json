@@ -7,7 +7,7 @@
       "id": "D-908-observation-only",
       "ref": "#908",
       "commands": ["select", "dispatch-check", "review-round", "land-check"],
-      "difference": "Python holds (exit 3) on an unverified observation row without controls, naming a command that cannot clear it; the engine answers as Python does on the ledger without that row.",
+      "difference": "Python holds (exit 3) on an unverified observation row without controls, naming a command that cannot clear it; the engine answers as Python does on the ledger without that row. `land-check` alone keeps the retro due advisory counting the ledger's real friction rows, the omitted ones too.",
       "rule": "observation-exception.ts; every other difference is a different_answer P0."
     }
   ]
