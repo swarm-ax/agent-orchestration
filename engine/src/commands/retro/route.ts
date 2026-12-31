@@ -94,10 +94,6 @@ function issueRef(value: string) {
   return { repo, number, url: `https://github.com/${repo}/issues/${number}` };
 }
 
-export function trackingRepoKey(upstream: string): string | undefined {
-  return issueRef(upstream)?.repo.split("/")[1];
-}
-
 function recordedOutcome(url: string, recorded: string, prefix: string | undefined): Outcome {
   if (!ISSUE_NUMBER.test(recorded.slice(prefix?.length)))
     deferNow("recorded issue is not a plain issue URL");

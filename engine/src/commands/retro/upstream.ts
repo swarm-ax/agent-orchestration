@@ -1,12 +1,10 @@
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
-import { flagText } from "../../commands-retro/argv.ts";
 import {
   deferNow,
   guarded,
   handled,
-  refuse,
   type RetroCommandResult,
   type RetroEnv,
 } from "../../commands-retro/types.ts";
@@ -14,7 +12,7 @@ import { markLock } from "../../slice-router/wrote.ts";
 import { holdLockDb, unsafeLock } from "../shared/lock-db.ts";
 import { parseUpstream, requestOf, upstreamEnv } from "./args.ts";
 import { upstreamLedger } from "./quiet.ts";
-import { decide, trackingRepoKey } from "./route.ts";
+import { decide, trackingRepo } from "./route.ts";
 
 const RESTORE = "action: restore access to the retro ledger and rerun retro-check";
 const CHANGED = "action: the ledger changed during the check; rerun retro-check";
@@ -46,9 +44,7 @@ export function runUpstream(argv: readonly string[], input: RetroEnv): RetroComm
     const flags = parseUpstream(argv);
     const request = requestOf(flags);
     const env = upstreamEnv(flags, input);
-    const ledger = upstreamLedger(env, request.repo, trackingRepoKey(request.upstream));
-    if (flagText(flags, "--signature") !== undefined)
-      refuse("use --dispatch ITEM with --signature");
+    const ledger = upstreamLedger(env, request.repo, trackingRepo(request.upstream));
     const path = ledger + ".retro.lock.sqlite";
     if (unsafeLock(path)) deferNow("Python names an unsafe lock sidecar");
     const wall = Date.now();

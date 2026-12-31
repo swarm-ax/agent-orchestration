@@ -8,7 +8,7 @@
 // Unsupported input that arrives at the lock: return the retry refusal after lock creation.
 // Flags can refuse before touching the ledger. No native route invokes gh.
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import {
   existsSync,
   readdirSync,
@@ -97,6 +97,67 @@ await register([
       ...later,
     },
   ),
+  ...[
+    ["empty active harness overlay", "harnesses:\n  t3: {}\n"],
+    [
+      "active harness priority overlay",
+      "harnesses:\n  t3:\n    preferences:\n      priority: {enabled: true}\n",
+    ],
+  ].map(([name, yaml]) =>
+    c(`upstream with ${name}`, timed(), {
+      ...archived(BOUND),
+      home: { [ARCHIVE]: BOUND, "assets.yaml": yaml ?? "" },
+      env: { T3CODE_THREAD_ID: "test-thread" },
+    }),
+  ),
+  c(
+    "upstream defers an active harness ledger alias",
+    timed().map((arg) => (arg === "demo-app" ? "canonical" : arg)),
+    {
+      home: {
+        [ARCHIVE]: rows(start({ repo: "canonical" }), filing({ repo: "canonical" })),
+        "assets.yaml":
+          "harnesses: {t3: {preferences: {ledger: {repo_aliases: {demo-app: canonical}}}}}\n",
+      },
+      env: { T3CODE_THREAD_ID: "test-thread" },
+      ...later,
+      deferReason: "assets may alias this repo",
+    },
+  ),
+  c("upstream leaves unrelated active overlay aliases to Python", timed(), {
+    home: {
+      [ARCHIVE]: BOUND,
+      "assets.yaml":
+        "harnesses: {t3: {preferences: {ledger: {repo_aliases: {legacy: canonical}}}}}\n",
+    },
+    env: { T3CODE_THREAD_ID: "test-thread" },
+    ...later,
+    deferReason: "harness overlay aliases need Python",
+  }),
+  c("upstream ignores valid harness provider and adapter metadata", timed(), {
+    home: {
+      [ARCHIVE]: BOUND,
+      "assets.yaml":
+        "providers: [{id: sample}]\nharnesses: {t3: {providers: {sample: {service_tier: default}}, adapters: {dispatch: t3}, routines: {tick: {interval_minutes: 5}}}}\n",
+    },
+    env: { T3CODE_THREAD_ID: "test-thread" },
+  }),
+  c("upstream leaves a malformed active overlay to Python", timed(), {
+    home: { [ARCHIVE]: BOUND, "assets.yaml": "harnesses: {t3: {unknown: 1}}\n" },
+    env: { T3CODE_THREAD_ID: "test-thread" },
+    ...later,
+  }),
+  c("upstream refuses signature inside a checkout", timed("--signature", "gate:retro:reason"), {
+    prepare: (box) =>
+      assert.equal(spawnSync("git", ["init", "-q", box.work], { env: box.env }).status, 0),
+  }),
+  c(
+    "upstream refuses signature with valid retro preferences",
+    timed("--signature", "gate:retro:reason"),
+    {
+      home: { "assets.yaml": "preferences: {retro: {min_gap_hours: 1}}\n" },
+    },
+  ),
   ...["NaN", "Infinity", "-Infinity", "1e999"].map((token) =>
     c(`upstream defers ${token} in an archived row`, timed(), {
       ...archived(BOUND + `{"event":"note","weight":${token}}\n`),
@@ -154,10 +215,10 @@ await register([
         },
         defers: token !== "{}",
       }),
-      c(`upstream YAML harnesses=${token} stays with Python`, timed(), {
+      c(`upstream YAML harnesses=${token}`, timed(), {
         ...archived(BOUND),
         home: { [ARCHIVE]: BOUND, "assets.yaml": `harnesses: ${token}\n` },
-        ...later,
+        defers: token !== "{}" && token !== "null",
       }),
     ];
   }),
