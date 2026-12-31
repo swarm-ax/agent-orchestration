@@ -25,7 +25,12 @@ after(() => rmSync(root, { recursive: true, force: true }));
 
 type Mode = "python" | "hybrid" | "ts";
 let made = 0;
-const RUN = pythonRegex(String.raw`; run (orch\.py select .*)$`, "m");
+// What follows a command that is not the last one.
+const TAIL = pythonRegex(String.raw` or(?:, .*)? run\Z`);
+const SETS = pythonRegex(
+  String.raw`set (ARG[0-9]+) to argument ([0-9]+) after orch\.py select`,
+  "g",
+);
 const SELECTION = pythonRegex(String.raw` --selection ([0-9a-f]{32})`);
 const IDS = pythonRegex(String.raw`[0-9a-f]{32}`, "g");
 
@@ -96,15 +101,26 @@ const PICK = ["--implementer", "claude:claude-opus-5-5", "--complexity", "standa
 PICK.push("--risk", "low", "--available", "claude:claude-opus-5-5,codex:gpt-6-2-sol");
 const REVIEW = ["select", "--role", "reviewer", ...PICK, "--run-id", "auto"];
 
-/** The one command an action line ends with, as the shell reads it. */
-function printed(out: string): string[] {
-  const command = RUN.exec(out)?.[1];
-  assert.ok(command !== undefined, out);
-  const read = spawnSync("bash", ["-c", `orch.py() { printf '%s\\0' "$@"; }; ${command}`], {
-    encoding: "utf8",
-    env: { PATH: process.env.PATH, CHECKOUT: "/checkout" },
+/** Every command an action line prints, as the shell reads it with the variables it names set. */
+function commands(out: string, vars: NodeJS.ProcessEnv = {}): string[][] {
+  const line = out.split("\n").find((text) => text.startsWith("action: ")) ?? "";
+  const texts = line.split(" orch.py select ").slice(1);
+  assert.ok(texts.length > 0, out);
+  return texts.map((text) => {
+    const command = text.replace(TAIL, "");
+    const read = spawnSync("bash", ["-c", `f() { printf '%s\\0' "$@"; }; f select ${command}`], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, ...vars },
+    });
+    assert.equal(read.status, 0, command + read.stderr);
+    return read.stdout.split("\0").slice(0, -1);
   });
-  return read.stdout.split("\0").slice(0, -1);
+}
+
+function printed(out: string): string[] {
+  const found = commands(out);
+  assert.equal(found.length, 1, out);
+  return found[0] ?? [];
 }
 
 void test("a short ref is refused with the same command under the full ref, and writes nothing", () => {
@@ -145,26 +161,89 @@ void test("every form that could write a review row is refused, those Python ans
   }
 });
 
-void test("without a remote that proves the item, the action names what is missing", () => {
+const refOf = (args: readonly string[]) => args[args.indexOf("--ref") + 1];
+
+void test("every command a refusal prints runs, and is not refused again", () => {
+  const github = "https://github.com/acme/orchard.git";
+  const other = fixture("https://github.com/other/repo.git");
+  const gitlab = "https://gitlab.com/acme/orchard.git";
+  const mr = "https://gitlab.com/acme/orchard/-/merge_requests/7";
+  const issue = "https://gitlab.com/acme/orchard/-/issues/7";
+  const there = "github.com/other/repo#7";
   const cases: [string | undefined, string, string[]][] = [
-    [undefined, "#7", ["--repo-dir", "/checkout", "--ref", "github.com/OWNER/REPO#7"]],
-    [undefined, FULL, ["--repo-dir", "/checkout", "--ref", FULL]],
-    ["https://github.com/acme/orchard.git", "github.com/other/repo#7", ["--repo-dir", "/checkout"]],
-    ["https://github.com/acme/orchard.git", "#abc", ["--ref", "abc"]],
-    ["https://github.com/acme/orchard.git", "my-plan#2", ["--ref", "my-plan-2"]],
+    [github, "#7", [FULL]],
+    [gitlab, "PR-7", [mr]],
+    [gitlab, "#7", [mr, issue]],
+    [undefined, "#7", ["item-7", there]],
+    [undefined, "7", ["item-7", there]],
+    [undefined, "PR-7", ["item-7", there]],
+    [undefined, "orchard#7", ["orchard-7", there]],
+    [undefined, there, [there, "github.com-other-repo-7"]],
+    [undefined, "https://github.com/other/repo/pull/7", ["https://github.com/other/repo/pull/7"]],
+    [undefined, "https://u:secret@github.com/other/repo/pull/7", []],
+    [github, there, [there, "github.com-other-repo-7"]],
+    [github, "#abc", ["abc", there]],
+    [github, "my-plan#2", ["my-plan-2", there]],
+    [github, "#0", ["item-0", there]],
+    [github, "0", ["item-0", there]],
+    [github, "PR-0", ["item-0", there]],
+    [github, "#PR-7", ["item-PR-7", there]],
+    [github, "#", ["item-local", there]],
+    [github, "a b#7 c", ["a-b-7-c", there]],
+    [github, "other/repo#0", ["other-repo-0", there]],
+    [github, "https://example.com/x", ["https-example.com-x", there]],
   ];
   for (const [remote, ref, wanted] of cases) {
-    const at = fixture();
+    const at = fixture(remote ?? github);
     if (remote === undefined)
       spawnSync("git", ["remote", "remove", "origin"], {
         cwd: at.work,
         env: { PATH: process.env.PATH },
       });
+    const note = JSON.stringify([remote, ref]);
     const done = at.run("hybrid", [...REVIEW, "--ref", ref]);
-    assert.equal(done.rc, 3, `${ref}: ${done.out}${done.err}`);
-    assert.equal(at.rows(), "");
-    const command = printed(done.out);
-    for (const word of wanted) assert.ok(command.includes(word), `${ref}: ${command.join(" ")}`);
+    assert.equal(done.rc, 3, `${note}: ${done.out}${done.err}`);
+    assert.equal(at.rows(), "", note);
+    assert.ok(!done.out.includes("secret"), done.out);
+    const next = commands(done.out, { CHECKOUT: other.work, FULL_REF: there });
+    if (wanted.length > 1 || wanted[0] === FULL || remote === gitlab)
+      assert.deepEqual(next.map(refOf), wanted, note);
+    for (const args of next) {
+      writeFileSync(at.ledger, "");
+      const again = at.run("hybrid", args);
+      assert.equal(again.rc, 0, `${note} -> ${args.join(" ")}: ${again.out}${again.err}`);
+      assert.notEqual(at.rows(), "", note);
+      // Local work stays in this checkout; only a pull request may need another one.
+      assert.equal(args.includes("--repo-dir"), refOf(args)?.includes("other/repo"), note);
+    }
+  }
+});
+
+void test("an argument that may not be echoed becomes a variable to set", () => {
+  for (const remote of [true, false]) {
+    const at = fixture();
+    if (!remote)
+      spawnSync("git", ["remote", "remove", "origin"], {
+        cwd: at.work,
+        env: { PATH: process.env.PATH },
+      });
+    for (const reason of [["--reason", "two\nlines"], ["--reason=two\nlines"]]) {
+      const pick = ["--override", "codex:gpt-6-2-sol@high", ...reason];
+      const args = [...REVIEW, "--ref", "#7", ...pick];
+      writeFileSync(at.ledger, "");
+      const done = at.run("hybrid", args);
+      assert.equal(done.rc, 3, done.out + done.err);
+      const set: NodeJS.ProcessEnv = {};
+      for (const [, name = "", index] of done.out.matchAll(SETS)) set[name] = args[Number(index)];
+      assert.equal(Object.keys(set).length, 1, done.out);
+      const there = { CHECKOUT: fixture().work, FULL_REF: FULL };
+      for (const next of commands(done.out, { ...set, ...there })) {
+        assert.ok(next.includes(reason.at(-1) ?? ""), next.join(" "));
+        writeFileSync(at.ledger, "");
+        const again = at.run("hybrid", next);
+        assert.equal(again.rc, 0, again.out + again.err);
+      }
+    }
   }
 });
 

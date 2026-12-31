@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 
+import { pythonRegex } from "../../parity/regex.ts";
 import { executeRpc } from "../../rpc-executor.ts";
 import { flatRefRefusal, safeRef } from "./flat-ref.ts";
 
@@ -202,7 +203,12 @@ void test("the refusal echoes no credential and no injected line", () => {
     ["log", "--ref", FLAT, "--note", `ssh://user:${secret}@host/o/r`],
   ]) {
     const refusal = flatRefRefusal(argv, { cwd: work, env }) ?? "";
-    assert.ok(refusal.includes("\naction: run orch.py log "), refusal);
+    // A redacted argument is a variable the shell asks for, never a redirection.
+    assert.match(
+      refusal,
+      pythonRegex(String.raw`\naction: (?:set ARG[0-9]+ to .*; )?run orch\.py log `),
+    );
+    assert.equal(refusal.includes("<redacted-argument>"), false, refusal);
     assert.ok(!refusal.includes(secret), refusal);
     assert.ok(!refusal.includes("\naction: evil"), refusal);
   }

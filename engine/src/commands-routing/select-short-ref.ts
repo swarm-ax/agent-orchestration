@@ -4,18 +4,14 @@
 import { dirname, join, resolve } from "node:path";
 
 import cli from "../../contracts/cli-v1.json" with { type: "json" };
-import { shellQuote } from "../commands-dispatch/pycompat.ts";
+import { shellQuote as quoted } from "../commands-dispatch/pycompat.ts";
 import { shortRef, startedShort, type ShortRef } from "../commands/review/short-ref.ts";
-import { echoed } from "../commands/shared/flat-ref.ts";
+import { echoed, rerunArgs } from "../commands/shared/flat-ref.ts";
 import { expandUser } from "../commands/shared/paths.ts";
-import { pythonRegex } from "../parity/regex.ts";
 import { runSelect } from "./select.ts";
 import { action, guarded, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
 
 const NAMES: readonly string[] = cli.orch.select;
-const NUMERIC = pythonRegex(String.raw`^[1-9][0-9]*\Z`);
-const UNSAFE = pythonRegex(String.raw`[^A-Za-z0-9._-]+`, "g");
-const EDGES = pythonRegex(String.raw`^[-.]+|[-.]+\Z`, "g");
 
 /** One option as argparse reads it, by its full name; `at` is the token that holds its value. */
 type Option = { name: string; value: string; at: number; prefix: string };
@@ -42,15 +38,8 @@ function readOptions(argv: readonly string[]): Map<string, Option> {
   return found;
 }
 
-/** `select` again with `ref`, and with a checkout to name when this one proves nothing. */
-function rerun(argv: readonly string[], held: Option, ref: string, dir?: Option | null): string {
-  const words = argv.map((arg, at) => {
-    if (at === held.at) return shellQuote(held.prefix + ref);
-    return dir?.at === at ? `${dir.prefix}"\${CHECKOUT:?}"` : echoed(arg);
-  });
-  if (dir === null) words.unshift('--repo-dir "${CHECKOUT:?}"');
-  return "orch.py select " + words.join(" ");
-}
+const CHECKOUT = '"${CHECKOUT:?}"';
+const FULL_REF = '"${FULL_REF:?}"';
 
 /** The hold of a reviewer `select` whose `--ref` names no verified repository, else undefined. */
 function shortRefHold(argv: readonly string[], env: RoutingEnv): RoutingResult | undefined {
@@ -73,30 +62,41 @@ function shortRefHold(argv: readonly string[], env: RoutingEnv): RoutingResult |
   return handled(3, [action(refusal(argv, held, ref, root, dir))]);
 }
 
-/** What to run instead: under a ref the checkout proves, or naming what would prove one. */
+/** What to run instead. Every command printed runs as it stands, or stops until the variables the
+ * action names are set, and none is refused here again. */
 function refusal(
   argv: readonly string[],
   held: Option,
-  ref: ShortRef,
+  { raw, item, claim, choices, provable, local }: ShortRef,
   root: string,
   dir: Option | undefined,
 ): string {
-  const { item, claim, choices } = ref;
-  const lead = `hold selection; ${echoed(ref.raw)} names no verified repository, so no later command could match its review rows; nothing was written; `;
-  const same = (full: string) => `use ${full} in dispatch-check, review-round and land-check too; `;
-  if (choices.length > 0) {
-    const runs = choices.map((full) => "run " + rerun(argv, held, full));
-    return lead + same(choices.join(" or ")) + runs.join(" or ");
-  }
-  if (!claim.includes("/") && (claim !== "" || !NUMERIC.test(item))) {
-    const label = ref.raw.replaceAll(UNSAFE, "-").replaceAll(EDGES, "") || "LOCAL-LABEL";
-    const local = `for a pull request use github.com/OWNER/REPO#N, and for local work a label without "#"; `;
-    return `${lead}${local}${same("the same --ref")}run ${rerun(argv, held, label)}`;
-  }
-  const full = claim === "" ? `github.com/OWNER/REPO#${item}` : ref.raw;
-  const missing = `no fetch remote of ${shellQuote(root)} names ${claim === "" ? "a repository" : echoed(claim)}`;
-  const run = rerun(argv, held, full, dir ?? null);
-  return `${lead}${missing}: set CHECKOUT to a checkout with that remote; ${same(echoed(full))}run ${run}`;
+  // The ref goes in later: its old value needs no variable, nor does a checkout to replace.
+  const blank = argv.map((arg, at) => (at === held.at ? "" : arg));
+  const { words, note } = rerunArgs(blank, "orch.py select");
+  const run = (ref: string, elsewhere = false): string => {
+    const next = [...words];
+    next[held.at] = held.prefix + ref;
+    if (elsewhere && dir !== undefined) next[dir.at] = dir.prefix + CHECKOUT;
+    else if (elsewhere) next.unshift("--repo-dir " + CHECKOUT);
+    return "run orch.py select " + next.join(" ");
+  };
+  const lead = `hold selection; ${echoed(raw)} names no verified repository, so no later command could match its review rows; nothing was written; `;
+  const same = (full: string) =>
+    `use ${full} in dispatch-check, review-round and land-check too; ${note}`;
+  if (choices.length > 0)
+    return (
+      lead + same(choices.join(" or ")) + choices.map((full) => run(quoted(full))).join(" or ")
+    );
+  const lacks = `no fetch remote of ${echoed(root)} names ${claim === "" ? "its repository" : echoed(claim)}; `;
+  const work = `for local work without a pull request ${run(local)}`;
+  const literal = provable && quoted(raw) === echoed(raw);
+  const set = literal
+    ? ""
+    : ` and FULL_REF to its URL or github.com/OWNER/REPO#${Number(item) > 0 ? item : "N"}`;
+  const pull = `for a pull request set CHECKOUT to a checkout with its fetch remote${set}, then ${run(literal ? quoted(raw) : FULL_REF, true)}`;
+  const ways = literal ? [pull, work] : [work, pull];
+  return lead + lacks + same("the --ref you run with") + ways.join(" or, ");
 }
 
 /** The `select` command: the hold comes before everything `runSelect` answers or leaves to Python. */
