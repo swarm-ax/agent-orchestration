@@ -57,7 +57,7 @@ function filtered(run: Run, rows: SwarmreadyRow[]): SwarmreadyRow[] {
  */
 function preview(run: Run, retireVerdicts: boolean): Answer {
   const { path, detached } = run.request;
-  const selected = path !== undefined ? ["--path", path] : detached ? ["--detached"] : [];
+  const selected = path !== undefined ? ["--path", path] : detached === true ? ["--detached"] : [];
   const useRetire = retireVerdicts && !run.darwin && (path === undefined || !run.nonUtf8);
   const answer = call(run, useRetire ? "retire" : "inventory", selected);
   const rows = filtered(run, answer.rows);

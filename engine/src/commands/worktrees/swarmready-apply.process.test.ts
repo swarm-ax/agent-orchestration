@@ -120,7 +120,9 @@ void test("Linux path and bulk previews honor an exact trusted mount rule and ke
       assert.equal(report.retired, 0);
     }
   }
+  host.env.RUNTIME = "monitor";
   const absent = await retire(host, { operation: "preview", path: join(host.top, "missing") });
+  assert.equal(absent.ok, true, absent.line);
   assert.deepEqual(absent.rows, []);
   assert.ok(fs.existsSync(host.tree));
   assert.deepEqual(host.calls().filter(mutating), []);
