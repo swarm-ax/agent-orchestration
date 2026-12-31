@@ -5,7 +5,7 @@ import * as fs from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
-import { row, run } from "./swarmready-adapter-fixture.process.test.ts";
+import { eligible, row, run } from "./swarmready-adapter-fixture.process.test.ts";
 import { retireWorktrees } from "./swarmready-adapter.ts";
 import type { RetireRequest } from "./swarmready-call.ts";
 import { answers, fakeHost, type FakeHost } from "./swarmready-fake.test.ts";
@@ -37,14 +37,16 @@ const setup = (t: TestContext) => fakeHost(t, PREVIEW_UNLESS_APPLIED);
 const mutating = (call: string) => call.includes(" --apply") || call.includes(" --mode auto");
 
 void test("a filtered preview never calls a mutating retire", async (t) => {
-  const listing = [row("/w/a", { branch: "topic" }), row("/w/b")];
+  const topic = row("/w/a", { branch: "topic" });
+  const listing = [topic, row("/w/b")];
   for (const [request, shape] of [
     [{ path: "/w/a" }, "retire --path /w/a"],
     [{ path: "/w/a", platform: "darwin" as const }, "inventory --path /w/a"],
     [{ branch: "topic" }, "inventory"],
     [{ platform: "darwin" as const }, "inventory"],
   ] as const) {
-    const { report, shapes } = await run(t, { ...request, operation: "preview" }, [listing]);
+    const rows = "path" in request ? [topic] : listing;
+    const { report, shapes } = await run(t, { ...request, operation: "preview" }, [rows]);
     assert.deepEqual(shapes, [shape]);
     if ("branch" in request)
       assert.deepEqual(
@@ -58,7 +60,8 @@ void test("a filtered preview never calls a mutating retire", async (t) => {
 
 for (const visibility of [undefined, "strict", "unknown", "same-uid-visible"])
   void test(`Linux process visibility for ${visibility ?? "an absent setting"}`, async (t) => {
-    const host = fakeHost(t, answers([]));
+    const path = "/w/a";
+    const host = fakeHost(t, answers([eligible(path)]));
     const config = join(host.top, "config", "swarmready");
     fs.mkdirSync(config, { recursive: true });
     fs.writeFileSync(
@@ -67,14 +70,14 @@ for (const visibility of [undefined, "strict", "unknown", "same-uid-visible"])
       { mode: 0o600 },
     );
     assert.equal((await retire(host, { operation: "preview" })).ok, true);
-    assert.equal((await retire(host, { path: host.tree })).ok, true);
-    assert.equal((await retire(host, { path: host.tree, operation: "preview" })).ok, true);
+    assert.equal((await retire(host, { path })).ok, true);
+    assert.equal((await retire(host, { path, operation: "preview" })).ok, true);
     fs.writeFileSync(host.assets, AUTO);
     assert.equal((await retire(host, { mode: "auto" })).ok, true);
 
     const [preview = "", apply = "", scoped = "", auto = ""] = host.calls();
     assert.ok(preview.startsWith("worktree retire ") && !mutating(preview));
-    assert.ok(apply.includes(`--path ${host.tree} --apply`));
+    assert.ok(apply.includes(`--path ${path} --apply`));
     assert.ok(scoped.startsWith("worktree retire ") && !mutating(scoped));
     assert.ok(auto.includes("--mode auto"));
     for (const args of [preview, apply, scoped])
@@ -172,17 +175,23 @@ void test("a scoped preview fails when Swarmready gives no verdict for the reque
     next: "swarmready help worktree",
   };
   for (const [rows, expected] of [
-    [[preference], "unknown-retirement-preference: invalid containers preference. Next: swarmready help worktree"],
+    [
+      [preference],
+      "unknown-retirement-preference: invalid containers preference. Next: swarmready help worktree",
+    ],
     [[row(path), preference], "Next: swarmready help worktree"],
     [[row("/w/ab", { next: "git worktree list" })], "Next: git worktree list"],
-    [[row(path, { reason: "inspection-timeout", next: "git worktree list" })], "inspection-timeout. Next: git worktree list"],
+    [
+      [row(path, { reason: "inspection-timeout", next: "git worktree list" })],
+      "inspection-timeout. Next: git worktree list",
+    ],
     [[], "Next: git -C "],
   ] as const) {
     const { report } = await run(t, { operation: "preview", path }, [[...rows]]);
     assert.equal(report.ok, false, JSON.stringify(rows));
     assert.deepEqual(report.rows, []);
-    assert.ok(report.line?.startsWith("action: "), report.line);
-    assert.ok(report.line.includes(expected), report.line);
+    assert.ok((report.line ?? "").startsWith("action: "), report.line);
+    assert.ok((report.line ?? "").includes(expected), report.line);
   }
 });
 
@@ -193,6 +202,19 @@ void test("a preview passes no --apply and deletes nothing", async (t) => {
     assert.equal(report.retired, 0);
     assert.ok(fs.existsSync(host.tree));
   }
+  assert.deepEqual(host.calls().filter(mutating), []);
+});
+
+void test("a scoped preview accepts the canonical path of a checkout alias", async (t) => {
+  const host = setup(t);
+  const path = join(host.top, "alias");
+  fs.symlinkSync(host.tree, path);
+  const report = await retire(host, { operation: "preview", path });
+  assert.equal(report.ok, true, report.line);
+  assert.deepEqual(
+    report.rows.map((r) => r.path),
+    [host.tree],
+  );
   assert.deepEqual(host.calls().filter(mutating), []);
 });
 

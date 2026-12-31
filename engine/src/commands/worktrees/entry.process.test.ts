@@ -37,7 +37,14 @@ void test("orch worktrees: an assets retire: off is never re-enabled by AGENTS.m
 
 void test("orch worktrees --path lists and retires one checkout through swarmready", (t) => {
   const row = { path: "/w/a b", branch: null, verdict: "retired", reason: "retired" };
-  const host = fakeHost(t, answers([row]));
+  const host = fakeHost(
+    t,
+    `case " $* " in
+      *" --apply "*) ${answers([row])} ;;
+      *" --path "*) printf '{"data":[{"path":"%s","verdict":"keep","reason":"dirty"}],"error":null}' "\${CALLS%/*}/linked" ;;
+      *) ${answers([])} ;;
+    esac`,
+  );
   const retire = orch(host, ["--retire", "--path", "../linked"]);
   assert.deepEqual([retire.status, retire.stdout], [0, "retired '/w/a b'\naction: ok\n"]);
   const preview = orch(host, ["--path", host.tree]);

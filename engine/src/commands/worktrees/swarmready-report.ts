@@ -1,4 +1,6 @@
 /** What a run's rows mean: which checkouts `--path` may retire and the one line worth showing. */
+import { realpathSync } from "node:fs";
+
 import { pythonRegex } from "../../parity/regex.ts";
 import { shellQuote } from "../../supervision/text.ts";
 import type { Answer, Run, SwarmreadyRow } from "./swarmready-call.ts";
@@ -12,6 +14,59 @@ export const nonUtf8 = (rows: SwarmreadyRow[]): boolean =>
   rows.some((row) => row.reason === "non-utf8-registration");
 export const isRetired = (row: SwarmreadyRow): boolean =>
   row.verdict === "retired" || row.verdict === "already-retired";
+
+const queryErrors = new Set([
+  "admission-timeout",
+  "admission-unavailable",
+  "discovery-failed",
+  "inspection-incomplete",
+  "inspection-timeout",
+  "platform-unsupported",
+  "registration-missing",
+  "runtime-unsupported",
+  "stat-timeout",
+  "unknown-retirement-preference",
+  "unverified-policy",
+  "user-retirement-disabled",
+]);
+
+/** Swarmready can report a canonical path when the caller uses a checkout alias. */
+function matchesPath(requested: string, reported: string): boolean {
+  if (requested === reported) return true;
+  try {
+    return realpathSync(requested) === reported;
+  } catch {
+    return false;
+  }
+}
+
+export function requirePathVerdict(run: Run, path: string, answer: Answer): void {
+  if (answer.failure !== undefined) throw new Error(answer.failure);
+  const [first] = answer.rows;
+  const problem = answer.rows.find((row) => row.path === undefined || queryErrors.has(row.reason));
+  if (
+    problem === undefined &&
+    answer.rows.length === 1 &&
+    first?.path !== undefined &&
+    (first.verdict === "keep" || first.verdict === "retire") &&
+    matchesPath(path, first.path)
+  )
+    return;
+
+  const row = problem ?? first;
+  const next =
+    typeof row?.next === "string" && row.next.trim() !== ""
+      ? row.next
+      : `git -C ${shellQuote(run.root)} worktree list --porcelain`;
+  if (problem?.reason === "registration-missing")
+    throw new Error(
+      `registration-missing: --path must match a registered worktree in --repo-dir. Next: ${next}`,
+    );
+  const detail =
+    problem?.reason ?? "swarmready did not return one verdict for the requested checkout";
+  const message = typeof problem?.message === "string" ? `${detail}: ${problem.message}` : detail;
+  throw new Error(`${message}${message.endsWith(".") ? "" : "."} Next: ${next}`);
+}
 
 /** What `--path` may retire. macOS inventory cannot see processes; `retire --path` can. */
 export function candidates(run: Run, rows: SwarmreadyRow[]): string[] {

@@ -10,7 +10,6 @@ import { resolve } from "node:path";
 
 import { ASSETS_ENV } from "../../core/assets.ts";
 import { messageOf, removeScratch } from "../../installer/files.ts";
-import { shellQuote } from "../../supervision/text.ts";
 import { checkoutRoot } from "../selection/io.ts";
 import { locateInstalled, locateSwarmready, type Located } from "./swarmready-bin.ts";
 import {
@@ -21,7 +20,13 @@ import {
   type SwarmreadyRow,
 } from "./swarmready-call.ts";
 import { configure, createScratch, registered, userPreferences } from "./swarmready-config.ts";
-import { candidates, isRetired, lineFor, nonUtf8 } from "./swarmready-report.ts";
+import {
+  candidates,
+  isRetired,
+  lineFor,
+  nonUtf8,
+  requirePathVerdict,
+} from "./swarmready-report.ts";
 import { readWorktreePolicy, type WorktreePolicy } from "./worktree-policy.ts";
 
 export { sessionsCommandEnv } from "./ownership-source.ts";
@@ -61,20 +66,8 @@ function preview(run: Run, retireVerdicts: boolean): Answer {
   const selected = path !== undefined ? ["--path", path] : detached === true ? ["--detached"] : [];
   const useRetire = retireVerdicts && !run.darwin && (path === undefined || !run.nonUtf8);
   const answer = call(run, useRetire ? "retire" : "inventory", selected);
-  // Preserve inventory's failed lookup for an unregistered path in a manual listing.
-  if (
-    useRetire &&
-    path !== undefined &&
-    run.request.operation === "preview" &&
-    answer.unanswered !== true &&
-    answer.failure === undefined &&
-    answer.rows.length === 1 &&
-    answer.rows[0]?.verdict === "keep" &&
-    answer.rows[0].reason === "registration-missing"
-  )
-    throw new Error(
-      `registration-missing: --path must match a registered worktree in --repo-dir. Next: git -C ${shellQuote(run.root)} worktree list --porcelain`,
-    );
+  if (path !== undefined && run.request.operation === "preview")
+    requirePathVerdict(run, path, answer);
   const rows = filtered(run, answer.rows);
   if (answer.unanswered !== true) return { rows, failure: answer.failure };
   return { rows: rows.filter(isRetired), failure: answer.failure, unanswered: true };
@@ -207,7 +200,7 @@ const prefixOf = (request: RetireRequest): string =>
 const stopped = (line: string): RetireReport => ({ ok: false, rows: [], retired: 0, line });
 
 function crashed(request: RetireRequest, error: unknown): RetireReport {
-  const cause = messageOf(error).replaceAll("\n", " ");
+  const cause = messageOf(error).replaceAll("\r", " ").replaceAll("\n", " ");
   return stopped(
     `${prefixOf(request)} worktrees could not be retired (${cause}); orch removes nothing itself; check git worktree list, then rerun`,
   );
