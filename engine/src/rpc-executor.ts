@@ -14,6 +14,7 @@ import {
   isValidRpcId,
   notRunReply,
   parserReply,
+  probeRpcScope,
   resolveCaller,
   usageError,
   type RpcReply as Reply,
@@ -61,6 +62,7 @@ type RpcOptions = { durable?: boolean | undefined };
 type Caller = {
   cwd: string;
   env: NodeJS.ProcessEnv;
+  probeBridge?: slices.RouteContext["probeBridge"];
   permit?: Permit;
   pipe?: boolean;
 } & RpcOptions;
@@ -85,6 +87,7 @@ function invoke(
   const route = {
     env: caller.env,
     assets: { preferences: { runtime: { engine: "ts" } } },
+    ...(caller.probeBridge === undefined ? {} : { probeBridge: caller.probeBridge }),
     nativeAvailable: false,
     nodeAvailable: true,
   };
@@ -165,6 +168,12 @@ function prepareCommand(
   if (keyedHelp !== undefined) return keyedHelp;
   if (deferOptions(argv, harness, method)) return defer;
   if (batch && command === "surface") return defer;
+  if (command === "probe" && harness !== null) {
+    const scope = probeRpcScope(caller.env, harness, argv);
+    return scope === undefined
+      ? defer
+      : commandAction(command, argv, method, id, { ...caller, ...scope });
+  }
   return commandAction(command, argv, method, id, withHarness(caller, harness));
 }
 
@@ -221,7 +230,7 @@ function commandAction(
   id: unknown,
   caller: Caller,
 ): Action {
-  const answer = parserReply(command, argv, id, caller, defer);
+  const answer = parserReply(command, argv, id, caller, method, defer);
   if (answer !== undefined) return answer;
   const index = argv.findIndex(
     (arg) => arg === "--idempotency-key" || arg.startsWith("--idempotency-key="),
@@ -261,7 +270,8 @@ function commandAction(
   );
   if (board !== undefined) return board;
   // Even a surface query can record a gate when an index exists.
-  if (command === "surface" || !supported.has(command)) return defer;
+  if (command === "surface" || (!supported.has(command) && caller.probeBridge === undefined))
+    return defer;
   return () => invoke(command, argv, id, caller, method === "query");
 }
 

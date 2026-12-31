@@ -117,7 +117,9 @@ function nativeHostCapacity(cpus: number, read: (path: string) => string): numbe
   if (memory === undefined || !/^[0-9]+(?:\.[0-9]+)?$/u.test(load))
     return "host MemAvailable or 1-minute load unavailable";
   if (Number(memory) < 24 * 2 ** 20) return "host MemAvailable below 24 GiB";
-  if (Number(load) >= cpus) return "host 1-minute load at or above the CPU count";
+  // Builds run at low priority, so they yield to other work well above one load per CPU.
+  const ceiling = threshold("AO_NATIVE_BUILD_MAX_LOAD", 3 * cpus);
+  if (Number(load) >= ceiling) return `host 1-minute load at or above ${ceiling}`;
   return Number(memory);
 }
 
