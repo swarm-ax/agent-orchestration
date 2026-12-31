@@ -27,7 +27,7 @@ void test("ownership resolves empty Git path output against the working director
   assert.equal(result.repo, dirname(realpathSync(".")));
 });
 
-// Envelope and claim fields pinned to ownership.v1.schema.json at SwarmReady tools-v0.13.0.
+// Envelope and claim fields pinned to ownership.v1.schema.json at SwarmReady tools-v0.20.0.
 void test("ownership combines the three sources using exact ownership.v1 keys and one locator per claim", (t) => {
   const fx = fixture(t);
   fx.git("remote", "add", "origin", "ssh://git@example.test/owner/repo.git");
@@ -92,10 +92,11 @@ void test("ownership combines the three sources using exact ownership.v1 keys an
     "observed_at",
     "repo",
     "sources",
+    "unclaimed",
     "valid_until",
   ]);
   assert.equal(output.repo, repo);
-  assert.equal(output.complete, false);
+  assert.equal(output.complete, true);
   assert.equal(Date.parse(output.valid_until) - Date.parse(output.observed_at), 900_000);
   assert.deepEqual(
     output.sources,

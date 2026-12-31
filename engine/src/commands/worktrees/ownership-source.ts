@@ -40,6 +40,14 @@ export function bytes(path: string): Buffer {
   }
 }
 export const sessionsCommandEnv = "AO_WORKTREES_SESSIONS_COMMAND";
+export const timeoutEnv = "AO_WORKTREES_SESSIONS_TIMEOUT_MS";
+
+export function exportTimeoutMs(env: NodeJS.ProcessEnv): number {
+  const value = Number(env[timeoutEnv] ?? "60000");
+  if (!Number.isInteger(value) || value <= 0 || value > 2_147_483_647)
+    throw new Error(`set ${timeoutEnv} to a positive number of milliseconds and rerun`);
+  return value;
+}
 
 /** The assets file in use, beside which the ledger and plans live, and its content. */
 export function ownershipAssets(): { file: string; config: AssetsLoad } {

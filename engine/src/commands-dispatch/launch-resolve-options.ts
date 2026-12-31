@@ -1,6 +1,7 @@
 // Pure rubric classification, harness resolution, effort option keys, T3 selection options, and
 // offer validation for `orch launch` (LN-2, #618). Never reads or writes host state.
 import { badPairs } from "../commands-routing/inputs.ts";
+import { orchestratorPrefs } from "../commands-routing/orchestrator-prefs.ts";
 import type { SelectHost } from "../commands-routing/select-host.ts";
 import { PyFloat, type PyObject } from "../commands/landing/forge/py-json.ts";
 import { providerQuirk, UNPROVEN } from "../host/quirks.ts";
@@ -32,15 +33,12 @@ const EFFORT_KEYS = [
   ["codex", "reasoningEffort"],
   ["antigravity", "thought_level"],
 ] as const;
-const ORCH_TIERS = ["T1", "T2", "T3"] as const;
 export const COMPLEXITIES = ["trivial", "standard", "hard", "frontier"] as const;
 const RISKS = ["low", "medium", "high"] as const;
 
 /** Pure rubric math matching `orch_dispatch_orchestrator._classify_rubric`. */
 export function classifyRubric(rubric: LaunchRubric, assets?: YamlMap): RubricInfo {
-  const prefs = assets?.get("preferences");
-  if (prefs instanceof Map && prefs.get("orchestrator") !== undefined)
-    deferNow("orchestrator preferences");
+  const { tiers } = orchestratorPrefs(assets);
   const total = rubric.size + rubric.uncertainty + rubric.deps + rubric.verification;
   const complexity =
     total <= 1
@@ -51,7 +49,7 @@ export function classifyRubric(rubric: LaunchRubric, assets?: YamlMap): RubricIn
           ? COMPLEXITIES[2]
           : COMPLEXITIES[3];
   const risk = RISKS[rubric.consequences] ?? deferNow("invalid consequences score");
-  const orchTier = ORCH_TIERS[rubric.coordination] ?? deferNow("invalid coordination");
+  const orchTier = tiers[rubric.coordination] ?? deferNow("invalid coordination");
   return {
     complexity,
     risk,
