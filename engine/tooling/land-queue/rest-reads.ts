@@ -375,8 +375,7 @@ function build({ repo, getPage, threads }: Api) {
       return list(object(found, "page")["workflow_runs"], "workflow runs").map(workflowRun);
     },
     async runJobsRest(runId: number, everyAttempt = false) {
-      const filter = everyAttempt ? "filter=all&" : "";
-      const path = `${api}/actions/runs/${runId}/jobs?${filter}per_page=100&page=`;
+      const path = `${api}/actions/runs/${runId}/jobs?${everyAttempt ? "filter=all&" : ""}per_page=100&page=`;
       return every(path, "workflow job", "jobs", workflowJob);
     },
     async mergedPullsSinceRest(sinceIso: string, baseBranch: string) {

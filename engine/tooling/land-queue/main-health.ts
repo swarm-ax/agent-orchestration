@@ -48,7 +48,7 @@ export async function mainHealth(github: Reads, runUrl: string): Promise<MainHea
   }
 }
 
-export const redMainLine = (url: string): string =>
+const redMainLine = (url: string): string =>
   `- main is red: the engine build failed in ${url}. Only urgent pulls are batched until a newer ` +
   `publication of main succeeds. If the failure is flaky, run gh run rerun --failed on that run; ` +
   `otherwise enqueue the fix with --urgent.`;

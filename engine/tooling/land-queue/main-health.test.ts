@@ -57,7 +57,10 @@ void test("a failed read does not hold the queue", async () => {
 void test("inconclusive pushes do not hide an older build failure", async () => {
   const runs = [8, 7, 6, 5, 4, 3].map((id) => run(id, "failure"));
   const jobs = Object.fromEntries(runs.map(({ id }) => [id, VERIFY]));
-  assert.deepEqual(await mainHealth(forge([...runs, run(2, "failure")], { ...jobs, 2: BUILD }), HERE), RED);
+  assert.deepEqual(
+    await mainHealth(forge([...runs, run(2, "failure")], { ...jobs, 2: BUILD }), HERE),
+    RED,
+  );
 });
 
 void test("a rerun of the failed build holds until it ends well", async () => {
@@ -77,9 +80,15 @@ void test("a rerun of the failed build holds until it ends well", async () => {
 void test("no amount of inconclusive pushes forgets a failure or invents one", async () => {
   const many = (conclusion: string) =>
     Array.from({ length: 90 }, (_, index) => run(100 - index, conclusion));
-  const cancelled = await mainHealth(forge([...many("cancelled"), run(2, "failure")], { 2: BUILD }), HERE);
+  const cancelled = await mainHealth(
+    forge([...many("cancelled"), run(2, "failure")], { 2: BUILD }),
+    HERE,
+  );
   assert.deepEqual(cancelled, RED);
   const jobs = Object.fromEntries(many("failure").map(({ id }) => [id, VERIFY]));
-  assert.deepEqual(await mainHealth(forge([...many("failure"), run(2, "success")], jobs), HERE), {});
+  assert.deepEqual(
+    await mainHealth(forge([...many("failure"), run(2, "success")], jobs), HERE),
+    {},
+  );
   assert.deepEqual(await mainHealth(forge(many("failure"), jobs), HERE), {});
 });
