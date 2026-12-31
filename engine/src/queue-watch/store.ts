@@ -44,6 +44,7 @@ export type Health = {
 export const HEARTBEAT_MS = 5 * 60_000;
 // Two missed heartbeats. Design v3 said 3 minutes, which needs a disk write in every check.
 const STALE_MS = 12 * 60_000;
+const IN_USE_MS = 86_400_000;
 const MAX_ERRORS = 3;
 export const REPO_SLUG = pythonRegex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$");
 export const SHA = pythonRegex("^(?:[0-9a-f]{40}|[0-9a-f]{64})$");
@@ -83,10 +84,10 @@ function exclusively<T>(dir: string, step: () => T): T {
 }
 
 const stem = (repo: string, pr: number): string => `${repo.replace("/", "__")}__${pr}`;
-const watchPath = (dir: string, repo: string, pr: number): string =>
+export const watchPath = (dir: string, repo: string, pr: number): string =>
   join(dir, "watches", `${stem(repo, pr)}.json`);
 
-function writeRecord(path: string, value: unknown): void {
+export function writeRecord(path: string, value: unknown): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const temporary = `${path}.${process.pid}.tmp`;
   writeFileSync(temporary, `${JSON.stringify(value)}\n`, { mode: 0o600 });
@@ -133,12 +134,23 @@ export function readWatch(path: string): Watch | undefined {
   return valid ? watch : undefined;
 }
 
-export function addWatch(dir: string, watch: Watch): void {
-  exclusively(dir, () => writeRecord(watchPath(dir, watch.repo, watch.pr), watch));
+/** Returns the watch in place afterwards: the one already held when `keep` accepts it. */
+export function addWatch(dir: string, watch: Watch, keep?: (held: Watch) => boolean): Watch {
+  const path = watchPath(dir, watch.repo, watch.pr);
+  return exclusively(dir, () => {
+    const held = readWatch(path);
+    if (held !== undefined && keep?.(held) === true) return held;
+    writeRecord(path, watch);
+    return watch;
+  });
 }
 
-export function removeWatch(dir: string, repo: string, pr: number): void {
-  exclusively(dir, () => rmSync(watchPath(dir, repo, pr), { force: true }));
+/** With a `thread`, removes only a watch of that thread. */
+export function removeWatch(dir: string, repo: string, pr: number, thread?: string): void {
+  const path = watchPath(dir, repo, pr);
+  exclusively(dir, () => {
+    if (thread === undefined || readWatch(path)?.thread === thread) rmSync(path, { force: true });
+  });
 }
 
 /** Runs `step` unless another process replaced or removed the watch since it was read. */
@@ -189,6 +201,13 @@ export function serviceRunning(dir: string): boolean {
   const release = tryLock(serviceLock(dir), 0);
   release?.();
   return release === undefined;
+}
+
+/** Whether watches have a reader here: a service that runs, or did in the last day. */
+export function serviceInUse(dir: string, now: number): boolean {
+  if (serviceRunning(dir)) return true;
+  const health = readHealth(dir);
+  return health !== undefined && now - Date.parse(health.lastOkAt || health.startedAt) < IN_USE_MS;
 }
 
 /** Why a service that should be running is not doing its job; a stopped or absent one is silent. */

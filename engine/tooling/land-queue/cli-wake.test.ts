@@ -6,6 +6,7 @@ import { createGitHub } from "./github.ts";
 import type { ProbeSlot, QueueWal } from "./state.ts";
 import type { PullSnapshot } from "./types.ts";
 import { restStubs } from "./wait-fixture.ts";
+import { watchHome } from "./watch-fixture.ts";
 
 const TOKEN = "ghs_secret_token";
 const HEAD = "a".repeat(40);
@@ -38,9 +39,10 @@ type Setup = Partial<{
   fail: "GET" | "POST";
   pulls: PullSnapshot[];
   wal: QueueWal | null | undefined;
+  env: NodeJS.ProcessEnv;
 }>;
 
-function queue({ statuses = [], fail, pulls = [pull(5)], wal }: Setup = {}) {
+function queue({ statuses = [], fail, pulls = [pull(5)], wal, env }: Setup = {}) {
   const requests: string[] = [];
   const lines: string[] = [];
   const bodies: unknown[] = [];
@@ -87,6 +89,7 @@ function queue({ statuses = [], fail, pulls = [pull(5)], wal }: Setup = {}) {
     github,
     repo: "o/r",
     readState,
+    env,
     out: (line: string) => void lines.push(line),
   };
   return {
@@ -243,4 +246,15 @@ void test("withdraw names the retry command when the wake fails", async () => {
     const error = q.lines[1] ?? "";
     assert.ok(error.includes(RETRY) && !error.includes(TOKEN), error);
   }
+});
+
+void test("enqueue registers the watch, still suggests wait, and withdraw drops it", async (t) => {
+  const { home, names } = watchHome(t);
+  const env = { HOME: home, T3CODE_THREAD_ID: "thread-1" };
+  const q = queue({ env, pulls: [pull(5, ["land"])] });
+  assert.equal(await q.run(...enqueue), 0);
+  assert.deepEqual(names("watches"), ["o__r__5.json"]);
+  assert.match(q.lines.join("\n"), /^next: run in background: .* wait 5 /mu);
+  assert.equal(await q.run("withdraw", "5"), 0);
+  assert.deepEqual(names("watches"), []);
 });

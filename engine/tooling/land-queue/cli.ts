@@ -13,7 +13,7 @@ import {
 import { reviewGate, type GateOptions } from "./review-gate.ts";
 import { readWal, type ActiveWal, type ProbeSlot, type QueueWal } from "./state.ts";
 import { DEFAULT_CONFIG, type PullSnapshot } from "./types.ts";
-import { waitForQueue, type WaitDeps } from "./wait.ts";
+import { unwatchPull, watchedWait, watchPull, type WaitDeps } from "./watch-hooks.ts";
 
 export type CliDeps = Omit<WaitDeps, "github"> & {
   github: Pick<
@@ -38,6 +38,8 @@ export type CliDeps = Omit<WaitDeps, "github"> & {
   runCheck?: Parameters<typeof reviewGate>[3];
   readState?: (() => QueueWal | null) | undefined;
   requiredPrChecks?: readonly string[] | undefined;
+  /** Identifies the calling thread to the queue watch; without it nothing is registered. */
+  env?: NodeJS.ProcessEnv | undefined;
 };
 const USAGE =
   "usage: enqueue <pr> --head <sha> [--risk low|medium|high] [--ref <ref>] [--plan-ref <slug>] [--repo-name <name>] [--repo-dir <dir>] [--mechanical-release] [--urgent] | withdraw <pr> | status [--json] | metrics [--hours <n>] [--json] | wait <pr>... [--head <sha>] [--interval <sec>] [--timeout <sec>] [--json]\n" +
@@ -136,6 +138,7 @@ async function enqueue(
     await github.removeLabel(n, other);
   await github.addLabel(n, label);
   out(`enqueued: #${n} head=${head} label=${label}`);
+  watchPull(deps, n, head);
   if (checks.status === "pending") out(formatPrChecksPendingNote(n, checks.pending));
   const code = await wake(deps);
   if (code === 0)
@@ -230,7 +233,7 @@ async function metrics(argv: readonly string[], { github, now = Date.now, out }:
   return 0;
 }
 export async function runCli(argv: readonly string[], deps: CliDeps): Promise<number> {
-  if (argv[0] === "wait") return waitForQueue(argv.slice(1), deps, USAGE);
+  if (argv[0] === "wait") return watchedWait(argv.slice(1), deps, USAGE);
   if (argv[0] === "metrics") return metrics(argv.slice(1), deps);
   const { values, positionals } = parseArgs({
     args: [...argv],
@@ -258,6 +261,7 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
   if (number !== undefined && command === "withdraw" && flags === "") {
     for (const label of queueLabels(await deps.github.pullRest(number)))
       await deps.github.removeLabel(number, label);
+    unwatchPull(deps, number);
     deps.out(`withdrawn: #${number}`);
     return wake(deps, () => othersIdle(deps, number));
   }
@@ -276,6 +280,7 @@ if (import.meta.main) {
       out: (line) => console.log(line),
       sleep: promisify(setTimeout),
       now: Date.now,
+      env: process.env,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

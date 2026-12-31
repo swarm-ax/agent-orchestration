@@ -12,6 +12,10 @@ export type WaitDeps = {
   sleep?: (ms: number) => Promise<unknown>;
   now?: () => number;
   graceMs?: number;
+  /** Called on every check for each pull request still queued, with its head on GitHub. */
+  queued?: (pr: number, head: string) => void;
+  /** Called when the wait ends on one pull request, with the head it was about. */
+  exited?: (pr: number, head: string) => void;
 };
 
 const QUEUE_LABELS = [DEFAULT_CONFIG.landLabel, DEFAULT_CONFIG.urgentLabel];
@@ -194,6 +198,7 @@ async function poll(
   for (const pull of pulls) {
     const result = await departure(deps, pull, head, window);
     if (result !== undefined) return result;
+    deps.queued?.(pull.number, pull.headSha);
   }
   return undefined;
 }
@@ -212,6 +217,8 @@ export async function waitForQueue(
       ? Math.min(2_000, Math.max(1, Math.floor(timeoutMs / 4)))
       : 0;
   const finish = (result: Result) => {
+    const about = result.expectedHead ?? result.head;
+    if (result.pr !== null && about !== null) deps.exited?.(result.pr, about);
     out(json === true ? JSON.stringify(result) : describe(result));
     return EXIT_CODES[result.outcome];
   };

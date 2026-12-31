@@ -223,8 +223,9 @@ async function cycle(service: Service, session: Session): Promise<CheckError | u
         if (note(repo, error).pauseMs !== undefined) return last.failure;
       }
   }
-  for (const path of listRecords(join(service.dir, "outbox")))
-    if (service.now() - statSync(path).mtimeMs > KEEP_MS) rmSync(path, { force: true });
+  for (const folder of ["outbox", "wait-exited"])
+    for (const path of listRecords(join(service.dir, folder)))
+      if (service.now() - statSync(path).mtimeMs > KEEP_MS) rmSync(path, { force: true });
   return last.failure;
 }
 
