@@ -12,10 +12,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 
 import { guardDefer, isWriteGuardOutput } from "../../../tooling/parity/write-guard.ts";
 import { backlogMicros } from "../../backlog/timestamp.ts";
+import { engineFile } from "../../engine-paths.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { lineageDump } from "./lineage-dump.ts";
 import { isLaunchCommand, maskLaunchClientRequestIds } from "./scrub-launch.ts";
@@ -379,7 +379,7 @@ function commit(dir: string, path: string): { base: string; head: string } {
  * filled in its ledger, and the two commits of its checkout.
  */
 export function buildHost(box: string, now: string, path: string): { base: string; head: string } {
-  const shape = fileURLToPath(new URL("./", import.meta.url));
+  const shape = engineFile("src/slice-router/host-shape/");
   const home = join(box, "home");
   const work = join(box, "orchard");
   rmSync(box, { recursive: true, force: true });

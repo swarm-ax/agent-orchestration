@@ -58,6 +58,7 @@ void test("the merge-chain row is stamped in the --now offset", () => {
     { cwd: process.cwd(), env: {}, out: () => undefined },
     {
       a: { now: NOW },
+      replay: { now: NOW },
       repoDir: process.cwd(),
       ledgerPath: "ledger.jsonl",
       assets: new Map(),

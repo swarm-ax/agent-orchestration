@@ -105,6 +105,23 @@ for (const initial of ["missing", "stale"]) {
   });
 }
 
+void test("a refused rubric publishes the snapshot and answers as Python", (t) => {
+  const box = sandbox(t, adapter);
+  const refused = [...args, "--rubric", "size=1"];
+  const actual = runNative(refused, box.options);
+  assert.deepEqual(readDiscoveryCache(box.cache)?.pairs, ["codex:gpt-6-2-sol"]);
+  const expected = spawnSync(
+    "python3",
+    ["-I", oracle.pathname, ...refused, "--available", `@${box.cache}`],
+    { ...box.options, env: { ...box.options.env, _AO_HANDED_OFF: "1" } },
+  );
+  assert.equal(expected.status, 1);
+  assert.deepEqual(
+    [actual.status, actual.stdout, actual.stderr],
+    [expected.status, expected.stdout, expected.stderr],
+  );
+});
+
 void test("failed capture preserves the missing-cache hold and the stale snapshot", (t) => {
   const box = sandbox(t, "printf '%s' 'diagnostic' >&2; exit 1");
   seedStale(box);
@@ -143,7 +160,7 @@ for (const [label, slug] of [
 for (const flags of [
   ["--ui"],
   ["--ref", "item", "--implementer", "gpt-6-2-sol"],
-  ["--rubric", "fixture"],
+  ["--rubric", "fixture", "--base", "main"],
   ["--phase", "review"],
   [],
 ]) {

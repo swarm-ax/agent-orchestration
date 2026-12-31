@@ -719,6 +719,19 @@
           {"orch": ["review-round", "--repo-dir", "checkout", "--base", "5a1d0a29b397bb477ce3ddd313112ac7cf0fc792", "--head", "8b2baffcf985433d537d542586eebc51d4c7d637", "--run-id", "h1b-hp-r1", "--result", "clean", "--reviewer", "pool-b:engine-b@high", "--implementer", "engine-a", "--evidence", "checks:green", "--ref", "EX-2020", "--ledger", "unaffected-tail.jsonl", "--assets", "pools.yaml", "--catalog", "catalog.yaml", "--now", "2026-11-20T21:00:00Z"], "response": "action: review complete"}
         ]
       }
+    },
+    {
+      "engine_only": true,
+      "git": true,
+      "checkout_remote": "https://github.com/example/checkout.git",
+      "checkout_default_branch": true,
+      "context": {"base": "5a1d0a29b397bb477ce3ddd313112ac7cf0fc792", "head": "8b2baffcf985433d537d542586eebc51d4c7d637"},
+      "steps": {
+        "reviewer-select-short-ref": [
+          {"orch": ["select", "--run-id", "short-ref-selection", "--repo-dir", "checkout", "--role", "reviewer", "--complexity", "standard", "--risk", "low", "--implementer", "engine-a", "--available", "pool-b:engine-b", "--assets", "pools.yaml", "--catalog", "catalog.yaml", "--ledger", "short-ref.jsonl", "--ref", "#41"], "rc": 3, "response": "action: hold selection; '#41' names no verified repository, so no later command could match its review rows; nothing was written; use github.com/example/checkout#41 in dispatch-check, review-round and land-check too; run orch.py select --run-id short-ref-selection --repo-dir checkout --role reviewer --complexity standard --risk low --implementer engine-a --available pool-b:engine-b --assets pools.yaml --catalog catalog.yaml --ledger short-ref.jsonl --ref 'github.com/example/checkout#41'", "line_counts": {"short-ref.jsonl": 0}},
+          {"orch": ["select", "--run-id", "short-ref-selection", "--repo-dir", "checkout", "--role", "reviewer", "--complexity", "standard", "--risk", "low", "--implementer", "engine-a", "--available", "pool-b:engine-b", "--assets", "pools.yaml", "--catalog", "catalog.yaml", "--ledger", "short-ref.jsonl", "--ref", "github.com/example/checkout#41"], "response": "action: dispatch reviewer pool-b/engine-b @ high (service_tier=default) now; bind its run with orch.py dispatch-check --selection short-ref-selection ...", "line_counts": {"short-ref.jsonl": 1}}
+        ]
+      }
     }
   ]
 }

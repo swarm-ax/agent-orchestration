@@ -345,8 +345,13 @@ export async function runCases(cases: readonly Case[]): Promise<void> {
         if (spec.defers === true) {
           assert.equal(actual.status, "defer", JSON.stringify(actual));
           assert.deepEqual(engine.state(), before, "a defer writes nothing");
-          if (spec.refused === true || spec.oracleOutput !== undefined) {
-            const { stdout } = oracle.python(args);
+          if (
+            spec.refused === true ||
+            spec.oracleOutput !== undefined ||
+            spec.oracleExitCode !== undefined
+          ) {
+            const { stdout, status } = oracle.python(args);
+            if (spec.oracleExitCode !== undefined) assert.equal(status, spec.oracleExitCode);
             if (spec.refused === true) assert.equal(stdout.includes("dispatch-check: ok"), false);
             if (spec.oracleOutput !== undefined) assert.match(stdout, spec.oracleOutput);
           }
