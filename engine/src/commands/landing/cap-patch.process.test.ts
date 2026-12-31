@@ -1,7 +1,7 @@
 // What a cap update may read, fetch and answer after its range moves (#3497).
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { capFixture, type Row } from "./cap-landing-fixture.test.ts";
@@ -197,4 +197,68 @@ void test("conflicting authors of a merged range are reported as Python does", (
       head,
     });
   fx.parity(rows, 3, "reconcile conflicting scope author receipts", base);
+});
+
+/** Both sides edit README.md, and Git's configured merge decides whether the patch is preserved. */
+function sharedReadme(fx: ReturnType<typeof capFixture>, config: string) {
+  if (config === "driver") {
+    fx.git("config", "merge.mine.driver", `touch ${fx.repo}/ran; git merge-file --union %A %O %B`);
+    fx.git("config", "merge.default", "mine");
+  } else if (config !== "") fx.git("config", "merge.default", config);
+  const { rows, edit } = editedReadme(fx);
+  const reviewed = String(rows[0]?.head);
+  fx.git("checkout", "-q", "--detach", fx.base);
+  const base = edit("README.md", "theirs\n");
+  try {
+    fx.git("cherry-pick", fx.base + ".." + reviewed);
+  } catch {
+    writeFileSync(fx.repo + "/README.md", "resolved\n");
+    fx.git("commit", "-qam", "resolve");
+  }
+  rmSync(fx.repo + "/ran", { force: true });
+  return { rows, base, edit };
+}
+
+// The probe finds another patch where both sides changed one file. Only Git's merge can confirm
+// it, so nothing new is read: Python decides, as before.
+for (const config of ["", "union", "binary", "driver"])
+  for (const extra of [false, true])
+    void test(`an unproven change reads no patch: ${config || "default"} ${String(extra)}`, (t) => {
+      const fx = capFixture(t, { max_rounds: 2 });
+      const { rows, base, edit } = sharedReadme(fx, config);
+      if (extra) edit("later.ts", "later\n");
+      const { actual } = fx.native(rows, base);
+      assert.deepEqual(actual, { status: "defer", reason: "cap patch range" });
+      assert.equal(existsSync(fx.repo + "/ran"), false);
+    });
+
+void test("an author outside the catalog defers before the replay", (t) => {
+  const fx = capFixture(t, { max_rounds: 2 });
+  const { rows, base } = sharedReadme(fx, "union");
+  const head = fx.git("rev-parse", "HEAD");
+  const reviewer = { role: "reviewer", provider: "local", model: "beta", effort: "high" };
+  const range = { repo: "demo", ref, base, head };
+  const rung = "local:beta@high";
+  const catalog = fx.ledger + ".yaml";
+  writeFileSync(
+    catalog,
+    "models:\n  - id: alpha\n    family: first\n    provider: local\n  - id: beta\n    family: second\n    provider: local\n",
+  );
+  fx.args.push("--catalog", catalog);
+  rows.push(
+    { ...range, ...reviewer, event: "select-receipt", rung, run_id: "s" },
+    { ...range, ...reviewer, event: "select", requested: rung, worker_run: "update", run_id: "s" },
+    {
+      ...fx.first,
+      ...range,
+      ...reviewer,
+      cap_decision: "land",
+      run_id: "update",
+      full_rebase: true,
+      implementer: "alpha",
+    },
+    { ...range, event: "self-review", model: "é" },
+  );
+  const { actual } = fx.native(rows, base);
+  assert.deepEqual(actual, { status: "defer", reason: "cap patch range" });
 });
