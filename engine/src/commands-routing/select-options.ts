@@ -267,7 +267,7 @@ export function selectEnvironment(
     selectHooks: host.selectHooks,
     selectCapture: host.selectCapture,
     lockMeter: host.lockMeter,
-    catalogPath: other.catalogPath,
+    catalog: other.catalog,
     plansDir: other.plansDir,
     ledgerPath: ledger,
     clock,
@@ -283,7 +283,7 @@ export function selectEnvironment(
   )
     deferNow("--plans-dir needs Python");
   // Discovery capture and its cache read the shipped catalog.
-  if (other.catalogPath !== undefined && !flags.has("--available") && !flags.has("--override"))
+  if (other.catalog !== undefined && !flags.has("--available") && !flags.has("--override"))
     deferNow("--catalog needs explicit offers");
   return env;
 }

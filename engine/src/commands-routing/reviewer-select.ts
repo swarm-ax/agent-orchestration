@@ -121,7 +121,7 @@ function reviewInputs(initial: ReviewerCall, env: RoutingEnv) {
 
 /** What reads or repeats the catalog outside the ranking is not ported for `--catalog`. */
 function requireShippedCatalog(env: RoutingEnv, what: string): void {
-  if (env.catalogPath !== undefined) deferNow(`--catalog ${what} needs Python`);
+  if (env.catalog !== undefined) deferNow(`--catalog ${what} needs Python`);
 }
 
 function capHoldResult(

@@ -37,6 +37,8 @@ export type RoutingClock = {
 };
 
 /** Inputs the caller resolves once; nothing here reads the process environment. */
+export type CatalogFile = { path: string; text: string };
+
 export type RoutingEnv = {
   cwd: string;
   /** assets.yaml (`$AGENT_ORCHESTRATION_ASSETS` or the per-user default). */
@@ -50,8 +52,8 @@ export type RoutingEnv = {
   selectCapture?: SelectCapture | undefined;
   /** For the call's record: tries, and `lockBudget`'s wait once the command ends. */
   lockMeter?: LockMeter | undefined;
-  /** `--catalog`; else the shipped catalog. */
-  catalogPath?: string | undefined;
+  /** `--catalog`, read once; else the shipped catalog. */
+  catalog?: CatalogFile | undefined;
   /** `--plans-dir` naming another folder than `plans/` beside the assets. */
   plansDir?: string | undefined;
   /** `--ledger`; else the ledger beside the assets. */

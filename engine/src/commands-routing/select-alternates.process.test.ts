@@ -166,3 +166,78 @@ await test("--plans-dir naming the usual folder changes nothing", () => {
       same(b, [...args, "--plans-dir", usual]);
   });
 });
+
+// Python opens the literal path: `alt.yaml/.` is not a folder to it, while `resolve` drops the `/.`.
+await test("a --catalog path resolve would rewrite stays with Python", () => {
+  box((b) => {
+    mkdirSync(join(b.work, "sub"));
+    writeFileSync(join(b.work, "sub", "alt.yaml"), catalog);
+    for (const path of ["alt.yaml/.", "./alt.yaml", "sub//alt.yaml", "sub/./alt.yaml"])
+      for (const args of [...Object.values(calls), [...calls.implementer, ...item]])
+        defers(b, [...args, "--catalog", path]);
+  });
+});
+
+await test("a --plans-dir path resolve would rewrite stays with Python", () => {
+  box((b) => {
+    writeFileSync(join(b.work, "plain"), "");
+    for (const folder of ["plain/.", "boards/.", "boards/", "./boards", "boards//"])
+      for (const args of [...Object.values(calls), [...calls.implementer, ...item]])
+        defers(b, [...args, "--plans-dir", folder]);
+  });
+});
+
+// Python keeps each of these a float, or an integer this runtime cannot hold.
+for (const score of ["66.0000000000000001", "9007199254740993", "9".repeat(400), "066"]) {
+  await test(`a catalog score spelled ${score.slice(0, 24)} stays with Python`, () => {
+    box((b) => {
+      writeFileSync(join(b.work, "odd.yaml"), catalog.replace("{high: 66}", `{high: ${score}}`));
+      for (const args of Object.values(calls)) defers(b, [...args, "--catalog", "odd.yaml"]);
+      const local = join(dirname(b.env.assetsPath), "catalog.local.yaml");
+      writeFileSync(
+        local,
+        `models:\n  - id: engine-b\n    family: family-b\n    scores: {high: ${score}}\n`,
+      );
+      for (const args of Object.values(calls)) defers(b, [...args, "--catalog", "alt.yaml"]);
+    });
+  });
+}
+
+// Python reads each once, before its lock: a later change must not turn into a defer there.
+for (const [name, flag, change] of [
+  ["a removed --catalog", "--catalog", (path: string) => rmSync(path)],
+  ["a rewritten --catalog", "--catalog", (path: string) => writeFileSync(path, "models: [\n")],
+  ["a removed --plans-dir", "--plans-dir", (path: string) => rmSync(path, { recursive: true })],
+] as const)
+  for (const role of ["implementer", "reviewer"] as const)
+    await test(`${name} after the first read still records the ${role} as Python`, () => {
+      box((b) => {
+        const value = flag === "--catalog" ? "alt.yaml" : "boards";
+        const path = join(b.work, value);
+        // The shipped catalog rates no engine, so without `--catalog` the reviewer names another.
+        const base = role === "reviewer" && flag !== "--catalog" ? shipped : calls[role];
+        const args = [...base, ...item, flag, value];
+        let locked = 0;
+        b.env.selectHooks = {
+          beforeLock: () => {
+            if (locked++ === 0) change(path);
+          },
+        };
+        const before = readFileSync(b.ledger, "utf8");
+        resetWrite();
+        const native = runSelect(args, b.env);
+        assert.ok(locked > 0, "no lock");
+        if (native.kind !== "handled") assert.fail(JSON.stringify(native));
+        const got = taken(b, before, {
+          exit: native.exitCode,
+          stdout: native.stdout,
+          stderr: native.stderr,
+        });
+        assert.equal(got.rows.length, 1, got.stdout);
+        if (flag === "--catalog") writeFileSync(path, catalog);
+        else mkdirSync(path, { recursive: true });
+        const python = pythonSelect(b, args);
+        const want = { exit: python.status, stdout: python.stdout, stderr: python.stderr };
+        assert.deepEqual(got, taken(b, before, want));
+      });
+    });

@@ -254,9 +254,10 @@ export function loadCatalog(
   catalogPath: string,
   assetsPath: string,
   readLocal = (path: string): string | undefined => readText(path, true),
+  text?: string,
 ): Catalog {
   const options = { wholeDecimal: markDecimal, pythonNumerals: true };
-  const cat = parseYaml(readText(catalogPath, false) ?? "", { ...options });
+  const cat = parseYaml(text ?? readText(catalogPath, false) ?? "", { ...options });
   if (!(cat instanceof Map)) return defer("the catalog is not a mapping");
   for (const model of catalogModels(cat)) model.set("_review_vouched", true);
   const localText = readLocal(resolve(dirname(resolve(assetsPath)), "catalog.local.yaml"));

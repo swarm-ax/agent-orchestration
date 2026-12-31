@@ -24,7 +24,7 @@ import {
   type SelectInputs,
 } from "./select-journal.ts";
 import { loadSelectLedger, type PendingArchiveWrite, type Row } from "./select-ledger.ts";
-import { conflictDefer, deferNow, isFinished, ledgerFile, type RoutingEnv } from "./types.ts";
+import { conflictDefer, deferNow, isFinished, ledgerFile, type CatalogFile, type RoutingEnv } from "./types.ts";
 
 export { saveArchiveCache } from "./select-ledger.ts";
 
@@ -132,16 +132,15 @@ function loadCheckedAssets(
 
 /** `--catalog`, else the catalog the assets check merged, else the shipped one. */
 function rankingCatalog(
-  given: string | undefined,
+  given: CatalogFile | undefined,
   assetsPath: string,
   inputs: SelectInputs,
   checked: models.Catalog | undefined,
 ): models.Catalog {
   if (given === undefined)
     return checked ?? models.loadCatalog(skillFile("catalog.yaml"), assetsPath, () => undefined);
-  // The journal vouches for this file as for every other input.
-  inputs.read(given, 1 << 20);
-  return models.loadCatalog(given, assetsPath, (file) => inputs.read(file, 1 << 20));
+  const local = (file: string) => inputs.read(file, 1 << 20);
+  return models.loadCatalog(given.path, assetsPath, local, given.text);
 }
 
 function read(
@@ -172,7 +171,7 @@ function read(
     !untracked && project === undefined ? watchSelectCheckouts(journal, roots, env) : undefined;
   if (!datedFollowups(assets.get("followups"))) deferNow("an undated follow-up would be written");
   // `check` reads the pinned file unmarked; the loader marks which entries the user vouches for.
-  const catalog = rankingCatalog(env.catalogPath, path, inputs, local?.catalog);
+  const catalog = rankingCatalog(env.catalog, path, inputs, local?.catalog);
   const folder = dirname(path);
   const plansDir = env.plansDir ?? join(folder, "plans");
   const plansDefer = watchSelectPlans(journal, plansDir);
