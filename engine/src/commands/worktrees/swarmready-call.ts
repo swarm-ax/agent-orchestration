@@ -34,6 +34,8 @@ export type SwarmreadyRow = {
   message?: string;
   next?: string;
   secondary?: unknown;
+  /** How `swarmready` read the ownership source: `unknown` when it could not use the answer. */
+  ownership?: unknown;
 };
 export type Run = {
   request: RetireRequest;

@@ -758,3 +758,20 @@ await test("HB2: --receipt with a regular file at ledger.jsonl.receipts defers w
     rmSync(box.dir, { recursive: true, force: true });
   }
 });
+
+await test("a harnesses section does not send a report to Python", () => {
+  for (const preferences of ["{board: {language: en}}", "{select: {early_handback_limit: 1}}"]) {
+    const assets = `${REAL_ASSETS}harnesses:\n  t3:\n    preferences: ${preferences}\n`;
+    compare(`STATUS: DONE\n${delivery}`, [], { assets });
+    compare(`STATUS: ESCALATE\n${delivery}`, ["--design-block"], { assets });
+  }
+});
+
+await test("empty values in an overlay's early-handback fields answer as Python does", () => {
+  for (const value of ["null", "0", "0.0", '""', "[]", "{}", "false"])
+    for (const field of ["handback: {auto_classify: V}", "select: {early_handback_limit: V}"]) {
+      const preferences = `{${field.replace("V", value)}}`;
+      const assets = `${REAL_ASSETS}harnesses:\n  t3:\n    preferences: ${preferences}\n`;
+      compare(`STATUS: DONE\n${delivery}`, [], { assets });
+    }
+});

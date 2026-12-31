@@ -10,6 +10,7 @@ import {
   strip,
   stripComment,
   unquoted,
+  type YamlMap,
   type YamlValue,
 } from "../../core/yaml.ts";
 import { selectedPolicy } from "../review/round-policy.ts";
@@ -134,7 +135,7 @@ export function requirePlainAssets(
   assetsPath: string,
   repo: string,
   allowPreferencesRetro = false,
-): void {
+): YamlMap | undefined {
   if (isAbsent(assetsPath)) return;
   if (!lstatSync(assetsPath).isFile()) deferNow("assets is not a regular file");
   const text = decodeAssetsUtf8(assetsPath);
@@ -151,6 +152,7 @@ export function requirePlainAssets(
   }
   if (!(parsed instanceof Map)) deferNow("assets YAML is not a mapping");
   rejectBlockedAssetKeys(parsed, repo, allowPreferencesRetro);
+  return parsed;
 }
 
 function checkPolicyFields(policy: ReturnType<typeof selectedPolicy>[1]): void {

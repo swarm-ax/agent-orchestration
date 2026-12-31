@@ -92,7 +92,7 @@ function runReport(
   // A sidecar refusal reads the ledger first; every other report reads only the assets.
   const assets = isAbsent(resolve(env.cwd, assetsPath))
     ? undefined
-    : logAssets(env.cwd, assetsPath, env.env ?? {}, true);
+    : logAssets(env.cwd, assetsPath, env.env ?? {}, true, true);
   return handbackReport(
     { ...env, assetsPath },
     {
