@@ -19,15 +19,16 @@ type Request = {
   checkLayout: (suffixes: readonly string[]) => void;
   afterRead?: () => void;
 };
+type SegmentState = { revision: string; size: number };
 const nonAscii = pythonRegex(String.raw`[^\x00-\x7f]`);
 const changed = (): never => deferNow("ledger changed while reading evidence");
 const revision = (s: BigIntStats): string =>
-  [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs, s.mode].join(":");
+  `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}:${s.mode}`;
 
-function inventory(real: string, request: Request): Map<string, BigIntStats> {
+function inventory(real: string, request: Request): Map<string, SegmentState> {
   const suffixes = suffixesOf(real, request.fail);
   request.checkLayout(suffixes);
-  const files = new Map<string, BigIntStats>();
+  const files = new Map<string, SegmentState>();
   for (const suffix of ["", ...suffixes]) {
     if (suffix && !ARCHIVE.test(suffix) && !suffix.startsWith(".rollup")) continue;
     const info = lstatSync(real + suffix, { bigint: true, throwIfNoEntry: false });
@@ -36,15 +37,15 @@ function inventory(real: string, request: Request): Map<string, BigIntStats> {
       continue;
     }
     if (!info.isFile() && !info.isDirectory()) deferNow("unsafe ledger segment");
-    files.set(suffix, info);
+    files.set(suffix, { revision: revision(info), size: Number(info.size) });
   }
   return files;
 }
 
-function openVersion(path: string, expected: BigIntStats, fail: Fail): number {
+function openVersion(path: string, expected: SegmentState, fail: Fail): number {
   const { fd } = openSegment(path, fail) ?? changed();
   try {
-    if (revision(fstatSync(fd, { bigint: true })) !== revision(expected)) changed();
+    if (revision(fstatSync(fd, { bigint: true })) !== expected.revision) changed();
     return fd;
   } catch (error) {
     closeSync(fd);
@@ -54,12 +55,12 @@ function openVersion(path: string, expected: BigIntStats, fail: Fail): number {
 
 function readIndex(
   real: string,
-  expected: BigIntStats,
+  expected: SegmentState,
   fail: Fail,
 ): NonNullable<ReturnType<typeof publishedRollup>> {
   const fd = openVersion(real + ".rollup", expected, fail);
   try {
-    const size = fstatSync(fd).size;
+    const { size } = expected;
     if (size > MAX_INDEX_BYTES) deferNow("ledger rollup index exceeds the read bound");
     const bytes = Buffer.alloc(size + 1);
     if (readSync(fd, bytes, 0, bytes.length, null) !== size) changed();
@@ -71,7 +72,7 @@ function readIndex(
   }
 }
 
-function projection(real: string, files: Map<string, BigIntStats>, fail: Fail): string[] {
+function projection(real: string, files: Map<string, SegmentState>, fail: Fail): string[] {
   const index = files.get(".rollup");
   const published = index === undefined ? undefined : readIndex(real, index, fail);
   const through = published?.through ?? "";
@@ -87,7 +88,7 @@ function projection(real: string, files: Map<string, BigIntStats>, fail: Fail): 
     const info = files.get(bundle);
     if (!info) return fail("access", "published ledger rollup is missing");
     const data = published?.data;
-    if (data !== undefined && (!Array.isArray(data) || data[2] !== Number(info.size)))
+    if (data !== undefined && (!Array.isArray(data) || data[2] !== info.size))
       deferNow("ledger rollup size does not match its index");
     selected.unshift(bundle);
   }
@@ -116,5 +117,5 @@ export function* rankingLines(path: string, request: Request): Generator<LedgerL
   const after = inventory(real, request);
   if (after.size !== files.size) changed();
   for (const [suffix, stamp] of files)
-    if (revision(after.get(suffix) ?? changed()) !== revision(stamp)) changed();
+    if (after.get(suffix)?.revision !== stamp.revision) changed();
 }
