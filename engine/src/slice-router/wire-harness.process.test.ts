@@ -319,8 +319,11 @@ function exercise(
     mkdirSync(local, { recursive: true });
     writeFileSync(join(local, "host-id"), "a".repeat(32) + "\n");
   }
-  if (command === "dispatch-check")
-    mkdirSync(join(home, ".config", "agent-orchestration"), { recursive: true });
+  if (command === "dispatch-check") {
+    const config = join(home, ".config", "agent-orchestration");
+    mkdirSync(config, { recursive: true });
+    cpSync(join(home, "selection.yaml"), join(config, "assets.yaml"));
+  }
   if (command === "retro-check" && shape.args.length === 2) {
     rmSync(join(home, ".git"), { recursive: true });
     rmSync(join(home, "AGENTS.md"));
