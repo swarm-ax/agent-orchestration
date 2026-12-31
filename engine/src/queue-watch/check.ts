@@ -7,6 +7,7 @@ const MAX_PAGES = 10;
 const MISSING_RETRY = 10 * 60_000;
 const UNAVAILABLE = "GitHub cannot see a watched PR; action: check gh auth status and PR access";
 const FAILED = "queue watch check failed; action: check gh auth status and queue-watch status";
+const UNREADABLE = "a queue watch record cannot be read; action: run queue-watch status";
 
 type Pull = {
   number: number;
@@ -129,17 +130,19 @@ function finish(dir: string, original: Watch, pull: Pull | undefined, now: numbe
   return !endWatch(dir, watch, notice, now) && readWatch(dir, watch) !== null;
 }
 
-function byRepository(dir: string): Map<string, Watch[]> {
+/** An unreadable record is reported, and the watches in the other records are still checked. */
+function byRepository(dir: string): { repos: Map<string, Watch[]>; error: string } {
   const repos = new Map<string, Watch[]>();
+  let error = "";
   for (const { record, problem } of readRecords(dir)) {
-    if (problem !== "") throw new Error(FAILED);
+    if (problem !== "") error = UNREADABLE;
     const watch = record?.watch;
     if (watch === undefined || watch === null) continue;
     const group = repos.get(watch.repo) ?? [];
     group.push(watch);
     repos.set(watch.repo, group);
   }
-  return repos;
+  return { repos, error };
 }
 
 export function createCheck(dir: string, github: Transport, now: () => number) {
@@ -181,7 +184,8 @@ export function createCheck(dir: string, github: Transport, now: () => number) {
         tidyAt = now() + HOUR;
       }
       if (maintenanceOnly || result.pauseMs > 0) return result;
-      const repos = byRepository(dir);
+      const { repos, error } = byRepository(dir);
+      result.error = error;
       const watches = [...repos.values()].flat();
       const ids = new Set(watches.map(({ id }) => id));
       const paths = new Set(watches.map(detail));
