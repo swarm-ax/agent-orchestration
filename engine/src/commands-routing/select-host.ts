@@ -19,13 +19,17 @@ export { unreadableOffer } from "./assets-shape.ts";
 import { datedFollowups, projectFollowups } from "./select-followups.ts";
 import {
   checkSelectPolicies,
-  requireQueryOnly,
   selectJournal,
   watchSelectCheckouts,
   watchSelectPlans,
   type SelectInputs,
 } from "./select-journal.ts";
-import { loadSelectLedger, type PendingArchiveWrite, type Row } from "./select-ledger.ts";
+import {
+  requireQueryOnly,
+  loadSelectLedger,
+  type PendingArchiveWrite,
+  type Row,
+} from "./select-ledger.ts";
 import { conflictDefer, deferNow, isFinished, ledgerFile, type RoutingEnv } from "./types.ts";
 
 export { saveArchiveCache } from "./select-ledger.ts";
@@ -151,9 +155,10 @@ function loadCheckedAssets(
   project: ((assets: YamlMap) => YamlMap) | undefined,
   untracked: UntrackedView | undefined,
   tracked: { harness: string } | undefined,
-  env: RoutingEnv["env"],
+  env: RoutingEnv,
 ) {
-  if (untracked !== undefined) return untrackedAssets(path, inputs, untracked, env);
+  if (isFirstRun(env, untracked)) return firstRunHost(path, inputs);
+  if (untracked !== undefined) return untrackedAssets(path, inputs, untracked, env.env);
   if (project === undefined && tracked !== undefined) {
     const { harness } = tracked;
     const checked = checkedAssets(
@@ -173,6 +178,13 @@ function policyMode(repoDir: string, untracked?: UntrackedView, tracked?: { read
   return tracked?.readOnly === true && repoDir === "" ? "item" : "strict";
 }
 
+function selectAssetsPath(env: RoutingEnv): string {
+  const given = env.assetsPath;
+  // A `..` after a symlink, or a trailing slash, names another file for Python than here.
+  if (given.endsWith("/") || `${env.cwd}/${given}`.split("/").includes(".."))
+    deferNow("assets path form");
+  return absolute(env.cwd, given);
+}
 
 function read(
   env: RoutingEnv,
@@ -184,28 +196,36 @@ function read(
   untracked?: UntrackedView,
   tracked?: { harness: string; readOnly?: boolean },
 ): SelectHost {
-  const given = env.assetsPath;
-  // A `..` after a symlink, or a trailing slash, names another file for Python than here.
-  if (given.endsWith("/") || `${env.cwd}/${given}`.split("/").includes(".."))
-    deferNow("assets path form");
-  const firstRun = isFirstRun(env, untracked);
-  const path = absolute(env.cwd, given);
+  const path = selectAssetsPath(env);
   const roots = [env.repoRoot, repoDir === "" ? "" : absolute(env.cwd, repoDir)].filter(
     (root) => root !== "",
   );
   const inputs = captured ?? selectJournal();
   const mode = policyMode(repoDir, untracked, tracked);
+  const { journal } = inputs;
+  // Time zero: Python's `select` says nothing about a stale catalog index, which `check` does.
+  const { assets, local } = loadCheckedAssets(path, inputs, project, untracked, tracked, env);
   let queryOnly = checkSelectPolicies(
     inputs.journal,
     roots,
     captured === undefined ? undefined : env.repoRoot,
     mode,
+    () => {
+      // A fallback ranking view can mask invalid pools. Only accept a policy
+      // hold when the original document passes validation and has no aliases.
+      const raw = checkedAssets(path, 0, false, undefined, inputs.read).assets;
+      requireClosedAssets(raw);
+      const providers = raw.get("providers");
+      const seen = new Set<string>();
+      if (Array.isArray(providers))
+        for (const pool of providers) {
+          const id = pool instanceof Map ? pool.get("id") : undefined;
+          if (typeof id !== "string" || seen.has(id)) deferNow("ambiguous provider");
+          seen.add(id);
+        }
+      if (!journal.verify()) deferNow("policy inputs changed");
+    },
   );
-  const { journal } = inputs;
-  // Time zero: Python's `select` says nothing about a stale catalog index, which `check` does.
-  const { assets, local } = firstRun
-    ? firstRunHost(path, inputs)
-    : loadCheckedAssets(path, inputs, project, untracked, tracked, env.env);
   const watchDefer =
     !untracked && project === undefined
       ? watchSelectCheckouts(

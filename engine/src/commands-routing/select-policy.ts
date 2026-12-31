@@ -10,6 +10,7 @@ export function checkSelectPolicies(
   roots: readonly string[],
   plainRoot: string | undefined,
   mode: "rank" | "item" | "strict",
+  validateHold: () => void,
 ): boolean {
   let relaxed = false;
   let board = false;
@@ -20,7 +21,8 @@ export function checkSelectPolicies(
         const path = join(root, file);
         const entry = journal.readFile(path);
         if (entry.kind === "absent") return undefined;
-        if (entry.kind === "dangling" && mode === "rank" && !primary)
+        if (entry.kind === "dangling" && mode === "rank" && !primary) {
+          validateHold();
           finish(
             handled(1, [
               action(
@@ -28,6 +30,7 @@ export function checkSelectPolicies(
               ),
             ]),
           );
+        }
         if (entry.kind !== "file" || (mode === "strict" && root === plainRoot && entry.symlink))
           return deferNow("invalid policy");
         if (mode === "item" && entry.symlink) relaxed = true;

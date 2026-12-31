@@ -43,6 +43,61 @@ await compare(
     },
   ],
   [
+    ...[
+      args,
+      [...args, "--role", "reviewer", "--implementer", "claude-opus-5-5"],
+      [...args, "--role", "orchestrator", "--coordination", "1"],
+    ].flatMap((call, i) =>
+      [
+        plain.replace("ok", "bogus"),
+        plain + "    policy: bogus\n",
+        "providers: bad\n",
+        plain.replace("claude", "codex"),
+        plain + "    aliases: [claude]\n",
+      ].map((assets, j) => ({
+        name: "broken policy after invalid assets " + i + "-" + j,
+        args: call,
+        assets,
+        links: { "../work/AGENTS.md": "missing" },
+        python: "action:",
+      })),
+    ),
+    {
+      name: "broken primary with invalid encoding",
+      files: { ".agents/file": "" },
+      args,
+      assets: null,
+      home: { "assets.yaml": Buffer.from([255]) },
+      links: { "../work/.agents/orchestration.md": "missing" },
+    },
+    {
+      name: "broken policy with directory assets",
+      args,
+      assets: null,
+      home: { "assets.yaml/file": "" },
+      links: { "../work/AGENTS.md": "missing" },
+    },
+    {
+      name: "broken policy without assets",
+      args,
+      assets: null,
+      links: { "../work/AGENTS.md": "missing" },
+      python: "policy --check",
+    },
+    {
+      name: "broken policy before malformed offers",
+      args: ["--available", "broken"],
+      assets: plain,
+      links: { "../work/AGENTS.md": "missing" },
+      python: "policy --check",
+    },
+    {
+      name: "rotated ledger without active file",
+      args: tracked,
+      assets: plain,
+      home: { "ledger.jsonl.archive-0000000000000001": "" },
+      reason: "selection cache update",
+    },
     {
       name: "empty active ledger still populates the cache",
       args: tracked,
