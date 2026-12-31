@@ -280,7 +280,17 @@ function admit(host: Host, ask: Ask, entries: Entry[], recent: Recent, clock: Cl
   };
 }
 
-function retry({ repo, rawRepo, ref, rawDispatch, claim, signature, assets, ledger, orch }: Ask): string {
+function retry({
+  repo,
+  rawRepo,
+  ref,
+  rawDispatch,
+  claim,
+  signature,
+  assets,
+  ledger,
+  orch,
+}: Ask): string {
   const command = [
     ...orch,
     "retro-check",
