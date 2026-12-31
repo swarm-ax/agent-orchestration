@@ -290,7 +290,14 @@ function hybridBudget({ engine, oracle, fallbacks }: ReturnType<typeof different
   );
 }
 
-function beforeReplay({ engine, oracle, fallbacks, hybrid }: ReturnType<typeof differential>) {
+function beforeReplay({
+  engine,
+  oracle,
+  fallbacks,
+  hybrid,
+  hybridVerdicts,
+  pythonVerdicts,
+}: ReturnType<typeof differential>) {
   assert.deepEqual(engine.effects, [], "an external command ran before fallback");
   assert.equal(engine.counts.mergeTree + engine.counts.remerge + engine.counts.fetch, 0);
   assert.deepEqual(
