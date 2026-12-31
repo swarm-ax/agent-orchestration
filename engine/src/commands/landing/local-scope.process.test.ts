@@ -98,7 +98,7 @@ void test("unsupported local claims keep the handoff silent and free of effects"
     seed([pick, review, row]);
     const bytes = readFileSync(ledger);
     const before = objects();
-    const files = readdirSync(dir, { recursive: true }).sort();
+    const files = readdirSync(dir, { recursive: true, encoding: "utf8" }).sort();
     const result = beforeEffects(() =>
       landCheckCmd(args, {
         cwd: repo,
@@ -112,7 +112,7 @@ void test("unsupported local claims keep the handoff silent and free of effects"
     assert.equal(result?.status, "defer", JSON.stringify(row));
     assert.deepEqual(objects(), before);
     assert.deepEqual(readFileSync(ledger), bytes);
-    assert.deepEqual(readdirSync(dir, { recursive: true }).sort(), files);
+    assert.deepEqual(readdirSync(dir, { recursive: true, encoding: "utf8" }).sort(), files);
   }
 });
 
