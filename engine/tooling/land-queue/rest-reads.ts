@@ -369,6 +369,11 @@ function build({ repo, getPage, threads }: Api) {
       }
       return { runs: [...runs.values()], truncated };
     },
+    async latestPushRunsRest(workflowFile: string): Promise<WorkflowRunSnapshot[]> {
+      const path = `${api}/actions/workflows/${encodeURIComponent(workflowFile)}/runs`;
+      const page = object(await get(`${path}?branch=main&event=push&status=completed&per_page=20`), "page");
+      return list(page["workflow_runs"], "workflow runs").map(workflowRun);
+    },
     async runJobsRest(runId: number) {
       const path = `${api}/actions/runs/${runId}/jobs?per_page=100&page=`;
       return every(path, "workflow job", "jobs", workflowJob);
