@@ -1,5 +1,5 @@
 import { parsePme } from "../commands/review/ledger-fields.ts";
-import type { YamlMap } from "../core/entry.ts";
+import type { YamlMap, YamlValue } from "../core/entry.ts";
 import { offerModel } from "../reviewer-selection/offers.ts";
 import { effortsEntry } from "../reviewer-selection/policy.ts";
 import { resolver, type Resolve } from "../reviewer-selection/resolve.ts";
@@ -62,7 +62,8 @@ export function effortEdit(
   candidates: unknown,
 ): string {
   const { assets, catalog, aliasHarness } = scope;
-  const [, pool = new Map()] = canonicalPool(assets, expected.provider, aliasHarness);
+  const [, configured] = canonicalPool(assets, expected.provider, aliasHarness);
+  const pool = configured ?? new Map<string, YamlValue>();
   const resolve = resolver(catalog);
   const model =
     offerModel(resolve, expected.model, pool) ??
