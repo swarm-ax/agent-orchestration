@@ -113,9 +113,10 @@ function isDocument(text: string): boolean {
 }
 
 /** gh exits 1 for every status but 2xx; `code` is null when a signal ended it. */
-function isWhole(status: number, code: number | null, body: string): boolean {
+function isUsable(status: number, code: number | null, body: string, sent: string): boolean {
   if (status === 200) return code === 0 && isDocument(body);
-  return code === 1 && (status === 304 ? body === "" : isDocument(body));
+  // Without an ETag in the request, the caller has nothing that a 304 could keep.
+  return code === 1 && (status === 304 ? sent !== "" && body === "" : isDocument(body));
 }
 
 function readHeaders(lines: string[]): Headers {
@@ -127,8 +128,11 @@ function readHeaders(lines: string[]): Headers {
   return headers;
 }
 
-/** Judges what `gh api --include` wrote until every writer closed the pipe, and how it ended. */
-function replyOf(bytes: Buffer, code: number | null, path: string): Reply {
+/**
+ * Judges what `gh api --include` wrote until every writer closed the pipe, and how it ended. `sent`
+ * is the ETag of the request.
+ */
+function replyOf(bytes: Buffer, code: number | null, path: string, sent: string): Reply {
   if (code === 4)
     return failed(
       "gh has no login of its own (GH_TOKEN is not used); action: run gh auth login",
@@ -144,11 +148,11 @@ function replyOf(bytes: Buffer, code: number | null, path: string): Reply {
   const refused = status >= 400 && status < 500;
   if (status !== 200 && status !== 304 && !refused)
     return failed(`HTTP ${status} for GET ${path}`, pauseMs);
-  if (body === undefined || !isWhole(status, code, body))
-    return failed(`incomplete answer (HTTP ${status}) for GET ${path}`, pauseMs);
+  if (body === undefined || !isUsable(status, code, body, sent))
+    return failed(`incomplete or unexpected answer (HTTP ${status}) for GET ${path}`, pauseMs);
   return {
     status,
-    etag: refused ? "" : (headers.get("etag") ?? ""),
+    etag: refused ? "" : (headers.get("etag") ?? (status === 304 ? sent : "")),
     body: status === 200 ? body : "",
     error: refused && status !== 404 ? `HTTP ${status} for GET ${path}` : "",
     pauseMs,
@@ -198,7 +202,7 @@ export function ghTransport(env: Env): Transport {
     child.on("error", (error) => settle(failed(cannotRun(error), 0)));
     // Not "exit": a process that gh started can still be writing then.
     child.on("close", (code) => {
-      if (inFlight.has(stop)) settle(replyOf(Buffer.concat(chunks), code, path));
+      if (inFlight.has(stop)) settle(replyOf(Buffer.concat(chunks), code, path, etag));
     });
   };
   return {
