@@ -147,6 +147,20 @@ await test("the installed Node bundle starts every transport", { timeout: 180_00
     }
   });
 
+  await t.test("a missing runtime is named, not handed to orch.py", async () => {
+    const old = join(root, "node");
+    writeFileSync(old, "#!/bin/sh\necho v22.14.0\n", { mode: 0o700 });
+    const empty = { ...env, XDG_CACHE_HOME: join(root, "no-cache"), AO_OFFLINE: "1" };
+    for (const [missing, expected] of [
+      [{ ...env, AO_NODE: old }, /requires Node 26\+ \(found: v22\.14\.0\)\n.*AO_NODE/u],
+      [empty, /Node bundle \(not found\)\n.*AO_NODE.*orch" install/u],
+    ] as const) {
+      const reply = await run(orch, ["mcp"], missing);
+      assert.equal(reply.status, 1, reply.stdout);
+      assert.match(reply.stderr, expected);
+    }
+  });
+
   await t.test("a daemon on the Python backend serves over the bridge", async () => {
     const python = { ...env, AO_DAEMON_BACKEND: "python" };
     const child = spawn("sh", [orch, "daemon", "--foreground"], { env: python, cwd: env.HOME });
