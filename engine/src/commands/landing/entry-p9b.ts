@@ -18,7 +18,12 @@ export type { NodeGhOptions, NodeLandingEnv } from "./entry-p9a.ts";
 
 type Env = nf.p9a.NodeLandingEnv;
 export type LandCheckCmdOptions = Omit<Env, "out"> &
-  Partial<{ home: string; closing: f.ClosingPorts; private: Record<string, unknown> }>;
+  Partial<{
+    home: string;
+    closing: f.ClosingPorts;
+    publishPlan: nr.PublishPlan;
+    private: Record<string, unknown>;
+  }>;
 
 function sameLandRef(
   rawRef: unknown,
@@ -162,7 +167,13 @@ export function landCheckCmd(
   const p = parseLandCheck(lead ? argv : ["land-check", ...argv], { cwd: opts.cwd, home });
   if (p.status !== "ok") return p;
   const lines: string[] = [];
-  const co: NodeCompositorOptions = { lockMeter: observation?.meter };
+  const co: NodeCompositorOptions = {
+    lockMeter: observation?.meter,
+    publishPlan: opts.publishPlan,
+  };
+  co.onLockTimeout = () => {
+    if (observation !== undefined) observation.timedOut = true;
+  };
   if (opts.closing) co.closing = opts.closing;
   const replay = nf.replayObjects(opts.exec ?? spawnUtf8Exec);
   try {

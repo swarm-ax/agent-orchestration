@@ -148,6 +148,11 @@ export function requireExactPlan(
     throw new Defer("plan transfer requires bound reviews");
 }
 
+export function requirePlanPolicy(p: LandingPolicy): void {
+  if (p.repo === null || p.repo === "" || p.legacyItem || p.signal !== "none" || p.required)
+    throw new Defer("plan transfer policy");
+}
+
 type Binding = { readonly label: string };
 export function planBinding(
   a: LandArgs,
@@ -157,9 +162,9 @@ export function planBinding(
 ): Binding | string | undefined {
   const label = optStr(a, "plan_ref");
   if (label === undefined) return undefined;
-  const { repo, ref } = p;
-  if (repo === null || repo === "" || p.legacyItem || p.signal !== "none" || p.required)
-    throw new Defer("plan transfer policy");
+  requirePlanPolicy(p);
+  const { ref } = p;
+  const repo = p.repo ?? "";
   const [base, head] = [optStr(a, "base") ?? "", optStr(a, "head") ?? ""];
   if (base === head || !isCommitSha(base) || !isCommitSha(head))
     throw new Defer("plan transfer range");

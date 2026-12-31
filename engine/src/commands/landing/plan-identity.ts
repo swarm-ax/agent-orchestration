@@ -91,6 +91,41 @@ export function outsidePlan(row: PyObject, target: string): boolean {
   return true;
 }
 
+const REPORT_FIELDS = new Set([
+  "event",
+  "repo",
+  "ref",
+  "ref_identity",
+  "ts",
+  "host_id",
+  "idempotency_key",
+  "skill_version",
+  "_ledger_order",
+]);
+export function nonDeciding(row: PyObject): boolean {
+  const ref = row.get("ref");
+  const id = row.get("ref_identity");
+  return (
+    row.get("event") === "report" &&
+    [...row.keys()].every((key) => REPORT_FIELDS.has(key)) &&
+    typeof ref === "string" &&
+    rx(String.raw`^[1-9][0-9]*\Z`).test(ref) &&
+    isDict(id) &&
+    id.size === 5 &&
+    id.get("version") === 1 &&
+    id.get("kind") === "unverified" &&
+    id.get("item_kind") === "unknown" &&
+    id.get("item_id") === ref &&
+    id.get("claim") === ""
+  );
+}
+
+export const unboundRound = (row: PyObject): boolean =>
+  row.get("event") === "review-round" && (row.get("base") ?? null) === null;
+
+export const skippedByPlan = (row: PyObject, target: string, fresh: boolean): boolean =>
+  (fresh && nonDeciding(row)) || outsidePlan(row, target);
+
 export function unboundCap(row: PyObject): boolean {
   return (
     row.get("event") === "review-cap" &&

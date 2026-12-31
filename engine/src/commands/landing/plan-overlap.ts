@@ -6,7 +6,7 @@ import { Defer } from "../review/report-text.ts";
 import { landCheckCommand, optStr, type LandArgs } from "./command.ts";
 import { aliasRepo, validRepoName, type Aliases } from "./identity.ts";
 import { boundHistory, evidenceEvent, type PlanEvidence } from "./plan-evidence.ts";
-import { identity, outsidePlan, unboundCap } from "./plan-identity.ts";
+import { identity, skippedByPlan, unboundCap, unboundRound } from "./plan-identity.ts";
 import { requireExactPlan } from "./plan-ref.ts";
 import { normalizeCanonicalTarget } from "./preflight-args.ts";
 
@@ -17,6 +17,7 @@ type Context = {
   ledger: string;
   catalog: string;
   links: unknown;
+  maxRounds?: number | undefined;
 };
 type Request = { project: string; base: string; head: string };
 type Range = Request & { position: number };
@@ -29,7 +30,10 @@ function sha(value: unknown) {
   return text;
 }
 
-function index(entries: readonly Entry[], target: string, aliases: Aliases) {
+const extendsPlan = (row: Entry[1], fresh: boolean): boolean =>
+  evidenceEvent(row.get("event")) || (fresh && unboundRound(row));
+
+function index(entries: readonly Entry[], target: string, aliases: Aliases, fresh = false) {
   let extended = false;
   const implementations: Local[] = [];
   const reviews: Local[] = [];
@@ -37,10 +41,10 @@ function index(entries: readonly Entry[], target: string, aliases: Aliases) {
   for (const [position, row] of entries) {
     const event = row.get("event");
     if (event === "identity-correction") throw new Defer("plan transfer correction");
-    if (outsidePlan(row, target)) continue;
+    if (skippedByPlan(row, target, fresh)) continue;
     const id = identity(row, target);
     if (unboundCap(row) && id.kind === "local") continue;
-    if (evidenceEvent(event) && id.kind !== "unknown") {
+    if (extendsPlan(row, fresh) && id.kind !== "unknown") {
       extended = true;
       continue;
     }
@@ -116,12 +120,16 @@ function projection(
   target: string,
   ctx: Context,
 ): PlanEvidence {
-  const evidence = boundHistory(entries, plan, target, ctx.aliases);
+  const evidence = boundHistory(entries, plan, target, ctx.aliases, ctx.maxRounds);
   const { project, base, tip: head, label } = plan;
   return {
     ...evidence,
     replay: (next) => {
-      const found = match(index(next, target, ctx.aliases), { project, base, head }, ctx.git);
+      const found = match(
+        index(next, target, ctx.aliases, ctx.maxRounds !== undefined),
+        { project, base, head },
+        ctx.git,
+      );
       if (!found || found.label !== label || found.project !== project || found.tip !== head)
         throw new Defer("plan transfer changed scope");
       const fresh = projection(next, found, target, ctx);
@@ -174,7 +182,7 @@ export function planRefusal(
     ctx.links.some((link) => normalizeCanonicalTarget(link) === null)
   )
     throw new Defer("plan transfer live proof");
-  const rows = index(entries, target, ctx.aliases);
+  const rows = index(entries, target, ctx.aliases, ctx.maxRounds !== undefined);
   const plan = match(rows, { project, base, head }, ctx.git);
   if (
     rows.extended &&

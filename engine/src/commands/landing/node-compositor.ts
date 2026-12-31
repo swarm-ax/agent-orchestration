@@ -18,6 +18,8 @@ type Ctx = readonly [Ns, p8.CompositorPreflight, p8.CompositorPolicy];
 export type NodeCompositorOptions = Partial<{
   closing: f.ClosingPorts;
   lockMeter: f.LockMeter | undefined;
+  publishPlan: nr.PublishPlan | undefined;
+  onLockTimeout: () => void;
   mergeChainAppend: (lp: string, entry: Ns, keys: readonly string[]) => void;
 }>;
 export function nodeCompositorPorts(
@@ -31,6 +33,7 @@ export function nodeCompositorPorts(
   const ghCache: f.RollupCache = {};
   const { exp, apOf, ledgerOf, lockPath } = nf.landingPaths(o, files);
   let snap = nr.governanceSnapshot(activeLedger, o.env);
+  let plan: nr.PlanSession | undefined;
   let checkNames: (entries: ReturnType<typeof nr.readLedger>) => void = () => undefined;
   let verifyInputs: () => void = () => undefined;
   let precheckChanges: (() => void) | undefined;
@@ -46,8 +49,18 @@ export function nodeCompositorPorts(
     revision: () => snap.revision(),
     refreshLocked: () => snap.invalidate(),
     advanceIfUnaffected: (cur) => snap.advanceIfUnaffected(cur),
-    reloadUnlocked: () => snap.reloadUnlocked(),
+    reloadUnlocked: () => {
+      plan?.reloading();
+      return snap.reloadUnlocked();
+    },
   };
+  const publishLocked = (work: () => void) =>
+    recheck.lock(undefined, () => {
+      verifyInputs();
+      if (!snap.advanceIfUnaffected(snap.revision())) return false;
+      work();
+      return true;
+    });
   const writer = (lp: string, pre: NodePre) => {
     const sa = { map: pre.assets, text: pre.decidedAssets.decided };
     return reviewWriter(lp, sa, { env: o.env, skillVersion: rh.installedVersion() });
@@ -71,6 +84,8 @@ export function nodeCompositorPorts(
       exec,
       recheck,
       planRef: pol.binding?.label,
+      planAuthors: plan?.evidence()?.readAuthors,
+      publish: plan?.publisher(publishLocked),
       appendMC: opts.mergeChainAppend ?? defMC,
       ...(entries ? { entries } : {}),
     };
@@ -96,6 +111,22 @@ export function nodeCompositorPorts(
         verifyInputs();
         return stable;
       },
+    },
+    settle: (c, decide) => {
+      const [a, pre] = [c[0], c[1] as NodePre];
+      if (plan === undefined || pre.clearing) return decide();
+      return plan.settle(
+        {
+          hold: (reason, action) => (
+            (a["_last_hold_reason"] = reason),
+            pre.gate.hold(reason, action)
+          ),
+          reset: () => nr.resetGate(pre.gate, pre.grants),
+          onTimeout: () => opts.onLockTimeout?.(),
+          retry: () => ld.landCheckCommand(pre.replay),
+        },
+        decide,
+      );
     },
     withGitDeadline: (dl, work) => {
       const prev = gitDl;
@@ -123,7 +154,8 @@ export function nodeCompositorPorts(
     },
     prepareReviewsLockDir: (p) => files.makedirs(f.pySplit(lockPath(p))[0]),
     refreshLockedScope: () => false,
-    admissionHold: (r) => nf.p9a.minimalIdentityRouter(new Map(), r).admissionHold(r),
+    admissionHold: (r) =>
+      plan ? plan.held() : nf.p9a.minimalIdentityRouter(new Map(), r).admissionHold(r),
     readReviewEntries: (p) => snap.entries() ?? nr.readLedger(p),
     protocolReminder: (a, pol, entries) => nr.protocolReminder(a, { ...(pol as NodePol) }, entries),
     capLandingRecovery: (c, entries, em) => p8.capLandingRecovery({ ...ctxOf(c), entries }, em),
@@ -215,7 +247,12 @@ export function nodeCompositorPorts(
         };
         return names;
       };
-      const nodeFacts = nf.nodePolicyFacts(env, { ...pfO, entries: load });
+      plan = ld.named(a, "plan_ref") ? nr.planSession(opts.publishPlan) : undefined;
+      const nodeFacts = nf.nodePolicyFacts(env, {
+        ...pfO,
+        entries: load,
+        plan,
+      });
       const facts: ld.PolicyFacts = {
         ...nodeFacts,
         checkoutRef: (ref) => pre.gate.setCheckoutRef(nodeFacts.checkoutRef(ref)),
@@ -246,7 +283,9 @@ export function nodeCompositorPorts(
       if (ld.optStr(a, "plan_ref") !== undefined) {
         if (prepared && ld.given(prepared.state, "linked_issues"))
           rh.defer("plan transfer live identity");
-        const binding = ld.planBinding(a, res, load(), replay);
+        const label = plan?.label();
+        if (label !== undefined) ld.requirePlanPolicy(res);
+        const binding = label !== undefined ? { label } : ld.planBinding(a, res, load(), replay);
         if (typeof binding === "string") {
           emit(`action: ${binding}`);
           return 3;
@@ -295,13 +334,24 @@ export function nodeCompositorPorts(
         p: pol.lp,
         issues,
         check: (row, tail) => {
+          if (plan?.evidence() !== undefined || plan?.started() === true)
+            if (
+              row.event === "report" &&
+              nr.nonDeciding(f.toPy(row as ld.JsonObject) as f.PyObject)
+            )
+              return;
           checkSelection(row);
           checkLegacy?.(row);
           if (!pol.binding || row.ref !== pol.binding.label) check(row, tail);
         },
         checkNames,
         checkRanges: (rows, entries) => {
-          if (pol.binding && typeof ld.planBinding(a, pol.lp, entries, pre.replay) !== "object")
+          if (plan?.started() === true && !plan.refresh(entries)) return;
+          if (
+            pol.binding &&
+            plan?.evidence() === undefined &&
+            typeof ld.planBinding(a, pol.lp, entries, pre.replay) !== "object"
+          )
             rh.defer("plan transfer ledger changed");
           const rc: nr.RC = { ...ctxOf(ctx), entries };
           if (!p8.checkCap(rc, alternate)) nr.checkRanges(() => ({ ...rc, catalog }), rows, a);

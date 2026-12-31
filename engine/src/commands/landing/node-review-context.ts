@@ -6,6 +6,9 @@ import type * as p8b from "./entry-p8b.ts";
 import type * as p9a from "./entry-p9a.ts";
 import type * as ld from "./entry.ts";
 import type * as f from "./forge/entry.ts";
+import type { ReadPlanAuthors } from "./plan-evidence.ts";
+import { nonDeciding } from "./plan-identity.ts";
+import type { PublishPlan } from "./plan-session.ts";
 export type { Catalog };
 type Row = rev.Row;
 type Emit = (l: string) => void;
@@ -70,6 +73,13 @@ export type PreSlice = Record<"repoDir" | "assetsPath" | "catalogPath" | "ledger
   /** What the precheck planned before any effect: the follow-ups and the retro reminder. */
   followups?: { plan?: p8b.FollowupPlan; retro?: string | undefined };
 };
+export function resetGate(gate: GateLike, grants: Map<string, f.PyJson>): void {
+  grants.clear();
+  gate.landingDecision = null;
+  gate.setInputs?.(undefined);
+}
+export const decidingEntries = (rc: RC, entries: readonly rev.Entry[]): readonly rev.Entry[] =>
+  rc.planAuthors ? entries.filter(([, raw]) => !nonDeciding(raw)) : entries;
 export type PolSlice = { ledgerPath: string; lp: ld.LandingPolicy; parsed: JO };
 export type RC = {
   o: p9a.NodeLandingEnv;
@@ -82,6 +92,8 @@ export type RC = {
   appendMC: (lp: string, entry: Row, keys: readonly string[]) => void;
   entries?: readonly rev.Entry[];
   planRef?: string | undefined;
+  planAuthors?: ReadPlanAuthors | undefined;
+  publish?: PublishPlan | undefined;
   chainTracker?: p9a.RevalidatedChainTracker;
 };
 
@@ -91,3 +103,5 @@ export { localPlan, withoutPython } from "../shared/standalone.ts";
 export { benignOwn, localScopeClaim } from "./standalone-rows.ts";
 export { contributingScope, type ScopeContext } from "./contributing-scope.ts";
 export { deferredFields } from "./review-fields.ts";
+export { nonDeciding };
+export { planSession, settledRounds, type PlanSession, type PublishPlan } from "./plan-session.ts";

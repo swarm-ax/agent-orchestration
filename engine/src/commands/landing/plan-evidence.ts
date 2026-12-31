@@ -11,7 +11,7 @@ import { projectCapHistory } from "../review/node-cap-step.ts";
 import { Defer } from "../review/report-text.ts";
 import { sortedCompactDigest } from "./forge/markers.ts";
 import { aliasRepo, type Aliases } from "./identity.ts";
-import { identity, outsidePlan } from "./plan-identity.ts";
+import { identity, nonDeciding, outsidePlan, unboundRound } from "./plan-identity.ts";
 import type { LandingPolicy } from "./policy.ts";
 import { authorRuns, receiptFor, scopeRows } from "./review-authors.ts";
 import { deferredFields } from "./review-fields.ts";
@@ -28,7 +28,12 @@ export const evidenceEvent = (event: unknown): boolean => extra.has(event);
 
 type Scope = { project: string; label: string; base: string; tip: string; position: number };
 const sha = (v: unknown) => typeof v === "string" && isCommitSha(v);
-function checked(raw: Entry[1]): Row {
+function supportedRound(raw: Entry[1], row: Row, fresh: boolean, unbound: boolean): boolean {
+  if (fresh ? typeof row.dirty !== "boolean" : row.dirty !== false) return false;
+  if (!unbound && !reviewRowShape(row)) return false;
+  return runKey(row.run_id) !== undefined && !deferredFields.some((k) => raw.has(k));
+}
+function checked(raw: Entry[1], fresh: boolean): Row {
   const row = reviewRow(raw);
   if (
     [
@@ -41,16 +46,11 @@ function checked(raw: Entry[1]): Row {
     ].some((k) => raw.has(k))
   )
     throw new Defer("plan transfer unsupported evidence");
-  if (row.event === "implementation" || row.event === "review-round") {
+  const unbound = fresh && unboundRound(raw);
+  if ((row.event === "implementation" || row.event === "review-round") && !unbound) {
     if (!sha(row.base) || !sha(row.head)) throw new Defer("plan transfer evidence range");
   }
-  if (
-    row.event === "review-round" &&
-    (row.dirty !== false ||
-      !reviewRowShape(row) ||
-      runKey(row.run_id) === undefined ||
-      deferredFields.some((k) => raw.has(k)))
-  )
+  if (row.event === "review-round" && !supportedRound(raw, row, fresh, unbound))
     throw new Defer("plan transfer review round");
   if (
     row.event === "review-cap" &&
@@ -80,29 +80,36 @@ function relevant(raw: Entry[1], scope: Scope, target: string, aliases: Aliases)
   return true;
 }
 
+export type ReadPlanAuthors = (policy: LandingPolicy) => {
+  runs: ReadonlySet<string>;
+  selections: ReturnType<typeof scopeRows>;
+  authorFor: ReturnType<typeof receiptFor>;
+};
 type History = {
   binding: Omit<Scope, "position"> & { target: string; digest: string };
   reviews: readonly Entry[];
   cap: ReturnType<typeof projectCapHistory>;
-  readAuthors: (policy: LandingPolicy) => {
-    runs: ReadonlySet<string>;
-    selections: ReturnType<typeof scopeRows>;
-    authorFor: ReturnType<typeof receiptFor>;
-  };
+  readAuthors: ReadPlanAuthors;
 };
 export function boundHistory(
   entries: readonly Entry[],
   scope: Scope,
   target: string,
   aliases: Aliases,
+  maxRounds?: number,
 ): History {
   const reviews: Entry[] = [];
   const authors: Entry[] = [];
   const rounds: [number, Row][] = [];
   let digest: string | undefined;
+  let reports = false;
   for (const [pos, raw] of entries) {
+    if (maxRounds !== undefined && nonDeciding(raw)) {
+      reports = true;
+      continue;
+    }
     if (!relevant(raw, scope, target, aliases)) continue;
-    const row = checked(raw);
+    const row = checked(raw, maxRounds !== undefined);
     if (pos === scope.position) {
       const data = new Map(raw);
       data.delete("_ledger_order");
@@ -115,6 +122,8 @@ export function boundHistory(
       authors.push([pos, new Map(raw).set("ref", target)]);
     }
   }
+  if (reports && rounds.length >= (maxRounds ?? 0))
+    throw new Defer("plan transfer evidence identity");
   if (digest === undefined) throw new Defer("plan transfer missing scope");
   const binding = {
     project: scope.project,

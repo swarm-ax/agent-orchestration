@@ -34,6 +34,8 @@ import {
   type ScopeContext,
   observationOnly,
   deferredFields,
+  decidingEntries,
+  settledRounds,
   type Catalog,
   type RC,
 } from "./node-review-context.ts";
@@ -201,6 +203,7 @@ export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
     (snapshot ??= rev.ledgerEntries(lp, { strict, validate }));
   if (p.legacyItem) pre.grants.set("association", ld.fingerprint(p.legacyItem));
   const auth = authorRuns(p, entries, em);
+  const planAuthors = rc.planAuthors?.(p);
   const { repoDir, assetsPath: defaultAssets, clearing, prepared, assets, li } = pre;
   const h = { a, repoDir, defaultAssets, itemRef: prepared ? ld.forgeRef(prepared.item) : null };
   const i1 = { ...h, clearing, localTip: li.localTip, capRecovery: cr, prepared };
@@ -216,13 +219,13 @@ export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
           if (raw.get("event") === "review-round") observeClaim(em, p, raw, "review-round");
         return rows;
       },
-      authorRuns: (s, c) => auth(p.ref, s, c),
+      authorRuns: (s, c) => planAuthors?.runs ?? auth(p.ref, s, c),
       ...(legacyItem ? { authorRunsForRef: auth } : {}),
       disqualifiedRuns: (rows, cat) => rev.disqualifiedRuns(rows, cat as () => Catalog),
       classifyResolutions: (rows, au) => p6b.classifyRows(rc.git, rows, { ...opts }, au),
       loadCatalog: () => loadCat(pre),
       authorReceipts: () => {
-        const receipt = receiptFor(p, entries(), em);
+        const receipt = planAuthors?.authorFor ?? receiptFor(p, entries(), em);
         return (base, head) => {
           try {
             return receipt(base, head);
@@ -238,12 +241,13 @@ export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
         if (prepared && (rows.length > 0 || allow)) {
           const check = entryCheck(a, p, rc.git, false, prepared.state.linked_issues);
           const foreign = foreignRows(a, p, prepared.state.linked_issues ?? []);
-          for (const [, raw] of entries())
+          for (const [, raw] of decidingEntries(rc, entries()))
             if (foreign(raw)) rev.checkReviewRow(raw);
             else if (planRef === undefined || raw.get("ref") !== planRef)
               check(rev.reviewRow(raw, { allowFloat: true }));
         }
-        return matchRange(rc, ctx, rows, allow);
+        const match = (found: readonly Row[]) => matchRange(rc, ctx, found, allow);
+        return rc.planAuthors ? settledRounds(rows, a, p.options, match) : match(rows);
       },
       verify: { qualifies: () => false, coversGap: () => false, checkoutRef: () => p.ref },
       findings: {
@@ -270,13 +274,14 @@ export function nodeReviewApproval(rc: RC, ev: RevEv, cr: Str, em: Emit): RevApp
   const policy = { ...p, parsed, assets };
   const i1 = { a, replay, repoDir, clearing, item: prepared?.item ?? null, gateInputs };
   const entries = rc.entries ?? readLedger(rc.pol.ledgerPath);
+  const planAuthors = rc.planAuthors?.(p);
   const io1 = {
     loadCatalog: () => loadCat(pre),
-    implementationReceipt: receiptFor(p, entries, em),
+    implementationReceipt: planAuthors?.authorFor ?? receiptFor(p, entries, em),
   };
   const io2: p7a.ApprovalPorts = {
     ...io1,
-    scopeRows: () => scopeRows(p, entries),
+    scopeRows: () => planAuthors?.selections ?? scopeRows(p, entries),
     ledgerAttempt: () => defer("live"),
     emit: em,
   };
@@ -385,7 +390,7 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
       );
       const f1 = { repo: c.repo, inputs: c.inputs as JO, evidence: c.evidence as JO };
       const f2 = { ...f1, action: c.action, attestation: c.adapterAttestation, admission };
-      return f.finishLanding(fp, c.a, pf, f2);
+      return f.finishLanding(rc.publish ? { ...fp, publish: rc.publish } : fp, c.a, pf, f2);
     },
   });
   const s = res.stop;

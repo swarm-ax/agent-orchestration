@@ -8,7 +8,13 @@ import { defer, nowIso, stampToNow } from "../review/node-round-helpers.ts";
 import * as p9a from "./entry-p9a.ts";
 import * as ld from "./entry.ts";
 import * as f from "./forge/entry.ts";
-import { defaultClosing, readLedger, planRefusal } from "./node-reviews.ts";
+import {
+  defaultClosing,
+  planRefusal,
+  planSession,
+  readLedger,
+  type PlanSession,
+} from "./node-reviews.ts";
 import {
   checkoutDiagnostics,
   nodeCheckoutGit,
@@ -123,6 +129,7 @@ export type NodePolicyFactsOptions = Record<"repoDir" | "ledgerPath", string> &
     replay: ld.LandArgs;
     targetPolicy: ld.JsonObject;
     entries?: () => readonly rev.Entry[];
+    plan?: PlanSession | undefined;
   };
 
 export const logRepo = (o: Env, cwd: string, aliases: ld.Aliases): string | null =>
@@ -155,13 +162,15 @@ export function nodePolicyFacts(o: Env, opts: NodePolicyFactsOptions): ld.Policy
     const links: unknown = observed instanceof Map ? observed.get("linked_issues") : null;
     const ctx = { git, aliases: ld.repoAliases(as), repoDir: d, ledger: lp, catalog, links };
     const original = router;
+    const session = opts.plan ?? planSession(undefined);
+    const rounds = rev.reviewOptions({ map: as, text: "" }, tp).max_rounds;
     router = {
-      admissionHold: (repo) => {
-        const decision = planRefusal(a, repo, opts.entries?.() ?? readLedger(lp), ctx);
-        if (decision !== null && typeof decision !== "string")
-          return defer("plan transfer requires bound reviews");
-        return decision;
-      },
+      admissionHold: (repo) =>
+        session.admit(
+          (rows, fresh) =>
+            planRefusal(a, repo, rows, fresh ? { ...ctx, maxRounds: rounds } : { ...ctx }),
+          opts.entries?.() ?? readLedger(lp),
+        ),
       bundle: () => original.bundle(),
     };
   }

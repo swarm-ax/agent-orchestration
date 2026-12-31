@@ -46,7 +46,8 @@ export function writeReceipt(
     next = `pass the receipt to land-check --receipt FILE --operation ${operation}`;
   }
   ports.queue.validateEffect(null);
-  files.atomicText(path, receipt);
+  if (ports.publish) ports.publish(path, receipt);
+  else files.atomicText(path, receipt);
   for (const line of lines) out(line);
   return next + plan.suffix;
 }
