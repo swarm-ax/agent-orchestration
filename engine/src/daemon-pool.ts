@@ -12,7 +12,7 @@ import {
   invalidRequestReply,
   isInvalidRequestHeader,
 } from "./daemon-frames.ts";
-import { PYTHON_UNAVAILABLE } from "./daemon-path.ts";
+import { lineVetoesPython, PYTHON_UNAVAILABLE, PYTHON_VETOED } from "./daemon-path.ts";
 import { signalGroup } from "./lifecycle-supervisor.ts";
 import { selfEntry } from "./self-entry.ts";
 
@@ -274,9 +274,9 @@ export class LanePool {
     job.finish(rpcErrorReply(job.request, job.line, code, message));
   }
 
-  private shouldReusePython(key: string, req: unknown): boolean {
+  private shouldReusePython(key: string, req: unknown, line: string): boolean {
     const k = requestSig(key, req);
-    if (k === undefined || !this.deferred.has(k)) return false;
+    if (k === undefined || !this.deferred.has(k) || lineVetoesPython(line)) return false;
     this.deferred.delete(k);
     this.deferred.add(k);
     return [...this.workers].some(
@@ -286,6 +286,7 @@ export class LanePool {
   }
 
   private blockPython(line: string, req: unknown, check: boolean, guard?: PoolOpts["guard"]) {
+    if (lineVetoesPython(line)) return rpcErrorReply(req, line, -32000, PYTHON_VETOED);
     const files = () => hasBridge() && existsSync(scriptsRoot + "/orch.py");
     if (this.opts.canUsePython?.() === false || (check && !files()))
       return rpcErrorReply(req, line, -32000, PYTHON_UNAVAILABLE);
@@ -369,7 +370,7 @@ export class LanePool {
       return Promise.resolve(rpcErrorReply(request, line, -32000, "Request cancelled"));
     const tsBackend = this.opts.backend === "ts";
     const key = opt?.key ?? "default";
-    const python = opt?.python === true || !tsBackend || this.shouldReusePython(key, request);
+    const python = opt?.python === true || !tsBackend || this.shouldReusePython(key, request, line);
     const blocked = python ? this.blockPython(line, request, tsBackend, opt?.guard) : undefined;
     if (blocked !== undefined) return Promise.resolve(blocked);
     const immediate = this.acquire(python ? "python" : "ts", key);

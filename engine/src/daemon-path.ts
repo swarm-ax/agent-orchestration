@@ -10,11 +10,26 @@ import {
 } from "node:fs";
 import { join, resolve } from "node:path";
 import process from "node:process";
+
+import { vetoesPython } from "./env-backend.ts";
 export type Interpreter = { path: string; id: string };
 
 /** Pre-effect refusal of a call that needs Python. */
 export const PYTHON_UNAVAILABLE =
   "Python unavailable for deferred RPC; action: install python3 and restart the daemon";
+export const PYTHON_VETOED =
+  "Python is blocked by AO_ALLOW_PYTHON=0; action: use a supported TypeScript form, remove the Python engine or backend pin, or unset AO_ALLOW_PYTHON";
+
+/** `vetoesPython` for a daemon line, `<context>\t<request>`. */
+export function lineVetoesPython(line: string): boolean {
+  let context: unknown;
+  try {
+    context = JSON.parse(line.slice(0, line.indexOf("\t")));
+  } catch {
+    // Without a readable context only this process can veto.
+  }
+  return vetoesPython(context);
+}
 
 /** The interpreter at this path now; a daemon compares it with the one it recorded at startup. */
 export function interpreterAt(path: string): Interpreter | undefined {

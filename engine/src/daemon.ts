@@ -28,7 +28,13 @@ import {
   type Frame,
 } from "./daemon-lanes.ts";
 import { DaemonLedgerSessions, handleLedgerRpc, isLedgerRpc } from "./daemon-ledger-rpc.ts";
-import { interpreter, interpreterAt, interpreterId } from "./daemon-path.ts";
+import {
+  interpreter,
+  interpreterAt,
+  interpreterId,
+  lineVetoesPython,
+  PYTHON_VETOED,
+} from "./daemon-path.ts";
 import { handleServiceRpc, isServiceRpc } from "./daemon-services-rpc.ts";
 import { daemonBackend, permitsLine, workerProcess } from "./daemon-worker.ts";
 
@@ -504,6 +510,8 @@ async function runServer(
       const slow = classifyLane(batch) === "slow-io";
       const python = args.pins && !permitsLine(line, batch);
       if (!slow && !python) {
+        if (dispatcher.child !== undefined && lineVetoesPython(line))
+          return rpcErrorReply(batch, line, -32000, PYTHON_VETOED);
         const primary = await dispatcher.dispatch(line, batch);
         if (primary !== undefined) return primary;
       }

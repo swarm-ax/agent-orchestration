@@ -205,27 +205,23 @@ function preflightAction(step: PreflightStep, deferToken: symbol): boolean {
   }
 }
 
+/** Every request of a batch is refused: the step that needs Python, and the rest because of it. */
 export function refusedBatchReplies(
   steps: readonly PreflightStep[],
-  blockedCommand: string | undefined,
-  reason: string,
+  blocked: PreflightStep,
   pipe: boolean,
-  deferToken: symbol,
 ): RpcReply[] {
-  const replies: RpcReply[] = [];
-  for (const item of steps) {
-    if (item.notify) continue;
-    const isBlocked = item.action === deferToken;
-    const stepReason = isBlocked
-      ? reason
-      : blockedCommand === undefined
-        ? "batch includes a step deferred to Python"
-        : `batch includes a step deferred to Python (${blockedCommand})`;
-    replies.push(
-      noPythonReply(item.id, isBlocked ? item.command : blockedCommand, stepReason, pipe),
-    );
-  }
-  return replies;
+  const { command } = blocked;
+  const named = command === undefined ? "" : ` (${command})`;
+  return steps
+    .filter((item) => !item.notify)
+    .map((item) => {
+      const reason =
+        item === blocked
+          ? "step deferred to Python"
+          : `batch includes a step deferred to Python${named}`;
+      return noPythonReply(item.id, command, reason, pipe);
+    });
 }
 
 export function findBlockedBatchStep(
@@ -241,21 +237,8 @@ export function findBlockedBatchStep(
   return undefined;
 }
 
-export function resolveRangeError<T>(
-  context: unknown,
-  options: { noPython?: boolean | undefined; onRefuse?: (() => void) | undefined },
-  pipe: boolean,
-  deferToken: T,
-): RpcReply | T {
-  const noPython =
-    options.noPython === true ||
-    (record(context) && record(context.env)
-      ? context.env.AO_ALLOW_PYTHON === "0"
-      : process.env.AO_ALLOW_PYTHON === "0");
-  if (!noPython) return deferToken;
-  options.onRefuse?.();
-  return noPythonReply(null, undefined, "request exceeded parser range", pipe);
-}
+export const rangeRefusal = (pipe: boolean): RpcReply =>
+  noPythonReply(null, undefined, "request exceeded parser range", pipe);
 
 export const notRunReply = (id: unknown): RpcReply => ({
   jsonrpc: "2.0",
@@ -269,30 +252,9 @@ export const notRunReply = (id: unknown): RpcReply => ({
 export const isValidRpcId = (id: unknown): boolean =>
   id === null || typeof id === "string" || JSON.isRawJSON(id);
 
-export function handleDeferredStep<T>(
-  item: PreflightStep,
-  held: boolean,
-  committed: boolean,
-  caller:
-    | { noPython?: boolean | undefined; pipe?: boolean; onRefuse?: (() => void) | undefined }
-    | undefined,
-  deferToken: T,
-  advise: (error: { code: number; message: string }, detail?: string) => void,
-): RpcReply | T {
-  if (held) return notRunReply(item.id);
-  if (committed) {
-    caller?.onRefuse?.();
-    const response: RpcReply = {
-      jsonrpc: "2.0",
-      id: item.id,
-      error: { code: -32603, message: "Internal error" },
-    };
-    if (response.error) advise(response.error, "check history before retrying");
-    return response;
-  }
-  if (caller?.noPython === true) {
-    caller.onRefuse?.();
-    return noPythonReply(item.id, item.command, "step deferred to Python", caller.pipe === true);
-  }
-  return deferToken;
-}
+/** An earlier step already wrote, so this defer must not hand the batch to Python again. */
+export const lateDeferReply = (id: unknown): RpcReply => ({
+  jsonrpc: "2.0",
+  id,
+  error: { code: -32603, message: "Internal error; action: check history before retrying" },
+});

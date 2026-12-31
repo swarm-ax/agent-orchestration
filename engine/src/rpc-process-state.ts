@@ -18,6 +18,8 @@ export function directory(cwd: unknown): string | undefined {
   return undefined;
 }
 
+export { vetoesPython } from "./env-backend.ts";
+
 type Caller = { cwd: string; env: NodeJS.ProcessEnv; mask?: number };
 const startupLocale = process.env.LC_CTYPE;
 function replace(env: NodeJS.ProcessEnv) {

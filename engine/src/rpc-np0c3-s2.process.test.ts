@@ -372,33 +372,3 @@ void test("a request beyond the parser range still defers when Python is allowed
   const res = runWorker(box, ctxFrame(box, "[".repeat(20_000) + "]".repeat(20_000)));
   assert.equal(res.stdout, '{"status":"defer"}\n');
 });
-
-void test("a keyed step that cannot run in TS blocks the batch before its first write", (t) => {
-  const key = "blocked-key";
-  const config = (box: ReturnType<typeof makeBox>) => join(box.home, ".config/agent-orchestration");
-  const cases: ((box: ReturnType<typeof makeBox>) => void)[] = [
-    (box) => mkdirSync(join(config(box), "ledger.jsonl")),
-    (box) => {
-      const store = join(config(box), ".idempotency");
-      const name = createHash("sha256").update(key).digest("hex");
-      mkdirSync(store, { mode: 0o700 });
-      writeFileSync(join(store, `${name}.json`), "{truncated", { mode: 0o600 });
-    },
-  ];
-  for (const prepare of cases) {
-    const box = makeBox(t);
-    writeFileSync(join(box.cwd, "page.json"), '{"threads":[],"next":null}');
-    prepare(box);
-    const before = treeHash(box.home);
-    const batch = [snapshotReq("never", 1), logReq(2, key)];
-    assert.equal(runWorker(box, ctxFrame(box, batch)).stdout, '{"status":"defer"}\n');
-    const res = runWorker(box, ctxFrame(box, batch, { AO_ALLOW_PYTHON: "0" }));
-    const replies = JSON.parse(res.stdout) as { error?: { code: number } }[];
-    assert.deepEqual(
-      replies.map((reply) => reply.error?.code),
-      [-32000, -32000],
-    );
-    assert.equal(existsSync(join(box.cwd, "never")), false);
-    assert.equal(treeHash(box.home), before);
-  }
-});
