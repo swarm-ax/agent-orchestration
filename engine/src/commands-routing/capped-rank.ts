@@ -36,7 +36,11 @@ export function rankUntracked(
     ...call,
     available,
     capsCounted: true,
-    onEmpty: empty ?? call.onEmpty,
+    // Natively a union of the two function types loses its type.
+    onEmpty: (offers) => {
+      if (empty === undefined) call.onEmpty?.(offers);
+      else empty();
+    },
   });
   if (role === "reviewer") {
     const { pick, queue } = withinCaps(

@@ -44,7 +44,7 @@ export type RankCall = {
   /** Only ranking-context notes survive replacement of the baseline pick. */
   overrideBaseline?: boolean;
   /** Ends the command when no offer meets the tier; returns to leave the answer to Python. */
-  onEmpty?: ((offers: ReturnType<typeof scanItemOffers>) => void) | undefined;
+  onEmpty?: (offers: ReturnType<typeof scanItemOffers>) => void;
   /** The caller counts the full instances (`instance-caps.ts`); any other defers on a limit. */
   capsCounted?: boolean;
   /** `launch`'s configured orchestrator tier and effort cap, and a floor override. */
