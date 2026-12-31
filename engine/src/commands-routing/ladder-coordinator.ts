@@ -39,8 +39,8 @@ export function coordinatorApproval(
 
 /**
  * Port of `orch_coordinator_routing.coordinator` without an explicit `--plan`.
- * Returns the coordinator thread ID when exactly one open, owned plan matches. Python reads each
- * plan once and nothing depends on it later, so this read is not journaled and never defers.
+ * Returns the coordinator thread ID when exactly one open, owned plan matches. It
+ * never defers on a plan; the journal rechecks the answer, which a receipt may depend on.
  */
 export function coordinatorTarget(
   host: SelectHost,
@@ -51,8 +51,15 @@ export function coordinatorTarget(
     harness === "t3" ? "T3CODE_THREAD_ID" : harness === "codex" ? "CODEX_THREAD_ID" : "";
   const thread = strip(env.env[marker] ?? "");
   if (!threadId.test(thread)) return undefined;
+  const folder = host.queryPlansDir ?? host.plansDir;
+  const target = namedCoordinator(folder, thread);
+  host.journal.addCheck(() => namedCoordinator(folder, thread) === target);
+  return target;
+}
+
+function namedCoordinator(folder: string, thread: string): string | undefined {
   const matches: (string | undefined)[] = [];
-  for (const plan of readablePlans(host.queryPlansDir ?? host.plansDir)) {
+  for (const plan of readablePlans(folder)) {
     if (plan.span === undefined || isClosed(plan)) continue;
     if (ownerThreadOf(plan.plain, plan.span) !== thread) continue;
     const values = scanFieldValues(plan.plain.slice(0, plan.span[1]), reportsTo);
