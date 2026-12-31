@@ -1032,8 +1032,8 @@
       "board",
       "--publish",
       "board.json",
-      "--assets",
-      "{box}/home/board-json/assets.yaml",
+      "--plans-dir",
+      "{box}/home/board-json/plans",
       "--now",
       "2026-12-01T03:30:00Z"
     ],
@@ -1046,8 +1046,8 @@
       "--reconcile",
       "--publish",
       "board.json",
-      "--assets",
-      "{box}/home/board-json/assets.yaml",
+      "--plans-dir",
+      "{box}/home/board-json/plans",
       "--now",
       "2026-12-01T03:30:00Z"
     ],
