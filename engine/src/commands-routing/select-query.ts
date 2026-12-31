@@ -105,11 +105,7 @@ export function selectQuery(
     untracked: { harness: query.context.harness, query: true },
   });
   if (host.pendingDefer !== undefined) deferNow(host.pendingDefer);
-  if (
-    env.env.AO_LEDGER_CACHE !== "0" &&
-    (host.rows.length || host.unranked.length || host.pending.length)
-  )
-    deferNow("selection cache update");
+  if (env.env.AO_LEDGER_CACHE !== "0" && host.pending.length) deferNow("selection cache update");
   if (host.journal.readFile(host.ledger + ".gates.json").kind !== "absent")
     deferNow("query needs a gate update");
   if (form === "plan") checkSelectionPlan(host, env, text(flags, "--plan"), ref, true);

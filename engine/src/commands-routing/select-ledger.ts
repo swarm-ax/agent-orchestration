@@ -133,7 +133,10 @@ export function loadSelectLedger(
   env: RoutingEnv["env"],
   journal: ReadJournal,
   afterRead?: () => void,
+  queryOnly = false,
 ): LoadedLedger {
+  if (queryOnly && env.AO_LEDGER_CACHE !== "0" && lstatSync(ledger, { throwIfNoEntry: false }))
+    deferNow("selection cache update");
   const direct = env["PYTHONINTMAXSTRDIGITS"] !== undefined;
   let pendingDefer: string | undefined;
   const defer = (reason: string) => {

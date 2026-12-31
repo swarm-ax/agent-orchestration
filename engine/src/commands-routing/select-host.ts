@@ -250,7 +250,7 @@ function read(
   early?.({ assets, plansDir, journal }, watchDefer !== undefined);
   const file = ledgerFile(env, folder);
   if (queryOnly) requireQueryOnly(journal, file, env);
-  const ledger = loadSelectLedger(file, env.env, journal, afterRead);
+  const ledger = loadSelectLedger(file, env.env, journal, afterRead, untracked?.query);
   const pendingDefer = watchDefer ?? plansDefer ?? ledger.pendingDefer;
   return {
     assets,

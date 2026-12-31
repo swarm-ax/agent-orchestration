@@ -64,6 +64,13 @@ await compare(
   ],
   [
     {
+      name: "empty active ledger still populates the cache",
+      args: item,
+      assets: null,
+      home: { "ledger.jsonl": "" },
+      reason: "selection cache update",
+    },
+    {
       name: "cache update remains deferred",
       args: item,
       assets: null,
