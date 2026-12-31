@@ -20,9 +20,9 @@ import {
 import { matchesRepoName } from "./shorthand-scope.ts";
 import {
   CONTROLS,
+  declaresRepo,
   dispatchSubjectOf,
   hasParentLink,
-  ownPolicy,
   PULL,
   PULL_URL,
   sameIdentity,
@@ -86,14 +86,16 @@ function otherProjectHold(
     view.real !== `${dirname(assetsPath)}/ledger.jsonl` ||
     transfersSet(preference(assets, "review.repo_transfers")) ||
     preference(assets, "review.legacy_item_refs") !== undefined ||
-    !ownPolicy(repo, assets, env, false)
+    !declaresRepo(repo, env)
   )
     return undefined;
   const subject = dispatchSubjectOf(ref, repo, assets, env);
   // A label `_clean_ref` cut loses the number this scan finds rows by.
   if (!unrelated(name, subject) || (cleanRef(ref)?.length ?? 64) >= 64) return undefined;
   const foreign = view.entries.some(({ row: entry }) => {
-    if (entry.event === "identity-correction" || entry.event === "plan") return true;
+    // A plan, or an implementation that a local plan reviewed, may answer before this hold.
+    if (["identity-correction", "plan", "implementation"].includes(String(entry.event)))
+      return true;
     const named = [entry.ref, entry.ref_identity, entry.linked_issues].some((value) =>
       mentions(value, subject.names),
     );
@@ -121,6 +123,8 @@ export function namedRepository(
   env: DispatchEnv,
 ): DispatchResult | undefined {
   const { row, assets } = accepted;
+  // Python adds an unresolved-input advisory, naming the items the checkout could mean.
+  if (row.exact_shorthand === true && flags.has("--full")) deferNow("a shorthand receipt");
   if (name === undefined || matchesRepoName(name, row.repo, assets)) return undefined;
   if (row.exact_shorthand === true) deferNow("a shorthand receipt");
   return (

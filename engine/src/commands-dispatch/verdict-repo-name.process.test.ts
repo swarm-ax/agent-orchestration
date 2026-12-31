@@ -1,6 +1,9 @@
 // `--repo-name` on `dispatch-check --selection`: the engine against `orch.py` for a shorthand
 // receipt named by its own repository and for a pull request named by another one, and a defer for
 // the rest.
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { pythonRegex } from "../parity/regex.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import {
@@ -88,6 +91,12 @@ const own: Case[] = [
 ];
 
 const shorthandDoubts: Case[] = [
+  // Python adds `advisory: unresolved input; ...` under --full.
+  shorthand("named with --full", { args: [...named("r"), "--full"], defers: true }),
+  shorthand("without --repo-name and with --full", {
+    args: [...flags({ "--ref": "#12" }), "--full"],
+    defers: true,
+  }),
   // The checkout's history proves no foreign row for a named project.
   shorthand("named beside another repository's work row", {
     ledger: lines(short, bare({ repo: "q", run_id: "old-2" })),
@@ -194,6 +203,32 @@ const holdDoubts: Case[] = [
           proof: { fetch: `github.com/o/${"r".repeat(48)}` },
         },
       }),
+    ),
+  }),
+  // Python lists only a declared `Repo-name` as verified, not one read from the remote.
+  doubt("in a checkout without a Repo-name", {
+    prepare: ({ work: top }) => writeFileSync(join(top, "AGENTS.md"), "## Orchestration\n"),
+  }),
+  doubt("from a directory declaring another name", {
+    cwd: "sub",
+    prepare: ({ work: top }) => {
+      mkdirSync(join(top, "sub"), { recursive: true });
+      writeFileSync(join(top, "sub/AGENTS.md"), "## Orchestration\n\n- Repo-name: zeta\n");
+    },
+  }),
+  doubt("from a directory without a policy", { cwd: "sub" }),
+  doubt("beside a local plan's implementation and round", {
+    ledger: lines(
+      receipt(),
+      ...["implementation", "review-round"].map((event) => ({
+        event,
+        repo: "r",
+        ref: "plan:work",
+        run_id: "plan-1",
+        base: "a".repeat(40),
+        head: "b".repeat(40),
+        ts: "2026-03-01T11:00:00+00:00",
+      })),
     ),
   }),
   doubt("from another checkout", foreign),
