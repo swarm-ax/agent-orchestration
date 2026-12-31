@@ -3,7 +3,13 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
-import { addWatch, endWatch, readRecords, tryLock } from "../../src/queue-watch/store.ts";
+import {
+  addWatch,
+  endWatch,
+  readRecords,
+  removeWatch,
+  tryLock,
+} from "../../src/queue-watch/store.ts";
 import { runCli } from "./cli.ts";
 import { HEAD, OLD, pull, setup, unqueued } from "./wait-fixture.ts";
 import { watchHome } from "./watch-fixture.ts";
@@ -170,4 +176,125 @@ void test("an interruption while emitting the terminal result leaves no exit rec
     /output interrupted/u,
   );
   assert.deepEqual(f.exits(), []);
+});
+
+void test("a terminal first poll records the pending outcome after output", async (t) => {
+  const f = waitFixture(t);
+  const watch = f.add();
+  assert.ok(endWatch(f.dir, watch, { outcome: "closed", url: "" }, Date.now()));
+  const before = f.record();
+  assert.equal(
+    (await f.wait([() => closed], [], undefined, () => assert.deepEqual(f.exits(), []))).code,
+    5,
+  );
+  assert.deepEqual(f.record(), before);
+  assert.deepEqual(f.exits(), [`${watch.id}.json`]);
+  assert.equal(
+    JSON.parse(readFileSync(join(f.dir, "wait-exited", `${watch.id}.json`), "utf8")).outcome,
+    "closed",
+  );
+});
+
+void test("a terminal first poll pins the active watch before output or a daemon end", async (t) => {
+  const f = waitFixture(t);
+  const watch = f.add();
+  assert.equal(
+    (
+      await f.wait([() => closed], [], undefined, () => {
+        assert.deepEqual(f.exits(), []);
+        assert.ok(endWatch(f.dir, watch, { outcome: "closed", url: "" }, Date.now()));
+      })
+    ).code,
+    5,
+  );
+  assert.deepEqual(f.exits(), [`${watch.id}.json`]);
+  assert.deepEqual(
+    f.record()?.pending.map(({ id }) => id),
+    [watch.id],
+  );
+});
+
+void test("a terminal first poll cannot claim a watch replaced during the read", async (t) => {
+  const f = waitFixture(t);
+  const watch = f.add();
+  assert.equal(
+    (
+      await f.wait([
+        () => {
+          f.add();
+          return closed;
+        },
+      ])
+    ).code,
+    5,
+  );
+  assert.notEqual(f.record()?.watch?.id, watch.id);
+  assert.deepEqual(f.exits(), []);
+});
+
+void test("a receipt for close cannot cover a pending departure", async (t) => {
+  const f = waitFixture(t);
+  const watch = f.add();
+  assert.equal(
+    (
+      await f.wait([
+        () => ({}),
+        () => {
+          assert.ok(endWatch(f.dir, watch, { outcome: "dequeued", url: "" }, Date.now()));
+          return closed;
+        },
+      ])
+    ).code,
+    5,
+  );
+  assert.deepEqual(f.exits(), []);
+  assert.deepEqual(
+    f.record()?.pending.map(({ id }) => id),
+    [watch.id],
+  );
+});
+
+void test("same-head requeue keeps the earlier departure and receipts only the new watch", async (t) => {
+  const f = waitFixture(t);
+  const first = f.add();
+  const sleeps = () => {
+    if (f.record()?.watch?.id === first.id)
+      assert.ok(endWatch(f.dir, first, { outcome: "dequeued", url: "" }, Date.now()));
+    assert.deepEqual(
+      f.record()?.pending.map(({ id }) => id),
+      [first.id],
+    );
+    assert.deepEqual(f.exits(), []);
+  };
+  assert.equal((await f.wait([() => ({}), () => ({}), () => closed], [], sleeps)).code, 5);
+  const requeued = f.record()?.watch;
+  assert.equal(requeued?.head, HEAD);
+  assert.notEqual(requeued.id, first.id);
+  assert.deepEqual(f.exits(), [`${requeued.id}.json`]);
+  assert.deepEqual(
+    f.record()?.pending.map(({ id }) => id),
+    [first.id],
+  );
+});
+
+void test("a same-head poll respects an explicit cancellation", async (t) => {
+  const f = waitFixture(t);
+  let cancelled = false;
+  const cancel = () => {
+    if (cancelled) return;
+    cancelled = true;
+    assert.ok(removeWatch(f.dir, "o/r", 5, Date.now()));
+  };
+  assert.equal((await f.wait([() => ({}), () => ({}), () => closed], [], cancel)).code, 5);
+  assert.equal(f.record(), undefined);
+  assert.deepEqual(f.exits(), []);
+});
+
+void test("receipts for different outcomes of the same active watch coexist", async (t) => {
+  const f = waitFixture(t);
+  const watch = f.add();
+  assert.equal((await f.wait([() => unqueued, () => unqueued])).code, 4);
+  assert.equal((await f.wait([() => closed])).code, 5);
+  assert.deepEqual(f.exits().sort(), [`${watch.id}.closed.json`, `${watch.id}.dequeued.json`]);
+  assert.deepEqual(f.record()?.watch, watch);
 });
