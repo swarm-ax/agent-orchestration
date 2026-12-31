@@ -147,6 +147,7 @@ void test("board defers a change between its two reads", async (t) => {
           evidence: true,
           assetsSeen: "",
           full: false,
+          saves: [],
         });
         const plans = openPlans(env, undefined, pdir, "board").plans ?? [];
         writeFileSync(join(box, file), text);
@@ -163,7 +164,13 @@ void test("board leaves a plan it cannot stat to the plan reader", () => {
     symlinkSync("loop.md", join(pdir, "loop.md"));
     const env = { cwd: pdir, assetsPath: join(pdir, "assets.yaml"), home: pdir, env: {} };
     assert.doesNotThrow(() =>
-      boardBacklog(env, undefined, { pdir, evidence: true, assetsSeen: "", full: false }),
+      boardBacklog(env, undefined, {
+        pdir,
+        evidence: true,
+        assetsSeen: "",
+        full: false,
+        saves: [],
+      }),
     );
   } finally {
     rmSync(pdir, { recursive: true, force: true });
@@ -206,4 +213,30 @@ void test("board keeps the backlog summary under the caller's cache folder", (t)
   };
   assert.equal(saved(caller).length, 1);
   assert.deepEqual(saved(other), []);
+});
+
+void test("a board that defers after reading the ledger saves no summary", (t) => {
+  const box = mkdtempSync(join(tmpdir(), "board-defer-"));
+  t.after(() => rmSync(box, { recursive: true, force: true }));
+  const state = join(box, "home");
+  const work = join(box, "work");
+  mkdirSync(state);
+  mkdirSync(work);
+  const assetsPath = join(state, "assets.yaml");
+  writeFileSync(assetsPath, "providers: []\n");
+  const dated = friction("gate:slow:check", "r1", { ts: "20260304T010000Z" });
+  writeFileSync(join(state, "ledger.jsonl.archive-0000000000000001"), dated);
+  writeFileSync(join(state, "ledger.jsonl"), unlinked);
+  const cache = join(box, "cache");
+  const later = Date.now() + 10_000;
+  t.mock.method(Date, "now", () => later);
+  const vars = {
+    PATH: process.env.PATH ?? "",
+    HOME: state,
+    LANG: "C.UTF-8",
+    XDG_CACHE_HOME: cache,
+  };
+  const actual = runBoard(["--now", NOW], { cwd: work, assetsPath, home: state, env: vars });
+  assert.equal(actual.status, "defer", JSON.stringify(actual));
+  assert.equal(existsSync(cache), false);
 });

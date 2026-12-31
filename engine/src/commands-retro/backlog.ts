@@ -1,5 +1,6 @@
 import { formatBacklog } from "../backlog/format.ts";
 import { loadBacklog } from "../backlog/host.ts";
+import type { Saves } from "../backlog/ledger-segments.ts";
 import { mayColourUsage } from "../commands/shared/help.ts";
 import { finish } from "../commands/shared/result.ts";
 import { printable, pyPrintable, utf8Io } from "../host/text.ts";
@@ -76,7 +77,9 @@ export function runBacklog(argv: readonly string[], env: RetroEnv): RetroCommand
       return true;
     });
     const repo = flagText(flags, "--repo") ?? "";
+    const saves: Saves = [];
     const query = {
+      saves,
       cwd: env.cwd,
       env: locale,
       repo,
@@ -119,7 +122,10 @@ export function runBacklog(argv: readonly string[], env: RetroEnv): RetroCommand
         ),
       ),
     );
-    if (result.status === "handled") printable(result.stdout, locale);
+    if (result.status === "handled") {
+      printable(result.stdout, locale);
+      for (const save of saves) save();
+    }
     return result;
   }, "backlog ranking needs Python");
 }

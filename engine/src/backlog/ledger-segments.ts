@@ -67,6 +67,9 @@ function activeLines(path: string, limit: number): SegmentLines {
   }
 }
 
+/** Cache writes held until the command has answered: one that defers writes nothing. */
+export type Saves = (() => void)[];
+
 type SegmentReader = {
   /** A new attempt: forget what the last one would have saved. */
   restart: () => void;
@@ -77,7 +80,7 @@ type SegmentReader = {
 
 /**
  * One read of the ledger at `path`. An archive never changes, so its lines may come from the cache;
- * the active file is read every time. `save` writes the cache once the whole read has answered.
+ * the active file is read every time. `save` writes the cache; the caller runs it once it has answered.
  */
 export function segmentReader(path: string, env: Env): SegmentReader {
   const cacheEnv = cacheAllowed(path, env) ? env : { ...env, AO_LEDGER_CACHE: "0" };
@@ -85,7 +88,7 @@ export function segmentReader(path: string, env: Env): SegmentReader {
   const load = (suffix: string, limit: number): SegmentLines => {
     if (suffix === "") return activeLines(path, limit);
     const spec = { ...ARCHIVE_SPEC, reduce: (fd: number) => scan(fd, path + suffix, limit) };
-    const loaded = loadArchiveReduced(path + suffix, spec, cacheEnv, { maxCacheBytes: limit });
+    const loaded = loadArchiveReduced(path + suffix, spec, cacheEnv);
     if (loaded.pending !== undefined) pending.set(suffix, loaded.pending);
     return loaded.value;
   };

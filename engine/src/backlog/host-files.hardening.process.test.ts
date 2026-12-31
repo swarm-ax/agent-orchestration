@@ -43,14 +43,14 @@ void test("F1: the bound covers every segment read whole for its carriage return
   const { env, ledger } = box(t);
   kept(ledger + ARCHIVE, 33, "\r");
   kept(ledger + ".archive-0000000000000002", 33, "\r");
-  assert.throws(() => backlogRows(ledger, env));
+  assert.throws(() => backlogRows(ledger, env, []));
 });
 
 void test("F1: a long line is refused before its buffer passes the bound", (t) => {
   const { env, ledger } = box(t);
   fs.writeFileSync(ledger, Buffer.alloc(RETAINED + 2, "x"));
   const alloc = t.mock.method(Buffer, "alloc");
-  assert.throws(() => backlogRows(ledger, env));
+  assert.throws(() => backlogRows(ledger, env, []));
   const largest = Math.max(...alloc.mock.calls.map((call) => Number(call.arguments[0])));
   assert.ok(largest <= RETAINED, `allocated ${largest}`);
 });
@@ -75,7 +75,7 @@ void test("F2: a line that may be UTF-16 is left to Python, not dropped", (t) =>
     ledger + ARCHIVE,
     Buffer.concat([wide('{"a":"'), Buffer.from('"friction"'), wide('"}\n')]),
   );
-  assert.throws(() => backlogRows(ledger, env), {
+  assert.throws(() => backlogRows(ledger, env, []), {
     message: "ledger row could use Python's alternate JSON encoding",
   });
 });
@@ -99,7 +99,7 @@ void test("F5: a link or FIFO swapped in after the check is neither followed nor
   fs.writeFileSync(ledger + ".rollup-0000000000000001", row());
   fs.symlinkSync(index, ledger + ".rollup");
   swapped(t, ledger + ".rollup", index);
-  assert.throws(() => backlogRows(ledger, env), { message: "backlog file needs Python" });
+  assert.throws(() => backlogRows(ledger, env, []), { message: "backlog file needs Python" });
   const fifo = join(top, "fifo");
   execFileSync("mkfifo", [fifo]);
   assert.throws(() => optional(fifo), { message: "backlog file needs Python" });

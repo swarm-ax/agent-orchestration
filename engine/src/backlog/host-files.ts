@@ -13,9 +13,11 @@ import { deferNow } from "../commands/shared/result.ts";
 import { isAbsent } from "../commands/shared/sandbox.ts";
 import { RETAINED } from "../host/ledger.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { segmentReader } from "./ledger-segments.ts";
+import { segmentReader, type Saves } from "./ledger-segments.ts";
 import { readBacklogLedger } from "./ledger-source.ts";
 import { strictUtf8 } from "./source-json.ts";
+
+export type { Saves };
 
 const segment = pythonRegex(
   String.raw`^\.(?:archive-[0-9]{16}|rollup(?:-[0-9]{16})?|order|usage\.jsonl)\Z`,
@@ -73,7 +75,11 @@ export function assetsText(path: string): string {
 }
 
 /** The backlog's rows, streamed, so the read is bounded by what is kept and not by file size. */
-export function backlogRows(path: string, env: Env): ReturnType<typeof readBacklogLedger> {
+export function backlogRows(
+  path: string,
+  env: Env,
+  saves: Saves,
+): ReturnType<typeof readBacklogLedger> {
   const base = basename(path);
   if (!isAbsent(path + ".order") || !isAbsent(path + ".usage.jsonl"))
     deferNow("ledger requires the ordered two-stream reader");
@@ -98,6 +104,6 @@ export function backlogRows(path: string, env: Env): ReturnType<typeof readBackl
     lines: reader.lines,
     restart: reader.restart,
   });
-  reader.save();
+  saves.push(reader.save);
   return rows;
 }

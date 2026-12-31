@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { RETAINED } from "../host/ledger.ts";
-import { backlogRows } from "./host-files.ts";
+import { backlogRows as read } from "./host-files.ts";
+import type { Saves } from "./ledger-segments.ts";
 
 const row = (ref: string): string => JSON.stringify({ event: "friction", ref }) + "\n";
 /** A usage row the backlog never keeps, to make a file larger than the read bound. */
@@ -18,6 +19,14 @@ function box(t: TestContext) {
   fs.mkdirSync(state);
   const env = { HOME: join(top, "home"), XDG_CACHE_HOME: join(top, "cache") };
   return { env, ledger: join(state, "ledger.jsonl"), cache: join(top, "cache") };
+}
+
+/** A read whose command answered. */
+function backlogRows(path: string, env: Readonly<Record<string, string>>) {
+  const saves: Saves = [];
+  const rows = read(path, env, saves);
+  for (const save of saves) save();
+  return rows;
 }
 
 const seen = (rows: ReturnType<typeof backlogRows>) =>

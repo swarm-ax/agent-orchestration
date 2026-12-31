@@ -121,3 +121,16 @@ void test("provider IDs that collide in Python defer", (t) => {
   const box = fixture(t, "providers: [{id: example}, {id: EXAMPLE}]\n");
   assert.equal(runRetroCommand("backlog", box.argv, box).status, "defer");
 });
+
+void test("a backlog that defers after reading the ledger saves no summary", (t) => {
+  const box = fixture(t, assets);
+  const dated = { event: "friction", repo: "demo", issue: "#8", ts: "20260304T010000Z" };
+  fs.writeFileSync(box.ledger + ".archive-0000000000000001", JSON.stringify(dated) + "\n");
+  const cache = join(box.cwd, "cache");
+  const later = Date.now() + 10_000;
+  t.mock.method(Date, "now", () => later);
+  const env = { ...box.env, XDG_CACHE_HOME: cache };
+  const run = runRetroCommand("backlog", box.argv, { ...box, env });
+  assert.equal(run.status, "defer", JSON.stringify(run));
+  assert.equal(fs.existsSync(cache), false);
+});

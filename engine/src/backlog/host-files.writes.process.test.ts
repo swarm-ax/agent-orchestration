@@ -6,7 +6,13 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { cacheAllowed } from "../commands-ledger/history-archives.ts";
-import { ledgerCacheDir, loadArchiveReduced, persistReducedWrites } from "../host/ledger-cache.ts";
+import {
+  ledgerCacheDir,
+  loadArchiveReduced,
+  persistArchiveSummaries,
+  persistReducedWrites,
+  type PendingArchiveWrite,
+} from "../host/ledger-cache.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { executeRpc } from "../rpc-executor.ts";
 import { segmentReader } from "./ledger-segments.ts";
@@ -103,21 +109,31 @@ function markedCache(env: Readonly<Record<string, string>>, ledger: string): str
   return file;
 }
 
-void test("F1: a summary larger than what is left of the bound is rescanned, not parsed", (t) => {
+void test("a summary that was written is read back, however little of the bound is left", (t) => {
   const { env, ledger } = box(t);
   const line = row({ note: "original", pad: '"'.repeat(200) });
-  const chars = line.length - 1;
+  // What the marked file holds: the line without its newline, one character longer.
+  const chars = line.trim().length + "from-file".length - "original".length;
   fs.writeFileSync(ledger + ARCHIVE, line);
-  const bytes = fs.statSync(markedCache(env, ledger)).size;
-  assert.ok(bytes > chars);
-  const read = (limit: number) => segmentReader(ledger, env).lines(ARCHIVE, limit)?.kept[0]?.[1];
-  assert.equal(read(bytes), line.trim().replace("original", "from-file"));
-  // The escaped file no longer fits, but its row does: the archive answers exactly.
-  assert.equal(read(bytes - 1), line.trim());
-  assert.equal(read(chars), line.trim());
-  assert.throws(() => read(chars - 1), {
+  const file = markedCache(env, ledger);
+  assert.ok(fs.statSync(file).size > chars);
+  const inode = fs.statSync(file).ino;
+  const reader = segmentReader(ledger, env);
+  const got = reader.lines(ARCHIVE, chars)?.kept[0]?.[1];
+  reader.save();
+  assert.equal(got, line.trim().replace("original", "from-file"));
+  assert.equal(fs.statSync(file).ino, inode);
+  assert.throws(() => segmentReader(ledger, env).lines(ARCHIVE, chars - 1), {
     message: "backlog ledger exceeds the read bound",
   });
+});
+
+void test("a summary too large to read back is not written", (t) => {
+  const { env } = box(t);
+  const key = { mtimeNs: "0", ctimeNs: "0" };
+  const summary = { key, pad: "x".repeat(128 * 1024 * 1024) };
+  const pending = { archivePath: "/a", summary } as unknown as PendingArchiveWrite;
+  assert.equal(persistArchiveSummaries([pending], env), 0);
 });
 
 void test("F4: a summary file that another user owns, or may write, is not used", (t) => {

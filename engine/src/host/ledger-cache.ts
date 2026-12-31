@@ -64,8 +64,6 @@ export type LoadOptions = {
   readonly maxRetainedChars?: number;
   readonly afterRead?: () => void;
   readonly nowNs?: () => bigint;
-  /** A reduced summary file larger than this is not read: the archive is reduced again. */
-  readonly maxCacheBytes?: number;
 };
 export type ReducedArchiveSpec<T> = {
   readonly id: string;
@@ -245,13 +243,16 @@ function buildArchiveKey(fd: number, before: fs.BigIntStats): ArchiveKey {
 const privateFile = (info: fs.Stats): boolean =>
   info.uid === (process.geteuid?.() ?? info.uid) && (info.mode & 0o022) === 0;
 
-function readCacheJson(cacheFile: string, maxBytes = MAX_CACHE_BYTES): Row | undefined {
+/** The one size bound of a cache file: what is not read back is not written. */
+const fitsCache = (bytes: number): boolean => bytes <= MAX_CACHE_BYTES;
+
+function readCacheJson(cacheFile: string): Row | undefined {
   let fd: number | undefined;
   try {
     fd = fs.openSync(cacheFile, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
     const info = fs.fstatSync(fd);
     if (!info.isFile() || !privateFile(info)) return undefined;
-    if (info.size > Math.min(maxBytes, MAX_CACHE_BYTES)) return undefined;
+    if (!fitsCache(info.size)) return undefined;
     const raw: unknown = JSON.parse(fs.readFileSync(fd, "utf8"));
     return isObj(raw) ? raw : undefined;
   } catch {
@@ -475,6 +476,7 @@ export function loadArchiveSummaries(
 }
 
 function writeCacheBytes(dir: string, target: string, data: Buffer): boolean {
+  if (!fitsCache(data.length)) return false;
   const tmp = join(
     dir,
     `.ledger-summary.${process.pid}.${++writeSeq}.${randomBytes(6).toString("hex")}.tmp`,
@@ -516,7 +518,7 @@ export function loadArchiveReduced<T>(
   archivePath: string,
   spec: ReducedArchiveSpec<T>,
   env: Env,
-  options: Pick<LoadOptions, "afterRead" | "nowNs" | "maxCacheBytes"> = {},
+  options: Pick<LoadOptions, "afterRead" | "nowNs"> = {},
 ): ReducedArchiveResult<T> {
   const version = sha256(JSON.stringify([LEDGER_SUMMARY_FORMAT, spec.id, spec.version]));
   const enabled = env.AO_LEDGER_CACHE !== "0";
@@ -538,7 +540,7 @@ export function loadArchiveReduced<T>(
       return result;
     };
     if (cacheFile !== undefined) {
-      const raw = readCacheJson(cacheFile, options.maxCacheBytes);
+      const raw = readCacheJson(cacheFile);
       const cached =
         raw !== undefined && raw.version === version && keyMatches(raw.key, key)
           ? spec.parse(raw.data)
@@ -556,7 +558,7 @@ export function loadArchiveReduced<T>(
       statStamp(before) === statStamp(after);
     if (!stable) return { value, hit: false };
     const payload = JSON.stringify({ key, version, data: value }) + "\n";
-    if (Buffer.byteLength(payload, "utf8") > MAX_CACHE_BYTES) return keep({ value, hit: false });
+    if (!fitsCache(Buffer.byteLength(payload, "utf8"))) return keep({ value, hit: false });
     const pending = { archivePath, version, payload, mtimeNs: key.mtimeNs, ctimeNs: key.ctimeNs };
     return keep({ value, hit: false, pending });
   } finally {
