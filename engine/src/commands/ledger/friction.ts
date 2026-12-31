@@ -36,22 +36,11 @@ const ISSUE_URL = pythonRegex(
 export const isIssueUrl = (raw: string): boolean => ISSUE_URL.test(raw.trim().toLowerCase());
 const COMPONENT = pythonRegex(String.raw`^(?:project|skill:[a-z0-9][a-z0-9._-]{0,79})\Z`);
 const SHA = pythonRegex(String.raw`^[0-9a-fA-F]{7,64}\Z`);
-/** The only flags each non-attempt event takes here; every other flag defers. */
-const COMMON = "--event --ref --note --repo --repo-dir --now --surface --assets --ledger".split(
-  " ",
+const REVERT_FLAGS = new Set(
+  "--event --ref --note --repo --repo-dir --now --surface --assets --ledger --pr-head --revert-sha".split(
+    " ",
+  ),
 );
-const ALLOWED = {
-  friction: new Set([
-    ...COMMON,
-    "--category",
-    "--severity",
-    "--issue",
-    "--unlinked",
-    "--run-id",
-    "--component",
-  ]),
-  revert: new Set([...COMMON, "--pr-head", "--revert-sha"]),
-};
 /**
  * Appends one row beside the assets file, under the same checks as an attempt row. False when
  * the call names no ledger location for its `--now`, so nothing is recorded.
@@ -125,7 +114,7 @@ function noteRepo(
 
 /**
  * `log --event friction`: the note is cleaned and the issue link is stored in canonical form.
- * The `--ref` was already checked by the caller.
+ * The caller already checked parsing and event-specific flags. Attempt metadata is ignored.
  */
 export function logFriction(
   flags: Flags,
@@ -133,8 +122,6 @@ export function logFriction(
   checkout: LogCheckout | undefined,
   forge?: ForgeRef,
 ): CommandResult {
-  if ([...flags.keys()].some((name) => !ALLOWED.friction.has(name)))
-    deferNow("friction flag needs Python");
   const missing = ["--ref", "--note"].filter((name) => text(flags, name).trim() === "");
   if (missing.length > 0) {
     const list = missing.join(", ");
@@ -213,7 +200,7 @@ export function logRevert(
   checkout: LogCheckout,
   forge?: ForgeRef,
 ): CommandResult {
-  if ([...flags.keys()].some((name) => !ALLOWED.revert.has(name)))
+  if ([...flags.keys()].some((name) => !REVERT_FLAGS.has(name)))
     deferNow("revert flag needs Python");
   const ref = text(flags, "--ref");
   if (ref.trim() === "") deferNow("revert without a ref");
