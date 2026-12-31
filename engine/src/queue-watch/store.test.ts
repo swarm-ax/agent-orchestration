@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -52,9 +53,11 @@ function fixture(t: TestContext) {
     notice(watch: Watch) {
       addWatch(dir, watch);
       assert.equal(endWatch(dir, watch, { pr: watch.pr, thread: watch.thread }), true);
-      const name = `${watch.repo.replace("/", "__")}__${watch.pr}__${watch.id}.json`;
-      assert.ok(existsSync(path("outbox", name)));
-      return path("outbox", name);
+      const made = listRecords(join(dir, "outbox")).find((file) =>
+        file.endsWith(`${watch.id}.json`),
+      );
+      assert.ok(made !== undefined);
+      return made;
     },
   };
 }
@@ -74,14 +77,14 @@ void test("an undelivered notice outlives any age; its delivered record is kept 
   const now = Date.now();
   const path = f.notice(watchOf());
   pruneDelivered(f.dir, now + 800 * DAY);
-  assert.deepEqual(f.names("outbox"), ["o__r__1__1.json"]);
+  assert.deepEqual(f.names("outbox"), ["o~r~1~1.json"]);
   // Delivered late: the week starts at the delivery, not at the notice.
   const delivered = now + 30 * DAY;
   assert.equal(markDelivered(f.dir, path, delivered), true);
-  assert.deepEqual([f.names("outbox"), f.names("delivered")], [[], ["o__r__1__1.json"]]);
+  assert.deepEqual([f.names("outbox"), f.names("delivered")], [[], ["o~r~1~1.json"]]);
   const waiting = f.notice(watchOf({ id: "2", pr: 2 }));
   pruneDelivered(f.dir, delivered + 6 * DAY);
-  assert.deepEqual(f.names("delivered"), ["o__r__1__1.json"]);
+  assert.deepEqual(f.names("delivered"), ["o~r~1~1.json"]);
   pruneDelivered(f.dir, delivered + 8 * DAY);
   assert.deepEqual(f.names("delivered"), []);
   assert.deepEqual(listRecords(join(f.dir, "outbox")), [waiting]);
@@ -92,22 +95,83 @@ void test("cancelling a wait also drops its undelivered notices, and no other's"
   const path = f.notice(watchOf());
   f.notice(watchOf({ id: "2", thread: "t2" }));
   f.notice(watchOf({ id: "3", pr: 11 }));
-  // Its file name starts like the ones of o/r#1.
   f.notice(watchOf({ id: "4", repo: "o/r__1", pr: 2 }));
   removeWatch(f.dir, "o/r", 1);
-  assert.deepEqual(f.names("outbox"), ["o__r__11__3.json", "o__r__1__2__4.json"]);
+  assert.deepEqual(f.names("outbox"), ["o~r__1~2~4.json", "o~r~11~3.json"]);
   assert.equal(markDelivered(f.dir, path, Date.now()), false, "it was cancelled meanwhile");
   assert.deepEqual(f.names("delivered"), []);
+});
+
+void test("no other repository shares the files of a pull request", (t) => {
+  const f = fixture(t);
+  const others = ["Org/a__b", "Org_/a_b", "Org__a_/b", "Org/a", "a__b/Org"];
+  for (const repo of others) {
+    f.notice(watchOf({ id: repo.replace("/", "-").replaceAll("_", "0").toLowerCase(), repo }));
+    addWatch(f.dir, watchOf({ repo, thread: "other" }));
+  }
+  addWatch(f.dir, watchOf({ repo: "Org__a/b" }));
+  assert.equal(f.names("watches").length, others.length + 1);
+  removeWatch(f.dir, "Org__a/b", 1);
+  assert.equal(f.names("watches").length, others.length);
+  assert.equal(f.names("outbox").length, others.length);
+});
+
+void test("a repository is the same in any case, as on GitHub", (t) => {
+  const f = fixture(t);
+  f.notice(watchOf({ repo: "Org/Repo" }));
+  addWatch(f.dir, watchOf({ id: "2", repo: "org/repo" }));
+  assert.deepEqual([f.names("watches").length, f.names("outbox").length], [1, 0]);
+  const read = watchOf({ id: "3", repo: "ORG/repo" });
+  addWatch(f.dir, read);
+  const [path = ""] = listRecords(join(f.dir, "watches"));
+  assert.deepEqual([f.names("watches").length, readWatch(path)?.repo], [1, "org/repo"]);
+  assert.equal(endWatch(f.dir, read, {}), true);
+  removeWatch(f.dir, "oRg/rEpo", 1);
+  assert.deepEqual([f.names("watches"), f.names("outbox")], [[], []]);
+});
+
+void test("what cannot be read is an error, and the change that needs it changes nothing", (t) => {
+  const f = fixture(t);
+  const watch = watchOf({ id: "2", thread: "t2" });
+  const notice = f.notice(watchOf());
+  addWatch(f.dir, watch);
+  const outbox = join(f.dir, "outbox");
+  const [path = ""] = listRecords(join(f.dir, "watches"));
+  const target = ["1", "--repo", "o/r"];
+  const refuses = (blocked: string, mode: number, args: string[]) => {
+    const before = readFileSync(path, "utf8");
+    chmodSync(blocked, 0o000);
+    const code = f.run(...args);
+    chmodSync(blocked, mode);
+    assert.equal(code, 2, args.join(" "));
+    assert.match(f.lines.at(-1) ?? "", pythonRegex("^error: cannot read .*; action: "));
+    assert.equal(readFileSync(path, "utf8"), before);
+    assert.ok(existsSync(notice));
+  };
+  // Permissions do not stop root.
+  if (process.getuid?.() !== 0) {
+    refuses(outbox, 0o700, ["remove", ...target]);
+    refuses(outbox, 0o700, ["add", ...target, "--thread", "t1"]);
+    refuses(outbox, 0o700, ["status"]);
+    refuses(notice, 0o600, ["add", ...target, "--thread", "t1"]);
+    chmodSync(path, 0o000);
+    assert.throws(() => endWatch(f.dir, watch, {}), pythonRegex("cannot read "));
+    chmodSync(path, 0o600);
+  }
+  rmSync(outbox, { recursive: true });
+  writeFileSync(outbox, "");
+  assert.equal(f.run("remove", ...target), 2, "the outbox is not a folder");
+  assert.ok(existsSync(path));
 });
 
 void test("a new wait replaces the notice of the same thread, not the one of another", (t) => {
   const f = fixture(t);
   f.notice(watchOf());
   f.notice(watchOf({ id: "2", thread: "t2" }));
-  writeFileSync(f.path("outbox", "o__r__1__3.json"), "{");
+  writeFileSync(f.path("outbox", "o~r~1~3.json"), "{");
   addWatch(f.dir, watchOf({ id: "4" }));
-  assert.deepEqual(f.names("outbox"), ["o__r__1__2.json", "o__r__1__3.json"]);
-  assert.deepEqual(f.names("watches"), ["o__r__1.json"]);
+  assert.deepEqual(f.names("outbox"), ["o~r~1~2.json", "o~r~1~3.json"]);
+  assert.deepEqual(f.names("watches"), ["o~r~1.json"]);
 });
 
 void test("nothing acts on a watch that replaced the one it read", (t) => {
@@ -115,7 +179,7 @@ void test("nothing acts on a watch that replaced the one it read", (t) => {
   const read = watchOf({ head: "" });
   addWatch(f.dir, read);
   assert.equal(updateWatch(f.dir, { ...read, head: HEAD }), true);
-  const path = f.path("watches", "o__r__1.json");
+  const path = f.path("watches", "o~r~1.json");
   assert.equal(readWatch(path)?.head, HEAD);
   addWatch(f.dir, watchOf({ id: "2", head: OTHER }));
   assert.equal(updateWatch(f.dir, read), false);
@@ -128,7 +192,7 @@ void test("nothing acts on a watch that replaced the one it read", (t) => {
 void test("a stored record counts only with the values and the name the store writes", (t) => {
   const f = fixture(t);
   addWatch(f.dir, watchOf());
-  const path = f.path("watches", "o__r__1.json");
+  const path = f.path("watches", "o~r~1.json");
   const record = readFileSync(path, "utf8");
   assert.deepEqual(readWatch(path), watchOf());
   for (const [from, to] of [
@@ -163,13 +227,13 @@ void test("add, status and remove say that nothing checks the watch yet", (t) =>
   const wait = pythonRegex("^action: keep watching with cli\\.ts wait");
   const add = ["add", "1", "--repo", "o/r", "--head", HEAD.toUpperCase(), "--label", "Land"];
   assert.equal(f.run(...add, "--thread", "t1"), 0);
-  assert.equal(f.lines[0], "watching: o/r#1 thread=t1");
+  assert.equal(f.lines[0], "registered: o/r#1 thread=t1");
   assert.match(f.lines.at(-1) ?? "", wait);
-  const stored = readWatch(f.path("watches", "o__r__1.json"));
+  const stored = readWatch(f.path("watches", "o~r~1.json"));
   assert.deepEqual({ ...stored, id: "1" }, watchOf());
   writeFileSync(f.path("watches", "bad.json"), "{");
   mkdirSync(join(f.dir, "outbox"));
-  writeFileSync(f.path("outbox", "o__r__1__9.json"), "{}");
+  writeFileSync(f.path("outbox", "o~r~1~9.json"), "{}");
   f.lines.length = 0;
   assert.equal(f.run("status"), 0);
   assert.deepEqual(f.lines.slice(0, -1), [
