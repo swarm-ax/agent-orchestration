@@ -101,7 +101,7 @@ export function parseSelectOptions(
     extended ? EXTENDED_SELECT : SELECT,
     argv,
     new Map([["--exclude-provider", excluded]]),
-    { original, trailingHelp },
+    { original, trailingHelp, missing },
   );
   if (missing !== undefined) usageError(SELECT, missing);
   if (trailingHelp) return { flags, excluded, paths, clock, ledger };

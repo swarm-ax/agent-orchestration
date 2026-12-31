@@ -223,3 +223,42 @@ await test("only the selected plans directory supplies a coordinator", () => {
     );
   });
 });
+
+for (const flag of ["--catalog", "--plans-dir"])
+  for (const missing of ["--ledger", "--now", "--paths"])
+    await test(`F2: ${missing} missing before ${flag} precedes stray positionals`, () => {
+      box((b) => {
+        defers(b, ["a", "b", missing, flag, "alt.yaml"]);
+        defers(b, ["a", "b", missing, flag + "=alt.yaml"]);
+        defers(b, [flag, "alt.yaml", "a", "b", missing]);
+      });
+    });
+
+for (const local of [false, true])
+  for (const cost of ["", "    cost: invalid", "    cost: [normal]", "    cost: normal"])
+    await test(`${local ? "F4 local" : "F1 alternate"} exhausted offer with ${cost || "missing cost"}`, () => {
+      box((b) => {
+        writeFileSync(
+          b.env.assetsPath,
+          "version: 1\nproviders:\n  - id: claude\n    status: exhausted\n",
+        );
+        const path = local
+          ? join(dirname(b.env.assetsPath), "catalog.local.yaml")
+          : join(b.work, "alt.yaml");
+        writeFileSync(path, catalog.replace("    cost: normal", cost));
+        const args = [
+          "--complexity",
+          "hard",
+          "--risk",
+          "medium",
+          "--available",
+          "claude:engine-a",
+          ...(local ? [] : ["--catalog", "alt.yaml"]),
+        ];
+        if (cost === "    cost: normal") assert.equal(same(b, args).exit, 4);
+        else {
+          defers(b, args);
+          assert.equal(pythonSelect(b, args).status, 1);
+        }
+      });
+    });

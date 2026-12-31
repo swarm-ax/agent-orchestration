@@ -4,7 +4,7 @@ import { parseWinTime } from "../commands/assets/exhaust-reset.ts";
 import { strip, type YamlMap, type YamlValue } from "../core/yaml.ts";
 import { carriesLocks } from "../outcomes/need-offer.ts";
 import * as models from "../reviewer-selection/entry.ts";
-import { bestEffort } from "./rank.ts";
+import { bestEffort, COSTS } from "./rank.ts";
 import { stageOf } from "./reviewer-identity.ts";
 import { CADENCES, windowsOf } from "./reviewer-pacing.ts";
 import type { implementerOffers } from "./reviewer-rank.ts";
@@ -155,6 +155,8 @@ function exhaustedRow(
     scopes.push(group);
   const lock = ownLock(group, mid, found, now);
   if (scopes.length === 0 && lock === undefined) return undefined;
+  // Python reads the cost in the exhausted candidate sort key only after these exclusions.
+  if (!COSTS.includes(found.get("cost") as string)) deferNow("model cost");
   const name = group === undefined || carriesLocks(group) ? undefined : group.get("name");
   return {
     provider,

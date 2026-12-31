@@ -7,6 +7,7 @@ import { parseYaml, type YamlValue } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import { text, type Flags } from "./argv.ts";
+import { COSTS } from "./rank.ts";
 import { selectJournal, type SelectInputs } from "./select-journal.ts";
 export { requirePlainPath } from "./quiet-state.ts";
 import { deferNow } from "./types.ts";
@@ -27,7 +28,7 @@ const FIELDS: ReadonlyMap<string, Check> = new Map([
   ["family", word],
   ["rating", word],
   ["source", word],
-  ["cost", word],
+  ["cost", (value) => typeof value === "string" && COSTS.includes(value)],
   ["scores", scores],
   ["aliases", words],
   ["strengths", words],
@@ -36,6 +37,7 @@ const FIELDS: ReadonlyMap<string, Check> = new Map([
 const model: Check = (value) =>
   value instanceof Map &&
   value.has("id") &&
+  value.has("cost") &&
   [...value].every(([key, item]) => FIELDS.get(key)?.(item) !== false);
 
 /** A whole value spelled otherwise is a float on Python's receipts, or loses digits here. */
