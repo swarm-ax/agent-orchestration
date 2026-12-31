@@ -564,7 +564,10 @@ for line in sys.stdin.buffer:
         jsonrpc: "2.0",
         id,
         method: "mutate",
-        params: { command: "probe", argv: [`--idempotency-key=k-r3-${id}`] },
+        params: {
+          command: "probe",
+          argv: ["--fixture-force-python", `--idempotency-key=k-r3-${id}`],
+        },
       }),
       undefined,
       10_000,

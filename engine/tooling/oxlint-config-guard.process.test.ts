@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -69,8 +69,16 @@ function fixture(t: import("node:test").TestContext): { root: string; config: Co
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, "engine"));
   git(root, "init", "-q");
+  // The guard runs oxlint in the fixture, whose config loads a preset and JS plugins.
+  writeFileSync(join(root, ".git/info/exclude"), "node_modules\ntooling\n");
+  for (const name of ["node_modules", "tooling"])
+    symlinkSync(join(engine, name), join(root, "engine", name), "dir");
   const config = JSON.parse(readFileSync(join(engine, ".oxlintrc.json"), "utf8")) as Config;
   writeFileSync(join(root, "engine/.oxlintrc.json"), JSON.stringify(config));
+  // The guard lists the TypeScript program; the symlinked tooling stays out of it.
+  writeFileSync(join(root, "engine/tsconfig.json"), '{"include":["*.ts","src/**/*.ts"]}');
+  mkdirSync(join(root, "engine/src"));
+  writeFileSync(join(root, "engine/src/main.ts"), "export const main = 1;\n");
   commit(root);
   return { root, config };
 }
@@ -139,4 +147,46 @@ void test("guard rejects disabled type options and unapproved nested configs", (
   result = run(root, guard);
   assert.equal(result.status, 1);
   assert.ok(result.stderr.includes(nested));
+});
+
+void test("guard rejects anything that hides a tracked source from oxlint type-checking", (t) => {
+  const { root, config } = fixture(t);
+  const path = join(root, "engine/.oxlintrc.json");
+  const source = "engine/knip.config.ts";
+  writeFileSync(join(root, source), "export const probe: string = 1;\n");
+  commit(root);
+  assert.equal(run(root, guard).status, 0);
+  writeFileSync(path, JSON.stringify({ ...config, ignorePatterns: ["knip.config.ts"] }));
+  let result = run(root, guard);
+  assert.equal(result.status, 1);
+  assert.ok(result.stderr.includes("set ignorePatterns"), result.stderr);
+  writeFileSync(path, JSON.stringify(config));
+  const ignores = [
+    [".gitignore", `/${source}`],
+    ["engine/.gitignore", "knip.config.ts"],
+    ["engine/.gitignore", "{knip.config,xyz}.ts"],
+    ["engine/.gitignore", "knip.config.{js,ts}"],
+    [".eslintignore", `/${source}`],
+    ["engine/.eslintignore", "knip.config.ts"],
+  ] as const;
+  for (const [file, pattern] of ignores) {
+    writeFileSync(join(root, file), `${pattern}\n`);
+    result = run(root, guard);
+    assert.equal(result.status, 1, pattern);
+    assert.ok(result.stderr.includes("Oxlint skips") && result.stderr.includes(source), pattern);
+    rmSync(join(root, file));
+  }
+});
+
+void test("guard rejects a TypeScript program file outside what oxlint lints", (t) => {
+  const { root } = fixture(t);
+  writeFileSync(join(root, "shared.d.ts"), "export interface Shared { name: MissingType }\n");
+  writeFileSync(
+    join(root, "engine/src/main.ts"),
+    'import type { Shared } from "../../shared";\nexport const main: Shared[] = [];\n',
+  );
+  commit(root);
+  const result = run(root, guard);
+  assert.equal(result.status, 1);
+  assert.ok(result.stderr.includes("not type-check them: shared.d.ts."), result.stderr);
 });

@@ -411,7 +411,10 @@ void test("unported spec options fail closed via defer", () => {
     });
     const orchLadder = readLaunchSpec(orchLadderPath, sb.cwd, catalog);
     assert.ok(!("errors" in orchLadder));
-    assert.equal(callResolve(orchLadder, sb.env).status, "defer");
+    const gotLadder = callResolve(orchLadder, sb.env);
+    assert.ok(gotLadder.status === "handled" && gotLadder.value.kind === "resolved");
+    assert.deepEqual(gotLadder.value.sameRungs, ["codex/gpt-6-2-sol @ medium"]);
+    assert.equal(gotLadder.value.maxEscalations, 2);
 
     const orchMaxEscPath = writeSpec(sb.cwd, {
       role: "orchestrator",
@@ -423,7 +426,13 @@ void test("unported spec options fail closed via defer", () => {
     });
     const orchMaxEsc = readLaunchSpec(orchMaxEscPath, sb.cwd, catalog);
     assert.ok(!("errors" in orchMaxEsc));
-    assert.equal(callResolve(orchMaxEsc, sb.env).status, "defer");
+    const gotMaxEsc = callResolve(orchMaxEsc, sb.env);
+    assert.ok(gotMaxEsc.status === "handled" && gotMaxEsc.value.kind === "resolved");
+    const rungs = ["codex/gpt-6-2-sol @ low", "codex/gpt-6-2-sol @ medium"];
+    assert.deepEqual(gotMaxEsc.value.sameRungs, rungs);
+    assert.equal(gotMaxEsc.value.maxEscalations, 1);
+    const pyMaxEsc = runPythonLaunch(sb.env, orchMaxEscPath, []);
+    assert.ok(String(pyMaxEsc.payload?.message).includes(`ladder: ${rungs.join(" -> ")}\n`));
 
     const implPath = writeSpec(sb.cwd, {
       role: "implementer",

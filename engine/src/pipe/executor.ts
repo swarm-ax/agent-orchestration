@@ -27,7 +27,7 @@ import {
   holds,
   pickAction,
 } from "./step-io.ts";
-import { defaultRunner } from "./step-runner.ts";
+import { defaultRunner, preExecRefusal } from "./step-runner.ts";
 export { resolveTemplate } from "./entry.ts";
 export type { DagObject } from "./entry.ts";
 
@@ -301,8 +301,28 @@ function runDagStep(
   };
 }
 
-function withStore<T>(opts: PipeExecuteOptions, fn: (o: PipeExecuteOptions) => T): T {
-  if (opts.store !== undefined || !nonEmpty(opts.stateDbPath)) return fn(opts);
+function firstStepArgv(
+  step: BatchStepInput | undefined,
+  opts: PipeExecuteOptions,
+): string[] | undefined {
+  if (step === undefined) return undefined;
+  const key = stepKeyOf(step.idempotencyKey ?? opts.idempotencyKey, step.id);
+  return buildArgv(step.operation, step.args, key, isGateOp(step.operation));
+}
+
+function withStore<T>(
+  opts: PipeExecuteOptions,
+  firstArgv: string[] | undefined,
+  fn: (o: PipeExecuteOptions) => T,
+): T {
+  if (
+    opts.store !== undefined ||
+    !nonEmpty(opts.stateDbPath) ||
+    (opts.executor === undefined &&
+      firstArgv !== undefined &&
+      preExecRefusal(firstArgv, opts.env, opts.backend) !== undefined)
+  )
+    return fn(opts);
   const store = openStateStore(opts.stateDbPath);
   try {
     return fn({ ...opts, store });
@@ -387,7 +407,19 @@ export function validatePipe(spec: DagSpec): DagStep[] {
 export function executePipe(spec: DagSpec, opts: PipeExecuteOptions = {}): PipeResult {
   checkPipeKillSwitch(opts.env);
   const ordered = validatePipe(spec);
-  return withStore(opts, (o) => {
+  const first = ordered[0];
+  const initial =
+    first !== undefined && first.when === undefined && first.for_each === undefined
+      ? firstStepArgv(
+          {
+            id: first.id,
+            operation: first.operation,
+            args: resolve(first.args ?? {}, new Map()) as DagObject,
+          },
+          opts,
+        )
+      : undefined;
+  return withStore(opts, initial, (o) => {
     const out = new Map<string, DagObject>();
     return project(
       stopOnHold(ordered, (s) => runDagStep(s, out, o)),
@@ -468,5 +500,7 @@ export function executeBatch(
       })),
     };
   checkPipeKillSwitch(opts.env);
-  return withStore(opts, (o) => stopOnHold(steps, (s) => runOne(s, o)));
+  return withStore(opts, firstStepArgv(steps[0], opts), (o) =>
+    stopOnHold(steps, (s) => runOne(s, o)),
+  );
 }

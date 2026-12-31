@@ -53,11 +53,18 @@ const plainPath = (s: string): boolean => {
   return true;
 };
 
-export function nodeCapHistory(p: string, rp: string, rf: unknown, al: io.Aliases): rev.CapHistory {
+export function nodeCapHistory(
+  p: string,
+  rp: string,
+  rf: unknown,
+  al: io.Aliases,
+  shadowMatch?: (row: rev.Row, admitted: boolean, reader: string) => boolean,
+): rev.CapHistory {
   const [rk, sc]: [unknown, rev.Positioned<number>[]] = [rev.capRefKey(rf), []];
   for (const [pos, raw] of rev.reviewEntries(p, { events: CAP_EV, strict: true })) {
     const r = rev.reviewRow(raw);
-    if (io.aliasRepo(r.repo, al) === rp && rev.capRefKey(r.ref) === rk) sc.push([pos, r]);
+    const hit = io.aliasRepo(r.repo, al) === rp && rev.capRefKey(r.ref) === rk;
+    if (shadowMatch ? shadowMatch(r, hit, "cap") : hit) sc.push([pos, r]);
   }
   return projectCapHistory(sc, undefined, () => rev.readAdjudicationRows(p));
 }
@@ -276,15 +283,6 @@ export function runCapLock<T>(
 }
 
 export function capIo(t: rev.CapTurn, cwd: string, env: h.Env, admission?: Admission): CapIo {
-  // Raw rows bound spend from above before deduplication. Only the early cap query is read-only.
-  const shadow = admission?.capShadow;
-  const limit = t.options.max_rounds;
-  if (
-    shadow &&
-    (shadow.decision ||
-      (shadow.rounds > 0 && (typeof limit !== "number" || shadow.rounds >= limit)))
-  )
-    h.defer("unported review history");
   const [al, f] = [io.repoAliases(t.assets.map), io.forge.nodeStateFiles(cwd)];
   const w = io.reviewWriter(
     t.path,
@@ -293,7 +291,7 @@ export function capIo(t: rev.CapTurn, cwd: string, env: h.Env, admission?: Admis
   );
   const append = (row: rev.Row, ready: () => void): void => {
     const held = w(
-      io.decorateLocal(row, t.a.ref, admission?.identity),
+      io.decorateLocal(row, t.a.ref, admission?.identity, admission?.differences()),
       admission?.verify ?? (() => undefined),
       ready,
     );

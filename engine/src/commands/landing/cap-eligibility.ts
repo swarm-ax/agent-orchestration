@@ -3,7 +3,7 @@ import { shellQuote, isAscii } from "../../commands-dispatch/pycompat.ts";
 import { pyRepr } from "../../core/entry.ts";
 import * as models from "../../reviewer-selection/entry.ts";
 import * as rev from "../review/entry.ts";
-import { entryRole, parsePme } from "../review/ledger-fields.ts";
+import { entryRole, ledgerRefKey, parsePme } from "../review/ledger-fields.ts";
 import { freshContextEligible } from "../review/review-models.ts";
 import { lookup, validBinding } from "../review/selection-receipt.ts";
 import * as ld from "./entry.ts";
@@ -191,7 +191,7 @@ export function updatedRangeAction(
   const risk = (ld.optStr(a, "risk") ?? "") || "high";
   const selection = nextSelection(rc, head);
   const range = ["--base", base, "--head", head];
-  // Python prints the claim that started the landing, which a review-only policy ref flattens.
+  // Commands use the original claim when the policy uses a fallback label.
   const claim = reviewOnlyForgeRef(a, pol.lp.ref) ?? ref;
   const common = ["--ref", claim, "--repo-dir", root, ...range];
   const args = ["--role", "reviewer", "--final-review", "--repo", repo, ...common];
@@ -306,7 +306,9 @@ export function validate(rc: RC, spend: Row, slot: Row, row: Row, fix: boolean):
   if (row.dirty !== false || rev.truthy(row.delta_from) || rev.truthy(row.scope))
     throw new PyValueError("rerun land-check for the recorded final verdict");
   const { lp, ledgerPath } = rc.pol;
-  if (row.repo !== lp.repo || row.ref !== lp.ref) throw new Defer("cap author scope");
+  const sameRef =
+    rc.pre.prepared === null ? ledgerRefKey(row.ref) === ledgerRefKey(lp.ref) : row.ref === lp.ref;
+  if (row.repo !== lp.repo || !sameRef) throw new Defer("cap author scope");
   const runs = rev.reviewAuthorRuns(ledgerPath, row.ref, new Set([String(row.repo)]), lp.aliases, {
     strict: true,
     roles,

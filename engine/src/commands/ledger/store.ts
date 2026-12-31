@@ -16,7 +16,7 @@ import { basename, dirname, join } from "node:path";
 
 import { stringifyJsonAscii } from "../../core/json-ascii.ts";
 import { strip } from "../../core/yaml.ts";
-import { markWrite, recordOutput } from "../../slice-router/wrote.ts";
+import { markWrite, recordOutput, syncMode } from "../../slice-router/wrote.ts";
 import { deferOnUnsafeLock, holdLockDb } from "../shared/lock-db.ts";
 import { Deferral, deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
@@ -281,17 +281,49 @@ function syncDirectory(folder: string): void {
   }
 }
 
+const dirSyncMarker = (real: string): string => real + ".dir-sync-pending";
+const hasDirSyncMarker = (real: string): boolean =>
+  lstatSync(dirSyncMarker(real), { throwIfNoEntry: false }) !== undefined;
+function clearDirSyncMarker(real: string): void {
+  try {
+    unlinkSync(dirSyncMarker(real));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+}
+function syncLedgerDir(real: string, durable: boolean): void {
+  try {
+    syncDirectory(dirname(real));
+  } catch (error) {
+    // Keyed durable barrier reports the failure after writing the completed receipt;
+    // leave an obligation marker so the next durable write also retries the dir sync.
+    if (syncMode() !== "all") throw error;
+    try {
+      const fd = openSync(
+        dirSyncMarker(real),
+        constants.O_CREAT | constants.O_WRONLY | constants.O_NOFOLLOW,
+        0o600,
+      );
+      closeSync(fd);
+    } catch {
+      throw error;
+    }
+    return;
+  }
+  if (durable) clearDirSyncMarker(real);
+}
+
 /**
  * `_rotate_locked`: the full ledger `fd` becomes the next numbered archive and an empty one takes its
  * name. The caller holds the writers' lock. A failure can defer internally, but the write guard
  * blocks fallback once the rename is attempted.
  */
-function rotate(real: string, fd: number): number {
+function rotate(real: string, fd: number, durable: boolean): number {
   const archive = nextArchive(real);
   fsyncSync(fd);
   markWrite(archive);
   renameSync(real, archive);
-  syncDirectory(dirname(real));
+  syncLedgerDir(real, durable);
   const next = openPlain(real);
   release(fd);
   return next;
@@ -303,8 +335,12 @@ function openLedger(real: string, durable: boolean, rotateAt: number): number {
   requireSingle(real);
   let fd = openPlain(real);
   try {
-    if (rotateAt > 0 && fstatSync(fd).size >= rotateAt) fd = rotate(real, fd);
-    if (fstatSync(fd).size === 0 && durable) syncDirectory(dirname(real));
+    if (rotateAt > 0 && fstatSync(fd).size >= rotateAt) fd = rotate(real, fd, durable);
+    if (durable) {
+      const marked = hasDirSyncMarker(real);
+      if (marked) markWrite(real);
+      if (fstatSync(fd).size === 0 || marked) syncLedgerDir(real, true);
+    }
     return fd;
   } catch (error) {
     closeSync(fd);
@@ -357,7 +393,7 @@ function resolveLine(lineOf: string | (() => string)): string {
 
 function syncAndRelease(fd: number, durable: boolean): void {
   try {
-    if (durable) fsyncSync(fd);
+    if (durable && syncMode() === "none") fsyncSync(fd);
   } catch (error) {
     throw new AppendFailed(`syncing the row failed: ${(error as Error).message}`);
   } finally {

@@ -118,11 +118,10 @@ const cases: Case[] = [
     state: (file) => decidePending(file, "widget"),
   })),
   {
-    name: "decide defers a checkout-derived repo with significant trailing whitespace",
+    name: "decide keeps the unspaced gate pending for an origin with trailing whitespace",
     args: decide,
     noAssets: true,
     origin: true,
-    defers: true,
     state: (file) =>
       JSON.stringify({
         ...JSON.parse(decidePending(file, "widget")),
@@ -173,8 +172,8 @@ function verifyDeferred(
   actual: ReturnType<typeof dispatchSliceC>,
   state: (string | null)[],
   before: (string | null)[],
-  { lock, planPath, index, ledger }: Record<"lock" | "planPath" | "index" | "ledger", string>,
-  oracleRun: (keys: string) => ReturnType<typeof spawnSync>,
+  lock: string,
+  planPath: string,
 ): void {
   assert.deepEqual(Object.keys(actual).sort(), ["reason", "status"]);
   assert.equal(actual.status, "defer");
@@ -182,12 +181,14 @@ function verifyDeferred(
   assert.deepEqual(state, before);
   assert.equal(existsSync(lock), false);
   assert.equal(existsSync(planPath + ".items.lock.sqlite"), false);
+}
+
+function verifyResolved(entry: Case, state: (string | null)[], planPath: string): void {
+  assert.ok(state[0]?.includes('"reason":"resolved-changed"') === true);
   if (entry.origin === true) {
-    const expected = oracleRun("a".repeat(32));
-    assert.equal(expected.status, 0, String(expected.stderr));
-    assert.equal(readFileSync(index, "utf8"), decidePending(planPath, "widget") + "\n");
-    assert.ok(readFileSync(ledger, "utf8").includes(`"ref":"${itemHash("widget")}/`));
-  }
+    assert.equal(state[1], decidePending(planPath, "widget") + "\n");
+    assert.ok(state[0].includes(`"ref":"${itemHash("widget")}/`));
+  } else assert.equal(state[1], null);
 }
 
 for (const entry of cases) {
@@ -275,7 +276,7 @@ for (const entry of cases) {
           timeout: 10_000,
         });
       if (expectsDefer(entry)) {
-        verifyDeferred(entry, actual, state, before, { lock, planPath, index, ledger }, oracleRun);
+        verifyDeferred(entry, actual, state, before, lock, planPath);
         return;
       }
       assert.equal(actual.status, "handled", JSON.stringify(actual));
@@ -290,8 +291,7 @@ for (const entry of cases) {
         assert.equal(state[0], null);
         assert.equal(state[1], before[1]);
       } else if (command === "decide") {
-        assert.ok(state[0]?.includes('"reason":"resolved-changed"') === true);
-        assert.equal(state[1], null);
+        verifyResolved(entry, state, planPath);
       }
       setup();
       if (entry.busy === true) writeFileSync(index, decidePending(planPath));
@@ -474,7 +474,6 @@ for (const extra of [
 for (const [label, argv] of [
   ["F1: path-like plan arg", ["--reject", "./harvest.md", "a"]],
   ["F2: missing item with --source", ["--reject", "harvest", "--source", "t-1"]],
-  ["F2: empty --reuse value", ["--reject", "harvest", "a", "--reuse", ""]],
 ] as const) {
   await test(`${label} defers with zero writes`, () => {
     const cwd = mkdtempSync(join(tmpdir(), "decide-reject-f12-"));
@@ -852,46 +851,68 @@ Owner thread: t-1
   }
 });
 
-await test("R2: decide --reject defers explicit relative path plans/harvest.md with zero writes", () => {
-  const cwd = mkdtempSync(join(tmpdir(), "decide-reject-r2-"));
-  try {
-    const assetsPath = join(cwd, "assets.yaml");
-    const plansDir = join(cwd, "plans");
-    mkdirSync(plansDir, { recursive: true });
-    writeFileSync(assetsPath, "version: 1\n");
-    const planPath = join(plansDir, "harvest.md");
-    const content = plan.replace(
-      "| a | Test item | pending | | yes: proceed? | | | |",
-      "| item-9 | Test item | pending | | yes: proceed? | | | |",
-    );
-    writeFileSync(planPath, content);
-    const env = {
-      HOME: cwd,
-      PATH: process.env.PATH,
-      AGENT_ORCHESTRATION_ASSETS: assetsPath,
-      PYTHONDONTWRITEBYTECODE: "1",
-      _AO_HANDED_OFF: "1",
-      TZ: "UTC",
-      LANG: "C.UTF-8",
-    };
-    const argv = ["--reject", "plans/harvest.md", "item-9"];
-    const actual = dispatchSliceC("decide", argv, {
-      cwd,
-      route: {
-        assets: { preferences: { runtime: { engine: "ts" } } },
+const answered = `[{"at":"2026-12-01T00:00:00+00:00","text":"ship it","source":"t-2"}]`;
+const advised = `${plan.slice(0, plan.indexOf("| ID |"))}| ID | Item | State | PR / issue | Needs owner | Updated | decisions |
+| --- | --- | --- | --- | --- | --- | --- |
+| a | Test item | pending | | yes: proceed? | | ${answered} |
+`;
+
+for (const [label, argv, content, writes] of [
+  ["F2: empty --reuse value", ["--reject", "harvest", "a", "--reuse", ""], plan, false],
+  ["R2: relative plan path", ["--reject", "plans/harvest.md", "a"], plan, false],
+  ["R2: relative plan path with advice", ["--reject", "plans/harvest.md", "a"], advised, true],
+] as const) {
+  await test(`${label}: decide --reject matches Python`, () => {
+    const cwd = mkdtempSync(join(tmpdir(), "decide-reject-r2-"));
+    try {
+      const assetsPath = join(cwd, "assets.yaml");
+      const plansDir = join(cwd, "plans");
+      mkdirSync(plansDir, { recursive: true });
+      writeFileSync(assetsPath, "version: 1\n");
+      const planPath = join(plansDir, "harvest.md");
+      const env = {
+        HOME: cwd,
+        PATH: process.env.PATH,
+        AGENT_ORCHESTRATION_ASSETS: assetsPath,
+        PYTHONDONTWRITEBYTECODE: "1",
+        _AO_HANDED_OFF: "1",
+        TZ: "UTC",
+        LANG: "C.UTF-8",
+      };
+      const full = [...argv, "--now", now];
+      writeFileSync(planPath, content);
+      const expected = spawnSync("python3", [join(oracle, "orch.py"), "decide", ...full], {
+        cwd,
         env,
-        nativeAvailable: true,
-        nodeAvailable: true,
-      },
-      repoRoot: cwd,
-    });
-    assert.equal(actual.status, "defer", JSON.stringify(actual));
-    assert.equal(existsSync(join(plansDir, "harvest.md.items.lock.sqlite")), false);
-    assert.equal(readFileSync(planPath, "utf8"), content);
-  } finally {
-    rmSync(cwd, { force: true, recursive: true });
-  }
-});
+        encoding: "utf8",
+        timeout: 10_000,
+      });
+      assert.ifError(expected.error);
+      const expectedPlan = readFileSync(planPath, "utf8");
+      assert.equal(expectedPlan !== content, writes);
+      writeFileSync(planPath, content);
+      const actual = dispatchSliceC("decide", full, {
+        cwd,
+        route: {
+          assets: { preferences: { runtime: { engine: "ts" } } },
+          env,
+          nativeAvailable: true,
+          nodeAvailable: true,
+        },
+        repoRoot: cwd,
+      });
+      assert.deepEqual(actual, {
+        status: "handled",
+        exitCode: expected.status,
+        stdout: expected.stdout,
+        stderr: expected.stderr,
+      });
+      assert.equal(readFileSync(planPath, "utf8"), expectedPlan);
+    } finally {
+      rmSync(cwd, { force: true, recursive: true });
+    }
+  });
+}
 
 await test("F1: decide --reject handles legacy Items table without ID column without changing the plan", () => {
   const cwd = mkdtempSync(join(tmpdir(), "decide-reject-f1-no-id-"));

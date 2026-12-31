@@ -54,17 +54,12 @@ const REJECTED = [
   "High risk: src//a",
   "High risk: !src",
   "High risk: a[!b]",
-  "High risk: \u00a0.",
-  "High risk: src/**; \u00a0.",
   "Review-skip: docs -> .",
   "Review-skip: docs ->.",
   "Review-skip: docs -> a//b",
   "Prod: a[^b]",
   'Retro lanes: {".": "direct"}',
-  'Retro lanes: {"\\u002e": "direct"}',
-  'Retro lanes: {"a/\\u002e": "direct"}',
   'Retro lanes: {"a\\/\\/b": "direct"}',
-  'Retro lanes: {"\\u0021a": "direct"}',
   'Retro lanes: {".": "direct", "x": NaN}',
   "Review-skip: docs ->",
   "Review-skip: docs -> docs/**; lint ->",
@@ -72,7 +67,25 @@ const REJECTED = [
 ];
 
 for (const line of REJECTED) {
-  await test(`check defers the glob Python rejects: ${JSON.stringify(line)}`, () => {
+  await test(`check reports the glob Python rejects: ${line}`, () => {
+    policy(line, ({ python, port }) => {
+      assert.equal(python.exitCode, 1, python.stdout);
+      assert.deepEqual(port, python);
+    });
+  });
+}
+
+// A JSON escape or a character that some Python reads another way.
+const UNSETTLED = [
+  "High risk: \u00a0.",
+  "High risk: src/**; \u00a0.",
+  'Retro lanes: {"\\u002e": "direct"}',
+  'Retro lanes: {"a/\\u002e": "direct"}',
+  'Retro lanes: {"\\u0021a": "direct"}',
+];
+
+for (const line of UNSETTLED) {
+  await test(`check defers unsettled text: ${JSON.stringify(line)}`, () => {
     policy(line, ({ python, port }) => {
       assert.equal(python.exitCode, 1, python.stdout);
       assert.equal(port.status, "defer", JSON.stringify(port));
@@ -88,8 +101,8 @@ const ACCEPTED = [
   'Retro lanes: {"default": "reviewed-pr", ".github/**": "owner-decision"}',
 ];
 
-// Python reports nothing for these; the port does not model their shape.
-const UNMODELLED = [
+// `check` leaves what is wrong with these to `policy`.
+const QUIET = [
   "High risk: /src",
   "High risk: a/../b",
   "High risk: class:risk (auth)",
@@ -110,11 +123,11 @@ for (const line of ACCEPTED) {
   });
 }
 
-for (const line of UNMODELLED) {
-  await test(`check defers an unmodelled glob shape: ${line}`, () => {
+for (const line of QUIET) {
+  await test(`check passes over a glob field: ${line}`, () => {
     policy(line, ({ python, port }) => {
       assert.equal(python.exitCode, 0, python.stdout);
-      assert.equal(port.status, "defer", JSON.stringify(port));
+      assert.deepEqual(port, python);
     });
   });
 }

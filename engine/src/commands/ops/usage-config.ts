@@ -3,20 +3,21 @@ import { dirname, join, resolve } from "node:path";
 import {
   ASSETS_ENV,
   hasDroppedGitStateEnv,
+  isWholeDecimal,
   loadAssets,
   loadPolicy,
   preference,
   type PolicyFile,
   type YamlMap,
 } from "../../core/entry.ts";
-import { isWholeDecimal } from "../../core/yaml-decimals.ts";
 import { effectivePreferences, poolsOf } from "../../host/assets.ts";
 import { flagStamp, localStamp } from "../ledger/clock.ts";
 export { flagStamp, fromCwd, poolsOf };
-import { parsePolicyJsonObject } from "../selection/io.ts";
 import { deferNow } from "../selection/types.ts";
 import { assetsFile, checkoutRoot, fromCwd, readIfPresent } from "./files.ts";
 import { words, type OpsContext } from "./result.ts";
+import { parseUsagePolicy, type UsageBounds, type UsagePolicy } from "./usage-ledger-options.ts";
+export { checkUsageLedger, type UsagePolicy } from "./usage-ledger-options.ts";
 import { physical, readPlain, requireQuietPlans, skillVersion } from "./usage-store.ts";
 
 const strictText = new TextDecoder("utf-8", { fatal: true });
@@ -42,9 +43,6 @@ export function readUsageAssets(
   return { assetsArg, raw, assets };
 }
 
-type UsageBounds = { usage_source_bytes?: number; usage_max_rows?: number };
-export type UsagePolicy = UsageBounds & { usage_enabled?: boolean };
-
 /** The checkout can disable telemetry or lower one of the user's capture limits. */
 export function usagePolicy(ctx: OpsContext): UsagePolicy {
   if (hasDroppedGitStateEnv(ctx.env)) deferNow("GIT_* variables need Python");
@@ -59,20 +57,7 @@ export function usagePolicy(ctx: OpsContext): UsagePolicy {
   if (policy.errors.length > 0) deferNow("the checkout ledger policy needs Python");
   const raw = policy.fields.get("Ledger");
   if (raw === undefined) return {};
-  const parsed = parsePolicyJsonObject(raw) ?? deferNow("the checkout ledger policy needs Python");
-  const result: UsagePolicy = {};
-  parsed.forEach((value, key) => {
-    if (key === "usage_enabled" && typeof value === "boolean") result[key] = value;
-    else if (
-      (key === "usage_max_rows" || key === "usage_source_bytes") &&
-      typeof value === "number" &&
-      Number.isSafeInteger(value) &&
-      value > 0
-    )
-      result[key] = value;
-    else deferNow("the checkout ledger policy needs Python");
-  });
-  return result;
+  return parseUsagePolicy(raw, root, ctx);
 }
 
 /** `get_now(--now).isoformat(timespec="seconds")`; the wall clock needs the zone Python would use. */
@@ -129,16 +114,6 @@ export function requirePlainPaths(flags: ReadonlyMap<string, string>, ctx: OpsCo
     if (path === undefined) continue;
     const odd = path === "" || path.startsWith("~") || path.endsWith("/");
     if (odd || path.split("/").includes("..")) deferNow("a path form needs Python");
-  }
-}
-
-export function checkUsageLedger(raw: YamlMap, assets: YamlMap, splitImport: boolean): void {
-  const allowed = ["usage_enabled", "repo_aliases", "usage_max_rows", "usage_source_bytes"];
-  if (splitImport) allowed.push("layout", "retention_enabled");
-  for (const layout of [preference(raw, "ledger"), preference(assets, "ledger")]) {
-    if (layout === undefined || layout === null) continue;
-    if (!(layout instanceof Map) || [...layout.keys()].some((key) => !allowed.includes(key)))
-      deferNow("other ledger preferences change what is written");
   }
 }
 

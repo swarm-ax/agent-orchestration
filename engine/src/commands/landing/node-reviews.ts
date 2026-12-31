@@ -29,6 +29,8 @@ import {
   loadCat,
   stopHold,
   foreignRows,
+  contributingScope,
+  type ScopeContext,
   type Catalog,
   type RC,
 } from "./node-review-context.ts";
@@ -62,7 +64,7 @@ const SCOPE = new Set<unknown>(["implementation", "select", "scope"]);
 const AUTH_EV = new Set<unknown>("select implementation complete self-review".split(" "));
 const LEG_EV = new Set<unknown>([...AUTH_EV, "review-round", "review-cap"]);
 const chainOf = (ev: RevEv) => (Object.keys(ev.chain).length > 0 ? ev.chain : null);
-function matchRange(rc: RC, rows: readonly Row[], allow: boolean) {
+function matchRange(rc: RC, ctx: ScopeContext, rows: readonly Row[], allow: boolean) {
   const [bArg, hArg, p] = [ld.optStr(rc.a, "base"), ld.optStr(rc.a, "head"), rc.pol.lp];
   if (bArg === undefined || !rev.isCommitSha(bArg.toLowerCase())) return defer("non-full --base");
   const [base, head] = [rev.reviewCommit(rc.git, bArg), rev.reviewCommit(rc.git, hArg ?? "HEAD")];
@@ -71,6 +73,7 @@ function matchRange(rc: RC, rows: readonly Row[], allow: boolean) {
   const badLeg = (r: Row) => r.ref === p.legacyItem?.ref && (r.base !== base || r.head !== head);
   if (p.legacyItem && rows.some(badLeg))
     throw new ld.LandingError("record a full independent review of the exact landing range");
+  contributingScope(rc, ctx, rows, { base, head });
   if (rows.length) return p6b.fullRanges(rc, rows, base, head);
   const fix = p9a.landingReviewFix(rc.a, rc.pre.repoDir, p.repo, p.ref, base, head);
   const al = `ask the owner to decide whether to map that name to ${p.repo} in preferences.ledger.repo_aliases`;
@@ -128,16 +131,18 @@ export function entryCheck(
   const { ref, signal, approvalAssets } = p;
   const [base, head] = precheckPolicy(a, { ref, signal, approvalAssets }, git);
   const raw = reviewOnlyForgeRef(a, ref);
+  const flat = ledgerRefKey(raw);
   const item = raw === undefined ? undefined : ld.parseForgeItem(raw);
   if (item && git !== undefined && f.checkoutForgeRemotes(git, item.repo, ["origin"]).length === 0)
     defer("review-only forge ref differs from origin");
-  // Foreign-row and identity filters read the forge item, which a review-only ref flattens.
+  // Use the forge spelling for identity filters even when the policy ref is a fallback label.
   const sp = raw === undefined ? p : Object.assign({}, p, { ref: raw });
-  const num = ld.prNum(ld.parseForgeItem(p.ref)?.itemId ?? p.ref);
-  const advice = cl === true && ld.parseForgeItem(p.ref) !== undefined;
+  const lookup = flat === null || flat === ref ? p : Object.assign({}, p, { ref: flat });
+  const num = ld.prNum(ld.parseForgeItem(lookup.ref)?.itemId ?? lookup.ref);
+  const advice = cl === true && ld.parseForgeItem(lookup.ref) !== undefined;
   const links = issues.length ? issues : a["_linked_issues"];
   const apart: Apart = (row) => disjointLedgerRow(row, sp, links, base);
-  const mixed = checkMixedEvidence(p);
+  const mixed = checkMixedEvidence(lookup);
   const checkShort = shortRefGuard(a, p, base, head);
   const checkAlternate = (r: Row): boolean => {
     mixed(r);
@@ -156,14 +161,13 @@ export function entryCheck(
     // Another repository can flatten to the same ref, so only a verified identity proves the row.
     const own = ownVerifiedNonReviewRow(r, sp);
     const read = !rev.isTelemetry(r.event) && r.event !== "friction";
-    if (raw !== undefined && r.ref === ref && read && !own)
-      defer("flattened review-only forge ref");
+    if (flat !== null && r.ref === flat && read && !own) defer("flattened review-only forge ref");
     if (foreignNumber(r, sp, tail === true ? undefined : git)) return;
     if (possiblePlan(r, p, base)) defer(localPlan("local plan", r.ref));
     const check = checkIdentity(r, sp, () => {
       if (skipEntry(r, sp) || own) return;
-      const row = raw !== undefined && r.ref === raw ? { ...r, ref: p.ref } : r;
-      checkEntry(row, p, num, apart, base, head);
+      const row = raw !== undefined && r.ref === raw ? { ...r, ref: lookup.ref } : r;
+      checkEntry(row, lookup, num, apart, base, head);
       checkShort(row);
     });
     if (advice && checkAlternate(r)) later?.(check);
@@ -228,7 +232,7 @@ export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
       },
       checkedRangeDiffs: () => defer("range-diff"),
       evidenceProjection: () => p6b.CAP_PROJECTION,
-      landingReview: (rows, allow) => {
+      landingReview: (rows, allow, _errs, _chain, ctx) => {
         if (prepared && (rows.length > 0 || allow)) {
           const check = entryCheck(a, p, rc.git, false, prepared.state.linked_issues);
           const foreign = foreignRows(a, p, prepared.state.linked_issues ?? []);
@@ -237,7 +241,7 @@ export function nodeReviewEvidence(rc: RC, cr: Str, em: Emit): RevEv | number {
             else if (planRef === undefined || raw.get("ref") !== planRef)
               check(rev.reviewRow(raw, { allowFloat: true }));
         }
-        return matchRange(rc, rows, allow);
+        return matchRange(rc, ctx, rows, allow);
       },
       verify: { qualifies: () => false, coversGap: () => false, checkoutRef: () => p.ref },
       findings: {
@@ -297,6 +301,15 @@ function invalidChain(chain: ReturnType<typeof chainOf>): boolean {
   );
 }
 
+const followupCtx = (rc: RC) => ({
+  a: rc.pre.replay,
+  policy: { repo: rc.pol.lp.repo, aliases: rc.pol.lp.aliases },
+  assets: rc.pre.assets,
+  item: rc.pre.prepared?.item ?? null,
+  linked: ld.oneCall(rc.a) ? (rc.pre.prepared?.state.linked_issues ?? []) : [],
+  now: rc.pol.lp.now,
+});
+
 export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em: Emit): number {
   const [{ o, a, pre }, { lp: p, ledgerPath: lp, parsed }] = [rc, rc.pol];
   const [files, clock] = [f.nodeStateFiles(o.cwd), () => p9a.nodeClock({ ...o }).monotonic()];
@@ -349,7 +362,7 @@ export function nodeApprovedLanding(rc: RC, ev: RevEv, app: RevApp, cap: Cap, em
     onRevalidatedChainState: tr.onRevalidatedChainState,
     revalidatedChainState: readRev,
     mergeChain: p9a.nodeMergeChainPorts(o, rc.appendMC, mcO),
-    ...p8b.followupPorts(fu, gate, pre.gateInputs, em),
+    ...p8b.followupPorts(fu, gate, pre.gateInputs, em, replay, followupCtx(rc)),
     checkTarget: (head, capRecovery, capFinal) => {
       if (li.targetTip === null) return undefined;
       const t1 = { a, replay, repoDir, tip: li.targetTip, localRemote: li.localRemote, head };

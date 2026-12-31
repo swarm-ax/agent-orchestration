@@ -65,7 +65,8 @@ void test("ID1: cross-project forge conflict defers without write", () => {
   assert.equal(readFileSync(tsLedger, "utf8"), before);
 });
 
-void test("ID2: mixed spelling (URL vs canonical #N) in same project defers", () => {
+void test("ID2: mixed spelling (URL vs canonical #N) in same project matches Python", (t) => {
+  pinUuid(t);
   const { cwd } = makeRepo();
   const seedRow = JSON.stringify({
     event: "review-round",
@@ -84,27 +85,29 @@ void test("ID2: mixed spelling (URL vs canonical #N) in same project defers", ()
     ts: "2026-12-26T09:00:00Z",
   });
   const { env, assets, tsLedger } = makeBox(ALIAS_CANON, `${seedRow}\n`);
-  const before = readFileSync(tsLedger, "utf8");
-  const cli = runReviewRoundCommand(
-    [
-      "--ref",
-      "https://github.com/acme/widget/pull/42",
-      "--self",
-      "--run-id",
-      "r1",
-      "--now",
-      NOW,
-      "--repo-dir",
-      cwd,
-      "--assets",
-      assets,
-      "--ledger",
-      tsLedger,
-    ],
-    { cwd, env, home: env.HOME },
-  );
-  assert.equal(cli.status, "defer", `expected defer on ID2, got ${JSON.stringify(cli)}`);
-  assert.equal(readFileSync(tsLedger, "utf8"), before);
+  const args = [
+    "--ref",
+    "https://github.com/acme/widget/pull/42",
+    "--self",
+    "--run-id",
+    "r1",
+    "--now",
+    NOW,
+    "--repo-dir",
+    cwd,
+    "--assets",
+    assets,
+    "--ledger",
+    tsLedger,
+  ];
+  const py = runPython(cwd, args, env);
+  const expected = readFileSync(tsLedger, "utf8");
+  writeFileSync(tsLedger, `${seedRow}\n`);
+  const cli = runReviewRoundCommand(args, { cwd, env, home: env.HOME });
+  assert.equal(cli.status, "handled", `expected handled on ID2, got ${JSON.stringify(cli)}`);
+  assert.equal(cli.exitCode, py.rc);
+  assert.equal(cli.stdout, py.stdout);
+  assert.equal(readFileSync(tsLedger, "utf8"), expected);
 });
 
 void test("ID3: non-empty repo_transfers defers with zero git spawns", () => {

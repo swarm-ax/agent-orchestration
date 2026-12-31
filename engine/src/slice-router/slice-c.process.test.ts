@@ -142,7 +142,7 @@ const specs: Spec[] = [
   ro("digest of a missing input", [["digest", "--from", "codex", "--input", "none.jsonl"]]),
   ro("digest with the wrong source flags", [["digest", "--from", "t3"]]),
   ro("report without its flags", [["report"]]),
-  dfr("report", "flag needs argparse", [
+  dfr("report", "--conversation-language needs Python", [
     ["report", "--event", "e", "--kind", "ack", "--conversation-language", "es"],
   ]),
   mut("log --event select with --ref", [["log", ...SELECT, "--ref", "x"]], {
@@ -330,7 +330,7 @@ const specs: Spec[] = [
   mut("retro-check --upstream beside an assets file", [["retro-check", ...ROUTE]], {
     home: { "ledger.jsonl": BOUND, "assets.yaml": "{}\n" },
   }),
-  dfr("retro-check with a ledger", "not an upstream route", [["retro-check", "--repo", "r"]], {
+  dfr("retro-check with a ledger", "no open retro", [["retro-check", "--repo", "r"]], {
     home: LEDGER,
   }),
   ro("backlog with a ledger", [["backlog", "--repo", "r"]], {
@@ -363,12 +363,10 @@ const specs: Spec[] = [
   ro("usage with telemetry on without a run identity", [["usage", "--from", "manual"]], {
     home: TELEMETRY_ON,
   }),
-  dfr(
-    "usage of another source with telemetry on",
-    "only a manual single-run capture",
-    [["usage", "--from", "claude"]],
-    { home: TELEMETRY_ON },
-  ),
+  ro("usage without the default Claude sessions directory", [["usage", "--from", "claude"]], {
+    host: true,
+    home: TELEMETRY_ON,
+  }),
   dfr("full check", "catalog and assets checks", [["check"]]),
   // The router: engine hybrid with a node slice, a node route without Node, the default engine.
   mut("engine hybrid with a node slice", [["pause", "--plan", "p.md", "--reason", "r"]], {

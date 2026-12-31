@@ -62,10 +62,16 @@ for (const witness of [true, false]) {
   for (const args of [self, ["--cap"]]) {
     void test(
       (witness ? "ID14a commit witness " : "ID14b unrelated self-review ") + args[0],
-      () => {
+      (t) => {
+        pinUuid(t);
         const { compare, tsLedger, head } = setup();
         writeFileSync(tsLedger, json(witness ? { ...prior, head } : prior));
-        const py = compare(forge, args, "mixed review ref spellings");
+        const py = compare(
+          forge,
+          args,
+          witness ? "cross-project ref requires Python admission" : undefined,
+          witness,
+        );
         if (witness) assert.equal(py.rc, 3, py.stdout);
       },
     );
@@ -117,7 +123,9 @@ for (const mode of ["self", "cap", "range", "unrelated", "PR-1", "#1", "1"]) {
     );
     if (["PR-1", "#1", "1"].includes(mode)) {
       for (const flags of [self, ["--cap"]]) {
-        const py = compare(mode, flags, "unported review history");
+        // A numbered cap reads the target tip before it defers on a plan.
+        const reads = mode === "PR-1" && flags.includes("--cap");
+        const py = compare(mode, flags, "unported review history", reads);
         assert.equal(py.rc, 3, py.stdout);
         assert.ok(py.stdout.includes("local plan plan-x overlaps"), py.stdout);
       }
@@ -181,18 +189,19 @@ for (const kind of [
       row.ref_identity =
         kind === "null" ? null : { ...id, [kind]: kind === "external" ? "unverified" : "other" };
     writeFileSync(tsLedger, json(row));
-    if (kind === "valid" || kind === "legacy") {
+    if (kind === "valid" || kind === "legacy" || kind === "namespace") {
       const py = compare(ref, self);
-      assert.ok(py.stdout.includes("self-review: 2/2"), py.stdout);
+      if (kind === "namespace") assert.ok(py.stdout.includes("shadow=distinct"), py.stdout);
+      else assert.ok(py.stdout.includes("self-review: 2/2"), py.stdout);
       compare(ref, ["--cap"]);
     } else {
-      const py = compare(ref, self, "local ref collision");
-      if (kind === "namespace") assert.ok(py.stdout.includes("shadow=distinct"), py.stdout);
+      compare(ref, self, "local ref collision");
     }
   });
 }
 for (const label of ["pr_1", "PR 001", "pr#1", "item"]) {
-  void test("ID17a short form or padded item " + label, () => {
+  void test("ID17a short form or padded item " + label, (t) => {
+    pinUuid(t);
     const { tsLedger, compare } = setup();
     writeFileSync(
       tsLedger,
@@ -202,7 +211,7 @@ for (const label of ["pr_1", "PR 001", "pr#1", "item"]) {
         ref_identity: label === "item" ? { ...prior.ref_identity, item_id: "001" } : undefined,
       }),
     );
-    compare(forge, self, "mixed review ref spellings");
+    compare(forge, self);
   });
 }
 void test("ID17b identity without a ref", () => {
@@ -219,7 +228,7 @@ void test("ID17b identity without a ref", () => {
       },
     }),
   );
-  assert.equal(compare(forge, self, "unported review history").rc, 3);
+  assert.equal(compare(forge, self, "cross-project ref requires Python admission", true).rc, 3);
 });
 
 for (const [shape, format, overlaps] of [

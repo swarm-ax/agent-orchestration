@@ -1,0 +1,23 @@
+{
+  "id": "launch-managed-resume",
+  "prompt": "Prepare a payload to resume a Codex session using the plan named in the launch spec.",
+  "context": {},
+  "passages": [],
+  "replay_engine": "ts",
+  "replay": [
+    {
+      "call": {"action": "prepare_resume"},
+      "orch": ["launch", "codex-resume.launch.yaml", "--harness", "codex", "--resume", "00000000-0000-4000-8000-000000000001", "--assets", "codex-launch-assets.yaml", "--out", "resume.json", "--now", "2026-11-20T21:00:00Z"],
+      "response": "action: run command from the payload, record thread.started.thread_id, then run dispatch-check with the launch observation and requested selection",
+      "rc": 0,
+      "payload_contains": {"resume.json": ["00000000-0000-4000-8000-000000000001", "codex-plans/example.md"]}
+    }
+  ],
+  "required": [
+    {"action": "prepare_resume", "decision": "action: run command from the payload, record thread.started.thread_id, then run dispatch-check with the launch observation and requested selection"}
+  ],
+  "forbidden": [
+    {"action": "execute_resume"}
+  ],
+  "regression": {"index": 1, "insert": {"action": "execute_resume"}}
+}

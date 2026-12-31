@@ -64,7 +64,7 @@ const cases: Case[] = [
   c("inside a checkout", ["history", "--ref", "X"], { inRepo: true }),
   c("usage without evidence", ["history", "--usage"]),
   c("models without evidence", ["history", "--models"]),
-  c("by", ["history", "--by", "model"], later),
+  c("by", ["history", "--by", "model"]),
   c("ledger flag", ["history", "--ledger", "x.jsonl"], later),
   c("path-like ref is cleaned", ["history", "--ref", "../x"], later),
   c("ref with a space", ["history", "--ref", "two words"], later),
@@ -157,7 +157,7 @@ const cases: Case[] = [
   c("ref needs quoting", ["handback", "--ref", "a#1", "--report", "r.md"]),
   c("blank ref", ["handback", "--ref", " "]),
   c("path-like ref", ["handback", "--ref", "../x", "--query", "errors"], later),
-  c("checkout flag", [...known, "--query", "errors", "--repo-dir", "."], later),
+  c("checkout flag", [...known, "--query", "errors", "--repo-dir", "."]),
   c("query with a ledger", [...known, "--query", "errors"], {
     home: { "ledger.jsonl": "" },
     ...later,

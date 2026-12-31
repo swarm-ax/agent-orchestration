@@ -102,30 +102,3 @@ export function disjointFrom(
   const declared = history();
   return declared !== undefined && declared.every((past) => name(past) !== name(other));
 }
-
-/** The projects with a row under the requested label, and whether all but `repo`'s can be left out. */
-export interface SameRefProjects {
-  readonly add: (row: Fields, project: string | null) => void;
-  readonly onlyDisjoint: (repo: string, history: History) => boolean;
-}
-
-export function sameRefProjects(label: string, aliases: Aliases): SameRefProjects {
-  const projects = new Set<string | null>();
-  // Projects with a row something besides its label could tie to the requested one.
-  const tied = new Set<string | null>();
-  return {
-    add(row: Fields, project: string | null): void {
-      projects.add(project);
-      if (isolatedProject(row, label) === undefined) tied.add(project);
-    },
-    onlyDisjoint(repo: string, history: History): boolean {
-      for (const other of projects)
-        if (
-          other !== repo &&
-          (tied.has(other) || !disjointFrom(other ?? undefined, repo, aliases, history))
-        )
-          return false;
-      return true;
-    },
-  };
-}

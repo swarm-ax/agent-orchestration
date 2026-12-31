@@ -1,44 +1,56 @@
-import { preference, type Policy, type YamlMap } from "../../core/entry.ts";
+import type { Policy } from "../../core/entry.ts";
 import { bundledFamilies, models } from "./models-field.ts";
 import { linkErrors } from "./policy-check.ts";
 import { policyFailures } from "./policy-failures.ts";
-import { parseField, PLAIN, splitItems, type Field } from "./policy-fields.ts";
-import { policyRisk, type RiskField } from "./policy-risk.ts";
+import { MAPS, PLAIN, splitItems, type Field } from "./policy-fields.ts";
+import { globDiagnostics, policyRisk, type GlobReport } from "./policy-risk.ts";
+import { typedField } from "./policy-typed.ts";
 import { dropUnknown, skillVersionField, type UnknownKeys } from "./policy-version.ts";
-import { deferNow } from "./types.ts";
 
-export { automaticRiskGlobs } from "./policy-risk.ts";
+export { automaticRiskGlobs, globDiagnostics, globLines, policyRisk } from "./policy-risk.ts";
+export { policyFlags, pyInteger, type Flags } from "./policy-argv.ts";
+export { activationNotice } from "./policy-check.ts";
+export { settledText } from "./policy-options.ts";
 export { compatibilityWarnings } from "./policy-version.ts";
-export type { Field, RiskField };
+export type { Field, GlobReport };
 
-export function contextPolicyFields(policy: Policy, dir: string): UnknownKeys {
+/** The unknown keys, invalid options and Review-options a reader of no other field needs. */
+export function contextPolicyFields(
+  policy: Policy,
+  dir: string,
+): { unknown: UnknownKeys; review: Record<string, unknown> } {
   const unknown: UnknownKeys = [];
+  let review = {};
   for (const [key, value] of Array.from(policy.fields)) {
+    if (key !== "Skill-version" && !MAPS.has(key)) continue;
     const field =
       key === "Skill-version"
         ? skillVersionField(policy)
-        : parseField(key, value, dir, (name, map) => dropUnknown(name, map, unknown));
-    if (field.errors.length > 0) policy.invalidFields.add(key);
+        : typedField(key, value, dir, (name, map) => dropUnknown(name, map, unknown));
+    if (field.errors.length > 0) policy.invalidFields.add(field.invalidOption ?? key);
+    if (key === "Review-options") review = field.values ?? {};
   }
-  return unknown;
+  return { unknown, review };
 }
 
+/** `automatic`: `High risk` names the automatic landing class. */
 export function typedPolicy(
   dir: string,
   policy: Policy,
   assetsPath: string,
   checkLinks: boolean,
-): { fields: Map<string, Field>; risk: RiskField | undefined; unknown: UnknownKeys } {
+): { fields: Map<string, Field>; automatic: boolean; globs: GlobReport; unknown: UnknownKeys } {
   const unknown: UnknownKeys = [];
   const fields = new Map<string, Field>();
   const source = policy.source ?? "AGENTS.md";
   const lanes = policy.fields.has("Retro lanes");
-  let risk: RiskField | undefined;
+  let automatic = false;
   for (const [key, value] of Array.from(policy.fields)) {
     const checkNote = (note: string) => (checkLinks ? linkErrors(key, note, dir, source) : []);
     let field: Field;
     if (key === "High risk") {
-      risk = policyRisk(value, dir, source, lanes);
+      const risk = policyRisk(value, dir, source, lanes);
+      automatic = risk.automatic;
       policy.warnings.push(...risk.warnings);
       field = risk;
     } else if (key === "Models")
@@ -47,7 +59,7 @@ export function typedPolicy(
     else if (key === "Skill-version") field = skillVersionField(policy);
     else if (PLAIN.includes(key) || (key === "Retro land" && !lanes))
       field = { errors: checkNote(value) };
-    else field = parseField(key, value, dir, (name, map) => dropUnknown(name, map, unknown));
+    else field = typedField(key, value, dir, (name, map) => dropUnknown(name, map, unknown));
     fields.set(key, field);
     policy.errors.push(...field.errors);
     if (field.invalidOption !== undefined) policy.invalidFields.add(field.invalidOption);
@@ -55,15 +67,5 @@ export function typedPolicy(
       policy.invalidFields.add(key);
   }
   policy.typed = true;
-  return { fields, risk, unknown };
-}
-
-export function activationNotice(assets: YamlMap): string[] {
-  if (assets.has("harnesses")) deferNow("scoped automatic landing risk warning");
-  const setting = preference(assets, "review.cross_family_high_risk");
-  return setting === true || setting === "strict"
-    ? []
-    : [
-        'warning: class:auto-activating needs review.cross_family_high_risk; set "cross_family_high_risk": true in Review-options',
-      ];
+  return { fields, automatic, globs: globDiagnostics(policy.fields, source), unknown };
 }

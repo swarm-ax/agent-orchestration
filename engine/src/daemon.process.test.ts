@@ -267,7 +267,20 @@ await test("another interpreter or startup-only variable runs the caller locally
 await test("a caller with another python3 never gets VERSION_SKEW from a default daemon", async (t) => {
   // The checkout itself: select reads references/, which the copy leaves out.
   const { dir, start, cli } = isolate(t, false);
-  writeFileSync(dir + "/assets.yaml", "preferences:\n  daemon:\n    mode: on\n");
+  writeFileSync(
+    dir + "/assets.yaml",
+    `preferences:
+  daemon:
+    mode: on
+  runtime:
+    slice_overrides:
+      usage: python
+      select: python
+      decide: python
+      worktrees: python
+      board: python
+`,
+  );
   const python = spawnSync(
     "python3",
     ["-I", "-c", "import os, sys; print(os.path.realpath(sys.executable))"],

@@ -54,6 +54,21 @@ function writePointer(cacheDir: string, generation: string, boot: Boot = TEST_BO
   writeFileSync(ptr, JSON.stringify({ schema: 1, generation, boot }), { mode: 0o600 });
 }
 
+void test("build indexes a two-byte CRLF ledger as one physical line", (t) => {
+  const fx = setupFixture();
+  t.after(() => rmSync(fx.root, { recursive: true, force: true }));
+  writeFileSync(fx.ledger, "\r\n");
+  const built = buildInProcessGeneration({
+    ledger: fx.ledger,
+    cacheDir: fx.cacheDir,
+    files: fx.files(),
+    generation: GEN,
+    boot: TEST_BOOT,
+    settings: FAST_SETTINGS,
+  });
+  assert.equal(built.status, "ok");
+});
+
 void test("in-process module imports zero subprocess or socket modules", () => {
   const source = readFileSync(new URL("./in-process.ts", import.meta.url), "utf8");
   for (const mod of ["node:child_process", "node:net", "node:http", "node:https", "node:dgram"]) {

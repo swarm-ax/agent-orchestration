@@ -20,7 +20,7 @@ void test("incident 52653722642: package-relative annotation resolves and wins o
     ),
     {
       primary: ["engine/src/commands-routing/defer-write-checks.ts"],
-      secondary: [],
+      secondary: ["lib/main.py"],
       ambiguous: false,
     },
   );

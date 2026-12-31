@@ -26,11 +26,12 @@ type Group = {
   escalations: number;
   done: number;
   rework: number;
-  findings: number;
-  bigFindings: bigint;
-  useBigFindings: boolean;
-  counted: number;
+  findings: Tally;
+  unflagged: Tally;
 };
+
+/** Integer observations of one group, exact past 2**53. */
+type Tally = { total: bigint; counted: number };
 
 function floatNumber(value: unknown): number | undefined {
   if (typeof value !== "object" || value === null || !("\0float" in value)) return undefined;
@@ -149,10 +150,8 @@ function groupOf(groups: Map<string, Group>, raw: string, lookup: Resolve): Grou
       escalations: 0,
       done: 0,
       rework: 0,
-      findings: 0,
-      bigFindings: 0n,
-      useBigFindings: false,
-      counted: 0,
+      findings: { total: 0n, counted: 0 },
+      unflagged: { total: 0n, counted: 0 },
     };
     groups.set(key, group);
   }
@@ -176,10 +175,11 @@ function bigAverage(total: bigint, count: number): string {
 }
 
 // CPython formats the binary quotient with ties to even. Exact half-tenths have odd quarters.
-function findingsAverage(group: Group): string {
-  if (group.counted === 0) return "n/a";
-  if (group.useBigFindings) return bigAverage(group.bigFindings, group.counted);
-  const mean = group.findings / group.counted;
+function average({ total, counted }: Tally): string {
+  if (counted === 0) return "n/a";
+  if (total > BigInt(Number.MAX_SAFE_INTEGER) || total < -BigInt(Number.MAX_SAFE_INTEGER))
+    return bigAverage(total, counted);
+  const mean = Number(total) / counted;
   const size = Math.abs(mean);
   const nearest = size.toFixed(1);
   const digit = Number(nearest.at(-1));
@@ -207,12 +207,14 @@ function pyCost(rawCost: unknown): string {
   deferNow("grouping needs Python");
 }
 
-function render(group: Group, lookup: Resolve): string {
+function render(group: Group, lookup: Resolve, role: string): string {
   const cost = pyCost(lookup(group.model, true, true)[0]?.get("cost"));
   const rework = group.done === 0 ? "n/a" : `${roundHalfEven((100 * group.rework) / group.done)}%`;
+  const unflagged = role === "orchestrator" ? `; unflagged avg ${average(group.unflagged)}` : "";
   return (
     `${group.display}: ${group.refs.size} item(s); rework ${rework}; ` +
-    `findings avg ${findingsAverage(group)}; escalations ${group.escalations}; cost ${cost}`
+    `findings avg ${average(group.findings)}${unflagged}; ` +
+    `escalations ${group.escalations}; cost ${cost}`
   );
 }
 
@@ -223,21 +225,14 @@ function countFinish({ group, finish }: Attempt): void {
     group.done++;
     if (finish.outcome === "rework") group.rework++;
   }
-  const value = finish?.findings;
-  if (typeof value === "number" && Number.isInteger(value)) {
-    if (group.useBigFindings) {
-      group.bigFindings += BigInt(value);
-    } else {
-      const next = group.findings + value;
-      if (Number.isSafeInteger(value) && Number.isSafeInteger(next)) {
-        group.findings = next;
-      } else {
-        group.useBigFindings = true;
-        group.bigFindings = BigInt(group.findings) + BigInt(value);
-      }
-    }
-    group.counted++;
-  }
+  observe(group.findings, finish?.findings);
+  observe(group.unflagged, finish?.unflagged);
+}
+
+function observe(tally: Tally, value: unknown): void {
+  if (typeof value !== "number" || !Number.isInteger(value)) return;
+  tally.total += BigInt(value);
+  tally.counted++;
 }
 
 function escalatedFrom(row: Record<string, unknown>, raw: string): string {
@@ -245,7 +240,17 @@ function escalatedFrom(row: Record<string, unknown>, raw: string): string {
   return raw === "" ? rowRung(row) : raw;
 }
 
-function grouping(ledger: string, lookup: Resolve, checkTiers: () => void): Group[] {
+/** The spelling one attempt ran as: an orchestrator's own `effective` rung, else its fields. */
+function attemptRung(row: Row, role: string): string {
+  const effective = row.effective;
+  if (role !== "orchestrator" || typeof effective !== "string") return rowRung(row);
+  if (!isAscii(effective)) deferNow("grouping needs Python");
+  // `_parse_pme` without slashes: the provider is separated by a colon.
+  const colon = effective.slice(0, Math.max(effective.lastIndexOf("@"), 0)).includes(":");
+  return colon && parsePme(effective, true) !== undefined ? effective : rowRung(row);
+}
+
+function grouping(ledger: string, lookup: Resolve, role: string, checkTiers: () => void): Group[] {
   const retain = retention();
   const groups = new Map<string, Group>();
   const open = new Map<string, Attempt>();
@@ -256,18 +261,14 @@ function grouping(ledger: string, lookup: Resolve, checkTiers: () => void): Grou
       EVENTS.some((kind) => kind === event),
     );
     if (row === undefined) continue;
-    if (
-      row.event === "usage" &&
-      entryRole(row) === "implementer" &&
-      Object.hasOwn(row, "service_tier")
-    ) {
+    if (row.event === "usage" && entryRole(row) === role && Object.hasOwn(row, "service_tier")) {
       if (!checkedTiers) {
         checkTiers();
         checkedTiers = true;
       }
       if (needsTierActionCheck(row)) deferNow("grouping needs Python");
     }
-    if (entryRole(row) !== "implementer") continue;
+    if (entryRole(row) !== role) continue;
     const ref = ledgerRefKey(row.ref);
     if (ref === null) continue;
     if (row.event === "escalate" && typeof row.from === "string") {
@@ -278,7 +279,7 @@ function grouping(ledger: string, lookup: Resolve, checkTiers: () => void): Grou
     retain(line.length);
     let attempt = open.get(ref);
     if (row.event === "select" || attempt === undefined) {
-      const group = groupOf(groups, rowRung(row), lookup);
+      const group = groupOf(groups, attemptRung(row, role), lookup);
       group.refs.add(ref);
       attempt = { group };
       attempts.push(attempt);
@@ -292,16 +293,33 @@ function grouping(ledger: string, lookup: Resolve, checkTiers: () => void): Grou
   );
 }
 
-export function historyBy(input: LedgerEnv, full: boolean): LedgerCommandResult {
+export type ByRequest = {
+  by: string;
+  role: string;
+  full: boolean;
+  /** `--ref` and `--last`, which this view ignores and names. */
+  ignored: readonly string[];
+};
+
+export function historyBy(input: LedgerEnv, request: ByRequest): LedgerCommandResult {
   const { cwd, assetsPath } = input;
+  const { by, role, full, ignored } = request;
   const env = input.env ?? {};
   const source = historyAssets(cwd, assetsPath, env, undefined, true, true);
+  if (by !== "model,effort" || role === "")
+    return handled(1, [
+      role === "" ? "error: --by needs --role" : "error: --by takes model,effort and needs --role",
+      "error: 1 problem(s); action: rerun history with --role implementer|reviewer|orchestrator --by model,effort",
+    ]);
+  const note = ignored.length === 0 ? [] : [`note: ignored with --by: ${ignored.join(", ")}`];
   const lookup = resolver(openCatalog({ cwd, assetsPath, env }));
-  const groups = grouping(join(source.folder, "ledger.jsonl"), lookup, () => source.checkTiers());
-  const lines = groups.map((group) => render(group, lookup));
+  const groups = grouping(join(source.folder, "ledger.jsonl"), lookup, role, () =>
+    source.checkTiers(),
+  );
+  const lines = groups.map((group) => render(group, lookup, role));
   if (!full && lines.length > CAP) {
     lines.length = CAP;
     lines.push(`… ${groups.length - CAP} more (rerun with --full)`);
   }
-  return handled(0, [...lines, `ok: ${groups.length} combination(s) for role implementer`]);
+  return handled(0, [...note, ...lines, `ok: ${groups.length} combination(s) for role ${role}`]);
 }

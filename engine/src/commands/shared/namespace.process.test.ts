@@ -38,7 +38,8 @@ type ParserName = "scope" | "review-round" | "land-check";
 
 const DRIVER = `
 import contextlib, io, json, os, sys
-sys.path.insert(0, sys.argv[1])
+sys.argv[0] = sys.argv[1]
+sys.path.insert(0, os.path.dirname(sys.argv[0]))
 import orch, orch_cli
 cases = json.load(sys.stdin)
 orig_cwd, orig_home, out = os.getcwd(), os.environ.get("HOME"), []
@@ -48,7 +49,7 @@ for case in cases:
     stdout, stderr = io.StringIO(), io.StringIO()
     try:
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-            ns = orch_cli.build_parser(orch, lazy=True, prog="orch.py").parse_args(case["argv"])
+            ns = orch_cli.build_parser(orch, lazy=True).parse_args(case["argv"])
         out.append({"status": "ok", "namespace": vars(ns)})
     except SystemExit as exc:
         out.append({"status": "exit", "exitCode": exc.code if isinstance(exc.code, int) else 1, "stdout": stdout.getvalue(), "stderr": stderr.getvalue()})
@@ -60,7 +61,7 @@ json.dump(out, sys.stdout)
 `;
 
 function runOracle(cases: readonly DriverCase[]): PythonRow[] {
-  const res = spawnSync("python3", ["-c", DRIVER, scripts], {
+  const res = spawnSync("python3", ["-c", DRIVER, join(scripts, "orch.py")], {
     input: JSON.stringify(cases),
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
@@ -226,35 +227,131 @@ void test("missing-required usage errors match Python exit 2 and stderr", () => 
   }
 });
 
-void test("edge and invalid forms defer without stdout or stderr", () => {
+void test("edge and invalid forms match Python or defer without stdout or stderr", () => {
+  const parserOf = (line: string): ParserName =>
+    line.includes("review-round")
+      ? "review-round"
+      : line.includes("land-check")
+        ? "land-check"
+        : "scope";
+  const parityCases: {
+    name: ParserName;
+    argv: string[];
+    expectStatus: "ok" | "handled";
+  }[] = [
+    ...[
+      "scope --ba main",
+      "scope --base -",
+      "scope --base a --base b",
+      "scope --base a --full --full",
+      "scope --base a --repo . --repo-dir .",
+      "scope --base a --max-files 1_0",
+      "scope --base a --max-files -1",
+      "scope --base a --max-files 007",
+      "scope --base a --max-files -0",
+      "scope --base=-main",
+      "scope --base=-",
+      "scope --expect=-a --base a",
+      "scope --base a --expect -1",
+      "--harness a --harness b scope --base a",
+      "--ha t3 scope --base a",
+      "review-round --ref PR-1 --repo a --repo-name b",
+      "review-round --ref PR-1 --adjudicate -",
+      "land-check --ref PR-1 --risk low --risk high",
+      "land-check --ref PR-1 --risk low --retry-removed -",
+      "land-check --ref PR-1 --risk low --retry-removed --retry-removed=x",
+    ].map((line) => ({ name: parserOf(line), argv: line.split(" "), expectStatus: "ok" as const })),
+    ...[
+      ["scope", "--base", "a", "--max-files", " 5 "],
+      ["scope", "--base", "a", "--max-files", "\u00855\u0085"],
+      ["scope", "--base", "a", "--max-files", "١٢٣"],
+      ["scope", "--base", "a", "--max-files", "𝟘"],
+      ["scope", "--base", "a", "--max-files", "𝟡_𝟎"],
+      ["scope", "--base", "a", "--outcome", "- did x", "--stop", "-- tests green"],
+      ["scope", "--base", "a", "--expect", "-a b", "--expect", "-- x y"],
+      ["--harness", "-x y", "scope", "--base", "a"],
+    ].map((argv) => ({ name: "scope" as const, argv, expectStatus: "ok" as const })),
+    ...rowsFor("review-round", [["review-round", "--ref", "PR-1", "--evidence", "- unit ok"]]).map(
+      (row) => ({ ...row, expectStatus: "ok" as const }),
+    ),
+    ...rowsFor("land-check", [
+      ["land-check", "--ref", "PR-1", "--risk", "low", "--entry", "- x y"],
+    ]).map((row) => ({ ...row, expectStatus: "ok" as const })),
+    ...[
+      "scope --base main --unknown",
+      "scope --base main --unknown=1",
+      "scope --base main --",
+      "scope --base main positional",
+      "scope --base -main",
+      "scope --base a --full=1",
+      "scope --base a --risk huge",
+      "scope --base a --risk hig",
+      "scope --base a --max-files abc",
+      "scope --base a --expect",
+      "scope --base a --expect --full",
+      "scope --base a --harness t3",
+      "scope --re PR-1",
+      "scope --base a --riskk low",
+      "--harness",
+      "--harness -h scope --base a",
+      "--h t3 scope --base a",
+      "review-round --ref PR-1 --result invalid",
+      "land-check --ref PR-1 --risk low --adapter a --forge-state b",
+      "land-check --ref PR-1 --risk low --write-receipt a --receipt b",
+      "land-check --adapter a --forge-state b",
+      "land-check --ref PR-1 --risk low --operation bad",
+      "land-check --ref PR-1 --risk low --queue-confirmation bad",
+      "land-check --ref PR-1 --risk low --merge-method bad",
+      "scope --base a --expect=x y",
+      "scope --base a --repo",
+      "scope --base a --repo-dir",
+      "review-round --ref PR-1 --repo",
+      "review-round --ref PR-1 --repo-name",
+      "land-check --ref PR-1 --risk low --repo",
+      "scope --base a --h abc",
+      "review-round --ref PR-1 --he=abc",
+      "land-check --ref PR-1 --risk low --h abc",
+      "review-round --ref --forge-state missing.json",
+      "review-round --ref --text-only PR-1",
+      "land-check land-check --ref item-7 --risk low",
+      "land-check --ref PR-1 --risk low --write-receipt a --receipt -x",
+    ].map((line) => ({
+      name: parserOf(line),
+      argv: line.split(" "),
+      expectStatus: "handled" as const,
+    })),
+    { name: "scope", argv: ["scope", "--base", "a", "--max-files", ""], expectStatus: "handled" },
+    { name: "scope", argv: ["scope", "--base", "a", "--outcome", "-h x"], expectStatus: "handled" },
+    {
+      name: "scope",
+      argv: ["scope", "--base", "a", "--outcome", "--he=x y"],
+      expectStatus: "handled",
+    },
+    { name: "scope", argv: ["scope", "--base", "a", "--outcome", "-\tx"], expectStatus: "handled" },
+    { name: "scope", argv: ["--harness", "-h x", "scope", "--base", "a"], expectStatus: "handled" },
+    {
+      name: "scope",
+      argv: ["scope", "--base", "a", "--max-files", "\ufeff5"],
+      expectStatus: "handled",
+    },
+  ];
+  const oracle = runOracle(parityCases.map((c) => ({ argv: c.argv, cwd: work, home })));
+  for (const [i, c] of parityCases.entries()) {
+    assert.equal(
+      checkRow(c.argv.join(" "), c.name, c.argv, oracle[i], { cwd: work, home }),
+      c.expectStatus,
+    );
+  }
+
   const defers: {
     name: ParserName;
     argv: string[];
     env?: { cwd: string; home?: string | undefined };
   }[] = [
     ...[
-      "scope --ba main",
-      "scope --base main --unknown",
-      "scope --base main --unknown=1",
       "scope -h",
       "scope --help",
-      "scope --base main --",
-      "scope --base main positional",
-      "scope --base -main",
-      "scope --base -",
-      "scope --base a --base b",
-      "scope --base a --full --full",
-      "scope --base a --full=1",
-      "scope --base a --repo . --repo-dir .",
-      "scope --base a --risk huge",
-      "scope --base a --max-files abc",
-      "scope --base a --max-files 1_0",
-      "scope --base a --max-files -1",
       "scope --base a --max-files 99999999999999999999",
-      "scope --base a --expect",
-      "scope --base a --expect --full",
-      "scope --base a --expect -",
-      "scope --base a --expect=x y",
       "scope --base a --repo /no/such/checkout",
       "scope --base a --repo ~otheruser/repo",
       "scope --base a --repo //",
@@ -262,15 +359,9 @@ void test("edge and invalid forms defer without stdout or stderr", () => {
       "scope --base a --ref https://[::1/x",
       "review-round --ref PR-1",
       "--base a",
-      "--harness",
       "--harness t3",
-      "--harness -h scope --base a",
-      "--harness a --harness b scope --base a",
-      "scope --base a --harness t3",
     ].map((line) => ({ name: "scope" as const, argv: line.split(" ") })),
     ...[
-      ["scope", "--base", "a", "--max-files", " 5 "],
-      ["scope", "--base", "a", "--max-files", ""],
       ["scope", "--base", "a", "--assets", ""],
       ["scope", "--base", "a", "--assets", "   "],
       ["scope", "--base", "a", "--assets", "\u00a0"],
@@ -283,28 +374,14 @@ void test("edge and invalid forms defer without stdout or stderr", () => {
       env: { cwd: work, home: undefined },
     },
     ...rowsFor("review-round", [
-      ...tok(
-        "review-round --ref PR-1 --repo a --repo-name b",
-        "review-round --ref PR-1 --adjudicate -",
-        "review-round --ref PR-1 --result invalid",
-      ),
       ["review-round", "--ref", "PR-1", "--from-report", "  "],
       ["review-round", "--ref", "PR-1", "--repo-dir", ""],
     ]),
     ...rowsFor(
       "land-check",
       tok(
-        "land-check --ref PR-1 --risk low --adapter a --forge-state b",
-        "land-check --ref PR-1 --risk low --write-receipt a --receipt b",
-        "land-check --adapter a --forge-state b",
-        "land-check --ref PR-1 --risk low --retry-removed -",
-        "land-check --ref PR-1 --risk low --retry-removed --retry-removed=x",
         "land-check --ref PR-1 --risk low --repo link/..",
         "land-check --ref PR-1 --risk low --repo /no/such/checkout",
-        "land-check --ref PR-1 --risk low --operation bad",
-        "land-check --ref PR-1 --risk low --queue-confirmation bad",
-        "land-check --ref PR-1 --risk low --merge-method bad",
-        "land-check --ref PR-1 --risk low --risk low",
       ),
     ),
   ];

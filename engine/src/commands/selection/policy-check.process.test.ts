@@ -233,7 +233,7 @@ const cases: Case[] = [
   {
     name: "invalid Review-options",
     policy: ['- Review-options: {"round_counting":"bad"}'],
-    defers: "strict policy options",
+    says: "error: Review-options: invalid value",
   },
   {
     name: "unknown Tick option",
@@ -280,7 +280,7 @@ const cases: Case[] = [
   link("percent escapes", "[a](a%20b.md) [b](%C3%B1.md) [c](no%20file.md)", {
     says: "'no%20file.md'",
   }),
-  link("bad percent escape", "[a](100%.md)", { defers: LINK }),
+  link("bad percent escape", "[a](100%.md) [b](%ff.md)", { says: "'100%.md'" }),
   link("escaped NUL", "[a](a%00.md)", { defers: LINK }),
   link("in a code span", "`[a](none.md)` [b](docs/guide.md)", { says: "ok: " }),
   link("trailing slash", "[a](docs/) [b](docs/guide.md/) [c](/docs/guide.md/)"),
@@ -496,19 +496,16 @@ const cases: Case[] = [
     name: "Prod negated glob class !",
     policy: ["- Prod: deploy[!a]"],
     says: "negated character class",
-    defers: "negated glob class in Prod",
   },
   {
     name: "Prod negated glob class ^",
     policy: ["- Prod: deploy[^a]"],
     says: "negated character class",
-    defers: "negated glob class in Prod",
   },
   {
     name: "Prod whitespace with negated glob class",
     policy: ["- Prod: deploy[!a] prod/*"],
     says: "negated character class",
-    defers: "negated glob class in Prod",
   },
   {
     name: "retro repair",

@@ -84,6 +84,7 @@ const refused: Case[] = [
   { name: "a different case", ref: "#5a", receipt: { ref: "#5A" } },
   { name: "a receipt without a ref", receipt: { ref: null } },
   { name: "another repository", repoName: "other" },
+  { name: "a ref match with an unusable repository name", repoName: "a b" },
   { name: "a ref match outside a checkout", git: false },
   {
     name: "a ref match with a suspicious origin",
@@ -266,7 +267,6 @@ const deferred: Case[] = [
     { event: "report", repo: "other", ref: ["#6"] },
     { event: "identity-correction", repo: "other", ref: "#6" },
   ].map((row, index) => ({ name: `unsafe report evidence ${index}`, ref: "#6", ledger: [row] })),
-  { name: "a ref match with an unusable repository name", repoName: "a b" },
   { name: "a ref match with duplicate Repo-name", policyExtra: "- Repo-name: other\n" },
   { name: "a non-ASCII ref", ref: "#5\u00e9" },
   { name: "a full ref", ref: "acme/r#5" },

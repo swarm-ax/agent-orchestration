@@ -91,8 +91,17 @@ void test("native review-round answers text inspection, delegates other forms, a
       stderr: "",
     });
   }
+  const malformed = ["--ref", "--text-only", "PR-1"];
+  assert.equal(isSliceBNative(command, malformed), true);
+  assert.deepEqual(dispatchSliceBNative(command, malformed, native), {
+    status: "handled",
+    exitCode: 2,
+    stdout: "",
+    stderr:
+      "usage: orch.py review-round [options] [--assets FILE]\n" +
+      "orch.py review-round: error: argument --ref: expected one argument\n",
+  });
   for (const argv of [
-    ["--ref", "--text-only", "PR-1"],
     ["--ref", "PR-1", "--text-only", "--head", repo.base],
     ["--ref", "PR-1", "--text-only", "--selection", "selection-1"],
     ["--ref", "PR-1", "--text-only", "--run-id", "review-1"],

@@ -20,9 +20,9 @@ import { requireSandbox, type PlansEnv } from "./plan-file.ts";
 
 export type ReadHost = Pick<Host, "prefixes" | "folded">;
 
-export const show = (env: PlansEnv, lines: readonly string[]): CommandResult => ({
+export const show = (env: PlansEnv, lines: readonly string[], exitCode = 0): CommandResult => ({
   status: "handled",
-  exitCode: 0,
+  exitCode,
   stdout: printable(lines.map((line) => line + "\n").join(""), env.env),
   stderr: "",
 });

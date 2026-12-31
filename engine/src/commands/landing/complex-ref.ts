@@ -233,6 +233,8 @@ export function possiblePlan(r: Row, p: ld.LandingPolicy, base: string): boolean
   if (typeof r.base !== "string" || r.base.toLowerCase() !== base || !rev.truthy(r.head))
     return false;
   if (r.ref === p.ref || r.ref === p.legacyItem?.ref || typeof r.ref !== "string") return false;
+  // Python moves a plan's rounds only to a forge-shaped ref, so a local request has none.
+  if (discover(p.ref, {}).shape === "local") return false;
   const id = r.ref_identity;
   return id === undefined
     ? discover(r.ref, {}).shape === "local"
@@ -295,7 +297,9 @@ export function reviewOnlyForgeRef(a: Ns, ref: string): string | undefined {
   if ((target !== undefined && target !== null) || ld.usesLandingForge(a) || raw === undefined)
     return undefined;
   // Other forges can require identity resolution even for exact-range evidence.
-  return raw.startsWith("github.com/") && ld.parseForgeItem(raw) && cleanRef(raw) === ref
+  return raw.startsWith("github.com/") &&
+    ld.parseForgeItem(raw) &&
+    (raw === ref || cleanRef(raw) === ref)
     ? raw
     : undefined;
 }

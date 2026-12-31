@@ -8,7 +8,7 @@ import {
 } from "../../commands-retro/types.ts";
 import { holdLockDb } from "../shared/lock-db.ts";
 import type { CommandResult } from "../shared/result.ts";
-import { parseUpstream, requestOf } from "./args.ts";
+import { parseUpstream, requestOf, upstreamEnv } from "./args.ts";
 import { readLedger } from "./ledger.ts";
 import { quietSpot, type Spot } from "./quiet.ts";
 import { decide, type Request } from "./route.ts";
@@ -55,7 +55,7 @@ function writeThenDecide(spot: Spot, request: Request, vars: Vars): CommandResul
 export function runUpstream(argv: readonly string[], env: RetroEnv): RetroCommandResult {
   return guarded(() => {
     const flags = parseUpstream(argv);
-    const spot = quietSpot(env);
+    const spot = quietSpot(upstreamEnv(flags, env));
     const request = requestOf(flags);
     const vars = env.env ?? {};
     decided(spot, request, vars);
