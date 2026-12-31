@@ -45,6 +45,7 @@ export type SelectHost = {
   /** Unsaved archive summaries; persisted only when the final answer is native. */
   pending: readonly PendingArchiveWrite[];
   journal: ReturnType<typeof selectJournal>["journal"];
+  queryOnly?: boolean;
   pendingDefer?: string | undefined;
 };
 
@@ -166,6 +167,17 @@ function loadCheckedAssets(
   return checkedAssets(path, 0, false, project, inputs.read);
 }
 
+function policyMode(repoDir: string, untracked?: UntrackedView, tracked?: { readOnly?: boolean }) {
+  if (untracked?.selectParity === true) return "rank";
+  return tracked?.readOnly === true && repoDir === "" ? "item" : "strict";
+}
+
+function requireQueryOnly(journal: SelectHost["journal"], file: string): void {
+  if (journal.readFile(file + ".gates.json").kind !== "absent")
+    deferNow("query requires a gate update");
+}
+
+
 function read(
   env: RoutingEnv,
   repoDir: string,
@@ -174,7 +186,7 @@ function read(
   captured: SelectInputs | undefined,
   project?: (assets: YamlMap) => YamlMap,
   untracked?: UntrackedView,
-  tracked?: { harness: string },
+  tracked?: { harness: string; readOnly?: boolean },
 ): SelectHost {
   const given = env.assetsPath;
   // A `..` after a symlink, or a trailing slash, names another file for Python than here.
@@ -186,14 +198,31 @@ function read(
     (root) => root !== "",
   );
   const inputs = captured ?? selectJournal();
-  checkSelectPolicies(inputs.journal, roots, captured === undefined ? undefined : env.repoRoot);
+  const mode = policyMode(repoDir, untracked, tracked);
+  let queryOnly = checkSelectPolicies(
+    inputs.journal,
+    roots,
+    captured === undefined ? undefined : env.repoRoot,
+    mode,
+  );
   const { journal } = inputs;
   // Time zero: Python's `select` says nothing about a stale catalog index, which `check` does.
   const { assets, local } = firstRun
     ? firstRunHost(path, inputs)
     : loadCheckedAssets(path, inputs, project, untracked, tracked, env.env);
   const watchDefer =
-    !untracked && project === undefined ? watchSelectCheckouts(journal, roots, env) : undefined;
+    !untracked && project === undefined
+      ? watchSelectCheckouts(
+          journal,
+          roots,
+          env,
+          mode === "item"
+            ? () => {
+                queryOnly = true;
+              }
+            : undefined,
+        )
+      : undefined;
   if (!datedFollowups(assets.get("followups"))) deferNow("an undated follow-up would be written");
   // `check` reads the pinned file unmarked; the loader marks which entries the user vouches for.
   const catalog =
@@ -203,6 +232,7 @@ function read(
   const plansDefer = watchSelectPlans(journal, plansDir);
   early?.({ assets, plansDir, journal }, watchDefer !== undefined);
   const file = ledgerFile(env, folder);
+  if (queryOnly) requireQueryOnly(journal, file);
   const ledger = loadSelectLedger(file, env.env, journal, afterRead);
   const pendingDefer = watchDefer ?? plansDefer ?? ledger.pendingDefer;
   return {
@@ -217,7 +247,8 @@ function read(
     ledger: file,
     rows: ledger.rows,
     unranked: ledger.unranked,
-    pending: ledger.pending,
+    queryOnly,
+    pending: queryOnly ? [] : ledger.pending,
     journal,
     ...(pendingDefer === undefined ? {} : { pendingDefer }),
   };
@@ -230,7 +261,7 @@ export function loadSelectHost(
   options?: {
     project?: (assets: YamlMap) => YamlMap;
     readonly untracked?: UntrackedView;
-    readonly tracked?: { harness: string };
+    readonly tracked?: { harness: string; readOnly?: boolean };
     readonly afterRead?: () => void;
     readonly inputs?: SelectInputs;
   },
