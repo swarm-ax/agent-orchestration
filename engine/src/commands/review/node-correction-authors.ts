@@ -22,6 +22,7 @@ export interface CorrectionContext {
   readonly assets: rev.RoundAssets;
   readonly env: Env;
   readonly cwd?: string;
+  readonly shadowMatch?: ((row: rev.Row, admitted: boolean, reader: string) => boolean) | undefined;
   readonly initialTarget?: rev.RoundTarget;
 }
 
@@ -102,12 +103,11 @@ function* authorRows(
 ): Iterable<rev.Row> {
   const refKey = rev.capRefKey(ref);
   for (const [, raw] of rev.reviewEntries(ctx.path, { events: AUTH_EVENTS, strict: true })) {
-    if (
-      contains(raw.get("head")) &&
+    const match =
       aliasRepo(raw.get("repo"), ctx.aliases) === ctx.repo &&
-      rev.capRefKey(raw.get("ref")) === refKey
-    )
-      yield rev.reviewRow(raw, { allowFloat: true });
+      rev.capRefKey(raw.get("ref")) === refKey;
+    const row = rev.reviewRow(raw, { allowFloat: true });
+    if ((ctx.shadowMatch?.(row, match, "scope") ?? match) && contains(row.head)) yield row;
   }
 }
 

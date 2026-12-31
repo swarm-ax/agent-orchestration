@@ -42,6 +42,7 @@ export function selectedReview(rc: RC, row: Row, final: Row): boolean {
     row,
     final,
     (name) => resolve(name) === reviewer,
+    undefined,
   );
   if (!bound) return false;
   return independent(rc, final, bound, names, catalog, author, reviewer);

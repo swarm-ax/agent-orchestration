@@ -26,6 +26,8 @@ function patchFiles(git: rev.Git, base: string, head: string) {
     "--no-ext-diff --no-textconv --no-color --no-renames --binary --full-index --src-prefix=a/ --dst-prefix=b/ --unified=3 --submodule=short --ignore-submodules=none";
   const diff = git(["--no-replace-objects", "diff", ...flags.split(" "), base, head, "--"]);
   if (diff.code !== 0) return undefined;
+  // The patch hash writer also reads normalized stdout. Never record a lossy digest.
+  if (diff.stdoutBytes.includes(13)) return h.defer("post-cap CR diff needs Python");
   const files = new Map<string, string>();
   if (diff.stdout.includes("\uFFFD")) return h.defer("invalid patch text");
   for (const section of ("\n" + diff.stdout.slice(0, -1)).split("\ndiff --git ").slice(1)) {
@@ -90,6 +92,7 @@ export function capBinding(
   row: rev.Row,
   final: rev.Row,
   matches: (model: string) => boolean,
+  shadowMatch: authors.CorrectionContext["shadowMatch"],
 ): rev.Row | undefined {
   const sameRange = (entry: rev.Row) =>
     entry.role === "reviewer" && entry.base === row.base && entry.head === row.head;
@@ -101,12 +104,12 @@ export function capBinding(
   const receipts = new Map<unknown, unknown>();
   let started = false;
   for (const [, raw] of entries) {
-    if (
-      aliasRepo(raw.get("repo"), aliases) !== row.repo ||
-      rev.capRefKey(raw.get("ref")) !== rev.capRefKey(row.ref)
-    )
-      continue;
+    const admitted =
+      aliasRepo(raw.get("repo"), aliases) === row.repo &&
+      rev.capRefKey(raw.get("ref")) === rev.capRefKey(row.ref);
+    if (!shadowMatch && !admitted) continue;
     const entry = rev.reviewRow(raw, { allowFloat: true });
+    if (shadowMatch && !shadowMatch(entry, admitted, "selected-review")) continue;
     const { event, run_id: run, worker_run: worker } = entry;
     if (event === "review-round") {
       if (rev.sameRun(run, row.run_id)) break;
@@ -182,6 +185,45 @@ function familySet(value: unknown): Set<string> {
   return new Set(value);
 }
 
+// selected-review compares against the undecorated record. Reuse command admission only
+// when its local spelling and that record identify the same target. Do this before replay.
+const localLabel = pythonRegex(String.raw`^[A-Za-z0-9_.-]{1,63}\Z`);
+export function precheckUpdate(
+  input: Pick<rev.RecordInput, "path" | "aliases">,
+  rawRef: unknown,
+  ref: unknown,
+  repo: string,
+  same: authors.CorrectionContext["shadowMatch"],
+): void {
+  if (
+    !h.isStr(ref) ||
+    rawRef !== ref ||
+    !localLabel.test(ref) ||
+    rev.capRefKey(ref) !== ref ||
+    ref.toLowerCase().startsWith("pr-")
+  )
+    return h.defer("post-cap comparison target needs Python");
+  for (const [, raw] of rev.reviewEntries(input.path, {
+    strict: true,
+    events: [...authors.AUTH_EVENTS, "select-receipt"],
+  })) {
+    const row = rev.reviewRow(raw, { allowFloat: true });
+    // A ranking projection can reject a different label even when command admission
+    // recognizes its local identity. Do not substitute the snapshot decision in that case.
+    if (row.event === "select" || row.event === "select-receipt" || row.event === "review-round") {
+      const hit = aliasRepo(row.repo, input.aliases) === repo && rev.capRefKey(row.ref) === ref;
+      if (!same || same(row, hit, "selected-review") !== hit || (hit && row.ref !== ref))
+        return h.defer("post-cap ranking identity needs Python");
+    }
+    if (row.event === "select") {
+      familySet(row.review_families);
+      if (Array.isArray(row.usable_review_families)) familySet(row.usable_review_families);
+    }
+    for (const name of [row.model, row.implementer, row.effective])
+      if (typeof name === "string" && !rev.isAscii(name)) return h.defer("cap author spelling");
+  }
+}
+
 /** selected_review for a fresh full rebase. checkCapRebase already checked the range and run. */
 function selectedUpdate(
   ctx: authors.CorrectionContext,
@@ -223,6 +265,7 @@ function selectedUpdate(
     row,
     final,
     (name) => resolveName(name) === reviewer,
+    ctx.shadowMatch,
   );
   if (!bound) return false;
   const required = rev.truthy(options.cross_family_high_risk) && bound.risk === "high";

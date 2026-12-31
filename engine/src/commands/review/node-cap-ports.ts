@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 
 import { createCorrectionPorts, nodeCapHooks } from "./node-cap-hooks.ts";
 import * as st from "./node-cap-step.ts";
-import { updateHooks } from "./node-cap-update.ts";
+import { precheckUpdate, updateHooks } from "./node-cap-update.ts";
 import * as lk from "./node-linked-port.ts";
 import * as rev from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
@@ -195,6 +195,8 @@ function precheckRecord(hc: st.HoldCtx, inp: RI, o: Opts): void {
   const idx = seen.rounds.findIndex((x) => rev.sameRun(x.run_id, r.run_id));
   const prev = idx < 0 ? undefined : seen.rounds[idx];
   if (prev === undefined) {
+    if (seen.final.cap_decision === "land" && r.base !== seen.final.base)
+      precheckUpdate(inp, hc.a.ref, r.ref, hc.repo, sameFn(o.admission));
     if (h.isStr(r.ref) && !o.admission?.identity && portedLocalRef(hc.a.ref, r.ref) === undefined)
       h.defer("non-local ref_identity needs Python");
   }
@@ -221,6 +223,7 @@ export function capFlow(
   };
   const ctx = {
     ...hc,
+    shadowMatch,
     path: inp.path,
     aliases: inp.aliases,
     now: inp.now,
