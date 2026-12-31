@@ -45,6 +45,7 @@ export type SnapshotThread = {
 };
 
 export type PauseSnapshot = {
+  repo: string | undefined;
   ownerThread: string | undefined;
   threads: Map<string, SnapshotThread>;
 };
@@ -208,7 +209,7 @@ function readRegularJson(path: string, deferReason: string, notPlainReason = def
 /** Reads `<plan>.threads.json` if present; empty snapshot when absent. */
 export function readPauseSnapshot(planPath: string): PauseSnapshot {
   const path = withoutMd(planPath) + ".threads.json";
-  if (absent(path)) return { ownerThread: undefined, threads: new Map() };
+  if (absent(path)) return { repo: undefined, ownerThread: undefined, threads: new Map() };
   const parsed = readRegularJson(path, "a pause lists child threads");
   if (!isPlainObject(parsed)) return deferNow("a pause lists child threads");
   const raw = parsed.threads;
@@ -240,7 +241,7 @@ export function readPauseSnapshot(planPath: string): PauseSnapshot {
     )
       return deferNow("a pause lists child threads");
   }
-  return { ownerThread, threads: known };
+  return { repo: parsed.repo, ownerThread, threads: known };
 }
 
 export function displayKey(key: string): string {

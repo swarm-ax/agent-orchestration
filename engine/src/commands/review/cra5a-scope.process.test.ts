@@ -123,7 +123,9 @@ for (const mode of ["self", "cap", "range", "unrelated", "PR-1", "#1", "1"]) {
     );
     if (["PR-1", "#1", "1"].includes(mode)) {
       for (const flags of [self, ["--cap"]]) {
-        const py = compare(mode, flags, "unported review history");
+        // A numbered cap reads the target tip before it defers on a plan.
+        const reads = mode === "PR-1" && flags.includes("--cap");
+        const py = compare(mode, flags, "unported review history", reads);
         assert.equal(py.rc, 3, py.stdout);
         assert.ok(py.stdout.includes("local plan plan-x overlaps"), py.stdout);
       }

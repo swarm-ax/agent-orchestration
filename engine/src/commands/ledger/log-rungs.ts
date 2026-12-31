@@ -8,8 +8,9 @@ import { pythonRegex } from "../../parity/regex.ts";
 import { loadCatalog, norm, resolver } from "../../reviewer-selection/entry.ts";
 import { skillFile } from "../../skill-dir.ts";
 import { parsePme } from "../review/ledger-fields.ts";
+import { resolveRewrites } from "../shared/blank-path.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
-import { stampOf, type LedgerMutationEnv } from "./common.ts";
+import { logStamp, type LedgerMutationEnv } from "./common.ts";
 
 const PRINTABLE = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
 
@@ -22,7 +23,7 @@ function canonical(
 ): string | undefined {
   // Python loads the catalogs before it reads the rung.
   const assets = resolve(env.cwd, env.assetsPath);
-  if (catalog.split("/").includes("..")) deferNow("catalog path needs Python");
+  if (resolveRewrites(catalog)) deferNow("catalog path needs Python");
   const catalogPath = catalog === "" ? skillFile("catalog.yaml") : resolve(env.cwd, catalog);
   const resolved = resolver(loadCatalog(catalogPath, assets));
   const parsed = parsePme(value, unknown);
@@ -114,7 +115,7 @@ export function applySurfaceRule(flags: Flags, env: LedgerMutationEnv, event: st
     // Python checks the tier first; only these two it always accepts.
     if (!["", "default", "ultrafast"].includes(text(flags, "--service-tier")))
       deferNow("service tier needs Python");
-    stampOf(flags, env);
+    logStamp(flags, env);
     refuse("use --surface-rule with a matching --surface on log --event select");
   }
   return new Map(flags).set("--surface", surface);

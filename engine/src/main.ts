@@ -121,9 +121,7 @@ async function selfCheck(): Promise<number> {
 }
 
 function useDaemonClient(): boolean {
-  return (
-    process.argv.length === 3 && process.argv[2] === "--rpc" && process.env.AO_NO_DAEMON !== "1"
-  );
+  return process.argv.length === 3 && process.argv[2] === "--rpc";
 }
 
 async function runCommand(

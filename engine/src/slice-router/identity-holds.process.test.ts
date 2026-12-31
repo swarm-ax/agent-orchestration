@@ -1,5 +1,5 @@
-// #618 LA-2: without Python, an identity admission defer is an actionable hold (exit 3, no writes).
-// With Python allowed the same call still defers.
+// #618: without Python, only a defer about a retired feature (repo_transfers, identity corrections)
+// is a hold (exit 3, no writes). An unported route stays a defer: never a hold, never a pass.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -7,7 +7,12 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { cleanRow, makeRepoFixture } from "../commands/landing/node-compositor-fixture.test.ts";
-import { makeBox, makeRepo, NOW } from "../commands/review/cra5a-fixtures.process.test.ts";
+import {
+  makeBox,
+  makeRepo,
+  NOW,
+  runPython,
+} from "../commands/review/cra5a-fixtures.process.test.ts";
 import { cleanRef } from "../projection/clean-ref.ts";
 import { holdingIdentity } from "./identity-holds.ts";
 import { runNodePorted } from "./wire-node.ts";
@@ -79,6 +84,16 @@ async function holds(
   return held.out;
 }
 
+/** The same call defers with and without Python, names `reason`, and writes nothing. */
+async function defers(argv: readonly string[], cwd: string, env: Env, dir: string, reason: string) {
+  const before = tree(dir);
+  assert.deepEqual(await call(argv, cwd, env, true), { code: undefined, out: "", err: "" });
+  const alone = await call(argv, cwd, env, false);
+  assert.deepEqual([alone.code, alone.out], [1, ""], alone.err);
+  says(alone.err, `error: ${reason}\n`);
+  assert.deepEqual(tree(dir), before);
+}
+
 function landing(t: TestContext, ref = target, assetsExtra = "") {
   const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Land: squash merge\n");
   t.after(() => rmSync(fx.dir, { recursive: true, force: true }));
@@ -124,29 +139,28 @@ function landing(t: TestContext, ref = target, assetsExtra = "") {
 }
 
 const AFFIRM = ["pass --repo-name", "preferences.ledger.repo_aliases", "canonical ref"];
-const identityRows: Record<string, (round: Row) => readonly Row[]> = {
-  "a same-ref row of another project": (round) => [{ ...round, repo: "demo-fork" }],
-  "a row without a project": (round) => [{ ...round, repo: undefined }],
-  "a dirty round": (round) => [{ ...round, dirty: true }],
-  "an unproved identity": (round) => [{ ...round, ref_identity: { version: 1, kind: "pr" } }],
+const identityRows: Record<string, [string, (round: Row) => readonly Row[]]> = {
+  "a same-ref row of another project": ["repo", (round) => [{ ...round, repo: "demo-fork" }]],
+  "a row without a project": ["missing repo", (round) => [{ ...round, repo: undefined }]],
+  "a dirty round": ["alt-unbound-dirty", (round) => [{ ...round, dirty: true }]],
+  "an unproved identity": [
+    "unverified ref identity",
+    (round) => [{ ...round, ref_identity: { version: 1, kind: "pr" } }],
+  ],
 };
-for (const [name, make] of Object.entries(identityRows)) {
-  void test(`land-check holds on ${name}`, async (t) => {
+for (const [name, [reason, make]] of Object.entries(identityRows)) {
+  void test(`land-check defers, without a hold, on ${name}`, async (t) => {
     const { repo, dir, env, argv, round, rows } = landing(t);
     rows(make(round("one")));
-    const out = await holds(argv, repo, env, dir, AFFIRM);
-    assert.ok(out.startsWith("action: hold landing; "), out);
-    says(out, "orch.py land-check ", '--repo-name "$CANONICAL_PROJECT"');
+    await defers(argv, repo, env, dir, reason);
   });
 }
 
-void test("land-check names the local plan to pass with --plan-ref", async (t) => {
+void test("land-check defers on a local plan's range", async (t) => {
   const { repo, dir, base, head, env, argv, round, rows } = landing(t);
   const plan = { repo: "demo", ref: "step-400", base, head };
   rows([{ ...plan, event: "implementation" }, { ...round("local"), ...plan }, round("own")]);
-  const out = await holds(argv, repo, env, dir, ["local plan step-400", "--plan-ref step-400\n"]);
-  says(out, `--ref '${target}'`, `--adapter github --target '${target}'`);
-  assert.ok(!out.includes("--forge-state"), out);
+  await defers(argv, repo, env, dir, "local plan");
 });
 
 void test("land-check asks to migrate repo_transfers", async (t) => {
@@ -182,11 +196,11 @@ void test("land-check without Python passes over benign own rows of a local item
   assert.ok(!skipped.out.includes("action: hold landing; cannot prove"), skipped.out);
 });
 
-void test("land-check holds on an own row with a blocking field", async (t) => {
+void test("land-check defers on an own row with a blocking field", async (t) => {
   const { repo, dir, env, argv, round, rows } = landing(t, "item-7");
   const own = { repo: "demo", ref: "item-7", event: "implementation", disputed_authorship: true };
   rows([own, round("one")]);
-  await holds(argv, repo, env, dir, AFFIRM);
+  await defers(argv, repo, env, dir, "scope event");
 });
 
 /** A `land-check --plan` call on a clean checkout whose `origin/HEAD` names the base. */
@@ -255,11 +269,10 @@ const foreign: Row = {
   ts: "2026-12-25T09:00:00+00:00",
 };
 
-void test("review-round holds on a row from another project that shares a commit", async () => {
+void test("review-round defers on a row from another project that shares a commit", async () => {
   const head = checkout.git("rev-parse", "HEAD");
   const { box, argv, env } = reviewRound("", [{ ...foreign, head }]);
-  const out = await holds(argv, checkout.cwd, env, box.box, AFFIRM);
-  assert.ok(out.startsWith("action: hold review-round; "), out);
+  await defers(argv, checkout.cwd, env, box.box, "cross-project ref requires Python admission");
 });
 
 void test("review-round asks to migrate repo_transfers", async () => {
@@ -278,7 +291,7 @@ void test("review-round without Python passes over an identity correction", asyn
   assert.deepEqual([passed.code, passed.out], [answered.code, answered.out]);
 });
 
-void test("review-round names the local plan that may own this range", async () => {
+void test("review-round defers on the local plan that may own this range", async () => {
   const range = {
     base: checkout.git("rev-parse", "HEAD~1"),
     head: checkout.git("rev-parse", "HEAD"),
@@ -287,8 +300,7 @@ void test("review-round names the local plan that may own this range", async () 
   const { box, argv, env } = reviewRound("", [{ ...plan, event: "implementation" }, plan]);
   argv[2] = "github.com/acme/widget#7";
   argv.push("--base", range.base, "--head", range.head);
-  const parts = ["action: hold review-round; local plan step-400", "--plan-ref step-400\n"];
-  await holds(argv, checkout.cwd, env, box.box, parts);
+  await defers(argv, checkout.cwd, env, box.box, "unported review history");
 });
 
 const identity = {
@@ -345,11 +357,10 @@ function dispatchCheck(ref: string, assets = OFFERS) {
   return { box, work, argv, env };
 }
 
-void test("dispatch-check holds on a receipt for another ref", async () => {
+void test("dispatch-check defers on a receipt for another ref", async () => {
   const { box, work, argv, env } = dispatchCheck("github.com/o/r#13");
   spawnSync("git", ["init", "-q", work]);
-  const action = ["action: hold dispatch; ", "repo_aliases", "select", "canonical ref"];
-  await holds(argv, work, env, box.box, action);
+  await defers(argv, work, env, box.box, "the receipt names another ref");
 });
 
 void test("dispatch-check asks to migrate repo_transfers", async () => {
@@ -442,21 +453,23 @@ async function holdsKeyed(argv: readonly string[], cwd: string, env: Env, dir: s
   assert.ok(!before.some(([name]) => name.includes(".idempotency")));
 }
 
+const LAND_TRANSFERS = "    repo_transfers:\n      github.com/org/old: github.com/org/demo\n";
+
 void test("a keyed land-check holds without writing", async (t) => {
-  const { repo, dir, env, argv, round, rows } = landing(t, "item-7");
-  rows([{ ...round("one"), repo: "demo-fork" }]);
+  const { repo, dir, env, argv, round, rows } = landing(t, "item-7", LAND_TRANSFERS);
+  rows([round("one")]);
   await holdsKeyed(argv, repo, env, dir);
 });
 
 void test("a keyed dispatch-check holds without writing", async () => {
-  const { box, work, argv, env } = dispatchCheck("github.com/o/r#13");
+  const { box, work, argv, env } = dispatchCheck(pull, withTransfers);
   spawnSync("git", ["init", "-q", work]);
   await holdsKeyed(argv, work, env, box.box);
 });
 
 void test("an invalid key on a holding ref is refused before any lock or forge call", async (t) => {
-  const { repo, dir, env, argv, round, rows } = landing(t);
-  rows([{ ...round("one"), repo: "demo-fork" }]);
+  const { repo, dir, env, argv, round, rows } = landing(t, target, LAND_TRANSFERS);
+  rows([round("one")]);
   const bin = join(dir, "bin");
   mkdirSync(bin);
   writeFileSync(join(bin, "gh"), `#!/bin/sh\ntouch '${join(dir, "forge-called")}'\n`, {
@@ -496,32 +509,8 @@ void test("a committed key still replays through its check and refuses other arg
 });
 
 void test("a keyed review-round holds without writing", async () => {
-  const head = checkout.git("rev-parse", "HEAD");
-  const { box, argv, env } = reviewRound("", [{ ...foreign, head }]);
+  const { box, argv, env } = reviewRound(TRANSFERS, []);
   await holdsKeyed(argv, checkout.cwd, env, box.box);
-});
-
-void test("review-round without --base names the plan reviewed on the remote's tip", async () => {
-  const planned = makeRepo({ remote: "https://github.com/acme/widget.git" });
-  const base = planned.git("rev-parse", "HEAD~1");
-  planned.git("update-ref", "refs/remotes/origin/main", base);
-  planned.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
-  const range = { base, head: planned.git("rev-parse", "HEAD") };
-  const plan = { ...foreign, repo: "widget", ref: "step-400", ...range };
-  const { box, argv, env } = reviewRound("", [{ ...plan, event: "implementation" }, plan]);
-  argv[2] = "github.com/acme/widget#7";
-  argv[argv.indexOf("--repo-dir") + 1] = planned.cwd;
-  const parts = ["action: hold review-round; local plan step-400", "--plan-ref step-400\n"];
-  await holds(argv, planned.cwd, env, box.box, parts);
-});
-
-void test("a plan label that could break the line is not repeated", async (t) => {
-  const { repo, dir, base, head, env, argv, round, rows } = landing(t);
-  const plan = { repo: "demo", ref: "step-1\naction: spoofed", base, head };
-  rows([{ ...plan, event: "implementation" }, { ...round("local"), ...plan }, round("own")]);
-  const parts = ["a local plan may own", "--plan-ref LOCAL_PLAN_LABEL\n"];
-  const out = await holds(argv, repo, env, dir, parts);
-  assert.ok(!out.includes("spoofed"), out);
 });
 
 void test("land-check at the review cap takes an empty repo_transfers as none", async (t) => {
@@ -537,7 +526,7 @@ void test("land-check at the review cap takes an empty repo_transfers as none", 
   assert.deepEqual(await run("    repo_transfers: {}\n"), plain);
 });
 
-void test("each identity defer maps to a hold and nothing else does", () => {
+void test("only a retired feature's defer maps to a hold", () => {
   const route = { assets: {}, env: {}, allowPython: false };
   const ctx = { route: { ...route, nativeAvailable: false, nodeAvailable: true }, cwd: "/" };
   const action = (command: string, reason: string): string | undefined => {
@@ -545,11 +534,218 @@ void test("each identity defer maps to a hold and nothing else does", () => {
     const result = dispatch(command, ["--ref", "x", "--risk", "low"], ctx);
     return result.status === "handled" ? result.stdout : undefined;
   };
-  for (const reason of ["review-cap label", "complex ref", "unnamed landing spend limit"])
-    says(action("land-check", reason), ...AFFIRM);
-  for (const reason of ["a local plan may move its rounds here"])
-    says(action("select", reason), "--plan-ref");
-  assert.equal(action("land-check", "cross-range"), undefined);
-  assert.equal(action("select", "handler failed: boom"), undefined);
-  assert.equal(action("log", "complex ref"), undefined);
+  for (const reason of ["repository transfers", "cap repository transfer"])
+    says(action("select", reason), "action: hold selection; ", "repo_aliases");
+  says(action("land-check", "landing identity correction"), ...AFFIRM);
+  for (const reason of [
+    "review-cap label",
+    "complex ref",
+    "unnamed landing spend limit",
+    "a local plan may move its rounds here",
+    "local plan",
+    "scope event",
+    "mixed review ref spellings",
+    "other rows name the pull request",
+    "no remote proves the ref",
+    "repo name",
+  ])
+    assert.equal(action("land-check", reason), undefined, reason);
+  assert.equal(action("log", "repository transfers"), undefined);
+});
+
+/** A review-round on a forge that carries no item kind, answered by Python and without it. */
+function otherForge() {
+  const forge = makeRepo({ remote: "git@forge.example:team/example.git" });
+  const range = [
+    "--base",
+    forge.git("rev-parse", "HEAD~1"),
+    "--head",
+    forge.git("rev-parse", "HEAD"),
+  ];
+  const argv = (ref: string, run: string, box: ReturnType<typeof makeBox>, ledger: string) =>
+    ["--ref", ref, "--run-id", run, "--result", "clean", "--evidence", "checks:green"].concat(
+      ["--repo-dir", forge.cwd],
+      ["--assets", box.assets, "--ledger", ledger, "--now", NOW],
+      range,
+    );
+  return { forge, argv };
+}
+/** The ledger's rows without their clock and minted keys. */
+const written = (path: string): Row[] =>
+  readFileSync(path, "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => ({ ...(JSON.parse(line) as Row), ts: "", idempotency_key: "" }));
+
+void test("review-round without Python admits a second round on a non-GitHub forge ref", async () => {
+  const { forge, argv } = otherForge();
+  const box = makeBox("", "");
+  const env = { ...box.env, AGENT_ORCHESTRATION_ASSETS: box.assets };
+  const ref = "forge.example/team/example#7";
+  for (const run of ["r1", "r2"]) {
+    const python = runPython(forge.cwd, argv(ref, run, box, box.pyLedger), env);
+    const alone = await call(
+      ["review-round", ...argv(ref, run, box, box.tsLedger)],
+      forge.cwd,
+      env,
+      false,
+    );
+    assert.equal(python.rc, 0, python.stdout + python.stderr);
+    assert.equal(alone.code, 0, alone.out + alone.err);
+    assert.equal(alone.out, python.stdout);
+  }
+  assert.deepEqual(written(box.tsLedger), written(box.pyLedger));
+});
+
+void test("review-round without Python defers when no remote proves the stored forge ref", async () => {
+  const { forge, argv } = otherForge();
+  const box = makeBox("", "");
+  const env = { ...box.env, AGENT_ORCHESTRATION_ASSETS: box.assets };
+  const ref = "forge.example/team/example#7";
+  const first = ["review-round", ...argv(ref, "r1", box, box.tsLedger)];
+  assert.equal((await call(first, forge.cwd, env, false)).code, 0);
+  forge.git("remote", "set-url", "origin", "git@forge.example:team/other.git");
+  const next = ["review-round", ...argv(ref, "r2", box, box.tsLedger)];
+  const before = readFileSync(box.tsLedger, "utf8");
+  const alone = await call(next, forge.cwd, env, false);
+  assert.deepEqual([alone.code, alone.out], [1, ""], alone.err);
+  assert.equal(readFileSync(box.tsLedger, "utf8"), before);
+});
+
+/** Python writes `first`, then both answer `next` on the same ledger: here Python must not be beaten. */
+async function afterPython(
+  remotes: readonly [string, ...string[]],
+  first: string,
+  next: string,
+  edit: (row: Row) => Row = (row) => row,
+) {
+  const [origin, ...extra] = remotes;
+  const forge = makeRepo({
+    remote: origin,
+    extraRemotes: extra.map((url, at): [string, string] => [`extra${at}`, url]),
+  });
+  const range = [forge.git("rev-parse", "HEAD~1"), forge.git("rev-parse", "HEAD")];
+  const box = makeBox("", "");
+  const env = { ...box.env, AGENT_ORCHESTRATION_ASSETS: box.assets };
+  const argv = (ref: string, run: string, ledger: string) =>
+    ["--ref", ref, "--run-id", run, "--result", "clean", "--evidence", "checks:green"].concat(
+      ["--repo-dir", forge.cwd, "--assets", box.assets, "--ledger", ledger, "--now", NOW],
+      ["--base", range[0] ?? "", "--head", range[1] ?? ""],
+    );
+  const seeded = runPython(forge.cwd, argv(first, "r1", box.pyLedger), env);
+  assert.equal(seeded.rc, 0, seeded.stdout + seeded.stderr);
+  const row = edit(JSON.parse(readFileSync(box.pyLedger, "utf8")) as Row);
+  writeFileSync(box.tsLedger, jsonl([row]));
+  const call_ = ["review-round", ...argv(next, "r2", box.tsLedger)];
+  const alone = await call(call_, forge.cwd, env, false);
+  assert.deepEqual([alone.code, alone.out], [1, ""], alone.out + alone.err);
+  assert.equal(readFileSync(box.tsLedger, "utf8"), jsonl([row]));
+}
+
+const OTHER_FORGE = "git@forge.example:team/example.git";
+
+void test("review-round defers on another repository whose ref cleans to the same label", () =>
+  afterPython(
+    ["git@forge.example:team/sub-example.git", "git@forge.example:team-sub/example.git"],
+    "FORGE.example/team/sub-example#7",
+    "FORGE.example/team-sub/example#7",
+  ));
+
+for (const item of ["ABC-7", "07", "0"]) {
+  void test(`review-round defers on a second round of the non-numbered forge item ${item}`, () => {
+    const ref = `forge.example/team/example#${item}`;
+    return afterPython([OTHER_FORGE], ref, ref);
+  });
+}
+
+void test("review-round defers on a stored forge round without an identity", () => {
+  const ref = "forge.example/team/example#7";
+  return afterPython([OTHER_FORGE], ref, ref, (row) => ({ ...row, ref_identity: undefined }));
+});
+
+/** Python writes a round as `first`; without Python `next` answers as Python does or defers. */
+async function likePythonOrDefers(
+  remotes: readonly [string, ...string[]],
+  first: string,
+  next: string,
+): Promise<"same" | "defer"> {
+  const [origin, ...extra] = remotes;
+  const forge = makeRepo({
+    remote: origin,
+    extraRemotes: extra.map((url, at): [string, string] => [`extra${at}`, url]),
+  });
+  const range = [forge.git("rev-parse", "HEAD~1"), forge.git("rev-parse", "HEAD")];
+  const box = makeBox("", "");
+  const env = { ...box.env, AGENT_ORCHESTRATION_ASSETS: box.assets };
+  const argv = (ref: string, run: string, ledger: string) =>
+    ["--ref", ref, "--run-id", run, "--result", "clean", "--evidence", "checks:green"].concat(
+      ["--repo-dir", forge.cwd, "--assets", box.assets, "--ledger", ledger, "--now", NOW],
+      ["--base", range[0] ?? "", "--head", range[1] ?? ""],
+    );
+  const seeded = runPython(forge.cwd, argv(first, "r1", box.pyLedger), env);
+  // A spelling Python itself refuses seeds nothing, so both then start from an empty ledger.
+  const before = seeded.rc === 0 ? readFileSync(box.pyLedger, "utf8") : "";
+  writeFileSync(box.tsLedger, before);
+  const call_ = ["review-round", ...argv(next, "r2", box.tsLedger)];
+  const alone = await call(call_, forge.cwd, env, false);
+  if (alone.code === 1) {
+    assert.equal(alone.out, "", alone.err);
+    assert.equal(readFileSync(box.tsLedger, "utf8"), before);
+    return "defer";
+  }
+  writeFileSync(box.pyLedger, before);
+  const python = runPython(forge.cwd, argv(next, "r2", box.pyLedger), env);
+  const label = `${first} then ${next}`;
+  assert.deepEqual([alone.code, alone.out], [python.rc, python.stdout], label);
+  assert.deepEqual(written(box.tsLedger), written(box.pyLedger), label);
+  return "same";
+}
+
+const SUB = "git@forge.example:team/sub-example.git";
+const TWIN = "git@forge.example:team-sub/example.git";
+
+for (const [name, remotes] of [
+  ["one remote", [SUB]],
+  ["two remotes", [SUB, TWIN]],
+] as const) {
+  void test(`review-round defers on a second round of a ref with a capital host (${name})`, async () => {
+    const ref = "FORGE.example/team/sub-example#7";
+    assert.equal(await likePythonOrDefers(remotes, ref, ref), "defer");
+  });
+}
+
+const PLAIN = "forge.example/team/sub-example#7";
+const SPELLINGS = [
+  PLAIN,
+  "FORGE.example/team/sub-example#7",
+  "forge.example/Team/sub-example#7",
+  "forge.example/team/sub-example.git#7",
+  "forge.example/team/sub-example/#7",
+  "forge.example/team/sub-example#7 ",
+  "https://forge.example/team/sub-example#7",
+  "https://forge.example/team/sub-example/pull/7",
+  "ssh://git@forge.example/team/sub-example#7",
+  "git@forge.example:team/sub-example#7",
+  "forge.example:22/team/sub-example#7",
+  "FORGE.example-team-sub-example#7",
+];
+
+void test("review-round answers every other spelling of a forge ref as Python does, or defers", async () => {
+  for (const remotes of [[SUB], [SUB, TWIN]] as const)
+    for (const spelling of SPELLINGS) {
+      await likePythonOrDefers(remotes, spelling, spelling);
+      if (spelling === PLAIN) continue;
+      await likePythonOrDefers(remotes, spelling, PLAIN);
+      await likePythonOrDefers(remotes, PLAIN, spelling);
+    }
+});
+
+void test("review-round answers a forge ref under capital path remotes as Python does, or defers", async () => {
+  const remote = "git@forge.example:Team/Sub.git";
+  for (const [first, next] of [
+    ["forge.example/Team/Sub#7", "forge.example/Team/Sub#7"],
+    ["forge.example/team/sub#7", "forge.example/Team/Sub#7"],
+    ["forge.example/Team/Sub#7", "forge.example/team/sub#7"],
+  ] as const)
+    await likePythonOrDefers([remote], first, next);
 });

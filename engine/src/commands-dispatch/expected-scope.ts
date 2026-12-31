@@ -1,4 +1,4 @@
-import { aliasRepo, repoAliases } from "../commands/landing/identity.ts";
+import { repoAliases } from "../commands/landing/identity.ts";
 import { logCheckoutRepo } from "../commands/ledger/log-repo.ts";
 import type { YamlMap } from "../core/entry.ts";
 import {
@@ -44,10 +44,7 @@ export function unboundScope(
   const assets = receiptAssets(env, paths.assetsPath);
   requireNoPause(`${paths.home}/plans`, ref, undefined, plainLabel(ref), undefined, journal);
   const aliases = repoAliases(assets);
-  const repo = logCheckoutRepo(
-    { cwd: env.repoRoot, env: vars },
-    (name) => aliasRepo(name, aliases) ?? name,
-  );
+  const repo = logCheckoutRepo({ cwd: env.repoRoot, env: vars }, aliases);
   if (repo === undefined) deferNow("repository name");
   const subject = localSubjectOf(ref, repo, assets, { ...env, cwd: env.repoRoot });
   const view = loadDispatchLedger(journal, paths.ledger, vars);

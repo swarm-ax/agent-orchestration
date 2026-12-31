@@ -111,15 +111,15 @@ type QueryScope = {
 function queryRepo(
   where: Where,
   given: QueryScope,
-  alias: (name: string) => string,
+  aliases: ReadonlyMap<string, string>,
 ): string | undefined {
-  if (given.repo !== "") return explicitRepo(given.repo, alias, false);
+  if (given.repo !== "") return explicitRepo(given.repo, aliases);
   const root =
     given.repoDir === ""
       ? (toplevel(where) ?? where.cwd)
       : (logCheckout(given.repoDir, where) ?? deferNow("repo-dir changed during the query")).root
           .cwd;
-  return logCheckoutRepo({ ...where, cwd: root }, alias);
+  return logCheckoutRepo({ ...where, cwd: root }, aliases);
 }
 
 export function handbackQuery(
@@ -134,15 +134,7 @@ export function handbackQuery(
     return refuse(MISSING);
   }
   if (climbs(env.assetsPath) || env.assetsPath.endsWith("/")) deferNow("assets path needs Python");
-  const assets = logAssets(env.cwd, env.assetsPath, vars, true);
-  // logAssets already guards overlays of ledger settings, including aliases and index options.
-  const harnesses = assets.assets.get("harnesses");
-  if (harnesses instanceof Map)
-    for (const scope of harnesses.values()) {
-      const preferences = scope instanceof Map ? scope.get("preferences") : undefined;
-      if (preferences instanceof Map && preferences.has("handback"))
-        deferNow("handback harness preferences need Python");
-    }
+  const assets = logAssets(env.cwd, env.assetsPath, vars, true, true);
   const useIndex =
     vars.AO_LEDGER_INDEX !== "0" && preference(assets.assets, "ledger.index") !== false;
   const named = namedLedger(given.ledger, env.cwd);
@@ -157,7 +149,7 @@ export function handbackQuery(
     ledger,
     ref,
     given.run,
-    () => queryRepo(where, given, assets.repoKey),
+    () => queryRepo(where, given, assets.aliases),
     useIndex,
     vars,
   );

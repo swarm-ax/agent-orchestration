@@ -1,7 +1,11 @@
 // `orch_ledger_fields._clean_note` for printable text in the host's opaque set. Space is
 // the only whitespace, the regex word and case rules agree, and BMP characters take one unit.
 import { pythonRegex } from "../../parity/regex.ts";
+import { shown } from "../../supervision/text.ts";
 import { redactSecretValues } from "../landing/forge/redact.ts";
+
+/** _shown limits the message only. Ledger keys always retain the full name. */
+export const shownRepo = (name: string): string => shown(name, 80);
 
 const NOTE_MAX = 160;
 const PROMPTISH = pythonRegex(

@@ -92,7 +92,10 @@ void test("TS is the default, and environment, config and argument pins select P
   const answer = run(input);
   for (const AO_ENGINE of [undefined, "", "ts", "hybrid"])
     assert.deepEqual(run(input, { PATH: home, AO_ENGINE }), answer);
-  assert.deepEqual(run(input, { PATH: home, AO_ENGINE: "TS" }), unavailable);
+  const badEngine = run(input, { PATH: home, AO_ENGINE: "TS" });
+  assert.equal(badEngine.status, 1);
+  assert.ok(badEngine.stdout.includes("-32000"));
+  assert.ok(badEngine.stdout.includes("action:"));
   for (const AO_ENGINE of [undefined, "ts"])
     assert.deepEqual(
       run(input, { PATH: home, AO_ENGINE, AO_DAEMON_BACKEND: "python" }),

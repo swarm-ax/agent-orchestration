@@ -5,6 +5,7 @@ import { parseReviewRound } from "../shared/namespace.ts";
 import {
   deferCapFlags,
   deferralReason,
+  expandAvailable,
   metered,
   nodeRoundCapPorts,
   reviewsLockBudget,
@@ -66,10 +67,16 @@ export function runReviewRoundCommand(
         return runReviewRoundBrief(parsed.namespace, ctx);
       // The brief resolves its own root and names the directory as typed.
       anchorRepoDir(parsed.namespace, ctx.cwd, ctx.home ?? ctx.env.HOME);
+      const offered = expandAvailable(parsed.namespace, "review-round", {
+        cwd: ctx.cwd,
+        env: ctx.env,
+      });
+      if ("status" in offered) return offered;
+      const { env } = offered;
       deferCapFlags(parsed.namespace);
       let admission;
       try {
-        admission = admitRound(parsed.namespace, ctx.cwd, ctx.env);
+        admission = admitRound(parsed.namespace, ctx.cwd, env);
       } catch (error) {
         if (deferralReason(error) !== undefined) throw error;
         return { status: "defer", reason: "unsupported review inputs" };
@@ -89,15 +96,15 @@ export function runReviewRoundCommand(
             if (retry !== undefined) out.push(retry);
           },
           lockBudget,
-          env: ctx.env,
+          env,
           cwd: ctx.cwd,
           print: (l) => void out.push(l),
           warn: (l) => void err.push(l),
-          precheckLand: (landCtx) => precheckLandBeforeWrite(landCtx, { env: ctx.env }),
+          precheckLand: (landCtx) => precheckLandBeforeWrite(landCtx, { env }),
           landCheck: (landArgs, print) =>
             landCheckNamespace(
               landArgs,
-              { cwd: ctx.cwd, env: ctx.env, ...(ctx.home === undefined ? {} : { home: ctx.home }) },
+              { cwd: ctx.cwd, env, ...(ctx.home === undefined ? {} : { home: ctx.home }) },
               print,
               { meter: ctx.lockMeter },
             ),
