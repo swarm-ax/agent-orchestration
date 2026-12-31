@@ -311,14 +311,14 @@ void test("an uninitialized gitlink preserves the plain Python status", () => {
   }
 });
 
-for (const [setting, staged, kind, dirty] of [
+for (const [setting, missing, kind, dirty] of [
   ["update = !false", false, "raises", undefined],
   ["ignore = all", true, "ok", false],
 ] as const) {
   void test(`an uninitialized gitlink honors .gitmodules ${setting}`, () => {
-    const checkout = pr(`e2e-submodule-setting-${String(staged)}`);
+    const checkout = pr(`e2e-submodule-setting-${String(missing)}`);
     const { cwd, base, keys } = checkout;
-    mkdirSync(`${cwd}/vendor`);
+    if (!missing) mkdirSync(`${cwd}/vendor`);
     checkout.write(
       ".gitmodules",
       `[submodule "vendor"]\n\tpath = vendor\n\turl = ./vendor\n\t${setting}\n`,
@@ -327,7 +327,6 @@ for (const [setting, staged, kind, dirty] of [
     gitIn(cwd, "update-index", "--add", "--cacheinfo", `160000,${base},vendor`);
     gitIn(cwd, "commit", "-qm", "vendor");
     const head = gitIn(cwd, "rev-parse", "HEAD");
-    if (staged) gitIn(cwd, "update-index", "--cacheinfo", `160000,${head},vendor`);
     const [ns] = namespaces(cwd, [clean("12", ...ranged(base, head))]) as [Row];
     const expected = pythonRange(cwd, ns, {}).answer as [string, Row];
     assert.equal(expected[0], kind);
