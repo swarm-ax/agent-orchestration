@@ -21,6 +21,52 @@ const approvals = (emergency: string, fast = "[]"): string =>
 // Each event replaces the assets on both sides. The report may read catalog and assets.
 // Error and defer routes must return without reading host reports, taking locks or writing files.
 const routes = [
+  {
+    name: "empty binding takes precedence over invalid backstop and extra fields",
+    assets: approvals("[{target: 'acme:*', until: next-reset, bound: [], backstop: wrong, extra: 1}]"),
+    exit: 1,
+  },
+  {
+    name: "canonical provider binding matches a sample without a reading value",
+    assets: approvals(`[{target: 'acme:*', until: next-reset, bound: [{scope: "('acme', None, '')", used_percent: 80}]}]`),
+    exit: 0,
+  },
+  {
+    name: "valid syntax but stale scope reports only the target",
+    assets: approvals(`[{target: 'acme:*', until: next-reset, bound: [{scope: "('acme', None, 'old')", used_percent: 80}]}]`),
+    exit: 1,
+  },
+  {
+    name: "unknown reset window is advisory",
+    assets: approvals("[{target: 'acme:*', until: reset:custom}]"),
+    exit: 0,
+  },
+  {
+    name: "mixed-case standard windows and equivalent sampled durations",
+    assets: approvals("[{target: 'acme:*', until: reset:WEEKLY}, {target: 'acme:*', until: reset:60m}]")
+      .replace("policy: avoid", "policy: avoid, window: 1h"),
+    exit: 0,
+  },
+  {
+    name: "offset time with a space is valid",
+    assets: approvals("[{target: 'acme:*', until: 2030-01-01 00:00:00+00:00}]"),
+    exit: 0,
+  },
+  {
+    name: "ISO week date with an offset is valid",
+    assets: approvals("[{target: 'acme:*', until: '2030-W01-1T1200+00'}]"),
+    exit: 0,
+  },
+  {
+    name: "invalid offset clock reports its field",
+    assets: approvals("[{target: 'acme:*', until: '2030-01-01T01:99:00+00:00'}]"),
+    exit: 1,
+  },
+  {
+    name: "invalid backstop reports its field",
+    assets: approvals("[{target: 'acme:*', until: next-reset, backstop: '2030-02-30T00:00:00Z'}]"),
+    exit: 1,
+  },
   { name: "empty harnesses map is valid", assets: base + "harnesses: {}\n", exit: 0 },
   ...[
     ["bare key on a clean file", base, ""],
@@ -93,21 +139,6 @@ const routes = [
     name: "structural retro repair takes precedence",
     assets: approvals("[nope]") + "  retro: invalid\n",
     exit: 1,
-  },
-  {
-    name: "bound grants defer",
-    assets: approvals("[{target: 'acme:*', until: next-reset, bound: []}]"),
-    exit: "defer",
-  },
-  {
-    name: "unknown reset window defers",
-    assets: approvals("[{target: 'acme:*', until: reset:custom}]"),
-    exit: "defer",
-  },
-  {
-    name: "ambiguous timestamp format defers",
-    assets: approvals("[{target: 'acme:*', until: 2030-01-01 00:00:00+00:00}]"),
-    exit: "defer",
   },
   {
     name: "nonprintable retry path defers",
