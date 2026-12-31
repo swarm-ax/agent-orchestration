@@ -22,7 +22,7 @@ import test, { type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { signalGroup } from "../src/lifecycle-supervisor.ts";
-import { tryLock } from "./scratch-dir.ts";
+import { seedEngineInputs, tryLock } from "./engine-inputs.fixture.ts";
 
 const userFolder = `ao-scratch-${String(process.getuid?.())}`;
 
@@ -35,13 +35,11 @@ function checkout(t: TestContext, version: string) {
   const skill = join(root, "skills", "agent-orchestration");
   for (const dir of ["src", "tooling/guard", "tooling/cross", "tooling/parity"])
     mkdirSync(join(engine, dir), { recursive: true });
+  seedEngineInputs(engine);
   mkdirSync(skill, { recursive: true });
   for (const name of ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "tsconfig.json"])
     writeFileSync(join(engine, name), "{}");
   writeFileSync(join(engine, "tooling", "cross", "pnpm-lock.yaml"), "");
-  mkdirSync(join(engine, "contracts"), { recursive: true });
-  for (const name of ["cli-v1.json", "swarmready-tools.json"])
-    writeFileSync(join(engine, "contracts", name), "{}");
   for (const file of [
     "native-build.ts",
     "cgroup.ts",
