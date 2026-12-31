@@ -45,7 +45,10 @@ function repoOf(row: Row): string | undefined {
 const roleOf = ({ role }: Row): string =>
   typeof role === "string" && ROLES.includes(role) ? role : "implementer";
 
-const capped = (items: readonly string[], limit: number, full: boolean): string[] =>
+/** Where the previous retro ended: its row, and whether a closed thread was seen after it. */
+export type Cutoff = { row?: number; recent?: (stamp: unknown) => boolean };
+
+export const capped = (items: readonly string[], limit: number, full: boolean): string[] =>
   full || items.length <= limit
     ? [...items]
     : [...items.slice(0, limit), `… ${items.length - limit} more (rerun with --full)`];
@@ -66,7 +69,9 @@ function gapScan(
   repoKey: (name: string) => string,
   plansDir: string | undefined,
   filterRepo?: string,
+  since: Cutoff = {},
 ) {
+  const last = since.row ?? -1;
   const opens = new Map<string, { label: string; rows: number[] }>();
   const selections = new Set<string>();
   const findings = new Map<string, Finding>();
@@ -104,7 +109,7 @@ function gapScan(
     }
     let open = opens.get(key);
     if (open === undefined) {
-      if (event !== "select") return;
+      if (event !== "select" || pos <= last) return;
       open = { label: openLabel(mapped, name, role), rows: [] };
       keep(key.length + open.label.length);
       opens.set(key, open);
@@ -118,17 +123,17 @@ function gapScan(
     const at = `row ${pos + 1}`;
     const repo = repoOf(row);
     const mapped = repo === undefined ? undefined : repoKey(repo);
-    noteSuspicious(at, repo, mapped);
+    if (pos > last) noteSuspicious(at, repo, mapped);
     if (filterRepo !== undefined && mapped !== filterRepo) return;
     const { event, ref } = row;
     if (event !== "select" && event !== "complete") return;
     const role = roleOf(row);
     const name = typeof ref === "string" ? (cleanRef(ref) ?? "item") : "unreferenced item";
     const missing = row.select_missing === true;
-    if (missing && event === "complete")
+    if (missing && event === "complete" && pos > last)
       note("complete(s) without a select", `${at}: ${name} (${role})`);
     if (typeof ref !== "string" || pyStrip(ref) === "") {
-      if (event === "select") note("select(s) without item ref", at);
+      if (event === "select" && pos > last) note("select(s) without item ref", at);
       return;
     }
     trackAttempt(pos, event, mapped, name, role, missing);
@@ -137,7 +142,7 @@ function gapScan(
     const active =
       plansDir === undefined
         ? new Map<string, number>()
-        : snapshotAttempts(plansDir, selections, repoKey, note, filterRepo);
+        : snapshotAttempts(plansDir, selections, repoKey, note, filterRepo, since.recent);
     for (const [key, { label, rows }] of Array.from(opens)) {
       const orphaned = Math.max(0, rows.length - (active.get(key) ?? 0));
       for (let i = 0; i < orphaned; i++) {
@@ -221,6 +226,52 @@ export type AuditOptions = {
   repo?: string;
 };
 
+const gapLines = (findings: readonly [string, Finding][], full: boolean): string[] =>
+  findings.flatMap(([reason, { count, shown }]) => [
+    `ledger: ${count} ${reason}`,
+    ...(full || count <= 1 ? shown : [...shown, `… ${count - 1} more (rerun with --full)`]).map(
+      (row) => `  ${row}`,
+    ),
+  ]);
+
+const dropLines = (drops: readonly string[], full: boolean): string[] =>
+  capped(drops, 10, full).map((drop) => `ledger: ${drop}`);
+
+function auditActions(findings: readonly [string, Finding][], drops: readonly string[]): string[] {
+  const count = findings.reduce((sum, [, found]) => sum + found.count, 0);
+  const actions: string[] = [];
+  if (count > 0)
+    actions.push(
+      `backfill ${count} ledger gap(s) and map suspicious names via preferences.ledger.repo_aliases`,
+    );
+  if (drops.length > 0) actions.push(`investigate ${drops.length} daily ledger drop(s)`);
+  return actions;
+}
+
+/** `_report_ledger_gaps` and `_report_ledger_drops` over rows a report already read. */
+export function reportAudit(
+  entries: readonly (readonly [number, Row])[],
+  now: Date,
+  options: { repo: string; repoKey: (name: string) => string; plansDir: string; since: Cutoff },
+): { lines: string[]; action: string } {
+  const keep = retention();
+  const { repo, repoKey, plansDir, since } = options;
+  const gaps = gapScan(false, keep, repoKey, plansDir, repo, since);
+  const daily = dropScan(now, keep, repoKey, repo);
+  for (const [pos, row] of entries) {
+    const { event } = row;
+    if (typeof event === "string" && REPO_OPTIONAL.includes(event)) continue;
+    gaps.add(pos, row);
+    daily.add(row);
+  }
+  const findings = [...gaps.done()];
+  const drops = daily.done();
+  return {
+    lines: [...gapLines(findings, false), ...dropLines(drops, false)],
+    action: auditActions(findings, drops).join("; "),
+  };
+}
+
 /** The lines `ledger-check` prints for the ledger in `folder`. */
 export function auditLines(
   ledger: string,
@@ -256,21 +307,9 @@ export function auditLines(
   const findings = [...gaps.done()];
   const drops = daily.done();
   const receiptFindings = receipts.done();
-  const lines = findings.flatMap(([reason, { count, shown }]) => [
-    `ledger: ${count} ${reason}`,
-    ...(full || count <= 1 ? shown : [...shown, `… ${count - 1} more (rerun with --full)`]).map(
-      (row) => `  ${row}`,
-    ),
-  ]);
-  lines.push(...capped(drops, 10, full).map((drop) => `ledger: ${drop}`));
+  const lines = [...gapLines(findings, full), ...dropLines(drops, full)];
   lines.push(...capped(receiptFindings, 10, full).map((finding) => `ledger: ${finding}`));
-  const count = findings.reduce((sum, [, found]) => sum + found.count, 0);
-  const actions: string[] = [];
-  if (count > 0)
-    actions.push(
-      `backfill ${count} ledger gap(s) and map suspicious names via preferences.ledger.repo_aliases`,
-    );
-  if (drops.length > 0) actions.push(`investigate ${drops.length} daily ledger drop(s)`);
+  const actions = auditActions(findings, drops);
   if (receiptFindings.length > 0)
     actions.push(
       "inspect the listed ledger rows and rerun select with a fresh --run-id for any pending dispatch",
