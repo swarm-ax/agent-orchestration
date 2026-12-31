@@ -180,19 +180,37 @@ await test("prefixed snapshot answers natively", (t) => {
   assert.deepEqual(exercise(false), oracle);
 });
 
-await test("prefixed corrected examples keep the harness words", (t) => {
-  const { home } = checkout(t);
-  for (const command of [
-    ["land-check", "--ref", "x", "--risk", "hgh"],
-    ["scope", "--base", "main", "--role", "implementor"],
-    ["review-round", "--ref", "x", "--result", "claen"],
-  ]) {
-    const args = ["--harness=demo", ...command];
+// The engine builds these examples itself, so Python is disallowed.
+for (const line of [
+  "land-check --ref x --risk hgh",
+  "scope --base main --role implementor",
+  "review-round --ref x --result claen",
+  "dispatch-check --ref r --expected codex:gpt-5.4@high --role reviwer",
+  "select --available codex:gpt-5.4 --role reviwer",
+  "snapshot x --from code",
+]) {
+  const [command = "", ...rest] = line.split(" ");
+  await test(`a prefixed ${command} corrected example keeps the harness words`, (t) => {
+    const { home } = checkout(t);
+    const args = ["--harness=demo", command, ...rest];
     const oracle = run(home, true, args);
-    assert.ok(
-      String(oracle[2]).includes("orch.py --harness=demo " + command[0]),
-      String(oracle[2]),
-    );
-    assert.deepEqual(run(home, false, args, { AO_ALLOW_PYTHON: "0" }), oracle, command[0]);
-  }
-});
+    assert.ok(String(oracle[2]).includes("orch.py --harness=demo " + command), String(oracle[2]));
+    assert.deepEqual(run(home, false, args, { AO_ALLOW_PYTHON: "0" }), oracle);
+  });
+}
+
+// The engine leaves these usage errors to Python.
+for (const line of [
+  "classify --size 9",
+  "policy --review-required yesx",
+  "retro-check --repo demo --landing-lane direc",
+]) {
+  const [command = "", ...rest] = line.split(" ");
+  await test(`a prefixed ${command} choice error reads as Python's`, (t) => {
+    const { home } = checkout(t);
+    const args = ["--harness=demo", command, ...rest];
+    const oracle = run(home, true, args);
+    assert.ok(String(oracle[2]).includes("invalid choice"), String(oracle[2]));
+    assert.deepEqual(run(home, false, args), oracle);
+  });
+}

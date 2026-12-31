@@ -37,12 +37,15 @@ const SPEC: ArgparseSpec = {
 
 const long = (arg: string) => Array.from(arg).filter((c) => c >= "0" && c <= "9").length > 4300;
 
-/** The options, or argparse's error. */
-export function policyFlags(argv: readonly string[]): Flags | SelectionResult {
+/**
+ * The options, or argparse's error. Behind a leading `--harness`, a suggested choice is left to
+ * Python, whose corrected example repeats those words.
+ */
+export function policyFlags(argv: readonly string[], prefixed: boolean): Flags | SelectionResult {
   // This port writes no receipt for a key, and Python's `int` refuses more than 4300 digits.
   if (argv.some((arg) => arg.startsWith("--i") || long(arg))) deferNow("flag needs argparse");
   try {
-    const { flags, help } = parseArgparse(SPEC, argv);
+    const { flags, help } = parseArgparse({ ...SPEC, deferCloseChoice: prefixed }, argv);
     if (help) deferNow("policy help");
     return flags;
   } catch (error) {

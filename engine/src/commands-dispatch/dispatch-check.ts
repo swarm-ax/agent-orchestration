@@ -244,7 +244,7 @@ export function runDispatchCheck(
   defaultEnv: DispatchEnv,
   hooks?: DispatchHooks,
 ): DispatchResult {
-  const parsed = parseDispatchArgs(argv, defaultEnv.env);
+  const parsed = parseDispatchArgs(argv, defaultEnv.env, defaultEnv.harnessArgv);
   if ("result" in parsed) return parsed.result;
   const { args } = parsed;
   if (defaultEnv.globalHarness !== undefined && !args.flags.has("--harness"))

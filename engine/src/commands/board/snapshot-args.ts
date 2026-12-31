@@ -21,8 +21,10 @@ const ADAPTERS = ["codex", "t3"];
 const MISSING = "the following arguments are required: LISTING";
 const USAGE = "usage: orch.py snapshot [options]";
 const ROOT = "usage: orch.py [-h] <command> ...";
-const command = (...args: string[]): string =>
-  ["python3", skillFile("scripts/orch.py"), "snapshot", ...args].map(shellQuote).join(" ");
+/** `lead` holds the words typed before the command, which Python repeats in corrected examples. */
+const typedCommand = (lead: readonly string[], args: readonly string[]): string =>
+  ["python3", skillFile("scripts/orch.py"), ...lead, "snapshot", ...args].map(shellQuote).join(" ");
+const command = (...args: string[]): string => typedCommand([], args);
 const usage = (problem: string, top = false): SelectionResult =>
   handled(
     2,
@@ -48,6 +50,7 @@ function invalidAdapter(
   value: string,
   env: NodeJS.ProcessEnv,
   validateExample: boolean,
+  lead: readonly string[],
 ): SelectionResult {
   if (!isAsciiText(value)) return deferNow("harness choice needs argparse");
   const problem = `argument --from: invalid choice: ${pyRepr(value)}; valid values: codex|t3`;
@@ -58,7 +61,7 @@ function invalidAdapter(
   const corrected = [...argv];
   corrected[at] = glued ? argv[at]?.split("=", 1)[0] + "=" + match : match;
   const example = snapshotArgs(corrected, env, false);
-  const fix = "flags" in example ? "\ncorrected example: " + command(...corrected) : "";
+  const fix = "flags" in example ? "\ncorrected example: " + typedCommand(lead, corrected) : "";
   return usage(problem + `; did you mean ${pyRepr(match)}?` + fix);
 }
 
@@ -71,6 +74,7 @@ function optionError(
   env: NodeJS.ProcessEnv,
   plain: boolean,
   validateExample: boolean,
+  lead: readonly string[],
 ): SelectionResult | undefined {
   if (cut < 0 && value !== undefined && isAmbiguousArgparseValue(value))
     return deferNow("flag value needs argparse");
@@ -80,7 +84,7 @@ function optionError(
       : deferNow("flag value needs argparse");
   if (name === "--from" && !ADAPTERS.includes(value))
     return plain
-      ? invalidAdapter(argv, at, cut >= 0, value, env, validateExample)
+      ? invalidAdapter(argv, at, cut >= 0, value, env, validateExample, lead)
       : deferNow("harness choice needs argparse");
   if (name !== "--from" && name !== "--now" && strip(value) === "") {
     if (nonAscii(value)) deferNow("path form needs Python");
@@ -158,6 +162,7 @@ export function snapshotArgs(
   argv: readonly string[],
   env: NodeJS.ProcessEnv,
   validateExample = true,
+  lead: readonly string[] = [],
 ): Parsed | SelectionResult {
   const names = optionNames(argv, OPTIONS);
   requireSnapshotEnvironment(env);
@@ -188,7 +193,17 @@ export function snapshotArgs(
       continue;
     }
     const value = cut < 0 ? argv[++at] : token.slice(cut + 1);
-    const error = optionError(argv, at, name, value, cut, env, help !== undefined, validateExample);
+    const error = optionError(
+      argv,
+      at,
+      name,
+      value,
+      cut,
+      env,
+      help !== undefined,
+      validateExample,
+      lead,
+    );
     if (error !== undefined) return error;
     flags.set(name === "--repo-dir" ? "--repo" : name, value ?? "");
   }

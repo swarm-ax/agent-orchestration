@@ -280,7 +280,7 @@ export function runPolicy(
       : { ...input, env: { ...input.env, AGENT_ORCHESTRATION_HARNESS: harness } };
   return guardedUtf8(env, () => {
     modelledText(...argv);
-    const flags = policyFlags(argv);
+    const flags = policyFlags(argv, explicit !== undefined);
     if (!(flags instanceof Map)) return flags;
     const requirement = flags.get("--review-required");
     steeringInputs(flags, env);

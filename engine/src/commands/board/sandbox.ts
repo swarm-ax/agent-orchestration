@@ -23,6 +23,8 @@ export { forgeCachePath } from "../shared/sandbox.ts";
 export type BoardEnv = SelectionEnv & {
   /** `$HOME`, the base of Python's `~`-relative output paths. */
   home: string;
+  /** The words typed before the command. */
+  harnessArgv?: readonly string[] | undefined;
   /** The caller's environment for git (default: this process's). */
   env?: NodeJS.ProcessEnv;
 };

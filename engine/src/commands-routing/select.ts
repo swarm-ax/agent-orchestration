@@ -314,7 +314,7 @@ function routeSelect(argv: readonly string[], host: RoutingEnv): RoutingResult {
   return guarded(() => {
     const last = argv.at(-1);
     const wantsHelp = (last === "--help" || last === "-h") && !argv.includes("--");
-    const parsed = parseSelectOptions(argv, wantsHelp);
+    const parsed = parseSelectOptions(argv, wantsHelp, host.harnessArgv);
     const { flags, excluded, paths } = parsed;
     const help = wantsHelp ? helpText("select", [last], host.env) : undefined;
     if (help !== undefined) return { kind: "handled", exitCode: 0, stdout: help, stderr: "" };

@@ -63,5 +63,9 @@ export function pyStripAscii(value: string): string {
   return value.slice(start, end);
 }
 
-export const commandExample = (command: string, args: readonly string[]): string =>
-  ["python3", skillFile("scripts/orch.py"), command, ...args].map(shellQuote).join(" ");
+export const commandExample = (
+  command: string,
+  args: readonly string[],
+  lead: readonly string[] = [],
+): string =>
+  ["python3", skillFile("scripts/orch.py"), ...lead, command, ...args].map(shellQuote).join(" ");

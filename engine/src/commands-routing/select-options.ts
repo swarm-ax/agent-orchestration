@@ -85,6 +85,7 @@ export function uiIgnored(flags: Flags): boolean {
 export function parseSelectOptions(
   original: readonly string[],
   trailingHelp = false,
+  lead?: readonly string[],
 ): {
   flags: Flags;
   excluded: string[];
@@ -99,7 +100,7 @@ export function parseSelectOptions(
     extended ? EXTENDED_SELECT : SELECT,
     argv,
     new Map([["--exclude-provider", excluded]]),
-    { original, trailingHelp },
+    { original, trailingHelp, lead },
   );
   if (missing !== undefined) usageError(SELECT, missing);
   if (trailingHelp) return { flags, excluded, paths, clock, ledger };

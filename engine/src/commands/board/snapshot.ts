@@ -66,7 +66,7 @@ export function removeMarkedFile(path: string): boolean {
 }
 
 export function runSnapshotCommand(argv: readonly string[], env: BoardEnv): SelectionResult {
-  const parsed = snapshotArgs(argv, env.env ?? process.env);
+  const parsed = snapshotArgs(argv, env.env ?? process.env, true, env.harnessArgv);
   if (!("flags" in parsed)) return parsed;
   const listings = parsed.positionals;
   const harness = parsed.flags.get("--from");

@@ -46,6 +46,8 @@ type ParseState = {
   original?: readonly string[] | undefined;
   trailingHelp?: boolean | undefined;
   advisory: string;
+  /** The words typed before the command. */
+  lead?: readonly string[] | undefined;
   silent?: true;
 };
 
@@ -197,7 +199,7 @@ function checkedValue(state: ParseState, name: string, value: string): string {
         message += `; did you mean ${pyRepr(replacement)}?`;
         const corrected = correctChoiceArgv(state, name, value, replacement);
         if (corrected !== undefined && canParseExample(state, corrected)) {
-          message += `\ncorrected example: ${commandExample(state.spec.command, corrected)}`;
+          message += `\ncorrected example: ${commandExample(state.spec.command, corrected, state.lead)}`;
         }
       }
     }
@@ -339,7 +341,11 @@ export function parseFlags(
   spec: Spec,
   argv: readonly string[],
   append?: ReadonlyMap<string, string[]>,
-  select?: { original: readonly string[]; trailingHelp: boolean },
+  select?: {
+    original: readonly string[];
+    trailingHelp: boolean;
+    lead?: readonly string[] | undefined;
+  },
 ): Flags {
   const meta = COMMAND_OPTIONS[spec.command];
   const sanitized = sanitizeRefArgs(meta, argv, () => usageError(spec, REF_ERROR));
@@ -350,6 +356,7 @@ export function parseFlags(
     argv: sanitized.argv,
     original: select?.original,
     trailingHelp: select?.trailingHelp,
+    lead: select?.lead,
     advisory: sanitized.advisory,
   };
   const found = runParse(state, append);

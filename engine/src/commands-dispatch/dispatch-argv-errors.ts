@@ -17,8 +17,9 @@ const visible = [
 export const advisoryLine = "advisory: removed URL credentials or forge query/fragment from --ref";
 export const usage = (problem: string): string =>
   usageError(command, DISPATCH_CHECK_SPEC.usageTail, problem);
-export const example = (argv: readonly string[]): string =>
-  ["python3", skillFile("scripts/orch.py"), command, ...argv].map(shellQuote).join(" ");
+/** `lead` holds the words typed before the command, which Python repeats in corrected examples. */
+export const example = (argv: readonly string[], lead: readonly string[] = []): string =>
+  ["python3", skillFile("scripts/orch.py"), ...lead, command, ...argv].map(shellQuote).join(" ");
 
 function closest(
   value: string,

@@ -16,6 +16,8 @@ export type DispatchHooks = {
 export { Defer } from "../commands/review/report-text.ts";
 export type DispatchEnv = {
   globalHarness?: string | undefined;
+  /** The words typed before the command. */
+  harnessArgv?: readonly string[] | undefined;
   /** Callers collecting lockWaitMs can supply the command's budget. */
   lockBudget?: ReviewsLockBudget | undefined;
   cwd: string;

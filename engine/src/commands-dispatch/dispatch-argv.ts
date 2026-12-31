@@ -78,6 +78,7 @@ function invalidChoice(
   value: string,
   choices: readonly string[],
   validate: boolean,
+  lead: readonly string[],
 ): string {
   const { message, replacement } = argumentChoice(name, value, choices, validate);
   if (replacement === undefined) return message;
@@ -85,8 +86,8 @@ function invalidChoice(
   const spelling = argv[at] ?? "";
   if (spelling.includes("=")) corrected[at] = `${split(spelling).name}=${replacement}`;
   else corrected[at + 1] = replacement;
-  return "args" in parse(corrected, {}, true)
-    ? message + "\ncorrected example: " + example(corrected)
+  return "args" in parse(corrected, {}, true, lead)
+    ? message + "\ncorrected example: " + example(corrected, lead)
     : message;
 }
 
@@ -111,6 +112,7 @@ type Attempt = {
   validate: boolean;
   flags: Args["flags"];
   fail: (problem: string) => Parsed;
+  lead: readonly string[];
 };
 
 function consumeSwitch(
@@ -145,7 +147,7 @@ function consumeSwitch(
 }
 
 function consume(attempt: Attempt, at: number, name: string, token: string): Parsed | number {
-  const { argv, advisory, validate, flags, fail } = attempt;
+  const { argv, advisory, validate, flags, fail, lead } = attempt;
   const { inline } = split(token);
   const action = actions.find((candidate) => candidate.flags.includes(name));
   if (action === undefined || action.kind === "store_true")
@@ -165,7 +167,7 @@ function consume(attempt: Attempt, at: number, name: string, token: string): Par
       ),
     };
   if (action.choices !== undefined && !action.choices.includes(value))
-    return fail(invalidChoice(argv, at, name, value, action.choices, validate));
+    return fail(invalidChoice(argv, at, name, value, action.choices, validate, lead));
   if (
     (name === "--selection" && flags.has("--expected")) ||
     (name === "--expected" && flags.has("--selection"))
@@ -177,7 +179,12 @@ function consume(attempt: Attempt, at: number, name: string, token: string): Par
   return inline === undefined ? at + 1 : at;
 }
 
-function parse(input: readonly string[], env: HelpEnv, validate: boolean): Parsed {
+function parse(
+  input: readonly string[],
+  env: HelpEnv,
+  validate: boolean,
+  lead: readonly string[],
+): Parsed {
   const argv = [...input];
   try {
     cleanRefs(argv);
@@ -188,7 +195,7 @@ function parse(input: readonly string[], env: HelpEnv, validate: boolean): Parse
   const advisory = argv.some((token, at) => token !== input[at]);
   const fail = (problem: string): Parsed => failure(usage(problem), advisory);
   const flags: Args["flags"] = new Map();
-  const attempt: Attempt = { argv, env, advisory, validate, flags, fail };
+  const attempt: Attempt = { argv, env, advisory, validate, flags, fail, lead };
   const extras: string[] = [];
   for (let at = 0; at < argv.length; at++) {
     const token = argv[at] ?? "";
@@ -221,8 +228,12 @@ function parse(input: readonly string[], env: HelpEnv, validate: boolean): Parse
   return { args: { flags, positionals: [] }, advisory };
 }
 
-export function parseDispatchArgs(argv: readonly string[], env: HelpEnv): Parsed {
-  return parse(argv, env, false);
+export function parseDispatchArgs(
+  argv: readonly string[],
+  env: HelpEnv,
+  lead: readonly string[] = [],
+): Parsed {
+  return parse(argv, env, false, lead);
 }
 
 export function withRefAdvisory(result: ReturnType<typeof handled>): ReturnType<typeof handled> {
