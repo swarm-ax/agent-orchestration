@@ -68,6 +68,7 @@ export function claim(
   try {
     try {
       next = nextState(state, when);
+      when.beforeWrite?.();
     } catch (error) {
       if (error instanceof StateError) return failed(RESTORE);
       throw error;

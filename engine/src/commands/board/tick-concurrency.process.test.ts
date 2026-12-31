@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
+  appendFileSync,
   chmodSync,
   existsSync,
   mkdirSync,
@@ -16,6 +17,7 @@ import { join } from "node:path";
 import process from "node:process";
 import test from "node:test";
 
+import { pythonRegex } from "../../parity/regex.ts";
 import { LEDGER_LOCK } from "../ledger/store.ts";
 import { holdLockDb } from "../shared/lock-db.ts";
 
@@ -349,7 +351,7 @@ await test("2. parallel native tick contenders (>=4 mixed forms) with barrier lo
 });
 
 async function runMidCallMutation(
-  mutatedContent: string,
+  mutation: string | ((box: Box) => void),
   check: (res: NativeProcResult, box: Box) => void,
 ): Promise<void> {
   const box = makeBox({ plans: singlePlan(), threads: [stalled("t-a")] });
@@ -357,7 +359,7 @@ async function runMidCallMutation(
     const [res] = await withBarrier(
       box,
       () => [startNative(box, ["--snapshot", "s.json", "--now", NOW])] as const,
-      () => writeFileSync(box.stateFile, mutatedContent),
+      () => (typeof mutation === "string" ? writeFileSync(box.stateFile, mutation) : mutation(box)),
     );
     check(res, box);
   } finally {
@@ -537,4 +539,61 @@ await test("5. claim lock releases before ledger append, and RLIMIT_FSIZE / unwr
       roBox.cleanup();
     }
   }
+});
+
+const tierRow = (tier: string, time: string): string =>
+  `{"event":"usage","ts":"2026-03-04T${time}:00Z","source":"codex","tier_thread":"t-a","service_tier":"${tier}"}\n`;
+const RANDOM_KEY = pythonRegex(String.raw`"idempotency_key": ?"[0-9a-f]{32}"`, "g");
+const CLAIM = pythonRegex(String.raw`"claim": ?"[0-9a-f]{64}"`, "g");
+const ARGV = ["--snapshot", "s.json", "--now", NOW];
+const seen = (box: Box, stdout: string): string[] => [
+  stdout.replaceAll(box.root, "<root>"),
+  readFileSync(box.ledger, "utf8").replaceAll(RANDOM_KEY, "<key>").replaceAll(CLAIM, "<claim>"),
+  readFileSync(box.stateFile, "utf8"),
+];
+
+async function appendDuringWait(
+  start: typeof startNative | typeof startPyTick,
+  wait: "claim" | "quality",
+  before: string,
+): Promise<string[]> {
+  const threads = [wait === "claim" ? healthy("t-a") : stalled("t-a")];
+  const box = makeBox({ plans: singlePlan(), threads, ledgerText: tierRow(before, "04:00") });
+  const during = before === "fast" ? "default" : "fast";
+  const append = () => appendFileSync(box.ledger, tierRow(during, "04:30"));
+  const lock = wait === "quality" ? holdLockDb(box.ledger + LEDGER_LOCK) : undefined;
+  try {
+    if (wait === "claim") {
+      const [res] = await withBarrier(box, () => [start(box, ARGV)] as const, append);
+      return seen(box, res.stdout ?? "");
+    }
+    const child = start(box, ARGV);
+    assert.equal(await waitForFile(box.stateFile, "owner-a", 15_000), true);
+    append();
+    lock?.release();
+    return seen(box, (await child.done).stdout ?? "");
+  } finally {
+    lock?.release();
+    box.cleanup();
+  }
+}
+
+await test("6. a usage row appended while the tick waits decides its fast-tier actions, as in Python", async () => {
+  for (const wait of ["claim", "quality"] as const)
+    for (const before of ["fast", "default"]) {
+      const native = await appendDuringWait(startNative, wait, before);
+      assert.deepEqual(native, await appendDuringWait(startPyTick, wait, before));
+      assert.equal(native[0]?.includes("switch t-a to default"), before !== "fast");
+    }
+});
+
+await test("7. a usage row needing Python that arrives during the claim wait defers before any write", async () => {
+  await runMidCallMutation(
+    (box) => writeFileSync(box.ledger, tierRow("fast", "04:30").replace(":00Z", ":00")),
+    (res, box) => {
+      assert.equal(res.status, "defer", JSON.stringify(res));
+      assert.equal(res.guard, undefined, "must not write before deferring");
+      assert.equal(existsSync(box.stateFile), false);
+    },
+  );
 });

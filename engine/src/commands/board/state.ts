@@ -60,6 +60,7 @@ export type Time = {
   stamp: string;
   day: string;
   claim?: Claim;
+  beforeWrite?: () => void;
   afterClaim?: (lines: string[]) => void;
 };
 

@@ -44,7 +44,18 @@ const single = (name: string, assets: string): Case =>
     randomIds: true,
   });
 
+const damagedLock = (text: string, mode: number): Partial<Case> => ({
+  ...host({
+    "ledger.jsonl": text,
+    "ledger.jsonl.write.lock.sqlite": "not a database\n".padEnd(4096, "x"),
+  }),
+  homeChmods: { "ledger.jsonl.write.lock.sqlite": mode },
+});
+
 const cases: Case[] = [
+  run("a fast run beside a damaged ledger lock", damagedLock(row({}), 0o600)),
+  run("a fast run beside a damaged shared ledger lock", damagedLock(row({}), 0o644)),
+  run("a recorded fast run beside a damaged ledger lock", damagedLock(row({}) + SEEN, 0o600)),
   single("a single tick with a fast run", "preferences: {}\n"),
   single("a single tick with an approved fast run", approved("codex")),
   run("a fast run with a repo and a ref", ledger(row({ repo: "o/r", ref: "o/r#7" }))),
@@ -99,6 +110,14 @@ const cases: Case[] = [
     RUNS,
   ),
   defers("a fast run at a naive time", ledger(row({ observed_at: "2026-03-04T04:00:00" })), RUNS),
+  defers(
+    "a fast run beyond exact microseconds",
+    ledger(
+      row({ observed_at: "2400-01-01T00:00:00.000001Z" }) +
+        row({ service_tier: "default", observed_at: "2400-01-01T00:00:00Z" }),
+    ),
+    RUNS,
+  ),
   defers(
     "a fast T3 run of a model",
     ledger(row({ source: "t3", provider: "pool-x", model: "m-x" })),

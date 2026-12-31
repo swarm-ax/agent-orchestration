@@ -2,13 +2,12 @@ import { createHash, randomUUID } from "node:crypto";
 
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { rowLine } from "../ledger/note.ts";
-import { appendBestEffort } from "../ledger/store.ts";
 import { isAscii } from "../review/report-text.ts";
 import { deferNow } from "../selection/types.ts";
 import type { BoardEnv } from "./sandbox.ts";
 import type { TickHost } from "./state.ts";
 import { FRACTION, rows, UNMODELLED, type Row } from "./tick-fast-rows.ts";
-import { prepareLedgerAppend } from "./tick-quality.ts";
+import { appendWithHost, prepareLedgerAppend } from "./tick-quality.ts";
 
 const FAILURE = "unapproved-fast-tier";
 
@@ -62,8 +61,7 @@ export function recordFriction(
   if (plan.kind !== "ready") return deferNow(UNMODELLED);
   recorded(ledger);
   const record = (): string | undefined => {
-    const lines = (): string[] => {
-      const host_id = plan.hostId.ensure();
+    const lines = (host_id: string): string[] => {
       const seen = recorded(ledger);
       return friction
         .filter((row) => !seen.has(row.thread_key))
@@ -72,7 +70,7 @@ export function recordFriction(
           return rowLine({ ...row, host_id, idempotency_key, skill_version: plan.version });
         });
     };
-    return appendBestEffort(plan.real, lines, plan.limit)
+    return appendWithHost(plan, lines)
       ? undefined
       : "note: restore ledger write access to record service-tier friction";
   };

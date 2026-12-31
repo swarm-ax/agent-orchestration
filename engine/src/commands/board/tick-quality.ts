@@ -129,6 +129,19 @@ export function prepareLedgerAppend(env: BoardEnv, host: TickHost): LedgerAppend
   return { kind: "ready", real, limit, version, hostId };
 }
 
+export function appendWithHost(
+  plan: Extract<LedgerAppend, { kind: "ready" }>,
+  linesOf: (hostId: string) => string[],
+): boolean {
+  let hostId: string;
+  try {
+    hostId = plan.hostId.ensure();
+  } catch {
+    return false;
+  }
+  return appendBestEffort(plan.real, () => linesOf(hostId), plan.limit);
+}
+
 /** Append deduplicated `stalled-tick` rows; never calls `deferNow` after claim state is written. */
 export function appendQualityClaims(
   plan: QualityPlan,
@@ -139,10 +152,6 @@ export function appendQualityClaims(
   const rows = buildQualityRows(plan.namespace, selected, labels, when);
   if (rows.length === 0) return undefined;
   if (plan.kind === "unwritable") return QUALITY_CLAIM_WARNING;
-  const ok = appendBestEffort(
-    plan.real,
-    () => formatQualityLines(rows, plan.hostId.ensure(), plan.version),
-    plan.limit,
-  );
+  const ok = appendWithHost(plan, (hostId) => formatQualityLines(rows, hostId, plan.version));
   return ok ? undefined : QUALITY_CLAIM_WARNING;
 }

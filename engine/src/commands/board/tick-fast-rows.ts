@@ -33,7 +33,8 @@ function instant(value: unknown): number | undefined {
   if (typeof value !== "string" || !STAMP.test(value)) return deferNow(UNMODELLED);
   const fraction = FRACTION.exec(value)?.[1] ?? "";
   const whole = Date.parse(flagStamp(value.replace(FRACTION, "")));
-  return whole * 1000 + Number(fraction.padEnd(6, "0"));
+  const at = whole * 1000 + Number(fraction.padEnd(6, "0"));
+  return Number.isSafeInteger(at) ? at : deferNow(UNMODELLED);
 }
 
 export function latestRuns(

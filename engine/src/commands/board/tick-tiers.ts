@@ -70,8 +70,3 @@ export function tierActionLines(changes: TierChanges, decision: string, full: bo
     ),
   ];
 }
-
-/** The batch tick prints notices and actions together after its conversation report. */
-export function tierLines(changes: TierChanges, decision: string, full: boolean): string[] {
-  return [...tierNotices(changes, full), ...tierActionLines(changes, decision, full)];
-}
