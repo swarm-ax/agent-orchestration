@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { pythonRegex } from "../../parity/regex.ts";
+import { takeHandlerError } from "../shared/handler-error.ts";
 import { resolveAgy } from "./probe-agy.ts";
 import { effectTrace, scenarios } from "./probe-barrier.fixture.ts";
 import { collectProbeResults, readyProbe, type ProbeSample } from "./probe-barrier.ts";
@@ -167,13 +168,15 @@ void test("a deferred handler never invokes fallback even when a trace allows it
 for (const mode of ["success", "throw", "defer"]) {
   void test("consume available then consumed after " + mode, () => {
     let calls = 0;
-    const plan = readyProbe("fixture", () => {
+    const plan = readyProbe("fixture", false, () => {
       calls++;
-      if (mode === "throw") throw new Error("private");
+      if (mode === "throw") throw Object.assign(new Error("private"), { code: "ENOSPC" });
       if (mode === "defer") return { status: "defer", reason: "private" };
       return { status: "handled", stdout: "", stderr: "", exitCode: 0 };
     });
     const reply = plan.execute();
+    if (mode === "throw")
+      assert.deepEqual(takeHandlerError(), { errClass: "Error", errCode: "ENOSPC" });
     assert.equal(reply.exitCode, mode === "success" ? 0 : 1);
     assert.ok(!reply.stdout.includes("private"));
     for (let i = 0; i < 2; i++)

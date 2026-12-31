@@ -41,8 +41,8 @@ type Input = {
 };
 type Rows = readonly QuotaSampleRow[];
 export type QuotaSampleSink = (l: string, s: Rows, iso: string, min: number) => void;
-type QuotaHistory = ProbeHistory<{ min: number; layout: unknown; rotation: number }>;
-export function sampleMinutes(a: YamlMap): number {
+type QuotaHistory = ProbeHistory<{ rotation: number }>;
+function sampleMinutes(a: YamlMap): number {
   const m = preference(a, "ledger.quota_sample_min_minutes");
   return typeof m === "number" && Number.isInteger(m) && m >= 0 ? m : 15;
 }
@@ -76,8 +76,6 @@ export function planQuotaHistory(
   return {
     kind: "append",
     binding: {
-      min,
-      layout: preference(st.a, "ledger.layout"),
       rotation: rotateAt(st.a),
     },
     publish,

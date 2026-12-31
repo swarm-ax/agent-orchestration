@@ -146,22 +146,11 @@ function applyLockedPlan(base: string | undefined, st: Ctx) {
     defaults.resolvePoolId(a, st.p.provider) !== defaults.resolvePoolId(st.a, st.p.provider)
   )
     res.deferNow("probe selection changed");
-  if (st.history.kind === "append") {
-    const b = st.history.binding;
-    if (
-      defaults.sampleMinutes(a) !== b.min ||
-      preference(a, "ledger.layout") !== b.layout ||
-      defaults.rotateAt(a) !== b.rotation
-    )
-      res.deferNow("quota history changed");
+  // Thresholds, TTL, durability and interval belong to the admitted invocation.
+  if (st.history.kind === "append" && st.rows.length > 0) {
+    defaults.checkProbeLayout(defaults.ledgerPath(st), preference(a, "ledger.layout"), "defer");
+    if (defaults.rotateAt(a) !== st.history.binding.rotation) res.deferNow("quota history changed");
   }
-  for (const key of [
-    "usage_cache_ttl_seconds",
-    "daemon.durability",
-    ...(st.p.lowThreshold === undefined ? ["low_threshold"] : []),
-    ...(st.p.exhaustedThreshold === undefined ? ["exhausted_threshold"] : []),
-  ])
-    if (preference(a, key) !== preference(st.a, key)) res.deferNow("probe preferences changed");
   if (st.p.capabilities)
     defaults.checkProbeLayout(defaults.ledgerPath(st), preference(a, "ledger.layout"), "refuse");
   const visible = discovery.visible(a, listP(a), { ...st, providerIds });
@@ -379,7 +368,7 @@ export function runLiveProbeCommand(
       options?.onQuotaSamples,
     );
     return defaults
-      .readyProbe(pre.raw, (mark) => {
+      .readyProbe(pre.raw, live, (mark) => {
         const result = live
           ? defaults.collectProbeResults(
               plans.map((t) => (t.kind === "local" ? t.sample : t.run())),

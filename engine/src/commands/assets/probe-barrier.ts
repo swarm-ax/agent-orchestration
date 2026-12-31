@@ -1,4 +1,5 @@
-import { finishedResult, type CommandResult } from "../shared/result.ts";
+import { noteHandlerError } from "../shared/handler-error.ts";
+import { deferralReason, finishedResult, type CommandResult } from "../shared/result.ts";
 import type { SampleAct } from "./probe-live-args.ts";
 import { quotaSamples, type ProbeRecord, type QuotaSampleRow } from "./probe-sample-helpers.ts";
 
@@ -83,6 +84,7 @@ class ProbeConsumed extends Error {
 
 export function readyProbe(
   path: string,
+  live: boolean,
   run: (mark: (phase: string) => void) => CommandResult,
 ): Extract<ProbeAdmission, { kind: "ready" }> {
   let state: State = "available";
@@ -101,11 +103,12 @@ export function readyProbe(
       } catch (error) {
         const reply = finishedResult(error);
         if (reply?.status === "handled") return reply;
+        if (deferralReason(error) === undefined) noteHandlerError(error);
       }
       return {
         status: "handled",
         exitCode: 1,
-        stdout: `error: probe stopped while ${phase}\naction: inspect ${path}, quota history and provider accounts before manually retrying probe\n`,
+        stdout: `error: probe stopped while ${phase}\naction: inspect ${path} and quota history${live ? " and provider accounts" : ""} before manually retrying probe\n`,
         stderr: "",
       };
     },

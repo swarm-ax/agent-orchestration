@@ -209,3 +209,19 @@ for (const harness of [undefined, "t3"]) {
     },
   );
 }
+
+void test("local save failure gives local recovery without private details", (t) => {
+  const f = fixture(t, "providers:\n  - id: codex\n");
+  const r = runLiveProbeCommand(f.args, {
+    ...f.options,
+    hooks: {
+      beforeStage: () => {
+        throw Object.assign(new Error("private"), { code: "ENOSPC" });
+      },
+    },
+  });
+  assert.equal(r.status, "handled");
+  assert.equal(r.exitCode, 1);
+  assert.ok(!r.stdout.includes("private") && !r.stdout.includes("accounts"));
+  assert.deepEqual(f.calls, ["sample"]);
+});

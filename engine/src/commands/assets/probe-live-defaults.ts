@@ -53,5 +53,4 @@ export {
   ledgerPath,
   planQuotaHistory,
   flushSamples,
-  sampleMinutes,
 } from "./probe-sample-sink.ts";
