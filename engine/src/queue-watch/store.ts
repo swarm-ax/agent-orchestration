@@ -69,7 +69,10 @@ function exclusively<T>(dir: string, step: () => T): T {
   }
 }
 
-const stem = (repo: string, pr: number): string => `${repo.replace("/", "__")}__${pr}`;
+/** GitHub names ignore case. */
+const canonical = (repo: string): string => repo.toLowerCase();
+/** "~" is in no repository name, so no two pull requests share a file. */
+const stem = (repo: string, pr: number): string => `${canonical(repo).replace("/", "~")}~${pr}`;
 const watchPath = (dir: string, repo: string, pr: number): string =>
   join(dir, "watches", `${stem(repo, pr)}.json`);
 
@@ -80,27 +83,34 @@ function writeRecord(path: string, value: unknown): void {
   renameSync(temporary, path);
 }
 
-/** `undefined` for a missing or unreadable record: one bad file never stops the service. */
-function readRecord(path: string): unknown {
+/** What `step` reads, or `absent` when there is nothing; any other failure is not an answer. */
+function reading<T>(path: string, absent: T, step: () => T): T {
   try {
-    const value: unknown = JSON.parse(readFileSync(path, "utf8"));
+    return step();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code ?? "unknown";
+    if (code === "ENOENT") return absent;
+    throw new Error(`cannot read ${path} (${code}); action: check its permissions`);
+  }
+}
+
+/** `undefined` for a missing or malformed record. */
+function readRecord(path: string): unknown {
+  const text = reading(path, "", () => readFileSync(path, "utf8"));
+  try {
+    const value: unknown = JSON.parse(text);
     return value;
   } catch {
     return undefined;
   }
 }
 
-export function listRecords(folder: string): string[] {
-  try {
-    return readdirSync(folder)
-      .filter((name) => name.endsWith(".json"))
-      .map((name) => join(folder, name));
-  } catch {
-    return [];
-  }
-}
+export const listRecords = (folder: string): string[] =>
+  reading(folder, [], () => readdirSync(folder))
+    .filter((name) => name.endsWith(".json"))
+    .map((name) => join(folder, name));
 
-export function readWatch(path: string): Watch | undefined {
+function heldWatch(path: string): Watch | undefined {
   const value = readRecord(path);
   if (typeof value !== "object" || value === null) return undefined;
   const watch = value as Watch;
@@ -120,31 +130,40 @@ export function readWatch(path: string): Watch | undefined {
   return valid ? watch : undefined;
 }
 
+/** `undefined` also for a record that cannot be read: one bad file never stops the service. */
+export function readWatch(path: string): Watch | undefined {
+  try {
+    return heldWatch(path);
+  } catch {
+    return undefined;
+  }
+}
+
 /** Drops the undelivered notices of a pull request, or only the ones for `thread`. */
 function dropNotices(dir: string, repo: string, pr: number, thread?: string): void {
-  const prefix = `${stem(repo, pr)}__`;
-  for (const path of listRecords(join(dir, "outbox"))) {
-    const name = basename(path, ".json");
-    // What follows is only an id: "o/r__1" #2 starts like "o/r" #1.
-    if (!name.startsWith(prefix) || !ID.test(name.slice(prefix.length))) continue;
-    const notice = readRecord(path) as { thread?: unknown } | null | undefined;
-    if (thread === undefined || notice?.thread === thread) rmSync(path, { force: true });
-  }
+  const prefix = `${stem(repo, pr)}~`;
+  const isFor = (path: string): boolean =>
+    (readRecord(path) as { thread?: unknown } | null | undefined)?.thread === thread;
+  const paths = listRecords(join(dir, "outbox"))
+    .filter((path) => basename(path).startsWith(prefix))
+    .filter((path) => thread === undefined || isFor(path));
+  for (const path of paths) rmSync(path, { force: true });
 }
 
 /** Replaces the wait for a pull request, and with it what its thread was not told yet. */
 export function addWatch(dir: string, watch: Watch): void {
   exclusively(dir, () => {
-    writeRecord(watchPath(dir, watch.repo, watch.pr), watch);
+    // First, so that a notice it cannot read leaves everything as it was.
     dropNotices(dir, watch.repo, watch.pr, watch.thread);
+    writeRecord(watchPath(dir, watch.repo, watch.pr), { ...watch, repo: canonical(watch.repo) });
   });
 }
 
 /** Cancels the wait for a pull request, with every notice of it still to deliver. */
 export function removeWatch(dir: string, repo: string, pr: number): void {
   exclusively(dir, () => {
-    rmSync(watchPath(dir, repo, pr), { force: true });
     dropNotices(dir, repo, pr);
+    rmSync(watchPath(dir, repo, pr), { force: true });
   });
 }
 
@@ -152,7 +171,7 @@ export function removeWatch(dir: string, repo: string, pr: number): void {
 function ifCurrent(dir: string, watch: Watch, step: (path: string) => void): boolean {
   const path = watchPath(dir, watch.repo, watch.pr);
   return exclusively(dir, () => {
-    if (readWatch(path)?.id !== watch.id) return false;
+    if (heldWatch(path)?.id !== watch.id) return false;
     step(path);
     return true;
   });
@@ -166,7 +185,7 @@ export const endWatch = (dir: string, watch: Watch, notice: object | undefined):
   ifCurrent(dir, watch, (path) => {
     // Named after the watch: a crash before the removal repeats the same file, not a second notice.
     if (notice !== undefined)
-      writeRecord(join(dir, "outbox", `${stem(watch.repo, watch.pr)}__${watch.id}.json`), notice);
+      writeRecord(join(dir, "outbox", `${stem(watch.repo, watch.pr)}~${watch.id}.json`), notice);
     rmSync(path, { force: true });
   });
 

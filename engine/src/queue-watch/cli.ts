@@ -64,7 +64,7 @@ function add(dir: string, values: Values, env: Env, repo: string, pr: number): v
     labels: (values.label ?? []).map((label) => label.toLowerCase()),
     inspect: values.inspect ?? "",
   });
-  out(`watching: ${repo}#${pr} thread=${thread}`);
+  out(`registered: ${repo}#${pr} thread=${thread}`);
   out(NO_SERVICE);
 }
 
