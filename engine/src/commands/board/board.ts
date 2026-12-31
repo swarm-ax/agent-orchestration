@@ -284,6 +284,10 @@ function structuredOutput(
   };
 }
 
+function donePrefix(assets: ReturnType<typeof requireRealHost> | undefined): string {
+  return assets?.board.prefixes.done?.at(0) ?? "done";
+}
+
 function showBoard(
   env: BoardRun,
   parsed: ReturnType<typeof parseArgs>,
@@ -337,7 +341,7 @@ function showBoard(
     nudgeHook(extras),
     output.publish,
     { read: readAlerts, format: formatAlertLines },
-    assets?.board.prefixes.done?.at(0) ?? "done",
+    donePrefix(assets),
     reconciling
       ? { run: reconcileHook(env, parsed, pdir, assets, preference, rank), preference }
       : undefined,

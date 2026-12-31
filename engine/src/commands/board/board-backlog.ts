@@ -70,12 +70,7 @@ export function boardBacklog(
         : (openPlans(input, assets, ask.pdir, "backlog").plans ?? []).filter((plan) =>
             wanted.has(plan.slug),
           );
-    // Only these private backlog records are re-read without the board's effective groups.
-    for (const plan of records) {
-      const lagging = lagIdsByPlan?.get(plan.slug);
-      if (lagging !== undefined)
-        for (const row of plan.rows ?? []) if (rankingDone(row, lagging)) row.group = "done";
-    }
+    applyReconciledGroups(records, lagIdsByPlan);
     const { lines, proposal } = boardRanking({
       entries: rows.map(({ line, row }) => [line - 1, row] as const),
       ledgerSources: new Map(rows.map(({ line, source }) => [line - 1, source])),
@@ -103,4 +98,16 @@ export function boardBacklog(
     checkPriorityPolicy(env);
     return { lines, proposal };
   };
+}
+
+function applyReconciledGroups(
+  records: Parameters<Rank>[0],
+  lagIdsByPlan: Parameters<Rank>[3],
+): void {
+  // Only these private backlog records are re-read without the board's effective groups.
+  for (const plan of records) {
+    const lagging = lagIdsByPlan?.get(plan.slug);
+    if (lagging !== undefined)
+      for (const row of plan.rows ?? []) if (rankingDone(row, lagging)) row.group = "done";
+  }
 }
