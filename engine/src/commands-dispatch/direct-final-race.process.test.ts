@@ -19,7 +19,8 @@ import { root, type Sandbox } from "./verdict-harness.process.test.ts";
 // Real two-process races for one final-review slot on the direct observation route (B11a, #3495).
 // Each contender is its own process group: the native engine (falling back to orch.py when it
 // defers) or orch.py alone. While this process holds the reviews lock, each contender reports on
-// fd 3 that it has read the free slot and reached the lock; only then is the lock released.
+// fd 3 that it has read the free slot and reached the lock; only then is the lock released. The
+// engine also reports that it got inside, so a defer before the lock fails the race.
 // Exactly one claims the slot, by the backend the contender reports; the race leaves the files,
 // and each side the output, that `orch.py` gives the same two calls in the winner's order.
 
@@ -27,8 +28,10 @@ const entry = new URL("./entry.ts", import.meta.url).href;
 const orch = join(root, "skills/agent-orchestration/scripts/orch.py");
 const DEADLINE_MS = 120_000;
 const GRACE_MS = 5_000;
+const SETTLE_MS = 500;
 const BACKEND = pythonRegex("^backend (.*)$", "mu");
-const FALLBACK = pythonRegex('^python-fallback "[^"]+"$');
+// How the engine defers a claim it lost, once inside its lock.
+const LOST = 'python-fallback "review history"';
 
 // The engine's `dispatch-check` with a ready signal at its lock; a defer runs orch.py, as the
 // launcher does.
@@ -45,6 +48,9 @@ const result = runDispatchCheck(args, env, {
   beforeLock() {
     if (!ready) tell("ready");
     ready = true;
+  },
+  insideLock() {
+    tell("locked");
   },
 });
 if (result.status === "defer") {
@@ -79,8 +85,32 @@ sys.exit(orch.main(["dispatch-check", *json.loads(args)]))
 `;
 
 type Side = "engine" | "python";
-type Exit = { code: number | null; stdout: string; stderr: string; backend: string };
-type Contender = { child: ChildProcess; ready: Promise<void>; exit: Promise<Exit> };
+type Exit = {
+  code: number | null;
+  stdout: string;
+  stderr: string;
+  backend: string;
+  /** The engine ran inside its lock. */
+  locked: boolean;
+};
+type Contender = {
+  child: ChildProcess;
+  watchdog: ChildProcess | undefined;
+  ready: Promise<void>;
+  exit: Promise<Exit>;
+};
+
+/** Kills group `$1` once this process's end of stdin closes, however this process dies. It leads
+ * its own group, so a runner killing the test's group leaves it to act. */
+function watch(child: ChildProcess): ChildProcess | undefined {
+  if (child.pid === undefined) return undefined;
+  // dash's kill takes no "--" before a negative group.
+  const script = 'read -r _ || :; kill -9 "-$1" 2>/dev/null';
+  return spawn("sh", ["-c", script, "sh", String(child.pid)], {
+    stdio: ["pipe", "ignore", "ignore"],
+    detached: true,
+  });
+}
 
 /** Children whose `close` fired: their group's pipes are all shut. */
 const shut = new WeakSet<ChildProcess>();
@@ -112,14 +142,18 @@ function start(side: Side, box: Sandbox, args: string[]): Contender {
     stdio: ["ignore", "pipe", "pipe", "pipe"],
     detached: true,
   });
+  const watchdog = watch(child);
   const out = { stdout: "", stderr: "", signals: "" };
   child.stdout?.on("data", (chunk: Buffer) => (out.stdout += chunk.toString("utf8")));
   child.stderr?.on("data", (chunk: Buffer) => (out.stderr += chunk.toString("utf8")));
   const closed = new Promise<Exit>((resolve) =>
     child.on("close", (code) => {
       shut.add(child);
+      // The group is gone, so its number may be reused: stop the watchdog before it acts.
+      watchdog?.kill("SIGKILL");
       const backend = BACKEND.exec(out.signals)?.[1] ?? "none";
-      resolve({ code, stdout: out.stdout, stderr: out.stderr, backend });
+      const locked = out.signals.includes("locked\n");
+      resolve({ code, stdout: out.stdout, stderr: out.stderr, backend, locked });
     }),
   );
   const ready = new Promise<void>((resolve, reject) => {
@@ -134,7 +168,7 @@ function start(side: Side, box: Sandbox, args: string[]): Contender {
   const ends = deadline(child, DEADLINE_MS, `${side} did not finish`);
   const exit = Promise.race([closed, ends]);
   ends.catch(() => undefined);
-  return { child, ready: Promise.race([ready, ends]), exit };
+  return { child, watchdog, ready: Promise.race([ready, ends]), exit };
 }
 
 const rows = (box: Sandbox) =>
@@ -150,6 +184,10 @@ async function contend(box: Sandbox, sides: readonly Side[], calls: string[][]):
   try {
     try {
       await Promise.all(contenders.map((one) => one.ready));
+      // The engine checks its journal between its ready signal and the lock request.
+      await new Promise((resolve) =>
+        AbortSignal.timeout(SETTLE_MS).addEventListener("abort", resolve),
+      );
     } finally {
       held.release();
     }
@@ -160,17 +198,23 @@ async function contend(box: Sandbox, sides: readonly Side[], calls: string[][]):
       Promise.allSettled(contenders.map((one) => one.exit)),
       new Promise((resolve) => AbortSignal.timeout(GRACE_MS).addEventListener("abort", resolve)),
     ]);
-    for (const one of contenders) for (const stream of one.child.stdio) stream?.destroy();
+    for (const one of contenders) {
+      for (const stream of one.child.stdio) stream?.destroy();
+      one.watchdog?.stdin?.end();
+    }
   }
 }
 
-/** The backend each side must report: the engine claims natively and, losing, defers to Python. */
+/** The backend each side must report: the engine claims natively inside its lock and, losing,
+ * defers to Python after finding the claim there. */
 function requireBackends(sides: readonly Side[], exits: Exit[], winner: number): void {
   for (const [at, side] of sides.entries()) {
     const backend = exits[at]?.backend ?? "none";
     if (side === "python") assert.equal(backend, "python", "orch.py contender");
-    else if (at === winner) assert.equal(backend, "native", "the engine claims natively");
-    else assert.match(backend, FALLBACK, "the losing engine defers to orch.py");
+    else {
+      assert.equal(exits[at]?.locked, true, `the engine never reached its lock: ${backend}`);
+      assert.equal(backend, at === winner ? "native" : LOST, "the engine's backend");
+    }
   }
 }
 
