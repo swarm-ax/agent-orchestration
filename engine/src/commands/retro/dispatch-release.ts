@@ -1,3 +1,5 @@
+import { lstatSync } from "node:fs";
+
 import { flagText, parseFlags, type Spec } from "../../commands-retro/argv.ts";
 import {
   deferNow,
@@ -6,7 +8,6 @@ import {
   type RetroEnv,
 } from "../../commands-retro/types.ts";
 import { stampOf } from "../ledger/common.ts";
-import { isAbsent } from "../shared/sandbox.ts";
 import { active, snapshot } from "./dispatch-decide.ts";
 import { prepareRetroWrite, withRetroLock } from "./dispatch.ts";
 import { dispatchIdentity, dispatchRef, type Row } from "./ledger.ts";
@@ -83,41 +84,24 @@ export function runReleaseDispatch(argv: readonly string[], env: RetroEnv): Retr
   const ref = dispatchRef(dispatch);
   const claim = flagText(flags, "--claim");
   const signature = flagText(flags, "--signature");
-  const match = () => {
+  // Only an existing retro lock is taken, and everything is read under it: an answer read before a
+  // lock this run creates could miss a dispatch that created it meanwhile, and a defer under a new
+  // lock would leave that file behind. An empty file is one still being created.
+  if ((lstatSync(ledger + ".retro.lock.sqlite", { throwIfNoEntry: false })?.size ?? 0) === 0)
+    deferNow("no retro lock yet");
+  // Deferring from under the lock hands over before any ledger row, and Python takes the same lock.
+  return withRetroLock(at.env, ledger, () => {
     const { rows, inexact } = releaseRows(ledger, repo);
     const clock = nowFromFlags(flags, at.env);
     const row = findReleaseMatch(rows, ref, claim, signature, clock.now);
-    return { row, clock, exact: row === undefined || !inexact.has(row) };
-  };
-  const exactly = (found: { exact: boolean }): void => {
-    if (!found.exact) deferNow("reservation row needs Python json");
-  };
-  const prior = match();
-  const state = prior.row?.reservation_state;
-  const writes = state === "reserved" || state === "confirmed";
-  if (writes) exactly(prior);
-  // A row arriving under the lock may need Python, and a defer must leave nothing behind. The lock
-  // file is permanent (unlinking it would let two writers hold it), so never defer under a lock this
-  // run creates. The dispatch that wrote a live reservation took it, so none to write is expected.
-  const fresh = isAbsent(ledger + ".retro.lock.sqlite");
-  if (fresh && writes) deferNow("no retro lock yet");
-  // Validate the writer before creating the lock. Only a newly arrived reservation
-  // can require a writer we did not already prepare.
-  const prepared = writes ? prepareRetroWrite(at.env, ledger) : undefined;
-  // A row that arrived meanwhile may need Python. Deferring from under the lock hands over before
-  // any ledger row, and Python takes the same lock.
-  return withRetroLock(at.env, ledger, () => {
-    // Under a new lock the read before it stands: this release then precedes any row since.
-    const found = fresh ? prior : match();
-    const { row, clock } = found;
     if (row === undefined) return handled(1, [RELEASE_MISSING]);
     const result = updated(row, "release", clock.ts);
     if (isIllegalTransition(result))
       return handled(0, [`ok: dispatch reservation for ${ref} already expired`]);
     if (row.reservation_state === "released")
       return handled(0, [`ok: released dispatch reservation for ${ref}`]);
-    exactly(found);
-    const write = prepared ?? prepareRetroWrite(at.env, ledger);
+    if (inexact.has(row)) deferNow("reservation row needs Python json");
+    const write = prepareRetroWrite(at.env, ledger);
     try {
       write(
         Object.hasOwn(result, "ref_identity") || result.component === "skill:agent-orchestration"

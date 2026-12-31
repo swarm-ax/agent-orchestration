@@ -14,6 +14,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { waitForClose } from "../../../tooling/test-child.ts";
+import { holdLockDb } from "../shared/lock-db.ts";
 import { runRetroUpstream } from "./entry.ts";
 
 const ORACLE = join(import.meta.dirname, "../../../../skills/agent-orchestration/scripts/orch.py");
@@ -67,7 +68,7 @@ function runCli(cwd: string, argv: string[], env: Record<string, string>) {
 
 /** The retro lock the dispatch of a reservation leaves behind; a release defers without one. */
 const seedRetroLock = (cfg: string): void =>
-  writeFileSync(join(cfg, "ledger.jsonl.retro.lock.sqlite"), "", { mode: 0o600 });
+  holdLockDb(join(cfg, "ledger.jsonl.retro.lock.sqlite")).release();
 
 function gitRepo(dir: string, policyText?: string): { base: string; head: string } {
   mkdirSync(join(dir, ".agents"), { recursive: true });
@@ -810,6 +811,7 @@ void test("F4: reservation appearing while waiting for lock defers instead of re
       reservation_state: "reserved",
       expires_at: exp,
     });
+    seedRetroLock(cfg);
     const holder = spawn(
       "python3",
       [
@@ -891,6 +893,7 @@ void test("F4 (r2): rotated ledger segment appearing while waiting for lock is r
       claim: "c-1",
       reservation_state: "released",
     });
+    seedRetroLock(cfg);
     const holder = spawn(
       "python3",
       [
