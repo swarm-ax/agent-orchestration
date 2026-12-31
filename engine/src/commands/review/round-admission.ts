@@ -2,10 +2,10 @@ import { existsSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import * as e1 from "./entry-e1.ts";
+import { inputGit } from "./node-cap-hooks.ts";
 import * as io from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
 import * as po from "./plan-overlap.ts";
-import { readReviewLines, type PrepareReview } from "./record-snapshot.ts";
 import * as ad from "./round-adapters.ts";
 import {
   classify,
@@ -37,7 +37,7 @@ function load(journal: e1.ReadJournal, path: string, env: h.Env, named: unknown)
   return { map, text };
 }
 
-function visitLines(lines: Parameters<PrepareReview>[0], visit: (row: ad.PyObject) => void) {
+function visitLines(lines: Parameters<io.PrepareReview>[0], visit: (row: ad.PyObject) => void) {
   for (const { segment, number: line, text } of lines) {
     if (text.startsWith("\ufeff")) ad.rejectMalformed(segment, line);
     if (ad.strip(text) === "") continue;
@@ -60,7 +60,7 @@ function scan(
     path,
     (view) => {
       const before = e1.captureLedgerRevision(view.real);
-      const read = readReviewLines(view, env, save);
+      const read = io.readReviewLines(view, env, save);
       visitLines(read.lines, visit);
       return { real: view.real, before };
     },
@@ -118,7 +118,7 @@ function history(
   ref: RoundRef,
   raw: string,
   aliases: ad.Aliases,
-  lines?: Parameters<PrepareReview>[0],
+  lines?: Parameters<io.PrepareReview>[0],
 ) {
   const plans = po.planRows(aliases);
   const numbered = numberedHistory(ref.raw);
@@ -248,6 +248,22 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.r
     fetched: () => (inspectGit(), loadFetched()),
     isDisjoint: (other: string | undefined, repo: string) =>
       io.disjointFrom(other, repo, aliases, names),
+    shared: (ids: ReadonlySet<string>, projects: ReadonlySet<string>, repo: string) => {
+      if (
+        a.cmd !== "review-round" ||
+        a.brief === true ||
+        h.isSet(a.selection) ||
+        verified === undefined ||
+        ad.aliasRepo(verified, aliases) !== repo
+      )
+        return undefined;
+      const past = names();
+      if (past === undefined) return undefined;
+      const declared = new Set(past.map((name) => ad.aliasRepo(name, aliases)));
+      for (const other of projects)
+        if (declared.has(ad.aliasRepo(other, aliases))) return undefined;
+      return io.sharedCommit(inputGit(root, env), ids);
+    },
     defer: h.defer,
   };
   const buildFor = (repo: string, scanned: rs.ScopeScan) =>
@@ -268,7 +284,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.r
       if (po.forgeShaped(sc.request)) deferNearPlan(plans, ref.forge !== undefined, a, git);
       return undefined;
     }
-    const found = overlap(plans, sc);
+    const found = sc.conflict ? { plan: undefined } : overlap(plans, sc);
     if (found === undefined) return undefined;
     const at = { cwd, env, assets: h.named(a.assets) ?? ad.assetsPath(env, env.HOME ?? "") };
     const text = po.planHold(found, a, { ...at, declared: verified, repoDir: typedDir, aliases });
@@ -281,7 +297,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.r
   let current = verifyLedger;
   const prepare = (
     repo: string,
-    lines: Parameters<PrepareReview>[0],
+    lines: Parameters<io.PrepareReview>[0],
     fresh: () => boolean,
   ): void => {
     const [latest, sc] = h.rechecked(() => {
@@ -293,6 +309,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.r
     if (
       latest.hold !== undefined ||
       !sameShadow(latest.capShadow, capShadow) ||
+      sc?.conflict === true ||
       (sc !== undefined && overlap(latest.plans, sc) !== undefined)
     )
       throw new h.Changed("review inputs changed");
@@ -303,7 +320,12 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env, typedDir: unknown = a.r
     current = fresh;
   };
   const verify = (): undefined => {
-    if (!sameParent(path, parent) || !current() || !journal.verify())
+    if (
+      !sameParent(path, parent) ||
+      !current() ||
+      !journal.verify() ||
+      h.rechecked(() => active?.recheck()) === true
+    )
       throw new h.Changed("review inputs changed");
   };
   const scope =

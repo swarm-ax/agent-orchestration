@@ -1,0 +1,155 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+
+import { makeBox, makeRepo, NOW, runPython } from "./cra5a-fixtures.process.test.ts";
+import { runReviewRoundCommand } from "./review-round-cli.ts";
+import { ReviewsLockBudget } from "./reviews-lock.ts";
+
+const { cwd, git, base, head } = makeRepo();
+writeFileSync(join(cwd, "a.txt"), "staged\n");
+git("add", "a.txt");
+const tree = git("write-tree");
+const pass = ["--self", "--run-id", "pass"];
+const review = [
+  "--result",
+  "clean",
+  "--run-id",
+  "r1",
+  "--dirty",
+  "--evidence",
+  "ci",
+  "--base",
+  base,
+  "--head",
+];
+const forge = "github.com/acme/widget#42";
+const ledgerRows = (file: string) =>
+  readFileSync(file, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => {
+      const { idempotency_key: _key, ...row } = JSON.parse(line) as Record<string, unknown>;
+      return row;
+    });
+
+// A refusal must precede the record lock and adapter. Accepted passes store HEAD, never a staged candidate.
+for (const [name, flags, rc] of [
+  ["staged checkout", pass, 0],
+  ["dirty pass", [...pass, "--dirty"], 1],
+  ["tree pass", [...pass, "--base", base, "--head", tree], 1],
+  ["rebase pass", [...pass, "--rebase-from", head], 1],
+  ["merge pass", [...pass, "--merge-from", head], 1],
+  ["dirty tree", [...review, tree], 1],
+  ["dirty commit", [...review, head], 0],
+  ["dirty shadow", [...review, head], 0],
+] as const) {
+  void test("staged review: " + name, () => {
+    const shadow = name === "dirty shadow";
+    const seed = shadow
+      ? JSON.stringify({
+          event: "review-round",
+          ref: "#42",
+          repo: "other",
+          role: "reviewer",
+          result: "clean",
+          run_id: "prev",
+          ts: NOW,
+        }) + "\n"
+      : "";
+    const { env, assets, tsLedger, pyLedger } = makeBox("", seed);
+    const args = (ledger: string) => [
+      "--ref",
+      shadow ? "#42" : forge,
+      ...flags,
+      "--repo-dir",
+      cwd,
+      "--assets",
+      assets,
+      "--now",
+      NOW,
+      "--ledger",
+      ledger,
+    ];
+    const py = runPython(cwd, args(pyLedger), env);
+    assert.equal(py.rc, rc, py.stdout);
+    const bin = process.env["ROUND_BINARY"];
+    const run = () => {
+      if (bin === undefined) return runReviewRoundCommand(args(tsLedger), { cwd, env });
+      const got = spawnSync(bin, ["review-round", ...args(tsLedger)], {
+        env: { ...env, AO_ALLOW_PYTHON: "0", AO_ENGINE: "ts" },
+        cwd,
+        encoding: "utf8",
+        timeout: 30000,
+      });
+      return {
+        status: "handled" as const,
+        exitCode: got.status,
+        stdout: got.stdout,
+        stderr: got.stderr,
+      };
+    };
+    const result = run();
+    assert.equal(result.status, "handled", JSON.stringify(result));
+    assert.equal(result.exitCode, rc, result.stdout);
+    assert.equal(result.stdout.replaceAll(tsLedger, pyLedger), py.stdout);
+    const lineage = "lineage: v1 r1 without cross-PR lineage (AO_NO_DAEMON=1 turns lineage off)\n";
+    assert.equal(result.stderr.replace(lineage, ""), py.stderr);
+    assert.deepEqual(ledgerRows(tsLedger), ledgerRows(pyLedger));
+    if (rc === 1) assert.equal(existsSync(tsLedger + ".reviews.lock.sqlite"), false);
+  });
+}
+
+void test("a foreign commit arriving at the reviews lock prevents the append", (t) => {
+  const repo = makeRepo();
+  const sha = repo.git("commit-tree", repo.git("write-tree"), "-m", "other work");
+  const object = join(repo.cwd, ".git", "objects", sha.slice(0, 2), sha.slice(2));
+  const seed =
+    JSON.stringify({
+      event: "review-round",
+      repo: "other",
+      ref: "topic",
+      head: sha,
+      run_id: "old",
+      result: "clean",
+    }) + "\n";
+  const { env, assets, tsLedger, pyLedger } = makeBox("", seed);
+  const args = (ledger: string) => [
+    "--ref",
+    "topic",
+    ...pass,
+    "--repo-dir",
+    repo.cwd,
+    "--now",
+    NOW,
+    "--assets",
+    assets,
+    "--ledger",
+    ledger,
+  ];
+  renameSync(object, object + ".pending");
+  let arrived = false;
+  const lock = t.mock.method(ReviewsLockBudget.prototype, "lock");
+  lock.mock.mockImplementationOnce(function <T>(
+    this: ReviewsLockBudget,
+    file: string,
+    work: () => T,
+  ) {
+    if (!arrived && file.endsWith(".reviews.lock.sqlite")) {
+      renameSync(object + ".pending", object);
+      arrived = true;
+    }
+    lock.mock.restore();
+    return this.lock(file, work);
+  });
+  const result = runReviewRoundCommand(args(tsLedger), { cwd: repo.cwd, env });
+  assert.equal(arrived, true);
+  assert.deepEqual(result, { status: "defer", reason: "review inputs changed" });
+  assert.equal(readFileSync(tsLedger, "utf8"), seed);
+  // A fresh oracle call after the handoff sees the incoming commit and must hold.
+  const py = runPython(repo.cwd, args(pyLedger), env);
+  assert.equal(py.rc, 3, py.stdout);
+  assert.equal(readFileSync(pyLedger, "utf8"), seed);
+});

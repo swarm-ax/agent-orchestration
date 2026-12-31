@@ -29,9 +29,8 @@ export {
 export type { Aliases, Gate };
 const pause = new Int32Array(new SharedArrayBuffer(4));
 const sleep = (s: number): void => void Atomics.wait(pause, 0, 0, Math.max(0, s * 1000));
-function toMap(r: Record<string, string>) {
+function toMap(r: Record<string, string>, marks: ReturnType<typeof refShadow>) {
   const row = new Map<string, forge.PyJson>(Object.entries(r));
-  const marks = refShadow();
   if (marks.length > 0 && r["ref"] !== undefined) {
     const shadow: forge.PyJson[] = marks.map(
       (mark): forge.PyJson =>
@@ -65,6 +64,7 @@ export const nodeGatePorts = (
   env: h.Env,
   cwd: string,
   print: h.Print,
+  shadow: () => ReturnType<typeof refShadow> = refShadow,
 ): GatePorts => ({
   files: gateFiles(cwd),
   locks: forge.nodeLocks({ sleep }),
@@ -74,7 +74,8 @@ export const nodeGatePorts = (
   append: (row, comp) => {
     try {
       const w = reviewWriter(ledger, assets, { env, skillVersion: h.installedVersion() });
-      const held = w(toMap(row), () => undefined, undefined, comp && toMap(comp));
+      const marks = shadow();
+      const held = w(toMap(row, marks), () => undefined, undefined, comp && toMap(comp, marks));
       if (held !== undefined) throw new AppendFailed(`gate append held: ${held}`);
     } catch (error) {
       if (error instanceof AppendFailed) throw error;
