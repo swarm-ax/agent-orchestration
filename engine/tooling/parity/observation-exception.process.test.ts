@@ -311,3 +311,30 @@ void test("the exception is declared for the four gates", () => {
   assert.equal(entry?.ref, "#908");
   assert.deepEqual(entry.commands, ["select", "dispatch-check", "review-round", "land-check"]);
 });
+
+for (const rounds of [2, 3] as const)
+  void test(`named repair calls at ${rounds} rounds keep the row-free answer except dispatch`, async (t) => {
+    const { calls } = box(t, "named");
+    const without = await calls(rounds, [], python);
+    const actual = await calls(rounds, [friction]);
+    for (const name of ["land-check", "review-round"])
+      assert.deepEqual(steady(actual[name]), steady(without[name]), name);
+    const dispatch = actual["dispatch-check"];
+    assert.equal(dispatch?.exit, 1, JSON.stringify(dispatch));
+    assert.match(dispatch.stderr, /not ported/u);
+    assert.equal(dispatch.wrote, "");
+  });
+
+void test("named expected final review cannot claim the slot beside an identity doubt", async (t) => {
+  const { calls, cap } = box(t, "named-final");
+  const decision = { ...cap, ref_identity: proven, cycle: "c".repeat(32) };
+  const rows = [decision, friction];
+  const clean = (await calls(3, [decision]))["dispatch-check"];
+  assert.equal(clean?.exit, 0, JSON.stringify(clean));
+  const pythonHold = (await calls(3, rows, python))["dispatch-check"];
+  assert.equal(pythonHold?.exit, 3, JSON.stringify(pythonHold));
+  const actual = (await calls(3, rows))["dispatch-check"];
+  assert.equal(actual?.exit, 1, JSON.stringify(actual));
+  assert.match(actual.stderr, /not ported/u);
+  assert.equal(actual.wrote, "");
+});

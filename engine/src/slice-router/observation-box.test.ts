@@ -60,7 +60,7 @@ const POLICY =
   '- Review-options: {"max_rounds":3,"round_counting":"review"}\n';
 
 /** Three rounds of the pull request's own, and each call without Python over that ledger. */
-export function box(t: TestContext): Box {
+export function box(t: TestContext, mode: "plain" | "named" | "named-final" = "plain"): Box {
   const fx = makeRepoFixture(POLICY);
   t.after(() => rmSync(fx.dir, { recursive: true, force: true }));
   // The default ledger sits beside the assets, so no call names one.
@@ -118,6 +118,18 @@ export function box(t: TestContext): Box {
       ...common,
     ],
   };
+  if (mode !== "plain") {
+    delete commands["select"];
+    for (const [name, args] of Object.entries(commands)) {
+      const final = name === "dispatch-check" && mode === "named-final";
+      commands[name] = [
+        ...args,
+        "--repo-name",
+        "demo",
+        ...(final ? ["--final-review", ...span] : []),
+      ];
+    }
+  }
   const seen = {
     providerInstanceId: "codex",
     model: "gpt-6-2-sol",

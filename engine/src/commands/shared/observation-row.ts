@@ -12,7 +12,7 @@ const CONTROLS = (
   "candidate_sha256 cap_decision carb_decision charge_v1 decision disappearing_obligation " +
   "disputed_authorship findings invalidates linked_issues moved_from obligation obligations " +
   "parent_conflict parent_digest parent_row_id pin pinned ref_shadow rehomed_from result " +
-  "supersedes waiver"
+  "supersedes waiver base head old_base old_head delta_from"
 ).split(" ");
 
 /** Reads a parsed ledger row, or the ordered map a Python-compatible parse gives. */

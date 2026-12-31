@@ -3,16 +3,19 @@
 import { observationOnly } from "../host/other-identity.ts";
 import { deferNow } from "./result.ts";
 
-// A gate's record, the skill's own friction signal and an unproven observation: no reader of this
-// verdict admits by them.
-// A `--repo-name` call leaves an observation to Python, so it skips only these.
-export const signalBeforeObservations = (row: Record<string, unknown>): boolean =>
-  row.event === "gate" ||
-  row.event === "usage" ||
-  row.event === "quota-sample" ||
-  (row.event === "friction" && row.component === "skill:agent-orchestration");
-export const signal = (row: Record<string, unknown>): boolean =>
-  signalBeforeObservations(row) || observationOnly(row);
+/** Named dispatches use the original signal set, including on direct and final checks. */
+export function signal(
+  row: Record<string, unknown>,
+  flags: ReadonlyMap<string, string | boolean> | "select",
+): boolean {
+  return (
+    row.event === "gate" ||
+    row.event === "usage" ||
+    row.event === "quota-sample" ||
+    (row.event === "friction" && row.component === "skill:agent-orchestration") ||
+    ((flags === "select" || !flags.has("--repo-name")) && observationOnly(row))
+  );
+}
 /** Every string a parsed value holds, at any depth. */
 function labelStrings(value: unknown): string[] {
   if (typeof value === "string") return [value];

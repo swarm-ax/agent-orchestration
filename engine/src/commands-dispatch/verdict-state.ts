@@ -35,7 +35,6 @@ import {
   dispatchReviewRow,
   withOldRows,
   signal,
-  signalBeforeObservations,
   namesItem,
   type Subject,
 } from "./verdict-subject.ts";
@@ -326,6 +325,7 @@ function hasReviewHistory(rounds: PyObject[], selecting: boolean, caps?: PyObjec
  * identity of the number, and another repository's row that could stand for this one. A `run`
  * no row can hold, such as `false`, looks for no binding. */
 export function scanItem(
+  flags: ReturnType<typeof readArgs>["flags"] | "select",
   rows: Iterable<Source>,
   run: unknown,
   subject: Subject,
@@ -351,7 +351,7 @@ export function scanItem(
       if (withoutPython()) continue;
       corrected = true;
     }
-    if ((subject.byName === true ? signalBeforeObservations : signal)(row)) continue;
+    if (signal(row, flags)) continue;
     if (!namesItem(row, subject.names)) continue;
     noteOwn(row, sameRepo(row.repo, subject), doubts);
     const proven = selecting ? numbered?.(row) : undefined;
@@ -384,13 +384,14 @@ export function scanItem(
 
 /** `scanItem` over preloaded entries for a dispatch that must also be under its cap. */
 export function requireFreshPull(
+  flags: ReturnType<typeof readArgs>["flags"],
   entries: Iterable<Source>,
   run: unknown,
   subject: Subject,
   budget?: BudgetOptions,
   bound?: BoundGuard,
 ): { rounds: PyObject[]; round: boolean } {
-  const { rounds, round } = scanItem(entries, run, subject, undefined, true, bound);
+  const { rounds, round } = scanItem(flags, entries, run, subject, undefined, true, bound);
   // A copy: natively an outcome item shares the two-key shape, and a narrowed subject would be one.
   if (budget !== undefined)
     requireUnderCap(rounds, { repo: subject.repo, ref: subject.ref }, budget);

@@ -53,6 +53,11 @@ void test("an unverified review row, or a friction row that decides, still holds
 
 // Independent inventory from #3345. A control is significant even when its value is false.
 const DECIDING = [
+  "base",
+  "head",
+  "old_base",
+  "old_head",
+  "delta_from",
   "approval",
   "authorized_exception",
   "candidate_parent",
@@ -130,4 +135,16 @@ void test("only an unverified observation without a control is passed over", () 
     { ...friction, ref_identity: { version: 1, kind: "unverified" } },
   ])
     assert.ok(!observationOnly(row), JSON.stringify(row));
+});
+
+void test("foreign observations with the reviewed range cannot authorize a pass or a write", async (t) => {
+  const { calls, cap } = box(t);
+  const row = { ...friction, repo: "elsewhere", base: cap["base"], head: cap["head"] };
+  const answers = await calls(2, [row]);
+  for (const name of ["land-check", "review-round", "dispatch-check"]) {
+    const answer = answers[name];
+    assert.ok(answer !== undefined);
+    refused(name, { code: answer.exit ?? undefined, text: answer.stdout + answer.stderr });
+    assert.equal(answer.wrote, "", name);
+  }
 });
