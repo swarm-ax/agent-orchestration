@@ -29,7 +29,7 @@ function exact(value: unknown, keys: readonly string[], snapshot = false): Recor
   return value;
 }
 
-function word(value: unknown, pattern = PLAIN): string {
+function word(value: unknown, pattern: RegExp): string {
   if (typeof value !== "string" || !pattern.test(value))
     return deferNow("thread snapshot needs Python");
   return value;
@@ -38,17 +38,17 @@ function word(value: unknown, pattern = PLAIN): string {
 /** Read the snapshot fields used by tick; unknown top-level metadata is ignored. */
 export function readThreads(path: string): Snapshot {
   const data = exact(readJson(path), ["repo", "threads"], true);
-  const repo = word(own(data, "repo"));
+  const repo = word(own(data, "repo"), PLAIN);
   if (suspiciousRepo(repo)) deferNow("an invalid repo needs Python");
   const rows = own(data, "threads");
   if (!Array.isArray(rows)) return deferNow("thread snapshot needs Python");
   const threads = (rows as unknown[]).map((row) => {
     const map = exact(row, ["id", "ref", "state", "role"]);
     const thread = {
-      id: word(own(map, "id")),
+      id: word(own(map, "id"), PLAIN),
       ref: word(own(map, "ref"), REF),
-      state: word(own(map, "state")),
-      role: word(own(map, "role")),
+      state: word(own(map, "state"), PLAIN),
+      role: word(own(map, "role"), PLAIN),
     };
     if (!OPEN.includes(thread.state) || !ROLES.includes(thread.role))
       deferNow("thread state needs Python");
@@ -58,7 +58,7 @@ export function readThreads(path: string): Snapshot {
   if (ids.size !== threads.length) deferNow("thread snapshot needs Python");
   let owner: string | undefined;
   if (Object.hasOwn(data, "owner_thread")) {
-    owner = word(own(data, "owner_thread"));
+    owner = word(own(data, "owner_thread"), PLAIN);
     if (!ids.has(owner)) deferNow("thread snapshot needs Python");
   } else {
     const owners = threads.filter((thread) => thread.role === "orchestrator");
