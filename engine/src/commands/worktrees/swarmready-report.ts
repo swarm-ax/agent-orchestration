@@ -35,6 +35,9 @@ export function lineFor(run: Run, policy: WorktreePolicy, answer: Answer): strin
       return `action: worktrees kept (${row.reason}): container ${found[1]} has a missing bind-mount source; run docker inspect ${found[1]} (or podman), restore the source or stop that container, then rerun`;
   }
   if (answer.failure !== undefined) return `${prefix} ${oneLine(answer.failure)}`;
+  // Static text: the query's output may quote private data, and a built command may not run as is.
+  if (answer.rows.length > 0 && answer.rows.every((row) => row.ownership === "unknown"))
+    return `${prefix} ownership unknown for every listed checkout; run orch worktrees ownership --repo-dir DIR --json with the same options to see why`;
   if (run.request.operation !== "retire" || run.request.mode !== "auto") return undefined;
   if (policy.retire !== "auto")
     return "note: retirement is not automatic under this policy; every worktree is kept";

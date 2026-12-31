@@ -2,8 +2,7 @@
 // `advicePlan` reads the settings before any effect of the call, so that only git reads and the
 // retirement follow the merge and nothing after it defers. `retire: auto` under GitHub retires the
 // branch's checkout through `swarmready`, never downloading it: without one, or when it fails, every
-// worktree is kept. An unreadable policy, harness overlays and, when nothing is retired, the hour
-// settings, which Python reads as ints a JS number cannot tell from floats, defer before the merge.
+// worktree is kept. An unreadable policy and, when nothing is retired, the hour settings, which Python reads as ints a JS number cannot tell from floats, defer before the merge.
 import { shellQuote } from "../../../commands-dispatch/pycompat.ts";
 import { preference, runGit } from "../../../core/entry.ts";
 import type { Policy, YamlMap } from "../../../core/entry.ts";
@@ -22,8 +21,8 @@ export const INSPECT = "; inspect worktrees with orch worktrees";
 
 /** What the advice reads before the merge. */
 export interface AdvicePorts {
-  /** `core._assets_at(core._opt_str(a, "assets") or core.def_assets())`; throws when Python
-   * cannot read or parse the file. */
+  /** `core._assets_at(core._opt_str(a, "assets") or core.def_assets())`, projected for the caller's
+   * harness; throws when Python cannot read or parse the file. */
   readonly assets: (a: LandArgs) => YamlMap;
   /** `_selected_repo_policy(core, repo_dir, check_fs=False)` as `loadPolicy` reads it. */
   readonly policy: (repoDir: string) => Policy;
@@ -44,7 +43,6 @@ function assetsOf(ports: AdvicePorts, a: LandArgs): YamlMap | undefined {
   let assets: YamlMap;
   try {
     assets = ports.assets(a);
-    if (assets.has("harnesses")) throw new Defer("harness overlays need Python");
     checkedView(assets);
   } catch (error) {
     if (error instanceof DuplicateProviderId) return undefined;
