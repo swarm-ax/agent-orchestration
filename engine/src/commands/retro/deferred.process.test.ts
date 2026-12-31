@@ -863,7 +863,7 @@ c.close()
   }
 });
 
-void test("F4 (r2): rotated ledger segment appearing while waiting for lock defers", async () => {
+void test("F4 (r2): rotated ledger segment appearing while waiting for lock is read", async () => {
   const { spawn } = await import("node:child_process");
   const box = mkdtempSync(join(tmpdir(), "retro-deferred-f4-rot-"));
   try {
@@ -873,10 +873,17 @@ void test("F4 (r2): rotated ledger segment appearing while waiting for lock defe
     mkdirSync(work, { recursive: true });
     const ledger = join(cfg, "ledger.jsonl");
     const lockDb = ledger + ".retro.lock.sqlite";
-    const archive = join(cfg, "ledger.jsonl.archive-20261227T000000Z");
+    const archive = join(cfg, "ledger.jsonl.archive-0000000000000001");
     const tsNow = `${new Date(Date.now() - 60_000).toISOString().slice(0, 19)}+00:00`;
     writeFileSync(ledger, "");
-    const unrelatedRow = JSON.stringify({ ts: tsNow, event: "note", repo: "demo", text: "hi" });
+    const archived = JSON.stringify({
+      ts: tsNow,
+      event: "dispatch",
+      repo: "demo",
+      ref: "12",
+      claim: "c-1",
+      reservation_state: "released",
+    });
     const holder = spawn(
       "python3",
       [
@@ -895,7 +902,7 @@ c.close()
 `,
         lockDb,
         archive,
-        unrelatedRow,
+        archived,
       ],
       { stdio: ["ignore", "pipe", "pipe"] },
     );
@@ -916,7 +923,10 @@ c.close()
       if (holder.exitCode === null && holder.signalCode === null) holder.kill();
       await waitForClose(holder);
     }
-    assert.equal(res.status, "defer");
+    // Seen only under the lock: the reservation is already released, so nothing is appended.
+    assert.equal(res.status, "handled");
+    assert.equal(res.stdout, "ok: released dispatch reservation for 12\n");
+    assert.equal(readFileSync(ledger, "utf8"), "");
   } finally {
     rmSync(box, { recursive: true, force: true });
   }
