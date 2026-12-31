@@ -85,6 +85,18 @@ void test("an unreadable record does not stop the watches in other records", asy
   assert.equal(record.pending[0]?.outcome, "closed");
 });
 
+void test("an unreadable record stays reported beside another failure", async (t) => {
+  const f = fixture(t);
+  f.register();
+  writeFileSync(join(f.dir, "watches", "a~a~1.json"), "{");
+  const { error } = await f.run(
+    () => reply(200, []),
+    () => reply(404),
+  );
+  assert.ok(error.includes("cannot be read"));
+  assert.ok(error.includes("cannot see a watched PR"));
+});
+
 void test("corrupt records and malformed or failed replies preserve the watch and prior ETag", async (t) => {
   const f = fixture(t);
   const watch = f.register();

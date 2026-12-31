@@ -178,6 +178,7 @@ export function createCheck(dir: string, github: Transport, now: () => number) {
   return async (signal: AbortSignal, maintenanceOnly = false): Promise<Check> => {
     const result = { error: "", pauseMs: reader.pause(), retry: false };
     if (stopped(signal)) return result;
+    let unreadable = "";
     try {
       if (now() >= tidyAt) {
         tidy(dir, now());
@@ -185,7 +186,7 @@ export function createCheck(dir: string, github: Transport, now: () => number) {
       }
       if (maintenanceOnly || result.pauseMs > 0) return result;
       const { repos, error } = byRepository(dir);
-      result.error = error;
+      unreadable = error;
       const watches = [...repos.values()].flat();
       const ids = new Set(watches.map(({ id }) => id));
       const paths = new Set(watches.map(detail));
@@ -209,6 +210,8 @@ export function createCheck(dir: string, github: Transport, now: () => number) {
     } catch {
       result.error = FAILED;
     }
+    // Both: a failing pull request must not hide the unreadable record, nor the reverse.
+    result.error = [unreadable, result.error].filter(Boolean).join("; ");
     result.pauseMs = reader.pause();
     return result;
   };
