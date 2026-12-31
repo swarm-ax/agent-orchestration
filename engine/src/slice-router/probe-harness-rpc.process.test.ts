@@ -79,6 +79,69 @@ void test("daemon mutation uses the RPC harness over both caller and server sign
   assert.equal(readFileSync(join(dir, "assets.yaml"), "utf8"), "version: 1\nproviders:\n");
 });
 
+void test("blank probe paths keep the Python error on stdin RPC and the daemon", async (t) => {
+  const { dir, start } = isolate(t);
+  const { ts, py } = copies(t);
+  for (const cwd of [ts, py]) writeFileSync(join(cwd, "assets.yaml"), assets);
+  const before = snapshot(ts);
+  process.env.AO_DAEMON_BACKEND = "ts";
+  process.env.AGENT_ORCHESTRATION_ASSETS = join(ts, "assets.yaml");
+  process.env.AO_OFFLINE = "1";
+  process.env.NODE_OPTIONS = raceHook;
+  const child = start();
+  await once(child.stdout, "data", { signal: AbortSignal.timeout(15_000) });
+  process.env.HOME = ts;
+  const prior = process.cwd();
+  t.after(() => process.chdir(prior));
+  process.chdir(ts);
+  const { remote } = await client(dir);
+
+  for (const [flag, argv] of [
+    ["--ledger", ["--ledger="]],
+    ["--ledger", ["--ledger", ""]],
+    ["--catalog", ["--catalog="]],
+    ["--catalog", ["--catalog", "  "]],
+    ["--assets", ["--assets", ""]],
+  ] as const) {
+    await t.test(JSON.stringify(argv), async () => {
+      const request = JSON.stringify(rpc(argv, "codex"));
+      const oracle = run("python3", ["-I", "-B", bridge], py, env(py), request);
+      assert.equal(oracle.status, 0, oracle.stderr);
+      const expected = json(oracle.stdout);
+      assert.deepEqual(expected.error, {
+        code: -32602,
+        message: "Invalid params",
+        data: `${flag} requires a non-empty path`,
+      });
+      const stdio = node(["--rpc"], ts, { ...env(ts), NODE_OPTIONS: raceHook }, request);
+      assert.equal(stdio.status, 0, stdio.stderr);
+      assert.equal(stdio.stderr, oracle.stderr);
+      assert.deepEqual(
+        { stdio: json(stdio.stdout), daemon: json((await remote(request)) ?? "null") },
+        { stdio: expected, daemon: expected },
+      );
+    });
+  }
+  assert.deepEqual(snapshot(ts), before);
+  assert.deepEqual(snapshot(py), before);
+});
+
+void test("stdio MCP keeps the Python dispatcher error for blank paths in extra", (t) => {
+  const { ts } = copies(t);
+  const before = snapshot(ts);
+  for (const extra of [["--ledger="], ["--catalog", "  "]]) {
+    const input = JSON.stringify(mcp({ harness: "codex", extra })) + "\n";
+    const result = node(["mcp"], ts, { ...env(ts), NODE_OPTIONS: raceHook }, input);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(json(result.stdout).result, {
+      content: [{ type: "text", text: "Invalid params" }],
+      structuredContent: { op: "probe", status: 1, stderr: "Invalid params" },
+      isError: true,
+    });
+    assert.deepEqual(snapshot(ts), before);
+  }
+});
+
 void test("stdio MCP forwards a global harness to the real RPC worker", (t) => {
   const { ts, py } = copies(t);
   for (const cwd of [ts, py]) writeFileSync(join(cwd, "assets.yaml"), assets);

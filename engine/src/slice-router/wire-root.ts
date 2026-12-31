@@ -82,11 +82,12 @@ type Invocation = ReturnType<typeof splitLeadingHarness> & {
 };
 
 export function invocation(original: readonly string[], base: Env): Invocation {
-  const { cmd, subArgv, globalHarness } = splitLeadingHarness(original);
+  const prefix = splitLeadingHarness(original);
+  const { cmd, subArgv, globalHarness } = prefix;
   const harness = strip(globalHarness ?? "");
   const env = harness !== "" ? { ...base, AGENT_ORCHESTRATION_HARNESS: harness } : base;
   const argv = cmd === undefined ? [] : [cmd, ...subArgv];
-  return { cmd, subArgv, argv, env, globalHarness };
+  return { ...prefix, argv, env };
 }
 
 export function allowsPrefix({ cmd, globalHarness, subArgv }: Invocation): boolean {

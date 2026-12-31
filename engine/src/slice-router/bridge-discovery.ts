@@ -73,6 +73,7 @@ export function splitLeadingHarness(argv: readonly string[]): {
   cmd: string | undefined;
   subArgv: string[];
   globalHarness: string | undefined;
+  deferredProbe?: true;
 } {
   let i = 0;
   let globalHarness: string | undefined;
@@ -94,8 +95,10 @@ export function splitLeadingHarness(argv: readonly string[]): {
       ambiguousProbePrefix = true;
     i += eq >= 0 ? 1 : 2;
   }
-  const cmd = argv[i] === "probe" && ambiguousProbePrefix ? undefined : argv[i];
-  return { cmd, subArgv: argv.slice(i + 1), globalHarness };
+  const subArgv = argv.slice(i + 1);
+  if (argv[i] === "probe" && ambiguousProbePrefix)
+    return { cmd: undefined, subArgv, globalHarness, deferredProbe: true };
+  return { cmd: argv[i], subArgv, globalHarness };
 }
 function scanAssetsFlag(argv: readonly string[]): string | null | undefined {
   let out: string | null | undefined;

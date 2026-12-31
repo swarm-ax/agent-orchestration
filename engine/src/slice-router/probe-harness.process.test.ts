@@ -178,6 +178,25 @@ void test("a deferred prefixed CLI form never reaches the probe sampler", (t) =>
   assert.deepEqual(snapshot(ts), before);
 });
 
+void test("an ambiguous separate harness value keeps the no-Python probe refusal", (t) => {
+  const { ts } = copies(t);
+  const before = snapshot(ts);
+  const result = node(["--harness", "-3", "probe"], ts, {
+    ...env(ts),
+    PATH: ts,
+    AO_ALLOW_PYTHON: "0",
+    NODE_OPTIONS: raceHook,
+  });
+  assert.deepEqual(result, {
+    status: 1,
+    stdout: "",
+    stderr:
+      "error: --harness\naction: this orch probe call is not ported to the engine; " +
+      "rerun with AO_ALLOW_PYTHON unset so Python answers\n",
+  });
+  assert.deepEqual(snapshot(ts), before);
+});
+
 void test("unmodelled forms defer before dispatch or discovery and preserve the prefix", async (t) => {
   const { ts } = copies(t);
   const vars = env(ts);
