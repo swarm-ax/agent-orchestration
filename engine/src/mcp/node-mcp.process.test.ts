@@ -331,7 +331,7 @@ void test("keyed log and item mutations run without Python and replay across run
 void test("pre-effect defer falls back to Python and fails cleanly without it", () => {
   const trace = join(home, "trace");
   const messages = [
-    call(1, "orch_query", { op: "board" }),
+    call(1, "orch_query", { op: "board", extra: ["--fixture-force-python"] }),
     call(2, "orch_query", { op: "policy", extra: ["--unknown"] }),
   ];
   const python = runSession(messages);

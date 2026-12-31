@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { renameSync, rmSync } from "node:fs";
+import { renameSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
@@ -55,14 +55,14 @@ const rollout =
     .map((row) => JSON.stringify(row))
     .join("\n") + "\n";
 
-type Step = { args: string[]; exit?: number; archive?: boolean };
+type Step = { args: string[]; exit?: number; archive?: boolean; directory?: string };
 
 function parity(spec: Scenario, steps: Step[]): void {
   void test(spec.name, () => {
     const py = sandbox(spec);
     const ts = sandbox(spec);
     try {
-      for (const { args, exit = 0, archive } of steps) {
+      for (const { args, exit = 0, archive, directory } of steps) {
         if (archive === true) {
           for (const root of [py, ts])
             renameSync(join(root, LEDGER), join(root, LEDGER + ".archive-0000000000000001"));
@@ -73,6 +73,10 @@ function parity(spec: Scenario, steps: Step[]): void {
         assert.equal(expected.exitCode, exit, expected.stdout + expected.stderr);
         assert.deepEqual(port(ts, spec, argv), expected);
         assert.deepEqual(snapshot(ts), snapshot(py));
+        if (directory !== undefined) {
+          for (const root of [py, ts])
+            assert.ok(statSync(join(root, "work", directory)).isDirectory());
+        }
       }
     } finally {
       for (const root of [py, ts]) rmSync(root, { recursive: true, force: true });
@@ -298,8 +302,9 @@ parity(
       "work/export.json": '{"recentRuns":[]}',
     },
   },
-  [T3, ["--from", "claude"], ["--from", "codex", "--sessions", "absent"]].map((args) => ({
-    args: [...args, "--ledger", "new/events"],
+  [T3, ["--from", "claude"], ["--from", "codex", "--sessions", "absent"]].map((args, i) => ({
+    directory: `new-${i}`,
+    args: [...args, "--ledger", `new-${i}/events`],
     exit: 1,
   })),
 );
@@ -419,4 +424,73 @@ parity(
     },
   },
   [{ args: T3 }],
+);
+
+for (const zone of ["local", "UTC", "Europe/Paris", 42]) {
+  parity(
+    {
+      name: `checkout daily_timezone ${zone} preserves validation and the row cap`,
+      files: {
+        "work/AGENTS.md": `## Orchestration\n- Ledger: {"daily_timezone":${JSON.stringify(zone)},"usage_max_rows":1}\n`,
+      },
+    },
+    [
+      { args: single("one"), exit: zone === 42 ? 1 : 0 },
+      { args: single("two"), exit: 1 },
+    ],
+  );
+}
+
+for (const threshold of [0, 2097152, 4194304]) {
+  parity(
+    {
+      name: `single stream with explicit storage and session settings, rotate_bytes ${threshold}`,
+      files: {
+        [`${CFG}assets.yaml`]:
+          ENABLED +
+          `    rotate_bytes: ${threshold}
+    usage_rotate_bytes: 128
+    optimistic_attempts: 3
+    retention_enabled: true
+    retention_days: 7
+    usage_live_seconds: 300
+    index: true
+    index_timeout_ms: 5000
+    index_retry_min_us: 50
+    index_retry_max_us: 500
+    index_rebuild_attempts: 2
+`,
+        "work/export.json": JSON.stringify({ recentRuns: [run("first"), run("next")] }),
+      },
+    },
+    [{ args: T3 }, { args: single("manual") }],
+  );
+}
+
+parity(
+  {
+    name: "single capture skips unrelated malformed rows and escaped invalid JSON on replay",
+    files: {
+      [LEDGER]: '{bad}\n{"event":"usage","run_key":"\\u0041",NaN}\n',
+      [LEDGER + ".archive-0000000000000001"]: "",
+    },
+  },
+  [{ args: single("first") }, { args: single("first") }],
+);
+
+parity(
+  {
+    name: "bulk counts unterminated archive tails and Python floats but skips damaged rows",
+    files: {
+      [`${CFG}assets.yaml`]: ENABLED + "    usage_max_rows: 4\n",
+      [LEDGER]: 'false\n{bad}\n{"event":"usage","x":NaN}\n{"event":"usage","n":-Infinity}\n',
+      [LEDGER + ".archive-0000000000000001"]: 'null\r{"event":"usage","x":Infinity}',
+      [LEDGER + ".archive-0000000000000002"]: '{"event":"usage",',
+      "work/export.json": JSON.stringify({ recentRuns: [run("first"), run("next")] }),
+    },
+  },
+  [
+    { args: T3, exit: 1 },
+    { args: T3, exit: 1 },
+  ],
 );

@@ -12,7 +12,10 @@ import { deferNow, modelledText } from "./types.ts";
 export type UnknownKeys = string[][];
 
 const isMap = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
+  typeof value === "object" &&
+  value !== null &&
+  !Array.isArray(value) &&
+  !Object.hasOwn(value, "\0float");
 
 export function dropUnknown(
   field: string,

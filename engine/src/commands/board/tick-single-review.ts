@@ -2,14 +2,14 @@
 // `orch_tick.py`, plus `_review_cap_actions` from `orch_protocol_advisories.py`).
 import { join, resolve } from "node:path";
 
+import { isWholeDecimal, preference } from "../../core/assets.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { shellQuote, shown } from "../../supervision/text.ts";
 import { aliasRepo, repoAliases } from "../landing/identity.ts";
 import * as rev from "../review/entry.ts";
-import { ledgerRefKey } from "../review/ledger-fields.ts";
+import { entryRole, ledgerRefKey, parsePme } from "../review/ledger-fields.ts";
 import { readAssetsFile } from "../review/node-round-helpers.ts";
 import { checkoutRoot } from "../selection/io.ts";
-import { deferNow } from "../selection/types.ts";
 import type { Thread } from "./tick-single-inputs.ts";
 
 type ReviewState = {
@@ -29,10 +29,117 @@ export type ReviewInput = {
 
 const EMPTY_REVIEW: ReviewState = { crossings: [], advisories: [] };
 
-type Bucket = {
-  rounds: Map<string | number, rev.Row>;
-  decision: rev.Row;
+type RoundEntry = {
+  readonly pos: number;
+  readonly row: rev.Row;
 };
+
+type Selection = {
+  readonly row: rev.Row;
+  readonly rung: string;
+};
+
+type FindingTotal = {
+  readonly count: number;
+  readonly run: string;
+  readonly ref: string;
+};
+
+type Bucket = {
+  rounds: Map<string | number, RoundEntry>;
+  decision: rev.Row;
+  selections: Map<string, Selection>;
+  escalation: number;
+};
+
+const ESCALATE_HINTS: ReadonlyArray<readonly [string, string]> = [
+  ["CURRENT_RUNG", "provider:model@effort for the implementer"],
+  ["TASK_COMPLEXITY", "task complexity"],
+  ["TASK_RISK", "task risk"],
+  ["AVAILABLE_MODELS", "current provider:model discovery"],
+];
+
+const nonEmpty = (value: unknown): string | undefined =>
+  typeof value === "string" && value !== "" ? value : undefined;
+
+function selectionRung(row: rev.Row): string | undefined {
+  const rung = nonEmpty(row.effective) ?? nonEmpty(row.requested);
+  if (rung !== undefined) return rung;
+  return typeof row.provider === "string" &&
+    typeof row.model === "string" &&
+    typeof row.effort === "string"
+    ? `${row.provider}:${row.model}@${row.effort}`
+    : undefined;
+}
+
+function rememberSelection(selections: Map<string, Selection>, row: rev.Row): void {
+  const rung = selectionRung(row);
+  if (rung === undefined) return;
+  const parts = parsePme(rung);
+  if (parts === undefined) return;
+  selections.set(parts[1], { row, rung });
+  if (typeof row.model === "string") selections.set(row.model, { row, rung });
+}
+
+function blockingCount(row: rev.Row): number {
+  const counts = row.finding_classes;
+  if (!rev.isMap(counts)) return 0;
+  let total = 0;
+  for (const kind of rev.REVIEW_BLOCKING_CLASSES) {
+    const value = counts[kind];
+    if (typeof value === "number" && Number.isInteger(value) && value > 0) total += value;
+  }
+  return total;
+}
+
+function findingsThreshold(assets: Parameters<typeof preference>[0]): number {
+  const escalation = preference(assets, "escalation");
+  const limit: unknown =
+    escalation instanceof Map && !isWholeDecimal(escalation, "findings")
+      ? escalation.get("findings")
+      : undefined;
+  return typeof limit === "number" && Number.isInteger(limit) && limit >= 1 ? limit : 3;
+}
+
+function escalateCommand(
+  assetsFlag: string | true | undefined,
+  ref: string,
+  repo: string,
+  ledger: string,
+  total: number,
+  pick: Selection | undefined,
+): string {
+  const selected = pick?.row ?? {};
+  const words = [
+    "orch.py",
+    "escalate",
+    "--role",
+    "implementer",
+    "--ref",
+    ref,
+    "--current",
+    pick?.rung ?? "$CURRENT_RUNG",
+    "--cause",
+    "findings",
+    "--findings",
+    String(total),
+    "--complexity",
+    nonEmpty(selected.complexity) ?? "$TASK_COMPLEXITY",
+    "--risk",
+    nonEmpty(selected.risk) ?? "$TASK_RISK",
+    "--available",
+    "$AVAILABLE_MODELS",
+    "--repo-name",
+    repo,
+    "--ledger",
+    ledger,
+  ];
+  if (typeof assetsFlag === "string") words.push("--assets", assetsFlag);
+  let cmd = words.map(shellQuote).join(" ");
+  for (const [name, hint] of ESCALATE_HINTS)
+    cmd = cmd.replaceAll(`'$${name}'`, `"\${${name}:?set ${hint}}"`);
+  return cmd;
+}
 
 const RANGE_DIFF_KEYS = ["scope", "old_base", "old_head"] as const;
 
@@ -96,10 +203,13 @@ function redesignCommand(
   return `${words.map(shellQuote).join(" ")} --note ${note}`;
 }
 
-function toReviewOptions(input: ReviewInput): rev.ReviewOptions {
+function toReviewOptions(
+  input: ReviewInput,
+  assetsFile: ReturnType<typeof readAssetsFile>,
+): rev.ReviewOptions {
   const vars = input.env ?? process.env;
   const policy = rev.reviewOptions(
-    readAssetsFile(resolve(input.cwd, input.assetsPath)),
+    assetsFile,
     rev.projectOptions(checkoutRoot(input.cwd, vars), false),
   );
   return {
@@ -124,28 +234,23 @@ function collectBuckets(
   const getBucket = (refKey: string): Bucket => {
     const existing = buckets.get(refKey);
     if (existing !== undefined) return existing;
-    const created: Bucket = { rounds: new Map<string | number, rev.Row>(), decision: {} };
+    const created: Bucket = {
+      rounds: new Map<string | number, RoundEntry>(),
+      decision: {},
+      selections: new Map<string, Selection>(),
+      escalation: -1,
+    };
     buckets.set(refKey, created);
     return created;
   };
   const read = {
-    events: ["review-round", "review-cap", "friction"],
+    events: ["review-round", "review-cap", "select", "escalate", "friction"],
     strict: false,
     refuseMark: true,
   };
   for (const [pos, raw] of rev.reviewEntries(ledger, read)) {
     const event = raw.get("event");
     if (aliasRepo(raw.get("repo"), aliases) !== aliasedRepo) continue;
-    const implementer = raw.get("implementer");
-    const classes = raw.get("finding_classes");
-    if (
-      event === "review-round" &&
-      typeof implementer === "string" &&
-      implementer !== "" &&
-      classes instanceof Map &&
-      classes.size > 0
-    )
-      deferNow("review history needs Python");
     const refRaw = ledgerRefKey(raw.get("ref"));
     if (refRaw === null) continue;
     const refKey = rev.capRefKey(refRaw);
@@ -169,8 +274,15 @@ function collectBuckets(
       decisionKeys.add(refKey);
       continue;
     }
+    if (event === "select" || event === "escalate") {
+      if (entryRole(row) !== "implementer") continue;
+      if (event === "escalate") bucket.escalation = pos;
+      else rememberSelection(bucket.selections, row);
+      continue;
+    }
     const run = row.run_id;
-    bucket.rounds.set(typeof run === "string" && rev.runKey(run) !== undefined ? run : pos, row);
+    const id = typeof run === "string" && rev.runKey(run) !== undefined ? run : pos;
+    bucket.rounds.set(id, { pos: bucket.rounds.get(id)?.pos ?? pos, row });
     roundKeys.add(refKey);
   }
   return { buckets, keys: [...new Set([...roundKeys, ...decisionKeys])], redesigns };
@@ -189,7 +301,7 @@ function collectThreadCrossings(
     if (refKey === undefined) continue;
     const bucket = buckets.get(refKey);
     if (bucket === undefined) continue;
-    const rows = Array.from(bucket.rounds.values());
+    const rows = Array.from(bucket.rounds.values(), (entry) => entry.row);
     if (rows.length === 0) continue;
     const counts = rev.numberedRounds(rows, { round_counting: options.round_counting });
     const numbered = rows.map((row, index) => [counts[index] ?? 0, row] as const);
@@ -228,29 +340,53 @@ function collectThreadCrossings(
   return { crossings, seenOverrun };
 }
 
-function redesignAdvisories(
+function ordinaryAdvisories(
   refKey: string,
-  entries: ReadonlyArray<readonly [string | number, rev.Row]>,
+  bucket: Bucket,
+  entries: ReadonlyArray<readonly [string | number, RoundEntry]>,
   counts: readonly number[],
   redesigns: ReadonlySet<string>,
   options: rev.ReviewOptions,
+  threshold: number,
   aliasedRepo: string,
   assetsFlag: string | true | undefined,
   ledger: string,
   keyText: string,
 ): Array<readonly [string, string]> {
   const out: Array<readonly [string, string]> = [];
-  for (const [index, [run, row]] of entries.entries()) {
+  const totals = new Map<string, FindingTotal>();
+  for (const [index, [run, { pos, row }]] of entries.entries()) {
     if (typeof run !== "string") continue;
     const round = counts[index] ?? 0;
-    if (rev.reviewOutcome(row, round, options) !== "redesign") continue;
-    if (redesigns.has(`${refKey}\0${rev.runKey(run) ?? ""}`)) continue;
     const label = typeof row.ref === "string" ? row.ref : refKey;
-    const cmd = redesignCommand(assetsFlag, label, run, aliasedRepo, ledger);
-    out.push([
-      `redesign:${keyText}:${run}`,
-      `redesign ${run}: record the issue ref or scope cut; run: ${cmd}`,
-    ]);
+    if (
+      rev.reviewOutcome(row, round, options) === "redesign" &&
+      !redesigns.has(`${refKey}\0${rev.runKey(run) ?? ""}`)
+    ) {
+      const cmd = redesignCommand(assetsFlag, label, run, aliasedRepo, ledger);
+      out.push([
+        `redesign:${keyText}:${run}`,
+        `redesign ${run}: record the issue ref or scope cut; run: ${cmd}`,
+      ]);
+    }
+    const impl = row.implementer;
+    const count = blockingCount(row);
+    if (pos > bucket.escalation && typeof impl === "string" && impl !== "" && count > 0) {
+      const total = (totals.get(impl)?.count ?? 0) + count;
+      totals.set(impl, { count: total, run, ref: label });
+    }
+  }
+  for (const [impl, { count, run, ref }] of Array.from(totals)) {
+    if (count < threshold) continue;
+    const cmd = escalateCommand(
+      assetsFlag,
+      ref,
+      aliasedRepo,
+      ledger,
+      count,
+      bucket.selections.get(impl),
+    );
+    out.push([`escalate:${keyText}:${run}`, `${run} for ${ref}; run: ${cmd}`]);
   }
   return out;
 }
@@ -261,6 +397,7 @@ function evaluateBuckets(
   targets: ReadonlySet<string>,
   redesigns: ReadonlySet<string>,
   options: rev.ReviewOptions,
+  threshold: number,
   aliasedRepo: string,
   assetsFlag: string | true | undefined,
   ledger: string,
@@ -275,12 +412,12 @@ function evaluateBuckets(
     const bucket = buckets.get(refKey);
     if (bucket === undefined) continue;
     const entries = Array.from(bucket.rounds.entries());
-    const rows = entries.map(([, row]) => row);
+    const rows = entries.map(([, entry]) => entry.row);
     const counts = rev.numberedRounds(rows, { round_counting: options.round_counting });
     const ordinary = counts.at(-1) ?? 0;
     const workerRun = rev.runKey(bucket.decision.worker_run);
-    const finalCap = (workerRun === undefined ? undefined : bucket.rounds.get(workerRun))
-      ?.cap_decision;
+    const finalCap = (workerRun === undefined ? undefined : bucket.rounds.get(workerRun))?.row
+      .cap_decision;
     const said = rev.truthy(finalCap) ? finalCap : bucket.decision.decision;
     const outcome = typeof said === "string" ? said : "";
     const latest = rows.at(-1) ?? {};
@@ -311,12 +448,14 @@ function evaluateBuckets(
     const governed = outcome !== "" || ordinary >= options.max_rounds;
     if (!governed && targets.has(refKey))
       advisories.push(
-        ...redesignAdvisories(
+        ...ordinaryAdvisories(
           refKey,
+          bucket,
           entries,
           counts,
           redesigns,
           options,
+          threshold,
           aliasedRepo,
           assetsFlag,
           ledger,
@@ -328,18 +467,18 @@ function evaluateBuckets(
 }
 
 /**
- * Evaluate `review-round`, `review-cap`, and `friction` history for `repo` and the open snapshot
- * `threads`. Rows with implementer findings defer to Python so escalation formatting stays
- * single-sourced.
+ * Evaluate `review-round`, `review-cap`, `select`, `escalate`, and `friction` history for `repo`
+ * and the open snapshot `threads`.
  */
 export function readReviewState(input: ReviewInput): ReviewState {
-  const assetsFile = readAssetsFile(resolve(input.cwd, input.assetsPath));
+  const assetsFile = readAssetsFile(resolve(input.cwd, input.assetsPath), true);
   const aliases = repoAliases(assetsFile.map);
   const aliasedRepo = aliasRepo(input.repo, aliases) ?? input.repo;
   const ledger = join(input.ledgerDir, "ledger.jsonl");
   const { buckets, keys, redesigns } = collectBuckets(ledger, aliases, aliasedRepo);
   if (keys.length === 0) return EMPTY_REVIEW;
-  const options = toReviewOptions(input);
+  const options = toReviewOptions(input, assetsFile);
+  const threshold = findingsThreshold(assetsFile.map);
   const targets = new Set<string>();
   for (const thread of input.threads) {
     const refRaw = ledgerRefKey(thread.ref);
@@ -354,6 +493,7 @@ export function readReviewState(input: ReviewInput): ReviewState {
     targets,
     redesigns,
     options,
+    threshold,
     aliasedRepo,
     input.assetsFlag,
     ledger,

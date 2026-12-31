@@ -94,7 +94,7 @@ export function ownPolicy(
   if (repoDir) return true;
   const where = { cwd: env.repoRoot, env: env.env ?? deferNow("no environment") };
   const aliases = repoAliases(assets);
-  return repoOf("", where, (name) => aliasRepo(name, aliases) ?? name) === repo;
+  return repoOf("", where, aliases) === repo;
 }
 
 /** The labels that spell the number, leading zeros and all. */

@@ -11,6 +11,7 @@ import { formatStatusNow } from "./status-now.ts";
 
 export { callerOffset } from "../shared/caller-zone.ts";
 export { hasFastTierDefault } from "./probe-accounts.ts";
+export { catalogPathFromCwd, collapseParents } from "./probe-caller.ts";
 export { commitCapabilityAssets } from "./probe-capability-file.ts";
 
 const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
