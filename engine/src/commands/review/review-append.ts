@@ -185,10 +185,12 @@ export function reviewWriter(path: string, assets: StorageAssets, env: WriterEnv
     try {
       const rotateAt = rotation();
       const real = ledgerPath(path, true, env.ordered);
+      const keys: string[] = [];
       const lineOf = (ordered = false) =>
         hostLine(env.env, (id) => {
-          const sealed = (event: Row) => {
-            const key = env.key?.() ?? randomUUID().replaceAll("-", "");
+          const sealed = (event: Row, index: number) => {
+            const key = keys[index] ?? env.key?.() ?? randomUUID().replaceAll("-", "");
+            keys[index] = key;
             const seal = { host: id, key, version: env.skillVersion };
             if (event instanceof Map) return parsedLine(event, seal, ordered);
             if (!ordered) return reviewLine(event, seal);

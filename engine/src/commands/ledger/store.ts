@@ -226,16 +226,17 @@ export function appendPreflight(real: string, rotateAt?: number): void {
 }
 
 /** Only ENOENT permits a marked create. Check the returned descriptor in either case. */
-function openPlain(path: string, flags = OPEN): number {
+function openPlain(path: string, flags = OPEN, changed?: () => void): number {
   let fd = -1;
   try {
     fd = openSync(path, flags, 0o666);
+    if (flags !== OPEN) changed?.();
     const info = fstatSync(fd);
     if (info.isFile() && (flags !== OPEN || !needsCreateCheck(path, info.uid))) return fd;
   } catch (error) {
     if (fd < 0 && flags === OPEN && (error as NodeJS.ErrnoException).code === "ENOENT") {
       markWrite(path);
-      return openPlain(path, OPEN | constants.O_CREAT);
+      return openPlain(path, OPEN | constants.O_CREAT, changed);
     }
     if (fd >= 0) release(fd);
     throw new Deferral("ledger path is not a plain file", { cause: error });
@@ -318,16 +319,22 @@ function syncLedgerDir(real: string, durable: boolean): void {
  * name. The caller holds the writers' lock. A failure can defer internally, but the write guard
  * blocks fallback once the rename is attempted.
  */
-export function archiveLedger(real: string, fd: number, durable: boolean): void {
+export function archiveLedger(
+  real: string,
+  fd: number,
+  durable: boolean,
+  changed?: () => void,
+): void {
   const archive = nextArchive(real);
   fsyncSync(fd);
   markWrite(archive);
   renameSync(real, archive);
+  changed?.();
   syncLedgerDir(real, durable);
 }
-function rotate(real: string, fd: number, durable: boolean): number {
-  archiveLedger(real, fd, durable);
-  const next = openPlain(real);
+function rotate(real: string, fd: number, durable: boolean, changed?: () => void): number {
+  archiveLedger(real, fd, durable, changed);
+  const next = openPlain(real, OPEN, changed);
   release(fd);
   return next;
 }
@@ -338,10 +345,15 @@ function openLedger(real: string, durable: boolean, rotateAt: number): number {
   requireSingle(real);
   return openStream(real, durable, rotateAt);
 }
-export function openStream(real: string, durable: boolean, rotateAt: number): number {
-  let fd = openPlain(real);
+export function openStream(
+  real: string,
+  durable: boolean,
+  rotateAt: number,
+  changed?: () => void,
+): number {
+  let fd = openPlain(real, OPEN, changed);
   try {
-    if (rotateAt > 0 && fstatSync(fd).size >= rotateAt) fd = rotate(real, fd, durable);
+    if (rotateAt > 0 && fstatSync(fd).size >= rotateAt) fd = rotate(real, fd, durable, changed);
     if (durable) {
       const marked = hasDirSyncMarker(real);
       if (marked) markWrite(real);
@@ -512,5 +524,26 @@ export function appendBestEffort(real: string, linesOf: () => string[], rotateAt
     } catch {
       // closing the connection dropped the lock
     }
+  }
+}
+
+/** Under the target lock, check the same flags as openPlain without creating a stream. */
+export function validateStream(path: string, limit: number): void {
+  if (!exists(path, true)) {
+    allow(dirname(path), constants.W_OK | constants.X_OK);
+    return;
+  }
+  let fd: number;
+  try {
+    fd = openSync(path, OPEN);
+  } catch (error) {
+    throw new Deferral("ledger destination needs Python", { cause: error });
+  }
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile() || needsCreateCheck(path, info.uid)) deferNow("ledger is not a plain file");
+    if (limit > 0 && info.size >= limit) nextArchive(path);
+  } finally {
+    release(fd);
   }
 }

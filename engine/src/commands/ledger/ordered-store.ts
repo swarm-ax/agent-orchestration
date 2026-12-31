@@ -18,6 +18,7 @@ import {
   AppendFailed,
   archiveLedger,
   openStream,
+  validateStream,
   prepareLedgerDir,
   syncAndRelease,
   withLedgerLock,
@@ -129,8 +130,9 @@ function switchLocked(state: State): boolean {
     );
     try {
       if (!fstatSync(fd).isFile()) return deferNow("ledger is not a regular file");
-      state.changed = true;
-      archiveLedger(state.real, fd, state.options.durable);
+      archiveLedger(state.real, fd, state.options.durable, () => {
+        state.changed = true;
+      });
     } finally {
       closeSync(fd);
     }
@@ -146,20 +148,29 @@ function numbered(unit: string, order: number): string {
   return prefix + unit.slice(1).replaceAll("\n{", "\n" + prefix);
 }
 
-function commit(state: State, lines: Lines): void {
+function commit(state: State, plain: readonly string[], numberedRows: readonly string[]): void {
   const { options, real, usage, desired } = state;
   const splitUsage = options.split && options.telemetry;
   const target = splitUsage ? usage : real;
   const limit = splitUsage ? options.usageRotateAt : options.rotateAt;
+  const prepare = () => {
+    validateStream(target, limit);
+    return switchLocked(state);
+  };
+  const changed = () => {
+    state.changed = true;
+  };
   const write = (ordered: boolean, both: boolean) => {
     if (options.guard?.() === false) return;
-    options.ready?.();
+    validateStream(target, limit);
     const order = ordered ? reserve(state, both) : undefined;
-    const rows = lines(ordered);
-    for (const row of rows) {
-      const fd = openStream(target, options.durable, limit);
+    let first = true;
+    for (const row of ordered ? numberedRows : plain) {
+      const fd = openStream(target, options.durable, limit, changed);
       try {
-        state.changed = true;
+        changed();
+        if (first) options.ready?.();
+        first = false;
         writeRow(fd, order === undefined ? row : numbered(row, order), target);
       } finally {
         syncAndRelease(fd, options.durable);
@@ -169,7 +180,7 @@ function commit(state: State, lines: Lines): void {
   for (let attempt = 0; attempt < 2; attempt++) {
     const before = mode(state);
     if ((before ?? "M") !== desired || (before === undefined && !isAbsent(usage)))
-      bothLocks(state, () => switchLocked(state));
+      bothLocks(state, prepare);
     if (desired === "S" && isAbsent("/proc/self/fdinfo")) break;
     if (
       withLedgerLock(
@@ -186,7 +197,7 @@ function commit(state: State, lines: Lines): void {
       return;
   }
   bothLocks(state, () => {
-    write(switchLocked(state), true);
+    write(prepare(), true);
     return true;
   });
 }
@@ -202,9 +213,11 @@ export function appendStream(real: string, options: Batch, lines: Lines): void {
     changed: false,
     options,
   };
+  const numberedRows = lines(true);
+  const plain = options.split ? numberedRows : lines(false);
   prepareLedgerDir(real);
   try {
-    commit(state, lines);
+    commit(state, plain, numberedRows);
   } catch (error) {
     if (!state.changed || error instanceof AppendFailed) throw error;
     throw new AppendFailed(`ledger append failed: ${(error as Error).message}`);

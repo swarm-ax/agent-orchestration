@@ -1,11 +1,20 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  symlinkSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import test, { type TestContext } from "node:test";
 
 import { holdLockDb } from "../shared/lock-db.ts";
+import { Deferral } from "../shared/result.ts";
 import { appendStream } from "./ordered-store.ts";
 import { AppendFailed, LEDGER_LOCK } from "./store.ts";
 
@@ -207,17 +216,114 @@ await test("a mode change while waiting retries under decision then usage locks"
 await test("admission may hold, interruption after reservation leaves a gap and never defers", (t) => {
   const dir = sandbox(t, { ".order": "S" });
   const path = dir + "/ledger";
-  appendStream(path, { ...split, guard: () => false }, () => assert.fail("held"));
+  appendStream(path, { ...split, guard: () => false }, () => ['{"event":"gate"}\n']);
   assert.equal(readFileSync(path + ".order", "utf8"), "S");
   assert.throws(
     () =>
-      appendStream(path, split, () => {
-        throw new Error("interrupted");
-      }),
+      appendStream(
+        path,
+        {
+          ...split,
+          ready: () => {
+            throw new Error("interrupted");
+          },
+        },
+        () => ['{"event":"gate"}\n'],
+      ),
     AppendFailed,
   );
   assert.equal(readFileSync(path + ".order", "utf8"), "SS");
-  assert.equal(tree(dir)["ledger"], undefined);
+  assert.equal(tree(dir)["ledger"], "");
   appendStream(path, split, () => ['{"event":"gate"}\n']);
   assert.equal(readFileSync(path, "utf8"), '{"_ledger_order":3,"event":"gate"}\n');
+});
+
+for (const mode of ["S", "M", "S?"]) {
+  await test(
+    "unsafe usage destination defers before ready, switch or repair " + mode,
+    async (t) => {
+      const dir = sandbox(t, { "": "old", ".order": mode });
+      const path = dir + "/ledger";
+      symlinkSync("target", path + ".usage.jsonl");
+      let ready = false;
+      assert.throws(
+        () =>
+          appendStream(
+            path,
+            {
+              ...split,
+              telemetry: true,
+              ready: () => {
+                ready = true;
+              },
+            },
+            () => ['{"event":"usage"}\n'],
+          ),
+        Deferral,
+      );
+      assert.equal(ready, false);
+      assert.equal(readFileSync(path + ".order", "utf8"), mode);
+      assert.equal(readFileSync(path, "utf8"), "old");
+      assert.equal(existsSync(dir + "/target"), false);
+      const out = await result(writer(dir, true, ["split", "usage"]));
+      assert.equal(out.code, 0, out.stderr);
+      assert.equal(
+        readFileSync(dir + "/target", "utf8")
+          .trim()
+          .split("\n").length,
+        1,
+      );
+    },
+  );
+}
+await test("bad rollup precedes ready and reservation", (t) => {
+  for (const mode of ["", "M", "S"]) {
+    const path = sandbox(t, { "": "old", ".rollup": "bad", ".order": mode }) + "/ledger";
+    let ready = false;
+    assert.throws(
+      () =>
+        appendStream(
+          path,
+          {
+            ...split,
+            split: false,
+            rotateAt: 1,
+            ready: () => {
+              ready = true;
+            },
+          },
+          () => ['{"event":"gate"}\n'],
+        ),
+      Deferral,
+    );
+    assert.equal(ready, false);
+    assert.equal(readFileSync(path + ".order", "utf8"), mode);
+  }
+});
+
+await test("usage replaced by a FIFO at lock acquisition leaves the order untouched", (t) => {
+  const dir = sandbox(t, { ".order": "S" });
+  const path = dir + "/ledger";
+  const locks = {
+    lock<T>(name: string, work: () => T): T {
+      const held = holdLockDb(name);
+      try {
+        if (name === path + ".usage.jsonl" + LEDGER_LOCK)
+          assert.equal(spawnSync("mkfifo", [path + ".usage.jsonl"], { timeout: 5000 }).status, 0);
+        return work();
+      } finally {
+        held.release();
+      }
+    },
+  };
+  assert.throws(
+    () =>
+      appendStream(
+        path,
+        { ...split, telemetry: true, locks, ready: () => assert.fail("unsafe destination") },
+        () => ['{"event":"usage"}\n'],
+      ),
+    Deferral,
+  );
+  assert.equal(readFileSync(path + ".order", "utf8"), "S");
 });
