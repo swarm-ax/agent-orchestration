@@ -43,4 +43,14 @@ await runCases([
     },
     defers: true,
   },
+  {
+    ...withoutAssets,
+    name: "answers a context mismatch natively when the held gate could not be written",
+    args: flags({ "--effort": "xhigh", "--risk": "high" }),
+    prepare: (repo) => {
+      withoutAssets.prepare(repo);
+      mkdirSync(join(repo.work, "../home/ledger.jsonl.gates.json.lock.sqlite"));
+    },
+    oracleExitCode: 1,
+  },
 ]);

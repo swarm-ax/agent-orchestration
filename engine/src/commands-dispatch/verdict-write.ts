@@ -33,7 +33,7 @@ import {
 } from "./verdict-lock.ts";
 import { boundRow, checkRow, shadowMark, type Plan } from "./verdict-rows.ts";
 
-export { prepareDispatchGate } from "./verdict-gate.ts";
+export { checkHeldGateWrite, prepareDispatchGate } from "./verdict-gate.ts";
 
 const MAX_ATTEMPTS = 3;
 const RETRY_HOLD = "__tail_changed__";

@@ -47,11 +47,8 @@ export function prepareDispatchGate(
   binding?: ReadyAttempt["plan"]["bound"],
 ): { exists: boolean; resolution: string | null | undefined } {
   const { exists, held } = precheckDispatchGate(real, repo, ref);
-  if (settings.hold !== undefined) {
-    checkGateWrite(real, `${real}.gates.json`);
+  if (!held || settings.hold !== undefined || settings.missing.length > 0)
     return { exists, resolution: undefined };
-  }
-  if (!held || settings.missing.length > 0) return { exists, resolution: undefined };
   if (final || binding?.legacy === true)
     deferNow("held gate with a final review or legacy binding");
   checkGateWrite(real, `${real}.gates.json`);
@@ -60,6 +57,11 @@ export function prepareDispatchGate(
     resolution:
       settings.off === true ? null : (fingerprint?.() ?? deferNow("dispatch resolution inputs")),
   };
+}
+
+/** A hold writes the gate: defer before any lock when it cannot. Call after the read-only refusals. */
+export function checkHeldGateWrite({ hold }: CheckedSettings["settings"], real: string): void {
+  if (hold !== undefined) checkGateWrite(real, `${real}.gates.json`);
 }
 
 /** Called with the reviews lock held. An existing index also takes the shared gate lock. */
