@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
+  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -126,6 +127,34 @@ function defers(box: Box, event: string, kind: string, caller?: Record<string, s
   assert.equal(actual.status, "defer", JSON.stringify(actual));
   assert.equal(bytes(box), before);
 }
+
+await test("a zone the engine cannot stamp exactly defers before any lock or write", () => {
+  inSandbox((box) => {
+    const redefined = join(box.dir, "zones");
+    mkdirSync(redefined);
+    for (const name of ["UTC", "Universal"])
+      cpSync("/usr/share/zoneinfo/Asia/Kolkata", join(redefined, name), { dereference: true });
+    const zones = [
+      // An offset of a day or more, where Python raises.
+      ...["GMT+24", "GMT-24", "GMT+25", "GMT-99"].map((TZ) => ({ TZ })),
+      // `TZDIR` can give the names that mean UTC another offset.
+      ...["UTC", ""].map((TZ) => ({ TZ, TZDIR: redefined })),
+      // DST without rules follows the host's `posixrules`.
+      ...["CET-1CEST", "CET-1CEST-3", "<-03>3<-02>", "CET-1CEST,"].map((TZ) => ({ TZ })),
+      { TZ: "EST5EDT", TZDIR: join(box.dir, "no-zones") },
+      // Forms only `date` would answer, and it ignores `TZDIR`.
+      { TZ: ":UTC" },
+    ];
+    for (const zone of zones) {
+      const actual = port(box, "e-tz", "update", zone);
+      assert.equal(actual.status, "defer", `${JSON.stringify(zone)} ${JSON.stringify(actual)}`);
+      assert.equal(actual.reason, "the time zone needs Python", JSON.stringify(zone));
+      assert.equal(bytes(box), null);
+      assert.equal(existsSync(`${box.ledger}.reports.lock`), false);
+      assert.equal(existsSync(`${box.ledger}.write.lock.sqlite`), false);
+    }
+  });
+});
 
 /** The port answers as Python does for a recorded event, and leaves the ledger as it is. */
 function answers(box: Box, event: string, kind: string, caller?: Record<string, string>): void {
@@ -639,7 +668,7 @@ function stampsLikePython(zone: Record<string, string>): void {
 }
 
 await test("a new event is stamped in the caller's zone", () => {
-  for (const TZ of ["XST5:30", "America/Bogota", "Asia/Kathmandu", ":UTC", "", "Not/AZone"])
+  for (const TZ of ["XST5:30", "America/Bogota", "Asia/Kathmandu", "", "Not/AZone"])
     stampsLikePython({ TZ });
 });
 

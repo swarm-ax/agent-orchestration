@@ -6,6 +6,9 @@ const RULE = "M([0-9]{1,2})[.]([1-5])[.]([0-6])(?:/([+-]?[0-9]{1,3}(?::[0-9]{1,2
 const BARE_DST = pythonRegex(`^${NAME}${OFFSET}${NAME}${OFFSET}?\\Z`);
 const ZONE = pythonRegex(`^${NAME}${OFFSET}(?:${NAME}${OFFSET}?,${RULE},${RULE})?\\Z`);
 
+/** A DST name and no rules: libc takes the changes from the host's `posixrules`. */
+export const isBareDst = (zone: string): boolean => BARE_DST.test(zone);
+
 function clock(text: string, maxHours: number): number | undefined {
   const [hours = 0, minutes = 0, seconds = 0] = text
     .replace("-", "")

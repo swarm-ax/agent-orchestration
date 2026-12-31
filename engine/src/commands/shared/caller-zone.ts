@@ -1,10 +1,10 @@
 import { spawnSync } from "node:child_process";
-import { statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 
 import type { HostInput } from "../../host/types.ts";
 import { pythonRegex } from "../../parity/regex.ts";
 import { readRegularFile } from "../../regular-file.ts";
-import { posixOffset } from "./posix-zone.ts";
+import { isBareDst, posixOffset } from "./posix-zone.ts";
 import { deferNow } from "./result.ts";
 
 type Env = HostInput["env"];
@@ -79,6 +79,22 @@ function knownOffset(env: Env, seconds: number): number | undefined {
   }
 }
 
+/**
+ * `knownOffset` less the forms it only approximates, for a row written in Python's place: there a
+ * caller defers rather than asking `date`.
+ */
+function exactOffset(env: Env, seconds: number): number | undefined {
+  const { TZ: zone, TZDIR: custom } = env;
+  // `TZDIR` can give the files behind the UTC names another offset.
+  if ((custom ?? "") !== "" && (zone === "" || zone === "UTC")) return undefined;
+  const folder = database(env);
+  if (folder === undefined) return undefined;
+  if (zone !== undefined && isBareDst(zone) && !existsSync(`${folder}/${zone}`)) return undefined;
+  const offset = knownOffset(env, seconds);
+  // Python refuses an offset of a day or more.
+  return offset !== undefined && Math.abs(offset) < 86_400 ? offset : undefined;
+}
+
 /** The last resort for forms not modelled here. uutils `date` ignores TZDIR and bare DST names. */
 function dateOffset(env: Env, seconds: number): number | undefined {
   const at = process.platform === "darwin" ? ["-r", String(seconds)] : ["-d", `@${seconds}`];
@@ -97,16 +113,19 @@ function dateOffset(env: Env, seconds: number): number | undefined {
   return WALL.test(wall) ? Date.parse(wall + "Z") / 1000 - seconds : undefined;
 }
 
+function minutesEast(offset: number | undefined): number {
+  if (offset === undefined) return deferNow("the time zone needs Python");
+  if (offset % 60 !== 0) return deferNow("UTC offset with seconds");
+  return offset / 60;
+}
+
 /**
  * Minutes east of UTC in the caller's zone. `Date` cannot answer even for this process's own zone:
  * V8 ignores POSIX strings such as `IST-5:30` and uses the system zone.
  */
 export function callerOffset(env: Env, at: Date): number {
   const seconds = Math.floor(at.getTime() / 1000);
-  const offset = knownOffset(env, seconds) ?? dateOffset(env, seconds);
-  if (offset === undefined) return deferNow("the time zone needs Python");
-  if (offset % 60 !== 0) return deferNow("UTC offset with seconds");
-  return offset / 60;
+  return minutesEast(knownOffset(env, seconds) ?? dateOffset(env, seconds));
 }
 
 export function offsetText(minutes: number): string {
@@ -115,9 +134,14 @@ export function offsetText(minutes: number): string {
   return `${minutes < 0 ? "-" : "+"}${pad(Math.floor(size / 60))}:${pad(size % 60)}`;
 }
 
-/** `datetime.now().astimezone().isoformat(timespec="seconds")` in the caller's zone. */
-export function callerIso(env: Env, at: Date): string {
-  const offset = callerOffset(env, at);
+function isoAt(at: Date, offset: number): string {
   const wall = new Date(at.getTime() + offset * 60_000).toISOString().slice(0, 19);
   return wall + offsetText(offset);
 }
+
+/** `datetime.now().astimezone().isoformat(timespec="seconds")` in the caller's zone. */
+export const callerIso = (env: Env, at: Date): string => isoAt(at, callerOffset(env, at));
+
+/** `callerIso` only where the zone is modelled exactly; anything else defers. */
+export const exactCallerIso = (env: Env, at: Date): string =>
+  isoAt(at, minutesEast(exactOffset(env, Math.floor(at.getTime() / 1000))));
