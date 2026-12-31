@@ -146,7 +146,17 @@ function selectItem(
 ): RoutingResult {
   if (!resolved.pairs.length && resolved.discovery.length)
     deferNow("all excluded item may write a gate");
-  if (name === "--run-id") return selectUnbound(flags, resolved, env);
+  if (name === "--run-id")
+    return selectUnbound(
+      flags,
+      {
+        pairs: resolved.pairs,
+        context: resolved.context,
+        inputs: resolved.inputs,
+        paths: resolved.paths,
+      },
+      env,
+    );
   const call = itemCall(flags, resolved);
   if (call === undefined || !assetsPresent(env) || env.repoRoot === "")
     return deferNow(`${name} needs Python`);
