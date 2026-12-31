@@ -18,7 +18,7 @@ export function directoryId(path: string): string {
   return `${stat.dev}:${stat.ino}`;
 }
 
-function parseSkillVersion(path: string): string | undefined {
+export function parseSkillVersion(path: string): string | undefined {
   try {
     const value = readFileSync(path, "utf8").split('version: "')[1]?.split('"')[0];
     return value !== undefined && value !== "" ? value : undefined;

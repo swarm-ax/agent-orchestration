@@ -1,4 +1,3 @@
-// Top-level live `probe` runner + `probe --init` under lock K (AC-16d3a, #618).
 import { dirname, join, resolve } from "node:path";
 
 import { assetsPath, preference, preferenceNumber } from "../../core/assets.ts";
@@ -366,7 +365,7 @@ export function runLiveProbeCommand(
       plans.flatMap((t) => (t.kind === "local" ? [t.sample] : [])),
     );
     const live = plans.some((t) => t.kind === "live");
-    const rerun = options?.rerunArgv ?? ["orch.py", "probe", ...argv];
+    const rerun = options?.rerunArgv ?? defaults.orchCommandWords(undefined, ["probe", ...argv]);
     const dry = applyPlan(
       pre,
       { ...initial, ...known },

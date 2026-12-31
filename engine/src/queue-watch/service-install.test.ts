@@ -174,8 +174,9 @@ for (const platform of ["linux", "darwin"] as const) {
         ),
       );
       for (const setting of [
-        "MemoryMax=96M",
-        "CPUQuota=10%",
+        "MemoryMax=512M",
+        "CPUQuota=50%",
+        "KillMode=process",
         "Restart=always",
         "RestartSec=30",
         "StartLimitIntervalSec=0",
@@ -185,6 +186,7 @@ for (const platform of ["linux", "darwin"] as const) {
     } else {
       assert.match(text, pythonRegex(String.raw`stable skill &amp; % \$.*/scripts/orch`));
       assert.match(text, pythonRegex(String.raw`<key>KeepAlive</key><true/>`));
+      assert.ok(text.includes("<key>AbandonProcessGroup</key><true/>"));
     }
     const again = f.run("install", "--apply");
     assert.equal(again.code, 0, again.output);
