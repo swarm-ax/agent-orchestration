@@ -12,6 +12,11 @@ import type { SelectHost } from "./select-host.ts";
 import { deferNow } from "./types.ts";
 
 export type Offers = ReturnType<typeof implementerOffers>;
+/** What a scan of exhausted offers reads. */
+export type ScanOffers = Pick<
+  Offers,
+  "author" | "assets" | "shared" | "poolId" | "grants" | "scan"
+>;
 /** An instant and the UTC offset, in minutes, that Python would print it with. */
 type Reset = { ms: number; off: number };
 type Row = {
@@ -117,7 +122,7 @@ function clears(
 }
 
 function exhaustedRow(
-  offers: Offers,
+  offers: ScanOffers,
   host: SelectHost,
   pair: string,
   floor: number,
@@ -178,7 +183,7 @@ export type Exhausted = { reset: Reset | undefined; needs: string };
 
 /** `undefined` when no exhausted offer would reach `floor`. */
 export function exhaustedTier(
-  offers: Offers,
+  offers: ScanOffers,
   host: SelectHost,
   available: readonly string[],
   tier: string,

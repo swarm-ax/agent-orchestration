@@ -277,3 +277,25 @@ export function selectAvailable(flags: Flags): string | undefined {
   const override = trackedOverride(flags);
   return override === undefined ? undefined : override.provider + ":" + override.model;
 }
+
+const localQuery = pythonRegex(String.raw`^[a-zA-Z][a-zA-Z0-9_.-]{0,62}\Z`);
+const shared = ["--ref", "--assets", "--available", "--role", "--complexity", "--risk"];
+const coordinator = [...shared, "--coordination", "--current", "--phase", "--surface-rule"];
+const worker = [...shared, "--plan"];
+
+export function queryForm(
+  flags: Flags,
+  env: RoutingEnv,
+): "plan" | "ladder" | "defaults" | undefined {
+  const role = text(flags, "--role");
+  const ref = text(flags, "--ref");
+  if (!localQuery.test(ref) || ref.endsWith("-") || !env.repoRoot) return;
+  const orch = role === "orchestrator";
+  if (![...flags.keys()].every((key) => (orch ? coordinator : worker).includes(key))) return;
+  if (!flags.has("--available") || text(flags, "--available").startsWith("@")) return;
+  if (orch) return flags.has("--coordination") ? "ladder" : undefined;
+  if (role !== "" && role !== "implementer") return;
+  if (!flags.has("--complexity") || !flags.has("--risk")) return;
+  if (flags.has("--plan")) return !flags.has("--role") ? "plan" : undefined;
+  return assetsPresent(env) ? undefined : "defaults";
+}

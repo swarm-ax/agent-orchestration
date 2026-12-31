@@ -1,6 +1,7 @@
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 
+import type { ExitWatch } from "../../src/queue-watch/hook-record.ts";
 import { stateDir, type Env } from "../../src/queue-watch/state-dir.ts";
 import type { Watch } from "../../src/queue-watch/store.ts";
 import { DEFAULT_CONFIG } from "./types.ts";
@@ -8,7 +9,7 @@ import { waitForQueue, type WaitDeps } from "./wait.ts";
 
 type Identity = { kind: "unknown" } | { kind: "thread"; thread: string; dir: string };
 type HookCaller = { repo: string; env: Env };
-export type WatchedWaitDeps = Omit<WaitDeps, "queued" | "exited"> & HookCaller;
+export type WatchedWaitDeps = Omit<WaitDeps, "starting" | "queued" | "exited"> & HookCaller;
 type Routes = { kind: "enqueue"; head: string } | { kind: "withdraw" };
 const REGISTER_ACTION = "run orch queue-watch status and keep cli.ts wait running";
 const stat = (path: string) => lstatSync(path, { throwIfNoEntry: false });
@@ -115,35 +116,60 @@ export function watchedWait(
   usage: string,
 ): Promise<number> {
   let open: ReturnType<typeof session> | undefined;
-  const seen = new Map<number, { head: string; watch: Watch | null }>();
+  let initial: Awaited<ReturnType<typeof session>>;
+  const seen = new Map<number, Watch>();
+  const exits = new Map<number, ExitWatch>();
   return waitForQueue(
     args,
     {
       ...deps,
+      starting: async (prs) => {
+        try {
+          initial = await session(deps, true);
+        } catch {
+          return;
+        }
+        if (initial === undefined) return;
+        const { dir, thread, store } = initial;
+        for (const pr of prs) {
+          try {
+            const watch = store.findWaitWatch(dir, { repo: deps.repo, pr, thread });
+            if (watch !== undefined) exits.set(pr, watch);
+          } catch {
+            warning(pr, "could not read the watch");
+          }
+        }
+      },
       queued: async (pr, head) => {
-        if (seen.get(pr)?.head === head) return;
         try {
           const at = await (open ??= session(deps, false));
           if (at === undefined) return;
           const { dir, thread, store } = at;
           try {
             const wanted = register(deps.repo, pr, head, thread);
-            const watch = store.applyQueueHook(dir, { kind: "wait", wanted }, Date.now());
-            seen.set(pr, { head, watch });
+            const previous = seen.get(pr) ?? null;
+            const watch = store.applyQueueHook(dir, { kind: "wait", wanted, previous }, Date.now());
+            if (watch !== null) {
+              seen.set(pr, watch);
+              exits.set(pr, watch);
+              return;
+            }
           } catch (error) {
             if (!(error instanceof store.StateBusy)) throw error;
           }
+          const prior = exits.get(pr);
+          if (prior !== undefined && store.hasWaitDeparture(dir, prior)) exits.delete(pr);
         } catch {
-          seen.set(pr, { head, watch: null });
           warning(pr, "could not register the watch");
         }
       },
-      exited: async (pr, head) => {
-        const watch = seen.get(pr)?.watch;
-        if (watch === null || watch === undefined || watch.head !== head) return;
+      exited: async (pr, head, result) => {
+        const watch = exits.get(pr);
+        if (watch?.head !== head) return;
         try {
-          const at = await open;
-          if (at !== undefined) at.store.recordWaitExit(at.dir, watch, Date.now());
+          const at = initial ?? (await open);
+          const outcome = result === "withdrawn" || result === "ejected" ? "dequeued" : result;
+          if (at !== undefined) at.store.recordWaitExit(at.dir, watch, outcome, Date.now());
         } catch {
           warning(pr, "could not record wait exit");
         }

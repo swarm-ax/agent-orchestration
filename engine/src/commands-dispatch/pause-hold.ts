@@ -1,9 +1,10 @@
-// `dispatch_check_cmd`'s first answer: a paused plan holds the ref. It exits 0 and records nothing.
+// The holds `dispatch_check_cmd` answers before it reads a receipt or an observation.
 import { dirname } from "node:path";
 
 import { readPolicy } from "../commands/selection/io.ts";
 import { dispatchPolicyField } from "../commands/selection/policy-fields.ts";
 import type { FieldCheck } from "../core/entry.ts";
+import { policyHold } from "./harness-scope.ts";
 import { heldPause } from "./held-plan.ts";
 import { isAscii, isPrintable, pyStrip } from "./pycompat.ts";
 import { receiptAssets } from "./receipt-lookup.ts";
@@ -24,8 +25,19 @@ function quietPolicy(root: string): boolean {
   return readPolicy(root, check, false).errors.length === 0;
 }
 
-/** The hold, or `undefined` to leave the call to the checks that follow, which defer on any doubt. */
-export function pausedHold(
+/** Python holds on the checkout's policy first, then on a paused plan. */
+export function entryHold(
+  args: ReturnType<typeof readArgs>,
+  env: DispatchEnv,
+): DispatchResult | undefined {
+  return policyHold(args, env) ?? pausedHold(args, env);
+}
+
+/**
+ * A paused plan holds the ref: it exits 0 and records nothing. `undefined` leaves the call to the
+ * checks that follow, which defer on any doubt.
+ */
+function pausedHold(
   args: ReturnType<typeof readArgs>,
   env: DispatchEnv,
 ): DispatchResult | undefined {
@@ -38,7 +50,7 @@ export function pausedHold(
   if (env.assetsPath.startsWith("~")) return undefined;
   try {
     const assets = literalPath(env.cwd, env.assetsPath, env.env?.HOME);
-    receiptAssets(env, assets);
+    receiptAssets(env, assets, flagValue(args, "--harness"));
     if (!quietPolicy(env.repoRoot)) return undefined;
     const hold = heldPause(`${dirname(assets)}/plans`, ref);
     return hold === undefined ? undefined : handled(0, [action(hold)]);

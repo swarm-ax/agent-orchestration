@@ -130,6 +130,7 @@ export const flagValue = (parsed: Parsed, name: string): string | undefined => {
   return typeof value === "string" ? value : undefined;
 };
 export { transfersSet, withoutPython } from "../commands/shared/standalone.ts";
+export { effectiveAssets } from "../host/harness-view.ts";
 
 /** The names under `models.avoid`, in a shape Python takes as read. */
 export function requirePlainAvoid(assets: YamlMap): unknown[] {

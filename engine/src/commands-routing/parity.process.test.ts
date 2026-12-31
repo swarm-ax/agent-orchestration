@@ -147,7 +147,7 @@ const cases: Case[] = [
   sel("abbreviated flag", ["--avail", known]),
   sel("help", ["--help"], {}),
   sel("positional", [known]),
-  sel("recording flags", ["--available", known, ...worker, "--ref", "PR-1"], { defers: true }),
+  sel("item query without assets", ["--available", known, ...worker, "--ref", "PR-1"]),
   sel("full output", ["--available", known, "--full"], { defers: true }),
   sel("value that starts with a dash", ["--available", "-x"]),
   sel("repository implementer empty checkout", [

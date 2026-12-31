@@ -67,6 +67,17 @@ void test("preflight and empty batches leave no state; refused layouts give migr
   }
 });
 
+void test("an unrelated .split file leaves quota history admissible", (t) => {
+  const f = fixture(t);
+  const sidecar = f.ledger + ".split";
+  fs.writeFileSync(f.ledger, prior);
+  fs.writeFileSync(sidecar, "unrelated\n");
+  preflightQuotaHistory({ ...f, splitPolicy: "defer" })([]);
+  assert.equal(fs.readFileSync(f.ledger, "utf8"), prior);
+  assert.equal(fs.readFileSync(sidecar, "utf8"), "unrelated\n");
+  assert.deepEqual(fs.readdirSync(f.cwd), ["ledger.jsonl", "ledger.jsonl.split"]);
+});
+
 void test("admission tolerates a busy writer without rotating or appending", (t) => {
   const f = fixture(t, "rotate_bytes: 1");
   fs.writeFileSync(f.ledger, prior);

@@ -60,6 +60,7 @@ const spare = assets(
 );
 
 const ranked: Case[] = [
+  { name: "local ref query", args: ladder("1", offers, "--ref", "x"), assets: plain },
   {
     name: "default phase effort keeps the current route alongside the spare quota advisory",
     args: ladder(
@@ -394,7 +395,7 @@ const deferred: Case[] = [
     env: { GIT_DIR: "../repo/.git", GIT_WORK_TREE: "../repo" },
     python: "repair the policy",
   },
-  ...["--ref", "--run-id", "--phase"].map((flag) => ({
+  ...["--run-id", "--phase"].map((flag) => ({
     name: `recording flag ${flag}`,
     args: ladder("1", offers, flag, flag === "--phase" ? "plan" : "x"),
     assets: plain,

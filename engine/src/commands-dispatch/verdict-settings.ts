@@ -10,12 +10,14 @@ import { skillFile } from "../skill-dir.ts";
 import { isAscii, isPrintable, pyStrip } from "./pycompat.ts";
 import {
   deferNow,
+  effectiveAssets,
   flagValue,
   type readArgs,
   requirePlainAvoid,
   verificationOff,
 } from "./result.ts";
 
+const ALIAS = pythonRegex(String.raw`^[A-Za-z0-9._/-]+\Z`);
 const RUNG = pythonRegex(
   String.raw`^([A-Za-z0-9._-]+):([^@\s]+)@(none|low|medium|high|xhigh|max|ultra)\Z`,
 );
@@ -88,62 +90,13 @@ function pool(assets: YamlMap, id: string): YamlMap | undefined {
   });
 }
 
-const ALIAS = pythonRegex(String.raw`^[A-Za-z0-9._/-]+\Z`);
-const HARNESS = pythonRegex(String.raw`^[A-Za-z0-9][A-Za-z0-9._-]*\Z`);
-
-/** Resolve only configurations whose aliases have one owner across all scopes. */
-function providerAliases(assets: YamlMap, harness?: string): Map<string, string> {
-  const aliases = new Map<string, string>();
-  const owners = new Map<string, string>();
-  const providers = assets.get("providers");
-  const ids = new Set<string>();
-  for (const entry of Array.isArray(providers) ? providers : []) {
-    const id = entry instanceof Map ? entry.get("id") : undefined;
-    if (typeof id !== "string" || !ALIAS.test(id) || ids.has(id.toLowerCase()))
-      return deferNow("provider aliases");
-    ids.add(id.toLowerCase());
-  }
-  for (const entry of Array.isArray(providers) ? providers : []) {
-    if (entry instanceof Map && entry.has("aliases"))
-      addProviderAliases(entry, harness, ids, owners, aliases);
-  }
-  return aliases;
-}
-
-function addProviderAliases(
-  entry: YamlMap,
-  harness: string | undefined,
-  ids: Set<string>,
-  owners: Map<string, string>,
-  aliases: Map<string, string>,
-): void {
-  const id = entry.get("id") as string;
-  const raw: unknown = entry.get("aliases");
-  const scopes: [string | undefined, unknown][] =
-    raw instanceof Map ? Array.from((raw as YamlMap).entries()) : [[undefined, raw]];
-  for (const [scope, value] of scopes) {
-    if (scope !== undefined && (typeof scope !== "string" || !HARNESS.test(scope)))
-      deferNow("provider aliases");
-    const list = scope !== undefined && typeof value === "string" ? [value] : value;
-    if (!Array.isArray(list)) deferNow("provider aliases");
-    for (const alias of list) {
-      if (typeof alias !== "string" || !ALIAS.test(alias)) deferNow("provider aliases");
-      const key = alias.toLowerCase();
-      if (owners.has(key) || ids.has(key)) deferNow("provider aliases");
-      owners.set(key, id);
-      aliases.set(key, scope === undefined || scope === harness || harness === undefined ? id : "");
-    }
-  }
-}
-
-/** Canonical provider ID for the selected harness, without harness overlays. */
+/** Canonical provider ID under the selected harness, as `canonical_provider` names it. */
 export function canonicalPool(
   assets: YamlMap,
   id: string,
   harness?: string,
 ): [string, YamlMap | undefined] {
-  const named = providerAliases(assets, harness).get(id.toLowerCase()) ?? id;
-  if (named === "") return deferNow("provider aliases");
+  const named = effectiveAssets(assets, harness).canonicalProvider(id);
   const found = pool(assets, named);
   return [found === undefined ? named : (found.get("id") as string), found];
 }
