@@ -55,10 +55,12 @@ function bounded(path: string, limit: number): Uint8Array {
   try {
     const info = fstatSync(fd);
     if (!info.isFile() || info.size > limit) deferNow("backlog file needs Python");
-    const bytes = Buffer.alloc(info.size);
+    // One byte more than declared: a pseudo-file says it is empty and still has content.
+    const bytes = Buffer.alloc(info.size + 1);
     let got = 0;
     for (let read = 1; read > 0 && got < bytes.length; got += read)
       read = readSync(fd, bytes, got, bytes.length - got, null);
+    if (got > info.size) deferNow("backlog file needs Python");
     return bytes.subarray(0, got);
   } finally {
     closeSync(fd);

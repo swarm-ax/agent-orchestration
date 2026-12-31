@@ -29,9 +29,10 @@ function box(t: TestContext) {
   return { top, env, ledger: join(state, "ledger.jsonl"), cache: join(top, "cache") };
 }
 
-/** About `mib` MiB of kept rows, lines ending in `end`. */
-function kept(path: string, mib: number, end = "\n"): void {
-  const line = row({ pad: "x".repeat(1 << 20) }).trim() + end;
+/** About `mib` MiB of kept rows of `char`, lines ending in `end`. */
+function kept(path: string, mib: number, end = "\n", char = "x"): void {
+  const pad = char.repeat(Math.ceil((1 << 20) / Buffer.byteLength(char)));
+  const line = row({ pad }).trim() + end;
   const fd = fs.openSync(path, "w");
   for (let at = 0; at < mib; at++) fs.writeSync(fd, line);
   fs.closeSync(fd);
@@ -44,6 +45,27 @@ void test("F1: the bound covers every segment read whole for its carriage return
   kept(ledger + ARCHIVE, 33, "\r");
   kept(ledger + ".archive-0000000000000002", 33, "\r");
   assert.throws(() => backlogRows(ledger, env, []));
+});
+
+// Each takes three bytes and one UTF-16 unit: the bound is in bytes.
+void test("F1: the bytes of every segment count, not their UTF-16 units", (t) => {
+  const { env, ledger } = box(t);
+  kept(ledger + ARCHIVE, 33, "\n", "漢");
+  kept(ledger, 33, "\n", "漢");
+  assert.throws(() => backlogRows(ledger, env, []), exceeds);
+});
+
+void test("F1: a scanned segment and a recovered summary are bounded in bytes", (t) => {
+  const { env, ledger, cache } = box(t);
+  const line = row({ note: "漢".repeat(100) });
+  const bytes = Buffer.byteLength(line.trim());
+  fs.writeFileSync(ledger + ARCHIVE, line);
+  assert.throws(() => segmentReader(ledger, env).lines(ARCHIVE, bytes - 1), exceeds);
+  const reader = segmentReader(ledger, env);
+  assert.ok(reader.lines(ARCHIVE, bytes));
+  reader.save();
+  assert.equal(fs.readdirSync(join(cache, "agent-orchestration", "ledger-summary")).length, 1);
+  assert.throws(() => segmentReader(ledger, env).lines(ARCHIVE, bytes - 1), exceeds);
 });
 
 void test("F1: a long line is refused before its buffer passes the bound", (t) => {
@@ -103,4 +125,10 @@ void test("F5: a link or FIFO swapped in after the check is neither followed nor
   const fifo = join(top, "fifo");
   execFileSync("mkfifo", [fifo]);
   assert.throws(() => optional(fifo), { message: "backlog file needs Python" });
+});
+
+const sizeless = { skip: process.platform !== "linux" };
+void test("a file that holds more than its size says is left to Python", sizeless, () => {
+  assert.equal(fs.statSync("/proc/version").size, 0);
+  assert.throws(() => optional("/proc/version"), { message: "backlog file needs Python" });
 });

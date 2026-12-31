@@ -12,7 +12,7 @@ import {
 import { RETAINED } from "../host/ledger.ts";
 import { readOnlyQuery } from "../regular-file.ts";
 import { UnsupportedBacklog } from "./identity.ts";
-import { BACKLOG_EVENTS, keeper, type SegmentLines } from "./ledger-source.ts";
+import { BACKLOG_EVENTS, keeper, lineBytes, type SegmentLines } from "./ledger-source.ts";
 
 type Env = Readonly<Record<string, string | undefined>>;
 
@@ -103,7 +103,7 @@ export function segmentReader(path: string, env: Env): SegmentReader {
         throw error;
       }
       // A cached summary was not scanned under this read's bound.
-      if (lines.kept.reduce((sum, [, raw]) => sum + raw.length, 0) > limit)
+      if (lines.kept.reduce((sum, [, raw]) => sum + lineBytes(raw), 0) > limit)
         throw new UnsupportedBacklog("backlog ledger exceeds the read bound");
       return lines;
     },

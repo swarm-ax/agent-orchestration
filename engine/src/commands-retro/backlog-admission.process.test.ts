@@ -140,3 +140,11 @@ void test("a backlog that defers after reading the ledger saves no summary", (t)
   assert.deepEqual(answer("20260304T010000Z"), ["defer", false]);
   assert.deepEqual(answer("2026-03-04T01:00:00Z"), ["handled", true]);
 });
+
+const sizeless = { skip: process.platform !== "linux" };
+void test("assets that hold more than their size says defer", sizeless, (t) => {
+  const box = fixture(t, assets);
+  const argv = ["--repo", "demo", "--assets", "/proc/version", "--now", now];
+  const result = runRetroCommand("backlog", argv, box);
+  assert.equal(result.status, "defer", JSON.stringify(result));
+});

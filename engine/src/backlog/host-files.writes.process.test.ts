@@ -128,6 +128,18 @@ void test("a summary that was written is read back, however little of the bound 
   });
 });
 
+void test("a summary that is not UTF-8 is not used: the archive is read again", (t) => {
+  const { env, ledger } = box(t);
+  const line = row({ issue: "#8" });
+  fs.writeFileSync(ledger + ARCHIVE, line);
+  const file = markedCache(env, ledger);
+  const bytes = fs.readFileSync(file);
+  bytes[bytes.indexOf("#8") + 1] = 0xff;
+  fs.writeFileSync(file, bytes);
+  const lines = segmentReader(ledger, env).lines(ARCHIVE, 1 << 20);
+  assert.equal(lines?.kept[0]?.[1], line.trim());
+});
+
 void test("a summary too large to read back is not written", (t) => {
   const { env } = box(t);
   const key = { mtimeNs: "0", ctimeNs: "0" };

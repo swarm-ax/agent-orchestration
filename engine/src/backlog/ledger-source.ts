@@ -47,7 +47,10 @@ function mayHoldEvent(raw: string): boolean {
   return raw.includes("\\u") || encodedEvents.some((event) => raw.includes(event));
 }
 
-/** Collects one segment's candidate lines, refusing before they pass `limit` characters. */
+/** What a kept line takes of the read bound: bytes, the unit of the file limits. */
+export const lineBytes = (raw: string): number => Buffer.byteLength(raw, "utf8");
+
+/** Collects one segment's candidate lines, refusing before they pass `limit` bytes. */
 export function keeper(limit: number): {
   kept: [offset: number, raw: string][];
   offer: (offset: number, raw: string) => void;
@@ -56,7 +59,7 @@ export function keeper(limit: number): {
   let left = limit;
   const offer = (offset: number, raw: string): void => {
     if (!mayHoldEvent(raw)) return;
-    left -= raw.length;
+    left -= lineBytes(raw);
     if (left < 0) throw new UnsupportedBacklog("backlog ledger exceeds the read bound");
     kept.push([offset, raw]);
   };
@@ -129,7 +132,7 @@ function collect(source: LedgerSource, files: ReadonlyMap<string, string>): Entr
   for (const suffix of ordered(source, files)) {
     const { count, kept } = source.lines?.(suffix, left) ?? split(source.read(suffix, left), left);
     for (const [offset, raw] of kept) {
-      left -= raw.length;
+      left -= lineBytes(raw);
       if (raw[0] === "\0" || raw[1] === "\0")
         throw new UnsupportedBacklog("ledger row could use Python's alternate JSON encoding");
       // Python's bytes JSON reader recognizes a leading UTF-8 BOM on the individual row.

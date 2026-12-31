@@ -253,7 +253,10 @@ function readCacheJson(cacheFile: string): Row | undefined {
     const info = fs.fstatSync(fd);
     if (!info.isFile() || !privateFile(info)) return undefined;
     if (!fitsCache(info.size)) return undefined;
-    const raw: unknown = JSON.parse(fs.readFileSync(fd, "utf8"));
+    const bytes = fs.readFileSync(fd);
+    // Decoding would turn a damaged byte into U+FFFD: a miss instead, and the archive is read.
+    if (!isUtf8(bytes)) return undefined;
+    const raw: unknown = JSON.parse(bytes.toString("utf8"));
     return isObj(raw) ? raw : undefined;
   } catch {
     return undefined;
