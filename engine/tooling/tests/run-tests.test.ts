@@ -167,7 +167,7 @@ void test("snapshot stale drift is bounded while fragment stale, disallowed, and
   }
 });
 
-void test("the four, eight and twelve process shards cover and balance the eligible tests", () => {
+void test("the four, eight and twelve process shards cover the eligible tests", () => {
   const files = globSync("**/*.test.ts", {
     cwd: engineRoot,
     exclude: ["**/node_modules/**"],
@@ -178,11 +178,16 @@ void test("the four, eight and twelve process shards cover and balance the eligi
   });
   // The native and exclusive groups run separately and do not need shard weights.
   const eligible = files.filter(isShardedProcessTest);
-  // Stale snapshot keys and unweighted files accumulate across pull requests, so they only warn
-  // here: an unweighted file is sharded with the default weight.
+  // Stale keys, unweighted files and shard imbalance build up across pull requests, so on the real
+  // tree they only warn: a batch of individually green changes must not fail for their sum.
   assertProcessWeightHealth({
     snapshot: new Map([...loaded.snapshot].filter(([file]) => existing.has(file))),
-    fragments: loaded.fragments,
+    fragments: new Map(
+      [...loaded.fragments].map(([name, entries]) => [
+        name,
+        new Map([...entries].filter(([file]) => existing.has(file))),
+      ]),
+    ),
     existing,
     eligible: new Set(eligible),
   });
@@ -200,22 +205,22 @@ void test("the four, eight and twelve process shards cover and balance the eligi
     );
     assert.deepEqual(shards.flat().sort(), eligible);
     const counts = shards.map((shard) => shard.length);
-    const maxCountSpread = Math.max(4, Math.ceil((eligible.length / shardCount) * 0.1));
-    assert.ok(
-      Math.max(...counts) - Math.min(...counts) <= maxCountSpread,
-      `${shardCount}-shard files per shard (limit spread ${maxCountSpread}): ${counts.join(", ")}`,
-    );
-
     const sums = shards.map((shardFiles) =>
       shardFiles.reduce(
         (sum, file) => sum + (processWeights.get(file) ?? DEFAULT_PROCESS_WEIGHT),
         0,
       ),
     );
-    assert.ok(
-      Math.max(...sums) - Math.min(...sums) <= 60,
-      `${shardCount}-shard weights in seconds: ${sums.join(", ")}`,
-    );
+    const countSpread = Math.max(...counts) - Math.min(...counts);
+    const weightSpread = Math.max(...sums) - Math.min(...sums);
+    if (
+      countSpread > Math.max(4, Math.ceil((eligible.length / shardCount) * 0.1)) ||
+      weightSpread > 60
+    )
+      console.warn(
+        `warning: ${shardCount} process shards are uneven (files ${counts.join(", ")}; seconds ${sums.join(", ")}); ` +
+          "action: node engine/tooling/test-timing/refresh-weights.ts --log <ci-log> --write",
+      );
   }
 });
 
