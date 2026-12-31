@@ -396,10 +396,10 @@ for (const [name, scripts, count, reason] of [
       release();
       f.seed();
       for (const [i, script] of scripts.entries()) {
-        const file = join(f.home, String(i), "agy");
+        const agy = join(f.home, String(i), "agy");
         fs.mkdirSync(join(f.home, String(i)));
-        fs.writeFileSync(file, script.replace("!#", "#"), { mode: 0o700 });
-        if (script.startsWith("!")) held.push(fs.openSync(file, "r+"));
+        fs.writeFileSync(agy, script.replace("!#", "#"), { mode: 0o700 });
+        if (script.startsWith("!")) held.push(fs.openSync(agy, "r+"));
       }
     };
     seed();
