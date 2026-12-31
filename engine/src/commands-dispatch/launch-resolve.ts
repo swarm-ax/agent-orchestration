@@ -351,6 +351,13 @@ export function resolveLaunchModel(input: LaunchResolveInput): LaunchResolveResu
       },
     );
     if (host.pendingDefer !== undefined) deferNow(host.pendingDefer);
+    // Only `select` answers a manual reset pool.
+    const listed = host.assets.get("providers");
+    if (
+      Array.isArray(listed) &&
+      listed.some((p) => p instanceof Map && p.get("manual_reset") === true)
+    )
+      deferNow("assets shape");
     const excluded = new Set(excludeProviders);
     const avail = raw.filter((pair) => !excluded.has(pair.slice(0, pair.indexOf(":"))));
     const info = classifyRubric(spec.rubric, host.assets);

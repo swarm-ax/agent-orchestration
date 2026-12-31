@@ -20,6 +20,7 @@ type Case = {
   prefs?: string;
   coordination?: number;
   offers?: string;
+  pool?: string;
 };
 
 function box(t: test.TestContext, given: Case) {
@@ -34,7 +35,7 @@ function box(t: test.TestContext, given: Case) {
     given.prefs === undefined ? "" : `preferences:\n  orchestrator:\n    ${given.prefs}\n`;
   writeFileSync(
     assetsPath,
-    `version: 1\nproviders:\n  - id: codex\n    status: ok\n  - id: claudeAgent\n    status: ok\n${prefs}`,
+    `version: 1\nproviders:\n  - id: codex\n    status: ok\n${given.pool === undefined ? "" : `    ${given.pool}\n`}  - id: claudeAgent\n    status: ok\n${prefs}`,
   );
   writeFileSync(
     join(cwd, "brief.txt"),
@@ -132,3 +133,8 @@ for (const [label, given] of Object.entries(CASES))
     t.diagnostic(result.defer ?? "native");
     if (label !== "float max_escalations") assert.equal(result.defer, undefined);
   });
+
+await test("launch leaves a manual reset pool to Python", (t) => {
+  const result = compare(t, { role: "implementer", pool: "manual_reset: true" });
+  assert.equal(result.defer, "assets shape");
+});

@@ -4,6 +4,7 @@ import { independent, sameModel } from "../commands/review/entry.ts";
 import { strip } from "../core/yaml.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import type { Row } from "./rank.ts";
+import { deferNow } from "./types.ts";
 
 type Model = models.CatalogModel;
 
@@ -58,18 +59,8 @@ export function sameFamily(stage: 1 | 2 | 3, native: boolean, rt: string): strin
   ];
 }
 
-/** `_ranking_routes`: among tied routes to one model, an exact spelling takes the earlier place. */
-export function preferExactRoutes(rows: Row[]): void {
-  const tied = new Map<string, number[]>();
-  for (const [at, row] of rows.entries()) {
-    const route = `${row.provider}\n${row.id}\n${row.key.join(",")}`;
-    tied.set(route, [...(tied.get(route) ?? []), at]);
-  }
-  for (const places of tied.values()) {
-    const ranked = places.map((at) => rows[at] as Row);
-    ranked.sort((a, b) => Number(a.suffix === true) - Number(b.suffix === true));
-    places.forEach((at, index) => {
-      rows[at] = ranked[index] as Row;
-    });
-  }
+/** Python prefers the exact spelling in its notes and record, an order that is not ported. */
+export function requireOneRoute(rows: readonly Row[]): void {
+  if (new Set(rows.map((row) => `${row.provider}\n${row.id}`)).size !== rows.length)
+    deferNow("two routes to one model");
 }

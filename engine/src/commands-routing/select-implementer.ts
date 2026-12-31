@@ -11,6 +11,7 @@ import {
   orderOffers,
   paceAdvice,
   penalize,
+  requireOneRoute,
   reserveNotes,
   requireDefaults,
   viewed,
@@ -89,6 +90,7 @@ function ranked(
   if (scan.granted.size) deferNow("skipped implementer offers");
   const stop = implementerStop(scan, host, surface, ui);
   if (stop !== undefined) return stop;
+  requireOneRoute(scan.rows);
   if (family) applyFamilyKeys(scan.rows, family);
   penalize(scan.rows);
   const evidence = { rows, assets, catalog, resolve, now: now.ms, ...call };

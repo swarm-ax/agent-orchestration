@@ -295,7 +295,7 @@ const ranked: Case[] = [
     assets: assets(pool("claude", "policy: preserve"), "  - id: codex\n    status: exhausted"),
   },
   {
-    name: "two routes to one model",
+    name: "a vendor-qualified route beside the plain one",
     args: offering("a:gpt-6-2-sol,a:openai/gpt-6-2-sol"),
     assets: plain,
   },

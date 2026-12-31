@@ -80,8 +80,6 @@ export type Row = {
   blocked?: ReadonlySet<string | null>;
   key: number[];
   pace?: PaceOffer;
-  /** Matched by a suffix of the offered spelling only, so an exact route of the model sorts first. */
-  suffix?: boolean;
   /** No binding window of the offer's quota has a complete reading (`_quota_pace`). */
   paceMissing?: boolean;
 };

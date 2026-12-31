@@ -130,13 +130,6 @@ const ranked: Case[] = [
     ...local(model("twin-a", ", aliases: [twin]"), model("twin-b", ", aliases: [twin]")),
     python: "ambiguous catalog model",
   }),
-  row("two routes to one model", assets(pool("codex")), [], `codex:vendor/gpt-6-2-sol,${sol}`),
-  row(
-    "two routes review",
-    assets(pool("claude"), pool("codex")),
-    reviewer,
-    `codex:vendor/gpt-6-2-sol,${sol}`,
-  ),
   row("a routed catalog spelling reviews", assets(pool("claude"), pool("codex")), reviewer, both, {
     ...local(model("local-routed", ', aliases: ["vendor/local-routed:free"]')),
   }),
@@ -189,7 +182,28 @@ const phased = (name: string, policy: string[], more: object): Case =>
     more,
   );
 
+/** Two routes to one model tie; Python prefers the exact one in its notes and record. */
+const qualified = "codex:openai/gpt-6-2-sol";
+const twoRoutes = (name: string, flags: string[], offers: string, more = {}): Case =>
+  row(name, assets(pool("claude"), pool("codex", window(80, 3))), flags, offers, {
+    reason: "two routes to one model",
+    ...more,
+  });
+
 const deferred: Case[] = [
+  twoRoutes(
+    "two routes over pace, the qualified one first",
+    [...reviewer, "--complexity", "hard"],
+    `${qualified},${sol}`,
+    { python: `${sol}, ${qualified}` },
+  ),
+  twoRoutes("two routes implement", [], `${qualified},${sol}`),
+  twoRoutes("two routes orchestrate", orchestrator, `${qualified},${sol}`),
+  twoRoutes(
+    "two routes beside the winner",
+    reviewer,
+    `claude:anthropic/claude-sonnet-5-5,${sonnet},${sol}`,
+  ),
   phased("a reserve pace preference at a phase boundary", ["policy: preserve"], {
     reason: "a pace note at a phase boundary",
     python: "over over-pace",
@@ -268,4 +282,21 @@ for (const role of [["--role", "implementer"], reviewer])
         assert.ok(oracle.stdout.includes("pace unavailable"), oracle.stdout);
         assert.deepEqual(mine, answered(other, oracle.stdout));
       });
+    }));
+
+/** The record would hold the routes in Python's order, so nothing is written here. */
+for (const role of [["--role", "implementer"], reviewer])
+  await test(`tracked two routes: ${role.join(" ")}`, () =>
+    fixture((box) => {
+      const offers = `claude:anthropic/claude-sonnet-5-5,${sonnet},${sol}`;
+      const args = ["--available", offers, "--complexity", "standard", "--risk", "low", ...role];
+      args.push("--ref", "item-7", "--run-id", "auto");
+      writeFileSync(box.env.assetsPath, assets(pool("claude"), pool("codex")));
+      const before = readFileSync(box.ledger, "utf8");
+      const native = runSelect(args, box.env);
+      assert.equal(
+        native.kind === "defer" ? native.reason : native.kind,
+        "two routes to one model",
+      );
+      assert.equal(readFileSync(box.ledger, "utf8"), before);
     }));

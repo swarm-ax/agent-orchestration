@@ -27,8 +27,8 @@ import {
   type Row,
   type Scan,
 } from "./rank.ts";
-import { preferExactRoutes, sameFamily, stageOf, supersede } from "./reviewer-identity.ts";
-export { sameFamily, reserveNotes };
+import { requireOneRoute, sameFamily, stageOf, supersede } from "./reviewer-identity.ts";
+export { sameFamily, reserveNotes, requireOneRoute };
 export { requireDefaults, viewed };
 import { paceMissing, pacing, partitions, requireNoResetPreview } from "./reviewer-pacing.ts";
 import { requireDefaults, scores, spendsSpare, viewed, type View } from "./reviewer-view.ts";
@@ -146,7 +146,6 @@ function exclude(scan: Scanned, category: string, offer: Excluded): void {
 }
 
 type Eligible = NonNullable<ReturnType<typeof quota>> & {
-  suffix: boolean;
   provider: string;
   mid: string;
   found: Model;
@@ -195,14 +194,14 @@ function eligible(ranking: Ranking, scan: Scanned, pair: string): Eligible | und
   if (ambiguous) return note("ambiguous catalog model; use an unambiguous catalog id or alias");
   if (found === undefined || granting === undefined || skipped !== undefined)
     return note(skipped ?? "");
-  return { provider, mid, found, suffix, emergency: granting.blocked, ...offer };
+  return { provider, mid, found, emergency: granting.blocked, ...offer };
 }
 
 export function consider(ranking: Ranking, scan: Scanned, pair: string): void {
   const { context, highRisk } = ranking;
   const offer = eligible(ranking, scan, pair);
   if (offer === undefined) return;
-  const { provider, mid, found, pool, group, state, suffix } = offer;
+  const { provider, mid, found, pool, group, state } = offer;
   const legacySpare = ranking.serviceTier === undefined && spendsSpare(context.assets, pool);
   const cost = COSTS.indexOf(found.get("cost") as string);
   if (cost < 0) deferNow("model cost");
@@ -239,7 +238,6 @@ export function consider(ranking: Ranking, scan: Scanned, pair: string): void {
       blocked,
       key,
       serviceTier,
-      suffix,
       paceMissing: paceMissing(pool, group, context.now),
     },
     read,
@@ -325,6 +323,7 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
   if (scan.granted.size > 10) deferNow("a capped note list");
   penalize(scan.rows);
   const meet = [...scan.rows];
+  requireOneRoute(meet);
   return {
     author,
     shared,
@@ -435,6 +434,5 @@ export function rankReviewer(call: RankCall, host: SelectHost): Pick {
 
 export function orderOffers(catalog: models.Catalog, rows: Row[]): void {
   supersede(catalog, rows);
-  preferExactRoutes(rows);
   rows.sort(compareOffers);
 }
