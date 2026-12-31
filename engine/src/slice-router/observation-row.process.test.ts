@@ -9,12 +9,14 @@ import { box, friction, proven, target, unverified, type Row } from "./observati
 const CAPPED = "action: run orch.py review-round --cap ";
 
 type Answer = { code: number | undefined; text: string } | undefined;
-/** A call without Python that admits nothing: a hold, or the refusal of a `dispatch-check`
- * observation, whose identity doubts the engine leaves to Python. */
+/** A call without Python that admits nothing: a hold, a refusal to answer a call left to Python,
+ * or the refusal of a `dispatch-check` observation. */
 function refused(name: string, answer: Answer): void {
   const text = answer?.text ?? "";
   if (name === "dispatch-check" && text.startsWith("error: an observation records a gate\n"))
     return assert.equal(answer?.code, 1, text);
+  if (text.includes(`this orch ${name} call is not ported to the engine`))
+    return assert.equal(answer?.code, 1, name + text);
   assert.equal(answer?.code, 3, name + text);
   assert.ok(text.startsWith("action: hold "), name + text);
 }
