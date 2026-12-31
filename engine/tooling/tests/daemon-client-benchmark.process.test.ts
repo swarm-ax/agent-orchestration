@@ -18,7 +18,7 @@ import { test, type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { signalGroup } from "../../src/lifecycle-supervisor.ts";
-import { tryLock } from "../scratch-dir.ts";
+import { seedEngineInputs, tryLock } from "../engine-inputs.fixture.ts";
 
 const engineRoot = resolve(import.meta.dirname, "../..");
 const userFolder = `ao-scratch-${String(process.getuid?.())}`;
@@ -208,10 +208,7 @@ else if (cmd === "bench") process.stdout.write(JSON.stringify({ samples: Array(1
       writeFileSync(join(engine, name), "{}");
     }
     writeFileSync(join(engine, "tooling", "cross", "pnpm-lock.yaml"), "");
-    mkdirSync(join(engine, "contracts"), { recursive: true });
-    for (const name of ["cli-v1.json", "swarmready-tools.json"]) {
-      writeFileSync(join(engine, "contracts", name), "{}");
-    }
+    seedEngineInputs(engine);
     writeFileSync(
       join(engine, "tooling", "parity", "scriptc-map-iter-guard.ts"),
       "export const INTL_ACTION = 'Replace Intl';\nexport async function guardNativeIr() {}\n",

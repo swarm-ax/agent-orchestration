@@ -3,7 +3,8 @@ import { legacyPrUrlKey } from "../commands/landing/forge/ref-key.ts";
 import { landingRemoteRepo } from "../commands/landing/forge/remotes.ts";
 import { splitLines, strip } from "../core/yaml.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { checkoutRoot, gitAnswer } from "./checkout.ts";
+import { gitAnswer } from "./checkout.ts";
+import { handbackCheckout } from "./handback-checkout.ts";
 import type { ReportRequest } from "./handback-report.ts";
 import { deferNow, type LedgerEnv } from "./types.ts";
 
@@ -52,7 +53,7 @@ function expectedRepo(env: LedgerEnv, request: ReportRequest): string {
   if (item !== undefined) return item.repo;
   const pr = legacyPrUrlKey(request.ref);
   if (pr !== null) return pr.slice(0, pr.lastIndexOf("#"));
-  const root = checkoutRoot(env) ?? env.cwd;
+  const { cwd: root } = handbackCheckout(env, request.repoDir);
   for (const remote of ["upstream", "origin"]) {
     const url = gitAnswer(env, root, ["remote", "get-url", "--", remote]);
     const identity = url === undefined ? null : landingRemoteRepo(url);

@@ -2,7 +2,6 @@ import { deferNow, handled, type SelectionResult } from "../selection/types.ts";
 import { parseArgs, unhintedFlag, type Parsed, type Spec } from "./argv.ts";
 import {
   assetReport,
-  escalationPreferences,
   groupWarnings,
   plainAssets,
   policyWarning,
@@ -29,8 +28,6 @@ import {
   expandDiscovery,
   plainCatalog,
   preferenceWarnings,
-  approvalErrors,
-  safeApprovalPath,
   readDiscoveryText,
   type DiscoveryDiff,
 } from "./check-notes.ts";
@@ -48,34 +45,13 @@ const SPEC: Spec = {
 };
 const MAX_LIST = 1 << 20;
 type Yaml = ReturnType<typeof mapping>;
-type YamlValue = Parameters<Yaml["set"]>[1];
-type Checked = { assets: Yaml; catalog: Yaml; local: LocalCatalog | undefined };
+type Checked = {
+  assets: Yaml;
+  catalog: Yaml;
+  local: LocalCatalog | undefined;
+  approvalProviders: string[];
+};
 type CheckContext = OpsContext & { runtimeOptions?: RuntimeOptions };
-
-function reportAssets(checked: Yaml): Yaml {
-  const safe = escalationPreferences(checked).assets;
-  const prefs = safe.get("preferences");
-  if (!(prefs instanceof Map)) return safe;
-  const copy = new Map<string, YamlValue>();
-  prefs.forEach((value, key) => copy.set(key, value));
-  copy.delete("approved_fast");
-  const assets = new Map<string, YamlValue>();
-  safe.forEach((value, key) => assets.set(key, value));
-  return assets.set("preferences", copy);
-}
-
-function reportErrors(assets: Yaml, catalog: Yaml, path: string): string[] {
-  const approvals = approvalErrors(assets, catalog);
-  const errors = [...approvals, ...escalationPreferences(assets).errors];
-  if (approvals.length > 0 && (!safeApprovalPath(path) || errors.length > 10))
-    deferNow("approval error path needs Python's report");
-  if (errors.length === 0) return [];
-  const action =
-    approvals.length === errors.length
-      ? `action: fix ${errors[0]?.split(":", 1)[0]} and rerun orch.py check --assets ${path}`
-      : `error: ${String(errors.length)} problem(s); action: fix the entries above in catalog.yaml or assets.yaml and rerun check`;
-  return [...errors.map((error) => `error: ${error}`), action];
-}
 
 type CheckReport = { path: string; tzpath: string | undefined };
 function checkDiagnostics(
@@ -85,18 +61,15 @@ function checkDiagnostics(
   catalog: Yaml,
   full: boolean,
   { path, tzpath }: CheckReport,
-): void {
-  const report = assetReport(checked, reportAssets(checked), example, path, full, tzpath);
+): string[] {
+  const report = assetReport(assets, checked, example, catalog, path, full, tzpath);
   if (!plainAssets(report.projected, example, catalog, true))
     deferNow(
       transferring(assets) ? "repository transfers" : "the assets file needs the full check",
     );
   if (report.retro.length > 0) finish(1, report.retro);
-  if (report.errors.length === 0) return;
-  if (reportErrors(assets, catalog, path).length > 0)
-    deferNow("combined assets diagnostics need the full check");
-  preferenceWarnings(assets, catalog, path, full);
-  finish(1, report.errors);
+  if (report.errors.length > 0) finish(1, report.errors);
+  return report.approvalProviders;
 }
 
 /**
@@ -125,14 +98,16 @@ export function checkedAssets(
   const example = bundledExample();
   if (!plainCatalogRules(catalog)) deferNow("the catalog needs Python's report");
   if (!plainBaseCatalog(shipped, routingNow)) deferNow("the catalog needs Python's report");
-  if (check !== undefined) checkDiagnostics(assets, checked, example, catalog, every, check);
+  let approvalProviders: string[] = [];
+  if (check !== undefined)
+    approvalProviders = checkDiagnostics(assets, checked, example, catalog, every, check);
   else if (!plainAssets(checked, example, catalog))
     deferNow(
       transferring(assets) ? "repository transfers" : "the assets file needs the full check",
     );
   if (routingNow !== undefined && local === undefined && !routingCatalogFresh(shipped, routingNow))
     deferNow("a catalog index is stale");
-  return { assets, catalog, local };
+  return { assets, catalog, local, approvalProviders };
 }
 
 /** Python caps these notes together. */
@@ -153,7 +128,7 @@ function cleanCheck(
   const catalogFlag = flags.get("--catalog");
   const catalogPath =
     catalogFlag === undefined ? skillFile("catalog.yaml") : fromCwd(ctx.cwd, catalogFlag);
-  const { assets, catalog, local } = checkedAssets(
+  const { assets, catalog, local, approvalProviders } = checkedAssets(
     full,
     now,
     every,
@@ -165,14 +140,16 @@ function cleanCheck(
     { path, tzpath: ctx.env.PYTHONTZPATH },
   );
   const hygiene = catalogHygiene(pairs, assets, catalog, day, every);
-  const errors = reportErrors(assets, catalog, path);
-  if (errors.length > 0) {
-    if (errors[0]?.startsWith("error: assets preferences.approved_") !== true)
-      preferenceWarnings(assets, catalog, path, every);
-    return handled(1, errors);
-  }
   const groups = groupWarnings(assets, catalog, path);
-  const warnings = preferenceWarnings(assets, catalog, path, every, hygiene, groups);
+  const warnings = preferenceWarnings(
+    assets,
+    catalog,
+    path,
+    every,
+    hygiene,
+    groups,
+    approvalProviders,
+  );
   const notes = runtimeNotes(assets.get("preferences"), ctx.env, undefined, ctx.runtimeOptions);
   const discovery =
     pairs === undefined ? [] : availabilityLines(pairs, assets, catalog, local?.ids ?? [], every);

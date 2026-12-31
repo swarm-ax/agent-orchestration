@@ -399,7 +399,8 @@ def fixture_linked_worktree(case, checkout, env, base, head):
 def replay_rows(case, skill, inputs, cli=None, *, extra_inputs=None):
     """Replay in a shared fixture sandbox, using TypeScript for parity-verified scenarios."""
     script = skill / PYTHON_ENTRY.relative_to(SKILL_PATH)
-    use_engine = cli is None and (case.get("replay_engine") == "ts" or not script.is_file())
+    use_engine = case.get("engine_only", False) or (
+        cli is None and (case.get("replay_engine") == "ts" or not script.is_file()))
     # A random eight-hex suffix looks like a generated worktree to repository discovery.
     with tempfile.TemporaryDirectory(prefix="ao-replay-", suffix="-fixture") as folder:
         cwd = Path(folder)
@@ -591,7 +592,7 @@ def _happy_decision(row, response):
 
 
 def workflow_available(root, workflow):
-    if workflow.get("replay_engine") == "ts":
+    if workflow.get("replay_engine") == "ts" or workflow.get("engine_only"):
         return replay_node(root) is not None
     return not workflow.get("requires_pinned_engine") or (root / PINNED_NODE).is_file()
 

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -199,10 +199,27 @@ await intake(
   ),
 );
 
-await runCases([
-  d(
-    "intake defers when the harness turns auto classification off",
-    [run("r.md")],
-    overlay("{handback: {auto_classify: false}}"),
-  ),
-]);
+// In the scoped view only a boolean false disables recording. Both valid blocked receipts
+// and rejected receipts still append the same receipt row under every preference spelling.
+for (const value of ["false", "true", "[]", "{}", '""', "0", "0.0", "null"]) {
+  const settings = overlay(`{handback: {auto_classify: ${value}}}`);
+  await intake(c(`blocked receipt with auto_classify: ${value}`, [run("r.md")], settings));
+}
+await intake(
+  c("invalid receipt with auto_classify off", [run("r.md")], {
+    ...overlay("{handback: {auto_classify: false}}"),
+    work: { "r.md": wrong },
+  }),
+);
+await intake(
+  c("blocked receipt from --repo-dir", [run("r.md", "--repo-dir", "worker/nested")], {
+    ...blocked,
+    setup: (box) => {
+      base.setup(box);
+      const work = join(box.work, "worker");
+      mkdirSync(join(work, "nested"), { recursive: true });
+      checkout({ ...box, work });
+      git({ ...box, work }, "remote", "add", "origin", "git@github.com:o/worker.git");
+    },
+  }),
+);

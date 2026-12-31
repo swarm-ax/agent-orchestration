@@ -8,6 +8,15 @@ export function setRpcNoStdin(value: boolean): boolean {
   return prior;
 }
 
+let rpcQuery = false;
+/** A read-only RPC `query` is being served: it leaves the filesystem untouched. */
+export const readOnlyQuery = (): boolean => rpcQuery;
+export function setReadOnlyQuery(value: boolean): boolean {
+  const prior = rpcQuery;
+  rpcQuery = value;
+  return prior;
+}
+
 // Paths can alias the worker's frame pipe through symlinks or procfs. Check the descriptor
 // actually used for the read and never wait for a writer while opening a FIFO.
 export function openRegularFile(path: string, flags = constants.O_RDONLY): number {

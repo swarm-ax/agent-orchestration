@@ -5,16 +5,19 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import process from "node:process";
 
 import { record } from "./contracts.ts";
-import {
-  deadlineMs,
-  singleLine,
-  validReply,
-  engineRoot,
-  engineVersion,
-} from "./daemon-checkout.ts";
+import { deadlineMs, singleLine, validReply, engineVersion } from "./daemon-checkout.ts";
 import { listening, maxRequest, oversizeReply } from "./daemon-frames.ts";
+import { engineFile } from "./engine-paths.ts";
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+// The bundle build puts the SHA-256 of contracts/wire-v1.json here: the skill does not ship it.
+const EMBEDDED_SCHEMA_HASH: string = "";
+const schemaHash = (): string =>
+  EMBEDDED_SCHEMA_HASH ||
+  createHash("sha256")
+    .update(readFileSync(engineFile("contracts/wire-v1.json")))
+    .digest("hex");
 
 type EventBus = import("./daemon-events.ts").EventBus;
 type Python = () => string | undefined;
@@ -325,12 +328,11 @@ export async function startHttp(
     if (signal.aborted) return;
     const address = server.address();
     if (address === null || typeof address === "string") throw new Error("Missing HTTP address");
-    const schema = readFileSync(engineRoot + "/contracts/wire-v1.json");
     const data = {
       pid: process.pid,
       engine_version: engineVersion,
       skill_version: engineVersion,
-      schema_hash: createHash("sha256").update(schema).digest("hex"),
+      schema_hash: schemaHash(),
       uds_path: path,
       http_url: "http://127.0.0.1:" + address.port + "/mcp",
       token,

@@ -26,6 +26,8 @@ import {
   stageSelectDiscovery,
   type CrossFamilyC6Context,
   type SelectInputs,
+  parseRubric,
+  RUBRIC_REFUSAL,
 } from "./inputs.ts";
 import { requireRefusalHost } from "./real-host.ts";
 import { selectReviewer, type ReviewerCall } from "./reviewer-select.ts";
@@ -38,6 +40,7 @@ import {
   selectAvailable,
   selectOverrideRefusal,
   trackedOverride,
+  uiIgnored,
 } from "./select-options.ts";
 import {
   action,
@@ -374,16 +377,31 @@ function evaluateSelection(
   }
   if (!flags.has("--override") && specialImplementer(flags))
     return implementerForm(flags, resolved, env);
-  if (flags.has("--ui")) deferNow("--ui needs Python");
+  // Only the implementer ranking reads `--ui`.
+  if (flags.has("--ui") && !uiIgnored(flags)) deferNow("--ui needs Python");
   const item = itemFlag(flags, env);
   if (item !== undefined) return selectItem(item, flags, request, resolved, env);
   return evaluateUntracked(flags, resolved, env);
 }
 
+function deferUnreadablePolicy(env: RoutingEnv): void {
+  try {
+    requireReadablePolicy(env.repoRoot || env.cwd);
+  } catch {
+    deferNow("repository policy cannot be read");
+  }
+}
+
 function evaluateUntracked(flags: Flags, resolved: Offers, env: RoutingEnv): RoutingResult {
   const { pairs } = resolved;
-  // Python reads the rubric before any of these, and refuses a bad one first.
-  if (flags.has("--rubric")) deferNow("a rubric needs Python");
+  // Python loads a plan and reads a review target before it reads the rubric.
+  if (
+    flags.has("--rubric") &&
+    ["--plan", "--base", "--head", "--final-review"].some((name) => flags.has(name))
+  )
+    deferNow("a rubric needs Python");
+  // How far Python gets decides what it says about an unreadable policy.
+  if (flags.has("--rubric") || flags.has("--ui")) deferUnreadablePolicy(env);
   // With an assets.yaml Python validates it and the host around it before any of these.
   const present = assetsPresent(env);
   const full = flags.has("--full");
@@ -397,7 +415,11 @@ function evaluateUntracked(flags: Flags, resolved: Offers, env: RoutingEnv): Rou
     return handled(rc, lines);
   };
   const stop = (rc: number, line: string, next: string) => decided(rc, line, action(next));
+  // Python refuses an empty offer list before it reads the rubric.
   if (!resolved.discovery.length) return decided(2, NO_OFFERS);
+  // It reads the rubric before it ranks; with no item a good one changes nothing.
+  if (flags.has("--rubric") && parseRubric(text(flags, "--rubric")) === undefined)
+    return decided(1, action(RUBRIC_REFUSAL));
   // Python includes a defaults detail line with --full when assets are absent.
   if (full && !present) deferNow("flag needs argparse");
   if (!pairs.length) {
@@ -442,15 +464,15 @@ function rankSelection(
     deferNow("flag needs argparse");
   if (role === "orchestrator") {
     const current = phased ? parseRung(text(flags, "--current")) : undefined;
-    if (!present || (phased && (!flags.has("--phase") || current === undefined)))
+    if (phased && (!present || !flags.has("--phase") || current === undefined))
       return deferNow("ranking needs assets alone");
     return selectLadder(
       {
         coordination: text(flags, "--coordination"),
         fastTierComplexity: text(flags, "--complexity"),
         risk: text(flags, "--risk"),
-        ignored: ["--complexity", "--risk", "--fallback", "--below-tier"].filter(
-          (name) => text(flags, name) !== "",
+        ignored: ["--complexity", "--risk", "--ui", "--fallback", "--below-tier"].filter((name) =>
+          name === "--ui" ? flags.has(name) : text(flags, name) !== "",
         ),
         pairs,
         current,
@@ -460,8 +482,7 @@ function rankSelection(
       failOnLow,
     );
   }
-  if (!present || phased || flags.has("--coordination"))
-    return deferNow("ranking needs assets alone");
+  if (phased || flags.has("--coordination")) return deferNow("ranking needs assets alone");
   return selectRanked(
     {
       role: effective,

@@ -7,6 +7,10 @@ import { pythonRegex } from "../../parity/regex.ts";
 
 export type Aliases = ReadonlyMap<string, string>;
 
+const SUSPICIOUS = pythonRegex("[/\\\\]|^\\.|^t3-[a-f0-9]{6,}$|^wt(?:-|$)|-[a-f0-9]{8,}$", "i");
+export const suspiciousRepo = (r: unknown): boolean =>
+  typeof r !== "string" || r === "" || r === "unknown" || SUSPICIOUS.test(r);
+
 const REPO_NAME = pythonRegex(String.raw`^[\w.-]+\Z`);
 
 /** `os.path.normpath` on POSIX; `_repo_key` keeps only its last segment, so `//` needs no case. */
