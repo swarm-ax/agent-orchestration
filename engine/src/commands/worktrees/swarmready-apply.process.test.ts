@@ -163,6 +163,29 @@ void test("Linux path preview reports a missing registration as a failed lookup"
   assert.deepEqual(host.calls().filter(mutating), []);
 });
 
+void test("a scoped preview fails when Swarmready gives no verdict for the requested checkout", async (t) => {
+  const path = "/w/a";
+  const preference = {
+    verdict: "keep",
+    reason: "unknown-retirement-preference",
+    message: "invalid containers preference",
+    next: "swarmready help worktree",
+  };
+  for (const [rows, expected] of [
+    [[preference], "unknown-retirement-preference: invalid containers preference. Next: swarmready help worktree"],
+    [[row(path), preference], "Next: swarmready help worktree"],
+    [[row("/w/ab", { next: "git worktree list" })], "Next: git worktree list"],
+    [[row(path, { reason: "inspection-timeout", next: "git worktree list" })], "inspection-timeout. Next: git worktree list"],
+    [[], "Next: git -C "],
+  ] as const) {
+    const { report } = await run(t, { operation: "preview", path }, [[...rows]]);
+    assert.equal(report.ok, false, JSON.stringify(rows));
+    assert.deepEqual(report.rows, []);
+    assert.ok(report.line?.startsWith("action: "), report.line);
+    assert.ok(report.line.includes(expected), report.line);
+  }
+});
+
 void test("a preview passes no --apply and deletes nothing", async (t) => {
   const host = setup(t);
   for (const request of [{}, { path: host.tree }, { branch: "topic" }, { detached: true }]) {
