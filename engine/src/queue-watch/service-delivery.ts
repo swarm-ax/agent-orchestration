@@ -12,7 +12,7 @@ export function deliveryCycle(
   reader: ReturnType<typeof requestState>,
   env: Env,
   signal: AbortSignal,
-) {
+): () => Promise<{ ready: boolean; error: string }> {
   let adapter: Awaited<ReturnType<typeof createT3SendAdapter>>;
   const readSafety = (thread: string) => {
     const database = adapter?.database ?? null;
