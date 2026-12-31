@@ -88,7 +88,12 @@ export function routeUnfinished(
     const result = prepared.record();
     if (result.status === "defer") return result;
     const after = completionOutput(result.exitCode, [...observation, ...actions]);
-    return { ...result, stdout: [...header, result.stdout + after].join("\n") };
+    return {
+      status: "handled",
+      exitCode: result.exitCode,
+      stdout: [...header, result.stdout + after].join("\n"),
+      stderr: result.stderr,
+    };
   }
   header.push(...observation);
   const why = auto

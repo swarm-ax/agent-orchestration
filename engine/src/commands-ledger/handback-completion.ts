@@ -59,8 +59,8 @@ export function prepareCompletion(
   if (identity instanceof Map) values.set("ref_identity", Object.fromEntries(identity));
   const rubric = receipt.rubric;
   if (useReceipt && rubric instanceof Map) {
-    if ([...rubric.values()].some((score) => typeof score !== "number"))
-      deferNow("bound handback rubric needs Python");
+    for (const key of rubric.keys())
+      if (typeof rubric.get(key) !== "number") deferNow("bound handback rubric needs Python");
     values.set("rubric", Object.fromEntries(rubric));
   } else values.delete("rubric");
   const selected = useReceipt
