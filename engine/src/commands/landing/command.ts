@@ -1,5 +1,6 @@
 // The land-check invocation as Python's argparse namespace, and the retry commands rendered from it.
 import { shellQuote } from "../../commands-dispatch/pycompat.ts";
+import { pythonRegex } from "../../parity/regex.ts";
 import { cleanRef } from "../../projection/clean-ref.ts";
 import { truthy } from "../review/projection.ts";
 import { safeRef } from "../shared/flat-ref.ts";
@@ -94,3 +95,14 @@ export const landCheckCommand = (
       (name) => !omit.includes(name) && (name !== "plan_ref" || !omit.includes("adapter")),
     ),
   );
+
+const SUSPICIOUS = pythonRegex(
+  String.raw`[/\\]|^\.|^t3-[a-f0-9]{6,}\Z|^wt(?:-|\Z)|-[a-f0-9]{8,}\Z`,
+  "i",
+);
+const TRAIL_SEP = pythonRegex(String.raw`[/\\]+\Z`);
+const ANY_SEP = pythonRegex(String.raw`[/\\]`);
+export function suspiciousRepo(raw: string): boolean {
+  const key = raw.trim().replace(TRAIL_SEP, "").split(ANY_SEP).at(-1);
+  return key === undefined || key === "" || key === "unknown" || SUSPICIOUS.test(key);
+}

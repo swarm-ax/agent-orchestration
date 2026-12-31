@@ -74,12 +74,26 @@ void test("named projects keep the clean review path", (t) => {
   assert.equal(check([cleanRow(ref, base, head, "review")]).exitCode, 0);
 });
 
-void test("H4 ranges, capped unresolved rounds and unfamiliar rows defer without effects", (t) => {
+void test("H4 ranges, capped unresolved rounds and unfamiliar rows match or defer without effects", (t) => {
   const { check, base, head } = fixture(t);
   check([cleanRow(ref, base, head, "review")], "unnamed landing range evidence");
   check([{ ...implementation, base, head }], "unnamed landing range evidence");
   const rounds = [1, 2, 3].map((i) => ({ ...round, run_id: "run-" + String(i) }));
-  assert.equal(check(rounds, "unnamed landing spend limit").exitCode, 3);
+  const single = check(rounds);
+  assert.equal(single.exitCode, 3);
+  assert.ok(single.stdout.includes('--repo-name "$CANONICAL_PROJECT"'), single.stdout);
+  const twoProjects = [
+    { ...round, repo: "orchard", run_id: "run-1" },
+    { ...round, repo: "grove", run_id: "run-2" },
+    { ...round, repo: "orchard", run_id: "run-3" },
+  ];
+  assert.equal(check(twoProjects).exitCode, 3);
+  const dup = [
+    { ...round, run_id: "same" },
+    { ...round, run_id: "same" },
+    { ...round, run_id: "other" },
+  ];
+  assert.equal(check(dup, "unnamed landing spend limit").exitCode, 3);
   check([{ ...round, ref_identity: { version: 2 } }], "unnamed landing identity format");
   check([{ ...round, event: "other" }], "unnamed landing row format");
   check("{bad json}\n", "malformed ledger row");
@@ -273,6 +287,38 @@ void test("unnamed admission uses literal true and nonempty lists for blocking e
     assert.ok(!py.stdout.includes(UNNAMED_HOLD), py.stdout);
     assert.ok(
       check([{ ...implementation, ...fields, result: "FAILED" }]).stdout.includes(UNNAMED_HOLD),
+    );
+  }
+});
+
+void test("foreignSpendHold matches Python on untrimmed names, exempt rows, missing run_id, and suspicious repos", (t) => {
+  const { check } = fixture(t);
+  const trimmed = ["run-1", "run-2", "run-3"].map((run_id, i) => ({
+    ...round,
+    repo: i === 1 ? "orchard " : "orchard",
+    run_id,
+  }));
+  assert.equal(check(trimmed).exitCode, 3);
+  const exemptOther = [
+    { ...implementation, repo: "other-project" },
+    ...["run-1", "run-2", "run-3"].map((run_id) => ({ ...round, run_id })),
+  ];
+  assert.equal(check(exemptOther).exitCode, 3);
+  const noRunId = [round, { ...round }, { ...round }];
+  check(noRunId, "unnamed landing spend limit");
+  const row = (r: object) => [0, new Map(Object.entries(r))] as const;
+  const sameRounds = ["run-1", "run-2", "run-3"].map((run_id) => row({ ...round, run_id }));
+  for (const suspicious of [
+    "/tmp/work/wt-demo",
+    "/tmp/work/t3-abcdef",
+    "/tmp/work/.hidden",
+    "/tmp/work/unknown",
+    "/tmp/work/demo-12345678",
+  ]) {
+    assert.throws(
+      () => unnamedAdmission({ ref }, sameRounds, 3, () => undefined, { repoDir: suspicious }),
+      { message: "unnamed landing spend limit" },
+      suspicious,
     );
   }
 });

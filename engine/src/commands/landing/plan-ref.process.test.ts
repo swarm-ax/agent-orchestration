@@ -13,13 +13,16 @@ import {
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
+import type { Entry } from "../review/ledger-read.ts";
 import { landCheckCmd } from "./entry-p9b.ts";
+import type { PyJson } from "./forge/py-json.ts";
 import {
   appendRow,
   cleanRow,
   makeAdapter,
   makeRepoFixture,
 } from "./node-compositor-fixture.test.ts";
+import { planRepoIdentityHold } from "./plan-ref.ts";
 
 const cli = new URL("../../cli.ts", import.meta.url).pathname;
 const target = "github.com/org/demo#7";
@@ -148,6 +151,9 @@ function fixture(t: TestContext) {
     files,
     reset,
     repo,
+    base,
+    head,
+    ledger,
     run,
     calls,
     seen,
@@ -176,6 +182,14 @@ for (const [name, ref, source, rows, code, message] of [
     "find it with orch.py land-check --plan",
   ],
   ["includes the plan's cap decision without a base", plan, "live", "cap", 3, "review-round --cap"],
+  [
+    "refuses duplicate implementations for the same range",
+    plan,
+    "live",
+    "history",
+    3,
+    "find it with orch.py land-check --plan",
+  ],
   ["rejects an empty label", "", "live", "plan", 3, "pass a local plan label"],
   ["rejects a forge label", target, "live", "plan", 3, "pass a local plan label"],
   [
@@ -211,6 +225,29 @@ for (const [name, ref, source, rows, code, message] of [
   });
 }
 
+for (const [name, ref, rows] of [
+  ["overlapping plan", "plan-y", "plan"],
+  ["plan discovery", "missing", "missing"],
+] as const) {
+  void test(`land-check --plan-ref keeps the adapter's range in the ${name} retry`, (t) => {
+    const fx = fixture(t);
+    spawnSync("git", ["remote", "set-url", "origin", "git@github.com:org/demo.git"], {
+      cwd: fx.repo,
+      env: fx.env,
+    });
+    const argv = fx.args(ref, fx.live);
+    for (const flag of ["--base", "--head"]) argv.splice(argv.indexOf(flag), 2);
+    fx.reset(rows);
+    const direct = landCheckCmd(argv, { cwd: fx.repo, env: fx.env });
+    assert.equal(direct.status, "handled", JSON.stringify(direct));
+    fx.reset(rows);
+    const python = fx.run("python", argv);
+    assert.deepEqual(direct, { status: "handled", ...python });
+    assert.equal(python.exitCode, 3, python.stdout + python.stderr);
+    assert.ok(python.stdout.includes(`--base ${fx.base} --head ${fx.head}`), python.stdout);
+  });
+}
+
 void test("land-check --plan discovers a reviewed range without writes", (t) => {
   const fx = fixture(t);
   const argv = [...fx.shared, "--plan"];
@@ -228,7 +265,6 @@ void test("land-check --plan discovers a reviewed range without writes", (t) => 
 });
 
 for (const [rows, extra, reason, message] of [
-  ["history", [], "plan transfer implementation history", "hold landing"],
   ["dirty", [], "plan transfer ledger history", "current evidence is from a dirty tree"],
   [
     "candidate",
@@ -236,9 +272,8 @@ for (const [rows, extra, reason, message] of [
     "plan transfer ledger history",
     "candidate not applied: commit parent differs from the reviewed checkout HEAD",
   ],
-  ["plan", ["--repo-name", "other"], "plan transfer ledger identity", "overlaps"],
 ] as const) {
-  void test(`land-check --plan-ref defers ${extra.length > 0 ? "a repository mismatch" : rows} before writing`, (t) => {
+  void test(`land-check --plan-ref defers ${rows} before writing`, (t) => {
     const fx = fixture(t);
     const argv = [...fx.args(plan, fx.live), ...extra];
     fx.reset(rows);
@@ -266,3 +301,219 @@ for (const [rows, extra, reason, message] of [
     }
   });
 }
+
+void test("land-check --plan-ref holds a repository mismatch with exact Python parity", (t) => {
+  const fx = fixture(t);
+  const argv = [...fx.args(plan, fx.live), "--repo-name", "other"];
+  fx.reset("plan");
+  const direct = landCheckCmd(argv, { cwd: fx.repo, env: fx.env });
+  assert.equal(direct.status, "handled", JSON.stringify(direct));
+  fx.reset("plan");
+  const ts = fx.run("ts", argv);
+  assert.ok(!existsSync(fx.seen), "engine fell back to Python");
+  assert.equal(fx.receiptText(), null);
+  fx.reset("plan");
+  const python = fx.run("python", argv);
+  assert.deepEqual(ts, python);
+  assert.deepEqual(direct, { status: "handled", ...python });
+  assert.equal(python.exitCode, 3, python.stdout + python.stderr);
+  assert.ok(python.stdout.includes("overlaps"), python.stdout);
+});
+
+void test("land-check --plan-ref handles extra live payload fields, linked_issues, and SSH remotes", (t) => {
+  const fx = makeRepoFixture("## Orchestration\n- Repo-name: demo\n- Land: squash merge\n");
+  t.after(() => rmSync(fx.dir, { recursive: true, force: true }));
+  const { dir, repo, base, head, assets } = fx;
+  const work = join(dir, "work");
+  mkdirSync(work);
+  const [ledger, receipt] = [join(work, "ledger.jsonl"), join(work, "receipt.json")];
+  const live = {
+    repo: "github.com/org/demo",
+    target,
+    base,
+    head,
+    base_ref: "main",
+    linked_issues: ["github.com/org/demo#42"],
+    draft: false,
+  };
+  const adapter = makeAdapter(
+    join(dir, "adapter"),
+    `print(${JSON.stringify(JSON.stringify(live))})`,
+  );
+  spawnSync("git", ["remote", "set-url", "origin", "git@github.com:org/demo.git"], {
+    cwd: repo,
+    env: fx.env,
+  });
+  spawnSync("git", ["remote", "add", "upstream", "https://github.com/other/upstream.git"], {
+    cwd: repo,
+    env: fx.env,
+  });
+  const identity = { version: 1, kind: "local", namespace: "demo", local_id: plan };
+  appendRow(ledger, {
+    repo: "demo",
+    ref: "unrelated-item",
+    event: "review-round",
+    result: "clean",
+    ts: "2026-12-25T08:00:00Z",
+  });
+  appendRow(ledger, {
+    repo: "demo",
+    ref: plan,
+    base,
+    head,
+    ts: "2026-12-25T09:00:00Z",
+    ref_identity: identity,
+    event: "implementation",
+    model: "gpt-5.4",
+    role: "implementer",
+  });
+  appendRow(ledger, {
+    ...cleanRow(plan, base, head, `review-${plan}`),
+    ref_identity: identity,
+  });
+  const argv = [
+    "land-check",
+    "--ref",
+    target,
+    "--repo",
+    repo,
+    "--risk",
+    "low",
+    "--base",
+    base,
+    "--head",
+    head,
+    "--ledger",
+    ledger,
+    "--assets",
+    assets,
+    "--target",
+    target,
+    "--write-receipt",
+    receipt,
+    "--adapter",
+    adapter,
+    `--plan-ref=${plan}`,
+  ];
+  const env = { ...fx.env, AO_ENGINE_SHADOW: "0", AO_NO_DAEMON: "1", LANG: "C.UTF-8" };
+  const direct = landCheckCmd(argv, { cwd: repo, env });
+  assert.equal(direct.status, "handled", JSON.stringify(direct));
+  assert.equal(direct.exitCode, 0, direct.stdout + direct.stderr);
+  assert.ok(direct.stdout.includes("pass the receipt"), direct.stdout);
+});
+
+void test("planRepoIdentityHold defers malformed ref_identity and same resolvedRepo", () => {
+  const [base, head] = ["a".repeat(40), "b".repeat(40)];
+  const a = { plan_ref: plan, base, head, target, ref: target };
+  const row = (extra: Record<string, PyJson>) =>
+    new Map<string, PyJson>(Object.entries({ repo: "demo", ref: plan, base, head, ...extra }));
+  const impl = row({ event: "implementation" });
+  const round = row({ event: "review-round", result: "clean", dirty: false });
+  const entries: readonly Entry[] = [
+    [0, impl],
+    [1, round],
+  ];
+  const hold = planRepoIdentityHold(a, entries, new Map(), "other", {});
+  assert.ok((hold ?? "").includes("overlaps"), String(hold));
+  assert.equal(planRepoIdentityHold(a, entries, new Map(), "demo", {}), undefined);
+  const bad: readonly Entry[] = [
+    [0, impl],
+    [1, row({ event: "review-round", result: "clean", dirty: false, ref_identity: "bad" })],
+  ];
+  assert.equal(planRepoIdentityHold(a, bad, new Map(), "other", {}), undefined);
+  const nsMismatch: readonly Entry[] = [
+    [0, impl],
+    [
+      1,
+      row({
+        event: "review-round",
+        result: "clean",
+        dirty: false,
+        ref_identity: new Map<string, PyJson>(
+          Object.entries({ version: 1, kind: "local", namespace: "other", local_id: plan }),
+        ),
+      }),
+    ],
+  ];
+  assert.equal(planRepoIdentityHold(a, nsMismatch, new Map(), "other", {}), undefined);
+});
+
+void test("land-check --plan-ref normalizes SHA whitespace and matches Python on ambiguity", (t) => {
+  const fx = fixture(t);
+  fx.reset("plan");
+  const { base, head, ledger, repo, env } = fx;
+  const idY = { version: 1, kind: "local", namespace: "demo", local_id: "plan-y" };
+  appendRow(ledger, {
+    repo: "demo",
+    ref: "plan-y",
+    base: `${base} `,
+    head: head.toUpperCase(),
+    ts: "2026-12-25T09:05:00Z",
+    ref_identity: idY,
+    event: "implementation",
+    model: "gpt-5.4",
+    role: "implementer",
+  });
+  appendRow(ledger, {
+    ...cleanRow("plan-y", `${base} `, head.toUpperCase(), "review-plan-y"),
+    ref_identity: idY,
+  });
+  const argv = fx.args(plan, fx.live);
+  const direct = landCheckCmd(argv, { cwd: repo, env });
+  const python = fx.run("python", argv);
+  assert.equal(python.exitCode, 3, python.stdout + python.stderr);
+  assert.deepEqual(direct, { status: "handled", ...python });
+});
+
+void test("land-check --plan-ref defers on prior forge implementation boundary and namespace mismatch", (t) => {
+  for (const [label, extra, expectedReason] of [
+    [
+      "prior forge implementation",
+      (base: string, head: string) => ({
+        repo: "demo",
+        ref: target,
+        base,
+        head,
+        ts: "2026-12-25T08:00:00Z",
+        event: "implementation",
+        model: "gpt-5.4",
+        role: "implementer",
+      }),
+      "plan transfer forge boundary",
+    ],
+    [
+      "ref_identity namespace mismatch",
+      (base: string, head: string) => ({
+        ...cleanRow(plan, base, head, "review-ns-mismatch"),
+        ref_identity: { version: 1, kind: "local", namespace: "other", local_id: plan },
+      }),
+      "plan transfer ledger identity",
+    ],
+  ] as const) {
+    const fx = fixture(t);
+    fx.reset(label === "prior forge implementation" ? "missing" : "plan");
+    const row = extra(fx.base, fx.head);
+    appendRow(fx.ledger, row);
+    if (label === "prior forge implementation") {
+      const id = { version: 1, kind: "local", namespace: "demo", local_id: plan };
+      appendRow(fx.ledger, {
+        repo: "demo",
+        ref: plan,
+        base: fx.base,
+        head: fx.head,
+        ts: "2026-12-25T09:00:00Z",
+        ref_identity: id,
+        event: "implementation",
+        model: "gpt-5.4",
+        role: "implementer",
+      });
+      appendRow(fx.ledger, {
+        ...cleanRow(plan, fx.base, fx.head, `review-${plan}`),
+        ref_identity: id,
+      });
+    }
+    const argv = fx.args(plan, fx.live);
+    const direct = landCheckCmd(argv, { cwd: fx.repo, env: fx.env });
+    assert.deepEqual(direct, { status: "defer", reason: expectedReason }, label);
+  }
+});
