@@ -398,7 +398,7 @@ const release = (fd: number): void => {
  * defers and right before the first byte. A ledger of `rotateAt` bytes or more is archived first (0
  * never rotates).
  */
-function resolveLine(lineOf: string | (() => string)): string {
+export function resolveLine(lineOf: string | (() => string)): string {
   if (typeof lineOf !== "function") return lineOf;
   try {
     return lineOf();
