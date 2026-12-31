@@ -223,10 +223,19 @@ const isExact = (e: Entry, q: Req, al: ad.Aliases) => {
   return okK && x[2] === q.raw && canonProj(x[1], al) === q.repo;
 };
 /**
- * The request's own spelling on a non-GitHub forge, whose items carry no kind and so never complete a
- * derivation. It is the same item only when the request proves the identical stored identity.
+ * A numbered item under the request's own label on a non-GitHub forge, stored without a kind, so it
+ * never completes a derivation. Admitted only once the request proves the identical stored identity.
  */
-const ownForge = (e: Entry, q: Req) => e.rv === q.label && e.decoded?.[0] === "unknown";
+const ownForge = (e: Entry, q: Req) => {
+  const stored = e.row.get("ref_identity");
+  const item = e.decoded?.[0] === "unknown" ? e.decoded[2] : undefined;
+  return (
+    e.rv === q.label &&
+    ad.isDict(stored) &&
+    str(stored, "kind") === "unknown" &&
+    NUM.test(item ?? "")
+  );
+};
 const sameDecoded = (a?: Decoded, b?: Decoded) =>
   a !== undefined && b !== undefined && a.every((v, i) => v === b[i]);
 const deferWhy = (q: Req, raw: string | undefined, forge: boolean) => {
@@ -302,11 +311,11 @@ function evalScope(q: Req, d: Deps, scan: ScopeScan, claim?: Claim) {
       if (isTied(e, cEp, cc)) d.defer("cross-project ref requires Python admission");
       return "distinct" as const;
     }
+    // The pre-check passed over this entry, so nothing short of the proof may answer for it.
+    const own = ownForge(e, q);
+    if (own && !(same && sameDecoded(reqDec, e.decoded))) d.defer(deferWhy(q, e.rv, forge));
     if (same && checkTransfer(cAuth, cEp)) return "distinct" as const;
-    const hitSame =
-      isExact(e, q, d.aliases) ||
-      (isPr && q.cap && same) ||
-      (same && ownForge(e, q) && sameDecoded(reqDec, e.decoded));
+    const hitSame = own || isExact(e, q, d.aliases) || (isPr && q.cap && same);
     const res = hitSame ? "same" : provenMatch(reqSrc, e.source, d.aliases);
     if (res === undefined) d.defer(deferWhy(q, e.rv, forge));
     if (res === "same" && e.rv !== q.label) hasMixed = true;

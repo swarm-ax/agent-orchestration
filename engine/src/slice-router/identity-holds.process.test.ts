@@ -611,3 +611,54 @@ void test("review-round without Python defers when no remote proves the stored f
   assert.deepEqual([alone.code, alone.out], [1, ""], alone.err);
   assert.equal(readFileSync(box.tsLedger, "utf8"), before);
 });
+
+/** Python writes `first`, then both answer `next` on the same ledger: here Python must not be beaten. */
+async function afterPython(
+  remotes: readonly [string, ...string[]],
+  first: string,
+  next: string,
+  edit: (row: Row) => Row = (row) => row,
+) {
+  const [origin, ...extra] = remotes;
+  const forge = makeRepo({
+    remote: origin,
+    extraRemotes: extra.map((url, at): [string, string] => [`extra${at}`, url]),
+  });
+  const range = [forge.git("rev-parse", "HEAD~1"), forge.git("rev-parse", "HEAD")];
+  const box = makeBox("", "");
+  const env = { ...box.env, AGENT_ORCHESTRATION_ASSETS: box.assets };
+  const argv = (ref: string, run: string, ledger: string) =>
+    ["--ref", ref, "--run-id", run, "--result", "clean", "--evidence", "checks:green"].concat(
+      ["--repo-dir", forge.cwd, "--assets", box.assets, "--ledger", ledger, "--now", NOW],
+      ["--base", range[0] ?? "", "--head", range[1] ?? ""],
+    );
+  const seeded = runPython(forge.cwd, argv(first, "r1", box.pyLedger), env);
+  assert.equal(seeded.rc, 0, seeded.stdout + seeded.stderr);
+  const row = edit(JSON.parse(readFileSync(box.pyLedger, "utf8")) as Row);
+  writeFileSync(box.tsLedger, jsonl([row]));
+  const call_ = ["review-round", ...argv(next, "r2", box.tsLedger)];
+  const alone = await call(call_, forge.cwd, env, false);
+  assert.deepEqual([alone.code, alone.out], [1, ""], alone.out + alone.err);
+  assert.equal(readFileSync(box.tsLedger, "utf8"), jsonl([row]));
+}
+
+const OTHER_FORGE = "git@forge.example:team/example.git";
+
+void test("review-round defers on another repository whose ref cleans to the same label", () =>
+  afterPython(
+    ["git@forge.example:team/sub-example.git", "git@forge.example:team-sub/example.git"],
+    "FORGE.example/team/sub-example#7",
+    "FORGE.example/team-sub/example#7",
+  ));
+
+for (const item of ["ABC-7", "07", "0"]) {
+  void test(`review-round defers on a second round of the non-numbered forge item ${item}`, () => {
+    const ref = `forge.example/team/example#${item}`;
+    return afterPython([OTHER_FORGE], ref, ref);
+  });
+}
+
+void test("review-round defers on a stored forge round without an identity", () => {
+  const ref = "forge.example/team/example#7";
+  return afterPython([OTHER_FORGE], ref, ref, ({ ref_identity: _, ...row }) => row);
+});
