@@ -3,7 +3,7 @@ import { safeRef, refIdentity } from "../commands/ledger/attempt.ts";
 import { entryRole, ledgerRefKey, parsePme } from "../commands/review/ledger-fields.ts";
 import { preference } from "../core/assets.ts";
 import { HANDBACK_OUTCOMES, stampOf } from "../outcomes/rows.ts";
-import { norm, resolver, type Catalog } from "../reviewer-selection/entry.ts";
+import { norm, resolver, truthy, type Catalog } from "../reviewer-selection/entry.ts";
 import type { HandbackRow } from "./handback-attribution.ts";
 import type { HandbackLookup } from "./handback-lookup.ts";
 import { deferNow } from "./types.ts";
@@ -25,7 +25,9 @@ function globalKey(row: HandbackRow, label: string | null): string | undefined {
   if (entryRole(row) !== "implementer") return undefined;
   if (typeof row.repo !== "string" && (row.repo ?? null) !== null) return undefined;
   if (typeof row.run_id !== "string" && (row.run_id ?? null) !== null) return undefined;
-  return JSON.stringify([row.repo ?? null, label, row.run_id ?? null]);
+  const repo = typeof row.repo === "string" ? row.repo : null;
+  const run = typeof row.run_id === "string" ? row.run_id : null;
+  return JSON.stringify([repo, label, run]);
 }
 
 function scopeKey(
@@ -81,7 +83,7 @@ export function observeHandbacks(
   const blocked = preference(options, "select.count_design_blocks") === true;
   const global = new Map<string, HandbackRow>();
   const scoped = new Map<string, HandbackRow>();
-  if (ref !== "" && (!safeRef(ref) || pyTruthy(preference(options, "review.repo_transfers"))))
+  if (ref !== "" && (!safeRef(ref) || truthy(preference(options, "review.repo_transfers"))))
     deferNow("handback item scope needs Python");
   for (const [pos, row] of rows.entries()) {
     if (

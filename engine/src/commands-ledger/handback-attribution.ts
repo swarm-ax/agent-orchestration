@@ -158,7 +158,7 @@ export type HandbackSnapshot = { rows: Row[]; strict: boolean; check: () => void
 export function handbackSnapshot(path: string): HandbackSnapshot {
   const stat = () => {
     const info = lstatSync(path, { throwIfNoEntry: false, bigint: true });
-    return info && [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(":");
+    return info && `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
   };
   const before = stat();
   const rows: Row[] = [];

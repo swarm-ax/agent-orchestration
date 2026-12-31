@@ -1,4 +1,5 @@
 import { canonicalLogRung } from "../commands/ledger/log-rungs.ts";
+import type { YamlValue } from "../core/entry.ts";
 import { blockerAt, completionActions, completionRetry, logCommand } from "./handback-actions.ts";
 import { handbackAttribution, handbackSnapshot } from "./handback-attribution.ts";
 import { handbackCatalog } from "./handback-catalog.ts";
@@ -32,8 +33,9 @@ export function routeUnfinished(
   const { repo, ref, limit, auto, ledger } = lookup;
   const blocked = status === "blocked";
   const blockedView = blocked ? handbackCatalog(env, catalogName, header) : undefined;
-  let catalog = blocked ? (blockedView ?? new Map()) : undefined;
-  const load = () => (catalog ??= handbackCatalog(env, catalogName) ?? new Map());
+  let catalog = blocked ? (blockedView ?? new Map<string, YamlValue>()) : undefined;
+  const load = () =>
+    (catalog ??= handbackCatalog(env, catalogName) ?? new Map<string, YamlValue>());
   const snapshot = handbackSnapshot(ledger);
   const completion = handbackAttribution(
     request,
