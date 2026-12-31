@@ -195,6 +195,27 @@ void test("a scoped preview fails when Swarmready gives no verdict for the reque
   }
 });
 
+void test("the requested registration failure takes precedence over an ownership error", async (t) => {
+  const path = "/w/missing";
+  const next = "git worktree list --porcelain";
+  const failure = { message: "ownership check failed", nextAction: "orch worktrees ownership --json" };
+  for (const reported of [path, "/w/unrelated"]) {
+    const body = JSON.stringify({
+      data: [row("/w/a", { reason: "unknown-orchestration-owner" }), row(reported, { reason: "registration-missing", next })],
+      error: failure,
+    });
+    const { report } = await run(t, { operation: "preview", path }, [{ status: 1, body }]);
+    assert.equal(report.ok, false);
+    assert.deepEqual(report.rows, []);
+    if (reported === path) {
+      assert.equal(report.failed, true);
+      assert.equal(report.line, `action: registration-missing. Run ${next}`);
+    } else {
+      assert.ok((report.line ?? "").includes(failure.message), report.line);
+    }
+  }
+});
+
 void test("a preview passes no --apply and deletes nothing", async (t) => {
   const host = setup(t);
   for (const request of [{}, { path: host.tree }, { branch: "topic" }, { detached: true }]) {
