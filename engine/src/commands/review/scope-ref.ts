@@ -264,10 +264,13 @@ function retryCommand(argv: readonly string[], value: string): string {
 export function inputAdvisory(r: ResolvedScopeRef, argv: readonly string[]): string {
   const num = POS_INT.test(r.itemId);
   const choices: string[] = [];
-  if (num && r.claimName === "")
+  const proof = r.identity.proof;
+  if (num && (r.claimName === "" || r.identity.kind === "unknown"))
     for (const raw of r.fetched) {
       const repo = repository(raw);
       if (repo === null) continue;
+      if (r.identity.kind === "unknown" && (typeof proof !== "object" || repo !== proof.fetch))
+        continue;
       const gh = repo.startsWith("github.com/");
       const kinds = r.kind ? [r.kind] : gh ? (["pr"] as const) : (["pr", "issue"] as const);
       const scheme = repo.slice(0, repo.indexOf("/")).endsWith(":443") ? "http" : "https";
@@ -280,7 +283,8 @@ export function inputAdvisory(r: ResolvedScopeRef, argv: readonly string[]): str
             : `${scheme}://${repo}/-/${k === "issue" ? "issues" : "merge_requests"}/${r.itemId}`,
         );
     }
-  const note = num ? "set FULL_REF" : "unsupported nonnumeric item ID; set FULL_REF";
+  const note =
+    num || r.itemId === "" ? "set FULL_REF" : "unsupported nonnumeric item ID; set FULL_REF";
   const cmds = (choices.length > 0 ? choices : [undefined]).map((c) =>
     retryCommand(argv, c === undefined ? '"${FULL_REF:?}"' : shQuote(c)),
   );

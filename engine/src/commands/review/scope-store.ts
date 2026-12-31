@@ -1,17 +1,13 @@
-import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
-
 import { appendPreflight, ledgerPath } from "../ledger/store.ts";
 import { deferralReason, type CommandResult } from "../shared/result.ts";
 import * as h from "./node-round-helpers.ts";
 import { rereadOnce } from "./read-journal.ts";
 import type { Git } from "./refs.ts";
 import { reviewLine, reviewWriter } from "./review-append.ts";
-import { underReviewsLock, type ReviewsLock } from "./reviews-lock.ts";
+import type { ReviewsLock } from "./reviews-lock.ts";
+import { checkLocks, newLabelDefer, withScopeLock } from "./scope-preflight.ts";
 import {
-  checkLocks,
   inputAdvisory,
-  newLabelDefer,
   prior,
   resolveScopeInput,
   shQuote,
@@ -51,9 +47,8 @@ export function recordScope(
   const resolved = resolveScopeInput(typed.repo, raw, where, options?.git, full);
   if (resolved === undefined) return { status: "defer", reason: "scope remote URL" };
   const argv = options?.argv;
-  const allowUnverified =
-    full && !resolved.verified && argv !== undefined && resolved.itemId !== "";
-  if (full && (resolved.identity.kind === "unknown" || (!resolved.verified && !allowUnverified)))
+  const allowUnverified = full && (!resolved.verified || resolved.identity.kind === "unknown");
+  if (allowUnverified && argv === undefined)
     return { status: "defer", reason: "scope receipt identity" };
   const row = { ...typed, ref: resolved.label };
   const ok = (prefix = "") =>
@@ -67,17 +62,17 @@ export function recordScope(
       3,
       `action: hold review; local plan ${shQuote(planRef)} overlaps ${shQuote(raw)}; run orch.py review-round --cap --repo-dir ${shQuote(where.cwd)} --repo-name "$CANONICAL_PROJECT" --ref ${shQuote(planRef)} --base ${row.base} --head ${row.head} --ledger ${shQuote(options?.ledgerArg ?? path)} --catalog ${shQuote(options?.catalogArg ?? "catalog.yaml")}\n`,
     );
-  const held = (state: "identity" | "multiple"): CommandResult => ({
+  const held: CommandResult = {
     status: "defer",
-    reason: `scope receipt ${state}`,
-  });
+    reason: "scope receipt identity",
+  };
   const readPrior = (real: string) =>
     rereadOnce(() => prior(real, row, raw, resolved, options?.canonRepo, allowUnverified));
   try {
     const real = ledgerPath(path, true);
     const early = readPrior(real);
     if (early.state === "plan-overlap") return planHold(early.planRef);
-    if (early.state === "identity" || early.state === "multiple") return held(early.state);
+    if (early.state === "identity") return held;
     const python = newLabelDefer(real, where);
     if (python !== undefined) return { status: "defer", reason: python };
     let version: string;
@@ -94,8 +89,7 @@ export function recordScope(
     checkLocks(real);
     reviewLine(event, { host: "dry", key: "0".repeat(32), version });
     try {
-      mkdirSync(dirname(real), { recursive: true });
-      return underReviewsLock(real, locks, () => {
+      return withScopeLock(real, locks, () => {
         // Under the lock the answer is the early one or a defer, never an error of its own: the
         // lock file is already there, so a defer leaves the tree as the other writer did.
         const unread: CommandResult = { status: "defer", reason: "scope ledger preflight" };
@@ -106,21 +100,29 @@ export function recordScope(
           return unread;
         }
         if (current.state === "plan-overlap") return planHold(current.planRef);
-        if (current.state === "identity" || current.state === "multiple")
-          return held(current.state);
+        if (current.state === "identity") return held;
+        if (current.state === "inconsistent")
+          return error(
+            "reconcile conflicting scope author receipts for the current range",
+            current.advisory,
+          );
         if (current.state === "repeat") return ok(current.advisory);
         if (current.state === "conflict") return error(CONFLICT, current.advisory);
-        const out =
-          current.advisory === undefined
-            ? event
-            : { ...event, ref_shadow: [{ reader: "scope", current: "distinct", shadow: "same" }] };
+        const shadow =
+          current.unresolved === true
+            ? { reader: "scope", current: "same", shadow: "unresolved" }
+            : { reader: "scope", current: "distinct", shadow: "same" };
+        const out = current.advisory === undefined ? event : { ...event, ref_shadow: [shadow] };
         try {
           write(out, () => undefined);
         } catch (cause) {
           if (deferralReason(cause) === undefined) throw cause;
           return unread;
         }
-        return ok(current.advisory ?? (allowUnverified ? inputAdvisory(resolved, argv) : ""));
+        return ok(
+          (current.advisory ?? "") +
+            (allowUnverified && argv !== undefined ? inputAdvisory(resolved, argv) : ""),
+        );
       });
     } catch {
       return error("restore access to the implementation ledger");
