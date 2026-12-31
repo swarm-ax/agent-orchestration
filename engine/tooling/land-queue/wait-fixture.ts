@@ -79,6 +79,21 @@ const passingCheckRuns = (): Promise<CheckRunSnapshot[]> =>
 
 export const restStubs = {
   checkRunsRest: passingCheckRuns,
+  overlapPulls: (number: number, headSha: string): ReturnType<GitHub["overlapPulls"]> =>
+    Promise.resolve([
+      {
+        number,
+        headSha,
+        state: "OPEN",
+        isFork: false,
+        headRef: "feature",
+        baseRef: "main",
+        baseSha: OLD,
+        changedFiles: 0,
+        labels: { nodes: [], pageInfo: { hasNextPage: false, endCursor: "" } },
+        files: { nodes: [], pageInfo: { hasNextPage: false, endCursor: "" } },
+      },
+    ]),
   workflowRunsRest: (): never => assert.fail("unexpected workflow run read"),
   runJobsRest: (): never => assert.fail("unexpected job read"),
   mergedPullsSinceRest: (): never => assert.fail("unexpected merged pull read"),

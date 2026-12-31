@@ -52,7 +52,8 @@ function fixture(pages: Response[], wal: QueueWal | null = null, cwd?: string) {
     transport: (url, init) => {
       assert.equal(url, "https://api.github.com/graphql");
       assert.equal(init.method, "POST");
-      const request = JSON.parse(String(init.body)) as { query: string; variables: unknown };
+      assert.equal(typeof init.body, "string");
+      const request = JSON.parse(init.body as string) as { query: string; variables: unknown };
       assert.match(request.query, /pullRequests\(states:OPEN/u);
       assert.match(request.query, /files\(first:/u);
       reads.push(request.variables);
@@ -126,16 +127,31 @@ void test("overlap uses one paginated read and recommends active, queued, then o
   assert.match(f.lines.join("\n"), /action: .*gh pr diff 8 --repo o\/r --name-only/u);
 });
 
-void test("overlap skips own ancestors and descendants, including a retargeted ancestor", async () => {
-  const f = fixture([
-    page([
-      pull(3, ["shared.ts"]),
-      pull(4, ["shared.ts"], { baseRef: "branch-3" }),
-      pull(5, ["shared.ts"], { baseRef: "branch-4" }),
-      pull(6, ["shared.ts"], { baseRef: "branch-5" }),
-      pull(7, ["shared.ts"], { baseRef: "branch-4" }),
-    ]),
-  ]);
+void test("overlap skips own ancestors and descendants but checks sibling branches", async () => {
+  const wal: QueueWal = {
+    version: 1,
+    batchId: "b",
+    baseSha: OLD,
+    candidateSha: HEAD,
+    tempBranch: "land/b",
+    attempt: 1,
+    infraRetries: 0,
+    updatedAt: 1,
+    requeueCounts: {},
+    pulls: [{ number: 4, headSha: HEAD, originalBase: "branch-3", retargeted: true }],
+  };
+  const f = fixture(
+    [
+      page([
+        pull(3, ["shared.ts"]),
+        pull(4, ["shared.ts"], { baseRef: "land/b" }),
+        pull(5, ["shared.ts"], { baseRef: "branch-4" }),
+        pull(6, ["shared.ts"], { baseRef: "branch-5" }),
+        pull(7, ["shared.ts"], { baseRef: "branch-4" }),
+      ]),
+    ],
+    wal,
+  );
   assert.equal(await f.run(), 0);
   assert.deepEqual(
     f.lines.filter((line) => line.startsWith("overlap:")),
@@ -201,26 +217,26 @@ void test("overlap sees a rename's old path with local commits and warns if it c
 // The left column is the redesign issue. The fixture uses the PR's reviewed
 // tree against its review base and the other PRs' GitHub changed-file lists.
 const cases = [
-  [2862, 2776, [2801], "exact: engine/src/commands/landing/admission-io.ts"],
-  [2892, 2806, [2849], "exact: tools/unit_shards.py"],
-  [3163, 3037, [3087], "exact: engine/src/commands-routing/defer-gate-io.ts"],
-  [3416, 3384, [3366, 3396], "exact: engine/src/commands-dispatch/dispatch-check.ts"],
-  [3432, 3410, [3404], "exact: engine/src/rpc-executor.ts"],
-  [3453, 3395, [3408], "sibling tests: select"],
+  [2862, "2776", ["2801"], "exact: engine/src/commands/landing/admission-io.ts"],
+  [2892, "2806", ["2849"], "exact: tools/unit_shards.py"],
+  [3163, "3037", ["3087"], "exact: engine/src/commands-routing/defer-gate-io.ts"],
+  [3416, "3384", ["3366", "3396"], "exact: engine/src/commands-dispatch/dispatch-check.ts"],
+  [3432, "3410", ["3404"], "exact: engine/src/rpc-executor.ts"],
+  [3453, "3395", ["3408"], "sibling tests: select"],
 ] as const;
 
 void test("overlap replays the six redesigns using real changed files", async () => {
   for (const [issue, target, others, match] of cases) {
     const snapshot = (number: keyof typeof history) => {
       const { head, paths } = history[number];
-      return pull(number, paths, { headSha: head });
+      return pull(Number(number), paths, { headSha: head });
     };
     const head = history[target].head;
     const f = fixture([page([snapshot(target), ...others.map(snapshot)], null, head)]);
-    assert.equal(await f.run(target, head), 0, `#${issue}`);
+    assert.equal(await f.run(Number(target), head), 0, `#${issue}`);
     for (const number of others) {
-      const line = f.lines.find((line) => line.startsWith(`overlap: #${number} `));
-      assert.ok(line?.includes(match), `#${issue}: ${f.lines.join("\n")}`);
+      const line = f.lines.find((entry) => entry.startsWith(`overlap: #${number} `));
+      assert.ok(line !== undefined && line.includes(match), `#${issue}: ${f.lines.join("\n")}`);
       if (issue === 3453) assert.doesNotMatch(line, /exact:/u);
     }
   }

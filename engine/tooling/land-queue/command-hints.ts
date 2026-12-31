@@ -64,3 +64,17 @@ export function commandHints(
     });
   };
 }
+
+export function siblingTestCommands(left: Set<string>, right: Set<string>): string[] {
+  const commands = (paths: Set<string>, other: Set<string>) =>
+    new Set(
+      [...paths]
+        .filter((path) => !other.has(path))
+        .flatMap((path) => commandsOf(path).filter((command) => command !== "routing")),
+    );
+  const tests = (paths: Set<string>) =>
+    new Set([...paths].filter((path) => /\.test\.[cm]?[jt]s$/u.test(path)));
+  const paired = (a: Set<string>, b: Set<string>) =>
+    commands(tests(a), b).intersection(commands(b, a));
+  return [...paired(left, right).union(paired(right, left))].sort();
+}
