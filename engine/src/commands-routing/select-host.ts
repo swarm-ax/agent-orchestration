@@ -67,6 +67,7 @@ type UntrackedView = {
   ownOrchestratorPrefs?: boolean;
   /** No item: the call locks nothing, so it may answer what an item call leaves to Python. */
   lockFree?: boolean;
+  query?: boolean;
 };
 
 function withoutOrchestrator(assets: YamlMap): YamlMap {
@@ -142,10 +143,10 @@ function untrackedAssets(
   return { ...host, assets: rankAliases(host.assets, harness) };
 }
 
-/** Only the untracked ranking answers without an assets.yaml. */
+/** The untracked ranking and read-only item queries accept first-run defaults. */
 function isFirstRun(env: RoutingEnv, untracked: UntrackedView | undefined): boolean {
   if (assetsPresent(env)) return false;
-  if (untracked?.lockFree !== true) deferNow("no assets file");
+  if (untracked?.lockFree !== true && untracked?.query !== true) deferNow("no assets file");
   return true;
 }
 

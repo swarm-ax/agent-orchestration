@@ -53,7 +53,13 @@ import {
   type RoutingEnv,
   type RoutingResult,
 } from "./types.ts";
-import { selectLadder, selectOrchestratorRef, selectRanked, SELF_REF } from "./untracked.ts";
+import {
+  selectQuery,
+  selectLadder,
+  selectOrchestratorRef,
+  selectRanked,
+  SELF_REF,
+} from "./untracked.ts";
 
 export const NO_OFFERS = action("discover a model in a pool exposed by this harness and rerun");
 
@@ -375,6 +381,8 @@ function evaluateSelection(
       return selfOffers(next);
     });
   }
+  const query = selectQuery(flags, resolved, env);
+  if (query !== undefined) return query;
   if (!flags.has("--override") && specialImplementer(flags))
     return implementerForm(flags, resolved, env);
   // Only the implementer ranking reads `--ui`.
