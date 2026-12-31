@@ -67,7 +67,6 @@ for (const [path, expected] of [
         cwd,
         env: { ...env, HOME: "/caller/home/other" },
         timeout: 20000,
-        stdio: ["ignore", "pipe", "pipe"],
       },
     });
   });

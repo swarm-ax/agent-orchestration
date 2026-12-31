@@ -122,7 +122,7 @@ function runAgy({ command, args, options }: AgyPlan): AgyRun {
   return spawnSync(command, args, {
     cwd: options.cwd,
     env: options.env,
-    stdio: options.stdio,
+    stdio: ["ignore", "pipe", "pipe"],
     timeout: options.timeout,
     killSignal: "SIGKILL",
     maxBuffer: Infinity,

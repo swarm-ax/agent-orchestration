@@ -13,7 +13,7 @@ export type AgyCaller = {
 export type AgyPlan = {
   readonly command: string;
   readonly args: string[];
-  readonly options: { cwd: string; env: Env; timeout: number; stdio: ["ignore", "pipe", "pipe"] };
+  readonly options: { cwd: string; env: Env; timeout: number };
 };
 
 /** `shutil.which`: an executable path that is not a directory. */
@@ -45,7 +45,7 @@ export function resolveAgy(
     return {
       command,
       args: ["-p", "/usage", "--output-format", "json"],
-      options: { cwd, env: child, timeout: 20000, stdio: ["ignore", "pipe", "pipe"] },
+      options: { cwd, env: child, timeout: 20000 },
     };
   }
   return undefined;
