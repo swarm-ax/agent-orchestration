@@ -125,7 +125,14 @@ export function namedRepository(
   const { row, assets } = accepted;
   // Python adds an unresolved-input advisory, naming the items the checkout could mean.
   if (row.exact_shorthand === true && flags.has("--full")) deferNow("a shorthand receipt");
-  if (name === undefined || matchesRepoName(name, row.repo, assets)) return undefined;
+  if (name === undefined) return undefined;
+  if (matchesRepoName(name, row.repo, assets)) {
+    // Python's identity admission can hold before it reads the receipt: the range retry of a final
+    // review, or an ok beside an implementation a local plan reviewed, would pass that hold.
+    const planned = accepted.view.entries.some((entry) => entry.row.event === "implementation");
+    if (flags.has("--final-review") || planned) deferNow("Python's identity admission");
+    return undefined;
+  }
   if (row.exact_shorthand === true) deferNow("a shorthand receipt");
   return (
     otherProjectHold(ref, name, flags, accepted, env) ??

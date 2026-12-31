@@ -13,8 +13,10 @@ import {
   lines,
   receipt,
   ref,
+  pull,
   rounds,
   runCases,
+  shasOf,
   type Case,
   type Fields,
 } from "./verdict-harness.process.test.ts";
@@ -258,4 +260,60 @@ const holdDoubts: Case[] = [
   ).map(([name, row]) => doubt(`beside ${name}`, { ledger: lines(receipt(), row) })),
 ];
 
-await runCases([...own, ...shorthandDoubts, ...holds, ...holdDoubts]);
+// Python asks its identity admission before it reads the receipt whenever --repo-name is given, so a
+// matching name does not settle the answer: a final review's range retry, or a non-final ok beside
+// a local plan's implementation, would pass a hold.
+const range = shasOf();
+const plan: Fields[] = ["implementation", "review-round"].map((event) => ({
+  event,
+  repo: "r",
+  ref: "plan:work",
+  run_id: "plan-1",
+  ...range,
+  ts: "2026-03-01T11:00:00+00:00",
+}));
+const otherRounds = (name: string): Fields[] =>
+  rounds(3).map((row) => ({ ...row, repo: "s", ref: name, ref_identity: undefined }));
+const implementer = receipt({ role: "implementer" });
+const shortImplementer = { ...short, role: "implementer" };
+const final = (name: string): string[] => [
+  ...flags({ "--ref": name, "--repo-name": "r", "--base": range.base, "--head": range.head }),
+  "--final-review",
+];
+const beside = (name: string, spec: Partial<Case> & { args: string[] }): Case => ({
+  name,
+  defers: true,
+  oracleOutput: pythonRegex("action: hold review"),
+  prepare: (repo) => void pull(repo),
+  ...spec,
+});
+const matching: Case[] = [
+  beside("final review of a shorthand implementer beside another repository's rounds", {
+    args: final("#12"),
+    ledger: lines(shortImplementer, ...rounds(3).map((row) => ({ ...row, repo: "s" }))),
+  }),
+  beside("final review of a shorthand implementer beside a local plan", {
+    args: final("#12"),
+    ledger: lines(shortImplementer, ...plan),
+  }),
+  beside("final review of a pull implementer beside another repository's rounds", {
+    args: final(ref),
+    ledger: lines(implementer, ...otherRounds(ref)),
+  }),
+  beside("final review of a pull implementer beside a local plan", {
+    args: final(ref),
+    ledger: lines(implementer, ...plan),
+  }),
+  beside("final review under another ref beside another repository's rounds", {
+    args: final("github.com/o/r#13"),
+    ledger: lines(implementer, ...otherRounds("github.com/o/r#13")),
+  }),
+  ...(["implementer", "reviewer"] as const).map((role) =>
+    beside(`a pull ${role} beside a local plan`, {
+      args: flags({ "--repo-name": "r" }),
+      ledger: lines(receipt({ role }), ...plan),
+    }),
+  ),
+];
+
+await runCases([...own, ...shorthandDoubts, ...holds, ...holdDoubts, ...matching]);
