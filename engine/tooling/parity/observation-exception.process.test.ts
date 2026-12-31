@@ -230,6 +230,65 @@ void test("the oracle's ledger verifies the omitted friction rows and keeps ever
   assert.equal(oracleLedger([{ ...verified, repo: "other" }, friction]), undefined);
 });
 
+// Cases the oracle cannot reproduce exactly: the engine answers as such an oracle would, and the
+// difference is still not the exception.
+const held: Row = { ...verified, severity: "P2" };
+const reservation: Row = { event: "filing", repo: "demo", ref: target, rows: [1] };
+const asMap = (row: Row): Map<string, unknown> =>
+  new Map(
+    Object.entries(row).map(([key, value]) => [
+      key,
+      key === "ref_identity" ? new Map(Object.entries(value as Row)) : value,
+    ]),
+  );
+const unreproduced: Record<string, { rows: readonly unknown[]; without: number; says: number }> = {
+  "an omitted release of a reservation": {
+    rows: [
+      held,
+      held,
+      held,
+      friction,
+      { ...reservation, ref_identity: proven },
+      { ...friction, event: "filing", rows: [1], released: true },
+    ],
+    without: 3,
+    says: 3,
+  },
+  "an omitted active reservation": {
+    rows: [held, held, held, friction, { ...friction, ...reservation, ref: "#7" }],
+    without: 3,
+    says: 4,
+  },
+  "an omitted filing alone": {
+    rows: [held, held, held, { ...friction, ...reservation, ref: "#7" }],
+    without: 3,
+    says: 3,
+  },
+  "rows read as maps": {
+    rows: [held, held, held, omitted("P2")].map(asMap),
+    without: 3,
+    says: 3,
+  },
+  "a plain row holding a map": {
+    rows: [held, held, held, { ...friction, ref_identity: asMap(friction).get("ref_identity") }],
+    without: 3,
+    says: 3,
+  },
+  "a map among rows the oracle copies": {
+    rows: [verified, asMap(verified), friction],
+    without: 3,
+    says: 4,
+  },
+};
+for (const [name, { rows, without, says }] of Object.entries(unreproduced))
+  void test(`no oracle reproduces ${name}`, () => {
+    const engine = said(due(says));
+    const difference = { python: call(3, landing), counterfactual: said(due(without)), rows };
+    assert.equal(oracleLedger(rows), undefined);
+    assert.ok(!knownException({ ...difference, engine, oracle: engine }));
+    assert.ok(!knownException({ ...difference, engine }));
+  });
+
 void test("the exception is declared for the four gates", () => {
   const file = join(import.meta.dirname, "deliberate-diffs.json");
   const { gate_exceptions: entries } = JSON.parse(readFileSync(file, "utf8")) as {
