@@ -1,6 +1,7 @@
 import { localStamp } from "../commands/ledger/clock.ts";
 import { text, type Flags } from "./argv.ts";
 import { REPORT_CONTRACT } from "./rank.ts";
+import { receiptScores } from "./receipt-scores.ts";
 import { boundAction, receiptFields } from "./record-rows.ts";
 import { rankReviewer } from "./reviewer-rank.ts";
 import { rankTracked } from "./tracked-rank.ts";
@@ -16,6 +17,7 @@ export function selectUnbound(flags: Flags, offers: Offers, env: RoutingEnv): Ro
     now: env.clock?.stamp ?? localStamp(new Date(host.now.ms)),
     repo,
   };
+  const { scores, mask } = receiptScores(pick.scoreBreakdown, pick.quotaReasonMask);
   const row = receiptFields(
     call,
     {
@@ -25,8 +27,8 @@ export function selectUnbound(flags: Flags, offers: Offers, env: RoutingEnv): Ro
       candidates: pick.candidates,
       provisional: pick.provisional,
       action: pick.action,
-      scoreBreakdown: new Map(pick.scoreBreakdown),
-      quotaReasonMask: new Map(pick.quotaReasonMask),
+      scoreBreakdown: scores,
+      quotaReasonMask: mask,
     },
     stamp,
     { run: call.runId, rubric: null },

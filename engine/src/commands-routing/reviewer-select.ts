@@ -1,9 +1,9 @@
+import { ledgerLines } from "./ledger-lines.ts";
+import { REPORT_CONTRACT } from "./rank.ts";
 // The tracked `select` of one item: Python's order of holds, refusals, ranking and record. Every
 // defer comes before the one write. On a relevant tail or host conflict under the reviews lock,
 // it releases the lock and re-reads, at most `ATTEMPTS` times in all, before deferring fail-closed.
-import type { PyJson } from "../commands/landing/forge/py-json.ts";
-import { ledgerLines } from "./ledger-lines.ts";
-import { REPORT_CONTRACT } from "./rank.ts";
+import { receiptScores } from "./receipt-scores.ts";
 import {
   GATE_RECORD_WARNING,
   lockCapHold,
@@ -162,11 +162,7 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
   }
   if (host.pendingDefer !== undefined) deferNow(host.pendingDefer);
   const selection = ledgerLines(host);
-  // Natively a map of a narrower value type does not lift into a row's.
-  const scores = new Map<string, PyJson>();
-  for (const [rung, score] of Array.from(pick.scoreBreakdown)) scores.set(rung, score);
-  const mask = new Map<string, PyJson>();
-  for (const [reason, count] of Array.from(pick.quotaReasonMask)) mask.set(reason, count);
+  const { scores, mask } = receiptScores(pick.scoreBreakdown, pick.quotaReasonMask);
   const chosen = {
     poolId: pick.poolId,
     rung: pick.rung,
