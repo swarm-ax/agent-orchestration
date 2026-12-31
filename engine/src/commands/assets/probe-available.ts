@@ -18,6 +18,7 @@ import { has, strOf } from "./probe-merge.ts";
 type Scope = {
   p: ParsedLiveProbe;
   harness: string | undefined;
+  providerIds: ReadonlySet<string> | undefined;
   nowIso: string;
   now: Now;
   raw: string;
@@ -28,12 +29,17 @@ function discovered(a: YamlMap, offers: readonly string[]): Set<string> {
 }
 
 // Python filters expiry clearing by discovery before narrowing sampling to --provider.
-export function visible(a: YamlMap, ps: YamlMap[], scope: Scope): YamlMap[] {
+export function visible(a: YamlMap, pools: YamlMap[], scope: Scope): YamlMap[] {
+  const { providerIds } = scope;
+  const ps =
+    providerIds === undefined ? pools : pools.filter((x) => providerIds.has(strOf(x, "id") ?? ""));
   if (scope.p.available !== undefined) {
     const ids = discovered(a, scope.p.available);
     return ps.filter((x) => ids.has(strOf(x, "id") ?? ""));
   }
-  return scope.harness === "codex" ? ps.filter((x) => inferProbe(x)?.["kind"] === "codex") : ps;
+  return scope.providerIds === undefined && scope.harness === "codex"
+    ? ps.filter((x) => inferProbe(x)?.["kind"] === "codex")
+    : ps;
 }
 
 export function resolveTargets(
@@ -52,7 +58,11 @@ export function resolveTargets(
   if (!has(p.provider)) return { ps, targets: ps };
   const tid = resolvePoolId(a, p.provider);
   const targets = ps.filter((x) => strOf(x, "id") === tid);
-  if (targets.length || (p.available && !discovered(a, p.available).has(tid)))
+  if (
+    targets.length ||
+    (pre.providerIds !== undefined && !pre.providerIds.has(tid)) ||
+    (p.available && !discovered(a, p.available).has(tid))
+  )
     return { ps, targets };
   const pool: YamlMap = new Map([["id", tid]]);
   if (pre.harness !== "codex" || inferProbe(pool)?.["kind"] === "codex") targets.push(pool);

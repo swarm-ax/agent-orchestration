@@ -183,7 +183,7 @@ void test("seedDefaultProviders detects codex dir, claude credentials, and agy",
   assert.equal(claudeProbe?.get("config_dir"), "~/alt-claude");
 });
 
-void test("invalid group fields defer cleanly before touching assets.yaml", (t) => {
+void test("invalid group fields report repairs before touching assets.yaml", (t) => {
   const home = sandbox(t);
   const file = join(home, "assets.yaml");
   const bad =
@@ -194,7 +194,7 @@ void test("invalid group fields defer cleanly before touching assets.yaml", (t) 
     home,
     hasAgy: () => false,
   });
-  assert.equal(r.status, "defer");
+  assert.equal(r.status, "handled");
   assert.equal(readFileSync(file, "utf8"), bad);
 });
 
