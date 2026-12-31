@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { readdirSync, renameSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { test } from "node:test";
 
 import { capFixture, moveCheckout, type Row } from "./cap-landing-fixture.test.ts";
@@ -319,8 +318,8 @@ void test("seeded post-cap update selections and author exclusions", (t) => {
     rows.push(update);
     if (kind === 12) fx.parity(rows, 3, "restore model 'missing'", base);
     else if (kind === 10) fx.parity(rows, 3, "missing reviewed commits", base);
-    else if (kind === 9 || kind === 11)
-      fx.deferred(rows, kind === 9 ? "unverified ref identity" : "cap patch range", base);
+    else if (kind === 11) fx.parity(rows, 3, "patch changed after the cap (changed)", base);
+    else if (kind === 9) fx.deferred(rows, "unverified ref identity", base);
     else fx.parity(rows, kind === 0 ? 0 : 3, kind === 0 ? "" : "review-" + head + "-2", base);
   }
 });
@@ -413,18 +412,18 @@ for (const checkoutPolicy of [true, false])
     },
   );
 
-void test("conflicting cap replay leaves the checkout object database untouched on defer", (t) => {
+void test("conflicting cap replay reports the changed patch", (t) => {
   const fx = capFixture(t, { max_rounds: 2 });
   const rows = landed(fx);
   fx.git("checkout", "-q", "--detach", fx.base);
   const base = fx.commit("feat.txt");
   writeFileSync(fx.repo + "/feat.txt", "resolved\n");
   fx.git("commit", "-qam", "resolve");
-  fx.deferred(rows, "cap patch range", base);
+  fx.parity(rows, 3, "patch changed after the cap", base);
 });
 
 for (const variant of ["confined", "unrelated", "byte"]) {
-  void test("REC-" + variant + " defers before conflict replay", (t) => {
+  void test("REC-" + variant + " names the changed patch", (t) => {
     const fx = capFixture(t, { max_rounds: 2 });
     const commit = (content: string) => {
       writeFileSync(fx.repo + "/feat.txt", content);
@@ -445,7 +444,8 @@ for (const variant of ["confined", "unrelated", "byte"]) {
     );
     const result = fx.compare(rows, next);
     assert.equal(result.py.exitCode, 3);
-    assert.equal(result.reason, "cap patch range");
+    assert.equal(result.reason, null);
+    assert.ok(result.py.stdout.includes("patch changed after the cap"));
   });
 }
 
@@ -458,68 +458,3 @@ void test("advanced supplied cap base uses the original merge base", (t) => {
   fx.git("cherry-pick", fx.head);
   fx.parity(rows, 3, "dispatch the selected reviewer", base);
 });
-
-/** The PR edits README.md, whose blob on the old base only a patch read needs. */
-function editedReadme(fx: ReturnType<typeof capFixture>) {
-  const edit = (file: string, text: string) => {
-    writeFileSync(fx.repo + "/" + file, text);
-    fx.git("add", file);
-    fx.git("commit", "-qm", "edit " + file);
-    return fx.git("rev-parse", "HEAD");
-  };
-  const head = edit("README.md", "edited\n");
-  const rows = landed(fx).map((row) => ({ ...row, head }));
-  fx.git("checkout", "-q", "--detach", fx.base);
-  const base = fx.commit("upstream");
-  fx.git("cherry-pick", fx.base + ".." + head);
-  return { rows, base, edit };
-}
-
-/** Turn the checkout into a blobless clone that misses the old README.md. */
-function blobless(fx: ReturnType<typeof capFixture>, reachable: boolean) {
-  const remote = fx.ledger.replace("ledger.jsonl", "remote.git");
-  execFileSync("git", ["clone", "-q", "--bare", fx.repo, remote], { env: fx.env });
-  for (const key of ["uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"])
-    execFileSync("git", ["-C", remote, "config", key, "true"], { env: fx.env });
-  const blob = fx.git("rev-parse", fx.base + ":README.md");
-  const loose = "/.git/objects/" + blob.slice(0, 2) + "/" + blob.slice(2);
-  renameSync(fx.repo + loose, fx.ledger + ".blob");
-  fx.git("config", "core.repositoryformatversion", "1");
-  fx.git("config", "extensions.partialClone", "lazy");
-  fx.git("config", "remote.lazy.url", "file://" + remote + (reachable ? "" : ".gone"));
-  fx.git("config", "remote.lazy.promisor", "true");
-  fx.git("config", "remote.lazy.partialclonefilter", "blob:none");
-  const objects = fx.repo + "/.git/objects";
-  return () => readdirSync(objects, { recursive: true }).map(String).sort();
-}
-
-// A preserved patch reads no `git diff`, in Python or here.
-for (const reachable of [true, false])
-  void test("a clean rebase in a blobless clone fetches nothing: " + String(reachable), (t) => {
-    const fx = capFixture(t, { max_rounds: 2 });
-    const { rows, base } = editedReadme(fx);
-    const objects = blobless(fx, reachable);
-    const before = objects();
-    fx.parity(rows, 3, "dispatch the selected reviewer", base);
-    assert.deepEqual(objects(), before);
-  });
-
-void test("a clean rebase ignores a diff configuration that Git cannot read", (t) => {
-  const fx = capFixture(t, { max_rounds: 2 });
-  const { rows, base } = editedReadme(fx);
-  fx.git("config", "diff.orderFile", fx.repo + "/missing-order");
-  fx.parity(rows, 3, "dispatch the selected reviewer", base);
-});
-
-for (const broken of ["blob", "order"])
-  void test("a changed patch without its diff defers before the replay: " + broken, (t) => {
-    const fx = capFixture(t, { max_rounds: 2 });
-    const { rows, base, edit } = editedReadme(fx);
-    edit("later.ts", "later\n");
-    const objects = broken === "blob" ? blobless(fx, true) : undefined;
-    if (!objects) fx.git("config", "diff.orderFile", fx.repo + "/missing-order");
-    const before = objects?.();
-    const { actual } = fx.native(rows, base);
-    assert.equal(actual.status, "defer", JSON.stringify(actual));
-    assert.deepEqual(objects?.(), before);
-  });

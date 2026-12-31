@@ -2,6 +2,7 @@
 import * as rev from "../review/entry.ts";
 import { Defer } from "../review/report-text.ts";
 import { pending, validate } from "./cap-eligibility.ts";
+import { patchRefusal } from "./cap-patch.ts";
 import {
   same,
   invalid,
@@ -134,6 +135,9 @@ export function afterRebase(
   command: Input["command"],
 ): ReturnType<typeof updateRange> {
   const old = { base: String(seen.final.base), head: String(seen.final.head) };
+  const refusal = (replayed: boolean) =>
+    patchRefusal(rc, old, { base, head }, command("--close-and-redesign"), replayed);
+  let changed: ReturnType<typeof refusal> | undefined;
   if ([old.base, old.head, base, head].every(rev.isCommitSha)) {
     const a = rev.uniqueMergeBase(git, old.base, old.head);
     const b = rev.uniqueMergeBase(git, base, head);
@@ -151,7 +155,9 @@ export function afterRebase(
           allowUnionConflict: true,
         },
       );
-      if (probe === false) throw new Defer("cap patch range");
+      // The probe found another patch, but only the replay decides. Read both patches first, so
+      // one that cannot be read defers without a replay.
+      if (probe === false) changed = refusal(false);
     }
   }
   const observation = new c.VersionObservation(git, rc.pre.repoDir, ref);
@@ -165,11 +171,11 @@ export function afterRebase(
     };
   }
   if (
-    old.base === base ||
     !result.headMoved ||
     (result.kind !== "base-update-preserving-patch" && result.kind !== "base-update-union-conflict")
   )
-    throw new Defer("cap patch range");
+    // A forward replay ran, so its object store is in place.
+    return changed ?? refusal(result.replay?.forward === true);
   if (typeof seen.final.implementer !== "string") throw new Defer("cap author name");
   return updateRange(rc, seen, base, head);
 }

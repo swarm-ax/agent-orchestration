@@ -11,7 +11,7 @@ void test("rev-list failure asks for the missing author history in the right che
   const rc = { pre: { repoDir: "/repo dir" }, git: fakeGit({}, calls) } as RC;
   const range = { base: "a".repeat(40), head: "b".repeat(40) };
   assert.throws(
-    () => authors(rc, range, range),
+    () => authors(rc, range, range, "7"),
     (e) =>
       e instanceof PyValueError &&
       e.message === "restore the review history with git -C '/repo dir' fetch --all",
@@ -54,7 +54,7 @@ void test("scope evidence ignores ref metadata and equivalent cap reference spel
     ],
   } as unknown as RC;
   assert.equal(
-    authors(rc, { base, head, implementer: "other" }, { base, head }).primary,
+    authors(rc, { base, head, implementer: "other" }, { base, head }, ref).primary,
     author.model,
   );
 });
