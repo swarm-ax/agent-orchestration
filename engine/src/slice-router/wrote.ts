@@ -67,6 +67,18 @@ let trips = 0;
 /** Whether `beforeEffects` is running: then not even a cache is saved. */
 export const aheadOfEffects = (): boolean => barred;
 
+let batched = false;
+/** Whether a batch is being checked: then a writer must also hold after the other steps wrote. */
+export const aheadOfBatch = (): boolean => batched;
+export function beforeBatch<T>(check: () => T): T {
+  batched = true;
+  try {
+    return check();
+  } finally {
+    batched = false;
+  }
+}
+
 /** Called before a lock file is opened: inside `beforeEffects` it may not be. */
 export function markLock(): void {
   if (!barred) return;

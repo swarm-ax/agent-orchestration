@@ -4,7 +4,7 @@ import { helpText, mayColourUsage } from "./commands/shared/help.ts";
 import { parseScope } from "./commands/shared/namespace.ts";
 import { record } from "./contracts.ts";
 import { directory } from "./rpc-process-state.ts";
-import { beforeEffects } from "./slice-router/wrote.ts";
+import { beforeBatch, beforeEffects } from "./slice-router/wrote.ts";
 
 export type RpcReply = {
   jsonrpc: string;
@@ -19,6 +19,7 @@ export type PreflightStep = {
   id: unknown;
   mutation: boolean;
   command?: string | undefined;
+  argv?: readonly unknown[] | undefined;
   advise?: boolean | undefined;
   preflight?: (() => boolean) | undefined;
 };
@@ -224,6 +225,43 @@ export function refusedBatchReplies(
     });
 }
 
+/** A friction row for a named repository, in the default ledger: no other row decides it. */
+function plainFriction({ command, argv = [] }: PreflightStep): boolean {
+  const names = argv.map((arg) => String(arg).split("=")[0] ?? "");
+  const at = names.indexOf("--event");
+  return (
+    command === "log" &&
+    at === names.lastIndexOf("--event") &&
+    (argv[at] === "--event=friction" || argv[at + 1] === "friction") &&
+    names.includes("--repo") &&
+    !argv.includes("") &&
+    !argv.includes("--repo=") &&
+    !["--ledger", "--assets", "--repo-dir"].some((name) => names.includes(name))
+  );
+}
+
+/**
+ * The first step whose answer an earlier write of the batch could change, or that could defer after
+ * it took a lock. Plain friction rows can follow each other, and `severity` reads no state that they
+ * write. A snapshot writes to any path, so nothing may follow it. Other writers run on their own.
+ */
+function findUnsteadyStep(steps: readonly PreflightStep[]): PreflightStep | undefined {
+  let wrote = false;
+  let closed = false;
+  return steps.find((item) => {
+    const { command = "", mutation } = item;
+    if (typeof item.action !== "function") return false;
+    const plain = plainFriction(item);
+    const writes = mutation && !readOnly.has(command);
+    const last = writes && command === "snapshot";
+    if (closed || (wrote ? !plain && command !== "severity" : writes && !plain && !last))
+      return true;
+    wrote ||= writes;
+    closed = last;
+    return false;
+  });
+}
+
 export function findBlockedBatchStep(
   steps: readonly PreflightStep[],
   held: boolean,
@@ -233,7 +271,10 @@ export function findBlockedBatchStep(
   const deferred = steps.find((item) => item.action === deferToken);
   if (deferred !== undefined) return deferred;
   if (steps.length > 1 && steps.some((item) => item.mutation))
-    return steps.find((item) => !preflightAction(item, deferToken));
+    return (
+      findUnsteadyStep(steps) ??
+      beforeBatch(() => steps.find((item) => !preflightAction(item, deferToken)))
+    );
   return undefined;
 }
 

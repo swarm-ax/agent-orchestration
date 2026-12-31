@@ -346,24 +346,26 @@ void test("a query-only batch with a deferred step is refused whole, not answere
   );
 });
 
-void test("a step that defers only after an earlier commit never hands the batch to Python", (t) => {
+void test("a snapshot over a file that a later step reads never starts the batch", (t) => {
   for (const extra of [{}, { AO_ALLOW_PYTHON: "0" }]) {
     const box = makeBox(t);
     writeFileSync(join(box.cwd, "page.json"), '{"threads":[],"next":null}');
-    // The first snapshot replaces the assets file, and the second cannot read that form.
+    const before = treeHash(box.root);
+    // The first snapshot would replace the assets file, and the second could not read that form.
     const res = runWorker(
       box,
       ctxFrame(box, [snapshotReq(box.assets, 1), snapshotReq("second", 2)], extra),
     );
-    const replies = JSON.parse(res.stdout) as {
-      id: number;
-      result?: { status: number };
-      error?: { code: number; data?: string };
-    }[];
-    assert.equal(replies[0]?.result?.status, 0, res.stdout);
-    assert.equal(replies[1]?.error?.code, -32603, res.stdout);
-    assert.ok(res.stdout.includes("check history before retrying"), res.stdout);
-    assert.equal(existsSync(join(box.cwd, "second")), false);
+    assert.equal(treeHash(box.root), before);
+    if (extra.AO_ALLOW_PYTHON === undefined) {
+      assert.equal(res.stdout, '{"status":"defer"}\n');
+      continue;
+    }
+    const replies = JSON.parse(res.stdout) as { error?: { code: number } }[];
+    assert.deepEqual(
+      replies.map((reply) => reply.error?.code),
+      [-32000, -32000],
+    );
   }
 });
 

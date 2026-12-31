@@ -16,7 +16,13 @@ import { basename, dirname, join } from "node:path";
 
 import { stringifyJsonAscii } from "../../core/json-ascii.ts";
 import { strip } from "../../core/yaml.ts";
-import { freshId, markWrite, recordOutput, syncMode } from "../../slice-router/wrote.ts";
+import {
+  aheadOfBatch,
+  freshId,
+  markWrite,
+  recordOutput,
+  syncMode,
+} from "../../slice-router/wrote.ts";
 import { deferOnUnsafeLock, holdLockDb, usableLockDb } from "../shared/lock-db.ts";
 import { Deferral, deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
@@ -225,6 +231,15 @@ export function appendPreflight(real: string, rotateAt?: number): void {
     allow(dirname(real), constants.R_OK | constants.W_OK | constants.X_OK);
     nextArchive(real);
   }
+}
+
+/** An earlier row of the batch may create the ledger or fill it, so this one may have to rotate it. */
+function requireBatchTarget(real: string): void {
+  const folder = dirname(real);
+  if (!isAbsent(folder)) allow(folder, constants.R_OK | constants.W_OK | constants.X_OK);
+  const mask = process.umask(0o077);
+  process.umask(mask);
+  if ((mask & 0o700) !== 0) deferNow("the umask hides a new ledger from its owner");
 }
 
 /** Only ENOENT permits a marked create. Check the returned descriptor in either case. */
@@ -445,6 +460,7 @@ export function appendLine(
   rotateAt: number,
   locks?: LedgerLock,
 ): void {
+  if (aheadOfBatch()) requireBatchTarget(real);
   if (isAbsent(dirname(real))) {
     guard?.();
     prepareLedgerDir(real);

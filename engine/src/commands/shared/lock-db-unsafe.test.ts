@@ -73,8 +73,14 @@ void test("a lock database is usable exactly when it can be taken", () => {
     const before = tree(root);
     assert.equal(usableLockDb(lock), usable, name);
     assert.deepEqual(tree(root), before, name);
-    if (usable) holdLockDb(lock).release();
-    else assert.throws(() => holdLockDb(lock), name);
+    if (usable) {
+      holdLockDb(lock).release();
+      // Another writer keeps even readers out for now, which is no reason to refuse.
+      const writer = new DatabaseSync(lock);
+      writer.exec("BEGIN EXCLUSIVE");
+      assert.equal(usableLockDb(lock), true, name + ", held");
+      writer.close();
+    } else assert.throws(() => holdLockDb(lock), name);
     // Beside a journal the file alone proves nothing, so the lock itself decides.
     file(lock + "-journal");
     assert.equal(usableLockDb(lock), true, name);

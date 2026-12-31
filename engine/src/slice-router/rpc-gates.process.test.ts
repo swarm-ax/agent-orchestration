@@ -162,6 +162,17 @@ void test("a gate whose receipt expired is admitted as if it had none", async ()
   assert.deepEqual(((await rpc(req)) as { error: { code: number } }).error.code, -32000);
 });
 
+void test("a gate whose receipt is damaged is refused here, without its checks", async () => {
+  const digest = await crypto.subtle.digest("SHA-256", Buffer.from("damaged"));
+  const receipt = Buffer.from(digest).toString("hex") + ".json";
+  mkdirSync(store, { mode: 0o700 });
+  writeFileSync(join(store, receipt), "{", { mode: 0o600 });
+  const argv = [...gates["land-check"], "--adapter", "missing"];
+  const reply = (await rpc(request("land-check", argv, "damaged"))) as { error: { code: number } };
+  assert.equal(reply.error.code, -32000);
+  assert.equal(read(join(store, receipt)), "{");
+});
+
 void test("a gate whose receipt only Python can read defers without creating a lock", async () => {
   const digest = await crypto.subtle.digest("SHA-256", Buffer.from("linked"));
   const receipt = Buffer.from(digest).toString("hex") + ".json";

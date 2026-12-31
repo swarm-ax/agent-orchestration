@@ -313,12 +313,14 @@ function step(item: unknown, caller: Caller | undefined, batch: boolean): Step {
   const action = caller
     ? prepare(method, params, id, caller, batch)
     : error(id, -32602, "Invalid cwd");
-  const command = record(params) && typeof params.command === "string" ? params.command : undefined;
+  const given = record(params) ? params : {};
+  const command = typeof given.command === "string" ? given.command : undefined;
+  const argv = validArgs(given.argv) ? given.argv : undefined;
   const mutation = method === "mutate" && !(typeof action === "object" && refused.has(action));
-  const advise =
-    caller?.durable === true && method === "mutate" && record(params) && hasKey(params.argv);
+  const advise = caller?.durable === true && method === "mutate" && hasKey(given.argv);
   const preflight = typeof action === "function" ? keyedPreflights.get(action) : undefined;
-  return { action, notify: !Object.hasOwn(item, "id"), id, mutation, command, advise, preflight };
+  const notify = !Object.hasOwn(item, "id");
+  return { action, notify, id, mutation, command, argv, advise, preflight };
 }
 
 function evalStep(item: Step, unsafe: boolean): Reply | typeof defer {
