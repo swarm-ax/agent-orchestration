@@ -47,6 +47,13 @@ export function withBeforeWrite<T>(hook: () => void, work: () => T, deferSync = 
 }
 
 let wrote = false;
+let effects = 0;
+/** How many writes this process has marked. A step that leaves it unchanged can still be handed on. */
+export const effectCount = (): number => effects;
+/** Counts a write that `markWrite` does not see: a receipt is not a target of its command. */
+export function noteEffect(): void {
+  effects++;
+}
 let target = "";
 let created: string[] = [];
 let targets = new Set<string>();
@@ -89,6 +96,7 @@ export const freshId = (): string =>
 
 export function markWrite(path = ""): void {
   beforeWrite?.();
+  noteEffect();
   wrote = true;
   if (path === "") return;
   target = path;
@@ -103,6 +111,7 @@ export function markAtomicWrite(path: string, syscall: () => void): void {
   try {
     syscall();
   } catch (error) {
+    effects--;
     wrote = priorWrote;
     target = priorTarget;
     throw error;

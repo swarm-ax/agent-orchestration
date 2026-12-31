@@ -1,5 +1,6 @@
 import { closeSync, constants, lstatSync, openSync, type Stats } from "node:fs";
-import type { DatabaseSync } from "node:sqlite";
+import { DatabaseSync } from "node:sqlite";
+import { pathToFileURL } from "node:url";
 
 import {
   openProjection,
@@ -115,18 +116,34 @@ export type LockDbHandle = {
   sqliteVersion: number;
   release: () => void;
 };
-function initLockGuard(db: DatabaseSync): boolean {
+/** Whether `db` holds the lock table; an empty database may still get one, and any other throws. */
+function hasLockGuard(db: DatabaseSync): boolean {
   const version = db.prepare("PRAGMA user_version").get()?.user_version;
-  let initialized = false;
-  if (version === 0 && !db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get()) {
-    db.exec(
-      "CREATE TABLE guard(id INTEGER PRIMARY KEY CHECK(id=1)); INSERT OR IGNORE INTO guard VALUES(1); PRAGMA user_version=1",
-    );
-    initialized = true;
-  } else if (version !== 1) throw new Error("Invalid permanent lock schema");
+  if (version === 0 && !db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get()) return false;
+  if (version !== 1) throw new Error("Invalid permanent lock schema");
   const rows = db.prepare("SELECT id FROM guard").all();
   if (rows.length !== 1 || rows[0]?.id !== 1) throw new Error("Invalid permanent lock");
-  return initialized;
+  return true;
+}
+function initLockGuard(db: DatabaseSync): boolean {
+  if (hasLockGuard(db)) return false;
+  db.exec(
+    "CREATE TABLE guard(id INTEGER PRIMARY KEY CHECK(id=1)); INSERT OR IGNORE INTO guard VALUES(1); PRAGMA user_version=1",
+  );
+  return hasLockGuard(db);
+}
+/** Whether `acquireLockDb` accepts the database at `path`, read without a lock or a write. */
+export function readableLockDb(path: string): boolean {
+  let db: DatabaseSync | undefined;
+  try {
+    db = new DatabaseSync(pathToFileURL(path).href + "?immutable=1", { readOnly: true });
+    hasLockGuard(db);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    db?.close();
+  }
 }
 export function acquireLockDb(path: string, options?: LockDbOptions): LockDbHandle {
   ensurePrivateFile(path);

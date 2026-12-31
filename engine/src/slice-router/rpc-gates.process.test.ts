@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
@@ -133,6 +141,25 @@ void test("caller assets and explicit assets can each veto a gate before receipt
   writeFileSync(fx.assets, "preferences:\n  runtime: {engine: python}\n");
   assert.equal(await rpc(req), undefined);
   assert.equal(existsSync(store), false);
+});
+
+void test("a gate whose receipt expired is admitted as if it had none", async () => {
+  const digest = await crypto.subtle.digest("SHA-256", Buffer.from("sample"));
+  const receipt = Buffer.from(digest).toString("hex") + ".json";
+  const old = (body: object) => {
+    rmSync(store, { recursive: true, force: true });
+    mkdirSync(store, { mode: 0o700 });
+    writeFileSync(join(store, receipt), JSON.stringify(body), { mode: 0o600 });
+    utimesSync(join(store, receipt), 1, 1);
+  };
+  const reservation = { fingerprint: "f".repeat(64), ledger };
+  const req = request("land-check", [...gates["land-check"], "--adapter", "missing"]);
+  old({ ...reservation, result: { status: 0, stdout: "", stderr: "" }, streams: [], files: [] });
+  assert.equal(await rpc(req), undefined);
+  assert.deepEqual(readdirSync(store), [receipt]);
+  // A receipt without a result never expires: the interrupted call is refused, not run again.
+  old(reservation);
+  assert.deepEqual(((await rpc(req)) as { error: { code: number } }).error.code, -32000);
 });
 
 void test("a gate whose receipt only Python can read defers without creating a lock", async () => {

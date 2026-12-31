@@ -1,10 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import { dirname, join } from "node:path";
 
 import {
   attempt,
+  inForce,
   parseReceipt,
   PythonReceipt,
   refused,
@@ -17,9 +18,10 @@ import {
 import { BACKEND_ENV, sqliteReceipts } from "./idempotency-sqlite.ts";
 import { pythonRegex } from "./parity/regex.ts";
 import { readRegularFile } from "./regular-file.ts";
-import { beforeEffects, markLock } from "./slice-router/wrote.ts";
+import { beforeEffects, markLock, noteEffect } from "./slice-router/wrote.ts";
 
 export type { Completion, Revalidate } from "./idempotency-receipt.ts";
+export { usableWriteLock } from "./commands/ledger/store.ts";
 export { encode, isDurableFailure } from "./idempotency-receipt.ts";
 
 const flock = "/usr/bin/flock";
@@ -56,7 +58,8 @@ function locked<T>(path: string, wait: boolean, work: () => T): T | undefined {
   }
 }
 function publish(path: string, text: string) {
-  const temp = path + "." + randomUUID();
+  // Not `randomUUID`: the rows take their ids from it, in the order Python does.
+  const temp = path + "." + randomBytes(16).toString("hex");
   try {
     fs.writeFileSync(temp, text, { flag: "wx", mode: 0o600 });
     fs.renameSync(temp, path);
@@ -115,10 +118,11 @@ const receiptSlot = (path: string, write: (text: string) => void) => ({
 });
 const expiryOf = (now: number, days: number): number => now - days * 86400000;
 
-/** Whether a stored receipt can be judged here, or `admit` accepts a key that has none. */
-function admitted(path: string, admit: () => boolean): boolean {
+/** Whether a receipt in force can be judged here, or `admit` accepts a key that has none. */
+function admitted(slot: ReturnType<typeof receiptSlot>, expiry: number, admit: () => boolean) {
   try {
-    return read(path) !== undefined || admit();
+    const found = slot.read();
+    return (found !== undefined && inForce(found, slot, expiry)) || admit();
   } catch (error) {
     return unreadable(error) !== undefined;
   }
@@ -177,7 +181,11 @@ export const fileFlock: IdempotencyBackend = (
   const { admit } = options;
   const outcome = attempt((state) => {
     fs.accessSync(flock, fs.constants.X_OK);
-    if (admit && !admitted(path, admit)) return;
+    const slot = receiptSlot(path, (text) => {
+      publish(path, text);
+      noteEffect();
+    });
+    if (admit && !admitted(slot, expiry, admit)) return;
     if (!fs.lstatSync(root, { throwIfNoEntry: false })) {
       try {
         fs.mkdirSync(root, { mode: 0o700 });
@@ -189,7 +197,6 @@ export const fileFlock: IdempotencyBackend = (
     if (info.isFile())
       return refused(`set ${BACKEND_ENV}=sqlite and retry: ${root} is a SQLite receipt store`);
     if (!info.isDirectory()) return undefined;
-    const slot = receiptSlot(path, (text) => publish(path, text));
     return locked(lock(root, name), true, () =>
       settle(slot, expiry, reservation, invoke, options, state),
     );

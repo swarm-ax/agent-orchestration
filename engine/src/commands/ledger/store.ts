@@ -17,7 +17,7 @@ import { basename, dirname, join } from "node:path";
 import { stringifyJsonAscii } from "../../core/json-ascii.ts";
 import { strip } from "../../core/yaml.ts";
 import { freshId, markWrite, recordOutput, syncMode } from "../../slice-router/wrote.ts";
-import { deferOnUnsafeLock, holdLockDb } from "../shared/lock-db.ts";
+import { deferOnUnsafeLock, holdLockDb, usableLockDb } from "../shared/lock-db.ts";
 import { Deferral, deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
 import {
@@ -47,6 +47,8 @@ type Env = Readonly<Record<string, string | undefined>>;
 /** The permanent lock database Python's writers hold beside the ledger they append to. The index
  *  store takes `<ledger>.lock.sqlite` while a Python writer holds this one, so the names differ. */
 export const LEDGER_LOCK = ".write.lock.sqlite";
+
+export const usableWriteLock = (ledger: string): boolean => usableLockDb(ledger + LEDGER_LOCK);
 
 /** `log` judges its writers' lock before it makes anything, so an unsafe one leaves the tree alone. */
 export const requireSafeWriteLock = ({ real }: { real: string }): void =>

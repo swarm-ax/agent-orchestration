@@ -169,6 +169,10 @@ export function unreadable(error: unknown): Outcome {
   );
 }
 
+/** Whether a stored receipt still decides its key; one without a result never expires. */
+export const inForce = (receipt: Receipt, slot: Pick<Slot, "written">, expiry: number): boolean =>
+  receipt.result === undefined || slot.written() > expiry;
+
 /** Replays, refuses or runs the mutation once. The caller holds the lock that covers `slot`. */
 export function settle(
   slot: Slot,
@@ -184,7 +188,7 @@ export function settle(
   } catch (error) {
     return unreadable(error);
   }
-  if (existing && (existing.result === undefined || slot.written() > expiry)) {
+  if (existing && inForce(existing, slot, expiry)) {
     if (existing.fingerprint !== reservation.fingerprint) return refused(CONFLICT);
     if (durable)
       syncReceipt(slot.path, existing.ledger ?? reservation.ledger, existing.outputs, durable);

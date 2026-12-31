@@ -10,6 +10,7 @@ import {
   fileFlock,
   fileFlockAnswers,
   isDurableFailure,
+  usableWriteLock,
   type Completion,
   type Revalidate,
 } from "./idempotency-store.ts";
@@ -219,8 +220,11 @@ export function keyedMutation(
     if (resolved === undefined || "code" in resolved) return resolved;
     const { parsed, root, ledger, days, fingerprint, durable, env, run } = resolved;
     // Rule #3000: a pipe or no-Python call decides its defers read-only, before mkdir and lock.
-    // Other RPC keeps base lock semantics; gates own their own admission callback.
-    if (!gate && caller.pipe === true && !keyedAnswers(command, resolved, caller)) return undefined;
+    // Other calls keep base lock semantics, but for a ledger lock that can never be taken.
+    // Gates own their own admission callback.
+    const full = caller.pipe === true;
+    if (!gate && full && !keyedAnswers(command, resolved, caller)) return undefined;
+    if (command === "log" && !full && !usableWriteLock(ledger)) return undefined;
     return fileFlock(
       root,
       key,
