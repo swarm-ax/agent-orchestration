@@ -8,7 +8,13 @@ import { resolver } from "../reviewer-selection/resolve.ts";
 import { modelSnapshotBase } from "../reviewer-selection/text.ts";
 import { skillFile } from "../skill-dir.ts";
 import { isAscii, isPrintable, pyStrip } from "./pycompat.ts";
-import { deferNow, flagValue, type readArgs, requirePlainAvoid } from "./result.ts";
+import {
+  deferNow,
+  flagValue,
+  type readArgs,
+  requirePlainAvoid,
+  verificationOff,
+} from "./result.ts";
 
 const RUNG = pythonRegex(
   String.raw`^([A-Za-z0-9._-]+):([^@\s]+)@(none|low|medium|high|xhigh|max|ultra)\Z`,
@@ -144,8 +150,7 @@ export function canonicalPool(
 
 /** The assets ask Python to check, and name their avoided models as it reads them. */
 export function requirePlainChecks(assets: YamlMap): void {
-  if ((preference(assets, "dispatch.verify") ?? "check") !== "check")
-    deferNow("dispatch verification is not check");
+  if (verificationOff(assets)) deferNow("dispatch verification is not check");
   requirePlainAvoid(assets);
 }
 

@@ -160,7 +160,10 @@ function withDispatchOptions(
   if (flagValue(args, "--catalog")?.includes("\0") === true) deferNow("dispatch catalog path form");
   if (args.flags.has("--idempotency-key")) deferNow("dispatch idempotency receipt");
   if (assetsPath === undefined) return defaultEnv;
-  // Python opens a `~` that the shell left alone as a directory of that name.
+  // Python opens a `~` that the shell left alone as a directory of that name, and a `..` after a
+  // missing one fails there while a lexical join drops both.
+  if (assetsPath.startsWith("~") && assetsPath.split("/").includes(".."))
+    deferNow("dispatch assets path form");
   const literal = assetsPath.startsWith("~") ? `${defaultEnv.cwd}/${assetsPath}` : assetsPath;
   return { ...defaultEnv, assetsPath: literal };
 }

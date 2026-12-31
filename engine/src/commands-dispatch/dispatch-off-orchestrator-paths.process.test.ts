@@ -413,4 +413,71 @@ const pathCases: Case[] = [
   },
 ];
 
-await runCases([...verificationCases, ...orchestratorCases, ...pathCases]);
+/** Preferences Python refuses, or a path only it reads right: the engine writes nothing. */
+const preferring = (text: string): Record<string, string> => ({
+  "assets.yaml": assets.replace("never", `never\n  ${text}`),
+});
+const malformed = [
+  ["null avoided models", "models:\n    avoid:"],
+  ["a blank avoided model", 'models:\n    avoid: ["  "]'],
+  ["an unprintable avoided model", 'models:\n    avoid: ["a\x7fb"]'],
+  [
+    "null avoided models with verification off",
+    "dispatch:\n    verify: off\n  models:\n    avoid:",
+  ],
+  [
+    "a blank avoided model with verification off",
+    'dispatch:\n    verify: off\n  models:\n    avoid: ["  "]',
+  ],
+  ["a null verification mode", "dispatch:\n    verify:"],
+  ["an unknown verification mode", "dispatch:\n    verify: maybe"],
+] as const;
+const refusedCases: Case[] = [
+  ...malformed.flatMap(([name, text]): Case[] => [
+    { name: `receipt with ${name}`, files: preferring(text), defers: true, refused: true },
+    {
+      name: `observed receipt with ${name}`,
+      files: { ...preferring(text), "observed.json": observed },
+      args: flags(fromFile),
+      defers: true,
+      refused: true,
+    },
+    {
+      name: `expected with ${name}`,
+      files: preferring(text),
+      ledger: "",
+      args: expected(),
+      defers: true,
+      refused: true,
+    },
+  ]),
+  {
+    name: "assets variable under a literal tilde",
+    prepare: tilde,
+    env: { AGENT_ORCHESTRATION_ASSETS: "~/assets.yaml" },
+    defers: true,
+  },
+  {
+    name: "expected with the assets variable under a literal tilde",
+    prepare: tilde,
+    env: { AGENT_ORCHESTRATION_ASSETS: "~/assets.yaml" },
+    ledger: "",
+    args: expected(),
+    defers: true,
+  },
+  {
+    name: "literal tilde that a parent step removes",
+    // Python's open fails, so it reads no assets; a lexical join would read these.
+    args: [...flags(), "--assets", "~/../../home/assets.yaml"],
+    defers: true,
+  },
+  {
+    name: "catalog literal tilde that a parent step removes",
+    prepare: ({ work }) => cpSync(catalog, join(work, "catalog.yaml")),
+    args: [...flags(), "--catalog", "~/../catalog.yaml"],
+    defers: true,
+    refused: true,
+  },
+];
+
+await runCases([...verificationCases, ...orchestratorCases, ...pathCases, ...refusedCases]);

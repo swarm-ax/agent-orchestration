@@ -249,6 +249,8 @@ export function prepareReceiptInput(
   input: Omit<Selection, "selection"> & { selection?: string },
   env: DispatchEnv,
 ): { assetsPath: string; home: string; ledger: string; now: number; nowMicros: bigint } {
+  // `--assets` is already literal here; Python reads the variable's `~` literally too.
+  if (env.assetsPath.startsWith("~")) deferNow("literal home assets path");
   const userHome = env.env?.HOME;
   const assetsPath = literalPath(env.cwd, env.assetsPath, userHome);
   const home = dirname(assetsPath);
@@ -285,8 +287,8 @@ export function receiptAssets(env: DispatchEnv, assetsPath: string): YamlMap {
   const assets = readAssets(assetsPath);
   requirePlainAssets(assets);
   if (transfersSet(preference(assets, "review.repo_transfers"))) deferNow("repository transfers");
-  if (!verificationOff(assets) && (preference(assets, "dispatch.verify") ?? "check") !== "check")
-    deferNow("dispatch verification is not check");
+  // Defers any value of `dispatch.verify` that Python refuses.
+  verificationOff(assets);
   return assets;
 }
 
