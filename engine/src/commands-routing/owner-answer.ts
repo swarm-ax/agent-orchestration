@@ -98,7 +98,7 @@ function watchedPlans(host: Host, ref: string, selected: Plan | undefined) {
   const watch = watchPlansDir(host.journal, host.plansDir);
   // _board_paths sorts stems, then _decision_rows takes the first name per real file.
   const plans = new Map<string, { path: string; text: string }>();
-  for (const file of [...watch.plans].sort(planOrder))
+  for (const file of [...watch.plans].sort((a, b) => planOrder(a.name, b.name)))
     if (!plans.has(file.real)) plans.set(file.real, file);
   if (selected !== undefined) {
     const snapshot = plans.get(selected.path);
