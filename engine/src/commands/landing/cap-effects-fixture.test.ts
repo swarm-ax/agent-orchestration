@@ -65,10 +65,10 @@ function history(fx: ReturnType<typeof capFixture>, scenario: Scenario, merged: 
   const mode = scenario === "ordinary" ? undefined : 0o755;
   const oldHead = edit({ "README.md": "feature\n" }, mode);
   fx.git("checkout", "-q", "--detach", fx.base);
-  const attributes = scenario === "attributes differ" ? { ".gitattributes": "README.md merge=fixture\n" } : {};
+  const attributes: Record<string, string> = scenario === "attributes differ" ? { ".gitattributes": "README.md merge=fixture\n" } : {};
   const newBase = overlapping ? edit({ "README.md": "upstream\n", ...attributes }) : fx.commit("upstream");
   let newHead = edit({ "README.md": overlapping ? "upstream\nfeature\n" : "feature\n", "feat.txt": "feature change\n" }, mode);
-  if (scenario === "driver" || scenario.startsWith("missing")) newHead = fx.commit("extra.ts");
+  if ((scenario === "driver" && !merged) || scenario.startsWith("missing")) newHead = fx.commit("extra.ts");
   if (merged) {
     const tree = fx.git("rev-parse", newHead + "^{tree}");
     newHead = fx.git("commit-tree", tree, "-p", oldHead, "-p", newBase, "-m", "integrate");
@@ -95,7 +95,7 @@ function configureEffects(
   }
   if (scenario === "filter" || scenario === "renormalize") {
     effect("clean", "exec tr -d '\\r'");
-    effect("smudge", "exec cat");
+    effect("smudge", scenario === "filter" ? "exec sed 's/$/\\r/'" : "exec cat");
     for (const name of ["clean", "smudge"])
       fx.git("config", "filter.fixture." + name, quote(join(real, "fixture-" + name)));
     fx.git("config", "filter.fixture.required", "true");
@@ -153,8 +153,8 @@ export function assertEffectBudget(
     assert.ok(actual[kind] <= oracle[kind], `${kind}: engine ran ${actual[kind]}, Python ran ${oracle[kind]}`);
 }
 
-export function capEffects(t: TestContext, scenario: Scenario, merged = false) {
-  const fx = capFixture(t, { max_rounds: 1, on_cap: "final-review", post_cap_fix_review: "once" });
+export function capEffects(t: TestContext, scenario: Scenario, merged = false, correction = true) {
+  const fx = capFixture(t, { max_rounds: 1, on_cap: "final-review", post_cap_fix_review: correction ? "once" : "never" });
   const dir = dirname(fx.ledger);
   const run = join(dir, "run");
   const trace = join(dir, "trace.jsonl");
@@ -165,6 +165,8 @@ export function capEffects(t: TestContext, scenario: Scenario, merged = false) {
   mkdirSync(bin);
   const realGit = execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
   installScript(join(bin, "git"), `export GIT_TRACE2_EVENT=${quote(trace)}\nexec ${quote(realGit)} "$@"\n`);
+  fx.git("config", "protocol.allow", "never");
+  fx.git("config", "protocol.file.allow", "always");
   const coords = history(fx, scenario, merged);
   configureEffects(fx, scenario, run, effectLog);
   if (scenario.startsWith("missing")) addPromisor(fx, join(dir, "lazy.git"), scenario === "missing online");
