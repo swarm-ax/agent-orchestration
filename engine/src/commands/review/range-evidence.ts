@@ -25,7 +25,7 @@ export interface RangeEvidenceContext {
   readonly allowSameFamily: (fam: string, catalog: Catalog) => boolean;
   readonly chainAutomaticMerges?: boolean;
   readonly crossFamilyHighRisk?: unknown;
-  readonly textOnlyPaths?: readonly unknown[];
+  readonly textOnlyPaths: unknown;
 }
 
 const defer = (msg: string): never => {
@@ -66,7 +66,7 @@ function directReviews(
   explicit: readonly string[],
 ): readonly Row[] {
   const old: Range = [String(row.old_base), String(row.old_head)];
-  const paths = ctx.textOnlyPaths ?? [];
+  const paths: readonly unknown[] = Array.isArray(ctx.textOnlyPaths) ? ctx.textOnlyPaths : [];
   if (
     earlier.some(
       (p) =>
