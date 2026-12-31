@@ -99,6 +99,12 @@ function prepare(call: typeof edit) {
   if (call === edit) unlinkSync(plan + ".dispatch.json");
   return () => (call === edit ? Number(read(plan).includes("picked")) : effects());
 }
+void test("a ledger lock that is no database does not stop a keyed item", () => {
+  const count = prepare(edit);
+  writeFileSync(ledger + ".write.lock.sqlite", "bad".repeat(300), { mode: 0o600 });
+  assert.equal(result(run(false, frame(edit))).status, 0);
+  assert.equal(count(), 1);
+});
 for (const call of [log(), edit])
   void test(
     call.params.command + " warm workers race for a fresh key behind the same exclusive lock",
