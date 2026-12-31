@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import process from "node:process";
 
 import { signalGroup } from "../lifecycle-supervisor.ts";
-import type { Env } from "./store.ts";
+import type { Env } from "./state-dir.ts";
 
 /** `error` is fixed text, safe to log; `pauseMs` is set when no other request should follow. */
 type Reply = {

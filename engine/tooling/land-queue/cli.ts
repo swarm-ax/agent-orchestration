@@ -138,9 +138,8 @@ async function enqueue(
     await github.removeLabel(n, other);
   await github.addLabel(n, label);
   out(`enqueued: #${n} head=${head} label=${label}`);
-  watchPull(deps, n, head);
   if (checks.status === "pending") out(formatPrChecksPendingNote(n, checks.pending));
-  const code = await wake(deps);
+  const code = await watchPull(deps, n, head, () => wake(deps));
   if (code === 0)
     out(
       `next: run in background: node engine/tooling/land-queue/cli.ts wait ${n} --head ${head} (stop watching #${n} in other PR-watch tools)`,
@@ -261,9 +260,8 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
   if (number !== undefined && command === "withdraw" && flags === "") {
     for (const label of queueLabels(await deps.github.pullRest(number)))
       await deps.github.removeLabel(number, label);
-    unwatchPull(deps, number);
     deps.out(`withdrawn: #${number}`);
-    return wake(deps, () => othersIdle(deps, number));
+    return unwatchPull(deps, number, () => wake(deps, () => othersIdle(deps, number)));
   }
   throw new Error(USAGE);
 }

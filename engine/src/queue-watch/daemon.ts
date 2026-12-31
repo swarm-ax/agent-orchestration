@@ -297,6 +297,7 @@ export async function serve(service: Service, intervalMs: number, once: boolean)
     consecutiveErrors: 0,
     lastError: "",
     stopped: false,
+    once,
   };
   const saveHealth = healthWriter(service, health);
   try {
