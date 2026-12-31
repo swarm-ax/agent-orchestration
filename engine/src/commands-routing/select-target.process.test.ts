@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
@@ -8,13 +8,13 @@ import {
   fixture,
   jsonLine,
   provenRound,
+  selectCli,
+  selectHost,
   pythonSelect,
   taken,
   type Box,
 } from "../../tooling/parity/select-journal-fixture.ts";
-import { testCliEntry } from "../../tooling/test-cli-entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
-import { invocation } from "../slice-router/wire-root.ts";
 import { writeGuard } from "../slice-router/wrote.ts";
 import { runSelect } from "./entry.ts";
 
@@ -179,26 +179,17 @@ function checkAnswer(b: Box, spec: Example, args: string[], head: string, start:
     };
   if (spec.reason !== undefined && spec.race !== true)
     b.env.selectHooks = { beforeLock: () => assert.fail("deferred after lock admission") };
-  const call = invocation([...(spec.lead ?? []), "select", ...args], b.env.env);
   if (spec.cli !== undefined) {
-    const child = spawnSync(process.execPath, [testCliEntry(), ...call.harnessArgv, ...call.argv], {
-      encoding: "utf8",
-      cwd: b.work,
-      timeout: 30000,
-      env: {
-        ...b.env.env,
-        AO_ENGINE: "ts",
-        AO_ALLOW_PYTHON: "0",
-      },
-    });
-    assert.ifError(child.error);
+    if (spec.cli === "keyed")
+      rmSync(join(b.root, "home", ".idempotency"), { recursive: true, force: true });
+    const child = selectCli(b, args, spec.lead ?? []);
     assert.deepEqual(
       taken(b, start, { exit: child.status, stdout: child.stdout, stderr: child.stderr }),
       expected,
     );
     return;
   }
-  const result = runSelect(args, { ...b.env, ...call });
+  const result = runSelect(args, selectHost(b, args, spec.lead ?? []));
   if (spec.reason !== undefined) {
     assert.deepEqual(result, { kind: "defer", reason: spec.reason });
     assert.equal(readFileSync(b.ledger, "utf8"), start);

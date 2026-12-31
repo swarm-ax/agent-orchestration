@@ -6,11 +6,11 @@ import {
   fixture,
   jsonLine,
   provenRound,
+  selectHost,
   pythonSelect,
   taken,
   type Box,
 } from "../../tooling/parity/select-journal-fixture.ts";
-import { invocation } from "../slice-router/wire-root.ts";
 import { resetWrite, writeGuard } from "../slice-router/wrote.ts";
 import { loadSelectHost, runSelect, selectHold } from "./entry.ts";
 
@@ -72,8 +72,7 @@ function answers(spec: Spec): void {
   fixture((b) => {
     const before = seed(b, spec);
     const argv = args(spec);
-    const call = invocation([...(spec.lead ?? []), "select", ...argv], b.env.env);
-    const n = runSelect(argv, { ...b.env, ...call });
+    const n = runSelect(argv, selectHost(b, argv, spec.lead ?? []));
     if (n.kind !== "handled") assert.fail(JSON.stringify(n));
     const native = taken(b, before, { exit: n.exitCode, stdout: n.stdout, stderr: n.stderr });
     const p = pythonSelect(b, argv, false, spec.lead);

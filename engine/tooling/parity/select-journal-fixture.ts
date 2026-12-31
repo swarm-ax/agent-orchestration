@@ -7,8 +7,10 @@ import { join } from "node:path";
 import { tryLoadAssetsMap } from "../../src/host/discovery-guard.ts";
 import { buildDiscoveryCache, writeDiscoveryCache } from "../../src/host/discovery.ts";
 import { prepareBridgeArgv } from "../../src/slice-router/bridge-discovery.ts";
+import { invocation } from "../../src/slice-router/wire-root.ts";
 import { resetWrite } from "../../src/slice-router/wrote.ts";
 import { runOrchPython, type OrchRun } from "../python-oracle-worker.ts";
+import { testCliEntry } from "../test-cli-entry.ts";
 export const jsonLine = (row: Record<string, unknown>): string => `${JSON.stringify(row)}\n`;
 export const provenRound = (
   at: number,
@@ -101,6 +103,27 @@ export function fixture(run: (box: Box, cache: string) => void, capped = false):
   } finally {
     rmSync(b.root, { recursive: true, force: true, maxRetries: 3 });
   }
+}
+
+export function selectHost(
+  b: Box,
+  args: string[],
+  lead: readonly string[],
+  vars = b.env.env,
+): RoutingEnv {
+  const { env, globalHarness, harnessArgv } = invocation([...lead, "select", ...args], vars);
+  return { ...b.env, env, globalHarness, harnessArgv };
+}
+
+export function selectCli(b: Box, args: string[], lead: readonly string[]) {
+  const result = spawnSync(process.execPath, [testCliEntry(), ...lead, "select", ...args], {
+    encoding: "utf8",
+    cwd: b.work,
+    timeout: 30000,
+    env: { ...b.env.env, AO_ENGINE: "ts", AO_ALLOW_PYTHON: "0" },
+  });
+  assert.ifError(result.error);
+  return result;
 }
 
 export function pythonSelect(

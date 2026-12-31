@@ -18,6 +18,7 @@ import {
   fixture,
   jsonLine,
   provenRound,
+  selectHost,
   pythonSelect,
   type Box,
 } from "../../tooling/parity/select-journal-fixture.ts";
@@ -26,7 +27,6 @@ import { gatesLockPath, reviewsLockPath } from "../commands/landing/forge/state-
 import { LEDGER_LOCK } from "../commands/ledger/store.ts";
 import { reviewsLockBudget } from "../commands/review/reviews-lock.ts";
 import { tryLockDb } from "../commands/shared/lock-db.ts";
-import { invocation } from "../slice-router/wire-root.ts";
 import { runSelect } from "./entry.ts";
 
 const PULL = "github.com/acme/orchard#7";
@@ -360,11 +360,10 @@ await test("harness action after a reviews lock timeout retains the caller argv"
   fixture((b) => {
     const args = [...REVIEWER, ...BOUND];
     const lead = ["--harness=demo"];
-    const call = invocation([...lead, "select", ...args], withLimit(b));
     const held = hold(lockOf(b));
     try {
       const p = pythonSelect({ ...b, env: { ...b.env, env: withLimit(b) } }, args, false, lead);
-      const result = runSelect(args, { ...b.env, ...call });
+      const result = runSelect(args, selectHost(b, args, lead, withLimit(b)));
       assert.equal(result.kind, "handled");
       assert.equal(result.exitCode, p.status);
       assert.equal(result.stderr, p.stderr);

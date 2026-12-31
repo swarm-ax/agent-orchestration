@@ -10,10 +10,10 @@ import {
   fixture,
   jsonLine,
   provenRound,
+  selectHost,
   taken,
   type Box,
 } from "../../tooling/parity/select-journal-fixture.ts";
-import { invocation } from "../slice-router/wire-root.ts";
 import { writeGuard } from "../slice-router/wrote.ts";
 import { runSelect } from "./entry.ts";
 
@@ -706,8 +706,7 @@ for (const { spec, lead } of cases.flatMap((entry) => [
 
       writeFileSync(b.ledger, start);
       clearLocks(b.ledger);
-      const call = invocation([...lead, "select", ...args], b.env.env);
-      const result = runSelect(args, { ...b.env, ...call });
+      const result = runSelect(args, selectHost(b, args, lead));
       if (spec.expectDefer !== undefined) {
         assert.deepEqual(result, { kind: "defer", reason: spec.expectDefer });
         assert.equal(readFileSync(b.ledger, "utf8"), start);

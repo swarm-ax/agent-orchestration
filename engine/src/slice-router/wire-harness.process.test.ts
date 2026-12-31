@@ -1,23 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import {
-  cpSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
+import { allowedPrefixedCommands, state } from "../../tooling/parity/wire-harness-fixture.ts";
 import { testCliEntry } from "../../tooling/test-cli-entry.ts";
-import { pythonRegex } from "../parity/regex.ts";
 import { skillFile } from "../skill-dir.ts";
-import { PORTED_COMMANDS } from "./router.ts";
-import { allowsPrefix, invocation } from "./wire-root.ts";
 
 const cli = testCliEntry();
 function run(home: string, python: boolean, args: string[], env: Record<string, string> = {}) {
@@ -279,24 +269,6 @@ const matrix = {
   },
 } satisfies Record<string, Route>;
 
-function state(home: string) {
-  // The row ID and timestamp are generated per write. Explicit receipt fingerprints are compared.
-  const rowMetadata = pythonRegex(`"(ts|idempotency_key)"(: ?)"[^"]+"`, "g");
-  return Object.fromEntries(
-    readdirSync(home, { recursive: true, withFileTypes: true })
-      .filter((entry) => entry.isFile() && !entry.parentPath.startsWith(join(home, "home", ".git")))
-      .map(({ name, parentPath }) => {
-        const path = join(parentPath, name);
-        const contents = path.endsWith(".lock.sqlite")
-          ? "<SQLite lock>"
-          : readFileSync(path, "utf8")
-              .replaceAll(home, "<home>")
-              .replaceAll(rowMetadata, '"$1"$2"<generated>"');
-        return [path.slice(home.length + 1), contents];
-      }),
-  );
-}
-
 type Mode = "python" | "engine" | "native";
 
 function exercise(
@@ -352,10 +324,7 @@ function exercise(
 }
 
 await test("the differential covers the whole prefixed allowlist", () => {
-  const allowed = PORTED_COMMANDS.filter((command) =>
-    allowsPrefix(invocation(["--harness=demo", command], {})),
-  );
-  assert.deepEqual(new Set(Object.keys(matrix)), new Set(allowed));
+  assert.deepEqual(new Set(Object.keys(matrix)), new Set(allowedPrefixedCommands()));
 });
 
 for (const [command, route] of Object.entries<Route>(matrix)) {
