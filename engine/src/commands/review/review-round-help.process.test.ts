@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -12,6 +12,7 @@ import { runReviewRoundCommand } from "./review-round-cli.ts";
 const python = fileURLToPath(
   new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url),
 );
+const help = readFileSync(new URL("./review-round-help.fixture.txt", import.meta.url));
 const clock = "2026-12-31T13:30:00+00:00";
 const replayTail = ["--now", clock];
 const plain = ["--help"];
@@ -42,11 +43,7 @@ function sandbox() {
 
 function assertHelp(argv: string[], cwd: string, env: NodeJS.ProcessEnv) {
   const args = ["review-round", ...argv];
-  const expected = run("python3", ["-I", python, ...args], cwd, { ...env, _AO_HANDED_OFF: "1" });
-  assert.equal(expected.status, 0, expected.stderr.toString());
-  assert.equal(expected.stderr.length, 0);
-  assert.ok(expected.stdout.toString().startsWith("usage: orch.py review-round "));
-  assert.deepEqual(readdirSync(cwd), [], "Python help writes no files");
+  const expected = { status: 0, stdout: help, stderr: Buffer.alloc(0) };
 
   // Fail visibly if the CLI tries to use its Python bridge.
   const engineEnv = { ...env, PATH: "" };
@@ -61,6 +58,32 @@ function assertHelp(argv: string[], cwd: string, env: NodeJS.ProcessEnv) {
   });
   assert.deepEqual(readdirSync(cwd), [], "engine help writes no files");
 }
+
+void test("Python review-round help differs only in the legacy value-taking alias", (t) => {
+  const { cwd, env } = sandbox();
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const interpreter = process.env.AO_TEST_HELP_PYTHON ?? "python3";
+  const canonical = help.toString();
+  const compactAlias = "  --repo, --repo-name NAME       canonical repo name\n";
+  const legacyAlias = "  --repo NAME, --repo-name NAME  canonical repo name\n";
+  assert.ok(canonical.includes(compactAlias));
+  for (const args of [
+    plain,
+    ["-h"],
+    cap,
+    ...[plain, cap].map((argv) => [...argv, ...replayTail]),
+  ]) {
+    const result = run(interpreter, ["-IB", python, "review-round", ...args], cwd, {
+      ...env,
+      _AO_HANDED_OFF: "1",
+    });
+    assert.deepEqual(
+      { ...result, stdout: result.stdout.toString().replace(legacyAlias, compactAlias) },
+      { status: 0, stdout: canonical, stderr: Buffer.alloc(0) },
+    );
+  }
+  assert.deepEqual(readdirSync(cwd), [], "Python help writes no files");
+});
 
 for (const [index, args] of replays.entries()) {
   void test(`CRA help replay ${index + 1}: ${args.join(" ")}`, (t) => {

@@ -1,6 +1,5 @@
-// #617 Wave 6 RR-1: `review-round --help` and cross-project admission, each against orch.py.
+// #617 Wave 6 RR-1: cross-project admission against orch.py.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -9,29 +8,9 @@ import { ALIAS_CANON, makeBox, makeRepo, NOW, runPython } from "./cra5a-fixtures
 import { nodeRoundPorts } from "./node-round-ports.ts";
 import { runReviewRoundCommand } from "./review-round-cli.ts";
 
-const ORCH = new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url);
 const repo = makeRepo({ remote: "https://github.com/acme/widget.git" });
 const base = repo.git("rev-parse", "HEAD~1");
 const head = repo.git("rev-parse", "HEAD");
-
-for (const flag of ["--help", "-h"]) {
-  void test(`review-round ${flag} prints argparse's help`, () => {
-    const { env } = makeBox();
-    const python = spawnSync("python3", ["-B", ORCH.pathname, "review-round", flag], {
-      cwd: repo.cwd,
-      env: { ...env, _AO_HANDED_OFF: "1" },
-      encoding: "utf8",
-    });
-    const result = runReviewRoundCommand([flag], { cwd: repo.cwd, env });
-    assert.deepEqual(result, {
-      status: "handled",
-      exitCode: python.status,
-      stdout: python.stdout,
-      stderr: python.stderr,
-    });
-    assert.equal(python.status, 0);
-  });
-}
 
 type Row = Record<string, unknown>;
 const foreign: Row = {

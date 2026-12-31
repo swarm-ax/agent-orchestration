@@ -1,6 +1,7 @@
 /**
  * `orch.py <command> --help` for the commands the engine answers without reading host state. The
- * texts are argparse's output at its fixed width, checked by the help process tests.
+ * texts use argparse's fixed width and Python 3.14's compact spelling for value-taking aliases,
+ * independently of the installed Python version.
  */
 import { printable, pythonOutputIsUtf8, utf8Output } from "../../host/text.ts";
 import { pythonRegex } from "../../parity/regex.ts";
