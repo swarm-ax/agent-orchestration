@@ -57,6 +57,9 @@ const status = oneOf("ok", "low", "exhausted");
 const policy = oneOf("ending", "spend-first", "normal", "preserve", "avoid");
 const floor: Check = (v) => typeof v === "number" && v >= 0 && v <= 2147483647;
 
+const rounds: Check = (v) =>
+  typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 2147483647;
+
 const closedGroup = shaped(
   new Map([
     ["name", text],
@@ -100,6 +103,10 @@ const ASSETS = shaped(
           ["pay_per_use", oneOf("never", "ask")],
           ["models", shaped(new Map([["avoid", avoidList]]))],
           ["selection", shaped(new Map([["calibration", oneOf("off", "advisory", "auto", "on")]]))],
+          // Only `dispatch-check` reads it.
+          ["dispatch", shaped(new Map([["verify", oneOf("check", "off")]]))],
+          // Only an item's cap reads it; `correctionBudget` and the numbered holds do.
+          ["review", shaped(new Map([["max_rounds", rounds]]))],
         ]),
       ),
     ],

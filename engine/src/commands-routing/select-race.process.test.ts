@@ -356,7 +356,7 @@ const cases: Case[] = [
     name: "cap by assets",
     before: rounds(1),
     change: add(assets, "preferences:\n  review:\n    max_rounds: 1\n"),
-    expect: { reason: "the assets file needs the full check", exit: 3 },
+    expect: "hold",
   },
   {
     name: "cap by a saved decision",
