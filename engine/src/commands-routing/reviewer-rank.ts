@@ -1,4 +1,12 @@
-import { attach, bands, compareOffers, paceAdvice, penalize, spareAdvisory } from "./pace-order.ts";
+import {
+  attach,
+  bands,
+  compareOffers,
+  paceAdvice,
+  penalize,
+  reserveNotes,
+  spareAdvisory,
+} from "./pace-order.ts";
 export { spareAdvisory, paceAdvice, bands, penalize };
 // Cut 3 of the reviewer `select`: the pick over the real pools `loadSelectHost` reads, when a
 // reviewer meets the tier. Everything Python would answer otherwise defers by name. Reads only.
@@ -12,7 +20,6 @@ import {
   catalogSkip,
   COSTS,
   dispatchRef,
-  POLICIES,
   precedence,
   quota,
   type Context,
@@ -20,9 +27,10 @@ import {
   type Row,
   type Scan,
 } from "./rank.ts";
-import { sameFamily, stageOf, supersede } from "./reviewer-identity.ts";
-export { sameFamily };
-import { pacing, partitions } from "./reviewer-pacing.ts";
+import { preferExactRoutes, sameFamily, stageOf, supersede } from "./reviewer-identity.ts";
+export { sameFamily, reserveNotes };
+export { requireDefaults, viewed };
+import { paceMissing, pacing, partitions, requireNoResetPreview } from "./reviewer-pacing.ts";
 import { requireDefaults, scores, spendsSpare, viewed, type View } from "./reviewer-view.ts";
 import type { SelectHost } from "./select-host.ts";
 import { deferNow } from "./types.ts";
@@ -38,6 +46,10 @@ export type RankCall = {
   coordination?: string;
   taskFloor?: number;
   untracked?: boolean;
+  /** Ends the command for an `--implementer` outside the catalog; returns to leave it to Python. */
+  onUnknownImplementer?: () => void;
+  /** Set by `select`; `launch` and `defer` leave a reserve pick to Python. */
+  answersReserve?: boolean;
   serviceTier?: RankServiceTier;
   unreadableOffer?: Context["unreadableOffer"];
   /** Only ranking-context notes survive replacement of the baseline pick. */
@@ -117,7 +129,6 @@ type Excluded = {
 /** `note_exclusion`: a pool, or one of its separate quota groups. */
 function exclude(scan: Scanned, category: string, offer: Excluded): void {
   const { pool, provider, mid, found, reason } = offer;
-  if (pool.get("manual_reset") === true) deferNow("a manual reset may be offered");
   let group: unknown = null;
   if (reason !== "provider exhausted" && partitions(pool)) {
     const own = models.modelGroup(pool, mid, found);
@@ -135,6 +146,7 @@ function exclude(scan: Scanned, category: string, offer: Excluded): void {
 }
 
 type Eligible = NonNullable<ReturnType<typeof quota>> & {
+  suffix: boolean;
   provider: string;
   mid: string;
   found: Model;
@@ -158,15 +170,14 @@ function eligible(ranking: Ranking, scan: Scanned, pair: string): Eligible | und
   const mid = pair.slice(provider.length + 1);
   const routed = ranking.shared(pair);
   const account = routed.slice(0, routed.indexOf(":"));
-  const [found, ambiguous] = context.resolve(mid, true, true);
-  const suffixOnly = found !== undefined && context.resolve(mid, false, true)[0] === undefined;
-  const pool = models.providerState(context.assets, account, context.now).pool;
-  if (ambiguous || (suffixOnly && pool.size === 0)) deferNow("model route needs Python");
-  if (author !== undefined && found !== undefined && stageOf(author, found) === undefined) {
-    // Python's reset preview counts a pool's offers whoever wrote the work.
-    if (pool.get("manual_reset") === true) deferNow("a manual reset may be offered");
-    return;
-  }
+  const [resolved, ambiguous] = context.resolve(mid, true, true);
+  const suffix = resolved !== undefined && context.resolve(mid, false, true)[0] === undefined;
+  const { pool, status } = models.providerState(context.assets, account, context.now);
+  // A suffix-only match needs a configured pool.
+  const unpooled = suffix && pool.size === 0;
+  const found = unpooled ? undefined : resolved;
+  requireNoResetPreview(pool, status, mid, found, context.now);
+  if (author !== undefined && found !== undefined && stageOf(author, found) === undefined) return;
   const note = (reason: string): undefined => {
     scan.notes.push([pair, reason]);
     const category = exclusion(reason);
@@ -179,16 +190,19 @@ function eligible(ranking: Ranking, scan: Scanned, pair: string): Eligible | und
   for (const one of skippedGrants) scan.granted.add(one);
   const granting = found === undefined ? undefined : grants.access(found, account, ranking.poolId);
   const skipped = catalogSkip(found, context.ladderCap !== undefined, granting?.allowed);
+  if (unpooled)
+    return note("vendor-qualified route requires a pool; declare the provider in assets.yaml");
+  if (ambiguous) return note("ambiguous catalog model; use an unambiguous catalog id or alias");
   if (found === undefined || granting === undefined || skipped !== undefined)
     return note(skipped ?? "");
-  return { provider, mid, found, emergency: granting.blocked, ...offer };
+  return { provider, mid, found, suffix, emergency: granting.blocked, ...offer };
 }
 
 export function consider(ranking: Ranking, scan: Scanned, pair: string): void {
   const { context, highRisk } = ranking;
   const offer = eligible(ranking, scan, pair);
   if (offer === undefined) return;
-  const { provider, mid, found, pool, group, state } = offer;
+  const { provider, mid, found, pool, group, state, suffix } = offer;
   const legacySpare = ranking.serviceTier === undefined && spendsSpare(context.assets, pool);
   const cost = COSTS.indexOf(found.get("cost") as string);
   if (cost < 0) deferNow("model cost");
@@ -214,7 +228,20 @@ export function consider(ranking: Ranking, scan: Scanned, pair: string): void {
   };
   attach(
     scan,
-    { pair, provider, model: found, id, ...calibration, effort, rated, blocked, key, serviceTier },
+    {
+      pair,
+      provider,
+      model: found,
+      id,
+      ...calibration,
+      effort,
+      rated,
+      blocked,
+      key,
+      serviceTier,
+      suffix,
+      paceMissing: paceMissing(pool, group, context.now),
+    },
     read,
     state,
     policy,
@@ -270,7 +297,10 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
   const assets = cooled(given, rows, resolve, now);
   const hasCooldown = assets !== given;
   const author = implementing ? undefined : models.resolveImplementer(catalog, call.implementer);
-  if (!implementing && author === undefined) return deferNow("unknown implementer");
+  if (!implementing && author === undefined) {
+    call.onUnknownImplementer?.();
+    return deferNow("unknown implementer");
+  }
   const { context, rt, floor } = rankContext(call, host, assets, author, implementing);
   const granted =
     call.overrideBaseline === true
@@ -295,8 +325,6 @@ function scanItemOffers(call: RankCall, host: SelectHost, implementing: boolean)
   if (scan.granted.size > 10) deferNow("a capped note list");
   penalize(scan.rows);
   const meet = [...scan.rows];
-  if (new Set(meet.map((row) => `${row.provider}\n${row.id}`)).size !== meet.length)
-    deferNow("two routes to one model");
   return {
     author,
     shared,
@@ -346,7 +374,8 @@ function rank(call: RankCall, host: SelectHost): Pick {
   for (const stage of [1, 2, 3] as const) {
     const row = sorted.find((one) => stageOf(author, one.model) === stage);
     if (row === undefined) continue;
-    if (row.key[4] === POLICIES.indexOf("preserve")) deferNow("a reserve pick");
+    const scanned = { offers, host, available: call.available, tier: rt, floor: offers.floor };
+    const reserved = reserveNotes(row, meet, scanned, call.answersReserve ?? false);
     const exposed = models.exposedModels(
       catalog,
       assets,
@@ -379,6 +408,7 @@ function rank(call: RankCall, host: SelectHost): Pick {
           : [
               ...spareAdvisory(scan, winner?.pair === row.pair ? paceAdvice(meet, row, order) : []),
               ...noteLines(scan.notes.filter(([, why]) => why.startsWith("over pace: "))),
+              ...reserved,
               ...sameFamily(stage, native, rt),
               ...scan.granted,
               ...(row.serviceTier?.advisory === undefined ? [] : [row.serviceTier.advisory]),
@@ -405,5 +435,6 @@ export function rankReviewer(call: RankCall, host: SelectHost): Pick {
 
 export function orderOffers(catalog: models.Catalog, rows: Row[]): void {
   supersede(catalog, rows);
+  preferExactRoutes(rows);
   rows.sort(compareOffers);
 }

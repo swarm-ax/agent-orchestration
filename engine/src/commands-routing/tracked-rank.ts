@@ -3,7 +3,7 @@
 import { dueFollowups } from "../outcomes/entry.ts";
 import { pausedFollowups } from "./followup-pauses.ts";
 import { markHandbacks, calibrated, capabilityLine, type Evidence } from "./history.ts";
-import { dispatchRef, noteLines, pickable } from "./rank.ts";
+import { dispatchRef, noteLines, type Row } from "./rank.ts";
 import { previewNotes } from "./reviewer-preview.ts";
 import {
   implementerOffers,
@@ -11,6 +11,7 @@ import {
   bands,
   orderOffers,
   REASONS,
+  reserveNotes,
   rungOf,
   spareAdvisory,
   type RankCall,
@@ -22,7 +23,12 @@ import type { SelectHost } from "./select-host.ts";
 import { breakdown, measuredOrder } from "./tracked-cost.ts";
 import { deferNow } from "./types.ts";
 
-function ranked(scan: Scanned, evidence: Evidence, harness: string) {
+function ranked(
+  scan: Scanned,
+  evidence: Evidence,
+  harness: string,
+  reserved: (row: Row) => string[],
+) {
   const notes = markHandbacks(scan.rows, evidence);
   const original = [...scan.rows];
   const sort = (rows: typeof original) => {
@@ -32,7 +38,7 @@ function ranked(scan: Scanned, evidence: Evidence, harness: string) {
   sort(scan.rows);
   const { order, measured } = measuredOrder(scan.rows, evidence);
   const result = calibrated(scan.rows, evidence, order);
-  const row = pickable({ ...scan, rows: [...result.rows] });
+  const row = result.rows[0] ?? deferNow("no offer meets the tier");
   const advisory = capabilityLine(
     evidence,
     order.map((x) => x.provider),
@@ -42,6 +48,7 @@ function ranked(scan: Scanned, evidence: Evidence, harness: string) {
   notes.push(...result.lines);
   if (advisory !== undefined) notes.push(advisory);
   notes.push(
+    ...reserved(row),
     ...spareAdvisory(
       scan,
       paceAdvice(original, row, (prior) => {
@@ -97,7 +104,11 @@ export function rankImplementer(
     call.onEmpty?.(rankedOffers);
     return undefined;
   }
-  const { row, rows, measured, notes } = ranked(scan, evidence, harness);
+  const { rt: tier, floor } = rankedOffers;
+  const scanned = { offers: rankedOffers, host, available: call.available, tier, floor };
+  const { row, rows, measured, notes } = ranked(scan, evidence, harness, (pick) =>
+    reserveNotes(pick, scan.rows, scanned, call.answersReserve ?? false),
+  );
   previewNotes(rankedOffers, row, call, host.catalog);
   const due = dueFollowups(
     host.catalog,

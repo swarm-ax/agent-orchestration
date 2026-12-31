@@ -283,6 +283,22 @@ const ranked: Case[] = [
     args: offering("claude:claude-sonnet-5-5", "--implementer", "claude-opus-5-5"),
     assets: plain,
   },
+  {
+    name: "reserve pool is noted as unpaced",
+    args: work("trivial", "low"),
+    assets: assets(pool("claude", "policy: preserve"), pool("codex", "policy: preserve")),
+  },
+  { name: "unknown implementer", args: reviewerOf("nobody-9"), assets: plain },
+  {
+    name: "reserve beside an exhausted pool",
+    args: work("standard", "low"),
+    assets: assets(pool("claude", "policy: preserve"), "  - id: codex\n    status: exhausted"),
+  },
+  {
+    name: "two routes to one model",
+    args: offering("a:gpt-6-2-sol,a:openai/gpt-6-2-sol"),
+    assets: plain,
+  },
 ];
 
 const deferred: Case[] = [
@@ -425,16 +441,10 @@ const deferred: Case[] = [
     python: "x/local-b @ low",
   },
   {
-    name: "reserve pool is noted as unpaced",
-    args: work("trivial", "low"),
-    assets: assets(pool("claude", "policy: preserve"), pool("codex", "policy: preserve")),
-  },
-  {
     name: "degraded below the tier",
     args: reviewerOf("claude-opus-5-5", "high", "hard"),
     assets: assets(pool("claude", "efforts: [low]"), pool("codex", "efforts: [low, medium]")),
   },
-  { name: "unknown implementer", args: reviewerOf("nobody-9"), assets: plain },
   {
     name: "dangling ledger",
     args: work("standard", "low"),
@@ -448,16 +458,6 @@ const deferred: Case[] = [
     name: "high risk review may wait",
     args: reviewerOf("claude-opus-5-5", "high"),
     assets: assets(pool("claude", "efforts: [low]"), "  - id: codex\n    status: exhausted"),
-  },
-  {
-    name: "reserve beside an exhausted pool",
-    args: work("standard", "low"),
-    assets: assets(pool("claude", "policy: preserve"), "  - id: codex\n    status: exhausted"),
-  },
-  {
-    name: "two routes to one model",
-    args: offering("a:gpt-6-2-sol,a:openai/gpt-6-2-sol"),
-    assets: plain,
   },
   { name: "unknown key", args: work("standard", "low"), assets: plain + "harnesses: {}\n" },
   { name: "repeated key", args: work("standard", "low"), assets: plain + "version: 1\n" },

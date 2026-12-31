@@ -14,6 +14,9 @@ import {
 import { rankTracked } from "./tracked-rank.ts";
 import { action, deferNow, finish, handled, type RoutingEnv, type RoutingResult } from "./types.ts";
 
+const UNKNOWN_IMPLEMENTER =
+  "fix --implementer (model is not in catalog); pass the implementing model's catalog ID and rerun select";
+
 /** On this host there are no low pools to omit or exhausted pools to wait for. */
 function requireFailOnLowInert(host: SelectHost): void {
   const pools = host.assets.get("providers") ?? [];
@@ -80,10 +83,16 @@ export function selectRanked(
       const hold = untrackedQuotaHold(offers, asked, host, env);
       if (hold !== undefined) finish(hold);
     };
+    const onUnknownImplementer = () => {
+      if (!host.journal.verify()) deferNow("the host changed meanwhile");
+      finish(handled(1, [...ledgerLines(host, true), action(UNKNOWN_IMPLEMENTER)]));
+    };
     const call: RankCall = {
       ...asked,
       untracked: true,
+      answersReserve: true,
       onEmpty,
+      onUnknownImplementer,
       unreadableOffer,
       serviceTier: fastTiers(host.assets, host.catalog, host.now, {
         complexity: asked.complexity,

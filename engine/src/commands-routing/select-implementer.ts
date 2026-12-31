@@ -4,17 +4,20 @@ import { text, type Flags } from "./argv.ts";
 import { calibrated, capabilityLine, cooled, markHandbacks } from "./history.ts";
 import { implementerHost, requireQuietFollowups } from "./implementer-host.ts";
 import { implementerStop, STACKED } from "./implementer-stop.ts";
-import { dispatchRef, noteLines, pickable, POLICIES, type Row } from "./rank.ts";
+import { dispatchRef, noteLines, POLICIES, type Row } from "./rank.ts";
 import {
   bands,
   consider,
   orderOffers,
   paceAdvice,
   penalize,
+  reserveNotes,
+  requireDefaults,
+  viewed,
   spareAdvisory,
   type Scanned,
 } from "./reviewer-rank.ts";
-import { requireDefaults, viewed } from "./reviewer-view.ts";
+import { measuredOrder } from "./tracked-cost.ts";
 import {
   action,
   deferNow,
@@ -86,8 +89,6 @@ function ranked(
   if (scan.granted.size) deferNow("skipped implementer offers");
   const stop = implementerStop(scan, host, surface, ui);
   if (stop !== undefined) return stop;
-  if (new Set(scan.rows.map((row) => row.provider + "\n" + row.id)).size !== scan.rows.length)
-    deferNow("two routes to one model");
   if (family) applyFamilyKeys(scan.rows, family);
   penalize(scan.rows);
   const evidence = { rows, assets, catalog, resolve, now: now.ms, ...call };
@@ -96,11 +97,10 @@ function ranked(
   const sort = (offers: Row[]) => {
     orderOffers(catalog, offers);
     bands(offers, assets);
-    return offers[0];
+    return calibrated(offers, evidence, measuredOrder(offers, evidence).order);
   };
-  sort(scan.rows);
-  const order = calibrated(scan.rows, evidence, undefined, true);
-  const pick = pickable({ ...scan, rows: [...order.rows] });
+  const order = sort(scan.rows);
+  const pick = order.rows[0] ?? deferNow("no offer meets the tier");
   if (scan.notes.length > 0 && (family !== "" || ui) && (pick.key[0] === 1 || pick.key[1] === 1))
     deferNow("skipped implementer offers");
   lines.push(...order.lines);
@@ -109,7 +109,14 @@ function ranked(
   if (advisory !== undefined) lines.push(advisory);
   if (surface) lines.unshift(STACKED);
   else if (pick.key[0] === 1 || pick.key[1] === 1) lines.push(preferenceNote(pick));
-  lines.push(...spareAdvisory(scan, paceAdvice(original, pick, sort)));
+  const offers = { author: undefined, assets, shared, poolId, grants, scan };
+  lines.push(
+    ...reserveNotes(pick, scan.rows, { offers, host, available: pairs, tier, floor }),
+    ...spareAdvisory(
+      scan,
+      paceAdvice(original, pick, (prior) => sort(prior).rows[0]),
+    ),
+  );
   if (scan.notes.length > 0) lines.push(...noteLines(scan.notes));
   const dispatch = action(
     `dispatch ${dispatchRef(pick)} now; choose the reviewer when its step starts`,

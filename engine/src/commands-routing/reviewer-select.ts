@@ -149,12 +149,13 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
     const hold = trackedQuotaHold(offers, call, host, env, held);
     if (hold !== undefined) finish(hold);
   };
+  const ranking = { ...call, onEmpty, answersReserve: true };
   const pick =
     call.override !== undefined
-      ? rankOverride({ ...call, override: call.override }, host, call.context.harness)
+      ? rankOverride({ ...ranking, override: call.override }, host, call.context.harness)
       : call.trackedImplementer
-        ? rankTracked({ ...call, onEmpty }, host, call.context.harness)
-        : rankReviewer({ ...call, onEmpty }, host);
+        ? rankTracked(ranking, host, call.context.harness)
+        : rankReviewer(ranking, host);
   if (pick.stage !== undefined && pick.stage > 1 && call.c6 !== undefined) {
     const c6Hold = reviewerItemC6(call.c6, host, call, env.env);
     // No receipt follows a C6 hold. Even a concurrent plan change must not bypass it via Python.

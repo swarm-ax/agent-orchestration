@@ -25,6 +25,7 @@ type Case = {
   risk?: string;
   implementer?: string;
   ledger?: object[];
+  answersReserve?: boolean;
 };
 
 const stamp = (hours: number): string =>
@@ -157,10 +158,20 @@ const picked: Case[] = [
     offers: [SOL],
     pools: pool("codex", "service_tier: fast-when-approved", ...spare),
   },
+  { name: "a reserve pool", offers: [SOL], pools: pool("codex", "policy: preserve") },
 ];
 
 const left: [Case, string][] = [
   [{ name: "no reviewer", offers: [] }, "no reviewer meets the tier"],
+  [
+    {
+      name: "a reserve pick for a caller that prints no pick notes",
+      offers: [SOL],
+      pools: pool("codex", "policy: preserve"),
+      answersReserve: false,
+    },
+    "a reserve pick",
+  ],
   [
     { name: "a fast pool", offers: [SOL], pools: pool("codex", "service_tier: fast") },
     "a fast service tier",
@@ -189,10 +200,6 @@ const left: [Case, string][] = [
       pools: [...pool("codex"), ...goneByHand],
     },
     "a manual reset may be offered",
-  ],
-  [
-    { name: "a reserve pool", offers: [SOL], pools: pool("codex", "policy: preserve") },
-    "a reserve pick",
   ],
   [
     { name: "instance caps", offers: [SOL], pools: pool("codex", "max_concurrent: 2") },
@@ -234,6 +241,7 @@ function within(spec: Case, run: (home: string, rank: () => Pick | string) => vo
           implementer: spec.implementer ?? "claude-opus-5-5",
           complexity: "standard",
           risk: spec.risk ?? "low",
+          answersReserve: spec.answersReserve ?? true,
         };
         pick = rankReviewer(call, loadSelectHost(env));
         return handled(0, []);

@@ -53,18 +53,13 @@ export function calibrated<T extends Candidate>(
   ranked: readonly T[],
   evidence: Evidence,
   measured?: readonly T[],
-  handbacksChecked = false,
 ): Calibrated<T> {
   const { rows, assets, catalog } = evidence;
   const implemented = rows.filter(
     (row) =>
       row.event === "complete" && (typeof row.role !== "string" || !ROLES.includes(row.role)),
   );
-  if (
-    !measured &&
-    !handbacksChecked &&
-    implemented.some((row) => HANDBACK_OUTCOMES.includes(row.outcome))
-  )
+  if (!measured && implemented.some((row) => HANDBACK_OUTCOMES.includes(row.outcome)))
     deferNow("early handbacks may demote a rung");
   const settings = calibrationSettings(assets);
   const canonical = (raw: string | null): string | null => {

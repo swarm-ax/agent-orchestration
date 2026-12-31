@@ -3,7 +3,7 @@ import { capacityNote } from "../outcomes/entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import type { PaceOffer } from "./pace-order.ts";
-import { nextReset } from "./reviewer-pacing.ts";
+import { nextReset, requireNoResetPreview } from "./reviewer-pacing.ts";
 import type { ServiceTier } from "./select-fast-tier.ts";
 export type { RankServiceTier } from "./select-fast-tier.ts";
 import { deferNow } from "./types.ts";
@@ -78,6 +78,10 @@ export type Row = {
   blocked?: ReadonlySet<string | null>;
   key: number[];
   pace?: PaceOffer;
+  /** Matched by a suffix of the offered spelling only, so an exact route of the model sorts first. */
+  suffix?: boolean;
+  /** No binding window of the offer's quota has a complete reading (`_quota_pace`). */
+  paceMissing?: boolean;
 };
 
 export type Scan = { advice?: string[]; rows: Row[]; notes: [string, string][] };
@@ -279,6 +283,8 @@ function consider(context: Context, scan: Scan, pair: string): void {
   if (found?.get("replaces") !== undefined && context.orderKey === undefined)
     deferNow("a successor tie break needs Python");
   if (context.author && !(found && independent(context.author, found))) return;
+  const account = models.providerState(context.assets, provider, context.now);
+  requireNoResetPreview(account.pool, account.status, mid, found, context.now);
   const offer = quota(context, pair, found, note);
   if (offer === undefined) return;
   const { pool, group } = offer;
@@ -392,7 +398,7 @@ export function dispatchRef(row: Row): string {
 export const NO_USABLE_MODEL =
   "no usable model: report to the user (pay-per-use under `never` and `policy: avoid` stay excluded)";
 
-/** `rank_candidates`' first offer; a reserve pick can add pace advice, which stays Python's. */
+/** `rank_candidates`' first offer; only `select` answers a reserve pick's pace advice. */
 export function pickable(scan: Scan): Row {
   const row = scan.rows[0] ?? deferNow("no offer meets the tier");
   return row.key[4] === POLICIES.indexOf("preserve") ? deferNow("a reserve pick") : row;

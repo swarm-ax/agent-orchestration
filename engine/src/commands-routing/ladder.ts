@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { pythonRegex } from "../parity/regex.ts";
 import type { Rung as Current } from "./inputs.ts";
 import { coordinatorApproval, coordinatorTarget } from "./ladder-coordinator.ts";
+import { reserveNotes } from "./pace-order.ts";
 import { candRef, dispatchRef, noteLines, pickable, type Scan, type Row } from "./rank.ts";
 import type { SelectHost } from "./select-host.ts";
 import { deferNow, type RoutingEnv } from "./types.ts";
@@ -86,6 +87,17 @@ function phaseNote(rows: readonly Row[], current: Current): string {
   return `note: phase effort is off (preferences.orchestrator.phase_effort); stay on ${candRef(row, current.effort)}`;
 }
 
+/** `defer` shares the ladder and leaves a reserve pick to Python. */
+const startOf = (scan: Scan, shared: boolean): Row =>
+  shared ? pickable(scan) : (scan.rows[0] ?? deferNow("no offer meets the tier"));
+
+/** The start's pace note; Python counts the ladder's rungs and the switch as its competitors. */
+const startNotes = (start: Row, same: readonly Rung[], other: Rung | undefined): string[] =>
+  reserveNotes(
+    start,
+    [...same, ...(other ? [other] : [])].map((rung) => rung.row),
+  );
+
 export function buildLadder(
   coordination: string,
   floor: number,
@@ -96,7 +108,7 @@ export function buildLadder(
   select?: { host: SelectHost; harness: string; current?: Current | undefined },
 ): { lines: string[]; notes: string[]; act: string; rungs: Rung[] } {
   const tier = TIERS[Number(coordination)] ?? deferNow("coordination");
-  const start = pickable(scan);
+  const start = startOf(scan, select === undefined);
   const same = sameProvider(scan.rows, start);
   const top = Math.max(...same.map((rung) => rung.score));
   const others = scan.rows.filter((row) => row.provider !== start.provider);
@@ -120,6 +132,8 @@ export function buildLadder(
   if (ignored.length > 0)
     lines.push(`note: ignored for --role orchestrator: ${ignored.join(", ")}`);
   const notes = noteLines(scan.notes, other.note === undefined ? [] : [other.note]);
+  if (select !== undefined && select.current === undefined)
+    notes.unshift(...startNotes(start, same, other.rung));
   if (select?.current !== undefined) notes.push(phaseNote(scan.rows, select.current));
   const body =
     deferRef === undefined

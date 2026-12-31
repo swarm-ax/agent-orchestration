@@ -1,66 +1,16 @@
 // Which offers may review an author (`orch_review_policy.py`), and the `replaces:` tie break of
-// `orch_ranking.py`. A routed or compound model name is left to Python.
-import { strip, type YamlValue } from "../core/yaml.ts";
-import { pythonRegex } from "../parity/regex.ts";
+// `orch_ranking.py`.
+import { independent, sameModel } from "../commands/review/entry.ts";
+import { strip } from "../core/yaml.ts";
 import * as models from "../reviewer-selection/entry.ts";
 import type { Row } from "./rank.ts";
-import { deferNow } from "./types.ts";
 
 type Model = models.CatalogModel;
 
-const PLAIN = pythonRegex(String.raw`^[a-z0-9._ -]+\Z`);
-const JOINED = pythonRegex(" (and|with) ");
-const SEPARATORS = pythonRegex("[._ -]+");
-const DATED = pythonRegex(String.raw`(-(latest|20\d\d-?\d\d-?\d\d))+\Z`);
-/** The model's id and then its aliases, which every identity check reads. */
-function listed(model: Model): YamlValue[] {
-  const names: YamlValue[] = [model.get("id") ?? null];
-  const aliases = model.get("aliases");
-  if (Array.isArray(aliases)) for (const alias of aliases) names.push(alias);
-  return names;
-}
-
-/** `_identity_keys` of a model with plain names; a routed or compound one is Python's. */
-function identity(model: Model): Set<string> {
-  const keys = new Set<string>();
-  const aliases = model.get("aliases") ?? null;
-  if (model.get("coordinator") === true || !models.truthy(model.get("id"))) return keys;
-  if (aliases !== null && !Array.isArray(aliases)) return keys;
-  const names = listed(model);
-  names.push(model.get("name") ?? null);
-  for (const raw of names) {
-    if (raw !== null && typeof raw !== "string") return new Set();
-    if (raw === null || raw === "") continue;
-    const name = strip(raw).toLowerCase();
-    if (!PLAIN.test(name) || JOINED.test(name)) deferNow("model identity needs Python");
-    const key = name.split(SEPARATORS).join("-").replace(DATED, "");
-    if (key === "") return new Set();
-    keys.add(key);
-  }
-  return keys;
-}
-
-function spellings(model: Model): string[] {
-  const names: string[] = [];
-  for (const name of listed(model)) if (typeof name === "string" && name !== "") names.push(name);
-  return names;
-}
-
 /** 1 other family, 2 other model of the author's family, 3 the author's model, else not eligible. */
 export function stageOf(author: Model, model: Model): 1 | 2 | 3 | undefined {
-  const [mine, theirs] = [models.family(author), models.family(model)];
-  if (mine === undefined || theirs === undefined) return undefined;
-  const [left, right] = [identity(author), identity(model)];
-  if (left.size === 0 || right.size === 0) return undefined;
-  if (mine === theirs && author.get("id") === model.get("id")) return 3;
-  if ([...left].some((key) => right.has(key))) return undefined;
-  if (mine !== theirs) return 1;
-  const normed = (m: Model) => spellings(m).map((s) => `-${models.norm(s)}-`);
-  const within = normed(author).some((a) =>
-    normed(model).some((b) => a.includes(b) || b.includes(a)),
-  );
-  const vouched = [author, model].every((m) => m.get("_review_vouched") !== false);
-  return vouched && !within ? 2 : undefined;
+  if (independent(author, model)) return models.family(author) === models.family(model) ? 2 : 1;
+  return sameModel(author, model) ? 3 : undefined;
 }
 
 /** `replaces:` successors by predecessor id. */
@@ -106,4 +56,20 @@ export function sameFamily(stage: 1 | 2 | 3, native: boolean, rt: string): strin
   return [
     `[note] same-family review (same-model, fresh context): ${because}using the implementer's model in a fresh context.`,
   ];
+}
+
+/** `_ranking_routes`: among tied routes to one model, an exact spelling takes the earlier place. */
+export function preferExactRoutes(rows: Row[]): void {
+  const tied = new Map<string, number[]>();
+  for (const [at, row] of rows.entries()) {
+    const route = [row.provider, row.id, ...row.key].join("\n");
+    tied.set(route, [...(tied.get(route) ?? []), at]);
+  }
+  for (const places of tied.values()) {
+    const ranked = places.map((at) => rows[at] as Row);
+    ranked.sort((a, b) => Number(a.suffix === true) - Number(b.suffix === true));
+    places.forEach((at, index) => {
+      rows[at] = ranked[index] as Row;
+    });
+  }
 }
