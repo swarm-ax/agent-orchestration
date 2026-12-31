@@ -156,7 +156,8 @@ function refused(seen: Seen, receipt: rev.Row, ledger: string): CycleAnswer | un
     if (cycle.changed || reserved.selection !== slot.selection) return pending(false);
     if (!rev.sameRun(worker, slot.run)) return pending(true);
   }
-  if (slot.selection === "") return undecided();
+  // Replay can recover the cycle ID from earlier rows, but Python indexes the active row.
+  if (slot.selection === "" || !Object.hasOwn(reserved, "cycle")) return undecided();
   const same = ["cycle", "base", "head"].every((key) => receipt[key] === reserved[key]);
   if (!same || (call.bound && !rev.truthy(worker))) return pending(true);
   return dependent(call, ledger, history, rounds) ? hold(SEPARATE, true) : undefined;

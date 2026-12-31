@@ -179,6 +179,20 @@ await runCases([
   }),
   made({ name: "once, a decision before the cycle rows: binds", ledger: unclaimed(cap()) }),
   made({ name: "once, an unclaimed slot: binds", ledger: unclaimed(v1()) }),
+  ...(
+    [
+      ["legacy select", [once.select({ exact_run: undefined }), claimed({ cycle: undefined })]],
+      ["exact select", [once.select(), claimed({ cycle: undefined })]],
+      ["unclaimed slot", [v1({ cycle: undefined })]],
+    ] as const
+  ).map(([label, tail]) =>
+    made({
+      name: `once, ${label} with a missing reservation cycle defers`,
+      ledger: unclaimed(v1(), ...tail),
+      defers: true,
+      oracleExitCode: 1,
+    }),
+  ),
   // Python's deduplicated append leaves its lock file: Python runs once on both sandboxes first.
   made({
     name: "once, a claimed slot replays without a row",
