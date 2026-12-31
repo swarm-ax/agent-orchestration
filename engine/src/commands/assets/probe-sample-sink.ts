@@ -11,7 +11,7 @@ export function preflightQuotaSamples(
 ): void {
   if (samples.length === 0) return;
   preflightQuotaHistory(
-    { ledger, cwd: process.cwd(), env, assetsText: undefined, iso, min },
+    { ledger, cwd: process.cwd(), env, assetsText: undefined, splitPolicy: "defer", iso, min },
     samples,
   );
 }
@@ -24,7 +24,13 @@ export function appendQuotaSamples(
   env: Env = process.env,
 ): void {
   if (samples.length === 0) return;
-  preflightQuotaHistory({ ledger, cwd: process.cwd(), env, assetsText: undefined, iso, min })(
-    samples,
-  );
+  preflightQuotaHistory({
+    ledger,
+    cwd: process.cwd(),
+    env,
+    assetsText: undefined,
+    splitPolicy: "defer",
+    iso,
+    min,
+  })(samples);
 }

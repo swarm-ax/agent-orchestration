@@ -15,22 +15,26 @@ type HistoryInput = {
   readonly cwd: string;
   readonly env: Env;
   readonly assetsText: string | undefined;
+  readonly splitPolicy?: "defer" | "refuse";
   readonly iso: string;
   readonly min: number;
 };
 type Rows = readonly QuotaSampleRow[];
-const migrate = () =>
+function rejectSplit(input: HistoryInput, path: string): never {
+  if (input.splitPolicy === "defer") deferNow("split or ordered ledger");
   refuseInput(
     "split or ordered quota history is unsupported",
-    "migrate quota history to a single ledger and set preferences.ledger.layout to single",
+    `stop writers, back up the ledger, set preferences.ledger.layout to single and move ${path}.order and ${path}.usage.jsonl (if present) aside together before rerunning probe`,
   );
+}
 
-function rotation(text: string | undefined): number {
+function rotation(input: HistoryInput, path: string): number {
+  const text = input.assetsText;
   if (text === undefined) return store.ROTATE_BYTES;
   const parsed = parseAssets(text, "<assets>", undefined, true, true);
   if (!parsed.ok) deferNow("assets are not a mapping");
   const layout = preference(parsed.assets, "ledger.layout");
-  if (layout === "split") migrate();
+  if (layout === "split") rejectSplit(input, path);
   if (layout !== undefined && typeof layout !== "string") deferNow("quota ledger layout");
   return rotateAt(parsed.assets);
 }
@@ -56,8 +60,8 @@ export function preflightQuotaHistory(input: HistoryInput, known?: Rows): (sampl
   )
     deferNow("ledger path needs Python");
   const path = callerPath(cwd, ledger);
-  const limit = rotation(input.assetsText);
-  if (!isAbsent(path + ".order") || !isAbsent(path + ".usage.jsonl")) migrate();
+  const limit = rotation(input, path);
+  if (!isAbsent(path + ".order") || !isAbsent(path + ".usage.jsonl")) rejectSplit(input, path);
   if (!Number.isSafeInteger(min) || min < 0) deferNow("quota sampling interval needs Python");
   const real = checkLayout(path, limit);
   const env = hostEnv(input.env, cwd);

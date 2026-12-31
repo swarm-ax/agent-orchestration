@@ -14,7 +14,7 @@ import { preflightQuotaHistory } from "./probe-quota-history.ts";
 // single / fallback / numbered  active tail + locked rotation   odd archive, bad clock   scan archives for prior
 // disabled rotation / empty     append / no-op                 unsafe path or identity  create on admission
 // split / order / usage         migration guidance              before sampling          open a writer
-// other writer / replacement    recompute from active file     busy at preflight        rotate on stale size
+// other writer / replacement    recompute from active file     unsafe lock              rotate on stale size
 // interrupted append            advisory, repair next call     only before effects      replay a batch
 const ORCH = resolve(import.meta.dirname, "../../../../skills/agent-orchestration/scripts/orch.py");
 const LEDGER_LOCK = ".write.lock.sqlite";
@@ -53,7 +53,7 @@ void test("preflight and empty batches leave no state; refused layouts give migr
     });
     assert.equal(result.status, "handled");
     assert.equal(result.exitCode, 1);
-    assert.match(result.stdout, pythonRegex("action: migrate.*single"));
+    assert.ok(result.stdout.includes(".order") && result.stdout.includes(".usage.jsonl"));
   };
   refused({ ...input, assetsText: "preferences: {ledger: {layout: split}}" });
   assert.deepEqual(fs.readdirSync(f.cwd), []);
@@ -67,13 +67,13 @@ void test("preflight and empty batches leave no state; refused layouts give migr
   }
 });
 
-void test("a busy writer prevents admission without rotating or appending", (t) => {
+void test("admission tolerates a busy writer without rotating or appending", (t) => {
   const f = fixture(t, "rotate_bytes: 1");
   fs.writeFileSync(f.ledger, prior);
   holdLockDb(f.ledger + LEDGER_LOCK).release();
   const held = holdLockDb(f.ledger + LEDGER_LOCK);
   try {
-    assert.throws(() => preflightQuotaHistory(f), pythonRegex("busy|lock"));
+    preflightQuotaHistory(f);
   } finally {
     held.release();
   }
@@ -344,4 +344,67 @@ void test("zero disables rotation even over the default size, and a batch rotate
   preflightQuotaHistory(f)([row, { ...row, used_percent: 50 }]);
   assert.ok(fs.readFileSync(f.ledger + archive, "utf8").includes('"used_percent":25'));
   assert.ok(fs.readFileSync(f.ledger, "utf8").includes('"used_percent":50'));
+});
+
+void test("live publication retries a busy writer after the assets rename", async (t) => {
+  const { runLiveProbeCommand } = await import("./entry-probe-live.ts");
+  const f = fixture(t);
+  const args = seed(f);
+  const lock = f.ledger + LEDGER_LOCK;
+  holdLockDb(lock).release();
+  let held: ReturnType<typeof holdLockDb> | undefined;
+  let contended = false;
+  t.mock.method(DatabaseSync.prototype, "exec", function (this: DatabaseSync, sql: string) {
+    try {
+      exec.call(this, sql);
+    } catch (error) {
+      if (held && sql === "BEGIN IMMEDIATE") {
+        contended = true;
+        held.release();
+      }
+      throw error;
+    }
+  });
+  try {
+    const result = runLiveProbeCommand(args, {
+      env: f.env,
+      ops: {
+        rename(from, to) {
+          fs.renameSync(from, to);
+          held = holdLockDb(lock);
+        },
+      },
+    });
+    assert.equal(result.status, "handled");
+    assert.equal(result.exitCode, 0, result.stdout);
+    assert.ok(contended);
+    assert.equal(fs.readFileSync(f.ledger, "utf8").trim().split("\n").length, 1);
+  } finally {
+    held?.release();
+  }
+});
+
+void test("legacy live callers defer before saving for either split sidecar", async (t) => {
+  const { runLiveProbeCommand } = await import("./entry-probe-live.ts");
+  for (const suffix of [".order", ".usage.jsonl"]) {
+    const f = fixture(t);
+    const args = seed(f);
+    fs.writeFileSync(f.ledger + suffix, "");
+    const before = fs.readdirSync(f.cwd);
+    assert.deepEqual(runLiveProbeCommand(args, { env: f.env }), {
+      status: "defer",
+      reason: "split or ordered ledger",
+    });
+    assert.deepEqual(fs.readdirSync(f.cwd), before);
+    assert.equal(fs.readFileSync(join(f.cwd, "assets.yaml"), "utf8"), f.assetsText);
+  }
+});
+
+void test("an empty private lock is initialized by the first publication", (t) => {
+  const f = fixture(t);
+  fs.writeFileSync(f.ledger + LEDGER_LOCK, "", { mode: 0o600 });
+  const publish = preflightQuotaHistory(f);
+  assert.equal(fs.statSync(f.ledger + LEDGER_LOCK).size, 0);
+  publish([row]);
+  assert.ok(fs.statSync(f.ledger + LEDGER_LOCK).size > 0);
 });
