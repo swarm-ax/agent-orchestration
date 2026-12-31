@@ -44,7 +44,6 @@ export function policyFlags(argv: readonly string[]): Flags | SelectionResult {
   try {
     const { flags, help } = parseArgparse(SPEC, argv);
     if (help) deferNow("policy help");
-    if (flags.has("--catalog")) deferNow("--catalog needs Python");
     return flags;
   } catch (error) {
     const result = finishedResult(error);
