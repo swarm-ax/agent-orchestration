@@ -222,6 +222,13 @@ const isExact = (e: Entry, q: Req, al: ad.Aliases) => {
   const okK = x !== undefined && (x[0] === "local" || (x[0] === "legacy" && e.rv === q.trimmed));
   return okK && x[2] === q.raw && canonProj(x[1], al) === q.repo;
 };
+/**
+ * The request's own spelling on a non-GitHub forge, whose items carry no kind and so never complete a
+ * derivation. It is the same item only when the request proves the identical stored identity.
+ */
+const ownForge = (e: Entry, q: Req) => e.rv === q.label && e.decoded?.[0] === "unknown";
+const sameDecoded = (a?: Decoded, b?: Decoded) =>
+  a !== undefined && b !== undefined && a.every((v, i) => v === b[i]);
 const deferWhy = (q: Req, raw: string | undefined, forge: boolean) => {
   if (raw !== q.label)
     return q.raw.includes("://") ? "--ref URL needs argparse" : "mixed review ref spellings";
@@ -247,7 +254,7 @@ function preGitCheck(q: Req, d: Deps, scan: ScopeScan, isPr: boolean, forge: boo
   for (const e of scan.hits) {
     const cc = canonProj(e.proj ?? e.source.project, d.aliases);
     if (isPr) checkLocalPr(e, cc, q, d);
-    else if ((cc === undefined || cc === q.repo) && !isExact(e, q, d.aliases)) {
+    else if ((cc === undefined || cc === q.repo) && !isExact(e, q, d.aliases) && !ownForge(e, q)) {
       if (e.hit[1] || !complete(e.source.derivation) || routeBad(e.source) || isLocalClash(e, q))
         d.defer(deferWhy(q, e.rv, forge));
     }
@@ -296,7 +303,10 @@ function evalScope(q: Req, d: Deps, scan: ScopeScan, claim?: Claim) {
       return "distinct" as const;
     }
     if (same && checkTransfer(cAuth, cEp)) return "distinct" as const;
-    const hitSame = isExact(e, q, d.aliases) || (isPr && q.cap && same);
+    const hitSame =
+      isExact(e, q, d.aliases) ||
+      (isPr && q.cap && same) ||
+      (same && ownForge(e, q) && sameDecoded(reqDec, e.decoded));
     const res = hitSame ? "same" : provenMatch(reqSrc, e.source, d.aliases);
     if (res === undefined) d.defer(deferWhy(q, e.rv, forge));
     if (res === "same" && e.rv !== q.label) hasMixed = true;

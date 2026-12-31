@@ -92,7 +92,7 @@ function outsideScope(row: ad.PyObject) {
 const planSha = (value: unknown) => ad.strip(h.named(value) ?? "").toLowerCase();
 function planIndex(aliases: ad.Aliases) {
   const implementations = new Set<string>();
-  const bases = new Map<string, string>(); // to the first plan reviewed on it
+  const bases = new Set<string>(); // a plan was reviewed on it
   function visit(row: ad.PyObject, label: string) {
     const base = planSha(row.get("base"));
     const head = planSha(row.get("head"));
@@ -105,7 +105,7 @@ function planIndex(aliases: ad.Aliases) {
     const key = JSON.stringify([rs.canonProj(row.get("repo"), aliases) ?? null, local, base]);
     if (row.get("event") === "implementation") implementations.add(key);
     else if (row.get("event") === "review-round" && implementations.has(key)) {
-      if (!bases.has(base)) bases.set(base, local ?? label);
+      bases.add(base);
     }
   }
   return { visit, bases };
@@ -115,7 +115,7 @@ function planIndex(aliases: ad.Aliases) {
 // to the round's target reader, after argument and checkout validation.
 const REF_LINES = ad.pythonRegex(String.raw`^[\n -~]*\Z`);
 /** Python's target tip: the one object every `refs/remotes/**\/HEAD` names, direct or symbolic. */
-function checkTips(git: Git, bases?: Map<string, string>) {
+function checkTips(git: Git, bases?: Set<string>) {
   if ((bases?.size ?? 0) === 0) return;
   const listed = git(["for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes"]);
   const text = decoder().decode(listed.stdoutBytes);
@@ -126,8 +126,7 @@ function checkTips(git: Git, bases?: Map<string, string>) {
     if (name?.endsWith("/HEAD") === true && tip !== undefined) tips.add(tip);
   }
   tips.forEach((tip) => {
-    if (tips.size === 1 && bases?.has(tip) === true)
-      h.defer(h.localPlan("unported review history", bases.get(tip)));
+    if (tips.size === 1 && bases?.has(tip) === true) h.defer("unported review history");
   });
 }
 
@@ -168,12 +167,7 @@ function history(
   const overlaps = base !== undefined && (!io.isCommitSha(base) || plans.bases.has(base));
   // Like a forge ref, a numbered cap holds only on a plan's base: the supplied one or checkTips'.
   if (plans.bases.size > 0 && (!holdsByBase(a, ref) || overlaps))
-    h.defer(
-      h.localPlan(
-        "unported review history",
-        plans.bases.get(base ?? "") ?? [...plans.bases][0]?.[1],
-      ),
-    );
+    h.defer("unported review history");
   const bases = base === undefined && !h.isSet(a.head) ? plans.bases : undefined;
   return { hold, scopeScan, bases, verifyLedger, capShadow: numbered.snapshot() };
 }
@@ -289,8 +283,7 @@ function inspectRound(a: h.Row, cwd: string, env: h.Env) {
       latest.hold !== undefined ||
       !w.sameShadow(latest.capShadow, capShadow) ||
       latest.bases?.size !== bases?.size ||
-      (latest.bases !== undefined &&
-        [...latest.bases.keys()].some((base) => bases?.has(base) !== true))
+      (latest.bases !== undefined && [...latest.bases].some((base) => bases?.has(base) !== true))
     )
       throw new h.Changed("review inputs changed");
     if (sc !== undefined) {
