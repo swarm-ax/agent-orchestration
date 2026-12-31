@@ -8,7 +8,7 @@ import { defer, nowIso, stampToNow } from "../review/node-round-helpers.ts";
 import * as p9a from "./entry-p9a.ts";
 import * as ld from "./entry.ts";
 import * as f from "./forge/entry.ts";
-import { defaultClosing, readLedger, planRefusal } from "./node-reviews.ts";
+import { defaultClosing, forgeRecovery, readLedger, planRefusal } from "./node-reviews.ts";
 import {
   checkoutDiagnostics,
   nodeCheckoutGit,
@@ -269,7 +269,7 @@ export function forgeConflict(
   if (ref === undefined || ld.aliasRepo(policy["Repo-name"], aliases) !== expected)
     return undefined;
   const limit = rev.reviewOptions({ map: assets, text: "" }, policy).max_rounds;
-  return ld.forgeRecovery(a, ref, expected, aliases, rows, limit, emit);
+  return forgeRecovery(a, ref, expected, aliases, rows, limit, emit);
 }
 
 /** A manual override must not hide a local project's findings. Mirror format_foreign_land_hold. */

@@ -38,6 +38,7 @@ import {
   type RC,
 } from "./node-review-context.ts";
 export * from "./node-review-context.ts";
+export { forgeRecovery } from "./forge-name-conflict.ts";
 export { precheckPolicy, reviewOnlyForgeRef } from "./complex-ref.ts";
 import { authorRuns, receiptFor, ledgerRefKey, scopeRows } from "./review-authors.ts";
 export { validatedOwners } from "./legacy-owners.ts";
