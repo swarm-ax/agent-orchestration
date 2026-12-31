@@ -241,3 +241,41 @@ for (const route of routes) {
     }
   });
 }
+
+void test("removing and replacing the local catalog changes the next answer", () => {
+  const root = mkdtempSync(join(tmpdir(), "selection-catalog-trace-"));
+  try {
+    const nativeRoot = join(root, "native");
+    const pythonRoot = join(root, "python");
+    const files = { [policyFile]: models, "home/catalog.local.yaml": localCatalog };
+    const native = setup(nativeRoot, files, undefined);
+    const python = setup(pythonRoot, files, undefined);
+    const args = ["--check"];
+    for (const event of ["initial", "remove", "replace"] as const) {
+      for (const side of [nativeRoot, pythonRoot]) {
+        const local = join(side, "home/catalog.local.yaml");
+        if (event === "remove") rmSync(local);
+        if (event === "replace")
+          writeFileSync(local, localCatalog.replace("family: local", "family: other"));
+      }
+      const before = snapshot(root);
+      const actual = guardDefer(["policy", ...args], () => runPolicy(args, native));
+      const oracle = spawnSync("python3", ["-I", orch, "policy", ...args], {
+        cwd: python.cwd,
+        env: python.env,
+        encoding: "utf8",
+      });
+      assert.ifError(oracle.error);
+      assert.equal(oracle.status, event === "initial" ? 0 : 1, oracle.stdout + oracle.stderr);
+      assert.deepEqual(actual, {
+        kind: "handled",
+        exitCode: oracle.status,
+        stdout: oracle.stdout,
+        stderr: oracle.stderr,
+      });
+      assert.deepEqual(snapshot(root), before);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
