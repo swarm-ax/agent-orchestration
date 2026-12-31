@@ -214,7 +214,7 @@ export function probeClaude(
   context: s.ProbeSamplerContext,
   options: Options = {},
 ): s.ProbeSampleOutcome {
-  const env = options.env ?? process.env;
+  const env = options.env ?? (context.cwd === undefined ? process.env : {});
   const dir =
     context.accountPath ??
     probeCaller(context.cwd ?? process.cwd(), env, { kind: "unknown" }).userPath(

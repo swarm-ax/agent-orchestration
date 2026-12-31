@@ -339,3 +339,19 @@ void test("unknown home, a directory and a masked init defer before a lock or sa
     assert.deepEqual(tree(f), before);
   }
 });
+
+void test("oversized lexical settings defer before a raw account is sampled", (t) => {
+  const f = fixture(t, {
+    "work/assets.yaml": CODEX,
+    "work/account/config.toml": " ".repeat((1 << 20) + 1),
+    "remote/account/config.toml": 'service_tier = "default"\n',
+  });
+  const before = tree(f);
+  const out = runProbeCommand(["--assets", "assets.yaml", "--now", NOW, "--provider", "codex"], {
+    cwd: f.cwd,
+    env: { ...f.env, CODEX_HOME: "jump/../account" },
+    samplers: { codex: () => assert.fail("sampler ran before settings admission") },
+  });
+  assert.equal(out.status, "defer");
+  assert.deepEqual(tree(f), before);
+});

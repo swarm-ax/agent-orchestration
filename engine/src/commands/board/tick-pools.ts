@@ -106,7 +106,7 @@ export function opened(path: string, strict = false): Buffer | undefined {
   if (info === undefined || info.isDirectory()) return undefined;
   if (!info.isFile() || info.size > BigInt(MAX)) deferNow("tier settings file needs Python");
   const fd = read(() => openSync(path, constants.O_RDONLY | constants.O_NONBLOCK));
-  if (fd === undefined) return undefined;
+  if (fd === undefined) return strict ? deferNow("tier settings changed during probe") : undefined;
   try {
     const same = (stat: typeof info) =>
       stat.isFile() &&

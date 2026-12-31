@@ -149,7 +149,7 @@ export function probeCodex(
   cfg: sampler.ProbeConfig,
   now: sampler.ProbeNow,
   context: sampler.ProbeSamplerContext,
-  env: sampler.Env = process.env,
+  env: sampler.Env = context.cwd === undefined ? process.env : {},
 ): sampler.ProbeSampleOutcome {
   const home =
     context.accountPath ??

@@ -110,6 +110,7 @@ export function optedIn(
   probeCwd?: string,
 ): { assets: unknown; engine: RuntimeSettings["engine"]; released: boolean } | undefined {
   if (env.AO_ENGINE === "python") return undefined;
+  if (probeCwd !== undefined && !probeCwd.startsWith("/")) return undefined;
   const path = knownAssetsPath(env);
   if (encodingProblem(argv, env) !== undefined || (path === undefined && probeCwd === undefined))
     return undefined;

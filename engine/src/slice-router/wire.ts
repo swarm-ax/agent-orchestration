@@ -445,6 +445,8 @@ async function withoutPython(original: readonly string[], options: WireOptions):
   const pre = root ?? usageBeforeConfig(cmd ?? "", subArgv, env, cwd, path ?? "", read);
   if (pre?.status === "handled") return writeUsage(options, pre);
   if (!admitted) return refuseDeferred(options, argv, "--harness");
+  if (cmd === "probe" && !cwd.startsWith("/"))
+    return refuseDeferred(options, argv, "live probe cwd");
   const loaded = wireAssets(cmd === "probe" && path !== undefined ? pyJoin(cwd, path) : path, read);
   if ("error" in loaded) return refuse(options, loaded.error);
   const probe = cmd === "probe" ? { original, snapshot: undefined } : undefined;

@@ -46,7 +46,7 @@ export function probeCaller(cwd: string, input: Env, source: ProbeIdentitySource
   const env: Env = { ...input };
   let identity: ProbeAccountIdentity | undefined;
   const accountHome = (user?: string): string | undefined => {
-    identity ??= typeof source === "function" ? source() : source;
+    identity ??= { ...(typeof source === "function" ? source() : source) };
     return identity.kind === "known" &&
       (user === undefined || identity.name === user) &&
       identity.home.startsWith("/")
