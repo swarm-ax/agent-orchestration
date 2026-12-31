@@ -9,14 +9,14 @@ import {
 import { holdingExistingLockDb } from "../shared/lock-db.ts";
 import { parseUpstream, requestOf, upstreamEnv } from "./args.ts";
 import { upstreamLedger } from "./quiet.ts";
-import { decide } from "./route.ts";
+import { decide, trackingRepoKey } from "./route.ts";
 
 export function runUpstream(argv: readonly string[], input: RetroEnv): RetroCommandResult {
   return guarded(() => {
     const flags = parseUpstream(argv);
     const request = requestOf(flags);
     const env = upstreamEnv(flags, input);
-    const ledger = upstreamLedger(env, request.repo);
+    const ledger = upstreamLedger(env, request.repo, trackingRepoKey(request.upstream));
     if (flagText(flags, "--signature") !== undefined)
       refuse("use --dispatch ITEM with --signature");
     const wall = Date.now();
