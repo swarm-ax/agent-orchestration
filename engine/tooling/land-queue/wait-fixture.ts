@@ -133,6 +133,7 @@ export function setup(
   });
   const run = (...args: string[]) =>
     runCli(["wait", ...args], {
+      env: {},
       repo: "o/r",
       github: {
         ...github,

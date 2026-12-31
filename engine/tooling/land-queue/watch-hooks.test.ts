@@ -22,6 +22,7 @@ function waitFixture(t: TestContext) {
     states: (() => Record<string, unknown>)[],
     args: string[] = [],
     onSleep: () => void = () => {},
+    onOut: () => void = () => {},
   ) => {
     let reads = 0;
     const { github } = setup((path) =>
@@ -40,7 +41,10 @@ function waitFixture(t: TestContext) {
         onSleep();
         return Promise.resolve();
       },
-      out: (line: string) => void lines.push(line),
+      out: (line: string) => {
+        onOut();
+        lines.push(line);
+      },
     };
     const code = await runCli(["wait", "5", "--json", ...args], deps);
     assert.equal(lines.length, 1);
@@ -51,11 +55,14 @@ function waitFixture(t: TestContext) {
 
 void test("wait registers only the head confirmed after the grace read", async (t) => {
   const f = waitFixture(t);
-  assert.equal((await f.wait([() => ({ ...moved, ...unqueued }), () => ({}), () => closed])).code, 5);
+  assert.equal(
+    (await f.wait([() => ({ ...moved, ...unqueued }), () => ({}), () => closed])).code,
+    5,
+  );
   const watch = f.record()?.watch;
   assert.equal(watch?.head, HEAD);
-  assert.equal(watch?.thread, "thread-a");
-  assert.deepEqual(f.exits(), [`${watch?.id}.json`]);
+  assert.equal(watch.thread, "thread-a");
+  assert.deepEqual(f.exits(), [`${watch.id}.json`]);
 });
 
 void test("wait skips a foreign watch and a stale explicit head", async (t) => {
@@ -72,9 +79,14 @@ void test("wait retries only on the next confirmed check, without sleeping for s
   const release = tryLock(join(f.dir, "state.lock"), 0);
   assert.ok(release);
   let sleeps = 0;
-  assert.equal((await f.wait([() => ({}), () => ({}), () => closed], [], () => {
-    if (++sleeps === 1) release();
-  })).code, 5);
+  assert.equal(
+    (
+      await f.wait([() => ({}), () => ({}), () => closed], [], () => {
+        if (++sleeps === 1) release();
+      })
+    ).code,
+    5,
+  );
   assert.equal(f.record()?.watch?.head, HEAD);
 });
 
@@ -87,7 +99,10 @@ void test("wait records an observed watch that became pending, leaving the notic
   };
   assert.equal((await f.wait([() => ({}), end])).code, 5);
   assert.equal(f.record()?.watch, null);
-  assert.deepEqual(f.record()?.pending.map(({ id }) => id), [watch.id]);
+  assert.deepEqual(
+    f.record()?.pending.map(({ id }) => id),
+    [watch.id],
+  );
   const name = `${watch.id}.json`;
   assert.deepEqual(f.exits(), [name]);
   const receipt = readFileSync(join(f.dir, "wait-exited", name), "utf8");
@@ -98,10 +113,18 @@ void test("wait records an observed watch that became pending, leaving the notic
 void test("a replacement at the same head receives no exit receipt for the old watch", async (t) => {
   const f = waitFixture(t);
   const initial = f.add();
-  assert.equal((await f.wait([() => ({}), () => {
-    f.add();
-    return closed;
-  }])).code, 5);
+  assert.equal(
+    (
+      await f.wait([
+        () => ({}),
+        () => {
+          f.add();
+          return closed;
+        },
+      ])
+    ).code,
+    5,
+  );
   assert.notEqual(f.record()?.watch?.id, initial.id);
   assert.deepEqual(f.exits(), []);
 });
@@ -126,4 +149,25 @@ void test("an unreadable PR record leaves the wait result and state intact", asy
   assert.equal((await f.wait([() => ({}), () => closed])).code, 5);
   assert.deepEqual(f.exits(), []);
   assert.match(String(warnings.mock.calls[0]?.arguments[0]), /queue-watch.*action:/u);
+});
+
+void test("an interruption while emitting the terminal result leaves no exit receipt", async (t) => {
+  const f = waitFixture(t);
+  const watch = f.add();
+  const finish = () => {
+    endWatch(f.dir, watch, { outcome: "closed", url: "" }, Date.now());
+    return closed;
+  };
+  await assert.rejects(
+    f.wait([() => ({}), finish], [], undefined, () => {
+      assert.deepEqual(f.exits(), []);
+      assert.deepEqual(
+        f.record()?.pending.map(({ id }) => id),
+        [watch.id],
+      );
+      throw new Error("output interrupted");
+    }),
+    /output interrupted/u,
+  );
+  assert.deepEqual(f.exits(), []);
 });

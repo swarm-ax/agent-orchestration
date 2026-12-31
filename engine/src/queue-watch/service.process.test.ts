@@ -87,7 +87,13 @@ for (const entry of ENTRIES) {
       await until(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").trim() !== "");
       const [wrapper, pid = 0] = readFileSync(pidFile, "utf8").trim().split(" ").map(Number);
       assert.ok(pid > 0);
-      t.after(() => process.kill(pid, "SIGKILL"));
+      t.after(() => {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+        }
+      });
       // Wait for the wrapper to exit while its descendant still holds stdout.
       await until(
         () => !readFileSync(`/proc/${pid}/status`, "utf8").includes(`PPid:\t${wrapper}\n`),
