@@ -9,13 +9,11 @@ import type { HandbackLookup } from "./handback-lookup.ts";
 import type { ReportRequest } from "./handback-report.ts";
 import { deferNow, guarded, type LedgerEnv, type LedgerCommandResult } from "./types.ts";
 
-type Completion = { run: string; receipt: HandbackRow };
-
 export function prepareCompletion(
   env: LedgerEnv,
   request: ReportRequest,
   lookup: HandbackLookup,
-  completion: Completion,
+  completion: { run: string; receipt: HandbackRow },
   snapshot: HandbackSnapshot,
   effective: string,
   retry: (path: string) => string,
@@ -59,10 +57,15 @@ export function prepareCompletion(
     if (!pyTruthy(receipt[name])) values.delete(name);
   const identity = receipt.ref_identity;
   if (identity instanceof Map) values.set("ref_identity", Object.fromEntries(identity));
-  const selected = useReceipt ? { row: values, line: "" } : undefined;
-  if (selected !== undefined && selected.row.has("rubric"))
-    deferNow("bound handback rubric needs Python");
-  const shownLedger = text(flags, "--ledger") || ledger;
+  const rubric = receipt.rubric;
+  if (useReceipt && rubric instanceof Map) {
+    if ([...rubric.values()].some((score) => typeof score !== "number"))
+      deferNow("bound handback rubric needs Python");
+    values.set("rubric", Object.fromEntries(rubric));
+  } else values.delete("rubric");
+  const selected = useReceipt
+    ? { row: values, line: JSON.stringify(Object.fromEntries(values)) }
+    : undefined;
   return {
     projected:
       duplicate || unlocatedNow(flags, vars) ? snapshot.rows : [...snapshot.rows, projected],
@@ -70,7 +73,7 @@ export function prepareCompletion(
       guarded(() =>
         logAttempt(flags, input, { root: where, input: where }, "complete", ref, undefined, {
           selected,
-          retry: retry(shownLedger),
+          retry: retry(text(flags, "--ledger") || ledger),
           rungs: {
             effective,
             requested: undefined,

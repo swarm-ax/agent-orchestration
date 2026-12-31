@@ -17,6 +17,10 @@ export const selection = {
   effort: "high",
   complexity: "hard",
   risk: "high",
+  service_tier: "default",
+  quota_multiplier: 1,
+  ref_identity: { version: 1, kind: "local", namespace: item.repo, local_id: item.ref },
+  rubric: { size: 1, uncertainty: 2 },
 };
 export const binding = {
   ...item,
