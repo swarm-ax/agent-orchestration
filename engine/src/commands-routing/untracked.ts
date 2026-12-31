@@ -106,7 +106,13 @@ function fullSelection(given: Selection, call: RankCall, host: SelectHost): Rout
     return deferNow("score spelling needs Python");
   const candidate = `${row.provider} / ${row.id} @ ${row.effort} (score ${score}, policy normal)`;
   const notes = scan.notes.map(([pair, why]) => `  note: ${pair}: ${why}`);
-  notes.push(`  note: ${row.pair}: pace unavailable`);
+  // The plain host excludes usable groups and quota readings. An unconfigured
+  // route has no pool data, so Python emits no missing-pace diagnostic.
+  if (models.providerState(host.assets, row.provider, host.now).pool.size > 0) {
+    // Reviewers report skips first. For workers each other offer has one note.
+    const at = given.role === "reviewer" ? notes.length : given.pairs.indexOf(row.pair);
+    notes.splice(at, 0, `  note: ${row.pair}: pace unavailable`);
+  }
   const tier = `${rt} (>= ${floor})`;
   if (given.role === "reviewer") {
     const pick = rankReviewer(call, host);

@@ -54,3 +54,29 @@ await compare(
     { ...sample, name: "history", home: { "ledger.jsonl": '{"event":"select","ref":"task"}\n' } },
   ],
 );
+
+// Implementer notes follow discovery order. Reviewers list skipped offers first.
+// An unconfigured provider has no quota data to diagnose in either role.
+function ordered(role: string, ids: string[], providers: string): Case {
+  const spec = query("groups: 5", role);
+  spec.args[2] = ids.map((id) => id + ":gpt-6-1-terra").join(",");
+  return {
+    ...spec,
+    name: role + " " + ids.join(",") + " against " + providers,
+    assets: "providers: " + providers + "\n",
+    python: "action: dispatch",
+  };
+}
+
+const mixed = "[{id: h}, {id: b, groups: 5}, {id: c, policy: []}]";
+await compare(
+  ["implementer", "reviewer"].flatMap((role) => [
+    ordered(role, ["h", "b"], mixed),
+    ordered(role, ["b", "h", "c"], mixed),
+    ordered(role, ["c", "b", "h"], mixed),
+    ordered(role, ["zz"], "[]"),
+    ordered(role, ["zz"], "[{id: h}]"),
+    ordered(role, ["b", "zz", "c"], mixed),
+  ]),
+  [],
+);
