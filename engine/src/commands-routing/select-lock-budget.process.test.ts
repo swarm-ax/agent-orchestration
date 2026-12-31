@@ -18,6 +18,7 @@ import {
   fixture,
   jsonLine,
   provenRound,
+  pythonSelect,
   type Box,
 } from "../../tooling/parity/select-journal-fixture.ts";
 import { quoteSingleLine } from "../commands/assets/lock.ts";
@@ -25,6 +26,7 @@ import { gatesLockPath, reviewsLockPath } from "../commands/landing/forge/state-
 import { LEDGER_LOCK } from "../commands/ledger/store.ts";
 import { reviewsLockBudget } from "../commands/review/reviews-lock.ts";
 import { tryLockDb } from "../commands/shared/lock-db.ts";
+import { invocation } from "../slice-router/wire-root.ts";
 import { runSelect } from "./entry.ts";
 
 const PULL = "github.com/acme/orchard#7";
@@ -54,13 +56,14 @@ function assertBusy(
   name: string,
   path: string,
   args: readonly string[],
+  lead: readonly string[] = [],
 ) {
   assert.equal(result.kind, "handled", JSON.stringify(result));
   assert.equal(result.exitCode, 1, result.stdout);
   assert.equal(result.stderr, "");
   assert.ok(result.stdout.includes(`action: ${name} lock busy (${path})`), result.stdout);
   assert.ok(result.stdout.includes("shared lock wait budget exhausted (200 ms)"), result.stdout);
-  const command = ["orch.py", "select", ...args].map(quoteSingleLine).join(" ");
+  const command = ["orch.py", ...lead, "select", ...args].map(quoteSingleLine).join(" ");
   assert.ok(result.stdout.includes(`rerun ${command}`), result.stdout);
   assert.ok(result.stdout.includes("AO_REVIEWS_LOCK_TIMEOUT_MS"), result.stdout);
   assert.ok(!result.stdout.includes("restore ledger access"), result.stdout);
@@ -352,3 +355,23 @@ function appendWhenRead(env: Box["env"]["env"], change: () => void): Box["env"][
     },
   };
 }
+
+await test("harness action after a reviews lock timeout retains the caller argv", () =>
+  fixture((b) => {
+    const args = [...REVIEWER, ...BOUND];
+    const lead = ["--harness=demo"];
+    const call = invocation([...lead, "select", ...args], withLimit(b));
+    const held = hold(lockOf(b));
+    try {
+      const p = pythonSelect({ ...b, env: { ...b.env, env: withLimit(b) } }, args, false, lead);
+      const result = runSelect(args, { ...b.env, ...call });
+      assert.equal(result.kind, "handled");
+      assert.equal(result.exitCode, p.status);
+      assert.equal(result.stderr, p.stderr);
+      assert.equal(p.stdout, "action: restore ledger access and rerun select\n");
+      assertBusy(result, "reviews", lockOf(b), args, lead);
+      assert.equal(readFileSync(b.ledger, "utf8"), "");
+    } finally {
+      held.release();
+    }
+  }));

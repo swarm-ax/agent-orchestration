@@ -103,8 +103,13 @@ export function fixture(run: (box: Box, cache: string) => void, capped = false):
   }
 }
 
-export function pythonSelect(b: Box, args: string[], bridge = false): OrchRun {
-  const command = ["select", ...args];
+export function pythonSelect(
+  b: Box,
+  args: string[],
+  bridge = false,
+  lead: readonly string[] = [],
+): OrchRun {
+  const command = [...lead, "select", ...args];
   const prepared = bridge ? prepareBridgeArgv(command, { env: b.env.env, cwd: b.work }) : undefined;
   if (prepared) assert.equal(prepared.status, "run");
   const r = runOrchPython(prepared?.argv ?? command, {

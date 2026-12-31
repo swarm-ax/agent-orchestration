@@ -10,12 +10,14 @@ import {
   taken,
   type Box,
 } from "../../tooling/parity/select-journal-fixture.ts";
+import { invocation } from "../slice-router/wire-root.ts";
 import { resetWrite, writeGuard } from "../slice-router/wrote.ts";
 import { loadSelectHost, runSelect, selectHold } from "./entry.ts";
 
 type Row = Record<string, unknown>;
 type Spec = {
   name: string;
+  lead?: readonly string[];
   rows: readonly Row[];
   ref?: string;
   role?: "implementer" | "reviewer";
@@ -70,10 +72,11 @@ function answers(spec: Spec): void {
   fixture((b) => {
     const before = seed(b, spec);
     const argv = args(spec);
-    const n = runSelect(argv, b.env);
+    const call = invocation([...(spec.lead ?? []), "select", ...argv], b.env.env);
+    const n = runSelect(argv, { ...b.env, ...call });
     if (n.kind !== "handled") assert.fail(JSON.stringify(n));
     const native = taken(b, before, { exit: n.exitCode, stdout: n.stdout, stderr: n.stderr });
-    const p = pythonSelect(b, argv);
+    const p = pythonSelect(b, argv, false, spec.lead);
     const python = taken(b, before, { exit: p.status, stdout: p.stdout, stderr: p.stderr });
     assert.deepEqual(native, python);
     assert.equal(python.exit, spec.exit ?? 0, python.stdout + python.stderr);
@@ -327,3 +330,18 @@ await test("a new round under the lock is read again before the answer", () =>
     assert.deepEqual([n.exitCode, n.stdout, n.stderr], [p.status, p.stdout, p.stderr]);
     assert.equal(p.status, 3, p.stdout);
   }));
+
+for (const [name, rows, ref] of [
+  ["numbered cap", rounds(3), "#42"],
+  ["saved local cap", [cap(named)], "i-42"],
+] as const) {
+  await test(`harness action ${name}`, () =>
+    answers({
+      name,
+      rows,
+      ref,
+      exit: 3,
+      lead: ["--harness=demo"],
+      says: "orch.py --harness demo review-round --cap",
+    }));
+}

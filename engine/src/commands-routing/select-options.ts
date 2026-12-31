@@ -255,18 +255,11 @@ export function selectEnvironment(
   host: RoutingEnv,
 ): RoutingEnv {
   const assetsPath = text(flags, "--assets");
-  // One literal in declaration order: scriptc fixes the key order of this type.
   const env: RoutingEnv = {
-    cwd: host.cwd,
+    ...host,
     assetsPath: assetsPath || host.assetsPath,
-    repoRoot: host.repoRoot,
-    env: host.env,
-    selectHooks: host.selectHooks,
-    selectCapture: host.selectCapture,
-    lockMeter: host.lockMeter,
     ledgerPath: ledger,
     clock,
-    lockBudget: host.lockBudget,
   };
   if (assetsPath === "." || assetsPath.endsWith("/.")) deferNow("assets path form");
   if (assetsPath) requirePlainPath(env);

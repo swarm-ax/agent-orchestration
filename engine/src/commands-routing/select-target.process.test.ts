@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -12,7 +12,9 @@ import {
   taken,
   type Box,
 } from "../../tooling/parity/select-journal-fixture.ts";
+import { testCliEntry } from "../../tooling/test-cli-entry.ts";
 import { pythonRegex } from "../parity/regex.ts";
+import { invocation } from "../slice-router/wire-root.ts";
 import { writeGuard } from "../slice-router/wrote.ts";
 import { runSelect } from "./entry.ts";
 
@@ -28,6 +30,8 @@ const git = (b: Box, ...args: string[]) =>
 
 type Example = {
   name: string;
+  lead?: string[];
+  cli?: "keyed" | "native";
   policy?: string;
   emergency?: { target: string; provider: string };
   path?: string;
@@ -159,7 +163,7 @@ function argumentsFor(b: Box, spec: Example, base: string, head: string) {
   return args;
 }
 function checkAnswer(b: Box, spec: Example, args: string[], head: string, start: string) {
-  const p = pythonSelect(b, args, spec.cached);
+  const p = pythonSelect(b, args, spec.cached, spec.lead);
   assert.equal(
     p.status,
     spec.exit ?? (spec.final === "reserved" || spec.final === "absent" ? 3 : 0),
@@ -175,7 +179,26 @@ function checkAnswer(b: Box, spec: Example, args: string[], head: string, start:
     };
   if (spec.reason !== undefined && spec.race !== true)
     b.env.selectHooks = { beforeLock: () => assert.fail("deferred after lock admission") };
-  const result = runSelect(args, b.env);
+  const call = invocation([...(spec.lead ?? []), "select", ...args], b.env.env);
+  if (spec.cli !== undefined) {
+    const child = spawnSync(process.execPath, [testCliEntry(), ...call.harnessArgv, ...call.argv], {
+      encoding: "utf8",
+      cwd: b.work,
+      timeout: 30000,
+      env: {
+        ...b.env.env,
+        AO_ENGINE: "ts",
+        AO_ALLOW_PYTHON: "0",
+      },
+    });
+    assert.ifError(child.error);
+    assert.deepEqual(
+      taken(b, start, { exit: child.status, stdout: child.stdout, stderr: child.stderr }),
+      expected,
+    );
+    return;
+  }
+  const result = runSelect(args, { ...b.env, ...call });
   if (spec.reason !== undefined) {
     assert.deepEqual(result, { kind: "defer", reason: spec.reason });
     assert.equal(readFileSync(b.ledger, "utf8"), start);
@@ -449,6 +472,31 @@ const examples: Example[] = [
 ];
 for (const spec of examples)
   await test("select target " + spec.name, () => fixture((b) => exercise(b, spec)));
+
+for (const lead of [[], ["--harness=demo"]]) {
+  for (const final of ["open", "absent"] as const) {
+    const marker =
+      "orch.py " +
+      (lead.length ? "--harness demo " : "") +
+      (final === "open" ? "dispatch-check" : "review-round --cap");
+    await test(`harness action ${final} ${lead.join(" ") || "unprefixed"}`, () =>
+      fixture((b) => exercise(b, { name: final, final, lead, marker })));
+  }
+}
+
+for (const cli of ["keyed", "native"] as const) {
+  await test(`harness action cap via CLI ${cli}`, () =>
+    fixture((b) =>
+      exercise(b, {
+        name: cli,
+        cli,
+        final: "absent",
+        lead: ["--harness=demo"],
+        extra: cli === "keyed" ? ["--idempotency-key", "cap-hold"] : [],
+        marker: "orch.py --harness demo review-round --cap",
+      }),
+    ));
+}
 
 const lanes = '- Retro lanes: {"default":"reviewed-pr"}\n';
 const policyForms: Example[] = [

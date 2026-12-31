@@ -13,6 +13,7 @@ import {
   taken,
   type Box,
 } from "../../tooling/parity/select-journal-fixture.ts";
+import { invocation } from "../slice-router/wire-root.ts";
 import { writeGuard } from "../slice-router/wrote.ts";
 import { runSelect } from "./entry.ts";
 
@@ -31,8 +32,8 @@ const git = (b: Box, ...args: string[]) =>
     encoding: "utf8",
   }).trim();
 
-function pythonSelect(b: Box, args: string[]) {
-  const result = spawnSync("python3", ["-I", script, "select", ...args], {
+function pythonSelect(b: Box, args: string[], lead: readonly string[]) {
+  const result = spawnSync("python3", ["-I", script, ...lead, "select", ...args], {
     cwd: b.work,
     env: { ...b.env.env, _AO_HANDED_OFF: "1" },
     encoding: "utf8",
@@ -167,11 +168,13 @@ function adjudication(
 
 type RangeCase = {
   name: string;
+  testHarness?: true;
   policy?: string;
   checkoutPolicy?: string;
   role?: "reviewer" | "implementer";
   finalFlag?: boolean;
   useHead?: "head" | "fork" | "sameTree";
+  tipAtFork?: boolean;
   includeAssetsFlag?: boolean;
   extraArgs?: string[];
   rows: (r: {
@@ -211,6 +214,27 @@ const baseArgs = (b: Box, spec: RangeCase, base: string, head: string): string[]
 ];
 
 const cases: RangeCase[] = [
+  {
+    name: "final-review selection recovery",
+    testHarness: true,
+    policy: ONCE,
+    rows: ({ base, head }) => [...roundRows(3, base, head), v1Cap(base, head)],
+    expectExit: 3,
+    expectStdout: "orch.py select",
+    expectZeroWrites: true,
+  },
+  {
+    name: "final-review recovery from an incomplete range",
+    testHarness: true,
+    checkoutPolicy: POLICY_BASE + ONCE,
+    policy: ONCE,
+    tipAtFork: true,
+    rows: ({ base, head }) => [...roundRows(3, base, head), v1Cap(base, head)],
+    expectExit: 3,
+    expectStdout: "recover the full PR range with orch.py land-check",
+    expectZeroWrites: true,
+  },
+
   {
     name: "cap_v1 + final-review + correction disabled returns DISABLED",
     policy: NEVER,
@@ -273,6 +297,7 @@ const cases: RangeCase[] = [
   },
   {
     name: "cap_v1 + bound worker_run (no selection) without final returns pending record step",
+    testHarness: true,
     policy: ONCE,
     includeAssetsFlag: true,
     rows: ({ base, head }) => [
@@ -343,6 +368,7 @@ const cases: RangeCase[] = [
   },
   {
     name: "cap_v1 fix_origin + final land + unresolved blocking finding holds with close-and-redesign",
+    testHarness: true,
     policy: ONCE,
     includeAssetsFlag: true,
     rows: ({ base, fork, head }) => [
@@ -465,6 +491,7 @@ const cases: RangeCase[] = [
   },
   {
     name: "cap_v1 + returning to prior bound slot with unchanged patch emits cap_command",
+    testHarness: true,
     policy: ONCE,
     useHead: "sameTree",
     includeAssetsFlag: true,
@@ -647,10 +674,14 @@ const cases: RangeCase[] = [
   },
 ];
 
-for (const spec of cases) {
-  await test(`select review correction: ${spec.name}`, () =>
+for (const { spec, lead } of cases.flatMap((entry) => [
+  { spec: entry, lead: [] },
+  ...(entry.testHarness === true ? [{ spec: entry, lead: ["--harness=demo"] }] : []),
+])) {
+  await test(`select review correction: ${spec.name} ${lead.join(" ")}`.trimEnd(), () =>
     fixture((b) => {
       const coords = setupRepo(b, spec.policy ?? ONCE, spec.checkoutPolicy ?? POLICY_BASE);
+      if (spec.tipAtFork === true) git(b, "update-ref", "refs/remotes/origin/main", coords.fork);
       const head =
         spec.useHead === "fork"
           ? coords.fork
@@ -660,17 +691,23 @@ for (const spec of cases) {
       const start = spec.rows(coords).map(jsonLine).join("");
       writeFileSync(b.ledger, start);
       const args = baseArgs(b, spec, coords.base, head);
-      const p = pythonSelect(b, args);
+      const p = pythonSelect(b, args, lead);
       assert.equal(p.status, spec.expectExit, `python: ${p.stdout}\n${p.stderr}`);
-      if (spec.expectStdout !== undefined)
-        assert.ok(p.stdout.includes(spec.expectStdout), `python stdout: ${p.stdout}`);
+      if (spec.expectStdout !== undefined) {
+        const expected =
+          lead.length === 0
+            ? spec.expectStdout
+            : spec.expectStdout.replace("orch.py ", "orch.py --harness demo ");
+        assert.ok(p.stdout.includes(expected), `python stdout: ${p.stdout}`);
+      }
       const pyBytes = stableLedger(b, start);
       if (spec.expectZeroWrites === true) assert.equal(pyBytes, "", `python wrote: ${pyBytes}`);
       const expected = taken(b, start, { exit: p.status, stdout: p.stdout, stderr: p.stderr });
 
       writeFileSync(b.ledger, start);
       clearLocks(b.ledger);
-      const result = runSelect(args, b.env);
+      const call = invocation([...lead, "select", ...args], b.env.env);
+      const result = runSelect(args, { ...b.env, ...call });
       if (spec.expectDefer !== undefined) {
         assert.deepEqual(result, { kind: "defer", reason: spec.expectDefer });
         assert.equal(readFileSync(b.ledger, "utf8"), start);
@@ -683,5 +720,6 @@ for (const spec of cases) {
         taken(b, start, { exit: result.exitCode, stdout: result.stdout, stderr: result.stderr }),
         expected,
       );
-    }));
+    }),
+  );
 }
