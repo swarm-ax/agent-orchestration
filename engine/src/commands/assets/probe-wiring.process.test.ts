@@ -5,7 +5,12 @@ import * as fs from "node:fs";
 import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 
-import { runLiveProbeCommand } from "./entry-probe-live.ts";
+import {
+  runLiveProbeCommand,
+  probeAntigravity,
+  probeCodex,
+  type ProbeSamplers,
+} from "./entry-probe-live.ts";
 import * as assets from "./entry.ts";
 import { nodeAssetsFileOps } from "./transaction.ts";
 
@@ -34,7 +39,13 @@ function fixture(t: TestContext, yaml = LIVE) {
     CLAUDE_CONFIG_DIR: join(home, "cl"),
   };
   const args = ["--assets", file, "--now", NOW];
-  return { home, file, ledger, env, args };
+  const samplers: ProbeSamplers = {
+    codex: (cfg, now, ctx) => probeCodex(cfg, now, ctx, env),
+    antigravity: (cfg, now, ctx) => probeAntigravity(cfg, now, ctx, { env }),
+    claude: (cfg, now, ctx) =>
+      assets.probeClaude(cfg, now, ctx, { env, request: () => assert.fail("unexpected request") }),
+  };
+  return { home, file, ledger, env, args, samplers };
 }
 
 function seedCodex({ env }: ReturnType<typeof fixture>) {
@@ -101,7 +112,7 @@ function rows(path: string) {
     });
 }
 
-void test("default samplers and throttled ledger match two Python probe runs", (t) => {
+void test("injected samplers and throttled ledger match two Python probe runs", (t) => {
   const py = fixture(t);
   const ts = fixture(t);
   seed(py);
@@ -194,7 +205,7 @@ for (const setting of [
     assert.equal(expected.exitCode, 4, expected.stderr);
     const before = fs.readdirSync(ts.home);
     const result = assets.runProbeCommand(ts.args, ts);
-    if (setting === "layout: single" || setting === "rotate_bytes: 2097152") {
+    if (setting !== "layout: split" && setting !== "rotate_bytes: 2097152.0") {
       assert.deepEqual(result, expected);
       assert.deepEqual(rows(ts.ledger), rows(py.ledger));
     } else {
@@ -207,8 +218,8 @@ for (const setting of [
 
 for (const tsValue of ["2026-W52-5T12Z", NOW]) {
   void test(`quota history checks prior reading at ${tsValue} before updating assets`, (t) => {
-    const py = fixture(t);
-    const ts = fixture(t);
+    const py = fixture(t, CODEX_ONLY);
+    const ts = fixture(t, CODEX_ONLY);
     const line =
       JSON.stringify({
         event: "quota-sample",
@@ -227,7 +238,7 @@ for (const tsValue of ["2026-W52-5T12Z", NOW]) {
     const before = fs.readdirSync(ts.home);
     assert.equal(assets.runProbeCommand(ts.args, ts).status, "defer");
     assert.deepEqual(fs.readdirSync(ts.home), before);
-    assert.equal(fs.readFileSync(ts.file, "utf8"), LIVE);
+    assert.equal(fs.readFileSync(ts.file, "utf8"), CODEX_ONLY);
     assert.equal(fs.readFileSync(ts.ledger, "utf8"), line);
   });
 }
@@ -246,6 +257,7 @@ for (const setting of ["layout: split", "rotate_bytes: 100"]) {
     let reads = 0;
     const result = assets.runProbeCommand(ts.args, {
       env: ts.env,
+      samplers: ts.samplers,
       ops: {
         readFile(path) {
           if (path === ts.file && ++reads === 2) fs.writeFileSync(path, configured(setting));
@@ -265,6 +277,7 @@ void test("history changed after assets commit reports a rerun without deferring
   seed(ts);
   const result = assets.runProbeCommand(ts.args, {
     env: ts.env,
+    samplers: ts.samplers,
     hooks: { afterRename: () => fs.writeFileSync(ts.ledger + ".rollup", "fixture\n") },
   });
   assert.equal(result.status, "handled");

@@ -1,14 +1,14 @@
-import type { CommandResult } from "../shared/result.ts";
+import { finishedResult, type CommandResult } from "../shared/result.ts";
 import type { SampleAct } from "./probe-live-args.ts";
 import { quotaSamples, type ProbeRecord, type QuotaSampleRow } from "./probe-sample-helpers.ts";
 
 type Answer = Extract<CommandResult, { status: "handled" }>;
-export type ProbeAdmission =
+type ProbeAdmission =
   | { readonly kind: "defer"; readonly reason: string }
   | { readonly kind: "answer"; readonly reply: Answer }
   | { readonly kind: "ready"; readonly execute: () => Answer };
 
-export type ProbeIdentity =
+type ProbeIdentity =
   | { readonly kind: "known"; readonly key: string }
   | { readonly kind: "unknown"; readonly reason: string };
 
@@ -28,13 +28,13 @@ export type ProbeSample =
       readonly result: ProbeRecord;
     };
 
-export type ProbeTarget<Effects> =
+export type ProbeTarget =
   | { readonly kind: "local"; readonly sample: ProbeSample }
   | {
       readonly kind: "live";
       readonly pid: string;
       readonly identity: Extract<ProbeIdentity, { kind: "known" }>;
-      readonly run: (io: Effects) => ProbeSample;
+      readonly run: () => ProbeSample;
     };
 
 type Execution = {
@@ -63,7 +63,51 @@ export function collectProbeResults(samples: readonly ProbeSample[]): Execution 
         break;
       default:
         sample satisfies never;
+        throw new Error("unexpected probe result");
     }
   }
   return { acts, rows, observed };
+}
+
+type State = "available" | "consumed";
+const transitions = {
+  available: { consume: "consumed" },
+  consumed: { consume: null },
+} as const satisfies Record<State, Record<"consume", State | null>>;
+
+class ProbeConsumed extends Error {
+  readonly code = "illegal-transition";
+  readonly state = "consumed";
+  readonly event = "consume";
+}
+
+export function readyProbe(
+  path: string,
+  run: (mark: (phase: string) => void) => CommandResult,
+): Extract<ProbeAdmission, { kind: "ready" }> {
+  let state: State = "available";
+  return {
+    kind: "ready",
+    execute() {
+      const next = transitions[state].consume;
+      if (next === null) throw new ProbeConsumed("probe already consumed");
+      state = next;
+      let phase = "sampling providers";
+      try {
+        const reply = run((value) => {
+          phase = value;
+        });
+        if (reply.status === "handled") return reply;
+      } catch (error) {
+        const reply = finishedResult(error);
+        if (reply?.status === "handled") return reply;
+      }
+      return {
+        status: "handled",
+        exitCode: 1,
+        stdout: `error: probe stopped while ${phase}\naction: inspect ${path}, quota history and provider accounts before manually retrying probe\n`,
+        stderr: "",
+      };
+    },
+  };
 }

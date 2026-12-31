@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { pythonRegex } from "../../parity/regex.ts";
 import { resolveAgy } from "./probe-agy.ts";
 import { effectTrace, scenarios } from "./probe-barrier.fixture.ts";
-import { collectProbeResults, type ProbeSample } from "./probe-barrier.ts";
+import { collectProbeResults, readyProbe, type ProbeSample } from "./probe-barrier.ts";
 
 const cfg = { kind: "antigravity" };
 const result = { groups: [{ name: "fast", used_percent: 20, window: "5h" }] };
@@ -163,3 +163,25 @@ void test("a deferred handler never invokes fallback even when a trace allows it
   assert.throws(() => trace.check("D"));
   effectTrace("unknownCaller", []).check("D");
 });
+
+for (const mode of ["success", "throw", "defer"]) {
+  void test("consume available then consumed after " + mode, () => {
+    let calls = 0;
+    const plan = readyProbe("fixture", () => {
+      calls++;
+      if (mode === "throw") throw new Error("private");
+      if (mode === "defer") return { status: "defer", reason: "private" };
+      return { status: "handled", stdout: "", stderr: "", exitCode: 0 };
+    });
+    const reply = plan.execute();
+    assert.equal(reply.exitCode, mode === "success" ? 0 : 1);
+    assert.ok(!reply.stdout.includes("private"));
+    for (let i = 0; i < 2; i++)
+      assert.throws(() => plan.execute(), {
+        code: "illegal-transition",
+        state: "consumed",
+        event: "consume",
+      });
+    assert.equal(calls, 1);
+  });
+}

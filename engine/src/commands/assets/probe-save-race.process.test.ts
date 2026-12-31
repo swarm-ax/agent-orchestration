@@ -81,7 +81,7 @@ const cases = [
   [
     "threshold and history interval",
     BASE + "preferences: {low_threshold: 20, ledger: {quota_sample_min_minutes: 20}}\n",
-    "merge",
+    "retry",
   ],
   ["sampled status", BASE.replace(ROW, ROW.replace("status: ok", "status: low")), "retry"],
   ["sampled row removed", BASE.replace(ROW, ""), "retry"],
