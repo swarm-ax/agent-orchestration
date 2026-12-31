@@ -24,7 +24,7 @@ import {
 } from "./node-compositor-fixture.test.ts";
 
 // Ordinary GitHub reads answer only overlap or discovery, before queue detection and locks.
-// Unknown identities and exact matches defer without recording, fetching or caching.
+// Unknown identities and newly supported exact matches defer without recording, fetching or caching.
 // External adapters defer before launch. Keyed replay and JSON wrapping precede this route.
 // Transfers and unresolved moves precede overlap, then unverified binding, then label conflicts.
 // One-call samples links first, ordinary reads replace links last. Clearing skips the reviews lock.
@@ -137,13 +137,18 @@ function fixture(t: TestContext) {
     ...source,
     `--plan-ref=${ref}`,
   ];
-  const run = (mode: "ts" | "python", argv: readonly string[]) => {
+  const run = (mode: "ts" | "python", argv: readonly string[], standalone = false) => {
     const { status, stdout, stderr } = spawnSync(process.execPath, [cli, ...argv], {
       cwd: repo,
       encoding: "utf8",
       input: "",
       timeout: 40_000,
-      env: { ...env, AO_ENGINE: mode, PATH: `${bin}:${fx.env["PATH"] ?? ""}` },
+      env: {
+        ...env,
+        ...(standalone ? { AO_ALLOW_PYTHON: "0" } : {}),
+        AO_ENGINE: mode,
+        PATH: `${bin}:${fx.env["PATH"] ?? ""}`,
+      },
     });
     return { exitCode: status, stdout, stderr };
   };
@@ -151,6 +156,7 @@ function fixture(t: TestContext) {
   return {
     args,
     bin,
+    assets,
     base,
     head,
     ledger,
@@ -288,7 +294,7 @@ for (const [rows, extra, reason, message] of [
   });
 }
 
-function github(fx: ReturnType<typeof fixture>, invalidLink = false) {
+function github(fx: ReturnType<typeof fixture>, invalidLink = false, empty = false) {
   const { base, head, calls, bin } = fx;
   const pull = {
     number: 7,
@@ -305,10 +311,14 @@ function github(fx: ReturnType<typeof fixture>, invalidLink = false) {
           headRefOid: head,
           baseRefName: "main",
           closingIssuesReferences: {
-            nodes: [
-              { number: 42, repository: { nameWithOwner: "org/demo" } },
-              ...(invalidLink ? [{ number: "ABC-7", repository: { nameWithOwner: "o/r" } }] : []),
-            ],
+            nodes: empty
+              ? []
+              : [
+                  { number: 42, repository: { nameWithOwner: "org/demo" } },
+                  ...(invalidLink
+                    ? [{ number: "ABC-7", repository: { nameWithOwner: "o/r" } }]
+                    : []),
+                ],
             pageInfo: { hasNextPage: false, endCursor: null },
           },
         },
@@ -472,3 +482,113 @@ for (const [link, code] of [
     if (link !== "bad") assert.deepEqual(files, fx.files());
   });
 }
+
+// A move precedes overlap, discovery and exact transfer. Never record it as a gate.
+// Only the previous plain HTTPS transfer can continue through binding and its lock recheck.
+for (const route of [
+  "overlap",
+  "discovery",
+  "transfer",
+  "local",
+  "target",
+  "skill",
+  "exact",
+  "links",
+  "ssh",
+  "dirty",
+] as const) {
+  void test(`plan admission sibling ${route}`, (t) => {
+    const fx = fixture(t);
+    const move = ["overlap", "discovery", "transfer"].includes(route);
+    const exact = ["transfer", "exact", "links", "ssh", "dirty"].includes(route);
+    const env = github(fx, false, route !== "links");
+    if (!exact || route === "ssh")
+      git(fx.repo, ["remote", "set-url", "origin", "git@github.com:org/demo.git"]);
+    writeFileSync(fx.assets, "  landing:\n    merge_queue: off\n", { flag: "a" });
+    const argv = fx
+      .args(exact ? plan : "other", ["--adapter", "github"])
+      .filter((x) => !["--base", "--head", fx.base, fx.head].includes(x));
+    const reset = () => {
+      fx.reset(route === "discovery" ? "missing" : route === "dirty" ? "dirty" : "plan");
+      const friction = {
+        event: "friction",
+        repo: "demo",
+        component: "project",
+        ref: "github.com/oldorg/demo#7",
+      };
+      if (route === "overlap" || route === "skill")
+        appendRow(fx.ledger, {
+          ...friction,
+          component: route === "skill" ? "skill:agent-orchestration" : "project",
+          ref: "github.com-oldorg-demo#7",
+          ref_identity: {
+            version: 1,
+            kind: "pr",
+            authority: "github.com",
+            repo_path: "oldorg/demo",
+            item_id: "7",
+            proof: { fetch: "github.com/oldorg/demo" },
+          },
+        });
+      else if (move) appendRow(fx.ledger, friction);
+      else if (route === "local" || route === "target")
+        appendRow(fx.ledger, { ...friction, ref: route === "local" ? plan : target });
+      return fx.files();
+    };
+    const before = reset();
+    const direct = landCheckCmd(argv, { cwd: fx.repo, env });
+    const files = fx.files();
+    const calls = readFileSync(fx.calls, "utf8");
+    if (route !== "exact") assert.deepEqual(files, before);
+    if (["links", "ssh", "dirty"].includes(route)) {
+      assert.equal(direct.status, "defer", JSON.stringify(direct));
+      return;
+    }
+    reset();
+    const python = fx.run("python", argv);
+    if (move) {
+      assert.ok(python.stdout.includes("preferences.review.repo_transfers"), python.stdout);
+      assert.equal(python.exitCode, 3);
+      assert.deepEqual(fx.files(), before);
+      assert.equal(direct.status, "defer", JSON.stringify(direct));
+      return;
+    }
+    assert.equal(python.exitCode, route === "exact" ? 0 : 3, python.stdout);
+    assert.deepEqual(direct, { status: "handled", ...python });
+    assert.equal(calls, readFileSync(fx.calls, "utf8"));
+    const comparable = (items: typeof files) =>
+      items.map(([name, data]) => [
+        name,
+        name.endsWith(".lock.sqlite") ? data.startsWith("SQLite format 3") : data,
+      ]);
+    assert.deepEqual(comparable(files), comparable(fx.files()));
+    if (route === "exact") {
+      reset();
+      assert.deepEqual(fx.run("ts", argv, true), python);
+      assert.ok(!existsSync(fx.seen));
+      assert.equal(calls, readFileSync(fx.calls, "utf8"));
+      assert.deepEqual(comparable(files), comparable(fx.files()));
+    }
+  });
+}
+
+void test("plan admission sibling keeps exact cap and guards standalone friction", (t) => {
+  const fx = fixture(t);
+  const env = github(fx, false, true);
+  writeFileSync(fx.assets, "  landing:\n    merge_queue: off\n", { flag: "a" });
+  fx.reset();
+  appendRow(fx.ledger, { event: "friction", repo: "demo", ref: "github.com/oldorg/demo#7" });
+  const before = fx.files();
+  const standalone = runWithoutPython(() =>
+    landCheckCmd(fx.args(plan, fx.live), { cwd: fx.repo, env }),
+  );
+  assert.equal(standalone.status, "defer");
+  assert.deepEqual(fx.files(), before);
+  const argv = fx.args(plan, ["--adapter", "github"]);
+  fx.reset("cap");
+  const direct = landCheckCmd(argv, { cwd: fx.repo, env });
+  fx.reset("cap");
+  const python = fx.run("python", argv);
+  assert.equal(python.exitCode, 3);
+  assert.deepEqual(direct, { status: "handled", ...python });
+});

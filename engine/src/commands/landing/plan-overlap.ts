@@ -1,16 +1,14 @@
 // Read-only plan projection at identity admission, before queue detection and reviews.
 import { shellQuote, pyStrip } from "../../commands-dispatch/pycompat.ts";
-import { cleanRef } from "../../projection/clean-ref.ts";
 import type { Entry } from "../review/ledger-read.ts";
-import { isCommitSha, isTelemetry, type Git } from "../review/refs.ts";
+import { isCommitSha, type Git } from "../review/refs.ts";
 import { Defer } from "../review/report-text.ts";
 import { landCheckCommand, optStr, type LandArgs } from "./command.ts";
-import { isPrintableText } from "./forge/forge-text.ts";
 import { aliasRepo, validRepoName, type Aliases } from "./identity.ts";
-import { discover } from "./ledger-witnesses.ts";
+import { identity, outsidePlan, unboundCap } from "./plan-identity.ts";
+import { requireExactPlan } from "./plan-ref.ts";
 import { normalizeCanonicalTarget } from "./preflight-args.ts";
 
-type Identity = { kind: "local"; label: string } | { kind: "forge" } | { kind: "unknown" };
 type Context = {
   git: Git;
   aliases: Aliases;
@@ -23,53 +21,6 @@ type Request = { project: string; base: string; head: string };
 type Range = Request & { position: number };
 type Local = Range & { label: string };
 type Scope = Local & { tip: string };
-
-function forgeProof(id: ReadonlyMap<string, unknown>, target: string): boolean {
-  const proof = id.get("proof");
-  const [repo, item] = target.split("#");
-  return (
-    id.size === 6 &&
-    repo?.startsWith("github.com/") === true &&
-    id.get("authority") === "github.com" &&
-    id.get("repo_path") === repo.slice("github.com/".length) &&
-    id.get("item_id") === item &&
-    proof instanceof Map &&
-    proof.size === 1 &&
-    proof.get("fetch") === repo
-  );
-}
-
-function identity(row: Entry[1], target: string): Identity {
-  const ref = row.get("ref");
-  const id = row.get("ref_identity");
-  const unknown: Identity = { kind: "unknown" };
-  if (typeof ref !== "string" || ref.length >= 64) return unknown;
-  if (id !== undefined && (!(id instanceof Map) || id.get("version") !== 1)) return unknown;
-  if (id instanceof Map && id.get("kind") === "pr")
-    return ref === target && forgeProof(id, target) ? { kind: "forge" } : unknown;
-  const label: unknown = id instanceof Map ? id.get("local_id") : ref;
-  if (
-    id instanceof Map &&
-    (id.size !== 4 || id.get("kind") !== "local" || id.get("namespace") !== row.get("repo"))
-  )
-    return unknown;
-  return localLabel(label, ref) ? { kind: "local", label } : unknown;
-}
-
-function localLabel(label: unknown, ref: string): label is string {
-  if (
-    typeof label !== "string" ||
-    !isPrintableText(label) ||
-    !label ||
-    pyStrip(label) !== label ||
-    cleanRef(label) !== ref
-  )
-    return false;
-  const observed = discover(label, {});
-  return (
-    observed.shape === "local" && observed.items.has(label) && discover(ref, {}).shape === "local"
-  );
-}
 
 function sha(value: unknown) {
   const text = typeof value === "string" ? pyStrip(value).toLowerCase() : "";
@@ -84,12 +35,9 @@ function index(entries: readonly Entry[], target: string, aliases: Aliases) {
   for (const [position, row] of entries) {
     const event = row.get("event");
     if (event === "identity-correction") throw new Defer("plan transfer correction");
-    if (
-      isTelemetry(event) ||
-      row.get("component") === "skill:agent-orchestration" ||
-      event === "friction"
-    )
-      continue;
+    if (outsidePlan(row, target)) continue;
+    const id = identity(row, target);
+    if (unboundCap(row) && id.kind === "local") continue;
     if (event !== "implementation" && event !== "review-round")
       throw new Defer("plan transfer ledger history");
     const raw = row.get("repo");
@@ -97,7 +45,6 @@ function index(entries: readonly Entry[], target: string, aliases: Aliases) {
     const project = aliasRepo(raw, aliases);
     if (project === null || !validRepoName(project)) throw new Defer("plan project");
     const range = { project, position, base: sha(row.get("base")), head: sha(row.get("head")) };
-    const id = identity(row, target);
     switch (id.kind) {
       case "unknown":
         throw new Defer("plan transfer ledger identity");
@@ -162,7 +109,7 @@ export function planRefusal(
   repo: string | null,
   entries: readonly Entry[],
   ctx: Context,
-): string {
+): string | null {
   const target = optStr(a, "target") ?? "";
   const label = optStr(a, "plan_ref") ?? "";
   const project = aliasRepo(repo, ctx.aliases);
@@ -190,7 +137,19 @@ export function planRefusal(
   const prefix = `hold landing; local plan ${shellQuote(plan.label)} overlaps ${shellQuote(target)}; run `;
   const retry = landCheckCommand(a, ["--plan-ref", plan.label], ["plan_ref"]);
   if (plan.project === project && plan.tip === head) {
-    if (plan.label === label) throw new Defer("plan transfer requires bound reviews");
+    if (plan.label === label) {
+      const url = ctx.git(["remote", "get-url", "--", "origin"]).text.trim();
+      if (ctx.links.length !== 0 || url !== `https://${target.split("#")[0]}.git`)
+        throw new Defer("plan transfer requires bound reviews");
+      requireExactPlan(
+        entries,
+        { repo: project, ref: target, aliases: ctx.aliases },
+        base,
+        head,
+        label,
+      );
+      return null;
+    }
     return prefix + retry;
   }
   const cap = formatRefswHoldAction(a, plan.label, target, base, head, ctx);
