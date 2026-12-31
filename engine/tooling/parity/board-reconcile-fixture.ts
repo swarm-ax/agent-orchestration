@@ -15,15 +15,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { guardDefer } from "../../../tooling/parity/write-guard.ts";
-import { tree } from "../../slice-router/host-shape/tree.ts";
-import { type BoardCommandResult, runBoard } from "./entry.ts";
+import { type BoardCommandResult, runBoard } from "../../src/commands/board/entry.ts";
+import { tree } from "../../src/slice-router/host-shape/tree.ts";
+import { guardDefer } from "./write-guard.ts";
 
 const orch = fileURLToPath(
-  new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url),
+  new URL("../../../skills/agent-orchestration/scripts/orch.py", import.meta.url),
 );
 export const NOW = "2026-03-20T12:00:00+00:00";
-export const MTIME = new Date("2026-03-20T11:00:00Z");
+const MTIME = new Date("2026-03-20T11:00:00Z");
 
 export const plan = (repo: string, rows: string[], header = ""): string =>
   [

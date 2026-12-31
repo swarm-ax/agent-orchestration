@@ -15,7 +15,7 @@ import {
   PREFERENCE,
   row,
   runPair,
-} from "./board-reconcile-harness.process.test.ts";
+} from "../../../tooling/parity/board-reconcile-fixture.ts";
 
 void test("board --reconcile matches Python on lagging, open-done, quiet, signatures and live issue flow", () => {
   const gh = ghStub(`

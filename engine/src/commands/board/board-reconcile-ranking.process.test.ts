@@ -13,7 +13,7 @@ import {
   PREFERENCE,
   row,
   runPair,
-} from "./board-reconcile-harness.process.test.ts";
+} from "../../../tooling/parity/board-reconcile-fixture.ts";
 
 const SKILL_VERSION =
   readFileSync(new URL("../../../../skills/agent-orchestration/SKILL.md", import.meta.url), "utf8")
