@@ -153,12 +153,11 @@ void test("live capability targets and unsupported flags defer before either loc
     assert.equal(assets.runProbeCommand([...ts.args, ...flags], ts).status, "defer");
     assert.deepEqual(snapshot(ts.home), before);
   }
-  assert.deepEqual(assets.runProbeCommand([...ts.args, "--ledger", ""], ts), {
-    status: "handled",
-    exitCode: 2,
-    stdout: "",
-    stderr: "error: invalid probe arguments\naction: correct the probe arguments and retry\n",
-  });
+  const invalid = assets.runProbeCommand([...ts.args, "--ledger", ""], ts);
+  assert.equal(invalid.status, "handled");
+  assert.equal(invalid.exitCode, 1);
+  assert.ok(invalid.stdout.startsWith("error: --ledger requires a non-empty path\n"));
+  assert.equal(invalid.stderr, "");
   assert.deepEqual(snapshot(ts.home), before);
 });
 

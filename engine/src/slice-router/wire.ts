@@ -29,6 +29,7 @@ import {
   helpWithoutPython,
   knownAssetsPath,
   optedIn,
+  probeArgvBeforeConfig,
   readFile,
   routeContext,
   usageBeforeConfig,
@@ -447,6 +448,25 @@ async function withoutPython(original: readonly string[], options: WireOptions):
   return result ?? refuse(options, "TypeScript did not answer the command");
 }
 
+function earlyProbe(
+  argv: readonly string[],
+  env: Env,
+  options: WireOptions,
+): { code: number | undefined } | undefined {
+  if (argv[0] !== "probe") return undefined;
+  const probe = probeArgvBeforeConfig("probe", argv.slice(1), env);
+  if (probe?.status === "handled") {
+    write(options.stdout, process.stdout, probe.stdout);
+    write(options.stderr, process.stderr, probe.stderr);
+    return { code: probe.exitCode };
+  }
+  if (probe?.status === "defer")
+    return {
+      code: options.allowPython === false ? refuseDeferred(options, argv, probe.reason) : undefined,
+    };
+  return undefined;
+}
+
 /**
  * The exit code of a command the TypeScript engine handled (its output is already written), or
  * `undefined` when the Python bridge must run it.
@@ -455,9 +475,11 @@ export async function runPorted(
   argv: readonly string[],
   options: WireOptions,
 ): Promise<number | undefined> {
+  const base = options.env ?? process.env;
+  const early = earlyProbe(argv, base, options);
+  if (early !== undefined) return early.code;
   if (options.allowPython === false) return withoutPython(argv, options);
   const started = Date.now();
-  const base = options.env ?? process.env;
   const parsed = invocation(argv, base);
   const read = options.read ?? readFile;
   if (!hasRoutableCommand(parsed)) return undefined;

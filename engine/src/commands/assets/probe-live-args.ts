@@ -1,10 +1,9 @@
 // Argv parsing, probe inference, seeding, sampling, and output formatting for AC-16d3a (#618).
 import { join } from "node:path";
 
-import { strip, type YamlMap, type YamlValue } from "../../core/yaml.ts";
+import type { YamlMap, YamlValue } from "../../core/yaml.ts";
 import { expandUser as sharedExpandUser } from "../shared/paths.ts";
-import { deferNow, finish, handled } from "../shared/result.ts";
-import { probeHelpCommand } from "./probe-caller.ts";
+import { deferNow } from "../shared/result.ts";
 import { probeClock } from "./probe-clock.ts";
 import { clearProvider, has, isMap, strOf } from "./probe-merge.ts";
 import * as sh from "./probe-sample-helpers.ts";
@@ -13,17 +12,7 @@ import type { StatusCommandOptions } from "./status.ts";
 
 type Rec = Readonly<Record<string, unknown>>;
 export type Env = Readonly<Record<string, string | undefined>>;
-export type ParsedLiveProbe = {
-  readonly assets: string | undefined;
-  readonly catalog: string | undefined;
-  readonly now: string | undefined;
-  readonly available: string[] | undefined;
-  readonly provider: string | undefined;
-  readonly ledger: string | undefined;
-  readonly init: boolean;
-  readonly fresh: boolean;
-  readonly full: boolean;
-};
+export { parseLiveProbeArgv, type ParsedLiveProbe } from "./probe-argv.ts";
 export type EnvProbes = {
   dirExists: (p: string) => boolean;
   fileExists: (p: string) => boolean;
@@ -49,89 +38,7 @@ export type { ProbeEmit, ProbeRecord, QuotaSampleRow } from "./probe-sample-help
 export { clearProvider, has, isMap, mergeAccountSample, mergeGroupSample };
 export { strOf };
 
-const BOOLS = new Set(["--init", "--fresh", "--full"]);
-const STRS = new Set(["--assets", "--catalog", "--now", "--provider", "--ledger", "--available"]);
 const BUILTIN = new Set(["antigravity", "claude", "codex"]);
-const isCatalogFlagToken = (v: string): boolean => {
-  if (v.startsWith("--")) return true;
-  if (!v.startsWith("-") || v.length < 2) return false;
-  const c = v.charCodeAt(1);
-  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
-};
-function validateCatalogArg(v: string | undefined, eq: number): string {
-  if (v === undefined || (eq < 0 && isCatalogFlagToken(v))) {
-    finish(
-      handled(
-        2,
-        [],
-        "usage: orch.py probe [options]\norch.py probe: error: argument --catalog: expected one argument\n",
-      ),
-    );
-  }
-  if (eq < 0 && v.startsWith("-")) deferNow("flag");
-  if (strip(v) === "") {
-    finish(
-      handled(1, [
-        "error: --catalog requires a non-empty path",
-        `error: 1 problem(s); action: supply a non-empty path to --catalog; see ${probeHelpCommand()}`,
-      ]),
-    );
-  }
-  return v;
-}
-function invalidArgs(): never {
-  return finish(
-    handled(
-      2,
-      [],
-      "error: invalid probe arguments\naction: correct the probe arguments and retry\n",
-    ),
-  );
-}
-
-function parseOffers(raw: string | undefined): string[] | undefined {
-  if (raw === undefined) return undefined;
-  const pairs = raw.split(",").map(strip).filter(Boolean);
-  if (raw.startsWith("@") || pairs.some((pair) => pair.indexOf(":") < 1 || pair.endsWith(":")))
-    deferNow("probe --available needs discovery");
-  return pairs;
-}
-
-export function parseLiveProbeArgv(argv: readonly string[]): ParsedLiveProbe {
-  const [s, b] = [new Map<string, string>(), new Set<string>()];
-  for (let i = 0; i < argv.length; i++) {
-    const tok = argv[i] ?? "";
-    if (tok === "--" || !tok.startsWith("-")) invalidArgs();
-    if (BOOLS.has(tok)) {
-      b.add(tok);
-      continue;
-    }
-    const eq = tok.indexOf("=");
-    const f = eq < 0 ? tok : tok.slice(0, eq);
-    if (!STRS.has(f)) deferNow("flag");
-    const v = eq < 0 ? argv[++i] : tok.slice(eq + 1);
-    if (f === "--catalog") {
-      s.set(f, validateCatalogArg(v, eq));
-      continue;
-    }
-    if (v === undefined) invalidArgs();
-    // argparse's classification of dash-prefixed values varies across Python versions.
-    if (eq < 0 && v.startsWith("-")) deferNow("flag");
-    if ((f === "--assets" || f === "--ledger") && strip(v) === "") invalidArgs();
-    s.set(f, v);
-  }
-  return {
-    available: parseOffers(s.get("--available")),
-    assets: s.get("--assets"),
-    catalog: s.get("--catalog"),
-    now: s.get("--now"),
-    provider: s.get("--provider"),
-    ledger: s.get("--ledger"),
-    init: b.has("--init"),
-    fresh: b.has("--fresh"),
-    full: b.has("--full"),
-  };
-}
 
 export function parseLiveProbeNow(
   raw: string | undefined,
