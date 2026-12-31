@@ -1,4 +1,5 @@
 import { preference, type YamlMap, type YamlValue } from "../../core/entry.ts";
+import { scopedLegacyRefs } from "../landing/legacy-item-refs.ts";
 import { orchCommand } from "../selection/policy-check.ts";
 import { deferNow } from "../selection/types.ts";
 import { preferenceReport } from "./check-preference-report.ts";
@@ -31,6 +32,9 @@ export function assetReport(
     ...providers.layout,
     ...(providers.layout.length === 0 ? prefs.scopes.flatMap((scope) => scope.errors) : []),
     ...prefs.errors,
+    ...(scopedLegacyRefs(assets)
+      ? ["assets: put preferences.review.legacy_item_refs in base assets.yaml"]
+      : []),
     ...providers.fields,
   ];
   const retro = retroReport(assets, path, errors, full);
