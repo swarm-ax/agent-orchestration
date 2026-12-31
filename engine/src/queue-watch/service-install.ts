@@ -9,12 +9,13 @@ import {
   rmSync,
   statSync,
 } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import process from "node:process";
 
-import { sha256, stagePath, syncDir, writeStaged } from "../installer/files.ts";
+import { replaceFile, sha256, stagePath, syncDir, writeStaged } from "../installer/files.ts";
 import { SKILL_COMMAND, SKILL_DIR_ENV } from "../skill-dir.ts";
-import { RETRY_ACTION } from "./health.ts";
+import { hasServiceLease, RETRY_ACTION } from "./health.ts";
+import { checkServiceEnvironment, serviceEnvironment } from "./service-environment.ts";
 import { stateDir, tryLock, type Env } from "./store.ts";
 
 const UNIT = "ao-queue-watch.service";
@@ -61,13 +62,7 @@ const xml = (value: string) =>
   value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 
 function unitText(linux: boolean, launcher: string, env: Env): string {
-  const entries = ["HOME", "PATH", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"].flatMap(
-    (key) => {
-      const value = env[key] ?? "";
-      return value === "" ? [] : [[key, plain(value)]];
-    },
-  );
-  entries.push(["AO_NATIVE", "require"]);
+  const entries = Object.entries(env).map(([key, value]) => [key, plain(value ?? "")]);
   if (linux) {
     const settings = entries.map(
       ([key, value]) => `Environment=${systemdQuote(`${key}=${value}`)}`,
@@ -75,14 +70,13 @@ function unitText(linux: boolean, launcher: string, env: Env): string {
     const command = systemdQuote(launcher.replaceAll("$", "$$$$"));
     return `[Unit]
 Description=agent-orchestration queue watch
-StartLimitBurst=5
-StartLimitIntervalSec=60
+StartLimitIntervalSec=0
 
 [Service]
 MemoryMax=96M
 CPUQuota=10%
 Restart=always
-RestartSec=5
+RestartSec=30
 UMask=0077
 ${settings.join("\n")}
 ExecStart=/bin/sh ${command} queue-watch serve
@@ -102,7 +96,7 @@ WantedBy=default.target
 <plist version="1.0"><dict>
 <key>Label</key><string>${LABEL}</string>
 <key>KeepAlive</key><true/>
-<key>ThrottleInterval</key><integer>5</integer>
+<key>ThrottleInterval</key><integer>30</integer>
 <key>Umask</key><integer>63</integer>
 <key>ProgramArguments</key><array>${argv.join("")}</array>
 <key>EnvironmentVariables</key><dict>${settings.join("")}</dict>
@@ -205,6 +199,17 @@ function removeOwned(path: string, expected: string): void {
   syncDir(dirname(path));
 }
 
+function waitForService(dir: string): void {
+  const sleeper = new Int32Array(new SharedArrayBuffer(4));
+  for (let attempt = 0; attempt < 40; attempt++) {
+    if (hasServiceLease(dir)) return;
+    Atomics.wait(sleeper, 0, 0, 250);
+  }
+  throw new Error(
+    "queue watch did not acquire its service lease; action: inspect the supervisor logs and rerun orch queue-watch install --apply",
+  );
+}
+
 export function runServiceInstall(
   command: "install" | "uninstall",
   apply: boolean,
@@ -217,19 +222,21 @@ export function runServiceInstall(
     return 0;
   }
   const home = absolute(env["HOME"]);
-  const dir = stateDir(env);
-  if (home === "" || dir === undefined) throw new Error("action: set HOME to an absolute path");
+  const dir = stateDir(env) ?? "";
+  if (home === "" || dir === "") throw new Error("action: set HOME to an absolute path");
   const config = absolute(env["XDG_CONFIG_HOME"]) || join(home, ".config");
   const path = manager.linux
     ? join(config, "systemd", "user", UNIT)
     : join(home, "Library", "LaunchAgents", `${LABEL}.plist`);
   const owner = digest(`${path}\n${dir}`);
   const marker = join(dir, "enabled");
+  const launcher = command === "install" ? stableLauncher(env) : undefined;
+  const serviceEnv = launcher === undefined ? {} : serviceEnvironment(env);
   const wanted =
-    command === "install"
-      ? signedUnit(manager.linux, unitText(manager.linux, stableLauncher(env), env), owner)
-      : undefined;
-  function change(): void {
+    launcher === undefined
+      ? undefined
+      : signedUnit(manager.linux, unitText(manager.linux, launcher, serviceEnv), owner);
+  const change = (): void => {
     const old = unitAt(path, manager.linux, owner);
     const enabled = read(marker);
     if (enabled !== undefined && enabled !== owner)
@@ -246,15 +253,22 @@ export function runServiceInstall(
       step(args.join(" "), () => manager.checked(args, allowed));
     }
 
-    if (wanted !== undefined) {
-      if (old === undefined) step(`create ${path}`, () => create(path, wanted));
-      else if (old !== wanted)
-        throw new Error(
-          "service settings changed; action: run orch queue-watch uninstall --apply with the original configuration, then install again",
-        );
-      if (manager.linux || loaded === "") invoke(manager.start(path));
+    function install(definition: string): void {
+      const changed = old !== undefined && old !== definition;
+      if (changed) {
+        if (manager.linux || loaded !== "") invoke(manager.stop);
+        step(`replace ${path}`, () => {
+          if (read(path) !== old) throw new Error(`${path} changed; ${RETRY}`);
+          replaceFile(dirname(path), basename(path), definition);
+        });
+        if (manager.linux) invoke(manager.reload);
+      } else if (old === undefined) step(`create ${path}`, () => create(path, definition));
+      if (changed || manager.linux || loaded === "") invoke(manager.start(path));
+      step("confirm queue watch service lease", () => waitForService(dir));
       if (enabled === undefined) step(`create ${marker}`, () => create(marker, owner));
-    } else {
+    }
+    if (wanted !== undefined) install(wanted);
+    else {
       if (old !== undefined && (manager.linux || loaded !== ""))
         invoke(manager.stop, manager.linux ? undefined : 113);
       if (enabled !== undefined) step(`remove ${marker}`, () => removeOwned(marker, enabled));
@@ -263,7 +277,7 @@ export function runServiceInstall(
         if (manager.linux) invoke(manager.reload);
       }
     }
-  }
+  };
   if (wanted === undefined && stat(path) === undefined && stat(marker) === undefined) {
     console.log("queue-watch: no service files to remove");
     return 0;
@@ -273,6 +287,7 @@ export function runServiceInstall(
     console.log(`action: run orch queue-watch ${command} --apply`);
     return 0;
   }
+  if (launcher !== undefined) checkServiceEnvironment(launcher, serviceEnv);
   const release = tryLock(join(dir, "install.lock"), 0);
   if (release === undefined) throw new Error("queue-watch installer is busy; action: rerun");
   try {

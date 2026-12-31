@@ -49,7 +49,7 @@ function fixture(t: TestContext, platform: NodeJS.Platform = "linux") {
     String.raw`#!/bin/sh
 [ "$*" = "queue-watch status --help" ] || exit 99
 [ ! -f "$HOME/fail-launcher" ] || exit 1
-[ -z "${"\$"}{AO_NATIVE:-}${"\$"}{GH_TOKEN:-}" ] || exit 98
+[ -z "${"$"}{AO_NATIVE:-}${"$"}{GH_TOKEN:-}" ] || exit 98
 if [ -f "$HOME/uncached" ]; then printf '%s\n' fallback >> "$HOME/commands"; fi
 `,
   );
@@ -64,11 +64,37 @@ if [ -f "$HOME/uncached" ]; then printf '%s\n' fallback >> "$HOME/commands"; fi
     AO_SKILL_DIR: skill,
     AO_NODE: "/unexpected/node",
     GH_TOKEN: "test-token",
+    TEST_NODE: process.execPath,
     T3CODE_HOME: join(home, "profile"),
     AGENT_ORCHESTRATION_ASSETS: join(home, "assets"),
     GH_CONFIG_DIR: join(home, "gh-config"),
     AO_BIN_CACHE_DIR: join(home, "engine-cache"),
   };
+  writeFileSync(
+    join(home, "daemon.cjs"),
+    `const fs = require("node:fs");
+const { DatabaseSync } = require("node:sqlite");
+const lock = new DatabaseSync(process.argv[2]);
+lock.exec("PRAGMA busy_timeout=3000; BEGIN EXCLUSIVE");
+setInterval(() => {
+  if (!fs.existsSync(process.argv[3])) process.exit(0);
+}, 25);
+setTimeout(() => process.exit(0), 30000).unref();
+`,
+  );
+  t.after(() => {
+    const pidFile = join(home, "daemon-pid");
+    if (existsSync(pidFile)) {
+      const pid = Number(readFileSync(pidFile, "utf8"));
+      if (pid > 1) {
+        try {
+          process.kill(pid, "SIGTERM");
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+        }
+      }
+    }
+  });
   const script = String.raw`#!/bin/sh
 printf '%s\n' "$*" >> "$HOME/commands"
 case "$*" in
@@ -85,10 +111,19 @@ case "$*" in
   *enable\ --now*|bootstrap\ *)
     [ ! -f "$HOME/fail-start" ] || exit 1
     [ -f "$UNIT" ] || exit 91
+    if [ ! -f "$HOME/loaded" ] && [ ! -f "$HOME/no-lease" ]; then
+      "$TEST_NODE" "$HOME/daemon.cjs" "$XDG_STATE_HOME/agent-orchestration/queue-watch/service.lock" "$HOME/loaded" > /dev/null 2>&1 &
+      printf '%s\n' "$!" > "$HOME/daemon-pid"
+    fi
     printf '%s\n' "$UNIT" > "$HOME/loaded" ;;
   *disable\ --now*|bootout\ *)
     [ ! -f "$HOME/fail-stop" ] || exit 1
     [ -f "$UNIT" ] || exit 92
+    if [ -f "$HOME/daemon-pid" ]; then
+      IFS= read -r daemon < "$HOME/daemon-pid"
+      kill "$daemon" 2>/dev/null || :
+      /bin/rm -f "$HOME/daemon-pid"
+    fi
     /bin/rm -f "$HOME/loaded" ;;
   *) exit 99 ;;
 esac
@@ -142,8 +177,8 @@ for (const platform of ["linux", "darwin"] as const) {
         "MemoryMax=96M",
         "CPUQuota=10%",
         "Restart=always",
-        "RestartSec=5",
-        "StartLimitBurst=5",
+        "RestartSec=30",
+        "StartLimitIntervalSec=0",
         "UMask=0077",
       ])
         assert.ok(text.includes(setting), setting);
