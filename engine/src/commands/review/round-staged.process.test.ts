@@ -240,3 +240,100 @@ for (const flags of [
     },
   );
 }
+
+// #618: non-dirty selection binding across ref spellings remains a separate issue.
+void test("dirty selection delegates alternate spellings of the dispatched PR before Git", () => {
+  const repo = makeRepo();
+  const { env, assets, pyLedger, tsLedger, gitCalls } = makeBox(
+    "version: 1\nproviders:\n  - id: claude\n    status: ok\n  - id: codex\n    status: ok\n",
+  );
+  const orch = new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url);
+  const python = (...args: string[]) => {
+    const done = spawnSync(
+      "python3",
+      ["-B", orch.pathname, ...args, "--ledger", pyLedger, "--assets", assets, "--now", NOW],
+      {
+        cwd: repo.cwd,
+        env: { ...env, _AO_HANDED_OFF: "1", AO_OFFLINE: "1" },
+        encoding: "utf8",
+        timeout: 30000,
+      },
+    );
+    assert.equal(done.status, 0, done.stdout + done.stderr);
+    return done.stdout;
+  };
+  const range = ["--base", repo.base, "--head", repo.head];
+  const picked = python(
+    "select",
+    "--role",
+    "reviewer",
+    "--ref",
+    forge,
+    "--implementer",
+    "claude:claude-opus-5-5",
+    "--complexity",
+    "standard",
+    "--risk",
+    "low",
+    "--available",
+    "claude:claude-opus-5-5,codex:gpt-6-2-sol",
+    "--run-id",
+    "auto",
+    ...range,
+  );
+  const selection = picked.split(" --selection ")[1]?.slice(0, 32);
+  assert.ok(selection !== undefined && selection.length === 32, picked);
+  const observed = join(repo.cwd, "seen.json");
+  writeFileSync(
+    observed,
+    JSON.stringify({
+      provider: "codex",
+      model: "gpt-6-2-sol",
+      effort: "low",
+      service_tier: "default",
+    }),
+  );
+  python(
+    "dispatch-check",
+    "--ref",
+    forge,
+    "--selection",
+    selection,
+    "--observed",
+    observed,
+    "--worker-run",
+    "w1",
+  );
+  const seed = readFileSync(pyLedger, "utf8");
+  writeFileSync(tsLedger, seed);
+  for (const ref of ["https://github.com/acme/widget/pull/42", "acme/widget#42"]) {
+    const args: string[] = [
+      "--ref",
+      ref,
+      ...range,
+      "--dirty",
+      "--result",
+      "clean",
+      "--selection",
+      selection,
+      "--implementer",
+      "claude:claude-opus-5-5@high",
+      "--evidence",
+      "ci",
+    ];
+    writeFileSync(pyLedger, seed);
+    python("review-round", ...args);
+    assert.ok(ledgerRows(pyLedger).some((row) => row.event === "review-round"));
+    const calls = gitCalls();
+    assert.deepEqual(
+      runReviewRoundCommand([...args, "--assets", assets, "--ledger", tsLedger, "--now", NOW], {
+        cwd: repo.cwd,
+        env,
+      }),
+      { status: "defer", reason: "dirty is not ported" },
+    );
+    assert.deepEqual(gitCalls(), calls);
+    assert.equal(readFileSync(tsLedger, "utf8"), seed);
+    assert.equal(existsSync(tsLedger + ".reviews.lock.sqlite"), false);
+  }
+});

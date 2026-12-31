@@ -280,10 +280,25 @@ const foreign: Row = {
   ts: "2026-12-25T09:00:00+00:00",
 };
 
-void test("review-round defers on a row from another project that shares a commit", async () => {
+void test("review-round matches Python's hold for a shared commit across projects", async () => {
   const head = checkout.git("rev-parse", "HEAD");
   const { box, argv, env } = reviewRound("", [{ ...foreign, head }]);
-  await defers(argv, checkout.cwd, env, box.box, "cross-project ref requires Python admission");
+  const python = runPython(
+    checkout.cwd,
+    argv.slice(1).map((arg) => (arg === box.tsLedger ? box.pyLedger : arg)),
+    env,
+  );
+  assert.equal(python.rc, 3, python.stdout);
+  const before = tree(box.box);
+  for (const allowPython of [true, false]) {
+    const held = await call(argv, checkout.cwd, env, allowPython);
+    assert.deepEqual(held, {
+      code: python.rc,
+      out: python.stdout.replaceAll(box.pyLedger, box.tsLedger),
+      err: python.stderr,
+    });
+    assert.deepEqual(tree(box.box), before);
+  }
 });
 
 void test("review-round asks to migrate repo_transfers", async () => {

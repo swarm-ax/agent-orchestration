@@ -364,6 +364,7 @@ export function buildRoundScope(q: Req, d: Deps, scan: ScopeScan): RoundScope {
     if (isSkip(r)) return false;
     const allowed = sameRow(r);
     if (["rounds", "finding_total"].includes(reader)) return allowed;
+    // #618: reconcile missing checkout advisories on newly admitted foreign rows.
     if (reader === "checkout" && foreign.has(() => rowDigest(r))) return allowed;
     const prior = decodeRow(r);
     const ans = compareRefs(prior, reqDec, mergeAliases(d.aliases, prior, reqDec, ns));
