@@ -121,12 +121,25 @@ function clears(
   return extreme(1, resets);
 }
 
-function exhaustedRow(
+type SpentOffer = {
+  provider: string;
+  mid: string;
+  found: models.CatalogModel;
+  pool: YamlMap;
+  group: YamlMap | undefined;
+  scopes: YamlMap[];
+};
+
+const costKnown = (model: models.CatalogModel): boolean =>
+  COSTS.includes(model.get("cost") as string);
+
+/** An offer that would reach `floor` but whose pool, group or own lock is exhausted. */
+function spentOffer(
   offers: ScanOffers,
   host: SelectHost,
   pair: string,
   floor: number,
-): Row | undefined {
+): SpentOffer | undefined {
   const { author, assets, shared, poolId, grants, scan } = offers;
   const { now, resolve } = host;
   const provider = pair.slice(0, pair.indexOf(":"));
@@ -140,8 +153,7 @@ function exhaustedRow(
   if (author !== undefined && stageOf(author, found) === undefined)
     // Python advises on the identity of an offer that could otherwise review.
     return spent ? undefined : deferNow("an offer that may not review needs Python");
-  const id = found.get("id") as string;
-  for (const line of grants.skipped(id)) scan.granted.add(line);
+  for (const line of grants.skipped(found.get("id") as string)) scan.granted.add(line);
   const access = grants.access(found, account, poolId);
   if (!access.allowed || found.get("rating") === "unrated") return undefined;
   const blocked = models.instanceBlocked(pool, access.blocked, mid, found, resolve);
@@ -153,17 +165,43 @@ function exhaustedRow(
   const scopes = spent ? [pool] : [];
   if (group !== undefined && models.scopeState(group, now).status === "exhausted")
     scopes.push(group);
-  const lock = ownLock(group, mid, found, now);
-  if (scopes.length === 0 && lock === undefined) return undefined;
-  // Python reads the cost in the exhausted candidate sort key only after these exclusions.
-  if (!COSTS.includes(found.get("cost") as string)) deferNow("model cost");
+  const lock = models.modelLock(group, mid, found, now);
+  if (scopes.length === 0 && (lock?.until === undefined || lock.expired)) return undefined;
+  return { provider, mid, found, pool, group, scopes };
+}
+
+/** Python's sort key reads the cost of every spent offer, whichever of them the caller then uses. */
+export function requireSpentCosts(
+  offers: ScanOffers,
+  host: SelectHost,
+  available: readonly string[],
+  floor: number,
+): void {
+  for (const pair of available) {
+    const [found] = host.resolve(pair.slice(pair.indexOf(":") + 1), true, true);
+    if (found === undefined || costKnown(found)) continue;
+    if (spentOffer(offers, host, pair, floor) !== undefined) deferNow("model cost");
+  }
+}
+
+function exhaustedRow(
+  offers: ScanOffers,
+  host: SelectHost,
+  pair: string,
+  floor: number,
+): Row | undefined {
+  const offer = spentOffer(offers, host, pair, floor);
+  if (offer === undefined) return undefined;
+  const { provider, mid, found, pool, group, scopes } = offer;
+  if (!costKnown(found)) deferNow("model cost");
+  const lock = ownLock(group, mid, found, host.now);
   const name = group === undefined || carriesLocks(group) ? undefined : group.get("name");
   return {
     provider,
-    id,
+    id: found.get("id") as string,
     group: typeof name === "string" ? name : undefined,
     individual: scopes.length === 0,
-    reset: clears(pool, scopes, lock, now),
+    reset: clears(pool, scopes, lock, host.now),
   };
 }
 

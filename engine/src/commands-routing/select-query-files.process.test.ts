@@ -262,3 +262,77 @@ for (const local of [false, true])
         }
       });
     });
+
+// Python prices every exhausted offer before it compares families with a reserve pick.
+const reservePool =
+  "version: 1\nproviders:\n  - id: claude\n    status: ok\n    policy: preserve\n";
+const spentPools = {
+  pool: "  - id: codex\n    status: exhausted\n",
+  group:
+    "  - id: codex\n    status: ok\n    groups: [{name: g, models: [engine-b], status: exhausted}]\n",
+  lock: '  - id: codex\n    status: ok\n    groups: [{name: g, models: [engine-b], exhausted_models: {engine-b: "2099-01-01T00:00:00+00:00"}}]\n',
+};
+const inputs = { catalog: ["--catalog", "alt.yaml"], plans: ["--plans-dir", "boards"], none: [] };
+const reserveCall = (flags: string[], offered = "claude:claude-opus-5-5,codex:engine-b") => [
+  "--complexity",
+  "standard",
+  "--risk",
+  "low",
+  "--available",
+  offered,
+  ...flags,
+];
+
+/** A reserve pick beside an exhausted `engine-b`, which only the local catalog rates. */
+function reserveBox(b: Box, pools: string, cost: string, edit = (text: string) => text): void {
+  writeFileSync(b.env.assetsPath, pools);
+  writeFileSync(join(b.work, "alt.yaml"), readFileSync(skillFile("catalog.yaml")));
+  const entry = edit(rated("engine-b", "family-b", 90).replace("    cost: normal", cost));
+  writeFileSync(join(dirname(b.env.assetsPath), "catalog.local.yaml"), "models:\n" + entry);
+}
+
+for (const [input, flags] of Object.entries(inputs))
+  for (const [scope, spent] of Object.entries(spentPools))
+    await test(`R2-1: a reserve pick prices another family's spent ${scope} (${input})`, () => {
+      for (const cost of ["", "    cost: invalid", "    cost: [normal]"])
+        box((b) => {
+          reserveBox(b, reservePool + spent, cost);
+          assert.deepEqual(runSelect(reserveCall(flags), b.env), {
+            kind: "defer",
+            reason: "model cost",
+          });
+          assert.equal(readFileSync(b.ledger, "utf8"), "");
+          assert.equal(pythonSelect(b, reserveCall(flags)).status, 1);
+        });
+      box((b) => {
+        reserveBox(b, reservePool + spent, "    cost: normal");
+        assert.equal(same(b, reserveCall(flags)).exit, 0);
+      });
+    });
+
+for (const [name, pools, edit] of [
+  [
+    "a pick that is no reserve",
+    reservePool.replace("preserve", "normal") + spentPools.pool,
+    undefined,
+  ],
+  [
+    "a spent offer below the floor",
+    reservePool + spentPools.pool,
+    (text: string) => text.replace("{high: 90}", "{high: 10}"),
+  ],
+  [
+    "a spent unrated offer",
+    reservePool + spentPools.pool,
+    (text: string) => text.replace("rating: rated", "rating: unrated"),
+  ],
+  ["a spent avoided offer", reservePool + spentPools.pool + "    policy: avoid\n", undefined],
+  ["a spent metered offer", reservePool + spentPools.pool + "    pay_per_use: true\n", undefined],
+] as const)
+  await test(`R2-1: ${name} needs no cost`, () => {
+    for (const flags of Object.values(inputs))
+      box((b) => {
+        reserveBox(b, pools, "", edit);
+        assert.equal(same(b, reserveCall(flags)).exit, 0);
+      });
+  });
