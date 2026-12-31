@@ -65,10 +65,20 @@ function history(fx: ReturnType<typeof capFixture>, scenario: Scenario, merged: 
   const mode = scenario === "ordinary" ? undefined : 0o755;
   const oldHead = edit({ "README.md": "feature\n" }, mode);
   fx.git("checkout", "-q", "--detach", fx.base);
-  const attributes: Record<string, string> = scenario === "attributes differ" ? { ".gitattributes": "README.md merge=fixture\n" } : {};
-  const newBase = overlapping ? edit({ "README.md": "upstream\n", ...attributes }) : fx.commit("upstream");
-  let newHead = edit({ "README.md": overlapping ? "upstream\nfeature\n" : "feature\n", "feat.txt": "feature change\n" }, mode);
-  if ((scenario === "driver" && !merged) || scenario.startsWith("missing")) newHead = fx.commit("extra.ts");
+  const attributes: Record<string, string> =
+    scenario === "attributes differ" ? { ".gitattributes": "README.md merge=fixture\n" } : {};
+  const newBase = overlapping
+    ? edit({ "README.md": "upstream\n", ...attributes })
+    : fx.commit("upstream");
+  let newHead = edit(
+    {
+      "README.md": overlapping ? "upstream\nfeature\n" : "feature\n",
+      "feat.txt": "feature change\n",
+    },
+    mode,
+  );
+  if ((scenario === "driver" && !merged) || scenario.startsWith("missing"))
+    newHead = fx.commit("extra.ts");
   if (merged) {
     const tree = fx.git("rev-parse", newHead + "^{tree}");
     newHead = fx.git("commit-tree", tree, "-p", oldHead, "-p", newBase, "-m", "integrate");
@@ -87,7 +97,10 @@ function configureEffects(
   const at = join(fx.repo, ".git");
   const real = join(run, "checkout", ".git");
   const effect = (name: string, command: string) =>
-    installScript(join(at, "fixture-" + name), `printf '%s\\n' ${name} >> ${quote(effectLog)}\n${command}\n`);
+    installScript(
+      join(at, "fixture-" + name),
+      `printf '%s\\n' ${name} >> ${quote(effectLog)}\n${command}\n`,
+    );
   if (scenario === "driver" || scenario === "attributes differ") {
     effect("driver", 'exec git merge-file --union "$1" "$2" "$3"');
     fx.git("config", "merge.fixture.driver", quote(join(real, "fixture-driver")) + " %A %O %B");
@@ -111,7 +124,7 @@ type TraceEvent = {
   name?: string;
 };
 
-export function effectsCounts(events: readonly TraceEvent[], effects: readonly string[]) {
+function effectsCounts(events: readonly TraceEvent[], effects: readonly string[]) {
   const git = events.filter((entry) => entry.event === "start").map((entry) => entry.argv ?? []);
   const commands = events.filter((entry) => entry.event === "cmd_name").map((entry) => entry.name);
   return {
@@ -131,17 +144,24 @@ function inventory(root: string) {
     const path = join(root, name);
     const stat = lstatSync(path);
     if (!stat.isFile()) continue;
-    files.set(name, stat.mode + ":" + createHash("sha256").update(readFileSync(path)).digest("hex"));
+    files.set(
+      name,
+      stat.mode + ":" + createHash("sha256").update(readFileSync(path)).digest("hex"),
+    );
   }
   return files;
 }
 
 function changes(before: Map<string, string>, after: Map<string, string>) {
-  const changed = [...new Set([...before.keys(), ...after.keys()])].filter((p) => before.get(p) !== after.get(p));
+  const changed = [...new Set([...before.keys(), ...after.keys()])].filter(
+    (p) => before.get(p) !== after.get(p),
+  );
   const objects = changed.filter((p) => /\.git\/objects\/[a-f0-9]{2}\//.test(p));
   const packs = changed.filter((p) => /\.git\/objects\/pack\//.test(p));
   const locks = changed.filter((p) => /\.lock(?:\.|$)/.test(p));
-  const writes = changed.filter((p) => !objects.includes(p) && !packs.includes(p) && !locks.includes(p));
+  const writes = changed.filter(
+    (p) => !objects.includes(p) && !packs.includes(p) && !locks.includes(p),
+  );
   return { objects, packs, locks, writes };
 }
 
@@ -150,26 +170,54 @@ export function assertEffectBudget(
   oracle: typeof actual,
 ) {
   for (const kind of ["driver", "clean", "smudge"] as const)
-    assert.ok(actual[kind] <= oracle[kind], `${kind}: engine ran ${actual[kind]}, Python ran ${oracle[kind]}`);
+    assert.ok(
+      actual[kind] <= oracle[kind],
+      `${kind}: engine ran ${actual[kind]}, Python ran ${oracle[kind]}`,
+    );
 }
 
 export function capEffects(t: TestContext, scenario: Scenario, merged = false, correction = true) {
-  const fx = capFixture(t, { max_rounds: 1, on_cap: "final-review", post_cap_fix_review: correction ? "once" : "never" });
+  const fx = capFixture(t, {
+    max_rounds: 1,
+    on_cap: "final-review",
+    post_cap_fix_review: correction ? "once" : "never",
+  });
   const dir = dirname(fx.ledger);
   const run = join(dir, "run");
   const trace = join(dir, "trace.jsonl");
   const effectLog = join(dir, "effects");
+  const objectLog = join(dir, "scratch-objects");
   const bin = join(dir, "bin");
   const home = join(run, "home");
   const repo = join(run, "checkout");
   mkdirSync(bin);
   const realGit = execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
-  installScript(join(bin, "git"), `export GIT_TRACE2_EVENT=${quote(trace)}\nexec ${quote(realGit)} "$@"\n`);
+  installScript(
+    join(bin, "git"),
+    `
+export GIT_TRACE2_EVENT=${quote(trace)}
+set +u
+case " $* " in
+  *" merge-tree "*|*" --remerge-diff "*)
+    rc=0
+    ${quote(realGit)} "$@" || rc=$?
+    for store in "$GIT_OBJECT_DIRECTORY" "$PWD/objects" "$PWD/.git/objects"; do
+      case "$store" in
+        ${quote(join(run, "tmp"))}/*)
+          if test -d "$store"; then find "$store" -type f >> ${quote(objectLog)}; fi ;;
+      esac
+    done
+    exit "$rc" ;;
+esac
+exec ${quote(realGit)} "$@"
+`,
+  );
   fx.git("config", "protocol.allow", "never");
   fx.git("config", "protocol.file.allow", "always");
   const coords = history(fx, scenario, merged);
   configureEffects(fx, scenario, run, effectLog);
-  if (scenario.startsWith("missing")) addPromisor(fx, join(dir, "lazy.git"), scenario === "missing online");
+  if (scenario.startsWith("missing"))
+    addPromisor(fx, join(dir, "lazy.git"), scenario === "missing online");
   const env = {
     ...fx.env,
     HOME: home,
@@ -183,16 +231,35 @@ export function capEffects(t: TestContext, scenario: Scenario, merged = false, c
   function reset() {
     rmSync(run, { recursive: true, force: true });
     mkdirSync(env.TMPDIR, { recursive: true });
-    for (const name of ["checkout", "home", "state"]) cpSync(join(dir, name), join(run, name), { recursive: true });
-    assert.deepEqual(inventory(repo), inventory(fx.repo), "both runs begin with the same checkout bytes and modes");
+    for (const name of ["checkout", "home", "state"])
+      cpSync(join(dir, name), join(run, name), { recursive: true });
+    assert.deepEqual(
+      inventory(repo),
+      inventory(fx.repo),
+      "both runs begin with the same checkout bytes and modes",
+    );
   }
   function observe<T>(invoke: () => T) {
-    for (const file of [trace, effectLog]) rmSync(file, { force: true });
+    for (const file of [trace, effectLog, objectLog]) rmSync(file, { force: true });
     const before = inventory(run);
     const result = invoke();
     const effects = read(effectLog).split("\n").filter(Boolean);
-    const events = read(trace).split("\n").filter(Boolean).map((line) => JSON.parse(line) as TraceEvent);
-    return { result, counts: effectsCounts(events, effects), events, effects, ...changes(before, inventory(run)) };
+    const events = read(trace)
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as TraceEvent);
+    const scratch = [...new Set(read(objectLog).split("\n").filter(Boolean))];
+    const scratchObjects = scratch.filter((p) => /\/[a-f0-9]{2}\/[a-f0-9]+$/.test(p));
+    const scratchPacks = scratch.filter((p) => p.includes("/pack/"));
+    return {
+      result,
+      counts: effectsCounts(events, effects),
+      events,
+      effects,
+      scratchObjects,
+      scratchPacks,
+      ...changes(before, inventory(run)),
+    };
   }
   return { fx, ...coords, run, repo, env, reset, observe };
 }
