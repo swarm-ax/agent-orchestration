@@ -21,14 +21,14 @@ export type Pme = readonly [provider: string, model: string, effort: string];
 export const EFFORTS = ["none", "low", "medium", "high", "xhigh", "max", "ultra"];
 
 /** `_parse_pme(value, allow_slash=True)`: `provider:model@effort`, or with a slash. */
-export function parsePme(value: unknown, unknown = false): Pme | undefined {
+export function parsePme(value: unknown, unknown = false, allowSlash = true): Pme | undefined {
   if (typeof value !== "string") return undefined;
   if (!isAscii(value)) throw new Defer("_parse_pme reads str.isprintable and str.strip");
   const text = pyStrip(value);
   if (text === "" || !isPrintable(value) || value.includes(";")) return undefined;
   const at = text.lastIndexOf("@");
   const pair = pyStrip(text.slice(0, Math.max(at, 0)));
-  const cut = pair.includes(":") ? pair.indexOf(":") : pair.indexOf("/");
+  const cut = pair.includes(":") || !allowSlash ? pair.indexOf(":") : pair.indexOf("/");
   if (at < 0 || cut < 0) return undefined;
   const [provider, model] = [pyStrip(pair.slice(0, cut)), pyStrip(pair.slice(cut + 1))];
   const effort = pyStrip(text.slice(at + 1)).toLowerCase();

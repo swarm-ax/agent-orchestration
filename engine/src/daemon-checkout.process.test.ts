@@ -557,7 +557,7 @@ for line in sys.stdin.buffer:
     jsonrpc: "2.0",
     id: 77,
     method: "mutate",
-    params: { command: "probe", argv: ["--idempotency-key=k-skew"] },
+    params: { command: "probe", argv: ["--fixture-force-python", "--idempotency-key=k-skew"] },
   });
   preSocket.write(JSON.stringify(mismatchedHello) + "\n" + query(76) + "\n" + deferredReq + "\n");
   let preBuf = "";
@@ -588,6 +588,7 @@ for line in sys.stdin.buffer:
   );
 
   const deferredReply = await copy.remote(deferredReq, undefined, 10_000);
+  assert.ok((deferredReply ?? "").includes('"stdout":"py:'), String(deferredReply));
   assert.ok((deferredReply ?? "").includes('"status":0'), String(deferredReply));
 
   const postSocket = createConnection(socketPath());

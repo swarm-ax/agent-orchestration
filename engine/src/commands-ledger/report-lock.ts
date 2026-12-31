@@ -16,6 +16,7 @@ import {
   appendLocked,
   appendPreflight,
   ledgerPath,
+  prepareHostId,
   readExistingHostIdValue,
 } from "../commands/ledger/store.ts";
 import { deferOnUnsafeLock } from "../commands/shared/lock-db.ts";
@@ -241,7 +242,8 @@ export type ReportWrite = {
  */
 export function recordReport(input: ReportWrite): boolean {
   const { ledger, repo, event, kind, silent, rotateAt, caller, skillVersion } = input;
-  const host = readExistingHostIdValue(caller);
+  // A missing host id is only checked here: Python creates it for an append, not for a duplicate.
+  const host = prepareHostId(caller);
   const lock = `${ledger}.reports.lock`;
   const missingLock = !reportsLockExists(lock);
   appendPreflight(ledger);
@@ -264,23 +266,22 @@ export function recordReport(input: ReportWrite): boolean {
       ledger,
       true,
       () => {
-        // Re-read host-id from disk inside the lock before the duplicate branch; never recreate via flock.
+        // Re-read an existing host-id inside the lock, before the duplicate branch: one removed
+        // meanwhile defers instead of being recreated.
+        // An absent one is looked at again too: a file that appeared unusable defers before the
+        // ledger is opened.
         const currentHost =
-          (caller.AO_HOST_ID ?? "") !== "" ? host : readExistingHostIdValue(caller);
+          host.value === undefined
+            ? prepareHostId(caller).value
+            : (caller.AO_HOST_ID ?? "") !== ""
+              ? host.value
+              : readExistingHostIdValue(caller);
         seen = recordedReport(ledger, repo, event);
-        if (seen) {
-          if (missingLock) ensureReportsLock(lock);
-          return undefined;
-        }
         if (missingLock) ensureReportsLock(lock);
-        return formatReportRow({
-          repo,
-          event,
-          kind,
-          silent,
-          host: currentHost,
-          skillVersion: version,
-        });
+        if (seen) return undefined;
+        const row = (hostId: string): string =>
+          formatReportRow({ repo, event, kind, silent, host: hostId, skillVersion: version });
+        return currentHost === undefined ? () => row(host.ensure()) : row(currentHost);
       },
       guard,
       rotateAt,

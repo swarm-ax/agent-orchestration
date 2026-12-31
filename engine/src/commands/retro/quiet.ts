@@ -2,13 +2,14 @@ import { lstatSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import type { RetroEnv } from "../../commands-retro/types.ts";
-import { pythonRegex } from "../../parity/regex.ts";
 import { deferOnUnsafeLock } from "../shared/lock-db.ts";
 import { deferNow } from "../shared/result.ts";
 import { isAbsent, realPathOf } from "../shared/sandbox.ts";
+import { hasSteeringEnv, STATE_READS } from "../shared/steering-env.ts";
 
-/** Variables that steer git, the ledger caches or the engine; the oracle reads them. */
-const STEERING = pythonRegex(String.raw`^(?:AO_|ORCH_|GIT_|AGENT_ORCHESTRATION_(?!ASSETS\Z))`);
+/** Upstream filing also reads the private terms. */
+const UPSTREAM_READS = [...STATE_READS, "AO_PRIVATE_TERMS"];
+
 /** `ledger.jsonl.lock` and `ledger.jsonl.retro.lock` are lock files of earlier releases; nothing
  *  takes them any more. */
 const OWN_FILES = new Set([
@@ -44,7 +45,7 @@ function requireRegularOrAbsent(path: string): void {
  * the assets only a plain `ledger.jsonl` with its lock files. Anything else defers.
  */
 export function quietSpot(env: RetroEnv): Spot {
-  if (Object.keys(env.env ?? {}).some((key) => STEERING.test(key))) deferNow("steering variable");
+  if (hasSteeringEnv(env.env, UPSTREAM_READS)) deferNow("steering variable");
   return quietFiles(env);
 }
 

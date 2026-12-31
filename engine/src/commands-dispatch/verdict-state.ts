@@ -5,9 +5,9 @@ import { cleanRef } from "../projection/clean-ref.ts";
 import { rowToPyObject } from "./dispatch-ledger.ts";
 import { type Accepted, type BoundSelect, isRunId } from "./receipt-lookup.ts";
 import { deferNow, type DispatchEnv, flagValue, type readArgs, withoutPython } from "./result.ts";
+import { statedSubject } from "./verdict-claim.ts";
 import { type BudgetOptions, requireUnderCap } from "./verdict-holds.ts";
 import { finalRange } from "./verdict-range.ts";
-import { buildDispatchInvalidates, checkRetroEntries } from "./verdict-retro.ts";
 import {
   boundCandidate,
   type DispatchRole,
@@ -33,13 +33,12 @@ import {
   selectAncestors,
   dispatchSubjectOf,
   dispatchReviewRow,
-  suffixedSubject,
   type Subject,
 } from "./verdict-subject.ts";
 
 export { observedIdentity } from "./observed-identity.ts";
 export { contextMismatch } from "./expected-context.ts";
-export { buildDispatchInvalidates, checkRetroEntries };
+export { buildDispatchInvalidates, checkRetroEntries } from "./verdict-retro.ts";
 export { selectAncestors };
 export type BoundGuard = { workerRun: string; legacy: boolean; worker: string | undefined };
 
@@ -115,7 +114,9 @@ export function requireAttempt(
   const repo = typeof row.repo === "string" ? row.repo : deferNow("receipt repository");
   if (row.ref !== cleanRef(ref)) deferNow("the receipt names another ref");
   const where = args.flags.has("--repo-dir") ? { ...env, cwd: env.repoRoot } : env;
-  const suffixed = suffixedSubject(ref, repo, accepted, where);
+  // A range or `--repo-name` changes how Python reads a claim, which is not modelled.
+  const unclaimable = range !== undefined || args.flags.has("--repo-name");
+  const suffixed = statedSubject(ref, repo, accepted, where, unclaimable);
   if (!shorthand && unverifiedIdentity(row) && suffixed === undefined)
     deferNow("unverified receipt");
   const observed = args.flags.has("--observed");

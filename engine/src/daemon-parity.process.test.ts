@@ -107,6 +107,7 @@ const fast = call(2, "surface", [], "query");
 const fixtureDeadlineMs = 30_000;
 const deferred = (id: number) =>
   call(id, "decide", [
+    "--fixture-force-python",
     "plan.md",
     "item-" + id,
     "Accept",
@@ -151,7 +152,10 @@ await test("fast and slow deferred mutations report missing Python before caller
   const child = start();
   await once(child.stdout, "data", { signal: AbortSignal.timeout(10000) });
   const { remote } = await client(dir);
-  const requests = [deferred(1), call(2, "probe", ["--idempotency-key=k2"])];
+  const requests = [
+    deferred(1),
+    call(2, "probe", ["--fixture-force-python", "--idempotency-key=k2"]),
+  ];
   const replies = [];
   for (const mutation of requests)
     replies.push(JSON.parse((await remote(JSON.stringify(mutation))) ?? "null") as unknown);

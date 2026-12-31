@@ -3,12 +3,49 @@ import { join } from "node:path";
 
 import { pythonRegex } from "../../parity/regex.ts";
 import { close, ledger, pick, row, routes, rub } from "./builders.process.test.ts";
-import { c, checkout, d, fifo, root0, runCases, rx, type Case } from "./harness.process.test.ts";
+import {
+  c,
+  checkout,
+  d,
+  fifo,
+  git,
+  root0,
+  runCases,
+  rx,
+  type Case,
+} from "./harness.process.test.ts";
 
 // `log --event friction`, and the state around the write of the friction, select --ref and
 // complete --ref routes, each against the real orch.py. A `d` case defers and writes nothing.
 const cases: Case[] = [
-  // friction
+  ...["WT-self", "WT-a"].flatMap((repo) =>
+    [false, true].map((explicit) =>
+      c(
+        `friction policy for ${repo}, explicit directory ${explicit}`,
+        [
+          rub(
+            { repo: null, category: null, severity: null },
+            ...(explicit ? ["--repo-dir", "."] : []),
+          ),
+        ],
+        {
+          setup(box) {
+            checkout(box);
+            git(box, "remote", "add", "origin", `git@h:${repo}.git`);
+          },
+          home: {
+            "assets.yaml":
+              "preferences:\n  ledger:\n    repo_aliases:\n      WT-self: WT-self\n      WT-a: WT-b\n      WT-b: WT-a\n",
+          },
+          work: {
+            "AGENTS.md":
+              '## Orchestration\n\n- Ledger: {"friction_default_category":"agents-md","friction_default_severity":"P1"}\n',
+          },
+          has: rx`"category":"agents-md","severity":"P1"`,
+        },
+      ),
+    ),
+  ),
   c("friction with the required flags", [rub()], {
     has: rx`^\{"ts":"2026-01-01T00:00:00\+00:00","event":"friction","repo":"r","component":"project","ref":"item-1","category":"navigation","severity":"P2","note":"A short note","ref_identity":\{"version":1,"kind":"local","namespace":"r","local_id":"item-1"\},"host_id":"0123456789abcdef0123456789abcdef","idempotency_key":"[0-9a-f]{32}","skill_version":"\d+\.\d+\.\d+"\}\n\Z`,
   }),
@@ -167,7 +204,7 @@ const cases: Case[] = [
     c(`friction repo ${JSON.stringify(repo)}`, [rub({ repo })]),
   ),
   ...[".hidden", "o/.hidden", "o/a b", "/", "a b", "a".repeat(81)].map((repo) =>
-    d(`friction repo ${JSON.stringify(repo)}`, [rub({ repo })]),
+    c(`friction repo ${JSON.stringify(repo)}`, [rub({ repo })]),
   ),
   ...[
     ["--complexity", "trivial"],

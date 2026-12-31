@@ -12,6 +12,8 @@ export type CommandOptions = {
   ordered: readonly string[];
   visible: readonly string[];
   paths: readonly string[];
+  /** Valued flags parsed like argparse whose effect the handler leaves to Python. */
+  unhandled: Readonly<Record<string, null>>;
 };
 
 const words = (text: string): readonly string[] => text.split(" ");
@@ -26,6 +28,8 @@ export const COMMAND_OPTIONS: Readonly<Record<string, CommandOptions>> = {
       "--help --full --assets --catalog --surface-rule --run-id --rubric --role --complexity --risk --coordination --available --override --reason --fallback --below-tier --ref --fail-on-low --implementer --phase --current --paths",
     ),
     paths: words("--assets --catalog --repo-dir --plan --plans-dir --ledger --paths"),
+    // `splitSelectArgs` takes the exact `--now` and `--ledger` first; other spellings land here.
+    unhandled: { "--now": null, "--catalog": null, "--ledger": null },
   },
   defer: {
     ordered: words(
@@ -35,6 +39,7 @@ export const COMMAND_OPTIONS: Readonly<Record<string, CommandOptions>> = {
       "--help --full --repo --ref --role --complexity --risk --coordination --available --implementer --ui --prefer-family --below-tier --user-hold --needs --after --on-recovery --pool-busy --pool-cap",
     ),
     paths: words("--assets --catalog --plan --ledger"),
+    unhandled: { "--catalog": null },
   },
   escalate: {
     ordered: words(
@@ -44,6 +49,7 @@ export const COMMAND_OPTIONS: Readonly<Record<string, CommandOptions>> = {
       "--help --full --assets --now --catalog --repo-name --role --ref --current --cause --available --findings --complexity --risk --coordination --implementer --dry-run --run-id --to --ledger",
     ),
     paths: words("--assets --catalog --ledger"),
+    unhandled: {},
   },
 };
 

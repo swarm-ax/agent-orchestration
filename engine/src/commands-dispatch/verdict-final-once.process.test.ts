@@ -289,3 +289,204 @@ await runCases([
     oracleExitCode: 3,
   }),
 ]);
+
+// `review-round --resolves` writes its round again, under the same `run_id`. Each case is a cycle
+// whose rounds Python folds to one row a turn before it counts them or looks for the spend.
+const [one = {}, two = {}, three = {}] = spent;
+const amended = (row: Fields, over: Fields = {}): Fields => ({
+  ...row,
+  resolves: ["run-old"],
+  resolves_added: ["run-old"],
+  resolves_amended_at: "2026-03-01T12:00:00+00:00",
+  ...over,
+});
+const turns = (...rows: Fields[]): string => lines(ranged(), ...rows);
+const findings = { result: "findings", finding_classes: { "false-pass": 1 } };
+const review = flags({ "--selection": "sel-1" });
+const SPEND = pythonRegex("restore the original spend receipt");
+const passes = (name: string, ledger: string): Case =>
+  made({ name: `amended round, ${name}`, ledger, oracleExitCode: 0 });
+const holds = (name: string, ledger: string, oracleOutput: RegExp): Case =>
+  made({ name: `amended round, ${name}`, ledger, oracleExitCode: 3, oracleOutput });
+await runCases([
+  passes("one amendment before the spend: binds", turns(one, two, amended(two), three, v1())),
+  passes(
+    "two amendments of one turn: binds",
+    turns(
+      one,
+      amended(one),
+      amended(one, { resolves: ["run-old", "run-older"] }),
+      two,
+      three,
+      v1(),
+    ),
+  ),
+  passes("each turn amended: binds", turns(...spent.flatMap((row) => [row, amended(row)]), v1())),
+  passes(
+    "another result and classes: binds",
+    turns(one, { ...two, ...findings }, amended(two, { result: "clean" }), three, v1()),
+  ),
+  passes("an earlier turn amended after the spend: binds", turns(...spent, amended(one), v1())),
+  passes("an amendment after the decision: binds", turns(...spent, v1(), amended(two))),
+  passes(
+    "the spend amended with its range: binds",
+    turns(one, two, { ...three, head: once.head }, amended(three), v1()),
+  ),
+  // Counted twice, an amended turn would make an earlier turn the spend that the decision names.
+  holds(
+    "a decision that names an earlier turn",
+    turns(one, amended(one), two, three, v1({ spend_run: "run-10" })),
+    SPEND,
+  ),
+  holds(
+    "a decision that names the amended turn",
+    turns(one, two, amended(one), three, v1({ spend_run: "run-00" })),
+    SPEND,
+  ),
+  holds(
+    "the spend's old range is not read",
+    turns(one, two, three, amended(three, { head: once.head }), v1()),
+    SPEND,
+  ),
+  holds(
+    "the spend's old implementer is not read",
+    turns(one, two, three, amended(three, { implementer: undefined }), v1()),
+    pythonRegex("restore the ordinary review that exhausted max_rounds"),
+  ),
+  holds(
+    "under the cap once folded",
+    turns(one, amended(one), two, v1()),
+    pythonRegex("restore post_cap_fix_review to once"),
+  ),
+  holds(
+    "an amended verdict is read as it stands",
+    bound(verdict(findings), amended(verdict())),
+    pythonRegex("action:"),
+  ),
+  holds(
+    "an amended verdict closes",
+    bound(verdict(), amended(verdict(blocking))),
+    pythonRegex("recorded final verdict"),
+  ),
+  // The ordinary review cap, without a final review.
+  plain.made({
+    name: "amended round, two turns leave the cap open",
+    args: review,
+    ledger: lines(receipt(), one, two, amended(two)),
+    oracleExitCode: 0,
+  }),
+  plain.made({
+    name: "amended round, three turns reach the cap",
+    args: review,
+    ledger: lines(receipt(), one, two, amended(two), three),
+    oracleExitCode: 3,
+    oracleOutput: pythonRegex("review-round --cap"),
+  }),
+]);
+
+// Python folds an encoded turn onto a legacy decoded spelling over the rounds and the `review-cap`
+// rows together, so a mix of the two is its answer. Exact rows alone never fold.
+const legacy = (row: Fields, over: Fields = {}): Fields => ({
+  ...row,
+  exact_run: undefined,
+  ...over,
+});
+const OK = pythonRegex("dispatch-check: ok");
+const taken = (over: Fields = {}): Fields =>
+  cap({ head: once.first, selection: "sel-previous", exact_run: true, ...over });
+const earlier = taken({ worker_run: "run-00" });
+const percent = (row: Fields): Fields => ({
+  ...row,
+  run_id: String(row.run_id).replace("-", "%2D"),
+});
+const encoded = (name: string, ledger: string, oracleOutput: RegExp): Case =>
+  made({ name: `encoded turn, ${name}`, ledger, oracleOutput, defers: true });
+const aliased = (over: Fields): string =>
+  turns(legacy(one), { ...one, run_id: "run%2D00" }, two, three, earlier, v1(over));
+await runCases([
+  encoded(
+    "a legacy verdict beside an exact spelling of its turn",
+    bound(
+      legacy(verdict()),
+      verdict({
+        run_id: "run%2D1",
+        cap_decision: undefined,
+        cap_cycle: undefined,
+        cap_selection: undefined,
+      }),
+    ),
+    pythonRegex("recorded final verdict"),
+  ),
+  encoded("an exact cap turn keeps two rounds apart", aliased({}), SPEND),
+  encoded("the spend of the rounds Python keeps apart", aliased({ spend_run: "run-10" }), OK),
+  encoded(
+    "legacy rounds beside an exact encoded cap turn",
+    turns(...spent.map((row) => legacy(row)), taken({ worker_run: "run%2D20" }), v1()),
+    SPEND,
+  ),
+  encoded(
+    "a legacy cap turn beside exact rounds",
+    turns(...spent, taken({ worker_run: "run%2D9", exact_run: undefined }), v1()),
+    OK,
+  ),
+  // Python reads the `run_id` of a round and the `worker_run` of a cap; the other field is dropped.
+  encoded(
+    "a legacy round with another worker_run",
+    turns(legacy(one), legacy(one, { run_id: "run%2D00", worker_run: "other" }), two, three, v1()),
+    OK,
+  ),
+  encoded(
+    "a legacy round whose worker_run is the encoded one",
+    turns(legacy(one, { worker_run: "run%2D00" }), two, three, v1()),
+    OK,
+  ),
+  encoded(
+    "a legacy cap whose run_id is the encoded one",
+    turns(...spent, taken({ run_id: "run%2D9", worker_run: "run-9", exact_run: undefined }), v1()),
+    OK,
+  ),
+  encoded(
+    "a legacy cap whose worker_run is the encoded one",
+    turns(...spent, taken({ run_id: "run-9", worker_run: "run%2D9", exact_run: undefined }), v1()),
+    OK,
+  ),
+  passes(
+    "an exact cap with two spellings: binds",
+    turns(...spent, taken({ run_id: "run%2D9", worker_run: "run-9" }), v1()),
+  ),
+  passes(
+    "every turn exact and encoded: binds",
+    turns(
+      ...spent.flatMap((row) => [percent(row), amended(percent(row))]),
+      taken({ worker_run: "run%2D9" }),
+      v1({ spend_run: "run%2D20" }),
+    ),
+  ),
+  // An unclaimed reservation names no turn: exact rounds stay native beside it.
+  passes(
+    "exact encoded rounds: binds",
+    turns({ ...one, run_id: "run%2D00" }, two, amended(two), three, v1()),
+  ),
+  // The default policy folds the same rows.
+  ...["run-9", "run%2D20"].map((worker_run) =>
+    plain.made({
+      name: `encoded turn, default policy, legacy rounds beside the cap turn ${worker_run}`,
+      ledger: lines(
+        plain.ranged(),
+        ...plain.spent.map((row, at) => legacy(row, at === 0 ? { run_id: "run%2D00" } : {})),
+        plain.cap({ worker_run, selection: "sel-9", exact_run: true }),
+      ),
+      oracleExitCode: 3,
+      defers: true,
+    }),
+  ),
+  plain.made({
+    name: "encoded turn, default policy, plain legacy rounds beside an encoded cap turn",
+    ledger: lines(
+      plain.ranged(),
+      ...plain.spent.map((row) => legacy(row)),
+      plain.cap({ worker_run: "run%2D20", selection: "sel-9", exact_run: true }),
+    ),
+    defers: true,
+  }),
+]);

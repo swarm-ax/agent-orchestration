@@ -33,7 +33,6 @@ const assets = (body: string, rows: string[]): Partial<Case> => ({
 });
 const ALIASES = "preferences:\n  ledger:\n    repo_aliases:\n      ";
 const WT = "t3-0a1b2c3d";
-const DERIVE = "repository name needs the derivation rules";
 const outside = (name: string, folder: string, extra: Partial<Case> = {}): Case =>
   blocked(`outside a checkout: ${name}`, [], {
     inside: folder,
@@ -205,13 +204,13 @@ const cases: Case[] = [
     files: { "p.md": plan([PENDING]) },
     git: "",
   }),
-  // Python keeps the name; the engine cannot tell this alias from none, so it must not answer.
+  // The plan reader defers on cycles before deriving a repository.
   defers("an alias to itself of a worktree-like folder", [], "repo alias cycle", {
     inside: WT,
     files: { "p.md": plan([PENDING]) },
     ...assets(`${ALIASES}${WT}: ${WT}\n`, []),
   }),
-  defers("a folder name with a space", [], DERIVE, {
+  blocked("a folder name with a space", [], {
     inside: "my repo",
     files: { "p.md": plan([PENDING]) },
   }),

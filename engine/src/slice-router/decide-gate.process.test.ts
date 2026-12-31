@@ -118,11 +118,10 @@ const cases: Case[] = [
     state: (file) => decidePending(file, "widget"),
   })),
   {
-    name: "decide defers a checkout-derived repo with significant trailing whitespace",
+    name: "decide keeps the unspaced gate pending for an origin with trailing whitespace",
     args: decide,
     noAssets: true,
     origin: true,
-    defers: true,
     state: (file) =>
       JSON.stringify({
         ...JSON.parse(decidePending(file, "widget")),
@@ -173,8 +172,8 @@ function verifyDeferred(
   actual: ReturnType<typeof dispatchSliceC>,
   state: (string | null)[],
   before: (string | null)[],
-  { lock, planPath, index, ledger }: Record<"lock" | "planPath" | "index" | "ledger", string>,
-  oracleRun: (keys: string) => ReturnType<typeof spawnSync>,
+  lock: string,
+  planPath: string,
 ): void {
   assert.deepEqual(Object.keys(actual).sort(), ["reason", "status"]);
   assert.equal(actual.status, "defer");
@@ -182,12 +181,14 @@ function verifyDeferred(
   assert.deepEqual(state, before);
   assert.equal(existsSync(lock), false);
   assert.equal(existsSync(planPath + ".items.lock.sqlite"), false);
+}
+
+function verifyResolved(entry: Case, state: (string | null)[], planPath: string): void {
+  assert.ok(state[0]?.includes('"reason":"resolved-changed"') === true);
   if (entry.origin === true) {
-    const expected = oracleRun("a".repeat(32));
-    assert.equal(expected.status, 0, String(expected.stderr));
-    assert.equal(readFileSync(index, "utf8"), decidePending(planPath, "widget") + "\n");
-    assert.ok(readFileSync(ledger, "utf8").includes(`"ref":"${itemHash("widget")}/`));
-  }
+    assert.equal(state[1], decidePending(planPath, "widget") + "\n");
+    assert.ok(state[0].includes(`"ref":"${itemHash("widget")}/`));
+  } else assert.equal(state[1], null);
 }
 
 for (const entry of cases) {
@@ -275,7 +276,7 @@ for (const entry of cases) {
           timeout: 10_000,
         });
       if (expectsDefer(entry)) {
-        verifyDeferred(entry, actual, state, before, { lock, planPath, index, ledger }, oracleRun);
+        verifyDeferred(entry, actual, state, before, lock, planPath);
         return;
       }
       assert.equal(actual.status, "handled", JSON.stringify(actual));
@@ -290,8 +291,7 @@ for (const entry of cases) {
         assert.equal(state[0], null);
         assert.equal(state[1], before[1]);
       } else if (command === "decide") {
-        assert.ok(state[0]?.includes('"reason":"resolved-changed"') === true);
-        assert.equal(state[1], null);
+        verifyResolved(entry, state, planPath);
       }
       setup();
       if (entry.busy === true) writeFileSync(index, decidePending(planPath));
