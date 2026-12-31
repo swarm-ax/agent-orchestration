@@ -1,4 +1,6 @@
 /** What a run's rows mean: which checkouts `--path` may retire and the one line worth showing. */
+import * as fs from "node:fs";
+
 import { pythonRegex } from "../../parity/regex.ts";
 import { shellQuote } from "../../supervision/text.ts";
 import type { Answer, Run, SwarmreadyRow } from "./swarmready-call.ts";
@@ -22,6 +24,28 @@ export function candidates(run: Run, rows: SwarmreadyRow[]): string[] {
   });
 }
 
+const control = pythonRegex(String.raw`[\x00-\x1f\x7f]+`);
+const notice = pythonRegex(String.raw`^(ownership: )?note:`);
+
+/** Whether `swarmready` could not use the ownership answer for any checkout. */
+const unowned = (rows: SwarmreadyRow[]): boolean =>
+  rows.some((row) => row.ownership === "unknown") &&
+  rows.every((row) => row.ownership === undefined || row.ownership === "unknown");
+
+/** The last failures the ownership command reported, on one bounded line. */
+function ownershipFailure(path: string): string {
+  let text = "";
+  try {
+    text = fs.readFileSync(path, "utf8");
+  } catch {
+    // The command never started.
+  }
+  const lines = text.split("\n").map((line) => line.split(control).join(" ").trim());
+  const failures = lines.filter((line) => line !== "" && !notice.test(line));
+  const shown = failures.slice(-2).join(" | ").slice(0, 600);
+  return shown === "" ? "SwarmReady rejected the ownership answer or it timed out" : shown;
+}
+
 /** The one line worth showing, most urgent first. */
 export function lineFor(run: Run, policy: WorktreePolicy, answer: Answer): string | undefined {
   const prefix = run.request.mode === "auto" ? "note:" : "action:";
@@ -35,6 +59,8 @@ export function lineFor(run: Run, policy: WorktreePolicy, answer: Answer): strin
       return `action: worktrees kept (${row.reason}): container ${found[1]} has a missing bind-mount source; run docker inspect ${found[1]} (or podman), restore the source or stop that container, then rerun`;
   }
   if (answer.failure !== undefined) return `${prefix} ${oneLine(answer.failure)}`;
+  if (unowned(answer.rows))
+    return `${prefix} ownership unknown, every checkout is kept: ${ownershipFailure(run.ownershipErrors)}`;
   if (run.request.operation !== "retire" || run.request.mode !== "auto") return undefined;
   if (policy.retire !== "auto")
     return "note: retirement is not automatic under this policy; every worktree is kept";
