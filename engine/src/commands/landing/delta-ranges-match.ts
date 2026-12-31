@@ -62,40 +62,71 @@ function textOnly(git: Git, paths: readonly string[], old: Range, next: Range): 
   }
   return true;
 }
-/** Range facts that may need a replay. With a `guess`, each one that does answers the guess. */
+/** The replay answers that one probed decision assumes. `next` moves to an untried combination. */
+class Guesses {
+  private readonly trail: { key: string; answer: boolean }[] = [];
+  ask(key: string): boolean {
+    const known = this.trail.find((guess) => guess.key === key);
+    if (!known) this.trail.push({ key, answer: false });
+    return known?.answer === true;
+  }
+  next(): boolean {
+    while (this.trail.at(-1)?.answer === true) this.trail.pop();
+    const last = this.trail.at(-1);
+    if (last) last.answer = true;
+    return last !== undefined;
+  }
+}
+/** Range facts that may need a replay. With `guesses`, those that do ask it instead of Git. */
 export class RangeFacts {
+  guesses: Guesses | undefined;
   private readonly known = new Map<string, boolean>();
+  private readonly probed = new Map<string, "yes" | "no" | "replay">();
   private readonly from: Source;
   private readonly paths: readonly string[];
-  private readonly guess: boolean | undefined;
-  constructor(from: Source, paths: readonly string[], guess: boolean | undefined) {
+  constructor(from: Source, paths: readonly string[]) {
     this.from = from;
     this.paths = paths;
-    this.guess = guess;
+  }
+  /** Answer replays with guesses until `guesses` is unset. */
+  guess(): Guesses {
+    this.guesses = new Guesses();
+    return this.guesses;
   }
   private once(key: string, work: () => boolean): boolean {
     const known = this.known.get(key) ?? work();
     this.known.set(key, known);
     return known;
   }
+  /** What a match is without a replay. */
+  private probe(old: Range, next: Range): "yes" | "no" | "replay" {
+    const { git } = this.from;
+    if (textOnly(git, this.paths, old, next)) return "yes";
+    // Replaying a range onto its own head changes nothing.
+    if (next.base === old.head) return emptyDelta(git, next.base, next.head) ? "yes" : "no";
+    const read = readOnly(git);
+    if (preserves(read.git, old, next, true, false)) return "yes";
+    const may = read.asked() || preserves(read.git, old, next, true, true);
+    return may || mergeUpdate(git, old, next) ? "replay" : "no";
+  }
   /** `matches_range`. */
   matches(old: Range, next: Range): boolean {
-    if (keyOf(old) === keyOf(next)) return true;
-    return this.once(keyOf(old) + " " + keyOf(next), () => {
-      const { git } = this.from;
-      if (textOnly(git, this.paths, old, next)) return true;
-      if (this.guess === undefined)
+    const [from, to] = [keyOf(old), keyOf(next)];
+    if (from === to) return true;
+    const key = from + " " + to;
+    if (!this.guesses)
+      return this.once(key, () => {
+        const { git } = this.from;
+        if (textOnly(git, this.paths, old, next)) return true;
         return preserves(git, old, next, false) || automatic(git, old, next, false);
-      // Replaying a range onto its own head changes nothing.
-      if (next.base === old.head) return emptyDelta(git, next.base, next.head);
-      const read = readOnly(git);
-      const same = preserves(read.git, old, next, true, this.guess);
-      return same || (this.guess && (read.asked() || mergeUpdate(git, old, next)));
-    });
+      });
+    const probed = this.probed.get(key) ?? this.probe(old, next);
+    this.probed.set(key, probed);
+    return probed === "replay" ? this.guesses.ask(key) : probed === "yes";
   }
   /** `_is_automatic_merge`. A replay's store would hide the checkout's objects from `rev-parse`. */
   automatic(sha: string): boolean {
-    if (this.guess !== undefined) return this.guess;
+    if (this.guesses) return this.guesses.ask(sha);
     const { git, pre, o } = this.from;
     const real: Git = (args, input) => {
       if (args.at(-2) !== "--git-path") return git(args, input);

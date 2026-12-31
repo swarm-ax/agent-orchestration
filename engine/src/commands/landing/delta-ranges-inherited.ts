@@ -39,7 +39,7 @@ function predecessors(w: DeltaWalk, matching: readonly Pair[], cutoff: number) {
     if (seen.has(key) || !delta || delta.from === delta.head) continue;
     seen.add(key);
     const { base, from } = delta;
-    const earlier = w.rows.filter(([m, r]) => m < n && r.base === base && r.head === from);
+    const earlier = w.earlier(n, { base, head: from });
     if (earlier.length === 0) continue;
     // A round with findings can expose predecessors even when it leaves work for a later delta.
     if (established || !found(row)) {
@@ -49,7 +49,7 @@ function predecessors(w: DeltaWalk, matching: readonly Pair[], cutoff: number) {
       }
     }
     add({ base, head: from }, established, false);
-    for (const head of w.between(delta)) add({ base, head }, established, true);
+    for (const head of w.between(n, delta)) add({ base, head }, established, true);
     const later = next.later || n > cutoff;
     for (const pair of earlier) pending.push({ pair, established, later });
   }
@@ -70,14 +70,14 @@ function deltaFindings(w: DeltaWalk, matching: readonly Pair[]): Pair[] {
     const classes = row.finding_classes;
     const regression = rev.isMap(classes) && Object.hasOwn(classes, "regression-vs-base");
     if (!ok && n <= cutoff && (!regression || superseded)) continue;
-    const reached = sources.filter(({ range, skipped }) =>
+    const reaches = ({ range, skipped }: Source) =>
       skipped
         ? !ok && keyOf(examined) === keyOf(range)
-        : w.facts.matches(examined, range) || (!ok && w.facts.matches(range, examined)),
-    );
+        : w.facts.matches(examined, range) || (!ok && w.facts.matches(range, examined));
     const direct = ok && matching.some(([m]) => m === n);
-    if (direct || reached.length > 0) related.set(n, row);
-    if ((direct && established) || reached.some((s) => s.established)) sure.set(n, row);
+    const certain = (direct && established) || sources.some((s) => s.established && reaches(s));
+    if (certain) sure.set(n, row);
+    if (certain || direct || sources.some((s) => !s.established && reaches(s))) related.set(n, row);
   }
   // Evidence reached only through rounds with unresolved findings cannot clear established holds.
   const open = new Map([...unresolved(sorted(sure)), ...unresolved(sorted(related))]);
@@ -150,6 +150,6 @@ export function checkRanges(w: DeltaWalk, matching: readonly Pair[]): void {
   });
   const may = (git: rev.Git) => owns.some((own) => w.links().some((l) => mayMatch(git, own, l)));
   const read = readOnly(w.from.git);
-  if (matching.length > 0 && (may(read.git) || (read.asked() && may(w.from.git))))
-    defer("cross-base delta");
+  // A match that only a replay could tell is Python's too.
+  if (matching.length > 0 && (may(read.git) || read.asked())) defer("cross-base delta");
 }

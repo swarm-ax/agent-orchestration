@@ -65,7 +65,9 @@ void test("delta predecessor walk terminates on a 1,100-round chain containing a
   };
   const allRows = [...rows, late];
   const lastRow = rows[rows.length - 1] as Record<string, unknown>;
+  const asked = new Map<string, number>();
   const git = (args: readonly string[]) => {
+    asked.set(args.join(" "), (asked.get(args.join(" ")) ?? 0) + 1);
     const out = (text: string, code = 0) => ({
       code,
       text,
@@ -97,16 +99,32 @@ void test("delta predecessor walk terminates on a 1,100-round chain containing a
       },
     },
   } as unknown as Parameters<typeof landing>[0];
-  assert.throws(
-    () =>
-      landing(
-        rc,
-        allRows,
-        [[rows.length, lastRow]],
-        { base, head: heads[heads.length - 1] as string },
-        [],
-        false,
-      ),
-    (err: unknown) => err instanceof LandingError && err.message.includes("--resolves late"),
-  );
+  // Bound the set lookups, not the time: a walk that rescans the history per round and span is cubic.
+  const has = Reflect.get(Set.prototype, "has") as (this: Set<unknown>, value: unknown) => boolean;
+  const limit = 10 * rows.length ** 2;
+  let lookups = 0;
+  Set.prototype.has = function (this: Set<unknown>, value: unknown) {
+    if (++lookups > limit) throw new Error("more than " + String(limit) + " set lookups");
+    return has.call(this, value);
+  };
+  try {
+    assert.throws(
+      () =>
+        landing(
+          rc,
+          allRows,
+          [[rows.length, lastRow]],
+          { base, head: heads[heads.length - 1] as string },
+          [],
+          false,
+        ),
+      (err: unknown) => err instanceof LandingError && err.message.includes("--resolves late"),
+    );
+  } finally {
+    Set.prototype.has = has;
+  }
+  // Each span is read once, and the advice reads the last one again.
+  const spans = [...asked].filter(([args]) => args.startsWith("rev-list --ancestry-path"));
+  assert.ok(spans.length >= rows.length - 2);
+  assert.ok(spans.filter(([, times]) => times > 1).length <= 1);
 });

@@ -103,11 +103,12 @@ function deltaReviews(c: Context, matching: readonly Pair[]): Pair[] {
 function stale(c: Context, { base, head }: DeltaWalk["target"]): never {
   const { rc, walk, lines } = c;
   const heads = walk.rows
-    .filter(([, r]) => r.base === base && walk.covers(base, String(r.head)))
+    .filter(([, r]) => r.base === base)
     .map(([, r]) => String(r.head))
     .reverse();
   const follows = (sha: string) => rc.git(["merge-base", "--is-ancestor", sha, head]).code === 0;
-  const from = heads.find(follows) ?? heads[0];
+  const covered = (sha: string) => walk.covers(base, sha);
+  const from = heads.find((sha) => covered(sha) && follows(sha)) ?? heads.find(covered);
   if (from === undefined || rev.truthy(rc.pol.lp.options["text_only_paths"]))
     return defer("stale delta history");
   lines.push(`review evidence: stale ${base}..${from}`);
@@ -142,6 +143,23 @@ function recoversMerge(walk: DeltaWalk, row: Row): boolean {
   if (row.base === base || row.head === head || !rev.resolutionTarget(row)) return false;
   return walk.commits({ base: String(row.head), head }, "--merges").size > 0;
 }
+/** The most combinations of replay answers that one landing tries. */
+const MAX_GUESSES = 32;
+/** Before the lock: decide for every answer that the replays may give, so that a call which may
+ * defer replays nothing. */
+function foresee({ rc, walk, lines }: Context, matching: readonly Pair[], checkPass: PassCheck) {
+  const guesses = walk.facts.guess();
+  let tries = 0;
+  do {
+    if (++tries > MAX_GUESSES) defer("too many replay answers");
+    try {
+      decide({ rc, walk, lines: [...lines] }, matching, checkPass);
+    } catch (err) {
+      if (!(err instanceof LandingAdviceError)) throw err;
+    }
+  } while (guesses.next());
+  walk.facts.guesses = undefined;
+}
 export function landing(
   rc: RC,
   rows: readonly Row[],
@@ -152,16 +170,9 @@ export function landing(
 ): Result {
   if (rows.some((r) => typeof (r.run_id ?? "") !== "string")) defer("missing delta run");
   const { o, pre, pol, git, entries } = rc;
-  const walk = (guess?: boolean) =>
-    new DeltaWalk({ o, pre, pol, git, entries }, rows, target, guess);
-  const checkPass = checkAuthors({ ...rc }, walk(), matching, lines);
-  checkRanges(walk(), matching);
-  // Before the lock, both answers of each replay come first: a call that defers replays nothing.
-  for (const guess of probe ? [false, true] : [])
-    try {
-      decide({ rc, walk: walk(guess), lines: [...lines] }, matching, checkPass);
-    } catch (err) {
-      if (!(err instanceof LandingAdviceError)) throw err;
-    }
-  return decide({ rc, walk: walk(), lines }, matching, checkPass);
+  const walk = new DeltaWalk({ o, pre, pol, git, entries }, rows, target);
+  const checkPass = checkAuthors({ ...rc }, walk, matching, lines);
+  checkRanges(walk, matching);
+  if (probe) foresee({ rc, walk, lines }, matching, checkPass);
+  return decide({ rc, walk, lines }, matching, checkPass);
 }
