@@ -40,8 +40,32 @@ function matchesPath(requested: string, reported: string): boolean {
   }
 }
 
-export function requirePathVerdict(run: Run, path: string, answer: Answer): void {
-  if (answer.failure !== undefined) throw new Error(answer.failure);
+function pathLookupNext(run: Run, row: SwarmreadyRow | undefined): string {
+  return typeof row?.next === "string" && row.next.trim() !== ""
+    ? row.next
+    : `git -C ${shellQuote(run.root)} worktree list --porcelain`;
+}
+
+/** A reliable registration result can explain the failed lookup even if ownership also failed. */
+function failedPathAnswer(run: Run, path: string, answer: Answer, failure: string): Answer {
+  if (answer.unanswered === true) throw new Error(failure);
+  const missing = answer.rows.find(
+    (row) =>
+      row.verdict === "keep" &&
+      row.reason === "registration-missing" &&
+      row.path !== undefined &&
+      matchesPath(path, row.path),
+  );
+  if (missing === undefined) throw new Error(failure);
+  return {
+    rows: [],
+    failure: `registration-missing. Run ${pathLookupNext(run, missing)}`,
+    unanswered: true,
+  };
+}
+
+export function requirePathVerdict(run: Run, path: string, answer: Answer): Answer {
+  if (answer.failure !== undefined) return failedPathAnswer(run, path, answer, answer.failure);
   const [first] = answer.rows;
   const problem = answer.rows.find((row) => row.path === undefined || queryErrors.has(row.reason));
   if (
@@ -51,13 +75,9 @@ export function requirePathVerdict(run: Run, path: string, answer: Answer): void
     (first.verdict === "keep" || first.verdict === "retire") &&
     matchesPath(path, first.path)
   )
-    return;
+    return answer;
 
-  const row = problem ?? first;
-  const next =
-    typeof row?.next === "string" && row.next.trim() !== ""
-      ? row.next
-      : `git -C ${shellQuote(run.root)} worktree list --porcelain`;
+  const next = pathLookupNext(run, problem ?? first);
   if (problem?.reason === "registration-missing")
     throw new Error(
       `registration-missing: --path must match a registered worktree in --repo-dir. Next: ${next}`,

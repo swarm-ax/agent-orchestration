@@ -198,10 +198,16 @@ void test("a scoped preview fails when Swarmready gives no verdict for the reque
 void test("the requested registration failure takes precedence over an ownership error", async (t) => {
   const path = "/w/missing";
   const next = "git worktree list --porcelain";
-  const failure = { message: "ownership check failed", nextAction: "orch worktrees ownership --json" };
+  const failure = {
+    message: "ownership check failed",
+    nextAction: "orch worktrees ownership --json",
+  };
   for (const reported of [path, "/w/unrelated"]) {
     const body = JSON.stringify({
-      data: [row("/w/a", { reason: "unknown-orchestration-owner" }), row(reported, { reason: "registration-missing", next })],
+      data: [
+        row("/w/a", { reason: "unknown-orchestration-owner" }),
+        row(reported, { reason: "registration-missing", next }),
+      ],
       error: failure,
     });
     const { report } = await run(t, { operation: "preview", path }, [{ status: 1, body }]);
