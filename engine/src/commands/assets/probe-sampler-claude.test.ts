@@ -86,7 +86,7 @@ void test("Claude matches the Python OAuth request, window order, rounding and s
   const context = { cacheDir: "", fresh: false, cacheTtl: 300 };
   const cfg = { config_dir: "~/custom" };
   const body = {
-    five_hour: { utilization: "81.25", resets_at: FUTURE },
+    five_hour: { utilization: "81.25", resets_at: "2026-W52-5T01:00:00.000001Z" },
     seven_day: { utilization: 81.24, resets_at: "2026-12-30" },
     extra_usage: {
       is_enabled: true,
@@ -131,6 +131,9 @@ void test("Claude matches cache reuse, fresh checks, backoff and stale notes", a
   const pyCache = join(env.HOME, "python-cache");
   const tsCache = join(env.HOME, "native-cache");
   const body = { five_hour: { utilization: 23.44, resets_at: FUTURE } };
+  const iso = "2026-12-25T00:15:00.000003+02:00";
+  const { parseLiveProbeNow } = await import("./probe-live-args.ts");
+  const { now } = parseLiveProbeNow(iso, { TZ: "UTC" });
   for (const [status, fresh, retryAfter] of [
     [200, false, ""],
     [500, false, ""],
@@ -138,15 +141,15 @@ void test("Claude matches cache reuse, fresh checks, backoff and stale notes", a
     [429, true, "Fri, 25 Dec 2026 00:20:00 +0200"],
     [200, true, ""],
   ] as const) {
-    const expected = oracle(env, "claude", [
-      { _cache_dir: pyCache, _fresh: fresh },
-      status,
-      body,
-      retryAfter,
-    ]);
+    const expected = oracle(
+      env,
+      "claude",
+      [{ _cache_dir: pyCache, _fresh: fresh }, status, body, retryAfter],
+      iso,
+    );
     const got = probeClaude(
       {},
-      NOW,
+      now,
       { cacheDir: tsCache, fresh, cacheTtl: 300 },
       {
         env,
@@ -403,7 +406,7 @@ void test("the quota sink accepts Z and rejects clocks without a supported UTC s
   const { deferralReason } = await import("../shared/result.ts");
   const path = join(env.HOME, "ledger.jsonl");
   const reading = { provider: "demo", window: "5h", used_percent: 25, resets_at: FUTURE };
-  for (const iso of ["2026-12-25T00:15:00+0200", "2026-12-25T00:15:00"]) {
+  for (const iso of ["2026-12-25T00:15:00+2500", "2026-12-25T00:15:00"]) {
     assert.throws(
       () => appendQuotaSamples(path, [reading], iso, 15, env),
       (err) => deferralReason(err) !== undefined,
@@ -433,4 +436,34 @@ void test("Claude defers without caching a 429 when curl cannot emit response he
     (err) => deferralReason(err) !== undefined,
   );
   assert.equal(existsSync(cacheDir), false);
+});
+
+void test("history compares exact week instants before formatting the ledger second", async (t) => {
+  const { appendQuotaSamples } = await import("./probe-sample-sink.ts");
+  const env = sandbox(t);
+  const sample = { provider: "demo", window: "5h", used_percent: 25, resets_at: FUTURE };
+  for (const [fraction, count] of [
+    ["000001", 1],
+    ["000002", 2],
+  ] as const) {
+    const path = join(env.HOME, fraction + ".jsonl");
+    const old = {
+      ...sample,
+      event: "quota-sample",
+      ts: "2026-W52-5T00:14:59.999999Z",
+      resets_at: "20261225T010100." + fraction + "Z",
+    };
+    writeFileSync(path, JSON.stringify(old) + "\n");
+    appendQuotaSamples(
+      path,
+      [{ ...sample, resets_at: "20261225T010000.000001Z" }],
+      "20261225T001500.000001+0000",
+      15,
+      env,
+    );
+    const lines = readFileSync(path, "utf8").trim().split("\n");
+    assert.equal(lines.length, count);
+    if (count === 2)
+      assert.equal((JSON.parse(lines[1] ?? "") as { ts: string }).ts, "2026-12-25T00:15:00+00:00");
+  }
 });

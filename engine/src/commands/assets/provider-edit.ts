@@ -31,6 +31,8 @@ export const toFieldValue = (v: YamlValue): YamlFieldValue => {
   return o;
 };
 
+const SUBSECOND = pythonRegex(String.raw`^(....-..-..T..:..:..)\.[0-9]+(?=[+-])`);
+export const displaySecond = (iso: string): string => iso.replace(SUBSECOND, "$1");
 const updatedLine = pythonRegex(String.raw`^updated:\s*`);
 const versionLine = pythonRegex(String.raw`^version:\s*`);
 const providersHeader = pythonRegex(String.raw`^providers:\s*(?:#.*)?\Z`);
@@ -62,11 +64,11 @@ export function updateTopUpdated(lines: readonly string[], nowIso: string): stri
   const upd = next.findIndex((line) => updatedLine.test(line));
   if (upd !== -1) {
     const line = next[upd] ?? "";
-    next[upd] = `updated: ${nowIso}${line.slice(stripComment(line).length)}`;
+    next[upd] = `updated: ${displaySecond(nowIso)}${line.slice(stripComment(line).length)}`;
     return next;
   }
   const ver = next.findIndex((line) => versionLine.test(line));
-  next.splice(ver === -1 ? 0 : ver + 1, 0, `updated: ${nowIso}`);
+  next.splice(ver === -1 ? 0 : ver + 1, 0, `updated: ${displaySecond(nowIso)}`);
   return next;
 }
 
@@ -163,10 +165,11 @@ export function formatYamlField(ind: number, key: string, value: YamlFieldValue)
 
 /** Port of the read prelude of Python `_assets_edit`. */
 export function prepareAssetsLines(content: string | undefined, nowIso: string): string[] {
-  if (content === undefined) return ["version: 1", `updated: ${nowIso}`, "providers:"];
+  if (content === undefined)
+    return ["version: 1", `updated: ${displaySecond(nowIso)}`, "providers:"];
   admitAssetsText(content);
   const lines = splitLines(content);
-  if (lines.length === 0) lines.push("version: 1", `updated: ${nowIso}`);
+  if (lines.length === 0) lines.push("version: 1", `updated: ${displaySecond(nowIso)}`);
   if (!lines.some((line) => line.startsWith("providers:"))) lines.push("providers:");
   return lines;
 }
@@ -231,7 +234,10 @@ export function editProviderLines(
   clearKeys: readonly string[] = [],
   admitted?: YamlMap,
 ): string[] {
-  let next = lines.length === 0 ? ["version: 1", `updated: ${nowIso}`, "providers:"] : [...lines];
+  let next =
+    lines.length === 0
+      ? ["version: 1", `updated: ${displaySecond(nowIso)}`, "providers:"]
+      : [...lines];
   const assets = admitted ?? admitAssetsMapping(next.join("\n"));
   if (!next.some((line) => line.startsWith("providers:"))) next.push("providers:");
   const resolvedPid = resolvePoolId(assets, pid);

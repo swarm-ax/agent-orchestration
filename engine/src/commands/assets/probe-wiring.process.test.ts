@@ -205,7 +205,7 @@ for (const setting of [
   });
 }
 
-for (const tsValue of ["2026-W52-5", NOW]) {
+for (const tsValue of ["2026-W52-5T12Z", NOW]) {
   void test(`quota history checks prior reading at ${tsValue} before updating assets`, (t) => {
     const py = fixture(t);
     const ts = fixture(t);
@@ -425,3 +425,52 @@ for (const route of historyCases) {
     if (route.missing === true && route.init !== true) assert.deepEqual(inventory(ts.home), before);
   });
 }
+
+void test("week clock controls history age but assets and rows display whole seconds", (t) => {
+  const py = fixture(t);
+  const ts = fixture(t);
+  for (const box of [py, ts]) {
+    seed(box);
+    box.args[3] = "2026-W52-5T12:00:30.000002+00:00:30";
+    fs.writeFileSync(
+      box.ledger,
+      JSON.stringify({
+        event: "quota-sample",
+        provider: "codex",
+        window: "5h",
+        used_percent: 99,
+        ts: "2026W525T120000.000001Z",
+        resets_at: RESET,
+        idempotency_key: "prior",
+      }) + "\n",
+    );
+  }
+  const expected = oracle(py);
+  assert.equal(expected.exitCode, 4, expected.stderr);
+  assert.deepEqual(assets.runProbeCommand(ts.args, ts), expected);
+  assert.deepEqual(fs.readFileSync(ts.file), fs.readFileSync(py.file));
+  assert.deepEqual(rows(ts.ledger), rows(py.ledger));
+});
+
+void test("unsupported zone defers before assets, locks and sampler calls", (t) => {
+  const box = fixture(t);
+  let calls = 0;
+  const result = runLiveProbeCommand(box.args, {
+    env: { ...box.env, TZDIR: box.home },
+    ops: {
+      readFile() {
+        calls++;
+        return undefined;
+      },
+    },
+    samplers: {
+      codex() {
+        calls++;
+        return { ok: false, error: "unverified" };
+      },
+    },
+  });
+  assert.equal(result.status, "defer");
+  assert.equal(calls, 0);
+  assert.deepEqual(fs.readdirSync(box.home), ["assets.yaml"]);
+});

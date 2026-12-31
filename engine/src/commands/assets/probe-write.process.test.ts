@@ -380,3 +380,11 @@ await test("probe answers an unsupported shape found under lock K with a rerun a
   );
   assert.equal(readFileSync(file, "utf8"), unsupported);
 });
+
+await test("a fractional offset cancels exactly at provider, group and model expiry", (t) => {
+  const due = "2026-12-25T12:00:30.000006+00:00:30.000005";
+  const assets = EXPIRED_GROUP_ASSETS.replaceAll("2026-12-25T11:00:00+00:00", due)
+    .replace("2026-12-25T10:30:00+00:00", due)
+    .replace("2026-12-26T10:30:00+00:00", "2026-W52-5T12:00:00.000002Z");
+  assertMatchesPython(t, assets, (f) => ["--assets", f, "--now", "20261225T120000.000001Z"]);
+});
