@@ -16,7 +16,7 @@ import { basename, dirname, join } from "node:path";
 
 import { stringifyJsonAscii } from "../../core/json-ascii.ts";
 import { strip } from "../../core/yaml.ts";
-import { markWrite, recordOutput, syncMode } from "../../slice-router/wrote.ts";
+import { freshId, markWrite, recordOutput, syncMode } from "../../slice-router/wrote.ts";
 import { deferOnUnsafeLock, holdLockDb } from "../shared/lock-db.ts";
 import { Deferral, deferNow } from "../shared/result.ts";
 import { isAbsent } from "../shared/sandbox.ts";
@@ -160,7 +160,7 @@ export function replaceHostMarker(line: string, marker: string, host: string): s
 export function hostLine(env: Env, makeLine: (host: string) => string): string | (() => string) {
   const host = prepareHostId(env);
   if (host.value !== undefined) return makeLine(host.value);
-  const marker = crypto.randomUUID().replaceAll("-", "");
+  const marker = freshId();
   const line = makeLine(marker);
   return () => replaceHostMarker(line, marker, host.ensure());
 }

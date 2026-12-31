@@ -8,20 +8,14 @@ import { durability, physical } from "./idempotency-durable.ts";
 import {
   encode,
   fileFlock,
+  fileFlockAnswers,
   isDurableFailure,
-  isValidReceiptFile,
   type Completion,
   type Revalidate,
 } from "./idempotency-store.ts";
 import { askNewKey, invalidKeyMessage, validKey, validRetention } from "./rpc-key-validation.ts";
 import { dispatchSliceC } from "./slice-router/entry.ts";
-import {
-  beforeEffects,
-  recordedOutputs,
-  resetWrite,
-  writeGuard,
-  writeTarget,
-} from "./slice-router/wrote.ts";
+import { recordedOutputs, resetWrite, writeGuard, writeTarget } from "./slice-router/wrote.ts";
 
 export { askNewKey, encode, invalidKeyMessage, isDurableFailure, validKey };
 
@@ -120,8 +114,8 @@ const runSliceC: KeyedRun = (command, args, { cwd, env }) => {
 
 type ResolvedKeyed = {
   parsed: KeyedArgs;
+  key: string;
   root: string;
-  path: string;
   ledger: string;
   days: number;
   fingerprint: string;
@@ -173,11 +167,10 @@ function resolveKeyed(
       code: -32000,
       message: "set AO_IDEMPOTENCY_RETENTION_DAYS to a positive whole number of days and retry",
     };
-  const path = join(root, createHash("sha256").update(key).digest("hex") + ".json");
   return {
     parsed,
+    key,
     root,
-    path,
     ledger,
     days: Number(days),
     fingerprint,
@@ -185,6 +178,15 @@ function resolveKeyed(
     env,
     run: cli ?? runSliceC,
   };
+}
+
+/** Whether TypeScript would answer this keyed call, judged without a write or a lock. */
+function keyedAnswers(command: string, call: ResolvedKeyed, caller: Caller): boolean {
+  const { parsed, root, ledger, days, fingerprint, run } = call;
+  const probe = { ...caller, env: { ...call.env, AO_LEDGER_CACHE: "0" } };
+  return fileFlockAnswers(root, call.key, days, { fingerprint, ledger }, () =>
+    capture(command, parsed, probe, ledger, run),
+  );
 }
 
 /** Read-only check for batch admission: true means TS can answer (result or error), false means defer. */
@@ -195,29 +197,8 @@ export function preflightKeyed(
   key: string,
 ): boolean {
   try {
-    const resolved = resolveKeyed(command, argv, caller, key);
-    if (resolved === undefined) return false;
-    if ("code" in resolved) return true;
-    fs.accessSync("/usr/bin/flock", fs.constants.X_OK);
-    const rootInfo = fs.lstatSync(resolved.root, { throwIfNoEntry: false });
-    if (rootInfo !== undefined) {
-      if (rootInfo.isFile()) return true;
-      if (!rootInfo.isDirectory()) return false;
-    }
-    const existing = fs.lstatSync(resolved.path, { throwIfNoEntry: false });
-    if (existing !== undefined) {
-      if (!existing.isFile()) return false;
-      return isValidReceiptFile(resolved.path);
-    }
-    return (
-      resolved.parsed.refusal !== undefined ||
-      beforeEffects(() =>
-        resolved.run(command, resolved.parsed.clean, {
-          ...caller,
-          env: { ...resolved.env, AO_LEDGER_CACHE: "0" },
-        }),
-      )?.status !== "defer"
-    );
+    const call = resolveKeyed(command, argv, caller, key);
+    return call !== undefined && ("code" in call || keyedAnswers(command, call, caller));
   } catch {
     return false;
   }
@@ -237,24 +218,16 @@ export function keyedMutation(
     const resolved = resolveKeyed(command, argv, caller, key, cli, gate);
     if (resolved === undefined || "code" in resolved) return resolved;
     const { parsed, root, ledger, days, fingerprint, durable, env, run } = resolved;
-    // Rule #3000: decide deterministic defers read-only before mkdir/lock on fresh pipe keys.
-    // Non-pipe RPC keeps base lock semantics; gates own their own admission callback.
-    const admit = gate
-      ? gate.admit
-      : caller.pipe === true
-        ? () =>
-            parsed.refusal !== undefined ||
-            beforeEffects(() =>
-              run(command, parsed.clean, { ...caller, env: { ...env, AO_LEDGER_CACHE: "0" } }),
-            )?.status !== "defer"
-        : undefined;
+    // Rule #3000: a pipe or no-Python call decides its defers read-only, before mkdir and lock.
+    // Other RPC keeps base lock semantics; gates own their own admission callback.
+    if (!gate && caller.pipe === true && !keyedAnswers(command, resolved, caller)) return undefined;
     return fileFlock(
       root,
       key,
       days,
       { fingerprint, ledger },
       () => (gate ? gate.run(ledger) : capture(command, parsed, { ...caller, env }, ledger, run)),
-      { durable: durable ? caller : undefined, revalidate: gate?.revalidate, admit },
+      { durable: durable ? caller : undefined, revalidate: gate?.revalidate, admit: gate?.admit },
     );
   } catch {
     return undefined;

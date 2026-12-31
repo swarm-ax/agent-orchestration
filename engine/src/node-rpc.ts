@@ -106,7 +106,6 @@ export async function nodeRpc(): Promise<number | undefined> {
         state.invalidEngine ??= message;
       });
     },
-    noPython,
     onRefuse: () => {
       state.refused = true;
     },

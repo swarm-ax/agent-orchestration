@@ -12,13 +12,13 @@ import {
 import {
   admitCommand,
   findBlockedBatchStep,
-  handleDeferredStep,
   isValidRpcId,
+  lateDeferReply,
   notRunReply,
   parserReply,
+  rangeRefusal,
   refusedBatchReplies,
   resolveCaller,
-  resolveRangeError,
   usageError,
   type PreflightStep,
   type RpcReply as Reply,
@@ -35,6 +35,7 @@ import {
 } from "./rpc-idempotency.ts";
 import {
   resetWrite,
+  vetoesPython,
   withSyncMode,
   setReadOnlyQuery,
   writeGuard,
@@ -66,10 +67,14 @@ const supported = new Set([
 type RpcOptions = {
   permit?: Permit | undefined;
   durable?: boolean | undefined;
-  noPython?: boolean | undefined;
   onRefuse?: (() => void) | undefined;
 };
-type Caller = { cwd: string; env: NodeJS.ProcessEnv; pipe?: boolean } & RpcOptions;
+type Caller = {
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  pipe?: boolean;
+  noPython?: boolean;
+} & RpcOptions;
 const error = (id: unknown, code: number, message: string, data?: string): Reply => ({
   jsonrpc: "2.0",
   id,
@@ -332,29 +337,23 @@ function execute(request: unknown, caller: Caller | undefined): string | undefin
   const batch = Array.isArray(request) && request.length > 0;
   const steps = (batch ? request : [request]).map((item: unknown) => step(item, caller, batch));
   const held = steps.some(({ action }) => typeof action === "object" && refused.has(action));
-  const blocked = findBlockedBatchStep(steps, held, defer);
-  if (blocked !== undefined) {
+  // Until a step writes, one that needs Python stops the whole batch, whatever ran before it.
+  const stop = (blocked: PreflightStep): string | undefined => {
     if (caller?.noPython !== true) return undefined;
     caller.onRefuse?.();
-    return encodeReplies(
-      refusedBatchReplies(
-        steps,
-        blocked.command,
-        "step deferred to Python",
-        caller.pipe === true,
-        defer,
-      ),
-      batch,
-    );
-  }
+    return encodeReplies(refusedBatchReplies(steps, blocked, caller.pipe === true), batch);
+  };
+  const blocked = findBlockedBatchStep(steps, held, defer);
+  if (blocked !== undefined) return stop(blocked);
   const replies: Reply[] = [];
   let committed = false;
   for (const item of steps) {
     const unsafe = held && (item.mutation || item.action === defer);
     let response = evalStep(item, unsafe);
     if (response === defer) {
-      response = handleDeferredStep(item, held, committed, caller, defer, adviseRetry);
-      if (response === defer) return undefined;
+      if (!held && !committed) return stop(item);
+      response = held ? notRunReply(item.id) : lateDeferReply(item.id);
+      if (committed) caller?.onRefuse?.();
     }
     if (!unsafe && item.mutation && typeof item.action === "function") committed = true;
     if (item.advise === true && response.error) adviseRetry(response.error);
@@ -372,28 +371,21 @@ export function executeRpc(
 ): string | undefined {
   let request: unknown;
   const extra: RpcOptions = typeof options === "function" ? { permit: options } : options;
+  // Read before the caller's environment replaces the process's own.
+  const noPython = vetoesPython(context);
   try {
     request = decode(raw);
   } catch (cause) {
     if (cause instanceof RangeError) {
-      const ranged = resolveRangeError(context, extra, pipe, defer);
-      return ranged === defer ? undefined : encode(ranged);
+      if (!noPython) return undefined;
+      extra.onRefuse?.();
+      return encode(rangeRefusal(pipe));
     }
     return encode(error(null, -32700, "Parse error"));
   }
   const caller = resolveCaller(context);
   if (!caller) return execute(request, undefined);
   return withCallerProcessState(caller, (valid) =>
-    execute(
-      request,
-      valid
-        ? {
-            ...caller,
-            pipe,
-            ...extra,
-            noPython: extra.noPython === true || caller.env.AO_ALLOW_PYTHON === "0",
-          }
-        : undefined,
-    ),
+    execute(request, valid ? { ...caller, pipe, ...extra, noPython } : undefined),
   );
 }

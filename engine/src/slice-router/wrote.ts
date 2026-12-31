@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
@@ -78,6 +79,10 @@ export function beforeEffects<T>(work: () => T): T | undefined {
     resetWrite();
   }
 }
+
+/** A row id. A dry run ahead of admission takes none, so the ids of the real run do not shift. */
+export const freshId = (): string =>
+  (barred ? "0" : randomUUID()).replaceAll("-", "").padEnd(32, "0");
 
 export function markWrite(path = ""): void {
   beforeWrite?.();

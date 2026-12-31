@@ -159,7 +159,8 @@ export function parseReceipt(text: string): Receipt {
   };
 }
 
-function unreadable(error: unknown): Outcome {
+/** What a receipt that cannot be read answers: a refusal, or `undefined` when only Python decides. */
+export function unreadable(error: unknown): Outcome {
   if (error instanceof PythonReceipt || error instanceof Defer) return undefined;
   if (error instanceof UnreadReceipt) return refused(UNREAD);
   const unparsed = error instanceof PyValueError || error instanceof TypeError;

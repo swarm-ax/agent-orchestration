@@ -1,10 +1,10 @@
-import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 
 import { text, type Flags } from "../../commands-ledger/argv.ts";
 import type { LedgerEnv } from "../../commands-ledger/types.ts";
 import { ASSETS_ENV } from "../../core/entry.ts";
 import { pythonRegex } from "../../parity/regex.ts";
+import { freshId } from "../../slice-router/wrote.ts";
 import { deferNow, finish, handled } from "../shared/result.ts";
 import { flagStamp, localStamp } from "./clock.ts";
 import type { LogAssets } from "./log-assets.ts";
@@ -128,5 +128,5 @@ export function writeOnce(
 export function sealParts(env: LedgerMutationEnv): { key: string; version: string } {
   prepareHostId(env.env);
   if (!VERSION.test(env.skillVersion)) deferNow("skill version needs Python");
-  return { key: randomUUID().replaceAll("-", ""), version: env.skillVersion };
+  return { key: freshId(), version: env.skillVersion };
 }

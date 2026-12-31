@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 
@@ -133,6 +133,16 @@ void test("caller assets and explicit assets can each veto a gate before receipt
   writeFileSync(fx.assets, "preferences:\n  runtime: {engine: python}\n");
   assert.equal(await rpc(req), undefined);
   assert.equal(existsSync(store), false);
+});
+
+void test("a gate whose receipt only Python can read defers without creating a lock", async () => {
+  const digest = await crypto.subtle.digest("SHA-256", Buffer.from("linked"));
+  const receipt = Buffer.from(digest).toString("hex") + ".json";
+  mkdirSync(store, { mode: 0o700 });
+  symlinkSync("missing", join(store, receipt));
+  assert.equal(await rpc(request("review-round", gates["review-round"], "linked")), undefined);
+  assert.deepEqual(readdirSync(store), [receipt]);
+  assert.equal(read(ledger), "");
 });
 
 void test("explicit harness and a first forge call defer without a gate effect", async () => {
