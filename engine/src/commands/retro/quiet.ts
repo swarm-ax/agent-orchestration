@@ -44,5 +44,8 @@ export function upstreamLedger(env: RetroEnv, repo: string, tracking: string | u
       deferNow("repo aliases need Python");
     requirePlainPolicy(resolve(env.cwd), env.env);
   }
-  return join(realPathOf(dir), "ledger.jsonl");
+  const ledger = join(realPathOf(dir), "ledger.jsonl");
+  const info = lstatSync(ledger, { throwIfNoEntry: false });
+  if (info !== undefined && !info.isFile()) deferNow("not a regular file");
+  return ledger;
 }

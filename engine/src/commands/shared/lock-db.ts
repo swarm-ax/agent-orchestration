@@ -1,13 +1,9 @@
 import { accessSync, constants, lstatSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
-import { pathToFileURL } from "node:url";
 
 import {
   acquireLockDb,
   busy,
   deadline,
-  initLockGuard,
-  retry,
   type LockDbHandle,
   type Settings,
 } from "../../index-store/locks.ts";
@@ -107,25 +103,5 @@ export function holdingLockDb<T>(path: string, work: () => T): T {
     } catch {
       // closing the connection dropped the lock
     }
-  }
-}
-
-/** A permanent retro lock, with no creation or initialization on the fallback path. */
-export function holdingExistingLockDb<T>(path: string, work: () => T): T {
-  if ((lstatSync(path, { throwIfNoEntry: false })?.size ?? 0) === 0) deferNow("no retro lock yet");
-  deferOnUnsafeLock(path);
-  if (SIDECARS.some((suffix) => lstatSync(path + suffix, { throwIfNoEntry: false }) !== undefined))
-    deferNow("existing lock has a sidecar");
-  markLock();
-  // mode=rw still refuses creation if the file disappears after the check above.
-  const db = new DatabaseSync(`${pathToFileURL(path).href}?mode=rw`);
-  try {
-    retry(deadline(WAIT), () => db.exec("BEGIN IMMEDIATE"));
-    if (db.prepare("PRAGMA journal_mode").get()?.journal_mode !== "delete")
-      deferNow("existing lock needs Python journal handling");
-    initLockGuard(db, false);
-    return work();
-  } finally {
-    db.close();
   }
 }

@@ -59,6 +59,10 @@ export type Case = {
   umask?: number;
   prepare?: (box: Box) => void;
   defers?: boolean;
+  /** A specific guard must reject the fixture. */
+  deferReason?: string;
+  /** Initialize the lock before installing the fixture's files and sidecars. */
+  retroLock?: true;
   /** Skip when running as root (permission bits do not bind root). */
   needsUser?: boolean;
   skillVersion?: string;
@@ -152,9 +156,10 @@ export function snapshot(dir: string, into: Snapshot = {}, base = dir): Snapshot
 
 function populate(spec: Case, adir: string, work: string): void {
   const ledger = typeof spec.ledger === "function" ? spec.ledger() : spec.ledger;
-  const wanted = spec.emptyAssetsDir === true || spec.home !== undefined;
+  const wanted = spec.emptyAssetsDir === true || spec.home !== undefined || spec.retroLock === true;
   if (wanted || spec.links?.home !== undefined || ledger !== undefined)
     mkdirSync(adir, { recursive: true });
+  if (spec.retroLock === true) holdLockDb(join(adir, "ledger.jsonl.retro.lock.sqlite")).release();
   for (const [base, files] of [
     [adir, spec.home ?? {}],
     [work, spec.files ?? {}],
@@ -249,6 +254,7 @@ export async function register(cases: readonly Case[]): Promise<void> {
         assert.equal(fdCount(), fds, "the handler leaked a descriptor");
         if (spec.defers === true) {
           assert.equal(result.status, "defer", JSON.stringify(result));
+          if (spec.deferReason !== undefined) assert.equal(result.reason, spec.deferReason);
           assert.deepEqual(snapshot(mine.top), before, "a deferral wrote to the sandbox");
           if (spec.deferredOracle !== undefined)
             assert.deepEqual(oracleResult(spec, real), { ...spec.deferredOracle, stderr: "" });

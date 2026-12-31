@@ -1,10 +1,12 @@
-// Case table for upstream routing with an existing retro lock.
+// Case table for upstream routing across numbered archives.
 // Active or archived start + current filing: approval hold or first recorded issue, no writes.
 // A matching close clears the current start. A filing with the same ref replaces it even when
 // issue is empty. Empty released values keep a filing active. Empty recorded issues are skipped.
 // Rotation, removal or replacement before the lock: decide from the resulting segments.
-// Missing/empty lock, unsupported JSON/layout/config or a forge call: defer without creating a
-// lock or changing any file. Flags can refuse before touching the ledger. No route invokes gh.
+// Missing/empty lock + a local answer: initialize the same lock as Python and decide under it.
+// Unsupported JSON/layout/config or a forge call detected during preflight: defer without writes.
+// Unsupported input that arrives at the lock: return the retry refusal after lock creation.
+// Flags can refuse before touching the ledger. No native route invokes gh.
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import {
@@ -20,7 +22,6 @@ import { join } from "node:path";
 import test from "node:test";
 import { setTimeout } from "node:timers/promises";
 
-import { dispatchSliceC } from "../../slice-router/entry.ts";
 import { holdLockDb } from "../shared/lock-db.ts";
 import {
   BOUND,
@@ -35,7 +36,6 @@ import {
   snapshot,
   start,
   timed,
-  via,
   TRACKER,
 } from "./harness.process.test.ts";
 
@@ -52,7 +52,6 @@ const recorded = (extra: object = {}) => ({
 const archived = (archive: string, ledger?: string) => ({
   home: { [ARCHIVE]: archive },
   ...(ledger === undefined ? {} : { ledger }),
-  prepare: seedRetroLock,
 });
 
 await register([
@@ -71,12 +70,21 @@ await register([
     timed(),
     archived(BOUND, rows(filing({ released: [0] }))),
   ),
-  c("upstream leaves a missing lock to Python", timed(), { ledger: BOUND, ...later }),
-  c("upstream leaves an empty lock to Python", timed(), {
+  c("upstream creates a missing lock for a local answer", timed(), { ledger: BOUND }),
+  c("upstream initializes a private empty lock for a local answer", timed(), {
     ledger: BOUND,
     home: { [LOCK]: "" },
-    ...later,
+    umask: 0o077,
   }),
+  c(
+    "upstream would call GitHub and leaves a missing lock absent",
+    timed("--upstream-issue", OWNED),
+    {
+      ledger: BOUND,
+      assetsEnv: "cfg/assets.yaml",
+      ...later,
+    },
+  ),
   c(
     "upstream leaves a tracking alias pointing to the request repo to Python",
     timed().map((arg) => (arg === "demo-app" ? "canonical" : arg)),
@@ -262,39 +270,3 @@ for (const [name, edit] of Object.entries(edits)) {
     },
   );
 }
-
-await test("Slice C passes upstream TZ as given and the existing lock needs no PATH", () => {
-  const spec = c("timezone", via(), { ledger: BOUND, prepare: seedRetroLock });
-  const box = build(spec);
-  const saved = process.env.TZ;
-  const run = (TZ: string | undefined) =>
-    dispatchSliceC("retro-check", spec.args.slice(1), {
-      cwd: box.work,
-      assetsPath: box.assets,
-      route: {
-        assets: { preferences: { runtime: { engine: "ts" } } },
-        env: TZ === undefined ? {} : { TZ },
-        nativeAvailable: true,
-        nodeAvailable: true,
-      },
-    });
-  try {
-    process.env.TZ = "UTC";
-    const differs = { status: "defer", reason: "TZ differs" };
-    // Use a live start to make the handler consult the wall clock.
-    writeFileSync(
-      join(box.adir, ACTIVE),
-      rows(start({ ts: new Date().toISOString().slice(0, 19) + "Z" }), filing()),
-    );
-    assert.deepEqual(run(undefined), differs);
-    assert.deepEqual(run(""), differs);
-    assert.equal(run("UTC").status, "handled");
-    delete process.env.TZ;
-    assert.deepEqual(run(""), differs);
-    assert.equal(run(undefined).status, "handled");
-  } finally {
-    if (saved === undefined) delete process.env.TZ;
-    else process.env.TZ = saved;
-    rmSync(box.top, { recursive: true, force: true });
-  }
-});

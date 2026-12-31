@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -439,6 +440,80 @@ void test("operator-turn keeps its lease beside the explicit assets path", () =>
     assert.equal(existsSync(join(dir, "operator-turns")), false);
   });
 });
+
+const words = (text: string): string[] => text.split(" ");
+const UPSTREAM = words(
+  "--repo demo-app --claim c1 --target-repo maintainers/sample-skill " +
+    "--upstream https://github.com/team/demo-app/issues/12",
+);
+const BOUND = [
+  { event: "retro", phase: "start" },
+  { event: "filing", ref: "group", issue: "#12" },
+]
+  .map((one) =>
+    JSON.stringify({ repo: "demo-app", ts: "2026-12-21T10:00:00+00:00", claim: "c1", ...one }),
+  )
+  .join("\n")
+  .concat("\n");
+
+void test("retro-check --upstream gets TZ as given, unset and empty apart, and needs no PATH", () => {
+  withSandbox((dir, ctx) => {
+    writeFileSync(join(dir, "ledger.jsonl"), BOUND);
+    const lock = join(dir, "ledger.jsonl.retro.lock.sqlite");
+    const run = (over: Record<string, string | undefined>) => {
+      const env = { ...ctx().route.env, ...over };
+      return dispatchSliceC("retro-check", UPSTREAM, { route: route({ env }), cwd: dir });
+    };
+    const saved = process.env.TZ;
+    try {
+      process.env.TZ = "UTC";
+      const differs = { status: "defer", reason: "TZ differs" };
+      assert.deepEqual(run({ TZ: "" }), differs);
+      assert.deepEqual(run({ TZ: undefined }), differs);
+      assert.equal(existsSync(lock), false, "a deferral writes nothing");
+      assert.equal(run({ TZ: "UTC" }).status, "handled");
+      delete process.env.TZ;
+      assert.deepEqual(run({ TZ: "" }), differs);
+      assert.equal(run({ TZ: undefined }).status, "handled");
+    } finally {
+      if (saved === undefined) delete process.env.TZ;
+      else process.env.TZ = saved;
+    }
+    rmSync(lock);
+    assert.equal(run({ TZ: undefined, PATH: undefined }).status, "handled");
+    assert.equal(existsSync(lock), true, "the lock needs no helper on PATH");
+  });
+});
+
+void test(
+  "retro-check --upstream: a refusal after the first write is final, never a defer",
+  {
+    skip: process.getuid?.() === 0,
+  },
+  () => {
+    withSandbox((dir, ctx) => {
+      writeFileSync(join(dir, "ledger.jsonl"), BOUND);
+      chmodSync(dir, 0o500);
+      try {
+        const result = dispatchSliceC(
+          "retro-check",
+          [...UPSTREAM, "--now", "2026-12-21T11:00:00+00:00"],
+          ctx(),
+        );
+        assert.deepEqual(result, {
+          status: "handled",
+          exitCode: 1,
+          stdout: "action: restore access to the retro ledger and rerun retro-check\n",
+          stderr: "",
+        });
+      } finally {
+        chmodSync(dir, 0o700);
+      }
+      assert.equal(existsSync(join(dir, "ledger.jsonl.retro.lock.sqlite")), false);
+      assert.equal(readFileSync(join(dir, "ledger.jsonl"), "utf8"), BOUND);
+    });
+  },
+);
 
 void test("Slice C defers an unavailable route before writing a ledger row", () => {
   withSandbox((dir, ctx) => {

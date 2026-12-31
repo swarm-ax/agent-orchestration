@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
@@ -10,9 +10,7 @@ import {
   build,
   c,
   live,
-  orch,
   register,
-  seedRetroLock,
   timed,
   tracked,
   via,
@@ -56,14 +54,7 @@ const cases: Case[] = [
     ...around(viewed("dangling")),
     defers: true,
   }),
-  c(
-    "working directory is a link without a checkout",
-    timed(),
-    around((box) => {
-      viewed("plain")(box);
-      seedRetroLock(box);
-    }),
-  ),
+  c("working directory is a link without a checkout", timed(), around(viewed("plain"))),
 ];
 
 await register(cases);
@@ -79,7 +70,7 @@ function runIn(box: Box, args: string[]): ReturnType<typeof runRetroUpstream> {
 
 await test("the lock needs no helper on PATH", () => {
   for (const PATH of ["", "bin:."]) {
-    const box = build({ name: "path", args: via(), env: { PATH }, prepare: seedRetroLock });
+    const box = build({ name: "path", args: via(), env: { PATH } });
     try {
       assert.equal(runIn(box, via()).status, "handled");
       assert.ok(readdirSync(box.adir).includes(RETRO_LOCK));
@@ -89,11 +80,9 @@ await test("the lock needs no helper on PATH", () => {
   }
 });
 
-await test("a late unmodelled row defers under an existing lock without changing the ledger", async () => {
-  const spec = { name: "changing", args: timed(), ...tracked(BOUND, live), prepare: seedRetroLock };
+await test("a ledger that changes under the lock is refused clearly, never deferred", async () => {
+  const spec = { name: "changing", args: timed(), ...tracked(BOUND, live) };
   const box = build(spec);
-  const lock = join(box.adir, RETRO_LOCK);
-  const before = readFileSync(lock);
   const script =
     `import sys,time\nsys.path.insert(0, ${JSON.stringify(scripts)})\nimport orch_ledger\n` +
     "with orch_ledger._sqlite_lock(sys.argv[1]):\n    print('held',flush=True)\n    time.sleep(0.7)\n" +
@@ -106,21 +95,11 @@ await test("a late unmodelled row defers under an existing lock without changing
   try {
     await new Promise((done) => holder.stdout.once("data", done));
     assert.deepEqual(runIn(box, timed()), {
-      status: "defer",
-      reason: "row needs Python json",
+      status: "handled",
+      exitCode: 1,
+      stdout: "action: the ledger changed during the check; rerun retro-check\n",
+      stderr: "",
     });
-    assert.deepEqual(readFileSync(lock), before);
-    assert.equal(readFileSync(join(box.adir, "ledger.jsonl"), "utf8"), BOUND + '{"v": NaN}\n');
-    // The ledger is readable to Python and the late row does not cancel the active claim.
-    const fallback = spawnSync(orch.file, [...orch.lead, ...timed()], {
-      cwd: box.work,
-      env: { ...box.env, _AO_HANDED_OFF: "1" },
-      encoding: "utf8",
-      timeout: 15_000,
-    });
-    assert.equal(fallback.error, undefined);
-    assert.equal(fallback.status, 0, fallback.stderr);
-    assert.ok(fallback.stdout.startsWith("action: obtain owner approval "));
   } finally {
     holder.kill();
     rmSync(box.top, { recursive: true, force: true });
