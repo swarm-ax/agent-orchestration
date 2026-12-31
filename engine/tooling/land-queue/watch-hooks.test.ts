@@ -68,7 +68,7 @@ void test("wait registers only the head confirmed after the grace read", async (
   const watch = f.record()?.watch;
   assert.equal(watch?.head, HEAD);
   assert.equal(watch.thread, "thread-a");
-  assert.deepEqual(f.exits(), [`${watch.id}.json`]);
+  assert.deepEqual(f.exits(), [`${watch.id}.closed.json`]);
 });
 
 void test("wait skips a foreign watch and a stale explicit head", async (t) => {
@@ -109,7 +109,7 @@ void test("wait records an observed watch that became pending, leaving the notic
     f.record()?.pending.map(({ id }) => id),
     [watch.id],
   );
-  const name = `${watch.id}.json`;
+  const name = `${watch.id}.closed.json`;
   assert.deepEqual(f.exits(), [name]);
   const receipt = readFileSync(join(f.dir, "wait-exited", name), "utf8");
   assert.ok(receipt.includes(watch.id) && receipt.includes(watch.head ?? "!"));
@@ -188,11 +188,11 @@ void test("a terminal first poll records the pending outcome after output", asyn
     5,
   );
   assert.deepEqual(f.record(), before);
-  assert.deepEqual(f.exits(), [`${watch.id}.json`]);
-  assert.equal(
-    JSON.parse(readFileSync(join(f.dir, "wait-exited", `${watch.id}.json`), "utf8")).outcome,
-    "closed",
-  );
+  assert.deepEqual(f.exits(), [`${watch.id}.closed.json`]);
+  const receipt = JSON.parse(
+    readFileSync(join(f.dir, "wait-exited", `${watch.id}.closed.json`), "utf8"),
+  ) as { outcome: unknown };
+  assert.equal(receipt.outcome, "closed");
 });
 
 void test("a terminal first poll pins the active watch before output or a daemon end", async (t) => {
@@ -207,7 +207,7 @@ void test("a terminal first poll pins the active watch before output or a daemon
     ).code,
     5,
   );
-  assert.deepEqual(f.exits(), [`${watch.id}.json`]);
+  assert.deepEqual(f.exits(), [`${watch.id}.closed.json`]);
   assert.deepEqual(
     f.record()?.pending.map(({ id }) => id),
     [watch.id],
@@ -270,7 +270,7 @@ void test("same-head requeue keeps the earlier departure and receipts only the n
   const requeued = f.record()?.watch;
   assert.equal(requeued?.head, HEAD);
   assert.notEqual(requeued.id, first.id);
-  assert.deepEqual(f.exits(), [`${requeued.id}.json`]);
+  assert.deepEqual(f.exits(), [`${requeued.id}.closed.json`]);
   assert.deepEqual(
     f.record()?.pending.map(({ id }) => id),
     [first.id],

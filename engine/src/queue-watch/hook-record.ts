@@ -19,8 +19,11 @@ import {
 export { StateBusy } from "./store.ts";
 
 type HookTarget = Pick<Registration, "repo" | "pr" | "thread">;
+export type ExitWatch = Pick<Watch, "repo" | "pr" | "thread" | "id" | "head">;
+type ExitOutcome = "closed" | "head-changed" | "dequeued" | "merged";
 type HookChange =
-  | { kind: "enqueue" | "wait"; wanted: Registration }
+  | { kind: "enqueue"; wanted: Registration }
+  | { kind: "wait"; wanted: Registration; previous: Watch | null }
   | { kind: "withdraw"; wanted: HookTarget };
 
 /** Snapshot the directory first so even absent → added → removed invalidates a retry. */
@@ -60,9 +63,20 @@ export function applyQueueHook(
       const record = readRecord(path) ?? { watch: null, pending: [], delivered: [] };
       if (hook.kind === "withdraw") return cancelOwn(path, record, thread, now);
       const held = record.watch;
-      if (hook.kind === "wait" && held !== null) {
-        if (held.thread !== thread) return null;
-        if (held.head === hook.wanted.head) return held;
+      if (hook.kind === "wait") {
+        if (held !== null && held.thread !== thread) return null;
+        if (held !== null && held.head === hook.wanted.head) return held;
+        if (hook.previous?.head === hook.wanted.head) {
+          const priorId = hook.previous.id;
+          const departed = (notice: Notice) =>
+            notice.id === priorId && notice.outcome === "dequeued";
+          if (
+            held !== null ||
+            (!record.pending.some(departed) &&
+              !record.delivered.some(({ notice }) => departed(notice)))
+          )
+            return null;
+        }
       }
       const watch = newWatch(dir, hook.wanted);
       place(record, watch);
@@ -73,10 +87,25 @@ export function applyQueueHook(
   );
 }
 
+/** Pin the identity before the forge read. Record replacement is atomic. */
+export function findWaitWatch(
+  dir: string,
+  { repo, pr, thread }: HookTarget,
+): ExitWatch | undefined {
+  const record = readRecord(recordPath(dir, repo, pr));
+  const observed = record?.watch ?? record?.pending.at(-1);
+  return observed?.thread === thread ? observed : undefined;
+}
+
 const UUID = pythonRegex(String.raw`^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z`);
 
 /** A receipt is advisory. Its write never changes the watch or acknowledges a notice. */
-export function recordWaitExit(dir: string, watch: Watch, now: number): void {
+export function recordWaitExit(
+  dir: string,
+  watch: ExitWatch,
+  outcome: ExitOutcome,
+  now: number,
+): void {
   const { id, repo, pr, head, thread } = watch;
   if (!UUID.test(id)) return;
   const path = recordPath(dir, repo, pr);
@@ -87,13 +116,24 @@ export function recordWaitExit(dir: string, watch: Watch, now: number): void {
     () => {
       const record = readRecord(path);
       if (record === undefined) return;
-      if (!(record.watch !== null && matches(record.watch)) && !record.pending.some(matches))
+      if (
+        !(record.watch !== null && matches(record.watch)) &&
+        !record.pending.some((notice) => matches(notice) && notice.outcome === outcome)
+      )
         return;
       const folder = join(dir, "wait-exited");
       mkdirSync(folder, { recursive: true, mode: 0o700 });
       if (lstatSync(folder).isDirectory() !== true) throw new Error("invalid wait-exited folder");
-      const receipt = { id, repo, pr, head, thread, exitedAt: new Date(now).toISOString() };
-      replaceFile(folder, `${id}.json`, `${JSON.stringify(receipt)}\n`);
+      const receipt = {
+        id,
+        repo,
+        pr,
+        head,
+        thread,
+        outcome,
+        exitedAt: new Date(now).toISOString(),
+      };
+      replaceFile(folder, `${id}.${outcome}.json`, `${JSON.stringify(receipt)}\n`);
     },
     0,
   );

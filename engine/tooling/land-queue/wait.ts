@@ -12,8 +12,9 @@ export type WaitDeps = {
   sleep?: (ms: number) => Promise<unknown>;
   now?: () => number;
   graceMs?: number;
+  starting?: (prs: readonly number[]) => Promise<void>;
   queued?: (pr: number, head: string) => Promise<void>;
-  exited?: (pr: number, head: string) => Promise<void>;
+  exited?: (pr: number, head: string, outcome: Exclude<Outcome, "timeout">) => Promise<void>;
 };
 
 const QUEUE_LABELS = [DEFAULT_CONFIG.landLabel, DEFAULT_CONFIG.urgentLabel];
@@ -218,13 +219,15 @@ export async function waitForQueue(
   const finish = async (result: Result) => {
     out(json === true ? JSON.stringify(result) : describe(result));
     const about = result.expectedHead ?? result.head;
-    if (result.pr !== null && about !== null) await deps.exited?.(result.pr, about);
+    if (result.pr !== null && about !== null && result.outcome !== "timeout")
+      await deps.exited?.(result.pr, about, result.outcome);
     return EXIT_CODES[result.outcome];
   };
   const delays = [Math.min(15, interval), Math.min(22, interval), interval];
   const controller = new AbortController();
   const window = { deadline, reserveMs, signal: controller.signal };
   try {
+    await deps.starting?.(prs);
     for (let tick = 0; ; tick++) {
       const result = await poll(deps, prs, head, window);
       if (result !== undefined) return await finish(result);
