@@ -15,10 +15,10 @@ function integersOnly(value: unknown): boolean {
 }
 
 /** Python compares these as they are; `String()` would make `["reserved"]` a state and `1` a cause. */
-function textOrFalsy(row: Row, key: string): void {
+const notText = (row: Row, key: string): boolean => {
   const value = get(row, key);
-  if (truthy(value) && typeof value !== "string") deferNow(`${key} needs Python`);
-}
+  return truthy(value) && typeof value !== "string";
+};
 
 /**
  * The rows of `repo`, the only ones kept. `inexact` marks those only Python may rewrite: bytes this
@@ -32,8 +32,8 @@ export function releaseRows(ledger: string, repo: string): { rows: Row[]; inexac
       const event = get(row, "event");
       if (typeof event !== "string" || !EVENTS.includes(event)) continue;
       if (get(row, "repo") !== repo || typeof get(row, "ref") !== "string") continue;
-      textOrFalsy(row, "reservation_state");
-      textOrFalsy(row, "signature");
+      if (notText(row, "reservation_state")) deferNow("reservation state needs Python");
+      if (notText(row, "signature")) deferNow("a signature that is not text");
       rows.push(row);
       if (
         Object.hasOwn(row, "__proto__") ||
