@@ -130,8 +130,11 @@ type SpentOffer = {
   scopes: YamlMap[];
 };
 
-const costKnown = (model: models.CatalogModel): boolean =>
-  COSTS.includes(model.get("cost") as string);
+function costKnown(model: models.CatalogModel): boolean {
+  const cost = model.get("cost");
+  // The compiled binary fails on a cast of a missing or listed cost.
+  return typeof cost === "string" && COSTS.includes(cost);
+}
 
 /** An offer that would reach `floor` but whose pool, group or own lock is exhausted. */
 function spentOffer(
