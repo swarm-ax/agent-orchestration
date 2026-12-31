@@ -1,5 +1,51 @@
 # Orchestrator changelog
 
+## 0.152.3
+
+- Answer the plain `retro-check --repo R [--claim C]` report natively; input the port does not model still goes to Python.
+- `retro-check --release` reads the whole rotated ledger natively instead of deferring once it has archives or passes 1 MiB (part of #3374).
+- Report the defer reason of the last route `retro-check` tried instead of the upstream route's reason.
+- Native `dispatch-check --selection` leaves a pull request receipt to Python when the ledger has both `implementation` and `review-round` rows, instead of answering `ok` over an overlapping local plan's hold (#3388).
+- `select` for a reviewer refuses a `--ref` that names no verified repository (`#N`, `N`, `PR-N`, `name#N`), writes nothing and prints the same command with the full ref the checkout's remotes prove, or with a local label and a form for a pull request when no remote names the repository. `review-round --selection` could never bind a review selected that way. An item that already has review rounds under the short ref goes on as before (part of #3391).
+- Refusals of a flattened `--ref` print a command that runs when an argument cannot be shown: a variable stands in for it, and the action says which argument to set it to.
+- `report`, `history`, `ledger-check` and `handback` apply the calling harness's preferences and pool overrides natively and read ledger storage settings from the unscoped assets file (#3403).
+- `handback` uses Python's integer bounds and defaults for the early-handback window and limit.
+- Native `dispatch-check --selection` answers a full GitHub ref whose item also has older `select` and other work rows stored as `#N` without an identity, under the review cap, without Python (Part of #618).
+- Native `dispatch-check --selection` answers `--ref owner/repo#N`, a GitHub issue URL and `PR-N` receipts without Python where no other ledger row spells the number (Part of #618).
+- Native `dispatch-check --selection` answers `--repo-name` for a shorthand receipt of the named repository, and holds a pull request receipt named by an unrelated repository as Python does, without Python (Part of #618).
+- Native final-review dispatch replays proven legacy bindings and accepts a selection receipt whose cap slot already names that turn. Correction dispatch checks binding ownership in the replayed cycle, including when older rows have been superseded (Part of #618).
+- Native `dispatch-check --selection … --final-review` answers without Python when the call leaves out `--base`/`--head` or names a range that moved from the receipt's: it prints the same retry command with the receipt's range (Part of #618).
+- Native `dispatch-check` answers a paused plan that holds the ref (`action: hold ... until the owner resumes it`) without Python (part of #618).
+- Native `history --context` reads item owners from `plans/`, so thread-less quality events no longer defer beside a plans folder (part of #618).
+- Without Python, the engine holds (`action: hold …`, exit 3) only for retired features: `preferences.review.repo_transfers` and identity corrections. A route it has not ported now defers instead of posing as a hold (Part of #617, #618).
+- A second `review-round` on the same non-GitHub forge ref is recorded natively instead of being refused (Part of #618).
+- Answer `launch` natively for an explicit orchestrator ladder, an explicit `caps.max_escalations` and `preferences.orchestrator`, matching Python (part of #618).
+- `launch` reads more spec values natively: decimal and very large numbers, collections and non-text offers are refused with Python's wording, and a reviewer spec with `--available` no longer echoes the unknown implementer (part of #618).
+- Pipe steps now execute accepted CLI forms (`--json`, generated and explicit `--idempotency-key`, `item --help` with a key, and blank `snapshot` path flags) in the TypeScript worker with unchanged CLI stdout, stderr, and exit codes, and `AO_ALLOW_PYTHON=0` now blocks Python fallback in pipe before effects.
+- `probe` and `probe --capabilities` answer natively when `--assets`, `--ledger`, `CODEX_HOME`, `CLAUDE_CONFIG_DIR` or a pool's account folder contains `..`. A `..` that follows a symlink or a missing folder still defers without writing.
+- `report` on a host with no host identity yet creates it natively, as Python does (part of #618).
+- Native `select` ranks a first run with no assets.yaml, checks an untracked `--rubric`, ignores `--ui` for reviewer and orchestrator as Python does, and ranks with `preferences.review.max_rounds` or `preferences.dispatch.verify` set when the call has no item (Part of #618).
+- Native `review-round` and `land-check` read every valid policy field of the target tip, warn about an unknown policy key and hold on a `Skill-version` newer than the install, each with the install's update command (part of #618).
+- Read long ledgers natively in `backlog` and board ranking: stream each segment through the shared ledger reader and cache archive lines, bounding what is kept instead of the file size.
+- Native `review-round --cap` answers numbered `pr-N` refs at or past the cap, including an existing cap decision, and writes `ref_shadow` on rows that inherit an identity, as Python does. A local plan holds such a ref only when the range overlaps the plan's base (part of #618).
+- Native `review-round` now answers when a local plan may own the requested range: it names the plan and the `review-round --cap` command as Python does, holds for the canonical project when several plans match, and records the round when the plan is not on that range (Part of #617, #618).
+- Answer in the native engine the `escalate` calls that depend on quota pacing: ranking and advisories with over-pace or spare quota, emergency proposals skipped on an over-pace pool, model lock notes written in UTC, and an early-handback advisory before a search that finds no higher rung (part of #618).
+- Land queue plans only urgent pulls while the newest push publication of main that reached the engine build failed it, does not eject the held pulls, and resumes after a newer publication succeeds (Part of #1580).
+- `dispatch-check --final-review` now counts a round amended with `review-round --resolves` once in a corrected-candidate cycle, as Python does. Before, the native engine could refuse a valid final review with `restore the original spend receipt`, or accept one whose decision named an earlier turn.
+- A final review whose rounds or `review-cap` rows mix encoded (`%2D`) and legacy turn spellings is now answered by Python, which folds both kinds of rows together. Fully exact histories stay native.
+- Process-test weights: the 151 missing weights are filled from recent CI runs, and unweighted files or stale keys now warn instead of failing a land batch.
+- Complete implementer handbacks from numbered ledger archives in native `log`, preserving the latest-outcome deduplication when the active ledger rotates.
+- Fix the installed Node bundle (#3379): `mcp` reads `SKILL.md` from the installed skill, `mcp` and `pipe` start their TypeScript workers from the bundle, the daemon no longer stops itself or fails to watch engine sources, and the bundle carries `bridge.py`, so calls that defer to Python work again.
+- Without Node 26+ or the bundle, `daemon`, `mcp` and `pipe` name what is missing instead of `orch.py`'s `invalid choice`.
+- Route `NODE_ONLY` transports (`daemon`, `mcp`, `pipe`, `--rpc`, `--rpc-worker`) through the Node 26+ bundle (or checkout `engine/src/cli.ts`) in `orch-launcher.sh`, keeping `AO_ENGINE=python` rollback and no-Node-26 Python hosts working while `orch.py` exists and `AO_ALLOW_PYTHON!=0`, never refusing `hybrid`, and failing closed with an actionable Node 26+ / `AO_NODE` message when `AO_ALLOW_PYTHON=0` or Python is unavailable.
+- Fail closed before `main()` in `engine/src/native.ts` for `daemon`, `mcp`, `pipe`, and `--rpc-worker` with exit 1, zero writes, no Python, and `error:` / `action:` pointing to `scripts/orch <cmd>` on Node 26+.
+- Native `check` reports malformed approvals and quota group names alongside existing assets diagnostics, with Python-compatible ordering, output caps, and retry commands (part of #618).
+- Read `--available @file` natively in `review-round` and `land-check`, with Python's refusals for a missing, unreadable or invalid file.
+- Apply the calling harness's `assets.harnesses` overlay to the review options, the `--selection` reads and the worktree advice after a merge.
+- Hand `review-round` and `land-check` to Python when `--available @file` names a device, a pipe or a file larger than 1 MiB.
+- When ownership is unknown for every checkout, `orch worktrees` now prints the read-only command that shows why, instead of listing them all as `unknown-orchestration-owner` with no explanation.
+- Check named claims (`github.com/owner/repo#task-1`, `#task-1`) against plan pauses natively in `select`, so an unrelated paused plan no longer hands the call to Python.
+
 ## 0.152.2
 
 - Native `dispatch-check` answers without Python for observations and flags it handed over before: `--expected @FILE`, a malformed `--expected`, an unreadable or partial `--observed`, raw Claude and Codex transcripts, empty settings, standard service tiers, `--catalog`, `--pay-per-use-approved`, the checkout's own `--repo-name`, `--role orchestrator` and the review cap without a receipt (Part of #618).
