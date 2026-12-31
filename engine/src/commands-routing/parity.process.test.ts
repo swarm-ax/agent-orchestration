@@ -125,11 +125,13 @@ const cases: Case[] = [
     files: { ".agents/orchestration.md": "# Orchestration policy\n\n- Review: nonsense\n" },
   }),
   sel("a first run ranks a worker", ["--available", known, ...worker]),
-  sel(
-    "reviewer selection needs the ranking",
-    ["--available", known, ...worker, "--implementer", "opus"],
-    { defers: true },
-  ),
+  sel("a first run names an unknown implementer", [
+    "--available",
+    known,
+    ...worker,
+    "--implementer",
+    "opus",
+  ]),
   sel("a first run ranks an orchestrator", [
     "--available",
     known,
