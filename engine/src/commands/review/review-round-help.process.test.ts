@@ -99,6 +99,7 @@ void test("review-round help keeps the earlier errors and other deferrals", (t) 
     [...plain, "--now"],
     [...plain, "--now=2026-12-31T13:30:00+00:00"],
     [...plain, "--now", "bad"],
+    [...plain, "--now", "２０２６-12-31T13:30:00+00:00"],
     [...plain, "--now", `${clock}\n`],
     ["-h", ...replayTail],
     ["--ref=https://[", ...plain, ...replayTail],

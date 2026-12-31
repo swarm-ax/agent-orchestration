@@ -290,7 +290,9 @@ export function helpText(
   }
 }
 
-const HELP_REPLAY_CLOCK = pythonRegex(String.raw`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00\Z`);
+const HELP_REPLAY_CLOCK = pythonRegex(
+  String.raw`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\+00:00\Z`,
+);
 
 /** Review help seen in the CRA replay. The only flag before help is a bare boolean.
  * The replay can append a UTC clock argument, which argparse never reaches.
