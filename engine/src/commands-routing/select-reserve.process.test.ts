@@ -83,6 +83,13 @@ const ranked: Case[] = [
   row("a reserve orchestrator", reserves, orchestrator, both, { python: "pace unavailable" }),
   row("a lone reserve orchestrator", assets(reserve()), orchestrator, opus),
   row(
+    "a reserve orchestrator with a pace note and spare quota",
+    `preferences: {quota: {pacing: advisory}}\n${assets(reserve(window(10, 0.4)), pool("codex", "policy: preserve"))}`,
+    orchestrator,
+    both,
+    { python: "projects spare quota" },
+  ),
+  row(
     "reserves with complete readings",
     assets(reserve(window(10, 3)), pool("codex", "policy: preserve", window(10, 3))),
     [],

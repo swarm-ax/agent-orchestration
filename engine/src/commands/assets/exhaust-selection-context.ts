@@ -98,6 +98,7 @@ export function selectionContext(
     emergency: models.emergencyEfforts(catalog),
     avoid: models.avoidMatch(adjusted, resolve),
     paced: floor >= Number(floors.get("T3")),
+    handlesReset: true,
     ...(orchestrator ? { ladderCap: "high" } : {}),
   };
   return { context, history: history.all, poolId: view.poolId };

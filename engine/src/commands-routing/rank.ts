@@ -59,6 +59,8 @@ export type Context = {
   /** Escalation can order by the strongest rated effort while retaining the whole offer. */
   top?: boolean;
   orderKey?: (offer: Offer, model: Model, best: Effort, policy: string) => number[];
+  /** `exhaust` owns the manual reset it is answering, so ranking offers no preview. */
+  handlesReset?: boolean;
 };
 
 export type Row = {
@@ -284,7 +286,8 @@ function consider(context: Context, scan: Scan, pair: string): void {
     deferNow("a successor tie break needs Python");
   if (context.author && !(found && independent(context.author, found))) return;
   const account = models.providerState(context.assets, provider, context.now);
-  requireNoResetPreview(account.pool, account.status, mid, found, context.now);
+  if (context.handlesReset !== true)
+    requireNoResetPreview(account.pool, account.status, mid, found, context.now);
   const offer = quota(context, pair, found, note);
   if (offer === undefined) return;
   const { pool, group } = offer;

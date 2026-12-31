@@ -132,8 +132,9 @@ export function buildLadder(
   if (ignored.length > 0)
     lines.push(`note: ignored for --role orchestrator: ${ignored.join(", ")}`);
   const notes = noteLines(scan.notes, other.note === undefined ? [] : [other.note]);
-  if (select !== undefined && select.current === undefined)
-    notes.unshift(...startNotes(start, same, other.rung));
+  // Python prints the start's pace note before the ranking's advice.
+  const pace =
+    select !== undefined && select.current === undefined ? startNotes(start, same, other.rung) : [];
   if (select?.current !== undefined) notes.push(phaseNote(scan.rows, select.current));
   const body =
     deferRef === undefined
@@ -149,9 +150,10 @@ export function buildLadder(
           ? `; ask the user before the phase-boundary provider switch to ${ref(other.rung)}`
           : "");
   const act = `launch the orchestrator on ${dispatchRef(start)}; ${body}; log it with --role orchestrator --rubric <rubric>`;
+  const noted = [...pace, ...(scan.advice ?? []), ...notes];
   return {
-    lines: [...lines, ...(scan.advice ?? []), ...notes],
-    notes: [...(scan.advice ?? []), ...notes],
+    lines: [...lines, ...noted],
+    notes: noted,
     act,
     rungs: other.rung === undefined ? same : [...same, other.rung],
   };
