@@ -9,6 +9,15 @@ await runCases([
     oracleOutput: pythonRegex(String.raw`dispatch-check: mismatch \(effort\)`),
   },
   {
+    name: "implementer settings hold matches the oracle's ledger and side files",
+    args: flags({ "--effort": "xhigh" }),
+    ledger: lines(receipt({ role: "implementer" })),
+    strictState: true,
+    oracleOnlyCache: "selection",
+    oracleExitCode: 3,
+    oracleOutput: pythonRegex(String.raw`dispatch-check: mismatch \(effort\)`),
+  },
+  {
     name: "different provider is attributed to the requested pool",
     args: flags({ "--provider": "codex", "--effort": "low", "--service-tier": null }),
     oracleExitCode: 3,

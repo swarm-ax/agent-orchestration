@@ -121,6 +121,10 @@ function bind(
   return notes === undefined ? undefined : { status: "done", current: cur, write, notes };
 }
 
+function needsRetroLock(plan: Plan): boolean {
+  return plan.role === "implementer" && plan.settings.hold === undefined;
+}
+
 // Attempt four rebuilds unlocked and verifies the cached plan only below 5 s of total wait.
 function serialized(
   initial: ReadyAttempt,
@@ -137,7 +141,7 @@ function serialized(
   if (next.plan.run === "" && next.plan.settings.hold === undefined) return missingTurn(next.plan);
   const write = makeWriter(next.accepted, real, env);
   const box: { out?: LoopOutcome | undefined } = {};
-  withDispatchLocks(real, next.plan.role === "implementer", env.lockBudget, () => {
+  withDispatchLocks(real, needsRetroLock(next.plan), env.lockBudget, () => {
     requireFastLock(env.lockBudget);
     box.out = bind(next, write, env, hooks, () => {
       requireFastLock(env.lockBudget);
@@ -201,7 +205,7 @@ function commitLocked(
       if (committed !== undefined) return committed;
       continue;
     }
-    withDispatchLocks(real, cur.plan.role === "implementer", env.lockBudget, () => {
+    withDispatchLocks(real, needsRetroLock(cur.plan), env.lockBudget, () => {
       hooks?.insideLock?.(attempt);
       const tracked = trackConflict(initial, cur, () => conflicts++);
       box.out = bind(tracked, write, env, hooks);
