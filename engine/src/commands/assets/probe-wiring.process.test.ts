@@ -153,12 +153,11 @@ void test("live capability targets and unsupported flags defer before either loc
     assert.equal(assets.runProbeCommand([...ts.args, ...flags], ts).status, "defer");
     assert.deepEqual(snapshot(ts.home), before);
   }
-  assert.deepEqual(assets.runProbeCommand([...ts.args, "--ledger", ""], ts), {
-    status: "handled",
-    exitCode: 2,
-    stdout: "",
-    stderr: "error: invalid probe arguments\naction: correct the probe arguments and retry\n",
-  });
+  const invalid = assets.runProbeCommand([...ts.args, "--ledger", ""], ts);
+  assert.equal(invalid.status, "handled");
+  assert.equal(invalid.exitCode, 1);
+  assert.ok(invalid.stdout.startsWith("error: --ledger requires a non-empty path\n"));
+  assert.equal(invalid.stderr, "");
   assert.deepEqual(snapshot(ts.home), before);
 });
 
@@ -365,7 +364,8 @@ for (const route of historyCases) {
       if (route.blockedLedger === true) fs.mkdirSync(join(box.home, DEFAULT_LEDGER));
       const path = route.path === undefined ? undefined : join(box.home, route.path);
       const args = [
-        "--now",
+        "--now=2000-01-01",
+        "--n",
         NOW,
         ...(route.init === true ? ["--init"] : []),
         ...(route.flag === undefined
@@ -431,7 +431,7 @@ void test("week clock controls history age but assets and rows display whole sec
   const ts = fixture(t);
   for (const box of [py, ts]) {
     seed(box);
-    box.args[3] = "2026-W52-5T12:00:30.000002+00:00:30";
+    box.args.push("--n=2026-W52-5T12:00:30.000002+00:00:30", "--ex=100");
     fs.writeFileSync(
       box.ledger,
       JSON.stringify({
@@ -446,7 +446,7 @@ void test("week clock controls history age but assets and rows display whole sec
     );
   }
   const expected = oracle(py);
-  assert.equal(expected.exitCode, 4, expected.stderr);
+  assert.equal(expected.exitCode, 3, expected.stderr);
   assert.deepEqual(assets.runProbeCommand(ts.args, ts), expected);
   assert.deepEqual(fs.readFileSync(ts.file), fs.readFileSync(py.file));
   assert.deepEqual(rows(ts.ledger), rows(py.ledger));

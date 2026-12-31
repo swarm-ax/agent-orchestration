@@ -12,14 +12,14 @@ import {
   readFileSync,
   unlinkSync,
 } from "node:fs";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { codeOf, replaceFile, syncDir } from "../installer/files.ts";
 import { pythonRegex } from "../parity/regex.ts";
 import { sqliteCode } from "../projection/sqlite.ts";
 
-export type Env = Readonly<Record<string, string | undefined>>;
+export { stateDir, type Env } from "./state-dir.ts";
 export type Registration = {
   repo: string;
   pr: number;
@@ -47,7 +47,7 @@ export type Notice = {
   inspect: string;
   detectedAt: string;
 };
-type PullRecord = {
+export type PullRecord = {
   watch: Watch | null;
   pending: Notice[];
   delivered: { notice: Notice; deliveredAt: string }[];
@@ -62,21 +62,18 @@ export const REPO_SLUG = pythonRegex(String.raw`^[A-Za-z0-9_.-]{1,39}/[A-Za-z0-9
 const STAGED = pythonRegex(String.raw`^orch\.tmp\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z`);
 export const SHA = pythonRegex(String.raw`^(?:[0-9a-f]{40}|[0-9a-f]{64})\Z`);
 
-export function stateDir(env: Env): string | undefined {
-  const xdg = env["XDG_STATE_HOME"] ?? "";
-  const home = env["HOME"] ?? "";
-  const state = isAbsolute(xdg) ? xdg : isAbsolute(home) ? join(home, ".local", "state") : "";
-  return state === "" ? undefined : join(state, "agent-orchestration", "queue-watch");
-}
-
 /** A kernel lock that ends with its holder, so a crash leaves nothing to recover. */
-export function tryLock(path: string, waitMs: number): (() => void) | undefined {
+export function tryLock(
+  path: string,
+  waitMs: number,
+  mode: "IMMEDIATE" | "EXCLUSIVE" = "IMMEDIATE",
+): (() => void) | undefined {
   let db: DatabaseSync | undefined;
   try {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     db = new DatabaseSync(path);
     db.exec(`PRAGMA busy_timeout=${waitMs}`);
-    db.exec("BEGIN IMMEDIATE");
+    db.exec(`BEGIN ${mode}`);
   } catch (error) {
     db?.close();
     if (sqliteCode(error) === 5) return undefined;
@@ -89,9 +86,11 @@ export function tryLock(path: string, waitMs: number): (() => void) | undefined 
 }
 
 /** Serializes every change between the service and the commands. */
-function exclusively<T>(dir: string, step: () => T): T {
-  const release = tryLock(join(dir, "state.lock"), 5_000);
-  if (release === undefined) throw new Error(`${dir} is busy; action: rerun`);
+export class StateBusy extends Error {}
+
+export function exclusively<T>(dir: string, step: () => T, waitMs = 5_000): T {
+  const release = tryLock(join(dir, "state.lock"), waitMs);
+  if (release === undefined) throw new StateBusy(`${dir} is busy; action: rerun`);
   try {
     return step();
   } finally {
@@ -104,7 +103,7 @@ const folderOf = (dir: string): string => join(dir, "watches");
 const fileName = (repo: string, pr: number): string =>
   `${repo.toLowerCase().replace("/", "~")}~${pr}.json`;
 
-function recordPath(dir: string, repo: string, pr: number): string {
+export function recordPath(dir: string, repo: string, pr: number): string {
   if (!REPO_SLUG.test(repo) || !Number.isSafeInteger(pr) || pr < 1)
     throw new Error("not a valid pull request; action: pass a number and <owner/name>");
   return join(folderOf(dir), fileName(repo, pr));
@@ -162,7 +161,7 @@ function parseRecord(name: string, bytes: Buffer): PullRecord | undefined {
 }
 
 /** `undefined` only when there is no file: whatever else cannot be read is never taken as empty. */
-function readRecord(path: string): PullRecord | undefined {
+export function readRecord(path: string): PullRecord | undefined {
   let bytes: Buffer | undefined;
   try {
     // Without waiting for the writer of a pipe.
@@ -216,7 +215,7 @@ const isKept = (deliveredAt: string, now: number): boolean =>
   now - Date.parse(deliveredAt) <= KEEP_MS;
 
 /** The only write: the whole record at once, or the removal of one with nothing left in it. */
-function save(path: string, record: PullRecord, now: number): void {
+export function save(path: string, record: PullRecord, now: number): void {
   record.delivered = record.delivered.filter((entry) => isKept(entry.deliveredAt, now));
   const folder = dirname(path);
   try {
@@ -254,7 +253,7 @@ const isAsRead = (held: Watch | null, read: Watch): held is Watch =>
   held !== null && held.id === read.id && held.head === read.head;
 
 /** Puts `watch` in place. Its thread needs no notice about an earlier head any more. */
-function place(record: PullRecord, watch: Watch): void {
+export function place(record: PullRecord, watch: Watch): void {
   record.watch = watch;
   record.pending = record.pending.filter(
     ({ thread, head }) =>
@@ -262,14 +261,19 @@ function place(record: PullRecord, watch: Watch): void {
   );
 }
 
-/** Registers a pull request, instead of any earlier watch of it. */
-export function addWatch(dir: string, wanted: Registration, now: number): Watch {
+export function newWatch(dir: string, wanted: Registration): Watch {
   const { pr, head, thread, labels, inspect } = wanted;
   const repo = wanted.repo.toLowerCase();
   const watch: Watch = { id: randomUUID(), repo, pr, head, thread, labels, inspect };
   if (!isWatch(basename(recordPath(dir, repo, pr)), watch))
     throw new Error("not a valid watch; action: pass a full commit SHA and a thread");
-  change(dir, repo, pr, now, (record) => {
+  return watch;
+}
+
+/** Registers a pull request, instead of any earlier watch of it. */
+export function addWatch(dir: string, wanted: Registration, now: number): Watch {
+  const watch = newWatch(dir, wanted);
+  change(dir, watch.repo, watch.pr, now, (record) => {
     place(record, watch);
     return true;
   });
