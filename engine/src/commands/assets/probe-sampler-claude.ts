@@ -248,16 +248,8 @@ function reflected(value: unknown, token: string): boolean {
 
 function readCache(path: string | undefined, token: string) {
   const entry = path === undefined ? {} : readRecord(path);
-  if (
-    Object.keys(entry).some((key) => !["result", "fetched_at", "backoff_until"].includes(key)) ||
-    (entry.result !== undefined &&
-      (!s.isRecord(entry.result) ||
-        !s.isList(entry.result.windows) ||
-        !numeric(entry.fetched_at) ||
-        reflected(entry.result, token))) ||
-    (entry.backoff_until !== undefined && !numeric(entry.backoff_until))
-  )
-    deferNow("Claude usage cache schema needs Python");
+  // Unknown or unusable fields are ignored below. Only a leaked credential refuses the file.
+  if (reflected(entry, token)) deferNow("Claude usage cache reflects the credential");
   const fetched = numeric(entry.fetched_at) ? Number(entry.fetched_at) : NaN;
   const result = s.isRecord(entry.result) && finite(fetched) ? entry.result : undefined;
   if (result && Number.isNaN(s.utcEpoch(fetched * 1000)))
@@ -283,7 +275,7 @@ function cachedUsage(
   )
     return { ok: true, result };
   const backoff = numeric(entry.backoff_until) ? Number(entry.backoff_until) : 0;
-  if (Number.isNaN(s.utcEpoch(backoff * 1000)))
+  if (ts < backoff && Number.isNaN(s.utcEpoch(backoff * 1000)))
     deferNow("Claude usage cache timestamp outside UTC range");
   if (ts < backoff)
     return stale(`HTTP 429, backing off until ${clock(backoff * 1000)}`, result, fetched);

@@ -169,7 +169,7 @@ void test("Claude discards a reading whose note reflects the token", (t) => {
   }
 });
 
-void test("Claude refuses a cache with an unknown shape or a reflected token before sending", (t) => {
+void test("Claude refuses a cache that reflects the token before sending", (t) => {
   const { env, cacheDir, ctx } = setup(t, TOKEN);
   const good = { used_percent: 5, window: "5h", windows: [{ used_percent: 5, window: "5h" }] };
   const at = NOW.ms / 1000;
@@ -180,29 +180,88 @@ void test("Claude refuses a cache with an unknown shape or a reflected token bef
   };
   probeClaude({}, NOW, ctx, { env, request: () => ({ status: 429 }) });
   const file = join(cacheDir, readdirSync(cacheDir)[0] ?? "");
-  for (const [entry, reason] of [
-    [{ result: good, fetched_at: at, extra: 1 }, "schema"],
-    [{ result: null, fetched_at: at }, "schema"],
-    [{ result: [], fetched_at: at }, "schema"],
-    [{ result: { ...good, windows: {} }, fetched_at: at }, "schema"],
-    [{ result: good, fetched_at: "1" }, "schema"],
-    [{ result: good }, "schema"],
-    [{ backoff_until: "1" }, "schema"],
-    [{ result: { ...good, status_note: `a ${TOKEN}` }, fetched_at: at }, "schema"],
-    [{ result: { ...good, windows: [{ window: TOKEN }] }, fetched_at: at }, "schema"],
-    [{ result: { ...good, [`k-${TOKEN}`]: 1 }, fetched_at: at }, "schema"],
-    [{ result: good, fetched_at: at }, ""],
-    [{ backoff_until: 0 }, ""],
-    [{ backoff_until: at }, ""],
+  for (const [entry, sent] of [
+    [{ result: { ...good, status_note: `a ${TOKEN}` }, fetched_at: at }, 0],
+    [{ result: { ...good, windows: [{ window: TOKEN }] }, fetched_at: at }, 0],
+    [{ result: { ...good, [`k-${TOKEN}`]: 1 }, fetched_at: at }, 0],
+    [{ result: good, fetched_at: at, note: TOKEN }, 0],
+    [{ result: good, fetched_at: at, note: "harmless" }, 1],
   ] as const) {
     const before = JSON.stringify(entry);
     writeFileSync(file, before);
     calls = 0;
     const probe = () => probeClaude({}, NOW, ctx, { env, request });
-    if (reason) assert.throws(probe, deferred("Claude usage cache schema needs Python"), before);
-    else assert.equal(probe().ok, false);
-    assert.equal(calls, reason ? 0 : 1, before);
+    if (sent) assert.equal(probe().ok, false);
+    else assert.throws(probe, deferred("Claude usage cache reflects the credential"), before);
+    assert.equal(calls, sent, before);
     assert.equal(readFileSync(file, "utf8"), before);
+  }
+});
+
+// Every shape here was answered before the transport change. A cache is only a hint:
+// ignore what is unknown or unusable, as Python does, and send at most one request.
+void test("Claude reads caches with extra, missing or mistyped fields like Python", (t) => {
+  const { env, cacheDir } = setup(t);
+  const py = join(env.HOME, "py");
+  const window = { used_percent: 5, window: "5h" };
+  const good = { ...window, windows: [window] };
+  const at = NOW.ms / 1000;
+  const body = { five_hour: { utilization: 9 } };
+  oracle(env, "claude", [{ _cache_dir: py }, 200, body, null]);
+  const [name = ""] = readdirSync(py);
+  mkdirSync(cacheDir);
+  for (const [entry, hit] of [
+    [{ result: good, fetched_at: at, schema: 2 }, 1],
+    [{ result: { ...good, plan: "x" }, fetched_at: at }, 1],
+    [{ result: { ...good, windows: [{ ...window, extra: [1] }] }, fetched_at: at }, 1],
+    [{ result: { ...good, windows: [window, "odd", null] }, fetched_at: at }, 1],
+    [{ result: { windows: [window] }, fetched_at: at }, 1],
+    [{ result: good, fetched_at: at, backoff_until: String(at + 60) }, 1],
+    [{ result: good, fetched_at: at, backoff_until: null }, 1],
+    [{ result: window, fetched_at: at }, 0],
+    [{ result: { ...good, windows: {} }, fetched_at: at }, 0],
+    [{ result: null, fetched_at: at }, 0],
+    [{ result: [], fetched_at: at }, 0],
+    [{ result: good }, 0],
+    [{ result: good, fetched_at: "1" }, 0],
+    [{ result: good, fetched_at: null, backoff_until: at + 60 }, 0],
+    [{ schema: 2, backoff_until: at + 60 }, 0],
+    [{ backoff_until: -1e20 }, 0],
+    [{ fetched_at: 1e20 }, 0],
+    [{}, 0],
+  ] as const) {
+    const before = JSON.stringify(entry);
+    const waiting = "backoff_until" in entry && entry.backoff_until === at + 60;
+    for (const [status, fresh] of [
+      [200, false],
+      [503, false],
+      [429, true],
+    ] as const) {
+      for (const dir of [py, cacheDir]) writeFileSync(join(dir, name), before);
+      const count = waiting || (hit && !fresh) ? 0 : 1;
+      const cfg = { _cache_dir: py, _fresh: fresh, calls: count };
+      const expected = oracle(env, "claude", [cfg, status, body, "90"]);
+      let calls = 0;
+      const got = probeClaude(
+        {},
+        NOW,
+        { cacheDir, fresh, cacheTtl: 300 },
+        {
+          env,
+          request: () => {
+            calls++;
+            return { status, body, retryAfter: "90" };
+          },
+        },
+      );
+      assert.equal(JSON.stringify(got), expected, before);
+      assert.equal(calls, count, before);
+      assert.deepEqual(
+        JSON.parse(readFileSync(join(cacheDir, name), "utf8")),
+        JSON.parse(readFileSync(join(py, name), "utf8")),
+        before,
+      );
+    }
   }
 });
 
