@@ -201,14 +201,20 @@ function checkContract(dir: string, binary: string, env: NodeJS.ProcessEnv): voi
   throw new Error(`invalid ownership v1 contract response; ${action}`);
 }
 
-function emit(
-  dir: string,
-  sessions: string | undefined,
-  env: NodeJS.ProcessEnv,
-  binary: string,
-): void {
+async function emit(dir: string, sessions: string | undefined, env: NodeJS.ProcessEnv) {
   const repo = repository(dir);
   if (!text(repo)) throw new Error("invalid repository");
+  let binary: string;
+  try {
+    const located = requireVerified(await locateSwarmready({ mode: "manual", env }), "manual");
+    if (!located.ok) throw new Error(located.message);
+    binary = located.path;
+    checkContract(dir, binary, env);
+  } catch (error) {
+    process.stderr.write(`ownership: swarmready-contract: ${reason(error)}\n`);
+    writeSnapshot(repo, Date.now(), [{ id: "swarmready-contract", status: "failed" }], [], env);
+    return;
+  }
   let observed = Date.now();
   const claims: Claim[] = [];
   const sources: { id: OwnershipSource; status: "ok" | "failed" }[] = [];
@@ -222,15 +228,6 @@ function emit(
       process.stderr.write(`ownership: ${id}: ${message}\n`);
     }
   };
-  collect("swarmready-contract", () => {
-    checkContract(dir, binary, env);
-    return [];
-  });
-  if (sources[0]?.status === "failed") {
-    writeSnapshot(repo, observed, sources, [], env);
-    return;
-  }
-  sources.pop();
   const { file, config } = ownershipAssets();
   const command = env[sessionsCommandEnv];
   const hasSessions = sessions !== undefined || command !== undefined;
@@ -353,22 +350,7 @@ Sessions export (plain JSON or in data of a successful SwarmReady v1 envelope): 
       return 0;
     }
     if (!text(values["repo-dir"]) || values.json !== true) throw new Error("missing arguments");
-    const dir = resolve(values["repo-dir"]);
-    const env = process.env;
-    const options = { mode: "manual" as const, env };
-    const located = requireVerified(await locateSwarmready(options), options.mode);
-    if (!located.ok) {
-      process.stderr.write(`ownership: swarmready-contract: ${located.message}\n`);
-      writeSnapshot(
-        repository(dir),
-        Date.now(),
-        [{ id: "swarmready-contract", status: "failed" }],
-        [],
-        env,
-      );
-      return 0;
-    }
-    emit(dir, values["sessions-file"], env, located.path);
+    await emit(resolve(values["repo-dir"]), values["sessions-file"], process.env);
     return 0;
   } catch (error) {
     process.stderr.write(
