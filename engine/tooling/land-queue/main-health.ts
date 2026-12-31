@@ -6,6 +6,8 @@ const PUBLISH_WORKFLOW = "engine-publish.yml";
 // Job names of the reusable build: "build / build (linux-x64)" and its assembly job.
 const BUILD_JOB = /^build \/ /u;
 const ASSEMBLY_JOB = "build / engine-assemble";
+// Shared by every read below, so a slow forge cannot use up the plan job's own time limit.
+const READ_BUDGET_MS = 120_000;
 export type MainHealth = { red?: string; note?: string };
 type Reads = Pick<GitHub, "latestPushRunsRest" | "runJobsRest">;
 
@@ -29,7 +31,12 @@ function buildResult(jobs: WorkflowJobSnapshot[]): "success" | "failure" | undef
  * built or already published. Verify or release failures, cancelled runs and unfinished attempts say
  * nothing, so older runs decide. A failed read never stops the queue.
  */
-export async function mainHealth(github: Reads, runUrl: string): Promise<MainHealth> {
+export async function mainHealth(
+  github: Reads,
+  runUrl: string,
+  now: () => number = Date.now,
+): Promise<MainHealth> {
+  const deadline = now() + READ_BUDGET_MS;
   const link = (id: number) => runUrl.replace(/\/runs\/.*$/u, `/runs/${id}`);
   try {
     // No page or run limit: any limit either forgets a broken build or holds on an unbroken one.
@@ -39,6 +46,7 @@ export async function mainHealth(github: Reads, runUrl: string): Promise<MainHea
       if (runs.length === 0) return {};
       for (const run of runs) {
         if (run.conclusion === "success") return {};
+        if (now() > deadline) throw new Error(`no answer within ${READ_BUDGET_MS / 1000} s`);
         const result = buildResult(await github.runJobsRest(run.id, true));
         if (result === "success") return {};
         if (result === "failure") return { red: link(run.id) };

@@ -115,3 +115,13 @@ void test("legs that pass before the assembly exists decide nothing", async () =
   const jobs = { 3: [job("build / build (linux-x64)", "success")], 2: BUILD };
   assert.deepEqual(await mainHealth(forge([running, run(2, "failure")], jobs), HERE), RED);
 });
+
+void test("reads that outlast their budget do not hold the queue", async () => {
+  let clock = 0;
+  const slow = () => (clock += 50_000);
+  const runs = [5, 4, 3, 2].map((id) => run(id, "failure"));
+  const jobs = Object.fromEntries(runs.map(({ id }) => [id, id === 2 ? BUILD : VERIFY]));
+  const health = await mainHealth(forge(runs, jobs), HERE, slow);
+  assert.equal(health.red, undefined);
+  assert.match(health.note ?? "", /no answer within 120 s/u);
+});
