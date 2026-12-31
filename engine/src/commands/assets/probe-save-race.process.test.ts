@@ -6,10 +6,9 @@ import { join, resolve } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import { pythonRegex } from "../../parity/regex.ts";
-import { runLiveProbeCommand } from "./entry-probe-live.ts";
+import { runLiveProbeCommand, type LiveProbeOptions } from "./entry-probe-live.ts";
 import { probeAntigravity } from "./probe-sampler-antigravity.ts";
 import { probeClaude } from "./probe-sampler-claude.ts";
-import type { AssetsHooks } from "./transaction.ts";
 
 const ORCH = resolve(import.meta.dirname, "../../../../skills/agent-orchestration/scripts/orch.py");
 const NOW = "2026-12-25T12:00:00+00:00";
@@ -166,7 +165,7 @@ function python(f: Fixture) {
   return { status: "handled", exitCode: out.status, stdout: out.stdout, stderr: out.stderr };
 }
 
-function native(f: Fixture, hooks?: AssetsHooks) {
+function native(f: Fixture, hooks?: LiveProbeOptions["hooks"]) {
   return runLiveProbeCommand(f.args, {
     env: f.env,
     samplers: {
