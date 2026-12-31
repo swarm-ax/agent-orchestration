@@ -1,10 +1,8 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
-import { once } from "node:events";
+import { spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { fileURLToPath } from "node:url";
 
 import { refIdentity } from "../ledger/attempt.ts";
 import { runReviewRoundCommand } from "../review/review-round-cli.ts";
@@ -12,14 +10,13 @@ import {
   assertEffectBudget,
   capEffects,
   cases,
+  withWriter,
   type Scenario,
-} from "./cap-effects-fixture.test.ts";
+} from "./cap-effects-fixture.process.test.ts";
 import { landCheckCmd } from "./entry-p9b.ts";
 import { findings, ref } from "./full-range-fixture.process.test.ts";
 
-const orch = fileURLToPath(
-  new URL("../../../../skills/agent-orchestration/scripts/orch.py", import.meta.url),
-);
+const orch = join(import.meta.dirname, "../../../../skills/agent-orchestration/scripts/orch.py");
 const now = "2026-12-31T22:00:00Z";
 const routes = [
   "landing patch",
@@ -189,7 +186,7 @@ function prepare(t: TestContext, route: Route, scenario: Scenario) {
         timeout: 35000,
       });
       assert.ifError(result.error);
-      assert.notEqual(result.status, null, result.stderr);
+      assert.ok(result.status !== null, result.stderr);
       return { exitCode: result.status, stdout: result.stdout, stderr: result.stderr };
     },
   };
@@ -225,7 +222,7 @@ function differential(t: TestContext, route: Route, scenario: Scenario) {
     writes,
     scratchObjects,
     scratchPacks,
-  }: typeof oracle) => ({
+  }: Omit<typeof oracle, "result">) => ({
     git: git.length,
     ...effects,
     objects: objects.length,
@@ -243,7 +240,8 @@ function differential(t: TestContext, route: Route, scenario: Scenario) {
     fallback: fallbacks.map(summary),
   });
   t.diagnostic(report);
-  if (process.env.CAP_EFFECT_REPORT) appendFileSync(process.env.CAP_EFFECT_REPORT, report + "\n");
+  const reportPath = process.env.CAP_EFFECT_REPORT ?? "";
+  if (reportPath !== "") appendFileSync(reportPath, report + "\n");
   if (process.env.CAP_EFFECT_CALLS === "1")
     t.diagnostic(
       JSON.stringify({
@@ -344,67 +342,6 @@ for (const route of routes) {
   }
 }
 
-void test("an extra real driver execution trips the effect budget", (t) => {
-  const box = prepare(t, "landing patch", "driver");
-  function replay() {
-    const result = spawnSync("git", ["merge-tree", "--write-tree", box.newBase, box.oldHead], {
-      cwd: box.repo,
-      env: box.env,
-      timeout: 6000,
-      encoding: "utf8",
-    });
-    assert.ifError(result.error);
-    assert.equal(result.status, 0, result.stderr);
-  }
-  box.reset();
-  const control = box.observe(replay);
-  box.reset();
-  const mutant = box.observe(() => {
-    replay();
-    replay();
-  });
-  assert.equal(control.counts.driver, 1);
-  assert.equal(mutant.counts.mergeTree, control.counts.mergeTree + 1);
-  assert.throws(
-    () => assertEffectBudget(mutant.counts, control.counts),
-    /driver: engine ran 2, Python ran 1/,
-  );
-});
-
-const holder = `
-import os, sqlite3, sys
-path = sys.argv[1]
-db = sqlite3.connect(path, isolation_level=None)
-os.chmod(path, 0o600)
-db.executescript("CREATE TABLE guard(id INTEGER PRIMARY KEY CHECK(id=1)); INSERT INTO guard VALUES(1); PRAGMA user_version=1")
-db.execute("BEGIN IMMEDIATE")
-print("held", flush=True)
-sys.stdin.readline()
-db.close()
-`;
-
-async function withWriter<T>(box: ReturnType<typeof prepare>, call: () => T): Promise<T> {
-  const child = spawn("python3", ["-c", holder, box.ledger + ".reviews.lock.sqlite"], {
-    cwd: box.repo,
-    env: box.env,
-    stdio: ["pipe", "pipe", "inherit"],
-    timeout: 40000,
-  });
-  const closed = once(child, "close");
-  try {
-    const ready = await Promise.race([
-      once(child.stdout, "data").then(([data]: unknown[]) => String(data)),
-      closed.then(() => ""),
-    ]);
-    assert.equal(ready, "held\n");
-    return call();
-  } finally {
-    child.stdin.end("\n");
-    const [code] = await closed;
-    assert.equal(code, 0);
-  }
-}
-
 function assertOnlyHoldTelemetry({ ledger, seed }: ReturnType<typeof prepare>) {
   const text = readFileSync(ledger, "utf8");
   assert.ok(text.startsWith(seed), "writer contention changed existing evidence");
@@ -418,17 +355,21 @@ void test("landing recovery retries after SQLite writer contention", async (t) =
   const box = prepare(t, "landing patch", "ordinary");
   box.reset();
   const pyBusy = await withWriter(box, () => box.observe(box.python));
-  assert.match(pyBusy.result.stdout + pyBusy.result.stderr, /lock.*busy|lock.*wait/i);
+  const busy = pyBusy.result.stdout + pyBusy.result.stderr;
+  assert.ok(busy.includes("lock stayed busy"), busy);
   assertOnlyHoldTelemetry(box);
   const pyRetry = box.observe(box.python);
   box.reset();
   const tsBusy = await withWriter(box, () => box.observe(box.native));
   assert.equal(tsBusy.result.status, "handled", JSON.stringify(tsBusy.result));
-  assert.match(tsBusy.result.stdout, /reviews lock busy/i);
+  assert.ok(tsBusy.result.stdout.includes("reviews lock busy"), tsBusy.result.stdout);
   assertOnlyHoldTelemetry(box);
   const tsRetry = box.observe(box.native);
   assert.deepEqual(tsRetry.result, { status: "handled", ...pyRetry.result });
-  assert.match(pyRetry.result.stdout, /dispatch the selected reviewer/);
+  assert.ok(
+    pyRetry.result.stdout.includes("dispatch the selected reviewer"),
+    pyRetry.result.stdout,
+  );
   for (const [name, run] of Object.entries({ pyBusy, pyRetry, tsBusy, tsRetry })) {
     const { git, ...counts } = run.counts;
     t.diagnostic(

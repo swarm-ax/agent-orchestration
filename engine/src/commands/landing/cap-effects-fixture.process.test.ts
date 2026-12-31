@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import {
   chmodSync,
   cpSync,
@@ -14,8 +15,9 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import type { TestContext } from "node:test";
+import { test, type TestContext } from "node:test";
 
+import { pythonRegex } from "../../parity/regex.ts";
 import { capFixture } from "./cap-landing-fixture.test.ts";
 
 export const cases = [
@@ -152,13 +154,17 @@ function inventory(root: string) {
   return files;
 }
 
+const LOOSE = pythonRegex(String.raw`\.git/objects/[a-f0-9]{2}/`);
+const LOCK = pythonRegex(String.raw`\.lock(?:\.|$)`);
+const SCRATCH_OBJECT = pythonRegex(String.raw`/[a-f0-9]{2}/[a-f0-9]+$`);
+
 function changes(before: Map<string, string>, after: Map<string, string>) {
   const changed = [...new Set([...before.keys(), ...after.keys()])].filter(
     (p) => before.get(p) !== after.get(p),
   );
-  const objects = changed.filter((p) => /\.git\/objects\/[a-f0-9]{2}\//.test(p));
-  const packs = changed.filter((p) => /\.git\/objects\/pack\//.test(p));
-  const locks = changed.filter((p) => /\.lock(?:\.|$)/.test(p));
+  const objects = changed.filter((p) => LOOSE.test(p));
+  const packs = changed.filter((p) => p.includes("/.git/objects/pack/"));
+  const locks = changed.filter((p) => LOCK.test(p));
   const writes = changed.filter(
     (p) => !objects.includes(p) && !packs.includes(p) && !locks.includes(p),
   );
@@ -168,7 +174,7 @@ function changes(before: Map<string, string>, after: Map<string, string>) {
 export function assertEffectBudget(
   actual: Pick<ReturnType<typeof effectsCounts>, "driver" | "clean" | "smudge">,
   oracle: typeof actual,
-) {
+): void {
   for (const kind of ["driver", "clean", "smudge"] as const)
     assert.ok(
       actual[kind] <= oracle[kind],
@@ -176,7 +182,16 @@ export function assertEffectBudget(
     );
 }
 
-export function capEffects(t: TestContext, scenario: Scenario, merged = false, correction = true) {
+export function capEffects(
+  t: TestContext,
+  scenario: Scenario,
+  merged = false,
+  correction = true,
+): ReturnType<typeof buildFixture> {
+  return buildFixture(t, scenario, merged, correction);
+}
+
+function buildFixture(t: TestContext, scenario: Scenario, merged: boolean, correction: boolean) {
   const fx = capFixture(t, {
     max_rounds: 1,
     on_cap: "final-review",
@@ -249,7 +264,7 @@ exec ${quote(realGit)} "$@"
       .filter(Boolean)
       .map((line) => JSON.parse(line) as TraceEvent);
     const scratch = [...new Set(read(objectLog).split("\n").filter(Boolean))];
-    const scratchObjects = scratch.filter((p) => /\/[a-f0-9]{2}\/[a-f0-9]+$/.test(p));
+    const scratchObjects = scratch.filter((p) => SCRATCH_OBJECT.test(p));
     const scratchPacks = scratch.filter((p) => p.includes("/pack/"));
     return {
       result,
@@ -262,4 +277,83 @@ exec ${quote(realGit)} "$@"
     };
   }
   return { fx, ...coords, run, repo, env, reset, observe };
+}
+
+const holder = `
+import os, sqlite3, sys
+path = sys.argv[1]
+db = sqlite3.connect(path, isolation_level=None)
+os.chmod(path, 0o600)
+db.executescript("CREATE TABLE guard(id INTEGER PRIMARY KEY CHECK(id=1)); INSERT INTO guard VALUES(1); PRAGMA user_version=1")
+db.execute("BEGIN IMMEDIATE")
+print("held", flush=True)
+sys.stdin.readline()
+db.close()
+`;
+
+export async function withWriter<T>(
+  box: { repo: string; ledger: string; env: NodeJS.ProcessEnv },
+  call: () => T,
+): Promise<T> {
+  const child = spawn("python3", ["-c", holder, box.ledger + ".reviews.lock.sqlite"], {
+    cwd: box.repo,
+    env: box.env,
+    stdio: ["pipe", "pipe", "inherit"],
+    timeout: 40000,
+  });
+  const closed = once(child, "close");
+  try {
+    const ready = await Promise.race([
+      once(child.stdout, "data").then(([data]: unknown[]) => String(data)),
+      closed.then(() => ""),
+    ]);
+    assert.equal(ready, "held\n");
+    return call();
+  } finally {
+    child.stdin.end("\n");
+    const [code] = (await closed) as [number | null];
+    assert.equal(code, 0);
+  }
+}
+
+if (import.meta.main) {
+  void test("the two replay inputs have different effective merge attributes", (t) => {
+    const box = capEffects(t, "attributes differ");
+    box.reset();
+    const values = [box.oldHead, box.newBase].map((sha) =>
+      execFileSync("git", ["check-attr", "--source=" + sha, "merge", "--", "README.md"], {
+        cwd: box.repo,
+        env: box.env,
+        encoding: "utf8",
+        timeout: 6000,
+      }).trim(),
+    );
+    assert.deepEqual(values, ["README.md: merge: unspecified", "README.md: merge: fixture"]);
+  });
+
+  void test("an extra real driver execution trips the effect budget", (t) => {
+    const box = capEffects(t, "driver");
+    function replay() {
+      const result = spawnSync("git", ["merge-tree", "--write-tree", box.newBase, box.oldHead], {
+        cwd: box.repo,
+        env: box.env,
+        timeout: 6000,
+        encoding: "utf8",
+      });
+      assert.ifError(result.error);
+      assert.equal(result.status, 0, result.stderr);
+    }
+    box.reset();
+    const control = box.observe(replay);
+    box.reset();
+    const mutant = box.observe(() => {
+      replay();
+      replay();
+    });
+    assert.equal(control.counts.driver, 1);
+    assert.equal(mutant.counts.mergeTree, control.counts.mergeTree + 1);
+    assert.throws(() => assertEffectBudget(mutant.counts, control.counts), {
+      message: "driver: engine ran 2, Python ran 1",
+    });
+  });
 }
