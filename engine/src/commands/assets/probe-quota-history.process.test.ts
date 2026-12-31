@@ -57,10 +57,10 @@ void test("preflight and empty batches leave no state; refused layouts give migr
   };
   refused({ ...input, assetsText: "preferences: {ledger: {layout: split}}" });
   assert.deepEqual(fs.readdirSync(f.cwd), []);
-  for (const suffix of [".order", ".usage.jsonl", LEDGER_LOCK + "-wal", ".archive-bad"]) {
+  for (const suffix of [".split", ".order", ".usage.jsonl", LEDGER_LOCK + "-wal", ".archive-bad"]) {
     const path = f.ledger + suffix;
     fs.writeFileSync(path, "", { mode: 0o644 });
-    if (suffix === ".order" || suffix === ".usage.jsonl") refused(f);
+    if (suffix === ".split" || suffix === ".order" || suffix === ".usage.jsonl") refused(f);
     else assert.throws(() => preflightQuotaHistory(f), pythonRegex("ledger|archive"));
     assert.deepEqual(fs.readdirSync(f.cwd), ["ledger.jsonl" + suffix]);
     fs.unlinkSync(path);

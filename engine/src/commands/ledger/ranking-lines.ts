@@ -1,0 +1,120 @@
+import { closeSync, fstatSync, lstatSync, readSync, type BigIntStats } from "node:fs";
+
+import { pythonRegex } from "../../parity/regex.ts";
+import { deferNow } from "../shared/result.ts";
+import {
+  ARCHIVE,
+  linesOf,
+  located,
+  openSegment,
+  suffixesOf,
+  type LedgerLine,
+  type ReadRequest,
+} from "./reader.ts";
+import { MAX_INDEX_BYTES, publishedRollup } from "./rotate-segment.ts";
+
+type Fail = NonNullable<ReadRequest["fail"]>;
+type Request = {
+  fail: Fail;
+  checkLayout: (suffixes: readonly string[]) => void;
+  afterRead?: () => void;
+};
+const nonAscii = pythonRegex(String.raw`[^\x00-\x7f]`);
+const changed = (): never => deferNow("ledger changed while reading evidence");
+const revision = (s: BigIntStats): string =>
+  [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs, s.mode].join(":");
+
+function inventory(real: string, request: Request): Map<string, BigIntStats> {
+  const suffixes = suffixesOf(real, request.fail);
+  request.checkLayout(suffixes);
+  const files = new Map<string, BigIntStats>();
+  for (const suffix of ["", ...suffixes]) {
+    if (suffix && !ARCHIVE.test(suffix) && !suffix.startsWith(".rollup")) continue;
+    const info = lstatSync(real + suffix, { bigint: true, throwIfNoEntry: false });
+    if (!info) {
+      if (suffix) changed();
+      continue;
+    }
+    if (!info.isFile() && !info.isDirectory()) deferNow("unsafe ledger segment");
+    files.set(suffix, info);
+  }
+  return files;
+}
+
+function openVersion(path: string, expected: BigIntStats, fail: Fail): number {
+  const { fd } = openSegment(path, fail) ?? changed();
+  try {
+    if (revision(fstatSync(fd, { bigint: true })) !== revision(expected)) changed();
+    return fd;
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  }
+}
+
+function readIndex(
+  real: string,
+  expected: BigIntStats,
+  fail: Fail,
+): NonNullable<ReturnType<typeof publishedRollup>> {
+  const fd = openVersion(real + ".rollup", expected, fail);
+  try {
+    const size = fstatSync(fd).size;
+    if (size > MAX_INDEX_BYTES) deferNow("ledger rollup index exceeds the read bound");
+    const bytes = Buffer.alloc(size + 1);
+    if (readSync(fd, bytes, 0, bytes.length, null) !== size) changed();
+    const raw = bytes.toString("latin1", 0, size);
+    if (nonAscii.test(raw)) return fail("encoding", "non-ASCII ledger rollup");
+    return publishedRollup(raw) ?? fail("access", "invalid ledger rollup index");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function projection(real: string, files: Map<string, BigIntStats>, fail: Fail): string[] {
+  const index = files.get(".rollup");
+  const published = index === undefined ? undefined : readIndex(real, index, fail);
+  const through = published?.through ?? "";
+  const bundle = ".rollup-" + through;
+  const selected: string[] = [];
+  for (const suffix of files.keys()) {
+    if (suffix.startsWith(".rollup") && suffix !== ".rollup" && (!through || suffix !== bundle))
+      deferNow("unpublished ledger rollup");
+    if (ARCHIVE.test(suffix) && suffix.slice(-16) > through) selected.push(suffix);
+  }
+  selected.sort();
+  if (through) {
+    const info = files.get(bundle);
+    if (!info) return fail("access", "published ledger rollup is missing");
+    const data = published?.data;
+    if (data !== undefined && (!Array.isArray(data) || data[2] !== Number(info.size)))
+      deferNow("ledger rollup size does not match its index");
+    selected.unshift(bundle);
+  }
+  if (files.has("")) selected.push("");
+  return selected;
+}
+
+// Consume the full iterator before publishing a result. Compare generations as well as names:
+// rotation can replace an archive or republish an index under the same name.
+export function* rankingLines(path: string, request: Request): Generator<LedgerLine> {
+  const { fail } = request;
+  const real = located(path, fail);
+  if (real === undefined) return;
+  const files = inventory(real, request);
+  const seen = { pos: 0 };
+  for (const suffix of projection(real, files, fail)) {
+    const fd = openVersion(real + suffix, files.get(suffix) ?? changed(), fail);
+    try {
+      yield* linesOf(fd, real + suffix, { fail, universal: true, maxLine: 8 * 1024 * 1024 }, seen);
+    } finally {
+      closeSync(fd);
+    }
+  }
+  request.afterRead?.();
+  if (located(path, fail) !== real) changed();
+  const after = inventory(real, request);
+  if (after.size !== files.size) changed();
+  for (const [suffix, stamp] of files)
+    if (revision(after.get(suffix) ?? changed()) !== revision(stamp)) changed();
+}

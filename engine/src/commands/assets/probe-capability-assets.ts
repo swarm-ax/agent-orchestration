@@ -1,10 +1,10 @@
 import { preference } from "../../core/assets.ts";
 import { splitLines } from "../../core/yaml.ts";
-import { deferNow } from "../shared/result.ts";
 import { cap } from "./followups-render.ts";
 import { capabilityAssets } from "./probe-accounts.ts";
 import { planProbeApprovals, stampUndated } from "./probe-caller.ts";
 import { readCapabilityAssets, type CapabilityPlan } from "./probe-capability-file.ts";
+import { checkProbeLayout } from "./probe-ledger-layout.ts";
 import type { Env } from "./probe-live-args.ts";
 import { finalizeAssetsText, prepareAssetsLines } from "./provider-edit.ts";
 
@@ -19,13 +19,13 @@ export function planCapabilityAssets(
   env: Env,
   clock: { seconds: string; ms: number },
   full: boolean,
+  ledger: string,
   home?: string,
 ): CapabilityPlan {
   const base = readCapabilityAssets(path);
   const text = UTF8.decode(base);
   const { assets, notices } = capabilityAssets(text, path, env, home);
-  const layout = preference(assets, "ledger.layout");
-  if (layout !== undefined && layout !== "single") deferNow("ledger layout needs Python");
+  checkProbeLayout(ledger, preference(assets, "ledger.layout"), "refuse");
 
   const approvals = planProbeApprovals(assets, path, clock.ms);
   const original = splitLines(text);
