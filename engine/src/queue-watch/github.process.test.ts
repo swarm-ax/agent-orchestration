@@ -73,46 +73,90 @@ void test("a body keeps its bytes and headers match in any case", async (t) => {
   assert.ok(reply.body === body);
 });
 
-void test("only a whole answer that gh ended as it should is one", async (t) => {
+/**
+ * One read, and what none may do: call gh twice, signal anybody, keep a descriptor, show what GitHub
+ * or gh wrote in an error, or return part of an answer as one.
+ */
+async function read(
+  t: TestContext,
+  name: string,
+  text: string | Buffer,
+  end: string,
+  sent = '"1"',
+) {
+  const gh = fakeGh(t, text, 0, `cat "$HOME/reply"; ${end}`);
+  const kill = t.mock.method(process, "kill", () => true);
+  const reply = await ghTransport(gh.env).get("/x", sent);
+  assert.equal(kill.mock.callCount(), 0, name);
+  kill.mock.restore();
+  assert.equal(gh.read("calls").split("\n").length, 2, name);
+  assert.ok(!reply.error.includes(MARKER), name);
+  if (reply.status !== 200) assert.equal(reply.body, "", name);
+  if (reply.status !== 200 && reply.status !== 304) assert.equal(reply.etag, "", name);
+  assert.equal(reply.error === "", [200, 304, 404].includes(reply.status), name);
+  return reply;
+}
+const openFiles = () => readdirSync("/proc/self/fd").length;
+
+void test("cut anywhere or ended in any other way, an answer is not one", async (t) => {
+  const before = openFiles();
+  const etag = ['ETag: "9"'];
+  const answers: [number, string, string, string][] = [
+    [200, http("200 OK", etag), '[{"a":1}]', "exit 0"],
+    [304, http("304 Not Modified", etag), "", "exit 1"],
+    [404, http("404 Not Found", etag), NOTE, "exit 1"],
+    [403, http("403 Forbidden", etag), NOTE, "exit 1"],
+  ];
+  for (const [status, head, body, right] of answers) {
+    const whole = head + body;
+    const cuts = [0, 9, head.indexOf("\n") + 1, head.length - 2, head.length, whole.length - 1];
+    for (const cut of new Set([...cuts, whole.length]))
+      for (const end of [
+        "exit 0",
+        "exit 1",
+        "exit 2",
+        "exit 4",
+        "kill -TERM $$",
+        "kill -KILL $$",
+      ]) {
+        const name = `${status}, ${cut} of ${whole.length} bytes, ${end}`;
+        const reply = await read(t, name, whole.slice(0, cut), end);
+        const isAnswer = cut === whole.length && end === right;
+        assert.equal(reply.status, isAnswer ? status : 0, name);
+        if (isAnswer && status === 200) assert.equal(reply.body, body);
+      }
+  }
+  await until("a descriptor stayed open", () => openFiles() <= before);
+});
+
+void test("an answer whose content cannot be used is a failed check", async (t) => {
   const ok = (body: string) => http("200 OK", ['ETag: "9"'], body);
-  const whole: [string, number, number][] = [
-    [ok("[]"), 0, 200],
-    [http("304 Not Modified"), 1, 304],
-    [http("404 Not Found", ['ETag: "9"'], NOTE), 1, 404],
-    [http("403 Forbidden", [], NOTE), 1, 403],
+  const notUtf8 = Buffer.concat([Buffer.from(ok('["')), Buffer.from([255]), Buffer.from('"]')]);
+  const rows: [string, string | Buffer, string, string?][] = [
+    ["200 without a body", ok(""), "exit 0"],
+    ["200 with a scalar", ok("1"), "exit 0"],
+    ["200 with null", ok("null"), "exit 0"],
+    ["200 with two documents", ok("[][]"), "exit 0"],
+    ["invalid UTF-8", notUtf8, "exit 0"],
+    ["304 with a body", http("304 Not Modified", [], "[]"), "exit 1"],
+    // Its caller has no earlier answer to keep.
+    ["304 that nobody asked for", http("304 Not Modified", ['ETag: "9"']), "exit 1", ""],
+    ["204", http("204 No Content", [], "{}"), "exit 0"],
+    ["301", http("301 Moved", [], NOTE), "exit 1"],
+    ["500", http("500 Oops", [], NOTE), "exit 1"],
+    ["no status", "HTTP/2.0 abc\nA: b\r\n\r\n{}", "exit 0"],
+    ["no answer", MARKER, "exit 1"],
   ];
-  const partial: [string, string | Buffer, number, string?][] = [
-    ["200 and exit 1", ok("[]"), 1],
-    ["200 and a signal", ok("[]"), 0, 'cat "$HOME/reply"; kill -TERM $$'],
-    ["200 cut short", ok('[{"a":1}'), 0],
-    ["200 without a body", ok(""), 0],
-    ["200 with a scalar", ok("1"), 0],
-    ["200 with null", ok("null"), 0],
-    ["200 with two documents", ok("[][]"), 0],
-    [
-      "invalid UTF-8",
-      Buffer.concat([Buffer.from(ok('["')), Buffer.from([255]), Buffer.from('"]')]),
-      0,
-    ],
-    ["304 and exit 0", http("304 Not Modified"), 0],
-    ["304 with a body", http("304 Not Modified", [], "[]"), 1],
-    ["404 cut short", http("404 Not Found", [], '{"message'), 1],
-    ["204", http("204 No Content", [], "{}"), 0],
-    ["500", http("500 Oops", [], NOTE), 1],
-    ["headers cut short", "HTTP/2.0 200 OK\nServer: github.com\r\n", 0],
-    ["no status", `HTTP/2.0 abc\nA: b\r\n\r\n{}`, 0],
-    ["no answer", MARKER, 1],
-  ];
-  for (const [text, exit, status] of whole) {
-    const reply = await ghTransport(fakeGh(t, text, exit).env).get("/x", "");
-    assert.deepEqual([reply.status, reply.etag], [status, status === 200 ? '"9"' : ""]);
-    assert.ok(!JSON.stringify(reply).includes(MARKER));
-  }
-  for (const [name, text, exit, before] of partial) {
-    const reply = await ghTransport(fakeGh(t, text, exit, before).env).get("/x", '"1"');
-    assert.deepEqual([reply.status, reply.etag, reply.body], [0, "", ""], name);
-    assert.ok(reply.error !== "" && !reply.error.includes(MARKER), name);
-  }
+  for (const [name, text, end, sent] of rows)
+    assert.equal((await read(t, name, text, end, sent)).status, 0, name);
+});
+
+void test("the ETag for the next read is the one of the answer the caller has", async (t) => {
+  const etag = async (text: string, end: string) => (await read(t, text, text, end)).etag;
+  assert.equal(await etag(http("200 OK", ['ETag: "9"'], "[]"), "exit 0"), '"9"');
+  assert.equal(await etag(http("200 OK", [], "[]"), "exit 0"), "");
+  assert.equal(await etag(http("304 Not Modified", ['ETag: "9"']), "exit 1"), '"9"');
+  assert.equal(await etag(http("304 Not Modified"), "exit 1"), '"1"');
 });
 
 void test("a pause in the headers counts on any answer, also on one that is not whole", async (t) => {
@@ -194,8 +238,7 @@ void test("an endless answer is cut at the cap, and gh with it", async (t) => {
 
 void test("a gh that cannot start is a failed check and leaves no descriptor", async (t) => {
   const { env } = fakeGh(t, "");
-  const open = () => readdirSync("/proc/self/fd").length;
-  const before = open();
+  const before = openFiles();
   for (const [name, broken] of [
     ["ENOENT", { PATH: "/nonexistent" }],
     ["E2BIG", { ...env, LARGE: "x".repeat(200_000) }],
@@ -204,7 +247,7 @@ void test("a gh that cannot start is a failed check and leaves no descriptor", a
     assert.deepEqual([reply.status, reply.pauseMs], [0, 0], name);
     assert.match(reply.error, pythonRegex(`^cannot run gh \\(${name}\\); action: `));
   }
-  await until("a descriptor stayed open", () => open() <= before);
+  await until("a descriptor stayed open", () => openFiles() <= before);
 });
 
 void test("a stop ends every request in flight with the children of gh", async (t) => {
