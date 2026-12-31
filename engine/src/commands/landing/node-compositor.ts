@@ -10,6 +10,15 @@ import { makeLandingGate, type NodeGate } from "./node-landing-gate.ts";
 import * as nr from "./node-reviews.ts";
 const validLinks = (links: unknown): boolean =>
   links === undefined || (Array.isArray(links) && links.every((item) => typeof item === "string"));
+// A new object: scriptc refuses to narrow the whole policy to these fields in place (SC6001).
+const bindingPolicy = (p: ld.LandingPolicy): Parameters<typeof ld.planBinding>[1] => ({
+  repo: p.repo,
+  ref: p.ref,
+  aliases: p.aliases,
+  legacyItem: p.legacyItem,
+  signal: p.signal,
+  required: p.required,
+});
 type Env = nf.p9a.NodeLandingEnv;
 type Ns = Record<string, unknown>;
 type NodePre = p8.CompositorPreflight &
@@ -268,7 +277,7 @@ export function nodeCompositorPorts(
       const result: NodePol = { assets, ledgerPath, lp: res, parsed: policy, ...identity };
       if (ld.optStr(a, "plan_ref") !== undefined) {
         if (!validLinks(prepared?.state.linked_issues)) rh.defer("plan transfer live identity");
-        const binding = ld.planBinding(a, res, load(), replay, planTransferCtx());
+        const binding = ld.planBinding(a, bindingPolicy(res), load(), replay, planTransferCtx());
         if (typeof binding === "string") {
           emit(`action: ${binding}`);
           return 3;
@@ -325,7 +334,7 @@ export function nodeCompositorPorts(
         checkRanges: (rows, entries) => {
           if (
             pol.binding &&
-            typeof ld.planBinding(a, pol.lp, entries, pre.replay, {
+            typeof ld.planBinding(a, bindingPolicy(pol.lp), entries, pre.replay, {
               git,
               repoDir: pre.repoDir,
               ledgerPath: pol.ledgerPath,
