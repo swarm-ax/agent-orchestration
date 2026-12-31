@@ -326,3 +326,38 @@ for (const mode of ["off", "no T3"]) {
     },
   );
 }
+
+void test(
+  "enabling delivery reloads a skill update observed while delivery was off",
+  { timeout: 8000 },
+  async (t) => {
+    const f = deliveryFixture(t);
+    f.createDatabase(false);
+    f.env.AO_SKILL_DIR = f.home;
+    const skill = join(f.home, "SKILL.md");
+    writeFileSync(skill, '---\nmetadata:\n  version: "1.0.0"\n---\n');
+    const stderr: string[] = [];
+    const child = f.start(CLI, stderr);
+    const exited = once(child, "close");
+    await until(() => existsSync(join(f.dir, "watches", "health")));
+    writeFileSync(skill + ".new", '---\nmetadata:\n  version: "1.0.1"\n---\n');
+    renameSync(skill + ".new", skill);
+    addWatch(f.dir, { ...WATCH, head: HEAD }, Date.now());
+    await until(() => f.record()?.watch === null);
+    assert.equal(existsSync(f.sent), false);
+
+    f.enable();
+    addWatch(f.dir, { ...WATCH, head: HEAD }, Date.now());
+    const resumed = until(() => f.record()?.watch === null);
+    assert.equal(
+      await Promise.race([exited.then(() => "reloaded"), resumed.then(() => "watched")]),
+      "reloaded",
+    );
+    assert.deepEqual(await exited, [0, null]);
+    assert.equal(
+      stderr.join(""),
+      "queue-watch: installed skill version changed; exiting for supervisor restart\n",
+    );
+    assert.equal(existsSync(f.sent), false);
+  },
+);
