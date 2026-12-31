@@ -489,6 +489,7 @@ const cleared = [1, 2, 3].flatMap((n) =>
 );
 
 const matched: Case[] = [
+  { name: "a snapshot keyed by a path", active: three, files: snapshot("/tmp/demo") },
   { name: "a missing store command, retro due", active: lines(urgent), files: store("nope") },
   {
     name: "a missing store command, claimed",
@@ -502,7 +503,6 @@ const matched: Case[] = [
 
 const left: Case[] = [
   { name: "a store that would run", active: lines(urgent), files: store("/bin/true") },
-  { name: "a snapshot keyed by a path", active: three, files: snapshot("/tmp/demo") },
   { name: "ref 1 and ref true", active: twice("1", "true", "ref") },
   { name: "run ids past 2**53", active: twice("9007199254740992", "9007199254740993", "run_id") },
   { name: "an infinite run id", active: twice("1e400", "null", "run_id") },

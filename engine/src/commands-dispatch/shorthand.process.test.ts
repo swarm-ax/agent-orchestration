@@ -205,6 +205,11 @@ const refused: Case[] = [
     ref: "#6",
     receipt: { base: null, head: null },
   },
+  {
+    name: "a ref mismatch with dispatch verify off",
+    ref: "#6",
+    assets: "preferences:\n  dispatch:\n    verify: off\n",
+  },
 ];
 
 const allowed: Case[] = [
@@ -315,11 +320,6 @@ const deferred: Case[] = [
     notScoped: true,
   },
   { name: "any git variable", vars: { GIT_CONFIG_NOSYSTEM: "1" }, notScoped: true },
-  {
-    name: "a ref mismatch with dispatch verify off",
-    ref: "#6",
-    assets: "preferences:\n  dispatch:\n    verify: off\n",
-  },
   {
     name: "an invalid review.repo_transfers",
     ref: "#6",

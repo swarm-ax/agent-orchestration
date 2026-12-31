@@ -1,18 +1,23 @@
+import { lstatSync } from "node:fs";
+
+import { isDict, pyJsonLoads, type PyJson } from "../commands/landing/forge/py-json.ts";
+import { pyTruthy } from "../commands/landing/forge/py-value.ts";
 import { ledgerLines } from "../commands/ledger/reader.ts";
-import { truthy } from "../commands/retro/ledger.ts";
 import { entryRole, parsePme } from "../commands/review/ledger-fields.ts";
 import { runKey } from "../commands/shared/run-id.ts";
-import { stampOf } from "../outcomes/rows.ts";
+import { HANDBACK_OUTCOMES, stampOf } from "../outcomes/rows.ts";
+import type { HandbackLookup } from "./handback-lookup.ts";
+import type { ReportRequest } from "./handback-report.ts";
 import { deferNow } from "./types.ts";
 
-type Row = Record<string, unknown>;
-const OUTCOMES = ["incomplete", "blocked-design"];
+export type HandbackRow = Record<string, PyJson>;
+type Row = HandbackRow;
 const EVENTS = ["select", "dispatch", "complete", "dispatch-check"];
 
-export function rung(row: Row): string {
+function rung(row: Row): string {
   const { effective, provider, model, effort } = row;
   let value = effective;
-  if (!truthy(effective) && row.event === "select") {
+  if (!pyTruthy(effective) && row.event === "select") {
     if ([provider, model, effort].every((part) => typeof part === "string" && part !== ""))
       value = `${provider as string}:${model as string}@${effort as string}`;
   }
@@ -39,42 +44,61 @@ function closeReceipt(
     return;
   }
   active.delete(slot);
-  if (typeof row.outcome !== "string" || !OUTCOMES.includes(row.outcome)) matching.delete(slot);
+  if (!HANDBACK_OUTCOMES.includes(row.outcome)) matching.delete(slot);
   else if (matches) matching.set(slot, { ...item, row: { ...matching.get(slot)?.row, ...row } });
 }
 
 function selection(active: Map<string, Active>, item: Active, slot: string): Active | undefined {
-  if (item.row.event === "select") return item;
-  if (item.row.event !== "dispatch" || item.run === undefined) return undefined;
+  const event = item.row.event;
+  if (event === "select") return item;
+  if ((event !== "dispatch" && event !== "dispatch-check") || item.run === undefined)
+    return undefined;
   const seedKey = key(item.ref, undefined);
   const seed = active.get(seedKey)?.row ?? {};
   active.delete(seedKey);
   return {
     ...item,
-    row: { ...seed, effective: rung(seed), ...active.get(slot)?.row, ...item.row },
+    row: { ...seed, effective: rung(seed) || null, ...active.get(slot)?.row, ...item.row },
   };
+}
+
+function binds(
+  item: Active,
+  active: ReadonlyMap<string, Active>,
+  dispatches: Map<string, string>,
+  canon: (rung: string) => string | undefined,
+): boolean {
+  const { ref, run, row } = item;
+  if (row.event !== "dispatch-check" || row.result !== "ok")
+    return entryRole(row) === "implementer";
+  const observed = rung(row);
+  if (run === undefined || observed === "") return false;
+  const slot = key(ref, run);
+  dispatches.set(ref, slot);
+  const seed = active.get(slot) ?? active.get(key(ref, undefined));
+  if (seed === undefined) return false;
+  const selected = canon(rung(seed.row));
+  const actual = canon(observed);
+  return selected !== undefined && selected.toLowerCase() === actual?.toLowerCase();
 }
 
 function receiptOf(row: Row, now: number, hours: number): Active | undefined {
   const ref = row.ref;
-  if (typeof ref !== "string") return undefined;
+  if (typeof ref !== "string" || ref === "") return undefined;
   if (row.event !== "complete") {
     const ts = stampOf(row.ts);
     if (ts === undefined || now < ts || now - ts > hours * 3_600_000_000) return undefined;
   }
-  const run = runKey(Object.hasOwn(row, "worker_run") ? row.worker_run : row.run_id);
-  if (row.event === "dispatch-check" && row.result === "ok") {
-    if (run !== undefined && rung(row) !== "") deferNow("handback dispatch binding needs Python");
-    return undefined;
-  }
-  return entryRole(row) === "implementer" ? { ref, run, row } : undefined;
+  const run = receiptRun(row);
+  return { ref, run, row };
 }
 
-export function activeReceipt(
-  rows: Generator<Row, void, undefined>,
+function activeReceipt(
+  rows: Iterable<Row>,
   rawRun: string | true | undefined,
   now: number,
   hours: number,
+  canon: (rung: string) => string | undefined,
 ): Active | undefined {
   const givenRun = runKey(rawRun);
   const matches = (run: string | undefined) => run !== undefined && run === givenRun;
@@ -84,7 +108,7 @@ export function activeReceipt(
   const dispatches = new Map<string, string>();
   for (const row of rows) {
     const item = receiptOf(row, now, hours);
-    if (item === undefined) continue;
+    if (item === undefined || !binds(item, active, dispatches, canon)) continue;
     const { ref, run } = item;
     const slot = key(ref, run);
     if (row.event === "complete") {
@@ -107,17 +131,16 @@ export function activeReceipt(
   return latest === undefined || active.has(latest) ? candidate : undefined;
 }
 
-export function* scopedRows(
-  ledger: string,
+function* scopedRows(
+  rows: Iterable<Row>,
   ref: string,
   raw: string,
   repo: string,
   alias: (name: string) => string,
 ): Generator<Row, void, undefined> {
   if (repo === "") return;
-  for (const line of ledgerLines(ledger, { events: EVENTS, refs: [ref, raw], stable: true })) {
-    const row = JSON.parse(line.text) as Row | null;
-    if (row === null || typeof row.event !== "string" || !EVENTS.includes(row.event)) continue;
+  for (const row of rows) {
+    if (typeof row.event !== "string" || !EVENTS.includes(row.event)) continue;
     if (
       (row.ref === ref || row.ref === raw) &&
       typeof row.repo === "string" &&
@@ -125,4 +148,60 @@ export function* scopedRows(
     )
       yield row;
   }
+}
+
+export const receiptRun = (row: Row): string | undefined =>
+  runKey(Object.hasOwn(row, "worker_run") ? row.worker_run : row.run_id);
+
+export type HandbackSnapshot = { rows: Row[]; strict: boolean; check: () => void };
+
+export function handbackSnapshot(path: string): HandbackSnapshot {
+  const stat = () => {
+    const info = lstatSync(path, { throwIfNoEntry: false, bigint: true });
+    return info && `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+  };
+  const before = stat();
+  const rows: Row[] = [];
+  let strict = true;
+  for (const { text } of ledgerLines(path, { stable: true })) {
+    if (text.trim() === "") continue;
+    const decoded = pyJsonLoads(text, false, true);
+    if (isDict(decoded)) rows.push(Object.fromEntries(decoded));
+    else strict = false;
+  }
+  const check = (): void => {
+    if (before !== stat()) deferNow("handback ledger changed");
+  };
+  check();
+  return { rows, strict, check };
+}
+export function handbackAttribution(
+  request: ReportRequest,
+  lookup: HandbackLookup,
+  invalidEffective: boolean,
+  source: readonly HandbackRow[],
+  canon: (rung: string) => string | undefined,
+): { run: string; effective: string; receipt: HandbackRow } {
+  const { flags, ref: raw } = request;
+  const { alias, repo, ref, hours, now } = lookup;
+  const rawRun = flags.get("--run-id");
+  const givenRun = runKey(rawRun);
+  const rows = [...scopedRows(source, ref, raw.trim(), repo, alias)];
+  const active = activeReceipt(rows, rawRun, now, hours, canon);
+  const run = givenRun ?? (rawRun === undefined ? (active?.run ?? "") : "");
+  const effective = flags.has("--effective")
+    ? invalidEffective
+      ? ""
+      : (request.effective ?? "")
+    : rung(active?.row ?? {});
+  const recent = rows.findLast(
+    (row) =>
+      row.ref === ref &&
+      row.event === "complete" &&
+      HANDBACK_OUTCOMES.includes(row.outcome) &&
+      rung(row) === effective &&
+      receiptRun(row) !== undefined &&
+      entryRole(row) === "implementer",
+  );
+  return { run, effective, receipt: active?.row ?? recent ?? {} };
 }

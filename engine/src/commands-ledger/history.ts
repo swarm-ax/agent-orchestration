@@ -47,6 +47,7 @@ function sourceOf(env: LedgerEnv): ReturnType<typeof historyAssets> {
     rotateAt: 0,
     followups: [],
     repoKey,
+    snapshotRepo: (name) => name,
     checkTiers: (): void => deferNow("tiers need the environment"),
   };
 }

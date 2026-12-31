@@ -5,11 +5,11 @@ import * as rec from "../landing/cap-recovery.ts";
 import * as rep from "../landing/cap-replacement.ts";
 import * as land from "../landing/entry.ts";
 import { identifiedReviewRun } from "./final-review.ts";
+import { movedHold, plainPath } from "./node-cap-update.ts";
 import * as rev from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
 import * as io from "./node-round-io.ts";
 import { withReviewSnapshot } from "./record-snapshot.ts";
-import type { Admission } from "./round-admission.ts";
 
 type LA = land.LandArgs;
 type RepCtx = rep.ReplacementContext;
@@ -42,16 +42,9 @@ export function capCmd(a: LA, r: unknown, p: unknown, d?: unknown, ...x: string[
   const f = ["--cap", "--ref", String(r)];
   if (h.isStr(p)) f.push("--repo-name", p);
   if (h.isStr(d)) f.push("--repo-dir", d);
-  return land.orchCommand(a, "review-round", [...f, ...x], FILES);
+  f.push(...x);
+  return land.orchCommand(a, "review-round", f, FILES);
 }
-
-const plainPath = (s: string): boolean => {
-  for (let i = 0; i < s.length; i++) {
-    const ch = s.charCodeAt(i);
-    if (ch < 32 || ch > 126 || ch === 34 || ch === 92) return false;
-  }
-  return true;
-};
 
 export function nodeCapHistory(
   p: string,
@@ -123,6 +116,15 @@ export function evaluateNodeCapReplacement(
   return { projection, dispatch: rep.planReplacementDispatch(projection, c, gated) };
 }
 
+function includesReviewedHead(git: rev.Git, head: unknown, base: string) {
+  return (
+    h.isStr(head) &&
+    rev.isCommitSha(head) &&
+    rev.reviewCommit(git, base) === base &&
+    rev.uniqueMergeBase(git, head, base) === head
+  );
+}
+
 function changedPaths(
   res: rec.CapRecoveryResult,
   sameBase: boolean,
@@ -148,6 +150,13 @@ export function patchHold(
   const close = capCmd(c.a, ref, c.repo, c.root, "--close-and-redesign");
   if (!h.isStr(b) || !h.isStr(hd)) return `run ${close}`;
   const git = c.git ?? io.checkoutGit({ cwd: c.root, env: c.env });
+  if (
+    allowMovedChange &&
+    b !== fin.base &&
+    c.conf !== true &&
+    !includesReviewedHead(git, fin.head, b)
+  )
+    return movedHold(c, ref, fin, b, hd, close);
   const res = rec.evaluateCapRecovery(git, { ...c, ref, final: fin, base: b, head: hd });
   if (res.kind === "hold") {
     if (res.reason !== "post-cap-base-includes-reviewed-head")
@@ -196,17 +205,16 @@ export function checkCapRebase(
   row: rev.Row,
   fin: rev.Row,
   rounds: readonly rev.Row[],
+  updated: rev.CapHooks["updatedRangeAction"],
 ): rev.Row | string {
   const hold = patchHold(hc, String(row.ref), fin, row.base, row.head, true);
   if (hold !== undefined) return hold;
   const base = h.isStr(row.base) ? row.base : "";
   const head = h.isStr(row.head) ? row.head : "";
   const git = hc.git ?? io.checkoutGit({ cwd: hc.root, env: hc.env });
+  const moved = base !== "" && head !== "" && base !== fin.base && head !== fin.head;
   const validRange =
-    base !== "" &&
-    head !== "" &&
-    base !== fin.base &&
-    head !== fin.head &&
+    moved &&
     base !== head &&
     !RANGE_KEYS.some((key) => Object.hasOwn(row, key)) &&
     !rev.truthy(row.delta_from) &&
@@ -221,6 +229,7 @@ export function checkCapRebase(
       cap_decision: rebaseFindingsBlocked(row) ? "close-and-redesign" : "land",
     };
   }
+  if (moved) return updated(fin, base, head);
   return `run ${close}`;
 }
 
@@ -229,7 +238,7 @@ export function pinRange(
   ref: string,
   dec: rev.Row,
   env: h.Env,
-  admission?: Admission,
+  admission?: h.Admission,
 ): Pin {
   const retry = `run ${capCmd(t.a, ref, t.repo, t.root)} --base "$REVIEW_BASE" --head "$REVIEW_HEAD" with the current PR range`;
   const [start, head] = [lowSha(t.a.base), lowSha(t.a.head)];
@@ -282,7 +291,7 @@ export function runCapLock<T>(
   );
 }
 
-export function capIo(t: rev.CapTurn, cwd: string, env: h.Env, admission?: Admission): CapIo {
+export function capIo(t: rev.CapTurn, cwd: string, env: h.Env, admission?: h.Admission): CapIo {
   const [al, f] = [io.repoAliases(t.assets.map), io.forge.nodeStateFiles(cwd)];
   const w = io.reviewWriter(
     t.path,

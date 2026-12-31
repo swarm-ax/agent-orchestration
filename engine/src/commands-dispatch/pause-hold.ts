@@ -34,6 +34,8 @@ export function pausedHold(
   // `--repo-dir` moves the policy Python reads; `--repo-name` scopes a bare number.
   if (args.flags.has("--repo-dir") || (ref.startsWith("#") && args.flags.has("--repo-name")))
     return undefined;
+  // `--assets` is already literal here; Python reads the variable's `~` literally too.
+  if (env.assetsPath.startsWith("~")) return undefined;
   try {
     const assets = literalPath(env.cwd, env.assetsPath, env.env?.HOME);
     receiptAssets(env, assets);

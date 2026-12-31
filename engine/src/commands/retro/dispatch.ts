@@ -1,6 +1,6 @@
 // `retro-check --dispatch` on a plain host: decides before the first write and again locked.
 
-import { flagText, parseFlags, type Spec } from "../../commands-retro/argv.ts";
+import { flagText, literalRepo, parseFlags, type Spec } from "../../commands-retro/argv.ts";
 import { deferNow, guarded, handled } from "../../commands-retro/types.ts";
 import type { RetroCommandResult, RetroEnv } from "../../commands-retro/types.ts";
 import { ledgerAt, sealParts, stampOf } from "../ledger/common.ts";
@@ -39,20 +39,21 @@ function requireUnscopedRanking(assets: ReturnType<typeof failureAssets>["assets
 
 export function runDispatch(argv: readonly string[], env: RetroEnv): RetroCommandResult {
   return guarded(() => {
-    const flags = parseFlags(SPEC, argv);
-    const repo = flagText(flags, "--repo") ?? "";
+    const flags = parseFlags(SPEC, argv, literalRepo);
+    const rawRepo = flagText(flags, "--repo") ?? "";
     const ref = flagText(flags, "--dispatch") ?? deferNow("not a dispatch");
+    const vars = env.env ?? {};
+    if (vars.TZ !== process.env.TZ) deferNow("TZ differs");
+    const at = locate(flags, env);
     const ask: Ask = {
-      repo,
+      repo: at.repo,
+      rawRepo,
       ref,
       claim: flagText(flags, "--claim"),
       signature: flagText(flags, "--signature"),
       assets: flagText(flags, "--assets"),
       ledger: flagText(flags, "--ledger"),
     };
-    const vars = env.env ?? {};
-    if (vars.TZ !== process.env.TZ) deferNow("TZ differs");
-    const at = locate(flags, env);
     const { assetsPath } = at.env;
     const assets = failureAssets(env.cwd, assetsPath, vars, undefined);
     requireUnscopedRanking(assets.assets);
