@@ -201,3 +201,52 @@ void test("only a sustained direct 404 produces an unavailable notice", async (t
     ["unavailable"],
   );
 });
+
+void test("a list 404 falls through to direct reads and starts no absence window on its own", async (t) => {
+  const f = fixture(t);
+  const watch = f.register();
+  const absent = () => reply(404);
+  const visible = () => reply(200, pull);
+  assert.equal((await f.run(absent, visible)).error, "");
+  assert.deepEqual(readRecords(f.dir)[0]?.record?.watch, watch);
+  f.advance(DAY);
+  assert.notEqual((await f.run(absent, absent)).error, "");
+  assert.deepEqual(readRecords(f.dir)[0]?.record?.pending, []);
+  f.advance(DAY);
+  await f.run(absent, absent);
+  const record = readRecords(f.dir)[0]?.record;
+  assert.ok(record !== undefined);
+  assert.equal(record.watch, null);
+  assert.deepEqual(
+    record.pending.map(({ outcome }) => outcome),
+    ["unavailable"],
+  );
+  assert.deepEqual(
+    f.calls.map(([path]) => path),
+    [
+      "/repos/o/r/pulls?state=open&per_page=100&page=1",
+      "/repos/o/r/pulls/1",
+      "/repos/o/r/pulls?state=open&per_page=100&page=1",
+      "/repos/o/r/pulls/1",
+      "/repos/o/r/pulls?state=open&per_page=100&page=1",
+      "/repos/o/r/pulls/1",
+    ],
+  );
+});
+
+for (const status of [403, 451]) {
+  for (const route of ["list", "direct"]) {
+    void test(`persistent ${status} on the ${route} reports a failure without ending the watch`, async (t) => {
+      const f = fixture(t);
+      const watch = f.register();
+      const denied = () => reply(status);
+      const replies = route === "list" ? [denied] : [() => reply(404), denied];
+      for (let day = 0; day < 3; day++) {
+        assert.notEqual((await f.run(...replies)).error, "");
+        f.advance(DAY);
+      }
+      assert.equal(f.calls.length, 3 * replies.length);
+      assert.deepEqual(readRecords(f.dir)[0]?.record, { watch, pending: [], delivered: [] });
+    });
+  }
+}
