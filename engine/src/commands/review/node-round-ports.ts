@@ -2,10 +2,8 @@
 import { statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
-import { assetsPath } from "../../core/entry.ts";
 import { repoKey } from "../landing/identity.ts";
 import { harnessView } from "./caller-view.ts";
-import { evidenceStore } from "./evidence-store.ts";
 import { nodeRecordPorts, runNodeRecord } from "./node-record-ports.ts";
 import * as ad from "./node-round-adapters.ts";
 import * as h from "./node-round-helpers.ts";
@@ -45,7 +43,7 @@ export function nodeRoundPorts(
   let boundRepo: string | undefined;
   const ledgerFor = (ap: string) => join(dirname(resolve(cwd, ap)), "ledger.jsonl");
   const explicitAssets = h.named(a.assets);
-  const ap = () => explicitAssets ?? assetsPath(env, env.HOME ?? "");
+  const ap = () => explicitAssets ?? ad.assetsPath(env, env.HOME ?? "");
   const ledgerPath = h.named(a.ledger);
   const ledger = () => ledgerPath ?? ledgerFor(ap());
   let last: h.RoundAssets = { map: new Map(), text: "" };
@@ -190,7 +188,7 @@ export function nodeRoundPorts(
           : { ...rp, cap: { ...rp.cap, lineageStart: ctx.lineageStart } },
       );
     },
-    reportStore: evidenceStore({ path: env.PATH }),
+    reportStore: ad.evidenceStore({ path: env.PATH }),
     finish: (input, gate, retries, out) => {
       const gates = io.nodeGatePorts(input.path, last, env, cwd, print);
       const g = (inputs: unknown, manual?: string) => ({
