@@ -49,7 +49,8 @@ const HTTP_DATE = pythonRegex(
 );
 const STATUS_LINE = pythonRegex(String.raw`^HTTP/[0-9.]+ ([0-9]{3})(?: .*)?\Z`);
 const ETAG = pythonRegex(String.raw`^(?:W/)?"[^"\x00-\x20\x7f]*"\Z`);
-// gh prefers these over its own login; GH_DEBUG prints requests.
+// gh prefers the tokens over its own login, GH_DEBUG prints requests, and the last two colour the
+// headers even in a pipe.
 const DROPPED = new Set([
   "GH_TOKEN",
   "GITHUB_TOKEN",
@@ -57,6 +58,8 @@ const DROPPED = new Set([
   "GITHUB_ENTERPRISE_TOKEN",
   "GH_DEBUG",
   "GH_HOST",
+  "GH_FORCE_TTY",
+  "CLICOLOR_FORCE",
 ]);
 
 /**
@@ -150,7 +153,7 @@ function readAnswer(bytes: Buffer): Answer {
   const status = Number(STATUS_LINE.exec(first)?.[1] ?? "0");
   const headers = readHeaders(lines);
   const body = end < 0 ? "" : bytes.toString("utf8", end + 4);
-  const pauseMs = status === 0 ? undefined : pauseOf(status, headers, body, Date.now());
+  const pauseMs = pauseOf(status, headers, body, Date.now());
   return { status, headers, body, isWhole: end >= 0 && isUtf8(bytes), pauseMs };
 }
 
@@ -162,7 +165,7 @@ function replyOf(bytes: Buffer, code: number | null, path: string, sent: string)
       0,
     );
   const { status, headers, body, isWhole, pauseMs } = readAnswer(bytes);
-  if (status === 0) return failed("gh api got no answer from GitHub");
+  if (status === 0) return failed("gh api got no answer from GitHub", pauseMs);
   const refused = status >= 400 && status < 500;
   if (status !== 200 && status !== 304 && !refused)
     return failed(`HTTP ${status} for GET ${path}`, pauseMs);
