@@ -92,6 +92,13 @@ void test("live WAL sees committed questions in either mode, never uncommitted a
   assert.deepEqual(readdirSync(home), before);
 });
 
+void test("an unrelated reason column cannot mask a pending question", (t) => {
+  const { db, target } = fixture(t);
+  db.exec(`ALTER TABLE ${p}runtime_requests ADD COLUMN reason TEXT;
+    INSERT INTO ${p}runtime_requests VALUES ('target','user_input','pending','live',NULL)`);
+  assert.equal(target(), "question");
+});
+
 void test("F3 unknown request fields cannot rule out a question", (t) => {
   const { db, target } = fixture(t);
   const insert = db.prepare(`INSERT INTO ${p}runtime_requests VALUES ('target',?,?,'live')`);
@@ -123,9 +130,9 @@ void test("reject every replacement view and missing or generated safety column"
   const { db, target } = fixture(t);
   for (const table of ["threads", "metadata", "runtime_requests"]) {
     db.exec(`BEGIN; ALTER TABLE ${p}${table} RENAME TO unrelated;
-      CREATE VIEW ${p}${table} AS SELECT * FROM unrelated`);
+      CREATE VIEW ${p}${table} AS SELECT * FROM unrelated; COMMIT`);
     assert.equal(target(), "schema");
-    db.exec("ROLLBACK");
+    db.exec(`DROP VIEW ${p}${table}; ALTER TABLE unrelated RENAME TO ${p}${table}`);
   }
   db.exec(`ALTER TABLE ${p}runtime_requests DROP COLUMN status`);
   assert.equal(target(), "schema");
