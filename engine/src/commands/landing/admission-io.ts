@@ -94,6 +94,7 @@ function checkoutCommand(request: ExecRequest) {
 }
 
 export function replayObjects(base: Exec): { exec: Exec; close: () => void } {
+  const directories = new Set<string>();
   const stores = new Map<string, { directory: string; alternate: string }>();
   const exec: Exec = (request) => {
     if (request.file !== "git") return base(request);
@@ -106,6 +107,7 @@ export function replayObjects(base: Exec): { exec: Exec; close: () => void } {
       const alternate = JSON.stringify(path);
       try {
         const directory = nodeTempTree.make(resolve(tmpdir(), "orch-replay-"));
+        directories.add(directory);
         nameAlternate(directory, path);
         store = { directory, alternate };
         stores.set(root, store);
@@ -131,9 +133,10 @@ export function replayObjects(base: Exec): { exec: Exec; close: () => void } {
     exec,
     close: () => {
       const failed: string[] = [];
-      for (const store of stores.values())
-        if (!nodeTempTree.remove(store.directory)) failed.push(store.directory);
+      for (const directory of directories)
+        if (!nodeTempTree.remove(directory)) failed.push(directory);
       stores.clear();
+      directories.clear();
       if (failed.length) throw new Error("Cannot remove " + failed.join(", "));
     },
   };

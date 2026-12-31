@@ -17,6 +17,7 @@ type NodePol = p8.CompositorPolicy &
 type Ctx = readonly [Ns, p8.CompositorPreflight, p8.CompositorPolicy];
 export type NodeCompositorOptions = Partial<{
   closing: f.ClosingPorts;
+  locked: () => void;
   lockMeter: f.LockMeter | undefined;
   mergeChainAppend: (lp: string, entry: Ns, keys: readonly string[]) => void;
 }>;
@@ -42,7 +43,11 @@ export function nodeCompositorPorts(
     opts.lockMeter,
   );
   const recheck: f.RecheckPorts = {
-    lock: (dl, work) => locks.lock(dl ?? gitDl ?? undefined, work),
+    lock: (dl, work) =>
+      locks.lock(dl ?? gitDl ?? undefined, () => {
+        opts.locked?.();
+        return work();
+      }),
     revision: () => snap.revision(),
     refreshLocked: () => snap.invalidate(),
     advanceIfUnaffected: (cur) => snap.advanceIfUnaffected(cur),
@@ -59,7 +64,10 @@ export function nodeCompositorPorts(
       const h = w(e, () => undefined);
       if (h !== undefined) throw new f.PyOSError(h);
     };
-    const [git, exec] = [nf.nodeCheckoutGit(envO, pre.repoDir), o.exec ?? spawnUtf8Exec];
+    const [git, exec] = [
+      nf.rangeSnapshot(nf.nodeCheckoutGit(envO, pre.repoDir)),
+      o.exec ?? spawnUtf8Exec,
+    ];
     const entries = snap.entries();
     return {
       o: Object.assign({}, envO, { assets: pre.assets }),
