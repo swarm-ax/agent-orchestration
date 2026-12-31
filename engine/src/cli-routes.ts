@@ -7,6 +7,7 @@ const routes: Record<string, (args: string[]) => Promise<number>> = {
     args.length === 0
       ? (await import("./mcp/entry.ts")).runMcp()
       : (await import("./mcp/install-cli.ts")).runMcpCli(args),
+  "queue-watch": async (args) => (await import("./queue-watch/cli.ts")).runQueueWatch(args),
 };
 
 export function runRoute(command: string | undefined, args: string[]): Promise<number> | undefined {
