@@ -1,17 +1,32 @@
 // Price the model that actually ran using the catalog and provider view for this log call.
 import { isWholeDecimal, type YamlMap } from "../../core/entry.ts";
 import { inferProbe, UNPROVEN } from "../../host/quirks.ts";
-import { floatRepr } from "../landing/forge/py-json.ts";
+import { PyFloat } from "../landing/forge/py-json.ts";
 import { deferNow } from "../shared/result.ts";
 import type { LogAssets } from "./log-assets.ts";
+import { rowLine } from "./note.ts";
 
 const FIELD = "fast_quota_multiplier";
 
-type JsonFloat = ReturnType<typeof JSON.rawJSON>;
-export type Multiplier = number | JsonFloat | null;
+type Multiplier = number | PyFloat | null;
+export type Tier = { service_tier: string; quota_multiplier: Multiplier };
+
+export function tieredRowLine(
+  before: Record<string, unknown>,
+  tier: Tier,
+  after: Record<string, unknown>,
+): string {
+  const { service_tier, quota_multiplier } = tier;
+  if (!(quota_multiplier instanceof PyFloat)) return rowLine({ ...before, ...tier, ...after });
+  // Serialize the one Python float as a JSON number, between the two ordinary JSON objects.
+  const prefix = rowLine({ ...before, service_tier }).slice(0, -2);
+  const suffix = rowLine(after).slice(1);
+  const separator = suffix.startsWith("}") ? "" : ",";
+  return `${prefix},"quota_multiplier":${quota_multiplier.toString()}${separator}${suffix}`;
+}
 
 function quotaNumber(value: number, float: boolean): Multiplier {
-  if (float && Number.isFinite(value)) return JSON.rawJSON(floatRepr(value));
+  if (float && Number.isFinite(value)) return new PyFloat(value);
   if (Number.isSafeInteger(value)) return value;
   return deferNow("quota multiplier needs Python's numeric representation");
 }

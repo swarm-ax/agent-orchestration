@@ -1,12 +1,11 @@
 // One `log` select or complete: what it takes from the ledger, its rungs and its row.
 import type { CommandResult } from "../shared/result.ts";
 import { appendPreflight, sealParts, type LedgerMutationEnv } from "./common.ts";
-import { logCatalog } from "./log-catalog.ts";
 import { failureSignal, type Seen } from "./log-item.ts";
 import { handbackCheck, receiptOf, refuseRun, safeAttemptTarget, tierOf } from "./log-receipt.ts";
 import type { LogCheckout } from "./log-repo.ts";
 import { failureOf, identityOf, rowOf } from "./log-row.ts";
-import { rungsOf, type Rungs } from "./log-rungs.ts";
+import { logCatalog, rungsOf, type Rungs } from "./log-rungs.ts";
 import { carried, checkSelect, fullNotes, placeOf, warningsOf } from "./log-select.ts";
 import { text, type Flags } from "./log-text.ts";
 import { surfaceDefault, writeAttempt, type StageCompletion } from "./log-write.ts";
@@ -80,9 +79,8 @@ export function logAttempt(
   const failure = failureOf(flags, item.ref, role);
   const signal = failureSignal(flags, env, ts, repo, item.ref);
   const tier = tierOf(prior, receipt, flags, assets, fastTarget, rungs.effective, catalog);
+  const selection = identityOf(flags, checked.root, assets, event, role, prior, receipt, rungs);
   const tail = {
-    ...identityOf(flags, checked.root, assets, event, role, prior, receipt, rungs),
-    ...tier,
     ...failure.inferred,
     ...(rungs.mismatch ? { mismatch: true } : {}),
     ...(signal === undefined ? {} : { friction_signature: signal.signature }),
@@ -94,10 +92,14 @@ export function logAttempt(
   const fallback = surfaceDefault(event, role, item.ref);
   const line = (host: string): string =>
     rowOf(flags, ts, event, repo, item, prior, fallback, {
-      ...tail,
-      host_id: host,
-      idempotency_key: seal.key,
-      skill_version: seal.version,
+      selection,
+      tier,
+      outcome: {
+        ...tail,
+        host_id: host,
+        idempotency_key: seal.key,
+        skill_version: seal.version,
+      },
     }) + (signal?.line(host) ?? "");
   // Validate inherited row values before any directory or lock can be created.
   line("");

@@ -2,15 +2,13 @@
 import type { Catalog } from "../../reviewer-selection/entry.ts";
 import type { Target } from "./common.ts";
 import type { LogAssets } from "./log-assets.ts";
-import { fastMultiplier, storedMultiplier, type Multiplier } from "./log-fast.ts";
+import { fastMultiplier, storedMultiplier, type Tier } from "./log-fast.ts";
 import { safeAttemptTarget } from "./log-handback-select.ts";
 import type { Row } from "./log-item.ts";
 import type { Receipt } from "./log-receipt.ts";
 import type { LogCheckout } from "./log-repo.ts";
 import { carried } from "./log-select.ts";
 import { text, type Flags } from "./log-text.ts";
-
-type Tier = { service_tier: string; quota_multiplier: Multiplier };
 
 export function tierOf(
   row: Row | undefined,

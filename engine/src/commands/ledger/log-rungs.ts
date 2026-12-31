@@ -8,6 +8,8 @@ import { parsePme } from "../review/ledger-fields.ts";
 import { deferNow, handled, type CommandResult } from "../shared/result.ts";
 import { logStamp, type LedgerMutationEnv } from "./common.ts";
 
+export { logCatalog } from "./log-catalog.ts";
+
 const PRINTABLE = pythonRegex(String.raw`^[\x20-\x7e]*\Z`);
 
 export function canonicalLogRung(
