@@ -237,6 +237,20 @@ void test("live probe save: keep the writer's status after an earlier expiry was
   assert.equal(history(ts), history(py));
 });
 
+void test("live probe save: a flag threshold stays active after a preferences write", (t) => {
+  const changed = BASE + "preferences: {low_threshold: 95}\n";
+  const py = fixture(t, changed);
+  const ts = fixture(t, changed);
+  for (const f of [py, ts]) f.args.push("--low-threshold", "20");
+  const expected = python(py);
+  assert.equal(expected.exitCode, 3, expected.stdout + expected.stderr);
+  assert.match(expected.stdout, pythonRegex("probed 1 provider\\(s\\) \\(1 low\\)"));
+  assert.deepEqual(native(ts), expected);
+  assertSampledOnce(ts);
+  assert.deepEqual(readFileSync(ts.file), readFileSync(py.file));
+  assert.equal(history(ts), history(py));
+});
+
 void test("live probe save: reapply the sample when staging sees a newer replacement", (t) => {
   const first = BASE.replace("first  # first date", "second  # writer date");
   const last = first.replace(OTHER, OTHER.replace("ok", "low"));
