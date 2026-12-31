@@ -57,14 +57,25 @@ void test("preflight and empty batches leave no state; refused layouts give migr
   };
   refused({ ...input, assetsText: "preferences: {ledger: {layout: split}}" });
   assert.deepEqual(fs.readdirSync(f.cwd), []);
-  for (const suffix of [".split", ".order", ".usage.jsonl", LEDGER_LOCK + "-wal", ".archive-bad"]) {
+  for (const suffix of [".order", ".usage.jsonl", LEDGER_LOCK + "-wal", ".archive-bad"]) {
     const path = f.ledger + suffix;
     fs.writeFileSync(path, "", { mode: 0o644 });
-    if (suffix === ".split" || suffix === ".order" || suffix === ".usage.jsonl") refused(f);
+    if (suffix === ".order" || suffix === ".usage.jsonl") refused(f);
     else assert.throws(() => preflightQuotaHistory(f), pythonRegex("ledger|archive"));
     assert.deepEqual(fs.readdirSync(f.cwd), ["ledger.jsonl" + suffix]);
     fs.unlinkSync(path);
   }
+});
+
+void test("an unrelated .split file leaves quota history admissible", (t) => {
+  const f = fixture(t);
+  const sidecar = f.ledger + ".split";
+  fs.writeFileSync(f.ledger, prior);
+  fs.writeFileSync(sidecar, "unrelated\n");
+  preflightQuotaHistory({ ...f, splitPolicy: "defer" })([]);
+  assert.equal(fs.readFileSync(f.ledger, "utf8"), prior);
+  assert.equal(fs.readFileSync(sidecar, "utf8"), "unrelated\n");
+  assert.deepEqual(fs.readdirSync(f.cwd), ["ledger.jsonl", "ledger.jsonl.split"]);
 });
 
 void test("admission tolerates a busy writer without rotating or appending", (t) => {

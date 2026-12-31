@@ -1,5 +1,12 @@
 import assert from "node:assert/strict";
-import { writeFileSync, symlinkSync, renameSync, appendFileSync } from "node:fs";
+import {
+  writeFileSync,
+  symlinkSync,
+  renameSync,
+  appendFileSync,
+  chmodSync,
+  mkdirSync,
+} from "node:fs";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
@@ -28,7 +35,7 @@ import { deferNow } from "../shared/result.ts";
 const args = ["--capabilities", "--assets", "assets.yaml", "--ledger", "log", "--now", NOW];
 const through = "0000000000000002";
 const index = JSON.stringify({ version: 1, through, sources: {} });
-function differential(t: TestContext, setup: (box: Fixture) => void, pattern: string) {
+function differential(t: TestContext, setup: (box: Fixture) => void, pattern: string, argv = args) {
   const oracle = fixture(t, EMPTY_ASSETS);
   const engine = fixture(t, EMPTY_ASSETS);
   // Start both from an initialized assets lock, independent of the evidence trace.
@@ -36,11 +43,11 @@ function differential(t: TestContext, setup: (box: Fixture) => void, pattern: st
   setup(oracle);
   setup(engine);
   const before = snapshot(oracle.cwd);
-  const result = python(args, oracle);
+  const result = python(argv, oracle);
   assert.deepEqual(snapshot(oracle.cwd), before);
   assert.equal(result.exitCode, 0);
   assert.match(result.stdout, pythonRegex(pattern));
-  assert.deepEqual(native(args, engine), result);
+  assert.deepEqual(native(argv, engine), result);
 }
 void test("published rollup excludes old segments and preserves later evidence across CR and damaged rows", (t) => {
   differential(
@@ -84,8 +91,39 @@ void test("a broken published index or missing bundle yields only the strict adv
       "^advisory: restore read access",
     );
 });
+void test("an unrelated .split file leaves capability evidence readable", (t) => {
+  differential(
+    t,
+    ({ cwd }) => {
+      writeFileSync(join(cwd, "log"), jsonl(quarantine()));
+      writeFileSync(join(cwd, "log.split"), "unrelated\n");
+    },
+    "effort quarantined",
+  );
+});
+void test("a ledger directory without search bits follows Python's strict read", (t) => {
+  const advisory = "^advisory: restore read access to the ledger and rerun probe --capabilities";
+  // Root may still traverse the directory and observe that there is no ledger.
+  const outcome =
+    process.geteuid?.() === 0 ? `${advisory}|^action: no provider was probed` : advisory;
+  const directories: string[] = [];
+  try {
+    differential(
+      t,
+      ({ cwd }) => {
+        const dir = join(cwd, "d");
+        mkdirSync(dir, { mode: 0o600 });
+        directories.push(dir);
+      },
+      outcome,
+      args.map((arg) => (arg === "log" ? "d/log" : arg)),
+    );
+  } finally {
+    for (const dir of directories) chmodSync(dir, 0o700);
+  }
+});
 void test("retired storage refuses before reading the ledger or creating locks", (t) => {
-  for (const marker of ["", ".split", ".order", ".usage.jsonl"]) {
+  for (const marker of ["", ".order", ".usage.jsonl"]) {
     const box = fixture(
       t,
       EMPTY_ASSETS + (marker ? "" : "preferences:\n  ledger:\n    layout: split\n"),

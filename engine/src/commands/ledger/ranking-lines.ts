@@ -31,7 +31,14 @@ function inventory(real: string, request: Request): Map<string, SegmentState> {
   const files = new Map<string, SegmentState>();
   for (const suffix of ["", ...suffixes]) {
     if (suffix && !ARCHIVE.test(suffix) && !suffix.startsWith(".rollup")) continue;
-    const info = lstatSync(real + suffix, { bigint: true, throwIfNoEntry: false });
+    let info: BigIntStats | undefined;
+    try {
+      info = lstatSync(real + suffix, { bigint: true, throwIfNoEntry: false });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "EACCES" && code !== "EPERM") throw error;
+      return request.fail("access", "ledger unreadable");
+    }
     if (!info) {
       if (suffix) changed();
       continue;
