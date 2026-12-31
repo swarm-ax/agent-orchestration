@@ -29,10 +29,10 @@ type SettingsHold = {
   digest: string;
   decision: string;
 };
-export type DispatchSettings = VerifiedSettings & {
-  hold?: SettingsHold;
-  resolution?: { digest?: string };
-  fingerprint?: () => string;
+export type DispatchSettings = VerifiedSettings & { hold?: SettingsHold };
+export type CheckedSettings = {
+  settings: DispatchSettings;
+  fingerprint: (() => string) | undefined;
 };
 
 function isFast(scope: Scope, provider: string, tier: string): boolean {
@@ -288,13 +288,13 @@ function avoidEdit(avoid: string[], path: string): string | undefined {
 /** The fingerprint of a verified observation is only needed when a matching gate is held. */
 export function passDigest(
   args: Args,
-  settings: VerifiedSettings,
+  verified: VerifiedSettings["reported"],
   scope: Scope,
   expected: Selection,
   binding: Binding | undefined,
 ): string {
   const reported = compare(args, expected, scope, snapshotResolver(scope.catalog));
-  if (fields.some((field) => reported.reported[field] !== settings.reported[field]))
+  if (fields.some((field) => reported.reported[field] !== verified[field]))
     deferNow("dispatch resolution settings need Python");
   return holdDigest(
     scope,

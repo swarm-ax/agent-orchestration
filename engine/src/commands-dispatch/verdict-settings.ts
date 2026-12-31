@@ -14,7 +14,13 @@ import {
   requirePlainAvoid,
   verificationOff,
 } from "./result.ts";
-import { hold, passDigest, type Binding, type DispatchSettings } from "./settings-hold.ts";
+import {
+  hold,
+  passDigest,
+  type Binding,
+  type CheckedSettings,
+  type DispatchSettings,
+} from "./settings-hold.ts";
 import {
   canonicalPool,
   executedModel,
@@ -30,7 +36,7 @@ import {
 } from "./settings-normalize.ts";
 
 export { canonicalPool, isStandardTier } from "./settings-normalize.ts";
-export type { DispatchSettings } from "./settings-hold.ts";
+export type { CheckedSettings, DispatchSettings } from "./settings-hold.ts";
 
 const ALIAS = pythonRegex(String.raw`^[A-Za-z0-9._/-]+\Z`);
 const RUNG = pythonRegex(
@@ -66,7 +72,7 @@ export function requirePlainChecks(assets: YamlMap): void {
 }
 
 /** What `bind` writes for an `off` verdict: the rung as the receipt spells it. */
-export function offSettings(rung: unknown, executed: string | undefined): VerifiedSettings {
+export function offSettings(rung: unknown, executed: string | undefined): DispatchSettings {
   const [, provider = "", model = "", effort = ""] = RUNG.exec(String(rung)) ?? deferNow("rung");
   return {
     off: true,
@@ -297,7 +303,7 @@ export function checkedSettings(
   },
   binding?: Binding,
   observedWorker?: string,
-): DispatchSettings {
+): CheckedSettings {
   const { assets, assetsPath, catalog, aliasHarness } = scope;
   try {
     const settings = verified(
@@ -308,14 +314,14 @@ export function checkedSettings(
       catalog,
       aliasHarness,
     );
-    if (settings.missing.length > 0) return settings;
+    if (settings.missing.length > 0) return { settings: { ...settings }, fingerprint: undefined };
     const { provider, model, effort } = settings.requested;
     return {
-      ...settings,
+      settings: { ...settings },
       fingerprint: () =>
         passDigest(
           args,
-          settings,
+          settings.reported,
           scope,
           { provider, model, effort, service_tier: "default" },
           binding,
@@ -331,14 +337,17 @@ export function checkedSettings(
     const [, provider = "", model = "", effort = ""] = RUNG.exec(String(receipt.rung)) ?? [];
     const tier = receipt.service_tier;
     if (typeof tier !== "string" || !serviceTiers.includes(tier)) throw error;
-    return hold(
-      args,
-      { provider, model, effort, service_tier: tier },
-      scope,
-      binding,
-      assetsPath,
-      receipt.candidates,
-      observedWorker,
-    );
+    return {
+      settings: hold(
+        args,
+        { provider, model, effort, service_tier: tier },
+        scope,
+        binding,
+        assetsPath,
+        receipt.candidates,
+        observedWorker,
+      ),
+      fingerprint: undefined,
+    };
   }
 }

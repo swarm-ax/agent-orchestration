@@ -29,6 +29,7 @@ import { budgetOptions, reviewCapHold } from "./verdict-holds.ts";
 import {
   catalogOf,
   checkedSettings,
+  type CheckedSettings,
   type DispatchSettings,
   type FileObservation,
   offSettings,
@@ -206,7 +207,7 @@ function settingsOf(
   aliasHarness: string | undefined,
   binding: { run: string; worker: string | undefined },
   file?: FileObservation,
-): DispatchSettings {
+): CheckedSettings {
   if (!verificationOff(assets)) {
     const catalog = catalogOf(file, args, env.cwd, assetsPath, journal);
     return checkedSettings(
@@ -218,7 +219,10 @@ function settingsOf(
     );
   }
   if (args.flags.has("--final-review")) deferNow("dispatch verification is off for a final review");
-  return offSettings(row.rung, flagValue(args, "--executed-model"));
+  return {
+    settings: offSettings(row.rung, flagValue(args, "--executed-model")),
+    fingerprint: undefined,
+  };
 }
 
 function decide(
@@ -236,7 +240,7 @@ function decide(
   if (transfersSet(preference(assets, "review.repo_transfers"))) deferNow("repository transfers");
   const project = reviewProject(args, row.repo, assets, env);
   const { now, harness, aliasHarness } = stampAndHarness(args, vars, env.cwd, assetsPath);
-  const settings = settingsOf(
+  const comparison = settingsOf(
     args,
     accepted,
     env,
@@ -251,10 +255,11 @@ function decide(
     repo: checked.subject.repo,
     ref: checked.subject.ref,
   });
-  prepareDispatchGate(
-    settings,
+  const { settings } = comparison;
+  const { resolution } = prepareDispatchGate(
+    comparison,
     view.real,
-    checked.subject,
+    { repo: checked.subject.repo, ref: checked.subject.ref },
     args.flags.has("--final-review"),
     checked.bound,
   );
@@ -286,6 +291,7 @@ function decide(
     subject: checked.subject,
     receipt: checked.receipt,
     settings,
+    resolution,
     run: checked.run,
     adopted,
     worker,

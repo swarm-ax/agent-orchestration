@@ -1,9 +1,9 @@
-import type { PyJson, PyObject } from "../commands/landing/forge/py-json.ts";
+import type { PyJson } from "../commands/landing/forge/py-json.ts";
 import { gateDigest } from "../commands/ledger/gate-rows.ts";
 import { preference } from "../core/entry.ts";
 import { isAscii } from "./pycompat.ts";
 import { deferNow } from "./result.ts";
-import type { VerifiedSettings } from "./settings-normalize.ts";
+import { fields, type VerifiedSettings } from "./settings-normalize.ts";
 import type { Selection, SettingsScope as Scope } from "./settings-recovery.ts";
 
 export type Binding = { run: string; worker: string | undefined };
@@ -36,8 +36,8 @@ export function holdDigest(
         ? null
         : deferNow("dispatch metered preference needs Python");
   const inputs = new Map<string, PyJson>([
-    ["expected", selectionMap(expected)],
-    ["reported", selectionMap(reported)],
+    ["expected", new Map<string, PyJson>(fields.map((key) => [key, expected[key]]))],
+    ["reported", new Map<string, PyJson>(fields.map((key) => [key, reported[key]]))],
     ["harness", aliasHarness ?? null],
     ["spend", [approved("approved_fast"), approved("approved_emergency"), meteredPolicy]],
     ["metered_approved", metered],
@@ -45,18 +45,13 @@ export function holdDigest(
   if (binding !== undefined)
     inputs.set(
       "binding",
-      selectionMap({ run: binding.run || null, worker: binding.worker ?? null, executed }),
+      new Map<string, PyJson>([
+        ["run", binding.run || null],
+        ["worker", binding.worker ?? null],
+        ["executed", executed],
+      ]),
     );
   if (edit !== undefined) inputs.set("model_avoid_edit", edit);
   if (effortChange !== undefined) inputs.set("effort_edit", effortChange);
   return gateDigest(inputs);
-}
-
-function selectionMap(selected: Record<string, string | null>): PyObject {
-  const map = new Map<string, PyJson>();
-  for (const [key, value] of Object.entries(selected)) {
-    if (typeof value === "string") map.set(key, value);
-    else map.set(key, null);
-  }
-  return map;
 }

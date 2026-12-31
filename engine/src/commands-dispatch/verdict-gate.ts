@@ -12,7 +12,7 @@ import type { Gate } from "../commands/ledger/gate-state.ts";
 import type { ReviewsLockBudget } from "../commands/review/reviews-lock.ts";
 import { readRegularFile } from "../regular-file.ts";
 import { deferNow, type DispatchEnv } from "./result.ts";
-import type { DispatchSettings } from "./settings-hold.ts";
+import type { CheckedSettings } from "./settings-hold.ts";
 import type { ReadyAttempt } from "./verdict-write.ts";
 
 function dispatchGateHeld(index: PyObject, repo: string, ref: string): boolean {
@@ -40,22 +40,23 @@ export function precheckNoDispatchHold(real: string, repo: string, ref: string):
 
 /** Admit a known resolution before any reviews or ledger lock can be created. */
 export function prepareDispatchGate(
-  settings: DispatchSettings,
+  { settings, fingerprint }: CheckedSettings,
   real: string,
   { repo, ref }: { repo: string; ref: string },
   final: boolean,
-  binding?: { legacy: boolean },
-): boolean {
+  binding?: ReadyAttempt["plan"]["bound"],
+): { exists: boolean; resolution: string | null | undefined } {
   const { exists, held } = precheckDispatchGate(real, repo, ref);
-  if (!held || settings.hold !== undefined || settings.missing.length > 0) return exists;
+  if (!held || settings.hold !== undefined || settings.missing.length > 0)
+    return { exists, resolution: undefined };
   if (final || binding?.legacy === true)
     deferNow("held gate with a final review or legacy binding");
   checkGateWrite(real, `${real}.gates.json`);
-  settings.resolution =
-    settings.off === true
-      ? {}
-      : { digest: settings.fingerprint?.() ?? deferNow("dispatch resolution inputs") };
-  return exists;
+  return {
+    exists,
+    resolution:
+      settings.off === true ? null : (fingerprint?.() ?? deferNow("dispatch resolution inputs")),
+  };
 }
 
 /** Called with the reviews lock held. An existing index also takes the shared gate lock. */
@@ -68,7 +69,8 @@ export function commitDispatchGate(
   const { assets, assetsPath, view } = accepted;
   const { repo, ref } = plan.subject;
   const { exists } = precheckDispatchGate(view.real, repo, ref);
-  const { hold, resolution } = plan.settings;
+  const { hold } = plan.settings;
+  const { resolution } = plan;
   if (hold === undefined && (!exists || plan.settings.missing.length > 0))
     return bind() ? [] : undefined;
   if (hold !== undefined || resolution !== undefined)
@@ -99,7 +101,7 @@ export function commitDispatchGate(
     repo: () => repo,
     now: () => now,
     inputs: () => null,
-    inputDigest: hold?.digest ?? resolution?.digest,
+    inputDigest: hold?.digest ?? resolution ?? undefined,
     retryAfter: null,
     grants: new Map<string, PyJson>(),
     manual: plan.settings.off === true ? "override" : undefined,

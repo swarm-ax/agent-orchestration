@@ -18,7 +18,7 @@ import { budgetOptions, reviewCapHold } from "./verdict-holds.ts";
 import {
   catalogOf,
   checkedSettings,
-  type DispatchSettings,
+  type CheckedSettings,
   observationAdvisory,
   offSettings,
   requirePlainChecks,
@@ -92,7 +92,7 @@ function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks): Prepared
       deferNow("Git ancestry changed during dispatch-check");
     if (hold !== undefined) return hold;
   }
-  const compared = (): DispatchSettings | DispatchResult => {
+  const compared = (): CheckedSettings | DispatchResult => {
     requirePlainChecks(assets);
     if ("problem" in expected) return handled(1, [action(expected.problem)]);
     if (observed?.problem !== undefined) return handled(1, [action(observed.problem)]);
@@ -106,18 +106,20 @@ function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks): Prepared
     );
   };
   // Verification off bypasses the settings comparison.
-  const settings = off ? offSettings("none:none@none", undefined) : compared();
-  if ("status" in settings) return settings;
+  const comparison = off
+    ? { settings: offSettings("none:none@none", undefined), fingerprint: undefined }
+    : compared();
+  if ("status" in comparison) return comparison;
+  const { settings } = comparison;
   journal.addCheck(ancestry.unchanged);
   watchGatesIndex(journal, view.real, { gate: "dispatch-check", repo, ref });
-  const gateIndex = prepareDispatchGate(
-    settings,
+  const { exists, resolution } = prepareDispatchGate(
+    comparison,
     view.real,
     { repo, ref },
     args.flags.has("--final-review"),
   );
-  if (use === "direct-final")
-    requireClaimLocks(view.real, gateIndex && settings.missing.length === 0);
+  if (use === "direct-final") requireClaimLocks(view.real, exists && settings.missing.length === 0);
   const advisory =
     harness === "t3" && settings.missing.length > 0
       ? observationAdvisory({ ...settings, executed: null }, advisoryRun)
@@ -130,6 +132,7 @@ function prepare(input: Args, env: DispatchEnv, hooks?: DispatchHooks): Prepared
       receipt: null,
       subject: { repo, ref, identity: subject.identity },
       settings,
+      resolution,
       now,
       harness,
       run,

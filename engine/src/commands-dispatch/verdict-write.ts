@@ -165,7 +165,7 @@ function directCheck(
     if (
       cur.plan.settings.off === true ||
       cur.plan.settings.hold !== undefined ||
-      cur.plan.settings.resolution !== undefined
+      cur.plan.resolution !== undefined
     )
       return verifyJournal(cur);
     try {
@@ -243,7 +243,7 @@ function recordsCheckAfterGate(plan: Plan): boolean {
   return (
     plan.settings.off !== true &&
     plan.replayed !== true &&
-    (plan.receipt !== null || plan.slot !== undefined || plan.settings.resolution !== undefined)
+    (plan.receipt !== null || plan.slot !== undefined || plan.resolution !== undefined)
   );
 }
 
