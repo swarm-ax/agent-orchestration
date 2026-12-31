@@ -149,17 +149,23 @@ function attemptSelect(initial: ReviewerCall, env: RoutingEnv, attempt: number):
     const hold = trackedQuotaHold(offers, call, host, env, held);
     if (hold !== undefined) finish(hold);
   };
-  const ranking = { ...call, onEmpty, forSelect: true };
-  const pick =
-    call.override !== undefined
+  const rank = (forSelect: boolean) => {
+    const ranking = { ...call, onEmpty, forSelect };
+    return call.override !== undefined
       ? rankOverride({ ...ranking, override: call.override }, host, call.context.harness)
       : call.trackedImplementer
         ? rankTracked(ranking, host, call.context.harness)
         : rankReviewer(ranking, host);
+  };
+  const pick = rank(true);
   if (pick.stage !== undefined && pick.stage > 1 && call.c6 !== undefined) {
     const c6Hold = reviewerItemC6(call.c6, host, call, env.env);
-    // No receipt follows a C6 hold. Even a concurrent plan change must not bypass it via Python.
-    if (c6Hold !== undefined) return handled(1, [...held.advisories, ...c6Hold]);
+    if (c6Hold !== undefined) {
+      // Python has no C6. A reserve pick or a model route `launch` leaves to it still goes there.
+      rank(false);
+      // No receipt follows a C6 hold. Even a concurrent plan change must not bypass it via Python.
+      return handled(1, [...held.advisories, ...c6Hold]);
+    }
   }
   if (host.pendingDefer !== undefined) deferNow(host.pendingDefer);
   const selection = ledgerLines(host);
