@@ -1,25 +1,14 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
-import { addWatch, endWatch, readRecords, stateDir, tryLock } from "./store.ts";
+import { CLI, fixture, until } from "./service-test-fixture.ts";
+import { addWatch, endWatch, readRecords, tryLock } from "./store.ts";
 
-const CLI = fileURLToPath(new URL("../cli.ts", import.meta.url));
 const ENTRIES = [CLI, fileURLToPath(new URL("../native.ts", import.meta.url))];
 const HEAD = "a".repeat(40);
 const PR = { number: 1, head: { sha: HEAD }, state: "closed", labels: [], html_url: "" };
@@ -31,38 +20,6 @@ const WATCH = {
   labels: [],
   inspect: "",
 };
-
-function fixture(t: TestContext, gh: string) {
-  const home = mkdtempSync(join(tmpdir(), "ao-queue-service-"));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
-  const env: NodeJS.ProcessEnv = {
-    HOME: home,
-    PATH: `${home}${delimiter}/usr/bin${delimiter}/bin`,
-  };
-  const dir = stateDir(env);
-  assert.ok(dir !== undefined);
-  writeFileSync(join(home, "gh"), `#!/bin/sh\n${gh}\n`, { mode: 0o755 });
-  const args = (entry: string, argv: string[]) => [entry, "queue-watch", ...argv];
-  const run = (argv: string[], entry = CLI, nodeArgs: string[] = []) =>
-    spawnSync(process.execPath, [...nodeArgs, ...args(entry, argv)], {
-      env,
-      encoding: "utf8",
-      timeout: 4000,
-    });
-  const start = (entry: string) => {
-    const child = spawn(process.execPath, args(entry, ["serve"]), { env, stdio: "ignore" });
-    t.after(() => {
-      child.kill("SIGKILL");
-    });
-    return child;
-  };
-  return { home, dir, env, run, start };
-}
-
-async function until(check: () => boolean) {
-  for (let i = 0; i < 300 && !check(); i++) await delay(10);
-  assert.ok(check(), "service did not reach the expected state");
-}
 
 void test("enabled is read without treating the state lock as a running service", (t) => {
   const f = fixture(t, "exit 99");
