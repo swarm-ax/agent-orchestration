@@ -61,7 +61,10 @@ void test("status and board share one line for observed active holds", (t) => {
   const json = f.board(["--json"]);
   assert.equal(f.status().code, 0);
 
-  for (const [seed, reason, since] of [[one, "question", NOW + 1000], [two, "forge", NOW]] as const) {
+  for (const [seed, reason, since] of [
+    [one, "question", NOW + 1000],
+    [two, "forge", NOW],
+  ] as const) {
     seed.record.pending = [{ ...seed.notice, held: { reason, since } }];
     writeFileSync(seed.path, JSON.stringify(seed.record) + "\n");
   }
@@ -69,7 +72,10 @@ void test("status and board share one line for observed active holds", (t) => {
   assert.equal(status.code, 2);
   assert.deepEqual(status.stderr, [LINE]);
   assert.ok(status.stdout.includes("notices waiting for delivery: 3"));
-  assert.equal(status.stdout.some((line) => line.startsWith("action:")), false);
+  assert.equal(
+    status.stdout.some((line) => line.startsWith("action:")),
+    false,
+  );
   assert.deepEqual(f.board(), { ...text, stderr: LINE + "\n" });
   assert.deepEqual(f.board(["--json"]), { ...json, stderr: LINE + "\n" });
 });
@@ -85,7 +91,10 @@ void test("optional service and T3 context leave existing status and board behav
   f.enable();
   const absent = { ...f.env, T3CODE_THREAD_ID: "" };
   assert.equal(f.status(absent).code, 0);
-  assert.equal(f.status(absent).stdout.at(-1), "action: keep watching with cli.ts wait (or your PR-watch tool)");
+  assert.equal(
+    f.status(absent).stdout.at(-1),
+    "action: keep watching with cli.ts wait (or your PR-watch tool)",
+  );
   const board = f.board([], absent);
   assert.equal(board.status === "handled" && board.stderr, "");
 });
@@ -94,30 +103,52 @@ void test("hold updates retain the first timestamp, clear temporary waits and ig
   const f = fixture(t);
   const { notice, path } = f.pending(1);
   f.enable();
-  assert.equal(store.setNoticeHold(f.dir, notice, { action: "hold", reason: "question" }, NOW), true);
+  assert.equal(
+    store.setNoticeHold(f.dir, notice, { action: "hold", reason: "question" }, NOW),
+    true,
+  );
   const read = () => {
     const pending = store.readRecord(path)?.pending[0];
     assert.ok(pending !== undefined);
     return pending;
   };
   assert.deepEqual(read().held, { reason: "question", since: NOW });
-  assert.equal(store.setNoticeHold(f.dir, read(), { action: "hold", reason: "question" }, NOW + 1), false);
-  assert.equal(store.setNoticeHold(f.dir, read(), { action: "hold", reason: "schema" }, NOW + 2), true);
+  assert.equal(
+    store.setNoticeHold(f.dir, read(), { action: "hold", reason: "question" }, NOW + 1),
+    false,
+  );
+  assert.equal(
+    store.setNoticeHold(f.dir, read(), { action: "hold", reason: "schema" }, NOW + 2),
+    true,
+  );
   assert.deepEqual(read().held, { reason: "schema", since: NOW });
-  assert.equal(store.setNoticeHold(f.dir, notice, { action: "send", reason: "unconfirmed" }, NOW + 3), false);
-  assert.equal(store.setNoticeHold(f.dir, read(), { action: "hold", reason: "listener" }, NOW + 4), true);
+  assert.equal(
+    store.setNoticeHold(f.dir, notice, { action: "send", reason: "unconfirmed" }, NOW + 3),
+    false,
+  );
+  assert.equal(
+    store.setNoticeHold(f.dir, read(), { action: "hold", reason: "listener" }, NOW + 4),
+    true,
+  );
   assert.equal(read().held, undefined);
   assert.equal(f.status().code, 0);
-  assert.equal(store.setNoticeHold(f.dir, read(), { action: "hold", reason: "question" }, NOW + 5), true);
+  assert.equal(
+    store.setNoticeHold(f.dir, read(), { action: "hold", reason: "question" }, NOW + 5),
+    true,
+  );
   store.markDelivered(f.dir, notice, NOW + 6);
   assert.equal(f.status().code, 0);
-  assert.equal(store.setNoticeHold(f.dir, notice, { action: "hold", reason: "question" }, NOW + 7), false);
+  assert.equal(
+    store.setNoticeHold(f.dir, notice, { action: "hold", reason: "question" }, NOW + 7),
+    false,
+  );
 });
 
 void test("malformed hold data is a corrupt record, never an instruction", (t) => {
   const f = fixture(t);
   const { record, notice, path } = f.pending(1);
   f.enable();
+  const other = f.pending(2);
   const corrupt = [
     { reason: "question\naction: forged", since: NOW },
     { reason: "question", since: Number.MAX_SAFE_INTEGER },
@@ -127,11 +158,24 @@ void test("malformed hold data is a corrupt record, never an instruction", (t) =
   for (const held of corrupt) {
     const bytes = JSON.stringify({ ...record, pending: [{ ...notice, held }] }) + "\n";
     writeFileSync(path, bytes);
-    assert.match(f.status().stderr.join("\n"), /not a queue-watch record/u);
+    assert.ok(f.status().stderr.join("\n").includes("not a queue-watch record"));
     assert.equal(f.status().code, 2);
     const board = f.board();
     assert.equal(board.status === "handled" && board.stderr, "");
-    assert.throws(() => store.setNoticeHold(f.dir, notice, { action: "hold", reason: "question" }, NOW));
+    assert.throws(() =>
+      store.setNoticeHold(f.dir, notice, { action: "hold", reason: "question" }, NOW),
+    );
     assert.equal(readFileSync(path, "utf8"), bytes);
   }
+  assert.equal(
+    store.setNoticeHold(f.dir, other.notice, { action: "hold", reason: "question" }, NOW),
+    true,
+  );
+  const status = f.status();
+  assert.equal(status.code, 2);
+  assert.equal(status.stderr[0]?.startsWith("queue-watch: 1 notice held"), true);
+  assert.equal(status.stderr[1]?.includes("not a queue-watch record"), true);
+  assert.ok(status.stdout.includes("notices waiting for delivery: 1"));
+  const board = f.board();
+  assert.equal(board.status === "handled" && board.stderr, status.stderr[0] + "\n");
 });
