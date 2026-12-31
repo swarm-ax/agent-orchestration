@@ -189,7 +189,10 @@ await test("prefixed corrected examples keep the harness words", (t) => {
   ]) {
     const args = ["--harness=demo", ...command];
     const oracle = run(home, true, args);
-    assert.ok(String(oracle[2]).includes("orch.py --harness=demo " + command[0]), String(oracle[2]));
+    assert.ok(
+      String(oracle[2]).includes("orch.py --harness=demo " + command[0]),
+      String(oracle[2]),
+    );
     assert.deepEqual(run(home, false, args, { AO_ALLOW_PYTHON: "0" }), oracle, command[0]);
   }
 });

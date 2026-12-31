@@ -331,22 +331,22 @@ for (const brief of [false, true]) {
 
 for (const lead of [[], ["--harness", "demo"]]) {
   void test("target warnings precede full retry advisory " + lead.join(" "), (t) => {
-  const { repo, box, args } = scene(t, { extra: ["--full"] });
-  repo.git("update-ref", "-d", "refs/remotes/origin/main");
-  args[1] = "#7";
-  const argv = [...args, box.tsLedger];
-  const py = runPython(repo.cwd, argv, box.env, lead);
-  writeFileSync(box.tsLedger, "");
-  const result = runReviewRoundCommand(argv, {
-    cwd: repo.cwd,
-    env: { ...box.env, AO_ALLOW_PYTHON: "0" },
-    ...(lead.length === 0 ? {} : { globalHarness: lead[1], harnessArgv: lead }),
+    const { repo, box, args } = scene(t, { extra: ["--full"] });
+    repo.git("update-ref", "-d", "refs/remotes/origin/main");
+    args[1] = "#7";
+    const argv = [...args, box.tsLedger];
+    const py = runPython(repo.cwd, argv, box.env, lead);
+    writeFileSync(box.tsLedger, "");
+    const result = runReviewRoundCommand(argv, {
+      cwd: repo.cwd,
+      env: { ...box.env, AO_ALLOW_PYTHON: "0" },
+      ...(lead.length === 0 ? {} : { globalHarness: lead[1], harnessArgv: lead }),
+    });
+    assert.equal(result.status, "handled");
+    assert.ok(
+      py.stdout.includes("warning:") && py.stdout.includes("advisory: unresolved input"),
+      py.stdout,
+    );
+    assert.equal(result.stdout, py.stdout);
   });
-  assert.equal(result.status, "handled");
-  assert.ok(
-    py.stdout.includes("warning:") && py.stdout.includes("advisory: unresolved input"),
-    py.stdout,
-  );
-  assert.equal(result.stdout, py.stdout);
-});
 }
