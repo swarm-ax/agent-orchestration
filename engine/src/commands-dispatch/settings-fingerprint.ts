@@ -3,7 +3,7 @@ import { gateDigest } from "../commands/ledger/gate-rows.ts";
 import { preference } from "../core/entry.ts";
 import { isAscii } from "./pycompat.ts";
 import { deferNow } from "./result.ts";
-import { fields, type VerifiedSettings } from "./settings-normalize.ts";
+import type { VerifiedSettings } from "./settings-normalize.ts";
 import type { Selection, SettingsScope as Scope } from "./settings-recovery.ts";
 
 export type Binding = { run: string; worker: string | undefined };
@@ -36,8 +36,24 @@ export function holdDigest(
         ? null
         : deferNow("dispatch metered preference needs Python");
   const inputs = new Map<string, PyJson>([
-    ["expected", new Map<string, PyJson>(fields.map((key) => [key, expected[key]]))],
-    ["reported", new Map<string, PyJson>(fields.map((key) => [key, reported[key]]))],
+    [
+      "expected",
+      new Map<string, PyJson>([
+        ["provider", expected.provider],
+        ["model", expected.model],
+        ["effort", expected.effort],
+        ["service_tier", expected.service_tier],
+      ]),
+    ],
+    [
+      "reported",
+      new Map<string, PyJson>([
+        ["provider", reported.provider],
+        ["model", reported.model],
+        ["effort", reported.effort],
+        ["service_tier", reported.service_tier],
+      ]),
+    ],
     ["harness", aliasHarness ?? null],
     ["spend", [approved("approved_fast"), approved("approved_emergency"), meteredPolicy]],
     ["metered_approved", metered],
