@@ -225,6 +225,29 @@ for (const [name, ref, source, rows, code, message] of [
   });
 }
 
+for (const [name, ref, rows] of [
+  ["overlapping plan", "plan-y", "plan"],
+  ["plan discovery", "missing", "missing"],
+] as const) {
+  void test(`land-check --plan-ref keeps the adapter's range in the ${name} retry`, (t) => {
+    const fx = fixture(t);
+    spawnSync("git", ["remote", "set-url", "origin", "git@github.com:org/demo.git"], {
+      cwd: fx.repo,
+      env: fx.env,
+    });
+    const argv = fx.args(ref, fx.live);
+    for (const flag of ["--base", "--head"]) argv.splice(argv.indexOf(flag), 2);
+    fx.reset(rows);
+    const direct = landCheckCmd(argv, { cwd: fx.repo, env: fx.env });
+    assert.equal(direct.status, "handled", JSON.stringify(direct));
+    fx.reset(rows);
+    const python = fx.run("python", argv);
+    assert.deepEqual(direct, { status: "handled", ...python });
+    assert.equal(python.exitCode, 3, python.stdout + python.stderr);
+    assert.ok(python.stdout.includes(`--base ${fx.base} --head ${fx.head}`), python.stdout);
+  });
+}
+
 void test("land-check --plan discovers a reviewed range without writes", (t) => {
   const fx = fixture(t);
   const argv = [...fx.shared, "--plan"];

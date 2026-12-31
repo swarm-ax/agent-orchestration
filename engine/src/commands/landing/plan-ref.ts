@@ -395,11 +395,11 @@ function resolveSinglePlan(
   ref: string,
   base: string,
   head: string,
-  replay: LandArgs,
+  a: LandArgs,
   ctx: PlanTransferContext,
 ): Binding | string {
   if (plan.project !== repo) return formatRefswHoldAction(plan.localId, ref, base, head, ctx);
-  const retry = landCheckCommand(replay, ["--plan-ref", plan.localId], ["plan_ref"]);
+  const retry = landCheckCommand(a, ["--plan-ref", plan.localId], ["plan_ref"]);
   if (plan.base === base && plan.chainTip === head) {
     if (plan.unverifiedEvidence) throw new Defer("plan transfer ledger history");
     if (plan.localId === label) return { label };
@@ -412,7 +412,6 @@ export function planBinding(
   a: LandArgs,
   p: PlanPolicy,
   entries: readonly Entry[],
-  replay: LandArgs,
   ctx: PlanTransferContext = {},
 ): Binding | string | undefined {
   const label = optStr(a, "plan_ref");
@@ -427,9 +426,9 @@ export function planBinding(
   const scopes = indexPlanScopes(entries, p.aliases, ctx.git);
   const matches = matchPlanCandidates(entries, scopes, ref, base, head, p.aliases, ctx.git);
   if (matches.length === 1 && matches[0])
-    return resolveSinglePlan(matches[0], label, repo, ref, base, head, replay, ctx);
+    return resolveSinglePlan(matches[0], label, repo, ref, base, head, a, ctx);
   return (
     `hold landing; --plan-ref ${shellQuote(label)} is not the one plan reviewed for this range; find it with ` +
-    landCheckCommand(replay, ["--plan"], DISCOVERY_OMIT)
+    landCheckCommand(a, ["--plan"], DISCOVERY_OMIT)
   );
 }

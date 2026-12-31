@@ -278,7 +278,7 @@ export function nodeCompositorPorts(
       const result: NodePol = { assets, ledgerPath, lp: res, parsed: policy, ...identity };
       if (ld.optStr(a, "plan_ref") !== undefined) {
         if (!validLinks(prepared?.state.linked_issues)) rh.defer("plan transfer live identity");
-        const binding = ld.planBinding(a, bindingPolicy(res), load(), replay, planTransferCtx());
+        const binding = ld.planBinding(a, bindingPolicy(res), load(), planTransferCtx());
         if (typeof binding === "string") {
           emit(`action: ${binding}`);
           return 3;
@@ -335,7 +335,7 @@ export function nodeCompositorPorts(
         checkRanges: (rows, entries) => {
           if (
             pol.binding &&
-            typeof ld.planBinding(a, bindingPolicy(pol.lp), entries, pre.replay, {
+            typeof ld.planBinding(a, bindingPolicy(pol.lp), entries, {
               git,
               repoDir: pre.repoDir,
               ledgerPath: pol.ledgerPath,
