@@ -93,7 +93,7 @@ function makeRepo(name: string, forgeUrl?: string) {
   const h3 = step("4", "r3");
   const hFix = step("5", "fix");
   const hFix2 = step("6", "fix2");
-  return { cwd, base, h1, h2, h3, hFix, hFix2 };
+  return { cwd, git, base, h1, h2, h3, hFix, hFix2 };
 }
 
 function makeTwin(name: string) {
@@ -353,3 +353,170 @@ void test("O18-2 parity: r1..r3, --cap ORIGINAL/FIX/exhaustion, and bound FIX ve
     ]);
   }
 });
+
+function movedRepo() {
+  const { cwd, git, base, h1 } = makeRepo("moved");
+  git("checkout", "--detach", base);
+  writeFileSync(
+    join(cwd, "AGENTS.md"),
+    '## Orchestration\n- Repo-name: demo\n- Review-options: {"on_cap":"final-review","max_rounds":1,"cross_family_high_risk":true}\n',
+  );
+  git("commit", "-am", "new base");
+  const next = git("rev-parse", "HEAD");
+  git("update-ref", "refs/remotes/origin/main", next);
+  git("cherry-pick", h1);
+  const preserved = git("rev-parse", "HEAD");
+  writeFileSync(join(cwd, "z.ts"), "added\n");
+  git("add", "z.ts");
+  git("commit", "-m", "unchanged app.ts is no longer last");
+  const extra = git("rev-parse", "HEAD");
+  git("checkout", "--detach", preserved);
+  writeFileSync(join(cwd, "app.ts"), "changed\n");
+  git("commit", "-am", "new patch");
+  const changed = git("rev-parse", "HEAD");
+  git("checkout", "--detach", h1);
+  git("merge", "--no-edit", next);
+  const merge = git("rev-parse", "HEAD");
+  git("checkout", "--detach", preserved);
+  return { cwd, git, base, h1, next, preserved, changed, merge, extra, missing: "a".repeat(40) };
+}
+
+// Recording only. Run the same trace on separate ledgers and compare both streams and rows.
+// Changed/missing patches must hold without appending. Missing/wrong selections and excluded
+// authors must ask for selection without appending. Clean, merge, fresh and blocking append one
+// verdict. A second writer replaying the same run must not append another. The --cap query and
+// --merge-from --land are separate routes. Unsupported paths must defer before replay/lock/write.
+let moved: ReturnType<typeof movedRepo> | undefined;
+for (const mode of [
+  "repeat",
+  "extra",
+  "changed",
+  "merge",
+  "missing",
+  "unbound",
+  "wrong",
+  "intermediate",
+  "fresh",
+  "clean",
+  "blocking",
+]) {
+  void test(`post-cap moved base: ${mode}`, () => {
+    const repo = (moved ??= movedRepo());
+    const { cwd, git, base, h1, next } = repo;
+    const sb = makeTwin(mode);
+    const ref = "feature";
+    const head =
+      mode === "extra" || mode === "changed" || mode === "missing" || mode === "merge"
+        ? repo[mode]
+        : repo.preserved;
+    git("checkout", "--detach", mode === "missing" ? repo.preserved : head);
+    const shared = {
+      repo: "demo",
+      ref,
+      base,
+      head: h1,
+      ts: TS_BASE,
+      ref_identity: refIdentity("demo", ref),
+    };
+    const implementer = "claude-opus-5-5";
+    const review = {
+      ...shared,
+      event: "review-round",
+      role: "reviewer",
+      dirty: false,
+      implementer,
+    };
+    const rows: Row[] = [
+      {
+        ...review,
+        run_id: "r1",
+        charge_v1: 1,
+        result: "findings",
+        finding_classes: { security: 1 },
+      },
+      {
+        ...shared,
+        event: "review-cap",
+        decision: "final-review",
+        worker_run: "final",
+        cycle: "cy",
+      },
+      { ...review, run_id: "final", result: "clean", cap_decision: "land", exact_run: true },
+    ];
+    if (["intermediate", "fresh"].includes(mode))
+      rows.push({
+        ...review,
+        base: next,
+        head: repo.changed,
+        run_id: "earlier",
+        result: "clean",
+        full_rebase: true,
+        cap_decision: "land",
+        implementer: "gpt-6-2-sol",
+      });
+    const rung = "codex:gpt-6-2-sol@high";
+    if (mode !== "unbound") {
+      const selection = { ...shared, base: next, head, role: "reviewer", run_id: "sel", rung };
+      rows.push(
+        { ...selection, event: "select-receipt" },
+        {
+          ...selection,
+          event: "select",
+          requested: rung,
+          risk: mode === "intermediate" ? "high" : "low",
+          worker_run: mode === "wrong" ? "other" : "worker",
+          model: "gpt-6-2-sol",
+          provider: "codex",
+          effort: "high",
+        },
+      );
+    }
+    for (const path of [sb.pyLedger, sb.tsLedger])
+      writeFileSync(path, rows.map((r) => JSON.stringify(r) + "\n").join(""));
+    const verdict = mode === "blocking" ? ["findings", "--finding-class", "security=1"] : ["clean"];
+    const args = [
+      "--ref",
+      ref,
+      "--base",
+      next,
+      "--head",
+      head,
+      "--run-id",
+      "worker",
+      "--implementer",
+      implementer,
+      "--reviewer",
+      rung,
+      "--evidence",
+      "ev",
+      "--result",
+      ...verdict,
+    ];
+    const { py, ts } = comparePair(cwd, sb, args);
+    assert.equal(ts.stderr, py.stderr);
+    if (mode === "repeat") {
+      const again = comparePair(cwd, sb, args);
+      assert.equal(again.ts.stderr, again.py.stderr);
+    }
+    const written = readNorm(sb.tsLedger).slice(rows.length);
+    if (["clean", "fresh", "blocking", "repeat", "merge"].includes(mode)) {
+      assert.equal(written.length, 1, py.stdout);
+      assert.equal(written[0]?.full_rebase, true);
+      assert.equal(written[0].cap_decision, mode === "blocking" ? "close-and-redesign" : "land");
+    } else {
+      assert.equal(written.length, 0);
+      assert.ok(
+        py.stdout.includes(
+          mode === "extra"
+            ? "(z.ts)"
+            : mode === "changed"
+              ? "(app.ts)"
+              : mode === "missing"
+                ? "commit unavailable"
+                : "--final-review",
+        ),
+        py.stdout,
+      );
+    }
+  });
+}
