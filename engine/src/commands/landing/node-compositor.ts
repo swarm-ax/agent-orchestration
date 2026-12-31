@@ -203,11 +203,14 @@ export function nodeCompositorPorts(
         targetPolicy: policy,
         ledgerPath,
       };
-      const ledgerRepos: ld.PolicyFacts["ledgerRepos"] = (ref, _strict, signal) => {
+      let recovery: "cap" | "retry" | undefined;
+      const ledgerRepos: ld.PolicyFacts["ledgerRepos"] = (ref, _strict, signal, conflict) => {
         const git = nf.nodeCheckoutGit(env, repoDir);
         nr.precheckPolicy(a, { ref, signal, approvalAssets: assets }, git);
         const claim = nr.nameClaim(nr.reviewOnlyForgeRef(a, ref)) ?? ref;
-        const names = nr.ledgerNames(load(), claim, git, emit);
+        if (conflict !== undefined && prepared && !ld.named(a, "plan_ref"))
+          recovery = nf.forgeConflict(a, assets, policy, conflict, load(), emit);
+        const names = nr.ledgerNames(load(), claim, git, recovery ? undefined : emit);
         checkNames = (entries) => {
           const prior = names.filter((n) => n !== pre.gate.repo);
           const next = nr.ledgerNames(entries, ref, git).filter((n) => n !== pre.gate.repo);
@@ -235,6 +238,7 @@ export function nodeCompositorPorts(
             res.gate?.repo ?? null,
             load(),
             a["plan"] === true ? o.out : emit,
+            recovery,
           );
           if (conflict !== undefined) return conflict;
         }

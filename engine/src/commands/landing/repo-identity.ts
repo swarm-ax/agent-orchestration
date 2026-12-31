@@ -78,14 +78,20 @@ function admittedName(input: PolicyInput, requested: string | null, aliases: Ali
 type Names = { readonly names: Set<string>; readonly trustedNames: Set<string> };
 
 /** `checkout_identity`, the expected name and the `ref_rows` keys, aliased; the inferred names are untrusted. */
-function checkoutNames(input: PolicyInput, ref: string, signal: Signal, expected: string | null) {
+function checkoutNames(
+  input: PolicyInput,
+  ref: string,
+  signal: Signal,
+  expected: string | null,
+  conflict?: string,
+) {
   const aliases = repoAliases(input.assets);
   const baseTip = input.prepared === null ? input.localTip : input.prepared.state.base;
   const checkout = input.facts.checkoutIdentity(baseTip, aliases);
   const names = new Set(checkout.names);
   if (!blank(expected)) names.add(expected ?? "");
   const strict = signal.signal !== "none" || optStr(input.a, "base") !== undefined;
-  const rows = input.facts.ledgerRepos(ref, strict, signal.signal);
+  const rows = input.facts.ledgerRepos(ref, strict, signal.signal, conflict);
   if (rows === null) return hold("review-ledger", HOLD + "restore access to the review ledger");
   for (const value of [...names, ...rows]) names.add(value).add(aliasRepo(value, aliases) ?? value);
   const trustedNames = new Set(names);
@@ -107,9 +113,16 @@ export function repoIdentity(input: PolicyInput, signal: Signal): RepoIdentity |
   const found = admittedName(input, requested, aliases);
   if ("rc" in found) return found;
   const expected = aliasRepo(found.name, aliases);
-  const known: Names | LandingStop = checkoutNames(input, ref, signal, expected);
+  const conflict = requested !== null && !blank(expected) && requested !== expected;
+  const known: Names | LandingStop = checkoutNames(
+    input,
+    ref,
+    signal,
+    expected,
+    conflict ? (expected ?? undefined) : undefined,
+  );
   if ("rc" in known) return known;
-  if (requested !== null && !blank(expected) && requested !== expected) {
+  if (conflict) {
     const action = `ask the owner to decide whether to map ${strip(explicit ?? "")} to ${expected ?? ""} in preferences.ledger.repo_aliases`;
     return Object.assign({}, hold("repo-identity", action), {
       gate: { repo: expected, now: now.ms, grants: {} },
