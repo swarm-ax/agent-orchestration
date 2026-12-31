@@ -316,4 +316,17 @@ const matching: Case[] = [
   ),
 ];
 
-await runCases([...own, ...shorthandDoubts, ...holds, ...holdDoubts, ...matching]);
+// Python refuses a bare number that select did not mark, whatever repository is named. The engine
+// reads the marker into the receipt, so a named repository must not carry it to an answer.
+const unmarked: Case[] = ["reviewer", "implementer", "orchestrator"].flatMap((role) =>
+  [{}, foreign].map((checkout, index) => ({
+    name: `unmarked bare number ${role} named ${index === 0 ? "in its" : "from another"} checkout`,
+    args: named("r", { "--ref": "12" }),
+    ledger: lines(receipt({ role, ref: "12", ref_identity: unverified })),
+    defers: true,
+    oracleOutput: pythonRegex("pass the same --ref used for select"),
+    ...checkout,
+  })),
+);
+
+await runCases([...own, ...shorthandDoubts, ...holds, ...holdDoubts, ...matching, ...unmarked]);

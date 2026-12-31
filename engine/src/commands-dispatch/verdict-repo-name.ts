@@ -126,6 +126,8 @@ export function namedRepository(
   // Python adds an unresolved-input advisory, naming the items the checkout could mean.
   if (row.exact_shorthand === true && flags.has("--full")) deferNow("a shorthand receipt");
   if (name === undefined) return undefined;
+  // Python never read the marker `withBareNumber` adds, so it refuses this ref.
+  if (accepted.bareNumber) deferNow("a shorthand receipt");
   if (matchesRepoName(name, row.repo, assets)) {
     // Python's identity admission can hold before it reads the receipt: the range retry of a final
     // review, or an ok beside an implementation a local plan reviewed, would pass that hold.
