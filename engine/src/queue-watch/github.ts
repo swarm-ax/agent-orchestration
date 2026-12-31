@@ -2,6 +2,10 @@
 // or forwards a token, and nothing gh prints on stderr is read.
 import { Buffer } from "node:buffer";
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { closeSync, fstatSync, openSync, readSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import process from "node:process";
 
 import { signalGroup } from "../lifecycle-supervisor.ts";
@@ -87,6 +91,26 @@ function parseReply(text: string, path: string): Reply {
   };
 }
 
+/**
+ * An unnamed private file for gh's output. With a pipe, a process that gh leaves behind could keep
+ * the pipe open, and with it this process alive.
+ */
+function openAnswer(): number {
+  const path = join(tmpdir(), `ao-queue-watch-${randomUUID()}`);
+  const fd = openSync(path, "wx+", 0o600);
+  unlinkSync(path);
+  return fd;
+}
+
+function readAnswer(fd: number): string {
+  const bytes = Buffer.alloc(fstatSync(fd).size);
+  let read = 0;
+  // By position: gh's writes moved the offset that both processes share.
+  for (let count = -1; read < bytes.length && count !== 0; read += count)
+    count = readSync(fd, bytes, read, bytes.length - read, read);
+  return bytes.subarray(0, read).toString("utf8");
+}
+
 export function ghTransport(env: Env): Transport {
   const clean: Record<string, string> = { GH_PROMPT_DISABLED: "1" };
   for (const [name, value] of Object.entries(env))
@@ -100,39 +124,48 @@ export function ghTransport(env: Env): Transport {
       new Promise<Reply>((resolve) => {
         const args = ["api", "--include", "--method", "GET", "--hostname", "github.com"];
         if (etag !== "") args.push("-H", `If-None-Match: ${etag}`);
+        let answer: number;
+        try {
+          answer = openAnswer();
+        } catch {
+          resolve(failed("cannot write a temporary file; action: check TMPDIR and its free space"));
+          return;
+        }
         const child = spawn("gh", [...args, path], {
           env: clean,
-          stdio: ["ignore", "pipe", "ignore"],
-          // Its own group: gh can be a wrapper whose child would keep the pipe open.
+          stdio: ["ignore", answer, "ignore"],
+          // Its own group: gh can be a wrapper, and a stop has to end its child too.
           detached: true,
         });
-        const chunks: Buffer[] = [];
-        const settle = (reply: Reply): void => {
+        const settle = (reply: () => Reply): void => {
+          // An abandoned request already ended.
+          if (!inFlight.delete(stop)) return;
           clearTimeout(timer);
-          inFlight.delete(stop);
-          resolve(reply);
+          resolve(reply());
+          closeSync(answer);
         };
         const abandon = (error: string): void => {
           // Once gh has exited, another process group can have its number.
           const runs = child.exitCode === null && child.signalCode === null;
           if (runs && child.pid !== undefined) signalGroup(child.pid, "SIGKILL");
-          settle(failed(error));
+          settle(() => failed(error));
         };
         const stop = (): void => abandon("stopping");
         const timer = setTimeout(() => abandon("gh api timed out"), REQUEST_MS);
         inFlight.add(stop);
-        child.stdout.on("data", (chunk: Buffer) => void chunks.push(chunk));
         child.on("error", () => {
-          settle(failed("cannot run gh; action: put the GitHub CLI on the service's PATH", 0));
+          settle(() =>
+            failed("cannot run gh; action: put the GitHub CLI on the service's PATH", 0),
+          );
         });
         child.on("close", (code) => {
-          settle(
+          settle(() =>
             code === 4
               ? failed(
                   "gh has no login of its own (GH_TOKEN is not used); action: run gh auth login",
                   0,
                 )
-              : parseReply(Buffer.concat(chunks).toString("utf8"), path),
+              : parseReply(readAnswer(answer), path),
           );
         });
       }),
