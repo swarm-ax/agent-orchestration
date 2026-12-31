@@ -191,8 +191,8 @@ void test("the four, eight and twelve process shards cover the eligible tests", 
     existing,
     eligible: new Set(eligible),
   });
-  const stale =
-    loaded.snapshot.size - [...loaded.snapshot.keys()].filter((f) => existing.has(f)).length;
+  const keys = [loaded.snapshot, ...loaded.fragments.values()].flatMap((map) => [...map.keys()]);
+  const stale = keys.filter((file) => !existing.has(file)).length;
   const missing = eligible.filter((file) => !processWeights.has(file));
   if (stale > 0 || missing.length > 0)
     console.warn(
