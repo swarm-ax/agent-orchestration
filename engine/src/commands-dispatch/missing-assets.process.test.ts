@@ -1,4 +1,4 @@
-import { rmSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 import { flags, runCases } from "./verdict-harness.process.test.ts";
@@ -26,5 +26,21 @@ await runCases([
       "--service-tier": null,
     }),
     oracleExitCode: 0,
+  },
+  {
+    ...withoutAssets,
+    name: "records a settings hold without an assets file",
+    args: flags({ "--effort": "xhigh" }),
+    oracleExitCode: 3,
+  },
+  {
+    ...withoutAssets,
+    name: "defers a settings hold with an unsafe gate lock before creating the reviews lock",
+    args: flags({ "--effort": "xhigh" }),
+    prepare: (repo) => {
+      withoutAssets.prepare(repo);
+      mkdirSync(join(repo.work, "../home/ledger.jsonl.gates.json.lock.sqlite"));
+    },
+    defers: true,
   },
 ]);
