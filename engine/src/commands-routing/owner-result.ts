@@ -14,7 +14,7 @@ export type OwnerOutput = {
 
 // selectEnvironment creates a fresh key for each invocation, shared by retries.
 const outputs = new WeakMap<RoutingEnv, OwnerOutput>();
-export const outputFor = (env: RoutingEnv) => outputs.get(env);
+export const outputFor = (env: RoutingEnv): OwnerOutput | undefined => outputs.get(env);
 
 export function ownerOutput(env: RoutingEnv, flags: Flags, harness: () => string): OwnerOutput {
   const output: OwnerOutput = {
