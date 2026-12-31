@@ -66,6 +66,45 @@ const routes: Route[] = [
     exit: 0,
     includes: "ui → family:local",
   },
+  ...["", "null", "0", "false"].flatMap((value): Route[] =>
+    [
+      { label: "prints", args: [], contents: "- Implement: a\n" },
+      { label: "checks", args: ["--check"], contents: models },
+      { label: "reports publish mode", args: ["--review-required", "yes"], contents: models },
+    ].map(({ label, args, contents }) => ({
+      name: `policy ${label} with catalog models ${JSON.stringify(value)}`,
+      files: { [policyFile]: contents, "work/custom.yaml": `models: ${value}\n` },
+      args: ["--catalog", "custom.yaml", ...args],
+      defer: "policy catalog models need Python",
+      exit: 1,
+      includes: "object is not iterable",
+    })),
+  ),
+  ...['""', "{}", "[]"].map((value): Route => ({
+    name: `policy accepts iterable empty catalog models ${value}`,
+    files: { [policyFile]: models, "work/custom.yaml": `models: ${value}\n` },
+    args: ["--catalog", "custom.yaml", "--check"],
+    exit: 0,
+    includes: "ui → family:local",
+  })),
+  {
+    name: "context windows accept null catalog models",
+    files: { "work/custom.yaml": "models: null\n" },
+    args: ["--catalog", "custom.yaml", "--context-tokens", "150", "--context-model", "local-model"],
+    exit: 0,
+    includes: "keep context (unknown window",
+  },
+  {
+    name: "catalog overlay replaces null models before policy validates families",
+    files: {
+      [policyFile]: models,
+      "work/custom.yaml": "models: null\n",
+      "home/catalog.local.yaml": localCatalog,
+    },
+    args: ["--catalog", "custom.yaml", "--check"],
+    exit: 0,
+    includes: "ui → family:local",
+  },
   {
     name: "context uses custom catalog for the window",
     files: { "work/custom.yaml": localCatalog },
@@ -101,6 +140,13 @@ const routes: Route[] = [
     args: ["--check"],
     exit: 0,
     includes: "policy: .agents/orchestration.md",
+  },
+  {
+    name: "policy renders a Python named group in AGENTS.md",
+    files: { "work/AGENTS.md": "## Orchestration\n- Known failures: /(?P<key>ok)/ => rerun\n" },
+    args: ["--check"],
+    exit: 0,
+    includes: "Known failures: /(?P<key>ok)/ => rerun",
   },
   {
     name: "recognized Python groups",

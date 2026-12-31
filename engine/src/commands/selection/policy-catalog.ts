@@ -48,7 +48,7 @@ export function policyCatalog(
   const base = given === "" ? skillFile("catalog.yaml", env.env) : pyJoin(env.cwd, given);
   try {
     if (allowMissing && missing(base)) return new Map();
-    return loadCatalog(
+    const catalog = loadCatalog(
       base,
       assetsPath,
       (local) => {
@@ -60,6 +60,17 @@ export function policyCatalog(
       },
       given === "" ? undefined : readCatalogText,
     );
+    // Ordinary policy iterates the value as written, unlike context lookup's `models or []`.
+    const models = catalog.get("models");
+    if (
+      allowMissing &&
+      models !== undefined &&
+      models !== "" &&
+      !Array.isArray(models) &&
+      !(models instanceof Map)
+    )
+      deferNow("policy catalog models need Python");
+    return catalog;
   } catch (error) {
     if (error instanceof Defer) deferNow(error.message);
     return deferNow(deferralReason(error) ?? "catalog needs Python");
