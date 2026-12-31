@@ -22,7 +22,10 @@ export type HandbackLookup = {
   now: number;
 };
 
-export function handbackLookup(env: LedgerEnv, request: ReportRequest): HandbackLookup {
+export function handbackLookup(
+  env: LedgerEnv,
+  request: ReportRequest,
+): Omit<HandbackLookup, "now"> & { now: number | undefined } {
   const { flags, ref: raw, assets } = request;
   const options = assets?.assets ?? new Map();
   const alias = assets?.repoKey ?? ((name: string) => name);
@@ -39,6 +42,6 @@ export function handbackLookup(env: LedgerEnv, request: ReportRequest): Handback
   const limit = preferenceInt(options, "select.early_handback_limit", 0, 2);
   const auto = autoClassify(options);
   const stamp = text(flags, "--now");
-  const now = stamp === "" ? Date.now() * 1000 : Date.parse(flagStamp(stamp)) * 1000;
+  const now = stamp === "" ? undefined : Date.parse(flagStamp(stamp)) * 1000;
   return { options, alias, repo, ref, ledger, hours, limit, auto, now };
 }

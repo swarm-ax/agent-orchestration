@@ -18,7 +18,7 @@ export function prepareCompletion(
   effective: string,
   retry: (path: string, savedRung: string) => string,
 ): { projected: readonly HandbackRow[]; record: () => LedgerCommandResult } {
-  const { repo, ref, ledger } = lookup;
+  const { repo, ref, ledger, now } = lookup;
   const { run, receipt } = completion;
   const vars = env.env ?? deferNow("the caller's environment is unknown");
   const skillVersion = env.skillVersion ?? deferNow("handback skill version is unknown");
@@ -30,7 +30,12 @@ export function prepareCompletion(
     .set("--outcome", outcome);
   for (const name of ["complexity", "risk"])
     if (typeof receipt[name] === "string") flags.set(`--${name}`, receipt[name]);
-  const input: LedgerMutationEnv = { ...env, env: vars, skillVersion };
+  const input: LedgerMutationEnv = {
+    ...env,
+    env: vars,
+    skillVersion,
+    now: () => new Date(now / 1000),
+  };
   const where = handbackCheckout(env, request.repoDir);
   const projected: HandbackRow = {
     ts: logStamp(flags, input),

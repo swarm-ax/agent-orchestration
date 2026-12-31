@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 
@@ -20,6 +22,30 @@ import { logCommand } from "./handback-actions.ts";
 
 const orch = new URL("../../../skills/agent-orchestration/scripts/orch.py", import.meta.url)
   .pathname;
+
+void test("an implicit handback clock includes the completion when the ledger read crosses a second", (t) => {
+  const box = sandbox(fixtureRoot(t), "ts", { rows: [done, selection, binding] });
+  const nowFlag = box.args.indexOf("--now");
+  box.args.splice(nowFlag, 2);
+  box.env.TZ = process.env.TZ;
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-30T12:00:59.999Z") });
+  const open = fs.openSync;
+  const delayed = t.mock.method(fs, "openSync", (...args: Parameters<typeof open>) => {
+    if (args[0] === box.ledger) t.mock.timers.setTime(Date.parse("2026-12-30T12:01:00.010Z"));
+    return open(...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    const actual = runLedgerMutation("handback", box.args, box.paths);
+    assert.equal(actual.status, "handled", JSON.stringify(actual));
+    assert.match(actual.stdout, pythonRegex(String.raw`action: orch\.py escalate`));
+    assert.equal(snapshot(box).rows.length, 4);
+  } finally {
+    delayed.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
 function compare(
   t: TestContext,
   example: Case,

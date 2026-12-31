@@ -20,6 +20,8 @@ function missingDesign(request: ReportRequest, fields: Record<string, string>): 
 const completionOutput = (exit: number, lines: string[]): string =>
   exit === 0 ? [...lines, ""].join("\n") : "";
 
+const handbackClock = (explicit: number | undefined): number => explicit ?? Date.now() * 1000;
+
 export function routeUnfinished(
   env: LedgerEnv,
   request: ReportRequest,
@@ -29,14 +31,15 @@ export function routeUnfinished(
   validation: { invalid: boolean; invalidEffective: boolean },
 ): LedgerCommandResult {
   const { ref: raw, catalog: catalogName } = request;
-  const lookup = handbackLookup(env, request);
-  const { repo, ref, limit, auto, ledger } = lookup;
+  const settings = handbackLookup(env, request);
+  const { repo, ref, limit, auto, ledger } = settings;
   const blocked = status === "blocked";
   const blockedView = blocked ? handbackCatalog(env, catalogName, header) : undefined;
   let catalog = blocked ? (blockedView ?? new Map<string, YamlValue>()) : undefined;
   const load = () =>
     (catalog ??= handbackCatalog(env, catalogName) ?? new Map<string, YamlValue>());
   const snapshot = handbackSnapshot(ledger);
+  const lookup = { ...settings, now: handbackClock(settings.now) };
   const completion = handbackAttribution(
     request,
     lookup,
