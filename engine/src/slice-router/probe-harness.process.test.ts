@@ -1,16 +1,23 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { once } from "node:events";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
 
-import { client, isolate } from "../../tooling/daemon-fixture.ts";
 import { runDiscover } from "../commands/ops/discover.ts";
 import { discoveryCachePath } from "../host/discovery.ts";
-import { copies, envFor, noIO, NOW, snapshot } from "../host/probe-argv.fixture.ts";
+import { copies, noIO, snapshot } from "../host/probe-argv.fixture.ts";
 import { applyDiscoveryBridge, prepareBridgeArgv } from "./bridge-discovery.ts";
+import {
+  assets,
+  common,
+  env,
+  json,
+  live,
+  node,
+  orch,
+  raceHook,
+  run,
+} from "./probe-harness.fixture.ts";
 import { runNodePorted } from "./wire-node.ts";
 
 // Route | Answer | Defer unchanged | Never
@@ -19,70 +26,6 @@ import { runNodePorted } from "./wire-node.ts";
 // Daemon | mutate params.harness, using the framed caller env | Unported forms and keys | Daemon env
 // MCP | orch_query probe harness via mutate | Unsupported argv reaches the original RPC fallback | Move the prefix into probe's local flags
 // All answers | Compare exit/status, both streams and final files against Python | No sampler or writes on argument defer | Include injected flags in a retry
-
-const cli = fileURLToPath(new URL("../cli.ts", import.meta.url));
-const orch = fileURLToPath(
-  new URL("../../../skills/agent-orchestration/scripts/orch.py", import.meta.url),
-);
-const bridge = fileURLToPath(new URL("../../bridge.py", import.meta.url));
-const assets = `version: 1
-providers:
-  - id: codex
-    aliases: {codex: [route]}
-    status: exhausted
-    exhausted_until: 2026-12-24T12:00:00+00:00
-  - id: manual
-    aliases: {t3: [route]}
-    status: ok
-`;
-const live = ["--available=route:m", "--provider=route", "--now=" + NOW];
-const common = ["--provider=route", "--now=" + NOW];
-const mcp = (args: Record<string, unknown>) => ({
-  jsonrpc: "2.0",
-  id: "probe",
-  method: "tools/call",
-  params: { name: "orch_query", arguments: { op: "probe", ...args } },
-});
-const rpc = (argv: readonly string[], harness: string) => ({
-  jsonrpc: "2.0",
-  id: "probe",
-  method: "mutate",
-  params: { command: "probe", argv, harness },
-});
-const env = (cwd: string): NodeJS.ProcessEnv => ({
-  ...envFor(cwd),
-  AGENT_ORCHESTRATION_ASSETS: join(cwd, "assets.yaml"),
-  AGENT_ORCHESTRATION_HARNESS: "t3",
-  AO_OFFLINE: "1",
-  AO_NO_DAEMON: "1",
-  PYTHONDONTWRITEBYTECODE: "1",
-});
-
-const raceHook = `--import=data:text/javascript,${encodeURIComponent(`
-  import { registerHooks } from "node:module";
-  registerHooks({ load(url, context, next) {
-    if (!url.endsWith("/commands/assets/entry-probe-live.ts")) return next(url, context);
-    return { format: "module", shortCircuit: true, source: ${JSON.stringify(`
-      import { appendFileSync } from "node:fs";
-      import { probeCodex as local } from "./probe-sampler-codex.ts";
-      export function probeCodex(...args) {
-        appendFileSync("sampler-calls", "sample\\n");
-        if (process.env.PROBE_RACE !== "1") return local(...args);
-        appendFileSync("assets.yaml", "harnesses: false\\n");
-        return { ok: false, error: "fixture" };
-      }
-    `)} };
-  } });`)}`;
-
-function run(bin: string, argv: readonly string[], cwd: string, vars = env(cwd), input?: string) {
-  const result = spawnSync(bin, argv, { cwd, env: vars, input, encoding: "utf8", timeout: 20_000 });
-  assert.ifError(result.error);
-  assert.equal(result.signal, null);
-  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
-}
-
-const node = (argv: readonly string[], cwd: string, vars = env(cwd), input?: string) =>
-  run(process.execPath, [cli, ...argv], cwd, vars, input);
 
 for (const [prefix, override, scoped] of [
   [["--harness", "codex"], "t3", true],
@@ -140,7 +83,7 @@ void test("CLI cache injection uses the explicit harness and a synthesized Codex
     py,
   );
   assert.equal(expected.status, 0, expected.stderr);
-  assert.match(expected.stdout, /codex:.*no sessions dir/u);
+  assert.ok(expected.stdout.includes("codex: unverified (no sessions dir"), expected.stdout);
   const restore = () => writeFileSync(join(ts, "assets.yaml"), assets);
   const cacheBytes = readFileSync(cache.replace(py, ts));
   for (const explicit of [true, false]) {
@@ -172,7 +115,7 @@ void test("a foreign cache named by the caller cannot supply offers for a prefix
   const argv = ["--harness", "codex", "probe", ...common];
   const expected = run("python3", ["-I", "-B", orch, ...argv], py);
   assert.equal(expected.status, 0, expected.stderr);
-  assert.match(expected.stdout, /codex:.*no sessions dir/u);
+  assert.ok(expected.stdout.includes("codex: unverified (no sessions dir"), expected.stdout);
   assert.deepEqual(node(argv, ts, { ...env(ts), AO_DISCOVERY_FILE: foreign, PATH: ts }), {
     ...expected,
     stdout: expected.stdout.replaceAll(py, ts),
@@ -201,7 +144,7 @@ void test("an injected cache that changes harness before dispatch defers with th
   const { ts } = copies(t);
   writeFileSync(join(ts, "assets.yaml"), assets);
   const cache = writeCache(ts, "codex", "route");
-  const replacement = { ...JSON.parse(readFileSync(cache, "utf8")), harness: "t3" };
+  const replacement = { ...json(readFileSync(cache, "utf8")), harness: "t3" };
   const argv = ["--har=codex", "probe", ...common];
   const vars = env(ts);
   const answer = await runNodePorted(argv, {
@@ -231,7 +174,7 @@ void test("a deferred prefixed CLI form never reaches the probe sampler", (t) =>
     { ...env(ts), PATH: ts, AO_ALLOW_PYTHON: "0", NODE_OPTIONS: raceHook },
   );
   assert.equal(result.status, 1, result.stdout);
-  assert.match(result.stderr, /probe --idempotency-key needs Python/u);
+  assert.ok(result.stderr.includes("probe --idempotency-key needs Python"), result.stderr);
   assert.deepEqual(snapshot(ts), before);
 });
 
@@ -299,91 +242,4 @@ printf '%s' '{"providers":[{"id":"codex","canRunChildTask":true,"models":["m"]}]
     "@" + cache,
   ]);
   assert.ok(!existsSync(join(ts, "assets.yaml.lock.sqlite")));
-});
-
-void test("daemon mutation uses the RPC harness over both caller and server signals", async (t) => {
-  const { dir, start } = isolate(t);
-  const { ts, py } = copies(t);
-  writeFileSync(join(py, "assets.yaml"), assets);
-  writeFileSync(join(ts, "assets.yaml"), assets);
-  writeFileSync(join(dir, "assets.yaml"), "version: 1\nproviders:\n");
-  const request = JSON.stringify(rpc(live, "codex"));
-  const expected = run("python3", ["-I", "-B", bridge], py, env(py), request);
-  assert.equal(expected.status, 0, expected.stderr);
-  process.env.AO_DAEMON_BACKEND = "ts";
-  process.env.PATH = dir;
-  process.env.AGENT_ORCHESTRATION_HARNESS = "server";
-  process.env.AGENT_ORCHESTRATION_ASSETS = join(ts, "assets.yaml");
-  process.env.NODE_OPTIONS = raceHook;
-  const child = start();
-  await once(child.stdout, "data", { signal: AbortSignal.timeout(15_000) });
-  process.env.AGENT_ORCHESTRATION_HARNESS = "t3";
-  process.env.HOME = ts;
-  const prior = process.cwd();
-  t.after(() => process.chdir(prior));
-  process.chdir(ts);
-  const { remote } = await client(dir);
-  const keyed = JSON.stringify(rpc([...live, "--idempotency-key=fixture"], "codex"));
-  assert.match((await remote(keyed)) ?? "", /Python unavailable/u);
-  assert.equal(readFileSync(join(ts, "assets.yaml"), "utf8"), assets);
-  assert.ok(!existsSync(join(ts, "sampler-calls")));
-  assert.deepEqual(
-    JSON.parse((await remote(request)) ?? "null"),
-    JSON.parse(expected.stdout.replaceAll(py, ts)),
-  );
-  assert.deepEqual(readFileSync(join(ts, "assets.yaml")), readFileSync(join(py, "assets.yaml")));
-  assert.equal(readFileSync(join(ts, "sampler-calls"), "utf8"), "sample\n");
-  writeFileSync(join(ts, "assets.yaml"), assets);
-  process.env.PROBE_RACE = "1";
-  const reply = JSON.parse((await remote(request)) ?? "null");
-  assert.deepEqual(reply.result, {
-    status: 1,
-    stdout:
-      "action: assets changed during write; rerun orch.py --harness codex probe " +
-      live.join(" ") +
-      "\n",
-    stderr: "",
-  });
-  assert.equal(readFileSync(join(dir, "assets.yaml"), "utf8"), "version: 1\nproviders:\n");
-});
-
-void test("stdio MCP forwards a global harness to the real RPC worker", (t) => {
-  const { ts, py } = copies(t);
-  for (const cwd of [ts, py]) writeFileSync(join(cwd, "assets.yaml"), assets);
-  const expected = run(
-    "python3",
-    ["-I", "-B", bridge],
-    py,
-    env(py),
-    JSON.stringify(rpc(live, "codex")),
-  );
-  assert.equal(expected.status, 0, expected.stderr);
-  const messages = JSON.stringify(mcp({ harness: "codex", available: "route:m", extra: common }));
-  const result = node(["mcp"], ts, { ...env(ts), PATH: ts, AO_ALLOW_PYTHON: "0" }, messages + "\n");
-  assert.equal(result.status, 0, result.stderr);
-  const { structuredContent, isError } = JSON.parse(result.stdout).result;
-  assert.equal(isError, false, result.stdout);
-  const { stderr: _, ...expectedContent } = JSON.parse(expected.stdout.replaceAll(py, ts)).result;
-  assert.deepEqual(structuredContent, { op: "probe", ...expectedContent });
-  assert.deepEqual(snapshot(ts), snapshot(py));
-  writeFileSync(join(ts, "assets.yaml"), assets);
-  const raced = node(
-    ["mcp"],
-    ts,
-    {
-      ...env(ts),
-      PATH: ts,
-      AO_ALLOW_PYTHON: "0",
-      NODE_OPTIONS: raceHook,
-      PROBE_RACE: "1",
-    },
-    messages + "\n",
-  );
-  assert.equal(raced.status, 0, raced.stderr);
-  assert.equal(
-    JSON.parse(raced.stdout).result.structuredContent.stdout,
-    "action: assets changed during write; rerun orch.py --harness codex probe " +
-      live.join(" ") +
-      "\n",
-  );
 });

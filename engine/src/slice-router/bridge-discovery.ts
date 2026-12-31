@@ -6,6 +6,8 @@ import type { ReadBytes, YamlMap, YamlValue } from "../core/entry.ts";
 import { withAssetsFlag } from "../host/discovery-action.ts";
 import {
   admitDiscovery,
+  exportPath,
+  profileFor,
   setupNote,
   staleAdvice,
   extractFlag,
@@ -16,7 +18,6 @@ import {
   tryLoadAssetsMap,
   type DiscoveryEnv,
 } from "../host/discovery-guard.ts";
-import { exportPath, profileFor } from "../host/discovery-live.ts";
 import {
   detectDiscoveryHarness,
   readAssetsBytes,
@@ -86,7 +87,7 @@ export function splitLeadingHarness(argv: readonly string[]): {
     // Python versions differ on which separate dash-number tokens are values.
     if (
       eq < 0 &&
-      globalHarness?.startsWith("-") &&
+      globalHarness?.startsWith("-") === true &&
       globalHarness !== "-" &&
       !globalHarness.includes(" ")
     )
@@ -309,7 +310,7 @@ function runWithAssets(
   const availability = cmd === "probe" ? extractFlag(subArgv, "--available") : undefined;
   // Inline offers and --init need no bridge effects. Let the fallback handle @file autosave.
   if (opts.passiveProbe === true && (availability !== undefined || hasFlag(subArgv, "--init")))
-    return availability?.startsWith("@") ? { status: "defer" } : run(argv);
+    return availability?.startsWith("@") === true ? { status: "defer" } : run(argv);
   const probeSnapshot =
     availability?.startsWith("@") === true ? readAvailableSnapshot(availability, cwd) : undefined;
   const admitOpts = {

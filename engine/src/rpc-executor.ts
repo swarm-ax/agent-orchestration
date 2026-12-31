@@ -1,9 +1,7 @@
 import cli from "../contracts/cli-v1.json" with { type: "json" };
 import { helpText } from "./commands/shared/help.ts";
-import { orchCommandWords } from "./commands/shared/orch-command.ts";
 import { decode } from "./commands/shared/rpc-decode.ts";
 import { record } from "./contracts.ts";
-import { strip } from "./core/yaml.ts";
 import {
   invalidSoleKey,
   pipeBoardAction,
@@ -16,6 +14,7 @@ import {
   isValidRpcId,
   notRunReply,
   parserReply,
+  probeRpcScope,
   resolveCaller,
   usageError,
   type RpcReply as Reply,
@@ -44,7 +43,6 @@ import {
   keyedGates,
   takeKey,
 } from "./slice-router/rpc-gates.ts";
-import { encodingProblem } from "./slice-router/wire-assets.ts";
 
 const supported = new Set([
   "severity",
@@ -171,15 +169,10 @@ function prepareCommand(
   if (deferOptions(argv, harness, method)) return defer;
   if (batch && command === "surface") return defer;
   if (command === "probe" && harness !== null) {
-    if (encodingProblem([harness, ...argv], caller.env) !== undefined || harness.includes("\0"))
-      return defer;
-    const original = orchCommandWords(harness, [command, ...argv]).slice(1);
-    const explicit = strip(harness);
-    return commandAction(command, argv, method, id, {
-      ...caller,
-      env: explicit === "" ? caller.env : { ...caller.env, AGENT_ORCHESTRATION_HARNESS: explicit },
-      probeBridge: { original, snapshot: undefined },
-    });
+    const scope = probeRpcScope(caller.env, harness, argv);
+    return scope === undefined
+      ? defer
+      : commandAction(command, argv, method, id, { ...caller, ...scope });
   }
   return commandAction(command, argv, method, id, withHarness(caller, harness));
 }

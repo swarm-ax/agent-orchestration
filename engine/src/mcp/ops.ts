@@ -98,7 +98,11 @@ export function allowed(op: Op, mutating: boolean): string[] {
   return ["op", "extra", ...(mutating ? ["idempotency_key"] : []), ...own];
 }
 
-export function buildParams(name: string, op: Op, args: Record<string, unknown>) {
+export function buildParams(
+  name: string,
+  op: Op,
+  args: Record<string, unknown>,
+): { command: string; argv: string[]; harness?: string } {
   for (const key of Object.keys(args)) {
     if (!allowed(op, op.tool !== "orch_query").includes(key))
       throw new ToolInputError(

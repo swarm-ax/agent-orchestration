@@ -16,7 +16,7 @@ import {
 } from "./discovery-live.ts";
 import * as disc from "./discovery.ts";
 export { readAvailableSnapshot } from "./available-snapshot.ts";
-export { setupNote, staleAdvice } from "./discovery-live.ts";
+export { exportPath, profileFor, setupNote, staleAdvice } from "./discovery-live.ts";
 
 export type AdmissionState = "pending" | "admitted" | "held";
 type HeldEvent = "hold_missing_cache" | "hold_conflicting_cache" | "hold_cross_family_omission";

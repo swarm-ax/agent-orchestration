@@ -2,7 +2,6 @@ import { dirname, join, resolve } from "node:path";
 
 import { assetsPath, preference, preferenceNumber } from "../../core/assets.ts";
 import { splitLines, type YamlMap, type YamlValue } from "../../core/yaml.ts";
-import { orchCommandWords } from "../shared/orch-command.ts";
 import * as res from "../shared/result.ts";
 import { AssetsContentionError, AssetsTargetError } from "./lock.ts";
 import * as discovery from "./probe-available.ts";
@@ -261,7 +260,7 @@ function commitLive(
   if (unsaved) return discovery.renderProbe(dry, dry.emits, finalEvidence(), options);
   if (evidence !== undefined && dry.bytes === undefined && st.acts.length === 0)
     return discovery.renderProbe(dry, dry.emits, evidence(), options);
-  const rerun = o?.rerunArgv ?? orchCommandWords(undefined, ["probe", ...argv]);
+  const rerun = o?.rerunArgv ?? defaults.orchCommandWords(undefined, ["probe", ...argv]);
   const txOpts: tx.AssetsTransactionOptions = {
     ...o,
     argv: rerun,
