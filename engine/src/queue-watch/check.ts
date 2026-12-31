@@ -48,8 +48,7 @@ function outcome(pull: Pull, watch: Watch): string | undefined {
 const base = (repo: string) => `/repos/${repo}/pulls`;
 const pagePath = (repo: string, page: number) =>
   `${base(repo)}?state=open&per_page=${PAGE}&page=${page}`;
-export const pullDetailPath = ({ repo, pr }: Pick<Watch, "repo" | "pr">): string =>
-  `${base(repo)}/${pr}`;
+export const pullDetailPath = (repo: string, pr: number): string => `${base(repo)}/${pr}`;
 
 export function parsePulls(body: string, pr: number | undefined): Pull[] {
   const value: unknown = JSON.parse(body);
@@ -160,7 +159,7 @@ export function createCheck(dir: string, github: Transport, now: () => number) {
         result.error = UNAVAILABLE;
         return;
       }
-      const answer = await reader.get(pullDetailPath(watch), watch.pr, signal);
+      const answer = await reader.get(pullDetailPath(watch.repo, watch.pr), watch.pr, signal);
       if (answer === undefined) return;
       pull = answer?.[0];
       if (pull === undefined) {
@@ -185,7 +184,7 @@ export function createCheck(dir: string, github: Transport, now: () => number) {
       const repos = byRepository(dir);
       const watches = [...repos.values()].flat();
       const ids = new Set(watches.map(({ id }) => id));
-      const paths = new Set(watches.map(pullDetailPath));
+      const paths = new Set(watches.map(({ repo, pr }) => pullDetailPath(repo, pr)));
       for (const repo of repos.keys())
         for (let page = 1; page <= MAX_PAGES; page++) paths.add(pagePath(repo, page));
       for (const key of reader.cache.keys()) if (!paths.has(key)) reader.cache.delete(key);

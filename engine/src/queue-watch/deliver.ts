@@ -96,7 +96,7 @@ export function createDelivery(
   const readForge = async (notice: Notice): Promise<Input["forge"]> => {
     if (pause() > 0) return "unknown";
     try {
-      const reply = await github.get(pullDetailPath(notice), "");
+      const reply = await github.get(pullDetailPath(notice.repo, notice.pr), "");
       if (reply.pauseMs !== undefined) pausedUntil = now() + Math.max(1_000, reply.pauseMs);
       return forgeState(reply, notice);
     } catch {
